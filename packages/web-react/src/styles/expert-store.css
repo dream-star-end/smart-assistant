@@ -180,7 +180,7 @@
   outline-offset: 2px;
 }
 
-/* Editorial segmented mode switch: 专家 | 专家团 | 我的专家 */
+/* Editorial segmented mode switch: 专家 | 专家团 */
 .expert-mode-tabs {
   display: inline-flex;
   flex-wrap: wrap;

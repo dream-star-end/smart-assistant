@@ -677,7 +677,7 @@ describe("ExpertsWorkspaceView", () => {
     );
   });
 
-  test("顶栏统一为「+ 添加专家」Agent-first 下拉菜单与胶囊搜索框，「我的专家」收口至分段切换栏", async () => {
+  test("顶栏统一为「+ 添加专家」Agent-first 下拉菜单与胶囊搜索框，「我的专家」升级为首页独立入口卡与双列二级页", async () => {
     const onAskInChat = vi.fn();
     const onOpenHelp = vi.fn();
     renderView({ onAskInChat, onOpenHelp });
@@ -690,13 +690,27 @@ describe("ExpertsWorkspaceView", () => {
     expect(screen.queryByTestId("experts-create-private-btn")).not.toBeInTheDocument();
     expect(screen.queryByTestId("experts-manage-trigger")).not.toBeInTheDocument();
 
-    // 分段切换栏：点击「我的专家」筛选出已安装专家，再点「专家」恢复全部
-    fireEvent.click(screen.getByTestId("experts-mine-toggle"));
-    await waitFor(() => {
-      expect(screen.queryByTestId("expert-card-job-advisor")).not.toBeInTheDocument();
-    });
+    // 分段切换栏只保留「专家」「专家团」，不再内嵌「我的专家」Tab
+    expect(screen.getByTestId("experts-tab-experts")).toBeInTheDocument();
+    expect(screen.getByTestId("experts-tab-teams")).toBeInTheDocument();
+    expect(screen.queryByTestId("experts-mine-toggle")).not.toBeInTheDocument();
+
+    // 首页顶部独立「我的专家」入口卡展示数量与头像预览，点击进入独立双列二级页
+    const entryCard = screen.getByTestId("my-experts-entry-card");
+    expect(entryCard).toHaveTextContent("我的专家");
+    expect(screen.getByTestId("my-experts-count")).toHaveTextContent(String(MY_AGENTS.length));
+    expect(screen.getByTestId("experts-installed-strip")).toBeInTheDocument();
+
+    fireEvent.click(entryCard);
+    expect(await screen.findByTestId("my-experts-header")).toBeInTheDocument();
+    const myGrid = await screen.findByTestId("my-experts-grid");
+    expect(myGrid.className).toContain("grid-cols-1");
+    expect(myGrid.className).toContain("md:grid-cols-2");
+    expect(screen.queryByTestId("expert-card-job-advisor")).not.toBeInTheDocument();
     expect(screen.getByTestId("expert-card-coding-assistant")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("experts-tab-experts"));
+
+    // 点击返回按钮回到专家商店首页
+    fireEvent.click(screen.getByTestId("my-experts-back"));
     expect(await screen.findByTestId("expert-card-job-advisor")).toBeInTheDocument();
 
     // 帮助按钮直接可见并触发回调
@@ -1227,7 +1241,7 @@ describe("ExpertsWorkspaceView", () => {
     });
   });
 
-  test("「我的专家」展示社区发布计数提示与状态列表（含驳回理由、撤回与修改重发闭环）", async () => {
+  test("「我的专家」二级页在「全部」下以紧凑概览条展示发布状态，切入「我发布的」展开完整记录（含驳回理由、撤回与修改重发闭环）", async () => {
     const publishes: MarketplaceMyPublish[] = [
       {
         versionId: "ver-pending-1",
@@ -1301,12 +1315,20 @@ describe("ExpertsWorkspaceView", () => {
 
     renderView();
 
-    // 顶栏「我的专家」按钮展示待审核计数提示（仅统计 agent 类）
-    const badge = await screen.findByTestId("experts-mine-publish-badge");
-    expect(badge).toHaveTextContent("1 个待审核");
+    // 首页「我的专家」入口卡展示待审核计数提示（仅统计 agent 类）
+    const badge = await screen.findByTestId("my-experts-publish-badge");
+    expect(badge).toHaveAttribute("title", "1 个待审核");
+    expect(screen.getByTestId("my-experts-entry-card")).toHaveTextContent("1 个待审发布");
 
-    // 点击「我的专家」展示内嵌发布状态区块
-    fireEvent.click(screen.getByTestId("experts-mine-toggle"));
+    // 进入「我的专家」二级页：「全部」下仅展示紧凑概览条，不把历史明细平铺挤掉专家双列卡片
+    fireEvent.click(screen.getByTestId("my-experts-entry-card"));
+    expect(await screen.findByTestId("my-experts-publishes-summary")).toBeInTheDocument();
+    expect(screen.getByTestId("my-experts-grid")).toBeInTheDocument();
+    expect(screen.queryByTestId("my-publish-row-ver-pending-1")).not.toBeInTheDocument();
+    expect(screen.getByTestId("my-experts-published-count")).toHaveTextContent("2");
+
+    // 点击概览条「查看全部」切换到「我发布的」视图并展开完整记录
+    fireEvent.click(screen.getByTestId("my-publishes-view-all-agent"));
     const section = await screen.findByTestId("my-publishes-section-agent");
     expect(section).toBeInTheDocument();
     expect(screen.queryByText("非专家记录")).not.toBeInTheDocument();
@@ -1339,7 +1361,67 @@ describe("ExpertsWorkspaceView", () => {
     });
   });
 
-  test("顶栏精简后在窄屏（<sm）保持与插件/技能一致的零溢出结构，徽标在分段栏精简为纯数字（OCV5-1095 / OCV5-1096）", async () => {
+  test("「我的专家」二级页支持 5 栏管理筛选胶囊（全部 / 我创建的 / 社区安装 / 官方内置 / 我发布的）与页内检索", async () => {
+    vi.spyOn(api, "listMyAgents").mockResolvedValue([
+      ...MY_AGENTS,
+      {
+        id: "installed-community",
+        slug: "installed-community",
+        name: "已装社区专家",
+        description: "从社区安装的专家",
+        installed: true,
+        preset: false,
+      },
+    ]);
+    vi.spyOn(expertLocalApi, "listLocalAgents").mockResolvedValue([
+      {
+        id: "weekly-writer",
+        displayName: "周报整理专家",
+        description: "把零散记录整理成结构化周报",
+        avatarEmoji: "📝",
+        model: "auto",
+        source: "private",
+      },
+    ]);
+
+    renderView();
+    fireEvent.click(await screen.findByTestId("my-experts-entry-card"));
+    await screen.findByTestId("my-experts-grid");
+
+    // 默认「全部」包含默认、私用、社区安装与官方专家
+    expect(screen.getByTestId("expert-card-main")).toBeInTheDocument();
+    expect(screen.getByTestId("expert-card-weekly-writer")).toBeInTheDocument();
+    expect(screen.getByTestId("expert-card-installed-community")).toBeInTheDocument();
+    expect(screen.getByTestId("expert-card-coding-assistant")).toBeInTheDocument();
+
+    // 切「我创建的」仅显示私用专家
+    fireEvent.click(screen.getByTestId("my-experts-filter-private"));
+    expect(screen.getByTestId("expert-card-weekly-writer")).toBeInTheDocument();
+    expect(screen.queryByTestId("expert-card-coding-assistant")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("expert-card-installed-community")).not.toBeInTheDocument();
+
+    // 切「社区安装」仅显示社区已装专家
+    fireEvent.click(screen.getByTestId("my-experts-filter-community"));
+    expect(screen.getByTestId("expert-card-installed-community")).toBeInTheDocument();
+    expect(screen.queryByTestId("expert-card-weekly-writer")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("expert-card-coding-assistant")).not.toBeInTheDocument();
+
+    // 切「官方内置」显示默认与官方预设专家
+    fireEvent.click(screen.getByTestId("my-experts-filter-official"));
+    expect(screen.getByTestId("expert-card-main")).toBeInTheDocument();
+    expect(screen.getByTestId("expert-card-coding-assistant")).toBeInTheDocument();
+    expect(screen.queryByTestId("expert-card-weekly-writer")).not.toBeInTheDocument();
+
+    // 回到「全部」并用二级页搜索框精准筛选
+    fireEvent.click(screen.getByTestId("my-experts-filter-all"));
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索我的专家" }), {
+      target: { value: "周报" },
+    });
+    expect(screen.getByTestId("expert-card-weekly-writer")).toBeInTheDocument();
+    expect(screen.queryByTestId("expert-card-coding-assistant")).not.toBeInTheDocument();
+  });
+
+  test("顶栏精简后在窄屏（<sm）保持与插件/技能一致的零溢出结构，入口卡徽标精简且菜单直达二级页（OCV5-1095 / OCV5-1096）", async () => {
     const onOpenHelp = vi.fn();
     vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue([
       {
@@ -1369,17 +1451,18 @@ describe("ExpertsWorkspaceView", () => {
     fireEvent.click(topHelpBtn);
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.agents.id);
 
-    // 徽标在「我的专家」分段 tab 上，文字后缀用 hidden sm:inline 隐藏，保留数字与完整悬浮文案
-    const badge = await screen.findByTestId("experts-mine-publish-badge");
+    // 入口卡徽标文字后缀用 hidden sm:inline 隐藏，保留数字与完整悬浮文案
+    const badge = await screen.findByTestId("my-experts-publish-badge");
     expect(badge).toHaveAttribute("title", "1 个待审核");
     const suffix = badge.querySelector("span.hidden.sm\\:inline");
     expect(suffix).not.toBeNull();
-    expect(suffix).toHaveTextContent("个待审核");
+    expect(suffix).toHaveTextContent("待审");
 
-    // 「+ 添加专家」下拉菜单始终保留「手动新建私用专家」与「我的专家与发布记录」入口
+    // 「+ 添加专家」下拉菜单保留「我的专家与发布记录」，有待审时直达「我发布的」并支持在二级页「管理」继续创建
     openDropdown(screen.getByTestId("experts-add-menu-trigger"));
     fireEvent.click(await screen.findByTestId("experts-menu-my-experts"));
-    expect(await screen.findByTestId("my-publishes-section-agent")).toBeInTheDocument();
+    expect(await screen.findByTestId("my-experts-header")).toBeInTheDocument();
+    expect(await screen.findByTestId("my-publish-row-ver-pending-mobile")).toBeInTheDocument();
 
     openDropdown(screen.getByTestId("experts-add-menu-trigger"));
     fireEvent.click(await screen.findByTestId("experts-menu-manual-create"));

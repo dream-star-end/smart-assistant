@@ -1,13 +1,18 @@
 import "../../styles/expert-store.css";
 import {
+  ArrowUpCircle,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CircleHelp,
   LogIn,
   MessageSquare,
   Plus,
   Rocket,
+  Search,
   SlidersHorizontal,
   Sparkles,
+  UserCheck,
   UserPlus,
   Users,
 } from "lucide-react";
@@ -41,7 +46,6 @@ import type {
 import { cn } from "../../lib/utils";
 import {
   CommunityPublishModal,
-  MyPublishesSection,
   type PublishAgentPreset,
   useScopedPublishes,
 } from "../publish";
@@ -66,6 +70,7 @@ import {
   ExpertPrivateFormModal,
 } from "./ExpertPrivateFormModal";
 import { ExpertTeamsGrid } from "./ExpertTeamsGrid";
+import { type MyExpertsFilterId, MyExpertsView } from "./MyExpertsView";
 import {
   WorkspaceAiAssistModal,
   type WorkspaceAiAssistMode,
@@ -95,6 +100,7 @@ export interface ExpertsWorkspaceViewProps {
 }
 
 type StoreMode = "experts" | "teams";
+type ExpertsSubView = "home" | "mine";
 type CategoryFilter = "all" | ExpertCategoryId;
 type SelectedTarget =
   | { kind: "expert"; slug: string }
@@ -116,6 +122,7 @@ interface LocalInstallState {
 
 const MARKET_PAGE_SIZE = 50;
 const SEARCH_DEBOUNCE_MS = 250;
+const MAX_PREVIEW_AVATARS = 4;
 
 function mergeMarketCards(
   prev: readonly MarketplaceCard[],
@@ -439,6 +446,9 @@ export function ExpertsWorkspaceView({
     () => new Map(),
   );
 
+  const [subView, setSubView] = useState<ExpertsSubView>("home");
+  const [mineFilter, setMineFilter] = useState<MyExpertsFilterId>("all");
+  const [mineSearchOpen, setMineSearchOpen] = useState(false);
   const [mode, setMode] = useState<StoreMode>("experts");
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>("all");
   const [search, setSearch] = useState("");
@@ -448,7 +458,6 @@ export function ExpertsWorkspaceView({
   const [searchingBackend, setSearchingBackend] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchRetryNonce, setSearchRetryNonce] = useState(0);
-  const [mineOnly, setMineOnly] = useState(false);
   const [scenariosAtEnd, setScenariosAtEnd] = useState(false);
 
   const [selectedTarget, setSelectedTarget] = useState<SelectedTarget>(null);
@@ -475,6 +484,21 @@ export function ExpertsWorkspaceView({
 
   const loadEpochRef = useRef(0);
   const searchEpochRef = useRef(0);
+  const mineSearchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const openMyExperts = useCallback((initialFilter: MyExpertsFilterId = "all") => {
+    setSearch("");
+    setMineSearchOpen(false);
+    setMineFilter(initialFilter);
+    setSubView("mine");
+  }, []);
+
+  const backToHomeStore = useCallback(() => {
+    setSubView("home");
+    setMineFilter("all");
+    setMineSearchOpen(false);
+    setSearch("");
+  }, []);
 
   const loadCatalog = useCallback(async () => {
     if (!auth) {
@@ -550,7 +574,7 @@ export function ExpertsWorkspaceView({
   const trimmedQuery = search.trim();
 
   useEffect(() => {
-    if (!auth) {
+    if (!auth || subView !== "home") {
       setDebouncedQuery("");
       setSearchMarketCards(null);
       setSearchHasMore(false);
@@ -570,11 +594,11 @@ export function ExpertsWorkspaceView({
       setDebouncedQuery(trimmedQuery);
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [auth, trimmedQuery]);
+  }, [auth, subView, trimmedQuery]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: searchRetryNonce 仅作为搜索重试触发器
   useEffect(() => {
-    if (!auth || !debouncedQuery) return;
+    if (!auth || subView !== "home" || !debouncedQuery) return;
     const epoch = ++searchEpochRef.current;
     setSearchingBackend(true);
     setSearchError(null);
@@ -596,7 +620,7 @@ export function ExpertsWorkspaceView({
     return () => {
       searchEpochRef.current += 1;
     };
-  }, [auth, debouncedQuery, searchRetryNonce]);
+  }, [auth, subView, debouncedQuery, searchRetryNonce]);
 
   const activeMarketCards =
     debouncedQuery && searchMarketCards !== null ? searchMarketCards : marketCards;
@@ -699,16 +723,55 @@ export function ExpertsWorkspaceView({
     }).filter((scene) => scene.itemSlugs.length > 0);
   }, [availableTeamsById, expertsBySlug]);
 
-  // Scope items for category counts (respects mode + mineOnly)
-  const expertsInScope = useMemo(
-    () => (mineOnly ? allExperts.filter((item) => item.installed) : allExperts),
-    [allExperts, mineOnly],
+  // Installed / private experts for 「我的专家」 secondary view
+  const myExperts = useMemo(() => {
+    const sourceRank = (item: ExpertStoreItem) =>
+      item.isDefault ? 0 : item.source === "private" ? 1 : item.source === "marketplace" ? 2 : 3;
+    return allExperts
+      .filter((item) => item.installed)
+      .sort((a, b) => {
+        const rankDiff = sourceRank(a) - sourceRank(b);
+        if (rankDiff !== 0) return rankDiff;
+        const updateDiff = Number(b.hasUpdate) - Number(a.hasUpdate);
+        if (updateDiff !== 0) return updateDiff;
+        return 0;
+      });
+  }, [allExperts]);
+
+  const mineUpdateCount = useMemo(
+    () => myExperts.filter((item) => item.hasUpdate).length,
+    [myExperts],
   );
 
+  const mineNeedsAuthCount = useMemo(
+    () => myExperts.filter((item) => item.needsAuthorization.length > 0 || !item.ready).length,
+    [myExperts],
+  );
+
+  const visibleMyExperts = useMemo(() => {
+    if (mineFilter === "published") return [];
+    return myExperts.filter((item) => {
+      if (mineFilter === "private" && item.source !== "private") return false;
+      if (mineFilter === "community" && item.source !== "marketplace") return false;
+      if (mineFilter === "official" && item.source !== "preset" && item.source !== "default") {
+        return false;
+      }
+      return matchesQuery(trimmedQuery, [
+        item.name,
+        item.nickname,
+        item.slug,
+        item.tagline,
+        item.description,
+        ...item.capabilities,
+      ]);
+    });
+  }, [myExperts, mineFilter, trimmedQuery]);
+
+  // Scope items for category counts on home storefront
   const availableCategories = useMemo(() => {
     const counts = new Map<ExpertCategoryId, number>();
     if (mode === "experts") {
-      for (const item of expertsInScope) {
+      for (const item of allExperts) {
         counts.set(item.category, (counts.get(item.category) ?? 0) + 1);
       }
     } else {
@@ -717,9 +780,9 @@ export function ExpertsWorkspaceView({
       }
     }
     return EXPERT_CATEGORIES.filter((cat) => (counts.get(cat.id) ?? 0) > 0);
-  }, [expertsInScope, mode, availableTeams]);
+  }, [allExperts, mode, availableTeams]);
 
-  // Reset category filter if it becomes empty after switching mode / mineOnly
+  // Reset category filter if it becomes empty after switching mode
   useEffect(() => {
     if (
       selectedCategory !== "all" &&
@@ -730,7 +793,7 @@ export function ExpertsWorkspaceView({
   }, [availableCategories, selectedCategory]);
 
   const filteredExperts = useMemo(() => {
-    return expertsInScope.filter((item) => {
+    return allExperts.filter((item) => {
       if (selectedCategory !== "all" && item.category !== selectedCategory) return false;
       if (backendMatchedSlugs?.has(item.slug)) return true;
       return matchesQuery(trimmedQuery, [
@@ -742,7 +805,7 @@ export function ExpertsWorkspaceView({
         ...item.capabilities,
       ]);
     });
-  }, [expertsInScope, selectedCategory, trimmedQuery, backendMatchedSlugs]);
+  }, [allExperts, selectedCategory, trimmedQuery, backendMatchedSlugs]);
 
   const filteredTeams = useMemo(() => {
     return availableTeams.filter((team) => {
@@ -1162,6 +1225,119 @@ export function ExpertsWorkspaceView({
       onPublished={handlePublished}
     />
   ) : null;
+  const sharedModalsElement = (
+    <>
+      {aiAssistMode && onAskInChat && (
+        <WorkspaceAiAssistModal
+          open={Boolean(aiAssistMode)}
+          kind="agent"
+          mode={aiAssistMode}
+          onClose={() => setAiAssistMode(null)}
+          onSubmitPrompt={(prompt) => onAskInChat(prompt)}
+          onSwitchToManualCreate={openCreatePrivateModal}
+          onSwitchToManualPublish={() => openPublishModal()}
+        />
+      )}
+      {privateFormElement}
+      {publishModalElement}
+    </>
+  );
+
+  const renderAddMenu = (menuMode: "home" | "mine") => (
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        {menuMode === "home" ? (
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="experts-add-menu-trigger"
+            className="shrink-0 gap-1.5 rounded-xl px-3"
+          >
+            <Plus size={14} strokeWidth={2.1} aria-hidden="true" />
+            <span>添加专家</span>
+            <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
+          </Button>
+        ) : (
+          <button
+            type="button"
+            data-testid="experts-add-menu-trigger"
+            className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-body font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span>管理</span>
+          </button>
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-[17rem]">
+        {onAskInChat ? (
+          <>
+            <WorkspaceActionMenuItem
+              testId="experts-menu-ai-create"
+              icon={Sparkles}
+              title="AI 帮我定制专家"
+              description="说清角色目标，助手一步步帮你配好"
+              recommended
+              accent
+              onSelect={() => setAiAssistMode("create")}
+            />
+            <WorkspaceActionMenuItem
+              testId="experts-menu-ai-publish"
+              icon={Rocket}
+              title="AI 帮我发布到社区"
+              description="自动打磨人设、配置能力并提交审核"
+              accent
+              onSelect={() => setAiAssistMode("publish")}
+            />
+          </>
+        ) : (
+          <WorkspaceActionMenuItem
+            testId="experts-menu-publish-community"
+            icon={Rocket}
+            title="发布专家到社区"
+            description="填写专家设定并提交社区审核分享"
+            accent
+            onSelect={() => openPublishModal()}
+          />
+        )}
+        <DropdownMenuSeparator />
+        <WorkspaceActionMenuItem
+          testId="experts-menu-manual-create"
+          icon={UserPlus}
+          title="手动新建私用专家"
+          description="表单填写称呼、头像与角色设定"
+          onSelect={openCreatePrivateModal}
+        />
+        {menuMode === "home" ? (
+          <WorkspaceActionMenuItem
+            testId="experts-menu-my-experts"
+            icon={SlidersHorizontal}
+            title="我的专家与发布记录"
+            description="查看私用、已安装专家与审核进度"
+            badge={
+              publishes.pendingCount > 0 ? (
+                <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium tabular-nums text-accent">
+                  {publishes.pendingCount} 待审
+                </span>
+              ) : undefined
+            }
+            onSelect={() =>
+              openMyExperts(publishes.pendingCount > 0 ? "published" : "all")
+            }
+          />
+        ) : (
+          onAskInChat && (
+            <WorkspaceActionMenuItem
+              testId="experts-menu-publish-community"
+              icon={Rocket}
+              title="手动发布专家到社区"
+              description="填写专家设定并提交社区审核分享"
+              onSelect={() => openPublishModal()}
+            />
+          )
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   // Detail View
   if (selectedTarget && auth) {
     const detailExpert =
@@ -1224,16 +1400,134 @@ export function ExpertsWorkspaceView({
             onExpandSidebar={onExpandSidebar}
             sessionUnreadCount={sessionUnreadCount}
           />
-          {privateFormElement}
-          {publishModalElement}
+          {sharedModalsElement}
         </>
       );
     }
   }
 
+  // Secondary View: 「我的专家」（与「我的技能 / 我的插件」1:1 对称：单层顶栏 + 5 栏管理筛选 + 双列卡片）
+  if (auth && subView === "mine") {
+    return (
+      <>
+        <WorkspacePageShell
+          data-testid="experts-workspace"
+          data-product-feature={PRODUCT_CAPABILITIES.agents.id}
+          onOpenMobileNav={onOpenMobileNav}
+          sidebarCollapsed={sidebarCollapsed}
+          onExpandSidebar={onExpandSidebar}
+          sessionUnreadCount={sessionUnreadCount}
+          maxWidth="wide"
+          headerBorder="subtle"
+          headerContentClassName="py-0 sm:py-0 min-h-12 sm:min-h-[52px]"
+          contentClassName="gap-4"
+          headerLeft={
+            <div data-testid="my-experts-header" className="flex min-w-0 items-center gap-2.5">
+              <button
+                type="button"
+                data-testid="my-experts-back"
+                onClick={backToHomeStore}
+                aria-label="返回专家商店"
+                className="oc-skill-circle-btn size-8"
+              >
+                <ChevronLeft size={17} strokeWidth={2} aria-hidden="true" />
+              </button>
+              <h1 className="truncate text-title font-semibold tracking-tight text-fg">
+                我的专家
+              </h1>
+              {!loading && (
+                <span
+                  data-testid="my-experts-header-count"
+                  className="inline-flex items-center rounded-full bg-hover px-2 py-0.5 text-caption font-medium tabular-nums text-muted"
+                >
+                  {myExperts.length}
+                </span>
+              )}
+            </div>
+          }
+          headerRight={
+            <div className="flex items-center gap-2">
+              <WorkspaceSearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="搜索我的专家"
+                ariaLabel="搜索我的专家"
+              />
+              <div className="oc-skill-pill-bar">
+                {renderAddMenu("mine")}
+                <span className="h-3.5 w-px bg-border sm:hidden" aria-hidden="true" />
+                <button
+                  type="button"
+                  aria-label="展开搜索"
+                  aria-expanded={mineSearchOpen}
+                  onClick={() => {
+                    setMineSearchOpen((v) => !v);
+                    setTimeout(() => mineSearchInputRef.current?.focus(), 0);
+                  }}
+                  className="inline-flex size-7 items-center justify-center rounded-full text-fg transition-colors hover:bg-hover sm:hidden"
+                >
+                  <Search size={15} strokeWidth={1.9} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          }
+        >
+          {mineSearchOpen && (
+            <WorkspaceSearchInput
+              variant="mobile"
+              inputRef={mineSearchInputRef}
+              value={search}
+              onChange={setSearch}
+              placeholder="搜索我的专家"
+              ariaLabel="移动端搜索我的专家"
+              clearAriaLabel="清空移动端搜索"
+            />
+          )}
+
+          {loadError && (
+            <Notice
+              tone="attention"
+              title="目录同步异常"
+              data-testid="experts-load-error"
+              actions={[{ label: "重试", onClick: () => void loadCatalog() }]}
+            >
+              {loadError}
+            </Notice>
+          )}
+
+          <MyExpertsView
+            items={visibleMyExperts}
+            currentAgentId={currentAgent.id}
+            searchQuery={search}
+            mineFilter={mineFilter}
+            onMineFilterChange={setMineFilter}
+            onClearSearch={() => setSearch("")}
+            onBackToStore={backToHomeStore}
+            onOpenDetail={openExpertDetail}
+            onQuickChat={handleQuickChatExpert}
+            onUpdateExpert={(exp) => void handleUpdateExpert(exp)}
+            onOpenAiCreate={onAskInChat ? () => setAiAssistMode("create") : undefined}
+            onOpenManualCreate={openCreatePrivateModal}
+            isQuickChatReady={isExpertQuickChatReady}
+            quickChatBtnClassName={QUICK_CHAT_BTN_CLASS}
+            summoning={summoning}
+            summoningTargetKey={summoningTargetKey}
+            updating={updating}
+            publishes={publishes}
+            onPublishNew={() => openPublishModal()}
+            onEditAndResubmit={(row) => openPublishModal({ revisionOf: row })}
+          />
+        </WorkspacePageShell>
+        {sharedModalsElement}
+      </>
+    );
+  }
+
   const showScenarioStrip = Boolean(
-    auth && !trimmedQuery && !mineOnly && visibleScenarios.length > 0,
+    auth && !trimmedQuery && visibleScenarios.length > 0,
   );
+  const previewMyExperts = myExperts.slice(0, MAX_PREVIEW_AVATARS);
+  const overflowMyExpertsCount = Math.max(0, myExperts.length - MAX_PREVIEW_AVATARS);
 
   return (
     <>
@@ -1241,6 +1535,7 @@ export function ExpertsWorkspaceView({
         data-testid="experts-workspace"
         data-product-feature={PRODUCT_CAPABILITIES.agents.id}
         title="专家"
+        headerBorder="subtle"
         onOpenMobileNav={onOpenMobileNav}
         sidebarCollapsed={sidebarCollapsed}
         onExpandSidebar={onExpandSidebar}
@@ -1259,79 +1554,7 @@ export function ExpertsWorkspaceView({
               />
             )}
 
-            {auth && (
-              <DropdownMenu modal={false}>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    data-testid="experts-add-menu-trigger"
-                    className="shrink-0 gap-1.5 rounded-xl px-3"
-                  >
-                    <Plus size={14} strokeWidth={2.1} aria-hidden="true" />
-                    <span>添加专家</span>
-                    <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-[17rem]">
-                  {onAskInChat ? (
-                    <>
-                      <WorkspaceActionMenuItem
-                        testId="experts-menu-ai-create"
-                        icon={Sparkles}
-                        title="AI 帮我定制专家"
-                        description="说清角色目标，助手一步步帮你配好"
-                        recommended
-                        accent
-                        onSelect={() => setAiAssistMode("create")}
-                      />
-                      <WorkspaceActionMenuItem
-                        testId="experts-menu-ai-publish"
-                        icon={Rocket}
-                        title="AI 帮我发布到社区"
-                        description="自动打磨人设、配置能力并提交审核"
-                        accent
-                        onSelect={() => setAiAssistMode("publish")}
-                      />
-                    </>
-                  ) : (
-                    <WorkspaceActionMenuItem
-                      testId="experts-menu-publish-community"
-                      icon={Rocket}
-                      title="发布专家到社区"
-                      description="填写专家设定并提交社区审核分享"
-                      accent
-                      onSelect={() => openPublishModal()}
-                    />
-                  )}
-                  <DropdownMenuSeparator />
-                  <WorkspaceActionMenuItem
-                    testId="experts-menu-manual-create"
-                    icon={UserPlus}
-                    title="手动新建私用专家"
-                    description="表单填写称呼、头像与角色设定"
-                    onSelect={openCreatePrivateModal}
-                  />
-                  <WorkspaceActionMenuItem
-                    testId="experts-menu-my-experts"
-                    icon={SlidersHorizontal}
-                    title="我的专家与发布记录"
-                    description="查看私用、已安装专家与审核进度"
-                    badge={
-                      publishes.pendingCount > 0 ? (
-                        <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium tabular-nums text-accent">
-                          {publishes.pendingCount} 待审
-                        </span>
-                      ) : undefined
-                    }
-                    onSelect={() => {
-                      setMode("experts");
-                      setMineOnly(true);
-                    }}
-                  />
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
+            {auth && renderAddMenu("home")}
 
             {onOpenHelp && (
               <Tooltip content="怎么用" side="bottom">
@@ -1472,6 +1695,112 @@ export function ExpertsWorkspaceView({
               </Notice>
             )}
 
+            {/* Top Independent Entry Card: 「我的专家」（与「我的技能 / 我的插件」1:1 对称） */}
+            {!trimmedQuery && (
+              <button
+                type="button"
+                data-testid="my-experts-entry-card"
+                data-interactive="true"
+                aria-label="打开我的专家"
+                onClick={() => openMyExperts("all")}
+                className="oc-skill-store-card group flex w-full items-center justify-between gap-3.5 px-4 py-3.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span className="flex min-w-0 items-center gap-3.5">
+                  <span
+                    aria-hidden="true"
+                    data-testid="my-experts-entry-icon"
+                    className="oc-skill-mine-icon-box inline-flex size-11 shrink-0 items-center justify-center rounded-xl"
+                  >
+                    <UserCheck size={20} strokeWidth={1.8} />
+                  </span>
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="flex items-center gap-2">
+                      <span className="truncate text-title font-semibold leading-snug tracking-tight text-fg">
+                        我的专家
+                      </span>
+                      {!loading && myExperts.length > 0 && (
+                        <span
+                          data-testid="my-experts-count"
+                          className="inline-flex min-w-6 items-center justify-center rounded-full bg-hover px-2 py-0.5 text-caption font-medium tabular-nums text-muted"
+                        >
+                          {myExperts.length}
+                        </span>
+                      )}
+                    </span>
+                    <span className="truncate text-meta text-muted">
+                      已安装和我创建的专家
+                      {!publishes.loading && publishes.pendingCount > 0
+                        ? ` · ${publishes.pendingCount} 个待审发布`
+                        : !publishes.loading && publishes.items.length > 0
+                          ? ` · ${publishes.items.length} 个社区发布`
+                          : ""}
+                    </span>
+                  </span>
+                </span>
+
+                <span className="flex shrink-0 items-center gap-2">
+                  {!loading && mineNeedsAuthCount > 0 && (
+                    <span
+                      data-testid="my-experts-auth-count"
+                      className="hidden items-center rounded-full bg-warning-soft px-2 py-0.5 text-caption font-medium tabular-nums text-warning sm:inline-flex"
+                    >
+                      {mineNeedsAuthCount} 待授权
+                    </span>
+                  )}
+                  {!loading && mineUpdateCount > 0 && (
+                    <span
+                      data-testid="my-experts-update-count"
+                      className="hidden items-center gap-0.5 rounded-full bg-accent-soft px-2 py-0.5 text-caption font-medium tabular-nums text-accent sm:inline-flex"
+                    >
+                      <ArrowUpCircle size={11} aria-hidden="true" />
+                      <span>{mineUpdateCount} 可更新</span>
+                    </span>
+                  )}
+                  {!publishes.loading && publishes.pendingCount > 0 && (
+                    <span
+                      data-testid="my-experts-publish-badge"
+                      title={`${publishes.pendingCount} 个待审核`}
+                      className="inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-accent-soft px-2 py-0.5 text-caption font-medium tabular-nums text-accent"
+                    >
+                      {publishes.pendingCount}
+                      <span className="hidden sm:inline">{" 待审"}</span>
+                    </span>
+                  )}
+                  {!loading && previewMyExperts.length > 0 && (
+                    <span
+                      data-testid="experts-installed-strip"
+                      className="hidden items-center -space-x-1.5 sm:flex"
+                      aria-hidden="true"
+                    >
+                      {previewMyExperts.map((item) => (
+                        <ExpertAvatar
+                          key={item.slug}
+                          slug={item.slug}
+                          name={item.name}
+                          avatarUrl={item.avatarUrl}
+                          fallbackEmoji={item.avatarEmoji}
+                          size={28}
+                          shape="circle"
+                          className="ring-2 ring-surface"
+                        />
+                      ))}
+                      {overflowMyExpertsCount > 0 && (
+                        <span className="relative z-[1] flex size-7 items-center justify-center rounded-full bg-hover text-caption font-semibold text-muted ring-2 ring-surface">
+                          +{overflowMyExpertsCount}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                  <ChevronRight
+                    size={17}
+                    strokeWidth={1.85}
+                    aria-hidden="true"
+                    className="text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-fg"
+                  />
+                </span>
+              </button>
+            )}
+
             {/* Top Scenario Collections horizontal strip */}
             {showScenarioStrip && (
               <section
@@ -1578,12 +1907,9 @@ export function ExpertsWorkspaceView({
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={mode === "experts" && !mineOnly}
+                    aria-selected={mode === "experts"}
                     data-testid="experts-tab-experts"
-                    onClick={() => {
-                      setMode("experts");
-                      setMineOnly(false);
-                    }}
+                    onClick={() => setMode("experts")}
                     className="expert-mode-tab"
                   >
                     专家
@@ -1593,45 +1919,10 @@ export function ExpertsWorkspaceView({
                     role="tab"
                     aria-selected={mode === "teams"}
                     data-testid="experts-tab-teams"
-                    onClick={() => {
-                      setMode("teams");
-                      setMineOnly(false);
-                    }}
+                    onClick={() => setMode("teams")}
                     className="expert-mode-tab"
                   >
                     专家团
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={mode === "experts" && mineOnly}
-                    data-testid="experts-mine-toggle"
-                    onClick={() => {
-                      setMode("experts");
-                      setMineOnly(true);
-                    }}
-                    className="expert-mode-tab"
-                  >
-                    <span>我的专家</span>
-                    {publishes.pendingCount > 0 ? (
-                      <span
-                        data-testid="experts-mine-publish-badge"
-                        title={`${publishes.pendingCount} 个待审核`}
-                        className="inline-flex min-w-[1.125rem] items-center justify-center rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium tabular-nums text-accent"
-                      >
-                        {publishes.pendingCount}
-                        <span className="hidden sm:inline">{" 个待审核"}</span>
-                      </span>
-                    ) : publishes.items.length > 0 ? (
-                      <span
-                        data-testid="experts-mine-publish-badge"
-                        title={`${publishes.items.length} 个社区发布`}
-                        className="inline-flex min-w-[1.125rem] items-center justify-center rounded-full bg-hover px-1.5 py-0.5 text-micro font-medium tabular-nums text-muted"
-                      >
-                        {publishes.items.length}
-                        <span className="hidden sm:inline">{" 个社区发布"}</span>
-                      </span>
-                    ) : null}
                   </button>
                 </div>
 
@@ -1671,23 +1962,6 @@ export function ExpertsWorkspaceView({
                 </fieldset>
               )}
             </section>
-
-            {/* 我的社区发布状态（审核中 / 已上架 / 已驳回 / 已下架） */}
-            {mineOnly && mode === "experts" && (
-              <MyPublishesSection
-                kind="agent"
-                items={publishes.items}
-                loading={publishes.loading}
-                error={publishes.error}
-                busyVersionId={publishes.busyVersionId}
-                busySlug={publishes.busySlug}
-                onRefresh={() => void publishes.refresh()}
-                onPublishNew={() => openPublishModal()}
-                onEditAndResubmit={(row) => openPublishModal({ revisionOf: row })}
-                onWithdraw={(row) => void publishes.withdraw(row)}
-                onUnlist={(row) => void publishes.unlist(row)}
-              />
-            )}
 
             {/* Cards Grid */}
             {mode === "experts" ? (
@@ -1838,7 +2112,7 @@ export function ExpertsWorkspaceView({
                     })}
                   </section>
 
-                  {!mineOnly && activeMarketHasMore && (
+                  {activeMarketHasMore && (
                     <div className="flex justify-center pt-1">
                       <Button
                         variant="secondary"
@@ -1865,7 +2139,6 @@ export function ExpertsWorkspaceView({
                         onClick={() => {
                           setSearch("");
                           setSelectedCategory("all");
-                          setMineOnly(false);
                         }}
                       >
                         重置筛选
@@ -1909,19 +2182,7 @@ export function ExpertsWorkspaceView({
           </>
         )}
       </WorkspacePageShell>
-      {aiAssistMode && onAskInChat && (
-        <WorkspaceAiAssistModal
-          open={Boolean(aiAssistMode)}
-          kind="agent"
-          mode={aiAssistMode}
-          onClose={() => setAiAssistMode(null)}
-          onSubmitPrompt={(prompt) => onAskInChat(prompt)}
-          onSwitchToManualCreate={openCreatePrivateModal}
-          onSwitchToManualPublish={() => openPublishModal()}
-        />
-      )}
-      {privateFormElement}
-      {publishModalElement}
+      {sharedModalsElement}
     </>
   );
 }
