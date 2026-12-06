@@ -126,7 +126,7 @@ const SCHEDULED_TEMPLATES: ReadonlyArray<QuickTemplate> = [
     id: "chat-create",
     title: "对话自然语言创建",
     scheduleTag: "一句话配置",
-    description: "直接用日常语言说明时间与要求，让智能体替你配好。",
+    description: "直接用日常语言说明时间与要求，让专家替你配好。",
     icon: MessageSquarePlus,
     kind: "chat",
   },
@@ -562,7 +562,7 @@ export function ScheduledTasksTab({
               <EmptyState
                 icon={Clock}
                 title="还没有定时任务"
-                hint="设定一个固定时间或周期，让智能体按时为你整理简报、跟进提醒或检查更新。"
+                hint="设定一个固定时间或周期，让专家按时为你整理简报、跟进提醒或检查更新。"
                 action={
                   <Button
                     type="button"
@@ -834,7 +834,7 @@ export function ScheduledTasksTab({
             if (!next) setModalState((cur) => ({ open: false, nonce: cur.nonce }));
           }}
           title={modalState.job ? "编辑定时任务" : "新建定时任务"}
-          description="设置执行时间、要做的事情与通知方式，到点后由智能体自动完成。"
+          description="设置执行时间、要做的事情与通知方式，到点后由专家自动完成。"
           size="lg"
           bodyClassName="p-0"
         >

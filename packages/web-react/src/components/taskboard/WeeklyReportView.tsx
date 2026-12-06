@@ -186,7 +186,7 @@ export function WeeklyReportView({
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="min-w-0 flex-1 text-caption leading-relaxed text-muted">
-              按本地时区（{activeTimeZone}）统计，默认周期为周一到周日。这里的成本只算任务面板里智能体执行的用量，不含对话里的模型用量。
+              按本地时区（{activeTimeZone}）统计，默认周期为周一到周日。这里的成本只算任务面板里专家执行的用量，不含对话里的模型用量。
             </p>
             <div className="flex flex-wrap items-center gap-2">
               {/* 上一周 / 区间 / 下一周包成一组,窄屏下不再被换行拆散(审计 T-21 ③)。 */}

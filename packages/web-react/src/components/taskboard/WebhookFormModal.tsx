@@ -290,7 +290,7 @@ export function WebhookFormModal({
         open={open}
         onOpenChange={onOpenChange}
         title={isEdit ? "编辑 Webhook 触发器" : "新建 Webhook 触发器"}
-        description="为外部系统生成专属回调地址；收到 JSON 推送后，由智能体自动按指令处理并通知你。"
+        description="为外部系统生成专属回调地址；收到 JSON 推送后，由专家自动按指令处理并通知你。"
         size="lg"
         mobile="sheet"
         footer={
@@ -401,11 +401,11 @@ export function WebhookFormModal({
           </Field>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label="执行智能体" htmlFor={agentId}>
+            <Field label="执行专家" htmlFor={agentId}>
               <Select
                 id={agentId}
                 data-testid="webhook-form-agent"
-                aria-label="执行智能体"
+                aria-label="执行专家"
                 value={agent}
                 onValueChange={setAgent}
                 options={agentOptions}

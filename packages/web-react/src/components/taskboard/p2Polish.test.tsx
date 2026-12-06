@@ -423,13 +423,13 @@ describe("Task-P2-3: 无项目不置灰新建任务 + 切项目清搜索", () =>
 });
 
 describe("Task-P2-4: 时间线作者徽章中文化", () => {
-  test("authorChipText 统一映射 agent/user/system 来源为 智能体/我/系统", () => {
-    expect(authorChipText("agent", "agent:coding")).toBe("智能体");
-    expect(authorChipText("agent:planner")).toBe("智能体");
+  test("authorChipText 统一映射 agent/user/system 来源为 专家/我/系统", () => {
+    expect(authorChipText("agent", "agent:coding")).toBe("专家");
+    expect(authorChipText("agent:planner")).toBe("专家");
     expect(authorChipText("human", "user:alice")).toBe("我");
     expect(authorChipText("user:alice")).toBe("我");
     expect(authorChipText("system", "system")).toBe("系统");
-    expect(authorChipText("system", "agent:coding")).toBe("智能体");
+    expect(authorChipText("system", "agent:coding")).toBe("专家");
     expect(authorChipText("system", "user:me")).toBe("我");
     expect(authorChipText(undefined, "unknown")).toBe("系统");
   });
@@ -481,7 +481,7 @@ describe("Task-P2-4: 时间线作者徽章中文化", () => {
 
     wrap(<TicketTimeline items={items} loading={false} stageName={null} stageById={new Map()} />);
     const chips = screen.getAllByTestId("ticket-timeline-author-chip").map((el) => el.textContent);
-    expect(chips).toEqual(["智能体", "我", "系统"]);
+    expect(chips).toEqual(["专家", "我", "系统"]);
     expect(chips).not.toContain("agent");
     expect(chips).not.toContain("人");
   });

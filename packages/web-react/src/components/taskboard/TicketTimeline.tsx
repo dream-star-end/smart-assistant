@@ -142,9 +142,9 @@ function authorChipClass(kind?: string | null, author?: string | null): string {
   return 'oc-badge-craft bg-hover text-muted'
 }
 
-export function authorChipText(kind?: string | null, author?: string | null): '智能体' | '我' | '系统' {
+export function authorChipText(kind?: string | null, author?: string | null): '专家' | '我' | '系统' {
   const role = resolveTimelineAuthorRole(kind, author)
-  if (role === 'agent') return '智能体'
+  if (role === 'agent') return '专家'
   if (role === 'human') return '我'
   return '系统'
 }

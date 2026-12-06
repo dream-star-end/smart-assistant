@@ -39,7 +39,7 @@ const PAUSED_ERROR_WEBHOOK: WebhookItem = {
   fireCount: 2,
   lastFiredAt: Date.now() - 300_000,
   lastStatus: "error",
-  lastError: "目标智能体执行超时",
+  lastError: "目标专家执行超时",
 };
 
 const WEBHOOK_TICKET: Ticket = {
@@ -198,7 +198,7 @@ describe("EventTasksTab", () => {
     expect(within(secondCard).getByText("专属链接")).toBeInTheDocument();
     expect(within(secondCard).getByText("运维助手")).toBeInTheDocument();
     expect(within(secondCard).getByText("仅后台记录")).toBeInTheDocument();
-    expect(within(secondCard).getByText(/目标智能体执行超时/)).toBeInTheDocument();
+    expect(within(secondCard).getByText(/目标专家执行超时/)).toBeInTheDocument();
 
     // 一键复制回调 URL
     fireEvent.click(screen.getByTestId("webhook-copy-url-github-push"));

@@ -82,7 +82,7 @@ const NUMERIC_FIELDS: NumericField[] = [
   {
     key: 'maxRunsPerDay',
     label: '每日执行上限',
-    hint: '一天内智能体最多启动多少次执行，到达后当天不再自动开工。',
+    hint: '一天内专家最多启动多少次执行，到达后当天不再自动开工。',
     min: 1,
     error: '每日执行上限至少为 1',
   },
@@ -258,7 +258,7 @@ export function BoardSettingsPanel({
         open={open}
         onOpenChange={setOpen}
         title="护栏设置"
-        hint="限制智能体自动执行的频率与花费。只有你本人能改，智能体调用会被拒绝。"
+        hint="限制专家自动执行的频率与花费。只有你本人能改，专家调用会被拒绝。"
         testId="board-settings"
         width="narrow"
       >

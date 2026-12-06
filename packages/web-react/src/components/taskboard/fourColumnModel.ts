@@ -22,12 +22,12 @@ export const FOUR_COLUMNS: ReadonlyArray<FourColumnMeta> = [
   {
     id: "queued",
     title: "排队中",
-    emptyHint: "加入排队的任务会按顺序交由智能体接手。",
+    emptyHint: "加入排队的任务会按顺序交由专家接手。",
   },
   {
     id: "running",
     title: "运行中",
-    emptyHint: "智能体正在推进或等你确认的任务会出现在这里。",
+    emptyHint: "专家正在推进或等你确认的任务会出现在这里。",
   },
   {
     id: "done",

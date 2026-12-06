@@ -384,7 +384,7 @@ export function TaskboardView({
       const reason = await askReason(
         `调整「${ticket.title}」的状态？`,
         "确认调整",
-        "这条说明将作为补充意见交给智能体。",
+        "这条说明将作为补充意见交给专家。",
       );
       if (reason) return runMoveInternal(ticket, toStageId, { ...extras, reason });
       return "cancelled";
@@ -523,7 +523,7 @@ export function TaskboardView({
     const reason = await askReason(
       `补充意见给「${ticket.title}」`,
       "发送并打回",
-      "告诉智能体需要修改或补充什么，确认后会重新推进。",
+      "告诉专家需要修改或补充什么，确认后会重新推进。",
     );
     if (reason) {
       await board.runAction(ticket, { kind: "reject", reason });
@@ -1101,7 +1101,7 @@ export function TaskboardView({
         <EmptyState
           icon={Kanban}
           title="还没有工作项目"
-          hint="创建一个工作项目后，就可以把待办任务交给智能体排队处理。"
+          hint="创建一个工作项目后，就可以把待办任务交给专家排队处理。"
           action={
             <Button
               type="button"
@@ -1468,7 +1468,7 @@ export function TaskboardView({
             if (!next) setCreating(false);
           }}
           title="新建任务"
-          description="写下你想交给智能体处理的事项，默认先放入「待开始」。"
+          description="写下你想交给专家处理的事项，默认先放入「待开始」。"
           size="md"
         >
           <div data-testid="ticket-create-form" className="flex flex-col gap-4">
@@ -1528,7 +1528,7 @@ export function TaskboardView({
                 <div className="text-body font-medium text-fg">创建后立即加入排队执行</div>
                 <p className="mt-0.5 text-caption text-muted">
                   {draftQueueImmediately
-                    ? "将直接进入「排队中」，等待智能体自动开始处理。"
+                    ? "将直接进入「排队中」，等待专家自动开始处理。"
                     : "默认落在「待开始」，等你准备好再加入排队。"}
                 </p>
               </div>

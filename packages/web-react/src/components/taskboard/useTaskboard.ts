@@ -902,7 +902,7 @@ export function useTaskboard(
         } catch (patrolErr) {
           if (patrolErr instanceof AuthEpochStaleError) return false
           if (advancedToQueue) {
-            toast('已加入排队，等待智能体自动接手', 'success')
+            toast('已加入排队，等待专家自动接手', 'success')
             void reconcile()
             return true
           }

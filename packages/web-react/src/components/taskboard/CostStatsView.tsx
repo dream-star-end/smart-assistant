@@ -160,7 +160,7 @@ export function CostStatsView({
     >
       <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
         <p className="text-caption leading-relaxed text-muted">
-          按本地时区（{activeTimeZone}）统计。只统计任务面板里智能体执行的用量，不含你在对话里的模型用量。先看 token；部分模型路线不回传单价，金额只作参考、不代表免费。
+          按本地时区（{activeTimeZone}）统计。只统计任务面板里专家执行的用量，不含你在对话里的模型用量。先看 token；部分模型路线不回传单价，金额只作参考、不代表免费。
         </p>
         <div className="flex flex-col gap-3 border-b border-border/60 pb-4">
           <div className="flex flex-wrap items-center justify-between gap-2">

@@ -122,7 +122,7 @@ const WEBHOOK_TEMPLATES: ReadonlyArray<WebhookTemplateItem> = [
     id: "generic-json",
     title: "通用 JSON 推送 / 快捷指令",
     sourceTag: "iOS 快捷指令 / n8n",
-    description: "任意脚本、iOS 快捷指令或自动化流程 POST 一段 JSON 即可驱动智能体。",
+    description: "任意脚本、iOS 快捷指令或自动化流程 POST 一段 JSON 即可驱动专家。",
     icon: Send,
     kind: "seed",
     seed: {
@@ -623,7 +623,7 @@ export function EventTasksTab({
       const name = shortWebhookName(wh);
       const ok = await confirmDialog({
         title: `删除触发器「${name}」？`,
-        body: "删除后对应的回调链接将立即失效，外部系统推送的事件不再触发智能体。",
+        body: "删除后对应的回调链接将立即失效，外部系统推送的事件不再触发专家。",
         confirmText: "删除",
         danger: true,
       });
@@ -729,7 +729,7 @@ export function EventTasksTab({
             <div>
               <h2 className="text-section font-semibold tracking-tight text-fg">Webhook 触发器</h2>
               <p className="mt-0.5 text-caption text-muted">
-                为外部系统生成专属回调地址，收到 JSON 推送后自动唤醒智能体执行指令。
+                为外部系统生成专属回调地址，收到 JSON 推送后自动唤醒专家执行指令。
               </p>
             </div>
             {webhookList.length > 0 && (
@@ -834,7 +834,7 @@ export function EventTasksTab({
                 <EmptyState
                   icon={Webhook}
                   title="还没有 Webhook 触发器"
-                  hint="创建一个专属回调链接，将 GitHub、监控告警、iOS 快捷指令或 n8n 的事件实时交给智能体处理。"
+                  hint="创建一个专属回调链接，将 GitHub、监控告警、iOS 快捷指令或 n8n 的事件实时交给专家处理。"
                   action={
                     <Button
                       type="button"
@@ -906,7 +906,7 @@ export function EventTasksTab({
                               </span>
                             </div>
 
-                            {/* 状态行：监听中/已暂停 + 安全模式 + 智能体 + 通知方式 */}
+                            {/* 状态行：监听中/已暂停 + 安全模式 + 专家 + 通知方式 */}
                             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-caption">
                               <span
                                 data-webhook-status={enabled ? "active" : "paused"}
@@ -1401,7 +1401,7 @@ export function EventTasksTab({
                 <div className="min-w-0">
                   <div className="text-section font-semibold text-fg">尚未连接外部事件源</div>
                   <p className="mt-1 text-meta leading-relaxed text-muted">
-                    连接知识星球等支持事件触发的插件后，可实现“新主题发布时”“收到新提问时”由智能体自动响应。
+                    连接知识星球等支持事件触发的插件后，可实现“新主题发布时”“收到新提问时”由专家自动响应。
                   </p>
                 </div>
               </div>
