@@ -558,8 +558,6 @@ async function fixtureFor(
   }
   if (method === "POST" && path === "/api/response-rating")
     return json({ ok: true });
-  if (method === "GET" && path === "/api/chatgpt-proxy/access")
-    return json({ enabled: false });
   if (method === "GET" && /^\/api\/sessions\/[^/]+\/inflight-delegates$/.test(path))
     return json({ items: [] });
   if (method === "GET" && /^\/api\/sessions\/[^/]+\/live-frames$/.test(path))

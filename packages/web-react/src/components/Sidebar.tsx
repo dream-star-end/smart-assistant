@@ -321,8 +321,12 @@ export type SidebarProps = {
   onOpenMediaTasks?: () => void;
   /** OCV5-593: shown only when /api/studio/providers answers 200 for this account. */
   onOpenStudio?: () => void;
-  /** 「ChatGPT 直连」面板入口:仅管理员 / 白名单用户且服务端已开启时由 App 传入。 */
-  onOpenChatGptProxy?: () => void;
+  /** 打开产品更新日志弹窗。 */
+  onOpenChangelog?: () => void;
+  /** 最新产品版本号（用于账号菜单等宽版本标签）。 */
+  changelogVersion?: string | null;
+  /** 是否存在未读更新日志。 */
+  changelogHasUnread?: boolean;
   /** @deprecated OCV5-843 已收敛进设置中心「API 接入」分区，保留可选以向后兼容。 */
   onOpenApiAccess?: () => void;
   boardActive?: boolean;
@@ -435,7 +439,9 @@ export const Sidebar = memo(function Sidebar({
   onOpenSites,
   onOpenMediaTasks,
   onOpenStudio,
-  onOpenChatGptProxy,
+  onOpenChangelog,
+  changelogVersion,
+  changelogHasUnread,
   boardActive,
   tasksBadgeCount,
   pluginsBadgeCount,
@@ -918,11 +924,11 @@ export const Sidebar = memo(function Sidebar({
       showAdmin ||
       onOpenMediaTasks ||
       onOpenStudio ||
-      onOpenChatGptProxy ||
       onOpenAccount ||
       onOpenPreferences ||
       onOpenTutorial ||
       onOpenFeedback ||
+      onOpenChangelog ||
       onLogout ||
       (theme && (onSetTheme || onCycleTheme)),
   );
@@ -1715,11 +1721,13 @@ export const Sidebar = memo(function Sidebar({
                       onOpenOrg={onOpenOrg}
                       onOpenStudio={onOpenStudio}
                       onOpenMediaTasks={onOpenMediaTasks}
-                      onOpenChatGptProxy={onOpenChatGptProxy}
                       onOpenAccount={onOpenAccount}
                       onOpenPreferences={onOpenPreferences}
                       onOpenTutorial={onOpenTutorial}
                       onOpenFeedback={onOpenFeedback}
+                      onOpenChangelog={onOpenChangelog}
+                      changelogVersion={changelogVersion}
+                      changelogHasUnread={changelogHasUnread}
                       onLogout={onLogout}
                     />
                   </LazyBoundary>

@@ -9,8 +9,10 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  StatusPill,
 } from "../ui";
 import { AtelierLazyIcon } from "../ui/AtelierLazyIcons";
+import { formatChangelogVersion } from "../../hooks/useChangelog";
 
 const staggerStyle = (i: number) => ({ "--stagger-i": i }) as CSSProperties;
 
@@ -44,11 +46,13 @@ export type AccountMenuContentProps = {
   onOpenOrg?: () => void;
   onOpenStudio?: () => void;
   onOpenMediaTasks?: () => void;
-  onOpenChatGptProxy?: () => void;
   onOpenAccount?: () => void;
   onOpenPreferences?: () => void;
   onOpenTutorial?: () => void;
   onOpenFeedback?: () => void;
+  onOpenChangelog?: () => void;
+  changelogVersion?: string | null;
+  changelogHasUnread?: boolean;
   onLogout?: () => void;
 };
 
@@ -64,19 +68,24 @@ export function AccountMenuContent({
   onOpenOrg,
   onOpenStudio,
   onOpenMediaTasks,
-  onOpenChatGptProxy,
   onOpenAccount,
   onOpenPreferences,
   onOpenTutorial,
   onOpenFeedback,
+  onOpenChangelog,
+  changelogVersion,
+  changelogHasUnread,
   onLogout,
 }: AccountMenuContentProps) {
   const showThemeControl = Boolean(theme && (onSetTheme || onCycleTheme));
   const settingsAction = onOpenPreferences ?? onOpenAccount;
-  const hasPersonalGroup = Boolean(settingsAction || onOpenTutorial || onOpenFeedback);
+  const hasPersonalGroup = Boolean(
+    settingsAction || onOpenTutorial || onOpenFeedback || onOpenChangelog,
+  );
   const hasCreationGroup = Boolean(onOpenStudio || onOpenMediaTasks);
-  const hasAdminAccessGroup = Boolean(onOpenOrg || showAdmin || onOpenChatGptProxy);
+  const hasAdminAccessGroup = Boolean(onOpenOrg || showAdmin);
   const hasBodyGroups = hasPersonalGroup || hasCreationGroup || hasAdminAccessGroup || Boolean(onLogout);
+  const formattedChangelogVersion = formatChangelogVersion(changelogVersion);
 
   const handleSelectTheme = (next: Theme) => {
     if (onSetTheme) {
@@ -255,6 +264,40 @@ export function AccountMenuContent({
           <span className="flex-1 text-body font-medium text-fg">意见反馈</span>
         </DropdownMenuItem>
       )}
+      {onOpenChangelog && (
+        <DropdownMenuItem
+          data-product-control
+          onSelect={onOpenChangelog}
+          style={nextStagger()}
+          className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
+        >
+          <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
+            <AtelierLazyIcon name="changelog" size={16} />
+          </span>
+          <span className="flex-1 text-body font-medium text-fg">更新日志</span>
+          {(formattedChangelogVersion || changelogHasUnread) && (
+            <span className="ml-auto flex shrink-0 items-center gap-1.5">
+              {formattedChangelogVersion && (
+                <span
+                  data-testid="account-menu-changelog-version"
+                  className="font-mono text-micro font-normal tracking-tight tabular-nums text-faint"
+                >
+                  {formattedChangelogVersion}
+                </span>
+              )}
+              {changelogHasUnread && (
+                <StatusPill
+                  tone="running"
+                  variant="dot"
+                  size="sm"
+                  label="有新版本更新"
+                  data-testid="account-menu-changelog-unread"
+                />
+              )}
+            </span>
+          )}
+        </DropdownMenuItem>
+      )}
 
       {hasCreationGroup && hasPersonalGroup && <DropdownMenuSeparator className="my-1.5" />}
       {onOpenStudio && (
@@ -320,19 +363,6 @@ export function AccountMenuContent({
             <span className="flex-1 text-body font-medium text-fg">管理后台</span>
             <ArrowUpRight size={14} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
           </a>
-        </DropdownMenuItem>
-      )}
-      {onOpenChatGptProxy && (
-        <DropdownMenuItem
-          data-product-control
-          onSelect={onOpenChatGptProxy}
-          style={nextStagger()}
-          className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
-        >
-          <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
-            <AtelierLazyIcon name="chatgpt" size={16} />
-          </span>
-          <span className="flex-1 text-body font-medium text-fg">ChatGPT 直连</span>
         </DropdownMenuItem>
       )}
 

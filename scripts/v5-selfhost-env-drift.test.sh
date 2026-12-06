@@ -81,24 +81,24 @@ if bash "$DRIFT" --env "$BASE/nope" --template "$TEMPLATE" >/dev/null 2>&1; then
 else [[ $? == 2 ]] && ok "D5 env 不可读 → 退出 2" || bad "D5 退出码"; fi
 
 # D6 多行引号值/续行里的内容不得被当成键(Codex r1 P1:否则值的片段会进部署日志)
-{ cat "$E"; printf 'OC_CHATGPT_PROXY_TLS_KEY="-----BEGIN-----\nSENTINEL_SECRET_MATERIAL=x\n-----END-----"\n'
+{ cat "$E"; printf 'OC_LEASE_CALLBACK_SECRET="-----BEGIN-----\nSENTINEL_SECRET_MATERIAL=x\n-----END-----"\n'
   printf "OC_JEV_API_KEY='a\nSENTINEL_SINGLE=y'\nOC_WS_MAX_PER_USER=3 \\\nSENTINEL_CONT=z\n"; } >"$E.6"
 out="$(bash "$DRIFT" --env "$E.6" --template "$TEMPLATE")" && [[ "$out" == "ENV_DRIFT missing=0 undeclared=0" && "$out" != *SENTINEL* ]] \
   && ok "D6 多行引号值与续行内容不被当成键" || bad "D6: $out"
 
 # D7 未加引号值中间的引号是普通字符,不得开启跨行(Codex r2 P1)
-{ cat "$E"; printf "OC_JEV_API_KEY=abc'def\nOC_CHATGPT_PROXY_TLS_KEY='first\nSENTINEL_SECRET_MATERIAL=\nlast'\n"; } >"$E.7"
+{ cat "$E"; printf "OC_JEV_API_KEY=abc'def\nOC_LEASE_CALLBACK_SECRET='first\nSENTINEL_SECRET_MATERIAL=\nlast'\n"; } >"$E.7"
 out="$(bash "$DRIFT" --env "$E.7" --template "$TEMPLATE")" && [[ "$out" == "ENV_DRIFT missing=0 undeclared=0" && "$out" != *SENTINEL* ]] \
   && ok "D7 值中间的引号不开启跨行;其后的多行引号值仍整体跳过" || bad "D7: $out"
 
 # D8 引号闭合后的再一段引号、注释里的反斜杠续行、引号后的续行(Codex r3 P1;systemd env-file.c 语义)
-{ cat "$E"; printf "OC_CHATGPT_PROXY_TLS_KEY='first' 'second\nSENTINEL_SECRET_MATERIAL=\nlast'\n"
+{ cat "$E"; printf "OC_LEASE_CALLBACK_SECRET='first' 'second\nSENTINEL_SECRET_MATERIAL=\nlast'\n"
   printf '# comment continues \\\nSENTINEL_IN_COMMENT=x\nOC_JEV_API_KEY="a" \\\nSENTINEL_CONT2=y\n'; } >"$E.8"
 out="$(bash "$DRIFT" --env "$E.8" --template "$TEMPLATE")" && [[ "$out" == "ENV_DRIFT missing=0 undeclared=0" && "$out" != *SENTINEL* ]] \
   && ok "D8 多段引号、注释续行、引号后续行都不产生键" || bad "D8: $out"
 
 # D9 CRLF:反斜杠+CR 是续行,单引号值跨 CRLF 行;值片段不得被当成键(Codex P1:通用换行会改变续行边界)
-{ cat "$E"; printf 'OC_JEV_API_KEY=abc\\\r\nOC_CHATGPT_PROXY_TLS_KEY='"'"'first\r\nSENTINEL_SECRET_MATERIAL=x\r\nlast'"'"'\r\n'; } >"$E.9"
+{ cat "$E"; printf 'OC_JEV_API_KEY=abc\\\r\nOC_LEASE_CALLBACK_SECRET='"'"'first\r\nSENTINEL_SECRET_MATERIAL=x\r\nlast'"'"'\r\n'; } >"$E.9"
 out="$(bash "$DRIFT" --env "$E.9" --template "$TEMPLATE")" && [[ "$out" == "ENV_DRIFT missing=0 undeclared=0" && "$out" != *SENTINEL* ]] \
   && ok "D9 CRLF 续行与跨行单引号值不产生键" || bad "D9: $out"
 

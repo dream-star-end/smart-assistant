@@ -166,7 +166,6 @@ export function handleCutoverControlRequest(
         containerLinkEnabled: Boolean(deps.getContainerLinkEnabled?.()),
         activeExternalApi: snap.activeExternalApi,
         activeCursorExternal: snap.activeCursorExternal,
-        activeChatgptProxy: snap.activeChatgptProxy,
         activeMuse: snap.activeMuse,
         activeBrowserWs,
         nonSurvivableInFlight: snap.nonSurvivableInFlight,

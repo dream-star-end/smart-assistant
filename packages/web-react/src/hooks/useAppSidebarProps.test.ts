@@ -42,7 +42,8 @@ function makeInput(overrides?: Partial<AppSidebarPropsInput>): AppSidebarPropsIn
     inboxUnreadCount: 0,
     mediaTasksAvailable: false,
     studioAvailable: false,
-    chatGptProxyEnabled: false,
+    changelogVersion: "1.0.0.1",
+    changelogHasUnread: false,
     liveTerminal: () => undefined,
     sessionNeedsYou: () => null,
     unreadIds: new Set(),
@@ -79,7 +80,7 @@ function makeInput(overrides?: Partial<AppSidebarPropsInput>): AppSidebarPropsIn
     openManage: vi.fn(),
     openTutorial: vi.fn(),
     setMediaTasksOpen: vi.fn(),
-    setChatGptProxyOpen: vi.fn(),
+    setChangelogOpen: vi.fn(),
     openOrg: vi.fn(),
     setCreateProjectFrom: vi.fn(),
     setProjectArchiveOpen: vi.fn(),
@@ -137,5 +138,23 @@ describe("buildAppSidebarProps（A-P1-2 / A-P1-3）", () => {
     );
     expect(demoProps.tasksBadgeCount).toBe(0);
     expect(demoProps.pluginsBadgeCount).toBe(0);
+  });
+
+  it("透传更新日志版本号、未读标记与打开回调（触发时先收起移动端抽屉）", () => {
+    const setMobileNavOpen = vi.fn();
+    const setChangelogOpen = vi.fn();
+    const props = buildAppSidebarProps(
+      makeInput({
+        changelogVersion: "1.0.0.2",
+        changelogHasUnread: true,
+        setMobileNavOpen,
+        setChangelogOpen,
+      }),
+    );
+    expect(props.changelogVersion).toBe("1.0.0.2");
+    expect(props.changelogHasUnread).toBe(true);
+    props.onOpenChangelog?.();
+    expect(setMobileNavOpen).toHaveBeenCalledWith(false);
+    expect(setChangelogOpen).toHaveBeenCalledWith(true);
   });
 });

@@ -218,8 +218,7 @@
     "packages/commercial/src/minimax/**",
     "packages/commercial/src/grok/**",
     "packages/commercial/src/cursor/**",
-    "packages/commercial/src/codex-auth/**",
-    "packages/commercial/src/chatgptProxy/**"
+    "packages/commercial/src/codex-auth/**"
    ],
    "scope": [
     "master",
@@ -1331,7 +1330,7 @@
     "packages/web-react/src/components/settings/**",
     "packages/web-react/src/components/SettingsCenter.tsx",
     "packages/web-react/src/components/payment/**",
-    "packages/web-react/src/components/ChatGptProxyDialog.tsx",
+    "packages/web-react/src/components/ChangelogDialog.tsx",
     "packages/web-react/src/components/AuthGate.tsx",
     "packages/web-react/src/components/AgentGate.tsx",
     "packages/web-react/src/components/AccountSwitchNotice.tsx",

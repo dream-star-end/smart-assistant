@@ -71,9 +71,6 @@ import { PLATFORM_AUX_MODEL_IDS, type ModelCatalogCache } from "../billing/model
 import { getModelCatalogCache, peekModelCatalogCache } from "../billing/modelCatalogRuntime.js";
 import type { PreCheckRedis } from "../billing/preCheck.js";
 import { createRemoteNativeTurnFinance } from "../billing/remoteNativeTurnBilling.js";
-import { ChatGptProxyCredentialStore } from "../chatgptProxy/credentials.js";
-import { getChatGptProxyFlagSnapshot, readChatGptProxyEnv } from "../chatgptProxy/flags.js";
-import { createChatGptProxyServer, type ChatGptProxyServer } from "../chatgptProxy/server.js";
 import {
   deleteRemoteCodexContainerAuth,
   putRemoteCodexContainerAuth,
@@ -90,7 +87,6 @@ import {
 } from "../compute-pool/nodeAgentClient.js";
 import * as computeQueries from "../compute-pool/queries.js";
 import type { CommercialConfig } from "../config.js";
-import { defaultCutoverInFlightTracker } from "../deploy/cutoverReadiness.js";
 import { getPool } from "../db/index.js";
 import type { DispatchAdmissionBackend } from "../db/pgSessionsBackend.js";
 import { tx } from "../db/queries.js";
@@ -100,7 +96,6 @@ import {
   makeEnginePreheatPreparation,
 } from "../dispatch/enginePreheatPreparation.js";
 import type { assertFlavorIdentity } from "../flavor/assertFlavor.js";
-import type { ChatGptProxyHttpDeps } from "../http/chatgptProxy.js";
 import { HttpError } from "../http/util.js";
 import { rootLogger } from "../logging/logger.js";
 import { isInMaintenance } from "../middleware/maintenanceMode.js";
@@ -733,44 +728,6 @@ export function wireRemoteMuxDeps(): void {
   console.log("[commercial] sshMux remote deps wired");
 }
 
-function initOptionalChatGptProxy(deps: { runtimeChannel: string; v3Deps: V3SupervisorDeps | undefined }): {
-  chatgptProxyServer: ChatGptProxyServer | undefined; chatgptProxyHttp: ChatGptProxyHttpDeps | undefined;
-} {
-  const cgpEnv = readChatGptProxyEnv();
-  if (!cgpEnv.enabled || deps.runtimeChannel !== "v5" || !deps.v3Deps) return { chatgptProxyServer: undefined, chatgptProxyHttp: undefined };
-  if (cgpEnv.configError || !cgpEnv.upstream) {
-    rootLogger.error("[commercial] chatgpt proxy disabled: bad config", { error: cgpEnv.configError ?? "no upstream" });
-    return { chatgptProxyServer: undefined, chatgptProxyHttp: undefined };
-  }
-  try {
-    const cgpLogger = rootLogger.child({ subsys: "commercial", module: "chatgptProxy" });
-    const pool = deps.v3Deps.pool;
-    const credentials = new ChatGptProxyCredentialStore(pool);
-    const chatgptProxyServer = createChatGptProxyServer({
-      publicHost: cgpEnv.publicHost, port: cgpEnv.port, tlsCertPath: cgpEnv.tlsCertPath, tlsKeyPath: cgpEnv.tlsKeyPath, upstream: cgpEnv.upstream,
-      verifyCredential: (uid, secret) => credentials.verify(uid, secret),
-      resolveUserRole: async (uid) => {
-        const r = await pool.query<{ role: string }>(`SELECT role FROM users WHERE id = $1::bigint AND status = 'active' LIMIT 1`, [uid]);
-        const role = r.rows[0]?.role;
-        return role === "admin" || role === "user" ? role : null;
-      },
-      getEntitlement: async () => { const snap = await getChatGptProxyFlagSnapshot(); return { assembled: snap.assembled, allowlist: snap.allowlist }; },
-      onTunnelUsed: (uid) => credentials.touchLastUsed(uid),
-      logger: cgpLogger,
-    });
-    const chatgptProxyHttp: ChatGptProxyHttpDeps = {
-      publicHost: cgpEnv.publicHost, port: cgpEnv.port, credentials, getFlags: () => getChatGptProxyFlagSnapshot(),
-    };
-    chatgptProxyServer.listenWithRetry();
-    defaultCutoverInFlightTracker.setChatgptProxyTunnelsGetter(() => chatgptProxyServer.activeTunnels());
-    rootLogger.info(`[commercial] ChatGPT direct-connect proxy ENABLED on ${cgpEnv.publicHost}:${cgpEnv.port}`);
-    return { chatgptProxyServer, chatgptProxyHttp };
-  } catch (err) {
-    rootLogger.error("[commercial] chatgpt proxy disabled: init failed", { error: err instanceof Error ? err.message : String(err) });
-    return { chatgptProxyServer: undefined, chatgptProxyHttp: undefined };
-  }
-}
-
 export function buildContainerHelpersAndPreview(deps: {
   env: NodeJS.ProcessEnv; runtimeChannel: string; v3Deps: V3SupervisorDeps | undefined; agentRuntimeDocker: Docker | undefined;
   artifactBlobStore?: LocalCasArtifactBlobStore; bridgeSecret: string | undefined; loadUserModelAuthz: ReturnType<typeof makeLoadUserModelAuthz>;
@@ -960,11 +917,6 @@ export function buildContainerHelpersAndPreview(deps: {
     getBlobStore: resolveActiveCasStore,
   });
 
-  const { chatgptProxyServer, chatgptProxyHttp } = initOptionalChatGptProxy({
-    runtimeChannel: deps.runtimeChannel,
-    v3Deps: deps.v3Deps,
-  });
-
   return {
     sharedEnsureRunning,
     ensureContainerEndpointReady,
@@ -973,8 +925,6 @@ export function buildContainerHelpersAndPreview(deps: {
     prewarmContainer,
     userMediaResolver,
     pushRemoteHostUpload,
-    chatgptProxyServer,
-    chatgptProxyHttp,
   };
 }
 

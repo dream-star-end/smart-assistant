@@ -2,7 +2,7 @@
  * settings 模块视觉审计场景(OCV5 v5 个人版审计 · A·settings)。
  *
  * 覆盖:设置中心七分区(账户/用量/偏好/快捷键/反馈;API 接入与关于分别复用 scenes-api-access /
- * scenes-workspace 既有场景)、订阅弹层、ChatGPT 直连向导、虎皮椒支付入口 + 待确认订单恢复条、
+ * scenes-workspace 既有场景)、订阅弹层、虎皮椒支付入口 + 待确认订单恢复条、
  * 组织中心五分区 + 创建向导、组织充值 / 订阅弹层。
  *
  * 全部数据走 api-stub 场景表;金额 / 积分按生产契约保持字符串大数。
@@ -10,7 +10,6 @@
  */
 import { useEffect } from 'react'
 
-import { ChatGptProxyDialog } from '../../src/components/ChatGptProxyDialog'
 import { OrgCenter } from '../../src/components/OrgCenter'
 import { SettingsCenter, type SettingsSection } from '../../src/components/SettingsCenter'
 import { InvoicesTab } from '../../src/components/org/InvoicesTab'
@@ -1179,27 +1178,6 @@ export const settingsScenes: Scene[] = [
     viewports: ['desktop', 'mobile'],
     api: accountApi,
     render: () => <SubscriptionDialog open auth={auth} onClose={noop} onPaid={noop} />,
-  },
-  {
-    id: 'settings-chatgpt-proxy',
-    label: 'ChatGPT 直连向导(已有凭据)',
-    group: '工作区',
-    viewports: ['desktop', 'mobile'],
-    api: {
-      getChatGptProxyAccess: async () => ({
-        enabled: true,
-        proxyHost: 'proxy.example.openclaude.dev',
-        proxyPort: 8443,
-        pacUrl: 'https://proxy.example.openclaude.dev/pac/u-paid.pac',
-        homeUrl: 'https://chatgpt.com/',
-        username: 'u-paid',
-        hasCredential: true,
-        createdAt: '2026-09-01T08:00:00Z',
-        rotatedAt: '2026-09-10T08:00:00Z',
-        lastUsedAt: '2026-09-15T12:00:00Z',
-      }),
-    },
-    render: () => <ChatGptProxyDialog open onOpenChange={noop} auth={auth} />,
   },
   {
     id: 'payment-hupijiao-entry',

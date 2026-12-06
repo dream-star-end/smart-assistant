@@ -301,11 +301,7 @@ import {
   handleUpdateMyApiKey,
 } from './apiKeyAdmin.js'
 import { getBearerToken, getSessionCookieToken } from './authHelpers.js'
-import {
-  handleGetChatGptProxyAccess,
-  handleIssueChatGptProxyCredential,
-  handleRevokeChatGptProxyCredential,
-} from './chatgptProxy.js'
+import { handleGetPublicChangelog } from './changelog.js'
 import { handleClientErrorReport } from './clientErrors.js'
 import {
   handleCreateContainerPreviewTicket,
@@ -945,6 +941,8 @@ export function buildCommercialRoutes(deps: CommercialHttpDeps): Route[] {
     { method: ANY_METHOD, path: '/api/plugins', handler: dispatchPluginsRoute },
     { method: ANY_METHOD, pathPrefix: '/api/plugins/', handler: dispatchPluginsRoute },
     { method: 'GET', path: '/api/public/config', handler: handleGetPublicConfig },
+    { method: 'GET', path: '/api/public/changelog', handler: handleGetPublicChangelog },
+    { method: 'GET', path: '/api/changelog', handler: handleGetPublicChangelog },
     { method: 'GET', path: '/api/public/models', handler: handleListPublicModels },
     // V3 Phase 2 Task 2F: 容器/前端按 spec 用 /api/models;沿用 /api/public/models 同一 handler
     { method: 'GET', path: '/api/models', handler: handleListPublicModels },
@@ -972,10 +970,6 @@ export function buildCommercialRoutes(deps: CommercialHttpDeps): Route[] {
     { method: 'POST', path: '/api/container-preview/ticket', handler: handleCreateContainerPreviewTicket },
     { method: 'POST', path: '/api/container-preview/heartbeat', handler: handleHeartbeatContainerPreview },
     { method: 'POST', path: '/api/container-preview/revoke', handler: handleRevokeContainerPreview },
-    // ChatGPT 直连代理(管理员 + system_settings 白名单)。凭据明文只在 POST 时返回一次。
-    { method: 'GET', path: '/api/chatgpt-proxy/access', handler: handleGetChatGptProxyAccess },
-    { method: 'POST', path: '/api/chatgpt-proxy/credential', handler: handleIssueChatGptProxyCredential },
-    { method: 'DELETE', path: '/api/chatgpt-proxy/credential', handler: handleRevokeChatGptProxyCredential },
     // ── 用户共建教程：公开目录 + 登录投稿 + 快照 + 管理审核 ──
     // approved 目录/详情允许匿名读取；投稿/我的/撤回要求浏览器用户 JWT；管理员审核
     // 由 requireAdminVerifyDb 再核验数据库角色。/api/tutorials 与 blob/embed
@@ -1747,12 +1741,12 @@ export const COMMERCIAL_ROUTE_PREFIXES: readonly string[] = [
     '/api/auth/',
     '/api/me',
     '/api/public/',
+    '/api/changelog',
     '/api/models', // V3 2F: alias of /api/public/models, GET only
     '/api/payment/',
     '/api/subscription/',
     '/api/agent/',
     '/api/container-preview/',
-    '/api/chatgpt-proxy/',
     '/api/admin/',
     // 企业版(P3.1)org 管理面。匹配 exact `/api/org` 与 prefix `/api/org/*`。
     // 注:BLOCKED_FOR_USER_RULES 不含 /api/org,BRIDGE 白名单也不含 → 容器无法代理,
@@ -1914,6 +1908,8 @@ export function createCommercialHandler(
     const isAllowlistForMaintenance =
       path.startsWith('/api/admin/') ||
       path === '/api/public/config' ||
+      path === '/api/public/changelog' ||
+      path === '/api/changelog' ||
       path === '/api/auth/logout' ||
       path === '/api/auth/refresh' ||
       // 切片②ⓐ:codex 修复回调不受维护期闸门约束 —— 维护期正是需要自愈进行/收尾的时候,

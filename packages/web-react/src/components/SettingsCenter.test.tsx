@@ -345,6 +345,24 @@ test('关于页显示构建号与法务入口（构建号不用 oc-kbd，法务�
   }
 })
 
+test('关于页展示产品版本并支持点击「查看更新日志」关闭设置并打开更新日志', () => {
+  const onClose = vi.fn()
+  const onOpenChangelog = vi.fn()
+  render(
+    <SettingsCenter
+      {...base}
+      onClose={onClose}
+      initialSection="about"
+      changelogVersion="1.0.0.1"
+      onOpenChangelog={onOpenChangelog}
+    />,
+  )
+  expect(screen.getByTestId('about-product-version')).toHaveTextContent('v1.0.0.1')
+  fireEvent.click(screen.getByRole('button', { name: '查看更新日志' }))
+  expect(onClose).toHaveBeenCalledTimes(1)
+  expect(onOpenChangelog).toHaveBeenCalledTimes(1)
+})
+
 test('开发者 API 仅对管理员可见：普通用户隐藏入口且深链降级到账户页', async () => {
   const first = render(<SettingsCenter {...base} initialSection="api-access" />)
   expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent('账户')

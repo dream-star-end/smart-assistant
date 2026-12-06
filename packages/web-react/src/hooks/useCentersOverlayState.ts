@@ -236,7 +236,7 @@ function usePanelToggleStates(urlRoute: AppUrlRouteInit, initialSettingsMemory =
   const [paletteOpen, setPaletteOpen] = useState(false);
   const paletteMounted = useMountedOnceFlag(paletteOpen);
   const [mediaTasksOpen, setMediaTasksOpen] = useState(false);
-  const [chatGptProxyOpen, setChatGptProxyOpen] = useState(false);
+  const [changelogOpen, setChangelogOpen] = useState(false);
   const [repoModalOpen, setRepoModalOpen] = useState(false);
   const repoModalMounted = useMountedOnceFlag(repoModalOpen);
   const [manageAutoAuthorizePluginSlug, setManageAutoAuthorizePluginSlug] = useState<string | null>(null);
@@ -250,7 +250,7 @@ function usePanelToggleStates(urlRoute: AppUrlRouteInit, initialSettingsMemory =
     messageFeedback, setMessageFeedback,
     messageFeedbackTriggerRef, messageFeedbackMounted, inboxOpen, setInboxOpen, inboxMounted,
     findOpen, setFindOpen, shareOpen, setShareOpen, paletteOpen, setPaletteOpen, paletteMounted,
-    mediaTasksOpen, setMediaTasksOpen, chatGptProxyOpen, setChatGptProxyOpen,
+    mediaTasksOpen, setMediaTasksOpen, changelogOpen, setChangelogOpen,
     repoModalOpen, setRepoModalOpen, repoModalMounted,
     manageAutoAuthorizePluginSlug, setManageAutoAuthorizePluginSlug,
     orgOpen, setOrgOpen, orgSection, setOrgSection,
@@ -330,6 +330,7 @@ export function useCentersOverlayState(
       panels.setSettingsOpen(false);
       panels.setSubscribeOpenSignal(0);
       panels.setMediaTasksOpen(false);
+      panels.setChangelogOpen(false);
       clearLiveMediaJobs();
       panels.setManageAutoAuthorizePluginSlug(null);
       panels.setOrgOpen(false);
@@ -337,7 +338,7 @@ export function useCentersOverlayState(
     },
     [
       composer.consumeGoalIntent, panels.setContainerPreviewUrl, panels.setSettingsOpen, panels.setSubscribeOpenSignal,
-      panels.setMediaTasksOpen, panels.setManageAutoAuthorizePluginSlug, panels.setOrgOpen,
+      panels.setMediaTasksOpen, panels.setChangelogOpen, panels.setManageAutoAuthorizePluginSlug, panels.setOrgOpen,
       tutorial.setTutorialOpen,
     ],
   );

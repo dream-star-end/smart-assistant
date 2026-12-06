@@ -13,6 +13,7 @@ import { createRetryableLazy } from "./ui/retryableLazy";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import type { Agent } from "../lib/agents";
 import type { PrefsView } from "../lib/modelPreferences";
+import type { ChangelogResponse } from "../lib/api";
 import type { AuthSession, ChatProject, DeletedChatProject, InboxUnreadByCategory, ProjectAsset, PublicModel, RepoSelection, Session, SessionSearchHit, User } from "../lib/types";
 import type { SessionNeedsYouKind } from "../lib/sessionStatus";
 import type { UseChatSocket } from "../hooks/useChatSocket";
@@ -82,8 +83,8 @@ export function mediaTaskContinuationDraft(
 
 const ShareDialog = createRetryableLazy(() => import("./ShareDialog").then((m) => ({ default: m.ShareDialog })));
 
-const ChatGptProxyDialog = createRetryableLazy(() =>
-  import("./ChatGptProxyDialog").then((m) => ({ default: m.ChatGptProxyDialog })),
+const ChangelogDialog = createRetryableLazy(() =>
+  import("./ChangelogDialog").then((m) => ({ default: m.ChangelogDialog })),
 );
 
 const GithubRepoModal = createRetryableLazy(() =>
@@ -105,8 +106,12 @@ export type AppDialogsProps = {
   authed: boolean;
   boardOpen: boolean;
   chat: UseChatSocket;
-  chatGptProxyEnabled: boolean;
-  chatGptProxyOpen: boolean;
+  changelogData: ChangelogResponse | null;
+  changelogLoading: boolean;
+  changelogError: string | null;
+  changelogVersion: string | null;
+  changelogOpen: boolean;
+  reloadChangelog: () => void;
   chatViewActiveId: string | undefined;
   createProject: (input: CreateProjectInput) => Promise<ChatProject | null>;
   createProjectFrom: { sessionId?: string | undefined; title?: string | undefined; } | null;
@@ -171,7 +176,7 @@ export type AppDialogsProps = {
   setBoardOpen: (open: boolean) => void;
   setBoardOpenState: React.Dispatch<React.SetStateAction<boolean>>;
   setChatError: React.Dispatch<React.SetStateAction<ChatError | null>>;
-  setChatGptProxyOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setChangelogOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; } | null>>;
   setCreateProjectFrom: React.Dispatch<React.SetStateAction<{ sessionId?: string | undefined; title?: string | undefined; } | null>>;
   setDraftProject: (projectId: string | null) => void;
@@ -229,8 +234,12 @@ export function AppDialogs({
   authed,
   boardOpen,
   chat,
-  chatGptProxyEnabled,
-  chatGptProxyOpen,
+  changelogData,
+  changelogLoading,
+  changelogError,
+  changelogVersion,
+  changelogOpen,
+  reloadChangelog,
   chatViewActiveId,
   createProject,
   createProjectFrom,
@@ -295,7 +304,7 @@ export function AppDialogs({
   setBoardOpen,
   setBoardOpenState,
   setChatError,
-  setChatGptProxyOpen,
+  setChangelogOpen,
   setComposerPrefill,
   setCreateProjectFrom,
   setDraftProject,
@@ -382,6 +391,8 @@ export function AppDialogs({
                   }
             }
             onOpenHelp={demo ? undefined : openTutorial}
+            changelogVersion={changelogVersion}
+            onOpenChangelog={() => setChangelogOpen(true)}
             onOpenRepo={demo ? undefined : openRepo}
             onOpenProjectSettings={() => {
               const pid = sessions.find((s) => s.id === activeId)?.projectId;
@@ -693,9 +704,16 @@ export function AppDialogs({
         </LazyBoundary>
       )}
 
-      {!demo && auth && chatGptProxyEnabled && chatGptProxyOpen && (
+      {changelogOpen && (
         <LazyBoundary fallback={<DialogFallback />}>
-          <ChatGptProxyDialog open={chatGptProxyOpen} auth={auth} onOpenChange={setChatGptProxyOpen} />
+          <ChangelogDialog
+            open={changelogOpen}
+            onOpenChange={setChangelogOpen}
+            data={changelogData}
+            loading={changelogLoading}
+            error={changelogError}
+            onRetry={reloadChangelog}
+          />
         </LazyBoundary>
       )}
 

@@ -7,12 +7,11 @@
  */
 import type { ServerResponse } from "node:http";
 
-export type NonSurvivableKind = "externalApi" | "cursorExternal" | "chatgptProxy" | "muse";
+export type NonSurvivableKind = "externalApi" | "cursorExternal" | "muse";
 
 export interface CutoverInFlightSnapshot {
   activeExternalApi: number;
   activeCursorExternal: number;
-  activeChatgptProxy: number;
   activeMuse: number;
   nonSurvivableInFlight: number;
   fencing: boolean;
@@ -21,8 +20,6 @@ export interface CutoverInFlightSnapshot {
 export interface CutoverInFlightTracker {
   /** Increment in-flight count; returned release() is strictly idempotent. */
   begin(kind: NonSurvivableKind, res?: Pick<ServerResponse, "once">): () => void;
-  /** Optional live tunnel count provider for ChatGPT CONNECT proxy. */
-  setChatgptProxyTunnelsGetter(getter: (() => number) | null): void;
   /** Authoritative provider for open non-durable Muse jobs (replaces HTTP polling count). */
   setMuseJobsGetter(getter: (() => number) | null): void;
   /** Toggle cutover admission fence: rejects new non-survivable work while letting active work finish. */
@@ -36,10 +33,8 @@ export function createCutoverInFlightTracker(): CutoverInFlightTracker {
   const counts: Record<NonSurvivableKind, number> = {
     externalApi: 0,
     cursorExternal: 0,
-    chatgptProxy: 0,
     muse: 0,
   };
-  let chatgptTunnelsGetter: (() => number) | null = null;
   let museJobsGetter: (() => number) | null = null;
   let fencing = false;
 
@@ -58,9 +53,6 @@ export function createCutoverInFlightTracker(): CutoverInFlightTracker {
       }
       return release;
     },
-    setChatgptProxyTunnelsGetter(getter) {
-      chatgptTunnelsGetter = getter;
-    },
     setMuseJobsGetter(getter) {
       museJobsGetter = getter;
     },
@@ -71,28 +63,23 @@ export function createCutoverInFlightTracker(): CutoverInFlightTracker {
       return fencing;
     },
     snapshot() {
-      const tunnelCount = chatgptTunnelsGetter ? Math.max(0, chatgptTunnelsGetter()) : 0;
       const museJobCount = museJobsGetter ? Math.max(0, museJobsGetter()) : 0;
       const activeExternalApi = counts.externalApi;
       const activeCursorExternal = counts.cursorExternal;
-      const activeChatgptProxy = counts.chatgptProxy + tunnelCount;
       const activeMuse = counts.muse + museJobCount;
       return {
         activeExternalApi,
         activeCursorExternal,
-        activeChatgptProxy,
         activeMuse,
         nonSurvivableInFlight:
-          activeExternalApi + activeCursorExternal + activeChatgptProxy + activeMuse,
+          activeExternalApi + activeCursorExternal + activeMuse,
         fencing,
       };
     },
     reset() {
       counts.externalApi = 0;
       counts.cursorExternal = 0;
-      counts.chatgptProxy = 0;
       counts.muse = 0;
-      chatgptTunnelsGetter = null;
       museJobsGetter = null;
       fencing = false;
     },

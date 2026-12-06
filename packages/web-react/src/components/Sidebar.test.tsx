@@ -377,21 +377,31 @@ describe("Sidebar 会话列表", () => {
     expect(updatedBadge).not.toHaveAttribute("data-unread-scope");
   });
 
-  it("「ChatGPT 直连」只在 App 传入回调时出现在账号菜单的「管理与接入」分组，未授权不渲染", () => {
-    renderSidebar({ onOpenAccount: () => {}, onOpenMediaTasks: () => {} });
+  it("账号菜单在「意见反馈」正下方展示「更新日志」（含版本号与未读提示），且不再含代理直连入口", () => {
+    const onOpenChangelog = vi.fn();
+    renderSidebar({
+      onOpenAccount: () => {},
+      onOpenFeedback: () => {},
+      onOpenChangelog,
+      changelogVersion: "1.0.0.1",
+      changelogHasUnread: true,
+    });
     openAccountMenu();
-    expect(screen.queryByRole("menuitem", { name: "ChatGPT 直连" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /直连/ })).toBeNull();
     expect(screen.queryByText("管理与接入")).toBeNull();
-    cleanup();
 
-    const onOpenChatGptProxy = vi.fn();
-    renderSidebar({ onOpenAccount: () => {}, onOpenChatGptProxy });
-    openAccountMenu();
-    expect(screen.getByText("管理与接入")).toBeInTheDocument();
-    const item = screen.getByRole("menuitem", { name: "ChatGPT 直连" });
-    expect(item).toHaveAttribute("data-product-control");
-    fireEvent.click(item);
-    expect(onOpenChatGptProxy).toHaveBeenCalledTimes(1);
+    const items = screen.getAllByRole("menuitem");
+    const feedbackIdx = items.findIndex((el) => el.textContent?.includes("意见反馈"));
+    const changelogIdx = items.findIndex((el) => el.textContent?.includes("更新日志"));
+    expect(feedbackIdx).toBeGreaterThanOrEqual(0);
+    expect(changelogIdx).toBe(feedbackIdx + 1);
+
+    const changelogItem = items[changelogIdx];
+    expect(within(changelogItem).getByTestId("account-menu-changelog-version")).toHaveTextContent("v1.0.0.1");
+    expect(within(changelogItem).getByRole("img", { name: "有新版本更新" })).toBeInTheDocument();
+
+    fireEvent.click(changelogItem);
+    expect(onOpenChangelog).toHaveBeenCalledTimes(1);
   });
 
   it("「API 接入」已收敛至设置中心，账号菜单不再重复外置（即使传入兼容 prop onOpenApiAccess）", () => {

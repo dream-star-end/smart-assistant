@@ -22,5 +22,6 @@ test('api domain parts are disjoint and exposed on api by reference', () => {
   expect(api.modelSwitchCost).toBeTypeOf("function")
   expect(api.getMemoryContext).toBeTypeOf("function")
   expect(api.batchDeleteMemoryFiles).toBeTypeOf("function")
-  expect(Object.keys(api)).toHaveLength(279)
+  expect(api.getChangelog).toBeTypeOf("function")
+  expect(Object.keys(api)).toHaveLength(277)
 })

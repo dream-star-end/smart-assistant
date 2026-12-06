@@ -89,6 +89,7 @@ import { useAppWorkspaceState } from "./hooks/useAppWorkspaceState";
 import { useArchiveScrollPagination } from "./hooks/useArchiveScrollPagination";
 import { useAuth } from "./hooks/useAuth";
 import { useBackgroundTurn } from "./hooks/useBackgroundTurn";
+import { useChangelog } from "./hooks/useChangelog";
 import {
   useCentersOverlayState,
   useDetailPaneState,
@@ -324,12 +325,21 @@ export function App() {
   }, [authed, demo]);
 
   const publicFlags = usePublicConfigFlags({ demo, authed, tutorialOpen: overlays.tutorialOpen });
-  const disableChatGptProxy = useCallback(() => overlays.setChatGptProxyOpen(false), [overlays.setChatGptProxyOpen]);
+  const changelog = useChangelog({
+    demo,
+    userId: user?.id ?? null,
+    enabled: authed || overlays.changelogOpen,
+  });
+  useEffect(() => {
+    if (overlays.changelogOpen && changelog.latestVersion) {
+      changelog.markSeen(changelog.latestVersion);
+    }
+  }, [overlays.changelogOpen, changelog.latestVersion, changelog.markSeen]);
   const openContainerPreview = useCallback((url: string) => overlays.setContainerPreviewUrl(url), [overlays.setContainerPreviewUrl]);
   const featureProbes = useFeatureCapabilityProbes({
     demo, userId: user?.id ?? null, signedIn: !!user, auth, authRef, authed,
     studioAvailableHint: user?.studioAvailable, toast,
-    onDisableChatGptProxy: disableChatGptProxy, onOpenContainerPreview: openContainerPreview,
+    onOpenContainerPreview: openContainerPreview,
   });
 
   const interrupt = useCallback(() => {
@@ -931,7 +941,9 @@ export function App() {
     demo, user, sessions, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, projects,
     collapsedProjectIds: chatProjects.collapsedIds, models, theme, setTheme, cycle, chat,
     inboxUnreadCount: inbox.unreadCount, inboxUnreadByCategory: inbox.unreadByCategory, pluginsAlertCount, mediaTasksAvailable: featureProbes.mediaTasksAvailable,
-    studioAvailable: featureProbes.studioAvailable, chatGptProxyEnabled: featureProbes.chatGptProxyEnabled,
+    studioAvailable: featureProbes.studioAvailable,
+    changelogVersion: changelog.latestVersion,
+    changelogHasUnread: changelog.hasUnread,
     liveTerminal, sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
     onMarkRead: unreadSessions.markRead, sidebarWidth, hasMoreSessions: sessionList.hasMoreSessions,
     loadingMoreSessions: sessionList.loadingMoreSessions, loadMoreError: sessionList.loadMoreError,
@@ -941,7 +953,7 @@ export function App() {
     openSettings: navActions.openSettings, setInboxOpen: overlays.setInboxOpen, logout,
     openManage: navActions.openManage,
     openTutorial: navActions.openTutorial, setMediaTasksOpen: overlays.setMediaTasksOpen,
-    setChatGptProxyOpen: overlays.setChatGptProxyOpen, openOrg: navActions.openOrg,
+    setChangelogOpen: overlays.setChangelogOpen, openOrg: navActions.openOrg,
     setCreateProjectFrom: projectOverlays.setCreateProjectFrom,
     setProjectArchiveOpen: projectOverlays.setProjectArchiveOpen,
     setProjectSettings: projectOverlays.setProjectSettings,
@@ -1127,7 +1139,7 @@ export function App() {
           onClearExpertTeam: () => setActiveExpertTeam(null),
           overlays, projectOverlays, modelCollab,
           chatProjects, sessionList, navActions, palette,
-          chatGptProxyEnabled: featureProbes.chatGptProxyEnabled, gated, openSites, openExperts, swarmUi,
+          changelog, gated, openSites, openExperts, swarmUi,
           swarmSupported, swarmMode, toggleSwarmMode: () => toggleSwarmMode(), handleCompactSession,
         })}
         openLibrary={demo ? undefined : openLibrary}

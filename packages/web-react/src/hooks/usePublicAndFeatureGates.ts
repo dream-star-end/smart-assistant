@@ -95,7 +95,6 @@ export function useFeatureCapabilityProbes(input: {
   /** 服务端 /api/me 或登录态下发的 studio 可用性提示；明确 false 时跳过 probeStudio 避免首屏 404。 */
   studioAvailableHint?: boolean;
   toast: ToastFn;
-  onDisableChatGptProxy: () => void;
   onOpenContainerPreview: (url: string) => void;
 }) {
   const {
@@ -107,11 +106,9 @@ export function useFeatureCapabilityProbes(input: {
     authed,
     studioAvailableHint,
     toast,
-    onDisableChatGptProxy,
     onOpenContainerPreview,
   } = input;
   const [mediaTasksAvailable, setMediaTasksAvailable] = useState<boolean | null>(null);
-  const [chatGptProxyEnabled, setChatGptProxyEnabled] = useState(false);
   const [studioAvailable, setStudioAvailable] = useState(false);
 
   const serverFeatures = useServerFeatures(demo ? null : auth, demo);
@@ -155,19 +152,5 @@ export function useFeatureCapabilityProbes(input: {
     return () => { cancelled = true; };
   }, [demo, userId, authRef, resolvedStudioHint]);
 
-  useEffect(() => {
-    if (!mediaGateEnabled) {
-      setChatGptProxyEnabled(false);
-      onDisableChatGptProxy();
-      return;
-    }
-    let cancelled = false;
-    api
-      .getChatGptProxyAccess(authRef.current)
-      .then((access) => { if (!cancelled) setChatGptProxyEnabled(access.enabled === true); })
-      .catch(() => { if (!cancelled) setChatGptProxyEnabled(false); });
-    return () => { cancelled = true; };
-  }, [mediaGateEnabled, authRef, onDisableChatGptProxy]);
-
-  return { serverFeatures, mediaTasksAvailable, chatGptProxyEnabled, studioAvailable };
+  return { serverFeatures, mediaTasksAvailable, studioAvailable };
 }

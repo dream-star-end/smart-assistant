@@ -615,7 +615,6 @@ const C_FULL_FILES = [
   'packages/commercial/src/__tests__/durableCursorBilling.test.ts',
   'packages/commercial/src/__tests__/boundedReadOnly.test.ts',
   'packages/commercial/src/__tests__/liveFrameClassification.test.ts',
-  'packages/commercial/src/chatgptProxy/__tests__/server.test.ts',
   'packages/protocol/src/__tests__/turnErrorTaxonomy.test.ts',
 ] as const
 

@@ -1,6 +1,6 @@
 /**
  * Non-first-screen settings / usage / API keys / QQ binding / feedback /
- * container preview / ChatGPT proxy / desktop enroll REST implementations.
+ * container preview / desktop enroll REST implementations.
  * Loaded on demand via `createLazyApiDomain` so these endpoints stay out of
  * the first-screen static closure.
  */
@@ -27,8 +27,6 @@ import type {
   UsageResponse,
 } from "../types";
 import type {
-  ChatGptProxyAccess,
-  ChatGptProxyCredential,
   ContainerPreviewTicketResponse,
   FeedbackSubmitInput,
   FeedbackSubmitResult,
@@ -304,43 +302,6 @@ export const secondaryAccountApiImpl = {
           headers: bearerHeaders(token, true),
           body: JSON.stringify({ sessionId }),
           keepalive: true,
-        }),
-      ),
-    ).then(() => undefined),
-
-  // ── ChatGPT 直连代理（仅管理员 + system_settings 白名单用户） ───────────────
-
-  /** GET /api/chatgpt-proxy/access：授权状态 + 连接信息。未授权 → `{ enabled: false }`。 */
-  getChatGptProxyAccess: (a: AuthSession): Promise<ChatGptProxyAccess> =>
-    jsonOrThrow<ChatGptProxyAccess>(
-      callWithRefresh(a, (token) =>
-        fetchWithExecutionGuard("/api/chatgpt-proxy/access", {
-          credentials: "include",
-          headers: bearerHeaders(token),
-        }),
-      ),
-    ),
-
-  /** POST /api/chatgpt-proxy/credential：生成 / 轮换代理凭据，明文密码只返回这一次。 */
-  createChatGptProxyCredential: (a: AuthSession): Promise<ChatGptProxyCredential> =>
-    jsonOrThrow<ChatGptProxyCredential>(
-      callWithRefresh(a, (token) =>
-        fetchWithExecutionGuard("/api/chatgpt-proxy/credential", {
-          method: "POST",
-          credentials: "include",
-          headers: bearerHeaders(token),
-        }),
-      ),
-    ),
-
-  /** DELETE /api/chatgpt-proxy/credential：吊销当前凭据。 */
-  revokeChatGptProxyCredential: (a: AuthSession): Promise<void> =>
-    jsonOrThrow<{ ok: true }>(
-      callWithRefresh(a, (token) =>
-        fetchWithExecutionGuard("/api/chatgpt-proxy/credential", {
-          method: "DELETE",
-          credentials: "include",
-          headers: bearerHeaders(token),
         }),
       ),
     ).then(() => undefined),

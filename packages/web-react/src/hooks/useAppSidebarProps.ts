@@ -42,7 +42,8 @@ export type AppSidebarPropsInput = {
   pluginsAlertCount?: number;
   mediaTasksAvailable: boolean | null;
   studioAvailable: boolean;
-  chatGptProxyEnabled: boolean;
+  changelogVersion?: string | null;
+  changelogHasUnread?: boolean;
   liveTerminal: ReturnType<typeof useLiveTerminals>["liveTerminal"];
   sessionNeedsYou: (id: string) => SessionNeedsYouKind | null;
   unreadIds: Set<string>;
@@ -77,7 +78,7 @@ export type AppSidebarPropsInput = {
   openManage: (tab: ManageTab) => void;
   openTutorial: () => void;
   setMediaTasksOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setChatGptProxyOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setChangelogOpen?: React.Dispatch<React.SetStateAction<boolean>>;
   openOrg: () => void;
   setCreateProjectFrom: React.Dispatch<React.SetStateAction<{ sessionId?: string; title?: string } | null>>;
   setProjectArchiveOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -160,10 +161,9 @@ function buildSidebarNavCallbacks(input: AppSidebarPropsInput) {
       !demo && input.studioAvailable
         ? closeMobileThen(() => window.location.assign("/studio"))
         : undefined,
-    onOpenChatGptProxy:
-      !demo && input.chatGptProxyEnabled
-        ? closeMobileThen(() => input.setChatGptProxyOpen(true))
-        : undefined,
+    onOpenChangelog: input.setChangelogOpen
+      ? closeMobileThen(() => input.setChangelogOpen?.(true))
+      : undefined,
     onOpenOrg: demo || !isOrgManager ? undefined : closeMobileThen(() => input.openOrg()),
     onOpenSites: demo ? undefined : closeMobileThen(() => input.openSites(null)),
     onOpenPalette: closeMobileThen(() => input.setPaletteOpen(true)),
@@ -278,6 +278,8 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput) {
     theme: input.theme,
     onSetTheme: input.setTheme,
     onCycleTheme: input.cycle,
+    changelogVersion: input.changelogVersion ?? null,
+    changelogHasUnread: input.changelogHasUnread ?? false,
     showAdmin: !demo && input.user?.role === "admin",
     onOpenBoard: buildSidebarBoardOpener(input),
     boardActive: TASKBOARD_ENABLED && input.boardOpen,

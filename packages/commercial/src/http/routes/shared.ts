@@ -23,7 +23,6 @@ import type { ExternalUsageHandler } from "../proxy/externalUsage.js";
 import type { ContainerPreviewTicketStore } from "../../ws/containerPreviewTickets.js";
 import type { DirectContainerPreviewService } from "../../ws/directContainerPreview.js";
 import type { LiveBrowserTicketStore } from "../../ws/liveBrowserTickets.js";
-import type { ChatGptProxyHttpDeps } from "../chatgptProxy.js";
 import type { PluginRuntimeFacade } from "../../plugins/runtime.js";
 import type { KnowledgePlanetSetupManager } from "../../plugins/knowledgePlanetSetup.js";
 import type { WeiboSetupManager } from "../../plugins/weiboSetup.js";
@@ -90,7 +89,8 @@ export interface CommercialHttpDeps {
   liveBrowserTickets?: LiveBrowserTicketStore;
   liveBrowserStreamAvailable?: () => boolean;
   directContainerPreview?: DirectContainerPreviewService;
-  chatgptProxy?: ChatGptProxyHttpDeps;
+  changelogPath?: string;
+  isSelfhostV5?: boolean;
   pluginRuntime?: PluginRuntimeFacade;
   knowledgePlanetSetup?: KnowledgePlanetSetupManager;
   weiboSetup?: WeiboSetupManager;

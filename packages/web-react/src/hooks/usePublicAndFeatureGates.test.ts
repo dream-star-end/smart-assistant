@@ -18,7 +18,6 @@ function makeAuth(): AuthSession {
 
 beforeEach(() => {
   vi.spyOn(api, "getMediaCapabilities").mockResolvedValue({ available: false } as never);
-  vi.spyOn(api, "getChatGptProxyAccess").mockResolvedValue({ enabled: false });
 });
 
 afterEach(() => {
@@ -32,7 +31,6 @@ describe("useFeatureCapabilityProbes studio 404 suppression (OCV5-997)", () => {
     const auth = makeAuth();
     const authRef = { current: auth };
     const toast = vi.fn();
-    const onDisableChatGptProxy = vi.fn();
     const onOpenContainerPreview = vi.fn();
     const { result } = renderHook(() =>
       useFeatureCapabilityProbes({
@@ -44,7 +42,6 @@ describe("useFeatureCapabilityProbes studio 404 suppression (OCV5-997)", () => {
         authed: true,
         studioAvailableHint: false,
         toast,
-        onDisableChatGptProxy,
         onOpenContainerPreview,
       }),
     );
@@ -61,7 +58,6 @@ describe("useFeatureCapabilityProbes studio 404 suppression (OCV5-997)", () => {
     const auth = makeAuth();
     const authRef = { current: auth };
     const toast = vi.fn();
-    const onDisableChatGptProxy = vi.fn();
     const onOpenContainerPreview = vi.fn();
     const { result } = renderHook(() =>
       useFeatureCapabilityProbes({
@@ -73,7 +69,6 @@ describe("useFeatureCapabilityProbes studio 404 suppression (OCV5-997)", () => {
         authed: true,
         studioAvailableHint: true,
         toast,
-        onDisableChatGptProxy,
         onOpenContainerPreview,
       }),
     );
@@ -87,7 +82,6 @@ describe("useFeatureCapabilityProbes studio 404 suppression (OCV5-997)", () => {
     const auth = makeAuth();
     const authRef = { current: auth };
     const toast = vi.fn();
-    const onDisableChatGptProxy = vi.fn();
     const onOpenContainerPreview = vi.fn();
     renderHook(() =>
       useFeatureCapabilityProbes({
@@ -98,7 +92,6 @@ describe("useFeatureCapabilityProbes studio 404 suppression (OCV5-997)", () => {
         authRef,
         authed: true,
         toast,
-        onDisableChatGptProxy,
         onOpenContainerPreview,
       }),
     );
@@ -131,7 +124,6 @@ describe("useFeatureCapabilityProbes studio 404 suppression (OCV5-997)", () => {
       const auth = makeAuth();
       const authRef = { current: auth };
       const toast = vi.fn();
-      const onDisableChatGptProxy = vi.fn();
       const onOpenContainerPreview = vi.fn();
       const user = await api.getMe(auth);
       expect(user.studioAvailable).toBe(false);
@@ -145,7 +137,6 @@ describe("useFeatureCapabilityProbes studio 404 suppression (OCV5-997)", () => {
           authRef,
           authed: true,
           toast,
-          onDisableChatGptProxy,
           onOpenContainerPreview,
         }),
       );

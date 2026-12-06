@@ -21,8 +21,6 @@ export interface CommercialShutdownHandles {
   clearContainerPreviewBridge: () => void;
   getDirectContainerPreview: () => { shutdown: () => Promise<void> } | undefined;
   clearDirectContainerPreview: () => void;
-  getChatgptProxyServer: () => { close: () => Promise<void> } | undefined;
-  clearChatgptProxyServer: () => void;
   closeMusePublic?: () => Promise<void>;
   stopStudioOrchestrator?: () => Promise<void>;
   museHub?: { stop: () => Promise<void> };
@@ -88,9 +86,6 @@ export function createCommercialShutdown(handles: CommercialShutdownHandles): ()
     handles.clearContainerPreviewBridge();
     const directPreview = handles.getDirectContainerPreview();
     handles.clearDirectContainerPreview();
-    const cgpServer = handles.getChatgptProxyServer();
-    handles.clearChatgptProxyServer();
-    try { await cgpServer?.close(); } catch { /* ignore */ }
     try { await handles.closeMusePublic?.(); } catch { /* ignore */ }
     try { await handles.stopStudioOrchestrator?.(); } catch { /* ignore */ }
     try { await handles.museHub?.stop(); } catch { /* ignore */ }

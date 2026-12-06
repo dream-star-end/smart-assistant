@@ -443,27 +443,30 @@ export type ContainerPreviewTicketResponse = {
   };
 };
 
-/** GET /api/chatgpt-proxy/access — unentitled users only ever see `{ enabled: false }`. */
-export type ChatGptProxyAccess =
-  | { enabled: false }
-  | {
-      enabled: true;
-      proxyHost: string;
-      proxyPort: number;
-      pacUrl: string;
-      homeUrl: string;
-      username: string;
-      hasCredential: boolean;
-      createdAt: string | null;
-      rotatedAt: string | null;
-      lastUsedAt: string | null;
-    };
-
-/** POST /api/chatgpt-proxy/credential — plaintext password is returned exactly once. */
-export type ChatGptProxyCredential = {
-  username: string;
-  password: string;
-  rotatedAt: string;
+export type ChangelogCategory = "feature" | "improvement" | "fix";
+export type ChangelogChannel = "public" | "preview";
+export type ChangelogMedia = { src: string; alt: string; caption?: string };
+export type ChangelogHighlight = {
+  tag: ChangelogCategory;
+  title: string;
+  description: string;
+  tip?: string;
+  image?: ChangelogMedia;
+};
+export type ChangelogRelease = {
+  version: string;
+  date: string;
+  title: string;
+  summary?: string;
+  cover?: ChangelogMedia;
+  highlights?: ChangelogHighlight[];
+  items?: string[];
+  channel?: ChangelogChannel;
+};
+export type ChangelogResponse = {
+  schemaVersion: 2;
+  currentVersion: string;
+  releases: ChangelogRelease[];
 };
 
 /** Resolve immutable metadata with a one-byte Range GET, then assemble the exact JSON via lazy range loader. */
@@ -596,9 +599,6 @@ const secondaryAccountApiProxy = createLazyApiDomain<SecondaryAccountApiImpl>(
     "createContainerPreviewTicket",
     "heartbeatContainerPreview",
     "revokeContainerPreview",
-    "getChatGptProxyAccess",
-    "createChatGptProxyCredential",
-    "revokeChatGptProxyCredential",
     "confirmDesktopEnroll",
     "register",
     "resendVerification",
@@ -827,6 +827,12 @@ export const api = {
   ...secondaryAccountApiProxy,
 
   // ── 公开（匿名可读） ────────────────────────────────────────────────
+
+  /** 公开更新日志（GET /api/public/changelog，匿名可读）。 */
+  getChangelog: (): Promise<ChangelogResponse> =>
+    jsonOrThrow<ChangelogResponse>(
+      fetch("/api/public/changelog", { headers: { Accept: "application/json" } }),
+    ),
 
   /** 公开配置（GET /api/public/config）：Turnstile site key / 注册开关等。 */
   getPublicConfig: (): Promise<PublicConfig> =>

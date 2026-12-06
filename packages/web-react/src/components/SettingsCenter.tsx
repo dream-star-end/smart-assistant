@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Theme } from "../hooks/useTheme";
+import { formatChangelogVersion } from "../hooks/useChangelog";
 import { useMdViewport } from "../hooks/useMdViewport";
 import { api, apiErrorMessage } from "../lib/api";
 import { appUpdate } from "../lib/appUpdate";
@@ -375,6 +376,8 @@ export function SettingsCenter({
   onOpenProjectSettings,
   onSwitchToManage,
   onOpenHelp,
+  changelogVersion,
+  onOpenChangelog,
   feedbackContext,
   initialSection,
   mobileInitialView,
@@ -400,6 +403,10 @@ export function SettingsCenter({
   onSwitchToManage?: (tab: ManageTab) => void;
   /** 可选打开对应能力的帮助教程（供内嵌记忆工作区使用）。 */
   onOpenHelp?: (featureId: ProductFeatureId) => void;
+  /** 产品最新版本号（用于在「关于」页展示产品版本）。 */
+  changelogVersion?: string | null;
+  /** 可选回调：点击「查看更新日志」时先关闭设置弹窗再打开更新日志弹窗。 */
+  onOpenChangelog?: () => void;
   /** 用量页 facade 未绑定：关设置后打开当前聊天项目设置。 */
   onOpenProjectSettings?: () => void;
   feedbackContext?: { sessionId: string | null; requestId: string | null };
@@ -862,6 +869,8 @@ export function SettingsCenter({
                 ledgerReload={ledgerReload}
                 onRefreshMe={onRefreshMe}
                 onOpenHelp={onOpenHelp}
+                changelogVersion={changelogVersion}
+                onOpenChangelog={onOpenChangelog ? () => leaveTo(onOpenChangelog) : undefined}
                 feedbackContext={feedbackContext}
                 requestedUsageView={requestedUsageView}
                 onOpenProjectSettings={
@@ -940,6 +949,8 @@ export function SettingsCenter({
                 ledgerReload={ledgerReload}
                 onRefreshMe={onRefreshMe}
                 onOpenHelp={onOpenHelp}
+                changelogVersion={changelogVersion}
+                onOpenChangelog={onOpenChangelog ? () => leaveTo(onOpenChangelog) : undefined}
                 feedbackContext={feedbackContext}
                 requestedUsageView={requestedUsageView}
                 onOpenProjectSettings={
@@ -1116,6 +1127,8 @@ function SettingsPanel({
   ledgerReload,
   onRefreshMe,
   onOpenHelp,
+  changelogVersion,
+  onOpenChangelog,
   feedbackContext,
   requestedUsageView,
   onOpenProjectSettings,
@@ -1139,6 +1152,8 @@ function SettingsPanel({
   ledgerReload: number;
   onRefreshMe?: () => void;
   onOpenHelp?: (featureId: ProductFeatureId) => void;
+  changelogVersion?: string | null;
+  onOpenChangelog?: () => void;
   feedbackContext?: { sessionId: string | null; requestId: string | null };
   requestedUsageView?: { view: UsageView; nonce: number } | null;
   onOpenProjectSettings?: () => void;
@@ -1276,7 +1291,9 @@ function SettingsPanel({
     );
   }
 
-  if (section === "about") return <AboutSection />;
+  if (section === "about") {
+    return <AboutSection changelogVersion={changelogVersion} onOpenChangelog={onOpenChangelog} />;
+  }
 
   // 未知分区（含已删的 github/plugins）回落账户页。
   return (
@@ -1398,8 +1415,15 @@ function UpdateCheckRow({ clientBuild }: { clientBuild: string }) {
   );
 }
 
-function AboutSection() {
+function AboutSection({
+  changelogVersion,
+  onOpenChangelog,
+}: {
+  changelogVersion?: string | null;
+  onOpenChangelog?: () => void;
+}) {
   const build = currentBuildId();
+  const formattedVersion = formatChangelogVersion(changelogVersion);
   return (
     <div className="max-w-2xl px-5 py-4 md:px-7 md:py-5">
       <div className="border-b border-border pb-5">
@@ -1434,6 +1458,32 @@ function AboutSection() {
             {BRAND.name} Web · © {BRAND.year}
           </dd>
         </div>
+        {(formattedVersion || onOpenChangelog) && (
+          <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+            <dt className="shrink-0 text-muted">产品版本</dt>
+            <dd className="flex flex-wrap items-center gap-2.5">
+              {formattedVersion && (
+                <span
+                  data-testid="about-product-version"
+                  className="rounded-md border border-border bg-bg px-2 py-0.5 font-mono text-caption tabular-nums text-fg"
+                >
+                  {formattedVersion}
+                </span>
+              )}
+              {onOpenChangelog && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="oc-btn-tactile oc-btn-secondary-craft [@media(hover:none)]:min-h-11"
+                  onClick={onOpenChangelog}
+                >
+                  查看更新日志
+                </Button>
+              )}
+            </dd>
+          </div>
+        )}
         {build && (
           <div className="flex items-center justify-between gap-4 py-3.5">
             <dt className="shrink-0 text-muted">版本</dt>

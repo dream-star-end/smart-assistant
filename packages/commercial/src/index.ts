@@ -1181,8 +1181,6 @@ export async function registerCommercial(
     prewarmContainer,
     userMediaResolver,
     pushRemoteHostUpload,
-    chatgptProxyServer: initialChatgptProxyServer,
-    chatgptProxyHttp,
   } = buildContainerHelpersAndPreview({
     env: process.env,
     runtimeChannel,
@@ -1196,7 +1194,6 @@ export async function registerCommercial(
     containerPreviewTickets,
     containerPreviewBaseUrl,
   });
-  let chatgptProxyServer = initialChatgptProxyServer;
   const ensureContainerReady: ((uid: bigint) => Promise<void>) | undefined =
     ensureContainerEndpointReady;
   museDeliveryRefs.resolveMedia = userMediaResolver;
@@ -1282,7 +1279,10 @@ export async function registerCommercial(
     liveBrowserTickets,
     liveBrowserStreamAvailable: () => containerPreviewBridge !== undefined,
     directContainerPreview,
-    chatgptProxy: chatgptProxyHttp,
+    isSelfhostV5:
+      runtimeChannel === "v5" &&
+      flavorIdentity.status === "ok" &&
+      flavorIdentity.flavor === "selfhost",
     pluginRuntime: pluginFacade,
     knowledgePlanetSetup,
     weiboSetup,
@@ -1765,8 +1765,6 @@ export async function registerCommercial(
       clearContainerPreviewBridge: () => { containerPreviewBridge = undefined; },
       getDirectContainerPreview: () => directContainerPreview,
       clearDirectContainerPreview: () => { directContainerPreview = undefined; },
-      getChatgptProxyServer: () => chatgptProxyServer,
-      clearChatgptProxyServer: () => { chatgptProxyServer = undefined; },
       closeMusePublic,
       stopStudioOrchestrator,
       museHub,

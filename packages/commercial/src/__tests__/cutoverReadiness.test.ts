@@ -65,14 +65,12 @@ test("cutoverInFlightTracker tracks counts idempotently across finish/close/manu
   const r1 = tracker.begin("externalApi", fakeRes as never);
   const r2 = tracker.begin("cursorExternal");
   const r3 = tracker.begin("muse");
-  tracker.setChatgptProxyTunnelsGetter(() => 2);
 
   assert.deepEqual(tracker.snapshot(), {
     activeExternalApi: 1,
     activeCursorExternal: 1,
-    activeChatgptProxy: 2,
     activeMuse: 1,
-    nonSurvivableInFlight: 5,
+    nonSurvivableInFlight: 3,
     fencing: false,
   });
 
@@ -83,12 +81,10 @@ test("cutoverInFlightTracker tracks counts idempotently across finish/close/manu
   r2();
   r2();
   r3();
-  tracker.setChatgptProxyTunnelsGetter(() => 0);
 
   assert.deepEqual(tracker.snapshot(), {
     activeExternalApi: 0,
     activeCursorExternal: 0,
-    activeChatgptProxy: 0,
     activeMuse: 0,
     nonSurvivableInFlight: 0,
     fencing: false,
@@ -172,7 +168,6 @@ test("cutover control endpoints enforce x-oc-egress-secret auth and serve readin
       containerLinkEnabled: false,
       activeExternalApi: 0,
       activeCursorExternal: 0,
-      activeChatgptProxy: 0,
       activeMuse: 1,
       activeBrowserWs: 3,
       nonSurvivableInFlight: 1,

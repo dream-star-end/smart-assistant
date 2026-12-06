@@ -29,7 +29,13 @@ export type AppDialogsPropsInput = Pick<
     paletteSearchMessages: AppDialogsProps["paletteSearchMessages"];
     paletteSearchAssets: AppDialogsProps["paletteSearchAssets"];
   };
-  chatGptProxyEnabled: boolean;
+  changelog: {
+    data: AppDialogsProps["changelogData"];
+    loading: boolean;
+    error: string | null;
+    latestVersion: string | null;
+    reload: () => void;
+  };
   gated: boolean;
   openSites: (slug?: string | null) => void;
   openExperts: () => void;
@@ -45,7 +51,7 @@ function buildOverlayDialogFields(
   projectOverlays: AppDialogsPropsInput["projectOverlays"],
 ) {
   return {
-    chatGptProxyOpen: overlays.chatGptProxyOpen,
+    changelogOpen: overlays.changelogOpen,
     inboxMounted: overlays.inboxMounted,
     inboxOpen: overlays.inboxOpen,
     mediaTasksOpen: overlays.mediaTasksOpen,
@@ -63,7 +69,7 @@ function buildOverlayDialogFields(
     settingsMobileLanding: overlays.settingsMobileLanding,
     shareOpen: overlays.shareOpen,
     subscribeOpenSignal: overlays.subscribeOpenSignal,
-    setChatGptProxyOpen: overlays.setChatGptProxyOpen,
+    setChangelogOpen: overlays.setChangelogOpen,
     setComposerPrefill: overlays.setComposerPrefill,
     setInboxOpen: overlays.setInboxOpen,
     setMediaTasksOpen: overlays.setMediaTasksOpen,
@@ -95,7 +101,7 @@ function buildOverlayDialogFields(
 export function buildAppDialogsProps(input: AppDialogsPropsInput): AppDialogsProps {
   const {
     overlays, projectOverlays, modelCollab, chatProjects, sessionList, navActions,
-    palette, chatGptProxyEnabled, gated, openSites, openExperts, swarmUi,
+    palette, changelog, gated, openSites, openExperts, swarmUi,
     swarmSupported, swarmMode, toggleSwarmMode, handleCompactSession,
     ...rest
   } = input;
@@ -103,7 +109,11 @@ export function buildAppDialogsProps(input: AppDialogsPropsInput): AppDialogsPro
   return {
     ...rest,
     ...buildOverlayDialogFields(overlays, projectOverlays),
-    chatGptProxyEnabled,
+    changelogData: changelog.data,
+    changelogLoading: changelog.loading,
+    changelogError: changelog.error,
+    changelogVersion: changelog.latestVersion,
+    reloadChangelog: changelog.reload,
     applyConversationPreferences: navActions.applyConversationPreferences,
     openManage: navActions.openManage,
     openRepo: navActions.openRepo,
