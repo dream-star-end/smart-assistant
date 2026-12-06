@@ -143,7 +143,7 @@ export const REVIEW_JSON_SCHEMA = `{
       "type": "object",
       "required": ["model"],
       "properties": {
-        "model": { "type": "string", "minLength": 1, "description": "评审员模型 slug,四大家族强档如 gpt-6.2-astra / antigravity-gemini-4-neon / grok-build / deepseek-v4-flash" },
+        "model": { "type": "string", "minLength": 1, "description": "评审员模型 slug,四大家族强档如 gpt-6.2-astra / antigravity-gemini-4-neon / MiniMax-M4 / deepseek-v4-flash" },
         "role": { "type": "string", "description": "评审员角色,如 方法学审查" },
         "model_family": { "type": "string", "description": "展示用模型家族标注(可选;科学深审独立家族严格按权威 reviewer.model 归类,自填标签不提升覆盖率)" }
       }

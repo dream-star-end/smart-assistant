@@ -69,6 +69,8 @@ export type {
   ScientificAuditEligibility,
 } from './delegateModelPolicy.js'
 
+export * from './antigravityFailover.js'
+
 export * from './upstreamRetryHint.js'
 
 export {

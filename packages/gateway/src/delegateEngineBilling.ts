@@ -145,7 +145,7 @@ export function mapDelegateEngineBillingError(err: unknown): {
   if (code.includes('MODEL_FAMILY_NOT_ALLOWED')) {
     return {
       httpStatus: 400,
-      message: '委派仅允许 Grok / Gemini / GPT / DeepSeek 四大家族模型，未启动',
+      message: '委派仅允许 Gemini / GPT / MiniMax / DeepSeek 四大家族模型，未启动',
     }
   }
   if (code.includes('INVALID_')) {

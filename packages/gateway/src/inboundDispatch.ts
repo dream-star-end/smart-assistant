@@ -33,6 +33,13 @@ import { isAutoDreamSuccessfulTurn } from './autoDream.js'
 import { noteForegroundBashToolResult } from './ccbLocalAgentCallback.js'
 import { listCollaboratorAgents } from './collaboratorAgents.js'
 import { ALLOWED_INBOUND_MODELS } from './delegatePolicy.js'
+import {
+  formatAntigravityFailoverNotice,
+  getGatewayAntigravityFailover,
+  isAntigravityFailoverEnabled,
+  isRecoverableFailoverError,
+} from './antigravityFailoverRuntime.js'
+import { getLocalCatalogView } from './modelCatalogClient.js'
 import { EMPTY_COMPLETED_TURN_NOTICE, hasPlatedAssistantOutput } from './emptyCompletedTurn.js'
 import {
   MAX_INLINE_TEXT_BYTES,
@@ -503,17 +510,112 @@ export async function dispatchInbound(
       const clientTurnStartedAt = Date.now()
       let clientTurnThrew = false
       let clientTurnError: unknown | undefined
+      let activeSubmitModel = turnExecutionModel
+      let activeSession = session
+      let runtimeFailoverAttempted = false
       try {
         this.log.info('turn_pipeline_timing', {
           traceId: turnTraceId, stage: 'gateway_to_submit', elapsedMs: performance.now() - gatewayReceivedAt,
         })
-        const submitPromise = this.sessions.submit(
-          session, swarmPayload.payload, stream.onLeaderEvent, turnOpts.safeEffortLevel,
-          turnExecutionModel, turnOpts.safeRequestId, turnTraceId, turnOpts.safeConversationMode, leaderSubmitOpts,
-        )
-        try { if (typeof extFrame._onSyntheticQueued === 'function') extFrame._onSyntheticQueued() } catch (err) { void err }
-        await submitPromise
-        stream.deliverPendingApiErrorTerminal()
+        while (true) {
+          try {
+            const submitPromise = this.sessions.submit(
+              activeSession, swarmPayload.payload, stream.onLeaderEvent, turnOpts.safeEffortLevel,
+              activeSubmitModel, turnOpts.safeRequestId, turnTraceId, turnOpts.safeConversationMode, leaderSubmitOpts,
+            )
+            try { if (typeof extFrame._onSyntheticQueued === 'function') extFrame._onSyntheticQueued() } catch (err) { void err }
+            await submitPromise
+            stream.deliverPendingApiErrorTerminal()
+            if (isAntigravityFailoverEnabled(process.env) && activeSubmitModel) {
+              getGatewayAntigravityFailover().recordSuccess(activeSubmitModel)
+            }
+            break
+          } catch (submitErr) {
+            const preOutcome = stream.getTurnOutcome()
+            const zeroOutput = preOutcome.leaderFinalCount === 0 && !preOutcome.autoDreamAssistantText
+            const cls = isRecoverableFailoverError(submitErr)
+            if (
+              !runtimeFailoverAttempted &&
+              zeroOutput &&
+              cls.recoverable &&
+              activeSubmitModel &&
+              isAntigravityFailoverEnabled(process.env)
+            ) {
+              runtimeFailoverAttempted = true
+              let backupModel: string | null = null
+              let backupReason = cls.reason
+              try {
+                const view = await getLocalCatalogView()
+                const sel = getGatewayAntigravityFailover().selectRuntimeFailover({
+                  sessionKey,
+                  failedModel: activeSubmitModel,
+                  reason: cls.reason,
+                  immediateTrip: cls.immediateTrip,
+                  isRoutable: (c) => view.isRoutable(view.canonicalize(c)),
+                })
+                if (sel) {
+                  const backupCanonical = view.canonicalize(sel.toModel)
+                  const backupDesc = view.resolve(backupCanonical)
+                  if (backupDesc) {
+                    backupModel = backupCanonical
+                    backupReason = sel.reason
+                    const failoverExec = {
+                      canonicalModel: backupCanonical,
+                      engine: backupDesc.engine,
+                      supportsVision: backupDesc.supportsVision,
+                      failover: sel,
+                    }
+                    activeSession = await this.sessions.getOrCreate({
+                      sessionKey,
+                      agent: turnOpts.effectiveAgent,
+                      channel: frame.channel,
+                      peerId: frame.peer.id,
+                      userId: turnOpts.activeUserId,
+                      workspaceMode: turnOpts.safeWorkspaceMode ?? undefined,
+                      ...(chatWorkspace.workspaceCwd ? { workspaceCwd: chatWorkspace.workspaceCwd } : {}),
+                      projectId: chatWorkspace.projectId,
+                      contextFingerprint: chatWorkspace.contextFingerprint,
+                      assetsRevision: chatWorkspace.assetsRevision,
+                      effortLevel: turnOpts.safeEffortLevel,
+                      ...localExecutionOverride(failoverExec),
+                    })
+                  }
+                }
+              } catch (failoverPrepErr) {
+                this.log.warn('antigravity_runtime_failover_prep_failed', {
+                  sessionKey,
+                  fromModel: activeSubmitModel,
+                  error: failoverPrepErr instanceof Error ? failoverPrepErr.message : String(failoverPrepErr),
+                })
+              }
+              if (backupModel) {
+                const notice = formatAntigravityFailoverNotice({
+                  fromModel: activeSubmitModel,
+                  toModel: backupModel,
+                  reason: backupReason,
+                  isAudit: agent.id === 'auditor',
+                })
+                this.log.warn('antigravity_runtime_failover', {
+                  sessionKey,
+                  fromModel: activeSubmitModel,
+                  toModel: backupModel,
+                  reason: backupReason,
+                  sticky: true,
+                })
+                this.deliver(
+                  _buildTurnStatusFrame(_inheritOutboundRouting(out), {
+                    status: 'working',
+                    detail: notice,
+                  }),
+                  adapter,
+                )
+                activeSubmitModel = backupModel
+                continue
+              }
+            }
+            throw submitErr
+          }
+        }
       } catch (err) {
         clientTurnThrew = true
         clientTurnError = err

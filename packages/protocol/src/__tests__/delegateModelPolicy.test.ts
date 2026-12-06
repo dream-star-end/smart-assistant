@@ -19,17 +19,18 @@ import {
   resolveCanonicalModelFamily,
 } from '../delegateModelPolicy.js'
 
-describe('OCV5-897 delegateModelPolicy', () => {
-  it('freezes the four allowed delegation families and strong pool label', () => {
-    assert.deepEqual(DELEGATE_ALLOWED_MODEL_FAMILIES, ['openai', 'google', 'xai', 'deepseek'])
-    assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /gpt-6\.2-astra/)
+describe('OCV5-897 / OCV5-1090 delegateModelPolicy', () => {
+  it('freezes the four allowed delegation families (retiring xai/Grok, admitting minimax/MiniMax-M4) and strong pool label', () => {
+    assert.deepEqual(DELEGATE_ALLOWED_MODEL_FAMILIES, ['openai', 'google', 'minimax', 'deepseek'])
     assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /antigravity-gemini-4-neon/)
-    assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /grok-build/)
+    assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /gpt-6\.2-astra/)
+    assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /MiniMax-M4/)
     assert.match(SCIENTIFIC_AUDIT_STRONG_POOL_LABEL, /deepseek-v4-flash/)
     assert.equal(isAllowedDelegateModelFamily('openai'), true)
     assert.equal(isAllowedDelegateModelFamily('google'), true)
-    assert.equal(isAllowedDelegateModelFamily('xai'), true)
+    assert.equal(isAllowedDelegateModelFamily('minimax'), true)
     assert.equal(isAllowedDelegateModelFamily('deepseek'), true)
+    assert.equal(isAllowedDelegateModelFamily('xai'), false)
     assert.equal(isAllowedDelegateModelFamily('anthropic'), false)
     assert.equal(isAllowedDelegateModelFamily('zhipu'), false)
   })
@@ -48,13 +49,15 @@ describe('OCV5-897 delegateModelPolicy', () => {
     assert.equal(resolveCanonicalModelFamily('glm-5.3-flash-go'), 'zhipu')
     assert.equal(resolveCanonicalModelFamily('qwen3.7-plus-go'), 'qwen')
     assert.equal(resolveCanonicalModelFamily('k3.1-pro'), 'moonshot')
+    assert.equal(resolveCanonicalModelFamily('MiniMax-M4'), 'minimax')
     assert.equal(resolveCanonicalModelFamily('minimax-m3-go'), 'minimax')
 
     assert.equal(isAllowedDelegateModel('gpt-6.2-sol-1m'), true)
     assert.equal(isAllowedDelegateModel('antigravity-gemini-4-carbon'), true)
-    assert.equal(isAllowedDelegateModel('grok-build'), true)
+    assert.equal(isAllowedDelegateModel('MiniMax-M4'), true)
     assert.equal(isAllowedDelegateModel('deepseek-v4-flash'), true)
 
+    assert.equal(isAllowedDelegateModel('grok-build'), false)
     assert.equal(isAllowedDelegateModel('box-api-claude-opus-5-5'), false)
     assert.equal(isAllowedDelegateModel('anthropic/gpt-6.2-astra'), false)
     assert.equal(isAllowedDelegateModel('antigravity-gpt-oss-120b'), false)
@@ -62,7 +65,7 @@ describe('OCV5-897 delegateModelPolicy', () => {
     assert.equal(isAllowedDelegateModel('glm-5.3-flash-go'), false)
   })
 
-  it('admits exact frozen strong-tier variants and matching provider prefixes (B8)', () => {
+  it('admits exact frozen strong-tier variants and matching provider prefixes (B8 / OCV5-1090)', () => {
     const admitted: Array<[string, string]> = [
       ['gpt-6.2-astra', 'openai'],
       ['gpt-6.2-sol', 'openai'],
@@ -80,12 +83,9 @@ describe('OCV5-897 delegateModelPolicy', () => {
       ['antigravity-gemini-4-neon-remote', 'google'],
       ['google/gemini-4-neon', 'google'],
       ['antigravity/antigravity-gemini-4-carbon', 'google'],
-      ['grok-build', 'xai'],
-      ['cursor-grok-4.7-high', 'xai'],
-      ['cursor-grok-4.7-xhigh', 'xai'],
-      ['cursor-grok-4.7-max', 'xai'],
-      ['xai/grok-build', 'xai'],
-      ['x-ai/grok-build', 'xai'],
+      ['MiniMax-M4', 'minimax'],
+      ['minimax/MiniMax-M4', 'minimax'],
+      ['minimaxi/minimax-m4', 'minimax'],
       ['deepseek-v4-flash', 'deepseek'],
       ['deepseek-v4-pro', 'deepseek'],
       ['deepseek/deepseek-v4-flash', 'deepseek'],
@@ -99,7 +99,7 @@ describe('OCV5-897 delegateModelPolicy', () => {
     }
   })
 
-  it('rejects unapproved suffixes (-pro, box-), weak tiers, mismatched prefixes, and non-4-family models (B8)', () => {
+  it('rejects unapproved suffixes (-pro, box-), weak tiers, mismatched prefixes, retired Grok/Cursor, and non-4-family models', () => {
     const nonStrong: Array<[string, string]> = [
       ['gpt-6.2-sol-pro', 'openai'],
       ['gpt-6.2-astra-pro', 'openai'],
@@ -113,9 +113,9 @@ describe('OCV5-897 delegateModelPolicy', () => {
       ['gemini-4-pro', 'google'],
       ['google/gemini-4-hydrogen', 'google'],
       ['google/gpt-6.2-astra', 'google'],
-      ['grok-build-fast', 'xai'],
-      ['xai/grok-build-fast', 'xai'],
-      ['openai/grok-build', 'xai'],
+      ['MiniMax-M3', 'minimax'],
+      ['minimax-m3-go', 'minimax'],
+      ['openai/minimax-m4', 'minimax'],
       ['deepseek-v3', 'deepseek'],
     ]
     for (const [model, expectedFamily] of nonStrong) {
@@ -127,12 +127,13 @@ describe('OCV5-897 delegateModelPolicy', () => {
     }
 
     const familyNotAllowed: Array<[string, string]> = [
+      ['grok-build', 'xai'],
+      ['cursor-grok-4.7-high', 'xai'],
       ['anthropic/gpt-6.2-astra', 'anthropic'],
       ['box-api-claude-opus-5-5', 'anthropic'],
       ['glm-5.3-flash-go', 'zhipu'],
       ['qwen3.7-plus-go', 'qwen'],
       ['k3.1-pro', 'moonshot'],
-      ['minimax-m3-go', 'minimax'],
       ['antigravity-gpt-oss-120b', 'gpt_oss'],
       ['cursor-auto', 'cursor_auto'],
     ]

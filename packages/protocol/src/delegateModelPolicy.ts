@@ -1,7 +1,8 @@
 /**
- * Single source of truth for the four allowed delegation model families
- * (OpenAI/GPT, Google/Gemini, xAI/Grok, DeepSeek) and the strong-tier
- * scientific audit reviewer pool (OCV5-897).
+ * Single source of truth for the allowed delegation model families
+ * (OpenAI/GPT, Google/Gemini, MiniMax, DeepSeek) and the strong-tier
+ * scientific audit reviewer pool (OCV5-897 / OCV5-1090: retire Grok/xAI,
+ * admit MiniMax-M4 alongside flagship Antigravity Gemini 4 & GPT-6.2).
  *
  * Foreground webchat remains governed solely by the model catalog; these
  * predicates constrain delegation (`billed_delegate`, prompt advertisement,
@@ -12,7 +13,7 @@
 export const DELEGATE_ALLOWED_MODEL_FAMILIES = [
   'openai',
   'google',
-  'xai',
+  'minimax',
   'deepseek',
 ] as const
 
@@ -24,7 +25,7 @@ const DELEGATE_ALLOWED_FAMILY_SET: ReadonlySet<string> = new Set(
 )
 
 export const SCIENTIFIC_AUDIT_STRONG_POOL_LABEL =
-  'gpt-6.2-astra / gpt-6.2-sol、antigravity-gemini-4-neon / antigravity-gemini-4-carbon、grok-build、deepseek-v4-flash'
+  'antigravity-gemini-4-neon / antigravity-gemini-4-carbon、gpt-6.2-astra / gpt-6.2-sol、MiniMax-M4、deepseek-v4-flash'
 
 export type ScientificAuditRejectReason = 'family_not_allowed' | 'non_strong_tier'
 
@@ -37,14 +38,14 @@ export interface ScientificAuditEligibility {
 const STRONG_SCIENTIFIC_AUDIT_PATTERNS: Record<DelegateAllowedModelFamily, RegExp> = {
   openai: /^gpt-6\.2-(?:astra|sol)(?:-(?:1m|remote))?$/,
   google: /^(?:antigravity-)?gemini-4-(?:neon|carbon)(?:-(?:medium|high|xhigh|remote))?$/,
-  xai: /^(?:grok-build|cursor-grok-4\.7-(?:high|xhigh|max))$/,
+  minimax: /^minimax-m4$/,
   deepseek: /^deepseek-v4-(?:flash|pro)$/,
 }
 
 const STRONG_SCIENTIFIC_PROVIDER_PREFIXES: Record<DelegateAllowedModelFamily, RegExp> = {
   openai: /^(?:openai|codex)\//,
   google: /^(?:google|antigravity)\//,
-  xai: /^(?:xai|x-ai)\//,
+  minimax: /^(?:minimax|minimaxi)\//,
   deepseek: /^deepseek\//,
 }
 

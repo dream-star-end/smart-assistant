@@ -536,21 +536,26 @@ describe('delegate engine-billing runtime', () => {
     assert.ok(ctx.ctxJson.billingPricing)
   })
 
-  it('admits grok without treating it as a Codex route mint', async () => {
-    const { runtime, journalCalls } = makeRuntime()
-    await runtime.handle({
-      path: DELEGATE_ENGINE_BILLING_ADMIT_PATH,
-      identity: IDENTITY,
-      body: {
-        model: 'grok-build',
-        engine: 'grok',
-        grokRouteToken: GROK_ROUTE_TOKEN,
-        agentId: 'coding-assistant',
-        delegateAgentId: 'coding-assistant',
-        sessionKey: 'agent:coding-assistant:delegate:main:1',
-      },
-    })
-    assert.equal((journalCalls[0] as { ctxJson: { source: string } }).ctxJson.source, 'delegate_grok')
+  it('rejects retired grok-build delegate before reserve or route mint (OCV5-1090)', async () => {
+    const { runtime, journalCalls, precheckCalls } = makeRuntime()
+    await assert.rejects(
+      () =>
+        runtime.handle({
+          path: DELEGATE_ENGINE_BILLING_ADMIT_PATH,
+          identity: IDENTITY,
+          body: {
+            model: 'grok-build',
+            engine: 'grok',
+            grokRouteToken: GROK_ROUTE_TOKEN,
+            agentId: 'coding-assistant',
+            delegateAgentId: 'coding-assistant',
+            sessionKey: 'agent:coding-assistant:delegate:main:1',
+          },
+        }),
+      /DELEGATE_ENGINE_BILLING_MODEL_FAMILY_NOT_ALLOWED/,
+    )
+    assert.equal(precheckCalls.length, 0)
+    assert.equal(journalCalls.length, 0)
   })
 
   it('rejects glm/ccb-shaped models at admit', async () => {
@@ -720,9 +725,8 @@ describe('delegate engine-billing runtime', () => {
       path: DELEGATE_ENGINE_BILLING_ADMIT_PATH,
       identity: IDENTITY,
       body: {
-        model: 'grok-build',
-        engine: 'grok',
-        grokRouteToken: GROK_ROUTE_TOKEN,
+        model: AG_MODEL,
+        engine: 'antigravity',
         agentId: 'stage-triage',
         delegateAgentId: 'stage-triage',
         sessionKey: TASKBOARD_SESSION_KEY_155,
@@ -877,9 +881,8 @@ describe('delegate engine-billing runtime', () => {
       path: DELEGATE_ENGINE_BILLING_ADMIT_PATH,
       identity: IDENTITY,
       body: {
-        model: 'grok-build',
-        engine: 'grok',
-        grokRouteToken: GROK_ROUTE_TOKEN,
+        model: AG_MODEL,
+        engine: 'antigravity',
         agentId: 'stage-triage',
         delegateAgentId: 'stage-triage',
         sessionKey: boundary,
@@ -1242,14 +1245,20 @@ describe('delegate engine-billing admit uses one fenced snapshot', () => {
     )
   })
 
-  it('grok delegate never requests a codex delegate route (OCV5-729)', async () => {
+  it('antigravity delegate never requests a codex delegate route (OCV5-729 / OCV5-1090)', async () => {
     const { runtime, advisorRouteCalls } = makeRuntime({
       advisorRoute: { kind: 'official_oauth', groupId: '9' },
     })
     const result = await runtime.handle({
       path: DELEGATE_ENGINE_BILLING_ADMIT_PATH,
       identity: IDENTITY,
-      body: admitBody({ model: 'grok-build', engine: 'grok' }),
+      body: {
+        model: AG_MODEL,
+        engine: 'antigravity',
+        agentId: 'auditor',
+        delegateAgentId: 'auditor',
+        sessionKey: 'agent:auditor:delegate:main:1',
+      },
     })
     assert.equal(result.requestId, REQUEST_ID)
     assert.equal(advisorRouteCalls.length, 0)
@@ -1396,45 +1405,19 @@ describe('delegate engine-billing admit uses one fenced snapshot', () => {
 })
 
 
-describe('Grok admission execution and billing generation', () => {
+describe('Retired Grok delegate admission fails closed before reserve or journal (OCV5-1090)', () => {
   const grokBody = () => admitBody({ model: 'grok-build', engine: 'grok' })
-  it('freezes old version and four prices; settlement after catalog change keeps admitted pricing', async () => {
-    const old = defaultSnapshot({ grokUpstream: 'grok-4.6' })
-    const latest = defaultSnapshot({ grokUpstream: 'grok-4.7', prices: { 'grok-build': {
-      inputPerMtok: 250n, outputPerMtok: 1500n, cacheReadPerMtok: 25n, cacheWritePerMtok: 0n, multiplier: '2.000',
-    } } })
-    const rig = makeRuntime({ snapshot: old })
-    const admitted = await rig.runtime.handle({ path: DELEGATE_ENGINE_BILLING_ADMIT_PATH, identity: IDENTITY, body: grokBody() })
-    const ctx = rig.journals.get(REQUEST_ID)!.ctx
-    assert.deepEqual(ctx.grokExecutionDescriptor, admitted.grokExecutionDescriptor)
-    assert.deepEqual(admitted.grokExecutionDescriptor, {
-      canonicalModel: 'grok-build', upstreamModelId: 'grok-4.6', billingRequestId: REQUEST_ID,
-      executionRevision: old.executionRevision, engineSessionId: deriveEngineSessionId(String(grokBody().sessionKey)),
-      routeTokenHash: hashRouteToken(GROK_ROUTE_TOKEN),
-    })
-    rig.replaceSnapshot(latest)
-    await rig.runtime.handle({ path: DELEGATE_ENGINE_BILLING_SETTLE_PATH, identity: IDENTITY,
-      body: { requestId: REQUEST_ID, engineSessionId: admitted.engineSessionId, status: 'success', durationMs: 10 } })
-    assert.deepEqual(ctx.grokExecutionDescriptor, admitted.grokExecutionDescriptor)
-    const frozen = parseBillingPricing(ctx.billingPricing, 'grok-build')!
-    assert.deepEqual([frozen.input_per_mtok, frozen.output_per_mtok, frozen.cache_read_per_mtok, frozen.cache_write_per_mtok, frozen.multiplier],
-      [1000n, 5000n, 100n, 500n, '1.000'])
-    const next = makeRuntime({ snapshot: latest })
-    const newAdmission = await next.runtime.handle({ path: DELEGATE_ENGINE_BILLING_ADMIT_PATH, identity: IDENTITY, body: grokBody() })
-    assert.equal((newAdmission.grokExecutionDescriptor as { upstreamModelId: string }).upstreamModelId, 'grok-4.7')
-    const newCtx = next.journals.get(REQUEST_ID)!.ctx
-    const newPrice = parseBillingPricing(newCtx.billingPricing, 'grok-build')!
-    assert.deepEqual([newPrice.input_per_mtok, newPrice.output_per_mtok, newPrice.cache_read_per_mtok, newPrice.cache_write_per_mtok, newPrice.multiplier],
-      [250n, 1500n, 25n, 0n, '2.000'])
-    assert.equal((newCtx.grokExecutionDescriptor as { executionRevision: string }).executionRevision, latest.executionRevision)
-  })
-  for (const [name, body, opts, error] of [
-    ['missing route', { ...grokBody(), grokRouteToken: undefined }, {}, /INVALID_GROKROUTETOKEN/],
-    ['foreign or expired route', grokBody(), { grokRouteMatches: false }, /GROK_ROUTE_MISMATCH/],
-    ['wrong upstream', grokBody(), { snapshot: defaultSnapshot({ grokUpstream: 'grok-4.7-build-fast' }) }, /DESCRIPTOR_INVALID/],
-  ] as const) it(`rejects ${name} before reserve or journal`, async () => {
+  for (const [name, body, opts] of [
+    ['standard grok-build admit', grokBody(), {}],
+    ['missing route', { ...grokBody(), grokRouteToken: undefined }, {}],
+    ['foreign or expired route', grokBody(), { grokRouteMatches: false }],
+    ['wrong upstream', grokBody(), { snapshot: defaultSnapshot({ grokUpstream: 'grok-4.7-build-fast' }) }],
+  ] as const) it(`rejects retired grok (${name}) before reserve or journal`, async () => {
     const rig = makeRuntime(opts)
-    await assert.rejects(() => rig.runtime.handle({ path: DELEGATE_ENGINE_BILLING_ADMIT_PATH, identity: IDENTITY, body }), error)
+    await assert.rejects(
+      () => rig.runtime.handle({ path: DELEGATE_ENGINE_BILLING_ADMIT_PATH, identity: IDENTITY, body }),
+      /DELEGATE_ENGINE_BILLING_MODEL_FAMILY_NOT_ALLOWED/,
+    )
     assert.equal(rig.precheckCalls.length, 0); assert.equal(rig.journalCalls.length, 0); assert.equal(rig.journals.size, 0)
   })
 })
@@ -2056,7 +2039,7 @@ describe('delegate engine-billing antigravity reconciliation (OCV5-738)', () => 
 })
 
 describe('OCV5-895 B1: admit returns positive precheck creditBudgetFen for mid-turn protection', () => {
-  it('returns creditBudgetFen string for codex, grok, and antigravity when balance > 0n', async () => {
+  it('returns creditBudgetFen string for codex and antigravity when balance > 0n (and rejects retired grok)', async () => {
     const codex = makeRuntime({ advisorRoute: { kind: 'official_oauth', groupId: '9' } })
     const codexRes = await codex.runtime.handle({
       path: DELEGATE_ENGINE_BILLING_ADMIT_PATH,
@@ -2066,12 +2049,15 @@ describe('OCV5-895 B1: admit returns positive precheck creditBudgetFen for mid-t
     assert.equal(codexRes.creditBudgetFen, '100')
 
     const grok = makeRuntime()
-    const grokRes = await grok.runtime.handle({
-      path: DELEGATE_ENGINE_BILLING_ADMIT_PATH,
-      identity: IDENTITY,
-      body: admitBody({ model: 'grok-build', engine: 'grok' }),
-    })
-    assert.equal(grokRes.creditBudgetFen, '100')
+    await assert.rejects(
+      () =>
+        grok.runtime.handle({
+          path: DELEGATE_ENGINE_BILLING_ADMIT_PATH,
+          identity: IDENTITY,
+          body: admitBody({ model: 'grok-build', engine: 'grok' }),
+        }),
+      /DELEGATE_ENGINE_BILLING_MODEL_FAMILY_NOT_ALLOWED/,
+    )
 
     const ag = makeRuntime()
     const agRes = await ag.runtime.handle({

@@ -58,17 +58,17 @@ const MAX_REFRESH_TIMEOUT_MS = 8_000
 export const GROK_VISION_MODEL = 'grok-build'
 const DEFAULT_GROK_TIMEOUT_MS = 120_000
 
-// ── 静态模型 vision backend(OPENCLAUDE_VISION_BACKEND=minimax 显式启用;env 值沿用历史名)──
-// **k3-256k**(Kimi K3 256K,moonshot,supportsVision=true),OCV5-322 到 OCV5-327 之间的默认 backend。
+// ── 静态模型 vision backend(OPENCLAUDE_VISION_BACKEND=minimax 或 selfhost Grok 退役后默认)──
+// OCV5-1090: MiniMax-M4(1M 原生多模态)首位，Kimi K3 系列备选。
 // 经容器 internal anthropic proxy(ANTHROPIC_BASE_URL + oc-v3 容器 bearer)调用 —— 上游 key
 // 留 master,容器只用身份 bearer。codex backend 仅 OPENCLAUDE_VISION_BACKEND=codex 显式启用。
-export const STATIC_VISION_MODEL = 'k3-256k'
+export const STATIC_VISION_MODEL = 'MiniMax-M4'
 /**
  * Flagship static vision models permitted when Grok vision is unavailable on this deployment
- * (e.g. selfhost with grokEnabled=false). Never includes weak/flash/free models.
+ * (e.g. selfhost with grok retired). Never includes weak/flash/free models.
  */
-export const FLAGSHIP_STATIC_VISION_MODELS = ['k3.1-pro', 'kimi-k3', 'k3-256k'] as const
-// Thinking-only flagship static vision models (e.g. k3.1-pro) count thinking toward
+export const FLAGSHIP_STATIC_VISION_MODELS = ['MiniMax-M4', 'k3.1-pro', 'kimi-k3', 'k3-256k'] as const
+// Thinking-only flagship static vision models (e.g. MiniMax-M4 / k3.1-pro) count thinking toward
 // max_tokens; give ample headroom alongside low effort (master proxy strips output_config
 // for providers that do not support it).
 const MINIMAX_VISION_MAX_TOKENS = 6_144
@@ -80,10 +80,10 @@ const MINIMAX_MAX_IMAGE_HARD_CAP = 6 * 1024 * 1024
 export type VisionBackend = 'grok' | 'minimax' | 'codex'
 
 export function visionBackend(): VisionBackend {
-  // 默认走 Grok backend(GROK_VISION_MODEL)。静态模型与 Codex 仅保留为显式诊断/回退选项，
-  // 禁止再让某一实例的隐式默认值漂移到另一实例。
   const configured = process.env.OPENCLAUDE_VISION_BACKEND?.trim().toLowerCase()
   if (configured === 'grok' || configured === 'minimax' || configured === 'codex') return configured
+  // OCV5-1090: selfhost 退役 Grok，未显式指定时直接走原生多模态 MiniMax-M4，免去一次必败的 Grok 探测。
+  if (process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1') return 'minimax'
   return 'grok'
 }
 

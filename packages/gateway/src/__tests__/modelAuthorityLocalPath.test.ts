@@ -613,14 +613,14 @@ describe('④⑤ codex delegate / provider pin 的本地 turn → DELEGATE_CODEX
         } else {
           installCatalog({
             fail: code === 'MODEL_CATALOG_UNAVAILABLE',
-            extraModels: [row('cursor-grok-4.6-high', 'cursor')],
+            extraModels: [row('box-gpt-6-astra-pro', 'cursor')],
           })
         }
         const gw = makeDelegateGateway()
         const parentSessionKey = 'agent:main:webchat:dm:preflight-quota'
         const model =
           code === 'DELEGATE_CODEX_UNSUPPORTED'
-            ? 'cursor-grok-4.6-high'
+            ? 'box-gpt-6-astra-pro'
             : code === 'DELEGATE_MODEL_UNKNOWN'
               ? 'missing-model'
               : code === 'DELEGATE_MODEL_FAMILY_NOT_ALLOWED'
@@ -758,7 +758,7 @@ describe('④⑤ codex delegate / provider pin 的本地 turn → DELEGATE_CODEX
     Reflect.deleteProperty(process.env, 'OC_MODEL_AUTHORITY')
     try {
       const gw = makeDelegateGateway()
-      for (const model of ['deepseek-v4-flash', 'cursor-grok-4.6-high-fast']) {
+      for (const model of ['deepseek-v4-flash', 'MiniMax-M4']) {
         gw.sessions.getOrCreateCalls = 0
         const r = await runDelegate(gw, 'coding-assistant', {
           goal: 'x',
@@ -884,58 +884,46 @@ describe('⑦ delegate 默认模型:grok-build 优先,mint 失败同请求回落
   })
   const deniedMint = async () => ({ ok: false as const, httpStatus: 409, reason: 'subscription busy' })
 
-  test('默认(不带 model)→ 选 grok-build,runner 以 grok 引擎创建,submit 注入 grokRoute', async () => {
-    installCatalog({ extraModels: GROK_ROWS })
+  const AGY_PREF_ROWS = [
+    row('antigravity-gemini-4-neon', 'antigravity'),
+    row('antigravity-gemini-4-carbon', 'antigravity'),
+    row('antigravity-gemini-4-hydrogen', 'antigravity'),
+    row('MiniMax-M4', 'ccb'),
+    ...GROK_ROWS,
+  ]
+  const agyRouteToken = 'cd'.repeat(32)
+  const okAgyRoute = async () => ({
+    ok: true as const,
+    lease: {
+      route: {
+        baseUrl: `http://127.0.0.1:18789/internal/v5/antigravity-relay/route/${agyRouteToken}`,
+        routeToken: agyRouteToken,
+        accessToken: 'A'.repeat(48),
+        accessTokenExpiresAt: '2026-12-31T00:00:00.000Z',
+      },
+      routeToken: agyRouteToken,
+      release: async () => {},
+    },
+  })
+
+  test('默认(不带 model)→ 选 antigravity-gemini-4-neon(OCV5-1090 替代退役 grok-build),runner 以 antigravity 引擎创建', async () => {
+    installCatalog({ extraModels: AGY_PREF_ROWS })
     await withFlags({ authority: true, exempt: true }, async () => {
       const gw = makeDelegateGateway()
-      gw._acquireDelegateGrokRoute = okMint
+      gw._acquireDelegateAntigravityRoute = okAgyRoute
       const r = await runDelegate(gw, 'coding-assistant', { goal: '默认子任务', sourceAgent: 'main' })
       assert.equal(r.status, 200, JSON.stringify(r.body))
       assert.equal(gw.sessions.getOrCreateCalls, 1)
       const opts = gw.sessions.getOrCreateArgs[0]
-      assert.equal(opts.model, 'grok-build')
-      assert.equal(opts.executionAuthority?.engine, 'grok')
-      assert.equal(opts.executionAuthority?.canonicalModel, 'grok-build')
-      assert.deepEqual(gw.sessions.submitExtras[0]?.grokRoute, { baseUrl: 'http://grok.invalid', routeToken: 'rt-1' })
-      assert.equal(
-        gw._testWarns.some((w: any) => w.msg === 'delegate_grok_fallback'),
-        false,
-        'mint 成功不得记 fallback',
-      )
-    })
-  })
-
-  test('默认 + mint 失败(409)→ 不拒,同请求回落 deepseek-v4-flash(ccb),记 delegate_grok_fallback,无 grokRoute', async () => {
-    installCatalog({ extraModels: GROK_ROWS })
-    await withFlags({ authority: true, exempt: true }, async () => {
-      const gw = makeDelegateGateway()
-      gw._acquireDelegateGrokRoute = deniedMint
-      const r = await runDelegate(gw, 'coding-assistant', { goal: '默认子任务', sourceAgent: 'main' })
-      assert.equal(r.status, 200, JSON.stringify(r.body))
-      assert.equal(gw.sessions.getOrCreateCalls, 1, '回落仍只创建一次 runner')
-      const opts = gw.sessions.getOrCreateArgs[0]
-      assert.equal(opts.model, 'deepseek-v4-flash')
-      assert.equal(opts.agent?.model, 'deepseek-v4-flash', 'execAgent 同步改成回落模型')
-      assert.equal(opts.executionAuthority?.engine, 'ccb')
-      assert.equal(opts.executionAuthority?.canonicalModel, 'deepseek-v4-flash')
-      assert.equal(gw.sessions.submitExtras[0]?.grokRoute, undefined, '回落后不注入 grokRoute')
-      const fb = gw._testWarns.find((w: any) => w.msg === 'delegate_grok_fallback')
-      assert.ok(fb, '必须记 delegate_grok_fallback')
-      assert.equal(fb.fields?.from, 'grok-build')
-      assert.equal(fb.fields?.to, 'deepseek-v4-flash')
-      assert.equal(fb.fields?.httpStatus, 409)
-      assert.equal(
-        gw._testWarns.some((w: any) => w.msg === 'delegate_grok_route_denied'),
-        false,
-        '默认路径不走硬拒日志',
-      )
-      // 名额已随正常完成释放。
+      assert.equal(opts.model, 'antigravity-gemini-4-neon')
+      assert.equal(opts.executionAuthority?.engine, 'antigravity')
+      assert.equal(opts.executionAuthority?.canonicalModel, 'antigravity-gemini-4-neon')
       assert.equal(gw._activeDelegations, 0)
     })
   })
 
-  test('显式 model: grok-build + mint 失败 → 仍硬拒 409(显式指定行为不变)', async () => {
-    installCatalog({ extraModels: GROK_ROWS })
+  test('显式 model: grok-build → 退役家族直接拒 400 DELEGATE_MODEL_FAMILY_NOT_ALLOWED', async () => {
+    installCatalog({ extraModels: AGY_PREF_ROWS })
     await withFlags({ authority: true, exempt: true }, async () => {
       const gw = makeDelegateGateway()
       gw._acquireDelegateGrokRoute = deniedMint
@@ -944,11 +932,9 @@ describe('⑦ delegate 默认模型:grok-build 优先,mint 失败同请求回落
         sourceAgent: 'main',
         model: 'grok-build',
       })
-      assert.equal(r.status, 409)
-      assert.match(String(r.body.error), /Grok 委派暂不可用/)
+      assert.equal(r.status, 400)
+      assert.equal(r.body.code, 'DELEGATE_MODEL_FAMILY_NOT_ALLOWED')
       assert.equal(gw.sessions.getOrCreateCalls, 0)
-      assert.equal(gw._testWarns.some((w: any) => w.msg === 'delegate_grok_fallback'), false)
-      assert.ok(gw._testWarns.some((w: any) => w.msg === 'delegate_grok_route_denied'))
       assert.equal(gw._activeDelegations, 0, '拒绝路径释放名额')
     })
   })
@@ -1017,30 +1003,26 @@ describe('⑦ delegate 默认模型:grok-build 优先,mint 失败同请求回落
   })
 
   for (const scenario of [
-    { name: 'stage wins over agent', stage: 'deepseek-v4-flash', agent: 'grok-build', expected: 'deepseek-v4-flash', mint: 0, admits: 0 },
-    { name: 'agent default wins over grok preference', agent: 'deepseek-v4-flash', expected: 'deepseek-v4-flash', mint: 0, admits: 0 },
-    { name: 'explicit agent grok refuses route denial', agent: 'grok-build', denied: true, mint: 1, admits: 0 },
-    { name: 'auto retains grok routing', agent: 'auto', expected: 'grok-build', mint: 1, admits: 1 },
-    { name: 'auto retains route fallback', agent: 'auto', denied: true, expected: 'deepseek-v4-flash', mint: 1, admits: 0 },
-    { name: 'unavailable explicit model refuses before spawn', agent: 'deepseek-v4-flash', stage: 'retired-task-model', mint: 0, admits: 0 },
-    { name: 'explicit stage grok does not fall back', agent: 'deepseek-v4-flash', stage: 'grok-build', denied: true, mint: 1, admits: 0 },
+    { name: 'stage wins over agent', stage: 'deepseek-v4-flash', agent: 'antigravity-gemini-4-neon', expected: 'deepseek-v4-flash', admits: 0 },
+    { name: 'agent default wins over antigravity preference', agent: 'deepseek-v4-flash', expected: 'deepseek-v4-flash', admits: 0 },
+    { name: 'auto selects antigravity-gemini-4-neon preference', agent: 'auto', expected: 'antigravity-gemini-4-neon', admits: 1 },
+    { name: 'unavailable explicit model refuses before spawn', agent: 'deepseek-v4-flash', stage: 'retired-task-model', admits: 0 },
+    { name: 'explicit stage retired grok refuses before spawn', agent: 'deepseek-v4-flash', stage: 'grok-build', admits: 0 },
   ]) {
     test(`taskboard model A: ${scenario.name}`, async () => {
-      installCatalog({ extraModels: GROK_ROWS })
+      installCatalog({ extraModels: AGY_PREF_ROWS })
       await withFlags({ authority: true, exempt: true }, async () => {
         const gw = makeDelegateGateway()
+        gw._acquireDelegateAntigravityRoute = okAgyRoute
         const getConfig = gw._getAgentsConfig
         gw._getAgentsConfig = async () => {
           const config = await getConfig()
           return { ...config, agents: config.agents.map((agent: any) => agent.id === 'coding-assistant' ? { ...agent, model: scenario.agent } : agent) }
         }
-        let minted = 0
         const admits: any[] = []
         const admit = gw._delegateEngineBilling.admit
         gw._delegateEngineBilling.admit = async (input: any) => { admits.push(input); return admit(input) }
-        gw._acquireDelegateGrokRoute = async () => { minted += 1; return scenario.denied ? deniedMint() : okMint() }
         const result = await gw._runTaskboardDelegate({ agentId: 'coding-assistant', goal: 'taskboard model policy fixture', model: scenario.stage, sessionKey: 'agent:coding-assistant:taskboard:fixture:stage:run', timeoutSec: 60 })
-        assert.equal(minted, scenario.mint)
         assert.equal(admits.length, scenario.admits)
         if (scenario.expected) {
           assert.equal(result.ok, true, JSON.stringify(result))
@@ -1097,11 +1079,12 @@ describe('⑦ delegate 默认模型:grok-build 优先,mint 失败同请求回落
   }
 
   test('ordinary HTTP cannot inject taskboard-only execution fields', async () => {
-    installCatalog({ extraModels: GROK_ROWS })
+    installCatalog({ extraModels: AGY_PREF_ROWS })
     await withFlags({ authority: true, exempt: true }, async () => {
       const observations: unknown[] = []
       for (const forged of [false, true]) {
         const gw = gatewayWithAgentModel('deepseek-v4-flash')
+        gw._acquireDelegateAntigravityRoute = okAgyRoute
         const trace = traceRoute(gw)
         let captured: any
         const original = gw._runDelegateTask.bind(gw)
@@ -1113,7 +1096,7 @@ describe('⑦ delegate 默认模型:grok-build 优先,mint 失败同请求回落
         assert.equal(captured.delegationGuardOwnerKey, undefined)
         assert.equal(captured.taskboardControl, undefined)
         assert.equal(gw.sessions.getOrCreateArgs[0].channel, 'delegate')
-        assert.equal(gw.sessions.getOrCreateArgs[0].model, 'grok-build')
+        assert.equal(gw.sessions.getOrCreateArgs[0].model, 'antigravity-gemini-4-neon')
         observations.push(trace())
       }
       assert.deepEqual(observations[1], observations[0])
@@ -1327,15 +1310,16 @@ describe('OCV5-477 billed_delegate / billed_advisor', () => {
       {},
     )
 
-  test('billed_delegate runs a grok member without the selfhost exemption', () => {
+  test('billed_delegate runs a MiniMax-M4 member without the selfhost exemption (OCV5-1090)', () => {
+    const v = view([row('MiniMax-M4', 'ccb'), row('deepseek-v4-flash', 'ccb')], {})
     const d = decideLocalExecution({
-      view: billedView(),
-      agent: { id: 'member', model: 'grok-build' },
+      view: v,
+      agent: { id: 'member', model: 'MiniMax-M4' },
       kind: 'billed_delegate',
       env: {} as NodeJS.ProcessEnv,
     })
-    assert.equal(d.engine, 'grok')
-    assert.equal(d.canonicalModel, 'grok-build')
+    assert.equal(d.engine, 'ccb')
+    assert.equal(d.canonicalModel, 'MiniMax-M4')
   })
 
   test('OCV5-895: billed_delegate runs codex (gpt-5.6-sol / gpt-6.2-astra) without selfhost exemption, while plain turn still rejects', () => {
@@ -1398,13 +1382,14 @@ describe('OCV5-477 billed_delegate / billed_advisor', () => {
     }
   })
 
-  test('OCV5-897: billed_delegate rejects cursor (unsupported commercial engine) and non-4-family models (both commercial & selfhost)', () => {
+  test('OCV5-897 / OCV5-1090: billed_delegate rejects cursor (unsupported commercial engine) and non-4-family models (both commercial & selfhost)', () => {
+    const vWithCursor = view([row('box-gpt-6-astra-pro', 'cursor'), row('deepseek-v4-flash', 'ccb')], {})
     assert.throws(
       () =>
         decideLocalExecution({
-          view: billedView(),
+          view: vWithCursor,
           agent: { id: 'member', model: 'glm-5.2' },
-          model: 'cursor-grok-4.6-high',
+          model: 'box-gpt-6-astra-pro',
           kind: 'billed_delegate',
           env: {} as NodeJS.ProcessEnv,
         }),
@@ -1413,6 +1398,7 @@ describe('OCV5-477 billed_delegate / billed_advisor', () => {
     for (const env of [{} as NodeJS.ProcessEnv, { OC_SELFHOST_ENGINE_LOCAL_TURNS: '1' } as NodeJS.ProcessEnv]) {
       for (const model of [
         'glm-5.2',
+        'grok-build',
         'zcode-glm-5.3',
         'antigravity-claude-sonnet-5.5',
         'antigravity-gpt-oss-120b',
@@ -1429,11 +1415,11 @@ describe('OCV5-477 billed_delegate / billed_advisor', () => {
           (err: unknown) => {
             const e = err as { code?: string; message?: string }
             assert.equal(e.code, 'DELEGATE_MODEL_FAMILY_NOT_ALLOWED', model)
-            assert.match(String(e.message), /Grok \/ Gemini \/ GPT \/ DeepSeek/)
+            assert.match(String(e.message), /Gemini \/ GPT \/ MiniMax \/ DeepSeek/)
             const hintPart = String(e.message).split('四大家族。')[1] ?? ''
             assert.doesNotMatch(
               hintPart,
-              /'glm-5\.2'|'MiniMax-M3'|'zcode-glm-5\.3'|'antigravity-claude-sonnet-5\.5'|'antigravity-gpt-oss-120b'/,
+              /'glm-5\.2'|'grok-build'|'zcode-glm-5\.3'|'antigravity-claude-sonnet-5\.5'|'antigravity-gpt-oss-120b'/,
             )
             return true
           },
@@ -1482,7 +1468,7 @@ describe('OCV5-477 billed_delegate / billed_advisor', () => {
     const fallback = decideLocalExecution({
       view: billedView(),
       agent: { id: 'legacy-member', model: 'glm-5.2' },
-      defaultModel: 'MiniMax-M3',
+      defaultModel: 'grok-build',
       kind: 'billed_delegate',
       env: {} as NodeJS.ProcessEnv,
     })
@@ -1492,9 +1478,9 @@ describe('OCV5-477 billed_delegate / billed_advisor', () => {
     assert.throws(
       () =>
         decideLocalExecution({
-          view: view([row('glm-5.2', 'ccb'), row('MiniMax-M3', 'ccb')]),
+          view: view([row('glm-5.2', 'ccb'), row('grok-build', 'grok')]),
           agent: { id: 'legacy-member', model: 'glm-5.2' },
-          defaultModel: 'MiniMax-M3',
+          defaultModel: 'grok-build',
           kind: 'billed_delegate',
           env: {} as NodeJS.ProcessEnv,
         }),

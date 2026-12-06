@@ -4,6 +4,12 @@
  * Codex provider route/budget, and Antigravity relay route.
  */
 import { isDelegateTerminalState } from '@openclaude/protocol'
+import {
+  getGatewayAntigravityFailover,
+  isAntigravityFailoverEnabled,
+  isRecoverableFailoverError,
+} from '../antigravityFailoverRuntime.js'
+import { getLocalCatalogView } from '../modelCatalogClient.js'
 import { isEngineLocalTurnExempt, isModelAuthorityRequired } from '../modelAuthority.js'
 import {
   _buildCodexAdmitRouteOverride,
@@ -241,6 +247,7 @@ async function acquireRemotePoolLaneStep(
     antigravity?: DelegateAntigravityRouteLease | null,
     remoteLane?: DelegateRemoteLaneLease | null,
   ) => Promise<DelegateTaskResult>,
+  deferReleaseOnReject = false,
 ): Promise<
   | { ok: false; result: DelegateTaskResult }
   | { ok: true; isRemotePoolDelegate: boolean; remoteLaneLease: DelegateRemoteLaneLease | null }
@@ -264,10 +271,12 @@ async function acquireRemotePoolLaneStep(
     return { ok: false, result: await cancelPrep(null, null, null, acquired.ok ? acquired.lease : null) }
   }
   if (!acquired.ok) {
-    ctx.refundMemberQuota()
-    if (input._leaseTimer) clearInterval(input._leaseTimer)
-    host._releaseDelegateSlot(ctx.slotOpts)
-    ctx.unregister()
+    if (!deferReleaseOnReject) {
+      ctx.refundMemberQuota()
+      if (input._leaseTimer) clearInterval(input._leaseTimer)
+      host._releaseDelegateSlot(ctx.slotOpts)
+      ctx.unregister()
+    }
     return {
       ok: false,
       result: {
@@ -424,6 +433,7 @@ async function admitEngineBillingStep(
     grokRoute: { baseUrl: string; routeToken: string } | null
     grokRouteLease: DelegateGrokRouteLease | null
     billingApi: DelegateEngineBillingClient
+    deferReleaseOnReject?: boolean
   },
 ): Promise<
   | { ok: false; result: DelegateTaskResult }
@@ -468,10 +478,12 @@ async function admitEngineBillingStep(
     })
     return { ok: true, admission, billingModel, billingEngine }
   } catch (err) {
-    refundMemberQuota()
     if (opts.grokRouteLease) opts.grokRouteLease.release().catch((e) => { void e })
-    host._releaseDelegateSlot(slotOpts)
-    unregister()
+    if (!opts.deferReleaseOnReject) {
+      refundMemberQuota()
+      host._releaseDelegateSlot(slotOpts)
+      unregister()
+    }
     const mapped = deps.mapDelegateEngineBillingError(err)
     host.log.warn('delegate_engine_billing_admit_failed', {
       targetAgentId: input.targetAgentId,
@@ -494,6 +506,7 @@ async function resolveCodexRouteStep(
     billingApi: DelegateEngineBillingClient
     grokRouteLease: DelegateGrokRouteLease | null
     remoteLaneLease: DelegateRemoteLaneLease | null
+    deferReleaseOnReject?: boolean
   },
 ): Promise<{ ok: false; result: DelegateTaskResult } | { ok: true; codexRoute: CodexProviderConfigOverride | null }> {
   if (opts.billingEngine !== 'codex' || !opts.admission || !opts.billingModel) {
@@ -512,17 +525,19 @@ async function resolveCodexRouteStep(
       })
     : null
   if (!codexRoute) {
-    ctx.refundMemberQuota()
     host.log.warn('delegate_codex_route_unavailable', {
       targetAgentId: ctx.input.targetAgentId,
       model: opts.billingModel,
       reason: parsedRoute.ok ? 'projection_failed' : parsedRoute.reason,
     })
     await opts.billingApi.abandon(opts.admission.requestId).catch((err) => { void err })
-    if (ctx.input._leaseTimer) clearInterval(ctx.input._leaseTimer)
     if (opts.grokRouteLease) opts.grokRouteLease.release().catch((err) => { void err })
-    host._releaseDelegateSlot(ctx.slotOpts)
-    ctx.unregister()
+    if (!opts.deferReleaseOnReject) {
+      ctx.refundMemberQuota()
+      if (ctx.input._leaseTimer) clearInterval(ctx.input._leaseTimer)
+      host._releaseDelegateSlot(ctx.slotOpts)
+      ctx.unregister()
+    }
     return {
       ok: false,
       result: { kind: 'rejected', httpStatus: 503, message: 'Codex 委派路由不可用（master 未签发 provider route），未启动' },
@@ -532,19 +547,21 @@ async function resolveCodexRouteStep(
     !isEngineLocalTurnExempt() &&
     (opts.admission.creditBudgetFen === undefined || opts.admission.creditBudgetFen <= 0n)
   ) {
-    ctx.refundMemberQuota()
     host.log.warn('delegate_codex_credit_budget_unavailable', {
       targetAgentId: ctx.input.targetAgentId,
       model: opts.billingModel,
     })
     await opts.billingApi.abandon(opts.admission.requestId).catch((err) => { void err })
-    if (ctx.input._leaseTimer) clearInterval(ctx.input._leaseTimer)
     if (opts.grokRouteLease) opts.grokRouteLease.release().catch((err) => { void err })
     if (opts.remoteLaneLease) {
       await opts.remoteLaneLease.release({ outcome: 'interrupted', releaseLane: true }).catch((err) => { void err })
     }
-    host._releaseDelegateSlot(ctx.slotOpts)
-    ctx.unregister()
+    if (!opts.deferReleaseOnReject) {
+      ctx.refundMemberQuota()
+      if (ctx.input._leaseTimer) clearInterval(ctx.input._leaseTimer)
+      host._releaseDelegateSlot(ctx.slotOpts)
+      ctx.unregister()
+    }
     return {
       ok: false,
       result: { kind: 'rejected', httpStatus: 503, message: 'Codex 委派计费预算不可用（master 未下发有效 creditBudgetFen），未启动' },
@@ -667,68 +684,140 @@ export async function acquireDelegateRoutesAndBilling(
   const traceReject = await mintAndBindDelegateTrace(host, deps, ctx)
   if (traceReject) return { ok: false, result: traceReject }
 
-  const remoteRes = await acquireRemotePoolLaneStep(host, deps, ctx, cancelPrep)
-  if (!remoteRes.ok) return remoteRes
-  const grokRes = await acquireGrokRouteStep(
-    host,
-    deps,
-    ctx,
-    {
+  const releaseSlotAndQuotaOnce = (() => {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      ctx.refundMemberQuota()
+      if (ctx.input._leaseTimer) clearInterval(ctx.input._leaseTimer)
+      host._releaseDelegateSlot(ctx.slotOpts)
+      ctx.unregister()
+    }
+  })()
+
+  const attemptAcquire = async (
+    attemptCtx: RouteAcquireInput,
+    deferReleaseOnReject: boolean,
+  ): Promise<{ ok: false; result: DelegateTaskResult; deferredRelease?: boolean } | { ok: true; bundle: DelegateRouteBundle }> => {
+    const remoteRes = await acquireRemotePoolLaneStep(host, deps, attemptCtx, cancelPrep, deferReleaseOnReject)
+    if (!remoteRes.ok) return { ...remoteRes, deferredRelease: deferReleaseOnReject }
+    const grokRes = await acquireGrokRouteStep(
+      host,
+      deps,
+      attemptCtx,
+      {
+        isRemotePoolDelegate: remoteRes.isRemotePoolDelegate,
+        remoteLaneLease: remoteRes.remoteLaneLease,
+        delegateExec: attemptCtx.delegateExec,
+        execAgent: attemptCtx.execAgent,
+        flagOffDelegateModel: attemptCtx.flagOffDelegateModel,
+      },
+      cancelPrep,
+    )
+    if (!grokRes.ok) return grokRes
+    if (attemptCtx.input.taskboardControl?.signal.aborted) {
+      return { ok: false, result: await cancelPrep(grokRes.grokRouteLease, null, null, remoteRes.remoteLaneLease) }
+    }
+    const billingRes = await admitEngineBillingStep(host, deps, attemptCtx, {
       isRemotePoolDelegate: remoteRes.isRemotePoolDelegate,
-      remoteLaneLease: remoteRes.remoteLaneLease,
-      delegateExec: ctx.delegateExec,
-      execAgent: ctx.execAgent,
-      flagOffDelegateModel: ctx.flagOffDelegateModel,
-    },
-    cancelPrep,
-  )
-  if (!grokRes.ok) return grokRes
-  if (ctx.input.taskboardControl?.signal.aborted) {
-    return { ok: false, result: await cancelPrep(grokRes.grokRouteLease, null, null, remoteRes.remoteLaneLease) }
-  }
-  const billingRes = await admitEngineBillingStep(host, deps, ctx, {
-    isRemotePoolDelegate: remoteRes.isRemotePoolDelegate,
-    delegateExec: grokRes.delegateExec,
-    execAgent: grokRes.execAgent,
-    grokRoute: grokRes.grokRoute,
-    grokRouteLease: grokRes.grokRouteLease,
-    billingApi,
-  })
-  if (!billingRes.ok) return billingRes
-  if (ctx.input.taskboardControl?.signal.aborted) {
-    return { ok: false, result: await cancelPrep(grokRes.grokRouteLease, billingRes.admission, null, remoteRes.remoteLaneLease) }
-  }
-  const routeCtx = {
-    billingEngine: billingRes.billingEngine,
-    billingModel: billingRes.billingModel,
-    admission: billingRes.admission,
-    delegateExec: grokRes.delegateExec,
-    billingApi,
-    grokRouteLease: grokRes.grokRouteLease,
-    remoteLaneLease: remoteRes.remoteLaneLease,
-  }
-  const codexRes = await resolveCodexRouteStep(host, deps, ctx, routeCtx)
-  if (!codexRes.ok) return codexRes
-  const agyRes = await acquireAntigravityRouteStep(host, deps, ctx, routeCtx, cancelPrep)
-  if (!agyRes.ok) return agyRes
-  return {
-    ok: true,
-    bundle: {
       delegateExec: grokRes.delegateExec,
       execAgent: grokRes.execAgent,
-      flagOffDelegateModel: grokRes.flagOffDelegateModel,
-      remoteLaneLease: remoteRes.remoteLaneLease,
       grokRoute: grokRes.grokRoute,
       grokRouteLease: grokRes.grokRouteLease,
       billingApi,
-      engineBillingAdmission: billingRes.admission,
+      deferReleaseOnReject,
+    })
+    if (!billingRes.ok) return { ...billingRes, deferredRelease: deferReleaseOnReject }
+    if (attemptCtx.input.taskboardControl?.signal.aborted) {
+      return { ok: false, result: await cancelPrep(grokRes.grokRouteLease, billingRes.admission, null, remoteRes.remoteLaneLease) }
+    }
+    const routeCtx = {
       billingEngine: billingRes.billingEngine,
-      codexRoute: codexRes.codexRoute,
-      antigravityRoute: agyRes.antigravityRoute,
-      antigravityRouteLease: agyRes.antigravityRouteLease,
-      resetIdleLeaseBeats: lease.resetIdleLeaseBeats,
-      cancelPreparation: () =>
-        cancelPrep(grokRes.grokRouteLease, billingRes.admission, agyRes.antigravityRouteLease, remoteRes.remoteLaneLease),
-    },
+      billingModel: billingRes.billingModel,
+      admission: billingRes.admission,
+      delegateExec: grokRes.delegateExec,
+      billingApi,
+      grokRouteLease: grokRes.grokRouteLease,
+      remoteLaneLease: remoteRes.remoteLaneLease,
+      deferReleaseOnReject,
+    }
+    const codexRes = await resolveCodexRouteStep(host, deps, attemptCtx, routeCtx)
+    if (!codexRes.ok) return { ...codexRes, deferredRelease: deferReleaseOnReject }
+    const agyRes = await acquireAntigravityRouteStep(host, deps, attemptCtx, routeCtx, cancelPrep)
+    if (!agyRes.ok) return agyRes
+    return {
+      ok: true,
+      bundle: {
+        delegateExec: grokRes.delegateExec,
+        execAgent: grokRes.execAgent,
+        flagOffDelegateModel: grokRes.flagOffDelegateModel,
+        remoteLaneLease: remoteRes.remoteLaneLease,
+        grokRoute: grokRes.grokRoute,
+        grokRouteLease: grokRes.grokRouteLease,
+        billingApi,
+        engineBillingAdmission: billingRes.admission,
+        billingEngine: billingRes.billingEngine,
+        codexRoute: codexRes.codexRoute,
+        antigravityRoute: agyRes.antigravityRoute,
+        antigravityRouteLease: agyRes.antigravityRouteLease,
+        resetIdleLeaseBeats: lease.resetIdleLeaseBeats,
+        cancelPreparation: () =>
+          cancelPrep(grokRes.grokRouteLease, billingRes.admission, agyRes.antigravityRouteLease, remoteRes.remoteLaneLease),
+      },
+    }
+  }
+
+  const failoverAllowed = isAntigravityFailoverEnabled()
+  const firstAttempt = await attemptAcquire(ctx, failoverAllowed)
+  if (firstAttempt.ok) return firstAttempt
+  if (!failoverAllowed || !firstAttempt.deferredRelease) return firstAttempt
+
+  const failedModel = ctx.delegateExec?.canonicalModel || ctx.requestedModel || ctx.execAgent.model
+  const cls = isRecoverableFailoverError(firstAttempt.result)
+  if (!failedModel || !cls.recoverable) {
+    releaseSlotAndQuotaOnce()
+    return firstAttempt
+  }
+
+  try {
+    const view = await getLocalCatalogView()
+    const sel = getGatewayAntigravityFailover().selectRuntimeFailover({
+      sessionKey: ctx.input.parentSessionKey ?? ctx.sessionKey,
+      failedModel,
+      reason: cls.reason,
+      immediateTrip: cls.immediateTrip,
+      isRoutable: (c) => view.isRoutable(view.canonicalize(c)),
+    })
+    if (!sel) {
+      releaseSlotAndQuotaOnce()
+      return firstAttempt
+    }
+    const failoverExec = await deps.resolveLocalExecutionIfEnforced({
+      agent: { ...ctx.delegatedAgent, model: sel.toModel },
+      kind: 'billed_delegate',
+      model: sel.toModel,
+      sessionKey: ctx.input.parentSessionKey ?? ctx.sessionKey,
+      defaultModel: host.deps.config.defaults.model,
+    })
+    host.log.warn('delegate_antigravity_failover', {
+      targetAgentId: ctx.input.targetAgentId,
+      fromModel: failedModel,
+      toModel: sel.toModel,
+      reason: sel.reason,
+      isAudit: ctx.input.targetAgentId === 'auditor' || ctx.input.targetAgentId === 'hidden-reviewer',
+    })
+    return attemptAcquire(
+      {
+        ...ctx,
+        requestedModel: sel.toModel,
+        delegateExec: failoverExec,
+        execAgent: { ...ctx.delegatedAgent, model: sel.toModel },
+      },
+      false,
+    )
+  } catch {
+    releaseSlotAndQuotaOnce()
+    return firstAttempt
   }
 }

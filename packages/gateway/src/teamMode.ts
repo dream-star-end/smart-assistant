@@ -53,16 +53,15 @@ export function modelFamily(modelId: string): string {
 /** panel 默认规模(= Fusion 默认 3 模型 panel;delegate_tasks 单次上限 4,留 1 给余量)。 */
 export const DELIBERATION_PANEL_SIZE_DEFAULT = 3
 /**
- * 审议 panel 的优先顺序(OCV5-897 四大家族强档优先)。规则:每家族只取一个;按此表优先;
- * 表外四大家族可路由型号补位。cursor-* 排除:那是另一条 CLI 链路,在 delegate 子会话里
- * 做 panel 成员既慢又贵,且与 grok-build 家族重叠(都是 xAI 路线)时反而降低多样性。
+ * 审议 panel 的优先顺序(OCV5-897 / OCV5-1090: 反重力强档优先 + GPT-6.2 + MiniMax-M4 + DeepSeek,
+ * 移除已退役的 grok-build 与 cursor-*)。规则:每家族只取一个;按此表优先;表外可委派家族补位。
  */
 export const DELIBERATION_PANEL_PREFERENCE = [
-  'gpt-6.2-astra',
-  'gpt-6.2-sol',
   'antigravity-gemini-4-neon',
   'antigravity-gemini-4-carbon',
-  'grok-build',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'MiniMax-M4',
   'deepseek-v4-flash',
 ] as const
 

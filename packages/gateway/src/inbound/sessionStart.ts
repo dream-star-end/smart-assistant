@@ -49,6 +49,7 @@ export async function resolveLocalExecutionForTurn(opts: {
       agent: turnOpts.effectiveAgent,
       kind: 'turn',
       model: turnOpts.safeModel,
+      sessionKey,
       resolveLiveSessionModel:
         turnOpts.safeModel === undefined
           ? () => opts.readLiveRunnerModel(host.sessions.getByKey(sessionKey))

@@ -46,14 +46,18 @@ export const ALLOWED_INBOUND_MODELS = new Set<string>([
 ])
 
 /**
- * delegate_task(s) 未显式指定 model 时的默认优先模型:先试 grok-build(上游 grok-4.6)。
- * 只在 selfhost 豁免门(isEngineLocalTurnExempt)开着时插入候选;catalog 无该行 / 不可路由
- * 会被 decideLocalExecution 的候选循环静默跳过,mint 失败则由 handleDelegateTask 回落到
- * DELEGATE_GROK_FALLBACK_MODEL(日志 delegate_grok_fallback)。显式 model 完全不受影响。
+ * delegate_task(s) 未显式指定 model 时的默认优先模型(OCV5-1090):
+ * 个人版反重力池额度充裕，默认强模型统一优先 Antigravity Gemini 4 系列
+ * (Neon 主力 / Carbon 备选 / Hydrogen 快档)，彻底移除退役的 grok-build。
+ * 只在 selfhost 豁免门(isEngineLocalTurnExempt)开着时插入候选;显式 model 完全不受影响。
  */
-export const DELEGATE_DEFAULT_PREFERRED_MODELS = ['grok-build'] as const
+export const DELEGATE_DEFAULT_PREFERRED_MODELS = [
+  'antigravity-gemini-4-neon',
+  'antigravity-gemini-4-carbon',
+  'antigravity-gemini-4-hydrogen',
+] as const
 
-export const DELEGATE_GROK_FALLBACK_MODEL = 'deepseek-v4-flash'
+export const DELEGATE_GROK_FALLBACK_MODEL = 'antigravity-gemini-4-neon'
 
 /**
  * Fail-loud for an explicit delegate `--model` slug against the baked inbound set.

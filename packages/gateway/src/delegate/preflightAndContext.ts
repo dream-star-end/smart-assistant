@@ -224,9 +224,11 @@ export async function resolveDelegateModelExecution(
       agent: execAgent,
       kind: 'billed_delegate',
       model: requestedModel,
+      sessionKey: input.parentSessionKey ?? input.sessionKey,
       defaultModel: host.deps.config.defaults.model,
       preferredModels: preferGrokDefault ? deps.DELEGATE_DEFAULT_PREFERRED_MODELS : undefined,
       preferAgentModelOverPreferred: hasTaskboardAgentDefault,
+      warn: (message, fields) => host.log.warn(message, { targetAgentId: input.targetAgentId, ...fields }),
     })
   } catch (err) {
     const mapped = host._mapLocalExecutionError(err)
