@@ -151,7 +151,7 @@ const UPPERCASE_ACRONYMS = new Set([
 
 function formatFallbackPluginSlug(raw: string): string {
   const sanitized = getPluginStoreMeta(raw).displayName.trim() || raw.trim();
-  if (/[^\x00-\x7f]/.test(sanitized)) return sanitized;
+  if (/[^\p{ASCII}]/u.test(sanitized)) return sanitized;
   if (!/[-_]/.test(sanitized)) return sanitized;
   const cleaned = sanitized.replace(/(?:[-_](?:official[-_])?mcp|[-_]server)$/i, "").trim() || sanitized;
   const parts = cleaned

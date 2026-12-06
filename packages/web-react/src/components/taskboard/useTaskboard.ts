@@ -111,7 +111,10 @@ export function useTaskboard(
   prevLockedProjectIdRef.current = lockedProjectId
   lockedProjectIdRef.current = lockedProjectId
 
+  const prevEffectLockedProjectIdRef = useRef(lockedProjectId)
   useEffect(() => {
+    if (prevEffectLockedProjectIdRef.current === lockedProjectId) return
+    prevEffectLockedProjectIdRef.current = lockedProjectId
     setListQuery((cur) => {
       if (!cur.q) return cur
       const { q: _drop, ...rest } = cur

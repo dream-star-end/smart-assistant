@@ -131,10 +131,9 @@ export function WeeklyReportView({
       <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
         <div className="flex flex-col gap-3 border-b border-border/60 pb-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div
+            <fieldset
               data-testid="weekly-range-presets"
-              className="flex flex-wrap items-center gap-1.5"
-              role="group"
+              className="m-0 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0"
               aria-label="快捷时间范围"
             >
               <Button
@@ -167,7 +166,7 @@ export function WeeklyReportView({
                   </Button>
                 );
               })}
-            </div>
+            </fieldset>
             {projectOptions.length > 0 && onProjectChange && (
               <div className="flex items-center gap-2">
                 <span className="shrink-0 text-caption text-muted">项目</span>

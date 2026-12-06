@@ -12,7 +12,7 @@ import {
   Wrench,
   Zap,
 } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../../../lib/api";
 import {
@@ -116,25 +116,25 @@ export function PluginStoreDetail({
   const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
   const [toolsExpandedSlug, setToolsExpandedSlug] = useState<string | null>(null);
   const [disclosureState, setDisclosureState] = useState<DisclosureState>({ status: "idle" });
-  const [disclosureRetry, setDisclosureRetry] = useState(0);
+  const disclosureSeqRef = useRef(0);
 
   const descriptionExpanded = expandedSlug === slug;
   const toolsExpanded = toolsExpandedSlug === slug;
 
-  useEffect(() => {
+  const loadDisclosure = useCallback(() => {
+    const seq = ++disclosureSeqRef.current;
     if (!effectiveAuth || !slug || typeof api.getMarketplaceDetail !== "function") {
       setDisclosureState({ status: "idle" });
       return;
     }
 
-    let cancelled = false;
     const requestEpoch = effectiveAuth.snapshot().epoch;
     setDisclosureState({ status: "loading", slug });
 
     void api
       .getMarketplaceDetail(effectiveAuth, slug)
       .then((detail) => {
-        if (cancelled || effectiveAuth.snapshot().epoch !== requestEpoch) return;
+        if (disclosureSeqRef.current !== seq || effectiveAuth.snapshot().epoch !== requestEpoch) return;
         const parsed = buildPluginContractDisclosure(detail);
         if (parsed) {
           setDisclosureState({ status: "ready", slug, disclosure: parsed });
@@ -143,14 +143,17 @@ export function PluginStoreDetail({
         }
       })
       .catch(() => {
-        if (cancelled || effectiveAuth.snapshot().epoch !== requestEpoch) return;
+        if (disclosureSeqRef.current !== seq || effectiveAuth.snapshot().epoch !== requestEpoch) return;
         setDisclosureState({ status: "error", slug });
       });
+  }, [effectiveAuth, slug]);
 
+  useEffect(() => {
+    loadDisclosure();
     return () => {
-      cancelled = true;
+      disclosureSeqRef.current += 1;
     };
-  }, [effectiveAuth, slug, disclosureRetry]);
+  }, [loadDisclosure]);
 
   const fullDescription = (description || meta.description || meta.tagline || "").trim();
   const isLongDescription = fullDescription.length > DESCRIPTION_COLLAPSE_LIMIT;
@@ -532,7 +535,7 @@ export function PluginStoreDetail({
               {activeDisclosure.status === "error" && (
                 <button
                   type="button"
-                  onClick={() => setDisclosureRetry((n) => n + 1)}
+                  onClick={loadDisclosure}
                   className="shrink-0 rounded-md font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   重试

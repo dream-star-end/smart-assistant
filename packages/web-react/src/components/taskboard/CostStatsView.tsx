@@ -164,10 +164,9 @@ export function CostStatsView({
         </p>
         <div className="flex flex-col gap-3 border-b border-border/60 pb-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div
+            <fieldset
               data-testid="cost-range-presets"
-              className="flex flex-wrap items-center gap-1.5"
-              role="group"
+              className="m-0 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0"
               aria-label="快捷时间范围"
             >
               {rangePresets.map((preset) => {
@@ -191,7 +190,7 @@ export function CostStatsView({
                   </Button>
                 );
               })}
-            </div>
+            </fieldset>
             {projectOptions.length > 0 && onProjectChange && (
               <div className="flex items-center gap-2">
                 <span className="shrink-0 text-caption text-muted">项目</span>
