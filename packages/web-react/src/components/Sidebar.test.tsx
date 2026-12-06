@@ -2817,4 +2817,21 @@ describe("Sidebar 改版重构（OCV5-1047 / OCV5-1051：去中间进度条 / �
     const archiveBtn = within(viewBar).getByRole("button", { name: "已归档和最近删除的项目" });
     expect(archiveBtn.className).toContain("[@media(hover:none)]:w-8");
   });
+
+  it("OCV5-1083: 侧栏「新建会话」与工作区入口均渲染 Solar 柔彩双色图标", () => {
+    const { container } = renderSidebar({
+      onOpenLibrary: () => {},
+      onOpenBoard: () => {},
+      onOpenPlugins: () => {},
+      onOpenSkills: () => {},
+      onOpenSites: () => {},
+      onOpenExperts: () => {},
+    });
+    const newBtn = container.querySelector("[data-sidebar-new]")!;
+    const newChatSvg = newBtn.querySelector('svg[data-solar-icon="newChat"]');
+    expect(newChatSvg).not.toBeNull();
+    expect(newChatSvg).toHaveAttribute("aria-hidden", "true");
+    expect(newChatSvg).toHaveClass("oc-sb-solar-icon", "oc-sb-solar-newChat");
+    expect(newChatSvg?.querySelector('path[opacity="0.5"]')).not.toBeNull();
+  });
 });

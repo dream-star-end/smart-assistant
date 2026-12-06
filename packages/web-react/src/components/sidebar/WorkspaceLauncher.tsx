@@ -1,9 +1,9 @@
-import { ChevronDown, Library, Puzzle, Sparkles, Users } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { cn } from "../../lib/utils";
-import { AtelierIcon } from "../ui/AtelierIcons";
 import { badgeVariants } from "../ui/Badge";
+import { SidebarSolarIcon } from "./SidebarSolarIcons";
 
 export const SIDEBAR_WORKSPACE_COLLAPSED_STORAGE_KEY = "oc_v5_sidebar_more_tools_collapsed_v2";
 export const SIDEBAR_MOBILE_WORKSPACE_COLLAPSED_STORAGE_KEY =
@@ -78,20 +78,7 @@ export function writeWorkspaceCollapsed(isMobile: boolean, collapsed: boolean): 
 }
 
 function renderWorkspaceIcon(id: WorkspaceItemId, size: number): ReactNode {
-  switch (id) {
-    case "library":
-      return <Library size={size} strokeWidth={1.65} aria-hidden />;
-    case "tasks":
-      return <AtelierIcon name="tasks" size={size} />;
-    case "plugins":
-      return <Puzzle size={size} strokeWidth={1.65} aria-hidden />;
-    case "skills":
-      return <Sparkles size={size} strokeWidth={1.65} aria-hidden />;
-    case "sites":
-      return <AtelierIcon name="sites" size={size} />;
-    case "experts":
-      return <Users size={size} strokeWidth={1.65} aria-hidden />;
-  }
+  return <SidebarSolarIcon name={id} size={size} />;
 }
 
 function badgePillClass(tone: WorkspaceBadgeTone): string {
@@ -132,13 +119,10 @@ function WorkspaceNavRow({ item }: { item: WorkspaceLauncherItem }) {
       )}
     >
       <span
-        className={cn(
-          "flex size-4 shrink-0 items-center justify-center transition-colors duration-150",
-          item.active ? "text-fg" : "text-muted/85 group-hover:text-fg",
-        )}
+        className="flex size-[18px] shrink-0 items-center justify-center"
         aria-hidden="true"
       >
-        {renderWorkspaceIcon(item.id, 16)}
+        {renderWorkspaceIcon(item.id, 18)}
       </span>
       <span className="min-w-0 flex-1 truncate">{item.fullName}</span>
       {badgeCount > 0 && (

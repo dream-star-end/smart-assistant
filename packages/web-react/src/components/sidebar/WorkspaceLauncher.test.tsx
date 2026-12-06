@@ -290,4 +290,28 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
     expect(pluginsBadge).toHaveTextContent("99+");
     expect(pluginsBadge).toHaveAttribute("data-badge-tone", "danger");
   });
+
+  it("所有侧栏工作区入口均使用 Solar 柔彩双色 SVG 图标并保留语义类与双层不透明度", () => {
+    writeWorkspaceCollapsed(false, false);
+    const cbs = makeCallbacks();
+    render(<WorkspaceLauncher isMobile={false} {...cbs} isPluginsActive />);
+
+    const expected: ReadonlyArray<readonly [string, string]> = [
+      ["library-nav", "library"],
+      ["taskboard-nav", "tasks"],
+      ["plugins-nav", "plugins"],
+      ["skills-nav", "skills"],
+      ["sites-nav", "sites"],
+      ["experts-nav", "experts"],
+    ];
+
+    for (const [testId, iconName] of expected) {
+      const btn = screen.getByTestId(testId);
+      const svg = btn.querySelector(`svg[data-solar-icon="${iconName}"]`);
+      expect(svg, `${testId} should render Solar icon ${iconName}`).not.toBeNull();
+      expect(svg).toHaveAttribute("aria-hidden", "true");
+      expect(svg).toHaveClass("oc-sb-solar-icon", `oc-sb-solar-${iconName}`);
+      expect(svg?.querySelector('path[opacity="0.5"]')).not.toBeNull();
+    }
+  });
 });

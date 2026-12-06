@@ -49,6 +49,7 @@ import { LazyBoundary } from "./ChunkErrorBoundary";
 import { ProjectRow } from "./sidebar/ProjectRow";
 import type { PendingDecisionBrowserHandoffOpenOpts } from "./sidebar/PendingDecisionsDock";
 import { SessionRow } from "./sidebar/SessionRow";
+import { SidebarSolarIcon } from "./sidebar/SidebarSolarIcons";
 import { VirtualList } from "./sidebar/VirtualList";
 import { WorkspaceLauncher } from "./sidebar/WorkspaceLauncher";
 import {
@@ -1477,11 +1478,9 @@ export const Sidebar = memo(function Sidebar({
               onClick={onNew}
               className="oc-icon-nudge flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-left font-medium text-fg outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
-              <AtelierIcon
-                name="newChat"
-                size={16}
-                className="shrink-0 text-fg"
-              />
+              <span className="flex size-[18px] shrink-0 items-center justify-center" aria-hidden="true">
+                <SidebarSolarIcon name="newChat" size={18} />
+              </span>
               <span className="truncate">新建会话</span>
               <kbd
                 aria-hidden="true"

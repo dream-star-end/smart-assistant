@@ -239,6 +239,21 @@ body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); f
   .oc-icon-badge-info { --_ib: var(--info); }
   .oc-icon-badge-accent, .oc-icon-badge-success, .oc-icon-badge-warning, .oc-icon-badge-danger, .oc-icon-badge-info { background-color: color-mix(in srgb, var(--_ib) 10%, var(--surface)); color: var(--_ib); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--_ib) var(--_ib-a, 20%), transparent); }
   .dark :is(.oc-icon-badge-accent, .oc-icon-badge-success, .oc-icon-badge-warning, .oc-icon-badge-danger, .oc-icon-badge-info) { background-color: color-mix(in srgb, var(--_ib) 14%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--_ib) 24%, transparent); }
+  .oc-sb-solar-icon { display: inline-block; flex-shrink: 0; transition: opacity 150ms var(--ease-standard), transform 150ms var(--ease-standard); }
+  .oc-sb-solar-newChat { color: #2f9e44; }
+  .oc-sb-solar-library { color: #4263eb; }
+  .oc-sb-solar-tasks { color: #0ca678; }
+  .oc-sb-solar-plugins { color: #7950f2; }
+  .oc-sb-solar-skills { color: #e67700; }
+  .oc-sb-solar-sites { color: #1c7ed6; }
+  .oc-sb-solar-experts { color: #e03131; }
+  .dark .oc-sb-solar-newChat { color: #51cf66; }
+  .dark .oc-sb-solar-library { color: #748ffc; }
+  .dark .oc-sb-solar-tasks { color: #38d9a9; }
+  .dark .oc-sb-solar-plugins { color: #9775fa; }
+  .dark .oc-sb-solar-skills { color: #ffa94d; }
+  .dark .oc-sb-solar-sites { color: #4dabf7; }
+  .dark .oc-sb-solar-experts { color: #ff6b6b; }
   .oc-kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 1.4em; padding: 0.08rem 0.36rem; border-radius: var(--radius-xs); font-family: var(--font-mono); font-size: 11px; font-weight: 500; line-height: 1.35; letter-spacing: -0.01em; color: var(--muted); background-color: var(--surface); border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent); box-shadow: 0 1px 0 color-mix(in srgb, var(--fg) 12%, transparent); }
   .dark .oc-kbd { background-color: var(--elevated); border-color: color-mix(in srgb, var(--fg) 15%, transparent); box-shadow: 0 1px 0 rgba(0, 0, 0, 0.55); }
   .oc-btn-tactile { transition: transform 140ms var(--ease-spring), background-color 150ms var(--ease-standard), border-color 150ms var(--ease-standard), box-shadow 180ms var(--ease-standard), color 150ms var(--ease-standard), opacity 150ms var(--ease-standard); }
