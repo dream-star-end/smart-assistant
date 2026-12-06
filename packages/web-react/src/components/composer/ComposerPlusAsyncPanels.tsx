@@ -3,8 +3,6 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
-  Suspense,
-  lazy,
   useCallback,
   useEffect,
   useMemo,
@@ -25,14 +23,16 @@ import type {
   ComposerLibraryFileRef,
   ComposerSkillRef,
 } from "../ComposerPlusMenu";
+import { LazyBoundary } from "../ChunkErrorBoundary";
 import { ExpertAvatar } from "../ui/ExpertAvatar";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import {
   fetchComposerSkillsWithAuth,
   filterComposerSkills,
   subscribeSkillsCatalogChanged,
 } from "./composerSkillsHelper";
 
-const LibraryFileTileLazy = lazy(() =>
+const LibraryFileTileLazy = createRetryableLazy(() =>
   import("../library/LibraryFileVisual").then((m) => ({ default: m.LibraryFileTile })),
 );
 
@@ -613,11 +613,11 @@ export default function ComposerPlusAsyncPanels({
                 }}
                 className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
-                <Suspense
+                <LazyBoundary
                   fallback={<span aria-hidden className="mt-0.5 size-6 shrink-0 rounded-md bg-hover" />}
                 >
                   <LibraryFileTileLazy asset={asset} size="xs" showImageThumb className="mt-0.5" />
-                </Suspense>
+                </LazyBoundary>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-body font-medium text-fg">{asset.name}</span>
                   <span className="mt-0.5 flex items-center gap-1.5 text-micro text-faint">

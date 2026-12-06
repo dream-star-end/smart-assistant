@@ -8,20 +8,18 @@
  * - 需要同步断言展开体的测试文件用 loadBeforeAll(preloadToolBody)(src/test/moduleLoad.ts)先取好;
  *   不再放进全局 setup,其余几百个文件不必每个都付这次加载(OCV5-376)。
  */
-import { lazy, Suspense, type ComponentProps } from "react";
+import type { ComponentProps } from "react";
+import { LazyBoundary } from "../ChunkErrorBoundary";
+import { createRetryableLazy } from "../ui/retryableLazy";
 
 type BodiesModule = typeof import("./bodies");
 type ToolBodyProps = ComponentProps<BodiesModule["ToolBody"]>;
 
-let loaded: BodiesModule | null = null;
 let pending: Promise<BodiesModule> | null = null;
 
-export function preloadToolBody(): Promise<BodiesModule> {
+function loadBodiesModule(): Promise<BodiesModule> {
   pending ??= import("./bodies").then(
-    (module) => {
-      loaded = module;
-      return module;
-    },
+    (module) => module,
     (error: unknown) => {
       // 取失败(离线、发版后旧 chunk 已删)不留在缓存里:下一次点开重新取,
       // 而不是此后每次都拿到同一个失败。
@@ -32,20 +30,18 @@ export function preloadToolBody(): Promise<BodiesModule> {
   return pending;
 }
 
-const LazyToolBody = lazy(() => {
-  const ready = loaded;
-  if (ready) {
-    const sync = {
-      then(resolve: (value: { default: BodiesModule["ToolBody"] }) => void) {
-        resolve({ default: ready.ToolBody });
-      },
-    };
-    return sync as unknown as Promise<{ default: BodiesModule["ToolBody"] }>;
-  }
-  return preloadToolBody().then((module) => ({ default: module.ToolBody }));
-});
+const LazyToolBody = createRetryableLazy(() =>
+  loadBodiesModule().then((module) => ({ default: module.ToolBody })),
+);
 
-// 空闲预取只是提速;失败时静默,真正点开时再取并由 Suspense / ChunkErrorBoundary 处理。
+export function preloadToolBody(): Promise<BodiesModule> {
+  return loadBodiesModule().then(async (module) => {
+    await LazyToolBody.preload();
+    return module;
+  });
+}
+
+// 空闲预取只是提速;失败时静默,真正点开时再取并由 LazyBoundary 处理。
 function prefetchWhenIdle(): void {
   preloadToolBody().catch(() => {});
 }
@@ -58,8 +54,8 @@ if (typeof window !== "undefined") {
 
 export function ToolBody(props: ToolBodyProps) {
   return (
-    <Suspense fallback={<div className="py-1 text-caption text-faint">加载中…</div>}>
+    <LazyBoundary fallback={<div className="py-1 text-caption text-faint">加载中…</div>}>
       <LazyToolBody {...props} />
-    </Suspense>
+    </LazyBoundary>
   );
 }

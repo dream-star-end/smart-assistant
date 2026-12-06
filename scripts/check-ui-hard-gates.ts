@@ -29,6 +29,7 @@ export const RULE_IDS = [
   'UI-ZINDEX-LADDER',
   'UI-ZERO-LEARNING-COPY',
   'UI-REDUCED-MOTION',
+  'UI-NO-BARE-REACT-LAZY',
 ] as const
 
 export type UiGateRuleId = (typeof RULE_IDS)[number]
@@ -77,6 +78,9 @@ const TAILWIND_Z_RE = /\bz-\[(\d+)\]/g
 const CSS_Z_RE = /\bz-index\s*:\s*(\d+)\b/g
 const KEYFRAMES_RE = /@keyframes\s+([\w-]+)/g
 const REDUCED_MOTION_RE = /prefers-reduced-motion\b/
+const RETRYABLE_LAZY_ALLOWLIST = new Set(['components/ui/retryableLazy.ts'])
+const BARE_LAZY_CALL_RE = /(?:React\.|(?<![.$\w]))lazy\s*\(/g
+const LAZY_BOUNDARY_RE = /\b(?:ChunkErrorBoundary|LazyBoundary|getDerivedStateFromError)\b/
 
 /**
  * Strip JS/TS/CSS comments while preserving newline count so line numbers remain exact.
@@ -325,6 +329,7 @@ export function createEmptyBaseline(): UiStaticBaseline {
     'UI-ZINDEX-LADDER': {},
     'UI-ZERO-LEARNING-COPY': {},
     'UI-REDUCED-MOTION': {},
+    'UI-NO-BARE-REACT-LAZY': {},
   }
 }
 
@@ -355,7 +360,8 @@ export function scanUiHardGates(srcDir: string): {
     const checkCopy =
       !isCss && isInZeroLearningCopyScope(rel) && ZERO_LEARNING_PRECHECK_RE.test(raw)
     const checkMotion = isCss && raw.includes('@keyframes')
-    if (!checkScroll && !checkZ && !checkCopy && !checkMotion) continue
+    const checkLazy = !isCss && !RETRYABLE_LAZY_ALLOWLIST.has(rel) && raw.includes('lazy')
+    if (!checkScroll && !checkZ && !checkCopy && !checkMotion && !checkLazy) continue
 
     const clean = stripCommentsPreserveLines(raw, isCss)
     const lines = raw.split('\n')
@@ -443,6 +449,24 @@ export function scanUiHardGates(srcDir: string): {
           })
           addCount('UI-REDUCED-MOTION', rel)
         }
+      }
+    }
+
+    // 5. UI-NO-BARE-REACT-LAZY
+    if (checkLazy && !LAZY_BOUNDARY_RE.test(clean)) {
+      for (const m of clean.matchAll(BARE_LAZY_CALL_RE)) {
+        const lineNo = lineNumberAt(clean, m.index ?? 0)
+        findings.push({
+          ruleId: 'UI-NO-BARE-REACT-LAZY',
+          file: rel,
+          line: lineNo,
+          snippet: lineTextAt(lines, lineNo),
+          detail: `检测到裸调 ${m[0].trim()}（文件内缺少 LazyBoundary / ChunkErrorBoundary 兜底）`,
+          why: 'AGENTS.md §2 禁裸 React.lazy 铁律：发版后旧标签页触发懒加载若遇 chunk 404 且无错误边界兜底将导致整页白屏',
+          howToFix:
+            '改用 components/ui/retryableLazy.ts 的 createRetryableLazy(...) 并在挂载点包裹 LazyBoundary / ChunkErrorBoundary',
+        })
+        addCount('UI-NO-BARE-REACT-LAZY', rel)
       }
     }
   }

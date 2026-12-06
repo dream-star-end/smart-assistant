@@ -2,15 +2,18 @@
  * OutputsView 辅助子组件（QuickAnnotateDrawer / DownloadButton / WorkbenchEvidenceCard）。
  */
 import { Download, Send, X } from "lucide-react";
-import { Suspense, lazy, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { EvidenceManifest } from "@openclaude/protocol/research";
+import { fetchWithExecutionGuard } from "../../lib/api/http";
 import { cn } from "../../lib/utils";
+import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Button, IconButton, Skeleton, Spinner, useToast } from "../ui";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import { buildAnnotationPrompt } from "./deliverablePreview";
 import { useSignedDownload, useSignedSrc } from "./media";
 import type { DeliverableCategory } from "./workbench";
 
-const ResearchEvidenceModule = lazy(() =>
+const ResearchEvidenceModule = createRetryableLazy(() =>
   import("./researchEvidence").then((m) => ({
     default: function WorkbenchResearchEvidenceInner({ manifest }: { manifest: EvidenceManifest }) {
       const [evTab, setEvTab] = useState<"evidence" | "library">("evidence");
@@ -182,11 +185,11 @@ export function WorkbenchEvidenceCard({ manifestSrc }: { manifestSrc: string }) 
     setManifest(null);
     setFailed(false);
     if (!signed) return;
-    let alive = true;
-    fetch(signed)
+    const controller = new AbortController();
+    fetchWithExecutionGuard(signed, { signal: controller.signal })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((raw: unknown) => {
-        if (!alive) return;
+        if (controller.signal.aborted) return;
         const m = raw as Record<string, unknown> | null;
         if (
           m &&
@@ -203,10 +206,10 @@ export function WorkbenchEvidenceCard({ manifestSrc }: { manifestSrc: string }) 
         }
       })
       .catch(() => {
-        if (alive) setFailed(true);
+        if (!controller.signal.aborted) setFailed(true);
       });
     return () => {
-      alive = false;
+      controller.abort();
     };
   }, [signed]);
 
@@ -223,9 +226,9 @@ export function WorkbenchEvidenceCard({ manifestSrc }: { manifestSrc: string }) 
           正在加载科研引用证据清单…
         </div>
       ) : (
-        <Suspense fallback={<EvidenceFallback />}>
+        <LazyBoundary fallback={<EvidenceFallback />}>
           <ResearchEvidenceModule manifest={manifest} />
-        </Suspense>
+        </LazyBoundary>
       )}
     </section>
   );

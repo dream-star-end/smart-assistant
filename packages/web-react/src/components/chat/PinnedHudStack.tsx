@@ -1,6 +1,6 @@
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
 import type { MediaGenerationJob } from "@openclaude/protocol/mediaGeneration";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { InflightDelegateItem } from "../../lib/chat/inflightDelegates";
 import type { ChatMessage, LiveTurnTokenUsageSnapshot } from "../../lib/chat/model";
 import type {
@@ -8,11 +8,13 @@ import type {
   SessionCronItem,
   SessionMuseJobItem,
 } from "../../lib/chat/sessionBackgroundTasks";
+import { LazyBoundary } from "../ChunkErrorBoundary";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import type { SwarmOpenRequest } from "./swarmDetect";
 import { extractLatestTodos } from "./todoExtract";
 import { currentTurnSettled } from "./turnSegment";
 
-const LiveAgentCapsuleLazy = lazy(() => import("./LiveAgentCapsule"));
+const LiveAgentCapsuleLazy = createRetryableLazy(() => import("./LiveAgentCapsule"));
 
 export type PinnedHudStackProps = {
   timelineMessages: ChatMessage[];
@@ -202,7 +204,7 @@ export function PinnedHudStack(props: PinnedHudStackProps) {
   }
 
   return (
-    <Suspense fallback={null}>
+    <LazyBoundary fallback={null}>
       <LiveAgentCapsuleLazy
         {...props}
         inlineSwarmVisible={inlineSwarmVisible}
@@ -213,6 +215,6 @@ export function PinnedHudStack(props: PinnedHudStackProps) {
         todos={todos}
         settled={settled}
       />
-    </Suspense>
+    </LazyBoundary>
   );
 }

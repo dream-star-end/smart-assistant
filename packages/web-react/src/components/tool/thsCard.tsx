@@ -5,11 +5,12 @@
  *
  * IuiBlock 在 Markdown 懒块里：这里同样懒加载，不把智能 UI 组件拉进首屏。
  */
-import { Suspense, lazy } from "react";
+import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Skeleton } from "../ui";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import type { ToolLike } from "./format";
 
-const IuiBlock = lazy(() => import("../iui/IuiBlock").then((m) => ({ default: m.IuiBlock })));
+const IuiBlock = createRetryableLazy(() => import("../iui/IuiBlock").then((m) => ({ default: m.IuiBlock })));
 
 const FENCE_RE = /```ui\n([\s\S]*?)\n```/g;
 
@@ -30,11 +31,11 @@ export function ThsToolCard({ tool }: { tool: ToolLike }) {
   if (blocks.length === 0) return null;
   return (
     <div className="flex flex-col gap-2" data-testid="ths-tool-card">
-      <Suspense fallback={<Skeleton className="h-24 w-full rounded-lg" />}>
+      <LazyBoundary fallback={<Skeleton className="h-24 w-full rounded-lg" />}>
         {blocks.map((code, i) => (
           <IuiBlock key={`${i}:${code.length}`} code={code} readOnly />
         ))}
-      </Suspense>
+      </LazyBoundary>
     </div>
   );
 }

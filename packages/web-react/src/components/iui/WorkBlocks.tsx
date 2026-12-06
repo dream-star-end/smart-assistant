@@ -1,8 +1,9 @@
 import { AlertTriangle, BookOpen, Check, ChevronDown, Copy, Download, Eye, EyeOff, Globe, Loader2, Lock, Maximize2, PanelRight, Play, RotateCcw } from "lucide-react";
-import { Suspense, lazy, useId, useState, useSyncExternalStore } from "react";
+import { useId, useState, useSyncExternalStore } from "react";
 import { nativeDownload } from "../../lib/chat/download";
 import { cn } from "../../lib/utils";
 import { dispatchOpenInWorkbench } from "../../lib/workbenchOpen";
+import { LazyBoundary } from "../ChunkErrorBoundary";
 import {
   getLiveBrowserHandbackFor,
   getLiveBrowserHandbackVersion,
@@ -15,6 +16,7 @@ import {
 import { useMediaSigner } from "../chat/media";
 import { chatInteractionUnavailableText, useArtifactInspect, useChatInteraction } from "../tool/context";
 import { useToast } from "../ui";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import { BodyMarkdown, Frame, Inline, Skeleton, useCopiedFlag } from "./shell";
 import { interpolateRunbookCommand, v2ToMarkdown } from "./v2Markdown";
 import type { BrowserHandoffSpec, CitationsSpec, DeliverablesSpec, GovernanceApprovalSpec, RunbookSpec } from "./v2Schema";
@@ -550,12 +552,12 @@ export function BrowserHandoffBlock({ spec, notes, streaming, readOnly, nested }
   );
 }
 
-const LazyGovernanceApprovalBlock = lazy(() => import("./GovernanceApprovalBlock"));
+const LazyGovernanceApprovalBlock = createRetryableLazy(() => import("./GovernanceApprovalBlock"));
 
 export function GovernanceApprovalSlot({ spec, notes, streaming, readOnly, nested }: BlockProps<GovernanceApprovalSpec>) {
   const { sendUserText, busy } = useChatInteraction();
   return (
-    <Suspense fallback={<Skeleton kind="governance_approval" />}>
+    <LazyBoundary fallback={<Skeleton kind="governance_approval" />}>
       <LazyGovernanceApprovalBlock
         spec={spec}
         notes={notes}
@@ -565,6 +567,6 @@ export function GovernanceApprovalSlot({ spec, notes, streaming, readOnly, neste
         sendUserText={sendUserText}
         chatBusy={busy}
       />
-    </Suspense>
+    </LazyBoundary>
   );
 }

@@ -31,7 +31,6 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   Suspense,
-  lazy,
   useCallback,
   useEffect,
   useMemo,
@@ -54,6 +53,7 @@ import {
 } from "../project/outputPreview";
 import { Badge, Button, IconButton, Skeleton, Spinner, useToast } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import {
   type AnnotationAnchor,
   type DeliverableMeta,
@@ -74,15 +74,7 @@ import "./workbenchPreview.css";
 
 const OFFICE_NATIVE_EXT_RE = /\.(pptx|docx|xlsx)$/i;
 
-function createLazyOfficeRichPreview() {
-  return lazy(() =>
-    import("./OfficeRichPreview").catch((err) => {
-      LazyOfficeRichPreview = createLazyOfficeRichPreview();
-      throw err;
-    }),
-  );
-}
-let LazyOfficeRichPreview = createLazyOfficeRichPreview();
+const LazyOfficeRichPreview = createRetryableLazy(() => import("./OfficeRichPreview"));
 
 class OfficePreviewFallbackBoundary extends Component<
   { fallback: ReactNode; children: ReactNode },
