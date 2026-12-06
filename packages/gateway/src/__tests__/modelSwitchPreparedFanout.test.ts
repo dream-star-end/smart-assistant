@@ -19,10 +19,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const serverSrc = readGatewaySource()
 
 test('structural: prepare_model_switch replies through _sendStampedSessionFrame', () => {
-  const startMarker = "} else if ((frame as any).type === 'control.session.prepare_model_switch') {"
+  const startMarker = '} else if (isPrepareModelSwitchFrame(rawFrame)) {'
   const startIdx = serverSrc.indexOf(startMarker)
   assert.ok(startIdx >= 0, 'prepare_model_switch handler not found')
-  const compactMarker = "} else if ((frame as any).type === 'control.session.compact') {"
+  const compactMarker = '} else if (isControlSessionCompactFrame(rawFrame)) {'
   const endIdx = serverSrc.indexOf(compactMarker, startIdx)
   assert.ok(endIdx > startIdx, 'prepare_model_switch handler terminator not found')
   const body = serverSrc.slice(startIdx, endIdx)
@@ -126,8 +126,8 @@ test('preparedModelSwitchCatchupFrame replays a recent failure so a reconnecting
 })
 
 test('structural: prepare_model_switch answers catalog models instead of dropping them, and records failures', () => {
-  const startIdx = serverSrc.indexOf("} else if ((frame as any).type === 'control.session.prepare_model_switch') {")
-  const endIdx = serverSrc.indexOf("} else if ((frame as any).type === 'control.session.compact') {", startIdx)
+  const startIdx = serverSrc.indexOf('} else if (isPrepareModelSwitchFrame(rawFrame)) {')
+  const endIdx = serverSrc.indexOf('} else if (isControlSessionCompactFrame(rawFrame)) {', startIdx)
   const body = serverSrc.slice(startIdx, endIdx)
   assert.equal(/ALLOWED_INBOUND_MODELS\.has/.test(body), false, 'the baked allowlist drops box-api-claude-* switches with no reply')
   assert.match(body, /session\._modelSwitchFailure = \{/)
