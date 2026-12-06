@@ -22,7 +22,7 @@ import {
 
 const root = process.cwd()
 const gate = resolve(root, 'scripts/check-v5-cron-submit-boundary.ts')
-const source = readFileSync(resolve(root, 'packages/gateway/src/cron.ts'), 'utf8')
+const source = readFileSync(resolve(root, 'packages/gateway/src/cronScheduler.ts'), 'utf8')
 const dir = mkdtempSync(join(tmpdir(), 'oc-cron-submit-boundary-'))
 const fixtures = resolve(root, 'scripts/__tests__/fixtures/cron-heartbeat-proof')
 
