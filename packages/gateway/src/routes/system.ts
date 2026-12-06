@@ -42,12 +42,11 @@ export interface SystemRoutesIo {
 }
 
 export const SYSTEM_ROUTES: readonly HttpRoute<SystemRoutesIo>[] = [
-  // Frontend diagnostic trace sink — receives ring-buffer events from
-  // packages/web/public/modules/trace.js for diagnosing the "已读但无回复"
-  // class of bug (assistant frame delivered by gateway but never landed in
-  // client_sessions.messages). NO database write — pino structured log only,
-  // queryable via journalctl/grep. 50KB body cap defends the endpoint from
-  // accidental flood (RING_MAX*compact entries fits well under).
+  // Frontend diagnostic trace sink — receives client ring-buffer events
+  // for diagnosing the "已读但无回复" class of bug (assistant frame delivered
+  // by gateway but never landed in client_sessions.messages). NO database
+  // write — pino structured log only, queryable via journalctl/grep. 50KB body
+  // cap defends the endpoint from accidental flood.
   predicateRoute(
     'POST /api/web-trace',
     (req, url) => url.pathname === '/api/web-trace' && req.method === 'POST',

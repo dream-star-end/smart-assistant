@@ -273,8 +273,7 @@ export interface PromptSlotContext {
   /** catalog/签名 descriptor 的视觉能力；存在时覆盖 baked 静态表。 */
   modelSupportsVision?: boolean
   /** CCB effort level — 'xhigh' / 'max' 触发科研守则 slot,其它值(含 undefined)不触发。
-   *  仅在 Opus 4.7 + 用户在"思考深度"菜单里选到 xhigh/max 档位时才会是这两个值
-   *  (UI 入口见 packages/web/public/modules/effortMode.js)。 */
+   *  仅在 Opus 4.7 + 用户在"思考深度"菜单里选到 xhigh/max 档位时才会是这两个值。 */
   effortLevel?: string
   /** Phase 5 — 当前会话的 GitHub repo 绑定快照(来自 SessionRepoWorkspaceManager.getRepoSnapshot(sessionId))。
    *  null = 没绑定;否则按 status 三态生成 repo slot。 */

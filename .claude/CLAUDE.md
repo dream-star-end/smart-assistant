@@ -1,6 +1,6 @@
 # OpenClaude Agent 入口指针
 
-> **已废止提示**：本文件原有的 V1/V3 Vanilla 前端（`packages/web/public/modules/`、`npm run test:web`）及 45.32 VPS 手动部署指令已过时，**严禁再用于 V5 开发与发布**。
+> **已废止提示**：本文件原有的 V1/V3 Vanilla 前端（已随遗留前端包彻底移除）及 45.32 VPS 手动部署指令已过时，**严禁再用于 V5 开发与发布**。
 
 所有 Coding Agent 在本仓库开展工作前，请按以下权威地图读取规范：
 

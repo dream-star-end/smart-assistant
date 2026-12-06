@@ -25,3 +25,28 @@ test('CLI gateway subcommand parses --web-dir and forwards it to gatewayCmd', as
   assert.equal(staticOpts.webRoot, '/tmp/custom-web-dist')
   assert.equal(staticOpts.webRootReason, 'explicit webDir')
 })
+
+test('resolveGatewayStaticOptions disables default static web root after legacy packages/web removal', () => {
+  const defaultOpts = resolveGatewayStaticOptions({}, {}, '/tmp/a/b/c')
+  assert.equal(defaultOpts.webRoot, undefined)
+  assert.equal(defaultOpts.staticMode, 'vanilla')
+
+  // Legacy env toggle no longer mounts removed packages/web/public
+  const legacyEnvOpts = resolveGatewayStaticOptions({}, { OC_LEGACY_WEB_STATIC: '1' }, '/tmp/a/b/c')
+  assert.equal(legacyEnvOpts.webRoot, undefined)
+
+  // OC_WEB_DIR still mounts an explicit custom directory
+  const envDirOpts = resolveGatewayStaticOptions({}, { OC_WEB_DIR: '/tmp/custom-static' }, '/tmp/a/b/c')
+  assert.equal(envDirOpts.webRoot, '/tmp/custom-static')
+  assert.equal(envDirOpts.webRootReason, 'explicit webDir')
+
+  // Headless containers skip static mounting
+  const headlessOpts = resolveGatewayStaticOptions({}, { OC_GATEWAY_HEADLESS: '1' }, '/tmp/a/b/c')
+  assert.equal(headlessOpts.webRoot, undefined)
+  assert.match(headlessOpts.webRootReason, /headless/)
+
+  // V5 master resolves web-react/dist in spa mode
+  const v5Opts = resolveGatewayStaticOptions({}, { OC_RUNTIME_CHANNEL: 'v5' }, '/tmp/a/b/c')
+  assert.equal(v5Opts.staticMode, 'spa')
+  assert.equal(v5Opts.webRoot, '/tmp/web-react/dist')
+})
