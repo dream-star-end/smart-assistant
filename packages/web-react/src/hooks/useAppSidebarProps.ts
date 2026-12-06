@@ -1,14 +1,15 @@
 import type { PaneRequest, PaneTab } from "../components/chat/inspectorState";
 import type { PendingDecisionBrowserHandoffOpenOpts } from "../components/sidebar/PendingDecisionsDock";
+import type { SidebarProps } from "../components/sidebar/sidebarTypes";
 import type { ToolLike } from "../components/tool/format";
+import type { useLiveTerminals } from "../lib/liveTerminals";
 import { DEFAULT_MANAGE_TAB, type ManageTab } from "../lib/manageTabs";
 import type { SettingsDestinationSection } from "../lib/productCapabilities";
 import type { SessionNeedsYouKind } from "../lib/sessionStatus";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
-import type { ChatProject, InboxUnreadByCategory, PublicModel, Session, User } from "../lib/types";
+import type { ChatProject, InboxUnreadByCategory, Session, User } from "../lib/types";
 import { type BoardViewParam, type PluginsSkillsRouteTab, preferredBoardView } from "./useAppRoute";
 import type { UseChatSocket } from "./useChatSocket";
-import type { useLiveTerminals } from "../lib/liveTerminals";
 import type { useSessionList } from "./useSessionList";
 import type { useSidebarWidth } from "./useSidebarWidth";
 import type { Theme } from "./useTheme";
@@ -16,7 +17,6 @@ import type { Theme } from "./useTheme";
 export type AppSidebarPropsInput = {
   demo: boolean;
   user: User | null;
-  sessions: Session[];
   activeId: string | undefined;
   homeProject: ChatProject | undefined;
   sitesOpen: boolean;
@@ -27,34 +27,72 @@ export type AppSidebarPropsInput = {
   pluginsSkillsTab?: PluginsSkillsRouteTab;
   automationsOpen?: boolean;
   memoryOpen?: boolean;
-  projects: ChatProject[];
-  collapsedProjectIds: Set<string>;
-  models: PublicModel[];
   theme: Theme;
   setTheme: (theme: Theme) => void;
   cycle: () => void;
   chat: UseChatSocket;
-  inboxUnreadCount: number;
-  inboxUnreadByCategory?: InboxUnreadByCategory;
+  inbox: { unreadCount: number; unreadByCategory?: InboxUnreadByCategory };
   /** 可选：待审批任务数（缺省时由 sessions + sessionNeedsYou 轻量推导）。 */
   pendingApprovalCount?: number;
   /** 可选：待授权/异常插件数（如由已加载专家依赖 needsAuthorization 轻量聚合）。 */
   pluginsAlertCount?: number;
   mediaTasksAvailable: boolean | null;
   studioAvailable: boolean;
-  changelogVersion?: string | null;
-  changelogHasUnread?: boolean;
+  changelog?: { latestVersion?: string | null; hasUnread?: boolean };
   liveTerminal: ReturnType<typeof useLiveTerminals>["liveTerminal"];
   sessionNeedsYou: (id: string) => SessionNeedsYouKind | null;
-  unreadIds: Set<string>;
+  unreadSessions: { unreadIds: Set<string>; markRead: (id: string) => void };
   swarmSessionIds: ReadonlySet<string>;
-  onMarkRead: (id: string) => void;
   sidebarWidth: ReturnType<typeof useSidebarWidth>;
-  hasMoreSessions: boolean;
-  loadingMoreSessions: boolean;
-  loadMoreError: boolean;
-  loadingArchived: boolean;
-  setMobileNavOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  overlays: {
+    setMobileNavOpen: React.Dispatch<React.SetStateAction<boolean>>;
+    setInboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
+    setMediaTasksOpen: React.Dispatch<React.SetStateAction<boolean>>;
+    setChangelogOpen?: React.Dispatch<React.SetStateAction<boolean>>;
+    setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  };
+  projectOverlays: {
+    setCreateProjectFrom: React.Dispatch<React.SetStateAction<{ sessionId?: string; title?: string } | null>>;
+    setProjectArchiveOpen: React.Dispatch<React.SetStateAction<boolean>>;
+    setProjectSettings: React.Dispatch<React.SetStateAction<ChatProject | null>>;
+    setUngroupedAssetsOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  };
+  navActions: {
+    openSettings: (
+      section?: SettingsDestinationSection,
+      options?: { mobileLanding?: "home" | "detail" },
+    ) => void;
+    openManage: (tab: ManageTab) => void;
+    openTutorial: () => void;
+    openOrg: () => void;
+  };
+  sessionList: Pick<
+    ReturnType<typeof useSessionList>,
+    | "sessions"
+    | "hasMoreSessions"
+    | "loadingMoreSessions"
+    | "loadMoreError"
+    | "loadingArchived"
+    | "renameSessionPrompt"
+    | "deleteSessionConfirm"
+    | "togglePinSession"
+    | "moveSessionToProject"
+    | "toggleArchiveSession"
+    | "batchUpdateSessions"
+    | "loadMoreSessions"
+    | "loadArchivedSessions"
+    | "searchSessionMessages"
+  >;
+  chatProjects: {
+    projects: ChatProject[];
+    collapsedIds: Set<string>;
+    toggleCollapsed: (projectId: string) => void;
+    renameProjectPrompt: (project: ChatProject) => void;
+    deleteProjectConfirm: (project: ChatProject) => void;
+    setProjectPinned: (project: ChatProject, pinned: boolean) => Promise<void>;
+    setProjectArchived: (project: ChatProject, archived: boolean) => Promise<void>;
+    reorderProjects: (orderedIds: string[]) => void;
+  };
   openProject: (projectId: string) => void;
   setDraftProject: (projectId: string | null) => void;
   setBoardOpen: (open: boolean) => void;
@@ -64,42 +102,10 @@ export type AppSidebarPropsInput = {
   openLibrary?: () => void;
   openExperts?: () => void;
   openPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
-  openAutomations?: () => void;
-  openMemory?: () => void;
   selectSession: (id: string) => void;
   handleNew: () => void;
   newSessionInProject: (projectId: string) => void;
-  openSettings: (
-    section?: SettingsDestinationSection,
-    options?: { mobileLanding?: "home" | "detail" },
-  ) => void;
-  setInboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
   logout: () => void;
-  openManage: (tab: ManageTab) => void;
-  openTutorial: () => void;
-  setMediaTasksOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setChangelogOpen?: React.Dispatch<React.SetStateAction<boolean>>;
-  openOrg: () => void;
-  setCreateProjectFrom: React.Dispatch<React.SetStateAction<{ sessionId?: string; title?: string } | null>>;
-  setProjectArchiveOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setProjectSettings: React.Dispatch<React.SetStateAction<ChatProject | null>>;
-  setUngroupedAssetsOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  renameSessionPrompt: (sess: Session) => void;
-  deleteSessionConfirm: (sess: Session) => void;
-  togglePinSession: (sess: Session) => void;
-  moveSessionToProject: (sess: Session, projectId: string | null) => void;
-  toggleProjectCollapsed: (projectId: string) => void;
-  renameProjectPrompt: (project: ChatProject) => void;
-  deleteProjectConfirm: (project: ChatProject) => void;
-  setProjectPinned: (project: ChatProject, pinned: boolean) => Promise<void>;
-  setProjectArchived: (project: ChatProject, archived: boolean) => Promise<void>;
-  reorderProjects: (orderedIds: string[]) => void;
-  toggleArchiveSession: (sess: Session) => void;
-  batchUpdateSessions: ReturnType<typeof useSessionList>["batchUpdateSessions"];
-  loadMoreSessions: () => void;
-  loadArchivedSessions: () => void;
-  searchSessionMessages: ReturnType<typeof useSessionList>["searchSessionMessages"];
   openPane: (
     tab?: PaneTab,
     message?: ToolLike | null,
@@ -108,74 +114,12 @@ export type AppSidebarPropsInput = {
   ) => void;
 };
 
-function buildSidebarNavCallbacks(input: AppSidebarPropsInput) {
-  const { demo, user, setMobileNavOpen } = input;
-  const closeMobileThen = (fn?: () => void) =>
-    fn
-      ? () => {
-          setMobileNavOpen(false);
-          fn();
-        }
-      : undefined;
-  const isOrgManager = Boolean(user?.org && (user.org.role === "owner" || user.org.role === "admin"));
-
-  return {
-    onOpenAccount: demo ? undefined : closeMobileThen(() => input.openSettings("account")),
-    onOpenPreferences: demo
-      ? undefined
-      : closeMobileThen(() => input.openSettings("preferences", { mobileLanding: "home" })),
-    onOpenFeedback: demo ? undefined : closeMobileThen(() => input.openSettings("feedback")),
-    onOpenInbox: demo ? undefined : closeMobileThen(() => input.setInboxOpen(true)),
-    onLogout: demo ? undefined : closeMobileThen(input.logout),
-    onOpenManage: demo ? undefined : closeMobileThen(() => input.openManage(DEFAULT_MANAGE_TAB)),
-    onOpenExperts: demo || !input.openExperts ? undefined : closeMobileThen(input.openExperts),
-    onOpenSkills: demo
-      ? undefined
-      : closeMobileThen(() =>
-          input.openPluginsSkills ? input.openPluginsSkills("skills") : input.openManage("skills"),
-        ),
-    onOpenPlugins: demo
-      ? undefined
-      : closeMobileThen(() =>
-          input.openPluginsSkills
-            ? input.openPluginsSkills("plugins")
-            : input.openManage("connectors"),
-        ),
-    onOpenAutomation: demo
-      ? undefined
-      : closeMobileThen(() =>
-          input.openAutomations ? input.openAutomations() : input.openManage("cron"),
-        ),
-    onOpenMemory: demo
-      ? undefined
-      : closeMobileThen(() =>
-          input.openMemory ? input.openMemory() : input.openManage("memory"),
-        ),
-    onOpenLibrary: demo || !input.openLibrary ? undefined : closeMobileThen(input.openLibrary),
-    onOpenTutorial: demo ? undefined : closeMobileThen(() => input.openTutorial()),
-    onOpenMediaTasks:
-      demo || input.mediaTasksAvailable === false
-        ? undefined
-        : closeMobileThen(() => input.setMediaTasksOpen(true)),
-    onOpenStudio:
-      !demo && input.studioAvailable
-        ? closeMobileThen(() => window.location.assign("/studio"))
-        : undefined,
-    onOpenChangelog: input.setChangelogOpen
-      ? closeMobileThen(() => input.setChangelogOpen?.(true))
-      : undefined,
-    onOpenOrg: demo || !isOrgManager ? undefined : closeMobileThen(() => input.openOrg()),
-    onOpenSites: demo ? undefined : closeMobileThen(() => input.openSites(null)),
-    onOpenPalette: closeMobileThen(() => input.setPaletteOpen(true)),
-  };
-}
-
 function buildSidebarLiveBrowserOpener(input: AppSidebarPropsInput) {
   if (input.demo) return undefined;
   return (opts?: PendingDecisionBrowserHandoffOpenOpts) => {
-    input.setMobileNavOpen(false);
+    input.overlays.setMobileNavOpen(false);
     const targetSid =
-      opts?.sessionId && input.sessions.some((s) => s.id === opts.sessionId)
+      opts?.sessionId && input.sessionList.sessions.some((s) => s.id === opts.sessionId)
         ? opts.sessionId
         : undefined;
     if (targetSid) input.selectSession(targetSid);
@@ -198,7 +142,7 @@ function buildSidebarLiveBrowserOpener(input: AppSidebarPropsInput) {
 function buildSidebarBoardOpener(input: AppSidebarPropsInput) {
   if (input.demo || !TASKBOARD_ENABLED) return undefined;
   return (ticketRef?: string) => {
-    input.setMobileNavOpen(false);
+    input.overlays.setMobileNavOpen(false);
     const ref = typeof ticketRef === "string" ? ticketRef.trim() : "";
     if (ref) {
       input.setBoardTicketId(ref);
@@ -212,113 +156,191 @@ function buildSidebarBoardOpener(input: AppSidebarPropsInput) {
   };
 }
 
-export function buildAppSidebarProps(input: AppSidebarPropsInput) {
-  const { demo, homeProject, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, setMobileNavOpen } = input;
-  const nav = buildSidebarNavCallbacks(input);
+function buildSidebarWorkspaceNav(
+  input: AppSidebarPropsInput,
+  closeMobileThen: (fn?: () => void) => (() => void) | undefined,
+): SidebarProps["workspaceNav"] {
+  const { demo, pluginsSkillsOpen, pluginsSkillsTab, navActions, overlays } = input;
   const derivedPendingApprovalCount = demo
     ? 0
     : (input.pendingApprovalCount ??
-        input.sessions.reduce(
-          (count, s) =>
-            !s.archived && input.sessionNeedsYou(s.id) === "approval" ? count + 1 : count,
-          0,
-        ));
-  const pluginsAlertCount = demo ? 0 : (input.pluginsAlertCount ?? 0);
+      input.sessionList.sessions.reduce(
+        (count, s) => (!s.archived && input.sessionNeedsYou(s.id) === "approval" ? count + 1 : count),
+        0,
+      ));
   return {
-    ...nav,
-    sessions: input.sessions,
-    activeId:
-      homeProject || boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen
-        ? undefined
-        : input.activeId,
-    activeProjectId: homeProject ? homeProject.id : null,
-    onOpenProject: (projectId: string) => {
-      input.openProject(projectId);
-      setMobileNavOpen(false);
-    },
-    onSelect: (id: string) => {
-      input.setDraftProject(null);
-      input.setBoardOpen(false);
-      input.selectSession(id);
-      setMobileNavOpen(false);
-    },
-    user: input.user,
-    credits: input.user?.credits ?? null,
-    unreadCount: input.inboxUnreadCount,
-    inboxUnreadByCategory: input.inboxUnreadByCategory,
-    onNew: () => {
-      input.setBoardOpen(false);
-      input.handleNew();
-      setMobileNavOpen(false);
-    },
-    onNewInProject: (projectId: string) => {
-      input.setBoardOpen(false);
-      input.newSessionInProject(projectId);
-      setMobileNavOpen(false);
-    },
-    onRename: input.renameSessionPrompt,
-    onDelete: input.deleteSessionConfirm,
-    onTogglePin: input.togglePinSession,
-    onMoveToProject: input.moveSessionToProject,
-    projects: input.projects,
-    collapsedProjectIds: input.collapsedProjectIds,
-    onToggleProjectCollapsed: input.toggleProjectCollapsed,
-    onCreateProject: () => input.setCreateProjectFrom({}),
-    onCreateProjectFromSession: (sess: Session) =>
-      input.setCreateProjectFrom({ sessionId: sess.id, title: sess.title }),
-    onRenameProject: input.renameProjectPrompt,
-    onDeleteProject: input.deleteProjectConfirm,
-    onToggleProjectPin: demo ? undefined : (p: ChatProject) => void input.setProjectPinned(p, !p.pinnedAt),
-    onArchiveProject: demo ? undefined : (p: ChatProject) => void input.setProjectArchived(p, true),
-    onOpenProjectArchive: demo ? undefined : () => input.setProjectArchiveOpen(true),
-    isSending: (id: string) => !demo && input.chat.isSending(id),
-    liveTerminal: input.liveTerminal,
-    sessionNeedsYou: input.sessionNeedsYou,
-    socketVersion: input.chat.metaVersion ?? input.chat.version,
-    theme: input.theme,
-    onSetTheme: input.setTheme,
-    onCycleTheme: input.cycle,
-    changelogVersion: input.changelogVersion ?? null,
-    changelogHasUnread: input.changelogHasUnread ?? false,
-    showAdmin: !demo && input.user?.role === "admin",
+    onOpenManage: demo ? undefined : closeMobileThen(() => navActions.openManage(DEFAULT_MANAGE_TAB)),
+    onOpenExperts: demo || !input.openExperts ? undefined : closeMobileThen(input.openExperts),
+    isExpertsActive: Boolean(input.expertsOpen),
+    onOpenSkills: demo
+      ? undefined
+      : closeMobileThen(() =>
+          input.openPluginsSkills ? input.openPluginsSkills("skills") : navActions.openManage("skills"),
+        ),
+    isSkillsActive: Boolean(pluginsSkillsOpen && pluginsSkillsTab === "skills"),
+    onOpenPlugins: demo
+      ? undefined
+      : closeMobileThen(() =>
+          input.openPluginsSkills
+            ? input.openPluginsSkills("plugins")
+            : navActions.openManage("connectors"),
+        ),
+    isPluginsActive: Boolean(pluginsSkillsOpen && pluginsSkillsTab !== "skills"),
+    isPluginsSkillsActive: Boolean(pluginsSkillsOpen),
+    onOpenLibrary: demo || !input.openLibrary ? undefined : closeMobileThen(input.openLibrary),
+    isLibraryActive: Boolean(input.libraryOpen),
     onOpenBoard: buildSidebarBoardOpener(input),
     boardActive: TASKBOARD_ENABLED && input.boardOpen,
     tasksBadgeCount: TASKBOARD_ENABLED ? derivedPendingApprovalCount : 0,
-    pluginsBadgeCount: pluginsAlertCount,
-    sitesActive: sitesOpen,
-    isLibraryActive: Boolean(libraryOpen),
-    isExpertsActive: Boolean(expertsOpen),
-    isSkillsActive: Boolean(pluginsSkillsOpen && pluginsSkillsTab === "skills"),
-    isPluginsActive: Boolean(pluginsSkillsOpen && pluginsSkillsTab !== "skills"),
-    isPluginsSkillsActive: Boolean(pluginsSkillsOpen),
-    isAutomationsActive: Boolean(automationsOpen),
-    isMemoryActive: Boolean(memoryOpen),
-    unreadIds: input.unreadIds,
-    swarmSessionIds: input.swarmSessionIds,
-    onMarkRead: input.onMarkRead,
-    onOpenProjectSettings: (p: ChatProject) => {
-      input.setUngroupedAssetsOpen(false);
-      input.setProjectSettings(p);
+    pluginsBadgeCount: demo ? 0 : (input.pluginsAlertCount ?? 0),
+    onOpenSites: demo ? undefined : closeMobileThen(() => input.openSites(null)),
+    sitesActive: input.sitesOpen,
+    onOpenPalette: closeMobileThen(() => overlays.setPaletteOpen(true)),
+  };
+}
+
+function buildSidebarAccountProps(
+  input: AppSidebarPropsInput,
+  closeMobileThen: (fn?: () => void) => (() => void) | undefined,
+): SidebarProps["account"] {
+  const { demo, user, navActions, overlays, inbox, changelog } = input;
+  const isOrgManager = Boolean(user?.org && (user.org.role === "owner" || user.org.role === "admin"));
+  return {
+    user,
+    credits: user?.credits ?? null,
+    theme: input.theme,
+    onSetTheme: input.setTheme,
+    onCycleTheme: input.cycle,
+    showAdmin: !demo && user?.role === "admin",
+    unreadCount: inbox.unreadCount,
+    inboxUnreadByCategory: inbox.unreadByCategory,
+    onOpenInbox: demo ? undefined : closeMobileThen(() => overlays.setInboxOpen(true)),
+    onLogout: demo ? undefined : closeMobileThen(input.logout),
+    onOpenAccount: demo ? undefined : closeMobileThen(() => navActions.openSettings("account")),
+    onOpenPreferences: demo
+      ? undefined
+      : closeMobileThen(() => navActions.openSettings("preferences", { mobileLanding: "home" })),
+    onOpenFeedback: demo ? undefined : closeMobileThen(() => navActions.openSettings("feedback")),
+    onOpenTutorial: demo ? undefined : closeMobileThen(() => navActions.openTutorial()),
+    onOpenOrg: demo || !isOrgManager ? undefined : closeMobileThen(() => navActions.openOrg()),
+    onOpenMediaTasks:
+      demo || input.mediaTasksAvailable === false
+        ? undefined
+        : closeMobileThen(() => overlays.setMediaTasksOpen(true)),
+    onOpenStudio:
+      !demo && input.studioAvailable
+        ? closeMobileThen(() => window.location.assign("/studio"))
+        : undefined,
+    onOpenChangelog: overlays.setChangelogOpen
+      ? closeMobileThen(() => overlays.setChangelogOpen?.(true))
+      : undefined,
+    changelogVersion: changelog?.latestVersion ?? null,
+    changelogHasUnread: changelog?.hasUnread ?? false,
+  };
+}
+
+function buildSidebarProjectActions(
+  input: AppSidebarPropsInput,
+): SidebarProps["projectActions"] {
+  const { demo, chatProjects, projectOverlays, overlays } = input;
+  return {
+    onToggleProjectCollapsed: chatProjects.toggleCollapsed,
+    onCreateProject: () => projectOverlays.setCreateProjectFrom({}),
+    onRenameProject: chatProjects.renameProjectPrompt,
+    onDeleteProject: chatProjects.deleteProjectConfirm,
+    onNewInProject: (projectId) => {
+      input.setBoardOpen(false);
+      input.newSessionInProject(projectId);
+      overlays.setMobileNavOpen(false);
+    },
+    onToggleProjectPin: demo ? undefined : (p) => void chatProjects.setProjectPinned(p, !p.pinnedAt),
+    onArchiveProject: demo ? undefined : (p) => void chatProjects.setProjectArchived(p, true),
+    onOpenProjectArchive: demo ? undefined : () => projectOverlays.setProjectArchiveOpen(true),
+    onOpenProjectSettings: (p) => {
+      projectOverlays.setUngroupedAssetsOpen(false);
+      projectOverlays.setProjectSettings(p);
+    },
+    onOpenProject: (projectId) => {
+      input.openProject(projectId);
+      overlays.setMobileNavOpen(false);
     },
     onOpenProjectAssets: () => {
-      input.setProjectSettings(null);
-      input.setUngroupedAssetsOpen(true);
+      projectOverlays.setProjectSettings(null);
+      projectOverlays.setUngroupedAssetsOpen(true);
     },
-    onReorderProjects: input.reorderProjects,
-    width: input.sidebarWidth.width,
-    onResizeStart: input.sidebarWidth.onResizeStart,
-    resizing: input.sidebarWidth.resizing,
-    models: input.models,
-    onArchive: input.toggleArchiveSession,
-    onBatch: input.batchUpdateSessions,
-    onLoadMore: input.loadMoreSessions,
-    hasMore: input.hasMoreSessions,
-    loadingMore: input.loadingMoreSessions,
-    loadMoreError: input.loadMoreError,
-    onResizeKeyDown: input.sidebarWidth.onResizeKeyDown,
-    onLoadArchived: input.loadArchivedSessions,
-    loadingArchived: input.loadingArchived,
-    onSearchMessages: input.searchSessionMessages,
-    onOpenLiveBrowser: buildSidebarLiveBrowserOpener(input),
+    onReorderProjects: chatProjects.reorderProjects,
+  };
+}
+
+export function buildAppSidebarProps(input: AppSidebarPropsInput): SidebarProps {
+  const { demo, homeProject, overlays, projectOverlays, sessionList, chatProjects, unreadSessions } = input;
+  const closeMobileThen = (fn?: () => void) =>
+    fn
+      ? () => {
+          overlays.setMobileNavOpen(false);
+          fn();
+        }
+      : undefined;
+  const inNonChatWorkspace = Boolean(
+    homeProject || input.boardOpen || input.sitesOpen || input.libraryOpen ||
+      input.expertsOpen || input.pluginsSkillsOpen || input.automationsOpen || input.memoryOpen,
+  );
+  return {
+    sessionData: {
+      sessions: sessionList.sessions,
+      activeId: inNonChatWorkspace ? undefined : input.activeId,
+      hasMore: sessionList.hasMoreSessions,
+      loadingMore: sessionList.loadingMoreSessions,
+      loadMoreError: sessionList.loadMoreError,
+      loadingArchived: sessionList.loadingArchived,
+    },
+    sessionActions: {
+      onSelect: (id) => {
+        input.setDraftProject(null);
+        input.setBoardOpen(false);
+        input.selectSession(id);
+        overlays.setMobileNavOpen(false);
+      },
+      onNew: () => {
+        input.setBoardOpen(false);
+        input.handleNew();
+        overlays.setMobileNavOpen(false);
+      },
+      onRename: sessionList.renameSessionPrompt,
+      onDelete: sessionList.deleteSessionConfirm,
+      onTogglePin: sessionList.togglePinSession,
+      onMoveToProject: sessionList.moveSessionToProject,
+      onCreateProjectFromSession: (sess: Session) =>
+        projectOverlays.setCreateProjectFrom({ sessionId: sess.id, title: sess.title }),
+      onArchive: sessionList.toggleArchiveSession,
+      onBatch: sessionList.batchUpdateSessions,
+      onLoadMore: sessionList.loadMoreSessions,
+      onLoadArchived: sessionList.loadArchivedSessions,
+      onSearchMessages: sessionList.searchSessionMessages,
+      onMarkRead: unreadSessions.markRead,
+    },
+    liveStatus: {
+      isSending: (id) => !demo && input.chat.isSending(id),
+      liveTerminal: input.liveTerminal,
+      sessionNeedsYou: input.sessionNeedsYou,
+      socketVersion: input.chat.metaVersion ?? input.chat.version,
+      unreadIds: unreadSessions.unreadIds,
+      swarmSessionIds: input.swarmSessionIds,
+      onOpenLiveBrowser: buildSidebarLiveBrowserOpener(input),
+    },
+    projectData: {
+      projects: chatProjects.projects,
+      collapsedProjectIds: chatProjects.collapsedIds,
+      activeProjectId: homeProject ? homeProject.id : null,
+    },
+    projectActions: buildSidebarProjectActions(input),
+    workspaceNav: buildSidebarWorkspaceNav(input, closeMobileThen),
+    account: buildSidebarAccountProps(input, closeMobileThen),
+    layout: {
+      width: input.sidebarWidth.width,
+      onResizeStart: input.sidebarWidth.onResizeStart,
+      onResizeKeyDown: input.sidebarWidth.onResizeKeyDown,
+      resizing: input.sidebarWidth.resizing,
+    },
   };
 }

@@ -1,4 +1,16 @@
-import type { AppDialogsProps } from "../components/AppDialogs";
+import type {
+  AppDialogsAccountProps,
+  AppDialogsChangelogProps,
+  AppDialogsInboxProps,
+  AppDialogsLiveMediaJob,
+  AppDialogsNavigationProps,
+  AppDialogsPaletteProps,
+  AppDialogsProjectsProps,
+  AppDialogsProps,
+  AppDialogsRepoProps,
+  AppDialogsSessionProps,
+  AppDialogsUiProps,
+} from "../components/AppDialogs";
 import type { useAppNavigationActions } from "./useAppNavigationActions";
 import type { useCentersOverlayState, useProjectOverlayState } from "./useCentersOverlayState";
 import type { useChatProjects } from "./useChatProjects";
@@ -6,18 +18,34 @@ import type { useSessionList } from "./useSessionList";
 import type { useSessionModelAndCollab } from "./useSessionModelAndCollab";
 import type { useSwarmBoard } from "./useSwarmUi";
 
-export type AppDialogsPropsInput = Pick<
-  AppDialogsProps,
-  | "preferencesRevision" | "inboxRevision" | "activeId" | "activeSess" | "agent" | "auth" | "authRef"
-  | "authed" | "boardOpen" | "chat" | "chatViewActiveId" | "demo" | "draftProjectId" | "handleNew"
-  | "homeProject" | "inbox" | "liveMediaJob" | "modelId" | "models" | "myAgents" | "newSession"
-  | "newSessionInProject" | "prepareProjectBoard" | "projects" | "refreshMe"
-  | "repo" | "selectSession" | "sending" | "sessions" | "setAgent" | "setAuthMode" | "setBoardOpen"
-  | "setBoardOpenState" | "setChatError" | "setDraftProject" | "setPendingRouteProject"
-  | "setProjectHome" | "setTheme" | "setView" | "sitesOpen" | "libraryOpen" | "expertsOpen" | "pluginsSkillsOpen" | "automationsOpen" | "memoryOpen" | "theme" | "toast" | "user" | "wsMessages"
-  | "liveTerminal" | "sessionNeedsYou" | "unreadIds" | "swarmSessionIds" | "onMarkRead"
-  | "contextHealthOpen" | "onContextHealthOpenChange" | "onClearExpertTeam"
-> & {
+export type AppDialogsPropsInput = {
+  account: AppDialogsAccountProps;
+  ui: AppDialogsUiProps;
+  session: Omit<AppDialogsSessionProps, "selectModel" | "onCompactSession">;
+  projects: Pick<
+    AppDialogsProjectsProps,
+    "projects" | "homeProject" | "draftProjectId" | "setDraftProject" | "setProjectHome" | "setPendingRouteProject" | "prepareProjectBoard"
+  >;
+  workspace: Pick<
+    AppDialogsNavigationProps,
+    | "boardOpen"
+    | "setBoardOpen"
+    | "setBoardOpenState"
+    | "sitesOpen"
+    | "libraryOpen"
+    | "expertsOpen"
+    | "pluginsSkillsOpen"
+    | "automationsOpen"
+    | "memoryOpen"
+    | "sites"
+    | "openLibrary"
+    | "openSettings"
+    | "onTogglePane"
+    | "onFindInSession"
+  >;
+  inbox: AppDialogsInboxProps;
+  repo: AppDialogsRepoProps;
+  liveMediaJob: AppDialogsLiveMediaJob;
   overlays: ReturnType<typeof useCentersOverlayState>;
   projectOverlays: ReturnType<typeof useProjectOverlayState>;
   modelCollab: ReturnType<typeof useSessionModelAndCollab>;
@@ -26,11 +54,11 @@ export type AppDialogsPropsInput = Pick<
   navActions: ReturnType<typeof useAppNavigationActions>;
   palette: {
     paletteUserId: string | null;
-    paletteSearchMessages: AppDialogsProps["paletteSearchMessages"];
-    paletteSearchAssets: AppDialogsProps["paletteSearchAssets"];
+    paletteSearchMessages: AppDialogsPaletteProps["searchMessages"];
+    paletteSearchAssets: AppDialogsPaletteProps["searchAssets"];
   };
   changelog: {
-    data: AppDialogsProps["changelogData"];
+    data: AppDialogsChangelogProps["data"];
     loading: boolean;
     error: string | null;
     latestVersion: string | null;
@@ -46,111 +74,98 @@ export type AppDialogsPropsInput = Pick<
   handleCompactSession: () => Promise<void>;
 };
 
-function buildOverlayDialogFields(
-  overlays: AppDialogsPropsInput["overlays"],
-  projectOverlays: AppDialogsPropsInput["projectOverlays"],
-) {
-  return {
-    changelogOpen: overlays.changelogOpen,
-    inboxMounted: overlays.inboxMounted,
-    inboxOpen: overlays.inboxOpen,
-    mediaTasksOpen: overlays.mediaTasksOpen,
-    messageFeedback: overlays.messageFeedback,
-    messageFeedbackMounted: overlays.messageFeedbackMounted,
-    messageFeedbackTriggerRef: overlays.messageFeedbackTriggerRef,
-    orgOpen: overlays.orgOpen,
-    orgSection: overlays.orgSection,
-    paletteMounted: overlays.paletteMounted,
-    paletteOpen: overlays.paletteOpen,
-    repoModalMounted: overlays.repoModalMounted,
-    repoModalOpen: overlays.repoModalOpen,
-    settingsOpen: overlays.settingsOpen,
-    settingsSection: overlays.settingsSection,
-    settingsMobileLanding: overlays.settingsMobileLanding,
-    shareOpen: overlays.shareOpen,
-    subscribeOpenSignal: overlays.subscribeOpenSignal,
-    setChangelogOpen: overlays.setChangelogOpen,
-    setComposerPrefill: overlays.setComposerPrefill,
-    setInboxOpen: overlays.setInboxOpen,
-    setMediaTasksOpen: overlays.setMediaTasksOpen,
-    setMessageFeedback: overlays.setMessageFeedback,
-    setOrgOpen: overlays.setOrgOpen,
-    setPaletteOpen: overlays.setPaletteOpen,
-    setRepoModalOpen: overlays.setRepoModalOpen,
-    setSettingsOpen: overlays.setSettingsOpen,
-    setShareOpen: overlays.setShareOpen,
-    setSubscribeOpenSignal: overlays.setSubscribeOpenSignal,
-    createProjectFrom: projectOverlays.createProjectFrom,
-    createProjectMounted: projectOverlays.createProjectMounted,
-    projectArchiveMounted: projectOverlays.projectArchiveMounted,
-    projectArchiveOpen: projectOverlays.projectArchiveOpen,
-    projectSettings: projectOverlays.projectSettings,
-    projectSettingsMounted: projectOverlays.projectSettingsMounted,
-    projectSettingsOpen: projectOverlays.projectSettingsOpen,
-    saveToProject: projectOverlays.saveToProject,
-    saveToProjectMounted: projectOverlays.saveToProjectMounted,
-    ungroupedAssetsOpen: projectOverlays.ungroupedAssetsOpen,
-    setCreateProjectFrom: projectOverlays.setCreateProjectFrom,
-    setProjectArchiveOpen: projectOverlays.setProjectArchiveOpen,
-    setProjectSettings: projectOverlays.setProjectSettings,
-    setSaveToProject: projectOverlays.setSaveToProject,
-    setUngroupedAssetsOpen: projectOverlays.setUngroupedAssetsOpen,
-  };
-}
-
 export function buildAppDialogsProps(input: AppDialogsPropsInput): AppDialogsProps {
   const {
-    overlays, projectOverlays, modelCollab, chatProjects, sessionList, navActions,
-    palette, changelog, gated, openSites, openExperts, swarmUi,
-    swarmSupported, swarmMode, toggleSwarmMode, handleCompactSession,
-    ...rest
+    account,
+    ui,
+    session,
+    projects,
+    workspace,
+    inbox,
+    repo,
+    liveMediaJob,
+    overlays,
+    projectOverlays,
+    modelCollab,
+    chatProjects,
+    sessionList,
+    navActions,
+    palette,
+    changelog,
+    gated,
+    openSites,
+    openExperts,
+    swarmUi,
+    swarmSupported,
+    swarmMode,
+    toggleSwarmMode,
+    handleCompactSession,
   } = input;
+  const { demo } = account;
   const latestCard = swarmUi.latestCard;
   return {
-    ...rest,
-    ...buildOverlayDialogFields(overlays, projectOverlays),
-    changelogData: changelog.data,
-    changelogLoading: changelog.loading,
-    changelogError: changelog.error,
-    changelogVersion: changelog.latestVersion,
-    reloadChangelog: changelog.reload,
-    applyConversationPreferences: navActions.applyConversationPreferences,
-    openManage: navActions.openManage,
-    openRepo: navActions.openRepo,
-    openSites: rest.demo ? undefined : (slug) => openSites(slug ?? null),
-    openExperts: rest.demo ? undefined : openExperts,
-    openTutorial: navActions.openTutorial,
-    settingsFeedbackContext: navActions.settingsFeedbackContext,
-    selectModel: modelCollab.selectModel,
-    createProject: chatProjects.createProject,
-    listDeletedProjects: chatProjects.listDeletedProjects,
-    restoreProject: chatProjects.restoreProject,
-    setProjectArchived: chatProjects.setProjectArchived,
-    updateProject: chatProjects.updateProject,
-    moveSessionToProject: sessionList.moveSessionToProject,
-    paletteSearchAssets: palette.paletteSearchAssets,
-    paletteSearchMessages: palette.paletteSearchMessages,
-    paletteUserId: palette.paletteUserId,
-    onToggleSwarm: !rest.demo && swarmSupported ? toggleSwarmMode : undefined,
-    swarmModeActive: swarmMode,
-    onOpenSwarmBoard: latestCard
-      ? () =>
-          swarmUi.openBoard({
-            snapshot: latestCard.snapshot,
-            cardId: latestCard.messageId,
-            blockId: latestCard.blockId,
-          })
-      : undefined,
-    onOpenQuickAsk: gated
-      ? undefined
-      : () => overlays.setQuickAsk((s) => ({ ...s, open: true, mounted: true })),
-    onOpenGoal: rest.demo
-      ? undefined
-      : () => {
-          rest.setBoardOpen(false);
-          overlays.requestGoalIntent();
-        },
-    onCompactSession:
-      rest.demo || gated || !rest.activeId ? undefined : () => void handleCompactSession(),
+    overlays: overlays.controller,
+    projectOverlays: projectOverlays.controller,
+    account,
+    ui,
+    session: {
+      ...session,
+      selectModel: modelCollab.selectModel,
+      onCompactSession:
+        demo || gated || !session.activeId ? undefined : () => void handleCompactSession(),
+    },
+    projects: {
+      ...projects,
+      createProject: chatProjects.createProject,
+      listDeletedProjects: chatProjects.listDeletedProjects,
+      restoreProject: chatProjects.restoreProject,
+      setProjectArchived: chatProjects.setProjectArchived,
+      updateProject: chatProjects.updateProject,
+      moveSessionToProject: sessionList.moveSessionToProject,
+    },
+    navigation: {
+      ...workspace,
+      applyConversationPreferences: navActions.applyConversationPreferences,
+      openManage: navActions.openManage,
+      openRepo: navActions.openRepo,
+      openSites: demo ? undefined : (slug) => openSites(slug ?? null),
+      openExperts: demo ? undefined : openExperts,
+      openTutorial: navActions.openTutorial,
+      settingsFeedbackContext: navActions.settingsFeedbackContext,
+      onToggleSwarm: !demo && swarmSupported ? toggleSwarmMode : undefined,
+      swarmModeActive: swarmMode,
+      onOpenSwarmBoard: latestCard
+        ? () =>
+            swarmUi.openBoard({
+              snapshot: latestCard.snapshot,
+              cardId: latestCard.messageId,
+              blockId: latestCard.blockId,
+            })
+        : undefined,
+      onOpenQuickAsk: gated
+        ? undefined
+        : () => overlays.setQuickAsk((s) => ({ ...s, open: true, mounted: true })),
+      onOpenGoal: demo
+        ? undefined
+        : () => {
+            workspace.setBoardOpen(false);
+            overlays.requestGoalIntent();
+          },
+    },
+    palette: {
+      userId: palette.paletteUserId,
+      searchAssets: palette.paletteSearchAssets,
+      searchMessages: palette.paletteSearchMessages,
+    },
+    inbox,
+    changelog: {
+      data: changelog.data,
+      loading: changelog.loading,
+      error: changelog.error,
+      version: changelog.latestVersion,
+      reload: changelog.reload,
+    },
+    repo,
+    liveMediaJob,
   };
 }
