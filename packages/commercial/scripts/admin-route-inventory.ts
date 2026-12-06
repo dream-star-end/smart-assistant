@@ -87,9 +87,70 @@ export function extractAdminRoutes(src: string): AdminRoute[] {
   return out;
 }
 
-/** 扫当前 router.ts。 */
+/**
+ * 解析 `router.ts` 的 `buildCommercialRoutes` 引用的领域路由表文件列表（严格按装配顺序）。
+ *
+ * router.ts 将路由表下沉到 `http/routes/tables/*RouteTable.ts` 后，本函数按
+ * `buildCommercialRoutes()` 中的 `...buildXxxRoutes(` 展开顺序解析对应 `.ts` 源码，
+ * 并在任一引用文件缺失时 fail-closed 抛错，确保 `/api/admin/*` 清单和顺序字节级一致。
+ */
+export function resolveRouterTableFiles(routerFile = ROUTER_TS): string[] {
+  const routerSrc = fs.readFileSync(routerFile, "utf8");
+  const routerDir = path.dirname(routerFile);
+  const fnToFile = new Map<string, string>();
+  const importRe =
+    /import\s*\{\s*([^}]+)\s*\}\s*from\s*['"](\.\/routes\/tables\/[^'"]+)['"]/g;
+  for (const m of routerSrc.matchAll(importRe)) {
+    const rel = m[2]!.replace(/\.js$/, ".ts");
+    const abs = path.resolve(routerDir, rel);
+    for (const part of m[1]!.split(",")) {
+      const name = part.trim().split(/\s+as\s+/).pop()?.trim();
+      if (name) fnToFile.set(name, abs);
+    }
+  }
+
+  const start = routerSrc.indexOf("export function buildCommercialRoutes");
+  if (start < 0 || fnToFile.size === 0) return [routerFile];
+  const open = routerSrc.indexOf("return [", start);
+  if (open < 0) return [routerFile];
+  let depth = 0;
+  let end = -1;
+  for (let i = routerSrc.indexOf("[", open); i < routerSrc.length; i++) {
+    if (routerSrc[i] === "[") depth++;
+    else if (routerSrc[i] === "]") {
+      depth--;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  if (end < 0) return [routerFile];
+
+  const body = routerSrc.slice(open, end + 1);
+  const files: string[] = [routerFile];
+  const seen = new Set<string>([routerFile]);
+  for (const m of body.matchAll(/\.\.\.(\w+)\s*\(/g)) {
+    const abs = fnToFile.get(m[1]!);
+    if (!abs) continue;
+    if (!fs.existsSync(abs)) {
+      throw new Error(`admin-route-inventory: missing route table file ${abs} referenced by ${m[1]}`);
+    }
+    if (!seen.has(abs)) {
+      seen.add(abs);
+      files.push(abs);
+    }
+  }
+  return files;
+}
+
+/** 扫当前 router.ts 及其装配的领域路由表文件。 */
 export function currentAdminRoutes(): AdminRoute[] {
-  return extractAdminRoutes(fs.readFileSync(ROUTER_TS, "utf8"));
+  const out: AdminRoute[] = [];
+  for (const file of resolveRouterTableFiles(ROUTER_TS)) {
+    out.push(...extractAdminRoutes(fs.readFileSync(file, "utf8")));
+  }
+  return out;
 }
 
 /** 读 baseline;不存在返回 null(由调用方决定怎么报)。 */

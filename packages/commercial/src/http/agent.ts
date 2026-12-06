@@ -27,7 +27,6 @@ import { parseDraftPreparation } from '../agent-sandbox/draftPreparation.js';
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type Docker from "dockerode";
 import { HttpError, readJsonBody, sendJson } from "./util.js";
 import { requireAuth } from "./auth.js";
 import {
@@ -38,39 +37,11 @@ import {
   AgentInsufficientCreditsError,
   AgentNotSubscribedError,
   provisionContainer,
-  type LifecycleLogger,
-  type ProvisionContainerOptions,
 } from "../agent/index.js";
-import type { CommercialHttpDeps, RequestContext } from "./handlers.js";
+import type { AgentHttpDeps } from "./routes/routeContext.js";
+import type { CommercialHttpDeps, RequestContext } from "./routes/shared.js";
 
-/**
- * HTTP handler 需要的 agent 运行时依赖。gateway 装配时若所有 env 到位就填完整,
- * 否则传 undefined(handler 返 503)。
- */
-export interface AgentHttpDeps {
-  /** dockerode 实例(provisionContainer / lifecycle 共用) */
-  docker: Docker;
-  /** 容器镜像(AGENT_IMAGE) */
-  image: string;
-  /** agent 专用 bridge 网络名(AGENT_NETWORK,带白名单校验见 config.ts) */
-  network: string;
-  /** 透明代理 URL(AGENT_PROXY_URL) */
-  proxyUrl: string;
-  /** seccomp profile JSON 内容(非路径,启动时 readFile) */
-  seccompProfileJson: string;
-  /** RPC socket host 父目录(绝对路径,启动时自愈 mkdirSync) */
-  rpcSocketHostDir: string;
-  /** 资源限制覆盖(可选) */
-  limits?: ProvisionContainerOptions["limits"];
-  /** 额外 env 注入给容器(可选) */
-  extraEnv?: ProvisionContainerOptions["extraEnv"];
-  /** 订阅价(单位:分),未传 → 默认 2900 (¥29) */
-  priceCredits?: bigint;
-  /** 订阅时长(天),未传 → 默认 30 */
-  durationDays?: number;
-  /** 日志(测试/观测) */
-  logger?: LifecycleLogger;
-}
+export type { AgentHttpDeps };
 
 /**
  * 在 handler 内把 uid 从 authedUser.id 转 number。其余 agent 层自己处理 bigint/string。
