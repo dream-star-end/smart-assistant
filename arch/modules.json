@@ -1355,6 +1355,7 @@
     "packages/web-react/src/components/ManageCenter.tsx",
     "packages/web-react/src/components/marketplace/**",
     "packages/web-react/src/components/MarketplaceCenter.tsx",
+    "packages/web-react/src/components/publish/**",
     "packages/web-react/src/components/org/**",
     "packages/web-react/src/components/OrgCenter.tsx",
     "packages/web-react/src/components/tutorials/**",
