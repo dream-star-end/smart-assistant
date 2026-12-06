@@ -1294,19 +1294,16 @@ describe("MessageList Manus 过程披露", () => {
     const note = await screen.findByText("notes.v2.pdf");
     expect(note.closest("[data-testid=process-disclosure]")).toBeNull();
     expect(note.textContent).toBe("notes.v2.pdf");
-    // 带查询的 my.report.v2.png 与工具返回的同一文件名折成一件；裁短文件名则对不上，卡会留在顶层。
+    // 带查询的 my.report.v2.png 与工具返回的同一文件名折成一件；媒体生成一律收进过程(OCV5-1081)，
+    // 文档报告卡(oc-report)仅在助手未展示同文件时留在结果层。
     expect(document.querySelector("[data-chat-virtual-key=dup-image]")).toBeNull();
+    expect(document.querySelector("[data-chat-virtual-key=other-image]")).toBeNull();
     expect(document.querySelector("[data-chat-virtual-key=dup-report]")).toBeNull();
-    const otherImage = document.querySelector("[data-chat-virtual-key=other-image]");
     const otherReport = document.querySelector("[data-chat-virtual-key=other-report]");
-    expect(otherImage?.closest("[data-testid=process-disclosure]")).toBeNull();
     expect(otherReport?.closest("[data-testid=process-disclosure]")).toBeNull();
-    fireEvent.click(within(otherImage as HTMLElement).getByRole("button"));
-    expect(within(otherImage as HTMLElement).getByText("图片已生成")).toBeInTheDocument();
-    expect(within(otherImage as HTMLElement).getByText(/other\.v2\.png/)).toBeInTheDocument();
   });
 
-  test("只有输出里的真实图像留在结果层，命令里的截图路径不算；浏览器截图一律是过程(OCV5-374)", async () => {
+  test("浏览器截图(OCV5-374)与媒体生成(OCV5-1081)一律折进处理过程，不单独漏在外面", async () => {
     renderList([
       row("u", "user", "出图", { status: "replied" }),
       row("noise", "tool", "终端", {
@@ -1333,9 +1330,16 @@ describe("MessageList Manus 过程披露", () => {
       row("mmx", "tool", "媒体", {
         _clientMessageId: "u",
         toolName: "Bash",
-        inputJson: { command: "mmx image generate \"货架\"" },
+        inputJson: { command: "mmx image generate \"货架\" -o /home/agent/.openclaude/generated/shelf-unique.png" },
         _completed: true,
         output: "/home/agent/.openclaude/generated/shelf-unique.png\nbilling: 12 credits-cents",
+      }),
+      row("mmx-2", "tool", "媒体", {
+        _clientMessageId: "u",
+        toolName: "mcp__openclaude-memory__oc_bash",
+        inputJson: { command: "oc-minimax image generate --prompt '极简图标' -o /home/agent/.openclaude/generated/icon.png" },
+        _completed: true,
+        output: "/home/agent/.openclaude/generated/icon.png\nbilling: 12 credits-cents",
       }),
       row("empty-image", "tool", "生成图片", {
         _clientMessageId: "u",
@@ -1351,13 +1355,54 @@ describe("MessageList Manus 过程披露", () => {
     expect(screen.queryByText(/input-only\.png/)).not.toBeInTheDocument();
     expect(document.querySelector("[data-chat-virtual-key=named]")).toBeNull();
     expect(document.querySelector("[data-chat-virtual-key=empty-image]")).toBeNull();
-    // 浏览器截图即使存进 generated/ 也是助手自己核对用的过程:这一步折进处理过程(图在卡片和详情面板里)。
+    // 浏览器截图与媒体生成一律折进处理过程，避免过程外堆叠多张折叠空白卡片。
     expect(document.querySelector("[data-chat-virtual-key=shot]")).toBeNull();
-    const media = document.querySelector("[data-chat-virtual-key=mmx]");
-    expect(media?.closest("[data-testid=process-disclosure]")).toBeNull();
-    fireEvent.click(within(media as HTMLElement).getByRole("button"));
-    expect(within(media as HTMLElement).getByText("shelf-unique.png")).toBeInTheDocument();
-    expect(screen.getByText("shelf-unique.png").closest("[data-testid=process-disclosure]")).toBeNull();
+    expect(document.querySelector("[data-chat-virtual-key=mmx]")).toBeNull();
+    expect(document.querySelector("[data-chat-virtual-key=mmx-2]")).toBeNull();
+
+    // 展开处理过程与步骤明细后，媒体步骤带明确标签与副标题，点开仍可查看生成的图片。
+    fireEvent.click(screen.getByTestId("process-toggle"));
+    const detailToggle = screen.queryByTestId("process-detail-toggle");
+    if (detailToggle) fireEvent.click(detailToggle);
+    const shelfTitle = await screen.findByText(/生成图片 shelf-unique\.png · 货架/);
+    expect(shelfTitle).toBeInTheDocument();
+    expect(screen.getByText(/生成图片 icon\.png · 极简图标/)).toBeInTheDocument();
+    const shelfStep = shelfTitle.closest("[data-testid=process-step-row]") as HTMLElement;
+    fireEvent.click(within(shelfStep).getAllByRole("button")[0]!);
+    expect(await within(shelfStep).findByText("shelf-unique.png")).toBeInTheDocument();
+  });
+
+  test("OCV5-1081: 执行中途连续完成多张媒体生成时也全部收进处理过程，不外露空白卡", async () => {
+    renderList(
+      [
+        row("u", "user", "帮我找几个图标", { status: "sending" }),
+        row("mmx-done-1", "tool", "媒体", {
+          _clientMessageId: "u",
+          toolName: "mcp__openclaude-memory__oc_bash",
+          inputJson: { command: "mmx image generate '首页图标' -o /home/agent/.openclaude/generated/home.png" },
+          _completed: true,
+          output: "/home/agent/.openclaude/generated/home.png",
+        }),
+        row("mmx-done-2", "tool", "媒体", {
+          _clientMessageId: "u",
+          toolName: "mcp__openclaude-memory__oc_bash",
+          inputJson: { command: "oc-minimax image generate --prompt '设置图标' -o /home/agent/.openclaude/generated/settings.png" },
+          _completed: true,
+          output: "/home/agent/.openclaude/generated/settings.png",
+        }),
+        row("mmx-running", "tool", "媒体", {
+          _clientMessageId: "u",
+          toolName: "mcp__openclaude-memory__oc_bash",
+          inputJson: { command: "mmx image generate '用户图标' -o /home/agent/.openclaude/generated/user.png" },
+          _completed: false,
+        }),
+      ],
+      { sending: true },
+    );
+    expect(document.querySelector("[data-chat-virtual-key=mmx-done-1]")).toBeNull();
+    expect(document.querySelector("[data-chat-virtual-key=mmx-done-2]")).toBeNull();
+    expect(document.querySelector("[data-chat-virtual-key=mmx-running]")).toBeNull();
+    expect(screen.getByText(/正在生成图片/)).toBeInTheDocument();
   });
 
   test("OCV5-374:浏览器操作(默认截图 / 存进 generated 的截图)都是过程,不漏到处理过程外面", () => {

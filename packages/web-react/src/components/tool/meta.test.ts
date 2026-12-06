@@ -278,7 +278,36 @@ describe("oc-* CLI 语义卡 (Bash 特判)", () => {
       }),
     ).toBe("woshipm.com");
     expect(toolSummary("Bash", { command: "which oc-web 2>/dev/null && oc-web --help" })).toBe("");
-    expect(toolSummary("Bash", { command: "mmx image generate 'a cat' -o /out.png" })).toBe("");
+    expect(toolSummary("Bash", { command: "mmx image generate 'a cat' -o /out.png" })).toBe("out.png · a cat");
+  });
+
+  test("oc-minimax / mmx 按子命令给专属标签并提取安全副标题 (OCV5-1081)", () => {
+    expect(resolveToolMeta("Bash", { command: "mmx image generate '一只橘猫' -o /home/agent/out/cat.png" }).label).toBe(
+      "生成图片",
+    );
+    expect(resolveToolMeta("Bash", { command: "oc-minimax video generate -p '海浪'" }).label).toBe("生成视频");
+    expect(resolveToolMeta("Bash", { command: "mmx music generate --prompt '爵士'" }).label).toBe("生成音乐");
+    expect(resolveToolMeta("Bash", { command: "mmx speech --text '你好世界'" }).label).toBe("语音合成");
+    expect(resolveToolMeta("Bash", { command: "mmx lyrics --prompt '夏日'" }).label).toBe("生成歌词");
+    expect(resolveToolMeta("Bash", { command: "mmx --help" }).label).toBe("媒体生成");
+
+    expect(
+      toolSummary("Bash", { command: "mmx image generate '一只橘猫' -o /home/agent/out/cat.png" }),
+    ).toBe("cat.png · 一只橘猫");
+    expect(
+      toolSummary("mcp__openclaude-memory__oc_bash", {
+        command: "oc-minimax image generate --prompt '极简房子图标' --output /home/agent/out/icon-home.png",
+      }),
+    ).toBe("icon-home.png · 极简房子图标");
+    expect(toolSummary("Bash", { command: "oc-minimax video generate -p '海浪'" })).toBe("海浪");
+    expect(toolSummary("Bash", { command: "mmx speech --text '你好世界'" })).toBe("你好世界");
+    expect(toolSummary("Bash", { command: 'mmx image generate -o "/home/agent/out/icon-home.png"' })).toBe(
+      "…/agent/out/icon-home.png",
+    );
+    expect(toolSummary("Bash", { command: "mmx --help" })).toBe("");
+    expect(
+      humanStepTitle("Bash", { command: "mmx image generate '极简房子图标' -o /home/agent/out/icon-home.png" }),
+    ).toBe("生成图片 icon-home.png · 极简房子图标");
   });
   test("oc-task Bash 卡不落成通用终端", () => {
     expect(detectOcCli("oc-task ticket get OCV5-1")).toBe("oc-task");

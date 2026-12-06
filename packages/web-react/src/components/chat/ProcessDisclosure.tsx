@@ -304,41 +304,6 @@ function isInspectionTool(name: string): boolean {
   return head === "read" || head === "view" || head.endsWith(":read") || head.endsWith(":view");
 }
 
-function imageGenerationKeys(name: string, input: ToolInput, output: string): string[] {
-  const type = typeof input?.type === "string" ? input.type : "";
-  if (parseCodexTypeName(name) !== "imageGeneration" && type !== "imageGeneration") return [];
-  const keys: string[] = [];
-  const arrow = /imageGeneration\s*→\s*(\S+)/.exec(output);
-  if (arrow?.[1]) {
-    const key = renderedLocatorKey(arrow[1]);
-    if (key) keys.push(key);
-  }
-  const imagePath = /((?:\/[\w. -]+)+\.(?:png|jpe?g|webp|gif))/i.exec(output);
-  if (imagePath?.[1]) {
-    const key = renderedLocatorKey(imagePath[1]);
-    if (key) keys.push(key);
-  }
-  return keys;
-}
-
-function minimaxOutputKeys(command: string, output: string): string[] {
-  const cli = detectOcCli(command);
-  if (cli !== "oc-minimax" && cli !== "mmx") return [];
-  const subMatch = /(?:oc-minimax|mmx)\s+([a-z]+)/i.exec(command);
-  const sub = (subMatch?.[1] ?? "").toLowerCase();
-  const kind = sub === "lyric" ? "lyrics" : sub;
-  if (kind !== "image" && kind !== "speech" && kind !== "music" && kind !== "video") return [];
-  const keys: string[] = [];
-  for (const line of output.split(/\r?\n/)) {
-    const token = line.trim();
-    if (!token || /^(?:billing|status):/i.test(token) || /^task_id:/i.test(token)) continue;
-    if (!/\.(?:png|jpe?g|webp|gif|mp3|wav|m4a|flac|mp4|mov|webm)$/i.test(token)) continue;
-    const key = renderedLocatorKey(token);
-    if (key) keys.push(key);
-  }
-  return keys;
-}
-
 function artifactRecord(output: string, outputJson: unknown): Record<string, unknown> | null {
   const fromJson = asRecord(outputJson);
   if (typeof fromJson?.output === "string" || typeof fromJson?.qmd === "string") return fromJson;
@@ -360,30 +325,16 @@ function artifactOutputKeys(command: string, output: string, outputJson: unknown
   return keys;
 }
 
-function outputEvidence(message: ChatMessage, displayOutput: string, outputJson: unknown): string {
-  const parts = [displayOutput];
-  const tail = message.bashTail?.tail;
-  if (typeof tail === "string" && tail.trim() && !displayOutput.includes(tail)) parts.push(tail);
-  if (typeof outputJson === "string") parts.push(outputJson);
-  else if (outputJson !== undefined && outputJson !== null) {
-    try {
-      parts.push(JSON.stringify(outputJson));
-    } catch {
-      /* non-json output is not media evidence */
-    }
-  }
-  return parts.join("\n");
-}
-
 /**
  * Media the existing tool card renders from a successful output/outputJson.
  * Request paths are ignored. Office CLI cards guess a download from the
  * command, and Read/imageView only inspect a file — neither is a deliverable.
- * Image generation, minimax/mmx, and oc-report/slides/poster stay up only
- * when that card has a returned file it can actually show. Browser steps
- * (oc-browser / MCP browser_*) never do (OCV5-374): a screenshot is the agent
- * checking its own work even when it lands in generated/ — the step folds, the
- * shot shows on its card inside 处理过程 and in the detail pane (产出 / 浏览器).
+ * Only oc-report/slides/poster stay up when that card has a returned file it
+ * can actually show. Browser steps (oc-browser / MCP browser_*, OCV5-374) and
+ * media generation steps (codex:imageGeneration / oc-minimax / mmx, OCV5-1081)
+ * never stay outside 处理过程: intermediate or multi-draft media belong in the
+ * process disclosure (and remain viewable in the expanded step and detail pane)
+ * instead of piling up blank collapsed cards mid-turn.
  * An html/htmlpreview fence in tool output is not media: no tool body mounts
  * HtmlPreview. Bash shows that fence as terminal text. Assistant fences still
  * use artifactEvidenceKeys.
@@ -405,12 +356,7 @@ function renderedToolMediaKeys(message: ChatMessage): string[] {
   }
   if (isInspectionTool(name)) return [];
   const command = commandOf(input);
-  const evidence = outputEvidence(message, output, outputJson);
-  return dedupe([
-    ...imageGenerationKeys(name, input, evidence),
-    ...minimaxOutputKeys(command, evidence),
-    ...artifactOutputKeys(command, output, outputJson),
-  ]);
+  return dedupe(artifactOutputKeys(command, output, outputJson));
 }
 
 /**
@@ -914,6 +860,14 @@ function runningToolPhrase(message: ChatMessage): string {
     if (head.op === "core-search" || head.op === "session-search" || head.op === "archival-search") return "正在搜索资料";
   }
   if (head?.bin === "oc-browser" && head.op === "screenshot") return "工具执行中";
+  if (head?.bin === "oc-minimax" || head?.bin === "mmx") {
+    if (head.op === "image") return "正在生成图片";
+    if (head.op === "video") return "正在生成视频";
+    if (head.op === "music") return "正在生成音乐";
+    if (head.op === "speech") return "正在语音合成";
+    if (head.op === "lyrics" || head.op === "lyric") return "正在生成歌词";
+    return "正在生成媒体";
+  }
   if (/browser_take_screenshot/i.test(name)) return "工具执行中";
 
   const codex = parseCodexTypeName(name);

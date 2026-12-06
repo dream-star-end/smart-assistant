@@ -481,6 +481,17 @@ function ocCommandMeta(cli: OcCli, command: string): ToolMeta {
     return labels[op] ? { ...base, label: `同花顺 · ${labels[op]}` } : base;
   }
   if (cli === "oc-web") return { ...base, label: "提取网页内容" };
+  if (cli === "oc-minimax" || cli === "mmx") {
+    const map: Record<string, ToolMeta> = {
+      image: { icon: ImageIcon, label: "生成图片", tone: "accent" },
+      video: { icon: Video, label: "生成视频", tone: "accent" },
+      music: { icon: Music, label: "生成音乐", tone: "accent" },
+      speech: { icon: Mic, label: "语音合成", tone: "accent" },
+      lyrics: { icon: FileText, label: "生成歌词", tone: "accent" },
+      lyric: { icon: FileText, label: "生成歌词", tone: "accent" },
+    };
+    return map[op] ?? base;
+  }
   if (cli === "oc-memory") {
     const labels: Record<string, ToolMeta> = {
       delegate: { icon: AtelierAgentIcon, label: "委派子任务", tone: "accent" },
@@ -543,6 +554,23 @@ function ocCommandSummary(cli: OcCli, command: string): string {
   if (cli === "oc-report" || cli === "oc-slides" || cli === "oc-poster" || cli === "oc-docx" || cli === "oc-pdf" || cli === "oc-xlsx") {
     const out = commandFlag(command, "output") || commandShortFlag(command, "o");
     return out ? shortPath(stripQuotes(out)) : "";
+  }
+  if (cli === "oc-minimax" || cli === "mmx") {
+    const explicitPrompt =
+      commandFlag(command, "prompt") ||
+      commandShortFlag(command, "p") ||
+      commandFlag(command, "text") ||
+      commandFlag(command, "lyrics");
+    const rawOut = commandFlag(command, "output") || commandFlag(command, "out") || commandShortFlag(command, "o");
+    const outPath = rawOut ? stripQuotes(rawOut) : "";
+    const quoted = explicitPrompt ? "" : firstQuotedArg(command);
+    const prompt = humanSummaryToken(
+      (explicitPrompt || (quoted && quoted !== outPath ? quoted : "")).replace(/\s+/g, " ").trim(),
+    );
+    const outBase = outPath ? (outPath.split("/").pop() ?? "") : "";
+    if (outBase && prompt) return clipOneLine(`${outBase} · ${prompt}`, 60);
+    if (prompt) return clipOneLine(prompt, 60);
+    return outPath ? shortPath(outPath) : "";
   }
   return "";
 }
