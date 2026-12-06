@@ -39,22 +39,38 @@ function RoundtablePostBody({
 }) {
   const isRich = useMemo(() => hasRichMarkdown(text), [text]);
   const linkified = useMemo(() => (isRich ? linkifySwarmMarkdownTokens(text) : text), [isRich, text]);
+  const keyedTokens = useMemo(() => {
+    if (isRich) return [];
+    let offset = 0;
+    return tokenizeSwarmInlineText(text).map((tok) => {
+      const key = `${tok.kind}-${offset}`;
+      offset += tok.value.length;
+      return { tok, key };
+    });
+  }, [isRich, text]);
+
+  const handleAnchorActivation = (target: EventTarget | null, preventDefault: () => void) => {
+    const anchor = (target as HTMLElement | null)?.closest("a");
+    if (!anchor) return;
+    const href = anchor.getAttribute("href") ?? "";
+    if (href.startsWith("#swarm-mention:")) {
+      preventDefault();
+      onMention?.(decodeURIComponent(href.slice("#swarm-mention:".length)));
+    } else if (href.startsWith("#swarm-seq:")) {
+      preventDefault();
+      const seq = Number.parseInt(href.slice("#swarm-seq:".length), 10);
+      if (Number.isFinite(seq) && seq > 0) onJumpSeq?.(seq);
+    }
+  };
 
   if (isRich) {
     return (
       <div
         className="prose-sm max-w-none break-words text-meta leading-relaxed text-fg/95"
-        onClick={(e) => {
-          const anchor = (e.target as HTMLElement | null)?.closest("a");
-          if (!anchor) return;
-          const href = anchor.getAttribute("href") ?? "";
-          if (href.startsWith("#swarm-mention:")) {
-            e.preventDefault();
-            onMention?.(decodeURIComponent(href.slice("#swarm-mention:".length)));
-          } else if (href.startsWith("#swarm-seq:")) {
-            e.preventDefault();
-            const seq = Number.parseInt(href.slice("#swarm-seq:".length), 10);
-            if (Number.isFinite(seq) && seq > 0) onJumpSeq?.(seq);
+        onClick={(e) => handleAnchorActivation(e.target, () => e.preventDefault())}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            handleAnchorActivation(e.target, () => e.preventDefault());
           }
         }}
       >
@@ -63,14 +79,13 @@ function RoundtablePostBody({
     );
   }
 
-  const tokens = tokenizeSwarmInlineText(text);
   return (
     <p className="whitespace-pre-wrap break-words text-meta leading-relaxed text-fg/95">
-      {tokens.map((tok, idx) => {
+      {keyedTokens.map(({ tok, key }) => {
         if (tok.kind === "mention" && tok.target !== "all") {
           return (
             <button
-              key={idx}
+              key={key}
               type="button"
               onClick={() => onMention?.(tok.target)}
               className="mx-0.5 inline-flex items-center rounded bg-accent-soft px-1 py-0 text-caption font-medium text-accent hover:bg-accent/20"
@@ -82,7 +97,7 @@ function RoundtablePostBody({
         if (tok.kind === "seq") {
           return (
             <button
-              key={idx}
+              key={key}
               type="button"
               onClick={() => onJumpSeq?.(tok.seq)}
               className="mx-0.5 inline-flex items-center rounded bg-hover px-1 py-0 font-mono text-caption text-muted hover:text-fg"
@@ -91,7 +106,7 @@ function RoundtablePostBody({
             </button>
           );
         }
-        return <span key={idx}>{tok.value}</span>;
+        return <span key={key}>{tok.value}</span>;
       })}
     </p>
   );

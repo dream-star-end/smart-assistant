@@ -13,6 +13,15 @@ import { CheckCircle2, Compass, FileText, Scale, Target, Zap } from "lucide-reac
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui";
 
+function keyedStrings(items: readonly string[]): Array<{ key: string; text: string }> {
+  const seen = new Map<string, number>();
+  return items.map((text) => {
+    const count = (seen.get(text) ?? 0) + 1;
+    seen.set(text, count);
+    return { key: `${text}::${count}`, text };
+  });
+}
+
 export type RoundtableWhiteboardProps = {
   meta?: RoundtableSnapshotMeta;
   className?: string;
@@ -72,10 +81,10 @@ export function RoundtableWhiteboard({ meta, className }: RoundtableWhiteboardPr
                 <span>待你拍板 ({wb.decisionsNeeded.length})</span>
               </h3>
               <ul className="space-y-1.5 text-caption leading-relaxed text-fg">
-                {wb.decisionsNeeded.map((item, idx) => (
-                  <li key={idx} className="flex items-start gap-1.5">
+                {keyedStrings(wb.decisionsNeeded).map(({ key, text }) => (
+                  <li key={key} className="flex items-start gap-1.5">
                     <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
-                    <span>{item}</span>
+                    <span>{text}</span>
                   </li>
                 ))}
               </ul>
@@ -93,10 +102,10 @@ export function RoundtableWhiteboard({ meta, className }: RoundtableWhiteboardPr
                 <span>已达共识 ({wb.consensus.length})</span>
               </h3>
               <ul className="space-y-1.5 text-caption leading-relaxed text-fg/90">
-                {wb.consensus.map((item, idx) => (
-                  <li key={idx} className="flex items-start gap-1.5">
+                {keyedStrings(wb.consensus).map(({ key, text }) => (
+                  <li key={key} className="flex items-start gap-1.5">
                     <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-success" aria-hidden />
-                    <span>{item}</span>
+                    <span>{text}</span>
                   </li>
                 ))}
               </ul>
@@ -158,10 +167,10 @@ export function RoundtableWhiteboard({ meta, className }: RoundtableWhiteboardPr
                 <span>下周期聚焦</span>
               </h3>
               <ul className="space-y-1 text-caption leading-relaxed text-fg/85">
-                {wb.nextFocus.map((item, idx) => (
-                  <li key={idx} className="flex items-start gap-1.5">
+                {keyedStrings(wb.nextFocus).map(({ key, text }) => (
+                  <li key={key} className="flex items-start gap-1.5">
                     <span className="mt-1.5 size-1 shrink-0 rounded-full bg-fg/45" aria-hidden />
-                    <span>{item}</span>
+                    <span>{text}</span>
                   </li>
                 ))}
               </ul>

@@ -274,11 +274,13 @@ export function RoundtableInlineCard({
                   const tagMeta = roundtablePostTagMeta(post.tag);
                   const isBlind = Boolean(post.blindHidden && !blindRevealed);
                   return (
-                    <div
+                    <button
                       key={post.seq}
+                      type="button"
+                      disabled={!clickable}
                       onClick={() => onOpen({ focusSeq: post.seq })}
                       className={cn(
-                        "flex items-center gap-2 px-3 py-2 text-meta transition-colors",
+                        "flex w-full items-center gap-2 px-3 py-2 text-left text-meta transition-colors",
                         clickable && "cursor-pointer hover:bg-hover/60",
                       )}
                     >
@@ -306,7 +308,7 @@ export function RoundtableInlineCard({
                           post.text.replace(/\s+/g, " ").trim().slice(0, 140)
                         )}
                       </span>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
