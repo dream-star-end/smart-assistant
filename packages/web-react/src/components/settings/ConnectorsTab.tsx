@@ -8,7 +8,9 @@ import {
   Trash2,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { notifyActivePluginsChanged } from "../../hooks/useActivePluginsList";
 import { api } from "../../lib/api";
+import type { PluginAiAssistMode } from "../../lib/chatCreateTemplates";
 import {
   type ConnectorProvider,
   type ConnectorsResponse,
@@ -29,7 +31,6 @@ import {
   resolveConnectionTokenStatus,
 } from "../../lib/connectors";
 import { declarativeConnectorsApi } from "../../lib/connectorsDeclarativeApi";
-import { notifyActivePluginsChanged } from "../../hooks/useActivePluginsList";
 import { managedPluginProvider } from "../../lib/managedPluginProviders";
 import {
   type UnifiedProvider,
@@ -57,6 +58,7 @@ import {
   useConfirm,
   useToast,
 } from "../ui";
+import { AiPluginAssistModal } from "./plugins/AiPluginAssistModal";
 import { BindDialog, DeclarativeBindDialog } from "./plugins/BindDialogs";
 import { LiteratureSetupDialog } from "./plugins/LiteratureSetupDialog";
 import { ManagedBrowserSetupDialog } from "./plugins/ManagedBrowserSetupDialog";
@@ -71,11 +73,20 @@ import {
 import { PluginStoreDetail } from "./plugins/PluginStoreDetail";
 import { PluginStoreHome, type StoreHomeItem } from "./plugins/PluginStoreHome";
 import { ProviderCard } from "./plugins/ProviderCard";
+import { RemoteMcpModal } from "./plugins/RemoteMcpModal";
 import { RuntimePluginCard } from "./plugins/RuntimePluginCard";
 import { SimplePresetConnectModal } from "./plugins/SimplePresetConnectModal";
 import { type CardNotice, type UnifiedConnection, errText } from "./plugins/shared";
 
 const CUSTOM_REMOTE_KEY_PREFIX = "rmcp:";
+
+function isInstantInstallPreset(preset: RemoteMcpPreset): boolean {
+  return (
+    preset.authMode === "none" &&
+    !preset.requiresCustomUrl &&
+    Boolean(preset.defaultUrl?.trim())
+  );
+}
 
 /** Plugin settings consume one loader; adapters remain responsible for credential-specific setup. */
 export function ConnectorsTab({
@@ -90,6 +101,10 @@ export function ConnectorsTab({
   connectedOnly = false,
   onConnectedOnlyChange,
   onResetExternalFilters,
+  aiAssistMode,
+  onAiAssistModeChange,
+  quickMcpModalOpen,
+  onQuickMcpModalOpenChange,
   developerDrawerOpen,
   onDeveloperDrawerOpenChange,
   remoteMcpCreateOpen,
@@ -104,7 +119,7 @@ export function ConnectorsTab({
   onOpenMarketplace?: () => void;
   autoAuthorizePluginSlug?: string | null;
   onAutoAuthorizeConsumed?: () => void;
-  /** 在新对话里预填一句话（商店详情页「试试这样问我」/ 本机插件「在对话中登录」）。 */
+  /** 在新对话里预填一句话（商店详情页「试试这样问我」/ AI 帮我接入或发布 / 本机插件「在对话中登录」）。 */
   onAskInChat?: (text: string) => void;
   /** workspace 态受控搜索词（由顶栏搜索框驱动） */
   externalSearch?: string;
@@ -113,7 +128,13 @@ export function ConnectorsTab({
   connectedOnly?: boolean;
   onConnectedOnlyChange?: (next: boolean) => void;
   onResetExternalFilters?: () => void;
-  /** 外部受控打开右上角「开发者配置」抽屉 */
+  /** 外部受控打开「AI 帮我接入 / 发布」轻弹窗 */
+  aiAssistMode?: PluginAiAssistMode | null;
+  onAiAssistModeChange?: (mode: PluginAiAssistMode | null) => void;
+  /** 外部受控直接打开精简版「粘贴 MCP 地址或配置」弹窗 */
+  quickMcpModalOpen?: boolean;
+  onQuickMcpModalOpenChange?: (open: boolean) => void;
+  /** 外部受控打开「高级管理」抽屉 */
   developerDrawerOpen?: boolean;
   onDeveloperDrawerOpenChange?: (open: boolean) => void;
   remoteMcpCreateOpen?: boolean;
@@ -124,6 +145,10 @@ export function ConnectorsTab({
 }) {
   const isWorkspace = layout === "workspace";
   const [storeSection, setStoreSection] = useState<PluginStoreSectionId | "all">("all");
+  const [internalAiAssistMode, setInternalAiAssistMode] = useState<PluginAiAssistMode | null>(null);
+  const [internalQuickMcpOpen, setInternalQuickMcpOpen] = useState(false);
+  const [quickEditingRemoteServer, setQuickEditingRemoteServer] =
+    useState<RemoteMcpServerView | null>(null);
   const [internalDevDrawerOpen, setInternalDevDrawerOpen] = useState(false);
   const [internalOpenApiOpen, setInternalOpenApiOpen] = useState(false);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -137,6 +162,7 @@ export function ConnectorsTab({
     () => !isWorkspace || typeof api.searchMarketplace !== "function",
   );
   const [installingMarketSlug, setInstallingMarketSlug] = useState<string | null>(null);
+  const [installingPresetSlug, setInstallingPresetSlug] = useState<string | null>(null);
   const [pendingAuthAfterInstall, setPendingAuthAfterInstall] = useState<{
     slug: string;
     label: string;
@@ -283,6 +309,33 @@ export function ConnectorsTab({
     };
   }, [auth, isWorkspace]);
 
+  const effectiveAiAssistMode =
+    aiAssistMode !== undefined ? aiAssistMode : internalAiAssistMode;
+
+  const setAiAssistMode = useCallback(
+    (mode: PluginAiAssistMode | null) => {
+      setInternalAiAssistMode(mode);
+      onAiAssistModeChange?.(mode);
+    },
+    [onAiAssistModeChange],
+  );
+
+  const effectiveQuickMcpOpen = Boolean(
+    quickMcpModalOpen || internalQuickMcpOpen || quickEditingRemoteServer,
+  );
+
+  const openQuickMcpCreate = useCallback(() => {
+    setQuickEditingRemoteServer(null);
+    setInternalQuickMcpOpen(true);
+    onQuickMcpModalOpenChange?.(true);
+  }, [onQuickMcpModalOpenChange]);
+
+  const closeQuickMcpModal = useCallback(() => {
+    setInternalQuickMcpOpen(false);
+    setQuickEditingRemoteServer(null);
+    onQuickMcpModalOpenChange?.(false);
+  }, [onQuickMcpModalOpenChange]);
+
   const effectiveOpenApiOpen = Boolean(openApiImportOpen || internalOpenApiOpen);
 
   const effectiveDevDrawerOpen = Boolean(
@@ -301,6 +354,48 @@ export function ConnectorsTab({
       }
     },
     [onDeveloperDrawerOpenChange, onRemoteMcpCreateOpenChange, onOpenApiImportOpenChange],
+  );
+
+  const handleInstantInstallPreset = useCallback(
+    async (preset: RemoteMcpPreset) => {
+      if (installingPresetSlug) return;
+      const meta = getPluginStoreMeta(preset.slug, {
+        label: preset.shortName,
+        description: preset.summary,
+        developer: preset.vendor,
+      });
+      setInstallingPresetSlug(preset.slug);
+      try {
+        const res = await remoteMcpApi.createServer(auth, {
+          name: meta.displayName,
+          slug: preset.slug,
+          url: preset.defaultUrl,
+          transport: preset.transport,
+          authType: "none",
+          autoProbe: true,
+        });
+        const saved = res.server;
+        setRemoteMcpServers((prev) => {
+          const exists = prev.some((s) => s.id === saved.id);
+          return exists ? prev.map((s) => (s.id === saved.id ? saved : s)) : [saved, ...prev];
+        });
+        notifyActivePluginsChanged();
+        if (saved.lastProbeError) {
+          toast(
+            `已添加「${meta.displayName}」，但连接检测异常：${saved.lastProbeError}（可在详情页重测或移除）`,
+            "error",
+          );
+        } else {
+          const countText = saved.toolCount > 0 ? `（就绪 ${saved.toolCount} 项能力）` : "";
+          toast(`已启用「${meta.displayName}」${countText}，可直接在对话中使用`, "success");
+        }
+      } catch (e) {
+        toast(errText(e, `启用「${meta.displayName}」失败，请稍后重试`), "error");
+      } finally {
+        setInstallingPresetSlug(null);
+      }
+    },
+    [auth, installingPresetSlug, toast],
   );
 
   const handleOpenPublishNew = useCallback(() => {
@@ -1113,6 +1208,36 @@ export function ConnectorsTab({
           }
         }}
       />
+      <AiPluginAssistModal
+        open={effectiveAiAssistMode !== null}
+        mode={effectiveAiAssistMode ?? "connect"}
+        onClose={() => setAiAssistMode(null)}
+        onSubmitPrompt={(prompt) => {
+          setAiAssistMode(null);
+          onAskInChat?.(prompt);
+        }}
+        onSwitchToPasteMcp={openQuickMcpCreate}
+        onSwitchToManualPublish={handleOpenPublishNew}
+      />
+      <RemoteMcpModal
+        auth={auth}
+        open={effectiveQuickMcpOpen}
+        editing={quickEditingRemoteServer}
+        onClose={closeQuickMcpModal}
+        onSaved={(saved) => {
+          setRemoteMcpServers((prev) => {
+            const exists = prev.some((s) => s.id === saved.id);
+            return exists ? prev.map((s) => (s.id === saved.id ? saved : s)) : [saved, ...prev];
+          });
+          notifyActivePluginsChanged();
+          toast(
+            quickEditingRemoteServer
+              ? `已更新「${saved.name}」`
+              : `已添加自定义插件「${saved.name}」`,
+            "success",
+          );
+        }}
+      />
       <PluginDeveloperDrawer
         auth={auth}
         open={effectiveDevDrawerOpen}
@@ -1127,6 +1252,7 @@ export function ConnectorsTab({
           void publishes.refresh();
         }}
         onAskInChat={onAskInChat}
+        onOpenAiPublish={() => setAiAssistMode("publish")}
         onOpenPublish={handleOpenPublishNew}
         onEditAndResubmit={handleOpenPublishRevision}
         publishes={publishes}
@@ -1149,6 +1275,7 @@ export function ConnectorsTab({
         kind="connector"
         revisionOf={revisionTarget}
         existingPublishes={publishes.items}
+        onAskInChat={onAskInChat}
         onOpenApiImport={handleOpenApiFromPublishModal}
         onPublished={() => {
           void publishes.refresh();
@@ -1412,6 +1539,8 @@ export function ConnectorsTab({
           tone: "success",
           text: `${meta.displayName}已连接，可以直接让助手使用。`,
         });
+      } else if (!matched && isInstantInstallPreset(preset)) {
+        // 免配置成熟插件直接在详情页提供「一键启用」，不弹凭据弹窗
       } else {
         setPresetConnectTarget({ preset, editingServer: matched });
       }
@@ -1547,6 +1676,7 @@ export function ConnectorsTab({
           <PluginStoreDetail
             slug={selected}
             meta={meta}
+            enableMarketplaceDisclosure={!selectedLocal}
             description={meta.description || rawDescription}
             connected={connected}
             enabled={row.enabled}
@@ -1587,6 +1717,7 @@ export function ConnectorsTab({
                 </div>
               ) : undefined
             }
+            defaultManagementOpen={Boolean(selectedCard && selectedCard.broken > 0)}
             managementContent={
               selectedLocal
                 ? undefined
@@ -1607,21 +1738,20 @@ export function ConnectorsTab({
 
     if (selectedPreset) {
       const matchedServer = matchedServerByPresetSlug.get(selectedPreset.slug) ?? null;
-      const meta = getPluginStoreMeta(selectedPreset.slug, {
+      const instant = isInstantInstallPreset(selectedPreset);
+      const baseMeta = getPluginStoreMeta(selectedPreset.slug, {
         label: selectedPreset.shortName,
         description: selectedPreset.summary,
         developer: selectedPreset.vendor,
       });
+      const meta = {
+        ...baseMeta,
+        instantInstall: baseMeta.instantInstall ?? instant,
+        badgeText: baseMeta.badgeText ?? (instant ? "免配置" : undefined),
+      };
       const connected = Boolean(matchedServer);
       const enabled = matchedServer ? matchedServer.enabled : true;
       const broken = Boolean(matchedServer?.lastProbeError);
-      const capabilities =
-        matchedServer && matchedServer.tools.length > 0
-          ? matchedServer.tools
-              .map((t) => (t.description || t.name).trim())
-              .filter(Boolean)
-              .slice(0, 5)
-          : meta.capabilities;
 
       const selectedNotice = noticeFor(selectedPreset.slug);
 
@@ -1629,21 +1759,33 @@ export function ConnectorsTab({
         <div data-testid="plugin-detail">
           <PluginStoreDetail
             slug={selectedPreset.slug}
-            meta={{ ...meta, capabilities }}
+            meta={meta}
+            enableMarketplaceDisclosure={false}
+            discoveredTools={matchedServer?.tools}
             description={meta.description || selectedPreset.summary}
             connected={connected}
             enabled={enabled}
             toggling={Boolean(matchedServer && togglingRemoteId === matchedServer.id)}
+            installing={installingPresetSlug === selectedPreset.slug}
+            installingLabel={instant ? "正在启用…" : "正在安装…"}
             statusText={
               connected ? (broken ? "连接异常" : enabled ? "已连接" : "已停用") : undefined
             }
             statusTone={broken ? "warning" : enabled ? "success" : "neutral"}
             showEnableToggle={connected}
-            primaryActionLabel={meta.connectActionLabel ?? "安装并连接"}
-            canConnect={!connected}
-            onPrimaryAction={() =>
-              setPresetConnectTarget({ preset: selectedPreset, editingServer: matchedServer })
+            primaryActionLabel={
+              instant
+                ? (meta.connectActionLabel ?? "一键启用")
+                : (meta.connectActionLabel ?? "安装并连接")
             }
+            canConnect={!connected}
+            onPrimaryAction={() => {
+              if (!matchedServer && instant) {
+                void handleInstantInstallPreset(selectedPreset);
+                return;
+              }
+              setPresetConnectTarget({ preset: selectedPreset, editingServer: matchedServer });
+            }}
             onBack={() => setSelected(null)}
             onToggleEnabled={
               matchedServer ? (on) => void handleToggleRemoteEnabled(matchedServer, on) : undefined
@@ -1661,7 +1803,8 @@ export function ConnectorsTab({
                 </Alert>
               ) : undefined
             }
-            managementHeading="连接与凭据管理"
+            defaultManagementOpen={broken}
+            managementHeading={instant ? "连接管理" : "连接与凭据管理"}
             managementContent={
               matchedServer ? (
                 <div className="flex flex-col gap-3">
@@ -1674,7 +1817,9 @@ export function ConnectorsTab({
                         {!matchedServer.enabled
                           ? "已暂时停用"
                           : broken
-                            ? "最近检测连接异常，建议检查密钥或重测"
+                            ? instant
+                              ? "最近检测连接异常，可一键重测或移除"
+                              : "最近检测连接异常，建议检查密钥或重测"
                             : `连接正常 · 已就绪 ${matchedServer.toolCount} 项能力`}
                       </span>
                     </div>
@@ -1685,18 +1830,20 @@ export function ConnectorsTab({
                     </Alert>
                   )}
                   <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() =>
-                        setPresetConnectTarget({
-                          preset: selectedPreset,
-                          editingServer: matchedServer,
-                        })
-                      }
-                    >
-                      更新密钥与设置
-                    </Button>
+                    {!instant && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() =>
+                          setPresetConnectTarget({
+                            preset: selectedPreset,
+                            editingServer: matchedServer,
+                          })
+                        }
+                      >
+                        更新密钥与设置
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="sm"
@@ -1723,7 +1870,11 @@ export function ConnectorsTab({
             }
             technicalDisclosure={
               <div className="flex flex-col gap-2">
-                <p>通过 {meta.developer} 提供的云端能力接入，凭据仅在服务端加密托管。</p>
+                <p>
+                  {instant
+                    ? `由 ${meta.developer} 提供的官方公开服务，无需填写密钥，一键即可启用。`
+                    : `通过 ${meta.developer} 提供的云端能力接入，凭据仅在服务端加密托管。`}
+                </p>
                 <a
                   href={selectedPreset.consoleUrl}
                   target="_blank"
@@ -1747,22 +1898,17 @@ export function ConnectorsTab({
         developer: "自定义插件",
       });
       const broken = Boolean(selectedCustomServer.lastProbeError);
-      const capabilities =
-        selectedCustomServer.tools.length > 0
-          ? selectedCustomServer.tools
-              .map((t) => (t.description || t.name).trim())
-              .filter(Boolean)
-              .slice(0, 5)
-          : meta.capabilities;
 
       return (
         <div data-testid="plugin-detail">
           <PluginStoreDetail
             slug={selectedCustomServer.slug}
-            meta={{ ...meta, displayName: selectedCustomServer.name, capabilities }}
+            meta={{ ...meta, displayName: selectedCustomServer.name }}
+            enableMarketplaceDisclosure={false}
+            discoveredTools={selectedCustomServer.tools}
             description={
               meta.description ||
-              `已接入的自定义插件（MCP），当前可用 ${selectedCustomServer.toolCount} 项能力。`
+              `已接入的自定义插件，当前可用 ${selectedCustomServer.toolCount} 项能力。`
             }
             connected={true}
             enabled={selectedCustomServer.enabled}
@@ -1773,6 +1919,7 @@ export function ConnectorsTab({
             onBack={() => setSelected(null)}
             onToggleEnabled={(on) => void handleToggleRemoteEnabled(selectedCustomServer, on)}
             onAskInChat={onAskInChat}
+            defaultManagementOpen={broken}
             managementHeading="连接与配置"
             managementContent={
               <div className="flex flex-col gap-3">
@@ -1799,12 +1946,9 @@ export function ConnectorsTab({
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() => {
-                      setEditingRemoteServerId(selectedCustomServer.id);
-                      setDevDrawerOpen(true);
-                    }}
+                    onClick={() => setQuickEditingRemoteServer(selectedCustomServer)}
                   >
-                    在开发者配置中编辑
+                    编辑连接配置
                   </Button>
                   <Button
                     variant="ghost"
@@ -2003,11 +2147,17 @@ export function ConnectorsTab({
       }),
       ...consumerStorePresets.map((preset): StoreHomeItem => {
         const matched = matchedServerByPresetSlug.get(preset.slug);
-        const meta = getPluginStoreMeta(preset.slug, {
+        const instant = isInstantInstallPreset(preset);
+        const baseMeta = getPluginStoreMeta(preset.slug, {
           label: preset.shortName,
           description: preset.summary,
           developer: preset.vendor,
         });
+        const meta = {
+          ...baseMeta,
+          instantInstall: baseMeta.instantInstall ?? instant,
+          badgeText: baseMeta.badgeText ?? (instant ? "免配置" : undefined),
+        };
         const connected = Boolean(matched);
         const enabled = matched ? matched.enabled : true;
         const broken = Boolean(matched?.lastProbeError);
@@ -2026,6 +2176,7 @@ export function ConnectorsTab({
           statusLabel: connected ? (broken ? "连接异常" : enabled ? "已连接" : "已停用") : "未连接",
           statusTone: broken ? "warning" : connected && enabled ? "success" : "neutral",
           canToggle: connected,
+          installing: installingPresetSlug === preset.slug,
         };
       }),
       ...customRemoteServers.map((srv): StoreHomeItem => {
@@ -2093,9 +2244,14 @@ export function ConnectorsTab({
       }
       const preset = presetByKey.get(item.key);
       if (preset) {
+        const matched = matchedServerByPresetSlug.get(preset.slug) ?? null;
+        if (!matched && isInstantInstallPreset(preset)) {
+          void handleInstantInstallPreset(preset);
+          return;
+        }
         setPresetConnectTarget({
           preset,
-          editingServer: matchedServerByPresetSlug.get(preset.slug) ?? null,
+          editingServer: matched,
         });
         return;
       }
@@ -2179,6 +2335,8 @@ export function ConnectorsTab({
           onOpenDetail={(key) => setSelected(key)}
           onQuickConnect={handleStoreQuickConnect}
           onToggleEnabled={handleStoreToggleEnabled}
+          onOpenAiAssist={() => setAiAssistMode("connect")}
+          onOpenQuickMcp={openQuickMcpCreate}
           onOpenDeveloperDrawer={() => setDevDrawerOpen(true)}
         />
 
@@ -2313,11 +2471,11 @@ export function ConnectorsTab({
               <SlidersHorizontal size={16} strokeWidth={1.75} />
             </span>
             <span className="min-w-0">
-              <span className="block truncate text-body font-medium text-fg">开发者配置</span>
+              <span className="block truncate text-body font-medium text-fg">高级管理</span>
               <span className="block truncate text-caption text-muted">
                 {remoteMcpServers.length > 0
                   ? `已配置 ${remoteMcpServers.length} 个自定义插件（MCP），点此管理`
-                  : "管理自定义插件（MCP）、导入 OpenAPI 或发布插件"}
+                  : "管理自定义插件（MCP）、导入 OpenAPI 或查看发布记录"}
               </span>
             </span>
           </span>

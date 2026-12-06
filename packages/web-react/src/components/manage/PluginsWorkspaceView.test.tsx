@@ -15,6 +15,11 @@ import {
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, "tok");
 
+function openAddMenu() {
+  const trigger = screen.getByTestId("plugins-add-menu-trigger");
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+}
+
 function renderView(props: Partial<PluginsWorkspaceViewProps> = {}) {
   return render(
     <ToastProvider>
@@ -94,11 +99,14 @@ describe("PluginsWorkspaceView", () => {
     expect(onRequireLogin).toHaveBeenCalledTimes(1);
   });
 
-  test("顶栏渲染标题「插件」、搜索、开发者配置与帮助按钮，支持进入「我的插件」二级视图", async () => {
+  test("顶栏撤掉「开发者配置」，改为消费级「+ 添加插件」菜单（AI 接入 / AI 发布 / 粘贴 MCP / 高级管理）", async () => {
     const onOpenHelp = vi.fn();
-    renderView({ onOpenHelp });
+    const onAskInChat = vi.fn();
+    renderView({ onOpenHelp, onAskInChat });
 
     expect(screen.getByRole("heading", { name: "插件" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "开发者配置" })).not.toBeInTheDocument();
+
     const myPluginsEntry = await screen.findByTestId("my-plugins-entry-card");
     expect(myPluginsEntry).toHaveTextContent("我的插件");
 
@@ -112,37 +120,129 @@ describe("PluginsWorkspaceView", () => {
     fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
     expect(await screen.findByTestId("my-plugins-entry-card")).toBeInTheDocument();
 
-    // 点击「我的插件」进入二级视图
-    fireEvent.click(screen.getByTestId("my-plugins-entry-card"));
-    expect(await screen.findByTestId("my-plugins-view")).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "启用「Notion」" })).toBeChecked();
+    // 点击「+ 添加插件」→「AI 帮我接入插件」→ 打开轻弹窗、选示例并发送回对话
+    openAddMenu();
+    fireEvent.click(await screen.findByTestId("plugins-menu-ai-connect"));
+    const assistForm = await screen.findByTestId("ai-plugin-assist-modal");
+    expect(assistForm).toHaveAttribute("data-mode", "connect");
+    fireEvent.click(screen.getByTestId("ai-plugin-assist-example-0"));
+    fireEvent.click(screen.getByTestId("ai-plugin-assist-submit"));
+    await waitFor(() =>
+      expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("oc-plugin mcp probe")),
+    );
+
+    // 点击「+ 添加插件」→「AI 帮我发布到社区」→ 发送精准发布指令回对话
+    openAddMenu();
+    fireEvent.click(await screen.findByTestId("plugins-menu-ai-publish"));
+    const publishAssistForm = await screen.findByTestId("ai-plugin-assist-modal");
+    expect(publishAssistForm).toHaveAttribute("data-mode", "publish");
+    fireEvent.change(screen.getByTestId("ai-plugin-assist-input"), {
+      target: { value: "把天气 API 封装发布成插件" },
+    });
+    fireEvent.click(screen.getByTestId("ai-plugin-assist-submit"));
+    await waitFor(() =>
+      expect(onAskInChat).toHaveBeenLastCalledWith(
+        expect.stringContaining("我想发布的插件：把天气 API 封装发布成插件"),
+      ),
+    );
+
+    // 点击「+ 添加插件」→「粘贴 MCP 地址或配置」→ 直接打开精简版 RemoteMcpModal（不先套大抽屉）
+    openAddMenu();
+    fireEvent.click(await screen.findByTestId("plugins-menu-paste-mcp"));
+    expect(await screen.findByTestId("remote-mcp-json-paste-toggle")).toBeInTheDocument();
+    expect(screen.queryByTestId("plugin-developer-drawer")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() =>
+      expect(screen.queryByTestId("remote-mcp-json-paste-toggle")).not.toBeInTheDocument(),
+    );
 
     // 帮助按钮传入 connectors featureId
     fireEvent.click(screen.getByRole("button", { name: "怎么用" }));
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.connectors.id);
 
-    // 顶栏「开发者配置」打开抽屉，支持点击「发布插件到社区」打开内嵌发布面板
-    fireEvent.click(screen.getByTestId("plugins-developer-settings-trigger"));
-    expect(await screen.findByTestId("plugin-developer-drawer")).toBeInTheDocument();
-    const publishCard = screen.getByTestId("developer-drawer-publish-plugin");
-    expect(publishCard).toHaveTextContent("发布插件到社区");
-    fireEvent.click(publishCard);
+    // 点击「+ 添加插件」→「高级管理与发布记录」→ 打开瘦身后的「高级管理」抽屉
+    openAddMenu();
+    fireEvent.click(await screen.findByTestId("plugins-menu-advanced-manage"));
+    const drawer = await screen.findByTestId("plugin-developer-drawer");
+    expect(within(drawer).getByRole("heading", { name: "高级管理" })).toBeInTheDocument();
+    expect(within(drawer).queryByTestId("remote-mcp-presets")).not.toBeInTheDocument();
+    fireEvent.click(await within(drawer).findByTestId("drawer-manual-publish-btn"));
     expect(await screen.findByTestId("community-publish-modal-connector")).toBeInTheDocument();
   });
 
-  test("进入插件详情并点击示例句发回对话", async () => {
+  test("进入插件详情并点击示例句发回对话，且无市场契约时不展示灰色噪声条", async () => {
     const onAskInChat = vi.fn();
     renderView({ onAskInChat });
 
     fireEvent.click(await screen.findByRole("button", { name: /^Notion：/ }));
     expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
     expect(screen.getByText("插件详情")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByText(/暂未提供市场签名契约/)).not.toBeInTheDocument(),
+    );
 
     const useBtn = screen.getByRole("button", { name: "去使用" });
     fireEvent.click(useBtn);
     await waitFor(() => {
       expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("@Notion "));
     });
+  });
+
+  test("免配置成熟插件（Context7）支持首页一键 1 秒启用，无需弹窗，详情页展示已就绪能力", async () => {
+    const createSpy = vi.spyOn(remoteMcpApi, "createServer").mockResolvedValue({
+      server: {
+        id: "ctx7-id-1",
+        name: "Context7",
+        slug: "context7",
+        url: "https://mcp.context7.com/mcp",
+        transport: "streamable-http",
+        authType: "none",
+        hasCredentials: false,
+        headerKeys: [],
+        enabled: true,
+        tools: [
+          { name: "resolve-library-id", description: "查找开源库标识" },
+          { name: "get-library-docs", description: "读取最新官方文档" },
+        ],
+        toolCount: 2,
+        lastProbedAt: "2026-12-06T08:00:00.000Z",
+        lastProbeError: null,
+        createdAt: "2026-12-06T08:00:00.000Z",
+        updatedAt: "2026-12-06T08:00:00.000Z",
+      },
+    });
+    const detailSpy = vi.spyOn(api, "getMarketplaceDetail");
+
+    renderView();
+
+    const quickEnableBtn = await screen.findByRole("button", { name: "一键启用「Context7」" });
+    expect(screen.getByTestId("plugin-instant-badge-context7")).toHaveTextContent("免配置");
+
+    fireEvent.click(quickEnableBtn);
+    await waitFor(() =>
+      expect(createSpy).toHaveBeenCalledWith(auth, {
+        name: "Context7",
+        slug: "context7",
+        url: "https://mcp.context7.com/mcp",
+        transport: "streamable-http",
+        authType: "none",
+        autoProbe: true,
+      }),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(
+      await screen.findByText("已启用「Context7」（就绪 2 项能力），可直接在对话中使用"),
+    ).toBeInTheDocument();
+
+    // 进入 Context7 详情：不请求市场契约、不显示灰色噪声条、展示已就绪能力列表
+    detailSpy.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /^Context7：/ }));
+    expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
+    expect(detailSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("plugin-store-disclosure")).not.toBeInTheDocument();
+    const discovered = screen.getByTestId("plugin-discovered-tools");
+    expect(discovered).toHaveTextContent("已就绪能力（共 2 项）");
+    expect(discovered).toHaveTextContent("resolve-library-id");
   });
 
   test("P1-4：进入详情态隐藏移动端搜索条，在顶栏搜索框输入新关键词自动退出详情并返回搜索结果", async () => {
@@ -167,14 +267,12 @@ describe("PluginsWorkspaceView", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Notion：/ }));
     const detail = await screen.findByTestId("plugin-detail");
 
-    // 详情返回栏融入外层 WorkspacePageShell 顶栏，且不再出现重复「插件」h1 与内层 sticky
     const shellSlot = await screen.findByTestId("plugin-detail-header-back");
     expect(within(shellSlot).getByTestId("plugin-detail-bar")).toBeInTheDocument();
     expect(within(shellSlot).getByRole("heading", { level: 1, name: "插件详情" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { level: 1, name: "插件" })).not.toBeInTheDocument();
     expect(within(detail).queryByTestId("plugin-detail-bar")).not.toBeInTheDocument();
 
-    // 详情页内容区内部不存在冗余 sticky 顶部返回栏
     const backBtn = within(shellSlot).getByRole("button", { name: "返回插件列表" });
     expect(backBtn).toHaveAttribute("title", "返回插件列表");
     fireEvent.click(backBtn);
@@ -249,7 +347,7 @@ describe("PluginsWorkspaceView", () => {
     expect(screen.getByRole("button", { name: "安装并连接" })).toBeEnabled();
   });
 
-  test("开发者抽屉与「我的插件」展示社区插件发布状态（待审/驳回原因/撤回/重发）", async () => {
+  test("高级管理抽屉与「我的插件」展示社区插件发布状态（待审/驳回原因/撤回/重发）", async () => {
     const listPublishesSpy = vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue([
       {
         versionId: "ver-pending-1",
@@ -297,8 +395,9 @@ describe("PluginsWorkspaceView", () => {
     await waitFor(() => expect(withdrawSpy).toHaveBeenCalledWith(auth, "ver-pending-1"));
     await waitFor(() => expect(listPublishesSpy).toHaveBeenCalledTimes(2));
 
-    // 2. 打开开发者抽屉，同样内嵌紧凑版「我的社区发布」并支持点击「修改重发」打开内嵌发布面板
-    fireEvent.click(screen.getByTestId("plugins-developer-settings-trigger"));
+    // 2. 通过顶栏菜单打开「高级管理」抽屉，点击「修改重发」打开内嵌发布面板
+    openAddMenu();
+    fireEvent.click(await screen.findByTestId("plugins-menu-advanced-manage"));
     const drawer = await screen.findByTestId("plugin-developer-drawer");
     const drawerPublishes = within(drawer).getByTestId("my-publishes-section-connector");
     const rejectedRow = within(drawerPublishes).getByTestId("my-publish-row-ver-rejected-2");

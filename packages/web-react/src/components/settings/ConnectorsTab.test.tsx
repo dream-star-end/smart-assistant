@@ -17,6 +17,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createMemoryAuthSession } from "../../lib/authSession";
 import type {
   ConnectorConnection,
   ConnectorProvider,
@@ -25,10 +26,9 @@ import type {
   DeclarativeManagementConnector,
   RuntimePluginAccount,
 } from "../../lib/connectors";
-import type { AuthSession } from "../../lib/types";
-import { createMemoryAuthSession } from "../../lib/authSession";
-import { type RemoteMcpServerView, remoteMcpApi } from "../../lib/remoteMcpApi";
 import { declarativeConnectorsApi } from "../../lib/connectorsDeclarativeApi";
+import { type RemoteMcpServerView, remoteMcpApi } from "../../lib/remoteMcpApi";
+import type { AuthSession } from "../../lib/types";
 import { ToastProvider } from "../ui";
 import { ConnectorsTab } from "./ConnectorsTab";
 
@@ -90,7 +90,7 @@ vi.mock("../../lib/api", async (importOriginal) => {
   };
 });
 
-import { api, ApiError } from "../../lib/api";
+import { ApiError, api } from "../../lib/api";
 
 const mockedGetConnectors = vi.mocked(api.getConnectors)
 const mockedBind = vi.mocked(api.bindConnector)
@@ -3263,7 +3263,7 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
     expect(await screen.findByRole("button", { name: "邮箱：已连接，打开设置" })).toBeInTheDocument();
   });
 
-  test("workspace 首页渲染「我的插件」入口卡、分类胶囊与纯白卡片流，且彻底去除「去能力市场看看」旧文案", async () => {
+  test("workspace 首页渲染「我的插件」入口卡、新分类胶囊（即装即用/研发与文档/科研与检索/效率与日常）与 AI 引导页脚", async () => {
     mockedGetConnectors.mockResolvedValue(catalog([conn()]));
     const onConnectedOnlyChange = vi.fn();
     render(
@@ -3282,24 +3282,101 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
     expect(screen.getByTestId("plugins-installed-strip")).toBeInTheDocument();
     expect(screen.queryByText(/去能力市场/)).not.toBeInTheDocument();
 
-    // 分类胶囊：全部、热门、效率办公、出行与搜索、社区内容、研发与数据
+    // 分类胶囊：全部、即装即用、研发与文档、科研与检索、效率与日常
     const filterGroup = screen.getByRole("group", { name: "插件分类筛选" });
     expect(within(filterGroup).getByRole("button", { name: "全部" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
-    expect(within(filterGroup).getByRole("button", { name: "热门" })).toBeInTheDocument();
-    expect(within(filterGroup).getByRole("button", { name: "效率办公" })).toBeInTheDocument();
-    expect(within(filterGroup).getByRole("button", { name: "出行与搜索" })).toBeInTheDocument();
+    expect(within(filterGroup).getByRole("button", { name: "即装即用" })).toBeInTheDocument();
+    expect(within(filterGroup).getByRole("button", { name: "研发与文档" })).toBeInTheDocument();
+    expect(within(filterGroup).getByRole("button", { name: "科研与检索" })).toBeInTheDocument();
+    expect(within(filterGroup).getByRole("button", { name: "效率与日常" })).toBeInTheDocument();
 
-    // 切换分类筛选到「出行与搜索」，仅展示高德/博查/百炼等出行与搜索插件
-    fireEvent.click(within(filterGroup).getByRole("button", { name: "出行与搜索" }));
+    // 切换分类筛选到「即装即用」，展示免配置成熟插件（Context7 等），不展示需要 Key 的高德地图
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "即装即用" }));
+    expect(screen.getByRole("button", { name: /^Context7：/ })).toBeInTheDocument();
+    expect(screen.getByTestId("plugin-instant-badge-context7")).toHaveTextContent("免配置");
+    expect(screen.queryByRole("button", { name: /^高德地图：/ })).not.toBeInTheDocument();
+
+    // 切换分类筛选到「效率与日常」，展示高德地图，隐藏研发类 GitHub
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "效率与日常" }));
     expect(screen.getByRole("button", { name: /^高德地图：/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^GitHub：/ })).not.toBeInTheDocument();
+
+    // 底部引导条改写为自然 AI 引导 + 低调「粘贴 MCP 地址」
+    const footer = screen.getByTestId("plugins-ai-assist-footer");
+    expect(within(footer).getByTestId("plugins-open-ai-assist-footer")).toHaveTextContent(
+      "让 AI 帮我接入",
+    );
+    expect(within(footer).getByTestId("plugins-open-paste-mcp-footer")).toHaveTextContent(
+      "粘贴 MCP 地址",
+    );
 
     // 点击顶部「我的插件」入口卡触发切换二级视图
     fireEvent.click(myPluginsEntry);
     expect(onConnectedOnlyChange).toHaveBeenCalledWith(true);
+  });
+
+  test("免配置成熟插件在卡片与详情页均可一键启用（不弹凭据弹窗），探测异常友好提示不吞错", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const listSpy = vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [] });
+    const createSpy = vi
+      .spyOn(remoteMcpApi, "createServer")
+      .mockResolvedValueOnce({
+        server: {
+          id: "ctx7-1",
+          name: "Context7",
+          slug: "context7",
+          url: "https://mcp.context7.com/mcp",
+          transport: "streamable-http",
+          authType: "none",
+          hasCredentials: false,
+          headerKeys: [],
+          enabled: true,
+          tools: [{ name: "get-library-docs", description: "读取最新官方文档" }],
+          toolCount: 1,
+          lastProbedAt: "2026-12-06T08:00:00.000Z",
+          lastProbeError: null,
+          createdAt: "2026-12-06T08:00:00.000Z",
+          updatedAt: "2026-12-06T08:00:00.000Z",
+        },
+      })
+      .mockRejectedValueOnce(new Error("上游暂时不可达"));
+
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} layout="workspace" />
+        </ToastProvider>,
+      );
+
+      // 1. 卡片直接点 + 一键启用 Context7
+      fireEvent.click(await screen.findByRole("button", { name: "一键启用「Context7」" }));
+      await waitFor(() =>
+        expect(createSpy).toHaveBeenCalledWith(auth, {
+          name: "Context7",
+          slug: "context7",
+          url: "https://mcp.context7.com/mcp",
+          transport: "streamable-http",
+          authType: "none",
+          autoProbe: true,
+        }),
+      );
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(
+        await screen.findByText("已启用「Context7」（就绪 1 项能力），可直接在对话中使用"),
+      ).toBeInTheDocument();
+
+      // 2. 进入 DeepWiki 详情页点「一键启用」，异常时友好报错且不静默吞错
+      fireEvent.click(screen.getByRole("button", { name: /^DeepWiki：/ }));
+      const cta = await screen.findByTestId("plugin-detail-cta");
+      fireEvent.click(within(cta).getByRole("button", { name: "一键启用" }));
+      expect(await screen.findByText(/上游暂时不可达/)).toBeInTheDocument();
+    } finally {
+      listSpy.mockRestore();
+      createSpy.mockRestore();
+    }
   });
 
   test("「我的插件」二级视图展示绿色拨动开关，支持一键启停并返回全部插件", async () => {
@@ -3436,7 +3513,7 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
     expect(within(ctaSection).getByRole("button", { name: "去使用" })).toBeInTheDocument();
   });
 
-  test("开发者配置抽屉保留对话创建自定义插件，并支持内嵌「发布插件到社区」入口", async () => {
+  test("高级管理抽屉瘦身为自定义 MCP 与我的社区发布（无重复卡片与模板墙），空发布态提供「让 AI 帮我发布」", async () => {
     mockedGetConnectors.mockResolvedValue(catalog());
     const onAskInChat = vi.fn();
     render(
@@ -3450,13 +3527,19 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
       </ToastProvider>,
     );
 
-    const chatCreateBtn = await screen.findByTestId("developer-drawer-chat-create");
-    const publishPluginBtn = screen.getByTestId("developer-drawer-publish-plugin");
-    expect(publishPluginBtn).toHaveTextContent("发布插件到社区");
-    fireEvent.click(chatCreateBtn);
+    const drawer = await screen.findByTestId("plugin-developer-drawer");
+    expect(within(drawer).getByRole("heading", { name: "高级管理" })).toBeInTheDocument();
+    expect(within(drawer).queryByTestId("remote-mcp-presets")).not.toBeInTheDocument();
+
+    // 无发布记录时等待发布记录加载完毕，再点击「让 AI 帮我发布」打开 AI 发布轻弹窗
+    fireEvent.click(await within(drawer).findByTestId("drawer-ai-publish-btn"));
+    const aiModal = await screen.findByTestId("ai-plugin-assist-modal");
+    expect(aiModal).toHaveAttribute("data-mode", "publish");
+    fireEvent.click(screen.getByTestId("ai-plugin-assist-submit"));
     expect(onAskInChat).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(publishPluginBtn);
+    // 也可通过「手动发布」进入社区发布面板
+    fireEvent.click(await within(drawer).findByTestId("drawer-manual-publish-btn"));
     expect(await screen.findByTestId("community-publish-modal-connector")).toBeInTheDocument();
   });
 
@@ -3642,7 +3725,7 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
     expect(consumed).toHaveBeenCalledTimes(1);
   });
 
-  test("P1-3：自定义插件详情页点击「在开发者配置中编辑」直接打开对应服务的编辑弹窗", async () => {
+  test("P1-3：自定义插件详情页点击「编辑连接配置」直接打开精简编辑弹窗（不嵌套抽屉）", async () => {
     mockedGetConnectors.mockResolvedValue(catalog());
     const customSrv: RemoteMcpServerView = {
       id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
@@ -3672,9 +3755,15 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
 
       fireEvent.click(await screen.findByRole("button", { name: /^我的内网工具：/ }));
       const detail = await screen.findByTestId("plugin-detail");
-      fireEvent.click(within(detail).getByRole("button", { name: "在开发者配置中编辑" }));
+      expect(within(detail).getByTestId("plugin-discovered-tools")).toHaveTextContent(
+        "已就绪能力（共 1 项）",
+      );
+      // 展开折叠的「连接与配置」并点击「编辑连接配置」
+      const mgmtDetails = within(detail).getByTestId("plugin-detail-management");
+      fireEvent.click(within(mgmtDetails).getByText("连接与配置"));
+      fireEvent.click(within(detail).getByRole("button", { name: "编辑连接配置" }));
 
-      expect(await screen.findByTestId("plugin-developer-drawer")).toBeInTheDocument();
+      expect(screen.queryByTestId("plugin-developer-drawer")).not.toBeInTheDocument();
       const modal = await screen.findByRole("dialog");
       expect(within(modal).getByText(/编辑自定义插件：我的内网工具/)).toBeInTheDocument();
       expect(within(modal).getByDisplayValue("https://custom.example.com/mcp")).toBeInTheDocument();
@@ -3881,13 +3970,13 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
         </ToastProvider>,
       );
 
-      // 1. 开发者抽屉点击「发布插件到社区」打开内嵌发布面板
-      fireEvent.click(await screen.findByTestId("developer-drawer-publish-plugin"));
+      // 1. 高级管理抽屉点击「手动发布」打开内嵌发布面板
+      fireEvent.click(await screen.findByTestId("drawer-manual-publish-btn"));
       const publishModal = await screen.findByTestId("community-publish-modal-connector");
 
-      // 2. 点击「导入 OpenAPI 3.x 自动生成（推荐）」无缝切回 OpenApiImportModal
+      // 2. 点击「导入 OpenAPI 3.x 自动生成」无缝切回 OpenApiImportModal
       fireEvent.click(
-        within(publishModal).getByRole("button", { name: /导入 OpenAPI 3\.x 自动生成/ }),
+        within(publishModal).getByTestId("connector-publish-openapi-import"),
       );
       const textarea = await screen.findByPlaceholderText(/openapi: "3\.0\.3"/);
       fireEvent.change(textarea, {

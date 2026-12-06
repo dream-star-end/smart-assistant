@@ -1,3 +1,4 @@
+import { MARKETPLACE_CATEGORIES } from "@openclaude/protocol/browser";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -7,13 +8,12 @@ import {
   Sparkles,
   Upload,
 } from "lucide-react";
-import { MARKETPLACE_CATEGORIES } from "@openclaude/protocol/browser";
 import {
-  OUTCOME_MAX_LEN,
   OUTCOMES_MAX,
+  OUTCOME_MAX_LEN,
+  USE_CASES_MAX,
   USE_CASE_MAX_LEN,
   USE_CASE_MIN_LEN,
-  USE_CASES_MAX,
 } from "../../lib/marketplace";
 import type { MarketplaceKind, MarketplacePublishResult } from "../../lib/types";
 import type { FriendlyFlag } from "../marketplace/riskFlags";
@@ -413,29 +413,62 @@ export function SkillPublishSection({
 }
 
 export function ConnectorPublishBanner({
+  onAskInChat,
   onOpenApiImport,
 }: {
+  onAskInChat?: () => void;
   onOpenApiImport?: () => void;
 }) {
   return (
-    <div className="rounded-xl border border-border bg-hover/40 p-3.5">
-      <div className="flex flex-wrap items-start justify-between gap-2.5">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex items-center gap-1.5 text-body font-medium text-fg">
-            <Sparkles size={14} className="text-accent" aria-hidden="true" />
-            <span>公开插件发布说明</span>
-          </div>
-          <p className="text-caption leading-relaxed text-muted">
-            Remote MCP 仅限个人远程连接，公开上架到社区插件请使用 OpenAPI 3.x 导入或声明式连接器规格（ConnectorSpec）。
-          </p>
+    <div
+      data-testid="connector-publish-ai-card"
+      className="flex flex-col gap-3 rounded-2xl border border-border bg-bg/55 p-4"
+    >
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2 text-body font-semibold text-fg">
+          <Sparkles size={15} className="shrink-0 text-accent" aria-hidden="true" />
+          <span>让 AI 帮我生成并发布</span>
+          <Badge tone="accent" size="sm">
+            推荐
+          </Badge>
         </div>
-        {onOpenApiImport && (
-          <Button type="button" variant="secondary" size="sm" onClick={onOpenApiImport}>
-            <FileCode2 size={14} aria-hidden="true" />
-            <span>导入 OpenAPI 3.x 自动生成（推荐）</span>
-          </Button>
-        )}
+        <p className="text-meta leading-relaxed text-muted">
+          不需要手写 JSON！告诉 AI 你想连接的 API 或贴上接口文档链接，AI 会自动生成配置、完成安全校验并列出清晰确认单，你确认一下即可提交。
+        </p>
       </div>
+
+      {(onAskInChat || onOpenApiImport) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {onAskInChat && (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              data-testid="connector-publish-ai-assist"
+              onClick={onAskInChat}
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              <span>让 AI 帮我生成并发布</span>
+            </Button>
+          )}
+          {onOpenApiImport && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="connector-publish-openapi-import"
+              onClick={onOpenApiImport}
+            >
+              <FileCode2 size={14} aria-hidden="true" />
+              <span>导入 OpenAPI 3.x 自动生成</span>
+            </Button>
+          )}
+        </div>
+      )}
+
+      <p className="text-caption leading-relaxed text-faint">
+        如果只是自己连接现成的远程 MCP 服务，直接前往「插件 → 添加插件 → 粘贴 MCP 地址或配置」即可，无需发布到社区。
+      </p>
     </div>
   );
 }

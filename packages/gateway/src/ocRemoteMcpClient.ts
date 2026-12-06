@@ -1,6 +1,6 @@
 /**
  * ocRemoteMcpClient — container-side client for Master's Remote MCP internal proxy
- * (`/v3/mcp/servers` and `/v3/mcp/servers/:slug/call`).
+ * (`/v3/mcp/servers`, `/v3/mcp/servers/probe`, and `/v3/mcp/servers/:slug/call`).
  *
  * Security invariant ("credentials never enter containers"):
  * - Authenticates to Master solely with the container identity bearer token via
@@ -17,6 +17,8 @@ import {
   resolveConnectorEndpoint,
 } from './ocConnectorsClient.js'
 
+export type ContainerRemoteMcpTransport = 'streamable-http' | 'sse'
+
 export interface ContainerRemoteMcpTool {
   name: string
   description: string
@@ -26,9 +28,43 @@ export interface ContainerRemoteMcpTool {
 export interface ContainerRemoteMcpServer {
   slug: string
   name: string
-  transport: 'streamable-http' | 'sse'
+  transport: ContainerRemoteMcpTransport
   tools: ContainerRemoteMcpTool[]
   lastProbedAt: string | null
+}
+
+export interface ContainerRemoteMcpServerSummary extends ContainerRemoteMcpServer {
+  toolCount: number
+}
+
+export interface ContainerRemoteMcpServerInfo {
+  name?: string
+  version?: string
+}
+
+export interface ContainerRemoteMcpProbeResult {
+  ok: true
+  protocolVersion: string
+  serverInfo?: ContainerRemoteMcpServerInfo
+  tools: ContainerRemoteMcpTool[]
+  latencyMs: number
+}
+
+export interface ProbeContainerRemoteMcpInput {
+  url: string
+  transport?: ContainerRemoteMcpTransport
+}
+
+export interface AddContainerRemoteMcpInput {
+  name: string
+  url: string
+  slug?: string
+  transport?: ContainerRemoteMcpTransport
+}
+
+export interface AddContainerRemoteMcpResult {
+  server: ContainerRemoteMcpServerSummary
+  probe: ContainerRemoteMcpProbeResult
 }
 
 export interface RemoteMcpCallOptions {
@@ -112,7 +148,10 @@ async function parseMasterErrorPayload(
         : undefined
     const remoteMessage =
       typeof rawMsg === 'string' && rawMsg.trim()
-        ? redactContainerToken(collapseControlCharsToSpace(rawMsg).trim().slice(0, 400), containerToken)
+        ? redactContainerToken(
+            collapseControlCharsToSpace(rawMsg).trim().slice(0, 400),
+            containerToken,
+          )
         : undefined
     return {
       ...(remoteCode ? { remoteCode } : {}),
@@ -216,4 +255,54 @@ export async function callContainerRemoteMcpTool(
     throw new ConnectorError(CONNECTOR_BAD_RESPONSE, 'missing result')
   }
   return data.result
+}
+
+/** Probe an unauthenticated public Remote MCP URL via Master's SSRF-guarded internal proxy. */
+export async function probeContainerRemoteMcpServer(
+  input: ProbeContainerRemoteMcpInput,
+  opts: RemoteMcpCallOptions = {},
+): Promise<ContainerRemoteMcpProbeResult> {
+  const url = typeof input.url === 'string' ? input.url.trim() : ''
+  if (!url) {
+    throw new RemoteMcpProxyError(CONNECTOR_BAD_RESPONSE, 'missing url')
+  }
+  const body: Record<string, unknown> = { url }
+  if (input.transport) body.transport = input.transport
+  const data = await fetchMasterJson<{
+    ok?: boolean
+    probe?: ContainerRemoteMcpProbeResult
+  }>('/v3/mcp/servers/probe', { method: 'POST', body }, opts)
+  if (!data?.probe) {
+    throw new RemoteMcpProxyError(CONNECTOR_BAD_RESPONSE, 'missing probe result')
+  }
+  return data.probe
+}
+
+/** Mount an unauthenticated public Remote MCP server for this container's user via Master proxy. */
+export async function addContainerRemoteMcpServer(
+  input: AddContainerRemoteMcpInput,
+  opts: RemoteMcpCallOptions = {},
+): Promise<AddContainerRemoteMcpResult> {
+  const name = typeof input.name === 'string' ? input.name.trim() : ''
+  const url = typeof input.url === 'string' ? input.url.trim() : ''
+  if (!name) {
+    throw new RemoteMcpProxyError(CONNECTOR_BAD_RESPONSE, 'missing name')
+  }
+  if (!url) {
+    throw new RemoteMcpProxyError(CONNECTOR_BAD_RESPONSE, 'missing url')
+  }
+  const body: Record<string, unknown> = { name, url }
+  if (typeof input.slug === 'string' && input.slug.trim()) {
+    body.slug = input.slug.trim()
+  }
+  if (input.transport) body.transport = input.transport
+  const data = await fetchMasterJson<{
+    ok?: boolean
+    server?: ContainerRemoteMcpServerSummary
+    probe?: ContainerRemoteMcpProbeResult
+  }>('/v3/mcp/servers', { method: 'POST', body }, opts)
+  if (!data?.server || !data?.probe) {
+    throw new RemoteMcpProxyError(CONNECTOR_BAD_RESPONSE, 'missing server or probe result')
+  }
+  return { server: data.server, probe: data.probe }
 }

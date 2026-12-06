@@ -26,6 +26,16 @@ const BRAND_TILE_CLASS: Readonly<Record<PluginBrandKey, string>> = {
   literature: "oc-brand-literature",
   finance: "oc-brand-finance",
   linear: "oc-brand-linear",
+  context7: "oc-brand-context7",
+  deepwiki: "oc-brand-deepwiki",
+  exa: "oc-brand-exa",
+  jina: "oc-brand-jina",
+  pubmed: "oc-brand-pubmed",
+  huggingface: "oc-brand-huggingface",
+  firecrawl: "oc-brand-firecrawl",
+  microsoft: "oc-brand-microsoft",
+  aws: "oc-brand-aws",
+  cloudflare: "oc-brand-cloudflare",
   generic: "oc-brand-generic",
 };
 
@@ -436,6 +446,232 @@ function renderBrandArtwork(brand: PluginBrandKey): JSX.Element {
           <path
             d="M6.2 6.8 17.2 17.8a8.25 8.25 0 0 0-11-11Z"
             fill="currentColor"
+          />
+        </>
+      );
+
+    case "context7":
+      return (
+        <>
+          <rect
+            x="3.8"
+            y="3.8"
+            width="16.4"
+            height="16.4"
+            rx="3.4"
+            fill="currentColor"
+            fillOpacity="0.14"
+            stroke="currentColor"
+            strokeWidth="1.75"
+          />
+          <path
+            d="M8.5 8.3h7l-4.2 8.1"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.15"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="16.1" cy="15.8" r="1.45" fill={SECONDARY} />
+        </>
+      );
+
+    case "deepwiki":
+      return (
+        <>
+          <path
+            d="M4.2 17.2V9.6c2.4-.7 5.2-.35 7.8 1.25 2.6-1.6 5.4-1.95 7.8-1.25v7.6c-2.4-.7-5.2-.3-7.8 1.3-2.6-1.6-5.4-2-7.8-1.3Z"
+            fill="currentColor"
+            fillOpacity="0.14"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinejoin="round"
+          />
+          <path d="M12 10.85v7.65" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" />
+          <path
+            d="M8.4 6.6 12 4.8l3.6 1.8"
+            fill="none"
+            stroke={SECONDARY}
+            strokeWidth="1.55"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="12" cy="4.8" r="1.35" fill={SECONDARY} />
+          <circle cx="8.1" cy="6.7" r="1.15" fill={SECONDARY} />
+          <circle cx="15.9" cy="6.7" r="1.15" fill={SECONDARY} />
+        </>
+      );
+
+    case "exa":
+      return (
+        <>
+          <rect
+            x="3.8"
+            y="3.8"
+            width="16.4"
+            height="16.4"
+            rx="3.2"
+            fill="currentColor"
+            fillOpacity="0.13"
+            stroke="currentColor"
+            strokeWidth="1.75"
+          />
+          <path
+            d="M8.4 8.2h7.2M8.4 15.8h7.2M8.4 8.2v7.6"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.05"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path d="M8.4 12h5.2" stroke={SECONDARY} strokeWidth="2.15" strokeLinecap="round" />
+          <circle cx="16.1" cy="12" r="1.25" fill={SECONDARY} />
+        </>
+      );
+
+    case "jina":
+      return (
+        <>
+          <circle cx="7.6" cy="15.8" r="2.5" fill={SECONDARY} />
+          <path
+            d="M16.4 6.2v7.1a3.8 3.8 0 0 1-3.8 3.8h-.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="3.2"
+            strokeLinecap="round"
+          />
+          <circle cx="7.6" cy="8.1" r="1.35" fill="currentColor" fillOpacity="0.35" />
+        </>
+      );
+
+    case "pubmed":
+      return (
+        <>
+          <rect
+            x="4"
+            y="3.6"
+            width="16"
+            height="16.8"
+            rx="3.4"
+            fill="currentColor"
+            fillOpacity="0.14"
+            stroke="currentColor"
+            strokeWidth="1.75"
+          />
+          <path
+            d="M12 7.8v8.4M7.8 12h8.4"
+            stroke="currentColor"
+            strokeWidth="2.35"
+            strokeLinecap="round"
+          />
+          <circle cx="16.3" cy="7.7" r="1.35" fill={SECONDARY} />
+        </>
+      );
+
+    case "huggingface":
+      return (
+        <>
+          <circle
+            cx="12"
+            cy="12"
+            r="7.8"
+            fill="currentColor"
+            fillOpacity="0.16"
+            stroke="currentColor"
+            strokeWidth="1.75"
+          />
+          <path
+            d="M8.6 10.6c.4-.8 1.4-.8 1.8 0M13.6 10.6c.4-.8 1.4-.8 1.8 0"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+          />
+          <path
+            d="M8.8 14c.85 1.35 2.05 2 3.2 2s2.35-.65 3.2-2"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+          />
+          <circle cx="7.4" cy="13.2" r="1.15" fill={SECONDARY} />
+          <circle cx="16.6" cy="13.2" r="1.15" fill={SECONDARY} />
+        </>
+      );
+
+    case "firecrawl":
+      return (
+        <>
+          <path
+            d="M12.4 3.4c.55 2.8-1.45 4.5-1.1 6.6.2 1.15 1.15 1.8 2.05 1.35.95-.5 1.45-1.65 1.4-2.85 2.3 1.7 3.75 4.05 3.75 6.45a6.5 6.5 0 0 1-13 0c0-3.55 2.3-6.65 4.95-8.95.8-.7 1.55-1.5 1.95-2.6Z"
+            fill="currentColor"
+          />
+          <path
+            d="M12.1 13.1c1.3 1.05 2.15 2.2 2.15 3.45a2.45 2.45 0 0 1-4.9 0c0-1.35 1.05-2.4 2.75-3.45Z"
+            fill={SECONDARY}
+          />
+        </>
+      );
+
+    case "microsoft":
+      return (
+        <>
+          <rect x="4.2" y="4.2" width="7" height="7" rx="1.2" fill={TERTIARY} />
+          <rect x="12.8" y="4.2" width="7" height="7" rx="1.2" fill={SECONDARY} />
+          <rect x="4.2" y="12.8" width="7" height="7" rx="1.2" fill="currentColor" />
+          <rect x="12.8" y="12.8" width="7" height="7" rx="1.2" fill="currentColor" fillOpacity="0.68" />
+        </>
+      );
+
+    case "aws":
+      return (
+        <>
+          <path
+            d="M7.6 13.1h8.8a2.8 2.8 0 0 0 .35-5.58 4.25 4.25 0 0 0-8.15-1.02A3.3 3.3 0 0 0 7.6 13.1Z"
+            fill="currentColor"
+            fillOpacity="0.18"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M4.8 16.4c3.9 2.55 9.85 2.65 13.95.35"
+            fill="none"
+            stroke={SECONDARY}
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+          <path
+            d="m16.9 15.65 2.35.45-.55 2.35"
+            fill="none"
+            stroke={SECONDARY}
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      );
+
+    case "cloudflare":
+      return (
+        <>
+          <path
+            d="M6.6 16.5h10.5a3.2 3.2 0 0 0 .35-6.38A4.75 4.75 0 0 0 8.2 9.1a3.6 3.6 0 0 0-1.6 7.4Z"
+            fill="currentColor"
+          />
+          <path
+            d="M17.1 10.3a2.55 2.55 0 0 1 2.75 2.55c0 1.4-1.15 2.55-2.55 2.55h-1.6"
+            fill="none"
+            stroke={SECONDARY}
+            strokeWidth="1.75"
+            strokeLinecap="round"
+          />
+          <path
+            d="M5.4 18.8h13.2"
+            stroke={SECONDARY}
+            strokeWidth="1.65"
+            strokeLinecap="round"
+            strokeOpacity="0.85"
           />
         </>
       );

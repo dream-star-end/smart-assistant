@@ -1,9 +1,9 @@
-import { ArrowUpRight, Sparkles, Upload } from "lucide-react";
-import { CHAT_CREATE_TEMPLATES } from "../../../lib/chatCreateTemplates";
+import { Sparkles } from "lucide-react";
+import { buildPluginAiPrompt } from "../../../lib/chatCreateTemplates";
 import type { RemoteMcpServerView } from "../../../lib/remoteMcpApi";
 import type { AuthSession, MarketplaceMyPublish } from "../../../lib/types";
 import { MyPublishesSection, type ScopedPublishesState } from "../../publish";
-import { Sheet } from "../../ui";
+import { Button, Sheet } from "../../ui";
 import { RemoteMcpSection } from "./RemoteMcpSection";
 
 export interface PluginDeveloperDrawerProps {
@@ -14,6 +14,7 @@ export interface PluginDeveloperDrawerProps {
   onServersChange?: (servers: RemoteMcpServerView[]) => void;
   onConnectorPublished?: () => void;
   onAskInChat?: (text: string) => void;
+  onOpenAiPublish?: () => void;
   onOpenPublish?: () => void;
   onEditAndResubmit?: (row: MarketplaceMyPublish) => void;
   publishes?: ScopedPublishesState;
@@ -32,6 +33,7 @@ export function PluginDeveloperDrawer({
   onServersChange,
   onConnectorPublished,
   onAskInChat,
+  onOpenAiPublish,
   onOpenPublish,
   onEditAndResubmit,
   publishes,
@@ -41,14 +43,29 @@ export function PluginDeveloperDrawer({
   initialEditingServerId,
   onEditingServerConsumed,
 }: PluginDeveloperDrawerProps) {
+  const showEmptyPublishCard = Boolean(
+    publishes && !publishes.loading && !publishes.error && publishes.items.length === 0,
+  );
+
+  const handleTriggerAiPublish = () => {
+    onOpenChange(false);
+    if (onOpenAiPublish) {
+      onOpenAiPublish();
+    } else if (onAskInChat) {
+      onAskInChat(buildPluginAiPrompt("publish"));
+    } else if (onOpenPublish) {
+      onOpenPublish();
+    }
+  };
+
   return (
     <Sheet
       open={open}
       onOpenChange={onOpenChange}
       side="right"
-      srTitle="插件开发者配置"
+      srTitle="插件高级管理"
       closeButton
-      className="w-[38rem] max-w-[95vw] bg-bg"
+      className="w-[36rem] max-w-[95vw] bg-bg"
     >
       <div
         data-testid="plugin-developer-drawer"
@@ -56,86 +73,14 @@ export function PluginDeveloperDrawer({
       >
         <header className="shrink-0 border-b border-border bg-surface px-5 pb-4 pr-12 pt-5">
           <h2 className="text-title font-semibold tracking-tight text-fg">
-            开发者配置
+            高级管理
           </h2>
           <p className="mt-1 text-meta leading-relaxed text-muted">
-            接入自定义 Remote MCP 服务、导入 OpenAPI 3.x 接口，或将插件发布到社区审核上架。
+            管理已接入的自定义 MCP、导入 OpenAPI 接口，或查看你的社区发布记录。
           </p>
         </header>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          {(onAskInChat || onOpenPublish) && (
-            <div
-              className={
-                onAskInChat && onOpenPublish
-                  ? "grid grid-cols-1 gap-2.5 sm:grid-cols-2"
-                  : "grid grid-cols-1 gap-2.5"
-              }
-            >
-              {onAskInChat && (
-                <button
-                  type="button"
-                  data-testid="developer-drawer-chat-create"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onAskInChat(CHAT_CREATE_TEMPLATES.connector);
-                  }}
-                  className="oc-surface-card oc-surface-card-hover group flex items-start justify-between gap-3 rounded-xl p-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 text-body font-medium text-fg">
-                      <Sparkles
-                        size={15}
-                        className="shrink-0 text-accent"
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">对话创建自定义插件</span>
-                    </div>
-                    <p className="mt-1 text-caption text-muted">
-                      描述接口或场景，由助手协助生成配置
-                    </p>
-                  </div>
-                  <ArrowUpRight
-                    size={15}
-                    aria-hidden="true"
-                    className="mt-0.5 shrink-0 text-faint transition-colors group-hover:text-fg"
-                  />
-                </button>
-              )}
-
-              {onOpenPublish && (
-                <button
-                  type="button"
-                  data-testid="developer-drawer-publish-plugin"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onOpenPublish();
-                  }}
-                  className="oc-surface-card oc-surface-card-hover group flex items-start justify-between gap-3 rounded-xl p-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 text-body font-medium text-fg">
-                      <Upload
-                        size={15}
-                        className="shrink-0 text-accent"
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">发布插件到社区</span>
-                    </div>
-                    <p className="mt-1 text-caption text-muted">
-                      提交插件配置与安全策略，审核通过后上架
-                    </p>
-                  </div>
-                  <ArrowUpRight
-                    size={15}
-                    aria-hidden="true"
-                    className="mt-0.5 shrink-0 text-faint transition-colors group-hover:text-fg"
-                  />
-                </button>
-              )}
-            </div>
-          )}
-
           <RemoteMcpSection
             auth={auth}
             servers={servers}
@@ -148,7 +93,45 @@ export function PluginDeveloperDrawer({
             onServersChange={onServersChange}
           />
 
-          {publishes && (
+          {publishes && showEmptyPublishCard ? (
+            <section
+              data-testid="my-publishes-section-connector"
+              aria-label="我的社区插件发布"
+              className="rounded-2xl border border-border bg-surface p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-body font-semibold text-fg">我的社区发布</h3>
+                {onOpenPublish && (
+                  <button
+                    type="button"
+                    data-testid="drawer-manual-publish-btn"
+                    onClick={() => {
+                      onOpenChange(false);
+                      onOpenPublish();
+                    }}
+                    className="rounded-md px-1.5 py-0.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    手动发布
+                  </button>
+                )}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-border/80 bg-bg/40 px-3.5 py-3 text-meta text-muted">
+                <span>还没有社区发布记录，说一句话即可让 AI 帮你生成并提交审核。</span>
+                {(onOpenAiPublish || onAskInChat || onOpenPublish) && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="drawer-ai-publish-btn"
+                    onClick={handleTriggerAiPublish}
+                  >
+                    <Sparkles size={13} aria-hidden="true" />
+                    <span>让 AI 帮我发布</span>
+                  </Button>
+                )}
+              </div>
+            </section>
+          ) : publishes ? (
             <MyPublishesSection
               kind="connector"
               variant="compact"
@@ -177,7 +160,7 @@ export function PluginDeveloperDrawer({
               onWithdraw={(row) => void publishes.withdraw(row)}
               onUnlist={(row) => void publishes.unlist(row)}
             />
-          )}
+          ) : null}
         </div>
       </div>
     </Sheet>

@@ -7,7 +7,7 @@ import {
   Plus,
   Puzzle,
   SearchX,
-  SlidersHorizontal,
+  Sparkles,
 } from "lucide-react";
 import { useMemo } from "react";
 import {
@@ -24,8 +24,8 @@ import {
   DropdownMenuTrigger,
   EmptyState,
   StatusDot,
-  Switch,
   type StatusTone,
+  Switch,
 } from "../../ui";
 import { PluginBrandIcon } from "./PluginBrandIcon";
 
@@ -51,7 +51,7 @@ export interface StoreHomeItem {
   canToggle?: boolean;
   /** True for community marketplace connectors not yet installed locally. */
   isCommunity?: boolean;
-  /** True while silent marketplace install is in flight for this item. */
+  /** True while silent install / instant preset enable is in flight for this item. */
   installing?: boolean;
 }
 
@@ -67,6 +67,8 @@ export interface PluginStoreHomeProps {
   onOpenDetail: (key: string) => void;
   onQuickConnect: (item: StoreHomeItem) => void;
   onToggleEnabled?: (item: StoreHomeItem, enabled: boolean) => void;
+  onOpenAiAssist?: () => void;
+  onOpenQuickMcp?: () => void;
   onOpenDeveloperDrawer?: () => void;
 }
 
@@ -84,6 +86,8 @@ export function PluginStoreHome({
   onOpenDetail,
   onQuickConnect,
   onToggleEnabled,
+  onOpenAiAssist,
+  onOpenQuickMcp,
   onOpenDeveloperDrawer,
 }: PluginStoreHomeProps) {
   const needle = searchQuery.trim().toLowerCase();
@@ -100,10 +104,12 @@ export function PluginStoreHome({
     const counts = new Map<PluginStoreSectionId, number>();
     for (const sec of PLUGIN_STORE_SECTIONS) counts.set(sec.id, 0);
     for (const it of items) {
-      if (it.meta.popular) {
-        counts.set("popular", (counts.get("popular") ?? 0) + 1);
+      if (it.meta.instantInstall) {
+        counts.set("instant", (counts.get("instant") ?? 0) + 1);
       }
-      counts.set(it.meta.section, (counts.get(it.meta.section) ?? 0) + 1);
+      if (it.meta.section !== "instant") {
+        counts.set(it.meta.section, (counts.get(it.meta.section) ?? 0) + 1);
+      }
     }
     return counts;
   }, [items]);
@@ -130,8 +136,8 @@ export function PluginStoreHome({
     const matched = items.filter((it) => {
       if (installedOnly && !it.connected) return false;
       if (!installedOnly) {
-        if (effectiveSection === "popular") {
-          if (!it.meta.popular) return false;
+        if (effectiveSection === "instant") {
+          if (!it.meta.instantInstall) return false;
         } else if (effectiveSection !== "all" && it.meta.section !== effectiveSection) {
           return false;
         }
@@ -146,11 +152,14 @@ export function PluginStoreHome({
       return [...matched].sort((a, b) => Number(b.broken) - Number(a.broken));
     }
 
-    // In default "全部" discovery stream, surface popular curated plugins first
+    // 默认「全部」流中优先展示热门与即装即用的成熟精选插件
     if (effectiveSection === "all" && !needle) {
       return [...matched].sort((a, b) => {
         const popDiff = Number(Boolean(b.meta.popular)) - Number(Boolean(a.meta.popular));
         if (popDiff !== 0) return popDiff;
+        const instantDiff =
+          Number(Boolean(b.meta.instantInstall)) - Number(Boolean(a.meta.instantInstall));
+        if (instantDiff !== 0) return instantDiff;
         return Number(Boolean(a.isCommunity)) - Number(Boolean(b.isCommunity));
       });
     }
@@ -191,12 +200,16 @@ export function PluginStoreHome({
         <EmptyState
           icon={Plug}
           title="还没有可用插件"
-          hint="可以通过右上角「开发者配置」自定义接入服务或导入接口。"
+          hint="告诉 AI 你想接入什么服务或工具，助手会帮你自动查找并完成配置。"
           action={
-            onOpenDeveloperDrawer ? (
-              <Button size="sm" variant="primary" onClick={onOpenDeveloperDrawer}>
-                <SlidersHorizontal size={14} strokeWidth={1.75} aria-hidden="true" />
-                <span>打开开发者配置</span>
+            onOpenAiAssist ? (
+              <Button size="sm" variant="primary" onClick={onOpenAiAssist}>
+                <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
+                <span>让 AI 帮我接入</span>
+              </Button>
+            ) : onOpenDeveloperDrawer ? (
+              <Button size="sm" variant="secondary" onClick={onOpenDeveloperDrawer}>
+                <span>高级管理</span>
               </Button>
             ) : undefined
           }
@@ -205,7 +218,7 @@ export function PluginStoreHome({
     );
   }
 
-  // Secondary View: 「我的插件」 (aligned with reference image 2)
+  // Secondary View: 「我的插件」
   if (installedOnly) {
     return (
       <div className="flex flex-col gap-5 pb-6" data-testid="my-plugins-view">
@@ -249,7 +262,7 @@ export function PluginStoreHome({
               hint={
                 needle
                   ? `已连接的插件中没有包含「${searchQuery.trim()}」的项目。`
-                  : "返回推荐列表挑选常用应用，点一下 + 即可快速接入。"
+                  : "返回推荐列表挑选常用插件，点一下 + 即可一键启用。"
               }
               action={
                 <Button
@@ -340,7 +353,7 @@ export function PluginStoreHome({
     );
   }
 
-  // Primary View: 插件首页 (aligned with reference image 1)
+  // Primary View: 插件首页
   const previewInstalled = installedItems.slice(0, MAX_PREVIEW_ICONS);
   const overflowInstalledCount = Math.max(0, installedItems.length - MAX_PREVIEW_ICONS);
   const hasAnyBroken = installedItems.some((it) => it.broken);
@@ -426,9 +439,8 @@ export function PluginStoreHome({
           <div className="flex flex-col gap-3">
             <h2 className="px-0.5 text-[16px] font-semibold tracking-tight text-fg">推荐</h2>
             {filterPills.length > 2 && (
-              <div
-                className="no-scrollbar -mx-1 flex items-center gap-1.5 overflow-x-auto px-1"
-                role="group"
+              <fieldset
+                className="no-scrollbar -mx-1 m-0 flex items-center gap-1.5 overflow-x-auto border-0 p-0 px-1"
                 aria-label="插件分类筛选"
               >
                 {filterPills.map((pill) => {
@@ -450,7 +462,7 @@ export function PluginStoreHome({
                     </button>
                   );
                 })}
-              </div>
+              </fieldset>
             )}
           </div>
         ) : (
@@ -472,13 +484,21 @@ export function PluginStoreHome({
               title="没有找到匹配的插件"
               hint={
                 needle
-                  ? `没有名称或功能包含「${searchQuery.trim()}」的插件。`
+                  ? `没有名称或功能包含「${searchQuery.trim()}」的插件，也可以直接让 AI 帮你查找接入。`
                   : "当前分类下暂时没有插件。"
               }
               action={
-                <Button size="sm" variant="secondary" onClick={onResetFilters}>
-                  清除筛选
-                </Button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button size="sm" variant="secondary" onClick={onResetFilters}>
+                    清除筛选
+                  </Button>
+                  {onOpenAiAssist && needle && (
+                    <Button size="sm" variant="primary" onClick={onOpenAiAssist}>
+                      <Sparkles size={14} aria-hidden="true" />
+                      <span>让 AI 帮我找</span>
+                    </Button>
+                  )}
+                </div>
               }
             />
           </div>
@@ -489,6 +509,10 @@ export function PluginStoreHome({
           >
             {filteredItems.map((item) => {
               const cardDesc = item.description?.trim() || item.tagline;
+              const instantBadgeText =
+                !item.connected && !item.isCommunity && (item.meta.instantInstall || item.meta.badgeText)
+                  ? (item.meta.badgeText ?? "免配置")
+                  : null;
               return (
                 <li
                   key={item.key}
@@ -527,6 +551,14 @@ export function PluginStoreHome({
                             已停用
                           </span>
                         )}
+                        {instantBadgeText && (
+                          <span
+                            data-testid={`plugin-instant-badge-${item.key}`}
+                            className="inline-flex shrink-0 items-center rounded-md bg-success-soft/80 px-1.5 py-0.5 text-micro font-medium text-success"
+                          >
+                            {instantBadgeText}
+                          </span>
+                        )}
                         {item.isCommunity && !item.connected && (
                           <span className="inline-flex shrink-0 items-center rounded-md bg-hover px-1.5 py-0.5 text-micro font-medium text-muted">
                             社区
@@ -539,7 +571,7 @@ export function PluginStoreHome({
                     </span>
                   </button>
 
-                  {/* 右侧圆角方钮：未连接显示 + 一键安装/连接，已连接显示 ··· 快捷管理 */}
+                  {/* 右侧圆角方钮：未连接显示 + 一键启用/安装，已连接显示 ··· 快捷管理 */}
                   {item.connected ? (
                     <DropdownMenu modal={false}>
                       <DropdownMenuTrigger asChild>
@@ -572,8 +604,18 @@ export function PluginStoreHome({
                       onClick={() =>
                         item.canConnect ? onQuickConnect(item) : onOpenDetail(item.key)
                       }
-                      aria-label={`安装「${item.label}」`}
-                      title={`安装「${item.label}」`}
+                      aria-label={
+                        item.meta.instantInstall
+                          ? `一键启用「${item.label}」`
+                          : `安装「${item.label}」`
+                      }
+                      title={
+                        item.installing
+                          ? "正在启用…"
+                          : item.meta.instantInstall
+                            ? "一键启用（免配置）"
+                            : `安装「${item.label}」`
+                      }
                       className="oc-plugin-plus-btn flex size-10 shrink-0 items-center justify-center rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 sm:size-9"
                     >
                       {item.installing ? (
@@ -590,19 +632,48 @@ export function PluginStoreHome({
         )}
       </section>
 
-      {/* 底部安静的开发者扩展入口（彻底去除旧「去能力市场看看」文案） */}
-      {onOpenDeveloperDrawer && (
-        <footer className="mt-1 flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-4 text-meta text-muted">
-          <span>没找到想要的服务？可通过开发者配置接入自定义插件</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid="plugins-open-developer-footer"
-            onClick={onOpenDeveloperDrawer}
-          >
-            <SlidersHorizontal size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>开发者配置</span>
-          </Button>
+      {/* 底部温暖自然的 AI 协作引导条 */}
+      {(onOpenAiAssist || onOpenQuickMcp) && (
+        <footer
+          data-testid="plugins-ai-assist-footer"
+          className="mt-1 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/75 bg-surface/70 px-4 py-3.5 text-meta"
+        >
+          <div className="flex min-w-0 items-center gap-2.5 text-muted">
+            <span
+              aria-hidden="true"
+              className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-hover text-accent"
+            >
+              <Sparkles size={15} strokeWidth={1.85} />
+            </span>
+            <span className="leading-snug">
+              没找到想要的工具？告诉 AI 你想接入什么，助手帮你自动找并配置
+            </span>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {onOpenAiAssist && (
+              <Button
+                variant="primary"
+                size="sm"
+                data-testid="plugins-open-ai-assist-footer"
+                className="gap-1.5 rounded-xl"
+                onClick={onOpenAiAssist}
+              >
+                <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
+                <span>让 AI 帮我接入</span>
+              </Button>
+            )}
+            {onOpenQuickMcp && (
+              <button
+                type="button"
+                data-testid="plugins-open-paste-mcp-footer"
+                onClick={onOpenQuickMcp}
+                className="rounded-lg px-2 py-1 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                粘贴 MCP 地址
+              </button>
+            )}
+          </div>
         </footer>
       )}
     </div>

@@ -1,6 +1,7 @@
-import { AlertTriangle, Send } from "lucide-react";
+import { AlertTriangle, ChevronDown, Send } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
+import { buildPluginAiPrompt } from "../../lib/chatCreateTemplates";
 import { type LocalAgentRecord, expertLocalApi } from "../../lib/expertLocalApi";
 import type {
   AuthSession,
@@ -66,6 +67,7 @@ export interface CommunityPublishModalProps {
   initialConnector?: PublishConnectorPreset | null;
   revisionOf?: MarketplaceMyPublish | null;
   existingPublishes?: readonly MarketplaceMyPublish[];
+  onAskInChat?: (text: string) => void;
   onOpenApiImport?: () => void;
   onPublished?: (result: MarketplacePublishResult) => void;
 }
@@ -85,6 +87,7 @@ export function CommunityPublishModal({
   initialConnector = null,
   revisionOf = null,
   existingPublishes,
+  onAskInChat,
   onOpenApiImport,
   onPublished,
 }: CommunityPublishModalProps) {
@@ -92,6 +95,9 @@ export function CommunityPublishModal({
   const kindMeta = PUBLISH_KIND_META[kind];
 
   const [form, setForm] = useState<PublishFormState>(createEmptyFormState);
+  const [manualConnectorOpen, setManualConnectorOpen] = useState(
+    () => Boolean(revisionOf || initialConnector),
+  );
   const [models, setModels] = useState<PublicModel[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [hydrating, setHydrating] = useState(false);
@@ -130,6 +136,7 @@ export function CommunityPublishModal({
     let cancelled = false;
     setReceipt(null);
     resetFeedback();
+    setManualConnectorOpen(Boolean(revisionOf || initialConnector));
 
     if (revisionOf) {
       const baseSlug = normalizePublishSlug(revisionOf.slug);
@@ -500,6 +507,14 @@ export function CommunityPublishModal({
 
               {kind === "connector" && (
                 <ConnectorPublishBanner
+                  onAskInChat={
+                    onAskInChat
+                      ? () => {
+                          onOpenChange(false);
+                          onAskInChat(buildPluginAiPrompt("publish"));
+                        }
+                      : undefined
+                  }
                   onOpenApiImport={
                     onOpenApiImport
                       ? () => {
@@ -541,121 +556,197 @@ export function CommunityPublishModal({
                 </Field>
               )}
 
-              <CommonStorefrontFields
-                kind={kind}
-                name={form.name}
-                slug={form.slug}
-                version={form.version}
-                category={form.category}
-                description={form.description}
-                useCasesText={form.useCasesText}
-                useCasesList={useCasesList}
-                tagsText={form.tagsText}
-                onNameChange={(nextName) => {
-                  const suggestedSlug = form.slugManuallyEdited
-                    ? form.slug
-                    : normalizePublishSlug(nextName);
-                  patchForm({
-                    name: nextName,
-                    slug: suggestedSlug,
-                    version: computeNextVersion(suggestedSlug, form.version),
-                  });
-                }}
-                onSlugChange={(raw) =>
-                  patchForm({
-                    slug: raw,
-                    slugManuallyEdited: true,
-                    version: computeNextVersion(normalizePublishSlug(raw), form.version),
-                  })
-                }
-                onVersionChange={(val) =>
-                  patchForm({ version: val, versionManuallyEdited: true })
-                }
-                onCategoryChange={(val) => patchForm({ category: val })}
-                onDescriptionChange={(val) => patchForm({ description: val })}
-                onUseCasesChange={(val) => patchForm({ useCasesText: val })}
-                onTagsChange={(val) => patchForm({ tagsText: val })}
-              />
+              {kind === "connector" ? (
+                <details
+                  data-testid="connector-manual-publish-details"
+                  open={manualConnectorOpen}
+                  className="group rounded-xl border border-border bg-bg/35"
+                >
+                  <summary
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setManualConnectorOpen((prev) => !prev);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setManualConnectorOpen((prev) => !prev);
+                      }
+                    }}
+                    className="flex cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-3 text-meta font-medium text-muted select-none transition-colors hover:text-fg [&::-webkit-details-marker]:hidden"
+                  >
+                    <span>手动填写底层规格 JSON（高级）</span>
+                    <ChevronDown
+                      size={15}
+                      aria-hidden="true"
+                      className="shrink-0 text-muted transition-transform duration-150 group-open:rotate-180"
+                    />
+                  </summary>
+                  <div className="space-y-4 border-t border-border/70 px-3.5 pb-4 pt-3.5">
+                    <CommonStorefrontFields
+                      kind={kind}
+                      name={form.name}
+                      slug={form.slug}
+                      version={form.version}
+                      category={form.category}
+                      description={form.description}
+                      useCasesText={form.useCasesText}
+                      useCasesList={useCasesList}
+                      tagsText={form.tagsText}
+                      onNameChange={(nextName) => {
+                        const suggestedSlug = form.slugManuallyEdited
+                          ? form.slug
+                          : normalizePublishSlug(nextName);
+                        patchForm({
+                          name: nextName,
+                          slug: suggestedSlug,
+                          version: computeNextVersion(suggestedSlug, form.version),
+                        });
+                      }}
+                      onSlugChange={(raw) =>
+                        patchForm({
+                          slug: raw,
+                          slugManuallyEdited: true,
+                          version: computeNextVersion(normalizePublishSlug(raw), form.version),
+                        })
+                      }
+                      onVersionChange={(val) =>
+                        patchForm({ version: val, versionManuallyEdited: true })
+                      }
+                      onCategoryChange={(val) => patchForm({ category: val })}
+                      onDescriptionChange={(val) => patchForm({ description: val })}
+                      onUseCasesChange={(val) => patchForm({ useCasesText: val })}
+                      onTagsChange={(val) => patchForm({ tagsText: val })}
+                    />
 
-              {kind === "agent" && (
-                <AgentPublishSection
-                  model={form.model}
-                  modelOptions={modelOptions}
-                  modelsLoading={modelsLoading}
-                  toolsets={form.toolsets}
-                  persona={form.persona}
-                  displayName={form.displayName}
-                  avatarEmoji={form.avatarEmoji}
-                  skillDepsText={form.skillDepsText}
-                  greeting={form.greeting}
-                  onModelChange={(val) => patchForm({ model: val })}
-                  onToggleToolset={(id, checked) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      toolsets: checked
-                        ? prev.toolsets.includes(id)
-                          ? prev.toolsets
-                          : [...prev.toolsets, id]
-                        : prev.toolsets.filter((item) => item !== id),
-                    }))
-                  }
-                  onPersonaChange={(val) => patchForm({ persona: val })}
-                  onDisplayNameChange={(val) => patchForm({ displayName: val })}
-                  onAvatarEmojiChange={(val) => patchForm({ avatarEmoji: val })}
-                  onSkillDepsChange={(val) => patchForm({ skillDepsText: val })}
-                  onGreetingChange={(val) => patchForm({ greeting: val })}
-                />
+                    <ConnectorPublishSection
+                      specText={form.specText}
+                      securityDecisionText={form.securityDecisionText}
+                      specJsonState={specJsonState}
+                      securityDecisionJsonState={securityDecisionJsonState}
+                      onSpecChange={(raw) => {
+                        const parsed = parseJsonObject(raw, "ConnectorSpec");
+                        const nextVersion =
+                          parsed.value && typeof parsed.value.id === "string"
+                            ? computeNextVersion(parsed.value.id, form.version)
+                            : form.version;
+                        patchForm({ specText: raw, version: nextVersion });
+                      }}
+                      onSecurityDecisionChange={(val) => patchForm({ securityDecisionText: val })}
+                      onFillTemplate={() => {
+                        resetFeedback();
+                        const tplSlug = String(CONNECTOR_SPEC_TEMPLATE.spec.id ?? "");
+                        patchForm({
+                          specText: JSON.stringify(CONNECTOR_SPEC_TEMPLATE.spec, null, 2),
+                          securityDecisionText: JSON.stringify(
+                            CONNECTOR_SPEC_TEMPLATE.securityDecision,
+                            null,
+                            2,
+                          ),
+                          version: computeNextVersion(tplSlug, form.version, true),
+                          ...(form.tagsText.trim() ? {} : { tagsText: "API, 插件" }),
+                        });
+                      }}
+                    />
+
+                    <PublishOptionalStorefrontSection
+                      open={form.showOptional}
+                      outcomeExamplesText={form.outcomeExamplesText}
+                      outcomeCount={outcomeExamplesList.length}
+                      humanMd={form.humanMd}
+                      onToggle={() => patchForm({ showOptional: !form.showOptional })}
+                      onOutcomeExamplesChange={(val) => patchForm({ outcomeExamplesText: val })}
+                      onHumanMdChange={(val) => patchForm({ humanMd: val })}
+                    />
+                  </div>
+                </details>
+              ) : (
+                <>
+                  <CommonStorefrontFields
+                    kind={kind}
+                    name={form.name}
+                    slug={form.slug}
+                    version={form.version}
+                    category={form.category}
+                    description={form.description}
+                    useCasesText={form.useCasesText}
+                    useCasesList={useCasesList}
+                    tagsText={form.tagsText}
+                    onNameChange={(nextName) => {
+                      const suggestedSlug = form.slugManuallyEdited
+                        ? form.slug
+                        : normalizePublishSlug(nextName);
+                      patchForm({
+                        name: nextName,
+                        slug: suggestedSlug,
+                        version: computeNextVersion(suggestedSlug, form.version),
+                      });
+                    }}
+                    onSlugChange={(raw) =>
+                      patchForm({
+                        slug: raw,
+                        slugManuallyEdited: true,
+                        version: computeNextVersion(normalizePublishSlug(raw), form.version),
+                      })
+                    }
+                    onVersionChange={(val) =>
+                      patchForm({ version: val, versionManuallyEdited: true })
+                    }
+                    onCategoryChange={(val) => patchForm({ category: val })}
+                    onDescriptionChange={(val) => patchForm({ description: val })}
+                    onUseCasesChange={(val) => patchForm({ useCasesText: val })}
+                    onTagsChange={(val) => patchForm({ tagsText: val })}
+                  />
+
+                  {kind === "agent" && (
+                    <AgentPublishSection
+                      model={form.model}
+                      modelOptions={modelOptions}
+                      modelsLoading={modelsLoading}
+                      toolsets={form.toolsets}
+                      persona={form.persona}
+                      displayName={form.displayName}
+                      avatarEmoji={form.avatarEmoji}
+                      skillDepsText={form.skillDepsText}
+                      greeting={form.greeting}
+                      onModelChange={(val) => patchForm({ model: val })}
+                      onToggleToolset={(id, checked) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          toolsets: checked
+                            ? prev.toolsets.includes(id)
+                              ? prev.toolsets
+                              : [...prev.toolsets, id]
+                            : prev.toolsets.filter((item) => item !== id),
+                        }))
+                      }
+                      onPersonaChange={(val) => patchForm({ persona: val })}
+                      onDisplayNameChange={(val) => patchForm({ displayName: val })}
+                      onAvatarEmojiChange={(val) => patchForm({ avatarEmoji: val })}
+                      onSkillDepsChange={(val) => patchForm({ skillDepsText: val })}
+                      onGreetingChange={(val) => patchForm({ greeting: val })}
+                    />
+                  )}
+
+                  {kind === "skill" && (
+                    <SkillPublishSection
+                      skillBody={form.skillBody}
+                      extraSkillFiles={form.extraSkillFiles}
+                      onSkillBodyChange={(val) => patchForm({ skillBody: val })}
+                    />
+                  )}
+
+                  <PublishOptionalStorefrontSection
+                    open={form.showOptional}
+                    outcomeExamplesText={form.outcomeExamplesText}
+                    outcomeCount={outcomeExamplesList.length}
+                    humanMd={form.humanMd}
+                    onToggle={() => patchForm({ showOptional: !form.showOptional })}
+                    onOutcomeExamplesChange={(val) => patchForm({ outcomeExamplesText: val })}
+                    onHumanMdChange={(val) => patchForm({ humanMd: val })}
+                  />
+                </>
               )}
-
-              {kind === "skill" && (
-                <SkillPublishSection
-                  skillBody={form.skillBody}
-                  extraSkillFiles={form.extraSkillFiles}
-                  onSkillBodyChange={(val) => patchForm({ skillBody: val })}
-                />
-              )}
-
-              {kind === "connector" && (
-                <ConnectorPublishSection
-                  specText={form.specText}
-                  securityDecisionText={form.securityDecisionText}
-                  specJsonState={specJsonState}
-                  securityDecisionJsonState={securityDecisionJsonState}
-                  onSpecChange={(raw) => {
-                    const parsed = parseJsonObject(raw, "ConnectorSpec");
-                    const nextVersion =
-                      parsed.value && typeof parsed.value.id === "string"
-                        ? computeNextVersion(parsed.value.id, form.version)
-                        : form.version;
-                    patchForm({ specText: raw, version: nextVersion });
-                  }}
-                  onSecurityDecisionChange={(val) => patchForm({ securityDecisionText: val })}
-                  onFillTemplate={() => {
-                    resetFeedback();
-                    const tplSlug = String(CONNECTOR_SPEC_TEMPLATE.spec.id ?? "");
-                    patchForm({
-                      specText: JSON.stringify(CONNECTOR_SPEC_TEMPLATE.spec, null, 2),
-                      securityDecisionText: JSON.stringify(
-                        CONNECTOR_SPEC_TEMPLATE.securityDecision,
-                        null,
-                        2,
-                      ),
-                      version: computeNextVersion(tplSlug, form.version, true),
-                      ...(form.tagsText.trim() ? {} : { tagsText: "API, 插件" }),
-                    });
-                  }}
-                />
-              )}
-
-              <PublishOptionalStorefrontSection
-                open={form.showOptional}
-                outcomeExamplesText={form.outcomeExamplesText}
-                outcomeCount={outcomeExamplesList.length}
-                humanMd={form.humanMd}
-                onToggle={() => patchForm({ showOptional: !form.showOptional })}
-                onOutcomeExamplesChange={(val) => patchForm({ outcomeExamplesText: val })}
-                onHumanMdChange={(val) => patchForm({ humanMd: val })}
-              />
 
               {submitError && (
                 <Alert
@@ -686,18 +777,20 @@ export function CommunityPublishModal({
                 disabled={submitting}
                 onClick={() => onOpenChange(false)}
               >
-                取消
+                {kind === "connector" && !manualConnectorOpen ? "关闭" : "取消"}
               </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                loading={submitting}
-                disabled={hydrating}
-              >
-                <Send size={14} aria-hidden="true" />
-                <span>提交社区审核</span>
-              </Button>
+              {(kind !== "connector" || manualConnectorOpen) && (
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  loading={submitting}
+                  disabled={hydrating}
+                >
+                  <Send size={14} aria-hidden="true" />
+                  <span>提交社区审核</span>
+                </Button>
+              )}
             </footer>
           </form>
         )}

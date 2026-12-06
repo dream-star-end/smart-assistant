@@ -1,16 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
   CONSUMER_STORE_PRESET_SLUGS,
-  formatPluginPromptText,
-  getConsumerStorePresets,
-  getPluginSectionLabel,
-  getPluginStoreMeta,
   PLUGIN_STORE_CATALOG,
   PLUGIN_STORE_SECTIONS,
   type PluginBrandKey,
   type PluginHeroTheme,
+  formatPluginPromptText,
+  getConsumerStorePresets,
+  getPluginSectionLabel,
+  getPluginStoreMeta,
   resolvePluginBrandKey,
 } from "./pluginStoreCatalog";
+import {
+  MODAL_QUICK_PRESET_SLUGS,
+  REMOTE_MCP_PRESETS,
+  REMOTE_MCP_PRESET_CATEGORIES,
+  detectTransportFromUrl,
+  findMatchingServerForPreset,
+  maskSensitiveRemoteMcpUrl,
+  matchesRemoteMcpPresetSearch,
+} from "./remoteMcpPresets";
 
 const JARGON_PATTERN =
   /\b(?:MCP|SSE|Streamable\s*HTTP|Bearer|Query\s*Key|Remote\s*MCP|WebSearch|WebFetch)\b|声明式|受管浏览器|官方\s*MCP/i;
@@ -37,6 +46,16 @@ const VALID_BRANDS = new Set<PluginBrandKey>([
   "literature",
   "finance",
   "linear",
+  "context7",
+  "deepwiki",
+  "exa",
+  "jina",
+  "pubmed",
+  "huggingface",
+  "firecrawl",
+  "microsoft",
+  "aws",
+  "cloudflare",
   "generic",
 ]);
 
@@ -49,8 +68,137 @@ const VALID_HERO_THEMES = new Set<PluginHeroTheme>([
   "slate",
 ]);
 
+const INSTANT_INSTALL_SLUGS = [
+  "context7",
+  "deepwiki",
+  "exa",
+  "jina",
+  "pubmed",
+  "huggingface",
+  "firecrawl",
+  "microsoft-learn",
+  "aws-docs",
+  "cloudflare-docs",
+] as const;
+
+const POPULAR_SLUGS = [
+  "context7",
+  "deepwiki",
+  "exa",
+  "jina",
+  "pubmed",
+  "huggingface",
+  "github",
+  "amap-maps",
+] as const;
+
+const REMOVED_PRESET_SLUGS = [
+  "bailian-websearch",
+  "bailian-webfetch",
+  "bailian-amap-maps",
+  "bailian-custom",
+  "bocha-search",
+  "baidu-maps",
+  "tencent-maps",
+  "modelscope-hosted",
+  "feishu-official-mcp",
+  "dingtalk-mcp-plaza",
+  "wecom-official-mcp",
+] as const;
+
+describe("remoteMcpPresets", () => {
+  it("exposes exactly 11 curated official presets (10 instant-install + amap-maps) with verified URLs", () => {
+    expect(REMOTE_MCP_PRESETS).toHaveLength(11);
+    expect(REMOTE_MCP_PRESETS.map((p) => p.slug)).toEqual([
+      ...INSTANT_INSTALL_SLUGS,
+      "amap-maps",
+    ]);
+
+    expect(REMOTE_MCP_PRESET_CATEGORIES).toEqual([
+      { id: "dev-docs", label: "研发与文档" },
+      { id: "research-search", label: "科研与检索" },
+      { id: "daily-work", label: "效率与日常" },
+    ]);
+
+    expect(MODAL_QUICK_PRESET_SLUGS).toEqual(["context7", "deepwiki", "pubmed", "amap-maps"]);
+
+    const expectedUrls: Record<string, string> = {
+      context7: "https://mcp.context7.com/mcp",
+      deepwiki: "https://mcp.deepwiki.com/mcp",
+      exa: "https://mcp.exa.ai/mcp",
+      jina: "https://mcp.jina.ai/v1",
+      pubmed: "https://pubmed.mcp.claude.com/mcp",
+      huggingface: "https://huggingface.co/mcp",
+      firecrawl: "https://mcp.firecrawl.dev/v2/mcp",
+      "microsoft-learn": "https://learn.microsoft.com/api/mcp",
+      "aws-docs": "https://knowledge-mcp.global.api.aws",
+      "cloudflare-docs": "https://docs.mcp.cloudflare.com/mcp",
+      "amap-maps": "https://mcp.amap.com/mcp",
+    };
+
+    for (const preset of REMOTE_MCP_PRESETS) {
+      expect(preset.defaultUrl).toBe(expectedUrls[preset.slug]);
+      expect(preset.transport).toBe("streamable-http");
+      if (preset.slug === "amap-maps") {
+        expect(preset.authMode).toBe("query-param");
+        expect(preset.queryParamName).toBe("key");
+        expect(preset.instantInstall).toBe(false);
+        expect(preset.category).toBe("daily-work");
+      } else {
+        expect(preset.authMode).toBe("none");
+        expect(preset.instantInstall).toBe(true);
+        expect(["dev-docs", "research-search"]).toContain(preset.category);
+      }
+    }
+
+    const activeSlugs = new Set(REMOTE_MCP_PRESETS.map((p) => p.slug));
+    for (const removed of REMOVED_PRESET_SLUGS) {
+      expect(activeSlugs.has(removed)).toBe(false);
+    }
+  });
+
+  it("keeps helper utilities working for URL masking, transport detection, server matching, and search", () => {
+    expect(maskSensitiveRemoteMcpUrl("https://mcp.amap.com/mcp?key=secret123&mode=1")).toBe(
+      "https://mcp.amap.com/mcp?key=••••&mode=1",
+    );
+    expect(detectTransportFromUrl("https://mcp.context7.com/mcp")).toBe("streamable-http");
+    expect(detectTransportFromUrl("https://example.com/sse")).toBe("sse");
+    expect(detectTransportFromUrl("https://mcp.jina.ai/v1")).toBeNull();
+
+    const context7 = REMOTE_MCP_PRESETS.find((p) => p.slug === "context7");
+    expect(context7).toBeDefined();
+    if (!context7) return;
+
+    expect(matchesRemoteMcpPresetSearch(context7, "react")).toBe(true);
+    expect(matchesRemoteMcpPresetSearch(context7, "unrelated-xyz")).toBe(false);
+
+    const matched = findMatchingServerForPreset(context7, [
+      {
+        id: "srv-1",
+        slug: "custom-ctx",
+        name: "Context7",
+        url: "https://mcp.context7.com/mcp/",
+        transport: "streamable-http",
+        authType: "none",
+        enabled: true,
+        hasCredentials: false,
+        headerKeys: [],
+        tools: [],
+        toolCount: 0,
+        lastProbedAt: null,
+        lastProbeError: null,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    expect(matched?.id).toBe("srv-1");
+  });
+});
+
 describe("pluginStoreCatalog", () => {
-  it("provides curated consumer metadata for all built-in plugins and curated presets", () => {
+  it("provides curated consumer metadata for all built-in plugins and 11 store presets with zero jargon", () => {
+    expect(CONSUMER_STORE_PRESET_SLUGS).toEqual([...INSTANT_INSTALL_SLUGS, "amap-maps"]);
+
     const requiredSlugs = [
       "github",
       "notion",
@@ -65,6 +213,7 @@ describe("pluginStoreCatalog", () => {
       "douyin",
       "literature-db",
       "tonghuashun",
+      "ths",
       "linear",
       ...CONSUMER_STORE_PRESET_SLUGS,
     ];
@@ -77,7 +226,9 @@ describe("pluginStoreCatalog", () => {
       expect(meta.tagline.length).toBeGreaterThan(0);
       expect(meta.tagline.length).toBeLessThanOrEqual(26);
       expect(meta.developer.length).toBeGreaterThan(0);
+      expect(["dev-docs", "research-search", "daily-work"]).toContain(meta.section);
       expect(VALID_BRANDS.has(meta.brandKey)).toBe(true);
+      expect(meta.brandKey).not.toBe("generic");
       expect(VALID_HERO_THEMES.has(meta.heroTheme)).toBe(true);
       expect(meta.capabilities.length).toBeGreaterThanOrEqual(3);
       expect(meta.capabilities.length).toBeLessThanOrEqual(5);
@@ -100,55 +251,69 @@ describe("pluginStoreCatalog", () => {
     }
   });
 
-  it("uses expected unified consumer section labels and tailored connect action labels", () => {
-    expect(PLUGIN_STORE_SECTIONS).toEqual([
-      { id: "popular", label: "热门" },
-      { id: "office", label: "效率办公" },
-      { id: "travel-search", label: "出行与搜索" },
-      { id: "social", label: "社区内容" },
-      { id: "dev-data", label: "研发与数据" },
-    ]);
-    expect(getPluginSectionLabel("office")).toBe("效率办公");
-    expect(getPluginSectionLabel("social")).toBe("社区内容");
+  it("marks the 10 instant-install presets and expected popular plugins cleanly", () => {
+    for (const slug of INSTANT_INSTALL_SLUGS) {
+      const meta = getPluginStoreMeta(slug);
+      expect(meta.instantInstall).toBe(true);
+      expect(meta.badgeText).toBe("免配置");
+      expect(meta.connectActionLabel).toBe("一键启用");
+    }
 
-    expect(getPluginStoreMeta("amap-maps").displayName).toBe("高德地图");
-    expect(getPluginStoreMeta("bocha-search").displayName).toBe("博查联网搜索");
-    expect(getPluginStoreMeta("bailian-websearch").displayName).toBe("百炼联网搜索");
-    expect(getPluginStoreMeta("bailian-webfetch").displayName).toBe("百炼网页精读");
-    expect(getPluginStoreMeta("baidu-maps").displayName).toBe("百度地图");
-    expect(getPluginStoreMeta("tencent-maps").displayName).toBe("腾讯地图");
-    expect(getPluginStoreMeta("dingtalk-mcp-plaza").displayName).toBe("钉钉");
-    expect(getPluginStoreMeta("wecom-official-mcp").displayName).toBe("企业微信");
-    expect(getPluginStoreMeta("modelscope-hosted").displayName).toBe("魔搭工具箱");
-    expect(getPluginStoreMeta("feishu-official-mcp").displayName).toBe("飞书云文档");
+    const amap = getPluginStoreMeta("amap-maps");
+    expect(amap.displayName).toBe("高德地图");
+    expect(amap.section).toBe("daily-work");
+    expect(amap.instantInstall).toBe(false);
+    expect(amap.popular).toBe(true);
+    expect(amap.connectActionLabel).toBe("安装并连接");
+
+    for (const slug of POPULAR_SLUGS) {
+      expect(getPluginStoreMeta(slug).popular, `${slug} should be popular`).toBe(true);
+    }
 
     expect(getPluginStoreMeta("github").connectActionLabel).toBe("一键授权安装");
     for (const qrSlug of ["knowledge-planet", "weibo", "zhihu", "bili-account", "douyin"]) {
       expect(getPluginStoreMeta(qrSlug).connectActionLabel).toBe("扫码授权安装");
     }
     expect(getPluginStoreMeta("notion").connectActionLabel).toBe("安装并连接");
-    expect(getPluginStoreMeta("amap-maps").connectActionLabel).toBe("安装并连接");
   });
 
-  it("getConsumerStorePresets skips feishu-official-mcp when feishu exists and keeps it otherwise", () => {
+  it("uses expected unified consumer section labels", () => {
+    expect(PLUGIN_STORE_SECTIONS).toEqual([
+      { id: "instant", label: "即装即用" },
+      { id: "dev-docs", label: "研发与文档" },
+      { id: "research-search", label: "科研与检索" },
+      { id: "daily-work", label: "效率与日常" },
+    ]);
+    expect(getPluginSectionLabel("instant")).toBe("即装即用");
+    expect(getPluginSectionLabel("dev-docs")).toBe("研发与文档");
+    expect(getPluginSectionLabel("research-search")).toBe("科研与检索");
+    expect(getPluginSectionLabel("daily-work")).toBe("效率与日常");
+  });
+
+  it("getConsumerStorePresets returns all 11 presets in order and deduplicates existing slugs", () => {
     const allPresets = getConsumerStorePresets(new Set());
     expect(allPresets.map((p) => p.slug)).toEqual([...CONSUMER_STORE_PRESET_SLUGS]);
-    expect(allPresets.some((p) => p.slug === "bailian-custom")).toBe(false);
-    expect(allPresets.some((p) => p.slug === "bailian-amap-maps")).toBe(false);
-    expect(allPresets.some((p) => p.slug === "feishu-official-mcp")).toBe(true);
+    expect(allPresets).toHaveLength(11);
 
-    const withFeishu = getConsumerStorePresets(new Set(["feishu"]));
-    expect(withFeishu.some((p) => p.slug === "feishu-official-mcp")).toBe(false);
-    expect(withFeishu).toHaveLength(CONSUMER_STORE_PRESET_SLUGS.length - 1);
-
-    const withExisting = getConsumerStorePresets(new Set(["feishu", "amap-maps", "bocha-search"]));
-    expect(withExisting.some((p) => p.slug === "feishu-official-mcp")).toBe(false);
+    const withExisting = getConsumerStorePresets(new Set(["context7", "pubmed", "amap-maps"]));
+    expect(withExisting.some((p) => p.slug === "context7")).toBe(false);
+    expect(withExisting.some((p) => p.slug === "pubmed")).toBe(false);
     expect(withExisting.some((p) => p.slug === "amap-maps")).toBe(false);
-    expect(withExisting.some((p) => p.slug === "bocha-search")).toBe(false);
-    expect(withExisting).toHaveLength(CONSUMER_STORE_PRESET_SLUGS.length - 3);
+    expect(withExisting).toHaveLength(8);
   });
 
-  it("resolvePluginBrandKey maps exact slugs, heuristics, and generic fallbacks", () => {
+  it("resolvePluginBrandKey maps all 10 new brands, ths, amap-maps, heuristics, and generic fallbacks", () => {
+    expect(resolvePluginBrandKey("context7")).toBe("context7");
+    expect(resolvePluginBrandKey("deepwiki")).toBe("deepwiki");
+    expect(resolvePluginBrandKey("exa")).toBe("exa");
+    expect(resolvePluginBrandKey("jina")).toBe("jina");
+    expect(resolvePluginBrandKey("pubmed")).toBe("pubmed");
+    expect(resolvePluginBrandKey("huggingface")).toBe("huggingface");
+    expect(resolvePluginBrandKey("firecrawl")).toBe("firecrawl");
+    expect(resolvePluginBrandKey("microsoft-learn")).toBe("microsoft");
+    expect(resolvePluginBrandKey("aws-docs")).toBe("aws");
+    expect(resolvePluginBrandKey("cloudflare-docs")).toBe("cloudflare");
+
     expect(resolvePluginBrandKey("github")).toBe("github");
     expect(resolvePluginBrandKey("imap")).toBe("mail");
     expect(resolvePluginBrandKey("knowledge-planet")).toBe("zsxq");
@@ -161,11 +326,22 @@ describe("pluginStoreCatalog", () => {
     expect(resolvePluginBrandKey("my-company-tool", "企业邮箱收发")).toBe("mail");
     expect(resolvePluginBrandKey("cnki-helper", "知网论文检索")).toBe("literature");
     expect(resolvePluginBrandKey("corp-lark-sync")).toBe("feishu");
+    expect(resolvePluginBrandKey("my-azure-helper", "Azure 文档")).toBe("microsoft");
     expect(resolvePluginBrandKey("unknown-custom-tool", "自定义书签")).toBe("generic");
+  });
+
+  it("maps ths to rich finance metadata so it never falls back to generic", () => {
+    const ths = getPluginStoreMeta("ths");
+    expect(ths.displayName).toBe("同花顺行情");
+    expect(ths.brandKey).toBe("finance");
+    expect(ths.section).toBe("research-search");
+    expect(ths.developer).toBe("同花顺");
+    expect(ths.samplePrompts).toHaveLength(3);
   });
 
   it("getPluginStoreMeta handles known slugs, community categories, useCases, and jargon-free fallbacks", () => {
     expect(getPluginStoreMeta("GitHub").displayName).toBe("GitHub");
+    expect(getPluginStoreMeta("Context7").displayName).toBe("Context7");
 
     const custom = getPluginStoreMeta("my-bookmarks-mcp", {
       label: "个人书签 官方 MCP",
@@ -173,7 +349,7 @@ describe("pluginStoreCatalog", () => {
       category: "office-docs",
     });
     expect(custom.displayName).toBe("个人书签");
-    expect(custom.section).toBe("office");
+    expect(custom.section).toBe("daily-work");
     expect(custom.displayName).not.toMatch(JARGON_PATTERN);
     expect(custom.tagline).not.toMatch(JARGON_PATTERN);
     expect(custom.brandKey).toBe("generic");
@@ -188,12 +364,19 @@ describe("pluginStoreCatalog", () => {
       useCases: ["看下 Acme 这家公司在 HubSpot 里的情况", "我名下本月要关单的商机有哪些"],
     });
     expect(community.displayName).toBe("HubSpot");
-    expect(community.section).toBe("office");
+    expect(community.section).toBe("daily-work");
     expect(community.developer).toBe("社区插件");
     expect(community.samplePrompts).toEqual([
       { mention: "HubSpot", prompt: "看下 Acme 这家公司在 HubSpot 里的情况" },
       { mention: "HubSpot", prompt: "我名下本月要关单的商机有哪些" },
     ]);
+
+    const academic = getPluginStoreMeta("open-scholar", {
+      label: "OpenScholar",
+      description: "跨学科论文检索与引用关系梳理",
+      category: "research-academic",
+    });
+    expect(academic.section).toBe("research-search");
   });
 
   it("formatPluginPromptText formats mention and prompt with leading @", () => {

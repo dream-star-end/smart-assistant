@@ -1,5 +1,6 @@
 import {
   CheckCircle2,
+  ChevronDown,
   ClipboardPaste,
   ExternalLink,
   Plus,
@@ -7,9 +8,8 @@ import {
   ShieldCheck,
   Trash2,
   Wrench,
-  X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   type RemoteMcpAuthType,
   type RemoteMcpProbeResult,
@@ -18,8 +18,6 @@ import {
   remoteMcpApi,
 } from "../../../lib/remoteMcpApi";
 import {
-  MODAL_QUICK_PRESET_SLUGS,
-  REMOTE_MCP_PRESETS,
   type RemoteMcpPreset,
   type RemoteMcpPresetAuthMode,
   detectTransportFromUrl,
@@ -29,7 +27,6 @@ import {
   Alert,
   Badge,
   Button,
-  Chip,
   Field,
   Input,
   Modal,
@@ -64,10 +61,6 @@ const AUTH_OPTIONS: ReadonlyArray<{ value: RemoteMcpPresetAuthMode; label: strin
   { value: "query-param", label: "Query 密钥" },
   { value: "headers", label: "自定义 Headers" },
 ];
-
-const QUICK_MODAL_PRESETS: readonly RemoteMcpPreset[] = MODAL_QUICK_PRESET_SLUGS.map((slug) =>
-  REMOTE_MCP_PRESETS.find((p) => p.slug === slug),
-).filter((p): p is RemoteMcpPreset => Boolean(p));
 
 function toApiAuthType(mode: RemoteMcpPresetAuthMode): RemoteMcpAuthType {
   return mode === "query-param" ? "none" : mode;
@@ -302,7 +295,7 @@ export function RemoteMcpModal({
     text: string;
   } | null>(null);
 
-  const applyPresetToForm = (target: RemoteMcpPreset | null) => {
+  const applyPresetToForm = useCallback((target: RemoteMcpPreset | null) => {
     setActivePreset(target);
     setBearerToken("");
     setQueryParamValue("");
@@ -332,7 +325,7 @@ export function RemoteMcpModal({
       setAuthMode("none");
       setQueryParamName("key");
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -375,7 +368,7 @@ export function RemoteMcpModal({
     setJsonPasteOpen(false);
     setJsonPasteText("");
     setJsonPasteFeedback(null);
-  }, [open, editing, preset]);
+  }, [open, editing, preset, applyPresetToForm]);
 
   const collectHeaders = (): Record<string, string> => {
     const out: Record<string, string> = {};
@@ -404,8 +397,7 @@ export function RemoteMcpModal({
 
   const existingQueryKeys = editing?.queryParamKeys ?? [];
   const canKeepExistingCreds = Boolean(
-    editing &&
-      editing.hasCredentials &&
+    editing?.hasCredentials &&
       ((authMode === "bearer" && editing.authType === "bearer") ||
         (authMode === "headers" && editing.authType === "headers") ||
         (authMode === "query-param" &&
@@ -534,20 +526,21 @@ export function RemoteMcpModal({
     }
   };
 
-  const showQuickPresetBar = !editing && !preset;
+  const showJsonPasteEntry = !editing && !preset;
   const modalTitle = editing
     ? `编辑自定义插件：${editing.name}`
     : activePreset
       ? `接入 ${activePreset.name}`
-      : "添加自定义插件（MCP）";
+      : "粘贴 MCP 地址或配置";
 
   return (
     <Modal
       open={open}
       size="lg"
+      mobile="sheet"
       onOpenChange={(isOpen) => !isOpen && onClose()}
       title={modalTitle}
-      description="支持标准 Streamable HTTP / SSE MCP 协议，动态拉取 tools/list；凭据经服务端 KMS 加密托管，永不进入容器。"
+      description="粘贴标准 MCP 配置 JSON 自动填表，或直接输入服务名称与远程地址连接。"
       footer={
         <>
           <Button variant="ghost" size="sm" onClick={onClose}>
@@ -576,68 +569,47 @@ export function RemoteMcpModal({
       }
     >
       <div className="flex flex-col gap-3.5">
-        <div className="oc-callout oc-callout-info flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-meta text-muted">
-          <ShieldCheck size={16} className="mt-0.5 shrink-0 text-accent" aria-hidden="true" />
-          <span>
-            凭据仅保存在 Master 加密存储中，工具调用由 Master 代发并注入请求头或 Query 参数，Agent 容器无法读取明文密钥。
-          </span>
-        </div>
-
-        {showQuickPresetBar && (
-          <div className="flex flex-col gap-2">
-            <div
-              data-testid="remote-mcp-modal-quick-presets"
-              className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/80 bg-bg/50 px-3 py-2"
+        {showJsonPasteEntry && (
+          <div className="rounded-xl border border-border bg-bg/50">
+            <button
+              type="button"
+              data-testid="remote-mcp-json-paste-toggle"
+              aria-expanded={jsonPasteOpen}
+              onClick={() => setJsonPasteOpen((v) => !v)}
+              className="flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left transition-colors hover:bg-hover/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <span className="mr-1 text-caption font-medium text-muted">快捷模板</span>
-              {QUICK_MODAL_PRESETS.map((item) => {
-                const selected = activePreset?.slug === item.slug;
-                return (
-                  <Chip
-                    key={item.slug}
-                    size="sm"
-                    selected={selected}
-                    onClick={() => applyPresetToForm(selected ? null : item)}
-                  >
-                    {item.shortName}
-                  </Chip>
-                );
-              })}
-              <Button
-                variant="ghost"
-                size="sm"
-                data-testid="remote-mcp-json-paste-toggle"
-                className="ml-auto gap-1"
-                onClick={() => setJsonPasteOpen((v) => !v)}
-              >
-                <ClipboardPaste size={13} aria-hidden="true" />
-                <span>粘贴 MCP JSON 自动识别</span>
-              </Button>
-              {activePreset && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => applyPresetToForm(null)}
+              <span className="flex min-w-0 items-center gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-surface text-accent shadow-xs"
                 >
-                  <X size={13} aria-hidden="true" />
-                  <span>清除</span>
-                </Button>
-              )}
-            </div>
+                  <ClipboardPaste size={14} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-body font-medium text-fg">
+                    粘贴 MCP JSON 一键自动识别
+                  </span>
+                  <span className="block truncate text-caption text-muted">
+                    支持常见 mcpServers 配置片段，自动提取地址、协议与鉴权
+                  </span>
+                </span>
+              </span>
+              <ChevronDown
+                size={15}
+                aria-hidden="true"
+                className={
+                  jsonPasteOpen
+                    ? "shrink-0 rotate-180 text-muted transition-transform duration-150"
+                    : "shrink-0 text-muted transition-transform duration-150"
+                }
+              />
+            </button>
 
             {jsonPasteOpen && (
               <div
                 data-testid="remote-mcp-json-paste-panel"
-                className="flex flex-col gap-2 rounded-xl border border-border bg-bg/60 p-3"
+                className="flex flex-col gap-2 border-t border-border/80 px-3.5 pb-3.5 pt-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-caption font-medium text-fg">
-                    粘贴常见的 <code className="font-mono">mcpServers</code> 或单服务 JSON 配置
-                  </span>
-                  <Button variant="ghost" size="sm" onClick={() => setJsonPasteOpen(false)}>
-                    收起
-                  </Button>
-                </div>
                 <Textarea
                   rows={4}
                   value={jsonPasteText}
@@ -709,14 +681,40 @@ export function RemoteMcpModal({
           </Alert>
         )}
 
-        <Field label="服务名称" required>
-          <Input
-            value={name}
-            maxLength={120}
-            placeholder="例如：GNSS-X 地学工具"
-            onChange={(e) => setName(e.target.value)}
-          />
-        </Field>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field label="服务名称" required>
+            <Input
+              value={name}
+              maxLength={120}
+              placeholder="例如：Linear MCP"
+              onChange={(e) => setName(e.target.value)}
+            />
+          </Field>
+
+          <Field
+            label="Server URL"
+            required
+            hint={
+              authMode === "query-param"
+                ? "仅填基础地址，密钥在下方单独填写。"
+                : "公网 https:// 端点，自动识别 /sse 或 /mcp。"
+            }
+          >
+            <Input
+              type="url"
+              value={url}
+              maxLength={1024}
+              placeholder={activePreset?.urlPlaceholder || "https://mcp.example.com/mcp"}
+              autoComplete="off"
+              onChange={(e) => {
+                const nextUrl = e.target.value;
+                setUrl(nextUrl);
+                const detected = detectTransportFromUrl(nextUrl);
+                if (detected) setTransport(detected);
+              }}
+            />
+          </Field>
+        </div>
 
         {activePreset?.mcpCodeTemplate && (
           <Field
@@ -739,46 +737,7 @@ export function RemoteMcpModal({
           </Field>
         )}
 
-        <Field
-          label="Server URL"
-          required
-          hint={
-            authMode === "query-param"
-              ? "仅填写基础端点，无需将密钥拼入 URL；服务端将安全追加加密 Query 参数。"
-              : "仅支持公网 https:// 端点，内置 SSRF 与私网 IP 防护。"
-          }
-        >
-          <Input
-            type="url"
-            value={url}
-            maxLength={1024}
-            placeholder={activePreset?.urlPlaceholder || "https://mcp.gnss-x.ac.cn/rpc"}
-            autoComplete="off"
-            onChange={(e) => {
-              const nextUrl = e.target.value;
-              setUrl(nextUrl);
-              if (activePreset?.autoDetectSseFromUrl) {
-                const detected = detectTransportFromUrl(nextUrl);
-                if (detected) setTransport(detected);
-              }
-            }}
-          />
-        </Field>
-
-        <div className="flex flex-col gap-3">
-          <Field
-            label="传输方式"
-            hint="云端工作区仅支持远程 Streamable HTTP / SSE；本地 stdio MCP 需通过网关或桌面端桥接。"
-          >
-            <SegmentedControl
-              aria-label="MCP 传输方式"
-              value={transport}
-              onValueChange={setTransport}
-              options={TRANSPORT_OPTIONS}
-              size="sm"
-            />
-          </Field>
-
+        <div className="flex flex-col gap-3 rounded-xl border border-border/75 bg-bg/35 p-3.5">
           <Field label="鉴权方式">
             <SegmentedControl
               aria-label="MCP 鉴权方式"
@@ -791,143 +750,158 @@ export function RemoteMcpModal({
               size="sm"
             />
           </Field>
-        </div>
 
-        {authMode === "bearer" && (
-          <Field
-            label={activePreset?.credentialLabel || "Bearer Token"}
-            required={!canKeepExistingCreds}
-            hint={
-              canKeepExistingCreds
-                ? "已安全存储加密 Token；留空则保持原有凭据不变，重新输入将覆盖。"
-                : activePreset?.credentialHint ||
-                  "服务端请求时将自动注入 Authorization: Bearer <token>。"
-            }
-          >
-            <Input
-              type="password"
-              value={bearerToken}
-              autoComplete="off"
-              placeholder={
+          {authMode === "bearer" && (
+            <Field
+              label={activePreset?.credentialLabel || "Bearer Token"}
+              required={!canKeepExistingCreds}
+              hint={
                 canKeepExistingCreds
-                  ? "••••••••（留空保留已有 Token）"
-                  : activePreset?.credentialPlaceholder || "输入访问令牌"
+                  ? "已安全存储加密 Token；留空保持不变，重新输入将覆盖。"
+                  : activePreset?.credentialHint ||
+                    "请求时自动注入 Authorization: Bearer <token>。"
               }
-              onChange={(e) => setBearerToken(e.target.value)}
-            />
-          </Field>
-        )}
-
-        {authMode === "query-param" && (
-          <Field
-            label={activePreset?.credentialLabel || "Query 参数密钥"}
-            required={!canKeepExistingCreds}
-            hint={
-              canKeepExistingCreds
-                ? `已加密托管 Query 参数：${existingQueryKeys.join(", ")}。留空保持原有密钥不变，重新输入将覆盖。`
-                : activePreset?.credentialHint ||
-                  "密钥仅在服务端加密存储，调用时自动以 ?参数名=密钥 注入，不写入 URL 明文。"
-            }
-          >
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-              <Input
-                value={queryParamName}
-                maxLength={64}
-                aria-label="Query 参数名"
-                placeholder="参数名（如 key / ak）"
-                autoComplete="off"
-                className="sm:w-36 sm:shrink-0"
-                onChange={(e) => setQueryParamName(e.target.value)}
-              />
+            >
               <Input
                 type="password"
-                value={queryParamValue}
-                maxLength={512}
-                aria-label={activePreset?.credentialLabel || "Query 密钥值"}
+                value={bearerToken}
+                autoComplete="off"
                 placeholder={
                   canKeepExistingCreds
-                    ? "••••••••（留空保留已有密钥）"
-                    : activePreset?.credentialPlaceholder || "输入 Query 密钥值"
+                    ? "••••••••（留空保留已有 Token）"
+                    : activePreset?.credentialPlaceholder || "输入访问令牌"
                 }
-                autoComplete="off"
-                className="flex-1"
-                onChange={(e) => setQueryParamValue(e.target.value)}
+                onChange={(e) => setBearerToken(e.target.value)}
               />
-            </div>
-          </Field>
-        )}
+            </Field>
+          )}
 
-        {authMode === "headers" && (
-          <Field
-            label="自定义 Headers"
-            required={!canKeepExistingCreds}
-            hint={
-              canKeepExistingCreds
-                ? `已加密存储 Header 键：${editing?.headerKeys.join(", ") || "—"}。留空保留原值，填写将整体更新。`
-                : activePreset?.credentialHint ||
-                  "自定义请求头键值对（例如 X-API-Key）。值仅在服务端加密存储，不回显。"
-            }
-          >
-            <div className="flex flex-col gap-2">
-              {headerRows.map((row) => (
-                <div key={row.id} className="flex items-center gap-2">
-                  <Input
-                    value={row.key}
-                    placeholder="Header 名称（如 X-API-Key）"
-                    autoComplete="off"
-                    className="flex-1"
-                    onChange={(e) =>
-                      setHeaderRows((prev) =>
-                        prev.map((item) =>
-                          item.id === row.id ? { ...item, key: e.target.value } : item,
-                        ),
-                      )
-                    }
-                  />
-                  <Input
-                    type="password"
-                    value={row.value}
-                    placeholder="Header 值"
-                    autoComplete="off"
-                    className="flex-1"
-                    onChange={(e) =>
-                      setHeaderRows((prev) =>
-                        prev.map((item) =>
-                          item.id === row.id ? { ...item, value: e.target.value } : item,
-                        ),
-                      )
-                    }
-                  />
-                  {headerRows.length > 1 && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-label="删除 Header"
-                      onClick={() =>
-                        setHeaderRows((prev) => prev.filter((item) => item.id !== row.id))
-                      }
-                    >
-                      <Trash2 size={14} aria-hidden="true" />
-                    </Button>
-                  )}
-                </div>
-              ))}
-              <div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setHeaderRows((prev) => [...prev, { id: nextRowId, key: "", value: "" }]);
-                    setNextRowId((n) => n + 1);
-                  }}
-                >
-                  <Plus size={14} aria-hidden="true" />
-                  <span>添加 Header</span>
-                </Button>
+          {authMode === "query-param" && (
+            <Field
+              label={activePreset?.credentialLabel || "Query 参数密钥"}
+              required={!canKeepExistingCreds}
+              hint={
+                canKeepExistingCreds
+                  ? `已加密托管 Query 参数：${existingQueryKeys.join(", ")}。留空保持原密钥不变。`
+                  : activePreset?.credentialHint ||
+                    "调用时由服务端安全追加 ?参数名=密钥，不写入 URL 明文。"
+              }
+            >
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <Input
+                  value={queryParamName}
+                  maxLength={64}
+                  aria-label="Query 参数名"
+                  placeholder="参数名（如 key / ak）"
+                  autoComplete="off"
+                  className="sm:w-36 sm:shrink-0"
+                  onChange={(e) => setQueryParamName(e.target.value)}
+                />
+                <Input
+                  type="password"
+                  value={queryParamValue}
+                  maxLength={512}
+                  aria-label={activePreset?.credentialLabel || "Query 密钥值"}
+                  placeholder={
+                    canKeepExistingCreds
+                      ? "••••••••（留空保留已有密钥）"
+                      : activePreset?.credentialPlaceholder || "输入 Query 密钥值"
+                  }
+                  autoComplete="off"
+                  className="flex-1"
+                  onChange={(e) => setQueryParamValue(e.target.value)}
+                />
               </div>
-            </div>
+            </Field>
+          )}
+
+          {authMode === "headers" && (
+            <Field
+              label="自定义 Headers"
+              required={!canKeepExistingCreds}
+              hint={
+                canKeepExistingCreds
+                  ? `已加密存储 Header 键：${editing?.headerKeys.join(", ") || "—"}。留空保留原值。`
+                  : activePreset?.credentialHint ||
+                    "自定义请求头键值对（如 X-API-Key），值仅在服务端加密存储。"
+              }
+            >
+              <div className="flex flex-col gap-2">
+                {headerRows.map((row) => (
+                  <div key={row.id} className="flex items-center gap-2">
+                    <Input
+                      value={row.key}
+                      placeholder="Header 名称（如 X-API-Key）"
+                      autoComplete="off"
+                      className="flex-1"
+                      onChange={(e) =>
+                        setHeaderRows((prev) =>
+                          prev.map((item) =>
+                            item.id === row.id ? { ...item, key: e.target.value } : item,
+                          ),
+                        )
+                      }
+                    />
+                    <Input
+                      type="password"
+                      value={row.value}
+                      placeholder="Header 值"
+                      autoComplete="off"
+                      className="flex-1"
+                      onChange={(e) =>
+                        setHeaderRows((prev) =>
+                          prev.map((item) =>
+                            item.id === row.id ? { ...item, value: e.target.value } : item,
+                          ),
+                        )
+                      }
+                    />
+                    {headerRows.length > 1 && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label="删除 Header"
+                        onClick={() =>
+                          setHeaderRows((prev) => prev.filter((item) => item.id !== row.id))
+                        }
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </Button>
+                    )}
+                  </div>
+                ))}
+                <div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setHeaderRows((prev) => [...prev, { id: nextRowId, key: "", value: "" }]);
+                      setNextRowId((n) => n + 1);
+                    }}
+                  >
+                    <Plus size={14} aria-hidden="true" />
+                    <span>添加 Header</span>
+                  </Button>
+                </div>
+              </div>
+            </Field>
+          )}
+
+          <Field label="传输方式">
+            <SegmentedControl
+              aria-label="MCP 传输方式"
+              value={transport}
+              onValueChange={setTransport}
+              options={TRANSPORT_OPTIONS}
+              size="sm"
+            />
           </Field>
-        )}
+        </div>
+
+        <div className="flex items-center gap-2 text-caption text-muted">
+          <ShieldCheck size={14} className="shrink-0 text-accent" aria-hidden="true" />
+          <span>凭据仅在服务端加密托管，工具调用由服务端代发，Agent 容器无法读取明文密钥。</span>
+        </div>
 
         {probeErr && (
           <Alert tone="danger" density="compact">

@@ -37,7 +37,7 @@ const SAMPLE_SERVER: RemoteMcpServerView = {
   lastProbedAt: "2026-12-03T10:00:00.000Z",
   lastProbeError: null,
   createdAt: "2026-12-03T09:00:00.000Z",
-  updatedAt: "2026-12-03T10:00:00.000Z",
+  updatedAt: "2026-12-03T09:00:00.000Z",
 };
 
 const SAMPLE_OPENAPI_PREVIEW: OpenApiPreviewResponse = {
@@ -116,7 +116,7 @@ afterEach(() => {
 });
 
 describe("RemoteMcpSection + RemoteMcpModal + OpenApiImportModal", () => {
-  test("renders existing Remote MCP cards, toggles enabled switch, and re-probes server", async () => {
+  test("renders existing Remote MCP cards without duplicate preset grid, toggles switch, and re-probes", async () => {
     const updateSpy = vi.spyOn(remoteMcpApi, "updateServer").mockResolvedValue({
       server: { ...SAMPLE_SERVER, enabled: false },
     });
@@ -134,6 +134,8 @@ describe("RemoteMcpSection + RemoteMcpModal + OpenApiImportModal", () => {
 
     expect(await screen.findByText("GNSS-X 地学工具")).toBeInTheDocument();
     expect(screen.getByText("已发现 2 个工具")).toBeInTheDocument();
+    // 彻底移除抽屉内重复的国内生态 MCP 快捷模板网格
+    expect(screen.queryByTestId("remote-mcp-presets")).not.toBeInTheDocument();
 
     // Expand tool list
     fireEvent.click(screen.getByRole("button", { name: /已发现 2 个工具/ }));
@@ -151,7 +153,7 @@ describe("RemoteMcpSection + RemoteMcpModal + OpenApiImportModal", () => {
     await waitFor(() => expect(probeSpy).toHaveBeenCalledWith(auth, SAMPLE_SERVER.id));
   });
 
-  test("adds a new Remote MCP server with live probe-preview before saving", async () => {
+  test("adds a new Remote MCP server with live probe-preview and auto-detects SSE transport", async () => {
     const probePreviewSpy = vi.spyOn(remoteMcpApi, "probePreview").mockResolvedValue({
       ok: true,
       protocolVersion: "2025-03-26",
@@ -174,12 +176,29 @@ describe("RemoteMcpSection + RemoteMcpModal + OpenApiImportModal", () => {
     renderSection();
     fireEvent.click(await screen.findByTestId("add-remote-mcp-btn"));
 
-    fireEvent.change(screen.getByPlaceholderText("例如：GNSS-X 地学工具"), {
+    // 精简弹窗不再重复堆叠快捷模板芯片栏
+    expect(screen.queryByTestId("remote-mcp-modal-quick-presets")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText("例如：Linear MCP"), {
       target: { value: "Linear MCP" },
     });
-    fireEvent.change(screen.getByPlaceholderText("https://mcp.gnss-x.ac.cn/rpc"), {
+    const urlInput = screen.getByPlaceholderText("https://mcp.example.com/mcp");
+    fireEvent.change(urlInput, {
+      target: { value: "https://mcp.linear.app/sse" },
+    });
+    const transportGroup = screen.getByRole("radiogroup", { name: "MCP 传输方式" });
+    expect(within(transportGroup).getByRole("radio", { name: "SSE" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    fireEvent.change(urlInput, {
       target: { value: "https://mcp.linear.app/mcp" },
     });
+    expect(within(transportGroup).getByRole("radio", { name: "Streamable HTTP" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /测试连接并拉取工具/ }));
     await waitFor(() => expect(probePreviewSpy).toHaveBeenCalledTimes(1));
@@ -227,235 +246,14 @@ describe("RemoteMcpSection + RemoteMcpModal + OpenApiImportModal", () => {
     expect(screen.getByRole("button", { name: /发布插件草稿/ })).toBeInTheDocument();
   });
 
-  test("renders 12 China quick presets, switches categories, and filters with searchNeedle", async () => {
-    const { rerender } = renderSection();
-    const presetsBox = await screen.findByTestId("remote-mcp-presets");
-
-    expect(presetsBox.querySelectorAll("[data-remote-mcp-preset]")).toHaveLength(12);
-    expect(within(presetsBox).getByText("阿里云百炼 · 联网搜索 (WebSearch)")).toBeInTheDocument();
-    expect(within(presetsBox).getByText("高德地图官方 MCP")).toBeInTheDocument();
-    expect(within(presetsBox).getByText("魔搭 ModelScope · 托管 MCP")).toBeInTheDocument();
-
-    // Category filter: maps -> 3 official map providers
-    fireEvent.click(within(presetsBox).getByRole("button", { name: "地图出行" }));
-    expect(presetsBox.querySelectorAll("[data-remote-mcp-preset]")).toHaveLength(3);
-    expect(within(presetsBox).getByText("高德地图官方 MCP")).toBeInTheDocument();
-    expect(within(presetsBox).getByText("百度地图官方 MCP")).toBeInTheDocument();
-    expect(within(presetsBox).getByText("腾讯地图官方 MCP")).toBeInTheDocument();
-
-    // Category filter: bailian -> 4 presets
-    fireEvent.click(within(presetsBox).getByRole("button", { name: "阿里云百炼" }));
-    expect(presetsBox.querySelectorAll("[data-remote-mcp-preset]")).toHaveLength(4);
-
-    // Search needle filters across all presets regardless of selected category
-    rerender(
-      <ToastProvider>
-        <TooltipProvider>
-          <RemoteMcpSection auth={auth} searchNeedle="飞书" />
-        </TooltipProvider>
-      </ToastProvider>,
-    );
-    const filteredBox = screen.getByTestId("remote-mcp-presets");
-    expect(filteredBox.querySelectorAll("[data-remote-mcp-preset]")).toHaveLength(1);
-    expect(within(filteredBox).getByText("飞书官方远程 MCP")).toBeInTheDocument();
-  });
-
-  test("prefills Amap official MCP preset, probes and saves encrypted queryParams without putting key in URL", async () => {
-    const probePreviewSpy = vi.spyOn(remoteMcpApi, "probePreview").mockResolvedValue({
-      ok: true,
-      protocolVersion: "2025-03-26",
-      serverInfo: { name: "amap-maps" },
-      tools: [{ name: "maps_weather", description: "查询城市天气" }],
-      latencyMs: 52,
-    });
-    const createSpy = vi.spyOn(remoteMcpApi, "createServer").mockResolvedValue({
-      server: {
-        ...SAMPLE_SERVER,
-        id: "33333333-3333-4333-8333-333333333333",
-        name: "高德地图官方 MCP",
-        slug: "amap-maps",
-        url: "https://mcp.amap.com/mcp",
-        transport: "streamable-http",
-        authType: "none",
-        hasCredentials: true,
-        headerKeys: [],
-        queryParamKeys: ["key"],
-        toolCount: 1,
-        tools: [{ name: "maps_weather", description: "查询城市天气" }],
-      },
-    });
-
-    renderSection();
-    await screen.findByTestId("remote-mcp-presets");
-
-    fireEvent.click(screen.getByRole("button", { name: "接入 高德地图官方 MCP" }));
-
-    expect(screen.getByTestId("remote-mcp-preset-guide")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /打开高德开放平台/ })).toHaveAttribute(
-      "href",
-      "https://lbs.amap.com/",
-    );
-    expect(screen.getByDisplayValue("https://mcp.amap.com/mcp")).toBeInTheDocument();
-    expect(screen.getByLabelText("Query 参数名")).toHaveValue("key");
-
-    fireEvent.change(screen.getByLabelText("高德 Web 服务 Key"), {
-      target: { value: "amap-secret-key-001" },
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: /测试连接并拉取工具/ }));
-    await waitFor(() =>
-      expect(probePreviewSpy).toHaveBeenCalledWith(auth, {
-        url: "https://mcp.amap.com/mcp",
-        transport: "streamable-http",
-        authType: "none",
-        queryParams: { key: "amap-secret-key-001" },
-      }),
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "保存服务" }));
-    await waitFor(() =>
-      expect(createSpy).toHaveBeenCalledWith(auth, {
-        name: "高德地图官方 MCP",
-        slug: "amap-maps",
-        url: "https://mcp.amap.com/mcp",
-        transport: "streamable-http",
-        authType: "none",
-        queryParams: { key: "amap-secret-key-001" },
-        autoProbe: true,
-      }),
-    );
-
-    // Preset card transitions to connected state
-    expect(await screen.findByRole("button", { name: "已接入 高德地图官方 MCP" })).toBeInTheDocument();
-  });
-
-  test("prefills Bailian WebSearch preset with Bearer token and supports Bailian custom mcpCode", async () => {
-    const createSpy = vi.spyOn(remoteMcpApi, "createServer").mockResolvedValue({
-      server: {
-        ...SAMPLE_SERVER,
-        id: "44444444-4444-4444-8444-444444444444",
-        name: "阿里云百炼 · 联网搜索 (WebSearch)",
-        slug: "bailian-websearch",
-        url: "https://dashscope.aliyuncs.com/api/v1/mcps/WebSearch/mcp",
-        authType: "bearer",
-        hasCredentials: true,
-        headerKeys: ["Authorization"],
-        queryParamKeys: [],
-      },
-    });
-
-    renderSection();
-    await screen.findByTestId("remote-mcp-presets");
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "接入 阿里云百炼 · 联网搜索 (WebSearch)" }),
-    );
-    expect(
-      screen.getByDisplayValue("https://dashscope.aliyuncs.com/api/v1/mcps/WebSearch/mcp"),
-    ).toBeInTheDocument();
-
-    fireEvent.change(screen.getByPlaceholderText("sk-..."), {
-      target: { value: "sk-dashscope-demo" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "保存服务" }));
-
-    await waitFor(() =>
-      expect(createSpy).toHaveBeenCalledWith(auth, {
-        name: "阿里云百炼 · 联网搜索 (WebSearch)",
-        slug: "bailian-websearch",
-        url: "https://dashscope.aliyuncs.com/api/v1/mcps/WebSearch/mcp",
-        transport: "streamable-http",
-        authType: "bearer",
-        bearerToken: "sk-dashscope-demo",
-        autoProbe: true,
-      }),
-    );
-
-    // Verify Bailian custom mcpCode auto-assembles URL and does not force fixed slug
-    createSpy.mockClear();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "接入 阿里云百炼 · 更多广场 MCP" }),
-    );
-    const codeInput = screen.getByPlaceholderText(
-      "EnhancedSearch / TextGenerateImage / VideoGenerate",
-    );
-    expect(codeInput).toHaveValue("EnhancedSearch");
-    fireEvent.change(codeInput, { target: { value: "TextGenerateImage" } });
-    expect(
-      screen.getByDisplayValue("https://dashscope.aliyuncs.com/api/v1/mcps/TextGenerateImage/mcp"),
-    ).toBeInTheDocument();
-
-    fireEvent.change(screen.getByPlaceholderText("sk-..."), {
-      target: { value: "sk-dashscope-img" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "保存服务" }));
-    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
-    const customPayload = createSpy.mock.calls[0]?.[1];
-    expect(customPayload).toMatchObject({
-      url: "https://dashscope.aliyuncs.com/api/v1/mcps/TextGenerateImage/mcp",
-      authType: "bearer",
-      bearerToken: "sk-dashscope-img",
-    });
-    expect(customPayload?.slug).toBeUndefined();
-  });
-
-  test("ModelScope preset auto-switches transport to SSE on /sse URL and omits fixed slug", async () => {
-    const createSpy = vi.spyOn(remoteMcpApi, "createServer").mockResolvedValue({
-      server: {
-        ...SAMPLE_SERVER,
-        id: "55555555-5555-4555-8555-555555555555",
-        name: "魔搭 ModelScope · 托管 MCP",
-        slug: "modelscope-hosted-1",
-        url: "https://mcp.api-inference.modelscope.net/abc-uuid/sse",
-        transport: "sse",
-        authType: "none",
-        hasCredentials: false,
-        headerKeys: [],
-        queryParamKeys: [],
-      },
-    });
-
-    renderSection();
-    await screen.findByTestId("remote-mcp-presets");
-
-    fireEvent.click(screen.getByRole("button", { name: "接入 魔搭 ModelScope · 托管 MCP" }));
-
-    const urlInput = screen.getByPlaceholderText(
-      "https://mcp.api-inference.modelscope.net/{uuid}/mcp",
-    );
-    const transportGroup = screen.getByRole("radiogroup", { name: "MCP 传输方式" });
-    expect(within(transportGroup).getByRole("radio", { name: "Streamable HTTP" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-
-    fireEvent.change(urlInput, {
-      target: { value: "https://mcp.api-inference.modelscope.net/abc-uuid/sse" },
-    });
-    expect(within(transportGroup).getByRole("radio", { name: "SSE" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "保存服务" }));
-    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
-    const payload = createSpy.mock.calls[0]?.[1];
-    expect(payload).toMatchObject({
-      url: "https://mcp.api-inference.modelscope.net/abc-uuid/sse",
-      transport: "sse",
-      authType: "none",
-    });
-    expect(payload?.slug).toBeUndefined();
-  });
-
-  test("hides presets when connectedOnly=true, masks sensitive URL query keys, and preserves existing queryParamKeys on edit", async () => {
+  test("masks sensitive URL query keys and preserves existing queryParamKeys on edit", async () => {
     const queryServer: RemoteMcpServerView = {
       ...SAMPLE_SERVER,
       id: "66666666-6666-4666-8666-666666666666",
-      name: "腾讯地图官方 MCP",
-      slug: "tencent-maps",
-      url: "https://mcp.map.qq.com/sse?format=0&key=super-secret-value",
-      transport: "sse",
+      name: "高德地图",
+      slug: "amap-maps",
+      url: "https://mcp.amap.com/mcp?format=0&key=super-secret-value",
+      transport: "streamable-http",
       authType: "none",
       hasCredentials: true,
       headerKeys: [],
@@ -463,23 +261,23 @@ describe("RemoteMcpSection + RemoteMcpModal + OpenApiImportModal", () => {
     };
     vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [queryServer] });
     const updateSpy = vi.spyOn(remoteMcpApi, "updateServer").mockResolvedValue({
-      server: { ...queryServer, name: "腾讯地图（主力）" },
+      server: { ...queryServer, name: "高德地图（主力）" },
     });
 
     renderSection({ connectedOnly: true });
 
-    expect(await screen.findByText("腾讯地图官方 MCP")).toBeInTheDocument();
+    expect(await screen.findByText("高德地图")).toBeInTheDocument();
     expect(screen.queryByTestId("remote-mcp-presets")).not.toBeInTheDocument();
 
     // Masked URL + Query Key badge on card
     expect(
-      screen.getByText("https://mcp.map.qq.com/sse?format=0&key=••••"),
+      screen.getByText("https://mcp.amap.com/mcp?format=0&key=••••"),
     ).toBeInTheDocument();
     expect(screen.queryByText(/super-secret-value/)).not.toBeInTheDocument();
     expect(screen.getByText("Query Key")).toBeInTheDocument();
 
     // Edit existing server: auto-selects query-param, prefills param name, keeps creds when value left blank
-    fireEvent.click(screen.getByRole("button", { name: "编辑「腾讯地图官方 MCP」" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑「高德地图」" }));
     const authGroup = screen.getByRole("radiogroup", { name: "MCP 鉴权方式" });
     expect(within(authGroup).getByRole("radio", { name: "Query 密钥" })).toHaveAttribute(
       "aria-checked",
@@ -487,8 +285,8 @@ describe("RemoteMcpSection + RemoteMcpModal + OpenApiImportModal", () => {
     );
     expect(screen.getByLabelText("Query 参数名")).toHaveValue("key");
 
-    fireEvent.change(screen.getByDisplayValue("腾讯地图官方 MCP"), {
-      target: { value: "腾讯地图（主力）" },
+    fireEvent.change(screen.getByDisplayValue("高德地图"), {
+      target: { value: "高德地图（主力）" },
     });
     const saveBtn = screen.getByRole("button", { name: "保存修改" });
     expect(saveBtn).toBeEnabled();
@@ -496,9 +294,9 @@ describe("RemoteMcpSection + RemoteMcpModal + OpenApiImportModal", () => {
 
     await waitFor(() =>
       expect(updateSpy).toHaveBeenCalledWith(auth, queryServer.id, {
-        name: "腾讯地图（主力）",
+        name: "高德地图（主力）",
         url: queryServer.url,
-        transport: "sse",
+        transport: "streamable-http",
         authType: "none",
       }),
     );
@@ -508,13 +306,13 @@ describe("RemoteMcpSection + RemoteMcpModal + OpenApiImportModal", () => {
     expect(maskSensitiveRemoteMcpUrl("https://mcp.amap.com/mcp?key=abc123")).toBe(
       "https://mcp.amap.com/mcp?key=••••",
     );
-    expect(maskSensitiveRemoteMcpUrl("https://mcp.map.baidu.com/mcp?AK=xyz&foo=bar")).toBe(
-      "https://mcp.map.baidu.com/mcp?AK=••••&foo=bar",
+    expect(maskSensitiveRemoteMcpUrl("https://mcp.example.com/mcp?AK=xyz&foo=bar")).toBe(
+      "https://mcp.example.com/mcp?AK=••••&foo=bar",
     );
     expect(maskSensitiveRemoteMcpUrl("not-a-valid-url")).toBe("not-a-valid-url");
 
     const amapPreset = REMOTE_MCP_PRESETS.find((p) => p.slug === "amap-maps")!;
-    const modelscopePreset = REMOTE_MCP_PRESETS.find((p) => p.slug === "modelscope-hosted")!;
+    const context7Preset = REMOTE_MCP_PRESETS.find((p) => p.slug === "context7")!;
     const byUrlServer: RemoteMcpServerView = {
       ...SAMPLE_SERVER,
       slug: "custom-amap",
@@ -522,10 +320,10 @@ describe("RemoteMcpSection + RemoteMcpModal + OpenApiImportModal", () => {
     };
     expect(findMatchingServerForPreset(amapPreset, [byUrlServer])?.id).toBe(byUrlServer.id);
     expect(
-      findMatchingServerForPreset(modelscopePreset, [
-        { ...SAMPLE_SERVER, slug: "modelscope-hosted" },
-      ]),
-    ).toBeUndefined();
+      findMatchingServerForPreset(context7Preset, [
+        { ...SAMPLE_SERVER, slug: "context7", url: "https://mcp.context7.com/mcp" },
+      ])?.slug,
+    ).toBe("context7");
   });
 
   test("P1-3: 粘贴 MCP JSON 自动识别远程服务与 stdio 本地配置友好提示", async () => {

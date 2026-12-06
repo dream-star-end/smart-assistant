@@ -28,11 +28,20 @@ import {
   buildPluginContractDisclosure,
 } from "./pluginContractDisclosure";
 
+export interface DiscoveredPluginTool {
+  name: string;
+  description?: string;
+}
+
 export interface PluginStoreDetailProps {
   slug: string;
   meta: PluginStoreMeta;
   /** Optional auth session for pre-install marketplace contract disclosure (auto-resolved from workspace shell when omitted). */
   auth?: AuthSession | null;
+  /** Whether to query marketplace contract disclosure (disable for Remote MCP presets, custom MCP servers, and local plugins). */
+  enableMarketplaceDisclosure?: boolean;
+  /** Real tools discovered via live MCP probe (shown cleanly below capabilities when connected). */
+  discoveredTools?: ReadonlyArray<DiscoveredPluginTool>;
   /** Real description text (from backend or preset), falls back to meta.description / meta.tagline */
   description: string;
   connected: boolean;
@@ -40,11 +49,13 @@ export interface PluginStoreDetailProps {
   enablementKnown?: boolean;
   toggling?: boolean;
   installing?: boolean;
+  /** Optional loading label while installing (defaults to "正在启用…" for instant plugins or "正在安装…") */
+  installingLabel?: string;
   statusText?: string;
   statusTone?: StatusTone;
   /** Whether the user can toggle enable/disable (shown cleanly in top bar when connected or disabled) */
   showEnableToggle?: boolean;
-  /** Optional primary action label override (e.g. "一键授权安装", "扫码授权安装", "安装并连接") */
+  /** Optional primary action label override (e.g. "一键启用", "一键授权安装", "扫码授权安装", "安装并连接") */
   primaryActionLabel?: string;
   /** Whether primary connect action is available */
   canConnect?: boolean;
@@ -60,6 +71,8 @@ export interface PluginStoreDetailProps {
   notice?: ReactNode;
   /** Management slot (ProviderCard / RuntimePluginCard / LocalPluginDetail / RemoteMcp detail controls) */
   managementContent?: ReactNode;
+  /** Whether management collapsible section starts expanded (default collapsed for visual calm) */
+  defaultManagementOpen?: boolean;
   /** Optional secondary technical disclosure content */
   technicalDisclosure?: ReactNode;
   /** Label for management section heading */
@@ -90,12 +103,15 @@ export function PluginStoreDetail({
   slug,
   meta,
   auth,
+  enableMarketplaceDisclosure = true,
+  discoveredTools,
   description,
   connected,
   enabled,
   enablementKnown = true,
   toggling = false,
   installing = false,
+  installingLabel,
   statusText,
   statusTone,
   showEnableToggle = false,
@@ -107,6 +123,7 @@ export function PluginStoreDetail({
   onAskInChat,
   notice,
   managementContent,
+  defaultManagementOpen = false,
   technicalDisclosure,
   managementHeading,
 }: PluginStoreDetailProps) {
@@ -123,7 +140,12 @@ export function PluginStoreDetail({
 
   const loadDisclosure = useCallback(() => {
     const seq = ++disclosureSeqRef.current;
-    if (!effectiveAuth || !slug || typeof api.getMarketplaceDetail !== "function") {
+    if (
+      !enableMarketplaceDisclosure ||
+      !effectiveAuth ||
+      !slug ||
+      typeof api.getMarketplaceDetail !== "function"
+    ) {
       setDisclosureState({ status: "idle" });
       return;
     }
@@ -134,7 +156,9 @@ export function PluginStoreDetail({
     void api
       .getMarketplaceDetail(effectiveAuth, slug)
       .then((detail) => {
-        if (disclosureSeqRef.current !== seq || effectiveAuth.snapshot().epoch !== requestEpoch) return;
+        if (disclosureSeqRef.current !== seq || effectiveAuth.snapshot().epoch !== requestEpoch) {
+          return;
+        }
         const parsed = buildPluginContractDisclosure(detail);
         if (parsed) {
           setDisclosureState({ status: "ready", slug, disclosure: parsed });
@@ -143,10 +167,12 @@ export function PluginStoreDetail({
         }
       })
       .catch(() => {
-        if (disclosureSeqRef.current !== seq || effectiveAuth.snapshot().epoch !== requestEpoch) return;
+        if (disclosureSeqRef.current !== seq || effectiveAuth.snapshot().epoch !== requestEpoch) {
+          return;
+        }
         setDisclosureState({ status: "error", slug });
       });
-  }, [effectiveAuth, slug]);
+  }, [effectiveAuth, enableMarketplaceDisclosure, slug]);
 
   useEffect(() => {
     loadDisclosure();
@@ -176,8 +202,21 @@ export function PluginStoreDetail({
   const showUseInChatCta = connected && Boolean(onAskInChat) && Boolean(firstPrompt);
   const showFloatingCta = showInstallCta || showUseInChatCta;
 
-  const activeDisclosure =
-    disclosureState.status !== "idle" && disclosureState.slug === slug ? disclosureState : null;
+  // 彻底隐藏无市场契约（status === "unavailable"）的灰色噪声条；
+  // 仅在 ready 时渲染透明披露卡，或在未安装且需要市场披露的插件出错/加载中展示骨架/重试条。
+  const visibleDisclosure =
+    enableMarketplaceDisclosure &&
+    disclosureState.status !== "idle" &&
+    disclosureState.slug === slug &&
+    (disclosureState.status === "ready" ||
+      (!connected && (disclosureState.status === "loading" || disclosureState.status === "error")))
+      ? disclosureState
+      : null;
+
+  const readyTools = connected && discoveredTools && discoveredTools.length > 0 ? discoveredTools : null;
+
+  const resolvedInstallingLabel =
+    installingLabel ?? (meta.instantInstall ? "正在启用…" : "正在安装…");
 
   const enableSwitchControl =
     showEnableToggle && onToggleEnabled ? (
@@ -250,7 +289,7 @@ export function PluginStoreDetail({
 
       {notice && <div className="mb-4">{notice}</div>}
 
-      {/* 头部品牌标识（对齐图 3：左侧 64px 大品牌图标 + 名称 + 开发者/状态胶囊） */}
+      {/* 头部品牌标识 */}
       <section className="flex items-center gap-4">
         <PluginBrandIcon
           slug={slug}
@@ -266,6 +305,11 @@ export function PluginStoreDetail({
             <span className="inline-flex items-center rounded-lg bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
               {meta.developer}
             </span>
+            {!connected && (meta.instantInstall || meta.badgeText) && (
+              <span className="inline-flex items-center rounded-lg bg-success-soft/85 px-2.5 py-0.5 text-caption font-medium text-success">
+                {meta.badgeText ?? "免配置"} · 即装即用
+              </span>
+            )}
             {resolvedStatusText && (
               <span className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-0.5 text-caption font-medium text-muted">
                 <StatusDot tone={resolvedStatusTone} />
@@ -318,8 +362,39 @@ export function PluginStoreDetail({
         </section>
       )}
 
-      {/* 🛡 安装前安全与能力透明披露（认证方式 / 读写权限与风险 / 允许域名 / 真实工具清单） */}
-      {activeDisclosure && (
+      {/* 🔧 已连接 Remote MCP 实测探测到的能力清单（清爽折叠列表） */}
+      {readyTools && (
+        <details
+          data-testid="plugin-discovered-tools"
+          open={readyTools.length <= DEFAULT_VISIBLE_TOOLS}
+          className="group mt-6 rounded-2xl border border-border bg-surface/80"
+        >
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-meta font-semibold text-fg select-none transition-colors hover:bg-hover/40 [&::-webkit-details-marker]:hidden">
+            <span className="flex items-center gap-2">
+              <Wrench size={15} strokeWidth={1.85} aria-hidden="true" className="text-accent" />
+              <span>已就绪能力（共 {readyTools.length} 项）</span>
+            </span>
+            <ChevronDown
+              size={15}
+              aria-hidden="true"
+              className="shrink-0 text-muted transition-transform duration-150 group-open:rotate-180"
+            />
+          </summary>
+          <ul className="max-h-64 divide-y divide-border/65 overflow-y-auto border-t border-border/75 px-4 py-1">
+            {readyTools.map((tool) => (
+              <li key={tool.name} className="flex flex-col gap-0.5 py-2.5">
+                <span className="font-mono text-caption font-semibold text-fg">{tool.name}</span>
+                {tool.description && (
+                  <p className="text-caption leading-relaxed text-muted">{tool.description}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      {/* 🛡 安装前安全与能力透明披露（仅社区市场含契约插件显示） */}
+      {visibleDisclosure && (
         <section
           data-testid="plugin-store-disclosure"
           aria-label="安全与能力披露"
@@ -330,12 +405,10 @@ export function PluginStoreDetail({
               <ShieldCheck size={16} strokeWidth={1.9} aria-hidden="true" className="text-fg" />
               <span>安全与能力披露</span>
             </h3>
-            {!connected && (
-              <span className="text-caption text-faint">安装前透明展示</span>
-            )}
+            {!connected && <span className="text-caption text-faint">安装前透明展示</span>}
           </div>
 
-          {activeDisclosure.status === "loading" ? (
+          {visibleDisclosure.status === "loading" ? (
             <div
               data-testid="plugin-disclosure-skeleton"
               aria-busy="true"
@@ -349,9 +422,9 @@ export function PluginStoreDetail({
               <div className="h-8 w-2/3 animate-pulse rounded-lg bg-skeleton/70" />
               <div className="h-14 animate-pulse rounded-xl bg-skeleton/70" />
             </div>
-          ) : activeDisclosure.status === "ready" ? (
+          ) : visibleDisclosure.status === "ready" ? (
             (() => {
-              const { disclosure } = activeDisclosure;
+              const { disclosure } = visibleDisclosure;
               const hasMoreTools = disclosure.tools.length > DEFAULT_VISIBLE_TOOLS;
               const visibleTools =
                 hasMoreTools && !toolsExpanded
@@ -527,32 +600,22 @@ export function PluginStoreDetail({
               data-testid="plugin-disclosure-fallback"
               className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-surface/60 px-4 py-3 text-caption text-muted"
             >
-              <span>
-                {activeDisclosure.status === "error"
-                  ? "暂未能获取该插件的认证方式、权限与工具清单，你可以继续安装，或稍后重试。"
-                  : "该插件暂未提供市场签名契约，安装与连接不受影响。"}
-              </span>
-              {activeDisclosure.status === "error" && (
-                <button
-                  type="button"
-                  onClick={loadDisclosure}
-                  className="shrink-0 rounded-md font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  重试
-                </button>
-              )}
+              <span>暂未能获取该插件的认证方式、权限与工具清单，你可以继续安装，或稍后重试。</span>
+              <button
+                type="button"
+                onClick={loadDisclosure}
+                className="shrink-0 rounded-md font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                重试
+              </button>
             </div>
           )}
         </section>
       )}
 
-      {/* 💡 试试这样问我（对齐图 3：纯白圆角卡 + 右侧 ↘ 箭头，点击直接发回对话） */}
+      {/* 💡 试试这样问我 */}
       {meta.samplePrompts.length > 0 && (
-        <section
-          data-testid="plugin-store-prompts"
-          aria-label="试试这样问我"
-          className="mt-7"
-        >
+        <section data-testid="plugin-store-prompts" aria-label="试试这样问我" className="mt-7">
           <h3 className="flex items-center gap-1.5 text-[15px] font-semibold text-fg">
             <Lightbulb size={16} strokeWidth={1.9} aria-hidden="true" className="text-fg" />
             <span>试试这样问我</span>
@@ -601,13 +664,14 @@ export function PluginStoreDetail({
         </section>
       )}
 
-      {/* 账号管理与技术权限折叠在次级区 */}
+      {/* 连接与账号管理（默认折叠收口，减少视觉噪音） */}
       {managementContent && (
         <details
-          open={connected}
-          className="oc-surface-card group mt-7 rounded-2xl"
+          data-testid="plugin-detail-management"
+          open={defaultManagementOpen}
+          className="group mt-7 rounded-2xl border border-border/80 bg-surface/65"
         >
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3.5 text-meta font-semibold text-fg select-none [&::-webkit-details-marker]:hidden">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-meta font-medium text-muted select-none transition-colors hover:text-fg [&::-webkit-details-marker]:hidden">
             <span>{managementHeading ?? (connected ? "账号与连接管理" : "高级配置与连接管理")}</span>
             <ChevronDown
               size={15}
@@ -615,27 +679,27 @@ export function PluginStoreDetail({
               className="shrink-0 text-muted transition-transform duration-150 group-open:rotate-180"
             />
           </summary>
-          <div className="border-t border-border px-4 pb-4 pt-3">{managementContent}</div>
+          <div className="border-t border-border/75 px-4 pb-4 pt-3">{managementContent}</div>
         </details>
       )}
 
       {technicalDisclosure && (
-        <details className="group mt-3.5 rounded-2xl border border-border bg-surface/60">
+        <details className="group mt-3 rounded-2xl border border-border/70 bg-surface/50">
           <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-meta font-medium text-muted select-none transition-colors hover:text-fg [&::-webkit-details-marker]:hidden">
-            <span>查看连接方式与权限说明</span>
+            <span>服务来源与安全说明</span>
             <ChevronDown
               size={15}
               aria-hidden="true"
               className="shrink-0 text-muted transition-transform duration-150 group-open:rotate-180"
             />
           </summary>
-          <div className="border-t border-border px-4 pb-4 pt-3 text-meta text-muted">
+          <div className="border-t border-border/70 px-4 pb-4 pt-3 text-meta text-muted">
             {technicalDisclosure}
           </div>
         </details>
       )}
 
-      {/* 吸底全宽深色主按钮（对齐图 3） */}
+      {/* 吸底全宽深色主按钮 */}
       {showFloatingCta && (
         <div
           data-testid="plugin-detail-cta"
@@ -651,7 +715,7 @@ export function PluginStoreDetail({
               {installing && <Loader2 size={16} className="animate-spin" aria-hidden="true" />}
               <span>
                 {installing
-                  ? "正在安装…"
+                  ? resolvedInstallingLabel
                   : (primaryActionLabel ?? meta.connectActionLabel ?? "安装并连接")}
               </span>
             </button>

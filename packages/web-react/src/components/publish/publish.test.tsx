@@ -517,7 +517,8 @@ describe("CommunityPublishModal 统一发布面板", () => {
     expect(await screen.findByText("已提交社区技能审核")).toBeInTheDocument();
   });
 
-  test("Connector 模式：支持跳转 OpenAPI 导入、填入标准模板与提交 publishMarketplaceConnector", async () => {
+  test("Connector 模式：首屏突出 AI 帮我生成并发布，手写 JSON 默认折叠，展开后支持填模板与提交", async () => {
+    const onAskInChat = vi.fn();
     const onOpenApiImport = vi.fn();
     const onOpenChange = vi.fn();
     const okResult: MarketplacePublishResult = {
@@ -536,18 +537,32 @@ describe("CommunityPublishModal 统一发布面板", () => {
           onOpenChange={onOpenChange}
           auth={auth}
           kind="connector"
+          onAskInChat={onAskInChat}
           onOpenApiImport={onOpenApiImport}
         />
       </ToastProvider>,
     );
 
-    expect(screen.getByText(/Remote MCP 仅限个人远程连接/)).toBeInTheDocument();
+    // 首屏突出展示 Agent-first 发布卡片
+    expect(screen.getByTestId("connector-publish-ai-card")).toHaveTextContent("不需要手写 JSON");
+    fireEvent.click(screen.getByTestId("connector-publish-ai-assist"));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("oc-market plugin prepare"));
 
-    fireEvent.click(screen.getByRole("button", { name: "导入 OpenAPI 3.x 自动生成（推荐）" }));
+    onOpenChange.mockClear();
+    fireEvent.click(screen.getByTestId("connector-publish-openapi-import"));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(onOpenApiImport).toHaveBeenCalledTimes(1);
 
-    // 填入模板并提交
+    // 手动填写底层规格 JSON 默认折叠
+    const manualDetails = screen.getByTestId("connector-manual-publish-details");
+    expect(manualDetails).not.toHaveAttribute("open");
+    expect(screen.queryByRole("button", { name: "提交社区审核" })).not.toBeInTheDocument();
+
+    // 展开手动规格区域后可填模板并提交
+    fireEvent.click(screen.getByText("手动填写底层规格 JSON（高级）"));
+    expect(manualDetails).toHaveAttribute("open");
+
     fireEvent.click(screen.getByRole("button", { name: "填入标准示例模板" }));
     fireEvent.change(screen.getByLabelText("社区分类"), { target: { value: "daily-tools" } });
     fireEvent.change(screen.getByLabelText(/适用场景/), {
@@ -564,6 +579,57 @@ describe("CommunityPublishModal 统一发布面板", () => {
       spec: CONNECTOR_SPEC_TEMPLATE.spec,
       securityDecision: CONNECTOR_SPEC_TEMPLATE.securityDecision,
     });
+  });
+
+  test("Connector 修订重发模式（revisionOf）：默认展开手动规格区以便直接修订", async () => {
+    getMyPublishDraft.mockResolvedValue({
+      versionId: "601",
+      slug: "acme-connector",
+      kind: "connector",
+      version: "1.0.0",
+      name: "Acme 插件",
+      description: "查询 Acme 数据",
+      tags: ["API"],
+      status: "rejected",
+      reviewNote: "请补充只读探针",
+      createdAt: "2026-12-01T10:00:00Z",
+      isCurrent: false,
+      listingState: "rejected",
+      rawArtifact: JSON.stringify(CONNECTOR_SPEC_TEMPLATE.spec),
+      rawSkillMd: null,
+      manifest: null,
+      rawBundle: null,
+      benchmark: null,
+      category: "coding-dev",
+      useCases: ["查询 Acme 业务资源"],
+      outcomeExamples: [],
+      humanMd: "",
+    });
+
+    render(
+      <ToastProvider>
+        <CommunityPublishModal
+          open
+          onOpenChange={() => {}}
+          auth={auth}
+          kind="connector"
+          revisionOf={row({
+            versionId: "601",
+            slug: "acme-connector",
+            kind: "connector",
+            version: "1.0.0",
+            name: "Acme 插件",
+            status: "rejected",
+            reviewNote: "请补充只读探针",
+          })}
+        />
+      </ToastProvider>,
+    );
+
+    const manualDetails = screen.getByTestId("connector-manual-publish-details");
+    expect(manualDetails).toHaveAttribute("open");
+    expect(screen.getByRole("button", { name: "提交社区审核" })).toBeInTheDocument();
+    await waitFor(() => expect(getMyPublishDraft).toHaveBeenCalledWith(auth, "601"));
   });
 
   test("修订重发模式（revisionOf）：自动拉取草稿回填并递增 patch 版本", async () => {

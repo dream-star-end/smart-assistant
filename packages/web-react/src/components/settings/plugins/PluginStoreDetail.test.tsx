@@ -21,7 +21,7 @@ const SAMPLE_META: PluginStoreMeta = {
   tagline: "检索频道消息并发送团队通知",
   description: "连接 Slack 工作区，协助整理频道摘要与发送通知。",
   developer: "社区插件",
-  section: "office",
+  section: "daily-work",
   brandKey: "generic",
   heroTheme: "sky",
   capabilities: ["频道检索", "消息发送"],
@@ -322,5 +322,76 @@ describe("PluginStoreDetail & Plug-P2 polish", () => {
     expect(css).toContain("background-color: var(--success);");
     expect(css).not.toContain("#10b981");
     expect(css).not.toContain("oc-plugin-hero-grad-");
+  });
+
+  test("无市场契约（unavailable）与禁用市场披露时彻底隐藏灰色噪声条，已连接 MCP 展示已就绪能力折叠列表", async () => {
+    const detailSpy = vi.spyOn(api, "getMarketplaceDetail").mockResolvedValue(
+      makeMarketplaceDetail({
+        slug: "context7",
+        connectorContract: null,
+      }),
+    );
+
+    const { unmount } = render(
+      <PluginStoreDetail
+        slug="context7"
+        auth={auth}
+        meta={{
+          ...SAMPLE_META,
+          slug: "context7",
+          displayName: "Context7",
+          section: "dev-docs",
+          instantInstall: true,
+          badgeText: "免配置",
+        }}
+        description="实时查上万开源库最新官方文档"
+        connected={false}
+        enabled={true}
+        onBack={() => {}}
+      />,
+    );
+
+    await waitFor(() => expect(detailSpy).toHaveBeenCalledWith(auth, "context7"));
+    await waitFor(() =>
+      expect(screen.queryByTestId("plugin-store-disclosure")).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/暂未提供市场签名契约/)).not.toBeInTheDocument();
+    unmount();
+
+    detailSpy.mockClear();
+    render(
+      <PluginStoreDetail
+        slug="context7"
+        auth={auth}
+        enableMarketplaceDisclosure={false}
+        discoveredTools={[
+          { name: "resolve-library-id", description: "解析开源库标识" },
+          { name: "get-library-docs", description: "拉取指定版本最新官方文档" },
+        ]}
+        meta={{
+          ...SAMPLE_META,
+          slug: "context7",
+          displayName: "Context7",
+          section: "dev-docs",
+          instantInstall: true,
+        }}
+        description="实时查上万开源库最新官方文档"
+        connected={true}
+        enabled={true}
+        managementContent={<div>内部管理内容</div>}
+        onBack={() => {}}
+      />,
+    );
+
+    expect(detailSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("plugin-store-disclosure")).not.toBeInTheDocument();
+
+    const toolsBox = screen.getByTestId("plugin-discovered-tools");
+    expect(toolsBox).toHaveTextContent("已就绪能力（共 2 项）");
+    expect(toolsBox).toHaveTextContent("resolve-library-id");
+    expect(toolsBox).toHaveTextContent("拉取指定版本最新官方文档");
+
+    const mgmtDetails = screen.getByTestId("plugin-detail-management");
+    expect(mgmtDetails).not.toHaveAttribute("open");
   });
 });

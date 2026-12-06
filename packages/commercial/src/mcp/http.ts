@@ -12,6 +12,8 @@
  *
  * Container internal proxy routes (`/v3/mcp/*`):
  *   GET    /v3/mcp/servers
+ *   POST   /v3/mcp/servers
+ *   POST   /v3/mcp/servers/probe
  *   POST   /v3/mcp/servers/:slug/call
  */
 
@@ -37,7 +39,11 @@ import {
   RemoteMcpError,
   type RemoteMcpTransport,
 } from './remoteMcpClient.js'
-import { type RemoteMcpService, defaultRemoteMcpService } from './remoteMcpService.js'
+import {
+  type RemoteMcpServerView,
+  type RemoteMcpService,
+  defaultRemoteMcpService,
+} from './remoteMcpService.js'
 
 export const REMOTE_MCP_INTERNAL_PREFIX = '/v3/mcp/'
 
@@ -142,7 +148,9 @@ function parseUpdateBody(body: Record<string, unknown>) {
   }
 }
 
-export function createRemoteMcpRouteDispatcher(service: RemoteMcpService = defaultRemoteMcpService) {
+export function createRemoteMcpRouteDispatcher(
+  service: RemoteMcpService = defaultRemoteMcpService,
+) {
   return async function dispatchRemoteMcpRoute(
     req: IncomingMessage,
     res: ServerResponse,
@@ -160,8 +168,7 @@ export function createRemoteMcpRouteDispatcher(service: RemoteMcpService = defau
     const user = await requireAuth(req, deps.jwtSecret)
     const userId = Number(user.id)
 
-    const rest =
-      pathname === '/api/mcp/servers' ? '' : pathname.slice('/api/mcp/servers/'.length)
+    const rest = pathname === '/api/mcp/servers' ? '' : pathname.slice('/api/mcp/servers/'.length)
     const segs = rest === '' ? [] : rest.split('/').map((s) => decodeURIComponent(s))
 
     try {
@@ -265,6 +272,46 @@ export type RemoteMcpInternalHandler = (
   ctx: { hostUuid: string; boundIp: string },
 ) => Promise<void>
 
+function hasNonEmptyCredentialField(raw: unknown): boolean {
+  if (raw === undefined || raw === null) return false
+  if (typeof raw === 'string') return raw.trim().length > 0
+  if (Array.isArray(raw)) return raw.length > 0
+  if (typeof raw === 'object') return Object.keys(raw as Record<string, unknown>).length > 0
+  return Boolean(raw)
+}
+
+function assertNoContainerCredentials(body: Record<string, unknown>, mode: 'probe' | 'add'): void {
+  const hasNonNoneAuthType =
+    body.authType !== undefined &&
+    body.authType !== null &&
+    body.authType !== '' &&
+    body.authType !== 'none'
+  if (
+    hasNonEmptyCredentialField(body.bearerToken) ||
+    hasNonEmptyCredentialField(body.headers) ||
+    hasNonEmptyCredentialField(body.queryParams) ||
+    hasNonNoneAuthType
+  ) {
+    const verb = mode === 'probe' ? '探测' : '挂载'
+    throw new HttpError(
+      400,
+      'BAD_REQUEST',
+      `容器内仅支持${verb}免鉴权公开 MCP，含密钥的服务请让用户在插件页安全输入，严禁在对话中传输密钥`,
+    )
+  }
+}
+
+function toContainerSafeSummary(server: RemoteMcpServerView) {
+  return {
+    slug: server.slug,
+    name: server.name,
+    transport: server.transport,
+    toolCount: server.toolCount,
+    tools: server.tools,
+    lastProbedAt: server.lastProbedAt,
+  }
+}
+
 export function makeRemoteMcpInternalHandler(
   deps: RemoteMcpInternalDeps,
 ): RemoteMcpInternalHandler {
@@ -298,12 +345,68 @@ export function makeRemoteMcpInternalHandler(
       }
 
       // GET /v3/mcp/servers — enabled servers + tool definitions only (never credentials)
+      // POST /v3/mcp/servers — mount an unauthenticated public Remote MCP server (auto-probed, rollback on failure)
       if (pathname === '/v3/mcp/servers') {
-        if (method !== 'GET') {
-          throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'GET only')
+        if (method === 'GET') {
+          const servers = await service.listEnabledForContainer(userId)
+          sendJson(res, 200, { servers })
+          return
         }
-        const servers = await service.listEnabledForContainer(userId)
-        sendJson(res, 200, { servers })
+        if (method === 'POST') {
+          const body = await readJsonObject(req, MAX_BROWSER_BODY_BYTES)
+          assertNoContainerCredentials(body, 'add')
+          const created = await service.createServer(userId, {
+            name: typeof body.name === 'string' ? body.name : '',
+            slug: typeof body.slug === 'string' ? body.slug : undefined,
+            url: typeof body.url === 'string' ? body.url : '',
+            transport: body.transport as RemoteMcpTransport | undefined,
+            authType: 'none',
+            enabled: true,
+            autoProbe: true,
+          })
+          if (created.server.lastProbeError || !created.probe) {
+            const probeErrMsg =
+              created.server.lastProbeError || 'Remote MCP server probe failed during registration'
+            try {
+              await service.deleteServer(userId, created.server.id)
+            } catch (rollbackErr) {
+              log.warn('container_mcp_add_rollback_failed', {
+                serverId: created.server.id,
+                err: rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
+              })
+            }
+            throw new HttpError(
+              502,
+              'PROBE_FAILED',
+              `MCP 服务探测失败，已自动回滚取消挂载：${probeErrMsg}`,
+            )
+          }
+          sendJson(res, 201, {
+            ok: true,
+            server: toContainerSafeSummary(created.server),
+            probe: created.probe,
+          })
+          return
+        }
+        throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'GET or POST only')
+      }
+
+      // POST /v3/mcp/servers/probe — probe an unauthenticated public Remote MCP URL via Master SSRF guards
+      if (pathname === '/v3/mcp/servers/probe') {
+        if (method !== 'POST') {
+          throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'POST only')
+        }
+        const body = await readJsonObject(req, MAX_BROWSER_BODY_BYTES)
+        assertNoContainerCredentials(body, 'probe')
+        const probe = await service.probePreview(
+          {
+            url: typeof body.url === 'string' ? body.url : '',
+            transport: body.transport as RemoteMcpTransport | undefined,
+            authType: 'none',
+          },
+          userId,
+        )
+        sendJson(res, 200, { ok: true, probe })
         return
       }
 
@@ -321,11 +424,7 @@ export function makeRemoteMcpInternalHandler(
         }
         const body = await readJsonObject(req, MAX_INTERNAL_CALL_BODY_BYTES)
         const toolName =
-          typeof body.tool === 'string'
-            ? body.tool
-            : typeof body.name === 'string'
-              ? body.name
-              : ''
+          typeof body.tool === 'string' ? body.tool : typeof body.name === 'string' ? body.name : ''
         if (!toolName.trim()) {
           throw new HttpError(400, 'BAD_REQUEST', 'tool name is required')
         }

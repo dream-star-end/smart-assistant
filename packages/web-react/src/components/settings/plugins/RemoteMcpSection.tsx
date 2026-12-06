@@ -1,5 +1,4 @@
 import {
-  Check,
   ChevronDown,
   ChevronUp,
   FileCode2,
@@ -11,20 +10,11 @@ import {
   Trash2,
   Wrench,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type RemoteMcpServerView, remoteMcpApi } from "../../../lib/remoteMcpApi";
-import {
-  REMOTE_MCP_PRESETS,
-  REMOTE_MCP_PRESET_CATEGORIES,
-  type RemoteMcpPreset,
-  type RemoteMcpPresetAuthMode,
-  type RemoteMcpPresetCategory,
-  findMatchingServerForPreset,
-  maskSensitiveRemoteMcpUrl,
-  matchesRemoteMcpPresetSearch,
-} from "../../../lib/remoteMcpPresets";
+import { maskSensitiveRemoteMcpUrl } from "../../../lib/remoteMcpPresets";
 import type { AuthSession } from "../../../lib/types";
-import { Alert, Badge, Button, Chip, StatusDot, Switch, useConfirm, useToast } from "../../ui";
+import { Alert, Badge, Button, StatusDot, Switch, useConfirm, useToast } from "../../ui";
 import { OpenApiImportModal } from "./OpenApiImportModal";
 import { RemoteMcpModal } from "./RemoteMcpModal";
 import { errText } from "./shared";
@@ -47,13 +37,6 @@ export interface RemoteMcpSectionProps {
 const AUTH_BADGE_LABEL: Record<RemoteMcpServerView["authType"], string> = {
   none: "无鉴权",
   bearer: "Bearer",
-  headers: "Headers",
-};
-
-const PRESET_AUTH_LABEL: Record<RemoteMcpPresetAuthMode, string> = {
-  none: "免鉴权",
-  bearer: "Bearer",
-  "query-param": "Query Key",
   headers: "Headers",
 };
 
@@ -89,8 +72,6 @@ export function RemoteMcpSection({
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<RemoteMcpServerView | null>(null);
-  const [selectedPreset, setSelectedPreset] = useState<RemoteMcpPreset | null>(null);
-  const [presetCategory, setPresetCategory] = useState<RemoteMcpPresetCategory | "all">("all");
   const [openApiOpen, setOpenApiOpen] = useState(false);
 
   const onServersChangeRef = useRef(onServersChange);
@@ -131,7 +112,6 @@ export function RemoteMcpSection({
     if (!target) return;
     handledEditIdRef.current = externalEditingServerId;
     setEditing(target);
-    setSelectedPreset(null);
     setModalOpen(true);
     onExternalEditingServerConsumed?.();
   }, [externalEditingServerId, servers, onExternalEditingServerConsumed]);
@@ -139,7 +119,6 @@ export function RemoteMcpSection({
   useEffect(() => {
     if (externalAddOpen) {
       setEditing(null);
-      setSelectedPreset(null);
       setModalOpen(true);
     }
   }, [externalAddOpen]);
@@ -153,7 +132,6 @@ export function RemoteMcpSection({
   const closeMcpModal = () => {
     setModalOpen(false);
     setEditing(null);
-    setSelectedPreset(null);
     onExternalAddOpenChange?.(false);
   };
 
@@ -230,31 +208,17 @@ export function RemoteMcpSection({
       .includes(needle);
   });
 
-  const visiblePresets = useMemo(() => {
-    return REMOTE_MCP_PRESETS.filter((preset) => {
-      if (needle) {
-        return matchesRemoteMcpPresetSearch(preset, needle);
-      }
-      if (presetCategory !== "all" && preset.category !== presetCategory) {
-        return false;
-      }
-      return true;
-    });
-  }, [needle, presetCategory]);
-
   return (
     <section
       data-testid="remote-mcp-section"
-      aria-label="自定义插件（MCP）"
+      aria-label="自定义 MCP 服务"
       className="rounded-2xl border border-border bg-surface p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <Server size={16} className="shrink-0 text-accent" aria-hidden="true" />
-            <h3 className="text-section font-semibold text-fg">
-              自定义插件（MCP）
-            </h3>
+            <h3 className="text-section font-semibold text-fg">自定义 MCP 服务</h3>
             {servers.length > 0 && (
               <Badge tone="neutral" size="sm">
                 {servers.length}
@@ -262,7 +226,7 @@ export function RemoteMcpSection({
             )}
           </div>
           <p className="mt-0.5 text-meta text-muted">
-            直连任意 Streamable HTTP / SSE 远程 MCP 服务，自动发现工具；凭据仅留服务端加密托管。
+            已挂载的远程 MCP 服务可在此启停、重测或编辑；凭据仅留服务端加密托管。
           </p>
         </div>
 
@@ -282,12 +246,11 @@ export function RemoteMcpSection({
             data-testid="add-remote-mcp-btn"
             onClick={() => {
               setEditing(null);
-              setSelectedPreset(null);
               setModalOpen(true);
             }}
           >
             <Plus size={14} aria-hidden="true" />
-            <span>添加 MCP 服务</span>
+            <span>添加 MCP</span>
           </Button>
         </div>
       </div>
@@ -311,7 +274,7 @@ export function RemoteMcpSection({
       {loaded && visibleServers.length > 0 && (
         <ul
           data-testid="remote-mcp-server-list"
-          className="mt-3.5 grid grid-cols-1 gap-3 md:grid-cols-2"
+          className="mt-3.5 flex flex-col gap-2.5"
         >
           {visibleServers.map((srv) => {
             const expanded = expandedId === srv.id;
@@ -324,7 +287,7 @@ export function RemoteMcpSection({
               <li
                 key={srv.id}
                 data-remote-mcp-card={srv.slug}
-                className="flex flex-col gap-2.5 rounded-xl border border-border/80 bg-bg/50 p-3.5"
+                className="flex flex-col gap-2.5 rounded-xl border border-border/80 bg-bg/45 p-3.5"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
@@ -412,7 +375,6 @@ export function RemoteMcpSection({
                       aria-label={`编辑「${srv.name}」`}
                       onClick={() => {
                         setEditing(srv);
-                        setSelectedPreset(null);
                         setModalOpen(true);
                       }}
                     >
@@ -448,129 +410,8 @@ export function RemoteMcpSection({
       )}
 
       {loaded && servers.length === 0 && !needle && !loadError && (
-        <div className="mt-3 rounded-xl border border-dashed border-border/80 px-3.5 py-3 text-meta text-muted">
-          {connectedOnly
-            ? "尚未接入自定义插件（MCP）。可切换到全部插件查看国内快捷模板，或点击右上角「+ 添加 MCP 服务」/「导入 OpenAPI」。"
-            : "尚未添加自定义插件（MCP）。可直接从下方国内快捷模板一键接入，或点击右上角「+ 添加 MCP 服务」自定义挂载 /「导入 OpenAPI」生成插件配置。"}
-        </div>
-      )}
-
-      {!connectedOnly && (
-        <div
-          data-testid="remote-mcp-presets"
-          className="mt-4 border-t border-border/70 pt-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h4 className="text-body font-semibold text-fg">国内生态 MCP 快捷模板</h4>
-              <p className="text-caption text-muted">
-                精选阿里云百炼、魔搭广场与国内官方远程 MCP，点选自动预填端点与鉴权指引
-              </p>
-            </div>
-            {!needle && (
-              <div
-                role="group"
-                aria-label="MCP 快捷模板分类"
-                className="flex flex-wrap items-center gap-1.5"
-              >
-                <Chip
-                  size="sm"
-                  selected={presetCategory === "all"}
-                  onClick={() => setPresetCategory("all")}
-                >
-                  全部
-                </Chip>
-                {REMOTE_MCP_PRESET_CATEGORIES.map((cat) => (
-                  <Chip
-                    key={cat.id}
-                    size="sm"
-                    selected={presetCategory === cat.id}
-                    onClick={() => setPresetCategory(cat.id)}
-                  >
-                    {cat.label}
-                  </Chip>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {visiblePresets.length === 0 ? (
-            <div className="mt-3 rounded-xl border border-dashed border-border/80 px-3.5 py-3 text-caption text-muted">
-              未找到匹配的国内 MCP 快捷模板。
-            </div>
-          ) : (
-            <ul className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
-              {visiblePresets.map((preset) => {
-                const matched = findMatchingServerForPreset(preset, servers);
-                return (
-                  <li
-                    key={preset.slug}
-                    data-remote-mcp-preset={preset.slug}
-                    className="flex flex-col justify-between gap-2.5 rounded-xl border border-border/80 bg-bg/50 p-3 transition-colors hover:border-border"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="shrink-0 rounded-md border border-border/70 bg-surface px-1.5 py-0.5 text-caption font-medium text-muted">
-                          {preset.vendorBadge}
-                        </span>
-                        <span
-                          title={preset.name}
-                          className="truncate text-body font-medium text-fg"
-                        >
-                          {preset.name}
-                        </span>
-                      </div>
-                      <p
-                        title={preset.summary}
-                        className="mt-1 line-clamp-1 text-caption text-muted"
-                      >
-                        {preset.summary}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <Badge tone="neutral" size="sm">
-                          {preset.transport === "sse" ? "SSE" : "HTTP"}
-                        </Badge>
-                        <Badge tone="neutral" size="sm">
-                          {PRESET_AUTH_LABEL[preset.authMode]}
-                        </Badge>
-                      </div>
-                      {matched ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          aria-label={`已接入 ${preset.name}`}
-                          onClick={() => {
-                            setEditing(matched);
-                            setSelectedPreset(null);
-                            setModalOpen(true);
-                          }}
-                        >
-                          <Check size={13} className="text-success" aria-hidden="true" />
-                          <span>已接入</span>
-                        </Button>
-                      ) : (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          aria-label={`接入 ${preset.name}`}
-                          onClick={() => {
-                            setEditing(null);
-                            setSelectedPreset(preset);
-                            setModalOpen(true);
-                          }}
-                        >
-                          <span>接入</span>
-                        </Button>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+        <div className="mt-3 rounded-xl border border-dashed border-border/80 bg-bg/35 px-3.5 py-3 text-meta text-muted">
+          尚未添加自定义 MCP 服务。点击右上角「添加 MCP」粘贴地址或 JSON 即可接入，或「导入 OpenAPI」生成社区插件。
         </div>
       )}
 
@@ -578,7 +419,6 @@ export function RemoteMcpSection({
         auth={auth}
         open={modalOpen}
         editing={editing}
-        preset={selectedPreset}
         onClose={closeMcpModal}
         onSaved={(saved) => {
           const current = serversRef.current;

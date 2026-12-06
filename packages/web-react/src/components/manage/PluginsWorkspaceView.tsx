@@ -1,4 +1,15 @@
-import { CircleHelp, Plug, Search, SlidersHorizontal, X } from "lucide-react";
+import {
+  ChevronDown,
+  CircleHelp,
+  Link2,
+  Plug,
+  Plus,
+  Rocket,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from "lucide-react";
 import {
   type ComponentProps,
   type ComponentType,
@@ -6,12 +17,18 @@ import {
   useEffect,
   useState,
 } from "react";
+import type { PluginAiAssistMode } from "../../lib/chatCreateTemplates";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import type { ConnectorsTab as ConnectorsTabComponent } from "../settings/ConnectorsTab";
 import {
   Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   EmptyState,
   HeaderSlotProvider,
   IconButton,
@@ -41,9 +58,9 @@ export interface PluginsWorkspaceViewProps {
 }
 
 /**
- * 独立 `/plugins` 消费级插件商店全屏工作区（与「技能」「专家」视觉语言完全统一）：
- * - 顶栏：页面标题「插件」+ 胶囊搜索框 + 「开发者配置」按钮（Remote MCP / OpenAPI / 社区发布 / 对话创建）+ 帮助钮；
- * - 主体：注入 `ConnectorsTab`（layout="workspace"），承载「我的插件」独立入口卡与二级视图、分类推荐流、社区插件一键直装及图 3 风格详情页。
+ * 独立 `/plugins` 消费级插件工作区（与「技能」「专家」视觉语言完全统一）：
+ * - 顶栏：页面标题「插件」+ 胶囊搜索框 + 主按钮「+ 添加插件」下拉菜单（AI 帮我接入 / AI 帮我发布 / 粘贴 MCP / 高级管理）+ 帮助钮；
+ * - 主体：注入 `ConnectorsTab`（layout="workspace"），承载「我的插件」独立入口卡、即装即用精选流、AI 轻弹窗与精简详情页。
  */
 export function PluginsWorkspaceView({
   auth,
@@ -60,6 +77,8 @@ export function PluginsWorkspaceView({
 }: PluginsWorkspaceViewProps) {
   const [search, setSearch] = useState("");
   const [myPluginsView, setMyPluginsView] = useState(false);
+  const [aiAssistMode, setAiAssistMode] = useState<PluginAiAssistMode | null>(null);
+  const [quickMcpModalOpen, setQuickMcpModalOpen] = useState(false);
   const [developerDrawerOpen, setDeveloperDrawerOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailHeaderSlot, setDetailHeaderSlot] = useState<HTMLDivElement | null>(null);
@@ -137,19 +156,102 @@ export function PluginsWorkspaceView({
           )}
 
           {auth && (
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="plugins-developer-settings-trigger"
-              onClick={() => setDeveloperDrawerOpen(true)}
-              className={cn(
-                "shrink-0 gap-1.5 rounded-full px-3",
-                detailOpen && "hidden sm:inline-flex",
-              )}
-            >
-              <SlidersHorizontal size={14} strokeWidth={1.75} aria-hidden="true" />
-              <span>开发者配置</span>
-            </Button>
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  data-testid="plugins-add-menu-trigger"
+                  className={cn(
+                    "shrink-0 gap-1.5 rounded-xl px-3",
+                    detailOpen && "hidden sm:inline-flex",
+                  )}
+                >
+                  <Plus size={14} strokeWidth={2.1} aria-hidden="true" />
+                  <span>添加插件</span>
+                  <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-[17rem]">
+                <DropdownMenuItem
+                  data-testid="plugins-menu-ai-connect"
+                  className="items-start py-2.5"
+                  onSelect={() => setAiAssistMode("connect")}
+                >
+                  <Sparkles
+                    size={15}
+                    strokeWidth={1.85}
+                    aria-hidden="true"
+                    className="mt-0.5 text-accent"
+                  />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="flex items-center gap-1.5 font-medium text-fg">
+                      <span>AI 帮我接入插件</span>
+                      <span className="rounded-md bg-accent/12 px-1.5 py-0.5 text-micro font-semibold text-accent">
+                        推荐
+                      </span>
+                    </span>
+                    <span className="text-caption font-normal text-muted">
+                      说一句话，助手自动查找并配置
+                    </span>
+                  </span>
+                </DropdownMenuItem>
+
+                <DropdownMenuItem
+                  data-testid="plugins-menu-ai-publish"
+                  className="items-start py-2.5"
+                  onSelect={() => setAiAssistMode("publish")}
+                >
+                  <Rocket
+                    size={15}
+                    strokeWidth={1.85}
+                    aria-hidden="true"
+                    className="mt-0.5 text-accent"
+                  />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="font-medium text-fg">AI 帮我发布到社区</span>
+                    <span className="text-caption font-normal text-muted">
+                      自动生成配置、校验权限并提交
+                    </span>
+                  </span>
+                </DropdownMenuItem>
+
+                <DropdownMenuSeparator />
+
+                <DropdownMenuItem
+                  data-testid="plugins-menu-paste-mcp"
+                  className="items-start py-2"
+                  onSelect={() => setQuickMcpModalOpen(true)}
+                >
+                  <Link2 size={15} strokeWidth={1.8} aria-hidden="true" className="mt-0.5" />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="font-medium text-fg">粘贴 MCP 地址或配置</span>
+                    <span className="text-caption font-normal text-muted">
+                      已有链接或 JSON，10 秒直连
+                    </span>
+                  </span>
+                </DropdownMenuItem>
+
+                <DropdownMenuItem
+                  data-testid="plugins-menu-advanced-manage"
+                  className="items-start py-2"
+                  onSelect={() => setDeveloperDrawerOpen(true)}
+                >
+                  <SlidersHorizontal
+                    size={15}
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                    className="mt-0.5"
+                  />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="font-medium text-fg">高级管理与发布记录</span>
+                    <span className="text-caption font-normal text-muted">
+                      自定义 MCP、OpenAPI 与审核状态
+                    </span>
+                  </span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
 
           {onOpenHelp && (
@@ -203,7 +305,7 @@ export function PluginsWorkspaceView({
           <EmptyState
             icon={Plug}
             title="登录后即可探索和连接插件"
-            hint="连接飞书、邮箱、高德地图、GitHub 等常用服务，让助手直接在对话中帮你办实事。"
+            hint="一键启用文档、搜索、科研与地图等成熟插件，让助手直接在对话中帮你办实事。"
             action={
               onRequireLogin ? (
                 <Button variant="primary" size="sm" onClick={onRequireLogin}>
@@ -229,6 +331,10 @@ export function PluginsWorkspaceView({
             autoAuthorizePluginSlug={autoAuthorizePluginSlug}
             onAutoAuthorizeConsumed={onAutoAuthorizeConsumed}
             onAskInChat={onAskInChat}
+            aiAssistMode={aiAssistMode}
+            onAiAssistModeChange={setAiAssistMode}
+            quickMcpModalOpen={quickMcpModalOpen}
+            onQuickMcpModalOpenChange={setQuickMcpModalOpen}
             developerDrawerOpen={developerDrawerOpen}
             onDeveloperDrawerOpenChange={setDeveloperDrawerOpen}
             onDetailOpenChange={setDetailOpen}

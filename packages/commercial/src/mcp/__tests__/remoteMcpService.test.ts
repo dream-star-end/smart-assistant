@@ -214,10 +214,7 @@ function makeMemoryPool(): { pool: RemoteMcpQueryPool; rows: RemoteMcpServerRow[
   return { pool, rows }
 }
 
-function makeFakeMcpFetch(
-  seenHeaders: Array<Record<string, string>>,
-  seenUrls?: string[],
-) {
+function makeFakeMcpFetch(seenHeaders: Array<Record<string, string>>, seenUrls?: string[]) {
   return async (url: string, init: Record<string, unknown>): Promise<Response> => {
     const headers = (init.headers ?? {}) as Record<string, string>
     seenHeaders.push(headers)
@@ -590,7 +587,10 @@ describe('RemoteMcpService & Internal Proxy', () => {
 
     // Container view exposes zero credential keys
     const containerList = await svc.listEnabledForContainer(301)
-    assert.equal('queryParamKeys' in (containerList[0] as unknown as Record<string, unknown>), false)
+    assert.equal(
+      'queryParamKeys' in (containerList[0] as unknown as Record<string, unknown>),
+      false,
+    )
   })
 
   test('browser HTTP routes forward queryParams on create, probe-preview, and update and reject invalid shapes', async () => {
@@ -769,7 +769,11 @@ describe('RemoteMcpService & Internal Proxy', () => {
     assert.ok(fetchCalls > 0)
     assert.ok(brokenAgain.lastProbeError, 'failed re-probe must write new lastProbeError')
     assert.notEqual(brokenAgain.lastProbeError, created.server.lastProbeError)
-    assert.equal(brokenAgain.toolCount, 0, 'stale tools snapshot must be cleared on credential change')
+    assert.equal(
+      brokenAgain.toolCount,
+      0,
+      'stale tools snapshot must be cleared on credential change',
+    )
 
     // 5. Explicit autoProbe: false still clears stale lastProbeError without probing upstream
     fetchCalls = 0
@@ -907,5 +911,316 @@ describe('RemoteMcpService & Internal Proxy', () => {
     assert.equal(status, 200)
     assert.equal(JSON.parse(payload).ok, true)
     assert.equal(seenHeaders[0]?.Authorization, 'Bearer saved-secret-bearer-token')
+  })
+
+  test('container internal proxy: POST /v3/mcp/servers/probe succeeds, enforces SSRF, and ignores serverId', async () => {
+    const { pool } = makeMemoryPool()
+    const seenHeaders: Array<Record<string, string>> = []
+    const seenUrls: string[] = []
+    const svc = new RemoteMcpService({
+      pool,
+      env: TEST_ENV,
+      clientDeps: {
+        resolver: PUBLIC_DNS,
+        fetchImpl: makeFakeMcpFetch(seenHeaders, seenUrls),
+      },
+    })
+
+    // Seed a credentialed server to ensure container probe can NEVER reuse its stored credentials via serverId
+    const secretSrv = await svc.createServer(88, {
+      name: 'Private Secret MCP',
+      url: 'https://private.example.com/mcp',
+      authType: 'bearer',
+      bearerToken: 'do-not-leak-via-container-probe',
+      autoProbe: false,
+    })
+
+    const secretHex = 'c'.repeat(64)
+    const secretHash = hashSecret(secretHex)
+    const identityRepo: ContainerIdentityRepo = {
+      async findActiveByHostAndBoundIp(hostUuid, boundIp) {
+        if (hostUuid === 'host-2' && boundIp === '172.30.0.20') {
+          return {
+            id: 9,
+            user_id: 88,
+            host_uuid: 'host-2',
+            bound_ip: '172.30.0.20',
+            secret_hash: secretHash,
+          }
+        }
+        return null
+      },
+    }
+    const handler = makeRemoteMcpInternalHandler({ identityRepo, service: svc })
+    const validAuth = `Bearer oc-v3.9.${secretHex}`
+
+    const invoke = async (
+      method: string,
+      url: string,
+      authHeader?: string,
+      body?: unknown,
+    ): Promise<{ status: number; body: Record<string, unknown> }> => {
+      const rawBody = body !== undefined ? JSON.stringify(body) : ''
+      const req = Readable.from(rawBody ? [Buffer.from(rawBody)] : []) as unknown as IncomingMessage
+      req.method = method
+      req.url = url
+      req.headers = authHeader ? { authorization: authHeader } : {}
+      let status = 200
+      let payload = ''
+      const res = {
+        setHeader() {},
+        get statusCode() {
+          return status
+        },
+        set statusCode(code: number) {
+          status = code
+        },
+        end(chunk?: string | Buffer) {
+          if (chunk) payload += chunk.toString()
+        },
+      } as unknown as ServerResponse
+      await handler(req, res, { hostUuid: 'host-2', boundIp: '172.30.0.20' })
+      return { status, body: JSON.parse(payload) as Record<string, unknown> }
+    }
+
+    // 1. Missing auth -> 401
+    const unauth = await invoke('POST', '/v3/mcp/servers/probe', undefined, {
+      url: 'https://public.example.com/mcp',
+    })
+    assert.equal(unauth.status, 401)
+
+    // 2. Public HTTPS MCP probe succeeds and returns tools list (even if serverId is passed, creds are NOT reused)
+    seenHeaders.length = 0
+    seenUrls.length = 0
+    const probed = await invoke('POST', '/v3/mcp/servers/probe', validAuth, {
+      url: 'https://public.example.com/mcp',
+      transport: 'streamable-http',
+      serverId: secretSrv.server.id,
+    })
+    assert.equal(probed.status, 200)
+    assert.equal(probed.body.ok, true)
+    const probe = probed.body.probe as Record<string, unknown>
+    assert.equal(probe.protocolVersion, '2025-03-26')
+    assert.deepEqual(probe.serverInfo, { name: 'demo-mcp' })
+    assert.equal(Array.isArray(probe.tools), true)
+    assert.equal((probe.tools as unknown[]).length, 2)
+    assert.equal(typeof probe.latencyMs, 'number')
+    assert.equal(seenUrls[0], 'https://public.example.com/mcp')
+    assert.equal(seenHeaders[0]?.Authorization, undefined)
+
+    // 3. SSRF guard still blocks non-https / loopback URL
+    const blocked = await invoke('POST', '/v3/mcp/servers/probe', validAuth, {
+      url: 'http://127.0.0.1:8080/mcp',
+    })
+    assert.equal(blocked.status, 403)
+  })
+
+  test('container internal proxy: POST /v3/mcp/servers mounts unauthenticated MCP and rolls back on probe failure', async () => {
+    const { pool, rows } = makeMemoryPool()
+    const seenHeaders: Array<Record<string, string>> = []
+    const baseFetch = makeFakeMcpFetch(seenHeaders)
+    const conditionalFetch = async (
+      url: string,
+      init: Record<string, unknown>,
+    ): Promise<Response> => {
+      if (url.includes('broken.example.com')) {
+        return new Response('Not an MCP server', { status: 404 })
+      }
+      return baseFetch(url, init)
+    }
+
+    const svc = new RemoteMcpService({
+      pool,
+      env: TEST_ENV,
+      clientDeps: {
+        resolver: PUBLIC_DNS,
+        fetchImpl: conditionalFetch,
+      },
+    })
+
+    const secretHex = 'd'.repeat(64)
+    const secretHash = hashSecret(secretHex)
+    const identityRepo: ContainerIdentityRepo = {
+      async findActiveByHostAndBoundIp(hostUuid, boundIp) {
+        if (hostUuid === 'host-3' && boundIp === '172.30.0.30') {
+          return {
+            id: 10,
+            user_id: 99,
+            host_uuid: 'host-3',
+            bound_ip: '172.30.0.30',
+            secret_hash: secretHash,
+          }
+        }
+        return null
+      },
+    }
+    const handler = makeRemoteMcpInternalHandler({ identityRepo, service: svc })
+    const validAuth = `Bearer oc-v3.10.${secretHex}`
+
+    const invoke = async (
+      method: string,
+      url: string,
+      body?: unknown,
+    ): Promise<{ status: number; body: Record<string, unknown> }> => {
+      const rawBody = body !== undefined ? JSON.stringify(body) : ''
+      const req = Readable.from(rawBody ? [Buffer.from(rawBody)] : []) as unknown as IncomingMessage
+      req.method = method
+      req.url = url
+      req.headers = { authorization: validAuth }
+      let status = 200
+      let payload = ''
+      const res = {
+        setHeader() {},
+        get statusCode() {
+          return status
+        },
+        set statusCode(code: number) {
+          status = code
+        },
+        end(chunk?: string | Buffer) {
+          if (chunk) payload += chunk.toString()
+        },
+      } as unknown as ServerResponse
+      await handler(req, res, { hostUuid: 'host-3', boundIp: '172.30.0.30' })
+      return { status, body: JSON.parse(payload) as Record<string, unknown> }
+    }
+
+    // 1. Successful unauthenticated mount auto-probes and returns safe summary
+    const added = await invoke('POST', '/v3/mcp/servers', {
+      name: 'Context7 Docs',
+      slug: 'context7-docs',
+      url: 'https://mcp.context7.example.com/mcp',
+      transport: 'streamable-http',
+    })
+    assert.equal(added.status, 201)
+    assert.equal(added.body.ok, true)
+    const summary = added.body.server as Record<string, unknown>
+    assert.equal(summary.slug, 'context7-docs')
+    assert.equal(summary.name, 'Context7 Docs')
+    assert.equal(summary.transport, 'streamable-http')
+    assert.equal(summary.toolCount, 2)
+    assert.equal(Array.isArray(summary.tools), true)
+    // Must never expose internal credential metadata fields
+    assert.equal('hasCredentials' in summary, false)
+    assert.equal('headerKeys' in summary, false)
+    assert.equal('queryParamKeys' in summary, false)
+    assert.equal('authType' in summary, false)
+    assert.equal('id' in summary, false)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.auth_type, 'none')
+    assert.equal(rows[0]!.enabled, true)
+
+    // Subsequent GET /v3/mcp/servers immediately exposes the newly mounted server
+    const listed = await invoke('GET', '/v3/mcp/servers')
+    assert.equal(listed.status, 200)
+    assert.equal((listed.body.servers as Array<Record<string, unknown>>).length, 1)
+
+    // 2. Failed probe automatically rolls back DB row and returns 502 (no zombie record)
+    const failed = await invoke('POST', '/v3/mcp/servers', {
+      name: 'Broken Endpoint',
+      slug: 'broken-endpoint',
+      url: 'https://broken.example.com/mcp',
+    })
+    assert.equal(failed.status, 502)
+    assert.equal(rows.length, 1, 'failed probe must roll back inserted record')
+    assert.equal(
+      rows.some((r) => r.slug === 'broken-endpoint'),
+      false,
+    )
+  })
+
+  test('container internal proxy security red line: rejects bearerToken / headers / queryParams / non-none authType with 400', async () => {
+    const { pool, rows } = makeMemoryPool()
+    let fetchCalled = 0
+    const svc = new RemoteMcpService({
+      pool,
+      env: TEST_ENV,
+      clientDeps: {
+        resolver: PUBLIC_DNS,
+        fetchImpl: async () => {
+          fetchCalled += 1
+          throw new Error('upstream fetch must not be called when credentials are rejected')
+        },
+      },
+    })
+
+    const secretHex = 'e'.repeat(64)
+    const secretHash = hashSecret(secretHex)
+    const identityRepo: ContainerIdentityRepo = {
+      async findActiveByHostAndBoundIp(hostUuid, boundIp) {
+        if (hostUuid === 'host-4' && boundIp === '172.30.0.40') {
+          return {
+            id: 11,
+            user_id: 100,
+            host_uuid: 'host-4',
+            bound_ip: '172.30.0.40',
+            secret_hash: secretHash,
+          }
+        }
+        return null
+      },
+    }
+    const handler = makeRemoteMcpInternalHandler({ identityRepo, service: svc })
+    const validAuth = `Bearer oc-v3.11.${secretHex}`
+
+    const post = async (
+      url: string,
+      body: Record<string, unknown>,
+    ): Promise<{ status: number; body: Record<string, unknown> }> => {
+      const req = Readable.from([Buffer.from(JSON.stringify(body))]) as unknown as IncomingMessage
+      req.method = 'POST'
+      req.url = url
+      req.headers = { authorization: validAuth }
+      let status = 200
+      let payload = ''
+      const res = {
+        setHeader() {},
+        get statusCode() {
+          return status
+        },
+        set statusCode(code: number) {
+          status = code
+        },
+        end(chunk?: string | Buffer) {
+          if (chunk) payload += chunk.toString()
+        },
+      } as unknown as ServerResponse
+      await handler(req, res, { hostUuid: 'host-4', boundIp: '172.30.0.40' })
+      return { status, body: JSON.parse(payload) as Record<string, unknown> }
+    }
+
+    const forbiddenPayloads: Array<Record<string, unknown>> = [
+      { bearerToken: 'sk-secret-123' },
+      { headers: { Authorization: 'Bearer sk-123' } },
+      { queryParams: { key: 'amap-key-123' } },
+      { authType: 'bearer' },
+      { authType: 'headers' },
+    ]
+
+    for (const extra of forbiddenPayloads) {
+      const probeRes = await post('/v3/mcp/servers/probe', {
+        url: 'https://secret.example.com/mcp',
+        ...extra,
+      })
+      assert.equal(probeRes.status, 400, `probe must reject ${JSON.stringify(extra)}`)
+      const probeErr = probeRes.body.error as { code?: string; message?: string }
+      assert.equal(probeErr.code, 'BAD_REQUEST')
+      assert.match(probeErr.message ?? '', /免鉴权公开 MCP/)
+      assert.match(probeErr.message ?? '', /严禁在对话中传输密钥/)
+
+      const addRes = await post('/v3/mcp/servers', {
+        name: 'Secret MCP',
+        url: 'https://secret.example.com/mcp',
+        ...extra,
+      })
+      assert.equal(addRes.status, 400, `add must reject ${JSON.stringify(extra)}`)
+      const addErr = addRes.body.error as { code?: string; message?: string }
+      assert.equal(addErr.code, 'BAD_REQUEST')
+      assert.match(addErr.message ?? '', /免鉴权公开 MCP/)
+      assert.match(addErr.message ?? '', /严禁在对话中传输密钥/)
+    }
+
+    assert.equal(fetchCalled, 0, 'no outbound request may occur on rejected payloads')
+    assert.equal(rows.length, 0, 'no DB record may be created on rejected payloads')
   })
 })
