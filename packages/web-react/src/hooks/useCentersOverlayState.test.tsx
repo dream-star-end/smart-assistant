@@ -3,9 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { paneRequestForSession } from "../components/chat/inspectorState";
 import {
   type AppUrlRouteInit,
+  createCentersOverlayController,
+  createProjectOverlayController,
   useCentersOverlayState,
   useDetailPaneState,
   useDetailPaneSync,
+  useProjectOverlayState,
 } from "./useCentersOverlayState";
 
 function makeUrlRoute(over: Partial<AppUrlRouteInit> = {}): AppUrlRouteInit {
@@ -126,5 +129,93 @@ describe("useCentersOverlayState（导航 A-P0-1）", () => {
     });
     expect(result.current.settingsSection).toBe("account");
     expect(result.current.settingsMobileLanding).toBe("home");
+  });
+
+  it("OverlayStore 原子批量更新（applyPopPanel / resetForAccountSwitch 仅触发单次订阅通知）并维持 mounted 粘性标记", () => {
+    const ctrl = createCentersOverlayController(makeUrlRoute(), false);
+    const listener = vi.fn();
+    const unsub = ctrl.store.subscribe(listener);
+
+    ctrl.actions.setPaletteOpen(true);
+    expect(ctrl.store.getSnapshot().paletteOpen).toBe(true);
+    expect(ctrl.store.getSnapshot().paletteMounted).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // 重复设为同值不触发通知
+    ctrl.actions.setPaletteOpen(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    ctrl.actions.setPaletteOpen(false);
+    expect(ctrl.store.getSnapshot().paletteOpen).toBe(false);
+    expect(ctrl.store.getSnapshot().paletteMounted).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    // 原子更新：applyPopPanel 同时改 7 个字段但仅通知 1 次
+    listener.mockClear();
+    ctrl.actions.applyPopPanel("help", "chat-basics", null, "post-1", {
+      tab: "blog",
+      work: "planet",
+      step: 2,
+    });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(ctrl.store.getSnapshot().tutorialOpen).toBe(true);
+    expect(ctrl.store.getSnapshot().tutorialTopic).toBe("chat-basics");
+    expect(ctrl.store.getSnapshot().tutorialTab).toBe("blog");
+
+    // 关闭 tutorialOpen 自动清理 blogRequest
+    ctrl.actions.setBlogRequest({ kind: "mine", nonce: 1 });
+    ctrl.actions.setTutorialOpen(false);
+    expect(ctrl.store.getSnapshot().blogRequest).toBeNull();
+
+    // resetForAccountSwitch 原子清理多字段，仅通知 1 次
+    ctrl.actions.setSettingsOpen(true);
+    ctrl.actions.setChangelogOpen(true);
+    ctrl.actions.setOrgOpen(true);
+    listener.mockClear();
+    const clearJobs = vi.fn();
+    ctrl.actions.resetForAccountSwitch(clearJobs);
+    expect(clearJobs).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(ctrl.store.getSnapshot().settingsOpen).toBe(false);
+    expect(ctrl.store.getSnapshot().changelogOpen).toBe(false);
+    expect(ctrl.store.getSnapshot().orgOpen).toBe(false);
+
+    unsub();
+  });
+
+  it("useProjectOverlayState 通过 store 派生 mounted 标记并在切换账号时清理 saveToProject", () => {
+    const projectCtrl = createProjectOverlayController();
+    projectCtrl.actions.setCreateProjectFrom({ title: "新项目" });
+    expect(projectCtrl.store.getSnapshot().createProjectMounted).toBe(true);
+    projectCtrl.actions.setCreateProjectFrom(null);
+    expect(projectCtrl.store.getSnapshot().createProjectMounted).toBe(true);
+
+    const { result, rerender } = renderHook(({ uid }: { uid?: string }) => useProjectOverlayState(uid), {
+      initialProps: { uid: "u1" },
+    });
+    act(() => {
+      result.current.setUngroupedAssetsOpen(true);
+      result.current.setSaveToProject({
+        kind: "skill",
+        text: "body",
+        sessionId: "s1",
+        boardProjectId: "b1",
+        projectName: "测试项目",
+        auth: null as unknown as Parameters<typeof result.current.setSaveToProject>[0] extends infer T
+          ? T extends { auth: infer A }
+            ? A
+            : never
+          : never,
+        epoch: 1,
+        nonce: 1,
+      });
+    });
+    expect(result.current.projectSettingsOpen).toBe(true);
+    expect(result.current.projectSettingsMounted).toBe(true);
+    expect(result.current.saveToProjectMounted).toBe(true);
+
+    rerender({ uid: "u2" });
+    expect(result.current.saveToProject).toBeNull();
+    expect(result.current.saveToProjectMounted).toBe(true);
   });
 });

@@ -35,24 +35,30 @@ function session(id: string, over: Partial<Session> = {}): Session {
 const sessions = [session("s1"), session("s2"), session("s3")];
 
 /** 模拟 App 一次重渲：所有回调和 isSending 都是新闭包，socketVersion 前进。 */
-function frame(version: number, sending: ReadonlySet<string> = new Set(), extra: Partial<SidebarProps> = {}) {
+function frame(
+  version: number,
+  sending: ReadonlySet<string> = new Set(),
+  extra: Partial<SidebarProps["sessionActions"]> = {},
+) {
   return (
     <Sidebar
-      sessions={sessions}
-      user={user}
-      activeId="s1"
-      onSelect={() => {}}
-      onNew={() => {}}
-      onRename={() => {}}
-      onDelete={() => {}}
-      onTogglePin={() => {}}
-      onArchive={() => {}}
-      onMarkRead={() => {}}
-      isSending={(id) => sending.has(id)}
-      liveTerminal={() => undefined}
-      socketVersion={version}
-      virtualizeThreshold={1000}
-      {...extra}
+      sessionData={{ sessions, activeId: "s1", virtualizeThreshold: 1000 }}
+      sessionActions={{
+        onSelect: () => {},
+        onNew: () => {},
+        onRename: () => {},
+        onDelete: () => {},
+        onTogglePin: () => {},
+        onArchive: () => {},
+        onMarkRead: () => {},
+        ...extra,
+      }}
+      liveStatus={{
+        isSending: (id) => sending.has(id),
+        liveTerminal: () => undefined,
+        socketVersion: version,
+      }}
+      account={{ user }}
     />
   );
 }

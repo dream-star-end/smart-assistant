@@ -255,13 +255,15 @@ describe("LiveActivityStrip", () => {
     ];
     const { rerender } = render(
       <Sidebar
-        sessions={liveSessions}
-        unreadIds={new Set(["s-done"])}
-        user={USER}
-        onSelect={onSelect}
-        onNew={vi.fn()}
-        onRename={vi.fn()}
-        onDelete={vi.fn()}
+        sessionData={{ sessions: liveSessions }}
+        sessionActions={{
+          onSelect,
+          onNew: vi.fn(),
+          onRename: vi.fn(),
+          onDelete: vi.fn(),
+        }}
+        liveStatus={{ unreadIds: new Set(["s-done"]) }}
+        account={{ user: USER }}
       />,
     );
     expect(screen.queryByTestId("sidebar-live-strip")).toBeNull();
@@ -269,14 +271,15 @@ describe("LiveActivityStrip", () => {
 
     rerender(
       <Sidebar
-        sessions={liveSessions}
-        unreadIds={new Set(["s-done"])}
-        user={USER}
-        showLiveActivityStrip
-        onSelect={onSelect}
-        onNew={vi.fn()}
-        onRename={vi.fn()}
-        onDelete={vi.fn()}
+        sessionData={{ sessions: liveSessions }}
+        sessionActions={{
+          onSelect,
+          onNew: vi.fn(),
+          onRename: vi.fn(),
+          onDelete: vi.fn(),
+        }}
+        liveStatus={{ unreadIds: new Set(["s-done"]), showLiveActivityStrip: true }}
+        account={{ user: USER }}
       />,
     );
     expect(await screen.findByTestId("sidebar-live-strip")).toBeInTheDocument();
