@@ -293,17 +293,37 @@ describe("SkillsWorkspaceView 技能商店首页（参考图 1）", () => {
     expect(screen.queryByText(/适用智能体/)).not.toBeInTheDocument();
   });
 
-  test("顶栏「新建」下拉支持对话引导创建、内嵌发布技能到社区与帮助按钮", async () => {
+  test("顶栏「+ 添加技能」下拉支持 AI 帮我创建、AI 帮我发布到社区（含切换手动发布）与帮助按钮", async () => {
     const onAskInChat = vi.fn();
     const onOpenHelp = vi.fn();
     renderWorkspace({ onAskInChat, onOpenHelp });
 
     await screen.findByTestId("skills-recommended-list");
 
-    openDropdown(screen.getByTestId("skills-create-manage-trigger"));
-    expect(await screen.findByRole("menuitem", { name: "发布技能到社区" })).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("menuitem", { name: "对话引导创建" }));
+    const addTrigger = screen.getByTestId("skills-create-manage-trigger");
+    expect(addTrigger).toHaveTextContent("添加技能");
+
+    // 1. AI 帮我创建技能 -> 打开轻弹窗、选示例并提交
+    openDropdown(addTrigger);
+    expect(await screen.findByTestId("skills-menu-ai-publish")).toBeInTheDocument();
+    fireEvent.click(await screen.findByTestId("skills-menu-ai-create"));
+    const createModal = await screen.findByTestId("ai-skill-assist-modal");
+    expect(createModal).toHaveAttribute("data-mode", "create");
+    fireEvent.click(screen.getByTestId("ai-skill-assist-submit"));
     expect(onAskInChat).toHaveBeenCalledWith(CHAT_CREATE_TEMPLATES.skill);
+
+    // 2. AI 帮我发布到社区 -> 填入想法提交，或点击左下角直达手动发布表单
+    openDropdown(addTrigger);
+    fireEvent.click(await screen.findByTestId("skills-menu-ai-publish"));
+    const publishModal = await screen.findByTestId("ai-skill-assist-modal");
+    expect(publishModal).toHaveAttribute("data-mode", "publish");
+    fireEvent.change(screen.getByTestId("ai-skill-assist-input"), {
+      target: { value: "把周报技能整理发布" },
+    });
+    fireEvent.click(screen.getByTestId("ai-skill-assist-submit"));
+    expect(onAskInChat).toHaveBeenLastCalledWith(
+      expect.stringContaining("我想发布的技能：把周报技能整理发布"),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "怎么用" }));
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.skills.id);
@@ -566,7 +586,7 @@ describe("SkillsWorkspaceView Wave 2A（装/建后引导、市场技能卸载同
 
     // 新建技能成功后切换到「我的技能」并展示「去对话里试试」引导
     openDropdown(screen.getByTestId("skills-create-manage-trigger"));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "从零新建技能" }));
+    fireEvent.click(await screen.findByTestId("skills-menu-manual-create"));
     fireEvent.change(screen.getByPlaceholderText("weekly-report"), { target: { value: "daily-brief" } });
     fireEvent.change(screen.getByPlaceholderText("整理本周工作进展并输出结构化周报时使用。"), {
       target: { value: "每日工作早报整理助手" },
@@ -960,15 +980,24 @@ describe("SkillsWorkspaceView 内嵌社区发布与我的发布状态闭环", ()
     },
   ];
 
-  test("顶栏「发布技能到社区」打开内嵌发布抽屉（不跳转旧路由）", async () => {
+  test("顶栏「发布技能到社区」支持无对话回调直达与有对话回调经 AI 弹窗切入内嵌发布抽屉（不跳转旧路由）", async () => {
     renderWorkspace();
     await screen.findByTestId("skills-recommended-list");
 
     openDropdown(screen.getByTestId("skills-create-manage-trigger"));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "发布技能到社区" }));
+    fireEvent.click(await screen.findByTestId("skills-menu-publish-community"));
 
     expect(await screen.findByRole("dialog", { name: /发布技能到社区/ })).toBeInTheDocument();
     expect(window.location.pathname).not.toContain("/market/publish");
+
+    // 有 onAskInChat 时点击「AI 帮我发布到社区」可在弹窗左下角一键切到手动发布表单
+    cleanup();
+    renderWorkspace({ onAskInChat: vi.fn() });
+    await screen.findByTestId("skills-recommended-list");
+    openDropdown(screen.getByTestId("skills-create-manage-trigger"));
+    fireEvent.click(await screen.findByTestId("skills-menu-ai-publish"));
+    fireEvent.click(await screen.findByTestId("ai-skill-assist-switch-manual"));
+    expect(await screen.findByRole("dialog", { name: /发布技能到社区/ })).toBeInTheDocument();
   });
 
   test("「我的技能 → 我发布的」展示技能发布状态与审核理由，支持撤回与修改重发", async () => {

@@ -8,6 +8,8 @@ export type ChatCreateKind = "skill" | "agent" | "connector";
 
 export type PluginAiAssistMode = "connect" | "publish";
 
+export type WorkspaceAiAssistMode = "create" | "publish";
+
 export function buildPluginAiPrompt(mode: PluginAiAssistMode, userIdea?: string): string {
   const trimmedIdea = userIdea?.trim();
 
@@ -44,23 +46,70 @@ ${ideaLine}`;
 ${ideaLine}`;
 }
 
-export const CHAT_CREATE_TEMPLATES: Record<ChatCreateKind, string> = {
-  skill: `我想创建一个新技能,请你全程引导我,让我尽量只做选择题:
+export function buildSkillAiPrompt(mode: WorkspaceAiAssistMode, userIdea?: string): string {
+  const trimmedIdea = userIdea?.trim();
 
-1. 先根据我的想法,一次性列出你需要确认的问题。必须按当前引擎提问:CCB 用 AskUserQuestion;Codex 用 request_user_input,让我在专用问答 UI 中点选;Cursor 在正文输出 \`\`\`options 围栏选项卡(一条回复最多 4 个 options 块;同一条回复里的多块会聚合成一次提交),贴完立刻结束本回合。CCB/Codex 不要用 Markdown 富块或普通正文模拟选择卡。最多两轮提问,每轮≤3 个问题。
-2. 信息足够后,给我一份「创建确认单」:技能名(小写连字符)、触发场景、核心步骤、验收断言(2-3条),等我回复「确认」。
-3. 确认后:用 skill_save 创建技能(SKILL.md 按 skill-authoring 规范写:触发条件/步骤/常见坑/验证);再把验收断言写成评测用例存到该技能目录的 evals/evals.json({"version":1,"cases":[{"id","prompt","assertions":[]}]});如有可复用的脚本或参考资料,分别放 scripts/ 和 references/。
-4. 最后告诉我:技能已创建,可以去「插件与技能 → 技能」查看、运行评测(会消耗积分,需我确认)、或发布到市场。
+  if (mode === "publish") {
+    const ideaLine = trimmedIdea
+      ? `我想发布的技能：${trimmedIdea}`
+      : "我想发布的技能：【填写你已建好的技能名，或用一句话描述想分享给社区的技能用途，例如：把我的周报汇总技能整理完善并发布到社区】";
 
-我的想法:【用一句话描述你想要的技能,例如:把中文论文摘要翻译成地道英文并保留术语】`,
+    return `我想把一个技能整理规范并发布到社区，请你全程帮我搞定，尽量用简单的选择题确认关键信息，不要让我手工填一大堆表单：
 
-  agent: `我想创建一个专属专家，请你全程引导我，尽量用简单的选择题帮我一步步明确需求：
+1. 先检查我是否已经创建过同名本地技能（可用 \`skill_list\` / \`skill_view\` 查看）；如果还没有，先分 1–2 轮用简单选择题（每轮 ≤3 题）帮我补齐目标场景、输入输出与核心步骤，并用 \`skill_save\` 生成规范的 \`SKILL.md\`。
+2. 自动核对发布前质量清单：确保标题与一句话简介通俗易懂、不含任何个人密钥/内网地址/敏感隐私、补充 2–3 条真实可用的示例问句与适用分类标签。
+3. 准备就绪后，向我展示一份清晰的「白话发布确认单」（技能名称、适用场景、主要能力与安全检查结果），等我明确回复「确认」后再指导或协助我提交社区审核。
+4. 最后提醒我可以在「技能 → 我的技能 → 我发布的」查看审核进度。
+
+${ideaLine}`;
+  }
+
+  const ideaLine = trimmedIdea
+    ? `我的想法：${trimmedIdea}`
+    : "我的想法：【用一句话描述你想要的技能，例如：把中文论文摘要翻译成地道英文并保留术语】";
+
+  return `我想创建一个新技能，请你全程引导我，让我尽量只做选择题：
+
+1. 先根据我的想法，分 1–2 轮提出最关键的问题（每轮不超过 3 题，给出清晰选项方便直接点选），确认触发场景、输入输出格式和需要避开的坑。
+2. 信息足够后，给我一份「创建确认单」：技能名（小写连字符）、触发场景、核心步骤、验收断言（2–3 条），等我回复「确认」。
+3. 确认后：用 \`skill_save\` 创建技能（\`SKILL.md\` 按规范写清触发条件/步骤/常见坑/验证）；把验收断言写成评测用例存到该技能目录的 \`evals/evals.json\`；如有可复用脚本或参考资料分别放 \`scripts/\` 和 \`references/\`。
+4. 最后告诉我：技能已创建，可以去「技能 → 我的技能」查看、运行评测或发布到社区。
+
+${ideaLine}`;
+}
+
+export function buildAgentAiPrompt(mode: WorkspaceAiAssistMode, userIdea?: string): string {
+  const trimmedIdea = userIdea?.trim();
+
+  if (mode === "publish") {
+    const ideaLine = trimmedIdea
+      ? `我想发布的专家：${trimmedIdea}`
+      : "我想发布的专家：【填写你已建好的私用专家名称，或用一句话描述想发布到社区的专家定位，例如：帮程序员做代码架构评审与性能诊断的专家】";
+
+    return `我想把一位专属专家打磨完善并发布到社区，请你全程帮我搞定，尽量用简单的选择题确认关键信息，不要让我从零手写整套发布配置：
+
+1. 先围绕我的目标或已有私用专家，分 1–2 轮提出最关键的问题（每轮不超过 3 题，给出清晰选项方便直接挑选），确认专家定位、人设风格、典型使用场景（2–3 条）以及需要搭配的工具或技能。
+2. 自动检查内容质量与安全合规：确保人设清晰克制、不含任何个人隐私或密钥、能力边界明确。
+3. 整理一份清晰的「白话发布确认单」（专家名称、一句话简介、擅长领域、核心行为规范、典型示例问句与建议依赖能力），等我回复「确认」后，提供可直接复制提交的精简配置，并提醒我在「专家 → 我的专家」中查看社区审核进度。
+
+${ideaLine}`;
+  }
+
+  const ideaLine = trimmedIdea
+    ? `我想要的专家：${trimmedIdea}`
+    : "我想要的专家：【用一句话描述这位专家的定位，例如：帮我审阅合同条款、解答日常合规疑问的法律顾问】";
+
+  return `我想创建一个专属专家，请你全程引导我，尽量用简单的选择题帮我一步步明确需求：
 
 1. 先围绕我的目标，分 1–2 轮提出最关键的问题（例如：专家称呼、说话语气与风格、希望具备的常用能力如联网查资料/整理文档/代码辅助，以及是否需要配合已有的技能）。每轮不超过 3 个问题，给我清晰选项方便直接挑选。
 2. 需求确认后，为我整理一份「专家方案确认单」：专家名称、一句话简介、擅长领域、核心工作方式与回复风格，等我回复「确认」后再继续。
-3. 确认后，帮我起草清晰易懂的专家角色设定与行为规范，并告诉我可以直接在「专家 → 新建私用专家」里保存自用，或前往「发布专家到社区」提交审核分享给其他人。
+3. 确认后，帮我起草清晰易懂的专家角色设定与行为规范，并告诉我可以直接在「专家 → 添加专家 → 手动新建私用专家」里保存自用，或使用「AI 帮我发布到社区」提交审核分享给其他人。
 
-我想要的专家：【用一句话描述这位专家的定位，例如：帮我审阅合同条款、解答日常合规疑问的法律顾问】`,
+${ideaLine}`;
+}
 
+export const CHAT_CREATE_TEMPLATES: Record<ChatCreateKind, string> = {
+  skill: buildSkillAiPrompt("create"),
+  agent: buildAgentAiPrompt("create"),
   connector: buildPluginAiPrompt("connect"),
 };

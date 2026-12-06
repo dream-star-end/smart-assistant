@@ -418,8 +418,9 @@ describe("ExpertsWorkspaceView", () => {
     renderView({ onAgentsChanged });
     await screen.findByTestId("experts-grid");
 
-    // 1. 创建个人私用专家
-    fireEvent.click(screen.getByTestId("experts-create-private-btn"));
+    // 1. 通过顶栏「+ 添加专家 → 手动新建私用专家」创建个人私用专家
+    openDropdown(screen.getByTestId("experts-add-menu-trigger"));
+    fireEvent.click(await screen.findByTestId("experts-menu-manual-create"));
     expect(await screen.findByTestId("expert-private-form")).toBeInTheDocument();
     fireEvent.change(screen.getByTestId("expert-private-name-input"), {
       target: { value: "Weekly Writer" },
@@ -641,26 +642,55 @@ describe("ExpertsWorkspaceView", () => {
     );
   });
 
-  test("顶栏支持「我的专家」筛选、管理菜单与帮助回调", async () => {
+  test("顶栏统一为「+ 添加专家」Agent-first 下拉菜单与胶囊搜索框，「我的专家」收口至分段切换栏", async () => {
     const onAskInChat = vi.fn();
     const onOpenHelp = vi.fn();
     renderView({ onAskInChat, onOpenHelp });
 
     expect(await screen.findByTestId("expert-card-job-advisor")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "我的专家" }));
+    // 胶囊搜索框（rounded-full）与唯一主下拉按钮（无重复的独立新建/管理按钮）
+    const desktopSearch = screen.getByRole("searchbox", { name: "搜索专家或专家团" });
+    expect(desktopSearch.className).toContain("rounded-full");
+    expect(screen.queryByTestId("experts-create-private-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("experts-manage-trigger")).not.toBeInTheDocument();
+
+    // 分段切换栏：点击「我的专家」筛选出已安装专家，再点「专家」恢复全部
+    fireEvent.click(screen.getByTestId("experts-mine-toggle"));
     await waitFor(() => {
       expect(screen.queryByTestId("expert-card-job-advisor")).not.toBeInTheDocument();
     });
     expect(screen.getByTestId("expert-card-coding-assistant")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("experts-tab-experts"));
+    expect(await screen.findByTestId("expert-card-job-advisor")).toBeInTheDocument();
 
+    // 帮助按钮直接可见并触发回调
     fireEvent.click(screen.getByRole("button", { name: "怎么用" }));
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.agents.id);
 
-    openDropdown(screen.getByTestId("experts-manage-trigger"));
-    expect(await screen.findByRole("menuitem", { name: "发布专家到社区" })).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("menuitem", { name: "对话引导创建" }));
+    // 顶栏「+ 添加专家」菜单：AI 帮我定制专家 -> 轻弹窗提交发回对话
+    const addTrigger = screen.getByTestId("experts-add-menu-trigger");
+    expect(addTrigger).toHaveTextContent("添加专家");
+    openDropdown(addTrigger);
+    expect(await screen.findByTestId("experts-menu-ai-publish")).toBeInTheDocument();
+    fireEvent.click(await screen.findByTestId("experts-menu-ai-create"));
+    const assistModal = await screen.findByTestId("ai-agent-assist-modal");
+    expect(assistModal).toHaveAttribute("data-mode", "create");
+    fireEvent.click(screen.getByTestId("ai-agent-assist-submit"));
     expect(onAskInChat).toHaveBeenCalledWith(CHAT_CREATE_TEMPLATES.agent);
+
+    // AI 帮我发布到社区 -> 填入需求发回对话
+    openDropdown(addTrigger);
+    fireEvent.click(await screen.findByTestId("experts-menu-ai-publish"));
+    const publishAssist = await screen.findByTestId("ai-agent-assist-modal");
+    expect(publishAssist).toHaveAttribute("data-mode", "publish");
+    fireEvent.change(screen.getByTestId("ai-agent-assist-input"), {
+      target: { value: "把周报整理专家分享给社区" },
+    });
+    fireEvent.click(screen.getByTestId("ai-agent-assist-submit"));
+    expect(onAskInChat).toHaveBeenLastCalledWith(
+      expect.stringContaining("我想发布的专家：把周报整理专家分享给社区"),
+    );
   });
 
   test("已就绪专家卡片渲染一键开聊按钮且无嵌套 button，点击直接触发 onSummonExpert 且不进详情页", async () => {
@@ -985,7 +1015,8 @@ describe("ExpertsWorkspaceView", () => {
     renderView();
     await screen.findByTestId("experts-grid");
 
-    fireEvent.click(screen.getByTestId("experts-create-private-btn"));
+    openDropdown(screen.getByTestId("experts-add-menu-trigger"));
+    fireEvent.click(await screen.findByTestId("experts-menu-manual-create"));
     const preview = await screen.findByTestId("expert-private-avatar-preview");
     expect(preview).toHaveTextContent("✨");
 
@@ -1102,16 +1133,25 @@ describe("ExpertsWorkspaceView", () => {
     expect(onOpenPluginAuth).toHaveBeenCalledWith("feishu-docs");
   });
 
-  test("管理菜单点击「发布专家到社区」打开内嵌发布面板", async () => {
+  test("「+ 添加专家」支持无对话回调直达内嵌发布面板，及有对话回调经 AI 弹窗切入手动发布", async () => {
     renderView();
     await screen.findByTestId("experts-grid");
 
-    openDropdown(screen.getByTestId("experts-manage-trigger"));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "发布专家到社区" }));
+    openDropdown(screen.getByTestId("experts-add-menu-trigger"));
+    fireEvent.click(await screen.findByTestId("experts-menu-publish-community"));
 
     const modal = await screen.findByTestId("community-publish-modal-agent");
     expect(modal).toBeInTheDocument();
     expect(modal).toHaveTextContent("发布专家到社区");
+
+    // 有 onAskInChat 时点「AI 帮我发布到社区」可在弹窗左下角一键切到手动发布表单
+    cleanup();
+    renderView({ onAskInChat: vi.fn() });
+    await screen.findByTestId("experts-grid");
+    openDropdown(screen.getByTestId("experts-add-menu-trigger"));
+    fireEvent.click(await screen.findByTestId("experts-menu-ai-publish"));
+    fireEvent.click(await screen.findByTestId("ai-agent-assist-switch-manual"));
+    expect(await screen.findByTestId("community-publish-modal-agent")).toBeInTheDocument();
   });
 
   test("私用专家详情点击「发布到社区」打开内嵌发布面板并预填该专家信息", async () => {
@@ -1264,7 +1304,7 @@ describe("ExpertsWorkspaceView", () => {
     });
   });
 
-  test("窄屏（<sm）顶栏隐藏独立新建/帮助按钮、精简发布徽标为纯数字，并在管理菜单保留新建与帮助入口（OCV5-1095）", async () => {
+  test("顶栏精简后在窄屏（<sm）保持与插件/技能一致的零溢出结构，徽标在分段栏精简为纯数字（OCV5-1095 / OCV5-1096）", async () => {
     const onOpenHelp = vi.fn();
     vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue([
       {
@@ -1284,38 +1324,31 @@ describe("ExpertsWorkspaceView", () => {
     renderView({ onOpenHelp });
     await screen.findByTestId("experts-grid");
 
-    // 独立「+ 新建私用专家」与顶栏「?」在 <sm 隐藏
-    const createBtn = screen.getByTestId("experts-create-private-btn");
-    expect(createBtn.className).toContain("hidden");
-    expect(createBtn.className).toContain("sm:inline-flex");
+    // 顶栏已无独立的「+ 新建私用专家」与「管理」双按钮，仅保留统一「+ 添加专家」与全端可见「?」
+    expect(screen.queryByTestId("experts-create-private-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("experts-manage-trigger")).not.toBeInTheDocument();
+    expect(screen.getByTestId("experts-add-menu-trigger")).toHaveTextContent("添加专家");
 
     const topHelpBtn = screen.getByRole("button", { name: "怎么用" });
-    expect(topHelpBtn.className).toContain("hidden");
-    expect(topHelpBtn.className).toContain("sm:inline-flex");
+    expect(topHelpBtn.className).not.toContain("hidden");
+    fireEvent.click(topHelpBtn);
+    expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.agents.id);
 
-    // 徽标文字后缀用 hidden sm:inline 隐藏，保留数字与完整可访问/悬浮文案
+    // 徽标在「我的专家」分段 tab 上，文字后缀用 hidden sm:inline 隐藏，保留数字与完整悬浮文案
     const badge = await screen.findByTestId("experts-mine-publish-badge");
     expect(badge).toHaveAttribute("title", "1 个待审核");
     const suffix = badge.querySelector("span.hidden.sm\\:inline");
     expect(suffix).not.toBeNull();
     expect(suffix).toHaveTextContent("个待审核");
 
-    // 管理菜单始终保留「新建个人私用专家」与移动端「怎么用」入口
-    openDropdown(screen.getByTestId("experts-manage-trigger"));
-    const mobileHelpItem = await screen.findByTestId("experts-manage-help-item");
-    expect(mobileHelpItem.className).toContain("sm:hidden");
-    fireEvent.click(mobileHelpItem);
-    expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.agents.id);
+    // 「+ 添加专家」下拉菜单始终保留「手动新建私用专家」与「我的专家与发布记录」入口
+    openDropdown(screen.getByTestId("experts-add-menu-trigger"));
+    fireEvent.click(await screen.findByTestId("experts-menu-my-experts"));
+    expect(await screen.findByTestId("my-publishes-section-agent")).toBeInTheDocument();
 
-    openDropdown(screen.getByTestId("experts-manage-trigger"));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "新建个人私用专家" }));
+    openDropdown(screen.getByTestId("experts-add-menu-trigger"));
+    fireEvent.click(await screen.findByTestId("experts-menu-manual-create"));
     expect(await screen.findByTestId("expert-private-form")).toBeInTheDocument();
-
-    // 未登录态无管理菜单时，顶栏帮助按钮保持全端可见
-    cleanup();
-    renderView({ auth: null, onOpenHelp });
-    const unauthHelpBtn = screen.getByRole("button", { name: "怎么用" });
-    expect(unauthHelpBtn.className).not.toContain("hidden");
   });
 
   test("私用专家详情页窄屏（<sm）用更多菜单收拢发布与删除，二次确认态折叠编辑按钮防止溢出（OCV5-1095）", async () => {

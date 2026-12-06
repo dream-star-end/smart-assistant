@@ -5,10 +5,8 @@ import {
   Plug,
   Plus,
   Rocket,
-  Search,
   SlidersHorizontal,
   Sparkles,
-  X,
 } from "lucide-react";
 import {
   type ComponentProps,
@@ -26,7 +24,6 @@ import {
   Button,
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
@@ -35,6 +32,7 @@ import {
   Tooltip,
   WorkspacePageShell,
 } from "../ui";
+import { WorkspaceActionMenuItem, WorkspaceSearchInput } from "./WorkspaceHeaderPrimitives";
 
 const PLUGIN_WORKSPACE_AUTH_KEY = Symbol.for("openclaude.pluginsWorkspace.auth");
 
@@ -127,32 +125,12 @@ export function PluginsWorkspaceView({
       headerRight={
         <>
           {auth && (
-            <div className="relative hidden w-48 sm:block md:w-60">
-              <Search
-                size={14}
-                strokeWidth={1.75}
-                aria-hidden="true"
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
-              />
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索插件"
-                aria-label="搜索插件"
-                className="h-8 w-full rounded-full border border-border bg-surface pl-8 pr-7 text-body text-fg outline-none transition-colors placeholder:text-faint hover:border-border-strong focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
-              />
-              {search && (
-                <button
-                  type="button"
-                  aria-label="清空搜索"
-                  onClick={() => setSearch("")}
-                  className="absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-faint hover:bg-hover hover:text-fg"
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              )}
-            </div>
+            <WorkspaceSearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="搜索插件"
+              ariaLabel="搜索插件"
+            />
           )}
 
           {auth && (
@@ -173,83 +151,38 @@ export function PluginsWorkspaceView({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-[17rem]">
-                <DropdownMenuItem
-                  data-testid="plugins-menu-ai-connect"
-                  className="items-start py-2.5"
+                <WorkspaceActionMenuItem
+                  testId="plugins-menu-ai-connect"
+                  icon={Sparkles}
+                  title="AI 帮我接入插件"
+                  description="说一句话，助手自动查找并配置"
+                  recommended
+                  accent
                   onSelect={() => setAiAssistMode("connect")}
-                >
-                  <Sparkles
-                    size={15}
-                    strokeWidth={1.85}
-                    aria-hidden="true"
-                    className="mt-0.5 text-accent"
-                  />
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="flex items-center gap-1.5 font-medium text-fg">
-                      <span>AI 帮我接入插件</span>
-                      <span className="rounded-md bg-accent/12 px-1.5 py-0.5 text-micro font-semibold text-accent">
-                        推荐
-                      </span>
-                    </span>
-                    <span className="text-caption font-normal text-muted">
-                      说一句话，助手自动查找并配置
-                    </span>
-                  </span>
-                </DropdownMenuItem>
-
-                <DropdownMenuItem
-                  data-testid="plugins-menu-ai-publish"
-                  className="items-start py-2.5"
+                />
+                <WorkspaceActionMenuItem
+                  testId="plugins-menu-ai-publish"
+                  icon={Rocket}
+                  title="AI 帮我发布到社区"
+                  description="自动生成配置、校验权限并提交"
+                  accent
                   onSelect={() => setAiAssistMode("publish")}
-                >
-                  <Rocket
-                    size={15}
-                    strokeWidth={1.85}
-                    aria-hidden="true"
-                    className="mt-0.5 text-accent"
-                  />
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="font-medium text-fg">AI 帮我发布到社区</span>
-                    <span className="text-caption font-normal text-muted">
-                      自动生成配置、校验权限并提交
-                    </span>
-                  </span>
-                </DropdownMenuItem>
-
+                />
                 <DropdownMenuSeparator />
-
-                <DropdownMenuItem
-                  data-testid="plugins-menu-paste-mcp"
-                  className="items-start py-2"
+                <WorkspaceActionMenuItem
+                  testId="plugins-menu-paste-mcp"
+                  icon={Link2}
+                  title="粘贴 MCP 地址或配置"
+                  description="已有链接或 JSON，10 秒直连"
                   onSelect={() => setQuickMcpModalOpen(true)}
-                >
-                  <Link2 size={15} strokeWidth={1.8} aria-hidden="true" className="mt-0.5" />
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="font-medium text-fg">粘贴 MCP 地址或配置</span>
-                    <span className="text-caption font-normal text-muted">
-                      已有链接或 JSON，10 秒直连
-                    </span>
-                  </span>
-                </DropdownMenuItem>
-
-                <DropdownMenuItem
-                  data-testid="plugins-menu-advanced-manage"
-                  className="items-start py-2"
+                />
+                <WorkspaceActionMenuItem
+                  testId="plugins-menu-advanced-manage"
+                  icon={SlidersHorizontal}
+                  title="高级管理与发布记录"
+                  description="自定义 MCP、OpenAPI 与审核状态"
                   onSelect={() => setDeveloperDrawerOpen(true)}
-                >
-                  <SlidersHorizontal
-                    size={15}
-                    strokeWidth={1.8}
-                    aria-hidden="true"
-                    className="mt-0.5"
-                  />
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="font-medium text-fg">高级管理与发布记录</span>
-                    <span className="text-caption font-normal text-muted">
-                      自定义 MCP、OpenAPI 与审核状态
-                    </span>
-                  </span>
-                </DropdownMenuItem>
+                />
               </DropdownMenuContent>
             </DropdownMenu>
           )}
@@ -272,32 +205,14 @@ export function PluginsWorkspaceView({
     >
       {/* 移动端 <640px 独立全宽胶囊搜索框（详情态隐藏避免双吸顶+僵尸搜索框，字号 text-base 防 iOS 缩放） */}
       {auth && !detailOpen && (
-        <div className="relative sm:hidden">
-          <Search
-            size={15}
-            strokeWidth={1.75}
-            aria-hidden="true"
-            className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint"
-          />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索插件"
-            aria-label="移动端搜索插件"
-            className="h-11 w-full rounded-full border border-border bg-surface pl-10 pr-10 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
-          />
-          {search && (
-            <button
-              type="button"
-              aria-label="清空移动端搜索"
-              onClick={() => setSearch("")}
-              className="absolute right-2 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-full text-faint hover:bg-hover hover:text-fg"
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          )}
-        </div>
+        <WorkspaceSearchInput
+          variant="mobile"
+          value={search}
+          onChange={setSearch}
+          placeholder="搜索插件"
+          ariaLabel="移动端搜索插件"
+          clearAriaLabel="清空移动端搜索"
+        />
       )}
 
       {!auth ? (

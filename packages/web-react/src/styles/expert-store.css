@@ -180,15 +180,19 @@
   outline-offset: 2px;
 }
 
-/* Editorial segmented mode switch: 专家 | 专家团 */
+/* Editorial segmented mode switch: 专家 | 专家团 | 我的专家 */
 .expert-mode-tabs {
   display: inline-flex;
-  align-items: baseline;
-  gap: 20px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
 }
 
 .expert-mode-tab {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 2px 0 6px;
   font-size: 18px;
   line-height: 1.35;

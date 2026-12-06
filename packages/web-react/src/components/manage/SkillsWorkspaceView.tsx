@@ -13,12 +13,11 @@ import {
   MessageSquarePlus,
   Play,
   Plus,
+  Rocket,
   Search,
   SearchX,
   Sparkles,
   Trash2,
-  Upload,
-  X,
 } from "lucide-react";
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
@@ -59,7 +58,6 @@ import {
   Button,
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
@@ -82,6 +80,11 @@ import {
 import { SkillEditor, type WorkbenchTab } from "./SkillEditor";
 import { SKILL_RUN_MODEL } from "./SkillOptPanel";
 import { CreateSkillModal } from "./SkillsPanel";
+import {
+  WorkspaceAiAssistModal,
+  type WorkspaceAiAssistMode,
+} from "./WorkspaceAiAssistModal";
+import { WorkspaceActionMenuItem, WorkspaceSearchInput } from "./WorkspaceHeaderPrimitives";
 import { skillDisplayTitle } from "./skillDisplay";
 
 const ContextArchiveDrawer = lazy(() =>
@@ -389,6 +392,7 @@ export function SkillsWorkspaceView({
     writable: boolean;
     tab: WorkbenchTab;
   } | null>(null);
+  const [aiAssistMode, setAiAssistMode] = useState<WorkspaceAiAssistMode | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -1078,9 +1082,10 @@ export function SkillsWorkspaceView({
             variant="primary"
             size="sm"
             data-testid="skills-create-manage-trigger"
-            className="shrink-0 gap-1 rounded-xl"
+            className="shrink-0 gap-1.5 rounded-xl px-3"
           >
-            <span>新建</span>
+            <Plus size={14} strokeWidth={2.1} aria-hidden="true" />
+            <span>添加技能</span>
             <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
           </Button>
         ) : (
@@ -1093,29 +1098,52 @@ export function SkillsWorkspaceView({
           </button>
         )}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-[13.5rem]">
-        {onAskInChat && (
-          <DropdownMenuItem onSelect={() => onAskInChat(CHAT_CREATE_TEMPLATES.skill)}>
-            <MessageSquarePlus size={14} aria-hidden="true" />
-            <span>对话引导创建</span>
-          </DropdownMenuItem>
+      <DropdownMenuContent align="end" className="w-[17rem]">
+        {onAskInChat ? (
+          <>
+            <WorkspaceActionMenuItem
+              testId="skills-menu-ai-create"
+              icon={Sparkles}
+              title="AI 帮我创建技能"
+              description="说一句话，助手引导生成并配好评测"
+              recommended
+              accent
+              onSelect={() => setAiAssistMode("create")}
+            />
+            <WorkspaceActionMenuItem
+              testId="skills-menu-ai-publish"
+              icon={Rocket}
+              title="AI 帮我发布到社区"
+              description="自动整理规范、校验说明并提交审核"
+              accent
+              onSelect={() => setAiAssistMode("publish")}
+            />
+          </>
+        ) : (
+          <WorkspaceActionMenuItem
+            testId="skills-menu-publish-community"
+            icon={Rocket}
+            title="发布技能到社区"
+            description="提交自建技能到社区审核分享"
+            accent
+            onSelect={openPublishNew}
+          />
         )}
-        <DropdownMenuItem onSelect={() => setCreateOpen(true)}>
-          <FilePlus2 size={14} aria-hidden="true" />
-          <span>从零新建技能</span>
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          data-testid="skills-menu-publish-community"
-          onSelect={openPublishNew}
-        >
-          <Upload size={14} aria-hidden="true" />
-          <span>发布技能到社区</span>
-        </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => setArchiveOpen(true)}>
-          <Archive size={14} aria-hidden="true" />
-          <span>已归档技能</span>
-        </DropdownMenuItem>
+        <WorkspaceActionMenuItem
+          testId="skills-menu-manual-create"
+          icon={FilePlus2}
+          title="手动新建技能"
+          description="直接填写技能名称、触发条件与步骤"
+          onSelect={() => setCreateOpen(true)}
+        />
+        <WorkspaceActionMenuItem
+          testId="skills-menu-archive"
+          icon={Archive}
+          title="已归档技能"
+          description="查看并随时恢复已收纳的技能"
+          onSelect={() => setArchiveOpen(true)}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -1166,6 +1194,7 @@ export function SkillsWorkspaceView({
         sessionUnreadCount={sessionUnreadCount}
         maxWidth="wide"
         headerBorder="subtle"
+        headerContentClassName="py-0 sm:py-0 min-h-12 sm:min-h-[52px]"
         headerLeft={
           <div className="flex min-w-0 items-center gap-2.5">
             <button
@@ -1190,32 +1219,12 @@ export function SkillsWorkspaceView({
         headerRight={
           <div className="flex items-center gap-2">
             {/* 桌面端搜索框 */}
-            <div className="relative hidden w-48 sm:block md:w-56">
-              <Search
-                size={14}
-                strokeWidth={1.75}
-                aria-hidden="true"
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"
-              />
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索我的技能"
-                aria-label="搜索我的技能"
-                className="h-8 w-full rounded-full border border-border bg-surface pl-8 pr-7 text-body text-fg outline-none transition-colors placeholder:text-faint hover:border-border-strong focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
-              />
-              {search && (
-                <button
-                  type="button"
-                  aria-label="清空搜索"
-                  onClick={() => setSearch("")}
-                  className="absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-faint hover:bg-hover hover:text-fg"
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              )}
-            </div>
+            <WorkspaceSearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="搜索我的技能"
+              ariaLabel="搜索我的技能"
+            />
 
             {/* 参考图 2 顶栏右侧「管理 | 搜索」圆润胶囊 */}
             <div className="oc-skill-pill-bar">
@@ -1241,33 +1250,14 @@ export function SkillsWorkspaceView({
 
         {/* 移动端可展开搜索条 */}
         {mineSearchOpen && (
-          <div className="relative sm:hidden">
-            <Search
-              size={15}
-              strokeWidth={1.75}
-              aria-hidden="true"
-              className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint"
-            />
-            <input
-              ref={mineSearchInputRef}
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索我的技能"
-              aria-label="移动端搜索我的技能"
-              className="h-11 w-full rounded-2xl border border-border bg-surface pl-10 pr-9 text-base text-fg outline-none placeholder:text-faint focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
-            />
-            {search && (
-              <button
-                type="button"
-                aria-label="清空搜索"
-                onClick={() => setSearch("")}
-                className="absolute right-2.5 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg"
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            )}
-          </div>
+          <WorkspaceSearchInput
+            variant="mobile"
+            inputRef={mineSearchInputRef}
+            value={search}
+            onChange={setSearch}
+            placeholder="搜索我的技能"
+            ariaLabel="移动端搜索我的技能"
+          />
         )}
 
         {renderReadyGuidanceBanner()}
@@ -1634,6 +1624,18 @@ export function SkillsWorkspaceView({
           />
         )}
 
+        {aiAssistMode && onAskInChat && (
+          <WorkspaceAiAssistModal
+            open={Boolean(aiAssistMode)}
+            kind="skill"
+            mode={aiAssistMode}
+            onClose={() => setAiAssistMode(null)}
+            onSubmitPrompt={(prompt) => onAskInChat(prompt)}
+            onSwitchToManualCreate={() => setCreateOpen(true)}
+            onSwitchToManualPublish={openPublishNew}
+          />
+        )}
+
         {createOpen && (
           <CreateSkillModal
             auth={auth}
@@ -1708,35 +1710,16 @@ export function SkillsWorkspaceView({
       sessionUnreadCount={sessionUnreadCount}
       maxWidth="wide"
       headerBorder="subtle"
+      headerContentClassName="py-0 sm:py-0 min-h-12 sm:min-h-[52px]"
       headerRight={
         <>
           {auth && (
-            <div className="relative hidden w-52 sm:block md:w-64">
-              <Search
-                size={14}
-                strokeWidth={1.75}
-                aria-hidden="true"
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
-              />
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索技能"
-                aria-label="搜索技能"
-                className="h-8 w-full rounded-full border border-border bg-surface pl-8.5 pr-7 text-body text-fg outline-none transition-colors placeholder:text-faint hover:border-border-strong focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
-              />
-              {search && (
-                <button
-                  type="button"
-                  aria-label="清空搜索"
-                  onClick={() => setSearch("")}
-                  className="absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-faint hover:bg-hover hover:text-fg"
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              )}
-            </div>
+            <WorkspaceSearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="搜索技能"
+              ariaLabel="搜索技能"
+            />
           )}
 
           {auth && renderManageMenu("home")}
@@ -1777,32 +1760,14 @@ export function SkillsWorkspaceView({
       ) : (
         <div className="flex flex-col gap-5 pb-6">
           {/* 移动端独立搜索框（防 iOS 自动缩放） */}
-          <div className="relative sm:hidden">
-            <Search
-              size={15}
-              strokeWidth={1.75}
-              aria-hidden="true"
-              className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint"
-            />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索技能"
-              aria-label="移动端搜索技能"
-              className="h-11 w-full rounded-2xl border border-border bg-surface pl-10 pr-9 text-base text-fg outline-none placeholder:text-faint focus:border-border-strong focus-visible:ring-2 focus-visible:ring-ring"
-            />
-            {search && (
-              <button
-                type="button"
-                aria-label="清空移动端搜索"
-                onClick={() => setSearch("")}
-                className="absolute right-2.5 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg"
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            )}
-          </div>
+          <WorkspaceSearchInput
+            variant="mobile"
+            value={search}
+            onChange={setSearch}
+            placeholder="搜索技能"
+            ariaLabel="移动端搜索技能"
+            clearAriaLabel="清空移动端搜索"
+          />
 
           {error && (
             <Alert
