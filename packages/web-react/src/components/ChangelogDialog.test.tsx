@@ -57,6 +57,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function flushRadixTimers() {
+  await act(async () => {
+    await new Promise((resolve) => window.setTimeout(resolve, 20));
+  });
+}
+
+function realClick(target: Element) {
+  const PointerCtor = typeof PointerEvent !== "undefined" ? PointerEvent : MouseEvent;
+  target.dispatchEvent(
+    new PointerCtor("pointerdown", { bubbles: true, cancelable: true, button: 0 }),
+  );
+  target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+  target.dispatchEvent(
+    new PointerCtor("pointerup", { bubbles: true, cancelable: true, button: 0 }),
+  );
+  target.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }));
+  target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+}
+
 describe("ChangelogDialog", () => {
   it("完整渲染图文版本、版本号、中文日期、抢先体验标签、亮点小贴士与旧版 items 兼容列表", () => {
     render(
@@ -111,7 +130,7 @@ describe("ChangelogDialog", () => {
     expect(screen.getByTestId("changelog-release-1.0.0.1")).toBeInTheDocument();
   });
 
-  it("点击配图打开大图灯箱，按 Escape 优先关闭灯箱而不连带关闭外层弹窗", () => {
+  it("点击配图打开大图灯箱，显式恢复 pointer-events 且关闭灯箱不级联关闭外层弹窗（OCV5-1091）", async () => {
     const onOpenChange = vi.fn();
     render(
       <ChangelogDialog
@@ -120,11 +139,17 @@ describe("ChangelogDialog", () => {
         data={SAMPLE_CHANGELOG}
       />,
     );
+    await flushRadixTimers();
 
-    // 打开封面图灯箱
+    // 打开封面图灯箱：底层 Modal 给 body 施加 pointer-events: none，顶层灯箱与遮罩必须显式 pointer-events: auto
     fireEvent.click(screen.getByRole("button", { name: "放大查看：更新日志总览图" }));
+    await flushRadixTimers();
     const lightbox = screen.getByTestId("changelog-lightbox");
+    const overlay = screen.getByTestId("changelog-lightbox-overlay");
     expect(lightbox).toBeInTheDocument();
+    expect(document.body.style.pointerEvents).toBe("none");
+    expect(lightbox.style.pointerEvents).toBe("auto");
+    expect(overlay.style.pointerEvents).toBe("auto");
     expect(within(lightbox).getByAltText("更新日志总览图")).toHaveAttribute(
       "src",
       "/changelog/v1-cover.png",
@@ -132,24 +157,35 @@ describe("ChangelogDialog", () => {
     expect(within(lightbox).getByText("全新版本日志弹窗预览")).toBeInTheDocument();
 
     // 第一次 Escape 只关闭灯箱，不触发外层关闭
-    fireEvent.keyDown(document, { key: "Escape" });
+    await act(async () => {
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+    await flushRadixTimers();
     expect(screen.queryByTestId("changelog-lightbox")).toBeNull();
     expect(onOpenChange).not.toHaveBeenCalled();
 
-    // 再次打开亮点配图灯箱，点击关闭按钮关闭
+    // 再次打开亮点配图灯箱，按真实浏览器事件序列点击关闭按钮只关灯箱，不级联关外层弹窗
     fireEvent.click(screen.getByRole("button", { name: "放大查看：亮点配图示例" }));
+    await flushRadixTimers();
     expect(screen.getByTestId("changelog-lightbox")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "关闭大图预览" }));
+    realClick(screen.getByRole("button", { name: "关闭大图预览" }));
+    await flushRadixTimers();
     expect(screen.queryByTestId("changelog-lightbox")).toBeNull();
     expect(onOpenChange).not.toHaveBeenCalled();
 
-    // 再次打开后点击遮罩关闭
+    // 再次打开后按真实浏览器事件序列点击遮罩只关灯箱，不级联关外层弹窗
     fireEvent.click(screen.getByRole("button", { name: "放大查看：亮点配图示例" }));
-    fireEvent.click(screen.getByTestId("changelog-lightbox"));
+    await flushRadixTimers();
+    realClick(screen.getByTestId("changelog-lightbox-overlay"));
+    await flushRadixTimers();
     expect(screen.queryByTestId("changelog-lightbox")).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
 
-    // 灯箱已关闭时按 Escape 才关闭外层弹窗
-    fireEvent.keyDown(document, { key: "Escape" });
+    // 灯箱已关闭时立刻按 Escape 即可关闭外层弹窗
+    await act(async () => {
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+    await flushRadixTimers();
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 

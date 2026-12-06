@@ -1,6 +1,6 @@
+import * as RD from "@radix-ui/react-dialog";
 import { Lightbulb, X, ZoomIn } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatChangelogVersion } from "../hooks/useChangelog";
 import type {
   ChangelogCategory,
@@ -161,49 +161,42 @@ function ChangelogLightbox({
   media: ChangelogMedia;
   onClose: () => void;
 }) {
-  if (typeof document === "undefined") return null;
-
-  return createPortal(
-    <dialog
-      open
-      aria-modal="true"
-      aria-label={media.alt || "大图预览"}
-      data-testid="changelog-lightbox"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          onClose();
-        }
-      }}
-      className="fixed inset-0 z-[var(--z-viewer)] m-0 flex h-full max-h-none w-full max-w-none items-center justify-center border-0 bg-black/80 p-4 backdrop-blur-sm sm:p-6"
-    >
-      <div className="relative flex max-h-full w-full max-w-5xl flex-col items-center gap-3">
-        <div className="flex w-full justify-end">
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭大图预览"
-            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-border/60 bg-elevated/90 text-fg shadow-pop outline-none transition-colors hover:bg-elevated focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <X size={18} strokeWidth={1.85} />
-          </button>
-        </div>
-        <img
-          src={media.src}
-          alt={media.alt}
-          className="max-h-[76dvh] w-auto max-w-full rounded-xl border border-border/40 bg-surface object-contain shadow-float"
+  return (
+    <RD.Root open onOpenChange={(next) => !next && onClose()}>
+      <RD.Portal>
+        <RD.Overlay
+          data-testid="changelog-lightbox-overlay"
+          onClick={onClose}
+          className="fixed inset-0 z-[var(--z-viewer)] cursor-pointer bg-black/80 backdrop-blur-sm data-[state=open]:oc-backdrop-in data-[state=closed]:oc-backdrop-out"
         />
-        {(media.caption || media.alt) && (
-          <p className="max-w-2xl rounded-lg border border-border/60 bg-elevated/95 px-3.5 py-2 text-center text-meta leading-relaxed text-fg shadow-soft">
-            {media.caption || media.alt}
-          </p>
-        )}
-      </div>
-    </dialog>,
-    document.body,
+        <RD.Content
+          aria-describedby={undefined}
+          data-testid="changelog-lightbox"
+          className="fixed left-1/2 top-1/2 z-[var(--z-viewer)] flex max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] w-fit max-w-[min(64rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-3 outline-none"
+        >
+          <RD.Title className="sr-only">{media.alt || "大图预览"}</RD.Title>
+          <RD.Close asChild>
+            <button
+              type="button"
+              aria-label="关闭大图预览"
+              className="inline-flex min-h-11 min-w-11 self-end items-center justify-center rounded-full border border-border/60 bg-elevated/90 text-fg shadow-pop outline-none transition-colors hover:bg-elevated focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <X size={18} strokeWidth={1.85} />
+            </button>
+          </RD.Close>
+          <img
+            src={media.src}
+            alt={media.alt}
+            className="max-h-[76dvh] w-auto max-w-full rounded-xl border border-border/40 bg-surface object-contain shadow-float"
+          />
+          {(media.caption || media.alt) && (
+            <p className="max-w-2xl rounded-lg border border-border/60 bg-elevated/95 px-3.5 py-2 text-center text-meta leading-relaxed text-fg shadow-soft">
+              {media.caption || media.alt}
+            </p>
+          )}
+        </RD.Content>
+      </RD.Portal>
+    </RD.Root>
   );
 }
 
@@ -226,12 +219,28 @@ export function ChangelogDialog({
 }: ChangelogDialogProps) {
   const [category, setCategory] = useState<FilterCategory>("all");
   const [lightbox, setLightbox] = useState<ChangelogMedia | null>(null);
+  const lightboxOpenRef = useRef(false);
+  lightboxOpenRef.current = Boolean(lightbox);
+  const lightboxWasOpenAtPointerDownRef = useRef(false);
 
   useEffect(() => {
     if (!open) {
       setCategory("all");
       setLightbox(null);
+      lightboxWasOpenAtPointerDownRef.current = false;
     }
+  }, [open]);
+
+  // 防止关闭顶层大图灯箱时，Radix 1.1.18 延迟到 click 阶段的 outside 监听级联关闭外层更新日志弹层（同 Modal OCV5-845）。
+  useLayoutEffect(() => {
+    if (!open) return;
+    const onDocPointerDown = () => {
+      lightboxWasOpenAtPointerDownRef.current = lightboxOpenRef.current;
+    };
+    document.addEventListener("pointerdown", onDocPointerDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDocPointerDown, true);
+    };
   }, [open]);
 
   const releases = data?.releases ?? [];
@@ -351,7 +360,7 @@ export function ChangelogDialog({
       <Modal
         open={open}
         onOpenChange={(next) => {
-          if (!next && lightbox) {
+          if (!next && lightboxOpenRef.current) {
             setLightbox(null);
             return;
           }
@@ -365,13 +374,13 @@ export function ChangelogDialog({
         toolbar={filterToolbar}
         bodyClassName="px-5 py-5 md:px-7 md:py-6"
         onEscapeKeyDown={(event) => {
-          if (lightbox) {
+          if (lightboxOpenRef.current) {
             event.preventDefault();
             setLightbox(null);
           }
         }}
         onPointerDownOutside={(event) => {
-          if (lightbox) {
+          if (lightboxOpenRef.current || lightboxWasOpenAtPointerDownRef.current) {
             event.preventDefault();
           }
         }}
