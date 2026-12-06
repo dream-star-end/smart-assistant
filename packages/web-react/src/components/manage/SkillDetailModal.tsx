@@ -41,7 +41,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { type CSSProperties, type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, api, apiErrorMessage } from "../../lib/api";
+import { api, apiErrorMessage } from "../../lib/api";
 import { updateAvailable } from "../../lib/marketplace";
 import {
   buildCatalogSamplePrompts,
@@ -88,7 +88,13 @@ import {
   useToast,
 } from "../ui";
 import type { WorkbenchTab } from "./SkillEditor";
-import { skillDisplayTitle, skillHeading } from "./skillDisplay";
+import {
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  formatSkillErrorMessage,
+  skillDisplayTitle,
+  skillHeading,
+  validateSkillDescription,
+} from "./skillDisplay";
 
 const SKILL_MD = "SKILL.md";
 
@@ -957,10 +963,16 @@ export function ForkSkillModal({
 
   const normalizedSlug = slug.trim();
   const slugValid = /^[a-z0-9][a-z0-9-]{1,62}$/.test(normalizedSlug);
-  const canSubmit = slugValid && description.trim().length > 0 && body.trim().length > 0 && !busy;
+  const descValidation = validateSkillDescription(description);
+  const canSubmit =
+    slugValid && !descValidation.isEmpty && !descValidation.isTooLong && body.trim().length > 0 && !busy;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (descValidation.error) {
+      setError(descValidation.error);
+      return;
+    }
     if (!canSubmit) return;
     setBusy(true);
     setError(null);
@@ -988,11 +1000,7 @@ export function ForkSkillModal({
         body: body.trim(),
       });
     } catch (err) {
-      if (err instanceof ApiError && err.status === 412) {
-        setError(`技能标识「${normalizedSlug}」已存在，请修改标识后重试。`);
-      } else {
-        setError(apiErrorMessage(err, "复制为自建技能失败"));
-      }
+      setError(formatSkillErrorMessage(err, "复制为自建技能失败", { slug: normalizedSlug }));
     } finally {
       setBusy(false);
     }
@@ -1026,11 +1034,33 @@ export function ForkSkillModal({
               className="font-mono"
             />
           </Field>
-          <Field label="技能简介" required>
+          <Field
+            label="技能简介"
+            required
+            hint={
+              <span className="flex items-center justify-between gap-2">
+                <span>简述技能用途与触发场景</span>
+                <span
+                  data-testid="fork-skill-desc-count"
+                  className={cn(
+                    "shrink-0 tabular-nums",
+                    descValidation.isTooLong && "font-medium text-danger",
+                  )}
+                >
+                  {descValidation.length} / {MAX_SKILL_DESCRIPTION_LENGTH}
+                </span>
+              </span>
+            }
+            error={descValidation.isTooLong ? descValidation.error : undefined}
+          >
             <Input
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={(e) => {
+                setDescription(e.target.value);
+                if (error) setError(null);
+              }}
               placeholder="简述技能用途与触发场景"
+              className={cn(descValidation.isTooLong && "border-danger focus-visible:ring-danger")}
             />
           </Field>
           <Field label="标签（可选）" hint="用逗号或空格分隔">
@@ -1900,16 +1930,19 @@ export function SkillDetailModal({
     return `# ${title}\n\n${fullDescription ? `${fullDescription}\n` : ""}`;
   }, [detail?.body, marketDetail?.rawSkillMd, marketDetail?.rawArtifact, title, fullDescription]);
 
+  const hasDesktopMoreActions = installedState || canFork;
+
   const sharedToolbarRight = (
     <div className="flex shrink-0 items-center gap-1.5">
       {switchControl}
+      {/* 桌面端直接展示分享与导出按钮；移动端（<640px）收敛进「更多操作」菜单避免顶栏拥挤 */}
       <Tooltip content="复制技能调用指令" side="bottom">
         <IconButton
           size="sm"
           shape="square"
           aria-label="复制技能调用指令"
           onClick={() => void handleShareCopy()}
-          className="oc-icon-btn-tactile text-muted hover:text-fg"
+          className="oc-icon-btn-tactile hidden text-muted hover:text-fg sm:inline-flex"
         >
           {copiedShare ? <Check size={15} className="text-success" /> : <Share2 size={15} strokeWidth={1.75} />}
         </IconButton>
@@ -1922,84 +1955,111 @@ export function SkillDetailModal({
             aria-label="下载技能文件"
             disabled={downloading}
             onClick={() => void handleDownload()}
-            className="oc-icon-btn-tactile text-muted hover:text-fg"
+            className="oc-icon-btn-tactile hidden text-muted hover:text-fg sm:inline-flex"
           >
             {downloading ? <Spinner size={14} /> : <Download size={15} strokeWidth={1.75} />}
           </IconButton>
         </Tooltip>
       )}
-      {(installedState || canFork) && (
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <IconButton
-              size="sm"
-              shape="square"
-              aria-label="更多操作"
-              className="oc-icon-btn-tactile text-muted hover:text-fg"
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <IconButton
+            size="sm"
+            shape="square"
+            aria-label="更多操作"
+            className={cn(
+              "oc-icon-btn-tactile text-muted hover:text-fg",
+              !hasDesktopMoreActions && "sm:hidden",
+            )}
+          >
+            <MoreHorizontal size={16} strokeWidth={1.75} />
+          </IconButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-[12.5rem]">
+          <DropdownMenuItem
+            data-testid="skill-detail-mobile-share-item"
+            onSelect={() => void handleShareCopy()}
+            className="sm:hidden"
+          >
+            {copiedShare ? (
+              <Check size={14} className="text-success" aria-hidden="true" />
+            ) : (
+              <Share2 size={14} aria-hidden="true" />
+            )}
+            <span>复制技能调用指令</span>
+          </DropdownMenuItem>
+          {installedState && (
+            <DropdownMenuItem
+              data-testid="skill-detail-mobile-download-item"
+              disabled={downloading}
+              onSelect={() => void handleDownload()}
+              className="sm:hidden"
             >
-              <MoreHorizontal size={16} strokeWidth={1.75} />
-            </IconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-[12.5rem]">
+              {downloading ? <Spinner size={13} /> : <Download size={14} aria-hidden="true" />}
+              <span>导出技能 Markdown</span>
+            </DropdownMenuItem>
+          )}
+          {hasDesktopMoreActions && <DropdownMenuSeparator className="sm:hidden" />}
+          {hasDesktopMoreActions && (
             <DropdownMenuItem onSelect={() => setView("details")}>
               <FileText size={14} aria-hidden="true" />
               <span>查看技能文件与源码</span>
             </DropdownMenuItem>
-            {canFork && (
-              <DropdownMenuItem
-                data-testid="skill-detail-fork-menu-item"
-                onSelect={() => setForkOpen(true)}
-              >
-                <Copy size={14} aria-hidden="true" />
-                <span>复制为自建技能</span>
+          )}
+          {canFork && (
+            <DropdownMenuItem
+              data-testid="skill-detail-fork-menu-item"
+              onSelect={() => setForkOpen(true)}
+            >
+              <Copy size={14} aria-hidden="true" />
+              <span>复制为自建技能</span>
+            </DropdownMenuItem>
+          )}
+          {installedState && onOpenEditor && (
+            <>
+              <DropdownMenuItem onSelect={() => handleOpenWorkbench("body")}>
+                <Pencil size={14} aria-hidden="true" />
+                <span>{isWritable ? "进入编辑工作台" : "在工作台中查看"}</span>
               </DropdownMenuItem>
-            )}
-            {installedState && onOpenEditor && (
-              <>
-                <DropdownMenuItem onSelect={() => handleOpenWorkbench("body")}>
-                  <Pencil size={14} aria-hidden="true" />
-                  <span>{isWritable ? "进入编辑工作台" : "在工作台中查看"}</span>
+              {showEvalEntry && (
+                <DropdownMenuItem onSelect={() => handleOpenWorkbench("evals")}>
+                  <FlaskConical size={14} aria-hidden="true" />
+                  <span>{isWritable ? "评测与训练优化" : "查看评测"}</span>
                 </DropdownMenuItem>
-                {showEvalEntry && (
-                  <DropdownMenuItem onSelect={() => handleOpenWorkbench("evals")}>
-                    <FlaskConical size={14} aria-hidden="true" />
-                    <span>{isWritable ? "评测与训练优化" : "查看评测"}</span>
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuItem onSelect={() => handleOpenWorkbench("history")}>
-                  <History size={14} aria-hidden="true" />
-                  <span>历史版本</span>
-                </DropdownMenuItem>
-              </>
-            )}
-            {(isWritable && (onArchive || onDelete)) || (isHub && installedState) ? <DropdownMenuSeparator /> : null}
-            {isWritable && onArchive && (
-              <DropdownMenuItem
-                disabled={archiving}
-                onSelect={() => {
-                  onClose();
-                  onArchive();
-                }}
-              >
-                <Archive size={14} aria-hidden="true" />
-                <span>移入已收纳记录</span>
+              )}
+              <DropdownMenuItem onSelect={() => handleOpenWorkbench("history")}>
+                <History size={14} aria-hidden="true" />
+                <span>历史版本</span>
               </DropdownMenuItem>
-            )}
-            {isHub && installedState && (
-              <DropdownMenuItem destructive disabled={uninstalling} onSelect={() => void handleUninstallClick()}>
-                <Trash2 size={14} aria-hidden="true" />
-                <span>卸载此市场技能</span>
-              </DropdownMenuItem>
-            )}
-            {isWritable && onDelete && (
-              <DropdownMenuItem destructive onSelect={() => void handleDeleteClick()}>
-                <Trash2 size={14} aria-hidden="true" />
-                <span>删除技能</span>
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
+            </>
+          )}
+          {(isWritable && (onArchive || onDelete)) || (isHub && installedState) ? <DropdownMenuSeparator /> : null}
+          {isWritable && onArchive && (
+            <DropdownMenuItem
+              disabled={archiving}
+              onSelect={() => {
+                onClose();
+                onArchive();
+              }}
+            >
+              <Archive size={14} aria-hidden="true" />
+              <span>移入已收纳记录</span>
+            </DropdownMenuItem>
+          )}
+          {isHub && installedState && (
+            <DropdownMenuItem destructive disabled={uninstalling} onSelect={() => void handleUninstallClick()}>
+              <Trash2 size={14} aria-hidden="true" />
+              <span>卸载此市场技能</span>
+            </DropdownMenuItem>
+          )}
+          {isWritable && onDelete && (
+            <DropdownMenuItem destructive onSelect={() => void handleDeleteClick()}>
+              <Trash2 size={14} aria-hidden="true" />
+              <span>删除技能</span>
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
       <IconButton
         size="sm"
         shape="square"
@@ -2023,15 +2083,15 @@ export function SkillDetailModal({
       }}
       srTitle="技能详情"
       size="xl"
-      mobile="center"
+      mobile="fullscreen"
       hideClose
-      className="oc-surface-popover h-[min(88dvh,680px)] w-[min(94vw,680px)] max-w-[760px] rounded-2xl border border-border p-0"
+      className="oc-surface-popover sm:bottom-auto sm:left-1/2 sm:right-auto sm:top-1/2 sm:h-[min(88dvh,680px)] sm:max-h-[88dvh] sm:w-[min(94vw,680px)] sm:max-w-[760px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl sm:border sm:border-border sm:p-0 md:h-[min(88dvh,680px)] md:w-[min(94vw,680px)] md:max-w-[760px] md:rounded-2xl"
       bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
     >
       {view === "overview" ? (
         <div className="flex min-h-0 flex-1 flex-col bg-bg/45" data-skill-modal-view="overview">
           {/* 参考图 3 顶部栏：左侧返回 `<` + 「技能详情」，右侧轻工具栏 */}
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/55 bg-elevated/80 px-5 py-3 backdrop-blur-sm">
+          <div className="flex shrink-0 items-center justify-between gap-2.5 border-b border-border/55 bg-elevated/80 px-5 py-3 backdrop-blur-sm max-sm:px-3.5">
             <div className="flex min-w-0 items-center gap-2.5">
               <button
                 type="button"
@@ -2452,7 +2512,7 @@ export function SkillDetailModal({
       ) : (
         <div className="flex min-h-0 flex-1 flex-col" data-skill-modal-view="details">
           {/* 二级顶栏：左 `< 技能详情` 返回按钮 + 右相同工具栏 */}
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-4 py-3">
+          <div className="flex shrink-0 items-center justify-between gap-2.5 border-b border-border px-4 py-3 max-sm:px-3.5">
             <div className="flex min-w-0 items-center gap-2">
               <button
                 type="button"

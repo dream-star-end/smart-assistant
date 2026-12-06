@@ -71,7 +71,12 @@ import {
 } from "../ui";
 import { ForkSkillModal, SkillMarkdownPreview, splitYamlFrontmatter } from "./SkillDetailModal";
 import { SkillEvalSection, SkillTrainSection } from "./SkillOptPanel";
-import { skillHeading } from "./skillDisplay";
+import {
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  formatSkillErrorMessage,
+  skillHeading,
+  validateSkillDescription,
+} from "./skillDisplay";
 
 const AUX_PREFIXES = ["references/", "assets/", "evals/", "scripts/"];
 const SKILL_MD = "SKILL.md";
@@ -447,6 +452,12 @@ export function SkillEditor({
   );
 
   const pendingCount = dirtyPaths.size + (scopeDirty && !dirtyPaths.has(SKILL_MD) ? 1 : 0);
+  const descValidation = useMemo(() => validateSkillDescription(desc), [desc]);
+  const descError =
+    writable && (descValidation.isTooLong || (dirtyPaths.has(SKILL_MD) && descValidation.isEmpty))
+      ? descValidation.error
+      : null;
+  const descInvalidForSave = writable && dirtyPaths.has(SKILL_MD) && Boolean(descValidation.error);
 
   /**
    * 保存。**保存期间编辑器刻意不冻结**(网络慢时锁住输入框比丢改动更劝退),所以
@@ -467,6 +478,14 @@ export function SkillEditor({
     if (paths.length === 0 && !scopeWasDirty) return;
     // 删除进行中不再保存:后端保存会重建缺失的技能目录,保存晚于删除落地 = 技能「复活」。
     if (deletingRef.current) return;
+    // 提交前先校验技能描述（必填且不超过 1024 字符），避免发无效请求或透出后端英文报错。
+    if (paths.includes(SKILL_MD)) {
+      const check = validateSkillDescription(descRef.current);
+      if (check.error) {
+        setSaveErr(check.error);
+        return;
+      }
+    }
     savingRef.current = true;
     setSaving(true);
     setSaveErr(null);
@@ -519,7 +538,11 @@ export function SkillEditor({
         }
       } catch (e) {
         failedPaths.push(p);
-        firstErr = firstErr ?? apiErrorMessage(e, `保存 ${p === SKILL_MD ? "正文" : p} 失败`);
+        firstErr =
+          firstErr ??
+          formatSkillErrorMessage(e, `保存 ${p === SKILL_MD ? "正文" : p} 失败`, {
+            slug: effectiveSkillName,
+          });
       }
     }
 
@@ -533,7 +556,9 @@ export function SkillEditor({
         }
         scopeSaved = true;
       } catch (e) {
-        firstErr = firstErr ?? apiErrorMessage(e, "保存适用智能体失败");
+        firstErr =
+          firstErr ??
+          formatSkillErrorMessage(e, "保存适用智能体失败", { slug: effectiveSkillName });
       }
     } else if (scopeWasDirty && savedSkillMd) {
       scopeSaved = true;
@@ -578,7 +603,7 @@ export function SkillEditor({
       load("refresh");
       onChanged();
     } catch (e) {
-      setNewPathErr(apiErrorMessage(e, "创建失败"));
+      setNewPathErr(formatSkillErrorMessage(e, "创建失败", { slug: effectiveSkillName }));
     } finally {
       setCreating(false);
     }
@@ -769,7 +794,12 @@ export function SkillEditor({
             关闭
           </Button>
           {showSaveAction && (
-            <Button variant="primary" loading={saving} disabled={pendingCount === 0 || deleting} onClick={save}>
+            <Button
+              variant="primary"
+              loading={saving}
+              disabled={pendingCount === 0 || deleting || descInvalidForSave}
+              onClick={save}
+            >
               {saved && pendingCount === 0 ? "已保存" : pendingCount > 0 ? `保存（${pendingCount}）` : "保存"}
             </Button>
           )}
@@ -996,14 +1026,34 @@ export function SkillEditor({
               className="flex flex-col gap-5 border-border bg-bg/35 px-5 py-4 max-md:border-t md:min-h-0 md:overflow-y-auto md:border-l"
             >
               {writable ? (
-                <Field label="描述" hint="触发的唯一依据：做什么 + 什么时候用。">
+                <Field
+                  label="描述"
+                  hint={
+                    <span className="flex items-center justify-between gap-2">
+                      <span>触发的唯一依据：做什么 + 什么时候用。</span>
+                      <span
+                        data-testid="skill-editor-desc-count"
+                        className={cn(
+                          "shrink-0 tabular-nums",
+                          descValidation.isTooLong && "font-medium text-danger",
+                        )}
+                      >
+                        {descValidation.length} / {MAX_SKILL_DESCRIPTION_LENGTH}
+                      </span>
+                    </span>
+                  }
+                  error={descError}
+                >
                   <Textarea
                     value={desc}
+                    aria-required="true"
                     onChange={(e) => {
                       setDesc(e.target.value);
                       markDirty(SKILL_MD);
+                      if (saveErr) setSaveErr(null);
                     }}
                     rows={5}
+                    className={cn(descError && "border-danger focus-visible:ring-danger")}
                   />
                 </Field>
               ) : (

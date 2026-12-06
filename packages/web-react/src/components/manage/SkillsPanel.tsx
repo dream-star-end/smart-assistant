@@ -1,6 +1,6 @@
 import { Archive, Lock, MessageSquarePlus, Plus, SearchX, Sparkles, Store, Upload } from "lucide-react";
 import { type ChangeEvent, type FormEvent, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { api, apiErrorMessage, ApiError } from "../../lib/api";
+import { api, apiErrorMessage } from "../../lib/api";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
 import {
   SKILL_STORE_CATEGORIES,
@@ -38,7 +38,13 @@ import {
 } from "./SkillDetailModal";
 import { SkillEditor, type WorkbenchTab } from "./SkillEditor";
 import { SKILL_RUN_MODEL } from "./SkillOptPanel";
-import { skillDisplayTitle, skillHeading } from "./skillDisplay";
+import {
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  formatSkillErrorMessage,
+  skillDisplayTitle,
+  skillHeading,
+  validateSkillDescription,
+} from "./skillDisplay";
 
 const ContextArchiveDrawer = lazy(() =>
   import("./ContextArchiveDrawer").then((m) => ({ default: m.ContextArchiveDrawer })),
@@ -1003,7 +1009,9 @@ export function CreateSkillModal({
 
   const normalizedSlug = slug.trim();
   const slugValid = VALID_SLUG_RE.test(normalizedSlug);
-  const canSubmit = slugValid && description.trim().length > 0 && body.trim().length > 0 && !busy;
+  const descValidation = validateSkillDescription(description);
+  const canSubmit =
+    slugValid && !descValidation.isEmpty && !descValidation.isTooLong && body.trim().length > 0 && !busy;
 
   const handleDisplayNameChange = (nextName: string) => {
     setDisplayName(nextName);
@@ -1059,6 +1067,10 @@ export function CreateSkillModal({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (descValidation.error) {
+      setError(descValidation.error);
+      return;
+    }
     if (!canSubmit) return;
     setBusy(true);
     setError(null);
@@ -1088,11 +1100,7 @@ export function CreateSkillModal({
       );
       onCreated({ slug: normalizedSlug, description: description.trim() });
     } catch (err) {
-      if (err instanceof ApiError && err.status === 412) {
-        setError(`技能标识「${normalizedSlug}」已存在，请换一个名称。`);
-      } else {
-        setError(apiErrorMessage(err, "创建技能失败"));
-      }
+      setError(formatSkillErrorMessage(err, "创建技能失败", { slug: normalizedSlug }));
     } finally {
       setBusy(false);
     }
@@ -1191,11 +1199,33 @@ export function CreateSkillModal({
               className="font-mono"
             />
           </Field>
-          <Field label="技能简介" required hint="助手会在对话里根据这段简介判断是否触发该技能">
+          <Field
+            label="技能简介"
+            required
+            hint={
+              <span className="flex items-center justify-between gap-2">
+                <span>助手会在对话里根据这段简介判断是否触发该技能</span>
+                <span
+                  data-testid="create-skill-desc-count"
+                  className={cn(
+                    "shrink-0 tabular-nums",
+                    descValidation.isTooLong && "font-medium text-danger",
+                  )}
+                >
+                  {descValidation.length} / {MAX_SKILL_DESCRIPTION_LENGTH}
+                </span>
+              </span>
+            }
+            error={descValidation.isTooLong ? descValidation.error : undefined}
+          >
             <Input
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={(e) => {
+                setDescription(e.target.value);
+                if (error) setError(null);
+              }}
               placeholder="整理本周工作进展并输出结构化周报时使用。"
+              className={cn(descValidation.isTooLong && "border-danger focus-visible:ring-danger")}
             />
           </Field>
           <Field label="标签（可选）" hint="用逗号或空格分隔，例如：办公, 周报">

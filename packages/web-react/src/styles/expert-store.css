@@ -1,12 +1,16 @@
 /* Expert & Expert Team Storefront Styles (OCV5-1040).
  * Strictly semantic CSS custom properties, color-mix(), and hsl() — zero raw #hex or rgba(). */
 
+.expert-scenarios-shell {
+  position: relative;
+}
+
 .expert-scenarios-track {
   display: flex;
   gap: 14px;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
-  padding: 2px 2px 6px;
+  padding: 2px 28px 6px 2px;
   margin: -2px -2px -6px;
   scrollbar-width: none;
 }
@@ -15,9 +19,24 @@
   display: none;
 }
 
+.expert-scenarios-fade {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 6px;
+  width: 36px;
+  z-index: 2;
+  background: linear-gradient(
+    to left,
+    var(--bg) 0%,
+    color-mix(in srgb, var(--bg) 72%, transparent) 44%,
+    transparent 100%
+  );
+}
+
 .expert-scene-card {
   position: relative;
-  flex: 0 0 282px;
+  flex: 0 0 auto;
   min-height: 214px;
   scroll-snap-align: start;
   display: flex;
@@ -34,16 +53,17 @@
     box-shadow 180ms var(--ease-standard);
 }
 
-@media (min-width: 640px) {
-  .expert-scene-card {
-    flex: 0 0 296px;
-  }
-}
-
 @media (min-width: 1024px) {
+  .expert-scenarios-track {
+    padding-right: 2px;
+  }
+
+  .expert-scenarios-fade {
+    display: none;
+  }
+
   .expert-scene-card {
     flex: 1 1 0%;
-    min-width: 244px;
   }
 }
 
@@ -252,9 +272,9 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
-  padding: 16px;
+  padding: 13px 14px;
   border-radius: var(--radius-2xl);
   background-color: var(--surface);
   border: 1px solid var(--border);
@@ -264,6 +284,49 @@
     transform 160ms var(--ease-standard),
     border-color 160ms var(--ease-standard),
     box-shadow 180ms var(--ease-standard);
+}
+
+.expert-card-top {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 4px;
+  align-items: start;
+}
+
+.expert-card-avatar {
+  grid-row: 1 / span 2;
+  align-self: start;
+}
+
+.expert-card-heading {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.expert-card-desc {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+@media (min-width: 640px) {
+  .expert-store-card {
+    gap: 12px;
+    padding: 16px;
+  }
+
+  .expert-card-top {
+    row-gap: 12px;
+  }
+
+  .expert-card-avatar {
+    grid-row: 1;
+  }
+
+  .expert-card-desc {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
 }
 
 @media (hover: hover) {

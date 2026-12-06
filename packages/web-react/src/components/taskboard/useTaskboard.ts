@@ -98,7 +98,26 @@ export function useTaskboard(
   const projectIdRef = useRef(projectId)
   projectIdRef.current = projectId
   const lockedProjectIdRef = useRef(lockedProjectId)
+  const prevLockedProjectIdRef = useRef(lockedProjectId)
+  if (
+    prevLockedProjectIdRef.current &&
+    lockedProjectId &&
+    prevLockedProjectIdRef.current !== lockedProjectId &&
+    listQueryRef.current.q
+  ) {
+    const { q: _drop, ...rest } = listQueryRef.current
+    listQueryRef.current = rest
+  }
+  prevLockedProjectIdRef.current = lockedProjectId
   lockedProjectIdRef.current = lockedProjectId
+
+  useEffect(() => {
+    setListQuery((cur) => {
+      if (!cur.q) return cur
+      const { q: _drop, ...rest } = cur
+      return rest
+    })
+  }, [lockedProjectId])
   const ticketsRef = useRef(tickets)
   ticketsRef.current = tickets
   const backlogRef = useRef(backlogTickets)

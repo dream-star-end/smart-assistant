@@ -57,7 +57,7 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
     const tasks = screen.getByTestId("taskboard-nav");
     expect(library).toHaveTextContent("资料库");
     expect(library).toHaveAttribute("data-product-control");
-    expect(library).toHaveAttribute("aria-current", "true");
+    expect(library).toHaveAttribute("aria-current", "page");
     expect(library).toHaveClass("bg-sidebar-active", "shadow-sidebar-active");
 
     expect(tasks).toHaveTextContent("我的任务");
@@ -289,6 +289,40 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
     const pluginsBadge = screen.getByTestId("plugins-nav-badge");
     expect(pluginsBadge).toHaveTextContent("99+");
     expect(pluginsBadge).toHaveAttribute("data-badge-tone", "danger");
+  });
+
+  it("Shell-A-P2-2: 侧栏全部 6 个工作台导航项激活时统一使用 aria-current='page'", () => {
+    writeWorkspaceCollapsed(false, false);
+    const cbs = makeCallbacks();
+    const { rerender } = render(
+      <WorkspaceLauncher
+        isMobile={false}
+        {...cbs}
+        isLibraryActive
+        boardActive
+        isPluginsActive
+        isSkillsActive
+        sitesActive
+        isExpertsActive
+      />,
+    );
+
+    const activeTestIds = [
+      "library-nav",
+      "taskboard-nav",
+      "plugins-nav",
+      "skills-nav",
+      "sites-nav",
+      "experts-nav",
+    ];
+    for (const testId of activeTestIds) {
+      expect(screen.getByTestId(testId)).toHaveAttribute("aria-current", "page");
+    }
+
+    rerender(<WorkspaceLauncher isMobile={false} {...cbs} />);
+    for (const testId of activeTestIds) {
+      expect(screen.getByTestId(testId)).not.toHaveAttribute("aria-current");
+    }
   });
 
   it("所有侧栏工作区入口均使用 Solar 柔彩双色 SVG 图标并保留语义类与双层不透明度", () => {

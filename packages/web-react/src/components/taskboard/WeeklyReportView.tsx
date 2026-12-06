@@ -13,17 +13,18 @@ import {
   Timer,
   XCircle,
 } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
-import { AuthEpochStaleError } from '../../lib/api'
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AuthEpochStaleError } from "../../lib/api";
 import {
+  type Project,
   TICKET_STATUS_LABEL,
   type TicketStatus,
   type WeeklyReport,
   formatDurationMs,
   taskboardApi,
   taskboardErrorMessage,
-} from '../../lib/taskboard'
-import type { AuthSession } from '../../lib/types'
+} from "../../lib/taskboard";
+import type { AuthSession } from "../../lib/types";
 import {
   Badge,
   Button,
@@ -32,74 +33,94 @@ import {
   DescriptionRow,
   EmptyState,
   ListSkeleton,
+  Select,
   StatCard,
   TimeAgo,
-} from '../ui'
-import { CostCoverageBlock } from './CostCoverageBlock'
-import { addDaysYmd, ymdInZone } from './CostStatsView'
+} from "../ui";
+import { CostCoverageBlock } from "./CostCoverageBlock";
+import {
+  addDaysYmd,
+  buildQuickRangePresets,
+  buildReportProjectOptions,
+  getLocalTimeZone,
+  ymdInZone,
+} from "./CostStatsView";
 
 function statusLabel(raw: string): string {
   if ((raw as TicketStatus) in TICKET_STATUS_LABEL) {
-    return TICKET_STATUS_LABEL[raw as TicketStatus]
+    return TICKET_STATUS_LABEL[raw as TicketStatus];
   }
-  return raw || '空'
+  return raw || "空";
 }
 
 /**
- * 周报：由 TaskboardView 传入局部活跃看板项目 `projectId`，不再读写全局 `useProjectScope`。
+ * 周报：由 TaskboardView 传入局部活跃看板项目 `projectId` 与项目列表，不再读写全局 `useProjectScope`。
  */
 export function WeeklyReportView({
   auth,
   projectId,
+  projects,
+  onProjectChange,
 }: {
-  auth: AuthSession
-  projectId?: string | null
+  auth: AuthSession;
+  projectId?: string | null;
+  projects?: readonly Project[];
+  onProjectChange?: (projectId: string) => void;
 }) {
-  const scopedProjectId = projectId ?? null
-  const [range, setRange] = useState<{ from?: string; to?: string }>({})
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [report, setReport] = useState<WeeklyReport | null>(null)
+  const scopedProjectId = projectId ?? null;
+  const timeZone = useMemo(() => getLocalTimeZone(), []);
+  const today = ymdInZone(new Date(), timeZone);
+  const rangePresets = useMemo(() => buildQuickRangePresets(today), [today]);
+  const projectOptions = useMemo(
+    () => (projects ? buildReportProjectOptions(projects) : []),
+    [projects],
+  );
+  const [range, setRange] = useState<{ from?: string; to?: string }>({});
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [report, setReport] = useState<WeeklyReport | null>(null);
 
   const load = useCallback(async () => {
     if (!scopedProjectId) {
-      setLoading(false)
-      setError(null)
-      setReport(null)
-      return
+      setLoading(false);
+      setError(null);
+      setReport(null);
+      return;
     }
-    setLoading(true)
-    setError(null)
+    setLoading(true);
+    setError(null);
     try {
       const fresh = await taskboardApi.getWeeklyReport(auth, {
         projectId: scopedProjectId,
         from: range.from,
         to: range.to,
-      })
-      setReport(fresh)
+        timeZone,
+      });
+      setReport(fresh);
     } catch (e) {
-      if (e instanceof AuthEpochStaleError) return
-      setReport(null)
-      setError(taskboardErrorMessage(e, '加载周报失败'))
+      if (e instanceof AuthEpochStaleError) return;
+      setReport(null);
+      setError(taskboardErrorMessage(e, "加载周报失败"));
     } finally {
-      setLoading(false)
+      setLoading(false);
     }
-  }, [auth, range.from, range.to, scopedProjectId])
+  }, [auth, range.from, range.to, scopedProjectId, timeZone]);
 
   useEffect(() => {
-    void load()
-  }, [load])
+    void load();
+  }, [load]);
 
   const shiftWeek = (delta: number) => {
-    const from = report?.period.fromYmd
-    const to = report?.period.toYmd
-    if (!from || !to) return
-    setRange({ from: addDaysYmd(from, delta * 7), to: addDaysYmd(to, delta * 7) })
-  }
+    const from = report?.period.fromYmd;
+    const to = report?.period.toYmd;
+    if (!from || !to) return;
+    setRange({ from: addDaysYmd(from, delta * 7), to: addDaysYmd(to, delta * 7) });
+  };
 
   // 「下一周」在当前周期已经覆盖到今天时禁用:未来一周没有数据可看(审计 T-21 ②)。
-  const today = ymdInZone()
-  const nextDisabled = !report || report.period.toYmd >= today
+  const nextDisabled = !report || report.period.toYmd >= today;
+  const activeTimeZone = report?.period.timeZone || timeZone;
+  const isDefaultCurrentWeek = !range.from && !range.to;
 
   return (
     <div
@@ -108,56 +129,113 @@ export function WeeklyReportView({
       aria-busy={loading || undefined}
     >
       <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-4">
-          <p className="min-w-0 flex-1 text-caption leading-relaxed text-muted">
-            按周一到周日（上海时间）统计。这里的成本只算任务面板里 agent 执行的用量，不含对话里的模型用量。
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {/* 上一周 / 区间 / 下一周包成一组,窄屏下不再被换行拆散(审计 T-21 ③)。 */}
-            <div className="oc-surface-recessed flex shrink-0 items-center gap-1 rounded-xl p-1">
+        <div className="flex flex-col gap-3 border-b border-border/60 pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              data-testid="weekly-range-presets"
+              className="flex flex-wrap items-center gap-1.5"
+              role="group"
+              aria-label="快捷时间范围"
+            >
               <Button
                 type="button"
                 size="sm"
-                variant="ghost"
-                aria-label="上一周"
-                data-testid="weekly-prev"
-                disabled={!report}
-                onClick={() => shiftWeek(-1)}
+                shape="pill"
+                variant={isDefaultCurrentWeek ? "accent" : "secondary"}
+                aria-pressed={isDefaultCurrentWeek}
+                data-testid="weekly-range-preset-week"
+                className="px-3 text-caption [@media(hover:none)]:min-h-11"
+                onClick={() => setRange({})}
               >
-                <ChevronLeft size={14} />
-                <span className="hidden sm:inline">上一周</span>
+                本周
               </Button>
-              <span
-                data-testid="weekly-period"
-                className="oc-segmented-thumb rounded-lg px-2.5 py-1 text-body font-medium tabular-nums text-fg"
-              >
-                {report ? `${report.period.week} · ${report.period.fromYmd} → ${report.period.toYmd}` : "本周"}
-              </span>
+              {rangePresets.map((preset) => {
+                const active = range.from === preset.from && range.to === preset.to;
+                return (
+                  <Button
+                    key={preset.id}
+                    type="button"
+                    size="sm"
+                    shape="pill"
+                    variant={active ? "accent" : "secondary"}
+                    aria-pressed={active}
+                    data-testid={`weekly-range-preset-${preset.id}`}
+                    className="px-3 text-caption [@media(hover:none)]:min-h-11"
+                    onClick={() => setRange({ from: preset.from, to: preset.to })}
+                  >
+                    {preset.label}
+                  </Button>
+                );
+              })}
+            </div>
+            {projectOptions.length > 0 && onProjectChange && (
+              <div className="flex items-center gap-2">
+                <span className="shrink-0 text-caption text-muted">项目</span>
+                <Select
+                  data-testid="weekly-project-select"
+                  aria-label="切换汇总项目"
+                  inputSize="sm"
+                  value={scopedProjectId ?? ""}
+                  onValueChange={(nextId) => {
+                    if (nextId) onProjectChange(nextId);
+                  }}
+                  options={projectOptions}
+                  className="min-w-[10rem] max-w-[16rem]"
+                />
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="min-w-0 flex-1 text-caption leading-relaxed text-muted">
+              按本地时区（{activeTimeZone}）统计，默认周期为周一到周日。这里的成本只算任务面板里智能体执行的用量，不含对话里的模型用量。
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {/* 上一周 / 区间 / 下一周包成一组,窄屏下不再被换行拆散(审计 T-21 ③)。 */}
+              <div className="oc-surface-recessed flex shrink-0 items-center gap-1 rounded-xl p-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-label="上一周"
+                  data-testid="weekly-prev"
+                  disabled={!report}
+                  onClick={() => shiftWeek(-1)}
+                >
+                  <ChevronLeft size={14} />
+                  <span className="hidden sm:inline">上一周</span>
+                </Button>
+                <span
+                  data-testid="weekly-period"
+                  className="oc-segmented-thumb rounded-lg px-2.5 py-1 text-body font-medium tabular-nums text-fg"
+                >
+                  {report ? `${report.period.week} · ${report.period.fromYmd} → ${report.period.toYmd}` : "本周"}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-label="下一周"
+                  data-testid="weekly-next"
+                  disabled={nextDisabled}
+                  title={nextDisabled && report ? "已经是最近一周" : undefined}
+                  onClick={() => shiftWeek(1)}
+                >
+                  <span className="hidden sm:inline">下一周</span>
+                  <ChevronRight size={14} />
+                </Button>
+              </div>
               <Button
                 type="button"
                 size="sm"
-                variant="ghost"
-                aria-label="下一周"
-                data-testid="weekly-next"
-                disabled={nextDisabled}
-                title={nextDisabled && report ? "已经是最近一周" : undefined}
-                onClick={() => shiftWeek(1)}
+                variant="secondary"
+                loading={loading && !!report}
+                disabled={!scopedProjectId}
+                onClick={() => void load()}
               >
-                <span className="hidden sm:inline">下一周</span>
-                <ChevronRight size={14} />
+                <RefreshCw size={14} />
+                刷新
               </Button>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              loading={loading && !!report}
-              disabled={!scopedProjectId}
-              onClick={() => void load()}
-            >
-              <RefreshCw size={14} />
-              刷新
-            </Button>
           </div>
         </div>
         {!scopedProjectId ? (

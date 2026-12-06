@@ -16,6 +16,7 @@ import type {
   MarketplaceMyAgent,
 } from "../../lib/types";
 import { ToastProvider, TooltipProvider } from "../ui";
+import { formatPluginAuthDisplayName } from "./ExpertDetailView";
 import {
   ExpertsWorkspaceView,
   type ExpertsWorkspaceViewProps,
@@ -940,5 +941,162 @@ describe("ExpertsWorkspaceView", () => {
     fireEvent.click(await screen.findByTestId("expert-card-job-advisor"));
     await screen.findByTestId("expert-detail-view");
     expect(screen.queryByTestId("expert-advanced-context-section")).not.toBeInTheDocument();
+  });
+
+  test("私用专家弹窗支持实时 ExpertAvatar 预览、分类图标切换、手动输入自定义 Emoji 与改用首字，并在列表/详情一致呈现（Exp-P2-1）", async () => {
+    const privateStore: Array<{
+      id: string;
+      displayName: string;
+      description: string;
+      avatarEmoji: string;
+      model: string;
+      source: "private";
+      personaText: string;
+    }> = [];
+
+    vi.spyOn(expertLocalApi, "listLocalAgents").mockImplementation(async () =>
+      privateStore.map((item) => ({
+        id: item.id,
+        displayName: item.displayName,
+        description: item.description,
+        avatarEmoji: item.avatarEmoji,
+        model: item.model,
+        source: item.source,
+      })),
+    );
+    const createSpy = vi
+      .spyOn(expertLocalApi, "createPrivateAgent")
+      .mockImplementation(async (_auth, input) => {
+        const rec = {
+          id: input.id,
+          displayName: input.displayName,
+          description: input.description ?? "",
+          avatarEmoji: input.avatarEmoji ?? "",
+          model: input.model ?? "auto",
+          source: "private" as const,
+          personaText: input.personaText ?? "",
+        };
+        privateStore.push(rec);
+        return rec;
+      });
+
+    renderView();
+    await screen.findByTestId("experts-grid");
+
+    fireEvent.click(screen.getByTestId("experts-create-private-btn"));
+    const preview = await screen.findByTestId("expert-private-avatar-preview");
+    expect(preview).toHaveTextContent("✨");
+
+    fireEvent.change(screen.getByTestId("expert-private-name-input"), {
+      target: { value: "Legal Owl" },
+    });
+    expect(preview).toHaveTextContent("Legal Owl");
+
+    // 切换分类并点选精选图标
+    fireEvent.click(screen.getByTestId("expert-emoji-group-creative"));
+    fireEvent.click(screen.getByRole("button", { name: "选择图标 ⚖️" }));
+    expect(preview.querySelector('[data-avatar-mode="emoji"]')).toHaveTextContent("⚖️");
+
+    // 清空改用首字预览
+    fireEvent.click(screen.getByTestId("expert-private-emoji-clear"));
+    expect(preview.querySelector('[data-avatar-mode="initial"]')).toHaveTextContent("L");
+
+    // 手动输入自定义 Emoji 并提交
+    fireEvent.change(screen.getByTestId("expert-private-emoji-input"), {
+      target: { value: "🦉" },
+    });
+    expect(preview.querySelector('[data-avatar-mode="emoji"]')).toHaveTextContent("🦉");
+
+    fireEvent.click(screen.getByTestId("expert-private-submit"));
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith(
+        auth,
+        expect.objectContaining({
+          id: "legal-owl",
+          displayName: "Legal Owl",
+          avatarEmoji: "🦉",
+        }),
+      );
+    });
+
+    // 列表卡片与详情页一致渲染自定义 Emoji 头像
+    const card = await screen.findByTestId("expert-card-legal-owl");
+    expect(card.querySelector('[data-avatar-mode="emoji"]')).toHaveTextContent("🦉");
+    fireEvent.click(card);
+    const detail = await screen.findByTestId("expert-detail-view");
+    expect(detail.querySelector('[data-avatar-mode="emoji"]')).toHaveTextContent("🦉");
+  });
+
+  test("顶部场景合集移动端采用露边响应式宽度与右侧渐隐提示，专家/专家团列表在 <640px 改单列水平卡片（Exp-P2-2 / Exp-P2-3）", async () => {
+    renderView();
+
+    const strip = await screen.findByTestId("expert-scenarios-strip");
+    expect(strip.className).toContain("expert-scenarios-shell");
+    const fade = screen.getByTestId("expert-scenarios-fade");
+    expect(fade.className).toContain("expert-scenarios-fade");
+    expect(fade.className).toContain("pointer-events-none");
+    expect(fade.className).toContain("lg:hidden");
+
+    const firstSceneCard = screen.getByTestId("expert-scenario-scene-research");
+    expect(firstSceneCard.className).toContain("w-[82vw]");
+    expect(firstSceneCard.className).toContain("min-w-[240px]");
+    expect(firstSceneCard.className).toContain("max-w-[300px]");
+
+    // 专家列表：<640px 单列 grid-cols-1，>=640px sm:grid-cols-2
+    const expertsGrid = screen.getByTestId("experts-grid");
+    expect(expertsGrid.className).toContain("grid-cols-1");
+    expect(expertsGrid.className).toContain("sm:grid-cols-2");
+    expect(expertsGrid.className).not.toMatch(/(?:^|\s)grid-cols-2(?:\s|$)/);
+    expect(
+      screen.getByTestId("expert-card-coding-assistant").querySelector(".expert-card-top"),
+    ).toBeInTheDocument();
+
+    // 专家团列表：<640px 同样采用单列水平卡片
+    fireEvent.click(screen.getByTestId("experts-tab-teams"));
+    const teamsGrid = await screen.findByTestId("expert-teams-grid");
+    expect(teamsGrid.className).toContain("grid-cols-1");
+    expect(teamsGrid.className).toContain("sm:grid-cols-2");
+    expect(teamsGrid.className).not.toMatch(/(?:^|\s)grid-cols-2(?:\s|$)/);
+    expect(
+      screen.getByTestId("expert-team-card-team-research").querySelector(".expert-card-top"),
+    ).toBeInTheDocument();
+  });
+
+  test("详情页插件授权提示将英文 slug 映射为中文插件名，并保留原始 slug 跳转授权（Exp-P2-4）", async () => {
+    expect(formatPluginAuthDisplayName("feishu")).toBe("飞书");
+    expect(formatPluginAuthDisplayName("feishu-docs")).toBe("飞书文档");
+    expect(formatPluginAuthDisplayName("amap-maps")).toBe("高德地图");
+    expect(formatPluginAuthDisplayName("knowledge-planet")).toBe("知识星球");
+    expect(formatPluginAuthDisplayName("dingtalk-docs")).toBe("钉钉文档");
+    expect(formatPluginAuthDisplayName("my-crm-sync-mcp")).toBe("My CRM Sync");
+
+    const onOpenPluginAuth = vi.fn();
+    vi.spyOn(api, "listMyAgents").mockResolvedValue([
+      ...MY_AGENTS,
+      {
+        id: "feishu-helper",
+        slug: "feishu-helper",
+        name: "飞书文档专员",
+        description: "整理飞书云文档与出行路线",
+        installed: true,
+        capabilityReadiness: {
+          installed: true,
+          ready: false,
+          requirements: [],
+          needsAuthorization: ["feishu-docs", "amap-maps"],
+        },
+      },
+    ]);
+
+    renderView({ onOpenPluginAuth });
+    fireEvent.click(await screen.findByTestId("expert-card-feishu-helper"));
+
+    const notice = await screen.findByTestId("expert-auth-notice");
+    expect(notice).toHaveTextContent("需要授权必需插件「飞书文档、高德地图」");
+    expect(notice.textContent).not.toContain("feishu-docs");
+    expect(notice.textContent).not.toContain("amap-maps");
+
+    fireEvent.click(screen.getByRole("button", { name: "去授权插件" }));
+    expect(onOpenPluginAuth).toHaveBeenCalledWith("feishu-docs");
   });
 });

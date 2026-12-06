@@ -641,6 +641,7 @@ export interface WeeklyReportQuery {
   from?: string
   to?: string
   projectId?: string
+  timeZone?: string
 }
 
 export const TEMPLATE_SOURCES = ['builtin', 'custom'] as const

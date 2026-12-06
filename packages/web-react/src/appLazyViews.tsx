@@ -169,8 +169,6 @@ export function prefetchLazyCentersOnIdle(): () => void {
     void import("./components/manage/ExpertsWorkspaceView").catch(() => {});
     void import("./components/manage/SkillsWorkspaceView").catch(() => {});
     void import("./components/manage/PluginsWorkspaceView").catch(() => {});
-    void import("./components/manage/AutomationsWorkspaceView").catch(() => {});
-    void import("./components/manage/MemoryWorkspaceView").catch(() => {});
     if (TASKBOARD_ENABLED) {
       void import("./components/taskboard/TaskboardView").catch(() => {});
     }

@@ -1360,4 +1360,115 @@ describe("LibraryWorkspaceView", () => {
 
     uploadSpy.mockRestore();
   });
+
+  test("P2-2: header manual refresh button reloads list, and / + Esc shortcuts manage search focus and query", async () => {
+    let listCalls = 0;
+    const origImpl = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/project-assets?")) listCalls += 1;
+      return origImpl(input, init);
+    });
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+    const initialCalls = listCalls;
+
+    // 1) Manual refresh button in header triggers reload
+    const refreshBtn = screen.getByRole("button", { name: "刷新资料库" });
+    fireEvent.click(refreshBtn);
+    await waitFor(() => expect(listCalls).toBeGreaterThan(initialCalls));
+
+    // 2) Pressing "/" when focus is not in editable element focuses desktop search box
+    const searchInput = screen.getByRole("searchbox", { name: "搜索文件" }) as HTMLInputElement;
+    expect(document.activeElement).not.toBe(searchInput);
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).toBe(searchInput);
+
+    // 3) Pressing "/" while focused on <select> does NOT steal focus
+    const projectSelect = screen.getByTestId("library-project-filter");
+    projectSelect.focus();
+    expect(document.activeElement).toBe(projectSelect);
+    fireEvent.keyDown(projectSelect, { key: "/" });
+    expect(document.activeElement).toBe(projectSelect);
+
+    // 4) Pressing "Escape" clears active search query, and second "Escape" blurs search input
+    projectSelect.blur();
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).toBe(searchInput);
+    fireEvent.change(searchInput, { target: { value: "报告" } });
+    expect(searchInput.value).toBe("报告");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(searchInput.value).toBe("");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.activeElement).not.toBe(searchInput);
+
+    // 5) When a modal is open, "/" does not focus search input
+    fireEvent.click(screen.getByRole("button", { name: "Q4市场调研报告.pdf" }));
+    expect(await screen.findByTestId("asset-pdf-preview")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).not.toBe(searchInput);
+  });
+
+  test("P2-3a: image tab auto-grid decouples from persisted global viewMode and restores list mode on return", async () => {
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+    expect(screen.getByTestId("library-list-view")).toBeInTheDocument();
+    expect(window.localStorage.getItem("oc:library:view-mode")).toBeNull();
+
+    // Switch to 图片 tab -> auto-enters grid without overwriting persisted viewMode
+    const categoryTabs = screen.getByRole("tablist", { name: "文件分类筛选" });
+    fireEvent.click(within(categoryTabs).getByRole("tab", { name: /^图片/ }));
+    expect(screen.getByTestId("library-grid-view")).toBeInTheDocument();
+    expect(window.localStorage.getItem("oc:library:view-mode")).toBeNull();
+
+    // Temporarily toggle list & grid inside 图片 tab -> still does NOT overwrite persisted viewMode
+    fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
+    expect(screen.getByTestId("library-list-view")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "网格视图" }));
+    expect(screen.getByTestId("library-grid-view")).toBeInTheDocument();
+    expect(window.localStorage.getItem("oc:library:view-mode")).toBeNull();
+
+    // Switch back to 全部 / 文档 -> automatically restores original list mode
+    fireEvent.click(within(categoryTabs).getByRole("tab", { name: /^全部/ }));
+    expect(screen.getByTestId("library-list-view")).toBeInTheDocument();
+    fireEvent.click(within(categoryTabs).getByRole("tab", { name: /^文档/ }));
+    expect(screen.getByTestId("library-list-view")).toBeInTheDocument();
+  });
+
+  test("P2-3b: PDF preview modal provides prominent open-in-new-window link for mobile/touch", async () => {
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Q4市场调研报告.pdf" }));
+
+    const pdfIframe = await screen.findByTestId("asset-pdf-preview");
+    expect(pdfIframe).toHaveAttribute("src", "https://cdn.example.com/report.pdf");
+
+    const openLink = screen.getByTestId("asset-pdf-open-new-window");
+    expect(openLink.tagName).toBe("A");
+    expect(openLink).toHaveAttribute("href", "https://cdn.example.com/report.pdf");
+    expect(openLink).toHaveAttribute("target", "_blank");
+    expect(openLink).toHaveAttribute("rel", "noopener noreferrer");
+    expect(openLink).toHaveTextContent("在新窗口打开");
+  });
 });

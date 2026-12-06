@@ -86,6 +86,90 @@
     }
   }
 
+  /* 桌面端横向精选卡行左右边缘渐隐遮罩（兼顾明暗主题） */
+  .oc-skill-featured-fade {
+    position: absolute;
+    top: -2px;
+    bottom: 2px;
+    z-index: 10;
+    width: 56px;
+    pointer-events: none;
+    transition: opacity 180ms var(--ease-standard);
+  }
+
+  .oc-skill-featured-fade-left {
+    left: -2px;
+    background: linear-gradient(
+      to right,
+      var(--bg) 0%,
+      color-mix(in srgb, var(--bg) 82%, transparent) 46%,
+      transparent 100%
+    );
+  }
+
+  .oc-skill-featured-fade-right {
+    right: -2px;
+    background: linear-gradient(
+      to left,
+      var(--bg) 0%,
+      color-mix(in srgb, var(--bg) 82%, transparent) 46%,
+      transparent 100%
+    );
+  }
+
+  /* 桌面端横向精选卡行左右翻页圆形按钮 */
+  .oc-skill-featured-nav-btn {
+    position: absolute;
+    top: 50%;
+    z-index: 20;
+    transform: translateY(-50%);
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, var(--surface) 94%, transparent);
+    border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
+    color: var(--fg);
+    box-shadow:
+      0 2px 8px hsl(0 0% 0% / 0.08),
+      0 1px 2px hsl(0 0% 0% / 0.05);
+    backdrop-filter: blur(8px);
+    opacity: 0.92;
+    transition:
+      opacity 160ms var(--ease-standard),
+      background-color 150ms var(--ease-standard),
+      border-color 150ms var(--ease-standard),
+      box-shadow 160ms var(--ease-standard),
+      transform 140ms var(--ease-spring);
+  }
+
+  .dark .oc-skill-featured-nav-btn {
+    background-color: color-mix(in srgb, var(--elevated) 92%, transparent);
+    border-color: color-mix(in srgb, var(--fg) 15%, transparent);
+    box-shadow:
+      0 4px 14px hsl(0 0% 0% / 0.44),
+      inset 0 1px 0 hsl(0 0% 100% / 0.08);
+  }
+
+  .oc-skill-featured-nav-btn:hover {
+    opacity: 1;
+    background-color: var(--surface);
+    border-color: var(--border-strong);
+    box-shadow:
+      0 4px 12px hsl(0 0% 0% / 0.12),
+      0 1px 3px hsl(0 0% 0% / 0.06);
+  }
+
+  .dark .oc-skill-featured-nav-btn:hover {
+    background-color: var(--elevated);
+    border-color: color-mix(in srgb, var(--fg) 22%, transparent);
+  }
+
+  .oc-skill-featured-nav-btn:active {
+    transform: translateY(-50%) scale(0.94);
+  }
+
   /* 卡片右侧一键安装 / 启用圆角方钮（参考图 1 右侧 `+` 按钮） */
   .oc-skill-quick-btn {
     display: inline-flex;
@@ -316,6 +400,10 @@
     .oc-skill-circle-btn:active,
     .oc-skill-prompt-card:active {
       transform: none;
+    }
+
+    .oc-skill-featured-nav-btn:active {
+      transform: translateY(-50%);
     }
   }
 }

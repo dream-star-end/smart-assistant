@@ -304,7 +304,7 @@ export function WebhookFormModal({
                   disabled={submitting || deleteDisabled}
                   data-testid="webhook-modal-delete"
                   onClick={() => onDelete(webhook)}
-                  className="gap-1.5 text-danger hover:bg-danger-soft hover:text-danger max-sm:w-full"
+                  className="gap-1.5 text-danger hover:bg-danger-soft hover:text-danger max-sm:min-h-11 max-sm:w-full [@media(hover:none)]:min-h-11"
                 >
                   <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
                   删除触发器
@@ -318,6 +318,7 @@ export function WebhookFormModal({
                 variant="ghost"
                 disabled={submitting}
                 onClick={() => onOpenChange(false)}
+                className="max-sm:min-h-11 [@media(hover:none)]:min-h-11"
               >
                 取消
               </Button>
@@ -329,6 +330,7 @@ export function WebhookFormModal({
                 data-testid="webhook-form-submit"
                 loading={submitting}
                 disabled={submitting || Boolean(idError)}
+                className="max-sm:min-h-11 [@media(hover:none)]:min-h-11"
               >
                 {submitting ? (isEdit ? "保存中…" : "创建中…") : isEdit ? "保存修改" : "创建触发器"}
               </Button>
@@ -460,7 +462,7 @@ export function WebhookFormModal({
                           variant="ghost"
                           data-testid="webhook-secret-toggle"
                           onClick={() => setShowSecret((v) => !v)}
-                          className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg"
+                          className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
                         >
                           {showSecret ? (
                             <>
@@ -480,7 +482,7 @@ export function WebhookFormModal({
                           variant="ghost"
                           data-testid="webhook-secret-copy"
                           onClick={() => void handleCopySecret()}
-                          className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg"
+                          className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
                         >
                           {copiedSecret ? (
                             <>
@@ -504,7 +506,7 @@ export function WebhookFormModal({
                       loading={rotatingSecret}
                       disabled={rotatingSecret || submitting}
                       onClick={() => void handleRotateSecret()}
-                      className="h-7 gap-1 px-2.5 text-caption"
+                      className="h-7 gap-1 px-2.5 text-caption max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
                     >
                       <RefreshCw size={12} aria-hidden="true" />
                       重置密钥

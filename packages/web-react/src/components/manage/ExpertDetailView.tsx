@@ -19,6 +19,12 @@ import type {
   ExpertCategoryId,
   ExpertTeamPreset,
 } from "../../lib/expertCatalog";
+import {
+  PLUGIN_STORE_CATALOG,
+  type PluginBrandKey,
+  getPluginStoreMeta,
+  resolvePluginBrandKey,
+} from "../../lib/pluginStoreCatalog";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { isWorkScope } from "../../lib/projectScope";
 import type { AuthSession } from "../../lib/types";
@@ -82,6 +88,111 @@ export interface ExpertDetailViewProps {
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
   sessionUnreadCount?: number;
+}
+
+const PLUGIN_AUTH_SLUG_ALIASES: Readonly<Record<string, string>> = {
+  "feishu-docs": "飞书文档",
+  "lark-docs": "飞书文档",
+  "feishu-calendar": "飞书日程",
+  "feishu-bitable": "飞书多维表格",
+  "dingtalk-docs": "钉钉文档",
+  "wecom-docs": "企业微信文档",
+  "google-calendar": "Google 日历",
+  "google-drive": "Google 云端硬盘",
+};
+
+const PLUGIN_BRAND_DISPLAY_NAMES: Readonly<Partial<Record<PluginBrandKey, string>>> = {
+  github: "GitHub",
+  notion: "Notion",
+  feishu: "飞书",
+  mail: "邮箱",
+  webdav: "网盘与云存储",
+  amap: "高德地图",
+  baidu: "百度地图",
+  tencent: "腾讯地图",
+  bailian: "阿里云百炼",
+  bocha: "博查联网搜索",
+  dingtalk: "钉钉",
+  wecom: "企业微信",
+  modelscope: "魔搭工具箱",
+  zsxq: "知识星球",
+  weibo: "微博",
+  zhihu: "知乎",
+  bili: "哔哩哔哩",
+  douyin: "抖音",
+  literature: "学术文献库",
+  finance: "行情数据",
+  linear: "Linear",
+};
+
+const PLUGIN_SUFFIX_LABELS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?:^|[-_])docs?$/, "文档"],
+  [/(?:^|[-_])calendar$/, "日程"],
+  [/(?:^|[-_])(?:bitable|sheets?)$/, "表格"],
+  [/(?:^|[-_])drive$/, "云盘"],
+  [/(?:^|[-_])mail$/, "邮箱"],
+  [/(?:^|[-_])search$/, "搜索"],
+  [/(?:^|[-_])maps?$/, "地图"],
+];
+
+const UPPERCASE_ACRONYMS = new Set([
+  "ai",
+  "api",
+  "crm",
+  "erp",
+  "hr",
+  "oa",
+  "pdf",
+  "rss",
+  "sms",
+  "sql",
+  "sso",
+]);
+
+function formatFallbackPluginSlug(raw: string): string {
+  const sanitized = getPluginStoreMeta(raw).displayName.trim() || raw.trim();
+  if (/[^\x00-\x7f]/.test(sanitized)) return sanitized;
+  if (!/[-_]/.test(sanitized)) return sanitized;
+  const cleaned = sanitized.replace(/(?:[-_](?:official[-_])?mcp|[-_]server)$/i, "").trim() || sanitized;
+  const parts = cleaned
+    .split(/[-_\s]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return raw.trim();
+  return parts
+    .map((part) => {
+      const lower = part.toLowerCase();
+      if (UPPERCASE_ACRONYMS.has(lower)) return lower.toUpperCase();
+      return part.charAt(0).toUpperCase() + part.slice(1);
+    })
+    .join(" ");
+}
+
+export function formatPluginAuthDisplayName(slug: string): string {
+  const trimmed = slug.trim();
+  if (!trimmed) return "";
+  const normalized = trimmed.toLowerCase();
+
+  const curated = PLUGIN_STORE_CATALOG[normalized];
+  if (curated) return curated.displayName;
+
+  const alias = PLUGIN_AUTH_SLUG_ALIASES[normalized];
+  if (alias) return alias;
+
+  const brand = resolvePluginBrandKey(normalized);
+  if (brand !== "generic") {
+    const brandName = PLUGIN_BRAND_DISPLAY_NAMES[brand];
+    if (brandName) {
+      for (const [pattern, suffix] of PLUGIN_SUFFIX_LABELS) {
+        if (pattern.test(normalized) && !brandName.includes(suffix)) {
+          return `${brandName}${suffix}`;
+        }
+      }
+      return brandName;
+    }
+  }
+
+  return formatFallbackPluginSlug(trimmed);
 }
 
 function ExpertProjectContextDisclosure({
@@ -226,6 +337,9 @@ export function ExpertDetailView({
       : !isTeam && expert?.needsAuthorization.length
         ? expert.needsAuthorization
         : [];
+  const authDisplayNames = Array.from(
+    new Set(authSlugs.map(formatPluginAuthDisplayName).filter(Boolean)),
+  );
   const hasJustInstalledAuthNotice = pendingAuthPlugins.length > 0;
   const authReady = hasJustInstalledAuthNotice
     ? (pendingAuthReady ?? true)
@@ -493,8 +607,8 @@ export function ExpertDetailView({
                 data-testid="expert-auth-notice"
               >
                 {requiresAuthBeforeSummon
-                  ? `需要授权必需插件「${authSlugs.join("、")}」，完成必需插件授权后即可启用。`
-                  : `需要授权插件「${authSlugs.join("、")}」以解锁完整能力；未授权前你仍可先发起基础对话，不影响其他功能使用。`}
+                  ? `需要授权必需插件「${authDisplayNames.join("、")}」，完成必需插件授权后即可启用。`
+                  : `需要授权插件「${authDisplayNames.join("、")}」以解锁完整能力；未授权前你仍可先发起基础对话，不影响其他功能使用。`}
               </Notice>
             )}
 

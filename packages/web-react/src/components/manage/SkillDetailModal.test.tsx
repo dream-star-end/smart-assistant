@@ -891,3 +891,117 @@ describe("SkillDetailModal Wave 2B（P1-5 Fork / P1-6 三态来源与停用选�
     );
   });
 });
+
+describe("SkillDetailModal Wave 3 P2 打磨（Skill-P2-2 / Skill-P2-4）", () => {
+  test("Skill-P2-2：移动端采用全屏安全区布局，顶栏分享/导出按钮在窄屏隐藏并收敛进「更多操作」菜单", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const origClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      mountModal();
+      await screen.findByRole("heading", { name: "美股与财报深度分析" });
+
+      // 移动端全屏布局 + 安全区，桌面端回落居中圆角弹窗，不再挂载 oc-center-dialog
+      const dialog = screen.getByRole("dialog");
+      expect(dialog.className).toContain("h-[var(--oc-visual-height,100dvh)]");
+      expect(dialog.className).toContain("w-full");
+      expect(dialog.className).toContain("rounded-none");
+      expect(dialog.className).toContain("pb-[env(safe-area-inset-bottom)]");
+      expect(dialog.className).toContain("sm:rounded-2xl");
+      expect(dialog.className).not.toContain("oc-center-dialog");
+
+      // 桌面端分享/导出按钮在移动端 (<640px) 通过 hidden sm:inline-flex 收起
+      const desktopShareBtn = screen.getByRole("button", { name: "复制技能调用指令" });
+      const desktopDownloadBtn = screen.getByRole("button", { name: "下载技能文件" });
+      expect(desktopShareBtn.className).toContain("hidden");
+      expect(desktopShareBtn.className).toContain("sm:inline-flex");
+      expect(desktopDownloadBtn.className).toContain("hidden");
+      expect(desktopDownloadBtn.className).toContain("sm:inline-flex");
+
+      // 移动端通过「更多操作」下拉菜单访问分享与导出
+      fireEvent.pointerDown(screen.getByRole("button", { name: "更多操作" }), {
+        button: 0,
+        ctrlKey: false,
+        pointerType: "mouse",
+      });
+      const mobileShareItem = await screen.findByTestId("skill-detail-mobile-share-item");
+      const mobileDownloadItem = screen.getByTestId("skill-detail-mobile-download-item");
+      expect(mobileShareItem.className).toContain("sm:hidden");
+      expect(mobileDownloadItem.className).toContain("sm:hidden");
+
+      fireEvent.click(mobileShareItem);
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith(expect.stringContaining("/stock-analysis")),
+      );
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: origClipboard,
+      });
+    }
+  });
+
+  test("Skill-P2-4：ForkSkillModal 实时展示描述 1024 字符计数、超限阻止提交并中文化平台保留名错误", async () => {
+    const hubSkill: SkillSummary = {
+      name: "community-writer",
+      description: "社区写作技能",
+      tags: ["写作"],
+      layer: "hub",
+      writable: false,
+      agentIds: ["main"],
+    };
+    vi.spyOn(api, "getSkill").mockResolvedValue({
+      ...hubSkill,
+      body: "# 社区写作\n\n步骤",
+      files: ["SKILL.md"],
+    });
+    vi.spyOn(api, "getSkillEvals").mockResolvedValue({ writable: false, evals: null, lastRun: null });
+    const createSpy = vi.spyOn(api, "createSkill").mockRejectedValueOnce(
+      new ApiError({
+        status: 400,
+        message: "name 'community-writer-custom' reserved for platform baseline skill — choose a different name",
+      }),
+    );
+
+    render(
+      <SkillDetailModal
+        auth={auth}
+        skill={hubSkill}
+        agents={AGENTS}
+        open
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole("heading", { name: "社区写作" });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "更多操作" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByTestId("skill-detail-fork-menu-item"));
+
+    const descInput = await screen.findByPlaceholderText("简述技能用途与触发场景");
+    expect(screen.getByTestId("fork-skill-desc-count")).toHaveTextContent("6 / 1024");
+
+    // 超过 1024 字符：计数标红、展示中文错误并禁用提交
+    fireEvent.change(descInput, { target: { value: "写".repeat(1026) } });
+    expect(screen.getByTestId("fork-skill-desc-count")).toHaveTextContent("1026 / 1024");
+    expect(screen.getByTestId("fork-skill-desc-count").className).toContain("text-danger");
+    expect(screen.getByText(/不能超过 1024 个字符/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "创建自建副本" })).toBeDisabled();
+
+    // 恢复合规长度并提交 -> 后端返回保留名英文错误被映射为中文提示
+    fireEvent.change(descInput, { target: { value: "社区写作技能副本" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建自建副本" }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    expect(
+      await screen.findByText("技能标识「community-writer-custom」为平台内置保留名称，请更换其他标识后重试。"),
+    ).toBeInTheDocument();
+  });
+});

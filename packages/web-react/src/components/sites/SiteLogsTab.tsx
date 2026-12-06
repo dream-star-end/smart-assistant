@@ -1,4 +1,13 @@
-import { AlertTriangle, RefreshCw, Search, Sparkles, Terminal } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Download,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Terminal,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import {
@@ -19,6 +28,7 @@ import {
   Skeleton,
 } from "../ui";
 import { type SitePromptTarget, buildSiteAgentPrompt } from "./siteAgentPrompts";
+import { triggerBrowserDownload } from "./SiteDatabaseConsoleSection";
 
 function fallbackPromptTarget(slug: string, site?: SiteItem): SitePromptTarget {
   return (
@@ -96,6 +106,56 @@ function filterRuntimeLogs(
   });
 }
 
+function formatLogEntryLine(entry: SiteRuntimeLogEntry): string {
+  const metaParts = [
+    formatLogTimestamp(entry.ts),
+    entry.level.toUpperCase(),
+    formatStreamLabel(entry.stream),
+    entry.method,
+    entry.path,
+    entry.status !== undefined ? `HTTP ${entry.status}` : null,
+    entry.durationMs !== undefined ? `${entry.durationMs}ms` : null,
+  ].filter(Boolean);
+  return `[${metaParts.join(" | ")}] ${entry.message}`;
+}
+
+function formatExportTimestamp(date = new Date()): string {
+  const yyyy = String(date.getFullYear());
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mi = String(date.getMinutes()).padStart(2, "0");
+  const ss = String(date.getSeconds()).padStart(2, "0");
+  return `${yyyy}${mm}${dd}-${hh}${mi}${ss}`;
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback
+    }
+  }
+  if (typeof document === "undefined") return false;
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = typeof document.execCommand === "function" && document.execCommand("copy");
+    textarea.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 type SiteLogsToolbarProps = {
   levelFilter: SiteRuntimeLogLevel;
   onLevelFilterChange: (level: SiteRuntimeLogLevel) => void;
@@ -103,6 +163,10 @@ type SiteLogsToolbarProps = {
   onKeywordChange: (value: string) => void;
   loading: boolean;
   onRefresh: () => void;
+  autoRefresh: boolean;
+  onAutoRefreshChange: (next: boolean) => void;
+  canExport: boolean;
+  onExport: () => void;
 };
 
 function SiteLogsToolbar({
@@ -112,6 +176,10 @@ function SiteLogsToolbar({
   onKeywordChange,
   loading,
   onRefresh,
+  autoRefresh,
+  onAutoRefreshChange,
+  canExport,
+  onExport,
 }: SiteLogsToolbarProps) {
   return (
     <>
@@ -133,6 +201,39 @@ function SiteLogsToolbar({
               { value: "error", label: "仅看错误" },
             ]}
           />
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoRefresh}
+            aria-label="自动刷新日志"
+            onClick={() => onAutoRefreshChange(!autoRefresh)}
+            className={cn(
+              "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              autoRefresh
+                ? "border-accent/40 bg-accent-soft text-accent"
+                : "border-border bg-surface text-muted hover:border-border-strong hover:text-fg",
+            )}
+          >
+            <span
+              className={cn(
+                "size-1.5 rounded-full",
+                autoRefresh ? "animate-pulse bg-accent" : "bg-faint",
+              )}
+              aria-hidden="true"
+            />
+            <span>{autoRefresh ? "自动刷新中" : "自动刷新"}</span>
+          </button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="rounded-full"
+            disabled={!canExport}
+            onClick={onExport}
+          >
+            <Download size={14} aria-hidden="true" />
+            导出日志
+          </Button>
           <Button
             variant="secondary"
             size="sm"
@@ -165,10 +266,18 @@ function SiteLogsToolbar({
   );
 }
 
-function SiteLogEntryRow({ entry }: { entry: SiteRuntimeLogEntry }) {
+function SiteLogEntryRow({
+  entry,
+  copied,
+  onCopy,
+}: {
+  entry: SiteRuntimeLogEntry;
+  copied: boolean;
+  onCopy: (entry: SiteRuntimeLogEntry) => void;
+}) {
   const hasHttpMeta = Boolean(entry.method || entry.path || entry.status !== undefined);
   return (
-    <div className="flex flex-col gap-1.5 px-4 py-2.5 transition-colors hover:bg-hover/40 sm:flex-row sm:items-start sm:gap-3">
+    <div className="group flex flex-col gap-1.5 px-4 py-2.5 transition-colors hover:bg-hover/40 sm:flex-row sm:items-start sm:gap-3">
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:w-44">
         <span className="font-mono text-caption tabular-nums text-faint">
           {formatLogTimestamp(entry.ts)}
@@ -197,6 +306,33 @@ function SiteLogEntryRow({ entry }: { entry: SiteRuntimeLogEntry }) {
           {entry.message}
         </p>
       </div>
+
+      <div className="flex shrink-0 items-center self-end sm:self-start">
+        <button
+          type="button"
+          aria-label={copied ? "已复制日志" : "复制该条日志"}
+          title={copied ? "已复制" : "复制日志"}
+          onClick={() => onCopy(entry)}
+          className={cn(
+            "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-caption transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            copied
+              ? "border-success/40 bg-success-soft text-success"
+              : "border-transparent text-faint hover:border-border hover:bg-surface hover:text-fg sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100",
+          )}
+        >
+          {copied ? (
+            <>
+              <Check size={12} aria-hidden="true" />
+              <span>已复制</span>
+            </>
+          ) : (
+            <>
+              <Copy size={12} aria-hidden="true" />
+              <span>复制</span>
+            </>
+          )}
+        </button>
+      </div>
     </div>
   );
 }
@@ -206,6 +342,8 @@ type SiteLogsListShellProps = {
   logs: SiteRuntimeLogEntry[];
   filteredLogs: SiteRuntimeLogEntry[];
   levelFilter: SiteRuntimeLogLevel;
+  copiedLogId: string | null;
+  onCopyEntry: (entry: SiteRuntimeLogEntry) => void;
 };
 
 function SiteLogsListShell({
@@ -213,6 +351,8 @@ function SiteLogsListShell({
   logs,
   filteredLogs,
   levelFilter,
+  copiedLogId,
+  onCopyEntry,
 }: SiteLogsListShellProps) {
   const emptyTitle =
     logs.length === 0
@@ -250,7 +390,12 @@ function SiteLogsListShell({
       ) : (
         <div className="max-h-[480px] divide-y divide-border/60 overflow-y-auto bg-surface">
           {filteredLogs.map((entry) => (
-            <SiteLogEntryRow key={entry.id} entry={entry} />
+            <SiteLogEntryRow
+              key={entry.id}
+              entry={entry}
+              copied={copiedLogId === entry.id}
+              onCopy={onCopyEntry}
+            />
           ))}
         </div>
       )}
@@ -299,9 +444,21 @@ export function SiteLogsTab({
   const [logs, setLogs] = useState<SiteRuntimeLogEntry[]>([]);
   const [loading, setLoading] = useState(!isStaticSite);
   const [err, setErr] = useState<string | null>(null);
+  const [autoRefresh, setAutoRefresh] = useState(false);
+  const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
   const slugRef = useRef(slug);
   slugRef.current = slug;
   const reqIdRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     slugRef.current = slug;
@@ -309,27 +466,35 @@ export function SiteLogsTab({
     setErr(null);
     setKeyword("");
     setLevelFilter("all");
+    setAutoRefresh(false);
+    setCopiedLogId(null);
   }, [slug]);
 
   const loadLogs = useCallback(
-    async (targetLevel: SiteRuntimeLogLevel) => {
+    async (targetLevel: SiteRuntimeLogLevel, opts?: { silent?: boolean }) => {
+      const silent = Boolean(opts?.silent);
       if (isStaticSite) {
-        setLoading(false);
+        if (!silent) setLoading(false);
         return;
       }
       const reqSlug = slug;
       const reqId = ++reqIdRef.current;
-      setLoading(true);
-      setErr(null);
+      if (!silent) {
+        setLoading(true);
+        setErr(null);
+      }
       try {
         const res = await sitesApi.getSiteLogs(auth, reqSlug, { limit: 200, level: targetLevel });
         if (slugRef.current !== reqSlug || reqIdRef.current !== reqId) return;
         setLogs(res.logs ?? []);
+        if (silent) setErr(null);
       } catch (e) {
         if (slugRef.current !== reqSlug || reqIdRef.current !== reqId) return;
         setErr(apiErrorMessage(e, "加载网站运行日志失败"));
       } finally {
-        if (slugRef.current === reqSlug && reqIdRef.current === reqId) setLoading(false);
+        if (!silent && slugRef.current === reqSlug && reqIdRef.current === reqId) {
+          setLoading(false);
+        }
       }
     },
     [auth, isStaticSite, slug],
@@ -342,6 +507,17 @@ export function SiteLogsTab({
     }
     void loadLogs(levelFilter);
   }, [isStaticSite, loadLogs, levelFilter]);
+
+  useEffect(() => {
+    if (!autoRefresh || isStaticSite) return;
+    const timerId = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void loadLogs(levelFilter, { silent: true });
+    }, 5000);
+    return () => {
+      window.clearInterval(timerId);
+    };
+  }, [autoRefresh, isStaticSite, levelFilter, loadLogs]);
 
   const filteredLogs = useMemo(
     () => filterRuntimeLogs(logs, levelFilter, keyword),
@@ -401,6 +577,28 @@ export function SiteLogsTab({
     );
   };
 
+  const handleCopyEntry = useCallback(async (entry: SiteRuntimeLogEntry) => {
+    const ok = await copyTextToClipboard(formatLogEntryLine(entry));
+    if (!ok) return;
+    setCopiedLogId(entry.id);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedLogId((cur) => (cur === entry.id ? null : cur));
+      copyTimerRef.current = null;
+    }, 1800);
+  }, []);
+
+  const handleExportLogs = useCallback(() => {
+    if (filteredLogs.length === 0) return;
+    const content = filteredLogs.map(formatLogEntryLine).join("\n");
+    const safeSlug = slug.replace(/[^a-zA-Z0-9_-]+/g, "-") || "site";
+    const filename = `${safeSlug}-logs-${formatExportTimestamp()}.log`;
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    triggerBrowserDownload(blob, filename);
+  }, [filteredLogs, slug]);
+
   return (
     <div className="space-y-4">
       <SiteLogsToolbar
@@ -410,6 +608,10 @@ export function SiteLogsTab({
         onKeywordChange={setKeyword}
         loading={loading}
         onRefresh={() => void loadLogs(levelFilter)}
+        autoRefresh={autoRefresh}
+        onAutoRefreshChange={setAutoRefresh}
+        canExport={filteredLogs.length > 0}
+        onExport={handleExportLogs}
       />
 
       {err && (
@@ -450,6 +652,8 @@ export function SiteLogsTab({
         logs={logs}
         filteredLogs={filteredLogs}
         levelFilter={levelFilter}
+        copiedLogId={copiedLogId}
+        onCopyEntry={(entry) => void handleCopyEntry(entry)}
       />
     </div>
   );

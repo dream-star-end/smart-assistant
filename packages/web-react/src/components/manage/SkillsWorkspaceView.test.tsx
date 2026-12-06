@@ -829,3 +829,86 @@ describe("SkillsWorkspaceView Wave 2B（P1-2 来源筛选与自建优先排序 /
     expect(screen.getByRole("textbox", { name: "正文" })).toHaveValue("# 深度研究副本\n\n自定义调研流程");
   });
 });
+
+describe("SkillsWorkspaceView Wave 3 P2 打磨（Skill-P2-1 / Skill-P2-3 / Shell-A-P2-1）", () => {
+  test("Skill-P2-1：「我的技能」入口卡使用 Layers 集合图标，不再使用易与新建/安装混淆的 Plus 图标", async () => {
+    renderWorkspace();
+    const iconBox = await screen.findByTestId("my-skills-entry-icon");
+    expect(iconBox).toHaveAttribute("data-icon", "layers");
+    expect(iconBox.querySelector("svg.lucide-layers")).not.toBeNull();
+    expect(iconBox.querySelector("svg.lucide-plus")).toBeNull();
+  });
+
+  test("Shell-A-P2-1：技能首页与「我的技能」二级页均统一采用 wide(1080px) 画布宽度与 subtle 顶栏分隔线", async () => {
+    renderWorkspace();
+    await screen.findByTestId("skills-recommended-list");
+
+    const assertWideSubtleShell = () => {
+      const root = screen.getByTestId("skills-workspace-view");
+      expect(root.querySelector(".max-w-\\[1080px\\]")).not.toBeNull();
+      expect(root.querySelector(".max-w-\\[960px\\]")).toBeNull();
+      const header = root.querySelector("header");
+      expect(header).not.toBeNull();
+      expect(header?.className).toContain("border-b");
+    };
+
+    // 主视图（技能商店首页）
+    assertWideSubtleShell();
+
+    // 切到「我的技能」子视图同样保持 wide + subtle
+    fireEvent.click(screen.getByTestId("my-skills-entry-card"));
+    await screen.findByTestId("my-skills-list");
+    assertWideSubtleShell();
+  });
+
+  test("Skill-P2-3：桌面端横向精选卡行按滚动位置动态显隐左右翻页箭头与边缘渐隐遮罩，点击平滑横滚", async () => {
+    renderWorkspace();
+    const strip = (await screen.findByTestId("skills-featured-strip")) as HTMLDivElement;
+
+    // 模拟桌面端可横向滚动状态：scrollWidth=1800, clientWidth=900, scrollLeft=0
+    let currentScrollLeft = 0;
+    Object.defineProperty(strip, "scrollWidth", { configurable: true, value: 1800 });
+    Object.defineProperty(strip, "clientWidth", { configurable: true, value: 900 });
+    Object.defineProperty(strip, "scrollLeft", {
+      configurable: true,
+      get: () => currentScrollLeft,
+      set: (v: number) => {
+        currentScrollLeft = v;
+      },
+    });
+    const scrollBySpy = vi.fn();
+    strip.scrollBy = scrollBySpy;
+
+    // 触发尺寸重算 -> 初始在最左端：只显示右翻页与右渐隐
+    fireEvent(window, new Event("resize"));
+    expect(screen.queryByTestId("skills-featured-scroll-left")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("skills-featured-fade-left")).not.toBeInTheDocument();
+    const rightBtn = await screen.findByTestId("skills-featured-scroll-right");
+    expect(screen.getByTestId("skills-featured-fade-right")).toBeInTheDocument();
+
+    // 点击右翻页按钮 -> 平滑横滚约两张卡宽度
+    fireEvent.click(rightBtn);
+    expect(scrollBySpy).toHaveBeenCalledWith({ left: 624, behavior: "smooth" });
+
+    // 滚动到中间位置 -> 左右翻页按钮与左右渐隐遮罩同时可见
+    currentScrollLeft = 450;
+    fireEvent.scroll(strip);
+    const leftBtn = await screen.findByTestId("skills-featured-scroll-left");
+    expect(screen.getByTestId("skills-featured-fade-left")).toBeInTheDocument();
+    expect(screen.getByTestId("skills-featured-scroll-right")).toBeInTheDocument();
+    expect(screen.getByTestId("skills-featured-fade-right")).toBeInTheDocument();
+
+    // 点击左翻页按钮 -> 平滑向左回滚
+    fireEvent.click(leftBtn);
+    expect(scrollBySpy).toHaveBeenLastCalledWith({ left: -624, behavior: "smooth" });
+
+    // 滚动到最右端 -> 右翻页按钮与右渐隐自动隐藏，仅保留左侧
+    currentScrollLeft = 900;
+    fireEvent.scroll(strip);
+    await waitFor(() => {
+      expect(screen.queryByTestId("skills-featured-scroll-right")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("skills-featured-fade-right")).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("skills-featured-scroll-left")).toBeInTheDocument();
+  });
+});

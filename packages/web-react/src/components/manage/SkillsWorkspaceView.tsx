@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CircleHelp,
   FilePlus2,
+  Layers,
   LogIn,
   MessageSquarePlus,
   Play,
@@ -390,6 +391,44 @@ export function SkillsWorkspaceView({
 
   const mineSearchInputRef = useRef<HTMLInputElement | null>(null);
   const searchSeqRef = useRef(0);
+  const featuredStripRef = useRef<HTMLDivElement | null>(null);
+  const [featuredScrollState, setFeaturedScrollState] = useState({
+    canScrollLeft: false,
+    canScrollRight: false,
+  });
+
+  const updateFeaturedScrollState = useCallback(() => {
+    const el = featuredStripRef.current;
+    if (!el) {
+      setFeaturedScrollState((prev) =>
+        prev.canScrollLeft || prev.canScrollRight
+          ? { canScrollLeft: false, canScrollRight: false }
+          : prev,
+      );
+      return;
+    }
+    const maxScrollLeft = el.scrollWidth - el.clientWidth;
+    const canScrollLeft = el.scrollLeft > 2;
+    const canScrollRight = maxScrollLeft > 2 && el.scrollLeft < maxScrollLeft - 2;
+    setFeaturedScrollState((prev) =>
+      prev.canScrollLeft === canScrollLeft && prev.canScrollRight === canScrollRight
+        ? prev
+        : { canScrollLeft, canScrollRight },
+    );
+  }, []);
+
+  const scrollFeaturedStrip = useCallback((direction: "left" | "right") => {
+    const el = featuredStripRef.current;
+    if (!el) return;
+    // 平滑横滚约一屏或两张卡宽度（桌面单卡 300px + 12px 间距 ≈ 624px）
+    const step = Math.max(300, Math.min(624, Math.round(el.clientWidth * 0.8) || 624));
+    const delta = direction === "left" ? -step : step;
+    if (typeof el.scrollBy === "function") {
+      el.scrollBy({ left: delta, behavior: "smooth" });
+    } else {
+      el.scrollLeft += delta;
+    }
+  }, []);
 
   const markBusy = useCallback((key: string, busy: boolean) => {
     setBusySlugs((prev) => {
@@ -616,6 +655,30 @@ export function SkillsWorkspaceView({
     if (normalizedQuery) return [];
     return storeItems.slice(0, 6);
   }, [storeItems, normalizedQuery]);
+
+  // 监听精选横滑区尺寸与条目变化，实时更新左右翻页箭头与边缘渐隐遮罩显隐状态
+  useEffect(() => {
+    if (subView !== "home" || loading || featuredItems.length === 0) {
+      setFeaturedScrollState((prev) =>
+        prev.canScrollLeft || prev.canScrollRight
+          ? { canScrollLeft: false, canScrollRight: false }
+          : prev,
+      );
+      return;
+    }
+    updateFeaturedScrollState();
+    const el = featuredStripRef.current;
+    window.addEventListener("resize", updateFeaturedScrollState);
+    let ro: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => updateFeaturedScrollState());
+      ro.observe(el);
+    }
+    return () => {
+      window.removeEventListener("resize", updateFeaturedScrollState);
+      ro?.disconnect();
+    };
+  }, [featuredItems.length, subView, loading, updateFeaturedScrollState]);
 
   // 「推荐」区块过滤列表
   const recommendedItems = useMemo(
@@ -1056,8 +1119,8 @@ export function SkillsWorkspaceView({
         sidebarCollapsed={sidebarCollapsed}
         onExpandSidebar={onExpandSidebar}
         sessionUnreadCount={sessionUnreadCount}
-        maxWidth="reading"
-        headerBorder="none"
+        maxWidth="wide"
+        headerBorder="subtle"
         headerLeft={
           <div className="flex min-w-0 items-center gap-2.5">
             <button
@@ -1526,8 +1589,8 @@ export function SkillsWorkspaceView({
       sidebarCollapsed={sidebarCollapsed}
       onExpandSidebar={onExpandSidebar}
       sessionUnreadCount={sessionUnreadCount}
-      maxWidth="reading"
-      headerBorder="none"
+      maxWidth="wide"
+      headerBorder="subtle"
       headerRight={
         <>
           {auth && (
@@ -1640,7 +1703,7 @@ export function SkillsWorkspaceView({
 
           {renderReadyGuidanceBanner()}
 
-          {/* 顶部独立入口卡：`[ + ] 我的技能`（参考图 1） */}
+          {/* 顶部独立入口卡：我的技能 */}
           <button
             type="button"
             data-testid="my-skills-entry-card"
@@ -1653,9 +1716,11 @@ export function SkillsWorkspaceView({
           >
             <span
               aria-hidden="true"
+              data-testid="my-skills-entry-icon"
+              data-icon="layers"
               className="oc-skill-mine-icon-box inline-flex size-11 shrink-0 items-center justify-center rounded-xl"
             >
-              <Plus size={20} strokeWidth={1.9} />
+              <Layers size={20} strokeWidth={1.85} />
             </span>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="text-title font-semibold leading-snug tracking-tight text-fg">
@@ -1756,11 +1821,13 @@ export function SkillsWorkspaceView({
             </div>
           ) : (
             <>
-              {/* 横向精选卡行（参考图 1：44px 图标 + 标题 + 右上角 `+`/`✓` + 2 行简介） */}
+              {/* 横向精选卡行（参考图 1：44px 图标 + 标题 + 右上角 `+`/`✓` + 2 行简介；桌面端提供左右翻页与边缘渐隐） */}
               {featuredItems.length > 0 && (
-                <section aria-label="精选技能">
+                <section aria-label="精选技能" className="relative">
                   <div
+                    ref={featuredStripRef}
                     data-testid="skills-featured-strip"
+                    onScroll={updateFeaturedScrollState}
                     className="oc-skill-featured-strip no-scrollbar"
                   >
                     {featuredItems.map((item) => (
@@ -1797,6 +1864,44 @@ export function SkillsWorkspaceView({
                       </article>
                     ))}
                   </div>
+
+                  {featuredScrollState.canScrollLeft && (
+                    <>
+                      <div
+                        aria-hidden="true"
+                        data-testid="skills-featured-fade-left"
+                        className="oc-skill-featured-fade oc-skill-featured-fade-left hidden sm:block"
+                      />
+                      <button
+                        type="button"
+                        data-testid="skills-featured-scroll-left"
+                        aria-label="向左查看更多精选技能"
+                        onClick={() => scrollFeaturedStrip("left")}
+                        className="oc-skill-featured-nav-btn left-1.5 hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:inline-flex"
+                      >
+                        <ChevronLeft size={16} strokeWidth={2.1} aria-hidden="true" />
+                      </button>
+                    </>
+                  )}
+
+                  {featuredScrollState.canScrollRight && (
+                    <>
+                      <div
+                        aria-hidden="true"
+                        data-testid="skills-featured-fade-right"
+                        className="oc-skill-featured-fade oc-skill-featured-fade-right hidden sm:block"
+                      />
+                      <button
+                        type="button"
+                        data-testid="skills-featured-scroll-right"
+                        aria-label="向右查看更多精选技能"
+                        onClick={() => scrollFeaturedStrip("right")}
+                        className="oc-skill-featured-nav-btn right-1.5 hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:inline-flex"
+                      >
+                        <ChevronRight size={16} strokeWidth={2.1} aria-hidden="true" />
+                      </button>
+                    </>
+                  )}
                 </section>
               )}
 

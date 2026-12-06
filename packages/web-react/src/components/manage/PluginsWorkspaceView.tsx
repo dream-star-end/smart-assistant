@@ -1,9 +1,29 @@
 import { CircleHelp, Plug, Search, SlidersHorizontal, X } from "lucide-react";
-import { type ComponentProps, type ComponentType, useState } from "react";
+import {
+  type ComponentProps,
+  type ComponentType,
+  useCallback,
+  useEffect,
+  useState,
+} from "react";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import type { AuthSession } from "../../lib/types";
+import { cn } from "../../lib/utils";
 import type { ConnectorsTab as ConnectorsTabComponent } from "../settings/ConnectorsTab";
-import { Button, EmptyState, IconButton, Tooltip, WorkspacePageShell } from "../ui";
+import {
+  Button,
+  EmptyState,
+  HeaderSlotProvider,
+  IconButton,
+  Tooltip,
+  WorkspacePageShell,
+} from "../ui";
+
+const PLUGIN_WORKSPACE_AUTH_KEY = Symbol.for("openclaude.pluginsWorkspace.auth");
+
+type AuthCarryingElement = HTMLElement & {
+  [PLUGIN_WORKSPACE_AUTH_KEY]?: AuthSession | null;
+};
 
 export interface PluginsWorkspaceViewProps {
   auth: AuthSession | null;
@@ -42,6 +62,25 @@ export function PluginsWorkspaceView({
   const [myPluginsView, setMyPluginsView] = useState(false);
   const [developerDrawerOpen, setDeveloperDrawerOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [detailHeaderSlot, setDetailHeaderSlot] = useState<HTMLDivElement | null>(null);
+
+  const handleDetailHeaderSlotRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (node) {
+        (node as AuthCarryingElement)[PLUGIN_WORKSPACE_AUTH_KEY] = auth;
+      }
+      setDetailHeaderSlot(node);
+    },
+    [auth],
+  );
+
+  useEffect(() => {
+    if (!detailHeaderSlot) return;
+    (detailHeaderSlot as AuthCarryingElement)[PLUGIN_WORKSPACE_AUTH_KEY] = auth;
+    return () => {
+      delete (detailHeaderSlot as AuthCarryingElement)[PLUGIN_WORKSPACE_AUTH_KEY];
+    };
+  }, [detailHeaderSlot, auth]);
 
   const helpFeatureId: ProductFeatureId = PRODUCT_CAPABILITIES.connectors.id;
 
@@ -49,7 +88,16 @@ export function PluginsWorkspaceView({
     <WorkspacePageShell
       data-testid="plugins-workspace-view"
       data-product-feature={helpFeatureId}
-      title="插件"
+      title={detailOpen ? undefined : "插件"}
+      headerLeft={
+        detailOpen ? (
+          <div
+            ref={handleDetailHeaderSlotRef}
+            data-testid="plugin-detail-header-back"
+            className="flex min-w-0 flex-1 items-center gap-2"
+          />
+        ) : undefined
+      }
       onOpenMobileNav={onOpenMobileNav}
       sidebarCollapsed={sidebarCollapsed}
       onExpandSidebar={onExpandSidebar}
@@ -94,7 +142,10 @@ export function PluginsWorkspaceView({
               size="sm"
               data-testid="plugins-developer-settings-trigger"
               onClick={() => setDeveloperDrawerOpen(true)}
-              className="shrink-0 gap-1.5 rounded-full px-3"
+              className={cn(
+                "shrink-0 gap-1.5 rounded-full px-3",
+                detailOpen && "hidden sm:inline-flex",
+              )}
             >
               <SlidersHorizontal size={14} strokeWidth={1.75} aria-hidden="true" />
               <span>开发者配置</span>
@@ -163,24 +214,26 @@ export function PluginsWorkspaceView({
           />
         </div>
       ) : ConnectorsComponent ? (
-        <ConnectorsComponent
-          auth={auth}
-          layout="workspace"
-          externalSearch={search}
-          onExternalSearchChange={setSearch}
-          connectedOnly={myPluginsView}
-          onConnectedOnlyChange={setMyPluginsView}
-          onResetExternalFilters={() => {
-            setSearch("");
-            setMyPluginsView(false);
-          }}
-          autoAuthorizePluginSlug={autoAuthorizePluginSlug}
-          onAutoAuthorizeConsumed={onAutoAuthorizeConsumed}
-          onAskInChat={onAskInChat}
-          developerDrawerOpen={developerDrawerOpen}
-          onDeveloperDrawerOpenChange={setDeveloperDrawerOpen}
-          onDetailOpenChange={setDetailOpen}
-        />
+        <HeaderSlotProvider value={detailOpen ? detailHeaderSlot : null}>
+          <ConnectorsComponent
+            auth={auth}
+            layout="workspace"
+            externalSearch={search}
+            onExternalSearchChange={setSearch}
+            connectedOnly={myPluginsView}
+            onConnectedOnlyChange={setMyPluginsView}
+            onResetExternalFilters={() => {
+              setSearch("");
+              setMyPluginsView(false);
+            }}
+            autoAuthorizePluginSlug={autoAuthorizePluginSlug}
+            onAutoAuthorizeConsumed={onAutoAuthorizeConsumed}
+            onAskInChat={onAskInChat}
+            developerDrawerOpen={developerDrawerOpen}
+            onDeveloperDrawerOpenChange={setDeveloperDrawerOpen}
+            onDetailOpenChange={setDetailOpen}
+          />
+        </HeaderSlotProvider>
       ) : null}
     </WorkspacePageShell>
   );

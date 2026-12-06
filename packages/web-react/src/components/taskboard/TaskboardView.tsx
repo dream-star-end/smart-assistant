@@ -238,6 +238,13 @@ export function TaskboardView({
   const [draftQueueImmediately, setDraftQueueImmediately] = useState(false);
 
   const [boardSearch, setBoardSearch] = useState("");
+  const prevBoardProjectRef = useRef<string | null>(activeBoardProjectId);
+  useEffect(() => {
+    if (prevBoardProjectRef.current !== activeBoardProjectId) {
+      prevBoardProjectRef.current = activeBoardProjectId;
+      setBoardSearch("");
+    }
+  }, [activeBoardProjectId]);
   const [reviseOpen, setReviseOpen] = useState(false);
   const [lastTaskView, setLastTaskView] = useState<"board" | "list">(
     view === "list" ? "list" : "board",
@@ -1141,6 +1148,17 @@ export function TaskboardView({
     );
   };
 
+  const createButtonDisabled =
+    !bootstrapReady ||
+    Boolean(bootstrapError) ||
+    (Boolean(activeBoardProjectId) && !board.projectId);
+
+  const handleSelectProject = useCallback((nextId: string) => {
+    setBoardSearch("");
+    setActiveBoardProjectId(nextId || null);
+    if (nextId) writeLastProjectId(nextId);
+  }, []);
+
   const panelId = `taskboard-section-panel-${topSection}`;
 
   return (
@@ -1181,10 +1199,7 @@ export function TaskboardView({
                 }
                 inputSize="sm"
                 value={activeBoardProjectId ?? ""}
-                onValueChange={(nextId) => {
-                  setActiveBoardProjectId(nextId || null);
-                  if (nextId) writeLastProjectId(nextId);
-                }}
+                onValueChange={handleSelectProject}
                 options={activeProjects.map((p) => {
                   const baseLabel = p.name || p.key;
                   const duplicated =
@@ -1238,7 +1253,12 @@ export function TaskboardView({
                 variant="accent"
                 className="shrink-0 [@media(hover:none)]:min-h-11"
                 data-testid="ticket-create-toggle"
-                disabled={!board.projectId}
+                disabled={createButtonDisabled}
+                title={
+                  !board.projectId && !createButtonDisabled
+                    ? "当前还没有工作项目，点击将先创建工作项目"
+                    : undefined
+                }
                 aria-expanded={creating}
                 onClick={openCreate}
               >
@@ -1402,9 +1422,19 @@ export function TaskboardView({
         }
       >
         {view === "cost" ? (
-          <CostStatsView auth={auth} projectId={activeBoardProjectId} />
+          <CostStatsView
+            auth={auth}
+            projectId={activeBoardProjectId}
+            projects={activeProjects}
+            onProjectChange={handleSelectProject}
+          />
         ) : view === "weekly" ? (
-          <WeeklyReportView auth={auth} projectId={activeBoardProjectId} />
+          <WeeklyReportView
+            auth={auth}
+            projectId={activeBoardProjectId}
+            projects={activeProjects}
+            onProjectChange={handleSelectProject}
+          />
         ) : view === "scheduled" ? (
           <ScheduledTasksTab
             auth={auth}

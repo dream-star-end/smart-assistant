@@ -1237,12 +1237,23 @@ export function TicketDrawer({
                   aria-label="评论"
                   data-testid="ticket-drawer-comment"
                   className="min-h-20 w-full resize-y bg-transparent px-1.5 py-1 text-base leading-relaxed text-fg outline-none placeholder:text-faint md:text-sm"
-                  placeholder="写一条拍板意见，支持 Markdown"
+                  placeholder={
+                    current.status === "waiting_human"
+                      ? "写一条拍板意见…（⌘/Ctrl + Enter 发送）"
+                      : "补充说明、进展或备注…（⌘/Ctrl + Enter 发送）"
+                  }
                   value={comment}
                   onChange={(e) => setComment(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                      e.preventDefault()
+                      if (!commenting) void submitComment()
+                    }
+                  }}
                 />
                 <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
-                  <span className="text-caption text-faint">支持 Markdown</span>
+                  <span className="text-caption text-faint">支持 Markdown · ⌘/Ctrl + Enter 发送</span>
                   <Button
                     type="button"
                     size="sm"

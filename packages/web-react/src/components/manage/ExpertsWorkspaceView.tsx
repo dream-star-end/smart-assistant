@@ -436,6 +436,7 @@ export function ExpertsWorkspaceView({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchRetryNonce, setSearchRetryNonce] = useState(0);
   const [mineOnly, setMineOnly] = useState(false);
+  const [scenariosAtEnd, setScenariosAtEnd] = useState(false);
 
   const [selectedTarget, setSelectedTarget] = useState<SelectedTarget>(null);
   const [summoning, setSummoning] = useState(false);
@@ -1418,13 +1419,27 @@ export function ExpertsWorkspaceView({
 
             {/* Top Scenario Collections horizontal strip */}
             {showScenarioStrip && (
-              <section aria-label="精选场景合集" data-testid="expert-scenarios-strip">
-                <div className="expert-scenarios-track">
+              <section
+                aria-label="精选场景合集"
+                data-testid="expert-scenarios-strip"
+                className="expert-scenarios-shell relative"
+              >
+                <div
+                  className="expert-scenarios-track"
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    if (el.scrollWidth <= el.clientWidth) return;
+                    setScenariosAtEnd(el.scrollLeft + el.clientWidth >= el.scrollWidth - 8);
+                  }}
+                >
                   {visibleScenarios.map((scene) => (
                     <article
                       key={scene.id}
                       data-testid={`expert-scenario-${scene.id}`}
-                      className={cn("expert-scene-card", scene.themeClass)}
+                      className={cn(
+                        "expert-scene-card w-[82vw] min-w-[240px] max-w-[300px] sm:w-[296px] sm:max-w-[296px] lg:w-auto lg:min-w-[244px] lg:max-w-none",
+                        scene.themeClass,
+                      )}
                     >
                       <img
                         src={scene.backdropUrl}
@@ -1484,6 +1499,16 @@ export function ExpertsWorkspaceView({
                     </article>
                   ))}
                 </div>
+                {visibleScenarios.length > 1 && (
+                  <div
+                    aria-hidden="true"
+                    data-testid="expert-scenarios-fade"
+                    className={cn(
+                      "expert-scenarios-fade pointer-events-none transition-opacity duration-150 lg:hidden",
+                      scenariosAtEnd ? "opacity-0" : "opacity-100",
+                    )}
+                  />
+                )}
               </section>
             )}
 
@@ -1564,7 +1589,7 @@ export function ExpertsWorkspaceView({
                   <section
                     aria-label="专家列表"
                     data-testid="experts-grid"
-                    className="grid grid-cols-2 gap-3 sm:gap-3.5 md:grid-cols-3 xl:grid-cols-4"
+                    className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3.5 md:grid-cols-3 xl:grid-cols-4"
                   >
                     {filteredExperts.map((item) => {
                       const isActive = item.slug === currentAgent.id;
@@ -1598,8 +1623,8 @@ export function ExpertsWorkspaceView({
                           }}
                           className="expert-store-card cursor-pointer"
                         >
-                          <div className="flex flex-col gap-3">
-                            <div className="flex items-start gap-3">
+                          <div className="expert-card-top">
+                            <div className="expert-card-avatar">
                               <ExpertAvatar
                                 slug={item.slug}
                                 name={item.name}
@@ -1608,47 +1633,47 @@ export function ExpertsWorkspaceView({
                                 size={48}
                                 shape="circle"
                               />
-                              <div className="min-w-0 flex-1 pt-0.5">
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      openExpertDetail(item.slug);
-                                    }}
-                                    className="expert-card-title-btn line-clamp-2 text-left text-section font-semibold leading-snug text-fg outline-none focus-visible:underline"
-                                  >
-                                    {item.name}
-                                  </button>
-                                </div>
-                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                                  <span className="truncate text-meta text-faint">
-                                    {item.nickname}
-                                  </span>
-                                  <span
-                                    data-testid={`expert-identity-badge-${item.slug}`}
-                                    className={cn(
-                                      "shrink-0 rounded-full px-1.5 py-0.5 text-micro font-medium",
-                                      identityBadge.className,
-                                    )}
-                                  >
-                                    {identityBadge.label}
-                                  </span>
-                                  {isActive && (
-                                    <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
-                                      当前
-                                    </span>
+                            </div>
+                            <div className="expert-card-heading min-w-0 pt-0.5">
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openExpertDetail(item.slug);
+                                  }}
+                                  className="expert-card-title-btn line-clamp-2 text-left text-section font-semibold leading-snug text-fg outline-none focus-visible:underline"
+                                >
+                                  {item.name}
+                                </button>
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                <span className="truncate text-meta text-faint">
+                                  {item.nickname}
+                                </span>
+                                <span
+                                  data-testid={`expert-identity-badge-${item.slug}`}
+                                  className={cn(
+                                    "shrink-0 rounded-full px-1.5 py-0.5 text-micro font-medium",
+                                    identityBadge.className,
                                   )}
-                                  {item.hasUpdate && (
-                                    <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
-                                      可更新
-                                    </span>
-                                  )}
-                                </div>
+                                >
+                                  {identityBadge.label}
+                                </span>
+                                {isActive && (
+                                  <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
+                                    当前
+                                  </span>
+                                )}
+                                {item.hasUpdate && (
+                                  <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
+                                    可更新
+                                  </span>
+                                )}
                               </div>
                             </div>
 
-                            <p className="line-clamp-2 text-meta leading-relaxed text-muted">
+                            <p className="expert-card-desc line-clamp-2 text-meta leading-relaxed text-muted">
                               {item.tagline || item.description}
                             </p>
                           </div>
@@ -1746,7 +1771,7 @@ export function ExpertsWorkspaceView({
               <section
                 aria-label="专家团列表"
                 data-testid="expert-teams-grid"
-                className="grid grid-cols-2 gap-3 sm:gap-3.5 md:grid-cols-3 xl:grid-cols-4"
+                className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3.5 md:grid-cols-3 xl:grid-cols-4"
               >
                 {filteredTeams.map((team) => {
                   const canQuickChat = isTeamQuickChatReady(team, expertsBySlug);
@@ -1766,8 +1791,8 @@ export function ExpertsWorkspaceView({
                       }}
                       className="expert-store-card cursor-pointer"
                     >
-                      <div className="flex flex-col gap-3">
-                        <div className="flex items-start gap-3">
+                      <div className="expert-card-top">
+                        <div className="expert-card-avatar">
                           <ExpertAvatar
                             slug={team.id}
                             name={team.name}
@@ -1775,26 +1800,26 @@ export function ExpertsWorkspaceView({
                             size={48}
                             shape="circle"
                           />
-                          <div className="min-w-0 flex-1 pt-0.5">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openTeamDetail(team.id);
-                              }}
-                              className="expert-card-title-btn line-clamp-2 text-left text-section font-semibold leading-snug text-fg outline-none focus-visible:underline"
-                            >
-                              {team.name}
-                            </button>
-                            <div className="mt-0.5 flex items-center gap-1.5">
-                              <span className="truncate text-meta text-faint">
-                                {team.nickname}
-                              </span>
-                            </div>
+                        </div>
+                        <div className="expert-card-heading min-w-0 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openTeamDetail(team.id);
+                            }}
+                            className="expert-card-title-btn line-clamp-2 text-left text-section font-semibold leading-snug text-fg outline-none focus-visible:underline"
+                          >
+                            {team.name}
+                          </button>
+                          <div className="mt-0.5 flex items-center gap-1.5">
+                            <span className="truncate text-meta text-faint">
+                              {team.nickname}
+                            </span>
                           </div>
                         </div>
 
-                        <p className="line-clamp-2 text-meta leading-relaxed text-muted">
+                        <p className="expert-card-desc line-clamp-2 text-meta leading-relaxed text-muted">
                           {team.description}
                         </p>
                       </div>

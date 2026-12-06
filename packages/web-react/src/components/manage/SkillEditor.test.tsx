@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { api } from "../../lib/api";
+import { ApiError, api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import type { AuthSession, MarketplaceMyAgent, SkillDetail } from "../../lib/types";
 import { TooltipProvider } from "../ui";
@@ -660,5 +660,56 @@ describe("SkillEditor Wave 2B（P1-5 Fork / P1-6 来源三态 / P1-7 标签编�
     const facts = document.querySelector("[data-skill-facts]") as HTMLElement;
     expect(facts).toHaveTextContent("系统内置");
     expect(facts).not.toHaveTextContent("自建");
+  });
+});
+
+describe("SkillEditor Wave 3 P2 打磨（Skill-P2-4 描述 1024 校验计数与英文错误中文化）", () => {
+  test("描述字段实时展示 1024 字符计数，清空或超限时红字提示并阻止保存提交", async () => {
+    const update = vi.spyOn(api, "updateSkill").mockResolvedValue({ ok: true });
+    mount();
+
+    const descInput = await screen.findByLabelText("描述");
+    const counter = screen.getByTestId("skill-editor-desc-count");
+    expect(counter).toHaveTextContent("2 / 1024");
+
+    // 超过 1024 字 -> 红字计数 + 中文超限错误 + 保存按钮禁用且不发请求
+    fireEvent.change(descInput, { target: { value: "a".repeat(1025) } });
+    expect(counter).toHaveTextContent("1025 / 1024");
+    expect(counter.className).toContain("text-danger");
+    expect(screen.getByText(/不能超过 1024 个字符（当前已超出 1 字）/)).toBeInTheDocument();
+    expect(descInput).toHaveAttribute("aria-invalid", "true");
+    const saveBtn = screen.getByRole("button", { name: "保存（1）" });
+    expect(saveBtn).toBeDisabled();
+    fireEvent.click(saveBtn);
+    expect(update).not.toHaveBeenCalled();
+
+    // 清空描述 -> 必填红字校验 + 保存按钮禁用
+    fireEvent.change(descInput, { target: { value: "   " } });
+    expect(counter).toHaveTextContent("0 / 1024");
+    expect(screen.getByText("请填写技能描述（触发该技能的重要依据）")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保存（1）" })).toBeDisabled();
+
+    // 改回合法长度 -> 恢复可保存
+    fireEvent.change(descInput, { target: { value: "合法技能描述" } });
+    expect(counter).toHaveTextContent("6 / 1024");
+    expect(screen.queryByText(/不能超过 1024 个字符/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保存（1）" })).toBeEnabled();
+  });
+
+  test("保存时后端返回英文保留名或描述校验错误，自动映射为友好中文报错", async () => {
+    vi.spyOn(api, "updateSkill").mockRejectedValueOnce(
+      new ApiError({
+        status: 400,
+        message: "name 'advisor' reserved for platform baseline skill — choose a different name",
+      }),
+    );
+    mount();
+
+    fireEvent.change(await screen.findByDisplayValue("原始正文"), { target: { value: "新正文" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存（1）" }));
+
+    expect(
+      await screen.findByText(/技能标识「advisor」为平台内置保留名称，请更换其他标识后重试。/),
+    ).toBeInTheDocument();
   });
 });

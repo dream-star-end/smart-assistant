@@ -1,3 +1,136 @@
+import { ApiError, apiErrorMessage } from "../../lib/api";
+
+/** 与后端 `packages/storage/src/skillStore.ts` 保持一致的技能描述字符上限。 */
+export const MAX_SKILL_DESCRIPTION_LENGTH = 1024;
+
+export interface SkillDescriptionValidation {
+  length: number;
+  isEmpty: boolean;
+  isTooLong: boolean;
+  error: string | null;
+}
+
+/** 校验技能描述（与后端 `description required, max 1024 chars` 契约一致）。 */
+export function validateSkillDescription(raw: string): SkillDescriptionValidation {
+  const length = raw.trim().length;
+  const isEmpty = length === 0;
+  const isTooLong = length > MAX_SKILL_DESCRIPTION_LENGTH;
+  const error = isEmpty
+    ? "请填写技能描述（触发该技能的重要依据）"
+    : isTooLong
+      ? `技能描述不能超过 ${MAX_SKILL_DESCRIPTION_LENGTH} 个字符（当前已超出 ${length - MAX_SKILL_DESCRIPTION_LENGTH} 字）`
+      : null;
+  return { length, isEmpty, isTooLong, error };
+}
+
+function extractRawErrorText(err: unknown): string {
+  if (err instanceof ApiError) {
+    const body = err.body as { error?: unknown; message?: unknown } | undefined;
+    const parts = [
+      typeof body?.error === "string" ? body.error : "",
+      typeof body?.message === "string" ? body.message : "",
+      err.message,
+    ].filter(Boolean);
+    return parts.join(" | ");
+  }
+  if (err instanceof Error) return err.message;
+  if (typeof err === "string") return err;
+  return "";
+}
+
+/**
+ * 将后端技能校验/保存接口可能返回的英文原文映射为清晰的消费级中文提示。
+ * 覆盖：平台内置保留名冲突、同名已存在、描述必填/1024 字符超限、标识（slug）格式/长度、版本与范围错误等。
+ */
+export function formatSkillErrorMessage(
+  err: unknown,
+  fallback: string,
+  context?: { slug?: string },
+): string {
+  const slugHint = context?.slug?.trim() || "";
+  if (err instanceof ApiError && err.status === 412) {
+    return slugHint
+      ? `技能标识「${slugHint}」已存在，请修改标识后重试。`
+      : "同名技能已存在，请修改标识后重试。";
+  }
+
+  const raw = extractRawErrorText(err);
+  if (raw) {
+    // 1. 平台保留名冲突：name 'xxx' reserved for platform baseline / agent-seed skill
+    if (/\breserved\b/i.test(raw)) {
+      const matchedName =
+        /name\s+['"`]?([a-z0-9._-]+)['"`]?\s+reserved/i.exec(raw)?.[1] ?? slugHint;
+      return matchedName
+        ? `技能标识「${matchedName}」为平台内置保留名称，请更换其他标识后重试。`
+        : "该技能标识为平台内置保留名称，请更换其他标识后重试。";
+    }
+
+    // 2. 同名冲突
+    if (/\balready exists\b|\bduplicate\b/i.test(raw)) {
+      return slugHint
+        ? `技能标识「${slugHint}」已存在，请修改标识后重试。`
+        : "同名技能已存在，请修改标识后重试。";
+    }
+
+    // 3. 描述必填或超过 1024 字符
+    if (
+      /\bdescription\b/i.test(raw) &&
+      /\b(?:required|1024|max|too long|empty|limit|exceed)\b/i.test(raw)
+    ) {
+      return `技能描述不能为空，且长度不能超过 ${MAX_SKILL_DESCRIPTION_LENGTH} 个字符。`;
+    }
+
+    // 4. 技能标识（slug）长度超限
+    if (/\b(?:name|slug)\b/i.test(raw) && /\b(?:too long|max\s*64|length)\b/i.test(raw)) {
+      return "技能标识长度不能超过 64 个字符。";
+    }
+
+    // 5. 技能标识必填
+    if (/\b(?:skill\s+name|name|slug)\s+required\b/i.test(raw)) {
+      return "请填写技能标识（Slug）。";
+    }
+
+    // 6. 技能标识（slug）格式不合法
+    if (
+      /\b(?:name|slug)\b/i.test(raw) &&
+      /\b(?:lowercase|hyphens?|must match|invalid|pattern|format)\b/i.test(raw)
+    ) {
+      return "技能标识格式不正确：仅支持小写字母、数字和连字符（-），且需以字母或数字开头。";
+    }
+    if (/\bmust match\b/i.test(raw)) {
+      return "输入格式不符合要求，仅支持小写字母、数字和连字符（-）。";
+    }
+
+    // 7. 技能正文或辅助文件校验
+    if (/\b(?:body|content)\s+required\b/i.test(raw)) {
+      return "请填写技能正文或文件内容。";
+    }
+    if (/\b(?:body|content|file)\b/i.test(raw) && /\b(?:too large|too long|exceed|64\s*kb|limit)\b/i.test(raw)) {
+      return "技能正文或文件内容超出大小限制，请精简后重试。";
+    }
+
+    // 8. 版本号与适用智能体
+    if (/\binvalid version format\b/i.test(raw)) {
+      return "版本号格式不正确，应为语义化版本（如 1.0.0）。";
+    }
+    if (/\bagentIds?\b/i.test(raw) && /\b(?:must|invalid|empty)\b/i.test(raw)) {
+      return "适用智能体配置无效，请重新选择后重试。";
+    }
+
+    // 9. 只读 / 平台内置保护
+    if (/\bread-only\b|\bcannot delete platform skill\b/i.test(raw)) {
+      return "该技能为平台内置或只读技能，无法修改或删除。";
+    }
+
+    // 10. 兜底英文超长校验
+    if (/\btoo long\b|\bmax \d+ chars?\b/i.test(raw)) {
+      return "输入内容超出长度限制，请精简后重试。";
+    }
+  }
+
+  return apiErrorMessage(err, fallback);
+}
+
 /**
  * 技能列表主标题 / 其余描述 / 副标题(slug)。
  *

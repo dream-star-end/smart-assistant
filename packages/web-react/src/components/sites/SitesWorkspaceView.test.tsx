@@ -783,13 +783,61 @@ describe("SitesWorkspaceView", () => {
     });
 
     renderWorkspace({ onCreateInChat });
-    const composer = await screen.findByTestId("sites-create-composer");
+    expect(await screen.findByText("一句话，做出你的专属网站")).toBeInTheDocument();
+    const composer = screen.getByTestId("sites-create-composer");
     expect(composer).toHaveAttribute("data-mode", "hero");
-    expect(screen.getByText("一句话，做出你的专属网站")).toBeInTheDocument();
     expect(screen.getByTestId("sites-templates-grid")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("site-quick-prompt-event"));
     expect(onCreateInChat).toHaveBeenCalledTimes(1);
     expect(onCreateInChat).toHaveBeenCalledWith(expect.stringContaining("活动"));
+  });
+
+  test("P2-2: header refresh button re-fetches sites list in place and spins while loading", async () => {
+    let listCalls = 0;
+    const pendingResolvers: Array<(value: ReturnType<typeof okJson>) => void> = [];
+    const updatedSite: UserSiteItem = {
+      ...SITE_PUBLIC,
+      id: "site-3",
+      slug: "cli-published",
+      url: "https://cli-published.congjianai.com",
+      title: "CLI 新发布站点",
+    };
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/sites" && method === "GET") {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return okJson(SUMMARY);
+        }
+        return await new Promise<ReturnType<typeof okJson>>((resolve) => {
+          pendingResolvers.push(resolve);
+        });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    renderWorkspace();
+    expect(await screen.findByText("知行实验室")).toBeInTheDocument();
+
+    const refreshBtn = screen.getByRole("button", { name: "刷新网站列表" });
+    expect(refreshBtn).not.toBeDisabled();
+
+    fireEvent.click(refreshBtn);
+
+    await waitFor(() => {
+      expect(refreshBtn).toBeDisabled();
+      expect(refreshBtn.querySelector("svg")).toHaveClass("animate-spin");
+    });
+    // Existing list stays rendered in place while refreshing
+    expect(screen.getByText("知行实验室")).toBeInTheDocument();
+
+    pendingResolvers[0]?.(okJson({ ...SUMMARY, sites: [...SUMMARY.sites, updatedSite] }));
+
+    expect(await screen.findByText("CLI 新发布站点")).toBeInTheDocument();
+    expect(refreshBtn).not.toBeDisabled();
+    expect(listCalls).toBe(2);
   });
 });

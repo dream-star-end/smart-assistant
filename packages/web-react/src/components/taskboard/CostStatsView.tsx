@@ -1,92 +1,156 @@
-import { AlertTriangle, CheckCircle2, Coins, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
-import { AuthEpochStaleError } from '../../lib/api'
+import { AlertTriangle, CheckCircle2, Coins, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AuthEpochStaleError } from "../../lib/api";
 import {
   COST_GROUP_BY,
   COST_GROUP_BY_LABEL,
   type CostGroupBy,
   type CostStatsResult,
+  type Project,
   formatCostMoneyLine,
   formatCount,
   formatTokenUsage,
   taskboardApi,
   taskboardErrorMessage,
-} from '../../lib/taskboard'
-import type { AuthSession } from '../../lib/types'
-import { Badge, Button, Card, EmptyState, Field, Input, ListSkeleton, Select, StatCard } from '../ui'
-import { CostCoverageBlock } from './CostCoverageBlock'
+} from "../../lib/taskboard";
+import type { AuthSession } from "../../lib/types";
+import { Badge, Button, Card, EmptyState, Field, Input, ListSkeleton, Select, StatCard } from "../ui";
+import { CostCoverageBlock } from "./CostCoverageBlock";
 
-const TZ = 'Asia/Shanghai'
+export function getLocalTimeZone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (typeof tz === "string" && tz.trim()) return tz.trim();
+  } catch {
+    // 浏览器环境不支持 Intl resolvedOptions 时兜底
+  }
+  return "UTC";
+}
 
-export function ymdInZone(at = new Date(), timeZone = TZ): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(at)
+function localYmdFallback(at: Date): string {
+  const yy = at.getFullYear();
+  const mm = String(at.getMonth() + 1).padStart(2, "0");
+  const dd = String(at.getDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function ymdInZone(at = new Date(), timeZone?: string): string {
+  const tz = timeZone ?? getLocalTimeZone();
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(at);
+  } catch {
+    return localYmdFallback(at);
+  }
 }
 
 export function addDaysYmd(ymd: string, delta: number): string {
-  const [y, m, d] = ymd.split('-').map(Number)
-  const utc = Date.UTC(y, m - 1, d) + delta * 86_400_000
-  const dt = new Date(utc)
-  const yy = dt.getUTCFullYear()
-  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0')
-  const dd = String(dt.getUTCDate()).padStart(2, '0')
-  return `${yy}-${mm}-${dd}`
+  const [y, m, d] = ymd.split("-").map(Number);
+  const utc = Date.UTC(y, m - 1, d) + delta * 86_400_000;
+  const dt = new Date(utc);
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function monthStartYmd(ymd: string): string {
+  return `${ymd.slice(0, 7)}-01`;
+}
+
+export function buildReportProjectOptions(projects: readonly Project[]): Array<{ value: string; label: string }> {
+  return projects.map((p) => {
+    const baseLabel = p.name || p.key;
+    const duplicated =
+      Boolean(p.name) && projects.some((other) => other.id !== p.id && other.name === p.name);
+    return {
+      value: p.id,
+      label: duplicated ? `${baseLabel} (${p.key})` : baseLabel,
+    };
+  });
+}
+
+export type QuickRangePresetId = "7d" | "30d" | "month";
+
+export function buildQuickRangePresets(today: string): ReadonlyArray<{
+  id: QuickRangePresetId;
+  label: string;
+  from: string;
+  to: string;
+}> {
+  return [
+    { id: "7d", label: "近 7 天", from: addDaysYmd(today, -6), to: today },
+    { id: "30d", label: "近 30 天", from: addDaysYmd(today, -29), to: today },
+    { id: "month", label: "本月", from: monthStartYmd(today), to: today },
+  ];
 }
 
 /**
- * 成本统计：由 TaskboardView 传入局部活跃看板项目 `projectId`，不再读写全局 `useProjectScope`。
+ * 成本统计：由 TaskboardView 传入局部活跃看板项目 `projectId` 与项目列表，不再读写全局 `useProjectScope`。
  */
 export function CostStatsView({
   auth,
   projectId,
+  projects,
+  onProjectChange,
 }: {
-  auth: AuthSession
-  projectId?: string | null
+  auth: AuthSession;
+  projectId?: string | null;
+  projects?: readonly Project[];
+  onProjectChange?: (projectId: string) => void;
 }) {
-  const scopedProjectId = projectId ?? null
-  const today = ymdInZone()
-  const [from, setFrom] = useState(() => addDaysYmd(today, -6))
-  const [to, setTo] = useState(today)
-  const [groupBy, setGroupBy] = useState<CostGroupBy>('day')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [stats, setStats] = useState<CostStatsResult | null>(null)
-  const rangeInvalid = Boolean(from && to && from > to)
+  const scopedProjectId = projectId ?? null;
+  const timeZone = useMemo(() => getLocalTimeZone(), []);
+  const today = ymdInZone(new Date(), timeZone);
+  const rangePresets = useMemo(() => buildQuickRangePresets(today), [today]);
+  const projectOptions = useMemo(
+    () => (projects ? buildReportProjectOptions(projects) : []),
+    [projects],
+  );
+  const [from, setFrom] = useState(() => addDaysYmd(today, -6));
+  const [to, setTo] = useState(today);
+  const [groupBy, setGroupBy] = useState<CostGroupBy>("day");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [stats, setStats] = useState<CostStatsResult | null>(null);
+  const rangeInvalid = Boolean(from && to && from > to);
 
   const load = useCallback(async () => {
     if (!scopedProjectId || rangeInvalid) {
-      setLoading(false)
-      setError(null)
-      if (!scopedProjectId) setStats(null)
-      return
+      setLoading(false);
+      setError(null);
+      if (!scopedProjectId) setStats(null);
+      return;
     }
-    setLoading(true)
-    setError(null)
+    setLoading(true);
+    setError(null);
     try {
       const fresh = await taskboardApi.getCostStats(auth, {
         from,
         to,
         groupBy,
         projectId: scopedProjectId,
-        timeZone: TZ,
-      })
-      setStats(fresh)
+        timeZone,
+      });
+      setStats(fresh);
     } catch (e) {
-      if (e instanceof AuthEpochStaleError) return
-      setStats(null)
-      setError(taskboardErrorMessage(e, '加载成本统计失败'))
+      if (e instanceof AuthEpochStaleError) return;
+      setStats(null);
+      setError(taskboardErrorMessage(e, "加载成本统计失败"));
     } finally {
-      setLoading(false)
+      setLoading(false);
     }
-  }, [auth, from, groupBy, rangeInvalid, scopedProjectId, to])
+  }, [auth, from, groupBy, rangeInvalid, scopedProjectId, timeZone, to]);
 
   useEffect(() => {
-    void load()
-  }, [load])
+    void load();
+  }, [load]);
+
+  const activeTimeZone = stats?.timeZone || timeZone;
 
   return (
     <div
@@ -96,49 +160,97 @@ export function CostStatsView({
     >
       <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
         <p className="text-caption leading-relaxed text-muted">
-          只统计任务面板里 agent 执行的用量，不含你在对话里的模型用量。先看 token；部分模型路线不回传单价，金额只作参考、不代表免费。
+          按本地时区（{activeTimeZone}）统计。只统计任务面板里智能体执行的用量，不含你在对话里的模型用量。先看 token；部分模型路线不回传单价，金额只作参考、不代表免费。
         </p>
-        <div className="flex flex-wrap items-end gap-2.5 border-b border-border/60 pb-4">
-          <Field label="从" className="w-auto" error={rangeInvalid ? "起始日不能晚于结束日" : undefined}>
-            <Input
-              aria-label="成本起始日"
-              type="date"
-              inputSize="sm"
-              value={from}
-              max={to || undefined}
-              onChange={(e) => setFrom(e.target.value)}
-            />
-          </Field>
-          <Field label="到" className="w-auto">
-            <Input
-              aria-label="成本结束日"
-              type="date"
-              inputSize="sm"
-              value={to}
-              min={from || undefined}
-              onChange={(e) => setTo(e.target.value)}
-            />
-          </Field>
-          <Field label="分组" className="min-w-[8rem]">
-            <Select
-              aria-label="成本分组"
-              inputSize="sm"
-              value={groupBy}
-              onValueChange={(v) => setGroupBy(v as CostGroupBy)}
-              options={COST_GROUP_BY.map((k) => ({ value: k, label: COST_GROUP_BY_LABEL[k] }))}
-            />
-          </Field>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            loading={loading && !!stats}
-            disabled={rangeInvalid || !scopedProjectId}
-            onClick={() => void load()}
-          >
-            <RefreshCw size={14} />
-            刷新
-          </Button>
+        <div className="flex flex-col gap-3 border-b border-border/60 pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              data-testid="cost-range-presets"
+              className="flex flex-wrap items-center gap-1.5"
+              role="group"
+              aria-label="快捷时间范围"
+            >
+              {rangePresets.map((preset) => {
+                const active = from === preset.from && to === preset.to;
+                return (
+                  <Button
+                    key={preset.id}
+                    type="button"
+                    size="sm"
+                    shape="pill"
+                    variant={active ? "accent" : "secondary"}
+                    aria-pressed={active}
+                    data-testid={`cost-range-preset-${preset.id}`}
+                    className="px-3 text-caption [@media(hover:none)]:min-h-11"
+                    onClick={() => {
+                      setFrom(preset.from);
+                      setTo(preset.to);
+                    }}
+                  >
+                    {preset.label}
+                  </Button>
+                );
+              })}
+            </div>
+            {projectOptions.length > 0 && onProjectChange && (
+              <div className="flex items-center gap-2">
+                <span className="shrink-0 text-caption text-muted">项目</span>
+                <Select
+                  data-testid="cost-project-select"
+                  aria-label="切换统计项目"
+                  inputSize="sm"
+                  value={scopedProjectId ?? ""}
+                  onValueChange={(nextId) => {
+                    if (nextId) onProjectChange(nextId);
+                  }}
+                  options={projectOptions}
+                  className="min-w-[10rem] max-w-[16rem]"
+                />
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-end gap-2.5">
+            <Field label="从" className="w-auto" error={rangeInvalid ? "起始日不能晚于结束日" : undefined}>
+              <Input
+                aria-label="成本起始日"
+                type="date"
+                inputSize="sm"
+                value={from}
+                max={to || undefined}
+                onChange={(e) => setFrom(e.target.value)}
+              />
+            </Field>
+            <Field label="到" className="w-auto">
+              <Input
+                aria-label="成本结束日"
+                type="date"
+                inputSize="sm"
+                value={to}
+                min={from || undefined}
+                onChange={(e) => setTo(e.target.value)}
+              />
+            </Field>
+            <Field label="分组" className="min-w-[8rem]">
+              <Select
+                aria-label="成本分组"
+                inputSize="sm"
+                value={groupBy}
+                onValueChange={(v) => setGroupBy(v as CostGroupBy)}
+                options={COST_GROUP_BY.map((k) => ({ value: k, label: COST_GROUP_BY_LABEL[k] }))}
+              />
+            </Field>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              loading={loading && !!stats}
+              disabled={rangeInvalid || !scopedProjectId}
+              onClick={() => void load()}
+            >
+              <RefreshCw size={14} />
+              刷新
+            </Button>
+          </div>
         </div>
         {!scopedProjectId ? (
           <EmptyState

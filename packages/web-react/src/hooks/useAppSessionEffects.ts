@@ -211,6 +211,7 @@ export function useGlobalAppHotkeys(input: {
         return;
       }
       if (action === "new") {
+        if (!inWorkspace) return;
         e.preventDefault();
         setBoardOpen(false);
         handleNew();

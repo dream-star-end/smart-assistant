@@ -77,4 +77,38 @@ describe("useGlobalAppHotkeys（导航 A-P0-3）", () => {
     );
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
+
+  it("Shell-A-P2-3: ⌘⇧O (new) 仅在工作区内触发 handleNew，非工作区忽略", () => {
+    const handleNew = vi.fn();
+    const setBoardOpen = vi.fn();
+    const { rerender } = renderHook(
+      ({ inWorkspace }: { inWorkspace: boolean }) =>
+        useGlobalAppHotkeys({
+          inWorkspace,
+          demo: false,
+          gateAccess: true,
+          wsMessageCount: 0,
+          paneToggleRef: { current: null },
+          handleNew,
+          setBoardOpen,
+          setPaletteOpen: vi.fn(),
+          setFindOpen: vi.fn(),
+          setQuickAsk: vi.fn(),
+        }),
+      { initialProps: { inWorkspace: false } },
+    );
+
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "O", code: "KeyO", metaKey: true, shiftKey: true }),
+    );
+    expect(handleNew).not.toHaveBeenCalled();
+    expect(setBoardOpen).not.toHaveBeenCalled();
+
+    rerender({ inWorkspace: true });
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "O", code: "KeyO", metaKey: true, shiftKey: true }),
+    );
+    expect(setBoardOpen).toHaveBeenCalledWith(false);
+    expect(handleNew).toHaveBeenCalledTimes(1);
+  });
 });

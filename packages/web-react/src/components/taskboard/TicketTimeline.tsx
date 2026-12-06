@@ -105,15 +105,47 @@ function KindIcon({ kind }: { kind: TicketTimelineKind }) {
   return <History {...props} />
 }
 
-function authorChipClass(kind: string): string {
-  if (kind === 'agent') return 'oc-badge-craft bg-accent-soft text-accent'
-  if (kind === 'human') return 'oc-badge-craft bg-hover text-fg'
+export type TimelineAuthorRole = 'agent' | 'human' | 'system'
+
+export function resolveTimelineAuthorRole(
+  kind?: string | null,
+  author?: string | null,
+): TimelineAuthorRole {
+  const normKind = typeof kind === 'string' ? kind.trim().toLowerCase() : ''
+  if (normKind === 'agent' || normKind.startsWith('agent:')) return 'agent'
+  if (
+    normKind === 'human' ||
+    normKind === 'user' ||
+    normKind.startsWith('human:') ||
+    normKind.startsWith('user:')
+  ) {
+    return 'human'
+  }
+
+  const normAuthor = typeof author === 'string' ? author.trim().toLowerCase() : ''
+  if (normAuthor === 'agent' || normAuthor.startsWith('agent:')) return 'agent'
+  if (
+    normAuthor === 'human' ||
+    normAuthor === 'user' ||
+    normAuthor.startsWith('human:') ||
+    normAuthor.startsWith('user:')
+  ) {
+    return 'human'
+  }
+  return 'system'
+}
+
+function authorChipClass(kind?: string | null, author?: string | null): string {
+  const role = resolveTimelineAuthorRole(kind, author)
+  if (role === 'agent') return 'oc-badge-craft bg-accent-soft text-accent'
+  if (role === 'human') return 'oc-badge-craft bg-hover text-fg'
   return 'oc-badge-craft bg-hover text-muted'
 }
 
-function authorChipText(kind: string): string {
-  if (kind === 'agent') return 'agent'
-  if (kind === 'human') return '人'
+export function authorChipText(kind?: string | null, author?: string | null): '智能体' | '我' | '系统' {
+  const role = resolveTimelineAuthorRole(kind, author)
+  if (role === 'agent') return '智能体'
+  if (role === 'human') return '我'
   return '系统'
 }
 
@@ -441,9 +473,10 @@ function GroupHeader({
             {timelineAuthorLabel(first.author, first.authorKind, pending)}
           </span>
           <span
-            className={`shrink-0 rounded-full px-1.5 py-0.5 text-caption font-medium ${authorChipClass(first.authorKind)}`}
+            data-testid="ticket-timeline-author-chip"
+            className={`shrink-0 rounded-full px-1.5 py-0.5 text-caption font-medium ${authorChipClass(first.authorKind, first.author)}`}
           >
-            {authorChipText(first.authorKind)}
+            {authorChipText(first.authorKind, first.author)}
           </span>
         </span>
         {stage && (

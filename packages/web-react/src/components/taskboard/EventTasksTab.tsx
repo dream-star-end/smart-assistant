@@ -808,7 +808,7 @@ export function EventTasksTab({
                     setCreatedSecret(null);
                     setCopiedCreatedSecret(false);
                   }}
-                  className="size-8 p-0 text-muted hover:text-fg"
+                  className="size-8 p-0 text-muted hover:text-fg max-sm:min-h-11 max-sm:min-w-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
                 >
                   <X size={14} aria-hidden="true" />
                 </Button>
@@ -965,7 +965,7 @@ export function EventTasksTab({
                           variant="ghost"
                           data-testid={`webhook-copy-url-${wh.id}`}
                           onClick={() => void handleCopyUrl(wh)}
-                          className="h-7 shrink-0 gap-1 rounded-md px-2 text-caption text-fg hover:bg-surface [@media(hover:none)]:min-h-11"
+                          className="h-7 shrink-0 gap-1 rounded-md px-2 text-caption text-fg hover:bg-surface max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
                         >
                           {copiedId === wh.id ? (
                             <>
@@ -1028,7 +1028,7 @@ export function EventTasksTab({
                                 variant="ghost"
                                 data-testid={`webhook-copy-curl-${wh.id}`}
                                 onClick={() => void handleCopyCurl(wh)}
-                                className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg"
+                                className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
                               >
                                 {copiedCurlId === wh.id ? (
                                   <>
@@ -1074,7 +1074,7 @@ export function EventTasksTab({
                                 loading={testing}
                                 disabled={testing || busy}
                                 onClick={() => void handleCustomTest(wh)}
-                                className="h-7 gap-1 px-2.5 text-caption"
+                                className="h-7 gap-1 px-2.5 text-caption max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
                               >
                                 <Play size={11} aria-hidden="true" />
                                 发送此 JSON
@@ -1118,7 +1118,7 @@ export function EventTasksTab({
                               disabled={logsState?.loading}
                               data-testid={`webhook-logs-refresh-${wh.id}`}
                               onClick={() => void loadWebhookLogs(wh.id)}
-                              className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+                              className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
                             >
                               <RefreshCw
                                 size={11}
@@ -1182,7 +1182,7 @@ export function EventTasksTab({
                                         variant="ghost"
                                         data-testid={`webhook-log-session-${entry.id}`}
                                         onClick={() => onOpenSession(entry.sessionId!)}
-                                        className="h-6 gap-1 px-1.5 text-caption text-accent hover:text-accent"
+                                        className="h-6 gap-1 px-1.5 text-caption text-accent hover:text-accent max-sm:min-h-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
                                       >
                                         <ExternalLink size={11} aria-hidden="true" />
                                         查看会话

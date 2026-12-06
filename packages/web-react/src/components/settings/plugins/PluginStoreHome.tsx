@@ -514,11 +514,7 @@ export function PluginStoreHome({
                           {item.label}
                         </span>
                         {item.connected && !item.broken && item.enabled && (
-                          <span
-                            aria-hidden="true"
-                            title="已连接"
-                            className="inline-block size-2 shrink-0 rounded-full bg-emerald-500"
-                          />
+                          <StatusDot tone="success" className="size-2" />
                         )}
                         {item.broken && (
                           <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-caption font-medium text-warning">

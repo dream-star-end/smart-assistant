@@ -275,19 +275,24 @@ function primaryTabLabel(tab: PrimaryPaneTab): string {
   }
 }
 
-function readStoredTab(): PrimaryPaneTab {
+function readStoredTabPreference(): PrimaryPaneTab | null {
   try {
     const v = localStorage.getItem(PANE_TAB_STORAGE_KEY);
     if (v === "plan" || v === "outputs" || v === "browser") return v;
     if (v === "steps") {
       // OCV5-844: 旧缓存「过程」Tab 静默迁回「产出」
       localStorage.setItem(PANE_TAB_STORAGE_KEY, "outputs");
+      return "outputs";
     }
   } catch {
     /* private mode */
   }
-  // 没记过 / 旧版「改动」或「过程」缓存:产出页。
-  return "outputs";
+  return null;
+}
+
+function readStoredTab(): PrimaryPaneTab {
+  // 没记过 / 旧版「改动」缓存:产出页。
+  return readStoredTabPreference() ?? "outputs";
 }
 
 function writeStoredTab(tab: PrimaryPaneTab): void {
@@ -594,6 +599,8 @@ export function InspectorPanelContent({
   const [tab, setTabState] = useState<PrimaryPaneTab>(() => {
     const resolved = request ? resolveRequest(request) : null;
     if (resolved?.kind === "tab") return resolved.tab;
+    const stored = readStoredTabPreference();
+    if (stored) return stored;
     if (messages.length === 0 && liveBrowserAgentId && liveBrowserAuth) return "browser";
     return readStoredTab();
   });

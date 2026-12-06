@@ -37,6 +37,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
+  IconButton,
   Modal,
   Skeleton,
   WorkspacePageShell,
@@ -951,6 +952,24 @@ export function SitesWorkspaceView({
                 </button>
               )}
             </div>
+
+            <IconButton
+              type="button"
+              variant="subtle"
+              size="sm"
+              shape="square"
+              aria-label="刷新网站列表"
+              title={loading ? "正在刷新网站列表…" : "刷新网站列表"}
+              disabled={loading}
+              onClick={() => void loadSites()}
+              className="size-8 rounded-lg text-muted hover:text-fg"
+            >
+              <RefreshCw
+                size={14}
+                className={cn(loading && "animate-spin")}
+                aria-hidden="true"
+              />
+            </IconButton>
 
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

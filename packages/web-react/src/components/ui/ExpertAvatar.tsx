@@ -37,12 +37,30 @@ const FALLBACK_PALETTE: readonly string[] = [
   "linear-gradient(135deg, hsl(178 60% 40%), hsl(196 68% 42%))",
 ];
 
-function pickFallbackGradient(seed: string): string {
+const EMOJI_BACKDROP_PALETTE: readonly string[] = [
+  "linear-gradient(135deg, color-mix(in srgb, hsl(156 58% 46%) 18%, var(--surface)), color-mix(in srgb, hsl(172 60% 42%) 28%, var(--surface)))",
+  "linear-gradient(135deg, color-mix(in srgb, hsl(204 78% 52%) 18%, var(--surface)), color-mix(in srgb, hsl(220 72% 50%) 28%, var(--surface)))",
+  "linear-gradient(135deg, color-mix(in srgb, hsl(234 68% 58%) 18%, var(--surface)), color-mix(in srgb, hsl(256 64% 56%) 28%, var(--surface)))",
+  "linear-gradient(135deg, color-mix(in srgb, hsl(34 86% 52%) 20%, var(--surface)), color-mix(in srgb, hsl(20 80% 48%) 30%, var(--surface)))",
+  "linear-gradient(135deg, color-mix(in srgb, hsl(268 62% 58%) 18%, var(--surface)), color-mix(in srgb, hsl(290 54% 52%) 28%, var(--surface)))",
+  "linear-gradient(135deg, color-mix(in srgb, hsl(348 74% 56%) 18%, var(--surface)), color-mix(in srgb, hsl(10 74% 54%) 28%, var(--surface)))",
+  "linear-gradient(135deg, color-mix(in srgb, hsl(178 60% 44%) 18%, var(--surface)), color-mix(in srgb, hsl(196 68% 46%) 28%, var(--surface)))",
+];
+
+function hashSeed(seed: string): number {
   let hash = 0;
   for (let i = 0; i < seed.length; i += 1) {
     hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
   }
-  return FALLBACK_PALETTE[hash % FALLBACK_PALETTE.length];
+  return hash;
+}
+
+function pickFallbackGradient(seed: string): string {
+  return FALLBACK_PALETTE[hashSeed(seed) % FALLBACK_PALETTE.length];
+}
+
+function pickEmojiBackdrop(seed: string): string {
+  return EMOJI_BACKDROP_PALETTE[hashSeed(seed) % EMOJI_BACKDROP_PALETTE.length];
 }
 
 function extractInitial(name: string): string {
@@ -61,43 +79,59 @@ function resolveDefaultAssetUrl(slug?: string): string {
 
 /**
  * 全站共享专家头像原语（F0 `web-primitives`）：
- * - 优先渲染定制插画 WebP 头像（`/assets/experts/<slug>.webp` 或显式 `avatarUrl`）；
- * - 图片缺失或加载失败时优雅降级为柔彩渐变 + 名称首字或精致矢量图标，绝不回落为丑陋 🤖。
+ * 降级链：显式 `avatarUrl` > 内置定制插画（按内置 id 命中）> `fallbackEmoji`（柔和配色底居中）> 名称首字 > 矢量图标。
  */
 export function ExpertAvatar({
   slug,
   name,
   avatarUrl,
-  fallbackEmoji: _fallbackEmoji,
+  fallbackEmoji,
   size = 44,
   shape = "circle",
   className,
 }: ExpertAvatarProps) {
-  const resolvedUrl = avatarUrl?.trim() || resolveDefaultAssetUrl(slug);
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const imgFailed = Boolean(resolvedUrl) && failedUrl === resolvedUrl;
+  const explicitUrl = avatarUrl?.trim() || "";
+  const defaultUrl = resolveDefaultAssetUrl(slug);
+  const [failedUrls, setFailedUrls] = useState<string[]>([]);
 
-  const showImage = Boolean(resolvedUrl) && !imgFailed;
+  const resolvedUrl =
+    explicitUrl && !failedUrls.includes(explicitUrl)
+      ? explicitUrl
+      : defaultUrl && !failedUrls.includes(defaultUrl)
+        ? defaultUrl
+        : "";
+
+  const showImage = Boolean(resolvedUrl);
+  const normalizedEmoji = fallbackEmoji?.trim() || "";
+  const showEmoji = !showImage && Boolean(normalizedEmoji);
   const initial = extractInitial(name);
   const shapeClass = shape === "rounded" ? "rounded-xl" : "rounded-full";
   const fontSize = Math.max(11, Math.round(size * 0.42));
+  const emojiSize = Math.max(13, Math.round(size * 0.52));
   const iconSize = Math.max(12, Math.round(size * 0.46));
+  const avatarMode = showImage ? "image" : showEmoji ? "emoji" : initial ? "initial" : "icon";
+  const backdropSeed = slug || name || normalizedEmoji || "expert";
 
   return (
     <span
       data-expert-avatar={slug || name}
       data-avatar-fallback={showImage ? "false" : "true"}
+      data-avatar-mode={avatarMode}
       role={showImage ? undefined : "img"}
       aria-label={showImage ? undefined : name}
       style={{
         width: size,
         height: size,
-        backgroundImage: showImage ? undefined : pickFallbackGradient(slug || name || "expert"),
+        backgroundImage: showImage
+          ? undefined
+          : showEmoji
+            ? pickEmojiBackdrop(backdropSeed)
+            : pickFallbackGradient(backdropSeed),
       }}
       className={cn(
-        "relative inline-flex shrink-0 select-none items-center justify-center overflow-hidden bg-hover ring-1 ring-inset ring-fg/10",
+        "relative inline-flex shrink-0 select-none items-center justify-center overflow-hidden bg-hover leading-none ring-1 ring-inset ring-fg/10",
         shapeClass,
-        !showImage && "font-semibold text-white",
+        !showImage && !showEmoji && "font-semibold text-white",
         className,
       )}
     >
@@ -109,9 +143,20 @@ export function ExpertAvatar({
           height={size}
           loading="lazy"
           decoding="async"
-          onError={() => setFailedUrl(resolvedUrl)}
+          onError={() =>
+            setFailedUrls((prev) => (prev.includes(resolvedUrl) ? prev : [...prev, resolvedUrl]))
+          }
           className="size-full object-cover"
         />
+      ) : showEmoji ? (
+        <span
+          aria-hidden="true"
+          data-testid="expert-avatar-emoji"
+          className="leading-none"
+          style={{ fontSize: emojiSize, lineHeight: 1 }}
+        >
+          {normalizedEmoji}
+        </span>
       ) : initial ? (
         <span aria-hidden="true" style={{ fontSize, lineHeight: 1 }}>
           {initial}

@@ -78,12 +78,9 @@
     transform: scale(0.93);
   }
 
-  /* Emerald green consumer toggle switch (aligned with "我的技能 / 我的插件" secondary view) */
+  /* Semantic success consumer toggle switch (aligned with design system tokens) */
   .oc-plugin-switch[data-state="checked"] {
-    background-color: #10b981;
-  }
-  .dark .oc-plugin-switch[data-state="checked"] {
-    background-color: #10b981;
+    background-color: var(--success);
   }
 
   /* Installed tile & store row micro-interactions */
@@ -152,44 +149,6 @@
   }
   .oc-plugin-prompt-pill:active {
     transform: scale(0.99);
-  }
-
-  /* Pastel hero gradients (kept available for subtle detail accents) */
-  .oc-plugin-hero-grad-sky {
-    background: linear-gradient(135deg, #d7ebff 0%, #e4f1fb 48%, #d2eee2 100%);
-  }
-  .dark .oc-plugin-hero-grad-sky {
-    background: linear-gradient(135deg, rgba(44, 118, 206, 0.28) 0%, rgba(40, 88, 138, 0.22) 50%, rgba(34, 146, 118, 0.24) 100%);
-  }
-  .oc-plugin-hero-grad-mint {
-    background: linear-gradient(135deg, #d6f2e7 0%, #e4f5f0 50%, #d8ebfc 100%);
-  }
-  .dark .oc-plugin-hero-grad-mint {
-    background: linear-gradient(135deg, rgba(28, 148, 114, 0.28) 0%, rgba(36, 114, 118, 0.2) 50%, rgba(44, 112, 194, 0.24) 100%);
-  }
-  .oc-plugin-hero-grad-violet {
-    background: linear-gradient(135deg, #e7e2ff 0%, #eef0ff 50%, #daeaff 100%);
-  }
-  .dark .oc-plugin-hero-grad-violet {
-    background: linear-gradient(135deg, rgba(110, 88, 214, 0.28) 0%, rgba(76, 86, 178, 0.22) 50%, rgba(48, 112, 198, 0.24) 100%);
-  }
-  .oc-plugin-hero-grad-amber {
-    background: linear-gradient(135deg, #fae8d4 0%, #fbf0e4 50%, #e8effa 100%);
-  }
-  .dark .oc-plugin-hero-grad-amber {
-    background: linear-gradient(135deg, rgba(196, 128, 42, 0.26) 0%, rgba(148, 98, 52, 0.2) 50%, rgba(56, 92, 152, 0.22) 100%);
-  }
-  .oc-plugin-hero-grad-rose {
-    background: linear-gradient(135deg, #fbe2ea 0%, #f9edf2 50%, #e6ecfc 100%);
-  }
-  .dark .oc-plugin-hero-grad-rose {
-    background: linear-gradient(135deg, rgba(194, 68, 110, 0.26) 0%, rgba(138, 68, 108, 0.2) 50%, rgba(58, 96, 172, 0.22) 100%);
-  }
-  .oc-plugin-hero-grad-slate {
-    background: linear-gradient(135deg, #e5eaf2 0%, #eef1f6 50%, #e0ecea 100%);
-  }
-  .dark .oc-plugin-hero-grad-slate {
-    background: linear-gradient(135deg, rgba(110, 126, 152, 0.26) 0%, rgba(86, 98, 118, 0.2) 50%, rgba(52, 114, 112, 0.22) 100%);
   }
 
   /* Authentic 22 brand icon palettes (light + dark contrast-checked) */

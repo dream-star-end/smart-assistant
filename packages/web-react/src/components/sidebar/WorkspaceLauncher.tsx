@@ -17,7 +17,7 @@ export type WorkspaceLauncherItem = {
   id: WorkspaceItemId;
   testId: string;
   fullName: string;
-  activeAria: "true" | "page";
+  activeAria: "page";
   productFeature?: string;
   productControl?: boolean;
   onClick: () => void;
@@ -195,7 +195,7 @@ export function WorkspaceLauncher({
       testId: "library-nav",
       fullName: "资料库",
       productControl: true,
-      activeAria: "true",
+      activeAria: "page",
       onClick: onOpenLibrary,
       active: Boolean(isLibraryActive),
     });
@@ -206,7 +206,7 @@ export function WorkspaceLauncher({
       testId: "taskboard-nav",
       fullName: "我的任务",
       productFeature: PRODUCT_CAPABILITIES.taskboard.id,
-      activeAria: "true",
+      activeAria: "page",
       onClick: onOpenBoard,
       active: Boolean(boardActive),
       badgeCount: tasksBadgeCount,
@@ -245,7 +245,7 @@ export function WorkspaceLauncher({
       testId: "sites-nav",
       fullName: "网站",
       productControl: true,
-      activeAria: "true",
+      activeAria: "page",
       onClick: onOpenSites,
       active: Boolean(sitesActive),
     });

@@ -9,21 +9,45 @@ import {
 import type { AuthSession, PublicModel } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Button, Field, Input, Modal, Notice, Select, Textarea } from "../ui";
+import { ExpertAvatar } from "../ui/ExpertAvatar";
 
-const AVATAR_EMOJI_PRESETS = [
-  "✨",
-  "📝",
-  "💻",
-  "🔬",
-  "📊",
-  "🎯",
-  "🧠",
-  "🎨",
-  "📚",
-  "💼",
-  "⚡",
-  "🧭",
-] as const;
+type EmojiGroupId = "common" | "office" | "tech" | "creative";
+
+interface EmojiPresetGroup {
+  id: EmojiGroupId;
+  label: string;
+  emojis: readonly string[];
+}
+
+const AVATAR_EMOJI_GROUPS: readonly EmojiPresetGroup[] = [
+  {
+    id: "common",
+    label: "常用",
+    emojis: ["✨", "⚡", "🎯", "🧭", "📌", "🔖", "🗓️", "🚀"],
+  },
+  {
+    id: "office",
+    label: "写作办公",
+    emojis: ["📝", "💼", "📊", "📈", "📑", "📧", "🗣️", "📋"],
+  },
+  {
+    id: "tech",
+    label: "研发科研",
+    emojis: ["💻", "🔬", "🧪", "🧠", "📐", "🛠️", "🔍", "📡"],
+  },
+  {
+    id: "creative",
+    label: "创意生活",
+    emojis: ["🎨", "📚", "🎓", "⚖️", "🌿", "☕", "🎬", "🌍"],
+  },
+];
+
+function findEmojiGroupId(emoji: string): EmojiGroupId {
+  const trimmed = emoji.trim();
+  if (!trimmed) return "common";
+  const matched = AVATAR_EMOJI_GROUPS.find((group) => group.emojis.includes(trimmed));
+  return matched?.id ?? "common";
+}
 
 const PERSONA_STARTERS = [
   {
@@ -72,12 +96,14 @@ export function ExpertPrivateFormModal({
 }: ExpertPrivateFormModalProps) {
   const nameId = useId();
   const descId = useId();
+  const emojiInputId = useId();
   const modelId = useId();
   const personaId = useId();
 
   const [displayName, setDisplayName] = useState("");
   const [description, setDescription] = useState("");
   const [avatarEmoji, setAvatarEmoji] = useState("✨");
+  const [emojiGroup, setEmojiGroup] = useState<EmojiGroupId>("common");
   const [selectedModel, setSelectedModel] = useState("auto");
   const [personaText, setPersonaText] = useState("");
   const [models, setModels] = useState<PublicModel[]>([]);
@@ -92,15 +118,18 @@ export function ExpertPrivateFormModal({
     setError(null);
     setConfirmDelete(false);
     if (mode === "edit" && initialExpert) {
+      const nextEmoji = initialExpert.avatarEmoji?.trim() ?? "";
       setDisplayName(initialExpert.name);
       setDescription(initialExpert.description ?? "");
-      setAvatarEmoji(initialExpert.avatarEmoji?.trim() || "✨");
+      setAvatarEmoji(nextEmoji);
+      setEmojiGroup(findEmojiGroupId(nextEmoji));
       setSelectedModel(initialExpert.model?.trim() || "auto");
       setPersonaText("");
     } else {
       setDisplayName("");
       setDescription("");
       setAvatarEmoji("✨");
+      setEmojiGroup("common");
       setSelectedModel("auto");
       setPersonaText("");
     }
@@ -168,7 +197,7 @@ export function ExpertPrivateFormModal({
     try {
       const normalizedModel = selectedModel.trim() || "auto";
       const trimmedDesc = description.trim();
-      const trimmedEmoji = avatarEmoji.trim() || "✨";
+      const trimmedEmoji = avatarEmoji.trim();
       if (mode === "edit" && initialExpert?.id) {
         const updated = await expertLocalApi.updatePrivateAgent(auth, initialExpert.id, {
           displayName: trimmedName,
@@ -214,6 +243,18 @@ export function ExpertPrivateFormModal({
     }
   };
 
+  const previewName = displayName.trim() || "未命名私用专家";
+  const previewDesc =
+    description.trim() || "仅你可见 · 创建后立即可在专家页与对话选择器中召唤";
+  const previewSlug =
+    mode === "edit" && initialExpert?.id
+      ? initialExpert.id
+      : displayName.trim()
+        ? `private-preview-${displayName.trim()}`
+        : "private-preview";
+  const activeEmojiGroup =
+    AVATAR_EMOJI_GROUPS.find((group) => group.id === emojiGroup) ?? AVATAR_EMOJI_GROUPS[0];
+
   return (
     <Modal
       open={open}
@@ -234,6 +275,29 @@ export function ExpertPrivateFormModal({
             {error}
           </Notice>
         )}
+
+        {/* 实时头像与卡片效果预览 */}
+        <div
+          data-testid="expert-private-avatar-preview"
+          className="flex items-center gap-3.5 rounded-xl border border-border bg-surface-subtle/60 px-3.5 py-3"
+        >
+          <ExpertAvatar
+            slug={previewSlug}
+            name={previewName}
+            fallbackEmoji={avatarEmoji.trim() || null}
+            size={52}
+            shape="circle"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-section font-semibold text-fg">{previewName}</span>
+              <span className="shrink-0 rounded-full bg-hover px-1.5 py-0.5 text-micro font-medium text-muted">
+                私用
+              </span>
+            </div>
+            <p className="mt-0.5 line-clamp-1 text-caption text-muted">{previewDesc}</p>
+          </div>
+        </div>
 
         <Field label="专家名称" htmlFor={nameId} required>
           <Input
@@ -258,19 +322,48 @@ export function ExpertPrivateFormModal({
           />
         </Field>
 
-        <div className="flex flex-col gap-2">
-          <span className="text-body font-medium text-fg">头像图标</span>
+        <div className="flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor={emojiInputId} className="text-body font-medium text-fg">
+              头像图标
+            </label>
+            <div
+              role="tablist"
+              aria-label="头像图标分类"
+              className="flex flex-wrap items-center gap-1"
+            >
+              {AVATAR_EMOJI_GROUPS.map((group) => (
+                <button
+                  key={group.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeEmojiGroup.id === group.id}
+                  data-testid={`expert-emoji-group-${group.id}`}
+                  onClick={() => setEmojiGroup(group.id)}
+                  className={cn(
+                    "rounded-full px-2.5 py-0.5 text-caption font-medium transition-colors",
+                    activeEmojiGroup.id === group.id
+                      ? "bg-accent-soft text-accent"
+                      : "text-faint hover:bg-hover hover:text-fg",
+                  )}
+                >
+                  {group.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center gap-1.5">
-            {AVATAR_EMOJI_PRESETS.map((emoji) => (
+            {activeEmojiGroup.emojis.map((emoji) => (
               <button
                 key={emoji}
                 type="button"
                 aria-label={`选择图标 ${emoji}`}
-                aria-pressed={avatarEmoji === emoji}
+                aria-pressed={avatarEmoji.trim() === emoji}
                 onClick={() => setAvatarEmoji(emoji)}
                 className={cn(
                   "flex size-9 items-center justify-center rounded-lg border text-lg transition-colors",
-                  avatarEmoji === emoji
+                  avatarEmoji.trim() === emoji
                     ? "border-accent bg-accent-soft"
                     : "border-border bg-surface hover:border-border-strong hover:bg-hover",
                 )}
@@ -278,6 +371,31 @@ export function ExpertPrivateFormModal({
                 {emoji}
               </button>
             ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Input
+              id={emojiInputId}
+              aria-label="自定义头像 Emoji"
+              data-testid="expert-private-emoji-input"
+              value={avatarEmoji}
+              onChange={(e) => setAvatarEmoji(e.target.value)}
+              maxLength={16}
+              placeholder="或手动输入自定义 Emoji（留空则使用名称首字）"
+              className="h-8 text-meta"
+            />
+            {avatarEmoji.trim() && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="expert-private-emoji-clear"
+                onClick={() => setAvatarEmoji("")}
+                className="shrink-0 text-caption text-muted hover:text-fg"
+              >
+                改用首字
+              </Button>
+            )}
           </div>
         </div>
 

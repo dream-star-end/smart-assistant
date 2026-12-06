@@ -83,19 +83,25 @@ export interface LibraryWorkspaceViewProps {
 
 function LibraryHeaderRight({
   uploadInputRef,
+  searchInputRef,
   query,
+  loading,
   uploading,
   uploadLabel,
   onQueryChange,
   onClearQuery,
+  onReload,
   onFileInputChange,
 }: {
   uploadInputRef: React.RefObject<HTMLInputElement | null>;
+  searchInputRef: React.RefObject<HTMLInputElement | null>;
   query: string;
+  loading: boolean;
   uploading: boolean;
   uploadLabel: string;
   onQueryChange: (val: string) => void;
   onClearQuery: () => void;
+  onReload: () => void;
   onFileInputChange: (e: ChangeEvent<HTMLInputElement>) => void;
 }) {
   return (
@@ -112,6 +118,7 @@ function LibraryHeaderRight({
       <div className="relative hidden w-48 sm:block md:w-60">
         <Search size={14} strokeWidth={1.75} aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
         <input
+          ref={searchInputRef}
           type="search"
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
@@ -130,6 +137,18 @@ function LibraryHeaderRight({
           </button>
         )}
       </div>
+      <IconButton
+        aria-label="刷新资料库"
+        title="刷新资料库"
+        variant="ghost"
+        size="sm"
+        shape="square"
+        disabled={loading}
+        onClick={onReload}
+        className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg"
+      >
+        <RefreshCw size={15} className={loading ? "animate-spin" : undefined} aria-hidden="true" />
+      </IconButton>
       <Button variant="primary" size="sm" loading={uploading} onClick={() => uploadInputRef.current?.click()} className="shrink-0 gap-1.5">
         {!uploading && <Upload size={14} aria-hidden="true" />}
         <span>{uploadLabel}</span>
@@ -273,7 +292,7 @@ function useLibraryFilters() {
   const [projectFilter, setProjectFilter] = useState<LibraryProjectFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<LibraryCategory>("all");
   const [viewMode, setViewModeState] = useState<ViewMode>(readStoredViewMode);
-  const [forceListInImageTab, setForceListInImageTab] = useState(false);
+  const [imageTabViewOverride, setImageTabViewOverride] = useState<ViewMode | null>(null);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -287,16 +306,19 @@ function useLibraryFilters() {
 
   const setViewMode = useCallback(
     (next: ViewMode) => {
+      if (categoryFilter === "image") {
+        setImageTabViewOverride(next);
+        return;
+      }
       setViewModeState(next);
       writeStoredViewMode(next);
-      if (categoryFilter === "image") setForceListInImageTab(next === "list");
     },
     [categoryFilter],
   );
 
   const handleCategoryChange = useCallback((nextCat: LibraryCategory) => {
     setCategoryFilter(nextCat);
-    if (nextCat === "image") setForceListInImageTab(false);
+    setImageTabViewOverride(null);
   }, []);
 
   const clearAllFilters = useCallback(() => {
@@ -305,6 +327,7 @@ function useLibraryFilters() {
     setSourceFilter("all");
     setProjectFilter("all");
     setCategoryFilter("all");
+    setImageTabViewOverride(null);
   }, []);
 
   const clearQuery = useCallback(() => {
@@ -312,7 +335,7 @@ function useLibraryFilters() {
     setDebouncedQuery("");
   }, []);
 
-  const effectiveViewMode: ViewMode = categoryFilter === "image" && !forceListInImageTab ? "grid" : viewMode;
+  const effectiveViewMode: ViewMode = categoryFilter === "image" ? (imageTabViewOverride ?? "grid") : viewMode;
   const hasActiveFilter = Boolean(query.trim()) || sourceFilter !== "all" || projectFilter !== "all" || categoryFilter !== "all";
 
   return {
@@ -371,11 +394,22 @@ function useLibraryDerivedState(params: {
   return { sessionTitleMap, filteredAssets, dateGroups, projectFilterOptions, categoryTabItems };
 }
 
-function MobileSearchBox({ query, onChange, onClear }: { query: string; onChange: (v: string) => void; onClear: () => void }) {
+function MobileSearchBox({
+  inputRef,
+  query,
+  onChange,
+  onClear,
+}: {
+  inputRef: React.RefObject<HTMLInputElement | null>;
+  query: string;
+  onChange: (v: string) => void;
+  onClear: () => void;
+}) {
   return (
     <div className="relative sm:hidden">
       <Search size={15} strokeWidth={1.75} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
       <input
+        ref={inputRef}
         type="search"
         value={query}
         onChange={(e) => onChange(e.target.value)}
@@ -521,17 +555,18 @@ function useLibraryController(props: LibraryWorkspaceViewProps) {
 function LibraryMainSection(p: {
   c: ReturnType<typeof useLibraryController>;
   uploadInputRef: React.RefObject<HTMLInputElement | null>;
+  mobileSearchInputRef: React.RefObject<HTMLInputElement | null>;
   canQuoteInChat: boolean;
   onStartChatWithPrompt?: (prompt: string) => void;
   onBackToChat?: () => void;
   onAttachAssetToChat?: LibraryWorkspaceViewProps["onAttachAssetToChat"];
   onOpenSession?: LibraryWorkspaceViewProps["onOpenSession"];
 }) {
-  const { c, uploadInputRef, canQuoteInChat } = p;
+  const { c, uploadInputRef, mobileSearchInputRef, canQuoteInChat } = p;
   return (
     <div data-testid="library-dropzone" className="relative flex flex-col gap-5" {...c.upload.dragHandlers}>
       <LibraryDropOverlay visible={c.upload.dragOver} />
-      <MobileSearchBox query={c.filters.query} onChange={c.filters.setQuery} onClear={c.filters.clearQuery} />
+      <MobileSearchBox inputRef={mobileSearchInputRef} query={c.filters.query} onChange={c.filters.setQuery} onClear={c.filters.clearQuery} />
       <LibraryToolbar
         categoryFilter={c.filters.categoryFilter}
         categoryTabItems={c.derived.categoryTabItems}
@@ -610,9 +645,71 @@ function LibraryMainSection(p: {
   );
 }
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest('[contenteditable="true"]'));
+}
+
+function hasOpenOverlay(): boolean {
+  return Boolean(document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]'));
+}
+
+function useLibraryKeyboardShortcuts(params: {
+  searchInputRef: React.RefObject<HTMLInputElement | null>;
+  mobileSearchInputRef: React.RefObject<HTMLInputElement | null>;
+  query: string;
+  clearQuery: () => void;
+  modalOpen: boolean;
+}) {
+  const { searchInputRef, mobileSearchInputRef, query, clearQuery, modalOpen } = params;
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || modalOpen || hasOpenOverlay()) return;
+
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
+        const targetInput = searchInputRef.current ?? mobileSearchInputRef.current;
+        if (!targetInput) return;
+        e.preventDefault();
+        targetInput.focus();
+        targetInput.select();
+        return;
+      }
+
+      if (e.key === "Escape") {
+        const activeEl = document.activeElement;
+        const isSearchFocused =
+          (searchInputRef.current !== null && activeEl === searchInputRef.current) ||
+          (mobileSearchInputRef.current !== null && activeEl === mobileSearchInputRef.current);
+        if (!isSearchFocused && !query) return;
+        e.preventDefault();
+        if (query) {
+          clearQuery();
+        } else if (isSearchFocused && activeEl instanceof HTMLElement) {
+          activeEl.blur();
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [searchInputRef, mobileSearchInputRef, query, clearQuery, modalOpen]);
+}
+
 export function LibraryWorkspaceView(props: LibraryWorkspaceViewProps): ReactElement {
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const mobileSearchInputRef = useRef<HTMLInputElement>(null);
   const c = useLibraryController(props);
+  useLibraryKeyboardShortcuts({
+    searchInputRef,
+    mobileSearchInputRef,
+    query: c.filters.query,
+    clearQuery: c.filters.clearQuery,
+    modalOpen: Boolean(c.previewAsset || c.versionHistoryAsset),
+  });
   const uploadLabel = c.upload.uploadProgress
     ? `上传中 ${c.upload.uploadProgress.currentIndex}/${c.upload.uploadProgress.total}`
     : c.upload.uploading ? "上传中…" : "上传文件";
@@ -643,11 +740,14 @@ export function LibraryWorkspaceView(props: LibraryWorkspaceViewProps): ReactEle
       headerRight={
         <LibraryHeaderRight
           uploadInputRef={uploadInputRef}
+          searchInputRef={searchInputRef}
           query={c.filters.query}
+          loading={c.data.loading}
           uploading={c.upload.uploading}
           uploadLabel={uploadLabel}
           onQueryChange={c.filters.setQuery}
           onClearQuery={c.filters.clearQuery}
+          onReload={c.triggerReload}
           onFileInputChange={(e) => {
             const picked = Array.from(e.target.files ?? []);
             e.target.value = "";
@@ -659,6 +759,7 @@ export function LibraryWorkspaceView(props: LibraryWorkspaceViewProps): ReactEle
       <LibraryMainSection
         c={c}
         uploadInputRef={uploadInputRef}
+        mobileSearchInputRef={mobileSearchInputRef}
         canQuoteInChat={canQuoteInChat}
         onStartChatWithPrompt={props.onStartChatWithPrompt}
         onBackToChat={props.onBackToChat}

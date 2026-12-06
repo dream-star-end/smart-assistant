@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { api } from "../../lib/api";
+import { ApiError, api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
 import type { AuthSession, SkillDetail, SkillSummary } from "../../lib/types";
@@ -336,5 +336,45 @@ describe("CreateSkillModal 降低非技术用户门槛（P1-7）", () => {
     fireEvent.click(screen.getByRole("button", { name: /对话引导创建/ }));
     expect(onClose).toHaveBeenCalled();
     expect(onAskInChat).toHaveBeenCalledWith(CHAT_CREATE_TEMPLATES.skill);
+  });
+});
+
+describe("CreateSkillModal Wave 3 P2 打磨（Skill-P2-4 描述 1024 校验计数与保留名错误中文化）", () => {
+  test("技能简介实时显示 1024 字计数，超限时红字校验并阻止提交；平台保留名冲突展示中文提示", async () => {
+    const createSkill = vi.spyOn(api, "createSkill").mockRejectedValueOnce(
+      new ApiError({
+        status: 400,
+        message: "name 'advisor' reserved for platform baseline skill — choose a different name",
+      }),
+    );
+
+    render(<CreateSkillModal auth={auth} open onClose={vi.fn()} onCreated={vi.fn()} />);
+
+    const slugInput = screen.getByPlaceholderText("weekly-report");
+    const descInput = screen.getByPlaceholderText(/整理本周工作进展/);
+    const counter = screen.getByTestId("create-skill-desc-count");
+    const submitBtn = screen.getByRole("button", { name: "创建技能" });
+
+    expect(counter).toHaveTextContent("0 / 1024");
+    fireEvent.change(slugInput, { target: { value: "advisor" } });
+
+    // 超出 1024 字符 -> 计数变红、出现中文错误并禁止提交
+    fireEvent.change(descInput, { target: { value: "简".repeat(1030) } });
+    expect(counter).toHaveTextContent("1030 / 1024");
+    expect(counter.className).toContain("text-danger");
+    expect(screen.getByText(/不能超过 1024 个字符（当前已超出 6 字）/)).toBeInTheDocument();
+    expect(submitBtn).toBeDisabled();
+    expect(createSkill).not.toHaveBeenCalled();
+
+    // 修正描述后提交 -> 后端返回英文保留名错误映射为友好中文
+    fireEvent.change(descInput, { target: { value: "日常工作规划与复盘助手" } });
+    expect(counter).toHaveTextContent("11 / 1024");
+    expect(submitBtn).toBeEnabled();
+
+    fireEvent.click(submitBtn);
+    await waitFor(() => expect(createSkill).toHaveBeenCalledTimes(1));
+    expect(
+      await screen.findByText("技能标识「advisor」为平台内置保留名称，请更换其他标识后重试。"),
+    ).toBeInTheDocument();
   });
 });

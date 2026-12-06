@@ -35,6 +35,45 @@ function ColumnHeaderDot({
   return <StatusDot tone="success" />;
 }
 
+function resolveNearestColumn(el: HTMLElement): FourColumnId | null {
+  const frames = Array.from(el.children).filter(
+    (node): node is HTMLElement => node instanceof HTMLElement && Boolean(node.dataset.columnId),
+  );
+  if (frames.length === 0) return null;
+  const hasOffsets = frames.some((frame) => frame.offsetLeft > 0) || el.scrollLeft > 0;
+  if (hasOffsets) {
+    let bestCol: FourColumnId | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const frame of frames) {
+      const colId = frame.dataset.columnId as FourColumnId;
+      const anchor = Math.max(0, frame.offsetLeft - 16);
+      const dist = Math.abs(anchor - el.scrollLeft);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestCol = colId;
+      }
+    }
+    return bestCol;
+  }
+  const containerLeft = el.getBoundingClientRect().left;
+  const rects = frames.map((frame) => ({
+    colId: frame.dataset.columnId as FourColumnId,
+    left: frame.getBoundingClientRect().left,
+  }));
+  const distinct = rects.some((item) => Math.abs(item.left - rects[0].left) > 1);
+  if (!distinct) return null;
+  let bestCol: FourColumnId | null = null;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const item of rects) {
+    const dist = Math.abs(item.left - containerLeft);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestCol = item.colId;
+    }
+  }
+  return bestCol;
+}
+
 export function BoardColumns({
   tickets,
   searchQuery = "",
@@ -57,9 +96,16 @@ export function BoardColumns({
   const [activeCol, setActiveCol] = useState<FourColumnId>("todo");
   const [canceledOpen, setCanceledOpen] = useState(false);
   const scrollerRef = useRef<HTMLElement | null>(null);
+  const scrollLockRef = useRef<{
+    targetId: FourColumnId;
+    targetLeft: number;
+    expiresAt: number;
+  } | null>(null);
+  const unlockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const grouped = useMemo(() => groupTicketsIntoFourColumns(tickets), [tickets]);
   const totalVisible = grouped.activeCount + grouped.columns.done.length + grouped.canceled.length;
+  const isEmptySearch = totalVisible === 0 && Boolean(searchQuery.trim());
 
   const allowedCols = useMemo(() => {
     if (!dragging) return null;
@@ -123,11 +169,136 @@ export function BoardColumns({
     );
     if (!frame) return;
     const left = Math.max(0, frame.offsetLeft - 16);
+    if (unlockTimerRef.current) {
+      clearTimeout(unlockTimerRef.current);
+    }
+    scrollLockRef.current = {
+      targetId: colId,
+      targetLeft: left,
+      expiresAt: Date.now() + 700,
+    };
+    unlockTimerRef.current = setTimeout(() => {
+      scrollLockRef.current = null;
+      unlockTimerRef.current = null;
+    }, 700);
     if (typeof el.scrollTo === "function") el.scrollTo({ left, behavior: "smooth" });
     else el.scrollLeft = left;
   };
 
-  if (totalVisible === 0 && searchQuery.trim()) {
+  useEffect(() => {
+    if (isEmptySearch) return;
+    const el = scrollerRef.current;
+    if (!el) return;
+
+    const clearLock = () => {
+      scrollLockRef.current = null;
+      if (unlockTimerRef.current) {
+        clearTimeout(unlockTimerRef.current);
+        unlockTimerRef.current = null;
+      }
+    };
+
+    const isLockedFor = (colId: FourColumnId): boolean => {
+      const lock = scrollLockRef.current;
+      if (!lock) return false;
+      if (Date.now() >= lock.expiresAt) {
+        clearLock();
+        return false;
+      }
+      return lock.targetId !== colId;
+    };
+
+    const ratios = new Map<FourColumnId, number>();
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver === "function") {
+      observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            const colId = (entry.target as HTMLElement).dataset.columnId as FourColumnId | undefined;
+            if (!colId) continue;
+            ratios.set(colId, entry.isIntersecting ? entry.intersectionRatio : 0);
+          }
+          let bestCol: FourColumnId | null = null;
+          let bestRatio = 0;
+          let fullCount = 0;
+          for (const [colId, ratio] of ratios.entries()) {
+            if (ratio >= 0.99) fullCount += 1;
+            if (ratio > bestRatio) {
+              bestRatio = ratio;
+              bestCol = colId;
+            }
+          }
+          if (!bestCol || bestRatio < 0.35 || fullCount >= FOUR_COLUMNS.length) return;
+          if (isLockedFor(bestCol)) return;
+          setActiveCol((cur) => (cur === bestCol ? cur : bestCol));
+        },
+        { root: el, threshold: [0.25, 0.5, 0.75] },
+      );
+      for (const child of Array.from(el.children)) {
+        if (child instanceof HTMLElement && child.dataset.columnId) {
+          observer.observe(child);
+        }
+      }
+    }
+
+    let rafId: number | null = null;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const syncFromScroll = () => {
+      const lock = scrollLockRef.current;
+      if (lock) {
+        const arrived = Math.abs(el.scrollLeft - lock.targetLeft) <= 2;
+        if (arrived || Date.now() >= lock.expiresAt) {
+          clearLock();
+        } else {
+          return;
+        }
+      }
+      const nearest = resolveNearestColumn(el);
+      if (nearest) {
+        setActiveCol((cur) => (cur === nearest ? cur : nearest));
+      }
+    };
+
+    const handleScroll = () => {
+      if (rafId === null) {
+        if (typeof requestAnimationFrame === "function") {
+          rafId = requestAnimationFrame(() => {
+            rafId = null;
+            syncFromScroll();
+          });
+        } else {
+          syncFromScroll();
+        }
+      }
+      if (settleTimer) clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        syncFromScroll();
+      }, 120);
+    };
+
+    const handleScrollEnd = () => {
+      clearLock();
+      syncFromScroll();
+    };
+
+    el.addEventListener("scroll", handleScroll, { passive: true });
+    el.addEventListener("scrollend", handleScrollEnd, { passive: true });
+
+    return () => {
+      observer?.disconnect();
+      el.removeEventListener("scroll", handleScroll);
+      el.removeEventListener("scrollend", handleScrollEnd);
+      if (rafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+      if (settleTimer) clearTimeout(settleTimer);
+      clearLock();
+    };
+  }, [isEmptySearch]);
+
+  if (isEmptySearch) {
     return (
       <div className="flex flex-1 items-center justify-center px-4 py-10">
         <EmptyState

@@ -516,4 +516,45 @@ describe("浏览器页", () => {
       fetchMock.mockRestore();
     }
   });
+
+  test("Shell-B-P2-1: 空会话打开工作区时优先尊重 localStorage 已记忆 Tab，仅无记忆时默认落入浏览器 Tab", async () => {
+    const mockAuth = {
+      snapshot: () => ({ token: "tok", username: "u", role: "user" as const }),
+      refresh: async () => "tok",
+      logout: () => {},
+    };
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(JSON.stringify({ available: true, active: false }), { status: 200 }));
+    try {
+      // 有用户记忆（outputs）时，即使空会话且浏览器可用，仍优先尊重记忆
+      localStorage.setItem(PANE_TAB_STORAGE_KEY, "outputs");
+      render(
+        <InspectorPanelContent
+          messages={[]}
+          liveBrowserAgentId="main"
+          liveBrowserAuth={mockAuth as never}
+          onClose={() => {}}
+        />,
+      );
+      expect(screen.getByRole("tab", { name: "产出" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("tab", { name: /浏览器/ })).toHaveAttribute("aria-selected", "false");
+      cleanup();
+
+      // 无记忆时，空会话 + 浏览器可用默认落入浏览器 Tab
+      localStorage.removeItem(PANE_TAB_STORAGE_KEY);
+      render(
+        <InspectorPanelContent
+          messages={[]}
+          liveBrowserAgentId="main"
+          liveBrowserAuth={mockAuth as never}
+          onClose={() => {}}
+        />,
+      );
+      await browserReady();
+      expect(screen.getByRole("tab", { name: /浏览器/ })).toHaveAttribute("aria-selected", "true");
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 });

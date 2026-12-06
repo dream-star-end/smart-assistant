@@ -232,7 +232,20 @@ function PreviewRichMediaBody({
     );
   }
   return (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-hover/40 px-3 py-2 sm:hidden [@media(hover:none)]:flex">
+        <span className="text-caption text-muted">移动端内嵌预览若仅显示首屏或无法缩放，请在新窗口打开完整 PDF</span>
+        <a
+          href={displayUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="asset-pdf-open-new-window"
+          className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-border-strong bg-surface px-3 py-2 text-caption font-medium text-fg shadow-xs transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ExternalLink size={14} aria-hidden="true" />
+          在新窗口打开
+        </a>
+      </div>
       <iframe
         key={`${asset.id}-pdf-${attemptKey}`}
         data-testid="asset-pdf-preview"
@@ -240,9 +253,20 @@ function PreviewRichMediaBody({
         title={`PDF 预览：${asset.name}`}
         className="h-[60vh] w-full rounded-xl border border-border bg-surface"
       />
-      <p className="text-caption text-faint">
-        若当前浏览器未启用内置 PDF 阅读器，可点击下方「新标签打开」或「下载」查看完整文档。
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-caption text-faint">
+          若当前浏览器未启用内置 PDF 阅读器，可点击「在新窗口打开」或「下载」查看完整文档。
+        </p>
+        <a
+          href={displayUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="hidden items-center gap-1 text-caption font-medium text-muted underline-offset-2 hover:text-fg hover:underline sm:inline-flex [@media(hover:none)]:hidden"
+        >
+          <ExternalLink size={12} aria-hidden="true" />
+          在新窗口打开
+        </a>
+      </div>
     </div>
   );
 }
