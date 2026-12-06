@@ -92,12 +92,12 @@ check_class() {
 
 check_class heavy 'cd /wt && tsc -b'
 check_class heavy 'npx vitest'
-check_class heavy 'npx vitest run src/foo.test.ts'
+check_class medium 'npx vitest run src/foo.test.ts'
 check_class heavy 'npm run check'
 check_class heavy 'npm run -- check'
 check_class heavy 'npm exec -- tsc -b'
-check_class heavy 'npm run check:governance:fast'
-check_class heavy 'npm run format'
+check_class medium 'npm run check:governance:fast'
+check_class medium 'npm run format'
 check_class heavy 'npm run build'
 check_class heavy 'npm run custom-project-script'
 check_class heavy 'npm test'
@@ -114,9 +114,9 @@ check_class heavy 'playwright test'
 check_class heavy 'npx playwright test --grep smoke'
 check_class heavy 'cd /wt && git status && npx tsc -b'
 check_class heavy './node_modules/.bin/tsc --noEmit'
-check_class heavy 'env FOO=1 timeout 30 nice -n 10 npx tsx scripts/check-architecture.ts'
+check_class medium 'env FOO=1 timeout 30 nice -n 10 npx tsx scripts/check-architecture.ts'
 check_class heavy 'bash -c "cd /wt && npx tsc -b"'
-check_class heavy 'node --test scripts/__tests__/v5TaskHost.node-test.mjs'
+check_class medium 'node --test scripts/__tests__/v5TaskHost.node-test.mjs'
 check_class heavy 'docker compose -f compose.yml build'
 check_class heavy 'go test ./...'
 check_class heavy 'pytest tests/'
@@ -1459,6 +1459,229 @@ if [[ ! -e "${SLOTS_12D}/heavy-1.meta" ]]; then
 else
   fail "OCV5-968 12d: heavy-1.meta still present after setsid PGID sweep"
 fi
+
+# ─── 13. OCV5-1109: Default 3 Heavy Slots + Independent Medium (Light-Test) Pool ─
+printf '\n=== 13. OCV5-1109: 3 Heavy Slots + Heavy/Medium Pool Separation ===\n'
+
+# 13a. Classification matrix for medium vs heavy and monotonic anti-downgrade
+check_class medium 'npm run test:protocol'
+check_class medium 'npm run test:kernel'
+check_class medium 'npm run test:mcp-memory'
+check_class medium 'npm run lint'
+check_class medium 'npm run lint:migration-order'
+check_class medium 'npm run test:web-react -- src/components/ComposerPlusMenu.test.tsx'
+check_class heavy 'npm run test:web-react'
+check_class heavy 'npm run test:commercial'
+check_class heavy 'npm run test:commercial:unit'
+check_class heavy 'npm run test:gateway'
+check_class heavy 'npm run test:browser'
+check_class heavy 'npm run check:v5'
+check_class heavy 'npm run check:v5:fast'
+check_class heavy 'npm run typecheck'
+check_class medium 'npx tsx --test packages/mcp-memory/src/__tests__/foo.test.ts'
+check_class heavy 'npx tsx --test'
+check_class medium 'npx tsx scripts/check-v5-route-sync.ts'
+check_class heavy 'npx tsx scripts/run-v5-fast.ts'
+check_class medium 'npx biome check packages/web-react/src/App.tsx'
+check_class medium 'bash scripts/check-biome-changed.sh'
+check_class medium 'bash scripts/__tests__/oc-host-cmd-gate.test.sh'
+check_class heavy 'bash scripts/check-v5-box-gate.sh'
+check_class medium 'pytest tests/test_gate.py'
+check_class heavy 'pytest tests/'
+check_class heavy 'npm run check:governance:fast && npx tsc -b' 'compound(medium + heavy => heavy)'
+check_class medium 'echo "$(npx vitest run src/foo.test.ts)"' 'cmd-subst(medium)'
+check_class heavy 'OC_HOST_CLASS=medium npx tsc -b' 'no-downgrade(medium on heavy)'
+check_class medium 'OC_HOST_CLASS=light npx vitest run src/foo.test.ts' 'no-downgrade(light on medium)'
+check_class heavy 'OC_HOST_CLASS=heavy npx vitest run src/foo.test.ts' 'upgrade(medium -> heavy)'
+check_class medium 'OC_HOST_CLASS=medium echo hi' 'upgrade(light -> medium)'
+
+# 13b. Default HEAVY_SLOTS=3 admits 3 concurrent heavy jobs; 4th is blocked, while medium runs unblocked!
+SLOTS_13="${TMP_ROOT}/slots-13"
+FAKE_BIN_13="${TMP_ROOT}/fake-bin-13"
+mkdir -p "$FAKE_BIN_13"
+cat > "${FAKE_BIN_13}/npx" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "tsc" ]]; then
+  sleep 6
+else
+  printf 'MEDIUM_NPX:%s' "$*"
+fi
+EOF
+chmod +x "${FAKE_BIN_13}/npx"
+
+heavy13_pids=()
+for i in 1 2 3; do
+  env -u OC_HOST_GATE_ACTIVE -u OC_HOST_HEAVY_SLOTS -u OC_HOST_MEDIUM_SLOTS \
+    PATH="${FAKE_BIN_13}:$PATH" \
+    OC_HOST_GATE_SLOTS_DIR="$SLOTS_13" \
+    OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+    OC_HOST_WAIT_TIMEOUT_SEC=10 \
+    OC_HOST_POLL_INTERVAL_SEC=0.05 \
+    OC_HOST_SYSTEMD_RUN_BIN=none \
+    OC_CALLER_SESSION="heavy13-${i}" \
+    SSH_ORIGINAL_COMMAND="npx tsc -b" \
+    "$GATE" &
+  heavy13_pids+=($!)
+done
+
+for _ in $(seq 1 50); do
+  [[ -f "${SLOTS_13}/heavy-1.meta" && -f "${SLOTS_13}/heavy-2.meta" && -f "${SLOTS_13}/heavy-3.meta" ]] && break
+  sleep 0.05
+done
+
+if [[ -f "${SLOTS_13}/heavy-1.meta" && -f "${SLOTS_13}/heavy-2.meta" && -f "${SLOTS_13}/heavy-3.meta" ]]; then
+  pass "OCV5-1109: default HEAVY_SLOTS=3 admits 3 concurrent heavy jobs"
+else
+  fail "OCV5-1109: expected heavy-1..3.meta under default HEAVY_SLOTS=3"
+fi
+
+# 4th heavy job must time out with rc=75
+rc13_h4=0
+err13_h4="$(env -u OC_HOST_GATE_ACTIVE -u OC_HOST_HEAVY_SLOTS -u OC_HOST_MEDIUM_SLOTS \
+  PATH="${FAKE_BIN_13}:$PATH" \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_13" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_WAIT_TIMEOUT_SEC=1 \
+  OC_HOST_POLL_INTERVAL_SEC=0.1 \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="npx tsc -b" \
+  "$GATE" 2>&1 >/dev/null)" || rc13_h4=$?
+assert_eq "OCV5-1109: 4th heavy job blocked under default 3 heavy slots (rc=75)" "75" "$rc13_h4"
+assert_contains "OCV5-1109: 4th heavy stderr reports Pool: heavy (slots: 3" "Pool: heavy (slots: 3" "$err13_h4"
+
+# While all 3 heavy slots are saturated, a medium targeted test MUST execute immediately!
+t13_0="$(date +%s%3N)"
+rc13_med=0
+out13_med="$(env -u OC_HOST_GATE_ACTIVE -u OC_HOST_HEAVY_SLOTS -u OC_HOST_MEDIUM_SLOTS \
+  PATH="${FAKE_BIN_13}:$PATH" \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_13" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_WAIT_TIMEOUT_SEC=2 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="npx vitest run src/foo.test.ts" \
+  "$GATE")" || rc13_med=$?
+t13_1="$(date +%s%3N)"
+med_elapsed_ms=$(( t13_1 - t13_0 ))
+assert_eq "OCV5-1109: medium targeted test succeeds during 3/3 heavy saturation (rc=0)" "0" "$rc13_med"
+assert_eq "OCV5-1109: medium targeted test output intact" "MEDIUM_NPX:vitest run src/foo.test.ts" "$out13_med"
+if (( med_elapsed_ms < 800 )); then
+  pass "OCV5-1109: medium task unblocked during heavy saturation (${med_elapsed_ms}ms < 800ms)"
+else
+  fail "OCV5-1109: medium task was delayed during heavy saturation (${med_elapsed_ms}ms)"
+fi
+
+for pid in "${heavy13_pids[@]}"; do
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+done
+
+# 13c. Medium pool saturation (2/2) blocks 3rd medium (even with inline OC_HOST_MEDIUM_SLOTS=16),
+# while heavy still succeeds unblocked!
+SLOTS_13C="${TMP_ROOT}/slots-13c"
+med13_pids=()
+for i in 1 2; do
+  env -u OC_HOST_GATE_ACTIVE -u OC_HOST_MEDIUM_SLOTS \
+    OC_HOST_GATE_SLOTS_DIR="$SLOTS_13C" \
+    OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+    OC_HOST_WAIT_TIMEOUT_SEC=10 \
+    OC_HOST_POLL_INTERVAL_SEC=0.05 \
+    OC_HOST_SYSTEMD_RUN_BIN=none \
+    OC_CALLER_SESSION="med13-${i}" \
+    SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=medium sleep 6" \
+    "$GATE" &
+  med13_pids+=($!)
+done
+
+for _ in $(seq 1 50); do
+  [[ -f "${SLOTS_13C}/medium-1.meta" && -f "${SLOTS_13C}/medium-2.meta" ]] && break
+  sleep 0.05
+done
+
+rc13_m3=0
+err13_m3="$(env -u OC_HOST_GATE_ACTIVE -u OC_HOST_MEDIUM_SLOTS \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_13C" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_WAIT_TIMEOUT_SEC=1 \
+  OC_HOST_POLL_INTERVAL_SEC=0.1 \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="OC_HOST_MEDIUM_SLOTS=16 OC_HOST_CLASS=medium echo blocked-m3" \
+  "$GATE" 2>&1 >/dev/null)" || rc13_m3=$?
+assert_eq "OCV5-1109: 3rd medium blocked under default 2 medium slots & inline override rejected (rc=75)" "75" "$rc13_m3"
+assert_contains "OCV5-1109: 3rd medium stderr reports Pool: medium (slots: 2" "Pool: medium (slots: 2" "$err13_m3"
+assert_contains "OCV5-1109: 3rd medium stderr lists medium holder session" "med13-1" "$err13_m3"
+
+rc13_h_during_med=0
+out13_h_during_med="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_13C" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_WAIT_TIMEOUT_SEC=2 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy echo heavy-ok-during-med" \
+  "$GATE")" || rc13_h_during_med=$?
+assert_eq "OCV5-1109: heavy task succeeds while medium pool is 2/2 full (rc=0)" "0" "$rc13_h_during_med"
+assert_eq "OCV5-1109: heavy task output intact during medium saturation" "heavy-ok-during-med" "$out13_h_during_med"
+
+for pid in "${med13_pids[@]}"; do
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+done
+
+# 13d. Low memory still blocks medium pool (never bypasses MemAvailable watermark)
+rc13_med_lowmem=0
+err13_med_lowmem="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="${TMP_ROOT}/slots-13d" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_LOW" \
+  OC_HOST_MIN_AVAIL_MB=2500 \
+  OC_HOST_WAIT_TIMEOUT_SEC=1 \
+  OC_HOST_POLL_INTERVAL_SEC=0.1 \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=medium echo blocked-lowmem" \
+  "$GATE" 2>&1 >/dev/null)" || rc13_med_lowmem=$?
+assert_eq "OCV5-1109: medium pool still enforces MemAvailable guardrail (rc=75)" "75" "$rc13_med_lowmem"
+assert_contains "OCV5-1109: medium low-memory stderr reports low_memory" "low_memory" "$err13_med_lowmem"
+
+# 13e. Medium pool injects default --max-old-space-size=1536 and uses oc-host-cmd-medium-* scope in oc-host-cmd.slice
+SLOTS_13E="${TMP_ROOT}/slots-13e"
+med_node_opt="$(env -u OC_HOST_GATE_ACTIVE -u NODE_OPTIONS -u OC_HOST_MEDIUM_NODE_MAX_OLD_SPACE_MB \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_13E" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND='OC_HOST_CLASS=medium printf "%s" "$NODE_OPTIONS"' \
+  "$GATE")"
+assert_eq "OCV5-1109: medium pool injects default --max-old-space-size=1536" "--max-old-space-size=1536" "$med_node_opt"
+
+SR_LOG_13E="${TMP_ROOT}/systemd-run-13e.args"
+MOCK_SR_13E="${TMP_ROOT}/mock-systemd-run-13e"
+cat > "$MOCK_SR_13E" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" > "${SR_LOG_13E}"
+while [[ \$# -gt 0 ]]; do
+  if [[ "\$1" == "--" ]]; then
+    shift
+    break
+  fi
+  shift
+done
+exec "\$@"
+EOF
+chmod +x "$MOCK_SR_13E"
+rc13_sr=0
+out13_sr="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_13E" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SLICE="oc-host-cmd.slice" \
+  OC_HOST_SYSTEMD_RUN_BIN="$MOCK_SR_13E" \
+  OC_HOST_OOM_SCORE_ADJ_FILE="${TMP_ROOT}/oom_score_adj.13e" \
+  OC_CALLER_SESSION="med-sr-sess" \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=medium echo via-med-sr" \
+  "$GATE")" || rc13_sr=$?
+sr13_args="$(cat "$SR_LOG_13E")"
+assert_eq "OCV5-1109: medium mock systemd-run succeeds" "0" "$rc13_sr"
+assert_eq "OCV5-1109: medium mock systemd-run stdout intact" "via-med-sr" "$out13_sr"
+assert_contains "OCV5-1109: medium scope uses --slice=oc-host-cmd.slice" "--slice=oc-host-cmd.slice" "$sr13_args"
+assert_contains "OCV5-1109: medium scope uses --unit=oc-host-cmd-medium-" "--unit=oc-host-cmd-medium-" "$sr13_args"
 
 # ─── Summary ──────────────────────────────────────────────────────────────────
 printf '\n=== Summary: %d passed, %d failed ===\n' "$PASS" "$FAIL"
