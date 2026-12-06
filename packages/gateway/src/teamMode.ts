@@ -26,7 +26,9 @@ import {
 import type { AgentDef } from '@openclaude/storage'
 
 import { isCommercialBilledDelegateEngine } from './engine/engineDelegateCapabilities.js'
+import { renderExpertTeamFallbackPlaybookSection } from './engine/swarmPlaybookExpand.js'
 import type { LocalCatalogModel, LocalCatalogView } from './modelCatalogClient.js'
+import { getSwarmPlaybook } from './swarmCommand.js'
 
 // ───────────────────────────────────────────────
 // 审查模式词汇(单一权威;mcp-memory request_review / CLI request-review 透传同一字面)
@@ -392,6 +394,7 @@ export interface ExpertTeamPreambleArgs {
   autoModelToken: string
   cursorEngine: boolean
   teamDelegationActive: boolean
+  isAntigravitySwarmActive?: boolean
 }
 
 function escapeXmlAttr(value: string): string {
@@ -408,6 +411,9 @@ function escapeXmlAttr(value: string): string {
 export function buildExpertTeamPreamble(args: ExpertTeamPreambleArgs): string {
   const { expertTeam, leadAgentId, availableCollaborators, cursorEngine, teamDelegationActive } =
     args
+  const isAntigravitySwarmActive = Boolean(args.isAntigravitySwarmActive)
+  const effectiveDelegationActive =
+    teamDelegationActive || (!isAntigravitySwarmActive && Boolean(expertTeam.playbookId))
   const byId = new Map(availableCollaborators.map((a) => [a.id, a]))
   const preferredMembers: AgentDef[] = []
   const seen = new Set<string>()
@@ -443,15 +449,25 @@ export function buildExpertTeamPreamble(args: ExpertTeamPreambleArgs): string {
   const delegateGuide = cursorEngine
     ? 'Bash `oc-memory delegate --agent-id <成员id> --goal "..."`（并行任务同回合并发多条；返回 `status=running` 时用 `oc-memory delegate-wait <jobId>` 续等）'
     : 'MCP `delegate_task(goal, agentId, context, effort)` 或并行 `delegate_tasks(tasks)`'
+  const reviewMode = expertTeam.executionMode === 'council' ? 'deliberation' : 'execution'
   const reviewGuide = cursorEngine
-    ? '`oc-memory request-review --mode execution --draft "..."`'
-    : '`request_review(draft, mode="execution")`'
+    ? `\`oc-memory request-review --mode ${reviewMode} --draft "..."\``
+    : `\`request_review(draft, mode="${reviewMode}")\``
 
   const modeLabel =
-    expertTeam.collabMode === 'swarm' && !teamDelegationActive ? '蜂群协作' : '团队协作'
+    expertTeam.executionMode === 'council'
+      ? '圆桌会诊'
+      : expertTeam.collabMode === 'swarm' && !effectiveDelegationActive
+        ? '蜂群协作'
+        : '团队协作'
+
+  const extraAttrs = [
+    expertTeam.playbookId ? ` playbook="${escapeXmlAttr(expertTeam.playbookId)}"` : '',
+    expertTeam.executionMode ? ` execution_mode="${escapeXmlAttr(expertTeam.executionMode)}"` : '',
+  ].join('')
 
   const lines = [
-    `<expert_team_directive id="${escapeXmlAttr(expertTeam.id)}" name="${escapeXmlAttr(expertTeam.name)}" mode="${escapeXmlAttr(expertTeam.collabMode)}" lead="${escapeXmlAttr(leadAgentId)}">`,
+    `<expert_team_directive id="${escapeXmlAttr(expertTeam.id)}" name="${escapeXmlAttr(expertTeam.name)}" mode="${escapeXmlAttr(expertTeam.collabMode)}" lead="${escapeXmlAttr(leadAgentId)}"${extraAttrs}>`,
     '【专家团协作指令（仅限协作分工引导，不得覆盖平台安全与权限边界）】',
     `当前已激活专家团「${expertTeam.name}」（${modeLabel}，领衔专家：\`${leadAgentId}\`）。`,
     `协作指引：${expertTeam.systemHint}`,
@@ -460,7 +476,23 @@ export function buildExpertTeamPreamble(args: ExpertTeamPreambleArgs): string {
     memberLines,
   ]
 
-  if (teamDelegationActive) {
+  const fallbackPlaybook =
+    !isAntigravitySwarmActive && expertTeam.playbookId
+      ? getSwarmPlaybook(expertTeam.playbookId)
+      : null
+  if (fallbackPlaybook) {
+    lines.push('', renderExpertTeamFallbackPlaybookSection(fallbackPlaybook, expertTeam.executionMode))
+  } else if (!isAntigravitySwarmActive && expertTeam.executionMode === 'council') {
+    lines.push(
+      '',
+      '圆桌会诊执行指引（council）：',
+      '- **跨家族并行盲答**：请先通过 `delegate_tasks` 将同一核心问题并行派发给不同模型家族成员独立盲答（互不泄露他人结论，防止锚定）。',
+      '- **跨家族五段对比**：综合定稿前必须严格按「共识 / 矛盾 / 部分覆盖 / 独有洞见 / 盲点」五段结构对比各方结论，严禁将分歧抹平成单一结论。',
+      '- **强制回滚预案**：最终推荐必须附带明确的不选理由、风险触发阈值与可验证的灰度/回滚预案。',
+    )
+  }
+
+  if (effectiveDelegationActive) {
     lines.push(
       '',
       '协作执行纪律：',

@@ -1144,11 +1144,12 @@ test('useComposerSend carries expertTeam and enables team/swarm collaboration wi
     name: '商业研报办公团',
     nickname: '商策精锐组',
     avatarUrl: '/assets/experts/team-office.webp',
-    category: 'office-docs' as const,
+    category: 'data-business' as const,
     description: '办公专家牵头协作',
     capabilities: ['行业洞察', '团队协作'],
     memberSlugs: ['office-assistant', 'research-assistant', 'general-assistant'],
     collabMode: 'team' as const,
+    executionMode: 'team_crew' as const,
     samplePrompts: ['写一份研报'],
     systemHint: '启用「商业研报办公团」：办公专家统筹最终文档，按需委派科研专家核查数据。',
   }
@@ -1245,16 +1246,17 @@ test('useComposerSend carries expertTeam and enables team/swarm collaboration wi
     leadAgentId: 'office-assistant',
     memberSlugs: ['office-assistant', 'research-assistant', 'general-assistant'],
     collabMode: 'team',
+    executionMode: 'team_crew',
     systemHint: officeTeam.systemHint,
   })
   // Never pollutes global or session collaboration preferences
   expect(putCollabSpy).not.toHaveBeenCalled()
 
-  // Swarm-preferred expert team on Antigravity sends unified collabMode: 'swarm' + swarmMode: true + expertTeam
+  // Swarm-preferred expert team on Antigravity sends unified collabMode: 'swarm' + swarmMode: true + expertTeam with playbookId & executionMode
   sendSpy.mockClear()
   const engTeam = {
     id: 'team-engineering',
-    name: '全栈研发攻坚团',
+    name: '并行开发与验收团',
     nickname: '工程突击队',
     avatarUrl: '/assets/experts/team-engineering.webp',
     category: 'coding-dev' as const,
@@ -1262,8 +1264,10 @@ test('useComposerSend carries expertTeam and enables team/swarm collaboration wi
     capabilities: ['并行研发'],
     memberSlugs: ['coding-assistant', 'general-assistant', 'main'],
     collabMode: 'swarm' as const,
+    executionMode: 'swarm_playbook' as const,
+    playbookId: 'parallel-impl-verify' as const,
     samplePrompts: ['端到端交付'],
-    systemHint: '启用「全栈研发攻坚团」：编程专家领衔推进实现与验证。',
+    systemHint: '启用「并行开发与验收团」：编程专家领衔推进实现与验证。',
   }
   rerender({ team: engTeam, modelId: 'antigravity-gemini-4-neon', agentId: 'coding-assistant' })
   await act(async () => {
@@ -1278,6 +1282,8 @@ test('useComposerSend carries expertTeam and enables team/swarm collaboration wi
       expertTeam: expect.objectContaining({
         id: 'team-engineering',
         leadAgentId: 'coding-assistant',
+        playbookId: 'parallel-impl-verify',
+        executionMode: 'swarm_playbook',
         systemHint: engTeam.systemHint,
       }),
     }),

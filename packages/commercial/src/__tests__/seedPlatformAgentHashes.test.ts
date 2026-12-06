@@ -12,7 +12,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { DEFAULT_CODEX_ENGINE_MODEL } from '@openclaude/protocol'
+import {
+  AGENT_MODEL_AUTO,
+  DEFAULT_CODEX_ENGINE_MODEL,
+  isMarketplaceCategoryId,
+} from '@openclaude/protocol'
 import { marketplaceArtifactHash } from '@openclaude/storage'
 
 import {
@@ -30,8 +34,29 @@ const PINNED: Record<string, string> = {
   'office-assistant@1.0.4': '5f9b204ab05a2c92cc2cbbb60fa34c3fbba437c2e78c170d1bce7ac6b2a88918',
   'coding-assistant@1.0.6': '24b5cefd936163a7c5b92973f212d3e14b9b996ffe49896bbfee5b3d42388f64',
   'general-assistant@1.0.2': '0fd52ce670313fc6a05e830785d41a811385ad3740fc6713ad2a31efb697f32d',
+  'security-architect@1.0.0': '90c930c0b9246b59cb44165fa5b5ffe59c38c9e9cafb1f82577edde1ec97d032',
+  'frontend-site-builder@1.0.0': 'e9d852979b71dc3728251bb162e5c51f8ea6b2e32f018c203550d167993fdb05',
+  'product-manager@1.0.0': '4a20f441640b4e53b9739d0361696c2f09b58c3b15deda0a5f1b8313b268ae2d',
+  'data-bi-analyst@1.0.0': '054021db52e62d7425cc438971c47289cd66b5df8422cf62f019c9827d9d1104',
+  'business-research-analyst@1.0.0': 'd70dec840839aed1059532e878e08e7f40c5342d959e38aef048204c2b5aac80',
+  'qa-automation-engineer@1.0.0': '1ddbcd35361cbc16d670b1a995325d259fbee79d2b80d0d9c28cf0e3b88163c6',
+  'growth-marketing-expert@1.0.0': '0a7f3d6f086420919b0986f3801f270d32fb2eeee367585cccb49f843c27d623',
+  'contract-compliance-reviewer@1.0.0': '858c428b0a978a008a1517ff1a469e94366f4cee902eb96c38204301847a48c9',
+  'deep-writer-knowledge@1.0.0': '822d0f807f57af547cad5ff3a81a6c82b8408eea27d9098a3d9adc61260efb0f',
   'research-assistant@1.0.4': '85a08274b4d59ce7fcef12ee6b4503401afea1a82ff79d3e123dc34fa6356079',
 }
+
+const MATURE_PRESET_EXPERT_SLUGS = [
+  'security-architect',
+  'frontend-site-builder',
+  'product-manager',
+  'data-bi-analyst',
+  'business-research-analyst',
+  'qa-automation-engineer',
+  'growth-marketing-expert',
+  'contract-compliance-reviewer',
+  'deep-writer-knowledge',
+] as const
 
 function currentHashes(): Record<string, string> {
   const out: Record<string, string> = {}
@@ -87,4 +112,35 @@ test('OCV5-865: research-assistant binds flagship model, documents full research
     body: persona,
   })
   assert.equal(scan.blocked, false, `scanner blocked research-assistant: ${JSON.stringify(scan.flags)}`)
+})
+
+test('OCV5-1098: 9 mature preset experts use model=auto, valid taxonomy/toolsets, and pass manifest + static scanner', () => {
+  const allowedModels = new Set(PLATFORM_SEED_AGENT_MODEL_IDS)
+  for (const slug of MATURE_PRESET_EXPERT_SLUGS) {
+    const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === slug)
+    assert.ok(def, `missing mature preset expert: ${slug}`)
+    assert.equal(def.body.version, '1.0.0', `${slug}: version must start at 1.0.0`)
+    assert.equal(def.body.model, AGENT_MODEL_AUTO, `${slug}: model must be auto`)
+    assert.deepEqual(def.body.capabilities, [], `${slug}: capabilities must be empty`)
+    assert.deepEqual(def.body.skillDeps, [], `${slug}: skillDeps must be empty`)
+    assert.ok(isMarketplaceCategoryId(def.category), `${slug}: invalid category ${def.category}`)
+
+    const validated = validateAgentManifest(def.body, {
+      vettedToolsets: VETTED_AGENT_TOOLSETS,
+      allowedModels,
+    })
+    assert.ok(
+      validated.ok,
+      `${slug}: validateAgentManifest failed: ${validated.ok ? '' : validated.errors.join('; ')}`,
+    )
+
+    const scan = scanSkillArtifact({
+      name: validated.manifest.name,
+      description: validated.manifest.description,
+      tags: validated.manifest.tags,
+      body: validated.manifest.persona,
+    })
+    assert.equal(scan.blocked, false, `${slug}: scanner blocked: ${JSON.stringify(scan.flags)}`)
+    assert.deepEqual(scan.flags, [], `${slug}: expected zero scanner risk flags`)
+  }
 })

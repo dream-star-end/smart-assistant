@@ -6,6 +6,10 @@ import {
   EXPERT_TEAM_NAME_MAX_CHARS,
   EXPERT_TEAM_SYSTEM_HINT_MAX_CHARS,
   InboundMessage,
+  SWARM_PLAYBOOK_CATALOG,
+  SWARM_PLAYBOOK_IDS,
+  getSwarmPlaybookCatalogEntry,
+  isSwarmPlaybookId,
   sanitizeExpertTeamPayload,
 } from '../index.js'
 
@@ -120,5 +124,72 @@ describe('sanitizeExpertTeamPayload', () => {
       ts: Date.now(),
     }
     assert.equal(Value.Check(InboundMessage, frame), true)
+  })
+
+  it('accepts allowlisted playbookId and executionMode while rejecting unknown values fail-closed', () => {
+    assert.equal(SWARM_PLAYBOOK_IDS.length, 8)
+    assert.equal(SWARM_PLAYBOOK_CATALOG.length, 8)
+    assert.equal(isSwarmPlaybookId('product-discovery-prd'), true)
+    assert.equal(isSwarmPlaybookId('multi-option-review'), true)
+    assert.equal(isSwarmPlaybookId('not-a-playbook'), false)
+    assert.equal(getSwarmPlaybookCatalogEntry('圆桌评审')?.id, 'multi-option-review')
+    assert.equal(getSwarmPlaybookCatalogEntry('产品调研')?.id, 'product-discovery-prd')
+
+    const valid = sanitizeExpertTeamPayload({
+      id: 'team-review',
+      name: '架构与安全深度体检团',
+      leadAgentId: 'security-architect',
+      memberSlugs: ['security-architect', 'coding-assistant'],
+      collabMode: 'swarm',
+      systemHint: '全员只读架构与安全体检。',
+      playbookId: '  ARCH-DEEP-AUDIT ',
+      executionMode: 'swarm_playbook',
+    })
+    assert.deepEqual(valid, {
+      id: 'team-review',
+      name: '架构与安全深度体检团',
+      leadAgentId: 'security-architect',
+      memberSlugs: ['security-architect', 'coding-assistant'],
+      collabMode: 'swarm',
+      systemHint: '全员只读架构与安全体检。',
+      playbookId: 'arch-deep-audit',
+      executionMode: 'swarm_playbook',
+    })
+
+    const councilValid = sanitizeExpertTeamPayload({
+      id: 'team-council-review',
+      name: '多方案对抗与圆桌评审团',
+      memberSlugs: ['main', 'general-assistant'],
+      collabMode: 'swarm',
+      systemHint: '跨家族多方案对抗与圆桌评审。',
+      playbookId: 'multi-option-review',
+      executionMode: 'council',
+    })
+    assert.equal(councilValid?.playbookId, 'multi-option-review')
+    assert.equal(councilValid?.executionMode, 'council')
+
+    // Fail-closed on forged/unknown playbookId or executionMode
+    assert.equal(
+      sanitizeExpertTeamPayload({
+        id: 'team-review',
+        name: 'Test',
+        memberSlugs: ['main'],
+        collabMode: 'swarm',
+        systemHint: 'hint',
+        playbookId: 'forged-playbook-id',
+      }),
+      undefined,
+    )
+    assert.equal(
+      sanitizeExpertTeamPayload({
+        id: 'team-review',
+        name: 'Test',
+        memberSlugs: ['main'],
+        collabMode: 'swarm',
+        systemHint: 'hint',
+        executionMode: 'arbitrary_mode',
+      }),
+      undefined,
+    )
   })
 })

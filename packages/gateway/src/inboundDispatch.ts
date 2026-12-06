@@ -426,6 +426,7 @@ export async function dispatchInbound(
       const swarmPayload = await preambleStage.prepareSwarmAndTurnPayload({
         host: this, frame: extFrame, agent, session, sessionKey, finalText, rawUserText,
         safeEffortLevel: turnOpts.safeEffortLevel, savedMedia: mediaPrep.savedMedia, turnAuthority, swarmCtx,
+        expertTeam: turnOpts.safeExpertTeam,
       })
       const taskType = preambleStage.stashSessionTurnState({
         host: this, session, sessionKey, agent, effectiveAgent: turnOpts.effectiveAgent, adapter,

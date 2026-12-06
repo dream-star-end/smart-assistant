@@ -225,7 +225,7 @@ export function sendCollabFields(input: {
   advisorConsultParentReason?: string;
   expertTeam?: (Pick<
     ExpertTeamPayload,
-    "id" | "name" | "collabMode" | "systemHint"
+    "id" | "name" | "collabMode" | "systemHint" | "playbookId" | "executionMode"
   > & { memberSlugs: readonly string[]; leadAgentId?: string }) | null;
   swarmSupported?: boolean;
 }): {
@@ -246,6 +246,10 @@ export function sendCollabFields(input: {
       memberSlugs: input.expertTeam.memberSlugs,
       collabMode: input.expertTeam.collabMode,
       systemHint: input.expertTeam.systemHint,
+      ...(input.expertTeam.playbookId ? { playbookId: input.expertTeam.playbookId } : {}),
+      ...(input.expertTeam.executionMode
+        ? { executionMode: input.expertTeam.executionMode }
+        : {}),
     });
     if (safeTeam) {
       const useNativeSwarm =

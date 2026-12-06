@@ -494,20 +494,77 @@ describe("B5: handleSwarmCommandRoute (POST /api/sessions/:id/swarm/command)", (
 });
 
 describe("Swarm playbook templates & command parser", () => {
-  it("ships 7 built-in research/engineering templates and expands them cleanly by ID or Chinese title", () => {
+  it("ships 8 built-in engineering/research/decision/product templates and expands them cleanly by ID or Chinese title", async () => {
+    const {
+      CANONICAL_TRUSTED_PLAYBOOK_POLICIES,
+      buildTrustedSwarmPlaybookPolicy,
+      resolvePlaybookPolicyById,
+      resolveTurnPlaybookPolicy,
+    } = await import("../engine/swarmPlaybookExpand.js");
+    const { SWARM_PLAYBOOK_IDS } = await import("@openclaude/protocol");
+
     const all = listSwarmPlaybooks();
-    assert.equal(all.length, 7);
+    assert.equal(all.length, 8);
+    assert.deepEqual(
+      all.map((t) => t.id),
+      [...SWARM_PLAYBOOK_IDS],
+    );
     assert.deepEqual(
       all.map((t) => t.title),
       [
         "并行实现+验收",
         "多源文献深研+核验",
         "架构深度体检",
-        "多方案评审",
+        "多方案对抗与圆桌评审",
         "论文写作+盲审+批判修订",
         "受控实验循环（防刷分）",
         "零硬伤科研深审（四层正交+反例法庭）",
+        "新产品调研与 PRD 策划",
       ],
+    );
+
+    const councilTpl = getSwarmPlaybook("multi-option-review");
+    assert.ok(councilTpl);
+    assert.equal(councilTpl.category, "decision");
+    for (const alias of ["方案评审", "多方案评审", "council", "圆桌评审", "option-review"]) {
+      assert.equal(getSwarmPlaybook(alias)?.id, "multi-option-review");
+    }
+    const expandedCouncil = expandSwarmPlaybook("council", "微服务拆分 vs 模块化单体选型");
+    assert.ok(expandedCouncil);
+    assert.ok(expandedCouncil.prompt.includes("双提案独立盲答防锚定"));
+    assert.ok(expandedCouncil.prompt.includes("跨家族五段对比（共识/矛盾/部分覆盖/独有洞见/盲点）"));
+    assert.ok(expandedCouncil.prompt.includes("强制回滚预案"));
+
+    const productPrd = getSwarmPlaybook("product-discovery-prd");
+    assert.ok(productPrd);
+    assert.equal(productPrd.category, "product");
+    assert.equal(productPrd.title, "新产品调研与 PRD 策划");
+    for (const alias of ["产品调研", "product-discovery", "prd-discovery", "需求策划", "竞品PRD"]) {
+      assert.equal(getSwarmPlaybook(alias)?.id, "product-discovery-prd");
+    }
+    assert.deepEqual(
+      productPrd.roles.map((r) => r.name),
+      ["coordinator", "market-scout", "feasibility-analyst", "prd-architect"],
+    );
+    assert.ok(productPrd.roles.some((r) => r.name === "market-scout" && r.readOnly === true));
+    assert.ok(productPrd.roles.some((r) => r.name === "feasibility-analyst" && r.readOnly === true));
+    assert.ok(productPrd.roles.some((r) => r.name === "prd-architect" && !r.readOnly));
+    assert.deepEqual(
+      CANONICAL_TRUSTED_PLAYBOOK_POLICIES["product-discovery-prd"],
+      buildTrustedSwarmPlaybookPolicy(productPrd),
+    );
+    assert.deepEqual(resolvePlaybookPolicyById("product-discovery-prd", getSwarmPlaybook), {
+      playbookId: "product-discovery-prd",
+      allWorkersReadOnly: false,
+      readOnlyRoles: ["market-scout", "feasibility-analyst"],
+    });
+    assert.equal(
+      resolveTurnPlaybookPolicy("/swarm-playbook arch-deep-audit 审查鉴权", "product-discovery-prd", getSwarmPlaybook)?.playbookId,
+      "arch-deep-audit",
+    );
+    assert.equal(
+      resolveTurnPlaybookPolicy("帮我规划新产品 PRD", "product-discovery-prd", getSwarmPlaybook)?.playbookId,
+      "product-discovery-prd",
     );
 
     const writeReview = getSwarmPlaybook("research-write-review-revise");

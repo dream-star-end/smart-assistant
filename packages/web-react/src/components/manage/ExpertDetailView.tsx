@@ -8,6 +8,8 @@ import {
   Lock,
   MoreHorizontal,
   Pencil,
+  Scale,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -17,9 +19,10 @@ import {
 import { useEffect, useId, useState } from "react";
 import { useProjectScope } from "../../hooks/useProjectScope";
 import type { Agent } from "../../lib/agents";
-import type {
-  ExpertCategoryId,
-  ExpertTeamPreset,
+import {
+  EXPERT_TEAM_EXECUTION_MODE_LABELS,
+  type ExpertCategoryId,
+  type ExpertTeamPreset,
 } from "../../lib/expertCatalog";
 import {
   PLUGIN_STORE_CATALOG,
@@ -602,7 +605,7 @@ export function ExpertDetailView({
                   slug={slug}
                   name={displayName}
                   avatarUrl={avatarUrl}
-                  fallbackEmoji={expert?.avatarEmoji}
+                  fallbackEmoji={team ? team.avatarEmoji : expert?.avatarEmoji}
                   size={88}
                   shape="circle"
                 />
@@ -617,8 +620,31 @@ export function ExpertDetailView({
                   <span className="text-meta text-faint">{nickname}</span>
                 )}
                 {isTeam && team && (
-                  <span className="rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
-                    {team.collabMode === "swarm" ? "蜂群 / 团队协作" : "团队协作"}
+                  <span
+                    data-testid="expert-team-detail-mode-badge"
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-caption font-medium",
+                      team.executionMode === "council"
+                        ? "bg-warning-soft text-warning"
+                        : team.executionMode === "swarm_playbook"
+                          ? "bg-accent-soft text-accent"
+                          : "bg-hover text-muted",
+                    )}
+                  >
+                    {team.executionMode === "council" ? (
+                      <Scale size={12} strokeWidth={2} aria-hidden="true" />
+                    ) : team.executionMode === "swarm_playbook" ? (
+                      <Layers size={12} strokeWidth={2} aria-hidden="true" />
+                    ) : (
+                      <Users size={12} strokeWidth={2} aria-hidden="true" />
+                    )}
+                    <span>{EXPERT_TEAM_EXECUTION_MODE_LABELS[team.executionMode]}</span>
+                  </span>
+                )}
+                {isTeam && team?.readOnly && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-info-soft px-2.5 py-0.5 text-caption font-medium text-info">
+                    <ShieldCheck size={12} strokeWidth={2} aria-hidden="true" />
+                    <span>全员硬件只读</span>
                   </span>
                 )}
                 {isPrivate && (
@@ -741,6 +767,109 @@ export function ExpertDetailView({
                 </div>
               </section>
             )}
+
+            {/* Playbook roles & hardware guardrail summary */}
+            {isTeam &&
+              team &&
+              Boolean(
+                team.roles?.length ||
+                  team.guardrailSummary ||
+                  team.guardrailBadges?.length,
+              ) && (
+                <section
+                  aria-label="剧本编排与护栏红线"
+                  data-testid="expert-team-guardrail-card"
+                  className="flex flex-col gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-soft"
+                >
+                  {team.roles && team.roles.length > 0 && (
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-section font-semibold text-fg">
+                          <Layers size={15} strokeWidth={1.9} aria-hidden="true" className="text-accent" />
+                          <h3>角色编排</h3>
+                        </div>
+                        {team.playbookId && (
+                          <span className="rounded-md bg-hover px-2 py-0.5 font-mono text-micro text-faint">
+                            {team.playbookId}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        data-testid="expert-team-roles-list"
+                        className="flex flex-wrap items-center gap-1.5"
+                      >
+                        {team.roles.map((role) => {
+                          const isReadOnlyRole = Boolean(team.readOnlyRoles?.includes(role));
+                          return (
+                            <span
+                              key={role}
+                              className={cn(
+                                "inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-caption",
+                                isReadOnlyRole
+                                  ? "border-info/25 bg-info-soft/70 text-info"
+                                  : "border-border bg-bg text-muted",
+                              )}
+                            >
+                              <span>@{role}</span>
+                              {isReadOnlyRole && (
+                                <ShieldCheck size={11} strokeWidth={2} aria-hidden="true" />
+                              )}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {(team.guardrailSummary || (team.guardrailBadges && team.guardrailBadges.length > 0)) && (
+                    <div
+                      className={cn(
+                        "flex flex-col gap-2",
+                        team.roles && team.roles.length > 0 && "border-t border-border/80 pt-3",
+                      )}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex items-center gap-1.5 text-section font-semibold text-fg">
+                          <ShieldCheck
+                            size={15}
+                            strokeWidth={1.9}
+                            aria-hidden="true"
+                            className="text-info"
+                          />
+                          <h3>执行护栏</h3>
+                        </div>
+                        {team.guardrailBadges && team.guardrailBadges.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {team.guardrailBadges.map((badge) => (
+                              <span
+                                key={badge}
+                                className={cn(
+                                  "inline-flex items-center rounded-full px-2 py-0.5 text-micro font-medium",
+                                  badge.includes("只读")
+                                    ? "bg-info-soft text-info"
+                                    : "bg-hover text-muted",
+                                )}
+                              >
+                                {badge}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      {team.guardrailSummary && (
+                        <p className="text-meta leading-relaxed text-muted">
+                          {team.guardrailSummary}
+                        </p>
+                      )}
+                      {team.playbookId && (
+                        <p className="text-caption leading-relaxed text-faint">
+                          Antigravity 模型将自动启用原生并行蜂群与硬件级只读守卫；其他模型自动降级为多专家委派模式运行本剧本。
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
 
             {/* 能力介绍 */}
             <section className="flex flex-col gap-2.5" aria-label="能力介绍">

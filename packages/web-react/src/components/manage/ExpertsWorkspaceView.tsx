@@ -65,6 +65,7 @@ import {
   type ExpertPrivateFormInitial,
   ExpertPrivateFormModal,
 } from "./ExpertPrivateFormModal";
+import { ExpertTeamsGrid } from "./ExpertTeamsGrid";
 import {
   WorkspaceAiAssistModal,
   type WorkspaceAiAssistMode,
@@ -1874,119 +1875,16 @@ export function ExpertsWorkspaceView({
                 </div>
               )
             ) : filteredTeams.length > 0 ? (
-              <section
-                aria-label="专家团列表"
-                data-testid="expert-teams-grid"
-                className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3.5 md:grid-cols-3 xl:grid-cols-4"
-              >
-                {filteredTeams.map((team) => {
-                  const canQuickChat = isTeamQuickChatReady(team, expertsBySlug);
-                  const isSummoningThis =
-                    summoning && summoningTargetKey === `team:${team.id}`;
-                  return (
-                    <article
-                      key={team.id}
-                      data-testid={`expert-team-card-${team.id}`}
-                      data-expert-team-card="true"
-                      onClick={() => openTeamDetail(team.id)}
-                      onKeyDown={(e) => {
-                        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-                          e.preventDefault();
-                          openTeamDetail(team.id);
-                        }
-                      }}
-                      className="expert-store-card cursor-pointer"
-                    >
-                      <div className="expert-card-top">
-                        <div className="expert-card-avatar">
-                          <ExpertAvatar
-                            slug={team.id}
-                            name={team.name}
-                            avatarUrl={team.avatarUrl}
-                            size={48}
-                            shape="circle"
-                          />
-                        </div>
-                        <div className="expert-card-heading min-w-0 pt-0.5">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openTeamDetail(team.id);
-                            }}
-                            className="expert-card-title-btn line-clamp-2 text-left text-section font-semibold leading-snug text-fg outline-none focus-visible:underline"
-                          >
-                            {team.name}
-                          </button>
-                          <div className="mt-0.5 flex items-center gap-1.5">
-                            <span className="truncate text-meta text-faint">
-                              {team.nickname}
-                            </span>
-                          </div>
-                        </div>
-
-                        <p className="expert-card-desc line-clamp-2 text-meta leading-relaxed text-muted">
-                          {team.description}
-                        </p>
-                      </div>
-
-                      <div className="flex flex-col gap-2 pt-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {team.capabilities.slice(0, 2).map((cap) => (
-                            <span key={cap} className="expert-cap-tag">
-                              {cap}
-                            </span>
-                          ))}
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <div
-                            className="flex shrink-0 items-center -space-x-1.5"
-                            aria-label={`${team.memberSlugs.length} 位成员`}
-                          >
-                            {team.memberSlugs.map((memberSlug) => {
-                              const member = expertsBySlug.get(memberSlug);
-                              const meta = resolveExpertMeta(memberSlug);
-                              return (
-                                <ExpertAvatar
-                                  key={memberSlug}
-                                  slug={memberSlug}
-                                  name={member?.name ?? meta.displayName}
-                                  avatarUrl={member?.avatarUrl ?? meta.avatarUrl}
-                                  fallbackEmoji={member?.avatarEmoji}
-                                  size={20}
-                                  shape="circle"
-                                  className="ring-2 ring-surface"
-                                />
-                              );
-                            })}
-                          </div>
-                          {canQuickChat && (
-                            <button
-                              type="button"
-                              disabled={summoning}
-                              data-loading={isSummoningThis ? "true" : undefined}
-                              data-testid={`expert-team-quick-chat-${team.id}`}
-                              aria-label={`与专家团对话：${team.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleQuickChatTeam(team.id);
-                              }}
-                              className={QUICK_CHAT_BTN_CLASS}
-                            >
-                              {isSummoningThis ? (
-                                <Spinner size={12} />
-                              ) : (
-                                <MessageSquare size={12} strokeWidth={2} aria-hidden="true" />
-                              )}
-                              <span>{isSummoningThis ? "召唤中…" : "对话"}</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </section>
+              <ExpertTeamsGrid
+                teams={filteredTeams}
+                expertsBySlug={expertsBySlug}
+                summoning={summoning}
+                summoningTargetKey={summoningTargetKey}
+                canQuickChat={(team) => isTeamQuickChatReady(team, expertsBySlug)}
+                onOpenTeamDetail={openTeamDetail}
+                onQuickChatTeam={handleQuickChatTeam}
+                quickChatBtnClassName={QUICK_CHAT_BTN_CLASS}
+              />
             ) : (
               <div className="rounded-2xl border border-border bg-surface p-2">
                 <EmptyState

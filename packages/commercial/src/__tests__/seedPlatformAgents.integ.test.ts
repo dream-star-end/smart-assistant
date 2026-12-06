@@ -356,10 +356,23 @@ describe('seedPlatformResearchAgents (integ)', () => {
   })
 })
 
-describe('seedPlatformGeneralAgents (integ) — 办公助手 + 编程助手', () => {
-  const GENERAL_SLUGS = ['coding-assistant', 'general-assistant', 'office-assistant']
+describe('seedPlatformGeneralAgents (integ) — 通用与 9 位成熟预置专家', () => {
+  const GENERAL_SLUGS = [
+    'business-research-analyst',
+    'coding-assistant',
+    'contract-compliance-reviewer',
+    'data-bi-analyst',
+    'deep-writer-knowledge',
+    'frontend-site-builder',
+    'general-assistant',
+    'growth-marketing-expert',
+    'office-assistant',
+    'product-manager',
+    'qa-automation-engineer',
+    'security-architect',
+  ]
 
-  test('seed → 通用 agent(办公+编程)成为已批准、可搜的 agent listing(无条件,不依赖 research_config)', async (t) => {
+  test('seed → 通用 agent(含 9 位成熟预置专家)成为已批准、可搜的 agent listing(无条件,不依赖 research_config)', async (t) => {
     if (skip(t)) return
     const admin = await createAdmin('admin@x.com')
     const r = await seedPlatformGeneralAgents({ listPublicModels })
@@ -371,16 +384,25 @@ describe('seedPlatformGeneralAgents (integ) — 办公助手 + 编程助手', ()
     assert.deepEqual(
       agents.map((a) => a.slug).sort(),
       [...GENERAL_SLUGS].sort(),
-      '通用 agent(办公+编程)应可搜',
+      '通用 agent(含 9 位成熟预置专家)应可搜',
     )
     assert.deepEqual(
       await listCurrentAgentDefaults(GENERAL_SLUGS),
       {
+        'business-research-analyst': { version: '1.0.0', model: 'auto' },
         'coding-assistant': { version: '1.0.6', model: 'deepseek-v4-flash' },
+        'contract-compliance-reviewer': { version: '1.0.0', model: 'auto' },
+        'data-bi-analyst': { version: '1.0.0', model: 'auto' },
+        'deep-writer-knowledge': { version: '1.0.0', model: 'auto' },
+        'frontend-site-builder': { version: '1.0.0', model: 'auto' },
         'general-assistant': { version: '1.0.2', model: 'auto' },
+        'growth-marketing-expert': { version: '1.0.0', model: 'auto' },
         'office-assistant': { version: '1.0.4', model: 'grok-build' },
+        'product-manager': { version: '1.0.0', model: 'auto' },
+        'qa-automation-engineer': { version: '1.0.0', model: 'auto' },
+        'security-architect': { version: '1.0.0', model: 'auto' },
       },
-      '当前 approved 版本应体现不同助手的默认模型(办公 Grok 4.7,编程 DeepSeek V4 Flash,通用 auto=不锁模型)',
+      '当前 approved 版本应体现不同助手的默认模型(办公 Grok 4.7,编程 DeepSeek V4 Flash,通用与 9 位成熟专家 auto=不锁模型)',
     )
 
     // kind 隔离:通用 agent 不进 skill 目录。
@@ -452,7 +474,7 @@ describe('seedPlatformGeneralAgents (integ) — 办公助手 + 编程助手', ()
     )
   })
 
-  test('两条入口叠加:市场同时有科研助手 + 办公助手 + 编程助手(互不干扰)', async (t) => {
+  test('两条入口叠加:市场同时有科研助手 + 通用与 9 位成熟预置专家(互不干扰)', async (t) => {
     if (skip(t)) return
     await createAdmin('admin@x.com')
     await seedPlatformResearchAgents({ listPublicModels })
@@ -460,8 +482,8 @@ describe('seedPlatformGeneralAgents (integ) — 办公助手 + 编程助手', ()
     const slugs = (await listApprovedForSearch('agent')).map((a) => a.slug).sort()
     assert.deepEqual(
       slugs,
-      ['coding-assistant', 'general-assistant', 'office-assistant', 'research-assistant'],
-      '三类平台 agent 应并存(通用助手 model=auto 不要求在 listPublicModels 内)',
+      [...GENERAL_SLUGS, ...EXPECTED_SLUGS].sort(),
+      '全部平台 agent 应并存(auto 预设不要求在 listPublicModels 内)',
     )
   })
 })

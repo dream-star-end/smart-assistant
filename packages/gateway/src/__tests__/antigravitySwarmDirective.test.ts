@@ -1327,10 +1327,10 @@ test('OCV5-894: decentralized swarm directives enforce P2P handoff, #seq citatio
   assert.ok(ANTIGRAVITY_PREAMBLE.includes('<3'))
 })
 
-test('OCV5-945: /swarm-playbook expands all 7 backend playbooks end-to-end (incl. scientific-deep-audit & attachments) and adapts local vs remote #channel', async () => {
+test('OCV5-945: /swarm-playbook expands all 8 backend playbooks end-to-end (incl. scientific-deep-audit, product-discovery-prd & attachments) and adapts local vs remote #channel', async () => {
   const { listSwarmPlaybooks } = await import('../swarmCommand.js')
   const templates = listSwarmPlaybooks()
-  assert.equal(templates.length, 7)
+  assert.equal(templates.length, 8)
 
   for (const tpl of templates) {
     const rawCmd = `/swarm-playbook ${tpl.id} 执行专项验证任务`

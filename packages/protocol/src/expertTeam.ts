@@ -1,5 +1,11 @@
 import { type Static, Type } from '@sinclair/typebox'
 import { isHiddenSystemAgentId } from './agentVisibility.js'
+import {
+  type ExpertTeamExecutionMode,
+  type SwarmPlaybookId,
+  isExpertTeamExecutionMode,
+  isSwarmPlaybookId,
+} from './swarmPlaybookCatalog.js'
 
 export const EXPERT_TEAM_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 export const EXPERT_TEAM_SLUG_RE = /^[a-zA-Z0-9_-]{1,64}$/
@@ -18,11 +24,22 @@ export const ExpertTeamPayloadSchema = Type.Object(
     }),
     collabMode: Type.Union([Type.Literal('swarm'), Type.Literal('team')]),
     systemHint: Type.String({ minLength: 1, maxLength: EXPERT_TEAM_SYSTEM_HINT_MAX_CHARS }),
+    playbookId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+    executionMode: Type.Optional(
+      Type.Union([
+        Type.Literal('swarm_playbook'),
+        Type.Literal('council'),
+        Type.Literal('team_crew'),
+      ]),
+    ),
   },
   { additionalProperties: false },
 )
 
-export type ExpertTeamPayload = Static<typeof ExpertTeamPayloadSchema>
+export type ExpertTeamPayload = Static<typeof ExpertTeamPayloadSchema> & {
+  playbookId?: SwarmPlaybookId
+  executionMode?: ExpertTeamExecutionMode
+}
 
 const BOUNDARY_TAG_RE = /<\/?\s*expert_team_directive[^>]*>/gi
 
@@ -98,6 +115,20 @@ export function sanitizeExpertTeamPayload(raw: unknown): ExpertTeamPayload | und
   }
   if (memberSlugs.length === 0) return undefined
 
+  let playbookId: SwarmPlaybookId | undefined
+  if (obj.playbookId !== undefined) {
+    if (typeof obj.playbookId !== 'string') return undefined
+    const trimmedPlaybook = obj.playbookId.trim().toLowerCase()
+    if (!isSwarmPlaybookId(trimmedPlaybook)) return undefined
+    playbookId = trimmedPlaybook
+  }
+
+  let executionMode: ExpertTeamExecutionMode | undefined
+  if (obj.executionMode !== undefined) {
+    if (!isExpertTeamExecutionMode(obj.executionMode)) return undefined
+    executionMode = obj.executionMode
+  }
+
   return {
     id,
     name,
@@ -105,5 +136,7 @@ export function sanitizeExpertTeamPayload(raw: unknown): ExpertTeamPayload | und
     memberSlugs,
     collabMode,
     systemHint,
+    ...(playbookId ? { playbookId } : {}),
+    ...(executionMode ? { executionMode } : {}),
   }
 }

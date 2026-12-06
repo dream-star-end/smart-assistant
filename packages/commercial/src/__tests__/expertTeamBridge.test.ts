@@ -1,7 +1,15 @@
 import * as assert from 'node:assert/strict'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { Readable } from 'node:stream'
 import { describe, it } from 'node:test'
+import type { PromptQueueSnapshot } from '@openclaude/protocol'
 import { WebSocket } from 'ws'
+import { hashSecret, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
 import { snapshotAdmissionRequest } from '../dispatch/admissionRestartRecovery.js'
+import {
+  PROMPT_QUEUE_MUTATION_PATH,
+  makePromptQueueHandler,
+} from '../http/internalPromptQueue.js'
 import { preprocessInboundFrame } from '../ws/bridge/inboundPreprocess.js'
 import { parsePromptQueueDispatchRequest } from '../ws/bridge/wireHelpers.js'
 import { PROMPT_QUEUE_DISPATCH_REQUEST_TYPE } from '../ws/promptQueueDispatchTypes.js'
@@ -190,5 +198,268 @@ describe('commercial bridge expertTeam handling', () => {
     }
     assert.equal(decoded.expertTeam?.id, 'team-review')
     assert.equal(decoded.expertTeam?.systemHint, '按严重度审查并修复')
+  })
+
+  it('forwards valid playbookId & executionMode and fails closed on invalid playbookId across inboundPreprocess, wireHelpers, internalPromptQueue, and admissionRestartRecovery', async () => {
+    const validTeam = {
+      id: 'team-product-discovery',
+      name: '新产品调研与 PRD 策划团',
+      leadAgentId: 'office-assistant',
+      memberSlugs: ['office-assistant', 'research-assistant'],
+      collabMode: 'swarm' as const,
+      playbookId: 'product-discovery-prd' as const,
+      executionMode: 'swarm_playbook' as const,
+      systemHint: '调研竞品并输出结构化 PRD。',
+    }
+    const councilTeam = {
+      id: 'team-council-review',
+      name: '多方案圆桌评审团',
+      leadAgentId: 'coding-assistant',
+      memberSlugs: ['coding-assistant', 'general-assistant'],
+      collabMode: 'swarm' as const,
+      playbookId: 'multi-option-review' as const,
+      executionMode: 'council' as const,
+      systemHint: '双提案盲答 + 跨家族五段对比。',
+    }
+    const invalidPlaybookTeam = {
+      ...validTeam,
+      playbookId: 'untrusted-playbook-inject',
+    }
+
+    // 1. inboundPreprocess: preserves valid playbookId/executionMode; strips invalid playbookId fail-closed
+    const ctx = makeBridgeCtx()
+    const okInbound = preprocessInboundFrame({
+      ctx: ctx as never,
+      data: Buffer.from(
+        JSON.stringify({
+          type: 'inbound.message',
+          channel: 'webchat',
+          peer: { id: 'sess-pb-ok', kind: 'dm' },
+          agentId: 'office-assistant',
+          model: 'antigravity-gemini-4-neon',
+          swarmMode: true,
+          collabMode: 'swarm',
+          expertTeam: validTeam,
+          content: { text: '规划 AI 知识库 PRD' },
+        }),
+        'utf8',
+      ),
+      isBinary: false,
+      len: 512,
+      ingress: 'browser',
+      receivedAtMs: Date.now(),
+      pretrackedEnrichment: undefined,
+      executionAuthority: null,
+      rejectPromptQueueDispatch() {},
+    })
+    assert.equal(okInbound.kind, 'inbound_message')
+    if (okInbound.kind === 'inbound_message') {
+      const forwarded = okInbound.classification.parsedFrame.expertTeam as {
+        playbookId?: string
+        executionMode?: string
+      }
+      assert.equal(forwarded?.playbookId, 'product-discovery-prd')
+      assert.equal(forwarded?.executionMode, 'swarm_playbook')
+    }
+
+    const badInbound = preprocessInboundFrame({
+      ctx: ctx as never,
+      data: Buffer.from(
+        JSON.stringify({
+          type: 'inbound.message',
+          channel: 'webchat',
+          peer: { id: 'sess-pb-bad', kind: 'dm' },
+          agentId: 'office-assistant',
+          model: 'antigravity-gemini-4-neon',
+          swarmMode: true,
+          collabMode: 'swarm',
+          expertTeam: invalidPlaybookTeam,
+          content: { text: '非法剧本测试' },
+        }),
+        'utf8',
+      ),
+      isBinary: false,
+      len: 512,
+      ingress: 'browser',
+      receivedAtMs: Date.now(),
+      pretrackedEnrichment: undefined,
+      executionAuthority: null,
+      rejectPromptQueueDispatch() {},
+    })
+    assert.equal(badInbound.kind, 'inbound_message')
+    if (badInbound.kind === 'inbound_message') {
+      assert.equal('expertTeam' in badInbound.classification.parsedFrame, false)
+    }
+
+    // 2. wireHelpers.parsePromptQueueDispatchRequest
+    const pqBase = {
+      type: PROMPT_QUEUE_DISPATCH_REQUEST_TYPE,
+      grantId: '123e4567-e89b-12d3-a456-426614174000',
+      owner: {
+        sessionKey: 'agent:coding-assistant:webchat:dm:peer-pb',
+        clientSessionId: 'peer-pb',
+        agentId: 'coding-assistant',
+        peer: { id: 'peer-pb', kind: 'dm' },
+      },
+      claim: { epoch: '1', claimToken: 'ab'.repeat(32) },
+      item: {
+        itemId: 'queue-item-pb',
+        clientMessageId: 'client-msg-pb',
+        contentHash: 'cd'.repeat(32),
+        content: { text: 'queued council' },
+        requestedExecution: {
+          agentId: 'coding-assistant',
+          swarmMode: true,
+          collabMode: 'swarm',
+          expertTeam: councilTeam,
+        },
+      },
+    }
+    const parsedOk = parsePromptQueueDispatchRequest(pqBase)
+    assert.ok(parsedOk)
+    assert.equal(parsedOk.item.requestedExecution.expertTeam?.playbookId, 'multi-option-review')
+    assert.equal(parsedOk.item.requestedExecution.expertTeam?.executionMode, 'council')
+
+    const parsedBad = parsePromptQueueDispatchRequest({
+      ...pqBase,
+      item: {
+        ...pqBase.item,
+        requestedExecution: {
+          ...pqBase.item.requestedExecution,
+          expertTeam: invalidPlaybookTeam,
+        },
+      },
+    })
+    assert.equal(parsedBad, null)
+
+    // 3. internalPromptQueue HTTP handler
+    const secret = 'b'.repeat(64)
+    const identityRepo: ContainerIdentityRepo = {
+      async findActiveByHostAndBoundIp() {
+        return {
+          id: 9,
+          user_id: 101,
+          bound_ip: '10.0.0.9',
+          host_uuid: 'host-pb',
+          secret_hash: hashSecret(secret),
+        }
+      },
+    }
+    const mutated: unknown[] = []
+    const pqOwner = {
+      sessionKey: 'agent:coding-assistant:webchat:dm:peer-pb',
+      clientSessionId: 'peer-pb',
+      agentId: 'coding-assistant',
+      peer: { id: 'peer-pb', kind: 'dm' as const },
+    }
+    const emptySnapshot: PromptQueueSnapshot = {
+      type: 'outbound.prompt_queue.snapshot',
+      owner: { userId: '101', sessionKey: pqOwner.sessionKey, clientSessionId: 'peer-pb', agentId: 'coding-assistant' },
+      version: '1',
+      activeTurn: null,
+      items: [],
+      serverTs: 1,
+    }
+    const handler = makePromptQueueHandler({
+      identityRepo,
+      store: {
+        async mutate(_owner, mutation) {
+          mutated.push(mutation)
+          return { snapshot: emptySnapshot }
+        },
+        async getSnapshot() { return emptySnapshot },
+        async getDetail() { throw new Error('unused') },
+        async claim() { throw new Error('unused') },
+      },
+    })
+    const invokePq = async (expertTeamPayload: unknown) => {
+      const bodyStr = JSON.stringify({
+        owner: pqOwner,
+        mutation: {
+          type: 'inbound.prompt_queue.enqueue',
+          channel: 'webchat',
+          peer: { id: 'peer-pb', kind: 'dm' },
+          agentId: 'coding-assistant',
+          itemId: 'item-pb-1',
+          clientMessageId: 'cmid-pb-1',
+          idempotencyKey: 'idem-pb-1',
+          content: { text: '圆桌评审方案' },
+          requestedExecution: {
+            swarmMode: true,
+            collabMode: 'swarm',
+            expertTeam: expertTeamPayload,
+          },
+        },
+      })
+      const req = Readable.from([Buffer.from(bodyStr, 'utf8')]) as unknown as IncomingMessage
+      Object.assign(req, {
+        method: 'POST',
+        url: PROMPT_QUEUE_MUTATION_PATH,
+        headers: {
+          authorization: `Bearer oc-v3.9.${secret}`,
+          'content-length': String(Buffer.byteLength(bodyStr, 'utf8')),
+        },
+      })
+      let status = 200
+      let out = ''
+      let headersSent = false
+      const res = {
+        get headersSent() { return headersSent },
+        get statusCode() { return status },
+        set statusCode(v: number) { status = v },
+        setHeader() {},
+        end(v?: string) { out = v ?? ''; headersSent = true },
+      } as unknown as ServerResponse
+      await handler(req, res, { hostUuid: 'host-pb', boundIp: '10.0.0.9' })
+      return { status, body: out ? JSON.parse(out) : {} }
+    }
+    const pqOkRes = await invokePq(councilTeam)
+    assert.equal(pqOkRes.status, 200)
+    assert.equal(mutated.length, 1)
+    assert.equal(
+      (mutated[0] as { requestedExecution: { expertTeam?: { playbookId?: string; executionMode?: string } } })
+        .requestedExecution.expertTeam?.playbookId,
+      'multi-option-review',
+    )
+    assert.equal(
+      (mutated[0] as { requestedExecution: { expertTeam?: { playbookId?: string; executionMode?: string } } })
+        .requestedExecution.expertTeam?.executionMode,
+      'council',
+    )
+    const pqBadRes = await invokePq(invalidPlaybookTeam)
+    assert.equal(pqBadRes.status, 400)
+    assert.equal(mutated.length, 1)
+
+    // 4. admissionRestartRecovery.snapshotAdmissionRequest
+    const snapOk = snapshotAdmissionRequest({
+      type: 'inbound.message',
+      channel: 'webchat',
+      peer: { id: 'sess-pb-snap', kind: 'dm' },
+      agentId: 'office-assistant',
+      swarmMode: true,
+      collabMode: 'swarm',
+      expertTeam: validTeam,
+      content: { text: '规划 PRD' },
+    })
+    const snapOkDecoded = JSON.parse(Buffer.from(snapOk.wireBase64, 'base64').toString('utf8')) as {
+      expertTeam?: { playbookId?: string; executionMode?: string }
+    }
+    assert.equal(snapOkDecoded.expertTeam?.playbookId, 'product-discovery-prd')
+    assert.equal(snapOkDecoded.expertTeam?.executionMode, 'swarm_playbook')
+
+    const snapBad = snapshotAdmissionRequest({
+      type: 'inbound.message',
+      channel: 'webchat',
+      peer: { id: 'sess-pb-snap-bad', kind: 'dm' },
+      agentId: 'office-assistant',
+      swarmMode: true,
+      collabMode: 'swarm',
+      expertTeam: invalidPlaybookTeam,
+      content: { text: '非法剧本' },
+    })
+    const snapBadDecoded = JSON.parse(Buffer.from(snapBad.wireBase64, 'base64').toString('utf8')) as {
+      expertTeam?: unknown
+    }
+    assert.equal('expertTeam' in snapBadDecoded, false)
   })
 })

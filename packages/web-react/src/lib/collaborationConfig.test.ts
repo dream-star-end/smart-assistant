@@ -236,12 +236,14 @@ describe("sendCollabFields", () => {
     });
   });
 
-  it("routes swarm-preferred expert team to native swarm when supported and falls back to real team delegation otherwise", () => {
+  it("routes swarm-preferred expert team to native swarm when supported and falls back to real team delegation otherwise, preserving playbookId and executionMode", () => {
     const team = {
       id: "team-engineering",
-      name: "全栈研发攻坚团",
-      memberSlugs: ["coding-assistant", "general-assistant", "main"],
+      name: "并行开发与验收团",
+      memberSlugs: ["coding-assistant", "security-architect", "qa-automation-engineer", "main"],
       collabMode: "swarm" as const,
+      playbookId: "parallel-impl-verify" as const,
+      executionMode: "swarm_playbook" as const,
       systemHint: "由编程专家牵头实现与测试。",
     };
 
@@ -256,8 +258,17 @@ describe("sendCollabFields", () => {
     expect(nativeSwarm.teamMode).toBe(false);
     expect(nativeSwarm.swarmMode).toBe(true);
     expect(nativeSwarm.collabMode).toBe("swarm");
-    expect(nativeSwarm.expertTeam?.id).toBe("team-engineering");
-    expect(nativeSwarm.expertTeam?.leadAgentId).toBe("coding-assistant");
+    expect(nativeSwarm.blockedReason).toBeUndefined();
+    expect(nativeSwarm.expertTeam).toEqual({
+      id: "team-engineering",
+      name: "并行开发与验收团",
+      leadAgentId: "coding-assistant",
+      memberSlugs: ["coding-assistant", "security-architect", "qa-automation-engineer", "main"],
+      collabMode: "swarm",
+      playbookId: "parallel-impl-verify",
+      executionMode: "swarm_playbook",
+      systemHint: "由编程专家牵头实现与测试。",
+    });
 
     const fallbackTeam = sendCollabFields({
       agentId: "coding-assistant",
@@ -269,7 +280,33 @@ describe("sendCollabFields", () => {
     });
     expect(fallbackTeam.teamMode).toBe(true);
     expect(fallbackTeam.collabMode).toBe("team");
+    expect(fallbackTeam.blockedReason).toBeUndefined();
     expect(fallbackTeam.expertTeam?.id).toBe("team-engineering");
+    expect(fallbackTeam.expertTeam?.playbookId).toBe("parallel-impl-verify");
+    expect(fallbackTeam.expertTeam?.executionMode).toBe("swarm_playbook");
+
+    // Council mode on non-Antigravity model also safely degrades to team without dropping fields or blocking
+    const councilFallback = sendCollabFields({
+      agentId: "main",
+      mode: "solo",
+      advisorModel: null,
+      configVersion: "",
+      expertTeam: {
+        id: "team-council-review",
+        name: "多方案对抗与圆桌评审团",
+        memberSlugs: ["main", "security-architect", "product-manager"],
+        collabMode: "swarm",
+        playbookId: "multi-option-review",
+        executionMode: "council",
+        systemHint: "圆桌会诊评审。",
+      },
+      swarmSupported: false,
+    });
+    expect(councilFallback.teamMode).toBe(true);
+    expect(councilFallback.collabMode).toBe("team");
+    expect(councilFallback.blockedReason).toBeUndefined();
+    expect(councilFallback.expertTeam?.playbookId).toBe("multi-option-review");
+    expect(councilFallback.expertTeam?.executionMode).toBe("council");
   });
 });
 

@@ -11,7 +11,11 @@
  *   - Remote Antigravity Swarm (preserves `#channel` creation & subscription without
  *     promising local-only `fork:"coordinator"`).
  */
-import type { SwarmMemberRole } from '@openclaude/protocol'
+import type {
+  ExpertTeamExecutionMode,
+  SwarmMemberRole,
+  SwarmPlaybookCategory,
+} from '@openclaude/protocol'
 
 export type SwarmPlaybookRuntimeMode = 'local' | 'remote' | 'universal'
 
@@ -32,7 +36,7 @@ export interface PlaybookTemplateLike<Id extends string = string> {
   readonly id: Id
   readonly title: string
   readonly aliases: readonly string[]
-  readonly category: 'engineering' | 'research' | 'decision'
+  readonly category: SwarmPlaybookCategory
   readonly summary: string
   readonly channels: readonly PlaybookChannelSpec[]
   readonly roles: readonly PlaybookRoleInput[]
@@ -107,6 +111,11 @@ export const CANONICAL_TRUSTED_PLAYBOOK_POLICIES: Readonly<
       'math-code-parity-auditor',
       'impact-regression-guard',
     ],
+  },
+  'product-discovery-prd': {
+    playbookId: 'product-discovery-prd',
+    allWorkersReadOnly: false,
+    readOnlyRoles: ['market-scout', 'feasibility-analyst'],
   },
 })
 
@@ -276,6 +285,10 @@ export function renderExpandedSwarmPlaybook<T extends PlaybookTemplateLike>(
 const SLASH_PLAYBOOK_RE = /^\/swarm-playbook(?:\s+(\S+)(?:\s+([\s\S]*))?)?$/i
 const PLACEHOLDER_TASK_RE = /^\[请填写[^\]]*\]$/
 
+export function hasSlashPlaybookCommand(rawUserText: string | undefined): boolean {
+  return typeof rawUserText === 'string' && SLASH_PLAYBOOK_RE.test(rawUserText.trim())
+}
+
 export function resolveSlashPlaybookPolicy<T extends PlaybookTemplateLike>(
   rawUserText: string,
   lookupTemplate: (idOrAlias: string) => T | null,
@@ -285,6 +298,61 @@ export function resolveSlashPlaybookPolicy<T extends PlaybookTemplateLike>(
   if (!rawId) return null
   const matched = lookupTemplate(rawId)
   return matched ? buildTrustedSwarmPlaybookPolicy(matched) : null
+}
+
+export function resolvePlaybookPolicyById<T extends PlaybookTemplateLike>(
+  playbookId: string | undefined | null,
+  lookupTemplate: (idOrAlias: string) => T | null,
+): TrustedSwarmPlaybookPolicy | null {
+  const cleanId = typeof playbookId === 'string' ? playbookId.trim() : ''
+  if (!cleanId) return null
+  const matched = lookupTemplate(cleanId)
+  return matched ? buildTrustedSwarmPlaybookPolicy(matched) : null
+}
+
+export function resolveTurnPlaybookPolicy<T extends PlaybookTemplateLike>(
+  rawUserText: string | undefined,
+  expertTeamPlaybookId: string | undefined | null,
+  lookupTemplate: (idOrAlias: string) => T | null,
+): TrustedSwarmPlaybookPolicy | null {
+  const slashPolicy = rawUserText ? resolveSlashPlaybookPolicy(rawUserText, lookupTemplate) : null
+  if (slashPolicy) return slashPolicy
+  return resolvePlaybookPolicyById(expertTeamPlaybookId, lookupTemplate)
+}
+
+export function renderExpertTeamFallbackPlaybookSection<T extends PlaybookTemplateLike>(
+  template: T,
+  executionMode?: ExpertTeamExecutionMode,
+): string {
+  const roleLines = template.roles
+    .map(
+      (r) =>
+        `- **${r.name}** (${r.role}${r.readOnly ? ', 只读审查/取证，不得改动源码' : ''}): ${r.responsibility}`,
+    )
+    .join('\n')
+  const workflowLines = template.workflow.join('\n')
+  const guardrailLines = template.guardrails.map((g) => `- ${g}`).join('\n')
+
+  const sections = [
+    `【权威剧本委派展开：${template.title} (${template.id})】`,
+    '当前模型以多专家委派模式运行本剧本；切换至 Antigravity 模型可解锁原生并行蜂群与讨论板。',
+    `角色分工（请用 \`delegate_tasks\` / \`delegate_task\` 按角色职责并行或分段委派对应专家，严格遵守只读边界）：\n${roleLines}`,
+    `执行流程：\n${workflowLines}`,
+    `硬约束与红线：\n${guardrailLines}`,
+  ]
+
+  if (executionMode === 'council') {
+    sections.push(
+      [
+        '圆桌会诊执行指引（council）：',
+        '- **跨家族并行盲答**：请先通过 `delegate_tasks` 将同一核心问题并行派发给不同模型家族成员独立盲答（互不泄露他人结论，防止锚定）。',
+        '- **跨家族五段对比**：综合定稿前必须严格按「共识 / 矛盾 / 部分覆盖 / 独有洞见 / 盲点」五段结构对比各方结论，严禁将分歧抹平成单一结论。',
+        '- **强制回滚预案**：最终推荐必须附带明确的不选理由、风险触发阈值与可验证的灰度/回滚预案。',
+      ].join('\n'),
+    )
+  }
+
+  return sections.join('\n\n')
 }
 
 /**

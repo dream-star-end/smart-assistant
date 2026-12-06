@@ -20,7 +20,13 @@ import {
 } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
-import { SWARM_MAX_POST_CHARS, type SwarmMemberRole, extractSwarmMentions } from "@openclaude/protocol";
+import {
+  SWARM_MAX_POST_CHARS,
+  type SwarmMemberRole,
+  type SwarmPlaybookCategory,
+  type SwarmPlaybookId,
+  extractSwarmMentions,
+} from "@openclaude/protocol";
 import { hasAuthoritativeCoordinatorRoster } from "./engine/antigravitySwarmCleanup.js";
 import {
   createNativeSwarmWakeTarget,
@@ -64,6 +70,8 @@ export {
 };
 export type {
   DiscoveredSwarmDirectory,
+  SwarmPlaybookCategory,
+  SwarmPlaybookId,
   SwarmPlaybookRuntimeMode,
   SwarmWakeDeliveryStatus,
   SwarmWakeOutcome,
@@ -683,16 +691,7 @@ export async function terminateSwarmMember(
   return { ok: true, status: confirmed ? "confirmed" : "requested", memberName, alreadyKilled: false, noticeSeq: appended.seq, time, ...wake };
 }
 
-// ── 高阶剧本库(7 套内置科研/工程默认模板) ─────────────────────────────────────
-
-export type SwarmPlaybookId =
-  | "parallel-impl-verify"
-  | "multi-source-lit-verify"
-  | "arch-deep-audit"
-  | "multi-option-review"
-  | "research-write-review-revise"
-  | "research-controlled-exp-loop"
-  | "scientific-deep-audit";
+// ── 高阶剧本库(8 套内置工程/科研/决策/产品默认模板) ───────────────────────────
 
 export interface SwarmPlaybookRoleSpec {
   name: string;
@@ -706,7 +705,7 @@ export interface SwarmPlaybookTemplate {
   id: SwarmPlaybookId;
   title: string;
   aliases: readonly string[];
-  category: "engineering" | "research" | "decision";
+  category: SwarmPlaybookCategory;
   summary: string;
   channels: readonly { name: string; topic: string }[];
   roles: readonly SwarmPlaybookRoleSpec[];
@@ -848,13 +847,13 @@ export const SWARM_PLAYBOOK_TEMPLATES: readonly SwarmPlaybookTemplate[] = Object
   },
   {
     id: "multi-option-review",
-    title: "多方案评审",
-    aliases: ["方案评审", "option-review", "rfc-review", "架构选型"],
+    title: "多方案对抗与圆桌评审",
+    aliases: ["方案评审", "多方案评审", "option-review", "rfc-review", "架构选型", "council", "圆桌评审"],
     category: "decision",
-    summary: "稳健渐进派、架构重构派与红队反方三视角对抗评审，产出量化决策矩阵与回滚预案。",
+    summary: "稳健渐进派、架构重构派与红队反方独立盲答对抗，结合跨家族五段分歧对比产出量化决策矩阵与强制回滚预案。",
     channels: [
-      { name: "main", topic: "决策背景、对比矩阵与最终选型建议" },
-      { name: "debate", topic: "多方案提案与红队质询交锋" },
+      { name: "main", topic: "决策背景、跨家族五段对比、量化决策矩阵与最终选型及回滚预案" },
+      { name: "debate", topic: "双提案独立盲答与红队质询交锋" },
     ],
     roles: [
       {
@@ -862,39 +861,40 @@ export const SWARM_PLAYBOOK_TEMPLATES: readonly SwarmPlaybookTemplate[] = Object
         role: "coordinator",
         workspace: "inherit",
         readOnly: true,
-        responsibility: "定义评判维度与硬约束，主持方案质询，收敛形成决策矩阵与最终推荐。",
+        responsibility: "定义评判维度与硬约束，主持双提案独立盲答与红队质询，按跨家族五段对比（共识/矛盾/部分覆盖/独有洞见/盲点）收敛形成量化决策矩阵、最终推荐与强制回滚预案。",
       },
       {
         name: "proposer-conservative",
         role: "worker",
         workspace: "inherit",
         readOnly: true,
-        responsibility: "提出低风险、最小改动、高向后兼容性的渐进方案，给出工期与收益。",
+        responsibility: "独立盲答提出低风险、最小改动、高向后兼容性的渐进方案，给出工期、收益与灰度回滚步骤，首轮严禁参考另一提案。",
       },
       {
         name: "proposer-radical",
         role: "worker",
         workspace: "inherit",
         readOnly: true,
-        responsibility: "提出面向长期演进的根治/重构方案，量化架构红利与迁移步骤。",
+        responsibility: "独立盲答提出面向长期演进的根治/重构方案，量化架构红利、迁移成本与回退开关，首轮严禁参考另一提案。",
       },
       {
         name: "devil-advocate",
         role: "verifier",
         workspace: "inherit",
         readOnly: true,
-        responsibility: "担任红队反方：逐一拆解两套方案的隐含假设、边界故障、运维与回滚成本。",
+        responsibility: "担任红队反方与跨家族对比审查员：逐一拆解双提案的隐含假设、边界故障、运维与回滚成本，输出「共识/矛盾/部分覆盖/独有洞见/盲点」五段对比。",
       },
     ],
     workflow: [
-      "1. @coordinator 发布问题背景、约束条件与评分维度（风险/工期/维护性/可回滚性）。",
-      "2. @proposer-conservative 与 @proposer-radical 独立提交方案，避免相互锚定。",
-      "3. @devil-advocate 针对两套方案发起结构化红队质询，指出最致命失效模式。",
-      "4. @coordinator 综合质询结果产出对比矩阵、推荐选项及灰度回滚预案。",
+      "1. @coordinator 发布问题背景、硬约束条件与评分维度（风险/工期/维护性/可回滚性），明确首轮双提案独立盲答规则。",
+      "2. @proposer-conservative 与 @proposer-radical 并行开展双提案独立盲答防锚定（互不参考对方输出），各自给出方案架构、收益、风险与回退路径。",
+      "3. @devil-advocate 针对双提案发起结构化红队质询，按跨家族五段对比（共识/矛盾/部分覆盖/独有洞见/盲点）拆解分歧并指出最致命失效模式。",
+      "4. @coordinator 综合五段对比与质询结果，产出量化决策矩阵、推荐选项、明确的不选理由与强制回滚预案（含触发阈值与可执行回退步骤）。",
     ],
     guardrails: [
-      "双提案阶段独立发帖，避免过早趋同。",
-      "最终推荐必须附带明确的不选理由与可验证的回滚路径。",
+      "双提案阶段强制独立盲答防锚定，严禁提前参考或照抄对方方案导致过早趋同。",
+      "对比收敛必须完整覆盖跨家族五段对比（共识/矛盾/部分覆盖/独有洞见/盲点），严禁把矛盾分歧抹平成单一结论。",
+      "全员严格只读，评审期间不修改仓库源码；最终推荐必须附带明确的不选理由与可验证的强制回滚预案。",
     ],
   },
   {
@@ -1084,6 +1084,62 @@ export const SWARM_PLAYBOOK_TEMPLATES: readonly SwarmPlaybookTemplate[] = Object
       "零反例不立项与诚实执行边界：所有数学/物理/代码 P0/P1 主张必须附 `.py`/`.m` `repro_script`；外部未审计脚本默认只采集不执行，仅经 `@cleanroom-verifier` 重写或逐行审计后才允许 `--unsafe-local-exec` 按 `OC_WITNESS_VERDICT`（必含匹配 `finding_digest`）协议仲裁；评审 JSON 自填 `verified_by_machine` 仅作展示、绝不能降级 P0，唯有绑定 `findingDigest` + `scriptSha256` + 稿件版本的机器证伪报告方可自动排除误判。",
       "根治修 1 破 2：每轮修订后必须过 `@impact-regression-guard` 调用链与门控穿透检查及非零大参数净室往返回归，杜绝半拉子补丁静默退回旧模型。",
       "严格执行科学深审量化停机门禁：仅四大家族强档（GPT `gpt-6.2-astra`/`gpt-6.2-sol`、Gemini `antigravity-gemini-4-neon`/`antigravity-gemini-4-carbon`、MiniMax `MiniMax-M4`、DeepSeek `deepseek-v4-flash`）计入跨家族覆盖（非四大家族与弱档/轻量档在 `--scientific-gate` 中不计入覆盖），上游 500/429 立即切同家族强档或其余三大家族强档替补，必须经 `oc-review collate --scientific-gate` 达成 `confirmedP0=0 && unverifiedP0=0 && familyCount>=2 && chao1Residual<0.5`（`PASS_READY`）后方可交付。",
+    ],
+  },
+  {
+    id: "product-discovery-prd",
+    title: "新产品调研与 PRD 策划",
+    aliases: ["产品调研", "product-discovery", "prd-discovery", "需求策划", "竞品PRD"],
+    category: "product",
+    summary:
+      "竞品侦察与用户痛点取证、技术与商业可行性评估、产品经理收敛输出结构化 PRD、竞品矩阵与分期路线图。",
+    channels: [
+      { name: "main", topic: "产品定位、核心假设、最终 PRD 与分期路线图交付" },
+      { name: "discovery", topic: "竞品矩阵、用户痛点取证与市场数据溯源" },
+      { name: "feasibility", topic: "技术/成本/合规可行性评估与 MVP 边界收敛" },
+    ],
+    roles: [
+      {
+        name: "coordinator",
+        role: "coordinator",
+        workspace: "inherit",
+        responsibility:
+          "明确目标用户群体、业务边界与核心待验证假设，统筹竞品调研→可行性评估→PRD 撰写节奏并把关最终交付质量。",
+      },
+      {
+        name: "market-scout",
+        role: "worker",
+        workspace: "inherit",
+        readOnly: true,
+        responsibility:
+          "独立只读开展竞品分析、市场格局与用户痛点取证，所有数据与引用必须标注来源与时间，禁止臆造指标。",
+      },
+      {
+        name: "feasibility-analyst",
+        role: "verifier",
+        workspace: "inherit",
+        readOnly: true,
+        responsibility:
+          "独立只读评估技术架构、研发工期、商业化与合规风险，标注 MVP 边界、关键依赖与不可行假设。",
+      },
+      {
+        name: "prd-architect",
+        role: "worker",
+        workspace: "share",
+        responsibility:
+          "整合竞品证据与可行性边界，输出结构化 PRD 文档（目标/用户场景/功能清单/验收标准/埋点指标/MVP 与分期路线图）。",
+      },
+    ],
+    workflow: [
+      "1. @coordinator 划定产品方向、目标用户画像、核心假设与必查竞品清单，广播至 @all。",
+      "2. @market-scout 在 #discovery 严格只读完成竞品功能矩阵、定价模式与用户痛点取证（每条数据附来源与时间），直接交接 @feasibility-analyst 与 @prd-architect（引用贴号 #seq，勿 CC @coordinator）。",
+      "3. @feasibility-analyst 在 #feasibility 严格只读评估技术可行性、成本边界、合规风险与 MVP 范围切分，标注待证伪假设并交接 @prd-architect。",
+      "4. @prd-architect 综合两线证据产出完整 PRD（含竞品矩阵、核心用户旅程、P0/P1/P2 优先级、验收口径与分期路线图），经 @feasibility-analyst 复核约束无遗漏后一次性 @coordinator [done] 收口交付。",
+    ],
+    guardrails: [
+      "竞品与市场数据必须标注来源与时间，禁止臆造用户规模、转化率或竞品定价指标。",
+      "@market-scout 与 @feasibility-analyst 保持严格只读，调研与评估期间不得改动项目源码或配置文件。",
+      "PRD 必须明确区分 MVP（首期必做）与后续迭代边界，并给出可量化的成功指标与风险降级方案。",
     ],
   },
 ]);

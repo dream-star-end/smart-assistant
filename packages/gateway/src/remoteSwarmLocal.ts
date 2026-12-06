@@ -14,12 +14,12 @@
  */
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { REMOTE_SWARM_LOCAL_PREFIX } from '@openclaude/protocol'
+import { REMOTE_SWARM_LOCAL_PREFIX, type ExpertTeamPayload } from '@openclaude/protocol'
 import type { AgentDef, AgentsConfig } from '@openclaude/storage'
 import { listClientSessions } from '@openclaude/storage'
 import type { GatewayStreamEvent } from './ccbMessageParser.js'
 import { normalizeSwarmToolName } from './engine/antigravitySwarmWatcher.js'
-import { resolveSlashPlaybookPolicy } from './engine/swarmPlaybookExpand.js'
+import { resolveTurnPlaybookPolicy } from './engine/swarmPlaybookExpand.js'
 import { checkToken } from './auth.js'
 import { probeEnvFacts } from './envProbe.js'
 import { acquireDelegateRemoteLane, releaseDelegateRemoteLaneSession } from './delegateRemoteLane.js'
@@ -545,6 +545,7 @@ export async function prepareRemoteSwarmInboundTurn(input: {
   effectiveModel?: string
   swarmRequested: boolean
   rawUserText?: string
+  expertTeam?: ExpertTeamPayload
   effort?: string
   workspaceCwd: string
   parentAgentId: string
@@ -553,9 +554,11 @@ export async function prepareRemoteSwarmInboundTurn(input: {
 }): Promise<RemoteSwarmRuntime | null> {
   if (input.isRemoteAntigravity && input.effectiveModel && input.swarmRequested) {
     const rt = input.ensureRuntime()
-    const playbookPolicy = input.rawUserText
-      ? resolveSlashPlaybookPolicy(input.rawUserText, getSwarmPlaybook)
-      : null
+    const playbookPolicy = resolveTurnPlaybookPolicy(
+      input.rawUserText,
+      input.expertTeam?.playbookId,
+      getSwarmPlaybook,
+    )
     if (!playbookPolicy) {
       const hydrated = rt.hydrateSessionFromDiskStrict({
         sessionKey: input.sessionKey,

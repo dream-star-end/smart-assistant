@@ -66,6 +66,33 @@ const MY_AGENTS: MarketplaceMyAgent[] = [
     installed: true,
     preset: true,
   },
+  {
+    id: "security-architect",
+    slug: "security-architect",
+    name: "架构与安全审计专家",
+    description: "只读安全与架构体检专家",
+    avatarEmoji: "🛡️",
+    installed: true,
+    preset: true,
+  },
+  {
+    id: "business-research-analyst",
+    slug: "business-research-analyst",
+    name: "商业研报与投研分析师",
+    description: "商业与行业研究专家",
+    avatarEmoji: "📑",
+    installed: true,
+    preset: true,
+  },
+  {
+    id: "product-manager",
+    slug: "product-manager",
+    name: "产品经理专家",
+    description: "结构化产品策划专家",
+    avatarEmoji: "📋",
+    installed: true,
+    preset: true,
+  },
 ];
 
 const MARKET_CARDS: MarketplaceCard[] = [
@@ -214,13 +241,19 @@ describe("ExpertsWorkspaceView", () => {
     expect(await screen.findByTestId("expert-teams-grid")).toBeInTheDocument();
     expect(screen.getByTestId("expert-team-card-team-research")).toBeInTheDocument();
     expect(screen.getByTestId("expert-team-card-team-engineering")).toBeInTheDocument();
-    expect(screen.queryByTestId("expert-category-daily-tools")).not.toBeInTheDocument();
+    expect(screen.getByTestId("expert-team-mode-team-research")).toHaveTextContent("蜂群剧本");
+    expect(screen.getByTestId("expert-team-mode-team-council-review")).toHaveTextContent("圆桌会诊");
+    expect(screen.getByTestId("expert-team-mode-team-office")).toHaveTextContent("专家协作");
+    expect(screen.queryByTestId("expert-category-office-docs")).not.toBeInTheDocument();
     expect(screen.getByTestId("expert-category-research-academic")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("scenario-item-team-research"));
     expect(await screen.findByTestId("expert-detail-view")).toBeInTheDocument();
     expect(screen.getByText("专家团详情")).toBeInTheDocument();
-    expect(screen.getByText("科研论文精读团")).toBeInTheDocument();
+    expect(screen.getByText("多源文献深研与核验团")).toBeInTheDocument();
+    expect(screen.getByTestId("expert-team-detail-mode-badge")).toHaveTextContent("蜂群剧本");
+    expect(screen.getByTestId("expert-team-guardrail-card")).toBeInTheDocument();
+    expect(screen.getByTestId("expert-team-roles-list")).toHaveTextContent("@fact-verifier");
 
     fireEvent.click(screen.getByTestId("expert-summon-button"));
     expect(onSummonExpert).toHaveBeenCalledTimes(1);
@@ -230,6 +263,8 @@ describe("ExpertsWorkspaceView", () => {
         teamPreset: expect.objectContaining({
           id: "team-research",
           collabMode: "swarm",
+          playbookId: "multi-source-lit-verify",
+          executionMode: "swarm_playbook",
         }),
       }),
     );

@@ -342,6 +342,7 @@ export async function applyTeamModePreambleIfActive(opts: {
           autoModelToken: AGENT_MODEL_AUTO,
           cursorEngine,
           teamDelegationActive: true,
+          isAntigravitySwarmActive: Boolean(opts.isAntigravitySwarmActive),
         })
       : ''
     host.log.info('team_mode_turn', {
@@ -367,7 +368,9 @@ export async function applyTeamModePreambleIfActive(opts: {
       collaborators.map(async (m) => [m.id, await readSingleMemberCapabilityHint(m)] as const),
     )
     const hintById = new Map<string, string>(hintEntries)
-    const teamDelegationActive = teamMode && !opts.isAntigravitySwarmActive
+    const isAntigravitySwarmActive = Boolean(opts.isAntigravitySwarmActive)
+    const teamDelegationActive =
+      (teamMode || Boolean(expertTeam.playbookId)) && !isAntigravitySwarmActive
     const expertTeamPreamble = buildExpertTeamPreamble({
       expertTeam,
       leadAgentId: agent.id,
@@ -376,6 +379,7 @@ export async function applyTeamModePreambleIfActive(opts: {
       autoModelToken: AGENT_MODEL_AUTO,
       cursorEngine,
       teamDelegationActive,
+      isAntigravitySwarmActive,
     })
     host.log.info('expert_team_turn', {
       sessionKey,
@@ -404,6 +408,7 @@ export async function prepareSwarmAndTurnPayload(opts: {
   savedMedia: readonly SavedMedia[]
   turnAuthority: TurnExecutionDescriptor | undefined
   swarmCtx: SwarmTurnContext
+  expertTeam?: ExpertTeamPayload
 }) {
   const { host, frame, agent, session, sessionKey, swarmCtx } = opts
   const activeRemoteSwarmRuntime = await prepareRemoteSwarmInboundTurn({
@@ -412,6 +417,7 @@ export async function prepareSwarmAndTurnPayload(opts: {
     effectiveModel: swarmCtx.effectiveModelForSwarm,
     swarmRequested: swarmCtx.swarmRequested,
     rawUserText: opts.rawUserText,
+    ...(opts.expertTeam ? { expertTeam: opts.expertTeam } : {}),
     effort: opts.safeEffortLevel ?? undefined,
     workspaceCwd: session.workspaceCwd || agent.cwd || process.cwd(),
     parentAgentId: agent.id,
@@ -429,6 +435,7 @@ export async function prepareSwarmAndTurnPayload(opts: {
       swarmRequested: swarmCtx.swarmRequested,
       boundSwarmConversationId: swarmCtx.boundSwarmConversationId,
       expectedPlaybookId: session._localSwarmPlaybookId,
+      ...(opts.expertTeam ? { expertTeam: opts.expertTeam } : {}),
       routeAllowedModelsRaw: frame._antigravitySwarmAllowedModels,
       loadLocalCatalogModels: async () => (await getLocalCatalogView()).models,
     })

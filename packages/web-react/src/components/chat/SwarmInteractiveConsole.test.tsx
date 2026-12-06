@@ -262,10 +262,11 @@ describe("SwarmBoardDrawer · 遥测展示与交互式指挥操控台", () => {
   });
 });
 
-describe("Composer · 7 套剧本模板快选弹层（不重复渲染左上角蜂群胶囊）", () => {
-  it("提供 7 套预设剧本（含 scientific-deep-audit），点击填充后自动聚焦并选中 [请填写...] 占位符，开启蜂群模式时不再在左上角重复显示 SwarmModePill", async () => {
-    expect(SWARM_PLAYBOOK_PRESETS).toHaveLength(7);
+describe("Composer · 8 套剧本模板快选弹层（与专家团同源，不重复渲染左上角蜂群胶囊）", () => {
+  it("提供 8 套单源预设剧本（含 scientific-deep-audit 与 product-discovery-prd），展示护栏/模式微徽章，点击填充后自动聚焦并选中占位符", async () => {
+    expect(SWARM_PLAYBOOK_PRESETS).toHaveLength(8);
     expect(SWARM_PLAYBOOK_PRESETS.some((p) => p.id === "scientific-deep-audit")).toBe(true);
+    expect(SWARM_PLAYBOOK_PRESETS.some((p) => p.id === "product-discovery-prd")).toBe(true);
     expect(buildSwarmPlaybookDraft(SWARM_PLAYBOOK_PRESETS[0]!, "实现登录页")).toContain(
       "/swarm-playbook parallel-impl-verify 实现登录页",
     );
@@ -292,13 +293,18 @@ describe("Composer · 7 套剧本模板快选弹层（不重复渲染左上角�
     fireEvent.click(plusBtn);
     fireEvent.click(await screen.findByTestId("composer-menu-swarm-playbooks"));
     const popover = await screen.findByTestId("swarm-playbook-popover");
+    expect(popover).toHaveTextContent("与专家团同源");
     expect(popover).toHaveTextContent("并行实现+验收");
     expect(popover).toHaveTextContent("多源文献深研+核验");
     expect(popover).toHaveTextContent("架构深度体检");
-    expect(popover).toHaveTextContent("多方案评审");
+    expect(popover).toHaveTextContent("多方案对抗与圆桌评审");
     expect(popover).toHaveTextContent("论文写作+盲审+批判修订");
     expect(popover).toHaveTextContent("受控实验循环（防刷分）");
     expect(popover).toHaveTextContent("科研深度审计（四层正交+反例法庭）");
+    expect(popover).toHaveTextContent("新产品调研与 PRD 策划");
+    expect(popover).toHaveTextContent("圆桌会诊");
+    expect(popover).toHaveTextContent("只读守卫");
+    expect(screen.getByTestId("swarm-playbook-option-product-discovery-prd")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("swarm-playbook-option-scientific-deep-audit"));
 

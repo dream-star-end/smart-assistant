@@ -13,13 +13,16 @@ import {
   ANTIGRAVITY_ENGINE_MODELS,
   isAntigravitySwarmMemberModel,
   parseSwarmSlashCommand,
+  type ExpertTeamPayload,
 } from '@openclaude/protocol'
 import { antigravityRoot, antigravitySessionBrainDir } from './antigravityPlatform.js'
 import { syncLocalAntigravitySwarmPlaybookPolicy } from './antigravitySwarmPlaybookGuard.js'
 import {
+  hasSlashPlaybookCommand,
+  renderExpandedSwarmPlaybook,
   replaceSlashBodyInFinalText,
-  resolveSlashPlaybookPolicy,
   resolveSlashPlaybookPrompt,
+  resolveTurnPlaybookPolicy,
   type TrustedSwarmPlaybookPolicy,
 } from './swarmPlaybookExpand.js'
 import {
@@ -437,6 +440,8 @@ export function applyAntigravitySwarmTurnDirective(opts: {
   availableLocalSwarmModels?: readonly string[]
   /** Authoritative remote Antigravity canonical `*-remote` model ids available for this session (OCV5-893). */
   availableRemoteSwarmModels?: readonly string[]
+  /** Sanitized expert team metadata when the turn was launched from an expert team (OCV5-1098). */
+  expertTeam?: ExpertTeamPayload
 }): AntigravitySwarmTurnDirectiveResult {
   const slashSwarm = parseSwarmSlashCommand(opts.rawUserText)
   const viaSlash = Boolean(slashSwarm?.matched)
@@ -449,18 +454,36 @@ export function applyAntigravitySwarmTurnDirective(opts: {
 
   if (swarmRequested) {
     let nextText = opts.finalText
+    const explicitSlashPlaybook = hasSlashPlaybookCommand(opts.rawUserText)
     if (viaSlash && opts.rawUserText) {
-      const playbookPrompt = resolveSlashPlaybookPrompt(
-        opts.rawUserText,
-        listSwarmPlaybooks(),
-        getSwarmPlaybook,
-        { isRemoteAntigravity: opts.isRemoteAntigravity },
-      )
+      const playbookPrompt = explicitSlashPlaybook
+        ? resolveSlashPlaybookPrompt(
+            opts.rawUserText,
+            listSwarmPlaybooks(),
+            getSwarmPlaybook,
+            { isRemoteAntigravity: opts.isRemoteAntigravity },
+          )
+        : null
       const taskBody =
         playbookPrompt ??
         (slashSwarm?.task ||
           '请先了解当前工作区与上下文，并告知我可以如何拆分为并行蜂群任务。')
       nextText = replaceSlashBodyInFinalText(nextText, opts.rawUserText, taskBody)
+    }
+    if (!explicitSlashPlaybook && opts.expertTeam?.playbookId) {
+      const template = getSwarmPlaybook(opts.expertTeam.playbookId)
+      if (template) {
+        const candidateTask = (viaSlash ? slashSwarm?.task : opts.rawUserText)?.trim() ?? ''
+        const effectiveTask =
+          candidateTask ||
+          '请结合当前工作区或附带文档按本剧本评估执行；若目标对象不明确，请先向用户简要确认范围再启动蜂群。'
+        const expanded = renderExpandedSwarmPlaybook(template, effectiveTask, {
+          runtimeMode: opts.isRemoteAntigravity ? 'remote' : 'local',
+        })
+        if (expanded) {
+          nextText = `${expanded.prompt}\n\n${nextText}`
+        }
+      }
     }
     const swarmDirective = buildAntigravitySwarmOnDirective({
       isRemoteAntigravity: opts.isRemoteAntigravity,
@@ -681,12 +704,13 @@ async function resolveNonGhostBoundConversationId(opts: {
 async function resolveLocalSwarmPlaybookPolicyForTurn(opts: {
   isAntigravityTurn: boolean; isRemoteAntigravity: boolean; swarmRequested: boolean
   rawUserText: string; sessionKey: string; antigravityRootDir?: string; expectedPlaybookId?: string
+  expertTeam?: ExpertTeamPayload
 }): Promise<TrustedSwarmPlaybookPolicy | null> {
   if (!opts.isAntigravityTurn || opts.isRemoteAntigravity) return null
   const rootDir = opts.antigravityRootDir ?? antigravityRoot()
   const sessionBrainDir = antigravitySessionBrainDir(rootDir, opts.sessionKey)
-  const resolvedPolicy = opts.swarmRequested && opts.rawUserText
-    ? resolveSlashPlaybookPolicy(opts.rawUserText, getSwarmPlaybook)
+  const resolvedPolicy = opts.swarmRequested
+    ? resolveTurnPlaybookPolicy(opts.rawUserText, opts.expertTeam?.playbookId, getSwarmPlaybook)
     : null
   return syncLocalAntigravitySwarmPlaybookPolicy({
     rootDir, sessionBrainDir, swarmRequested: opts.swarmRequested, resolvedPolicy,
@@ -706,6 +730,7 @@ export async function prepareAntigravitySwarmInboundDirective(opts: {
   antigravityRootDir?: string
   remoteSwarmRootBase?: string
   expectedPlaybookId?: string
+  expertTeam?: ExpertTeamPayload
   routeAllowedModelsRaw: unknown
   loadLocalCatalogModels: () => Promise<readonly { modelId: string; engine: string; available: boolean }[]>
 }): Promise<{
@@ -761,6 +786,7 @@ export async function prepareAntigravitySwarmInboundDirective(opts: {
     liveMonitorNames,
     ...(availableLocalSwarmModels !== undefined ? { availableLocalSwarmModels } : {}),
     ...(availableRemoteSwarmModels !== undefined ? { availableRemoteSwarmModels } : {}),
+    ...(opts.expertTeam ? { expertTeam: opts.expertTeam } : {}),
   })
   const compactionCtx: AntigravitySwarmCompactionContext | undefined =
     opts.isAntigravityTurn && result.mode !== 'none'

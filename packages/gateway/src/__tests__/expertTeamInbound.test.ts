@@ -13,11 +13,21 @@ const { paths, readAgentsConfig, writeAgentsConfig } = await import('@openclaude
 const { listCollaboratorAgents } = await import('../collaboratorAgents.js')
 const { buildExpertTeamPreamble } = await import('../teamMode.js')
 const { extractTurnOptions } = await import('../inbound/precheck.js')
-const { applyTeamModePreambleIfActive, stashSessionTurnState } = await import(
+const { applyTeamModePreambleIfActive, prepareSwarmAndTurnPayload, stashSessionTurnState } = await import(
   '../inbound/turnPreamble.js'
 )
 const { buildLeaderSubmitOptions } = await import('../inbound/finalizeInbound.js')
 const { Gateway } = await import('../server.js')
+const { prepareAntigravitySwarmInboundDirective } = await import(
+  '../engine/antigravitySwarmDirective.js'
+)
+const {
+  clearAllLocalSwarmPlaybookPoliciesForTests,
+  lookupActiveLocalSwarmPlaybookPolicy,
+} = await import('../engine/antigravitySwarmPlaybookGuard.js')
+const { antigravitySessionBrainDir } = await import('../engine/antigravityPlatform.js')
+const { prepareRemoteSwarmInboundTurn } = await import('../remoteSwarmLocal.js')
+const { RemoteSwarmRuntime } = await import('../remoteSwarmRuntime.js')
 
 after(() => rm(home, { recursive: true, force: true }))
 
@@ -368,6 +378,234 @@ describe('expert team inbound prompt injection & non-main collaboration', () => 
     })
     assert.equal((injected.match(/<expert_team_directive\b/g) ?? []).length, 1)
     assert.equal((injected.match(/<\/expert_team_directive>/g) ?? []).length, 1)
+  })
+
+  it('expands authoritative Swarm Playbook SOP and syncs local & remote TrustedSwarmPlaybookPolicy when Antigravity Swarm is active with expertTeam.playbookId', async () => {
+    const agyRoot = await mkdtemp(join(tmpdir(), 'ocv5-expert-playbook-agy-'))
+    const wsDir = await mkdtemp(join(tmpdir(), 'ocv5-expert-playbook-ws-'))
+    try {
+      clearAllLocalSwarmPlaybookPoliciesForTests()
+      const sessionKey = 'agent:coding-assistant:webchat:dm:sess-agy-playbook'
+      const expertTeam = {
+        id: 'team-review',
+        name: '架构深度体检团',
+        leadAgentId: 'coding-assistant',
+        memberSlugs: ['coding-assistant', 'general-assistant'],
+        collabMode: 'swarm' as const,
+        playbookId: 'arch-deep-audit' as const,
+        executionMode: 'swarm_playbook' as const,
+        systemHint: '启用架构深度体检团，全员只读并行审计。',
+      }
+
+      // 1) Antigravity active: applyTeamModePreambleIfActive does NOT inject non-Antigravity fallback notice
+      const host = makeMockHost()
+      const codingAgent = SEEDED_AGENTS.find((a) => a.id === 'coding-assistant')!
+      const afterTeamPreamble = await applyTeamModePreambleIfActive({
+        host: host as never,
+        agent: codingAgent,
+        sessionKey,
+        safeModelForRouting: 'antigravity-gemini-4-neon',
+        teamMode: false,
+        expertTeam,
+        isAntigravitySwarmActive: true,
+        finalText: '请深度审计 packages/gateway 鉴权边界',
+        requireLocalEngines: false,
+        listCollaboratorAgents,
+      })
+      assert.ok(afterTeamPreamble.includes('<expert_team_directive'))
+      assert.ok(!afterTeamPreamble.includes('当前模型以多专家委派模式运行本剧本'))
+
+      // 2) Local Antigravity: activates TrustedSwarmPlaybookPolicy AND expands authoritative SOP (>1200 chars)
+      const localPrepared = await prepareAntigravitySwarmInboundDirective({
+        finalText: afterTeamPreamble,
+        rawUserText: '请深度审计 packages/gateway 鉴权边界',
+        sessionKey,
+        isAntigravityTurn: true,
+        isRemoteAntigravity: false,
+        swarmMode: true,
+        swarmRequested: true,
+        antigravityRootDir: agyRoot,
+        expertTeam,
+        routeAllowedModelsRaw: undefined,
+        loadLocalCatalogModels: async () => [],
+      })
+      assert.equal(localPrepared.result.mode, 'on')
+      assert.ok(localPrepared.result.text.includes('【Swarm 剧本：架构深度体检 (arch-deep-audit)】'))
+      assert.ok(localPrepared.result.text.includes('boundary-auditor'))
+      assert.ok(localPrepared.result.text.includes('security-auditor'))
+      assert.ok(localPrepared.result.text.includes('perf-auditor'))
+      assert.ok(localPrepared.result.text.includes('严禁调用本地不支持的 `swarm{action:"channel"}`'))
+      assert.ok(localPrepared.result.text.length > 1200)
+      assert.equal(localPrepared.compactionCtx?.playbookPolicy?.playbookId, 'arch-deep-audit')
+      assert.equal(localPrepared.compactionCtx?.playbookPolicy?.coordinatorReadOnly, true)
+      assert.equal(localPrepared.compactionCtx?.playbookPolicy?.allWorkersReadOnly, true)
+      const activeLocalPolicy = lookupActiveLocalSwarmPlaybookPolicy(
+        antigravitySessionBrainDir(agyRoot, sessionKey),
+      )
+      assert.equal(activeLocalPolicy?.playbookId, 'arch-deep-audit')
+      assert.equal(activeLocalPolicy?.coordinatorReadOnly, true)
+
+      // 3) Explicit /swarm-playbook overrides expertTeam.playbookId without double expansion
+      const overrideRaw = '/swarm-playbook product-discovery-prd 规划新版知识库产品 PRD'
+      const overridePrepared = await prepareAntigravitySwarmInboundDirective({
+        finalText: overrideRaw,
+        rawUserText: overrideRaw,
+        sessionKey,
+        isAntigravityTurn: true,
+        isRemoteAntigravity: false,
+        swarmMode: true,
+        swarmRequested: true,
+        antigravityRootDir: agyRoot,
+        expertTeam,
+        routeAllowedModelsRaw: undefined,
+        loadLocalCatalogModels: async () => [],
+      })
+      assert.equal(overridePrepared.compactionCtx?.playbookPolicy?.playbookId, 'product-discovery-prd')
+      assert.deepEqual(overridePrepared.compactionCtx?.playbookPolicy?.readOnlyRoles, [
+        'market-scout',
+        'feasibility-analyst',
+      ])
+      assert.ok(overridePrepared.result.text.includes('【Swarm 剧本：新产品调研与 PRD 策划 (product-discovery-prd)】'))
+      assert.ok(!overridePrepared.result.text.includes('【Swarm 剧本：架构深度体检 (arch-deep-audit)】'))
+
+      // 4) Remote Antigravity: prepareRemoteSwarmInboundTurn enforces playbookPolicy + coordinatorReadOnly
+      const remoteSessionKey = 'agent:coding-assistant:webchat:dm:sess-remote-council'
+      const remoteRt = new RemoteSwarmRuntime({ rootBase: agyRoot })
+      try {
+        const councilTeam = {
+          id: 'team-council-review',
+          name: '多方案圆桌评审团',
+          leadAgentId: 'coding-assistant',
+          memberSlugs: ['coding-assistant', 'general-assistant'],
+          collabMode: 'swarm' as const,
+          playbookId: 'multi-option-review' as const,
+          executionMode: 'council' as const,
+          systemHint: '启用多方案对抗与圆桌评审。',
+        }
+        const activeRt = await prepareRemoteSwarmInboundTurn({
+          sessionKey: remoteSessionKey,
+          isRemoteAntigravity: true,
+          effectiveModel: 'antigravity-gemini-4-neon-remote',
+          swarmRequested: true,
+          rawUserText: '评估 PostgreSQL 分库分表 vs 读写分离',
+          expertTeam: councilTeam,
+          workspaceCwd: wsDir,
+          parentAgentId: 'coding-assistant',
+          ensureRuntime: () => remoteRt,
+        })
+        assert.ok(activeRt)
+        assert.equal(remoteRt.isCoordinatorReadOnly(remoteSessionKey), true)
+
+        const remotePrepared = await prepareSwarmAndTurnPayload({
+          host: {
+            ...host,
+            _ensureRemoteSwarmRuntime: () => remoteRt,
+          } as never,
+          frame: { _antigravitySwarmAllowedModels: undefined } as never,
+          agent: codingAgent,
+          session: { workspaceCwd: wsDir } as never,
+          sessionKey: remoteSessionKey,
+          finalText: '评估 PostgreSQL 分库分表 vs 读写分离',
+          rawUserText: '评估 PostgreSQL 分库分表 vs 读写分离',
+          safeEffortLevel: undefined,
+          savedMedia: [],
+          turnAuthority: undefined,
+          swarmCtx: {
+            effectiveModelForSwarm: 'antigravity-gemini-4-neon-remote',
+            isAntigravityTurn: true,
+            isRemoteAntigravity: true,
+            boundSwarmConversationId: undefined,
+            effectiveSwarmMode: true,
+            swarmRequested: true,
+            isAntigravitySwarmActive: true,
+            effectiveCollabMode: 'swarm',
+            teamMode: false,
+          },
+          expertTeam: councilTeam,
+        })
+        assert.equal(remotePrepared.remoteCoordinatorReadOnly, true)
+        assert.ok(remotePrepared.finalText.includes('【Swarm 剧本：多方案对抗与圆桌评审 (multi-option-review)】'))
+        assert.ok(remotePrepared.finalText.includes('双提案独立盲答防锚定'))
+        assert.ok(remotePrepared.finalText.includes('频道规划（远端蜂群可用'))
+      } finally {
+        await remoteRt.shutdownAll()
+      }
+    } finally {
+      clearAllLocalSwarmPlaybookPoliciesForTests()
+      await rm(agyRoot, { recursive: true, force: true })
+      await rm(wsDir, { recursive: true, force: true })
+    }
+  })
+
+  it('smoothly degrades playbookId expert teams on non-Antigravity models and injects council five-section comparison guidance', async () => {
+    const host = makeMockHost()
+    const codingAgent = SEEDED_AGENTS.find((a) => a.id === 'coding-assistant')!
+    const sessionKey = 'agent:coding-assistant:webchat:dm:sess-non-agy-council'
+    const councilTeam = {
+      id: 'team-council-review',
+      name: '多方案圆桌评审团',
+      leadAgentId: 'coding-assistant',
+      memberSlugs: ['coding-assistant', 'research-assistant', 'general-assistant'],
+      collabMode: 'swarm' as const,
+      playbookId: 'multi-option-review' as const,
+      executionMode: 'council' as const,
+      systemHint: '多视角方案评审并给出回滚预案。',
+    }
+
+    // Even if inbound collabMode was 'swarm' on a non-Antigravity model, it degrades cleanly without error
+    const degradedPrompt = await applyTeamModePreambleIfActive({
+      host: host as never,
+      agent: codingAgent,
+      sessionKey,
+      safeModelForRouting: 'glm-5.3-zai',
+      teamMode: false,
+      expertTeam: councilTeam,
+      isAntigravitySwarmActive: false,
+      finalText: '评审新计费架构迁移方案',
+      requireLocalEngines: false,
+      listCollaboratorAgents,
+    })
+
+    assert.ok(degradedPrompt.includes('<expert_team_directive'))
+    assert.ok(degradedPrompt.includes('playbook="multi-option-review"'))
+    assert.ok(degradedPrompt.includes('execution_mode="council"'))
+    assert.ok(degradedPrompt.includes('当前模型以多专家委派模式运行本剧本；切换至 Antigravity 模型可解锁原生并行蜂群与讨论板'))
+    assert.ok(degradedPrompt.includes('delegate_tasks'))
+    assert.ok(degradedPrompt.includes('跨家族并行盲答'))
+    assert.ok(degradedPrompt.includes('共识 / 矛盾 / 部分覆盖 / 独有洞见 / 盲点'))
+    assert.ok(degradedPrompt.includes('强制回滚预案'))
+    assert.ok(degradedPrompt.includes('mode="deliberation"'))
+    assert.ok(degradedPrompt.includes('proposer-conservative'))
+    assert.ok(degradedPrompt.includes('devil-advocate'))
+    assert.ok(degradedPrompt.endsWith('评审新计费架构迁移方案'))
+
+    // Non-Antigravity product-discovery-prd playbook degrades cleanly with read-only role guidance
+    const productPrompt = buildExpertTeamPreamble({
+      expertTeam: {
+        id: 'team-product-discovery',
+        name: '新产品调研与 PRD 团',
+        leadAgentId: 'office-assistant',
+        memberSlugs: ['office-assistant', 'research-assistant'],
+        collabMode: 'team',
+        playbookId: 'product-discovery-prd',
+        executionMode: 'swarm_playbook',
+        systemHint: '竞品调研后收敛 PRD。',
+      },
+      leadAgentId: 'office-assistant',
+      availableCollaborators: SEEDED_AGENTS.filter(
+        (a) => a.id !== 'office-assistant' && a.id !== 'hidden-reviewer',
+      ),
+      memberHint: () => '',
+      autoModelToken: AGENT_MODEL_AUTO,
+      cursorEngine: false,
+      teamDelegationActive: true,
+      isAntigravitySwarmActive: false,
+    })
+    assert.ok(productPrompt.includes('【权威剧本委派展开：新产品调研与 PRD 策划 (product-discovery-prd)】'))
+    assert.ok(productPrompt.includes('当前模型以多专家委派模式运行本剧本；切换至 Antigravity 模型可解锁原生并行蜂群与讨论板'))
+    assert.ok(productPrompt.includes('market-scout'))
+    assert.ok(productPrompt.includes('feasibility-analyst'))
+    assert.ok(productPrompt.includes('prd-architect'))
   })
 })
 
