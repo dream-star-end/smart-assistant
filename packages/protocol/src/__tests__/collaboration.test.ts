@@ -2,11 +2,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  ALLOWED_ADVISOR_MODEL_IDS,
   COLLABORATION_MODES,
   DEFAULT_ADVISOR_MODEL,
   collabConfigVersionOf,
   collabModeToSwarmMode,
   collabModeToTeamMode,
+  isAllowedAdvisorModelId,
   isCollaborationMode,
   normalizeCollabMode,
 } from '../collaboration.js'
@@ -55,4 +57,38 @@ test('collabConfigVersionOf is stable and ignores advisor model outside advisor 
 
 test('DEFAULT_ADVISOR_MODEL points to gpt-6.2-astra', () => {
   assert.equal(DEFAULT_ADVISOR_MODEL, 'gpt-6.2-astra')
+  assert.equal(isAllowedAdvisorModelId(DEFAULT_ADVISOR_MODEL), true)
+})
+
+test('ALLOWED_ADVISOR_MODEL_IDS and isAllowedAdvisorModelId strictly allow only the three strong models', () => {
+  assert.deepEqual(ALLOWED_ADVISOR_MODEL_IDS, [
+    'gpt-6.2-astra',
+    'antigravity-gemini-4-neon',
+    'antigravity-gemini-4-carbon',
+  ])
+  for (const id of ALLOWED_ADVISOR_MODEL_IDS) {
+    assert.equal(isAllowedAdvisorModelId(id), true, id)
+    assert.equal(isAllowedAdvisorModelId(`  ${id}  `), true, `trimmed:${id}`)
+  }
+  for (const rejected of [
+    '',
+    '   ',
+    'gpt-6.2-astra-1m',
+    'gpt-6.2-astra-remote',
+    'gpt-6.2-sol',
+    'gpt-6-luna',
+    'gpt-6-astra',
+    'MiniMax-M3',
+    'MiniMax-M4',
+    'deepseek-v4-flash',
+    'antigravity-gemini-4-hydrogen',
+    'antigravity-gemini-4-neon-remote',
+    'antigravity-gemini-4-carbon-remote',
+    null,
+    undefined,
+    123,
+    {},
+  ]) {
+    assert.equal(isAllowedAdvisorModelId(rejected), false, String(rejected))
+  }
 })

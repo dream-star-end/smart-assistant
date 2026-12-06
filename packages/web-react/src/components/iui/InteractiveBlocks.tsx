@@ -5,6 +5,7 @@
 import { ArrowLeft, ArrowRight, Check, Minus, Plus, RotateCcw, Send, X } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import { cn } from "../../lib/utils";
+import { Select } from "../ui/Select";
 import { chatInteractionUnavailableText, useChatInteraction } from "../tool/context";
 import type { FormField, FormSpec, QuizSpec, RecipeSpec } from "./schema";
 import { Frame, Inline } from "./shell";
@@ -320,13 +321,14 @@ export function FormBlock({ spec, notes, streaming, readOnly, nested }: BlockPro
             <div key={f.id} className={cn("oc-iui-field", isFull && "is-full")}>
               <label htmlFor={fid}>{label}</label>
               {f.kind === "select" ? (
-                <select id={fid} className="oc-iui-select" value={v as string} disabled={locked} onChange={(e) => set(f.id, e.target.value)}>
-                  {f.options.map((o) => (
-                    <option key={o} value={o}>
-                      {o}
-                    </option>
-                  ))}
-                </select>
+                <Select
+                  id={fid}
+                  selectClassName="oc-iui-select"
+                  value={v as string}
+                  disabled={locked}
+                  onValueChange={(next) => set(f.id, next)}
+                  options={f.options.map((o) => ({ value: o, label: o }))}
+                />
               ) : f.kind === "textarea" ? (
                 <textarea
                   id={fid}

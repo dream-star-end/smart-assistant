@@ -3436,7 +3436,8 @@ await check("T38 社区教程真浏览器：公开阅读只读，用户投稿进
   await root.getByRole("button", { name: "手写教程" }).click();
   await root.getByLabel("标题").fill("BROWSER_SUBMITTED_TITLE");
   await root.getByLabel("摘要").fill("这是一份覆盖真实投稿流程和审核状态的完整摘要。");
-  await root.getByLabel("分类").selectOption("research");
+  await root.getByLabel("分类").click();
+  await page.locator('[role="option"][data-value="research"]').click();
   await root.getByLabel("教程正文").fill(
     "# BROWSER_SUBMITTED_BODY\n\n这是足够长的正文，用于验证所有登录用户都可以提交社区教程并进入管理员审核。",
   );

@@ -90,7 +90,7 @@ async function makeGateway(opts?: { settleError?: boolean; billing?: any }) {
   const parent = {
     agentId: 'main',
     _collabModeTurn: 'advisor',
-    _advisorTurn: { advisorModel: 'gpt-6-astra', configVersion: 'v1:advisor:gpt-6-astra' },
+    _advisorTurn: { advisorModel: 'gpt-6.2-astra', configVersion: 'v1:advisor:gpt-6.2-astra' },
     _currentTurnKey: TURN_KEY,
     _currentTurnUserText: 'fix the red test',
     _injectedTurnConstraints: 'keep the public API',
@@ -192,7 +192,7 @@ function headers() {
       turnKey: TURN_KEY,
       turnIndex: 1,
       collabMode: 'advisor',
-      configVersion: 'v1:advisor:gpt-6-astra',
+      configVersion: 'v1:advisor:gpt-6.2-astra',
     })
     writeFileSync(tokenPath(), token)
   }

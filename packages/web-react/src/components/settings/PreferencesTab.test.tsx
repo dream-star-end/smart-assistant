@@ -38,7 +38,8 @@ describe('PreferencesTab · 对话行为', () => {
     )
 
     const select = await screen.findByRole('combobox', { name: '默认模型' })
-    fireEvent.change(select, { target: { value: 'gpt-6.1-sol-1m' } })
+    fireEvent.click(select)
+    fireEvent.click(document.querySelector('[role="option"][data-value="gpt-6.1-sol-1m"]')!)
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('实际总费用不一定只增加 50%')
     expect(onPatch).not.toHaveBeenCalled()
@@ -196,7 +197,7 @@ describe('PreferencesTab · 通知分区', () => {
       />,
     )
     const select = await screen.findByRole('combobox', { name: '默认模型' })
-    expect(select).toHaveValue('cursor-x')
+    expect(select).toHaveAttribute('data-value', 'cursor-x')
   })
 })
 

@@ -328,7 +328,8 @@ describe("FeedbackPage · 响应评分", () => {
     fireEvent.click(screen.getByRole("tab", { name: "响应评分" }));
     expect(await screen.findByText("显式反馈")).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText("差评来源"), { target: { value: "implicit" } });
+    fireEvent.click(screen.getByLabelText("差评来源"));
+    fireEvent.click(document.querySelector('[role="option"][data-value="implicit"]')!);
     expect(await screen.findByText("隐式信号")).toBeInTheDocument();
     expect(screen.queryByText("显式反馈")).not.toBeInTheDocument();
     expect(adminGet).toHaveBeenLastCalledWith(

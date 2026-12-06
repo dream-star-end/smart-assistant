@@ -147,14 +147,14 @@ function collabDoc(over: Record<string, unknown> = {}) {
   return {
     rev: 0,
     defaultMode: 'solo',
-    defaultAdvisorModel: 'gpt-6-astra',
+    defaultAdvisorModel: 'gpt-6.2-astra',
     session: {
       mode: 'solo',
       advisorModel: null,
       configVersion: 'v1:solo:',
       source: 'default',
     },
-    advisorModels: [{ id: 'gpt-6-astra', label: 'GPT-6-Astra', engine: 'codex' }],
+    advisorModels: [{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' }],
     advisorConsultParents: ['ccb'],
     advisorConsultAllowed: true,
     parentEngine: 'ccb',
@@ -194,7 +194,7 @@ function routedFetch(over?: {
         body.mode === 'advisor' || body.mode === 'team' || body.mode === 'swarm'
           ? body.mode
           : 'solo'
-      const advisorModel = mode === 'advisor' ? body.advisorModel || 'gpt-6-astra' : null
+      const advisorModel = mode === 'advisor' ? body.advisorModel || 'gpt-6.2-astra' : null
       collab = collabDoc({
         rev: Number(collab.rev ?? 0) + 1,
         defaultMode: body.asDefault ? mode : collab.defaultMode,

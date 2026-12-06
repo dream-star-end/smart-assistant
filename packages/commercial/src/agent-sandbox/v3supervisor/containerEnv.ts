@@ -143,11 +143,11 @@ export function buildDelegateKnobContainerEnvFromEnv(sourceEnv: NodeJS.ProcessEn
   return out;
 }
 
-/** `OC_ADVISOR_OPEN_ENGINES=<list>` for the container, or null. Only `codex` is a known advisor engine. */
+/** `OC_ADVISOR_OPEN_ENGINES=<list>` for the container, or null. Only `codex` and `antigravity` are known advisor engines. */
 export function advisorOpenEnginesEnv(raw: string | undefined): string | null {
   if (typeof raw !== "string") return null;
   const engines = raw.split(",").map((s) => s.trim()).filter(Boolean);
-  if (engines.length === 0 || engines.some((e) => e !== "codex")) return null;
+  if (engines.length === 0 || engines.some((e) => e !== "codex" && e !== "antigravity")) return null;
   return `OC_ADVISOR_OPEN_ENGINES=${[...new Set(engines)].join(",")}`;
 }
 

@@ -222,8 +222,12 @@ describe('T-01 首屏一次加载即拿到 projects / agents', () => {
     expect(listAgents).toHaveBeenCalledTimes(1)
     // agents 没有被抢跑丢掉:执行者筛选里有具名 agent(jsdom 是窄屏,先展开筛选面板)。
     fireEvent.click(screen.getByRole('button', { name: /^筛选/ }))
-    const assignee = screen.getByLabelText('按执行助手筛选') as HTMLSelectElement
-    expect([...assignee.options].map((o) => o.value)).toContain('agent:coding-assistant')
+    const assignee = screen.getByLabelText('按执行助手筛选')
+    fireEvent.click(assignee)
+    expect(
+      [...document.querySelectorAll('[role="option"]')].map((o) => o.getAttribute('data-value')),
+    ).toContain('agent:coding-assistant')
+    fireEvent.keyDown(assignee, { key: 'Escape' })
     // projects 没有被丢掉:「管理项目」入口第一屏就在(以前要等 60s 对账)。
     await openConfigMenu()
     expect(await screen.findByTestId('project-edit-open')).toBeInTheDocument()
@@ -258,12 +262,13 @@ describe('T-04 默认「进行中」筛选可见、可回到', () => {
     )
     // jsdom 是窄屏:先展开筛选面板。
     fireEvent.click(screen.getByRole('button', { name: '筛选' }))
-    const status = screen.getByLabelText('按状态筛选') as HTMLSelectElement
-    expect(status).toHaveDisplayValue('进行中（默认）')
+    const status = screen.getByLabelText('按状态筛选')
+    expect(status).toHaveTextContent('进行中（默认）')
     expect(screen.queryByRole('button', { name: '清除筛选' })).not.toBeInTheDocument()
     expect(countActiveFilters({ status: ACTIVE_LIST_STATUSES })).toBe(0)
 
-    fireEvent.change(status, { target: { value: '' } })
+    fireEvent.click(status)
+    fireEvent.click(document.querySelector('[role="option"][data-value=""]')!)
     expect(onQueryChange).toHaveBeenLastCalledWith({ status: undefined })
 
     rerender(
@@ -274,7 +279,7 @@ describe('T-04 默认「进行中」筛选可见、可回到', () => {
       </ToastProvider>,
     )
     expect(countActiveFilters({})).toBe(1)
-    expect(screen.getByLabelText('按状态筛选')).toHaveDisplayValue('全部状态（含已完成 / 已取消）')
+    expect(screen.getByLabelText('按状态筛选')).toHaveTextContent('全部状态（含已完成 / 已取消）')
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }))
     expect(onQueryChange).toHaveBeenLastCalledWith({ status: ACTIVE_LIST_STATUSES })
   })
@@ -444,7 +449,7 @@ describe('T-05 / T-06 / T-07 / T-30 单据抽屉', () => {
     expect(within(drawer).getByTestId('inbox-approve')).toBeInTheDocument()
     // 详情载入后自动对齐局部活跃看板项目到 p2，同时不改写全局 URL project 参数
     await waitFor(() => {
-      expect(screen.getByTestId('taskboard-project-select')).toHaveValue('p2')
+      expect(screen.getByTestId('taskboard-project-select')).toHaveAttribute('data-value', 'p2')
     })
     expect(new URLSearchParams(window.location.search).get('project')).toBeNull()
   })
@@ -666,7 +671,8 @@ describe('T-22 护栏设置', () => {
 
     fireEvent.change(concurrent, { target: { value: '4' } })
     fireEvent.change(screen.getByLabelText('连续失败熔断'), { target: { value: '6' } })
-    fireEvent.change(screen.getByLabelText('静默结束'), { target: { value: '23' } })
+    fireEvent.click(screen.getByLabelText('静默结束'))
+    fireEvent.click(document.querySelector('[role="option"][data-value="23"]')!)
     expect(screen.getByTestId('board-settings-quiet-hint')).toHaveTextContent('不设静默时段')
     await act(async () => {
       fireEvent.click(screen.getByTestId('board-settings-save'))
@@ -830,11 +836,13 @@ describe("OCV5-1025 我的任务 4 列视觉与结构回归", () => {
 
       expect(await screen.findByRole("heading", { name: "我的任务" })).toBeInTheDocument();
 
-      const select = (await screen.findByTestId("taskboard-project-select")) as HTMLSelectElement;
-      expect([...select.options].map((o) => o.textContent)).toEqual([
+      const select = await screen.findByTestId("taskboard-project-select");
+      fireEvent.click(select);
+      expect([...document.querySelectorAll('[role="option"]')].map((o) => o.textContent)).toEqual([
         "V5个人版和商业版任务系统",
         "产品文档站",
       ]);
+      fireEvent.keyDown(select, { key: "Escape" });
 
       // 顶栏克制干净：有新建任务、更多菜单，无流水线/护栏按钮
       const toolbar = screen.getByTestId("taskboard-responsive-toolbar");

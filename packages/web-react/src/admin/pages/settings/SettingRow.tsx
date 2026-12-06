@@ -3,11 +3,8 @@ import { useState } from "react";
 import { adminSend, apiErrorMessage } from "../../lib/adminApi";
 import { TimeAgo } from "../../components";
 import { Badge, Button, Input, Switch, Textarea, useConfirm, useToast } from "../../../components/ui";
+import { Select } from "../../../components/ui/Select";
 import type { SettingRow as Row } from "./types";
-
-// 原生 <select> 复用 Input 视觉；enum editor 用它（jsdom 友好、表单语义直接）。
-const FIELD_CLS =
-  "oc-field-control h-10 w-full rounded-lg border border-border px-3.5 text-base md:text-sm text-fg outline-none";
 
 /** 类型/范围徽标文案：number→min..max，enum→枚举值，string_array→max=N 项，boolean→true/false。 */
 function rangeHint(r: Row): string {
@@ -220,22 +217,22 @@ export function SettingRow({ row, onSaved }: { row: Row; onSaved: () => Promise<
     const currentValue = String(draft);
     const currentModelUnavailable =
       kind === "model" && !options.some((option) => option.value === currentValue);
+    const selectOptions = [
+      ...(currentModelUnavailable
+        ? [{ value: currentValue, label: `当前模型不可用（${currentValue}）` }]
+        : []),
+      ...options.map((option) => ({
+        value: option.value,
+        label: `${option.label}（${option.value}）`,
+      })),
+    ];
     editor = (
-      <select
+      <Select
         aria-label={`${row.key} 取值`}
-        className={FIELD_CLS}
-        value={String(draft)}
-        onChange={(e) => setDraft(e.target.value)}
-      >
-        {currentModelUnavailable && (
-          <option value={currentValue}>当前模型不可用（{currentValue}）</option>
-        )}
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}（{option.value}）
-          </option>
-        ))}
-      </select>
+        value={currentValue}
+        onValueChange={(next) => setDraft(next)}
+        options={selectOptions}
+      />
     );
   } else if (kind === "number") {
     editor = (

@@ -107,12 +107,13 @@ describe("MembersTab 成员列表", () => {
     render(<MembersTab auth={auth} callerRole="owner" />);
     await screen.findByText("成员（2）");
     const roleSelect = screen.getByRole("combobox", { name: "角色 · 成员1" });
-    expect(roleSelect.tagName).toBe("SELECT");
-    // ui/Select：自绘箭头 + 触屏 44px 兜底类来自共用 controlSurfaceClass
-    expect(roleSelect).toHaveClass("appearance-none");
-    fireEvent.change(roleSelect, { target: { value: "admin" } });
+    expect(roleSelect).toHaveAttribute("data-oc-select-trigger");
+    // ui/Select：触屏 44px 兜底类与自定义浮层选择
+    expect(roleSelect.className).toContain("[@media(hover:none)]:min-h-11");
+    fireEvent.click(roleSelect);
+    fireEvent.click(document.querySelector('[role="option"][data-value="admin"]')!);
     expect(api.patchOrgMember).toHaveBeenCalledWith(auth, "u1", { org_role: "admin" });
-    expect(screen.getByRole("combobox", { name: "邀请角色" })).toHaveValue("member");
+    expect(screen.getByRole("combobox", { name: "邀请角色" })).toHaveAttribute("data-value", "member");
     // 邀请邮箱此前只有 placeholder：一输入就消失，也不是可访问名（t-762 settings#2）。
     const inviteEmail = screen.getByRole("textbox", { name: "成员邮箱" });
     expect(inviteEmail).toHaveAttribute("placeholder", "成员邮箱");

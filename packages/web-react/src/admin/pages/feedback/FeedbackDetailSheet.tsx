@@ -1,17 +1,7 @@
-import {
-  Check,
-  CheckCircle2,
-  ClipboardList,
-  Code2,
-  MessageSquareText,
-  RotateCcw,
-  Save,
-  Search,
-  Sparkles,
-  X,
-} from "lucide-react";
+import { Check, CheckCircle2, ClipboardList, Code2, MessageSquareText, RotateCcw, Save, Search, Sparkles, X, } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Alert, Badge, Button, IconButton, Input, Sheet, Textarea, useToast } from "../../../components/ui";
+import { Select } from "../../../components/ui/Select";
 import { CopyChip, KeyValue, TimeAgo } from "../../components";
 import { ApiError, adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
 import type { TraceInfo, TraceLookupResp } from "../audit/types";
@@ -388,19 +378,21 @@ export function FeedbackDetailSheet({
                 <label className="flex flex-col gap-1.5 text-meta font-medium text-muted">
                   优先级
                   <div className="flex gap-2">
-                    <select
+                    <Select
                       aria-label="反馈优先级"
+                      inputSize="sm"
+                      className="min-w-0 flex-1"
                       value={priority}
-                      onChange={(event) => setPriority(event.target.value as FeedbackPriority | "")}
+                      onValueChange={(next) => setPriority(next as FeedbackPriority | "")}
                       disabled={busy}
-                      className="oc-field-control h-9 min-w-0 flex-1 rounded-lg border border-border px-2.5 text-meta text-fg outline-none"
-                    >
-                      <option value="">未设置</option>
-                      <option value="low">低</option>
-                      <option value="normal">普通</option>
-                      <option value="high">高</option>
-                      <option value="urgent">紧急</option>
-                    </select>
+                      options={[
+                        { value: "", label: "未设置" },
+                        { value: "low", label: "低" },
+                        { value: "normal", label: "普通" },
+                        { value: "high", label: "高" },
+                        { value: "urgent", label: "紧急" },
+                      ]}
+                    />
                     <Button
                       size="sm"
                       variant="secondary"

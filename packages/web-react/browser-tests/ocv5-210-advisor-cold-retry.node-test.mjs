@@ -32,14 +32,14 @@ function collabDoc(over = {}) {
   return {
     rev: 0,
     defaultMode: "solo",
-    defaultAdvisorModel: "gpt-6-astra",
+    defaultAdvisorModel: "gpt-6.2-astra",
     session: {
       mode: "solo",
       advisorModel: null,
       configVersion: "v1:solo:",
       source: "default",
     },
-    advisorModels: [{ id: "gpt-6-astra", label: "GPT-6-Astra", engine: "codex" }],
+    advisorModels: [{ id: "gpt-6.2-astra", label: "GPT-6-Astra", engine: "codex" }],
     advisorConsultParents: ["ccb"],
     advisorConsultParentReason: PARENT_REASON,
     advisorConsultAllowed: true,
@@ -85,7 +85,7 @@ function startFixture(opts = {}) {
   };
   const models = [
     { id: "glm-5.2", display_name: "GLM-5.2", engine: "ccb", available: true },
-    { id: "gpt-6-astra", display_name: "GPT-6 Astra", engine: "codex", available: true },
+    { id: "gpt-6.2-astra", display_name: "GPT-6 Astra", engine: "codex", available: true },
   ];
 
   const tapeOf = (id) => {
@@ -241,7 +241,7 @@ function startFixture(opts = {}) {
       if (data.sessionId && !sessions.has(data.sessionId)) return json(404, { error: "session not found" });
       const prev = (data.sessionId && sessionCollab.get(data.sessionId)) || defaultCollab;
       const mode = data.mode || "solo";
-      const advisorModel = mode === "advisor" ? data.advisorModel || "gpt-6-astra" : null;
+      const advisorModel = mode === "advisor" ? data.advisorModel || "gpt-6.2-astra" : null;
       const next = collabDoc({
         rev: (prev.rev || 0) + 1,
         defaultMode: data.asDefault ? mode : prev.defaultMode,
@@ -497,7 +497,7 @@ function startFixture(opts = {}) {
               output: JSON.stringify({
                 advice: ADVICE,
                 status: "settled",
-                advisorModel: f.advisorModel || "gpt-6-astra",
+                advisorModel: f.advisorModel || "gpt-6.2-astra",
               }),
             },
           ],
@@ -511,7 +511,7 @@ function startFixture(opts = {}) {
             output: JSON.stringify({
               advice: ADVICE,
               status: "settled",
-              advisorModel: f.advisorModel || "gpt-6-astra",
+              advisorModel: f.advisorModel || "gpt-6.2-astra",
             }),
             _completed: true,
             _clientMessageId: clientMessageId,
@@ -604,9 +604,9 @@ test("cold App loads failed task and Continue keeps its original advisor snapsho
     assert.ok(failedInbound);
     assert.equal(failedInbound.content?.text, RETRY_TEXT);
     assert.equal(failedInbound.collabMode, "advisor");
-    assert.equal(failedInbound.advisorModel, "gpt-6-astra");
+    assert.equal(failedInbound.advisorModel, "gpt-6.2-astra");
     assert.equal(failedInbound.model, "glm-5.2");
-    assert.match(String(failedInbound.collabConfigVersion || ""), /v1:advisor:gpt-6-astra/);
+    assert.match(String(failedInbound.collabConfigVersion || ""), /v1:advisor:gpt-6.2-astra/);
     const sessionId = failedInbound.peer.id;
     assert.equal(await a.page.getByText("正在生成内容").count(), 0);
 
@@ -681,7 +681,7 @@ test("cold App loads failed task and Continue keeps its original advisor snapsho
     assert.notEqual(retried.clientMessageId, failedInbound.clientMessageId);
     assert.equal(retried.model, failedInbound.model);
     assert.equal(retried.collabMode, "advisor");
-    assert.equal(retried.advisorModel, "gpt-6-astra");
+    assert.equal(retried.advisorModel, "gpt-6.2-astra");
     assert.equal(retried.collabConfigVersion, failedInbound.collabConfigVersion);
     assert.notEqual(retried.collabMode, "team");
     assert.deepEqual(a.errors.filter((e) => !/ResizeObserver/.test(e)), []);
@@ -714,8 +714,8 @@ test("cold App refuses to continue with missing exact user payload", {
       _routing: {
         model: "glm-5.2",
         collabMode: "advisor",
-        advisorModel: "gpt-6-astra",
-        collabConfigVersion: "v1:advisor:gpt-6-astra",
+        advisorModel: "gpt-6.2-astra",
+        collabConfigVersion: "v1:advisor:gpt-6.2-astra",
       },
     },
     {

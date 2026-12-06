@@ -8,6 +8,19 @@ export const COLLABORATION_MODES = ['solo', 'advisor', 'team', 'swarm'] as const
 export type CollaborationMode = (typeof COLLABORATION_MODES)[number]
 
 export const DEFAULT_ADVISOR_MODEL = 'gpt-6.2-astra'
+export const ALLOWED_ADVISOR_MODEL_IDS = [
+  'gpt-6.2-astra',
+  'antigravity-gemini-4-neon',
+  'antigravity-gemini-4-carbon',
+] as const
+export type AllowedAdvisorModelId = (typeof ALLOWED_ADVISOR_MODEL_IDS)[number]
+
+export function isAllowedAdvisorModelId(modelId: unknown): modelId is AllowedAdvisorModelId {
+  if (typeof modelId !== 'string') return false
+  const trimmed = modelId.trim()
+  return (ALLOWED_ADVISOR_MODEL_IDS as readonly string[]).includes(trimmed)
+}
+
 export const ADVISOR_AGENT_ID = 'advisor'
 export const HIDDEN_REVIEWER_AGENT_ID = 'hidden-reviewer'
 

@@ -1,22 +1,28 @@
 /** Collaboration config wire types and UI helpers for solo/advisor/team/swarm. */
 import {
   ADVISOR_AGENT_ID,
+  ALLOWED_ADVISOR_MODEL_IDS,
   COLLABORATION_MODES,
   HIDDEN_REVIEWER_AGENT_ID,
   collabModeToSwarmMode,
   collabModeToTeamMode,
+  isAllowedAdvisorModelId,
   isCollaborationMode,
   normalizeCollabMode,
   sanitizeExpertTeamPayload,
+  type AllowedAdvisorModelId,
   type CollaborationMode,
   type ExpertTeamPayload,
 } from "@openclaude/protocol/browser";
 
 export {
+  ALLOWED_ADVISOR_MODEL_IDS,
   COLLABORATION_MODES,
   collabModeToSwarmMode,
   collabModeToTeamMode,
+  isAllowedAdvisorModelId,
   normalizeCollabMode,
+  type AllowedAdvisorModelId,
 };
 
 export type CollabMode = CollaborationMode;
@@ -129,6 +135,28 @@ export function isTopLevelCollabAgent(agentId: string): boolean {
   return Boolean(id) && id !== ADVISOR_AGENT_ID && id !== HIDDEN_REVIEWER_AGENT_ID;
 }
 
+/**
+ * 过滤并按协议白名单顺序排列顾问模型（仅展示三强模型）。
+ * 滚动升级过渡期即使旧网关返回多余型号，前端也只展示白名单内的型号。
+ */
+export function filterAllowedAdvisorModels(
+  models: readonly AdvisorModelOption[] | undefined,
+): AdvisorModelOption[] {
+  if (!Array.isArray(models) || models.length === 0) return [];
+  const byId = new Map<AllowedAdvisorModelId, AdvisorModelOption>();
+  for (const row of models) {
+    const id = typeof row?.id === "string" ? row.id.trim() : "";
+    if (!isAllowedAdvisorModelId(id) || byId.has(id)) continue;
+    byId.set(id, { ...row, id });
+  }
+  const ordered: AdvisorModelOption[] = [];
+  for (const allowedId of ALLOWED_ADVISOR_MODEL_IDS) {
+    const matched = byId.get(allowedId);
+    if (matched) ordered.push(matched);
+  }
+  return ordered;
+}
+
 export function docToUiState(doc: CollaborationConfigDoc): CollabUiState {
   const mode: CollabMode = isCollaborationMode(doc.session.mode) ? doc.session.mode : "solo";
   return {
@@ -137,7 +165,7 @@ export function docToUiState(doc: CollaborationConfigDoc): CollabUiState {
     advisorModel: mode === "advisor" ? doc.session.advisorModel : null,
     configVersion: doc.session.configVersion,
     source: doc.session.source,
-    advisorModels: Array.isArray(doc.advisorModels) ? doc.advisorModels : [],
+    advisorModels: filterAllowedAdvisorModels(doc.advisorModels),
     advisorCatalogResolved: Array.isArray(doc.advisorModels) && !/^catalog unavailable(?::|$)/i.test(doc.advisorUnavailableReason ?? ""),
     advisorUnavailableReason: doc.advisorUnavailableReason,
     advisorConsultParents: Array.isArray(doc.advisorConsultParents) ? doc.advisorConsultParents : [],
@@ -164,10 +192,8 @@ export function isStaleCollabEpoch(started: number, current: number): boolean {
 export function recommendedAdvisorModel(state: CollabUiState): string | null {
   const listed = state.advisorModels;
   if (listed.length === 0) return null;
-  const astra =
-    listed.find((row) => row.id === "gpt-6.2-astra") ??
-    listed.find((row) => row.id === "gpt-6-astra");
-  return (astra ?? listed[0]).id;
+  const preferred = listed.find((row) => row.id === "gpt-6.2-astra");
+  return (preferred ?? listed[0]).id;
 }
 
 /** PUT body: asDefault is included only when explicitly true; omitting sessionId is only for default writes. */

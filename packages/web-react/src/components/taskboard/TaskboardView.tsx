@@ -1,66 +1,17 @@
-import {
-  ArrowLeft,
-  BarChart3,
-  CalendarRange,
-  Check,
-  Clock,
-  FolderCog,
-  FolderKanban,
-  FolderPlus,
-  Kanban,
-  Library,
-  List,
-  MoreHorizontal,
-  Play,
-  Plus,
-  RotateCcw,
-  Search,
-  ShieldAlert,
-  Square,
-  Workflow,
-  X,
-  Zap,
-} from "lucide-react";
+import { ArrowLeft, BarChart3, CalendarRange, Check, Clock, FolderCog, FolderKanban, FolderPlus, Kanban, Library, List, MoreHorizontal, Play, Plus, RotateCcw, Search, ShieldAlert, Square, Workflow, X, Zap, } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BoardViewParam } from "../../hooks/useAppRoute";
 import { useMdViewport } from "../../hooks/useMdViewport";
 import { AuthEpochStaleError, api } from "../../lib/api";
 import type { ProductFeatureId } from "../../lib/productCapabilities";
 import {
-  type Project,
-  TICKET_PRIORITIES,
-  type Ticket,
-  type TicketPriority,
-  type TicketType,
-  readLastProjectId,
-  taskboardApi,
-  taskboardErrorMessage,
-  writeLastProjectId,
-} from "../../lib/taskboard";
+  type Project, TICKET_PRIORITIES, type Ticket, type TicketPriority, type TicketType, readLastProjectId, taskboardApi, taskboardErrorMessage, writeLastProjectId, } from "../../lib/taskboard";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { jobStatus } from "../manage/CronPanel";
 import {
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  EmptyState,
-  Field,
-  IconButton,
-  Input,
-  ListSkeleton,
-  Modal,
-  Select,
-  Switch,
-  Tabs,
-  useConfirm,
-  usePrompt,
-  useToast,
-} from "../ui";
+  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Field, IconButton, Input, ListSkeleton, Modal, Switch, Tabs, useConfirm, usePrompt, useToast } from "../ui";
+import { Select } from "../ui/Select";
 import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
 import { BoardColumns } from "./BoardColumns";
 import { BoardSettingsPanel } from "./BoardSettingsPanel";
@@ -1197,6 +1148,7 @@ export function TaskboardView({
                     ? `${currentProject.name} (${currentProject.key})`
                     : currentProject?.key
                 }
+                variant="ghost"
                 inputSize="sm"
                 value={activeBoardProjectId ?? ""}
                 onValueChange={handleSelectProject}

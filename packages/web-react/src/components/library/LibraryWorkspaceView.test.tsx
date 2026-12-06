@@ -751,7 +751,8 @@ describe("LibraryWorkspaceView", () => {
 
     // Filter by specific project -> sends projectId=proj-1 and filters list
     const projectSelect = screen.getByTestId("library-project-filter");
-    fireEvent.change(projectSelect, { target: { value: "proj-1" } });
+    fireEvent.click(projectSelect);
+    fireEvent.click(document.querySelector('[role="option"][data-value="proj-1"]')!);
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         expect.stringContaining("projectId=proj-1"),
@@ -763,7 +764,8 @@ describe("LibraryWorkspaceView", () => {
     expect(screen.getByTestId("library-total-badge")).toHaveTextContent("1");
 
     // Filter by unassigned -> sends projectId=none
-    fireEvent.change(projectSelect, { target: { value: "none" } });
+    fireEvent.click(projectSelect);
+    fireEvent.click(document.querySelector('[role="option"][data-value="none"]')!);
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         expect.stringContaining("projectId=none"),
@@ -812,7 +814,8 @@ describe("LibraryWorkspaceView", () => {
       expect(within(imgRow).getByTestId("library-asset-project-badge")).toHaveTextContent("自拉项目A");
     });
     const projectSelect = screen.getByTestId("library-project-filter");
-    expect(within(projectSelect).getByRole("option", { name: "自拉项目A" })).toBeInTheDocument();
+    fireEvent.click(projectSelect);
+    expect(screen.getByRole("option", { name: "自拉项目A" })).toBeInTheDocument();
   });
 
   test("W2A-2: preview modal signs fresh URL on open, auto-resigns on <img>/<video>/<audio> error, and caps retries", async () => {
@@ -1142,9 +1145,8 @@ describe("LibraryWorkspaceView", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "选择 dashboard.tsx" }));
     expect(within(batchBar).getByTestId("library-batch-count")).toHaveTextContent("已选 2 项");
 
-    fireEvent.change(within(batchBar).getByTestId("library-batch-project-select"), {
-      target: { value: "proj-2" },
-    });
+    fireEvent.click(within(batchBar).getByTestId("library-batch-project-select"));
+    fireEvent.click(document.querySelector('[role="option"][data-value="proj-2"]')!);
     fireEvent.click(within(batchBar).getByRole("button", { name: "应用归属" }));
 
     await waitFor(() => {
@@ -1173,9 +1175,8 @@ describe("LibraryWorkspaceView", () => {
     fireEvent.click(within(batchBar).getByRole("checkbox", { name: "全选当前" }));
     expect(within(batchBar).getByTestId("library-batch-count")).toHaveTextContent("已选 1 项");
 
-    fireEvent.change(within(batchBar).getByTestId("library-batch-project-select"), {
-      target: { value: "none" },
-    });
+    fireEvent.click(within(batchBar).getByTestId("library-batch-project-select"));
+    fireEvent.click(document.querySelector('[role="option"][data-value="none"]')!);
     fireEvent.click(within(batchBar).getByRole("button", { name: "应用归属" }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(

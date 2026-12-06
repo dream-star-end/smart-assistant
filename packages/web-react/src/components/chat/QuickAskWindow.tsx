@@ -40,7 +40,7 @@ import { cn } from "../../lib/utils";
 import { altKeyLabel, modKeyLabel } from "../ChatHeader";
 import { MessageList } from "../MessageRenderer";
 import { modelLabel } from "../ModelSelector";
-import { parseModelDisplayMeta } from "../ModelSelectorExtras";
+import { parseModelDisplayMeta } from "../../lib/modelDisplayMeta";
 import { ChatInteractionContext, type ChatInteraction } from "../tool/context";
 import {
   DropdownMenu,

@@ -564,13 +564,17 @@ describe("CommunityPublishModal 统一发布面板", () => {
     await waitFor(() => expect(getPublicModels).toHaveBeenCalled());
 
     const importSelect = screen.getByLabelText("从本地私用专家一键导入");
-    fireEvent.change(importSelect, { target: { value: "arch-reviewer" } });
+    fireEvent.click(importSelect);
+    fireEvent.click(document.querySelector('[role="option"][data-value="arch-reviewer"]')!);
 
     await waitFor(() => expect(getAgentPersona).toHaveBeenCalledWith(auth, "arch-reviewer"));
-    expect(screen.getByDisplayValue("1.0.3")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("你是严谨的架构评审专家，输出结构化结论。")).toBeInTheDocument();
+    expect(await screen.findByDisplayValue("1.0.3")).toBeInTheDocument();
+    expect(
+      await screen.findByDisplayValue("你是严谨的架构评审专家，输出结构化结论。"),
+    ).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText("社区分类"), { target: { value: "coding-dev" } });
+    fireEvent.click(screen.getByLabelText("社区分类"));
+    fireEvent.click(document.querySelector('[role="option"][data-value="coding-dev"]')!);
     fireEvent.change(screen.getByLabelText(/适用场景/), {
       target: { value: "评审微服务拆分方案与数据库变更风险\n为重构 PR 提供架构边界检查清单" },
     });
@@ -639,13 +643,19 @@ describe("CommunityPublishModal 统一发布面板", () => {
       </ToastProvider>,
     );
 
-    const skillSelect = screen.getByLabelText("从本地自建技能一键导入") as HTMLSelectElement;
-    expect(Array.from(skillSelect.options).map((o) => o.value)).not.toContain("readonly-hub-skill");
+    const skillSelect = screen.getByLabelText("从本地自建技能一键导入");
+    fireEvent.click(skillSelect);
+    expect(
+      Array.from(document.querySelectorAll('[role="option"]')).map((o) =>
+        o.getAttribute("data-value"),
+      ),
+    ).not.toContain("readonly-hub-skill");
 
-    fireEvent.change(skillSelect, { target: { value: "weekly-digest" } });
+    fireEvent.click(document.querySelector('[role="option"][data-value="weekly-digest"]')!);
     await waitFor(() => expect(getSkill).toHaveBeenCalledWith(auth, "weekly-digest"));
 
-    fireEvent.change(screen.getByLabelText("社区分类"), { target: { value: "office-docs" } });
+    fireEvent.click(screen.getByLabelText("社区分类"));
+    fireEvent.click(document.querySelector('[role="option"][data-value="office-docs"]')!);
     fireEvent.change(screen.getByLabelText(/适用场景/), {
       target: { value: "将团队本周 Git 提交与会议要点整理为结构化周报" },
     });
@@ -721,7 +731,8 @@ describe("CommunityPublishModal 统一发布面板", () => {
     expect(manualDetails).toHaveAttribute("open");
 
     fireEvent.click(screen.getByRole("button", { name: "填入标准示例模板" }));
-    fireEvent.change(screen.getByLabelText("社区分类"), { target: { value: "daily-tools" } });
+    fireEvent.click(screen.getByLabelText("社区分类"));
+    fireEvent.click(document.querySelector('[role="option"][data-value="daily-tools"]')!);
     fireEvent.change(screen.getByLabelText(/适用场景/), {
       target: { value: "通过静态令牌对接公司内部 REST API 查询业务资源" },
     });

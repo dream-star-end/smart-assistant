@@ -92,9 +92,9 @@ test("actual App new-session advisor/team send materializes session before colla
         body = {
           rev: 0,
           defaultMode: "solo",
-          defaultAdvisorModel: "gpt-6-astra",
+          defaultAdvisorModel: "gpt-6.2-astra",
           session: { mode: "solo", advisorModel: null, configVersion: "v1:solo:", source: "default" },
-          advisorModels: [{ id: "gpt-6-astra", label: "GPT-6-Astra", engine: "codex" }],
+          advisorModels: [{ id: "gpt-6.2-astra", label: "GPT-6-Astra", engine: "codex" }],
           advisorConsultParents: ["ccb"],
           advisorConsultParentReason: "一期仅 CCB 主会话可咨询顾问。",
         };
@@ -114,7 +114,7 @@ test("actual App new-session advisor/team send materializes session before colla
               configVersion: data.mode === "advisor" ? `v1:advisor:${data.advisorModel}` : `v1:${data.mode}:`,
               source: "session",
             },
-            advisorModels: [{ id: "gpt-6-astra", label: "GPT-6-Astra", engine: "codex" }],
+            advisorModels: [{ id: "gpt-6.2-astra", label: "GPT-6-Astra", engine: "codex" }],
             advisorConsultParents: ["ccb"],
             advisorConsultAllowed: true,
             parentEngine: "ccb",

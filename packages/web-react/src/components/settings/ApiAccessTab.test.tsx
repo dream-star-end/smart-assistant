@@ -870,10 +870,11 @@ describe("ApiKeyUsagePanel · 消耗统计", () => {
     await waitFor(() => expect(api.getApiKeyUsage).toHaveBeenCalledWith(auth, "24h", undefined));
 
     const select = screen.getByRole("combobox", { name: "按密钥过滤" });
-    expect(within(select).getByRole("option", { name: "全部密钥" })).toBeInTheDocument();
-    expect(within(select).getByRole("option", { name: "my-cli" })).toBeInTheDocument();
-    expect(within(select).getByRole("option", { name: "paused(已禁用)" })).toBeInTheDocument();
-    fireEvent.change(select, { target: { value: "11" } });
+    fireEvent.click(select);
+    expect(screen.getByRole("option", { name: "全部密钥" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "my-cli" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "paused(已禁用)" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("option", { name: "my-cli" }));
     await waitFor(() => expect(api.getApiKeyUsage).toHaveBeenCalledWith(auth, "24h", "11"));
   });
 
@@ -985,9 +986,8 @@ describe("ApiKeyUsagePanel · 消耗统计", () => {
     expect(staleSignal?.aborted).toBe(false);
 
     // 第一次 loadMore 仍在途时切换到 key 11:旧请求被 abort,新筛选加载后按钮可点。
-    fireEvent.change(screen.getByRole("combobox", { name: "按密钥过滤" }), {
-      target: { value: "11" },
-    });
+    fireEvent.click(screen.getByRole("combobox", { name: "按密钥过滤" }));
+    fireEvent.click(document.querySelector('[role="option"][data-value="11"]')!);
     await waitFor(() => expect(api.getApiKeyUsage).toHaveBeenCalledWith(auth, "7d", "11"));
     expect(staleSignal?.aborted).toBe(true);
     await waitFor(() => expect(screen.getByTestId("recent-load-more")).toBeEnabled());
@@ -1080,9 +1080,8 @@ describe("ApiKeyAuditPanel · 请求审计", () => {
     expect(url.searchParams.get("errors_only")).toBe("1");
 
     // key 筛选也进查询串。
-    fireEvent.change(screen.getByRole("combobox", { name: "审计按密钥过滤" }), {
-      target: { value: "11" },
-    });
+    fireEvent.click(screen.getByRole("combobox", { name: "审计按密钥过滤" }));
+    fireEvent.click(document.querySelector('[role="option"][data-value="11"]')!);
     await waitFor(() => expect(countFetch("/api/me/api-keys/messages")).toBe(3));
     url = new URL(lastFetch("/api/me/api-keys/messages"), "https://x.example");
     expect(url.searchParams.get("key_id")).toBe("11");
@@ -1227,16 +1226,14 @@ describe("ApiKeyAuditPanel · 请求审计", () => {
         }),
       );
     });
-    fireEvent.change(screen.getByRole("combobox", { name: "审计按密钥过滤" }), {
-      target: { value: "11" },
-    });
+    fireEvent.click(screen.getByRole("combobox", { name: "审计按密钥过滤" }));
+    fireEvent.click(document.querySelector('[role="option"][data-value="11"]')!);
     expect(await screen.findByText("key11 首屏")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("audit-load-more"));
     await waitFor(() => expect(screen.getByTestId("audit-load-more")).toBeDisabled());
 
-    fireEvent.change(screen.getByRole("combobox", { name: "审计按密钥过滤" }), {
-      target: { value: "12" },
-    });
+    fireEvent.click(screen.getByRole("combobox", { name: "审计按密钥过滤" }));
+    fireEvent.click(document.querySelector('[role="option"][data-value="12"]')!);
     expect(await screen.findByText("key12 首屏")).toBeInTheDocument();
 
     rejectStaleMore(new Error("stale network failure"));

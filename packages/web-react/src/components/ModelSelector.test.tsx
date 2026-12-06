@@ -1653,7 +1653,9 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     const onSelectAdvisorModel = vi.fn()
     const onCollabAsDefaultChange = vi.fn()
     const advisorModels = [
-      { id: 'gpt-6-astra', label: 'GPT-6-Astra', engine: 'codex' },
+      { id: 'antigravity-gemini-4-carbon', label: 'Gemini 4 Carbon', engine: 'antigravity' },
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' },
+      { id: 'antigravity-gemini-4-neon', label: 'Gemini 4 Neon', engine: 'antigravity' },
       { id: 'kimi-k2.7-code', label: 'Kimi', engine: 'ccb' },
     ]
     const { rerender } = render(
@@ -1731,9 +1733,48 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     )
     expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('顾问')
     expect(screen.getByText(/MiniMax-M3 当前不可用/)).toBeInTheDocument()
-    const select = screen.getByLabelText('选择顾问型号') as HTMLSelectElement
-    expect(select.value).toBe('')
+    const select = screen.getByRole('combobox', { name: '选择顾问型号' })
+    expect(select).toHaveAttribute('data-value', '')
+    expect(select).toHaveTextContent('请重新选择顾问型号')
     expect(onSelectAdvisorModel).not.toHaveBeenCalled()
+
+    // 展开自定义顾问选择器：仅呈现三强模型（按白名单顺序）+ 能力定位副标题 + 引擎微标签，且选择不误关外层面板
+    fireEvent.click(select)
+    const options = screen.getAllByRole('option')
+    expect(options.map((o) => o.getAttribute('data-value'))).toEqual([
+      'gpt-6.2-astra',
+      'antigravity-gemini-4-neon',
+      'antigravity-gemini-4-carbon',
+    ])
+    expect(screen.getByText('深度审校 · 严苛排错')).toBeInTheDocument()
+    expect(screen.getByText('综合主力 · 均衡建议')).toBeInTheDocument()
+    expect(screen.getByText('重架构方案 · 高阶推理')).toBeInTheDocument()
+    expect(screen.queryByText(/Kimi/)).toBeNull()
+
+    fireEvent.pointerDown(options[2]!)
+    fireEvent.click(options[2]!)
+    expect(onSelectAdvisorModel).toHaveBeenCalledWith('antigravity-gemini-4-carbon')
+    expect(screen.getByTestId('model-picker-collab-section')).toBeInTheDocument()
+
+    // 已选顾问在触发器上显示干净名称，不带括号引擎后缀
+    rerender(
+      <ModelSelector
+        models={SWARM_MODELS}
+        selectedId="claude-opus-5.5"
+        onSelect={() => {}}
+        collabMode="advisor"
+        onSelectCollabMode={onSelectCollabMode}
+        advisorModels={advisorModels}
+        advisorModel="gpt-6.2-astra"
+        onSelectAdvisorModel={onSelectAdvisorModel}
+        collabAsDefault={false}
+        onCollabAsDefaultChange={onCollabAsDefaultChange}
+        swarmSupported={false}
+      />,
+    )
+    const selectedTrigger = screen.getByRole('combobox', { name: '选择顾问型号' })
+    expect(selectedTrigger).toHaveTextContent('GPT-6.2-Astra')
+    expect(selectedTrigger.textContent).not.toMatch(/（codex）|\(codex\)/i)
 
     // 切到支持蜂群的 Antigravity 模型后蜂群按钮可点击
     rerender(
@@ -1768,7 +1809,7 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
           onSelect={() => {}}
           collabMode="solo"
           onSelectCollabMode={onSelectCollabMode}
-          advisorModels={[{ id: 'gpt-6-astra', label: 'GPT-6-Astra', engine: 'codex' }]}
+          advisorModels={[{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' }]}
           collabAsDefault={false}
           onCollabAsDefaultChange={() => {}}
           swarmSupported
