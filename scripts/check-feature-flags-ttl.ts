@@ -5,8 +5,9 @@
  *   1. Schema & field integrity (`schema: 1`, unique `UPPER_SNAKE_CASE` names, `owner`,
  *      valid ISO `createdAt`, `permanent` boolean, required `expireAt >= createdAt` when
  *      `permanent === false`, non-empty `description` justification).
- *   2. Unregistered `OC_FLAG_*` scan across `packages/<pkg>/src/**` production TS/TSX files
- *      (any new `OC_FLAG_*` constant in production code must be registered).
+ *   2. Unregistered flag scan across `packages/<pkg>/src/**` production TS/TSX files
+ *      covering both `OC_FLAG_*` constants and `process.env.OC_*_(ENABLED|SHADOW|FLAG)`
+ *      production switches (any new switch in production code must be registered).
  *   3. Expired flag detection (`permanent === false && expireAt < today`):
  *      - Prints a structured cleanup debt checklist (`WARNING` by default, rc=0 so weekly GC can clean).
  *      - With `--fail-on-expired`, emits `[GATE-ERROR] FEATURE-FLAG-EXPIRED` and exits 1.
@@ -62,7 +63,8 @@ export interface UnregisteredFlag {
 
 const FLAG_NAME_RE = /^[A-Z][A-Z0-9_]{2,80}$/
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
-const OC_FLAG_SCAN_RE = /\b(OC_FLAG_[A-Z0-9_]+)\b/g
+const OC_FLAG_SCAN_RE =
+  /\b(OC_FLAG_[A-Z0-9_]+)\b|process\.env\.(OC_[A-Z0-9_]+_(?:ENABLED|SHADOW|FLAG))\b/g
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'dist-types', 'build', '__tests__', '__smoke__', 'generated'])
 
 function parseIsoDateMs(dateStr: string): number {
@@ -212,7 +214,7 @@ export function scanUnregisteredOcFlags(
         const lines = readFileSync(path.join(root, next), 'utf8').split('\n')
         for (let i = 0; i < lines.length; i++) {
           for (const m of lines[i]!.matchAll(OC_FLAG_SCAN_RE)) {
-            const flag = m[1]!
+            const flag = m[1] ?? m[2]!
             if (!registeredNames.has(flag) && !seen.has(flag)) {
               seen.add(flag)
               found.push({ name: flag, file: next, line: i + 1 })

@@ -76,9 +76,13 @@ describe('check-dead-code-weekly import/export AST & entrypoint exclusions', () 
       'export function runTask(): number { return 7 }\nexport interface UnusedConfig { flag: boolean }\n',
     )
 
+    // Deprecated empty package without src/ (e.g. packages/web) must not appear as an empty slot
+    put('packages/web/package.json', JSON.stringify({ name: '@openclaude/web' }, null, 2))
+
     // Direct programmatic check
     const report = analyzeDeadCode(dir)
     assert.equal(report.schemaVersion, 1)
+    assert.equal(report.byPackage.web, undefined)
     assert.deepEqual(
       report.orphanFiles.map((o) => o.file),
       ['packages/core/src/totallyOrphan.ts'],
