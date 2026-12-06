@@ -25,6 +25,6 @@ export const BRAND: Brand = {
     '能思考、会执行、交付真实成果的全能 Agent 工作台。你只管说清目标，从简负责把过程推进到结果。',
   company: '江西启序智能科技有限公司',
   companyShort: '启序智能',
-  icp: '备案信息更新中',
+  icp: '赣ICP备2026024567号-1',
   year: 2026,
 }

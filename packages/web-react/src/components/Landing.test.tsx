@@ -225,9 +225,8 @@ describe('从简 Landing 页脚', () => {
   })
 
   test('真实备案号渲染为工信部备案系统外链', () => {
-    BRAND.icp = '赣ICP备2026123456号-1'
     render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
-    const link = screen.getByRole('link', { name: '赣ICP备2026123456号-1' })
+    const link = screen.getByRole('link', { name: '赣ICP备2026024567号-1' })
     expect(link).toHaveAttribute('href', 'https://beian.miit.gov.cn/')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noreferrer')
