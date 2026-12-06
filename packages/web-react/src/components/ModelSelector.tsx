@@ -356,9 +356,10 @@ export function ModelSelector({
           ? 'oc-btn-tactile oc-spring-press flex h-9 min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full border border-border/70 bg-bg/70 px-2 text-caption font-medium text-fg outline-none sm:gap-1.5 sm:px-2.5 sm:text-meta [@media(hover:none)]:min-h-11 hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface'
           : 'oc-btn-tactile oc-spring-press flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-surface/85 px-3 py-1 text-section font-medium text-fg shadow-xs outline-none sm:min-h-10 sm:rounded-lg sm:border-border/60 sm:bg-surface/65 sm:px-2.5 sm:py-1.5 [@media(hover:none)]:min-h-11 hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
         'disabled:pointer-events-none disabled:opacity-50',
-        sheetOpen && 'border-accent/45 bg-surface shadow-soft',
+        sheetOpen && 'border-border-strong bg-surface shadow-soft',
         swarmActive && 'oc-model-trigger-swarm',
-        (teamActive || advisorActive) && 'border-accent/30 bg-accent-soft/45',
+        (teamActive || advisorActive) &&
+          'border-fg/15 bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-fg/18 dark:bg-fg/[0.06]',
       )}
     >
       {loading ? (
@@ -441,7 +442,7 @@ export function ModelSelector({
             <span
               data-testid="model-trigger-swarm-badge"
               className={cn(
-                'oc-badge-craft shrink-0 items-center rounded-full bg-accent/14 px-1.5 py-0.5 text-micro font-semibold leading-none text-accent',
+                'oc-badge-craft shrink-0 items-center rounded-full bg-fg/[0.065] px-1.5 py-0.5 text-micro font-medium leading-none text-fg/80 dark:bg-fg/[0.11] dark:text-fg/85',
                 isComposer ? 'hidden sm:inline-flex' : 'inline-flex',
               )}
             >
@@ -452,7 +453,7 @@ export function ModelSelector({
             <span
               data-testid="model-trigger-collab-badge"
               className={cn(
-                'oc-badge-craft shrink-0 items-center rounded-full bg-accent/14 px-1.5 py-0.5 text-micro font-semibold leading-none text-accent',
+                'oc-badge-craft shrink-0 items-center rounded-full bg-fg/[0.065] px-1.5 py-0.5 text-micro font-medium leading-none text-fg/80 dark:bg-fg/[0.11] dark:text-fg/85',
                 isComposer ? 'hidden sm:inline-flex' : 'inline-flex',
               )}
             >
@@ -463,7 +464,7 @@ export function ModelSelector({
             <span
               data-testid="model-trigger-collab-badge"
               className={cn(
-                'oc-badge-craft shrink-0 items-center rounded-full bg-accent/14 px-1.5 py-0.5 text-micro font-semibold leading-none text-accent',
+                'oc-badge-craft shrink-0 items-center rounded-full bg-fg/[0.065] px-1.5 py-0.5 text-micro font-medium leading-none text-fg/80 dark:bg-fg/[0.11] dark:text-fg/85',
                 isComposer ? 'hidden sm:inline-flex' : 'inline-flex',
               )}
             >
@@ -486,7 +487,7 @@ export function ModelSelector({
       <CostMark
         model={selected}
         multiplier={triggerCostMultiplier}
-        className={cn(isComposer && 'hidden sm:inline', activeCollabBadgeMode && 'text-accent/80')}
+        className={cn(isComposer && 'hidden sm:inline')}
       />
       <PromoBadge label={selectedPromo} className="hidden sm:inline-flex" />
       <ChevronDown
@@ -494,8 +495,7 @@ export function ModelSelector({
         strokeWidth={1.75}
         className={cn(
           'shrink-0 text-faint transition-transform duration-200 ease-spring',
-          activeCollabBadgeMode && 'text-accent/75',
-          sheetOpen && 'rotate-180 text-accent',
+          sheetOpen && 'rotate-180 text-fg',
         )}
       />
     </button>

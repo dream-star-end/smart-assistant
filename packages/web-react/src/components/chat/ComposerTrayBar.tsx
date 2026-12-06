@@ -9,8 +9,9 @@ import {
 
 const TONE_ICON_BADGE_CLASS: Record<ComposerTrayTone, string> = {
   neutral: "bg-fg/[0.055] text-muted ring-fg/[0.08] dark:bg-fg/[0.08] dark:ring-fg/[0.12]",
-  accent: "bg-accent/10 text-accent ring-accent/15 dark:bg-accent/16 dark:ring-accent/24",
-  info: "bg-info/10 text-info ring-info/15 dark:bg-info/16 dark:ring-info/24",
+  accent:
+    "bg-surface text-fg ring-fg/[0.09] shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:bg-elevated dark:text-fg dark:ring-fg/[0.14]",
+  info: "bg-surface text-muted ring-fg/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:bg-elevated dark:text-fg/85 dark:ring-fg/[0.12]",
   warning: "bg-warning/10 text-warning ring-warning/18 dark:bg-warning/16 dark:ring-warning/25",
   danger: "bg-danger/10 text-danger ring-danger/18 dark:bg-danger/16 dark:ring-danger/25",
 };
@@ -19,9 +20,8 @@ const TONE_ACTION_CLASS: Record<ComposerTrayTone, string> = {
   neutral:
     "border-border bg-surface/95 text-muted shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:border-border-strong hover:bg-surface hover:text-fg dark:bg-elevated/90 dark:hover:bg-elevated",
   accent:
-    "border-accent/20 bg-surface/95 text-accent shadow-[0_1px_2px_rgba(11,102,195,0.06)] hover:border-accent/35 hover:bg-surface dark:border-accent/26 dark:bg-elevated/90 dark:hover:border-accent/42 dark:hover:bg-elevated",
-  info:
-    "border-info/20 bg-surface/95 text-info shadow-[0_1px_2px_rgba(11,102,195,0.06)] hover:border-info/35 hover:bg-surface dark:border-info/26 dark:bg-elevated/90 dark:hover:border-info/42 dark:hover:bg-elevated",
+    "border-border bg-surface text-fg/85 shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:border-border-strong hover:bg-surface hover:text-fg dark:border-fg/[0.12] dark:bg-elevated/95 dark:text-fg/90 dark:hover:border-fg/[0.2] dark:hover:bg-elevated",
+  info: "border-border bg-surface text-muted shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:border-border-strong hover:bg-surface hover:text-fg dark:border-fg/[0.12] dark:bg-elevated/95 dark:text-fg/85 dark:hover:border-fg/[0.2] dark:hover:bg-elevated",
   warning:
     "border-warning/25 bg-surface/95 text-warning shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:border-warning/40 hover:bg-surface dark:bg-elevated/90 dark:hover:bg-elevated",
   danger:

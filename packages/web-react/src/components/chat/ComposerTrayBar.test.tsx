@@ -194,4 +194,40 @@ describe("ComposerTrayBar", () => {
     const labelEl = screen.getByText("蜂群模式");
     expect(labelEl.className).toContain("shrink-0");
   });
+
+  test("OCV5-1102: 蜂群/协作托盘图标与操作胶囊融入中性暖灰极简体系，不使用突兀蓝字/蓝边/蓝底", () => {
+    render(
+      <ComposerTrayBar
+        items={[
+          {
+            id: "swarm-mode",
+            priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
+            tone: "accent",
+            icon: <svg data-testid="swarm-tray-icon" />,
+            label: "蜂群模式",
+            detail: "多成员并行协作",
+            action: {
+              label: "剧本模板",
+              onClick: vi.fn(),
+              testId: "swarm-playbook-action",
+            },
+            onDismiss: vi.fn(),
+          },
+        ]}
+      />,
+    );
+
+    const iconBadge = screen.getByTestId("swarm-tray-icon").parentElement;
+    expect(iconBadge).not.toBeNull();
+    expect(iconBadge?.className).toContain("bg-surface");
+    expect(iconBadge?.className).toContain("text-fg");
+    expect(iconBadge?.className).not.toContain("bg-accent");
+    expect(iconBadge?.className).not.toContain("text-accent");
+
+    const actionBtn = screen.getByTestId("swarm-playbook-action");
+    expect(actionBtn.className).toContain("border-border");
+    expect(actionBtn.className).toContain("text-fg/85");
+    expect(actionBtn.className).not.toContain("border-accent");
+    expect(actionBtn.className).not.toContain("text-accent");
+  });
 });
