@@ -197,6 +197,31 @@ export const Select = /*#__PURE__*/ (() => {
       };
     }, []);
 
+    // Keep DOM button.value synced and support programmatic `change` events
+    // (e.g. testing-library `fireEvent.change(el, { target: { value } })` from
+    // legacy native `<select>` callers/tests).
+    useEffect(() => {
+      const el = triggerRef.current;
+      if (!el) return;
+      if (el.value !== value) {
+        el.value = value;
+      }
+      const handleNativeChange = () => {
+        if (disabled) return;
+        const nextVal = el.value;
+        const matched = options.find((opt) => opt.value === nextVal && !opt.disabled);
+        if (matched) {
+          selectOption(matched);
+        } else {
+          el.value = value;
+        }
+      };
+      el.addEventListener("change", handleNativeChange);
+      return () => {
+        el.removeEventListener("change", handleNativeChange);
+      };
+    }, [disabled, options, selectOption, value]);
+
     // Close automatically if control becomes disabled
     useEffect(() => {
       if (disabled && open) {
@@ -351,6 +376,7 @@ export const Select = /*#__PURE__*/ (() => {
               ref={setMergedRef}
               id={id}
               type="button"
+              // biome-ignore lint/a11y/useSemanticElements: 自定义 Popover 下拉替代原生 select，遵循 WAI-ARIA select-only combobox 规范
               role="combobox"
               aria-haspopup="listbox"
               aria-expanded={open}
@@ -366,6 +392,7 @@ export const Select = /*#__PURE__*/ (() => {
               data-oc-select-trigger=""
               data-variant={variant}
               data-value={value}
+              value={value}
               onKeyDown={handleTriggerKeyDown}
               className={cn(
                 triggerBaseClass,
@@ -436,12 +463,14 @@ export const Select = /*#__PURE__*/ (() => {
               <div
                 ref={listRef}
                 id={listboxId}
+                // biome-ignore lint/a11y/useSemanticElements: 自定义 Popover 列表容器，配合 aria-activedescendant 与 combobox 协作
                 role="listbox"
+                tabIndex={-1}
                 aria-label={ariaLabel}
                 aria-labelledby={ariaLabelledBy}
                 onWheel={(e) => e.stopPropagation()}
                 onTouchMove={(e) => e.stopPropagation()}
-                className="max-h-[min(19rem,var(--radix-popover-content-available-height,19rem))] overflow-y-auto overscroll-contain p-1.5"
+                className="max-h-[min(19rem,var(--radix-popover-content-available-height,19rem))] overflow-y-auto overscroll-contain p-1.5 outline-none"
               >
                 {options.length === 0 ? (
                   <div className="px-3 py-4 text-center text-caption text-faint">
@@ -467,9 +496,12 @@ export const Select = /*#__PURE__*/ (() => {
                             {opt.group}
                           </div>
                         ) : null}
-                        <div
+                        <button
+                          type="button"
                           id={optionId(idx)}
+                          // biome-ignore lint/a11y/useSemanticElements: 富内容下拉选项（含图标/描述/徽标）无法使用原生 option 元素
                           role="option"
+                          tabIndex={-1}
                           aria-selected={isSelected}
                           aria-disabled={opt.disabled || undefined}
                           data-option-index={idx}
@@ -489,7 +521,7 @@ export const Select = /*#__PURE__*/ (() => {
                             selectOption(opt);
                           }}
                           className={cn(
-                            "flex w-full cursor-pointer select-none gap-2.5 rounded-lg px-2.5 py-2 text-left text-body outline-none transition-[background-color,color] duration-120 [@media(hover:none)]:min-h-11",
+                            "flex w-full cursor-pointer select-none gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left text-body outline-none transition-[background-color,color] duration-120 [@media(hover:none)]:min-h-11",
                             opt.description ? "items-start" : "items-center",
                             opt.disabled && "pointer-events-none cursor-not-allowed opacity-45",
                             !opt.disabled &&
@@ -541,7 +573,7 @@ export const Select = /*#__PURE__*/ (() => {
                               />
                             ) : null}
                           </span>
-                        </div>
+                        </button>
                       </div>
                     );
                   })

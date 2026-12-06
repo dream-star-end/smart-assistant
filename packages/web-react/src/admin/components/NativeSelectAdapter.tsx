@@ -1,6 +1,6 @@
 import { type ChangeEvent, Children, Fragment, type ReactNode, type SelectHTMLAttributes, forwardRef, isValidElement, useMemo, } from "react";
 import { Select } from "../../components/ui";
-import { type SelectOption } from "../../components/ui/Select";
+import type { SelectOption } from "../../components/ui/Select";
 
 function extractText(node: ReactNode): string {
   if (node == null || typeof node === "boolean") return "";

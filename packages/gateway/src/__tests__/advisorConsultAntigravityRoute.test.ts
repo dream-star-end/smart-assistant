@@ -404,7 +404,7 @@ const savedEnv: Record<string, string | undefined> = {
 afterEach(() => {
   _setModelCatalogClientForTests(null)
   for (const [k, v] of Object.entries(savedEnv)) {
-    if (v === undefined) delete process.env[k]
+    if (v === undefined) Reflect.deleteProperty(process.env, k)
     else process.env[k] = v
   }
 })
@@ -416,7 +416,7 @@ after(() => {
 
 describe('OCV5-1112 advisor allowlist & Antigravity advisor route', () => {
   it('production default (unset env + provenEngines=["codex"]) exposes exactly the 3 strong models in canonical order', async () => {
-    delete process.env.OC_ADVISOR_OPEN_ENGINES
+    Reflect.deleteProperty(process.env, 'OC_ADVISOR_OPEN_ENGINES')
     process.env.OC_MODEL_AUTHORITY = '1'
     _setModelCatalogClientForTests({
       configured: true,
@@ -487,7 +487,7 @@ describe('OCV5-1112 advisor allowlist & Antigravity advisor route', () => {
   })
 
   it('full Antigravity advisor consult: admit -> mint route -> hermeticNoTools spawn -> settle -> release route', async () => {
-    delete process.env.OC_ADVISOR_OPEN_ENGINES
+    Reflect.deleteProperty(process.env, 'OC_ADVISOR_OPEN_ENGINES')
     process.env.OC_MODEL_AUTHORITY = '1'
     _setModelCatalogClientForTests({
       configured: true,
@@ -539,7 +539,7 @@ describe('OCV5-1112 advisor allowlist & Antigravity advisor route', () => {
   })
 
   it('Antigravity advisor settles via external_billing fallback when codex_billing is absent', async () => {
-    delete process.env.OC_ADVISOR_OPEN_ENGINES
+    Reflect.deleteProperty(process.env, 'OC_ADVISOR_OPEN_ENGINES')
     process.env.OC_MODEL_AUTHORITY = '1'
     _setModelCatalogClientForTests({
       configured: true,
@@ -581,7 +581,7 @@ describe('OCV5-1112 advisor allowlist & Antigravity advisor route', () => {
   })
 
   it('Antigravity advisor interrupts immediately on tool violation, fails consult, settles billing, and releases lease', async () => {
-    delete process.env.OC_ADVISOR_OPEN_ENGINES
+    Reflect.deleteProperty(process.env, 'OC_ADVISOR_OPEN_ENGINES')
     process.env.OC_MODEL_AUTHORITY = '1'
     _setModelCatalogClientForTests({
       configured: true,
@@ -629,7 +629,7 @@ describe('OCV5-1112 advisor allowlist & Antigravity advisor route', () => {
   })
 
   it('Antigravity route mint failure abandons admission and returns 503 without spawning', async () => {
-    delete process.env.OC_ADVISOR_OPEN_ENGINES
+    Reflect.deleteProperty(process.env, 'OC_ADVISOR_OPEN_ENGINES')
     process.env.OC_MODEL_AUTHORITY = '1'
     _setModelCatalogClientForTests({
       configured: true,
@@ -662,7 +662,7 @@ describe('OCV5-1112 advisor allowlist & Antigravity advisor route', () => {
   })
 
   it('Antigravity invalid route shape releases lease, abandons admission, and returns 503 without spawning', async () => {
-    delete process.env.OC_ADVISOR_OPEN_ENGINES
+    Reflect.deleteProperty(process.env, 'OC_ADVISOR_OPEN_ENGINES')
     process.env.OC_MODEL_AUTHORITY = '1'
     _setModelCatalogClientForTests({
       configured: true,
@@ -706,7 +706,7 @@ describe('OCV5-1112 advisor allowlist & Antigravity advisor route', () => {
   })
 
   it('rejects non-allowlisted models at /api/agents/advisor/consult with 400 and zero admits', async () => {
-    delete process.env.OC_ADVISOR_OPEN_ENGINES
+    Reflect.deleteProperty(process.env, 'OC_ADVISOR_OPEN_ENGINES')
     process.env.OC_MODEL_AUTHORITY = '1'
     _setModelCatalogClientForTests({
       configured: true,
@@ -733,7 +733,7 @@ describe('OCV5-1112 advisor allowlist & Antigravity advisor route', () => {
   })
 
   it('Antigravity alreadyMinted failure returns 503 without abandoning winner admission', async () => {
-    delete process.env.OC_ADVISOR_OPEN_ENGINES
+    Reflect.deleteProperty(process.env, 'OC_ADVISOR_OPEN_ENGINES')
     process.env.OC_MODEL_AUTHORITY = '1'
     _setModelCatalogClientForTests({
       configured: true,
@@ -766,7 +766,7 @@ describe('OCV5-1112 advisor allowlist & Antigravity advisor route', () => {
   })
 
   it('Antigravity spawn failure before billing releases lease and abandons admission', async () => {
-    delete process.env.OC_ADVISOR_OPEN_ENGINES
+    Reflect.deleteProperty(process.env, 'OC_ADVISOR_OPEN_ENGINES')
     process.env.OC_MODEL_AUTHORITY = '1'
     _setModelCatalogClientForTests({
       configured: true,

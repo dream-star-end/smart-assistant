@@ -353,10 +353,11 @@ export function FeedbackDetailSheet({
                 </div>
               </div>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                <label className="flex flex-col gap-1.5 text-meta font-medium text-muted">
-                  负责人
+                <div className="flex flex-col gap-1.5 text-meta font-medium text-muted">
+                  <label htmlFor="feedback-owner-input">负责人</label>
                   <div className="flex gap-2">
                     <Input
+                      id="feedback-owner-input"
                       aria-label="反馈负责人"
                       value={owner}
                       onChange={(event) => setOwner(event.target.value)}
@@ -374,11 +375,12 @@ export function FeedbackDetailSheet({
                       <Save size={14} />保存
                     </Button>
                   </div>
-                </label>
-                <label className="flex flex-col gap-1.5 text-meta font-medium text-muted">
-                  优先级
+                </div>
+                <div className="flex flex-col gap-1.5 text-meta font-medium text-muted">
+                  <label htmlFor="feedback-priority-select">优先级</label>
                   <div className="flex gap-2">
                     <Select
+                      id="feedback-priority-select"
                       aria-label="反馈优先级"
                       inputSize="sm"
                       className="min-w-0 flex-1"
@@ -403,11 +405,12 @@ export function FeedbackDetailSheet({
                       <Save size={14} />保存
                     </Button>
                   </div>
-                </label>
+                </div>
               </div>
-              <label className="mt-4 flex flex-col gap-1.5 text-meta font-medium text-muted">
-                解决结论
+              <div className="mt-4 flex flex-col gap-1.5 text-meta font-medium text-muted">
+                <label htmlFor="feedback-resolution-textarea">解决结论</label>
                 <Textarea
+                  id="feedback-resolution-textarea"
                   aria-label="反馈解决结论"
                   value={resolution}
                   onChange={(event) => setResolution(event.target.value)}
@@ -415,7 +418,7 @@ export function FeedbackDetailSheet({
                   rows={4}
                   disabled={busy}
                 />
-              </label>
+              </div>
               <div className="mt-2.5 flex justify-end">
                 <Button
                   size="sm"
