@@ -6,11 +6,13 @@ import { loadBeforeAll } from "../test/moduleLoad";
 import { COMPOSER_TRAY_PRIORITY } from "./chat/composerTray";
 import { Composer, ENV_PREP_EXPECTED_MS, GOAL_DRAFT_PLACEHOLDER, SWARM_PLACEHOLDER, WEBSITE_MODE_PLACEHOLDER } from "./Composer";
 import { preloadComposerPlusMenuContent } from "./ComposerPlusMenu";
+import { preloadComposerTrayBar } from "./composer/ComposerBlocks";
 import { ToastProvider } from "./ui";
 
 loadBeforeAll(() =>
   Promise.all([
     preloadComposerPlusMenuContent(),
+    preloadComposerTrayBar(),
     import("./composer/ComposerGoalCard"),
   ]),
 );
