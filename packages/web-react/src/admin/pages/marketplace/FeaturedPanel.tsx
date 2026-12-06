@@ -1,6 +1,6 @@
 import { isMarketplaceCategoryId, marketplaceCategoryLabel } from "@openclaude/protocol/browser";
 import { Layers, RefreshCw, Star, Users } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../../../lib/api";
 import { formatInstallCount, sortFeaturedListings } from "../../../lib/marketplace";
 import type { AuthSession, MarketplaceCard } from "../../../lib/types";
@@ -194,7 +194,7 @@ export function FeaturedPanel({ auth }: { auth: AuthSession }) {
   const [featuredAtLoad, setFeaturedAtLoad] = useState<Set<string>>(() => new Set());
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
-  const [reload, setReload] = useState(0);
+  const reqSeqRef = useRef(0);
   /** 任一数据源装满一页 → 目录被显示上限截断,提示管理员用筛选缩小范围。 */
   const [atLimit, setAtLimit] = useState(false);
   /** 每行 rank 输入草稿(受控;空串=非精选)。rows 变化时以服务端值重置。 */
@@ -205,8 +205,8 @@ export function FeaturedPanel({ auth }: { auth: AuthSession }) {
   const [filter, setFilter] = useState("");
   const [scope, setScope] = useState<Scope>("all");
 
-  useEffect(() => {
-    let alive = true;
+  const loadCatalog = useCallback(() => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setErr(null);
     Promise.all([
@@ -214,7 +214,7 @@ export function FeaturedPanel({ auth }: { auth: AuthSession }) {
       api.searchMarketplace(auth, "", "agent", CATALOG_LIMIT),
     ])
       .then(([s, a]) => {
-        if (!alive) return;
+        if (reqSeqRef.current !== seq) return;
         const merged = [...s.results, ...a.results];
         setRows(sortFeaturedListings(merged));
         setFeaturedAtLoad(
@@ -229,12 +229,20 @@ export function FeaturedPanel({ auth }: { auth: AuthSession }) {
           ),
         );
       })
-      .catch((e) => alive && setErr(apiErrorMessage(e, "加载市场目录失败")))
-      .finally(() => alive && setLoading(false));
+      .catch((e) => {
+        if (reqSeqRef.current === seq) setErr(apiErrorMessage(e, "加载市场目录失败"));
+      })
+      .finally(() => {
+        if (reqSeqRef.current === seq) setLoading(false);
+      });
+  }, [auth]);
+
+  useEffect(() => {
+    loadCatalog();
     return () => {
-      alive = false;
+      reqSeqRef.current += 1;
     };
-  }, [auth, reload]);
+  }, [loadCatalog]);
 
   const visible = useMemo(() => {
     const kw = filter.trim().toLowerCase();
@@ -348,7 +356,7 @@ export function FeaturedPanel({ auth }: { auth: AuthSession }) {
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => setReload((n) => n + 1)}
+            onClick={loadCatalog}
             loading={loading}
             aria-label="刷新目录"
           >
@@ -373,7 +381,7 @@ export function FeaturedPanel({ auth }: { auth: AuthSession }) {
           <Alert
             tone="danger"
             action={
-              <Button size="sm" variant="secondary" onClick={() => setReload((n) => n + 1)}>
+              <Button size="sm" variant="secondary" onClick={loadCatalog}>
                 重试
               </Button>
             }

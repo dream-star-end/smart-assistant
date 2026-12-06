@@ -13,7 +13,7 @@ import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, resolve } from 'node:path'
-import { type OpenClaudeConfig } from '@openclaude/storage'
+import type { OpenClaudeConfig } from '@openclaude/storage'
 import { createLogger } from './logger.js'
 import { ccbStdinUserContent } from './ccbNativeCompaction.js'
 import { atomicWriteJsonFile, buildCcbEfficiencySettings, isEfficiencyBrokerHookRequired, resolveActiveEfficiencyBrokerHook } from './efficiencyHookConfig.js'
@@ -625,7 +625,8 @@ export class SubprocessRunner extends EventEmitter {
     if (this.opts.boxResidentCc) {
       this.starting = false
       throw new Error('CURSOR_BOX_CC_BRIDGE_RETIRED: box-resident cursor bridge is retired')
-    } else if (harness === 'official-cc') {
+    }
+    if (harness === 'official-cc') {
       try {
         assertOfficialCcSpawnPreconditions(this.opts)
       } catch (err) {
@@ -750,7 +751,7 @@ export class SubprocessRunner extends EventEmitter {
       if (epoch !== this._startEpoch) return
       this.transcriptRestoreSocket = generationRestoreSocket
     }
-    let args = harness === 'official-cc'
+    const args = harness === 'official-cc'
       ? buildOfficialClaudeCliArgs({
           readOnly: this.readOnlyTurn,
           model: this.opts.model,
