@@ -1277,7 +1277,7 @@ export function SkillsWorkspaceView({
             ] as const
           ).map((pill) => {
             const active = mineFilter === pill.id;
-            const publishCount = pill.id === "published" ? publishes.items.length : 0;
+            const publishCount = pill.id === "published" ? publishes.publishedCount : 0;
             return (
               <button
                 key={pill.id}
@@ -1812,8 +1812,8 @@ export function SkillsWorkspaceView({
                 使用过和我创建的技能
                 {!publishes.loading && publishes.pendingCount > 0
                   ? ` · ${publishes.pendingCount} 个待审发布`
-                  : !publishes.loading && publishes.items.length > 0
-                    ? ` · ${publishes.items.length} 个社区发布`
+                  : !publishes.loading && publishes.publishedCount > 0
+                    ? ` · ${publishes.publishedCount} 个社区发布`
                     : ""}
               </span>
             </span>

@@ -2,10 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
 import type { AuthSession, MarketplaceKind, MarketplaceMyPublish } from "../../lib/types";
 import { useToast } from "../ui";
-import { resolvePublishStatusMeta } from "./publishHelpers";
+import {
+  comparePublishCreatedAtDesc,
+  groupPublishesBySlug,
+  resolvePublishStatusMeta,
+} from "./publishHelpers";
 
 export interface ScopedPublishesState {
   items: MarketplaceMyPublish[];
+  /** 去重后的已发布作品数（按 slug 聚合，避免历史版本行放大计数）。 */
+  publishedCount: number;
   loading: boolean;
   error: string | null;
   busyVersionId: string | null;
@@ -16,15 +22,6 @@ export interface ScopedPublishesState {
   refresh: () => Promise<void>;
   withdraw: (row: MarketplaceMyPublish) => Promise<boolean>;
   unlist: (row: MarketplaceMyPublish, reason?: string) => Promise<boolean>;
-}
-
-function compareCreatedAtDesc(a: MarketplaceMyPublish, b: MarketplaceMyPublish): number {
-  const ta = Date.parse(a.createdAt);
-  const tb = Date.parse(b.createdAt);
-  if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
-    return tb - ta;
-  }
-  return b.createdAt.localeCompare(a.createdAt);
 }
 
 /**
@@ -79,7 +76,7 @@ export function useScopedPublishes(
       if (!mountedRef.current || seq !== reqSeqRef.current) return;
       const scoped = (Array.isArray(all) ? all : [])
         .filter((row) => row.kind === kind)
-        .sort(compareCreatedAtDesc);
+        .sort(comparePublishCreatedAtDesc);
       setItems(scoped);
     } catch (err) {
       if (!mountedRef.current || seq !== reqSeqRef.current) return;
@@ -146,11 +143,17 @@ export function useScopedPublishes(
         rejectedCount += 1;
       }
     }
-    return { pendingCount, activeCount, rejectedCount };
+    return {
+      publishedCount: groupPublishesBySlug(items).length,
+      pendingCount,
+      activeCount,
+      rejectedCount,
+    };
   }, [items]);
 
   return {
     items,
+    publishedCount: counts.publishedCount,
     loading,
     error,
     busyVersionId,

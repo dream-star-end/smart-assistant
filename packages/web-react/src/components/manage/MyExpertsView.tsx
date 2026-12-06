@@ -95,7 +95,7 @@ export function MyExpertsView({
       >
         {MY_EXPERT_FILTERS.map((pill) => {
           const active = mineFilter === pill.id;
-          const publishCount = pill.id === "published" ? publishes.items.length : 0;
+          const publishCount = pill.id === "published" ? publishes.publishedCount : 0;
           const hasPending = pill.id === "published" && publishes.pendingCount > 0;
           return (
             <button
