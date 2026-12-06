@@ -282,7 +282,7 @@ function groupUsableByFamily(rows: readonly ModelPickerRow[]) {
 
 /**
  * ModelSelector 弹层 / BottomSheet 主体（懒加载块，见 lazyModelSelectorPanel.tsx）：
- * - 手机 `<640px`：固定双区 BottomSheet（82vh / 82dvh），中区独立滚动模型列表 + 底部紧凑参数坞；
+ * - 手机 `<640px`：固定双区 BottomSheet（85vh / 85dvh），中区独立滚动模型列表 + 底部紧凑参数坞（上限 min(40dvh, 22rem)）；
  * - 矮屏 `≤560px`（横屏手机/矮分屏）：自动切入 BottomSheet 顶部 2-Tab `[模型 | 执行参数]`（无 `sm:hidden`）；
  * - 平板/折叠屏/桌面 `≥640px && >560px`：左右双栏 Popover（左 56% 列表 `min-h-[14rem]` + 右 44% 参数），无参数回退单栏。
  */
@@ -912,7 +912,7 @@ export function ModelSelectorPanel({
             shortViewport && 'model-picker-sheet-short',
           )}
         >
-          <div className="flex min-h-0 flex-1 flex-col" data-testid="model-picker-sheet">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="model-picker-sheet">
             <div className="model-picker-sheet-header flex shrink-0 items-center gap-3 border-b border-border/80 px-4 pb-3 pt-2 pr-12">
               <span
                 aria-hidden
@@ -1066,7 +1066,7 @@ export function ModelSelectorPanel({
                     role="region"
                     aria-label="执行参数"
                     data-testid="model-picker-extras-dock"
-                    className="max-h-[44%] shrink-0 overflow-y-auto overscroll-contain border-t border-border/80 bg-bg/75 px-3.5 py-3"
+                    className="model-picker-extras-dock shrink-0 overflow-y-auto overscroll-contain border-t border-border/80 bg-bg/75 px-3.5 py-3"
                   >
                     <ModelSelectorExtras layout="dock" {...sharedExtrasProps} />
                   </div>

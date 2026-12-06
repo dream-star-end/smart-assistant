@@ -1018,6 +1018,68 @@ export function ModelSelectorExtras({
               : 'space-y-4',
         )}
       >
+        {showCursorEffort && selectedCursor && cursorEffortOptions.length > 0 && (
+          <div>
+            <SectionHeading
+              title="思考档位"
+              summary={
+                effortPreview ??
+                EFFORT_OPTIONS.find((o) => o.value === selectedCursor.effort)?.label ??
+                selectedCursor.effort ??
+                '—'
+              }
+              summaryAccent={Boolean(effortPreview || selectedCursor.effort)}
+              compact={compact}
+            />
+            <SteppedLevelSlider
+              ariaLabel="思考档位"
+              compact={compact}
+              options={cursorEffortOptions}
+              value={selectedCursor.effort ?? cursorEffortOptions[0]!.value}
+              onPreviewChange={(opt) => setEffortPreview(opt?.summaryLabel ?? null)}
+              onChange={(next) =>
+                onSelectCursor(selectedCursor.family, cursorMembers, { effort: next })
+              }
+              testId="model-picker-effort-slider"
+            />
+          </div>
+        )}
+
+        {showPlatformEffort && effortSupported && onSelectEffort && (
+          <div>
+            <SectionHeading
+              title="思考档位"
+              summary={
+                effortPreview ??
+                (effortActive == null
+                  ? '跟随模型默认'
+                  : (EFFORT_OPTIONS.find((o) => o.value === effortActive)?.label ?? effortActive))
+              }
+              summaryAccent={
+                effortPreview ? effortPreview !== '跟随模型默认' : effortActive != null
+              }
+              compact={compact}
+            />
+            {!compact && (
+              <p className="px-1 pb-2 text-caption text-muted">
+                较低档偏重响应速度，较高档偏重复杂任务。
+              </p>
+            )}
+            <SteppedLevelSlider
+              ariaLabel="思考档位"
+              compact={compact}
+              options={platformEffortOptions}
+              value={effortActive ?? 'follow'}
+              onPreviewChange={(opt) => setEffortPreview(opt?.summaryLabel ?? null)}
+              onChange={(next) => {
+                onSelectEffort(next === 'follow' ? null : next)
+                onOpenChange(false)
+              }}
+              testId="model-picker-effort-slider"
+            />
+          </div>
+        )}
+
         {showCursorFast && selectedCursor && (
           <div>
             <SectionHeading
@@ -1165,68 +1227,6 @@ export function ModelSelectorExtras({
           onCollabAsDefaultChange={onCollabAsDefaultChange}
           onSelectSwarmMode={onSelectSwarmMode}
         />
-
-        {showCursorEffort && selectedCursor && cursorEffortOptions.length > 0 && (
-          <div>
-            <SectionHeading
-              title="思考档位"
-              summary={
-                effortPreview ??
-                EFFORT_OPTIONS.find((o) => o.value === selectedCursor.effort)?.label ??
-                selectedCursor.effort ??
-                '—'
-              }
-              summaryAccent={Boolean(effortPreview || selectedCursor.effort)}
-              compact={compact}
-            />
-            <SteppedLevelSlider
-              ariaLabel="思考档位"
-              compact={compact}
-              options={cursorEffortOptions}
-              value={selectedCursor.effort ?? cursorEffortOptions[0]!.value}
-              onPreviewChange={(opt) => setEffortPreview(opt?.summaryLabel ?? null)}
-              onChange={(next) =>
-                onSelectCursor(selectedCursor.family, cursorMembers, { effort: next })
-              }
-              testId="model-picker-effort-slider"
-            />
-          </div>
-        )}
-
-        {showPlatformEffort && effortSupported && onSelectEffort && (
-          <div>
-            <SectionHeading
-              title="思考档位"
-              summary={
-                effortPreview ??
-                (effortActive == null
-                  ? '跟随模型默认'
-                  : (EFFORT_OPTIONS.find((o) => o.value === effortActive)?.label ?? effortActive))
-              }
-              summaryAccent={
-                effortPreview ? effortPreview !== '跟随模型默认' : effortActive != null
-              }
-              compact={compact}
-            />
-            {!compact && (
-              <p className="px-1 pb-2 text-caption text-muted">
-                较低档偏重响应速度，较高档偏重复杂任务。
-              </p>
-            )}
-            <SteppedLevelSlider
-              ariaLabel="思考档位"
-              compact={compact}
-              options={platformEffortOptions}
-              value={effortActive ?? 'follow'}
-              onPreviewChange={(opt) => setEffortPreview(opt?.summaryLabel ?? null)}
-              onChange={(next) => {
-                onSelectEffort(next === 'follow' ? null : next)
-                onOpenChange(false)
-              }}
-              testId="model-picker-effort-slider"
-            />
-          </div>
-        )}
       </div>
     </div>
   )

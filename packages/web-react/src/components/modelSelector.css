@@ -1,13 +1,20 @@
 /* OCV5-820 / OCV5-822 / OCV5-836: ModelSelector BottomSheet & Popover responsive height contracts
    and Clarvy Atelier visual depth & motion polish (pure CSS tokens, zero hardcoded hex/rgba). */
 .model-picker-sheet.model-picker-sheet {
-  max-height: 82vh;
-  max-height: min(82dvh, calc(100% - env(safe-area-inset-bottom, 0px)));
+  max-height: 85vh;
+  max-height: min(85dvh, calc(100% - env(safe-area-inset-bottom, 0px)));
 }
 
 .model-picker-sheet-short.model-picker-sheet-short {
   max-height: 92vh;
   max-height: min(92dvh, calc(100% - env(safe-area-inset-bottom, 0px)));
+}
+
+/* 移动端底部参数坞：外层 Sheet 仅设 max-height 未设明确 height，百分比 max-height 会退化为 none，
+   导致参数坞按内容固有高度撑爆并挤压模型列表；改用视口相对上限，双区各自独立滚动互不挤压。 */
+.model-picker-extras-dock {
+  max-height: 40vh;
+  max-height: min(40dvh, 22rem);
 }
 
 .model-picker-popover {

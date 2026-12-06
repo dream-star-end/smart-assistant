@@ -1877,4 +1877,52 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     expect(twoCol).toHaveAttribute('data-side', 'top')
     expect(twoCol).toHaveAttribute('data-align', 'end')
   })
+
+  it('OCV5-1078: 移动端全量参数（速度+上下文+顾问模式+思考档位）使用视口上限参数坞且思考档位优先置顶，不挤压模型列表', async () => {
+    const restore = stubViewport({ width: 390, height: 661 })
+    try {
+      const fullModels: PublicModel[] = [
+        { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', cost_x: 0.5 },
+        { id: 'gpt-6.2-sol-1m', display_name: 'GPT-6.2 Sol', cost_x: 0.8 },
+        { id: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra', cost_x: 4.1 },
+        { id: 'deepseek-v4', display_name: 'DeepSeek-V4', cost_x: 0.3 },
+      ]
+      render(
+        <ModelSelector
+          models={fullModels}
+          selectedId="gpt-6.2-sol"
+          onSelect={() => {}}
+          serviceTier={null}
+          onSelectServiceTier={() => {}}
+          effortSupported={['low', 'medium', 'high']}
+          effortActive="high"
+          onSelectEffort={() => {}}
+          collabMode="advisor"
+          onSelectCollabMode={() => {}}
+          advisorModels={[{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' }]}
+          advisorModel="gpt-6.2-astra"
+          onSelectAdvisorModel={() => {}}
+          collabAsDefault={false}
+          onCollabAsDefaultChange={() => {}}
+        />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: '选择对话模型' }))
+      await screen.findByRole('dialog')
+
+      const sheet = screen.getByTestId('model-picker-sheet')
+      expect(sheet.className).toContain('overflow-hidden')
+
+      const dock = screen.getByTestId('model-picker-extras-dock')
+      expect(dock.className).toContain('model-picker-extras-dock')
+      expect(dock.className).not.toContain('max-h-[44%]')
+
+      const effortSlider = screen.getByTestId('model-picker-effort-slider')
+      const collabSection = screen.getByTestId('model-picker-collab-section')
+      expect(
+        effortSlider.compareDocumentPosition(collabSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+    } finally {
+      restore()
+    }
+  })
 })
