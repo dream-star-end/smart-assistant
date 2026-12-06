@@ -142,11 +142,15 @@ describe("ChangelogDialog", () => {
     await flushRadixTimers();
 
     // 打开封面图灯箱：底层 Modal 给 body 施加 pointer-events: none，顶层灯箱与遮罩必须显式 pointer-events: auto
+    // 且采用全视口 inset-0 布局（禁止 left-1/2 + w-fit 导致 50vw 缩图，OCV5-1094）
     fireEvent.click(screen.getByRole("button", { name: "放大查看：更新日志总览图" }));
     await flushRadixTimers();
     const lightbox = screen.getByTestId("changelog-lightbox");
     const overlay = screen.getByTestId("changelog-lightbox-overlay");
     expect(lightbox).toBeInTheDocument();
+    expect(lightbox.className).toContain("inset-0");
+    expect(lightbox.className).not.toContain("w-fit");
+    expect(lightbox.className).not.toContain("left-1/2");
     expect(document.body.style.pointerEvents).toBe("none");
     expect(lightbox.style.pointerEvents).toBe("auto");
     expect(overlay.style.pointerEvents).toBe("auto");
@@ -155,6 +159,11 @@ describe("ChangelogDialog", () => {
       "/changelog/v1-cover.png",
     );
     expect(within(lightbox).getByText("全新版本日志弹窗预览")).toBeInTheDocument();
+
+    // 点击图片本身不会误关灯箱
+    realClick(within(lightbox).getByAltText("更新日志总览图"));
+    await flushRadixTimers();
+    expect(screen.getByTestId("changelog-lightbox")).toBeInTheDocument();
 
     // 第一次 Escape 只关闭灯箱，不触发外层关闭
     await act(async () => {
@@ -173,6 +182,14 @@ describe("ChangelogDialog", () => {
     expect(screen.queryByTestId("changelog-lightbox")).toBeNull();
     expect(onOpenChange).not.toHaveBeenCalled();
 
+    // 再次打开后点击画布暗色空白处（全视口舞台背景）只关灯箱，不级联关外层弹窗
+    fireEvent.click(screen.getByRole("button", { name: "放大查看：亮点配图示例" }));
+    await flushRadixTimers();
+    realClick(screen.getByTestId("changelog-lightbox-stage"));
+    await flushRadixTimers();
+    expect(screen.queryByTestId("changelog-lightbox")).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
+
     // 再次打开后按真实浏览器事件序列点击遮罩只关灯箱，不级联关外层弹窗
     fireEvent.click(screen.getByRole("button", { name: "放大查看：亮点配图示例" }));
     await flushRadixTimers();
@@ -187,6 +204,55 @@ describe("ChangelogDialog", () => {
     });
     await flushRadixTimers();
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("大图灯箱支持工具栏按钮、双击图片与快捷键（+/-/0）缩放并还原（OCV5-1094）", async () => {
+    render(
+      <ChangelogDialog
+        open
+        onOpenChange={() => {}}
+        data={SAMPLE_CHANGELOG}
+      />,
+    );
+    await flushRadixTimers();
+
+    fireEvent.click(screen.getByRole("button", { name: "放大查看：更新日志总览图" }));
+    await flushRadixTimers();
+
+    const lightbox = screen.getByTestId("changelog-lightbox");
+    const zoomPill = screen.getByTestId("changelog-lightbox-zoom-pill");
+    const zoomInBtn = screen.getByRole("button", { name: "放大图片" });
+    const zoomOutBtn = screen.getByRole("button", { name: "缩小图片" });
+    const img = within(lightbox).getByAltText("更新日志总览图");
+
+    expect(zoomPill).toHaveTextContent("100%");
+    expect(zoomOutBtn).toBeDisabled();
+    expect(img.style.transform).toContain("scale(1)");
+
+    // 点击「+」逐步放大
+    fireEvent.click(zoomInBtn);
+    expect(zoomPill).toHaveTextContent("175%");
+    expect(zoomPill).toHaveTextContent("还原");
+    expect(zoomOutBtn).not.toBeDisabled();
+    expect(img.style.transform).toContain("scale(1.75)");
+
+    // 点击百分比胶囊一键还原 100%
+    fireEvent.click(zoomPill);
+    expect(zoomPill).toHaveTextContent("100%");
+    expect(img.style.transform).toContain("scale(1)");
+
+    // 双击图片放大至 200%，再双击还原
+    fireEvent.doubleClick(img);
+    expect(zoomPill).toHaveTextContent("200%");
+    expect(img.style.transform).toContain("scale(2)");
+    fireEvent.doubleClick(img);
+    expect(zoomPill).toHaveTextContent("100%");
+
+    // 快捷键 + / - / 0
+    fireEvent.keyDown(lightbox, { key: "+" });
+    expect(zoomPill).toHaveTextContent("175%");
+    fireEvent.keyDown(lightbox, { key: "0" });
+    expect(zoomPill).toHaveTextContent("100%");
   });
 
   it("封面图或亮点配图加载失败时优雅隐藏，不留裂图图标", () => {

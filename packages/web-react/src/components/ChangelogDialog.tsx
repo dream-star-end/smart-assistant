@@ -1,5 +1,4 @@
-import * as RD from "@radix-ui/react-dialog";
-import { Lightbulb, X, ZoomIn } from "lucide-react";
+import { Lightbulb, ZoomIn } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatChangelogVersion } from "../hooks/useChangelog";
 import type {
@@ -10,6 +9,7 @@ import type {
   ChangelogResponse,
 } from "../lib/api";
 import { cn } from "../lib/utils";
+import { ChangelogLightbox } from "./ChangelogLightbox";
 import { Badge, Button, Modal, Notice, Skeleton, StatusPill } from "./ui";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
 
@@ -151,52 +151,6 @@ function ReleaseSkeleton() {
         </div>
       ))}
     </div>
-  );
-}
-
-function ChangelogLightbox({
-  media,
-  onClose,
-}: {
-  media: ChangelogMedia;
-  onClose: () => void;
-}) {
-  return (
-    <RD.Root open onOpenChange={(next) => !next && onClose()}>
-      <RD.Portal>
-        <RD.Overlay
-          data-testid="changelog-lightbox-overlay"
-          onClick={onClose}
-          className="fixed inset-0 z-[var(--z-viewer)] cursor-pointer bg-black/80 backdrop-blur-sm data-[state=open]:oc-backdrop-in data-[state=closed]:oc-backdrop-out"
-        />
-        <RD.Content
-          aria-describedby={undefined}
-          data-testid="changelog-lightbox"
-          className="fixed left-1/2 top-1/2 z-[var(--z-viewer)] flex max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] w-fit max-w-[min(64rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-3 outline-none"
-        >
-          <RD.Title className="sr-only">{media.alt || "大图预览"}</RD.Title>
-          <RD.Close asChild>
-            <button
-              type="button"
-              aria-label="关闭大图预览"
-              className="inline-flex min-h-11 min-w-11 self-end items-center justify-center rounded-full border border-border/60 bg-elevated/90 text-fg shadow-pop outline-none transition-colors hover:bg-elevated focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <X size={18} strokeWidth={1.85} />
-            </button>
-          </RD.Close>
-          <img
-            src={media.src}
-            alt={media.alt}
-            className="max-h-[76dvh] w-auto max-w-full rounded-xl border border-border/40 bg-surface object-contain shadow-float"
-          />
-          {(media.caption || media.alt) && (
-            <p className="max-w-2xl rounded-lg border border-border/60 bg-elevated/95 px-3.5 py-2 text-center text-meta leading-relaxed text-fg shadow-soft">
-              {media.caption || media.alt}
-            </p>
-          )}
-        </RD.Content>
-      </RD.Portal>
-    </RD.Root>
   );
 }
 
