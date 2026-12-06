@@ -1,9 +1,9 @@
 import { isMarketplaceCategoryId, marketplaceCategoryLabel } from "@openclaude/protocol/browser";
 import { Layers, RefreshCw, Star, Users } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
-import { api, apiErrorMessage } from "../../lib/api";
-import { formatInstallCount, sortFeaturedListings } from "../../lib/marketplace";
-import type { AuthSession, MarketplaceCard } from "../../lib/types";
+import { api, apiErrorMessage } from "../../../lib/api";
+import { formatInstallCount, sortFeaturedListings } from "../../../lib/marketplace";
+import type { AuthSession, MarketplaceCard } from "../../../lib/types";
 import {
   Alert,
   Badge,
@@ -16,8 +16,8 @@ import {
   Tabs,
   Toolbar,
   useToast,
-} from "../ui";
-import { CardMark } from "./CardMark";
+} from "../../../components/ui";
+import { CardMark } from "../../../components/ui/CardMark";
 
 /** 目录拉取上限(技能+智能体各一页;搜索目录本身有 500 上限,精选面看全量足够)。 */
 const CATALOG_LIMIT = 200;

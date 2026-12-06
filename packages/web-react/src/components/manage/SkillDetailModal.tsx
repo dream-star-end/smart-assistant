@@ -67,7 +67,7 @@ import {
   notifySkillsCatalogChanged,
   syncContainerHubSkills,
 } from "../composer/composerSkillsHelper";
-import { type FriendlyFlag, friendlyRiskFlags } from "../marketplace/riskFlags";
+import { type FriendlyFlag, friendlyRiskFlags } from "../../lib/riskFlags";
 import {
   Alert,
   Button,

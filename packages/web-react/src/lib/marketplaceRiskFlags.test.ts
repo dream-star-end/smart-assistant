@@ -1,13 +1,13 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { api, ApiError } from "../../lib/api";
-import { createMemoryAuthSession } from "../../lib/authSession";
+import { api, ApiError } from "./api";
+import { createMemoryAuthSession } from "./authSession";
 import {
   clearPublishDraft,
   loadPublishDraft,
   publishDraftStorageKey,
   savePublishDraft,
-} from "../../lib/marketplace";
-import type { AuthSession } from "../../lib/types";
+} from "./marketplace";
+import type { AuthSession } from "./types";
 import { friendlyRiskFlags } from "./riskFlags";
 
 afterEach(() => {

@@ -149,7 +149,7 @@ export function renderReminderListCard(output?: string | null): ReactNode | null
           <Clock size={16} strokeWidth={1.75} />
         </span>
         <div className="mt-2 text-body font-medium text-fg">还没有定时任务</div>
-        <p className="mt-0.5 text-meta text-faint">可以直接对智能体说“每天 9 点提醒我…”来创建。</p>
+        <p className="mt-0.5 text-meta text-faint">可以直接对专家说“每天 9 点提醒我…”来创建。</p>
       </div>
     );
   }

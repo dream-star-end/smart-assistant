@@ -1,7 +1,7 @@
 import { isMarketplaceCategoryId } from "@openclaude/protocol/browser";
-import { benchmarkSuspect } from "../../../lib/marketplace";
-import type { MarketplaceKind, MarketplacePending } from "../../../lib/types";
-import { friendlyRiskFlags } from "../riskFlags";
+import { benchmarkSuspect } from "../../../../lib/marketplace";
+import type { MarketplaceKind, MarketplacePending } from "../../../../lib/types";
+import { friendlyRiskFlags } from "../../../../lib/riskFlags";
 
 export type ReviewKindFilter = "all" | "skill" | "agent" | "connector";
 export type ReviewRiskFilter = "all" | "ai-clean" | "needs-attention";

@@ -7,7 +7,6 @@ import type { ChatMessage } from "../../lib/chat/model";
 import { loadBeforeAll } from "../../test/moduleLoad";
 import { preloadProcessStages } from "./lazyProcessStages";
 import { ProcessDisclosure, preloadPhaseTimelineSummary, processSections } from "./ProcessDisclosure";
-import { formatPhaseDuration } from "./PhaseTimelineSummary";
 import { extractStepSubtitle } from "./processStageList";
 import { useState } from "react";
 
@@ -93,19 +92,6 @@ describe("PhaseTimelineSummary integration in ProcessDisclosure", () => {
     expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId("process-toggle"));
     expect(screen.queryByTestId("phase-filter-bar")).not.toBeInTheDocument();
-  });
-
-  test("formats phase durations in compact tabular form", () => {
-    expect(formatPhaseDuration(undefined)).toBe("");
-    expect(formatPhaseDuration(0)).toBe("");
-    expect(formatPhaseDuration(40)).toBe("<0.1s");
-    expect(formatPhaseDuration(800)).toBe("0.8s");
-    expect(formatPhaseDuration(1_500)).toBe("1.5s");
-    expect(formatPhaseDuration(2_000)).toBe("2s");
-    expect(formatPhaseDuration(14_400)).toBe("14s");
-    expect(formatPhaseDuration(425_000)).toBe("07:05");
-    expect(formatPhaseDuration(1_294_000)).toBe("21:34");
-    expect(formatPhaseDuration(3_785_000)).toBe("1:03:05");
   });
 
   test("OCV5-831 #7a/#7b/#9c: renders human step subtitles, single-line compact durations, and surface card wrapper", () => {

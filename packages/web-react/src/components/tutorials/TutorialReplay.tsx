@@ -1,5 +1,6 @@
 import { ChevronDown, Loader2, RotateCcw } from "lucide-react";
 import { Component, type ReactNode, useEffect, useRef, useState } from "react";
+import { fetchResource } from "../../lib/api/resourceFetch";
 import type { ChatMessage } from "../../lib/chat/model";
 import { formatBytes } from "../../lib/chat/download";
 import type {
@@ -170,7 +171,7 @@ function parsePage(
 }
 
 async function fetchText(path: string, signal: AbortSignal): Promise<{ text: string; bytes: Uint8Array }> {
-  const response = await fetch(path, { credentials: "same-origin", signal });
+  const response = await fetchResource(path, { credentials: "same-origin", signal });
   if (!response.ok) throw new Error(`${path} 请求失败（HTTP ${response.status}）`);
   const text = await response.text();
   return { text, bytes: new TextEncoder().encode(text) };
@@ -349,7 +350,7 @@ export function TutorialReplay({
     return (
       // 「待采集」是流水线内部词（审计 TU-10）；字号抬到语义档 text-meta（TU-22）。
       <p className="mt-1 text-meta leading-5 text-muted">
-        这个案例还没有真实运行记录。当前只展示经人工编写、可复查的案例步骤，不会把模拟文字伪装成智能体轨迹。
+        这个案例还没有真实运行记录。当前只展示经人工编写、可复查的案例步骤，不会把模拟文字伪装成专家轨迹。
       </p>
     );
   }

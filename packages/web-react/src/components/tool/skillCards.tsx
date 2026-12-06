@@ -264,7 +264,7 @@ function SkillSearchEmpty({ query }: { query?: string }) {
       </span>
       <div className="mt-2 text-body font-medium text-fg">没有找到匹配技能</div>
       {query && <p className="mt-0.5 text-meta text-faint">关键词:{query}</p>}
-      <p className="mt-0.5 text-meta text-faint">换个说法再搜,或让智能体列出全部可用技能。</p>
+      <p className="mt-0.5 text-meta text-faint">换个说法再搜,或让专家列出全部可用技能。</p>
     </div>
   );
 }

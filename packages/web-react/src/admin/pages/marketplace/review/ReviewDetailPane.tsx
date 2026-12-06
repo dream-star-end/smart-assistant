@@ -11,10 +11,10 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { benchmarkSuspect, bundleHasEvals } from "../../../lib/marketplace";
-import type { MarketplacePending } from "../../../lib/types";
-import { cn } from "../../../lib/utils";
-import { Markdown } from "../../Markdown";
+import { benchmarkSuspect, bundleHasEvals } from "../../../../lib/marketplace";
+import type { MarketplacePending } from "../../../../lib/types";
+import { cn } from "../../../../lib/utils";
+import { Markdown } from "../../../../components/Markdown";
 import {
   Alert,
   Badge,
@@ -25,9 +25,9 @@ import {
   Tabs,
   Textarea,
   TimeAgo,
-} from "../../ui";
-import { CardMark } from "../CardMark";
-import { friendlyRiskFlags } from "../riskFlags";
+} from "../../../../components/ui";
+import { CardMark } from "../../../../components/ui/CardMark";
+import { friendlyRiskFlags } from "../../../../lib/riskFlags";
 import {
   EVALS_HINT,
   type ReviewDetailTab,

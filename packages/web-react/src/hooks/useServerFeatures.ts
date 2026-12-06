@@ -4,7 +4,7 @@ import {
   type ServerFeatures,
 } from "@openclaude/protocol/browser";
 import { useEffect, useState } from "react";
-import { bearerHeaders, callWithRefresh, jsonOrThrow } from "../lib/api";
+import { fetchAuthenticatedJson } from "../lib/api";
 import type { AuthSession } from "../lib/types";
 
 export type { ServerFeatures };
@@ -23,11 +23,7 @@ export function loadServerFeatures(a: AuthSession): Promise<ServerFeatures> {
   const epoch = a.snapshot().epoch;
   const hit = cache.get(a);
   if (hit && hit.epoch === epoch) return hit.value;
-  const value: Promise<ServerFeatures> = jsonOrThrow<unknown>(
-    callWithRefresh(a, (t) =>
-      fetch("/api/features", { credentials: "include", headers: bearerHeaders(t) }),
-    ),
-  ).then(
+  const value: Promise<ServerFeatures> = fetchAuthenticatedJson<unknown>(a, "/api/features").then(
     (body) => {
       const parsed = parseServerFeatures(body);
       settled.set(value, parsed);

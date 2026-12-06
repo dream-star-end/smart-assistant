@@ -2,10 +2,10 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
-import { createMemoryAuthSession } from "../../lib/authSession";
-import type { AuthSession, MarketplaceAiReview, MarketplacePending } from "../../lib/types";
-import { expectAriaControlsResolvable } from "../../test/ariaControls";
-import { ToastProvider, TooltipProvider } from "../ui";
+import { createMemoryAuthSession } from "../../../lib/authSession";
+import type { AuthSession, MarketplaceAiReview, MarketplacePending } from "../../../lib/types";
+import { expectAriaControlsResolvable } from "../../../test/ariaControls";
+import { ToastProvider, TooltipProvider } from "../../../components/ui";
 
 const adminMarketplacePending = vi.fn();
 const adminMarketplaceAiReviews = vi.fn();
@@ -14,7 +14,7 @@ const adminMarketplaceReviewBatch = vi.fn();
 const adminMarketplaceRevoke = vi.fn();
 const searchMarketplace = vi.fn();
 
-vi.mock("../../lib/api", () => ({
+vi.mock("../../../lib/api", () => ({
   api: {
     adminMarketplacePending: (...a: unknown[]) => adminMarketplacePending(...a),
     adminMarketplaceAiReviews: (...a: unknown[]) => adminMarketplaceAiReviews(...a),
@@ -26,7 +26,7 @@ vi.mock("../../lib/api", () => ({
   apiErrorMessage: (_e: unknown, fallback: string) => fallback,
 }));
 
-vi.mock("../Markdown", () => ({
+vi.mock("../../../components/Markdown", () => ({
   Markdown: ({ children }: { children: string }) => <div data-testid="md">{children}</div>,
 }));
 

@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useRef, useState } from "react";
-import { Button, Field, Modal, Textarea } from "../../ui";
+import { Button, Field, Modal, Textarea } from "../../../../components/ui";
 import { QUICK_REJECT_REASONS } from "./types";
 
 export type RejectReasonOpts = {

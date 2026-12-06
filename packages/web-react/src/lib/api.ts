@@ -56,6 +56,8 @@ export {
   AuthEpochStaleError,
   assertAuthResponseCurrent,
   bearerHeaders,
+  fetchAuthenticated,
+  fetchAuthenticatedJson,
   ApiError,
   throwApi,
   jsonOrThrow,

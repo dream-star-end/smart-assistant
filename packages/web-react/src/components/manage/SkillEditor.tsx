@@ -558,7 +558,7 @@ export function SkillEditor({
       } catch (e) {
         firstErr =
           firstErr ??
-          formatSkillErrorMessage(e, "保存适用智能体失败", { slug: effectiveSkillName });
+          formatSkillErrorMessage(e, "保存适用专家失败", { slug: effectiveSkillName });
       }
     } else if (scopeWasDirty && savedSkillMd) {
       scopeSaved = true;
@@ -661,7 +661,7 @@ export function SkillEditor({
     const list = [...dirtyRef.current].map((p) => (p === SKILL_MD ? "正文" : p));
     const ok = await confirmDialog({
       title: "放弃未保存的修改？",
-      body: `${list.length > 0 ? `${list.join("、")} ` : "适用智能体 "}的改动尚未保存，关闭后将丢失。`,
+      body: `${list.length > 0 ? `${list.join("、")} ` : "适用专家 "}的改动尚未保存，关闭后将丢失。`,
       confirmText: "放弃",
       danger: true,
     });
@@ -1129,12 +1129,12 @@ export function SkillEditor({
                       setScopeIds(ids);
                       setScopeDirty(true);
                     }}
-                    title="适用智能体"
-                    hint="哪些智能体会用到这个技能。"
+                    title="适用专家"
+                    hint="哪些专家会用到这个技能。"
                   />
                 ) : (
                   <div className="flex flex-col gap-1.5">
-                    <span className="text-meta font-medium text-muted">适用智能体</span>
+                    <span className="text-meta font-medium text-muted">适用专家</span>
                     <p className="text-body text-fg">
                       <AgentScopeSummary agentIds={detail?.agentIds} agents={agents} />
                     </p>
@@ -1179,7 +1179,7 @@ export function SkillEditor({
                     <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
                     删除技能
                   </Button>
-                  <p className="text-caption text-faint">删除后智能体将不再使用它，且无法恢复。</p>
+                  <p className="text-caption text-faint">删除后专家将不再使用它，且无法恢复。</p>
                 </div>
               )}
             </aside>

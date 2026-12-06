@@ -762,7 +762,7 @@ describe("PermissionCard 关掉≠作答（pending-approval-bar）", () => {
     dismissWithoutAnswering();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByTestId("pending-approval-bar")).toBeInTheDocument();
-    expect(screen.getByTestId("pending-approval-bar")).toHaveTextContent("智能体在等你确认");
+    expect(screen.getByTestId("pending-approval-bar")).toHaveTextContent("专家在等你确认");
   });
 
   test("点 bar 重开", () => {
@@ -1041,7 +1041,7 @@ describe("未决态专审(PC-xx · t-875)", () => {
     const two = bashPermMsg({ requestId: "req-bar-2", id: "p-bar-2" });
     const { rerender } = render(<PermissionPromptHost messages={[one]} onRespond={vi.fn()} sending />);
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
-    expect(screen.getByTestId("pending-approval-bar")).toHaveTextContent(/^智能体在等你确认打开$/);
+    expect(screen.getByTestId("pending-approval-bar")).toHaveTextContent(/^专家在等你确认打开$/);
     rerender(<PermissionPromptHost messages={[one, two]} onRespond={vi.fn()} sending />);
     // 第二条自动弹出;关掉后 bar 计数 2。
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));

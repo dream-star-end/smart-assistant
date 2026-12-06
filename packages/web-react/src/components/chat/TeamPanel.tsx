@@ -190,7 +190,7 @@ export const TeamPanel = memo(
             <Users size={14} strokeWidth={1.85} />
           </span>
           <span className="min-w-0 flex-1 truncate text-body font-semibold text-fg">
-            团队协作 · {total} 个智能体
+            团队协作 · {total} 个专家
           </span>
           <span className="flex max-w-[55%] flex-wrap items-center justify-end gap-x-2 gap-y-1 text-caption tabular-nums">
             {running > 0 && (

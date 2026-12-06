@@ -67,7 +67,7 @@ const PROVIDER_KEY = "admin_acc_provider";
 
 const PROVIDER_SECTIONS = [
   { id: "claude", title: "Claude", desc: "Claude Code 订阅账号" },
-  { id: "codex", title: "Codex / ChatGPT", desc: "Codex 订阅账号" },
+  { id: "codex", title: "Codex", desc: "Codex 订阅账号" },
   { id: "grok", title: "Grok", desc: "Grok Build 订阅账号" },
   { id: "cursor", title: "Cursor(Box)", desc: "Cursor 订阅账号" },
 ] as const;

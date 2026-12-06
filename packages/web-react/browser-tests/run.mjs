@@ -1435,12 +1435,12 @@ await check("T12 Agent 卡按钮名单恰好为白名单(无冗余原始记录�
   await assertVisibleButtonSet("#single-agent-card-root", ["SINGLE_AGENT_CARD完成"], "单 Agent 卡");
 
   const team = page.locator("#team-agent-card-root");
-  await team.getByText("团队协作 · 1 个智能体").click();
+  await team.getByText("团队协作 · 1 个专家").click();
   await team.getByText("TEAM_AGENT_CARD").click();
   await team.getByText("TEAM_AGENT_PROCESS_MARKER").waitFor({ state: "visible", timeout: 3000 });
   await assertVisibleButtonSet(
     "#team-agent-card-root",
-    ["团队协作 · 1 个智能体✓ 1 完成", "TEAM_AGENT_CARDTEAM_AGENT_GOAL完成"],
+    ["团队协作 · 1 个专家✓ 1 完成", "TEAM_AGENT_CARDTEAM_AGENT_GOAL完成"],
     "团队队员卡",
   );
 

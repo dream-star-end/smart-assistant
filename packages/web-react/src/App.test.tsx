@@ -1463,7 +1463,7 @@ describe('Aurora v5 — P3 对话前置（模型选择器 + 订阅/容器门）'
     await loginViaUi()
 
     // 未订阅 → 引导面板 + 开通 CTA（Composer 仍禁用）。
-    const openBtn = await screen.findByRole('button', { name: /开通智能体/ })
+    const openBtn = await screen.findByRole('button', { name: /开通专家/ })
     expect(screen.getByPlaceholderText('和「全能助手」对话…')).toBeDisabled()
 
     await act(async () => {
@@ -1495,7 +1495,7 @@ describe('Aurora v5 — P3 对话前置（模型选择器 + 订阅/容器门）'
     render(<App />)
     await loginViaUi()
 
-    const openBtn = await screen.findByRole('button', { name: /开通智能体/ })
+    const openBtn = await screen.findByRole('button', { name: /开通专家/ })
     await act(async () => {
       fireEvent.click(openBtn)
     })

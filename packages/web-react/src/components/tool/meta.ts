@@ -430,7 +430,7 @@ function ocCommandMeta(cli: OcCli, command: string): ToolMeta {
       install: "安装市场能力",
       uninstall: "卸载市场能力",
       "publish-skill": "发布技能",
-      "publish-agent": "发布智能体",
+      "publish-agent": "发布专家",
     };
     return labels[op] ? { ...base, label: labels[op] } : base;
   }
