@@ -47,6 +47,7 @@ import {
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { atomicWriteJson } from '@openclaude/kernel'
 import { type AgentDef, type OpenClaudeConfig, gcCronOccurrenceTapes, paths, readAgentsConfig } from '@openclaude/storage'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { createLogger } from './logger.js'
@@ -787,10 +788,7 @@ async function loadLastRun(): Promise<Record<string, number>> {
 }
 let _writeCounter = 0
 async function saveLastRun(map: Record<string, number>): Promise<void> {
-  await mkdir(dirname(LAST_RUN_FILE), { recursive: true })
-  const tmp = LAST_RUN_FILE + `.${process.pid}.${++_writeCounter}.tmp`
-  await writeFile(tmp, JSON.stringify(map, null, 2))
-  await rename(tmp, LAST_RUN_FILE)
+  await atomicWriteJson(LAST_RUN_FILE, map, { syncDir: false })
 }
 
 async function loadRunHistory(): Promise<Record<string, CronRunRecord[]>> {
@@ -817,10 +815,7 @@ async function loadRunHistory(): Promise<Record<string, CronRunRecord[]>> {
 }
 
 async function saveRunHistory(map: Record<string, CronRunRecord[]>): Promise<void> {
-  await mkdir(dirname(RUN_HISTORY_FILE), { recursive: true })
-  const tmp = `${RUN_HISTORY_FILE}.${process.pid}.${++_writeCounter}.tmp`
-  await writeFile(tmp, JSON.stringify(map, null, 2))
-  await rename(tmp, RUN_HISTORY_FILE)
+  await atomicWriteJson(RUN_HISTORY_FILE, map, { syncDir: false })
 }
 
 async function appendRunHistory(record: CronRunRecord): Promise<void> {
@@ -880,10 +875,7 @@ async function loadRetryState(): Promise<Map<string, CronRetryEntry>> {
 }
 
 async function saveRetryState(map: Map<string, CronRetryEntry>): Promise<void> {
-  await mkdir(dirname(RETRY_STATE_FILE), { recursive: true })
-  const tmp = RETRY_STATE_FILE + `.${process.pid}.${++_writeCounter}.tmp`
-  await writeFile(tmp, JSON.stringify(Object.fromEntries(map), null, 2))
-  await rename(tmp, RETRY_STATE_FILE)
+  await atomicWriteJson(RETRY_STATE_FILE, Object.fromEntries(map), { syncDir: false })
 }
 
 /**

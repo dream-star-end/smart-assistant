@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isRecord, readBoundedJson } from '@openclaude/kernel'
 import { SITES_AGENT_INTERNAL_PREFIX } from '@openclaude/protocol'
 import {
   ContainerIdentityError,
@@ -61,17 +62,19 @@ function parseMetaHeader(headerVal: string | string[] | undefined): Record<strin
 }
 
 async function readJsonObject(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const buf = await readBoundedBuffer(req, JSON_MAX_BYTES)
   let raw: unknown
   try {
-    raw = JSON.parse(buf.toString('utf8'))
-  } catch {
+    raw = await readBoundedJson(req, JSON_MAX_BYTES)
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
+      throw new SitesError('INVALID_BUNDLE', `请求体超过 ${JSON_MAX_BYTES} 字节上限`, 413)
+    }
     throw new SitesError('INVALID_INPUT', '请求体必须是合法 JSON', 400)
   }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!isRecord(raw)) {
     throw new SitesError('INVALID_INPUT', '请求体必须是 JSON 对象', 400)
   }
-  return raw as Record<string, unknown>
+  return raw
 }
 
 function headerFirst(val: string | string[] | undefined): string | undefined {

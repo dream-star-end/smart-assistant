@@ -12,6 +12,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { Dispatcher } from 'undici'
+import {
+  readBoundedJson,
+  sendJson as kernelSendJson,
+  sleep as kernelSleep,
+} from '@openclaude/kernel'
 
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
 import {
@@ -97,13 +102,10 @@ interface ProviderTask {
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown, requestId: string): void {
-  if (res.headersSent || res.destroyed) return
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
+  kernelSendJson(res, status, body, {
     'cache-control': 'no-store',
     [REQUEST_ID_HEADER]: requestId,
   })
-  res.end(JSON.stringify(body))
 }
 
 function sendErr(
@@ -126,14 +128,14 @@ function sendErr(
 }
 
 async function readJson(req: IncomingMessage, maxBytes = 16 * 1024): Promise<any> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    total += chunk.length
-    if (total > maxBytes) throw new Error('body_too_large')
-    chunks.push(Buffer.from(chunk))
+  try {
+    return await readBoundedJson(req, maxBytes, { emptyValue: {} })
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
+      throw new Error('body_too_large')
+    }
+    throw err
   }
-  return total === 0 ? {} : JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
 function parseTicketKeys(raw: string): TicketKey[] {
@@ -249,8 +251,7 @@ export function makeOcrProxyHandler(deps: OcrProxyDeps): OcrProxyHandler {
   const keyConfig = deps.ticketKeys ?? process.env.OC_OCR_TICKET_KEYS ?? ''
   const resultDir = deps.resultDir ?? process.env.OC_OCR_RESULT_DIR ?? ''
   const now = deps.now ?? Date.now
-  const sleep =
-    deps.sleep ?? ((delayMs: number) => new Promise<void>((done) => setTimeout(done, delayMs)))
+  const sleep = deps.sleep ?? ((delayMs: number) => kernelSleep(delayMs))
   const materializations = new Map<string, Promise<void>>()
   let keys: TicketKey[] = []
   try {

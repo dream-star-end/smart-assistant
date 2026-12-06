@@ -24,7 +24,6 @@
 
 import {
   mkdir,
-  open,
   readdir,
   readFile,
   rename,
@@ -33,6 +32,7 @@ import {
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 
+import { atomicWriteJson } from '@openclaude/kernel'
 import { paths } from '@openclaude/storage'
 
 import { createLogger } from './logger.js'
@@ -213,29 +213,13 @@ export function makeV3WechatRetryQueue(deps: MakeV3WechatRetryQueueDeps): V3Wech
     return `${now()}-${randomBytes(8).toString('hex')}.json`
   }
 
-  async function atomicWriteJson(filepath: string, data: unknown): Promise<void> {
-    const tmp = `${filepath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-    const json = JSON.stringify(data)
-    const fh = await open(tmp, 'w')
-    try {
-      await fh.writeFile(json, 'utf8')
-      await fh.sync()
-    } finally {
-      await fh.close()
-    }
-    await rename(tmp, filepath)
-    const dirHandle = await open(dir, 'r')
-    try {
-      await dirHandle.sync()
-    } finally {
-      await dirHandle.close()
-    }
-  }
-
   async function enqueueDurable(entry: V3WechatRetryEntry): Promise<void> {
     await ensureDir()
     const filepath = join(dir, entryFilename())
-    await atomicWriteJson(filepath, sanitizeV3WechatRetryEntry(entry).entry)
+    await atomicWriteJson(filepath, sanitizeV3WechatRetryEntry(entry).entry, {
+      indent: 0,
+      createDir: false,
+    })
     kick()
   }
 
@@ -300,7 +284,9 @@ export function makeV3WechatRetryQueue(deps: MakeV3WechatRetryQueueDeps): V3Wech
         }
         const sanitized = sanitizeV3WechatRetryEntry(parsed)
         entry = sanitized.entry
-        if (sanitized.changed) await atomicWriteJson(filepath, entry)
+        if (sanitized.changed) {
+          await atomicWriteJson(filepath, entry, { indent: 0, createDir: false })
+        }
       } catch (err) {
         stats.errors++
         const quarantine = `${filepath}.quarantine-${randomBytes(4).toString('hex')}`
@@ -338,7 +324,7 @@ export function makeV3WechatRetryQueue(deps: MakeV3WechatRetryQueueDeps): V3Wech
           lastErrorMessage: err instanceof Error ? err.message : String(err),
         }
         try {
-          await atomicWriteJson(filepath, updated)
+          await atomicWriteJson(filepath, updated, { indent: 0, createDir: false })
         } catch (writeErr) {
           if ((writeErr as NodeJS.ErrnoException).code === 'ENOENT') {
             log.warn('v3WechatRetryQueue: dir vanished during retry rewrite', { name })

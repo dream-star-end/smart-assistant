@@ -18,6 +18,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isRecord, readBoundedJson } from '@openclaude/kernel'
 import {
   ContainerIdentityError,
   type ContainerIdentityRepo,
@@ -54,27 +55,19 @@ async function readJsonObject(
   req: IncomingMessage,
   maxBytes: number,
 ): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    total += buf.length
-    if (total > maxBytes) {
-      throw new HttpError(413, 'BODY_TOO_LARGE', 'request body too large')
-    }
-    chunks.push(buf)
-  }
-  if (total === 0) return {}
   let parsed: unknown
   try {
-    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
+    parsed = await readBoundedJson(req, maxBytes, { emptyValue: {} })
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
+      throw new HttpError(413, 'BODY_TOO_LARGE', 'request body too large')
+    }
     throw new HttpError(400, 'BAD_REQUEST', 'request body must be valid JSON')
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     throw new HttpError(400, 'BAD_REQUEST', 'request body must be a JSON object')
   }
-  return parsed as Record<string, unknown>
+  return parsed
 }
 
 function toHttpError(err: unknown): HttpError {

@@ -1,3 +1,4 @@
+import { isRecord, readBoundedJson, sendJson as kernelSendJson } from '@openclaude/kernel'
 import { withUserError } from '@openclaude/protocol'
 /**
  * Project memory REST: list / create / promote / reject / deprecate.
@@ -19,8 +20,7 @@ import { TaskboardNotFound, TaskboardValidationError, type TaskboardDb } from '.
 import { getProject, getProjectByKey } from './db/projects.js'
 
 function sendJson(res: ServerResponse, code: number, body: unknown): void {
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
-  res.end(JSON.stringify(withUserError(body, code)))
+  kernelSendJson(res, code, withUserError(body, code))
 }
 
 function sendError(
@@ -291,16 +291,14 @@ export async function dispatchProjectMemory(
   return false
 }
 
+const MAX_PROJECT_MEMORY_BODY_BYTES = 1024 * 1024
+
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = []
-  for await (const chunk of req) chunks.push(chunk as Buffer)
-  const raw = Buffer.concat(chunks).toString('utf8')
-  if (!raw.trim()) return {}
-  const parsed: unknown = JSON.parse(raw)
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  const parsed = await readBoundedJson(req, MAX_PROJECT_MEMORY_BODY_BYTES, { emptyValue: {} })
+  if (!isRecord(parsed)) {
     throw new TaskboardValidationError('request body must be an object')
   }
-  return parsed as Record<string, unknown>
+  return parsed
 }
 
 export type { CandidateStatus }

@@ -16,8 +16,10 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { lstat, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { atomicWriteJson } from '@openclaude/kernel'
 
 import {
   archiveMemoryFiles,
@@ -213,20 +215,6 @@ async function fileBytes(filePath?: string): Promise<number> {
     return st.isFile() ? st.size : 0
   } catch {
     return 0
-  }
-}
-
-async function atomicWriteJson(filePath: string, data: unknown): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
-  const tmp = `${filePath}.tmp-${randomUUID()}`
-  try {
-    await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-    await chmod(tmp, 0o600).catch(() => {})
-    await rename(tmp, filePath)
-    await chmod(filePath, 0o600).catch(() => {})
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => {})
-    throw err
   }
 }
 
@@ -587,10 +575,14 @@ async function appendContextHygieneHistory(
 ): Promise<void> {
   const existing = await listContextHygieneHistory(agentDir, MAX_HYGIENE_HISTORY)
   const next = [record, ...existing].slice(0, MAX_HYGIENE_HISTORY)
-  await atomicWriteJson(join(agentDir, HISTORY_FILE), {
-    schemaVersion: 1,
-    runs: next,
-  })
+  await atomicWriteJson(
+    join(agentDir, HISTORY_FILE),
+    {
+      schemaVersion: 1,
+      runs: next,
+    },
+    { dirMode: 0o700 },
+  )
 }
 
 /**

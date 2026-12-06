@@ -47,6 +47,7 @@ import {
 } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 
+import { atomicWriteJson } from '@openclaude/kernel'
 import { isForbiddenAutoMemoryTarget } from './autoMemoryWrite.js'
 import { createMemoryDirForAgentDir, MemoryBoundaryError } from './memoryDir.js'
 import { MEMORY_FILE_RE, parseMemoryFrontmatter } from './memoryFrontmatter.js'
@@ -212,20 +213,6 @@ async function verifySafeSubdirWithinRoot(
   return { ok: true, realDir: await realpath(cur) }
 }
 
-async function atomicWriteJsonFile(targetPath: string, data: unknown): Promise<void> {
-  await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 })
-  const tmp = `${targetPath}.tmp-${randomUUID()}`
-  try {
-    await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-    await chmod(tmp, 0o600).catch(() => {})
-    await rename(tmp, targetPath)
-    await chmod(targetPath, 0o600).catch(() => {})
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => {})
-    throw err
-  }
-}
-
 async function moveFileSafe(src: string, dst: string): Promise<void> {
   if (existsSync(dst)) {
     throw new Error(`archive destination already exists: ${basename(dst)}`)
@@ -384,11 +371,15 @@ async function writeMemoryManifestData(
   entries: ArchivedMemoryEntry[],
   mergedArtifacts: MergedBatchArtifact[],
 ): Promise<void> {
-  await atomicWriteJsonFile(join(archiveRoot, MANIFEST_FILE), {
-    schemaVersion: 1,
-    entries,
-    ...(mergedArtifacts.length > 0 ? { mergedArtifacts } : {}),
-  } satisfies MemoryArchiveManifest)
+  await atomicWriteJson(
+    join(archiveRoot, MANIFEST_FILE),
+    {
+      schemaVersion: 1,
+      entries,
+      ...(mergedArtifacts.length > 0 ? { mergedArtifacts } : {}),
+    } satisfies MemoryArchiveManifest,
+    { dirMode: 0o700 },
+  )
 }
 
 async function readSkillManifest(archiveRoot: string): Promise<ArchivedSkillEntry[]> {
@@ -418,10 +409,14 @@ async function writeSkillManifest(
   archiveRoot: string,
   entries: ArchivedSkillEntry[],
 ): Promise<void> {
-  await atomicWriteJsonFile(join(archiveRoot, MANIFEST_FILE), {
-    schemaVersion: 1,
-    entries,
-  } satisfies SkillArchiveManifest)
+  await atomicWriteJson(
+    join(archiveRoot, MANIFEST_FILE),
+    {
+      schemaVersion: 1,
+      entries,
+    } satisfies SkillArchiveManifest,
+    { dirMode: 0o700 },
+  )
 }
 
 /**

@@ -24,6 +24,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
+import { readBoundedJson, sendJson } from "@openclaude/kernel";
 
 import { rootLogger, type Logger } from "../logging/logger.js";
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders, isObj } from "./util.js";
@@ -204,22 +205,4 @@ function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(ab, bb);
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  if (res.headersSent) return;
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.end(JSON.stringify(payload));
-}
 
-async function readBoundedJson(req: IncomingMessage, maxBytes: number): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const b = chunk instanceof Buffer ? chunk : Buffer.from(chunk as string);
-    total += b.length;
-    if (total > maxBytes) throw new Error(`body exceeds ${maxBytes} bytes`);
-    chunks.push(b);
-  }
-  if (total === 0) throw new Error("empty body");
-  return JSON.parse(Buffer.concat(chunks, total).toString("utf-8"));
-}

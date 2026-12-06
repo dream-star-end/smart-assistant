@@ -36,4 +36,6 @@ export type {
   AtomicWriteFsDeps,
   AtomicWriteJsonOptions,
   JsonResponseLike,
+  ReadBoundedJsonOptions,
+  SleepOptions,
 } from './sharedUtils.js'

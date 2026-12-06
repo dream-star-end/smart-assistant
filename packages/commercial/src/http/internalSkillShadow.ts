@@ -7,6 +7,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
+import { readBoundedJson, sendJson as kernelSendJson } from '@openclaude/kernel'
 import {
   ContainerIdentityError,
   type ContainerIdentityRepo,
@@ -85,25 +86,11 @@ export function skillShadowContainerEnv(env: NodeJS.ProcessEnv = process.env): s
 }
 
 function send(res: ServerResponse, status: number, body: unknown, requestId: string): void {
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.end(JSON.stringify({ ...(body as object), requestId }))
+  kernelSendJson(res, status, { ...(body as object), requestId })
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req) {
-    total += (chunk as Buffer).length
-    if (total > MAX_BODY_BYTES) {
-      const error = new Error('body too large')
-      ;(error as { statusCode?: number }).statusCode = 413
-      throw error
-    }
-    chunks.push(chunk as Buffer)
-  }
-  if (chunks.length === 0) throw new Error('empty body')
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
+  return readBoundedJson(req, MAX_BODY_BYTES)
 }
 
 function validShortString(value: unknown, max: number): value is string {

@@ -13,6 +13,7 @@
  */
 import type { Pool, PoolClient } from 'pg'
 import { type Dispatcher, request } from 'undici'
+import { sleep as kernelSleep } from '@openclaude/kernel'
 import { decryptToBuffer, encrypt } from '../crypto/aead.js'
 import { loadKmsKey, zeroBuffer } from '../crypto/keys.js'
 import { getPool } from '../db/index.js'
@@ -95,10 +96,7 @@ export function isTransientOAuthRefreshError(err: unknown): boolean {
 }
 
 function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
-  })
+  return kernelSleep(ms, { unref: true })
 }
 
 async function postToken(

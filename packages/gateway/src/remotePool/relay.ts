@@ -10,6 +10,7 @@ import { closeSync, constants, fsyncSync, mkdirSync, openSync, writeFileSync } f
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { isRecord, readBoundedJson } from '@openclaude/kernel'
 import {
   GENESIS_RAW_EVIDENCE_DIGEST,
   advanceRawEvidenceDigest,
@@ -132,15 +133,16 @@ export function validateRemoteTurnContentBlocks(raw: unknown): RemoteDriverTurnC
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   remotePoolNeed(req.method === 'POST' && !req.headers['transfer-encoding'], 'REMOTE_HTTP_INVALID')
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const part of req) {
-    size += part.length
-    remotePoolNeed(size <= MAX_BODY_BYTES, 'REMOTE_HTTP_BODY_OVERFLOW')
-    chunks.push(part)
+  let parsed: unknown
+  try {
+    parsed = await readBoundedJson(req, MAX_BODY_BYTES, { fatalUtf8: true })
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
+      remotePoolNeed(false, 'REMOTE_HTTP_BODY_OVERFLOW')
+    }
+    throw err
   }
-  const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
-  remotePoolNeed(parsed && typeof parsed === 'object' && !Array.isArray(parsed), 'REMOTE_HTTP_BODY_INVALID')
+  remotePoolNeed(isRecord(parsed), 'REMOTE_HTTP_BODY_INVALID')
   return parsed as Record<string, unknown>
 }
 

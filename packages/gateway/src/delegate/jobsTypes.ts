@@ -2,6 +2,7 @@
  * Shared types, constants, pure mappers, and small predicates for DelegateJobStore.
  */
 import { randomBytes } from 'node:crypto'
+import { sleep as kernelSleep } from '@openclaude/kernel'
 import {
   isDelegateTerminalState,
   type DelegateCallback,
@@ -312,21 +313,7 @@ export function initTerminalCallback(draft: {
 }
 
 export function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason)
-      return
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    const onAbort = () => {
-      clearTimeout(timer)
-      reject(signal?.reason)
-    }
-    signal?.addEventListener('abort', onAbort, { once: true })
-  })
+  return kernelSleep(ms, signal)
 }
 
 export function jobFenceMatches(

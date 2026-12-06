@@ -28,6 +28,7 @@ import { mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+import { atomicWriteJson } from '@openclaude/kernel'
 import { SKILL_FEEDBACK_PATH, SKILL_USAGE_PATH, type ToolCalledEvent } from '@openclaude/protocol'
 
 import { eventBus, type GatewayEventBus } from './eventBus.js'
@@ -403,18 +404,6 @@ export function makeSkillUsageReporter(deps: {
     return `${now()}-${randomBytes(8).toString('hex')}.json`
   }
 
-  async function atomicWriteJson(filepath: string, data: unknown): Promise<void> {
-    const tmp = `${filepath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-    const fh = await open(tmp, 'w')
-    try {
-      await fh.writeFile(JSON.stringify(data), 'utf8')
-      await fh.sync()
-    } finally {
-      await fh.close()
-    }
-    await rename(tmp, filepath)
-  }
-
   /**
    * 重试元数据(attempts/lastError*)就地回写。**必须**用 'r+'(要求文件仍存在),
    * 不能走 atomicWriteJson:rename 覆盖会把 send 期间刚被队列上限 unlink 的条目
@@ -454,12 +443,16 @@ export function makeSkillUsageReporter(deps: {
         })
       }
     }
-    await atomicWriteJson(join(dir, filename()), {
-      schemaVersion: 1,
-      payload,
-      firstSeenAt: now(),
-      attempts: 0,
-    } satisfies SkillUsageQueueEntry)
+    await atomicWriteJson(
+      join(dir, filename()),
+      {
+        schemaVersion: 1,
+        payload,
+        firstSeenAt: now(),
+        attempts: 0,
+      } satisfies SkillUsageQueueEntry,
+      { indent: 0, createDir: false, syncDir: false },
+    )
     kick()
   }
 

@@ -11,11 +11,12 @@
  *   - conflictPolicy `run_isolated`: later promotions do not rewrite this run.
  */
 
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, statSync } from 'node:fs'
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { readFile, readdir, rm, stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { realpathSync } from 'node:fs'
+import { atomicWriteJson } from '@openclaude/kernel'
 import type { ProjectWorkspace } from './projectContext.js'
 import { BOARD_PROJECT_ID_RE } from './projectContext.js'
 import { paths } from './paths.js'
@@ -161,13 +162,6 @@ function sha256Hex(s: string): string {
   return createHash('sha256').update(s, 'utf8').digest('hex')
 }
 
-async function atomicWrite(target: string, body: string): Promise<void> {
-  await mkdir(dirname(target), { recursive: true, mode: 0o700 })
-  const tmp = `${target}.tmp-${randomUUID()}`
-  await writeFile(tmp, body, { encoding: 'utf8', mode: 0o600 })
-  await rename(tmp, target)
-}
-
 export async function writeProjectRunContextFile(
   snapshot: ProjectRunContextSnapshotDescriptor,
 ): Promise<{ path: string; sha256: string }> {
@@ -177,7 +171,7 @@ export async function writeProjectRunContextFile(
   const runSeg = safeRunIdSegment(snapshot.runId)
   const path = paths.projectRunContextFile(snapshot.boardProjectId, runSeg)
   const body = `${JSON.stringify(snapshot, null, 2)}\n`
-  await atomicWrite(path, body)
+  await atomicWriteJson(path, snapshot, { dirMode: 0o700 })
   return { path, sha256: sha256Hex(body) }
 }
 

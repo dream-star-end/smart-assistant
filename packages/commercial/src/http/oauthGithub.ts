@@ -19,6 +19,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
+import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import {
   GithubConfigMissingError,
   GithubOAuthError,
@@ -70,11 +71,8 @@ function githubErrorRedirect(code: string): string {
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  const payload = JSON.stringify(body)
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Content-Length', Buffer.byteLength(payload))
-  res.end(payload)
+  const payload = JSON.stringify(body) ?? 'null'
+  kernelSendJson(res, status, body, { 'Content-Length': Buffer.byteLength(payload) })
 }
 
 // ─── POST /api/auth/github/start ─────────────────────────────────────

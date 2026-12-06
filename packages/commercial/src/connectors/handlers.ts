@@ -24,6 +24,7 @@ import { isPluginAvailable } from '../plugins/catalogPolicy.js'
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
+import { isRecord, readBoundedJson } from '@openclaude/kernel'
 import { AeadError } from '../crypto/aead.js'
 import { getPool } from '../db/index.js'
 import { revokeGithubLinkAndClearSessions } from '../github/tokenStore.js'
@@ -158,23 +159,19 @@ async function readJsonBody(
   req: IncomingMessage,
   maxBytes: number = MAX_BODY_BYTES,
 ): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    total += chunk.length
-    if (total > maxBytes) throw new HttpError(413, 'BODY_TOO_LARGE', 'body too large')
-    chunks.push(chunk)
-  }
-  if (total === 0) return {}
+  let parsed: unknown
   try {
-    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('not object')
+    parsed = await readBoundedJson(req, maxBytes, { emptyValue: {} })
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
+      throw new HttpError(413, 'BODY_TOO_LARGE', 'body too large')
     }
-    return parsed as Record<string, unknown>
-  } catch {
     throw new HttpError(400, 'BAD_REQUEST', 'body must be a JSON object')
   }
+  if (!isRecord(parsed)) {
+    throw new HttpError(400, 'BAD_REQUEST', 'body must be a JSON object')
+  }
+  return parsed
 }
 
 function sendRedirect(res: ServerResponse, location: string): void {

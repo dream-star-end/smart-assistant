@@ -29,6 +29,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { PoolClient, QueryResultRow } from 'pg'
+import { sleep } from '@openclaude/kernel'
 import { AeadError } from '../crypto/aead.js'
 import { loadKmsKey } from '../crypto/keys.js'
 import { getPool } from '../db/index.js'
@@ -213,10 +214,6 @@ export class SessionPinTemporarilyUnavailableError extends Error {
  * pick() facade 的内部短 sleep helper。提取出来便于将来注入 fake timer 测试,
  * 同时表达"这是 server 内部 short-spin 等待,不是业务定时器"的意图。
  */
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
 /**
  * scheduler.pick() 的 session-pin 三态执行模式。
  *
