@@ -409,7 +409,7 @@ console.log('[ccb-foreground-bash] PASS — INC-20260923-CCB-FOREGROUND-BASH-CAL
 const delegateDurableSrc = readFileSync(join(root, 'packages/gateway/src/delegateDurable.ts'), 'utf8')
 const delegateJobsSrc = readFileSync(join(root, 'packages/gateway/src/delegateJobs.ts'), 'utf8')
 const delegateServerSrc = gatewaySource
-const delegateCronSrc = readFileSync(join(root, 'packages/gateway/src/cron.ts'), 'utf8')
+const delegateCronSrc = `${readFileSync(join(root, 'packages/gateway/src/cron.ts'), 'utf8')}\n${readFileSync(join(root, 'packages/gateway/src/cronScheduler.ts'), 'utf8')}\n${readFileSync(join(root, 'packages/gateway/src/cronTickRuntime.ts'), 'utf8')}\n${readFileSync(join(root, 'packages/gateway/src/cronJobRunner.ts'), 'utf8')}\n${readFileSync(join(root, 'packages/gateway/src/cronRecovery.ts'), 'utf8')}`
 
 // Retired rows must stay invisible to every runtime read/CAS. If this count drops,
 // some statement started seeing audit-only rows and the ledger stopped being
