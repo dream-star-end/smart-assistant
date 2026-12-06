@@ -681,7 +681,25 @@ echo "PROBE_RC=$rc"
     assert.equal(sshFailRes.status, 0, sshFailRes.stderr)
     assert.match(sshFailRes.stdout, /PROBE_RC=2/)
 
-    // 3) Self-check & unit A env
+    // 3) Default preview verify host regex, 0644 mode for non-root caddy user, self-check & unit A env
+    const defaultHostRes = runBash(`
+set -euo pipefail
+unset PREVIEW_HOST_VERIFY_HOST
+source '${caddyApplyScript}'
+echo "VERIFY_HOST=\${PREVIEW_HOST_VERIFY_HOST}"
+chmod 600 '${newMainB}'
+apply_caddy_pair_local '${mainFile}' '${newMainB}' '${previewFile}' B 'op-perm' '${metaFile}' '${genRoot}'
+echo "MAIN_MODE=\$(stat -c %a '${genRoot}/op-perm/Caddyfile')"
+echo "PREV_MODE=\$(stat -c %a '${genRoot}/op-perm/preview-host.caddy')"
+`)
+    assert.equal(defaultHostRes.status, 0, defaultHostRes.stderr || defaultHostRes.stdout)
+    assert.match(defaultHostRes.stdout, /^VERIFY_HOST=ocp-[0-9a-f]{32}\.claudeai\.chat$/m)
+    assert.match(defaultHostRes.stdout, /^MAIN_MODE=644$/m)
+    assert.match(defaultHostRes.stdout, /^PREV_MODE=644$/m)
+    const caddyScriptSrc = await readFile(caddyApplyScript, 'utf8')
+    assert.match(caddyScriptSrc, /chmod 644 \\\"\\\$gen_dir\/Caddyfile\\\"/)
+    assert.match(caddyScriptSrc, /chmod 644 \\\"\\\$gen_dir\/Caddyfile\\\" \\\"\\\$gen_dir\/preview-host\.caddy\\\"/)
+
     const selfCheck = runBash(`bash '${caddyApplyScript}' --self-check`)
     assert.equal(selfCheck.status, 0, selfCheck.stderr || selfCheck.stdout)
     const unitA = await readFile(unitAService, 'utf8')

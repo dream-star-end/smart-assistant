@@ -38,7 +38,9 @@ ASSETS_POOL="${ASSETS_POOL:-/opt/openclaude/openclaude-v5-assets}"
 UPSTREAM_ERRORS_IMPORT="/etc/caddy/openclaude-v5-upstream-errors.caddy"
 PREVIEW_HOST_CADDY="${PREVIEW_HOST_CADDY:-/etc/caddy/openclaude-v5-preview-host.caddy}"
 PREVIEW_HOST_INCLUDE="${PREVIEW_HOST_INCLUDE:-0}"
-PREVIEW_HOST_VERIFY_HOST="${PREVIEW_HOST_VERIFY_HOST:-preview.claudeai.chat}"
+# /etc/caddy/openclaude-v5-preview-host.caddy 仅放行 ^ocp-[0-9a-f]{32}\.claudeai\.chat$，
+# 默认探测 Host 必须匹配该模式，否则会被 preview-host 块返回 404 "preview host not found"。
+PREVIEW_HOST_VERIFY_HOST="${PREVIEW_HOST_VERIFY_HOST:-ocp-00000000000000000000000000000000.claudeai.chat}"
 CADDY_BACKUP_META="${CADDY_BACKUP_META:-/etc/caddy/.v5-caddy-last-backup}"
 CADDY_APPLY_LOCK="${CADDY_APPLY_LOCK:-/run/openclaude-v5/caddy-apply.lock}"
 
@@ -132,6 +134,7 @@ apply_caddy_pair_local() { # <main_dst> <main_src> <preview_dst> <target_slot> <
   preview_in_gen="${gen_dir}/preview-host.caddy"
 
   cp "$main_src" "$main_in_gen"
+  chmod 644 "$main_in_gen"
   if [[ -n "$preview_dst" && -e "$preview_dst" ]]; then
     has_preview=1
     cp -L "$preview_dst" "$preview_in_gen"
@@ -141,6 +144,7 @@ apply_caddy_pair_local() { # <main_dst> <main_src> <preview_dst> <target_slot> <
     fi
     rm -f "${preview_in_gen}.${BACKUP_TAG}.bak"
     sed -E "s|^import[[:space:]]+${preview_dst}$|import ${preview_in_gen}|" "$main_src" > "$main_in_gen"
+    chmod 644 "$main_in_gen" "$preview_in_gen"
   fi
 
   if command -v caddy >/dev/null 2>&1; then
@@ -157,10 +161,12 @@ apply_caddy_pair_local() { # <main_dst> <main_src> <preview_dst> <target_slot> <
     local base_dir="${gen_root}/pre-${op_tag}"
     mkdir -p -m 755 "$base_dir"
     cp -L "$main_dst" "${base_dir}/Caddyfile"
+    chmod 644 "${base_dir}/Caddyfile"
     if [[ "$has_preview" == 1 && -e "$preview_dst" ]]; then
       cp -L "$preview_dst" "${base_dir}/preview-host.caddy"
       sed -E "s|^import[[:space:]]+${preview_dst}$|import ${base_dir}/preview-host.caddy|" "${base_dir}/Caddyfile" > "${base_dir}/Caddyfile.tmp"
       mv -f "${base_dir}/Caddyfile.tmp" "${base_dir}/Caddyfile"
+      chmod 644 "${base_dir}/Caddyfile" "${base_dir}/preview-host.caddy"
     fi
     prev_target="$base_dir"
   fi
@@ -540,7 +546,13 @@ self_check() {
   local added; added="$(diff "$seed_n" "$canary_n" | grep -c '^>' || true)"
   echo "  · 新增行数(@v5canary matcher+handle)= $added"
 
-  echo "── self-check ⑥:preview-host.caddy A/B 切槽端口同步 ──"
+  echo "── self-check ⑥:preview-host.caddy A/B 切槽端口同步 + 默认探测 Host 正则 ──"
+  if [[ "$PREVIEW_HOST_VERIFY_HOST" =~ ^ocp-[0-9a-f]{32}\.claudeai\.chat$ ]]; then
+    echo "  ✓ [preview-verify-host] PREVIEW_HOST_VERIFY_HOST=${PREVIEW_HOST_VERIFY_HOST} 匹配预览 Host 正则"
+  else
+    echo "  ✗ [preview-verify-host] PREVIEW_HOST_VERIFY_HOST=${PREVIEW_HOST_VERIFY_HOST} 不匹配 ^ocp-[0-9a-f]{32}\.claudeai\.chat$" >&2
+    ok=0
+  fi
   local preview_file="$tmp/preview-host.caddy"
   cat > "$preview_file" <<'PREVIEW'
 http://preview.claudeai.chat {
@@ -760,6 +772,7 @@ gen_dir='${CADDY_GEN_ROOT}/${OP_TAG}'
 mkdir -p -m 755 \"\$gen_dir\"
 has_preview='$HAS_PREVIEW'
 cp \"\$new_main\" \"\$gen_dir/Caddyfile\"
+chmod 644 \"\$gen_dir/Caddyfile\"
 if [ \"\$has_preview\" = 1 ] && [ -e '$PREVIEW_HOST_CADDY' ]; then
   had=0
   if grep -Eq 'reverse_proxy.*(localhost|127\\.0\\.0\\.1):(18790|18795)([^0-9]|$)' '$PREVIEW_HOST_CADDY'; then had=1; fi
@@ -767,6 +780,7 @@ if [ \"\$has_preview\" = 1 ] && [ -e '$PREVIEW_HOST_CADDY' ]; then
   test -s \"\$gen_dir/preview-host.caddy\"
   if [ \"\$had\" = 1 ]; then grep -Eq 'reverse_proxy.*(localhost|127\\.0\\.0\\.1):${TARGET_DEFAULT_PORT}([^0-9]|$)' \"\$gen_dir/preview-host.caddy\"; fi
   sed -E \"s|^import[[:space:]]+$PREVIEW_HOST_CADDY$|import \$gen_dir/preview-host.caddy|\" \"\$new_main\" > \"\$gen_dir/Caddyfile\"
+  chmod 644 \"\$gen_dir/Caddyfile\" \"\$gen_dir/preview-host.caddy\"
 fi
 caddy validate --config \"\$gen_dir/Caddyfile\" --adapter caddyfile
 diff <(caddy adapt --config '$CADDYFILE' --adapter caddyfile 2>/dev/null | jq -S .) <(caddy adapt --config \"\$gen_dir/Caddyfile\" --adapter caddyfile 2>/dev/null | jq -S .) || true
@@ -777,6 +791,7 @@ elif [ -e '$CADDYFILE' ]; then
   prev_dir='${CADDY_GEN_ROOT}/pre-${OP_TAG}'
   mkdir -p -m 755 \"\$prev_dir\"
   cp -L '$CADDYFILE' \"\$prev_dir/Caddyfile\"
+  chmod 644 \"\$prev_dir/Caddyfile\"
   cp -L '$CADDYFILE' '${CADDYFILE}.${OP_TAG}.bak'
   cp -L '$CADDYFILE' '${CADDYFILE}.${BACKUP_TAG}.bak'
   if [ \"\$has_preview\" = 1 ] && [ -e '$PREVIEW_HOST_CADDY' ]; then
@@ -785,6 +800,7 @@ elif [ -e '$CADDYFILE' ]; then
     cp -L '$PREVIEW_HOST_CADDY' '${PREVIEW_HOST_CADDY}.${BACKUP_TAG}.bak'
     sed -E \"s|^import[[:space:]]+$PREVIEW_HOST_CADDY$|import \$prev_dir/preview-host.caddy|\" \"\$prev_dir/Caddyfile\" > \"\$prev_dir/Caddyfile.tmp\"
     mv -f \"\$prev_dir/Caddyfile.tmp\" \"\$prev_dir/Caddyfile\"
+    chmod 644 \"\$prev_dir/Caddyfile\" \"\$prev_dir/preview-host.caddy\"
   fi
   ln -sfnT \"\$prev_dir\" '${CADDY_GEN_ROOT}/current'
 fi
