@@ -44,7 +44,7 @@ describe('OpenCode Go /messages models', () => {
     // commercial: bare glm-5.3 belongs to SCNET (Ark keeps glm-5.2 / glm-5.1)
     assert.equal(findRouteProviderForModel('glm-5.3')?.id, 'scnet')
     assert.equal(findRouteProviderForModel('glm-5.2')?.id, 'ark')
-    assert.equal(findRouteProviderForModel('glm-5.3-zai')?.id, 'zai')
+    assert.equal(findRouteProviderForModel('glm-5.3-zai'), undefined)
     assert.equal(findRouteProviderForModel('kimi-k2.7-code')?.id, 'kimi')
   })
 

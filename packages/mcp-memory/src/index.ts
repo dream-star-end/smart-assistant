@@ -137,13 +137,6 @@ import {
   shouldListPresentTaskApproval,
 } from './presentTaskApproval.js'
 import {
-  cursorDelegateCliHint,
-  delegateWaitDisabledText,
-  filterListedDelegateTools,
-  isCursorHiddenDelegateTool,
-  shouldExposeDelegateWait,
-} from './cursorDelegatePolicy.js'
-import {
   mcpDelegateWaitHttpTimeoutMs,
   runMcpDelegateWait,
 } from './delegateWaitMcp.js'
@@ -240,13 +233,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   if (isRemoteSwarmEnabled() && !ADVISOR_READ_ONLY && !SKILL_EVAL_MODE) {
     base = [...base, ...REMOTE_SWARM_TOOLS]
   }
-  // Cursor's normal consult transport is Bash. Ask mode removes shell tools,
-  // so this turn must retain the same authenticated no-tools consult over MCP.
-  const listed = filterListedDelegateTools(base, ENGINE_ID)
-  if (ADVISOR_READ_ONLY && ENGINE_ID === 'cursor') {
-    const consult = base.find((tool) => tool.name === 'consult_advisor')
-    if (consult) listed.push(consult)
-  }
+  // delegate_wait was only ever exposed for the retired Cursor MCP engine.
+  const listed = base.filter((t) => t.name !== 'delegate_wait')
   const policyFiltered = filterAdvisorReadOnlyMcpTools(
     filterSkillEvalTools(listed, SKILL_EVAL_MODE),
     ADVISOR_READ_ONLY,
@@ -288,11 +276,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     if (SKILL_EVAL_MODE && (isSkillEvalBlockedTool(name) || isRemoteSwarmToolName(name))) {
       return toolError(`tool "${name}" is disabled in eval sessions`)
     }
-    if (isCursorHiddenDelegateTool(name) && !(ADVISOR_READ_ONLY && name === 'consult_advisor')) {
-      return toolError(cursorDelegateCliHint(name))
-    }
-    if (name === 'delegate_wait' && !shouldExposeDelegateWait()) {
-      return toolError(delegateWaitDisabledText())
+    if (name === 'delegate_wait') {
+      return toolError('status=disabled tool=delegate_wait\ndelegate_wait 已随 Cursor MCP 退役。请用 Bash: oc-memory delegate-wait <jobId>')
     }
     if (isLocalCliToolName(name) && !isLocalCliToolEnabled(ENGINE_ID) && !(ADVISOR_READ_ONLY && isAdvisorReadOnlyMcpTool(name))) {
       return {
@@ -984,9 +969,6 @@ async function runAsyncDelegateToAgent(
 }
 
 async function handleDelegateWait(args: { jobId?: unknown; waitMs?: unknown }) {
-  if (!shouldExposeDelegateWait()) {
-    return toolError(delegateWaitDisabledText())
-  }
   const jobId = typeof args?.jobId === 'string' ? args.jobId : ''
   try {
     const r = await runMcpDelegateWait({

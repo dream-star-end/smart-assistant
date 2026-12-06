@@ -23,28 +23,13 @@ export * from './outboundRing.js'
 export * from './promptQueueClient.js'
 export * from './promptQueueCoordinator.js'
 export * from './engine/codexAdapter.js'
-// P3-19 — grok/cursor/zcode adapter 的对称导出(与 ccb/codex 对齐)。三个模块
-// 都各自导出测试用 `_internals`,star re-export 会互相歧义,故具名导出。
+// P3-19 — grok/zcode adapter 的对称导出(与 ccb/codex 对齐)。模块各自导出
+// 测试用 `_internals`,star re-export 会互相歧义,故具名导出。
 export {
   GrokAdapter,
   readLatestGrokNativeHandoff,
   type GrokRouteOverride,
 } from './engine/grokAdapter.js'
-export {
-  CursorAdapter,
-  CURSOR_MAX_PROMPT_ARG_BYTES,
-  CURSOR_MAX_TURN_PAYLOAD_BYTES,
-  CURSOR_MAX_PLATFORM_ENVELOPE_BYTES,
-  CURSOR_CHATS_DIR_NAME,
-  attachCursorGatewayRouting,
-  cursorChatsRoot,
-  cursorResumeStorePath,
-  cursorResumeStoreExists,
-  type CursorTranscriptFileStamp,
-  type CursorTranscriptFingerprint,
-  type CursorPendingKeepaliveProgressSignal,
-  type CursorPendingKeepaliveTestHooks,
-} from './engine/cursorAdapter.js'
 // Cursor Sand relay: the master's external API-key proxy drives it directly
 // (serveMessages) to run cursor-* models for local Claude Code clients.
 export {

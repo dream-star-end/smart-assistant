@@ -70,7 +70,6 @@ import {
   projectAntigravityPlatform,
 } from '../../engine/antigravityPlatform.js'
 import { AntigravityAdapter } from '../../engine/antigravityAdapter.js'
-import { CursorAdapter } from '../../engine/cursorAdapter.js'
 import { SubprocessRunner } from '../../subprocessRunner.js'
 import { RemoteContainerLane, type LaneToolHost } from '../../remotePool/containerLane.js'
 import { remotePoolBackendOf, type RemotePoolBinding } from '../../remotePool/types.js'
@@ -1976,31 +1975,6 @@ test('B03-R2: Selfhost CCB & Cursor abort spawn fail-closed (spawnCount === 0) w
     await assert.rejects(() => ccb.start(), /TOOL_BROKER_HOOK_SETUP_FAILED/)
     assert.equal(existsSync(spawnMarker), false, 'CCB CLI must NOT be spawned when selfhost broker hook setup fails')
     await ccb.shutdown()
-
-    // 2. CursorAdapter MUST abort before spawning Cursor --force CLI
-    const cursor = new CursorAdapter({
-      sessionKey: 'agent:main:webchat:dm:p32-b03-cursor',
-      agentId: 'main',
-      agentBaseDir: workDir,
-      config: {
-        version: 1,
-        gateway: { bind: '127.0.0.1', port: 18789, accessToken: 'tok' },
-        auth: { mode: 'subscription', claudeCodePath: REPO_ROOT },
-        sessions: { dbPath: '' },
-        defaults: { model: DEFAULT_CURSOR_ENGINE_MODEL },
-      } as unknown as OpenClaudeConfig,
-      model: DEFAULT_CURSOR_ENGINE_MODEL,
-    } as EngineCreateOpts)
-    cursor.on('error', () => {})
-    const run = cursor.submitTurn({
-      input: 'hello',
-      onEvent: () => {},
-      sessionTotals: { totalCostUSD: 0, turns: 0 },
-      toolUseIdToName: new Map(),
-    })
-    await assert.rejects(() => run.submitted, /TOOL_BROKER_HOOK_SETUP_FAILED/)
-    assert.equal(existsSync(spawnMarker), false, 'Cursor --force CLI must NOT be spawned when selfhost broker hook setup fails')
-    await cursor.shutdown()
   } finally {
     unreg()
     if (oldCursorBin === undefined) Reflect.deleteProperty(process.env, 'OC_CURSOR_WRAPPER_BIN')

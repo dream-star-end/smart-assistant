@@ -321,6 +321,11 @@ export function createEngine(
   }
   const factory = engineFactories.get(engineId)
   if (!factory) {
+    if (engineId === 'cursor') {
+      throw new Error(
+        `[engine] engine 'cursor' has been retired — switch session/agent to an active model (registered: ${registeredEngines().join(', ') || 'none'})`,
+      )
+    }
     throw new Error(
       `[engine] no adapter registered for engine '${engineId}' — fail-closed (registered: ${registeredEngines().join(', ') || 'none'})`,
     )

@@ -15,7 +15,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { _internals as codexInternals } from '../codexLaunchOverrides.js'
-import { _internals as cursorInternals } from '../engine/cursorAdapter.js'
 import { type PlatformPromptKey, _internals, getPlatformPrompt } from '../platformPrompts.js'
 import { _platformPromptFallbacks, buildToolsSlot, selectPromptBlocks } from '../promptSlots.js'
 
@@ -559,12 +558,6 @@ describe('fallback 常量 === bundle 文件(逐字同步门)', () => {
     assert.equal(
       readFileSync(join(dir, 'codex-preamble.md'), 'utf8'),
       codexInternals.CODEX_PREAMBLE,
-    )
-  })
-  it('cursor-preamble.md === CURSOR_PREAMBLE', () => {
-    assert.equal(
-      readFileSync(join(dir, 'cursor-preamble.md'), 'utf8'),
-      cursorInternals.CURSOR_PREAMBLE,
     )
   })
 })

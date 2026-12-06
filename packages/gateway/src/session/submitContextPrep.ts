@@ -9,12 +9,6 @@ import {
 } from '@openclaude/protocol'
 import { getEngineContextMessages } from '@openclaude/storage'
 import { isCc5ResumeId, parseCc5ResumeId } from '../engine/cc5ResumeId.js'
-import {
-  cursorSandBoxCcResumeInnerId,
-  cursorSandOfficialCcResumeInnerId,
-  cursorSandResumeInnerId,
-  usableCursorResumeId,
-} from '../engine/cursorAdapter.js'
 import { isCcbSlashCommandPrompt } from '../ccbNativeCompaction.js'
 import {
   applyPendingCheckpointToSession,
@@ -175,26 +169,6 @@ function resolveBoundResumeIds(
   return { liveCc5ResumeId: liveMatch ?? storedMatch, isAnyBoundResume }
 }
 
-function resolveCursorResumeCandidate(
-  session: AgentSession,
-  spawnCwd: string | undefined,
-  isAnyBoundResume: (id: string | null | undefined) => boolean,
-  deps: SubmitContextPrepDeps,
-): string | undefined {
-  if (session.providerTag !== 'cursor') return undefined
-  const liveNativeId = session.runner.nativeSessionId
-  if (cursorSandBoxCcResumeInnerId(liveNativeId)) return liveNativeId ?? undefined
-  const liveSandJsonlId =
-    cursorSandResumeInnerId(liveNativeId) ?? cursorSandOfficialCcResumeInnerId(liveNativeId)
-  if (liveSandJsonlId && deps.ccbJsonlExists(liveSandJsonlId)) return liveNativeId ?? undefined
-  const mappedRaw = deps.getResumeMapId(session.sessionKey)
-  return usableCursorResumeId({
-    workspacePath: spawnCwd,
-    liveId: liveNativeId,
-    mappedId: isAnyBoundResume(mappedRaw) ? undefined : mappedRaw,
-  })
-}
-
 async function resolveProviderResumeAndGap(args: {
   session: AgentSession
   opts: SubmitOpts | undefined
@@ -221,11 +195,9 @@ async function resolveProviderResumeAndGap(args: {
     })
   }
   const spawnCwd = deps.cursorWorkspacePathForSession(session)
-  const { liveCc5ResumeId, isAnyBoundResume } = resolveBoundResumeIds(session, deps)
-  const usableCursorId = resolveCursorResumeCandidate(session, spawnCwd, isAnyBoundResume, deps)
+  const { liveCc5ResumeId } = resolveBoundResumeIds(session, deps)
   let providerResumeId =
     liveCc5ResumeId ??
-    usableCursorId ??
     deps.resumeIdFor(session.sessionKey, session.providerTag, spawnCwd)
   if (
     providerResumeId &&

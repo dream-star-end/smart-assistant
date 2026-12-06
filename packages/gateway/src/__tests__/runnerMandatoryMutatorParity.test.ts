@@ -46,19 +46,14 @@ import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { installFakeCursorWrapper } from './helpers/fakeCursorWrapper.js'
-
 // 导入即注册(adapter 模块底部各自 registerEngine)。
 import '../engine/ccbAdapter.js'
 import '../engine/codexAdapter.js'
-import '../engine/cursorAdapter.js'
 import '../engine/grokAdapter.js'
 import '../engine/zcodeAdapter.js'
 import '../engine/antigravityAdapter.js'
 import type { EngineAdapter } from '../engine/engineAdapter.js'
 import { type EngineCreateOpts, createEngine, registeredEngines } from '../engine/registry.js'
-
-installFakeCursorWrapper()
 
 const here = dirname(fileURLToPath(import.meta.url))
 // sessionManager.ts + the modules split out of it (FINDINGS §7.6 M1/M2: the submit path moved to sessionSubmit.ts)
@@ -199,7 +194,7 @@ describe('runner mandatory-mutator parity — 权威源有效性', () => {
 
   it('engine 注册表可枚举且含全部生产引擎', () => {
     const engines = registeredEngines()
-    for (const id of ['ccb', 'codex', 'grok', 'cursor', 'zcode']) {
+    for (const id of ['ccb', 'codex', 'grok', 'zcode']) {
       assert.ok(engines.includes(id), `engine registry 缺少 ${id} —— 注册副作用或权威源已变`)
     }
   })

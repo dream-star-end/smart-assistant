@@ -16,7 +16,6 @@ import {
   type EngineCreateOpts,
 } from '../engine/registry.js'
 import '../engine/ccbAdapter.js'
-import '../engine/cursorAdapter.js'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 
 const ORIGINAL = process.env.OPENCLAUDE_ENGINES

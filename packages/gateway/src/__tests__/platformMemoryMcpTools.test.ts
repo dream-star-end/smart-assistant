@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { ANTIGRAVITY_MEMORY_MCP_TOOLS } from '../engine/antigravityPlatform.js'
-import { _internals as cursorInternals } from '../engine/cursorAdapter.js'
 import { GROK_MEMORY_MCP_TOOLS } from '../engine/grokPlatform.js'
 import {
   PLATFORM_MEMORY_MCP_TOOLS,
@@ -40,9 +39,4 @@ test('every canonical memory-MCP tool is either advertised or explicitly not', (
   }
   for (const t of placed) assert.ok(canonical.has(t), `${t} is not a canonical memory-MCP tool`)
   assert.equal(advertised.size, PLATFORM_MEMORY_MCP_TOOLS.length, 'duplicate in advertised list')
-})
-
-test('Cursor advertises only canonical tools', () => {
-  const canonical = new Set<string>(MEMORY_MCP_TOOL_NAMES)
-  for (const t of cursorInternals.OPENCLAUDE_MEMORY_MCP_TOOLS) assert.ok(canonical.has(t), t)
 })

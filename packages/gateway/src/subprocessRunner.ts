@@ -15,7 +15,6 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { type OpenClaudeConfig } from '@openclaude/storage'
 import { createLogger } from './logger.js'
-import { boxCcBridgePath, stripBoxCcParentAuth } from './engine/cursorBoxCc.js'
 import { ccbStdinUserContent } from './ccbNativeCompaction.js'
 import { atomicWriteJsonFile, buildCcbEfficiencySettings, isEfficiencyBrokerHookRequired, resolveActiveEfficiencyBrokerHook } from './efficiencyHookConfig.js'
 import { isV3ContainerRuntime } from './hostStaticProviders.js'
@@ -624,13 +623,8 @@ export class SubprocessRunner extends EventEmitter {
     let ccbEntry: string | undefined
     let ccbRuntime: string | undefined
     if (this.opts.boxResidentCc) {
-      const bridge = boxCcBridgePath()
-      if (!existsSync(bridge)) {
-        this.starting = false
-        throw new Error('BOX_CC_BRIDGE_MISSING')
-      }
-      command = process.execPath
-      binaryDir = dirname(bridge)
+      this.starting = false
+      throw new Error('CURSOR_BOX_CC_BRIDGE_RETIRED: box-resident cursor bridge is retired')
     } else if (harness === 'official-cc') {
       try {
         assertOfficialCcSpawnPreconditions(this.opts)
@@ -786,7 +780,6 @@ export class SubprocessRunner extends EventEmitter {
           settingsFile: learningContext.settingsFile,
           structuredOutputSchema: this.opts.structuredOutputSchema,
         })
-    if (this.opts.boxResidentCc) args = [boxCcBridgePath(), ...args]
 
     // ── Provider-aware auth injection ──
     // CCB auth priority: ANTHROPIC_AUTH_TOKEN > CLAUDE_CODE_OAUTH_TOKEN > settings.json
@@ -949,16 +942,6 @@ export class SubprocessRunner extends EventEmitter {
         },
         stdio: ['pipe', 'pipe', 'pipe'] as ['pipe', 'pipe', 'pipe'],
         detached: true, // create process group so shutdown() can kill all children
-      }
-      if (this.opts.boxResidentCc) {
-        if (!this.boxCcControlPath) {
-          this.starting = false
-          throw new Error('BOX_CC_CONTROL_REQUIRED')
-        }
-        spawnOpts.env = stripBoxCcParentAuth(
-          spawnOpts.env as Record<string, string>,
-          this.boxCcControlPath,
-        )
       }
       // OCV5-570: only a CCB whose upstream is egress gets the turn's internal trace header.
       this.spawnedUpstreamIsEgress = _ccbUpstreamIsEgress(spawnOpts.env as NodeJS.ProcessEnv)
