@@ -1124,7 +1124,11 @@ async function initOptionalThumbnailCache(env: NodeJS.ProcessEnv, mediaSignKey: 
     const home = env.OPENCLAUDE_HOME ?? path.join(homedir(), ".openclaude");
     const cache = new ThumbnailDiskCache(path.join(home, "media-thumb-cache"));
     await cache.init();
-    rootLogger.info("[commercial] media thumbnail cache ready (startup-cleared)");
+    const stats = cache.stats();
+    rootLogger.info("[commercial] media thumbnail cache ready (persistent)", {
+      entries: stats.entries,
+      totalBytes: stats.totalBytes,
+    });
     return cache;
   } catch (err) {
     rootLogger.error("[commercial] thumbnail cache init failed; thumbnails DISABLED", { error: err instanceof Error ? err.message : String(err) });

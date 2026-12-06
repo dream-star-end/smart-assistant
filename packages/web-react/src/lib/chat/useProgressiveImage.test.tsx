@@ -5,12 +5,14 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { byteCacheKey, imageByteCache } from "./imageBytes";
+import { createMemoryImageDiskBackend, imageDiskCache, type ImageDiskBackend } from "./imageDiskCache";
 import { useProgressiveImage } from "./useProgressiveImage";
 
 let objUrlSeq = 0;
 
 beforeEach(() => {
-  imageByteCache.clear();
+  imageDiskCache.setBackendForTest(null);
+  imageByteCache.clear({ clearPersistent: true });
   objUrlSeq = 0;
   vi.stubGlobal("URL", {
     ...URL,
@@ -20,6 +22,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  imageDiskCache.setBackendForTest(null);
+  imageByteCache.clear({ clearPersistent: true });
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -283,5 +287,174 @@ describe("useProgressiveImage", () => {
     expect(result.current.status).toBe("loaded");
     expect(result.current.objectUrl).toBe("blob:mock-1");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test("跨重载（清内存保留磁盘）后即使 src=null 未等签名，也从磁盘秒出且零网络 fetch", async () => {
+    const disk = createMemoryImageDiskBackend();
+    imageDiskCache.setBackendForTest(disk);
+
+    const id = "u1\u0000/home/agent/persisted.png";
+    const key = byteCacheKey(id, 640)!;
+    // 上一次会话写入缓存（同步写内存 + 异步落盘）
+    imageByteCache.set(key, new Blob(["persisted-thumb-bytes"]));
+    await imageDiskCache.flush();
+
+    // 模拟整页刷新重载（onBootAuthed 只清内存 LRU，不清磁盘）
+    imageByteCache.clear();
+    expect(imageByteCache.get(key)).toBeNull();
+
+    class NeverIntersectingIO {
+      observe = vi.fn();
+      disconnect = vi.fn();
+      unobserve = vi.fn();
+    }
+    vi.stubGlobal("IntersectionObserver", NeverIntersectingIO);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 此时尚未完成 /api/media-sign（src=null）且未进视口（lazy=true），但 allowCachedWithoutSrc=true
+    const { result, rerender } = renderHook(
+      ({ src }: { src: string | null }) =>
+        useProgressiveImage({
+          src,
+          width: 640,
+          cacheIdentity: id,
+          lazy: true,
+          allowCachedWithoutSrc: true,
+        }),
+      { initialProps: { src: null as string | null } },
+    );
+
+    await waitFor(() => expect(result.current.status).toBe("loaded"));
+    expect(result.current.objectUrl).toBe("blob:mock-1");
+    expect(result.current.blobKey).toBe(key);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 之后签名 URL 到达也不得触发任何网络请求
+    rerender({ src: "/api/media-signed?t=late-sign" });
+    await Promise.resolve();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.current.objectUrl).toBe("blob:mock-1");
+  });
+
+  test("竞态保护：查盘尚未返回时 src 从 null 变为签名 URL，不得取消在途查盘或误发 fetch", async () => {
+    let releaseDiskRead: () => void = () => {};
+    let diskReadStarted = false;
+    const disk = createMemoryImageDiskBackend({
+      onGet: async () => {
+        diskReadStarted = true;
+        await new Promise<void>((res) => {
+          releaseDiskRead = res;
+        });
+      },
+    });
+    imageDiskCache.setBackendForTest(disk);
+
+    const id = "u1\u0000/home/agent/race-hit.png";
+    await imageDiskCache.put(byteCacheKey(id, 640), new Blob(["from-disk"]));
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result, rerender } = renderHook(
+      ({ src }: { src: string | null }) =>
+        useProgressiveImage({
+          src,
+          width: 640,
+          cacheIdentity: id,
+          lazy: false,
+          allowCachedWithoutSrc: true,
+        }),
+      { initialProps: { src: null as string | null } },
+    );
+
+    await waitFor(() => expect(diskReadStarted).toBe(true));
+
+    // 查盘途中签名 URL 到达：不得提前发 fetch
+    rerender({ src: "/api/media-signed?t=arrived-mid-read" });
+    await Promise.resolve();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 放行磁盘读取 → 直接命中磁盘，零网络请求
+    await act(async () => {
+      releaseDiskRead();
+    });
+    await waitFor(() => expect(result.current.status).toBe("loaded"));
+    expect(result.current.objectUrl?.startsWith("blob:")).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test("查看器冷启（原图磁盘 miss、缩略磁盘 hit）先铺磁盘缩略底图再拉原图无缝替换", async () => {
+    const disk = createMemoryImageDiskBackend();
+    imageDiskCache.setBackendForTest(disk);
+
+    const id = "u1\u0000/home/agent/viewer-cold.png";
+    await imageDiskCache.put(byteCacheKey(id, 1280), new Blob(["disk-thumb"]));
+
+    let resolveFetch: (r: Response) => void = () => {};
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((res) => {
+          resolveFetch = res;
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result } = renderHook(() =>
+      useProgressiveImage({
+        src: "/api/media-signed?t=orig",
+        width: null,
+        cacheIdentity: id,
+        lazy: false,
+      }),
+    );
+
+    // 原图磁盘 miss 后会查磁盘缩略回填内存做底图预览，并启动原图拉取
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(result.current.objectUrl).not.toBeNull());
+    expect(result.current.status).toBe("loading");
+    const previewUrl = result.current.objectUrl;
+
+    await act(async () => {
+      resolveFetch(streamResponse([64], { total: 64, contentType: "image/png" }));
+    });
+    await waitFor(() => expect(result.current.status).toBe("loaded"));
+    expect(result.current.objectUrl).not.toBe(previewUrl);
+    expect(result.current.blob?.size).toBe(64);
+  });
+
+  test("IDB 后端抛错时安全降级，不影响正常网络拉图", async () => {
+    const brokenBackend: ImageDiskBackend = {
+      isAvailable: () => true,
+      get: async () => {
+        throw new DOMException("IDB broken", "UnknownError");
+      },
+      put: async () => {
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      },
+      touch: async () => {
+        throw new Error("touch failed");
+      },
+      clear: async () => {
+        throw new Error("clear failed");
+      },
+    };
+    imageDiskCache.setBackendForTest(brokenBackend);
+
+    const fetchMock = vi.fn(async () => streamResponse([15, 25], { total: 40 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result } = renderHook(() =>
+      useProgressiveImage({
+        src: "/api/media-signed?t=v1",
+        width: 640,
+        cacheIdentity: "u1\u0000/home/agent/fallback.png",
+        lazy: false,
+      }),
+    );
+
+    await waitFor(() => expect(result.current.status).toBe("loaded"));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.current.blob?.size).toBe(40);
   });
 });

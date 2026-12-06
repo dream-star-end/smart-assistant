@@ -21,10 +21,13 @@ import {
   byteCacheKey,
   byteCacheVariant,
   findReusableCachedImageWithUrl,
+  findReusableCachedImageWithUrlAsync,
   getCachedThumbnailWithUrl,
+  getCachedThumbnailWithUrlAsync,
   imageByteCache,
   isMediaSignedUrl,
 } from './imageBytes'
+import { isImageDiskCacheAvailable } from './imageDiskCacheLoader'
 
 export type ProgressiveStatus = 'idle' | 'loading' | 'loaded' | 'error'
 
@@ -124,6 +127,10 @@ export function useProgressiveImage(params: {
   const ownedUrlRef = useRef<string | null>(null)
   const observerRef = useRef<IntersectionObserver | null>(null)
   const stateStamp = `${logicalKey}\u0000${currentEpoch}`
+  const diskAttemptStamp = `${stateStamp}\u0000${attempt}`
+  const diskAvailable = canUseCache && isImageDiskCacheAvailable()
+  // 记录已完成磁盘查找并确认 miss 的 (stateStamp, attempt)，使 src/isActive 变化时不取消在途查盘也不重复发 fetch。
+  const [diskCheckedStamp, setDiskCheckedStamp] = useState<string | null>(null)
   // 记录已锁存 loaded 的 stamp+attempt:避免把 asyncState.status 放进 effect deps 导致
   // setStatus('loading') 自触发 abort + 二次 fetch。
   const loadedStampRef = useRef<{ stamp: string; attempt: number } | null>(
@@ -230,6 +237,82 @@ export function useProgressiveImage(params: {
     return imageByteCache.pinObjectUrl(pinCandidate)
   }, [pinCandidate])
 
+  // 阶段 1: 内存 miss 且持久化缓存可用时，独立于 src/isActive 优先异步查磁盘缓存。
+  // 这样即使 src 仍为 null（尚未完成 /api/media-sign）或 src 在查盘途中就绪，都不会取消在途查盘或触发多余网络请求。
+  useEffect(() => {
+    if (directSrc || !diskAvailable || !cacheIdentity) return
+    if (
+      loadedStampRef.current?.stamp === stateStamp &&
+      loadedStampRef.current.attempt === attempt
+    ) {
+      return
+    }
+    const syncMemHit = findReusableCachedImageWithUrl(cacheIdentity, width)
+    if (syncMemHit) {
+      if (ownedUrlRef.current) {
+        URL.revokeObjectURL(ownedUrlRef.current)
+        ownedUrlRef.current = null
+      }
+      loadedStampRef.current = { stamp: stateStamp, attempt }
+      setAsyncState({
+        logicalKey,
+        epoch: currentEpoch,
+        status: 'loaded',
+        objectUrl: syncMemHit.objectUrl,
+        blob: syncMemHit.blob,
+        blobKey: syncMemHit.key,
+        percent: 100,
+        loadedBytes: syncMemHit.blob.size,
+      })
+      return
+    }
+
+    let alive = true
+    void (async () => {
+      const diskHit = await findReusableCachedImageWithUrlAsync(cacheIdentity, width)
+      if (!alive) return
+      if (diskHit) {
+        if (ownedUrlRef.current) {
+          URL.revokeObjectURL(ownedUrlRef.current)
+          ownedUrlRef.current = null
+        }
+        loadedStampRef.current = { stamp: stateStamp, attempt }
+        setAsyncState({
+          logicalKey,
+          epoch: currentEpoch,
+          status: 'loaded',
+          objectUrl: diskHit.objectUrl,
+          blob: diskHit.blob,
+          blobKey: diskHit.key,
+          percent: 100,
+          loadedBytes: diskHit.blob.size,
+        })
+        return
+      }
+      // 查看器冷启查原图(width=null)磁盘 miss 时，顺带查磁盘缩略图回填内存作首帧底图预览。
+      if (width == null && !getCachedThumbnailWithUrl(cacheIdentity)) {
+        await getCachedThumbnailWithUrlAsync(cacheIdentity)
+        if (!alive) return
+      }
+      setDiskCheckedStamp(diskAttemptStamp)
+    })()
+
+    return () => {
+      alive = false
+    }
+  }, [
+    directSrc,
+    diskAvailable,
+    cacheIdentity,
+    width,
+    logicalKey,
+    currentEpoch,
+    stateStamp,
+    attempt,
+    diskAttemptStamp,
+  ])
+
+  // 阶段 2: 内存/磁盘均 miss 后，等待 src 与懒加载视口就绪，再走 fetchProgressiveBlob 流式拉图。
   useEffect(() => {
     const revokeOwned = () => {
       if (ownedUrlRef.current) {
@@ -241,6 +324,7 @@ export function useProgressiveImage(params: {
     if (directSrc || (!src && !allowCachedWithoutSrc)) {
       revokeOwned()
       loadedStampRef.current = null
+      setDiskCheckedStamp(null)
       return
     }
 
@@ -268,6 +352,10 @@ export function useProgressiveImage(params: {
           percent: 100,
           loadedBytes: hit.blob.size,
         })
+        return
+      }
+      // 磁盘缓存可用时等待阶段 1 查盘确认 miss 后再决定是否发起网络请求。
+      if (diskAvailable && diskCheckedStamp !== diskAttemptStamp) {
         return
       }
     }
@@ -299,6 +387,7 @@ export function useProgressiveImage(params: {
       cacheIdentity,
       resolveSrc,
       signal: controller.signal,
+      skipDiskLookup: diskAvailable && diskCheckedStamp === diskAttemptStamp,
       onProgress: (loaded, total) => {
         if (!alive) return
         setAsyncState((prev) => ({
@@ -318,11 +407,15 @@ export function useProgressiveImage(params: {
     })
       .then((got) => {
         if (!alive) return
-        const cachedAfterFetch = key ? imageByteCache.getWithObjectUrl(key) : null
+        const cachedAfterFetch = cacheIdentity
+          ? findReusableCachedImageWithUrl(cacheIdentity, width)
+          : null
         let objUrl: string
+        let resolvedBlobKey = key
         if (cachedAfterFetch && cachedAfterFetch.blob === got) {
           revokeOwned()
           objUrl = cachedAfterFetch.objectUrl
+          resolvedBlobKey = cachedAfterFetch.key
         } else {
           revokeOwned()
           objUrl = URL.createObjectURL(got)
@@ -335,7 +428,7 @@ export function useProgressiveImage(params: {
           status: 'loaded',
           objectUrl: objUrl,
           blob: got,
-          blobKey: key,
+          blobKey: resolvedBlobKey,
           percent: 100,
           loadedBytes: got.size,
         })
@@ -371,6 +464,9 @@ export function useProgressiveImage(params: {
     stateStamp,
     allowCachedWithoutSrc,
     canUseCache,
+    diskAvailable,
+    diskCheckedStamp,
+    diskAttemptStamp,
   ])
 
   // 卸载时仅 revoke 非缓存自建 URL(共享缓存 URL 交由 imageByteCache 生命周期管理)。

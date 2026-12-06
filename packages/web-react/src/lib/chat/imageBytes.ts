@@ -1,5 +1,6 @@
 /**
- * 图片字节的**单一收口**:分级宽度选择 + 签名 URL 追加 `w` + 规范化键 + 进程内 LRU 字节缓存。
+ * 图片字节的**单一收口**:分级宽度选择 + 签名 URL 追加 `w` + 规范化键 + 进程内 LRU 字节缓存
+ * (+ 跨重载 IndexedDB 持久化缓存联动)。
  *
  * 背景(boss 反馈):
  *   - 气泡渲染全尺寸 PNG(几 MB)+ 跨境带宽 → 长时间灰骨架;缩略图 `?w=640/1280` 治本。
@@ -14,6 +15,14 @@
  * 但同一 SPA 换账号后即使容器路径相同也绝不命中旧账号字节。
  * variant 区分尺寸变体(`w640`/`w1280`)与原图(`orig`)—— 缩略与原图是不同字节,分开存。
  */
+import {
+  type ImageDiskCacheApi,
+  captureImageDiskEpoch,
+  clearImageDiskCache,
+  getFromImageDiskCache,
+  isImageDiskCacheAvailable,
+  putToImageDiskCache,
+} from './imageDiskCacheLoader'
 
 /** 点击时签名权威:交互那一刻解析/重签签名 URL(过期自动重签;forceResign 强制)。 */
 export type ResolveSignedSrc = (opts?: { forceResign?: boolean }) => Promise<string | null>
@@ -126,6 +135,7 @@ export class ImageByteCache {
     private readonly maxEntries = IMAGE_BYTE_CACHE_MAX_ENTRIES,
     private readonly maxEntryBytes = IMAGE_BYTE_CACHE_MAX_ENTRY_BYTES,
     private readonly maxTotalBytes = IMAGE_BYTE_CACHE_MAX_TOTAL_BYTES,
+    private readonly diskCache: ImageDiskCacheApi | 'lazy-default' | null = null,
   ) {}
 
   private releaseEntryUrl(url: string | null): void {
@@ -192,7 +202,7 @@ export class ImageByteCache {
     }
   }
 
-  set(key: string | null | undefined, blob: Blob): void {
+  set(key: string | null | undefined, blob: Blob, opts?: { skipDiskWrite?: boolean }): void {
     if (!key) return
     const size = blob.size
     const existing = this.map.get(key)
@@ -223,6 +233,14 @@ export class ImageByteCache {
         this.releaseEntryUrl(oldest.objectUrl)
       }
     }
+    if (!opts?.skipDiskWrite && this.diskCache) {
+      if (this.diskCache === 'lazy-default') {
+        putToImageDiskCache(key, blob)
+      } else {
+        const diskEpoch = this.diskCache.captureDiskEpoch()
+        void this.diskCache.putIfCurrentEpoch(key, blob, diskEpoch)
+      }
+    }
   }
 
   /** 捕获当前鉴权缓存代次；异步 miss 在发请求前调用。 */
@@ -234,26 +252,55 @@ export class ImageByteCache {
    * 只允许同一代次的异步结果写回。登出/换号 clear 后，旧账号在途请求即使迟到也不能
    * 把字节重新塞进已清空的 LRU。同步调用方仍可使用 set。
    */
-  setIfCurrentEpoch(key: string | null | undefined, blob: Blob, epoch: number): boolean {
+  setIfCurrentEpoch(
+    key: string | null | undefined,
+    blob: Blob,
+    epoch: number,
+    opts?: { skipDiskWrite?: boolean },
+  ): boolean {
     if (epoch !== this.epoch) return false
     const size = blob.size
     if (!key || size > this.maxEntryBytes || size > this.maxTotalBytes) return false
-    this.set(key, blob)
+    this.set(key, blob, opts)
     return true
+  }
+
+  /**
+   * 从磁盘缓存回填内存 LRU(不二次写盘,避免死循环)。若内存中已存在同 key 条目则直接保留并刷新 MRU,
+   * 防止并发查盘各自回填不同 Blob 实例破坏共享 objectURL。
+   */
+  hydrateFromDisk(key: string | null | undefined, blob: Blob, epoch: number): boolean {
+    if (epoch !== this.epoch || !key) return false
+    if (this.map.has(key)) {
+      this.get(key)
+      return true
+    }
+    return this.setIfCurrentEpoch(key, blob, epoch, { skipDiskWrite: true })
   }
 
   has(key: string | null | undefined): boolean {
     return !!key && this.map.has(key)
   }
 
-  /** 清空缓存、释放未固定 objectURL 并推进鉴权代次。 */
-  clear(): void {
+  /**
+   * 清空内存缓存、释放未固定 objectURL 并推进内存鉴权代次。
+   * 默认保留磁盘持久化缓存(供整页重载 `onBootAuthed` 冷启复用);仅在登出/切号/清空鉴权时传
+   * `clearPersistent: true` 同步推进磁盘代次并清空持久化存储。
+   */
+  clear(opts?: { clearPersistent?: boolean }): void {
     for (const entry of this.map.values()) {
       this.releaseEntryUrl(entry.objectUrl)
     }
     this.map.clear()
     this.totalBytes = 0
     this.epoch += 1
+    if (opts?.clearPersistent === true && this.diskCache) {
+      if (this.diskCache === 'lazy-default') {
+        clearImageDiskCache()
+      } else {
+        void this.diskCache.clear()
+      }
+    }
   }
 
   /** 测试用:当前条目数。 */
@@ -268,9 +315,14 @@ export class ImageByteCache {
 }
 
 /** 单页共享单例 —— useProgressiveImage / fetchImageBlobWithResign / loadImageBytes 共用。 */
-export const imageByteCache = new ImageByteCache()
+export const imageByteCache = new ImageByteCache(
+  IMAGE_BYTE_CACHE_MAX_ENTRIES,
+  IMAGE_BYTE_CACHE_MAX_ENTRY_BYTES,
+  IMAGE_BYTE_CACHE_MAX_TOTAL_BYTES,
+  'lazy-default',
+)
 
-function reusableCacheKeys(identity: string | null | undefined, width: number | null | undefined): string[] {
+export function reusableCacheKeys(identity: string | null | undefined, width: number | null | undefined): string[] {
   if (!identity) return []
   const exact = byteCacheKey(identity, width)
   if (width == null) return exact ? [exact] : []
@@ -338,6 +390,76 @@ export function getCachedThumbnailWithUrl(
     const key = byteCacheKey(identity, THUMBNAIL_RENDER_WIDTHS[i])
     const hit = imageByteCache.getWithObjectUrl(key)
     if (key && hit) return { key, blob: hit.blob, objectUrl: hit.objectUrl }
+  }
+  return null
+}
+
+/**
+ * 异步查缓存(内存优先 → miss 后按 reusableCacheKeys 顺序查 IndexedDB 持久化缓存)。
+ * 命中且内存/磁盘代次未变时回填内存 LRU(不二次写盘)并返回 `{ key, blob }`。
+ */
+export async function findReusableCachedImageAsync(
+  identity: string | null | undefined,
+  width: number | null | undefined,
+): Promise<{ key: string; blob: Blob } | null> {
+  const memHit = findReusableCachedImage(identity, width)
+  if (memHit) return memHit
+  if (!isImageDiskCacheAvailable()) return null
+  const keys = reusableCacheKeys(identity, width)
+  if (keys.length === 0) return null
+  const memEpoch = imageByteCache.captureEpoch()
+  const diskEpoch = captureImageDiskEpoch()
+  for (const key of keys) {
+    const blob = await getFromImageDiskCache(key)
+    if (imageByteCache.captureEpoch() !== memEpoch || captureImageDiskEpoch() !== diskEpoch) {
+      return null
+    }
+    if (blob) {
+      imageByteCache.hydrateFromDisk(key, blob, memEpoch)
+      const hydrated = imageByteCache.get(key) ?? blob
+      return { key, blob: hydrated }
+    }
+  }
+  return null
+}
+
+/** 同 findReusableCachedImageAsync,回填内存后返回稳定共享 objectURL。 */
+export async function findReusableCachedImageWithUrlAsync(
+  identity: string | null | undefined,
+  width: number | null | undefined,
+): Promise<{ key: string; blob: Blob; objectUrl: string } | null> {
+  const memHit = findReusableCachedImageWithUrl(identity, width)
+  if (memHit) return memHit
+  const diskHit = await findReusableCachedImageAsync(identity, width)
+  if (!diskHit) return null
+  const withUrl = imageByteCache.getWithObjectUrl(diskHit.key)
+  if (!withUrl) return null
+  return { key: diskHit.key, blob: withUrl.blob, objectUrl: withUrl.objectUrl }
+}
+
+/**
+ * 查看器冷启时从内存或磁盘查缩略图底图(优先 1280 → 640),命中即回填内存并返回稳定共享 objectURL。
+ */
+export async function getCachedThumbnailWithUrlAsync(
+  identity: string | null | undefined,
+): Promise<{ key: string; blob: Blob; objectUrl: string } | null> {
+  const memHit = getCachedThumbnailWithUrl(identity)
+  if (memHit) return memHit
+  if (!identity || !isImageDiskCacheAvailable()) return null
+  const memEpoch = imageByteCache.captureEpoch()
+  const diskEpoch = captureImageDiskEpoch()
+  for (let i = THUMBNAIL_RENDER_WIDTHS.length - 1; i >= 0; i--) {
+    const key = byteCacheKey(identity, THUMBNAIL_RENDER_WIDTHS[i])
+    if (!key) continue
+    const blob = await getFromImageDiskCache(key)
+    if (imageByteCache.captureEpoch() !== memEpoch || captureImageDiskEpoch() !== diskEpoch) {
+      return null
+    }
+    if (blob) {
+      imageByteCache.hydrateFromDisk(key, blob, memEpoch)
+      const hit = imageByteCache.getWithObjectUrl(key)
+      if (hit) return { key, blob: hit.blob, objectUrl: hit.objectUrl }
+    }
   }
   return null
 }

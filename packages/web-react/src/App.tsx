@@ -281,7 +281,7 @@ export function App() {
       catalog.clearModelCatalog();
       teardownComposerDrafts(user?.id);
       resetComposerAttachmentCache();
-      imageByteCache.clear();
+      imageByteCache.clear({ clearPersistent: true });
       localStore.current.clear();
       sessionsResetRef.current();
       setMessages([]);
@@ -290,13 +290,16 @@ export function App() {
       overlays.resetForClearAuth(routingEnabled, clearLiveMediaJobs);
       setView(siteAuth.clearAuthDestination());
     },
-    onLogout: () => void sockRef.current?.wipePersistence(),
+    onLogout: () => {
+      imageByteCache.clear({ clearPersistent: true });
+      void sockRef.current?.wipePersistence();
+    },
     onSessionExpired: () => { setAuthMode("login"); setView("app"); },
     onAccountSwitchPending: () => { catalog.clearModelCatalog(); setActiveExpertTeam(null); overlays.resetForAccountSwitch(clearLiveMediaJobs); },
     onBootAuthed: () => { imageByteCache.clear(); if (!siteAuth.handleBootAuthed()) setView("app"); },
     onLoginSuccess: () => {
       catalog.clearModelCatalog();
-      imageByteCache.clear();
+      imageByteCache.clear({ clearPersistent: true });
       sessionsResetRef.current();
       setMessages([]);
       setActiveExpertTeam(null);

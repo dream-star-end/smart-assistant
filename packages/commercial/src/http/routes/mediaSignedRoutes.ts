@@ -33,6 +33,7 @@ import {
   resizeToWebpThumbnail,
   THUMBNAIL_MAX_SOURCE_BYTES,
   thumbnailCacheKey,
+  type ThumbnailRenderResult,
 } from "../mediaThumbnail.js";
 import { requireActiveAccountVerifyDb } from "../requireUser.js";
 import { defaultTunnelFetchHealthz } from "../tunnelHealthzProbe.js";
@@ -294,20 +295,26 @@ async function serveInboxSignedMedia(
   }
   const cacheControl = computePrivateCacheControl(args.expMs);
   if (parsedWidth.kind === "width" && deps.thumbnailCache) {
+    const thumbnailCache = deps.thumbnailCache;
     const cacheKey = thumbnailCacheKey({
       userId: args.userId,
       mediaKind: "inbox",
       decodedPath: args.decodedPath,
       width: parsedWidth.width,
     });
-    const cached = await deps.thumbnailCache.get(cacheKey);
+    const cached = await thumbnailCache.get(cacheKey);
     if (cached) {
       sendMediaBytes(res, cached.buffer, "image/webp", cacheControl);
       return;
     }
     try {
-      const thumbnail = await resizeToWebpThumbnail(asset.data, parsedWidth.width);
-      await deps.thumbnailCache.put(cacheKey, thumbnail);
+      const thumbnail = await thumbnailCache.singleflight(cacheKey, async () => {
+        const rechecked = await thumbnailCache.get(cacheKey);
+        if (rechecked) return rechecked.buffer;
+        const resized = await resizeToWebpThumbnail(asset.data, parsedWidth.width);
+        await thumbnailCache.put(cacheKey, resized);
+        return resized;
+      });
       sendMediaBytes(res, thumbnail, "image/webp", cacheControl);
       return;
     } catch (err) {
@@ -433,10 +440,8 @@ async function renderAndSendThumbnailMiss(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
   args: {
-    userId: string;
+    cacheKey: string;
     sub: string;
-    mediaKind: "media" | "file";
-    decodedPath: string;
     thumbWidth: number;
     expMs: number;
     runProxy: (resLike: ServerResponse, cacheOverride?: (status: number) => string | null) => Promise<void>;
@@ -444,19 +449,21 @@ async function renderAndSendThumbnailMiss(
     captureProxyToSink: MediaSignedHelpers["captureProxyToSink"];
   },
 ): Promise<void> {
-  const cap = await args.captureProxyToSink(
-    (sinkRes) => args.runProxy(sinkRes),
-    THUMBNAIL_MAX_SOURCE_BYTES,
-  );
-  const rendered = await renderThumbnail(cap, {
-    cache: deps.thumbnailCache!,
-    cacheKey: thumbnailCacheKey({
-      userId: args.userId,
-      mediaKind: args.mediaKind,
-      decodedPath: args.decodedPath,
+  const thumbnailCache = deps.thumbnailCache!;
+  const rendered = await thumbnailCache.singleflight<ThumbnailRenderResult>(args.cacheKey, async () => {
+    const cached = await thumbnailCache.get(args.cacheKey);
+    if (cached) {
+      return { kind: "bytes", contentType: "image/webp", body: cached.buffer };
+    }
+    const cap = await args.captureProxyToSink(
+      (sinkRes) => args.runProxy(sinkRes),
+      THUMBNAIL_MAX_SOURCE_BYTES,
+    );
+    return renderThumbnail(cap, {
+      cache: thumbnailCache,
+      cacheKey: args.cacheKey,
       width: args.thumbWidth,
-    }),
-    width: args.thumbWidth,
+    });
   });
   switch (rendered.kind) {
     case "bytes":
@@ -534,9 +541,13 @@ export async function serveMediaSigned(
   }
   const thumbWidth = parsedWidth.kind === "width" && deps.thumbnailCache ? parsedWidth.width : null;
 
-  if (thumbWidth != null && deps.thumbnailCache) {
-    const key = thumbnailCacheKey({ userId, mediaKind, decodedPath, width: thumbWidth });
-    const cached = await deps.thumbnailCache.get(key);
+  const thumbCacheKey =
+    thumbWidth != null && deps.thumbnailCache
+      ? thumbnailCacheKey({ userId, mediaKind, decodedPath, width: thumbWidth })
+      : null;
+
+  if (thumbCacheKey != null && deps.thumbnailCache) {
+    const cached = await deps.thumbnailCache.get(thumbCacheKey);
     if (cached) {
       sendMediaBytes(res, cached.buffer, "image/webp", computePrivateCacheControl(expMs));
       return;
@@ -550,12 +561,10 @@ export async function serveMediaSigned(
   const cacheControlOverride = (upstreamStatus: number): string | null =>
     upstreamStatus === 200 || upstreamStatus === 206 ? (computePrivateCacheControl(expMs) ?? null) : null;
 
-  if (thumbWidth != null && deps.thumbnailCache) {
+  if (thumbWidth != null && thumbCacheKey != null && deps.thumbnailCache) {
     await renderAndSendThumbnailMiss(res, ctx, deps, {
-      userId,
+      cacheKey: thumbCacheKey,
       sub,
-      mediaKind,
-      decodedPath,
       thumbWidth,
       expMs,
       runProxy,

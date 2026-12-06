@@ -9,13 +9,17 @@ import {
   byteCacheKey,
   byteCacheVariant,
   findReusableCachedImage,
+  findReusableCachedImageAsync,
   findReusableCachedImageWithUrl,
+  findReusableCachedImageWithUrlAsync,
   getCachedThumbnail,
+  getCachedThumbnailWithUrlAsync,
   imageByteCache,
   isBrowserRenderableImageMime,
   isMediaSignedUrl,
   pickThumbnailWidth,
 } from "./imageBytes";
+import { createMemoryImageDiskBackend, imageDiskCache } from "./imageDiskCache";
 
 function blobOf(n: number): Blob {
   return new Blob(["x".repeat(n)]);
@@ -228,5 +232,88 @@ describe("ImageByteCache — 总字节预算、稳定 objectURL 与 pin 延迟�
     expect(isBrowserRenderableImageMime("image/webp")).toBe(true);
     expect(isBrowserRenderableImageMime("image/heic")).toBe(false);
     expect(isBrowserRenderableImageMime("application/pdf")).toBe(false);
+  });
+});
+
+describe("ImageByteCache + imageDiskCache 持久化联动与异步查找", () => {
+  const RealURL = URL;
+
+  beforeEach(() => {
+    imageDiskCache.setBackendForTest(null);
+    imageByteCache.clear({ clearPersistent: true });
+  });
+
+  afterEach(() => {
+    imageDiskCache.setBackendForTest(null);
+    imageByteCache.clear({ clearPersistent: true });
+    vi.unstubAllGlobals();
+  });
+
+  test("set/setIfCurrentEpoch 自动落盘；clear() 保留磁盘（模拟 onBootAuthed 重载）；clear({ clearPersistent: true }) 清盘并拦迟到写入", async () => {
+    const backend = createMemoryImageDiskBackend();
+    imageDiskCache.setBackendForTest(backend);
+
+    const id = authScopedImageIdentity("u1", "/home/agent/reload.png")!;
+    const key = byteCacheKey(id, 640)!;
+    const epoch = imageByteCache.captureEpoch();
+    expect(imageByteCache.setIfCurrentEpoch(key, blobOf(24), epoch)).toBe(true);
+    await imageDiskCache.flush();
+    expect(backend.size()).toBe(1);
+
+    // 仅清内存（等价 onBootAuthed 整页重载）：内存 miss，但磁盘仍在
+    imageByteCache.clear();
+    expect(imageByteCache.get(key)).toBeNull();
+    expect(backend.size()).toBe(1);
+
+    // 异步查找命中磁盘并回填内存，且不会二次写盘（putCount 不增）
+    const putCountBefore = backend.getPutCount();
+    const hit = await findReusableCachedImageAsync(id, 640);
+    await imageDiskCache.flush();
+    expect(hit?.key).toBe(key);
+    expect(hit?.blob.size).toBe(24);
+    expect(imageByteCache.get(key)?.size).toBe(24);
+    expect(backend.getPutCount()).toBe(putCountBefore);
+
+    // clear({ clearPersistent: true }) 彻底清空内存+磁盘，并阻止旧代次迟到写入
+    const staleEpoch = imageByteCache.captureEpoch();
+    imageByteCache.clear({ clearPersistent: true });
+    await imageDiskCache.flush();
+    expect(backend.size()).toBe(0);
+    expect(imageByteCache.setIfCurrentEpoch(key, blobOf(16), staleEpoch)).toBe(false);
+    await imageDiskCache.flush();
+    expect(backend.size()).toBe(0);
+    expect(await findReusableCachedImageAsync(id, 640)).toBeNull();
+  });
+
+  test("findReusableCachedImageWithUrlAsync 与 getCachedThumbnailWithUrlAsync 从磁盘冷启回填并共享稳定 objectURL", async () => {
+    let seq = 0;
+    vi.stubGlobal(
+      "URL",
+      Object.assign(class extends RealURL {}, {
+        createObjectURL: vi.fn(() => `blob:disk-${++seq}`),
+        revokeObjectURL: vi.fn(),
+      }),
+    );
+    const backend = createMemoryImageDiskBackend();
+    imageDiskCache.setBackendForTest(backend);
+
+    const id = authScopedImageIdentity("u1", "/home/agent/viewer.png")!;
+    const k1280 = byteCacheKey(id, 1280)!;
+    await imageDiskCache.put(k1280, blobOf(32));
+
+    // 并发两次查盘回填，必须共享同一个稳定 objectURL（只调用一次 createObjectURL）
+    const [a, b] = await Promise.all([
+      findReusableCachedImageWithUrlAsync(id, 640),
+      findReusableCachedImageWithUrlAsync(id, 640),
+    ]);
+    expect(a?.objectUrl).toBe("blob:disk-1");
+    expect(b?.objectUrl).toBe("blob:disk-1");
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+
+    // 清内存后，查看器冷启查缩略底图也能从磁盘命中 w1280
+    imageByteCache.clear();
+    const thumb = await getCachedThumbnailWithUrlAsync(id);
+    expect(thumb?.key).toBe(k1280);
+    expect(thumb?.objectUrl).toBe("blob:disk-2");
   });
 });

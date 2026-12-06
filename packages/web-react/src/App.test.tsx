@@ -7,6 +7,7 @@ import { App } from './App'
 import { ChatSocket } from './lib/chat/socket'
 import { ToastProvider } from './components/ui'
 import { byteCacheKey, imageByteCache } from './lib/chat/imageBytes'
+import { createMemoryImageDiskBackend, imageDiskCache } from './lib/chat/imageDiskCache'
 import { setAuthHint } from './lib/authHint'
 import { prefetchMarkdownImpl } from './components/Markdown'
 import { loadBeforeAll } from './test/moduleLoad'
@@ -274,7 +275,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  imageByteCache.clear()
+  imageDiskCache.setBackendForTest(null)
+  imageByteCache.clear({ clearPersistent: true })
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   window.history.replaceState({}, '', '/')
@@ -404,9 +406,14 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     expect(screen.getByRole('alert', { name: '连接状态' })).toHaveTextContent('连接中…')
   })
 
-  test('登录与退出清空图片 Blob 缓存，跨账号相同容器路径不得复用', async () => {
-    const key = byteCacheKey('/home/agent/same-path.png', null)
+  test('登录与退出清空图片 Blob 缓存（含磁盘持久化），跨账号相同容器路径不得复用', async () => {
+    const disk = createMemoryImageDiskBackend()
+    imageDiskCache.setBackendForTest(disk)
+    const key = byteCacheKey('/home/agent/same-path.png', null)!
     imageByteCache.set(key, new Blob(['account-a']))
+    await imageDiskCache.flush()
+    expect(disk.size()).toBe(1)
+
     fetchMock = routedFetch()
     vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
 
@@ -415,8 +422,13 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     // 侧栏空态(暂无会话)有顶部+空态 CTA 两个「新建会话」按钮,断言任一存在即工作区可见。
     await waitFor(() => expect(screen.getAllByRole('button', { name: /新建会话/ }).length).toBeGreaterThan(0))
     expect(imageByteCache.get(key)).toBeNull()
+    await imageDiskCache.flush()
+    expect(disk.size()).toBe(0)
 
     imageByteCache.set(key, new Blob(['account-b']))
+    await imageDiskCache.flush()
+    expect(disk.size()).toBe(1)
+
     fireEvent.pointerDown(screen.getByRole('button', { name: '账号菜单' }), {
       button: 0,
       pointerType: 'mouse',
@@ -424,6 +436,38 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: '退出登录' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '登录' })).toBeInTheDocument())
     expect(imageByteCache.get(key)).toBeNull()
+    await imageDiskCache.flush()
+    expect(disk.size()).toBe(0)
+  })
+
+  test('onBootAuthed（F5 重载静默续期）仅清内存 LRU，保留磁盘图片缓存', async () => {
+    const disk = createMemoryImageDiskBackend()
+    imageDiskCache.setBackendForTest(disk)
+    const key = byteCacheKey('u1\u0000/home/agent/keep-on-reload.png', 640)!
+    imageByteCache.set(key, new Blob(['cached-before-reload']))
+    await imageDiskCache.flush()
+    expect(disk.size()).toBe(1)
+
+    fetchMock = vi.fn(async (url: string) => {
+      const u = String(url)
+      if (u.includes('/api/auth/refresh')) return REFRESH_OK
+      if (u.includes('/api/public/models')) return okJson(MODELS)
+      if (u.includes('/api/agent/status')) return okJson(AGENT_READY)
+      if (u.includes('/api/me'))
+        return okJson({ user: { id: 'u1', email: 'a@b.com', role: 'user', display_name: 'Alice', credits: '300' } })
+      return okJson({})
+    }) as unknown as FetchMock
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+
+    setAuthHint()
+    render(<App />)
+
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /新建会话/ }).length).toBeGreaterThan(0))
+    // onBootAuthed 清内存 LRU，但必须保留磁盘缓存供刷新后秒出
+    expect(imageByteCache.get(key)).toBeNull()
+    await imageDiskCache.flush()
+    expect(disk.size()).toBe(1)
+    expect((await imageDiskCache.get(key))?.size).toBe('cached-before-reload'.length)
   })
 
   test('login posts to v5 /api/auth/login (credentials include) and enters workspace', async () => {
