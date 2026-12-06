@@ -1,6 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { BRAND } from "../lib/brand";
+import { BrandMarkSvg } from "./BrandMark";
 
 /** 慢网提示出现的时机:正常网络下启动续期 / 懒块远小于这个值,看不到任何变化。 */
 export const BOOT_SLOW_HINT_MS = 4000;
@@ -54,28 +55,9 @@ export function BootSplash({ slowHint = "网络较慢，正在加载…" }: { sl
       <div className="flex flex-col items-center pb-[6vh]">
         <div
           aria-hidden="true"
-          className="oc-boot-emblem grid size-14 shrink-0 place-items-center rounded-2xl"
+          className="oc-boot-emblem grid size-14 shrink-0 place-items-center overflow-hidden rounded-2xl"
         >
-          <svg
-            viewBox="48 48 416 416"
-            className="size-9"
-            fill="none"
-            aria-hidden="true"
-          >
-            <path
-              d="M188 132c0 88-30 172-88 244"
-              stroke="currentColor"
-              strokeWidth="48"
-              strokeLinecap="round"
-            />
-            <path
-              d="M278 132c0 92 44 176 134 244"
-              stroke="currentColor"
-              strokeWidth="48"
-              strokeLinecap="round"
-            />
-            <circle cx="246" cy="262" r="24" fill="currentColor" />
-          </svg>
+          <BrandMarkSvg className="block size-full" />
         </div>
 
         <div className="mt-5 flex flex-col items-center text-center">

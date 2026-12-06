@@ -35,9 +35,11 @@
       .oc-boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 24px;background:#f8f8f7;color:#595957;user-select:none;-webkit-user-select:none;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei","HarmonyOS Sans SC","Noto Sans SC",sans-serif;-webkit-font-smoothing:antialiased}
       html.dark .oc-boot{background:#161618;color:#929290}
       .oc-boot-core{display:flex;flex-direction:column;align-items:center;padding-bottom:6vh}
-      .oc-boot-emblem{display:grid;place-items:center;width:56px;height:56px;border-radius:16px;background:#0a0b09;color:#c7ff64;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 1px 2px rgba(26,26,26,.1),0 8px 20px -8px rgba(26,26,26,.22)}
-      html.dark .oc-boot-emblem{background:#1e1e21;border:1px solid rgba(255,255,255,.15);box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 10px 24px -10px rgba(0,0,0,.82)}
-      .oc-boot-svg{width:36px;height:36px;display:block}
+      .oc-boot-emblem{position:relative;display:grid;place-items:center;width:56px;height:56px;border-radius:16px;overflow:hidden;background:linear-gradient(180deg,#1e2027,#0d0e12);box-shadow:0 1px 2px rgba(26,26,26,.1),0 8px 20px -8px rgba(26,26,26,.22)}
+      .oc-boot-emblem::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;box-shadow:inset 0 0 0 1px rgba(247,248,250,.12)}
+      html.dark .oc-boot-emblem{box-shadow:0 10px 24px -10px rgba(18,18,20,.82)}
+      html.dark .oc-boot-emblem::after{box-shadow:inset 0 0 0 1px rgba(247,248,250,.14),inset 0 1px 0 rgba(247,248,250,.1)}
+      .oc-boot-svg{width:100%;height:100%;display:block}
       .oc-boot-lockup{display:flex;flex-direction:column;align-items:center;margin-top:20px;text-align:center}
       .oc-boot-name{font-size:18px;font-weight:600;line-height:1;letter-spacing:.16em;padding-left:.16em;color:#1a1a1a}
       html.dark .oc-boot-name{color:#f5f5f4}
@@ -58,7 +60,7 @@
     </style>
   </head>
   <body>
-    <div id="root"><div class="oc-boot" role="status" aria-live="polite" aria-label="从简正在加载"><div class="oc-boot-core"><div class="oc-boot-emblem" aria-hidden="true"><svg class="oc-boot-svg" viewBox="48 48 416 416" fill="none" aria-hidden="true"><path d="M188 132c0 88-30 172-88 244" stroke="currentColor" stroke-width="48" stroke-linecap="round"/><path d="M278 132c0 92 44 176 134 244" stroke="currentColor" stroke-width="48" stroke-linecap="round"/><circle cx="246" cy="262" r="24" fill="currentColor"/></svg></div><div class="oc-boot-lockup"><span class="oc-boot-name">从简</span><span class="oc-boot-en">CLARVY</span></div><div class="oc-boot-track" aria-hidden="true"><span class="oc-boot-rail"></span></div><div class="oc-boot-slot"><p class="oc-boot-hint">网络较慢，正在加载…</p></div></div><p class="oc-boot-tag" aria-hidden="true">让复杂，从简。</p></div></div>
+    <div id="root"><div class="oc-boot" role="status" aria-live="polite" aria-label="从简正在加载"><div class="oc-boot-core"><div class="oc-boot-emblem" aria-hidden="true"><svg class="oc-boot-svg" viewBox="0 0 64 64" fill="none" aria-hidden="true"><defs><linearGradient id="bgA" x1="0" y1="0" x2="0" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#1e2027"/><stop offset="100%" stop-color="#0d0e12"/></linearGradient><linearGradient id="blueA" x1="20" y1="30" x2="30" y2="46" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#7ec2ff"/><stop offset="100%" stop-color="#2c84ec"/></linearGradient></defs><rect width="64" height="64" fill="url(#bgA)"/><path d="M22.2 21.5L11.8 46.5H18.2L26.2 26.8L22.2 21.5Z" fill="#bfc8d6"/><path d="M24.2 35.6L28.6 46.5H22.2L20.5 41.6L24.2 35.6Z" fill="url(#blueA)"/><path d="M37.5 16.5L25.6 46.5H32.2L39.6 27.6L47.0 46.5H53.6L41.7 16.5H37.5Z" fill="#f7f8fa"/></svg></div><div class="oc-boot-lockup"><span class="oc-boot-name">从简</span><span class="oc-boot-en">CLARVY</span></div><div class="oc-boot-track" aria-hidden="true"><span class="oc-boot-rail"></span></div><div class="oc-boot-slot"><p class="oc-boot-hint">网络较慢，正在加载…</p></div></div><p class="oc-boot-tag" aria-hidden="true">让复杂，从简。</p></div></div>
     <script>
       // 把提示的 4 秒延迟改成「距导航开始满 4 秒」,而不是从首次绘制算起。生产构建的主样式表已不阻塞绘制
       // (OCV5-422,vite.config.ts nonBlockingEntryCss),首帧通常就在 HTML 到达后;HTML 本身很慢时仍按导航算。

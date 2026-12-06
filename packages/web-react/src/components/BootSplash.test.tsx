@@ -60,7 +60,14 @@ test("OCV5-1087: BootSplash 采用无卡片品牌徽标与发丝进度轨，并�
   start = Date.now();
   const { container } = render(<BootSplash />);
   expect(container.querySelector(".oc-surface-card")).toBeNull();
-  expect(container.querySelector(".oc-boot-emblem svg")).not.toBeNull();
+  const svg = container.querySelector(".oc-boot-emblem svg");
+  expect(svg).not.toBeNull();
+  expect(svg?.querySelectorAll("path")).toHaveLength(3);
+  expect(svg?.querySelector("circle")).toBeNull();
+  const gradients = Array.from(svg?.querySelectorAll("defs > *") ?? []).filter(
+    (el) => el.localName.toLowerCase() === "lineargradient",
+  );
+  expect(gradients).toHaveLength(2);
   expect(container.querySelector(".oc-boot-track .oc-boot-rail")).not.toBeNull();
   expect(screen.getByText("从简")).toBeInTheDocument();
   expect(screen.getByText("Clarvy")).toBeInTheDocument();
