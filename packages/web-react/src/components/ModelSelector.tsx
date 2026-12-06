@@ -353,7 +353,7 @@ export function ModelSelector({
       data-collab-mode={activeCollabBadgeMode ?? undefined}
       className={cn(
         isComposer
-          ? 'oc-btn-tactile oc-spring-press flex h-9 min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full border border-border/70 bg-bg/70 px-2 text-caption font-medium text-fg outline-none sm:gap-1.5 sm:px-2.5 sm:text-meta [@media(hover:none)]:min-h-11 hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface'
+          ? 'oc-btn-tactile oc-spring-press flex h-9 min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full border border-border/70 bg-bg/70 px-2 text-caption font-medium text-fg outline-none sm:gap-1.5 sm:px-2.5 sm:text-meta hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface'
           : 'oc-btn-tactile oc-spring-press flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-surface/85 px-3 py-1 text-section font-medium text-fg shadow-xs outline-none sm:min-h-10 sm:rounded-lg sm:border-border/60 sm:bg-surface/65 sm:px-2.5 sm:py-1.5 [@media(hover:none)]:min-h-11 hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
         'disabled:pointer-events-none disabled:opacity-50',
         sheetOpen && 'border-border-strong bg-surface shadow-soft',
@@ -562,7 +562,7 @@ export function ModelSelector({
           className={cn(
             'shrink-0 text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring',
             isComposer
-              ? 'h-9 rounded-full px-2 text-caption [@media(hover:none)]:min-h-11'
+              ? 'h-9 rounded-full px-2 text-caption'
               : 'min-h-11 rounded-xl px-2 text-meta',
           )}
         >

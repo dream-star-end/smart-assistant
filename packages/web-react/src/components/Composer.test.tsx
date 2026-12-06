@@ -1263,7 +1263,7 @@ describe("OCV5-1048 Composer 预填占位符自动选中", () => {
     }
   });
 
-  test("OCV5-1095: 375px 窄屏触控态下 composer-tool-row 支持折行且右侧动作区带 max-w-full min-w-0，运行中含 inline-stop 与 modelSlot 也不裁切发送键", () => {
+  test("OCV5-1108 / OCV5-1095: 375px 窄屏触控态下 composer-tool-row 严格单行不折行，右侧动作区 flex-1 min-w-0 收缩模型名且运行中含 inline-stop 也不裁切发送键", () => {
     render(
       <Composer
         onSend={() => {}}
@@ -1278,14 +1278,22 @@ describe("OCV5-1048 Composer 预填占位符自动选中", () => {
 
     const toolRow = screen.getByTestId("composer-tool-row");
     const slot = screen.getByTestId("composer-model-slot");
+    const plusBtn = screen.getByRole("button", { name: "更多选项" });
+    const attachBtn = screen.getByRole("button", { name: "添加附件" });
+    const voiceBtn = screen.getByRole("button", { name: "语音输入" });
     const inlineStop = screen.getByTestId("composer-inline-stop-btn");
     const sendBtn = screen.getByRole("button", { name: "发送" });
     const actionsBar = slot.parentElement!;
 
-    expect(toolRow).toHaveClass("min-w-0", "flex-wrap", "sm:flex-nowrap");
-    expect(actionsBar).toHaveClass("max-w-full", "min-w-0");
+    expect(toolRow).toHaveClass("min-w-0", "flex-nowrap");
+    expect(toolRow).not.toHaveClass("flex-wrap");
+    expect(actionsBar).toHaveClass("max-w-full", "min-w-0", "flex-1", "justify-end");
     expect(actionsBar).toContainElement(slot);
     expect(actionsBar).toContainElement(inlineStop);
     expect(actionsBar).toContainElement(sendBtn);
+    for (const btn of [plusBtn, attachBtn, voiceBtn, inlineStop, sendBtn]) {
+      expect(btn.className).toContain("[@media(hover:none)]:size-9");
+      expect(btn.className).toContain("[@media(hover:none)]:before:-inset-1");
+    }
   });
 });

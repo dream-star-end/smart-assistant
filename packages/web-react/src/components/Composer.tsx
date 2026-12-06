@@ -90,10 +90,19 @@ const isNewDraftKey = (key: string | undefined) =>
   key === "new" || (typeof key === "string" && key.endsWith(":new"));
 
 const composerActionsBarClass = (hasModelSlot: boolean) =>
-  cn("ml-auto flex max-w-full items-center gap-1 sm:gap-1.5", hasModelSlot ? "min-w-0" : "shrink-0");
+  cn(
+    "ml-auto flex max-w-full items-center justify-end gap-1 sm:gap-1.5",
+    hasModelSlot ? "min-w-0 flex-1" : "shrink-0",
+  );
 
-const CIRCLE_TOOL_BTN_CLASS =
-  "oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-11 [&_svg]:shrink-0";
+/** 触屏端使用透明伪元素扩充命中热区至 44×44px，保持底栏圆按钮视觉紧凑（36px）与模型胶囊同高且单行不折行。 */
+const COMPOSER_TOUCH_HIT_SLOP_CLASS =
+  "relative [@media(hover:none)]:before:absolute [@media(hover:none)]:before:-inset-1 [@media(hover:none)]:before:content-['']";
+
+const CIRCLE_TOOL_BTN_CLASS = cn(
+  "oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [@media(hover:none)]:size-9 [&_svg]:shrink-0",
+  COMPOSER_TOUCH_HIT_SLOP_CLASS,
+);
 
 // Captured by one upload, not keyed by the reusable "new" draft name. Promotion
 // moves this exact attachment's owner without redirecting future new drafts.
@@ -1362,14 +1371,14 @@ export function Composer({
       {totalLimitMessage && (
         <output
           data-testid="composer-upload-total-limit"
-          className="mx-4 mt-3 block text-caption text-danger"
+          className="mx-3 mt-3 block text-caption text-danger sm:mx-4"
           aria-live="polite"
         >
           {totalLimitMessage}
         </output>
       )}
       {replyTo && (
-        <div className="oc-surface-recessed mx-4 mt-3 flex items-start gap-2 rounded-xl px-3 py-2 text-left">
+        <div className="oc-surface-recessed mx-3 mt-3 flex items-start gap-2 rounded-xl px-3 py-2 text-left sm:mx-4">
           <div className="min-w-0 flex-1 border-l-2 border-accent pl-2.5">
             <div className="mb-0.5 text-caption font-semibold text-muted">
               正在引用 {replyTo.role === "assistant" ? BRAND.name : "你"}
@@ -1392,7 +1401,7 @@ export function Composer({
       )}
       {/* 附件 chips */}
       {attachments.length > 0 && (
-        <div className="flex flex-wrap gap-2 px-4 pt-3">
+        <div className="flex flex-wrap gap-2 px-3 pt-2.5 sm:px-4 sm:pt-3">
           <LazyBoundary
             fallback={attachments.map((a) => (
               <div
@@ -1439,7 +1448,7 @@ export function Composer({
       {hasMountedContext && (
         <div
           data-testid="composer-context-chips"
-          className="flex flex-wrap items-center gap-1.5 px-4 pt-3"
+          className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5 sm:px-4 sm:pt-3"
         >
           {selectedSkills.map((skill) => (
             <span
@@ -1533,7 +1542,7 @@ export function Composer({
       />
       {/* 两行式布局(C-01/C-14):第一行 textarea 通栏,第二行工具行(左=「+」/附件,右=模型/排队/语音/圆形发送)。 */}
       <div
-        className="px-4 pb-2.5 pt-3.5"
+        className="px-3 pb-2.5 pt-3 sm:px-4 sm:pt-3.5"
         data-product-entry-scope="composer-primary"
         data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
       >
@@ -1769,7 +1778,7 @@ export function Composer({
           )}
         </div>
         <div
-          className="mt-2.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1.5 sm:flex-nowrap sm:gap-1.5"
+          className="mt-2.5 flex min-w-0 flex-nowrap items-center gap-1 sm:gap-1.5"
           data-testid="composer-tool-row"
         >
           {/* file input 用 sr-only(视觉隐藏但非 display:none)+ tabindex=-1,配合工具条
@@ -1873,7 +1882,8 @@ export function Composer({
               disabled={disabled || voiceState === "transcribing"}
               onClick={onVoiceClick}
               className={cn(
-                "oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full [@media(hover:none)]:size-11",
+                "oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full [@media(hover:none)]:size-9",
+                COMPOSER_TOUCH_HIT_SLOP_CLASS,
                 voiceState === "recording" && "oc-icon-badge-danger text-danger",
                 voiceUnavailableReason && "text-faint",
               )}
@@ -1894,7 +1904,10 @@ export function Composer({
                 aria-label="停止"
                 title="停止生成"
                 onClick={handleStopTurn}
-                className="oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none transition-colors hover:border-danger/35 hover:bg-danger-soft/80 hover:text-danger active:bg-danger-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-11"
+                className={cn(
+                  "oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none transition-colors hover:border-danger/35 hover:bg-danger-soft/80 hover:text-danger active:bg-danger-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-9",
+                  COMPOSER_TOUCH_HIT_SLOP_CLASS,
+                )}
               >
                 <Square size={10} strokeWidth={2} aria-hidden className="shrink-0 fill-current" />
               </button>
@@ -1934,7 +1947,8 @@ export function Composer({
               }}
               disabled={stopping || submitting || (!canSend && !showPrimaryStop) || disabled}
               className={cn(
-                "oc-btn-tactile oc-spring-press oc-icon-nudge flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-11",
+                "oc-btn-tactile oc-spring-press oc-icon-nudge flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:size-9",
+                COMPOSER_TOUCH_HIT_SLOP_CLASS,
                 showPrimaryStop || stopping
                   ? "oc-btn-primary-craft bg-primary text-primary-fg"
                   : canSend
@@ -1961,7 +1975,7 @@ export function Composer({
   );
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-4">
+    <div className="mx-auto w-full max-w-3xl px-3 sm:px-4">
       {banner}
       <div className="relative">
       {slashMenuOpen && (
