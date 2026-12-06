@@ -1430,7 +1430,11 @@ export function AssistantCard({
         {(() => {
           // OCV5-390: copy / more sit with the rating — once per turn, on its final answer. Text the
           // model wrote before a tool, or before the error the turn ended on, carries no action row.
+          // OCV5-1101: an intermediate deliverable (e.g. htmlpreview) stays visible outside
+          // ProcessDisclosure while subsequent tools are still running (`live=false`,
+          // `turnFinalAssistant=true`). Keep the action row hidden until the active turn settles.
           const showActions = !live && !hasError && !standaloneError && !!msg.text && !isSyntheticEmptyNotice &&
+            !recoveredStep && !(ctx.sending && ctx.inActiveTurn) &&
             (ctx.turnFinalAssistant ?? ctx.isLast ?? true);
           // OCV5-459: a user-stop row whose text went into the steps keeps copy / more like any
           // finished message; copy takes the turn's last text (_stopCopyText, view-only).

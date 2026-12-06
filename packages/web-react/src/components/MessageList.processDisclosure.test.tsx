@@ -4221,3 +4221,72 @@ describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标",
     expect(resolveToolSolarKind("UnknownCustomOp", {})).toBe("tool");
   });
 });
+
+test("OCV5-1101: 运行中含沙盒预览的中间回复留在折叠壳外时，后续工具仍在运行期间不提前露出结尾动作条", () => {
+  const user = row("u-deliverable-live", "user", "帮我整理一份可视化方案并继续跑完分析", {
+    status: "sent",
+    _source: "server",
+    ts: 1_700_000_000_000,
+  });
+  const previewReply = row(
+    "a-deliverable-live",
+    "assistant",
+    "已先生成初版交互视图：\n\n```htmlpreview\n<div>初步方案</div>\n```",
+    {
+      _source: "server",
+      _clientMessageId: user.id,
+      ts: 1_700_000_001_000,
+    },
+  );
+  const runningTool = row("t-after-deliverable", "tool", "", {
+    _source: "server",
+    _clientMessageId: user.id,
+    toolName: "Bash",
+    inputJson: { command: "python3 analyze.py" },
+    _completed: false,
+    ts: 1_700_000_002_000,
+  });
+
+  const view = render(
+    <MessageList
+      processDisclosure
+      messages={[user, previewReply, runningTool]}
+      sending
+      sessionId="session-ocv5-1101"
+      cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+      onRespondPermission={() => {}}
+    />,
+  );
+
+  // 1) 运行中：带 htmlpreview 的回复留在过程壳外可见，下方过程壳处于活跃状态，但绝不提前露出结尾动作条
+  expect(screen.getByText(/已先生成初版交互视图/)).toBeInTheDocument();
+  expect(screen.getByTestId("process-disclosure")).toHaveAttribute("data-process-active", "true");
+  expect(screen.queryByTestId("assistant-actions")).toBeNull();
+  expect(screen.queryByTestId("assistant-meta")).toBeNull();
+
+  // 2) 本轮收口后（无论后面是否再输出最终答复）：结尾动作条仅落在真正的终答上
+  const finalReply = row("a-deliverable-final", "assistant", "全部统计已跑完，结论如下。", {
+    _source: "server",
+    _clientMessageId: user.id,
+    ts: 1_700_000_005_000,
+  });
+  view.rerender(
+    <MessageList
+      processDisclosure
+      messages={[
+        { ...user, status: "replied" },
+        previewReply,
+        { ...runningTool, _completed: true, output: "done" },
+        finalReply,
+      ]}
+      sending={false}
+      sessionId="session-ocv5-1101"
+      cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+      onRespondPermission={() => {}}
+    />,
+  );
+
+  const bars = screen.getAllByTestId("assistant-actions");
+  expect(bars).toHaveLength(1);
+  expect(screen.getByText(/全部统计已跑完/)).toBeInTheDocument();
+});

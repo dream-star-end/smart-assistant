@@ -1889,3 +1889,71 @@ describe("OCV5-1015 精简动作条在活跃进行中轮与已恢复过程步骤
     expect(screen.queryByTestId("assistant-meta")).toBeNull();
   });
 });
+
+describe("OCV5-1101 运行中活跃轮的中间正文不提前显示主动作条", () => {
+  const deliverableMsg = {
+    id: "a-live-deliverable",
+    role: "assistant",
+    text: "先给你一个预览卡片：\n\n```htmlpreview\n<div>preview</div>\n```",
+    ts: 1_700_000_000_000,
+    usage: { costCredits: "18", traceId: "trace-live-deliverable" },
+  } as ChatMessage;
+
+  test("活跃轮运行中（sending=true, inActiveTurn=true）即使非末行且暂为 turnFinalAssistant，也不提前渲染主动作条；收口后恢复", () => {
+    const { rerender } = render(
+      <ToastProvider>
+        <AssistantCard
+          msg={deliverableMsg}
+          ctx={{ isLast: false, sending: true, inActiveTurn: true, turnFinalAssistant: true }}
+          cb={{ onQuote: vi.fn(), onRegenerate: vi.fn(), onSaveToProject: vi.fn() }}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.queryByTestId("assistant-actions")).toBeNull();
+    expect(screen.queryByTestId("assistant-meta")).toBeNull();
+
+    // 对照：同一条回复在本轮收口后（sending=false）正常露出完整动作条
+    rerender(
+      <ToastProvider>
+        <AssistantCard
+          msg={deliverableMsg}
+          ctx={{ isLast: false, sending: false, inActiveTurn: true, turnFinalAssistant: true }}
+          cb={{ onQuote: vi.fn(), onRegenerate: vi.fn(), onSaveToProject: vi.fn() }}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("assistant-actions")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重新生成" })).toBeInTheDocument();
+  });
+
+  test("新轮运行中（sending=true）时，历史轮次（inActiveTurn=false）的动作条保持可见", () => {
+    render(
+      <ToastProvider>
+        <AssistantCard
+          msg={deliverableMsg}
+          ctx={{ isLast: false, sending: true, inActiveTurn: false, turnFinalAssistant: true }}
+          cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("assistant-actions")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制" })).toBeInTheDocument();
+  });
+
+  test("折叠过程内的已恢复普通步骤（RecoveredStepContext）不显示主动作条", () => {
+    render(
+      <ToastProvider>
+        <RecoveredStepContext.Provider value>
+          <AssistantCard
+            msg={deliverableMsg}
+            ctx={{ isLast: false, sending: false, inActiveTurn: false, turnFinalAssistant: true }}
+            cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+          />
+        </RecoveredStepContext.Provider>
+      </ToastProvider>,
+    );
+    expect(screen.queryByTestId("assistant-actions")).toBeNull();
+    expect(screen.queryByTestId("assistant-meta")).toBeNull();
+  });
+});
