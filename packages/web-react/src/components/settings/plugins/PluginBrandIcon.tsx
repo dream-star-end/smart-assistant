@@ -1,42 +1,44 @@
-import type { JSX } from "react";
+import type { CSSProperties, JSX } from "react";
 import { type PluginBrandKey, resolvePluginBrandKey } from "../../../lib/pluginStoreCatalog";
 import { cn } from "../../../lib/utils";
 
 export type PluginBrandIconSize = "xs" | "sm" | "md" | "lg" | "xl";
 
-const BRAND_TILE_CLASS: Readonly<Record<PluginBrandKey, string>> = {
-  github: "oc-brand-github",
-  notion: "oc-brand-notion",
-  feishu: "oc-brand-feishu",
-  mail: "oc-brand-mail",
-  webdav: "oc-brand-webdav",
-  amap: "oc-brand-amap",
-  baidu: "oc-brand-baidu",
-  tencent: "oc-brand-tencent",
-  bailian: "oc-brand-bailian",
-  bocha: "oc-brand-bocha",
-  dingtalk: "oc-brand-dingtalk",
-  wecom: "oc-brand-wecom",
-  modelscope: "oc-brand-modelscope",
-  zsxq: "oc-brand-zsxq",
-  weibo: "oc-brand-weibo",
-  zhihu: "oc-brand-zhihu",
-  bili: "oc-brand-bili",
-  douyin: "oc-brand-douyin",
-  literature: "oc-brand-literature",
-  finance: "oc-brand-finance",
-  linear: "oc-brand-linear",
-  context7: "oc-brand-context7",
-  deepwiki: "oc-brand-deepwiki",
-  exa: "oc-brand-exa",
-  jina: "oc-brand-jina",
-  pubmed: "oc-brand-pubmed",
-  huggingface: "oc-brand-huggingface",
-  firecrawl: "oc-brand-firecrawl",
-  microsoft: "oc-brand-microsoft",
-  aws: "oc-brand-aws",
-  cloudflare: "oc-brand-cloudflare",
-  generic: "oc-brand-generic",
+type BrandTileVars = CSSProperties & Record<`--${string}`, string>;
+
+const BRAND_TILE_STYLE: Readonly<Record<PluginBrandKey, BrandTileVars>> = {
+  github: { "--b1-l": "hsl(0 2% 9%)", "--bfg-l": "hsl(0 0% 100%)", "--bbd": "hsl(0 0% 0% / 0.14)", "--b1-d": "hsl(213 13% 16%)", "--bfg-d": "hsl(210 29% 97%)" },
+  notion: { "--b1-l": "hsl(60 10% 96%)", "--bfg-l": "hsl(0 0% 10%)", "--bbd": "hsl(0 0% 0% / 0.09)", "--b1-d": "hsl(240 6% 17%)", "--bfg-d": "hsl(60 5% 96%)" },
+  feishu: { "--b1-l": "hsl(195 100% 95%)", "--b2-l": "hsl(208 100% 95%)", "--bfg-l": "hsl(167 100% 33%)", "--bs-l": "hsl(221 83% 53%)", "--b1-d": "hsl(200 46% 14%)", "--b2-d": "hsl(217 45% 16%)", "--bfg-d": "hsl(164 78% 55%)", "--bs-d": "hsl(215 100% 70%)" },
+  mail: { "--b1-l": "hsl(0 100% 98%)", "--b2-l": "hsl(0 86% 94%)", "--bfg-l": "hsl(0 72% 51%)", "--bs-l": "hsl(221 83% 53%)", "--b1-d": "hsl(355 32% 15%)", "--b2-d": "hsl(348 29% 13%)", "--bfg-d": "hsl(3 100% 70%)", "--bs-d": "hsl(211 100% 72%)" },
+  webdav: { "--b1-l": "hsl(210 100% 96%)", "--b2-l": "hsl(213 100% 93%)", "--bfg-l": "hsl(224 76% 48%)", "--bs-l": "hsl(200 98% 39%)", "--b1-d": "hsl(217 44% 15%)", "--b2-d": "hsl(205 51% 15%)", "--bfg-d": "hsl(213 100% 70%)", "--bs-d": "hsl(198 93% 60%)" },
+  amap: { "--b1-l": "hsl(208 100% 95%)", "--b2-l": "hsl(209 100% 92%)", "--bfg-l": "hsl(215 100% 54%)", "--bs-l": "hsl(158 100% 33%)", "--b1-d": "hsl(214 52% 15%)", "--b2-d": "hsl(199 51% 15%)", "--bfg-d": "hsl(212 100% 70%)", "--bs-d": "hsl(158 64% 52%)" },
+  baidu: { "--b1-l": "hsl(231 100% 96%)", "--b2-l": "hsl(228 100% 94%)", "--bfg-l": "hsl(237 75% 52%)", "--bs-l": "hsl(347 77% 50%)", "--b1-d": "hsl(230 42% 16%)", "--b2-d": "hsl(258 33% 15%)", "--bfg-d": "hsl(232 100% 75%)", "--bs-d": "hsl(351 95% 71%)" },
+  tencent: { "--b1-l": "hsl(202 100% 95%)", "--b2-l": "hsl(151 49% 92%)", "--bfg-l": "hsl(217 100% 43%)", "--bs-l": "hsl(159 100% 31%)", "--b1-d": "hsl(214 51% 15%)", "--b2-d": "hsl(171 42% 12%)", "--bfg-d": "hsl(216 100% 71%)", "--bs-d": "hsl(158 64% 52%)" },
+  bailian: { "--b1-l": "hsl(255 100% 96%)", "--b2-l": "hsl(221 100% 95%)", "--bfg-l": "hsl(243 76% 62%)", "--bs-l": "hsl(21 90% 48%)", "--b1-d": "hsl(249 36% 17%)", "--b2-d": "hsl(222 42% 17%)", "--bfg-d": "hsl(245 100% 82%)", "--bs-d": "hsl(24 100% 66%)" },
+  bocha: { "--b1-l": "hsl(209 100% 95%)", "--b2-l": "hsl(224 100% 95%)", "--bfg-l": "hsl(224 76% 48%)", "--bs-l": "hsl(192 91% 36%)", "--b1-d": "hsl(219 48% 16%)", "--b2-d": "hsl(203 47% 15%)", "--bfg-d": "hsl(213 100% 70%)", "--bs-d": "hsl(188 86% 53%)" },
+  dingtalk: { "--b1-l": "hsl(210 100% 95%)", "--b2-l": "hsl(211 100% 92%)", "--bfg-l": "hsl(212 100% 48%)", "--bs-l": "hsl(199 89% 48%)", "--b1-d": "hsl(212 54% 15%)", "--b2-d": "hsl(210 55% 17%)", "--bfg-d": "hsl(208 100% 68%)", "--bs-d": "hsl(199 95% 74%)" },
+  wecom: { "--b1-l": "hsl(209 100% 95%)", "--b2-l": "hsl(149 57% 93%)", "--bfg-l": "hsl(212 76% 48%)", "--bs-l": "hsl(161 94% 30%)", "--b1-d": "hsl(215 49% 15%)", "--b2-d": "hsl(157 42% 12%)", "--bfg-d": "hsl(213 100% 70%)", "--bs-d": "hsl(158 64% 52%)" },
+  modelscope: { "--b1-l": "hsl(258 100% 96%)", "--b2-l": "hsl(254 100% 94%)", "--bfg-l": "hsl(248 88% 61%)", "--bs-l": "hsl(271 81% 56%)", "--b1-d": "hsl(254 39% 17%)", "--b2-d": "hsl(264 36% 18%)", "--bfg-d": "hsl(255 92% 76%)", "--bs-d": "hsl(270 95% 75%)" },
+  zsxq: { "--b1-l": "hsl(156 56% 93%)", "--b2-l": "hsl(155 53% 89%)", "--bfg-l": "hsl(168 83% 34%)", "--bs-l": "hsl(175 77% 26%)", "--b1-d": "hsl(167 43% 12%)", "--b2-d": "hsl(171 45% 11%)", "--bfg-d": "hsl(158 64% 52%)", "--bs-d": "hsl(171 77% 64%)" },
+  weibo: { "--b1-l": "hsl(7 100% 97%)", "--b2-l": "hsl(13 100% 94%)", "--bfg-l": "hsl(354 83% 47%)", "--bs-l": "hsl(32 95% 44%)", "--b1-d": "hsl(356 38% 15%)", "--b2-d": "hsl(21 40% 14%)", "--bfg-d": "hsl(351 95% 71%)", "--bs-d": "hsl(43 96% 56%)" },
+  zhihu: { "--b1-l": "hsl(213 100% 95%)", "--b2-l": "hsl(214 100% 92%)", "--bfg-l": "hsl(213 96% 46%)", "--bs-l": "hsl(221 83% 53%)", "--b1-d": "hsl(216 54% 15%)", "--b2-d": "hsl(215 51% 18%)", "--bfg-d": "hsl(213 100% 70%)", "--bs-d": "hsl(212 96% 78%)" },
+  bili: { "--b1-l": "hsl(339 100% 96%)", "--b2-l": "hsl(205 100% 95%)", "--bfg-l": "hsl(342 76% 63%)", "--bs-l": "hsl(198 76% 47%)", "--b1-d": "hsl(335 33% 16%)", "--b2-d": "hsl(208 44% 15%)", "--bfg-d": "hsl(342 100% 78%)", "--bs-d": "hsl(197 89% 65%)" },
+  douyin: { "--b1-l": "hsl(231 23% 11%)", "--bfg-l": "hsl(0 0% 100%)", "--bs-l": "hsl(348 99% 58%)", "--bt-l": "hsl(178 90% 55%)", "--bbd": "hsl(0 0% 0% / 0.16)", "--b1-d": "hsl(232 20% 16%)", "--bfg-d": "hsl(0 0% 100%)", "--bs-d": "hsl(348 100% 65%)", "--bt-d": "hsl(178 91% 63%)" },
+  literature: { "--b1-l": "hsl(231 100% 96%)", "--b2-l": "hsl(157 42% 93%)", "--bfg-l": "hsl(245 58% 51%)", "--bs-l": "hsl(175 77% 26%)", "--b1-d": "hsl(238 36% 18%)", "--b2-d": "hsl(175 40% 12%)", "--bfg-d": "hsl(234 89% 74%)", "--bs-d": "hsl(172 66% 50%)" },
+  finance: { "--b1-l": "hsl(23 100% 95%)", "--b2-l": "hsl(26 100% 91%)", "--bfg-l": "hsl(0 72% 51%)", "--bs-l": "hsl(21 90% 48%)", "--b1-d": "hsl(9 36% 15%)", "--b2-d": "hsl(23 37% 14%)", "--bfg-d": "hsl(0 91% 71%)", "--bs-d": "hsl(27 96% 61%)" },
+  linear: { "--b1-l": "hsl(234 100% 96%)", "--b2-l": "hsl(232 100% 94%)", "--bfg-l": "hsl(234 51% 56%)", "--bs-l": "hsl(239 84% 67%)", "--b1-d": "hsl(236 33% 16%)", "--b2-d": "hsl(236 32% 20%)", "--bfg-d": "hsl(234 86% 77%)", "--bs-d": "hsl(230 94% 82%)" },
+  context7: { "--b1-l": "hsl(150 50% 94%)", "--b2-l": "hsl(150 52% 91%)", "--bfg-l": "hsl(163 94% 24%)", "--bs-l": "hsl(175 77% 26%)", "--b1-d": "hsl(162 45% 11%)", "--b2-d": "hsl(168 43% 12%)", "--bfg-d": "hsl(158 64% 52%)", "--bs-d": "hsl(171 77% 64%)" },
+  deepwiki: { "--b1-l": "hsl(246 100% 96%)", "--b2-l": "hsl(231 100% 95%)", "--bfg-l": "hsl(243 75% 59%)", "--bs-l": "hsl(200 98% 39%)", "--b1-d": "hsl(244 36% 17%)", "--b2-d": "hsl(221 41% 16%)", "--bfg-d": "hsl(230 94% 82%)", "--bs-d": "hsl(198 93% 60%)" },
+  exa: { "--b1-l": "hsl(222 100% 95%)", "--b2-l": "hsl(223 100% 93%)", "--bfg-l": "hsl(224 76% 48%)", "--bs-l": "hsl(221 83% 53%)", "--b1-d": "hsl(222 49% 15%)", "--b2-d": "hsl(220 52% 18%)", "--bfg-d": "hsl(217 100% 74%)", "--bs-d": "hsl(212 96% 78%)" },
+  jina: { "--b1-l": "hsl(180 52% 94%)", "--b2-l": "hsl(192 42% 95%)", "--bfg-l": "hsl(180 100% 25%)", "--bs-l": "hsl(0 71% 59%)", "--b1-d": "hsl(182 43% 12%)", "--b2-d": "hsl(198 29% 13%)", "--bfg-d": "hsl(172 66% 50%)", "--bs-d": "hsl(351 95% 71%)" },
+  pubmed: { "--b1-l": "hsl(212 70% 95%)", "--b2-l": "hsl(213 74% 92%)", "--bfg-l": "hsl(215 64% 33%)", "--bs-l": "hsl(200 98% 39%)", "--b1-d": "hsl(216 49% 15%)", "--b2-d": "hsl(213 53% 17%)", "--bfg-d": "hsl(213 86% 72%)", "--bs-d": "hsl(198 93% 60%)" },
+  huggingface: { "--b1-l": "hsl(43 100% 94%)", "--b2-l": "hsl(37 100% 91%)", "--bfg-l": "hsl(26 90% 37%)", "--bs-l": "hsl(32 95% 44%)", "--b1-d": "hsl(34 47% 13%)", "--b2-d": "hsl(26 48% 14%)", "--bfg-d": "hsl(43 96% 56%)", "--bs-d": "hsl(27 96% 61%)" },
+  firecrawl: { "--b1-l": "hsl(26 100% 95%)", "--b2-l": "hsl(24 100% 92%)", "--bfg-l": "hsl(21 90% 48%)", "--bs-l": "hsl(38 92% 50%)", "--b1-d": "hsl(18 47% 14%)", "--b2-d": "hsl(25 46% 15%)", "--bfg-d": "hsl(27 96% 61%)", "--bs-d": "hsl(43 96% 56%)" },
+  microsoft: { "--b1-l": "hsl(213 100% 96%)", "--b2-l": "hsl(218 48% 95%)", "--bfg-l": "hsl(206 100% 42%)", "--bs-l": "hsl(120 77% 27%)", "--bt-l": "hsl(16 99% 43%)", "--b1-d": "hsl(215 40% 14%)", "--b2-d": "hsl(218 32% 15%)", "--bfg-d": "hsl(209 100% 65%)", "--bs-d": "hsl(142 69% 58%)", "--bt-d": "hsl(27 96% 61%)" },
+  aws: { "--b1-l": "hsl(216 24% 96%)", "--b2-l": "hsl(34 100% 95%)", "--bfg-l": "hsl(213 28% 19%)", "--bs-l": "hsl(32 95% 44%)", "--b1-d": "hsl(216 26% 15%)", "--b2-d": "hsl(35 28% 13%)", "--bfg-d": "hsl(214 32% 91%)", "--bs-d": "hsl(36 100% 50%)" },
+  cloudflare: { "--b1-l": "hsl(31 100% 95%)", "--b2-l": "hsl(31 100% 92%)", "--bfg-l": "hsl(24 100% 44%)", "--bs-l": "hsl(38 92% 50%)", "--b1-d": "hsl(22 48% 14%)", "--b2-d": "hsl(28 44% 14%)", "--bfg-d": "hsl(27 96% 61%)", "--bs-d": "hsl(43 96% 56%)" },
+  generic: { "--b1-l": "color-mix(in srgb, var(--fg) 6%, var(--surface))", "--b2-l": "color-mix(in srgb, var(--fg) 2.5%, var(--surface))", "--bfg-l": "var(--fg)", "--bs-l": "var(--accent)" },
 };
 
 const SIZE_CONFIG: Readonly<Record<PluginBrandIconSize, { box: string; svg: number }>> = {
@@ -708,7 +710,8 @@ export function PluginBrandIcon({
     <span
       aria-hidden="true"
       data-brand-icon={resolvedBrand}
-      className={cn("oc-brand-tile", BRAND_TILE_CLASS[resolvedBrand], box, className)}
+      style={BRAND_TILE_STYLE[resolvedBrand]}
+      className={cn("oc-brand-tile", box, className)}
     >
       <svg
         width={svg}

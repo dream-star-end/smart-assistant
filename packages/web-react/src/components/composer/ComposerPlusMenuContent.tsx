@@ -8,8 +8,6 @@ import {
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
-  Suspense,
-  lazy,
   useCallback,
   useEffect,
   useMemo,
@@ -37,9 +35,11 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
 } from "../ui";
+import { LazyBoundary } from "../ChunkErrorBoundary";
 import { SolarIcon } from "../ui/SolarIcons";
+import { createRetryableLazy } from "../ui/retryableLazy";
 
-const ComposerPlusAsyncPanelsLazy = lazy(() => import("./ComposerPlusAsyncPanels"));
+const ComposerPlusAsyncPanelsLazy = createRetryableLazy(() => import("./ComposerPlusAsyncPanels"));
 
 type PlusMenuPanel = "root" | "skills" | "plugins" | "experts" | "tasks" | "library";
 
@@ -623,7 +623,7 @@ export function ComposerPlusMenuContent({
         )}
 
         {(panel === "skills" || panel === "experts" || panel === "library") && (
-          <Suspense
+          <LazyBoundary
             fallback={
               <div className="flex items-center justify-center gap-2 py-8 text-caption text-faint">
                 <Loader2 size={14} className="animate-spin" />
@@ -651,7 +651,7 @@ export function ComposerPlusMenuContent({
               subListRef={subListRef}
               renderSubPanelHeader={renderSubPanelHeader}
             />
-          </Suspense>
+          </LazyBoundary>
         )}
 
         {panel === "tasks" && (

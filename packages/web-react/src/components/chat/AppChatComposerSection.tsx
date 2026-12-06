@@ -1,10 +1,12 @@
 import { AlertCircle } from "lucide-react";
-import { type ReactNode, Suspense, lazy, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
+import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Composer } from "../Composer";
 import { ModelSelector } from "../ModelSelector";
 import type { ActivePluginSummary } from "../../hooks/useActivePluginsList";
-const ActivePluginsBridge = lazy(() => import("./ActivePluginsBridge"));
 import { Button, useToast } from "../ui";
+import { createRetryableLazy } from "../ui/retryableLazy";
+const ActivePluginsBridge = createRetryableLazy(() => import("./ActivePluginsBridge"));
 import { ConnectionStatusBanner } from "./ConnectionStatusBanner";
 import { QueuedSendListLazy } from "./lazyTimelineCards";
 import { buildAppChatTrayItems, resolveAdvisorModelLabel } from "./composerTrayProviders";
@@ -428,9 +430,9 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
   return (
     <div className="shrink-0 composer-safe-b">
       {!demo && !gated && (
-        <Suspense fallback={null}>
+        <LazyBoundary fallback={null}>
           <ActivePluginsBridge enabled={!demo && !gated} auth={props.auth} onChange={setActivePlugins} />
-        </Suspense>
+        </LazyBoundary>
       )}
       <AppChatPinnedHud {...props} />
       <AppChatBannerStack {...props} />

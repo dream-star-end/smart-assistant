@@ -26,7 +26,8 @@ import {
   WandSparkles,
   type LucideIcon,
 } from "lucide-react";
-import { type ComponentType, type LazyExoticComponent, lazy } from "react";
+import type { ComponentType } from "react";
+import { type RetryableLazyComponent, createRetryableLazy } from "../components/ui/retryableLazy";
 
 /**
  * 管理后台页面注册表 —— 页面与分组的**唯一权威**。
@@ -76,11 +77,11 @@ export type AdminPage = {
   icon: LucideIcon;
   /** 仅在个人版自托管控制面启用时展示于侧栏（商业版自动隐藏防泄漏）。 */
   selfhostOnly?: boolean;
-  Component: LazyExoticComponent<ComponentType>;
+  Component: RetryableLazyComponent<ComponentType>;
 };
 
-// 逐页懒块。注意：pages/<key> 默认导出组件（无命名导出适配）。
-const lz = (loader: () => Promise<{ default: ComponentType }>) => lazy(loader);
+// 逐页可重建懒块（chunk 404 时清缓存重试，配合 AdminShell 的 LazyBoundary 兜底）。
+const lz = (loader: () => Promise<{ default: ComponentType }>) => createRetryableLazy(loader);
 
 export const adminPages: AdminPage[] = [
   // ── 经营驾驶舱 ──

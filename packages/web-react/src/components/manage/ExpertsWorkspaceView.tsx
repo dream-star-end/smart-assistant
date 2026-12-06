@@ -1,4 +1,3 @@
-import "../../styles/expert-store.css";
 import {
   ChevronDown,
   CircleHelp,

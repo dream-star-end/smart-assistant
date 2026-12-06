@@ -6,10 +6,12 @@
  * format 层归一化为 native builtin/MCP 工具。
  */
 import { Check, Copy, FileText, Sparkles, WrapText } from "lucide-react";
-import { lazy, Suspense, useContext, useMemo, useState, type ReactNode } from "react";
+import { useContext, useMemo, useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
+import { LazyBoundary } from "../ChunkErrorBoundary";
 import { SignedImg } from "../chat/media";
 import { Badge, Button, Spinner, useToast } from "../ui";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import { ExpandControls, ExpandablePre, FULL_TEXT_CAP, useExpandableSlice } from "./expandable";
 import { languageForPath, useHighlighter } from "./highlight";
 import {
@@ -51,7 +53,7 @@ import { BrowserStepCard } from "./BrowserStepCard";
 import { browserStepOf } from "./browserSteps";
 import { renderReleaseJobCard } from "./releaseCards";
 
-const TaskApprovalCard = lazy(() =>
+const TaskApprovalCard = createRetryableLazy(() =>
   import("./taskApprovalCard").then((m) => ({ default: m.TaskApprovalCard })),
 );
 
@@ -1527,9 +1529,9 @@ function MemoryBody({ op, input, tool }: BodyProps & { op: string }) {
     const ticketId = asStr(input?.id) || asStr(input?.identifier);
     if (ticketId && !tool.error) {
       body = (
-        <Suspense fallback={<div className="mt-1.5 text-caption text-faint">加载审批卡…</div>}>
+        <LazyBoundary fallback={<div className="mt-1.5 text-caption text-faint">加载审批卡…</div>}>
           <TaskApprovalCard id={ticketId} prompt={asStr(input?.prompt) || undefined} />
-        </Suspense>
+        </LazyBoundary>
       );
       suppressOutput = true;
     } else {
