@@ -75,6 +75,7 @@ beforeEach(() => {
     installCount: 100,
     connectorContract: null,
   });
+  vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue([]);
   vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [] });
 });
 
@@ -120,10 +121,13 @@ describe("PluginsWorkspaceView", () => {
     fireEvent.click(screen.getByRole("button", { name: "怎么用" }));
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.connectors.id);
 
-    // 顶栏「开发者配置」打开抽屉，不再暴露旧社区发布按钮
+    // 顶栏「开发者配置」打开抽屉，支持点击「发布插件到社区」打开内嵌发布面板
     fireEvent.click(screen.getByTestId("plugins-developer-settings-trigger"));
     expect(await screen.findByTestId("plugin-developer-drawer")).toBeInTheDocument();
-    expect(screen.queryByTestId("developer-drawer-publish-plugin")).not.toBeInTheDocument();
+    const publishCard = screen.getByTestId("developer-drawer-publish-plugin");
+    expect(publishCard).toHaveTextContent("发布插件到社区");
+    fireEvent.click(publishCard);
+    expect(await screen.findByTestId("community-publish-modal-connector")).toBeInTheDocument();
   });
 
   test("进入插件详情并点击示例句发回对话", async () => {
@@ -243,5 +247,66 @@ describe("PluginsWorkspaceView", () => {
     expect(screen.getByTestId("plugin-disclosure-tools")).toHaveTextContent("查询任务");
     expect(screen.getByTestId("plugin-disclosure-tools")).toHaveTextContent("新建任务");
     expect(screen.getByRole("button", { name: "安装并连接" })).toBeEnabled();
+  });
+
+  test("开发者抽屉与「我的插件」展示社区插件发布状态（待审/驳回原因/撤回/重发）", async () => {
+    const listPublishesSpy = vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue([
+      {
+        versionId: "ver-pending-1",
+        slug: "linear-sync",
+        kind: "connector",
+        version: "1.0.0",
+        name: "Linear 同步插件",
+        status: "pending",
+        reviewNote: null,
+        createdAt: "2026-12-05T10:00:00.000Z",
+        isCurrent: false,
+        listingState: "pending",
+      },
+      {
+        versionId: "ver-rejected-2",
+        slug: "jira-helper",
+        kind: "connector",
+        version: "1.0.1",
+        name: "Jira 助手插件",
+        status: "rejected",
+        reviewNote: "请补充只读探针接口并收紧域名白名单",
+        createdAt: "2026-12-04T10:00:00.000Z",
+        isCurrent: false,
+        listingState: "rejected",
+      },
+    ]);
+    const withdrawSpy = vi
+      .spyOn(api, "withdrawMarketplacePublish")
+      .mockResolvedValue({ ok: true });
+
+    renderView();
+
+    // 1. 进入「我的插件」，直接可见社区插件发布记录、驳回理由与撤回操作
+    fireEvent.click(await screen.findByTestId("my-plugins-entry-card"));
+    const myPublishesBox = await screen.findByTestId("my-plugins-publishes-section");
+    expect(within(myPublishesBox).getByText("Linear 同步插件")).toBeInTheDocument();
+    expect(within(myPublishesBox).getByText("Jira 助手插件")).toBeInTheDocument();
+    expect(
+      within(myPublishesBox).getByText(/请补充只读探针接口并收紧域名白名单/),
+    ).toBeInTheDocument();
+
+    // 撤回待审版本
+    const pendingRow = within(myPublishesBox).getByTestId("my-publish-row-ver-pending-1");
+    fireEvent.click(within(pendingRow).getByRole("button", { name: "撤回" }));
+    await waitFor(() => expect(withdrawSpy).toHaveBeenCalledWith(auth, "ver-pending-1"));
+    await waitFor(() => expect(listPublishesSpy).toHaveBeenCalledTimes(2));
+
+    // 2. 打开开发者抽屉，同样内嵌紧凑版「我的社区发布」并支持点击「修改重发」打开内嵌发布面板
+    fireEvent.click(screen.getByTestId("plugins-developer-settings-trigger"));
+    const drawer = await screen.findByTestId("plugin-developer-drawer");
+    const drawerPublishes = within(drawer).getByTestId("my-publishes-section-connector");
+    const rejectedRow = within(drawerPublishes).getByTestId("my-publish-row-ver-rejected-2");
+    expect(
+      within(rejectedRow).getByText(/请补充只读探针接口并收紧域名白名单/),
+    ).toBeInTheDocument();
+    fireEvent.click(within(rejectedRow).getByRole("button", { name: "修改重发" }));
+
+    expect(await screen.findByTestId("community-publish-modal-connector")).toBeInTheDocument();
   });
 });

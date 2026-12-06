@@ -52,6 +52,10 @@ vi.mock("../../lib/api", async (importOriginal) => {
       getMarketplaceDetail: vi.fn(),
       installMarketplace: vi.fn(),
       uninstallMarketplace: vi.fn(),
+      listMarketplaceMyPublishes: vi.fn(),
+      withdrawMarketplacePublish: vi.fn(),
+      unlistMarketplaceListing: vi.fn(),
+      publishMarketplaceConnector: vi.fn(),
       bindDeclarativeConnector: vi.fn(),
       startDeclarativeOauth: vi.fn(),
       unbindDeclarativeConnector: vi.fn(),
@@ -101,6 +105,8 @@ const mockedSearchMarketplace = vi.mocked(api.searchMarketplace)
 const mockedGetMarketplaceDetail = vi.mocked(api.getMarketplaceDetail)
 const mockedInstallMarketplace = vi.mocked(api.installMarketplace)
 const mockedUninstallMarketplace = vi.mocked(api.uninstallMarketplace)
+const mockedListMarketplaceMyPublishes = vi.mocked(api.listMarketplaceMyPublishes)
+const mockedPublishMarketplaceConnector = vi.mocked(api.publishMarketplaceConnector)
 const mockedDeclBind = vi.mocked(api.bindDeclarativeConnector)
 const mockedDeclOauthStart = vi.mocked(api.startDeclarativeOauth)
 const mockedDeclUnbind = vi.mocked(api.unbindDeclarativeConnector)
@@ -139,6 +145,7 @@ beforeEach(() => {
   mockedDeclConnections.mockResolvedValue({ connections: [] })
   mockedPluginManagement.mockResolvedValue({ catalog: [], accounts: [] })
   mockedSearchMarketplace.mockResolvedValue({ results: [], method: "all" })
+  mockedListMarketplaceMyPublishes.mockResolvedValue([])
   mockedGetKnowledgePlanetAutomation.mockResolvedValue({
     control: {
       available: true,
@@ -3429,7 +3436,7 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
     expect(within(ctaSection).getByRole("button", { name: "去使用" })).toBeInTheDocument();
   });
 
-  test("开发者配置抽屉保留对话创建自定义插件并移除旧社区发布按钮", async () => {
+  test("开发者配置抽屉保留对话创建自定义插件，并支持内嵌「发布插件到社区」入口", async () => {
     mockedGetConnectors.mockResolvedValue(catalog());
     const onAskInChat = vi.fn();
     render(
@@ -3444,9 +3451,13 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
     );
 
     const chatCreateBtn = await screen.findByTestId("developer-drawer-chat-create");
-    expect(screen.queryByTestId("developer-drawer-publish-plugin")).not.toBeInTheDocument();
+    const publishPluginBtn = screen.getByTestId("developer-drawer-publish-plugin");
+    expect(publishPluginBtn).toHaveTextContent("发布插件到社区");
     fireEvent.click(chatCreateBtn);
     expect(onAskInChat).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(publishPluginBtn);
+    expect(await screen.findByTestId("community-publish-modal-connector")).toBeInTheDocument();
   });
 
   test("P0-2：预设安装探测失败时停留弹窗展示错误且不弹绿色成功提示；改密钥重试走更新并成功", async () => {
@@ -3804,6 +3815,99 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
       expect(screen.queryByText(/尚未安装到当前版本/)).not.toBeInTheDocument();
     } finally {
       listSpy.mockRestore();
+    }
+  });
+
+  test("内嵌发布面板切回 OpenAPI 导入并发布草稿后，自动刷新「我的社区发布」列表", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const listServersSpy = vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [] });
+    const previewOpenApiSpy = vi.spyOn(remoteMcpApi, "previewOpenApi").mockResolvedValue({
+      blueprint: {
+        format: "plugin-blueprint-v1",
+        slug: "acme-sync",
+        name: "Acme Sync",
+        category: "coding-dev",
+        useCases: ["自动同步 Acme 业务数据"],
+      },
+      compiledPublishBody: {
+        kind: "connector",
+        version: "1.0.0",
+        spec: { id: "acme-sync" },
+        securityDecision: {},
+      },
+      summary: {
+        title: "Acme Sync",
+        description: "Acme Sync API",
+        specVersion: "OpenAPI 3.0.3",
+        apiOrigin: "https://api.acme.example.com",
+        basePath: "/v1",
+        detectedAuth: "bearer",
+        blueprintAuthMode: "static-token",
+        totalOperationsFound: 1,
+        importedActions: 1,
+        skippedOperations: 0,
+        readActions: 1,
+        writeActions: 0,
+        highRiskActions: 0,
+        validForPublish: true,
+      },
+      warnings: [],
+      validationErrors: [],
+      actionsPreview: [
+        {
+          id: "get_me",
+          method: "GET",
+          path: "/v1/me",
+          description: "获取当前用户",
+          effect: "read",
+          riskLevel: "low",
+          paramCount: 0,
+          hasBody: false,
+        },
+      ],
+    });
+    mockedPublishMarketplaceConnector.mockResolvedValue({
+      ok: true,
+      versionId: "v-openapi-sync-1",
+      status: "pending",
+      riskFlags: [],
+      note: "submitted",
+    });
+
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} layout="workspace" developerDrawerOpen={true} />
+        </ToastProvider>,
+      );
+
+      // 1. 开发者抽屉点击「发布插件到社区」打开内嵌发布面板
+      fireEvent.click(await screen.findByTestId("developer-drawer-publish-plugin"));
+      const publishModal = await screen.findByTestId("community-publish-modal-connector");
+
+      // 2. 点击「导入 OpenAPI 3.x 自动生成（推荐）」无缝切回 OpenApiImportModal
+      fireEvent.click(
+        within(publishModal).getByRole("button", { name: /导入 OpenAPI 3\.x 自动生成/ }),
+      );
+      const textarea = await screen.findByPlaceholderText(/openapi: "3\.0\.3"/);
+      fireEvent.change(textarea, {
+        target: { value: 'openapi: "3.0.3"\ninfo:\n  title: Acme Sync\npaths: {}' },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /解析并预览/ }));
+
+      const beforePublishCount = mockedListMarketplaceMyPublishes.mock.calls.length;
+      const publishBtn = await screen.findByRole("button", { name: /发布插件草稿/ });
+      fireEvent.click(publishBtn);
+
+      await waitFor(() => expect(mockedPublishMarketplaceConnector).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(mockedListMarketplaceMyPublishes.mock.calls.length).toBeGreaterThan(
+          beforePublishCount,
+        ),
+      );
+    } finally {
+      listServersSpy.mockRestore();
+      previewOpenApiSpy.mockRestore();
     }
   });
 });

@@ -45,7 +45,8 @@ import {
 } from "../../lib/pluginStoreCatalog";
 import { type RemoteMcpServerView, remoteMcpApi } from "../../lib/remoteMcpApi";
 import { type RemoteMcpPreset, findMatchingServerForPreset } from "../../lib/remoteMcpPresets";
-import type { AuthSession, MarketplaceCard } from "../../lib/types";
+import type { AuthSession, MarketplaceCard, MarketplaceMyPublish } from "../../lib/types";
+import { CommunityPublishModal, MyPublishesSection, useScopedPublishes } from "../publish";
 import {
   Alert,
   Button,
@@ -124,6 +125,10 @@ export function ConnectorsTab({
   const isWorkspace = layout === "workspace";
   const [storeSection, setStoreSection] = useState<PluginStoreSectionId | "all">("all");
   const [internalDevDrawerOpen, setInternalDevDrawerOpen] = useState(false);
+  const [internalOpenApiOpen, setInternalOpenApiOpen] = useState(false);
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [revisionTarget, setRevisionTarget] = useState<MarketplaceMyPublish | null>(null);
+  const publishes = useScopedPublishes(auth, "connector");
   const [editingRemoteServerId, setEditingRemoteServerId] = useState<string | null>(null);
   const [remoteMcpServers, setRemoteMcpServers] = useState<RemoteMcpServerView[]>([]);
   const [remoteServersLoaded, setRemoteServersLoaded] = useState(false);
@@ -278,8 +283,10 @@ export function ConnectorsTab({
     };
   }, [auth, isWorkspace]);
 
+  const effectiveOpenApiOpen = Boolean(openApiImportOpen || internalOpenApiOpen);
+
   const effectiveDevDrawerOpen = Boolean(
-    developerDrawerOpen || internalDevDrawerOpen || remoteMcpCreateOpen || openApiImportOpen,
+    developerDrawerOpen || internalDevDrawerOpen || remoteMcpCreateOpen || effectiveOpenApiOpen,
   );
 
   const setDevDrawerOpen = useCallback(
@@ -288,12 +295,30 @@ export function ConnectorsTab({
       onDeveloperDrawerOpenChange?.(open);
       if (!open) {
         setEditingRemoteServerId(null);
+        setInternalOpenApiOpen(false);
         onRemoteMcpCreateOpenChange?.(false);
         onOpenApiImportOpenChange?.(false);
       }
     },
     [onDeveloperDrawerOpenChange, onRemoteMcpCreateOpenChange, onOpenApiImportOpenChange],
   );
+
+  const handleOpenPublishNew = useCallback(() => {
+    setRevisionTarget(null);
+    setPublishModalOpen(true);
+  }, []);
+
+  const handleOpenPublishRevision = useCallback((row: MarketplaceMyPublish) => {
+    setRevisionTarget(row);
+    setPublishModalOpen(true);
+  }, []);
+
+  const handleOpenApiFromPublishModal = useCallback(() => {
+    setPublishModalOpen(false);
+    setRevisionTarget(null);
+    setInternalOpenApiOpen(true);
+    setDevDrawerOpen(true);
+  }, [setDevDrawerOpen]);
 
   const handleToggleRemoteEnabled = useCallback(
     async (srv: RemoteMcpServerView, nextEnabled: boolean) => {
@@ -1097,12 +1122,38 @@ export function ConnectorsTab({
           setRemoteMcpServers(next);
           notifyActivePluginsChanged();
         }}
-        onConnectorPublished={retry}
+        onConnectorPublished={() => {
+          retry();
+          void publishes.refresh();
+        }}
         onAskInChat={onAskInChat}
+        onOpenPublish={handleOpenPublishNew}
+        onEditAndResubmit={handleOpenPublishRevision}
+        publishes={publishes}
         initialAddOpen={remoteMcpCreateOpen}
-        initialOpenApiOpen={openApiImportOpen}
+        initialOpenApiOpen={effectiveOpenApiOpen}
+        onOpenApiOpenChange={(next) => {
+          setInternalOpenApiOpen(next);
+          onOpenApiImportOpenChange?.(next);
+        }}
         initialEditingServerId={editingRemoteServerId}
         onEditingServerConsumed={() => setEditingRemoteServerId(null)}
+      />
+      <CommunityPublishModal
+        open={publishModalOpen}
+        onOpenChange={(next) => {
+          setPublishModalOpen(next);
+          if (!next) setRevisionTarget(null);
+        }}
+        auth={auth}
+        kind="connector"
+        revisionOf={revisionTarget}
+        existingPublishes={publishes.items}
+        onOpenApiImport={handleOpenApiFromPublishModal}
+        onPublished={() => {
+          void publishes.refresh();
+          retry();
+        }}
       />
       {confirmEl}
     </>
@@ -2130,6 +2181,24 @@ export function ConnectorsTab({
           onToggleEnabled={handleStoreToggleEnabled}
           onOpenDeveloperDrawer={() => setDevDrawerOpen(true)}
         />
+
+        {connectedOnly && !loading && (publishes.items.length > 0 || publishes.error) && (
+          <div data-testid="my-plugins-publishes-section">
+            <MyPublishesSection
+              kind="connector"
+              items={publishes.items}
+              loading={publishes.loading}
+              error={publishes.error}
+              busyVersionId={publishes.busyVersionId}
+              busySlug={publishes.busySlug}
+              onRefresh={() => void publishes.refresh()}
+              onPublishNew={handleOpenPublishNew}
+              onEditAndResubmit={handleOpenPublishRevision}
+              onWithdraw={(row) => void publishes.withdraw(row)}
+              onUnlist={(row) => void publishes.unlist(row)}
+            />
+          </div>
+        )}
 
         {dialogs}
       </div>

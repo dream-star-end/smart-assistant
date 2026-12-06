@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { api } from "../../../lib/api";
 import { createMemoryAuthSession } from "../../../lib/authSession";
 import {
   type OpenApiPreviewResponse,
@@ -625,5 +626,42 @@ describe("RemoteMcpSection + RemoteMcpModal + OpenApiImportModal", () => {
     await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(onServersChange).toHaveBeenCalledWith([SAMPLE_SERVER]));
     expect(screen.queryByTestId("remote-mcp-load-error")).not.toBeInTheDocument();
+  });
+
+  test("OpenAPI 导入发布草稿自动补齐缺失的 category/useCases/tags 并触发 onConnectorPublished 刷新", async () => {
+    vi.spyOn(remoteMcpApi, "previewOpenApi").mockResolvedValue(SAMPLE_OPENAPI_PREVIEW);
+    const publishSpy = vi.spyOn(api, "publishMarketplaceConnector").mockResolvedValue({
+      ok: true,
+      versionId: "v-openapi-1",
+      status: "pending",
+      riskFlags: [],
+      note: "submitted",
+    });
+    const onConnectorPublished = vi.fn();
+
+    renderSection({ onConnectorPublished });
+    fireEvent.click(await screen.findByTestId("open-openapi-import-btn"));
+
+    const textarea = await screen.findByPlaceholderText(/openapi: "3.0.3"/);
+    fireEvent.change(textarea, {
+      target: { value: 'openapi: "3.0.3"\ninfo:\n  title: Acme API\npaths: {}' },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /解析并预览/ }));
+
+    const publishBtn = await screen.findByRole("button", { name: /发布插件草稿/ });
+    fireEvent.click(publishBtn);
+
+    await waitFor(() => expect(publishSpy).toHaveBeenCalledTimes(1));
+    expect(publishSpy).toHaveBeenCalledWith(
+      auth,
+      expect.objectContaining({
+        version: "1.0.0",
+        spec: { id: "acme-api" },
+        category: "coding-dev",
+        useCases: [expect.stringContaining("Acme API")],
+        tags: ["API插件", "OpenAPI"],
+      }),
+    );
+    await waitFor(() => expect(onConnectorPublished).toHaveBeenCalledTimes(1));
   });
 });

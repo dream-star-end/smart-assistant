@@ -14,6 +14,7 @@ import type {
   MarketplaceInstallResult,
   MarketplaceInstalled,
   MarketplaceMyAgent,
+  MarketplaceMyPublish,
 } from "../../lib/types";
 import { ToastProvider, TooltipProvider } from "../ui";
 import { formatPluginAuthDisplayName } from "./ExpertDetailView";
@@ -123,6 +124,7 @@ beforeEach(() => {
     lockedModels: [],
   });
   vi.spyOn(api, "getMarketplaceDetail").mockRejectedValue(new Error("no detail mock"));
+  vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue([]);
   vi.spyOn(expertLocalApi, "listLocalAgents").mockResolvedValue([]);
   vi.spyOn(expertLocalApi, "getAgentPersona").mockResolvedValue({ text: "", path: "" });
 });
@@ -656,7 +658,7 @@ describe("ExpertsWorkspaceView", () => {
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.agents.id);
 
     openDropdown(screen.getByTestId("experts-manage-trigger"));
-    expect(screen.queryByRole("menuitem", { name: "发布专家到社区" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("menuitem", { name: "发布专家到社区" })).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("menuitem", { name: "对话引导创建" }));
     expect(onAskInChat).toHaveBeenCalledWith(CHAT_CREATE_TEMPLATES.agent);
   });
@@ -1098,5 +1100,167 @@ describe("ExpertsWorkspaceView", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "去授权插件" }));
     expect(onOpenPluginAuth).toHaveBeenCalledWith("feishu-docs");
+  });
+
+  test("管理菜单点击「发布专家到社区」打开内嵌发布面板", async () => {
+    renderView();
+    await screen.findByTestId("experts-grid");
+
+    openDropdown(screen.getByTestId("experts-manage-trigger"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "发布专家到社区" }));
+
+    const modal = await screen.findByTestId("community-publish-modal-agent");
+    expect(modal).toBeInTheDocument();
+    expect(modal).toHaveTextContent("发布专家到社区");
+  });
+
+  test("私用专家详情点击「发布到社区」打开内嵌发布面板并预填该专家信息", async () => {
+    vi.spyOn(expertLocalApi, "listLocalAgents").mockResolvedValue([
+      {
+        id: "weekly-writer",
+        displayName: "周报整理专家",
+        description: "把零散记录整理成结构化周报",
+        avatarEmoji: "📝",
+        model: "glm-5.3-zai",
+        source: "private",
+      },
+    ]);
+    const personaSpy = vi.spyOn(expertLocalApi, "getAgentPersona").mockResolvedValue({
+      text: "你是我的专属周报整理专家，输出清晰要点。",
+      path: "",
+    });
+
+    renderView();
+    fireEvent.click(await screen.findByTestId("expert-card-weekly-writer"));
+    expect(await screen.findByTestId("expert-detail-view")).toBeInTheDocument();
+
+    const publishBtn = screen.getByTestId("expert-publish-community-button");
+    expect(publishBtn).toHaveTextContent("发布到社区");
+    fireEvent.click(publishBtn);
+
+    const modal = await screen.findByTestId("community-publish-modal-agent");
+    expect(modal).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(personaSpy).toHaveBeenCalledWith(auth, "weekly-writer");
+      expect(screen.getByDisplayValue("weekly-writer")).toBeInTheDocument();
+      expect(screen.getAllByDisplayValue("周报整理专家").length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByDisplayValue("把零散记录整理成结构化周报")).toBeInTheDocument();
+      expect(
+        screen.getByDisplayValue("你是我的专属周报整理专家，输出清晰要点。"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  test("「我的专家」展示社区发布计数提示与状态列表（含驳回理由、撤回与修改重发闭环）", async () => {
+    const publishes: MarketplaceMyPublish[] = [
+      {
+        versionId: "ver-pending-1",
+        slug: "weekly-writer",
+        kind: "agent",
+        version: "1.0.0",
+        name: "周报整理专家",
+        status: "pending",
+        reviewNote: null,
+        createdAt: "2026-12-05T10:00:00Z",
+        isCurrent: false,
+        listingState: "active",
+      },
+      {
+        versionId: "ver-rejected-2",
+        slug: "sql-coach",
+        kind: "agent",
+        version: "1.1.0",
+        name: "SQL 优化教练",
+        status: "rejected",
+        reviewNote: "请补充至少 2 条典型使用场景说明",
+        createdAt: "2026-12-04T10:00:00Z",
+        isCurrent: false,
+        listingState: "active",
+      },
+      {
+        versionId: "ver-skill-ignore",
+        slug: "other-skill",
+        kind: "skill",
+        version: "1.0.0",
+        name: "非专家记录",
+        status: "pending",
+        reviewNote: null,
+        createdAt: "2026-12-06T10:00:00Z",
+        isCurrent: false,
+        listingState: "active",
+      },
+    ];
+
+    vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue(publishes);
+    const withdrawSpy = vi
+      .spyOn(api, "withdrawMarketplacePublish")
+      .mockResolvedValue({ ok: true });
+    const draftSpy = vi.spyOn(expertLocalApi, "getMyPublishDraft").mockResolvedValue({
+      versionId: "ver-rejected-2",
+      slug: "sql-coach",
+      kind: "agent",
+      version: "1.1.0",
+      name: "SQL 优化教练",
+      description: "分析慢查询并给出索引建议",
+      tags: ["SQL", "数据库"],
+      status: "rejected",
+      reviewNote: "请补充至少 2 条典型使用场景说明",
+      createdAt: "2026-12-04T10:00:00Z",
+      isCurrent: false,
+      listingState: "active",
+      rawArtifact: "{}",
+      rawSkillMd: null,
+      manifest: {
+        model: "glm-5.3-zai",
+        toolsets: ["core"],
+        persona: "你是资深数据库性能调优专家。",
+      },
+      rawBundle: null,
+      benchmark: null,
+      category: "coding-dev",
+      useCases: ["分析慢查询执行计划"],
+      outcomeExamples: [],
+      humanMd: null,
+    });
+
+    renderView();
+
+    // 顶栏「我的专家」按钮展示待审核计数提示（仅统计 agent 类）
+    const badge = await screen.findByTestId("experts-mine-publish-badge");
+    expect(badge).toHaveTextContent("1 个待审核");
+
+    // 点击「我的专家」展示内嵌发布状态区块
+    fireEvent.click(screen.getByTestId("experts-mine-toggle"));
+    const section = await screen.findByTestId("my-publishes-section-agent");
+    expect(section).toBeInTheDocument();
+    expect(screen.queryByText("非专家记录")).not.toBeInTheDocument();
+
+    const pendingRow = screen.getByTestId("my-publish-row-ver-pending-1");
+    expect(pendingRow).toHaveTextContent("周报整理专家");
+    expect(pendingRow).toHaveTextContent("审核中");
+
+    const rejectedRow = screen.getByTestId("my-publish-row-ver-rejected-2");
+    expect(rejectedRow).toHaveTextContent("SQL 优化教练");
+    expect(rejectedRow).toHaveTextContent("已驳回");
+    expect(rejectedRow).toHaveTextContent("请补充至少 2 条典型使用场景说明");
+
+    // 点击「撤回」触发 withdrawMarketplacePublish
+    fireEvent.click(pendingRow.querySelector("button")!);
+    await waitFor(() => {
+      expect(withdrawSpy).toHaveBeenCalledWith(auth, "ver-pending-1");
+    });
+
+    // 点击「修改重发」打开内嵌发布面板并拉取草稿回填且递增版本至 1.1.1
+    const resubmitBtn = rejectedRow.querySelector("button")!;
+    expect(resubmitBtn).toHaveTextContent("修改重发");
+    fireEvent.click(resubmitBtn);
+
+    expect(await screen.findByTestId("community-publish-modal-agent")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(draftSpy).toHaveBeenCalledWith(auth, "ver-rejected-2");
+      expect(screen.getByDisplayValue("1.1.1")).toBeInTheDocument();
+      expect(screen.getAllByDisplayValue("SQL 优化教练").length).toBeGreaterThanOrEqual(1);
+    });
   });
 });

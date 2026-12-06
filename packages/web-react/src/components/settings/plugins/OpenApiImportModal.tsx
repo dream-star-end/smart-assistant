@@ -130,9 +130,28 @@ export function OpenApiImportModal({
     setPublishing(true);
     setErr(null);
     try {
+      const rawBody = preview.compiledPublishBody;
+      const fallbackCategory =
+        typeof preview.blueprint.category === "string" && preview.blueprint.category.trim()
+          ? preview.blueprint.category.trim()
+          : "coding-dev";
+      const fallbackUseCases =
+        Array.isArray(preview.blueprint.useCases) && preview.blueprint.useCases.length > 0
+          ? preview.blueprint.useCases
+          : [`通过 ${preview.summary.title} API 自动查询与处理外部业务数据`];
+      const payload: Record<string, unknown> = {
+        ...rawBody,
+        ...(typeof rawBody.category === "string" && rawBody.category.trim()
+          ? {}
+          : { category: fallbackCategory }),
+        ...(Array.isArray(rawBody.useCases) && rawBody.useCases.length > 0
+          ? {}
+          : { useCases: fallbackUseCases }),
+        ...(Array.isArray(rawBody.tags) ? {} : { tags: ["API插件", "OpenAPI"] }),
+      };
       await api.publishMarketplaceConnector(
         auth,
-        preview.compiledPublishBody as Parameters<typeof api.publishMarketplaceConnector>[1],
+        payload as Parameters<typeof api.publishMarketplaceConnector>[1],
       );
       toast("已提交为自定义插件草稿，进入安全编译审核流程", "success");
       onPublished?.();

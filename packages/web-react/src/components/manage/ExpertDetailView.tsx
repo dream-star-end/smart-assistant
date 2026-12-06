@@ -9,6 +9,7 @@ import {
   Pencil,
   Sparkles,
   Trash2,
+  Upload,
   Users,
   Zap,
 } from "lucide-react";
@@ -84,6 +85,7 @@ export interface ExpertDetailViewProps {
   onUninstall?: (expert: ExpertStoreItem) => void;
   onEditPrivate?: (expert: ExpertStoreItem) => void;
   onDeletePrivate?: (expert: ExpertStoreItem) => void;
+  onPublishToCommunity?: (expert: ExpertStoreItem) => void;
   onOpenMobileNav?: () => void;
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
@@ -275,6 +277,7 @@ export function ExpertDetailView({
   onUninstall,
   onEditPrivate,
   onDeletePrivate,
+  onPublishToCommunity,
   onOpenMobileNav,
   sidebarCollapsed,
   onExpandSidebar,
@@ -388,6 +391,18 @@ export function ExpertDetailView({
     if (isPrivate && expert) {
       return (
         <div className="flex items-center gap-1.5">
+          {onPublishToCommunity && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              data-testid="expert-publish-community-button"
+              onClick={() => onPublishToCommunity(expert)}
+            >
+              <Upload size={13} aria-hidden="true" />
+              发布到社区
+            </Button>
+          )}
           {onEditPrivate && (
             <Button
               size="sm"

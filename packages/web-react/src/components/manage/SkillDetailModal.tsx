@@ -35,6 +35,7 @@ import {
   Sparkles,
   Store,
   Trash2,
+  Upload,
   Workflow,
   X,
   Zap,
@@ -1125,6 +1126,8 @@ export type SkillDetailModalProps = {
   onUpgrade?: () => Promise<boolean>;
   /** 卸载市场技能回调（已安装市场技能可用）。 */
   onUninstall?: () => Promise<boolean>;
+  /** 自建技能一键发布到社区回调（仅可写自建技能展示入口）。 */
+  onPublishToCommunity?: (skill: SkillSummary) => void;
 };
 
 export function SkillDetailModal({
@@ -1146,6 +1149,7 @@ export function SkillDetailModal({
   onInstall,
   onUpgrade,
   onUninstall,
+  onPublishToCommunity,
 }: SkillDetailModalProps) {
   const toast = useToast();
   const [confirmDialog, confirmDialogEl] = useConfirm();
@@ -2015,6 +2019,15 @@ export function SkillDetailModal({
               <span>复制为自建技能</span>
             </DropdownMenuItem>
           )}
+          {canToggleEnable && onPublishToCommunity && (
+            <DropdownMenuItem
+              data-testid="skill-detail-publish-menu-item"
+              onSelect={() => onPublishToCommunity(skill)}
+            >
+              <Upload size={14} aria-hidden="true" />
+              <span>发布到社区</span>
+            </DropdownMenuItem>
+          )}
           {installedState && onOpenEditor && (
             <>
               <DropdownMenuItem onSelect={() => handleOpenWorkbench("body")}>
@@ -2404,6 +2417,17 @@ export function SkillDetailModal({
                       </button>
                     )}
                   </>
+                )}
+                {canToggleEnable && onPublishToCommunity && (
+                  <button
+                    type="button"
+                    data-testid="skill-detail-publish-btn"
+                    onClick={() => onPublishToCommunity(skill)}
+                    className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-fg transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                  >
+                    <Upload size={12.5} strokeWidth={1.75} aria-hidden="true" />
+                    <span>发布到社区</span>
+                  </button>
                 )}
                 {isWritable && onDelete && (
                   <button

@@ -42,7 +42,7 @@ export interface PluginsWorkspaceViewProps {
 
 /**
  * 独立 `/plugins` 消费级插件商店全屏工作区（与「技能」「专家」视觉语言完全统一）：
- * - 顶栏：页面标题「插件」+ 胶囊搜索框 + 「开发者配置」按钮（Remote MCP / OpenAPI / 对话创建）+ 帮助钮；
+ * - 顶栏：页面标题「插件」+ 胶囊搜索框 + 「开发者配置」按钮（Remote MCP / OpenAPI / 社区发布 / 对话创建）+ 帮助钮；
  * - 主体：注入 `ConnectorsTab`（layout="workspace"），承载「我的插件」独立入口卡与二级视图、分类推荐流、社区插件一键直装及图 3 风格详情页。
  */
 export function PluginsWorkspaceView({

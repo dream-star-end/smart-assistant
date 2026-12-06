@@ -5,12 +5,14 @@ import { ProjectScopeProvider } from "../../hooks/useProjectScope";
 import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
+import { expertLocalApi } from "../../lib/expertLocalApi";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { taskboardApi } from "../../lib/taskboard";
 import type {
   AuthSession,
   MarketplaceCard,
   MarketplaceDetail,
+  MarketplaceMyPublish,
   SkillDetail,
   SkillSummary,
 } from "../../lib/types";
@@ -159,6 +161,13 @@ beforeEach(() => {
   });
   vi.spyOn(api, "updateSkill").mockResolvedValue({ ok: true });
   vi.spyOn(api, "uninstallMarketplace").mockResolvedValue({ ok: true });
+  vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue([]);
+  vi.spyOn(api, "withdrawMarketplacePublish").mockResolvedValue({ ok: true });
+  vi.spyOn(api, "unlistMarketplaceListing").mockResolvedValue({
+    ok: true,
+    affectedInstalls: 0,
+    affectedUserIds: [],
+  });
 });
 
 afterEach(() => {
@@ -284,7 +293,7 @@ describe("SkillsWorkspaceView 技能商店首页（参考图 1）", () => {
     expect(screen.queryByText(/适用智能体/)).not.toBeInTheDocument();
   });
 
-  test("顶栏「新建」下拉支持对话引导创建与帮助按钮，不再暴露旧社区发布入口", async () => {
+  test("顶栏「新建」下拉支持对话引导创建、内嵌发布技能到社区与帮助按钮", async () => {
     const onAskInChat = vi.fn();
     const onOpenHelp = vi.fn();
     renderWorkspace({ onAskInChat, onOpenHelp });
@@ -292,7 +301,7 @@ describe("SkillsWorkspaceView 技能商店首页（参考图 1）", () => {
     await screen.findByTestId("skills-recommended-list");
 
     openDropdown(screen.getByTestId("skills-create-manage-trigger"));
-    expect(screen.queryByRole("menuitem", { name: "发布技能到社区" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("menuitem", { name: "发布技能到社区" })).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("menuitem", { name: "对话引导创建" }));
     expect(onAskInChat).toHaveBeenCalledWith(CHAT_CREATE_TEMPLATES.skill);
 
@@ -910,5 +919,139 @@ describe("SkillsWorkspaceView Wave 3 P2 打磨（Skill-P2-1 / Skill-P2-3 / Shell
       expect(screen.queryByTestId("skills-featured-fade-right")).not.toBeInTheDocument();
     });
     expect(screen.getByTestId("skills-featured-scroll-left")).toBeInTheDocument();
+  });
+});
+
+describe("SkillsWorkspaceView 内嵌社区发布与我的发布状态闭环", () => {
+  const MY_SKILL_PUBLISHES: MarketplaceMyPublish[] = [
+    {
+      versionId: "ver-pub-pending",
+      slug: "weekly-writer",
+      kind: "skill",
+      version: "1.0.0",
+      name: "周报助手",
+      status: "pending",
+      createdAt: "2026-12-05T10:00:00Z",
+      isCurrent: false,
+      listingState: "active",
+    },
+    {
+      versionId: "ver-pub-rejected",
+      slug: "office-suite",
+      kind: "skill",
+      version: "1.4.0",
+      name: "全能办公套件",
+      status: "rejected",
+      reviewNote: "请补充更清晰的适用场景描述",
+      createdAt: "2026-12-04T08:00:00Z",
+      isCurrent: false,
+      listingState: "active",
+    },
+    {
+      versionId: "ver-pub-agent-other",
+      slug: "other-agent",
+      kind: "agent",
+      version: "1.0.0",
+      name: "其他专家发布",
+      status: "pending",
+      createdAt: "2026-12-06T08:00:00Z",
+      isCurrent: false,
+      listingState: "active",
+    },
+  ];
+
+  test("顶栏「发布技能到社区」打开内嵌发布抽屉（不跳转旧路由）", async () => {
+    renderWorkspace();
+    await screen.findByTestId("skills-recommended-list");
+
+    openDropdown(screen.getByTestId("skills-create-manage-trigger"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "发布技能到社区" }));
+
+    expect(await screen.findByRole("dialog", { name: /发布技能到社区/ })).toBeInTheDocument();
+    expect(window.location.pathname).not.toContain("/market/publish");
+  });
+
+  test("「我的技能 → 我发布的」展示技能发布状态与审核理由，支持撤回与修改重发", async () => {
+    vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue(MY_SKILL_PUBLISHES);
+    const withdrawSpy = vi.spyOn(api, "withdrawMarketplacePublish").mockResolvedValue({ ok: true });
+    vi.spyOn(expertLocalApi, "getMyPublishDraft").mockResolvedValue({
+      versionId: "ver-pub-rejected",
+      slug: "office-suite",
+      kind: "skill",
+      version: "1.4.0",
+      name: "全能办公套件",
+      description: "一站式办公文档与汇报生成",
+      tags: ["办公"],
+      category: "office-docs",
+      useCases: ["自动生成周报与汇报 PPT"],
+      rawSkillMd: "# 全能办公套件\n\n正文内容",
+    } as never);
+
+    renderWorkspace();
+
+    // 首页入口卡提示待审发布数
+    const mineEntry = await screen.findByTestId("my-skills-entry-card");
+    await waitFor(() => {
+      expect(mineEntry).toHaveTextContent("1 个待审发布");
+    });
+
+    // 进入「我的技能」→ 全部视图即可看到发布状态概览（仅过滤出 skill 类型的 2 条）
+    fireEvent.click(mineEntry);
+    await screen.findByTestId("my-skills-list");
+    const allSection = await screen.findByTestId("my-publishes-section-skill");
+    expect(allSection).toHaveTextContent("周报助手");
+    expect(allSection).toHaveTextContent("全能办公套件");
+    expect(allSection).not.toHaveTextContent("其他专家发布");
+
+    // 切换至「我发布的」筛选（带计数角标 2）
+    expect(screen.getByTestId("my-skills-published-count")).toHaveTextContent("2");
+    fireEvent.click(screen.getByTestId("my-skills-published-filter-pill"));
+    expect(screen.queryByTestId("my-skills-list")).not.toBeInTheDocument();
+
+    const pubSection = await screen.findByTestId("my-publishes-section-skill");
+    const pendingRow = within(pubSection).getByTestId("my-publish-row-ver-pub-pending");
+    expect(pendingRow).toHaveTextContent("审核中");
+
+    // 点击撤回触发 withdrawMarketplacePublish
+    fireEvent.click(within(pendingRow).getByRole("button", { name: "撤回" }));
+    await waitFor(() => {
+      expect(withdrawSpy).toHaveBeenCalledWith(auth, "ver-pub-pending");
+    });
+
+    // 驳回条目展示审核理由，点击「修改重发」打开内嵌修订面板并递增版本号
+    const rejectedRow = within(pubSection).getByTestId("my-publish-row-ver-pub-rejected");
+    expect(rejectedRow).toHaveTextContent("已驳回");
+    expect(rejectedRow).toHaveTextContent("请补充更清晰的适用场景描述");
+    fireEvent.click(within(rejectedRow).getByRole("button", { name: "修改重发" }));
+
+    const dialog = await screen.findByRole("dialog", { name: /修改并发布技能新版本/ });
+    await waitFor(() => {
+      expect(within(dialog).getByDisplayValue("office-suite")).toBeInTheDocument();
+      expect(within(dialog).getByDisplayValue("1.4.1")).toBeInTheDocument();
+    });
+  });
+
+  test("自建技能详情展示「发布到社区」按钮并一键预填内嵌发布面板，社区安装技能不展示", async () => {
+    renderWorkspace();
+    fireEvent.click(await screen.findByTestId("my-skills-entry-card"));
+    await screen.findByTestId("my-skills-list");
+
+    // 社区安装技能 deep-research 详情不展示「发布到社区」
+    fireEvent.click(screen.getByRole("button", { name: /查看 深度研究与调研/ }));
+    await screen.findByRole("heading", { name: "深度研究与调研" });
+    expect(screen.queryByTestId("skill-detail-publish-btn")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+
+    // 自建技能 office-suite 详情展示「发布到社区」，点击后打开内嵌发布抽屉并预填
+    fireEvent.click(screen.getByRole("button", { name: /查看 全能办公套件/ }));
+    const publishBtn = await screen.findByTestId("skill-detail-publish-btn");
+    expect(publishBtn).toHaveTextContent("发布到社区");
+    fireEvent.click(publishBtn);
+
+    const dialog = await screen.findByRole("dialog", { name: /发布技能到社区/ });
+    await waitFor(() => {
+      expect(within(dialog).getByDisplayValue("office-suite")).toBeInTheDocument();
+      expect(within(dialog).getAllByDisplayValue("一站式办公文档与汇报生成").length).toBeGreaterThanOrEqual(1);
+    });
   });
 });

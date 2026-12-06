@@ -4,12 +4,16 @@ import { useState } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Agent } from "../lib/agents";
 import type { RepoSelection } from "../lib/types";
+import { loadBeforeAll } from "../test/moduleLoad";
 import {
   ComposerPlusMenu,
+  preloadComposerPlusMenuContent,
   type ComposerActivePluginSummary,
   type ComposerRecentSession,
 } from "./ComposerPlusMenu";
 import { notifySkillsCatalogChanged } from "./composer/composerSkillsHelper";
+
+loadBeforeAll(() => preloadComposerPlusMenuContent());
 
 afterEach(() => {
   cleanup();

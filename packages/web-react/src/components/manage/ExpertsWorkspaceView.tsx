@@ -8,6 +8,7 @@ import {
   Plus,
   Search,
   Sparkles,
+  Upload,
   Users,
   X,
 } from "lucide-react";
@@ -37,8 +38,15 @@ import type {
   MarketplaceCard,
   MarketplaceInstalled,
   MarketplaceMyAgent,
+  MarketplaceMyPublish,
 } from "../../lib/types";
 import { cn } from "../../lib/utils";
+import {
+  CommunityPublishModal,
+  MyPublishesSection,
+  type PublishAgentPreset,
+  useScopedPublishes,
+} from "../publish";
 import {
   Button,
   DropdownMenu,
@@ -413,6 +421,7 @@ export function ExpertsWorkspaceView({
   onRequireLogin,
 }: ExpertsWorkspaceViewProps) {
   const toast = useToast();
+  const publishes = useScopedPublishes(auth, "agent");
   const [myAgents, setMyAgents] = useState<MarketplaceMyAgent[]>([]);
   const [myAgentsLoaded, setMyAgentsLoaded] = useState(false);
   const [privateAgents, setPrivateAgents] = useState<LocalAgentRecord[]>([]);
@@ -452,6 +461,12 @@ export function ExpertsWorkspaceView({
     mode: "create" | "edit";
     initialExpert: ExpertPrivateFormInitial | null;
   }>({ open: false, mode: "create", initialExpert: null });
+
+  const [publishModal, setPublishModal] = useState<{
+    open: boolean;
+    initialAgent: PublishAgentPreset | null;
+    revisionOf: MarketplaceMyPublish | null;
+  }>({ open: false, initialAgent: null, revisionOf: null });
 
   const loadEpochRef = useRef(0);
   const searchEpochRef = useRef(0);
@@ -1070,6 +1085,45 @@ export function ExpertsWorkspaceView({
     [loadCatalog, onAgentsChanged, toast],
   );
 
+  const openPublishModal = useCallback(
+    (opts?: {
+      initialAgent?: PublishAgentPreset | null;
+      revisionOf?: MarketplaceMyPublish | null;
+    }) => {
+      setPublishModal({
+        open: true,
+        initialAgent: opts?.initialAgent ?? null,
+        revisionOf: opts?.revisionOf ?? null,
+      });
+    },
+    [],
+  );
+
+  const handlePublishPrivateExpert = useCallback(
+    (expert: ExpertStoreItem) => {
+      const localRow = privateAgents.find((row) => row.id === expert.slug);
+      const name = localRow?.displayName?.trim() || expert.name;
+      const preset: PublishAgentPreset = {
+        sourceId: localRow?.id ?? expert.slug,
+        slug: expert.slug,
+        name,
+        displayName: name,
+        description: localRow?.description?.trim() || expert.description,
+        avatarEmoji: localRow?.avatarEmoji ?? expert.avatarEmoji ?? undefined,
+        greeting: localRow?.greeting,
+        model: localRow?.model ?? expert.model ?? undefined,
+      };
+      openPublishModal({ initialAgent: preset, revisionOf: null });
+    },
+    [openPublishModal, privateAgents],
+  );
+
+  const handlePublished = useCallback(() => {
+    void publishes.refresh();
+    void loadCatalog();
+    onAgentsChanged?.();
+  }, [loadCatalog, onAgentsChanged, publishes.refresh]);
+
   const privateFormElement = auth ? (
     <ExpertPrivateFormModal
       open={privateModal.open}
@@ -1081,6 +1135,26 @@ export function ExpertsWorkspaceView({
       }
       onSaved={handlePrivateSaved}
       onDeleted={handlePrivateModalDeleted}
+    />
+  ) : null;
+
+  const publishModalElement = auth ? (
+    <CommunityPublishModal
+      open={publishModal.open}
+      onOpenChange={(open) =>
+        setPublishModal((prev) =>
+          open
+            ? { ...prev, open: true }
+            : { open: false, initialAgent: null, revisionOf: null },
+        )
+      }
+      auth={auth}
+      kind="agent"
+      initialAgent={publishModal.initialAgent}
+      privateAgents={privateAgents}
+      revisionOf={publishModal.revisionOf}
+      existingPublishes={publishes.items}
+      onPublished={handlePublished}
     />
   ) : null;
   // Detail View
@@ -1139,18 +1213,20 @@ export function ExpertsWorkspaceView({
             onUninstall={(exp) => void handleUninstallExpert(exp)}
             onEditPrivate={openEditPrivateModal}
             onDeletePrivate={(exp) => void handleDeletePrivateExpert(exp)}
+            onPublishToCommunity={handlePublishPrivateExpert}
             onOpenMobileNav={onOpenMobileNav}
             sidebarCollapsed={sidebarCollapsed}
             onExpandSidebar={onExpandSidebar}
             sessionUnreadCount={sessionUnreadCount}
           />
           {privateFormElement}
+          {publishModalElement}
         </>
       );
     }
   }
 
-  const showManageMenu = Boolean(auth && onAskInChat);
+  const showManageMenu = Boolean(auth);
   const showScenarioStrip = Boolean(
     auth && !trimmedQuery && !mineOnly && visibleScenarios.length > 0,
   );
@@ -1204,16 +1280,32 @@ export function ExpertsWorkspaceView({
                 variant="secondary"
                 size="sm"
                 aria-pressed={mineOnly}
+                data-testid="experts-mine-toggle"
                 onClick={() => {
                   setMineOnly((v) => !v);
                   setMode("experts");
                 }}
                 className={cn(
-                  "shrink-0 px-2.5",
+                  "shrink-0 gap-1.5 px-2.5",
                   mineOnly && "border-fg/35 bg-sidebar-active text-fg",
                 )}
               >
-                我的专家
+                <span>我的专家</span>
+                {publishes.pendingCount > 0 ? (
+                  <span
+                    data-testid="experts-mine-publish-badge"
+                    className="rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent"
+                  >
+                    {publishes.pendingCount} 个待审核
+                  </span>
+                ) : publishes.items.length > 0 ? (
+                  <span
+                    data-testid="experts-mine-publish-badge"
+                    className="rounded-full bg-hover px-1.5 py-0.5 text-micro font-medium text-muted"
+                  >
+                    {publishes.items.length} 个社区发布
+                  </span>
+                ) : null}
               </Button>
             )}
 
@@ -1247,6 +1339,10 @@ export function ExpertsWorkspaceView({
                   <DropdownMenuItem onSelect={openCreatePrivateModal}>
                     <Plus size={14} aria-hidden="true" />
                     <span>新建个人私用专家</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => openPublishModal()}>
+                    <Upload size={14} aria-hidden="true" />
+                    <span>发布专家到社区</span>
                   </DropdownMenuItem>
                   {onAskInChat && (
                     <DropdownMenuItem
@@ -1582,6 +1678,23 @@ export function ExpertsWorkspaceView({
               )}
             </section>
 
+            {/* 我的社区发布状态（审核中 / 已上架 / 已驳回 / 已下架） */}
+            {mineOnly && mode === "experts" && (
+              <MyPublishesSection
+                kind="agent"
+                items={publishes.items}
+                loading={publishes.loading}
+                error={publishes.error}
+                busyVersionId={publishes.busyVersionId}
+                busySlug={publishes.busySlug}
+                onRefresh={() => void publishes.refresh()}
+                onPublishNew={() => openPublishModal()}
+                onEditAndResubmit={(row) => openPublishModal({ revisionOf: row })}
+                onWithdraw={(row) => void publishes.withdraw(row)}
+                onUnlist={(row) => void publishes.unlist(row)}
+              />
+            )}
+
             {/* Cards Grid */}
             {mode === "experts" ? (
               filteredExperts.length > 0 ? (
@@ -1906,6 +2019,7 @@ export function ExpertsWorkspaceView({
         )}
       </WorkspacePageShell>
       {privateFormElement}
+      {publishModalElement}
     </>
   );
 }

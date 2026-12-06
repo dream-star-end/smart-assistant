@@ -6,9 +6,16 @@ import { loadBeforeAll } from "../test/moduleLoad";
 import { COMPOSER_TRAY_PRIORITY } from "./chat/composerTray";
 import { preloadSwarmViews } from "./chat/lazyTimelineCards";
 import { Composer, ENV_PREP_EXPECTED_MS, GOAL_DRAFT_PLACEHOLDER, SWARM_PLACEHOLDER, WEBSITE_MODE_PLACEHOLDER } from "./Composer";
+import { preloadComposerPlusMenuContent } from "./ComposerPlusMenu";
 import { ToastProvider } from "./ui";
 
-loadBeforeAll(() => Promise.all([preloadSwarmViews(), import("./composer/ComposerGoalCard")]));
+loadBeforeAll(() =>
+  Promise.all([
+    preloadSwarmViews(),
+    preloadComposerPlusMenuContent(),
+    import("./composer/ComposerGoalCard"),
+  ]),
+);
 
 afterEach(() => {
   cleanup();

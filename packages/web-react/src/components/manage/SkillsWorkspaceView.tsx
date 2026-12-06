@@ -17,6 +17,7 @@ import {
   SearchX,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -37,6 +38,7 @@ import type {
   MarketplaceCard,
   MarketplaceInstalled,
   MarketplaceMyAgent,
+  MarketplaceMyPublish,
   SkillSummary,
 } from "../../lib/types";
 import { cn } from "../../lib/utils";
@@ -46,6 +48,12 @@ import {
   notifySkillsCatalogChanged,
   syncContainerHubSkills,
 } from "../composer/composerSkillsHelper";
+import {
+  CommunityPublishModal,
+  MyPublishesSection,
+  useScopedPublishes,
+  type PublishSkillPreset,
+} from "../publish";
 import {
   Alert,
   Button,
@@ -92,7 +100,7 @@ export interface SkillsWorkspaceViewProps {
 }
 
 type SkillsSubView = "home" | "mine";
-type MineFilter = "all" | "created" | "hub" | "disabled";
+type MineFilter = "all" | "created" | "hub" | "disabled" | "published";
 
 interface StoreSkillItem {
   id: string;
@@ -383,11 +391,41 @@ export function SkillsWorkspaceView({
   } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [publishPreset, setPublishPreset] = useState<PublishSkillPreset | null>(null);
+  const [publishRevision, setPublishRevision] = useState<MarketplaceMyPublish | null>(null);
   const [readyGuidance, setReadyGuidance] = useState<{
     slug: string;
     displayName: string;
     kind: "installed" | "created";
   } | null>(null);
+
+  const publishes = useScopedPublishes(auth, "skill");
+
+  const openPublishNew = useCallback(() => {
+    setPublishPreset(null);
+    setPublishRevision(null);
+    setPublishOpen(true);
+  }, []);
+
+  const openPublishFromSkill = useCallback((skill: SkillSummary) => {
+    const display = skillDisplayTitle(skill);
+    setSelectedItemId(null);
+    setPublishRevision(null);
+    setPublishPreset({
+      sourceSkillName: skill.name,
+      slug: skill.name,
+      name: display.title || skill.name,
+      description: skill.description ?? "",
+    });
+    setPublishOpen(true);
+  }, []);
+
+  const openPublishRevision = useCallback((row: MarketplaceMyPublish) => {
+    setPublishPreset(null);
+    setPublishRevision(row);
+    setPublishOpen(true);
+  }, []);
 
   const mineSearchInputRef = useRef<HTMLInputElement | null>(null);
   const searchSeqRef = useRef(0);
@@ -1066,6 +1104,13 @@ export function SkillsWorkspaceView({
           <FilePlus2 size={14} aria-hidden="true" />
           <span>从零新建技能</span>
         </DropdownMenuItem>
+        <DropdownMenuItem
+          data-testid="skills-menu-publish-community"
+          onSelect={openPublishNew}
+        >
+          <Upload size={14} aria-hidden="true" />
+          <span>发布技能到社区</span>
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => setArchiveOpen(true)}>
           <Archive size={14} aria-hidden="true" />
@@ -1238,25 +1283,69 @@ export function SkillsWorkspaceView({
               { id: "created", label: "我创建的" },
               { id: "hub", label: "市场安装" },
               { id: "disabled", label: "已停用" },
+              { id: "published", label: "我发布的" },
             ] as const
           ).map((pill) => {
             const active = mineFilter === pill.id;
+            const publishCount = pill.id === "published" ? publishes.items.length : 0;
             return (
               <button
                 key={pill.id}
                 type="button"
                 data-active={active ? "true" : undefined}
+                data-testid={pill.id === "published" ? "my-skills-published-filter-pill" : undefined}
                 aria-pressed={active}
                 onClick={() => setMineFilter(pill.id)}
-                className="oc-skill-cat-pill outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
+                className="oc-skill-cat-pill inline-flex items-center gap-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
               >
-                {pill.label}
+                <span>{pill.label}</span>
+                {publishCount > 0 && (
+                  <span
+                    data-testid="my-skills-published-count"
+                    className="inline-flex min-w-4 items-center justify-center rounded-full bg-hover px-1.5 text-micro font-medium tabular-nums text-muted"
+                  >
+                    {publishCount}
+                  </span>
+                )}
               </button>
             );
           })}
         </fieldset>
 
-        {visibleMyItems.length === 0 ? (
+        {mineFilter === "published" ? (
+          <MyPublishesSection
+            kind="skill"
+            items={publishes.items}
+            loading={publishes.loading}
+            error={publishes.error}
+            busyVersionId={publishes.busyVersionId}
+            busySlug={publishes.busySlug}
+            onRefresh={() => void publishes.refresh()}
+            onPublishNew={openPublishNew}
+            onEditAndResubmit={openPublishRevision}
+            onWithdraw={(row) => void publishes.withdraw(row)}
+            onUnlist={(row) => void publishes.unlist(row)}
+          />
+        ) : (
+          <>
+            {mineFilter === "all" && publishes.items.length > 0 && !search.trim() && (
+              <MyPublishesSection
+                kind="skill"
+                variant="compact"
+                items={publishes.items}
+                loading={publishes.loading}
+                error={publishes.error}
+                busyVersionId={publishes.busyVersionId}
+                busySlug={publishes.busySlug}
+                onRefresh={() => void publishes.refresh()}
+                onPublishNew={openPublishNew}
+                onEditAndResubmit={openPublishRevision}
+                onWithdraw={(row) => void publishes.withdraw(row)}
+                onUnlist={(row) => void publishes.unlist(row)}
+              />
+            )}
+
+            {visibleMyItems.length === 0 ? (
           <div className="oc-skill-store-card py-8">
             <EmptyState
               icon={search.trim() || mineFilter !== "all" ? SearchX : Sparkles}
@@ -1452,6 +1541,8 @@ export function SkillsWorkspaceView({
               );
             })}
           </ul>
+            )}
+          </>
         )}
 
         {renderSharedDialogs()}
@@ -1515,6 +1606,9 @@ export function SkillsWorkspaceView({
             }
             onArchive={selectedItem.writable ? () => void handleArchiveSkill(selectedItem) : undefined}
             onDelete={selectedItem.writable ? () => handleDeleteSkill(selectedItem) : undefined}
+            onPublishToCommunity={
+              selectedItem.writable && !selectedItem.isHub ? openPublishFromSkill : undefined
+            }
           />
         )}
 
@@ -1574,6 +1668,29 @@ export function SkillsWorkspaceView({
               }}
             />
           </LazyBoundary>
+        )}
+
+        {publishOpen && (
+          <CommunityPublishModal
+            open={publishOpen}
+            onOpenChange={(nextOpen) => {
+              setPublishOpen(nextOpen);
+              if (!nextOpen) {
+                setPublishPreset(null);
+                setPublishRevision(null);
+              }
+            }}
+            auth={auth}
+            kind="skill"
+            initialSkill={publishPreset}
+            localSkills={localSkills}
+            revisionOf={publishRevision}
+            existingPublishes={publishes.items}
+            onPublished={() => {
+              void publishes.refresh();
+              refreshData();
+            }}
+          />
         )}
       </>
     );
@@ -1726,7 +1843,14 @@ export function SkillsWorkspaceView({
               <span className="text-title font-semibold leading-snug tracking-tight text-fg">
                 我的技能
               </span>
-              <span className="truncate text-meta text-muted">使用过和我创建的技能</span>
+              <span className="truncate text-meta text-muted">
+                使用过和我创建的技能
+                {!publishes.loading && publishes.pendingCount > 0
+                  ? ` · ${publishes.pendingCount} 个待审发布`
+                  : !publishes.loading && publishes.items.length > 0
+                    ? ` · ${publishes.items.length} 个社区发布`
+                    : ""}
+              </span>
             </span>
             <span className="flex shrink-0 items-center gap-1.5 text-muted">
               {!loading && mineWarningCount > 0 && (
