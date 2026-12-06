@@ -1332,6 +1332,16 @@ export function Composer({
   const hasTray = resolvedTrayItems.length > 0 || hasGoalCard;
   const hasGuaranteedTrayItems = resolvedTrayItems.some((item) => item.id !== "project");
   const hasGuaranteedTray = hasGoalCard || hasGuaranteedTrayItems;
+  const [trayExpanded, setTrayExpanded] = useState(false);
+  const trayHiddenCount = Math.max(0, resolvedTrayItems.length - 1);
+  const trayStackDepth =
+    !trayExpanded && trayHiddenCount > 0 && hasGuaranteedTrayItems
+      ? Math.min(2, trayHiddenCount)
+      : 0;
+
+  useEffect(() => {
+    if (trayHiddenCount === 0 && trayExpanded) setTrayExpanded(false);
+  }, [trayHiddenCount, trayExpanded]);
 
   const shellDragProps = {
     onDragEnter: (e: DragEvent<HTMLDivElement>) => {
@@ -2081,41 +2091,68 @@ export function Composer({
       )}
       {hasTray ? (
         <div
-          data-testid="composer-shell"
-          data-swarm={swarmMode ? "true" : undefined}
           className={cn(
-            "oc-composer-tray rounded-[22px] p-1",
-            !hasGuaranteedTray &&
-              "has-[[data-testid=composer-project-slot]:empty]:border-transparent has-[[data-testid=composer-project-slot]:empty]:bg-transparent has-[[data-testid=composer-project-slot]:empty]:p-0 has-[[data-testid=composer-project-slot]:empty]:shadow-none",
-            dragActive && "ring-2 ring-ring",
+            "group/tray-stack relative isolate transition-[padding] duration-200 motion-reduce:transition-none",
+            trayStackDepth === 1 && "pt-[8px]",
+            trayStackDepth >= 2 && "pt-[14px]",
           )}
-          {...shellDragProps}
         >
-          {resolvedTrayItems.length > 0 && (
-            <ComposerTrayBar
-              items={resolvedTrayItems}
-              className={!hasGuaranteedTrayItems ? "has-[[data-testid=composer-project-slot]:empty]:hidden" : undefined}
+          {trayStackDepth >= 2 && (
+            <div
+              aria-hidden="true"
+              data-testid="composer-tray-peek-2"
+              className="pointer-events-none absolute left-1/2 top-[1px] z-0 h-[22px] w-[calc(100%-68px)] -translate-x-1/2 rounded-t-[15px] border border-b-0 border-fg/[0.09] bg-[color-mix(in_srgb,var(--fg)_8.8%,var(--bg))] shadow-[inset_0_1px_0_rgba(255,255,255,0.55)] transition-transform duration-200 ease-out motion-reduce:transition-none dark:border-fg/[0.105] dark:bg-[color-mix(in_srgb,var(--fg)_10.5%,var(--sidebar))] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] [@media(hover:hover)]:group-has-[[data-testid=composer-tray-header]:hover]/tray-stack:-translate-y-[4px]"
             />
           )}
-          {visibleGoal && onSetGoal && onGoalAction && (
-            <LazyBoundary fallback={<div className="min-h-8" aria-hidden />}>
-              <ComposerGoalCard
-                goal={visibleGoal}
-                mode={goalCardMode}
-                onModeChange={setGoalCardMode}
-                editFocusNonce={goalEditFocusNonce}
-                disabled={disabled}
-                onSet={onSetGoal}
-                onAction={onGoalAction}
-                className={resolvedTrayItems.length > 0 && hasGuaranteedTrayItems ? "border-t border-border/45" : undefined}
-              />
-            </LazyBoundary>
+          {trayStackDepth >= 1 && (
+            <div
+              aria-hidden="true"
+              data-testid="composer-tray-peek-1"
+              className={cn(
+                "pointer-events-none absolute left-1/2 z-[1] h-[26px] w-[calc(100%-34px)] -translate-x-1/2 rounded-t-[17px] border border-b-0 border-fg/[0.105] bg-[color-mix(in_srgb,var(--fg)_6%,var(--bg))] shadow-[0_-1px_4px_rgba(0,0,0,0.025),inset_0_1px_0_rgba(255,255,255,0.72)] transition-transform duration-200 ease-out motion-reduce:transition-none dark:border-fg/[0.13] dark:bg-[color-mix(in_srgb,var(--fg)_7.5%,var(--sidebar))] dark:shadow-[0_-1px_6px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.08)] [@media(hover:hover)]:group-has-[[data-testid=composer-tray-header]:hover]/tray-stack:-translate-y-[2.5px]",
+                trayStackDepth >= 2 ? "top-[7px]" : "top-[1px]",
+              )}
+            />
           )}
           <div
+            data-testid="composer-shell"
             data-swarm={swarmMode ? "true" : undefined}
-            className="oc-composer-dock rounded-[18px] bg-surface"
+            className={cn(
+              "oc-composer-tray relative z-[2] rounded-[22px] p-1",
+              !hasGuaranteedTray &&
+                "has-[[data-testid=composer-project-slot]:empty]:border-transparent has-[[data-testid=composer-project-slot]:empty]:bg-transparent has-[[data-testid=composer-project-slot]:empty]:p-0 has-[[data-testid=composer-project-slot]:empty]:shadow-none",
+              dragActive && "ring-2 ring-ring",
+            )}
+            {...shellDragProps}
           >
-            {dockBody}
+            {resolvedTrayItems.length > 0 && (
+              <ComposerTrayBar
+                items={resolvedTrayItems}
+                expanded={trayExpanded}
+                onExpandedChange={setTrayExpanded}
+                className={!hasGuaranteedTrayItems ? "has-[[data-testid=composer-project-slot]:empty]:hidden" : undefined}
+              />
+            )}
+            {visibleGoal && onSetGoal && onGoalAction && (
+              <LazyBoundary fallback={<div className="min-h-8" aria-hidden />}>
+                <ComposerGoalCard
+                  goal={visibleGoal}
+                  mode={goalCardMode}
+                  onModeChange={setGoalCardMode}
+                  editFocusNonce={goalEditFocusNonce}
+                  disabled={disabled}
+                  onSet={onSetGoal}
+                  onAction={onGoalAction}
+                  className={resolvedTrayItems.length > 0 && hasGuaranteedTrayItems ? "border-t border-border/45" : undefined}
+                />
+              </LazyBoundary>
+            )}
+            <div
+              data-swarm={swarmMode ? "true" : undefined}
+              className="oc-composer-dock rounded-[18px] bg-surface"
+            >
+              {dockBody}
+            </div>
           </div>
         </div>
       ) : (

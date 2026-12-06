@@ -105,16 +105,18 @@ describe("ComposerTrayBar", () => {
     expect(screen.getByTestId("custom-repo-node")).toHaveTextContent("acme/openclaude");
   });
 
-  test("按 priority 降序稳定排序并折叠多余条目，支持 +N 展开/收起及缩减后自动复位", () => {
+  test("按 priority 降序稳定排序并折叠成叠层卡片，展示总数徽章、次级模式预览与图标叠章，支持展开/收起及缩减后自动复位", () => {
     const low: ComposerTrayItem = {
       id: "repo",
       priority: COMPOSER_TRAY_PRIORITY.CONTEXT,
+      icon: <svg data-testid="repo-icon" />,
       label: "仓库绑定",
     };
     const mid: ComposerTrayItem = {
       id: "goal",
       priority: COMPOSER_TRAY_PRIORITY.GOAL,
       tone: "warning",
+      icon: <svg data-testid="goal-icon" />,
       label: "会话目标",
       detail: "已启用",
     };
@@ -122,33 +124,44 @@ describe("ComposerTrayBar", () => {
       id: "alert",
       priority: COMPOSER_TRAY_PRIORITY.ALERT,
       tone: "danger",
+      icon: <svg data-testid="alert-icon" />,
       label: "系统告警",
     };
 
     const { rerender } = render(<ComposerTrayBar items={[low, mid, high]} />);
 
-    // 默认 maxVisible = 1：仅展示最高优先级条目 + 「+2」折叠胶囊
+    // 默认 maxVisible = 1：展示最高优先级条目 + 叠层深度 2 + 交叠图标栈 + 次级模式预览胶囊 + 「展开 3」按钮
+    const header = screen.getByTestId("composer-tray-header");
+    expect(header).toHaveAttribute("data-stacked", "true");
+    expect(header).toHaveAttribute("data-stack-depth", "2");
     expect(screen.getByTestId("composer-tray-item-alert")).toBeInTheDocument();
     expect(screen.queryByTestId("composer-tray-item-goal")).toBeNull();
     expect(screen.queryByTestId("composer-tray-item-repo")).toBeNull();
+    expect(screen.getByTestId("composer-tray-icon-stack")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-tray-stacked-preview")).toHaveTextContent("会话目标 · 仓库绑定");
 
     const toggle = screen.getByTestId("composer-tray-overflow-toggle");
-    expect(toggle).toHaveTextContent("+2");
+    expect(toggle).toHaveTextContent("展开");
+    expect(screen.getByTestId("composer-tray-stack-count")).toHaveTextContent("3");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
 
-    // 点击展开：按 priority 降序依次呈现全部 3 条，按钮变为「收起」
+    // 点击展开：按 priority 降序依次呈现全部 3 条，按钮变为「收起」，叠层标记清空
     fireEvent.click(toggle);
     expect(toggle).toHaveTextContent("收起");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(header).not.toHaveAttribute("data-stacked");
+    expect(screen.queryByTestId("composer-tray-icon-stack")).toBeNull();
+    expect(screen.queryByTestId("composer-tray-stacked-preview")).toBeNull();
     const alertEl = screen.getByTestId("composer-tray-item-alert");
     const goalEl = screen.getByTestId("composer-tray-item-goal");
     const repoEl = screen.getByTestId("composer-tray-item-repo");
     expect(alertEl.compareDocumentPosition(goalEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(goalEl.compareDocumentPosition(repoEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // 点击收起：回到仅主行
+    // 点击收起：回到叠层主行
     fireEvent.click(toggle);
-    expect(toggle).toHaveTextContent("+2");
+    expect(toggle).toHaveTextContent("展开");
+    expect(screen.getByTestId("composer-tray-stack-count")).toHaveTextContent("3");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByTestId("composer-tray-item-goal")).toBeNull();
 
@@ -157,12 +170,86 @@ describe("ComposerTrayBar", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     rerender(<ComposerTrayBar items={[high]} />);
     expect(screen.queryByTestId("composer-tray-overflow-toggle")).toBeNull();
+    expect(header).not.toHaveAttribute("data-stacked");
 
     rerender(<ComposerTrayBar items={[high, mid]} />);
     const reopenedToggle = screen.getByTestId("composer-tray-overflow-toggle");
-    expect(reopenedToggle).toHaveTextContent("+1");
+    expect(reopenedToggle).toHaveTextContent("展开");
+    expect(screen.getByTestId("composer-tray-stack-count")).toHaveTextContent("2");
+    expect(header).toHaveAttribute("data-stack-depth", "1");
+    expect(screen.getByTestId("composer-tray-stacked-preview")).toHaveTextContent("会话目标");
     expect(reopenedToggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByTestId("composer-tray-item-goal")).toBeNull();
+  });
+
+  test("OCV5-1111: 折叠态点击无 onClick 的主行可直接展开，展开后各条目分别显示独立关闭按钮；有 onClick 的主行保持独立点击且无按钮嵌套", () => {
+    const onDismissSwarm = vi.fn();
+    const onDismissWebsite = vi.fn();
+    const { rerender } = render(
+      <ComposerTrayBar
+        items={[
+          {
+            id: "swarm-mode",
+            priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
+            tone: "accent",
+            icon: <svg data-testid="swarm-icon" />,
+            label: "蜂群模式",
+            detail: "多成员并行协作",
+            onDismiss: onDismissSwarm,
+            dismissLabel: "关闭蜂群模式",
+          },
+          {
+            id: "website-mode",
+            priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 5,
+            tone: "info",
+            icon: <svg data-testid="website-icon" />,
+            label: "网站构建模式",
+            detail: "按站点工程规范构建与预览",
+            onDismiss: onDismissWebsite,
+            dismissLabel: "关闭网站构建模式",
+          },
+        ]}
+      />,
+    );
+
+    // 折叠态主行隐藏 × 防误删，点击主行整体即可展开
+    expect(screen.queryByRole("button", { name: "关闭蜂群模式" })).toBeNull();
+    fireEvent.click(screen.getByText("蜂群模式"));
+    expect(screen.getByTestId("composer-tray-item-website-mode")).toBeInTheDocument();
+
+    // 展开后每条模式都有独立关闭按钮
+    fireEvent.click(screen.getByRole("button", { name: "关闭蜂群模式" }));
+    expect(onDismissSwarm).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "关闭网站构建模式" }));
+    expect(onDismissWebsite).toHaveBeenCalledTimes(1);
+
+    // 有 onClick 的主行：点击主按钮触发 onClick，点击次级胶囊触发展开，且无 button 嵌套
+    const onPrimaryClick = vi.fn();
+    cleanup();
+    render(
+      <ComposerTrayBar
+        items={[
+          {
+            id: "compacting",
+            priority: COMPOSER_TRAY_PRIORITY.ALERT,
+            label: "正在自动整理较早对话",
+            onClick: onPrimaryClick,
+          },
+          {
+            id: "website-mode",
+            priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 5,
+            label: "网站构建模式",
+          },
+        ]}
+      />,
+    );
+    const primaryBtn = screen.getByTestId("composer-tray-item-compacting");
+    const previewChip = screen.getByTestId("composer-tray-stacked-preview");
+    expect(primaryBtn).not.toContainElement(previewChip);
+    fireEvent.click(primaryBtn);
+    expect(onPrimaryClick).toHaveBeenCalledTimes(1);
+    fireEvent.click(previewChip);
+    expect(screen.getByTestId("composer-tray-item-website-mode")).toBeInTheDocument();
   });
 
   test("移动端视觉精巧守卫：action 胶囊保持紧凑高度并用伪元素扩充触屏热区，主标签优先不被副文案挤压", () => {

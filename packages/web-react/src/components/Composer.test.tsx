@@ -99,10 +99,14 @@ describe("Composer 两行式布局", () => {
     const shell = screen.getByTestId("composer-shell");
     expect(shell).toContainElement(trayHeader);
     expect(trayHeader).toContainElement(screen.getByTestId("fake-project"));
-    // 默认 maxVisible=1 收折低优先级仓库条目为 +1，展开后完整可见
+    // 默认 maxVisible=1 收折低优先级仓库条目为立体叠卡 + 「展开 2」按钮，展开后完整可见
     const overflowToggle = screen.getByTestId("composer-tray-overflow-toggle");
-    expect(overflowToggle).toHaveTextContent("+1");
+    expect(overflowToggle).toHaveTextContent("展开");
+    expect(screen.getByTestId("composer-tray-stack-count")).toHaveTextContent("2");
+    expect(screen.getByTestId("composer-tray-peek-1")).toBeInTheDocument();
+    expect(screen.queryByTestId("composer-tray-peek-2")).toBeNull();
     fireEvent.click(overflowToggle);
+    expect(screen.queryByTestId("composer-tray-peek-1")).toBeNull();
     expect(trayHeader).toContainElement(screen.getByTestId("composer-repo-slot"));
     expect(screen.getByTestId("composer-tool-row")).not.toContainElement(screen.getByTestId("composer-repo-slot"));
     expect(screen.queryByTestId("composer-repo-slot-mobile")).toBeNull();
@@ -1076,17 +1080,62 @@ describe("OCV5-1044 通用输入托盘架构与可插拔功能条", () => {
 
     const shell = screen.getByTestId("composer-shell");
     expect(shell.className).toContain("oc-composer-tray");
-    // 优先级更高的蜂群协作位于主行，覆盖后的 website-mode 折叠在 +1 中
+    // 优先级更高的蜂群协作位于主行，覆盖后的 website-mode 折叠在叠卡中，顶部露出 1 道物理背卡边
     expect(screen.getByTestId("composer-tray-item-swarm-mode")).toHaveTextContent("蜂群协作中");
+    expect(screen.getByTestId("composer-tray-peek-1")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-tray-stacked-preview")).toHaveTextContent("自定义站点模式");
     fireEvent.click(screen.getByTestId("tray-swarm-board"));
     expect(onAction).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByTestId("composer-tray-overflow-toggle"));
+    expect(screen.queryByTestId("composer-tray-peek-1")).toBeNull();
     expect(screen.queryByTestId("composer-website-mode-tray")).toBeNull();
     const overridden = screen.getByTestId("overridden-website-tray");
     expect(overridden).toHaveTextContent("自定义站点模式");
     fireEvent.click(screen.getByRole("button", { name: "关闭 自定义站点模式" }));
     expect(onCustomDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  test("OCV5-1111: 同时开启 3 项托盘时最多露出 2 道渐窄背卡边，展开后背卡收起、收起后恢复", () => {
+    render(
+      <ToastProvider>
+        <Composer
+          onSend={() => {}}
+          websiteMode
+          trayItems={[
+            {
+              id: "swarm-mode",
+              priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
+              tone: "accent",
+              label: "蜂群模式",
+              detail: "多成员并行协作",
+            },
+            {
+              id: "plan-mode",
+              priority: COMPOSER_TRAY_PRIORITY.GOAL,
+              tone: "info",
+              label: "计划模式",
+              detail: "先规划后执行",
+            },
+          ]}
+        />
+      </ToastProvider>,
+    );
+
+    expect(screen.getByTestId("composer-tray-peek-1")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-tray-peek-2")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-tray-stack-count")).toHaveTextContent("3");
+    expect(screen.getByTestId("composer-tray-stacked-preview")).toHaveTextContent("网站构建模式 · 计划模式");
+
+    fireEvent.click(screen.getByTestId("composer-tray-overflow-toggle"));
+    expect(screen.queryByTestId("composer-tray-peek-1")).toBeNull();
+    expect(screen.queryByTestId("composer-tray-peek-2")).toBeNull();
+    expect(screen.getByTestId("composer-website-mode-tray")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-tray-item-plan-mode")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("composer-tray-overflow-toggle"));
+    expect(screen.getByTestId("composer-tray-peek-1")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-tray-peek-2")).toBeInTheDocument();
   });
 
   test("网站构建模式迁入顶部托盘且底栏无旧 pill，关闭热区具备触屏与聚焦环样式", () => {
