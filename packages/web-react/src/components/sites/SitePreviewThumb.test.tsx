@@ -237,15 +237,15 @@ describe("SitePreviewThumb", () => {
     expect(revokedObjectUrls).toContain("blob:thumb-2");
   });
 
-  test("retries up to 2 times (~3s interval) when server returns 202 pending and displays cover once ready", async () => {
+  test("retries with exponential backoff (2s -> 3s -> 5s -> 8s, covering 18s) when server returns 202 pending and displays cover once ready", async () => {
     vi.useFakeTimers();
     let calls = 0;
     const fetchMock = vi.fn(async () => {
       calls += 1;
-      if (calls < 3) {
+      if (calls < 5) {
         return makeJsonResponse({ status: "pending", revision: 1 }, 202);
       }
-      return makeWebpResponse("ready-after-retry");
+      return makeWebpResponse("ready-after-backoff");
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -259,18 +259,34 @@ describe("SitePreviewThumb", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("site-preview-image")).not.toBeInTheDocument();
 
-    // Retry 1 after 3s -> 202 pending
+    // Retry 1 after 2s -> 202 pending
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000);
+      await vi.advanceTimersByTimeAsync(1999);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(screen.queryByTestId("site-preview-image")).not.toBeInTheDocument();
 
-    // Retry 2 after another 3s -> 200 image/webp
+    // Retry 2 after 3s -> 202 pending
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    // Retry 3 after 5s -> 202 pending
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(screen.queryByTestId("site-preview-image")).not.toBeInTheDocument();
+
+    // Retry 4 after 8s (total 18s > 15s backend timeout) -> 200 image/webp
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
     expect(screen.getByTestId("site-preview-image")).toHaveAttribute("src", "blob:thumb-1");
   });
 
@@ -336,6 +352,7 @@ describe("SitePreviewThumb", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
+    const onSiteUpdated = vi.fn();
     render(
       <ToastProvider>
         <SiteDetailView
@@ -345,7 +362,7 @@ describe("SitePreviewThumb", () => {
           baseDomain="example.com"
           onBack={vi.fn()}
           onEditSite={vi.fn()}
-          onSiteUpdated={vi.fn()}
+          onSiteUpdated={onSiteUpdated}
           onSiteRenamed={vi.fn()}
           onSiteDeleted={vi.fn()}
         />
@@ -368,6 +385,13 @@ describe("SitePreviewThumb", () => {
     await waitFor(() => {
       expect(screen.getByTestId("site-preview-image")).toHaveAttribute("src", "blob:thumb-2");
     });
+    expect(onSiteUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        slug: "demo-static",
+        hasThumbnail: true,
+        thumbnailUpdatedAt: "2026-12-03T12:10:00.000Z",
+      }),
+    );
     expect(
       fetchMock.mock.calls.some(
         ([url, init]) =>

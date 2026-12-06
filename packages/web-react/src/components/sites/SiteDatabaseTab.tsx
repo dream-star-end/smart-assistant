@@ -273,8 +273,17 @@ export function SiteDatabaseTab({
   );
 
   useEffect(() => {
-    void load(selectedTable);
-  }, [load, selectedTable]);
+    void load(undefined);
+  }, [load]);
+
+  const handleSelectTable = useCallback(
+    (tableName: string) => {
+      if (tableName === (selectedTable ?? data?.selectedTable)) return;
+      setSelectedTable(tableName);
+      void load(tableName);
+    },
+    [data?.selectedTable, load, selectedTable],
+  );
 
   const activeTable = selectedTable ?? data?.selectedTable ?? null;
   const hasDbFile = Boolean(data?.hasDatabaseFile);
@@ -367,7 +376,7 @@ export function SiteDatabaseTab({
           loading={loading}
           data={data}
           selectedTable={selectedTable}
-          onSelectTable={setSelectedTable}
+          onSelectTable={handleSelectTable}
           onExportTableCsv={handleExportCurrentTableCsv}
           onAnalyzeWithAi={handleAnalyzeWithAi}
           onAddFormWithAi={handleAddFormWithAi}

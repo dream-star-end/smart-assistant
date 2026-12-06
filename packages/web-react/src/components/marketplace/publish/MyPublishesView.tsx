@@ -184,7 +184,7 @@ export function MyPublishesView({
           <EmptyState
             icon={Upload}
             title="还没有发布记录"
-            hint="把你做好的技能、智能体或插件发布到能力市场后，审核进度与版本记录会实时同步在这里。"
+            hint="把你做好的技能、专家或插件发布到能力市场后，审核进度与版本记录会实时同步在这里。"
             action={
               <Button size="sm" variant="primary" onClick={onStartCreate}>
                 <Upload size={14} strokeWidth={1.85} aria-hidden="true" />
@@ -256,7 +256,7 @@ export function MyPublishesView({
                       </span>
                       {r.kind === "agent" ? (
                         <Badge tone="accent" size="sm">
-                          智能体
+                          专家
                         </Badge>
                       ) : artifactKind === "plugin" ? (
                         <Badge tone="info" size="sm">

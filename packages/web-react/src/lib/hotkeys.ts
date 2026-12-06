@@ -59,7 +59,7 @@ export const HOTKEY_ACTION_META: readonly HotkeyActionMeta[] = [
   },
   {
     action: "pane",
-    label: "开合详情面板",
+    label: "开合会话工作区",
     defaultCombo: DEFAULT_HOTKEY_BINDINGS.pane,
     allowInEditable: true,
   },

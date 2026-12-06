@@ -222,7 +222,7 @@ describe('T-01 首屏一次加载即拿到 projects / agents', () => {
     expect(listAgents).toHaveBeenCalledTimes(1)
     // agents 没有被抢跑丢掉:执行者筛选里有具名 agent(jsdom 是窄屏,先展开筛选面板)。
     fireEvent.click(screen.getByRole('button', { name: /^筛选/ }))
-    const assignee = screen.getByLabelText('按执行者筛选') as HTMLSelectElement
+    const assignee = screen.getByLabelText('按执行助手筛选') as HTMLSelectElement
     expect([...assignee.options].map((o) => o.value)).toContain('agent:coding-assistant')
     // projects 没有被丢掉:「管理项目」入口第一屏就在(以前要等 60s 对账)。
     await openConfigMenu()
@@ -246,8 +246,8 @@ describe('T-03 看板接口失败落到错误态并可重试', () => {
   })
 })
 
-describe('T-04 默认「在途」筛选可见、可回到', () => {
-  test('默认状态显示「在途（默认）」且不计入筛选数；选「全部」后计 1 个筛选，清除回到在途', () => {
+describe('T-04 默认「进行中」筛选可见、可回到', () => {
+  test('默认状态显示「进行中（默认）」且不计入筛选数；选「全部」后计 1 个筛选，清除回到进行中', () => {
     const onQueryChange = vi.fn()
     const { rerender } = wrap(
       <TicketListView
@@ -259,7 +259,7 @@ describe('T-04 默认「在途」筛选可见、可回到', () => {
     // jsdom 是窄屏:先展开筛选面板。
     fireEvent.click(screen.getByRole('button', { name: '筛选' }))
     const status = screen.getByLabelText('按状态筛选') as HTMLSelectElement
-    expect(status).toHaveDisplayValue('在途（默认）')
+    expect(status).toHaveDisplayValue('进行中（默认）')
     expect(screen.queryByRole('button', { name: '清除筛选' })).not.toBeInTheDocument()
     expect(countActiveFilters({ status: ACTIVE_LIST_STATUSES })).toBe(0)
 
@@ -291,7 +291,7 @@ describe('T-13 搜索输入 debounce', () => {
         onQueryChange={onQueryChange}
       />,
     )
-    const search = screen.getByLabelText('搜索单据') as HTMLInputElement
+    const search = screen.getByLabelText('搜索任务') as HTMLInputElement
     fireEvent.change(search, { target: { value: 'a' } })
     fireEvent.change(search, { target: { value: 'ab' } })
     fireEvent.change(search, { target: { value: 'abc' } })
@@ -314,7 +314,7 @@ describe('T-13 搜索输入 debounce', () => {
         onQueryChange={onQueryChange}
       />,
     )
-    const search = screen.getByLabelText('搜索单据')
+    const search = screen.getByLabelText('搜索任务')
     fireEvent.compositionStart(search)
     fireEvent.change(search, { target: { value: 'deng' } })
     act(() => {
@@ -351,7 +351,7 @@ describe('T-16 空态给出下一步', () => {
     expect(screen.queryByTestId('board-empty-configure')).not.toBeInTheDocument()
   })
 
-  test('列表默认视图为空 → 「没有在途的单据」而不是「没有符合筛选的单据」', () => {
+  test('列表默认视图为空 → 「没有进行中的任务」而不是「没有符合筛选的任务」', () => {
     const onCreate = vi.fn()
     wrap(
       <TicketListView
@@ -361,13 +361,13 @@ describe('T-16 空态给出下一步', () => {
         onCreateTicket={onCreate}
       />,
     )
-    expect(screen.getByText('没有在途的单据')).toBeInTheDocument()
-    expect(screen.queryByText('没有符合筛选的单据')).not.toBeInTheDocument()
+    expect(screen.getByText('没有进行中的任务')).toBeInTheDocument()
+    expect(screen.queryByText('没有符合筛选的任务')).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId('list-empty-create'))
     expect(onCreate).toHaveBeenCalledTimes(1)
   })
 
-  test('带筛选为空 → 「没有符合筛选的单据」+ 一键清除', () => {
+  test('带筛选为空 → 「没有符合筛选的任务」+ 一键清除', () => {
     const onQueryChange = vi.fn()
     wrap(
       <TicketListView
@@ -376,7 +376,7 @@ describe('T-16 空态给出下一步', () => {
         onQueryChange={onQueryChange}
       />,
     )
-    expect(screen.getByText('没有符合筛选的单据')).toBeInTheDocument()
+    expect(screen.getByText('没有符合筛选的任务')).toBeInTheDocument()
     fireEvent.click(screen.getAllByRole('button', { name: '清除筛选' })[0])
     expect(onQueryChange).toHaveBeenCalledWith({ status: ACTIVE_LIST_STATUSES })
   })
@@ -854,12 +854,147 @@ describe("OCV5-1025 我的任务 4 列视觉与结构回归", () => {
       expect(card.className).toMatch(/\bshrink-0\b/);
       expect(within(card).getByTestId("ticket-paused-hint")).toHaveTextContent("暂缓中 · 等待评审");
 
-      // 打开 ⋯ 更多菜单仅展示轻量项
+      // 打开 ⋯ 更多菜单，包含视图切换、项目管理以及收口在分组下的高级设置与统计周报入口
       await openConfigMenu();
       expect(await screen.findByTestId("taskboard-layout-toggle")).toHaveTextContent("切换为列表视图");
       expect(screen.getByTestId("project-edit-open")).toHaveTextContent("项目管理");
       expect(screen.getByTestId("project-create-open")).toHaveTextContent("新建项目");
+      expect(screen.getByTestId("taskboard-stage-settings-open")).toHaveTextContent("执行阶段");
+      expect(screen.getByTestId("taskboard-board-settings-open")).toHaveTextContent("护栏与限额");
+      expect(screen.getByTestId("taskboard-template-library-open")).toHaveTextContent("模板库");
+      expect(screen.getByTestId("taskboard-cost-stats-open")).toHaveTextContent("费用统计");
+      expect(screen.getByTestId("taskboard-weekly-report-open")).toHaveTextContent("每周汇总");
       expect(screen.queryByTestId("stage-settings-open")).toBeNull();
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+});
+
+describe("Wave 2B P1-1 / P1-2 / P1-6 回归", () => {
+  test("P1-1: ⋯ 菜单可打开高级设置抽屉并切换至费用统计/每周汇总；TicketDrawer 在 needsSetup 时无论是否传 onConfigureStage 均展示中文诊断提示", async () => {
+    const unconfiguredStage = stage({ id: "s-no-agent", name: "智能分析", kind: "ai", agentId: null });
+    const t = ticket({ id: "t-need-setup", identifier: "OCV5-77", status: "ready", stageId: unconfiguredStage.id });
+    stubBoard({ columns: [{ stage: unconfiguredStage, tickets: [t] }] });
+    vi.spyOn(taskboardApi, "getTicketDetail").mockResolvedValue({
+      ticket: t,
+      stage: unconfiguredStage,
+      execution: null,
+    });
+    vi.spyOn(taskboardApi, "listTimeline").mockResolvedValue([]);
+    vi.spyOn(taskboardApi, "listPipelines").mockResolvedValue([pipeline]);
+    vi.spyOn(taskboardApi, "listStages").mockResolvedValue([unconfiguredStage]);
+    vi.spyOn(taskboardApi, "getSettings").mockResolvedValue({
+      maxConcurrentRuns: 2,
+      maxRunsPerDay: 200,
+      maxCostPerDayUsd: null,
+      quietHoursStart: 23,
+      quietHoursEnd: 8,
+      circuitBreakerThreshold: 3,
+      maxStageLoops: 5,
+      maxRunsPerTick: 2,
+      patrolPaused: false,
+      usage: {
+        activeRuns: 0,
+        runsToday: 0,
+        costTodayUsd: 0,
+        unpricedRunsToday: 0,
+      },
+    });
+    vi.spyOn(taskboardApi, "listTemplates").mockResolvedValue([]);
+
+    const onViewChange = vi.fn();
+    renderBoard({ ticketId: "OCV5-77", onViewChange });
+
+    // TicketDrawer 从 TaskboardView 获得 onConfigureStage，展示诊断提示并可直达执行阶段设置
+    const notice = await screen.findByTestId("ticket-needs-setup-notice");
+    expect(notice).toHaveTextContent("尚未配置执行助手");
+    expect(notice).toHaveTextContent("智能分析");
+    fireEvent.click(within(notice).getByTestId("ticket-configure-execution"));
+    expect(await screen.findByTestId("stage-settings")).toBeInTheDocument();
+
+    // ⋯ 菜单切换费用统计
+    await openConfigMenu();
+    fireEvent.click(await screen.findByTestId("taskboard-cost-stats-open"));
+    expect(onViewChange).toHaveBeenCalledWith("cost");
+
+    // 单独挂载 TicketDrawer 且不传 onConfigureStage 时，仍清晰展示诊断提示而非静默隐藏
+    cleanup();
+    wrap(
+      <TicketDrawer
+        auth={auth}
+        ticket={t}
+        ticketRef={t.identifier}
+        open
+        desktop
+        agents={[]}
+        stages={[unconfiguredStage]}
+        sessionIds={[]}
+        onClose={() => {}}
+        onReconcile={() => {}}
+        onTicketUpdated={() => {}}
+      />,
+    );
+    const standaloneNotice = await screen.findByTestId("ticket-needs-setup-notice");
+    expect(standaloneNotice).toHaveTextContent("尚未配置执行助手");
+    expect(standaloneNotice).toHaveTextContent("··· → 高级设置 → 执行阶段");
+    expect(within(standaloneNotice).queryByTestId("ticket-configure-execution")).toBeNull();
+  });
+
+  test("P1-2 & P1-6: 列表视图默认隐藏类型列、统一自然语言标签，并支持全选/多选吸底批量操作与运行中任务安全跳过", async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("min-width"),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      const tBacklog = ticket({ id: "t-b1", identifier: "OCV5-1", title: "待开始任务", status: "backlog", priority: "P0" });
+      const tReady = ticket({ id: "t-r1", identifier: "OCV5-2", title: "排队中任务", status: "ready", priority: "P1" });
+      const tRunning = ticket({ id: "t-run", identifier: "OCV5-3", title: "运行中任务", status: "running", priority: "P2" });
+      stubBoard({
+        columns: [{ stage: stage(), tickets: [tBacklog, tReady, tRunning] }],
+      });
+      vi.spyOn(taskboardApi, "listTickets").mockResolvedValue({
+        items: [tBacklog, tReady, tRunning],
+        total: 3,
+      });
+      const doneSpy = vi.spyOn(taskboardApi, "done").mockImplementation(async (_a, id) => ({
+        ok: true,
+        ticket: { ...(id === "t-b1" ? tBacklog : tReady), status: "done", version: 2 },
+      }));
+
+      renderBoard({ view: "list" });
+
+      expect(await screen.findByText("待开始任务")).toBeInTheDocument();
+      // 默认隐藏研发「类型」列，且状态/优先级均为自然语言
+      const table = screen.getByRole("table");
+      expect(within(table).queryByRole("columnheader", { name: "类型" })).toBeNull();
+      expect(within(table).getByText("紧急")).toBeInTheDocument();
+      expect(within(table).getByText("高优")).toBeInTheDocument();
+      expect(within(table).getByText("待开始")).toBeInTheDocument();
+      expect(within(table).getByText("排队中")).toBeInTheDocument();
+      expect(within(table).getByText("运行中")).toBeInTheDocument();
+
+      // 全选当前页 → 吸底批量操作栏出现
+      fireEvent.click(screen.getByTestId("ticket-list-select-all"));
+      const batchBar = await screen.findByTestId("ticket-list-batch-bar");
+      expect(batchBar).toHaveTextContent("已选 3 条任务");
+
+      // 批量标记完成 → 因包含运行中任务，弹出安全提示并确认后跳过运行中任务
+      fireEvent.click(within(batchBar).getByTestId("ticket-batch-done"));
+      expect(await screen.findByText(/将跳过 1 条运行中任务/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "继续标记完成" }));
+
+      await waitFor(() => expect(doneSpy).toHaveBeenCalledTimes(2));
+      expect(doneSpy).toHaveBeenCalledWith(auth, "t-b1", tBacklog.version);
+      expect(doneSpy).toHaveBeenCalledWith(auth, "t-r1", tReady.version);
+      expect(await screen.findByText(/已批量标记完成 2 条任务，跳过 1 条（含 1 条运行中）/)).toBeInTheDocument();
     } finally {
       window.matchMedia = origMatchMedia;
     }

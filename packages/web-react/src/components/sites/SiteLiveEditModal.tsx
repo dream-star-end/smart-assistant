@@ -47,6 +47,7 @@ import {
   type AccessProfile,
   type PreviewDevice,
   buildSiteLiveEditPrompt,
+  describeElementTarget,
   isRecord,
   parseElementTarget,
   readAccessProfile,
@@ -94,7 +95,7 @@ export function SiteLiveEditModal({
   site: SiteItem;
   auth: AuthSession;
   onClose: () => void;
-  onApplyPrompt: (prompt: string) => void;
+  onApplyPrompt: (prompt: string, opts?: { autoSend?: boolean }) => void;
 }) {
   const [accessProfile, setAccessProfile] = useState<AccessProfile>(() =>
     readAccessProfile(site.slug),
@@ -497,7 +498,7 @@ export function SiteLiveEditModal({
     }
   };
 
-  const submitReview = () => {
+  const submitReview = (autoSend: boolean) => {
     if (annotations.length === 0) return;
     const prompt = buildSiteLiveEditPrompt({
       site,
@@ -506,7 +507,7 @@ export function SiteLiveEditModal({
       viewport,
       annotations,
     });
-    onApplyPrompt(prompt);
+    onApplyPrompt(prompt, { autoSend });
     onClose();
   };
 
@@ -523,7 +524,7 @@ export function SiteLiveEditModal({
       count > 0 ? `已写的 ${count} 条修改意见${hasDraft ? "和未保存的草稿" : ""}` : "未保存的草稿";
     void confirm({
       title: "关闭实时编辑？",
-      body: `${what}不会保留。想交给 AI 修改，请先点「加入输入框」。`,
+      body: `${what}不会保留。想交给 AI 修改，请先点「直接发送给 AI 修改」或「放入输入框微调」。`,
       confirmText: "仍然关闭",
       cancelText: "继续标注",
       danger: true,
@@ -734,12 +735,25 @@ export function SiteLiveEditModal({
                 <button
                   type="button"
                   disabled={annotations.length === 0}
-                  onClick={submitReview}
-                  aria-label="加入输入框"
-                  title="把标注好的修改意见带回对话，让 AI 自动修改并重新发布"
+                  onClick={() => submitReview(false)}
+                  data-testid="live-edit-prefill-btn"
+                  aria-label="放入输入框微调"
+                  title="把修改意见放入对话输入框，发送前可继续补充细节"
+                  className="preview-secondary-button shrink-0 border border-white/15 bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <span className="hidden sm:inline">放入输入框微调</span>
+                  <span className="sm:hidden">微调</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={annotations.length === 0}
+                  onClick={() => submitReview(true)}
+                  data-testid="live-edit-autosend-btn"
+                  aria-label="直接发送给 AI 修改"
+                  title="立即发送修改意见给 AI 自动修改并重新发布"
                   className="preview-primary-button shrink-0"
                 >
-                  <span className="hidden min-[430px]:inline">加入输入框</span>
+                  <span className="hidden min-[430px]:inline">直接发送给 AI 修改</span>
                   <span className="min-[430px]:hidden">发给 AI</span>
                   <Send size={15} />
                 </button>
@@ -749,7 +763,18 @@ export function SiteLiveEditModal({
         )}
 
         {surface === "none" && !controlsVisible && (
-          <div className="preview-controls-reveal">
+          <div className="preview-controls-reveal flex items-center gap-2">
+            {annotations.length > 0 && (
+              <button
+                type="button"
+                data-testid="live-edit-floating-submit"
+                onClick={() => submitReview(true)}
+                className="preview-primary-button pointer-events-auto"
+              >
+                <span>{annotations.length} 条待发送 · 直接发送给 AI 修改</span>
+                <Send size={14} />
+              </button>
+            )}
             <button
               type="button"
               aria-label="显示工具栏"
@@ -923,9 +948,30 @@ export function SiteLiveEditModal({
                 ) : (
                   <>
                     <MessageSquarePlus size={15} className="shrink-0" />
-                    <span>点按页面任意位置即可写下修改想法，完成后点右上角「加入输入框」</span>
+                    <span>点按页面任意位置即可写下修改想法，完成后点右上角「直接发送给 AI 修改」</span>
                   </>
                 )}
+              </div>
+            )}
+            {mode === "interact" && annotations.length > 0 && (
+              <div
+                data-testid="live-edit-interact-pending-bar"
+                className="preview-comment-hint flex-wrap"
+              >
+                <ListChecks size={15} className="shrink-0 text-[var(--preview-accent)]" />
+                <span>已标注 {annotations.length} 条待提交修改意见</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode("comment");
+                    setSurface("commentsDrawer");
+                  }}
+                >
+                  查看列表
+                </button>
+                <button type="button" onClick={() => submitReview(true)}>
+                  直接发送给 AI
+                </button>
               </div>
             )}
             <div className="preview-action-dock" aria-label="站点实时编辑工具">
@@ -1037,6 +1083,7 @@ export function SiteLiveEditModal({
               onClose={() => setSurface("none")}
               onEdit={editAnnotation}
               onDelete={deleteAnnotation}
+              onSubmitReview={submitReview}
             />
           </Modal>
         )}
@@ -1073,7 +1120,8 @@ function ActionBtn({
         {icon}
         {badge !== undefined && badge > 0 && (
           <span
-            aria-label={`${badge} 条`}
+            data-testid="live-edit-comment-badge"
+            aria-label={`${badge} 条待提交评论`}
             className="absolute -right-1 -top-1 flex min-w-5 items-center justify-center rounded-full bg-[var(--preview-accent)] px-1 text-[10px] font-bold leading-4 text-[var(--preview-accent-fg)] tabular-nums"
           >
             {badge}
@@ -1109,60 +1157,6 @@ function DeviceBtn({
       <span className="hidden lg:inline">{label}</span>
     </button>
   );
-}
-
-const ELEMENT_TAG_LABELS: Record<string, string> = {
-  h1: "标题",
-  h2: "标题",
-  h3: "标题",
-  h4: "标题",
-  h5: "标题",
-  h6: "标题",
-  p: "文字",
-  span: "文字",
-  label: "文字",
-  strong: "文字",
-  em: "文字",
-  button: "按钮",
-  a: "链接",
-  img: "图片",
-  svg: "图片",
-  picture: "图片",
-  figure: "图片",
-  input: "输入框",
-  textarea: "输入框",
-  select: "输入框",
-  nav: "导航栏",
-  header: "顶部栏",
-  footer: "页脚",
-  section: "内容区",
-  article: "内容区",
-  main: "内容区",
-  aside: "内容区",
-  ul: "列表",
-  ol: "列表",
-  li: "列表",
-  form: "表单",
-  table: "表格",
-};
-
-function friendlyElementTag(tag: string): string {
-  const normalized = tag.trim().toLowerCase();
-  return ELEMENT_TAG_LABELS[normalized] ?? "页面元素";
-}
-
-function describeElementTarget(target: ContainerPreviewElementTarget): {
-  kindLabel: string;
-  readableText: string;
-  primaryLabel: string;
-} {
-  const kindLabel = friendlyElementTag(target.tag);
-  const readableText = (target.ariaLabel || target.text || "").trim();
-  return {
-    kindLabel,
-    readableText,
-    primaryLabel: readableText || kindLabel,
-  };
 }
 
 function SiteCommentEditor({
@@ -1277,11 +1271,13 @@ function SiteCommentsDrawer({
   onClose,
   onEdit,
   onDelete,
+  onSubmitReview,
 }: {
   annotations: ContainerWebAnnotation[];
   onClose: () => void;
   onEdit: (annotation: ContainerWebAnnotation) => void;
   onDelete: (id: string) => void;
+  onSubmitReview: (autoSend: boolean) => void;
 }) {
   return (
     <section className="preview-comments-drawer">
@@ -1368,9 +1364,29 @@ function SiteCommentsDrawer({
           </div>
         )}
       </div>
-      <p className="border-t border-white/15 px-4 py-3 text-xs leading-5 text-white/70">
-        点击任意条目可重新编辑；完成后点右上角「加入输入框」，AI 会帮你自动修改并发布上线。
-      </p>
+      {annotations.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-white/15 px-4 py-3">
+          <button
+            type="button"
+            onClick={() => onSubmitReview(false)}
+            className="preview-secondary-button border border-white/15 bg-white/[0.06]"
+          >
+            放入输入框微调
+          </button>
+          <button
+            type="button"
+            onClick={() => onSubmitReview(true)}
+            className="preview-primary-button"
+          >
+            <span>直接发送给 AI 修改</span>
+            <Send size={14} />
+          </button>
+        </div>
+      ) : (
+        <p className="border-t border-white/15 px-4 py-3 text-xs leading-5 text-white/70">
+          点击任意条目可重新编辑；完成后点右上角「直接发送给 AI 修改」或「放入输入框微调」。
+        </p>
+      )}
     </section>
   );
 }

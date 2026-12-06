@@ -337,7 +337,7 @@ export function ReviewPanel({ auth }: { auth: AuthSession }) {
           options={[
             { value: "all", label: "全部" },
             { value: "skill", label: "技能" },
-            { value: "agent", label: "智能体" },
+            { value: "agent", label: "专家" },
             { value: "connector", label: "插件" },
           ]}
         />

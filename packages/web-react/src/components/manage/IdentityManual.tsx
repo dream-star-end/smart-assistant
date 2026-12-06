@@ -105,13 +105,13 @@ export function IdentityManual({ auth, agentId, authority }: {
               <Badge tone="neutral" size="sm" className="oc-badge-craft">补充规则</Badge>
             </div>
             <p className="mt-1 text-caption leading-relaxed text-muted">
-              市场底线只读；本地手册是此智能体的补充规则，不是另一个可执行智能体。
+              市场底线只读；本地手册是此专家的补充规则，不是另一个可执行专家。
             </p>
           </div>
         </div>
         {registration.readiness === "unavailable" && (
           <Alert tone="warning" className="oc-callout oc-callout-warning mt-3 rounded-xl">
-            智能体当前不可执行；仍可编辑本实例手册，保存不会恢复执行权限。
+            专家当前不可执行；仍可编辑本实例手册，保存不会恢复执行权限。
           </Alert>
         )}
         {open && <div id={sectionId} className="mt-4 border-t border-border/70 pt-4"><ManualEditor auth={auth} registration={registration} onDirtyChange={setDirty} /></div>}

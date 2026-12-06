@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildSchedule, cronHuman, describeNextRun, scheduleToPreset } from "./cron";
+import {
+  buildSchedule,
+  cronHuman,
+  describeNextRun,
+  formatShanghaiTimeInLocal,
+  scheduleToPreset,
+} from "./cron";
 
 describe("cronHuman", () => {
   it("每天定点", () => expect(cronHuman("0 9 * * *")).toBe("每天 09:00"));
@@ -49,11 +55,35 @@ describe("buildSchedule", () => {
 
   it("daily → 重复", () =>
     expect(buildSchedule("daily", { time: "09:00" })).toEqual({ schedule: "0 9 * * *", oneshot: false }));
+  it("weekdays → 工作日（周一至周五）", () =>
+    expect(buildSchedule("weekdays", { time: "09:15" })).toEqual({
+      schedule: "15 9 * * 1-5",
+      oneshot: false,
+    }));
   it("weekly → 带星期", () =>
     expect(buildSchedule("weekly", { time: "09:30", weekday: 1 })).toEqual({
       schedule: "30 9 * * 1",
       oneshot: false,
     }));
+  it("monthly → 每月指定日", () =>
+    expect(buildSchedule("monthly", { time: "10:00", monthday: 15 })).toEqual({
+      schedule: "0 10 15 * *",
+      oneshot: false,
+    }));
+  it("monthly 非法日期报错", () =>
+    expect(() => buildSchedule("monthly", { time: "10:00", monthday: 32 })).toThrow(/1–31/));
+  it("hourly → 每 N 小时", () =>
+    expect(buildSchedule("hourly", { everyHours: 4, minute: 30 })).toEqual({
+      schedule: "30 */4 * * *",
+      oneshot: false,
+    }));
+  it("hourly 默认 0 分，非法小时报错", () => {
+    expect(buildSchedule("hourly", { everyHours: 6 })).toEqual({
+      schedule: "0 */6 * * *",
+      oneshot: false,
+    });
+    expect(() => buildSchedule("hourly", { everyHours: 24 })).toThrow(/1–23/);
+  });
   // after/once 换算成上海挂钟分量（Asia/Shanghai），与机器时区无关。
   it("after → 一次性，上海挂钟", () =>
     expect(buildSchedule("after", { minutes: 10, now })).toEqual({ schedule: "35 9 28 6 *", oneshot: true }));
@@ -81,18 +111,47 @@ describe("buildSchedule", () => {
 });
 
 describe("scheduleToPreset", () => {
-  it("recovers daily/weekly presets produced by buildSchedule", () => {
+  it("recovers daily/weekdays/weekly/monthly/hourly presets produced by buildSchedule", () => {
     expect(scheduleToPreset("30 9 * * *")).toEqual({ mode: "daily", time: "09:30", weekday: 1 });
+    expect(scheduleToPreset("0 9 * * 1-5")).toEqual({ mode: "weekdays", time: "09:00" });
     expect(scheduleToPreset("0 18 * * 5")).toEqual({ mode: "weekly", time: "18:00", weekday: 5 });
+    expect(scheduleToPreset("0 9 1 * *")).toEqual({ mode: "monthly", time: "09:00", monthday: 1 });
+    expect(scheduleToPreset("15 */4 * * *")).toEqual({ mode: "hourly", everyHours: 4, minute: 15 });
   });
 
   it("refuses complex/out-of-range forms (edit form falls back to advanced)", () => {
     expect(scheduleToPreset("*/5 * * * *")).toBeNull();
-    expect(scheduleToPreset("0 9 1 * *")).toBeNull(); // 月内固定日
+    expect(scheduleToPreset("0 9 1 6 *")).toBeNull(); // 固定月日
     expect(scheduleToPreset("0 9 * * 1,3")).toBeNull(); // 多星期
     expect(scheduleToPreset("99 9 * * *")).toBeNull();
     expect(scheduleToPreset("")).toBeNull();
     expect(scheduleToPreset(undefined)).toBeNull();
+  });
+});
+
+describe("formatShanghaiTimeInLocal", () => {
+  const summerRef = new Date("2026-07-15T12:00:00Z");
+
+  it("returns null when browser timezone is Asia/Shanghai", () => {
+    expect(formatShanghaiTimeInLocal("09:00", "Asia/Shanghai", summerRef)).toBeNull();
+  });
+
+  it("converts Beijing time to UTC and Tokyo with local time preview", () => {
+    expect(formatShanghaiTimeInLocal("09:00", "UTC", summerRef)).toEqual({
+      hm: "01:00",
+      dayOffset: 0,
+      label: "约合你本地时间 01:00",
+    });
+    expect(formatShanghaiTimeInLocal("23:30", "Asia/Tokyo", summerRef)).toEqual({
+      hm: "00:30",
+      dayOffset: 1,
+      label: "约合你本地时间 00:30（次日）",
+    });
+    expect(formatShanghaiTimeInLocal("09:00", "America/New_York", summerRef)).toEqual({
+      hm: "21:00",
+      dayOffset: -1,
+      label: "约合你本地时间 21:00（前一日）",
+    });
   });
 });
 

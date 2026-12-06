@@ -40,8 +40,8 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, apiErrorMessage } from "../../lib/api";
+import { type CSSProperties, type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ApiError, api, apiErrorMessage } from "../../lib/api";
 import { updateAvailable } from "../../lib/marketplace";
 import {
   buildCatalogSamplePrompts,
@@ -75,11 +75,14 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  Field,
   IconButton,
+  Input,
   Modal,
   Skeleton,
   Spinner,
   Switch,
+  Textarea,
   Tooltip,
   useConfirm,
   useToast,
@@ -636,7 +639,7 @@ function renderInlineMarkdown(text: string): ReactNode[] {
 }
 
 /** 轻量安全的技能 Markdown 文档预览器（零跨模块依赖，严格保持 web-domain-manage 边界纯净）。 */
-function SkillMarkdownPreview({ content }: { content: string }) {
+export function SkillMarkdownPreview({ content }: { content: string }) {
   const lines = content.split(/\r?\n/);
   const blocks: ReactNode[] = [];
   let i = 0;
@@ -897,6 +900,175 @@ export function resolveMarketplaceSkillLifecycle(
   };
 }
 
+export function suggestForkSlug(sourceSlug: string): string {
+  const base = sourceSlug
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const clean = base && /^[a-z0-9]/.test(base) ? base : "skill";
+  const suffix = clean.endsWith("-custom") ? "-copy" : "-custom";
+  const maxBaseLen = 63 - suffix.length;
+  const candidate = `${clean.slice(0, maxBaseLen).replace(/-+$/g, "")}${suffix}`;
+  return /^[a-z0-9][a-z0-9-]{1,62}$/.test(candidate) ? candidate : "skill-custom";
+}
+
+export type ForkSkillModalProps = {
+  auth: AuthSession;
+  open: boolean;
+  onClose: () => void;
+  sourceSlug: string;
+  sourceTitle: string;
+  initialDescription: string;
+  initialTags: readonly string[];
+  initialBody: string;
+  onForked?: (created: { slug: string; description: string; tags: string[]; body: string }) => void;
+};
+
+/** 从只读 / 社区技能一键复制为可编辑的自建副本（Fork 闭环）。 */
+export function ForkSkillModal({
+  auth,
+  open,
+  onClose,
+  sourceSlug,
+  sourceTitle,
+  initialDescription,
+  initialTags,
+  initialBody,
+  onForked,
+}: ForkSkillModalProps) {
+  const toast = useToast();
+  const [slug, setSlug] = useState("");
+  const [description, setDescription] = useState("");
+  const [tagsRaw, setTagsRaw] = useState("");
+  const [body, setBody] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setSlug(suggestForkSlug(sourceSlug));
+    setDescription(initialDescription);
+    setTagsRaw(initialTags.join(", "));
+    setBody(initialBody);
+    setError(null);
+  }, [open, sourceSlug, initialDescription, initialTags, initialBody]);
+
+  const normalizedSlug = slug.trim();
+  const slugValid = /^[a-z0-9][a-z0-9-]{1,62}$/.test(normalizedSlug);
+  const canSubmit = slugValid && description.trim().length > 0 && body.trim().length > 0 && !busy;
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!canSubmit) return;
+    setBusy(true);
+    setError(null);
+    const tags = tagsRaw
+      .split(/[,，、\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 12);
+    try {
+      await api.createSkill(auth, normalizedSlug, {
+        description: description.trim(),
+        body: body.trim(),
+        ...(tags.length > 0 ? { tags } : {}),
+      });
+      notifySkillsCatalogChanged();
+      const createdTitle =
+        skillDisplayTitle({ name: normalizedSlug, description: description.trim() }).title ||
+        normalizedSlug;
+      toast(`已复制为自建技能「${createdTitle}」`, "success");
+      onClose();
+      onForked?.({
+        slug: normalizedSlug,
+        description: description.trim(),
+        tags,
+        body: body.trim(),
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 412) {
+        setError(`技能标识「${normalizedSlug}」已存在，请修改标识后重试。`);
+      } else {
+        setError(apiErrorMessage(err, "复制为自建技能失败"));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !busy) onClose();
+      }}
+      title={`复制「${sourceTitle}」为自建技能`}
+      description="将基于原技能的简介、标签和 Markdown 正文创建独立的可写本地副本，原技能不受影响。"
+      size="lg"
+    >
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3.5">
+        <fieldset disabled={busy} className="flex flex-col gap-3.5">
+          <Field
+            label="新技能标识（Slug）"
+            required
+            hint="小写字母、数字或连字符（如 my-skill-custom）"
+            error={slug.trim().length > 0 && !slugValid ? "请输入 2~63 位小写字母、数字或连字符" : undefined}
+          >
+            <Input
+              value={slug}
+              onChange={(e) => {
+                setSlug(e.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="my-skill-custom"
+              className="font-mono"
+            />
+          </Field>
+          <Field label="技能简介" required>
+            <Input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="简述技能用途与触发场景"
+            />
+          </Field>
+          <Field label="标签（可选）" hint="用逗号或空格分隔">
+            <Input
+              value={tagsRaw}
+              onChange={(e) => setTagsRaw(e.target.value)}
+              placeholder="办公, 周报"
+            />
+          </Field>
+          <Field label="技能指令（Markdown）" required>
+            <Textarea
+              rows={7}
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              className="resize-y font-mono"
+            />
+          </Field>
+        </fieldset>
+
+        {error && (
+          <Alert tone="danger" density="compact" onDismiss={() => setError(null)}>
+            {error}
+          </Alert>
+        )}
+
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <Button type="button" variant="ghost" size="sm" onClick={onClose} disabled={busy}>
+            取消
+          </Button>
+          <Button type="submit" variant="primary" size="sm" loading={busy} disabled={!canSubmit}>
+            创建自建副本
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 export type SkillDetailModalProps = {
   auth: AuthSession;
   skill: SkillSummary;
@@ -906,6 +1078,8 @@ export type SkillDetailModalProps = {
   onChanged: () => void;
   onAskInChat?: (text: string) => void;
   onOpenEditor?: (initialTab?: WorkbenchTab) => void;
+  /** 从只读/社区技能复制为自建副本成功后的回调（外层可直接打开新副本编辑器/详情）。 */
+  onForked?: (created: { slug: string; description: string; tags: string[]; body: string }) => void;
   onArchive?: () => void;
   archiving?: boolean;
   onDelete?: () => Promise<boolean>;
@@ -932,6 +1106,7 @@ export function SkillDetailModal({
   onChanged,
   onAskInChat,
   onOpenEditor,
+  onForked,
   onArchive,
   archiving = false,
   onDelete,
@@ -955,12 +1130,15 @@ export function SkillDetailModal({
   const [uninstalling, setUninstalling] = useState(false);
   const [upgradedVersion, setUpgradedVersion] = useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [forkOpen, setForkOpen] = useState(false);
 
-  // 启用/停用开关态（可写技能通过 PUT /api/skills/:name 更新 agentIds）
-  const [agentIds, setAgentIds] = useState<string[]>(() => normalizeAgentScope(skill.agentIds));
+  // 启用/停用开关态（统一按真实有效适用范围判定，不再强行将休眠 hub 判为已启用）
+  const [agentIds, setAgentIds] = useState<string[]>(() =>
+    normalizeAgentScope(skill.agentIds ?? installedRecord?.agentIds),
+  );
   const lastActiveAgentIdsRef = useRef<string[]>(
-    normalizeAgentScope(skill.agentIds).length > 0
-      ? normalizeAgentScope(skill.agentIds)
+    normalizeAgentScope(skill.agentIds ?? installedRecord?.agentIds).length > 0
+      ? normalizeAgentScope(skill.agentIds ?? installedRecord?.agentIds)
       : [agents[0]?.id ?? "main"],
   );
   const [toggling, setToggling] = useState(false);
@@ -990,12 +1168,12 @@ export function SkillDetailModal({
   // 同步外部 skill.agentIds
   useEffect(() => {
     if (!skill.name) return;
-    const normalized = normalizeAgentScope(skill.agentIds);
+    const normalized = normalizeAgentScope(skill.agentIds ?? installedRecord?.agentIds);
     setAgentIds(normalized);
     if (normalized.length > 0) {
       lastActiveAgentIdsRef.current = normalized;
     }
-  }, [skill.name, skill.agentIds]);
+  }, [skill.name, skill.agentIds, installedRecord?.agentIds]);
 
   // 每次打开浮窗时重置到视图 A，并并行拉取详情与评测用例
   useEffect(() => {
@@ -1007,6 +1185,7 @@ export function SkillDetailModal({
     setExpandedDirs(new Set());
     setMobileFilesOpen(false);
     setAdvancedOpen(false);
+    setForkOpen(false);
     setFileEntry(null);
     setFileError(null);
     setDetail(null);
@@ -1186,12 +1365,15 @@ export function SkillDetailModal({
   );
   const isWritable = installedState && (detail?.writable ?? skill.writable) === true;
   const canToggleEnable = isWritable && !isHub;
-  const isEnabled = installedState && (isHub ? true : agentIds.length > 0);
+  const isEnabled = installedState && agentIds.length > 0;
   const scopeLabels = useMemo(() => agentScopeLabels(agentIds, agents), [agentIds, agents]);
   const tags = detail?.tags ?? marketDetail?.tags ?? skill.tags ?? marketplaceCard?.tags ?? [];
   const versionStr =
     upgradedVersion ?? installedRecord?.version ?? detail?.version ?? marketDetail?.version ?? skill.version;
-  const sourceLabel = isHub ? "市场技能" : isWritable ? "自建" : "系统内置";
+  const sourceLabel = isHub ? "社区技能" : isWritable ? "自建" : "系统内置";
+  const hasReadOnlyEvals = evalCases.length > 0 || Boolean(detail?.files?.includes("evals/evals.json"));
+  const showEvalEntry = isWritable || (!detailLoading && hasReadOnlyEvals);
+  const canFork = !isWritable && (installedState || Boolean(marketDetail));
   const sizeLabel = formatBytes(detail?.bytes ?? skill.bytes);
   const fullDescription = (
     detail?.description ??
@@ -1707,6 +1889,17 @@ export function SkillDetailModal({
     </Tooltip>
   ) : null;
 
+  const forkInitialBody = useMemo(() => {
+    const raw =
+      detail?.body ||
+      marketDetail?.rawSkillMd ||
+      marketDetail?.rawArtifact ||
+      "";
+    const parsed = splitYamlFrontmatter(raw).body.trim();
+    if (parsed) return parsed;
+    return `# ${title}\n\n${fullDescription ? `${fullDescription}\n` : ""}`;
+  }, [detail?.body, marketDetail?.rawSkillMd, marketDetail?.rawArtifact, title, fullDescription]);
+
   const sharedToolbarRight = (
     <div className="flex shrink-0 items-center gap-1.5">
       {switchControl}
@@ -1735,7 +1928,7 @@ export function SkillDetailModal({
           </IconButton>
         </Tooltip>
       )}
-      {installedState && (
+      {(installedState || canFork) && (
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
             <IconButton
@@ -1752,16 +1945,27 @@ export function SkillDetailModal({
               <FileText size={14} aria-hidden="true" />
               <span>查看技能文件与源码</span>
             </DropdownMenuItem>
-            {onOpenEditor && (
+            {canFork && (
+              <DropdownMenuItem
+                data-testid="skill-detail-fork-menu-item"
+                onSelect={() => setForkOpen(true)}
+              >
+                <Copy size={14} aria-hidden="true" />
+                <span>复制为自建技能</span>
+              </DropdownMenuItem>
+            )}
+            {installedState && onOpenEditor && (
               <>
                 <DropdownMenuItem onSelect={() => handleOpenWorkbench("body")}>
                   <Pencil size={14} aria-hidden="true" />
                   <span>{isWritable ? "进入编辑工作台" : "在工作台中查看"}</span>
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => handleOpenWorkbench("evals")}>
-                  <FlaskConical size={14} aria-hidden="true" />
-                  <span>评测与训练优化</span>
-                </DropdownMenuItem>
+                {showEvalEntry && (
+                  <DropdownMenuItem onSelect={() => handleOpenWorkbench("evals")}>
+                    <FlaskConical size={14} aria-hidden="true" />
+                    <span>{isWritable ? "评测与训练优化" : "查看评测"}</span>
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onSelect={() => handleOpenWorkbench("history")}>
                   <History size={14} aria-hidden="true" />
                   <span>历史版本</span>
@@ -1857,17 +2061,23 @@ export function SkillDetailModal({
                       v{versionStr}
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 rounded-lg bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
+                    <span
+                      data-testid="skill-detail-source-badge"
+                      className="inline-flex items-center gap-1 rounded-lg bg-hover px-2.5 py-0.5 text-caption font-medium text-muted"
+                    >
                       {isHub ? (
                         <Store size={11} strokeWidth={1.8} aria-hidden="true" />
                       ) : (
                         <Sparkles size={11} strokeWidth={1.8} aria-hidden="true" />
                       )}
-                      <span>{isHub ? "社区技能" : sourceLabel}</span>
+                      <span>{sourceLabel}</span>
                     </span>
                   )}
                   {versionStr && (
-                    <span className="inline-flex items-center rounded-lg bg-hover px-2 py-0.5 text-caption font-medium text-muted">
+                    <span
+                      data-testid="skill-detail-source-badge"
+                      className="inline-flex items-center rounded-lg bg-hover px-2 py-0.5 text-caption font-medium text-muted"
+                    >
                       {sourceLabel}
                     </span>
                   )}
@@ -2123,14 +2333,16 @@ export function SkillDetailModal({
                       <Pencil size={12.5} strokeWidth={1.75} aria-hidden="true" />
                       <span>{isWritable ? "编辑技能" : "工作台查看"}</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenWorkbench("evals")}
-                      className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-                    >
-                      <FlaskConical size={12.5} strokeWidth={1.75} aria-hidden="true" />
-                      <span>评测与训练</span>
-                    </button>
+                    {showEvalEntry && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenWorkbench("evals")}
+                        className="oc-btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg/60 px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                      >
+                        <FlaskConical size={12.5} strokeWidth={1.75} aria-hidden="true" />
+                        <span>{isWritable ? "评测与训练" : "查看评测"}</span>
+                      </button>
+                    )}
                   </>
                 )}
                 {isWritable && onDelete && (
@@ -2154,15 +2366,28 @@ export function SkillDetailModal({
                     <span className="font-mono text-faint">{skill.name}</span>
                   </div>
                   {canAssignScope && (
-                    <AgentScopePicker
-                      bare
-                      title="适用专家分配（高级）"
-                      hint="默认自动分配给全能助手；如需仅特定专家可用可在此微调。"
-                      agents={agents}
-                      selectedIds={agentIds.length > 0 ? agentIds : ["main"]}
-                      disabled={savingScope}
-                      onChange={(ids) => void handleScopeChange(ids)}
-                    />
+                    isEnabled ? (
+                      <AgentScopePicker
+                        bare
+                        title="适用专家分配（高级）"
+                        hint="默认自动分配给全能助手；如需仅特定专家可用可在此微调。"
+                        agents={agents}
+                        selectedIds={agentIds}
+                        disabled={savingScope}
+                        onChange={(ids) => void handleScopeChange(ids)}
+                      />
+                    ) : (
+                      <div data-testid="skill-scope-disabled-hint">
+                        <AgentScopePicker
+                          bare
+                          title="适用专家分配（高级）"
+                          hint="启用后可调整适用专家"
+                          agents={agents}
+                          selectedIds={[]}
+                          disabled
+                        />
+                      </div>
+                    )
                   )}
                 </div>
               )}
@@ -2502,6 +2727,27 @@ export function SkillDetailModal({
         </div>
       )}
     </Modal>
+    {forkOpen && (
+      <ForkSkillModal
+        auth={auth}
+        open={forkOpen}
+        onClose={() => setForkOpen(false)}
+        sourceSlug={skill.name}
+        sourceTitle={title}
+        initialDescription={fullDescription}
+        initialTags={tags}
+        initialBody={forkInitialBody}
+        onForked={(created) => {
+          onChanged();
+          if (onForked) {
+            onClose();
+            onForked(created);
+          } else {
+            onClose();
+          }
+        }}
+      />
+    )}
     {confirmDialogEl}
     </>
   );

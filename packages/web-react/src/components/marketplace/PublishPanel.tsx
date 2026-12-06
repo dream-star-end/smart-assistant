@@ -1,19 +1,29 @@
 import { ChevronRight, Plug, Sparkles, Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "../../lib/api";
+import { type MyPublishDraftDetail, expertLocalApi } from "../../lib/expertLocalApi";
 import { publishDraftStorageKey } from "../../lib/marketplace";
-import type { AuthSession, MarketplaceMyPublish } from "../../lib/types";
+import type {
+  AuthSession,
+  MarketplaceCapabilityRef,
+  MarketplaceDetail,
+  MarketplaceMyPublish,
+} from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Alert, Button, StatusPill, useConfirm } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
 import { MyPublishesView } from "./publish/MyPublishesView";
 import { PublishFormWorkspace } from "./publish/PublishFormWorkspace";
 import {
+  type AgentDraft,
+  type ConnectorDraft,
   INTERACTION_FLAGS,
   KIND_CARDS,
   NO_INTERACTION_FLAGS,
   type PublishKind,
   type PublishView,
   type RefillNotice,
+  type SkillDraft,
   type SubmittedSnapshot,
   bumpPatch,
   emptyAgentDraft,
@@ -24,10 +34,177 @@ import {
   useDraft,
 } from "./publish/types";
 
+type RefillDetailSource = Pick<
+  MyPublishDraftDetail | MarketplaceDetail,
+  | "slug"
+  | "name"
+  | "description"
+  | "tags"
+  | "rawArtifact"
+  | "rawSkillMd"
+  | "manifest"
+  | "rawBundle"
+  | "benchmark"
+  | "category"
+  | "useCases"
+  | "outcomeExamples"
+  | "humanMd"
+>;
+
+function parseObject(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      /* ignore non-JSON rawArtifact */
+    }
+  }
+  return {};
+}
+
+function buildHumanMetaFromDetail(detail: RefillDetailSource) {
+  const useCases = Array.isArray(detail.useCases)
+    ? detail.useCases.filter((item): item is string => typeof item === "string" && Boolean(item.trim()))
+    : [];
+  const outcomeExamples = Array.isArray(detail.outcomeExamples)
+    ? detail.outcomeExamples.filter((item): item is string => typeof item === "string" && Boolean(item.trim()))
+    : [];
+  return {
+    category: typeof detail.category === "string" ? detail.category : "",
+    useCases: useCases.length > 0 ? useCases : [""],
+    outcomeExamples,
+    humanMd: typeof detail.humanMd === "string" ? detail.humanMd : "",
+  };
+}
+
+function buildAgentDraftFromDetail(
+  detail: RefillDetailSource,
+  row: MarketplaceMyPublish,
+  version: string,
+): AgentDraft {
+  const manifest = parseObject(detail.manifest ?? detail.rawArtifact);
+  const rawCaps = Array.isArray(manifest.capabilities) ? manifest.capabilities : [];
+  const capabilityDeps: MarketplaceCapabilityRef[] =
+    rawCaps.length > 0
+      ? rawCaps
+          .filter(
+            (item): item is { kind: "skill" | "plugin"; slug: string; optional?: boolean } =>
+              Boolean(
+                item &&
+                  typeof item === "object" &&
+                  ((item as { kind?: unknown }).kind === "skill" ||
+                    (item as { kind?: unknown }).kind === "plugin") &&
+                  typeof (item as { slug?: unknown }).slug === "string" &&
+                  Boolean((item as { slug: string }).slug.trim()),
+              ),
+          )
+          .map((item) => ({
+            kind: item.kind,
+            slug: item.slug.trim(),
+            optional: Boolean(item.optional),
+          }))
+      : Array.isArray(manifest.skillDeps)
+        ? manifest.skillDeps
+            .filter((s): s is string => typeof s === "string" && Boolean(s.trim()))
+            .map((slug) => ({ kind: "skill" as const, slug: slug.trim(), optional: false }))
+        : [];
+  const toolsets = Array.isArray(manifest.toolsets)
+    ? manifest.toolsets.filter((t): t is string => typeof t === "string" && Boolean(t.trim()))
+    : [];
+  const tags = Array.isArray(detail.tags)
+    ? detail.tags
+    : Array.isArray(manifest.tags)
+      ? manifest.tags.filter((t): t is string => typeof t === "string")
+      : [];
+  return {
+    ...emptyAgentDraft(),
+    name: detail.name || row.name,
+    slug: detail.slug || row.slug,
+    slugTouched: true,
+    version,
+    tags: tags.join(", "),
+    description:
+      detail.description ||
+      (typeof manifest.description === "string" ? manifest.description : ""),
+    avatarEmoji:
+      typeof manifest.avatarEmoji === "string" && manifest.avatarEmoji.trim()
+        ? manifest.avatarEmoji.trim()
+        : "🤖",
+    model:
+      typeof manifest.model === "string" && manifest.model.trim()
+        ? manifest.model.trim()
+        : "auto",
+    toolsets: toolsets.length > 0 ? toolsets : ["core"],
+    capabilityDeps,
+    persona: typeof manifest.persona === "string" ? manifest.persona : "",
+    meta: buildHumanMetaFromDetail(detail),
+  };
+}
+
+function buildSkillDraftFromDetail(
+  detail: RefillDetailSource,
+  row: MarketplaceMyPublish,
+  version: string,
+): SkillDraft {
+  const files =
+    detail.rawBundle && typeof detail.rawBundle === "object"
+      ? Object.entries(detail.rawBundle)
+          .filter((entry): entry is [string, string] => typeof entry[1] === "string")
+          .map(([path, content]) => ({ path, content }))
+      : [];
+  return {
+    ...emptySkillDraft(),
+    name: detail.name || row.name,
+    slug: detail.slug || row.slug,
+    slugTouched: true,
+    version,
+    tags: Array.isArray(detail.tags) ? detail.tags.join(", ") : "",
+    description: detail.description || "",
+    body: detail.rawSkillMd ?? detail.rawArtifact ?? "",
+    files,
+    benchmark: detail.benchmark ?? null,
+    meta: buildHumanMetaFromDetail(detail),
+  };
+}
+
+function buildConnectorDraftFromDetail(
+  detail: RefillDetailSource,
+  version: string,
+): ConnectorDraft {
+  const artifactObj = parseObject(detail.rawArtifact);
+  const manifestObj = parseObject(detail.manifest);
+  const specObj =
+    artifactObj.spec && typeof artifactObj.spec === "object"
+      ? artifactObj.spec
+      : Object.keys(artifactObj).length > 0
+        ? artifactObj
+        : null;
+  const decisionObj =
+    manifestObj.securityDecision && typeof manifestObj.securityDecision === "object"
+      ? manifestObj.securityDecision
+      : Object.keys(manifestObj).length > 0
+        ? manifestObj
+        : null;
+  return {
+    ...emptyConnectorDraft(),
+    version,
+    tags: Array.isArray(detail.tags) && detail.tags.length > 0 ? detail.tags.join(", ") : "插件",
+    specJson: specObj ? JSON.stringify(specObj, null, 2) : "",
+    decisionJson: decisionObj ? JSON.stringify(decisionObj, null, 2) : "",
+    meta: buildHumanMetaFromDetail(detail),
+  };
+}
+
 /**
  * 能力市场发布工坊：
  * - 顶栏清爽切换「发布新能力」与「我的发布 (N)」，创作与投稿追踪互不干扰；
- * - 顶部 3 张哑光能力类型卡（技能 / 智能体 / 插件），切换 100% 保留三份独立持久化草稿；
+ * - 顶部 3 张哑光能力类型卡（技能 / 专家 / 插件），切换 100% 保留三份独立持久化草稿；
  * - 3 步渐进引导 + 右侧实时市场卡片预览与就绪清单，点击缺项直达对应步骤与字段。
  */
 export function PublishPanel({
@@ -108,15 +285,53 @@ export function PublishPanel({
       }
       const snap = submittedRef.current.find((s) => s.kind === target && s.slug === r.slug);
       const version = bumpPatch(r.version);
-      if (snap && snap.kind === "skill") skill.set({ ...snap.draft, version });
-      else if (snap && snap.kind === "agent") agent.set({ ...snap.draft, version });
-      else if (snap && snap.kind === "connector") connector.set({ ...snap.draft, version });
-      else if (target === "skill") {
-        skill.set({ ...emptySkillDraft(), name: r.name, slug: r.slug, slugTouched: true, version });
-      } else if (target === "agent") {
-        agent.set({ ...emptyAgentDraft(), name: r.name, slug: r.slug, slugTouched: true, version });
+      let restored = false;
+      if (snap && snap.kind === "skill") {
+        skill.set({ ...snap.draft, version });
+        restored = true;
+      } else if (snap && snap.kind === "agent") {
+        agent.set({ ...snap.draft, version });
+        restored = true;
+      } else if (snap && snap.kind === "connector") {
+        connector.set({ ...snap.draft, version });
+        restored = true;
       } else {
-        connector.set({ ...emptyConnectorDraft(), version });
+        let remoteDetail: RefillDetailSource | null = null;
+        try {
+          remoteDetail = await expertLocalApi.getMyPublishDraft(auth, r.versionId);
+        } catch {
+          if (r.status === "approved" && r.listingState === "active") {
+            remoteDetail = await api.getMarketplaceDetail(auth, r.slug).catch(() => null);
+          }
+        }
+        if (remoteDetail) {
+          if (target === "skill") {
+            skill.set(buildSkillDraftFromDetail(remoteDetail, r, version));
+          } else if (target === "agent") {
+            agent.set(buildAgentDraftFromDetail(remoteDetail, r, version));
+          } else {
+            connector.set(buildConnectorDraftFromDetail(remoteDetail, version));
+          }
+          restored = true;
+        } else if (target === "skill") {
+          skill.set({
+            ...emptySkillDraft(),
+            name: r.name,
+            slug: r.slug,
+            slugTouched: true,
+            version,
+          });
+        } else if (target === "agent") {
+          agent.set({
+            ...emptyAgentDraft(),
+            name: r.name,
+            slug: r.slug,
+            slugTouched: true,
+            version,
+          });
+        } else {
+          connector.set({ ...emptyConnectorDraft(), version });
+        }
       }
       setKind(target);
       setView("create");
@@ -125,11 +340,11 @@ export function PublishPanel({
         kind: target,
         name: r.name,
         note: mode === "refill" ? (r.reviewNote ?? null) : null,
-        restored: Boolean(snap),
+        restored,
         mode,
       });
     },
-    [agent, confirmDialog, connector, skill],
+    [agent, auth, confirmDialog, connector, skill],
   );
 
   useEffect(() => {
@@ -156,7 +371,7 @@ export function PublishPanel({
           <div className="min-w-0">
             <h2 className="text-title font-semibold tracking-tight text-fg">能力发布工坊</h2>
             <p className="mt-0.5 text-meta text-muted">
-              将你打磨好的技能、智能体或插件上架到能力市场，实时预览展示效果。
+              将你打磨好的技能、专家或插件上架到能力市场，实时预览展示效果。
             </p>
           </div>
         </div>
@@ -310,7 +525,7 @@ export function PublishPanel({
               <span className="min-w-0 flex-1">
                 <span className="block text-meta font-semibold tracking-tight text-fg">
                   在对话中创建
-                  {kind === "skill" ? "技能" : kind === "agent" ? "智能体" : "插件"}（AI 协作起草）
+                  {kind === "skill" ? "技能" : kind === "agent" ? "专家" : "插件"}（AI 协作起草）
                 </span>
                 <span className="mt-0.5 block text-caption text-muted">
                   回答几个问题，由 AI 自动起草
@@ -365,7 +580,9 @@ export function PublishPanel({
                 onDismiss={() => setRefill(null)}
               >
                 {refill.mode === "new-version"
-                  ? "已自动填充名称、标识并将版本号递增 +1，完善更新内容后即可提交审核。"
+                  ? refill.restored
+                    ? "已载入上次发布的完整配置并将版本号递增 +1，按需调整后即可提交审核。"
+                    : "已自动填充名称、标识并将版本号递增 +1，完善更新内容后即可提交审核。"
                   : refill.note
                     ? `上次未通过的理由：${refill.note}`
                     : "上次提交未通过，请按提示修改后重新提交。"}

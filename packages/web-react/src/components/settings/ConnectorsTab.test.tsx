@@ -2705,7 +2705,7 @@ describe('ConnectorsTab 承接 manage 审计（M-20 目录降级可见 · M-21 �
     )
 
     const notice = await screen.findByText(
-      '知识星球尚未安装到当前版本，请返回市场完成安装或更新后重试。',
+      '知识星球尚未安装到当前版本，请在当前插件商店中安装或更新后重试。',
     )
     expect(providerCard('知识星球')).toContainElement(notice)
     // 顶层只允许「整表读不到」:这里既没有 danger 提示,也没有为它挂的「去市场」按钮
@@ -3628,5 +3628,181 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
     expect(topNotice.closest("details")).toBeNull();
     expect(within(detail).getAllByText(/连接GitHub账号/)).toHaveLength(1);
     expect(consumed).toHaveBeenCalledTimes(1);
+  });
+
+  test("P1-3：自定义插件详情页点击「在开发者配置中编辑」直接打开对应服务的编辑弹窗", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const customSrv: RemoteMcpServerView = {
+      id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      name: "我的内网工具",
+      slug: "my-custom-tool",
+      url: "https://custom.example.com/mcp",
+      transport: "streamable-http",
+      authType: "bearer",
+      hasCredentials: true,
+      headerKeys: ["Authorization"],
+      enabled: true,
+      tools: [{ name: "ping", description: "测试连通性" }],
+      toolCount: 1,
+      lastProbedAt: "2026-12-05T12:00:00.000Z",
+      lastProbeError: null,
+      createdAt: "2026-12-05T12:00:00.000Z",
+      updatedAt: "2026-12-05T12:00:00.000Z",
+    };
+    const listSpy = vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [customSrv] });
+
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} layout="workspace" />
+        </ToastProvider>,
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: /^我的内网工具：/ }));
+      const detail = await screen.findByTestId("plugin-detail");
+      fireEvent.click(within(detail).getByRole("button", { name: "在开发者配置中编辑" }));
+
+      expect(await screen.findByTestId("plugin-developer-drawer")).toBeInTheDocument();
+      const modal = await screen.findByRole("dialog");
+      expect(within(modal).getByText(/编辑自定义插件：我的内网工具/)).toBeInTheDocument();
+      expect(within(modal).getByDisplayValue("https://custom.example.com/mcp")).toBeInTheDocument();
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  test("P1-4：公开免鉴权社区插件静默安装后不再误报「正在为你打开授权配置」且不弹授权弹窗", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    mockedSearchMarketplace.mockResolvedValue({
+      method: "all",
+      results: [
+        {
+          slug: "open-weather-feed",
+          kind: "connector",
+          name: "公开天气源",
+          description: "免鉴权公开天气查询插件",
+          tags: ["天气"],
+        },
+      ],
+    });
+    mockedGetMarketplaceDetail.mockResolvedValue({
+      slug: "open-weather-feed",
+      kind: "connector",
+      state: "active",
+      ownerUserId: "u1",
+      version: "1.0.0",
+      versionId: "v-weather-1",
+      name: "公开天气源",
+      description: "免鉴权公开天气查询插件",
+      tags: ["天气"],
+      artifactHash: "hash",
+      rawArtifact: "",
+      installCount: 10,
+      connectorContract: {
+        authMode: "none",
+        approvedOrigins: ["https://weather.example.com"],
+        actions: [{ id: "get_weather", effect: "read" }],
+      },
+    });
+    mockedInstallMarketplace.mockImplementation(async () => {
+      mockedDeclManagement.mockResolvedValue({
+        connectors: [
+          managementEntry({
+            slug: "open-weather-feed",
+            label: "公开天气源",
+            description: "免鉴权公开天气查询插件",
+            contract: declEntry({
+              versionId: 88,
+              slug: "open-weather-feed",
+              label: "公开天气源",
+              description: "免鉴权公开天气查询插件",
+              authMode: "none",
+              requiredBindSources: [],
+            }),
+          }),
+        ],
+        connections: [],
+      });
+      return {
+        ok: true,
+        slug: "open-weather-feed",
+        kind: "connector",
+        version: "1.0.0",
+        note: "installed",
+        installedDeps: 0,
+        installedCapabilities: [],
+        skippedOptional: [],
+        needsAuthorization: [],
+        ready: true,
+      };
+    });
+
+    render(
+      <ToastProvider>
+        <ConnectorsTab auth={auth} layout="workspace" />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "安装「公开天气源」" }));
+    expect(await screen.findByText("已安装「公开天气源」，可直接使用")).toBeInTheDocument();
+    expect(screen.queryByText(/正在为你打开授权配置/)).not.toBeInTheDocument();
+    expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  test("P1-4：autoAuthorizePluginSlug 覆盖预设 MCP（拉起 SimplePresetConnectModal）与社区插件（直接打开详情页）", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const listSpy = vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [] });
+    mockedSearchMarketplace.mockResolvedValue({
+      method: "all",
+      results: [
+        {
+          slug: "hubspot",
+          kind: "connector",
+          name: "HubSpot",
+          description: "CRM 联系人与商机查询",
+          tags: ["CRM"],
+        },
+      ],
+    });
+
+    try {
+      const consumed1 = vi.fn();
+      const view = render(
+        <ToastProvider>
+          <ConnectorsTab
+            auth={auth}
+            layout="workspace"
+            autoAuthorizePluginSlug="amap-maps"
+            onAutoAuthorizeConsumed={consumed1}
+          />
+        </ToastProvider>,
+      );
+
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText(/安装 高德地图/)).toBeInTheDocument();
+      expect(consumed1).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(/尚未安装到当前版本/)).not.toBeInTheDocument();
+      view.unmount();
+
+      const consumed2 = vi.fn();
+      render(
+        <ToastProvider>
+          <ConnectorsTab
+            auth={auth}
+            layout="workspace"
+            autoAuthorizePluginSlug="hubspot"
+            onAutoAuthorizeConsumed={consumed2}
+          />
+        </ToastProvider>,
+      );
+
+      const detail = await screen.findByTestId("plugin-detail");
+      expect(within(detail).getByRole("heading", { name: "HubSpot" })).toBeInTheDocument();
+      expect(consumed2).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(/尚未安装到当前版本/)).not.toBeInTheDocument();
+    } finally {
+      listSpy.mockRestore();
+    }
   });
 });

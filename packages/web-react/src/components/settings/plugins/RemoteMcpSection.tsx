@@ -31,12 +31,15 @@ import { errText } from "./shared";
 
 export interface RemoteMcpSectionProps {
   auth: AuthSession;
+  servers?: RemoteMcpServerView[];
   searchNeedle?: string;
   connectedOnly?: boolean;
   externalAddOpen?: boolean;
   onExternalAddOpenChange?: (open: boolean) => void;
   externalOpenApiOpen?: boolean;
   onExternalOpenApiOpenChange?: (open: boolean) => void;
+  externalEditingServerId?: string | null;
+  onExternalEditingServerConsumed?: () => void;
   onConnectorPublished?: () => void;
   onServersChange?: (servers: RemoteMcpServerView[]) => void;
 }
@@ -56,20 +59,30 @@ const PRESET_AUTH_LABEL: Record<RemoteMcpPresetAuthMode, string> = {
 
 export function RemoteMcpSection({
   auth,
+  servers: controlledServers,
   searchNeedle = "",
   connectedOnly = false,
   externalAddOpen,
   onExternalAddOpenChange,
   externalOpenApiOpen,
   onExternalOpenApiOpenChange,
+  externalEditingServerId,
+  onExternalEditingServerConsumed,
   onConnectorPublished,
   onServersChange,
 }: RemoteMcpSectionProps) {
   const toast = useToast();
   const [confirm, confirmEl] = useConfirm();
 
-  const [servers, setServers] = useState<RemoteMcpServerView[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [localServers, setLocalServers] = useState<RemoteMcpServerView[]>(
+    () => controlledServers ?? [],
+  );
+  const servers = controlledServers ?? localServers;
+  const serversRef = useRef(servers);
+  serversRef.current = servers;
+
+  const [loaded, setLoaded] = useState(() => controlledServers !== undefined);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [probingId, setProbingId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -80,29 +93,48 @@ export function RemoteMcpSection({
   const [presetCategory, setPresetCategory] = useState<RemoteMcpPresetCategory | "all">("all");
   const [openApiOpen, setOpenApiOpen] = useState(false);
 
+  const onServersChangeRef = useRef(onServersChange);
+  onServersChangeRef.current = onServersChange;
+
+  const applyServers = useCallback((next: RemoteMcpServerView[]) => {
+    setLocalServers(next);
+    onServersChangeRef.current?.(next);
+  }, []);
+
   const loadServers = useCallback(async () => {
+    setLoadError(null);
     try {
       const res = await remoteMcpApi.listServers(auth);
-      setServers(Array.isArray(res?.servers) ? res.servers : []);
-    } catch {
-      // Degrade silently if remote MCP API is unavailable so built-in plugins stay usable.
-      setServers([]);
-    } finally {
+      const next = Array.isArray(res?.servers) ? res.servers : [];
+      setLocalServers(next);
+      setLoaded(true);
+      onServersChangeRef.current?.(next);
+    } catch (e) {
+      // Preserve previously known servers on transient error instead of wiping parent store state.
+      setLoadError(errText(e, "自定义插件列表加载失败，请重试"));
       setLoaded(true);
     }
   }, [auth]);
-
-  const onServersChangeRef = useRef(onServersChange);
-  onServersChangeRef.current = onServersChange;
 
   useEffect(() => {
     void loadServers();
   }, [loadServers]);
 
+  const handledEditIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!loaded) return;
-    onServersChangeRef.current?.(servers);
-  }, [loaded, servers]);
+    if (!externalEditingServerId) {
+      handledEditIdRef.current = null;
+      return;
+    }
+    if (handledEditIdRef.current === externalEditingServerId) return;
+    const target = servers.find((s) => s.id === externalEditingServerId);
+    if (!target) return;
+    handledEditIdRef.current = externalEditingServerId;
+    setEditing(target);
+    setSelectedPreset(null);
+    setModalOpen(true);
+    onExternalEditingServerConsumed?.();
+  }, [externalEditingServerId, servers, onExternalEditingServerConsumed]);
 
   useEffect(() => {
     if (externalAddOpen) {
@@ -133,17 +165,23 @@ export function RemoteMcpSection({
   const handleToggleEnabled = async (srv: RemoteMcpServerView, nextEnabled: boolean) => {
     if (togglingId === srv.id) return;
     setTogglingId(srv.id);
-    setServers((prev) =>
-      prev.map((item) => (item.id === srv.id ? { ...item, enabled: nextEnabled } : item)),
+    applyServers(
+      serversRef.current.map((item) =>
+        item.id === srv.id ? { ...item, enabled: nextEnabled } : item,
+      ),
     );
     try {
       const res = await remoteMcpApi.updateServer(auth, srv.id, { enabled: nextEnabled });
-      setServers((prev) => prev.map((item) => (item.id === srv.id ? res.server : item)));
-    } catch (e) {
-      setServers((prev) =>
-        prev.map((item) => (item.id === srv.id ? { ...item, enabled: srv.enabled } : item)),
+      applyServers(
+        serversRef.current.map((item) => (item.id === srv.id ? res.server : item)),
       );
-      toast(errText(e, "更新 MCP 服务状态失败"), "error");
+    } catch (e) {
+      applyServers(
+        serversRef.current.map((item) =>
+          item.id === srv.id ? { ...item, enabled: srv.enabled } : item,
+        ),
+      );
+      toast(errText(e, "更新插件状态失败"), "error");
     } finally {
       setTogglingId(null);
     }
@@ -154,7 +192,9 @@ export function RemoteMcpSection({
     setProbingId(srv.id);
     try {
       const res = await remoteMcpApi.probeServer(auth, srv.id);
-      setServers((prev) => prev.map((item) => (item.id === srv.id ? res.server : item)));
+      applyServers(
+        serversRef.current.map((item) => (item.id === srv.id ? res.server : item)),
+      );
       toast(`「${srv.name}」连接正常，发现 ${res.probe.tools.length} 个工具`, "success");
     } catch (e) {
       toast(errText(e, `重测「${srv.name}」失败`), "error");
@@ -166,7 +206,7 @@ export function RemoteMcpSection({
 
   const handleDelete = async (srv: RemoteMcpServerView) => {
     const choice = await confirm({
-      title: `删除 MCP 服务「${srv.name}」？`,
+      title: `删除自定义插件「${srv.name}」？`,
       body: "删除后将立即清除服务端加密凭据与工具缓存，无法撤销。",
       confirmText: "删除",
       danger: true,
@@ -174,10 +214,10 @@ export function RemoteMcpSection({
     if (!choice) return;
     try {
       await remoteMcpApi.deleteServer(auth, srv.id);
-      setServers((prev) => prev.filter((item) => item.id !== srv.id));
+      applyServers(serversRef.current.filter((item) => item.id !== srv.id));
       toast(`已删除「${srv.name}」`, "success");
     } catch (e) {
-      toast(errText(e, "删除 MCP 服务失败"), "error");
+      toast(errText(e, "删除自定义插件失败"), "error");
     }
   };
 
@@ -205,7 +245,7 @@ export function RemoteMcpSection({
   return (
     <section
       data-testid="remote-mcp-section"
-      aria-label="自定义 MCP 服务（Remote MCP）"
+      aria-label="自定义插件（MCP）"
       className="rounded-2xl border border-border bg-surface p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -213,7 +253,7 @@ export function RemoteMcpSection({
           <div className="flex items-center gap-2">
             <Server size={16} className="shrink-0 text-accent" aria-hidden="true" />
             <h3 className="text-section font-semibold text-fg">
-              自定义 MCP 服务（Remote MCP）
+              自定义插件（MCP）
             </h3>
             {servers.length > 0 && (
               <Badge tone="neutral" size="sm">
@@ -251,6 +291,22 @@ export function RemoteMcpSection({
           </Button>
         </div>
       </div>
+
+      {loadError && (
+        <Alert
+          tone="warning"
+          density="compact"
+          className="mt-3"
+          data-testid="remote-mcp-load-error"
+          action={
+            <Button size="sm" variant="secondary" onClick={() => void loadServers()}>
+              重试
+            </Button>
+          }
+        >
+          加载失败：{loadError}
+        </Alert>
+      )}
 
       {loaded && visibleServers.length > 0 && (
         <ul
@@ -391,11 +447,11 @@ export function RemoteMcpSection({
         </ul>
       )}
 
-      {loaded && servers.length === 0 && !needle && (
+      {loaded && servers.length === 0 && !needle && !loadError && (
         <div className="mt-3 rounded-xl border border-dashed border-border/80 px-3.5 py-3 text-meta text-muted">
           {connectedOnly
-            ? "尚未接入自定义 Remote MCP 服务。可切换到全部插件查看国内快捷模板，或点击右上角「+ 添加 MCP 服务」/「导入 OpenAPI」。"
-            : "尚未添加自定义 Remote MCP 服务。可直接从下方国内快捷模板一键接入，或点击右上角「+ 添加 MCP 服务」自定义挂载 /「导入 OpenAPI」生成插件蓝图。"}
+            ? "尚未接入自定义插件（MCP）。可切换到全部插件查看国内快捷模板，或点击右上角「+ 添加 MCP 服务」/「导入 OpenAPI」。"
+            : "尚未添加自定义插件（MCP）。可直接从下方国内快捷模板一键接入，或点击右上角「+ 添加 MCP 服务」自定义挂载 /「导入 OpenAPI」生成插件配置。"}
         </div>
       )}
 
@@ -525,13 +581,12 @@ export function RemoteMcpSection({
         preset={selectedPreset}
         onClose={closeMcpModal}
         onSaved={(saved) => {
-          setServers((prev) => {
-            const exists = prev.some((s) => s.id === saved.id);
-            return exists
-              ? prev.map((s) => (s.id === saved.id ? saved : s))
-              : [saved, ...prev];
-          });
-          toast(editing ? `已更新「${saved.name}」` : `已添加 MCP 服务「${saved.name}」`, "success");
+          const current = serversRef.current;
+          const exists = current.some((s) => s.id === saved.id);
+          applyServers(
+            exists ? current.map((s) => (s.id === saved.id ? saved : s)) : [saved, ...current],
+          );
+          toast(editing ? `已更新「${saved.name}」` : `已添加自定义插件「${saved.name}」`, "success");
         }}
       />
 

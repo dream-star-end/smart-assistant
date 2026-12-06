@@ -1,6 +1,55 @@
-import type { ReactNode } from "react";
+import { ArrowLeft } from "lucide-react";
+import { type ReactNode, createContext, isValidElement, useContext } from "react";
 import { cn } from "../../lib/utils";
 import { WorkspaceShellHeader } from "./WorkspaceShellHeader";
+
+export type WorkspaceBackToChatContextValue = {
+  onBackToChat: () => void;
+  hasActiveSession?: boolean;
+} | null;
+
+/**
+ * 6 大工作台统一「返回对话」出口上下文（A-P1-3）：
+ * 由 AppSecondaryRoutes 统一注入，WorkspacePageShell 在侧栏折叠、移动端或存在活跃会话时
+ * 于顶栏左侧呈现克制的「← 返回对话」按钮；若页面自身已渲染返回按钮（如 LibraryWorkspaceView
+ * 或详情子页的返回列表按钮）则自动跳过，避免重复渲染。
+ */
+export const WorkspaceBackToChatContext = createContext<WorkspaceBackToChatContextValue>(null);
+
+function hasEmbeddedBackControl(node: ReactNode, depth = 0): boolean {
+  if (
+    depth > 5 ||
+    node == null ||
+    typeof node === "boolean" ||
+    typeof node === "string" ||
+    typeof node === "number"
+  ) {
+    return false;
+  }
+  if (Array.isArray(node)) {
+    return node.some((child) => hasEmbeddedBackControl(child, depth + 1));
+  }
+  if (!isValidElement(node)) return false;
+  if (node.type === ArrowLeft) return true;
+  const props = node.props as Record<string, unknown> | undefined;
+  if (!props) return false;
+  const ariaLabel = typeof props["aria-label"] === "string" ? props["aria-label"] : "";
+  const title = typeof props.title === "string" ? props.title : "";
+  const testId = typeof props["data-testid"] === "string" ? props["data-testid"] : "";
+  if (
+    ariaLabel.includes("返回") ||
+    title.includes("返回") ||
+    testId.endsWith("-back") ||
+    testId === "workspace-back-to-chat" ||
+    typeof props.onBackToChat === "function"
+  ) {
+    return true;
+  }
+  if ("children" in props && props.children != null) {
+    return hasEmbeddedBackControl(props.children as ReactNode, depth + 1);
+  }
+  return false;
+}
 
 export type WorkspaceCanvasWidth = "wide" | "reading" | "narrow" | "full";
 
@@ -19,6 +68,8 @@ export interface WorkspacePageShellProps {
   headerLeft?: ReactNode;
   /** 顶栏右侧动作区（搜索框、筛选、主操作按钮、更多菜单、帮助等）。 */
   headerRight?: ReactNode;
+  /** 可选：显式「返回对话」回调（优先于 WorkspaceBackToChatContext）。 */
+  onBackToChat?: () => void;
   /** 紧贴顶栏下方的二级通栏（如任务面板底线页签条、或移动端搜索条）。 */
   subHeader?: ReactNode;
   onOpenMobileNav?: () => void;
@@ -54,6 +105,7 @@ export function WorkspacePageShell({
   count,
   headerLeft,
   headerRight,
+  onBackToChat,
   subHeader,
   onOpenMobileNav,
   mobileNavLabel,
@@ -75,6 +127,13 @@ export function WorkspacePageShell({
   "data-product-entry-scope": productEntryScope,
   children,
 }: WorkspacePageShellProps) {
+  const backCtx = useContext(WorkspaceBackToChatContext);
+  const effectiveBackToChat = onBackToChat ?? backCtx?.onBackToChat;
+  const pageAlreadyHasBackControl =
+    hasEmbeddedBackControl(title) || hasEmbeddedBackControl(headerLeft);
+  const showBackToChat = Boolean(effectiveBackToChat) && !pageAlreadyHasBackControl;
+  const showBackOnDesktop = Boolean(onBackToChat || sidebarCollapsed || backCtx?.hasActiveSession);
+
   return (
     <div
       data-testid={testId}
@@ -94,6 +153,23 @@ export function WorkspacePageShell({
         contentClassName={cn("gap-x-3", headerContentClassName)}
         data-product-entry-scope={productEntryScope}
       >
+        {showBackToChat && effectiveBackToChat && (
+          <button
+            type="button"
+            data-product-control
+            data-testid="workspace-back-to-chat"
+            onClick={effectiveBackToChat}
+            aria-label="返回对话"
+            title="返回对话"
+            className={cn(
+              "oc-btn-tactile inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-meta font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+              !showBackOnDesktop && "md:hidden",
+            )}
+          >
+            <ArrowLeft size={15} strokeWidth={1.75} aria-hidden="true" />
+            <span className="hidden sm:inline">返回对话</span>
+          </button>
+        )}
         {(title != null || count != null) && (
           <div className="flex min-w-0 items-center gap-2">
             {typeof title === "string" ? (

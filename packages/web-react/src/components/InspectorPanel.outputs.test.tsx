@@ -272,8 +272,8 @@ describe("产出页", () => {
       );
       await outputsReady();
       // 侧栏宽 420px 时，1280px 视口上限严格收敛到 440px，不挤压中间对话
-      expect(screen.getByRole("separator", { name: "调整工作台宽度" })).toHaveAttribute("aria-valuemax", "440");
-      expect(screen.getByRole("separator", { name: "调整工作台宽度" })).toHaveAttribute("aria-valuenow", "440");
+      expect(screen.getByRole("separator", { name: "调整会话工作区宽度" })).toHaveAttribute("aria-valuemax", "440");
+      expect(screen.getByRole("separator", { name: "调整会话工作区宽度" })).toHaveAttribute("aria-valuenow", "440");
       expect(screen.getByRole("complementary")).toHaveStyle({ width: "440px", maxWidth: "440px" });
 
       // 侧栏折叠（sidebarWidth=0）后，放开上限到 793px，width=700px 立即恢复
@@ -286,8 +286,8 @@ describe("产出页", () => {
           onClose={() => {}}
         />,
       );
-      expect(screen.getByRole("separator", { name: "调整工作台宽度" })).toHaveAttribute("aria-valuemax", "793");
-      expect(screen.getByRole("separator", { name: "调整工作台宽度" })).toHaveAttribute("aria-valuenow", "700");
+      expect(screen.getByRole("separator", { name: "调整会话工作区宽度" })).toHaveAttribute("aria-valuemax", "793");
+      expect(screen.getByRole("separator", { name: "调整会话工作区宽度" })).toHaveAttribute("aria-valuenow", "700");
       expect(screen.getByRole("complementary")).toHaveStyle({ width: "700px", maxWidth: "793px" });
 
       fireEvent.click(screen.getByTestId("pane-fullscreen-toggle"));
@@ -482,7 +482,7 @@ describe("产出页", () => {
     await outputsReady();
 
     // 顶栏采用全站统一底线 Tab 原语，无厚重套盒
-    const tablist = screen.getByRole("tablist", { name: "工作台分区" });
+    const tablist = screen.getByRole("tablist", { name: "会话工作区分区" });
     expect(tablist).toHaveAttribute("data-tabs-variant", "underline");
     const outputsTab = screen.getByRole("tab", { name: "产出" });
     expect(outputsTab).toHaveAttribute("data-active", "true");

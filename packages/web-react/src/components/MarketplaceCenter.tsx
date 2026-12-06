@@ -1,4 +1,14 @@
-import { CheckCircle2, LogIn, Settings2, TriangleAlert, Upload } from "lucide-react";
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  LogIn,
+  Plug,
+  Settings2,
+  Sparkles,
+  TriangleAlert,
+  Upload,
+  Wrench,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { marketplaceArtifactKind } from "../lib/marketplace";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../lib/productCapabilities";
@@ -21,7 +31,15 @@ export type MarketplaceKind = "skill" | "agent" | "connector";
 
 function artifactLabel(item: Pick<MarketplaceMyPublish, "kind" | "artifactKind">): string {
   const kind = marketplaceArtifactKind(item);
-  return kind === "plugin" ? "插件" : kind === "agent" ? "智能体" : "技能";
+  return kind === "plugin" ? "插件" : kind === "agent" ? "专家" : "技能";
+}
+
+function navigateWorkspacePath(path: "/experts" | "/skills" | "/plugins") {
+  if (typeof window === "undefined") return;
+  if (window.location.pathname !== path) {
+    window.history.pushState({}, "", path);
+  }
+  window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
 /** Tabs 的 id 前缀:tab ↔ 面板的 aria 关联(aria-controls / aria-labelledby)由它派生。 */
@@ -34,6 +52,8 @@ function useMarketplaceShellState({
   isAdmin,
   initialBrowseKind,
   onTabChange,
+  hideBrowseTab = false,
+  onOpenStandaloneWorkspace,
 }: {
   enabled: boolean;
   tab: MarketplaceTab;
@@ -41,15 +61,20 @@ function useMarketplaceShellState({
   isAdmin: boolean;
   initialBrowseKind: MarketplaceKind;
   onTabChange: (t: MarketplaceTab) => void;
+  hideBrowseTab?: boolean;
+  onOpenStandaloneWorkspace?: (target: "experts" | "skills" | "plugins") => void;
 }) {
   const tabs: { value: MarketplaceTab; label: string; featureId?: ProductFeatureId }[] = [
-    { value: "browse", label: "发现", featureId: PRODUCT_CAPABILITIES.marketplace.id },
+    ...(hideBrowseTab
+      ? []
+      : [{ value: "browse" as const, label: "发现", featureId: PRODUCT_CAPABILITIES.marketplace.id }]),
     { value: "installed", label: "已安装", featureId: PRODUCT_CAPABILITIES.marketplace.id },
     { value: "publish", label: "发布", featureId: PRODUCT_CAPABILITIES.publish.id },
     ...(isAdmin ? [{ value: "review" as const, label: "审核" }] : []),
   ];
-  // admin 关闭时若停在 review，回落到 browse。
-  const safeTab: MarketplaceTab = tab === "review" && !isAdmin ? "browse" : tab;
+  // admin 关闭时若停在 review，在独立工坊模式回落到 installed，旧弹窗模式回落到 browse。
+  const safeTab: MarketplaceTab =
+    tab === "review" && !isAdmin ? (hideBrowseTab ? "installed" : "browse") : tab;
 
   const [browseKind, setBrowseKind] = useState<MarketplaceKind>(initialBrowseKind);
   const [browseRevision, setBrowseRevision] = useState(0);
@@ -76,7 +101,7 @@ function useMarketplaceShellState({
     onChange: onCatalogRevision,
   });
 
-  // when (re)opened or requested kind changes, honor the requested category (e.g. opened to 智能体)
+  // when (re)opened or requested kind changes, honor the requested category (e.g. opened to 专家)
   useEffect(() => {
     if (enabled) setBrowseKind(initialBrowseKind);
     else {
@@ -86,9 +111,19 @@ function useMarketplaceShellState({
   }, [enabled, initialBrowseKind]);
 
   const openApprovedPublish = (transition: MarketplacePublishTransition) => {
+    setPublishNotices((notices) => notices.slice(1));
+    if (hideBrowseTab && onOpenStandaloneWorkspace) {
+      const target =
+        transition.publish.kind === "agent"
+          ? "experts"
+          : transition.publish.kind === "connector"
+            ? "plugins"
+            : "skills";
+      onOpenStandaloneWorkspace(target);
+      return;
+    }
     setBrowseKind(transition.publish.kind);
     setBrowseFocus({ slug: transition.publish.slug, nonce: Date.now() });
-    setPublishNotices((notices) => notices.slice(1));
     onTabChange("browse");
   };
 
@@ -189,6 +224,94 @@ function MarketplacePublishNoticeBar({
   );
 }
 
+function MarketplaceBrowseRedirectPanel({
+  onOpenStandaloneWorkspace,
+  onTabChange,
+}: {
+  onOpenStandaloneWorkspace: (target: "experts" | "skills" | "plugins") => void;
+  onTabChange: (t: MarketplaceTab) => void;
+}) {
+  const destinations: ReadonlyArray<{
+    target: "experts" | "skills" | "plugins";
+    path: string;
+    title: string;
+    description: string;
+    icon: typeof Sparkles;
+  }> = [
+    {
+      target: "experts",
+      path: "/experts",
+      title: "探索专家",
+      description: "浏览官方与社区领域专家、专家团，一键召唤进入对话。",
+      icon: Sparkles,
+    },
+    {
+      target: "skills",
+      path: "/skills",
+      title: "探索技能",
+      description: "发现并管理可复用专业技能与评测模板。",
+      icon: Wrench,
+    },
+    {
+      target: "plugins",
+      path: "/plugins",
+      title: "探索插件",
+      description: "连接外部工具与服务并统一管理账号授权。",
+      icon: Plug,
+    },
+  ];
+
+  return (
+    <div
+      data-testid="marketplace-browse-redirect"
+      className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-8 sm:px-6"
+    >
+      <div className="flex flex-col gap-1.5">
+        <h2 className="text-title font-semibold tracking-tight text-fg">
+          能力发现已升级为三个独立工作区
+        </h2>
+        <p className="text-meta leading-relaxed text-muted">
+          为了避免双套浏览体验割裂，专家、技能与插件的发现已迁至侧栏独立工作区；本页专注承载「已安装管理」与「社区发布工坊」。
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {destinations.map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.target}
+              type="button"
+              data-testid={`marketplace-redirect-${item.target}`}
+              onClick={() => onOpenStandaloneWorkspace(item.target)}
+              className="oc-surface-card oc-surface-card-hover flex flex-col items-start gap-2.5 rounded-2xl p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span className="oc-icon-badge oc-icon-badge-accent size-9 rounded-xl" aria-hidden="true">
+                <Icon size={16} strokeWidth={1.85} />
+              </span>
+              <span className="flex w-full items-center justify-between gap-2">
+                <span className="text-section font-semibold text-fg">{item.title}</span>
+                <ArrowUpRight size={15} strokeWidth={1.85} aria-hidden="true" className="text-faint" />
+              </span>
+              <span className="text-caption leading-relaxed text-muted">{item.description}</span>
+              <span className="font-mono text-micro text-faint">{item.path}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <Button variant="secondary" size="sm" onClick={() => onTabChange("installed")}>
+          查看已安装能力
+        </Button>
+        <Button variant="primary" size="sm" onClick={() => onTabChange("publish")}>
+          前往发布工坊
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function MarketplaceTabPanelBody({
   auth,
   isAdmin,
@@ -206,6 +329,8 @@ function MarketplaceTabPanelBody({
   onRequireLogin,
   onTabChange,
   panelClassName,
+  hideBrowseTab = false,
+  onOpenStandaloneWorkspace,
 }: {
   auth: AuthSession | null;
   isAdmin: boolean;
@@ -223,12 +348,15 @@ function MarketplaceTabPanelBody({
   onRequireLogin?: () => void;
   onTabChange: (t: MarketplaceTab) => void;
   panelClassName?: string;
+  hideBrowseTab?: boolean;
+  onOpenStandaloneWorkspace?: (target: "experts" | "skills" | "plugins") => void;
 }) {
+  const isRedirectPanel = hideBrowseTab && safeTab === "browse";
   return (
     <div
       role="tabpanel"
       id={`${TAB_ID_BASE}-panel-${safeTab}`}
-      aria-labelledby={`${TAB_ID_BASE}-tab-${safeTab}`}
+      aria-labelledby={isRedirectPanel ? undefined : `${TAB_ID_BASE}-tab-${safeTab}`}
       className={panelClassName}
     >
       {!auth ? (
@@ -237,7 +365,7 @@ function MarketplaceTabPanelBody({
             <EmptyState
               icon={LogIn}
               title="登录后即可浏览市场"
-              hint="你安装的技能与智能体会跟随账号同步。"
+              hint="你安装的技能与专家会跟随账号同步。"
               action={
                 onRequireLogin ? (
                   <Button
@@ -257,26 +385,37 @@ function MarketplaceTabPanelBody({
         <>
           {safeTab === "browse" && (
             <div className="contents" data-product-feature={PRODUCT_CAPABILITIES.marketplace.id}>
-              <BrowsePanel
-                auth={auth}
-                kind={browseKind}
-                onKindChange={setBrowseKind}
-                revision={browseRevision}
-                focusRequest={browseFocus}
-                onFocusRequestConsumed={consumeBrowseFocus}
-                onAskAiInChat={onAskAiInChat}
-                onCreateInChat={onCreateInChat ? () => onCreateInChat(browseKind) : undefined}
-                onGoPublish={() => onTabChange("publish")}
-                onOpenConnectors={onOpenConnectors}
-                detailPresentation="sheet"
-              />
+              {hideBrowseTab && onOpenStandaloneWorkspace ? (
+                <MarketplaceBrowseRedirectPanel
+                  onOpenStandaloneWorkspace={onOpenStandaloneWorkspace}
+                  onTabChange={onTabChange}
+                />
+              ) : (
+                <BrowsePanel
+                  auth={auth}
+                  kind={browseKind}
+                  onKindChange={setBrowseKind}
+                  revision={browseRevision}
+                  focusRequest={browseFocus}
+                  onFocusRequestConsumed={consumeBrowseFocus}
+                  onAskAiInChat={onAskAiInChat}
+                  onCreateInChat={onCreateInChat ? () => onCreateInChat(browseKind) : undefined}
+                  onGoPublish={() => onTabChange("publish")}
+                  onOpenConnectors={onOpenConnectors}
+                  detailPresentation="sheet"
+                />
+              )}
             </div>
           )}
           {safeTab === "installed" && (
             <div className="contents" data-product-feature={PRODUCT_CAPABILITIES.marketplace.id}>
               <InstalledPanel
                 auth={auth}
-                onGoBrowse={() => onTabChange("browse")}
+                onGoBrowse={() =>
+                  hideBrowseTab && onOpenStandaloneWorkspace
+                    ? onOpenStandaloneWorkspace("experts")
+                    : onTabChange("browse")
+                }
                 onOpenConnectors={onOpenConnectors}
               />
             </div>
@@ -320,6 +459,8 @@ export interface MarketplaceWorkspaceViewProps {
   onAskAiInChat?: (text: string) => void;
   /** 安装连接器后跳到「插件与技能」完成账号绑定。 */
   onOpenConnectors?: (pluginSlug?: string) => void;
+  /** 顶栏快捷跳往「专家」独立工作区。 */
+  onOpenExperts?: () => void;
   /** 顶栏快捷跳往「插件与技能」工作区进行深度配置。 */
   onOpenPluginsSkills?: (tab?: "plugins" | "skills") => void;
   /** 未登录空态的「去登录」出口。 */
@@ -327,11 +468,10 @@ export interface MarketplaceWorkspaceViewProps {
 }
 
 /**
- * 能力市场独立全局工作区（`/market` | `/market/installed` | `/market/publish` | `/market/review`）：
- * - 统一 52px `WorkspacePageShell` 顶栏，左侧承载 2px 极简底线页签（`发现 | 已安装 | 发布 | 审核`），
- *   右侧提供快捷「插件与技能配置」与「发布能力」入口；
- * - 发布结果通知留在顶栏下方吸顶 `subHeader`，滚动内容区时不丢失；
- * - 发现画廊支持宽画布自适应网格（最高 `xl:grid-cols-4`），条目详情改为右侧滑出 `Sheet`，彻底消除弹窗套弹窗。
+ * 能力市场发布 / 已安装 / 审核工坊（`/market/installed` | `/market/publish` | `/market/review`）：
+ * - 统一 52px `WorkspacePageShell` 顶栏，左侧承载 2px 极简底线页签（`已安装 | 发布 | 审核`），
+ *   旧「发现（browse）」Tab 已收口至独立一级工作区（`/experts`、`/skills`、`/plugins`），消除双套浏览体验回流；
+ * - 发布结果通知留在顶栏下方吸顶 `subHeader`，滚动内容区时不丢失。
  */
 export function MarketplaceWorkspaceView({
   tab,
@@ -346,9 +486,26 @@ export function MarketplaceWorkspaceView({
   onCreateInChat,
   onAskAiInChat,
   onOpenConnectors,
+  onOpenExperts,
   onOpenPluginsSkills,
   onRequireLogin,
 }: MarketplaceWorkspaceViewProps) {
+  const handleOpenStandaloneWorkspace = useCallback(
+    (target: "experts" | "skills" | "plugins") => {
+      if (target === "experts") {
+        if (onOpenExperts) onOpenExperts();
+        else navigateWorkspacePath("/experts");
+        return;
+      }
+      if (onOpenPluginsSkills) {
+        onOpenPluginsSkills(target);
+      } else {
+        navigateWorkspacePath(target === "skills" ? "/skills" : "/plugins");
+      }
+    },
+    [onOpenExperts, onOpenPluginsSkills],
+  );
+
   const state = useMarketplaceShellState({
     enabled: true,
     tab,
@@ -356,6 +513,8 @@ export function MarketplaceWorkspaceView({
     isAdmin,
     initialBrowseKind,
     onTabChange,
+    hideBrowseTab: true,
+    onOpenStandaloneWorkspace: handleOpenStandaloneWorkspace,
   });
 
   const handleOpenPluginsConfig = () => {
@@ -461,6 +620,8 @@ export function MarketplaceWorkspaceView({
         onRequireLogin={onRequireLogin}
         onTabChange={onTabChange}
         panelClassName="marketplace-content min-h-0 flex-1"
+        hideBrowseTab
+        onOpenStandaloneWorkspace={handleOpenStandaloneWorkspace}
       />
     </WorkspacePageShell>
   );

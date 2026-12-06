@@ -12,8 +12,8 @@ import { sitesApi } from "../../lib/sitesApi";
 import type { AuthSession, UserSiteItem } from "../../lib/types";
 import { cn } from "../../lib/utils";
 
-const THUMBNAIL_PENDING_RETRY_DELAY_MS = 3000;
-const THUMBNAIL_PENDING_MAX_RETRIES = 2;
+/** 指数退避轮询间隔（2s → 3s → 5s → 8s，总覆盖 18s，大于后端 15s 截图超时） */
+export const THUMBNAIL_PENDING_RETRY_DELAYS_MS = [2000, 3000, 5000, 8000] as const;
 
 /**
  * 网站封面缩略图（零 iframe 开销）：
@@ -139,10 +139,14 @@ export function SitePreviewThumb({
     };
   }, [revokeOwnedUrl]);
 
-  const revKey =
-    thumbnailVersion !== undefined && thumbnailVersion !== ""
-      ? `${site.edgeRevision}-${thumbnailVersion}`
-      : String(site.edgeRevision);
+  const revParts = [String(site.edgeRevision)];
+  if (site.thumbnailUpdatedAt) {
+    revParts.push(site.thumbnailUpdatedAt);
+  }
+  if (thumbnailVersion !== undefined && thumbnailVersion !== "") {
+    revParts.push(String(thumbnailVersion));
+  }
+  const revKey = revParts.join("-");
 
   useEffect(() => {
     if (lastSlugRef.current !== site.slug) {
@@ -176,13 +180,14 @@ export function SitePreviewThumb({
           return;
         }
         if (result.status === "pending") {
-          if (attempt < THUMBNAIL_PENDING_MAX_RETRIES) {
+          const nextDelay = THUMBNAIL_PENDING_RETRY_DELAYS_MS[attempt];
+          if (nextDelay !== undefined) {
             retryTimer = setTimeout(() => {
               retryTimer = null;
               if (alive) {
                 void load(attempt + 1);
               }
-            }, THUMBNAIL_PENDING_RETRY_DELAY_MS);
+            }, nextDelay);
           }
           return;
         }

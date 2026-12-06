@@ -17,6 +17,8 @@ import {
 import { friendlyRiskFlags } from "../riskFlags";
 import {
   AGENT_ID,
+  AGENT_MODEL_AUTO_LABEL,
+  AGENT_MODEL_AUTO_VALUE,
   type AgentDraft,
   CONNECTOR_ID,
   type ConnectorDraft,
@@ -352,7 +354,7 @@ export function StepAgentContent({
         label="推荐模型"
         required
         htmlFor={AGENT_ID.model}
-        hint="用户安装智能体后将默认使用该模型运行。"
+        hint="用户安装专家后将默认使用该模型运行；选择「任意模型」则跟随用户当前会话选择。"
         error={
           modelsState === "error" ? (
             <>
@@ -368,20 +370,17 @@ export function StepAgentContent({
       >
         <Select
           id={AGENT_ID.model}
-          value={d.model}
+          value={d.model || AGENT_MODEL_AUTO_VALUE}
           onValueChange={(v) => draft.set({ model: v })}
-          disabled={modelsState !== "ready"}
-          placeholder={
-            modelsState === "loading"
-              ? "加载模型中…"
-              : modelsState === "error"
-                ? "加载失败"
-                : undefined
-          }
-          options={models.map((m) => ({
-            value: m.id,
-            label: typeof m.displayName === "string" && m.displayName ? m.displayName : m.id,
-          }))}
+          disabled={modelsState === "loading"}
+          placeholder={modelsState === "loading" ? "加载模型中…" : undefined}
+          options={[
+            { value: AGENT_MODEL_AUTO_VALUE, label: AGENT_MODEL_AUTO_LABEL },
+            ...models.map((m) => ({
+              value: m.id,
+              label: typeof m.displayName === "string" && m.displayName ? m.displayName : m.id,
+            })),
+          ]}
         />
       </Field>
 
@@ -449,7 +448,7 @@ export function StepAgentContent({
           </Alert>
         ) : installedCapabilities.length === 0 ? (
           <p className="oc-surface-recessed rounded-xl px-3.5 py-2.5 text-caption text-faint">
-            还没有可组合的市场能力 —— 先在「发现」安装技能或插件，也可以发布不带依赖的智能体。
+            还没有可组合的市场能力 —— 先在对应工作区安装技能或插件，也可以发布不带依赖的专家。
           </p>
         ) : (
           <div className="flex flex-wrap gap-1.5">
@@ -511,7 +510,7 @@ export function StepAgentContent({
         <Field
           label="人设与系统提示词（persona）"
           required
-          hint="定义智能体的角色定位、工作流与回复纪律。"
+          hint="定义专家的角色定位、工作流与回复纪律。"
           error={fieldErr(AGENT_ID.persona)}
         >
           <Textarea

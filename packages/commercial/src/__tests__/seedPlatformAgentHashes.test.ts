@@ -27,10 +27,10 @@ import {
 import { scanSkillArtifact } from '../marketplace/skillScanner.js'
 
 const PINNED: Record<string, string> = {
-  'office-assistant@1.0.3': '932778674a9a5579f16f3ead635d86db214d6970478d24c9e61157c1038bba1e',
-  'coding-assistant@1.0.5': 'c327ca5291da19a59293dd0fbbc6100603fe511c0be556dabb85c295d2a9c5c7',
-  'general-assistant@1.0.1': '396cc0515cae85f424992c650625c3dfdf1eec856e24e6888499643a94269c3b',
-  'research-assistant@1.0.3': '5871a75c342d5e6e8831b2a6abcae9fca864e5b9e4774fb1be85ff05b8ccc61a',
+  'office-assistant@1.0.4': '5f9b204ab05a2c92cc2cbbb60fa34c3fbba437c2e78c170d1bce7ac6b2a88918',
+  'coding-assistant@1.0.6': '24b5cefd936163a7c5b92973f212d3e14b9b996ffe49896bbfee5b3d42388f64',
+  'general-assistant@1.0.2': '0fd52ce670313fc6a05e830785d41a811385ad3740fc6713ad2a31efb697f32d',
+  'research-assistant@1.0.4': '85a08274b4d59ce7fcef12ee6b4503401afea1a82ff79d3e123dc34fa6356079',
 }
 
 function currentHashes(): Record<string, string> {
@@ -73,7 +73,7 @@ test('INC-20261011-GENERAL-ASSISTANT-STALE-MODEL: general-assistant does not pin
 test('OCV5-865: research-assistant binds flagship model, documents full research toolchain, and passes static scanner', () => {
   const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === 'research-assistant')
   assert.ok(def)
-  assert.equal(def.body.version, '1.0.3')
+  assert.equal(def.body.version, '1.0.4')
   assert.equal(def.body.model, DEFAULT_CODEX_ENGINE_MODEL)
   assert.notEqual(def.body.model, 'deepseek-v4-flash')
   const persona = String(def.body.persona ?? '')

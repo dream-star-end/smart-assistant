@@ -313,8 +313,9 @@ test("发布通知:留在滚动区外、多条时给剩余计数、可逐条关�
   expect(screen.queryByText("还有 1 条")).not.toBeInTheDocument();
 });
 
-test("MarketplaceWorkspaceView：使用统一 WorkspacePageShell 与顶栏底线 Tabs，无弹窗壳，保留 feature 契约", () => {
+test("MarketplaceWorkspaceView：作为发布/已安装/审核工坊，隐藏旧「发现」Tab 并将 browse 引导至独立工作区（P1-4）", () => {
   const onTabChange = vi.fn();
+  const onOpenExperts = vi.fn();
   const onOpenPluginsSkills = vi.fn();
   render(
     <MarketplaceWorkspaceView
@@ -322,6 +323,7 @@ test("MarketplaceWorkspaceView：使用统一 WorkspacePageShell 与顶栏底线
       auth={auth}
       isAdmin={false}
       onTabChange={onTabChange}
+      onOpenExperts={onOpenExperts}
       onOpenPluginsSkills={onOpenPluginsSkills}
     />,
   );
@@ -330,7 +332,9 @@ test("MarketplaceWorkspaceView：使用统一 WorkspacePageShell 与顶栏底线
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   const tablist = screen.getByRole("tablist", { name: "市场分区" });
   expect(tablist).toHaveAttribute("data-tabs-variant", "underline");
-  expect(screen.getByRole("tab", { name: "发现" })).toHaveAttribute(
+  // 旧「发现」Tab 已从独立工坊顶栏隐藏，杜绝双套浏览回流
+  expect(screen.queryByRole("tab", { name: "发现" })).not.toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "已安装" })).toHaveAttribute(
     "data-product-feature",
     "marketplace-discovery",
   );
@@ -339,17 +343,24 @@ test("MarketplaceWorkspaceView：使用统一 WorkspacePageShell 与顶栏底线
     "marketplace-publishing",
   );
   expect(screen.queryByRole("tab", { name: "审核" })).not.toBeInTheDocument();
-  expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "marketplace-tab-browse");
+  expect(screen.getByTestId("marketplace-browse-redirect")).toBeInTheDocument();
+  expect(screen.queryByTestId("browse-props")).not.toBeInTheDocument();
   expectAriaControlsResolvable();
 
-  fireEvent.click(screen.getByRole("button", { name: /插件与技能配置/ }));
+  fireEvent.click(screen.getByTestId("marketplace-redirect-experts"));
+  expect(onOpenExperts).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByTestId("marketplace-redirect-skills"));
   expect(onOpenPluginsSkills).toHaveBeenCalledWith("skills");
+
+  fireEvent.click(screen.getByTestId("marketplace-redirect-plugins"));
+  expect(onOpenPluginsSkills).toHaveBeenCalledWith("plugins");
 
   fireEvent.click(screen.getByRole("button", { name: "发布" }));
   expect(onTabChange).toHaveBeenCalledWith("publish");
 });
 
-test("MarketplaceWorkspaceView：非管理员访问 review 时安全回落到发现页；管理员可正常切换审核页", () => {
+test("MarketplaceWorkspaceView：非管理员访问 review 时安全回落到已安装页；管理员可正常切换审核页", () => {
   const { rerender } = render(
     <MarketplaceWorkspaceView
       tab="review"
@@ -359,7 +370,8 @@ test("MarketplaceWorkspaceView：非管理员访问 review 时安全回落到发
     />,
   );
   expect(screen.queryByRole("tab", { name: "审核" })).not.toBeInTheDocument();
-  expect(screen.getByTestId("browse-props")).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "已安装" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByText("installed")).toBeInTheDocument();
 
   rerender(
     <MarketplaceWorkspaceView
@@ -373,25 +385,40 @@ test("MarketplaceWorkspaceView：非管理员访问 review 时安全回落到发
   expect(screen.getByText("review")).toBeInTheDocument();
 });
 
-test("MarketplaceWorkspaceView：发布结果通知吸顶在顶栏下方（tabpanel 外），未登录态走 onRequireLogin", () => {
+test("MarketplaceWorkspaceView：发布结果通知使用「专家」术语且点击查看跳转对应独立工作区", () => {
+  const onOpenExperts = vi.fn();
   const onRequireLogin = vi.fn();
   const { rerender } = render(
     <MarketplaceWorkspaceView
-      tab="browse"
+      tab="publish"
       auth={auth}
       isAdmin={false}
       onTabChange={() => {}}
+      onOpenExperts={onOpenExperts}
       onRequireLogin={onRequireLogin}
     />,
   );
-  act(() => monitor.emit?.({ previousStatus: "pending", publish: publish("approved") }));
-  const noticeTitle = screen.getByText("插件已实时上架");
+  act(() =>
+    monitor.emit?.({
+      previousStatus: "pending",
+      publish: publish("approved", {
+        kind: "agent",
+        artifactKind: "agent",
+        slug: "legal-expert",
+        name: "法律顾问",
+      }),
+    }),
+  );
+  const noticeTitle = screen.getByText("专家已实时上架");
   expect(noticeTitle).toBeInTheDocument();
   expect(screen.getByRole("tabpanel")).not.toContainElement(noticeTitle);
 
+  fireEvent.click(screen.getByRole("button", { name: "在市场查看" }));
+  expect(onOpenExperts).toHaveBeenCalledTimes(1);
+
   rerender(
     <MarketplaceWorkspaceView
-      tab="browse"
+      tab="installed"
       auth={null}
       isAdmin={false}
       onTabChange={() => {}}

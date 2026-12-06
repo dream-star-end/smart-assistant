@@ -116,12 +116,12 @@ test('列表按 kind 分组;行内不再重复挂与分组同名的种类徽章,
     </TooltipProvider>,
   )
 
-  expect(await screen.findByText('智能体（1）')).toBeInTheDocument()
+  expect(await screen.findByText('专家（1）')).toBeInTheDocument()
   expect(screen.getByText('技能（1）')).toBeInTheDocument()
   expect(screen.getByText('插件（1）')).toBeInTheDocument()
-  // 分组标题已经说明了种类,行内那枚「技能」「智能体」「API 插件」徽章是重复信息
+  // 分组标题已经说明了种类,行内那枚「技能」「专家」「API 插件」徽章是重复信息
   expect(screen.queryByText('技能')).not.toBeInTheDocument()
-  expect(screen.queryByText('智能体')).not.toBeInTheDocument()
+  expect(screen.queryByText('专家')).not.toBeInTheDocument()
   expect(screen.queryByText('API 插件')).not.toBeInTheDocument()
   // slug 不再冒充"描述",改为 meta 行里的等宽小字
   for (const slug of ['research-helper', 'writer-agent', 'notion']) {
@@ -314,5 +314,5 @@ test('空态说清三类都没装', async () => {
       <InstalledPanel auth={auth} onGoBrowse={() => {}} />
     </TooltipProvider>,
   )
-  expect(await screen.findByText('还没有安装任何技能、智能体或插件')).toBeInTheDocument()
+  expect(await screen.findByText('还没有安装任何技能、专家或插件')).toBeInTheDocument()
 })

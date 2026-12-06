@@ -15,6 +15,7 @@ import {
   MoreHorizontal,
   Palette,
   PauseCircle,
+  RefreshCw,
   Search,
   Settings2,
   Sparkles,
@@ -482,7 +483,7 @@ export function SitesWorkspaceView({
   onCreateInChat: (prompt: string) => void;
   onSendToCurrentChat?: (prompt: string) => void;
   onEditSite: (site: UserSiteItem) => void;
-  onApplyLiveEdit?: (site: UserSiteItem, prompt: string) => void;
+  onApplyLiveEdit?: (site: UserSiteItem, livePrompt: string, opts?: { autoSend?: boolean }) => void;
   onOpenMobileNav?: () => void;
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
@@ -509,6 +510,9 @@ export function SitesWorkspaceView({
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [draftPrompt, setDraftPrompt] = useState("");
   const [copiedSiteId, setCopiedSiteId] = useState<string | null>(null);
+  const [refreshingThumbSlugs, setRefreshingThumbSlugs] = useState<Record<string, boolean>>({});
+  const refreshingThumbSlugsRef = useRef<Record<string, boolean>>({});
+  refreshingThumbSlugsRef.current = refreshingThumbSlugs;
 
   const [inviteToken, setInviteToken] = useState<string | null>(() => readSiteInviteParam());
   const [invitePreview, setInvitePreview] = useState<SiteInvitePreview | null>(null);
@@ -753,6 +757,46 @@ export function SitesWorkspaceView({
       window.open(targetUrl, "_blank", "noopener,noreferrer");
     },
     [baseDomain],
+  );
+
+  const handleRefreshSiteThumbnail = useCallback(
+    async (site: UserSiteItem) => {
+      const canEdit = (site.accessRole ?? "owner") !== "viewer";
+      if (!canEdit || site.visibility === "disabled") return;
+      if (refreshingThumbSlugsRef.current[site.slug]) return;
+      const originIdentity = authIdentityRef.current;
+      const targetSlug = site.slug;
+      setRefreshingThumbSlugs((cur) => ({ ...cur, [targetSlug]: true }));
+      try {
+        const res = await sitesApi.refreshSiteThumbnail(auth, targetSlug);
+        if (authIdentityRef.current !== originIdentity) return;
+        const nextCapturedAt = res.capturedAt || new Date().toISOString();
+        setSummary((cur) =>
+          cur
+            ? {
+                ...cur,
+                sites: cur.sites.map((s) =>
+                  s.slug === targetSlug
+                    ? { ...s, hasThumbnail: true, thumbnailUpdatedAt: nextCapturedAt }
+                    : s,
+                ),
+              }
+            : cur,
+        );
+        toast("网站封面已刷新", "success");
+      } catch (e) {
+        if (authIdentityRef.current !== originIdentity) return;
+        toast(apiErrorMessage(e, "刷新网站封面失败"), "error");
+      } finally {
+        setRefreshingThumbSlugs((cur) => {
+          if (!cur[targetSlug]) return cur;
+          const next = { ...cur };
+          delete next[targetSlug];
+          return next;
+        });
+      }
+    },
+    [auth, toast],
   );
 
   void updateAvailable;
@@ -1113,6 +1157,12 @@ export function SitesWorkspaceView({
                         onVisit={() => handleVisitSite(site)}
                         onCopyUrl={() => void handleCopySiteUrl(site)}
                         onManage={() => onSelectSlug(site.slug)}
+                        onRefresh={
+                          canEdit && !isDisabled
+                            ? () => void handleRefreshSiteThumbnail(site)
+                            : undefined
+                        }
+                        refreshing={Boolean(refreshingThumbSlugs[site.slug])}
                       />
 
                       <div className="space-y-1.5 px-3.5 py-3">
@@ -1157,6 +1207,21 @@ export function SitesWorkspaceView({
                                 <DropdownMenuItem onSelect={() => onEditSite(site)}>
                                   <MessageSquare size={14} aria-hidden="true" />
                                   <span>对话修改</span>
+                                </DropdownMenuItem>
+                              )}
+                              {canEdit && !isDisabled && (
+                                <DropdownMenuItem
+                                  disabled={Boolean(refreshingThumbSlugs[site.slug])}
+                                  onSelect={() => void handleRefreshSiteThumbnail(site)}
+                                >
+                                  <RefreshCw
+                                    size={14}
+                                    aria-hidden="true"
+                                    className={cn(
+                                      refreshingThumbSlugs[site.slug] && "animate-spin",
+                                    )}
+                                  />
+                                  <span>刷新封面</span>
                                 </DropdownMenuItem>
                               )}
                               <DropdownMenuSeparator />
@@ -1206,7 +1271,9 @@ export function SitesWorkspaceView({
                 <div className="divide-y divide-border/60">
                   {filtered.map((site) => {
                     const isDisabled = site.visibility === "disabled";
+                    const canEdit = (site.accessRole ?? "owner") !== "viewer";
                     const isCopied = copiedSiteId === site.id;
+                    const isRefreshingThumb = Boolean(refreshingThumbSlugs[site.slug]);
                     const isShared = (site.accessRole ?? "owner") !== "owner";
                     const hostLabel = site.customDomain || `${site.slug}.${baseDomain}`;
                     const updatedLabel = formatUpdatedLabel(site.updatedAt);
@@ -1261,6 +1328,24 @@ export function SitesWorkspaceView({
                         </div>
 
                         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                          {canEdit && !isDisabled && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={isRefreshingThumb}
+                              aria-label={`刷新封面：${site.title}`}
+                              title={isRefreshingThumb ? "正在刷新封面…" : "刷新封面"}
+                              onClick={() => void handleRefreshSiteThumbnail(site)}
+                              className="gap-1 px-2.5 text-caption"
+                            >
+                              <RefreshCw
+                                size={12}
+                                aria-hidden="true"
+                                className={cn(isRefreshingThumb && "animate-spin")}
+                              />
+                              刷新封面
+                            </Button>
+                          )}
                           {!isDisabled && (
                             <Button
                               variant="secondary"

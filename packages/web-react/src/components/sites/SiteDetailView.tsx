@@ -38,20 +38,27 @@ import {
 } from "../ui";
 import type { SiteAdvancedSection } from "./SiteAdvancedTab";
 import { SiteAnalyticsTab } from "./SiteAnalyticsTab";
+import { SiteDatabaseTab } from "./SiteDatabaseTab";
 import { SiteLiveEditModal } from "./SiteLiveEditModal";
 import { SiteOverviewTab } from "./SiteOverviewTab";
 import { SitePreviewThumb } from "./SitePreviewThumb";
 import { SiteSettingsTab, sharingLabel } from "./SiteSettingsTab";
 import { SiteShareTab, roleLabel } from "./SiteShareTab";
 
-export type SiteDetailTab = "overview" | "analytics" | "share" | "settings";
+export type SiteDetailTab = "overview" | "data" | "analytics" | "share" | "settings";
 
-const DETAIL_TABS: TabItem[] = [
-  { value: "overview", label: "概览" },
-  { value: "analytics", label: "访问数据" },
-  { value: "share", label: "协作者" },
-  { value: "settings", label: "设置" },
-];
+function buildDetailTabs(showDataTab: boolean): TabItem[] {
+  const tabs: TabItem[] = [{ value: "overview", label: "概览" }];
+  if (showDataTab) {
+    tabs.push({ value: "data", label: "数据" });
+  }
+  tabs.push(
+    { value: "analytics", label: "访问数据" },
+    { value: "share", label: "协作者" },
+    { value: "settings", label: "设置" },
+  );
+  return tabs;
+}
 
 function resolveSiteHostDisplay(site: SiteItem | null, slug: string, baseDomain: string) {
   const verifiedCustomDomain =
@@ -85,6 +92,7 @@ type SiteDetailActivePanelProps = {
   onAskAgent: (prompt: string) => void;
   onOpenLiveEdit: () => void;
   onNavigateTab: (tab: SiteDetailTab) => void;
+  onHasDbTablesChange: (hasTables: boolean) => void;
 };
 
 function SiteDetailActivePanel({
@@ -107,6 +115,7 @@ function SiteDetailActivePanel({
   onAskAgent,
   onOpenLiveEdit,
   onNavigateTab,
+  onHasDbTablesChange,
 }: SiteDetailActivePanelProps) {
   if (tab === "overview") {
     return (
@@ -120,6 +129,19 @@ function SiteDetailActivePanel({
         onOpenLiveEdit={onOpenLiveEdit}
         onNavigateTab={(next) => onNavigateTab(next)}
         onSiteUpdated={onSiteUpdated}
+        onHasDbTablesChange={onHasDbTablesChange}
+      />
+    );
+  }
+  if (tab === "data") {
+    return (
+      <SiteDatabaseTab
+        key={site.slug}
+        auth={auth}
+        slug={site.slug}
+        site={site}
+        canEdit={canEdit}
+        onAskAgent={onAskAgent}
       />
     );
   }
@@ -172,7 +194,7 @@ export type SiteDetailViewProps = {
   baseDomain: string;
   onBack: () => void;
   onEditSite: (site: UserSiteItem) => void;
-  onApplyLiveEdit?: (site: UserSiteItem, prompt: string) => void;
+  onApplyLiveEdit?: (site: UserSiteItem, prompt: string, opts?: { autoSend?: boolean }) => void;
   onSiteUpdated: (site: UserSiteItem) => void;
   onSiteRenamed: (oldSlug: string, updated: UserSiteItem) => void;
   onSiteDeleted: (slug: string) => void;
@@ -216,6 +238,9 @@ export function SiteDetailView({
   const [thumbVersion, setThumbVersion] = useState(0);
   const [refreshingThumb, setRefreshingThumb] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [hasDbTables, setHasDbTables] = useState(false);
+  const siteRef = useRef<SiteItem | null>(site);
+  siteRef.current = site;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -233,6 +258,7 @@ export function SiteDetailView({
     setThumbVersion(0);
     setRefreshingThumb(false);
     setCopiedUrl(false);
+    setHasDbTables(false);
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
@@ -278,10 +304,14 @@ export function SiteDetailView({
   const accessRole = site?.accessRole ?? "owner";
   const canEdit = accessRole === "owner" || accessRole === "editor";
 
-  const triggerAgentPrompt = (prompt: string) => {
+  const triggerAgentPrompt = (prompt: string, opts?: { autoSend?: boolean }) => {
     if (!site) return;
     if (onApplyLiveEdit) {
-      onApplyLiveEdit(site, prompt);
+      if (opts !== undefined) {
+        onApplyLiveEdit(site, prompt, opts);
+      } else {
+        onApplyLiveEdit(site, prompt);
+      }
     } else {
       onEditSite(site);
     }
@@ -304,16 +334,22 @@ export function SiteDetailView({
       return;
     }
     const targetSlug = site.slug;
+    const baseSite = site;
     setRefreshingThumb(true);
     try {
       const res = await sitesApi.refreshSiteThumbnail(auth, targetSlug);
+      const nextCapturedAt = res.capturedAt || new Date().toISOString();
+      const latestSite =
+        siteRef.current && siteRef.current.slug === targetSlug ? siteRef.current : baseSite;
+      const updatedSite: SiteItem = {
+        ...latestSite,
+        hasThumbnail: true,
+        thumbnailUpdatedAt: nextCapturedAt,
+      };
+      onSiteUpdated(updatedSite);
       if (!mountedRef.current) return;
       setThumbVersion((v) => v + 1);
-      setSite((cur) =>
-        cur && cur.slug === targetSlug
-          ? { ...cur, hasThumbnail: true, thumbnailUpdatedAt: res.capturedAt }
-          : cur,
-      );
+      setSite((cur) => (cur && cur.slug === targetSlug ? updatedSite : cur));
       toast("网站封面已刷新", "success");
     } catch (e) {
       if (!mountedRef.current) return;
@@ -344,6 +380,10 @@ export function SiteDetailView({
         ? "attention"
         : "idle";
   const updatedTimestamp = site?.lastPublishedAt ?? site?.updatedAt ?? null;
+
+  const showDataTab = Boolean(site?.hasServerApi || hasDbTables);
+  const detailTabs = buildDetailTabs(showDataTab);
+  const effectiveTab: SiteDetailTab = tab === "data" && !showDataTab ? "overview" : tab;
 
   return (
     <WorkspacePageShell
@@ -615,18 +655,18 @@ export function SiteDetailView({
             size="md"
             idBase="site-detail"
             aria-label="网站详情标签页"
-            value={tab}
+            value={effectiveTab}
             onValueChange={(next) => setTab(next as SiteDetailTab)}
-            items={DETAIL_TABS}
+            items={detailTabs}
           />
 
           <div
             role="tabpanel"
-            id={`site-detail-panel-${tab}`}
-            aria-labelledby={`site-detail-tab-${tab}`}
+            id={`site-detail-panel-${effectiveTab}`}
+            aria-labelledby={`site-detail-tab-${effectiveTab}`}
           >
             <SiteDetailActivePanel
-              tab={tab}
+              tab={effectiveTab}
               auth={auth}
               site={site}
               baseDomain={baseDomain}
@@ -638,25 +678,29 @@ export function SiteDetailView({
               onDeveloperDrawerOpenChange={setDeveloperDrawerOpen}
               onSiteUpdated={(updated) => {
                 if (updated.slug !== slug) return;
-                setSite((prev) => {
-                  if (prev && updated.edgeRevision !== prev.edgeRevision) {
-                    setThumbVersion((v) => v + 1);
-                  }
-                  return updated;
-                });
+                if (mountedRef.current) {
+                  setSite((prev) => {
+                    if (prev && updated.edgeRevision !== prev.edgeRevision) {
+                      setThumbVersion((v) => v + 1);
+                    }
+                    return updated;
+                  });
+                }
                 onSiteUpdated(updated);
               }}
               onSiteRenamed={(oldSlug, updated) => {
                 if (oldSlug !== slug) return;
-                setSite(updated);
+                if (mountedRef.current) setSite(updated);
                 onSiteRenamed(oldSlug, updated);
               }}
-              onEnvVarsChange={setEnvVars}
+              onEnvVarsChange={(nextEnvVars) => {
+                if (mountedRef.current) setEnvVars(nextEnvVars);
+              }}
               onSiteDeleted={onSiteDeleted}
               onCollaboratorCountChange={(count) => {
                 if (!site || site.collaboratorCount === count) return;
                 const next = { ...site, collaboratorCount: count };
-                setSite(next);
+                if (mountedRef.current) setSite(next);
                 onSiteUpdated(next);
               }}
               onLeftSite={(leftSlug) => {
@@ -665,6 +709,9 @@ export function SiteDetailView({
               onAskAgent={triggerAgentPrompt}
               onOpenLiveEdit={() => setLiveEditOpen(true)}
               onNavigateTab={(next) => setTab(next)}
+              onHasDbTablesChange={(has) => {
+                if (mountedRef.current) setHasDbTables(has);
+              }}
             />
           </div>
 
@@ -674,9 +721,9 @@ export function SiteDetailView({
               site={site}
               auth={auth}
               onClose={() => setLiveEditOpen(false)}
-              onApplyPrompt={(prompt) => {
+              onApplyPrompt={(prompt, opts) => {
                 setLiveEditOpen(false);
-                triggerAgentPrompt(prompt);
+                triggerAgentPrompt(prompt, opts);
               }}
             />
           )}

@@ -551,4 +551,66 @@ describe("CronPanel 行(OCV5-360:整行一个点按目标,开关是唯一行内�
     await waitFor(() => expect(listRuns).toHaveBeenCalledWith(auth, "j1"));
     expect(await within(panel).findByText("积分余额不足，执行中止")).toBeInTheDocument();
   });
+
+  test("P1-9: 新增工作日/每月/每 N 小时友好周期，高级 Cron 默认折叠，非上海时区展示本地时间换算预览", async () => {
+    const origDateTimeFormat = Intl.DateTimeFormat;
+    vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (
+      this: unknown,
+      locales?: Intl.LocalesArgument,
+      options?: Intl.DateTimeFormatOptions,
+    ) {
+      const real = new origDateTimeFormat(locales, options);
+      if (!options?.timeZone) {
+        return {
+          ...real,
+          resolvedOptions: () => ({ ...real.resolvedOptions(), timeZone: "UTC" }),
+          formatToParts: real.formatToParts.bind(real),
+          format: real.format.bind(real),
+        } as unknown as Intl.DateTimeFormat;
+      }
+      return real;
+    } as unknown as typeof Intl.DateTimeFormat);
+
+    vi.spyOn(api, "listCron").mockResolvedValue([]);
+    const createCron = vi.spyOn(api, "createCron").mockResolvedValue({ ok: true, job: ACTIVE });
+    mountPanel();
+
+    fireEvent.click(await screen.findByRole("button", { name: "创建第一个定时任务" }));
+
+    // 高级 Cron 收在折叠项中，默认关闭
+    const advDetails = (await screen.findByTestId("cron-advanced-details")) as HTMLDetailsElement;
+    expect(advDetails.open).toBe(false);
+
+    // 非 Asia/Shanghai 时区（UTC）下，默认 09:00 北京时间并排展示「约合你本地时间 01:00」
+    const localPreview = await screen.findByTestId("cron-local-time-preview");
+    expect(localPreview).toHaveTextContent("约合你本地时间 01:00");
+
+    // 切到「工作日（周一至周五）」
+    const modeSelect = document.querySelector("select") as HTMLSelectElement;
+    fireEvent.change(modeSelect, { target: { value: "weekdays" } });
+    expect(await screen.findByText("每周一至五 09:00")).toBeInTheDocument();
+
+    // 切到「每月」并选 15 号
+    fireEvent.change(modeSelect, { target: { value: "monthly" } });
+    const monthdaySelect = (await screen.findByTestId("cron-monthday-select")) as HTMLSelectElement;
+    fireEvent.change(monthdaySelect, { target: { value: "15" } });
+    expect(await screen.findByText("每月15日 09:00")).toBeInTheDocument();
+
+    // 切到「每 N 小时」并填每 4 小时第 15 分，创建任务
+    fireEvent.change(modeSelect, { target: { value: "hourly" } });
+    fireEvent.change(await screen.findByTestId("cron-every-hours-input"), { target: { value: "4" } });
+    fireEvent.change(screen.getByTestId("cron-hourly-minute-input"), { target: { value: "15" } });
+    expect(await screen.findByText("每 4 小时的第 15 分")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/到点要智能体做什么/), {
+      target: { value: "每 4 小时检查一次服务健康状态" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "创建任务" }));
+    await waitFor(() =>
+      expect(createCron).toHaveBeenCalledWith(
+        auth,
+        expect.objectContaining({ schedule: "15 */4 * * *", oneshot: false }),
+      ),
+    );
+  });
 });

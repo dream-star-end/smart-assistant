@@ -121,6 +121,7 @@ export interface UpdateRemoteMcpServerInput {
 }
 
 export interface ProbePreviewInput {
+  serverId?: string
   url: string
   transport?: RemoteMcpTransport
   authType?: RemoteMcpAuthType
@@ -665,16 +666,76 @@ export class RemoteMcpService {
     }
   }
 
-  async probePreview(input: ProbePreviewInput): Promise<RemoteMcpProbeResult> {
+  async probePreview(input: ProbePreviewInput, userId?: number): Promise<RemoteMcpProbeResult> {
     const transport = validateTransport(input.transport)
     const authType = validateAuthType(input.authType)
     const { url } = validateRemoteMcpUrl(input.url, this.clientDeps)
-    const credentials = buildCredentialsFromInput(
-      authType,
-      input.bearerToken,
-      input.headers,
-      input.queryParams,
-    )
+
+    const cleanServerId = typeof input.serverId === 'string' ? input.serverId.trim() : ''
+    let credentials: RemoteMcpCredentials
+    if (cleanServerId) {
+      if (typeof userId !== 'number' || !Number.isFinite(userId)) {
+        throw new RemoteMcpError(
+          'BAD_REQUEST',
+          'Authenticated user context is required when serverId is provided',
+        )
+      }
+      this.assertUuid(cleanServerId)
+      const existing = await this.getRowForUser(userId, cleanServerId)
+
+      const hasNewHeaderAuthInput =
+        (typeof input.bearerToken === 'string' && input.bearerToken.length > 0) ||
+        input.headers !== undefined
+      const hasNewQueryInput = input.queryParams !== undefined
+
+      if (authType === 'none') {
+        if (hasNewQueryInput) {
+          credentials = buildCredentialsFromInput('none', undefined, undefined, input.queryParams)
+        } else if (existing.auth_type === 'none' && existing.encrypted_credentials) {
+          credentials = decryptCredentialsFromRow(existing, this.env)
+        } else {
+          credentials = { authType: 'none' }
+        }
+      } else if (authType === existing.auth_type) {
+        let nextBearerToken = input.bearerToken
+        let nextHeaders = input.headers
+        let nextQueryParams = input.queryParams
+        if (!hasNewHeaderAuthInput || !hasNewQueryInput) {
+          const existingCreds = decryptCredentialsFromRow(existing, this.env)
+          if (!hasNewHeaderAuthInput) {
+            if (existingCreds.authType === 'bearer') {
+              nextBearerToken = existingCreds.token
+            } else if (existingCreds.authType === 'headers') {
+              nextHeaders = existingCreds.headers
+            }
+          }
+          if (!hasNewQueryInput) {
+            nextQueryParams = existingCreds.queryParams
+          }
+        }
+        credentials = buildCredentialsFromInput(
+          authType,
+          nextBearerToken,
+          nextHeaders,
+          nextQueryParams,
+        )
+      } else {
+        credentials = buildCredentialsFromInput(
+          authType,
+          input.bearerToken,
+          input.headers,
+          input.queryParams,
+        )
+      }
+    } else {
+      credentials = buildCredentialsFromInput(
+        authType,
+        input.bearerToken,
+        input.headers,
+        input.queryParams,
+      )
+    }
+
     return probeRemoteMcpServer({ url: url.toString(), transport, credentials }, this.clientDeps)
   }
 

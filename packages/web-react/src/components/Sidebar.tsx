@@ -142,7 +142,6 @@ export const SIDEBAR_VIEW_MODE_STORAGE_KEY = "oc_v5_sidebar_view_mode_v1";
 export const SIDEBAR_MOBILE_VIEW_MODE_STORAGE_KEY = "oc_v5_sidebar_view_mode_mobile_v1";
 
 type SidebarNavSectionsCollapsed = {
-  workspace: boolean;
   projects: boolean;
 };
 
@@ -150,20 +149,17 @@ function navSectionsStorageKey(isMobile: boolean): string {
   return isMobile ? SIDEBAR_MOBILE_NAV_SECTIONS_STORAGE_KEY : SIDEBAR_NAV_SECTIONS_STORAGE_KEY;
 }
 
-function defaultNavSectionsCollapsed(isMobile: boolean): SidebarNavSectionsCollapsed {
-  return isMobile
-    ? { workspace: true, projects: false }
-    : { workspace: false, projects: false };
+function defaultNavSectionsCollapsed(): SidebarNavSectionsCollapsed {
+  return { projects: false };
 }
 
 function readNavSectionsCollapsed(isMobile: boolean): SidebarNavSectionsCollapsed {
-  const fallback = defaultNavSectionsCollapsed(isMobile);
+  const fallback = defaultNavSectionsCollapsed();
   try {
     const raw = localStorage.getItem(navSectionsStorageKey(isMobile));
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<SidebarNavSectionsCollapsed>;
     return {
-      workspace: typeof parsed.workspace === "boolean" ? parsed.workspace : fallback.workspace,
       projects: typeof parsed.projects === "boolean" ? parsed.projects : fallback.projects,
     };
   } catch {
@@ -333,6 +329,8 @@ export type SidebarProps = {
   /** @deprecated OCV5-843 已收敛进设置中心「API 接入」分区，保留可选以向后兼容。 */
   onOpenApiAccess?: () => void;
   boardActive?: boolean;
+  tasksBadgeCount?: number;
+  pluginsBadgeCount?: number;
   sitesActive?: boolean;
   showAdmin?: boolean;
   theme?: Theme;
@@ -442,6 +440,8 @@ export const Sidebar = memo(function Sidebar({
   onOpenStudio,
   onOpenChatGptProxy,
   boardActive,
+  tasksBadgeCount,
+  pluginsBadgeCount,
   sitesActive,
   showAdmin,
   theme,
@@ -1509,6 +1509,7 @@ export const Sidebar = memo(function Sidebar({
                 isLibraryActive={isLibraryActive}
                 onOpenBoard={onOpenBoard ? () => onOpenBoard() : undefined}
                 boardActive={boardActive}
+                tasksBadgeCount={tasksBadgeCount}
                 onOpenSites={onOpenSites}
                 sitesActive={sitesActive}
                 onOpenExperts={onOpenExperts}
@@ -1517,6 +1518,7 @@ export const Sidebar = memo(function Sidebar({
                 isSkillsActive={skillsActive}
                 onOpenPlugins={openPlugins}
                 isPluginsActive={pluginsActive}
+                pluginsBadgeCount={pluginsBadgeCount}
                 isPluginsSkillsActive={isPluginsSkillsActive}
                 onCollapsedChange={() => setWorkspaceModeTick((t) => t + 1)}
               />

@@ -127,7 +127,7 @@ export function ProviderCard({
           !canBind ? (
             orphanInstall && onOpenMarketplace ? (
               <Button variant="secondary" size="sm" onClick={onOpenMarketplace}>
-                <Store size={14} strokeWidth={1.75} aria-hidden="true" /> 去市场安装
+                <Store size={14} strokeWidth={1.75} aria-hidden="true" /> 在商店安装
               </Button>
             ) : undefined
           ) : isPublic && connections.length > 0 ? undefined : (
@@ -180,7 +180,7 @@ export function ProviderCard({
       ) : (
         !canBind &&
         !orphanInstall && (
-          <ConnectorNote tone="neutral">暂不可绑定，市场恢复后即可添加账号。</ConnectorNote>
+          <ConnectorNote tone="neutral">暂不可绑定，插件服务恢复后即可添加账号。</ConnectorNote>
         )
       )}
 

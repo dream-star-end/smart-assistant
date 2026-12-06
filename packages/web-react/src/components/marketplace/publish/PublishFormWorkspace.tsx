@@ -10,6 +10,7 @@ import { StepAgentContent, StepConnectorContent, StepSkillContent } from "./Step
 import { DoneScreen, StepShowcaseAndSubmit } from "./StepShowcasePanel";
 import {
   AGENT_ID,
+  AGENT_MODEL_AUTO_VALUE,
   type AgentDraft,
   CONNECTOR_ID,
   type ConnectorDraft,
@@ -247,7 +248,7 @@ export function PublishFormWorkspace({
         } else if (kind === "agent" && eb?.errors?.length) {
           setStep(2);
           setManifestErrors(eb.errors);
-          setErr({ field: null, message: "智能体配置不合法，请按提示修正后重试。" });
+          setErr({ field: null, message: "专家配置不合法，请按提示修正后重试。" });
         } else if (eb?.riskFlags?.length) {
           setStep(2);
           setFlags(eb.riskFlags);
@@ -307,9 +308,11 @@ export function PublishFormWorkspace({
         useCases: d.meta.useCases,
         avatarEmoji: d.avatarEmoji,
         modelLabel:
-          typeof modelObj?.displayName === "string" && modelObj.displayName
-            ? modelObj.displayName
-            : d.model || undefined,
+          d.model === AGENT_MODEL_AUTO_VALUE
+            ? "任意模型 · 跟随会话选择"
+            : typeof modelObj?.displayName === "string" && modelObj.displayName
+              ? modelObj.displayName
+              : d.model || undefined,
         toolsets: d.toolsets,
       };
     }

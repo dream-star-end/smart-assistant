@@ -141,7 +141,7 @@ describe('任务列表移动端布局', () => {
     // 默认的「在途」状态不算用户加的筛选,只数 type + priority。
     fireEvent.click(screen.getByRole('button', { name: '筛选 2' }))
     expect(screen.getByTestId('ticket-list-advanced-filters')).toBeInTheDocument()
-    expect(screen.getByLabelText('按优先级筛选')).toHaveDisplayValue('P0 紧急')
+    expect(screen.getByLabelText('按优先级筛选')).toHaveDisplayValue('紧急')
 
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }))
     expect(onQueryChange).toHaveBeenCalledWith({ q: '登录', status: ACTIVE_LIST_STATUSES })
@@ -761,7 +761,7 @@ describe('TicketDrawer 详情', () => {
     )
     renderDrawer(ticket, { startEditing: true, onReconcile: reconcile })
     await screen.findByTestId('ticket-drawer-save')
-    fireEvent.change(screen.getByLabelText('单据标题'), { target: { value: '新标题' } })
+    fireEvent.change(screen.getByLabelText('任务名称'), { target: { value: '新标题' } })
     await act(async () => {
       fireEvent.click(screen.getByTestId('ticket-drawer-save'))
     })

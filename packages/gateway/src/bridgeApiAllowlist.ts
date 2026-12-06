@@ -633,6 +633,12 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     proxyFromCommercial: true,
   },
   {
+    label: '/api/webhooks/:id/logs',
+    re: /^\/api\/webhooks\/[a-zA-Z0-9_-]+\/logs$/,
+    methods: M('GET'),
+    proxyFromCommercial: true,
+  },
+  {
     label: '/api/webhooks/:id',
     re: /^\/api\/webhooks\/[a-zA-Z0-9_-]+$/,
     methods: M('POST', 'PUT', 'PATCH', 'DELETE'),

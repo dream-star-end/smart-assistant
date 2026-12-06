@@ -93,6 +93,7 @@ export interface SkillsWorkspaceViewProps {
 }
 
 type SkillsSubView = "home" | "mine";
+type MineFilter = "all" | "created" | "hub" | "disabled";
 
 interface StoreSkillItem {
   id: string;
@@ -171,7 +172,7 @@ function buildUnifiedCatalog(
       "";
     const baseInstalled = optimisticInstalled[key] ?? true;
     const baseEnabled =
-      optimisticEnabled[key] ?? (baseInstalled && (isHub ? true : normalizeAgentScope(sk.agentIds).length > 0));
+      optimisticEnabled[key] ?? (baseInstalled && normalizeAgentScope(sk.agentIds).length > 0);
     const lifecycle = resolveMarketplaceSkillLifecycle(inst);
 
     merged.set(key, {
@@ -218,7 +219,8 @@ function buildUnifiedCatalog(
     const metaInput = marketplaceCardToMetaInput(card);
     const meta = resolveSkillCatalogMeta(metaInput);
     const installed = optimisticInstalled[key] ?? Boolean(inst);
-    const enabled = optimisticEnabled[key] ?? installed;
+    const enabled =
+      optimisticEnabled[key] ?? (installed && normalizeAgentScope(inst?.agentIds).length > 0);
     const lifecycle = resolveMarketplaceSkillLifecycle(inst);
 
     merged.set(key, {
@@ -268,7 +270,8 @@ function buildUnifiedCatalog(
     };
     const meta = resolveSkillCatalogMeta(metaInput);
     const installed = optimisticInstalled[key] ?? true;
-    const enabled = optimisticEnabled[key] ?? installed;
+    const enabled =
+      optimisticEnabled[key] ?? (installed && normalizeAgentScope(inst.agentIds).length > 0);
     const lifecycle = resolveMarketplaceSkillLifecycle(inst);
 
     merged.set(key, {
@@ -320,7 +323,12 @@ function toDetailSkillSummary(item: StoreSkillItem): SkillSummary {
     tags: item.tags,
     layer: item.isHub ? "hub" : "shared",
     writable: item.writable,
-    agentIds: item.enabled ? ["main"] : [],
+    agentIds:
+      item.installedRecord?.agentIds !== undefined
+        ? item.installedRecord.agentIds
+        : item.enabled
+          ? ["main"]
+          : [],
   };
 }
 
@@ -345,6 +353,7 @@ export function SkillsWorkspaceView({
   const [confirmDialog, confirmDialogEl] = useConfirm();
 
   const [subView, setSubView] = useState<SkillsSubView>("home");
+  const [mineFilter, setMineFilter] = useState<MineFilter>("all");
   const [search, setSearch] = useState("");
   const [mineSearchOpen, setMineSearchOpen] = useState(false);
   const [activeCategory, setActiveCategory] = useState<"all" | SkillStoreCategory>("all");
@@ -534,11 +543,30 @@ export function SkillsWorkspaceView({
     [localSkills, effectiveMarketplaceCards, installedList, optimisticInstalled, optimisticEnabled],
   );
 
-  // 「我的技能」列表：所有本地技能 + 用户已安装的社区技能（含已下架/撤销警示条目）
-  const myItems = useMemo(
-    () => allItems.filter((item) => item.isMine || item.localSkill !== null || item.installedRecord !== null),
-    [allItems],
-  );
+  // 「我的技能」列表：所有本地技能 + 用户已安装的社区技能（自建优先、近期使用靠前，避免自建技能按市场热度沉底）
+  const myItems = useMemo(() => {
+    const list = allItems.filter(
+      (item) => item.isMine || item.localSkill !== null || item.installedRecord !== null,
+    );
+    const sourceRank = (item: StoreSkillItem) =>
+      !item.isHub && item.writable ? 0 : item.isHub ? 1 : 2;
+    return list.sort((a, b) => {
+      const rankDiff = sourceRank(a) - sourceRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      if (!a.isHub && a.writable) {
+        const recencyDiff = (b.localSkill?.lastUsedAt ?? 0) - (a.localSkill?.lastUsedAt ?? 0);
+        if (recencyDiff !== 0) return recencyDiff;
+        const enabledDiff = Number(b.enabled) - Number(a.enabled);
+        if (enabledDiff !== 0) return enabledDiff;
+        const usageDiff = (b.localSkill?.useCount30d ?? 0) - (a.localSkill?.useCount30d ?? 0);
+        if (usageDiff !== 0) return usageDiff;
+      }
+      return (
+        b.featuredScore - a.featuredScore ||
+        a.displayName.localeCompare(b.displayName, "zh-CN")
+      );
+    });
+  }, [allItems]);
 
   const mineUpdateCount = useMemo(
     () => myItems.filter((item) => item.hasUpdate).length,
@@ -603,7 +631,16 @@ export function SkillsWorkspaceView({
   );
 
   // 「我的技能」过滤列表
-  const visibleMyItems = useMemo(() => myItems.filter(matchesSearch), [myItems, matchesSearch]);
+  const visibleMyItems = useMemo(
+    () =>
+      myItems.filter((item) => {
+        if (mineFilter === "created" && !(!item.isHub && item.writable)) return false;
+        if (mineFilter === "hub" && !item.isHub) return false;
+        if (mineFilter === "disabled" && item.enabled) return false;
+        return matchesSearch(item);
+      }),
+    [myItems, mineFilter, matchesSearch],
+  );
 
   const selectedItem = useMemo(
     () => (selectedItemId ? allItems.find((i) => i.id === selectedItemId) ?? null : null),
@@ -1036,6 +1073,7 @@ export function SkillsWorkspaceView({
               type="button"
               onClick={() => {
                 setSubView("home");
+                setMineFilter("all");
                 setMineSearchOpen(false);
                 setSearch("");
               }}
@@ -1135,20 +1173,65 @@ export function SkillsWorkspaceView({
 
         {renderReadyGuidanceBanner()}
 
+        <fieldset
+          aria-label="我的技能筛选"
+          data-testid="my-skills-filter-pills"
+          className="no-scrollbar m-0 flex min-w-0 items-center gap-1.5 overflow-x-auto border-0 p-0 pb-0.5"
+        >
+          {(
+            [
+              { id: "all", label: "全部" },
+              { id: "created", label: "我创建的" },
+              { id: "hub", label: "市场安装" },
+              { id: "disabled", label: "已停用" },
+            ] as const
+          ).map((pill) => {
+            const active = mineFilter === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                data-active={active ? "true" : undefined}
+                aria-pressed={active}
+                onClick={() => setMineFilter(pill.id)}
+                className="oc-skill-cat-pill outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
+              >
+                {pill.label}
+              </button>
+            );
+          })}
+        </fieldset>
+
         {visibleMyItems.length === 0 ? (
           <div className="oc-skill-store-card py-8">
             <EmptyState
-              icon={search.trim() ? SearchX : Sparkles}
-              title={search.trim() ? "没有匹配的技能" : "还没有我的技能"}
+              icon={search.trim() || mineFilter !== "all" ? SearchX : Sparkles}
+              title={
+                search.trim()
+                  ? "没有匹配的技能"
+                  : mineFilter !== "all"
+                    ? "当前筛选下没有技能"
+                    : "还没有我的技能"
+              }
               hint={
                 search.trim()
                   ? `在我的技能中没有找到包含「${search.trim()}」的条目。`
-                  : "去技能商店一键安装常用技能，或点击右上角「管理」创建你的第一个专属技能。"
+                  : mineFilter === "created"
+                    ? "你还没有自建技能，可点击右上角「管理」立即创建。"
+                    : mineFilter === "hub"
+                      ? "还没有安装任何市场技能，去技能商店逛逛吧。"
+                      : mineFilter === "disabled"
+                        ? "当前没有已停用的技能。"
+                        : "去技能商店一键安装常用技能，或点击右上角「管理」创建你的第一个专属技能。"
               }
               action={
                 search.trim() ? (
                   <Button variant="secondary" size="sm" onClick={() => setSearch("")}>
                     清除搜索
+                  </Button>
+                ) : mineFilter !== "all" ? (
+                  <Button variant="secondary" size="sm" onClick={() => setMineFilter("all")}>
+                    查看全部技能
                   </Button>
                 ) : (
                   <div className="flex flex-wrap items-center gap-2">
@@ -1171,6 +1254,7 @@ export function SkillsWorkspaceView({
             {visibleMyItems.map((item) => {
               const busy = busySlugs.has(item.id);
               const isWritableLocal = item.writable && !item.isHub;
+              const sourceLabel = item.isHub ? "社区" : item.writable ? "自建" : "内置";
               return (
                 <li
                   key={item.id}
@@ -1195,6 +1279,12 @@ export function SkillsWorkspaceView({
                         <span className="flex flex-wrap items-center gap-1.5">
                           <span className="truncate text-title font-semibold leading-snug tracking-tight text-fg">
                             {item.displayName}
+                          </span>
+                          <span
+                            data-testid={`my-skill-source-${item.slug}`}
+                            className="inline-flex shrink-0 items-center rounded-md bg-hover px-1.5 py-0.5 text-micro font-medium text-muted"
+                          >
+                            {sourceLabel}
                           </span>
                           {item.hasUpdate && (
                             <span
@@ -1317,6 +1407,18 @@ export function SkillsWorkspaceView({
 
   function renderSharedDialogs() {
     if (!auth) return null;
+    const handleSkillForked = (created: { slug: string; description: string }) => {
+      setSelectedItemId(null);
+      setEditorTarget({
+        skillName: created.slug,
+        displayTitle:
+          skillDisplayTitle({ name: created.slug, description: created.description }).title ||
+          created.slug,
+        writable: true,
+        tab: "body",
+      });
+      refreshData();
+    };
     return (
       <>
         {selectedItem && (
@@ -1331,6 +1433,7 @@ export function SkillsWorkspaceView({
             onClose={() => setSelectedItemId(null)}
             onChanged={refreshData}
             onAskInChat={onAskInChat}
+            onForked={handleSkillForked}
             onInstall={() => installMarketplaceSkill(selectedItem)}
             onUpgrade={
               selectedItem.hasUpdate
@@ -1371,6 +1474,7 @@ export function SkillsWorkspaceView({
             rates={rates}
             onClose={() => setEditorTarget(null)}
             onChanged={refreshData}
+            onForked={handleSkillForked}
             onDelete={
               editorTarget.writable
                 ? async () => {

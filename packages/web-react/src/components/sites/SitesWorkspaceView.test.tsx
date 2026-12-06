@@ -602,11 +602,12 @@ describe("SitesWorkspaceView", () => {
       target: { value: "把标题改成更醒目的渐变色" },
     });
     fireEvent.click(screen.getByRole("button", { name: "添加评论" }));
-    fireEvent.click(screen.getByRole("button", { name: /加入输入框/ }));
+    fireEvent.click(screen.getByRole("button", { name: "直接发送给 AI 修改" }));
 
     expect(onApplyLiveEdit).toHaveBeenCalledWith(
       expect.objectContaining({ slug: "demo-app" }),
       expect.stringContaining("#hero-title"),
+      { autoSend: true },
     );
     expect(onApplyLiveEdit.mock.calls[0]?.[1]).toContain("把标题改成更醒目的渐变色");
   });

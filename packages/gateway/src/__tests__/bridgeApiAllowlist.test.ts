@@ -377,6 +377,12 @@ describe('bridge API allowlist', () => {
     )
     assert.equal(matchCommercialContainerApiProxy('/api/webhooks/gh-push/test', 'GET'), null)
     assert.equal(matchCommercialContainerApiProxy('/api/webhooks/a/b/test', 'POST'), null)
+    assert.equal(
+      matchCommercialContainerApiProxy('/api/webhooks/gh-push/logs', 'GET')?.label,
+      '/api/webhooks/:id/logs',
+    )
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks/gh-push/logs', 'POST'), null)
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks/a/b/logs', 'GET'), null)
     // v5 轻量组队重构:旧「团队」重后端(/api/agent-teams、/api/team-runs*)已从产品面移除,
     // 从容器代理 allowlist 删除 → 浏览器→商业宿主→用户容器 这条唯一外部可达路径关闭(默认拒绝)。
     for (const [p, m] of [

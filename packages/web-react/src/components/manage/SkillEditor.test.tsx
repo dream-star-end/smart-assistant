@@ -564,3 +564,101 @@ describe("SkillEditor 二进制与截断文件只读保护（P0-5）", () => {
     expect(putFile).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("SkillEditor Wave 2B（P1-5 Fork / P1-6 来源三态 / P1-7 标签编辑与预览 / P1-8 市场技能适用专家）", () => {
+  test("支持在右侧栏增删 tags 标签并在保存时透传，支持正文「编辑 / 预览」切换（P1-7）", async () => {
+    const update = vi.spyOn(api, "updateSkill").mockResolvedValue({ ok: true });
+    mount({
+      ...DETAIL,
+      tags: ["办公", "周报"],
+      body: "# 周报助手\n\n支持 **结构化** 输出。",
+    });
+
+    const tagsInput = await screen.findByLabelText("标签");
+    expect(tagsInput).toHaveValue("办公, 周报");
+    expect(screen.getByTestId("skill-editor-tags-list")).toHaveTextContent("#办公");
+    expect(screen.getByTestId("skill-editor-tags-list")).toHaveTextContent("#周报");
+
+    // 移除「办公」并补充「效率」
+    fireEvent.click(screen.getByRole("button", { name: "移除标签 办公" }));
+    expect(tagsInput).toHaveValue("周报");
+    fireEvent.change(tagsInput, { target: { value: "周报, 效率" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "保存（1）" }));
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(
+        auth,
+        "写作助手",
+        expect.objectContaining({ tags: ["周报", "效率"] }),
+      ),
+    );
+
+    // 正文编辑 / 预览切换复用 SkillMarkdownPreview
+    fireEvent.click(screen.getByRole("button", { name: "预览" }));
+    const preview = await screen.findByTestId("skill-editor-body-preview");
+    expect(preview).toHaveTextContent("周报助手");
+    expect(preview.querySelector("strong")).toHaveTextContent("结构化");
+    expect(screen.queryByRole("textbox", { name: "正文" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    expect(await screen.findByRole("textbox", { name: "正文" })).toBeInTheDocument();
+  });
+
+  test("市场安装技能（hub）支持修改适用专家并调用 updateMarketplaceInstallAgents，来源显示「社区技能」，只读提示带一键 Fork（P1-5 / P1-6 / P1-8）", async () => {
+    const hubAgentsUpdate = vi
+      .spyOn(api, "updateMarketplaceInstallAgents")
+      .mockResolvedValue({ ok: true, agentIds: ["main", "analyst"] });
+    const createSpy = vi.spyOn(api, "createSkill").mockResolvedValue({ ok: true });
+    const hubDetail: SkillDetail = {
+      name: "market-skill",
+      description: "市场安装技能描述",
+      version: "1.2.0",
+      tags: ["科研"],
+      layer: "hub",
+      writable: false,
+      agentIds: ["main"],
+      body: "# 市场技能\n\n原版规则",
+      files: ["SKILL.md"],
+    };
+    mount(hubDetail, [
+      { id: "main", slug: "main", name: "全能助手", description: "", installed: true, isDefault: true },
+      { id: "analyst", slug: "analyst", name: "数据分析师", description: "", installed: true },
+    ]);
+
+    expect(await screen.findByText(/可直接点击右侧「复制为自建技能」/)).toBeInTheDocument();
+    expect(document.querySelector("[data-skill-facts]")).toHaveTextContent("社区技能");
+
+    // 初始未改适用专家时，不显示多余保存按钮；调整专家后出现保存按钮并调用 updateMarketplaceInstallAgents
+    expect(screen.queryByRole("button", { name: /^保存/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /数据分析师/ }));
+    fireEvent.click(screen.getByRole("button", { name: "保存（1）" }));
+
+    await waitFor(() =>
+      expect(hubAgentsUpdate).toHaveBeenCalledWith(auth, "market-skill", ["main", "analyst"]),
+    );
+
+    // 点击只读提示条内的「复制为自建技能」并创建副本
+    fireEvent.click(screen.getByTestId("skill-editor-fork-btn"));
+    expect(await screen.findByDisplayValue("market-skill-custom")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "创建自建副本" }));
+    await waitFor(() =>
+      expect(createSpy).toHaveBeenCalledWith(
+        auth,
+        "market-skill-custom",
+        expect.objectContaining({
+          description: "市场安装技能描述",
+          tags: ["科研"],
+          body: "# 市场技能\n\n原版规则",
+        }),
+      ),
+    );
+  });
+
+  test("系统内置只读技能在信息栏来源显示「系统内置」而非「自建」（P1-6）", async () => {
+    mount({ ...DETAIL, name: "builtin-skill", layer: "system", writable: false });
+    await screen.findByText(/内容由作者维护/);
+    const facts = document.querySelector("[data-skill-facts]") as HTMLElement;
+    expect(facts).toHaveTextContent("系统内置");
+    expect(facts).not.toHaveTextContent("自建");
+  });
+});

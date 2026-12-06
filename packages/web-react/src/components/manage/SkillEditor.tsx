@@ -27,6 +27,7 @@
 import {
   ChevronRight,
   Clock,
+  Copy,
   FileArchive,
   FileCode2,
   FilePlus,
@@ -38,13 +39,15 @@ import {
   RotateCcw,
   Trash2,
   TriangleAlert,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
 import type { ModelRates } from "../../lib/skillRunCost";
 import type { AuthSession, MarketplaceMyAgent, SkillDetail } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { AgentScopePicker, AgentScopeSummary, normalizeAgentScope } from "../AgentScopePicker";
+import { notifySkillsCatalogChanged } from "../composer/composerSkillsHelper";
 import {
   Alert,
   Badge,
@@ -66,12 +69,26 @@ import {
   useConfirm,
   useToast,
 } from "../ui";
+import { ForkSkillModal, SkillMarkdownPreview, splitYamlFrontmatter } from "./SkillDetailModal";
 import { SkillEvalSection, SkillTrainSection } from "./SkillOptPanel";
 import { skillHeading } from "./skillDisplay";
 
 const AUX_PREFIXES = ["references/", "assets/", "evals/", "scripts/"];
 const SKILL_MD = "SKILL.md";
 const ID_BASE = "skill-workbench";
+
+function parseSkillTags(raw: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(/[,，、\s]+/)) {
+    const trimmed = part.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
 
 /** 适用范围快照比对(顺序有意义:normalizeAgentScope 已经定序去重)。 */
 function sameScope(a: readonly string[], b: readonly string[]) {
@@ -113,6 +130,7 @@ export function SkillEditor({
   rates = null,
   initialTab = "body",
   onDelete,
+  onForked,
 }: {
   auth: AuthSession;
   skillName: string;
@@ -132,8 +150,15 @@ export function SkillEditor({
    * 缺省或只读技能不渲染删除入口。
    */
   onDelete?: () => Promise<boolean>;
+  /** 只读/社区技能复制为自建副本成功后的回调（外层可切换编辑目标到新技能）。 */
+  onForked?: (created: { slug: string; description: string; tags: string[]; body: string }) => void;
 }) {
+  const [forkedSlug, setForkedSlug] = useState<string | null>(null);
+  const [forkOpen, setForkOpen] = useState(false);
+  const effectiveSkillName = forkedSlug ?? skillName;
   const [tab, setTab] = useState<WorkbenchTab>(initialTab);
+  const [bodyMode, setBodyMode] = useState<"edit" | "preview">("edit");
+  const [readOnlyViewMode, setReadOnlyViewMode] = useState<"source" | "preview">("source");
   const [deleting, setDeleting] = useState(false);
   // 保存与删除互斥(Codex r1):按钮态之外再用 ref 守住处理函数 —— 状态落地前的连点也挡得住。
   const deletingRef = useRef(false);
@@ -156,6 +181,8 @@ export function SkillEditor({
   const descRef = useRef("");
   const [body, setBodyState] = useState("");
   const bodyRef = useRef("");
+  const [tagsRaw, setTagsRawState] = useState("");
+  const tagsRawRef = useRef("");
   const [agents, setAgents] = useState<MarketplaceMyAgent[]>([]);
   const [scopeIds, setScopeIdsState] = useState<string[]>(["main"]);
   const scopeIdsRef = useRef<string[]>(["main"]);
@@ -167,6 +194,10 @@ export function SkillEditor({
   const setBody = useCallback((v: string) => {
     bodyRef.current = v;
     setBodyState(v);
+  }, []);
+  const setTagsRaw = useCallback((v: string) => {
+    tagsRawRef.current = v;
+    setTagsRawState(v);
   }, []);
   const setScopeIds = useCallback((v: string[]) => {
     scopeIdsRef.current = v;
@@ -254,8 +285,11 @@ export function SkillEditor({
 
   const writable = detail?.writable === true;
   // 同一个技能在列表 / 工作台 / 确认框里尽量只叫一个名字:正文有 H1 就用它(随编辑实时更新)。
-  const heading = skillHeading(body) ?? (displayTitle?.trim() || skillName);
-  const scopeEditable = writable && detail?.layer === "shared";
+  const heading =
+    skillHeading(body) ??
+    (forkedSlug ? forkedSlug : displayTitle?.trim() || effectiveSkillName);
+  const scopeEditable = (writable && detail?.layer === "shared") || detail?.layer === "hub";
+  const parsedTags = useMemo(() => parseSkillTags(tagsRaw), [tagsRaw]);
 
   // load 的代际号:refresh 可能被保存/删文件/训练合并/重试同时触发,响应乱序回来时
   // 只认最后一次发起的那一份 —— 否则更早发出的旧快照会盖掉更新的服务端内容。
@@ -273,11 +307,11 @@ export function SkillEditor({
       setLoading(true);
       setErr(null);
       Promise.all([
-        api.getSkill(auth, skillName),
+        api.getSkill(auth, effectiveSkillName),
         api.listMyAgents(auth).catch(() => [] as MarketplaceMyAgent[]),
         // 历史版本数随打开就带上:改造前只在切到「历史」页签时才拉,标签「历史（N）」的 N
         // 会在会话中途凭空出现。失败静默(历史页签自己再拉一次并报错)。
-        api.getSkillHistory(auth, skillName).catch(() => null),
+        api.getSkillHistory(auth, effectiveSkillName).catch(() => null),
       ])
         .then(([d, a, h]) => {
           if (seq !== loadSeqRef.current) return;
@@ -287,6 +321,7 @@ export function SkillEditor({
           if (mode === "reset" || !dirtyRef.current.has(SKILL_MD)) {
             setDesc(d.description ?? "");
             setBody(d.body ?? "");
+            setTagsRaw((d.tags ?? []).join(", "));
           }
           if (mode === "reset" || !scopeDirtyRef.current) {
             setScopeIds(normalizeAgentScope(d.agentIds));
@@ -300,14 +335,26 @@ export function SkillEditor({
           if (seq === loadSeqRef.current) setLoading(false);
         });
     },
-    [auth, skillName, setBody, setDesc, setScopeIds],
+    [auth, effectiveSkillName, setBody, setDesc, setTagsRaw, setScopeIds],
   );
+
+  const prevSkillNameRef = useRef(skillName);
+  useEffect(() => {
+    if (!open || prevSkillNameRef.current !== skillName) {
+      prevSkillNameRef.current = skillName;
+      setForkedSlug(null);
+      setForkOpen(false);
+    }
+  }, [open, skillName]);
 
   // 打开:全量重置(包括草稿)。关闭后再开永远从服务端权威态起步。
   useEffect(() => {
     if (!open) return;
-    setTab(initialTab);
-    setVisited(new Set([initialTab]));
+    const nextTab = forkedSlug ? "body" : initialTab;
+    setTab(nextTab);
+    setVisited(new Set([nextTab]));
+    setBodyMode("edit");
+    setReadOnlyViewMode("source");
     setSelected("");
     setNewPath("");
     setNewPathErr(null);
@@ -322,7 +369,7 @@ export function SkillEditor({
     setDirtyPaths(new Set());
     setScopeDirty(false);
     load("reset");
-  }, [open, initialTab, load, setDirtyPaths, setScopeDirty]);
+  }, [open, initialTab, forkedSlug, load, setDirtyPaths, setScopeDirty]);
 
   useEffect(() => {
     setVisited((cur) => {
@@ -342,7 +389,7 @@ export function SkillEditor({
     setFileLoading(true);
     setFileErr(null);
     api
-      .getSkillFile(auth, skillName, selected)
+      .getSkillFile(auth, effectiveSkillName, selected)
       .then((r) => {
         if (!alive) return;
         if (r.isBinary) {
@@ -369,19 +416,19 @@ export function SkillEditor({
     return () => {
       alive = false;
     };
-  }, [open, selected, auth, skillName, putDraft, putFileMeta]);
+  }, [open, selected, auth, effectiveSkillName, putDraft, putFileMeta]);
 
   useEffect(() => {
     if (!open || tab !== "history") return;
     setHistoryErr(null);
     api
-      .getSkillHistory(auth, skillName)
+      .getSkillHistory(auth, effectiveSkillName)
       .then((r) => setHistory(r.history))
       .catch((e) => {
         setHistory([]);
         setHistoryErr(apiErrorMessage(e, "加载历史版本失败"));
       });
-  }, [open, tab, auth, skillName]);
+  }, [open, tab, auth, effectiveSkillName]);
 
   // 辅助文件树:SKILL.md 与 history/ 不在这里(正文走「正文」页签,恢复走「历史」页签)。
   const tree = useMemo(() => {
@@ -431,6 +478,8 @@ export function SkillEditor({
     }
     const submittedDesc = descRef.current;
     const submittedBody = bodyRef.current;
+    const submittedTagsRaw = tagsRawRef.current;
+    const submittedTags = parseSkillTags(submittedTagsRaw);
     const submittedScope = scopeIdsRef.current;
     const scopeUnchanged = () => sameScope(scopeIdsRef.current, submittedScope);
 
@@ -442,24 +491,28 @@ export function SkillEditor({
     let scopeSaved = false;
     let firstErr: string | null = null;
     // 适用范围能否搭 SKILL.md 的车一起提交(不可编辑时不带 agentIds,得单独走一次)。
-    const scopeRidesWithBody = paths.includes(SKILL_MD) && scopeEditable;
+    const scopeRidesWithBody = paths.includes(SKILL_MD) && scopeEditable && detail?.layer === "shared";
 
     for (const p of paths) {
       try {
         if (p === SKILL_MD) {
-          await api.updateSkill(auth, skillName, {
+          await api.updateSkill(auth, effectiveSkillName, {
             description: submittedDesc.trim(),
             body: submittedBody,
-            tags: detail?.tags,
-            ...(scopeEditable ? { agentIds: submittedScope } : {}),
+            tags: submittedTags,
+            ...(scopeRidesWithBody ? { agentIds: submittedScope } : {}),
           });
           savedSkillMd = true;
-          if (descRef.current === submittedDesc && bodyRef.current === submittedBody) {
+          if (
+            descRef.current === submittedDesc &&
+            bodyRef.current === submittedBody &&
+            tagsRawRef.current === submittedTagsRaw
+          ) {
             cleanPaths.push(p);
           }
         } else {
           const content = submittedFiles.get(p) ?? "";
-          await api.putSkillFile(auth, skillName, p, content);
+          await api.putSkillFile(auth, effectiveSkillName, p, content);
           // 草稿本来就等于提交内容(或已被用户改得更新),这里绝不回写 ——
           // 回写会把"请求期间敲进去的新内容"覆盖成快照,是第二条丢改动的路径。
           if ((fileDraftsRef.current[p] ?? "") === content) cleanPaths.push(p);
@@ -471,9 +524,13 @@ export function SkillEditor({
     }
 
     if (scopeWasDirty && !scopeRidesWithBody) {
-      // 只改了适用范围(或正文脏但该技能不允许改归属)时单独提交一次。
+      // 只改了适用范围(或市场技能 hub 只改适用专家)时单独提交一次。
       try {
-        await api.updateSkill(auth, skillName, { agentIds: submittedScope });
+        if (detail?.layer === "hub") {
+          await api.updateMarketplaceInstallAgents(auth, effectiveSkillName, submittedScope);
+        } else {
+          await api.updateSkill(auth, effectiveSkillName, { agentIds: submittedScope });
+        }
         scopeSaved = true;
       } catch (e) {
         firstErr = firstErr ?? apiErrorMessage(e, "保存适用智能体失败");
@@ -494,9 +551,10 @@ export function SkillEditor({
     }
     setSaved(true);
     setTimeout(() => setSaved(false), 1800);
+    if (savedSkillMd || scopeSaved) notifySkillsCatalogChanged();
     onChanged();
     // 版本号/文件列表要跟上;正文与适用范围的回填由 load("refresh") 自己按 dirty 兜。
-    if (savedSkillMd) load("refresh");
+    if (savedSkillMd || scopeSaved) load("refresh");
   };
 
   const createFile = async () => {
@@ -513,7 +571,7 @@ export function SkillEditor({
     }
     setCreating(true);
     try {
-      await api.putSkillFile(auth, skillName, path, "");
+      await api.putSkillFile(auth, effectiveSkillName, path, "");
       setNewPath("");
       putDraft(path, "");
       setSelected(path);
@@ -535,7 +593,7 @@ export function SkillEditor({
     });
     if (!ok) return;
     try {
-      await api.deleteSkillFile(auth, skillName, path);
+      await api.deleteSkillFile(auth, effectiveSkillName, path);
       dropDraft(path);
       clearDirty([path]);
       if (selected === path) setSelected("");
@@ -558,7 +616,7 @@ export function SkillEditor({
     });
     if (!ok) return;
     try {
-      await api.restoreSkillVersion(auth, skillName, version);
+      await api.restoreSkillVersion(auth, effectiveSkillName, version);
       clearDirty([SKILL_MD]);
       load("refresh");
       setTab("body");
@@ -634,7 +692,15 @@ export function SkillEditor({
   );
 
 
+  const showSaveAction = writable || (scopeEditable && (pendingCount > 0 || saved));
+  const forkInitialBody = useMemo(() => {
+    const parsed = splitYamlFrontmatter(body).body.trim();
+    if (parsed) return parsed;
+    return `# ${heading}\n\n${desc.trim() ? `${desc.trim()}\n` : ""}`;
+  }, [body, heading, desc]);
+
   return (
+    <>
     <Modal
       open={open}
       // Radix 的 open 由这里受控:X / Escape / 点遮罩都会走到这个回调,
@@ -664,7 +730,7 @@ export function SkillEditor({
       }
       description={
         <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-meta text-faint">
-          <span className="select-all break-all font-mono text-caption">{skillName}</span>
+          <span className="select-all break-all font-mono text-caption">{effectiveSkillName}</span>
           {detail?.version && (
             <span className="oc-badge-craft inline-flex items-center rounded-full bg-hover px-2 py-0.5 text-caption font-medium tabular-nums text-muted">
               v{detail.version}
@@ -693,7 +759,7 @@ export function SkillEditor({
       }
       footer={
         <>
-          {writable && pendingCount > 0 && (
+          {showSaveAction && pendingCount > 0 && (
             <span className="mr-auto hidden items-center gap-1.5 text-caption tabular-nums text-muted sm:inline-flex">
               <StatusDot tone="accent" />
               {pendingCount} 项待保存
@@ -702,7 +768,7 @@ export function SkillEditor({
           <Button variant="ghost" onClick={() => void requestClose()}>
             关闭
           </Button>
-          {writable && (
+          {showSaveAction && (
             <Button variant="primary" loading={saving} disabled={pendingCount === 0 || deleting} onClick={save}>
               {saved && pendingCount === 0 ? "已保存" : pendingCount > 0 ? `保存（${pendingCount}）` : "保存"}
             </Button>
@@ -768,9 +834,22 @@ export function SkillEditor({
           >
             <div className="flex flex-col gap-2 px-5 py-4 md:min-h-0">
               {!writable && (
-                <Alert tone="info" density="compact">
-                  这是市场安装 / 平台内置的技能，内容由作者维护，不可编辑。需要按自己的用法改动，
-                  可在市场详情页「另存为自建技能」后再来这里编辑。
+                <Alert
+                  tone="info"
+                  density="compact"
+                  action={
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-testid="skill-editor-fork-btn"
+                      onClick={() => setForkOpen(true)}
+                    >
+                      <Copy size={13} aria-hidden="true" />
+                      复制为自建技能
+                    </Button>
+                  }
+                >
+                  这是市场安装 / 平台内置的技能，内容由作者维护，不可编辑。需要按自己的用法改动，可直接点击右侧「复制为自建技能」创建可写本地副本后再编辑。
                 </Alert>
               )}
               {/* 只读技能不用 disabled 控件呈现内容:disabled 是 50% 透明、不可聚焦、不可选中复制、
@@ -793,6 +872,33 @@ export function SkillEditor({
                       )}
                     </div>
                     <div className="flex min-w-0 items-center gap-2 text-caption text-faint">
+                      <fieldset
+                        aria-label="正文视图切换"
+                        className="m-0 inline-flex items-center rounded-lg border border-border bg-surface p-0.5"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={bodyMode === "edit"}
+                          onClick={() => setBodyMode("edit")}
+                          className={cn(
+                            "rounded-md px-2 py-0.5 text-caption font-medium transition-colors",
+                            bodyMode === "edit" ? "bg-hover text-fg" : "text-muted hover:text-fg",
+                          )}
+                        >
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={bodyMode === "preview"}
+                          onClick={() => setBodyMode("preview")}
+                          className={cn(
+                            "rounded-md px-2 py-0.5 text-caption font-medium transition-colors",
+                            bodyMode === "preview" ? "bg-hover text-fg" : "text-muted hover:text-fg",
+                          )}
+                        >
+                          预览
+                        </button>
+                      </fieldset>
                       <span className="shrink-0 tabular-nums">
                         {body ? body.split("\n").length : 0} 行
                       </span>
@@ -802,19 +908,86 @@ export function SkillEditor({
                       <span className="hidden truncate sm:inline">保存后旧版自动进入历史</span>
                     </div>
                   </div>
-                  <Textarea
-                    id={`${ID_BASE}-body`}
-                    value={body}
-                    onChange={(e) => {
-                      setBody(e.target.value);
-                      markDirty(SKILL_MD);
-                    }}
-                    spellCheck={false}
-                    className="min-h-[18rem] rounded-none border-0 bg-transparent px-3.5 py-3 font-mono shadow-none focus-visible:ring-inset md:min-h-0 md:flex-1"
-                  />
+                  {bodyMode === "preview" ? (
+                    <div
+                      data-testid="skill-editor-body-preview"
+                      className="min-h-[18rem] overflow-y-auto px-4 py-3 text-body text-fg md:min-h-0 md:flex-1"
+                    >
+                      <SkillMarkdownPreview
+                        content={splitYamlFrontmatter(body).body.trim() || "（暂无正文内容）"}
+                      />
+                    </div>
+                  ) : (
+                    <Textarea
+                      id={`${ID_BASE}-body`}
+                      value={body}
+                      onChange={(e) => {
+                        setBody(e.target.value);
+                        markDirty(SKILL_MD);
+                      }}
+                      spellCheck={false}
+                      className="min-h-[18rem] rounded-none border-0 bg-transparent px-3.5 py-3 font-mono shadow-none focus-visible:ring-inset md:min-h-0 md:flex-1"
+                    />
+                  )}
+                </div>
+              ) : readOnlyViewMode === "preview" ? (
+                <div className="oc-code-shell flex min-h-[18rem] flex-col md:min-h-0 md:flex-1">
+                  <div className="oc-code-shell-header flex items-center justify-between gap-2 px-3.5 py-2">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <FileText size={13} strokeWidth={1.8} aria-hidden="true" className="shrink-0 text-muted" />
+                      <span className="truncate text-meta font-semibold text-fg">正文预览</span>
+                    </span>
+                    <fieldset aria-label="只读视图切换" className="m-0 inline-flex items-center rounded-lg border border-border bg-surface p-0.5">
+                      <button
+                        type="button"
+                        aria-pressed={false}
+                        onClick={() => setReadOnlyViewMode("source")}
+                        className="rounded-md px-2 py-0.5 text-caption font-medium text-muted hover:text-fg"
+                      >
+                        源码
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={true}
+                        onClick={() => setReadOnlyViewMode("preview")}
+                        className="rounded-md bg-hover px-2 py-0.5 text-caption font-medium text-fg"
+                      >
+                        预览
+                      </button>
+                    </fieldset>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-body text-fg">
+                    <SkillMarkdownPreview
+                      content={splitYamlFrontmatter(body).body.trim() || "（暂无正文内容）"}
+                    />
+                  </div>
                 </div>
               ) : (
-                <ReadOnlyText label="正文" text={body} className="min-h-[18rem] md:min-h-0 md:flex-1" />
+                <ReadOnlyText
+                  label="正文"
+                  text={body}
+                  className="min-h-[18rem] md:min-h-0 md:flex-1"
+                  headerAction={
+                    <fieldset aria-label="只读视图切换" className="m-0 inline-flex items-center rounded-lg border border-border bg-surface p-0.5">
+                      <button
+                        type="button"
+                        aria-pressed={true}
+                        onClick={() => setReadOnlyViewMode("source")}
+                        className="rounded-md bg-hover px-2 py-0.5 text-caption font-medium text-fg"
+                      >
+                        源码
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={false}
+                        onClick={() => setReadOnlyViewMode("preview")}
+                        className="rounded-md px-2 py-0.5 text-caption font-medium text-muted hover:text-fg"
+                      >
+                        预览
+                      </button>
+                    </fieldset>
+                  }
+                />
               )}
             </div>
 
@@ -840,6 +1013,60 @@ export function SkillEditor({
                     {desc || "（无描述）"}
                   </p>
                 </div>
+              )}
+
+              {writable ? (
+                <Field label="标签" hint="用逗号或空格分隔，保存时写入技能元数据。">
+                  <Input
+                    aria-label="标签"
+                    value={tagsRaw}
+                    onChange={(e) => {
+                      setTagsRaw(e.target.value);
+                      markDirty(SKILL_MD);
+                    }}
+                    placeholder="例如：办公, 周报"
+                  />
+                  {parsedTags.length > 0 && (
+                    <div data-testid="skill-editor-tags-list" className="mt-1.5 flex flex-wrap gap-1.5">
+                      {parsedTags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-caption text-fg"
+                        >
+                          <span>#{tag}</span>
+                          <button
+                            type="button"
+                            aria-label={`移除标签 ${tag}`}
+                            onClick={() => {
+                              const remaining = parsedTags.filter((t) => t !== tag);
+                              setTagsRaw(remaining.join(", "));
+                              markDirty(SKILL_MD);
+                            }}
+                            className="rounded-full p-0.5 text-faint hover:bg-surface hover:text-fg"
+                          >
+                            <X size={11} aria-hidden="true" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </Field>
+              ) : (
+                parsedTags.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-meta font-medium text-muted">标签</span>
+                    <div data-testid="skill-editor-tags-list" className="flex flex-wrap gap-1.5">
+                      {parsedTags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center rounded-full bg-hover px-2 py-0.5 text-caption text-muted"
+                        >
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )
               )}
 
               {agents.length > 0 &&
@@ -870,7 +1097,9 @@ export function SkillEditor({
                 className="oc-surface-recessed grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-xl px-3.5 py-3 text-meta"
               >
                 <dt className="text-faint">来源</dt>
-                <dd className="font-medium text-fg">{detail?.layer === "hub" ? "市场安装" : "自建"}</dd>
+                <dd className="font-medium text-fg">
+                  {detail?.layer === "hub" ? "社区技能" : writable ? "自建" : "系统内置"}
+                </dd>
                 <dt className="text-faint">辅助文件</dt>
                 <dd className="tabular-nums text-muted">{auxCount > 0 ? `${auxCount} 个` : "无"}</dd>
                 <dt className="text-faint">历史版本</dt>
@@ -1142,7 +1371,12 @@ export function SkillEditor({
               aria-labelledby={`${ID_BASE}-tab-evals`}
               className={cn(panelClass, tab !== "evals" && "hidden")}
             >
-              <SkillEvalSection auth={auth} skillName={skillName} rates={rates} />
+              <SkillEvalSection
+                auth={auth}
+                skillName={effectiveSkillName}
+                rates={rates}
+                onFork={!writable ? () => setForkOpen(true) : undefined}
+              />
             </div>
           )}
 
@@ -1156,7 +1390,7 @@ export function SkillEditor({
             >
               <SkillTrainSection
                 auth={auth}
-                skillName={skillName}
+                skillName={effectiveSkillName}
                 rates={rates}
                 onSkillChanged={() => {
                   // 合并已改写技能库:本地正文与外层列表缓存都必须失效,
@@ -1245,6 +1479,27 @@ export function SkillEditor({
         </div>
       )}
     </Modal>
+    {forkOpen && (
+      <ForkSkillModal
+        auth={auth}
+        open={forkOpen}
+        onClose={() => setForkOpen(false)}
+        sourceSlug={effectiveSkillName}
+        sourceTitle={heading}
+        initialDescription={desc}
+        initialTags={parsedTags}
+        initialBody={forkInitialBody}
+        onForked={(created) => {
+          onChanged();
+          if (onForked) {
+            onForked(created);
+          } else {
+            setForkedSlug(created.slug);
+          }
+        }}
+      />
+    )}
+    </>
   );
 }
 
@@ -1257,11 +1512,13 @@ function ReadOnlyText({
   text,
   className,
   mono,
+  headerAction,
 }: {
   label: string;
   text: string;
   className?: string;
   mono?: boolean;
+  headerAction?: ReactNode;
 }) {
   const lineCount = text ? text.split("\n").length : 0;
   return (
@@ -1271,8 +1528,11 @@ function ReadOnlyText({
           <FileText size={13} strokeWidth={1.8} aria-hidden="true" className="shrink-0 text-muted" />
           <span className={cn("truncate text-meta font-semibold text-fg", mono && "font-mono")}>{label}</span>
         </span>
-        <span className="oc-badge-craft shrink-0 rounded-full bg-hover px-2 py-0.5 text-caption tabular-nums text-faint">
-          只读 · {lineCount} 行
+        <span className="flex shrink-0 items-center gap-2">
+          {headerAction}
+          <span className="oc-badge-craft shrink-0 rounded-full bg-hover px-2 py-0.5 text-caption tabular-nums text-faint">
+            只读 · {lineCount} 行
+          </span>
         </span>
       </div>
       <section

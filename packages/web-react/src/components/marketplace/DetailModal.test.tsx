@@ -170,7 +170,7 @@ test("Agent 详情展示 typed capabilities、就绪状态与 Plugin 授权入�
   expect(screen.getByText(/插件 · paper-search · 必需 · 待授权/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "管理插件账号" }));
   expect(open).toHaveBeenCalledTimes(1);
-  expect(screen.getByText(/不是逐智能体的插件权限隔离/)).toBeInTheDocument();
+  expect(screen.getByText(/不是逐专家的插件权限隔离/)).toBeInTheDocument();
 });
 
 test("已安装 Agent 缺少必需 Skill 时提供整包修复动作", async () => {
@@ -414,7 +414,7 @@ test("可选 Plugin 待授权时 Agent 仍可用，但完成态保留明确授�
 
   fireEvent.click(await screen.findByRole("button", { name: "安装" }));
   expect(await screen.findByText("安装完成，仍有插件待授权")).toBeInTheDocument();
-  expect(screen.getByText(/智能体已经可用；另有 1 项可选插件/)).toBeInTheDocument();
+  expect(screen.getByText(/专家已经可用；另有 1 项可选插件/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "管理插件账号" }));
   expect(open).toHaveBeenCalledTimes(1);
 });

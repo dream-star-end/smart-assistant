@@ -5,6 +5,7 @@ import { suggestSlug } from "../../../lib/marketplace";
 import type { AuthSession, PublicModel, SkillSummary } from "../../../lib/types";
 import {
   AGENT_ID,
+  AGENT_MODEL_AUTO_VALUE,
   type AgentDraft,
   CONNECTOR_ID,
   type ConnectorDraft,
@@ -78,7 +79,7 @@ export function usePublishSources({
         if (!alive) return;
         setModels(ms);
         setModelsState("ready");
-        seedAgent((cur) => (cur.model ? {} : { model: ms[0]?.id ?? "" }));
+        seedAgent((cur) => (cur.model ? {} : { model: AGENT_MODEL_AUTO_VALUE }));
       })
       .catch(() => alive && setModelsState("error"));
     Promise.all([
@@ -276,7 +277,7 @@ export function computeMissingFields(
     if (skill.meta.useCases.every((s) => !s.trim()))
       items.push({ label: "适用场景", step: 3, fieldId: `${SKILL_ID.meta}-usecase-0` });
   } else if (kind === "agent") {
-    if (!agent.name.trim()) items.push({ label: "智能体名称", step: 1, fieldId: AGENT_ID.name });
+    if (!agent.name.trim()) items.push({ label: "专家名称", step: 1, fieldId: AGENT_ID.name });
     if (!agent.description.trim())
       items.push({ label: "一句话简介", step: 1, fieldId: AGENT_ID.description });
     if (!isMarketplaceCategoryId(agent.meta.category))
@@ -342,7 +343,7 @@ export function validatePublishDraft(
     return metaFieldError(skill.meta, SKILL_ID.meta);
   }
   if (kind === "agent") {
-    if (!agent.name.trim()) return { field: AGENT_ID.name, step: 1, message: "请填写智能体名称" };
+    if (!agent.name.trim()) return { field: AGENT_ID.name, step: 1, message: "请填写专家名称" };
     if (!agent.description.trim())
       return { field: AGENT_ID.description, step: 1, message: "请填写一句话简介" };
     if (!SLUG_RE.test(agent.slug))
@@ -364,7 +365,7 @@ export function validatePublishDraft(
     if (agent.toolsets.length === 0)
       return { field: AGENT_ID.toolsets, step: 2, message: "请至少选择一个工具权限" };
     if (!agent.persona.trim())
-      return { field: AGENT_ID.persona, step: 2, message: "请填写人设（它决定智能体的行为方式）" };
+      return { field: AGENT_ID.persona, step: 2, message: "请填写人设（它决定专家的行为方式）" };
     return metaFieldError(agent.meta, AGENT_ID.meta);
   }
   if (!VERSION_RE.test(connector.version))

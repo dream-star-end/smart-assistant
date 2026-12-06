@@ -219,11 +219,11 @@ describe("RemoteMcpSection + RemoteMcpModal + OpenApiImportModal", () => {
     await waitFor(() => expect(previewSpy).toHaveBeenCalledTimes(1));
     expect(await screen.findByTestId("openapi-preview-result")).toBeInTheDocument();
     expect(screen.getByText("https://api.acme.example.com")).toBeInTheDocument();
-    expect(screen.getByText("Blueprint 校验通过")).toBeInTheDocument();
+    expect(screen.getByText("插件配置校验通过")).toBeInTheDocument();
     expect(screen.getByText("get_me")).toBeInTheDocument();
     expect(screen.getByText("create_task")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /复制 Blueprint JSON/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /发布连接器草稿/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /复制配置 JSON/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /发布插件草稿/ })).toBeInTheDocument();
   });
 
   test("renders 12 China quick presets, switches categories, and filters with searchNeedle", async () => {
@@ -525,5 +525,105 @@ describe("RemoteMcpSection + RemoteMcpModal + OpenApiImportModal", () => {
         { ...SAMPLE_SERVER, slug: "modelscope-hosted" },
       ]),
     ).toBeUndefined();
+  });
+
+  test("P1-3: 粘贴 MCP JSON 自动识别远程服务与 stdio 本地配置友好提示", async () => {
+    renderSection();
+    fireEvent.click(await screen.findByTestId("add-remote-mcp-btn"));
+
+    fireEvent.click(screen.getByTestId("remote-mcp-json-paste-toggle"));
+    const jsonTextarea = screen.getByLabelText("MCP JSON 配置");
+
+    // 1. 本地 stdio 配置提示清晰说明
+    fireEvent.change(jsonTextarea, {
+      target: {
+        value: JSON.stringify({
+          mcpServers: {
+            filesystem: {
+              command: "npx",
+              args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+            },
+          },
+        }),
+      },
+    });
+    fireEvent.click(screen.getByTestId("remote-mcp-json-paste-apply"));
+    expect(screen.getByTestId("remote-mcp-json-paste-feedback")).toHaveTextContent(
+      /云端工作区仅支持远程 Streamable HTTP \/ SSE/,
+    );
+
+    // 2. 常见 mcpServers + Bearer header JSON 自动填入名称、URL 与鉴权
+    fireEvent.change(jsonTextarea, {
+      target: {
+        value: JSON.stringify({
+          mcpServers: {
+            "linear-remote": {
+              url: "https://mcp.linear.app/sse",
+              headers: { Authorization: "Bearer lin_tok_999" },
+            },
+          },
+        }),
+      },
+    });
+    fireEvent.click(screen.getByTestId("remote-mcp-json-paste-apply"));
+    expect(screen.getByDisplayValue("linear-remote")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("https://mcp.linear.app/sse")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("lin_tok_999")).toBeInTheDocument();
+    const transportGroup = screen.getByRole("radiogroup", { name: "MCP 传输方式" });
+    expect(within(transportGroup).getByRole("radio", { name: "SSE" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+  });
+
+  test("P1-3: 编辑已有带凭据服务留空密钥时解除「测试连接并拉取工具」灰锁并携带 serverId", async () => {
+    const probePreviewSpy = vi.spyOn(remoteMcpApi, "probePreview").mockResolvedValue({
+      ok: true,
+      protocolVersion: "2025-03-26",
+      tools: [{ name: "orbit_v2", description: "新版轨道工具" }],
+      latencyMs: 42,
+    });
+
+    renderSection();
+    fireEvent.click(await screen.findByRole("button", { name: "编辑「GNSS-X 地学工具」" }));
+
+    const probeBtn = screen.getByRole("button", { name: /测试连接并拉取工具/ });
+    expect(probeBtn).toBeEnabled();
+
+    fireEvent.change(screen.getByDisplayValue(SAMPLE_SERVER.url), {
+      target: { value: "https://mcp.gnss-x.ac.cn/v2/rpc" },
+    });
+    fireEvent.click(probeBtn);
+
+    await waitFor(() =>
+      expect(probePreviewSpy).toHaveBeenCalledWith(auth, {
+        serverId: SAMPLE_SERVER.id,
+        url: "https://mcp.gnss-x.ac.cn/v2/rpc",
+        transport: "streamable-http",
+        authType: "bearer",
+      }),
+    );
+    expect(await screen.findByText("orbit_v2")).toBeInTheDocument();
+  });
+
+  test("P1-5: RemoteMcpSection 拉取失败时保留已有服务列表并展示重试条，不回传空数组", async () => {
+    const listSpy = vi
+      .spyOn(remoteMcpApi, "listServers")
+      .mockRejectedValueOnce(new Error("network jitter"))
+      .mockResolvedValueOnce({ servers: [SAMPLE_SERVER] });
+    const onServersChange = vi.fn();
+
+    renderSection({ servers: [SAMPLE_SERVER], onServersChange });
+
+    const loadErr = await screen.findByTestId("remote-mcp-load-error");
+    expect(loadErr).toHaveTextContent("加载失败");
+    // 原有已连接服务依然保留展示，且绝未触发 onServersChange([])
+    expect(screen.getByText("GNSS-X 地学工具")).toBeInTheDocument();
+    expect(onServersChange).not.toHaveBeenCalledWith([]);
+
+    fireEvent.click(within(loadErr).getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(onServersChange).toHaveBeenCalledWith([SAMPLE_SERVER]));
+    expect(screen.queryByTestId("remote-mcp-load-error")).not.toBeInTheDocument();
   });
 });

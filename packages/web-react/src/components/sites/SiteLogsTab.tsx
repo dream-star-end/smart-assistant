@@ -262,7 +262,9 @@ export type SiteLogsTabProps = {
   auth: AuthSession;
   slug: string;
   site?: SiteItem;
+  readOnly?: boolean;
   onAskAgent?: (prompt: string) => void;
+  onEditSite?: (site: SiteItem) => void;
 };
 
 function formatErrorLogSummary(entries: SiteRuntimeLogEntry[]): string {
@@ -283,11 +285,19 @@ function formatErrorLogSummary(entries: SiteRuntimeLogEntry[]): string {
     .join("\n");
 }
 
-export function SiteLogsTab({ auth, slug, site, onAskAgent }: SiteLogsTabProps) {
+export function SiteLogsTab({
+  auth,
+  slug,
+  site,
+  readOnly = false,
+  onAskAgent,
+  onEditSite,
+}: SiteLogsTabProps) {
+  const isStaticSite = site !== undefined && site.hasServerApi === false;
   const [levelFilter, setLevelFilter] = useState<SiteRuntimeLogLevel>("all");
   const [keyword, setKeyword] = useState("");
   const [logs, setLogs] = useState<SiteRuntimeLogEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!isStaticSite);
   const [err, setErr] = useState<string | null>(null);
   const slugRef = useRef(slug);
   slugRef.current = slug;
@@ -303,6 +313,10 @@ export function SiteLogsTab({ auth, slug, site, onAskAgent }: SiteLogsTabProps) 
 
   const loadLogs = useCallback(
     async (targetLevel: SiteRuntimeLogLevel) => {
+      if (isStaticSite) {
+        setLoading(false);
+        return;
+      }
       const reqSlug = slug;
       const reqId = ++reqIdRef.current;
       setLoading(true);
@@ -318,18 +332,66 @@ export function SiteLogsTab({ auth, slug, site, onAskAgent }: SiteLogsTabProps) 
         if (slugRef.current === reqSlug && reqIdRef.current === reqId) setLoading(false);
       }
     },
-    [auth, slug],
+    [auth, isStaticSite, slug],
   );
 
   useEffect(() => {
+    if (isStaticSite) {
+      setLoading(false);
+      return;
+    }
     void loadLogs(levelFilter);
-  }, [loadLogs, levelFilter]);
+  }, [isStaticSite, loadLogs, levelFilter]);
 
   const filteredLogs = useMemo(
     () => filterRuntimeLogs(logs, levelFilter, keyword),
     [keyword, levelFilter, logs],
   );
   const errorLogs = useMemo(() => logs.filter(isErrorEntry), [logs]);
+
+  const handleUpgradeToInteractive =
+    !readOnly && (onAskAgent || (site && onEditSite))
+      ? () => {
+          if (onAskAgent) {
+            onAskAgent(buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "upgrade_interactive"));
+          } else if (site && onEditSite) {
+            onEditSite(site);
+          }
+        }
+      : undefined;
+
+  if (isStaticSite) {
+    return (
+      <div className="space-y-4" data-testid="site-logs-static-guide">
+        <div>
+          <h3 className="text-section font-semibold text-fg">运行日志</h3>
+          <p className="text-caption text-muted">
+            记录网站服务端接口请求与后台运行输出
+          </p>
+        </div>
+        <div className="oc-surface-card rounded-2xl py-10">
+          <EmptyState
+            icon={Terminal}
+            title="当前为静态展示站，暂未启用服务端接口"
+            hint="静态展示站由边缘节点直接分发，无需服务端运行日志；如需查看访客浏览情况可前往「访问数据」。如果想增加表单收集、账号登录或后台接口，可以让 AI 帮你一键升级为互动应用。"
+            action={
+              handleUpgradeToInteractive ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="rounded-full"
+                  onClick={handleUpgradeToInteractive}
+                >
+                  <Sparkles size={14} aria-hidden="true" />
+                  让 AI 帮你升级为互动应用
+                </Button>
+              ) : undefined
+            }
+          />
+        </div>
+      </div>
+    );
+  }
 
   const handleTroubleshootErrors = () => {
     if (!onAskAgent || errorLogs.length === 0) return;

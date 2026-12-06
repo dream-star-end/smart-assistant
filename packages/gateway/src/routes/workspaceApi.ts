@@ -16,7 +16,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { type AgentsConfig, paths } from '@openclaude/storage'
-import { filterUserVisibleByAgentField } from '../agentVisibility.js'
+import { filterUserVisibleByAgentField, isHiddenSystemAgentId } from '../agentVisibility.js'
 import { handleTaskboardApi, resolveTaskboardActor, type TaskboardHttpContext } from '../taskboard/http.js'
 import { type WebhookRouter, redactWebhookSecret } from '../webhooks.js'
 import type { Gateway, GatewayDeps } from '../server.js'
@@ -312,6 +312,25 @@ export const WORKSPACE_API_ROUTES: readonly HttpRoute<WorkspaceApiRoutesIo>[] = 
       io._handleWebhookTest(req, res, webhookTestMatch[1]).catch((err) =>
         io.sendInternalError(res, err),
       )
+      return true
+    },
+  ),
+  regexRoute(
+    'GET /api/webhooks/:1/logs',
+    (req, url) =>
+      req.method === 'GET' ? url.pathname.match(/^\/api\/webhooks\/([a-zA-Z0-9_-]+)\/logs$/) : null,
+    (io, _req, res, _url, webhookLogsMatch) => {
+      if (!io.webhookRouter) {
+        io.sendJson(res, 503, { error: 'webhooks not initialized' })
+        return true
+      }
+      const whId = webhookLogsMatch[1]
+      const existing = io.webhookRouter.get(whId)
+      if (!existing || isHiddenSystemAgentId(existing.agent)) {
+        io.sendJson(res, 404, { error: 'webhook not found' })
+        return true
+      }
+      io.sendJson(res, 200, { ok: true, webhookId: whId, logs: io.webhookRouter.getLogs(whId) })
       return true
     },
   ),

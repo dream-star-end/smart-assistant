@@ -20,6 +20,8 @@ const getSkillFile = vi.fn();
 const getSkillEvals = vi.fn();
 const withdrawMarketplacePublish = vi.fn();
 const unlistMarketplaceListing = vi.fn();
+const getMarketplaceDetail = vi.fn();
+const getMyPublishDraft = vi.fn();
 
 vi.mock("../../lib/api", () => ({
   ApiError: class ApiError extends Error {
@@ -40,8 +42,15 @@ vi.mock("../../lib/api", () => ({
     getSkillEvals: (...a: unknown[]) => getSkillEvals(...a),
     withdrawMarketplacePublish: (...a: unknown[]) => withdrawMarketplacePublish(...a),
     unlistMarketplaceListing: (...a: unknown[]) => unlistMarketplaceListing(...a),
+    getMarketplaceDetail: (...a: unknown[]) => getMarketplaceDetail(...a),
   },
   apiErrorMessage: (_e: unknown, fallback: string) => fallback,
+}));
+
+vi.mock("../../lib/expertLocalApi", () => ({
+  expertLocalApi: {
+    getMyPublishDraft: (...a: unknown[]) => getMyPublishDraft(...a),
+  },
 }));
 
 vi.mock("../Markdown", () => ({
@@ -52,6 +61,8 @@ import { PublishPanel } from "./PublishPanel";
 
 beforeEach(() => {
   getDeclarativeManagement.mockResolvedValue({ connectors: [], connections: [] });
+  getMyPublishDraft.mockRejectedValue(new Error("no draft mock"));
+  getMarketplaceDetail.mockRejectedValue(new Error("no detail mock"));
 });
 
 afterEach(() => {
@@ -142,7 +153,7 @@ test("存储里的旧草稿缺字段 / 不是对象时不会读崩,按空表单�
   fireEvent.click(screen.getByRole("button", { name: /高级标识设置/ }));
   expect(screen.getByPlaceholderText("1.0.0")).toHaveValue("1.0.0");
 
-  fireEvent.click(screen.getByRole("tab", { name: "发布智能体" }));
+  fireEvent.click(screen.getByRole("tab", { name: "发布专家" }));
   expect(screen.queryByText("已恢复上次未提交的草稿")).not.toBeInTheDocument();
 });
 
@@ -248,7 +259,7 @@ test("切换发布类型不丢草稿:写好的 SKILL.md 正文切走再切回仍
     target: { value: "# 我的技能正文" },
   });
 
-  fireEvent.click(screen.getByRole("tab", { name: "发布智能体" }));
+  fireEvent.click(screen.getByRole("tab", { name: "发布专家" }));
   goToStep("基本信息");
   await screen.findByPlaceholderText("例：法律顾问");
 
@@ -300,7 +311,7 @@ test("智能体第 2 步:K-27 工具权限勾选卡与组合能力三态切换",
 
   renderPanel(<PublishPanel auth={auth} />);
   await screen.findByPlaceholderText("例：学术翻译");
-  fireEvent.click(screen.getByRole("tab", { name: "发布智能体" }));
+  fireEvent.click(screen.getByRole("tab", { name: "发布专家" }));
   goToStep("能力内容");
 
   const browser = await screen.findByRole("checkbox", { name: /浏览器/ });
@@ -391,7 +402,7 @@ test("覆盖保护:智能体默认模型不算脏,空白表单直接回填且版
     <PublishPanel auth={auth} publishes={[rejectedRow({ kind: "agent", name: "法律顾问" })]} />,
   );
   await screen.findByPlaceholderText("例：学术翻译");
-  fireEvent.click(screen.getByRole("tab", { name: "发布智能体" }));
+  fireEvent.click(screen.getByRole("tab", { name: "发布专家" }));
   goToStep("能力内容");
   await screen.findByRole("option", { name: "GLM" });
 
@@ -463,4 +474,128 @@ test("支持 initialKind 预选并在变化时同步切换发布表单类型（�
     expect(screen.queryByPlaceholderText("例：法律顾问")).toBeNull();
     expect(screen.queryByPlaceholderText("例：学术翻译")).toBeNull();
   });
+});
+
+test("专家发布推荐模型首位提供「任意模型（auto）」并作为默认选项（专家 P1-5）", async () => {
+  listSkills.mockResolvedValue([]);
+  listMarketplaceMyPublishes.mockResolvedValue([]);
+  getPublicModels.mockResolvedValue({
+    models: [{ id: "glm-5.2", displayName: "GLM 5.2" }],
+    lockedModels: [],
+  });
+  listMarketplaceInstalled.mockResolvedValue([]);
+  publishMarketplaceAgent.mockResolvedValue({ ok: true, versionId: "v-auto", status: "pending" });
+
+  renderPanel(<PublishPanel auth={auth} initialKind="agent" />);
+  await screen.findByPlaceholderText("例：法律顾问");
+
+  fireEvent.change(screen.getByPlaceholderText("例：法律顾问"), { target: { value: "polish-writer" } });
+  fireEvent.change(screen.getByPlaceholderText(/面向合同审阅与合规问答/), {
+    target: { value: "润色中文公文与商业文章" },
+  });
+  fireEvent.click(screen.getByRole("radio", { name: /编程开发/ }));
+
+  goToStep("能力内容");
+  await screen.findByRole("option", { name: "GLM 5.2" });
+  const select = document.getElementById("publish-agent-model") as HTMLSelectElement;
+  const options = Array.from(select.options);
+  expect(options[0].value).toBe("auto");
+  expect(options[0].textContent).toBe("任意模型（跟随用户当前会话选择）");
+  expect(select.value).toBe("auto");
+
+  fireEvent.change(screen.getByPlaceholderText(/你是……/), {
+    target: { value: "你是专业中文润色专家，保持清晰克制。" },
+  });
+  goToStep("展示与提交");
+  fireEvent.change(screen.getByPlaceholderText(/把中文论文摘要翻译成地道英文并保留术语/), {
+    target: { value: "把产品文案润色得自然流畅" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /提交发布/ }));
+
+  await waitFor(() => expect(publishMarketplaceAgent).toHaveBeenCalled());
+  expect(publishMarketplaceAgent.mock.calls[0][1]).toMatchObject({
+    model: "auto",
+  });
+});
+
+test("「我的发布」跨刷新重填调用作者版本草稿端点完整回填人设与配置（专家 P1-6）", async () => {
+  listSkills.mockResolvedValue([]);
+  getPublicModels.mockResolvedValue({
+    models: [{ id: "glm-5.2", displayName: "GLM 5.2" }],
+    lockedModels: [],
+  });
+  listMarketplaceInstalled.mockResolvedValue([
+    { slug: "contract-check", name: "合同校验", kind: "skill", listingState: "active" },
+  ]);
+  getMyPublishDraft.mockResolvedValue({
+    versionId: "ver-rejected-9",
+    slug: "legal-advisor",
+    kind: "agent",
+    version: "1.0.0",
+    name: "合同法务专家",
+    description: "专注审阅合同条款与合规风险排查。",
+    tags: ["法务", "合同"],
+    status: "rejected",
+    reviewNote: "请补充风险提示",
+    createdAt: "2026-07-20T02:00:00.000Z",
+    isCurrent: false,
+    listingState: "pending",
+    rawArtifact: "{}",
+    rawSkillMd: null,
+    manifest: {
+      model: "glm-5.2",
+      avatarEmoji: "⚖️",
+      toolsets: ["core", "web_context"],
+      capabilities: [{ kind: "skill", slug: "contract-check", optional: false }],
+      persona: "你是资深企业法务专家，逐条核验合同风险与违约责任。",
+    },
+    rawBundle: null,
+    benchmark: null,
+    category: "office-docs",
+    useCases: ["审阅商务合同并标出高风险条款"],
+    outcomeExamples: ["给一份 NDA → 输出逐条修改建议"],
+    humanMd: "## 亮点说明\n适合中小团队日常法务自检。",
+  });
+
+  renderPanel(
+    <PublishPanel
+      auth={auth}
+      publishes={[
+        rejectedRow({
+          versionId: "ver-rejected-9",
+          slug: "legal-advisor",
+          kind: "agent",
+          name: "合同法务专家",
+          version: "1.0.0",
+          reviewNote: "请补充风险提示",
+        }),
+      ]}
+    />,
+  );
+  await screen.findByPlaceholderText("例：学术翻译");
+
+  fireEvent.click(screen.getByRole("tab", { name: /我的发布/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /修改并重新提交/ }));
+
+  await waitFor(() => {
+    expect(getMyPublishDraft).toHaveBeenCalledWith(auth, "ver-rejected-9");
+    expect(screen.getByPlaceholderText("例：法律顾问")).toHaveValue("合同法务专家");
+  });
+  expect(screen.getByPlaceholderText(/面向合同审阅与合规问答/)).toHaveValue(
+    "专注审阅合同条款与合规风险排查。",
+  );
+  expect(screen.getByPlaceholderText("1.0.0")).toHaveValue("1.0.1");
+  expect(screen.getByText(/已载入你上次提交的全部内容/)).toBeInTheDocument();
+
+  goToStep("能力内容");
+  await screen.findByRole("option", { name: "GLM 5.2" });
+  expect((document.getElementById("publish-agent-model") as HTMLSelectElement).value).toBe("glm-5.2");
+  expect(screen.getByRole("checkbox", { name: /网页提取/ })).toBeChecked();
+  expect(screen.getByPlaceholderText(/你是……/)).toHaveValue(
+    "你是资深企业法务专家，逐条核验合同风险与违约责任。",
+  );
+  expect(screen.getByRole("button", { name: /必需 · 技能 · 合同校验/ })).toBeInTheDocument();
+
+  goToStep("展示与提交");
+  expect(screen.getByDisplayValue("审阅商务合同并标出高风险条款")).toBeInTheDocument();
 });

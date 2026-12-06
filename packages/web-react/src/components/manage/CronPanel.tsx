@@ -25,7 +25,9 @@ import {
   buildSchedule,
   cronHuman,
   describeNextRun,
-  SCHEDULE_MODE_LABELS,
+  FRIENDLY_SCHEDULE_MODE_LABELS,
+  formatShanghaiTimeInLocal,
+  MONTHDAY_OPTIONS,
   type ScheduleMode,
   scheduleToPreset,
   WEEKDAY_OPTIONS,
@@ -91,6 +93,7 @@ export function deliverCopy(value: string): { label: string; hint?: string } {
 }
 
 const WEEKDAY_SELECT = WEEKDAY_OPTIONS.map((o) => ({ value: String(o.value), label: o.label }));
+const MONTHDAY_SELECT = MONTHDAY_OPTIONS.map((o) => ({ value: String(o.value), label: o.label }));
 
 /**
  * 时区/计时口径说明**常驻**（按 mode 换措辞）。改造前它只在 daily/weekly/advanced 下出现，
@@ -98,7 +101,10 @@ const WEEKDAY_SELECT = WEEKDAY_OPTIONS.map((o) => ({ value: String(o.value), lab
  */
 const MODE_HINT: Record<ScheduleMode, string> = {
   daily: "按北京时间（服务时区）执行。",
+  weekdays: "每周一至周五按北京时间（服务时区）执行。",
   weekly: "按北京时间（服务时区）执行。",
+  monthly: "每月指定日期按北京时间（服务时区）执行（若当月不足该日则跳过）。",
+  hourly: "按固定小时步进循环执行（北京时间整点基准）。",
   advanced: "按北京时间（服务时区）执行。",
   once: "按你设备的本地时间选择，保存时自动换算成北京时间。",
   after: "从现在开始计时。",
@@ -352,6 +358,9 @@ export type FormSeed = {
   mode?: ScheduleMode;
   time?: string;
   weekday?: number;
+  monthday?: number;
+  everyHours?: number;
+  minute?: number;
   minutes?: number;
   at?: string;
   cron?: string;
@@ -1125,12 +1134,24 @@ export function CronForm({
   /** 编辑态且还原不出友好预设（一次性/复杂 cron）：要给解释，不能把人直接扔进裸表达式。 */
   const unrestorable = editing && !preset;
 
-  const [mode, setMode] = useState<ScheduleMode>(
-    seed?.mode ?? (editing ? (preset?.mode ?? "advanced") : "daily"),
+  const initialMode: ScheduleMode =
+    seed?.mode ?? (editing ? (preset?.mode ?? "advanced") : "daily");
+  const [mode, setMode] = useState<ScheduleMode>(initialMode);
+  const [advancedOpen, setAdvancedOpen] = useState<boolean>(initialMode === "advanced");
+  const [time, setTime] = useState(
+    seed?.time ?? (preset && "time" in preset ? preset.time : "09:00"),
   );
-  const [time, setTime] = useState(seed?.time ?? preset?.time ?? "09:00");
   const [weekday, setWeekday] = useState(
     seed?.weekday ?? (preset?.mode === "weekly" ? preset.weekday : 1),
+  );
+  const [monthday, setMonthday] = useState(
+    seed?.monthday ?? (preset?.mode === "monthly" ? preset.monthday : 1),
+  );
+  const [everyHours, setEveryHours] = useState(
+    seed?.everyHours ?? (preset?.mode === "hourly" ? preset.everyHours : 2),
+  );
+  const [hourlyMinute, setHourlyMinute] = useState(
+    seed?.minute ?? (preset?.mode === "hourly" ? preset.minute : 0),
   );
   const [minutes, setMinutes] = useState(seed?.minutes ?? 10);
   const [at, setAt] = useState(seed?.at ?? "");
@@ -1203,7 +1224,17 @@ export function CronForm({
   // 实时把当前表单解析成 { 人类可读, cron, 是否一次性 }；非法时给出原因。
   const preview = useMemo(() => {
     try {
-      const built = buildSchedule(mode, { time, weekday, minutes, at, cron, oneshot: advOneshot });
+      const built = buildSchedule(mode, {
+        time,
+        weekday,
+        monthday,
+        everyHours,
+        minute: hourlyMinute,
+        minutes,
+        at,
+        cron,
+        oneshot: advOneshot,
+      });
       const human = cronHuman(built.schedule);
       return {
         ok: true as const,
@@ -1217,7 +1248,14 @@ export function CronForm({
     } catch (e) {
       return { ok: false as const, msg: (e as Error).message };
     }
-  }, [mode, time, weekday, minutes, at, cron, advOneshot]);
+  }, [mode, time, weekday, monthday, everyHours, hourlyMinute, minutes, at, cron, advOneshot]);
+
+  const usesBeijingClock =
+    mode === "daily" || mode === "weekdays" || mode === "weekly" || mode === "monthly";
+  const localTimePreview = useMemo(
+    () => (usesBeijingClock ? formatShanghaiTimeInLocal(time) : null),
+    [time, usesBeijingClock],
+  );
 
   /** 排程非法时错误贴在**出错的那个控件**下（Field.error 自动接 aria-invalid/describedby）。 */
   const scheduleError = !incomplete && !preview.ok ? preview.msg : undefined;
@@ -1301,7 +1339,7 @@ export function CronForm({
           <div className="flex flex-col gap-1.5">
             <span className="text-caption font-medium text-muted">执行周期</span>
             <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="执行周期">
-              {SCHEDULE_MODE_LABELS.map((opt) => {
+              {FRIENDLY_SCHEDULE_MODE_LABELS.map((opt) => {
                 const selected = mode === opt.value;
                 return (
                   <label
@@ -1318,7 +1356,10 @@ export function CronForm({
                       name={scheduleModeGroupName}
                       value={opt.value}
                       checked={selected}
-                      onChange={() => setMode(opt.value)}
+                      onChange={() => {
+                        setMode(opt.value);
+                        setAdvancedOpen(false);
+                      }}
                       className="sr-only"
                     />
                     {opt.label}
@@ -1331,16 +1372,27 @@ export function CronForm({
         {/* 窄屏两列网格(360px 下不横向溢出、控件等宽对齐);≥sm 回到按内容取宽的一行。 */}
         <div data-cron-schedule-fields="" className="grid grid-cols-2 items-start gap-3 sm:flex sm:flex-wrap">
           {!simplified && (
-            <Field label="时间" className="min-w-0 sm:w-36">
+            <Field label="时间" className="min-w-0 sm:w-44">
               <Select
                 value={mode}
-                onValueChange={(v) => setMode(v as ScheduleMode)}
-                options={SCHEDULE_MODE_LABELS}
+                onValueChange={(v) => {
+                  const next = v as ScheduleMode;
+                  setMode(next);
+                  setAdvancedOpen(next === "advanced");
+                }}
+                options={
+                  mode === "advanced"
+                    ? [
+                        ...FRIENDLY_SCHEDULE_MODE_LABELS,
+                        { value: "advanced", label: "高级 Cron（下方已展开）" },
+                      ]
+                    : FRIENDLY_SCHEDULE_MODE_LABELS
+                }
                 inputSize="sm"
               />
             </Field>
           )}
-          {(mode === "daily" || mode === "weekly") && (
+          {(mode === "daily" || mode === "weekdays" || mode === "weekly" || mode === "monthly") && (
             <Field label="几点" className="min-w-0 sm:w-32" error={scheduleError}>
               <Input
                 type="time"
@@ -1359,6 +1411,46 @@ export function CronForm({
                 inputSize="sm"
               />
             </Field>
+          )}
+          {mode === "monthly" && (
+            <Field label="每月几号" className="min-w-0 sm:w-32">
+              <Select
+                aria-label="每月几号"
+                data-testid="cron-monthday-select"
+                value={String(monthday)}
+                onValueChange={(v) => setMonthday(Number(v))}
+                options={MONTHDAY_SELECT}
+                inputSize="sm"
+              />
+            </Field>
+          )}
+          {mode === "hourly" && (
+            <>
+              <Field label="每隔几小时" className="min-w-0 sm:w-28" error={scheduleError}>
+                <Input
+                  type="number"
+                  aria-label="每隔几小时"
+                  data-testid="cron-every-hours-input"
+                  min={1}
+                  max={23}
+                  inputSize="sm"
+                  value={everyHours}
+                  onChange={(e) => setEveryHours(Number(e.target.value))}
+                />
+              </Field>
+              <Field label="第几分" className="min-w-0 sm:w-24">
+                <Input
+                  type="number"
+                  aria-label="第几分"
+                  data-testid="cron-hourly-minute-input"
+                  min={0}
+                  max={59}
+                  inputSize="sm"
+                  value={hourlyMinute}
+                  onChange={(e) => setHourlyMinute(Number(e.target.value))}
+                />
+              </Field>
+            </>
           )}
           {mode === "after" && (
             <Field label="分钟后" className="min-w-0 sm:w-28" error={scheduleError}>
@@ -1383,18 +1475,41 @@ export function CronForm({
               />
             </Field>
           )}
-          {mode === "advanced" && (
-            <>
+        </div>
+
+        <p className="text-caption text-faint">{MODE_HINT[mode]}</p>
+
+        {/* 高级 Cron 折叠项：覆盖 95% 常见场景的友好预设在前，自定义 5 段 Cron 收进折叠区 */}
+        <details
+          data-testid="cron-advanced-details"
+          open={advancedOpen}
+          onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
+          className="rounded-xl border border-border/65 bg-bg/45 px-3 py-2"
+        >
+          <summary className="flex cursor-pointer select-none items-center justify-between gap-2 text-caption font-medium text-muted">
+            <span>高级 Cron（自定义 5 段表达式）</span>
+            {mode === "advanced" && (
+              <span className="rounded bg-accent-soft px-1.5 py-0.5 text-caption font-medium text-accent">
+                当前生效
+              </span>
+            )}
+          </summary>
+          <div className="mt-2.5 flex flex-col gap-2.5 border-t border-border/60 pt-2.5">
+            <div className="grid grid-cols-2 items-start gap-3 sm:flex sm:flex-wrap">
               <Field
                 label="Cron 表达式"
                 className="min-w-0 sm:w-44"
                 hint="分 时 日 月 周"
-                error={scheduleError}
+                error={mode === "advanced" ? scheduleError : undefined}
               >
                 <Input
                   inputSize="sm"
+                  data-testid="cron-advanced-input"
                   value={cron}
-                  onChange={(e) => setCron(e.target.value)}
+                  onChange={(e) => {
+                    setCron(e.target.value);
+                    if (mode !== "advanced") setMode("advanced");
+                  }}
                   placeholder="0 9 * * 1"
                   className="font-mono"
                 />
@@ -1402,32 +1517,65 @@ export function CronForm({
               {/* 不用 <label> 包 Switch:Radix Switch 是 <button>,label 的点击转发对它无效
                   (点文字不会切换,是假的可点区),名字由 aria-label 承载即可。 */}
               <span className="flex select-none items-center gap-2 self-end pb-2 text-body text-fg">
-                <Switch checked={advOneshot} onCheckedChange={setAdvOneshot} aria-label="一次性" />
+                <Switch
+                  checked={advOneshot}
+                  onCheckedChange={(checked) => {
+                    setAdvOneshot(checked);
+                    if (mode !== "advanced") setMode("advanced");
+                  }}
+                  aria-label="一次性"
+                />
                 一次性
               </span>
-            </>
-          )}
-        </div>
+              {mode !== "advanced" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  data-testid="cron-use-advanced"
+                  className="self-end"
+                  onClick={() => setMode("advanced")}
+                >
+                  使用此表达式
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  data-testid="cron-back-friendly"
+                  className="self-end text-muted"
+                  onClick={() => {
+                    setMode(job?.oneshot ? "once" : "daily");
+                    setAdvancedOpen(false);
+                  }}
+                >
+                  切回友好模式
+                </Button>
+              )}
+            </div>
 
-        <p className="text-caption text-faint">{MODE_HINT[mode]}</p>
-
-        {mode === "advanced" && (
-          <div className="oc-surface-recessed flex flex-wrap items-center gap-1.5 rounded-xl px-3 py-2">
-            <span className="mr-0.5 text-caption font-medium text-muted">常用表达式</span>
-            {CRON_EXAMPLES.map((ex) => (
-              <Button
-                key={ex.cron}
-                variant="secondary"
-                size="sm"
-                shape="pill"
-                className="font-normal"
-                onClick={() => setCron(ex.cron)}
-              >
-                {ex.label}
-              </Button>
-            ))}
+            <div className="oc-surface-recessed flex flex-wrap items-center gap-1.5 rounded-xl px-3 py-2">
+              <span className="mr-0.5 text-caption font-medium text-muted">常用表达式</span>
+              {CRON_EXAMPLES.map((ex) => (
+                <Button
+                  key={ex.cron}
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  shape="pill"
+                  className="font-normal"
+                  onClick={() => {
+                    setCron(ex.cron);
+                    setMode("advanced");
+                  }}
+                >
+                  {ex.label}
+                </Button>
+              ))}
+            </div>
           </div>
-        )}
+        </details>
 
         {unrestorable && mode === "advanced" && (
           <Alert
@@ -1623,8 +1771,16 @@ export function CronForm({
               ) : (
                 <>
                   {editing ? "将改为：" : "将创建："}
-                  <span className="font-medium text-fg">{preview.human}</span> ·{" "}
-                  {preview.oneshot ? "只跑一次" : "重复执行"}
+                  <span className="font-medium text-fg">{preview.human}</span>
+                  {localTimePreview && (
+                    <span
+                      data-testid="cron-local-time-preview"
+                      className="ml-1.5 text-muted"
+                    >
+                      · {localTimePreview.label}
+                    </span>
+                  )}{" "}
+                  · {preview.oneshot ? "只跑一次" : "重复执行"}
                 </>
               )}
             </span>

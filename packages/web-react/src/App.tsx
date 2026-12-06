@@ -611,13 +611,68 @@ export function App() {
       if (!demo && auth) void refreshMyAgents().catch(() => {});
     }
   }, [pluginsSkillsOpen, demo, auth, refreshMyAgents, overlays.setManageAutoAuthorizePluginSlug]);
-  const effectiveMarketTab =
-    marketTab === "review" && user && user.role !== "admin" ? "browse" : marketTab;
+  const nonAdminBlockedReview = Boolean(
+    marketOpen && marketTab === "review" && user && user.role !== "admin",
+  );
+  const effectiveMarketTab = marketTab;
   useEffect(() => {
-    if (marketOpen && marketTab === "review" && user && user.role !== "admin") {
-      setMarketTab("browse");
+    if (nonAdminBlockedReview) {
+      setMarketOpenState(false);
+      openExperts();
     }
-  }, [marketOpen, marketTab, user, setMarketTab]);
+  }, [nonAdminBlockedReview, setMarketOpenState, openExperts]);
+
+  const pluginsAlertCount = useMemo(() => {
+    const slugs = new Set<string>();
+    for (const item of myAgents) {
+      for (const slug of item.needsAuthorization ?? []) {
+        if (slug) slugs.add(slug);
+      }
+    }
+    return slugs.size;
+  }, [myAgents]);
+
+  const [pendingLiveEditAutoSend, setPendingLiveEditAutoSend] = useState<{
+    prompt: string;
+    nonce: number;
+  } | null>(null);
+  const consumedLiveEditNonceRef = useRef<number | null>(null);
+  const handleSendLiveEditPrompt = useCallback(
+    (prompt: string, sessionId: string | null) => {
+      if (sessionId) {
+        void composerSend
+          .send(prompt, undefined, undefined, undefined, undefined, { sessionId })
+          .then((ok) => {
+            if (!ok) {
+              overlays.setComposerPrefill({ text: prompt, nonce: Date.now() });
+            }
+          })
+          .catch(() => {
+            overlays.setComposerPrefill({ text: prompt, nonce: Date.now() });
+          });
+        return;
+      }
+      setPendingLiveEditAutoSend({ prompt, nonce: Date.now() + Math.random() });
+    },
+    [composerSend.send, overlays.setComposerPrefill],
+  );
+  useEffect(() => {
+    const pending = pendingLiveEditAutoSend;
+    if (!pending || consumedLiveEditNonceRef.current === pending.nonce) return;
+    if (sitesOpen || (!demo && activeId !== undefined)) return;
+    consumedLiveEditNonceRef.current = pending.nonce;
+    setPendingLiveEditAutoSend(null);
+    void composerSend
+      .send(pending.prompt)
+      .then((ok) => {
+        if (!ok) {
+          overlays.setComposerPrefill({ text: pending.prompt, nonce: Date.now() });
+        }
+      })
+      .catch(() => {
+        overlays.setComposerPrefill({ text: pending.prompt, nonce: Date.now() });
+      });
+  }, [pendingLiveEditAutoSend, sitesOpen, demo, activeId, composerSend.send, overlays.setComposerPrefill]);
   const prevMarketOpenRef = useRef(marketOpen);
   useEffect(() => {
     const wasOpen = prevMarketOpenRef.current;
@@ -906,7 +961,7 @@ export function App() {
   const sidebarProps = buildAppSidebarProps({
     demo, user, sessions, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, marketOpen, projects,
     collapsedProjectIds: chatProjects.collapsedIds, models, theme, setTheme, cycle, chat,
-    inboxUnreadCount: inbox.unreadCount, inboxUnreadByCategory: inbox.unreadByCategory, mediaTasksAvailable: featureProbes.mediaTasksAvailable,
+    inboxUnreadCount: inbox.unreadCount, inboxUnreadByCategory: inbox.unreadByCategory, pluginsAlertCount, mediaTasksAvailable: featureProbes.mediaTasksAvailable,
     studioAvailable: featureProbes.studioAvailable, chatGptProxyEnabled: featureProbes.chatGptProxyEnabled,
     liveTerminal, sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
     onMarkRead: unreadSessions.markRead, sidebarWidth, hasMoreSessions: sessionList.hasMoreSessions,
@@ -1038,11 +1093,16 @@ export function App() {
           onOpenPublish={(kind) => navActions.openMarketplace("publish", kind)}
           pluginsSkillsOpen={pluginsSkillsOpen} pluginsSkillsTab={pluginsSkillsTab}
           automationsOpen={automationsOpen} memoryOpen={memoryOpen}
-          marketOpen={marketOpen} marketTab={effectiveMarketTab} marketBrowseKind={marketBrowseKind}
+          marketOpen={marketOpen && !nonAdminBlockedReview} marketTab={effectiveMarketTab} marketBrowseKind={marketBrowseKind}
           isAdmin={user?.role === "admin"}
-          onMarketTabChange={(next) =>
-            setMarketTab(next === "review" && user?.role !== "admin" ? "browse" : next)
-          }
+          onMarketTabChange={(next) => {
+            if (next === "review" && user?.role !== "admin") {
+              setMarketOpenState(false);
+              openExperts();
+              return;
+            }
+            setMarketTab(next);
+          }}
           onMarketCreateInChat={(kind) => {
             void import("./lib/chatCreateTemplates")
               .then(({ CHAT_CREATE_TEMPLATES }) => {
@@ -1079,7 +1139,13 @@ export function App() {
             setView("app");
           }}
           homeProject={homeProject} projectHome={projectHome}
-          setProjectHome={setProjectHome} sessions={sessions} projects={projects}
+          setProjectHome={setProjectHome} activeId={activeId} userId={user?.id ?? null}
+          sessions={sessions} setSessions={setSessions} toast={toast}
+          isSessionBusy={(sid) =>
+            !demo && (chat.isSending(sid) || sessions.find((s) => s.id === sid)?.runState === "running")
+          }
+          onSendLiveEditPrompt={handleSendLiveEditPrompt}
+          projects={projects}
           collapsed={overlays.collapsed} setCollapsed={overlays.setCollapsed}
           setMobileNavOpen={overlays.setMobileNavOpen} unreadCount={unreadSessions.unreadIds.size}
           selectSession={selectSession} handleNew={handleNew} newSessionInProject={newSessionInProject}
@@ -1106,6 +1172,8 @@ export function App() {
         setPaneOpen={pane.setPaneOpen} closePaneSheet={pane.closePaneSheet}
         paneWidth={pane.paneWidth} widthMin={DETAIL_PANE_WIDTH.min} widthMax={DETAIL_PANE_WIDTH.max}
         appendToComposer={overlays.appendToComposer}
+        containerPreviewUrl={overlays.containerPreviewUrl}
+        setContainerPreviewUrl={overlays.setContainerPreviewUrl}
       />
       <AppDialogs
         {...buildAppDialogsProps({
@@ -1148,7 +1216,7 @@ export function App() {
         models={models} modelId={catalog.modelId} authorizeSwitch={authorizeSwitch}
         activeId={activeId} activeSess={activeSess} sessions={sessions} wsMessages={wsMessages}
         wsSending={wsSending} paneInline={paneSync.paneInline} paneWidthPx={pane.paneWidth.width}
-        isMdViewport={isMdViewport} localStore={localStore} setMessages={setMessages}
+        isMdViewport={isMdViewport} isWideViewport={isWideViewport} localStore={localStore} setMessages={setMessages}
         setSessions={setSessions} setActiveId={setActiveId} setBoardOpen={setBoardOpen}
         setProjectHome={setProjectHome} imageAnnotationSource={overlays.imageAnnotationSource}
         setImageAnnotationSource={overlays.setImageAnnotationSource}

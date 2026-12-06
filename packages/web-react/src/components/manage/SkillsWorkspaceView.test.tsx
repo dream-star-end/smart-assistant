@@ -683,3 +683,153 @@ describe("SkillsWorkspaceView Wave 2A（装/建后引导、市场技能卸载同
     expect(screen.getByTestId("my-skill-uninstall-delisted-helper")).toBeInTheDocument();
   });
 });
+
+describe("SkillsWorkspaceView Wave 2B（P1-2 来源筛选与自建优先排序 / P1-5 Fork 闭环 / P1-6 真实启用态）", () => {
+  test("我的技能默认将自建技能排在热门市场技能之前，展示来源标签，并支持全部/我创建的/市场安装/已停用筛选（P1-2 / P1-6）", async () => {
+    vi.spyOn(api, "listSkills").mockResolvedValue([
+      ...LOCAL_SKILLS,
+      {
+        name: "system-builtin",
+        description: "平台内置只读基础技能",
+        version: "1.0.0",
+        tags: ["系统"],
+        layer: "system",
+        writable: false,
+        agentIds: ["main"],
+      },
+      {
+        name: "dormant-hub",
+        description: "停用中的市场技能",
+        version: "1.0.0",
+        tags: ["自动化"],
+        layer: "hub",
+        writable: false,
+        agentIds: [],
+      },
+    ]);
+    vi.spyOn(api, "listMarketplaceInstalled").mockResolvedValue([
+      {
+        slug: "deep-research",
+        kind: "skill",
+        version: "2.1.0",
+        versionId: "ver-dr-210",
+        name: "深度研究与调研",
+        artifactHash: "h1",
+        agentIds: ["main"],
+        installedAt: "2026-08-01T00:00:00Z",
+        listingState: "active",
+      },
+      {
+        slug: "dormant-hub",
+        kind: "skill",
+        version: "1.0.0",
+        versionId: "ver-dormant",
+        name: "停用中的市场技能",
+        artifactHash: "h4",
+        agentIds: [],
+        installedAt: "2026-08-02T00:00:00Z",
+        listingState: "active",
+      },
+    ]);
+
+    renderWorkspace();
+    fireEvent.click(await screen.findByTestId("my-skills-entry-card"));
+    const myList = await screen.findByTestId("my-skills-list");
+
+    // 排序：自建技能（office-suite, weekly-writer）排在高热度市场技能（deep-research, featuredRank:1）之前
+    const slugsInOrder = Array.from(myList.querySelectorAll("[data-my-skill-card]")).map((el) =>
+      el.getAttribute("data-my-skill-card"),
+    );
+    expect(slugsInOrder.indexOf("office-suite")).toBeLessThan(slugsInOrder.indexOf("deep-research"));
+    expect(slugsInOrder.indexOf("weekly-writer")).toBeLessThan(slugsInOrder.indexOf("deep-research"));
+
+    // 来源次级标签：自建 / 社区 / 内置
+    expect(screen.getByTestId("my-skill-source-office-suite")).toHaveTextContent("自建");
+    expect(screen.getByTestId("my-skill-source-deep-research")).toHaveTextContent("社区");
+    expect(screen.getByTestId("my-skill-source-system-builtin")).toHaveTextContent("内置");
+
+    // 筛选胶囊：全部 / 我创建的 / 市场安装 / 已停用
+    const filterGroup = screen.getByTestId("my-skills-filter-pills");
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "我创建的" }));
+    expect(
+      Array.from(myList.querySelectorAll("[data-my-skill-card]")).map((el) =>
+        el.getAttribute("data-my-skill-card"),
+      ),
+    ).toEqual(["office-suite", "weekly-writer"]);
+
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "市场安装" }));
+    const hubFiltered = Array.from(myList.querySelectorAll("[data-my-skill-card]")).map((el) =>
+      el.getAttribute("data-my-skill-card"),
+    );
+    expect(hubFiltered).toContain("deep-research");
+    expect(hubFiltered).toContain("dormant-hub");
+    expect(hubFiltered).not.toContain("office-suite");
+
+    // 已停用筛选：包含停用的自建技能（weekly-writer）和停用态（agentIds: []）的 hub 技能（dormant-hub）
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "已停用" }));
+    const disabledFiltered = Array.from(myList.querySelectorAll("[data-my-skill-card]")).map((el) =>
+      el.getAttribute("data-my-skill-card"),
+    );
+    expect(disabledFiltered).toContain("weekly-writer");
+    expect(disabledFiltered).toContain("dormant-hub");
+    expect(disabledFiltered).not.toContain("office-suite");
+    expect(disabledFiltered).not.toContain("deep-research");
+  });
+
+  test("在详情更多菜单点击「复制为自建技能」创建副本后直接打开新技能工作台（P1-5）", async () => {
+    const createSpy = vi.spyOn(api, "createSkill").mockResolvedValue({ ok: true });
+    vi.spyOn(api, "getSkillHistory").mockResolvedValue({ history: [], writable: true });
+    vi.spyOn(api, "getSkill").mockImplementation(async (_a, name) => {
+      if (name === "deep-research-custom") {
+        return {
+          name: "deep-research-custom",
+          description: "我的深度调研副本",
+          version: "1.0.0",
+          tags: ["科研"],
+          layer: "shared",
+          writable: true,
+          agentIds: ["main"],
+          body: "# 深度研究副本\n\n自定义调研流程",
+          files: ["SKILL.md"],
+        } as SkillDetail;
+      }
+      return {
+        name: "deep-research",
+        description: "多源深度调研与论文检索",
+        version: "2.1.0",
+        tags: ["科研"],
+        layer: "hub",
+        writable: false,
+        agentIds: ["main"],
+        body: "# 深度研究\n\n原版正文",
+        files: ["SKILL.md"],
+      } as SkillDetail;
+    });
+
+    renderWorkspace();
+    fireEvent.click(await screen.findByTestId("my-skills-entry-card"));
+    await screen.findByTestId("my-skills-list");
+
+    fireEvent.click(screen.getByRole("button", { name: /查看 深度研究与调研/ }));
+    await screen.findByRole("button", { name: "更多操作" });
+    openDropdown(screen.getByRole("button", { name: "更多操作" }));
+    fireEvent.click(await screen.findByTestId("skill-detail-fork-menu-item"));
+
+    expect(await screen.findByDisplayValue("deep-research-custom")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "创建自建副本" }));
+
+    await waitFor(() =>
+      expect(createSpy).toHaveBeenCalledWith(
+        auth,
+        "deep-research-custom",
+        expect.objectContaining({
+          body: expect.stringContaining("原版正文"),
+        }),
+      ),
+    );
+
+    // 创建后直接打开编辑工作台，且处于可写编辑态
+    expect(await screen.findByRole("heading", { name: "深度研究副本" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "正文" })).toHaveValue("# 深度研究副本\n\n自定义调研流程");
+  });
+});

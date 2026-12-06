@@ -10,24 +10,30 @@ export interface PluginDeveloperDrawerProps {
   auth: AuthSession;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  servers?: RemoteMcpServerView[];
   onServersChange?: (servers: RemoteMcpServerView[]) => void;
   onConnectorPublished?: () => void;
   onAskInChat?: (text: string) => void;
   onOpenPublish?: (kind: "connector") => void;
   initialAddOpen?: boolean;
   initialOpenApiOpen?: boolean;
+  initialEditingServerId?: string | null;
+  onEditingServerConsumed?: () => void;
 }
 
 export function PluginDeveloperDrawer({
   auth,
   open,
   onOpenChange,
+  servers,
   onServersChange,
   onConnectorPublished,
   onAskInChat,
   onOpenPublish,
   initialAddOpen,
   initialOpenApiOpen,
+  initialEditingServerId,
+  onEditingServerConsumed,
 }: PluginDeveloperDrawerProps) {
   const showQuickActions = Boolean(onAskInChat || onOpenPublish);
   const bothQuickActions = Boolean(onAskInChat && onOpenPublish);
@@ -128,8 +134,11 @@ export function PluginDeveloperDrawer({
 
           <RemoteMcpSection
             auth={auth}
+            servers={servers}
             externalAddOpen={Boolean(open && initialAddOpen)}
             externalOpenApiOpen={Boolean(open && initialOpenApiOpen)}
+            externalEditingServerId={open ? initialEditingServerId : null}
+            onExternalEditingServerConsumed={onEditingServerConsumed}
             onConnectorPublished={onConnectorPublished}
             onServersChange={onServersChange}
           />

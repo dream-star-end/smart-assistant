@@ -560,7 +560,7 @@ export function useTaskboard(
         applyListPage(fresh.items, fresh.total, false)
       } catch (e) {
         if (e instanceof AuthEpochStaleError) return
-        toast(taskboardErrorMessage(e, '筛选单据失败'), 'error')
+        toast(taskboardErrorMessage(e, "筛选任务失败"), "error")
       }
     },
     [applyListPage, scopedQuery, toast],
@@ -582,7 +582,7 @@ export function useTaskboard(
       applyListPage(fresh.items, fresh.total, true)
     } catch (e) {
       if (e instanceof AuthEpochStaleError) return
-      toast(taskboardErrorMessage(e, '加载更多单据失败'), 'error')
+      toast(taskboardErrorMessage(e, "加载更多任务失败"), "error")
     } finally {
       loadMoreInFlight.current = false
       if (mounted.current) setListLoadingMore(false)
@@ -610,7 +610,7 @@ export function useTaskboard(
       })
     } catch (e) {
       if (e instanceof AuthEpochStaleError) return
-      toast(taskboardErrorMessage(e, '加载更多积压失败'), 'error')
+      toast(taskboardErrorMessage(e, "加载更多待开始任务失败"), "error")
     } finally {
       backlogMoreInFlight.current = false
       if (mounted.current) setBacklogLoadingMore(false)
@@ -732,7 +732,7 @@ export function useTaskboard(
         return out.ticket
       } catch (e) {
         if (e instanceof AuthEpochStaleError) return null
-        toast(taskboardErrorMessage(e, '创建单据失败'), 'error')
+        toast(taskboardErrorMessage(e, "创建任务失败"), "error")
         return null
       } finally {
         createInFlight.current = false
@@ -743,7 +743,11 @@ export function useTaskboard(
   )
 
   const runAction = useCallback(
-    async (ticket: Ticket, action: TicketAction) => {
+    async (
+      ticket: Ticket,
+      action: TicketAction,
+      opts?: { silent?: boolean; skipReconcile?: boolean },
+    ) => {
       const a = authRef.current
       if (!a) return false
       const skipOptimistic =
@@ -785,14 +789,14 @@ export function useTaskboard(
             break
         }
         replaceTicket(out.ticket)
-        toast('已更新单据', 'success')
-        void reconcile()
+        if (!opts?.silent) toast("已更新任务", "success")
+        if (!opts?.skipReconcile) void reconcile()
         return true
       } catch (e) {
         if (e instanceof AuthEpochStaleError) return false
         if (isVersionConflict(e)) {
-          toast(taskboardErrorMessage(e, '单据已被更新，已刷新'), 'error')
-          void reconcile()
+          if (!opts?.silent) toast(taskboardErrorMessage(e, "任务已被更新，已刷新"), "error")
+          if (!opts?.skipReconcile) void reconcile()
           return false
         }
         patchTicket(ticket.id, {
@@ -800,7 +804,7 @@ export function useTaskboard(
           blockedReason: ticket.blockedReason,
           version: ticket.version,
         })
-        toast(taskboardErrorMessage(e, '更新单据失败'), 'error')
+        if (!opts?.silent) toast(taskboardErrorMessage(e, "更新任务失败"), "error")
         return false
       } finally {
         if (mounted.current) markPending(ticket.id, false)

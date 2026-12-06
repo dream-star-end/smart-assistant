@@ -1,5 +1,5 @@
-import { Archive, Lock, MessageSquarePlus, Plus, SearchX, Sparkles, Store } from "lucide-react";
-import { type FormEvent, lazy, useCallback, useEffect, useId, useMemo, useState } from "react";
+import { Archive, Lock, MessageSquarePlus, Plus, SearchX, Sparkles, Store, Upload } from "lucide-react";
+import { type ChangeEvent, type FormEvent, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage, ApiError } from "../../lib/api";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
 import {
@@ -34,10 +34,11 @@ import {
 import {
   SkillAppIcon,
   SkillDetailModal,
+  splitYamlFrontmatter,
 } from "./SkillDetailModal";
 import { SkillEditor, type WorkbenchTab } from "./SkillEditor";
 import { SKILL_RUN_MODEL } from "./SkillOptPanel";
-import { skillDisplayTitle } from "./skillDisplay";
+import { skillDisplayTitle, skillHeading } from "./skillDisplay";
 
 const ContextArchiveDrawer = lazy(() =>
   import("./ContextArchiveDrawer").then((m) => ({ default: m.ContextArchiveDrawer })),
@@ -575,6 +576,7 @@ export function SkillsPanel({
           auth={auth}
           open={isCreateOpen}
           onClose={() => setCreateOpen(false)}
+          onAskInChat={onAskInChat}
           onCreated={() => {
             setCreateOpen(false);
             setReload((n) => n + 1);
@@ -805,6 +807,162 @@ function SkillRow({
   );
 }
 
+const VALID_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,62}$/;
+
+const SLUG_KEYWORD_MAP: ReadonlyArray<[RegExp, string]> = [
+  [/周报/, "weekly-report"],
+  [/日报/, "daily-report"],
+  [/月报/, "monthly-report"],
+  [/早报/, "morning-brief"],
+  [/会议|纪要/, "meeting-notes"],
+  [/翻译/, "translator"],
+  [/总结|摘要/, "summarizer"],
+  [/代码|编程|开发/, "code-helper"],
+  [/测试|用例/, "test-helper"],
+  [/财报|金融|股票/, "finance-analyst"],
+  [/调研|研究|论文/, "research-assistant"],
+  [/邮件/, "email-writer"],
+  [/合同|法务/, "contract-review"],
+  [/文案|写作/, "copywriter"],
+  [/数据|分析|报表/, "data-analyst"],
+  [/规划|计划/, "planner"],
+  [/笔记|整理/, "notes-organizer"],
+];
+
+function shortStableHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36).slice(0, 6).padStart(4, "0");
+}
+
+/** 将中文或英文展示名自动转换为符合后端 `VALID_SKILL_NAME_RE`（小写字母/数字/连字符）的合规 slug。 */
+export function generateSlugFromDisplayName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const ascii = trimmed
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (ascii.length >= 2 && VALID_SLUG_RE.test(ascii)) {
+    return ascii.slice(0, 63).replace(/-+$/g, "");
+  }
+  for (const [pattern, slug] of SLUG_KEYWORD_MAP) {
+    if (pattern.test(trimmed)) {
+      return ascii ? `${slug}-${ascii}`.slice(0, 63).replace(/-+$/g, "") : slug;
+    }
+  }
+  const prefix = ascii ? `${ascii}-` : "skill-";
+  const candidate = `${prefix}${shortStableHash(trimmed)}`.slice(0, 63).replace(/-+$/g, "");
+  return VALID_SLUG_RE.test(candidate) ? candidate : `skill-${shortStableHash(trimmed)}`;
+}
+
+/** 解析本地 SKILL.md（支持可选 YAML frontmatter 的 name/description/tags 与正文）。 */
+export function parseSkillMarkdownFile(
+  raw: string,
+  fileName?: string,
+): {
+  name?: string;
+  slug?: string;
+  description?: string;
+  tags: string[];
+  body: string;
+} {
+  const { frontmatter, body } = splitYamlFrontmatter(raw);
+  let name: string | undefined;
+  let description: string | undefined;
+  const tags: string[] = [];
+
+  if (frontmatter !== null) {
+    const lines = frontmatter.split(/\r?\n/);
+    let i = 0;
+    const stripQuotes = (v: string) => v.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+    while (i < lines.length) {
+      const line = lines[i] ?? "";
+      const kv = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(line);
+      if (!kv) {
+        i += 1;
+        continue;
+      }
+      const key = kv[1].toLowerCase();
+      const val = kv[2].trim();
+      if (key === "name") {
+        if (val) name = stripQuotes(val);
+        i += 1;
+      } else if (key === "description") {
+        if (val === "|" || val === ">" || val === "|-" || val === ">-") {
+          const block: string[] = [];
+          i += 1;
+          while (i < lines.length && (/^\s+/.test(lines[i] ?? "") || !(lines[i] ?? "").trim())) {
+            block.push((lines[i] ?? "").trim());
+            i += 1;
+          }
+          const joined = block.filter(Boolean).join(" ").trim();
+          if (joined) description = joined;
+        } else {
+          if (val) description = stripQuotes(val);
+          i += 1;
+        }
+      } else if (key === "tags") {
+        if (val.startsWith("[") && val.endsWith("]")) {
+          const inner = val.slice(1, -1);
+          for (const part of inner.split(/[,，]+/)) {
+            const cleaned = stripQuotes(part);
+            if (cleaned) tags.push(cleaned);
+          }
+          i += 1;
+        } else if (val) {
+          for (const part of val.split(/[,，、\s]+/)) {
+            const cleaned = stripQuotes(part);
+            if (cleaned) tags.push(cleaned);
+          }
+          i += 1;
+        } else {
+          i += 1;
+          while (i < lines.length && /^\s*-\s+/.test(lines[i] ?? "")) {
+            const item = stripQuotes((lines[i] ?? "").replace(/^\s*-\s+/, ""));
+            if (item) tags.push(item);
+            i += 1;
+          }
+        }
+      } else {
+        i += 1;
+      }
+    }
+  }
+
+  const trimmedBody = body.trim();
+  let slug: string | undefined;
+  if (name) {
+    slug = VALID_SLUG_RE.test(name.trim().toLowerCase())
+      ? name.trim().toLowerCase()
+      : generateSlugFromDisplayName(name);
+  } else if (fileName) {
+    const baseName = fileName.replace(/\.(?:md|markdown|txt)$/i, "");
+    if (baseName && baseName.toUpperCase() !== "SKILL") {
+      slug = generateSlugFromDisplayName(baseName);
+    }
+  }
+  if (!slug) {
+    const h1 = skillHeading(trimmedBody);
+    if (h1) slug = generateSlugFromDisplayName(h1);
+  }
+
+  return {
+    name,
+    slug,
+    description,
+    tags: Array.from(new Set(tags)).slice(0, 12),
+    body: trimmedBody || raw.trim(),
+  };
+}
+
+const DEFAULT_SKILL_BODY_TEMPLATE =
+  "# 技能名称\n\n## 适用场景\n当用户需要完成某类固定流程时使用。\n\n## 执行步骤\n1. 先确认输入目标与约束条件。\n2. 按约定结构输出结果并自检。\n";
+
 /** 从零新建技能弹窗（直连真实 PUT /api/skills/:name createOnly；供 SkillsPanel 与 SkillsWorkspaceView 复用）。 */
 export function CreateSkillModal({
   auth,
@@ -820,18 +978,84 @@ export function CreateSkillModal({
   onAskInChat?: (text: string) => void;
 }) {
   const toast = useToast();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [displayName, setDisplayName] = useState("");
   const [slug, setSlug] = useState("");
+  const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
   const [description, setDescription] = useState("");
   const [tagsRaw, setTagsRaw] = useState("");
-  const [body, setBody] = useState(
-    "# 技能名称\n\n## 适用场景\n当用户需要完成某类固定流程时使用。\n\n## 执行步骤\n1. 先确认输入目标与约束条件。\n2. 按约定结构输出结果并自检。\n",
-  );
+  const [body, setBody] = useState(DEFAULT_SKILL_BODY_TEMPLATE);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setDisplayName("");
+    setSlug("");
+    setSlugManuallyEdited(false);
+    setDescription("");
+    setTagsRaw("");
+    setBody(DEFAULT_SKILL_BODY_TEMPLATE);
+    setError(null);
+    setImportNotice(null);
+  }, [open]);
 
   const normalizedSlug = slug.trim();
-  const slugValid = /^[a-z0-9][a-z0-9-]{1,62}$/.test(normalizedSlug);
+  const slugValid = VALID_SLUG_RE.test(normalizedSlug);
   const canSubmit = slugValid && description.trim().length > 0 && body.trim().length > 0 && !busy;
+
+  const handleDisplayNameChange = (nextName: string) => {
+    setDisplayName(nextName);
+    if (!slugManuallyEdited) {
+      setSlug(generateSlugFromDisplayName(nextName));
+    }
+    if (body === DEFAULT_SKILL_BODY_TEMPLATE || body.startsWith("# ")) {
+      const headingLine = `# ${nextName.trim() || "技能名称"}`;
+      const restIdx = body.indexOf("\n");
+      if (restIdx !== -1) {
+        const rest = body.slice(restIdx);
+        if (rest === DEFAULT_SKILL_BODY_TEMPLATE.slice(DEFAULT_SKILL_BODY_TEMPLATE.indexOf("\n"))) {
+          setBody(`${headingLine}${rest}`);
+        }
+      }
+    }
+  };
+
+  const handleImportFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text =
+        typeof file.text === "function"
+          ? await file.text()
+          : await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result ?? ""));
+              reader.onerror = () => reject(reader.error ?? new Error("读取失败"));
+              reader.readAsText(file);
+            });
+      const parsed = parseSkillMarkdownFile(text, file.name);
+      if (parsed.name) {
+        setDisplayName(parsed.name);
+      } else {
+        const h1 = skillHeading(parsed.body);
+        if (h1) setDisplayName(h1);
+      }
+      if (parsed.slug) {
+        setSlug(parsed.slug);
+        setSlugManuallyEdited(false);
+      }
+      if (parsed.description) setDescription(parsed.description);
+      if (parsed.tags.length > 0) setTagsRaw(parsed.tags.join(", "));
+      if (parsed.body) setBody(parsed.body);
+      setError(null);
+      setImportNotice(`已从「${file.name}」导入技能内容，确认标识与简介后即可创建。`);
+    } catch {
+      setError("读取本地 Markdown 文件失败，请检查文件编码后重试。");
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -885,7 +1109,71 @@ export function CreateSkillModal({
       size="lg"
     >
       <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3.5">
+        {onAskInChat && (
+          <Alert
+            tone="info"
+            density="compact"
+            data-testid="create-skill-chat-guide"
+            action={
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => {
+                  onClose();
+                  onAskInChat(CHAT_CREATE_TEMPLATES.skill);
+                }}
+              >
+                <MessageSquarePlus size={13} aria-hidden="true" />
+                对话引导创建
+              </Button>
+            }
+          >
+            不熟悉 Markdown 或参数配置？推荐优先使用「对话引导创建」，直接描述需求由助手帮你生成技能。
+          </Alert>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-surface/60 px-3 py-2">
+          <span className="text-caption text-muted">已有现成的 SKILL.md 文档？可直接导入并自动识别字段</span>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".md,.markdown,text/markdown,text/plain"
+            data-testid="import-skill-md-input"
+            onChange={(e) => void handleImportFile(e)}
+            className="hidden"
+          />
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            data-testid="import-skill-md-btn"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload size={13} aria-hidden="true" />
+            导入本地 SKILL.md
+          </Button>
+        </div>
+
+        {importNotice && (
+          <Alert tone="info" density="compact" onDismiss={() => setImportNotice(null)}>
+            {importNotice}
+          </Alert>
+        )}
+
         <fieldset disabled={busy} className="flex flex-col gap-3.5">
+          <Field
+            label="技能名称（可选）"
+            hint="支持中文展示名，将自动生成下方合规英文标识"
+          >
+            <Input
+              value={displayName}
+              onChange={(e) => handleDisplayNameChange(e.target.value)}
+              placeholder="例如：周报整理助手"
+            />
+          </Field>
           <Field
             label="技能标识（Slug）"
             required
@@ -894,7 +1182,11 @@ export function CreateSkillModal({
           >
             <Input
               value={slug}
-              onChange={(e) => setSlug(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSlug(next);
+                setSlugManuallyEdited(next.trim().length > 0);
+              }}
               placeholder="weekly-report"
               className="font-mono"
             />

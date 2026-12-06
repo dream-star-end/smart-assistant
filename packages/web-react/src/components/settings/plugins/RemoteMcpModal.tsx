@@ -1,5 +1,6 @@
 import {
   CheckCircle2,
+  ClipboardPaste,
   ExternalLink,
   Plus,
   RefreshCw,
@@ -24,7 +25,17 @@ import {
   detectTransportFromUrl,
 } from "../../../lib/remoteMcpPresets";
 import type { AuthSession } from "../../../lib/types";
-import { Alert, Badge, Button, Chip, Field, Input, Modal, SegmentedControl } from "../../ui";
+import {
+  Alert,
+  Badge,
+  Button,
+  Chip,
+  Field,
+  Input,
+  Modal,
+  SegmentedControl,
+  Textarea,
+} from "../../ui";
 import { errText } from "./shared";
 
 interface HeaderRow {
@@ -62,6 +73,201 @@ function toApiAuthType(mode: RemoteMcpPresetAuthMode): RemoteMcpAuthType {
   return mode === "query-param" ? "none" : mode;
 }
 
+export interface ParsedRemoteMcpJsonConfig {
+  name: string;
+  url: string;
+  transport: RemoteMcpTransport;
+  authMode: RemoteMcpPresetAuthMode;
+  bearerToken?: string;
+  queryParamName?: string;
+  queryParamValue?: string;
+  headers?: Array<{ key: string; value: string }>;
+}
+
+export type ParseRemoteMcpJsonResult =
+  | { ok: true; config: ParsedRemoteMcpJsonConfig; notice?: string }
+  | { ok: false; isStdio?: boolean; error: string };
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v && typeof v === "object" && !Array.isArray(v));
+}
+
+function stripJsonCodeFence(raw: string): string {
+  const trimmed = raw.trim();
+  const match = /^```(?:json|jsonc)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed);
+  return match ? match[1].trim() : trimmed;
+}
+
+/**
+ * Parse common `{ mcpServers: { ... } }`, `{ servers: { ... } }`, or single-server MCP JSON
+ * snippets into form fields, and explain clearly when a local stdio (`command`/`args`) config is pasted.
+ */
+export function parseRemoteMcpJsonConfig(raw: string): ParseRemoteMcpJsonResult {
+  const cleaned = stripJsonCodeFence(raw);
+  if (!cleaned) {
+    return { ok: false, error: "请先粘贴 MCP JSON 配置" };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    return { ok: false, error: "JSON 格式不正确，请检查引号、逗号或括号是否完整" };
+  }
+
+  if (!isPlainRecord(parsed)) {
+    return { ok: false, error: "请粘贴 JSON 对象（如 {\"mcpServers\": { ... }}）" };
+  }
+
+  const candidates: Array<{ keyName: string; cfg: Record<string, unknown> }> = [];
+  if (isPlainRecord(parsed.mcpServers)) {
+    for (const [k, v] of Object.entries(parsed.mcpServers)) {
+      if (isPlainRecord(v)) candidates.push({ keyName: k, cfg: v });
+    }
+  } else if (isPlainRecord(parsed.servers)) {
+    for (const [k, v] of Object.entries(parsed.servers)) {
+      if (isPlainRecord(v)) candidates.push({ keyName: k, cfg: v });
+    }
+  } else if (
+    typeof parsed.url === "string" ||
+    typeof parsed.serverUrl === "string" ||
+    typeof parsed.endpoint === "string" ||
+    typeof parsed.command === "string" ||
+    Array.isArray(parsed.args)
+  ) {
+    candidates.push({
+      keyName: typeof parsed.name === "string" ? parsed.name.trim() : "",
+      cfg: parsed,
+    });
+  } else {
+    for (const [k, v] of Object.entries(parsed)) {
+      if (
+        isPlainRecord(v) &&
+        (typeof v.url === "string" ||
+          typeof v.serverUrl === "string" ||
+          typeof v.endpoint === "string" ||
+          typeof v.command === "string" ||
+          Array.isArray(v.args))
+      ) {
+        candidates.push({ keyName: k, cfg: v });
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return {
+      ok: false,
+      error: "未识别到有效的 MCP 服务配置（请包含 mcpServers 或 url 字段）",
+    };
+  }
+
+  const remoteCandidates = candidates.filter(({ cfg }) => {
+    const u = cfg.url ?? cfg.serverUrl ?? cfg.endpoint;
+    const rawType = String(cfg.transport ?? cfg.type ?? "").toLowerCase();
+    return typeof u === "string" && u.trim().length > 0 && rawType !== "stdio";
+  });
+
+  if (remoteCandidates.length === 0) {
+    const hasStdio = candidates.some(
+      ({ cfg }) =>
+        typeof cfg.command === "string" ||
+        Array.isArray(cfg.args) ||
+        String(cfg.transport ?? cfg.type ?? "").toLowerCase() === "stdio",
+    );
+    if (hasStdio) {
+      return {
+        ok: false,
+        isStdio: true,
+        error:
+          "检测到本地 stdio（command / args）配置：云端工作区仅支持远程 Streamable HTTP / SSE 服务，本地 stdio MCP 需通过网关或桌面端桥接后再填写远程地址接入。",
+      };
+    }
+    return { ok: false, error: "未找到远程服务 URL（url 字段）" };
+  }
+
+  const first = remoteCandidates[0];
+  const cfg = first.cfg;
+  const rawUrl = String(cfg.url ?? cfg.serverUrl ?? cfg.endpoint ?? "").trim();
+  const explicitName = typeof cfg.name === "string" ? cfg.name.trim() : "";
+  const name = explicitName || first.keyName;
+
+  const rawTransport = String(cfg.transport ?? cfg.type ?? "").toLowerCase();
+  const transport: RemoteMcpTransport = rawTransport.includes("sse")
+    ? "sse"
+    : rawTransport.includes("http") || rawTransport.includes("streamable")
+      ? "streamable-http"
+      : (detectTransportFromUrl(rawUrl) ?? "streamable-http");
+
+  let url = rawUrl;
+  let authMode: RemoteMcpPresetAuthMode = "none";
+  let bearerToken: string | undefined;
+  let queryParamName: string | undefined;
+  let queryParamValue: string | undefined;
+  let headers: Array<{ key: string; value: string }> | undefined;
+
+  if (isPlainRecord(cfg.headers)) {
+    const headerEntries = Object.entries(cfg.headers)
+      .filter(([k, v]) => k.trim().length > 0 && typeof v === "string" && v.trim().length > 0)
+      .map(([k, v]) => ({ key: k.trim(), value: String(v).trim() }));
+    if (
+      headerEntries.length === 1 &&
+      headerEntries[0].key.toLowerCase() === "authorization" &&
+      /^bearer\s+/i.test(headerEntries[0].value)
+    ) {
+      authMode = "bearer";
+      bearerToken = headerEntries[0].value.replace(/^bearer\s+/i, "").trim();
+    } else if (headerEntries.length > 0) {
+      authMode = "headers";
+      headers = headerEntries;
+    }
+  }
+
+  if (authMode === "none") {
+    const tokenCandidate = cfg.bearerToken ?? cfg.token ?? cfg.apiKey;
+    if (typeof tokenCandidate === "string" && tokenCandidate.trim().length > 0) {
+      authMode = "bearer";
+      bearerToken = tokenCandidate.trim();
+    }
+  }
+
+  if (authMode === "none") {
+    try {
+      const parsedUrl = new URL(rawUrl);
+      for (const [k, v] of parsedUrl.searchParams.entries()) {
+        if (/^(key|ak|api_?key|token|secret)$/i.test(k) && v.trim().length > 0) {
+          authMode = "query-param";
+          queryParamName = k;
+          queryParamValue = v.trim();
+          parsedUrl.searchParams.delete(k);
+          url = parsedUrl.toString();
+          break;
+        }
+      }
+    } catch {
+      // Keep rawUrl if URL constructor rejects placeholder strings
+    }
+  }
+
+  const notice =
+    candidates.length > 1
+      ? `已识别「${name || url}」（共 ${candidates.length} 个配置，已填入第 1 个远程服务）`
+      : `已自动识别并填入「${name || url}」`;
+
+  return {
+    ok: true,
+    config: {
+      name,
+      url,
+      transport,
+      authMode,
+      ...(bearerToken ? { bearerToken } : {}),
+      ...(queryParamName && queryParamValue ? { queryParamName, queryParamValue } : {}),
+      ...(headers ? { headers } : {}),
+    },
+    notice,
+  };
+}
+
 export function RemoteMcpModal({
   auth,
   open,
@@ -88,6 +294,13 @@ export function RemoteMcpModal({
 
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
+
+  const [jsonPasteOpen, setJsonPasteOpen] = useState(false);
+  const [jsonPasteText, setJsonPasteText] = useState("");
+  const [jsonPasteFeedback, setJsonPasteFeedback] = useState<{
+    tone: "success" | "warning" | "danger";
+    text: string;
+  } | null>(null);
 
   const applyPresetToForm = (target: RemoteMcpPreset | null) => {
     setActivePreset(target);
@@ -159,6 +372,9 @@ export function RemoteMcpModal({
     setSaveErr(null);
     setProbing(false);
     setSaving(false);
+    setJsonPasteOpen(false);
+    setJsonPasteText("");
+    setJsonPasteFeedback(null);
   }, [open, editing, preset]);
 
   const collectHeaders = (): Record<string, string> => {
@@ -198,12 +414,47 @@ export function RemoteMcpModal({
   );
 
   const canProbePreview =
-    url.trim().length > 0 && (authMode === "none" || hasAuthInput());
+    url.trim().length > 0 && (authMode === "none" || hasAuthInput() || canKeepExistingCreds);
 
   const canSave =
     name.trim().length > 0 &&
     url.trim().length > 0 &&
     (authMode === "none" || hasAuthInput() || canKeepExistingCreds);
+
+  const handleApplyJsonPaste = () => {
+    const parsed = parseRemoteMcpJsonConfig(jsonPasteText);
+    if (!parsed.ok) {
+      setJsonPasteFeedback({
+        tone: parsed.isStdio ? "warning" : "danger",
+        text: parsed.error,
+      });
+      return;
+    }
+    const cfg = parsed.config;
+    setActivePreset(null);
+    if (cfg.name) setName(cfg.name);
+    setUrl(cfg.url);
+    setMcpCode("");
+    setTransport(cfg.transport);
+    setAuthMode(cfg.authMode);
+    setBearerToken(cfg.bearerToken ?? "");
+    setQueryParamName(cfg.queryParamName ?? "key");
+    setQueryParamValue(cfg.queryParamValue ?? "");
+    if (cfg.headers && cfg.headers.length > 0) {
+      setHeaderRows(cfg.headers.map((h, i) => ({ id: nextRowId + i, key: h.key, value: h.value })));
+      setNextRowId((n) => n + cfg.headers!.length);
+    } else {
+      setHeaderRows([{ id: nextRowId, key: "", value: "" }]);
+      setNextRowId((n) => n + 1);
+    }
+    setProbeResult(null);
+    setProbeErr(null);
+    setSaveErr(null);
+    setJsonPasteFeedback({
+      tone: "success",
+      text: parsed.notice ?? "已自动识别并填入服务配置",
+    });
+  };
 
   const handleProbePreview = async () => {
     if (!canProbePreview || probing) return;
@@ -212,12 +463,19 @@ export function RemoteMcpModal({
     setProbeResult(null);
     try {
       const result = await remoteMcpApi.probePreview(auth, {
+        ...(editing && canKeepExistingCreds ? { serverId: editing.id } : {}),
         url: url.trim(),
         transport,
         authType: toApiAuthType(authMode),
-        ...(authMode === "bearer" ? { bearerToken: bearerToken.trim() } : {}),
-        ...(authMode === "headers" ? { headers: collectHeaders() } : {}),
-        ...(authMode === "query-param" ? { queryParams: collectQueryParams() } : {}),
+        ...(authMode === "bearer" && bearerToken.trim()
+          ? { bearerToken: bearerToken.trim() }
+          : {}),
+        ...(authMode === "headers" && Object.keys(collectHeaders()).length > 0
+          ? { headers: collectHeaders() }
+          : {}),
+        ...(authMode === "query-param" && Object.keys(collectQueryParams()).length > 0
+          ? { queryParams: collectQueryParams() }
+          : {}),
       });
       setProbeResult(result);
     } catch (e) {
@@ -270,7 +528,7 @@ export function RemoteMcpModal({
       }
       onClose();
     } catch (e) {
-      setSaveErr(errText(e, "保存 Remote MCP 服务失败"));
+      setSaveErr(errText(e, "保存自定义插件失败"));
     } finally {
       setSaving(false);
     }
@@ -278,10 +536,10 @@ export function RemoteMcpModal({
 
   const showQuickPresetBar = !editing && !preset;
   const modalTitle = editing
-    ? `编辑 MCP 服务：${editing.name}`
+    ? `编辑自定义插件：${editing.name}`
     : activePreset
       ? `接入 ${activePreset.name}`
-      : "添加自定义 MCP 服务（Remote MCP）";
+      : "添加自定义插件（MCP）";
 
   return (
     <Modal
@@ -326,34 +584,91 @@ export function RemoteMcpModal({
         </div>
 
         {showQuickPresetBar && (
-          <div
-            data-testid="remote-mcp-modal-quick-presets"
-            className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/80 bg-bg/50 px-3 py-2"
-          >
-            <span className="mr-1 text-caption font-medium text-muted">快捷模板</span>
-            {QUICK_MODAL_PRESETS.map((item) => {
-              const selected = activePreset?.slug === item.slug;
-              return (
-                <Chip
-                  key={item.slug}
-                  size="sm"
-                  selected={selected}
-                  onClick={() => applyPresetToForm(selected ? null : item)}
-                >
-                  {item.shortName}
-                </Chip>
-              );
-            })}
-            {activePreset && (
+          <div className="flex flex-col gap-2">
+            <div
+              data-testid="remote-mcp-modal-quick-presets"
+              className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/80 bg-bg/50 px-3 py-2"
+            >
+              <span className="mr-1 text-caption font-medium text-muted">快捷模板</span>
+              {QUICK_MODAL_PRESETS.map((item) => {
+                const selected = activePreset?.slug === item.slug;
+                return (
+                  <Chip
+                    key={item.slug}
+                    size="sm"
+                    selected={selected}
+                    onClick={() => applyPresetToForm(selected ? null : item)}
+                  >
+                    {item.shortName}
+                  </Chip>
+                );
+              })}
               <Button
                 variant="ghost"
                 size="sm"
-                className="ml-auto"
-                onClick={() => applyPresetToForm(null)}
+                data-testid="remote-mcp-json-paste-toggle"
+                className="ml-auto gap-1"
+                onClick={() => setJsonPasteOpen((v) => !v)}
               >
-                <X size={13} aria-hidden="true" />
-                <span>清除</span>
+                <ClipboardPaste size={13} aria-hidden="true" />
+                <span>粘贴 MCP JSON 自动识别</span>
               </Button>
+              {activePreset && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => applyPresetToForm(null)}
+                >
+                  <X size={13} aria-hidden="true" />
+                  <span>清除</span>
+                </Button>
+              )}
+            </div>
+
+            {jsonPasteOpen && (
+              <div
+                data-testid="remote-mcp-json-paste-panel"
+                className="flex flex-col gap-2 rounded-xl border border-border bg-bg/60 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-caption font-medium text-fg">
+                    粘贴常见的 <code className="font-mono">mcpServers</code> 或单服务 JSON 配置
+                  </span>
+                  <Button variant="ghost" size="sm" onClick={() => setJsonPasteOpen(false)}>
+                    收起
+                  </Button>
+                </div>
+                <Textarea
+                  rows={4}
+                  value={jsonPasteText}
+                  aria-label="MCP JSON 配置"
+                  placeholder={
+                    '{\n  "mcpServers": {\n    "my-mcp": {\n      "url": "https://example.com/mcp",\n      "headers": { "Authorization": "Bearer sk-..." }\n    }\n  }\n}'
+                  }
+                  className="font-mono text-caption"
+                  onChange={(e) => setJsonPasteText(e.target.value)}
+                />
+                {jsonPasteFeedback && (
+                  <Alert
+                    tone={jsonPasteFeedback.tone}
+                    density="compact"
+                    data-testid="remote-mcp-json-paste-feedback"
+                  >
+                    {jsonPasteFeedback.text}
+                  </Alert>
+                )}
+                <div className="flex justify-end gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="remote-mcp-json-paste-apply"
+                    disabled={!jsonPasteText.trim()}
+                    onClick={handleApplyJsonPaste}
+                  >
+                    识别并填入
+                  </Button>
+                </div>
+              </div>
             )}
           </div>
         )}
@@ -451,7 +766,10 @@ export function RemoteMcpModal({
         </Field>
 
         <div className="flex flex-col gap-3">
-          <Field label="传输方式">
+          <Field
+            label="传输方式"
+            hint="云端工作区仅支持远程 Streamable HTTP / SSE；本地 stdio MCP 需通过网关或桌面端桥接。"
+          >
             <SegmentedControl
               aria-label="MCP 传输方式"
               value={transport}

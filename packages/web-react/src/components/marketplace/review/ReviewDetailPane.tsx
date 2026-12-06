@@ -396,7 +396,7 @@ export function ReviewDetailPane({
                   {row.kind === "skill"
                     ? "技能正文（SKILL.md）"
                     : row.kind === "agent"
-                      ? "智能体配置与人设"
+                      ? "专家配置与人设"
                       : "插件声明原文"}
                 </span>
                 <CopyChip value={row.rawArtifact} label="复制全文" mono={false} />

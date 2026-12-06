@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { api } from "../../lib/api";
+import { ApiError, api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import type { AuthSession, MarketplaceMyAgent, SkillDetail, SkillSummary } from "../../lib/types";
 import {
@@ -665,5 +665,229 @@ describe("SkillDetailModal 市场版本升级与已下架/撤销警示（Wave 2A
       expect(onChanged).toHaveBeenCalled();
       expect(onClose).toHaveBeenCalled();
     });
+  });
+});
+
+describe("SkillDetailModal Wave 2B（P1-5 Fork / P1-6 三态来源与停用选择器 / P1-9 只读评测入口）", () => {
+  test("三态来源标签精准区分社区技能 / 自建 / 系统内置，停用态禁用适用专家选择器且不高亮全能助手（P1-6）", async () => {
+    const builtinSkill: SkillSummary = {
+      name: "builtin-guide",
+      description: "系统内置只读技能",
+      version: "1.0.0",
+      layer: "system",
+      writable: false,
+      agentIds: ["main"],
+    };
+    vi.spyOn(api, "getSkill").mockResolvedValue({
+      ...builtinSkill,
+      body: "# 系统内置指南",
+      files: ["SKILL.md"],
+    });
+    vi.spyOn(api, "getSkillEvals").mockResolvedValue({ writable: false, evals: null, lastRun: null });
+
+    const { rerender } = render(
+      <SkillDetailModal
+        auth={auth}
+        skill={builtinSkill}
+        agents={AGENTS}
+        open
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByTestId("skill-detail-source-badge")).toHaveTextContent("系统内置");
+    expect(screen.getByTestId("skill-detail-source-badge")).not.toHaveTextContent("自建");
+
+    // 停用的自建技能：展开高级设置应提示「启用后可调整适用专家」并禁用 AgentScopePicker，不高亮 ["main"]
+    const disabledWritable: SkillSummary = {
+      name: "disabled-custom",
+      description: "已停用的自建技能",
+      version: "1.0.0",
+      layer: "shared",
+      writable: true,
+      agentIds: [],
+    };
+    vi.spyOn(api, "getSkill").mockResolvedValue({
+      ...disabledWritable,
+      body: "# 停用中的自建技能",
+      files: ["SKILL.md"],
+    });
+    rerender(
+      <SkillDetailModal
+        auth={auth}
+        skill={disabledWritable}
+        agents={AGENTS}
+        open
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByTestId("skill-detail-source-badge")).toHaveTextContent("自建");
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    const scopeHintWrap = await screen.findByTestId("skill-scope-disabled-hint");
+    expect(scopeHintWrap).toHaveTextContent("启用后可调整适用专家");
+    const mainBtn = within(scopeHintWrap).getByRole("button", { name: /全能助手/ });
+    expect(mainBtn).toBeDisabled();
+    expect(mainBtn).toHaveAttribute("aria-pressed", "false");
+
+    // 休眠态 hub 技能（agentIds: []）：同样判定为未启用，来源标为「社区技能」
+    const dormantHub: SkillSummary = {
+      name: "dormant-hub",
+      description: "休眠态社区技能",
+      version: "1.0.0",
+      layer: "hub",
+      writable: false,
+      agentIds: [],
+    };
+    vi.spyOn(api, "getSkill").mockResolvedValue({
+      ...dormantHub,
+      body: "# 休眠社区技能",
+      files: ["SKILL.md"],
+    });
+    rerender(
+      <SkillDetailModal
+        auth={auth}
+        skill={dormantHub}
+        agents={AGENTS}
+        open
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+      />,
+    );
+    expect(await screen.findByTestId("skill-detail-source-badge")).toHaveTextContent("社区技能");
+    fireEvent.click(screen.getByRole("button", { name: /高级设置/ }));
+    expect(await screen.findByTestId("skill-scope-disabled-hint")).toHaveTextContent("启用后可调整适用专家");
+  });
+
+  test("只读技能无 evals.json 时隐藏评测入口，有 evals.json 时展示「查看评测」（P1-9）", async () => {
+    const hubNoEval: SkillSummary = {
+      name: "hub-no-eval",
+      description: "无评测社区技能",
+      layer: "hub",
+      writable: false,
+      agentIds: ["main"],
+    };
+    vi.spyOn(api, "getSkill").mockResolvedValue({
+      ...hubNoEval,
+      body: "# 无评测",
+      files: ["SKILL.md"],
+    });
+    vi.spyOn(api, "getSkillEvals").mockResolvedValue({ writable: false, evals: null, lastRun: null });
+
+    const { rerender } = render(
+      <SkillDetailModal
+        auth={auth}
+        skill={hubNoEval}
+        agents={AGENTS}
+        open
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onOpenEditor={vi.fn()}
+      />,
+    );
+
+    await screen.findByRole("heading", { name: "无评测" });
+    expect(screen.queryByRole("button", { name: /评测与训练|查看评测/ })).not.toBeInTheDocument();
+
+    const hubWithEval: SkillSummary = {
+      name: "hub-with-eval",
+      description: "带评测社区技能",
+      layer: "hub",
+      writable: false,
+      agentIds: ["main"],
+    };
+    vi.spyOn(api, "getSkill").mockResolvedValue({
+      ...hubWithEval,
+      body: "# 带评测",
+      files: ["SKILL.md", "evals/evals.json"],
+    });
+    vi.spyOn(api, "getSkillEvals").mockResolvedValue({
+      writable: false,
+      evals: { version: 1, cases: [{ id: "c1", prompt: "跑一次", assertions: ["通过"] }] },
+      lastRun: null,
+    });
+
+    rerender(
+      <SkillDetailModal
+        auth={auth}
+        skill={hubWithEval}
+        agents={AGENTS}
+        open
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onOpenEditor={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByRole("button", { name: "查看评测" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "评测与训练" })).not.toBeInTheDocument();
+  });
+
+  test("更多操作中的「复制为自建技能」预填原技能内容并处理 412 冲突后成功创建副本（P1-5）", async () => {
+    const hubSkill: SkillSummary = {
+      name: "community-writer",
+      description: "社区写作技能",
+      tags: ["写作", "效率"],
+      layer: "hub",
+      writable: false,
+      agentIds: ["main"],
+    };
+    vi.spyOn(api, "getSkill").mockResolvedValue({
+      ...hubSkill,
+      body: "# 社区写作\n\n## 步骤\n1. 生成初稿",
+      files: ["SKILL.md"],
+    });
+    vi.spyOn(api, "getSkillEvals").mockResolvedValue({ writable: false, evals: null, lastRun: null });
+    const createSpy = vi
+      .spyOn(api, "createSkill")
+      .mockRejectedValueOnce(new ApiError({ status: 412, message: "already exists", requestId: "r1" }))
+      .mockResolvedValueOnce({ ok: true });
+    const onForked = vi.fn();
+
+    render(
+      <SkillDetailModal
+        auth={auth}
+        skill={hubSkill}
+        agents={AGENTS}
+        open
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onForked={onForked}
+      />,
+    );
+
+    await screen.findByRole("heading", { name: "社区写作" });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "更多操作" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(await screen.findByTestId("skill-detail-fork-menu-item"));
+
+    const slugInput = await screen.findByDisplayValue("community-writer-custom");
+    expect(screen.getByDisplayValue("写作, 效率")).toBeInTheDocument();
+    expect(screen.getByDisplayValue(/生成初稿/)).toBeInTheDocument();
+
+    // 首次提交冲突 412 -> 给出中文提示，修改 slug 后再次提交成功
+    fireEvent.click(screen.getByRole("button", { name: "创建自建副本" }));
+    expect(await screen.findByText(/已存在，请修改标识后重试/)).toBeInTheDocument();
+
+    fireEvent.change(slugInput, { target: { value: "community-writer-v2" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建自建副本" }));
+
+    await waitFor(() =>
+      expect(createSpy).toHaveBeenCalledWith(auth, "community-writer-v2", {
+        description: "社区写作技能",
+        body: "# 社区写作\n\n## 步骤\n1. 生成初稿",
+        tags: ["写作", "效率"],
+      }),
+    );
+    await waitFor(() =>
+      expect(onForked).toHaveBeenCalledWith(
+        expect.objectContaining({ slug: "community-writer-v2" }),
+      ),
+    );
   });
 });

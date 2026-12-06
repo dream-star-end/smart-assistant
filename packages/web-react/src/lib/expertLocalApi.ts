@@ -1,6 +1,43 @@
 import type { Agent } from "./agents";
 import { bearerHeaders, callWithRefresh, jsonOrThrow } from "./api";
-import type { AuthSession } from "./types";
+import type { AuthSession, MarketplaceCard } from "./types";
+
+export interface MarketplaceAgentSearchPage {
+  results: MarketplaceCard[];
+  method?: string;
+  total?: number;
+  offset?: number;
+  limit?: number;
+  hasMore?: boolean;
+}
+
+export interface MyPublishDraftDetail {
+  versionId: string;
+  slug: string;
+  kind: "skill" | "agent" | "connector";
+  artifactKind?: "skill" | "agent" | "plugin";
+  pluginType?: string | null;
+  version: string;
+  name: string;
+  description: string;
+  tags: string[];
+  status: string;
+  reviewNote: string | null;
+  reviewSource?: string | null;
+  createdAt: string;
+  reviewedAt?: string | null;
+  isCurrent: boolean;
+  listingState: string;
+  rawArtifact: string;
+  rawSkillMd: string | null;
+  manifest: unknown;
+  rawBundle: Record<string, string> | null;
+  benchmark: { withPassRate: number; withoutPassRate: number; cases: number } | null;
+  category: string | null;
+  useCases: string[];
+  outcomeExamples: string[];
+  humanMd: string | null;
+}
 
 export interface LocalAgentRecord {
   id: string;
@@ -192,5 +229,52 @@ export const expertLocalApi = {
     if (result?.ok !== true) {
       throw new Error("人设保存未确认");
     }
+  },
+
+  async searchMarketplaceAgentsPage(
+    auth: AuthSession,
+    params: { q: string; limit: number; offset: number },
+  ): Promise<MarketplaceAgentSearchPage> {
+    const queryStr = new URLSearchParams({
+      q: params.q,
+      kind: "agent",
+      limit: String(params.limit),
+      offset: String(params.offset),
+    }).toString();
+    const res = await jsonOrThrow<MarketplaceAgentSearchPage>(
+      callWithRefresh(auth, (token) =>
+        fetch(`/api/marketplace/search?${queryStr}`, {
+          credentials: "include",
+          headers: bearerHeaders(token),
+        }),
+      ),
+    );
+    return {
+      results: Array.isArray(res?.results) ? res.results : [],
+      method: res?.method,
+      total: typeof res?.total === "number" ? res.total : undefined,
+      offset: typeof res?.offset === "number" ? res.offset : params.offset,
+      limit: typeof res?.limit === "number" ? res.limit : params.limit,
+      hasMore: typeof res?.hasMore === "boolean" ? res.hasMore : undefined,
+    };
+  },
+
+  async getMyPublishDraft(
+    auth: AuthSession,
+    versionId: string,
+  ): Promise<MyPublishDraftDetail> {
+    const res = await jsonOrThrow<{ detail?: MyPublishDraftDetail }>(
+      callWithRefresh(auth, (token) =>
+        fetch(`/api/marketplace/my-publishes/${encodeURIComponent(versionId)}`, {
+          credentials: "include",
+          cache: "no-store",
+          headers: bearerHeaders(token),
+        }),
+      ),
+    );
+    if (!res?.detail) {
+      throw new Error("未读取到该发布版本的草稿详情");
+    }
+    return res.detail;
   },
 };

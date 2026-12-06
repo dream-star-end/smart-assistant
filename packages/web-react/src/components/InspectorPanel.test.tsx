@@ -151,7 +151,7 @@ describe("产物详情列(inspector)", () => {
     // 全文:超过卡内 60 行上限的行也在
     expect(screen.getByText(/line-120/)).toBeInTheDocument();
     expect(screen.queryByText(/已截断|查看全文/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText("关闭工作台"));
+    fireEvent.click(screen.getByLabelText("关闭会话工作区"));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -267,10 +267,10 @@ describe("产物详情列(inspector)", () => {
       />,
     );
     const aside = screen.getByRole("complementary");
-    const heading = screen.getByRole("heading", { level: 2, name: "工作台" });
+    const heading = screen.getByRole("heading", { level: 2, name: "会话工作区" });
     expect(aside).toHaveAttribute("aria-labelledby", heading.id);
     expect(screen.getByRole("heading", { level: 3, name: "编辑文件" })).toBeInTheDocument();
-    expect(document.activeElement).toBe(screen.getByLabelText("关闭工作台"));
+    expect(document.activeElement).toBe(screen.getByLabelText("关闭会话工作区"));
     // Escape 只在焦点在面板里时关面板(OCV5-370:面板可常开,别处的 Esc 属于输入法 / 弹层 / 停止生成)
     const input = document.createElement("textarea");
     document.body.appendChild(input);
@@ -279,10 +279,10 @@ describe("产物详情列(inspector)", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
     // B-P1-5: 处于单步下钻态时，首次 Escape 优先退回分区而非直接关闭面板；再次 Escape 才关闭面板
-    fireEvent.keyDown(screen.getByLabelText("关闭工作台"), { key: "Escape" });
+    fireEvent.keyDown(screen.getByLabelText("关闭会话工作区"), { key: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.queryByRole("heading", { level: 3, name: "编辑文件" })).not.toBeInTheDocument();
-    fireEvent.keyDown(screen.getByLabelText("关闭工作台"), { key: "Escape" });
+    fireEvent.keyDown(screen.getByLabelText("关闭会话工作区"), { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
     unmount();
     expect(document.activeElement).toBe(trigger);

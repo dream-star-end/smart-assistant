@@ -267,7 +267,7 @@ export function AccountMenuContent({
           <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
             <AtelierLazyIcon name="studio" size={16} />
           </span>
-          <span className="flex-1 text-body font-medium text-fg">媒体工作台</span>
+          <span className="flex-1 text-body font-medium text-fg">媒体工坊</span>
           <ArrowUpRight size={14} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
         </DropdownMenuItem>
       )}

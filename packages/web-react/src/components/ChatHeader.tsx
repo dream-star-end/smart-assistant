@@ -462,9 +462,9 @@ export const ChatHeader = memo(function ChatHeader({
                 data-product-control
                 data-testid="detail-pane-toggle"
                 onClick={onTogglePane}
-                aria-label="工作台（产出、浏览器、计划）"
+                aria-label="会话工作区（产出、浏览器、计划）"
                 aria-pressed={paneOpen}
-                title={`${paneOpen ? "收起" : "打开"}工作台（产出、浏览器、计划） (${modKeyLabel()}\\)`}
+                title={`${paneOpen ? "收起" : "打开"}会话工作区（产出、浏览器、计划） (${modKeyLabel()}\\)`}
                 shape="square"
                 className={cn(
                   "oc-btn-tactile oc-spring-press oc-icon-nudge size-8 rounded-lg [@media(hover:none)]:size-11",

@@ -995,7 +995,7 @@ export async function _skillAutoRegressionTick(
       (prevWith !== null && withRate !== undefined && withRate < prevWith - 0.05)
     if (!regressed) continue
 
-    // 推送提醒(不自动改技能、不自动开训练 —— 修复动作由用户在管理中心发起)。
+    // 推送提醒(不自动改技能、不自动开训练 —— 修复动作由用户在工作台 → 技能发起)。
     const pct = (x?: number | null) => (x == null ? '?' : `${Math.round(x * 100)}%`)
     const lines = [
       failed

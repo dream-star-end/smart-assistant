@@ -40,7 +40,7 @@ import { Markdown } from '../Markdown'
 import { Alert, Badge, Button, EmptyState, IconButton, Modal, Sheet, Skeleton, StatusPill, Tooltip, cardVariants } from '../ui'
 import { CardMark } from './CardMark'
 
-const ARTIFACT_LABEL = { skill: '技能', agent: '智能体', plugin: '插件' } as const
+const ARTIFACT_LABEL = { skill: '技能', agent: '专家', plugin: '插件' } as const
 
 /**
  * 「详细介绍」里 Markdown 的字号收口(K-15)。styles.css 的 `.prose` 规则是**未分层**的
@@ -298,7 +298,7 @@ function AgentManifestView({
       {capabilities.length > 0 && (
         <div className="oc-surface-recessed rounded-xl p-3.5">
           <FieldLabel className="mb-1.5">
-            组合能力（{capabilities.length} 项，必需能力与智能体原子安装）
+            组合能力（{capabilities.length} 项，必需能力与专家原子安装）
           </FieldLabel>
           <div className="flex flex-wrap gap-1.5">
             {capabilities.map((capability) => {
@@ -328,7 +328,7 @@ function AgentManifestView({
             })}
           </div>
           <p className="mt-2 text-meta leading-relaxed text-faint">
-            能力绑定用于组合与就绪检查，不是逐智能体的插件权限隔离；插件账号仍按当前用户授权。
+            能力绑定用于组合与就绪检查，不是逐专家的插件权限隔离；插件账号仍按当前用户授权。
           </p>
         </div>
       )}
@@ -336,7 +336,7 @@ function AgentManifestView({
         <div>
           <FieldLabel className="mb-1.5">人设</FieldLabel>
           <CodeScroll
-            label="智能体人设原文"
+            label="专家人设原文"
             header="人设原文"
             scrollClassName="max-h-56"
             preClassName="font-sans text-body"
@@ -415,7 +415,7 @@ function BundleFilesView({
       )}
       {scriptCount > 0 ? (
         <p className="oc-callout oc-callout-warning mt-2.5 rounded-lg px-3 py-2 text-meta leading-relaxed text-muted">
-          脚本会在智能体调用技能时执行；{reviewCopy}点开文件名可逐个查看内容。
+          脚本会在专家调用技能时执行；{reviewCopy}点开文件名可逐个查看内容。
         </p>
       ) : (
         <p className="mt-2 text-meta leading-relaxed text-faint">
@@ -736,7 +736,7 @@ export function DetailModal({
     // 让用户「先选智能体再更新」,底部却连更新按钮都不渲染,提示指向一个不存在的控件。
     if (versionUpdateAvailable && dormantSkill)
       return (
-        <Button variant="primary" disabled title="请先在下方「安装给哪些智能体」中至少选择一个">
+        <Button variant="primary" disabled title="请先在下方「安装给哪些专家」中至少选择一个">
           更新到 v{detail.version}
         </Button>
       )
@@ -852,15 +852,15 @@ export function DetailModal({
                 {lastAction === 'scope'
                   ? scopeLabels.length > 0
                     ? `现在由 ${scopeLabels.join('、')} 使用，下一次会话生效。`
-                    : '已从所有智能体上移除，技能仍保留在能力库中。'
+                    : '已从所有专家上移除，技能仍保留在能力库中。'
                   : detail.kind === 'connector'
                     ? '插件已加入你的能力库，请到管理中心绑定应用账号。'
                     : isAgent
                       ? installNeedsAuthorization
                         ? installResult?.ready
-                          ? `智能体已经可用；另有 ${installNeedsAuthorizationCount} 项可选插件可在绑定账号后启用。`
-                          : `智能体与能力已安装；完成 ${installNeedsAuthorizationCount} 项必需插件的账号授权后即可使用。`
-                        : `智能体与 ${installedCapabilityCount} 项能力已完整安装，可在智能体选择器中切换。`
+                          ? `专家已经可用；另有 ${installNeedsAuthorizationCount} 项可选插件可在绑定账号后启用。`
+                          : `专家与能力已安装；完成 ${installNeedsAuthorizationCount} 项必需插件的账号授权后即可使用。`
+                        : `专家与 ${installedCapabilityCount} 项能力已完整安装，可在专家工作区随时召唤。`
                       : '将在你的下一次会话中对 AI 可用。'}
               </span>
               {isAgent && skippedOptionalCount > 0 && (
@@ -878,8 +878,8 @@ export function DetailModal({
                 tone="warning"
                 title={
                   detail.capabilityReadiness.ready
-                    ? '该智能体可用，仍有可选插件待授权'
-                    : '该智能体尚未完全就绪'
+                    ? '该专家可用，仍有可选插件待授权'
+                    : '该专家尚未完全就绪'
                 }
                 action={
                   detailNeedsAuthorization && onOpenConnectors ? (
@@ -891,7 +891,7 @@ export function DetailModal({
               >
                 {detailNeedsAuthorization
                   ? detail.capabilityReadiness.ready
-                    ? `有 ${detail.capabilityReadiness.needsAuthorization.length} 个可选插件等待账号授权，不影响当前智能体使用。`
+                    ? `有 ${detail.capabilityReadiness.needsAuthorization.length} 个可选插件等待账号授权，不影响当前专家使用。`
                     : `有 ${detail.capabilityReadiness.needsAuthorization.length} 个必需插件等待账号授权。`
                   : hasRepairableRequiredCapability
                     ? '存在未安装或版本失效的必需能力，可重新安装整包修复。'
@@ -899,8 +899,8 @@ export function DetailModal({
               </Alert>
             )}
           {isPreset && (
-            <Alert tone="info" title="平台预设智能体">
-              无需安装，所有用户开箱即用；在输入框上方的智能体选择器中直接切换。
+            <Alert tone="info" title="平台预设专家">
+              无需安装，所有用户开箱即用；在专家工作区直接召唤进入对话。
             </Alert>
           )}
           {isPreinstalledConnector && (
@@ -919,12 +919,12 @@ export function DetailModal({
               title={`有新版本 v${detail.version}`}
               action={
                 <Button size="sm" variant="secondary" onClick={scrollToScope}>
-                  去选择智能体
+                  去选择专家
                 </Button>
               }
             >
               该 Skill
-              当前仅保留在能力库中、未分配给任何智能体。先选择智能体再更新，避免意外重新启用。
+              当前仅保留在能力库中、未分配给任何专家。先选择专家再更新，避免意外重新启用。
             </Alert>
           )}
 
@@ -1037,7 +1037,7 @@ export function DetailModal({
                   selectedIds={scopeIds}
                   onChange={setScopeIds}
                   disabled={installing || scopeSaving}
-                  title="安装给哪些智能体"
+                  title="安装给哪些专家"
                   hint="默认全能助手，可多选。"
                 />
               </div>

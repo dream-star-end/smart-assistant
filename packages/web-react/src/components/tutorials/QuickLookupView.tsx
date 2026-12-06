@@ -145,9 +145,9 @@ const QUICK_COMMANDS: readonly QuickCommandItem[] = [
   {
     id: "hotkey-workbench",
     keys: ["⌘/Ctrl+\\"],
-    title: "展开 / 收起右侧工作台",
+    title: "展开 / 收起右侧会话工作区",
     description: "随时切换右侧产出预览、云浏览器与计划视图，选中即可批注。",
-    keywords: ["ctrl+\\", "cmd+\\", "⌘+\\", "⌘/ctrl+\\", "快捷键", "热键", "工作台", "workbench", "预览", "批注"],
+    keywords: ["ctrl+\\", "cmd+\\", "⌘+\\", "⌘/ctrl+\\", "快捷键", "热键", "会话工作区", "工作台", "workbench", "预览", "批注"],
     relatedTopicId: "artifacts-download",
   },
 ] as const;
@@ -169,11 +169,11 @@ const COLLOQUIAL_TOPIC_KEYWORDS: Partial<Record<ProductFeatureId, readonly strin
   "team-mode": ["/swarm", "蜂群", "看板", "Alt+S", "⌥S", "并行", "分工", "快捷键"],
   taskboard: ["审批", "拍板", "待确认", "高风险", "工单", "阶段"],
   "github-repository": ["审批", "拍板", "修bug", "PR", "代码审查", "编程"],
-  "container-web-preview": ["建站", "网站", "上线", "托管", "元素评论", "工作台", "workbench", "浏览器"],
-  "artifacts-download": ["工作台", "workbench", "批注", "预览", "PPT", "Word", "Excel", "建站", "快捷键", "Ctrl+\\"],
-  "web-research": ["浏览器", "云浏览器", "接管", "论文", "综述", "工作台", "workbench", "联网"],
-  "memory-auto-dream": ["记忆", "长期记忆", "偏好", "自动记住", "梦境"],
-  "schedules-reminders": ["定时", "巡检", "日报", "自动", "周期"],
+  "container-web-preview": ["建站", "网站", "上线", "托管", "元素评论", "会话工作区", "工作台", "workbench", "浏览器"],
+  "artifacts-download": ["会话工作区", "工作台", "workbench", "批注", "预览", "PPT", "Word", "Excel", "建站", "快捷键", "Ctrl+\\"],
+  "web-research": ["浏览器", "云浏览器", "接管", "论文", "综述", "会话工作区", "工作台", "workbench", "联网"],
+  "memory-auto-dream": ["记忆", "长期记忆", "偏好", "自动记住", "梦境", "设置 → 记忆"],
+  "schedules-reminders": ["定时", "巡检", "日报", "自动", "周期", "我的任务", "定时/事件"],
   "sessions-history": ["快捷键", "Ctrl+K", "⌘K", "搜索会话", "新建"],
   "files-media": ["拖文件", "拖拽", "PDF", "表格", "图片", "多模态"],
 };

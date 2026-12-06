@@ -8,12 +8,14 @@ import {
   Copy,
   ExternalLink,
   GitBranch,
+  History,
   Link2,
   MessageSquarePlus,
   Pencil,
   Play,
   Plug,
   Plus,
+  RefreshCw,
   Send,
   Settings2,
   ShieldCheck,
@@ -28,6 +30,7 @@ import type { RuntimePluginAccount } from "../../lib/connectors";
 import type { Ticket } from "../../lib/taskboard";
 import type { AuthSession, MarketplaceMyAgent, WebhookItem } from "../../lib/types";
 import { cn } from "../../lib/utils";
+import { type WebhookLogEntry, webhooksLogsApi } from "../../lib/webhooksLogsApi";
 import { KnowledgePlanetAutomationPanel } from "../settings/KnowledgePlanetAutomationPanel";
 import {
   Alert,
@@ -223,11 +226,25 @@ function buildWebhookCurl(wh: WebhookItem, url: string): string {
   return lines.join("\n");
 }
 
+function formatWebhookDuration(ms?: number | null): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return "—";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const sec = ms / 1000;
+  return sec < 10 ? `${sec.toFixed(1)}s` : `${Math.round(sec)}s`;
+}
+
+type WebhookLogsState = {
+  loading: boolean;
+  error: string | null;
+  items: WebhookLogEntry[] | null;
+};
+
 export interface EventTasksTabProps {
   auth: AuthSession;
   webhookTickets?: readonly Ticket[];
   createNonce?: number;
   onOpenTicket?: (ticket: Ticket) => void;
+  onOpenSession?: (sessionId: string) => void;
   onAskInChat?: (text: string) => void;
   onOpenPlugins?: () => void;
   onActiveCountChange?: (count: number) => void;
@@ -238,6 +255,7 @@ export function EventTasksTab({
   webhookTickets = [],
   createNonce = 0,
   onOpenTicket,
+  onOpenSession,
   onAskInChat,
   onOpenPlugins,
   onActiveCountChange,
@@ -256,6 +274,8 @@ export function EventTasksTab({
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [createdSecret, setCreatedSecret] = useState<{ id: string; secret: string } | null>(null);
   const [expandedExampleId, setExpandedExampleId] = useState<string | null>(null);
+  const [expandedLogsId, setExpandedLogsId] = useState<string | null>(null);
+  const [logsById, setLogsById] = useState<Record<string, WebhookLogsState>>({});
   const [customJsonMap, setCustomJsonMap] = useState<Record<string, string>>({});
   const [customJsonErrMap, setCustomJsonErrMap] = useState<Record<string, string | null>>({});
   const [expandedAccountId, setExpandedAccountId] = useState<string | null>(null);
@@ -417,10 +437,60 @@ export function EventTasksTab({
       commitWebhooks((cur) => {
         if (!cur) return [item];
         const exists = cur.some((w) => w.id === item.id);
-        return exists ? cur.map((w) => (w.id === item.id ? { ...w, ...item } : w)) : [item, ...cur];
+        return exists
+          ? cur.map((w) =>
+              w.id === item.id
+                ? {
+                    ...item,
+                    ...(item.ingressPath === undefined && w.ingressPath !== undefined
+                      ? { ingressPath: w.ingressPath }
+                      : {}),
+                  }
+                : w,
+            )
+          : [item, ...cur];
       });
     },
     [commitWebhooks],
+  );
+
+  const loadWebhookLogs = useCallback(
+    async (id: string) => {
+      setLogsById((cur) => ({
+        ...cur,
+        [id]: { loading: true, error: null, items: cur[id]?.items ?? null },
+      }));
+      try {
+        const items = await webhooksLogsApi.listWebhookLogs(auth, id);
+        if (!mounted.current) return;
+        setLogsById((cur) => ({
+          ...cur,
+          [id]: { loading: false, error: null, items },
+        }));
+      } catch (e) {
+        if (!mounted.current) return;
+        setLogsById((cur) => ({
+          ...cur,
+          [id]: {
+            loading: false,
+            error: apiErrorMessage(e, "加载触发日志失败"),
+            items: cur[id]?.items ?? null,
+          },
+        }));
+      }
+    },
+    [auth],
+  );
+
+  const toggleLogsPanel = useCallback(
+    (whId: string) => {
+      setExpandedLogsId((cur) => {
+        const next = cur === whId ? null : whId;
+        if (next) void loadWebhookLogs(whId);
+        return next;
+      });
+    },
+    [loadWebhookLogs],
   );
 
   const patchWebhook = useCallback(
@@ -520,13 +590,16 @@ export function EventTasksTab({
           });
         }
         toast(`已向「${name}」发送测试事件`, "success");
+        if (expandedLogsId === wh.id) {
+          void loadWebhookLogs(wh.id);
+        }
       } catch (e) {
         toast(apiErrorMessage(e, "发送测试事件失败"), "error");
       } finally {
         if (mounted.current) markTesting(wh.id, false);
       }
     },
-    [auth, markTesting, patchWebhook, testingIds, toast, upsertWebhook],
+    [auth, expandedLogsId, loadWebhookLogs, markTesting, patchWebhook, testingIds, toast, upsertWebhook],
   );
 
   const handleCustomTest = useCallback(
@@ -795,6 +868,8 @@ export function EventTasksTab({
                   const testing = testingIds.includes(wh.id);
                   const isHighlighted = highlightedId === wh.id;
                   const exampleOpen = expandedExampleId === wh.id;
+                  const logsOpen = expandedLogsId === wh.id;
+                  const logsState = logsById[wh.id];
                   const agentLabel = agentNameById.get(wh.agent) ?? wh.agent;
                   const fireCount = wh.fireCount ?? 0;
 
@@ -1026,6 +1101,111 @@ export function EventTasksTab({
                         </div>
                       )}
 
+                      {/* 展开的触发日志面板（最近 20 条调用明细） */}
+                      {logsOpen && (
+                        <div
+                          data-testid={`webhook-logs-panel-${wh.id}`}
+                          className="oc-surface-recessed flex flex-col gap-2.5 rounded-xl p-3"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-caption font-semibold text-fg">
+                              最近触发日志（最多保留 20 条）
+                            </span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={logsState?.loading}
+                              data-testid={`webhook-logs-refresh-${wh.id}`}
+                              onClick={() => void loadWebhookLogs(wh.id)}
+                              className="h-7 gap-1 px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+                            >
+                              <RefreshCw
+                                size={11}
+                                className={logsState?.loading ? "animate-spin" : undefined}
+                                aria-hidden="true"
+                              />
+                              刷新
+                            </Button>
+                          </div>
+
+                          {logsState?.loading && !logsState.items ? (
+                            <p className="py-2 text-caption text-muted">正在加载触发日志…</p>
+                          ) : logsState?.error ? (
+                            <div className="flex items-center justify-between gap-2 rounded-lg bg-danger-soft/70 px-2.5 py-2 text-caption text-danger">
+                              <span>{logsState.error}</span>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => void loadWebhookLogs(wh.id)}
+                              >
+                                重试
+                              </Button>
+                            </div>
+                          ) : !logsState?.items || logsState.items.length === 0 ? (
+                            <p className="py-1 text-caption text-muted">
+                              暂无触发记录，可点击「测试触发」验证回调与执行效果。
+                            </p>
+                          ) : (
+                            <ul className="flex max-h-64 flex-col gap-2 overflow-y-auto pr-0.5">
+                              {logsState.items.map((entry) => (
+                                <li
+                                  key={entry.id}
+                                  data-testid={`webhook-log-item-${entry.id}`}
+                                  className="flex flex-col gap-1.5 rounded-lg border border-border/70 bg-surface px-2.5 py-2"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-caption">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Badge
+                                        tone={entry.status === "ok" ? "success" : "danger"}
+                                        size="sm"
+                                      >
+                                        {entry.status === "ok" ? "成功" : "失败"}
+                                      </Badge>
+                                      {entry.isTest && (
+                                        <Badge tone="neutral" size="sm">
+                                          测试
+                                        </Badge>
+                                      )}
+                                      <span className="tabular-nums text-faint">
+                                        <TimeAgo value={entry.timestamp} />
+                                      </span>
+                                      <span className="tabular-nums text-faint">
+                                        · {formatWebhookDuration(entry.durationMs)}
+                                      </span>
+                                    </div>
+                                    {entry.sessionId && onOpenSession && (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="ghost"
+                                        data-testid={`webhook-log-session-${entry.id}`}
+                                        onClick={() => onOpenSession(entry.sessionId!)}
+                                        className="h-6 gap-1 px-1.5 text-caption text-accent hover:text-accent"
+                                      >
+                                        <ExternalLink size={11} aria-hidden="true" />
+                                        查看会话
+                                      </Button>
+                                    )}
+                                  </div>
+                                  {entry.payloadSummary && (
+                                    <p className="line-clamp-2 break-all rounded bg-hover/65 px-2 py-1 font-mono text-caption text-muted">
+                                      {entry.payloadSummary}
+                                    </p>
+                                  )}
+                                  {entry.error && (
+                                    <p className="text-caption text-danger">
+                                      错误：{entry.error}
+                                    </p>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+
                       {/* 底部操作条 */}
                       <div className="mt-auto flex flex-wrap items-center justify-between gap-1.5 border-t border-border/60 pt-3">
                         <div className="flex flex-wrap items-center gap-1">
@@ -1042,6 +1222,18 @@ export function EventTasksTab({
                           >
                             <Play size={11} strokeWidth={1.85} aria-hidden="true" />
                             测试触发
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-expanded={logsOpen}
+                            data-testid={`webhook-logs-toggle-${wh.id}`}
+                            onClick={() => toggleLogsPanel(wh.id)}
+                            className="h-7 gap-1 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+                          >
+                            <History size={12} strokeWidth={1.75} aria-hidden="true" />
+                            {logsOpen ? "收起日志" : "触发日志"}
                           </Button>
                           <Button
                             type="button"
@@ -1230,17 +1422,22 @@ export function EventTasksTab({
           )}
         </section>
 
-        {/* 3. 来自外部事件/Webhook 触发的真实近期记录（无数据时不渲染假占位） */}
+        {/* 3. 来自外部事件自动生成的看板任务（无数据时不渲染假占位） */}
         {webhookTickets.length > 0 && (
           <section
-            aria-label="近期外部事件触发记录"
+            aria-label="外部事件生成的看板任务"
             data-testid="event-webhook-records"
             className="flex flex-col gap-2.5"
           >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-section font-semibold tracking-tight text-fg">
-                近期外部事件触发记录
-              </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-section font-semibold tracking-tight text-fg">
+                  外部事件生成的看板任务
+                </h2>
+                <p className="mt-0.5 text-caption text-muted">
+                  以下仅展示由外部事件自动创建的看板任务；普通 Webhook 的每次调用明细请直接在上方卡片点击「触发日志」查看。
+                </p>
+              </div>
               <span className="text-caption tabular-nums text-faint">
                 共 {webhookTickets.length} 条
               </span>

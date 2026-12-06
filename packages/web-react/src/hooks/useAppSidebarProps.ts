@@ -38,6 +38,10 @@ export type AppSidebarPropsInput = {
   chat: UseChatSocket;
   inboxUnreadCount: number;
   inboxUnreadByCategory?: InboxUnreadByCategory;
+  /** 可选：待审批任务数（缺省时由 sessions + sessionNeedsYou 轻量推导）。 */
+  pendingApprovalCount?: number;
+  /** 可选：待授权/异常插件数（如由已加载专家依赖 needsAuthorization 轻量聚合）。 */
+  pluginsAlertCount?: number;
   mediaTasksAvailable: boolean | null;
   studioAvailable: boolean;
   chatGptProxyEnabled: boolean;
@@ -213,13 +217,22 @@ function buildSidebarBoardOpener(input: AppSidebarPropsInput) {
 }
 
 export function buildAppSidebarProps(input: AppSidebarPropsInput) {
-  const { demo, homeProject, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, marketOpen, setMobileNavOpen } = input;
+  const { demo, homeProject, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, marketOpen, setMobileNavOpen } = input;
   const nav = buildSidebarNavCallbacks(input);
+  const derivedPendingApprovalCount = demo
+    ? 0
+    : (input.pendingApprovalCount ??
+        input.sessions.reduce(
+          (count, s) =>
+            !s.archived && input.sessionNeedsYou(s.id) === "approval" ? count + 1 : count,
+          0,
+        ));
+  const pluginsAlertCount = demo ? 0 : (input.pluginsAlertCount ?? 0);
   return {
     ...nav,
     sessions: input.sessions,
     activeId:
-      homeProject || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || marketOpen
+      homeProject || boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen || marketOpen
         ? undefined
         : input.activeId,
     activeProjectId: homeProject ? homeProject.id : null,
@@ -272,6 +285,8 @@ export function buildAppSidebarProps(input: AppSidebarPropsInput) {
     showAdmin: !demo && input.user?.role === "admin",
     onOpenBoard: buildSidebarBoardOpener(input),
     boardActive: TASKBOARD_ENABLED && input.boardOpen,
+    tasksBadgeCount: TASKBOARD_ENABLED ? derivedPendingApprovalCount : 0,
+    pluginsBadgeCount: pluginsAlertCount,
     sitesActive: sitesOpen,
     isLibraryActive: Boolean(libraryOpen),
     isExpertsActive: Boolean(expertsOpen),

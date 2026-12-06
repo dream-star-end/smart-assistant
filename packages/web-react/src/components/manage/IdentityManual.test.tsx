@@ -74,7 +74,7 @@ test("registered legacy resource is not presented as a second execution identity
 
 test("unavailable execution still permits the explicitly registered local resource edit",async()=>{
   const f=fixture({readiness:"unavailable",failMarket:true}); const editor=await f.open();
-  expect(screen.getByText(/智能体当前不可执行/)).toBeInTheDocument();
+  expect(screen.getByText(/专家当前不可执行/)).toBeInTheDocument();
   expect(screen.getByText("市场暂不可读")).toBeInTheDocument();
   fireEvent.change(editor,{target:{value:"停用期间更新本地手册"}}); fireEvent.click(screen.getByRole("button",{name:"保存本地手册"}));
   await screen.findByText("本地手册已保存并核对"); expect(f.local()).toBe("停用期间更新本地手册");

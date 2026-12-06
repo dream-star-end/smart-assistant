@@ -15,7 +15,15 @@ import {
   type CronTaskWebhookHost,
 } from '../cronTaskWebhook.js'
 import { eventBus } from '../eventBus.js'
-import { WebhookRouter, WebhookValidationError, resolveTemplate } from '../webhooks.js'
+import { dispatchRoutes } from '../routes/routeTable.js'
+import { WORKSPACE_API_ROUTES, type WorkspaceApiRoutesIo } from '../routes/workspaceApi.js'
+import {
+  MAX_WEBHOOK_LOGS,
+  WebhookRouter,
+  WebhookValidationError,
+  resolveTemplate,
+  summarizeWebhookPayload,
+} from '../webhooks.js'
 
 function makeReq(opts: {
   method: string
@@ -488,5 +496,141 @@ describe('WebhookRouter', () => {
       }),
       'oc (2) {{missing}}',
     )
+  })
+
+  it('maintains a persisted 20-entry ring buffer per webhook, never stores plaintext secrets, and serves GET /api/webhooks/:id/logs', async () => {
+    const router = new WebhookRouter(filePath)
+    await router.load()
+
+    const wh = await router.create({
+      id: 'logs-hook',
+      label: 'Logs Hook',
+      secret: 'whsec_top_secret_999',
+      requireSignature: true,
+      prompt: 'Process {{event}}',
+    })
+
+    // 1. Rejected signature attempt is logged without leaking secret
+    const rejected = await router.process(
+      router.find(wh.id)!,
+      JSON.stringify({ event: 'bad', secret: 'whsec_top_secret_999', token: 'abc' }),
+      { secretHeader: 'whsec_wrong_guess' },
+    )
+    assert.equal(rejected.ok, false)
+
+    // 2. Fire 25 valid triggers to verify 20-entry ring buffer cap
+    for (let i = 1; i <= 25; i++) {
+      const res = await router.process(
+        router.find(wh.id)!,
+        JSON.stringify({ event: `ev-${i}`, api_key: 'sk-leak', note: 'leak whsec_top_secret_999' }),
+        { secretHeader: 'whsec_top_secret_999' },
+      )
+      assert.equal(res.ok, true)
+    }
+
+    // 3. Record execution result updates latest entry with error/duration/sessionId and redacts secret
+    await router.recordExecutionResult(wh.id, 'error', 'failed with whsec_top_secret_999', {
+      durationMs: 420,
+      sessionId: 'sess-wh-42',
+    })
+
+    const logs = router.getLogs(wh.id)
+    assert.equal(logs.length, MAX_WEBHOOK_LOGS)
+    assert.equal(logs[0]?.status, 'error')
+    assert.equal(logs[0]?.durationMs, 420)
+    assert.equal(logs[0]?.sessionId, 'sess-wh-42')
+    assert.match(logs[0]?.error ?? '', /\[REDACTED\]/)
+    assert.doesNotMatch(logs[0]?.error ?? '', /whsec_top_secret_999/)
+    assert.match(logs[0]?.payloadSummary ?? '', /ev-25/)
+    assert.doesNotMatch(logs[0]?.payloadSummary ?? '', /whsec_top_secret_999/)
+    assert.doesNotMatch(logs[0]?.payloadSummary ?? '', /sk-leak/)
+    assert.match(logs[0]?.payloadSummary ?? '', /\[REDACTED\]/)
+    // Oldest retained entry should be ev-6 (25 - 20 + 1)
+    assert.match(logs[MAX_WEBHOOK_LOGS - 1]?.payloadSummary ?? '', /ev-6/)
+
+    // 4. Reload from disk preserves logs and never leaks secret
+    const reloaded = new WebhookRouter(filePath)
+    await reloaded.load()
+    const reloadedLogs = reloaded.getLogs(wh.id)
+    assert.equal(reloadedLogs.length, MAX_WEBHOOK_LOGS)
+    assert.equal(reloadedLogs[0]?.sessionId, 'sess-wh-42')
+    assert.equal(reloadedLogs[0]?.durationMs, 420)
+    assert.doesNotMatch(JSON.stringify(reloadedLogs), /whsec_top_secret_999/)
+
+    // 5. Route dispatch GET /api/webhooks/:id/logs returns logs, 404 for unknown/hidden, 503 when uninitialized
+    const makeIo = (wr: WebhookRouter | null) =>
+      ({
+        webhookRouter: wr,
+        sendJson: (res: ServerResponse, code: number, body: unknown) => {
+          ;(res as any).statusCode = code
+          ;(res as any).body = body
+        },
+      }) as unknown as WorkspaceApiRoutesIo
+
+    const resOk = makeRes()
+    assert.equal(
+      dispatchRoutes(
+        WORKSPACE_API_ROUTES,
+        makeIo(reloaded),
+        makeReq({ method: 'GET' }),
+        resOk,
+        new URL('/api/webhooks/logs-hook/logs', 'http://gw.test'),
+      ),
+      true,
+    )
+    assert.equal(resOk.statusCode, 200)
+    assert.equal(resOk.body.ok, true)
+    assert.equal(resOk.body.webhookId, 'logs-hook')
+    assert.equal(resOk.body.logs.length, MAX_WEBHOOK_LOGS)
+
+    const res404 = makeRes()
+    dispatchRoutes(
+      WORKSPACE_API_ROUTES,
+      makeIo(reloaded),
+      makeReq({ method: 'GET' }),
+      res404,
+      new URL('/api/webhooks/missing/logs', 'http://gw.test'),
+    )
+    assert.equal(res404.statusCode, 404)
+
+    const res503 = makeRes()
+    dispatchRoutes(
+      WORKSPACE_API_ROUTES,
+      makeIo(null),
+      makeReq({ method: 'GET' }),
+      res503,
+      new URL('/api/webhooks/logs-hook/logs', 'http://gw.test'),
+    )
+    assert.equal(res503.statusCode, 503)
+
+    // Hidden system agent webhook returns 404 on logs
+    const hiddenAgentId = [...HIDDEN_SYSTEM_AGENT_IDS][0]!
+    await reloaded.add({
+      id: 'hidden-logs-wh',
+      agent: hiddenAgentId,
+      prompt: 'secret',
+    })
+    const resHidden = makeRes()
+    dispatchRoutes(
+      WORKSPACE_API_ROUTES,
+      makeIo(reloaded),
+      makeReq({ method: 'GET' }),
+      resHidden,
+      new URL('/api/webhooks/hidden-logs-wh/logs', 'http://gw.test'),
+    )
+    assert.equal(resHidden.statusCode, 404)
+
+    // Remove cleans up logs
+    await reloaded.remove('logs-hook')
+    assert.deepEqual(reloaded.getLogs('logs-hook'), [])
+
+    // Direct helper check
+    const summary = summarizeWebhookPayload(
+      { authorization: 'Bearer secret', nested: { password: '123', ok: 'yes' } },
+      'my_secret',
+    )
+    assert.doesNotMatch(summary, /Bearer secret/)
+    assert.doesNotMatch(summary, /"123"/)
+    assert.match(summary, /"ok":"yes"/)
   })
 })

@@ -132,10 +132,10 @@ export const KIND_CARDS: ReadonlyArray<{
   },
   {
     value: "agent",
-    title: "智能体",
-    en: "Agent",
+    title: "专家",
+    en: "Expert",
     blurb: "组合专属人设、推荐模型、工具权限与技能，开箱即用。",
-    tabLabel: "发布智能体",
+    tabLabel: "发布专家",
   },
   {
     value: "connector",
@@ -199,6 +199,9 @@ export function emptySkillDraft(): SkillDraft {
   };
 }
 
+export const AGENT_MODEL_AUTO_VALUE = "auto";
+export const AGENT_MODEL_AUTO_LABEL = "任意模型（跟随用户当前会话选择）";
+
 export function emptyAgentDraft(): AgentDraft {
   return {
     name: "",
@@ -208,7 +211,7 @@ export function emptyAgentDraft(): AgentDraft {
     tags: "",
     description: "",
     avatarEmoji: "🤖",
-    model: "",
+    model: AGENT_MODEL_AUTO_VALUE,
     toolsets: ["core"],
     capabilityDeps: [],
     persona: "",

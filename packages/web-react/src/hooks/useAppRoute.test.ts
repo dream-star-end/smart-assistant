@@ -716,18 +716,18 @@ describe('资料库 /library、插件与技能 /plugins|/skills、自动化 /aut
     expect(window.location.pathname).toBe('/plugins')
     expect(push).toHaveBeenCalledTimes(2)
 
-    // 同工作区切换页签走 replaceState，不压栈
+    // A-P1-4：/plugins ↔ /skills 互切走 pushState，使「专家 → 技能 → 插件」浏览器后退一致
     rerender(makeOpts('plugins', 'skills'))
     expect(window.location.pathname).toBe('/skills')
-    expect(push).toHaveBeenCalledTimes(2)
+    expect(push).toHaveBeenCalledTimes(3)
 
     rerender(makeOpts('automations'))
     expect(window.location.pathname).toBe('/automations')
-    expect(push).toHaveBeenCalledTimes(3)
+    expect(push).toHaveBeenCalledTimes(4)
 
     rerender(makeOpts('memory'))
     expect(window.location.pathname).toBe('/memory')
-    expect(push).toHaveBeenCalledTimes(4)
+    expect(push).toHaveBeenCalledTimes(5)
 
     act(() => {
       window.history.pushState({}, '', '/library')
@@ -1098,5 +1098,60 @@ describe('专家工作区 /experts 与旧 /market 兼容重定向（OCV5-1040）
     expect(onPopWorkspace).toHaveBeenLastCalledWith('memory')
     expect(window.location.pathname).toBe('/')
     expect(window.location.search).toBe('?ref=nav&panel=settings&section=memory')
+  })
+
+  it('A-P1-4: 专家 → 技能 → 插件逐级 pushState 压栈，后退时依次回到技能再回到专家', () => {
+    window.history.replaceState({}, '', '/')
+    const push = vi.spyOn(window.history, 'pushState')
+    const onPopWorkspace = vi.fn()
+    const onOpenPluginsSkills = vi.fn()
+    const makeOpts = (
+      workspace: 'chat' | 'experts' | 'plugins',
+      pluginsTab: 'plugins' | 'skills' = 'plugins',
+    ): UseAppRouteOptions => ({
+      enabled: true,
+      inWorkspace: true,
+      activeId: undefined,
+      sessions: [],
+      serverListSettled: true,
+      pendingSessionId: null,
+      clearPendingSession: () => {},
+      selectSession: () => {},
+      onPopToRoot: () => {},
+      activePanel: null,
+      workspace,
+      pluginsTab,
+      onPopWorkspace,
+      onOpenPluginsSkills,
+    })
+
+    const { rerender } = renderHook((o: UseAppRouteOptions) => useAppRoute(o), {
+      initialProps: makeOpts('chat'),
+    })
+    rerender(makeOpts('experts'))
+    expect(window.location.pathname).toBe('/experts')
+    expect(push).toHaveBeenCalledTimes(1)
+
+    rerender(makeOpts('plugins', 'skills'))
+    expect(window.location.pathname).toBe('/skills')
+    expect(push).toHaveBeenCalledTimes(2)
+
+    rerender(makeOpts('plugins', 'plugins'))
+    expect(window.location.pathname).toBe('/plugins')
+    expect(push).toHaveBeenCalledTimes(3)
+
+    // 模拟从 /plugins 后退到 /skills，再后退到 /experts
+    act(() => {
+      window.history.replaceState({}, '', '/skills')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('plugins')
+    expect(onOpenPluginsSkills).toHaveBeenLastCalledWith('skills')
+
+    act(() => {
+      window.history.replaceState({}, '', '/experts')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(onPopWorkspace).toHaveBeenLastCalledWith('experts')
   })
 })

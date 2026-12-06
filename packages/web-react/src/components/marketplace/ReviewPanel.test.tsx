@@ -144,8 +144,8 @@ test("筛选与搜索:支持按类型、AI 结论和关键词过滤待审队列"
   expect(within(queue).getByText("干净技能")).toBeInTheDocument();
   expect(within(queue).getByText("需核查智能体")).toBeInTheDocument();
 
-  // 按类型筛智能体
-  fireEvent.click(screen.getByRole("radio", { name: "智能体" }));
+  // 按类型筛专家
+  fireEvent.click(screen.getByRole("radio", { name: "专家" }));
   expect(within(queue).queryByText("干净技能")).not.toBeInTheDocument();
   expect(within(queue).getByText("需核查智能体")).toBeInTheDocument();
 

@@ -269,6 +269,13 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
         match: (_req: { method?: string }, url: URL) =>
           /^\/api\/webhooks\/([a-zA-Z0-9_-]+)\/test$/.test(url.pathname),
       },
+      {
+        id: 'GET /api/webhooks/:1/logs',
+        line: 0,
+        calls: ['webhookRouter', 'sendJson'],
+        match: (req: { method?: string }, url: URL) =>
+          req.method === 'GET' && /^\/api\/webhooks\/([a-zA-Z0-9_-]+)\/logs$/.test(url.pathname),
+      },
     ]
     const withWebhooks = [
       ...withCronExtras.slice(0, afterWebhooksGet),
@@ -294,6 +301,7 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
         '/api/cron/remind-1/run',
         '/api/cron/remind-1/runs',
         '/api/webhooks/gh-push/test',
+        '/api/webhooks/gh-push/logs',
         '/api/uploads/init',
         `/api/uploads/${hex}/chunks/0`,
         `/api/uploads/${'b'.repeat(32)}`,

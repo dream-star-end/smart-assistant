@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { cn } from "../../lib/utils";
 import { AtelierIcon } from "../ui/AtelierIcons";
+import { badgeVariants } from "../ui/Badge";
 
 export const SIDEBAR_WORKSPACE_COLLAPSED_STORAGE_KEY = "oc_v5_sidebar_more_tools_collapsed_v2";
 export const SIDEBAR_MOBILE_WORKSPACE_COLLAPSED_STORAGE_KEY =
@@ -10,7 +11,9 @@ export const SIDEBAR_MOBILE_WORKSPACE_COLLAPSED_STORAGE_KEY =
 
 type WorkspaceItemId = "library" | "tasks" | "plugins" | "skills" | "sites" | "experts";
 
-type WorkspaceLauncherItem = {
+export type WorkspaceBadgeTone = "accent" | "warning" | "danger";
+
+export type WorkspaceLauncherItem = {
   id: WorkspaceItemId;
   testId: string;
   fullName: string;
@@ -19,6 +22,8 @@ type WorkspaceLauncherItem = {
   productControl?: boolean;
   onClick: () => void;
   active: boolean;
+  badgeCount?: number;
+  badgeTone?: WorkspaceBadgeTone;
 };
 
 export type WorkspaceLauncherProps = {
@@ -27,6 +32,8 @@ export type WorkspaceLauncherProps = {
   isLibraryActive?: boolean;
   onOpenBoard?: () => void;
   boardActive?: boolean;
+  tasksBadgeCount?: number;
+  tasksBadgeTone?: WorkspaceBadgeTone;
   onOpenSites?: () => void;
   sitesActive?: boolean;
   onOpenExperts?: () => void;
@@ -35,6 +42,8 @@ export type WorkspaceLauncherProps = {
   isSkillsActive?: boolean;
   onOpenPlugins?: () => void;
   isPluginsActive?: boolean;
+  pluginsBadgeCount?: number;
+  pluginsBadgeTone?: WorkspaceBadgeTone;
   isPluginsSkillsActive?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
 };
@@ -46,12 +55,15 @@ function workspaceCollapsedStorageKey(isMobile: boolean): string {
 }
 
 /**
- * 低频入口轻分组默认折叠（方案 C）：
- * 仅当用户显式写入 "0" 时展开，其余（未设置/"1"/非法值）一律回退折叠态。
+ * 低频入口轻分组默认折叠（方案 C & A-P1-5）：
+ * 首次访问（raw === null，含移动端）及非 "0" 值一律默认折叠，避免挤占首屏会话列表；
+ * 仅当用户显式展开并写入 "0" 时保持展开。
  */
 export function readWorkspaceCollapsed(isMobile: boolean): boolean {
   try {
-    return localStorage.getItem(workspaceCollapsedStorageKey(isMobile)) !== "0";
+    const raw = localStorage.getItem(workspaceCollapsedStorageKey(isMobile));
+    if (raw === null) return true;
+    return raw !== "0";
   } catch {
     return true;
   }
@@ -82,7 +94,25 @@ function renderWorkspaceIcon(id: WorkspaceItemId, size: number): ReactNode {
   }
 }
 
+function badgePillClass(tone: WorkspaceBadgeTone): string {
+  return badgeVariants({ tone, size: "sm" });
+}
+
+function badgeDotClass(tone: WorkspaceBadgeTone): string {
+  if (tone === "danger") return "bg-danger";
+  if (tone === "warning") return "bg-warning";
+  return "bg-accent";
+}
+
 function WorkspaceNavRow({ item }: { item: WorkspaceLauncherItem }) {
+  const badgeCount =
+    typeof item.badgeCount === "number" && Number.isFinite(item.badgeCount) && item.badgeCount > 0
+      ? Math.floor(item.badgeCount)
+      : 0;
+  const badgeTone: WorkspaceBadgeTone = item.badgeTone ?? "accent";
+  const labelWithBadge =
+    badgeCount > 0 ? `${item.fullName}（${badgeCount} 项待处理）` : item.fullName;
+
   return (
     <button
       type="button"
@@ -90,8 +120,8 @@ function WorkspaceNavRow({ item }: { item: WorkspaceLauncherItem }) {
       data-product-feature={item.productFeature}
       data-product-control={item.productControl ? true : undefined}
       data-active={item.active ? "true" : undefined}
-      aria-label={item.fullName}
-      title={item.fullName}
+      aria-label={labelWithBadge}
+      title={labelWithBadge}
       aria-current={item.active ? item.activeAria : undefined}
       onClick={item.onClick}
       className={cn(
@@ -110,7 +140,20 @@ function WorkspaceNavRow({ item }: { item: WorkspaceLauncherItem }) {
       >
         {renderWorkspaceIcon(item.id, 16)}
       </span>
-      <span className="truncate">{item.fullName}</span>
+      <span className="min-w-0 flex-1 truncate">{item.fullName}</span>
+      {badgeCount > 0 && (
+        <span
+          data-testid={`${item.id}-nav-badge`}
+          data-badge-tone={badgeTone}
+          aria-hidden="true"
+          className={cn(
+            "ml-auto inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-micro font-semibold tabular-nums leading-none",
+            badgePillClass(badgeTone),
+          )}
+        >
+          {badgeCount > 99 ? "99+" : badgeCount}
+        </span>
+      )}
     </button>
   );
 }
@@ -119,7 +162,7 @@ function WorkspaceNavRow({ item }: { item: WorkspaceLauncherItem }) {
  * 侧栏 Manus 极简单列导航区（方案 C）：
  * - 高频入口「资料库」「我的任务」直接与「新建会话」无缝衔接为单列无框行；
  * - 低频入口「插件」「技能」「网站」「专家」收进默认折叠的「更多工具」轻分组，
- *   收起态保留当前页提示，最大化释放下方「最近 / 项目」会话列表空间。
+ *   收起态保留当前页提示与 6px 聚合状态点，最大化释放下方「最近 / 项目」会话列表空间。
  */
 export function WorkspaceLauncher({
   isMobile,
@@ -127,6 +170,8 @@ export function WorkspaceLauncher({
   isLibraryActive,
   onOpenBoard,
   boardActive,
+  tasksBadgeCount,
+  tasksBadgeTone = "warning",
   onOpenSites,
   sitesActive,
   onOpenExperts,
@@ -135,6 +180,8 @@ export function WorkspaceLauncher({
   isSkillsActive,
   onOpenPlugins,
   isPluginsActive,
+  pluginsBadgeCount,
+  pluginsBadgeTone = "warning",
   isPluginsSkillsActive,
   onCollapsedChange,
 }: WorkspaceLauncherProps) {
@@ -178,6 +225,8 @@ export function WorkspaceLauncher({
       activeAria: "true",
       onClick: onOpenBoard,
       active: Boolean(boardActive),
+      badgeCount: tasksBadgeCount,
+      badgeTone: tasksBadgeTone,
     });
   }
 
@@ -191,6 +240,8 @@ export function WorkspaceLauncher({
       activeAria: "page",
       onClick: onOpenPlugins,
       active: Boolean(isPluginsActive ?? (!isSkillsActive && isPluginsSkillsActive)),
+      badgeCount: pluginsBadgeCount,
+      badgeTone: pluginsBadgeTone,
     });
   }
   if (onOpenSkills) {
@@ -230,6 +281,22 @@ export function WorkspaceLauncher({
   if (primaryItems.length === 0 && secondaryItems.length === 0) return null;
 
   const activeSecondary = secondaryItems.find((item) => item.active);
+  const collapsedSecondaryBadgeCount = secondaryItems.reduce(
+    (sum, item) =>
+      sum +
+      (typeof item.badgeCount === "number" && Number.isFinite(item.badgeCount) && item.badgeCount > 0
+        ? Math.floor(item.badgeCount)
+        : 0),
+    0,
+  );
+  const collapsedSecondaryBadgeTone: WorkspaceBadgeTone | null =
+    collapsedSecondaryBadgeCount <= 0
+      ? null
+      : secondaryItems.some((item) => (item.badgeCount ?? 0) > 0 && item.badgeTone === "danger")
+        ? "danger"
+        : secondaryItems.some((item) => (item.badgeCount ?? 0) > 0 && item.badgeTone === "warning")
+          ? "warning"
+          : "accent";
 
   const handleToggleCollapsed = () => {
     const next = !collapsed;
@@ -260,6 +327,18 @@ export function WorkspaceLauncher({
             className="group/sec flex min-h-6 w-fit items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-9"
           >
             <span>更多工具</span>
+            {collapsed && collapsedSecondaryBadgeTone && (
+              <span
+                data-testid="workspace-collapsed-badge-dot"
+                data-badge-tone={collapsedSecondaryBadgeTone}
+                title={`更多工具中有 ${collapsedSecondaryBadgeCount} 项待处理`}
+                aria-label={`更多工具中有 ${collapsedSecondaryBadgeCount} 项待处理`}
+                className={cn(
+                  "oc-alive-dot size-1.5 shrink-0 rounded-full",
+                  badgeDotClass(collapsedSecondaryBadgeTone),
+                )}
+              />
+            )}
             {collapsed && activeSecondary && (
               <span className="text-micro font-normal text-muted">
                 · {activeSecondary.fullName}

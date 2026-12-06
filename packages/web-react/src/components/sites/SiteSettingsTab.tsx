@@ -67,6 +67,7 @@ function useSiteMutationGuard(siteId: string, slug: string, onReset: () => void)
   return {
     currentGen: () => genRef.current,
     isCurrent: (expectedGen: number) => mountedRef.current && expectedGen === genRef.current,
+    isSameSite: (expectedGen: number) => expectedGen === genRef.current,
   };
 }
 
@@ -113,6 +114,8 @@ export function SiteSettingsTab({
 
   const [titleDraft, setTitleDraft] = useState(site.title);
   const [savingTitle, setSavingTitle] = useState(false);
+  const [titleSaveState, setTitleSaveState] = useState<"idle" | "saving" | "saved">("idle");
+  const titleSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [rename, setRename] = useState({
     open: false,
     draft: site.slug,
@@ -177,10 +180,24 @@ export function SiteSettingsTab({
     setPasswordErr(null);
     setPasswordDraft("");
     setSavingTitle(false);
+    setTitleSaveState("idle");
+    if (titleSavedTimerRef.current) {
+      clearTimeout(titleSavedTimerRef.current);
+      titleSavedTimerRef.current = null;
+    }
     setSavingVisibility(false);
     setDeleteDialog({ open: false, confirmSlug: "", busy: false, err: null });
     setInternalDrawerOpen(false);
   });
+
+  useEffect(() => {
+    return () => {
+      if (titleSavedTimerRef.current) {
+        clearTimeout(titleSavedTimerRef.current);
+        titleSavedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setTitleDraft(site.title);
@@ -197,16 +214,31 @@ export function SiteSettingsTab({
       return;
     }
     const gen = guard.currentGen();
+    const targetSlug = site.slug;
+    if (titleSavedTimerRef.current) {
+      clearTimeout(titleSavedTimerRef.current);
+      titleSavedTimerRef.current = null;
+    }
     setSavingTitle(true);
+    setTitleSaveState("saving");
     try {
-      const res = await sitesApi.updateSite(auth, site.slug, { title: trimmed });
+      const res = await sitesApi.updateSite(auth, targetSlug, { title: trimmed });
+      if (guard.isSameSite(gen)) {
+        onSiteUpdated(res.site);
+        toast("网站名称已保存", "success");
+      }
       if (!guard.isCurrent(gen)) return;
-      onSiteUpdated(res.site);
-      toast("网站名称已保存", "success");
+      setTitleSaveState("saved");
+      titleSavedTimerRef.current = setTimeout(() => {
+        if (guard.isCurrent(gen)) setTitleSaveState("idle");
+      }, 2500);
     } catch (e) {
+      if (guard.isSameSite(gen)) {
+        toast(apiErrorMessage(e, "保存名称失败"), "error");
+      }
       if (!guard.isCurrent(gen)) return;
       setTitleDraft(site.title);
-      toast(apiErrorMessage(e, "保存名称失败"), "error");
+      setTitleSaveState("idle");
     } finally {
       if (guard.isCurrent(gen)) setSavingTitle(false);
     }
@@ -293,11 +325,26 @@ export function SiteSettingsTab({
       setSelectedVisibility("password");
       return;
     }
-    setSelectedVisibility(next);
-    setPasswordDraft("");
-    if (next === site.visibility) return;
+    if (next === site.visibility) {
+      setSelectedVisibility(next);
+      setPasswordDraft("");
+      return;
+    }
 
     const gen = guard.currentGen();
+    if (site.visibility === "password" && next === "public") {
+      const ok = await confirmDialog({
+        title: "确认将网站设为公开访问？",
+        body: "当前网站处于「口令保护」状态。切换为「公开访问」后，任何拿到链接的人无需口令即可直接查看网站内容。",
+        confirmText: "确认公开",
+        cancelText: "保持口令保护",
+        danger: true,
+      });
+      if (ok !== true || !guard.isCurrent(gen)) return;
+    }
+
+    setSelectedVisibility(next);
+    setPasswordDraft("");
     setSavingVisibility(true);
     try {
       const res = await sitesApi.updateSite(auth, site.slug, { visibility: next });
@@ -401,7 +448,28 @@ export function SiteSettingsTab({
         <div className="divide-y divide-border/60 px-5">
           <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <p className="text-body font-medium text-fg">网站名称</p>
+              <div className="flex items-center gap-2">
+                <p className="text-body font-medium text-fg">网站名称</p>
+                {titleSaveState === "saving" && (
+                  <span
+                    data-testid="site-title-save-status"
+                    aria-live="polite"
+                    className="text-caption text-muted"
+                  >
+                    保存中…
+                  </span>
+                )}
+                {titleSaveState === "saved" && (
+                  <span
+                    data-testid="site-title-save-status"
+                    aria-live="polite"
+                    className="inline-flex items-center gap-1 text-caption font-medium text-success"
+                  >
+                    <Check size={12} aria-hidden="true" />
+                    已保存
+                  </span>
+                )}
+              </div>
               <p className="text-caption text-muted">展示在网站列表与详情页标题中</p>
             </div>
             <div className="w-full sm:w-80">
@@ -409,7 +477,10 @@ export function SiteSettingsTab({
                 aria-label="网站名称"
                 value={titleDraft}
                 disabled={basicMutationBlocked || savingTitle}
-                onChange={(e) => setTitleDraft(e.target.value)}
+                onChange={(e) => {
+                  setTitleDraft(e.target.value);
+                  if (titleSaveState !== "idle") setTitleSaveState("idle");
+                }}
                 onBlur={() => void saveTitle()}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {

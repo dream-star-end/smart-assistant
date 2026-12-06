@@ -21,6 +21,7 @@
 import {
   Check,
   ChevronRight,
+  Copy,
   FlaskConical,
   GraduationCap,
   Play,
@@ -198,10 +199,12 @@ export function SkillEvalSection({
   auth,
   skillName,
   rates,
+  onFork,
 }: {
   auth: AuthSession;
   skillName: string;
   rates: ModelRates | null;
+  onFork?: () => void;
 }) {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
@@ -528,11 +531,11 @@ export function SkillEvalSection({
       {cases.length === 0 ? (
         <EmptyState
           icon={FlaskConical}
-          title="还没有评测用例"
+          title={writable ? "还没有评测用例" : "未附带评测用例"}
           hint={
             writable
               ? "用例 = 一个真实任务 + 几条可判定的验收断言，用来回答「这个技能到底有没有用」。可以让 AI 从技能内容和你的使用记录起草，生成后再改。"
-              : "用例 = 一个真实任务 + 几条可判定的验收断言，用来回答「这个技能到底有没有用」。"
+              : "该社区技能未附带评测用例，可复制为自建技能后创建评测。"
           }
           action={
             writable ? (
@@ -553,6 +556,11 @@ export function SkillEvalSection({
                   <Plus size={13} /> 手动添加
                 </Button>
               </>
+            ) : onFork ? (
+              <Button variant="primary" size="sm" data-testid="eval-empty-fork-btn" onClick={onFork}>
+                <Copy size={13} aria-hidden="true" />
+                复制为自建技能
+              </Button>
             ) : undefined
           }
         />

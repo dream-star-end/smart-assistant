@@ -108,7 +108,7 @@ export function AiReviewLogDrawer({
                     </span>
                     {r.kind === "agent" && (
                       <Badge tone="accent" size="sm">
-                        智能体
+                        专家
                       </Badge>
                     )}
                     <Badge tone={r.status === "approved" ? "success" : "danger"} size="sm">

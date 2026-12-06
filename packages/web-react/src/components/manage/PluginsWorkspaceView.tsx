@@ -43,6 +43,7 @@ export function PluginsWorkspaceView({
   const [search, setSearch] = useState("");
   const [myPluginsView, setMyPluginsView] = useState(false);
   const [developerDrawerOpen, setDeveloperDrawerOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
 
   const helpFeatureId: ProductFeatureId = PRODUCT_CAPABILITIES.connectors.id;
 
@@ -118,8 +119,8 @@ export function PluginsWorkspaceView({
         </>
       }
     >
-      {/* 移动端 <640px 独立全宽胶囊搜索框（字号 text-base 防 iOS 缩放） */}
-      {auth && (
+      {/* 移动端 <640px 独立全宽胶囊搜索框（详情态隐藏避免双吸顶+僵尸搜索框，字号 text-base 防 iOS 缩放） */}
+      {auth && !detailOpen && (
         <div className="relative sm:hidden">
           <Search
             size={15}
@@ -181,6 +182,7 @@ export function PluginsWorkspaceView({
           onOpenPublish={onOpenPublish}
           developerDrawerOpen={developerDrawerOpen}
           onDeveloperDrawerOpenChange={setDeveloperDrawerOpen}
+          onDetailOpenChange={setDetailOpen}
         />
       ) : null}
     </WorkspacePageShell>

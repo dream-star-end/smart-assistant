@@ -22,6 +22,7 @@ const { marketplaceArtifactHash, paths, syncMarketplaceHub } = await import('@op
 const {
   _handleSkillTrainMerge,
   _handleSkillTrainStart,
+  _skillAutoRegressionTick,
   handleUserSkillItem,
   handleUserSkillsList,
   validateSkillAgentScopeInput,
@@ -248,5 +249,60 @@ describe('handleUserSkillsList ?sync=1 force hub cleanup on uninstall (Wave 2A)'
       else process.env.OPENCLAUDE_V3_CONTAINER_TOKEN = prevToken
       await new Promise<void>((resolve) => srv.close(() => resolve()))
     }
+  })
+})
+
+describe('auto-regression notice path wording (P1-8)', () => {
+  it('points regression notices to 工作台 → 技能 instead of 管理中心', async () => {
+    const skillDir = join(paths.sharedSkillsDir, 'reg-notice-skill')
+    await mkdir(join(skillDir, 'evals'), { recursive: true })
+    await writeFile(
+      join(skillDir, 'SKILL.md'),
+      '---\nname: reg-notice-skill\ndescription: "regression notice test"\n---\n\n# Reg\n',
+      'utf-8',
+    )
+    await writeFile(
+      join(skillDir, 'evals', 'evals.json'),
+      JSON.stringify({
+        version: 1,
+        autoRegression: true,
+        cases: [{ id: 'c1', prompt: 'run check', assertions: ['passes'] }],
+      }),
+      'utf-8',
+    )
+
+    const notices: Array<{ text: string; id?: string }> = []
+    const host = {
+      log: { warn: () => {} },
+      skillEvalJobs: {
+        canStart: () => ({ ok: true }),
+        create: async () => ({
+          runId: 'reg-run-1',
+          skillName: 'reg-notice-skill',
+          userId: 'default',
+          mode: 'baseline',
+          model: 'test',
+          cases: [],
+          status: 'failed',
+          error: 'mock regression fail',
+          usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0, turns: 1 },
+          benchmark: null,
+        }),
+        finish: async () => {},
+      },
+      _runSkillEval: async () => {},
+      cron: {
+        deliverNotice: async (text: string, opts: { id?: string }) => {
+          notices.push({ text, id: opts.id })
+        },
+      },
+    }
+
+    await _skillAutoRegressionTick.call(host as never, 1)
+    assert.equal(notices.length, 1)
+    assert.equal(notices[0].id, 'skill-regression-reg-notice-skill')
+    assert.match(notices[0].text, /工作台 → 技能 → 该技能 → 训练优化/)
+    assert.match(notices[0].text, /工作台 → 技能 → 评测/)
+    assert.doesNotMatch(notices[0].text, /管理中心/)
   })
 })

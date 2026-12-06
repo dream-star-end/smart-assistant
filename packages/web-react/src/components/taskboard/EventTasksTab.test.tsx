@@ -5,6 +5,7 @@ import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import type { Ticket } from "../../lib/taskboard";
 import type { AuthSession, WebhookItem } from "../../lib/types";
+import { webhooksLogsApi } from "../../lib/webhooksLogsApi";
 import { ToastProvider, TooltipProvider } from "../ui";
 import { EventTasksTab, type EventTasksTabProps, fullWebhookUrl } from "./EventTasksTab";
 
@@ -433,5 +434,80 @@ describe("EventTasksTab", () => {
     expect(await screen.findByTestId("webhook-secret-value")).toHaveTextContent(
       "whsec_new_secret_7777",
     );
+  });
+
+  test("P1-5: 卡片内「触发日志」展示最近调用明细并支持跳转原会话，底部区域明确标注为外部事件生成的看板任务", async () => {
+    vi.spyOn(api, "listWebhooks").mockResolvedValue([ACTIVE_WEBHOOK]);
+    vi.spyOn(api, "getPluginManagement").mockResolvedValue({ catalog: [], accounts: [] });
+    const logsSpy = vi.spyOn(webhooksLogsApi, "listWebhookLogs").mockResolvedValue([
+      {
+        id: "whlog_1",
+        timestamp: Date.now() - 15_000,
+        status: "ok",
+        durationMs: 320,
+        payloadSummary: '{"ref":"refs/heads/main"}',
+        sessionId: "web-sess-99",
+        isTest: true,
+      },
+      {
+        id: "whlog_2",
+        timestamp: Date.now() - 60_000,
+        status: "error",
+        durationMs: 15,
+        payloadSummary: '{"event":"bad"}',
+        error: "invalid signature",
+      },
+    ]);
+    const onOpenSession = vi.fn();
+
+    renderTab({ webhookTickets: [WEBHOOK_TICKET], onOpenSession });
+
+    // 底部区域标题明确区分：外部事件生成的看板任务
+    const recordsSection = await screen.findByTestId("event-webhook-records");
+    expect(within(recordsSection).getByText("外部事件生成的看板任务")).toBeInTheDocument();
+    expect(within(recordsSection).getByText(/触发日志/)).toBeInTheDocument();
+
+    // 展开触发日志
+    fireEvent.click(screen.getByTestId("webhook-logs-toggle-github-push"));
+    await waitFor(() => expect(logsSpy).toHaveBeenCalledWith(auth, "github-push"));
+
+    const logsPanel = await screen.findByTestId("webhook-logs-panel-github-push");
+    expect(within(logsPanel).getByText('{"ref":"refs/heads/main"}')).toBeInTheDocument();
+    expect(within(logsPanel).getByText(/320ms/)).toBeInTheDocument();
+    expect(within(logsPanel).getByText(/invalid signature/)).toBeInTheDocument();
+
+    // 一键跳转关联会话
+    fireEvent.click(within(logsPanel).getByTestId("webhook-log-session-whlog_1"));
+    expect(onOpenSession).toHaveBeenCalledWith("web-sess-99");
+  });
+
+  test("P1-6: 编辑 Webhook 清空触发器名称时显式提交 label: '' 并立即回退显示标识 ID", async () => {
+    const cleared: WebhookItem = {
+      ...ACTIVE_WEBHOOK,
+      label: undefined,
+    };
+    vi.spyOn(api, "listWebhooks")
+      .mockResolvedValueOnce([ACTIVE_WEBHOOK])
+      .mockResolvedValueOnce([cleared]);
+    vi.spyOn(api, "getPluginManagement").mockResolvedValue({ catalog: [], accounts: [] });
+    const updateSpy = vi.spyOn(api, "updateWebhook").mockResolvedValueOnce(cleared);
+
+    renderTab();
+
+    fireEvent.click(await screen.findByTestId("webhook-edit-github-push"));
+    fireEvent.change(screen.getByTestId("webhook-form-label"), { target: { value: "   " } });
+    fireEvent.click(screen.getByTestId("webhook-form-submit"));
+
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith(
+        auth,
+        "github-push",
+        expect.objectContaining({ label: "" }),
+      ),
+    );
+    // 卡片标题不再残留旧名称，回退展示 webhook id
+    const grid = await screen.findByTestId("webhook-list-grid");
+    expect(within(grid).queryByText("GitHub 推送总结")).not.toBeInTheDocument();
+    expect(within(grid).getByText("github-push")).toBeInTheDocument();
   });
 });

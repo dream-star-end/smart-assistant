@@ -3186,6 +3186,105 @@ export async function listMyPublishes(userId: number): Promise<MyPublishRow[]> {
   }))
 }
 
+export interface MyPublishVersionDetail extends MyPublishRow {
+  submittedBy: string
+  ownerUserId: string
+  description: string
+  tags: string[]
+  rawArtifact: string
+  rawSkillMd: string | null
+  manifest: unknown
+  rawBundle: Record<string, string> | null
+  benchmark: { withPassRate: number; withoutPassRate: number; cases: number } | null
+  category: string | null
+  useCases: string[]
+  outcomeExamples: string[]
+  humanMd: string | null
+}
+
+/**
+ * 读取指定版本的完整草稿详情（含 manifest / rawSkillMd / rawBundle / 人向展示字段），
+ * 供作者本人或管理员在「我的发布」跨刷新重填草稿使用（已上架、待审核与被退回版本均可读）。
+ * 权限校验由调用方路由严格执行（submittedBy / ownerUserId === caller || admin）。
+ */
+export async function getMyPublishVersionDetail(
+  versionId: string,
+  runner?: QueryRunner,
+): Promise<MyPublishVersionDetail | null> {
+  const r = await query<{
+    id: string
+    slug: string
+    kind: string
+    plugin_type: string | null
+    version: string
+    name: string
+    description: string
+    tags: unknown
+    status: string
+    review_note: string | null
+    review_source: string | null
+    created_at: string
+    reviewed_at: string | null
+    is_current: boolean | null
+    state: string
+    submitted_by: string
+    owner_user_id: string
+    raw_artifact: string
+    raw_skill_md: string | null
+    manifest: unknown
+    raw_bundle: unknown
+    benchmark: unknown
+    category: string | null
+    use_cases: unknown
+    outcome_examples: unknown
+    human_md: string | null
+  }>(
+    `SELECT v.id::text, v.slug, l.kind, l.plugin_type, v.version, v.name, v.description,
+            v.tags, v.status, v.review_note, v.review_source, v.created_at::text, v.reviewed_at::text,
+            (l.current_approved_version_id = v.id) AS is_current, l.state,
+            v.submitted_by::text, l.owner_user_id::text,
+            v.raw_artifact, v.raw_skill_md, v.manifest, v.raw_bundle, v.benchmark,
+            v.category, v.use_cases, v.outcome_examples, v.human_md
+       FROM marketplace_skill_versions v
+       JOIN marketplace_skill_listings l ON l.slug = v.slug
+      WHERE v.id = $1`,
+    [versionId],
+    runner,
+  )
+  const x = r.rows[0]
+  if (!x) return null
+  return {
+    versionId: x.id,
+    slug: x.slug,
+    kind: x.kind as ArtifactKind,
+    pluginType: marketplacePluginType(x.kind as ArtifactKind, x.plugin_type),
+    version: x.version,
+    name: x.name,
+    description: x.description,
+    tags: Array.isArray(x.tags) ? (x.tags as string[]) : [],
+    status: x.status,
+    reviewNote: x.review_note,
+    reviewSource: marketplaceReviewSource(x.review_source),
+    createdAt: x.created_at,
+    reviewedAt: x.reviewed_at,
+    isCurrent: x.is_current === true,
+    listingState: x.state,
+    submittedBy: x.submitted_by,
+    ownerUserId: x.owner_user_id,
+    rawArtifact: x.raw_artifact,
+    rawSkillMd: x.raw_skill_md,
+    manifest: x.manifest ?? null,
+    rawBundle: (x.raw_bundle as Record<string, string> | null) ?? null,
+    benchmark:
+      (x.benchmark as { withPassRate: number; withoutPassRate: number; cases: number } | null) ??
+      null,
+    category: x.category ?? null,
+    useCases: Array.isArray(x.use_cases) ? (x.use_cases as string[]) : [],
+    outcomeExamples: Array.isArray(x.outcome_examples) ? (x.outcome_examples as string[]) : [],
+    humanMd: x.human_md ?? null,
+  }
+}
+
 /**
  * Publisher self-unlist: remove an active approved listing from search/install/sync without
  * using the admin kill-switch state. Owners may later publish a new version; approval relists

@@ -361,7 +361,7 @@ export function InstalledPanel({
           }
           description={
             revoked
-              ? `平台已下架该${r.kind === 'agent' ? '智能体' : '技能'}，将自动从你的会话移除。`
+              ? `平台已下架该${r.kind === 'agent' ? '专家' : '技能'}，将自动从你的会话移除。`
               : undefined
           }
           actions={
@@ -420,7 +420,7 @@ export function InstalledPanel({
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="text-title font-semibold tracking-tight text-fg">我的能力库</h2>
-          <p className="mt-0.5 text-meta text-muted">已安装的智能体、技能和插件都在这里。</p>
+          <p className="mt-0.5 text-meta text-muted">已安装的专家、技能和插件都在这里。</p>
         </div>
       </header>
       <Modal
@@ -433,13 +433,13 @@ export function InstalledPanel({
         }}
         title={
           pendingUninstall
-            ? `卸载${pendingUninstall.isAgent ? '智能体' : '技能'}「${pendingUninstall.name}」？`
+            ? `卸载${pendingUninstall.isAgent ? '专家' : '技能'}「${pendingUninstall.name}」？`
             : undefined
         }
         description={
           pendingUninstall?.isAgent
-            ? '智能体会被移除；仅由它自动带来的技能会退出。插件会保留到你主动卸载。'
-            : '卸载后将不再可用；其他智能体对它的依赖会明确显示为未就绪。'
+            ? '专家会被移除；仅由它自动带来的技能会退出。插件会保留到你主动卸载。'
+            : '卸载后将不再可用；其他专家对它的依赖会明确显示为未就绪。'
         }
         footer={
           <>
@@ -485,7 +485,7 @@ export function InstalledPanel({
           }
         }}
         title="修改技能归属"
-        description={editing ? `选择「${editing.name}」要安装给哪些智能体` : undefined}
+        description={editing ? `选择「${editing.name}」要安装给哪些专家` : undefined}
         footer={
           <>
             <Button
@@ -539,7 +539,7 @@ export function InstalledPanel({
       ) : err && !rows ? null : isEmpty ? (
         <EmptyState
           icon={PackageOpen}
-          title="还没有安装任何技能、智能体或插件"
+          title="还没有安装任何技能、专家或插件"
           hint="去市场发现别人沉淀好的能力，一键安装即可使用。"
           action={
             <Button variant="secondary" size="sm" onClick={onGoBrowse}>
@@ -550,12 +550,12 @@ export function InstalledPanel({
       ) : (
         <div className="flex flex-col gap-1 pb-2">
           {agentRows.length > 0 && (
-            <Group title={`智能体（${agentRows.length}）`} hint="人格入口：在输入框上方切换。">
+            <Group title={`专家（${agentRows.length}）`} hint="可在专家工作区随时一键召唤进入对话。">
               {agentRows.map(renderRow)}
             </Group>
           )}
           {skillRows.length > 0 && (
-            <Group title={`技能（${skillRows.length}）`} hint="按归属分配给智能体后在会话中生效。">
+            <Group title={`技能（${skillRows.length}）`} hint="按归属分配给专家后在会话中生效。">
               {skillRows.map(renderRow)}
             </Group>
           )}

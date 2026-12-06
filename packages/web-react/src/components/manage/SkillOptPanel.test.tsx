@@ -384,3 +384,24 @@ describe("SkillTrainSection 差评引用提示条", () => {
     expect(screen.queryByText(/差评过的真实使用记录/)).not.toBeInTheDocument();
   });
 });
+
+describe("SkillEvalSection 只读技能无用例空态引导 Fork（P1-9）", () => {
+  test("cases 为空且 !writable 时展示明确说明与直达 Fork 按钮", async () => {
+    vi.spyOn(api, "getSkillEvals").mockResolvedValue({
+      writable: false,
+      evals: null,
+      lastRun: null,
+    });
+    const onFork = vi.fn();
+
+    render(<SkillEvalSection auth={auth} skillName="community-skill" rates={null} onFork={onFork} />);
+
+    expect(
+      await screen.findByText("该社区技能未附带评测用例，可复制为自建技能后创建评测。"),
+    ).toBeInTheDocument();
+    const forkBtn = screen.getByTestId("eval-empty-fork-btn");
+    expect(forkBtn).toHaveTextContent("复制为自建技能");
+    fireEvent.click(forkBtn);
+    expect(onFork).toHaveBeenCalledTimes(1);
+  });
+});

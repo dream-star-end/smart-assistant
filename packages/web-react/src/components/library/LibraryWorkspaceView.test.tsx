@@ -354,7 +354,16 @@ describe("LibraryWorkspaceView", () => {
     const fileInput = screen.getByTestId("library-upload-input");
     fireEvent.change(fileInput, { target: { files: [file] } });
 
-    await waitFor(() => expect(uploadSpy).toHaveBeenCalledWith(AUTH, file));
+    await waitFor(() =>
+      expect(uploadSpy).toHaveBeenCalledWith(
+        AUTH,
+        file,
+        expect.objectContaining({
+          signal: expect.any(AbortSignal),
+          onProgress: expect.any(Function),
+        }),
+      ),
+    );
     expect(await screen.findByText("notes.md")).toBeInTheDocument();
 
     // Open preview modal -> rename -> saves via PATCH
@@ -749,7 +758,7 @@ describe("LibraryWorkspaceView", () => {
         expect.any(Object),
       );
     });
-    expect(screen.getByText("architecture-diagram.png")).toBeInTheDocument();
+    expect(await screen.findByText("architecture-diagram.png")).toBeInTheDocument();
     expect(screen.queryByText("Q4市场调研报告.pdf")).not.toBeInTheDocument();
     expect(screen.getByTestId("library-total-badge")).toHaveTextContent("1");
 
@@ -761,7 +770,7 @@ describe("LibraryWorkspaceView", () => {
         expect.any(Object),
       );
     });
-    expect(screen.getByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
     expect(screen.queryByText("architecture-diagram.png")).not.toBeInTheDocument();
     expect(screen.getByTestId("library-total-badge")).toHaveTextContent("4");
   });
@@ -1057,5 +1066,298 @@ describe("LibraryWorkspaceView", () => {
       expect.objectContaining({ id: "asset-upload-only", name: "产品需求文档.pdf" }),
       { target: "new" },
     );
+  });
+
+  test("P1-5: shows fallback 来源会话 entry in list/grid when session is uncached, and adds 定位原会话 to AssetPreviewModal", async () => {
+    const onOpenSession = vi.fn(async () => {});
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView
+          auth={AUTH}
+          sessions={[]}
+          onOpenSession={onOpenSession}
+        />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+
+    // List row shows fallback "来源会话" when sessions cache doesn't contain sess-report
+    const pdfRow = screen.getByText("Q4市场调研报告.pdf").closest("li")!;
+    const rowSessionBtn = within(pdfRow).getByTestId("library-row-session-link");
+    expect(rowSessionBtn).toHaveTextContent("来源会话");
+    fireEvent.click(rowSessionBtn);
+    expect(onOpenSession).toHaveBeenCalledWith("sess-report");
+
+    // Grid card also shows fallback "来源会话"
+    fireEvent.click(screen.getByRole("button", { name: "网格视图" }));
+    const pdfCard = screen
+      .getAllByTestId("library-grid-card")
+      .find((el) => el.getAttribute("data-asset-id") === "asset-pdf")!;
+    const cardSessionBtn = within(pdfCard).getByTestId("library-card-session-link");
+    expect(cardSessionBtn).toHaveTextContent("来源会话");
+    fireEvent.click(cardSessionBtn);
+    expect(onOpenSession).toHaveBeenCalledWith("sess-report");
+
+    // Preview modal footer includes "定位原会话", closes modal and calls onOpenSession
+    fireEvent.click(within(pdfCard).getByRole("button", { name: "Q4市场调研报告.pdf" }));
+    const dialog = await screen.findByRole("dialog");
+    const modalLocateBtn = within(dialog).getByRole("button", { name: "定位原会话" });
+    fireEvent.click(modalLocateBtn);
+
+    expect(onOpenSession).toHaveBeenLastCalledWith("sess-report");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    // Asset without sessionId should NOT show 定位原会话 in preview modal
+    const imgCard = screen
+      .getAllByTestId("library-grid-card")
+      .find((el) => el.getAttribute("data-asset-id") === "asset-img")!;
+    fireEvent.click(within(imgCard).getByRole("button", { name: "architecture-diagram.png" }));
+    const imgDialog = await screen.findByRole("dialog");
+    expect(within(imgDialog).queryByRole("button", { name: "定位原会话" })).not.toBeInTheDocument();
+  });
+
+  test("P1-6 batch: supports multi-select mode, select-all filtered, batch project assignment, and batch delete with partial failure handling", async () => {
+    const projects = [
+      { id: "proj-1", name: "架构演进", color: "info" },
+      { id: "proj-2", name: "市场增长", color: "success" },
+    ];
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} projects={projects} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+
+    // Enter multi-select mode
+    fireEvent.click(screen.getByTestId("library-batch-toggle"));
+    const batchBar = await screen.findByTestId("library-batch-bar");
+    expect(within(batchBar).getByTestId("library-batch-count")).toHaveTextContent("已选 0 项");
+
+    // Select two items and batch assign to proj-2
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 Q4市场调研报告.pdf" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 dashboard.tsx" }));
+    expect(within(batchBar).getByTestId("library-batch-count")).toHaveTextContent("已选 2 项");
+
+    fireEvent.change(within(batchBar).getByTestId("library-batch-project-select"), {
+      target: { value: "proj-2" },
+    });
+    fireEvent.click(within(batchBar).getByRole("button", { name: "应用归属" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/project-assets/asset-pdf",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ projectId: "proj-2" }),
+        }),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/project-assets/asset-code",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ projectId: "proj-2" }),
+        }),
+      );
+    });
+    expect(await screen.findByText("已将 2 个文件归属到「市场增长」")).toBeInTheDocument();
+    const pdfRow = screen.getByText("Q4市场调研报告.pdf").closest("li")!;
+    expect(within(pdfRow).getByTestId("library-asset-project-badge")).toHaveTextContent("市场增长");
+
+    // Filter to 代码与网页 and test select-all filtered -> batch assign to "none" (未归属)
+    const categoryTabs = screen.getByRole("tablist", { name: "文件分类筛选" });
+    fireEvent.click(within(categoryTabs).getByRole("tab", { name: /^代码与网页/ }));
+    fireEvent.click(within(batchBar).getByRole("checkbox", { name: "全选当前" }));
+    expect(within(batchBar).getByTestId("library-batch-count")).toHaveTextContent("已选 1 项");
+
+    fireEvent.change(within(batchBar).getByTestId("library-batch-project-select"), {
+      target: { value: "none" },
+    });
+    fireEvent.click(within(batchBar).getByRole("button", { name: "应用归属" }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/project-assets/asset-code",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ projectId: null }),
+        }),
+      );
+    });
+    expect(await screen.findByText("已取消 1 个文件的项目归属")).toBeInTheDocument();
+
+    // Switch back to 全部, select 2 items, batch delete with confirmation
+    fireEvent.click(within(categoryTabs).getByRole("tab", { name: /^全部/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 dashboard.tsx" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 revenue-2026.xlsx" }));
+    fireEvent.click(within(batchBar).getByRole("button", { name: "批量删除" }));
+
+    const confirmDialog = await screen.findByRole("dialog");
+    expect(confirmDialog).toHaveTextContent("删除选中的 2 个文件");
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "删除 (2)" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/project-assets/asset-code",
+        expect.objectContaining({ method: "DELETE" }),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/project-assets/asset-csv",
+        expect.objectContaining({ method: "DELETE" }),
+      );
+    });
+    expect(await screen.findByText("已删除 2 个文件")).toBeInTheDocument();
+    expect(screen.queryByText("dashboard.tsx")).not.toBeInTheDocument();
+    expect(screen.queryByText("revenue-2026.xlsx")).not.toBeInTheDocument();
+  });
+
+  test("P1-6 versions: shows versionCount badge when >1, opens version history modal, and restores historical version", async () => {
+    const versionedLatest: ProjectAsset = {
+      ...SAMPLE_ASSETS[0]!,
+      id: "asset-report-v3",
+      versionCount: 3,
+      createdAt: NOW - 10_000,
+      updatedAt: NOW - 10_000,
+    };
+    const versionV2: ProjectAsset = {
+      ...SAMPLE_ASSETS[0]!,
+      id: "asset-report-v2",
+      sizeBytes: 210_000,
+      createdAt: NOW - 300_000,
+      updatedAt: NOW - 300_000,
+    };
+    const versionV1: ProjectAsset = {
+      ...SAMPLE_ASSETS[0]!,
+      id: "asset-report-v1",
+      sizeBytes: 180_000,
+      createdAt: NOW - 600_000,
+      updatedAt: NOW - 600_000,
+    };
+    let versionsList = [versionedLatest, versionV2, versionV1];
+    let listCalls = 0;
+
+    const origImpl = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.startsWith("/api/project-assets?") && method === "GET") {
+        listCalls += 1;
+        return okJson({ assets: [versionsList[0]!, SAMPLE_ASSETS[1]!] }) as unknown as Response;
+      }
+      if (url === "/api/project-assets/asset-report-v3/versions" && method === "GET") {
+        return okJson({ versions: versionsList }) as unknown as Response;
+      }
+      if (url === "/api/project-assets/asset-report-v1/restore" && method === "POST") {
+        const restored: ProjectAsset = {
+          ...versionV1,
+          id: "asset-report-v4",
+          versionCount: 4,
+          createdAt: NOW,
+          updatedAt: NOW,
+        };
+        versionsList = [restored, ...versionsList];
+        return okJson({ asset: restored, created: true }) as unknown as Response;
+      }
+      if (url === "/api/project-assets/asset-report-v4/versions" && method === "GET") {
+        return okJson({ versions: versionsList }) as unknown as Response;
+      }
+      return origImpl(input, init);
+    });
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView
+          auth={AUTH}
+          sessions={[{ id: "sess-report", title: "Q4 竞品调研任务" }]}
+        />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+
+    // Only asset with versionCount > 1 renders version badge
+    const badges = screen.getAllByTestId("library-version-badge");
+    expect(badges).toHaveLength(1);
+    expect(badges[0]).toHaveTextContent("v3");
+
+    // Click badge -> opens version history modal and fetches /versions
+    fireEvent.click(badges[0]!);
+    const historyModal = await screen.findByTestId("library-version-history-modal");
+    const items = await within(historyModal).findAllByTestId("library-version-item");
+    expect(items).toHaveLength(3);
+    expect(items[0]).toHaveTextContent("当前最新");
+    expect(within(items[0]!).queryByRole("button", { name: "恢复此版本" })).not.toBeInTheDocument();
+    expect(items[2]).toHaveTextContent("v1");
+
+    // Restore v1 -> calls POST /restore, shows toast, refreshes list
+    const listCallsBeforeRestore = listCalls;
+    fireEvent.click(within(items[2]!).getByRole("button", { name: "恢复此版本" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/project-assets/asset-report-v1/restore",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+    expect(await screen.findByText("已恢复此版本为最新版本")).toBeInTheDocument();
+    await waitFor(() => expect(listCalls).toBeGreaterThan(listCallsBeforeRestore));
+  });
+
+  test("P1-6 upload: supports drag-and-drop overlay, per-file/overall progress display, and aborting remaining uploads", async () => {
+    let abortSignalCaptured: AbortSignal | undefined;
+    let resolveFirstUpload!: (val: { url: string; size?: number; mimeType?: string }) => void;
+
+    const uploadSpy = vi.spyOn(api, "uploadFile").mockImplementation(async (_auth, file, opts) => {
+      if (file.name === "first.txt") {
+        abortSignalCaptured = opts?.signal;
+        opts?.onProgress?.(50, 100);
+        return new Promise((resolve, reject) => {
+          resolveFirstUpload = resolve;
+          opts?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        });
+      }
+      return { url: "https://cdn.example.com/second.txt", size: 100, mimeType: "text/plain" };
+    });
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+    const dropzone = screen.getByTestId("library-dropzone");
+
+    // Drag over -> shows drop overlay
+    const file1 = new File(["a".repeat(100)], "first.txt", { type: "text/plain" });
+    const file2 = new File(["b".repeat(100)], "second.txt", { type: "text/plain" });
+    fireEvent.dragEnter(dropzone, { dataTransfer: { types: ["Files"], files: [file1, file2] } });
+    expect(screen.getByTestId("library-drop-overlay")).toBeInTheDocument();
+    expect(screen.getByText("松开鼠标即可上传")).toBeInTheDocument();
+
+    // Drop -> hides overlay, starts batch upload and shows 第 N/M 个 · XX% progress + cancel button
+    fireEvent.drop(dropzone, { dataTransfer: { types: ["Files"], files: [file1, file2] } });
+    expect(screen.queryByTestId("library-drop-overlay")).not.toBeInTheDocument();
+
+    const progressBanner = await screen.findByTestId("library-upload-progress");
+    expect(progressBanner).toHaveTextContent("第 1/2 个 · 50%");
+    expect(progressBanner).toHaveTextContent("正在上传「first.txt」");
+    expect(within(progressBanner).getByRole("progressbar")).toBeInTheDocument();
+
+    // Click 取消上传 -> aborts signal and does NOT start second.txt
+    fireEvent.click(within(progressBanner).getByRole("button", { name: "取消上传" }));
+    expect(abortSignalCaptured?.aborted).toBe(true);
+    expect(await screen.findByText("已取消上传")).toBeInTheDocument();
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+    expect(typeof resolveFirstUpload).toBe("function");
+
+    uploadSpy.mockRestore();
   });
 });

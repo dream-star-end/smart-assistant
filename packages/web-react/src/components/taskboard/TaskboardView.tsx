@@ -1,18 +1,23 @@
 import {
   ArrowLeft,
+  BarChart3,
+  CalendarRange,
   Check,
   Clock,
   FolderCog,
   FolderKanban,
   FolderPlus,
   Kanban,
+  Library,
   List,
   MoreHorizontal,
   Play,
   Plus,
   RotateCcw,
   Search,
+  ShieldAlert,
   Square,
+  Workflow,
   X,
   Zap,
 } from "lucide-react";
@@ -40,6 +45,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
@@ -57,12 +63,15 @@ import {
 } from "../ui";
 import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
 import { BoardColumns } from "./BoardColumns";
+import { BoardSettingsPanel } from "./BoardSettingsPanel";
 import { CostStatsView } from "./CostStatsView";
 import { EventTasksTab } from "./EventTasksTab";
 import { ProjectSettings } from "./ProjectSettings";
 import { ScheduledTasksTab } from "./ScheduledTasksTab";
+import { StageSettings } from "./StageSettings";
+import { TemplateLibrary } from "./TemplateLibrary";
 import { TicketDrawer } from "./TicketDrawer";
-import { TicketListView } from "./TicketListView";
+import { type TicketBatchAction, TicketListView } from "./TicketListView";
 import { type ConfirmSkipStageInfo, formatConfirmSkipMessage } from "./ticketMove";
 import { WeeklyReportView } from "./WeeklyReportView";
 import {
@@ -234,6 +243,10 @@ export function TaskboardView({
     view === "list" ? "list" : "board",
   );
   const [projectMode, setProjectMode] = useState<ProjectPanelMode>(null);
+  const [stageSettingsOpen, setStageSettingsOpen] = useState(false);
+  const [boardSettingsOpen, setBoardSettingsOpen] = useState(false);
+  const [templateLibraryOpen, setTemplateLibraryOpen] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [pendingAction, setPendingAction] = useState<{ ticketId: string; testId: string } | null>(
     null,
   );
@@ -535,6 +548,101 @@ export function TaskboardView({
     const reason = await askReason(`暂缓任务「${ticket.title}」`, "确认暂缓");
     if (reason) {
       await board.runAction(ticket, { kind: "block", reason });
+    }
+  };
+
+  const handleBatchListAction = async (
+    action: TicketBatchAction,
+    selectedList: Ticket[],
+  ): Promise<boolean> => {
+    if (selectedList.length === 0 || batchBusy) return false;
+    const actionLabel =
+      action === "queue" ? "加入排队" : action === "done" ? "标记完成" : "取消任务";
+
+    const runningTickets = selectedList.filter((t) => t.status === "running");
+    const nonRunning = selectedList.filter((t) => t.status !== "running");
+
+    const eligible = nonRunning.filter((t) => {
+      if (action === "queue") return t.status !== "ready";
+      if (action === "done") return t.status !== "done" && t.status !== "canceled";
+      return t.status !== "canceled" && t.status !== "done";
+    });
+    const nonRunningSkipped = nonRunning.length - eligible.length;
+
+    if (eligible.length === 0) {
+      toast(
+        runningTickets.length > 0
+          ? `所选 ${runningTickets.length} 条任务正在运行中，请先单独停止后再操作`
+          : `所选任务均无需${actionLabel}`,
+        "error",
+      );
+      return false;
+    }
+
+    if (runningTickets.length > 0) {
+      const ok = await confirm({
+        title: `批量${actionLabel}（将跳过 ${runningTickets.length} 条运行中任务）`,
+        body: `所选任务中有 ${runningTickets.length} 条正在运行中，批量操作将自动跳过以避免中断执行。确认对其余 ${eligible.length} 条任务执行「${actionLabel}」？`,
+        confirmText: `继续${actionLabel}`,
+        cancelText: "取消",
+        danger: action === "cancel",
+      });
+      if (!ok) return false;
+    } else if (action === "cancel") {
+      const ok = await confirm({
+        title: `批量取消 ${eligible.length} 条任务？`,
+        body: "取消后这些任务将不再自动执行，并归入已取消列表。",
+        confirmText: "确认取消",
+        cancelText: "返回",
+        danger: true,
+      });
+      if (!ok) return false;
+    }
+
+    setBatchBusy(true);
+    let succeeded = 0;
+    let failed = 0;
+    try {
+      for (const item of eligible) {
+        let ok = false;
+        if (action === "queue") {
+          const plan = planFourColumnTransition(item, "queued");
+          if (plan.kind === "approve_to_queue") {
+            ok = await board.runAction(item, { kind: "approve" }, { silent: true, skipReconcile: true });
+          } else if (plan.kind === "resume_to_queue") {
+            ok = await board.runAction(item, { kind: "ready" }, { silent: true, skipReconcile: true });
+          } else if (plan.kind === "reopen_to_queue") {
+            if (plan.toStageId !== null) {
+              const moved = await board.moveTicket(item, { toStageId: plan.toStageId });
+              ok = moved.ok;
+            }
+            if (!ok) {
+              ok = await board.runAction(item, { kind: "ready" }, { silent: true, skipReconcile: true });
+            }
+          }
+        } else if (action === "done") {
+          ok = await board.runAction(item, { kind: "done" }, { silent: true, skipReconcile: true });
+        } else {
+          ok = await board.runAction(item, { kind: "cancel" }, { silent: true, skipReconcile: true });
+        }
+        if (ok) succeeded += 1;
+        else failed += 1;
+      }
+      const totalSkipped = runningTickets.length + nonRunningSkipped;
+      const parts = [`已批量${actionLabel} ${succeeded} 条任务`];
+      if (totalSkipped > 0) {
+        parts.push(
+          runningTickets.length > 0
+            ? `跳过 ${totalSkipped} 条（含 ${runningTickets.length} 条运行中）`
+            : `跳过 ${totalSkipped} 条`,
+        );
+      }
+      if (failed > 0) parts.push(`失败 ${failed} 条`);
+      toast(parts.join("，"), failed > 0 && succeeded === 0 ? "error" : "success");
+      void board.reconcile();
+      return true;
+    } finally {
+      setBatchBusy(false);
     }
   };
 
@@ -855,7 +963,7 @@ export function TaskboardView({
           <MoreHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
         </IconButton>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-[11.5rem]">
+      <DropdownMenuContent align="end" className="min-w-[12.5rem]">
         <DropdownMenuItem
           data-testid="taskboard-layout-toggle"
           onSelect={toggleTaskLayout}
@@ -888,6 +996,47 @@ export function TaskboardView({
         >
           <FolderPlus size={14} strokeWidth={1.75} aria-hidden="true" />
           <span>新建项目</span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>高级设置</DropdownMenuLabel>
+        <DropdownMenuItem
+          data-testid="taskboard-stage-settings-open"
+          disabled={!board.projectId}
+          onSelect={() => setStageSettingsOpen(true)}
+        >
+          <Workflow size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>执行阶段</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          data-testid="taskboard-board-settings-open"
+          onSelect={() => setBoardSettingsOpen(true)}
+        >
+          <ShieldAlert size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>护栏与限额</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          data-testid="taskboard-template-library-open"
+          disabled={!board.projectId}
+          onSelect={() => setTemplateLibraryOpen(true)}
+        >
+          <Library size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>模板库</span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>统计与周报</DropdownMenuLabel>
+        <DropdownMenuItem
+          data-testid="taskboard-cost-stats-open"
+          onSelect={() => onViewChange("cost")}
+        >
+          <BarChart3 size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>费用统计</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          data-testid="taskboard-weekly-report-open"
+          onSelect={() => onViewChange("weekly")}
+        >
+          <CalendarRange size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>每周汇总</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -986,6 +1135,8 @@ export function TaskboardView({
         onLoadMore={() => void board.loadMoreTickets()}
         loadingMore={board.listLoadingMore}
         onCreateTicket={openCreate}
+        onBatchAction={handleBatchListAction}
+        batchBusy={batchBusy}
       />
     );
   };
@@ -1136,7 +1287,8 @@ export function TaskboardView({
             type="button"
             size="sm"
             variant="ghost"
-            onClick={() => onViewChange("board")}
+            data-testid="taskboard-report-back"
+            onClick={() => onViewChange(lastTaskView)}
             className="gap-1.5 text-muted hover:text-fg"
           >
             <ArrowLeft size={14} aria-hidden="true" />
@@ -1268,6 +1420,7 @@ export function TaskboardView({
             webhookTickets={webhookTickets}
             createNonce={eventsCreateNonce}
             onOpenTicket={openTicket}
+            onOpenSession={onOpenSession}
             onAskInChat={onAskInChat}
             onOpenPlugins={onOpenPlugins}
             onActiveCountChange={setEventsActiveCount}
@@ -1440,6 +1593,31 @@ export function TaskboardView({
         }}
       />
 
+      {/* 高级设置抽屉（仅从 ··· 菜单或任务详情抽屉引导进入） */}
+      <StageSettings
+        auth={auth}
+        projectId={board.projectId}
+        open={stageSettingsOpen}
+        onOpenChange={setStageSettingsOpen}
+        hideTrigger
+        onChanged={() => void board.reconcile()}
+      />
+      <BoardSettingsPanel
+        auth={auth}
+        open={boardSettingsOpen}
+        onOpenChange={setBoardSettingsOpen}
+        hideTrigger
+      />
+      <TemplateLibrary
+        auth={auth}
+        agents={board.agents}
+        projectId={board.projectId}
+        open={templateLibraryOpen}
+        onOpenChange={setTemplateLibraryOpen}
+        hideTrigger
+        onChanged={() => void board.reconcile()}
+      />
+
       <TicketDrawer
         auth={auth}
         ticket={selected}
@@ -1459,6 +1637,11 @@ export function TaskboardView({
         onTicketUpdated={board.replaceTicket}
         onDetailLoaded={setDetailTicket}
         onOpenSession={onOpenSession}
+        onConfigureStage={() => {
+          setReviseOpen(false);
+          onOpenTicket(null);
+          setStageSettingsOpen(true);
+        }}
         onMoveColumn={(ticket, col) => void handleMoveColumn(ticket, col)}
       />
 

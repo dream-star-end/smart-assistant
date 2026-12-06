@@ -1,7 +1,9 @@
 import {
   ArrowUpCircle,
   ArrowUpRight,
+  ChevronDown,
   ChevronLeft,
+  Layers,
   Lightbulb,
   Lock,
   Pencil,
@@ -10,17 +12,20 @@ import {
   Users,
   Zap,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { useProjectScope } from "../../hooks/useProjectScope";
 import type { Agent } from "../../lib/agents";
 import type {
   ExpertCategoryId,
   ExpertTeamPreset,
 } from "../../lib/expertCatalog";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
+import { isWorkScope } from "../../lib/projectScope";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Button, IconButton, Notice, WorkspacePageShell } from "../ui";
 import { ExpertAvatar } from "../ui/ExpertAvatar";
+import { AgentProjectPreview } from "./AgentProjectPreview";
 import { ExpertManifestSection } from "./ExpertManifestSection";
 
 export interface ExpertStoreItem {
@@ -77,6 +82,64 @@ export interface ExpertDetailViewProps {
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
   sessionUnreadCount?: number;
+}
+
+function ExpertProjectContextDisclosure({
+  auth,
+  agentId,
+}: {
+  auth: AuthSession;
+  agentId: string;
+}) {
+  const { scope } = useProjectScope();
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  const inWorkScope = isWorkScope(scope) && Boolean(scope.workProject?.id);
+
+  return (
+    <section
+      aria-label="高级 / 项目上下文"
+      data-testid="expert-advanced-context-section"
+      className="overflow-hidden rounded-xl border border-border bg-surface"
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+        data-testid="expert-project-context-toggle"
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-hover/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <Layers size={15} strokeWidth={1.85} aria-hidden="true" className="shrink-0 text-muted" />
+          <span className="text-section font-semibold text-fg">高级 / 项目上下文</span>
+          {inWorkScope && scope.workProject?.name && (
+            <span className="truncate text-caption text-faint">· {scope.workProject.name}</span>
+          )}
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1 text-caption text-muted">
+          <span>{open ? "收起" : "查看"}</span>
+          <ChevronDown
+            size={14}
+            strokeWidth={1.85}
+            aria-hidden="true"
+            className={cn("transition-transform duration-150", open && "rotate-180")}
+          />
+        </span>
+      </button>
+      {open && (
+        <div id={panelId}>
+          {inWorkScope ? (
+            <AgentProjectPreview auth={auth} agentId={agentId} />
+          ) : (
+            <div className="border-t border-border/80 px-4 py-3 text-caption leading-relaxed text-muted">
+              当前处于全局视图；切换到具体工作项目后，可在此预览该专家进入对话时会自动带入的项目说明、记忆与技能。
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
 }
 
 export function ExpertDetailView({
@@ -507,6 +570,11 @@ export function ExpertDetailView({
 
             {/* 配置清单 / 审核背书 / 模型与工具权限 / 人设摘要 */}
             {!isTeam && expert && <ExpertManifestSection auth={auth} expert={expert} />}
+
+            {/* 高级 / 项目上下文（仅已安装专家挂载 AgentProjectPreview） */}
+            {!isTeam && expert && expert.installed && auth && (
+              <ExpertProjectContextDisclosure auth={auth} agentId={expert.slug} />
+            )}
 
             {/* 试试这样问我 */}
             {samplePrompts.length > 0 && (

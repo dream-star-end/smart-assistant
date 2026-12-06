@@ -44,6 +44,13 @@ describe('connectorErrorText', () => {
     expect(connectorErrorText('TOKEN_EXPIRED')).toMatch(/过期/)
     expect(connectorErrorText('OAUTH_NOT_CONFIGURED')).toMatch(/OAuth/)
   })
+
+  test('P1-1：未安装错误码不再引导去旧 AI 市场形成死循环', () => {
+    expect(connectorErrorText('CONNECTOR_NOT_INSTALLED')).toMatch(/当前插件商店/)
+    expect(connectorErrorText('CONNECTOR_NOT_INSTALLED')).not.toMatch(/AI 市场/)
+    expect(connectorErrorText('NOT_INSTALLED')).toMatch(/当前插件商店/)
+    expect(connectorErrorText('NOT_INSTALLED')).not.toMatch(/AI 市场/)
+  })
 })
 
 describe('declarative token health helpers', () => {

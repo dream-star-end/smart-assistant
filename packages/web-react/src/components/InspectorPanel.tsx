@@ -920,7 +920,7 @@ export function InspectorPanelContent({
         )}
       >
         <h2 id={headingId} className="sr-only text-ellipsis">
-          工作台
+          会话工作区
         </h2>
         <div className="min-w-0 flex-1">
           <Tabs
@@ -931,7 +931,7 @@ export function InspectorPanelContent({
             onValueChange={(v) => setTab(v as PrimaryPaneTab)}
             items={tabItems}
             idBase={idBase}
-            aria-label="工作台分区"
+            aria-label="会话工作区分区"
             className="h-12 [&_[role=tab]]:h-full [&_[role=tab]]:pb-0"
           />
         </div>
@@ -949,8 +949,8 @@ export function InspectorPanelContent({
           </IconButton>
         )}
         <IconButton
-          aria-label="关闭工作台"
-          title="关闭工作台"
+          aria-label="关闭会话工作区"
+          title="关闭会话工作区"
           size="sm"
           shape="square"
           className="oc-spring-press"
@@ -1245,7 +1245,7 @@ export function InspectorPanel({
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="调整工作台宽度"
+          aria-label="调整会话工作区宽度"
           aria-valuenow={effectiveWidth}
           aria-valuemin={effectiveMin}
           aria-valuemax={effectiveMax}
@@ -1308,7 +1308,7 @@ export function InspectorPanel({
       >
         {fullscreen && (
           <h2 id={fullscreenTitleId} className="sr-only text-ellipsis">
-            工作台全屏影院阅读
+            会话工作区全屏影院阅读
           </h2>
         )}
         <InspectorPanelContent

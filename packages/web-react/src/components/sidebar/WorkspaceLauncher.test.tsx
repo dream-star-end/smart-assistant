@@ -256,4 +256,38 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
     expect(readWorkspaceCollapsed(false)).toBe(false);
     expect(readWorkspaceCollapsed(true)).toBe(true);
   });
+
+  it("A-P1-2: 展示任务/插件待处理徽标与 99+ 截断，折叠态在「更多工具」旁聚合展示 6px 状态呼吸点", () => {
+    const cbs = makeCallbacks();
+    render(
+      <WorkspaceLauncher
+        isMobile={false}
+        {...cbs}
+        tasksBadgeCount={3}
+        tasksBadgeTone="warning"
+        pluginsBadgeCount={120}
+        pluginsBadgeTone="danger"
+      />,
+    );
+
+    const tasksBadge = screen.getByTestId("tasks-nav-badge");
+    expect(tasksBadge).toHaveTextContent("3");
+    expect(tasksBadge).toHaveAttribute("data-badge-tone", "warning");
+    expect(screen.getByTestId("taskboard-nav")).toHaveAttribute(
+      "aria-label",
+      "我的任务（3 项待处理）",
+    );
+
+    // 折叠态在「更多工具」旁展示聚合 6px 状态呼吸点
+    const dot = screen.getByTestId("workspace-collapsed-badge-dot");
+    expect(dot).toHaveAttribute("data-badge-tone", "danger");
+    expect(dot).toHaveClass("size-1.5", "rounded-full", "oc-alive-dot");
+
+    // 展开后隐藏折叠态聚合点，在插件行展示 99+ 徽标
+    fireEvent.click(screen.getByTestId("workspace-section-toggle"));
+    expect(screen.queryByTestId("workspace-collapsed-badge-dot")).toBeNull();
+    const pluginsBadge = screen.getByTestId("plugins-nav-badge");
+    expect(pluginsBadge).toHaveTextContent("99+");
+    expect(pluginsBadge).toHaveAttribute("data-badge-tone", "danger");
+  });
 });

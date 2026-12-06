@@ -781,4 +781,131 @@ describe('RemoteMcpService & Internal Proxy', () => {
     assert.equal(clearedWithoutProbe.lastProbeError, null)
     assert.equal(clearedWithoutProbe.toolCount, 0)
   })
+
+  test('P1-3: probePreview supports optional serverId to reuse encrypted creds on edit while enforcing ownership and SSRF rules', async () => {
+    const { pool } = makeMemoryPool()
+    const seenHeaders: Array<Record<string, string>> = []
+    const seenUrls: string[] = []
+    const svc = new RemoteMcpService({
+      pool,
+      env: TEST_ENV,
+      clientDeps: {
+        resolver: PUBLIC_DNS,
+        fetchImpl: makeFakeMcpFetch(seenHeaders, seenUrls),
+      },
+    })
+
+    const bearerSrv = await svc.createServer(606, {
+      name: 'Saved Bearer MCP',
+      url: 'https://bearer.example.com/mcp',
+      authType: 'bearer',
+      bearerToken: 'saved-secret-bearer-token',
+      autoProbe: false,
+    })
+
+    const querySrv = await svc.createServer(606, {
+      name: 'Saved Query MCP',
+      url: 'https://query.example.com/mcp?format=0',
+      authType: 'none',
+      queryParams: { key: 'saved-secret-query-key' },
+      autoProbe: false,
+    })
+
+    // 1. Reuse bearer credentials when probing a modified URL without re-entering token
+    seenHeaders.length = 0
+    seenUrls.length = 0
+    const bearerProbe = await svc.probePreview(
+      {
+        serverId: bearerSrv.server.id,
+        url: 'https://bearer-v2.example.com/mcp',
+        transport: 'streamable-http',
+        authType: 'bearer',
+      },
+      606,
+    )
+    assert.equal(bearerProbe.ok, true)
+    assert.equal(seenUrls[0], 'https://bearer-v2.example.com/mcp')
+    assert.equal(seenHeaders[0]?.Authorization, 'Bearer saved-secret-bearer-token')
+
+    // 2. Reuse encrypted queryParams when probing without re-entering query key
+    seenHeaders.length = 0
+    seenUrls.length = 0
+    const queryProbe = await svc.probePreview(
+      {
+        serverId: querySrv.server.id,
+        url: 'https://query.example.com/sse?format=0',
+        transport: 'streamable-http',
+        authType: 'none',
+      },
+      606,
+    )
+    assert.equal(queryProbe.ok, true)
+    assert.equal(seenUrls[0], 'https://query.example.com/sse?format=0&key=saved-secret-query-key')
+
+    // 3. Cross-user isolation: another user cannot reuse user 606's serverId
+    await assert.rejects(
+      () =>
+        svc.probePreview(
+          {
+            serverId: bearerSrv.server.id,
+            url: 'https://bearer.example.com/mcp',
+            authType: 'bearer',
+          },
+          707,
+        ),
+      (e: unknown) => e instanceof RemoteMcpError && e.code === 'NOT_FOUND',
+    )
+
+    // 4. SSRF protection still rejects plain http:// or IP literal even with valid serverId
+    await assert.rejects(
+      () =>
+        svc.probePreview(
+          {
+            serverId: bearerSrv.server.id,
+            url: 'http://127.0.0.1:8080/mcp',
+            authType: 'bearer',
+          },
+          606,
+        ),
+      (e: unknown) => e instanceof RemoteMcpError && e.code === 'SSRF_BLOCKED',
+    )
+
+    // 5. Browser HTTP POST /api/mcp/servers/probe-preview forwards serverId with authenticated user
+    const jwtSecret = 'test-jwt-secret-must-be-at-least-32-bytes-long!'
+    const { token } = await signAccess({ sub: '606', role: 'user' }, jwtSecret)
+    const dispatch = createRemoteMcpRouteDispatcher(svc)
+    const deps = { jwtSecret } as unknown as CommercialHttpDeps
+    const req = Readable.from([
+      Buffer.from(
+        JSON.stringify({
+          serverId: bearerSrv.server.id,
+          url: 'https://bearer-http-route.example.com/mcp',
+          transport: 'streamable-http',
+          authType: 'bearer',
+        }),
+      ),
+    ]) as unknown as IncomingMessage
+    req.method = 'POST'
+    req.url = '/api/mcp/servers/probe-preview'
+    req.headers = { host: 'localhost', authorization: `Bearer ${token}` }
+    let status = 200
+    let payload = ''
+    const res = {
+      setHeader() {},
+      get statusCode() {
+        return status
+      },
+      set statusCode(code: number) {
+        status = code
+      },
+      end(chunk?: string | Buffer) {
+        if (chunk) payload += chunk.toString()
+      },
+    } as unknown as ServerResponse
+    seenHeaders.length = 0
+    await dispatch(req, res, {} as RequestContext, deps)
+    assert.equal(status, 200)
+    assert.equal(JSON.parse(payload).ok, true)
+    assert.equal(seenHeaders[0]?.Authorization, 'Bearer saved-secret-bearer-token')
+  })
 })

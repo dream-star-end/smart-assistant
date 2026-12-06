@@ -63,6 +63,7 @@ export interface UpdateRemoteMcpInput {
 }
 
 export interface ProbeRemoteMcpPreviewInput {
+  serverId?: string;
   url: string;
   transport: RemoteMcpTransport;
   authType: RemoteMcpAuthType;

@@ -1,4 +1,4 @@
-import { Clock, Play, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { Clock, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import {
   type Dispatch,
   type FormEvent,
@@ -154,7 +154,8 @@ function isStatusSuccess(status: number | string | null): boolean {
   return norm === "ok" || norm === "success" || norm === "200" || norm === "204";
 }
 
-type NewCronJobDraft = {
+type CronJobUpsertDraft = {
+  id?: string;
   name: string;
   cronExpr: string;
   path: string;
@@ -219,16 +220,23 @@ function SiteCronDraftFields({
 }
 
 type SiteCronCreateFormProps = {
+  initialJob?: SiteCronJobItem | null;
   submitting: boolean;
   onCancel: () => void;
-  onSubmit: (draft: NewCronJobDraft) => Promise<void>;
+  onSubmit: (draft: CronJobUpsertDraft) => Promise<void>;
 };
 
-function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFormProps) {
-  const [nameDraft, setNameDraft] = useState("");
-  const [cronDraft, setCronDraft] = useState("0 * * * *");
-  const [pathDraft, setPathDraft] = useState("/api/__cron/refresh");
-  const [enabledDraft, setEnabledDraft] = useState(true);
+function SiteCronCreateForm({
+  initialJob = null,
+  submitting,
+  onCancel,
+  onSubmit,
+}: SiteCronCreateFormProps) {
+  const isEditing = Boolean(initialJob);
+  const [nameDraft, setNameDraft] = useState(initialJob?.name ?? "");
+  const [cronDraft, setCronDraft] = useState(initialJob?.cronExpr ?? "0 * * * *");
+  const [pathDraft, setPathDraft] = useState(initialJob?.path ?? "/api/__cron/refresh");
+  const [enabledDraft, setEnabledDraft] = useState(initialJob?.enabled ?? true);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -239,6 +247,7 @@ function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFo
     if (!trimmedName || !trimmedCron || !rawPath) return;
     const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
     void onSubmit({
+      ...(initialJob ? { id: initialJob.id } : {}),
       name: trimmedName,
       cronExpr: trimmedCron,
       path: normalizedPath,
@@ -252,10 +261,12 @@ function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFo
     <form
       onSubmit={handleSubmit}
       className="oc-surface-card space-y-4 rounded-2xl p-5"
-      aria-label="新建站点定时任务"
+      aria-label={isEditing ? "编辑站点定时任务" : "新建站点定时任务"}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 className="text-section font-semibold text-fg">新建定时任务</h4>
+        <h4 className="text-section font-semibold text-fg">
+          {isEditing ? "编辑定时任务" : "新建定时任务"}
+        </h4>
         <div className="flex flex-wrap items-center gap-1.5">
           {CRON_PRESET_EXPRS.map((expr) => {
             const active = cronDraft.trim() === expr;
@@ -293,10 +304,10 @@ function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFo
         <div className="inline-flex items-center gap-2 text-body text-fg">
           <Switch
             checked={enabledDraft}
-            aria-label="创建后立即启用"
+            aria-label={isEditing ? "启用该定时任务" : "创建后立即启用"}
             onCheckedChange={setEnabledDraft}
           />
-          <span>创建后立即启用</span>
+          <span>{isEditing ? "启用该定时任务" : "创建后立即启用"}</span>
         </div>
         <div className="flex items-center gap-2">
           <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
@@ -309,7 +320,7 @@ function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFo
             className="rounded-full"
             disabled={!canSave}
           >
-            {submitting ? "保存中…" : "保存任务"}
+            {submitting ? "保存中…" : isEditing ? "保存修改" : "保存任务"}
           </Button>
         </div>
       </div>
@@ -358,6 +369,7 @@ type SiteCronJobRowProps = {
   busy: boolean;
   readOnly: boolean;
   onToggleEnabled: (job: SiteCronJobItem, next: boolean) => void;
+  onEditJob: (job: SiteCronJobItem) => void;
   onRunNow: (job: SiteCronJobItem) => void;
   onDeleteJob: (job: SiteCronJobItem) => void;
   onFixWithAi?: (job: SiteCronJobItem) => void;
@@ -368,6 +380,7 @@ function SiteCronJobRow({
   busy,
   readOnly,
   onToggleEnabled,
+  onEditJob,
   onRunNow,
   onDeleteJob,
   onFixWithAi,
@@ -440,6 +453,19 @@ function SiteCronJobRow({
           立即试跑
         </Button>
         {!readOnly && (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="rounded-full"
+            disabled={busy}
+            aria-label={`编辑定时任务 ${job.name}`}
+            onClick={() => onEditJob(job)}
+          >
+            <Pencil size={13} aria-hidden="true" />
+            编辑
+          </Button>
+        )}
+        {!readOnly && (
           <IconButton
             variant="ghost"
             size="sm"
@@ -463,6 +489,7 @@ type SiteCronJobListProps = {
   onAskAiCreate?: () => void;
   onStartCreate: () => void;
   onToggleEnabled: (job: SiteCronJobItem, next: boolean) => void;
+  onEditJob: (job: SiteCronJobItem) => void;
   onRunNow: (job: SiteCronJobItem) => void;
   onDeleteJob: (job: SiteCronJobItem) => void;
   onFixWithAi?: (job: SiteCronJobItem) => void;
@@ -476,6 +503,7 @@ function SiteCronJobList({
   onAskAiCreate,
   onStartCreate,
   onToggleEnabled,
+  onEditJob,
   onRunNow,
   onDeleteJob,
   onFixWithAi,
@@ -548,6 +576,7 @@ function SiteCronJobList({
           busy={busyJobId === job.id}
           readOnly={readOnly}
           onToggleEnabled={onToggleEnabled}
+          onEditJob={onEditJob}
           onRunNow={onRunNow}
           onDeleteJob={onDeleteJob}
           onFixWithAi={onFixWithAi}
@@ -563,16 +592,16 @@ type CronActionCtx = {
   readOnly: boolean;
   slugRef: MutableRefObject<string>;
   setJobs: Dispatch<SetStateAction<SiteCronJobItem[]>>;
-  setCreating: (v: boolean) => void;
+  onSaved: () => void;
 };
 
-function useSiteCronCreate({
+function useSiteCronSave({
   auth,
   slug,
   readOnly,
   slugRef,
   setJobs,
-  setCreating,
+  onSaved,
 }: CronActionCtx) {
   const toast = useToast();
   const [submitting, setSubmitting] = useState(false);
@@ -582,24 +611,32 @@ function useSiteCronCreate({
     setSubmitting(false);
   }, [slug, slugRef]);
 
-  const createJob = async (draft: NewCronJobDraft) => {
+  const saveJob = async (draft: CronJobUpsertDraft) => {
     if (readOnly || submitting) return;
     const reqSlug = slug;
     setSubmitting(true);
     try {
       const res = await sitesApi.upsertSiteCronJob(auth, reqSlug, draft);
       if (slugRef.current !== reqSlug) return;
-      setJobs(res.jobs ?? [res.job]);
-      setCreating(false);
-      toast(`已保存定时任务「${res.job.name}」`, "success");
+      setJobs((prev) =>
+        res.jobs ??
+        (draft.id ? prev.map((j) => (j.id === res.job.id ? res.job : j)) : [...prev, res.job]),
+      );
+      onSaved();
+      toast(
+        draft.id ? `已更新定时任务「${res.job.name}」` : `已保存定时任务「${res.job.name}」`,
+        "success",
+      );
     } catch (err) {
-      if (slugRef.current === reqSlug) toast(apiErrorMessage(err, "创建定时任务失败"), "error");
+      if (slugRef.current === reqSlug) {
+        toast(apiErrorMessage(err, draft.id ? "更新定时任务失败" : "创建定时任务失败"), "error");
+      }
     } finally {
       if (slugRef.current === reqSlug) setSubmitting(false);
     }
   };
 
-  return { submitting, createJob };
+  return { submitting, saveJob };
 }
 
 function useSiteCronRowActions({
@@ -608,7 +645,7 @@ function useSiteCronRowActions({
   readOnly,
   slugRef,
   setJobs,
-}: Omit<CronActionCtx, "setCreating">) {
+}: Omit<CronActionCtx, "onSaved">) {
   const toast = useToast();
   const [confirmDialog, confirmDialogEl] = useConfirm();
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
@@ -697,9 +734,9 @@ function useSiteCronRowActions({
   return { busyJobId, latestRun, setLatestRun, toggleEnabled, runNow, deleteJob, confirmDialogEl };
 }
 
-function useSiteCronLoader(auth: AuthSession, slug: string) {
+function useSiteCronLoader(auth: AuthSession, slug: string, enabled: boolean) {
   const [jobs, setJobs] = useState<SiteCronJobItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   const [err, setErr] = useState<string | null>(null);
   const slugRef = useRef(slug);
   slugRef.current = slug;
@@ -712,6 +749,10 @@ function useSiteCronLoader(auth: AuthSession, slug: string) {
   }, [slug]);
 
   const loadJobs = useCallback(async () => {
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
     const reqSlug = slug;
     const reqId = ++reqIdRef.current;
     setLoading(true);
@@ -726,11 +767,15 @@ function useSiteCronLoader(auth: AuthSession, slug: string) {
     } finally {
       if (slugRef.current === reqSlug && reqIdRef.current === reqId) setLoading(false);
     }
-  }, [auth, slug]);
+  }, [auth, enabled, slug]);
 
   useEffect(() => {
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
     void loadJobs();
-  }, [loadJobs]);
+  }, [enabled, loadJobs]);
 
   return { jobs, setJobs, loading, err, loadJobs, slugRef };
 }
@@ -795,6 +840,7 @@ export type SiteCronTabProps = {
   site?: SiteItem;
   readOnly?: boolean;
   onAskAgent?: (prompt: string) => void;
+  onEditSite?: (site: SiteItem) => void;
 };
 
 export function SiteCronTab({
@@ -803,22 +849,29 @@ export function SiteCronTab({
   site,
   readOnly = false,
   onAskAgent,
+  onEditSite,
 }: SiteCronTabProps) {
+  const isStaticSite = site !== undefined && site.hasServerApi === false;
   const [creating, setCreating] = useState(false);
-  const loader = useSiteCronLoader(auth, slug);
+  const [editingJob, setEditingJob] = useState<SiteCronJobItem | null>(null);
+  const loader = useSiteCronLoader(auth, slug, !isStaticSite);
 
   useEffect(() => {
     if (!slug) return;
     setCreating(false);
+    setEditingJob(null);
   }, [slug]);
 
-  const creator = useSiteCronCreate({
+  const saver = useSiteCronSave({
     auth,
     slug,
     readOnly,
     slugRef: loader.slugRef,
     setJobs: loader.setJobs,
-    setCreating,
+    onSaved: () => {
+      setCreating(false);
+      setEditingJob(null);
+    },
   });
   const actions = useSiteCronRowActions({
     auth,
@@ -827,6 +880,50 @@ export function SiteCronTab({
     slugRef: loader.slugRef,
     setJobs: loader.setJobs,
   });
+
+  const handleUpgradeToInteractive =
+    !readOnly && (onAskAgent || (site && onEditSite))
+      ? () => {
+          if (onAskAgent) {
+            onAskAgent(buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "upgrade_interactive"));
+          } else if (site && onEditSite) {
+            onEditSite(site);
+          }
+        }
+      : undefined;
+
+  if (isStaticSite) {
+    return (
+      <div className="space-y-4" data-testid="site-cron-static-guide">
+        <div>
+          <h3 className="text-section font-semibold text-fg">定时任务</h3>
+          <p className="text-caption text-muted">
+            自动刷新数据、清理过期记录或定时同步内容需要网站启用服务端接口
+          </p>
+        </div>
+        <div className="oc-surface-card rounded-2xl py-10">
+          <EmptyState
+            icon={Clock}
+            title="当前为静态展示站，暂未启用服务端接口"
+            hint="静态展示站由边缘节点直接托管页面，暂不支持配置后端定时调度任务。如需定时刷新榜单、同步内容或处理表单数据，可以让 AI 帮你一键升级为互动应用。"
+            action={
+              handleUpgradeToInteractive ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="rounded-full"
+                  onClick={handleUpgradeToInteractive}
+                >
+                  <Sparkles size={14} aria-hidden="true" />
+                  让 AI 帮你升级为互动应用
+                </Button>
+              ) : undefined
+            }
+          />
+        </div>
+      </div>
+    );
+  }
 
   const handleAskAiCreate = onAskAgent
     ? () => {
@@ -853,24 +950,33 @@ export function SiteCronTab({
       }
     : undefined;
 
+  const formOpen = !readOnly && (creating || editingJob !== null);
+
   return (
     <div className="space-y-4">
       <SiteCronHeader
         readOnly={readOnly}
         loading={loader.loading}
         onAskAiCreate={handleAskAiCreate}
-        onToggleCreate={() => setCreating((v) => !v)}
+        onToggleCreate={() => {
+          setEditingJob(null);
+          setCreating((v) => !v);
+        }}
         onRefresh={() => void loader.loadJobs()}
       />
 
       {loader.err && <Alert tone="danger">{loader.err}</Alert>}
 
-      {creating && !readOnly && (
+      {formOpen && (
         <SiteCronCreateForm
-          key={slug}
-          submitting={creator.submitting}
-          onCancel={() => setCreating(false)}
-          onSubmit={creator.createJob}
+          key={editingJob ? `edit-${editingJob.id}` : `create-${slug}`}
+          initialJob={editingJob}
+          submitting={saver.submitting}
+          onCancel={() => {
+            setCreating(false);
+            setEditingJob(null);
+          }}
+          onSubmit={saver.saveJob}
         />
       )}
 
@@ -887,8 +993,15 @@ export function SiteCronTab({
         busyJobId={actions.busyJobId}
         readOnly={readOnly}
         onAskAiCreate={handleAskAiCreate}
-        onStartCreate={() => setCreating(true)}
+        onStartCreate={() => {
+          setEditingJob(null);
+          setCreating(true);
+        }}
         onToggleEnabled={actions.toggleEnabled}
+        onEditJob={(job) => {
+          setCreating(false);
+          setEditingJob(job);
+        }}
         onRunNow={actions.runNow}
         onDeleteJob={actions.deleteJob}
         onFixWithAi={handleFixWithAi}

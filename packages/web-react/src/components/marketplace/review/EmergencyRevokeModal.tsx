@@ -133,7 +133,7 @@ export function EmergencyRevokeModal({
             {catalog.map((c) => (
               <option key={c.slug} value={c.slug}>
                 {c.name}（
-                {c.kind === "agent" ? "智能体" : c.kind === "connector" ? "插件" : "技能"}）
+                {c.kind === "agent" ? "专家" : c.kind === "connector" ? "插件" : "技能"}）
               </option>
             ))}
           </datalist>

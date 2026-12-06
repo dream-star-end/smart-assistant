@@ -16,7 +16,7 @@ export const QUICK_REJECT_REASONS: ReadonlyArray<{ label: string; text: string }
   },
   {
     label: "正文过短或缺少步骤",
-    text: "技能正文或智能体人设过于简略，缺少可执行的工作步骤与输出约束，请完善后重试。",
+    text: "技能正文或专家人设过于简略，缺少可执行的工作步骤与输出约束，请完善后重试。",
   },
   {
     label: "存在敏感或安全风险",
@@ -51,7 +51,7 @@ export function waitedDays(createdAt: string): number {
 }
 
 export function kindLabel(kind: MarketplaceKind): string {
-  if (kind === "agent") return "智能体";
+  if (kind === "agent") return "专家";
   if (kind === "connector") return "插件";
   return "技能";
 }

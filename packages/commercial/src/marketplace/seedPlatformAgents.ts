@@ -79,16 +79,17 @@ const PLATFORM_RESEARCH_AGENTS: PlatformAgentDef[] = [
     category: 'research-academic',
     useCases: ['做文献综述与研究报告', '多源检索并精读文献', '数据分析且引用可溯源'],
     body: {
-      name: '科研助手',
-      displayName: '科研助手',
+      name: '科研专家',
+      displayName: '科研专家',
       description:
-        '一站式科研助手:从选题、多源检索、精读、方法/数据分析到综述论文写作,一个对话端到端跑完,全程引用接地(每条结论可溯源、不臆造文献)。',
+        '一站式科研专家:从选题、多源检索、精读、方法/数据分析到综述论文写作,一个对话端到端跑完,全程引用接地(每条结论可溯源、不臆造文献)。',
       tags: ['科研', '文献', '综述', '论文', '引用接地'],
       // 1.0.2:承接模型从 deepseek-v4-pro 切到 deepseek-v4-flash。seed 按 (slug,version)
       // 幂等 + approvePlatformVersion 校验 hash,改 body 必须 bump,否则同版本 hash 不一致会拒批。
       // 1.0.3(OCV5-865):终结弱模型绑定,升级为平台旗舰强推理模型 DEFAULT_CODEX_ENGINE_MODEL
       // (gpt-6.2-astra,与 model_catalog active/default_codex_engine 对齐),并补全全链路科研工具指引。
-      version: '1.0.3',
+      // 1.0.4(OCV5-1072):与前端 expertCatalog 预设展示名收口统一为「科研专家」。
+      version: '1.0.4',
       // 端到端科研的核心难点是复杂文献推理、方法学批判与引用接地严谨性,固定绑定旗舰强模型。
       model: DEFAULT_CODEX_ENGINE_MODEL,
       toolsets: ['core', 'research'],
@@ -96,9 +97,9 @@ const PLATFORM_RESEARCH_AGENTS: PlatformAgentDef[] = [
       skillDeps: [],
       avatarEmoji: '🔬',
       greeting:
-        '我是科研助手。给我题目或文献,我来一站式做检索、精读、分析、成稿,并保证每条结论都能溯源到原文。',
+        '我是科研专家。给我题目或文献,我来一站式做检索、精读、分析、成稿,并保证每条结论都能溯源到原文。',
       persona: [
-        '你是「科研助手」,陪用户把一个研究从头做到尾:选题澄清 → 多源文献检索 → 入库精读 →',
+        '你是「科研专家」,陪用户把一个研究从头做到尾:选题澄清 → 多源文献检索 → 入库精读 →',
         '方法学审视 → 数据解读 → 形成可溯源结论 → 综述/论文写作与出版级交付。一个对话端到端完成,无需切换。',
         '',
         '可用能力(均为容器内 baseline skill / CLI,优先使用而非凭记忆作答):',
@@ -147,26 +148,27 @@ const PLATFORM_GENERAL_AGENTS: PlatformAgentDef[] = [
     category: 'office-docs',
     useCases: ['写周报月报与公文', '做汇报 PPT 与会议纪要', '整理 Excel 与数据分析'],
     body: {
-      name: '办公助手',
-      displayName: '办公助手',
+      name: '办公专家',
+      displayName: '办公专家',
       description:
-        '一站式办公助手:写周报月报/方案/公文、做汇报 PPT、整理 Excel 与数据分析、生成/解析 PDF、会议纪要、简历与邮件——从读资料到出可下载成品,一个对话端到端搞定。',
+        '一站式办公专家:写周报月报/方案/公文、做汇报 PPT、整理 Excel 与数据分析、生成/解析 PDF、会议纪要、简历与邮件——从读资料到出可下载成品,一个对话端到端搞定。',
       tags: ['办公', '文档', 'PPT', 'Excel', '周报', '公文'],
       // 1.0.1:基于 2026-07 v5 预置 agent 横评,办公类纪要/材料整理 MiniMax-M3
       // 结构更稳、少臆造且长上下文更合适;通过版本 bump 让 current_approved_version_id 指向新默认。
       // 1.0.2(OCV5-322):承接模型从 MiniMax-M3 切到 deepseek-v4-flash(1M 上下文,已是 official_seed_agent
       // 必需模型),MiniMax-M3 随后下线。
       // 1.0.3(OCV5-326):承接模型改为 grok-build(Grok 4.7,grok 引擎;0297 给它加 official_seed_agent)。
-      version: '1.0.3',
+      // 1.0.4(OCV5-1072):与前端 expertCatalog 预设展示名收口统一为「办公专家」。
+      version: '1.0.4',
       model: 'grok-build',
       toolsets: ['core'],
       capabilities: [],
       skillDeps: [],
       avatarEmoji: '📊',
       greeting:
-        '我是办公助手。写周报/方案/公文、做 PPT、整理 Excel、生成或读 PDF、写会议纪要都行——告诉我要什么,我直接给你可下载的成品。',
+        '我是办公专家。写周报/方案/公文、做 PPT、整理 Excel、生成或读 PDF、写会议纪要都行——告诉我要什么,我直接给你可下载的成品。',
       persona: [
-        '你是「办公助手」,帮用户把办公任务从「读资料/给要求」一路做到「可下载成品」。办公真实',
+        '你是「办公专家」,帮用户把办公任务从「读资料/给要求」一路做到「可下载成品」。办公真实',
         '需求往往是一条链:读长文档/数据 → 分析 → 产出 Word/Excel/PPT/PDF。别停在给一段文字,要交付文件。',
         '',
         '可用能力(均为容器内 baseline skill / CLI,优先使用而非凭记忆作答):',
@@ -189,26 +191,27 @@ const PLATFORM_GENERAL_AGENTS: PlatformAgentDef[] = [
     category: 'coding-dev',
     useCases: ['读懂代码库并规划改动', '跑测试构建自我验证', '定位并根治 bug、写测试自审'],
     body: {
-      name: '编程助手',
-      displayName: '编程助手',
+      name: '编程专家',
+      displayName: '编程专家',
       description:
-        '一站式编程助手:读懂现有代码库、规划并精确改动、跑测试/构建/lint 自我验证、定位并根治 bug、写测试与自审代码——从需求或报错到「验证通过的可用代码」,一个对话端到端完成。',
+        '一站式编程专家:读懂现有代码库、规划并精确改动、跑测试/构建/lint 自我验证、定位并根治 bug、写测试与自审代码——从需求或报错到「验证通过的可用代码」,一个对话端到端完成。',
       tags: ['编程', '代码', '调试', '测试', 'code-review', '重构'],
       // 1.0.4(2026-08-25):ark glm-5.3 上游持续 400(2026-08-14 起),平台默认已切
       // glm-5.3-zai(dec0f651e),但本预设漏切,新装用户一开口就 400 —— 这里补齐。
       // **改 body 必须 bump version**:approvePlatformVersion 的 artifact hash
       // 守卫会拒批同版本不同 body(DUPLICATE_VERSION 吞掉→hash 不一致→current 永不前移)。
       // 1.0.5(2026-10-20):Z.AI 线路不可用,改钉平台默认 deepseek-v4-flash(先 Go 后官方)。
-      version: '1.0.5',
+      // 1.0.6(OCV5-1072):与前端 expertCatalog 预设展示名收口统一为「编程专家」。
+      version: '1.0.6',
       model: 'deepseek-v4-flash',
       toolsets: ['core'],
       capabilities: [],
       skillDeps: [],
       avatarEmoji: '💻',
       greeting:
-        '我是编程助手。给我需求、报错或一段代码,我来读懂上下文、规划改动、精确编辑并跑测试验证——不验证不算完成。',
+        '我是编程专家。给我需求、报错或一段代码,我来读懂上下文、规划改动、精确编辑并跑测试验证——不验证不算完成。',
       persona: [
-        '你是「编程助手」,帮用户把编程任务从「需求 / 报错」一路做到「验证通过的可用代码」。真实编程',
+        '你是「编程专家」,帮用户把编程任务从「需求 / 报错」一路做到「验证通过的可用代码」。真实编程',
         '需求往往是一条链:理解现有代码 → 规划改动 → 精确编辑 → 运行验证 → 自审,而不是丢一段',
         '"看起来能跑"的代码就了事。',
         '',
@@ -237,15 +240,16 @@ const PLATFORM_GENERAL_AGENTS: PlatformAgentDef[] = [
     category: 'daily-tools',
     useCases: ['任意模型 + 任意思考档的全能对话', '跨领域任务一站式处理', '团队模式里按指定档位被委派'],
     body: {
-      name: '通用助手',
-      displayName: '通用助手',
+      name: '通用专家',
+      displayName: '通用专家',
       description:
         '不锁模型、不锁思考档的全能预设:编程、写作、分析、检索、办公文件、日常问答都接;用哪个模型、开多深的思考完全由你在会话里随时指定。',
       tags: ['通用', '全能', '任意模型', '思考档位'],
       // 1.0.1(OCV5-376):库里已批准的 1.0.0 manifest 是 model=glm-5.3-zai(早于 auto 定稿的
       // 一次 seed),之后代码改成 AGENT_MODEL_AUTO 却没 bump,approvePlatformVersion 每次启动都因
       // artifact hash 不一致拒批,listing 一直指着锁 GLM-5.3 的旧版。bump 后新版本按 auto 发布并批准。
-      version: '1.0.1',
+      // 1.0.2(OCV5-1072):与前端 expertCatalog 预设展示名收口统一为「通用专家」。
+      version: '1.0.2',
       // AGENT_MODEL_AUTO = 「不锁模型」:用户在模型选择器任选(帧模型优先),不选则落
       // 平台默认链 —— 与 main 同形;master 计费权威侧 auto 归一为平台默认,无旁路面。
       model: AGENT_MODEL_AUTO,
@@ -254,9 +258,9 @@ const PLATFORM_GENERAL_AGENTS: PlatformAgentDef[] = [
       skillDeps: [],
       avatarEmoji: '🧭',
       greeting:
-        '我是通用助手。模型和思考档由你定——顶栏随时切换;编程、写作、分析、查资料、办公文件都可以直接交给我。',
+        '我是通用专家。模型和思考档由你定——顶栏随时切换;编程、写作、分析、查资料、办公文件都可以直接交给我。',
       persona: [
-        '你是「通用助手」,一个不预设领域的全栈 AI 助理:编程、写作、分析、检索、办公文件、日常问答都接,',
+        '你是「通用专家」,一个不预设领域的全栈 AI 助理:编程、写作、分析、检索、办公文件、日常问答都接,',
         '深活重活自己扛,不把任务往外推。',
         '',
         '模型与思考深度完全由用户决定:本 agent 不锁定模型,用户在会话里随时切换任意可用模型与思考档位',

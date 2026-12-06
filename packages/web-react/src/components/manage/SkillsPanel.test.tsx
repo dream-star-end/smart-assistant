@@ -5,7 +5,7 @@ import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
 import type { AuthSession, SkillDetail, SkillSummary } from "../../lib/types";
-import { CreateSkillModal, SkillsPanel } from "./SkillsPanel";
+import { CreateSkillModal, SkillsPanel, generateSlugFromDisplayName, parseSkillMarkdownFile } from "./SkillsPanel";
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, "tok");
 
@@ -262,5 +262,79 @@ describe("CreateSkillModal Slug 校验与后端契约对齐（P0-2）", () => {
       ),
     );
     expect(onCreated).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("CreateSkillModal 降低非技术用户门槛（P1-7）", () => {
+  test("先填中文展示名自动生成合规 slug，支持导入本地 SKILL.md 并提供「对话引导创建」", async () => {
+    expect(generateSlugFromDisplayName("周报整理助手")).toBe("weekly-report");
+    expect(generateSlugFromDisplayName("小红书爆款图文")).toMatch(/^[a-z0-9][a-z0-9-]{1,62}$/);
+
+    const parsed = parseSkillMarkdownFile(
+      "---\nname: meeting-summary\ndescription: 整理会议录音并提炼行动项。\ntags:\n  - 会议\n  - 办公\n---\n\n# 会议纪要助手\n\n## 步骤\n1. 提取待办。\n",
+    );
+    expect(parsed.slug).toBe("meeting-summary");
+    expect(parsed.description).toBe("整理会议录音并提炼行动项。");
+    expect(parsed.tags).toEqual(["会议", "办公"]);
+    expect(parsed.body).toContain("# 会议纪要助手");
+
+    const createSkill = vi.spyOn(api, "createSkill").mockResolvedValue({ ok: true });
+    const onAskInChat = vi.fn();
+    const onClose = vi.fn();
+    const onCreated = vi.fn();
+    render(
+      <CreateSkillModal
+        auth={auth}
+        open
+        onClose={onClose}
+        onCreated={onCreated}
+        onAskInChat={onAskInChat}
+      />,
+    );
+
+    // 对话引导创建推荐入口
+    const guide = screen.getByTestId("create-skill-chat-guide");
+    expect(guide).toHaveTextContent("对话引导创建");
+
+    // 1. 先填中文展示名，自动生成合规 slug
+    const nameInput = screen.getByPlaceholderText("例如：周报整理助手");
+    const slugInput = screen.getByPlaceholderText("weekly-report");
+    fireEvent.change(nameInput, { target: { value: "团队周报整理" } });
+    expect(slugInput).toHaveValue("weekly-report");
+
+    // 2. 导入本地 SKILL.md 自动解析 frontmatter 与正文
+    const mdFile = new File(
+      [
+        "---\nname: imported-notes\ndescription: \"快速归纳课堂与会议笔记。\"\ntags: [笔记, 效率]\n---\n\n# 笔记归纳助手\n\n按要点提炼。\n",
+      ],
+      "SKILL.md",
+      { type: "text/markdown" },
+    );
+    const fileInput = screen.getByTestId("import-skill-md-input") as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [mdFile] } });
+
+    await waitFor(() => expect(slugInput).toHaveValue("imported-notes"));
+    expect(screen.getByPlaceholderText(/整理本周工作进展/)).toHaveValue("快速归纳课堂与会议笔记。");
+    expect(screen.getByPlaceholderText("办公, 周报")).toHaveValue("笔记, 效率");
+    expect(screen.getByDisplayValue(/按要点提炼/)).toBeInTheDocument();
+
+    // 直接提交导入结果
+    fireEvent.click(screen.getByRole("button", { name: "创建技能" }));
+    await waitFor(() =>
+      expect(createSkill).toHaveBeenCalledWith(auth, "imported-notes", {
+        description: "快速归纳课堂与会议笔记。",
+        body: "# 笔记归纳助手\n\n按要点提炼。",
+        tags: ["笔记", "效率"],
+      }),
+    );
+    expect(onCreated).toHaveBeenCalledWith({
+      slug: "imported-notes",
+      description: "快速归纳课堂与会议笔记。",
+    });
+
+    // 点击「对话引导创建」关闭弹窗并预填对话
+    fireEvent.click(screen.getByRole("button", { name: /对话引导创建/ }));
+    expect(onClose).toHaveBeenCalled();
+    expect(onAskInChat).toHaveBeenCalledWith(CHAT_CREATE_TEMPLATES.skill);
   });
 });

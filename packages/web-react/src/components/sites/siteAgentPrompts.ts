@@ -12,7 +12,8 @@ export type SiteAgentActionKind =
   | "guide_dns"
   | "analyze_data"
   | "manage_cron"
-  | "manage_env";
+  | "manage_env"
+  | "upgrade_interactive";
 
 export type SitePromptTarget = Pick<
   SiteItem,
@@ -104,5 +105,7 @@ export function buildSiteAgentPrompt(
       const tbl = options.tableName ? `「${options.tableName}」` : "已收集的记录";
       return `请帮我读取并分析${target}数据表${tbl}中的最新数据，总结关键趋势、异常项与可执行建议；如果需要整理清洗或补充统计视图，也可以直接帮我实现。`;
     }
+    case "upgrade_interactive":
+      return `请帮我将${target}从纯静态展示站升级为支持服务端接口与内置数据存储的互动应用（例如支持表单提交保存、动态接口或自动定时任务），请保留现有页面风格并补齐前后端能力。${tail}`;
   }
 }

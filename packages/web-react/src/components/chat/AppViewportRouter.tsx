@@ -29,7 +29,8 @@ import type { QuickAskWindow } from "./QuickAskWindow";
 import type { ToolLike } from "../tool/format";
 import type { ComposerPrefillState } from "../../hooks/useCentersOverlayState";
 import type { BoardViewParam, PluginsSkillsRouteTab, ProjectRoute, TutorialTab, TutorialWorkId } from "../../hooks/useAppRoute";
-import type { useAppWorkspaceState } from "../../hooks/useAppWorkspaceState";
+import type { ToastFn } from "../ui/Toast";
+import type { resolveSiteEditTarget, useAppWorkspaceState } from "../../hooks/useAppWorkspaceState";
 import type { QuickAskState } from "../../hooks/useCentersOverlayState";
 import type { UseChatSocket } from "../../hooks/useChatSocket";
 import type { useModelSwitchCost } from "../../hooks/useModelSwitchCost";
@@ -74,7 +75,15 @@ export type AppRouterViews = {
       onOpenPlugins?: () => void;
     }
   >;
-  SitesWorkspaceView: ComponentType<ComponentProps<typeof SitesWorkspaceView>>;
+  SitesWorkspaceView: ComponentType<
+    Omit<ComponentProps<typeof SitesWorkspaceView>, "onApplyLiveEdit"> & {
+      onApplyLiveEdit?: (
+        site: Parameters<typeof resolveSiteEditTarget>[0],
+        livePrompt: string,
+        opts?: { autoSend?: boolean },
+      ) => void;
+    }
+  >;
   LibraryWorkspaceView: ComponentType<ComponentProps<typeof LibraryWorkspaceView>>;
   ExpertsWorkspaceView: ComponentType<ComponentProps<typeof ExpertsWorkspaceView>>;
   SkillsWorkspaceView: ComponentType<ComponentProps<typeof SkillsWorkspaceView>>;
@@ -323,7 +332,13 @@ export type AppWorkspaceMainBranchProps = {
   homeProject: ChatProject | undefined;
   projectHome: ProjectRoute | null;
   setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
+  activeId?: string;
+  userId?: string | null;
   sessions: Session[];
+  setSessions?: React.Dispatch<React.SetStateAction<Session[]>>;
+  toast?: ToastFn;
+  isSessionBusy?: (sessionId: string) => boolean;
+  onSendLiveEditPrompt?: (prompt: string, sessionId: string | null) => void;
   projects: ChatProject[];
   collapsed: boolean;
   setCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
@@ -353,8 +368,8 @@ export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
     (TASKBOARD_ENABLED && props.boardOpen && !demo && Boolean(auth)) ||
     (props.sitesOpen && !demo && Boolean(auth)) ||
     (Boolean(props.libraryOpen) && !demo && Boolean(auth)) ||
-    (Boolean(props.expertsOpen) && !demo && Boolean(auth)) ||
-    (Boolean(props.pluginsSkillsOpen) && !demo && Boolean(auth)) ||
+    (Boolean(props.expertsOpen) && !demo) ||
+    (Boolean(props.pluginsSkillsOpen) && !demo) ||
     (Boolean(props.automationsOpen) && !demo && Boolean(auth)) ||
     (Boolean(props.memoryOpen) && !demo && Boolean(auth)) ||
     (Boolean(props.marketOpen) && !demo) ||
@@ -395,11 +410,14 @@ export type AppDetailInspectorPaneProps = {
   widthMin: number;
   widthMax: number;
   appendToComposer: (text: string) => void;
+  containerPreviewUrl?: string | null;
+  setContainerPreviewUrl?: React.Dispatch<React.SetStateAction<string | null>>;
 };
 
 export function AppDetailInspectorPane(props: AppDetailInspectorPaneProps) {
   const showSheet = props.paneAvailable && props.paneSheetOpen && !props.isWideViewport;
-  if (!props.paneInline && !showSheet) return null;
+  const showDockedPreview = props.isWideViewport && Boolean(props.containerPreviewUrl);
+  if (!props.paneInline && !showSheet && !showDockedPreview) return null;
   return (
     <LazyBoundary fallback={null}>
       <AppDetailInspectorPaneContentLazy {...props} />
@@ -437,6 +455,7 @@ export type AppWorkspaceOverlaysProps = {
   paneInline: boolean;
   paneWidthPx: number;
   isMdViewport: boolean;
+  isWideViewport?: boolean;
   localStore: React.RefObject<Map<string, Message[]>>;
   setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
   setSessions: React.Dispatch<React.SetStateAction<Session[]>>;
@@ -460,7 +479,7 @@ export function AppWorkspaceOverlays(props: AppWorkspaceOverlaysProps) {
     (props.quickAsk.mounted && props.inWorkspace && !props.gated) ||
     Boolean(props.imageAnnotationSource) ||
     Boolean(swarmUi.boardOpen && swarmUi.activeDrawerSwarm) ||
-    Boolean(props.containerPreviewUrl);
+    (!props.isWideViewport && Boolean(props.containerPreviewUrl));
   return (
     <>
       <AppTutorialModal {...props.tutorialProps} TutorialCenter={views.TutorialCenter} mode="workspace" />

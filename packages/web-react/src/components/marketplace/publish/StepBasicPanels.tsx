@@ -353,11 +353,11 @@ export function StepAgentBasic({
   return (
     <div className="flex flex-col gap-4">
       <Alert tone="info" density="compact">
-        智能体 = 推荐模型 + 工具权限 + 人设 + 可组合的技能 / 插件。安装时必需能力与智能体原子落地，插件账号仍由用户在管理中心授权。
+        专家 = 推荐模型 + 工具权限 + 人设 + 可组合的技能 / 插件。安装时必需能力与专家原子落地，插件账号仍由用户在管理中心授权。
       </Alert>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_140px]">
-        <Field label="智能体名称" required error={fieldErr(AGENT_ID.name)}>
+        <Field label="专家名称" required error={fieldErr(AGENT_ID.name)}>
           <Input
             id={AGENT_ID.name}
             value={d.name}

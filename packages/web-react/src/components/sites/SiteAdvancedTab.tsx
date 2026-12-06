@@ -52,6 +52,7 @@ function useEnvMutationGuard(siteId: string, slug: string, onReset: () => void) 
   return {
     currentGen: () => genRef.current,
     isCurrent: (expectedGen: number) => mountedRef.current && expectedGen === genRef.current,
+    isSameSite: (expectedGen: number) => expectedGen === genRef.current,
   };
 }
 
@@ -107,11 +108,15 @@ export function SiteEnvVarsSection({
   async function saveEnvVar(key: string, value: string, isSecret: boolean) {
     if (ownerMutationBlocked) return;
     const gen = guard.currentGen();
+    const targetSlug = site.slug;
     setEnvBusyKey(key);
     try {
-      const res = await sitesApi.setSiteEnvVar(auth, site.slug, { key, value, isSecret });
+      const res = await sitesApi.setSiteEnvVar(auth, targetSlug, { key, value, isSecret });
+      if (guard.isSameSite(gen)) {
+        onEnvVarsChange(res.envVars);
+        toast(`环境变量 ${key} 已保存`, "success");
+      }
       if (!guard.isCurrent(gen)) return;
-      onEnvVarsChange(res.envVars);
       setReplacingKey((cur) => (cur === key ? null : cur));
       setReplaceValue("");
       if (addingEnv) {
@@ -119,13 +124,27 @@ export function SiteEnvVarsSection({
         setNewEnvKey("");
         setNewEnvVal("");
       }
-      toast(`环境变量 ${key} 已保存`, "success");
     } catch (err) {
-      if (!guard.isCurrent(gen)) return;
-      toast(apiErrorMessage(err, `保存环境变量 ${key} 失败`), "error");
+      if (guard.isSameSite(gen)) {
+        toast(apiErrorMessage(err, `保存环境变量 ${key} 失败`), "error");
+      }
     } finally {
       if (guard.isCurrent(gen)) setEnvBusyKey(null);
     }
+  }
+
+  async function confirmMakeSecret(key: string, value: string) {
+    if (ownerMutationBlocked) return;
+    const gen = guard.currentGen();
+    const ok = await confirmDialog({
+      title: `将「${key}」设为机密变量？`,
+      body: "此操作不可逆：切换为机密后，原明文值将永久隐藏无法再次查看，后续仅支持覆盖替换新值。",
+      confirmText: "确认设为机密",
+      cancelText: "取消",
+      danger: true,
+    });
+    if (ok !== true || !guard.isCurrent(gen)) return;
+    await saveEnvVar(key, value, true);
   }
 
   async function removeEnvVar(key: string, isSecret: boolean) {
@@ -308,10 +327,9 @@ export function SiteEnvVarsSection({
                       aria-label={`${envVar.key} 设为机密`}
                       onCheckedChange={(checked) => {
                         if (checked && !envVar.isSecret) {
-                          void saveEnvVar(
+                          void confirmMakeSecret(
                             envVar.key,
                             plainEdits[envVar.key] ?? envVar.value ?? "",
-                            true,
                           );
                         }
                       }}
@@ -494,6 +512,7 @@ export function SiteAdvancedTab({
           auth={auth}
           slug={site.slug}
           site={site}
+          readOnly={readOnly || !canEdit}
           onAskAgent={onAskAgent}
         />
       )}

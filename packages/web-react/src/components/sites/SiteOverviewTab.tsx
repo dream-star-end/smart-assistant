@@ -192,8 +192,9 @@ export type SiteOverviewTabProps = {
   readOnly?: boolean;
   onAskAgent: (prompt: string) => void;
   onOpenLiveEdit: () => void;
-  onNavigateTab: (tab: "analytics" | "share" | "settings") => void;
+  onNavigateTab: (tab: "data" | "analytics" | "share" | "settings") => void;
   onSiteUpdated?: (site: SiteItem) => void;
+  onHasDbTablesChange?: (hasTables: boolean) => void;
 };
 
 export function SiteOverviewTab({
@@ -206,10 +207,13 @@ export function SiteOverviewTab({
   onOpenLiveEdit,
   onNavigateTab,
   onSiteUpdated,
+  onHasDbTablesChange,
 }: SiteOverviewTabProps) {
   const toast = useToast();
   const slugRef = useRef(site.slug);
   slugRef.current = site.slug;
+  const onHasDbTablesChangeRef = useRef(onHasDbTablesChange);
+  onHasDbTablesChangeRef.current = onHasDbTablesChange;
   const tableReqGenRef = useRef(0);
 
   const [promptText, setPromptText] = useState("");
@@ -276,6 +280,7 @@ export function SiteOverviewTab({
         setCronJobs(nextJobs);
         setErrorLogs(nextLogs);
         setStatusLoading(false);
+        onHasDbTablesChangeRef.current?.(Boolean(nextDb && nextDb.tables.length > 0));
       },
     );
 
@@ -604,19 +609,15 @@ export function SiteOverviewTab({
         </div>
 
         {/* 卡 3：数据与自动化 / 访问与协作 */}
-        {tableCount > 0 ? (
+        {tableCount > 0 || site.hasServerApi ? (
           <button
             type="button"
-            onClick={() => {
-              const el = document.getElementById("site-overview-data");
-              if (el && typeof el.scrollIntoView === "function") {
-                el.scrollIntoView({ behavior: "smooth", block: "start" });
-              }
-            }}
+            data-testid="overview-data-shortcut-card"
+            onClick={() => onNavigateTab("data")}
             className="oc-surface-card group flex flex-col justify-between gap-2 rounded-2xl p-4 text-left transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <div className="flex items-center justify-between gap-2 text-caption font-medium text-muted">
-              <span>数据与自动化</span>
+              <span>查看收集的数据</span>
               <ChevronRight
                 size={14}
                 aria-hidden="true"
@@ -625,12 +626,16 @@ export function SiteOverviewTab({
             </div>
             <div>
               <p className="text-body font-semibold tabular-nums text-fg">
-                已收集 {totalRows.toLocaleString()} 条数据（{tableCount} 张表）
+                {tableCount > 0
+                  ? `已收集 ${totalRows.toLocaleString()} 条数据（${tableCount} 张表）`
+                  : "已启用数据存储"}
               </p>
               <p className="mt-0.5 text-caption text-faint">
                 {cronJobs.length > 0
-                  ? `另有 ${cronJobs.length} 个自动更新任务`
-                  : "支持在下方筛选和导出表格"}
+                  ? `另有 ${cronJobs.length} 个自动更新任务 · 点击直达数据表`
+                  : tableCount > 0
+                    ? "点击一键查看、筛选与导出数据"
+                    : "访客提交表单或写入记录后可在此查看"}
               </p>
             </div>
           </button>

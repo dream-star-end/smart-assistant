@@ -289,7 +289,7 @@ describe("Sidebar 会话列表", () => {
     expect(screen.getByText("管理与接入")).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /^组织/ })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /管理后台/ })).toHaveAttribute("href", "/admin.html");
-    expect(screen.getByRole("menuitem", { name: "媒体工作台" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "媒体工坊" })).toBeInTheDocument();
 
     // 点顶部计费卡直达账户与计费并关闭菜单
     fireEvent.click(billingCard);

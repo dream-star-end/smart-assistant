@@ -187,14 +187,29 @@ export function createRemoteMcpRouteDispatcher(service: RemoteMcpService = defau
           throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'POST only')
         }
         const body = await readJsonObject(req, MAX_BROWSER_BODY_BYTES)
-        const probe = await service.probePreview({
-          url: typeof body.url === 'string' ? body.url : '',
-          transport: body.transport as RemoteMcpTransport | undefined,
-          authType: body.authType as RemoteMcpAuthType | undefined,
-          bearerToken: typeof body.bearerToken === 'string' ? body.bearerToken : undefined,
-          headers: extractHeadersMap(body.headers),
-          queryParams: extractQueryParamsMap(body.queryParams),
-        })
+        if (
+          body.serverId !== undefined &&
+          body.serverId !== null &&
+          typeof body.serverId !== 'string'
+        ) {
+          throw new HttpError(400, 'BAD_REQUEST', 'serverId must be a string')
+        }
+        const serverId =
+          typeof body.serverId === 'string' && body.serverId.trim()
+            ? body.serverId.trim()
+            : undefined
+        const probe = await service.probePreview(
+          {
+            ...(serverId ? { serverId } : {}),
+            url: typeof body.url === 'string' ? body.url : '',
+            transport: body.transport as RemoteMcpTransport | undefined,
+            authType: body.authType as RemoteMcpAuthType | undefined,
+            bearerToken: typeof body.bearerToken === 'string' ? body.bearerToken : undefined,
+            headers: extractHeadersMap(body.headers),
+            queryParams: extractQueryParamsMap(body.queryParams),
+          },
+          userId,
+        )
         sendJson(res, 200, probe)
         return
       }

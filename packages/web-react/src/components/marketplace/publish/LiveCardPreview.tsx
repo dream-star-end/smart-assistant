@@ -29,19 +29,19 @@ export type LivePreviewData = {
 
 const KIND_BADGE: Record<PublishKind, { label: string; tone: "neutral" | "accent" | "info" }> = {
   skill: { label: "技能", tone: "neutral" },
-  agent: { label: "智能体", tone: "accent" },
+  agent: { label: "专家", tone: "accent" },
   connector: { label: "插件", tone: "info" },
 };
 
 const PLACEHOLDER_TITLE: Record<PublishKind, string> = {
   skill: "未命名技能",
-  agent: "未命名智能体",
+  agent: "未命名专家",
   connector: "未命名插件",
 };
 
 const PLACEHOLDER_DESC: Record<PublishKind, string> = {
   skill: "填写一句话简介后，将在此实时呈现卡片摘要。",
-  agent: "填写智能体定位后，用户将在市场一眼了解它擅长什么。",
+  agent: "填写专家定位后，用户将在市场一眼了解它擅长什么。",
   connector: "在技术声明中填写插件名称与说明，卡片将自动同步预览。",
 };
 

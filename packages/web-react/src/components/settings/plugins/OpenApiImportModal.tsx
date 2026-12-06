@@ -105,7 +105,7 @@ export function OpenApiImportModal({
     if (!preview) return;
     try {
       await navigator.clipboard.writeText(JSON.stringify(preview.blueprint, null, 2));
-      toast("已复制 plugin-blueprint-v1 JSON", "success");
+      toast("已复制插件配置 JSON", "success");
     } catch {
       toast("复制失败，请手动下载 JSON", "error");
     }
@@ -134,11 +134,11 @@ export function OpenApiImportModal({
         auth,
         preview.compiledPublishBody as Parameters<typeof api.publishMarketplaceConnector>[1],
       );
-      toast("已提交为连接器草稿，进入安全编译审核流程", "success");
+      toast("已提交为自定义插件草稿，进入安全编译审核流程", "success");
       onPublished?.();
       onClose();
     } catch (e) {
-      setErr(errText(e, "提交连接器草稿失败，可先复制 Blueprint JSON 微调后发布"));
+      setErr(errText(e, "提交插件草稿失败，可先复制配置 JSON 微调后发布"));
     } finally {
       setPublishing(false);
     }
@@ -150,7 +150,7 @@ export function OpenApiImportModal({
       size="xl"
       onOpenChange={(isOpen) => !isOpen && onClose()}
       title="导入 OpenAPI 3.x / Swagger"
-      description="自动解析 OpenAPI JSON/YAML，提取服务域名、鉴权配置与全部操作并生成合规的 plugin-blueprint-v1 草稿。"
+      description="自动解析 OpenAPI JSON/YAML，提取服务域名、鉴权配置与全部操作并生成合规的自定义插件配置草稿。"
       footer={
         <>
           <Button variant="ghost" size="sm" onClick={onClose}>
@@ -160,7 +160,7 @@ export function OpenApiImportModal({
             <>
               <Button variant="secondary" size="sm" onClick={() => void handleCopyBlueprint()}>
                 <Copy size={14} aria-hidden="true" />
-                <span>复制 Blueprint JSON</span>
+                <span>复制配置 JSON</span>
               </Button>
               <Button variant="secondary" size="sm" onClick={handleDownloadBlueprint}>
                 <Download size={14} aria-hidden="true" />
@@ -174,7 +174,7 @@ export function OpenApiImportModal({
                   onClick={() => void handlePublishDraft()}
                 >
                   <Send size={14} aria-hidden="true" />
-                  <span>发布连接器草稿</span>
+                  <span>发布插件草稿</span>
                 </Button>
               )}
             </>
@@ -284,7 +284,7 @@ export function OpenApiImportModal({
                 {preview.summary.validForPublish ? (
                   <Badge tone="success" size="sm">
                     <CheckCircle2 size={12} aria-hidden="true" />
-                    <span>Blueprint 校验通过</span>
+                    <span>插件配置校验通过</span>
                   </Badge>
                 ) : (
                   <Badge tone="danger" size="sm">

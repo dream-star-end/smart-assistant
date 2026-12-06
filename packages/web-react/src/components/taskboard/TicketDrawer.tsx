@@ -273,6 +273,9 @@ export function TicketDrawer({
   const [patrolling, setPatrolling] = useState(false)
   const [execution, setExecution] = useState<TicketRun | null>(null)
   const [executionNeedsSetup, setExecutionNeedsSetup] = useState(false)
+  const [executionSetupReason, setExecutionSetupReason] = useState<
+    "stage_agent_unavailable" | "stage_model_unavailable" | null
+  >(null)
   const [stopState, setStopState] = useState<'requesting' | 'stopping' | null>(null)
 
   const ownerLookup = ticketRef || ticket?.identifier || ticket?.id || null
@@ -309,6 +312,7 @@ export function TicketDrawer({
     if (execution) setExecution(null)
     if (stopState) setStopState(null)
     if (executionNeedsSetup) setExecutionNeedsSetup(false)
+    if (executionSetupReason) setExecutionSetupReason(null)
     paintedOwnerRef.current = paintedOwner
   }
   const current =
@@ -480,7 +484,7 @@ export function TicketDrawer({
         setTimeline(mergeExecution(history.acceptLatest(items), executionRef.current))
       } catch (e) {
         if (e instanceof AuthEpochStaleError || cancelled || ownerGen.current !== gen) return
-        toast(taskboardErrorMessage(e, '加载单据详情失败'), 'error')
+        toast(taskboardErrorMessage(e, "加载任务详情失败"), "error")
       } finally {
         if (!cancelled && ownerGen.current === gen) setLoading(false)
       }
@@ -640,18 +644,18 @@ export function TicketDrawer({
         onTicketUpdated(out.ticket)
       }
       setEditing(false)
-      toast('已更新需求', 'success')
+      toast("已更新任务", "success")
       void onReconcile()
       void refreshAfterWrite(out.ticket.identifier, gen)
     } catch (e) {
       if (e instanceof AuthEpochStaleError || ownerGen.current !== gen) return
       if (isVersionConflict(e)) {
-        toast(taskboardErrorMessage(e, '单据已被更新，已刷新'), 'error')
+        toast(taskboardErrorMessage(e, "任务已被更新，已刷新"), "error")
         void onReconcile()
         void refreshAfterWrite(current.identifier, gen)
         return
       }
-      toast(taskboardErrorMessage(e, '保存需求失败'), 'error')
+      toast(taskboardErrorMessage(e, "保存任务失败"), "error")
     } finally {
       if (ownerGen.current === gen) setSaving(false)
     }
@@ -827,20 +831,23 @@ export function TicketDrawer({
         setDetail(out.ticket)
         onTicketUpdated(out.ticket)
       }
-      toast('已开始巡检', 'success')
+      toast("已开始执行", "success")
       void onReconcile()
       void refreshAfterWrite(out.ticket.identifier, gen)
     } catch (e) {
       if (e instanceof AuthEpochStaleError || ownerGen.current !== gen) return
       if (isVersionConflict(e)) {
-        toast(taskboardErrorMessage(e, '单据已被更新，已刷新'), 'error')
+        toast(taskboardErrorMessage(e, "任务已被更新，已刷新"), "error")
         void onReconcile()
         void refreshAfterWrite(current.identifier, gen)
         return
       }
-      if (['stage_agent_unavailable', 'stage_model_unavailable'].includes(boardErrorCode(e) ?? ''))
+      const errCode = boardErrorCode(e)
+      if (errCode === "stage_agent_unavailable" || errCode === "stage_model_unavailable") {
         setExecutionNeedsSetup(true)
-      toast(taskboardErrorMessage(e, '启动巡检失败'), 'error')
+        setExecutionSetupReason(errCode)
+      }
+      toast(taskboardErrorMessage(e, "启动执行失败"), "error")
     } finally {
       if (ownerGen.current === gen) setPatrolling(false)
     }
@@ -902,7 +909,7 @@ export function TicketDrawer({
         if (!next) onClose()
       }}
       side={desktop ? 'right' : 'bottom'}
-      srTitle={current ? current.identifier : '单据详情'}
+      srTitle={current ? current.identifier : '任务详情'}
       className={desktop ? 'w-[36rem] max-w-[96vw]' : 'h-[94dvh] max-h-[94dvh]'}
     >
       <DrawerBar
@@ -926,14 +933,14 @@ export function TicketDrawer({
               >
                 <Field label="任务名称" required>
                   <Input
-                    aria-label="单据标题"
+                    aria-label="任务名称"
                     value={draftTitle}
                     onChange={(e) => setDraftTitle(e.target.value)}
                   />
                 </Field>
                 <Field label="补充说明" hint="支持 Markdown：背景、验收标准、注意事项">
                   <textarea
-                    aria-label="单据描述"
+                    aria-label="任务说明"
                     placeholder="补充具体要求、验收标准或参考资料"
                     className="oc-field-control min-h-28 w-full rounded-lg border border-border-control bg-surface px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-sm"
                     value={draftBody}
@@ -1052,23 +1059,46 @@ export function TicketDrawer({
             </p>
           )}
 
-          {needsSetup && onConfigureStage && (
-            <div className="oc-callout oc-callout-warning flex flex-col gap-2 rounded-xl px-3.5 py-3 text-body">
+          {needsSetup && (
+            <div
+              data-testid="ticket-needs-setup-notice"
+              className="oc-callout oc-callout-warning flex flex-col gap-2 rounded-xl px-3.5 py-3 text-body"
+            >
               <div className="flex items-start gap-2">
                 <Wrench size={14} strokeWidth={1.75} className="mt-0.5 shrink-0 text-warning" aria-hidden />
-                <p className="min-w-0 flex-1 text-fg">执行助手待配置，请先选择已安装且可用的助手。</p>
+                <p className="min-w-0 flex-1 text-fg">
+                  {!currentStage?.agentId
+                    ? `当前阶段「${currentStage?.name ?? "AI 执行"}」尚未配置执行助手，无法自动运行。${
+                        onConfigureStage
+                          ? "请点击下方按钮前往选择已安装的可用助手。"
+                          : "请前往任务看板右上角「··· → 高级设置 → 执行阶段」为该阶段选择可用助手。"
+                      }`
+                    : executionSetupReason === "stage_model_unavailable"
+                      ? `当前阶段「${currentStage.name}」指定的模型${currentStage.model ? `「${currentStage.model}」` : ""}当前不可用，无法运行。${
+                          onConfigureStage
+                            ? "请点击下方按钮前往更换可用模型或改为跟随助手默认。"
+                            : "请前往任务看板右上角「··· → 高级设置 → 执行阶段」更换可用模型。"
+                        }`
+                      : `当前阶段「${currentStage.name}」绑定的执行助手「${currentStage.agentId}」不可用或未安装，无法运行。${
+                          onConfigureStage
+                            ? "请点击下方按钮前往重新选择已安装的可用助手。"
+                            : "请前往任务看板右上角「··· → 高级设置 → 执行阶段」重新选择可用助手。"
+                        }`}
+                </p>
               </div>
-              <div>
-                <Button
-                  type="button"
-                  className="min-h-11"
-                  variant="secondary"
-                  data-testid="ticket-configure-execution"
-                  onClick={onConfigureStage}
-                >
-                  配置执行助手
-                </Button>
-              </div>
+              {onConfigureStage && (
+                <div>
+                  <Button
+                    type="button"
+                    className="min-h-11"
+                    variant="secondary"
+                    data-testid="ticket-configure-execution"
+                    onClick={onConfigureStage}
+                  >
+                    配置执行助手
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1116,7 +1146,7 @@ export function TicketDrawer({
                 onClick={() => void runPatrol(true)}
               >
                 <RotateCcw size={13} />
-                重新执行本阶段
+                重新运行
               </Button>
             )}
             {canStart && (
@@ -1130,7 +1160,7 @@ export function TicketDrawer({
                 onClick={() => void runPatrol()}
               >
                 <Play size={13} />
-                {current.status === 'waiting_human' ? '重新执行本阶段' : '开始执行'}
+                {current.status === "waiting_human" ? "重新运行" : "开始执行"}
               </Button>
             )}
             {current.originSessionKey && onOpenSession && (

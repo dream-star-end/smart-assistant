@@ -850,6 +850,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
   const prevWorkspaceRef = useRef<WorkspaceView | undefined>(undefined)
   const prevProjectIdRef = useRef<string | undefined>(undefined)
   const prevSiteSlugRef = useRef<string | null | undefined>(undefined)
+  const prevPluginsTabRef = useRef<PluginsSkillsRouteTab | null | undefined>(undefined)
   useEffect(() => {
     if (!enabled) return
     // 深链恢复未决：不回写（否则把 URL 里的 /s/<id> 或 /p/<id> 冲成当前空态的 /）。
@@ -858,10 +859,12 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     const prevWorkspace = prevWorkspaceRef.current
     const prevProjectId = prevProjectIdRef.current
     const prevSiteSlug = prevSiteSlugRef.current
+    const prevPluginsTab = prevPluginsTabRef.current
     prevIdRef.current = activeId
     prevWorkspaceRef.current = workspace
     prevProjectIdRef.current = routeProjectId
     prevSiteSlugRef.current = siteSlug
+    prevPluginsTabRef.current = pluginsTab
     if (location.pathname === wantPath) return // popstate 反灌/深链恢复:URL 已是权威
     let suffix = location.search + location.hash
     if (location.pathname === '/market' && wantPath !== '/market') {
@@ -872,7 +875,15 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       const q = cleaned.toString()
       suffix = (q ? `?${q}` : '') + location.hash
     }
-    // 插件与技能工作区内切换页签（/plugins ↔ /skills）：同一工作区换视角，replace（不压栈）。
+    // A-P1-4：/skills 与 /plugins 已是一级并列工作区，互切走 pushState，确保「专家 → 技能 → 插件」后退完全一致。
+    if (
+      workspace === 'plugins' &&
+      prevWorkspace === 'plugins' &&
+      prevPluginsTab !== pluginsTab
+    ) {
+      history.pushState({}, '', wantPath + suffix)
+      return
+    }
     if (workspace === 'plugins' && prevWorkspace === 'plugins') {
       history.replaceState({}, '', wantPath + suffix)
       return
@@ -927,7 +938,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     }
     // 用户会话导航(切会话/新建):pushState —— 后退=上一个会话。
     history.pushState({}, '', wantPath + suffix)
-  }, [enabled, pendingSessionId, pendingProject, wantPath, activeId, workspace, routeProjectId, siteSlug])
+  }, [enabled, pendingSessionId, pendingProject, wantPath, activeId, workspace, routeProjectId, siteSlug, pluginsTab])
 
   // 面板 → ?panel= query（replaceState；关闭时清参数）。不限工作区：未登录携带
   // ?panel= 深链时面板 state 已在 App 初始化为打开（进工作区即呈现），此 effect 恰好

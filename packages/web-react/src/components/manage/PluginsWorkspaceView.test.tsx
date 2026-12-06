@@ -127,4 +127,20 @@ describe("PluginsWorkspaceView", () => {
       expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("@Notion "));
     });
   });
+
+  test("P1-4：进入详情态隐藏移动端搜索条，在顶栏搜索框输入新关键词自动退出详情并返回搜索结果", async () => {
+    renderView();
+
+    expect(await screen.findByLabelText("移动端搜索插件")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /^Notion：/ }));
+    expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
+    expect(screen.queryByLabelText("移动端搜索插件")).not.toBeInTheDocument();
+
+    const desktopSearch = screen.getByRole("searchbox", { name: "搜索插件" });
+    fireEvent.change(desktopSearch, { target: { value: "高德" } });
+
+    await waitFor(() => expect(screen.queryByTestId("plugin-detail")).not.toBeInTheDocument());
+    expect(await screen.findByRole("button", { name: /^高德地图：/ })).toBeInTheDocument();
+    expect(screen.getByLabelText("移动端搜索插件")).toBeInTheDocument();
+  });
 });

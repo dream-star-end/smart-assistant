@@ -245,7 +245,7 @@ export function WebhookFormModal({
     try {
       if (isEdit && webhook) {
         const patch: WebhookUpdateInput = {
-          label: label.trim() || undefined,
+          label: label.trim(),
           ...(webhook.description !== undefined ? { description: webhook.description } : {}),
           agent: agent || "main",
           prompt: trimmedPrompt,

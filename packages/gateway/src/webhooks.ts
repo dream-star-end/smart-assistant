@@ -62,6 +62,84 @@ export type WebhookPublicItem = Omit<WebhookWithEndpoint, 'secret'> & {
   secretPreview?: string
 }
 
+export interface WebhookLogEntry {
+  id: string
+  timestamp: number
+  status: 'ok' | 'error'
+  durationMs: number
+  payloadSummary: string
+  error?: string
+  sessionId?: string
+  isTest?: boolean
+}
+
+export const MAX_WEBHOOK_LOGS = 20
+
+const SENSITIVE_KEY_RE = /secret|token|password|passwd|authorization|api[_-]?key|signature/i
+const WHSEC_TOKEN_RE = /whsec_[a-zA-Z0-9_-]+/g
+const MAX_PAYLOAD_SUMMARY_LEN = 240
+
+function generateWebhookLogId(): string {
+  return `whlog_${randomBytes(6).toString('hex')}`
+}
+
+function sanitizeLogText(text: string, knownSecret?: string): string {
+  let out = text
+  if (knownSecret && knownSecret.length >= 4) {
+    out = out.split(knownSecret).join('[REDACTED]')
+  }
+  out = out.replace(WHSEC_TOKEN_RE, '[REDACTED]')
+  return out
+}
+
+function redactPayloadValue(value: unknown, knownSecret?: string, depth = 0): unknown {
+  if (value === null || value === undefined) return value
+  if (typeof value === 'string') return sanitizeLogText(value, knownSecret)
+  if (typeof value === 'number' || typeof value === 'boolean') return value
+  if (depth >= 4) return '[...]'
+  if (Array.isArray(value)) {
+    return value.slice(0, 12).map((item) => redactPayloadValue(item, knownSecret, depth + 1))
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    let count = 0
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (count >= 24) {
+        out['...'] = 'truncated'
+        break
+      }
+      out[k] = SENSITIVE_KEY_RE.test(k) ? '[REDACTED]' : redactPayloadValue(v, knownSecret, depth + 1)
+      count += 1
+    }
+    return out
+  }
+  return sanitizeLogText(String(value), knownSecret)
+}
+
+export function summarizeWebhookPayload(payload: unknown, knownSecret?: string): string {
+  if (payload === undefined || payload === null) return '{}'
+  let raw: string
+  if (typeof payload === 'string') {
+    const trimmed = payload.trim()
+    if (!trimmed) return '{}'
+    try {
+      const parsed = JSON.parse(trimmed)
+      raw = JSON.stringify(redactPayloadValue(parsed, knownSecret))
+    } catch {
+      raw = sanitizeLogText(trimmed, knownSecret)
+    }
+  } else {
+    try {
+      raw = JSON.stringify(redactPayloadValue(payload, knownSecret))
+    } catch {
+      raw = sanitizeLogText(String(payload), knownSecret)
+    }
+  }
+  const normalized = raw.replace(/\s+/g, ' ').trim()
+  if (normalized.length <= MAX_PAYLOAD_SUMMARY_LEN) return normalized
+  return `${normalized.slice(0, MAX_PAYLOAD_SUMMARY_LEN)}…`
+}
+
 export interface WebhookCreateInput {
   id?: string
   label?: string
@@ -221,15 +299,29 @@ function sanitizeOptionalText(value: unknown): string | undefined {
 
 export class WebhookRouter {
   private webhooks: WebhookDef[] = []
+  private logsByWebhook = new Map<string, WebhookLogEntry[]>()
+  private latestLogIdByWebhook = new Map<string, string>()
   private readonly filePath: string
 
   constructor(filePath: string = DEFAULT_WEBHOOK_FILE) {
     this.filePath = filePath
   }
 
+  private get logsFilePath(): string {
+    return `${this.filePath}.logs.json`
+  }
+
   async load(): Promise<void> {
     const file = await ensureWebhookFile(this.filePath)
     this.webhooks = file.webhooks ?? []
+    await this._loadLogs()
+  }
+
+  /** Return up to MAX_WEBHOOK_LOGS recent trigger logs for a webhook (newest first). */
+  getLogs(id: string): WebhookLogEntry[] {
+    const entries = this.logsByWebhook.get(id)
+    if (!entries || entries.length === 0) return []
+    return entries.map((entry) => ({ ...entry }))
   }
 
   /** Get a webhook by ID, including disabled webhooks. */
@@ -369,20 +461,62 @@ export class WebhookRouter {
   }
 
   /** Record async execution outcome (ok / error) and persist silently. */
-  async recordExecutionResult(id: string, status: 'ok' | 'error', error?: string): Promise<void> {
+  async recordExecutionResult(
+    id: string,
+    status: 'ok' | 'error',
+    error?: string,
+    opts?: { durationMs?: number; sessionId?: string },
+  ): Promise<void> {
     const wh = this.webhooks.find((w) => w.id === id)
     if (!wh) return
+    const safeError =
+      status === 'error'
+        ? sanitizeLogText(error ? error.slice(0, 500) : 'execution failed', wh.secret)
+        : undefined
     wh.lastStatus = status
     if (status === 'error') {
-      wh.lastError = error ? error.slice(0, 500) : 'execution failed'
+      wh.lastError = safeError
     } else {
       delete wh.lastError
+    }
+    const entries = this.logsByWebhook.get(id)
+    const latestId = this.latestLogIdByWebhook.get(id)
+    const target =
+      (latestId ? entries?.find((entry) => entry.id === latestId) : undefined) ?? entries?.[0]
+    if (target) {
+      target.status = status
+      target.durationMs =
+        typeof opts?.durationMs === 'number' && Number.isFinite(opts.durationMs)
+          ? Math.max(0, Math.round(opts.durationMs))
+          : Math.max(target.durationMs, Date.now() - target.timestamp)
+      if (status === 'error') {
+        target.error = safeError
+      } else {
+        target.error = undefined
+      }
+      if (opts?.sessionId) {
+        target.sessionId = opts.sessionId
+      }
+    } else {
+      this._pushLog(id, {
+        id: generateWebhookLogId(),
+        timestamp: Date.now(),
+        status,
+        durationMs:
+          typeof opts?.durationMs === 'number' && Number.isFinite(opts.durationMs)
+            ? Math.max(0, Math.round(opts.durationMs))
+            : 0,
+        payloadSummary: '{}',
+        ...(status === 'error' && safeError ? { error: safeError } : {}),
+        ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
+      })
     }
     try {
       await this._save()
     } catch {
       // Silent fault tolerance on execution status persistence
     }
+    await this._saveLogsSilent()
   }
 
   /**
@@ -396,6 +530,7 @@ export class WebhookRouter {
     rawBody: string,
     headersOrSig?: string | WebhookAuthHeaders,
   ): Promise<{ ok: boolean; error?: string }> {
+    const startedAt = Date.now()
     const authHeaders: WebhookAuthHeaders =
       typeof headersOrSig === 'string' ? { signature: headersOrSig } : (headersOrSig ?? {})
 
@@ -412,15 +547,42 @@ export class WebhookRouter {
       const bearerSecret = extractBearerSecret(authHeaders.authorization) || ''
 
       if (!sig && !secretHeader && !bearerSecret) {
+        this._pushLog(webhook.id, {
+          id: generateWebhookLogId(),
+          timestamp: startedAt,
+          status: 'error',
+          durationMs: Math.max(0, Date.now() - startedAt),
+          payloadSummary: summarizeWebhookPayload(rawBody, webhook.secret),
+          error: 'missing signature',
+        })
+        await this._saveLogsSilent()
         return { ok: false, error: 'missing signature' }
       }
       if (!webhook.secret) {
+        this._pushLog(webhook.id, {
+          id: generateWebhookLogId(),
+          timestamp: startedAt,
+          status: 'error',
+          durationMs: Math.max(0, Date.now() - startedAt),
+          payloadSummary: summarizeWebhookPayload(rawBody, webhook.secret),
+          error: 'invalid signature',
+        })
+        await this._saveLogsSilent()
         return { ok: false, error: 'invalid signature' }
       }
       const sigOk = sig ? verifySignature(webhook.secret, rawBody, sig) : false
       const headerOk = secretHeader ? constantTimeEqual(webhook.secret, secretHeader) : false
       const bearerOk = bearerSecret ? constantTimeEqual(webhook.secret, bearerSecret) : false
       if (!sigOk && !headerOk && !bearerOk) {
+        this._pushLog(webhook.id, {
+          id: generateWebhookLogId(),
+          timestamp: startedAt,
+          status: 'error',
+          durationMs: Math.max(0, Date.now() - startedAt),
+          payloadSummary: summarizeWebhookPayload(rawBody, webhook.secret),
+          error: 'invalid signature',
+        })
+        await this._saveLogsSilent()
         return { ok: false, error: 'invalid signature' }
       }
     }
@@ -455,11 +617,22 @@ export class WebhookRouter {
     webhook.lastStatus = 'ok'
     delete webhook.lastError
 
+    const logId = generateWebhookLogId()
+    this._pushLog(webhook.id, {
+      id: logId,
+      timestamp: startedAt,
+      status: 'ok',
+      durationMs: Math.max(0, Date.now() - startedAt),
+      payloadSummary: summarizeWebhookPayload(payload, webhook.secret),
+    })
+    this.latestLogIdByWebhook.set(webhook.id, logId)
+
     try {
       await this._save()
     } catch {
       // Persistence failure should not fail an already-dispatched trigger
     }
+    await this._saveLogsSilent()
 
     return { ok: true }
   }
@@ -473,6 +646,7 @@ export class WebhookRouter {
   ): Promise<
     { ok: true; webhook: WebhookWithEndpoint } | { ok: false; error: string; notFound?: boolean }
   > {
+    const startedAt = Date.now()
     const wh = this.get(id)
     if (!wh) {
       return { ok: false, error: 'webhook not found', notFound: true }
@@ -504,7 +678,19 @@ export class WebhookRouter {
     wh.lastStatus = 'ok'
     delete wh.lastError
 
+    const logId = generateWebhookLogId()
+    this._pushLog(wh.id, {
+      id: logId,
+      timestamp: startedAt,
+      status: 'ok',
+      durationMs: Math.max(0, Date.now() - startedAt),
+      payloadSummary: summarizeWebhookPayload(effectivePayload, wh.secret),
+      isTest: true,
+    })
+    this.latestLogIdByWebhook.set(wh.id, logId)
+
     await this._save()
+    await this._saveLogsSilent()
     return { ok: true, webhook: withEndpoint(wh) }
   }
 
@@ -525,8 +711,80 @@ export class WebhookRouter {
     const before = this.webhooks.length
     this.webhooks = this.webhooks.filter((w) => w.id !== id)
     if (this.webhooks.length === before) return false
+    this.logsByWebhook.delete(id)
+    this.latestLogIdByWebhook.delete(id)
     await this._save()
+    await this._saveLogsSilent()
     return true
+  }
+
+  private _pushLog(webhookId: string, entry: WebhookLogEntry): void {
+    const list = this.logsByWebhook.get(webhookId) ?? []
+    list.unshift(entry)
+    if (list.length > MAX_WEBHOOK_LOGS) {
+      list.length = MAX_WEBHOOK_LOGS
+    }
+    this.logsByWebhook.set(webhookId, list)
+  }
+
+  private async _loadLogs(): Promise<void> {
+    this.logsByWebhook.clear()
+    this.latestLogIdByWebhook.clear()
+    if (!existsSync(this.logsFilePath)) return
+    try {
+      const raw = await readFile(this.logsFilePath, 'utf-8')
+      const parsed = JSON.parse(raw) as { logs?: Record<string, unknown> } | null
+      const map = parsed && typeof parsed === 'object' ? parsed.logs : null
+      if (!map || typeof map !== 'object') return
+      for (const [whId, items] of Object.entries(map)) {
+        if (!Array.isArray(items)) continue
+        const valid: WebhookLogEntry[] = []
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue
+          const rec = item as Partial<WebhookLogEntry>
+          if (typeof rec.id !== 'string' || typeof rec.timestamp !== 'number') continue
+          valid.push({
+            id: rec.id,
+            timestamp: rec.timestamp,
+            status: rec.status === 'error' ? 'error' : 'ok',
+            durationMs:
+              typeof rec.durationMs === 'number' && Number.isFinite(rec.durationMs)
+                ? Math.max(0, rec.durationMs)
+                : 0,
+            payloadSummary:
+              typeof rec.payloadSummary === 'string'
+                ? sanitizeLogText(rec.payloadSummary)
+                : '{}',
+            ...(typeof rec.error === 'string' && rec.error
+              ? { error: sanitizeLogText(rec.error) }
+              : {}),
+            ...(typeof rec.sessionId === 'string' && rec.sessionId
+              ? { sessionId: rec.sessionId }
+              : {}),
+            ...(rec.isTest === true ? { isTest: true } : {}),
+          })
+          if (valid.length >= MAX_WEBHOOK_LOGS) break
+        }
+        if (valid.length > 0) {
+          this.logsByWebhook.set(whId, valid)
+        }
+      }
+    } catch {
+      // Corrupt or unreadable logs sidecar must never block webhooks.yaml startup
+    }
+  }
+
+  private async _saveLogsSilent(): Promise<void> {
+    try {
+      await mkdir(dirname(this.logsFilePath), { recursive: true })
+      const serialized: Record<string, WebhookLogEntry[]> = {}
+      for (const [whId, entries] of this.logsByWebhook.entries()) {
+        if (entries.length > 0) serialized[whId] = entries.slice(0, MAX_WEBHOOK_LOGS)
+      }
+      await writeFile(this.logsFilePath, JSON.stringify({ version: 1, logs: serialized }, null, 2))
+    } catch {
+      // Silent fault tolerance for log sidecar persistence
+    }
   }
 
   private async _save(): Promise<void> {

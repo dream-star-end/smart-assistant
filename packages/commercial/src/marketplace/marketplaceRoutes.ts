@@ -35,6 +35,7 @@ import {
   getInstallableVersionTarget,
   getListingDetail,
   getMarketplaceCatalogRevision,
+  getMyPublishVersionDetail,
   installMarketplaceBundle,
   listActiveInstalledAgents,
   listInstalled,
@@ -682,6 +683,45 @@ export async function handleMarketplaceMyPublishes(
   })
 }
 
+// ── GET /api/marketplace/my-publishes/:versionId ──────────────────────────
+// 作者本人（或管理员）可读的指定版本完整草稿详情，用于「我的发布」跨刷新重填草稿
+// （已上架、待审核与审核退回版本均可读取；严格校验 submittedBy/ownerUserId === caller || admin）。
+export async function handleMarketplaceMyPublishDetail(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: MarketplaceAuthDeps,
+): Promise<void> {
+  const user = await authenticateCommercialUser(req, deps.jwtSecret)
+  const m = (req.url ?? '').match(
+    /\/api\/marketplace\/(?:my-publishes\/(\d+)|versions\/(\d+)\/draft)(?:\?|$)/,
+  )
+  const versionId = m?.[1] ?? m?.[2]
+  if (!versionId) throw new HttpError(400, 'BAD_ID', 'invalid version id')
+
+  const detail = await getMyPublishVersionDetail(versionId)
+  if (!detail) throw new HttpError(404, 'NOT_FOUND', '未找到对应的发布版本记录')
+
+  const callerId = BigInt(uid(user))
+  const isAuthor =
+    BigInt(detail.submittedBy) === callerId || BigInt(detail.ownerUserId) === callerId
+  if (!isAuthor) {
+    try {
+      await requireAdminVerifyDb(req, deps.jwtSecret)
+    } catch {
+      throw new HttpError(403, 'FORBIDDEN', '仅作者本人或管理员可读取该版本草稿')
+    }
+  }
+
+  res.setHeader('Cache-Control', 'private, no-store')
+  const { submittedBy: _submittedBy, ownerUserId: _ownerUserId, ...publicDraft } = detail
+  sendJson(res, 200, {
+    detail: {
+      ...publicDraft,
+      ...marketplaceArtifactCompatibility(detail.kind, detail.pluginType),
+    },
+  })
+}
+
 // ── POST /api/marketplace/my-publishes/:id/withdraw ───────────────────────
 // 发布者撤销尚未审核的投稿。保留版本行作为审计/反馈记录,状态转 rejected +
 // review_note='作者撤销发布',让「我的发布」能闭合展示。
@@ -734,6 +774,13 @@ export async function handleMarketplaceDetail(
   res: ServerResponse,
   deps: MarketplaceAuthDeps,
 ): Promise<void> {
+  const reqPath = (req.url ?? '').split('?')[0] ?? ''
+  if (
+    reqPath.startsWith('/api/marketplace/my-publishes/') ||
+    /^\/api\/marketplace\/versions\/[^/]+\/draft$/.test(reqPath)
+  ) {
+    return handleMarketplaceMyPublishDetail(req, res, deps)
+  }
   const user = await authenticateCommercialUser(req, deps.jwtSecret)
   const slug = slugFromPrefix(req, '/api/marketplace/')
   if (!SLUG_RE.test(slug)) throw new HttpError(400, 'BAD_SLUG', 'invalid slug')
