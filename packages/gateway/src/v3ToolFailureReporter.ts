@@ -6,6 +6,7 @@ import { lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/p
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+import { atomicWriteJson } from '@openclaude/kernel'
 import {
   TOOL_CALL_ROLLUP_PATH,
   TOOL_FAILURE_AUDIT_PATH,
@@ -977,23 +978,6 @@ export function makeToolFailureReporter(deps: MakeToolFailureReporterDeps): Tool
     return file.startsWith(ROLLUP_QUEUE_PREFIX) ? 'rollup' : file.startsWith(TURN_QUEUE_PREFIX) ? 'turn' : 'failure'
   }
 
-  async function atomicWriteJson(filepath: string, data: unknown): Promise<void> {
-    const tmp = `${filepath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-    try {
-      const fh = await open(tmp, 'w')
-      try {
-        await fh.writeFile(JSON.stringify(data), 'utf8')
-        await fh.sync()
-      } finally {
-        await fh.close()
-      }
-      await rename(tmp, filepath)
-    } catch (err) {
-      await unlink(tmp).catch(() => {})
-      throw err
-    }
-  }
-
   async function cleanStaleOrphanTmps(): Promise<void> {
     const wallNow = Date.now()
     for (const targetDir of [dir, turnDir, diagDir]) {
@@ -1053,10 +1037,14 @@ export function makeToolFailureReporter(deps: MakeToolFailureReporterDeps): Tool
         })
       }
     }
-    await atomicWriteJson(join(targetDir, filename(kind)), {
-      schemaVersion: kind === 'rollup' ? 2 : 1,
-      kind, payload, firstSeenAt: now(), attempts: 0,
-    } satisfies ToolReportQueueEntry)
+    await atomicWriteJson(
+      join(targetDir, filename(kind)),
+      {
+        schemaVersion: kind === 'rollup' ? 2 : 1,
+        kind, payload, firstSeenAt: now(), attempts: 0,
+      } satisfies ToolReportQueueEntry,
+      { indent: 0, createDir: false, syncDir: false },
+    )
     scheduleKick()
   }
 

@@ -1,6 +1,7 @@
 /** Loopback-only container hop for hosted ZCode Anthropic traffic. */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
+import { sendJson } from "@openclaude/kernel";
 import { TRACE_ID_HEADER, ZCODE_RELAY_PREFIX } from "@openclaude/protocol";
 import { routeRelayTrace } from "./relayTrace.js";
 import { isLoopbackRemoteAddress } from "./v3CodexRelay.js";
@@ -28,12 +29,6 @@ export function readV5ZcodeRelayConfig(env: NodeJS.ProcessEnv = process.env): V5
   const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim();
   const token = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim();
   return base && token ? { masterBaseUrl: base.replace(/\/+$/, ""), containerToken: token } : null;
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.statusCode = status;
-  res.setHeader("content-type", "application/json; charset=utf-8");
-  res.end(JSON.stringify(body));
 }
 
 function headersFor(req: IncomingMessage, token: string, pathname: string): Headers {

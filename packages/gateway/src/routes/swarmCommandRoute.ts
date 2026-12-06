@@ -18,6 +18,7 @@ import { lstatSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import { antigravityRoot, antigravitySessionBrainDir } from '../engine/antigravityPlatform.js'
 import {
   type RemoteSwarmRuntime,
@@ -73,10 +74,7 @@ export interface InternalSwarmCommandDeps {
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Cache-Control', 'no-store')
-  res.end(JSON.stringify(payload))
+  kernelSendJson(res, status, payload, { 'Cache-Control': 'no-store' })
 }
 
 function lstatSafe(p: string) {

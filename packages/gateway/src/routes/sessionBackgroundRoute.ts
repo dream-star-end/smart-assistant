@@ -12,6 +12,7 @@
  *     `client_sessions` ownership.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import type { CronJob } from '../cron.js'
 import { cancelSingleDelegateJob, type DelegateCancelHost } from '../delegateCancel.js'
 import {
@@ -136,10 +137,7 @@ export interface InternalSessionBackgroundDeps {
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Cache-Control', 'no-store')
-  res.end(JSON.stringify(payload))
+  kernelSendJson(res, status, payload, { 'Cache-Control': 'no-store' })
 }
 
 function normalizeAuthOutcome(res: boolean | InternalBridgeAuthResult): InternalBridgeAuthResult {

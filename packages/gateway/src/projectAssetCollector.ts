@@ -32,6 +32,7 @@ import {
   type FileHandle,
 } from 'node:fs/promises'
 import { basename, dirname, join, sep } from 'node:path'
+import { sleep as kernelSleep } from '@openclaude/kernel'
 import {
   createProjectAsset,
   parseProjectAssetContainerPath,
@@ -653,7 +654,7 @@ async function postRegistration(
   const bearer = env[ENV_CONTAINER_TOKEN]
   if (!base || !bearer) return 'unreachable'
   const fetcher = opts.fetcher ?? undiciRequest
-  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)))
+  const sleep = opts.sleep ?? ((ms: number) => kernelSleep(ms))
   const url = `${base.replace(/\/+$/, '')}${PROJECT_ASSETS_REGISTER_PATH}`
   for (const delay of REGISTER_RETRY_DELAYS_MS) {
     if (delay > 0) await sleep(delay)

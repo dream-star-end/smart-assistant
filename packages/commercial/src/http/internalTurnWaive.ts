@@ -10,6 +10,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { readBoundedJson, sendJson } from "@openclaude/kernel";
 import { LOSSLESS_TURN_TAPE_SHA256_RE, type TurnWaiveReason } from "@openclaude/protocol";
 import type { Pool } from "pg";
 
@@ -288,22 +289,4 @@ export function makeTurnWaiveHandler(deps: TurnWaiveHandlerDeps): TurnWaiveHandl
   };
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  if (res.headersSent) return;
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.end(JSON.stringify(payload));
-}
 
-async function readBoundedJson(req: IncomingMessage, maxBytes: number): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const bytes = chunk instanceof Buffer ? chunk : Buffer.from(chunk as string);
-    total += bytes.length;
-    if (total > maxBytes) throw new Error(`body exceeds ${maxBytes} bytes`);
-    chunks.push(bytes);
-  }
-  if (total === 0) throw new Error("empty body");
-  return JSON.parse(Buffer.concat(chunks, total).toString("utf-8"));
-}

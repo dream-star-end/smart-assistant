@@ -14,6 +14,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename } from 'node:path'
+import { isRecord, readBoundedJson, sendJson as kernelSendJson } from '@openclaude/kernel'
 import { withUserError } from '@openclaude/protocol'
 import {
   archiveMemoryFiles,
@@ -44,8 +45,7 @@ export interface ContextHealthApiDeps {
 }
 
 function sendJson(res: ServerResponse, code: number, body: unknown): void {
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
-  res.end(JSON.stringify(withUserError(body, code)))
+  kernelSendJson(res, code, withUserError(body, code))
 }
 
 function sendError(res: ServerResponse, code: number, error: string): void {
@@ -53,28 +53,19 @@ function sendError(res: ServerResponse, code: number, error: string): void {
 }
 
 async function readJsonObject(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    total += buf.byteLength
-    if (total > MAX_JSON_BODY_BYTES) {
-      throw new Error('PAYLOAD_TOO_LARGE')
-    }
-    chunks.push(buf)
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim()
-  if (!raw) return {}
   let parsed: unknown
   try {
-    parsed = JSON.parse(raw)
-  } catch {
+    parsed = await readBoundedJson(req, MAX_JSON_BODY_BYTES, { emptyValue: {} })
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
+      throw new Error('PAYLOAD_TOO_LARGE')
+    }
     throw new Error('INVALID_JSON')
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     throw new Error('INVALID_JSON')
   }
-  return parsed as Record<string, unknown>
+  return parsed
 }
 
 async function resolveOptionalDb(deps?: ContextHealthApiDeps): Promise<SkillUsageDbLike | undefined> {

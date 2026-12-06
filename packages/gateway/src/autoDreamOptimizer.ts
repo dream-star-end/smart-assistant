@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { readFile } from 'node:fs/promises'
 
+import { atomicWriteJson } from '@openclaude/kernel'
 import {
   type KernelFileLock,
   acquireKernelFileLock,
@@ -1451,23 +1451,4 @@ async function readActionJournal(agentId: string): Promise<ActionJournal> {
 
 async function writeActionJournal(agentId: string, journal: ActionJournal): Promise<void> {
   await atomicWriteJson(paths.agentAutoDreamOptimizerActions(agentId), journal)
-}
-
-async function atomicWriteJson(path: string, value: unknown): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
-  const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`
-  const file = await open(tmp, 'w', 0o600)
-  try {
-    await file.writeFile(`${JSON.stringify(value, null, 2)}\n`)
-    await file.sync()
-  } finally {
-    await file.close()
-  }
-  await rename(tmp, path)
-  const directory = await open(dirname(path), 'r')
-  try {
-    await directory.sync()
-  } finally {
-    await directory.close()
-  }
 }

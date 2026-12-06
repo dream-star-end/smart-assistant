@@ -12,6 +12,7 @@ import { promises as fs } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { sleep } from "@openclaude/kernel";
 import { DESKTOP_SPIFFE_PREFIX } from "./flags.js";
 import { readDesktopPublicHost } from "./publicHost.js";
 import { rootLogger } from "../logging/logger.js";
@@ -201,10 +202,6 @@ export interface DeviceCaMaterial {
   caCertPem: string;
   caKeyPath: string;
   caCertPath: string;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
 }
 
 async function pidAlive(pid: number): Promise<boolean> {

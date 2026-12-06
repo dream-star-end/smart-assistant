@@ -9,6 +9,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
+import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import { ANTIGRAVITY_RELAY_PREFIX, TRACE_ID_HEADER } from '@openclaude/protocol'
 import { createLogger, type Logger } from './logger.js'
 import { routeRelayTrace } from './relayTrace.js'
@@ -57,10 +58,7 @@ export function readV5AntigravityRelayConfig(
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.statusCode = status
-  res.setHeader('content-type', 'application/json; charset=utf-8')
-  res.setHeader('connection', 'close')
-  res.end(JSON.stringify(body))
+  kernelSendJson(res, status, body, { connection: 'close' })
 }
 
 function headersFor(req: IncomingMessage, token: string, pathname: string): Headers {

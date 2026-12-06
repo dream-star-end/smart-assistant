@@ -14,10 +14,10 @@ import { freezeGrokExecutionDescriptor, type GrokExecutionDescriptor } from '@op
  * UNIQUE(request_id) makes the two idempotent.
  */
 
-import { randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
+import { atomicWriteJson } from '@openclaude/kernel'
 import {
   CODEX_ENGINE_MODEL_IDS,
   DELEGATE_ENGINE_BILLING_SESSION_KEY_RE,
@@ -174,19 +174,6 @@ function isNotFound(err: unknown): boolean {
   return !!err && typeof err === 'object' && (err as NodeJS.ErrnoException).code === 'ENOENT'
 }
 
-async function writeDurableJson(path: string, value: unknown): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
-  const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`
-  await writeFile(tmp, `${JSON.stringify(value)}\n`, { mode: 0o600 })
-  const file = await open(tmp, 'r')
-  try {
-    await file.sync()
-  } finally {
-    await file.close()
-  }
-  await rename(tmp, path)
-}
-
 async function readBillingQueue(queuePath: string): Promise<BillingQueue> {
   try {
     const raw = JSON.parse(await readFile(queuePath, 'utf8')) as Partial<BillingQueue>
@@ -308,7 +295,7 @@ export function createDelegateEngineBillingClient(args?: {
       else queue.pending.push(billing)
       // Exact usage evidence takes precedence over an earlier no-usage intent.
       queue.pendingAbandons = (queue.pendingAbandons ?? []).filter((id) => id !== billing.requestId)
-      await writeDurableJson(queuePath, queue)
+      await atomicWriteJson(queuePath, queue, { indent: 0, syncDir: false })
     })
 
   const dropSettled = async (billing: DelegateEngineBillingSettlePayload): Promise<void> =>
@@ -326,12 +313,16 @@ export function createDelegateEngineBillingClient(args?: {
       }
       if (next.length !== queue.pending.length || receipts.length !== (queue.settledReceipts?.length ?? 0) ||
           abandons.length !== (queue.pendingAbandons?.length ?? 0)) {
-        await writeDurableJson(queuePath, {
-          ...queue,
-          pending: next,
-          pendingAbandons: abandons,
-          settledReceipts: receipts,
-        })
+        await atomicWriteJson(
+          queuePath,
+          {
+            ...queue,
+            pending: next,
+            pendingAbandons: abandons,
+            settledReceipts: receipts,
+          },
+          { indent: 0, syncDir: false },
+        )
       }
     })
 
@@ -409,7 +400,7 @@ export function createDelegateEngineBillingClient(args?: {
         queue.pendingAbandons = [...new Set([...(queue.pendingAbandons ?? []), requestId])]
         // Persist before HTTP: a gateway exit or unavailable master must not
         // strand this already-terminal delegate behind the 24h waiver.
-        await writeDurableJson(queuePath, queue)
+        await atomicWriteJson(queuePath, queue, { indent: 0, syncDir: false })
         return true
       })
       if (!queued) return
@@ -418,7 +409,7 @@ export function createDelegateEngineBillingClient(args?: {
         await withQueueLock(async () => {
           const queue = await readBillingQueue(queuePath)
           queue.pendingAbandons = (queue.pendingAbandons ?? []).filter((id) => id !== requestId)
-          await writeDurableJson(queuePath, queue)
+          await atomicWriteJson(queuePath, queue, { indent: 0, syncDir: false })
         })
       } catch (err) {
         scheduleRetry()
@@ -463,12 +454,16 @@ export function createDelegateEngineBillingClient(args?: {
             remainingAbandons.push(requestId)
           }
         }
-        await writeDurableJson(queuePath, {
-          ...queue,
-          pending: remaining,
-          pendingAbandons: remainingAbandons,
-          settledReceipts: kept,
-        })
+        await atomicWriteJson(
+          queuePath,
+          {
+            ...queue,
+            pending: remaining,
+            pendingAbandons: remainingAbandons,
+            settledReceipts: kept,
+          },
+          { indent: 0, syncDir: false },
+        )
         if (remaining.length > 0 || remainingAbandons.length > 0) {
           scheduleRetry()
           throw new Error('DELEGATE_ENGINE_BILLING_RECOVERY_PENDING')
@@ -489,10 +484,14 @@ export function createDelegateEngineBillingClient(args?: {
           if (outcome === 'pending') kept.push(rec)
         }
         if (kept.length !== (queue.settledReceipts?.length ?? 0)) {
-          await writeDurableJson(queuePath, {
-            ...queue,
-            settledReceipts: kept,
-          })
+          await atomicWriteJson(
+            queuePath,
+            {
+              ...queue,
+              settledReceipts: kept,
+            },
+            { indent: 0, syncDir: false },
+          )
         }
       })
     },

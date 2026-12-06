@@ -12,6 +12,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 
+import { sendJson } from '@openclaude/kernel'
 import {
   MARKETPLACE_AGENT_PREFIX,
   MARKETPLACE_LOCAL_RELAY_PREFIX,
@@ -52,12 +53,6 @@ export function readV3MarketplaceRelayConfig(
     masterBaseUrl: base.replace(/\/+$/, ''),
     containerToken: token,
   }
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.end(JSON.stringify(body))
 }
 
 function appendHeader(headers: Headers, key: string, value: string | string[] | undefined): void {

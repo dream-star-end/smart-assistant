@@ -21,6 +21,7 @@ import {
 import { join } from "node:path";
 import { request as undiciRequest } from "undici";
 
+import { atomicWriteJson } from "@openclaude/kernel";
 import { paths } from "@openclaude/storage";
 
 import { rootLogger, type Logger } from "../logging/logger.js";
@@ -116,11 +117,15 @@ export class CostEventSink {
     await this.init();
     const enqueuedAt = this.now();
     const receipt = `${enqueuedAt}-${randomBytes(8).toString("hex")}.json`;
-    await this.atomicWriteJson(join(this.dir, receipt), {
-      schemaVersion: 1,
-      ev,
-      enqueuedAt,
-    } satisfies DurableCostEventFile);
+    await atomicWriteJson(
+      join(this.dir, receipt),
+      {
+        schemaVersion: 1,
+        ev,
+        enqueuedAt,
+      } satisfies DurableCostEventFile,
+      { indent: 0 },
+    );
     this.queue.push({ ev, enqueuedAt, receipt });
     this.enqueuedTotal += 1;
     void this.pump();
@@ -247,20 +252,6 @@ export class CostEventSink {
     } finally {
       this.sending = false;
     }
-  }
-
-  private async atomicWriteJson(filepath: string, value: DurableCostEventFile): Promise<void> {
-    await mkdir(this.dir, { recursive: true });
-    const tmp = `${filepath}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
-    const fh = await open(tmp, "w");
-    try {
-      await fh.writeFile(JSON.stringify(value), "utf8");
-      await fh.sync();
-    } finally {
-      await fh.close();
-    }
-    await rename(tmp, filepath);
-    await this.fsyncDir();
   }
 
   private async fsyncDir(): Promise<void> {

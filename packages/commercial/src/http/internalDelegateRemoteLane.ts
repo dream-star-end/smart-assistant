@@ -27,6 +27,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 
+import { isRecord, readBoundedJson, sendJson } from '@openclaude/kernel'
 import {
   type AuthorityBillingAttribution,
   type Cc5PolicyEnvironment,
@@ -98,34 +99,23 @@ function sendJsonResponse(
   body: Record<string, unknown>,
   requestId: string,
 ): void {
-  const payload = JSON.stringify(body)
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader(REQUEST_ID_HEADER, requestId)
-  res.end(payload)
+  sendJson(res, status, body, { [REQUEST_ID_HEADER]: requestId })
 }
 
 async function readJsonObject(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req) {
-    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
-    total += buf.length
-    if (total > MAX_BODY_BYTES) throw new Error('DELEGATE_REMOTE_LANE_BODY_TOO_LARGE')
-    chunks.push(buf)
-  }
-  const raw = Buffer.concat(chunks, total).toString('utf8').trim()
-  if (!raw) return {}
   let parsed: unknown
   try {
-    parsed = JSON.parse(raw)
-  } catch {
+    parsed = await readBoundedJson(req, MAX_BODY_BYTES, { emptyValue: {} })
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
+      throw new Error('DELEGATE_REMOTE_LANE_BODY_TOO_LARGE')
+    }
     throw new Error('DELEGATE_REMOTE_LANE_INVALID_JSON')
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     throw new Error('DELEGATE_REMOTE_LANE_INVALID_BODY')
   }
-  return parsed as Record<string, unknown>
+  return parsed
 }
 
 function statusForError(code: string): number {

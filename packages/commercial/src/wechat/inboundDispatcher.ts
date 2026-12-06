@@ -46,6 +46,7 @@
  *   - 不做 binding 表 SELECT(`bindingUserId` 已经是事实,binding row 由 manager 上游持有)
  */
 
+import { sleep } from "@openclaude/kernel"
 import { computeInboundNonce } from "../bridgeSecret.js"
 import type { WechatImageAttachment, WechatMediaAttachment } from "@openclaude/channel-wechat"
 import { rootLogger, type Logger } from "../logging/logger.js"
@@ -1401,10 +1402,6 @@ function shouldIncludeWechatOutboundMediaHint(text: string): boolean {
     new RegExp(`${action}[\\s\\S]{0,32}${media}`, "i").test(lower) ||
     new RegExp(`${media}[\\s\\S]{0,32}${action}`, "i").test(lower)
   )
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 function defaultRequestId(): string {

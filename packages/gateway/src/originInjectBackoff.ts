@@ -1,3 +1,4 @@
+import { sleep as kernelSleep } from '@openclaude/kernel'
 import type { CronOriginFireResult } from './cronOriginSession.js'
 
 /**
@@ -13,11 +14,7 @@ export const ORIGIN_INJECT_INITIAL_DELAY_MS = 500
 export const ORIGIN_INJECT_MAX_DELAY_MS = 5_000
 
 export function createUnrefSleep(): (ms: number) => Promise<void> {
-  return (ms: number) =>
-    new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, ms)
-      timer.unref?.()
-    })
+  return (ms: number) => kernelSleep(ms, { unref: true })
 }
 
 /**

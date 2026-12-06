@@ -32,6 +32,7 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 
+import { readBoundedJson, sendJson } from '@openclaude/kernel'
 import { isAllowedDelegateModel, isAntigravityEngineModel } from '@openclaude/protocol'
 
 import {
@@ -623,22 +624,4 @@ async function cleanupMinted(args: {
   })
 }
 
-async function readBoundedJson(req: IncomingMessage, maxBytes: number): Promise<unknown> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req) {
-    const bytes = chunk instanceof Buffer ? chunk : Buffer.from(chunk as string)
-    total += bytes.length
-    if (total > maxBytes) throw new Error('request too large')
-    chunks.push(bytes)
-  }
-  if (total === 0) throw new Error('empty body')
-  return JSON.parse(Buffer.concat(chunks, total).toString('utf8'))
-}
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  if (res.headersSent) return
-  res.statusCode = status
-  res.setHeader('content-type', 'application/json; charset=utf-8')
-  res.end(JSON.stringify(payload))
-}

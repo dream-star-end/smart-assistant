@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { freemem } from 'node:os'
 import { getHeapStatistics } from 'node:v8'
+import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import { PromptQueueMutationFrame, PROMPT_QUEUE_MAX_TOTAL_CONTENT_BYTES } from '@openclaude/protocol'
 import { Value } from '@sinclair/typebox/value'
 
@@ -541,10 +542,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  if (res.headersSent) return
-  const json = JSON.stringify(payload)
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Content-Length', String(Buffer.byteLength(json, 'utf8')))
-  res.end(json)
+  const json = JSON.stringify(payload) ?? 'null'
+  kernelSendJson(res, status, payload, {
+    'Content-Length': String(Buffer.byteLength(json, 'utf8')),
+  })
 }

@@ -5,6 +5,7 @@ import { lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { extname, join, sep } from 'node:path'
+import { atomicWriteJson, sendJson } from '@openclaude/kernel'
 import { runSiteApiWorker } from './edgeApiRunner.js'
 import type { EdgeLogsRing } from './edgeLogsRing.js'
 import {
@@ -222,10 +223,7 @@ export function isLoopbackIp(addr: string | undefined): boolean {
 }
 
 export function sendJsonResponse(res: ServerResponse, status: number, payload: unknown): void {
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Cache-Control', 'no-store')
-  res.end(JSON.stringify(payload))
+  sendJson(res, status, payload, { 'Cache-Control': 'no-store' })
 }
 
 export function setPublicSiteSecurityHeaders(res: ServerResponse, noIndex = false): void {
@@ -363,7 +361,11 @@ export async function recordRetiredSiteRevisionToDisk(args: {
     entries.sort((a, b) => b[1].retiredAt.localeCompare(a[1].retiredAt) || b[1].revision - a[1].revision)
     entries.length = MAX_RETIRED_SITE_IDS_PER_SLUG
   }
-  await writeFileAtomic(args.retiredFile, JSON.stringify({ bySiteId: Object.fromEntries(entries) }))
+  await atomicWriteJson(
+    args.retiredFile,
+    { bySiteId: Object.fromEntries(entries) },
+    { indent: 0, createDir: false, syncDir: false },
+  )
 }
 
 export async function resolveCandidateFile(currentReal: string, relPath: string): Promise<string | null> {

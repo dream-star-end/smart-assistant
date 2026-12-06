@@ -7,6 +7,7 @@
 
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { readBoundedJson, sendJson as kernelSendJson } from '@openclaude/kernel'
 import {
   type ToolFailureErrorClass,
   type ToolFailureKind,
@@ -153,29 +154,11 @@ export type ToolFailureAuditHandler = (
 export type ToolCallRollupHandler = ToolFailureAuditHandler
 
 function send(res: ServerResponse, status: number, body: unknown, requestId: string): void {
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.end(JSON.stringify({ ...(body as object), requestId }))
+  kernelSendJson(res, status, { ...(body as object), requestId })
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const c of req) {
-    total += (c as Buffer).length
-    if (total > MAX_BODY_BYTES) {
-      const err = new Error('body too large')
-      ;(err as any).statusCode = 413
-      throw err
-    }
-    chunks.push(c as Buffer)
-  }
-  if (chunks.length === 0) throw new Error('empty body')
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
-    throw new Error('invalid JSON')
-  }
+  return readBoundedJson(req, MAX_BODY_BYTES)
 }
 
 function sha256OrNull(value: string | undefined): string | null {

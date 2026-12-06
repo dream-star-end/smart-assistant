@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
+import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import {
   ContainerIdentityError,
   type ContainerIdentityRepo,
@@ -40,9 +41,7 @@ const MAX_DOCUMENT_ID_LENGTH = 128
 const MAX_DOCUMENT_TEXT_LENGTH = 12_000
 
 function sendJson(res: ServerResponse, status: number, body: unknown, requestId: string): void {
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.end(JSON.stringify({ ...(body as object), requestId }))
+  kernelSendJson(res, status, { ...(body as object), requestId })
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {

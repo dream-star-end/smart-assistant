@@ -116,6 +116,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
+import { readBoundedJson as kernelReadBoundedJson } from '@openclaude/kernel'
 
 import {
   type LazyMigrateOutcome,
@@ -822,27 +823,12 @@ export function makeCodexTokenRefreshHandler(
 // ─── private helpers ────────────────────────────────────────────────────────
 
 async function readBoundedJson(req: IncomingMessage, maxBytes: number): Promise<unknown> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req) {
-    const b = chunk instanceof Buffer ? chunk : Buffer.from(chunk as string)
-    total += b.length
-    if (total > maxBytes) {
+  try {
+    return await kernelReadBoundedJson(req, maxBytes, { emptyValue: {} })
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
       throw new HttpError(413, 'PAYLOAD_TOO_LARGE', `request body exceeds ${maxBytes} bytes`)
     }
-    chunks.push(b)
-  }
-  if (total === 0) {
-    // Empty body is acceptable here — codex protocol will always send
-    // {reason, previousAccountId}, but a forwarded body could be lost.
-    // Return undefined; BodySchema.safeParse(undefined) returns success
-    // for an all-optional shape.
-    return {}
-  }
-  const text = Buffer.concat(chunks, total).toString('utf-8')
-  try {
-    return JSON.parse(text)
-  } catch (err) {
     throw new HttpError(400, 'INVALID_JSON', `body is not valid JSON: ${(err as Error).message}`)
   }
 }

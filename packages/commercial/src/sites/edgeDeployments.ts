@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { join, sep } from 'node:path'
-import { collectBundleFromRelease, readJsonIfExists, writeFileAtomic } from './edgeHealthAndDbBackup.js'
+import { atomicWriteJson } from '@openclaude/kernel'
+import { collectBundleFromRelease, readJsonIfExists } from './edgeHealthAndDbBackup.js'
 import type { StoredSiteMeta } from './edgeServerHandlers.js'
 import { SitesError } from './types.js'
 
@@ -146,7 +147,11 @@ export async function recordDeploymentAndPruneReleases(args: {
     .sort((a, b) => b.revision - a.revision)
     .slice(0, maxRetained)
 
-  await writeFileAtomic(join(args.siteDir, 'deployments.json'), JSON.stringify({ deployments: nextList }))
+  await atomicWriteJson(
+    join(args.siteDir, 'deployments.json'),
+    { deployments: nextList },
+    { indent: 0, createDir: false, syncDir: false },
+  )
 
   const keepNames = new Set<string>()
   for (const item of nextList) {

@@ -11,6 +11,7 @@
  * columns to write, and what "the weight inputs moved" means — passed in as
  * `refresh`. Only that function knows the provider's columns.
  */
+import { sleep as kernelSleep } from "@openclaude/kernel";
 import { rootLogger } from "../logging/logger.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import { listAccounts, type AccountProvider, type AccountRow } from "./store.js";
@@ -71,7 +72,7 @@ export function shortUsageError(err: unknown, code?: string, detailKeys?: string
 export async function sweepUsageOnce<Deps>(spec: UsageSweeperSpec<Deps>, deps: Deps): Promise<UsageSweepSummary> {
   const log = rootLogger.child({ module: spec.label.replace(/\s+/g, "-") });
   const listRows = spec.listRows ?? (() => listAccounts({ provider: spec.provider, limit: 500 }));
-  const sleep = spec.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const sleep = spec.sleep ?? ((ms: number) => kernelSleep(ms));
   const summary = emptyUsageSweepSummary();
   let rows: AccountRow[];
   try {

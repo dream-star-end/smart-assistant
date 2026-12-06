@@ -1,6 +1,7 @@
 /** Lossless, reversible version transition for a platform-owned browser Plugin. */
 
 import type { Pool, PoolClient } from 'pg'
+import { sleep } from '@openclaude/kernel'
 
 import { getPool } from '../db/index.js'
 import { tx } from '../db/queries.js'
@@ -192,10 +193,6 @@ async function acquireAllAccountLeases(
 
 async function releaseAll(leases: PluginAccountLease[]): Promise<void> {
   await Promise.all([...leases].reverse().map((lease) => lease.release()))
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 export interface OfficialManagedBrowserTransitionResult {
