@@ -1,4 +1,6 @@
 import "@testing-library/jest-dom/vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "vitest";
 import type { ChatMessage } from "../../lib/chat/model";
@@ -49,83 +51,37 @@ const MULTI_PHASE_MESSAGES: ChatMessage[] = [
 ];
 
 describe("PhaseTimelineSummary integration in ProcessDisclosure", () => {
-  test("OCV5-844: completed multi-step turn hides collapsed phase strip and steps icon, while expanded filter bar still filters phases", () => {
-    render(<Harness messages={MULTI_PHASE_MESSAGES} active={false} />);
+  test("OCV5-1076: completed and live multi-step turns never render phase strip, phase filter bar, or left rail indent", () => {
+    const view = render(<Harness messages={MULTI_PHASE_MESSAGES} active={false} />);
 
-    // Completed & collapsed: only the single summary line, no explore/verify phase strip and no process-pane-steps button
+    // Completed & collapsed: only the single summary line
     expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
     expect(screen.queryByTestId("process-pane-steps")).not.toBeInTheDocument();
 
-    // Expanding via toggle shows the full interactive PhaseTimelineFilterBar
+    // Expanding shows chronological steps directly without phase-filter-bar or left margin/padding indent
     fireEvent.click(screen.getByTestId("process-toggle"));
     expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
-    const filterBar = screen.getByTestId("phase-filter-bar");
-    expect(within(filterBar).getByTestId("phase-filter-all")).toHaveAttribute("aria-pressed", "true");
-
-    // Filtering by edit shows the 1 edit step
-    fireEvent.click(screen.getByTestId("phase-filter-edit"));
-    expect(within(filterBar).getByTestId("phase-filter-edit")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("phase-group-header")).toHaveTextContent("代码与产物编辑");
-    const filtered = screen.getByTestId("process-phase-filtered");
-    expect(filtered).toHaveAttribute("data-phase-filter", "edit");
-    expect(within(filtered).getAllByTestId("process-step-row")).toHaveLength(1);
-
-    // Switching filter to explore shows the 2 explore steps
-    fireEvent.click(screen.getByTestId("phase-filter-explore"));
-    expect(screen.getByTestId("process-phase-filtered")).toHaveAttribute("data-phase-filter", "explore");
-    expect(within(screen.getByTestId("process-phase-filtered")).getAllByTestId("process-step-row")).toHaveLength(2);
-
-    // Resetting restores the chronological step view (single-section renders step rows directly without redundant group fold)
-    fireEvent.click(screen.getByTestId("phase-filter-reset"));
+    expect(screen.queryByTestId("phase-filter-bar")).not.toBeInTheDocument();
     expect(screen.queryByTestId("process-phase-filtered")).not.toBeInTheDocument();
     expect(screen.getAllByTestId("process-step-row")).toHaveLength(4);
-  });
 
-  test("OCV5-844: completed single-phase and multi-phase turns both omit collapsed phase strip", () => {
-    const view = render(
-      <Harness
-        active={false}
-        messages={[
-          msg("b1", "tool", { toolName: "Bash", inputJson: { command: "echo 1" }, _completed: true }),
-          msg("b2", "tool", { toolName: "Bash", inputJson: { command: "echo 2" }, _completed: true }),
-          msg("b3", "tool", { toolName: "Bash", inputJson: { command: "echo 3" }, _completed: true }),
-          msg("b4", "tool", { toolName: "Bash", inputJson: { command: "echo 4" }, _completed: true }),
-        ]}
-      />,
-    );
-    expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
+    const stages = screen.getByTestId("process-stages");
+    expect(stages.className).not.toContain("ml-2.5");
+    expect(stages.className).not.toContain("pl-3.5");
+
+    const css = readFileSync(resolve(__dirname, "phaseTimeline.css"), "utf8");
+    expect(css).not.toContain(".oc-codex-rail::before");
     view.unmount();
 
-    render(<Harness messages={MULTI_PHASE_MESSAGES} active={false} />);
-    expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
-  });
-
-  test("running turn manually collapsed still shows compact live phase strip and opens directly into clicked phase filter", () => {
+    // Running turn (collapsed and expanded): also omits phase strip and phase filter bar
     render(<Harness messages={MULTI_PHASE_MESSAGES} active initialOpen={false} />);
-
-    const strip = screen.getByTestId("phase-timeline-strip");
-    expect(within(strip).getByTestId("phase-pill-explore")).toHaveTextContent("探索2");
-    expect(within(strip).getByTestId("phase-pill-edit")).toHaveTextContent("编辑1");
-    expect(within(strip).getByTestId("phase-pill-verify")).toHaveTextContent("验证1");
-    expect(within(strip).getByTestId("phase-metric-files")).toHaveTextContent("改 1 文件");
-    // Must never leak raw arguments or danger color inside disclosure
-    expect(strip.textContent ?? "").not.toMatch(/SECRET_QUERY|secret-flag/);
-    expect(document.querySelector("[data-testid=process-disclosure] .text-danger")).toBeNull();
-
-    // Clicking the edit pill opens disclosure and filters directly to edit steps
-    fireEvent.click(screen.getByTestId("phase-pill-edit"));
-    expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
-
-    const filterBar = screen.getByTestId("phase-filter-bar");
-    expect(within(filterBar).getByTestId("phase-filter-edit")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("phase-group-header")).toHaveTextContent("代码与产物编辑");
-
-    const filtered = screen.getByTestId("process-phase-filtered");
-    expect(filtered).toHaveAttribute("data-phase-filter", "edit");
-    expect(within(filtered).getAllByTestId("process-step-row")).toHaveLength(1);
+    expect(document.querySelector("[data-testid=process-disclosure] .text-danger")).toBeNull();
+    fireEvent.click(screen.getByTestId("process-toggle"));
+    expect(screen.queryByTestId("phase-filter-bar")).not.toBeInTheDocument();
+    expect(screen.getByTestId("process-stages").className).not.toContain("pl-3.5");
   });
 
   test("hides compact strip and filter bar for simple single-step turns", () => {
@@ -136,72 +92,6 @@ describe("PhaseTimelineSummary integration in ProcessDisclosure", () => {
     );
     expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId("process-toggle"));
-    expect(screen.queryByTestId("phase-filter-bar")).not.toBeInTheDocument();
-  });
-
-  test("marks active phase pill during a live running turn and separates running indicator from selected tab", () => {
-    render(
-      <Harness
-        active
-        initialOpen={false}
-        messages={[
-          msg("r1", "tool", { toolName: "Read", inputJson: { file_path: "src/a.ts" }, _completed: true }),
-          msg("r2", "tool", { toolName: "Grep", inputJson: { pattern: "foo" }, _completed: true }),
-          msg("e1", "tool", { toolName: "Edit", inputJson: { file_path: "src/a.ts", old_string: "a", new_string: "b" }, _completed: true }),
-          msg("v1", "tool", { toolName: "Bash", inputJson: { command: "pnpm test" }, _completed: false }),
-        ]}
-      />,
-    );
-    const verifyCrumb = screen.getByTestId("phase-pill-verify");
-    const exploreCrumb = screen.getByTestId("phase-pill-explore");
-    expect(verifyCrumb).toHaveAttribute("data-phase-active", "true");
-    expect(exploreCrumb).toHaveAttribute("data-phase-active", "false");
-    expect(within(verifyCrumb).getByTestId("phase-active-dot-verify")).toHaveClass("oc-phase-active-dot");
-    expect(within(exploreCrumb).queryByTestId("phase-active-dot-explore")).toBeNull();
-
-    // Open disclosure: "全部" is aria-pressed="true", while "验证" is running (data-phase-active="true") with aria-pressed="false"
-    fireEvent.click(screen.getByTestId("process-toggle"));
-    const filterBar = screen.getByTestId("phase-filter-bar");
-    expect(within(filterBar).getByTestId("phase-filter-all")).toHaveAttribute("aria-pressed", "true");
-    const verifyFilter = within(filterBar).getByTestId("phase-filter-verify");
-    expect(verifyFilter).toHaveAttribute("data-phase-active", "true");
-    expect(verifyFilter).toHaveAttribute("aria-pressed", "false");
-    expect(within(verifyFilter).getByTestId("phase-active-dot-verify")).toHaveClass("oc-phase-active-dot");
-    expect(within(filterBar).queryByTestId("phase-active-dot-explore")).toBeNull();
-  });
-
-  test("OCV5-834 / OCV5-844: hides collapsed strip and filter bar for short 2-3 step completed turns, and shows filter bar when clicked from running collapsed strip", () => {
-    const view = render(
-      <Harness
-        active={false}
-        messages={[
-          msg("r1", "tool", { toolName: "Read", inputJson: { file_path: "src/a.ts" }, _completed: true }),
-          msg("v1", "tool", { toolName: "Bash", inputJson: { command: "pnpm test" }, _completed: true }),
-        ]}
-      />,
-    );
-    // Completed short turn: no collapsed strip and no filter bar when opened
-    expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("process-toggle"));
-    expect(screen.queryByTestId("phase-filter-bar")).not.toBeInTheDocument();
-    expect(screen.getAllByTestId("process-step-row")).toHaveLength(2);
-    view.unmount();
-
-    // Running short turn collapsed: clicking a phase crumb opens directly into filter bar so user can reset
-    render(
-      <Harness
-        active
-        initialOpen={false}
-        messages={[
-          msg("r1", "tool", { toolName: "Read", inputJson: { file_path: "src/a.ts" }, _completed: true }),
-          msg("v1", "tool", { toolName: "Bash", inputJson: { command: "pnpm test" }, _completed: false }),
-        ]}
-      />,
-    );
-    fireEvent.click(screen.getByTestId("phase-pill-verify"));
-    expect(screen.getByTestId("phase-filter-bar")).toBeInTheDocument();
-    expect(screen.getByTestId("process-phase-filtered")).toHaveAttribute("data-phase-filter", "verify");
-    fireEvent.click(screen.getByTestId("phase-filter-reset"));
     expect(screen.queryByTestId("phase-filter-bar")).not.toBeInTheDocument();
   });
 

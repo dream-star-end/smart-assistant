@@ -3030,13 +3030,14 @@ describe("OCV5-370 过程摘要上的详情面板入口", () => {
     expect(screen.queryByTestId("process-pane-changes")).not.toBeInTheDocument();
     expect(screen.queryByTestId("process-pane-steps")).not.toBeInTheDocument();
 
-    // 点击完成行展开后，PhaseTimelineFilterBar 仍完整可用
+    // OCV5-1076: 点击完成行展开后不再渲染冗余阶段筛选栏与左侧缩进，直接展示时间线步骤
     fireEvent.click(screen.getByTestId("process-toggle"));
     expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "true");
-    const filterBar = screen.getByTestId("phase-filter-bar");
-    fireEvent.click(within(filterBar).getByTestId("phase-filter-verify"));
-    expect(screen.getByTestId("process-phase-filtered")).toHaveAttribute("data-phase-filter", "verify");
-    expect(within(screen.getByTestId("process-phase-filtered")).getAllByTestId("process-step-row")).toHaveLength(2);
+    expect(screen.queryByTestId("phase-filter-bar")).not.toBeInTheDocument();
+    const stages = screen.getByTestId("process-stages");
+    expect(stages.className).not.toContain("ml-2.5");
+    expect(stages.className).not.toContain("pl-3.5");
+    expect(within(stages).getAllByTestId("process-step-row")).toHaveLength(4);
 
     cleanup();
     // 单阶段历史回合同样不渲染冗余阶段条

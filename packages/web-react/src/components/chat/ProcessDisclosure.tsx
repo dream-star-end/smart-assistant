@@ -54,53 +54,9 @@ export {
   type ToolInput,
 };
 
-type PhaseSummaryModule = typeof import("./PhaseTimelineSummary");
-let loadedPhaseSummary: PhaseSummaryModule | null = null;
-let pendingPhaseSummary: Promise<PhaseSummaryModule> | null = null;
-
-/** 按需预取阶段时间线懒块（不进首屏 modulepreload 闭包，测试可用 loadBeforeAll 同步就绪）。 */
-export function preloadPhaseTimelineSummary(): Promise<PhaseSummaryModule> {
-  if (loadedPhaseSummary) return Promise.resolve(loadedPhaseSummary);
-  if (!pendingPhaseSummary) {
-    pendingPhaseSummary = import("./PhaseTimelineSummary").then(
-      (module) => {
-        loadedPhaseSummary = module;
-        return module;
-      },
-      (error: unknown) => {
-        pendingPhaseSummary = null;
-        throw error;
-      },
-    );
-  }
-  return pendingPhaseSummary;
-}
-
-function LazyPhaseTimelineStrip(props: {
-  messages: readonly ChatMessage[];
-  stepTimings: ReadonlyMap<string, StepTiming>;
-  active: boolean;
-  selectedPhase: PhaseKind | null;
-  hideFileMetric?: boolean;
-  onSelectPhase: (kind: PhaseKind) => void;
-}) {
-  const [Comp, setComp] = useState<PhaseSummaryModule["PhaseTimelineStripFromMessages"] | null>(
-    () => loadedPhaseSummary?.PhaseTimelineStripFromMessages ?? null,
-  );
-  useEffect(() => {
-    if (Comp) return;
-    let alive = true;
-    preloadPhaseTimelineSummary()
-      .then((module) => {
-        if (alive) setComp(() => module.PhaseTimelineStripFromMessages);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [Comp]);
-  if (!Comp) return null;
-  return <Comp {...props} />;
+/** 兼容历史测试预加载入口（OCV5-1076 移除展开态阶段筛选条与收起态阶段胶囊后为空操作）。 */
+export function preloadPhaseTimelineSummary(): Promise<void> {
+  return Promise.resolve();
 }
 /**
  * View-only fold for the main chat. Message ids, tape bytes, and scroll
@@ -1297,8 +1253,6 @@ export function ProcessDisclosure<T>({
   const lastSection = sections.at(-1);
   const lastItem = lastSection?.items.at(-1);
   const lastItemKey = lastItem === undefined ? "" : keyOf(lastItem);
-  const [phaseFilter, setPhaseFilter] = useState<PhaseKind | null>(null);
-  const maybeMultiStep = messages.length >= 2;
 
   return (
     <StepTimingContext.Provider value={stepTimings}>
@@ -1316,10 +1270,7 @@ export function ProcessDisclosure<T>({
         className={shellToggleClass}
         aria-expanded={open}
         data-testid="process-toggle"
-        onClick={() => {
-          if (open) setPhaseFilter(null);
-          setOpen(!open);
-        }}
+        onClick={() => setOpen(!open)}
       >
         <ShellGlyph active={active} outcome={outcome} />
         <span className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden">
@@ -1401,25 +1352,12 @@ export function ProcessDisclosure<T>({
         </button>
       ) : null}
       </div>
-      {active && !open && maybeMultiStep ? (
-        <LazyPhaseTimelineStrip
-          messages={messages}
-          stepTimings={stepTimings}
-          active={active}
-          selectedPhase={phaseFilter}
-          hideFileMetric={Boolean(openPane && changedFiles > 0)}
-          onSelectPhase={(kind) => {
-            setPhaseFilter(kind);
-            setOpen(true);
-          }}
-        />
-      ) : null}
       {/* 收起时不挂任何隐藏水合节点:>1 MiB 定位桩的正文只在展开(本层或阶段详情)后按原规则
           取——尾部直接取,其余进视口 600px 再取。此前收起态也会把首屏尾部的定位桩塞进 1px
           隐藏容器立即下载并整段渲染,看不见却付全部流量与解析成本。 */}
       {(olderSteps || open) ? (
           <div
-            className={open ? "oc-codex-rail oc-reveal relative ml-2.5 mt-1.5 pb-1 pl-3.5" : "oc-rail relative mt-1 space-y-0.5 pb-1"}
+            className={open ? "oc-codex-rail oc-reveal relative mt-1.5 pb-1" : "oc-rail relative mt-1 space-y-0.5 pb-1"}
             data-testid={open ? "process-stages" : "process-older-steps"}
           >
             {olderSteps ? <div className={open ? "pb-1" : "pb-1 pl-9"}>{olderSteps}</div> : null}
@@ -1442,8 +1380,6 @@ export function ProcessDisclosure<T>({
                 messagesOf={messagesOf}
                 onFirstTextPaint={onFirstTextPaint}
                 tokenUsageOf={tokenUsageOf}
-                phaseFilter={phaseFilter}
-                onPhaseFilterChange={setPhaseFilter}
               />
             ) : null}
           </div>

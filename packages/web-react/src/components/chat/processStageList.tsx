@@ -55,12 +55,11 @@ import {
   toolStillRunning,
   workKind,
   workSummary,
-  type PhaseKind,
   type ProcessSection,
   type ToolInput,
 } from "./ProcessDisclosure";
-import { buildPhaseTimeline, classifyMessagePhase } from "./phaseTimeline";
-import { PhaseGroupHeader, PhaseTimelineFilterBar } from "./PhaseTimelineSummary";
+import { classifyMessagePhase } from "./phaseTimeline";
+import "./phaseTimeline.css";
 
 function isDelegateRow(message: ChatMessage): boolean {
   return message.role === "agent-group" || message.role === "delegate-progress";
@@ -443,8 +442,6 @@ export type ProcessStageListProps<T> = {
   messagesOf: (item: T) => ChatMessage[];
   onFirstTextPaint?: CardCallbacks["onFirstTextPaint"];
   tokenUsageOf?: (item: T) => DisplayTokenUsage | undefined;
-  phaseFilter?: PhaseKind | null;
-  onPhaseFilterChange?: (phase: PhaseKind | null) => void;
 };
 
 export function ProcessStageList<T>({
@@ -465,8 +462,6 @@ export function ProcessStageList<T>({
   messagesOf,
   onFirstTextPaint,
   tokenUsageOf,
-  phaseFilter = null,
-  onPhaseFilterChange,
 }: ProcessStageListProps<T>) {
   const narrativeBody = (section: ProcessSection<T>, isLive: boolean) => (
     <div className="space-y-1">
@@ -642,40 +637,8 @@ export function ProcessStageList<T>({
     );
   };
 
-  const allMessages = sections.flatMap((section) => section.messages);
-  const phaseTimeline = buildPhaseTimeline(allMessages, { stepTimings: stepTimings ?? undefined, active });
-  const activePhaseFilter =
-    phaseFilter !== null && phaseTimeline.phases.some((phase) => phase.kind === phaseFilter) ? phaseFilter : null;
-  const filteredPhaseSegment =
-    activePhaseFilter !== null ? phaseTimeline.phases.find((phase) => phase.kind === activePhaseFilter) : undefined;
-  const filteredItems =
-    activePhaseFilter !== null
-      ? sections.flatMap((section) => {
-          if (section.narrative || section.goal) return [];
-          return section.items.filter((item) =>
-            messagesOf(item).some((message) => classifyMessagePhase(message) === activePhaseFilter),
-          );
-        })
-      : null;
-
   return (
-    <>
-            {phaseTimeline.showFilterBar && onPhaseFilterChange ? (
-              <PhaseTimelineFilterBar
-                timeline={phaseTimeline}
-                selectedPhase={activePhaseFilter}
-                onSelectPhase={onPhaseFilterChange}
-              />
-            ) : null}
-            {filteredItems !== null ? (
-              <div data-testid="process-phase-filtered" data-phase-filter={activePhaseFilter}>
-                {filteredPhaseSegment ? <PhaseGroupHeader phase={filteredPhaseSegment} /> : null}
-                <div className="space-y-0.5">
-                  {filteredItems.map((item, idx) => stepRow(item, idx === filteredItems.length - 1))}
-                </div>
-              </div>
-            ) : (
-            <div className="space-y-0.5">
+    <div className="space-y-0.5">
             {sections.map((section, index) => {
               const isLastSection = index === sections.length - 1;
               if (section.card) {
@@ -783,8 +746,6 @@ export function ProcessStageList<T>({
             {waiting && live ? (
               <ProcessWaitTail key="__live-tail" live={live} waitingMs={waitingMs} />
             ) : null}
-            </div>
-            )}
-    </>
+    </div>
   );
 }

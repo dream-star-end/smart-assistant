@@ -154,8 +154,38 @@
   border: 0;
   border-bottom: 1px solid var(--border);
   padding: 9px 14px;
+  line-height: 1.55;
   text-align: left;
   vertical-align: top;
+}
+
+/* OCV5-1076: 多列表格防压碎保护（≥3 列保有可读最小列宽，放不下时由 .markdown-table-region 横滑承载，
+   同时限制单列最大宽度防止超长说明把整表无限拉宽）。 */
+.prose td {
+  max-width: 26rem;
+}
+
+.prose table:has(tr > :nth-child(3)) td {
+  min-width: 5.5rem;
+}
+
+@media (max-width: 639px) {
+  .prose table {
+    font-size: 13.5px;
+  }
+
+  .prose th,
+  .prose td {
+    padding: 8px 10px;
+  }
+
+  .prose td {
+    max-width: 18rem;
+  }
+
+  .prose table:has(tr > :nth-child(3)) td {
+    min-width: 7rem;
+  }
 }
 
 .prose tbody tr {
