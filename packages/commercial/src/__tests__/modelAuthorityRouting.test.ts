@@ -46,7 +46,6 @@ const NOOP_DEPS: PickUpstreamDeps = {
   },
   staticProviderKeys: {
     ark: "ark-key",
-    zai: "zai-key",
     deepseek: "ds-key",
     minimax: "mm-key",
     opencodego: "opencode-go-key",
@@ -162,38 +161,15 @@ describe("selectUpstreamRoute — provider_id 驱动(catalog hint)", () => {
     assert.equal(r.session.upstreamModel, "qwen3.8-max");
   });
 
-  test("zai catalog descriptor 保持 canonical alias，transport 使用 glm-5.3 + Bearer/direct", async () => {
-    const route = selectUpstreamRoute("glm-5.3-zai", {
-      providerId: "zai",
-      upstreamModelId: "glm-5.3",
-    });
-    const r = await pickUpstream(NOOP_DEPS, body("glm-5.3-zai"), route, log);
-    assert.ok(r.ok);
-    assert.equal(r.session.endpoint, "https://api.z.ai/api/anthropic/v1/messages");
-    assert.equal(r.session.upstreamModel, "glm-5.3");
-    assert.equal(r.session.dispatcher, directEgressDispatcher());
-
-    const headers: Record<string, string> = { "anthropic-beta": "strip-me" };
-    const requestBody = {
-      model: "glm-5.3-zai",
-      output_config: { effort: "high", task_budget: { tokens: 1 } },
-      context_management: { edits: [] },
-      service_tier: "auto",
-      thinking: { type: "enabled", budget_tokens: 1024 },
-    } as unknown as Parameters<typeof r.session.applyUpstreamAuth>[1];
-    r.session.applyUpstreamAuth(headers, requestBody, log);
-    assert.equal(headers.authorization, "Bearer zai-key");
-    assert.equal(headers["x-api-key"], undefined);
-    assert.equal(headers["anthropic-beta"], undefined);
-    assert.deepEqual((requestBody as { output_config?: unknown }).output_config, {
-      effort: "high",
-    });
-    assert.equal((requestBody as { context_management?: unknown }).context_management, undefined);
-    assert.equal((requestBody as { service_tier?: unknown }).service_tier, undefined);
-    assert.deepEqual((requestBody as { thinking?: unknown }).thinking, {
-      type: "enabled",
-      budget_tokens: 1024,
-    });
+  test("retired zai catalog descriptor throws UnroutableProviderError (fail-closed)", () => {
+    assert.throws(
+      () =>
+        selectUpstreamRoute("glm-5.3-zai", {
+          providerId: "zai",
+          upstreamModelId: "glm-5.3",
+        }),
+      UnroutableProviderError,
+    );
   });
 
   test("provider_id='anthropic' / null → OAuth 池", () => {
@@ -220,7 +196,6 @@ describe("selectUpstreamRoute — provider_id 驱动(catalog hint)", () => {
     assert.equal(selectUpstreamRoute("deepseek-v4-pro").kind, "static");
     assert.equal(selectUpstreamRoute("glm-5.2").kind, "static");
     assert.equal(selectUpstreamRoute("glm-5.3").kind, "static");
-    assert.equal(selectUpstreamRoute("glm-5.3-zai").kind, "static");
     assert.equal(selectUpstreamRoute("deepseek-v4-flash").kind, "static");
     assert.equal(selectUpstreamRoute("deepseek-v4-flash-opencode-go").kind, "static");
     assert.equal(selectUpstreamRoute("MiniMax-M3").kind, "static");
@@ -282,21 +257,6 @@ describe("能力上限:catalog capability ⊆ provider 机制上限", () => {
     );
     assert.equal(
       checkCapabilityWithinCeiling({ supportsVision: false, supportedEfforts: ["high"] }, ark),
-      null,
-    );
-  });
-
-  test("zai 机制 ceiling = vision=false / efforts=[high,max]", () => {
-    const zai = providerCapabilityCeiling(
-      selectUpstreamRoute("glm-5.3-zai", {
-        providerId: "zai",
-        upstreamModelId: "glm-5.3",
-      }),
-    );
-    assert.equal(zai.supportsVision, false);
-    assert.deepEqual([...(zai.efforts ?? [])], ["high", "max"]);
-    assert.equal(
-      checkCapabilityWithinCeiling({ supportsVision: false, supportedEfforts: ["max"] }, zai),
       null,
     );
   });

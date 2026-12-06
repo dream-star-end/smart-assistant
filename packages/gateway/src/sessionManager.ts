@@ -67,20 +67,10 @@ import { notifyBoxUserStop } from './engine/boxUserStopClient.js'
 import { IdleTurnTimeoutError, runBoxIdleTurn } from './boxIdleTurn.js'
 import { isCcbUserCancellationDiagnostic } from './engine/ccbAdapter.js'
 import './engine/ccbFactory.js'
-import { isBoxGptWebCatalogModel } from './engine/cursorBoxCc.js'
+import { isBoxGptWebCatalogModel } from './engine/cursorBoxCcExec.js'
 import './engine/codexAdapter.js'
 import './engine/grokAdapter.js'
 import { decideEngineCwd } from './engineCwd.js'
-import {
-  cursorSandBoxCcResumeInnerId,
-  cursorSandOfficialCcResumeInnerId,
-  cursorResumeStoreExists,
-  cursorSandResumeInnerId,
-  isCursorSandBoxCcResumeId,
-  isAnyCursorSandResumeId,
-  relocateCursorResumeStore,
-  usableCursorResumeId,
-} from './engine/cursorAdapter.js'
 import './engine/zcodeAdapter.js'
 import './engine/antigravityAdapter.js'
 import './remotePool/registerRemoteDriver.js'

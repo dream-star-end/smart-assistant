@@ -607,12 +607,9 @@ export const commercialConfigSchema = z
      */
     BAILIAN_TOKEN_PLAN_KEY: z.string().trim().min(1).max(512).optional(),
     /**
-     * 智谱国际版 Z.AI GLM Coding Plan key(glm-5.3-zai)。
-     * - Anthropic Messages:https://api.z.ai/api/anthropic/v1/messages
-     * - Authorization Bearer；平台 canonical glm-5.3-zai，上游 literal glm-5.3
-     * - 只存在于 master/egress EnvironmentFile，绝不注入用户容器或写入 git
-     * - 未配置 → 503 ZAI_NOT_CONFIGURED + reject 'zai_config'
-     * - 订阅配额由全部 V5 用户共享，不替换现有 Ark glm-5.3，也不作为默认模型
+     * Hosted ZCode relay upstream key (internalZcodeRelay -> api.z.ai).
+     * Static key provider `zai` (ZAI_CODING_PLAN) is retired; this env var is kept solely for
+     * the ZCode relay handler until ZCode itself is decommissioned.
      */
     ZAI_CODING_PLAN_KEY: z.string().trim().min(1).max(512).optional(),
     /**

@@ -17,7 +17,6 @@ import {
   _resetZcodeRelayRoutesForTests,
   mintZcodeRelayRoute,
 } from "../billing/zcodeRouteContext.js";
-import { STATIC_PROVIDER_META } from "../http/proxy/staticProviderMeta.js";
 import {
   _resetZcodeRelayStreamJournalsForTests,
   ZCODE_OFFICIAL_UPSTREAM,
@@ -69,8 +68,7 @@ async function mintRoute(): Promise<string> {
 }
 
 describe("internal ZCode relay dispatcher", () => {
-  test("zai metadata stays direct and matches the hosted relay singleton", () => {
-    assert.equal(STATIC_PROVIDER_META.zai.egress, "direct");
+  test("hosted relay uses a stable direct egress dispatcher singleton", () => {
     assert.equal(directEgressDispatcher(), directEgressDispatcher());
   });
 

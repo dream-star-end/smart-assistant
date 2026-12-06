@@ -183,7 +183,7 @@ describe('① flag 未开 → 本地路径零变化', () => {
     assert.doesNotThrow(() => assertKnownExplicitDelegateModel(undefined))
     assert.doesNotThrow(() => assertKnownExplicitDelegateModel(''))
     assert.doesNotThrow(() => assertKnownExplicitDelegateModel('grok-build'))
-    assert.doesNotThrow(() => assertKnownExplicitDelegateModel('glm-5.3-zai'))
+    assert.doesNotThrow(() => assertKnownExplicitDelegateModel('glm-5.3'))
     assert.doesNotThrow(() => assertKnownExplicitDelegateModel('cursor-grok-4.6-high-fast'))
     assert.doesNotThrow(() => assertKnownExplicitDelegateModel('cursor-grok-4.6-high'))
     assert.throws(
@@ -772,7 +772,7 @@ describe('④⑤ codex delegate / provider pin 的本地 turn → DELEGATE_CODEX
       const rejected = await runDelegate(gw, 'coding-assistant', {
         goal: 'x',
         sourceAgent: 'main',
-        model: 'glm-5.3-zai',
+        model: 'glm-5.3',
       })
       assert.equal(rejected.status, 400)
       assert.equal(rejected.body.code, 'DELEGATE_MODEL_FAMILY_NOT_ALLOWED')

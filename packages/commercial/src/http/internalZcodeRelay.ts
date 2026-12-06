@@ -344,7 +344,7 @@ export function makeZcodeRelayHandler(deps: {
   identityRepo: ContainerIdentityRepo;
   codingPlanKey: string;
   requestFn?: typeof request;
-  /** Test override. Production uses the same singleton as STATIC_PROVIDER_META.zai. */
+  /** Test override. Production uses directEgressDispatcher() to bypass the global proxy. */
   dispatcher?: Dispatcher;
 }): ZcodeRelayHandler {
   return async (req, res, ctx) => {
@@ -434,7 +434,7 @@ export function makeZcodeRelayHandler(deps: {
       const rawBody = await readLimited(req, 2 * 1024 * 1024);
       const body = forceUpstreamModel(rawBody);
       const anthropicVersion = headerValue(req.headers["anthropic-version"]) ?? ZCODE_ANTHROPIC_VERSION;
-      // Match STATIC_PROVIDER_META.zai.egress="direct": do not inherit the
+      // Force direct egress: do not inherit the
       // process-global EnvHttpProxyAgent (Japanese sing-box). api.z.ai via
       // that proxy ECONNRESETs; empty catch mapped it to 503.
       const dispatcher = deps.dispatcher ?? directEgressDispatcher();

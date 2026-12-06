@@ -64,10 +64,9 @@ export type Api = {
   jsonError: (res: unknown, status: number, code: string, message: string, requestId: string) => void;
   /** egress' model authority gate reject, as /v1/messages serializes it. */
   gateReject: (kind: string, detail: string) => { status: number; code: string; clientMessage: string };
-  /** The box-resident Claude CLI lane (box-claude-*): the gateway runner and its stdio bridge. */
+  /** The box-resident Claude CLI lane (box-claude-*): the gateway runner. */
   boxCli: { runner: (opts: unknown) => { submit: (text: string, requestId: undefined, authority: unknown,
-      turnKey: string) => Promise<void>; updateTurnLease: (lease: string) => Promise<void> };
-    bridge: (opts: unknown) => Promise<number> };
+      turnKey: string) => Promise<void>; updateTurnLease: (lease: string) => Promise<void> } };
   ccbAdapter: (runner: unknown) => { submitTurn: (input: unknown) => { submitted: Promise<void>;
     summary: Promise<{ isError?: boolean } | undefined>; end: () => void }; shutdown: () => Promise<void> };
   fetchIdleProof: (input: { sessionId: string; turnKey: string }) => Promise<{ status: string }>;
@@ -186,7 +185,6 @@ async function load(): Promise<Api> {
   const GATEWAY = join(CANDIDATE, "packages/gateway/src");
   const ccb = await import(pathToFileURL(join(GATEWAY, "engine/ccbAdapter.ts")).href);
   const boxRunner = await import(pathToFileURL(join(GATEWAY, "subprocessRunner.ts")).href);
-  const boxBridge = await import(pathToFileURL(join(GATEWAY, "engine/cursorBoxCcBridge.ts")).href);
   const idleClient = await import(pathToFileURL(join(GATEWAY, "engine/boxIdleProofClient.ts")).href);
   const idleFiles = await import(pathToFileURL(join(GATEWAY, "boxIdleCompact.ts")).href);
   const sessions = await import(pathToFileURL(join(GATEWAY, "sessionManager.ts")).href);
@@ -300,7 +298,7 @@ async function load(): Promise<Api> {
       connect: async () => ({ query: db.query.bind(db), release: () => {} }) }, requestId, uid),
     jsonError: shared.sendJsonError,
     gateReject: (kind: string, detail: string) => new authorityGate.ModelGateReject(kind, detail),
-    boxCli: { runner: (opts) => new boxRunner.SubprocessRunner(opts), bridge: boxBridge.runBoxCcBridge },
+    boxCli: { runner: (opts) => new boxRunner.SubprocessRunner(opts) },
     ccbAdapter: (runner) => new ccb.CcbAdapter({}, runner),
     fetchIdleProof: idleClient.fetchBoxIdleProof,
     finishIdle: (session, source, dir) => sessions.SessionManager.prototype.finishIdleUnderLock.call({}, session, source, dir),
