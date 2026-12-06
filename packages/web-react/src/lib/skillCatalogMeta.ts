@@ -803,8 +803,12 @@ export const SKILL_CATALOG_META: Readonly<Record<string, SkillCatalogEntry>> = {
   },
 };
 
-/** 市场分类英文/中文别名映射至 7 大消费级商店分类。 */
+/** 市场分类英文/中文别名映射至 7 大消费级商店分类（完整覆盖后端 8 个 MARKETPLACE_CATEGORIES）。 */
 const MARKETPLACE_CATEGORY_MAP: Readonly<Record<string, SkillStoreCategory>> = {
+  "daily-tools": "效率工具",
+  "skill-pack": "效率工具",
+  "实用工具": "效率工具",
+  "技能包合集": "效率工具",
   efficiency: "效率工具",
   productivity: "效率工具",
   tools: "效率工具",
@@ -812,6 +816,8 @@ const MARKETPLACE_CATEGORY_MAP: Readonly<Record<string, SkillStoreCategory>> = {
   general: "效率工具",
   "效率工具": "效率工具",
   "效率": "效率工具",
+  "design-creative": "内容创作",
+  "设计创意": "内容创作",
   content: "内容创作",
   creation: "内容创作",
   writing: "内容创作",
@@ -821,6 +827,9 @@ const MARKETPLACE_CATEGORY_MAP: Readonly<Record<string, SkillStoreCategory>> = {
   "内容创作": "内容创作",
   "创作": "内容创作",
   "设计": "内容创作",
+  "data-analysis": "数据分析",
+  "finance-business": "数据分析",
+  "金融商业": "数据分析",
   data: "数据分析",
   analytics: "数据分析",
   finance: "数据分析",
@@ -829,6 +838,8 @@ const MARKETPLACE_CATEGORY_MAP: Readonly<Record<string, SkillStoreCategory>> = {
   "数据分析": "数据分析",
   "数据": "数据分析",
   "商业运营": "数据分析",
+  "coding-dev": "研发编程",
+  "编程开发": "研发编程",
   coding: "研发编程",
   dev: "研发编程",
   development: "研发编程",
@@ -838,6 +849,7 @@ const MARKETPLACE_CATEGORY_MAP: Readonly<Record<string, SkillStoreCategory>> = {
   "研发编程": "研发编程",
   "开发": "研发编程",
   "编程": "研发编程",
+  "research-academic": "科研学术",
   research: "科研学术",
   academic: "科研学术",
   science: "科研学术",
@@ -845,6 +857,7 @@ const MARKETPLACE_CATEGORY_MAP: Readonly<Record<string, SkillStoreCategory>> = {
   "科研学术": "科研学术",
   "科研": "科研学术",
   "学术": "科研学术",
+  "office-docs": "办公文档",
   office: "办公文档",
   document: "办公文档",
   documents: "办公文档",
@@ -1114,7 +1127,7 @@ export function buildCatalogSamplePrompts(
   return [merged[0] ?? base[0], merged[1] ?? base[1], merged[2] ?? base[2]];
 }
 
-/** 计算精选推荐权重（越高越靠前，优先展示常用且核心的技能）。 */
+/** 计算精选推荐权重（越高越靠前；后端显式 featuredRank 1,2,3... 越小越靠前且优先于未设榜技能）。 */
 export function getSkillFeaturedWeight(
   skill: SkillMetaInput & {
     featuredRank?: number | null;
@@ -1125,20 +1138,22 @@ export function getSkillFeaturedWeight(
   },
 ): number {
   const catalog = lookupCatalogEntry(skill);
-  let score = catalog ? catalog.featuredWeight : 40;
-  if (typeof skill.featuredRank === "number" && Number.isFinite(skill.featuredRank)) {
-    score = Math.max(score, 120 - Math.min(skill.featuredRank, 60));
-  }
-  if (skill.official) score += 8;
+  let organicScore = catalog ? catalog.featuredWeight : 40;
+  if (skill.official) organicScore += 8;
   if (typeof skill.useCount30d === "number" && skill.useCount30d > 0) {
-    score += Math.min(25, Math.round(Math.log2(skill.useCount30d + 1) * 5));
+    organicScore += Math.min(25, Math.round(Math.log2(skill.useCount30d + 1) * 5));
   }
   if (typeof skill.users30d === "number" && skill.users30d > 0) {
-    score += Math.min(18, Math.round(Math.log2(skill.users30d + 1) * 4));
+    organicScore += Math.min(18, Math.round(Math.log2(skill.users30d + 1) * 4));
   } else if (typeof skill.installCount === "number" && skill.installCount > 0) {
-    score += Math.min(12, Math.round(Math.log2(skill.installCount + 1) * 3));
+    organicScore += Math.min(12, Math.round(Math.log2(skill.installCount + 1) * 3));
   }
-  return score;
+  if (typeof skill.featuredRank === "number" && Number.isFinite(skill.featuredRank) && skill.featuredRank > 0) {
+    // 显式精选名次（如官方 seed 的 1..26）进入独立高权重分层，确保名次越小越靠前且不被活跃度冲乱；同名次用自然分决胜。
+    const rankClamped = Math.min(skill.featuredRank, 900);
+    return 10000 - rankClamped * 10 + organicScore / 1000;
+  }
+  return organicScore;
 }
 
 /** 一次解析技能全部消费级商店元数据（展示名、摘要、分类、图标、精选权重与示例句）。 */

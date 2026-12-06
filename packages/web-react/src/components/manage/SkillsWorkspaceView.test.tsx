@@ -1,10 +1,12 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { ProjectScopeProvider } from "../../hooks/useProjectScope";
 import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
+import { taskboardApi } from "../../lib/taskboard";
 import type {
   AuthSession,
   MarketplaceCard,
@@ -174,36 +176,105 @@ describe("SkillsWorkspaceView 技能商店首页（参考图 1）", () => {
     expect(onRequireLogin).toHaveBeenCalledTimes(1);
   });
 
-  test("合并去重本地技能与社区市场，渲染「我的技能」入口卡、横向精选行、动态分类胶囊与推荐列表", async () => {
+  test("严格隔离本地私有技能与市场公开技能：商店首页精选/推荐/分类胶囊仅展示市场公开技能，私有技能仅在「我的技能」可见", async () => {
     renderWorkspace();
 
     const mineEntry = await screen.findByTestId("my-skills-entry-card");
     expect(mineEntry).toHaveTextContent("我的技能");
     expect(mineEntry).toHaveTextContent("使用过和我创建的技能");
+    // 「我的技能」包含全部 3 个本地/已装技能（office-suite、weekly-writer、deep-research）
     expect(screen.getByTestId("my-skills-count")).toHaveTextContent("3");
 
-    // 横向精选行 + 推荐区去重（共 5 个唯一技能：3 本地 + 2 新增市场）
-    expect(screen.getByTestId("skills-featured-strip")).toBeInTheDocument();
-    const recList = screen.getByTestId("skills-recommended-list");
-    expect(recList.querySelectorAll("[data-recommended-skill]")).toHaveLength(5);
+    // 横向精选行 + 推荐区仅展示 3 个市场公开技能（deep-research 已装去重 + hubspot-crm + moomoo-grid）
+    const featuredStrip = screen.getByTestId("skills-featured-strip");
+    expect(featuredStrip.querySelectorAll("[data-featured-skill]")).toHaveLength(3);
+    expect(featuredStrip.querySelector('[data-featured-skill="office-suite"]')).toBeNull();
+    expect(featuredStrip.querySelector('[data-featured-skill="weekly-writer"]')).toBeNull();
 
-    // 分类胶囊动态隐藏空类目（本批数据不含「研发编程」和「内容创作」）
+    const recList = screen.getByTestId("skills-recommended-list");
+    expect(recList.querySelectorAll("[data-recommended-skill]")).toHaveLength(3);
+    expect(recList.querySelector('[data-recommended-skill="deep-research"]')).not.toBeNull();
+    expect(recList.querySelector('[data-recommended-skill="hubspot-crm"]')).not.toBeNull();
+    expect(recList.querySelector('[data-recommended-skill="moomoo-grid"]')).not.toBeNull();
+    expect(recList.querySelector('[data-recommended-skill="office-suite"]')).toBeNull();
+    expect(recList.querySelector('[data-recommended-skill="weekly-writer"]')).toBeNull();
+
+    // 已安装的市场技能 deep-research 显示 ✓（data-active="true"），未安装的 hubspot-crm 显示 +
+    expect(within(recList).getByTestId("skill-quick-action-deep-research")).toHaveAttribute("data-active", "true");
+    expect(within(recList).getByTestId("skill-quick-action-hubspot-crm")).not.toHaveAttribute("data-active", "true");
+
+    // 分类胶囊仅来自市场公开技能（私有技能所属的「办公文档」与空类目「研发编程」均不出现）
     const catGroup = screen.getByRole("group", { name: "技能分类筛选" });
     expect(within(catGroup).getByRole("button", { name: "全部" })).toHaveAttribute("aria-pressed", "true");
     expect(within(catGroup).getByRole("button", { name: "数据分析" })).toBeInTheDocument();
+    expect(within(catGroup).getByRole("button", { name: "科研学术" })).toBeInTheDocument();
+    expect(within(catGroup).getByRole("button", { name: "效率工具" })).toBeInTheDocument();
+    expect(within(catGroup).queryByRole("button", { name: "办公文档" })).not.toBeInTheDocument();
     expect(within(catGroup).queryByRole("button", { name: "研发编程" })).not.toBeInTheDocument();
 
     // 切换「数据分析」只剩 moomoo 网格策略
     fireEvent.click(within(catGroup).getByRole("button", { name: "数据分析" }));
     expect(recList.querySelectorAll("[data-recommended-skill]")).toHaveLength(1);
     expect(within(recList).getByText("moomoo 网格策略")).toBeInTheDocument();
+
+    // 首页搜索只搜索商店公开技能，搜私有技能名 weekly-writer 不会命中
+    fireEvent.click(within(catGroup).getByRole("button", { name: "全部" }));
+    vi.spyOn(api, "searchMarketplace").mockResolvedValue({ results: [], method: "all" });
+    const homeSearch = screen.getByRole("searchbox", { name: "搜索技能" });
+    fireEvent.change(homeSearch, { target: { value: "weekly-writer" } });
+    await waitFor(() => {
+      expect(screen.getByText("没有找到匹配的技能")).toBeInTheDocument();
+    });
+
+    // 进入「我的技能」二级页后，私有技能完整可见且二级页搜索仅搜索「我的技能」
+    fireEvent.click(screen.getByTestId("my-skills-entry-card"));
+    const myList = await screen.findByTestId("my-skills-list");
+    expect(myList.querySelectorAll("[data-my-skill-card]")).toHaveLength(3);
+    expect(myList.querySelector('[data-my-skill-card="office-suite"]')).not.toBeNull();
+    expect(myList.querySelector('[data-my-skill-card="weekly-writer"]')).not.toBeNull();
+
+    const mineSearch = screen.getByRole("searchbox", { name: "搜索我的技能" });
+    fireEvent.change(mineSearch, { target: { value: "weekly-writer" } });
+    expect(myList.querySelectorAll("[data-my-skill-card]")).toHaveLength(1);
+    expect(myList.querySelector('[data-my-skill-card="weekly-writer"]')).not.toBeNull();
+
+    // 二级页搜未安装的商店技能 HubSpot 不应命中
+    fireEvent.change(mineSearch, { target: { value: "HubSpot" } });
+    expect(screen.getByText("没有匹配的技能")).toBeInTheDocument();
   });
 
-  test("一键直装零打断：社区未装技能静默安装给主助手，本地停用技能静默启用，绝不弹智能体选择框", async () => {
+  test("一键直装零打断：市场未装技能静默安装给主助手，本地同名副本与已装市场技能正常标示状态，绝不弹智能体选择框", async () => {
+    vi.spyOn(api, "searchMarketplace").mockResolvedValue({
+      results: [
+        ...MARKET_CARDS,
+        {
+          slug: "office-suite",
+          kind: "skill",
+          name: "全能办公套件",
+          description: "官方办公文档套件",
+          tags: ["办公"],
+          category: "office-docs",
+          featuredRank: 2,
+          official: true,
+        },
+      ],
+      method: "all",
+    });
+
     renderWorkspace();
     const recList = await screen.findByTestId("skills-recommended-list");
 
-    // 1. 社区技能 HubSpot 点击 `+` 直接静默安装（默认 ["main"]）
+    // 1. 精选与推荐严格遵循 featuredRank（1: deep-research 排在 2: office-suite 之前）
+    const orderedSlugs = Array.from(recList.querySelectorAll("[data-recommended-skill]")).map((el) =>
+      el.getAttribute("data-recommended-skill"),
+    );
+    expect(orderedSlugs.slice(0, 2)).toEqual(["deep-research", "office-suite"]);
+
+    // 2. 用户本地已有同名已启用副本 office-suite 与已装市场技能 deep-research 在商店均标示 ✓
+    expect(within(recList).getByTestId("skill-quick-action-office-suite")).toHaveAttribute("data-active", "true");
+    expect(within(recList).getByTestId("skill-quick-action-deep-research")).toHaveAttribute("data-active", "true");
+
+    // 3. 市场未装技能 HubSpot 点击 `+` 直接静默安装（默认 ["main"]）
     const hubspotBtn = within(recList).getByTestId("skill-quick-action-hubspot-crm");
     fireEvent.click(hubspotBtn);
     await waitFor(() => {
@@ -211,13 +282,6 @@ describe("SkillsWorkspaceView 技能商店首页（参考图 1）", () => {
       expect(api.installMarketplace).toHaveBeenCalledWith(auth, "ver-hubspot-crm", ["main"]);
     });
     expect(screen.queryByText(/适用智能体/)).not.toBeInTheDocument();
-
-    // 2. 本地停用技能 weekly-writer 点击 `+` 直接启用
-    const writerBtn = within(recList).getByTestId("skill-quick-action-weekly-writer");
-    fireEvent.click(writerBtn);
-    await waitFor(() => {
-      expect(api.updateSkill).toHaveBeenCalledWith(auth, "weekly-writer", { agentIds: ["main"] });
-    });
   });
 
   test("顶栏「新建」下拉支持对话引导创建、发布技能到社区与帮助按钮", async () => {
@@ -240,13 +304,72 @@ describe("SkillsWorkspaceView 技能商店首页（参考图 1）", () => {
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.skills.id);
   });
 
-  test("社区市场为空时仍完整展示本地/平台技能流", async () => {
+  test("商店为空但存在本地技能时，首页展示商店空态提示且「我的技能」入口与引导按钮均可进入管理", async () => {
     vi.spyOn(api, "searchMarketplace").mockResolvedValue({ results: [], method: "all" });
     renderWorkspace();
 
-    const recList = await screen.findByTestId("skills-recommended-list");
-    expect(recList.querySelectorAll("[data-recommended-skill]")).toHaveLength(3);
-    expect(within(recList).getByText("全能办公套件")).toBeInTheDocument();
+    const emptyBox = await screen.findByTestId("skills-store-empty");
+    expect(emptyBox).toHaveTextContent("暂无上架的公开技能");
+    expect(screen.queryByTestId("skills-featured-strip")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("skills-recommended-list")).not.toBeInTheDocument();
+
+    // 顶部「我的技能」入口卡仍正常显示 3 个本地技能并可点击进入
+    expect(screen.getByTestId("my-skills-count")).toHaveTextContent("3");
+    fireEvent.click(screen.getByTestId("skills-store-empty-open-mine"));
+
+    expect(await screen.findByRole("heading", { name: "我的技能" })).toBeInTheDocument();
+    const myList = await screen.findByTestId("my-skills-list");
+    expect(myList.querySelectorAll("[data-my-skill-card]")).toHaveLength(3);
+    expect(within(myList).getByText("全能办公套件")).toBeInTheDocument();
+
+    // 返回首页后点击顶部「我的技能」卡片同样可进入
+    fireEvent.click(screen.getByRole("button", { name: "返回技能商店" }));
+    expect(await screen.findByTestId("skills-store-empty")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("my-skills-entry-card"));
+    expect(await screen.findByTestId("my-skills-list")).toBeInTheDocument();
+  });
+
+  test("即便处于活跃工作项目作用域，技能首页也不再渲染 ProjectSkillOverlay（已收口至项目设置弹窗）", async () => {
+    window.history.replaceState({}, "", "/?project=wp_active_1");
+    const listProjectsSpy = vi.spyOn(taskboardApi, "listProjects").mockResolvedValue([
+      {
+        id: "wp_active_1",
+        key: "OC",
+        name: "测试工作项目",
+        description: null,
+        workspace: null,
+        labels: [],
+        archivedAt: null,
+        createdAt: 1754006400000,
+        updatedAt: 1754006400000,
+      },
+    ]);
+    const getContextSpy = vi.spyOn(taskboardApi, "getProjectContext").mockResolvedValue({
+      version: 1,
+      instructions: null,
+      skillOverlay: ["office-suite"],
+    } as never);
+
+    try {
+      render(
+        <ToastProvider>
+          <TooltipProvider>
+            <ProjectScopeProvider auth={auth} chatProjects={[]} userId="u1">
+              <SkillsWorkspaceView auth={auth} />
+            </ProjectScopeProvider>
+          </TooltipProvider>
+        </ToastProvider>,
+      );
+
+      await screen.findByTestId("skills-recommended-list");
+      await waitFor(() => expect(listProjectsSpy).toHaveBeenCalled());
+
+      expect(screen.queryByTestId("project-skill-overlay")).not.toBeInTheDocument();
+      expect(screen.queryByText("项目专属技能")).not.toBeInTheDocument();
+      expect(getContextSpy).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState({}, "", "/");
+    }
   });
 });
 

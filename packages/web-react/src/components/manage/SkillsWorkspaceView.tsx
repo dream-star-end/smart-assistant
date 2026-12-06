@@ -63,7 +63,6 @@ import {
   useConfirm,
   useToast,
 } from "../ui";
-import { ProjectSkillOverlay } from "./ProjectSkillOverlay";
 import {
   SkillAppIcon,
   SkillDetailModal,
@@ -550,9 +549,9 @@ export function SkillsWorkspaceView({
     [myItems],
   );
 
-  // 商店展示列表：剔除已下架/已撤销的孤立安装记录（仅保留在「我的技能」中警示并引导卸载）
+  // 商店展示列表：严格过滤为市场公开技能（剔除用户本地私有技能与已下架/已撤销条目，后者仅保留在「我的技能」中管理）
   const storeItems = useMemo(
-    () => allItems.filter((item) => !item.isRemovedFromStore),
+    () => allItems.filter((item) => item.marketplaceCard !== null && !item.isRemovedFromStore),
     [allItems],
   );
 
@@ -1600,9 +1599,6 @@ export function SkillsWorkspaceView({
             </span>
           </button>
 
-          {/* 工作项目作用域下展示折叠式「项目专属技能」管理区（非工作作用域自动不渲染） */}
-          <ProjectSkillOverlay auth={auth} agents={agents} className="mx-0 mb-0" />
-
           {loading ? (
             <div className="space-y-5">
               <div className="flex gap-3 overflow-hidden">
@@ -1622,16 +1618,37 @@ export function SkillsWorkspaceView({
                 ))}
               </div>
             </div>
-          ) : allItems.length === 0 && !error ? (
-            <div className="oc-skill-store-card py-8">
+          ) : storeItems.length === 0 && !normalizedQuery && !searchingMarket && !error ? (
+            <div data-testid="skills-store-empty" className="oc-skill-store-card py-8">
               <EmptyState
                 icon={Sparkles}
-                title="技能库正在准备中"
-                hint="你可以在对话里把常用工作流沉淀成专属技能，或者立即从零新建一个。"
+                title="暂无上架的公开技能"
+                hint={
+                  myItems.length > 0
+                    ? "技能商店当前还没有公开上架的技能；你可以先前往「我的技能」管理本地技能，或创建新的专属技能。"
+                    : "技能商店当前还没有公开上架的技能；你可以在对话里把常用工作流沉淀成专属技能，或立即从零新建一个。"
+                }
                 action={
                   <div className="flex flex-wrap items-center gap-2">
+                    {myItems.length > 0 && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        data-testid="skills-store-empty-open-mine"
+                        onClick={() => {
+                          setSearch("");
+                          setSubView("mine");
+                        }}
+                      >
+                        查看我的技能
+                      </Button>
+                    )}
                     {onAskInChat && (
-                      <Button variant="primary" size="sm" onClick={() => onAskInChat(CHAT_CREATE_TEMPLATES.skill)}>
+                      <Button
+                        variant={myItems.length > 0 ? "secondary" : "primary"}
+                        size="sm"
+                        onClick={() => onAskInChat(CHAT_CREATE_TEMPLATES.skill)}
+                      >
                         <MessageSquarePlus size={14} aria-hidden="true" /> 对话引导创建
                       </Button>
                     )}

@@ -75,17 +75,68 @@ describe("skillCatalogMeta", () => {
     expect(new Set(prompts).size).toBe(3);
   });
 
-  test("精选权重综合目录权重、官方标记、featuredRank 与活跃度信号", () => {
-    const hotOfficial = getSkillFeaturedWeight({
+  test("完整映射后端 8 个 MARKETPLACE_CATEGORIES 到前端 7 个消费级商店分类", () => {
+    const cases: Array<[string, string]> = [
+      ["office-docs", "办公文档"],
+      ["data-analysis", "数据分析"],
+      ["coding-dev", "研发编程"],
+      ["research-academic", "科研学术"],
+      ["design-creative", "内容创作"],
+      ["finance-business", "数据分析"],
+      ["daily-tools", "效率工具"],
+      ["skill-pack", "效率工具"],
+    ];
+    for (const [backendCategory, expectedStoreCategory] of cases) {
+      const resolved = resolveSkillCatalogMeta({
+        slug: `unknown-${backendCategory}`,
+        name: `通用技能 ${backendCategory}`,
+        description: "用于验证分类映射的通用技能",
+        category: backendCategory,
+        tags: [],
+      });
+      expect(resolved.category).toBe(expectedStoreCategory);
+      expect(SKILL_STORE_CATEGORIES).toContain(resolved.category);
+    }
+  });
+
+  test("精选权重综合目录权重、官方标记、featuredRank 与活跃度信号，且 featuredRank 1..26 严格按升序排在最前", () => {
+    const hotOfficialUnranked = getSkillFeaturedWeight({
       name: "office-suite",
       official: true,
       useCount30d: 80,
+      users30d: 50,
     });
     const plain = getSkillFeaturedWeight({ name: "random-helper" });
-    const ranked = getSkillFeaturedWeight({ name: "ranked-card", featuredRank: 1 });
+    const rank1 = getSkillFeaturedWeight({ name: "rank-1-skill", featuredRank: 1 });
+    const rank2Hot = getSkillFeaturedWeight({
+      name: "office-suite",
+      featuredRank: 2,
+      official: true,
+      useCount30d: 500,
+      users30d: 200,
+    });
+    const rank26 = getSkillFeaturedWeight({ name: "rank-26-skill", featuredRank: 26 });
+    const rank5Plain = getSkillFeaturedWeight({ name: "rank-5-a", featuredRank: 5 });
+    const rank5Official = getSkillFeaturedWeight({
+      name: "rank-5-b",
+      featuredRank: 5,
+      official: true,
+      installCount: 40,
+    });
 
-    expect(hotOfficial).toBeGreaterThan(plain);
-    expect(ranked).toBeGreaterThan(plain);
+    expect(hotOfficialUnranked).toBeGreaterThan(plain);
+    expect(rank1).toBeGreaterThan(rank2Hot);
+    expect(rank2Hot).toBeGreaterThan(rank26);
+    expect(rank26).toBeGreaterThan(hotOfficialUnranked);
+    expect(rank5Official).toBeGreaterThan(rank5Plain);
+
+    // 验证 1..26 全序列严格单调递减
+    const scores = Array.from({ length: 26 }, (_, idx) =>
+      getSkillFeaturedWeight({ name: `seed-skill-${idx + 1}`, featuredRank: idx + 1, official: true }),
+    );
+    for (let i = 1; i < scores.length; i += 1) {
+      expect(scores[i - 1]!).toBeGreaterThan(scores[i]!);
+    }
   });
 
   test("marketplaceCardToMetaInput 正确透传市场卡片元数据", () => {
