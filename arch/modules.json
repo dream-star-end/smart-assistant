@@ -1331,6 +1331,7 @@
     "packages/web-react/src/components/SettingsCenter.tsx",
     "packages/web-react/src/components/payment/**",
     "packages/web-react/src/components/ChangelogDialog.tsx",
+    "packages/web-react/src/components/ChangelogLightbox.tsx",
     "packages/web-react/src/components/AuthGate.tsx",
     "packages/web-react/src/components/AgentGate.tsx",
     "packages/web-react/src/components/AccountSwitchNotice.tsx",
