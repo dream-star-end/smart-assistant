@@ -23,14 +23,14 @@ const EXPECTED_NAMES: readonly SolarIconName[] = [
   "recent",
 ];
 
-describe("SolarIcons (OCV5-1086)", () => {
+describe("SolarIcons (OCV5-1092 fine-line)", () => {
   it("exposes all 15 P0 Solar icon names", () => {
     expect([...SOLAR_ICON_NAMES].sort()).toEqual([...EXPECTED_NAMES].sort());
     expect(SOLAR_ICON_NAMES).toHaveLength(15);
   });
 
   it.each(EXPECTED_NAMES)(
-    "renders valid duotone svg with semantic classes and aria-hidden for %s",
+    "renders crisp fine-line stroke svg with semantic classes and aria-hidden for %s",
     (name) => {
       const { container } = render(<SolarIcon name={name} />);
       const svg = container.querySelector("svg");
@@ -39,30 +39,31 @@ describe("SolarIcons (OCV5-1086)", () => {
       expect(svg).toHaveAttribute("aria-hidden", "true");
       expect(svg).toHaveAttribute("width", "16");
       expect(svg).toHaveAttribute("height", "16");
+      expect(svg).toHaveAttribute("viewBox", "0 0 24 24");
+      expect(svg).toHaveAttribute("fill", "none");
+      expect(svg).toHaveAttribute("stroke", "currentColor");
+      expect(Number(svg!.getAttribute("stroke-width"))).toBeGreaterThan(0);
       expect(svg).toHaveClass("oc-solar-icon", `oc-solar-${name}`, "shrink-0");
 
-      const paths = Array.from(svg!.querySelectorAll("path"));
-      expect(paths.length).toBeGreaterThanOrEqual(2);
-      const hasDuotoneLayer = paths.some((p) => p.getAttribute("opacity") === "0.5");
-      const hasSolidLayer = paths.some((p) => p.getAttribute("opacity") === null);
-      expect(hasDuotoneLayer).toBe(true);
-      expect(hasSolidLayer).toBe(true);
-
-      for (const path of paths) {
-        expect(path).toHaveAttribute("fill", "currentColor");
-        expect(path.getAttribute("d")?.trim().length).toBeGreaterThan(0);
+      const primitives = Array.from(svg!.querySelectorAll("path, circle, rect, line, polyline, polygon"));
+      expect(primitives.length).toBeGreaterThanOrEqual(2);
+      for (const node of primitives) {
+        expect(node.getAttribute("opacity")).not.toBe("0.5");
+        expect(node.getAttribute("fill")).not.toBe("currentColor");
       }
       expect(container.innerHTML).not.toMatch(/#[0-9a-f]{3,6}/i);
     },
   );
 
-  it("supports tone='inherit' without semantic color class while preserving duotone layers", () => {
+  it("supports tone='inherit' without semantic color class while preserving fine-line stroke", () => {
     const { container } = render(<SolarIcon name="swarm" size={14} tone="inherit" className="custom-cls" />);
     const svg = container.querySelector("svg");
     expect(svg).not.toBeNull();
     expect(svg).toHaveAttribute("data-solar-icon", "swarm");
     expect(svg).toHaveAttribute("width", "14");
     expect(svg).toHaveAttribute("height", "14");
+    expect(svg).toHaveAttribute("fill", "none");
+    expect(svg).toHaveAttribute("stroke", "currentColor");
     expect(svg).toHaveClass("oc-solar-icon", "shrink-0", "custom-cls");
     expect(svg).not.toHaveClass("oc-solar-swarm");
   });

@@ -8,7 +8,7 @@ import type { ChatMessage } from "../lib/chat/model";
 import { canonicalTaskContinuationError, manualTaskContinuationSource } from "../lib/chat/manualTaskContinuation";
 import { MessageListSkeleton, PartialHistorySkeleton } from "./chat/HistorySkeleton";
 import { preloadPhaseTimelineSummary, turnOutcome, workSummary } from "./chat/ProcessDisclosure";
-import { resolveToolSolarKind } from "./chat/ProcessSolarIcons";
+import { ProcessSolarIcon, resolveToolSolarKind, type ProcessSolarIconName } from "./chat/ProcessSolarIcons";
 import { collectPaneSteps } from "./chat/workPane";
 import { MessageList } from "./MessageRenderer";
 import { ArtifactInspectContext } from "./tool/context";
@@ -3866,8 +3866,19 @@ test("OCV5-1015: 非挂起错误后恢复子轮已开始跑工具时，旧错误
   expect(screen.queryByTestId("assistant-actions")).toBeNull();
 });
 
-describe("OCV5-1086: 响应过程步骤条 Solar 柔彩双色图标升级", () => {
-  test("外壳 ShellGlyph 四态（running / done / stopped / failed）渲染对应 Solar 柔彩双色图标且零硬编码色值", () => {
+describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标", () => {
+  test("外壳 ShellGlyph 四态（running / done / stopped / failed）渲染极简细线 SVG 且零糊块、零硬编码色值", () => {
+    const expectFineLineShellSvg = (svg: Element | null, state: string) => {
+      expect(svg).not.toBeNull();
+      expect(svg?.getAttribute("fill")).toBe("none");
+      expect(svg?.getAttribute("stroke")).toBe("currentColor");
+      expect(svg?.getAttribute("class") ?? "").toContain("oc-shell-solar-icon");
+      expect(svg?.getAttribute("class") ?? "").toContain(`oc-shell-solar-${state}`);
+      expect(svg?.querySelector('[opacity="0.5"]')).toBeNull();
+      expect(svg?.querySelector('[fill="currentColor"]')).toBeNull();
+      expect(svg?.innerHTML ?? "").not.toMatch(/#[0-9a-f]{3,6}/i);
+    };
+
     // 1) 运行态 running
     renderList(
       [
@@ -3883,11 +3894,9 @@ describe("OCV5-1086: 响应过程步骤条 Solar 柔彩双色图标升级", () =
     );
     const liveGlyph = screen.getByTestId("process-glyph-live");
     const liveSvg = liveGlyph.querySelector('svg[data-solar-shell="running"]');
-    expect(liveSvg).not.toBeNull();
-    expect(liveSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-icon");
-    expect(liveSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-running");
-    expect(liveSvg?.querySelector('path[opacity="0.5"]')).not.toBeNull();
-    expect(liveSvg?.innerHTML ?? "").not.toMatch(/#[0-9a-f]{3,6}/i);
+    expectFineLineShellSvg(liveSvg, "running");
+    expect(liveSvg?.querySelector('circle[opacity="0.2"]')).not.toBeNull();
+    expect(liveSvg?.querySelector("path")).not.toBeNull();
     cleanup();
 
     // 2) 完成态 done
@@ -3904,10 +3913,7 @@ describe("OCV5-1086: 响应过程步骤条 Solar 柔彩双色图标升级", () =
     ]);
     const doneGlyph = screen.getByTestId("process-glyph-done");
     expect(doneGlyph).toHaveAttribute("data-outcome", "done");
-    const doneSvg = doneGlyph.querySelector('svg[data-solar-shell="done"]');
-    expect(doneSvg).not.toBeNull();
-    expect(doneSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-done");
-    expect(doneSvg?.querySelector('path[opacity="0.5"]')).not.toBeNull();
+    expectFineLineShellSvg(doneGlyph.querySelector('svg[data-solar-shell="done"]'), "done");
     cleanup();
 
     // 3) 停止态 stopped
@@ -3928,9 +3934,7 @@ describe("OCV5-1086: 响应过程步骤条 Solar 柔彩双色图标升级", () =
     ]);
     const stoppedGlyph = screen.getByTestId("process-glyph-done");
     expect(stoppedGlyph).toHaveAttribute("data-outcome", "stopped");
-    const stoppedSvg = stoppedGlyph.querySelector('svg[data-solar-shell="stopped"]');
-    expect(stoppedSvg).not.toBeNull();
-    expect(stoppedSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-stopped");
+    expectFineLineShellSvg(stoppedGlyph.querySelector('svg[data-solar-shell="stopped"]'), "stopped");
     cleanup();
 
     // 4) 失败态 failed
@@ -3951,12 +3955,10 @@ describe("OCV5-1086: 响应过程步骤条 Solar 柔彩双色图标升级", () =
     ]);
     const failedGlyph = screen.getByTestId("process-glyph-done");
     expect(failedGlyph).toHaveAttribute("data-outcome", "failed");
-    const failedSvg = failedGlyph.querySelector('svg[data-solar-shell="failed"]');
-    expect(failedSvg).not.toBeNull();
-    expect(failedSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-failed");
+    expectFineLineShellSvg(failedGlyph.querySelector('svg[data-solar-shell="failed"]'), "failed");
   });
 
-  test("展开后步骤行、探索聚簇、准备工作行按语义渲染对应 Solar 柔彩双色图标", () => {
+  test("展开后步骤行、探索聚簇、准备工作行按语义渲染极简细线图标且无彩虹色类", () => {
     renderList([
       row("u-steps", "user", "帮我重构并验证", { status: "replied" }),
       row("think-1", "thinking", "先盘点结构", { _clientMessageId: "u-steps" }),
@@ -4022,23 +4024,22 @@ describe("OCV5-1086: 响应过程步骤条 Solar 柔彩双色图标升级", () =
 
     fireEvent.click(screen.getByTestId("process-toggle"));
 
-    // 探索聚簇使用 search Solar 图标
+    // 探索聚簇使用 search 细线图标
     const cluster = screen.getByTestId("process-explore-cluster");
     const clusterNode = within(cluster).getByTestId("process-step-node");
     expect(clusterNode).toHaveAttribute("data-solar-step", "search");
     expect(clusterNode).toHaveAttribute("data-tone", "idle");
     expect(clusterNode.querySelector('svg[data-solar-step="search"].oc-step-solar-search')).not.toBeNull();
 
-    // 准备工作折叠使用 tool Solar 图标
+    // 准备工作折叠使用 tool 细线图标
     const prep = screen.getByTestId("process-prep");
     const prepNode = within(prep).getByTestId("process-step-node");
     expect(prepNode).toHaveAttribute("data-solar-step", "tool");
     expect(prepNode.querySelector('svg[data-solar-step="tool"].oc-step-solar-tool')).not.toBeNull();
 
-    // 各类步骤节点具备对应语义 data-solar-step
-    const stepKinds = screen
-      .getAllByTestId("process-step-node")
-      .map((node) => node.getAttribute("data-solar-step"));
+    // 各类步骤节点具备对应语义 data-solar-step，且均为极简细线 SVG（无 opacity 0.5 糊块与彩虹类）
+    const stepNodes = screen.getAllByTestId("process-step-node");
+    const stepKinds = stepNodes.map((node) => node.getAttribute("data-solar-step"));
     expect(stepKinds).toContain("thinking");
     expect(stepKinds).toContain("edit");
     expect(stepKinds).toContain("command");
@@ -4046,9 +4047,20 @@ describe("OCV5-1086: 响应过程步骤条 Solar 柔彩双色图标升级", () =
     expect(stepKinds).toContain("media");
     expect(stepKinds).toContain("search");
     expect(stepKinds).toContain("tool");
+
+    for (const node of stepNodes) {
+      const svg = node.querySelector("svg[data-solar-step]");
+      expect(svg).not.toBeNull();
+      expect(svg?.getAttribute("fill")).toBe("none");
+      expect(svg?.getAttribute("stroke")).toBe("currentColor");
+      expect(svg?.getAttribute("class") ?? "").not.toMatch(/\boc-solar-/);
+      expect(svg?.querySelector('[opacity="0.5"]')).toBeNull();
+      expect(svg?.querySelector('[fill="currentColor"]')).toBeNull();
+      expect(svg?.innerHTML ?? "").not.toMatch(/#[0-9a-f]{3,6}/i);
+    }
   });
 
-  test("等待尾行（等待模型响应 → thinking，蜂群等待 → swarm）渲染带 live 动效的 Solar 图标", () => {
+  test("等待尾行（等待模型响应 → thinking，蜂群等待 → swarm）渲染带 live 动效的极简细线图标", () => {
     const T0 = 1_700_000_100_000;
     const u = row("u-wait", "user", "执行并汇总", { status: "sent", ts: T0 - 30_000 });
     const mid = row("m-wait", "assistant", "正在核对", { _clientMessageId: u.id, ts: T0 - 10_000 });
@@ -4074,7 +4086,11 @@ describe("OCV5-1086: 响应过程步骤条 Solar 柔彩双色图标升级", () =
       expect(waitNode).toHaveAttribute("data-tone", "live");
       expect(waitNode).toHaveAttribute("data-solar-step", "thinking");
       expect(waitNode.className).toContain("oc-codex-icon-live");
-      expect(waitNode.querySelector('svg[data-solar-step="thinking"].oc-step-solar-thinking')).not.toBeNull();
+      const thinkSvg = waitNode.querySelector('svg[data-solar-step="thinking"].oc-step-solar-thinking');
+      expect(thinkSvg).not.toBeNull();
+      expect(thinkSvg?.getAttribute("fill")).toBe("none");
+      expect(thinkSvg?.getAttribute("stroke")).toBe("currentColor");
+      expect(thinkSvg?.querySelector('[opacity="0.5"]')).toBeNull();
       cleanup();
 
       // 2) 蜂群等待 -> swarm + tone="live"
@@ -4121,9 +4137,58 @@ describe("OCV5-1086: 响应过程步骤条 Solar 柔彩双色图标升级", () =
       expect(swarmNode).toHaveAttribute("data-tone", "live");
       expect(swarmNode).toHaveAttribute("data-solar-step", "swarm");
       expect(swarmNode.className).toContain("oc-codex-icon-live");
-      expect(swarmNode.querySelector('svg[data-solar-step="swarm"].oc-step-solar-swarm')).not.toBeNull();
+      const swarmSvg = swarmNode.querySelector('svg[data-solar-step="swarm"].oc-step-solar-swarm');
+      expect(swarmSvg).not.toBeNull();
+      expect(swarmSvg?.getAttribute("fill")).toBe("none");
+      expect(swarmSvg?.getAttribute("stroke")).toBe("currentColor");
+      expect(swarmSvg?.querySelectorAll("circle")).toHaveLength(4);
+      expect(swarmSvg?.querySelector('[opacity="0.5"]')).toBeNull();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  test("18 类 ProcessSolarIcon 全覆盖渲染极简细线 SVG（无 opacity 0.5 糊块与硬编码色）", () => {
+    const ALL_STEP_KINDS: readonly ProcessSolarIconName[] = [
+      "tool",
+      "thinking",
+      "swarm",
+      "command",
+      "read",
+      "edit",
+      "search",
+      "web",
+      "plan",
+      "goal",
+      "subtask",
+      "question",
+      "permission",
+      "warning",
+      "media",
+      "memory",
+      "plugin",
+      "skill",
+    ];
+    const { container } = render(
+      <div>
+        {ALL_STEP_KINDS.map((kind) => (
+          <ProcessSolarIcon key={kind} name={kind} />
+        ))}
+      </div>,
+    );
+    const svgs = container.querySelectorAll("svg[data-solar-step]");
+    expect(svgs).toHaveLength(18);
+    for (const kind of ALL_STEP_KINDS) {
+      const svg = container.querySelector(`svg[data-solar-step="${kind}"]`);
+      expect(svg).not.toBeNull();
+      expect(svg?.getAttribute("fill")).toBe("none");
+      expect(svg?.getAttribute("stroke")).toBe("currentColor");
+      expect(svg?.getAttribute("stroke-width")).toBe("1.55");
+      expect(svg?.getAttribute("class") ?? "").toContain(`oc-step-solar-${kind}`);
+      expect(svg?.getAttribute("class") ?? "").not.toMatch(/\boc-solar-/);
+      expect(svg?.querySelector('[opacity="0.5"]')).toBeNull();
+      expect(svg?.querySelector('[fill="currentColor"]')).toBeNull();
+      expect(svg?.innerHTML ?? "").not.toMatch(/#[0-9a-f]{3,6}/i);
     }
   });
 

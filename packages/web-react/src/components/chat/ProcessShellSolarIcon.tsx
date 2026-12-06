@@ -1,39 +1,59 @@
 import type { JSX } from "react";
 import { cn } from "../../lib/utils";
-import { SOLAR_CIRCLE_BG, SolarDuotoneSvg, type SolarDuotoneSpec } from "../ui/SolarIcons";
 
 /**
- * 响应过程外壳状态专用 Solar Bold Duotone 柔彩双色矢量图标（来源：Iconify Solar Icons, CC BY 4.0）。
- * 极轻量首屏组件，仅包含 4 枚外壳状态图标；颜色与呼吸动效由 src/styles.css 中的
- * `.oc-shell-solar-*` 语义类统一控制（浅/深双主题自适应，组件内零硬编码色值）。
+ * 响应过程外壳状态专用极简细线矢量图标（Claude / Linear / Codex 质感）。
+ * 极轻量首屏组件，零外部图标库依赖，仅包含 4 枚外壳状态图标；
+ * 颜色与旋转动效由 src/styles.css 中的 `.oc-shell-solar-*` 语义类统一控制（零硬编码色值）。
  */
 export type ProcessShellSolarIconName = "running" | "done" | "stopped" | "failed";
 
-const SHELL_SOLAR_PATHS: Record<ProcessShellSolarIconName, SolarDuotoneSpec> = {
-  running: ["M12 7.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 1 0 0-9Z", SOLAR_CIRCLE_BG],
-  done: ["M16 9a.7.7 0 0 1 0 1l-5 5a.7.7 0 0 1-1 0l-2-2a.7.7 0 1 1 1-1l1.5 1.4L15 9a.7.7 0 0 1 1 0Z", SOLAR_CIRCLE_BG],
-  stopped: ["M8 10a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2v-4Z", SOLAR_CIRCLE_BG],
-  failed: [
-    "M12 7.3a.8.8 0 0 1 .8.7v5a.8.8 0 0 1-1.6 0V8a.8.8 0 0 1 .8-.7Zm0 7.7a1 1 0 1 1 0 2 1 1 0 1 1 0-2Z",
-    "M10.5 4.2a1.7 1.7 0 0 1 3 0l8 13.8A1.7 1.7 0 0 1 20 20.5H4a1.7 1.7 0 0 1-1.5-2.5l8-13.8Z",
-  ],
-};
-
 export function ProcessShellSolarIcon({
   name,
-  size = 16,
+  size = 15,
   className,
 }: {
   name: ProcessShellSolarIconName;
   size?: number;
   className?: string;
 }): JSX.Element {
+  const strokeWidth = name === "running" ? 1.75 : 1.65;
   return (
-    <SolarDuotoneSvg
-      spec={SHELL_SOLAR_PATHS[name]}
-      size={size}
-      shellName={name}
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      data-solar-shell={name}
       className={cn("oc-shell-solar-icon shrink-0", `oc-shell-solar-${name}`, className)}
-    />
+    >
+      {name === "running" ? (
+        <>
+          <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="1.75" opacity="0.2" />
+          <path d="M12 3.5a8.5 8.5 0 0 1 8.5 8.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+        </>
+      ) : name === "done" ? (
+        <>
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M8.5 12.2l2.4 2.4 4.8-5.1" />
+        </>
+      ) : name === "stopped" ? (
+        <>
+          <circle cx="12" cy="12" r="8.5" />
+          <rect x="9" y="9" width="6" height="6" rx="1" />
+        </>
+      ) : (
+        <>
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M12 8.2v4.3" />
+          <path d="M12 15.6h.01" />
+        </>
+      )}
+    </svg>
   );
 }
