@@ -1471,4 +1471,27 @@ describe("LibraryWorkspaceView", () => {
     expect(openLink).toHaveAttribute("rel", "noopener noreferrer");
     expect(openLink).toHaveTextContent("在新窗口打开");
   });
+
+  test("OCV5-1097: toolbar controls wrap within mobile viewport without shrink-0 horizontal overflow", async () => {
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+
+    const controls = screen.getByTestId("library-toolbar-controls");
+    expect(controls.className).toContain("flex-wrap");
+    expect(controls.className).toContain("min-w-0");
+    expect(controls.className).toContain("max-w-full");
+    expect(controls.className.split(/\s+/)).not.toContain("shrink-0");
+
+    const dropzone = screen.getByTestId("library-dropzone");
+    expect(dropzone.className).toContain("min-w-0");
+    expect(dropzone.className).toContain("w-full");
+
+    const listRow = screen.getAllByTestId("library-list-row")[0]!;
+    expect(listRow.className).toContain("min-w-0");
+  });
 });

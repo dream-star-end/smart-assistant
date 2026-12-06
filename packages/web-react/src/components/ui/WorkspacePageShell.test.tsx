@@ -87,4 +87,21 @@ describe("WorkspacePageShell 统一「返回对话」出口（A-P1-3）", () => 
     );
     expect(screen.queryByTestId("workspace-back-to-chat")).toBeNull();
   });
+
+  it("纵向滚动容器包含 overflow-x-hidden 与 min-w-0，防止移动端整页横向拖动（OCV5-1097）", () => {
+    render(
+      <WorkspacePageShell data-testid="shell-overflow-check" title="资料库">
+        <div data-testid="shell-body-child">主体内容</div>
+      </WorkspacePageShell>,
+    );
+
+    const root = screen.getByTestId("shell-overflow-check");
+    expect(root.className).toContain("min-w-0");
+    const bodyChild = screen.getByTestId("shell-body-child");
+    const canvas = bodyChild.parentElement!;
+    expect(canvas.className).toContain("min-w-0");
+    const scroller = canvas.parentElement!;
+    expect(scroller.className).toContain("overflow-y-auto");
+    expect(scroller.className).toContain("overflow-x-hidden");
+  });
 });

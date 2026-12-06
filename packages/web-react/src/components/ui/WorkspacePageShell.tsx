@@ -54,9 +54,9 @@ function hasEmbeddedBackControl(node: ReactNode, depth = 0): boolean {
 export type WorkspaceCanvasWidth = "wide" | "reading" | "narrow" | "full";
 
 const CANVAS_WIDTH_CLASS: Record<Exclude<WorkspaceCanvasWidth, "full">, string> = {
-  wide: "mx-auto flex w-full max-w-[1080px] flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6",
-  reading: "mx-auto flex w-full max-w-[960px] flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6",
-  narrow: "mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6",
+  wide: "mx-auto flex min-w-0 w-full max-w-[1080px] flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6",
+  reading: "mx-auto flex min-w-0 w-full max-w-[960px] flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6",
+  narrow: "mx-auto flex min-w-0 w-full max-w-3xl flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6",
 };
 
 export interface WorkspacePageShellProps {
@@ -138,7 +138,7 @@ export function WorkspacePageShell({
     <div
       data-testid={testId}
       data-product-feature={productFeature}
-      className={cn("flex min-h-0 flex-1 flex-col bg-bg", className)}
+      className={cn("flex min-h-0 min-w-0 flex-1 flex-col bg-bg", className)}
     >
       <WorkspaceShellHeader
         onOpenMobileNav={onOpenMobileNav}
@@ -192,14 +192,14 @@ export function WorkspacePageShell({
 
       {maxWidth === "full" ? (
         scrollable ? (
-          <div className={cn("min-h-0 flex-1 overflow-y-auto", scrollClassName)}>
-            <div className={cn("flex min-h-full flex-col", contentClassName)}>{children}</div>
+          <div className={cn("min-h-0 flex-1 overflow-y-auto overflow-x-hidden", scrollClassName)}>
+            <div className={cn("flex min-h-full min-w-0 flex-col", contentClassName)}>{children}</div>
           </div>
         ) : (
-          <div className={cn("flex min-h-0 flex-1 flex-col", contentClassName)}>{children}</div>
+          <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", contentClassName)}>{children}</div>
         )
       ) : scrollable ? (
-        <div className={cn("min-h-0 flex-1 overflow-y-auto", scrollClassName)}>
+        <div className={cn("min-h-0 flex-1 overflow-y-auto overflow-x-hidden", scrollClassName)}>
           <div className={cn(CANVAS_WIDTH_CLASS[maxWidth], contentClassName)}>{children}</div>
         </div>
       ) : (

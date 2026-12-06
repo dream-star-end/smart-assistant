@@ -47,7 +47,7 @@ export function LibraryBatchBar({
     <section
       data-testid="library-batch-bar"
       aria-label="批量管理操作栏"
-      className="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-elevated px-4 py-3 shadow-float"
+      className="sticky bottom-3 z-20 flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-elevated px-4 py-3 shadow-float"
     >
       <div className="flex flex-wrap items-center gap-3">
         <Checkbox
@@ -62,7 +62,7 @@ export function LibraryBatchBar({
         </span>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
         <Select
           aria-label="批量归属目标项目"
           data-testid="library-batch-project-select"

@@ -437,9 +437,9 @@ function LibraryTruncationNotice({
 }) {
   if (!visible) return null;
   return (
-    <output data-testid="library-truncation-notice" className="flex items-center gap-2 rounded-xl border border-border/80 bg-hover/45 px-3.5 py-2 text-caption text-muted">
+    <output data-testid="library-truncation-notice" className="flex min-w-0 items-center gap-2 rounded-xl border border-border/80 bg-hover/45 px-3.5 py-2 text-caption text-muted">
       <Info size={14} className="shrink-0 text-faint" aria-hidden="true" />
-      <span>
+      <span className="min-w-0">
         {fetchedIsSearch
           ? `当前仅显示前 ${fetchedLimit} 条匹配结果，可通过更精确的关键词或筛选缩小范围。`
           : `当前仅显示最近 ${fetchedLimit} 条文件，可通过搜索或筛选缩小范围。`}
@@ -564,7 +564,7 @@ function LibraryMainSection(p: {
 }) {
   const { c, uploadInputRef, mobileSearchInputRef, canQuoteInChat } = p;
   return (
-    <div data-testid="library-dropzone" className="relative flex flex-col gap-5" {...c.upload.dragHandlers}>
+    <div data-testid="library-dropzone" className="relative flex min-w-0 w-full flex-col gap-5" {...c.upload.dragHandlers}>
       <LibraryDropOverlay visible={c.upload.dragOver} />
       <MobileSearchBox inputRef={mobileSearchInputRef} query={c.filters.query} onChange={c.filters.setQuery} onClear={c.filters.clearQuery} />
       <LibraryToolbar

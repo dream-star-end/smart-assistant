@@ -405,13 +405,13 @@ function ListRowMetaContent({
         {asset.sessionId && (
           <>
             <span aria-hidden="true">·</span>
-            <SessionSourceLink sessionId={asset.sessionId} sessionTitle={sessionTitle} onOpenSession={onOpenSession} testId="library-row-session-link" className="max-w-[220px]" />
+            <SessionSourceLink sessionId={asset.sessionId} sessionTitle={sessionTitle} onOpenSession={onOpenSession} testId="library-row-session-link" className="max-w-full sm:max-w-[220px]" />
           </>
         )}
         {!sessionTitle && asset.excerpt && (
           <>
             <span aria-hidden="true">·</span>
-            <span className="max-w-[260px] truncate">{asset.excerpt}</span>
+            <span className="max-w-full truncate sm:max-w-[260px]">{asset.excerpt}</span>
           </>
         )}
       </div>
@@ -486,7 +486,7 @@ export function LibraryListRow(props: AssetActionProps) {
       data-testid="library-list-row"
       data-asset-id={asset.id}
       className={cn(
-        "group flex items-center justify-between gap-3 border-b border-border/60 py-3 transition-colors last:border-b-0 hover:bg-hover/40 sm:rounded-xl sm:border-b-0 sm:px-2.5 sm:hover:bg-hover/55",
+        "group flex min-w-0 items-center justify-between gap-3 border-b border-border/60 py-3 transition-colors last:border-b-0 hover:bg-hover/40 sm:rounded-xl sm:border-b-0 sm:px-2.5 sm:hover:bg-hover/55",
         selected && "bg-accent-soft/35 ring-1 ring-inset ring-accent/40",
       )}
     >
@@ -711,7 +711,7 @@ export function LibraryGridCard(props: AssetActionProps & { galleryMode?: boolea
       data-testid="library-grid-card"
       data-asset-id={asset.id}
       className={cn(
-        "group relative flex flex-col overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04)] transition-all duration-150 hover:border-black/[0.14] hover:shadow-[0_6px_20px_-6px_rgba(0,0,0,0.10)] dark:border-white/[0.09] dark:bg-surface dark:hover:border-white/[0.18]",
+        "group relative flex min-w-0 flex-col overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04)] transition-all duration-150 hover:border-black/[0.14] hover:shadow-[0_6px_20px_-6px_rgba(0,0,0,0.10)] dark:border-white/[0.09] dark:bg-surface dark:hover:border-white/[0.18]",
         selected && "border-accent ring-1 ring-accent/45",
       )}
     >

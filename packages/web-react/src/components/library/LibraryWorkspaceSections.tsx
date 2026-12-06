@@ -39,7 +39,7 @@ function ViewModeSwitch({
   return (
     <fieldset
       aria-label="视图切换"
-      className="oc-surface-recessed m-0 inline-flex h-8 items-center rounded-lg border-0 p-0.5 [@media(hover:none)]:min-h-11"
+      className="oc-surface-recessed m-0 inline-flex h-8 shrink-0 items-center rounded-lg border-0 p-0.5 [@media(hover:none)]:min-h-11"
     >
       <button
         type="button"
@@ -88,7 +88,7 @@ export function LibraryToolbar(p: {
   onToggleSelectionMode: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border/75">
+    <div className="flex min-w-0 max-w-full flex-wrap items-end justify-between gap-3 border-b border-border/75">
       <Tabs
         variant="underline"
         size="md"
@@ -99,7 +99,10 @@ export function LibraryToolbar(p: {
         items={p.categoryTabItems}
         className="-mb-px"
       />
-      <div className="mb-1.5 flex shrink-0 flex-wrap items-center gap-2">
+      <div
+        data-testid="library-toolbar-controls"
+        className="mb-1.5 flex min-w-0 max-w-full flex-wrap items-center gap-2"
+      >
         <Select
           aria-label="按项目筛选"
           data-testid="library-project-filter"
@@ -108,11 +111,11 @@ export function LibraryToolbar(p: {
           options={p.projectFilterOptions}
           inputSize="sm"
           className="w-auto min-w-[116px] max-w-[180px]"
-          selectClassName="h-8 rounded-lg pl-2.5 pr-8 text-caption [@media(hover:none)]:min-h-11"
+          selectClassName="h-8 min-w-0 truncate rounded-lg pl-2.5 pr-8 text-caption [@media(hover:none)]:min-h-11"
         />
         <fieldset
           aria-label="文件来源筛选"
-          className="oc-surface-recessed m-0 inline-flex h-8 items-center rounded-lg border-0 p-0.5 [@media(hover:none)]:min-h-11"
+          className="oc-surface-recessed m-0 inline-flex h-8 max-w-full shrink-0 items-center rounded-lg border-0 p-0.5 [@media(hover:none)]:min-h-11"
         >
           {SOURCE_OPTIONS.map((opt) => (
             <button
@@ -121,7 +124,7 @@ export function LibraryToolbar(p: {
               aria-pressed={p.sourceFilter === opt.id}
               onClick={() => p.onSourceChange(opt.id)}
               className={cn(
-                "h-full rounded-md px-2.5 text-caption transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "h-full whitespace-nowrap rounded-md px-2.5 text-caption transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 p.sourceFilter === opt.id ? "oc-segmented-thumb font-medium text-fg" : "text-muted hover:text-fg",
               )}
             >
@@ -136,7 +139,7 @@ export function LibraryToolbar(p: {
           data-testid="library-batch-toggle"
           aria-pressed={p.selectionMode}
           onClick={p.onToggleSelectionMode}
-          className="h-8 gap-1 px-2.5 text-caption"
+          className="h-8 shrink-0 gap-1 whitespace-nowrap px-2.5 text-caption"
         >
           <CheckSquare size={14} aria-hidden="true" />
           <span>{p.selectionMode ? "退出多选" : "批量管理"}</span>
