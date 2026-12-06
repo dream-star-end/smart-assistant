@@ -1,11 +1,11 @@
 export interface WorkspaceDraftHint {
-  viewId: string
-  revision: number
-  sessionId: string
-  agentId: string
-  modelId: string
-  effortLevel?: string | null
-  cancel?: boolean
+  viewId: string;
+  revision: number;
+  sessionId: string;
+  agentId: string;
+  modelId: string;
+  effortLevel?: string | null;
+  cancel?: boolean;
 }
 
 import type {
@@ -28,7 +28,12 @@ import type {
   User,
   VerifyEmailResult,
 } from "./types";
-import { assertResolvedIdentity, captureIdentityAttempt, resolveIdentity, type ResolvedIdentity } from './resolvedIdentity';
+import {
+  assertResolvedIdentity,
+  captureIdentityAttempt,
+  resolveIdentity,
+  type ResolvedIdentity,
+} from "./resolvedIdentity";
 import type { TextPreviewResult } from "./projectAssetsTextPreview";
 import type { ContainerPreviewViewport } from "@openclaude/protocol/containerPreview";
 import {
@@ -260,8 +265,7 @@ const CROSS_DOMAIN_ERROR_MESSAGES: Record<string, string> = {
 
 /** 管理台 VALIDATION issues.path → 中文。不进 CROSS_DOMAIN（VALIDATION 跨域语义不同）。 */
 const ADMIN_ISSUE_MESSAGES: Record<string, string> = {
-  egress_proxy_already_bound_to_claude:
-    "该出口已绑定其他启用中的 Claude 账号（已停用的号不占坑）",
+  egress_proxy_already_bound_to_claude: "该出口已绑定其他启用中的 Claude 账号（已停用的号不占坑）",
 };
 
 /** throwApi→withReqId 烙进 message 尾部的「（追踪号 …）」后缀（withReqId 的确定格式）。 */
@@ -291,7 +295,9 @@ export function isNetworkError(err: unknown): boolean {
 /** Per-attempt timeout abort error from AbortController / fetch. */
 export function isTimeoutError(err: unknown): boolean {
   return (
-    (typeof DOMException !== "undefined" && err instanceof DOMException && err.name === "TimeoutError") ||
+    (typeof DOMException !== "undefined" &&
+      err instanceof DOMException &&
+      err.name === "TimeoutError") ||
     (err instanceof Error && err.name === "TimeoutError")
   );
 }
@@ -399,10 +405,16 @@ type WireUser = {
 };
 
 const userStudioAvailableCache = new Map<string, boolean>();
+let cachedPublicConfig: PublicConfig | null = null;
 
 /** 读取最近一次由 /api/me 或 /api/auth/login 下发的 studio_available 提示；未知返回 undefined。 */
 export function getCachedUserStudioAvailable(userId: string): boolean | undefined {
   return userStudioAvailableCache.get(userId);
+}
+
+/** 读取最近一次成功拉取的 /api/public/config 快照；尚未拉取返回 null。 */
+export function getCachedPublicConfig(): PublicConfig | null {
+  return cachedPublicConfig;
 }
 
 /** v5 `/api/me` / login user → 前端 User。displayName/roles 由后端字段适配，组件层零改动。 */
@@ -568,6 +580,7 @@ const secondaryAccountApiProxy = createLazyApiDomain<SecondaryAccountApiImpl>(
     "getUsage",
     "getMyUsageReport",
     "listApiKeys",
+    "listDeveloperApiModels",
     "updateApiKey",
     "getApiKeyUsage",
     "createApiKey",
@@ -739,7 +752,11 @@ export const api = {
 
   /** 当前用户（GET /api/me，Bearer）。credits 为字符串大数，adaptUser 原样保留。
    *  P3 RFC D1：响应体附带 cohort `lane`（body 级优先，兼容嵌套在 user 内）；缺失=后端未部署=null。 */
-  getMe: (a: AuthSession, onIdentity?: (identity: ResolvedIdentity) => void, onAttempt?: (attempt: ReturnType<typeof captureIdentityAttempt>) => void) => {
+  getMe: (
+    a: AuthSession,
+    onIdentity?: (identity: ResolvedIdentity) => void,
+    onAttempt?: (attempt: ReturnType<typeof captureIdentityAttempt>) => void,
+  ) => {
     let attempt: ReturnType<typeof captureIdentityAttempt> | undefined;
     return jsonOrThrow<{ user: WireUser; lane?: string | null }>(
       callWithRefresh(a, (t) => {
@@ -748,7 +765,11 @@ export const api = {
           attempt = captureIdentityAttempt(a, t);
           onAttempt?.(attempt);
         }
-        return fetch("/api/me", { credentials: "include", headers: bearerHeaders(t), cache: "no-store" });
+        return fetch("/api/me", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+          cache: "no-store",
+        });
       }),
     ).then((r) => {
       const user = adaptUser(r.user);
@@ -770,21 +791,21 @@ export const api = {
 
   getCollaborationConfig: (a: AuthSession, sessionId?: string, opts?: { signal?: AbortSignal }) =>
     jsonOrThrow<{
-      rev: number
-      defaultMode: "solo" | "advisor" | "team" | "swarm"
-      defaultAdvisorModel: string | null
+      rev: number;
+      defaultMode: "solo" | "advisor" | "team" | "swarm";
+      defaultAdvisorModel: string | null;
       session: {
-        mode: "solo" | "advisor" | "team" | "swarm"
-        advisorModel: string | null
-        configVersion: string
-        source: "session" | "default"
-      }
-      advisorModels?: Array<{ id: string; label: string; engine: string }>
-      advisorUnavailableReason?: string
-      advisorConsultParents?: string[]
-      advisorConsultParentReason?: string
-      advisorConsultAllowed?: boolean
-      parentEngine?: string
+        mode: "solo" | "advisor" | "team" | "swarm";
+        advisorModel: string | null;
+        configVersion: string;
+        source: "session" | "default";
+      };
+      advisorModels?: Array<{ id: string; label: string; engine: string }>;
+      advisorUnavailableReason?: string;
+      advisorConsultParents?: string[];
+      advisorConsultParentReason?: string;
+      advisorConsultAllowed?: boolean;
+      parentEngine?: string;
     }>(
       callWithRefresh(a, (t) =>
         fetch(
@@ -798,9 +819,15 @@ export const api = {
   patchPreferences: (a: AuthSession, patch: Preferences, identity?: ResolvedIdentity) =>
     jsonOrThrow<Preferences>(
       callWithRefresh(a, (t) => {
-        if (identity) { assertResolvedIdentity(identity, a); if (a.snapshot().token !== t) throw new AuthEpochStaleError(); }
+        if (identity) {
+          assertResolvedIdentity(identity, a);
+          if (a.snapshot().token !== t) throw new AuthEpochStaleError();
+        }
         return fetch("/api/me/preferences", {
-          method: "PATCH", credentials: "include", headers: bearerHeaders(t, true), body: JSON.stringify(patch),
+          method: "PATCH",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(patch),
         });
       }),
     ),
@@ -821,17 +848,23 @@ export const api = {
       feature_community_blog?: boolean;
       feature_community_blog_ai_review?: boolean;
       feature_delegate_inflight?: boolean;
-    }>(fetch("/api/public/config", { headers: { Accept: "application/json" } })).then((b) => ({
-      turnstileSiteKey: b.turnstile_site_key,
-      turnstileBypass: b.turnstile_bypass,
-      requireEmailVerified: b.require_email_verified,
-      featureRemoteSsh: b.feature_remote_ssh,
-      featureImage2: b.feature_image2,
-      featureCommunityBlog: b.feature_community_blog === true,
-      featureCommunityBlogAiReview: b.feature_community_blog_ai_review === true,
-      featureDelegateInflight: b.feature_delegate_inflight === true,
-      allowRegistration: b.allow_registration,
-    })),
+      feature_developer_api_public?: boolean;
+    }>(fetch("/api/public/config", { headers: { Accept: "application/json" } })).then((b) => {
+      const cfg: PublicConfig = {
+        turnstileSiteKey: b.turnstile_site_key,
+        turnstileBypass: b.turnstile_bypass,
+        requireEmailVerified: b.require_email_verified,
+        featureRemoteSsh: b.feature_remote_ssh,
+        featureImage2: b.feature_image2,
+        featureCommunityBlog: b.feature_community_blog === true,
+        featureCommunityBlogAiReview: b.feature_community_blog_ai_review === true,
+        featureDelegateInflight: b.feature_delegate_inflight === true,
+        featureDeveloperApiPublic: b.feature_developer_api_public === true,
+        allowRegistration: b.allow_registration,
+      };
+      cachedPublicConfig = cfg;
+      return cfg;
+    }),
 
   /**
    * 公开模型列表（GET /api/public/models）。可选带 Bearer（登录用户走
@@ -840,7 +873,11 @@ export const api = {
    */
   async getPublicModels(
     a?: AuthSession,
-  ): Promise<{ models: PublicModel[]; lockedModels: LockedPublicModel[]; teamLeaderModelId?: string }> {
+  ): Promise<{
+    models: PublicModel[];
+    lockedModels: LockedPublicModel[];
+    teamLeaderModelId?: string;
+  }> {
     const run = (t?: string) =>
       fetch("/api/public/models", {
         headers: t ? bearerHeaders(t) : { Accept: "application/json" },
@@ -865,12 +902,24 @@ export const api = {
   // ── 对话前置（Agent 订阅 / 容器） ────────────────────────────────────
 
   /** Workspace-open hint: no subscription, message, or model request. */
-  prepareWorkspace: (a: AuthSession, signal?: AbortSignal, draft?: WorkspaceDraftHint): Promise<{ accepted: boolean }> =>
-    jsonOrThrow<{ accepted: boolean }>(callWithRefresh(a, t => fetch('/api/agent/prepare', {
-      method: 'POST', headers: { Authorization: `Bearer ${t}`,
-        ...(draft ? { 'Content-Type': 'application/json' } : {}) }, signal,
-      ...(draft ? { body: JSON.stringify(draft) } : {}),
-    }))),
+  prepareWorkspace: (
+    a: AuthSession,
+    signal?: AbortSignal,
+    draft?: WorkspaceDraftHint,
+  ): Promise<{ accepted: boolean }> =>
+    jsonOrThrow<{ accepted: boolean }>(
+      callWithRefresh(a, (t) =>
+        fetch("/api/agent/prepare", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${t}`,
+            ...(draft ? { "Content-Type": "application/json" } : {}),
+          },
+          signal,
+          ...(draft ? { body: JSON.stringify(draft) } : {}),
+        }),
+      ),
+    ),
 
   // ── 会话历史（权威源 = gateway，camelCase wire；走 Bearer + callWithRefresh） ──
 
@@ -970,8 +1019,7 @@ export const api = {
       const raced = new Promise<SessionDetail>((resolve, reject) => {
         const onAbort = () => {
           reject(
-            controller.signal.reason ??
-              new DOMException("session request timeout", "TimeoutError"),
+            controller.signal.reason ?? new DOMException("session request timeout", "TimeoutError"),
           );
         };
         if (controller.signal.aborted) {

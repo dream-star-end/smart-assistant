@@ -1,4 +1,8 @@
-import { DEFAULT_PROMPT_PRIVACY_SUPPORT, parsePromptPrivacySupport, type PromptPrivacySupport } from '@openclaude/protocol/browser'
+import {
+  DEFAULT_PROMPT_PRIVACY_SUPPORT,
+  parsePromptPrivacySupport,
+  type PromptPrivacySupport,
+} from "@openclaude/protocol/browser";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -25,7 +29,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { Theme } from "../hooks/useTheme";
 import { formatChangelogVersion } from "../hooks/useChangelog";
 import { useMdViewport } from "../hooks/useMdViewport";
-import { api, apiErrorMessage } from "../lib/api";
+import { api, apiErrorMessage, getCachedPublicConfig } from "../lib/api";
 import { appUpdate } from "../lib/appUpdate";
 import { BRAND } from "../lib/brand";
 import { filedIcp } from "../lib/legal";
@@ -95,7 +99,19 @@ const SECTIONS: SectionDef[] = [
     label: "账户",
     heading: "账户",
     icon: <UserIcon size={16} strokeWidth={1.7} />,
-    keywords: ["账户", "计费", "套餐", "积分", "余额", "邮箱", "ID", "组织", "账单", "account", "billing"],
+    keywords: [
+      "账户",
+      "计费",
+      "套餐",
+      "积分",
+      "余额",
+      "邮箱",
+      "ID",
+      "组织",
+      "账单",
+      "account",
+      "billing",
+    ],
     featureId: PRODUCT_CAPABILITIES.billing.id,
     group: "account",
   },
@@ -176,7 +192,22 @@ const SECTIONS: SectionDef[] = [
     label: "开发者 API",
     heading: "开发者 API",
     icon: <Code2 size={16} strokeWidth={1.7} />,
-    keywords: ["开发者", "API", "密钥", "key", "token", "cc switch", "claude code", "审计", "developers"],
+    keywords: [
+      "开发者",
+      "API",
+      "OpenAI",
+      "GPT",
+      "Claude",
+      "Anthropic",
+      "Gemini",
+      "密钥",
+      "key",
+      "token",
+      "SDK",
+      "Playground",
+      "调试",
+      "审计",
+    ],
     group: "developer",
     mobileGroup: "support",
     mobileIconClass: "bg-info-soft text-info",
@@ -266,7 +297,16 @@ const SETTINGS_SUBSECTIONS: readonly SubSectionDef[] = [
     anchorId: "settings-pref-privacy",
     label: "隐私与助手",
     sectionLabel: "通用",
-    keywords: ["隐私", "系统助手", "称呼", "自动学习", "记忆", "auto-dream", "autodream", "privacy"],
+    keywords: [
+      "隐私",
+      "系统助手",
+      "称呼",
+      "自动学习",
+      "记忆",
+      "auto-dream",
+      "autodream",
+      "privacy",
+    ],
   },
   {
     id: "sub-pref-send-key",
@@ -340,10 +380,11 @@ function userInitial(name?: string | null): string {
   return Array.from(trimmed)[0]?.toUpperCase() ?? "U";
 }
 
-function useVisibleSections(user: User | null) {
+function useVisibleSections(user: User | null, canAccessDeveloperApi: boolean) {
   const admin = isAdminUser(user);
+  const showDeveloperApi = admin || canAccessDeveloperApi;
   return useMemo(() => {
-    const visible = admin ? SECTIONS : SECTIONS.filter((s) => s.id !== "api-access");
+    const visible = showDeveloperApi ? SECTIONS : SECTIONS.filter((s) => s.id !== "api-access");
     const groups = SECTION_GROUPS.map((g) => ({
       label: g.label,
       items: visible.filter((s) => s.group === g.id),
@@ -352,7 +393,7 @@ function useVisibleSections(user: User | null) {
       sections: visible,
       groups,
     };
-  }, [admin]);
+  }, [showDeveloperApi]);
 }
 
 /**
@@ -384,6 +425,7 @@ export function SettingsCenter({
   subscribeOpenSignal = 0,
   onSubscribeSignalConsumed,
   preferencesRevision = 0,
+  developerApiPublic,
 }: {
   activeSessionId?: string;
   agentId?: string;
@@ -417,20 +459,55 @@ export function SettingsCenter({
   subscribeOpenSignal?: number;
   /** 消费完一次性 subscribeOpenSignal 后通知父级归零，避免组件卸载重挂时重复弹出订阅弹窗。 */
   onSubscribeSignalConsumed?: () => void;
+  /** 显式覆盖开发者 API 对全体登录用户开放开关；缺省时按 /api/public/config 判定。 */
+  developerApiPublic?: boolean;
 }) {
   const desktop = useMdViewport();
-  const { sections, groups } = useVisibleSections(user);
+  const admin = isAdminUser(user);
+  const [fetchedDevApiPublic, setFetchedDevApiPublic] = useState<boolean | null>(
+    () => getCachedPublicConfig()?.featureDeveloperApiPublic ?? null,
+  );
+
+  useEffect(() => {
+    if (!open || demo || !auth || admin || developerApiPublic !== undefined) return;
+    const cached = getCachedPublicConfig();
+    if (cached) {
+      setFetchedDevApiPublic(cached.featureDeveloperApiPublic === true);
+      return;
+    }
+    let alive = true;
+    api
+      .getPublicConfig()
+      .then((cfg) => {
+        if (alive) setFetchedDevApiPublic(cfg.featureDeveloperApiPublic === true);
+      })
+      .catch(() => {
+        if (alive) setFetchedDevApiPublic(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open, demo, auth, admin, developerApiPublic]);
+
+  const effectiveDeveloperApiPublic = developerApiPublic ?? fetchedDevApiPublic ?? false;
+  const canAccessDeveloperApi = admin || (Boolean(auth) && effectiveDeveloperApiPublic);
+  const { sections, groups } = useVisibleSections(user, canAccessDeveloperApi);
   const resolvedInitialSection = initialSection ?? "account";
   const computedMobileInitialView: "home" | "detail" =
-    mobileInitialView ?? (subscribeOpenSignal > 0 || initialSection !== undefined ? "detail" : "home");
+    mobileInitialView ??
+    (subscribeOpenSignal > 0 || initialSection !== undefined ? "detail" : "home");
   const [section, setSection] = useState<SettingsSection>(() =>
     sections.some((s) => s.id === resolvedInitialSection) ? resolvedInitialSection : "account",
   );
+  const userSelectedSectionRef = useRef(false);
   const [mobileView, setMobileView] = useState<"home" | "detail">(computedMobileInitialView);
   const [mobileDir, setMobileDir] = useState<"none" | "in" | "back">("none");
   const prevDesktopRef = useRef(desktop);
   const [searchQuery, setSearchQuery] = useState("");
-  const [requestedUsageView, setRequestedUsageView] = useState<{ view: UsageView; nonce: number } | null>(null);
+  const [requestedUsageView, setRequestedUsageView] = useState<{
+    view: UsageView;
+    nonce: number;
+  } | null>(null);
   const [pendingAnchor, setPendingAnchor] = useState<{
     section: SettingsSection;
     anchorId: string;
@@ -444,7 +521,9 @@ export function SettingsCenter({
 
   const [prefs, setPrefs] = useState<PrefsView | null>(null);
   const [prefsEpoch, setPrefsEpoch] = useState<number | null>(null);
-  const [privacySupport, setPrivacySupport] = useState<PromptPrivacySupport>({ ...DEFAULT_PROMPT_PRIVACY_SUPPORT });
+  const [privacySupport, setPrivacySupport] = useState<PromptPrivacySupport>({
+    ...DEFAULT_PROMPT_PRIVACY_SUPPORT,
+  });
   const [autoDreamFeature, setAutoDreamFeature] = useState<AutoDreamFeatureView | null>(null);
   const currentEpoch = auth?.snapshot().epoch ?? null;
   const [prefsLoading, setPrefsLoading] = useState(false);
@@ -460,14 +539,22 @@ export function SettingsCenter({
   const onSubscribeSignalConsumedRef = useRef(onSubscribeSignalConsumed);
   onSubscribeSignalConsumedRef.current = onSubscribeSignalConsumed;
 
+  const handleSelectSection = useCallback((next: SettingsSection) => {
+    userSelectedSectionRef.current = true;
+    setSection(next);
+  }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sections 异步放开由下方 effect 单独处理，避免重置用户已切换的分区。
   useEffect(() => {
     if (open) {
+      userSelectedSectionRef.current = false;
       setSection(
         sections.some((s) => s.id === resolvedInitialSection) ? resolvedInitialSection : "account",
       );
       setMobileView(computedMobileInitialView);
       setMobileDir("none");
     } else {
+      userSelectedSectionRef.current = false;
       setSection("account");
       setMobileView("home");
       setMobileDir("none");
@@ -480,7 +567,16 @@ export function SettingsCenter({
       setPrivacySupport({ ...DEFAULT_PROMPT_PRIVACY_SUPPORT });
       setAutoDreamFeature(null);
     }
-  }, [open, resolvedInitialSection, computedMobileInitialView, sections]);
+  }, [open, resolvedInitialSection, computedMobileInitialView]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (!userSelectedSectionRef.current && sections.some((s) => s.id === resolvedInitialSection)) {
+      setSection(resolvedInitialSection);
+      return;
+    }
+    setSection((curr) => (sections.some((s) => s.id === curr) ? curr : "account"));
+  }, [open, sections, resolvedInitialSection]);
 
   // 桌面缩窄到移动视口时保留当前正在浏览的分区，不把编辑中的表单突然切回首页。
   useEffect(() => {
@@ -573,17 +669,27 @@ export function SettingsCenter({
     api
       .getPreferences(auth)
       .then((snap) => {
-        if (!alive || auth.snapshot().epoch !== requestEpoch || prefsMutationSeqRef.current !== seqAtStart) return;
+        if (
+          !alive ||
+          auth.snapshot().epoch !== requestEpoch ||
+          prefsMutationSeqRef.current !== seqAtStart
+        )
+          return;
         const next = extractPrefs(snap);
         setPrefs(next);
         setPrefsEpoch(requestEpoch);
-        setPrivacySupport(parsePromptPrivacySupport((snap as { features?: { prompt_privacy?: unknown } }).features?.prompt_privacy) ?? { ...DEFAULT_PROMPT_PRIVACY_SUPPORT });
+        setPrivacySupport(
+          parsePromptPrivacySupport(
+            (snap as { features?: { prompt_privacy?: unknown } }).features?.prompt_privacy,
+          ) ?? { ...DEFAULT_PROMPT_PRIVACY_SUPPORT },
+        );
         setAutoDreamFeature(extractAutoDreamFeature(snap));
         applyIntelligentUiSnapshot(snap);
         onPreferencesChange?.(next);
       })
       .catch((e) => {
-        if (alive && prefsMutationSeqRef.current === seqAtStart) setPrefsErr(apiErrorMessage(e, "加载偏好失败"));
+        if (alive && prefsMutationSeqRef.current === seqAtStart)
+          setPrefsErr(apiErrorMessage(e, "加载偏好失败"));
       })
       .finally(() => {
         if (alive) setPrefsLoading(false);
@@ -591,7 +697,15 @@ export function SettingsCenter({
     return () => {
       alive = false;
     };
-  }, [open, demo, auth, needsPreferences, onPreferencesChange, prefsReloadTick, preferencesRevision]);
+  }, [
+    open,
+    demo,
+    auth,
+    needsPreferences,
+    onPreferencesChange,
+    prefsReloadTick,
+    preferencesRevision,
+  ]);
 
   const patchPref = useCallback(
     async (patch: Record<string, unknown>) => {
@@ -599,12 +713,17 @@ export function SettingsCenter({
       const requestEpoch = auth.snapshot().epoch;
       const mySeq = ++prefsMutationSeqRef.current;
       const snap = await api.patchPreferences(auth, patch);
-      if (auth.snapshot().epoch !== requestEpoch) throw new Error("登录身份已改变，请重新查看设置。");
+      if (auth.snapshot().epoch !== requestEpoch)
+        throw new Error("登录身份已改变，请重新查看设置。");
       if (prefsMutationSeqRef.current !== mySeq) return;
       const next = extractPrefs(snap);
       setPrefs(next);
       setPrefsEpoch(requestEpoch);
-      setPrivacySupport(parsePromptPrivacySupport((snap as { features?: { prompt_privacy?: unknown } }).features?.prompt_privacy) ?? { ...DEFAULT_PROMPT_PRIVACY_SUPPORT });
+      setPrivacySupport(
+        parsePromptPrivacySupport(
+          (snap as { features?: { prompt_privacy?: unknown } }).features?.prompt_privacy,
+        ) ?? { ...DEFAULT_PROMPT_PRIVACY_SUPPORT },
+      );
       setAutoDreamFeature(extractAutoDreamFeature(snap));
       applyIntelligentUiSnapshot(snap);
       onPreferencesChange?.(next, patch);
@@ -639,6 +758,7 @@ export function SettingsCenter({
 
   const jumpToSubsection = useCallback((sub: SubSectionDef) => {
     const nonce = Date.now();
+    userSelectedSectionRef.current = true;
     setSection(sub.section);
     if (sub.usageView) {
       setRequestedUsageView({ view: sub.usageView, nonce });
@@ -674,9 +794,7 @@ export function SettingsCenter({
             icon: <CornerDownRight size={14} strokeWidth={1.75} />,
             keywords: sub.keywords,
             onSelect: () => jumpToSubsection(sub),
-            trailing: (
-              <span className="shrink-0 text-caption text-faint">{sub.sectionLabel}</span>
-            ),
+            trailing: <span className="shrink-0 text-caption text-faint">{sub.sectionLabel}</span>,
           })),
         });
       }
@@ -739,9 +857,7 @@ export function SettingsCenter({
               {displayName}
             </div>
             <div className="mt-0.5 flex items-center gap-1.5">
-              <span className="truncate text-caption leading-tight text-muted">
-                {scopeLabel}
-              </span>
+              <span className="truncate text-caption leading-tight text-muted">{scopeLabel}</span>
             </div>
           </div>
         </div>
@@ -776,6 +892,7 @@ export function SettingsCenter({
   }, [user, searchQuery]);
 
   const handleMobileDrillIn = useCallback((nextSection: SettingsSection) => {
+    userSelectedSectionRef.current = true;
     setSection(nextSection);
     setMobileDir("in");
     setMobileView("detail");
@@ -828,7 +945,7 @@ export function SettingsCenter({
               idBase="settings-nav"
               panelIdBase="settings-panel"
               value={section}
-              onChange={setSection}
+              onChange={handleSelectSection}
               groups={filteredGroups}
               extraGroups={extraGroups}
               headerSlot={accountHeaderSlot}
@@ -873,6 +990,7 @@ export function SettingsCenter({
                 onOpenChangelog={onOpenChangelog ? () => leaveTo(onOpenChangelog) : undefined}
                 feedbackContext={feedbackContext}
                 requestedUsageView={requestedUsageView}
+                canAccessDeveloperApi={canAccessDeveloperApi}
                 onOpenProjectSettings={
                   onOpenProjectSettings ? () => leaveTo(onOpenProjectSettings) : undefined
                 }
@@ -953,6 +1071,7 @@ export function SettingsCenter({
                 onOpenChangelog={onOpenChangelog ? () => leaveTo(onOpenChangelog) : undefined}
                 feedbackContext={feedbackContext}
                 requestedUsageView={requestedUsageView}
+                canAccessDeveloperApi={canAccessDeveloperApi}
                 onOpenProjectSettings={
                   onOpenProjectSettings ? () => leaveTo(onOpenProjectSettings) : undefined
                 }
@@ -1062,9 +1181,7 @@ function MobileSettingsHome({
                       : null;
                 return (
                   <div key={item.id}>
-                    {idx > 0 && (
-                      <div className="ml-[58px] h-px bg-border/70" aria-hidden="true" />
-                    )}
+                    {idx > 0 && <div className="ml-[58px] h-px bg-border/70" aria-hidden="true" />}
                     <button
                       type="button"
                       onClick={() => onSelect(item.id)}
@@ -1131,6 +1248,7 @@ function SettingsPanel({
   onOpenChangelog,
   feedbackContext,
   requestedUsageView,
+  canAccessDeveloperApi,
   onOpenProjectSettings,
 }: {
   activeSessionId?: string;
@@ -1156,6 +1274,7 @@ function SettingsPanel({
   onOpenChangelog?: () => void;
   feedbackContext?: { sessionId: string | null; requestId: string | null };
   requestedUsageView?: { view: UsageView; nonce: number } | null;
+  canAccessDeveloperApi: boolean;
   onOpenProjectSettings?: () => void;
 }) {
   if (!auth) {
@@ -1198,7 +1317,9 @@ function SettingsPanel({
   }
 
   if (section === "api-access") {
-    return <ApiAccessTab auth={auth} isAdmin={isAdminUser(user)} />;
+    return (
+      <ApiAccessTab auth={auth} isAdmin={isAdminUser(user)} canAccess={canAccessDeveloperApi} />
+    );
   }
 
   if (section === "memory") {
@@ -1240,7 +1361,10 @@ function SettingsPanel({
           <div className="flex items-center justify-center px-5 py-14">
             {prefsErr ? (
               <div className="oc-callout oc-callout-danger flex w-full max-w-sm flex-col items-center gap-3 rounded-2xl px-5 py-5 text-center">
-                <span className="oc-icon-badge oc-icon-badge-danger size-9 rounded-xl" aria-hidden="true">
+                <span
+                  className="oc-icon-badge oc-icon-badge-danger size-9 rounded-xl"
+                  aria-hidden="true"
+                >
                   <AlertCircle size={17} strokeWidth={1.8} />
                 </span>
                 <span className="text-body font-medium text-danger">{prefsErr}</span>
@@ -1428,7 +1552,12 @@ function AboutSection({
     <div className="max-w-2xl px-5 py-4 md:px-7 md:py-5">
       <div className="border-b border-border pb-5">
         <div className="flex items-center gap-3.5">
-          <Avatar tone="brand" size="lg" shape="square" className="oc-icon-badge oc-icon-badge-accent rounded-xl shadow-soft">
+          <Avatar
+            tone="brand"
+            size="lg"
+            shape="square"
+            className="oc-icon-badge oc-icon-badge-accent rounded-xl shadow-soft"
+          >
             <AtelierIcon name="sparkles" size={21} />
           </Avatar>
           <div className="min-w-0">

@@ -126,7 +126,12 @@ export type ChatProject = {
 };
 
 /** GET /api/chat-projects?deleted=1 — restorable for 30 days. */
-export type DeletedChatProject = { id: string; name: string; deletedAt: number; sessionCount: number };
+export type DeletedChatProject = {
+  id: string;
+  name: string;
+  deletedAt: number;
+  sessionCount: number;
+};
 
 /**
  * 聊天项目资产（用户上传的参考资料 + 会话产出物）。
@@ -300,7 +305,13 @@ export type RefreshOutcome =
   // 证据,消费方不得计入重试次数,只补睡 retryAfterMs(两层时钟亚毫秒错位的收口语义)。
   // superseded=true 表示整段 REFRESH_RACE 阶梯都没等到新 cookie:跨 tab 锁内仍撞 race,说明本浏览器
   // 带的 refresh cookie 已被更早一次续期换掉、新 cookie 没落地,不会自愈(OCV5-638)。
-  | { kind: "transient"; epoch: number; retryAfterMs: number; throttled?: boolean; superseded?: boolean }
+  | {
+      kind: "transient";
+      epoch: number;
+      retryAfterMs: number;
+      throttled?: boolean;
+      superseded?: boolean;
+    }
   | { kind: "stale"; epoch: number };
 
 /** 注册（POST /api/auth/register，201）。 */
@@ -332,6 +343,8 @@ export type PublicConfig = {
   featureCommunityBlogAiReview?: boolean;
   /** 会话级 inflight 委派条。缺省或 false = 不探测（商业 flag 关时不打 404）。 */
   featureDelegateInflight?: boolean;
+  /** 开发者 API 是否对全体已登录用户开放（个人版默认 true；商业版默认 false）。 */
+  featureDeveloperApiPublic?: boolean;
 };
 
 /**
@@ -861,6 +874,12 @@ export type ApiKeySummary = {
   creditLimit: string | null;
   /** 0277：经该 key 已结算的名义积分累计（字符串大数）。 */
   spentCredits: string;
+  /** 过期时间（ISO datetime）；null/缺省 = 永不过期。 */
+  expiresAt?: string | null;
+  /** 允许调用的模型白名单；null/缺省 = 全部模型。 */
+  allowedModels?: string[] | null;
+  /** 每分钟请求上限（RPM）；null/缺省 = 使用默认限流。 */
+  rpmLimit?: number | null;
 };
 
 /** 新建 API key（201）。`plaintext` 完整明文仅此一次返回，之后无法再取。 */
@@ -868,9 +887,24 @@ export type CreatedApiKey = {
   id: string;
   label: string;
   keyPrefix: string;
-  /** `oc-cc.<prefix>.<secret>` —— 仅创建时返回一次，必须立即引导用户保存。 */
+  /** `sk-oc.<prefix>.<secret>` —— 仅创建时返回一次，必须立即引导用户保存。 */
   plaintext: string;
   createdAt: string;
+  creditLimit?: string | null;
+  spentCredits?: string;
+  disabledAt?: string | null;
+  lastUsedAt?: string | null;
+  expiresAt?: string | null;
+  allowedModels?: string[] | null;
+  rpmLimit?: number | null;
+};
+
+/** POST /api/me/api-keys 可选限制参数。 */
+export type CreateApiKeyInput = {
+  creditLimit?: string | number | null;
+  expiresAt?: string | null;
+  allowedModels?: string[] | null;
+  rpmLimit?: number | null;
 };
 
 /** PATCH /api/me/api-keys/:id 可改字段；缺省不动。 */
@@ -879,6 +913,51 @@ export type ApiKeyPatch = {
   disabled?: boolean;
   /** null 清除上限；字符串为正整数。 */
   creditLimit?: string | null;
+  /** ISO datetime 或 null 清除过期时间。 */
+  expiresAt?: string | null;
+  /** 非空模型 ID 数组或 null 清除限制。 */
+  allowedModels?: string[] | null;
+  /** 正整数 1..10000 或 null 清除自定义限流。 */
+  rpmLimit?: number | null;
+};
+
+/** 开发者 API 支持的协议类型。 */
+export type DeveloperApiProtocol = "openai_chat" | "openai_responses" | "anthropic" | "gemini";
+
+/** 开发者 API 模型家族分组。 */
+export type DeveloperApiModelFamily = "gpt" | "gemini" | "claude" | "other";
+
+/** GET /api/me/api-keys/models 单条模型元数据（与后端契约同形）。 */
+export type DeveloperApiModel = {
+  id: string;
+  canonical_id: string;
+  aliases: string[];
+  display_name: string;
+  family: DeveloperApiModelFamily;
+  native_protocol: DeveloperApiProtocol;
+  context_window: number | null;
+  supports_vision: boolean;
+  supports_thinking: boolean;
+  supports_tools: boolean;
+  reasoning_levels: string[];
+  pricing: {
+    input_per_mtok: number;
+    output_per_mtok: number;
+    cache_read_per_mtok: number;
+    cache_write_per_mtok: number;
+    multiplier: string;
+  };
+};
+
+/** GET /api/me/api-keys/models 响应体。 */
+export type DeveloperApiModelsResponse = {
+  models: DeveloperApiModel[];
+  endpoints: {
+    openai_base_url: string;
+    anthropic_base_url: string;
+    anthropic_legacy_base_url: string;
+    gemini_base_url: string;
+  };
 };
 
 /** GET /api/me/api-keys/usage：按 key 拆分单行（含已撤销 key 的历史消耗）。 */
@@ -908,6 +987,7 @@ export type ApiKeyUsageRecent = {
   cache_write_tokens: string;
   cost_credits: string;
   status: string;
+  protocol?: string | null;
 };
 
 export type ApiKeyUsageReport = {
@@ -1825,9 +1905,17 @@ export type BlogModeration = {
   mode: "shadow" | "on";
   applied: boolean;
   categories: Partial<
-    Record<BlogModerationDimension, { choice: string | null; confidence: number | null; yes: number | null }>
+    Record<
+      BlogModerationDimension,
+      { choice: string | null; confidence: number | null; yes: number | null }
+    >
   >;
-  images?: Array<{ sha256: string; violation: string | null; ad: string | null; confidence: number | null }>;
+  images?: Array<{
+    sha256: string;
+    violation: string | null;
+    ad: string | null;
+    confidence: number | null;
+  }>;
   reason: string | null;
   adminNote: string | null;
   injection?: boolean;
