@@ -681,7 +681,40 @@ echo "PROBE_RC=$rc"
     assert.equal(sshFailRes.status, 0, sshFailRes.stderr)
     assert.match(sshFailRes.stdout, /PROBE_RC=2/)
 
-    // 3) Self-check & unit A env
+    // 3) Default preview verify host regex, 0644 mode for non-root caddy user, self-check & unit A env
+    const defaultHostRes = runBash(`
+set -euo pipefail
+unset PREVIEW_HOST_VERIFY_HOST
+source '${caddyApplyScript}'
+echo "VERIFY_HOST=\${PREVIEW_HOST_VERIFY_HOST}"
+chmod 600 '${newMainB}'
+apply_caddy_pair_local '${mainFile}' '${newMainB}' '${previewFile}' B 'op-perm' '${metaFile}' '${genRoot}'
+echo "MAIN_MODE=\$(stat -c %a '${genRoot}/op-perm/Caddyfile')"
+echo "PREV_MODE=\$(stat -c %a '${genRoot}/op-perm/preview-host.caddy')"
+`)
+    assert.equal(defaultHostRes.status, 0, defaultHostRes.stderr || defaultHostRes.stdout)
+    assert.match(defaultHostRes.stdout, /^VERIFY_HOST=ocp-[0-9a-f]{32}\.claudeai\.chat$/m)
+    assert.match(defaultHostRes.stdout, /^MAIN_MODE=644$/m)
+    assert.match(defaultHostRes.stdout, /^PREV_MODE=644$/m)
+    // Rollback from a pre-existing 0600 current generation must normalize permissions to 0644
+    const rbPermRes = runBash(`
+set -euo pipefail
+source '${caddyApplyScript}'
+chmod 600 '${genRoot}/op-perm/Caddyfile' '${genRoot}/op-perm/preview-host.caddy'
+apply_caddy_pair_local '${mainFile}' '${newMainA}' '${previewFile}' A 'op-after-600' '${metaFile}' '${genRoot}'
+rollback_caddy_pair_local '${mainFile}' '${previewFile}' '${metaFile}' 'op-after-600'
+echo "RB_MAIN_MODE=\$(stat -c %a '${genRoot}/op-perm/Caddyfile')"
+echo "RB_PREV_MODE=\$(stat -c %a '${genRoot}/op-perm/preview-host.caddy')"
+`)
+    assert.equal(rbPermRes.status, 0, rbPermRes.stderr || rbPermRes.stdout)
+    assert.match(rbPermRes.stdout, /^RB_MAIN_MODE=644$/m)
+    assert.match(rbPermRes.stdout, /^RB_PREV_MODE=644$/m)
+    const caddyScriptSrc = await readFile(caddyApplyScript, 'utf8')
+    assert.match(caddyScriptSrc, /chmod 644 \\\"\\\$gen_dir\/Caddyfile\\\"/)
+    assert.match(caddyScriptSrc, /chmod 644 \\\"\\\$gen_dir\/Caddyfile\\\" \\\"\\\$gen_dir\/preview-host\.caddy\\\"/)
+    assert.match(caddyScriptSrc, /su -s \/bin\/sh caddy -c/)
+    assert.match(caddyScriptSrc, /自动回滚后 systemctl reload caddy 失败/)
+
     const selfCheck = runBash(`bash '${caddyApplyScript}' --self-check`)
     assert.equal(selfCheck.status, 0, selfCheck.stderr || selfCheck.stdout)
     const unitA = await readFile(unitAService, 'utf8')
