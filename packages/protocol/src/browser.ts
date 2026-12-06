@@ -58,6 +58,7 @@ export * from './runCost.js'
 export * from './identityCompat.js'
 export * from './serverFeatures.js'
 export { measureLogWrite, takeLogWriteTimingSnapshot } from './logWriteTiming.js'
+export * from './antigravityFailover.js'
 export * from './upstreamRetryHint.js'
 
 export * from './promptPrivacy.js'
