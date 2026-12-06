@@ -10,6 +10,7 @@ import {
   Loader2,
   Mic,
   Paperclip,
+  Puzzle,
   Sparkles,
   Square,
   Target,
@@ -31,6 +32,7 @@ import {
 import type { VoiceState } from "../hooks/useVoiceInput";
 import { useComposerDraft } from "../hooks/useComposerDraft";
 import { useOptionalAuth } from "../hooks/useProjectScope";
+import type { Agent } from "../lib/agents";
 import { apiErrorMessage } from "../lib/api";
 import { appUpdate } from "../lib/appUpdate";
 import { BRAND } from "../lib/brand";
@@ -49,6 +51,7 @@ import type { ComposerGoalCardMode } from "./composer/ComposerGoalCard";
 import type { filterComposerSkills as FilterComposerSkillsFn } from "./composer/composerSkillsHelper";
 import {
   ComposerPlusMenu,
+  formatPluginKindLabel,
   type ComposerActivePluginSummary,
   type ComposerAuthInput,
   type ComposerLibraryFileRef,
@@ -259,6 +262,12 @@ export function Composer({
   onClickExpertPill,
   onClearExpert,
   activePlugins,
+  onOpenPluginsManage,
+  knownAgents,
+  currentAgentId,
+  onSelectExpert,
+  onOpenExperts,
+  onOpenPluginAuth,
 }: {
   /** 发送：当前正文 + 可选已上传媒体 + 可选精确引用快照 + 可选物化目标会话。 */
   onSend: (
@@ -346,8 +355,20 @@ export function Composer({
   onClickExpertPill?: () => void;
   /** 点击专家药丸 `×`（立即切回默认全能助手并清除专家团状态）。 */
   onClearExpert?: () => void;
-  /** 当前已启用的插件 / Remote MCP / 连接器摘要（透传至「+」菜单展示）。 */
+  /** 当前已启用的插件 / Remote MCP / 连接器摘要（透传至「+」菜单「使用插件」二级面板）。 */
   activePlugins?: readonly ComposerActivePluginSummary[];
+  /** 前往插件中心管理或安装更多插件。 */
+  onOpenPluginsManage?: () => void;
+  /** 已加载的专家列表，供「+」菜单「使用专家」二级面板首帧展示。 */
+  knownAgents?: readonly Agent[];
+  /** 当前会话激活的专家 id。 */
+  currentAgentId?: string;
+  /** 在「+」菜单「使用专家」选择专家后原地切换当前会话专家。 */
+  onSelectExpert?: (agent: Agent) => void;
+  /** 前往专家广场发现更多专家。 */
+  onOpenExperts?: () => void;
+  /** 未就绪专家引导前往插件授权页。 */
+  onOpenPluginAuth?: (agent: Agent) => void;
 }) {
   // 图片编辑入口收口到 ImageEditActionsContext 单一权威(与聊天内图同源门控),
   // 不再经 App→Composer prop 平行下传 onAnnotateImage/reason(消除并行机制)。
@@ -361,9 +382,11 @@ export function Composer({
     else setInternalWebsiteMode((v) => !v);
   }, [onToggleWebsiteMode]);
   const [selectedSkills, setSelectedSkills] = useState<ComposerSkillRef[]>([]);
+  const [selectedPlugins, setSelectedPlugins] = useState<ComposerActivePluginSummary[]>([]);
   const [selectedTasks, setSelectedTasks] = useState<ComposerRecentSession[]>([]);
   const [selectedLibraryFiles, setSelectedLibraryFiles] = useState<ComposerLibraryFileRef[]>([]);
   const selectedSkillNames = useMemo(() => new Set(selectedSkills.map((s) => s.name)), [selectedSkills]);
+  const selectedPluginIds = useMemo(() => new Set(selectedPlugins.map((p) => p.id)), [selectedPlugins]);
   const selectedTaskIds = useMemo(() => new Set(selectedTasks.map((t) => t.id)), [selectedTasks]);
   const selectedLibraryIds = useMemo(() => new Set(selectedLibraryFiles.map((f) => f.id)), [selectedLibraryFiles]);
   const toggleSelectedSkill = useCallback((skill: ComposerSkillRef) => {
@@ -371,6 +394,13 @@ export function Composer({
       prev.some((s) => s.name === skill.name)
         ? prev.filter((s) => s.name !== skill.name)
         : [...prev, skill],
+    );
+  }, []);
+  const toggleSelectedPlugin = useCallback((plugin: ComposerActivePluginSummary) => {
+    setSelectedPlugins((prev) =>
+      prev.some((p) => p.id === plugin.id)
+        ? prev.filter((p) => p.id !== plugin.id)
+        : [...prev, plugin],
     );
   }, []);
   const addSelectedSkill = useCallback((skill: ComposerSkillRef) => {
@@ -541,6 +571,7 @@ export function Composer({
       setGoalCardMode("collapsed");
       setInternalWebsiteMode(false);
       setSelectedSkills([]);
+      setSelectedPlugins([]);
       setSelectedTasks([]);
       setSelectedLibraryFiles([]);
     }
@@ -745,12 +776,16 @@ export function Composer({
     .filter((a) => a.status === "done" && a.media)
     .map((a) => a.media as MediaRef);
   const hasMountedContext =
-    selectedSkills.length > 0 || selectedTasks.length > 0 || selectedLibraryFiles.length > 0;
+    selectedSkills.length > 0 ||
+    selectedPlugins.length > 0 ||
+    selectedTasks.length > 0 ||
+    selectedLibraryFiles.length > 0;
   // 仅基于用户主动输入/挂载的内容判定，绝不把 ghost prediction 预测文案算作待发草稿。
   const hasRunningDraft = Boolean(
     value.trim() ||
       attachments.length > 0 ||
       selectedSkills.length > 0 ||
+      selectedPlugins.length > 0 ||
       selectedTasks.length > 0 ||
       selectedLibraryFiles.length > 0,
   );
@@ -868,6 +903,13 @@ export function Composer({
         `[使用技能] ${selectedSkills.map((s) => `/${s.name}`).join("、")} — 请按对应技能规范执行。`,
       );
     }
+    if (selectedPlugins.length > 0) {
+      contextLines.push(
+        `[使用插件] ${selectedPlugins
+          .map((p) => `${p.name} (${formatPluginKindLabel(p.kind)})`)
+          .join("、")} — 请优先使用上述插件工具完成本轮任务。`,
+      );
+    }
     if (selectedTasks.length > 0) {
       contextLines.push(
         `[引用最近任务] ${selectedTasks.map((t) => `《${t.title || "未命名会话"}》(id:${t.id})`).join("、")}`,
@@ -907,6 +949,7 @@ export function Composer({
           setValue("");
           if (clearContextAndMedia) {
             setSelectedSkills([]);
+            setSelectedPlugins([]);
             setSelectedTasks([]);
             setSelectedLibraryFiles([]);
             for (const a of latestSubmitRef.current.attachments) revoke(a.previewUrl);
@@ -923,6 +966,7 @@ export function Composer({
       if (draftKey) clearDraft(draftKey);
       if (clearContextAndMedia) {
         setSelectedSkills([]);
+        setSelectedPlugins([]);
         setSelectedTasks([]);
         setSelectedLibraryFiles([]);
         for (const a of attachments) revoke(a.previewUrl);
@@ -1422,7 +1466,7 @@ export function Composer({
           </LazyBoundary>
         </div>
       )}
-      {/* 通过「+」菜单挂载的技能 / 最近任务 / 资料库文件上下文胶囊 */}
+      {/* 通过「+」菜单挂载的技能 / 插件 / 最近会话 / 资料库文件上下文胶囊 */}
       {hasMountedContext && (
         <div
           data-testid="composer-context-chips"
@@ -1446,6 +1490,27 @@ export function Composer({
                 aria-label={`移除技能 ${skill.name}`}
                 onClick={() => toggleSelectedSkill(skill)}
                 className="inline-flex size-4 shrink-0 items-center justify-center rounded-full hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X size={11} strokeWidth={2} />
+              </button>
+            </span>
+          ))}
+          {selectedPlugins.map((plugin) => (
+            <span
+              key={`plugin:${plugin.id}`}
+              data-testid={`composer-plugin-chip-${plugin.id}`}
+              className="inline-flex max-w-[240px] items-center gap-1 rounded-full border border-info/25 bg-info-soft/70 py-0.5 pl-2.5 pr-1 text-caption font-medium text-info"
+            >
+              <Puzzle size={12} strokeWidth={1.75} aria-hidden className="shrink-0" />
+              <span className="truncate">{plugin.name}</span>
+              <span className="shrink-0 text-micro opacity-75">
+                {formatPluginKindLabel(plugin.kind)}
+              </span>
+              <button
+                type="button"
+                aria-label={`移除插件 ${plugin.name}`}
+                onClick={() => toggleSelectedPlugin(plugin)}
+                className="inline-flex size-4 shrink-0 items-center justify-center rounded-full hover:bg-info/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <X size={11} strokeWidth={2} />
               </button>
@@ -1791,14 +1856,24 @@ export function Composer({
               auth={effectiveAuth}
               recentSessions={recentSessions}
               selectedSkillNames={selectedSkillNames}
+              selectedPluginIds={selectedPluginIds}
               selectedTaskIds={selectedTaskIds}
               selectedLibraryIds={selectedLibraryIds}
               onSelectSkill={toggleSelectedSkill}
+              onSelectPlugin={toggleSelectedPlugin}
+              onOpenPluginsManage={onOpenPluginsManage}
               onSelectRecentSession={toggleSelectedTask}
               onSelectLibraryFile={toggleSelectedLibraryFile}
               websiteMode={effectiveWebsiteMode}
               onToggleWebsiteMode={handleToggleWebsiteMode}
               activePlugins={activePlugins}
+              knownAgents={knownAgents}
+              currentAgentId={currentAgentId ?? activeExpert?.slug}
+              activeExpertName={activeExpert?.name ?? null}
+              activeExpertIsTeam={Boolean(activeExpert?.isTeam)}
+              onSelectExpert={onSelectExpert}
+              onOpenExperts={onOpenExperts}
+              onOpenPluginAuth={onOpenPluginAuth}
             />
             {swarmSupported && playbookOpen && (
               <SwarmPlaybookPopoverLazy

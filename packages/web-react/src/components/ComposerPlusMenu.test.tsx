@@ -1,7 +1,9 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import type { Agent } from "../lib/agents";
+import type { RepoSelection } from "../lib/types";
 import {
   ComposerPlusMenu,
   type ComposerActivePluginSummary,
@@ -17,15 +19,37 @@ afterEach(() => {
 function ControlledPlusMenu({
   recentSessions = [],
   onSelectSkill = vi.fn(),
+  onSelectPlugin = vi.fn(),
+  onOpenPluginsManage,
+  onOpenRepo,
+  repoSelection,
   onSelectRecentSession = vi.fn(),
   onSelectLibraryFile = vi.fn(),
   activePlugins,
+  selectedPluginIds,
+  knownAgents,
+  currentAgentId,
+  activeExpertName,
+  onSelectExpert,
+  onOpenExperts,
+  onOpenPluginAuth,
 }: {
   recentSessions?: readonly ComposerRecentSession[];
   onSelectSkill?: (skill: { name: string; displayName?: string; description?: string }) => void;
+  onSelectPlugin?: (plugin: ComposerActivePluginSummary) => void;
+  onOpenPluginsManage?: () => void;
+  onOpenRepo?: () => void;
+  repoSelection?: RepoSelection | null;
   onSelectRecentSession?: (session: ComposerRecentSession) => void;
   onSelectLibraryFile?: (file: { id: string; name: string }) => void;
   activePlugins?: readonly ComposerActivePluginSummary[];
+  selectedPluginIds?: ReadonlySet<string>;
+  knownAgents?: readonly Agent[];
+  currentAgentId?: string;
+  activeExpertName?: string | null;
+  onSelectExpert?: (agent: Agent) => void;
+  onOpenExperts?: () => void;
+  onOpenPluginAuth?: (agent: Agent) => void;
 }) {
   const [open, setOpen] = useState(true);
   return (
@@ -35,12 +59,23 @@ function ControlledPlusMenu({
       canGoal={false}
       visibleGoal={null}
       onOpenGoal={() => {}}
+      onOpenRepo={onOpenRepo}
+      repoSelection={repoSelection}
       auth={{ Authorization: "Bearer tok" }}
       recentSessions={recentSessions}
       onSelectSkill={onSelectSkill}
+      onSelectPlugin={onSelectPlugin}
+      onOpenPluginsManage={onOpenPluginsManage}
+      selectedPluginIds={selectedPluginIds}
       onSelectRecentSession={onSelectRecentSession}
       onSelectLibraryFile={onSelectLibraryFile}
       activePlugins={activePlugins}
+      knownAgents={knownAgents}
+      currentAgentId={currentAgentId}
+      activeExpertName={activeExpertName}
+      onSelectExpert={onSelectExpert}
+      onOpenExperts={onOpenExperts}
+      onOpenPluginAuth={onOpenPluginAuth}
     />
   );
 }
@@ -224,27 +259,226 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
     expect(weeklyOpt).toHaveTextContent("/weekly-report");
   });
 
-  test("activePlugins 区块在有数据时展示当前已启用插件/MCP 及状态点，未传时不渲染", () => {
-    const { rerender } = render(<ControlledPlusMenu />);
-    expect(screen.queryByTestId("composer-menu-active-plugins")).toBeNull();
+  test("OCV5-1077: 一级菜单在使用技能下方展示使用插件与使用专家，并将 GitHub 仓库与已启用插件收敛进使用插件二级面板", () => {
+    const onOpenRepo = vi.fn();
+    const onSelectPlugin = vi.fn();
+    const onOpenPluginsManage = vi.fn();
+    const plugins: ComposerActivePluginSummary[] = [
+      { id: "p1", name: "高德地图 MCP", kind: "mcp", status: "active", toolCount: 5 },
+      { id: "p2", name: "飞书连接器", kind: "connector", status: "degraded" },
+      { id: "p3", name: "自定义插件", kind: "plugin", status: "error", toolCount: 2 },
+    ];
 
-    rerender(
+    render(
       <ControlledPlusMenu
-        activePlugins={[
-          { id: "p1", name: "高德地图 MCP", kind: "mcp", status: "active", toolCount: 5 },
-          { id: "p2", name: "飞书连接器", kind: "connector", status: "degraded" },
-          { id: "p3", name: "自定义插件", kind: "plugin", status: "error", toolCount: 2 },
-        ]}
+        onOpenRepo={onOpenRepo}
+        repoSelection={{
+          selected: true,
+          owner: "acme",
+          repo: "openclaude",
+          branch: "main",
+          status: "ready",
+          selection_version: 1,
+        }}
+        activePlugins={plugins}
+        selectedPluginIds={new Set(["p1"])}
+        onSelectPlugin={onSelectPlugin}
+        onOpenPluginsManage={onOpenPluginsManage}
+        onSelectExpert={vi.fn()}
+        activeExpertName="编程助手"
       />,
     );
 
+    // 1) 一级菜单顺序：使用技能 -> 使用插件 -> 使用专家 -> 最近会话 -> 资料库文件
+    const skillsItem = screen.getByTestId("composer-menu-skills");
+    const pluginsItem = screen.getByTestId("composer-menu-plugins");
+    const expertsItem = screen.getByTestId("composer-menu-experts");
+    const tasksItem = screen.getByTestId("composer-menu-recent-tasks");
+    const libraryItem = screen.getByTestId("composer-menu-library");
+
+    expect(skillsItem.compareDocumentPosition(pluginsItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(pluginsItem.compareDocumentPosition(expertsItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(expertsItem.compareDocumentPosition(tasksItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(tasksItem.compareDocumentPosition(libraryItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // 已选插件数与当前专家名在一级菜单右侧展示
+    expect(screen.getByTestId("composer-menu-plugins-selected-count")).toHaveTextContent("1");
+    expect(screen.getByTestId("composer-menu-experts-active-badge")).toHaveTextContent("编程助手");
+
+    // 2) 一级菜单不再直接渲染 GitHub 仓库项或底部插件列表
+    expect(screen.queryByTestId("composer-menu-repo")).toBeNull();
+    expect(screen.queryByTestId("composer-menu-active-plugins")).toBeNull();
+
+    // 3) 进入「使用插件」二级面板
+    fireEvent.click(pluginsItem);
+    const pluginsPanel = screen.getByTestId("composer-menu-plugins-panel");
+    expect(pluginsPanel).toHaveTextContent("使用插件");
+
+    const repoBtn = screen.getByTestId("composer-menu-repo");
+    expect(repoBtn).toHaveTextContent("GitHub · openclaude");
+    expect(repoBtn).toHaveTextContent("已关联");
+
     const list = screen.getByTestId("composer-menu-active-plugins");
-    expect(list).toHaveTextContent("高德地图 MCP");
-    expect(list).toHaveTextContent("MCP");
-    expect(list).toHaveTextContent("5 工具");
+    expect(within(list).getByText("高德地图 MCP")).toBeInTheDocument();
+    expect(within(list).getByText("MCP")).toBeInTheDocument();
+    expect(within(list).getByText("5 工具")).toBeInTheDocument();
     expect(screen.getByTestId("composer-active-plugin-p1")).toHaveAttribute("data-plugin-status", "active");
+    expect(screen.getByTestId("composer-active-plugin-p1")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("composer-active-plugin-p2")).toHaveAttribute("data-plugin-status", "degraded");
     expect(screen.getByTestId("composer-active-plugin-p3")).toHaveAttribute("data-plugin-status", "error");
+
+    // 4) 搜索过滤支持 GitHub 与插件名/类型
+    const search = screen.getByPlaceholderText("搜索已启用插件、MCP 或 GitHub…");
+    fireEvent.change(search, { target: { value: "飞书" } });
+    expect(screen.queryByTestId("composer-menu-repo")).toBeNull();
+    expect(screen.queryByTestId("composer-active-plugin-p1")).toBeNull();
+    expect(screen.getByTestId("composer-active-plugin-p2")).toBeInTheDocument();
+
+    // 键盘 Escape 返回一级，再进入点选插件挂载
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByTestId("composer-menu-repo"));
+    fireEvent.keyDown(screen.getByTestId("composer-menu-repo"), { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByTestId("composer-active-plugin-p1"));
+
+    // 点击插件触发挂载回调
+    fireEvent.click(screen.getByTestId("composer-active-plugin-p2"));
+    expect(onSelectPlugin).toHaveBeenCalledTimes(1);
+    expect(onSelectPlugin).toHaveBeenCalledWith(plugins[1]);
     void waitFor;
+  });
+
+  test("OCV5-1077: 使用插件二级面板支持点击 GitHub 仓库与底部管理插件入口", () => {
+    const onOpenRepo = vi.fn();
+    const onOpenPluginsManage = vi.fn();
+
+    const { rerender } = render(
+      <ControlledPlusMenu onOpenRepo={onOpenRepo} onOpenPluginsManage={onOpenPluginsManage} activePlugins={[]} />,
+    );
+
+    fireEvent.click(screen.getByTestId("composer-menu-plugins"));
+    fireEvent.click(screen.getByTestId("composer-menu-repo"));
+    expect(onOpenRepo).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ControlledPlusMenu
+        key="reopen"
+        onOpenRepo={onOpenRepo}
+        onOpenPluginsManage={onOpenPluginsManage}
+        activePlugins={[]}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("composer-menu-plugins"));
+    fireEvent.click(screen.getByTestId("composer-menu-manage-plugins"));
+    expect(onOpenPluginsManage).toHaveBeenCalledTimes(1);
+  });
+
+  test("OCV5-1077: 使用专家二级面板加载已安装与私用专家，支持搜索、原地切换、待授权跳转与前往专家广场", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).includes("/api/marketplace/my-agents")) {
+        return {
+          ok: true,
+          json: async () => ({
+            agents: [
+              { id: "main", name: "全能助手", isDefault: true, description: "默认助手" },
+              {
+                id: "coding-assistant",
+                name: "编程助手",
+                description: "定位 bug 与编写测试",
+                capabilityReadiness: { ready: true },
+              },
+              {
+                id: "finance-pro",
+                name: "投研分析专家",
+                description: "需要授权行情插件",
+                capabilityReadiness: { ready: false, needsAuthorization: ["ths"] },
+              },
+            ],
+          }),
+        } as Response;
+      }
+      if (String(url).includes("/api/agents")) {
+        return {
+          ok: true,
+          json: async () => ({
+            agents: [
+              {
+                id: "private-writer",
+                displayName: "我的论文润色专家",
+                description: "私人定制的英文学术润色专家",
+                source: "private",
+              },
+            ],
+          }),
+        } as Response;
+      }
+      return { ok: false, status: 404, json: async () => ({}) } as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onSelectExpert = vi.fn();
+    const onOpenPluginAuth = vi.fn();
+    const onOpenExperts = vi.fn();
+
+    const { rerender } = render(
+      <ControlledPlusMenu
+        currentAgentId="main"
+        onSelectExpert={onSelectExpert}
+        onOpenPluginAuth={onOpenPluginAuth}
+        onOpenExperts={onOpenExperts}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("composer-menu-experts"));
+    const codingOpt = await screen.findByTestId("composer-expert-option-coding-assistant");
+    const privateOpt = await screen.findByTestId("composer-expert-option-private-writer");
+    const unreadyOpt = await screen.findByTestId("composer-expert-option-finance-pro");
+    expect(screen.getByTestId("composer-expert-option-main")).toHaveTextContent("默认");
+    expect(codingOpt).toHaveTextContent("编程助手");
+    expect(privateOpt).toHaveTextContent("我的论文润色专家");
+    expect(privateOpt).toHaveTextContent("私用");
+    expect(unreadyOpt).toHaveTextContent("待授权");
+
+    // 搜索过滤私用专家
+    const search = screen.getByPlaceholderText("搜索已安装或私用专家…");
+    fireEvent.change(search, { target: { value: "论文" } });
+    expect(screen.queryByTestId("composer-expert-option-coding-assistant")).toBeNull();
+    expect(screen.getByTestId("composer-expert-option-private-writer")).toBeInTheDocument();
+
+    // 点击就绪的私用专家 -> 原地切换回调
+    fireEvent.click(screen.getByTestId("composer-expert-option-private-writer"));
+    expect(onSelectExpert).toHaveBeenCalledTimes(1);
+    expect(onSelectExpert).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "private-writer", name: "我的论文润色专家" }),
+    );
+
+    // 重新打开测试待授权专家与前往专家广场入口
+    rerender(
+      <ControlledPlusMenu
+        key="reopen-auth"
+        currentAgentId="main"
+        onSelectExpert={onSelectExpert}
+        onOpenPluginAuth={onOpenPluginAuth}
+        onOpenExperts={onOpenExperts}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("composer-menu-experts"));
+    fireEvent.click(await screen.findByTestId("composer-expert-option-finance-pro"));
+    expect(onOpenPluginAuth).toHaveBeenCalledTimes(1);
+    expect(onOpenPluginAuth).toHaveBeenCalledWith(expect.objectContaining({ id: "finance-pro" }));
+    expect(onSelectExpert).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ControlledPlusMenu
+        key="reopen-hub"
+        currentAgentId="main"
+        onSelectExpert={onSelectExpert}
+        onOpenPluginAuth={onOpenPluginAuth}
+        onOpenExperts={onOpenExperts}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("composer-menu-experts"));
+    fireEvent.click(await screen.findByTestId("composer-menu-open-experts"));
+    expect(onOpenExperts).toHaveBeenCalledTimes(1);
   });
 });

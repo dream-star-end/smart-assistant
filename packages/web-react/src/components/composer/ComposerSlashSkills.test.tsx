@@ -154,11 +154,12 @@ describe("Composer `/` 实时联想已启技能与 activePlugins 透传", () => 
     expect(await screen.findByTestId("composer-skill-chip-gamma-chart")).toBeInTheDocument();
   });
 
-  test("activePlugins prop 透传至「+」菜单并展示已启用插件/MCP 与状态点", async () => {
+  test("activePlugins 收敛至「+ → 使用插件」二级面板，展示状态点并支持点选挂载为本轮插件胶囊", async () => {
+    const onSend = vi.fn();
     render(
       <ToastProvider>
         <Composer
-          onSend={vi.fn()}
+          onSend={onSend}
           auth={{ Authorization: "Bearer tok" }}
           activePlugins={[
             { id: "feishu-mcp", name: "飞书文档 MCP", kind: "mcp", status: "active", toolCount: 6 },
@@ -174,10 +175,29 @@ describe("Composer `/` 实时联想已启技能与 activePlugins 透传", () => 
       pointerType: "mouse",
     });
 
+    // 一级菜单不再平铺底部插件列表
+    expect(screen.queryByTestId("composer-menu-active-plugins")).toBeNull();
+    fireEvent.click(await screen.findByTestId("composer-menu-plugins"));
+
     const section = await screen.findByTestId("composer-menu-active-plugins");
     expect(within(section).getByText("飞书文档 MCP")).toBeInTheDocument();
     expect(within(section).getByText("6 工具")).toBeInTheDocument();
-    expect(screen.getByTestId("composer-active-plugin-feishu-mcp")).toHaveAttribute("data-plugin-status", "active");
+    const feishuBtn = screen.getByTestId("composer-active-plugin-feishu-mcp");
+    expect(feishuBtn).toHaveAttribute("data-plugin-status", "active");
     expect(screen.getByTestId("composer-active-plugin-notion-conn")).toHaveAttribute("data-plugin-status", "degraded");
+
+    // 点击插件后在输入框上方挂载插件胶囊，发送时附带 [使用插件] 提示并清空胶囊
+    fireEvent.click(feishuBtn);
+    const chip = await screen.findByTestId("composer-plugin-chip-feishu-mcp");
+    expect(chip).toHaveTextContent("飞书文档 MCP");
+    expect(chip).toHaveTextContent("MCP");
+
+    fireEvent.change(screen.getByLabelText("消息输入框"), { target: { value: "帮我查一下周报文档" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(onSend).toHaveBeenCalledTimes(1);
+    const sent = onSend.mock.calls[0]?.[0] as string;
+    expect(sent).toContain("[使用插件] 飞书文档 MCP (MCP)");
+    expect(sent).toContain("帮我查一下周报文档");
+    expect(screen.queryByTestId("composer-plugin-chip-feishu-mcp")).toBeNull();
   });
 });

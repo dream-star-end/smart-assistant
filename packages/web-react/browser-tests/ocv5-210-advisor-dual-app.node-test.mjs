@@ -720,6 +720,7 @@ for (const entry of ["header", "picker", "goal", "github"]) test(`team close per
         await page.getByRole("button", { name: "设置并开始", exact: true }).click();
       } else {
         await page.getByRole("button", { name: "更多选项", exact: true }).click();
+        await page.getByTestId("composer-menu-plugins").click();
         await page.getByTestId("composer-menu-repo").click();
       }
       assert.equal((await saved).status(), 200, "materialization persists the same draft intent");

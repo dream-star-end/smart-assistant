@@ -91,8 +91,12 @@ export type AppChatViewportProps = {
   retryBoot: () => void;
   user: User | null;
   agent: Agent;
+  myAgents?: readonly Agent[];
   activeExpertTeam?: ExpertTeamPreset | null;
+  onSelectExpert?: (agent: Agent) => void;
   onClearExpert?: () => void;
+  openPluginsManage?: () => void;
+  onOpenPluginAuth?: (agent: Agent) => void;
   sessions: Session[];
   activeId: string | undefined;
   activeSess: ChatSession | undefined;

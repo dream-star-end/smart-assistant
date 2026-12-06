@@ -667,6 +667,37 @@ export function App() {
     ],
   );
 
+  const handleSelectExpertInPlace = useCallback(
+    (nextAgent: Agent) => {
+      setMyAgents((current) =>
+        current.some((item) => item.id === nextAgent.id)
+          ? current.map((item) => (item.id === nextAgent.id ? nextAgent : item))
+          : [...current, nextAgent],
+      );
+      setActiveExpertTeam(null);
+      setAgent(nextAgent);
+      setChatError(null);
+      setBoardOpen(false);
+      if (!demo && activeId && nextAgent.id !== agent.id) {
+        chat.switchAgent(activeId, nextAgent.id);
+      }
+    },
+    [activeId, agent.id, chat, demo, setBoardOpen],
+  );
+
+  const handleOpenPluginAuthForAgent = useCallback(
+    (targetAgent: Agent) => {
+      const firstSlug = targetAgent.needsAuthorization?.[0] ?? null;
+      overlays.setManageAutoAuthorizePluginSlug(firstSlug);
+      openPluginsSkills("plugins");
+    },
+    [openPluginsSkills, overlays],
+  );
+
+  const openPluginsManage = useCallback(() => {
+    openPluginsSkills("plugins");
+  }, [openPluginsSkills]);
+
   const handleClearExpert = useCallback(() => {
     setActiveExpertTeam(null);
     if (agent.id !== DEFAULT_AGENT.id) {
@@ -906,7 +937,11 @@ export function App() {
     <AppChatViewport
       views={CHAT_LAZY_VIEWS} demo={demo} auth={auth} authRef={authRef}
       authRecoveryAvailable={authRecoveryAvailable} retryBoot={retryBoot} user={user} agent={agent}
-      activeExpertTeam={activeExpertTeam} onClearExpert={handleClearExpert}
+      myAgents={myAgents} activeExpertTeam={activeExpertTeam}
+      onSelectExpert={demo ? undefined : handleSelectExpertInPlace}
+      onClearExpert={handleClearExpert}
+      openPluginsManage={demo ? undefined : openPluginsManage}
+      onOpenPluginAuth={demo ? undefined : handleOpenPluginAuthForAgent}
       sessions={sessions} activeId={activeId} activeSess={activeSess} projects={projects}
       draftProjectId={draftProjectId} setDraftProject={setDraftProject} openProject={openProject}
       models={models} lockedModels={lockedModels} modelId={catalog.modelId}

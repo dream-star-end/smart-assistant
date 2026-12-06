@@ -8,9 +8,11 @@ import {
   History,
   Loader2,
   Plus,
+  Puzzle,
   Search,
   Sparkles,
   Target,
+  Users,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -22,6 +24,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { Agent } from "../lib/agents";
 import { goalNearBudget } from "../lib/goalPresentation";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import type { AuthSession, RepoSelection } from "../lib/types";
@@ -74,7 +77,7 @@ export type ComposerLibraryFileRef = {
   sizeBytes?: number;
 };
 
-type PlusMenuPanel = "root" | "skills" | "tasks" | "library";
+type PlusMenuPanel = "root" | "skills" | "plugins" | "experts" | "tasks" | "library";
 
 function formatShortTime(updatedAt?: number | string): string {
   if (updatedAt == null) return "";
@@ -89,7 +92,7 @@ function formatShortTime(updatedAt?: number | string): string {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-function formatPluginKindLabel(kind: ComposerActivePluginSummary["kind"]): string {
+export function formatPluginKindLabel(kind: ComposerActivePluginSummary["kind"]): string {
   if (kind === "mcp") return "MCP";
   if (kind === "connector") return "连接器";
   return "插件";
@@ -122,14 +125,24 @@ export function ComposerPlusMenu({
   auth,
   recentSessions = [],
   selectedSkillNames,
+  selectedPluginIds,
   selectedTaskIds,
   selectedLibraryIds,
   onSelectSkill,
+  onSelectPlugin,
+  onOpenPluginsManage,
   onSelectRecentSession,
   onSelectLibraryFile,
   websiteMode = false,
   onToggleWebsiteMode,
   activePlugins,
+  knownAgents,
+  currentAgentId,
+  activeExpertName,
+  activeExpertIsTeam = false,
+  onSelectExpert,
+  onOpenExperts,
+  onOpenPluginAuth,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -146,18 +159,43 @@ export function ComposerPlusMenu({
   auth?: ComposerAuthInput;
   recentSessions?: readonly ComposerRecentSession[];
   selectedSkillNames?: ReadonlySet<string>;
+  selectedPluginIds?: ReadonlySet<string>;
   selectedTaskIds?: ReadonlySet<string>;
   selectedLibraryIds?: ReadonlySet<string>;
   onSelectSkill?: (skill: ComposerSkillRef) => void;
+  /** 在「使用插件」二级面板点击已启用插件，挂载/取消挂载为本轮优先使用插件。 */
+  onSelectPlugin?: (plugin: ComposerActivePluginSummary) => void;
+  /** 跳转插件中心管理/安装更多插件。 */
+  onOpenPluginsManage?: () => void;
   onSelectRecentSession?: (session: ComposerRecentSession) => void;
   onSelectLibraryFile?: (file: ComposerLibraryFileRef) => void;
   websiteMode?: boolean;
   onToggleWebsiteMode?: () => void;
-  /** 当前已启用的插件 / Remote MCP / 连接器摘要（可选，传入时在「+」菜单展示状态区块）。 */
+  /** 当前已启用的插件 / Remote MCP / 连接器摘要（收敛至「使用插件」二级面板）。 */
   activePlugins?: readonly ComposerActivePluginSummary[];
+  /** 已加载的专家目录（用于「使用专家」二级面板首帧零闪烁展示）。 */
+  knownAgents?: readonly Agent[];
+  /** 当前会话激活的专家 id。 */
+  currentAgentId?: string;
+  /** 非默认专家或专家团的展示名称（在一级菜单「使用专家」右侧展示）。 */
+  activeExpertName?: string | null;
+  /** 当前是否处于专家团模式。 */
+  activeExpertIsTeam?: boolean;
+  /** 在「使用专家」二级面板点选专家，原地切换当前会话专家。 */
+  onSelectExpert?: (agent: Agent) => void;
+  /** 前往专家广场发现与管理更多专家。 */
+  onOpenExperts?: () => void;
+  /** 未就绪专家引导前往插件授权页。 */
+  onOpenPluginAuth?: (agent: Agent) => void;
 }) {
   const hasBoundRepo = Boolean(onOpenRepo && repoSelection?.selected);
   const showSwarmPlaybooks = Boolean(hasSwarmPlaybooks && onOpenSwarmPlaybooks);
+  const showPluginsItem = Boolean(
+    onSelectPlugin || onOpenRepo || onOpenPluginsManage || (activePlugins && activePlugins.length > 0),
+  );
+  const showExpertsItem = Boolean(onSelectExpert || onOpenExperts);
+  const showWorkspaceEnhancements = Boolean(onToggleWebsiteMode || canGoal || showSwarmPlaybooks);
+  const enabledPluginBadgeCount = (activePlugins?.length ?? 0) + (hasBoundRepo ? 1 : 0);
 
   // 选中会接管焦点的菜单项（剧本弹层 / 目标 / 仓库弹窗）时：
   // 1) 阻止菜单关闭把焦点抢回「+」按钮；
@@ -234,6 +272,27 @@ export function ComposerPlusMenu({
     return top.filter((s) => (s.title || "未命名会话").toLowerCase().includes(q));
   }, [recentSessions, query]);
 
+  const pluginSearchQuery = query.trim().toLowerCase();
+  const showRepoOption = useMemo(() => {
+    if (!onOpenRepo) return false;
+    if (!pluginSearchQuery) return true;
+    const repoTarget = repoSelection?.selected
+      ? `github ${repoSelection.owner}/${repoSelection.repo} ${repoSelection.branch ?? ""} 仓库`
+      : "github 关联 github 仓库 git 代码仓库";
+    return repoTarget.toLowerCase().includes(pluginSearchQuery);
+  }, [onOpenRepo, pluginSearchQuery, repoSelection]);
+
+  const filteredPlugins = useMemo(() => {
+    const list = activePlugins ?? [];
+    if (!pluginSearchQuery) return list;
+    return list.filter(
+      (plugin) =>
+        plugin.name.toLowerCase().includes(pluginSearchQuery) ||
+        plugin.id.toLowerCase().includes(pluginSearchQuery) ||
+        formatPluginKindLabel(plugin.kind).toLowerCase().includes(pluginSearchQuery),
+    );
+  }, [activePlugins, pluginSearchQuery]);
+
   const goalDot = visibleGoal ? (
     <span
       aria-hidden
@@ -245,11 +304,15 @@ export function ComposerPlusMenu({
     />
   ) : null;
 
-  const handoffToOverlay = (action: () => void) => {
-    suppressCloseFocusRef.current = true;
-    setInstantClose(true);
-    action();
-  };
+  const handoffToOverlay = useCallback(
+    (action: () => void, opts?: { close?: boolean }) => {
+      suppressCloseFocusRef.current = true;
+      setInstantClose(true);
+      if (opts?.close) onOpenChange(false);
+      action();
+    },
+    [onOpenChange],
+  );
 
   const openSubPanel = (next: Exclude<PlusMenuPanel, "root">) => {
     setQuery("");
@@ -384,6 +447,59 @@ export function ComposerPlusMenu({
               </DropdownMenuItem>
             )}
 
+            {showPluginsItem && (
+              <DropdownMenuItem
+                data-testid="composer-menu-plugins"
+                onSelect={(e) => {
+                  e.preventDefault();
+                  openSubPanel("plugins");
+                }}
+                className="gap-2.5 rounded-lg px-2.5 py-2"
+              >
+                <Puzzle size={15} strokeWidth={1.65} aria-hidden className="shrink-0 text-muted" />
+                <span className="flex-1 font-medium">使用插件</span>
+                {selectedPluginIds && selectedPluginIds.size > 0 ? (
+                  <span
+                    data-testid="composer-menu-plugins-selected-count"
+                    className="rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent"
+                  >
+                    {selectedPluginIds.size}
+                  </span>
+                ) : enabledPluginBadgeCount > 0 ? (
+                  <span
+                    data-testid="composer-menu-plugins-enabled-count"
+                    className="rounded-full bg-hover px-1.5 py-0.5 text-micro tabular-nums text-muted"
+                  >
+                    {enabledPluginBadgeCount}
+                  </span>
+                ) : null}
+                <ChevronRight size={14} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
+              </DropdownMenuItem>
+            )}
+
+            {showExpertsItem && (
+              <DropdownMenuItem
+                data-testid="composer-menu-experts"
+                onSelect={(e) => {
+                  e.preventDefault();
+                  openSubPanel("experts");
+                }}
+                className="gap-2.5 rounded-lg px-2.5 py-2"
+              >
+                <Users size={15} strokeWidth={1.65} aria-hidden className="shrink-0 text-muted" />
+                <span className="flex-1 font-medium">使用专家</span>
+                {activeExpertName && (
+                  <span
+                    data-testid="composer-menu-experts-active-badge"
+                    className="max-w-[84px] truncate rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent"
+                  >
+                    {activeExpertName}
+                  </span>
+                )}
+                <ChevronRight size={14} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
+              </DropdownMenuItem>
+            )}
+
             {onSelectRecentSession && (
               <DropdownMenuItem
                 data-testid="composer-menu-recent-tasks"
@@ -424,10 +540,14 @@ export function ComposerPlusMenu({
               </DropdownMenuItem>
             )}
 
-            <DropdownMenuSeparator className="my-1.5" />
-            <DropdownMenuLabel className="px-2.5 pb-1 pt-0.5 text-micro font-medium tracking-wide text-faint">
-              工作区增强
-            </DropdownMenuLabel>
+            {showWorkspaceEnhancements && (
+              <>
+                <DropdownMenuSeparator className="my-1.5" />
+                <DropdownMenuLabel className="px-2.5 pb-1 pt-0.5 text-micro font-medium tracking-wide text-faint">
+                  工作区增强
+                </DropdownMenuLabel>
+              </>
+            )}
 
             {onToggleWebsiteMode && (
               <DropdownMenuItem
@@ -485,24 +605,6 @@ export function ComposerPlusMenu({
               </DropdownMenuItem>
             )}
 
-            {onOpenRepo && (
-              <DropdownMenuItem
-                data-product-feature={PRODUCT_CAPABILITIES.github.id}
-                data-testid="composer-menu-repo"
-                onSelect={() => handoffToOverlay(onOpenRepo)}
-                className="gap-2.5 rounded-lg px-2.5 py-2"
-              >
-                <span aria-hidden className={cn("inline-flex shrink-0 items-center", hasBoundRepo ? "text-info" : "text-muted")}>
-                  <GithubMark size={15} />
-                </span>
-                <span className="min-w-0 flex-1 truncate font-medium">
-                  {hasBoundRepo && repoSelection?.selected
-                    ? `GitHub · ${repoSelection.repo}`
-                    : "关联 GitHub 仓库"}
-                </span>
-              </DropdownMenuItem>
-            )}
-
             {showSwarmPlaybooks && (
               <DropdownMenuItem
                 data-product-control
@@ -516,48 +618,137 @@ export function ComposerPlusMenu({
                 <span className="flex-1 font-medium">蜂群剧本模板</span>
               </DropdownMenuItem>
             )}
-
-            {activePlugins && activePlugins.length > 0 && (
-              <>
-                <DropdownMenuSeparator className="my-1.5" />
-                <DropdownMenuLabel className="flex items-center justify-between px-2.5 pb-1 pt-0.5 text-micro font-medium tracking-wide text-faint">
-                  <span>当前已启用插件 / MCP</span>
-                  <span className="tabular-nums">{activePlugins.length}</span>
-                </DropdownMenuLabel>
-                <div
-                  data-testid="composer-menu-active-plugins"
-                  className="max-h-32 space-y-0.5 overflow-y-auto px-1 pb-0.5"
-                >
-                  {activePlugins.map((plugin) => (
-                    <div
-                      key={plugin.id}
-                      data-testid={`composer-active-plugin-${plugin.id}`}
-                      data-plugin-status={plugin.status}
-                      title={`${plugin.name} · ${formatPluginKindLabel(plugin.kind)} · ${pluginStatusTitle(plugin.status)}`}
-                      className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-caption text-fg"
-                    >
-                      <span
-                        aria-label={pluginStatusTitle(plugin.status)}
-                        className={cn("size-2 shrink-0 rounded-full", pluginStatusDotClass(plugin.status))}
-                      />
-                      <span className="min-w-0 flex-1 truncate font-medium">{plugin.name}</span>
-                      <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro text-muted">
-                        {formatPluginKindLabel(plugin.kind)}
-                      </span>
-                      {typeof plugin.toolCount === "number" && (
-                        <span className="shrink-0 text-micro tabular-nums text-faint">
-                          {plugin.toolCount} 工具
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
           </>
         )}
 
-        {(panel === "skills" || panel === "library") && (
+        {panel === "plugins" && (
+          <div
+            data-testid="composer-menu-plugins-panel"
+            onKeyDown={handleSubPanelKeyDown}
+            className="flex flex-col"
+          >
+            {renderSubPanelHeader("使用插件", "搜索已启用插件、MCP 或 GitHub…")}
+            <div ref={subListRef} className="max-h-60 overflow-y-auto">
+              {showRepoOption && onOpenRepo && (
+                <button
+                  type="button"
+                  data-plus-menu-option="true"
+                  data-product-feature={PRODUCT_CAPABILITIES.github.id}
+                  data-testid="composer-menu-repo"
+                  onClick={() => handoffToOverlay(onOpenRepo, { close: true })}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <span
+                    aria-hidden
+                    className={cn("inline-flex shrink-0 items-center", hasBoundRepo ? "text-info" : "text-muted")}
+                  >
+                    <GithubMark size={15} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-body font-medium text-fg">
+                      {hasBoundRepo && repoSelection?.selected
+                        ? `GitHub · ${repoSelection.repo}`
+                        : "关联 GitHub 仓库"}
+                    </span>
+                    <span className="mt-0.5 block truncate text-caption text-faint">
+                      {hasBoundRepo && repoSelection?.selected
+                        ? `${repoSelection.owner}/${repoSelection.repo}${repoSelection.branch ? ` (${repoSelection.branch})` : ""}`
+                        : "绑定代码仓库到当前会话"}
+                    </span>
+                  </span>
+                  {hasBoundRepo && (
+                    <span className="shrink-0 rounded-full bg-info-soft px-1.5 py-0.5 text-micro font-medium text-info">
+                      已关联
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {showRepoOption && (filteredPlugins.length > 0 || !pluginSearchQuery) && (
+                <>
+                  <div className="my-1 border-t border-border/60" />
+                  <div className="flex items-center justify-between px-2.5 pb-1 pt-0.5 text-micro font-medium tracking-wide text-faint">
+                    <span>已启用插件 / MCP</span>
+                    {(activePlugins?.length ?? 0) > 0 && (
+                      <span className="tabular-nums">{activePlugins?.length}</span>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {filteredPlugins.length > 0 ? (
+                <div data-testid="composer-menu-active-plugins" className="space-y-0.5">
+                  {filteredPlugins.map((plugin) => {
+                    const active = selectedPluginIds?.has(plugin.id) ?? false;
+                    const kindLabel = formatPluginKindLabel(plugin.kind);
+                    const statusLabel = pluginStatusTitle(plugin.status);
+                    return (
+                      <button
+                        key={plugin.id}
+                        type="button"
+                        data-plus-menu-option="true"
+                        data-testid={`composer-active-plugin-${plugin.id}`}
+                        data-plugin-status={plugin.status}
+                        aria-pressed={active}
+                        title={`${plugin.name} · ${kindLabel} · ${statusLabel}${active ? " · 已挂载本轮" : " · 点击挂载本轮优先使用"}`}
+                        onClick={() => {
+                          onSelectPlugin?.(plugin);
+                          onOpenChange(false);
+                        }}
+                        className={cn(
+                          "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                          active && "bg-accent-soft/45",
+                        )}
+                      >
+                        <span
+                          aria-label={statusLabel}
+                          className={cn("size-2 shrink-0 rounded-full", pluginStatusDotClass(plugin.status))}
+                        />
+                        <span className="min-w-0 flex-1 truncate text-body font-medium text-fg">
+                          {plugin.name}
+                        </span>
+                        <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro text-muted">
+                          {kindLabel}
+                        </span>
+                        {typeof plugin.toolCount === "number" && (
+                          <span className="shrink-0 text-micro tabular-nums text-faint">
+                            {plugin.toolCount} 工具
+                          </span>
+                        )}
+                        {active && (
+                          <Check size={14} strokeWidth={2} aria-hidden className="shrink-0 text-accent" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : !showRepoOption ? (
+                <div className="py-6 text-center text-caption text-faint">
+                  {(activePlugins?.length ?? 0) === 0 ? "暂无已启用插件 / MCP" : "没有匹配的插件"}
+                </div>
+              ) : !pluginSearchQuery ? (
+                <div className="px-2.5 py-3 text-center text-caption text-faint">
+                  暂无已启用插件 / MCP
+                </div>
+              ) : null}
+            </div>
+            {onOpenPluginsManage && (
+              <div className="mt-1 border-t border-border/60 pt-1">
+                <button
+                  type="button"
+                  data-testid="composer-menu-manage-plugins"
+                  onClick={() => handoffToOverlay(onOpenPluginsManage, { close: true })}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:bg-hover focus-visible:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <span>管理与安装更多插件</span>
+                  <ChevronRight size={13} strokeWidth={1.75} aria-hidden className="shrink-0 text-faint" />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {(panel === "skills" || panel === "experts" || panel === "library") && (
           <Suspense
             fallback={
               <div className="flex items-center justify-center gap-2 py-8 text-caption text-faint">
@@ -574,6 +765,13 @@ export function ComposerPlusMenu({
               selectedLibraryIds={selectedLibraryIds}
               onSelectSkill={onSelectSkill}
               onSelectLibraryFile={onSelectLibraryFile}
+              knownAgents={knownAgents}
+              currentAgentId={currentAgentId}
+              activeExpertIsTeam={activeExpertIsTeam}
+              onSelectExpert={onSelectExpert}
+              onOpenExperts={onOpenExperts}
+              onOpenPluginAuth={onOpenPluginAuth}
+              handoffToOverlay={handoffToOverlay}
               onClose={closeMenu}
               handleSubPanelKeyDown={handleSubPanelKeyDown}
               subListRef={subListRef}

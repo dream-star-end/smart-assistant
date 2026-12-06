@@ -437,6 +437,12 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
       <Composer
         auth={demo ? null : props.auth}
         activePlugins={activePlugins}
+        onOpenPluginsManage={demo ? undefined : props.openPluginsManage}
+        knownAgents={demo ? undefined : props.myAgents}
+        currentAgentId={demo ? undefined : props.agent.id}
+        onSelectExpert={demo ? undefined : props.onSelectExpert}
+        onOpenExperts={demo ? undefined : props.openExperts}
+        onOpenPluginAuth={demo ? undefined : props.onOpenPluginAuth}
         recentSessions={recentSessions}
         activeExpert={activeExpertPill}
         onClickExpertPill={props.openExperts}

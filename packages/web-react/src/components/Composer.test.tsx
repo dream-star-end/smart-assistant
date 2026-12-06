@@ -67,6 +67,9 @@ describe("Composer 两行式布局", () => {
     const plusBtn = screen.getByRole("button", { name: "更多选项" });
     fireEvent.pointerDown(plusBtn, { button: 0, pointerType: "mouse" });
     fireEvent.click(plusBtn);
+    // OCV5-1077: 关联 GitHub 仓库收敛进「使用插件」二级面板，一级菜单不再直接平铺
+    expect(screen.queryByTestId("composer-menu-repo")).toBeNull();
+    fireEvent.click(await screen.findByTestId("composer-menu-plugins"));
     const menuRepo = await screen.findByTestId("composer-menu-repo");
     expect(menuRepo).toHaveTextContent("关联 GitHub 仓库");
     fireEvent.click(menuRepo);
@@ -939,6 +942,58 @@ describe("OCV5-992 Composer + 全能上下文菜单 / 网站模式 / 运行中�
     fireEvent.click(screen.getByRole("button", { name: "关闭网站构建模式" }));
     expect(screen.queryByTestId("composer-website-mode-tray")).toBeNull();
     expect(screen.queryByTestId("composer-tray-header")).toBeNull();
+  });
+
+  test("OCV5-1077: 通过「+」菜单挂载插件胶囊发送并在发送后清空，同时支持原地切换专家", async () => {
+    const onSend = vi.fn();
+    const onSelectExpert = vi.fn();
+    render(
+      <ToastProvider>
+        <Composer
+          onSend={onSend}
+          activePlugins={[
+            { id: "mcp:ths", name: "同花顺行情", kind: "mcp", status: "active", toolCount: 8 },
+            { id: "connector:weibo", name: "微博", kind: "connector", status: "active", toolCount: 4 },
+          ]}
+          knownAgents={[
+            { id: "main", name: "全能助手", description: "默认全能助手", isDefault: true, ready: true },
+            { id: "research-assistant", name: "科研助手", description: "文献检索与论文写作", ready: true },
+          ]}
+          currentAgentId="main"
+          onSelectExpert={onSelectExpert}
+        />
+      </ToastProvider>,
+    );
+
+    // 1) 挂载两个插件并移除其中一个
+    openPlusMenu();
+    fireEvent.click(screen.getByTestId("composer-menu-plugins"));
+    fireEvent.click(screen.getByTestId("composer-active-plugin-mcp:ths"));
+    expect(screen.getByTestId("composer-plugin-chip-mcp:ths")).toHaveTextContent("同花顺行情");
+
+    openPlusMenu();
+    fireEvent.click(screen.getByTestId("composer-menu-plugins"));
+    fireEvent.click(screen.getByTestId("composer-active-plugin-connector:weibo"));
+    expect(screen.getByTestId("composer-plugin-chip-connector:weibo")).toHaveTextContent("微博");
+
+    fireEvent.click(screen.getByRole("button", { name: "移除插件 微博" }));
+    expect(screen.queryByTestId("composer-plugin-chip-connector:weibo")).toBeNull();
+
+    // 2) 通过「使用专家」选择科研助手
+    openPlusMenu();
+    fireEvent.click(screen.getByTestId("composer-menu-experts"));
+    fireEvent.click(await screen.findByTestId("composer-expert-option-research-assistant"));
+    expect(onSelectExpert).toHaveBeenCalledTimes(1);
+    expect(onSelectExpert).toHaveBeenCalledWith(expect.objectContaining({ id: "research-assistant" }));
+
+    // 3) 发送消息，附带 [使用插件] 提示并自动清空插件胶囊
+    fireEvent.change(screen.getByLabelText("消息输入框"), { target: { value: "查一下今日沪深300走势" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(onSend).toHaveBeenCalledTimes(1);
+    const sent = onSend.mock.calls[0]?.[0] as string;
+    expect(sent).toContain("[使用插件] 同花顺行情 (MCP)");
+    expect(sent).toContain("查一下今日沪深300走势");
+    expect(screen.queryByTestId("composer-plugin-chip-mcp:ths")).toBeNull();
   });
 
   test("OCV5-998: 运行中回车按 sendKey 规则入队发送并切回停止，顶栏不渲染多余策略菜单", () => {

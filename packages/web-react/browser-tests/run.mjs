@@ -2218,6 +2218,7 @@ await check("T25 390×844 整页:顶栏入口不被挤出、宽正文不被裁�
   }
   for (const tid of [
     "composer-menu-skills",
+    "composer-menu-plugins",
     "composer-menu-recent-tasks",
     "composer-menu-library",
     "composer-menu-website-mode",

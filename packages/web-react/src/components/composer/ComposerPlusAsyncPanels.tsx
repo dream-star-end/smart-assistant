@@ -1,4 +1,4 @@
-import { Check, Loader2, Sparkles } from "lucide-react";
+import { Check, ChevronRight, KeyRound, Loader2, Sparkles } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -11,7 +11,13 @@ import {
   useRef,
   useState,
 } from "react";
+import { type Agent, MAIN_AGENT, agentFromApiRow } from "../../lib/agents";
 import { api, fetchJsonWithCredentials } from "../../lib/api";
+import {
+  type LocalAgentRecord,
+  expertLocalApi,
+  localPrivateAgentToAgent,
+} from "../../lib/expertLocalApi";
 import type { AuthSession, ProjectAsset, SkillSummary } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import type {
@@ -19,6 +25,7 @@ import type {
   ComposerLibraryFileRef,
   ComposerSkillRef,
 } from "../ComposerPlusMenu";
+import { ExpertAvatar } from "../ui/ExpertAvatar";
 import {
   fetchComposerSkillsWithAuth,
   filterComposerSkills,
@@ -57,6 +64,77 @@ async function fetchLibraryAssetsWithAuth(auth: ComposerAuthInput): Promise<Proj
   return Array.isArray(data?.assets) ? data.assets : [];
 }
 
+function ensureMainFirst(list: readonly Agent[]): Agent[] {
+  const seen = new Set<string>();
+  const normalized: Agent[] = [];
+  let mainItem: Agent | null = null;
+  for (const item of list) {
+    if (!item || !item.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    if (item.id === MAIN_AGENT.id || item.isDefault) {
+      mainItem = item;
+    } else {
+      normalized.push(item);
+    }
+  }
+  return [mainItem ?? MAIN_AGENT, ...normalized];
+}
+
+type MyAgentApiRow = {
+  id: string;
+  name: string;
+  description?: string;
+  avatarEmoji?: string | null;
+  avatarUrl?: string | null;
+  installed?: boolean;
+  isDefault?: boolean;
+  preset?: boolean;
+  capabilityReadiness?: { ready: boolean; needsAuthorization?: string[] };
+};
+
+async function fetchComposerExpertsWithAuth(
+  auth: ComposerAuthInput,
+): Promise<{ agents: Agent[]; privateIds: Set<string> }> {
+  let myRows: MyAgentApiRow[] = [];
+  let localRows: LocalAgentRecord[] = [];
+  if (isAuthSession(auth)) {
+    const [myRes, localRes] = await Promise.all([
+      api.listMyAgents(auth),
+      expertLocalApi.listLocalAgents(auth).catch(() => [] as LocalAgentRecord[]),
+    ]);
+    myRows = myRes;
+    localRows = localRes;
+  } else {
+    const headers = auth && typeof auth === "object" ? auth : undefined;
+    const [myData, localData] = await Promise.all([
+      fetchJsonWithCredentials<{ agents?: MyAgentApiRow[] } | MyAgentApiRow[]>(
+        "/api/marketplace/my-agents",
+        headers,
+      ),
+      fetchJsonWithCredentials<{ agents?: LocalAgentRecord[] } | LocalAgentRecord[]>(
+        "/api/agents",
+        headers,
+      ).catch(() => ({ agents: [] as LocalAgentRecord[] })),
+    ]);
+    myRows = Array.isArray(myData) ? myData : Array.isArray(myData?.agents) ? myData.agents : [];
+    localRows = Array.isArray(localData)
+      ? localData
+      : Array.isArray(localData?.agents)
+        ? localData.agents
+        : [];
+  }
+  const mapped = myRows.map(agentFromApiRow);
+  const existingIds = new Set(mapped.map((a) => a.id));
+  const privateRows = localRows.filter(
+    (row) => row && typeof row.id === "string" && row.source === "private" && !existingIds.has(row.id),
+  );
+  const privateMapped = privateRows.map(localPrivateAgentToAgent);
+  return {
+    agents: ensureMainFirst([...mapped, ...privateMapped]),
+    privateIds: new Set(privateRows.map((row) => row.id)),
+  };
+}
+
 export default function ComposerPlusAsyncPanels({
   panel,
   auth,
@@ -65,18 +143,32 @@ export default function ComposerPlusAsyncPanels({
   selectedLibraryIds,
   onSelectSkill,
   onSelectLibraryFile,
+  knownAgents,
+  currentAgentId,
+  activeExpertIsTeam = false,
+  onSelectExpert,
+  onOpenExperts,
+  onOpenPluginAuth,
+  handoffToOverlay,
   onClose,
   handleSubPanelKeyDown,
   subListRef,
   renderSubPanelHeader,
 }: {
-  panel: "skills" | "library";
+  panel: "skills" | "experts" | "library";
   auth?: ComposerAuthInput;
   query: string;
   selectedSkillNames?: ReadonlySet<string>;
   selectedLibraryIds?: ReadonlySet<string>;
   onSelectSkill?: (skill: ComposerSkillRef) => void;
   onSelectLibraryFile?: (file: ComposerLibraryFileRef) => void;
+  knownAgents?: readonly Agent[];
+  currentAgentId?: string;
+  activeExpertIsTeam?: boolean;
+  onSelectExpert?: (agent: Agent) => void;
+  onOpenExperts?: () => void;
+  onOpenPluginAuth?: (agent: Agent) => void;
+  handoffToOverlay?: (action: () => void, opts?: { close?: boolean }) => void;
   onClose: () => void;
   handleSubPanelKeyDown: (e: ReactKeyboardEvent<HTMLElement>) => void;
   subListRef: RefObject<HTMLDivElement | null>;
@@ -88,9 +180,38 @@ export default function ComposerPlusAsyncPanels({
   skillsStatusRef.current = skillsStatus;
   const skillsReqIdRef = useRef(0);
 
+  const hasKnownAgents = Boolean(knownAgents && knownAgents.length > 0);
+  const [experts, setExperts] = useState<Agent[]>(() =>
+    hasKnownAgents ? ensureMainFirst(knownAgents as readonly Agent[]) : [],
+  );
+  const [privateExpertIds, setPrivateExpertIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [expertsStatus, setExpertsStatus] = useState<"idle" | "loading" | "ready" | "error">(() =>
+    hasKnownAgents ? "ready" : "idle",
+  );
+  const expertsStatusRef = useRef(expertsStatus);
+  expertsStatusRef.current = expertsStatus;
+  const expertsHasDataRef = useRef(hasKnownAgents);
+  expertsHasDataRef.current = experts.length > 0;
+  const expertsReqIdRef = useRef(0);
+
   const [assets, setAssets] = useState<ProjectAsset[]>([]);
   const [assetsStatus, setAssetsStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const assetsReqIdRef = useRef(0);
+
+  useEffect(() => {
+    if (!knownAgents || knownAgents.length === 0) return;
+    setExperts((prev) => {
+      if (prev.length === 0) return ensureMainFirst(knownAgents);
+      const byId = new Map(prev.map((a) => [a.id, a]));
+      for (const item of knownAgents) {
+        if (!byId.has(item.id)) byId.set(item.id, item);
+      }
+      return ensureMainFirst(Array.from(byId.values()));
+    });
+    if (expertsStatusRef.current === "idle") {
+      setExpertsStatus("ready");
+    }
+  }, [knownAgents]);
 
   const loadSkills = useCallback(
     (opts?: { silent?: boolean }) => {
@@ -114,6 +235,38 @@ export default function ComposerPlusAsyncPanels({
     [auth],
   );
 
+  const loadExperts = useCallback(
+    (opts?: { silent?: boolean }) => {
+      if (!auth) {
+        if (knownAgents && knownAgents.length > 0) {
+          setExperts(ensureMainFirst(knownAgents));
+        } else {
+          setExperts([MAIN_AGENT]);
+        }
+        setExpertsStatus("ready");
+        return;
+      }
+      const reqId = ++expertsReqIdRef.current;
+      if (!opts?.silent && !expertsHasDataRef.current) {
+        setExpertsStatus("loading");
+      }
+      void fetchComposerExpertsWithAuth(auth)
+        .then(({ agents, privateIds }) => {
+          if (expertsReqIdRef.current !== reqId) return;
+          setExperts(agents);
+          setPrivateExpertIds(privateIds);
+          setExpertsStatus("ready");
+        })
+        .catch(() => {
+          if (expertsReqIdRef.current !== reqId) return;
+          if (!expertsHasDataRef.current) {
+            setExpertsStatus("error");
+          }
+        });
+    },
+    [auth, knownAgents],
+  );
+
   const loadAssets = useCallback(() => {
     const reqId = ++assetsReqIdRef.current;
     setAssetsStatus("loading");
@@ -133,6 +286,7 @@ export default function ComposerPlusAsyncPanels({
   useEffect(
     () => () => {
       skillsReqIdRef.current += 1;
+      expertsReqIdRef.current += 1;
       assetsReqIdRef.current += 1;
     },
     [],
@@ -141,10 +295,12 @@ export default function ComposerPlusAsyncPanels({
   useEffect(() => {
     if (panel === "skills") {
       loadSkills({ silent: skillsStatusRef.current === "ready" });
+    } else if (panel === "experts") {
+      loadExperts({ silent: expertsHasDataRef.current || expertsStatusRef.current === "ready" });
     } else if (panel === "library" && assetsStatus === "idle") {
       loadAssets();
     }
-  }, [panel, assetsStatus, loadSkills, loadAssets]);
+  }, [panel, assetsStatus, loadSkills, loadExperts, loadAssets]);
 
   useEffect(() => {
     if (panel !== "skills") return;
@@ -162,6 +318,21 @@ export default function ComposerPlusAsyncPanels({
     () => filterComposerSkills(skills, query, { onlyEnabled: true }),
     [skills, query],
   );
+
+  const filteredExperts = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return experts;
+    return experts.filter((item) => {
+      const isPrivate = privateExpertIds.has(item.id);
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.id.toLowerCase().includes(q) ||
+        (item.description ?? "").toLowerCase().includes(q) ||
+        (item.isDefault && ("默认".includes(q) || "全能".includes(q))) ||
+        (isPrivate && "私用".includes(q))
+      );
+    });
+  }, [experts, privateExpertIds, query]);
 
   const filteredAssets = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -248,6 +419,140 @@ export default function ComposerPlusAsyncPanels({
               );
             })}
         </div>
+      </div>
+    );
+  }
+
+  if (panel === "experts") {
+    return (
+      <div
+        data-testid="composer-menu-experts-panel"
+        onKeyDown={handleSubPanelKeyDown}
+        className="flex flex-col"
+      >
+        {renderSubPanelHeader("使用专家", "搜索已安装或私用专家…")}
+        <div ref={subListRef} className="max-h-60 overflow-y-auto">
+          {expertsStatus === "loading" && experts.length === 0 && (
+            <div className="flex items-center justify-center gap-2 py-6 text-caption text-faint">
+              <Loader2 size={14} className="animate-spin" />
+              <span>正在加载专家…</span>
+            </div>
+          )}
+          {expertsStatus === "error" && experts.length === 0 && (
+            <div className="flex flex-col items-center gap-2 py-5 text-center text-caption text-faint">
+              <span>暂未获取到专家列表</span>
+              <button
+                type="button"
+                onClick={() => loadExperts({ silent: false })}
+                className="rounded-md px-2 py-1 text-caption font-medium text-accent hover:bg-hover"
+              >
+                重试
+              </button>
+            </div>
+          )}
+          {experts.length > 0 && filteredExperts.length === 0 && (
+            <div className="py-6 text-center text-caption text-faint">没有匹配的专家</div>
+          )}
+          {filteredExperts.map((item) => {
+            const isDefault = Boolean(item.isDefault || item.id === MAIN_AGENT.id);
+            const isPrivate = privateExpertIds.has(item.id);
+            const unavailable = item.ready === false;
+            const active =
+              !unavailable &&
+              !activeExpertIsTeam &&
+              (currentAgentId ? item.id === currentAgentId : isDefault);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-plus-menu-option="true"
+                data-testid={`composer-expert-option-${item.id}`}
+                aria-disabled={unavailable && !onOpenPluginAuth ? true : undefined}
+                onClick={() => {
+                  if (unavailable) {
+                    if (onOpenPluginAuth) {
+                      if (handoffToOverlay) {
+                        handoffToOverlay(() => onOpenPluginAuth(item), { close: true });
+                      } else {
+                        onClose();
+                        onOpenPluginAuth(item);
+                      }
+                    }
+                    return;
+                  }
+                  onSelectExpert?.(item);
+                  onClose();
+                }}
+                className={cn(
+                  "flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  unavailable && !onOpenPluginAuth
+                    ? "cursor-not-allowed opacity-60"
+                    : "hover:bg-hover focus-visible:bg-hover",
+                  active && "bg-accent-soft/45",
+                )}
+              >
+                <ExpertAvatar
+                  slug={item.id}
+                  name={item.name}
+                  avatarUrl={item.avatarUrl}
+                  fallbackEmoji={item.avatarEmoji}
+                  size={24}
+                  shape="circle"
+                  className="mt-0.5 shrink-0"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5">
+                    <span className="truncate text-body font-medium text-fg">{item.name}</span>
+                    {isDefault && (
+                      <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro font-medium text-muted">
+                        默认
+                      </span>
+                    )}
+                    {isPrivate && (
+                      <span className="shrink-0 rounded bg-info-soft px-1.5 py-0.5 text-micro font-medium text-info">
+                        私用
+                      </span>
+                    )}
+                    {unavailable && (
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning-soft px-1.5 py-0.5 text-micro font-medium text-warning">
+                        <KeyRound size={10} strokeWidth={2} aria-hidden />
+                        <span>待授权</span>
+                      </span>
+                    )}
+                  </span>
+                  {item.description && (
+                    <span className="mt-0.5 block truncate text-caption text-faint">
+                      {item.description}
+                    </span>
+                  )}
+                </span>
+                {active && (
+                  <Check size={14} strokeWidth={2} aria-hidden className="mt-0.5 shrink-0 text-accent" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+        {onOpenExperts && (
+          <div className="mt-1 border-t border-border/60 pt-1">
+            <button
+              type="button"
+              data-testid="composer-menu-open-experts"
+              onClick={() => {
+                if (handoffToOverlay) {
+                  handoffToOverlay(onOpenExperts, { close: true });
+                } else {
+                  onClose();
+                  onOpenExperts();
+                }
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:bg-hover focus-visible:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <span>前往专家广场</span>
+              <ChevronRight size={13} strokeWidth={1.75} aria-hidden className="shrink-0 text-faint" />
+            </button>
+          </div>
+        )}
       </div>
     );
   }
