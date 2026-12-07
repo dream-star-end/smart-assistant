@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 124,
-    "totalCount": 374,
+    "totalEntries": 123,
+    "totalCount": 371,
     "byRule": {
-      "SEC-SAST-SQL-INTERPOLATION": 196,
-      "SEC-SAST-UNBOUNDED-LOOP-AWAIT": 178
+      "SEC-SAST-SQL-INTERPOLATION": 194,
+      "SEC-SAST-UNBOUNDED-LOOP-AWAIT": 177
     }
   },
   "entries": {
@@ -42,7 +42,6 @@
     "packages/commercial/src/billing/cursorAuditReconciler.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 1,
     "packages/commercial/src/billing/durableAntigravityBilling.ts|SEC-SAST-SQL-INTERPOLATION": 1,
     "packages/commercial/src/billing/durableAntigravityBilling.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 1,
-    "packages/commercial/src/billing/ledgerWriter.ts|SEC-SAST-SQL-INTERPOLATION": 2,
     "packages/commercial/src/billing/refund.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 4,
     "packages/commercial/src/billing/remoteDriverTurnBilling.ts|SEC-SAST-SQL-INTERPOLATION": 1,
     "packages/commercial/src/billing/remoteDriverTurnBilling.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 2,
@@ -85,7 +84,6 @@
     "packages/commercial/src/http/proxy/boxDurableJournal.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 3,
     "packages/commercial/src/http/proxy/boxHoldRelease.ts|SEC-SAST-SQL-INTERPOLATION": 1,
     "packages/commercial/src/http/proxy/boxJournalFailure.ts|SEC-SAST-SQL-INTERPOLATION": 1,
-    "packages/commercial/src/http/proxy/boxJournalPrimitives.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 1,
     "packages/commercial/src/http/proxy/boxToolChainClose.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 3,
     "packages/commercial/src/http/proxy/boxToolResumeClaim.ts|SEC-SAST-SQL-INTERPOLATION": 2,
     "packages/commercial/src/http/proxy/boxToolRollover.ts|SEC-SAST-SQL-INTERPOLATION": 1,

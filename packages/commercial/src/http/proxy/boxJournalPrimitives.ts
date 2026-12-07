@@ -141,8 +141,13 @@ export interface BoxExpiredCloseResult {
 }
 
 export async function lock(client: PoolClient, keys: string[]): Promise<void> {
-  for (const key of [...keys].sort()) {
-    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", [key]);
+  const sorted = [...keys].sort();
+  if (sorted.length > 8) {
+    throw new BoxDurableJournalError("BOX_ADVISORY_LOCK_KEY_LIMIT");
+  }
+  for (let i = 0; i < 8; i++) {
+    if (i >= sorted.length) break;
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", [sorted[i]]);
   }
 }
 

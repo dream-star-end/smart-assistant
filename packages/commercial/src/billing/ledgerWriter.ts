@@ -209,6 +209,44 @@ export async function finalizeInflightJournal(
  * 默认只允许未认领的 inflight abort；结算失败时必须同时提供 owner token，
  * 才能回滚自己持有的 finalizing。already committed 或别人的 claim 永不回退。
  */
+const UNADMITTED_TOOL_ROLLOVER_PREDICATE = unadmittedToolRolloverSql();
+
+const ABORT_INFLIGHT_JOURNAL_SQL = `UPDATE request_finalize_journal
+        SET state='aborted',
+            error_msg=$2,
+            failure_code=$3,
+            final_credits=0,
+            ctx=(ctx - 'settlementClaimId') || CASE
+              -- This same abort CAS proves admission can never occur. Persist
+              -- closure before a disconnect/process exit can lose any Stop RPC.
+              WHEN state='inflight' AND ${UNADMITTED_TOOL_ROLLOVER_PREDICATE}
+              THEN '{"boxState":"prestart_stopped","boxRolloverCancelled":true}'::jsonb
+              ELSE '{}'::jsonb END,
+            updated_at=NOW()
+      WHERE request_id=$1
+        AND NOT (ctx ? 'remoteNativeBillingRecovery')
+        AND (COALESCE(ctx->>'boxInvocationRecovery', '') <> 'v1'
+          OR COALESCE(ctx->>'boxState', '') IN ('', 'prestart_stopped'))
+        AND (state='inflight')`;
+
+const ABORT_FINALIZING_JOURNAL_SQL = `UPDATE request_finalize_journal
+        SET state='aborted',
+            error_msg=$2,
+            failure_code=$3,
+            final_credits=0,
+            ctx=(ctx - 'settlementClaimId') || CASE
+              -- This same abort CAS proves admission can never occur. Persist
+              -- closure before a disconnect/process exit can lose any Stop RPC.
+              WHEN state='inflight' AND ${UNADMITTED_TOOL_ROLLOVER_PREDICATE}
+              THEN '{"boxState":"prestart_stopped","boxRolloverCancelled":true}'::jsonb
+              ELSE '{}'::jsonb END,
+            updated_at=NOW()
+      WHERE request_id=$1
+        AND NOT (ctx ? 'remoteNativeBillingRecovery')
+        AND (COALESCE(ctx->>'boxInvocationRecovery', '') <> 'v1'
+          OR COALESCE(ctx->>'boxState', '') IN ('', 'prestart_stopped'))
+        AND (state='finalizing' AND ctx->>'settlementClaimId'=$4)`;
+
 export async function abortInflightJournal(
   pool: Pool,
   requestId: string,
@@ -217,27 +255,7 @@ export async function abortInflightJournal(
   settlementClaimId?: string,
 ): Promise<boolean> {
   const aborted = await pool.query(
-    `UPDATE request_finalize_journal
-        SET state='aborted',
-            error_msg=$2,
-            failure_code=$3,
-            final_credits=0,
-            ctx=(ctx - 'settlementClaimId') || CASE
-              -- This same abort CAS proves admission can never occur. Persist
-              -- closure before a disconnect/process exit can lose any Stop RPC.
-              WHEN state='inflight' AND ${unadmittedToolRolloverSql()}
-              THEN '{"boxState":"prestart_stopped","boxRolloverCancelled":true}'::jsonb
-              ELSE '{}'::jsonb END,
-            updated_at=NOW()
-      WHERE request_id=$1
-        AND NOT (ctx ? 'remoteNativeBillingRecovery')
-        AND (COALESCE(ctx->>'boxInvocationRecovery', '') <> 'v1'
-          OR COALESCE(ctx->>'boxState', '') IN ('', 'prestart_stopped'))
-        AND (${
-          settlementClaimId === undefined
-            ? "state='inflight'"
-            : "state='finalizing' AND ctx->>'settlementClaimId'=$4"
-        })`,
+    settlementClaimId === undefined ? ABORT_INFLIGHT_JOURNAL_SQL : ABORT_FINALIZING_JOURNAL_SQL,
     settlementClaimId === undefined
       ? [requestId, errorMsg, failureCode]
       : [requestId, errorMsg, failureCode, settlementClaimId],
@@ -340,7 +358,9 @@ export async function settleUsageAndLedger(
     if (spends) {
       if (orgCtx) {
         await client.query(
-          `SELECT 1 FROM orgs WHERE id = $1::bigint ${spendOrgId === undefined ? "FOR KEY SHARE" : "FOR UPDATE"}`,
+          spendOrgId === undefined
+            ? "SELECT 1 FROM orgs WHERE id = $1::bigint FOR KEY SHARE"
+            : "SELECT 1 FROM orgs WHERE id = $1::bigint FOR UPDATE",
           [orgCtx.orgId],
         );
       }
