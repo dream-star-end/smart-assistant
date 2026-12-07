@@ -10,7 +10,9 @@
  * in one UPDATE (OCV5-424 provenance rule).
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Pool } from 'pg'
 import { AntigravityOAuthError } from '../../account-pool/antigravityOAuth.js'
+import { getDispatcherForAccount } from '../../account-pool/egressDispatcher.js'
 import {
   completeAntigravityAccountAuth,
   startAntigravityAccountAuth,
@@ -20,6 +22,15 @@ import { requireAdmin, requireAdminVerifyDb } from '../../admin/requireAdmin.js'
 import { getPool } from '../../db/index.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 import { HttpError, readJsonBody, sendJson } from '../util.js'
+
+export interface AdminAntigravityHandlerOverrides {
+  pool?: Pick<Pool, 'query'>
+  verifyAdmin?: (
+    req: IncomingMessage,
+    secret: CommercialHttpDeps['jwtSecret'],
+  ) => Promise<{ id: bigint }>
+  auditFn?: typeof writeAdminAuditBestEffort
+}
 
 export const ANTIGRAVITY_ACCOUNTS_PATH = '/api/admin/antigravity-accounts'
 
@@ -98,18 +109,86 @@ export async function handleAdminAntigravityAuthComplete(
   sendJson(res, 200, account)
 }
 
+function parseOptionalTimezone(value: unknown): string | null {
+  if (value === null || (typeof value === 'string' && value.trim().length === 0)) {
+    return null
+  }
+  if (typeof value !== 'string') {
+    throw new HttpError(400, 'VALIDATION', 'persona_timezone must be a valid IANA timezone or null')
+  }
+  const tz = value.trim()
+  if (tz.length > 64) {
+    throw new HttpError(400, 'VALIDATION', 'persona_timezone must be at most 64 characters')
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz }).format()
+  } catch {
+    throw new HttpError(400, 'VALIDATION', 'persona_timezone must be a valid IANA timezone or null')
+  }
+  return tz
+}
+
+function parseOptionalProxyId(value: unknown): string | null {
+  if (value === null || value === '') return null
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw new HttpError(
+        400,
+        'VALIDATION',
+        'egress_proxy_id must be a positive integer ID or null',
+      )
+    }
+    return String(value)
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) return null
+    if (!/^[1-9][0-9]{0,18}$/.test(trimmed)) {
+      throw new HttpError(
+        400,
+        'VALIDATION',
+        'egress_proxy_id must be a positive integer ID or null',
+      )
+    }
+    return trimmed
+  }
+  throw new HttpError(400, 'VALIDATION', 'egress_proxy_id must be a positive integer ID or null')
+}
+
 export async function handleAdminAntigravityAccountsList(
   req: IncomingMessage,
   res: ServerResponse,
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
+  overrides?: AdminAntigravityHandlerOverrides,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
-  const rows = await getPool().query(
-    `SELECT id::text AS id, label, email, paid_tier, tier_updated_at, status, health_score, cooldown_until, cooldown_reason,
-            backoff_level, disabled_by, success_count::text AS success_count,
-            fail_count::text AS fail_count, last_error, last_used_at, created_at, updated_at
-       FROM gemini_oauth_accounts ORDER BY id`,
+  await (overrides?.verifyAdmin ?? requireAdmin)(req, deps.jwtSecret)
+  const db = overrides?.pool ?? getPool()
+  const rows = await db.query(
+    `SELECT a.id::text AS id,
+            a.label,
+            a.email,
+            a.paid_tier,
+            a.tier_updated_at,
+            a.status,
+            a.health_score,
+            a.cooldown_until,
+            a.cooldown_reason,
+            a.backoff_level,
+            a.disabled_by,
+            a.egress_proxy_id::text AS egress_proxy_id,
+            ep.label AS egress_proxy_label,
+            ep.region AS egress_proxy_region,
+            a.persona_timezone,
+            a.success_count::text AS success_count,
+            a.fail_count::text AS fail_count,
+            a.last_error,
+            a.last_used_at,
+            a.created_at,
+            a.updated_at
+       FROM gemini_oauth_accounts a
+       LEFT JOIN egress_proxies ep ON ep.id = a.egress_proxy_id
+      ORDER BY a.id`,
   )
   sendJson(res, 200, { accounts: rows.rows })
 }
@@ -119,33 +198,115 @@ export async function handleAdminAntigravityAccountPatch(
   res: ServerResponse,
   ctx: RequestContext,
   deps: CommercialHttpDeps,
+  overrides?: AdminAntigravityHandlerOverrides,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await (overrides?.verifyAdmin ?? requireAdminVerifyDb)(req, deps.jwtSecret)
   const path = (req.url ?? '').split('?')[0] ?? ''
   const id = path.slice(`${ANTIGRAVITY_ACCOUNTS_PATH}/`.length)
   if (!/^[1-9][0-9]{0,18}$/.test(id)) throw new HttpError(404, 'NOT_FOUND', 'account not found')
   const body = objectBody((await readJsonBody(req)) ?? {})
-  if (body.status !== 'active' && body.status !== 'disabled') {
+
+  const hasStatus = body.status !== undefined
+  const hasEgressProxyId =
+    Object.prototype.hasOwnProperty.call(body, 'egress_proxy_id') &&
+    body.egress_proxy_id !== undefined
+  const hasPersonaTimezone =
+    Object.prototype.hasOwnProperty.call(body, 'persona_timezone') &&
+    body.persona_timezone !== undefined
+
+  if (!hasStatus && !hasEgressProxyId && !hasPersonaTimezone) {
+    throw new HttpError(
+      400,
+      'VALIDATION',
+      'at least one of status, egress_proxy_id, or persona_timezone must be provided',
+    )
+  }
+
+  if (hasStatus && body.status !== 'active' && body.status !== 'disabled') {
     throw new HttpError(400, 'VALIDATION', 'status must be active or disabled')
   }
-  const disable = body.status === 'disabled'
-  const updated = await getPool().query<{ id: string; status: string }>(
-    disable
-      ? `UPDATE gemini_oauth_accounts SET status = 'disabled', disabled_by = 'admin', updated_at = NOW()
-          WHERE id = $1 RETURNING id::text AS id, status`
-      : `UPDATE gemini_oauth_accounts SET status = 'active', disabled_by = NULL,
-            cooldown_until = NULL, cooldown_reason = NULL, backoff_level = 0, next_probe_at = NULL,
-            updated_at = NOW()
-          WHERE id = $1 RETURNING id::text AS id, status`,
-    [id],
+
+  const db = overrides?.pool ?? getPool()
+  let nextProxyId: string | null = null
+  if (hasEgressProxyId) {
+    nextProxyId = parseOptionalProxyId(body.egress_proxy_id)
+    if (nextProxyId !== null) {
+      const proxyRes = await db.query<{ id: string; status: string }>(
+        'SELECT id::text AS id, status FROM egress_proxies WHERE id = $1',
+        [nextProxyId],
+      )
+      const proxyRow = proxyRes.rows[0]
+      if (!proxyRow) {
+        throw new HttpError(400, 'VALIDATION', 'egress proxy not found')
+      }
+      if (proxyRow.status !== 'active') {
+        throw new HttpError(400, 'VALIDATION', 'egress proxy is not active')
+      }
+    }
+  }
+
+  let nextTimezone: string | null = null
+  if (hasPersonaTimezone) {
+    nextTimezone = parseOptionalTimezone(body.persona_timezone)
+  }
+
+  const sets: string[] = []
+  const params: unknown[] = [id]
+  if (hasStatus) {
+    if (body.status === 'disabled') {
+      sets.push("status = 'disabled'", "disabled_by = 'admin'")
+    } else {
+      sets.push(
+        "status = 'active'",
+        'disabled_by = NULL',
+        'cooldown_until = NULL',
+        'cooldown_reason = NULL',
+        'backoff_level = 0',
+        'next_probe_at = NULL',
+      )
+    }
+  }
+  if (hasEgressProxyId) {
+    params.push(nextProxyId)
+    sets.push(`egress_proxy_id = $${params.length}`)
+  }
+  if (hasPersonaTimezone) {
+    params.push(nextTimezone)
+    sets.push(`persona_timezone = $${params.length}`)
+  }
+  sets.push('updated_at = NOW()')
+
+  const updated = await db.query<{
+    id: string
+    status: string
+    egress_proxy_id: string | null
+    persona_timezone: string | null
+  }>(
+    `UPDATE gemini_oauth_accounts
+        SET ${sets.join(', ')}
+      WHERE id = $1
+      RETURNING id::text AS id,
+                status,
+                egress_proxy_id::text AS egress_proxy_id,
+                persona_timezone`,
+    params,
   )
   if (updated.rowCount === 0) throw new HttpError(404, 'NOT_FOUND', 'account not found')
-  await writeAdminAuditBestEffort(
+
+  if (hasEgressProxyId && nextProxyId === null) {
+    await getDispatcherForAccount(`ag:${id}`, null, null)
+  }
+
+  await (overrides?.auditFn ?? writeAdminAuditBestEffort)(
     { adminId: admin.id, ip: ctx.clientIp, userAgent: ctx.userAgent },
     'antigravity_account.patch',
     `antigravity_account:${id}`,
     undefined,
-    { status: body.status },
+    {
+      ...(hasStatus ? { status: body.status } : {}),
+      ...(hasEgressProxyId ? { egress_proxy_id: nextProxyId } : {}),
+      ...(hasPersonaTimezone ? { persona_timezone: nextTimezone } : {}),
+    },
   )
   sendJson(res, 200, updated.rows[0])
 }

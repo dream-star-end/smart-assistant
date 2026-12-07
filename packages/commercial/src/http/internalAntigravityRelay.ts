@@ -1,13 +1,3 @@
-import type { Logger } from '../logging/logger.js'
-import { egressTraceFields } from './egressTrace.js'
-import {
-  accumulateAntigravityRecordedUsage,
-  antigravityRelayAllowedUpstreamModels,
-  canonicalizeAntigravityMeteredUpstream,
-  createPassiveRelayTiming,
-  isAntigravityOrchestratorAuxUpstream,
-  resolveAntigravityBillableTarget,
-} from './antigravityOrchestratorAllowlist.js'
 /**
  * Master/egress relay for the official Antigravity CLI (OCV5-415 P2).
  *
@@ -31,6 +21,11 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { type Dispatcher, request } from 'undici'
 import {
+  type AntigravityEgressDispatcher,
+  AntigravityEgressError,
+  resolveAntigravityAccountEgressDispatcher,
+} from '../account-pool/antigravityEgress.js'
+import {
   antigravityModelCoolingUntil,
   reportAntigravityModelOutcome,
 } from '../account-pool/antigravityModelCooldown.js'
@@ -43,8 +38,8 @@ import {
   classifyAntigravityUpstream,
   reportAntigravityOutcome,
 } from '../account-pool/antigravityPool.js'
-import { renewInflight } from '../account-pool/policy/affinity.js'
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
+import { renewInflight } from '../account-pool/policy/affinity.js'
 import {
   ContainerIdentityError,
   type ContainerIdentityRepo,
@@ -67,6 +62,16 @@ import { parseBillingPricing } from '../billing/persistedBillingPricing.js'
 import type { ModelPricing, PricingCache } from '../billing/pricing.js'
 import { getPool } from '../db/index.js'
 import { query } from '../db/queries.js'
+import type { Logger } from '../logging/logger.js'
+import {
+  accumulateAntigravityRecordedUsage,
+  antigravityRelayAllowedUpstreamModels,
+  canonicalizeAntigravityMeteredUpstream,
+  createPassiveRelayTiming,
+  isAntigravityOrchestratorAuxUpstream,
+  resolveAntigravityBillableTarget,
+} from './antigravityOrchestratorAllowlist.js'
+import { egressTraceFields } from './egressTrace.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from './util.js'
 
 export { ANTIGRAVITY_RELAY_PREFIX }
@@ -151,6 +156,9 @@ export interface AntigravityRelayDeps {
   pricing?: Pick<PricingCache, 'get'> | null
   requestFn?: typeof request
   dispatcher?: Dispatcher
+  resolveDispatcher?: (
+    accountId: bigint | string,
+  ) => Promise<Pick<AntigravityEgressDispatcher, 'dispatcher'>>
   resolveRoute?: typeof resolveAntigravityRelayRoute
   renewInflightFn?: typeof renewInflight
   freshToken?: (accountId: bigint) => Promise<Buffer>
@@ -196,7 +204,9 @@ export interface AntigravityRelayDeps {
 
 function resolveRelayInflightCap(explicit: number | undefined, fallback: number): number {
   if (explicit !== undefined) {
-    return Number.isFinite(explicit) && explicit >= 1 ? Math.floor(explicit) : Number.POSITIVE_INFINITY
+    return Number.isFinite(explicit) && explicit >= 1
+      ? Math.floor(explicit)
+      : Number.POSITIVE_INFINITY
   }
   return fallback >= 1 ? fallback : Number.POSITIVE_INFINITY
 }
@@ -291,7 +301,12 @@ export class AntigravityUsageTap {
   }
 
   get retired(): boolean {
-    return !this.normalResult && /^Claude (?:Sonnet|Opus) [0-9.]+ is no longer available\. Please switch to Claude (?:Sonnet|Opus) [0-9.]+\.$/.test(this.noticeText.trim())
+    return (
+      !this.normalResult &&
+      /^Claude (?:Sonnet|Opus) [0-9.]+ is no longer available\. Please switch to Claude (?:Sonnet|Opus) [0-9.]+\.$/.test(
+        this.noticeText.trim(),
+      )
+    )
   }
   usage: { prompt: number; candidates: number; thoughts: number; cached: number } | null = null
 
@@ -569,7 +584,11 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       const pricing = resolveRoutePrimaryPricing(route, deps.pricing)
       if (pricing === null) return null
       const totals = await sumAntigravityRelayUsage(getPool(), route.requestId, route.userId)
-      return antigravityUsageCostOrNull(totals, pricing, resolveRoutePricingLookup(route, deps.pricing))
+      return antigravityUsageCostOrNull(
+        totals,
+        pricing,
+        resolveRoutePricingLookup(route, deps.pricing),
+      )
     })
   const refreshWaived =
     deps.refreshWaived ??
@@ -607,7 +626,11 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       if (pricing === null) {
         return totals.extraModels && Object.keys(totals.extraModels).length > 0 ? null : 0n
       }
-      return antigravityUsageCostOrNull(totals, pricing, resolveRoutePricingLookup(route, deps.pricing))
+      return antigravityUsageCostOrNull(
+        totals,
+        pricing,
+        resolveRoutePricingLookup(route, deps.pricing),
+      )
     })
 
   return async (req, res, ctx) => {
@@ -649,7 +672,9 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
     let route: AntigravityRelayRoute | null
     try {
       route = await (deps.resolveRoute ?? resolveAntigravityRelayRoute)({
-        token, containerId: identity.containerId, userId: BigInt(identity.userId),
+        token,
+        containerId: identity.containerId,
+        userId: BigInt(identity.userId),
       })
     } catch {
       error(res, 503, 'ANTIGRAVITY_AUTHORITY_UNAVAILABLE', requestId)
@@ -661,8 +686,13 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
     }
     ;(deps.renewInflightFn ?? renewInflight)(route.requestId, now())
     const relayIdentity = {
-      engine: 'antigravity', requestId, ...egressTraceFields(req), turnRequestId: route.requestId,
-      uid: String(identity.userId), model: route.modelId, rpc,
+      engine: 'antigravity',
+      requestId,
+      ...egressTraceFields(req),
+      turnRequestId: route.requestId,
+      uid: String(identity.userId),
+      model: route.modelId,
+      rpc,
     }
     const stage = createPassiveRelayTiming(deps.logger, relayIdentity, receivedAt)
     stage('proxy_received')
@@ -682,7 +712,12 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
         stage('body_read_failed', { statusCode: oversized ? 413 : 400 })
         if (!res.destroyed) {
           if (oversized) res.setHeader('connection', 'close')
-          error(res, oversized ? 413 : 400, oversized ? 'BODY_TOO_LARGE' : 'REQUEST_BODY_READ_FAILED', requestId)
+          error(
+            res,
+            oversized ? 413 : 400,
+            oversized ? 'BODY_TOO_LARGE' : 'REQUEST_BODY_READ_FAILED',
+            requestId,
+          )
         }
         return
       }
@@ -720,7 +755,8 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       let payload: Record<string, unknown>
       try {
         const value = JSON.parse(body!.toString('utf8')) as unknown
-        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('not an object')
+        if (!value || typeof value !== 'object' || Array.isArray(value))
+          throw new Error('not an object')
         payload = value as Record<string, unknown>
       } catch {
         stage('json_rejected', { statusCode: 400 })
@@ -729,7 +765,11 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       }
       upstreamModel = typeof payload.model === 'string' ? payload.model : ''
       requestType = typeof payload.requestType === 'string' ? payload.requestType : null
-      if (!antigravityRelayAllowedUpstreamModels(route.modelId, route.allowedModelIds).includes(upstreamModel)) {
+      if (
+        !antigravityRelayAllowedUpstreamModels(route.modelId, route.allowedModelIds).includes(
+          upstreamModel,
+        )
+      ) {
         stage('model_rejected', { statusCode: 403 })
         error(res, 403, 'ANTIGRAVITY_MODEL_NOT_ALLOWED', requestId)
         return
@@ -739,9 +779,10 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       const billableTarget = resolveAntigravityBillableTarget(route.modelId, meteredUpstream)
       if (billableTarget.bucket === 'model') {
         cooldownModelId = billableTarget.modelId
-        const memberCooling = await modelCoolingUntil(route.accountId, billableTarget.modelId).catch(
-          () => null,
-        )
+        const memberCooling = await modelCoolingUntil(
+          route.accountId,
+          billableTarget.modelId,
+        ).catch(() => null)
         if (memberCooling !== null) {
           stage('model_cooling_down', { statusCode: 503 })
           error(res, 503, 'ANTIGRAVITY_MODEL_COOLING_DOWN', requestId)
@@ -828,17 +869,54 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
     let accessToken: Buffer | null = null
     try {
       if (generate) stage('precheck_complete')
+      let upstreamDispatcher: Dispatcher
+      try {
+        if (deps.dispatcher) {
+          upstreamDispatcher = deps.dispatcher
+        } else if (deps.resolveDispatcher) {
+          upstreamDispatcher = (await deps.resolveDispatcher(route.accountId)).dispatcher
+        } else if (!deps.requestFn || !deps.freshToken) {
+          upstreamDispatcher = (await resolveAntigravityAccountEgressDispatcher(route.accountId))
+            .dispatcher
+        } else {
+          upstreamDispatcher = directEgressDispatcher()
+        }
+      } catch (err) {
+        error(
+          res,
+          503,
+          err instanceof AntigravityEgressError
+            ? 'ANTIGRAVITY_EGRESS_UNAVAILABLE'
+            : 'ANTIGRAVITY_UPSTREAM_UNAVAILABLE',
+          requestId,
+        )
+        return
+      }
       try {
         stage('auth_prepare_started')
-        accessToken = await freshToken(route.accountId)
+        accessToken = deps.freshToken
+          ? await freshToken(route.accountId)
+          : await getFreshAntigravityAccessToken(route.accountId, {
+              clientSecret: deps.clientSecret,
+              dispatcher: upstreamDispatcher,
+              onAuthFailure: async (id, err) => {
+                await (deps.reportOutcome ?? reportAntigravityOutcome)(
+                  id,
+                  { kind: 'auth_invalid' },
+                  err.message,
+                )
+              },
+            })
         stage('auth_prepare_complete')
       } catch (err) {
         error(
           res,
           503,
-          err instanceof AntigravityOAuthError && err.authInvalid
-            ? 'ANTIGRAVITY_AUTH_UNAVAILABLE'
-            : 'ANTIGRAVITY_UPSTREAM_UNAVAILABLE',
+          err instanceof AntigravityEgressError
+            ? 'ANTIGRAVITY_EGRESS_UNAVAILABLE'
+            : err instanceof AntigravityOAuthError && err.authInvalid
+              ? 'ANTIGRAVITY_AUTH_UNAVAILABLE'
+              : 'ANTIGRAVITY_UPSTREAM_UNAVAILABLE',
           requestId,
         )
         return
@@ -855,31 +933,31 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
         `${ANTIGRAVITY_UPSTREAM_BASE_URL}/v1internal:${rpc}${parsed.search}`,
         {
           method: method as 'GET' | 'POST',
-          dispatcher: deps.dispatcher ?? directEgressDispatcher(),
+          dispatcher: upstreamDispatcher,
           headers,
           body,
         },
       )
       stage('headers_received', { statusCode: upstream.statusCode })
       const reportStatus = (status: number): void => {
-      const classified = classifyAntigravityUpstream(status, upstream.headers, now())
-      // A 5xx on a generate call is the model's capacity (other models on the
-      // account keep working): cool that model, not the whole account.
-      const outcome: AntigravityPoolOutcome =
-        generate && classified.kind === 'upstream_error'
-          ? { kind: 'model_unavailable' }
-          : classified
-      void reportOutcome(
-        route.accountId,
-        outcome,
-        outcome.kind === 'success' ? null : `antigravity_http_${status}`,
-      ).catch(() => {})
-      if (generate && !isAntigravityOrchestratorAuxUpstream(meteredUpstream)) {
-        const modelOk = classified.kind === 'success'
-        if (modelOk || classified.kind === 'upstream_error') {
-          void reportModelOutcome(route.accountId, cooldownModelId, modelOk).catch(() => {})
+        const classified = classifyAntigravityUpstream(status, upstream.headers, now())
+        // A 5xx on a generate call is the model's capacity (other models on the
+        // account keep working): cool that model, not the whole account.
+        const outcome: AntigravityPoolOutcome =
+          generate && classified.kind === 'upstream_error'
+            ? { kind: 'model_unavailable' }
+            : classified
+        void reportOutcome(
+          route.accountId,
+          outcome,
+          outcome.kind === 'success' ? null : `antigravity_http_${status}`,
+        ).catch(() => {})
+        if (generate && !isAntigravityOrchestratorAuxUpstream(meteredUpstream)) {
+          const modelOk = classified.kind === 'success'
+          if (modelOk || classified.kind === 'upstream_error') {
+            void reportModelOutcome(route.accountId, cooldownModelId, modelOk).catch(() => {})
+          }
         }
-      }
       }
       if (!generate) reportStatus(upstream.statusCode)
       res.statusCode = upstream.statusCode
@@ -959,7 +1037,15 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
           if (!res.headersSent) {
             // Discard held upstream bytes and their encoding headers.
             for (const name of res.getHeaderNames()) {
-              if (!['x-request-id', 'x-content-type-options', 'x-frame-options', 'referrer-policy'].includes(name)) res.removeHeader(name)
+              if (
+                ![
+                  'x-request-id',
+                  'x-content-type-options',
+                  'x-frame-options',
+                  'referrer-policy',
+                ].includes(name)
+              )
+                res.removeHeader(name)
             }
             error(res, 410, 'ANTIGRAVITY_MODEL_RETIRED', requestId)
           } else res.destroy(new Error('ANTIGRAVITY_MODEL_RETIRED'))

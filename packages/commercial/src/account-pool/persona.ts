@@ -34,7 +34,7 @@
  *      是单一权威源。
  */
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes } from 'node:crypto'
 
 /**
  * Persona schema — 与 0073/0074 migration 的 CHECK 约束完全对齐。
@@ -43,15 +43,15 @@ import { createHash, randomBytes } from "node:crypto";
  * 全部 string 类型(包含 x_stainless_retry_count,Anthropic SDK 真实头本身就是 string)。
  */
 export interface Persona {
-  user_agent: string;
-  x_stainless_arch: string;
-  x_stainless_lang: string;
-  x_stainless_os: string;
-  x_stainless_package_version: string;
-  x_stainless_runtime: string;
-  x_stainless_runtime_version: string;
-  x_stainless_retry_count: string;
-  accept_language: string;
+  user_agent: string
+  x_stainless_arch: string
+  x_stainless_lang: string
+  x_stainless_os: string
+  x_stainless_package_version: string
+  x_stainless_runtime: string
+  x_stainless_runtime_version: string
+  x_stainless_retry_count: string
+  accept_language: string
   /**
    * 反封复盘 2026-08 — 账号的 IANA 时区,**与 accept_language 一致映射**。
    *
@@ -60,21 +60,21 @@ export interface Persona {
    * 的本地日期,让"body 里的日期"与"账号语言画像 + 出口 IP 地域"自洽,消除
    * "en-US 语言 + 东京日期 + 美国住宅 IP"这类跨区指纹。
    */
-  timezone: string;
+  timezone: string
 }
 
 const PERSONA_KEYS: ReadonlyArray<keyof Persona> = [
-  "user_agent",
-  "x_stainless_arch",
-  "x_stainless_lang",
-  "x_stainless_os",
-  "x_stainless_package_version",
-  "x_stainless_runtime",
-  "x_stainless_runtime_version",
-  "x_stainless_retry_count",
-  "accept_language",
-  "timezone",
-] as const;
+  'user_agent',
+  'x_stainless_arch',
+  'x_stainless_lang',
+  'x_stainless_os',
+  'x_stainless_package_version',
+  'x_stainless_runtime',
+  'x_stainless_runtime_version',
+  'x_stainless_retry_count',
+  'accept_language',
+  'timezone',
+] as const
 
 /**
  * 真实 Claude Code (CCB) 版本锚点 —— **必须与实际 ship 的二进制一致**。
@@ -104,18 +104,18 @@ const PERSONA_KEYS: ReadonlyArray<keyof Persona> = [
  * 账号间的天然差异改由 os / arch / node 运行时版本 / accept-language 承载 ——
  * 这些在真实用户里本就千差万别,且不与请求行为相关联。
  */
-const CCB_CLI_VERSION = "2.8.4";
-const CCB_SDK_VERSION = "0.81.0";
+const CCB_CLI_VERSION = '2.8.4'
+const CCB_SDK_VERSION = '0.81.0'
 /** 与 deploy/v5-selfhost/runtime-build.env OC_OFFICIAL_CLAUDE_VERSION 对齐。 */
-export const OFFICIAL_CC_CLI_VERSION = "2.1.332";
+export const OFFICIAL_CC_CLI_VERSION = '2.1.332'
 
 export function isOfficialClaudeCodeEnabled(): boolean {
-  return process.env.OC_CCB_OFFICIAL_CC === "1";
+  return process.env.OC_CCB_OFFICIAL_CC === '1'
 }
 
 /** 当前活体 CLI 版本:官方 CC 开着走官方钉,否则走 CCB fork。 */
 export function liveClaudeCliVersion(): string {
-  return isOfficialClaudeCodeEnabled() ? OFFICIAL_CC_CLI_VERSION : CCB_CLI_VERSION;
+  return isOfficialClaudeCodeEnabled() ? OFFICIAL_CC_CLI_VERSION : CCB_CLI_VERSION
 }
 
 /**
@@ -123,8 +123,8 @@ export function liveClaudeCliVersion(): string {
  * getUserAgent 格式:`claude-cli/<VERSION> (<USER_TYPE>, <ENTRYPOINT>)`。
  * 外接(非 Anthropic 内部)用户 USER_TYPE = "external";CLI 入口 ENTRYPOINT = "cli"。
  */
-const CCB_USER_TYPE = "external";
-const CCB_ENTRYPOINT = "cli";
+const CCB_USER_TYPE = 'external'
+const CCB_ENTRYPOINT = 'cli'
 
 /**
  * 变体池 — **只保留真实用户间天然会变、且与请求行为无关联**的维度。
@@ -139,29 +139,23 @@ const CCB_ENTRYPOINT = "cli";
  *   - accept_language 覆盖主要市场 + 中文用户(boss 用户基底)。
  */
 const PERSONA_VARIANTS = {
-  arch: ["arm64", "x64"] as const,
+  arch: ['arm64', 'x64'] as const,
   // os 与 arch 的真实联合分布:arm64 几乎都是 MacOS / Linux;x64 各 OS 都有。
   // 简化:os 独立采样,arch=arm64 + os=Windows 的极小概率在真实分布里也存在
   //(Windows on ARM)— 整体放行。
-  os: ["MacOS", "Linux", "Windows"] as const,
-  runtime: ["node"] as const,
-  runtime_version: [
-    "v20.11.1",
-    "v20.18.0",
-    "v22.11.0",
-    "v22.14.0",
-    "v22.16.0",
-  ] as const,
+  os: ['MacOS', 'Linux', 'Windows'] as const,
+  runtime: ['node'] as const,
+  runtime_version: ['v20.11.1', 'v20.18.0', 'v22.11.0', 'v22.14.0', 'v22.16.0'] as const,
   accept_language: [
-    "en-US,en;q=0.9",
-    "en-GB,en;q=0.9",
-    "zh-CN,zh;q=0.9,en;q=0.8",
-    "ja-JP,ja;q=0.9,en;q=0.8",
-    "de-DE,de;q=0.9,en;q=0.8",
+    'en-US,en;q=0.9',
+    'en-GB,en;q=0.9',
+    'zh-CN,zh;q=0.9,en;q=0.8',
+    'ja-JP,ja;q=0.9,en;q=0.8',
+    'de-DE,de;q=0.9,en;q=0.8',
   ] as const,
-  retry_count: ["0"] as const,
-  lang: ["js"] as const,
-} as const;
+  retry_count: ['0'] as const,
+  lang: ['js'] as const,
+} as const
 
 /**
  * 反封复盘 2026-08 — accept_language → IANA 时区的**一致映射**。
@@ -174,12 +168,12 @@ const PERSONA_VARIANTS = {
  * 让"语言 + 日期"组合落在真实用户最稠密的地方。
  */
 const ACCEPT_LANGUAGE_TIMEZONE: Record<string, string> = {
-  "en-US,en;q=0.9": "America/New_York",
-  "en-GB,en;q=0.9": "Europe/London",
-  "zh-CN,zh;q=0.9,en;q=0.8": "Asia/Shanghai",
-  "ja-JP,ja;q=0.9,en;q=0.8": "Asia/Tokyo",
-  "de-DE,de;q=0.9,en;q=0.8": "Europe/Berlin",
-};
+  'en-US,en;q=0.9': 'America/New_York',
+  'en-GB,en;q=0.9': 'Europe/London',
+  'zh-CN,zh;q=0.9,en;q=0.8': 'Asia/Shanghai',
+  'ja-JP,ja;q=0.9,en;q=0.8': 'Asia/Tokyo',
+  'de-DE,de;q=0.9,en;q=0.8': 'Europe/Berlin',
+}
 
 /**
  * 反封复盘 2026-08(#1)— 出口代理地域(国家码)→ accept_language 的映射。
@@ -193,43 +187,43 @@ const ACCEPT_LANGUAGE_TIMEZONE: Record<string, string> = {
  * 代理未设 region(NULL)→ generatePersona 不传 region → 回到随机(旧行为)。
  */
 const REGION_ACCEPT_LANGUAGE: Record<string, string> = {
-  US: "en-US,en;q=0.9",
-  GB: "en-GB,en;q=0.9",
-  CN: "zh-CN,zh;q=0.9,en;q=0.8",
-  JP: "ja-JP,ja;q=0.9,en;q=0.8",
-  DE: "de-DE,de;q=0.9,en;q=0.8",
-};
+  US: 'en-US,en;q=0.9',
+  GB: 'en-GB,en;q=0.9',
+  CN: 'zh-CN,zh;q=0.9,en;q=0.8',
+  JP: 'ja-JP,ja;q=0.9,en;q=0.8',
+  DE: 'de-DE,de;q=0.9,en;q=0.8',
+}
 
 /** egress_proxies.region 允许的国家码(admin 校验用)。NULL 也允许(= 不绑地域)。 */
 export const SUPPORTED_PROXY_REGIONS = Object.freeze(
   Object.keys(REGION_ACCEPT_LANGUAGE),
-) as ReadonlyArray<string>;
+) as ReadonlyArray<string>
 
 /** 代理国 → 与 ACCEPT_LANGUAGE_TIMEZONE 一致的 IANA 时区。 */
 export const PROXY_REGION_TIMEZONE: Readonly<Record<string, string>> = Object.freeze({
-  US: "America/New_York",
-  GB: "Europe/London",
-  CN: "Asia/Shanghai",
-  JP: "Asia/Tokyo",
-  DE: "Europe/Berlin",
-});
+  US: 'America/New_York',
+  GB: 'Europe/London',
+  CN: 'Asia/Shanghai',
+  JP: 'Asia/Tokyo',
+  DE: 'Europe/Berlin',
+})
 
 export function timezoneForProxyRegion(region: string | null | undefined): string | null {
-  if (!region) return null;
-  return PROXY_REGION_TIMEZONE[region] ?? null;
+  if (!region) return null
+  return PROXY_REGION_TIMEZONE[region] ?? null
 }
 
 export function countryForTimezone(tz: string | null | undefined): string | null {
-  if (!tz) return null;
+  if (!tz) return null
   for (const [country, mapped] of Object.entries(PROXY_REGION_TIMEZONE)) {
-    if (mapped === tz) return country;
+    if (mapped === tz) return country
   }
-  return null;
+  return null
 }
 
 /** 判定一个字符串是否合法的代理地域码。 */
 export function isSupportedProxyRegion(region: unknown): region is string {
-  return typeof region === "string" && region in REGION_ACCEPT_LANGUAGE;
+  return typeof region === 'string' && region in REGION_ACCEPT_LANGUAGE
 }
 
 /**
@@ -246,11 +240,11 @@ export function isSupportedProxyRegion(region: unknown): region is string {
  */
 /** 当前活体 CLI 的 wire UA，供出站一致性门核对。 */
 export function liveClaudeCliUserAgent(): string {
-  return `claude-cli/${liveClaudeCliVersion()} (${CCB_USER_TYPE}, ${CCB_ENTRYPOINT})`;
+  return `claude-cli/${liveClaudeCliVersion()} (${CCB_USER_TYPE}, ${CCB_ENTRYPOINT})`
 }
 
 function pickUserAgent(): string {
-  return liveClaudeCliUserAgent();
+  return liveClaudeCliUserAgent()
 }
 
 /**
@@ -260,7 +254,7 @@ function pickUserAgent(): string {
  * mod variants.length。9 个维度 < 32 字节 → 不重用熵。
  */
 function pick<T>(buf: Buffer, offset: number, pool: ReadonlyArray<T>): T {
-  return pool[buf[offset] % pool.length];
+  return pool[buf[offset] % pool.length]
 }
 
 /**
@@ -275,21 +269,17 @@ function pick<T>(buf: Buffer, offset: number, pool: ReadonlyArray<T>): T {
  *             运行时版本等仍随机差异化,不受 region 影响。
  */
 export function generatePersona(seed?: Buffer, region?: string | null): Persona {
-  const buf = seed
-    ? createHash("sha256").update(seed).digest()
-    : randomBytes(32);
+  const buf = seed ? createHash('sha256').update(seed).digest() : randomBytes(32)
 
-  const arch = pick(buf, 0, PERSONA_VARIANTS.arch);
-  const os = pick(buf, 1, PERSONA_VARIANTS.os);
-  const runtime = pick(buf, 2, PERSONA_VARIANTS.runtime);
-  const runtimeVersion = pick(buf, 3, PERSONA_VARIANTS.runtime_version);
+  const arch = pick(buf, 0, PERSONA_VARIANTS.arch)
+  const os = pick(buf, 1, PERSONA_VARIANTS.os)
+  const runtime = pick(buf, 2, PERSONA_VARIANTS.runtime)
+  const runtimeVersion = pick(buf, 3, PERSONA_VARIANTS.runtime_version)
   // region 命中 → 强制该国 accept_language(代理地域驱动);否则按 seed/随机。
-  const regionAcceptLanguage =
-    region != null ? REGION_ACCEPT_LANGUAGE[region] : undefined;
-  const acceptLanguage =
-    regionAcceptLanguage ?? pick(buf, 4, PERSONA_VARIANTS.accept_language);
-  const retryCount = pick(buf, 5, PERSONA_VARIANTS.retry_count);
-  const lang = pick(buf, 6, PERSONA_VARIANTS.lang);
+  const regionAcceptLanguage = region != null ? REGION_ACCEPT_LANGUAGE[region] : undefined
+  const acceptLanguage = regionAcceptLanguage ?? pick(buf, 4, PERSONA_VARIANTS.accept_language)
+  const retryCount = pick(buf, 5, PERSONA_VARIANTS.retry_count)
+  const lang = pick(buf, 6, PERSONA_VARIANTS.lang)
 
   return {
     // UA 与 x-stainless-package-version 用真实二进制锚点常量(见 CCB_CLI_VERSION),
@@ -305,8 +295,8 @@ export function generatePersona(seed?: Buffer, region?: string | null): Persona 
     accept_language: acceptLanguage,
     // 时区跟着语言画像走(见 ACCEPT_LANGUAGE_TIMEZONE);映射保证全覆盖,?? 只是
     // TS 兜底,理论不可达。
-    timezone: ACCEPT_LANGUAGE_TIMEZONE[acceptLanguage] ?? "America/New_York",
-  };
+    timezone: ACCEPT_LANGUAGE_TIMEZONE[acceptLanguage] ?? 'America/New_York',
+  }
 }
 
 /**
@@ -318,13 +308,13 @@ export function generatePersona(seed?: Buffer, region?: string | null): Persona 
  *   - schema drift 早暴露,而不是把 undefined 当 header 值发出去。
  */
 export function assertPersona(p: unknown): asserts p is Persona {
-  if (p === null || typeof p !== "object") {
-    throw new TypeError(`persona is not an object: ${typeof p}`);
+  if (p === null || typeof p !== 'object') {
+    throw new TypeError(`persona is not an object: ${typeof p}`)
   }
   for (const k of PERSONA_KEYS) {
-    const v = (p as Record<string, unknown>)[k];
-    if (typeof v !== "string" || v.length === 0) {
-      throw new TypeError(`persona.${k} is not a non-empty string: ${typeof v}`);
+    const v = (p as Record<string, unknown>)[k]
+    if (typeof v !== 'string' || v.length === 0) {
+      throw new TypeError(`persona.${k} is not a non-empty string: ${typeof v}`)
     }
   }
 }
@@ -337,14 +327,230 @@ export function assertPersona(p: unknown): asserts p is Persona {
  */
 export function personaToHeaderPairs(p: Persona): ReadonlyArray<[string, string]> {
   return [
-    ["user-agent", p.user_agent],
-    ["x-stainless-arch", p.x_stainless_arch],
-    ["x-stainless-lang", p.x_stainless_lang],
-    ["x-stainless-os", p.x_stainless_os],
-    ["x-stainless-package-version", p.x_stainless_package_version],
-    ["x-stainless-runtime", p.x_stainless_runtime],
-    ["x-stainless-runtime-version", p.x_stainless_runtime_version],
-    ["x-stainless-retry-count", p.x_stainless_retry_count],
-    ["accept-language", p.accept_language],
-  ];
+    ['user-agent', p.user_agent],
+    ['x-stainless-arch', p.x_stainless_arch],
+    ['x-stainless-lang', p.x_stainless_lang],
+    ['x-stainless-os', p.x_stainless_os],
+    ['x-stainless-package-version', p.x_stainless_package_version],
+    ['x-stainless-runtime', p.x_stainless_runtime],
+    ['x-stainless-runtime-version', p.x_stainless_runtime_version],
+    ['x-stainless-retry-count', p.x_stainless_retry_count],
+    ['accept-language', p.accept_language],
+  ]
+}
+
+// ─── OCV5-1117: Extended proxy-region ↔ locale/timezone alignment helpers ──
+
+const DEFAULT_REGION_ACCEPT_LANGUAGE = 'en-US,en;q=0.9'
+const DEFAULT_REGION_TIMEZONE = 'America/New_York'
+
+interface RegionLocaleSpec {
+  readonly acceptLanguage: string
+  readonly timezone: string
+  readonly langPrefixes: ReadonlyArray<string>
+  readonly timezones: ReadonlyArray<string>
+}
+
+const EXTENDED_REGION_LOCALE_MAP: Readonly<Record<string, RegionLocaleSpec>> = Object.freeze({
+  US: {
+    acceptLanguage: 'en-US,en;q=0.9',
+    timezone: 'America/New_York',
+    langPrefixes: ['en-us'],
+    timezones: [
+      'America/New_York',
+      'America/Chicago',
+      'America/Denver',
+      'America/Los_Angeles',
+      'America/Phoenix',
+      'America/Anchorage',
+      'Pacific/Honolulu',
+    ],
+  },
+  GB: {
+    acceptLanguage: 'en-GB,en;q=0.9',
+    timezone: 'Europe/London',
+    langPrefixes: ['en-gb'],
+    timezones: ['Europe/London'],
+  },
+  UK: {
+    acceptLanguage: 'en-GB,en;q=0.9',
+    timezone: 'Europe/London',
+    langPrefixes: ['en-gb'],
+    timezones: ['Europe/London'],
+  },
+  JP: {
+    acceptLanguage: 'ja-JP,ja;q=0.9,en;q=0.8',
+    timezone: 'Asia/Tokyo',
+    langPrefixes: ['ja-jp', 'ja'],
+    timezones: ['Asia/Tokyo'],
+  },
+  DE: {
+    acceptLanguage: 'de-DE,de;q=0.9,en;q=0.8',
+    timezone: 'Europe/Berlin',
+    langPrefixes: ['de-de', 'de'],
+    timezones: ['Europe/Berlin'],
+  },
+  FR: {
+    acceptLanguage: 'fr-FR,fr;q=0.9,en;q=0.8',
+    timezone: 'Europe/Paris',
+    langPrefixes: ['fr-fr', 'fr'],
+    timezones: ['Europe/Paris'],
+  },
+  SG: {
+    acceptLanguage: 'en-SG,en;q=0.9',
+    timezone: 'Asia/Singapore',
+    langPrefixes: ['en-sg', 'zh-sg'],
+    timezones: ['Asia/Singapore'],
+  },
+  KR: {
+    acceptLanguage: 'ko-KR,ko;q=0.9,en;q=0.8',
+    timezone: 'Asia/Seoul',
+    langPrefixes: ['ko-kr', 'ko'],
+    timezones: ['Asia/Seoul'],
+  },
+  TW: {
+    acceptLanguage: 'zh-TW,zh;q=0.9,en;q=0.8',
+    timezone: 'Asia/Taipei',
+    langPrefixes: ['zh-tw', 'zh-hant'],
+    timezones: ['Asia/Taipei'],
+  },
+  HK: {
+    acceptLanguage: 'zh-HK,zh;q=0.9,en;q=0.8',
+    timezone: 'Asia/Hong_Kong',
+    langPrefixes: ['zh-hk', 'en-hk'],
+    timezones: ['Asia/Hong_Kong'],
+  },
+  CN: {
+    acceptLanguage: 'zh-CN,zh;q=0.9,en;q=0.8',
+    timezone: 'Asia/Shanghai',
+    langPrefixes: ['zh-cn', 'zh'],
+    timezones: ['Asia/Shanghai'],
+  },
+  CA: {
+    acceptLanguage: 'en-CA,en;q=0.9',
+    timezone: 'America/Toronto',
+    langPrefixes: ['en-ca', 'fr-ca'],
+    timezones: [
+      'America/Toronto',
+      'America/Vancouver',
+      'America/Montreal',
+      'America/Edmonton',
+      'America/Halifax',
+      'America/Winnipeg',
+    ],
+  },
+  AU: {
+    acceptLanguage: 'en-AU,en;q=0.9',
+    timezone: 'Australia/Sydney',
+    langPrefixes: ['en-au'],
+    timezones: [
+      'Australia/Sydney',
+      'Australia/Melbourne',
+      'Australia/Brisbane',
+      'Australia/Perth',
+      'Australia/Adelaide',
+    ],
+  },
+  NL: {
+    acceptLanguage: 'nl-NL,nl;q=0.9,en;q=0.8',
+    timezone: 'Europe/Amsterdam',
+    langPrefixes: ['nl-nl', 'nl'],
+    timezones: ['Europe/Amsterdam'],
+  },
+  CH: {
+    acceptLanguage: 'de-CH,de;q=0.9,en;q=0.8',
+    timezone: 'Europe/Zurich',
+    langPrefixes: ['de-ch', 'fr-ch', 'it-ch'],
+    timezones: ['Europe/Zurich'],
+  },
+  SE: {
+    acceptLanguage: 'sv-SE,sv;q=0.9,en;q=0.8',
+    timezone: 'Europe/Stockholm',
+    langPrefixes: ['sv-se', 'sv'],
+    timezones: ['Europe/Stockholm'],
+  },
+  ES: {
+    acceptLanguage: 'es-ES,es;q=0.9,en;q=0.8',
+    timezone: 'Europe/Madrid',
+    langPrefixes: ['es-es', 'es'],
+    timezones: ['Europe/Madrid'],
+  },
+  IT: {
+    acceptLanguage: 'it-IT,it;q=0.9,en;q=0.8',
+    timezone: 'Europe/Rome',
+    langPrefixes: ['it-it', 'it'],
+    timezones: ['Europe/Rome'],
+  },
+  BR: {
+    acceptLanguage: 'pt-BR,pt;q=0.9,en;q=0.8',
+    timezone: 'America/Sao_Paulo',
+    langPrefixes: ['pt-br'],
+    timezones: ['America/Sao_Paulo'],
+  },
+  IN: {
+    acceptLanguage: 'en-IN,en;q=0.9',
+    timezone: 'Asia/Kolkata',
+    langPrefixes: ['en-in', 'hi-in'],
+    timezones: ['Asia/Kolkata'],
+  },
+})
+
+function normalizeRegionCode(region: string | null | undefined): string | null {
+  if (typeof region !== 'string') return null
+  const trimmed = region.trim().toUpperCase()
+  if (!trimmed) return null
+  const match = /^([A-Z]{2})(?:$|[-_])/.exec(trimmed)
+  return match ? match[1]! : trimmed
+}
+
+export function acceptLanguageForRegion(region: string | null | undefined): string {
+  const norm = normalizeRegionCode(region)
+  if (!norm) return DEFAULT_REGION_ACCEPT_LANGUAGE
+  return EXTENDED_REGION_LOCALE_MAP[norm]?.acceptLanguage ?? DEFAULT_REGION_ACCEPT_LANGUAGE
+}
+
+export function timezoneForRegion(region: string | null | undefined): string {
+  const norm = normalizeRegionCode(region)
+  if (!norm) return DEFAULT_REGION_TIMEZONE
+  return EXTENDED_REGION_LOCALE_MAP[norm]?.timezone ?? DEFAULT_REGION_TIMEZONE
+}
+
+export function acceptLanguageForTimezone(timezone: string | null | undefined): string {
+  if (typeof timezone !== 'string' || !timezone.trim()) {
+    return DEFAULT_REGION_ACCEPT_LANGUAGE
+  }
+  const tz = timezone.trim()
+  for (const spec of Object.values(EXTENDED_REGION_LOCALE_MAP)) {
+    if (spec.timezones.includes(tz)) {
+      return spec.acceptLanguage
+    }
+  }
+  return DEFAULT_REGION_ACCEPT_LANGUAGE
+}
+
+export function isPersonaAlignedWithRegion(
+  persona: Partial<Persona> | null | undefined,
+  region: string | null | undefined,
+): boolean {
+  if (!persona || typeof persona !== 'object') return false
+  const acceptLang =
+    typeof persona.accept_language === 'string' ? persona.accept_language.trim() : ''
+  const tz = typeof persona.timezone === 'string' ? persona.timezone.trim() : ''
+  if (!acceptLang || !tz) return false
+  const norm = normalizeRegionCode(region)
+  if (!norm) return true
+  const spec = EXTENDED_REGION_LOCALE_MAP[norm]
+  if (!spec) {
+    return acceptLang === DEFAULT_REGION_ACCEPT_LANGUAGE && tz === DEFAULT_REGION_TIMEZONE
+  }
+  const primaryLang = (acceptLang.split(',')[0] ?? '').split(';')[0]!.trim().toLowerCase()
+  return spec.langPrefixes.includes(primaryLang) && spec.timezones.includes(tz)
+}
+
+export function alignPersonaToRegion(persona: Persona, region: string): Persona {
+  return {
+    ...persona,
+    accept_language: acceptLanguageForRegion(region),
+    timezone: timezoneForRegion(region),
+  }
 }
