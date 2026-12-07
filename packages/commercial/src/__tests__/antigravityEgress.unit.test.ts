@@ -776,6 +776,7 @@ describe('migrations 0362-0365 zero-downtime static verification', () => {
     const stripComments = (sql: string) =>
       sql.replace(/\/\*[\s\S]*?\*\//g, '').replace(/--[^\n]*/g, '')
     const code0362 = stripComments(sql0362)
+    const code0363 = stripComments(sql0363)
     const code0364 = stripComments(sql0364)
     const code0365 = stripComments(sql0365)
 
@@ -784,18 +785,37 @@ describe('migrations 0362-0365 zero-downtime static verification', () => {
     assert.doesNotMatch(code0362, /VALIDATE CONSTRAINT/i)
     assert.doesNotMatch(code0362, /ADD CONSTRAINT/i)
 
-    // 0363 builds partial non-unique indexes online outside a transaction with schema/table checks
+    // 0363 builds partial non-unique btree indexes online outside a transaction and verifies exact
+    // schema/table, access method, key columns/order/direction, default opclass/collation, and
+    // partial predicates in both preflight and postflight
     assert.equal(sql0363.split('\n')[0]?.trim(), '-- no-transaction')
     assert.match(
-      sql0363,
+      code0363,
       /CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_gemini_oauth_accounts_egress_proxy/i,
     )
     assert.match(
-      sql0363,
+      code0363,
       /CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_api_key_message_audit_protocol/i,
     )
-    assert.match(sql0363, /c\.relnamespace = t\.relnamespace/i)
-    assert.match(sql0363, /NOT i\.indisunique/i)
+    const firstCreate0363 = code0363.search(/CREATE INDEX CONCURRENTLY/i)
+    const lastCreate0363 = code0363.lastIndexOf('CREATE INDEX CONCURRENTLY')
+    const pre0363 = code0363.slice(0, firstCreate0363)
+    const post0363 = code0363.slice(lastCreate0363)
+    for (const part of [pre0363, post0363]) {
+      assert.match(part, /c\.relnamespace = t\.relnamespace/i)
+      assert.match(part, /am\.amname = 'btree'/i)
+      assert.match(part, /NOT i\.indisunique/i)
+      assert.match(part, /i\.indexprs IS NULL/i)
+      assert.match(part, /ARRAY\['egress_proxy_id'\]::text\[\]/i)
+      assert.match(part, /ARRAY\['user_id', 'protocol', 'created_at'\]::text\[\]/i)
+      assert.match(part, /ARRAY\[0\]::int2\[\]/i)
+      assert.match(part, /ARRAY\[0, 0, 3\]::int2\[\]/i)
+      assert.match(part, /'\(egress_proxy_id IS NOT NULL\)'/i)
+      assert.match(part, /'\(protocol IS NOT NULL\)'/i)
+      assert.match(part, /pg_get_expr\(i\.indpred, i\.indrelid\) = req\.expected_pred/i)
+      assert.match(part, /oc\.opcdefault/i)
+      assert.match(part, /col\.coll_oid = a\.attcollation/i)
+    }
 
     // 0364 adds the FK NOT VALID in its own short transaction (no table scan, no VALIDATE)
     // and fails loud if a same-name constraint exists with any mismatched definition
