@@ -9302,7 +9302,7 @@ wait $!
     assert.match(journeySource, /graceMs: J5_BACKEND_GRACE,/, 'J5 宽限必须是计入总预算的常量')
     // The literal moved into the pure selector; the default intent is unchanged.
     const validationSelector = await readFile(path.join(root, 'scripts/lib/v5-validation-journey.mjs'), 'utf8')
-    assert.match(validationSelector, /export const DEFAULT_JOURNEY_MODEL_ID = "grok-build";/)
+    assert.match(validationSelector, /export const DEFAULT_JOURNEY_MODEL_ID = "deepseek-v4-flash";/)
     assert.match(validationSelector, /scope\.journeyModel !== "deepseek-v4-flash"/)
     const modelPin = journeySource.indexOf('const JOURNEY_MODEL_ID = journeyValidation.model;')
     assert.ok(journeySource.indexOf('selectJourneyValidation(process.argv.slice(2))') < modelPin,
@@ -10104,7 +10104,7 @@ wait $!
     assert.equal(success.code, 0, success.stderr || success.stdout)
     assert.match(
       success.stdout,
-      /TURN_OK model=grok-build exact_text=2 final=true cost_charged=true via=ws/,
+      /TURN_OK model=deepseek-v4-flash exact_text=2 final=true cost_charged=true via=ws/,
     )
 
     const ownError = await runTurnCanaryFixture('own-error')
@@ -10126,7 +10126,7 @@ wait $!
     assert.equal(trailing.code, 0, trailing.stderr || trailing.stdout)
     assert.match(
       trailing.stdout,
-      /TURN_OK model=grok-build exact_text=2 final=true cost_charged=true via=ws/,
+      /TURN_OK model=deepseek-v4-flash exact_text=2 final=true cost_charged=true via=ws/,
     )
 
     const tape = await runTurnCanaryFixture('ccb-final-cost-tape-text', `2\n${next}`)
@@ -10151,7 +10151,7 @@ wait $!
     assert.equal(tapeOk.code, 0, tapeOk.stderr || tapeOk.stdout)
     assert.match(
       tapeOk.stdout,
-      /TURN_OK model=grok-build exact_text=2 final=true cost_charged=true via=tape/,
+      /TURN_OK model=deepseek-v4-flash exact_text=2 final=true cost_charged=true via=tape/,
     )
 
     const empty = await runTurnCanaryFixture('ccb-final-cost-empty-session')
@@ -10686,7 +10686,7 @@ describe('v5 release speedup (B1-B5, C4)', () => {
       source.indexOf('\nsmoke_turn_matrix() {'),
       source.indexOf('\nsmoke_e2e_journey() {'),
     )
-    assert.match(matrix, /for model in \$models/)
+    assert.match(matrix, /for model in "\$\{model_list\[@\]\}"/)
     assert.doesNotMatch(matrix, /smoke_turn_canary .*&/)
   })
 

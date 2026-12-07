@@ -45,26 +45,88 @@ test('explicit scope rejects unknown, missing authorization and ambient override
   assert.equal(run.status, 2, run.stderr);
 });
 
-test('matrix keeps default engines; explicit scope calls only DeepSeek and cannot clear complete-gate debts', () => {
-  for (const profile of ['normal', 'skip-grok']) {
-    const run = bash(`
-VALIDATION_PROFILE=${profile}; MODE=deploy; ACTIVE_PORT=18795
+test('matrix keeps default engines; legacy skip-grok strips only grok-build and fails closed when default has no grok-build', () => {
+  // Active default matrix (Antigravity + DeepSeek): normal runs both and clears debt; skip-grok fails closed!
+  const normalRun = bash(`
+VALIDATION_PROFILE=normal; MODE=deploy; ACTIVE_PORT=18795
+V5_TURN_ENGINE_MATRIX_DEFAULT='antigravity-gemini-4-hydrogen deepseek-v4-flash'
+smoke_turn_canary() { echo "ACTUAL_MODEL=$3 COST_MODE=$4"; }
+clear_gate_waiver() { echo "CLEARED=$1"; }
+${fn('smoke_turn_matrix')}
+smoke_turn_matrix /candidate 18795 stable
+`);
+  assert.equal(normalRun.status, 0, normalRun.stderr);
+  assert.match(normalRun.stdout, /ACTUAL_MODEL=antigravity-gemini-4-hydrogen COST_MODE=live/);
+  assert.match(normalRun.stdout, /ACTUAL_MODEL=deepseek-v4-flash COST_MODE=live/);
+  assert.match(normalRun.stdout, /CLEARED=smoke-turn/);
+
+  const skipOnActive = bash(`
+VALIDATION_PROFILE=skip-grok; MODE=deploy; ACTIVE_PORT=18795
+V5_TURN_ENGINE_MATRIX_DEFAULT='antigravity-gemini-4-hydrogen deepseek-v4-flash'
+smoke_turn_canary() { echo "ACTUAL_MODEL=$3 COST_MODE=$4"; }
+clear_gate_waiver() { echo "CLEARED=$1"; }
+${fn('smoke_turn_matrix')}
+smoke_turn_matrix /candidate 18795 stable
+`);
+  assert.equal(skipOnActive.status, 1, 'skip-grok must fail closed instead of silently skipping Antigravity');
+  assert.doesNotMatch(skipOnActive.stdout, /ACTUAL_MODEL=|CLEARED=/);
+
+  // Legacy matrix containing grok-build: skip-grok strips ONLY grok-build and never clears complete-gate debts.
+  const skipLegacy = bash(`
+VALIDATION_PROFILE=skip-grok; MODE=deploy; ACTIVE_PORT=18795
 V5_TURN_ENGINE_MATRIX_DEFAULT='grok-build deepseek-v4-flash'
 smoke_turn_canary() { echo "ACTUAL_MODEL=$3 COST_MODE=$4"; }
 clear_gate_waiver() { echo "CLEARED=$1"; }
 ${fn('smoke_turn_matrix')}
 smoke_turn_matrix /candidate 18795 stable
 `);
-    assert.equal(run.status, 0, run.stderr);
-    assert.match(run.stdout, /ACTUAL_MODEL=deepseek-v4-flash COST_MODE=live/);
-    if (profile === 'normal') {
-      assert.match(run.stdout, /ACTUAL_MODEL=grok-build/);
-      assert.match(run.stdout, /CLEARED=smoke-turn/);
-    } else {
-      assert.doesNotMatch(run.stdout, /ACTUAL_MODEL=grok-build|CLEARED=|全部通过/);
-      assert.match(run.stdout, /Grok matrix SKIPPED/);
-    }
-  }
+  assert.equal(skipLegacy.status, 0, skipLegacy.stderr);
+  assert.match(skipLegacy.stdout, /ACTUAL_MODEL=deepseek-v4-flash COST_MODE=live/);
+  assert.doesNotMatch(skipLegacy.stdout, /ACTUAL_MODEL=grok-build|CLEARED=|全部通过/);
+  assert.match(skipLegacy.stdout, /Grok matrix SKIPPED/);
+});
+
+test('whitespace-only or single-engine V5_TURN_MODELS cannot clear complete-gate debts', () => {
+  const blankRun = bash(`
+VALIDATION_PROFILE=normal; MODE=deploy; ACTIVE_PORT=18795; V5_TURN_MODELS='   '
+V5_TURN_ENGINE_MATRIX_DEFAULT='antigravity-gemini-4-hydrogen deepseek-v4-flash'
+smoke_turn_canary() { echo "ACTUAL_MODEL=$3"; }
+clear_gate_waiver() { echo "CLEARED=$1"; }
+${fn('smoke_turn_matrix')}
+smoke_turn_matrix /candidate 18795 stable
+`);
+  assert.equal(blankRun.status, 1, 'whitespace-only V5_TURN_MODELS must fail closed');
+  assert.doesNotMatch(blankRun.stdout, /CLEARED=|全部通过/);
+
+  const dupRun = bash(`
+VALIDATION_PROFILE=normal; MODE=deploy; ACTIVE_PORT=18795; V5_TURN_MODELS='deepseek-v4-flash deepseek-v4-flash'
+V5_TURN_ENGINE_MATRIX_DEFAULT='antigravity-gemini-4-hydrogen deepseek-v4-flash'
+smoke_turn_canary() { echo "ACTUAL_MODEL=$3"; }
+clear_gate_waiver() { echo "CLEARED=$1"; }
+${fn('smoke_turn_matrix')}
+smoke_turn_matrix /candidate 18795 stable
+`);
+  assert.equal(dupRun.status, 0, dupRun.stderr);
+  assert.doesNotMatch(dupRun.stdout, /CLEARED=|全部通过/);
+
+  // Multiline model list: both planned & executed parse newlines identically and run both models.
+  const multilineRun = bash(`
+VALIDATION_PROFILE=normal; MODE=deploy; ACTIVE_PORT=18795
+V5_TURN_MODELS=$'antigravity-gemini-4-hydrogen\\ndeepseek-v4-flash'
+V5_TURN_ENGINE_MATRIX_DEFAULT='antigravity-gemini-4-hydrogen deepseek-v4-flash'
+smoke_turn_canary() { echo "ACTUAL_MODEL=$3"; }
+clear_gate_waiver() { echo "CLEARED=$1"; }
+${fn('validation_scope_grok_matrix_planned')}
+${fn('validation_scope_clear_repaid')}
+${fn('smoke_turn_matrix')}
+validation_scope_grok_matrix_planned
+smoke_turn_matrix /candidate 18795 stable
+validation_scope_clear_repaid
+`);
+  assert.equal(multilineRun.status, 0, multilineRun.stderr);
+  assert.match(multilineRun.stdout, /ACTUAL_MODEL=antigravity-gemini-4-hydrogen/);
+  assert.match(multilineRun.stdout, /ACTUAL_MODEL=deepseek-v4-flash/);
+  assert.match(multilineRun.stdout, /CLEARED=grok-live-validation/);
 });
 
 test('scoped DeepSeek failure remains a blocking failure, with no false PASS', () => {
@@ -104,11 +166,13 @@ minimum_functional_core deploy /candidate 18795
   }
 });
 
-test('a non-Grok override cannot repay the new Grok debt', () => {
+test('a partial single-engine override cannot repay the complete-gate debt', () => {
   const run = bash(`
 VALIDATION_PROFILE=normal; V5_TURN_MODELS=deepseek-v4-flash
 ${fn('validation_scope_grok_matrix_planned')}
 if validation_scope_grok_matrix_planned; then exit 9; fi
+V5_TURN_MODELS=antigravity-gemini-4-hydrogen
+if validation_scope_grok_matrix_planned; then exit 10; fi
 unset V5_TURN_MODELS
 validation_scope_grok_matrix_planned
 `);

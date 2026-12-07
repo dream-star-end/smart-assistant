@@ -397,7 +397,7 @@ set -- --promote=25
 export V5_DEPLOY_SOURCE_ONLY=1
 source '${deployScript}'
 unset V5_DEPLOY_SOURCE_ONLY
-DRY=0; MODE=promote; PROMOTE_PCT=25; VALIDATION_PROFILE=normal
+DRY=0; MODE=promote; PROMOTE_PCT=25; VALIDATION_PROFILE=normal; V5_TURN_ENGINE_MATRIX_DEFAULT='grok-build deepseek-v4-flash'
 REPO_ROOT='${repoDir}'
 DS_phase=canary; DS_transition_step=10; DS_active_slot=A; DS_candidate_slot=B
 DS_active_release='${activeRel}'; DS_candidate_release='${candRel}'
@@ -430,7 +430,7 @@ set -- --promote=25
 export V5_DEPLOY_SOURCE_ONLY=1
 source '${deployScript}'
 unset V5_DEPLOY_SOURCE_ONLY
-DRY=0; MODE=promote; PROMOTE_PCT=25; VALIDATION_PROFILE=normal
+DRY=0; MODE=promote; PROMOTE_PCT=25; VALIDATION_PROFILE=normal; V5_TURN_ENGINE_MATRIX_DEFAULT='grok-build deepseek-v4-flash'
 REPO_ROOT='${repoDir}'
 DS_phase=canary; DS_transition_step=10; DS_active_slot=A; DS_candidate_slot=B
 DS_active_release='${activeRel}'; DS_candidate_release='${candRel}'

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-export const DEFAULT_JOURNEY_MODEL_ID = "grok-build";
+export const DEFAULT_JOURNEY_MODEL_ID = "deepseek-v4-flash";
 export const ALLOWED_FALLBACK_MODELS = new Set(["deepseek-v4-flash"]);
 export const ALLOWED_FALLBACK_REASONS = new Set(["upstream_quota_exhausted"]);
 const PROFILE_HELPER = fileURLToPath(new URL("./v5-validation-profile.py", import.meta.url));
