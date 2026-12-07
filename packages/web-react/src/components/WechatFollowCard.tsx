@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "../lib/utils";
 import { IconButton, Popover, PopoverContent, PopoverTrigger } from "./ui";
 
@@ -105,14 +105,14 @@ export function WechatSidebarPopover({ info }: { info: WechatMpInfo }) {
   const pinnedRef = useRef(false);
   const timerRef = useRef<number | null>(null);
 
-  const clearHoverTimer = () => {
+  const clearHoverTimer = useCallback(() => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-  };
+  }, []);
 
-  useEffect(() => clearHoverTimer, []);
+  useEffect(() => clearHoverTimer, [clearHoverTimer]);
 
   const handleOpenChange = (next: boolean) => {
     clearHoverTimer();
