@@ -784,7 +784,7 @@ describe('migrations 0362-0365 zero-downtime static verification', () => {
     assert.doesNotMatch(code0362, /VALIDATE CONSTRAINT/i)
     assert.doesNotMatch(code0362, /ADD CONSTRAINT/i)
 
-    // 0363 builds partial indexes online outside a transaction
+    // 0363 builds partial non-unique indexes online outside a transaction with schema/table checks
     assert.equal(sql0363.split('\n')[0]?.trim(), '-- no-transaction')
     assert.match(
       sql0363,
@@ -794,17 +794,37 @@ describe('migrations 0362-0365 zero-downtime static verification', () => {
       sql0363,
       /CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_api_key_message_audit_protocol/i,
     )
+    assert.match(sql0363, /c\.relnamespace = t\.relnamespace/i)
+    assert.match(sql0363, /NOT i\.indisunique/i)
 
     // 0364 adds the FK NOT VALID in its own short transaction (no table scan, no VALIDATE)
+    // and fails loud if a same-name constraint exists with any mismatched definition
     assert.match(code0364, /SET LOCAL lock_timeout = '5s'/i)
     assert.match(code0364, /ADD CONSTRAINT gemini_oauth_accounts_egress_proxy_id_fkey/i)
-    assert.match(code0364, /NOT VALID/i)
+    assert.match(code0364, /ON DELETE SET NULL NOT VALID/i)
     assert.doesNotMatch(code0364, /VALIDATE CONSTRAINT/i)
+    assert.match(code0364, /existing\.contype IS DISTINCT FROM 'f'/i)
+    assert.match(code0364, /existing\.confrelid IS DISTINCT FROM 'egress_proxies'::regclass/i)
+    assert.match(
+      code0364,
+      /existing\.local_cols IS DISTINCT FROM ARRAY\['egress_proxy_id'\]::text\[\]/i,
+    )
+    assert.match(code0364, /existing\.ref_cols IS DISTINCT FROM ARRAY\['id'\]::text\[\]/i)
+    assert.match(code0364, /existing\.confdeltype IS DISTINCT FROM 'n'/i)
+    assert.match(code0364, /RAISE EXCEPTION '0364 fail-loud:/i)
 
-    // 0365 validates the FK in its own independent transaction (SHARE UPDATE EXCLUSIVE only)
+    // 0365 verifies exact FK definition before AND after VALIDATE CONSTRAINT in its own transaction
     assert.match(code0365, /SET LOCAL lock_timeout = '5s'/i)
     assert.match(code0365, /VALIDATE CONSTRAINT gemini_oauth_accounts_egress_proxy_id_fkey/i)
     assert.doesNotMatch(code0365, /ADD COLUMN/i)
+    const validatePos = code0365.search(/VALIDATE CONSTRAINT/i)
+    const pre0365 = code0365.slice(0, validatePos)
+    const post0365 = code0365.slice(validatePos)
+    assert.match(pre0365, /existing\.confdeltype IS DISTINCT FROM 'n'/i)
+    assert.match(pre0365, /RAISE EXCEPTION '0365 fail-loud: refusing to validate/i)
+    assert.match(post0365, /existing\.convalidated IS DISTINCT FROM TRUE/i)
+    assert.match(post0365, /existing\.confdeltype IS DISTINCT FROM 'n'/i)
+    assert.match(post0365, /RAISE EXCEPTION '0365 fail-loud: post-validate check failed/i)
 
     // Rollbacks cover every migration cleanly
     assert.match(rollback0362, /DROP COLUMN IF EXISTS egress_proxy_id/i)
