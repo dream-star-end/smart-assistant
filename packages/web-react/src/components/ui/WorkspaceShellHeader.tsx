@@ -60,6 +60,7 @@ export function WorkspaceShellHeader({
   className,
   contentClassName,
   "data-product-entry-scope": productEntryScope,
+  entryScope,
   children,
 }: {
   onOpenMobileNav?: () => void;
@@ -80,6 +81,7 @@ export function WorkspaceShellHeader({
   className?: string;
   contentClassName?: string;
   "data-product-entry-scope"?: string;
+  entryScope?: string;
   children?: ReactNode;
 }) {
   const headerRef = useRef<HTMLElement>(null);
@@ -91,7 +93,7 @@ export function WorkspaceShellHeader({
   return (
     <header
       ref={headerRef}
-      data-product-entry-scope={productEntryScope}
+      data-product-entry-scope={productEntryScope ?? entryScope}
       className={cn(
         "@container shrink-0 header-safe-t transition-colors duration-150",
         backdrop ? "bg-bg/92 backdrop-blur-sm" : "bg-bg",

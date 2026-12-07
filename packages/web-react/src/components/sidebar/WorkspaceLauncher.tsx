@@ -18,7 +18,7 @@ export type WorkspaceLauncherItem = {
   testId: string;
   fullName: string;
   activeAria: "page";
-  productFeature?: string;
+  featureId?: string;
   productControl?: boolean;
   onClick: () => void;
   active: boolean;
@@ -91,29 +91,29 @@ function badgeDotClass(tone: WorkspaceBadgeTone): string {
   return "bg-accent";
 }
 
-function WorkspaceNavRow({ item }: { item: WorkspaceLauncherItem }) {
+function WorkspaceNavRow({ item: it }: { item: WorkspaceLauncherItem }) {
   const badgeCount =
-    typeof item.badgeCount === "number" && Number.isFinite(item.badgeCount) && item.badgeCount > 0
-      ? Math.floor(item.badgeCount)
+    typeof it.badgeCount === "number" && Number.isFinite(it.badgeCount) && it.badgeCount > 0
+      ? Math.floor(it.badgeCount)
       : 0;
-  const badgeTone: WorkspaceBadgeTone = item.badgeTone ?? "accent";
+  const badgeTone: WorkspaceBadgeTone = it.badgeTone ?? "accent";
   const labelWithBadge =
-    badgeCount > 0 ? `${item.fullName}（${badgeCount} 项待处理）` : item.fullName;
+    badgeCount > 0 ? `${it.fullName}（${badgeCount} 项待处理）` : it.fullName;
 
   return (
     <button
       type="button"
-      data-testid={item.testId}
-      data-product-feature={item.productFeature}
-      data-product-control={item.productControl ? true : undefined}
-      data-active={item.active ? "true" : undefined}
+      data-testid={it.testId}
+      data-product-feature={it.featureId}
+      data-product-control={it.productControl ? true : undefined}
+      data-active={it.active ? "true" : undefined}
       aria-label={labelWithBadge}
       title={labelWithBadge}
-      aria-current={item.active ? item.activeAria : undefined}
-      onClick={item.onClick}
+      aria-current={it.active ? it.activeAria : undefined}
+      onClick={it.onClick}
       className={cn(
         "oc-btn-tactile group flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-section outline-none transition-colors duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
-        item.active
+        it.active
           ? "bg-sidebar-active font-medium text-fg shadow-sidebar-active"
           : "font-normal text-muted hover:bg-hover/75 hover:text-fg",
       )}
@@ -122,12 +122,12 @@ function WorkspaceNavRow({ item }: { item: WorkspaceLauncherItem }) {
         className="flex size-[18px] shrink-0 items-center justify-center"
         aria-hidden="true"
       >
-        {renderWorkspaceIcon(item.id, 18)}
+        {renderWorkspaceIcon(it.id, 18)}
       </span>
-      <span className="min-w-0 flex-1 truncate">{item.fullName}</span>
+      <span className="min-w-0 flex-1 truncate">{it.fullName}</span>
       {badgeCount > 0 && (
         <span
-          data-testid={`${item.id}-nav-badge`}
+          data-testid={`${it.id}-nav-badge`}
           data-badge-tone={badgeTone}
           aria-hidden="true"
           className={cn(
@@ -205,7 +205,7 @@ export function WorkspaceLauncher({
       id: "tasks",
       testId: "taskboard-nav",
       fullName: "我的任务",
-      productFeature: PRODUCT_CAPABILITIES.taskboard.id,
+      featureId: PRODUCT_CAPABILITIES.taskboard.id,
       activeAria: "page",
       onClick: onOpenBoard,
       active: Boolean(boardActive),
@@ -220,7 +220,7 @@ export function WorkspaceLauncher({
       id: "plugins",
       testId: "plugins-nav",
       fullName: "插件",
-      productFeature: PRODUCT_CAPABILITIES.connectors.id,
+      featureId: PRODUCT_CAPABILITIES.connectors.id,
       activeAria: "page",
       onClick: onOpenPlugins,
       active: Boolean(isPluginsActive ?? (!isSkillsActive && isPluginsSkillsActive)),
@@ -233,7 +233,7 @@ export function WorkspaceLauncher({
       id: "skills",
       testId: "skills-nav",
       fullName: "技能",
-      productFeature: PRODUCT_CAPABILITIES.skills.id,
+      featureId: PRODUCT_CAPABILITIES.skills.id,
       activeAria: "page",
       onClick: onOpenSkills,
       active: Boolean(isSkillsActive),
@@ -255,7 +255,7 @@ export function WorkspaceLauncher({
       id: "experts",
       testId: "experts-nav",
       fullName: "专家",
-      productFeature: PRODUCT_CAPABILITIES.agents.id,
+      featureId: PRODUCT_CAPABILITIES.agents.id,
       activeAria: "page",
       onClick: onOpenExperts,
       active: Boolean(isExpertsActive),

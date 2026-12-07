@@ -1173,34 +1173,34 @@ function MobileSettingsHome({
               {group.label}
             </div>
             <div className="overflow-hidden rounded-2xl border border-border/80 bg-surface shadow-soft">
-              {group.items.map((item, idx) => {
+              {group.items.map((it, idx) => {
                 const trailingSummary =
-                  item.id === "preferences"
+                  it.id === "preferences"
                     ? themeSummaryLabel(theme)
-                    : item.id === "about" && build
+                    : it.id === "about" && build
                       ? build.slice(0, 12)
                       : null;
                 return (
-                  <div key={item.id}>
+                  <div key={it.id}>
                     {idx > 0 && <div className="ml-[58px] h-px bg-border/70" aria-hidden="true" />}
                     <button
                       type="button"
-                      onClick={() => onSelect(item.id)}
-                      data-mobile-section={item.id}
-                      data-product-feature={item.featureId}
+                      onClick={() => onSelect(it.id)}
+                      data-mobile-section={it.id}
+                      data-product-feature={it.featureId}
                       className="flex min-h-[52px] w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-hover/40 active:bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     >
                       <span
                         aria-hidden="true"
                         className={cn(
                           "flex size-8 shrink-0 items-center justify-center rounded-xl",
-                          item.mobileIconClass ?? "bg-hover text-muted",
+                          it.mobileIconClass ?? "bg-hover text-muted",
                         )}
                       >
-                        {item.icon}
+                        {it.icon}
                       </span>
                       <span className="min-w-0 flex-1 truncate text-section font-medium text-fg">
-                        {item.label}
+                        {it.label}
                       </span>
                       {trailingSummary && (
                         <span className="max-w-[110px] shrink-0 truncate text-meta text-faint">

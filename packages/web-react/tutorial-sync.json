@@ -1,104 +1,104 @@
 {
   "capabilities": {
     "advisor-mode": {
-      "contentHash": "93997bccffe3547289450d3ee0b5bb9dbaa08de77f0a08ca4380f4a73b4f0894",
-      "contentVersion": 10,
-      "entryIdentityHash": "24e04eecd3a7f6cfa91bbc293f50dba69adca8cb28e06bbbaded5dbba129407a",
+      "contentHash": "dc042a1d53420a00a131442ee488f55828882683e02bbb2e0801c7a0da8ea26b",
+      "contentVersion": 11,
+      "entryIdentityHash": "307f15e58e0be16fb7d2f35fc18513efbaf6329d3a43c674fcd5787820757a89",
       "mediaHash": "e6998f7cc79f637834630076a07e5f2375b64f601d5c95502429aadac6dcd6d8",
       "mediaKey": "advisor-mode",
       "mediaVersion": 3,
       "registryHash": "a43187c6e5eaa5a81208f850c4bf9359b52c9b90471566fec12ec2a3a5989a8c",
-      "sourceHash": "bb64699a7d6b6970a752d1cf8640749353aa52fbc3ea4cb5ee07528d5910fab4"
+      "sourceHash": "70832c0f0d8431ee1a6d64a35cacfed6453dd89d9632253ae92acf0914708594"
     },
     "agents": {
-      "contentHash": "e1a025392a810e3304c50f327afe136f2a1c7023e39650bfc254018918878ef9",
-      "contentVersion": 9,
-      "entryIdentityHash": "b9733fb5aaa1f8c4262eded04fb6de4588feee054c89d10920a18b6a6abe3bca",
-      "mediaHash": "d492ec96c860ad75747fa8ce498f95aceb7e74af1ea07058d3cf3be35506a469",
+      "contentHash": "74a84c2addb85d8714cc001c9a170a7c814df673ea023afdc26428705a60c0b6",
+      "contentVersion": 11,
+      "entryIdentityHash": "30d62758a09372095e273c18b2ae5093e2816d61c20ea09d00a1043f84ca9feb",
+      "mediaHash": "f6e0d9a8280c9f20f095d974c5e6ba5537985c2f20510921f3f16cfecb170831",
       "mediaKey": "agents",
-      "mediaVersion": 5,
-      "registryHash": "94e8049f80ed0fcaca43608b1796cdd361d6f8dbb0fcb9a10b3e86121eb5aea6",
-      "sourceHash": "640a2e2566a4d4b24f32bba83e26bdd32ef0b67d741d5f008be9d10412b59c9e"
+      "mediaVersion": 6,
+      "registryHash": "1852d20c00d0ab73de3b046bb34cbc9fa521c38963c976deede4447357a6c8b7",
+      "sourceHash": "f9b174fe98b65d697739361150b1d00ceb0997d36b6ac1f14f6ed6e17585c0f4"
     },
     "artifacts-download": {
-      "contentHash": "4d73d7b996493417c95f0ec680da853f7035d2e5a7de7cb8f8be7e2b18029fa9",
-      "contentVersion": 5,
+      "contentHash": "679b5151c30b66f12f123fbedc3150a2a2261909c056e65c7288d2846a55a178",
+      "contentVersion": 6,
       "entryIdentityHash": "ddd407ccf93908bc919727ac0d149289ffdb168844c72aece293316b1d544b86",
       "mediaHash": "cf841a08397ddbc1e6e309edf069a5d0be8e9724000cf19f1ef158d05553a5bd",
       "mediaKey": "artifacts-download",
       "mediaVersion": 3,
       "registryHash": "60f71929b1b4a3a38611c575b5b906becb708bfe3578987be8873ec427ab245b",
-      "sourceHash": "b1f867bb41272edd5f297badc5af29d53aef3da685ec1f92a8f1170dbc9a60e6"
+      "sourceHash": "b1d9aa9b7229654bb7ff79ac5ac3b42b1b56b3a495e33d3fcd8488535072c844"
     },
     "billing-usage": {
-      "contentHash": "12903cac60fefb595321c8a3f6bc07403a3f0263720689432d45486ea719372b",
-      "contentVersion": 7,
-      "entryIdentityHash": "1e8589327f424440a86f3663e642a9143d3b6a272912582ff2bbcf97b63b5253",
+      "contentHash": "7721d4485cf392053bfbf4b8ce79497b6639b06fc20696acc1506b1f2d487e2a",
+      "contentVersion": 8,
+      "entryIdentityHash": "015379edf8839cf7e6ade4ff89f5f16c27a1fcf4255147c1af6318dadeb4885b",
       "mediaHash": "3eb3bc92b68ea4bbe200cea90aed65e475fa9a46cad1d81bd095da468a9662e5",
       "mediaKey": "billing-usage",
       "mediaVersion": 3,
       "registryHash": "7df12d4762b37530312c1a0af52a058e29e2c362d9600d5deb8a741100037930",
-      "sourceHash": "d567a5ba4f8cb07d89dc6be3652c185b745e222a4dfb0ce1dcf134667232ced6"
+      "sourceHash": "0a56db151f05b1b4c3754fe6f0af72d060dbffda7130979ae4addfa9d422cc4c"
     },
     "chat-basics": {
-      "contentHash": "f43d5d90296b2fae0b315f7b4bcf169a01ed456a2107b2d742b6304467e1dcdd",
-      "contentVersion": 15,
-      "entryIdentityHash": "0965bb75b2fca8c2e15eb16debc3d29de957367e342fe67b7e3033bfc79a0d30",
+      "contentHash": "29d7d5f302a488769df03b7640c840fdcb5bb36a2b86ef7e97b9e4972d6e5229",
+      "contentVersion": 16,
+      "entryIdentityHash": "c2066b207f6edcf696a45bf5e0d37d90a469cf9e4cb78fba2535944ef4d7d5a8",
       "mediaHash": "c499b1db8bcebaffaec1ad215c73f62adfc4326ac5c135c6a49c657fcdfb059a",
       "mediaKey": "chat-basics",
       "mediaVersion": 5,
       "registryHash": "343b05739f30ffb4df16583570adcf768ad03a8f0df19d80097465aec77dc35f",
-      "sourceHash": "d6e12cdc1e30d7347674879fc42d297b7e28d40e2256476558df65de15a9be51"
+      "sourceHash": "8bea822d90071c0f032d2899e147704d8132efe2927ff26f2fd67a63184f5bdb"
     },
     "connectors": {
-      "contentHash": "60d53be82da147122f4fef4ea5028d7e02e59148ab15b9454ee7aa933f45a874",
-      "contentVersion": 6,
-      "entryIdentityHash": "3133475439e0b890626c1e7026c495f4b6097dedd172cb43cd973aea3109cd5d",
-      "mediaHash": "21341baac82984bc62506d5c70f5a2b428aaea3a4392681430539d5f40fd21dc",
+      "contentHash": "b786c297e59eeb0ec34ea7b63d0a5fa86122d42efa2963d2a0ca73cdfa345ce4",
+      "contentVersion": 9,
+      "entryIdentityHash": "3303642bd1f1413c274fbd857d6aa7547bf7448ee679559b4ccdb7fb1bbd06f9",
+      "mediaHash": "adbe099beb5e7c61e9ec2c7f98158b438457eaa42b2afca717ffa7618fac4deb",
       "mediaKey": "connectors",
-      "mediaVersion": 3,
+      "mediaVersion": 6,
       "registryHash": "fafe8ad06497a2f7e70f9e75ee0a3ea4e975a92d56c6d7e6d205292dfbd6d4d4",
-      "sourceHash": "08f8ae4b2d8ce433da838acb3eeae1951f9d4a1d72112b0f2b3e8b85b1667509"
+      "sourceHash": "dfc94e99671a8952251d7256d039e6b18a245bddd59b33716d238c61d716acf5"
     },
     "container-web-preview": {
-      "contentHash": "f6567b7e51d03b723b05abb58fdb8520dcb0f759bd0905e50f0514015c6bf51f",
-      "contentVersion": 6,
+      "contentHash": "d67de9fef5c82ebd97617888a2b1dd81ea2f4f3334d658162c9c36d4b3e1995b",
+      "contentVersion": 7,
       "entryIdentityHash": "9cfe1c0da576e30faaacb4ac598d892d8bf840c6a69c42acc024523d6b640cca",
       "mediaHash": "1d7bdfe42edb9499bcd1af4bd322f3dbeb52f45f1487db6d24b6dff6c7fc852f",
       "mediaKey": "container-web-preview",
       "mediaVersion": 5,
       "registryHash": "f44f07c883d58b006303e3909c6de2a06689b3d23bec6f0d5694dd05f73aeb16",
-      "sourceHash": "307f2c7f29ac8fc10c20e670711e3d5e8290c4f1916a12524e7dbfca3025ee37"
+      "sourceHash": "c077e7c4c7fa6f81677cc55a9b99859db3f8971fa9dd30d2ab493f596ac95478"
     },
     "feedback-support": {
-      "contentHash": "809826c319b89194c45ab3379efbd629943664dc1cc70bd13413d033e49a9500",
-      "contentVersion": 5,
+      "contentHash": "5a983830dbadbd73ca985b5b002d872f8dbec695a4fc643d2e404daea34db164",
+      "contentVersion": 6,
       "entryIdentityHash": "bb5b9bd37d783cb7fe6acbce55b4cba6361e7e342f6caa660bd9010cbe7793f1",
       "mediaHash": "70c7bbe3205a44cc0595c2eb75c96af66aa44c824d2d31114d388e542f54437a",
       "mediaKey": "feedback-support",
       "mediaVersion": 2,
       "registryHash": "06b635f667df212565e73986d193397de5a01db705957c6db54e919c567701ca",
-      "sourceHash": "e485f96bd595e3afd2d51fc2374b72b76e876586b87a7d7c6c46a3fcd240e118"
+      "sourceHash": "d1bdae71420b808f684411bdb6ace8e28842bf16af55527335ec3392c8806b54"
     },
     "files-media": {
-      "contentHash": "93259a58a38edba3cb0bad3cf56a70469e0cc552f0b4e3245f9df4a5d8c9ef9a",
-      "contentVersion": 7,
-      "entryIdentityHash": "fa7462aa3fb6acec6622795b21e21e2481a97da5ce78af1fa15063f25d75d424",
+      "contentHash": "2fcc252f9d8c053bc4084935251ddb27fc591a4c51d511b04f253ff3942a3ddd",
+      "contentVersion": 8,
+      "entryIdentityHash": "e88298382da96660a26eb3294b93539706c0ec886fb27fc4931d50a399c2a5dd",
       "mediaHash": "0a4e678112498ae49805dd9e408f9ec1b8c42ada9b993cb70a9e8dd07b891d70",
       "mediaKey": "files-media",
       "mediaVersion": 3,
       "registryHash": "a4788dc8e858a3a4a7fea3d3871867574bc6482b8dd239b053d234321febc305",
-      "sourceHash": "4a53a4d26af20a84e2db1de3c2c811932e278335c500e8fa58f3bfa45da85212"
+      "sourceHash": "2c4fa46b5955a2ac7a1c8701c8e0fbf485a35612b302e5ba6534cfdf8daa65a8"
     },
     "github-repository": {
-      "contentHash": "09c11f4435fc0eaef6084cdb3c38ed7dab311aeea2046b85b7fcdfe39aa53b30",
-      "contentVersion": 5,
-      "entryIdentityHash": "aaca923f0e65852f1b49b05e06363f898338d16470c9994b30c7fb56a419499b",
+      "contentHash": "c09f8be17ebdba7c7840d69b073052a39aee80b3fb23c8b10aa719756e1922a2",
+      "contentVersion": 6,
+      "entryIdentityHash": "b6e1bf938df7558d02763b6d7168a812ab3ea35721efe90d3045af8afd319c1d",
       "mediaHash": "3e289b11edeaf27153d685ad919d800ed8bf3be849ccdb8cc8a280859bda775b",
       "mediaKey": "github-repository",
       "mediaVersion": 2,
       "registryHash": "d2a4d08cdbe9fe8f304ce573f8c818d55007b22f60680c6f5225b59cfc4b6d40",
-      "sourceHash": "9b337a2fa1e229d125f458229dcc1ea9b3a5d3a3c752b599a57df60c098dca65"
+      "sourceHash": "ac7b8952de16d4881cf610e1da2fe696eebd228bcfa9246603aff4c04b2cef6a"
     },
     "image-create-edit": {
       "contentHash": "1a449639fb36cebd362c6eb4b7f1acfe38b8bf66dff91aa7041141e16557e806",
@@ -111,154 +111,154 @@
       "sourceHash": "a3a95a5f11c2a92588321de4cc7ce6d405906cc7ebb1bb6b8cdf5fb8898585e0"
     },
     "inbox": {
-      "contentHash": "43f434cb985b58f95f117da2b0548d22d37ae451d48401874d4cbcf447910167",
-      "contentVersion": 4,
-      "entryIdentityHash": "f59b6e232b9762ce92bf9a867f41abbb423ede793a3119a53e967a90737c7dcc",
+      "contentHash": "557eadae096125e4f16f7d806900d8927443c24e7b397f911badf963a86adb64",
+      "contentVersion": 5,
+      "entryIdentityHash": "75ccd5b61d9fcc3680b658d5084452dba0c0e1d11c9d9d389b9ec1218dab3224",
       "mediaHash": "b42d3d2017a4afc550449a031a46fc5fa4974dc50d1540958c6aceb2480b616b",
       "mediaKey": "inbox",
       "mediaVersion": 2,
       "registryHash": "a8a5a10f6db81c8adae5e129d9df1b6d8165d09edcbab9c7ac845ae833303d15",
-      "sourceHash": "e8864b0c4f30761261f025d7c416d15203b51e6d83d0db76363654eee0e70cae"
+      "sourceHash": "dbaefcb09d569c2a4452525a178e9c030353c11dfe37c4e651868dbfc3a9e1fd"
     },
     "marketplace-discovery": {
-      "contentHash": "7bf806785271516b7f0f6ee1df63ff6da1245338aa8eb0637c5c2a51132c71a1",
-      "contentVersion": 5,
-      "entryIdentityHash": "410ab6225620e4a9ff4f5a7c8d1dc0f3b776c6a11178353244682614b788bd9f",
+      "contentHash": "1f9b6c3fe27032d82a1cf1e21a28f26ccc9e1d99ed9deed80b373727b49fcb1e",
+      "contentVersion": 7,
+      "entryIdentityHash": "b4dd83b12e8699686d2b70f852d844f2b50b1527afab1735b7008cae049bfc51",
       "mediaHash": "952b9f8d6f58d93a7604736b20b83e4482aa0e9e332235c51463c2a209e21f16",
       "mediaKey": "marketplace-discovery",
       "mediaVersion": 2,
-      "registryHash": "3683e9974a0d66165d7669357b196eec3e0466ced48f8f4ba8c93e582803ddc8",
-      "sourceHash": "97c32338d58d6c7f8899a0388c9ee9a8ef067bd4ff12c52f28c66239b80322ee"
+      "registryHash": "d4757071724d8c91d622b1ebefe8c2d99568817ea61077cdc77e1ec1c9d70cbe",
+      "sourceHash": "0b339e3500576d02ced15b5bebacee6113f64d1d3eb62d0a2fee0d21f8bc970d"
     },
     "marketplace-publishing": {
-      "contentHash": "587ab1a920ba63419013ab90470c1eb5a0e0b2a4b1221a5ec04f987ebffb5a3b",
-      "contentVersion": 4,
-      "entryIdentityHash": "e19c22fc483c4eb1ab4eab08110351d794c402269c0a4de5230b2e7ad87e35af",
+      "contentHash": "fe26844b2067ae0b1d468baf47f4c5126fac2427423804f77544dee55e13f004",
+      "contentVersion": 5,
+      "entryIdentityHash": "b4dd83b12e8699686d2b70f852d844f2b50b1527afab1735b7008cae049bfc51",
       "mediaHash": "a82a0ce0066876b1e9c84fd8689105f5a71d74952ba94631231d993a272c158a",
       "mediaKey": "marketplace-publishing",
       "mediaVersion": 3,
-      "registryHash": "320736016d2df608f90bc4d6f25325519cd203ffb8133b0e3985ea2bc2984896",
-      "sourceHash": "fb8fb03ad8c01604918a653f1a7d1b52cc0a3deb00e3dae73a35ba5547b69fd1"
+      "registryHash": "50775644b901a05df1e85eb93b9ee1ad9c4ca2c9390647bcbcc88ef3fca26249",
+      "sourceHash": "ed68f54a575538a1b6c30fd58f9105664285afd9c8220e500b2a18e9611747ad"
     },
     "memory-auto-dream": {
-      "contentHash": "d3ac8f7d0bfe05c64f6b5fb20bd11896f51986b94c68167dae7b642950a64aca",
-      "contentVersion": 11,
-      "entryIdentityHash": "701269488fc4e4d012a7e23a067d7138138f534f32b3ec39e709e852c7fb1cee",
-      "mediaHash": "ea8238104ece9dd33f817cc09a1abfe79a0e5aea0e27fcdc196278087b44dce1",
+      "contentHash": "02455e965f6abc93cdab8fed30dfc8ba31d526edfb359388535128f78f5a7647",
+      "contentVersion": 14,
+      "entryIdentityHash": "62cc37338a0dd5ace02c4e61a2af9dddab3268425b6c9722f3d0f9883291a7d5",
+      "mediaHash": "04bb9c6d14cafbf99295298ad0d31d2676a7afacb9e0486d1b22253b0017fc9c",
       "mediaKey": "memory-auto-dream",
-      "mediaVersion": 3,
+      "mediaVersion": 6,
       "registryHash": "d6eedd237f502594cdeabe6703344d61ca8d511710e70ed1b9a56e2827d33fee",
-      "sourceHash": "88d5fb0fd4453cdf5abb4e93f5c2b7ae8301a84ed0f002df35ab6cc05c712f82"
+      "sourceHash": "a02b0510929a59ade5f962429e13d162ce392fa9cf894612502c4cc3e37c5ad6"
     },
     "models-reasoning": {
-      "contentHash": "30c3417bcf39e9cb4a5db52bc1ae1129b65ff6ab26a7175c6fd5bf03dd251c3d",
-      "contentVersion": 10,
+      "contentHash": "7270d2169a9eab6cc4e5cc7b3f1633e2ee06a104e87a08ea99d81b7b78b6f84e",
+      "contentVersion": 11,
       "entryIdentityHash": "bf4e7c11de90309d1f746f286a2e6ee0974fdb0a42b0692f616df448d899aaa6",
       "mediaHash": "593b0a345dc0c4b990344ad9692e9562dda0f71fa6fe4b300a3ddf15de0cf7a3",
       "mediaKey": "models-reasoning",
       "mediaVersion": 3,
       "registryHash": "05d9024636c1060f19b7670c735a8a5bc39bf7dfdacd83a719260e898df68ee2",
-      "sourceHash": "30f141e9dd72eff3e589beba5a882f2e9522db1d159d4963084494e781bbac44"
+      "sourceHash": "d965b79149e8ef234b58276644c73aba78431fe415e9db803e8d994ab629d881"
     },
     "organization": {
-      "contentHash": "f01fafa0e2719a35f15e586d1006c43560bb253dfd6038ab0f17ea9f141d8098",
-      "contentVersion": 3,
+      "contentHash": "6412b6b7ac3a5e488f667d680b7a7f8bf57ff825f392d32d7930cd865b6aa275",
+      "contentVersion": 4,
       "entryIdentityHash": "47e9a031b60f0c067e84d9308d8218e1042905a3b36d21c47aa017d0382d6553",
       "mediaHash": "56322d58dfa47ff64c35b36c6647ea52d7bf4bd5a81803a2bd0679e4005efed1",
       "mediaKey": "organization",
       "mediaVersion": 3,
       "registryHash": "a3f5cc6541c0312420474feb09df4b7660b9fee476444ab0c69da1b64bf88fd8",
-      "sourceHash": "0c9b879e015a2b06ce009ac5389dd32981d97a346a461f867cc2a76b1a29a43f"
+      "sourceHash": "f56c06b5f00dc1fb0dc4d5e1e95d83c78025b8be6751d8bb866d1c14a987d179"
     },
     "preferences": {
-      "contentHash": "675124498984ef14f0a7ae94f3942d6a36f9cb2e4d1c995bcdbe842a6cd8ef43",
-      "contentVersion": 6,
+      "contentHash": "b77f9342035257f0c29591f269b934404a9767b4fb8e0ed7bc4af727e87e158a",
+      "contentVersion": 7,
       "entryIdentityHash": "916481a0dc975083343b827383d29b5ecb629cc0d370516b092d772f7832b8fb",
       "mediaHash": "2a146a93cad99a147b91cfe03af5288725d5774443228da1ab5e7d908fda3631",
       "mediaKey": "preferences",
       "mediaVersion": 3,
       "registryHash": "9a662d9d6595c781fa875671bb70a66ae61ff227dc525572656b91e00f631bc2",
-      "sourceHash": "62f6bc207b5c8a53421d7e42a8cc85757b1653fdb219d34c43cf08b0fa0a6e16"
+      "sourceHash": "ea0cad6cccdb95433d78341de14e42a90807ef607a3072024d991d63d76fe6f5"
     },
     "schedules-reminders": {
-      "contentHash": "164865232cfa3a5371747255c55b87bba9f651ad1086938847fc770fa8e181e0",
-      "contentVersion": 6,
-      "entryIdentityHash": "3133475439e0b890626c1e7026c495f4b6097dedd172cb43cd973aea3109cd5d",
-      "mediaHash": "240f98f76eb862376c66510f45832bb7cc994b992b3eab76ab61fb05d8e66991",
+      "contentHash": "997865599f4208c5ae5d2928da458af7c5f0de4d746f0b00898021a3d15822fb",
+      "contentVersion": 9,
+      "entryIdentityHash": "bbfbcabbf48dceb6b14c2debf75492db204b80c49ff62f0072d089cb1461b10a",
+      "mediaHash": "d196b327226e1f9ddecaac4af009f913c9507c080a5ed021dbdc37f25383dcf8",
       "mediaKey": "schedules-reminders",
-      "mediaVersion": 3,
+      "mediaVersion": 6,
       "registryHash": "7bd425366e0f70cbf2e087a5e133fd7e2b6a4c1bb789b629d26e9580f6f4bde9",
-      "sourceHash": "46b2c133a43eeedab6d169ed55aff5419e68313a1ba7ccd9c7f35917338c4036"
+      "sourceHash": "f144c0b6be7aa253fd32e169108e1653a232a91de98469db958385ac59c7322f"
     },
     "session-goal": {
-      "contentHash": "ceb20d5f812e0df7752ff252e006976ac258b73487530894676db472427395d8",
-      "contentVersion": 3,
-      "entryIdentityHash": "3760dfd72c89febe866c32da292caac81eef85b235ebb35048a1dd864d92330e",
+      "contentHash": "0e5af21cefec2f04069aa3f6f583c6228d3948517d074019fc0bcf6fbeeffc29",
+      "contentVersion": 4,
+      "entryIdentityHash": "6161dae23e217121ad601c2eef482e64c70d14e22896428f2b6ad279007926cb",
       "mediaHash": "fc6225d5869710e09d87c11d9238320751f6f330a07fe5128712e94a9b6317d4",
       "mediaKey": "session-goal",
       "mediaVersion": 2,
       "registryHash": "8b23cda49354154525f848f3dc7da58327906fad388ecc62ad20f6801c572b86",
-      "sourceHash": "1510ecb4860c527a773f211b6c0a5eacfaf30b5ffab0c2f803dba1c0d664537f"
+      "sourceHash": "a440cdef6dd227906ad36d4bae30111cda448b934f34ffe50ce70114a5878e5c"
     },
     "sessions-history": {
-      "contentHash": "282def17ff542ad4d5e63738c234f6b8e419bce5bca1c688383d4111fdfcd7e9",
-      "contentVersion": 4,
-      "entryIdentityHash": "e1282c657296e588fc6d05e4134780fc76f1cb2ae4857bbee40e989e841efd7d",
+      "contentHash": "0ce00f8e42cdfaf9520284cc868f4a2e8ba33af99d29f91745566403612b7abc",
+      "contentVersion": 5,
+      "entryIdentityHash": "599dec8f7feacf2064eea30bae2b13f7bda69827003545771cb21df40080914f",
       "mediaHash": "9e0c8418c594be5480fbecbc1d7abf5facf207758266661c27820cdffa4dd477",
       "mediaKey": "sessions-history",
       "mediaVersion": 4,
       "registryHash": "35fab636ddeba4b50639aa74096f650b5c342fa42457f15dd7e8265ed9c42828",
-      "sourceHash": "d2b2375e75f8d93149240f01efa9a161f41d23fe89f5486ed8e744c9b4997a58"
+      "sourceHash": "d623b26f2bed27044a95952d5a7a004978bcfcf49068d9e41ce76be3b386743e"
     },
     "skills-training": {
-      "contentHash": "0a3c422f73fc86e03da17112b4bad3ef10d3686408cd74b439533e749a6c7079",
-      "contentVersion": 7,
-      "entryIdentityHash": "3133475439e0b890626c1e7026c495f4b6097dedd172cb43cd973aea3109cd5d",
-      "mediaHash": "c71747f458c6e4284c6a154a5865f4db74e1da3ce71f5d313cc63b8a9862a27e",
+      "contentHash": "078781a8a149aa14a09093f529bc2c0237c13797491916bec4130f33abe319eb",
+      "contentVersion": 10,
+      "entryIdentityHash": "73bee355a60693bc40063ac99d40752fd973ac03cb92f8af9a021708c8e9582c",
+      "mediaHash": "23ec3fbfabc4788ec6dd430f0822e2a556bcbbcc0e361742e92d0b63bd7f2826",
       "mediaKey": "skills-training",
-      "mediaVersion": 3,
+      "mediaVersion": 6,
       "registryHash": "8a53ced07b08480a052d6a3cd4e63e74341c8944a071aa1a47f49c8e2aa75772",
-      "sourceHash": "334c1a992c86306746e02d15b137b5c3bca02026fb9e66b3e0db365b5b9cfebb"
+      "sourceHash": "14374223d063f837171737b1a6799e03ffc7aad2b4a39793a8b1d0ad3e53a42d"
     },
     "taskboard": {
-      "contentHash": "61e14c0ab7eecc0407b4ec49cf0844d903e8820ce53e98097366b263a9770be6",
-      "contentVersion": 2,
-      "entryIdentityHash": "4b7bc995ba3c9751f03ec65aacd261f439ff676e75d2f816b5bfd0dcc5c158a2",
+      "contentHash": "b057405c12185f225ea6d276a3d093e230b344dc3fa647f84e1ab5ccc7e0384e",
+      "contentVersion": 4,
+      "entryIdentityHash": "49ff24ab880033f3a8bc4d75b04b87abdce42cdbd5cd689c47185e97de163e63",
       "mediaHash": "9b7548ec940437b1317fa451ebcd41ed8d1c1766018bb15a9de38ad515e5ac62",
       "mediaKey": "taskboard",
       "mediaVersion": 3,
       "registryHash": "5d2d680186397e8cc82ca801033bae7294a50df26075ac63c4f4e6416c0bad6d",
-      "sourceHash": "11ba131622ab67b2aa7c4877fc069112e7f943b5c20ee979d7a7c3bacffc1aa5"
+      "sourceHash": "92168f76326a943028d4610b0056aad0392301369d47ec75319ac681b8d9c8b5"
     },
     "team-mode": {
-      "contentHash": "2aaa347571627836745d73cd79473afad281a38b8f6bbffe33b7c3aeae81e836",
-      "contentVersion": 8,
-      "entryIdentityHash": "11e3b88adeeb011ea5fd19165c77e99ccd380bdce60e9cfdbab625b9b9fd7fb1",
+      "contentHash": "7792a994a4b2e6dd4857ba7a1519c573f877ce6956b7c0ae1fbfd9f66f79edad",
+      "contentVersion": 10,
+      "entryIdentityHash": "307f15e58e0be16fb7d2f35fc18513efbaf6329d3a43c674fcd5787820757a89",
       "mediaHash": "59799f775ac9d9d20c27485cf36c1a95c106f9e2c97d1814bf7b11606107b5f4",
       "mediaKey": "team-mode",
       "mediaVersion": 4,
-      "registryHash": "b72bb329d18eb6d2bc79156b0b78af40408734514e3e711c176ae71a04c0132a",
-      "sourceHash": "a7438022bbe351fa6758b78a08a745662aa58961ee561c0c7909082cec79d669"
+      "registryHash": "2f9607e2eb7400ecd1b3c651e69f49d37bb2871feab00295ffd4e244fc3f80ba",
+      "sourceHash": "d75f600c879300c15ea57cf0c9fd3e361b0b8de50d95b742a562e8e4381c7f67"
     },
     "voice-input": {
-      "contentHash": "573d56c1a96cedc80c58778a2b028fe2762879dd95bdd319b04e298877dd60d6",
-      "contentVersion": 4,
-      "entryIdentityHash": "ccfc0660beae642e40b93a88751bbac183327884985e60178101dc7b47b0d296",
+      "contentHash": "2d5248871179b50fdacb841cc358b46c20dd380a8fc66b7fa23c1638231c443b",
+      "contentVersion": 5,
+      "entryIdentityHash": "a1141287ee4c13fb5e2d95dbbd3de1bce945bb91a23e5d14e592170f7cb2703a",
       "mediaHash": "a3a5c8fc37de75b84e977f05312aa10556dd5ab009550efef64b23066644e872",
       "mediaKey": "voice-input",
       "mediaVersion": 2,
       "registryHash": "bc6e3626e99cea857c0173706af3cb95a69bd1218643e3d1b6313378acd760e2",
-      "sourceHash": "70538ce565d87df4dcfc10f76b6876d6e8b95ec0bb384215830e94c63b82d3f0"
+      "sourceHash": "a13b7c6f94db3cf244354bfe6614aecdd47073bca1d3d9dba362aa0bafbe1565"
     },
     "web-research": {
-      "contentHash": "9c28a9a7341f812971fc90b5f1f9b25bf6282ce160bf090eff089d3fa6ee09b1",
-      "contentVersion": 6,
+      "contentHash": "af984e713a75fa0c663162aed3e2d9f33262a65870960277c76e7969001dbd89",
+      "contentVersion": 7,
       "entryIdentityHash": "c712b4c5d29a8a12825f88aa7a035b4524be46ee6ad0b2fbf6bd3c877bb06efc",
       "mediaHash": "a7e379942dc54705bbcdd2f9d098f3d3c01064c809575f75577424ec59fa90ef",
       "mediaKey": "web-research",
       "mediaVersion": 2,
       "registryHash": "407affdbdfdcf8a79d898d1ca747da7a494b380ec0025ba96026b22248664fec",
-      "sourceHash": "9b8a230546526a290032a26eb4f5ae915943a5d14466e7082ec7002535fa91c6"
+      "sourceHash": "a9b77b0fd3a29cd0cde039bf880c91a87af8bcecf7df04f662c799b72584b64c"
     }
   },
   "cases": {
@@ -328,17 +328,17 @@
       "width": 960
     },
     "agents": {
-      "caption": "从侧栏选择专业助手并新建会话，再从顶栏核对当前角色。",
+      "caption": "进入「更多工具 → 专家」，切换专家团与分类筛选、查看详情并定制私用专家。",
       "codec": "VP8",
-      "durationSeconds": 4,
+      "durationSeconds": 10.6,
       "height": 540,
       "poster": "/tutorials/agents.webp",
-      "posterBytes": 22810,
-      "posterSha256": "028f9e7688e1fd5e922cd6d4128c51c71f5118e459ead185785aba11dabafe4f",
-      "version": 5,
+      "posterBytes": 37510,
+      "posterSha256": "affe016abf866e5b0a3c92fc7852986f40dec20c739f6a7239c4f5ff7f4a01c6",
+      "version": 6,
       "video": "/tutorials/agents.webm",
-      "videoBytes": 105083,
-      "videoSha256": "30204afe1b9a6e4c5a62da422363d392fd208d4376c619e6bd2db5c9b646082e",
+      "videoBytes": 349672,
+      "videoSha256": "40bc04d21a56948bb9984abd74a0b1af59718840d020c39a257c4bb78d1e93bd",
       "width": 960
     },
     "artifacts-download": {
@@ -384,17 +384,17 @@
       "width": 960
     },
     "connectors": {
-      "caption": "进入连接器管理，查看已绑定账号与账号绑定入口。",
+      "caption": "进入「更多工具 → 插件」，筛选搜索推荐插件、查看详情并管理已启用插件。",
       "codec": "VP8",
-      "durationSeconds": 4,
+      "durationSeconds": 10.6,
       "height": 540,
       "poster": "/tutorials/connectors.webp",
-      "posterBytes": 10416,
-      "posterSha256": "45d4dd879fdcfb433b61be7d5c78ff46e8b7622fcb29cdcdef47be3bbaeeab9a",
-      "version": 3,
+      "posterBytes": 41444,
+      "posterSha256": "01823ca27b051f6aa70492eab0b3b1eeb2998b7d9de5b334085494b85ebc446d",
+      "version": 6,
       "video": "/tutorials/connectors.webm",
-      "videoBytes": 69279,
-      "videoSha256": "c11c3e211a37f9c54adcb61cfeff6ea20989b74ca555a7475bca253002f59a92",
+      "videoBytes": 344792,
+      "videoSha256": "92435af846dc3851cc7d3680f50fcceb4f5292338a3b586ead4d2146c033bb66",
       "width": 960
     },
     "container-web-preview": {
@@ -510,17 +510,17 @@
       "width": 960
     },
     "memory-auto-dream": {
-      "caption": "进入记忆中心，查看长期记忆与 Auto-Dream 报告。",
+      "caption": "打开「设置 → 记忆」，管理长期记忆、关于我、项目记忆与自动学习开关。",
       "codec": "VP8",
-      "durationSeconds": 4,
+      "durationSeconds": 10.65,
       "height": 540,
       "poster": "/tutorials/memory-auto-dream.webp",
-      "posterBytes": 12744,
-      "posterSha256": "c8287c29dee5cf6c93f6c053172ea1fc3ad6f23a0ff98ef6ad1fb1f9fe1378f4",
-      "version": 3,
+      "posterBytes": 19154,
+      "posterSha256": "eb639010926cf35506caefea7ea5abb0019730fde97b602af95f5f89ccf2c7ee",
+      "version": 6,
       "video": "/tutorials/memory-auto-dream.webm",
-      "videoBytes": 69587,
-      "videoSha256": "33ed5b9687b03fea84f7eb3909607769bffc7bbff9872a044ad740d1668d890a",
+      "videoBytes": 210128,
+      "videoSha256": "51fc3fdd90b585444e2dc111611ef9a50d297970fddc89a79791a5c2b0c1f32f",
       "width": 960
     },
     "models-reasoning": {
@@ -566,17 +566,17 @@
       "width": 960
     },
     "schedules-reminders": {
-      "caption": "进入定时任务，查看下一次执行时间并打开新建表单。",
+      "caption": "进入「我的任务 → 定时任务」，选用场景模板预填并配置周期与送达方式。",
       "codec": "VP8",
-      "durationSeconds": 4,
+      "durationSeconds": 10.65,
       "height": 540,
       "poster": "/tutorials/schedules-reminders.webp",
-      "posterBytes": 13604,
-      "posterSha256": "9e1698a3d67d87558a1b3e239636b868c74e707f2a239c6afbc11b5f570fac69",
-      "version": 3,
+      "posterBytes": 28526,
+      "posterSha256": "000ab2694744b646341795ae07fa2a7d843e0d4c9b344598691faa6b883aec80",
+      "version": 6,
       "video": "/tutorials/schedules-reminders.webm",
-      "videoBytes": 61708,
-      "videoSha256": "bed5b04607ed8f1cfc247656c598cd01c3c56dfc4be6a440cff0d43fe0dc9d46",
+      "videoBytes": 259671,
+      "videoSha256": "1bbc73b8ff2ac52d27f3c163bd7eefb162299e2322894f9b7c819edc89b42a9e",
       "width": 960
     },
     "session-goal": {
@@ -608,17 +608,17 @@
       "width": 960
     },
     "skills-training": {
-      "caption": "打开技能详情，查看评测与训练优化入口。",
+      "caption": "进入「更多工具 → 技能」，按分类浏览技能详情、安装使用并自定义技能。",
       "codec": "VP8",
-      "durationSeconds": 4,
+      "durationSeconds": 10.65,
       "height": 540,
       "poster": "/tutorials/skills-training.webp",
-      "posterBytes": 14658,
-      "posterSha256": "178dd57b07372a24ca653bc67311d511f3d339c2169acefac3b4dfe4e12a7c98",
-      "version": 3,
+      "posterBytes": 41190,
+      "posterSha256": "0935ce60b875fe9d0eed316efde1fcc54c19f710ceef95de52a7a33cc983b1df",
+      "version": 6,
       "video": "/tutorials/skills-training.webm",
-      "videoBytes": 54708,
-      "videoSha256": "af1e986c8ce8ac110b9a74e3e7559c70601f497ab27a2f82b2e8479e054d6cb2",
+      "videoBytes": 327201,
+      "videoSha256": "a964d06210e481a5dad3c2978169bf27ecb423f0fce4e4ca176772a44e8e09a6",
       "width": 960
     },
     "taskboard": {

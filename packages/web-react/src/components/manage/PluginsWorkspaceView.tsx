@@ -188,7 +188,7 @@ export function PluginsWorkspaceView({
   return (
     <WorkspacePageShell
       data-testid="plugins-workspace-view"
-      data-product-feature={helpFeatureId}
+      data-product-feature={PRODUCT_CAPABILITIES.connectors.id}
       title={detailOpen || inMyPluginsHeader ? undefined : "插件"}
       headerBorder="subtle"
       headerLeft={

@@ -123,7 +123,7 @@ export function WorkspacePageShell({
   scrollClassName,
   contentClassName,
   "data-testid": testId,
-  "data-product-feature": productFeature,
+  "data-product-feature": featureId,
   "data-product-entry-scope": productEntryScope,
   children,
 }: WorkspacePageShellProps) {
@@ -137,7 +137,7 @@ export function WorkspacePageShell({
   return (
     <div
       data-testid={testId}
-      data-product-feature={productFeature}
+      data-product-feature={featureId}
       className={cn("flex min-h-0 min-w-0 flex-1 flex-col bg-bg", className)}
     >
       <WorkspaceShellHeader
@@ -151,7 +151,7 @@ export function WorkspacePageShell({
         border={headerBorder}
         className={headerClassName}
         contentClassName={cn("gap-x-3", headerContentClassName)}
-        data-product-entry-scope={productEntryScope}
+        entryScope={productEntryScope}
       >
         {showBackToChat && effectiveBackToChat && (
           <button
