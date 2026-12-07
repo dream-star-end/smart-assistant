@@ -216,13 +216,13 @@ function SidebarNewChatRow({ onNew }: { onNew: () => void }) {
           <SidebarSolarIcon name="newChat" size={18} />
         </span>
         <span className="truncate">新建会话</span>
-        <kbd
+        <span
           aria-hidden="true"
           data-testid="sidebar-new-shortcut"
           className="ml-auto shrink-0 font-mono text-micro font-normal tracking-tight text-faint/80 transition-opacity group-hover/new:text-muted [@media(hover:none)]:hidden"
         >
           {newTaskKeyLabel()}
-        </kbd>
+        </span>
       </button>
     </div>
   );
