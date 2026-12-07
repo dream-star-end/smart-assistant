@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { paneRequestForSession } from "../components/chat/inspectorState";
+import { paneRequestForSession } from "../lib/chat/inspectorState";
 import {
   type AppUrlRouteInit,
   createCentersOverlayController,

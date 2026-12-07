@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { createStickToBottomController } from "./stickToBottom";
-import { attachWheelFence, isScrollNavigationKey } from "./wheelFence";
+import { createStickToBottomController } from "../../lib/chat/stickToBottom";
+import { attachWheelFence, isScrollNavigationKey } from "../../lib/chat/wheelFence";
 
 function fire(el: HTMLElement, type: string) {
   el.dispatchEvent(new Event(type));

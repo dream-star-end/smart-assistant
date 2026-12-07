@@ -14,7 +14,7 @@ import { ActionTrail, AddressBar, PlainSignedImg, ShotThumb } from "../tool/Brow
 import { type BrowserTurnStep, collectBrowserSteps, displayAddress } from "../tool/browserSteps";
 import type { ToolLike } from "../tool/format";
 import { Spinner } from "../ui";
-import type { LiveBrowserHandoffRequest } from "./inspectorState";
+import type { LiveBrowserHandoffRequest } from "../../lib/chat/inspectorState";
 import { SignedImg } from "./media";
 import { TurnBar } from "./OutputsView";
 import type { WorkTurn } from "./workTurns";

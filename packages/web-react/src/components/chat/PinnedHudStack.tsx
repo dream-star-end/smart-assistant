@@ -10,9 +10,9 @@ import type {
 } from "../../lib/chat/sessionBackgroundTasks";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { createRetryableLazy } from "../ui/retryableLazy";
-import type { SwarmOpenRequest } from "./swarmDetect";
+import type { SwarmOpenRequest } from "../../lib/chat/swarmDetect";
 import { extractLatestTodos } from "./todoExtract";
-import { currentTurnSettled } from "./turnSegment";
+import { currentTurnSettled } from "../../lib/chat/turnSegment";
 
 const LiveAgentCapsuleLazy = createRetryableLazy(() => import("./LiveAgentCapsule"));
 

@@ -55,7 +55,7 @@ import {
   paneRequestForSession,
   readDetailPaneOpen,
   writeDetailPaneOpen,
-} from "./components/chat/inspectorState";
+} from "./lib/chat/inspectorState";
 import { MediaSignProvider } from "./components/chat/media";
 import {
   ArtifactInspectActiveContext,
@@ -130,7 +130,8 @@ import { useSidebarWidth } from "./hooks/useSidebarWidth";
 import { useStopShortcut } from "./hooks/useStopShortcut";
 import { useSubscriptionSummary } from "./hooks/useSubscriptionSummary";
 import { useSwarmBoard } from "./hooks/useSwarmUi";
-import { isAntigravityModelForUi } from "./components/chat/swarmDetect";
+import { isAntigravityModelForUi } from "./lib/chat/swarmDetect";
+import { registerUiToMarkdownLoader } from "./lib/iuiPlainText";
 import { useSystemActionCardActions } from "./hooks/useSystemActionCardActions";
 import { useTheme } from "./hooks/useTheme";
 import { useUnreadSessions } from "./hooks/useUnreadSessions";
@@ -157,6 +158,10 @@ import { useSiteReferralAndSsoAuth } from "./hooks/useSiteReferralAndSsoAuth";
 import type { ChatProject, Message, ToolCard } from "./lib/types";
 
 export { prefetchLazyCentersOnIdle } from "./appLazyViews";
+
+registerUiToMarkdownLoader(() =>
+  import("./components/iui/toMarkdown").then((m) => (text) => m.uiFencesToMarkdown(text)),
+);
 
 const EMPTY_WS_MESSAGES: ChatMessage[] = [];
 

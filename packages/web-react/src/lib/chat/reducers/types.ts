@@ -4,7 +4,7 @@
 import type { OutboundContentBlock, OutboundMessageWire } from "../frames";
 import type { ChatSession } from "../model";
 import type { EmptyTurnDecision } from "../pure";
-import type { UserError } from "../userErrorView";
+import type { UserError } from "../../userErrorView";
 
 export type ProblemCardPath =
   | "immediate"

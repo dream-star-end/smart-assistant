@@ -5,10 +5,10 @@
  * exact position the statements had, so React hook order and every value are unchanged.
  */
 import { useRef, useMemo, useCallback, useEffect, useLayoutEffect } from "react";
-import { createStickToBottomController } from "../components/chat/stickToBottom";
-import { attachWheelFence, isScrollNavigationKey, type ScrollKeyEventLike } from "../components/chat/wheelFence";
-import { captureVisibleVirtualRowAnchor, restoreVisibleVirtualRowAnchor } from "../components/chat/archivePaging";
-import type { VisibleVirtualRowAnchor } from "../components/chat/archivePaging";
+import { createStickToBottomController } from "../lib/chat/stickToBottom";
+import { attachWheelFence, isScrollNavigationKey, type ScrollKeyEventLike } from "../lib/chat/wheelFence";
+import { captureVisibleVirtualRowAnchor, restoreVisibleVirtualRowAnchor } from "../lib/chat/archivePaging";
+import type { VisibleVirtualRowAnchor } from "../lib/chat/archivePaging";
 import type { UseChatSocket } from "./useChatSocket";
 import type { Message } from "../lib/types";
 

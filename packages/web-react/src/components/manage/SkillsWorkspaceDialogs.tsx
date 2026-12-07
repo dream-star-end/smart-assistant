@@ -15,7 +15,7 @@ import type {
   SkillSummary,
 } from "../../lib/types";
 import { LazyBoundary } from "../ChunkErrorBoundary";
-import { notifySkillsCatalogChanged } from "../composer/composerSkillsHelper";
+import { notifySkillsCatalogChanged } from "../../lib/composerSkillsHelper";
 import {
   CommunityPublishModal,
   type PublishSkillPreset,
@@ -38,7 +38,7 @@ import {
   type WorkspaceAiAssistMode,
 } from "./WorkspaceAiAssistModal";
 import { WorkspaceActionMenuItem } from "./WorkspaceHeaderPrimitives";
-import { skillDisplayTitle } from "./skillDisplay";
+import { skillDisplayTitle } from "../../lib/skillDisplay";
 import { type StoreSkillItem, toDetailSkillSummary } from "./skillsWorkspaceCatalog";
 import type { SkillReadyGuidance } from "./useSkillsWorkspaceData";
 

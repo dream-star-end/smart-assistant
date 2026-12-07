@@ -47,7 +47,7 @@ import type { ModelRates } from "../../lib/skillRunCost";
 import type { AuthSession, MarketplaceMyAgent, SkillDetail } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { AgentScopePicker, AgentScopeSummary, normalizeAgentScope } from "../AgentScopePicker";
-import { notifySkillsCatalogChanged } from "../composer/composerSkillsHelper";
+import { notifySkillsCatalogChanged } from "../../lib/composerSkillsHelper";
 import {
   Alert,
   Badge,
@@ -76,7 +76,7 @@ import {
   formatSkillErrorMessage,
   skillHeading,
   validateSkillDescription,
-} from "./skillDisplay";
+} from "../../lib/skillDisplay";
 
 const AUX_PREFIXES = ["references/", "assets/", "evals/", "scripts/"];
 const SKILL_MD = "SKILL.md";

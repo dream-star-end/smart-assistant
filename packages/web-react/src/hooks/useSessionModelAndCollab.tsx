@@ -23,7 +23,7 @@ import {
   writePendingSwarmDefaultFallback,
   writeSessionSwarmMode,
 } from "../lib/sessionSwarmMode";
-import { isAntigravityModelForUi } from "../components/chat/swarmDetect";
+import { isAntigravityModelForUi } from "../lib/chat/swarmDetect";
 import { MODEL_SWITCH_CANCELLED_MESSAGE } from "../lib/chat/modelSwitchCostDispatch";
 import {
   type CollabUiState,

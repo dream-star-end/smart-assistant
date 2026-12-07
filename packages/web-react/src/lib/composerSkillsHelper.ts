@@ -1,18 +1,18 @@
-import { api, fetchJsonWithCredentials } from "../../lib/api";
-import type { resolveSkillCatalogMeta as ResolveSkillCatalogMetaFn } from "../../lib/skillCatalogMeta";
-import type { AuthSession, SkillSummary } from "../../lib/types";
+import { api, fetchJsonWithCredentials } from "./api";
+import type { resolveSkillCatalogMeta as ResolveSkillCatalogMetaFn } from "./skillCatalogMeta";
+import { skillDisplayTitle } from "./skillDisplay";
+import type { AuthSession, SkillSummary } from "./types";
 
 let cachedResolveSkillCatalogMeta: typeof ResolveSkillCatalogMetaFn | null = null;
 async function ensureSkillCatalogMeta(): Promise<void> {
   if (cachedResolveSkillCatalogMeta) return;
   try {
-    const mod = await import("../../lib/skillCatalogMeta");
+    const mod = await import("./skillCatalogMeta");
     cachedResolveSkillCatalogMeta = mod.resolveSkillCatalogMeta;
   } catch {
     // Fail-soft: fall back to skillDisplayTitle/description
   }
 }
-import { skillDisplayTitle } from "../manage/skillDisplay";
 
 export type ComposerSkillAuthInput = AuthSession | Record<string, string> | null | undefined;
 

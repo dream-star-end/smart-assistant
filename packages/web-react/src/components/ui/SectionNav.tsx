@@ -1,6 +1,6 @@
 import { Search, X } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useMemo, useRef, useState } from "react";
-import type { ProductFeatureId } from "../../lib/productCapabilities";
+import type { ProductFeatureId } from "../../lib/ui/productFeatureId";
 import { cn } from "../../lib/utils";
 
 export type SectionNavItem<T extends string> = {

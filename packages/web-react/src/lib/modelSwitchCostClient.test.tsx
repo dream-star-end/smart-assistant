@@ -260,6 +260,7 @@ test("hung model-switch-estimate HTTP call aborts within bounded timeout so send
       agentId: "main",
     }
     const pendingSend = authorize(sendInput, { allowOfflineQueue: true })
+    await vi.dynamicImportSettled()
     await vi.advanceTimersByTimeAsync(5_100)
     expect(observedSignal?.aborted).toBe(true)
     expect(await pendingSend).toEqual({ requestId: "m-hung-send", choice: true })

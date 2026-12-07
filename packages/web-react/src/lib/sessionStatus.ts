@@ -5,6 +5,9 @@
  */
 import { normalizeTurnErrorCode } from "@openclaude/protocol/browser";
 import type { SessionLastOutcome } from "./types";
+import type { SidebarDotKind } from "./ui/statusTone";
+
+export type { SidebarDotKind };
 
 export type SessionNeedsYouKind = "answer" | "approval";
 
@@ -46,15 +49,6 @@ export const SESSION_STATUS_LABELS: Record<Exclude<SessionStatusKind, "none">, s
 };
 
 /** 侧栏行首唯一状态点。needs_you 优先显示 Q 版问号；completed/interrupted 只在未读时出绿点；error / service_restart 不因已读消失。 */
-export type SidebarDotKind =
-  | "needs_you"
-  | "running"
-  | "unread"
-  | "stopped"
-  | "error"
-  | "service_restart"
-  | "none";
-
 export const SIDEBAR_DOT_LABELS: Record<Exclude<SidebarDotKind, "none">, string> = {
   needs_you: "等你回答",
   running: "运行中",

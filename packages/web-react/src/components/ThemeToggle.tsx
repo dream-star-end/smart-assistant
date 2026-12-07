@@ -1,5 +1,5 @@
 import { Monitor, Moon, Sun } from "lucide-react";
-import type { Theme } from "../hooks/useTheme";
+import type { Theme } from "../lib/ui/theme";
 import { IconButton, useToast } from "./ui";
 
 const THEME_LABEL: Record<Theme, string> = {

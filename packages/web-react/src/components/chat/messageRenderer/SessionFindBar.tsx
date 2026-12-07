@@ -13,7 +13,7 @@ import {
 import type { ChatMessage } from "../../../lib/chat/model";
 import { overscanPx, PAINT_MIN_ITEMS } from "../../../lib/chat/timelinePaint";
 import { IconButton, Input, Spinner } from "../../ui";
-import { captureVisibleVirtualRowAnchor, type VisibleVirtualRowAnchor } from "../archivePaging";
+import { captureVisibleVirtualRowAnchor, type VisibleVirtualRowAnchor } from "../../../lib/chat/archivePaging";
 import {
   type FindMatch,
   type FindRenderLookupItem,

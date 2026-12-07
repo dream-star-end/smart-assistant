@@ -20,7 +20,7 @@ import type {
   ComposerSkillRef,
 } from "../ComposerPlusMenu";
 import { availableSlashCommands, isImeComposing } from "../chat/composerSteeringHelper";
-import type { filterComposerSkills as FilterComposerSkillsFn } from "./composerSkillsHelper";
+import type { filterComposerSkills as FilterComposerSkillsFn } from "../../lib/composerSkillsHelper";
 
 // 已经盖进输入框的预填(按对象认,跨卸载重挂保留;见预填 effect)。
 export type ComposerPrefill = {
@@ -86,7 +86,7 @@ function useComposerSkillsCatalog(effectiveAuth: ComposerAuthInput, slashActive:
       return;
     }
     const reqId = ++reqIdRef.current;
-    void import("./composerSkillsHelper")
+    void import("../../lib/composerSkillsHelper")
       .then(async (mod) => {
         filterSkillsRef.current = mod.filterComposerSkills;
         const list = await mod.fetchComposerSkillsWithAuth(effectiveAuth);

@@ -8,7 +8,7 @@ import type {
   SwarmSnapshot,
 } from "@openclaude/protocol/browser";
 import type { PublicModel } from "../../lib/types";
-import { isAntigravityModelForUi } from "./swarmDetect";
+import { isAntigravityModelForUi } from "../../lib/chat/swarmDetect";
 
 export const ROUNDTABLE_STAGE_STEPS: readonly {
   stage: RoundtableStage;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MessageListArchive } from "../components/MessageRenderer";
-import type { VisibleVirtualRowAnchor } from "../components/chat/archivePaging";
+import type { VisibleVirtualRowAnchor } from "../lib/chat/archivePaging";
 import type { ChatSession } from "../lib/chat/model";
 import type { Message } from "../lib/types";
 import { useChatScroll } from "./useChatScroll";

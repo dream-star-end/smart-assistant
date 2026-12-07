@@ -6,7 +6,7 @@ import { ContextHealthPopover } from "./ContextHealthPopover";
 import { SystemCard } from "./cards";
 import { errorNoticeActions } from "./errorNoticeActions";
 import type { ChatMessage } from "../../lib/chat/model";
-import type { UserError } from "../../lib/chat/userErrorView";
+import type { UserError } from "../../lib/userErrorView";
 
 afterEach(() => {
   cleanup();

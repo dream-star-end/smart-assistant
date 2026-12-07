@@ -36,7 +36,7 @@ import {
   summarizeBgCommand,
 } from "./PinnedBackgroundTasksPanel";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
-import type { SwarmOpenRequest } from "./swarmDetect";
+import type { SwarmOpenRequest } from "../../lib/chat/swarmDetect";
 import {
   detectSwarmAlerts,
   formatSwarmCapsuleDetail,

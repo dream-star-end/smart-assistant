@@ -11,7 +11,7 @@
  *  - lossless tape 的一个归档 anchor 会展开成多条可见行且共享同一 `_orderSeq`;因此窗口计算按
  *    已加载可见行数,而「还有 N 条归档」按 distinct `_seq` anchor 数,两者不可混用。
  */
-import type { ChatMessage } from "../../lib/chat/model";
+import type { ChatMessage } from "./model";
 
 /**
  * 当前 messages 数组里「已从云端拉回」的真实归档记录统计。
@@ -125,12 +125,15 @@ export function restoreVisibleVirtualRowAnchor(
   scroller: HTMLElement,
   anchor: VisibleVirtualRowAnchor,
   cancelled: () => boolean,
-  schedule: FrameScheduler = (callback) => {
-    if (typeof requestAnimationFrame === "function") requestAnimationFrame(callback);
-    else callback();
-  },
+  schedule: FrameScheduler | undefined,
   writeTop: ScrollTopWriter,
 ): Promise<void> {
+  const runFrame: FrameScheduler =
+    schedule ??
+    ((callback) => {
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(callback);
+      else callback();
+    });
   return new Promise((resolve) => {
     // Disable content-visibility estimates during exact prepend correction. A
     // formerly visible anchor can otherwise become offscreen after a large
@@ -194,7 +197,7 @@ export function restoreVisibleVirtualRowAnchor(
         beforeTopStableFrames = 0;
         stableFrames = 0;
         correctToVisibleVirtualRowAnchor(scroller, anchor, writeTop);
-        schedule(correct);
+        runFrame(correct);
         return;
       }
 
@@ -211,7 +214,7 @@ export function restoreVisibleVirtualRowAnchor(
       // position to form a two-frame plateau, then make one exact correction.
       if (!observedPrependLayout || beforeTopStableFrames < 2) {
         stableFrames = 0;
-        schedule(correct);
+        runFrame(correct);
         return;
       }
 
@@ -221,7 +224,7 @@ export function restoreVisibleVirtualRowAnchor(
         lastBeforeTop = null;
         beforeTopStableFrames = 0;
         stableFrames = 0;
-        schedule(correct);
+        runFrame(correct);
         return;
       }
       const row = Array.from(
@@ -248,9 +251,9 @@ export function restoreVisibleVirtualRowAnchor(
       // correction. User input/session switch still terminates immediately
       // through `cancelled`.
       if (stableFrames >= requiredStableFrames) finish();
-      else schedule(correct);
+      else runFrame(correct);
     };
-    schedule(correct);
+    runFrame(correct);
   });
 }
 

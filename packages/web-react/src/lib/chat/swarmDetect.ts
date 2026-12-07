@@ -1,7 +1,7 @@
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
-import type { ChatMessage } from "../../lib/chat/model";
-import { extractSwarmSnapshotFromMessage } from "../../lib/chat/swarmBoardEvidence";
-export { extractSwarmSnapshotFromMessage, isSwarmActive } from "../../lib/chat/swarmBoardEvidence";
+import type { ChatMessage } from "./model";
+import { extractSwarmSnapshotFromMessage } from "./swarmBoardEvidence";
+export { extractSwarmSnapshotFromMessage, isSwarmActive } from "./swarmBoardEvidence";
 
 export type SwarmOpenRequest = {
   snapshot: SwarmSnapshot;

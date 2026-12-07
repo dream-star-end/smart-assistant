@@ -2,14 +2,14 @@ import { type FormEvent, useEffect, useState } from "react";
 import { api } from "../../../lib/api";
 import type { AuthSession } from "../../../lib/types";
 import { cn } from "../../../lib/utils";
-import { notifySkillsCatalogChanged } from "../../composer/composerSkillsHelper";
+import { notifySkillsCatalogChanged } from "../../../lib/composerSkillsHelper";
 import { Alert, Button, Field, Input, Modal, Textarea, useToast } from "../../ui";
 import {
   MAX_SKILL_DESCRIPTION_LENGTH,
   formatSkillErrorMessage,
   skillDisplayTitle,
   validateSkillDescription,
-} from "../skillDisplay";
+} from "../../../lib/skillDisplay";
 import { suggestForkSlug } from "./skillSafetyAndLifecycle";
 
 export type ForkSkillModalProps = {

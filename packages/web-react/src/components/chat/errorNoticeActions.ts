@@ -6,7 +6,7 @@ import type {
   ErrorActionHandlers,
   ErrorNoticeAction,
   UserError,
-} from "../../lib/chat/userErrorView";
+} from "../../lib/userErrorView";
 import type { NoticeAction } from "../ui/Notice";
 import type { CardCallbacks } from "./cards";
 

@@ -4,7 +4,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MessageList } from "../src/components/MessageRenderer";
-import { createStickToBottomController } from "../src/components/chat/stickToBottom";
+import { createStickToBottomController } from "../src/lib/chat/stickToBottom";
 import type { ChatMessage } from "../src/lib/chat/model";
 
 type Mode = "follow" | "away" | "gesture";

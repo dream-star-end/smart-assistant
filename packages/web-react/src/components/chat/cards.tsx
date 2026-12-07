@@ -62,14 +62,14 @@ import {
   stripMarkdown,
 } from "../../lib/chat/render";
 import { canRenderPrimaryAssistantMarkdown, normalizeLegacyVisibleFallback } from "../../lib/chat/sanitizeChatMessages";
-import { readUserError } from "../../lib/chat/userErrorView";
+import { readUserError } from "../../lib/userErrorView";
 // 从 lib 取(不是 settings/SubscriptionDialog):红卡在首屏同步渲染,静态引订阅弹窗会把弹窗 +
 // 支付入口一并钉进入口闭包(2026-09-17 first-screen-budget 超限修复)。
 import { lastKnownSubscriptionPaid } from "../../lib/subscribeIntent";
 import { thinkingSegments, thinkingSummaryTitle } from "../../lib/thinkingText";
 import { reportClientFrictionOnce } from "../../lib/clientFriction";
 import { cn, groupDigits } from "../../lib/utils";
-import { useUiPlainText } from "../iui/plainText";
+import { useUiPlainText } from "../../lib/iuiPlainText";
 import { Markdown } from "../Markdown";
 import { hasMarkdownDefinitions, hasStatefulBlock, splitLiveMarkdown } from "./liveMarkdownChunks";
 import { OptionsGroupFooter, OptionsGroupProvider } from "../optionsGroup";

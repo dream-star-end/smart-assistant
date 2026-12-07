@@ -10,7 +10,7 @@ import {formatMessageReplyPrompt} from '@openclaude/protocol/browser';
 import { useCallback, useState, useRef, useEffect, useMemo } from "react";
 import type { MediaRef, InboundMessage } from "../lib/chat/frames";
 import { type MessageReplyQuote, type RoundtableHandoffPayload, type ServiceTier, cursorModelSupportsContextTier, normalizeServiceTierForModel, isCodexEngineModel, parseSwarmSlashCommand } from "@openclaude/protocol/browser";
-import { isAntigravityModelForUi } from "../components/chat/swarmDetect";
+import { isAntigravityModelForUi } from "../lib/chat/swarmDetect";
 import { sessionTitleFromText } from "../lib/sessionTitle";
 import type { Message, Session } from "../lib/types";
 import { findRewriteTarget } from "../lib/implicitFeedback";

@@ -24,7 +24,7 @@ import { cn } from "../../lib/utils";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import type { ToolLike } from "../tool/format";
 import { SegmentedControl, Skeleton, Spinner } from "../ui";
-import type { TargetOutputRequest } from "./inspectorState";
+import type { TargetOutputRequest } from "../../lib/chat/inspectorState";
 import { useSignedSrc } from "./media";
 import type { FilePreviewStatus } from "./OutputPreview";
 import { DownloadButton, QuickAnnotateDrawer, WorkbenchEvidenceCard } from "./OutputsAuxParts";

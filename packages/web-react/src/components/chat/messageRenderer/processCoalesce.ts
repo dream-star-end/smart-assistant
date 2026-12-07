@@ -19,7 +19,7 @@ import {
   turnFinalAssistantFlags,
   turnLineageRoot,
   turnRatingFlags,
-} from "../turnSegment";
+} from "../../../lib/chat/turnSegment";
 import { coalesceTeam } from "./teamCoalesce";
 import {
   itemMessages,

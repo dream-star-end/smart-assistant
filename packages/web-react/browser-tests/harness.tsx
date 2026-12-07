@@ -30,7 +30,7 @@ import { MessageList, MessageRenderer } from "../src/components/MessageRenderer"
 import { SessionTimelineBoundary } from "../src/components/SessionTimelineBoundary";
 import { extractLatestTodos, PinnedTaskTracker } from "../src/components/chat/PinnedTaskTracker";
 import ocv570TimelineFixture from "../src/components/chat/__fixtures__/ocv5-70-timeline-repro.json";
-import { createStickToBottomController } from "../src/components/chat/stickToBottom";
+import { createStickToBottomController } from "../src/lib/chat/stickToBottom";
 import { ModelSelector } from "../src/components/ModelSelector";
 import { ToolCard } from "../src/components/ToolCard";
 import { TeamPanel } from "../src/components/chat/TeamPanel";
@@ -41,7 +41,7 @@ import {
   captureVisibleVirtualRowAnchor,
   correctToVisibleVirtualRowAnchor,
   restoreVisibleVirtualRowAnchor,
-} from "../src/components/chat/archivePaging";
+} from "../src/lib/chat/archivePaging";
 import {
   applyServerIncremental,
   mergeFullServerWins,

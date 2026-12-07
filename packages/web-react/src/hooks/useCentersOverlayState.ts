@@ -10,7 +10,7 @@ import {
   type PaneTab,
   computeDynamicPaneMaxWidth,
   measureDesktopSidebarWidth,
-} from "../components/chat/inspectorState";
+} from "../lib/chat/inspectorState";
 import type { SaveToProjectRequest } from "../components/project/SaveToProjectDialog";
 import type { ToolLike } from "../components/tool/format";
 import type { BlogViewRequest } from "../components/tutorials/blog/CommunityBlog";

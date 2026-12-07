@@ -8,7 +8,7 @@ import type { AuthSession, MarketplaceMyAgent, SkillSummary } from "../../lib/ty
 import { cn } from "../../lib/utils";
 import { agentScopeLabels } from "../AgentScopePicker";
 import { Alert, Badge, Button, EmptyState, ListSkeleton, Switch, useToast } from "../ui";
-import { isSecretSkill, skillDisplayTitle } from "./skillDisplay";
+import { isSecretSkill, skillDisplayTitle } from "../../lib/skillDisplay";
 
 /**
  * 项目专属技能：工作项目作用域下，为该项目单独启用一组技能（整份清单一次保存）。

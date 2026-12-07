@@ -13,7 +13,7 @@ import { normalizeAgentScope } from "../AgentScopePicker";
 import {
   notifySkillsCatalogChanged,
   syncContainerHubSkills,
-} from "../composer/composerSkillsHelper";
+} from "../../lib/composerSkillsHelper";
 import { useConfirm, useToast } from "../ui";
 import type { WorkspaceFilterPill } from "../ui/WorkspaceFilterBar";
 import {

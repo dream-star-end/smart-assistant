@@ -12,22 +12,18 @@
  *    卡,历史段渲染只读卡 → 翻历史会话仍能看到当时的计划与完成状态。
  */
 import { normalizeTurnErrorCode } from "@openclaude/protocol/browser";
-import { hasVisibleAssistantContent } from "../../lib/assistantVisibleContent";
-import type { ChatMessage } from "../../lib/chat/model";
-import { registerStoppedNarrationSource } from "../../lib/chat/stoppedNarrationSource";
-import { errorPresentation, isCollapsedAnchorTerminalEvidence } from "../../lib/chat/render";
+import { hasVisibleAssistantContent } from "../assistantVisibleContent";
+import { currentTurnStartIndex } from "../turnBoundary";
+import type { ChatMessage } from "./model";
+import { registerStoppedNarrationSource } from "./stoppedNarrationSource";
+import { errorPresentation, isCollapsedAnchorTerminalEvidence } from "./render";
 import {
   isLegacyVisibleFallbackPlaceholder,
   isSyntheticEmptyTurnNotice,
-} from "../../lib/chat/sanitizeChatMessages";
+} from "./sanitizeChatMessages";
 
 /** 当前活跃段的起始下标(最后一条 user 消息的下一条;无 user 消息 → 0)。 */
-export function currentTurnStartIndex(messages: readonly ChatMessage[]): number {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role === "user") return i + 1;
-  }
-  return 0;
-}
+export { currentTurnStartIndex };
 
 /**
  * 当前 turn 是否已收口(消息层终态证据版)。放在 turnSegment 而非组件内:轮边界必须与

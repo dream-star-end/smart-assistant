@@ -49,7 +49,7 @@ import {
   type PaneTab,
   type PrimaryPaneTab,
   type TargetOutputRequest,
-} from "./chat/inspectorState";
+} from "../lib/chat/inspectorState";
 export {
   DETAIL_PANE_WIDTH,
   PANE_OPEN_STORAGE_KEY,
@@ -65,7 +65,7 @@ export {
   type PaneTab,
   type PrimaryPaneTab,
   type TargetOutputRequest,
-} from "./chat/inspectorState";
+} from "../lib/chat/inspectorState";
 import { subscribeResizableWidth } from "../hooks/useResizableWidth";
 import { SIDEBAR_WIDTH_STORAGE_KEY } from "../hooks/useSidebarWidth";
 import type { ChatMessage } from "../lib/chat/model";

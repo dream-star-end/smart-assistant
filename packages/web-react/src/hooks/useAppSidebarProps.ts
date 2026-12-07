@@ -1,4 +1,4 @@
-import type { PaneRequest, PaneTab } from "../components/chat/inspectorState";
+import type { PaneRequest, PaneTab } from "../lib/chat/inspectorState";
 import type { PendingDecisionBrowserHandoffOpenOpts } from "../components/sidebar/PendingDecisionsDock";
 import type { SidebarProps } from "../components/sidebar/sidebarTypes";
 import type { ToolLike } from "../components/tool/format";

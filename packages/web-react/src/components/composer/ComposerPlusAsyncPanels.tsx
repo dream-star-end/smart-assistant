@@ -37,7 +37,7 @@ import {
   fetchComposerSkillsWithAuth,
   filterComposerSkills,
   subscribeSkillsCatalogChanged,
-} from "./composerSkillsHelper";
+} from "../../lib/composerSkillsHelper";
 
 const LibraryFileTileLazy = createRetryableLazy(() =>
   import("../library/LibraryFileVisual").then((m) => ({ default: m.LibraryFileTile })),

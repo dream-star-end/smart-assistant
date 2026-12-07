@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { Composer } from "../Composer";
 import { ToastProvider } from "../ui";
-import { notifySkillsCatalogChanged } from "./composerSkillsHelper";
+import { notifySkillsCatalogChanged } from "../../lib/composerSkillsHelper";
 
 afterEach(() => {
   cleanup();

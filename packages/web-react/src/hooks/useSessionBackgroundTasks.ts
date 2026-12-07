@@ -1,7 +1,7 @@
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
 import type { MediaGenerationJob } from "@openclaude/protocol/mediaGeneration";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { latestSwarmSnapshot } from "../components/chat/swarmDetect";
+import { latestSwarmSnapshot } from "../lib/chat/swarmDetect";
 import type { MediaJobWire } from "../lib/chat/frames";
 import type { ChatMessage } from "../lib/chat/model";
 import {

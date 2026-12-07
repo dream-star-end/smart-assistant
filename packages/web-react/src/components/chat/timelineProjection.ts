@@ -21,14 +21,14 @@ import {
   isSyntheticEmptyTurnNotice,
   sanitizeChatMessages,
 } from "../../lib/chat/sanitizeChatMessages";
-import { readUserError } from "../../lib/chat/userErrorView";
+import { readUserError } from "../../lib/userErrorView";
 import {
   deduplicateUserStopRows,
   projectVisibleAssistantRows,
   splitStoppedNarration,
   turnLineageRoot,
   turnRecoveryParents,
-} from "./turnSegment";
+} from "../../lib/chat/turnSegment";
 
 function isNonEmptyId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;

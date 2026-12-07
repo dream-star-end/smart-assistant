@@ -14,7 +14,7 @@ import { ChatHeader } from "../src/components/ChatHeader";
 import { Composer } from "../src/components/Composer";
 import { MessageList } from "../src/components/MessageRenderer";
 import { ResponseRatingProvider, type RatingEntry } from "../src/components/chat/ResponseRating";
-import { createStickToBottomController } from "../src/components/chat/stickToBottom";
+import { createStickToBottomController } from "../src/lib/chat/stickToBottom";
 import { ToastProvider, TooltipProvider } from "../src/components/ui";
 import type { Agent } from "../src/lib/agents";
 import type { MediaRef } from "../src/lib/chat/frames";

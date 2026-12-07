@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { getUserError } from "@openclaude/protocol/browser";
-import { splitStoppedNarration } from "../../components/chat/turnSegment";
+import { splitStoppedNarration } from "./turnSegment";
 import type { ChatMessage } from "./model";
 import { canonicalTaskContinuationError, collectRecoveredTurnStatusRecordIds, manualTaskContinuationSource, taskContinuationPrompt } from "./manualTaskContinuation";
 

@@ -1,4 +1,4 @@
-import { assistantCarriesDeliverable, isFoldableWorkRole } from "../../components/chat/ProcessDisclosure";
+import { assistantCarriesDeliverable, isFoldableWorkRole } from "./deliverableEvidence";
 import type { ChatMessage } from "./model";
 import { isAutoContinueMsg, isRecoveryControlUserTurn } from "./pure";
 import { errorPresentation } from "./render";

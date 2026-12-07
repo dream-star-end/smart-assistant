@@ -1,4 +1,4 @@
-import { ApiError, apiErrorMessage } from "../../lib/api";
+import { ApiError, apiErrorMessage } from "./api";
 
 /** 与后端 `packages/storage/src/skillStore.ts` 保持一致的技能描述字符上限。 */
 export const MAX_SKILL_DESCRIPTION_LENGTH = 1024;

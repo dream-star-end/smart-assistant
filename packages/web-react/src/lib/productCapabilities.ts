@@ -6,6 +6,8 @@
  * 维护一套清单。稳定 id 会进入 URL 与 localStorage，发布后不得改名；改标题不改 id。
  */
 
+import type { ProductFeatureId } from "./ui/productFeatureId";
+
 export type ProductFeatureCategory = "start" | "create" | "automate" | "extend" | "account";
 
 /** 管理中心教程落点。须是 lib/manageTabs 里 ManageTab 的子集（文献 / 优化分区已下线，OCV5-360）。 */
@@ -317,7 +319,13 @@ export const PRODUCT_CAPABILITIES = {
 } as const satisfies Record<string, ProductCapability>;
 
 export type ProductCapabilityKey = keyof typeof PRODUCT_CAPABILITIES;
-export type ProductFeatureId = (typeof PRODUCT_CAPABILITIES)[ProductCapabilityKey]["id"];
+type DerivedProductFeatureId = (typeof PRODUCT_CAPABILITIES)[ProductCapabilityKey]["id"];
+type AssertExact<A, B> = [Exclude<A, B>, Exclude<B, A>] extends [never, never] ? true : never;
+type RequireTrue<T extends true> = T;
+export type _ProductFeatureIdMatchesRegistry = RequireTrue<
+  AssertExact<DerivedProductFeatureId, ProductFeatureId>
+>;
+export type { ProductFeatureId };
 
 export const PRODUCT_CAPABILITY_LIST = Object.values(PRODUCT_CAPABILITIES) as ProductCapability[];
 

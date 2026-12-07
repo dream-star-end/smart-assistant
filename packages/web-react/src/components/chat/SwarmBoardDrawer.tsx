@@ -36,7 +36,7 @@ import { SolarIcon } from "../ui/SolarIcons";
 import { RoundtableDrawerContent } from "./RoundtableDrawerContent";
 import { isRoundtableSnapshot } from "./roundtableUtils";
 import { PostRow, RosterMemberRow } from "./SwarmBoardRows";
-import { scrollContainerTo, snapScrollToBottomOnce } from "./stickToBottom";
+import { scrollContainerTo, snapScrollToBottomOnce } from "../../lib/chat/stickToBottom";
 import { SwarmCommandBar } from "./SwarmCommandBar";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import { SwarmMemberProfileBar } from "./SwarmMemberProfileBar";

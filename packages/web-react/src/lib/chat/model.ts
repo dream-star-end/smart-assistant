@@ -9,6 +9,7 @@
  * 重要：reducer 对 `session.messages` **就地 mutation**（push / 改字段），不每帧
  * 重建数组（streaming delta 频率极高）。订阅侧靠 `version` 单调递增触发重渲。
  */
+import { mintMsgId } from "../msgId";
 import type {
   AutomaticRetryStatus,
   CollaborationMode,
@@ -880,12 +881,8 @@ export type ChatSession = {
   _thinkRafPending?: boolean;
 };
 
-let _idSeq = 0;
 /** 本地 mint message id（无 server canonical id 时的 fallback，§9）。*/
-export function mintMsgId(): string {
-  _idSeq = (_idSeq + 1) % 1_000_000;
-  return `m-${Date.now().toString(36)}-${_idSeq.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-}
+export { mintMsgId };
 
 export function createSession(input: {
   id: string;

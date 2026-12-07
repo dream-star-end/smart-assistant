@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { buildTimelineRenderPipeline } from "../../components/chat/messageRenderer/processCoalesce";
 import { coalesceTeam } from "../../components/chat/messageRenderer/teamCoalesce";
 import { isProcessMessage } from "../../components/chat/ProcessDisclosure";
-import { turnFinalAssistantFlags } from "../../components/chat/turnSegment";
+import { turnFinalAssistantFlags } from "./turnSegment";
 import type { OutboundMessageWire } from "./frames";
 import { addMessage, createSession, type ChatMessage } from "./model";
 import { repairPostFinalProcessOrder, returnStrayRowsToOwnerTurn } from "./order";

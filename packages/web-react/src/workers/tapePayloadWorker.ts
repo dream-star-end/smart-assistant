@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import { decodeTapePayload } from "../lib/chat/tapePayloadCore";
+import { decodeTapePayload } from "../lib/tapePayloadCore";
 
 self.onmessage = async (event: MessageEvent<{ bytes: ArrayBuffer }>) => {
   try {

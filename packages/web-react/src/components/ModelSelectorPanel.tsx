@@ -60,7 +60,7 @@ import {
 } from './ui'
 import { SolarIcon } from './ui/SolarIcons'
 import { ModelFamilyIcon, type ModelFamilyKind, detectModelFamily } from './ui/ModelFamilyIcons'
-import { isAntigravityModelForUi } from './chat/swarmDetect'
+import { isAntigravityModelForUi } from '../lib/chat/swarmDetect'
 
 type PickerMode = 'menu' | 'sheet'
 type ShortViewportTab = 'models' | 'extras'

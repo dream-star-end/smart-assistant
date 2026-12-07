@@ -1,4 +1,7 @@
+import { VALID_CHAT_MESSAGE_ROLES, isRenderableChatMessage } from "../chatMessageShape";
 import type { ChatMessage } from "./model";
+
+export { isRenderableChatMessage };
 
 export const EMPTY_COMPLETED_TURN_NOTICE = "本轮未能产出可见回复，已结束，可重试或继续";
 
@@ -67,20 +70,6 @@ export function normalizeLegacyVisibleFallback(message: ChatMessage): ChatMessag
   return message;
 }
 
-const VALID_ROLES: ReadonlySet<ChatMessage["role"]> = new Set([
-  "user",
-  "assistant",
-  "thinking",
-  "tool",
-  "agent-group",
-  "plan",
-  "goal",
-  "permission",
-  "delegate-progress",
-  "runtime-event",
-  "system",
-]);
-
 function stableCorruptId(sessionId: string | undefined, index: number, raw: unknown): string {
   const candidate = raw && typeof raw === "object" && typeof (raw as { id?: unknown }).id === "string"
     ? (raw as { id: string }).id
@@ -111,17 +100,6 @@ function asCorruptPlaceholder(
     _corruptPlaceholder: true,
     _corruptReason: reason,
   } as ChatMessage;
-}
-
-export function isRenderableChatMessage(value: unknown): value is ChatMessage {
-  if (!value || typeof value !== "object") return false;
-  const message = value as Partial<ChatMessage>;
-  return typeof message.id === "string"
-    && message.id.length > 0
-    && typeof message.role === "string"
-    && VALID_ROLES.has(message.role)
-    && typeof message.ts === "number"
-    && Number.isFinite(message.ts);
 }
 
 function isPlanStep(value: unknown): value is { step: string; status: string } {
@@ -165,7 +143,7 @@ export function sanitizeChatMessages(
     if (raw && typeof raw === "object" && typeof (raw as { id?: unknown }).id === "string"
       && ((raw as { id: string }).id.length > 0)) {
       const message = raw as ChatMessage;
-      if (typeof message.role !== "string" || !VALID_ROLES.has(message.role)) {
+      if (typeof message.role !== "string" || !VALID_CHAT_MESSAGE_ROLES.has(message.role)) {
         return asCorruptPlaceholder(sessionId, index, raw, "malformed");
       }
       if (typeof message.ts !== "number" || !Number.isFinite(message.ts)) {
