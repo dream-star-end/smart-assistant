@@ -36,7 +36,8 @@ export async function installQueuedConsumerProofFixture(input: { pool: Pool; sch
     await client.query(`
       CREATE TABLE client_sessions (id text, user_id text, deleted_at bigint, messages text DEFAULT '[]', PRIMARY KEY(id,user_id));
       CREATE TABLE agent_containers (id bigint PRIMARY KEY, user_id bigint, state text, runtime_kind text);
-      CREATE TABLE request_finalize_journal (request_id text PRIMARY KEY, ctx jsonb DEFAULT '{}', state text);
+      CREATE TABLE request_finalize_journal (request_id text PRIMARY KEY, ctx jsonb DEFAULT '{}', state text, updated_at timestamptz NOT NULL DEFAULT NOW());
+      CREATE TABLE remote_agent_bindings (operation_id uuid, generation bigint, state text, remote_protocol_version integer, updated_at timestamptz NOT NULL DEFAULT NOW());
       CREATE TABLE usage_records (id bigint PRIMARY KEY);
       CREATE TABLE client_session_turn_tapes (tape_id text, session_id text, user_id text,
         finalized_at bigint, visible_at bigint, status text, part_count integer);
