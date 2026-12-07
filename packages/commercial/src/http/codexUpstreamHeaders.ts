@@ -41,6 +41,8 @@ const SAFE_UPSTREAM_REQUEST_HEADERS = new Set([
   'x-openai-internal-codex-responses-lite',
 ])
 
+export const CODEX_EXTERNAL_DEFAULT_USER_AGENT = 'codex_cli_rs/0.170.0 (Linux; x86_64)'
+export const CODEX_EXTERNAL_DEFAULT_ORIGINATOR = 'codex_cli_rs'
 
 function appendHeader(headers: Headers, key: string, value: string | string[] | undefined): void {
   if (value === undefined) return
@@ -51,7 +53,10 @@ function appendHeader(headers: Headers, key: string, value: string | string[] | 
   headers.set(key, value)
 }
 
-export function buildUpstreamHeaders(req: IncomingMessage): Headers {
+export function buildUpstreamHeaders(
+  req: IncomingMessage,
+  opts?: { acceptLanguageOverride?: string },
+): Headers {
   const headers = new Headers()
   for (const [rawKey, rawValue] of Object.entries(req.headers)) {
     const key = rawKey.toLowerCase()
@@ -62,6 +67,9 @@ export function buildUpstreamHeaders(req: IncomingMessage): Headers {
     if (!SAFE_UPSTREAM_REQUEST_HEADERS.has(key)) continue
     appendHeader(headers, rawKey, rawValue)
   }
+  if (typeof opts?.acceptLanguageOverride === 'string' && opts.acceptLanguageOverride.trim()) {
+    headers.set('accept-language', opts.acceptLanguageOverride.trim())
+  }
   const upstreamAuth = req.headers[CODEX_UPSTREAM_AUTH_HEADER]
   if (typeof upstreamAuth === 'string' && upstreamAuth.trim().length > 0) {
     headers.set('authorization', upstreamAuth)
@@ -69,5 +77,47 @@ export function buildUpstreamHeaders(req: IncomingMessage): Headers {
   // Avoid response decompression/header mismatch surprises in the relay. SSE
   // and JSON streaming work fine with identity encoding.
   headers.set('accept-encoding', 'identity')
+  return headers
+}
+
+/**
+ * Zero-trust header constructor for external Developer API Codex calls.
+ * Accepts ONLY explicit structured options — never copies headers from external IncomingMessage.
+ */
+export function buildExternalCodexHeaders(opts: {
+  upstreamAuth: string
+  chatgptAccountId?: string | null
+  acceptLanguage: string
+  sessionId: string
+  originator?: string
+  userAgent?: string
+}): Headers {
+  const trimmedAuth = opts.upstreamAuth.trim()
+  if (!trimmedAuth) {
+    throw new TypeError('upstreamAuth must be a non-empty string')
+  }
+  const authValue = /^bearer\s+/i.test(trimmedAuth) ? trimmedAuth : `Bearer ${trimmedAuth}`
+  const acceptLanguage = opts.acceptLanguage.trim()
+  if (!acceptLanguage) {
+    throw new TypeError('acceptLanguage must be a non-empty string')
+  }
+  const sessionId = opts.sessionId.trim()
+  if (!sessionId) {
+    throw new TypeError('sessionId must be a non-empty string')
+  }
+
+  const headers = new Headers()
+  headers.set('authorization', authValue)
+  headers.set('content-type', 'application/json')
+  headers.set('accept', 'text/event-stream')
+  headers.set('accept-encoding', 'identity')
+  headers.set('accept-language', acceptLanguage)
+  headers.set('user-agent', opts.userAgent?.trim() || CODEX_EXTERNAL_DEFAULT_USER_AGENT)
+  headers.set('originator', opts.originator?.trim() || CODEX_EXTERNAL_DEFAULT_ORIGINATOR)
+  headers.set('session_id', sessionId)
+  headers.set('session-id', sessionId)
+  if (typeof opts.chatgptAccountId === 'string' && opts.chatgptAccountId.trim().length > 0) {
+    headers.set('chatgpt-account-id', opts.chatgptAccountId.trim())
+  }
   return headers
 }

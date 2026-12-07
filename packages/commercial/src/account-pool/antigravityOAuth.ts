@@ -1,3 +1,4 @@
+import { sleep as kernelSleep } from '@openclaude/kernel'
 /**
  * Google AI subscription accounts (consumer OAuth) behind the Antigravity
  * relay (OCV5-415 P2). Storage: gemini_oauth_accounts (0307).
@@ -13,10 +14,14 @@
  */
 import type { Pool, PoolClient } from 'pg'
 import { type Dispatcher, request } from 'undici'
-import { sleep as kernelSleep } from '@openclaude/kernel'
 import { decryptToBuffer, encrypt } from '../crypto/aead.js'
 import { loadKmsKey, zeroBuffer } from '../crypto/keys.js'
 import { getPool } from '../db/index.js'
+import {
+  type AntigravityEgressDispatcher,
+  AntigravityEgressError,
+  resolveAntigravityAccountEgressDispatcher,
+} from './antigravityEgress.js'
 import { directEgressDispatcher } from './egressDispatcher.js'
 
 export const ANTIGRAVITY_OAUTH_CLIENT_ID =
@@ -74,6 +79,10 @@ export interface AntigravityOAuthDeps {
   clientSecret: string
   requestFn?: typeof request
   dispatcher?: Dispatcher
+  accountId?: bigint | string
+  resolveDispatcher?: (
+    accountId: bigint | string,
+  ) => Promise<Pick<AntigravityEgressDispatcher, 'dispatcher'>>
   now?: () => number
   /** Max attempts for idempotent refresh_token grants (default 3). */
   maxAttempts?: number
@@ -84,6 +93,7 @@ export interface AntigravityOAuthDeps {
 }
 
 export function isTransientOAuthRefreshError(err: unknown): boolean {
+  if (err instanceof AntigravityEgressError) return false
   if (err instanceof AntigravityOAuthError) {
     if (err.authInvalid) return false
     return err.statusCode === 408 || err.statusCode === 429 || err.statusCode >= 500
@@ -193,8 +203,22 @@ export async function refreshAntigravityGrant(
   refreshToken: string,
   scopes?: readonly string[],
 ): Promise<AntigravityTokenGrant> {
-  const maxAttempts = Math.max(1, Math.floor(deps.maxAttempts ?? DEFAULT_REFRESH_MAX_ATTEMPTS))
-  const sleep = deps.sleepFn ?? defaultSleep
+  const effectiveDeps: AntigravityOAuthDeps =
+    deps.dispatcher || deps.accountId === undefined
+      ? deps
+      : {
+          ...deps,
+          dispatcher: (
+            await (deps.resolveDispatcher ?? resolveAntigravityAccountEgressDispatcher)(
+              deps.accountId,
+            )
+          ).dispatcher,
+        }
+  const maxAttempts = Math.max(
+    1,
+    Math.floor(effectiveDeps.maxAttempts ?? DEFAULT_REFRESH_MAX_ATTEMPTS),
+  )
+  const sleep = effectiveDeps.sleepFn ?? defaultSleep
   const form: Record<string, string> = {
     grant_type: 'refresh_token',
     refresh_token: refreshToken,
@@ -203,7 +227,7 @@ export async function refreshAntigravityGrant(
   let lastErr: unknown
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      return await postToken(deps, form)
+      return await postToken(effectiveDeps, form)
     } catch (err) {
       lastErr = err
       if (attempt >= maxAttempts || !isTransientOAuthRefreshError(err)) {
@@ -213,6 +237,15 @@ export async function refreshAntigravityGrant(
     }
   }
   throw lastErr
+}
+
+export async function refreshAntigravityToken(
+  accountId: bigint | string,
+  refreshToken: string,
+  deps: AntigravityOAuthDeps,
+  scopes?: readonly string[],
+): Promise<AntigravityTokenGrant> {
+  return refreshAntigravityGrant({ ...deps, accountId }, refreshToken, scopes)
 }
 
 /** Google account email for an access token (userinfo scope). */
@@ -348,7 +381,22 @@ export async function getFreshAntigravityAccessToken(
     refresh = decryptToBuffer(row.refresh_token_enc, row.refresh_token_nonce, key)
     let grant: AntigravityTokenGrant
     try {
-      grant = await refreshAntigravityGrant(deps, refresh.toString('utf8'))
+      const resolvedDispatcher =
+        deps.dispatcher ??
+        (
+          await (
+            deps.resolveDispatcher ??
+            ((id: bigint | string) =>
+              resolveAntigravityAccountEgressDispatcher(id, {
+                queryFn: (text, params) => client.query(text, params as unknown[]),
+                keyFn: () => Buffer.from(key),
+              }))
+          )(accountId)
+        ).dispatcher
+      grant = await refreshAntigravityGrant(
+        { ...deps, dispatcher: resolvedDispatcher },
+        refresh.toString('utf8'),
+      )
     } catch (err) {
       if (err instanceof AntigravityOAuthError && err.authInvalid && deps.onAuthFailure) {
         await client.query('ROLLBACK').catch(() => {})
@@ -425,8 +473,21 @@ export async function mintAntigravityLimitedToken(
     refresh = decryptToBuffer(row.refresh_token_enc, row.refresh_token_nonce, key)
     let grant: AntigravityTokenGrant
     try {
+      const resolvedDispatcher =
+        deps.dispatcher ??
+        (
+          await (
+            deps.resolveDispatcher ??
+            ((id: bigint | string) =>
+              resolveAntigravityAccountEgressDispatcher(id, {
+                queryFn: (text, params) =>
+                  (deps.pool ?? getPool()).query(text, params as unknown[]),
+                keyFn: () => Buffer.from(key),
+              }))
+          )(accountId)
+        ).dispatcher
       grant = await refreshAntigravityGrant(
-        deps,
+        { ...deps, dispatcher: resolvedDispatcher },
         refresh.toString('utf8'),
         ANTIGRAVITY_LIMITED_SCOPES,
       )
