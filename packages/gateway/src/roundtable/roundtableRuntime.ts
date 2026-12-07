@@ -655,6 +655,9 @@ export class RoundtableSession {
 
     if (this.round === 0) {
       this.cycle = 1
+      // Phase 0 was paused before blind Round 1; resuming enters open cross-exam
+      // where posts are immediately visible, so Round 1 must not stay marked blind.
+      this.blindOpeningRevealed = true
     } else {
       this.cycle += 1
     }
@@ -787,7 +790,7 @@ export class RoundtableSession {
       concludingNote: note ?? '',
     })
     const outcome = await this.finalizeConcluded(judgeRes.verdict, note)
-    this.callbacks.onControlConcluded?.(outcome, this.buildSnapshot())
+    await this.callbacks.onControlConcluded?.(outcome, this.buildSnapshot())
     return {
       ok: true,
       action: 'conclude',
