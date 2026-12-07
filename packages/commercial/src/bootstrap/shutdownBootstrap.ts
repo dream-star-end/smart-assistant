@@ -8,6 +8,7 @@ import type { Server as HttpsServer } from "node:https";
 import type IORedis from "ioredis";
 import { shutdownDurableMetricRollups } from "../admin/durableMetricRollups.js";
 import { markGatewayShutdownEvidence } from "../billing/finalizeJournalReconciler.js";
+import { shutdownModelCatalogRuntime } from "../billing/modelCatalogRuntime.js";
 import { getImagePromoteScheduler } from "../compute-pool/imagePromote.js";
 import { closePool, getPool } from "../db/index.js";
 import { closeModelCatalogAdminPool } from "../db/modelCatalogAdmin.js";
@@ -162,6 +163,7 @@ export function createCommercialShutdown(handles: CommercialShutdownHandles): ()
     try { handles.disposePendingDecisions?.(); } catch { /* ignore */ }
     handles.clearGatewayProviders();
     try { await handles.pricing.shutdown(); } catch { /* ignore */ }
+    try { await shutdownModelCatalogRuntime(); } catch { /* ignore */ }
     try { await handles.redis.quit(); } catch { /* ignore */ }
     await closeModelCatalogAdminPool();
     try { await shutdownDurableMetricRollups(); } catch { /* best-effort */ }

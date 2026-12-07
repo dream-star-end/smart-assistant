@@ -42,6 +42,7 @@ import {
   authorityKeyringProvider,
   getModelCatalogCache,
   isModelAuthorityEnforced,
+  shutdownModelCatalogRuntime,
 } from "../billing/modelCatalogRuntime.js";
 import { releasePreCheck, wrapIoredisForPreCheck } from "../billing/preCheck.js";
 import { settleBoxReplayBeforeDelivery } from "../billing/boxBillingRecovery.js";
@@ -1046,6 +1047,7 @@ export async function startEgress(): Promise<void> {
     server.close(() => {
       void (async () => {
         try { await costSink.flush(); } finally {
+          try { await shutdownModelCatalogRuntime(); } catch { /* best-effort */ }
           try { await shutdownDurableMetricRollups(); } catch { /* best-effort */ }
           process.exit(0);
         }
