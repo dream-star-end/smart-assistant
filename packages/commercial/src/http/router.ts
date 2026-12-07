@@ -290,16 +290,18 @@ import {
 } from './adminStats.js'
 import { handleAgentCancel, handleAgentOpen, handleAgentStatus, handleWorkspacePrepare } from './agent.js'
 import { dispatchPluginsRoute } from './plugins.js'
-// V3 CC 外接 plan Phase 4(2026-05-18):用户自管 CC API key 的管理面 endpoints。
+// V3 CC 外接 plan Phase 4(2026-05-18) + OCV5-1117 Developer API 管理面 endpoints。
 import {
   handleCreateMyApiKey,
   handleGetMyApiKeyUsage,
   handleListMyApiKeyUsageRecent,
   handleListMyApiKeyMessages,
   handleListMyApiKeys,
+  handleListMyDeveloperApiModels,
   handleRevokeMyApiKey,
   handleUpdateMyApiKey,
 } from './apiKeyAdmin.js'
+import { redactApiKeyFromUrl } from './proxy/externalGateway/headerSanitizer.js'
 import { getBearerToken, getSessionCookieToken } from './authHelpers.js'
 import { handleGetPublicChangelog } from './changelog.js'
 import { handleClientErrorReport } from './clientErrors.js'
@@ -826,6 +828,7 @@ export function buildCommercialRoutes(deps: CommercialHttpDeps): Route[] {
     // exact path 注册在 prefix 之前(matchRoute exact-first),`/usage` 不会被 prefix 吞。
     { method: 'GET', path: '/api/me/api-keys', handler: handleListMyApiKeys },
     { method: 'POST', path: '/api/me/api-keys', handler: handleCreateMyApiKey },
+    { method: 'GET', path: '/api/me/api-keys/models', handler: handleListMyDeveloperApiModels },
     { method: 'GET', path: '/api/me/api-keys/usage', handler: handleGetMyApiKeyUsage },
     //   GET    /api/me/api-keys/usage/recent → 最近明细游标分页(admin;window / key_id / before / limit)
     //   注册在 `/usage` 之后,两者同为 exact path,互不吞噬。
@@ -1808,12 +1811,12 @@ export const COMMERCIAL_ROUTE_PREFIXES: readonly string[] = [
     '/api/tutorials',
     '/api/tutorial-blobs',
     '/api/tutorial-embeds',
-    // V3 CC 外接 plan Phase 3(2026-05-18)— public-facing
-    // `POST /api/anthropic/v1/messages`。必须列在这里,让:
-    //   - maintenance gate(L802 起)能把维护期请求统一 503;
-    //   - 末尾 isOurs 兜底命中,无 route 命中时返 404 而非 fall through 给 gateway。
-    // 实际 dispatch 由 pre-route adapter 处理(见下方 `CC 外接 endpoint` 块)。
+    // V3 CC 外接 plan Phase 3(2026-05-18) + OCV5-1117 统一 3 协议 Developer API 网关。
+    // 必须列在这里,让 maintenance gate 能把维护期请求统一 503,且 isOurs 兜底命中。
     '/api/anthropic/',
+    '/api/v1/',
+    '/api/v1beta/',
+    '/api/gemini/',
     '/api/desktop',
     // Office 零轮次缓存预览(精确覆盖 /api/file/office-preview 及 /page 子路径，不影响 /api/file)。
     '/api/file/office-preview',
@@ -1840,6 +1843,9 @@ export const COMMERCIAL_PRE_ROUTE_PATHS: readonly {
   { path: '/api/anthropic/v1/messages/count_tokens', kind: 'exact', requiresPrefix: true },
   { path: '/api/anthropic/v1/models', kind: 'exact', requiresPrefix: true },
   { path: '/api/anthropic/v1/usage', kind: 'exact', requiresPrefix: true },
+  { path: '/api/v1/', kind: 'prefix', requiresPrefix: true },
+  { path: '/api/v1beta/', kind: 'prefix', requiresPrefix: true },
+  { path: '/api/gemini/', kind: 'prefix', requiresPrefix: true },
   { path: '/api/file', kind: 'prefix', requiresPrefix: false },
   { path: '/api/media/', kind: 'prefix', requiresPrefix: false },
   { path: '/api/sessions/:id/swarm/command', kind: 'exact', requiresPrefix: false },
@@ -1856,7 +1862,7 @@ export function sanitizeCommercialLogPath(pathname: string): string {
   if (pathname === '/api/site-invites' || pathname.startsWith('/api/site-invites/')) {
     return '/api/site-invites/:token'
   }
-  return pathname
+  return redactApiKeyFromUrl(pathname)
 }
 
 export function createCommercialHandler(
@@ -1967,6 +1973,56 @@ export function createCommercialHandler(
     // 「用量查询」脚本用)。两者鉴权都走与 /v1/messages 同一条 API key 链(见
     // http/proxy/externalModels.ts / externalUsage.ts),不做 UA 门控。装配失败语义与
     // messages 一致:未注入 → 503 EXTERNAL_PROXY_UNAVAILABLE。
+    // ── Unified 3-protocol external Developer API gateway (OCV5-1117) ────
+    const isUnifiedDevApiPath =
+      path.startsWith('/api/v1/') ||
+      path.startsWith('/api/v1beta/') ||
+      path.startsWith('/api/gemini/')
+    const isAnthropicExternalPath = path.startsWith('/api/anthropic/')
+    if (deps.externalDeveloperApi && (isUnifiedDevApiPath || isAnthropicExternalPath)) {
+      setSecurityHeaders(res)
+      const requestId = ensureRequestId(req)
+      res.setHeader(REQUEST_ID_HEADER, requestId)
+      const devApiLog = (options.logger ?? rootLogger.child({ subsys: 'commercial' })).child({
+        requestId,
+        route: '__external_devapi__',
+        method,
+        path: safeLogPath,
+        clientIp: clientIpOf(req),
+      })
+      req.headers[REQUEST_ID_HEADER] = requestId
+      try {
+        await deps.externalDeveloperApi(req, res)
+      } catch (err) {
+        handleError(err, res, requestId, devApiLog)
+      }
+      incrGatewayRequest('__external_devapi__', method, res.statusCode)
+      return true
+    }
+
+    if (isUnifiedDevApiPath) {
+      setSecurityHeaders(res)
+      const requestId = ensureRequestId(req)
+      res.setHeader(REQUEST_ID_HEADER, requestId)
+      const devApiLog = (options.logger ?? rootLogger.child({ subsys: 'commercial' })).child({
+        requestId,
+        route: '__external_devapi__',
+        method,
+        path: safeLogPath,
+        clientIp: clientIpOf(req),
+      })
+      devApiLog.error('external_developer_api_not_assembled')
+      sendError(
+        res,
+        503,
+        'EXTERNAL_PROXY_UNAVAILABLE',
+        'external api key endpoint not available',
+        requestId,
+      )
+      incrGatewayRequest('__external_devapi__', method, res.statusCode)
+      return true
+    }
+
     const externalReadOnly =
       path === '/api/anthropic/v1/models'
         ? { route: '__cc_external_models__', handler: deps.externalApiKeyModels }

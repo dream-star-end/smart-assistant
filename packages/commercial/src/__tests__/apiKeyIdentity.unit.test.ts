@@ -62,6 +62,9 @@ function makeRow(opts: Partial<ApiKeyRow> & { secretHex?: string } = {}): ApiKey
     disabledAt: opts.disabledAt ?? null,
     creditLimit: opts.creditLimit ?? null,
     spentCredits: opts.spentCredits ?? 0n,
+    expiresAt: opts.expiresAt ?? null,
+    allowedModels: opts.allowedModels ?? null,
+    rpmLimit: opts.rpmLimit ?? null,
   };
 }
 
@@ -227,6 +230,7 @@ describe("apiKeyIdentity.resolve — §3.5 UA 入站门控(2026-05-19 加)", () 
         role: "admin",
         grantedModelIds: new Set(),
       }),
+      enforceUserAgent: true,
       logger,
     });
   }
@@ -420,9 +424,84 @@ describe("apiKeyIdentity.resolve — 成功路径返 containerId=null + bump las
       loadUserModelAuthz: async () => ({ role: "admin", grantedModelIds: new Set() }),
     });
     const identity = await strat.resolve(reqWith("Bearer oc-cc.abcd1234." + secret), CTX);
-    assert.deepStrictEqual(identity.apiKey, { id: 7n, creditLimit: 5000n, spentCredits: 1234n });
+    assert.deepStrictEqual(identity.apiKey, {
+      id: 7n,
+      keyPrefix: "abcd1234",
+      creditLimit: 5000n,
+      spentCredits: 1234n,
+      expiresAt: null,
+      allowedModels: null,
+      rpmLimit: null,
+    });
     assert.ok(!("keyHash" in (identity as unknown as Record<string, unknown>)));
     assert.ok(!("keyHash" in (identity.apiKey as unknown as Record<string, unknown>)));
+  });
+
+  test("OCV5-1117: default enforceUserAgent=false accepts curl/SDK UAs, sk-oc prefix, x-goog-api-key, ?key=, expiresAt, and public policy", async () => {
+    const secret = "deadbeef".repeat(6);
+    const future = new Date(Date.now() + 60_000);
+    const spy = makeRepoSpy(
+      makeRow({
+        id: 9n,
+        userId: 300n,
+        secretHex: secret,
+        expiresAt: future,
+        allowedModels: ["gpt-6.2-astra"],
+        rpmLimit: 30,
+      }),
+    );
+    const stratPublic = makeApiKeyIdentityStrategy({
+      repo: spy.repo,
+      pricing: FAKE_PRICING,
+      loadUserModelAuthz: async () => ({ role: "user", grantedModelIds: new Set() }),
+      isDeveloperApiPublic: () => true,
+    });
+
+    // sk-oc via Authorization with curl UA + non-admin user → allowed when public
+    const id1 = await stratPublic.resolve(
+      reqWith(`Bearer sk-oc.abcd1234.${secret}`, "curl/8.4.0"),
+      CTX,
+    );
+    assert.equal(id1.uid, 300n);
+    assert.deepStrictEqual(id1.apiKey?.allowedModels, ["gpt-6.2-astra"]);
+    assert.equal(id1.apiKey?.rpmLimit, 30);
+
+    // x-goog-api-key header
+    const id2 = await stratPublic.resolve(
+      { headers: { "x-goog-api-key": `sk-oc.abcd1234.${secret}` } } as unknown as IncomingMessage,
+      CTX,
+    );
+    assert.equal(id2.uid, 300n);
+
+    // ?key= query param
+    const id3 = await stratPublic.resolve(
+      {
+        url: `/api/v1beta/models/gemini-4-neon:generateContent?key=sk-oc.abcd1234.${secret}`,
+        headers: {},
+      } as unknown as IncomingMessage,
+      CTX,
+    );
+    assert.equal(id3.uid, 300n);
+
+    // Expired key → API_KEY_EXPIRED
+    const expiredSpy = makeRepoSpy(
+      makeRow({
+        id: 10n,
+        secretHex: secret,
+        expiresAt: new Date(1_000),
+      }),
+    );
+    const stratExpired = makeApiKeyIdentityStrategy({
+      repo: expiredSpy.repo,
+      pricing: FAKE_PRICING,
+      loadUserModelAuthz: async () => ({ role: "admin", grantedModelIds: new Set() }),
+      isDeveloperApiPublic: () => true,
+      now: () => 2_000,
+    });
+    await assert.rejects(
+      stratExpired.resolve(reqWith(`Bearer sk-oc.abcd1234.${secret}`, "curl/8.4.0"), CTX),
+      (err: unknown) => err instanceof IdentityError && err.code === "API_KEY_EXPIRED",
+    );
   });
 
   test("0277:disabled_at 非空 → IdentityError API_KEY_DISABLED(对外仍 401 同型),不 bump", async () => {

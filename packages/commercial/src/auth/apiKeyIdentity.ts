@@ -46,6 +46,7 @@ import {
   authorizeProxyIdentity,
 } from "./proxyIdentity.js";
 import { type ApiKeyRepo, hashApiKeySecret } from "./apiKeyRepo.js";
+import { isDeveloperApiPublic } from "./developerApiPolicy.js";
 import type { PricingCache } from "../billing/pricing.js";
 import type { Logger } from "../logging/logger.js";
 import type { UserModelAuthzLoader } from "./userModelAuthz.js";
@@ -70,133 +71,125 @@ export interface ApiKeyIdentityStrategyDeps {
    */
   logger?: Pick<Logger, "warn">;
   /**
-   * **测试 seam**:覆写当前时间戳源,用于验证 5min 节流逻辑而不真睡 5 分钟。
+   * **测试 seam**:覆写当前时间戳源,用于验证 5min 节流逻辑与 expiresAt 检查。
    * Production 不传,默认 `() => Date.now()`。
    */
   now?: () => number;
+  /**
+   * OCV5-1117: 是否对普通已登录用户开放 Developer API。
+   * 未传时走 `isDeveloperApiPublic()`（selfhost 默认 true，commercial 默认 false，env 可覆盖）。
+   */
+  isDeveloperApiPublic?: () => boolean;
+  /**
+   * 是否执行 legacy `^claude-cli/` UA 门控。OCV5-1117 起默认 false（开放所有标准 SDK / CLI / curl）。
+   */
+  enforceUserAgent?: boolean;
 }
 
 /**
- * 解析 `oc-cc.<prefix>.<secret>` token。
+ * 解析 `sk-oc.<prefix>.<secret>` 或历史 `oc-cc.<prefix>.<secret>` token。
  *
  * 严格语法:
- *   - 可选 `Bearer ` 前缀(strategy 不强制 header parser 帮忙剥)
- *   - `oc-cc.` 常量
+ *   - 可选 `Bearer ` 前缀(大小写不敏感)
+ *   - `sk-oc.` 或 legacy `oc-cc.` 前缀
  *   - prefix = 8 字符 lowercase base36 `[0-9a-z]{8}`
  *   - secret = 48 hex 字符(24 字节 raw,熵 192-bit)
- *
- * **不**抽共用 helper 与容器 `parseContainerToken` 合并 — 它们只是形态相似,
- * regex / 错误码 / 返回 shape 全不同,抽出来会过早抽象(Codex Phase 2 PASS)。
  */
 function parseApiKeyToken(raw: string | undefined): {
   keyPrefix: string;
   secretHex: string;
 } {
   if (typeof raw !== "string" || raw.length === 0) {
-    throw new IdentityError("MISSING_API_KEY", "missing bearer token");
+    throw new IdentityError("MISSING_API_KEY", "missing api key");
   }
-  const trimmed = raw.startsWith("Bearer ") ? raw.slice(7).trim() : raw.trim();
-  // 有头但 token 为空("Bearer " 或纯空白)语义上仍是 missing,不是格式错误。
-  // 跟开头的 raw.length === 0 三分法一致(Codex Phase 2 code-review MINOR 采纳)。
+  const s = raw.trim();
+  const trimmed = /^Bearer(?:\s+|$)/i.test(s) ? s.slice(6).trim() : s;
   if (trimmed.length === 0) {
-    throw new IdentityError("MISSING_API_KEY", "missing bearer token");
+    throw new IdentityError("MISSING_API_KEY", "missing api key");
   }
-  const m = /^oc-cc\.([0-9a-z]{8})\.([0-9a-f]{48})$/.exec(trimmed);
+  const m = /^(?:sk-oc|oc-cc)\.([0-9a-z]{8})\.([0-9a-f]{48})$/.exec(trimmed);
   if (!m) {
     throw new IdentityError(
       "BAD_API_KEY_FORMAT",
-      "token does not match oc-cc.<prefix>.<secret>",
+      "token does not match sk-oc.<prefix>.<secret> or oc-cc.<prefix>.<secret>",
     );
   }
   return { keyPrefix: m[1]!, secretHex: m[2]! };
 }
 
-/** 只看"像不像本站 key"的宽松形态判断,用于两个凭据头之间的择优,不替代严格 parse。 */
-const OC_CC_SHAPE_RE = /^(?:Bearer\s+)?oc-cc\./i;
+/** 只看"像不像本站 key"的宽松形态判断,用于多凭据载体之间的择优,不替代严格 parse。 */
+const OC_KEY_SHAPE_RE = /^(?:Bearer\s+)?(?:sk-oc|oc-cc)\./i;
+
+function extractQueryKey(reqUrl: string | undefined): string | undefined {
+  if (!reqUrl || !reqUrl.includes("?")) return undefined;
+  try {
+    const u = new URL(reqUrl, "http://x.invalid");
+    const k = u.searchParams.get("key");
+    return k && k.trim().length > 0 ? k.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
- * 从入站请求取 API key 凭据串。两个头都接受(2026-09-07):
- *   - `Authorization: Bearer oc-cc.…` — Claude Code 的 `ANTHROPIC_AUTH_TOKEN` 形态;
- *   - `x-api-key: oc-cc.…`           — Anthropic SDK / Claude Code 的 `ANTHROPIC_API_KEY`
- *     形态,也是 CC Switch「自定义供应商」文档示例的默认写法,以及它「获取模型」
- *     对 anthropic 格式供应商发 `/v1/models` 时用的头。
+ * 从入站请求提取 API key 凭据串，支持 4 种标准载体（绝不记录明文 key）：
+ *   1. `Authorization: Bearer <key>` — OpenAI / Anthropic SDK
+ *   2. `x-api-key: <key>`            — Anthropic SDK / Claude Code
+ *   3. `x-goog-api-key: <key>`       — Google Gemini SDK
+ *   4. `?key=<key>` query 参数       — Google Gemini REST 约定
  *
- * 两头同时存在时(2026-09-08):Claude Code 在 `ANTHROPIC_AUTH_TOKEN` 与
- * `ANTHROPIC_API_KEY` 同时设置时会**两头都发**(SDK 用 apiKey 填 x-api-key,
- * `configureApiKeyHeaders` 再把 AUTH_TOKEN 塞进 Authorization),用户机器上残留的
- * 别家 `sk-ant-*` / 本站旧 key 会与新 key 同车抵达。固定"Authorization 优先"会让
- * 一半这类场景莫名 401。规则:**哪一头形似本站 key(`oc-cc.` 前缀)就用哪一头**,
- * 都像 / 都不像时仍 Authorization 优先(anti-enum:后续 parse/hash 失败统一 401)。
- * 两头都没有 → 交给 parseApiKeyToken 抛 MISSING_API_KEY。
+ * 多载体同时存在时，优先选择形态匹配 `/^(?:Bearer\s+)?(?:sk-oc|oc-cc)\./i` 的凭据；
+ * 都匹配或都不匹配时按上述顺序取首个非空项。
  */
 export function apiKeyCredentialFromHeaders(req: IncomingMessage): string | undefined {
-  const authRaw = req.headers.authorization;
-  const xRaw = req.headers["x-api-key"];
-  const auth = typeof authRaw === "string" && authRaw.trim().length > 0 ? authRaw : undefined;
-  const xApiKey = typeof xRaw === "string" && xRaw.trim().length > 0 ? xRaw : undefined;
-  if (auth !== undefined && xApiKey !== undefined) {
-    const authLooksOurs = OC_CC_SHAPE_RE.test(auth.trim());
-    const xLooksOurs = OC_CC_SHAPE_RE.test(xApiKey.trim());
-    if (xLooksOurs && !authLooksOurs) return xApiKey;
-    return auth;
+  const candidates: string[] = [];
+  const pushStr = (raw: string | string[] | undefined): void => {
+    const val = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof val === "string" && val.trim().length > 0) {
+      candidates.push(val);
+    }
+  };
+  pushStr(req.headers.authorization);
+  pushStr(req.headers["x-api-key"]);
+  pushStr(req.headers["x-goog-api-key"]);
+  const queryKey = extractQueryKey(req.url);
+  if (queryKey !== undefined) {
+    candidates.push(queryKey);
   }
-  return auth ?? xApiKey;
+  if (candidates.length === 0) return undefined;
+  for (const c of candidates) {
+    if (OC_KEY_SHAPE_RE.test(c.trim())) return c;
+  }
+  return candidates[0];
 }
 
 export interface ResolveApiKeyIdentityOptions {
   /**
-   * 是否执行 `^claude-cli/` UA 入站门控(见 resolve 内注释)。
-   * `/v1/messages` 路径恒 true;`GET /v1/models` 传 false —— CC Switch 等桌面工具
-   * 拉模型列表用的是自己的 HTTP 客户端,列表接口只读且不产生上游调用 / 账务,
-   * 没有 UA 门控要保护的东西。
+   * 是否执行 legacy `^claude-cli/` UA 入站门控。OCV5-1117 起默认 false。
    */
-  enforceUserAgent: boolean;
+  enforceUserAgent?: boolean;
+  /** 可选时间戳源覆写（测试用）。 */
+  now?: () => number;
 }
 
 /**
- * 解析一条携带 `oc-cc.*` key 的请求 → ProxyIdentity。strategy.resolve 与
- * `GET /api/anthropic/v1/models` 共用这一条链,保证两处对"什么 key 能用"的判定
- * (格式 / 存在 / 撤销 / secret / 禁用 / admin gate)不分裂。
+ * 解析一条携带 `sk-oc.*` / `oc-cc.*` key 的请求 → ProxyIdentity。
  *
  * 失败一律 throw IdentityError(handler 统一 401 通用文案,防枚举)。
- * `bumpLastUsed` 由 strategy 闭包提供(持 LRU 节流状态);models 端点传 no-op ——
- * 列表查询不算"使用"。
  */
 export async function resolveApiKeyIdentity(
-  deps: Pick<ApiKeyIdentityStrategyDeps, "repo" | "loadUserModelAuthz" | "logger">,
+  deps: Pick<
+    ApiKeyIdentityStrategyDeps,
+    "repo" | "loadUserModelAuthz" | "logger" | "now" | "isDeveloperApiPublic"
+  >,
   req: IncomingMessage,
-  opts: ResolveApiKeyIdentityOptions,
+  opts: ResolveApiKeyIdentityOptions = {},
   bumpLastUsed: (keyId: bigint) => void = () => {},
 ): Promise<ProxyIdentity> {
-  // === CC 外接 UA 入站门控(plan §3.5,2026-05-19 加)===
-  //
-  // 只放行 `claude-cli/*` UA。其他客户端(curl / postman / 第三方 SDK)拒。
-  // **仅"误用门控",非安全检查** — UA 客户端可伪造,真要绕过 `curl
-  // --user-agent claude-cli/x.y.z` 一行即可。目的:
-  //   1) 抬高滥用门槛(防误用 + 防 key 泄露后被脚本利用)
-  //   2) 让上游 Anthropic 看到的入站流量形态尽量贴近"原生 CC CLI",
-  //      配合 commercial proxy 已有的 device_id pin / OAuth pool 反风控
-  //
-  // **anti-enumeration**:UA 不对 → 同一 `API_KEY_INVALID` / 401 错误码,
-  // 与 unknown/revoked/secret-mismatch/non-admin 共享同 message。
-  // 攻击者无法靠错误码区分"UA 错"和"key 错",server log 内部用 reason
-  // 字段区分给运维 grep。
-  //
-  // **放在 token parse 之前**:UA 检查不依赖任何 user 数据,前置省一次
-  // DB hash 查询。timing-analysis 上 UA 检查比 DB lookup 快得多,但攻击者
-  // 想做 timing 区分必须先持合法 UA + 合法 key,这点信息无价值。
-  //
-  // **prefix match**:CCB / 官方 CC CLI 共用 `getUserAgent()`,生成
-  // `claude-cli/<VERSION> (<USER_TYPE>, <ENTRYPOINT>, ...)`,所以
-  // `^claude-cli/` 覆盖 ant/external/firstParty + cli/vscode/sdk +
-  // workload 后缀所有合法变体。不卡版本号 — 用户 CC 版本不一定跟我们
-  // 同步,卡版本会误伤。不 trim — raw header prefix match 更干净,
-  // 防奇怪前导空白被放行(Codex Phase 7 plan-review NIT 采纳)。
-  if (opts.enforceUserAgent) {
+  if (opts.enforceUserAgent === true) {
     const uaRaw = req.headers["user-agent"];
     const ua = typeof uaRaw === "string" ? uaRaw : "";
     if (!/^claude-cli\//i.test(ua)) {
-      // server log 标 reason 字段给运维区分;client 看到的仍是统一 401。
       deps.logger?.warn("api_key_ua_gate_blocked", {
         reason: "ua_mismatch",
         uaPreview: ua.slice(0, 80),
@@ -207,14 +200,11 @@ export async function resolveApiKeyIdentity(
       );
     }
   }
-  // === /UA 入站门控 ===
 
   const { keyPrefix, secretHex } = parseApiKeyToken(apiKeyCredentialFromHeaders(req));
 
   const row = await deps.repo.findByPrefix(keyPrefix);
   if (!row) {
-    // findByPrefix 已经过滤 revoked_at IS NULL(Phase 1 unit lock),
-    // null = "prefix 不存在" OR "已撤销" — 合并成同一错误码防 enumeration。
     throw new IdentityError(
       "API_KEY_INVALID",
       `unknown or revoked api key prefix=${keyPrefix}`,
@@ -222,8 +212,6 @@ export async function resolveApiKeyIdentity(
   }
 
   const candidate = hashApiKeySecret(secretHex);
-  // 显式长度判 + 短路:`timingSafeEqual` 长度不一致会抛 RangeError。
-  // 两侧理论上永远 = 32 字节(SHA-256 输出),长度判是 belt-and-suspenders。
   if (
     candidate.length !== row.keyHash.length ||
     !timingSafeEqual(candidate, row.keyHash)
@@ -234,8 +222,6 @@ export async function resolveApiKeyIdentity(
     );
   }
 
-  // 0277 临时禁用:secret 已验对但 owner 主动停用。对外仍 401 同型(防枚举);
-  // **不** bump last_used_at —— 禁用期间的尝试不算 "使用"。
   if (row.disabledAt !== null) {
     throw new IdentityError(
       "API_KEY_DISABLED",
@@ -243,44 +229,41 @@ export async function resolveApiKeyIdentity(
     );
   }
 
-  // Bump last_used_at,fire-and-forget + 5min 节流。
-  //
-  // **顺序说明**:bump 在 admin gate 之前。秘密已经验对 → 这是一次"持有真实 key
-  // 的使用尝试",非随机探测;让 ops 能从 last_used_at 看到有非 admin 在尝试用
-  // (Codex Phase 6 plan-review 同意)。
-  // unknown/revoked/secret-mismatch 路径在更前面已 throw,绝不触发 bump
-  // (apiKeyIdentity.unit.test 锁住:findByPrefix=null 不 bump、secret 错不 bump)。
-  bumpLastUsed(row.id);
-
-  // === Phase 6 admin-only rollout gate(Layer 2,见 plan §3.4)===
-  //
-  // fetch authz 校验 role。**临时门控**:首期只允许 admin 用 CC 外接 endpoint,
-  // 即使 DB 里残留 user-role 的 key(管理面 Layer 1 应拦,但 SQL 直插 / 历史数据 /
-  // 未来 staff 协助创建仍可能绕过)也兜底拒绝。
-  //
-  // 错误码 `API_KEY_INVALID`:与 unknown/revoked/secret-mismatch 同型,
-  // anti-enumeration 一致。loadUserModelAuthz 自身 throw 不被这里 catch,
-  // 透传给 proxy/index.ts identity 阶段(non-IdentityError 继续抛出)→ 由
-  // commercial router 的统一 handleError 映成 500 INTERNAL,fail-closed。
-  //
-  // **去 gate**:删除以下整块 if 即可,无外部 API 变化。
-  const authz = await deps.loadUserModelAuthz(row.userId);
-  if (authz.role !== "admin") {
+  const nowMs = (opts.now ?? deps.now ?? Date.now)();
+  if (row.expiresAt !== null && row.expiresAt !== undefined && row.expiresAt.getTime() <= nowMs) {
     throw new IdentityError(
-      "API_KEY_INVALID",
-      `non-admin uid=${row.userId} attempted CC external endpoint (admin-only rollout)`,
+      "API_KEY_EXPIRED",
+      `api key id=${row.id} has expired (prefix=${keyPrefix})`,
     );
   }
-  // === /admin gate ===
 
-  // 关键:`containerId: null` — 这是 Phase 0 类型放宽的实际消费点。
-  // ApiKey 路径没有容器维度,journal.container_id 写 SQL NULL,
-  // settle 路径(usage_records / credit_ledger)只按 uid 计费,与容器路径同型。
+  bumpLastUsed(row.id);
+
+  const isPublic = deps.isDeveloperApiPublic
+    ? deps.isDeveloperApiPublic()
+    : isDeveloperApiPublic();
+  if (!isPublic) {
+    const authz = await deps.loadUserModelAuthz(row.userId);
+    if (authz.role !== "admin") {
+      throw new IdentityError(
+        "API_KEY_INVALID",
+        `non-admin uid=${row.userId} attempted developer API endpoint (admin-only gate)`,
+      );
+    }
+  }
+
   return {
     uid: row.userId,
     containerId: null,
-    // 0277:per-key 归因 + 上限预检所需快照(不含任何 secret 材料)。
-    apiKey: { id: row.id, creditLimit: row.creditLimit, spentCredits: row.spentCredits },
+    apiKey: {
+      id: row.id,
+      keyPrefix: row.keyPrefix,
+      creditLimit: row.creditLimit,
+      spentCredits: row.spentCredits,
+      expiresAt: row.expiresAt ?? null,
+      allowedModels: row.allowedModels ?? null,
+      rpmLimit: row.rpmLimit ?? null,
+    },
   };
 }
 
@@ -335,7 +318,12 @@ export function makeApiKeyIdentityStrategy(
       req: IncomingMessage,
       _ctx: { hostUuid: string; boundIp: string },
     ): Promise<ProxyIdentity> {
-      return resolveApiKeyIdentity(deps, req, { enforceUserAgent: true }, bumpLastUsedThrottled);
+      return resolveApiKeyIdentity(
+        deps,
+        req,
+        { enforceUserAgent: deps.enforceUserAgent ?? false, now: nowFn },
+        bumpLastUsedThrottled,
+      );
     },
 
     async authorize(identity, _pricing, model, requiredEpoch) {

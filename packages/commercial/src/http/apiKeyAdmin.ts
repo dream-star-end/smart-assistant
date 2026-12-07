@@ -47,10 +47,13 @@ import { requireAuth, type AuthedUser } from "./auth.js";
 import {
   makePgApiKeyRepo,
   ApiKeyRepoError,
+  type ApiKeyCreateOptions,
   type ApiKeyPatch,
   type ApiKeySummary,
   type CreatedApiKey,
 } from "../auth/apiKeyRepo.js";
+import { isDeveloperApiPublic } from "../auth/developerApiPolicy.js";
+import { apiKeyPoolConfiguredServices } from "../account-pool/apiKeyPool.js";
 import { getPool } from "../db/index.js";
 import {
   getApiKeyUsageReport,
@@ -66,8 +69,20 @@ import {
   AUDIT_LIST_MAX_LIMIT,
   listApiKeyMessageAudit,
 } from "../billing/apiKeyMessageAudit.js";
+import type { ModelCatalogSnapshot } from "../billing/modelCatalog.js";
+import {
+  projectDeveloperApiModels,
+  toPublicDeveloperApiModel,
+} from "./proxy/externalModels.js";
 
-/** list / create / patch 共用的对外形状(0277 三列一并输出;BigInt → 字符串)。 */
+const ALLOWED_AUDIT_PROTOCOLS = new Set([
+  "openai_chat",
+  "openai_responses",
+  "anthropic",
+  "gemini",
+]);
+
+/** list / create / patch 共用的对外形状(0277 + OCV5-1117; BigInt → 字符串)。 */
 function apiKeyToJson(r: ApiKeySummary) {
   return {
     id: r.id.toString(),
@@ -78,6 +93,9 @@ function apiKeyToJson(r: ApiKeySummary) {
     disabled_at: r.disabledAt ? r.disabledAt.toISOString() : null,
     credit_limit: r.creditLimit === null ? null : r.creditLimit.toString(),
     spent_credits: r.spentCredits.toString(),
+    expires_at: r.expiresAt ? r.expiresAt.toISOString() : null,
+    allowed_models: r.allowedModels ?? null,
+    rpm_limit: r.rpmLimit ?? null,
   };
 }
 
@@ -92,33 +110,94 @@ function apiKeyToJson(r: ApiKeySummary) {
 const PG_BIGINT_MAX = 9223372036854775807n;
 
 /**
- * Phase 6 — admin-only rollout gate(Layer 1)。
- *
- * boss 上线决策(plan §3.4):CC 外接管理面首期只对 admin 开放;普通用户暂不允许
- * 创建/查看/撤销 key。Layer 2 在 strategy.resolve 内兜底,即使有非 admin 的 key
- * 残留在 DB 里也无法使用。
- *
- * 错误码 `403 ADMIN_ONLY`:管理面是用户自己的 JWT 认证路径,role 在 token 里
- * 已知,不存在 enumeration 风险 —— 显式 code 让前端能准确提示"暂未对你开放"。
- * 与 strategy 层 anti-enumeration 设计(IdentityError 全部映射 401)在不同
- * 责任层。
- *
- * **未来去 gate**:把此函数 + 3 个调用点一并删除(plan §3.4)。
+ * Developer API 管理面访问门控(OCV5-1117):
+ *   - 当 `isDeveloperApiPublic` 为 true（个人版 selfhost 默认开放或显式配置
+ *     `OC_DEVELOPER_API_PUBLIC=1`）时，所有已登录用户均可用；
+ *   - 否则（商业版默认门控）仅 admin 可用，普通用户返 403 `ADMIN_ONLY`。
  */
-function requireAdmin(user: AuthedUser): void {
+function requireDeveloperApiAccess(user: AuthedUser, deps: CommercialHttpDeps): void {
+  if (isDeveloperApiPublic({ isSelfhost: deps.isSelfhostV5 })) return;
   if (user.role !== "admin") {
     throw new HttpError(
       403,
       "ADMIN_ONLY",
-      "CC external endpoint is currently restricted to admin users",
+      "Developer API is currently restricted to admin users",
     );
   }
+}
+
+function parseCreditLimitField(raw: unknown): bigint | null {
+  if (raw === null) return null;
+  const str =
+    typeof raw === "number" && Number.isSafeInteger(raw)
+      ? String(raw)
+      : typeof raw === "string"
+        ? raw.trim()
+        : "";
+  if (!/^[1-9][0-9]{0,19}$/.test(str) || BigInt(str) > PG_BIGINT_MAX) {
+    throw new HttpError(400, "INVALID_LIMIT", "credit_limit must be a positive integer or null");
+  }
+  return BigInt(str);
+}
+
+function parseExpiresAtField(raw: unknown, opts: { requireFuture: boolean }): Date | null {
+  if (raw === null) return null;
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    throw new HttpError(400, "INVALID_EXPIRES_AT", "expires_at must be an ISO datetime string or null");
+  }
+  const d = new Date(raw.trim());
+  if (Number.isNaN(d.getTime())) {
+    throw new HttpError(400, "INVALID_EXPIRES_AT", "expires_at must be a valid ISO datetime string");
+  }
+  if (opts.requireFuture && d.getTime() <= Date.now()) {
+    throw new HttpError(400, "INVALID_EXPIRES_AT", "expires_at must be in the future");
+  }
+  return d;
+}
+
+function parseAllowedModelsField(raw: unknown): string[] | null {
+  if (raw === null) return null;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) {
+    throw new HttpError(
+      400,
+      "INVALID_ALLOWED_MODELS",
+      "allowed_models must be null or a non-empty array of 1..100 model IDs",
+    );
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      throw new HttpError(400, "INVALID_ALLOWED_MODELS", "allowed_models entries must be strings");
+    }
+    const trimmed = item.trim();
+    if (trimmed.length === 0 || trimmed.length > 120) {
+      throw new HttpError(
+        400,
+        "INVALID_ALLOWED_MODELS",
+        "allowed_models entries must be 1..120 chars",
+      );
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+function parseRpmLimitField(raw: unknown): number | null {
+  if (raw === null) return null;
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > 10_000) {
+    throw new HttpError(400, "INVALID_RPM_LIMIT", "rpm_limit must be an integer between 1 and 10000 or null");
+  }
+  return raw;
 }
 
 /** ────────────────────────────────────────────────────────────────────────
  * GET /api/me/api-keys
  *
- * 返当前 JWT user 所有未撤销 key 的元信息;字段限定为 prefix/label/timestamp。
+ * 返当前 JWT user 所有未撤销 key 的元信息;字段限定为 prefix/label/timestamp/策略。
  * **没有任何**与 secret 或 keyHash 相关的字段 —— invariant #1 的 HTTP 层落锁。
  * ──────────────────────────────────────────────────────────────────────── */
 export async function handleListMyApiKeys(
@@ -128,19 +207,16 @@ export async function handleListMyApiKeys(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   const user = await requireAuth(req, deps.jwtSecret);
-  requireAdmin(user);
+  requireDeveloperApiAccess(user, deps);
   const repo = makePgApiKeyRepo(getPool());
   const rows = await repo.list(BigInt(user.id));
-  // 注意 BigInt 不能直接 JSON.stringify;统一 → string。
-  // ApiKeySummary 类型本身没有 keyHash,这里映射出的对象天然不可能漏掉 secret。
   sendJson(res, 200, { keys: rows.map(apiKeyToJson) });
 }
 
 /** ────────────────────────────────────────────────────────────────────────
- * POST /api/me/api-keys { label }
+ * POST /api/me/api-keys { label, credit_limit?, expires_at?, allowed_models?, rpm_limit? }
  *
- * 创建新 key,**返完整明文 `oc-cc.<prefix>.<secret>` 一次**(后续无法再查)。
- * label trim 后须满足 1..80 字符(repo 层 CHECK);超长/空白由 repo 抛 LABEL_INVALID。
+ * 创建新 key,**返完整明文 `sk-oc.<prefix>.<secret>` 一次**(后续无法再查)。
  * ──────────────────────────────────────────────────────────────────────── */
 export async function handleCreateMyApiKey(
   req: IncomingMessage,
@@ -149,29 +225,57 @@ export async function handleCreateMyApiKey(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   const user = await requireAuth(req, deps.jwtSecret);
-  requireAdmin(user);
+  requireDeveloperApiAccess(user, deps);
   const body = await readJsonBody(req);
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     throw new HttpError(400, "INVALID_BODY", "body must be a JSON object");
   }
-  const label = (body as { label?: unknown }).label;
-  if (typeof label !== "string") {
+  const b = body as {
+    label?: unknown;
+    credit_limit?: unknown;
+    expires_at?: unknown;
+    allowed_models?: unknown;
+    rpm_limit?: unknown;
+  };
+  if (typeof b.label !== "string") {
     throw new HttpError(400, "INVALID_LABEL", "label must be a string");
+  }
+
+  const opts: ApiKeyCreateOptions = {};
+  if (b.credit_limit !== undefined) {
+    opts.creditLimit = parseCreditLimitField(b.credit_limit);
+  }
+  if (b.expires_at !== undefined) {
+    opts.expiresAt = parseExpiresAtField(b.expires_at, { requireFuture: true });
+  }
+  if (b.allowed_models !== undefined) {
+    opts.allowedModels = parseAllowedModelsField(b.allowed_models);
+  }
+  if (b.rpm_limit !== undefined) {
+    opts.rpmLimit = parseRpmLimitField(b.rpm_limit);
   }
 
   const repo = makePgApiKeyRepo(getPool());
   let created: CreatedApiKey;
   try {
-    created = await repo.create(BigInt(user.id), label);
+    created = await repo.create(BigInt(user.id), b.label, opts);
   } catch (err) {
     if (err instanceof ApiKeyRepoError) {
       if (err.code === "LABEL_INVALID") {
         throw new HttpError(400, "INVALID_LABEL", err.message);
       }
-      // PREFIX_COLLISION_RETRIES_EXHAUSTED:36^8 ≈ 2.82T 空间,3 次都中是天体级
-      // 巧合,实际几乎不会发生。映成 500 INTERNAL 让客户端有可观察响应;不再
-      // 单独写告警链路(router 已统一 warn(http_error) — 与 Codex Phase 4
-      // plan-review MINOR 1 收口,删除 "触发告警" 表述)。
+      if (err.code === "LIMIT_INVALID") {
+        throw new HttpError(400, "INVALID_LIMIT", err.message);
+      }
+      if (err.code === "EXPIRES_INVALID") {
+        throw new HttpError(400, "INVALID_EXPIRES_AT", err.message);
+      }
+      if (err.code === "ALLOWED_MODELS_INVALID") {
+        throw new HttpError(400, "INVALID_ALLOWED_MODELS", err.message);
+      }
+      if (err.code === "RPM_LIMIT_INVALID") {
+        throw new HttpError(400, "INVALID_RPM_LIMIT", err.message);
+      }
       if (err.code === "PREFIX_COLLISION_RETRIES_EXHAUSTED") {
         throw new HttpError(500, "INTERNAL", "key generation failed; please retry");
       }
@@ -183,20 +287,15 @@ export async function handleCreateMyApiKey(
     id: created.id.toString(),
     label: created.label,
     key_prefix: created.keyPrefix,
-    /**
-     * 完整明文 `oc-cc.<prefix>.<secret>`。**仅此一次**。
-     *
-     * 用户面板必须立即引导用户复制保存;后端永远无法重新生成该字符串
-     * (keyHash = SHA-256(secret_raw) 不可逆,findByPrefix 也只返 keyHash)。
-     * 服务端**不**做 "已展示" 状态机 — 没有能力知道用户是否真的保存了,
-     * 加 display flag 只是 UI 自欺(Codex Phase 4 plan-review 同意,NIT 5)。
-     */
     plaintext: created.plaintext,
     created_at: created.createdAt.toISOString(),
-    // 0277:新 key 默认未禁用 / 不限 / 0 消耗,前端列表行可直接拼装。
+    last_used_at: null,
     disabled_at: null,
-    credit_limit: null,
+    credit_limit: created.creditLimit === null ? null : created.creditLimit.toString(),
     spent_credits: "0",
+    expires_at: created.expiresAt ? created.expiresAt.toISOString() : null,
+    allowed_models: created.allowedModels ?? null,
+    rpm_limit: created.rpmLimit ?? null,
   });
 }
 
@@ -215,14 +314,7 @@ function parseKeyIdPath(req: IncomingMessage): bigint {
 }
 
 /** ────────────────────────────────────────────────────────────────────────
- * PATCH /api/me/api-keys/:id { label?, disabled?, credit_limit? }(0277)
- *
- * 三个字段均可选、独立生效;body 里没出现的字段不动。
- *   - label:string,trim 后 1..80(repo LABEL_INVALID → 400 INVALID_LABEL)
- *   - disabled:boolean(true → disabled_at=now() 幂等;false → NULL)
- *   - credit_limit:null 清除;正整数(number 或十进制字串,≤ BIGINT)设上限;
- *     其它 → 400 INVALID_LIMIT
- * 不存在 / 已撤销 / 非本人 → 404(同 revoke)。返回更新后的 key 元信息(无 secret)。
+ * PATCH /api/me/api-keys/:id { label?, disabled?, credit_limit?, expires_at?, allowed_models?, rpm_limit? }
  * ──────────────────────────────────────────────────────────────────────── */
 export async function handleUpdateMyApiKey(
   req: IncomingMessage,
@@ -231,13 +323,20 @@ export async function handleUpdateMyApiKey(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   const user = await requireAuth(req, deps.jwtSecret);
-  requireAdmin(user);
+  requireDeveloperApiAccess(user, deps);
   const id = parseKeyIdPath(req);
   const body = await readJsonBody(req);
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     throw new HttpError(400, "INVALID_BODY", "body must be a JSON object");
   }
-  const b = body as { label?: unknown; disabled?: unknown; credit_limit?: unknown };
+  const b = body as {
+    label?: unknown;
+    disabled?: unknown;
+    credit_limit?: unknown;
+    expires_at?: unknown;
+    allowed_models?: unknown;
+    rpm_limit?: unknown;
+  };
   const patch: ApiKeyPatch = {};
   if (b.label !== undefined) {
     if (typeof b.label !== "string") {
@@ -252,21 +351,16 @@ export async function handleUpdateMyApiKey(
     patch.disabled = b.disabled;
   }
   if (b.credit_limit !== undefined) {
-    if (b.credit_limit === null) {
-      patch.creditLimit = null;
-    } else {
-      const raw = b.credit_limit;
-      const str =
-        typeof raw === "number" && Number.isSafeInteger(raw)
-          ? String(raw)
-          : typeof raw === "string"
-            ? raw.trim()
-            : "";
-      if (!/^[1-9][0-9]{0,19}$/.test(str) || BigInt(str) > PG_BIGINT_MAX) {
-        throw new HttpError(400, "INVALID_LIMIT", "credit_limit must be a positive integer or null");
-      }
-      patch.creditLimit = BigInt(str);
-    }
+    patch.creditLimit = parseCreditLimitField(b.credit_limit);
+  }
+  if (b.expires_at !== undefined) {
+    patch.expiresAt = parseExpiresAtField(b.expires_at, { requireFuture: false });
+  }
+  if (b.allowed_models !== undefined) {
+    patch.allowedModels = parseAllowedModelsField(b.allowed_models);
+  }
+  if (b.rpm_limit !== undefined) {
+    patch.rpmLimit = parseRpmLimitField(b.rpm_limit);
   }
   if (Object.keys(patch).length === 0) {
     throw new HttpError(400, "INVALID_BODY", "nothing to update");
@@ -280,6 +374,9 @@ export async function handleUpdateMyApiKey(
     if (err instanceof ApiKeyRepoError) {
       if (err.code === "LABEL_INVALID") throw new HttpError(400, "INVALID_LABEL", err.message);
       if (err.code === "LIMIT_INVALID") throw new HttpError(400, "INVALID_LIMIT", err.message);
+      if (err.code === "EXPIRES_INVALID") throw new HttpError(400, "INVALID_EXPIRES_AT", err.message);
+      if (err.code === "ALLOWED_MODELS_INVALID") throw new HttpError(400, "INVALID_ALLOWED_MODELS", err.message);
+      if (err.code === "RPM_LIMIT_INVALID") throw new HttpError(400, "INVALID_RPM_LIMIT", err.message);
     }
     throw err;
   }
@@ -290,11 +387,61 @@ export async function handleUpdateMyApiKey(
 }
 
 /** ────────────────────────────────────────────────────────────────────────
- * GET /api/me/api-keys/usage?window=24h|7d|30d&key_id=<id>(0277)
+ * GET /api/me/api-keys/models (OCV5-1117)
  *
- * 当前 JWT user 经外接 API key 产生的消耗报表(summary / trend / by_key / by_model /
- * recent)。key_id 可选钉单 key;非法 → 400 INVALID_USAGE_QUERY。别人的 key_id 因
- * SQL 双重 `user_id=$1` 限定只会得到空集,不泄漏存在性。
+ * 返回当前用户通过 Developer API 可调用的模型列表、价格、能力与 3 协议基础端点。
+ * ──────────────────────────────────────────────────────────────────────── */
+export async function handleListMyDeveloperApiModels(
+  req: IncomingMessage,
+  res: ServerResponse,
+  _ctx: RequestContext,
+  deps: CommercialHttpDeps,
+): Promise<void> {
+  const user = await requireAuth(req, deps.jwtSecret);
+  requireDeveloperApiAccess(user, deps);
+
+  let catalogSnapshot: ModelCatalogSnapshot | null = null;
+  if (deps.modelCatalog) {
+    try {
+      catalogSnapshot = deps.modelCatalog.assertFreshCached
+        ? await deps.modelCatalog.assertFreshCached(2_000)
+        : await deps.modelCatalog.assertFresh();
+    } catch {
+      catalogSnapshot = null;
+    }
+  }
+
+  const uid = BigInt(user.id);
+  const authz = deps.loadUserModelAuthz
+    ? await deps.loadUserModelAuthz(uid, catalogSnapshot?.securityEpoch)
+    : {
+        uid,
+        role: user.role,
+        grantedModelIds: new Set<string>(),
+      };
+
+  const models = projectDeveloperApiModels({
+    pricing: deps.pricing,
+    catalogSnapshot,
+    authz,
+    uid,
+    anthropicApiKeyConfigured: apiKeyPoolConfiguredServices().has("anthropic"),
+    includeCursor: Boolean(deps.externalApiKeyProxy),
+  });
+
+  sendJson(res, 200, {
+    models: models.map(toPublicDeveloperApiModel),
+    endpoints: {
+      openai_base_url: "/api/v1",
+      anthropic_base_url: "/api",
+      anthropic_legacy_base_url: "/api/anthropic",
+      gemini_base_url: "/api",
+    },
+  });
+}
+
+/** ────────────────────────────────────────────────────────────────────────
+ * GET /api/me/api-keys/usage?window=24h|7d|30d&key_id=<id>(0277)
  * ──────────────────────────────────────────────────────────────────────── */
 export async function handleGetMyApiKeyUsage(
   req: IncomingMessage,
@@ -303,7 +450,7 @@ export async function handleGetMyApiKeyUsage(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   const user = await requireAuth(req, deps.jwtSecret);
-  requireAdmin(user);
+  requireDeveloperApiAccess(user, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const window = parseUsageWindowQuery(url);
   const parsedKey = parseApiKeyIdQuery(url.searchParams.get("key_id"));
@@ -326,14 +473,6 @@ function parseUsageWindowQuery(url: URL): UsageWindow {
 
 /** ────────────────────────────────────────────────────────────────────────
  * GET /api/me/api-keys/usage/recent?window=24h|7d|30d&key_id=<id>&before=<usage_records.id>&limit=<1..200>
- *
- * `GET /api/me/api-keys/usage` 的 `recent` 段(固定前 50 条)的**后续页**:同一窗口 / key
- * 筛选,`before` 是上一页最后一行的 `usage_records.id`(`u.id < before`),`next_before`
- * 为 null 表示到底。不过滤 status —— 失败 / 被拒的请求也在列。
- *
- * `requireAuth` + `requireAdmin`,与 usage / messages 同口径;SQL 双重 `user_id` 限定,
- * 别人的 key_id 得到空集不泄漏存在性。返回体**不改** usage 端点的形状(前端把 usage.recent
- * 当第一页,后续页走本端点)。
  * ──────────────────────────────────────────────────────────────────────── */
 export async function handleListMyApiKeyUsageRecent(
   req: IncomingMessage,
@@ -342,14 +481,13 @@ export async function handleListMyApiKeyUsageRecent(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   const user = await requireAuth(req, deps.jwtSecret);
-  requireAdmin(user);
+  requireDeveloperApiAccess(user, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const window = parseUsageWindowQuery(url);
   const parsedKey = parseApiKeyIdQuery(url.searchParams.get("key_id"));
   if (!parsedKey.ok) {
     throw new HttpError(400, "INVALID_USAGE_QUERY", "key_id must be a positive integer");
   }
-  // `before` 是 usage_records.id,与 key_id 同为正整数 BIGINT → 复用同一校验器。
   const parsedBefore = parseApiKeyIdQuery(url.searchParams.get("before"));
   if (!parsedBefore.ok) {
     throw new HttpError(400, "INVALID_USAGE_QUERY", "before must be a positive integer");
@@ -374,12 +512,7 @@ export async function handleListMyApiKeyUsageRecent(
 }
 
 /** ────────────────────────────────────────────────────────────────────────
- * GET /api/me/api-keys/messages?key_id=<id>&before=<id>&limit=<n>&errors_only=1(0279)
- *
- * 外接 API-key 请求的用户消息审计(最后一条用户输入 ≤4KB + 请求指纹/形状 + 模型/档位 +
- * 结果)。**仅 admin**(requireAdmin,与其余 api-keys 管理面同口径);SQL 双重 `user_id`
- * 限定,别人的 key_id 得到空集不泄漏存在性。倒序,`before` 游标分页,`next_before`
- * 为 null 表示到底。
+ * GET /api/me/api-keys/messages?key_id=<id>&before=<id>&limit=<n>&errors_only=1&protocol=<p>
  * ──────────────────────────────────────────────────────────────────────── */
 export async function handleListMyApiKeyMessages(
   req: IncomingMessage,
@@ -388,7 +521,7 @@ export async function handleListMyApiKeyMessages(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   const user = await requireAuth(req, deps.jwtSecret);
-  requireAdmin(user);
+  requireDeveloperApiAccess(user, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const parsedKey = parseApiKeyIdQuery(url.searchParams.get("key_id"));
   if (!parsedKey.ok) {
@@ -406,25 +539,32 @@ export async function handleListMyApiKeyMessages(
     }
     limit = Number(rawLimit);
   }
+  const rawProtocol = url.searchParams.get("protocol");
+  let protocol: string | null = null;
+  if (rawProtocol !== null && rawProtocol.trim() !== "") {
+    const p = rawProtocol.trim();
+    if (!ALLOWED_AUDIT_PROTOCOLS.has(p)) {
+      throw new HttpError(
+        400,
+        "INVALID_AUDIT_QUERY",
+        "protocol must be one of openai_chat, openai_responses, anthropic, gemini",
+      );
+    }
+    protocol = p;
+  }
   const errorsOnly = url.searchParams.get("errors_only") === "1";
   const page = await listApiKeyMessageAudit(getPool(), user.id, {
     apiKeyId: parsedKey.keyId,
     beforeId: parsedBefore.keyId,
     limit,
     errorsOnly,
+    protocol,
   });
   sendJson(res, 200, page);
 }
 
 /** ────────────────────────────────────────────────────────────────────────
  * DELETE /api/me/api-keys/:id
- *
- * 软撤销 — repo SQL `WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL`。
- * 不存在 / 已撤销 / 不属于该 user 一律返 false → 404,**不暴露存在性**
- * (Codex Phase 4 plan-review §4 同意)。
- *
- * 与 Phase 2 strategy.findByPrefix 闭环:revoke 之后下次该 token 走 strategy
- * 直接 API_KEY_INVALID 401(SQL 已过滤 revoked_at IS NULL)。
  * ──────────────────────────────────────────────────────────────────────── */
 export async function handleRevokeMyApiKey(
   req: IncomingMessage,
@@ -433,12 +573,7 @@ export async function handleRevokeMyApiKey(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   const user = await requireAuth(req, deps.jwtSecret);
-  // admin gate 放在 path 解析之前:非 admin 的 malformed path 也会返 403 而不是 404。
-  // 这是 admin-only rollout 阶段刻意的契约 —— 用户级 endpoint 对非 admin 不开放,
-  // 不区分 path 是否合法(Codex Phase 6 plan-review 同意,测试预期跟着更新)。
-  requireAdmin(user);
-  // 严格 path:`/api/me/api-keys/:id`(id 纯数字,≤ 20 位;超 BIGINT 上限 → 404,
-  // 避免 DB numeric range error 500 泄漏内部存储类型 — Codex Phase 4 MINOR 2)。
+  requireDeveloperApiAccess(user, deps);
   const id = parseKeyIdPath(req);
 
   const repo = makePgApiKeyRepo(getPool());
