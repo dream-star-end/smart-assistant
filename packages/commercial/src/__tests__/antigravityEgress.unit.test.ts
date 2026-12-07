@@ -740,29 +740,52 @@ describe('Antigravity OAuth, Quota, Relay, and Admin egress integration', () => 
   })
 })
 
-describe('migrations 0362 & 0363 zero-downtime static verification', () => {
+describe('migrations 0362-0365 zero-downtime static verification', () => {
   const here = path.dirname(fileURLToPath(import.meta.url))
   const mig0362 = path.resolve(
     here,
     '../db/migrations/0362_developer_api_and_antigravity_egress.sql',
   )
   const mig0363 = path.resolve(here, '../db/migrations/0363_developer_api_indexes.sql')
+  const mig0364 = path.resolve(here, '../db/migrations/0364_gemini_oauth_egress_fk_not_valid.sql')
+  const mig0365 = path.resolve(here, '../db/migrations/0365_gemini_oauth_egress_fk_validate.sql')
   const rb0362 = path.resolve(here, '../db/rollbacks/0362_developer_api_and_antigravity_egress.sql')
   const rb0363 = path.resolve(here, '../db/rollbacks/0363_developer_api_indexes.sql')
+  const rb0364 = path.resolve(here, '../db/rollbacks/0364_gemini_oauth_egress_fk_not_valid.sql')
+  const rb0365 = path.resolve(here, '../db/rollbacks/0365_gemini_oauth_egress_fk_validate.sql')
 
-  test('0362 and 0363 follow zero-downtime DDL rules, order dependencies, and rollbacks', () => {
+  test('0362-0365 separate ADD COLUMN, CONCURRENTLY indexes, NOT VALID FK, and VALIDATE CONSTRAINT across transactions', () => {
     const sql0362 = readFileSync(mig0362, 'utf8')
     const sql0363 = readFileSync(mig0363, 'utf8')
+    const sql0364 = readFileSync(mig0364, 'utf8')
+    const sql0365 = readFileSync(mig0365, 'utf8')
     const rollback0362 = readFileSync(rb0362, 'utf8')
     const rollback0363 = readFileSync(rb0363, 'utf8')
+    const rollback0364 = readFileSync(rb0364, 'utf8')
+    const rollback0365 = readFileSync(rb0365, 'utf8')
 
     assert.deepEqual(parseOrderDependency(sql0362).dependsOn, ['0361_selfhost_minimax_m4_catalog'])
     assert.deepEqual(parseOrderDependency(sql0363).dependsOn, [
       '0362_developer_api_and_antigravity_egress',
     ])
+    assert.deepEqual(parseOrderDependency(sql0364).dependsOn, ['0363_developer_api_indexes'])
+    assert.deepEqual(parseOrderDependency(sql0365).dependsOn, [
+      '0364_gemini_oauth_egress_fk_not_valid',
+    ])
+
+    const stripComments = (sql: string) =>
+      sql.replace(/\/\*[\s\S]*?\*\//g, '').replace(/--[^\n]*/g, '')
+    const code0362 = stripComments(sql0362)
+    const code0364 = stripComments(sql0364)
+    const code0365 = stripComments(sql0365)
+
+    // 0362 must stay pure metadata-only nullable ADD COLUMN (no constraint validation under ACCESS EXCLUSIVE locks)
+    assert.match(code0362, /SET LOCAL lock_timeout = '5s'/i)
+    assert.doesNotMatch(code0362, /VALIDATE CONSTRAINT/i)
+    assert.doesNotMatch(code0362, /ADD CONSTRAINT/i)
+
+    // 0363 builds partial indexes online outside a transaction
     assert.equal(sql0363.split('\n')[0]?.trim(), '-- no-transaction')
-    assert.match(sql0362, /NOT VALID/i)
-    assert.match(sql0362, /VALIDATE CONSTRAINT/i)
     assert.match(
       sql0363,
       /CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_gemini_oauth_accounts_egress_proxy/i,
@@ -771,10 +794,28 @@ describe('migrations 0362 & 0363 zero-downtime static verification', () => {
       sql0363,
       /CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_api_key_message_audit_protocol/i,
     )
+
+    // 0364 adds the FK NOT VALID in its own short transaction (no table scan, no VALIDATE)
+    assert.match(code0364, /SET LOCAL lock_timeout = '5s'/i)
+    assert.match(code0364, /ADD CONSTRAINT gemini_oauth_accounts_egress_proxy_id_fkey/i)
+    assert.match(code0364, /NOT VALID/i)
+    assert.doesNotMatch(code0364, /VALIDATE CONSTRAINT/i)
+
+    // 0365 validates the FK in its own independent transaction (SHARE UPDATE EXCLUSIVE only)
+    assert.match(code0365, /SET LOCAL lock_timeout = '5s'/i)
+    assert.match(code0365, /VALIDATE CONSTRAINT gemini_oauth_accounts_egress_proxy_id_fkey/i)
+    assert.doesNotMatch(code0365, /ADD COLUMN/i)
+
+    // Rollbacks cover every migration cleanly
     assert.match(rollback0362, /DROP COLUMN IF EXISTS egress_proxy_id/i)
     assert.match(
       rollback0363,
       /DROP INDEX CONCURRENTLY IF EXISTS idx_gemini_oauth_accounts_egress_proxy/i,
     )
+    assert.match(
+      rollback0364,
+      /DROP CONSTRAINT IF EXISTS gemini_oauth_accounts_egress_proxy_id_fkey/i,
+    )
+    assert.match(rollback0365, /SELECT 1;/i)
   })
 })

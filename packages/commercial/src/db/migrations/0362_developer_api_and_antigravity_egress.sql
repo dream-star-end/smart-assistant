@@ -1,7 +1,11 @@
 -- order-dependency: 0361_selfhost_minimax_m4_catalog
--- OCV5-1117: Additive zero-downtime schema extensions for Developer API key controls,
+-- OCV5-1117: Purely additive nullable columns for Developer API key controls,
 -- protocol/TTFT message audit fields, and optional Antigravity egress proxy + timezone binding.
--- Online CONCURRENTLY indexes live separately in 0363_developer_api_indexes.sql (-- no-transaction).
+-- Only metadata-only nullable ADD COLUMN statements execute in this transaction (no default
+-- rewrite, no FK creation/validation, no index builds) so ACCESS EXCLUSIVE locks on
+-- user_api_keys, api_key_message_audit, and gemini_oauth_accounts release immediately on COMMIT.
+-- Online CONCURRENTLY indexes live in 0363; NOT VALID FK creation and independent-transaction
+-- VALIDATE CONSTRAINT live in 0364 and 0365 respectively.
 
 SET LOCAL lock_timeout = '5s';
 
@@ -17,21 +21,3 @@ ALTER TABLE api_key_message_audit
 ALTER TABLE gemini_oauth_accounts
   ADD COLUMN IF NOT EXISTS egress_proxy_id BIGINT,
   ADD COLUMN IF NOT EXISTS persona_timezone TEXT;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1
-      FROM pg_constraint
-     WHERE conname = 'gemini_oauth_accounts_egress_proxy_id_fkey'
-       AND conrelid = 'gemini_oauth_accounts'::regclass
-  ) THEN
-    ALTER TABLE gemini_oauth_accounts
-      ADD CONSTRAINT gemini_oauth_accounts_egress_proxy_id_fkey
-      FOREIGN KEY (egress_proxy_id) REFERENCES egress_proxies(id)
-      ON DELETE SET NULL NOT VALID;
-  END IF;
-END $$;
-
-ALTER TABLE gemini_oauth_accounts
-  VALIDATE CONSTRAINT gemini_oauth_accounts_egress_proxy_id_fkey;

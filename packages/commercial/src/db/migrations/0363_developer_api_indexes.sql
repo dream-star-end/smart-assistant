@@ -3,6 +3,7 @@
 -- OCV5-1117: Online CONCURRENTLY partial indexes for Antigravity egress proxy binding
 -- and Developer API protocol message audit queries.
 
+-- compat: read-only pg_class/pg_index preflight checking only the two new 0363 index names for indisvalid=false; mutates no schema or rows and is safe for pre-0363 binaries and rollbacks
 DO $$
 DECLARE
   invalid_names TEXT;
@@ -29,6 +30,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_api_key_message_audit_protocol
   ON api_key_message_audit (user_id, protocol, created_at DESC)
   WHERE protocol IS NOT NULL;
 
+-- compat: read-only pg_class/pg_index postflight verifying both new 0363 CONCURRENTLY indexes are valid; mutates no schema or rows and rollback drops only these two indexes
 DO $$
 DECLARE
   missing_or_invalid TEXT;
