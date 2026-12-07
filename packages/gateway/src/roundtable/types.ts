@@ -29,6 +29,7 @@ export interface RoundtableMember {
   family: string
   agentId: string
   stance?: string
+  effort?: string
   status: 'working' | 'waiting' | 'stopped' | 'killed'
   joinedAtRound: number
   turnsCompleted: number
@@ -257,6 +258,7 @@ export interface RoundtableSessionConfig {
   parentAgentId: string
   traceId?: string
   effort?: string
+  memberTurnTimeoutMs?: number
   roundsPerCycle?: number
   maxCycles?: number
   expertTeam?: ExpertTeamPayload

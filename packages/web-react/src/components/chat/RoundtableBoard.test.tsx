@@ -896,4 +896,255 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     expect(latestSwarmSnapshot(sess.messages)?.revision).toBe(8);
     expect(latestSwarmSnapshot(sess.messages)?.title).toBe("已更新结案标题");
   });
+
+  it("renders failed seat count, error card styling/badge/lastError, working indicator, and human-readable speaker names in RoundtableInlineCard", () => {
+    const failedError = "上游模型网关返回 429 Too Many Requests，请稍后重试";
+    const snap = makeRoundtableSnapshot({
+      phase: "running",
+      members: [
+        {
+          name: "architect",
+          displayName: "架构视角",
+          family: "Gemini 4 Neon",
+          stance: "方案架构与扩展性",
+          role: "worker",
+          status: "waiting",
+          model: "antigravity-gemini-4-neon",
+          stepCount: 1,
+          unreadCount: 0,
+        },
+        {
+          name: "critic",
+          displayName: "风险审查",
+          family: "GPT-6.2",
+          stance: "批判与故障边界",
+          role: "worker",
+          status: "working",
+          model: "gpt-6.2-astra",
+          stepCount: 1,
+          unreadCount: 0,
+        },
+        {
+          name: "pragmatist",
+          displayName: "工程落地",
+          family: "DeepSeek",
+          stance: "工程成本与上线节奏",
+          role: "worker",
+          status: "stopped",
+          model: "deepseek-v4-flash",
+          stepCount: 0,
+          unreadCount: 0,
+          failed: true,
+          lastError: failedError,
+        },
+      ],
+      posts: [
+        {
+          seq: 1,
+          agent: "architect",
+          channel: "main",
+          text: "建议采用双活分片与幂等账本。",
+          mentions: [],
+          round: 1,
+          cycle: 1,
+          tag: "position",
+          blindHidden: false,
+        },
+        {
+          seq: 2,
+          agent: "user",
+          channel: "main",
+          text: "请重点评估首期成本。",
+          mentions: ["all"],
+          round: 2,
+          cycle: 1,
+          tag: "user",
+        },
+        {
+          seq: 3,
+          agent: "carbon-judge",
+          channel: "main",
+          text: "正在汇总各方观点。",
+          mentions: [],
+          round: 2,
+          cycle: 1,
+          tag: "judge",
+        },
+      ],
+      totalPosts: 3,
+    });
+
+    render(
+      <ToastProvider>
+        <SwarmInlineCard snapshot={snap} onOpenBoard={() => {}} />
+      </ToastProvider>,
+    );
+
+    // Top meta strip failed count
+    expect(screen.getByTestId("roundtable-inline-failed-count")).toHaveTextContent("1 席异常");
+
+    // Expand card if collapsed by default
+    if (!screen.queryByTestId("roundtable-inline-seat-grid")) {
+      fireEvent.click(screen.getByTestId("swarm-collapse-toggle"));
+    }
+
+    const failedCard = screen.getByTestId("roundtable-inline-seat-pragmatist");
+    expect(failedCard).toHaveAttribute("data-failed", "true");
+    expect(failedCard.className).toContain("border-danger/45");
+    expect(screen.getByTestId("roundtable-inline-seat-failed-pragmatist")).toHaveTextContent("异常");
+    const errEl = screen.getByTestId("roundtable-inline-seat-error-pragmatist");
+    expect(errEl).toHaveTextContent(failedError);
+    expect(errEl).toHaveAttribute("title", failedError);
+
+    // Working indicator on active working non-failed seat
+    expect(screen.getByTestId("roundtable-inline-seat-working-critic")).toHaveTextContent("思考中");
+
+    // Recent posts render human-readable speaker names rather than raw slugs
+    const card = screen.getByTestId("swarm-inline-card");
+    expect(card).toHaveTextContent("架构视角");
+    expect(card).toHaveTextContent("主席");
+    expect(card).toHaveTextContent("Carbon 裁判");
+    expect(within(card).queryByText("carbon-judge")).toBeNull();
+  });
+
+  it("shows failed badge in header, failed banner in seat strip, member error empty card on select, and all-failed empty state", () => {
+    const failedError = "API key quota exceeded (HTTP 402)";
+    const snapWithOneFailed = makeRoundtableSnapshot({
+      phase: "running",
+      members: [
+        {
+          name: "architect",
+          displayName: "架构视角",
+          family: "Gemini 4 Neon",
+          stance: "方案架构与扩展性",
+          role: "worker",
+          status: "waiting",
+          model: "antigravity-gemini-4-neon",
+          stepCount: 2,
+          unreadCount: 0,
+        },
+        {
+          name: "critic",
+          displayName: "风险审查",
+          family: "GPT-6.2",
+          stance: "批判与故障边界",
+          role: "worker",
+          status: "working",
+          model: "gpt-6.2-astra",
+          stepCount: 1,
+          unreadCount: 0,
+        },
+        {
+          name: "pragmatist",
+          displayName: "工程落地",
+          family: "DeepSeek",
+          stance: "工程成本与上线节奏",
+          role: "worker",
+          status: "stopped",
+          model: "deepseek-v4-flash",
+          stepCount: 0,
+          unreadCount: 0,
+          failed: true,
+          lastError: failedError,
+        },
+      ],
+      posts: [
+        {
+          seq: 1,
+          agent: "architect",
+          channel: "main",
+          text: "建议采用双活分片 + 幂等账本。",
+          mentions: [],
+          round: 1,
+          cycle: 1,
+          tag: "position",
+          blindHidden: false,
+        },
+      ],
+      totalPosts: 1,
+    });
+
+    const { rerender } = render(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={snapWithOneFailed}
+          sessionId="sess-rt-err"
+          auth={MOCK_AUTH}
+        />
+      </ToastProvider>,
+    );
+
+    // Header failed badge & live progress badge
+    expect(screen.getByTestId("roundtable-header-failed-badge")).toHaveTextContent("1 席异常");
+    expect(screen.getByTestId("roundtable-header-progress-badge")).toHaveTextContent("思考中 1/3");
+
+    // Failed seat pill styling, tag, title & banner
+    const failedPill = screen.getByTestId("roundtable-seat-pragmatist");
+    expect(failedPill).toHaveAttribute("data-failed", "true");
+    expect(failedPill.className).toContain("border-danger/45");
+    expect(failedPill.getAttribute("title")).toContain(`异常：${failedError}`);
+    expect(screen.getByTestId("roundtable-seat-failed-tag-pragmatist")).toHaveTextContent("异常");
+
+    const banner = screen.getByTestId("roundtable-failed-seats-banner");
+    expect(banner).toHaveTextContent("工程落地");
+    expect(banner).toHaveTextContent(failedError);
+
+    // Clicking failed seat in banner focuses that seat and shows dedicated error card in feed
+    fireEvent.click(screen.getByTestId("roundtable-failed-banner-item-pragmatist"));
+    const feedErr = screen.getByTestId("roundtable-feed-member-error");
+    expect(feedErr).toHaveTextContent("工程落地");
+    expect(feedErr).toHaveTextContent("席位执行异常");
+    expect(feedErr).toHaveTextContent(failedError);
+    expect(screen.queryByText("当前筛选条件下暂无匹配发言")).toBeNull();
+
+    // All live seats failed with zero posts shows all-failed empty state when unfiltered
+    const allFailedSnap = makeRoundtableSnapshot({
+      phase: "running",
+      members: [
+        {
+          name: "architect",
+          displayName: "架构视角",
+          role: "worker",
+          status: "stopped",
+          model: "antigravity-gemini-4-neon",
+          stepCount: 0,
+          unreadCount: 0,
+          failed: true,
+          lastError: "Connection timeout",
+        },
+        {
+          name: "critic",
+          displayName: "风险审查",
+          role: "worker",
+          status: "stopped",
+          model: "gpt-6.2-astra",
+          stepCount: 0,
+          unreadCount: 0,
+          failed: true,
+          lastError: "Model unavailable",
+        },
+      ],
+      posts: [],
+      totalPosts: 0,
+    });
+
+    rerender(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={allFailedSnap}
+          sessionId="sess-rt-all-err"
+          auth={MOCK_AUTH}
+        />
+      </ToastProvider>,
+    );
+
+    // Clear seat filter from previous click
+    fireEvent.click(screen.getByText("查看全员"));
+    expect(screen.getByTestId("roundtable-feed-all-failed")).toHaveTextContent("本轮圆桌席位均执行异常");
+    expect(screen.queryByText("圆桌席位正在独立思考")).toBeNull();
+  });
 });

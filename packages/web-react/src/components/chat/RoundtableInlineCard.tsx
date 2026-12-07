@@ -3,6 +3,7 @@
  */
 import type { RoundtableHandoffPayload, SwarmSnapshot } from "@openclaude/protocol/browser";
 import {
+  AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
   ChevronRight,
@@ -20,6 +21,7 @@ import { RoundtableHandoffBar } from "./RoundtableHandoffBar";
 import {
   formatRoundtableCostUsd,
   roundtableMemberDisplayName,
+  roundtablePostSpeakerName,
   roundtablePostTagMeta,
   roundtableStageMeta,
 } from "./roundtableUtils";
@@ -54,6 +56,8 @@ export function RoundtableInlineCard({
   const rtMeta = snapshot.roundtable;
   const rtStage = roundtableStageMeta(rtMeta?.stage);
   const liveMembers = snapshot.members.filter((m) => m.status !== "killed");
+  const failedCount = liveMembers.filter((m) => Boolean(m.failed)).length;
+  const memberByName = new Map(snapshot.members.map((m) => [m.name.toLowerCase(), m]));
   const recentPosts = snapshot.posts.slice(-3);
   const wb = rtMeta?.whiteboard;
   const consensusCount = wb?.consensus?.length ?? 0;
@@ -122,6 +126,15 @@ export function RoundtableInlineCard({
               <Users size={11} />
               {liveMembers.length} 席位
             </span>
+            {failedCount > 0 && (
+              <span
+                data-testid="roundtable-inline-failed-count"
+                className="inline-flex items-center gap-0.5 font-medium text-danger tabular-nums"
+              >
+                <AlertTriangle size={11} aria-hidden />
+                {failedCount} 席异常
+              </span>
+            )}
             {consensusCount > 0 && (
               <span
                 data-testid="roundtable-inline-consensus-count"
@@ -202,13 +215,23 @@ export function RoundtableInlineCard({
                 const visual = swarmMemberVisualState(member, snapshot.phase);
                 const displayName = roundtableMemberDisplayName(member);
                 const modelText = humanizeSwarmModel(member.model);
+                const isFailed = Boolean(member.failed);
+                const isWorking = active && member.status === "working" && !isFailed;
+                const errorText = member.lastError?.trim() || "本轮执行异常";
                 return (
                   <button
                     key={member.name}
                     type="button"
+                    data-testid={`roundtable-inline-seat-${member.name}`}
+                    data-failed={isFailed ? "true" : undefined}
                     onClick={() => onOpen({ focusMember: member.name })}
                     disabled={!clickable}
-                    className="oc-spring-press flex flex-col gap-1 rounded-xl border border-border/70 bg-bg/70 p-2.5 text-left transition-colors hover:border-border-strong hover:bg-hover"
+                    className={cn(
+                      "oc-spring-press flex flex-col gap-1 rounded-xl border p-2.5 text-left transition-colors",
+                      isFailed
+                        ? "border-danger/45 bg-danger-soft/35 hover:border-danger/60 hover:bg-danger-soft/50"
+                        : "border-border/70 bg-bg/70 hover:border-border-strong hover:bg-hover",
+                    )}
                   >
                     <div className="flex items-center gap-2">
                       <span
@@ -226,8 +249,30 @@ export function RoundtableInlineCard({
                         />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-meta font-semibold text-fg">
-                          {displayName}
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <div className="min-w-0 truncate text-meta font-semibold text-fg">
+                            {displayName}
+                          </div>
+                          {isFailed ? (
+                            <span
+                              data-testid={`roundtable-inline-seat-failed-${member.name}`}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-danger/30 bg-danger-soft px-1.5 py-0 text-micro font-medium text-danger"
+                            >
+                              <AlertTriangle size={9} aria-hidden />
+                              异常
+                            </span>
+                          ) : isWorking ? (
+                            <span
+                              data-testid={`roundtable-inline-seat-working-${member.name}`}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-accent-soft/75 px-1.5 py-0 text-micro font-medium text-accent"
+                            >
+                              <span
+                                aria-hidden
+                                className="size-1.5 animate-pulse rounded-full bg-accent"
+                              />
+                              思考中
+                            </span>
+                          ) : null}
                         </div>
                         {modelText && (
                           <div className="flex items-center gap-1 truncate text-micro text-faint">
@@ -241,11 +286,19 @@ export function RoundtableInlineCard({
                         )}
                       </div>
                     </div>
-                    {member.stance && (
+                    {isFailed ? (
+                      <p
+                        data-testid={`roundtable-inline-seat-error-${member.name}`}
+                        className="line-clamp-2 break-words text-micro leading-snug text-danger"
+                        title={errorText}
+                      >
+                        {errorText}
+                      </p>
+                    ) : member.stance ? (
                       <p className="truncate text-micro text-muted" title={member.stance}>
                         {member.stance}
                       </p>
-                    )}
+                    ) : null}
                   </button>
                 );
               })}
@@ -273,6 +326,11 @@ export function RoundtableInlineCard({
                 {recentPosts.map((post) => {
                   const tagMeta = roundtablePostTagMeta(post.tag);
                   const isBlind = Boolean(post.blindHidden && !blindRevealed);
+                  const speakerName = roundtablePostSpeakerName(
+                    post.agent,
+                    memberByName.get(post.agent.toLowerCase()),
+                    post.tag,
+                  );
                   return (
                     <button
                       key={post.seq}
@@ -287,7 +345,7 @@ export function RoundtableInlineCard({
                       <span className="shrink-0 font-mono text-micro text-faint tabular-nums">
                         #{post.seq}
                       </span>
-                      <span className="shrink-0 font-medium text-fg">{post.agent}</span>
+                      <span className="shrink-0 font-medium text-fg">{speakerName}</span>
                       {tagMeta && (
                         <span
                           className={cn(

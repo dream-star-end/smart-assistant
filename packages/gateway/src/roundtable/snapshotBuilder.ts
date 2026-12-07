@@ -169,6 +169,21 @@ export function buildRoundtableTurnOutcome(state: SnapshotStateView): Roundtable
     lines.push('', '你可以直接回复指示继续下一周期，或在圆桌面板中插话追问、邀人、再辩一轮或拍板结案。')
   }
 
+  const failedMembers = state.members.filter(
+    (m) => m.status !== 'killed' && typeof m.lastError === 'string' && m.lastError.trim().length > 0,
+  )
+  if (failedMembers.length > 0) {
+    lines.push(
+      '',
+      '**部分席位异常提示**：',
+      ...failedMembers.map((m) => {
+        const rawErr = m.lastError!.trim().replace(/\s+/g, ' ')
+        const errSummary = rawErr.length > 160 ? `${rawErr.slice(0, 159)}…` : rawErr
+        return `- ${m.displayName}（\`${m.model}\`）：${errSummary}`
+      }),
+    )
+  }
+
   return {
     roundtableId: state.roundtableId,
     stage: state.stage,

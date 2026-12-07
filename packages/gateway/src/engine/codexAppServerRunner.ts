@@ -125,6 +125,7 @@ import { rememberImageStderr, redactImageUpstream } from './imageGenerationFailu
 export {
   isMissingRolloutError,
   isGoalAlreadyClearedError,
+  isGoalsFeatureDisabledError,
   _codexUsageToAnthropicShape,
   _stringifyItemBounded,
   _CODEX_5H_WINDOW_MINS,

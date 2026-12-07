@@ -301,13 +301,13 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     projection: AntigravityPlatformProjection,
     composed: Awaited<ReturnType<AntigravityAdapter['composePlatformContent']>>,
     cwd: string,
-    readOnly: boolean,
+    hermeticNoTools: boolean,
   ): Promise<string> {
     ctx.requestedConversationId = this.nativeId
-    ctx.promptInputsKey = composed.inputsKey
-    ctx.promptSlotHashes = composed.slotHashes
+    ctx.promptInputsKey = hermeticNoTools ? null : composed.inputsKey
+    ctx.promptSlotHashes = hermeticNoTools ? null : composed.slotHashes
     const conversationsDir = join(projection.root, 'home', '.gemini', 'antigravity-cli', 'conversations')
-    const elideDecision = readOnly
+    const elideDecision = hermeticNoTools
       ? { elide: false, reason: 'read_only_turn' as const, changedSlots: undefined }
       : decideAntigravityPromptElision({
           openClaudeHome: dirname(projection.root),
@@ -318,7 +318,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
           inputsKey: composed.inputsKey,
           slotHashes: composed.slotHashes,
         })
-    ctx.elidedPlatformContext = !readOnly && Boolean(ctx.requestedConversationId) && elideDecision.elide
+    ctx.elidedPlatformContext = !hermeticNoTools && Boolean(ctx.requestedConversationId) && elideDecision.elide
     const decisionKind = ctx.elidedPlatformContext ? 'elide_resumed' : 'full_inject'
     const changedSlots = elideDecision.changedSlots ?? []
     log.info('antigravity_prompt_context_mode', {
@@ -376,9 +376,9 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       projectBound: Boolean(this.opts.projectId),
     })
     const projection = this.buildTurnProjection(ctx, route, readOnly, hermeticNoTools, cwdDecision.cwd)
-    const composed = await this.composePlatformContent(repoSnapshot, projection.advertisedMcpTools, cwdDecision)
+    const composed = await this.composePlatformContent(repoSnapshot, projection.advertisedMcpTools, cwdDecision, readOnly)
     if (this.retireIfAborted(ctx)) return
-    const line = await this.prepareBoundedTurnLine(ctx, projection, composed, cwdDecision.cwd, readOnly)
+    const line = await this.prepareBoundedTurnLine(ctx, projection, composed, cwdDecision.cwd, hermeticNoTools)
     if (this.retireIfAborted(ctx)) return
 
     const conversationsDir = join(projection.root, 'home', '.gemini', 'antigravity-cli', 'conversations')
@@ -466,6 +466,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     repoSnapshot: ReturnType<NonNullable<EngineCreateOpts['getRepoSnapshot']>> | null,
     availableMcpTools: string[],
     cwdDecision: ReturnType<typeof decideEngineCwd>,
+    readOnly = false,
   ): Promise<{
     content: string
     inputsKey: string | null
@@ -492,7 +493,11 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
         agentId: this.opts.agentId, projectId: this.opts.projectId,
         sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
         cwd: cwdDecision.cwd, cwdSource: cwdDecision.source, sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
-        availableMcpTools: [...availableMcpTools, ...(this.currentToolsets ?? []).map((t) => `toolset:${t}`)],
+        availableMcpTools: [
+          ...availableMcpTools,
+          ...(this.currentToolsets ?? []).map((t) => `toolset:${t}`),
+          readOnly ? 'mode:readOnly' : 'mode:rw',
+        ],
         identityCompatFingerprint: this.opts.identityCompat?.fingerprint, repoSnapshot,
         skillEvalMode: this.opts.skillEvalMode, skillEvalExclude: this.opts.skillEvalExclude,
         skillEvalDraft: this.opts.skillEvalDraft, intelligentUi: platform.intelligentUi,

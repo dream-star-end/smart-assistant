@@ -4,7 +4,7 @@
  * 遵循 Clarvy Atelier 暖灰炭黑极简基调（禁高饱和蓝底）。
  */
 import type { SwarmMemberSnapshot, SwarmSnapshot } from "@openclaude/protocol/browser";
-import { Check, Plus, ShieldAlert, UserPlus, Users, X } from "lucide-react";
+import { AlertTriangle, Check, Plus, ShieldAlert, UserPlus, Users, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Agent } from "../../lib/agents";
 import { apiErrorMessage } from "../../lib/api";
@@ -63,6 +63,10 @@ export function RoundtableSeatStrip({
   const liveMembers = useMemo(
     () => snapshot.members.filter((m) => m.status !== "killed"),
     [snapshot.members],
+  );
+  const failedMembers = useMemo(
+    () => liveMembers.filter((m) => Boolean(m.failed)),
+    [liveMembers],
   );
   const removedMembers = useMemo(
     () => snapshot.members.filter((m) => m.status === "killed"),
@@ -168,24 +172,31 @@ export function RoundtableSeatStrip({
           const modelLabel = humanizeSwarmModel(member.model);
           const memberCost = formatRoundtableCostUsd(member.costUsd);
           const isConfirmingThis = confirmRemove === member.name;
+          const isFailed = Boolean(member.failed);
+          const errorDetail = member.lastError?.trim() || "本轮执行异常";
 
           return (
             <div
               key={member.name}
               data-testid={`roundtable-seat-${member.name}`}
               data-selected={isSelected ? "true" : undefined}
+              data-failed={isFailed ? "true" : undefined}
               className={cn(
                 "group inline-flex max-w-full items-center gap-1 rounded-full border py-0.5 pl-1.5 pr-1 text-caption transition-colors",
-                isSelected
-                  ? "border-accent/45 bg-accent-soft/80 text-fg"
-                  : "border-border bg-bg/85 text-fg hover:border-border-strong hover:bg-hover/70",
+                isFailed
+                  ? isSelected
+                    ? "border-danger/70 bg-danger-soft/75 text-fg ring-1 ring-danger/30"
+                    : "border-danger/45 bg-danger-soft/50 text-fg hover:border-danger/65 hover:bg-danger-soft/70"
+                  : isSelected
+                    ? "border-accent/45 bg-accent-soft/80 text-fg"
+                    : "border-border bg-bg/85 text-fg hover:border-border-strong hover:bg-hover/70",
               )}
               title={[
                 displayName,
                 modelLabel ? `模型：${modelLabel}` : "",
                 member.stance ? `视角：${member.stance}` : "",
                 memberCost ? `费用：${memberCost}` : "",
-                visual.statusLabel,
+                isFailed ? `异常：${errorDetail}` : visual.statusLabel,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -212,6 +223,15 @@ export function RoundtableSeatStrip({
                   />
                 </span>
                 <span className="max-w-[8rem] truncate font-medium text-fg">{displayName}</span>
+                {isFailed && (
+                  <span
+                    data-testid={`roundtable-seat-failed-tag-${member.name}`}
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-danger-soft px-1.5 py-0 text-micro font-medium text-danger"
+                  >
+                    <AlertTriangle size={10} aria-hidden />
+                    <span>异常</span>
+                  </span>
+                )}
                 {member.model && (
                   <span className="hidden items-center gap-0.5 text-micro text-faint sm:inline-flex">
                     <ModelFamilyIcon model={member.model} size={11} className="shrink-0" />
@@ -441,6 +461,55 @@ export function RoundtableSeatStrip({
           </Popover>
         )}
       </div>
+
+      {/* Failed seats summary banner */}
+      {failedMembers.length > 0 && (
+        <div
+          data-testid="roundtable-failed-seats-banner"
+          role="alert"
+          className="mt-2 rounded-xl border border-danger/30 bg-danger-soft/40 px-3 py-2 text-caption"
+        >
+          <div className="mb-1 flex items-center gap-1.5 font-medium text-danger">
+            <AlertTriangle size={13} aria-hidden className="shrink-0" />
+            <span>以下 {failedMembers.length} 个席位本轮执行异常（点击可聚焦查看详情）</span>
+          </div>
+          <div className="space-y-1">
+            {failedMembers.map((member) => {
+              const displayName = roundtableMemberDisplayName(member);
+              const modelLabel = humanizeSwarmModel(member.model);
+              const errorDetail = member.lastError?.trim() || "本轮执行异常";
+              const isSelected = selectedMember?.toLowerCase() === member.name.toLowerCase();
+              return (
+                <button
+                  key={member.name}
+                  type="button"
+                  data-testid={`roundtable-failed-banner-item-${member.name}`}
+                  onClick={() => onSelectMember(member.name)}
+                  className={cn(
+                    "flex w-full flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-lg px-2 py-1 text-left transition-colors",
+                    isSelected
+                      ? "bg-danger-soft/80 text-fg ring-1 ring-danger/30"
+                      : "hover:bg-danger-soft/60",
+                  )}
+                >
+                  <span className="shrink-0 font-semibold text-fg">
+                    {displayName}
+                    {modelLabel ? (
+                      <span className="ml-1 font-normal text-muted">（{modelLabel}）</span>
+                    ) : null}
+                  </span>
+                  <span
+                    className="min-w-0 flex-1 break-words text-danger"
+                    title={errorDetail}
+                  >
+                    {errorDetail}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Two-step confirm bar for removing a seat */}
       {confirmRemove && canDispatch && (

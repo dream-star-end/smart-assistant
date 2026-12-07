@@ -8,7 +8,7 @@
  *   - 单贴引用按钮、Markdown 富文本与 `@席位` / `#序号` 页内导航。
  */
 import type { SwarmBoardPost, SwarmMemberSnapshot, SwarmSnapshot } from "@openclaude/protocol/browser";
-import { ChevronDown, Eye, EyeOff, Lock, Scale, User } from "lucide-react";
+import { AlertTriangle, ChevronDown, Eye, EyeOff, Lock, Scale, User } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 import { cn } from "../../lib/utils";
 import { Markdown } from "../Markdown";
@@ -232,6 +232,7 @@ const RoundtablePostCard = memo(function RoundtablePostCard({
 export type RoundtableFeedProps = {
   snapshot: SwarmSnapshot;
   posts: readonly SwarmBoardPost[];
+  selectedMember?: string | null;
   highlightedSeq?: number | null;
   onMention?: (name: string) => void;
   onJumpSeq?: (seq: number) => void;
@@ -242,6 +243,7 @@ export type RoundtableFeedProps = {
 export function RoundtableFeed({
   snapshot,
   posts,
+  selectedMember = null,
   highlightedSeq = null,
   onMention,
   onJumpSeq,
@@ -259,6 +261,18 @@ export function RoundtableFeed({
     }
     return map;
   }, [snapshot.members]);
+
+  const selectedMemberObj = selectedMember
+    ? memberMap.get(selectedMember.toLowerCase())
+    : undefined;
+  const liveMembers = useMemo(
+    () => snapshot.members.filter((m) => m.status !== "killed"),
+    [snapshot.members],
+  );
+  const allLiveFailed =
+    liveMembers.length > 0 &&
+    liveMembers.every((m) => Boolean(m.failed)) &&
+    liveMembers.every((m) => m.status !== "working");
 
   // If a highlighted post sits inside a collapsed round, auto-expand that round.
   useEffect(() => {
@@ -284,6 +298,66 @@ export function RoundtableFeed({
   };
 
   if (posts.length === 0) {
+    if (selectedMemberObj?.failed) {
+      const displayName = roundtableMemberDisplayName(selectedMemberObj);
+      const modelText = humanizeSwarmModel(selectedMemberObj.model);
+      const errorDetail = selectedMemberObj.lastError?.trim() || "本轮执行异常";
+      return (
+        <div
+          data-testid="roundtable-feed-member-error"
+          className="mx-auto my-6 max-w-xl rounded-2xl border border-danger/35 bg-danger-soft/30 p-4 text-left"
+        >
+          <div className="flex items-start gap-2.5">
+            <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-danger/30 bg-danger-soft text-danger">
+              <AlertTriangle size={16} aria-hidden />
+            </span>
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-body font-semibold text-fg">{displayName}</span>
+                <span className="inline-flex items-center rounded-full border border-danger/30 bg-danger-soft px-2 py-0 text-micro font-medium text-danger">
+                  席位执行异常
+                </span>
+              </div>
+              {modelText && (
+                <div className="flex items-center gap-1 text-caption text-muted">
+                  {selectedMemberObj.model && (
+                    <ModelFamilyIcon model={selectedMemberObj.model} size={12} className="shrink-0" />
+                  )}
+                  <span>{modelText}</span>
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="mt-3 rounded-xl border border-danger/25 bg-surface/90 px-3 py-2.5">
+            <div className="mb-1 text-micro font-medium text-muted">错误详情</div>
+            <pre className="select-text whitespace-pre-wrap break-words font-mono text-caption leading-relaxed text-danger">
+              {errorDetail}
+            </pre>
+          </div>
+          <p className="mt-2.5 text-caption text-muted">
+            该席位本轮未产生有效发言，可点击上方「查看全员」继续浏览其他席位讨论。
+          </p>
+        </div>
+      );
+    }
+
+    if (snapshot.posts.length === 0 && allLiveFailed) {
+      return (
+        <div
+          data-testid="roundtable-feed-all-failed"
+          className="mx-auto my-6 flex max-w-xl flex-col items-center gap-2.5 rounded-2xl border border-danger/35 bg-danger-soft/30 p-5 text-center"
+        >
+          <span className="flex size-10 items-center justify-center rounded-2xl border border-danger/30 bg-danger-soft text-danger">
+            <AlertTriangle size={20} aria-hidden />
+          </span>
+          <p className="text-body font-semibold text-fg">本轮圆桌席位均执行异常</p>
+          <p className="text-caption text-muted">
+            请点击上方席位条中的异常席位查看具体报错信息，或调整模型后重试。
+          </p>
+        </div>
+      );
+    }
+
     return (
       <div
         data-testid="roundtable-feed-empty"

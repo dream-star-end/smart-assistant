@@ -11,7 +11,13 @@ import {
 import type { AgentsConfig } from '@openclaude/storage'
 import { appendRoundtableHandoffTailIfActive } from '../../inbound/turnPreamble.js'
 import {
+  buildBlindOpeningPrompt,
+  buildCrossExamPrompt,
   buildRoundtableRoster,
+  resolveRoundtableJudgeEffort,
+  resolveRoundtableMemberEffort,
+  resolveRoundtableMemberTurnTimeoutMs,
+  ROUNDTABLE_MEMBER_TIMEOUT_ERROR,
   RoundtableManager,
   RoundtableSession,
   type CatalogViewLike,
@@ -685,5 +691,170 @@ describe('roundtableHandoff path traversal guard & tail injection', () => {
       })
       assert.equal(out, baseText, `must reject unsafe path: ${payload.resolutionPath}`)
     }
+  })
+})
+
+describe('Roundtable OCV5-1125 speedup & robustness guardrails', () => {
+  it('decouples member and judge reasoning effort from parent xhigh while honoring member overrides', async () => {
+    assert.equal(resolveRoundtableMemberEffort(undefined), 'medium')
+    assert.equal(resolveRoundtableMemberEffort('xhigh'), 'medium')
+    assert.equal(resolveRoundtableMemberEffort('high'), 'medium')
+    assert.equal(resolveRoundtableMemberEffort('low'), 'low')
+    assert.equal(resolveRoundtableMemberEffort('xhigh', 'high'), 'high')
+    assert.equal(resolveRoundtableMemberEffort('low', 'xhigh'), 'xhigh')
+
+    assert.equal(resolveRoundtableJudgeEffort(undefined), 'high')
+    assert.equal(resolveRoundtableJudgeEffort('xhigh'), 'high')
+    assert.equal(resolveRoundtableJudgeEffort('max'), 'high')
+    assert.equal(resolveRoundtableJudgeEffort('low'), 'low')
+    assert.equal(resolveRoundtableJudgeEffort('medium'), 'medium')
+    assert.equal(resolveRoundtableJudgeEffort('high'), 'high')
+
+    const workspaceDir = makeTempDir('rt-effort-')
+    const members = makeMembers()
+    members[1]!.effort = 'high'
+    const memberEfforts = new Map<string, string | undefined>()
+    let judgeEffortSeen: string | undefined
+
+    const session = new RoundtableSession({
+      roundtableId: 'rt_effort_01',
+      sessionKey: 'agent:main:webchat:dm:effort',
+      sessionId: 's-effort',
+      topic: '缓存架构评估',
+      workspaceDir,
+      parentAgentId: 'main',
+      effort: 'xhigh',
+      roundsPerCycle: 1,
+      members,
+      callbacks: { onSnapshot: () => {} },
+      runMemberTurn: async (input) => {
+        memberEfforts.set(input.member.name, input.effort)
+        return { ok: true, output: `[tag: position] ${input.member.name} 观点` }
+      },
+      runJudgeTurn: async (input) => {
+        judgeEffortSeen = input.effort
+        return { ok: true, output: makeJudgeJson('CONVERGED') }
+      },
+    })
+
+    const outcome = await session.runInitial()
+    assert.equal(outcome.stage, 'concluded')
+    assert.equal(memberEfforts.get('architect'), 'medium')
+    assert.equal(memberEfforts.get('critic'), 'high')
+    assert.equal(memberEfforts.get('builder'), 'medium')
+    assert.equal(judgeEffortSeen, 'high')
+  })
+
+  it('enforces read-only tool call budget and concise density guidance in Round 1 and Round 2+ prompts', () => {
+    const member = makeMembers()[0]!
+    const r1 = buildBlindOpeningPrompt({ topic: '优化圆桌延迟', member })
+    assert.match(r1, /3~5 次定向只读工具调用/)
+    assert.match(r1, /禁止全仓地毯式扫描/)
+    assert.match(r1, /400~800 字/)
+
+    const r2 = buildCrossExamPrompt({
+      topic: '优化圆桌延迟',
+      round: 2,
+      cycle: 1,
+      member,
+      whiteboard: {
+        topic: '优化圆桌延迟',
+        consensus: [],
+        conflicts: [],
+        decisionsNeeded: [],
+        nextFocus: [],
+        summary: '',
+        updatedByRound: 1,
+        updatedAt: Date.now(),
+      },
+      recentRoundPosts: [],
+      chairPostsSinceLastTurn: [],
+      memberNameMap: new Map([[member.name, member.displayName]]),
+      isNewlyJoined: false,
+    })
+    assert.match(r2, /不要重复扫仓/)
+    assert.match(r2, /1~2 次定向只读核对/)
+    assert.match(r2, /250~500 字/)
+  })
+
+  it('aborts only a timed-out member turn without blocking the roundtable and appends abnormal-seat summary', async () => {
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined), 180_000)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, '45000'), 45_000)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, '0'), undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(-10, '45000'), undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(120, '45000'), 120)
+
+    const workspaceDir = makeTempDir('rt-timeout-')
+    const snapshots: SwarmSnapshot[] = []
+    let criticAborted = false
+    let judgeRan = false
+    const members = makeMembers()
+    // Mark a 4th killed member with lastError to ensure killed seats are excluded from abnormal summary
+    members.push({
+      name: 'old-seat',
+      displayName: '已移除席位',
+      model: 'deepseek-v4-flash',
+      family: 'deepseek',
+      agentId: 'main',
+      status: 'killed',
+      joinedAtRound: 1,
+      turnsCompleted: 0,
+      costUsd: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      lastError: 'should not appear in summary',
+    })
+
+    const session = new RoundtableSession({
+      roundtableId: 'rt_timeout_01',
+      sessionKey: 'agent:main:webchat:dm:timeout',
+      sessionId: 's-timeout',
+      topic: '并发队列背压策略',
+      workspaceDir,
+      parentAgentId: 'main',
+      roundsPerCycle: 1,
+      memberTurnTimeoutMs: 40,
+      members,
+      callbacks: { onSnapshot: (snap) => snapshots.push(structuredClone(snap)) },
+      runMemberTurn: async (input) => {
+        if (input.member.name === 'critic') {
+          await new Promise<void>((resolve) => {
+            input.signal.addEventListener('abort', () => {
+              criticAborted = true
+              resolve()
+            }, { once: true })
+          })
+          return { ok: false, output: '', cancelled: true }
+        }
+        return {
+          ok: true,
+          output: `[tag: position] ${input.member.name} 正常发言`,
+          costUsd: 0.005,
+        }
+      },
+      runJudgeTurn: async () => {
+        judgeRan = true
+        return { ok: true, output: makeJudgeJson('CONVERGED'), costUsd: 0.01 }
+      },
+    })
+
+    const outcome = await session.runInitial()
+    assert.equal(criticAborted, true, 'timed-out member signal must be aborted')
+    assert.equal(judgeRan, true, 'roundtable must proceed to judge without being blocked by one timed-out seat')
+    assert.equal(outcome.stage, 'concluded')
+
+    const finalSnap = snapshots[snapshots.length - 1]!
+    const criticSnap = finalSnap.members.find((m) => m.name === 'critic')
+    assert.equal(criticSnap?.status, 'waiting')
+    assert.equal(criticSnap?.failed, true)
+    assert.equal(criticSnap?.lastError, ROUNDTABLE_MEMBER_TIMEOUT_ERROR)
+
+    // Summary text must surface the abnormal active seat (displayName, model, error) and omit killed seats
+    assert.match(outcome.summaryText, /部分席位异常提示/)
+    assert.match(outcome.summaryText, /风险审查/)
+    assert.match(outcome.summaryText, /gpt-6\.2-astra/)
+    assert.match(outcome.summaryText, /本轮思考或检索超时（已跳过，避免阻塞全桌）/)
+    assert.doesNotMatch(outcome.summaryText, /已移除席位/)
+    assert.doesNotMatch(outcome.summaryText, /should not appear in summary/)
   })
 })

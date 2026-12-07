@@ -226,6 +226,21 @@ export function isGoalAlreadyClearedError(err: unknown): err is JsonRpcCallError
   )
 }
 
+/** Detect codex's "goals feature is disabled" rejection on `thread/goal/set`
+ *  (e.g. advisor read-only processes spawned with `-c features.goals=false`).
+ *  Uses the same strict three guards (method + code + message) so protocol
+ *  or schema drift on -32600 still surfaces as a hard error. */
+export function isGoalsFeatureDisabledError(err: unknown): err is JsonRpcCallError {
+  if (!(err instanceof Error)) return false
+  const e = err as Partial<JsonRpcCallError>
+  return (
+    e.rpcMethod === 'thread/goal/set' &&
+    e.rpcCode === -32600 &&
+    typeof e.rpcMessage === 'string' &&
+    /goals feature is disabled/i.test(e.rpcMessage)
+  )
+}
+
 /** Runner message shape used by sessionManager.ts (subset of SdkMessage). */
 export interface RunnerMessage {
   type: string

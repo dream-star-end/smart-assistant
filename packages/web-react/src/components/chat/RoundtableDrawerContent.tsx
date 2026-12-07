@@ -327,6 +327,7 @@ export function RoundtableDrawerContent({
                   <RoundtableFeed
                     snapshot={snapshot}
                     posts={filteredPosts}
+                    selectedMember={selectedMember}
                     highlightedSeq={highlightedSeq}
                     onMention={(name) => {
                       onSelectMember(name);

@@ -399,9 +399,9 @@ export function cleanupAntigravityTurnLaunch(
     })
 }
 
-function maybePersistPromptState(ctx: TurnContext, sessionKey: string, persistSummaryCache: boolean): void {
+function maybePersistPromptState(ctx: TurnContext, sessionKey: string, persistPromptState: boolean): void {
   if (
-    !persistSummaryCache || ctx.elidedPlatformContext || ctx.conversationId === null ||
+    !persistPromptState || ctx.elidedPlatformContext || ctx.conversationId === null ||
     ctx.promptInputsKey === null || ctx.nativeBinding?.baseline === null ||
     ctx.nativeBinding?.baseline === undefined || !ctx.projection
   ) return
@@ -445,10 +445,10 @@ async function closeAntigravityTurn(
       finishAntigravityError(ctx, 'ANTIGRAVITY_DELIVERY_FAILED: terminal delivery could not be verified', host)
     }
   } finally {
-    const persistSummaryCache =
-      ctx.params.readOnly !== true &&
+    const cleanSuccess =
       ctx.deliveredSuccess && code === 0 && !ctx.interrupted && !ctx.abandoned && ctx.errorDetail === null
-    maybePersistPromptState(ctx, host.sessionKey, persistSummaryCache)
+    const persistSummaryCache = ctx.params.readOnly !== true && cleanSuccess
+    maybePersistPromptState(ctx, host.sessionKey, cleanSuccess)
     await cleanupAntigravityTurnLaunch(ctx, host.sessionKey, {
       persistSummaryCache,
       timingHooks: host.getTimingHooks(),

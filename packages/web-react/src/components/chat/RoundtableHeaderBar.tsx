@@ -6,7 +6,7 @@
  */
 import * as RD from "@radix-ui/react-dialog";
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
-import { OctagonX, Scale, Search, X } from "lucide-react";
+import { AlertTriangle, OctagonX, Scale, Search, X } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { Badge, Button, IconButton, Spinner } from "../ui";
 import { SolarIcon } from "../ui/SolarIcons";
@@ -14,6 +14,7 @@ import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
   ROUNDTABLE_STAGE_STEPS,
   formatRoundtableCostUsd,
+  roundtableMemberDisplayName,
   roundtableStageMeta,
   roundtableVerdictMeta,
 } from "./roundtableUtils";
@@ -54,6 +55,19 @@ export function RoundtableHeaderBar({
   const currentRound = meta?.round ?? 1;
   const topicTitle = meta?.resolutionTitle || meta?.whiteboard?.topic || snapshot.title || "圆桌讨论";
   const trimmedSearch = search.trim();
+  const liveMembers = snapshot.members.filter((m) => m.status !== "killed");
+  const failedMembers = liveMembers.filter((m) => Boolean(m.failed));
+  const workingCount = active
+    ? liveMembers.filter((m) => m.status === "working" && !m.failed).length
+    : 0;
+  const spokenInRound = new Set(
+    snapshot.posts
+      .filter((p) => (typeof p.round === "number" && p.round > 0 ? p.round : 1) === currentRound)
+      .map((p) => p.agent.toLowerCase()),
+  );
+  const spokenCount = liveMembers.filter(
+    (m) => !m.failed && spokenInRound.has(m.name.toLowerCase()),
+  ).length;
 
   return (
     <div
@@ -89,6 +103,33 @@ export function RoundtableHeaderBar({
             >
               周期 {currentCycle} · 第 {currentRound}/{maxRounds} 轮
             </span>
+            {active && liveMembers.length > 0 && failedMembers.length < liveMembers.length && (
+              <span
+                data-testid="roundtable-header-progress-badge"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-bg px-2 py-0.5 font-mono text-micro text-muted tabular-nums"
+              >
+                {workingCount > 0 ? (
+                  <>
+                    <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-accent" />
+                    <span>思考中 {workingCount}/{liveMembers.length}</span>
+                  </>
+                ) : (
+                  <span>本轮已发言 {spokenCount}/{liveMembers.length}</span>
+                )}
+              </span>
+            )}
+            {failedMembers.length > 0 && (
+              <span
+                data-testid="roundtable-header-failed-badge"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-danger/35 bg-danger-soft px-2 py-0.5 text-micro font-medium text-danger tabular-nums"
+                title={failedMembers
+                  .map((m) => `${roundtableMemberDisplayName(m)}：${m.lastError?.trim() || "本轮执行异常"}`)
+                  .join("\n")}
+              >
+                <AlertTriangle size={11} aria-hidden />
+                <span>{failedMembers.length} 席异常</span>
+              </span>
+            )}
             {costLabel && (
               <span
                 data-testid="roundtable-cost-badge"

@@ -29,6 +29,40 @@ import type {
 
 const DEFAULT_ROUNDS_PER_CYCLE = 3
 const DEFAULT_MAX_CYCLES = 3
+export const DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS = 180_000
+export const ROUNDTABLE_MEMBER_TIMEOUT_ERROR = '本轮思考或检索超时（已跳过，避免阻塞全桌）'
+
+export function resolveRoundtableMemberEffort(parentEffort?: string, memberEffort?: string): string {
+  const explicit = memberEffort?.trim()
+  if (explicit) return explicit
+  const parent = parentEffort?.trim().toLowerCase()
+  if (parent === 'low') return 'low'
+  return 'medium'
+}
+
+export function resolveRoundtableJudgeEffort(parentEffort?: string): string {
+  const parent = parentEffort?.trim().toLowerCase()
+  if (parent === 'low' || parent === 'medium' || parent === 'high') return parent
+  return 'high'
+}
+
+export function resolveRoundtableMemberTurnTimeoutMs(
+  configured?: number,
+  envValue: string | undefined = process.env.OPENCLAUDE_ROUNDTABLE_MEMBER_TIMEOUT_MS,
+): number | undefined {
+  if (configured !== undefined) {
+    if (typeof configured === 'number' && Number.isFinite(configured)) {
+      return configured > 0 ? Math.max(1, Math.floor(configured)) : undefined
+    }
+  }
+  if (envValue !== undefined && envValue.trim() !== '') {
+    const parsed = Number(envValue.trim())
+    if (Number.isFinite(parsed)) {
+      return parsed > 0 ? Math.max(1, Math.floor(parsed)) : undefined
+    }
+  }
+  return DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS
+}
 
 function formatIsoTime(ts: number): string {
   return new Date(ts).toISOString().slice(11, 19)
@@ -44,6 +78,7 @@ export class RoundtableSession {
   readonly parentAgentId: string
   readonly traceId?: string
   readonly effort?: string
+  readonly memberTurnTimeoutMs?: number
   readonly roundsPerCycle: number
   maxCycles: number
 
@@ -88,6 +123,7 @@ export class RoundtableSession {
     this.parentAgentId = config.parentAgentId
     this.traceId = config.traceId
     this.effort = config.effort
+    this.memberTurnTimeoutMs = resolveRoundtableMemberTurnTimeoutMs(config.memberTurnTimeoutMs)
     this.roundsPerCycle = Math.max(1, Math.floor(config.roundsPerCycle ?? DEFAULT_ROUNDS_PER_CYCLE))
     this.maxCycles = Math.max(1, Math.floor(config.maxCycles ?? DEFAULT_MAX_CYCLES))
     this.members = config.members.map((m) => ({ ...m }))
@@ -186,6 +222,7 @@ export class RoundtableSession {
     if (parentSignal.aborted) ctrl.abort(parentSignal.reason)
     else parentSignal.addEventListener('abort', onParentAbort, { once: true })
     return {
+      ctrl,
       signal: ctrl.signal,
       cleanup: () => {
         parentSignal.removeEventListener('abort', onParentAbort)
@@ -225,7 +262,9 @@ export class RoundtableSession {
     member.lastError = undefined
     this.emitSnapshot()
 
-    const { signal, cleanup } = this.createMemberSignal(member.name, parentSignal)
+    const { ctrl, signal, cleanup } = this.createMemberSignal(member.name, parentSignal)
+    let timedOut = false
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined
     try {
       const callInput: RoundtableMemberCallInput = {
         member: { ...member },
@@ -236,12 +275,40 @@ export class RoundtableSession {
         workspaceDir: this.workspaceDir,
         parentSessionKey: this.sessionKey,
         traceId: this.traceId,
-        effort: this.effort,
+        effort: resolveRoundtableMemberEffort(this.effort, member.effort),
       }
-      const res = await this.config.runMemberTurn(callInput)
+      const memberTurnPromise = this.config.runMemberTurn(callInput)
+      let res: Awaited<ReturnType<RoundtableSessionConfig['runMemberTurn']>>
+      if (this.memberTurnTimeoutMs !== undefined) {
+        memberTurnPromise.catch(() => undefined)
+        const timeoutPromise = new Promise<never>((_resolve, reject) => {
+          timeoutHandle = setTimeout(() => {
+            if (parentSignal.aborted || this.isMemberKilled(member)) return
+            timedOut = true
+            ctrl.abort('member_turn_timeout')
+            reject(new Error(ROUNDTABLE_MEMBER_TIMEOUT_ERROR))
+          }, this.memberTurnTimeoutMs)
+        })
+        res = await Promise.race([memberTurnPromise, timeoutPromise])
+      } else {
+        res = await memberTurnPromise
+      }
       this.applyMemberUsage(member, res)
 
       if (this.isMemberKilled(member)) return { ok: false, consensusSignaled: false }
+      if (timedOut && !parentSignal.aborted) {
+        member.status = 'waiting'
+        member.lastError = ROUNDTABLE_MEMBER_TIMEOUT_ERROR
+        this.config.log?.warn('roundtable_member_turn_timeout', {
+          roundtableId: this.roundtableId,
+          member: member.name,
+          model: member.model,
+          round: opts.roundForPost,
+          timeoutMs: this.memberTurnTimeoutMs,
+        })
+        this.emitSnapshot()
+        return { ok: false, consensusSignaled: false }
+      }
       if (signal.aborted || res.cancelled) {
         member.status = 'waiting'
         this.emitSnapshot()
@@ -276,11 +343,23 @@ export class RoundtableSession {
     } catch (err) {
       if (!this.isMemberKilled(member)) {
         member.status = 'waiting'
-        if (!signal.aborted) member.lastError = err instanceof Error ? err.message : String(err)
+        if (timedOut && !parentSignal.aborted) {
+          member.lastError = ROUNDTABLE_MEMBER_TIMEOUT_ERROR
+          this.config.log?.warn('roundtable_member_turn_timeout', {
+            roundtableId: this.roundtableId,
+            member: member.name,
+            model: member.model,
+            round: opts.roundForPost,
+            timeoutMs: this.memberTurnTimeoutMs,
+          })
+        } else if (!signal.aborted) {
+          member.lastError = err instanceof Error ? err.message : String(err)
+        }
         this.emitSnapshot()
       }
       return { ok: false, consensusSignaled: false }
     } finally {
+      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle)
       cleanup()
     }
   }
@@ -347,7 +426,7 @@ export class RoundtableSession {
       workspaceDir: this.workspaceDir,
       parentSessionKey: this.sessionKey,
       traceId: this.traceId,
-      effort: this.effort,
+      effort: resolveRoundtableJudgeEffort(this.effort),
       leaderModel: this.leaderModel,
       overrideChain: this.config.judgeFailoverModels,
       defaultVerdictOnFailure: opts.concludingNote !== undefined ? 'CONVERGED' : 'NEED_USER_DECISION',

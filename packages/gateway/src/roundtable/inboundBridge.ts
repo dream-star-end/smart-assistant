@@ -18,7 +18,11 @@ import {
   getOrCreateDefaultRoundtableManager,
   RoundtableManager,
 } from './roundtableManager.js'
-import { RoundtableSession } from './roundtableRuntime.js'
+import {
+  resolveRoundtableJudgeEffort,
+  resolveRoundtableMemberEffort,
+  RoundtableSession,
+} from './roundtableRuntime.js'
 import type { RoundtableCallbacks, RoundtableTurnOutcome } from './types.js'
 
 export function isRoundtableRuntimeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -215,6 +219,9 @@ export async function executeRoundtableInboundTurn(
       host.log.info('roundtable_started', {
         sessionKey,
         roundtableId,
+        parentEffort: turnOpts.safeEffortLevel ?? undefined,
+        memberDefaultEffort: resolveRoundtableMemberEffort(turnOpts.safeEffortLevel ?? undefined),
+        judgeEffort: resolveRoundtableJudgeEffort(turnOpts.safeEffortLevel ?? undefined),
         members: members.map((m) => ({ name: m.name, model: m.model, family: m.family })),
       })
       outcome = await rtSession.runInitial()

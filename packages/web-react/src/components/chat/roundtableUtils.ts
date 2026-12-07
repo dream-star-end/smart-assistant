@@ -140,6 +140,20 @@ export function roundtableMemberDisplayName(member: SwarmMemberSnapshot): string
   return dn || member.name;
 }
 
+export function roundtablePostSpeakerName(
+  agent: string,
+  member?: SwarmMemberSnapshot,
+  tag?: RoundtablePostTag,
+): string {
+  const lower = agent.trim().toLowerCase();
+  if (tag === "user" || lower === "user") return "主席";
+  if (tag === "judge" || lower === "carbon-judge" || lower.includes("judge")) {
+    return member?.displayName?.trim() || "Carbon 裁判";
+  }
+  if (member) return roundtableMemberDisplayName(member);
+  return agent;
+}
+
 export type RoundtableRoundGroup = {
   round: number;
   cycle: number;
