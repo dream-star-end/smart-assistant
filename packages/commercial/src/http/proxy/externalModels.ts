@@ -161,8 +161,12 @@ export function derivePublicModelId(
     };
   }
   if (canonicalId.startsWith("antigravity-")) {
-    const publicId = canonicalId.slice("antigravity-".length);
-    return { publicId, aliases: [canonicalId] };
+    const withoutPrefix = canonicalId.slice("antigravity-".length);
+    if (withoutPrefix.endsWith("-remote")) {
+      const publicId = withoutPrefix.slice(0, -"-remote".length);
+      return { publicId, aliases: [canonicalId, withoutPrefix] };
+    }
+    return { publicId: withoutPrefix, aliases: [canonicalId] };
   }
   if (canonicalId.endsWith("-remote")) {
     const publicId = canonicalId.slice(0, -"-remote".length);
@@ -497,16 +501,19 @@ export function projectDeveloperApiModels(
 
       const staticSpec = findRouteProviderForModel(modelId);
       const isCursor = cursorModelById(modelId) !== undefined;
-      const agEntry = ANTIGRAVITY_ENGINE_MODELS.find((m) => m.id === modelId);
+      const agEntry = ANTIGRAVITY_ENGINE_MODELS.find(
+        (m) => m.id === modelId || `${m.id}-remote` === modelId,
+      );
+      const isAntigravity = agEntry !== undefined || modelId.startsWith("antigravity-");
       const isCodex =
         !staticSpec &&
         !isCursor &&
-        !agEntry &&
+        !isAntigravity &&
         /^(?:gpt-|o[134]-|codex-)/i.test(modelId);
 
       const engine: ModelEngine = isCursor
         ? "cursor"
-        : agEntry
+        : isAntigravity
           ? "antigravity"
           : isCodex
             ? "codex"

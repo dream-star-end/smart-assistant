@@ -55,6 +55,7 @@ describe("projectDeveloperApiModels & projectExternalModels — multi-provider d
   test("projects GPT/Codex, Gemini/Antigravity, Static providers, and folds internal prefixes/suffixes", () => {
     const pricing = fakePricing([
       pricingRow("antigravity-gemini-4-neon", { display_name: "Gemini 4 Neon (Antigravity)", sort_order: 1 }),
+      pricingRow("antigravity-gemini-4-neon-remote", { display_name: "Gemini 4 Neon (Antigravity) (Remote)", sort_order: 1 }),
       pricingRow("gpt-6.2-astra", { display_name: "GPT 6.2 Astra", sort_order: 2 }),
       pricingRow("gpt-6.2-astra-remote", { display_name: "GPT 6.2 Astra (Remote)", sort_order: 3 }),
       pricingRow("MiniMax-M4", { display_name: "MiniMax M4", sort_order: 4 }),
@@ -75,7 +76,11 @@ describe("projectDeveloperApiModels & projectExternalModels — multi-provider d
 
     const gem = models[0]!;
     assert.equal(gem.info.canonical_id, "antigravity-gemini-4-neon");
-    assert.deepEqual(gem.info.aliases, ["antigravity-gemini-4-neon"]);
+    assert.deepEqual(gem.info.aliases, [
+      "antigravity-gemini-4-neon",
+      "antigravity-gemini-4-neon-remote",
+      "gemini-4-neon-remote",
+    ]);
     assert.equal(gem.info.display_name, "Gemini 4 Neon");
     assert.equal(gem.info.family, "gemini");
     assert.equal(gem.info.native_protocol, "gemini");

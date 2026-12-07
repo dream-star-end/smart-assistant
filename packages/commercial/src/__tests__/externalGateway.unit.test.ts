@@ -454,6 +454,10 @@ describe('Cross-slice end-to-end in-process pipeline (OCV5-1117)', () => {
         if (urlStr.includes(':loadCodeAssist')) {
           return makeUndiciJsonResponse(200, { cloudaicompanionProject: 'proj-e2e-1' })
         }
+        const sig = opts?.signal as AbortSignal | undefined
+        if (sig?.aborted) {
+          throw new DOMException('This operation was aborted', 'AbortError')
+        }
         capturedAgCalls.push({
           url: urlStr,
           headers,
@@ -527,6 +531,10 @@ describe('Cross-slice end-to-end in-process pipeline (OCV5-1117)', () => {
         const urlStr = String(url)
         const headers = (opts?.headers ?? {}) as Record<string, string>
         const body = JSON.parse(String(opts?.body ?? '{}')) as Record<string, unknown>
+        const sig = opts?.signal as AbortSignal | undefined
+        if (sig?.aborted) {
+          throw new DOMException('This operation was aborted', 'AbortError')
+        }
         capturedCodexCalls.push({
           url: urlStr,
           headers,

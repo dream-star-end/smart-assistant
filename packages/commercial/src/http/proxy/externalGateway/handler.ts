@@ -397,12 +397,15 @@ export function makeExternalDeveloperApiHandler(
     }
 
     const abortController = new AbortController()
-    const onReqClose = () => {
+    // Node.js 16+ emits 'close' on IncomingMessage as soon as the POST body stream
+    // finishes reading ('end' -> 'close'), NOT on client disconnect. Track client
+    // disconnect on ServerResponse ('close' before writableEnded) instead.
+    const onResClose = () => {
       if (!res.writableEnded) {
         abortController.abort()
       }
     }
-    req.once('close', onReqClose)
+    res.once('close', onResClose)
 
     try {
       // 3. Read & parse JSON body
@@ -917,7 +920,7 @@ export function makeExternalDeveloperApiHandler(
         usage,
       })
     } finally {
-      req.off('close', onReqClose)
+      res.off('close', onResClose)
       acquired.release()
     }
   }
