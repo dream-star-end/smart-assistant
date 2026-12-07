@@ -7,21 +7,26 @@
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { resolveAntigravitySwarmTurnPolicy } from "./bridge/laneAntigravity.js";
 import { getAgentCostMultiplier } from "../billing/agentMultiplier.js";
 import { resolveLocalSwarmAllowedAntigravityModels } from "../billing/antigravityRouteContext.js";
 import { abandonAntigravityTurn, recordAntigravityTurn } from "../billing/antigravitySettle.js";
 import {
   DURABLE_CODEX_RECOVERY_VERSION,
-  makeCodexFinalizer,
   permanentCodexWaiverReason,
-  type CodexFinalizeHandle,
-} from "../billing/codexFinalizer.js";
+  type BillingAuthorityStamp,
+  type JournalFailureCode,
+} from "../billing/billingContracts.js";
+import { makeCodexFinalizer, type CodexFinalizeHandle } from "../billing/codexFinalizer.js";
 import {
   composeCodexTurnPricing,
   extractInboundPromptText,
   resolveTakenOverCodexBilling,
 } from "../billing/codexServiceTierPricing.js";
+import {
+  abortInflightJournal,
+  readJournalForTakeover,
+  startInflightJournal,
+} from "../billing/ledgerWriter.js";
 import type { ModelCatalogSnapshot } from "../billing/modelCatalog.js";
 import { serializeBillingPricing } from "../billing/persistedBillingPricing.js";
 import {
@@ -34,13 +39,6 @@ import {
 } from "../billing/preCheck.js";
 import type { ModelPricing, PricingCache } from "../billing/pricing.js";
 import {
-  abortInflightJournal,
-  readJournalForTakeover,
-  startInflightJournal,
-  type BillingAuthorityStamp,
-  type JournalFailureCode,
-} from "../billing/proxyBilling.js";
-import {
   admitVerificationSponsorship,
   serializeVerificationSponsorshipSnapshot,
 } from "../billing/verificationSponsorship.js";
@@ -50,7 +48,10 @@ import type {
   LocalFallbackCommittedHandle,
   PreparedLocalFallbackTransport,
 } from "./userChatBridgeRemotePoolSeal.js";
-import type { ModelCheckerHandle } from "./userChatBridgeTypes.js";
+import {
+  resolveAntigravitySwarmTurnPolicy,
+  type ModelCheckerHandle,
+} from "./userChatBridgeTypes.js";
 
 export interface FallbackWireOutcome {
   readonly wireSent: boolean;

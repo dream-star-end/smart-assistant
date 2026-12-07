@@ -6,7 +6,7 @@ import {
   supportsAutomaticTurnRecovery,
 } from "@openclaude/protocol";
 import type { ClientSession, MessageLike } from "@openclaude/storage";
-import type { AdmissionRestartStorageDeps } from "../../dispatch/admissionRestartRecovery.js";
+import type { AdmissionRestartStorageDeps } from "../../dispatch/admissionRestartRecoveryTypes.js";
 import type { LosslessTurnPayload } from "../../http/losslessTurnTape.js";
 import { terminalTurnRecordErrorCode } from "../sessionRecoveryEvidence.js";
 import type { PgSessionsCtx, PgSessionsDeps } from "./deps.js";

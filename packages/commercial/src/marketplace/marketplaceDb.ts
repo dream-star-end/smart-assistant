@@ -1,6 +1,7 @@
 import { availablePluginSlugs, isMarketplaceArtifactAvailable as isPluginArtifactAvailable, isPluginAvailable } from '../plugins/catalogPolicy.js'
 import { isPlatformPresetPaused, pausedPlatformPresetAgentSlugs } from './seedPlatformAgents.js'
-import { PLATFORM_OFFICIAL_SKILL_SLUGS } from './seedPlatformSkills.js'
+import { PLATFORM_OFFICIAL_SKILL_SLUGS } from './platformOfficialSkillsCatalog.js'
+import type { ArtifactKind, PublishInput } from './marketplacePublishTypes.js'
 import {
   type MarketplaceCapabilityInstallOutcome,
   type MarketplaceCapabilityRef,
@@ -86,10 +87,8 @@ import {
  */
 import type { RiskFlag } from './skillScanner.js'
 
-/** Artifact kind. The marketplace is generalized over this discriminator; the
- *  lifecycle (publish→scan→review→approve→install→sync→revoke) is shared, only
- *  the scanner / install-applier / detail-renderer vary by kind. */
-export type ArtifactKind = 'skill' | 'agent' | 'connector'
+/** Re-exported from `./marketplacePublishTypes.ts` for backward compatibility. */
+export type { ArtifactKind, PublishInput }
 
 /** Compose existing plugin availability with the same preset execution policy. */
 function isMarketplaceArtifactAvailable(kind: string, slug: string): boolean {
@@ -270,9 +269,6 @@ export async function getMarketplaceCatalogRevision(): Promise<string> {
   if (!revision) throw new Error('marketplace catalog revision row missing')
   return revision
 }
-import type { PublishInput } from "./marketplacePublishTypes.js";
-export type { PublishInput } from "./marketplacePublishTypes.js";
-
 interface CapabilityRequirementInput {
   slug: string
   kind: 'skill' | 'connector'

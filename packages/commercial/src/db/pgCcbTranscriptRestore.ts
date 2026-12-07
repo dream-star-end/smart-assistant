@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { CcbNativeTranscriptArchive, CcbNativeRestoreTape, CcbTranscriptRestoreBinding } from "@openclaude/protocol";
-import type { MessageLike, HydratedTapeRow, HydratedRuntimeBatchDescriptor } from "./pgSessionsBackend.js";
+import type { MessageLike } from "@openclaude/storage";
+import type { HydratedRuntimeBatchDescriptor } from "./runtimeBatch.js";
+import type { HydratedTapeRow } from "./sessions/types.js";
 const sha256Bytes = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
 
 /** SELECT-only raw continuity reader. The public visible_payload view is

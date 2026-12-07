@@ -30,7 +30,7 @@ import {
 import {
   seedPlatformGeneralAgents,
   seedPlatformResearchAgents,
-} from '../marketplace/seedPlatformAgents.js'
+} from '../marketplace/seedPlatformAgentsRunner.js'
 
 const TEST_DB_URL =
   process.env.TEST_DATABASE_URL ?? 'postgres://test:test@127.0.0.1:55432/openclaude_test'

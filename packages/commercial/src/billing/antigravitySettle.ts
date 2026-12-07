@@ -35,7 +35,8 @@ function canonicalTurnKey(raw: string | null | undefined): string | null {
   return typeof raw === 'string' && CANONICAL_TURN_KEY_RE.test(raw) ? raw : null
 }
 import type { ModelPricing, PricingCache } from './pricing.js'
-import { type SettleResult, settleUsageAndLedger } from './proxyBilling.js'
+import type { SettleResult } from './billingContracts.js'
+import { settleUsageAndLedger } from './ledgerWriter.js'
 import { releaseInflight } from '../account-pool/policy/affinity.js'
 
 export type AntigravityEngineStatus = 'success' | 'error' | 'unavailable'

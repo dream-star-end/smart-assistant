@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket } from 'ws'
 import { getContainerLinkHandle, type ContainerLinkRegistry } from './containerLink.js'
 import { attachContainerTransport } from './containerLinkTransport.js'
-import type { UserChatBridgeDeps, ResolveContainerEndpoint } from './userChatBridge.js'
+import type { ResolveContainerEndpoint, UserChatBridgeDeps } from './bridge/publicTypes.js'
 import type { LinkCarrier, LinkDispatch } from './containerLinkRecoveryStore.js'
 
 /** Cold-start readiness budget covering typical container gateway boot (4.2-12.8s). */

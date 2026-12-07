@@ -34,6 +34,7 @@ import {
   startLiveFrameMaintenanceScheduler,
 } from "../db/liveFrameMaintenanceScheduler.js";
 import type { AutomaticRecoveryDecision, DispatchAdmissionBackend } from "../db/pgSessionsBackend.js";
+import { closeRefusedRecoveryChains } from "../db/refusedRecoveryCards.js";
 import { startTapeJobScheduler } from "../db/tapeJobScheduler.js";
 import type { LeaderBundle } from "../deploy/leaderBundle.js";
 import {
@@ -416,7 +417,12 @@ function registerTapeDispatchAndEngineReconcilers(deps: CoreOpsLeaderMembersDeps
         const h = trackScheduler(
           "turnDispatchReconciler",
           "shared",
-          startTurnDispatchReconciler({ ...reconcilerDeps, intervalMs, runOnStart: true }),
+          startTurnDispatchReconciler({
+            ...reconcilerDeps,
+            closeRefusedRecoveryChains,
+            intervalMs,
+            runOnStart: true,
+          }),
         );
         deps.setTurnDispatchShutdownHandoff(() =>
           runShutdownDispatchHandoff({

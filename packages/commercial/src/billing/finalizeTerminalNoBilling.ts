@@ -24,7 +24,7 @@ import { query } from '../db/queries.js'
 import {
   DURABLE_CODEX_RECOVERY_VERSION,
   permanentCodexWaiverReason,
-} from './codexFinalizer.js'
+} from './billingContracts.js'
 
 /** Short grace after `turn_dispatches.terminal_at` for periodic reconciler sweep. */
 export const DEFAULT_TERMINAL_NO_BILLING_GRACE_MS = 30_000

@@ -8,7 +8,7 @@ import { updateRecordBoxFirstFailure } from "../../billing/boxBillingStore.js";
 import type { ProxyBody } from "./shared.js";
 import type { BoxCallFingerprint } from "./boxCallFingerprint.js";
 import type { AuthorityProjection, PreparedContinuation } from "./boxPreparedContinuation.js";
-import type { BoxReplayIdentity } from "./boxDurableJournal.js";
+import type { BoxReplayIdentity } from "./boxJournalPrimitives.js";
 import { parseBoxTerminalProof } from "./boxTerminalProof.js";
 import { parseBoxFirstFailure, type BoxFailureInput, type BoxFirstFailure,
   type BoxFallbackFailure } from "./boxFailureEvidence.js";

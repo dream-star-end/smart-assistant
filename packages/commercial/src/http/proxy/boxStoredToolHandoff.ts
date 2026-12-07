@@ -1,7 +1,7 @@
 /** Exact wire shape for durable first-round handoff evidence. No raw tool
  * input/result may appear here; every reader shares this validator. */
 import type { BoxToolUseDigest } from "./boxToolInputHash.js";
-import type { BoxUsageEvidence } from "./boxDurableJournal.js";
+import type { BoxUsageEvidence } from "./boxJournalPrimitives.js";
 import { BOX_TOOL_MAX_ROUNDS, BOX_TOOL_SPOOL_MAX_BYTES } from "./boxToolCapacity.js";
 import { BOX_MCP_TOOL_NAME } from "./boxToolCatalog.js";
 

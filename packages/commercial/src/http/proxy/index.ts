@@ -89,8 +89,8 @@ import {
   type ProxyRejectReason,
 } from "../../admin/metrics.js";
 
+import type { AnthropicProxyDeps } from "./proxyDepsTypes.js";
 import {
-  type AnthropicProxyDeps,
   type AnthropicProxyHandler,
   type ProxyBody,
   HttpError,

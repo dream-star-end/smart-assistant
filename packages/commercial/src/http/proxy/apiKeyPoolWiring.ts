@@ -1,4 +1,4 @@
-import type { AnthropicProxyDeps } from "./shared.js";
+import type { AnthropicProxyDeps } from "./proxyDepsTypes.js";
 import type { PickUpstreamDeps } from "./upstream.js";
 
 export interface ApiKeyPoolWiring {
