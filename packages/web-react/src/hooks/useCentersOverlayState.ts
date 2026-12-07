@@ -96,6 +96,7 @@ export type CentersOverlayState = {
   orgSection: OrgSection;
   tutorialOpen: boolean;
   tutorialTopic: ProductFeatureId | null;
+  featureHelpTopic: ProductFeatureId | null;
   tutorialCase: TutorialCaseId | null;
   tutorialCommunity: string | null;
   tutorialTab: TutorialTab | null;
@@ -159,6 +160,7 @@ function createInitialCentersState(
     orgSection: "overview",
     tutorialOpen: urlRoute.panel === "help",
     tutorialTopic: urlRoute.tutorialTopic,
+    featureHelpTopic: null,
     tutorialCase: urlRoute.tutorialCase,
     tutorialCommunity: urlRoute.tutorialCommunity,
     tutorialTab: urlRoute.tutorialTab,
@@ -181,6 +183,7 @@ const BASE_RESET_PATCH: Partial<CentersOverlayState> = {
   mediaTasksOpen: false,
   manageAutoAuthorizePluginSlug: null,
   orgOpen: false,
+  featureHelpTopic: null,
   blogRequest: null,
 };
 

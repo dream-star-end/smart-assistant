@@ -18,6 +18,25 @@ vi.mock("./ShareDialog", () => ({
     open ? <div data-testid="mock-share-dialog">{title ?? "share"}</div> : null,
 }));
 
+vi.mock("./tutorials/FeatureHelpModal", () => ({
+  FeatureHelpModal: ({
+    open,
+    topicId,
+    onOpenChange,
+  }: {
+    open: boolean;
+    topicId: string | null;
+    onOpenChange: (open: boolean) => void;
+  }) =>
+    open ? (
+      <div data-testid="mock-feature-help-modal" data-topic={topicId ?? ""}>
+        <button type="button" onClick={() => onOpenChange(false)}>
+          关闭帮助
+        </button>
+      </div>
+    ) : null,
+}));
+
 afterEach(cleanup);
 
 function makeProps(overrides?: Partial<AppDialogsProps>): AppDialogsProps {
@@ -93,6 +112,7 @@ function makeProps(overrides?: Partial<AppDialogsProps>): AppDialogsProps {
       openManage: vi.fn(),
       openRepo: vi.fn(),
       openTutorial: vi.fn(),
+      openFeatureHelp: vi.fn(),
       applyConversationPreferences: vi.fn(),
       settingsFeedbackContext: { sessionId: null, requestId: null },
     },
@@ -150,5 +170,24 @@ describe("AppDialogs 分组 props 与 OverlayStore 订阅", () => {
     });
     expect(screen.queryByTestId("mock-changelog-dialog")).toBeNull();
     expect(screen.queryByTestId("mock-share-dialog")).toBeNull();
+  });
+
+  it("featureHelpTopic 状态独立触发 FeatureHelpModal，不影响 tutorialOpen 与底层弹窗", async () => {
+    const props = makeProps();
+    render(<AppDialogs {...props} />);
+    expect(screen.queryByTestId("mock-feature-help-modal")).toBeNull();
+
+    act(() => {
+      props.overlays.actions.setFeatureHelpTopic("memory-auto-dream");
+    });
+
+    const modal = await screen.findByTestId("mock-feature-help-modal");
+    expect(modal).toHaveAttribute("data-topic", "memory-auto-dream");
+    expect(props.overlays.store.getSnapshot().tutorialOpen).toBe(false);
+
+    act(() => {
+      props.overlays.actions.setFeatureHelpTopic(null);
+    });
+    expect(screen.queryByTestId("mock-feature-help-modal")).toBeNull();
   });
 });

@@ -1110,6 +1110,10 @@ export function CronForm({
   simplified = false,
   projects,
   defaultBoardProjectId,
+  formId,
+  hideActions = false,
+  onSubmitStateChange,
+  submitRef,
 }: {
   auth: AuthSession;
   job?: CronJob;
@@ -1127,6 +1131,14 @@ export function CronForm({
   projects?: ReadonlyArray<CronProjectOption>;
   /** 默认选中的工作项目 ID（例如任务看板当前活跃项目，优先于聊天侧全局工作项目）。 */
   defaultBoardProjectId?: string | null;
+  /** 外部 Modal footer 绑定表单标识（与 hideActions 配合固定底栏提交按钮）。 */
+  formId?: string;
+  /** 当外部 Modal 使用固定 footer 渲染操作按钮时隐藏表单内联操作行。 */
+  hideActions?: boolean;
+  /** 向外同步提交态与可提交状态，供 Modal 固定底栏驱动 loading / disabled。 */
+  onSubmitStateChange?: (state: { busy: boolean; canSubmit: boolean }) => void;
+  /** 向外暴露显式提交触发器，供 Modal 固定底栏按钮直接触发表单提交。 */
+  submitRef?: React.MutableRefObject<(() => void) | null>;
 }) {
   const editing = !!job;
   const scheduleModeGroupName = useId();
@@ -1263,8 +1275,7 @@ export function CronForm({
   const canSubmit =
     prompt.trim().length > 0 && preview.ok && (projectMode !== "fixed" || Boolean(resolvedBoardProjectId));
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  const submitForm = async () => {
     if (busy) return;
     const text = prompt.trim();
     if (!text) return setError("请填写内容 / 指令");
@@ -1326,13 +1337,28 @@ export function CronForm({
     }
   };
 
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void submitForm();
+  };
+
+  if (submitRef) {
+    submitRef.current = () => {
+      void submitForm();
+    };
+  }
+
+  useEffect(() => {
+    onSubmitStateChange?.({ busy, canSubmit });
+  }, [busy, canSubmit, onSubmitStateChange]);
+
   const deliverHint = deliverCopy(deliver).hint;
   const deliverOptions = deliverSelect.some((o) => o.value === deliver)
     ? deliverSelect
     : [...deliverSelect, { value: deliver, label: deliverCopy(deliver).label }];
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-3 px-4 py-3.5">
+    <form id={formId} onSubmit={submit} className="flex flex-col gap-3 px-4 py-3.5">
       {/* 飞行中锁住输入：否则用户在请求途中改了字段，不知道存进去的是哪一版。 */}
       <fieldset disabled={busy} className="flex min-w-0 flex-col gap-3">
         {simplified && (
@@ -1794,30 +1820,32 @@ export function CronForm({
         </Alert>
       )}
 
-      {/* 操作条:窄屏吸在滚动区底部(长表单里保存键始终可见),≥md 回到表单末尾的普通一行。 */}
-      <div
-        data-cron-form-actions=""
-        className="flex items-center gap-2 max-md:sticky max-md:bottom-0 max-md:z-[1] max-md:-mx-4 max-md:-mb-3.5 max-md:border-t max-md:border-border max-md:bg-surface/95 max-md:px-4 max-md:py-2 max-md:backdrop-blur-md"
-      >
-        {editing && onDelete && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={onDelete}
-            disabled={busy || deleteDisabled}
-            className="oc-btn-tactile -ml-2 gap-1.5 rounded-lg px-2.5 font-normal text-danger hover:bg-danger-soft"
-          >
-            <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
-            删除任务
+      {/* 操作条：内联模式窄屏吸底；外部 Modal 传 hideActions 时由 Modal.footer 承载固定底栏。 */}
+      {!hideActions && (
+        <div
+          data-cron-form-actions=""
+          className="flex items-center gap-2 max-md:sticky max-md:bottom-0 max-md:z-[1] max-md:-mx-4 max-md:-mb-3.5 max-md:border-t max-md:border-border max-md:bg-surface/95 max-md:px-4 max-md:py-2 max-md:backdrop-blur-md"
+        >
+          {editing && onDelete && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={onDelete}
+              disabled={busy || deleteDisabled}
+              className="oc-btn-tactile -ml-2 gap-1.5 rounded-lg px-2.5 font-normal text-danger hover:bg-danger-soft"
+            >
+              <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+              删除任务
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy} className="ml-auto">
+            取消
           </Button>
-        )}
-        <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy} className="ml-auto">
-          取消
-        </Button>
-        <Button type="submit" variant="primary" size="sm" loading={busy} disabled={!canSubmit}>
-          {editing ? "保存修改" : "创建任务"}
-        </Button>
-      </div>
+          <Button type="submit" variant="primary" size="sm" loading={busy} disabled={!canSubmit}>
+            {editing ? "保存修改" : "创建任务"}
+          </Button>
+        </div>
+      )}
     </form>
   );
 }

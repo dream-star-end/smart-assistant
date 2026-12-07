@@ -33,6 +33,7 @@ import { httpRequestsTotal, httpRequestDuration } from './metrics.js'
 import { isFileAllowed, isFileBlocked } from './gatewayFilePolicy.js'
 import { JWT_TTL_SECONDS, resolveOptionalGatewayPort } from './gatewayTypes.js'
 import { shouldLogHttpAccess, mimeFor, staticCacheControl, staticFileCandidates } from './httpUploadStatic.js'
+import { parseByteRange } from './httpRange.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface GatewayHttpHost {
@@ -463,6 +464,44 @@ export function serveWebStatic(
  * 前端 update banner 陷入刷新死循环)。
  * 返回 true = 已响应(200/304);false = 磁盘无此文件,由调用方走兜底/404。
  */
+function writeCachedStaticResponse(
+  req: IncomingMessage,
+  res: ServerResponse,
+  content: Buffer,
+  mime: string,
+  etag: string,
+  cacheHeader: string,
+): void {
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304)
+    res.end()
+    return
+  }
+  const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined
+  const range = rangeHeader ? parseByteRange(rangeHeader, content.length) : null
+  if (range) {
+    const slice = content.subarray(range.start, range.end + 1)
+    res.writeHead(206, {
+      'Content-Type': mime,
+      ETag: etag,
+      'Cache-Control': cacheHeader,
+      'Accept-Ranges': 'bytes',
+      'Content-Range': `bytes ${range.start}-${range.end}/${content.length}`,
+      'Content-Length': String(slice.length),
+    })
+    res.end(req.method === 'HEAD' ? undefined : slice)
+    return
+  }
+  res.writeHead(200, {
+    'Content-Type': mime,
+    ETag: etag,
+    'Cache-Control': cacheHeader,
+    'Accept-Ranges': 'bytes',
+    'Content-Length': String(content.length),
+  })
+  res.end(req.method === 'HEAD' ? undefined : content)
+}
+
 export function _serveStaticCached(
   this: GatewayHttpHost,
   filePath: string,
@@ -473,17 +512,7 @@ export function _serveStaticCached(
 ): boolean {
   const cached = this._staticFileCache.get(filePath)
   if (cached && this._staticCacheFreshOnDisk(filePath, cached)) {
-    if (req.headers['if-none-match'] === cached.etag) {
-      res.writeHead(304)
-      res.end()
-      return true
-    }
-    res.writeHead(200, {
-      'Content-Type': cached.mime,
-      ETag: cached.etag,
-      'Cache-Control': cacheHeader,
-    })
-    res.end(cached.content)
+    writeCachedStaticResponse(req, res, cached.content, cached.mime, cached.etag, cacheHeader)
     return true
   }
   try {
@@ -503,13 +532,7 @@ export function _serveStaticCached(
       ino: s.ino,
       size: s.size,
     })
-    if (req.headers['if-none-match'] === etag) {
-      res.writeHead(304)
-      res.end()
-      return true
-    }
-    res.writeHead(200, { 'Content-Type': mime, ETag: etag, 'Cache-Control': cacheHeader })
-    res.end(content)
+    writeCachedStaticResponse(req, res, content, mime, etag, cacheHeader)
     return true
   } catch {
     return false

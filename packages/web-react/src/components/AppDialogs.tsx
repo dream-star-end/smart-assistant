@@ -94,6 +94,9 @@ const GithubRepoModal = createRetryableLazy(() =>
 const OrgCenter = createRetryableLazy(() =>
   import("./OrgCenter").then((m) => ({ default: m.OrgCenter })),
 );
+const FeatureHelpModal = createRetryableLazy(() =>
+  import("./tutorials/FeatureHelpModal").then((m) => ({ default: m.FeatureHelpModal })),
+);
 
 /** No active-session fallback: an old media job belongs only to its original session. */
 export function mediaTaskContinuationDraft(
@@ -191,6 +194,7 @@ export type AppDialogsNavigationProps = {
   openExperts?: () => void;
   openSettings?: (section?: SettingsDestinationSection) => void;
   openTutorial: (id?: ProductFeatureId) => void;
+  openFeatureHelp: (id: ProductFeatureId) => void;
   applyConversationPreferences: (prefs: PrefsView, _patch?: Record<string, unknown> | undefined) => void;
   settingsFeedbackContext:
     | { sessionId: string | null; requestId: string }
@@ -397,7 +401,7 @@ function AppAccountDialogsHost(props: DialogHostProps) {
                     navigation.openManage(tab);
                   }
             }
-            onOpenHelp={demo ? undefined : navigation.openTutorial}
+            onOpenHelp={demo ? undefined : navigation.openFeatureHelp}
             changelogVersion={changelog.version}
             onOpenChangelog={() => actions.setChangelogOpen(true)}
             onOpenRepo={demo ? undefined : navigation.openRepo}
@@ -755,6 +759,17 @@ export function AppDialogs(props: AppDialogsProps) {
       <AppCommandPaletteHost {...hostProps} />
       <AppProjectDialogsHost {...hostProps} />
       <AppSessionDialogsHost {...hostProps} />
+      {ov.featureHelpTopic !== null && (
+        <LazyBoundary fallback={<DialogFallback />}>
+          <FeatureHelpModal
+            open={ov.featureHelpTopic !== null}
+            topicId={ov.featureHelpTopic}
+            onOpenChange={(open) => {
+              if (!open) props.overlays.actions.setFeatureHelpTopic(null);
+            }}
+          />
+        </LazyBoundary>
+      )}
     </>
   );
 }

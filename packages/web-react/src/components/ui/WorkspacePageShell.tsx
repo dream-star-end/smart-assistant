@@ -162,7 +162,7 @@ export function WorkspacePageShell({
             aria-label="返回对话"
             title="返回对话"
             className={cn(
-              "oc-btn-tactile inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-meta font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+              "oc-btn-tactile inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-meta font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10 [@media(hover:none)]:min-w-10",
               !showBackOnDesktop && "md:hidden",
             )}
           >

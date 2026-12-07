@@ -1,16 +1,16 @@
-import { ArrowLeft, BarChart3, CalendarRange, Check, Clock, FolderCog, FolderKanban, FolderPlus, Kanban, Library, List, MoreHorizontal, Play, Plus, RotateCcw, Search, ShieldAlert, Square, Workflow, X, Zap, } from "lucide-react";
+import { ArrowLeft, BarChart3, CalendarRange, Check, CircleHelp, Clock, FolderCog, FolderKanban, FolderPlus, Kanban, Library, List, MoreHorizontal, Play, Plus, RotateCcw, Search, ShieldAlert, Square, Workflow, X, Zap, } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BoardViewParam } from "../../hooks/useAppRoute";
 import { useMdViewport } from "../../hooks/useMdViewport";
 import { AuthEpochStaleError, api } from "../../lib/api";
-import type { ProductFeatureId } from "../../lib/productCapabilities";
+import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import {
   type Project, TICKET_PRIORITIES, type Ticket, type TicketPriority, type TicketType, readLastProjectId, taskboardApi, taskboardErrorMessage, writeLastProjectId, } from "../../lib/taskboard";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { jobStatus } from "../manage/CronPanel";
 import {
-  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Field, IconButton, Input, ListSkeleton, Modal, Switch, Tabs, useConfirm, usePrompt, useToast } from "../ui";
+  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Field, IconButton, Input, ListSkeleton, Modal, Switch, Tabs, Tooltip, useConfirm, usePrompt, useToast } from "../ui";
 import { Select } from "../ui/Select";
 import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
 import { BoardColumns } from "./BoardColumns";
@@ -83,7 +83,6 @@ export function TaskboardView({
 }) {
   void onOpenProjectSettings;
   void onTicketTypeChange;
-  void onOpenHelp;
 
   const [bootstrapProjects, setBootstrapProjects] = useState<Project[] | null>(null);
   const [bootstrapReady, setBootstrapReady] = useState(false);
@@ -1248,6 +1247,26 @@ export function TaskboardView({
               <Plus size={14} strokeWidth={2} aria-hidden="true" />
               <span>新建触发任务</span>
             </Button>
+          )}
+
+          {onOpenHelp && (
+            <Tooltip content="怎么用" side="bottom">
+              <IconButton
+                size="sm"
+                shape="square"
+                aria-label="怎么用"
+                onClick={() =>
+                  onOpenHelp(
+                    view === "scheduled" || view === "events"
+                      ? PRODUCT_CAPABILITIES.schedules.id
+                      : PRODUCT_CAPABILITIES.taskboard.id,
+                  )
+                }
+                className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg [@media(hover:none)]:size-11"
+              >
+                <CircleHelp size={16} strokeWidth={1.65} aria-hidden="true" />
+              </IconButton>
+            </Tooltip>
           )}
         </div>
       </WorkspaceShellHeader>

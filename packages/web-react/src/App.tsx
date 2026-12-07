@@ -543,6 +543,7 @@ export function App() {
     setSettingsSection: overlays.setSettingsSection,
     setSettingsMobileLanding: overlays.setSettingsMobileLanding,
     setSubscribeOpenSignal: overlays.setSubscribeOpenSignal,
+    setFeatureHelpTopic: overlays.setFeatureHelpTopic,
     setTutorialCase: overlays.setTutorialCase, setTutorialCommunity: overlays.setTutorialCommunity,
     setTutorialOpen: overlays.setTutorialOpen, setTutorialStep: overlays.setTutorialStep,
     setTutorialTab: overlays.setTutorialTab, setTutorialTopic: overlays.setTutorialTopic,
@@ -1151,7 +1152,7 @@ export function App() {
           agentId={agent.id} agents={myAgents}
           autoAuthorizePluginSlug={overlays.manageAutoAuthorizePluginSlug}
           onAutoAuthorizeConsumed={() => overlays.setManageAutoAuthorizePluginSlug(null)}
-          onOpenHelp={(featureId) => navActions.openTutorial(featureId)}
+          onOpenHelp={(featureId) => navActions.openFeatureHelp(featureId)}
           onRequireLogin={() => {
             setBoardOpen(false);
             if (demo) {

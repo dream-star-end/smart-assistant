@@ -19,7 +19,7 @@
 .dark .expert-scene-backdrop{opacity:0.2}
 .expert-scene-scrim{position:absolute;inset:0;pointer-events:none;background:linear-gradient(98deg,color-mix(in srgb,var(--surface) 44%,transparent) 0%,color-mix(in srgb,var(--surface) 14%,transparent) 55%,transparent 100%)}
 .dark .expert-scene-scrim{background:linear-gradient(98deg,color-mix(in srgb,var(--bg) 56%,transparent) 0%,color-mix(in srgb,var(--bg) 24%,transparent) 58%,transparent 100%)}
-.expert-scene-row{position:relative;z-index:1;display:flex;width:100%;align-items:center;gap:10px;padding:5px 8px 5px 4px;margin-inline:-4px;border-radius:999px;text-align:left;transition:background-color 140ms var(--ease-standard),transform 140ms var(--ease-standard)}
+.expert-scene-row{position:relative;z-index:1;display:flex;width:100%;min-width:0;overflow:hidden;box-sizing:border-box;align-items:center;gap:10px;padding:5px 8px 5px 4px;border-radius:999px;text-align:left;transition:background-color 140ms var(--ease-standard),transform 140ms var(--ease-standard)}
 .expert-mode-tabs{display:inline-flex;flex-wrap:wrap;align-items:center;gap:18px}
 .expert-mode-tab{position:relative;display:inline-flex;align-items:center;gap:6px;padding:2px 0 6px;font-size:18px;line-height:1.35;font-weight:600;letter-spacing:-0.015em;color:var(--faint);transition:color 150ms var(--ease-standard)}
 .expert-mode-tab:hover{color:var(--muted)}
@@ -28,7 +28,8 @@
 .expert-mode-tab:focus-visible{outline:2px solid var(--ring);outline-offset:4px;border-radius:var(--radius-sm)}
 .expert-category-pills{display:flex;align-items:center;gap:8px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
 .expert-category-pill,.oc-skill-cat-pill{flex:0 0 auto;font-weight:500;color:var(--faint);background-color:transparent;transition:background-color 140ms var(--ease-standard),color 140ms var(--ease-standard)}
-.expert-category-pill{padding:6px 14px;border-radius:var(--radius-md);font-size:13px;line-height:1.4}
+.expert-category-pill{display:inline-flex;align-items:center;padding:6px 14px;border-radius:var(--radius-md);font-size:13px;line-height:1.4}
+@media (hover:none){.expert-category-pill{min-height:36px}}
 .expert-category-pill:hover{color:var(--fg);background-color:var(--hover)}
 .expert-category-pill[aria-pressed="true"]{color:var(--fg);font-weight:600;background-color:var(--sidebar-active)}
 .oc-skill-cat-pill{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:0 13px;border-radius:10px;font-size:var(--text-section);white-space:nowrap}

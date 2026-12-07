@@ -13,6 +13,7 @@ import {
 import { cn } from "../../lib/utils";
 import { revealFocusedElement } from "./a11y";
 import { IconButton } from "./IconButton";
+import { useModalStackRegistration } from "./Modal";
 import { guardSelectPortalOutside } from "./selectPortal";
 
 /**
@@ -133,6 +134,7 @@ export function Sheet({
   children?: ReactNode;
 }) {
   const canSwipe = side === "bottom" && (swipeToDismiss ?? true);
+  useModalStackRegistration(open);
   const contentRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<SwipeDragState | null>(null);
   const cleanupListenersRef = useRef<(() => void) | null>(null);

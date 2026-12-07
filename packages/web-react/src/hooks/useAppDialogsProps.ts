@@ -131,6 +131,7 @@ export function buildAppDialogsProps(input: AppDialogsPropsInput): AppDialogsPro
       openSites: demo ? undefined : (slug) => openSites(slug ?? null),
       openExperts: demo ? undefined : openExperts,
       openTutorial: navActions.openTutorial,
+      openFeatureHelp: navActions.openFeatureHelp,
       settingsFeedbackContext: navActions.settingsFeedbackContext,
       onToggleSwarm: !demo && swarmSupported ? toggleSwarmMode : undefined,
       swarmModeActive: swarmMode,

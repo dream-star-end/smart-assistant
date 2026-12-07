@@ -291,7 +291,8 @@ function EditMemoryDrawer({
         }}
         side="right"
         srTitle={title}
-        className="w-full max-w-full bg-surface sm:w-[420px] sm:max-w-[420px]"
+        className="z-[var(--z-modal)] w-full max-w-full bg-surface sm:w-[420px] sm:max-w-[420px]"
+        overlayClassName="z-[var(--z-modal)]"
       >
         <div
           data-testid="memory-detail-drawer"
@@ -756,7 +757,8 @@ function CreateMemoryDrawer({
         }}
         side="right"
         srTitle="记住新内容"
-        className="w-full max-w-full bg-surface sm:w-[420px] sm:max-w-[420px]"
+        className="z-[var(--z-modal)] w-full max-w-full bg-surface sm:w-[420px] sm:max-w-[420px]"
+        overlayClassName="z-[var(--z-modal)]"
       >
         <div
           data-testid="memory-create-drawer"

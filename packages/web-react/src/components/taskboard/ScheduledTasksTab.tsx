@@ -166,6 +166,11 @@ export function ScheduledTasksTab({
     seed?: FormSeed | null;
     nonce: number;
   }>({ open: false, nonce: 0 });
+  const [cronFormState, setCronFormState] = useState<{ busy: boolean; canSubmit: boolean }>({
+    busy: false,
+    canSubmit: false,
+  });
+  const cronFormSubmitRef = useRef<(() => void) | null>(null);
 
   const [confirmDialog, confirmDialogEl] = useConfirm();
   const toast = useToast();
@@ -837,6 +842,46 @@ export function ScheduledTasksTab({
           description="设置执行时间、要做的事情与通知方式，到点后由专家自动完成。"
           size="lg"
           bodyClassName="p-0"
+          footer={
+            <div
+              data-cron-form-actions=""
+              className="flex w-full items-center gap-2 max-sm:flex-col-reverse max-sm:[&>*]:w-full"
+            >
+              {modalState.job && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void handleDelete(modalState.job!)}
+                  disabled={cronFormState.busy || pendingIds.includes(modalState.job.id)}
+                  className="oc-btn-tactile gap-1.5 rounded-lg px-2.5 font-normal text-danger hover:bg-danger-soft sm:-ml-2"
+                >
+                  <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                  删除任务
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setModalState((cur) => ({ open: false, nonce: cur.nonce }))}
+                disabled={cronFormState.busy}
+                className="sm:ml-auto"
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={cronFormState.busy}
+                disabled={!cronFormState.canSubmit}
+                onClick={() => cronFormSubmitRef.current?.()}
+              >
+                {modalState.job ? "保存修改" : "创建任务"}
+              </Button>
+            </div>
+          }
         >
           <CronForm
             key={`${modalState.job?.id ?? "new"}-${modalState.nonce}`}
@@ -847,6 +892,9 @@ export function ScheduledTasksTab({
             projects={projects}
             defaultBoardProjectId={defaultBoardProjectId}
             simplified
+            hideActions
+            onSubmitStateChange={setCronFormState}
+            submitRef={cronFormSubmitRef}
             onCancel={() => setModalState((cur) => ({ open: false, nonce: cur.nonce }))}
             onSaved={(saved) => handleSaved(saved, Boolean(modalState.job))}
             onDelete={modalState.job ? () => void handleDelete(modalState.job!) : undefined}

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "pipelineVersion": 2,
-  "generatedAt": "2026-07-15T08:00:00.000Z",
+  "generatedAt": "2026-12-07T06:47:07.670Z",
   "sourceCommit": "8f5dd6b07c1de9216d3d417215f17c0f4439eb86",
   "sourceTreeHash": "89fb16df1b2bb288045b72400b32510448d90e4a885e1e81d4be881591e22cee",
   "productionEntry": "index.html -> src/main.tsx -> App",
@@ -818,8 +818,8 @@
       }
     },
     "agents": {
-      "mediaVersion": 5,
-      "caption": "从侧栏选择专业助手并新建会话，再从顶栏核对当前角色。",
+      "mediaVersion": 6,
+      "caption": "进入「更多工具 → 专家」，切换专家团与分类筛选、查看详情并定制私用专家。",
       "stages": [
         {
           "label": "真实工作区已就绪",
@@ -895,12 +895,12 @@
         "新会话输入框为空，旧任务内容未带入"
       ],
       "poster": {
-        "sha256": "028f9e7688e1fd5e922cd6d4128c51c71f5118e459ead185785aba11dabafe4f",
-        "bytes": 22810
+        "sha256": "affe016abf866e5b0a3c92fc7852986f40dec20c739f6a7239c4f5ff7f4a01c6",
+        "bytes": 37510
       },
       "video": {
-        "sha256": "30204afe1b9a6e4c5a62da422363d392fd208d4376c619e6bd2db5c9b646082e",
-        "bytes": 105083
+        "sha256": "40bc04d21a56948bb9984abd74a0b1af59718840d020c39a257c4bb78d1e93bd",
+        "bytes": 349672
       }
     },
     "team-mode": {
@@ -974,8 +974,8 @@
       }
     },
     "memory-auto-dream": {
-      "mediaVersion": 3,
-      "caption": "进入记忆中心，查看长期记忆与 Auto-Dream 报告。",
+      "mediaVersion": 6,
+      "caption": "打开「设置 → 记忆」，管理长期记忆、关于我、项目记忆与自动学习开关。",
       "stages": [
         {
           "label": "真实工作区已就绪",
@@ -1016,17 +1016,17 @@
         "Auto-Dream 报告已加载"
       ],
       "poster": {
-        "sha256": "c8287c29dee5cf6c93f6c053172ea1fc3ad6f23a0ff98ef6ad1fb1f9fe1378f4",
-        "bytes": 12744
+        "sha256": "eb639010926cf35506caefea7ea5abb0019730fde97b602af95f5f89ccf2c7ee",
+        "bytes": 19154
       },
       "video": {
-        "sha256": "33ed5b9687b03fea84f7eb3909607769bffc7bbff9872a044ad740d1668d890a",
-        "bytes": 69587
+        "sha256": "51fc3fdd90b585444e2dc111611ef9a50d297970fddc89a79791a5c2b0c1f32f",
+        "bytes": 210128
       }
     },
     "schedules-reminders": {
-      "mediaVersion": 3,
-      "caption": "进入定时任务，查看下一次执行时间并打开新建表单。",
+      "mediaVersion": 6,
+      "caption": "进入「我的任务 → 定时任务」，选用场景模板预填并配置周期与送达方式。",
       "stages": [
         {
           "label": "真实工作区已就绪",
@@ -1084,17 +1084,17 @@
         "定时任务列表已加载"
       ],
       "poster": {
-        "sha256": "9e1698a3d67d87558a1b3e239636b868c74e707f2a239c6afbc11b5f570fac69",
-        "bytes": 13604
+        "sha256": "000ab2694744b646341795ae07fa2a7d843e0d4c9b344598691faa6b883aec80",
+        "bytes": 28526
       },
       "video": {
-        "sha256": "bed5b04607ed8f1cfc247656c598cd01c3c56dfc4be6a440cff0d43fe0dc9d46",
-        "bytes": 61708
+        "sha256": "1bbc73b8ff2ac52d27f3c163bd7eefb162299e2322894f9b7c819edc89b42a9e",
+        "bytes": 259671
       }
     },
     "skills-training": {
-      "mediaVersion": 3,
-      "caption": "打开技能详情，查看评测与训练优化入口。",
+      "mediaVersion": 6,
+      "caption": "进入「更多工具 → 技能」，按分类浏览技能详情、安装使用并自定义技能。",
       "stages": [
         {
           "label": "真实工作区已就绪",
@@ -1170,17 +1170,17 @@
         "技能列表已加载"
       ],
       "poster": {
-        "sha256": "178dd57b07372a24ca653bc67311d511f3d339c2169acefac3b4dfe4e12a7c98",
-        "bytes": 14658
+        "sha256": "0935ce60b875fe9d0eed316efde1fcc54c19f710ceef95de52a7a33cc983b1df",
+        "bytes": 41190
       },
       "video": {
-        "sha256": "af1e986c8ce8ac110b9a74e3e7559c70601f497ab27a2f82b2e8479e054d6cb2",
-        "bytes": 54708
+        "sha256": "a964d06210e481a5dad3c2978169bf27ecb423f0fce4e4ca176772a44e8e09a6",
+        "bytes": 327201
       }
     },
     "connectors": {
-      "mediaVersion": 3,
-      "caption": "进入连接器管理，查看已绑定账号与账号绑定入口。",
+      "mediaVersion": 6,
+      "caption": "进入「更多工具 → 插件」，筛选搜索推荐插件、查看详情并管理已启用插件。",
       "stages": [
         {
           "label": "真实工作区已就绪",
@@ -1238,12 +1238,12 @@
         "已绑定连接器已加载"
       ],
       "poster": {
-        "sha256": "45d4dd879fdcfb433b61be7d5c78ff46e8b7622fcb29cdcdef47be3bbaeeab9a",
-        "bytes": 10416
+        "sha256": "01823ca27b051f6aa70492eab0b3b1eeb2998b7d9de5b334085494b85ebc446d",
+        "bytes": 41444
       },
       "video": {
-        "sha256": "c11c3e211a37f9c54adcb61cfeff6ea20989b74ca555a7475bca253002f59a92",
-        "bytes": 69279
+        "sha256": "92435af846dc3851cc7d3680f50fcceb4f5292338a3b586ead4d2146c033bb66",
+        "bytes": 344792
       }
     },
     "marketplace-discovery": {

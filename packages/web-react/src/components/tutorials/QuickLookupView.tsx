@@ -905,20 +905,25 @@ function TopicOperationCard({
       >
         <div className="relative aspect-video w-full bg-sidebar">
           {playingVideo && !videoFailed ? (
-            <video
-              key={media.video}
-              controls
-              autoPlay
-              playsInline
-              muted
-              preload="metadata"
-              poster={media.poster}
-              aria-label={`${feature.shortTitle}演示视频`}
-              onError={() => setVideoFailed(true)}
-              className="h-full w-full object-cover"
-            >
-              <source src={media.video} type="video/webm; codecs=vp8" />
-            </video>
+              <video
+                key={media.videoMp4 ?? media.video}
+                controls
+                autoPlay
+                playsInline
+                muted
+                preload="metadata"
+                poster={media.poster}
+                aria-label={`${feature.shortTitle}演示视频`}
+                onError={() => setVideoFailed(true)}
+                className="h-full w-full object-cover"
+              >
+                {media.videoMp4 && <source src={media.videoMp4} type="video/mp4" />}
+                <source
+                  src={media.video}
+                  type="video/webm; codecs=vp8"
+                  onError={() => setVideoFailed(true)}
+                />
+              </video>
           ) : (
             <div className="relative h-full w-full">
               <img

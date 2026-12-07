@@ -1,7 +1,11 @@
 import { Archive, ChevronRight, RotateCcw, Sparkles } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
-import { type AutoDreamFeatureView, extractAutoDreamFeature } from "../../lib/modelPreferences";
+import {
+  type AutoDreamFeatureView,
+  extractAutoDreamFeature,
+  extractPrefs,
+} from "../../lib/modelPreferences";
 import { taskboardApi, type ProjectMemoryItem } from "../../lib/taskboard";
 import type {
   AuthSession,
@@ -68,8 +72,9 @@ export function useAutoDreamRunning(auth: AuthSession | null): boolean | null {
       .then((snap) => {
         if (!alive) return;
         const parsed = extractAutoDreamFeature(snap);
+        const rawEnabled = extractPrefs(snap).auto_dream_enabled === true;
         publishAutoDreamRunning(
-          parsed ? parsed.legacy_enabled === true && parsed.effective !== false : false,
+          parsed ? (parsed.legacy_enabled ?? parsed.enabled) === true && parsed.effective !== false : rawEnabled,
         );
       })
       .catch(() => {
@@ -405,6 +410,9 @@ export function AutoDreamToggleRow({
   onChanged: () => void;
 }) {
   const [feature, setFeature] = useState<AutoDreamFeatureView | null>(null);
+  const [prefsEnabled, setPrefsEnabled] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runningHygiene, setRunningHygiene] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -414,17 +422,27 @@ export function AutoDreamToggleRow({
 
   useEffect(() => {
     let alive = true;
+    setLoadFailed(false);
     api
       .getPreferences(auth)
       .then((snap) => {
         if (!alive) return;
         const parsed = extractAutoDreamFeature(snap);
+        const rawEnabled = extractPrefs(snap).auto_dream_enabled === true;
         setFeature(parsed);
-        publishAutoDreamRunning(parsed ? parsed.legacy_enabled === true && parsed.effective !== false : false);
+        setPrefsEnabled(rawEnabled);
+        setLoaded(true);
+        publishAutoDreamRunning(
+          parsed
+            ? (parsed.legacy_enabled ?? parsed.enabled) === true && parsed.effective !== false
+            : rawEnabled,
+        );
       })
       .catch(() => {
         if (!alive) return;
         setFeature(null);
+        setLoaded(true);
+        setLoadFailed(true);
         publishAutoDreamRunning(null);
       });
     return () => {
@@ -499,14 +517,32 @@ export function AutoDreamToggleRow({
     }
   };
 
-  if (!feature) return null;
-  const on = feature.legacy_enabled === true;
-  if (!on && !(feature.eligible && feature.available)) return null;
+  if (!loaded) {
+    return (
+      <section
+        aria-label="自动整理记忆"
+        className="oc-surface-card overflow-hidden rounded-xl px-4 py-3.5"
+      >
+        <ListSkeleton rows={1} />
+      </section>
+    );
+  }
+  const on = feature ? (feature.legacy_enabled ?? feature.enabled) === true : prefsEnabled;
+  const unavailable = Boolean(feature && !on && !(feature.eligible && feature.available));
+  const unavailableReason =
+    feature && !on && !feature.eligible
+      ? "当前套餐暂未包含此功能，升级后即可开启。"
+      : feature && !on && !feature.available
+        ? "当前环境暂未开放自动学习记忆，你仍可使用下方手动整理与回收站。"
+        : loadFailed
+          ? "读取自动学习状态失败，请稍后重试。"
+          : null;
   const displayedRuns = runs ?? recentHygieneRuns ?? [];
 
   return (
     <section
       aria-label="自动整理记忆"
+      data-testid="auto-dream-toggle-card"
       className="oc-surface-card overflow-hidden rounded-xl"
     >
       <div className="flex items-start justify-between gap-4 px-4 py-3.5">
@@ -521,18 +557,45 @@ export function AutoDreamToggleRow({
             <Sparkles size={15} strokeWidth={1.75} />
           </span>
           <div className="min-w-0">
-            <h4 className="text-section font-semibold leading-5 tracking-tight text-fg">自动整理记忆</h4>
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-section font-semibold leading-5 tracking-tight text-fg">
+                自动整理记忆
+              </h4>
+              <Badge
+                tone={on ? "success" : "neutral"}
+                size="sm"
+                className="oc-badge-craft"
+              >
+                {on ? "已开启" : "已关闭"}
+              </Badge>
+            </div>
             <p className="mt-1 max-w-[68ch] text-body tabular-nums text-muted">
-              自动新增提炼：每 {feature.min_interval_hours} 小时最多一次，累计 {feature.min_new_sessions}{" "}
-              个新会话后从近期对话提炼长期信息（只新增，不改、不删已有记忆，保留 {AUTO_MEMORY_TTL_DAYS} 天，按实际用量扣积分）。
+              {feature ? (
+                <>
+                  自动新增提炼：每 {feature.min_interval_hours} 小时最多一次，累计{" "}
+                  {feature.min_new_sessions} 个新会话后从近期对话提炼长期信息（只新增，不改、不删已有记忆，保留{" "}
+                  {AUTO_MEMORY_TTL_DAYS} 天，按实际用量扣积分）。
+                </>
+              ) : (
+                <>
+                  开启后系统会定期从近期对话提炼长期信息（只新增，不改、不删已有记忆，保留{" "}
+                  {AUTO_MEMORY_TTL_DAYS} 天）。
+                </>
+              )}
               {scope === "memory"
                 ? "过期记忆与重复内容会自动收纳到记忆回收站，随时可恢复原样。"
                 : "过期记忆、重复内容与久未使用的技能会自动收纳到已收纳记录，随时可恢复原样。"}
             </p>
-            {on && !feature.effective && (
+            {on && feature && !feature.effective && (
               <p className="mt-1.5 flex items-center gap-1.5 text-meta text-warning">
                 <StatusDot tone="warning" />
                 <span>当前暂不可用，整理已安全暂停。</span>
+              </p>
+            )}
+            {unavailableReason && (
+              <p className="mt-1.5 flex items-center gap-1.5 text-meta text-muted">
+                <StatusDot tone="neutral" />
+                <span>{unavailableReason}</span>
               </p>
             )}
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -569,14 +632,20 @@ export function AutoDreamToggleRow({
           aria-label="自动整理记忆"
           className="mt-0.5 shrink-0"
           checked={on}
-          disabled={saving}
+          disabled={saving || unavailable || loadFailed}
           onCheckedChange={async (checked) => {
             setSaving(true);
             try {
               const snap = await api.patchPreferences(auth, { auto_dream_enabled: checked });
               const parsed = extractAutoDreamFeature(snap);
+              const rawEnabled = extractPrefs(snap).auto_dream_enabled === true;
               setFeature(parsed);
-              publishAutoDreamRunning(parsed ? parsed.legacy_enabled === true && parsed.effective !== false : false);
+              setPrefsEnabled(rawEnabled);
+              publishAutoDreamRunning(
+                parsed
+                  ? (parsed.legacy_enabled ?? parsed.enabled) === true && parsed.effective !== false
+                  : rawEnabled,
+              );
               toast(checked ? "已开启自动整理记忆" : "已关闭自动整理记忆", "success");
               onChanged();
             } catch (e) {

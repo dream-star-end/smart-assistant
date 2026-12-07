@@ -445,7 +445,7 @@ export function MemoryListTab({
                   data-testid={`memory-filter-${opt.value}`}
                   onClick={() => setFilterKind(opt.value)}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 py-1 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-9",
                     active
                       ? "bg-accent text-white shadow-xs"
                       : "oc-surface-recessed text-muted hover:bg-hover hover:text-fg",

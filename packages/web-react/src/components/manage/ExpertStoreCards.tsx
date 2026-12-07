@@ -125,7 +125,7 @@ export function ExpertScenariosStrip({
             key={scene.id}
             data-testid={`expert-scenario-${scene.id}`}
             className={cn(
-              "expert-scene-card w-[82vw] min-w-[240px] max-w-[300px] sm:w-[296px] sm:max-w-[296px] lg:w-auto lg:min-w-[244px] lg:max-w-none",
+              "expert-scene-card w-[82vw] min-w-[240px] max-w-[300px] sm:w-[296px] sm:max-w-[296px] lg:w-auto lg:min-w-0 lg:max-w-none",
               scene.themeClass,
             )}
           >
@@ -142,12 +142,12 @@ export function ExpertScenariosStrip({
             />
             <div aria-hidden="true" className="expert-scene-scrim" />
 
-            <div className="relative z-[1]">
-              <h2 className="text-lg font-bold tracking-tight text-fg">{scene.title}</h2>
-              <p className="mt-0.5 text-caption text-muted">{scene.subtitle}</p>
+            <div className="relative z-[1] min-w-0">
+              <h2 className="truncate text-lg font-bold tracking-tight text-fg">{scene.title}</h2>
+              <p className="mt-0.5 truncate text-caption text-muted">{scene.subtitle}</p>
             </div>
 
-            <div className="relative z-[1] mt-3.5 flex flex-col gap-1.5">
+            <div className="relative z-[1] mt-3.5 flex min-w-0 flex-col gap-1.5">
               {scene.itemSlugs.map((itemRef) => {
                 const isTeamRef = itemRef.startsWith("team:");
                 const team = isTeamRef ? availableTeamsById.get(itemRef.slice(5)) : undefined;
@@ -162,7 +162,7 @@ export function ExpertScenariosStrip({
                     type="button"
                     data-testid={`scenario-item-${avatarSlug}`}
                     onClick={() => onOpenScenarioItem(itemRef)}
-                    className="expert-scene-row"
+                    className="expert-scene-row min-w-0 overflow-hidden"
                   >
                     <ExpertAvatar
                       slug={avatarSlug}
@@ -171,9 +171,11 @@ export function ExpertScenariosStrip({
                       fallbackEmoji={expertItem?.avatarEmoji}
                       size={34}
                       shape="circle"
-                      className="ring-2 ring-surface"
+                      className="shrink-0 ring-2 ring-surface"
                     />
-                    <span className="truncate text-body font-medium text-fg">{label}</span>
+                    <span className="min-w-0 flex-1 truncate text-body font-medium text-fg">
+                      {label}
+                    </span>
                   </button>
                 );
               })}

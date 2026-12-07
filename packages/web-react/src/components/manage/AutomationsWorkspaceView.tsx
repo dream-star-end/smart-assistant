@@ -461,6 +461,11 @@ export function AutomationsWorkspaceView({
     seed?: FormSeed | null;
     nonce: number;
   }>({ open: false, nonce: 0 });
+  const [cronFormState, setCronFormState] = useState<{ busy: boolean; canSubmit: boolean }>({
+    busy: false,
+    canSubmit: false,
+  });
+  const cronFormSubmitRef = useRef<(() => void) | null>(null);
 
   const [confirmDialog, confirmDialogEl] = useConfirm();
   const toast = useToast();
@@ -1054,7 +1059,7 @@ export function AutomationsWorkspaceView({
             </>
           )}
 
-      {/* 新建 / 编辑自动化弹窗（100% 复用 CronForm 校验与提交逻辑） */}
+      {/* 新建 / 编辑自动化弹窗（100% 复用 CronForm 校验与提交逻辑，固定底栏确保桌面端首屏直接可提交） */}
       {auth && modalState.open && (
         <Modal
           open={modalState.open}
@@ -1065,6 +1070,46 @@ export function AutomationsWorkspaceView({
           description="配置执行时间、指令与送达方式，专家将按计划自动运行。"
           size="lg"
           bodyClassName="p-0"
+          footer={
+            <div
+              data-cron-form-actions=""
+              className="flex w-full items-center gap-2 max-sm:flex-col-reverse max-sm:[&>*]:w-full"
+            >
+              {modalState.job && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void handleDelete(modalState.job!)}
+                  disabled={cronFormState.busy || pendingIds.includes(modalState.job.id)}
+                  className="oc-btn-tactile gap-1.5 rounded-lg px-2.5 font-normal text-danger hover:bg-danger-soft sm:-ml-2"
+                >
+                  <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                  删除任务
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setModalState((cur) => ({ open: false, nonce: cur.nonce }))}
+                disabled={cronFormState.busy}
+                className="sm:ml-auto"
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={cronFormState.busy}
+                disabled={!cronFormState.canSubmit}
+                onClick={() => cronFormSubmitRef.current?.()}
+              >
+                {modalState.job ? "保存修改" : "创建任务"}
+              </Button>
+            </div>
+          }
         >
           <CronForm
             key={`${modalState.job?.id ?? "new"}-${modalState.nonce}`}
@@ -1072,6 +1117,9 @@ export function AutomationsWorkspaceView({
             job={modalState.job}
             seed={modalState.seed}
             deliverSelect={deliverSelect}
+            hideActions
+            onSubmitStateChange={setCronFormState}
+            submitRef={cronFormSubmitRef}
             onCancel={() => setModalState((cur) => ({ open: false, nonce: cur.nonce }))}
             onSaved={(saved) => handleSaved(saved, Boolean(modalState.job))}
             onDelete={modalState.job ? () => void handleDelete(modalState.job!) : undefined}

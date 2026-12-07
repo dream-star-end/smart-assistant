@@ -131,6 +131,26 @@ export interface ModalProps extends VariantProps<typeof modalContentVariants> {
 // 一律拦截该次 outside dismiss。
 const openModalStack: symbol[] = [];
 
+/** 让嵌套在 Modal 之上的 Sheet 等 Radix 弹层共享顶层栈判定，避免关闭顶层抽屉时误关底层 Modal（OCV5-845）。 */
+export function useModalStackRegistration(open: boolean): void {
+  const layerIdRef = useRef<symbol | null>(null);
+  if (layerIdRef.current === null) {
+    layerIdRef.current = Symbol("overlay-layer");
+  }
+  const layerId = layerIdRef.current;
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const prevIdx = openModalStack.indexOf(layerId);
+    if (prevIdx !== -1) openModalStack.splice(prevIdx, 1);
+    openModalStack.push(layerId);
+    return () => {
+      const idx = openModalStack.indexOf(layerId);
+      if (idx !== -1) openModalStack.splice(idx, 1);
+    };
+  }, [open, layerId]);
+}
+
 /**
  * 居中模态。基于 Radix Dialog,免费获得焦点陷阱 / Escape / aria-modal。
  * 无可见标题时传 srTitle 提供无障碍名(Radix 要求每个 Dialog 有 Title)。

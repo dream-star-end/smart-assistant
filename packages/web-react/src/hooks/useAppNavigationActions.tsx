@@ -93,6 +93,7 @@ export type AppNavigationActionsInput = {
   setSettingsSection: React.Dispatch<React.SetStateAction<SettingsDestinationSection>>;
   setSettingsMobileLanding?: React.Dispatch<React.SetStateAction<"home" | "detail">>;
   setSubscribeOpenSignal: React.Dispatch<React.SetStateAction<number>>;
+  setFeatureHelpTopic: React.Dispatch<React.SetStateAction<ProductFeatureId | null>>;
   setTutorialCase: React.Dispatch<React.SetStateAction<"research-evidence-map" | "research-bike-demand" | "research-systematic-screening" | "research-open-peer-review" | "research-replication-audit" | "coding-swe-bench-fix" | "coding-feature-delivery" | "coding-regression-rescue" | "coding-frontend-quality" | "coding-dependency-upgrade" | "general-meeting-actions" | "general-public-data-brief" | null>>;
   setTutorialCommunity: React.Dispatch<React.SetStateAction<string | null>>;
   setTutorialOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -146,6 +147,7 @@ export function useAppNavigationActions({
   setSettingsSection,
   setSettingsMobileLanding,
   setSubscribeOpenSignal,
+  setFeatureHelpTopic,
   setTutorialCase,
   setTutorialCommunity,
   setTutorialOpen,
@@ -321,6 +323,11 @@ export function useAppNavigationActions({
     setOrgOpen(true);
   }, [refreshMe]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: setFeatureHelpTopic is stable overlay store setter
+  const openFeatureHelp = useCallback((id: ProductFeatureId) => {
+    setFeatureHelpTopic(id);
+  }, []);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setOrgOpen, setSettingsOpen, setTutorialCase, setTutorialCommunity, setTutorialOpen, setTutorialStep, setTutorialTab, setTutorialTopic, setTutorialWork are App useState setter/useRef passed in, stable
   const openTutorial = useCallback((id?: ProductFeatureId) => {
     // 教程是单一顶层中心：打开前收起其他中心，避免多层 Radix Dialog 叠加与焦点陷阱互抢。
@@ -494,6 +501,7 @@ export function useAppNavigationActions({
     inWorkspace,
     loadExactUserMessage,
     openManage,
+    openFeatureHelp,
     openOrg,
     openRepo,
     openSettings,

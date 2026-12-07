@@ -350,4 +350,41 @@ describe("MemoryWorkspaceView", () => {
     fireEvent.click(mobileHelpItem);
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.memory.id);
   });
+
+  test("记住新内容抽屉具备 z-[var(--z-modal)] 层级，且自动学习关闭态下弹窗顶部依然直观呈现开关卡片", async () => {
+    vi.spyOn(api, "getPreferences").mockResolvedValue({
+      prefs: { auto_dream_enabled: false },
+      features: {
+        auto_dream: {
+          eligible: true,
+          available: true,
+          enabled: false,
+          legacy_enabled: false,
+          effective: false,
+          minimum_plan_code: "pro",
+          min_interval_hours: 24,
+          min_new_sessions: 5,
+        },
+      },
+    } as Awaited<ReturnType<typeof api.getPreferences>>);
+
+    renderView();
+    await screen.findByText("深色模式偏好");
+
+    // 1. 「记住新内容」抽屉叠加在设置中心之上（z-[var(--z-modal)]）
+    fireEvent.click(screen.getByTestId("memory-quick-add"));
+    const createDrawer = await screen.findByTestId("memory-create-drawer");
+    const sheetDialog = createDrawer.closest('[role="dialog"]');
+    expect(sheetDialog?.className).toContain("z-[var(--z-modal)]");
+    fireEvent.click(within(createDrawer).getByRole("button", { name: "关闭抽屉" }));
+
+    // 2. 自动学习关闭态下打开弹窗，顶部仍可见「自动整理记忆」开关卡与「已关闭」标识
+    const autoPill = screen.getByTestId("memory-automation-pill");
+    await waitFor(() => expect(autoPill).toHaveTextContent("自动学习已关闭"));
+    fireEvent.click(autoPill);
+    const autoModal = await screen.findByTestId("memory-automation-modal");
+    const toggleCard = await within(autoModal).findByTestId("auto-dream-toggle-card");
+    expect(within(toggleCard).getByText("已关闭")).toBeInTheDocument();
+    expect(within(toggleCard).getByRole("switch", { name: "自动整理记忆" })).toBeEnabled();
+  });
 });
