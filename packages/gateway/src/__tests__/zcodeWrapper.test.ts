@@ -1,5 +1,5 @@
 /**
- * Locks the experimental oc-zcode wrapper to the 0.16.9 hosted contract (0.16.3 until OCV5-470).
+ * Locks the experimental oc-zcode wrapper to the 0.18.3 hosted contract (0.16.9 until OCV5-1126; 0.16.3 until OCV5-470).
  *
  * Run: npx tsx --test packages/gateway/src/__tests__/zcodeWrapper.test.ts
  */
@@ -88,7 +88,7 @@ describe('oc-zcode wrapper', () => {
     assert.doesNotMatch(text, /rm -rf -- "\$ZCODE_SESSION_DB_PATH"/)
   })
 
-  test('selfhost runtime build profile persistently includes ZCode 0.16.9', () => {
+  test('selfhost runtime build profile persistently includes ZCode 0.18.3', () => {
     const profile = readFileSync(
       path.resolve(process.cwd(), 'deploy/v5-selfhost/runtime-build.env'),
       'utf8',
@@ -102,7 +102,7 @@ describe('oc-zcode wrapper', () => {
       'utf8',
     )
     assert.match(profile, /^OC_INCLUDE_ZCODE=1$/m)
-    assert.match(profile, /^OC_ZCODE_CLI_VERSION=0\.16\.9$/m)
+    assert.match(profile, /^OC_ZCODE_CLI_VERSION=0\.18\.3$/m)
     assert.match(profile, /^OC_INCLUDE_GROK=1$/m)
     assert.match(profile, /^OC_INCLUDE_CURSOR=1$/m)
     assert.match(profile, /^OC_EMBED_SOURCE=0$/m)
@@ -111,8 +111,8 @@ describe('oc-zcode wrapper', () => {
     assert.match(build, /oc\.runtime\.include_zcode=\$\{OC_INCLUDE_ZCODE:-0\}/)
     assert.match(build, /OC_INCLUDE_ZCODE=\$\{OC_INCLUDE_ZCODE:-0\}/)
     assert.match(dockerfile, /ARG OC_INCLUDE_ZCODE=0/)
-    assert.match(dockerfile, /OC_ZCODE_CLI_VERSION=0\.16\.9/)
-    assert.match(dockerfile, /2edc79650fcff72358670af4ffbfbf7d979ba95476611a80ad1151d577e90fe3/)
+    assert.match(dockerfile, /OC_ZCODE_CLI_VERSION=0\.18\.3/)
+    assert.match(dockerfile, /50b4ef19ddc6dde1936a27be52810441b07c225ef3bd3c05e790ca399a5d7568/)
     assert.match(dockerfile, /\$install_root\/provider\/zcode-builtin\.json/)
     assert.match(dockerfile, /--appimage-extract/)
   })
@@ -553,7 +553,7 @@ process.stdout.write(JSON.stringify({ sessionId: 'sess_shared', response: 'ok', 
     }
   })
 
-  const REAL_ZCODE_CJS = '/opt/zcode-cli/versions/0.16.9/zcode.cjs'
+  const REAL_ZCODE_CJS = '/opt/zcode-cli/versions/0.18.3/zcode.cjs'
   const REAL_NODE = '/usr/local/bin/node'
 
   function runRealCli(
@@ -587,7 +587,7 @@ process.stdout.write(JSON.stringify({ sessionId: 'sess_shared', response: 'ok', 
   }
 
   test(
-    'real CLI 0.16.9 --resume reads sqlite from ZCODE_SESSION_DB_PATH across two ephemeral HOMEs',
+    'real CLI 0.18.3 --resume reads sqlite from ZCODE_SESSION_DB_PATH across two ephemeral HOMEs',
     {
       skip:
         Number.parseInt(process.versions.node.split('.')[0] ?? '0', 10) < 22 ||

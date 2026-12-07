@@ -1279,7 +1279,7 @@ describe('Cross-environment upstream parity (OCV5-1123)', () => {
       assert.equal(capturedCodexCalls.length, 8)
       for (const call of capturedCodexCalls) {
         assert.equal(call.url, 'https://chatgpt.com/backend-api/codex/responses')
-        assert.equal(call.headers['user-agent'], 'codex_cli_rs/0.172.0 (Linux; x86_64)')
+        assert.equal(call.headers['user-agent'], 'codex_cli_rs/0.174.0 (Linux; x86_64)')
         assert.equal(call.headers['accept-language'], jpAcceptLanguage)
         assert.equal(call.headers['x-request-id'], undefined)
         assert.equal(call.headers['x-forwarded-for'], undefined)

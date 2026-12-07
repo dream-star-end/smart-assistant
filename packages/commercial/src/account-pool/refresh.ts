@@ -95,8 +95,8 @@ export const DEFAULT_CODEX_OAUTH_ENDPOINT = 'https://auth.openai.com/oauth/token
 export const DEFAULT_CODEX_OAUTH_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
 
 /** Codex CLI 风格 User-Agent（与 http/codexUpstreamHeaders.ts 的 CODEX_EXTERNAL_DEFAULT_USER_AGENT 对齐，
- *  避免 account-pool -> http 跨层导入，并与 pinned OC_CODEX_VERSION=0.172.0 保持一致）。 */
-export const CODEX_REFRESH_USER_AGENT = 'codex_cli_rs/0.172.0 (Linux; x86_64)'
+ *  避免 account-pool -> http 跨层导入，并与 pinned OC_CODEX_VERSION=0.174.0 保持一致）。 */
+export const CODEX_REFRESH_USER_AGENT = 'codex_cli_rs/0.174.0 (Linux; x86_64)'
 
 /** Claude Code CLI 风格 User-Agent。Node fetch 默认 `undici/...` 是非 CC 指纹。
  *  与 gateway/server.ts 的 CLAUDE_OAUTH_USER_AGENT 同源同语义,共用 env 覆盖名。 */

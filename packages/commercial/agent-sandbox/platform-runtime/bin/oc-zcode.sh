@@ -1,5 +1,5 @@
 #!/bin/sh
-# oc-zcode — experimental community ZCode CLI launcher (zcode.cjs 0.16.9).
+# oc-zcode — experimental community ZCode CLI launcher (zcode.cjs 0.18.3).
 #
 # This is NOT an official standalone CLI. The real Coding Plan key never
 # enters this wrapper, argv, logs, or yolo child env. Hosted turns receive
@@ -52,14 +52,14 @@ if [ "$test_mode" -eq 1 ]; then
   node_bin=$test_node
   auth_file=$test_auth
 else
-  zcode_cjs=/opt/zcode-cli/versions/0.16.9/zcode.cjs
-  # A container from the previous image (not yet recycled) only has 0.16.3; it ignores
-  # the provider model list this launcher now writes.
+  zcode_cjs=/opt/zcode-cli/versions/0.18.3/zcode.cjs
+  # A container from the previous image (not yet recycled) only has 0.16.9 (or 0.16.3).
+  [ -f "$zcode_cjs" ] || zcode_cjs=/opt/zcode-cli/versions/0.16.9/zcode.cjs
   [ -f "$zcode_cjs" ] || zcode_cjs=/opt/zcode-cli/versions/0.16.3/zcode.cjs
   node_bin=/usr/local/bin/node
   auth_file=""
   [ -f "$zcode_cjs" ] || die "experimental community CLI is not installed"
-  [ -x "$node_bin" ] || die "node 22 is required to run zcode.cjs 0.16.9"
+  [ -x "$node_bin" ] || die "node 22 is required to run zcode.cjs 0.18.3"
 fi
 
 prompt=""
