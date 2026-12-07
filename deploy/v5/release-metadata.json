@@ -224,7 +224,11 @@
     "0358_model_logical_pool_bindings_admin_disabled",
     "0359_user_remote_mcp_servers",
     "0360_agent_audit_privacy_guard_sentinels",
-    "0361_selfhost_minimax_m4_catalog"
+    "0361_selfhost_minimax_m4_catalog",
+    "0362_developer_api_and_antigravity_egress",
+    "0363_developer_api_indexes",
+    "0364_gemini_oauth_egress_fk_not_valid",
+    "0365_gemini_oauth_egress_fk_validate"
   ],
   "capabilities": [
     "sessions-store-pg-v1",
