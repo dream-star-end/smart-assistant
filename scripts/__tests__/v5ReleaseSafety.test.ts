@@ -2583,13 +2583,13 @@ describe('v5 release safety lanes', () => {
     )
     assert.match(
       build,
-      /VITE_TASKBOARD_ENABLED=0 npm run build --workspace packages\/web-react/,
-      'official immutable commercial build must hide taskboard',
+      /VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages\/web-react/,
+      'official immutable commercial build must enable taskboard',
     )
     assert.match(
       source,
-      /build_and_sync_dist\(\)[\s\S]*VITE_TASKBOARD_ENABLED=0 npm run build --workspace packages\/web-react/,
-      'official --dist path must hide taskboard too',
+      /build_and_sync_dist\(\)[\s\S]*VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages\/web-react/,
+      'official --dist path must enable taskboard too',
     )
     assert.ok(
       build.indexOf('harden_release_baseline "$staging"') < build.indexOf('publish_strong_release'),
@@ -3708,11 +3708,11 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
     assert.doesNotMatch(source, /cd '\$REPO_ROOT\/packages\/web-react' && npx vite build/)
     assert.match(
       source,
-      /cd '\$staging' && VITE_TASKBOARD_ENABLED=0 npm run build --workspace packages\/web-react/,
+      /cd '\$staging' && VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages\/web-react/,
     )
     assert.match(
       source,
-      /cd '\$REPO_ROOT' && VITE_TASKBOARD_ENABLED=0 npm run build --workspace packages\/web-react/,
+      /cd '\$REPO_ROOT' && VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages\/web-react/,
     )
   })
 
@@ -10707,14 +10707,14 @@ describe('v5 release speedup (B1-B5, C4)', () => {
       source.indexOf('\n# sessions-store-pg'),
     )
     assert.match(build, /try_reuse_web_dist "\$staging" "\$cur" "\$full_sha"/)
-    assert.match(build, /VITE_TASKBOARD_ENABLED=0 npm run build --workspace packages\/web-react/)
+    assert.match(build, /VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages\/web-react/)
     const helper = source.slice(
       source.indexOf('\ntry_reuse_web_dist() {'),
       source.indexOf('\nrecord_dist_reuse_in_complete() {'),
     )
     assert.match(helper, /当前 release \.complete\/dist 不完整/)
     assert.match(helper, /web workspace 闭包\/lock\/构建配置相对/)
-    assert.match(helper, /VITE_TASKBOARD_ENABLED=0 硬编码/)
+    assert.match(helper, /VITE_TASKBOARD_ENABLED=1 硬编码/)
     const resolver = source.slice(
       source.indexOf('\nresolve_web_dist_reuse_paths() {'),
       source.indexOf('\ntry_reuse_web_dist() {'),
@@ -10796,7 +10796,7 @@ describe('v5 release speedup (B1-B5, C4)', () => {
             'packages/protocol',
             'packages/web-react',
           ],
-          viteTaskboardEnabled: '0',
+          viteTaskboardEnabled: '1',
         },
       }
       await writeFile(path.join(release, '.complete'), JSON.stringify(marker, null, 2) + '\n')

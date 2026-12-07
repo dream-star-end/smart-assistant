@@ -539,8 +539,8 @@ oc_hotcfg_try_reuse_runtime_release() {
       oc_hotcfg__log "runtimeInputDigest 候选 $cand flavor 校验不符 → 跳过复用"
       continue
     fi
-    if ! oc_hotcfg_verify_manifest_sampled "$cand" 64; then
-      oc_hotcfg__log "runtimeInputDigest 候选 $cand 抽样 MANIFEST 校验失败 → 跳过复用"
+    if ! oc_hotcfg_verify_manifest_full "$cand"; then
+      oc_hotcfg__log "runtimeInputDigest 候选 $cand 全量 MANIFEST 校验失败 → 跳过复用"
       continue
     fi
     if ! oc_hotcfg_assert_runtime_mcp_cjs "$cand"; then

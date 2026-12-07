@@ -656,7 +656,7 @@ doc = {
     "schema": "oc.v5.commercial.web-dist-provenance/1",
     "webDistSourceCommit": web_sha,
     "webDistTreeSha256": tree_sha,
-    "viteTaskboardEnabled": "0",
+    "viteTaskboardEnabled": "1",
     "origin": origin,
 }
 raw = (json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
@@ -816,7 +816,7 @@ sha64 = re.compile(r"^[0-9a-f]{64}$")
 if (
     not isinstance(doc, dict)
     or doc.get("schema") != "oc.v5.commercial.web-dist-provenance/1"
-    or doc.get("viteTaskboardEnabled") != "0"
+    or doc.get("viteTaskboardEnabled") != "1"
     or not isinstance(doc.get("webDistSourceCommit"), str)
     or not sha40.fullmatch(doc["webDistSourceCommit"])
     or not isinstance(doc.get("webDistTreeSha256"), str)
@@ -866,7 +866,7 @@ out_doc = {
     "schema": "oc.v5.commercial.web-dist-provenance/1",
     "webDistSourceCommit": doc["webDistSourceCommit"],
     "webDistTreeSha256": doc["webDistTreeSha256"],
-    "viteTaskboardEnabled": "0",
+    "viteTaskboardEnabled": "1",
     "origin": "inherited",
 }
 raw = (json.dumps(out_doc, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
@@ -923,7 +923,7 @@ doc = json.loads(donor_prov.read_text(encoding="utf-8"))
 if (
     not isinstance(doc, dict)
     or doc.get("schema") != "oc.v5.commercial.web-dist-provenance/1"
-    or doc.get("viteTaskboardEnabled") != "0"
+    or doc.get("viteTaskboardEnabled") != "1"
     or doc.get("webDistSourceCommit") != expected_sha
     or not isinstance(doc.get("webDistTreeSha256"), str)
     or not sha64.fullmatch(doc["webDistTreeSha256"])
@@ -980,7 +980,7 @@ out_doc = {
     "schema": "oc.v5.commercial.web-dist-provenance/1",
     "webDistSourceCommit": expected_sha,
     "webDistTreeSha256": want_tree,
-    "viteTaskboardEnabled": "0",
+    "viteTaskboardEnabled": "1",
     "origin": "reused",
 }
 raw = (json.dumps(out_doc, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
@@ -1058,7 +1058,7 @@ try:
         if (
             not isinstance(pdoc, dict)
             or pdoc.get("schema") != "oc.v5.commercial.web-dist-provenance/1"
-            or pdoc.get("viteTaskboardEnabled") != "0"
+            or pdoc.get("viteTaskboardEnabled") != "1"
             or not isinstance(pdoc.get("webDistSourceCommit"), str)
             or not sha40.fullmatch(pdoc["webDistSourceCommit"])
             or not isinstance(pdoc.get("webDistTreeSha256"), str)
