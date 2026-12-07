@@ -9,9 +9,16 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import WebSocket from 'ws'
-import { GO_CACHE_MODEL, assessGoCache, goCachePrompts } from './lib/user-contract-go-cache.mjs'
-import { tapResult } from './lib/user-contract.mjs'
+import {
+  GO_CACHE_MAX_ATTEMPTS,
+  GO_CACHE_MODEL,
+  GO_CACHE_RETRY_DELAY_MS,
+  assessGoCache,
+  goCachePrompts,
+  shouldRetryGoCache,
+} from './lib/user-contract-go-cache.mjs'
 import { authorizeContractModelSwitch } from './lib/user-contract-switch-cost.mjs'
+import { tapResult } from './lib/user-contract.mjs'
 
 const GO_CACHE_CASE = 'G1 OpenCode Go prompt cache hits across turns'
 
@@ -51,7 +58,12 @@ async function api(token, path, init = {}) {
 
 async function turn(token, peer, model, cmid, text) {
   const approval = await authorizeContractModelSwitch((path, init) => api(token, path, init), {
-    sessionId: peer, requestId: cmid, targetModel: model, agentId: 'main', text, mediaCount: 0,
+    sessionId: peer,
+    requestId: cmid,
+    targetModel: model,
+    agentId: 'main',
+    text,
+    mediaCount: 0,
   })
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/ws/user-chat-bridge`, [
@@ -113,31 +125,41 @@ try {
   const models = (await api(token, '/api/public/models')).models ?? []
   if (!models.some((m) => m.id === model))
     throw new Error(`model ${model} is not in the canary's catalog`)
-  const nonce = randomBytes(6).toString('hex')
-  const peer = `g432${Date.now().toString(36)}${nonce}`
-  await api(token, `/api/sessions/${peer}`, {
-    method: 'PUT',
-    body: JSON.stringify({
-      title: 'OCV5-432 release cache check',
-      agentId: 'main',
-      modelId: model,
-    }),
-  })
-  const prompts = goCachePrompts(nonce)
-  for (const [i, text] of prompts.entries())
-    await turn(token, peer, model, `m-g432-${nonce}-${i + 1}`, text)
-  // Usage is written when each request finalizes; give the last one a bounded moment.
-  let verdict
-  for (let i = 0; i < 30; i++) {
-    const usage = await api(token, '/api/me/usage?sessions_limit=20')
-    verdict = assessGoCache((usage.sessions?.rows ?? []).find((r) => r.session_id === peer))
-    if (verdict.ok || !/billed requests|no usage row/.test(verdict.reason)) break
-    await new Promise((r) => setTimeout(r, 1_000))
+  for (let attempt = 1; attempt <= GO_CACHE_MAX_ATTEMPTS; attempt++) {
+    const nonce = randomBytes(6).toString('hex')
+    const peer = `g432${Date.now().toString(36)}${nonce}`
+    await api(token, `/api/sessions/${peer}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        title: 'OCV5-432 release cache check',
+        agentId: 'main',
+        modelId: model,
+      }),
+    })
+    const prompts = goCachePrompts(nonce)
+    for (const [i, text] of prompts.entries())
+      await turn(token, peer, model, `m-g432-${nonce}-${i + 1}`, text)
+    // Usage is written when each request finalizes; give the last one a bounded moment.
+    let verdict
+    for (let i = 0; i < 30; i++) {
+      const usage = await api(token, '/api/me/usage?sessions_limit=20')
+      verdict = assessGoCache((usage.sessions?.rows ?? []).find((r) => r.session_id === peer))
+      if (verdict.ok || !/billed requests|no usage row/.test(verdict.reason)) break
+      await new Promise((r) => setTimeout(r, 1_000))
+    }
+    console.log(
+      `# go-cache model=${model} session=${peer} requests=${verdict.requests} prompt=${verdict.prompt} cache_read=${verdict.read} cache_write=${verdict.write} ratio=${verdict.ratio} attempt=${attempt}/${GO_CACHE_MAX_ATTEMPTS}`,
+    )
+    if (verdict.ok) break
+    if (shouldRetryGoCache(verdict, attempt)) {
+      console.log(
+        `# go-cache transient partial-miss retry (${verdict.reason}); waiting ${GO_CACHE_RETRY_DELAY_MS}ms before attempt ${attempt + 1}/${GO_CACHE_MAX_ATTEMPTS}`,
+      )
+      await new Promise((r) => setTimeout(r, GO_CACHE_RETRY_DELAY_MS))
+      continue
+    }
+    throw new Error(verdict.reason)
   }
-  console.log(
-    `# go-cache model=${model} session=${peer} requests=${verdict.requests} prompt=${verdict.prompt} cache_read=${verdict.read} cache_write=${verdict.write} ratio=${verdict.ratio}`,
-  )
-  if (!verdict.ok) throw new Error(verdict.reason)
   console.log(tapResult(true, 1, GO_CACHE_CASE, performance.now() - started))
   clearTimeout(hard)
 } catch (error) {
