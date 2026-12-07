@@ -76,14 +76,13 @@ const BOOT_TIMEOUT = 60_000;
 /** J1-J4 的总防挂预算；进入 J5 后改由 TURN_WAIT_TIMEOUT 单独计时。 */
 const PRE_J5_TIMEOUT = 240_000;
 /**
- * 旅程固定使用官方 Grok Build（grok-build）。Codex/Luna 额度耗尽或 catalog disabled 时不能再钉 luna。双引擎真 turn 矩阵已经单独验证
- * CCB/DeepSeek；UI/附件门若继续选择同一个 provider 模型，会在该 provider 被健康
- * 系统降级时卡死在“禁用模型不可点击”，重复前一道模型门并把 J1-J5 误判成前端
- * 回归。固定 Luna 仍通过真实模型选择器和真实 J5 回复验证完整用户路径，同时避免
- * 旅程继承 canary 账号历史会话的粘滞模型。
+ * 旅程默认使用现役公开模型 DeepSeek（deepseek-v4-flash；原 grok-build 已在商业版下线隐藏）。
+ * 双引擎真 turn 矩阵覆盖 Antigravity（antigravity-gemini-4-hydrogen）+ CCB（deepseek-v4-flash）；
+ * UI 旅程固定选公开稳定的 deepseek-v4-flash，既验证真实模型选择器与完整 J1-J5 路径，
+ * 也避免并行跑门时与 Antigravity 单账号池竞争额度。
  */
 // The explicit, bound batch scope selects one model for the entire J1-J5 journey,
-// including the J3 goal auto-start in this same session. Default remains Grok.
+// including the J3 goal auto-start in this same session. Default is deepseek-v4-flash.
 const JOURNEY_MODEL_ID = journeyValidation.model;
 const journeyModelLog = journeyValidation.scope ? ` model=${JOURNEY_MODEL_ID}` : "";
 if (journeyValidation.scope) {

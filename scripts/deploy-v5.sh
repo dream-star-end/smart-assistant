@@ -2908,6 +2908,14 @@ record_declared_gate_waivers() {
 # official pinned source and real mutation owner; recovery restores the saved scope.
 validation_scope_preflight() { # pinned source (read only)
   [[ "$VALIDATION_PROFILE" == skip-grok ]] || return 0
+  local m saw_grok=0
+  for m in ${V5_TURN_ENGINE_MATRIX_DEFAULT:-antigravity-gemini-4-hydrogen deepseek-v4-flash}; do
+    [[ "$m" == grok-build ]] && saw_grok=1
+  done
+  if [[ "$saw_grok" != 1 ]]; then
+    echo "✗ skip-grok 仅可排除 grok-build，当前默认矩阵(${V5_TURN_ENGINE_MATRIX_DEFAULT:-})已不含 grok-build，拒绝借旧豁免跳过其它引擎。" >&2
+    return 1
+  fi
   python3 -B "$SCRIPT_DIR/lib/v5-validation-profile.py" normalize \
     --profile "$VALIDATION_PROFILE" --authorization-ref "$VALIDATION_AUTHORIZATION_REF" \
     --queue-id "${OC_V5_RELEASE_QUEUE_ID:-}" --source-sha "$1" >/dev/null
@@ -2937,13 +2945,24 @@ validation_scope_bind() {
 }
 validation_scope_grok_matrix_planned() {
   [[ "$VALIDATION_PROFILE" == normal && "${V5_SMOKE_TURN:-1}" == 1 && "${V5_SMOKE_E2E:-1}" == 1 ]] || return 1
-  local model
-  for model in ${V5_TURN_MODELS:-grok-build deepseek-v4-flash}; do [[ "$model" != grok-build ]] || return 0; done
-  return 1
+  local raw="${V5_TURN_MODELS:-${V5_TURN_ENGINE_MATRIX_DEFAULT:-antigravity-gemini-4-hydrogen deepseek-v4-flash}}"
+  local normalized="${raw//$'\r'/ }"
+  normalized="${normalized//$'\n'/ }"
+  local -a model_list=()
+  read -ra model_list <<<"$normalized"
+  [[ "${#model_list[@]}" -gt 0 ]] || return 1
+  local model has_primary=0 has_ccb=0
+  for model in "${model_list[@]}"; do
+    case "$model" in
+      antigravity-gemini-4-hydrogen|grok-build) has_primary=1 ;;
+      deepseek-v4-flash) has_ccb=1 ;;
+    esac
+  done
+  [[ "$has_primary" == 1 && "$has_ccb" == 1 ]]
 }
 validation_scope_clear_repaid() {
   # Called only after BOTH complete matrix and journey actually succeeded.
-  validation_scope_grok_matrix_planned && clear_gate_waiver grok-live-validation
+  [[ "${SMOKE_TURN_DUAL_ENGINE_PASSED:-0}" == 1 ]] && validation_scope_grok_matrix_planned && clear_gate_waiver grok-live-validation
   return 0
 }
 validation_scope_receipt() { # phase, release under test, actual matrix/journey status
@@ -7454,18 +7473,20 @@ smoke_turn_canary() { # <pinned master release> [port] [model] [cost-evidence-mo
 }
 
 # ══════════ 双引擎真 turn 矩阵(2026-07-26;审计 13)══════════
-# 真 turn 矩阵默认 grok-build(grok 引擎)+ deepseek-v4-flash(CCB)。
-# 不再默认消耗 GPT 额度;Codex 引擎覆盖改由显式 V5_TURN_MODELS 打开。
+# 真 turn 矩阵默认 antigravity-gemini-4-hydrogen(Antigravity 引擎)+ deepseek-v4-flash(CCB)。
+# grok-build 已在商业版下线隐藏；不再默认消耗 GPT 额度，Codex 引擎覆盖改由显式 V5_TURN_MODELS 打开。
 # 稳定 lane 每个 turn 仍严格要求三信号(exactText='2' + isFinal + cost_charged)。
 # 只有 0% candidate/promote-candidate 的 deepseek-v4-flash 因 cost-event 必然投旧 active，
 # 才允许用同一 smoke session 的精确 usage+ledger 闭环替代 live cost frame；finalize
 # 交接 control VIP 后仍必须回到 live frame，不能把 candidate 拓扑例外扩散到稳定态。
-V5_TURN_ENGINE_MATRIX_DEFAULT="grok-build deepseek-v4-flash"
+V5_TURN_ENGINE_MATRIX_DEFAULT="antigravity-gemini-4-hydrogen deepseek-v4-flash"
 smoke_turn_matrix() { # <pinned master release> [port] [lane]
   local release="$1" port="${2:-$ACTIVE_PORT}" lane="${3:-stable}" model models cost_evidence_mode
-  local turn_model_rc=0 quota_degraded=0 deepseek_passed=0 fallback_cost_mode=live
+  local turn_model_rc=0 quota_degraded=0 deepseek_passed=0 primary_passed=0 ran_count=0 fallback_cost_mode=live
+  local -a model_list=()
   SMOKE_TURN_QUOTA_FALLBACK_MODEL=""
   SMOKE_TURN_QUOTA_FALLBACK_REASON=""
+  SMOKE_TURN_DUAL_ENGINE_PASSED=0
   if [[ "${V5_SMOKE_TURN:-1}" != 1 ]]; then
     record_gate_waiver smoke-turn "V5_SMOKE_TURN=0 关闭了双引擎真 turn 矩阵(mode=$MODE release=$release)" || return 1
     echo "  · 双引擎真 turn 矩阵已显式豁免(V5_SMOKE_TURN=0;已登记 durable debt,下次普通发布必须真跑)"
@@ -7474,15 +7495,36 @@ smoke_turn_matrix() { # <pinned master release> [port] [lane]
   if [[ "${V5_CANARY_REQUIRE_COST:-1}" == 0 ]]; then
     record_gate_waiver canary-turn-cost "V5_CANARY_REQUIRE_COST=0 关闭了真 turn 的计费到账断言(mode=$MODE)" || return 1
   fi
-  models="${V5_TURN_MODELS:-$V5_TURN_ENGINE_MATRIX_DEFAULT}"
   if [[ "$VALIDATION_PROFILE" == skip-grok ]]; then
     [[ -z "${V5_TURN_MODELS+x}" ]] || { echo '✗ scoped matrix rejects ambient model override' >&2; return 1; }
-    models=deepseek-v4-flash
-    echo "── batch validation profile=skip-grok: Grok matrix SKIPPED; DeepSeek true turn required(port=$port,lane=$lane)──"
+    local -a filtered=()
+    local m saw_grok=0
+    for m in $V5_TURN_ENGINE_MATRIX_DEFAULT; do
+      if [[ "$m" == grok-build ]]; then
+        saw_grok=1
+      else
+        filtered+=("$m")
+      fi
+    done
+    if [[ "$saw_grok" != 1 ]]; then
+      echo "✗ skip-grok 仅可排除 grok-build，当前默认矩阵($V5_TURN_ENGINE_MATRIX_DEFAULT)已不含 grok-build，拒绝借旧豁免跳过其它引擎。" >&2
+      return 1
+    fi
+    model_list=("${filtered[@]}")
+    models="${model_list[*]}"
+    echo "── batch validation profile=skip-grok: Grok matrix SKIPPED; DeepSeek true turn required(models=$models,port=$port,lane=$lane)──"
   else
-    echo "── 双引擎真 turn 矩阵(models=$models,port=$port,lane=$lane)──"
+    models="${V5_TURN_MODELS:-$V5_TURN_ENGINE_MATRIX_DEFAULT}"
+    local normalized_models="${models//$'\r'/ }"
+    normalized_models="${normalized_models//$'\n'/ }"
+    read -ra model_list <<<"$normalized_models"
+    echo "── 双引擎真 turn 矩阵(models=${model_list[*]},port=$port,lane=$lane)──"
   fi
-  for model in $models; do
+  if [[ "${#model_list[@]}" -eq 0 ]]; then
+    echo "✗ 真 turn 矩阵模型列表为空(V5_TURN_MODELS=${V5_TURN_MODELS:-<unset>})，拒绝空跑通过或销账。" >&2
+    return 1
+  fi
+  for model in "${model_list[@]}"; do
     cost_evidence_mode=live
     if [[ ( "$lane" == canary-ready || "$lane" == promote-candidate ) && "$model" == deepseek-v4-flash ]]; then
       cost_evidence_mode=candidate-ledger
@@ -7490,7 +7532,11 @@ smoke_turn_matrix() { # <pinned master release> [port] [lane]
     turn_model_rc=0
     smoke_turn_canary "$release" "$port" "$model" "$cost_evidence_mode" || turn_model_rc=$?
     if [[ "$turn_model_rc" == 0 ]]; then
-      [[ "$model" == deepseek-v4-flash ]] && deepseek_passed=1
+      ran_count=$((ran_count + 1))
+      case "$model" in
+        antigravity-gemini-4-hydrogen|grok-build) primary_passed=1 ;;
+        deepseek-v4-flash) deepseek_passed=1 ;;
+      esac
       continue
     fi
     if [[ "$turn_model_rc" == 4 ]] && declare -F v5_handle_smoke_turn_quota_fallback >/dev/null 2>&1 \
@@ -7505,13 +7551,27 @@ smoke_turn_matrix() { # <pinned master release> [port] [lane]
     [[ "$lane" == canary-ready || "$lane" == promote-candidate ]] && fallback_cost_mode=candidate-ledger
     smoke_turn_canary "$release" "$port" "deepseek-v4-flash" "$fallback_cost_mode" || {
       echo "✗ 真 turn 矩阵降级兜底失败(model=deepseek-v4-flash port=$port)" >&2; return 1; }
+    ran_count=$((ran_count + 1))
+    deepseek_passed=1
+  fi
+  if [[ "$ran_count" -eq 0 ]]; then
+    echo "✗ 真 turn 矩阵未实际执行任何有效模型探针，拒绝判定通过。" >&2
+    return 1
   fi
   if [[ "$quota_degraded" == 1 ]]; then
     echo "  ✓ 真 turn 矩阵软降级通过(grok-build=上游429软告警,未落阻断债; deepseek-v4-flash=通过)"
   elif [[ "$VALIDATION_PROFILE" == normal ]]; then
-    clear_gate_waiver smoke-turn
-    [[ "${V5_CANARY_REQUIRE_COST:-1}" == 0 ]] || clear_gate_waiver canary-turn-cost
-    echo "  ✓ 双引擎真 turn 矩阵全部通过($models)"
+    if [[ "$primary_passed" == 1 && "$deepseek_passed" == 1 ]]; then
+      SMOKE_TURN_DUAL_ENGINE_PASSED=1
+      if [[ -n "${SMOKE_TURN_DUAL_ENGINE_STATE_FILE:-}" ]]; then
+        printf '1\n' >"$SMOKE_TURN_DUAL_ENGINE_STATE_FILE" || return 1
+      fi
+      clear_gate_waiver smoke-turn
+      [[ "${V5_CANARY_REQUIRE_COST:-1}" == 0 ]] || clear_gate_waiver canary-turn-cost
+      echo "  ✓ 双引擎真 turn 矩阵全部通过(${model_list[*]})"
+    else
+      echo "  ✓ 自定义真 turn 探针通过(${model_list[*]}；未同时覆盖双引擎，不自动销账完整矩阵债)"
+    fi
   else
     echo '  ✓ DeepSeek true turn passed; Grok matrix SKIPPED by recorded batch scope'
   fi
@@ -7592,6 +7652,7 @@ minimum_functional_core() { # <lane-label> <pinned release> <port>
   local lane="$1" release="$2" port="$3"
   SMOKE_TURN_QUOTA_FALLBACK_MODEL=""
   SMOKE_TURN_QUOTA_FALLBACK_REASON=""
+  SMOKE_TURN_DUAL_ENGINE_PASSED=0
   validation_scope_bind || return 1
   if [[ "$VALIDATION_PROFILE" == skip-grok ]]; then
     [[ -z "${V5_TURN_MODELS+x}" && "${V5_SMOKE_TURN:-1}" == 1 && "${V5_SMOKE_E2E:-1}" == 1 && "${V5_CANARY_REQUIRE_COST:-1}" == 1 ]] || return 1
@@ -7620,19 +7681,22 @@ minimum_functional_core() { # <lane-label> <pinned release> <port>
     return 0
   fi
   echo "  · smoke 并行:真 turn 矩阵 ∥ E2E J1-J5(双引擎 turn 仍串行;同 canary 账号)"
-  local turn_log e2e_log fb_file turn_rc=0 e2e_rc=0 turn_pid e2e_pid errexit_was_on=0 fb_line="" fb_model="" fb_reason=""
+  local turn_log e2e_log fb_file dual_file turn_rc=0 e2e_rc=0 turn_pid e2e_pid errexit_was_on=0 fb_line="" fb_model="" fb_reason=""
   turn_log="$(mktemp "${TMPDIR:-/tmp}/oc-v5-smoke-turn.XXXXXX")" || return 1
   e2e_log="$(mktemp "${TMPDIR:-/tmp}/oc-v5-smoke-e2e.XXXXXX")" || { rm -f "$turn_log"; return 1; }
   fb_file="$(mktemp "${TMPDIR:-/tmp}/oc-v5-smoke-fb.XXXXXX")" || { rm -f "$turn_log" "$e2e_log"; return 1; }
+  dual_file="$(mktemp "${TMPDIR:-/tmp}/oc-v5-smoke-dual.XXXXXX")" || { rm -f "$turn_log" "$e2e_log" "$fb_file"; return 1; }
   [[ $- == *e* ]] && errexit_was_on=1
   set +e
-  QUOTA_FALLBACK_STATE_FILE="$fb_file" \
+  QUOTA_FALLBACK_STATE_FILE="$fb_file" SMOKE_TURN_DUAL_ENGINE_STATE_FILE="$dual_file" \
     smoke_turn_matrix "$release" "$port" "$lane" >"$turn_log" 2>&1 &
   turn_pid=$!
   smoke_e2e_journey "$port" >"$e2e_log" 2>&1 &
   e2e_pid=$!
   wait "$turn_pid"; turn_rc=$?
   wait "$e2e_pid"; e2e_rc=$?
+  [[ -r "$dual_file" && "$(cat "$dual_file")" == "1" ]] && SMOKE_TURN_DUAL_ENGINE_PASSED=1
+  rm -f "$dual_file"
   local fb_read_ok=1
   [[ -r "$fb_file" ]] && fb_line="$(cat "$fb_file")" || fb_read_ok=0
   rm -f "$fb_file"

@@ -16,10 +16,10 @@ const canonical = (value) => JSON.stringify(Object.fromEntries(
 const option = (text) => `--validation-scope=${Buffer.from(text).toString("base64")}`;
 const select = (value) => selectJourneyValidation([option(canonical(value))]);
 
-test("default_grok: no scope pins the whole journey despite model environment overrides", () => {
+test("default_journey: no scope pins the whole journey to active default despite model environment overrides", () => {
   const previous = process.env.V5_TURN_MODELS;
-  process.env.V5_TURN_MODELS = "deepseek-v4-flash";
-  try { assert.deepEqual(selectJourneyValidation([]), { model: "grok-build", scope: null }); }
+  process.env.V5_TURN_MODELS = "antigravity-gemini-4-hydrogen";
+  try { assert.deepEqual(selectJourneyValidation([]), { model: "deepseek-v4-flash", scope: null }); }
   finally {
     if (previous === undefined) assert.equal(Reflect.deleteProperty(process.env, "V5_TURN_MODELS"), true);
     else process.env.V5_TURN_MODELS = previous;
