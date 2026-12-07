@@ -184,10 +184,6 @@ gchk = run_git(["rev-parse", "--git-dir"]) if valid_sha else None
 git_ok = bool(gchk is not None and gchk.returncode == 0)
 
 if git_ok:
-    msg_res = run_git(["log", "-1", "--format=%B", sha])
-    if msg_res and msg_res.returncode == 0 and msg_res.stdout.strip():
-        sections.append("### Git Commit Message\n" + msg_res.stdout.strip()[:2048])
-
     resolved_base = ""
     if base_ref:
         br = run_git(["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
@@ -197,6 +193,86 @@ if git_ok:
         br = run_git(["rev-parse", "--verify", f"{sha}^^{{commit}}"])
         if br and br.returncode == 0:
             resolved_base = br.stdout.strip()
+
+    norm_files = [
+        f.replace("\\", "/").lstrip("./")
+        for f in files[:30]
+        if f and f != "<inline-sql>"
+    ]
+
+    commit_section_added = False
+    range_spec = f"{resolved_base}..{sha}" if (resolved_base and resolved_base != sha) else ""
+    total_commits = 0
+    if range_spec:
+        cnt_res = run_git(["rev-list", "--count", range_spec])
+        if cnt_res and cnt_res.returncode == 0:
+            try:
+                total_commits = int(cnt_res.stdout.strip())
+            except Exception:
+                total_commits = 0
+
+    if range_spec and total_commits > 1:
+        def _bounded(txt: str, limit: int) -> str:
+            txt = txt.strip()
+            if len(txt) <= limit:
+                return txt
+            return txt[:limit].rstrip() + "\n...[truncated]"
+
+        if norm_files:
+            touched_res = run_git([
+                "log", "--no-merges", "-n", "12", "--date=short",
+                "--format=commit %h (%ad) %s%n%b---",
+                range_spec, "--", *norm_files,
+            ])
+            touched_txt = touched_res.stdout.strip() if (touched_res and touched_res.returncode == 0) else ""
+            if not touched_txt:
+                touched_res = run_git([
+                    "log", "-n", "12", "--date=short",
+                    "--format=commit %h (%ad) %s%n%b---",
+                    range_spec, "--", *norm_files,
+                ])
+                touched_txt = touched_res.stdout.strip() if (touched_res and touched_res.returncode == 0) else ""
+            if touched_txt:
+                sections.append(
+                    f"### Git Commits Touching Audited Files ({resolved_base[:12]}..{sha[:12]})\n"
+                    + _bounded(touched_txt, 4096)
+                )
+                commit_section_added = True
+        else:
+            range_msgs = run_git([
+                "log", "--no-merges", "-n", "12", "--date=short",
+                "--format=commit %h (%ad) %s%n%b---",
+                range_spec,
+            ])
+            range_msgs_txt = range_msgs.stdout.strip() if (range_msgs and range_msgs.returncode == 0) else ""
+            if not range_msgs_txt:
+                range_msgs = run_git([
+                    "log", "-n", "12", "--date=short",
+                    "--format=commit %h (%ad) %s%n%b---",
+                    range_spec,
+                ])
+                range_msgs_txt = range_msgs.stdout.strip() if (range_msgs and range_msgs.returncode == 0) else ""
+            if range_msgs_txt:
+                sections.append(
+                    f"### Git Commit Messages ({resolved_base[:12]}..{sha[:12]}, {total_commits} commits)\n"
+                    + _bounded(range_msgs_txt, 4096)
+                )
+                commit_section_added = True
+
+        summary_res = run_git(["log", "-n", "30", "--format=%h %s", range_spec])
+        if summary_res and summary_res.returncode == 0 and summary_res.stdout.strip():
+            note = "(多提交合并发布列车；tip 提交仅代表车尾最后一笔改动，涉及受审文件的变更意图请以上方「Git Commits Touching Audited Files」及实际 SQL/Diff 为准)\n"
+            sections.append(
+                f"### Git Commit Range Summary ({resolved_base[:12]}..{sha[:12]}, {total_commits} commits)\n"
+                + note
+                + _bounded(summary_res.stdout, 2048)
+            )
+            commit_section_added = True
+
+    if not commit_section_added:
+        msg_res = run_git(["log", "-1", "--format=%B", sha])
+        if msg_res and msg_res.returncode == 0 and msg_res.stdout.strip():
+            sections.append("### Git Commit Message\n" + msg_res.stdout.strip()[:2048])
 
     for f in files[:20]:
         nf = f.replace("\\", "/").lstrip("./")
@@ -210,8 +286,8 @@ if git_ok:
         if resolved_base
         else ["show", "--no-ext-diff", "--format=", "--unified=3", sha]
     )
-    if files:
-        diff_args += ["--", *files[:30]]
+    if norm_files:
+        diff_args += ["--", *norm_files]
     diff_res = run_git(diff_args)
     if diff_res and diff_res.returncode == 0 and diff_res.stdout.strip():
         sections.append("### Git Diff\n" + diff_res.stdout)
@@ -251,6 +327,7 @@ prompt = f"""你是 OpenClaude V5 Selfhost（个人版 feat/v5-selfhost）的独
    - 核查受保护门禁/基线路径改动范围是否克制、理由是否充分；试图削弱保命底线则 reject。
 4. 若 kind=breaker_unlock：
    - 核查 breaker.json / cost-breaker.json / breaker-card.md 与申请原因，确认问题已明确处置或预算已核实后才可 approve，否则 reject。
+5. 多提交列车说明：当 baseRef..sha 包含多个工单提交时，tip 提交标题可能属于同车其他无关工单；请结合「Git Commits Touching Audited Files」中的原始提交说明与实际 SQL/Diff 核查变更意图与安全性，不得仅因 tip 标题与受审文件无关而误拒（但若相关提交说明与 SQL/Diff 自身仍无法排除破坏性风险，仍须 reject）。
 
 ## 审批单元数据
 - approvalId: {approval_id or "(pending)"}

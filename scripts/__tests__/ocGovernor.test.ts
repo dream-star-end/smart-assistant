@@ -3044,4 +3044,171 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       rmSync(tmp, { recursive: true, force: true })
     }
   })
+
+  test('OCV5-1121: multi-commit release train includes commits touching audited files in audit prompt and plainSummary (not just unrelated tip)', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'oc-gov-multicommit-audit-'))
+    try {
+      const govRoot = path.join(tmp, 'harness-gate')
+      const repoDir = path.join(tmp, 'repo')
+      mkdirSync(path.join(repoDir, 'packages/commercial/src/db/migrations'), { recursive: true })
+      mkdirSync(path.join(repoDir, 'packages/web-react/src'), { recursive: true })
+
+      const gitEnv = {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_AUTHOR_NAME: 'test',
+        GIT_AUTHOR_EMAIL: 'test@example.invalid',
+        GIT_COMMITTER_NAME: 'test',
+        GIT_COMMITTER_EMAIL: 'test@example.invalid',
+      }
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-C', repoDir, ...args], { env: gitEnv, encoding: 'utf8' }).trim()
+
+      git('init', '-q', '-b', 'feat/v5-selfhost')
+      writeFileSync(path.join(repoDir, 'README.md'), 'live base\n')
+      git('add', '.')
+      git('commit', '-qm', 'chore(v5): live base release')
+      const baseSha = git('rev-parse', 'HEAD')
+
+      // Commit 1: DDL migration commit with explicit business intent in body
+      const migRel = 'packages/commercial/src/db/migrations/0364_egress_fk_not_valid.sql'
+      writeFileSync(
+        path.join(repoDir, migRel),
+        'DO $$ BEGIN ALTER TABLE gemini_oauth_accounts ADD CONSTRAINT fk_egress FOREIGN KEY (egress_proxy_id) REFERENCES egress_proxies(id) ON DELETE SET NULL NOT VALID; END $$;\n',
+      )
+      git('add', migRel)
+      git(
+        'commit',
+        '-qm',
+        'fix(db): add NOT VALID FK on gemini_oauth_accounts.egress_proxy_id (OCV5-1117)\n\nIntentional ON DELETE SET NULL so removing a proxy clears account bindings cleanly without deleting accounts.',
+      )
+      const migSha = git('rev-parse', 'HEAD')
+
+      // Commit 2: Unrelated backend fix riding the same train
+      writeFileSync(path.join(repoDir, 'packages/commercial/src/shutdown.ts'), 'export const closeListener = () => {}\n')
+      git('add', 'packages/commercial/src/shutdown.ts')
+      git('commit', '-qm', 'fix(commercial): close PG LISTEN connection on shutdown (OCV5-1118)')
+
+      // Commit 3 (tip): Unrelated frontend image cache fix riding at train tail
+      writeFileSync(path.join(repoDir, 'packages/web-react/src/imageCache.ts'), 'export const persistBytes = () => {}\n')
+      git('add', 'packages/web-react/src/imageCache.ts')
+      git('commit', '-qm', 'fix(web-react): persist pure image bytes in IndexedDB (OCV5-1119)')
+      const tipSha = git('rev-parse', 'HEAD')
+
+      const baseEnv = {
+        OC_GOVERNOR_ROOT: govRoot,
+        OC_GOVERNOR_NOW_ISO: '2026-12-07T04:10:00Z',
+        OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+        OC_GOVERNOR_AUDIT_MODEL: 'gpt-6.2-astra',
+      }
+
+      // 1. Multi-commit train via auto-audit-approval: prompt & plainSummary must surface Commit 1 (DDL), NOT unrelated tip (image cache)
+      const capturedPrompt1 = path.join(tmp, 'prompt-multicommit.txt')
+      const captureApproveCmd = (dest: string) =>
+        `cat > "${dest}"; printf '%s\\n' '{"verdict":"approve","summary":"已核查触碰迁移的提交说明与SQL，确认安全放行","reason":"多提交列车中已核对 OCV5-1117 迁移意图","riskLevel":"low"}'`
+
+      const multiRes = runBash(
+        GOVERNOR_SH,
+        [
+          'auto-audit-approval',
+          '--id',
+          'gov-ddl-multicommit01',
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-selfhost',
+          '--sha',
+          tipSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--scope',
+          'ddl',
+          '--files-json',
+          JSON.stringify([migRel]),
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(capturedPrompt1) },
+      )
+      assert.equal(multiRes.status, 0, multiRes.stderr)
+      const multiDoc = JSON.parse(multiRes.stdout)
+      assert.equal(multiDoc.status, 'approved')
+      assert.match(multiDoc.whatChanged, /add NOT VALID FK on gemini_oauth_accounts\.egress_proxy_id/)
+      assert.doesNotMatch(multiDoc.whatChanged, /persist pure image bytes/)
+      assert.doesNotMatch(multiDoc.whatChanged, /\(\s*\)/)
+      assert.match(multiDoc.plainSummary, /add NOT VALID FK on gemini_oauth_accounts\.egress_proxy_id/)
+      assert.doesNotMatch(multiDoc.plainSummary, /persist pure image bytes/)
+
+      const promptText1 = readFileSync(capturedPrompt1, 'utf8')
+      assert.match(promptText1, /### Git Commits Touching Audited Files/)
+      assert.match(promptText1, /Intentional ON DELETE SET NULL so removing a proxy clears account bindings cleanly/)
+      assert.match(promptText1, /### Git Commit Range Summary \([^)]*, 3 commits\)/)
+      assert.match(promptText1, /persist pure image bytes in IndexedDB/)
+      assert.match(promptText1, /close PG LISTEN connection on shutdown/)
+      assert.match(promptText1, /### SQL File \(packages\/commercial\/src\/db\/migrations\/0364_egress_fk_not_valid\.sql/)
+      assert.match(promptText1, /多提交列车说明/)
+
+      // 2. Multi-commit direct audit with empty files list: still surfaces full commit range instead of only tip
+      const capturedPrompt2 = path.join(tmp, 'prompt-multicommit-nofiles.txt')
+      const noFilesRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'a0_approval',
+          '--code',
+          'A0_RELAXATION_REQUIRED',
+          '--branch',
+          'feat/v5-selfhost',
+          '--sha',
+          tipSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          '[]',
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(capturedPrompt2) },
+      )
+      assert.equal(noFilesRes.status, 0, noFilesRes.stderr)
+      const promptText2 = readFileSync(capturedPrompt2, 'utf8')
+      assert.match(promptText2, /### Git Commit Messages \([^)]*, 3 commits\)/)
+      assert.match(promptText2, /Intentional ON DELETE SET NULL/)
+      assert.match(promptText2, /close PG LISTEN connection on shutdown/)
+      assert.match(promptText2, /### Git Commit Range Summary \([^)]*, 3 commits\)/)
+
+      // 3. Single-commit range preserves concise single-commit format (no noisy range summary)
+      const capturedPrompt3 = path.join(tmp, 'prompt-singlecommit.txt')
+      const singleRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-selfhost',
+          '--sha',
+          migSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([migRel]),
+        ],
+        { ...baseEnv, OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(capturedPrompt3) },
+      )
+      assert.equal(singleRes.status, 0, singleRes.stderr)
+      const promptText3 = readFileSync(capturedPrompt3, 'utf8')
+      assert.match(promptText3, /### Git Commit Message\n/)
+      assert.match(promptText3, /Intentional ON DELETE SET NULL/)
+      assert.doesNotMatch(promptText3, /### Git Commit Range Summary/)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
 })

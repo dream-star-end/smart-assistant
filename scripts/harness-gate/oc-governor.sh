@@ -1323,7 +1323,8 @@ elif op == "blast_p3":
     print(json.dumps({"ok": True, "classification": "human_review_required", "branch": branch, "voucherId": v_pay["vid"], "ddlFiles": ddl_hits, "billingFiles": billing_hits, "coreBillingFiles": core_b, "nonCoreBillingFiles": noncore_b}, ensure_ascii=False))
 
 elif op == "record":
-    (approval_id, kind, code, branch, sha, train_id, ticket_id, scope, title_arg, summary_arg, ttl_s, repo_root, total_files_s, files_nul_path, files_json, now_iso, pending_dir, classification, allow_whole_s, steward_raw, risk_cat_arg) = args
+    (approval_id, kind, code, branch, sha, train_id, ticket_id, scope, title_arg, summary_arg, ttl_s, repo_root, total_files_s, files_nul_path, files_json, now_iso, pending_dir, classification, allow_whole_s, steward_raw, risk_cat_arg) = args[:21]
+    resolved_base_sha = args[21] if len(args) > 21 else ""
     norm_branch = norm_branch_name(branch)
     if is_commercial_branch(norm_branch): sys.stderr.write("COMMERCIAL_BRANCH_HARD_LOCK: 商业分支永久硬锁\n"); sys.exit(21)
     ttl = float(ttl_s)
@@ -1392,14 +1393,44 @@ elif op == "record":
         if isinstance(st_parsed.get(k), str) and st_parsed[k].strip(): steward_verdict[k] = st_parsed[k].strip()
     if steward_verdict["present"]: steward_verdict["hmacVerified"] = bool(st_parsed.get("hmacVerified"))
 
-    commit_subject = ""
+    def _clean_subject(raw_subj: str) -> str:
+        s = re.sub(r"^(?:feat|fix|bug|refactor|chore|ci|docs|perf|test|revert|style|build)(?:\([^)]*\))?!?:\s*", "", raw_subj.strip(), flags=re.IGNORECASE)
+        s = re.sub(r"\[?OCV5-\d+\]?:?\s*", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"\(\s*\)", "", s)
+        s = re.sub(r"\b[0-9a-f]{12,40}\b", "", s)
+        return re.sub(r"\s+", " ", s).strip(" ：:;-")
+
+    clean_subj = ""
     if sha:
-        glog = run_git(repo_root, ["log", "-1", "--format=%s", sha])
-        if glog is not None and glog.returncode == 0 and glog.stdout.strip(): commit_subject = glog.stdout.strip().splitlines()[0]
-    clean_subj = re.sub(r"^(?:feat|fix|bug|refactor|chore|ci|docs|perf|test|revert|style|build)(?:\([^)]*\))?!?:\s*", "", commit_subject.strip(), flags=re.IGNORECASE)
-    clean_subj = re.sub(r"\[?OCV5-\d+\]?:?\s*", "", clean_subj, flags=re.IGNORECASE)
-    clean_subj = re.sub(r"\b[0-9a-f]{12,40}\b", "", clean_subj)
-    clean_subj = re.sub(r"\s+", " ", clean_subj).strip(" ：:;-")
+        target_paths = [
+            norm_rel(f) for f in (ddl_f or core_b or files)[:30]
+            if f and f != "<inline-sql>"
+        ]
+        cleaned_subjects = []
+        if resolved_base_sha and resolved_base_sha != sha and target_paths:
+            range_spec = f"{resolved_base_sha}..{sha}"
+            glog_touched = run_git(repo_root, ["log", "--no-merges", "--format=%s", "-n", "10", range_spec, "--", *target_paths])
+            lines = glog_touched.stdout.splitlines() if (glog_touched is not None and glog_touched.returncode == 0) else []
+            if not any(ln.strip() for ln in lines):
+                glog_touched = run_git(repo_root, ["log", "--format=%s", "-n", "10", range_spec, "--", *target_paths])
+                lines = glog_touched.stdout.splitlines() if (glog_touched is not None and glog_touched.returncode == 0) else []
+            seen_subj = set()
+            for ln in lines:
+                cs = _clean_subject(ln)
+                if cs and cs not in seen_subj:
+                    seen_subj.add(cs)
+                    cleaned_subjects.append(cs)
+        if cleaned_subjects:
+            if len(cleaned_subjects) == 1:
+                clean_subj = cleaned_subjects[0]
+            elif len(cleaned_subjects) == 2:
+                clean_subj = f"{cleaned_subjects[0]}；{cleaned_subjects[1]}"
+            else:
+                clean_subj = f"{cleaned_subjects[0]}；{cleaned_subjects[1]} 等 {len(cleaned_subjects)} 项变更"
+        else:
+            glog = run_git(repo_root, ["log", "-1", "--format=%s", sha])
+            if glog is not None and glog.returncode == 0 and glog.stdout.strip():
+                clean_subj = _clean_subject(glog.stdout.strip().splitlines()[0])
 
     if clean_subj: what_changed = f"本次改动：{clean_subj}（涉及 {len(files)} 个关键文件）。" if files else f"本次改动：{clean_subj}。"
     elif has_ddl: what_changed = f"本次改动包含 {len(ddl_f) or len(files) or 1} 处数据库结构删除或修改操作。"
@@ -1711,7 +1742,7 @@ cmd_record_pending_approval() {
   if [[ "$files_nul" == "1" ]]; then cat >"$tmp_files_nul"
   elif (( ${#raw_files[@]} > 0 )); then printf '%s\0' "${raw_files[@]}" >"$tmp_files_nul"; fi
   set +e
-  out_res="$(exec 9>"$lock_file"; flock -w 15 -x 9 || { echo "LOCK_TIMEOUT: could not acquire lock for $id" >&2; exit 19; }; _pending_approval_py record "$id" "$kind" "$code" "$branch" "$sha" "$train_id" "$ticket_id" "$scope" "$title" "$summary" "$ttl_hours" "$repo_root" "$total_files" "$tmp_files_nul" "$files_json" "$ts" "$PENDING_APPROVALS_DIR" "$classification" "$allow_whole_commit" "$steward_json" "$risk_category")"
+  out_res="$(exec 9>"$lock_file"; flock -w 15 -x 9 || { echo "LOCK_TIMEOUT: could not acquire lock for $id" >&2; exit 19; }; _pending_approval_py record "$id" "$kind" "$code" "$branch" "$sha" "$train_id" "$ticket_id" "$scope" "$title" "$summary" "$ttl_hours" "$repo_root" "$total_files" "$tmp_files_nul" "$files_json" "$ts" "$PENDING_APPROVALS_DIR" "$classification" "$allow_whole_commit" "$steward_json" "$risk_category" "$resolved_base_sha")"
   rc=$?; set -e
   rm -f -- "$tmp_files_nul" 2>/dev/null || true
   if [[ "$rc" -ne 0 ]]; then [[ "$rc" -eq 2 ]] && die_usage "record-pending-approval failed"; die_gate "record-pending-approval rejected (rc=$rc)"; fi
