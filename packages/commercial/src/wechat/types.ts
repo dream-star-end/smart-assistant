@@ -83,3 +83,28 @@ export interface AuditRow {
   rawPayload: unknown
   receivedAt: number
 }
+
+/**
+ * Container HTTP transport contract shared by WeChat inbound dispatcher and
+ * durable turn dispatch client. Kept in this leaf types module to avoid
+ * `dispatch -> wechat/inboundDispatcher -> ws` cycles.
+ */
+export interface ContainerTransport {
+  post(
+    endpoint: { host: string; port: number; tunnel?: unknown; containerId?: number },
+    path: string,
+    headers: Record<string, string>,
+    bodyJson: string,
+    timeoutMs: number,
+  ): Promise<{ status: number; bodyText: string; headers?: Record<string, string> }>
+  request?(
+    method: "GET" | "POST",
+    endpoint: { host: string; port: number; tunnel?: unknown; containerId?: number },
+    path: string,
+    headers: Record<string, string>,
+    bodyJson: string | null,
+    timeoutMs: number,
+  ): Promise<{ status: number; bodyText: string; headers?: Record<string, string> }>
+  /** true → 接受 endpoint.tunnel;false / undefined → 默认 self-host only。 */
+  supportsTunnel?: boolean
+}

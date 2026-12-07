@@ -132,46 +132,43 @@ function unwrapCallMcpToolWrapper(rawArgs: Readonly<Record<string, unknown>>): V
   return { ok: true, effectiveName, effectiveArgs: innerArgs }
 }
 
-function unwrapExecuteExtraToolWrapper(
-  rawToolName: string,
-  rawArgs: Readonly<Record<string, unknown>>,
-): ValidatedWrapperResult {
+function unwrapExecuteExtraToolWrapper(rawToolName: string, rawArgs: Readonly<Record<string, unknown>>): ValidatedWrapperResult {
   const toolKeys = ['tool_name', 'toolName'].filter((k) => k in rawArgs)
-  if (toolKeys.length > 1 || ('arguments' in rawArgs && 'input' in rawArgs)) {
+  const argKeys = ['arguments', 'input', 'params'].filter((k) => rawArgs[k] !== undefined)
+  if (toolKeys.length > 1 || argKeys.length > 1) {
     return { ok: false, code: 'EXEC_POLICY_AMBIGUOUS_WRAPPER', reason: 'Ambiguous duplicate keys in ExecuteExtraTool' }
   }
   const innerTool = toolKeys.length === 1 ? rawArgs[toolKeys[0]!] : undefined
-  if (!isStrictNonEmptyToolName(innerTool)) {
-    return { ok: true, effectiveName: rawToolName, effectiveArgs: rawArgs }
+  if (!isStrictNonEmptyToolName(innerTool)) return { ok: true, effectiveName: rawToolName, effectiveArgs: rawArgs }
+  const picked = argKeys.length === 1 ? rawArgs[argKeys[0]!] : undefined
+  if (picked !== undefined && !isPlainRecord(picked)) {
+    return { ok: false, code: 'EXEC_POLICY_AMBIGUOUS_WRAPPER', reason: 'ExecuteExtraTool arguments must be a plain object' }
   }
-  const innerArgs = isPlainRecord(rawArgs.arguments)
-    ? rawArgs.arguments
-    : isPlainRecord(rawArgs.input)
-      ? rawArgs.input
-      : rawArgs
-  return { ok: true, effectiveName: innerTool, effectiveArgs: innerArgs }
+  return { ok: true, effectiveName: innerTool, effectiveArgs: isPlainRecord(picked) ? picked : {} }
+}
+
+export function unwrapToolWrapperStructure(rawToolName: string, rawArgs: Readonly<Record<string, unknown>>): ValidatedWrapperResult {
+  if (!isStrictNonEmptyToolName(rawToolName)) {
+    return { ok: false, code: 'EXEC_POLICY_INVALID_TOOL_NAME', reason: 'Invalid or padded tool name' }
+  }
+  const lower = rawToolName.toLowerCase()
+  if (lower === 'call_mcp_tool') return unwrapCallMcpToolWrapper(rawArgs)
+  if (lower === 'executeextratool' || lower === 'execute_extra_tool') return unwrapExecuteExtraToolWrapper(rawToolName, rawArgs)
+  return { ok: true, effectiveName: rawToolName, effectiveArgs: rawArgs }
 }
 
 export function validateAndUnwrapToolWrapper(
   rawToolName: string,
   rawArgs: Readonly<Record<string, unknown>>,
   effectiveMode: ExecutionPolicyMode,
+  isReadOnlyAllowed: (name: string, args: Readonly<Record<string, unknown>>) => boolean = isReadOnlyAllowedCanonicalTool,
 ): ValidatedWrapperResult {
-  if (!isStrictNonEmptyToolName(rawToolName)) {
-    return { ok: false, code: 'EXEC_POLICY_INVALID_TOOL_NAME', reason: 'Invalid or padded tool name' }
-  }
-  if (effectiveMode === 'hermetic_no_tools') {
-    return { ok: false, code: 'EXEC_POLICY_HERMETIC_NO_TOOLS', reason: `Tool "${rawToolName}" blocked in hermetic_no_tools mode` }
-  }
-  if (effectiveMode === 'read_only' && !isReadOnlyAllowedCanonicalTool(rawToolName, rawArgs)) {
+  if (!isStrictNonEmptyToolName(rawToolName)) return { ok: false, code: 'EXEC_POLICY_INVALID_TOOL_NAME', reason: 'Invalid or padded tool name' }
+  if (effectiveMode === 'hermetic_no_tools') return { ok: false, code: 'EXEC_POLICY_HERMETIC_NO_TOOLS', reason: `Tool "${rawToolName}" blocked in hermetic_no_tools mode` }
+  if (effectiveMode === 'read_only' && !isReadOnlyAllowed(rawToolName, rawArgs)) {
     return { ok: false, code: 'EXEC_POLICY_READ_ONLY_DENIED', reason: `Tool "${rawToolName}" is forbidden in read_only mode` }
   }
-  const lower = rawToolName.toLowerCase()
-  if (lower === 'call_mcp_tool') return unwrapCallMcpToolWrapper(rawArgs)
-  if (lower === 'executeextratool' || lower === 'execute_extra_tool') {
-    return unwrapExecuteExtraToolWrapper(rawToolName, rawArgs)
-  }
-  return { ok: true, effectiveName: rawToolName, effectiveArgs: rawArgs }
+  return unwrapToolWrapperStructure(rawToolName, rawArgs)
 }
 
 // ─── B02 + S2 + S3: Turn-Epoch-Bound Scoped Token Store & Private 0600 Cred Writer ─────────

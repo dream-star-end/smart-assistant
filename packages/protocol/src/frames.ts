@@ -7,6 +7,9 @@ import { SysMediaJob } from './mediaGeneration.js'
 import { ContextPressure, ContextCompaction } from './contextPressure.js'
 import { UserErrorSchema } from './userErrorSchema.js'
 import { AUTOMATIC_TURN_RETRY_MAX } from './turnErrorTaxonomy.js'
+import { ExpertTeamPayloadSchema } from './expertTeam.js'
+import { RoundtableHandoffPayloadSchema } from './roundtable.js'
+import { SwarmSnapshotWireSchema } from './swarmSnapshotSchema.js'
 
 // ───────────────────────────────────────────────
 // V3 S12e — trace id schema fragment
@@ -265,10 +268,19 @@ export const InboundMessage = Type.Object({
   // Platform collaboration mode. Wire name MUST stay `collabMode` (not
   // collaborationMode) so tape sanitizer private-field stripping cannot eat it.
   collabMode: Type.Optional(
-    Type.Union([Type.Literal('solo'), Type.Literal('advisor'), Type.Literal('team')]),
+    Type.Union([
+      Type.Literal('solo'),
+      Type.Literal('advisor'),
+      Type.Literal('team'),
+      Type.Literal('swarm'),
+    ]),
   ),
   advisorModel: Type.Optional(Type.String()),
   collabConfigVersion: Type.Optional(Type.String()),
+  /** Structured expert-team collaboration metadata (sanitized on both bridge and gateway). */
+  expertTeam: Type.Optional(ExpertTeamPayloadSchema),
+  /** Sanitized roundtable resolution handoff attached when transitioning to execution. */
+  roundtableHandoff: Type.Optional(RoundtableHandoffPayloadSchema),
   // Codex-native app-server conversation mode. `plan` asks Codex to produce a
   // reviewable read-only plan; `default` runs the implementation turn. Omitted
   // means runner default (commercial UI normally omits this; autonomous plan
@@ -459,10 +471,17 @@ export const PromptQueueItem = Type.Object({
     teamMode: Type.Optional(Type.Boolean()),
     swarmMode: Type.Optional(Type.Boolean()),
     collabMode: Type.Optional(
-      Type.Union([Type.Literal('solo'), Type.Literal('advisor'), Type.Literal('team')]),
+      Type.Union([
+        Type.Literal('solo'),
+        Type.Literal('advisor'),
+        Type.Literal('team'),
+        Type.Literal('swarm'),
+      ]),
     ),
     advisorModel: Type.Optional(Type.String()),
     collabConfigVersion: Type.Optional(Type.String()),
+    expertTeam: Type.Optional(ExpertTeamPayloadSchema),
+    roundtableHandoff: Type.Optional(RoundtableHandoffPayloadSchema),
     contextTier: Type.Optional(
       Type.Union(CURSOR_CONTEXT_TIERS.map((tier) => Type.Literal(tier))),
     ),
@@ -554,10 +573,17 @@ export const InboundPromptQueueEnqueue = Type.Object({
     teamMode: Type.Optional(Type.Boolean()),
     swarmMode: Type.Optional(Type.Boolean()),
     collabMode: Type.Optional(
-      Type.Union([Type.Literal('solo'), Type.Literal('advisor'), Type.Literal('team')]),
+      Type.Union([
+        Type.Literal('solo'),
+        Type.Literal('advisor'),
+        Type.Literal('team'),
+        Type.Literal('swarm'),
+      ]),
     ),
     advisorModel: Type.Optional(Type.String()),
     collabConfigVersion: Type.Optional(Type.String()),
+    expertTeam: Type.Optional(ExpertTeamPayloadSchema),
+    roundtableHandoff: Type.Optional(RoundtableHandoffPayloadSchema),
     contextTier: Type.Optional(
       Type.Union(CURSOR_CONTEXT_TIERS.map((tier) => Type.Literal(tier))),
     ),
@@ -871,80 +897,7 @@ export const OutboundContentBlock = Type.Union([
   Type.Object({
     kind: Type.Literal('swarm_snapshot'),
     blockId: Type.String(),
-    snapshot: Type.Object({
-      swarmId: Type.String(),
-      title: Type.String(),
-      phase: Type.Union([
-        Type.Literal('starting'),
-        Type.Literal('running'),
-        Type.Literal('completed'),
-        Type.Literal('interrupted'),
-        Type.Literal('error'),
-      ]),
-      revision: Type.Integer({ minimum: 1 }),
-      updatedAt: Type.Number(),
-      startedAt: Type.Optional(Type.Number()),
-      members: Type.Array(
-        Type.Object({
-          name: Type.String(),
-          role: Type.Union([
-            Type.Literal('coordinator'),
-            Type.Literal('worker'),
-            Type.Literal('verifier'),
-            Type.Literal('monitor'),
-            Type.Literal('narrator'),
-          ]),
-          status: Type.Union([
-            Type.Literal('working'),
-            Type.Literal('waiting'),
-            Type.Literal('stopped'),
-            Type.Literal('killed'),
-          ]),
-          model: Type.Optional(Type.String()),
-          channels: Type.Optional(Type.Array(Type.String())),
-          workspace: Type.Optional(Type.String()),
-          wakeMode: Type.Optional(Type.String()),
-          stepCount: Type.Integer({ minimum: 0 }),
-          activity: Type.Optional(Type.String()),
-          waitingOnBoard: Type.Optional(Type.Boolean()),
-          failed: Type.Optional(Type.Boolean()),
-          lastError: Type.Optional(Type.String()),
-          unreadCount: Type.Integer({ minimum: 0 }),
-          lastPostSeq: Type.Optional(Type.Integer({ minimum: 0 })),
-          lastActiveAt: Type.Optional(Type.Number()),
-          elapsedMs: Type.Optional(Type.Number({ minimum: 0 })),
-          inputTokens: Type.Optional(Type.Integer({ minimum: 0 })),
-          outputTokens: Type.Optional(Type.Integer({ minimum: 0 })),
-          toolCalls: Type.Optional(Type.Integer({ minimum: 0 })),
-          telemetryPartial: Type.Optional(Type.Boolean()), livenessEvidencePartial: Type.Optional(Type.Boolean()),
-        }),
-      ),
-      channels: Type.Array(
-        Type.Object({
-          name: Type.String(),
-          topic: Type.Optional(Type.String()),
-          archived: Type.Optional(Type.Boolean()),
-          memberCount: Type.Integer({ minimum: 0 }),
-          postCount: Type.Integer({ minimum: 0 }),
-        }),
-      ),
-      posts: Type.Array(
-        Type.Object({
-          seq: Type.Integer({ minimum: 1 }),
-          agent: Type.String(),
-          text: Type.String(),
-          time: Type.Optional(Type.String()),
-          channel: Type.Optional(Type.String()),
-          mentions: Type.Array(Type.String()),
-        }),
-      ),
-      totalPosts: Type.Integer({ minimum: 0 }),
-      truncatedPosts: Type.Optional(Type.Integer({ minimum: 0 })),
-      postsMode: Type.Optional(
-        Type.Union([Type.Literal('full'), Type.Literal('delta')]),
-      ),
-      deltaBaseSeq: Type.Optional(Type.Integer({ minimum: 0 })),
-    }),
+    snapshot: SwarmSnapshotWireSchema,
     parentToolUseId: Type.Optional(Type.String()),
   }),
 ])

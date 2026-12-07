@@ -1,3 +1,5 @@
+import { sleep as kernelSleep } from "@openclaude/kernel";
+
 /** OCV5-306 (#2ee979cd): a same-request retry (CCB's non-streaming fallback)
  * reaches the replay path while the ambiguous Box call is still finishing on
  * the remote CLI. Keep re-looking (each lookup re-observes the detached CLI,
@@ -28,9 +30,5 @@ export async function waitForBoxReplay<T extends { kind: string }>(first: T,
 }
 
 function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = (): void => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", done, { once: true });
-  });
+  return kernelSleep(ms, { signal, resolveOnAbort: true });
 }

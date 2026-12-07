@@ -17,7 +17,50 @@ export {
 }
 
 function plannerBatchHasSwarmWait(calls: readonly unknown[]): boolean {
-  return calls.some((raw) => normTool(strOf(recOf(raw)?.name)) === 'swarm_wait')
+  return calls.some((raw) => {
+    const obj = recOf(raw)
+    return normTool(strOf(obj?.name || obj?.tool_name), recOf(obj?.arguments ?? obj?.args)) === 'swarm_wait'
+  })
+}
+
+function stepHasCallId(step: Record<string, unknown>): boolean {
+  if (stepCallId(step)) return true
+  if (Array.isArray(step.tool_calls)) {
+    for (const raw of step.tool_calls) {
+      if (stepCallId(recOf(raw))) return true
+    }
+  }
+  return false
+}
+
+/**
+ * Detect remote-style append-only `TOOL_CALL status:"ACTIVE"` transcript streams where each
+ * sequential tool call is emitted as an un-ID'd single-call `tool_calls: [{ name, arguments }]`
+ * step without ever writing `DONE`/`TOOL_RESULT` settlement steps or `PLANNER_RESPONSE.tool_calls`.
+ *
+ * Preserves all anti-fake-sleep contracts: returns `false` whenever any `PLANNER_RESPONSE` emits
+ * `tool_calls`, any `TOOL_RESULT`/`GENERIC` step exists, or any `TOOL_CALL`/`TOOL_USE` step has
+ * a terminal status, carries a call ID, uses direct top-level `tool_name`, or batches >1 calls.
+ */
+export function isSequentialActiveOnlyToolStream(turnSteps: readonly Record<string, unknown>[]): boolean {
+  let sawActiveToolStep = false
+  for (const step of turnSteps) {
+    const stepType = strOf(step.type).toUpperCase()
+    const st = strOf(step.status).toUpperCase()
+    if (stepType === 'PLANNER_RESPONSE') {
+      if (Array.isArray(step.tool_calls) && step.tool_calls.length > 0) return false
+      continue
+    }
+    if (stepType === 'TOOL_RESULT' || stepType === 'GENERIC') return false
+    if (stepType === 'TOOL_CALL' || stepType === 'TOOL_USE') {
+      if (st !== 'ACTIVE') return false
+      if (stepHasCallId(step)) return false
+      if (strOf(step.tool_name || step.name)) return false
+      if (!Array.isArray(step.tool_calls) || step.tool_calls.length !== 1) return false
+      sawActiveToolStep = true
+    }
+  }
+  return sawActiveToolStep
 }
 
 interface BatchDoneTracker {

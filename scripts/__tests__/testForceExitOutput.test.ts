@@ -45,6 +45,6 @@ describe('--test-force-exit keeps every test result', () => {
         }
       }
     }
-    assert.equal(commands, 4)
+    assert.equal(commands, 5)
   })
 })

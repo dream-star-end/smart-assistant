@@ -1,4 +1,12 @@
-import { formatMessageReplyPrompt, type MessageReplyQuote } from "@openclaude/protocol/browser";
+import {
+  collabModeToSwarmMode,
+  collabModeToTeamMode,
+  formatMessageReplyPrompt,
+  type CollaborationMode,
+  type ExpertTeamPayload,
+  type MessageReplyQuote,
+  type RoundtableHandoffPayload,
+} from "@openclaude/protocol/browser";
 import type { SwitchAuthorization } from "../../../hooks/useModelSwitchCost";
 import { ensureFirstTextPaintVisibilityTracking } from "../firstTextPaintVisibility";
 import type { InboundMessage } from "../frames";
@@ -9,6 +17,7 @@ import {
   type ChatSession,
   mintMsgId,
 } from "../model";
+import { isModelSwitchConfirmationReason } from "../recoveryNotices";
 import { isDispatchLostCode, isDispatchTerminalRow } from "../render";
 import {
   exactUserReplayPayload,
@@ -18,6 +27,8 @@ import {
 } from "./pureHelpers";
 import { tryEnqueueOfflineItem } from "./controlAndOfflineQueue";
 import type { SocketCtx } from "./types";
+
+export { claimQueuedMessageForSteer, sendQueuedMessageNow } from "./steerDispatchOwnership";
 
 export type SendMessageParams = {
   switchAuthorization?: SwitchAuthorization;
@@ -32,9 +43,11 @@ export type SendMessageParams = {
   effortLevel?: InboundMessage["effortLevel"];
   teamMode?: boolean;
   swarmMode?: boolean;
-  collabMode?: "solo" | "advisor" | "team";
+  collabMode?: CollaborationMode;
   advisorModel?: string;
   collabConfigVersion?: string;
+  expertTeam?: ExpertTeamPayload;
+  roundtableHandoff?: RoundtableHandoffPayload;
   contextTier?: InboundMessage["contextTier"];
   serviceTier?: InboundMessage["serviceTier"];
 };
@@ -99,6 +112,7 @@ export function dispatchInboundPayload(
   sess: ChatSession,
   userMsg: ChatMessage,
   payload: InboundMessage,
+  opts?: { localTabOrigin?: boolean },
 ): void {
   tryEnqueueOfflineItem(ctx, {
     sessId: sess.id,
@@ -106,6 +120,7 @@ export function dispatchInboundPayload(
     msgId: userMsg.id,
     enqueuedAt: payload.ts,
     state: "queued",
+    ...(opts?.localTabOrigin ? { localTabOrigin: true } : {}),
   });
   userMsg.status = "queued";
   ctx.scheduleNotify();
@@ -142,15 +157,21 @@ function buildSendRoutingSnapshot(
   authorization: SwitchAuthorization | undefined,
   preparedSwitchId: string | undefined,
 ): ChatRoutingSnapshot {
+  const effectiveTeamMode =
+    p.collabMode !== undefined ? collabModeToTeamMode(p.collabMode) : Boolean(p.teamMode);
+  const effectiveSwarmMode =
+    p.collabMode !== undefined ? collabModeToSwarmMode(p.collabMode) : Boolean(p.swarmMode);
   return {
     model: p.model,
     ...(authorization?.consent ? { modelSwitchConsent: authorization.consent } : {}),
     ...(preparedSwitchId ? { modelSwitchId: preparedSwitchId } : {}),
-    teamMode: Boolean(p.teamMode),
-    ...(p.swarmMode ? { swarmMode: true } : {}),
+    teamMode: effectiveTeamMode,
+    ...(effectiveSwarmMode ? { swarmMode: true } : {}),
     ...(p.collabMode ? { collabMode: p.collabMode } : {}),
     ...(p.advisorModel ? { advisorModel: p.advisorModel } : {}),
     ...(p.collabConfigVersion ? { collabConfigVersion: p.collabConfigVersion } : {}),
+    ...(p.expertTeam ? { expertTeam: p.expertTeam } : {}),
+    ...(p.roundtableHandoff ? { roundtableHandoff: p.roundtableHandoff } : {}),
     effortLevel: p.effortLevel ?? null,
     ...(p.contextTier ? { contextTier: p.contextTier } : {}),
     ...(p.serviceTier ? { serviceTier: p.serviceTier } : {}),
@@ -245,7 +266,7 @@ export async function sendUserMessageFlow(
   payload.clientMessageId = userMsg.id;
   payload.idempotencyKey = messageAttemptIdempotencyKey(userMsg.id, 0);
   ensureGenPlaceholderRow(sess, p.imageEdit, false, userMsg.id);
-  dispatchInboundPayload(ctx, sess, userMsg, payload);
+  dispatchInboundPayload(ctx, sess, userMsg, payload, { localTabOrigin: true });
   return true;
 }
 
@@ -275,6 +296,14 @@ async function authorizeRetrySwitchIfNeeded(
   agentId: string,
 ): Promise<boolean> {
   if (!ctx.deps.authorizeSwitch || !routing?.model || replay.imageEdit) return true;
+  const dropStaleConsent =
+    isModelSwitchConfirmationReason(userMsg._errorCode) ||
+    sess.messages.some(
+      (m) =>
+        m.role === "assistant" &&
+        m._clientMessageId === userMsg.id &&
+        isModelSwitchConfirmationReason(m._errorCode),
+    );
   const permit = await ctx.deps.authorizeSwitch(
     {
       sessionId: sess.id,
@@ -289,7 +318,7 @@ async function authorizeRetrySwitchIfNeeded(
       ...(routing.contextTier ? { contextTier: routing.contextTier } : {}),
       ...(routing.serviceTier ? { serviceTier: routing.serviceTier } : {}),
     },
-    { consent: routing.modelSwitchConsent },
+    { consent: dropStaleConsent ? undefined : routing.modelSwitchConsent },
   );
   if (!permit || ctx.sessions.get(sess.id) !== sess || userMsg.status !== "error") return false;
   routing.modelSwitchConsent = permit.consent;
@@ -345,6 +374,8 @@ function applyRetryIdentityAndIdempotency(
     return;
   }
   payload.clientMessageId = userMsg.id;
+  userMsg._errorCode = undefined;
+  userMsg._errorDetail = undefined;
   const validPrev =
     Number.isSafeInteger(userMsg._sendAttempt) && (userMsg._sendAttempt ?? 0) >= 0;
   const nextAttempt = (validPrev ? userMsg._sendAttempt! : 0) + 1;
@@ -371,7 +402,10 @@ export async function retryUserMessageFlow(
       : userMsg;
   const agentId = sess.agentId || p.agentId;
   const replay = exactUserReplayPayload(source);
-  const routing = normalizeRetiredRouting(source._routing ?? userMsg._routing ?? sess._lastRouting);
+  const rawRouting = normalizeRetiredRouting(
+    source._routing ?? userMsg._routing ?? sess._lastRouting,
+  );
+  const routing = rawRouting ? { ...rawRouting } : undefined;
   const terminal = isDispatchTerminalFailure(sess, userMsg);
   const nextId = terminal ? mintMsgId() : userMsg.id;
 
@@ -388,7 +422,18 @@ export async function retryUserMessageFlow(
     if (!authorized) return;
   }
 
+  const prevCmid = userMsg.id;
+  sess.messages = sess.messages.filter(
+    (m) =>
+      !(
+        m &&
+        m.role === "assistant" &&
+        m._clientMessageId === prevCmid &&
+        isModelSwitchConfirmationReason(m._errorCode)
+      ),
+  );
   sess._dispatchPaused = false;
+  ctx.clearTransientNotice(sess.id);
   void ctx.ensureServerSessionOnce(sess, agentId);
   if (routing) {
     userMsg._routing = { ...routing };
@@ -398,7 +443,7 @@ export async function retryUserMessageFlow(
   applyRetryIdentityAndIdempotency(sess, userMsg, payload, terminal, nextId);
   userMsg.status = "sending";
   ensureGenPlaceholderRow(sess, replay.imageEdit, true, userMsg.id);
-  dispatchInboundPayload(ctx, sess, userMsg, payload);
+  dispatchInboundPayload(ctx, sess, userMsg, payload, { localTabOrigin: terminal });
 }
 
 export function editQueuedMessageInSession(
@@ -409,9 +454,17 @@ export function editQueuedMessageInSession(
   const sess = ctx.sessions.get(sessId);
   if (!sess) return undefined;
   const user = sess.messages.find((message) => message.role === "user" && message.id === msgId);
-  if (!user || user.status !== "queued") return undefined;
+  if (!user || user.status !== "queued" || user._steerClaimed) return undefined;
+  const queuedItem = ctx.offlineQueue.find(
+    (item) => item.sessId === sessId && item.msgId === msgId,
+  );
+  if (queuedItem && queuedItem.state !== "queued") return undefined;
   const text = user._modelText || user.text || "";
-  ctx.clearPendingDispatch(sessId, msgId);
+  if (!ctx.clearPendingDispatch(sessId, msgId, { terminal: true })) {
+    void ctx.deps.deletePendingDispatch?.(sessId, msgId, { terminal: true })?.catch((err) => {
+      void err;
+    });
+  }
   sess.messages = sess.messages.filter((message) => message.id !== msgId);
   const stillQueued = ctx.offlineQueue.some(
     (item) => item.sessId === sessId && item.state === "queued",
@@ -420,20 +473,4 @@ export function editQueuedMessageInSession(
   ctx.deps.persistSession?.(sessId);
   ctx.scheduleNotify();
   return text;
-}
-
-export function sendQueuedMessageNow(ctx: SocketCtx, sessId: string, msgId: string): void {
-  const sess = ctx.sessions.get(sessId);
-  if (!sess) return;
-  const queued = ctx.offlineQueue.some(
-    (item) => item.sessId === sessId && item.msgId === msgId && item.state === "queued",
-  );
-  const user = sess.messages.find((message) => message.role === "user" && message.id === msgId);
-  if (!queued || !user || user.status !== "queued") return;
-  if (sess._sendingInFlight && sess._activeClientMessageId !== msgId) {
-    ctx.stopTurn(sessId);
-  }
-  sess._dispatchPaused = false;
-  ctx.scheduleNotify();
-  ctx.kickDispatchPump();
 }

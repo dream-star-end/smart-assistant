@@ -85,3 +85,168 @@ test('cancelling explicit retry preserves its failed identity and routing',async
  await sock.retryMessage({sessId:'s1',msgId:id,agentId:'main'});
  expect(user.id).toBe(id);expect(user.status).toBe('error');expect(JSON.stringify(user._routing)).toBe(route);expect(sess._dispatchPaused).toBe(true);
 });
+
+test("queued model switch refusal keeps actionable transientNotice and explicit retry opens interactive confirmation", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+  const calls: Array<{ interactive: boolean | undefined; consent: string | undefined }> = [];
+  const authorizeSwitch = vi.fn<AuthorizeSwitch>(async (input, opts) => {
+    calls.push({ interactive: opts?.interactive, consent: opts?.consent });
+    if (opts?.interactive === false && !opts?.consent) return null;
+    return { requestId: input.requestId, choice: true as const, consent: "signed-consent-1" };
+  });
+  const sock = makeSocket({ authorizeSwitch });
+  sock.setGateReady(true);
+  const ws = FakeWS.instances.at(-1)!;
+  ws.handshake();
+  ws.relayReady();
+
+  await sock.sendMessage({
+    sessId: "s1",
+    agentId: "main",
+    model: "gpt-6-astra",
+    text: "retry me with fee confirm",
+    switchAuthorization: { requestId: "m-confirm-1", choice: true },
+  });
+  await flush();
+
+  const notice = sock.getTransientNotice("s1");
+  expect(notice).toMatchObject({
+    reason: "MODEL_SWITCH_CONFIRMATION_REQUIRED",
+    sourceClientMessageId: "m-confirm-1",
+  });
+  const user = sock.sessions.get("s1")!.messages.find((m) => m.id === "m-confirm-1")!;
+  expect(user.status).toBe("error");
+  expect(user._errorCode).toBe("MODEL_SWITCH_CONFIRMATION_REQUIRED");
+
+  await sock.retryMessage({ sessId: "s1", msgId: "m-confirm-1", agentId: "main" });
+  await flush();
+
+  expect(calls.some((c) => c.interactive !== false && c.consent === undefined)).toBe(true);
+  expect(sock.getTransientNotice("s1")).toBeNull();
+  expect(user._errorCode).toBeUndefined();
+  const inbound = ws.sent.map((s) => JSON.parse(s)).filter((f) => f.type === "inbound.message");
+  expect(inbound).toHaveLength(1);
+  expect(inbound[0].clientMessageId).toBe("m-confirm-1");
+  expect(inbound[0].modelSwitchConsent).toBe("signed-consent-1");
+  sock.stop();
+});
+
+test("recoverySkipped MODEL_SWITCH_CONFIRMATION_REQUIRED keeps structured notice metadata and attaches to turnStatusRecord", async () => {
+  vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+  const sock = makeSocket();
+  sock.setGateReady(true);
+  const ws = FakeWS.instances.at(-1)!;
+  ws.handshake();
+  ws.relayReady();
+
+  // Case 1: no error row present -> falls back to structured transientNotice
+  const s1 = sock.ensureSession("s-skip-banner", "main");
+  s1.messages.push({ id: "u-src-1", role: "user", text: "first", ts: 1, status: "sent" });
+  ws.onmessage?.({
+    data: JSON.stringify({
+      type: "outbound.ack",
+      admitted: false,
+      recoverySkipped: true,
+      recoverySkippedReason: "MODEL_SWITCH_CONFIRMATION_REQUIRED",
+      sourceClientMessageId: "u-src-1",
+      peer: { id: "s-skip-banner", kind: "dm" },
+      clientMessageId: "m-rec-1",
+    }),
+  });
+  expect(sock.getTransientNotice("s-skip-banner")).toMatchObject({
+    reason: "MODEL_SWITCH_CONFIRMATION_REQUIRED",
+    sourceClientMessageId: "u-src-1",
+  });
+  expect(sock.getTransientNotice("s-skip-banner")?.text).toContain("费用需要确认");
+
+  // Case 2: system _turnStatusRecord row exists -> attaches _recoverySkippedNotice and _recoverySkippedReason
+  const s2 = sock.ensureSession("s-skip-status", "main");
+  s2.messages.push(
+    { id: "u-src-2", role: "user", text: "second", ts: 1, status: "sent" },
+    {
+      id: "status-2",
+      role: "system",
+      text: "",
+      ts: 2,
+      _turnStatusRecord: true,
+      _errorCode: "engine_error",
+      _clientMessageId: "u-src-2",
+    },
+  );
+  ws.onmessage?.({
+    data: JSON.stringify({
+      type: "outbound.ack",
+      admitted: false,
+      recoverySkipped: true,
+      recoverySkippedReason: "MODEL_SWITCH_CONFIRMATION_REQUIRED",
+      sourceClientMessageId: "u-src-2",
+      peer: { id: "s-skip-status", kind: "dm" },
+      clientMessageId: "m-rec-2",
+    }),
+  });
+  const statusRow = s2.messages.find((m) => m.id === "status-2")!;
+  expect(statusRow._recoverySkippedReason).toBe("MODEL_SWITCH_CONFIRMATION_REQUIRED");
+  expect(statusRow._recoverySkippedNotice).toContain("费用需要确认");
+  sock.stop();
+});
+
+test("continueInterruptedTurn runs interactive authorizeSwitch and forwards signed consent", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+  const interactiveCalls: Array<boolean | undefined> = [];
+  const authorizeSwitch = vi.fn<AuthorizeSwitch>(async (input, opts) => {
+    interactiveCalls.push(opts?.interactive);
+    if (opts?.interactive === false && !opts?.consent) return null;
+    return { requestId: input.requestId, choice: true as const, consent: "cont-consent-1" };
+  });
+  const sock = makeSocket({ authorizeSwitch });
+  sock.setGateReady(true);
+  const ws = FakeWS.instances.at(-1)!;
+  ws.handshake();
+  ws.relayReady();
+
+  const sess = sock.ensureSession("s-cont", "main");
+  sess._selectedModelId = "gpt-6-astra";
+  sess.messages.push(
+    {
+      id: "u-int",
+      role: "user",
+      text: "long task",
+      ts: 1,
+      status: "sent",
+      _source: "server",
+      _routing: { model: "claude-opus-4-6", teamMode: false, effortLevel: null },
+    },
+    {
+      id: "tool-1",
+      role: "tool",
+      text: "",
+      toolName: "Read",
+      _completed: true,
+      output: "ok",
+      _source: "server",
+      _clientMessageId: "u-int",
+      ts: 2,
+    },
+    {
+      id: "err-int",
+      role: "assistant",
+      text: "",
+      ts: 3,
+      _source: "server",
+      _errorCode: "service_restart",
+      _clientMessageId: "u-int",
+    },
+  );
+
+  sock.continueInterruptedTurn({ sessId: "s-cont", errorMessageId: "err-int", agentId: "main" });
+  await flush();
+
+  expect(interactiveCalls[0]).not.toBe(false);
+  const inbound = ws.sent.map((s) => JSON.parse(s)).filter((f) => f.type === "inbound.message");
+  expect(inbound).toHaveLength(1);
+  expect(inbound[0].model).toBe("gpt-6-astra");
+  expect(inbound[0].modelSwitchConsent).toBe("cont-consent-1");
+  sock.stop();
+});

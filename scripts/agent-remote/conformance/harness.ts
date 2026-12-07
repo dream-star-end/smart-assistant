@@ -578,8 +578,8 @@ export async function createConformanceHarness(
   const baseNodeEnv: Record<string, string> = {
     OC_REMOTE_RESOURCE_ROOT: resRoot,
     OC_REMOTE_TEST_FAKE_SYSTEMD_DIR: fakeSys,
-    OC_REMOTE_NODE_MEMORY_BUDGET: String(4096 * 1024 * 1024),
-    OC_REMOTE_TEST_MEM_AVAILABLE_BYTES: String(4096 * 1024 * 1024),
+    OC_REMOTE_NODE_MEMORY_BUDGET: String(8192 * 1024 * 1024),
+    OC_REMOTE_TEST_MEM_AVAILABLE_BYTES: String(8192 * 1024 * 1024),
   }
 
   const liveProbeContext: Record<string, unknown> =

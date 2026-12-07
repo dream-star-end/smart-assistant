@@ -1,4 +1,5 @@
 import type {
+  GovernanceAgentAuditResult,
   GovernanceApprovalDecision,
   GovernanceApprovalKind,
   GovernanceApprovalRecommendation,
@@ -12,6 +13,7 @@ import type {
 } from "@openclaude/protocol/browser";
 import {
   AlertTriangle,
+  Bot,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -37,6 +39,7 @@ export type GovernanceApprovalKindView = GovernanceApprovalKind;
 export type GovernanceApprovalStatusView = GovernanceApprovalStatus;
 export type GovernanceSafetyLightView = GovernanceSafetyLight;
 export type GovernanceStewardVerdictView = GovernanceStewardVerdict;
+export type GovernanceAgentAuditResultView = GovernanceAgentAuditResult;
 export type GovernanceApprovalDecisionView = GovernanceApprovalDecision;
 export type GovernanceRiskCategoryView = GovernanceRiskCategory;
 export type GovernanceRecommendationView = GovernanceApprovalRecommendation;
@@ -50,6 +53,7 @@ export interface GovernanceApprovalCardViewProps {
   readOnly?: boolean;
   showConsoleLink?: boolean;
   onDecide?: (decision: "approve" | "reject", opts: { note?: string; autoResumeTrain: boolean }) => void;
+  onAutoAudit?: () => void;
   onResume?: () => void;
   onRefresh?: () => void;
 }
@@ -150,7 +154,57 @@ function formatStewardDetail(verdict: GovernanceStewardVerdictView): string {
   return `${who} · ${status}${verdict.hmacVerified ? " · 签章有效" : ""}`;
 }
 
-function resolveApprovedHeadline(resumeStatus?: GovernanceResumeStatus): string {
+const AGENT_AUDIT_RISK_META: Record<
+  NonNullable<GovernanceAgentAuditResult["riskLevel"]>,
+  { label: string; tone: "success" | "warning" | "danger" }
+> = {
+  low: { label: "低风险", tone: "success" },
+  medium: { label: "中风险", tone: "warning" },
+  high: { label: "高风险", tone: "danger" },
+};
+
+const AGENT_AUDIT_VERDICT_LABEL: Record<GovernanceAgentAuditResult["verdict"], string> = {
+  approve: "自动批准 (approve)",
+  reject: "自动驳回 (reject)",
+  error: "异常拦截 (error / fail-closed)",
+};
+
+function resolveAgentAudit(approval: GovernanceApprovalViewItem): GovernanceAgentAuditResult | undefined {
+  return approval.decision?.agentAudit ?? approval.agentAudit;
+}
+
+function isAgentAuditorDecision(approval: GovernanceApprovalViewItem): boolean {
+  const decision = approval.decision;
+  if (!decision) return Boolean(approval.agentAudit);
+  if (decision.decidedByKind === "human_admin") return false;
+  if (decision.decidedByKind === "agent_auditor") return true;
+  if (decision.decidedBy.startsWith("agent-auditor:")) return true;
+  return Boolean(decision.agentAudit ?? approval.agentAudit);
+}
+
+function resolveApprovedHeadline(resumeStatus: GovernanceResumeStatus | undefined, isAgentAuditor: boolean): string {
+  if (isAgentAuditor) {
+    switch (resumeStatus) {
+      case "started":
+      case "starting":
+      case "running":
+        return "已由独立审计 Agent 自动批准生效，正在自动续跑发版";
+      case "completed":
+        return "已由独立审计 Agent 自动批准生效，本次更新已完成发版";
+      case "not_started_busy":
+        return "已由独立审计 Agent 自动批准生效，当前有其他更新进行中，稍后可重试自动发版";
+      case "head_moved":
+        return "已由独立审计 Agent 自动批准生效，代码已有更新，本次未自动发版";
+      case "failed":
+        return "已由独立审计 Agent 自动批准生效，但自动发版未能完成，请点击下方按钮重试；排查详情见「查看技术详情」。";
+      case "skipped":
+        return "已由独立审计 Agent 自动批准生效，已按设置跳过自动发版";
+      case "not_applicable":
+        return "已由独立审计 Agent 自动批准生效";
+      default:
+        return "已由独立审计 Agent 自动批准生效，等待开始发版";
+    }
+  }
   switch (resumeStatus) {
     case "started":
     case "starting":
@@ -171,6 +225,14 @@ function resolveApprovedHeadline(resumeStatus?: GovernanceResumeStatus): string 
     default:
       return "已由你批准生效，等待开始发版";
   }
+}
+
+function resolveRejectedHeadline(isAgentAuditor: boolean, agentAudit?: GovernanceAgentAuditResult): string {
+  if (!isAgentAuditor) return "已由你驳回，线上版本保持不变";
+  if (agentAudit?.verdict === "error" || (agentAudit?.error && agentAudit.verdict !== "reject")) {
+    return "独立审计 Agent 调用异常，已按 fail-closed 自动拦截";
+  }
+  return "已由独立审计 Agent 自动驳回，线上版本保持不变";
 }
 
 function DecisionSummarySection({
@@ -222,6 +284,16 @@ function TechnicalDetailsDrawer({ approval }: { approval: GovernanceApprovalView
     approval.decision?.resumeUnit ? `续跑单元 ${approval.decision.resumeUnit}` : null,
   ].filter((item): item is string => Boolean(item));
 
+  const agentAudit = resolveAgentAudit(approval);
+  const agentAuditMeta = agentAudit
+    ? [
+        agentAudit.model ? `审计模型 ${agentAudit.model}` : null,
+        `裁决 ${AGENT_AUDIT_VERDICT_LABEL[agentAudit.verdict] ?? agentAudit.verdict}`,
+        agentAudit.riskLevel ? `风险 ${AGENT_AUDIT_RISK_META[agentAudit.riskLevel]?.label ?? agentAudit.riskLevel}` : null,
+        agentAudit.durationMs !== undefined ? `耗时 ${agentAudit.durationMs} ms` : null,
+      ].filter((item): item is string => Boolean(item))
+    : [];
+
   const resumeDetail = approval.decision?.resumeDetail?.trim();
   const lastError = approval.lastError?.trim();
 
@@ -244,6 +316,18 @@ function TechnicalDetailsDrawer({ approval }: { approval: GovernanceApprovalView
       {open && (
         <div className="space-y-2 border-t border-border/80 px-3 py-2.5 text-caption">
           <div className="text-muted">独立复核：{formatStewardDetail(approval.stewardVerdict)}</div>
+          {agentAudit && (
+            <div className="space-y-1 rounded-md border border-border/70 bg-surface/70 px-2.5 py-2">
+              <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-muted">
+                {agentAuditMeta.map((item) => (
+                  <span key={item}>{item}</span>
+                ))}
+              </div>
+              {agentAudit.summary && <div className="text-fg">审计结论：{agentAudit.summary}</div>}
+              {agentAudit.reason && <div className="break-words text-muted">审计依据：{agentAudit.reason}</div>}
+              {agentAudit.error && <div className="break-all font-mono text-danger">审计异常：{agentAudit.error}</div>}
+            </div>
+          )}
           <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-muted">
             {meta.map((item) => (
               <span key={item}>{item}</span>
@@ -355,13 +439,27 @@ function ResolvedDecisionBanner({
     return <NonDecidedStatusBanner approval={approval} />;
   }
   const decision = approval.decision;
-  if (!decision) return null;
+  const agentAudit = resolveAgentAudit(approval);
+  if (!decision && !agentAudit) return null;
 
+  const isAgentAuditor = isAgentAuditorDecision(approval);
   const isApproved = approval.status === "approved";
-  const Icon = isApproved ? CheckCircle2 : XCircle;
+  const isAgentError = !isApproved && isAgentAuditor && (agentAudit?.verdict === "error" || Boolean(agentAudit?.error && agentAudit.verdict !== "reject"));
+  const Icon = isApproved ? CheckCircle2 : isAgentError ? AlertTriangle : XCircle;
   const toneBox = isApproved ? "oc-callout oc-callout-success border-success/30" : "oc-callout oc-callout-danger border-status-failed/30";
   const toneText = isApproved ? "text-success" : "text-danger";
-  const headline = isApproved ? resolveApprovedHeadline(decision.resumeStatus) : "已由你驳回，线上版本保持不变";
+  const headline = isApproved
+    ? resolveApprovedHeadline(decision?.resumeStatus, isAgentAuditor)
+    : resolveRejectedHeadline(isAgentAuditor, agentAudit);
+
+  const summaryText = agentAudit?.summary?.trim();
+  const reasonText = agentAudit?.reason?.trim();
+  const errorText = agentAudit?.error?.trim();
+  const noteText = decision?.note?.trim();
+  const showDecisionNote = Boolean(
+    noteText && noteText !== summaryText && noteText !== reasonText && noteText !== errorText,
+  );
+  const riskMeta = agentAudit?.riskLevel ? AGENT_AUDIT_RISK_META[agentAudit.riskLevel] : null;
 
   return (
     <div className={cn("space-y-1.5 rounded-lg border px-3 py-2.5 text-meta", toneBox)}>
@@ -370,12 +468,32 @@ function ResolvedDecisionBanner({
           <Icon size={15} className="shrink-0" />
           <span>{headline}</span>
         </span>
-        <TimeAgo value={decision.decidedAt} className="text-caption opacity-80" />
+        {(decision?.decidedAt || agentAudit?.checkedAt) && (
+          <TimeAgo value={decision?.decidedAt ?? agentAudit?.checkedAt ?? ""} className="text-caption opacity-80" />
+        )}
       </div>
-      {decision.note && (
-        <div className="text-caption text-muted">{isApproved ? "备注：" : "驳回理由："}{decision.note}</div>
+      {isAgentAuditor && agentAudit && (
+        <div className="space-y-1 pt-0.5 text-caption" data-testid="governance-agent-audit-summary">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge tone="neutral" size="sm" className="font-mono">
+              <Bot size={11} aria-hidden="true" />
+              {agentAudit.model}
+            </Badge>
+            {riskMeta && <Badge tone={riskMeta.tone} size="sm">{riskMeta.label}</Badge>}
+            {summaryText && <span className="text-fg">{summaryText}</span>}
+          </div>
+          {reasonText && reasonText !== summaryText && (
+            <div className="text-muted">审计依据：{reasonText}</div>
+          )}
+          {errorText && errorText !== reasonText && (
+            <div className="text-danger">失败原因：{errorText}</div>
+          )}
+        </div>
       )}
-      {isApproved && (
+      {showDecisionNote && (
+        <div className="text-caption text-muted">{isApproved ? "备注：" : "驳回理由："}{noteText}</div>
+      )}
+      {isApproved && decision && (
         <ResumeActionRow resumeStatus={decision.resumeStatus} busy={busy} readOnly={readOnly} onResume={onResume} />
       )}
     </div>
@@ -386,10 +504,12 @@ function PendingActionPanel({
   approval,
   busy,
   onDecide,
+  onAutoAudit,
 }: {
   approval: GovernanceApprovalViewItem;
   busy: boolean;
   onDecide?: GovernanceApprovalCardViewProps["onDecide"];
+  onAutoAudit?: GovernanceApprovalCardViewProps["onAutoAudit"];
 }) {
   const [autoResumeTrain, setAutoResumeTrain] = useState(true);
   const [note, setNote] = useState("");
@@ -417,7 +537,19 @@ function PendingActionPanel({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" size="sm" loading={busy} disabled={!onDecide} onClick={() => submit("approve")}>
+        {onAutoAudit && (
+          <Button variant="primary" size="sm" loading={busy} disabled={busy} onClick={onAutoAudit}>
+            <Bot size={14} aria-hidden="true" />
+            交给独立 Agent 自动审计
+          </Button>
+        )}
+        <Button
+          variant={onAutoAudit ? "secondary" : "primary"}
+          size="sm"
+          loading={busy}
+          disabled={!onDecide}
+          onClick={() => submit("approve")}
+        >
           {autoResumeTrain ? "批准并自动继续" : "批准放行"}
         </Button>
         <Button variant="danger" size="sm" disabled={busy || !onDecide} onClick={() => submit("reject")}>
@@ -453,6 +585,7 @@ export function GovernanceApprovalCardView({
   readOnly = false,
   showConsoleLink = false,
   onDecide,
+  onAutoAudit,
   onResume,
   onRefresh,
 }: GovernanceApprovalCardViewProps) {
@@ -527,7 +660,7 @@ export function GovernanceApprovalCardView({
       )}
 
       {approval.status === "pending" && !readOnly ? (
-        <PendingActionPanel approval={approval} busy={busy} onDecide={onDecide} />
+        <PendingActionPanel approval={approval} busy={busy} onDecide={onDecide} onAutoAudit={onAutoAudit} />
       ) : (
         <ResolvedDecisionBanner approval={approval} busy={busy} readOnly={readOnly} onResume={onResume} />
       )}

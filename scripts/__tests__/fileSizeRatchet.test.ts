@@ -453,4 +453,15 @@ describe('CLI against a temp git repo', () => {
   test('a bad base ref is a usage error', () => {
     assert.equal(cli('--base', 'nope').status, 2)
   })
+
+  test('M6 CLI contract: accepts --enforce without exit 2 unknown arg', () => {
+    const rPass = cli('--enforce')
+    assert.equal(rPass.status, 0, rPass.out)
+
+    write('src/big.ts', lines(3501))
+    commit()
+    const rFail = cli('--enforce', '--base', 'base')
+    assert.equal(rFail.status, 1, rFail.out)
+    assert.doesNotMatch(rFail.out, /unknown arg/)
+  })
 })

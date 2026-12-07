@@ -107,7 +107,7 @@ describe('从简 Landing', () => {
       '产品演示',
       '核心能力',
       '工作场景',
-      '智能体',
+      '专家',
       '团队版',
     ])
 
@@ -225,9 +225,8 @@ describe('从简 Landing 页脚', () => {
   })
 
   test('真实备案号渲染为工信部备案系统外链', () => {
-    BRAND.icp = '赣ICP备2026123456号-1'
     render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
-    const link = screen.getByRole('link', { name: '赣ICP备2026123456号-1' })
+    const link = screen.getByRole('link', { name: '赣ICP备2026024567号-1' })
     expect(link).toHaveAttribute('href', 'https://beian.miit.gov.cn/')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noreferrer')
@@ -246,6 +245,16 @@ describe('从简 Landing 页脚', () => {
       'mailto:hello@example.com',
     )
   })
+
+  test('页脚展示官方微信公众号扫码关注卡片', () => {
+    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
+    expect(screen.getByTestId('landing-wechat-follow')).toBeInTheDocument()
+    expect(screen.getByText(BRAND.wechatMp.name)).toBeInTheDocument()
+    expect(screen.getByAltText(`${BRAND.wechatMp.name}微信公众号二维码`)).toHaveAttribute(
+      'src',
+      BRAND.wechatMp.qrSrc,
+    )
+  })
 })
 
 describe('从简团队版', () => {
@@ -256,7 +265,7 @@ describe('从简团队版', () => {
     expect(screen.getByText('成员与角色')).toBeInTheDocument()
     expect(screen.getByText('用量与发票')).toBeInTheDocument()
     expect(screen.getByText('组织级管理')).toBeInTheDocument()
-    expect(screen.getByText('增长项目 · 智能体协作')).toBeInTheDocument()
+    expect(screen.getByText('增长项目 · 专家协作')).toBeInTheDocument()
     expect(screen.queryByText(/折扣|优惠|9\s*折/)).toBeNull()
   })
 

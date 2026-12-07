@@ -3557,7 +3557,7 @@ assert_p3_preserved_tuple_matches_candidate() { # <target full commit>
 # B4:with-dist 在 pinned SHA 相对当前 active sourceCommit 的 web 输入面无差异时 cp -al 复用。
 # 输入面 = web-react 的 @openclaude/* workspace 闭包(递归) + 根 lock/构建配置。
 # 禁止手写包名单;解析失败 fail-closed 回退全量构建。
-# VITE_TASKBOARD_ENABLED 硬编码 0;oc-build 是 index.html 内容哈希,不含 per-release env。
+# VITE_TASKBOARD_ENABLED 硬编码 1;oc-build 是 index.html 内容哈希,不含 per-release env。
 DIST_REUSE_FROM=""; DIST_REUSE_OLD_SHA=""; DIST_REUSE_PATHS=""
 WEB_DIST_REUSE_ROOT_PATHS="package-lock.json package.json packages/web-react/vite.config.ts packages/web-react/tsconfig.json tsconfig.json tsconfig.base.json"
 
@@ -3622,7 +3622,7 @@ try_reuse_web_dist() { # <staging> <current-release> <full-sha>
   paths="$(resolve_web_dist_reuse_paths "$full_sha")" || return 1
   [[ -n "$paths" ]] || { echo "  · dist 复用拒绝:web 输入面路径为空" >&2; return 1; }
   if ssh "$KL_HOST" "test -f '$cur/.complete' && test -d '$cur/packages/web-react/dist' && test -f '$cur/packages/web-react/dist/index.html'" \
-    && old_sha="$(ssh "$KL_HOST" "jq -er 'select(.schema==\"oc.v5.commercial.web-dist-provenance/1\" and .viteTaskboardEnabled==\"0\") | .webDistSourceCommit | select(type==\"string\" and test(\"^[0-9a-f]{40}$\"))' '$cur/packages/web-react/.web-dist-provenance.json'" 2>/dev/null)" \
+    && old_sha="$(ssh "$KL_HOST" "jq -er 'select(.schema==\"oc.v5.commercial.web-dist-provenance/1\" and .viteTaskboardEnabled==\"1\") | .webDistSourceCommit | select(type==\"string\" and test(\"^[0-9a-f]{40}$\"))' '$cur/packages/web-react/.web-dist-provenance.json'" 2>/dev/null)" \
     && git -C "$REPO_ROOT" cat-file -e "${old_sha}^{commit}" 2>/dev/null; then
     if git -C "$REPO_ROOT" diff-tree --quiet -r "$old_sha" "$full_sha" -- $paths; then
       if commercial_verify_and_copy_web_dist "$cur" "$staging" "$old_sha"; then
@@ -3648,7 +3648,7 @@ try_reuse_web_dist() { # <staging> <current-release> <full-sha>
   [[ -n "$matched" ]] || return 1
   DIST_REUSE_FROM="$matched"; DIST_REUSE_OLD_SHA="$cand_sha"
   DIST_REUSE_PATHS="$(printf '%s' "$paths" | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-  echo "  · web dist 复用自 $matched (webDistSourceCommit=$cand_sha; 比对路径: $DIST_REUSE_PATHS; VITE_TASKBOARD_ENABLED=0 硬编码未另比 env)" >&2
+  echo "  · web dist 复用自 $matched (webDistSourceCommit=$cand_sha; 比对路径: $DIST_REUSE_PATHS; VITE_TASKBOARD_ENABLED=1 硬编码未另比 env)" >&2
   return 0
 }
 
@@ -3670,7 +3670,7 @@ jq --arg from "$from" --arg sha "$old_sha" --arg paths "$paths" '
     fromRelease: $from,
     fromSourceCommit: $sha,
     comparedPaths: ($paths | split("|") | map(select(length > 0))),
-    viteTaskboardEnabled: "0"
+    viteTaskboardEnabled: "1"
   }
 ' "$marker" >"$tmp"
 chmod 0644 "$tmp"
@@ -3897,7 +3897,7 @@ build_release() {
 
   _run_lane_web_build() {
     if [[ "$web_needs_build" == 1 ]]; then
-      if ! ssh "$KL_HOST" "set -e; cd '$staging' && VITE_TASKBOARD_ENABLED=0 npm run build --workspace packages/web-react >/dev/null 2>&1"; then
+      if ! ssh "$KL_HOST" "set -e; cd '$staging' && VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages/web-react >/dev/null 2>&1"; then
         echo "✗ staging web official build 失败" >&2; return 1
       fi
       commercial_record_web_dist_provenance "$staging" "$full_sha" built || { echo "✗ staging web dist provenance 记录失败" >&2; return 1; }
@@ -6817,7 +6817,7 @@ snapshot_and_sync_source() {
 DIST_BUILD_ID=""
 build_and_sync_dist() {
   echo "── web official build(tsc + vite) ──"
-  run "(cd '$REPO_ROOT' && VITE_TASKBOARD_ENABLED=0 npm run build --workspace packages/web-react)"
+  run "(cd '$REPO_ROOT' && VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages/web-react)"
   local dist="$REPO_ROOT/packages/web-react/dist"
   if [[ "$DRY" != 1 ]]; then
     DIST_BUILD_ID="$(grep -o 'name="oc-build" content="[0-9a-f]\{8,32\}"' "$dist/index.html" | grep -o '[0-9a-f]\{8,32\}' | head -1)"
@@ -10430,9 +10430,6 @@ run_candidate_release_verification() {
   ssh "$KL_HOST" "cd '$release' && npx --no-install tsx --test \
     --test-name-pattern='Cursor authority|Cursor billingRequestId' \
     packages/gateway/src/__tests__/modelAuthorityConsume.test.ts" || return 1
-  echo "── candidate Cursor stream-json parser gate + hot-config wrapper gate(exact immutable release)──"
-  ssh "$KL_HOST" "cd '$release' && npx --no-install tsx --test \
-    packages/gateway/src/__tests__/cursorAdapter.test.ts" || return 1
   echo "── candidate engine Stop terminal-deadline gate(exact immutable release)──"
   ssh "$KL_HOST" "cd '$release' && npx --no-install tsx --test \
     packages/gateway/src/__tests__/grokAdapter.test.ts \

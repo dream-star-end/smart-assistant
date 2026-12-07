@@ -15,6 +15,7 @@ import {
 } from '@openclaude/protocol/browser'
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Lock } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useEffect, useState } from 'react'
+import type { AdvisorModelOption, CollabMode } from '../lib/collaborationConfig'
 import {
   GROK_BUILD_FAST_MODEL_ID,
   GROK_BUILD_MODEL_ID,
@@ -57,9 +58,9 @@ import {
   Sheet,
   useConfirm,
 } from './ui'
-import { AtelierIcon } from './ui/AtelierIcons'
+import { SolarIcon } from './ui/SolarIcons'
 import { ModelFamilyIcon, type ModelFamilyKind, detectModelFamily } from './ui/ModelFamilyIcons'
-import { isAntigravityModelForUi } from './chat/swarmDetect'
+import { isAntigravityModelForUi } from '../lib/chat/swarmDetect'
 
 type PickerMode = 'menu' | 'sheet'
 type ShortViewportTab = 'models' | 'extras'
@@ -87,6 +88,7 @@ export type ModelSelectorPanelProps = {
   selectedId?: string
   onSelect: (id: string) => void
   onLockedSelect?: (info: LockedSelectInfo) => void
+  /** @deprecated OCV5-1053: 团队模式不再锁死模型选择器；保留可选类型避免外部调用方破坏。 */
   teamEngineActive?: boolean
   effortSupported?: readonly string[]
   effortActive?: PreferenceEffort | null
@@ -95,6 +97,19 @@ export type ModelSelectorPanelProps = {
   onSelectContextTier?: (tier: CursorContextTier) => void
   serviceTier?: ServiceTier | null
   onSelectServiceTier?: (tier: ServiceTier | null) => void
+  collabMode?: CollabMode
+  onSelectCollabMode?: (mode: CollabMode) => void
+  advisorModels?: readonly AdvisorModelOption[]
+  advisorModel?: string | null
+  advisorUnavailableReason?: string
+  advisorConsultParents?: readonly string[]
+  advisorConsultParentReason?: string
+  advisorConsultAllowed?: boolean
+  parentEngine?: string | null
+  onSelectAdvisorModel?: (id: string) => void
+  collabAsDefault?: boolean
+  onCollabAsDefaultChange?: (v: boolean) => void
+  collabSaveError?: string | null
   swarmSupported?: boolean
   swarmMode?: boolean
   swarmRunning?: boolean
@@ -267,7 +282,7 @@ function groupUsableByFamily(rows: readonly ModelPickerRow[]) {
 
 /**
  * ModelSelector 弹层 / BottomSheet 主体（懒加载块，见 lazyModelSelectorPanel.tsx）：
- * - 手机 `<640px`：固定双区 BottomSheet（82vh / 82dvh），中区独立滚动模型列表 + 底部紧凑参数坞；
+ * - 手机 `<640px`：固定双区 BottomSheet（85vh / 85dvh），中区独立滚动模型列表 + 底部紧凑参数坞（上限 min(40dvh, 22rem)）；
  * - 矮屏 `≤560px`（横屏手机/矮分屏）：自动切入 BottomSheet 顶部 2-Tab `[模型 | 执行参数]`（无 `sm:hidden`）；
  * - 平板/折叠屏/桌面 `≥640px && >560px`：左右双栏 Popover（左 56% 列表 `min-h-[14rem]` + 右 44% 参数），无参数回退单栏。
  */
@@ -288,6 +303,19 @@ export function ModelSelectorPanel({
   onSelectContextTier,
   serviceTier,
   onSelectServiceTier,
+  collabMode,
+  onSelectCollabMode,
+  advisorModels,
+  advisorModel,
+  advisorUnavailableReason,
+  advisorConsultParents,
+  advisorConsultParentReason,
+  advisorConsultAllowed,
+  parentEngine,
+  onSelectAdvisorModel,
+  collabAsDefault,
+  onCollabAsDefaultChange,
+  collabSaveError,
   swarmSupported,
   swarmMode,
   swarmRunning,
@@ -299,6 +327,7 @@ export function ModelSelectorPanel({
   side = 'bottom',
   align = 'start',
 }: ModelSelectorPanelProps) {
+  void teamEngineActive
   const selected = models.find((m) => m.id === selectedId)
   const selectedCursor = cursorPickerDef(
     selected ?? (selectedId ? { id: selectedId } : null),
@@ -398,12 +427,8 @@ export function ModelSelectorPanel({
   const activeCursorContextTier: CursorContextTier = contextTier ?? DEFAULT_CURSOR_CONTEXT_TIER
   const showPlatformEffort =
     !selectedCursor && Boolean(effortSupported && effortSupported.length > 0 && onSelectEffort)
-  const showSwarmMode = Boolean(swarmSupported && onSelectSwarmMode && !teamEngineActive)
-  const hasSwarmCapableCatalog = Boolean(
-    !teamEngineActive &&
-      !swarmSupported &&
-      models.some((m) => !isDegraded(m) && isAntigravityModelForUi(m.id, models)),
-  )
+  const showCollabMode = Boolean(onSelectCollabMode)
+  const showSwarmMode = Boolean(!showCollabMode && swarmSupported && onSelectSwarmMode)
 
   const hasExtras =
     showCursorEffort ||
@@ -413,6 +438,7 @@ export function ModelSelectorPanel({
     showCursorContextTier ||
     showContextTier ||
     showPlatformEffort ||
+    showCollabMode ||
     showSwarmMode
 
   const [shortTab, setShortTab] = useState<ShortViewportTab>('models')
@@ -520,7 +546,7 @@ export function ModelSelectorPanel({
                   active && swarmMode ? 'text-accent' : 'text-accent/75',
                 )}
               >
-                <AtelierIcon name="swarm" size={12} className="shrink-0" />
+                <SolarIcon name="swarm" size={13} />
               </span>
             )}
             <CostMark model={m} />
@@ -726,7 +752,7 @@ export function ModelSelectorPanel({
   const familyGroups = groupUsableByFamily(usableVisibleRows)
   const showFamilyGroups = familyGroups.length >= 2 && usableVisibleRows.length >= 3
 
-  const notes = selectedDegraded && !teamEngineActive ? (
+  const notes = selectedDegraded ? (
     <div
       role="note"
       className="oc-callout oc-callout-danger mx-2 my-1.5 shrink-0 rounded-md px-3 py-2 text-caption leading-relaxed"
@@ -839,10 +865,21 @@ export function ModelSelectorPanel({
     showPlatformEffort,
     effortSupported,
     effortActive,
+    showCollabMode,
+    collabMode,
+    advisorModels,
+    advisorModel,
+    advisorUnavailableReason,
+    advisorConsultParents,
+    advisorConsultParentReason,
+    advisorConsultAllowed,
+    parentEngine,
+    collabAsDefault,
+    collabSaveError,
+    swarmSupported,
     showSwarmMode,
-    showSwarmUnsupportedHint: hasSwarmCapableCatalog,
-    swarmMode: Boolean(swarmMode && !teamEngineActive),
-    swarmRunning: Boolean(swarmRunning && !teamEngineActive),
+    swarmMode: Boolean(swarmMode),
+    swarmRunning: Boolean(swarmRunning),
     onOpenChange,
     onRememberAndSelect: rememberAndSelect,
     onSelectCursor: selectCursor,
@@ -850,6 +887,9 @@ export function ModelSelectorPanel({
     onSelectEffort,
     onSelectContextTier,
     onSelectServiceTier,
+    onSelectCollabMode,
+    onSelectAdvisorModel,
+    onCollabAsDefaultChange,
     onSelectSwarmMode,
   }
 
@@ -872,7 +912,7 @@ export function ModelSelectorPanel({
             shortViewport && 'model-picker-sheet-short',
           )}
         >
-          <div className="flex min-h-0 flex-1 flex-col" data-testid="model-picker-sheet">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="model-picker-sheet">
             <div className="model-picker-sheet-header flex shrink-0 items-center gap-3 border-b border-border/80 px-4 pb-3 pt-2 pr-12">
               <span
                 aria-hidden
@@ -906,13 +946,31 @@ export function ModelSelectorPanel({
                       {tag.label}
                     </span>
                   ))}
-                  {swarmMode && !teamEngineActive && (
+                  {(swarmMode || (collabMode === 'swarm' && swarmSupported)) && (
                     <span
                       data-testid="model-picker-sheet-swarm-tag"
                       className="model-picker-tag-accent inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
                     >
-                      <AtelierIcon name="swarm" size={10} className="shrink-0" />
+                      <SolarIcon name="swarm" size={11} tone="inherit" />
                       <span>蜂群</span>
+                    </span>
+                  )}
+                  {collabMode === 'team' && (
+                    <span
+                      data-testid="model-picker-sheet-collab-tag"
+                      className="model-picker-tag-accent inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
+                    >
+                      <SolarIcon name="team" size={11} tone="inherit" />
+                      <span>圆桌</span>
+                    </span>
+                  )}
+                  {collabMode === 'advisor' && (
+                    <span
+                      data-testid="model-picker-sheet-collab-tag"
+                      className="model-picker-tag-info inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-px text-micro font-medium leading-tight"
+                    >
+                      <SolarIcon name="advisor" size={11} tone="inherit" />
+                      <span>顾问</span>
                     </span>
                   )}
                   <CostMark model={selected} multiplier={effectiveMultiplier} />
@@ -1003,24 +1061,16 @@ export function ModelSelectorPanel({
                   {notes}
                   {list}
                 </div>
-                {hasExtras ? (
+                {hasExtras && (
                   <div
                     role="region"
                     aria-label="执行参数"
                     data-testid="model-picker-extras-dock"
-                    className="max-h-[44%] shrink-0 overflow-y-auto overscroll-contain border-t border-border/80 bg-bg/75 px-3.5 py-3"
+                    className="model-picker-extras-dock shrink-0 overflow-y-auto overscroll-contain border-t border-border/80 bg-bg/75 px-3.5 py-3"
                   >
                     <ModelSelectorExtras layout="dock" {...sharedExtrasProps} />
                   </div>
-                ) : hasSwarmCapableCatalog ? (
-                  <div
-                    data-testid="model-picker-swarm-hint"
-                    className="flex shrink-0 items-center gap-1.5 border-t border-border/70 bg-bg/60 px-3.5 py-2.5 text-caption text-muted"
-                  >
-                    <AtelierIcon name="swarm" size={12} className="shrink-0 text-accent/80" />
-                    <span>切至带蜂群星轨徽标的模型即可启用蜂群协作</span>
-                  </div>
-                ) : null}
+                )}
               </>
             )}
           </div>
@@ -1094,15 +1144,6 @@ export function ModelSelectorPanel({
         >
           {list}
         </div>
-        {hasSwarmCapableCatalog && (
-          <div
-            data-testid="model-picker-swarm-hint"
-            className="mt-1 flex shrink-0 items-center gap-1.5 border-t border-border/70 px-2 pt-2 pb-1 text-caption text-muted"
-          >
-            <AtelierIcon name="swarm" size={12} className="shrink-0 text-accent/80" />
-            <span>切至带蜂群星轨徽标的模型即可启用蜂群协作</span>
-          </div>
-        )}
       </DropdownMenuContent>
       {confirmLongContextEl}
     </>

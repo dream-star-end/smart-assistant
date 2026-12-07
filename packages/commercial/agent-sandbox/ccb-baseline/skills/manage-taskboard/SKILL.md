@@ -10,7 +10,7 @@ priority: 6
 # 管理任务面板
 
 任务面板是当前所有在途工作的唯一状态源。对话、巡检、CLI、MCP 共用同一套 `/api/board`。
-任务验收默认由用户确认；**用户明确授权且当前环境正式 CLI/API 已支持时，Agent 可在授权范围内完成验收并关单**，必须附关单理由和证据、留审计。取消与重开仍由人操作。`backlog` 未批准不许认领;当前要做的那张单可用 `task_approve` / `oc-task ticket approve` 显式批准并留痕,**禁止批量自动批准积压队列**。
+任务验收默认由用户确认；**用户明确授权且当前环境正式 CLI/API 已支持时，Agent 可在授权范围内完成验收关单，或在个人版（selfhost）执行带审计取消**，必须附理由和证据、留审计。商业版取消与全环境重开仍只允许人操作。`backlog` 未批准不许认领;当前要做的那张单可用 `task_approve` / `oc-task ticket approve` 显式批准并留痕,**禁止批量自动批准积压队列**。
 
 日常对话里一句话建单用 MCP `task_create`(会自动挂上当前会话)。
 认领、推进、列单、查评论用容器内 CLI `oc-task`(单行 JSON,带 `schemaVersion`)。
@@ -24,7 +24,7 @@ priority: 6
 5. **版本冲突只重试一次**。`oc-task` 退出码 `5` = HTTP 409,重读 `ticket get` 拿新 `version` 再试一次。再 409 就停,写评论等人。
 6. **禁止抢别人的 lease**。退出码 `6` = HTTP 423 `lease_held`,别人正在跑,重试无用,等。
 7. **做完先写评论，再按授权推进**。评论必须写:改了什么 / 怎么验的 / 有什么风险。没有验收关单授权时用 `advance` 进 `waiting_human`(或下一站 `ready`,由 stage.onSuccess 决定)；具备明确授权、能力和真实验收证据时按第 8 条关单。
-8. **Agent 验收关单须有授权与审计**。用户明确授权且当前环境正式接口已支持时，先核对完整任务/评论与真实交付证据，再用 `oc-task ticket done <id> --expected-version N --reason TEXT --evidence LINK` 在授权范围内关单；记录真实 agent 身份、理由、证据与审计，写后回读状态和审计。不得把盘点标签当授权，不得冒充 human，不得直接写数据库。取消与重开仍只允许人操作。`POST …/approve` 只用于 **backlog → ready**，不能替代验收关单。
+8. **Agent 验收关单与个人版取消须有授权与审计**。用户明确授权且当前环境正式接口已支持时，先核对完整任务/评论与真实交付证据/取消依据，再用 `oc-task ticket done <id> --expected-version N --reason TEXT --evidence LINK` 在授权范围内关单；个人版（selfhost）在用户明确授权时，可用 `oc-task ticket cancel <id> --expected-version N --reason TEXT --evidence LINK` 执行带审计取消；均须记录真实 agent 身份、理由、证据与审计，写后回读状态和审计（`close_audit` / `cancel_audit`）。不得把盘点标签当授权，不得冒充 human，不得直接写数据库。商业版取消与全环境重开仍只允许人操作。`POST …/approve` 只用于 **backlog → ready**，不能替代验收关单。
 9. **仍需用户本人批准/验收时在对话里贴审批卡**。调用 `present_task_approval(id)` 后立刻结束回合;用户点卡片会以本人身份改单据。禁止让用户单独去打开任务面板,禁止用选择题卡或 `task_approve` 代替人确认过站。
 
 ## 触发场景
@@ -75,7 +75,7 @@ oc-task ticket create --project-id OCV5 --type bug --title "登录 500" --body "
 6. `oc-task ticket comment <identifier> --body "改了什么 / 怎么验的 / 风险"`
 7. `oc-task ticket advance <identifier> --expected-version <新version> --summary "一句话结论"`
 
-claim / update / advance / block / done 的 `--expected-version` 必填,来自最近一次 get/claim 返回的 `ticket.version`。
+claim / update / advance / block / done / cancel 的 `--expected-version` 必填,来自最近一次 get/claim 返回的 `ticket.version`。
 
 ### C. 受阻
 
@@ -107,7 +107,7 @@ oc-task ticket update <identifier> --expected-version N --title "…" --priority
 - 建单后立刻 `ticket get`,确认 `identifier` 是服务端返回的,且 `originSessionKey` 在对话建单时非空
 - claim 后 `status` 必须是 `running`
 - 未获验收关单授权时，做完后有你的评论，`status` 是 `waiting_human` 或下一站 `ready`
-- 按授权关单时，回读 `status=done`，有真实 agent 身份、理由、证据及关闭审计；没有越权取消/重开
+- 按授权关单或个人版授权取消时，回读 `status=done` 或 `status=canceled`，有真实 agent 身份、理由、证据及审计记录（`close_audit` / `cancel_audit`）；没有越权取消/重开
 
 ## 退出码(oc-task)
 
@@ -131,7 +131,7 @@ stdout 永远是**单行 JSON**,带 `schemaVersion`。不要用 `jq` 美化后�
 - **409 死循环重试**:只一次。再冲突说明有并发,停。
 - **423 当 409 重试**:423 重试只会打到别人的 lease,无用。
 - **做完不写评论就 advance**:人在待确认收件箱里看不到你干了什么。
-- **把验收关单与取消/重开混为一谈**:已支持环境的 Agent 可按授权携审计关单；取消/重开仍由人执行。对非 backlog 调 approve 也不能代替验收。
+- **把验收关单/个人版授权取消与商业版取消/重开混为一谈**:已支持环境的 Agent 可按授权携审计关单，个人版（selfhost）可按授权携审计取消；商业版取消与全环境重开仍只允许人执行。对非 backlog 调 approve 也不能代替验收。
 - **在 MCP 参数里传 userId**:没有这个字段,自用单租户由 gateway token 定身份。
 - **把旧 `/api/tasks` 或 `create_reminder` 当任务面板**:那是定时任务,不是看板。
 
@@ -152,6 +152,8 @@ oc-task ticket advance OCV5-42 --expected-version 4 --summary "已修,待确认"
 oc-task ticket block OCV5-42 --expected-version 4 --reason "被 OCV5-7 blocks"
 # 仅当用户明确授权验收关单且当前环境已支持，fresh get 后填写真实版本与可回读证据
 oc-task ticket done OCV5-42 --expected-version 5 --reason "逐项验收通过" --evidence "<真实报告/PR/日志链接>"
+# 仅个人版(selfhost)且用户明确授权取消，fresh get 核实依据后填写真实版本与证据链接，写后回读 status=canceled 与 cancel_audit
+oc-task ticket cancel OCV5-42 --expected-version 5 --reason "需求已合并到 OCV5-43" --evidence "<用户确认/替代单链接>"
 
 oc-task relation add OCV5-8 --to OCV5-7 --kind blocks
 oc-task relation remove <relationId>

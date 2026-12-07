@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { assertAuthResponseCurrent, bearerHeaders, callWithRefresh } from '../lib/api'
+import { assertAuthResponseCurrent, fetchAuthenticated } from '../lib/api'
 import type { AuthSession } from '../lib/types'
 import { cn } from '../lib/utils'
 import { Alert, Badge, Button, IconButton, Progress as ProgressBar, Sheet, useConfirm } from './ui'
@@ -197,14 +197,7 @@ function matchesProjectFilter(project: VideoProject, filter: TaskFilter): boolea
 }
 
 async function apiCall<T>(auth: AuthSession, path: string, init?: RequestInit): Promise<T> {
-  const response = await callWithRefresh(auth, (token) =>
-    fetch(path, {
-      ...init,
-      credentials: 'include',
-      headers: { ...bearerHeaders(token, init?.body !== undefined), ...init?.headers },
-    }),
-  )
-  assertAuthResponseCurrent(response)
+  const response = await fetchAuthenticated(auth, path, init)
   const value = (await response.json().catch(() => ({}))) as Record<string, unknown>
   assertAuthResponseCurrent(response)
   if (!response.ok) {

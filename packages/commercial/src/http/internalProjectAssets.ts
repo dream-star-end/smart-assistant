@@ -27,6 +27,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import { sendJson as kernelSendJson } from "@openclaude/kernel";
 import {
   classifyClientSessions,
   createProjectAsset,
@@ -75,15 +76,12 @@ export type InternalProjectAssetsHandler = (
 ) => Promise<void>;
 
 function sendJson(res: ServerResponse, status: number, payload: unknown, requestId: string): void {
-  if (res.headersSent) return;
-  const body = JSON.stringify(payload);
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
+  const body = JSON.stringify(payload) ?? "null";
+  kernelSendJson(res, status, payload, {
     "content-length": String(Buffer.byteLength(body)),
     "cache-control": "no-store",
     [REQUEST_ID_HEADER]: requestId,
   });
-  res.end(body);
 }
 
 function sendError(res: ServerResponse, status: number, code: string, message: string, requestId: string): void {

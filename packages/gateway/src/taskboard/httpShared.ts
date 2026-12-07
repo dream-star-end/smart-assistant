@@ -1,3 +1,4 @@
+import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import { withUserError } from '@openclaude/protocol'
 /**
  * Taskboard HTTP shared helpers: request context type, JSON/error responses, body field coercion, unique-constraint detection, project resolution.
@@ -46,11 +47,15 @@ export interface TaskboardHttpContext {
    * 测试注入;生产省略则走 getLocalCatalogView().isRoutable。
    */
   isAvailableStageModel?: (modelId: string) => boolean | Promise<boolean>
+  /**
+   * 是否允许 agent 带审计取消单据(OCV5-1024)。
+   * 测试注入;生产省略则由 isEngineLocalTurnExempt() / OC_SELFHOST_ENGINE_LOCAL_TURNS=1 判定个人版。
+   */
+  allowAgentCancelWithAudit?: boolean
 }
 
 export function sendJson(res: ServerResponse, code: number, body: unknown): void {
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
-  res.end(JSON.stringify(withUserError(body, code)))
+  kernelSendJson(res, code, withUserError(body, code))
 }
 
 export function sendError(
@@ -108,6 +113,26 @@ export function isUniqueConstraint(err: unknown, needle?: string): boolean {
 
 export function resolveProject(db: TaskboardDb, idOrKey: string) {
   return getProject(db, idOrKey) ?? getProjectByKey(db, idOrKey)
+}
+
+export function unwrapEnum<T extends string>(
+  raw: string | null | undefined,
+  fn: (v: string) => { readonly ok: true; readonly value: T } | { readonly ok: false; readonly message: string },
+): T | undefined {
+  if (!raw) return undefined
+  const res = fn(raw)
+  if (!res.ok) throw new TaskboardValidationError(res.message)
+  return res.value
+}
+
+export function unwrapEnumCsv<T extends string>(
+  raw: string | null | undefined,
+  fn: (v: string) => { readonly ok: true; readonly values: T[] } | { readonly ok: false; readonly message: string },
+): T[] | undefined {
+  if (!raw) return undefined
+  const res = fn(raw)
+  if (!res.ok) throw new TaskboardValidationError(res.message)
+  return res.values.length > 0 ? res.values : undefined
 }
 
 /** Enrich only the response window, with one batch lookup and no stored mutation. */

@@ -42,28 +42,6 @@ const ENTRYPOINT_TS_PATH = join(
   "entrypoint.ts",
 );
 
-const WEB_AGENTS_MODULE_PATH = join(
-  __dirname,
-  "..",
-  "..",
-  "..",
-  "web",
-  "public",
-  "modules",
-  "agents.js",
-);
-
-const WEB_AGENT_TEAMS_MODULE_PATH = join(
-  __dirname,
-  "..",
-  "..",
-  "..",
-  "web",
-  "public",
-  "modules",
-  "agentTeams.js",
-);
-
 /**
  * personal-version 的 PROVIDER_MANAGED_ENV_VARS 源码 — 跨仓引用 .ts 源码会让 commercial
  * composite TS project 把外部源码纳入编译图,触发 rootDir/include 边界问题(S12a 三审 MAJOR 2)。
@@ -661,26 +639,7 @@ describe("openclaude-runtime entrypoint env-scrub policy", () => {
     }
   });
 
-  test("web agents fallback uses MiniMax-M3 (platform default) instead of an unsupported Claude default", () => {
-    const src = readFileSync(WEB_AGENTS_MODULE_PATH, "utf-8");
-    // main 队长与 coder = deepseek-v4-flash/opencodego(2026-10-20 Z.AI 不可用);researcher 仍 MiniMax-M3/minimax。
-    assert.match(src, /model:\s*'MiniMax-M3'/, "web fallback must still have MiniMax-M3 (researcher)");
-    assert.match(src, /provider:\s*'minimax'/, "web fallback must still have minimax provider (researcher)");
-    assert.match(src, /model:\s*'deepseek-v4-flash'/, "web fallback main/coder must use deepseek-v4-flash");
-    assert.match(src, /provider:\s*'opencodego'/, "web fallback main/coder must use the opencodego provider");
-    assert.match(src, /id:\s*'scientist'/, "web fallback must include the scientist agent");
-    assert.match(src, /displayName:\s*'科研分析师'/, "web fallback scientist display name must match runtime seed");
-    // scholar(P2 综述写手)三权威源同步:web fallback 必含,与 entrypoint seed 一致
-    assert.match(src, /id:\s*'scholar'/, "web fallback must include the scholar agent");
-    assert.match(src, /displayName:\s*'科研写手'/, "web fallback scholar display name must match runtime seed");
-    assert.match(src, /model:\s*'deepseek-v4-flash'/, "web fallback scientist/reviewer must use DeepSeek V4 Flash");
-    assert.match(src, /provider:\s*'deepseek'/, "web fallback scientist/reviewer must use the deepseek provider");
-    assert.doesNotMatch(
-      src,
-      /model:\s*'claude-opus-4-7'/,
-      "web fallback must not show Claude Opus as the only main agent",
-    );
-  });
+  // Legacy `packages/web/public/modules/agents.js` fallback test retired with `packages/web` removal (OCV5-1107 Phase 1).
 });
 
 // ───────────────────────────────────────────────────────────────────────

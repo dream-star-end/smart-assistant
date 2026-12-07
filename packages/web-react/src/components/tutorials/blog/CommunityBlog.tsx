@@ -344,7 +344,7 @@ function BlogList({
       </div>
 
       <div className="mb-5 flex flex-wrap items-center gap-2.5">
-        <label className="flex min-h-11 min-w-full flex-1 items-center gap-2 rounded-full border border-border-control bg-surface px-3.5 text-faint transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-ring sm:min-h-10 sm:min-w-56">
+        <label className="oc-field-control flex min-h-11 min-w-full flex-1 items-center gap-2 rounded-full border border-border-control/30 px-3.5 text-faint focus-within:border-accent focus-within:ring-2 focus-within:ring-ring/20 sm:min-h-10 sm:min-w-56">
           <Search size={15} aria-hidden />
           <span className="sr-only">搜索经验分享</span>
           <input
@@ -352,7 +352,7 @@ function BlogList({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="搜索标题、摘要或作者"
-            className="h-full min-w-0 flex-1 bg-transparent text-base text-fg outline-none placeholder:text-faint md:text-body"
+            className="h-full min-w-0 flex-1 bg-transparent text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm md:text-body"
           />
         </label>
         <fieldset className="no-scrollbar m-0 flex w-full min-w-0 gap-1.5 overflow-x-auto border-0 p-0 sm:w-auto" aria-label="分类">

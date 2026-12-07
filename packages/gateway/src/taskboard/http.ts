@@ -21,6 +21,7 @@ import {
   writeProjectInstructions,
 } from '@openclaude/storage'
 import { verifyJwt } from '../auth.js'
+import { isEngineLocalTurnExempt } from '../modelAuthority.js'
 import { ModelCatalogUnavailableError } from '../modelCatalogClient.js'
 import { previewProjectContext, summarizeProjectContext } from '../projectContextPreview.js'
 import { createActivity, listActivities } from './db/activity.js'
@@ -91,11 +92,7 @@ import {
   RELATION_KINDS,
   type RelationKind,
   type RunStatus,
-  TICKET_PRIORITIES,
-  TICKET_SEVERITIES,
   TICKET_SOURCES,
-  TICKET_STATUSES,
-  TICKET_TYPES,
   type Ticket,
   type TicketPriority,
   type TicketSeverity,
@@ -103,6 +100,11 @@ import {
   type TicketStatus,
   type TicketType,
   buildPatrolSessionKey,
+  normalizeTicketPriority,
+  normalizeTicketSeverity,
+  normalizeTicketStatusCsv,
+  normalizeTicketType,
+  normalizeTicketTypeCsv,
 } from './domain.js'
 import {
   listProjectWorkspaceDir,
@@ -115,6 +117,7 @@ import {
   type MoveStageRef,
   formatMoveComment,
   interpretMove,
+  isHumanReviewStage,
   listAllowedMoves,
   publicStageRef,
 } from './moveIntent.js'
@@ -135,6 +138,8 @@ import {
   asStringArray,
   isUniqueConstraint,
   resolveProject,
+  unwrapEnum,
+  unwrapEnumCsv,
 } from './httpShared.js'
 import {
   handleListPipelines,
@@ -432,7 +437,7 @@ function parseCsvEnums<T extends string>(
     .filter(Boolean) as T[]
   for (const part of parts) {
     if (!allowed.includes(part)) {
-      throw new TaskboardValidationError(`invalid ${field}: ${part}`)
+      throw new TaskboardValidationError(`invalid ${field}: "${part}". Allowed values: ${allowed.join(', ')}`)
     }
   }
   return parts.length ? parts : undefined
@@ -473,7 +478,7 @@ function recordActivity(
   createActivity(db, { ticketId, actor, actorId, action, field, fromValue, toValue })
 }
 
-// OCV5-414:agent 关单 / 受阻的审计。一条 activity(action=close_audit|block_audit,
+// OCV5-414 / OCV5-1024:agent 关单 / 受阻 / 个人版取消的审计。一条 activity(action=close_audit|block_audit|cancel_audit,
 // to_value 为 JSON:谁、从哪个状态、理由、证据)+ 一条同作者的可见评论,与状态变更同一事务。
 const AUDIT_REASON_MAX = 2000
 const AUDIT_EVIDENCE_MAX = 4000
@@ -518,8 +523,8 @@ function recordAudit(
   ticket: Ticket,
   actor: Actor,
   who: AuditIdentity,
-  action: 'close_audit' | 'block_audit',
-  to: 'done' | 'blocked',
+  action: 'close_audit' | 'block_audit' | 'cancel_audit',
+  to: 'done' | 'blocked' | 'canceled',
   reason: string | null,
   evidence: string | null,
 ): void {
@@ -542,7 +547,7 @@ function recordAudit(
     fromValue: ticket.status,
     toValue: JSON.stringify(payload),
   })
-  const title = to === 'done' ? '关单' : '标记受阻'
+  const title = to === 'done' ? '关单' : to === 'canceled' ? '取消单据' : '标记受阻'
   createComment(db, {
     ticketId: ticket.id,
     authorKind: actor,
@@ -1193,10 +1198,9 @@ function handleProjectBoard(res: ServerResponse, url: URL, db: TaskboardDb, idOr
   const requested = url.searchParams.get('ticketType')
   let ticketType: TicketType
   if (requested) {
-    if (!(TICKET_TYPES as readonly string[]).includes(requested)) {
-      throw new TaskboardValidationError(`invalid ticketType: ${requested}`)
-    }
-    ticketType = requested as TicketType
+    const typeRes = normalizeTicketType(requested)
+    if (!typeRes.ok) throw new TaskboardValidationError(typeRes.message)
+    ticketType = typeRes.value
   } else {
     ticketType = pickDefaultTicketType(db, project.id)
   }
@@ -1260,7 +1264,13 @@ function pickDefaultTicketType(db: TaskboardDb, projectId: string): TicketType {
 }
 
 function toMoveStageRef(stage: PipelineStage): MoveStageRef {
-  return { id: stage.id, name: stage.name, kind: stage.kind, ordinal: stage.ordinal }
+  return {
+    id: stage.id,
+    name: stage.name,
+    kind: stage.kind,
+    ordinal: stage.ordinal,
+    requireHumanAck: stage.requireHumanAck,
+  }
 }
 
 function decorateTicketMoves(
@@ -1289,16 +1299,9 @@ function handleListTickets(res: ServerResponse, url: URL, db: TaskboardDb): void
     if (!project) throw new TaskboardNotFound('project', projectId)
     projectId = project.id
   }
-  const status = parseCsvEnums(url.searchParams.get('status'), TICKET_STATUSES, 'status')
-  const type = parseCsvEnums(url.searchParams.get('type'), TICKET_TYPES, 'type')
-  const priorityRaw = url.searchParams.get('priority')
-  let priority: TicketPriority | undefined
-  if (priorityRaw) {
-    if (!(TICKET_PRIORITIES as readonly string[]).includes(priorityRaw)) {
-      throw new TaskboardValidationError(`invalid priority: ${priorityRaw}`)
-    }
-    priority = priorityRaw as TicketPriority
-  }
+  const status = unwrapEnumCsv(url.searchParams.get('status'), normalizeTicketStatusCsv)
+  const type = unwrapEnumCsv(url.searchParams.get('type'), normalizeTicketTypeCsv)
+  const priority = unwrapEnum(url.searchParams.get('priority'), normalizeTicketPriority)
   const result = listTickets(db, {
     projectId,
     status,
@@ -1329,10 +1332,9 @@ function handleCreateTicket(
   if (!projectRef || !title || !typeRaw) {
     throw new TaskboardValidationError('projectId, type and title are required')
   }
-  if (!(TICKET_TYPES as readonly string[]).includes(typeRaw)) {
-    throw new TaskboardValidationError(`invalid type: ${typeRaw}`)
-  }
-  const type = typeRaw as TicketType
+  const typeRes = normalizeTicketType(typeRaw)
+  if (!typeRes.ok) throw new TaskboardValidationError(typeRes.message)
+  const type = typeRes.value
   const project = resolveProject(db, projectRef)
   if (!project) throw new TaskboardNotFound('project', projectRef)
 
@@ -1349,17 +1351,11 @@ function handleCreateTicket(
     }
   }
 
-  const priorityRaw = asString(body.priority)
-  if (priorityRaw && !(TICKET_PRIORITIES as readonly string[]).includes(priorityRaw)) {
-    throw new TaskboardValidationError(`invalid priority: ${priorityRaw}`)
-  }
-  const severityRaw = asNullableString(body.severity)
-  if (severityRaw && !(TICKET_SEVERITIES as readonly string[]).includes(severityRaw)) {
-    throw new TaskboardValidationError(`invalid severity: ${severityRaw}`)
-  }
+  const priority = unwrapEnum(asString(body.priority), normalizeTicketPriority)
+  const severity = unwrapEnum(asNullableString(body.severity), normalizeTicketSeverity)
   const sourceRaw = asString(body.source)
   if (sourceRaw && !(TICKET_SOURCES as readonly string[]).includes(sourceRaw)) {
-    throw new TaskboardValidationError(`invalid source: ${sourceRaw}`)
+    throw new TaskboardValidationError(`invalid source: "${sourceRaw}". Allowed values: ${TICKET_SOURCES.join(', ')}`)
   }
 
   // 默认 backlog:人没批准 AI 不许碰。显式 status=ready 仅 human 可「直接开工」。
@@ -1384,8 +1380,8 @@ function handleCreateTicket(
     title,
     body: asString(body.body) ?? '',
     status,
-    priority: (priorityRaw as TicketPriority | undefined) ?? 'P2',
-    severity: (severityRaw as TicketSeverity | null | undefined) ?? null,
+    priority: priority ?? 'P2',
+    severity: severity ?? null,
     labels: asStringArray(body.labels) ?? [],
     assignee: asNullableString(body.assignee) ?? null,
     reporter: asString(body.reporter) ?? HUMAN_ACTOR_ID,
@@ -1441,11 +1437,12 @@ function handlePatchTicket(
 ): void {
   const ticket = requireTicket(db, idOrIdent)
   const expectedVersion = requireExpectedVersion(body)
+  const severityRaw = asNullableString(body.severity)
   const updated = updateTicket(db, ticket.id, expectedVersion, {
     title: asString(body.title),
     body: asString(body.body),
-    priority: asString(body.priority) as TicketPriority | undefined,
-    severity: asNullableString(body.severity) as TicketSeverity | null | undefined,
+    priority: unwrapEnum(asString(body.priority), normalizeTicketPriority),
+    severity: severityRaw === null ? null : unwrapEnum(severityRaw, normalizeTicketSeverity),
     labels: asStringArray(body.labels),
     assignee: asNullableString(body.assignee),
     dueDate: asNullableNumber(body.dueDate),
@@ -1597,7 +1594,40 @@ async function handleTicketAction(
   const control = activeExecution?.leaseOwner ? taskboardRunControls.get(activeExecution.id, ticket.id, activeExecution.leaseOwner) : undefined
   const runningControl = control ?? taskboardRunControls.getActiveForTicket(ticket.id)
   if (actor !== 'human' && action !== 'comment' && runningControl?.signal.aborted) return sendError(res, 409, '本次执行已停止', { code: 'USER_CANCELLED' })
-  if (actor === 'human' && !['comment', 'patrol', 'stop', 'move'].includes(action) && hasPendingTaskboardExecution(db, ticket.id)) {
+  const cancelRunningRun = asBoolean(body.cancelRunningRun) ?? false
+  const canStopBeforeAction =
+    actor === 'human' &&
+    (action === 'done' || action === 'cancel' || action === 'block' || action === 'ready') &&
+    cancelRunningRun
+  if (canStopBeforeAction && hasPendingTaskboardExecution(db, ticket.id)) {
+    const expectedVersion = requireExpectedVersion(body)
+    if (expectedVersion !== ticket.version) {
+      throw new TaskboardVersionConflict(ticket.id, expectedVersion, ticket.version)
+    }
+    const activeRun = getActiveLease(db, ticket.id)
+    if (!activeRun) {
+      return sendError(res, 409, '上一轮执行仍在收尾，请稍后重试', { code: 'active_execution' })
+    }
+    const stopped = requestHumanRunStop(db, ticket.id, expectedVersion, activeRun.id)
+    if (stopped.kind === 'conflict') {
+      return sendError(res, 409, stopped.message, { code: stopped.code })
+    }
+    if (stopped.kind !== 'terminal') {
+      return sendError(res, 409, '已请求停止本次执行，收尾完成后请再次操作。', {
+        code: 'stop_pending',
+        detail: { ticket: stopped.ticket, runId: activeRun.id },
+      })
+    }
+    if (hasPendingTaskboardExecution(db, ticket.id)) {
+      return sendError(res, 409, '上一轮执行仍在收尾，请稍后重试', { code: 'active_execution' })
+    }
+  } else if (
+    ((actor === 'human' && !['comment', 'patrol', 'stop', 'move'].includes(action)) ||
+      (actor === 'agent' &&
+        action === 'cancel' &&
+        (ctx.allowAgentCancelWithAudit ?? isEngineLocalTurnExempt()))) &&
+    hasPendingTaskboardExecution(db, ticket.id)
+  ) {
     return sendError(res, 409, '请先停止本次执行，收尾完成后再操作', { code: 'active_execution' })
   }
   if (action === 'comment') handleComment(res, body, db, actor, ticket)
@@ -1611,7 +1641,7 @@ async function handleTicketAction(
   else if (action === 'reject') handleReject(res, body, db, actor, ticket)
   else if (action === 'done') handleDone(res, body, db, actor, ticket)
   else if (action === 'move') handleMove(res, body, db, actor, ticket)
-  else handleCancel(res, body, db, actor, ticket)
+  else handleCancel(res, body, db, actor, ticket, ctx)
 }
 
 /**
@@ -1660,12 +1690,12 @@ function handleMove(
     }
   }
 
-  if (!ticket.pipelineId) {
+  if (!ticket.pipelineId && toStageId !== null) {
     throw new TaskboardMoveDenied(422, 'no_interpretable_intent', '单据未挂流水线,无法解析拖动。', {
       why: 'no_pipeline',
     })
   }
-  const stages = listStages(db, ticket.pipelineId).map(toMoveStageRef)
+  const stages = ticket.pipelineId ? listStages(db, ticket.pipelineId).map(toMoveStageRef) : []
   const parsed = interpretMove({
     status: ticket.status,
     stageId: ticket.stageId,
@@ -1730,6 +1760,9 @@ function handleMove(
   }
 
   if (intent.requiresConfirm && !confirmSkippedStages) {
+    const humanReviewSkippedStages = intent.skippedStages
+      .filter(isHumanReviewStage)
+      .map((s) => publicStageRef(s))
     throw new TaskboardMoveDenied(
       422,
       'confirm_required',
@@ -1740,6 +1773,8 @@ function handleMove(
         action: intent.action,
         skippedStages: intent.skippedStages.map((s) => publicStageRef(s)),
         abandonedStage: publicStageRef(intent.abandonedStage),
+        humanReviewSkippedStages,
+        warning: intent.warning,
       },
     )
   }
@@ -1986,7 +2021,10 @@ function handleReady(
     if (current.status === 'backlog') return applyBacklogApproval(db, current, expectedVersion, actor, actorId)
     const stage = currentStage(db, current)
     assertTransition({ from: current.status, to: 'ready', actor, autoClose: stage?.autoClose, stageOnSuccess: stage?.onSuccess })
-    const result = updateTicket(db, current.id, expectedVersion, { status: 'ready' })
+    const result = updateTicket(db, current.id, expectedVersion, {
+      status: 'ready',
+      ...(current.status === 'done' || current.status === 'canceled' ? { closedAt: null } : {}),
+    })
     recordActivity(db, current.id, actor, actorId, 'status_changed', 'status', current.status, 'ready')
     return result
   }).immediate()
@@ -2190,11 +2228,12 @@ function handleApprove(
     sendJson(res, 200, { ok: true, ticket: updated })
     return
   }
-  const close = asBoolean(body.close) ?? false
+  const close = asBoolean(body.close)
   const stage = currentStage(db, ticket)
   const nxt = stage ? nextStage(db, stage) : null
   const isLast = !nxt
-  if (close && isLast) {
+  const shouldClose = isLast && (close === true || (close !== false && ticket.status === 'waiting_human'))
+  if (shouldClose) {
     assertTransition({
       from: ticket.status,
       to: 'done',
@@ -2316,31 +2355,93 @@ function handleCancel(
   db: TaskboardDb,
   actor: Actor,
   ticket: Ticket,
+  ctx: TaskboardHttpContext,
 ): void {
   const expectedVersion = requireExpectedVersion(body)
   const stage = currentStage(db, ticket)
+  const allowAgentCancelWithAudit = ctx.allowAgentCancelWithAudit ?? isEngineLocalTurnExempt()
+  if (actor === 'agent') {
+    if (!allowAgentCancelWithAudit) {
+      assertTransition({
+        from: ticket.status,
+        to: 'canceled',
+        actor,
+        autoClose: stage?.autoClose,
+        allowAgentCancelWithAudit: false,
+      })
+    }
+    const reason = auditText(body.reason, 'reason', AUDIT_REASON_MAX)
+    const evidence = auditText(body.evidence, 'evidence', AUDIT_EVIDENCE_MAX)
+    if (!reason || !evidence) {
+      throw new TaskboardValidationError(
+        'agent 取消单据必须同时提供 reason（取消理由）与 evidence（证据链接），会写入审计记录',
+      )
+    }
+    assertTransition({
+      from: ticket.status,
+      to: 'canceled',
+      actor,
+      autoClose: stage?.autoClose,
+      allowAgentCancelWithAudit: true,
+      audit: { reason, evidence },
+    })
+    const who = auditIdentity(actor, body, stage?.agentId)
+    const updated = db.transaction(() => {
+      const next = updateTicket(db, ticket.id, expectedVersion, {
+        status: 'canceled',
+        closedAt: Date.now(),
+        blockedReason: reason,
+      })
+      recordActivity(
+        db,
+        ticket.id,
+        actor,
+        who.actorId,
+        'status_changed',
+        'status',
+        ticket.status,
+        'canceled',
+      )
+      recordAudit(db, ticket, actor, who, 'cancel_audit', 'canceled', reason, evidence)
+      return next
+    })()
+    sendJson(res, 200, { ok: true, ticket: updated })
+    return
+  }
+
+  const rawReason = asNullableString(body.reason)
+  const reason = auditText(rawReason, 'reason', AUDIT_REASON_MAX)
+  const evidence = auditText(body.evidence, 'evidence', AUDIT_EVIDENCE_MAX)
   assertTransition({
     from: ticket.status,
     to: 'canceled',
     actor,
     autoClose: stage?.autoClose,
+    allowAgentCancelWithAudit,
+    audit: { reason, evidence },
   })
-  const reason = asNullableString(body.reason)
-  const updated = updateTicket(db, ticket.id, expectedVersion, {
-    status: 'canceled',
-    closedAt: Date.now(),
-    blockedReason: reason === undefined ? ticket.blockedReason : reason,
-  })
-  recordActivity(
-    db,
-    ticket.id,
-    actor,
-    actorIdOf(actor),
-    'status_changed',
-    'status',
-    ticket.status,
-    'canceled',
-  )
+  const who = auditIdentity(actor, body, stage?.agentId)
+  const updated = db.transaction(() => {
+    const next = updateTicket(db, ticket.id, expectedVersion, {
+      status: 'canceled',
+      closedAt: Date.now(),
+      blockedReason: rawReason === undefined ? ticket.blockedReason : rawReason,
+    })
+    recordActivity(
+      db,
+      ticket.id,
+      actor,
+      who.actorId,
+      'status_changed',
+      'status',
+      ticket.status,
+      'canceled',
+    )
+    if (reason || evidence) {
+      recordAudit(db, ticket, actor, who, 'cancel_audit', 'canceled', reason, evidence)
+    }
+    return next
+  })()
   sendJson(res, 200, { ok: true, ticket: updated })
 }
 

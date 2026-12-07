@@ -3,6 +3,7 @@ import {
   BLANK_CONFIRM_SAMPLES,
   buildSnapshot,
   classifyBlank,
+  collectProbeInput,
   createBlankDetector,
   type BlankProbeInput,
   type RowGeometry,
@@ -137,5 +138,38 @@ describe("buildSnapshot", () => {
     expect(snap.nearbyRows.length).toBeGreaterThan(0);
     expect(snap.nearbyRows.length).toBeLessThanOrEqual(10);
     expect(JSON.stringify(snap)).not.toContain("innerText");
+  });
+});
+
+describe("collectProbeInput", () => {
+  it("measures visible transient-notice-banner in footer when turn-activity-footer is empty", () => {
+    const scroller = document.createElement("div");
+    scroller.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 600, left: 0, right: 800, width: 800, height: 600, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    Object.defineProperty(scroller, "clientHeight", { value: 600 });
+    Object.defineProperty(scroller, "scrollHeight", { value: 600 });
+
+    const root = document.createElement("div");
+    const activity = document.createElement("div");
+    activity.setAttribute("data-testid", "turn-activity-footer");
+    activity.getBoundingClientRect = () =>
+      ({ top: 100, bottom: 100, left: 0, right: 800, width: 800, height: 0, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect;
+
+    const banner = document.createElement("div");
+    banner.setAttribute("data-testid", "transient-notice-banner");
+    banner.getBoundingClientRect = () =>
+      ({ top: 100, bottom: 184, left: 0, right: 800, width: 800, height: 84, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect;
+
+    root.append(activity, banner);
+    const probe = collectProbeInput({
+      scroller,
+      root,
+      paintStart: 0,
+      paintEnd: 1,
+      sending: false,
+      followBottom: true,
+      messagesLength: 1,
+    });
+    expect(probe.footer).toEqual({ top: 100, height: 84 });
   });
 });

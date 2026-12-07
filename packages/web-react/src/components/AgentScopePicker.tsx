@@ -55,7 +55,7 @@ export function AgentScopePicker({
   selectedIds,
   onChange,
   disabled,
-  title = "适用智能体",
+  title = "适用专家",
   hint = "至少选择一个；未选择时默认全能助手。",
   bare,
 }: {
@@ -127,13 +127,13 @@ export function AgentScopePicker({
             key={id}
             data-testid="agent-scope-orphan"
             className="inline-flex items-center gap-1 rounded-full border border-dashed border-border px-2 py-0.5 text-xs text-faint"
-            title={`该智能体已卸载或不存在（${id}）`}
+            title={`该专家已卸载或不存在（${id}）`}
           >
             已卸载 · {orphanLabel(id)}
             {onChange && !disabled && (
               <button
                 type="button"
-                aria-label={`移除已卸载的智能体 ${orphanLabel(id)}`}
+                aria-label={`移除已卸载的专家 ${orphanLabel(id)}`}
                 className="ml-0.5 rounded px-1 text-faint hover:text-danger [@media(hover:none)]:min-h-11"
                 onClick={() => removeOrphan(id)}
               >

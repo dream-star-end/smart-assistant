@@ -370,16 +370,16 @@ describe('handleDelegateTask model override', () => {
   it('合法 model 传到 getOrCreate 与 submit', async () => {
     const gw = makeGateway(false)
     const r = await call(gw, 'handleDelegateTask', {
-      goal: '测 grok',
+      goal: '测 MiniMax-M4',
       sourceAgent: 'main',
       parentSessionKey: PARENT_KEY,
-      model: 'cursor-grok-4.6-high-fast',
+      model: 'MiniMax-M4',
     })
     assert.equal(r.status, 200)
     assert.equal(r.body.ok, true)
-    assert.equal(gw._created[0].model, 'cursor-grok-4.6-high-fast')
-    assert.equal(gw._created[0].agent.model, 'cursor-grok-4.6-high-fast')
-    assert.equal(gw._submitted[0].model, 'cursor-grok-4.6-high-fast')
+    assert.equal(gw._created[0].model, 'MiniMax-M4')
+    assert.equal(gw._created[0].agent.model, 'MiniMax-M4')
+    assert.equal(gw._submitted[0].model, 'MiniMax-M4')
   })
 
   it('不传 model 时 flag-off 隐式选型真实绑定四大家族模型（旧 GLM 默认回落 deepseek-v4-flash）', async () => {
@@ -424,12 +424,12 @@ describe('handleDelegateTask model override', () => {
 
   it('flag-off explicit known slugs still spawn', async () => {
     assert.doesNotThrow(() => assertKnownExplicitDelegateModel('grok-build'))
-    assert.doesNotThrow(() => assertKnownExplicitDelegateModel('glm-5.3-zai'))
-    assert.doesNotThrow(() => assertKnownExplicitDelegateModel('cursor-grok-4.6-high-fast'))
+    // Use static non-4-family slug `glm-5.3` (`glm-5.3-zai` retired with zai static provider in OCV5-1107 Phase 1).
+    assert.doesNotThrow(() => assertKnownExplicitDelegateModel('glm-5.3'))
+    assert.doesNotThrow(() => assertKnownExplicitDelegateModel('MiniMax-M4'))
     const gw = makeGateway(false)
-    // grok-build is baked-known but HTTP mint of a Grok relay is out of scope
-    // for this stub gateway (503 GROK_ROUTE). Probe CCB/Cursor 4-family slugs here.
-    for (const model of ['deepseek-v4-flash', 'cursor-grok-4.6-high-fast']) {
+    // Probe CCB 4-family slugs here (xai/grok retired in OCV5-1090, replaced by MiniMax-M4).
+    for (const model of ['deepseek-v4-flash', 'MiniMax-M4']) {
       gw._created = undefined
       gw._submitted = undefined
       const r = await call(gw, 'handleDelegateTask', {
@@ -447,7 +447,7 @@ describe('handleDelegateTask model override', () => {
       goal: '测',
       sourceAgent: 'main',
       parentSessionKey: PARENT_KEY,
-      model: 'glm-5.3-zai',
+      model: 'glm-5.3',
     })
     assert.equal(rejected.status, 400)
     assert.equal(rejected.body.code, 'DELEGATE_MODEL_FAMILY_NOT_ALLOWED')
@@ -477,7 +477,7 @@ describe('handleDelegateTask model override', () => {
         const r = await call(
           gw,
           'handleDelegateTask',
-          { goal: 'bad family async flag-off', model: 'glm-5.3-zai', async: true },
+          { goal: 'bad family async flag-off', model: 'glm-5.3', async: true },
           'coding-assistant',
           { [DELEGATE_CONTEXT_HEADER]: token },
         )

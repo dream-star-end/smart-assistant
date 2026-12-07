@@ -96,5 +96,24 @@ class Resources(unittest.TestCase):
         with patch.object(fresh,'state',return_value={'LoadState':'loaded','ActiveState':'active','MemoryMax':'1','TasksMax':'768'}),patch.object(fresh,'systemctl') as ctl:
             with self.assertRaises(RuntimeError):fresh.ensure_slice('codex')
             ctl.assert_not_called()
+    def test_settings_ignores_untraversable_dir_but_fails_closed_on_unreadable_file(self):
+        import stat as _stat
+        class _LockedDirPath:
+            def lstat(self): raise PermissionError(13,'Permission denied')
+            def read_text(self): raise AssertionError('must not read')
+        with patch.object(r,'SETTINGS_PATH',_LockedDirPath()):
+            self.assertEqual(r.settings(),{})
+        if os.geteuid()!=0:
+            locked=Path(self.tmp.name)/'locked';locked.mkdir(mode=0o700);locked.chmod(0o000)
+            try:
+                with patch.object(r,'SETTINGS_PATH',locked/'remote-engine-resources.json'):
+                    self.assertEqual(r.settings(),{})
+            finally:
+                locked.chmod(0o700)
+        class _UnreadableFilePath:
+            def lstat(self): return os.stat_result((_stat.S_IFREG|0o600,1,1,1,0,0,2,0,0,0))
+            def read_text(self): raise PermissionError(13,'Permission denied')
+        with patch.object(r,'SETTINGS_PATH',_UnreadableFilePath()):
+            with self.assertRaises(PermissionError):r.settings()
 
 if __name__=='__main__':unittest.main()

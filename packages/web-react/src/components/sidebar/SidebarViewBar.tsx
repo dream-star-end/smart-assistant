@@ -1,0 +1,178 @@
+import { Archive, ChevronsDownUp, ListChecks, Plus } from "lucide-react";
+import type { ChatProject } from "../../lib/types";
+import { cn } from "../../lib/utils";
+import { IconButton } from "../ui";
+import type { SidebarViewMode } from "./flattenItems";
+
+function SidebarViewBarActions({
+  effectiveViewMode,
+  displayProjects,
+  collapsedProjectIds,
+  onToggleProjectCollapsed,
+  canBatch,
+  multiSelect,
+  onEnterMultiSelect,
+  onCreateProject,
+  onOpenProjectArchive,
+}: {
+  effectiveViewMode: SidebarViewMode;
+  displayProjects: ChatProject[];
+  collapsedProjectIds?: Set<string>;
+  onToggleProjectCollapsed?: (id: string) => void;
+  canBatch: boolean;
+  multiSelect: boolean;
+  onEnterMultiSelect: () => void;
+  onCreateProject?: () => void;
+  onOpenProjectArchive?: () => void;
+}) {
+  const expandedReal = displayProjects.filter((p) => !collapsedProjectIds?.has(p.id));
+  const allCollapsed = expandedReal.length === 0;
+  return (
+    <div className="flex shrink-0 items-center gap-0.5 [@media(hover:none)]:gap-0">
+      {effectiveViewMode === "projects" && onToggleProjectCollapsed && displayProjects.length > 0 && (
+        <IconButton
+          aria-label={allCollapsed ? "展开全部项目" : "折叠全部项目"}
+          title={allCollapsed ? "展开全部项目" : "折叠全部项目"}
+          data-testid="sidebar-toggle-all-projects"
+          variant="muted"
+          size="xs"
+          shape="square"
+          className="oc-btn-tactile rounded-md [@media(hover:none)]:h-10 [@media(hover:none)]:w-8"
+          onClick={() => {
+            const targets = allCollapsed ? displayProjects : expandedReal;
+            for (const p of targets) onToggleProjectCollapsed(p.id);
+          }}
+        >
+          <ChevronsDownUp size={13.5} strokeWidth={1.75} />
+        </IconButton>
+      )}
+      {canBatch && !multiSelect && (
+        <IconButton
+          data-product-control
+          data-sidebar-multiselect
+          aria-label="多选"
+          title="多选（批量归档 / 移动 / 删除）"
+          variant="muted"
+          size="xs"
+          shape="square"
+          className="oc-btn-tactile rounded-md [@media(hover:none)]:h-10 [@media(hover:none)]:w-8"
+          onClick={onEnterMultiSelect}
+        >
+          <ListChecks size={14} strokeWidth={1.65} />
+        </IconButton>
+      )}
+      {onCreateProject && (
+        <IconButton
+          aria-label="新建项目"
+          title="新建项目"
+          variant="muted"
+          size="xs"
+          shape="square"
+          className="oc-btn-tactile rounded-md [@media(hover:none)]:h-10 [@media(hover:none)]:w-8"
+          onClick={onCreateProject}
+        >
+          <Plus size={14} strokeWidth={1.65} />
+        </IconButton>
+      )}
+      {onOpenProjectArchive && (
+        <IconButton
+          aria-label="已归档和最近删除的项目"
+          title="已归档和最近删除的项目"
+          variant="muted"
+          size="xs"
+          shape="square"
+          className="oc-btn-tactile rounded-md [@media(hover:none)]:h-10 [@media(hover:none)]:w-8"
+          onClick={onOpenProjectArchive}
+        >
+          <Archive size={14} strokeWidth={1.65} />
+        </IconButton>
+      )}
+    </div>
+  );
+}
+
+export function SidebarViewBar(props: {
+  effectiveViewMode: SidebarViewMode;
+  onSelectViewMode: (next: SidebarViewMode) => void;
+  displayProjects: ChatProject[];
+  collapsedProjectIds?: Set<string>;
+  onToggleProjectCollapsed?: (id: string) => void;
+  canBatch: boolean;
+  multiSelect: boolean;
+  onEnterMultiSelect: () => void;
+  onCreateProject?: () => void;
+  onOpenProjectArchive?: () => void;
+}) {
+  const { effectiveViewMode, onSelectViewMode } = props;
+  return (
+    <div
+      className="flex min-w-0 shrink-0 items-center justify-between gap-1.5 px-2.5 pb-1 pt-2"
+      data-testid="sidebar-view-bar"
+    >
+      <div
+        role="tablist"
+        aria-label="会话视图切换"
+        className="oc-sb-seg-ctrl inline-flex shrink-0 items-center gap-0.5 rounded-lg p-[2.5px]"
+      >
+        <button
+          type="button"
+          role="tab"
+          data-testid="sidebar-view-recent"
+          aria-selected={effectiveViewMode === "recent"}
+          onClick={() => onSelectViewMode("recent")}
+          className={cn(
+            "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-caption font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-2.5",
+            effectiveViewMode === "recent" && "is-active",
+          )}
+        >
+          最近
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="sidebar-view-projects"
+          aria-selected={effectiveViewMode === "projects"}
+          onClick={() => onSelectViewMode("projects")}
+          className={cn(
+            "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-caption font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-2.5",
+            effectiveViewMode === "projects" && "is-active",
+          )}
+        >
+          项目
+        </button>
+      </div>
+      <SidebarViewBarActions {...props} />
+    </div>
+  );
+}
+
+export function SidebarLoadMoreFooter({
+  loadingMore,
+  loadMoreError,
+  searching,
+  onLoadMore,
+}: {
+  loadingMore?: boolean;
+  loadMoreError?: boolean;
+  searching: boolean;
+  onLoadMore?: () => void;
+}) {
+  if (loadingMore) {
+    return <p className="px-3 pb-2 text-center text-caption text-faint">加载更多…</p>;
+  }
+  if (loadMoreError && onLoadMore && !searching) {
+    // 「加载更早会话」失败不再静默把 hasMore 置 false：给出可重试的出口（S-08）。
+    return (
+      <div className="px-3 pb-2 text-center">
+        <button
+          type="button"
+          onClick={onLoadMore}
+          className="rounded-md px-2 py-1 text-caption font-medium text-danger outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          加载更早会话失败，点击重试
+        </button>
+      </div>
+    );
+  }
+  return null;
+}

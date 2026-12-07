@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -396,5 +396,94 @@ exit 0
       assert.doesNotMatch(logged, /stop --no-block /, `must not drain service after socket fail: ${logged}`);
       assert.doesNotMatch(logged, /restart openclaude-v5-selfhost\.service/, `must not restart master: ${logged}`);
     });
+  });
+});
+describe("post-cutover retention rollback survivor handoff", () => {
+  test("cutover-survivor.sh --disarm-for-rollback refuses armed phase and releases transient units in verifying without writing committed marker", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "v5-surv-rb-handoff-"));
+    try {
+      const state = path.join(dir, "cutover-survivor.state");
+      const committed = path.join(dir, "cutover-survivor.committed");
+      const bin = path.join(dir, "bin");
+      const scLog = path.join(dir, "systemctl.log");
+      mkdirSync(bin, { recursive: true });
+      const fakeSc = path.join(bin, "systemctl");
+      writeFileSync(fakeSc, `#!/usr/bin/env bash\nprintf '%s\n' "$*" >> ${JSON.stringify(scLog)}\nexit 0\n`);
+      chmodSync(fakeSc, 0o755);
+
+      const script = path.join(root, "scripts/v5-selfhost-cutover-survivor.sh");
+      const env = {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        SURVIVOR_STATE: state,
+        SURVIVOR_COMMITTED: committed,
+      };
+
+      // Refuses non-verifying phase (fail-closed)
+      writeFileSync(state, "phase=armed\nexecutor_pid=999999\nbackup_dir=/tmp/b\narmed_at=now\n");
+      const denied = spawnSync("bash", [script, "--disarm-for-rollback"], { env, encoding: "utf8" });
+      assert.notEqual(denied.status, 0, "must refuse --disarm-for-rollback in armed phase");
+      assert.equal(existsSync(committed), false);
+
+      // Succeeds in verifying phase, stops watch/timeout units, and NEVER writes committed marker
+      writeFileSync(state, "phase=verifying\nexecutor_pid=999999\nbackup_dir=/tmp/b\narmed_at=now\n");
+      const ok = spawnSync("bash", [script, "--disarm-for-rollback"], { env, encoding: "utf8" });
+      assert.equal(ok.status, 0, `expected 0, got ${ok.status}: ${ok.stderr}`);
+      assert.equal(existsSync(committed), false, "--disarm-for-rollback must NOT write committed marker");
+      const calls = readFileSync(scLog, "utf8");
+      assert.match(calls, /stop openclaude-v5-selfhost-cutover-watch\.service/);
+      assert.match(calls, /stop openclaude-v5-selfhost-cutover-timeout\.timer/);
+      assert.match(calls, /reset-failed openclaude-v5-selfhost-cutover-watch\.service/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("v5_selfhost_post_cutover_retention_gate releases parent survivor before triggering official rollback", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "v5-ret-handoff-order-"));
+    try {
+      const trace = path.join(dir, "trace.log");
+      const runner = path.join(dir, "run-retention.sh");
+      const fakeSurv = path.join(dir, "fake-survivor.sh");
+      const state = path.join(dir, "survivor.state");
+      const committed = path.join(dir, "survivor.committed");
+
+      writeFileSync(runner, "#!/usr/bin/env bash\nexit 1\n");
+      chmodSync(runner, 0o755);
+      writeFileSync(
+        fakeSurv,
+        `#!/usr/bin/env bash\nprintf 'survivor:%s\n' "$*" >> ${JSON.stringify(trace)}\nexit 0\n`,
+      );
+      chmodSync(fakeSurv, 0o755);
+      writeFileSync(state, "phase=verifying\n");
+
+      const tg = path.join(root, "scripts/lib/v5-selfhost-train-guards.sh");
+      const run = spawnSync(
+        "bash",
+        [
+          "-c",
+          [
+            `source ${JSON.stringify(tg)}`,
+            "CUTOVER_SURVIVOR_ARMED=1",
+            `SURVIVOR_STATE=${JSON.stringify(state)}`,
+            `SURVIVOR_COMMITTED=${JSON.stringify(committed)}`,
+            `OC_V5_RETENTION_RUNNER=${JSON.stringify(runner)}`,
+            "OC_V5_RETENTION_SETTLE_SEC=0",
+            "OC_V5_RETENTION_HEALTHZ_ATTEMPTS=1",
+            `OC_V5_RETENTION_ROLLBACK_CMD=${JSON.stringify(`printf 'rollback\\n' >> ${trace}; exit 1`)}`,
+            `cutover_survivor_script() { printf '%s\\n' ${JSON.stringify(fakeSurv)}; }`,
+            `curl() { printf '200'; }`,
+            "v5_selfhost_notify_governor_breaker() { :; }",
+            "v5_selfhost_post_cutover_retention_gate /tmp/rel-new 1111111111111111111111111111111111111111 || true",
+          ].join("\n"),
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(run.status, 0, run.stderr);
+      const events = readFileSync(trace, "utf8").trim().split("\n");
+      assert.deepEqual(events, ["survivor:--disarm-for-rollback", "rollback"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

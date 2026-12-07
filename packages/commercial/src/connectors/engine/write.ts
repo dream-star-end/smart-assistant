@@ -27,7 +27,11 @@ import {
 } from '../ledger.js'
 import { canonicalSha256Hex } from '../spec/canonical.js'
 import type { ExecActionT } from '../spec/types.js'
-import { decryptBagFromRow, getDeclarativeConnection } from './binding.js'
+import {
+  decryptBagFromRow,
+  getDeclarativeConnection,
+  markDeclarativeConnectionHealth,
+} from './binding.js'
 import { type EngineHttpDeps, engineHttpRequest } from './driver.js'
 import { loadContractForConnection, soleApiOrigin } from './execute.js'
 import { validateDeclarativeParams } from './params.js'
@@ -196,12 +200,29 @@ export async function executeDeclarativeWrite(
       },
       pool,
     )
+    await markDeclarativeConnectionHealth(
+      row.id,
+      row.user_id,
+      { status: 'active', lastErrorCode: null, verified: true },
+      pool,
+    ).catch(() => {})
     return { kind: 'ok', result }
   } catch (e) {
     // maybeDelivered(5xx / 建连后断)→ unknown(绝不盲重试);其余 → failed。
     const status = writeFinalizeStatus(e)
     const code = e instanceof ConnectorError ? e.code : 'INTERNAL'
     await finalizeExecute({ id: input.confirmId, status, errorCode: code }, pool)
+    if (
+      e instanceof ConnectorError &&
+      (e.code === 'UPSTREAM_AUTH_FAILED' || e.code === 'RELINK_REQUIRED')
+    ) {
+      await markDeclarativeConnectionHealth(
+        row.id,
+        row.user_id,
+        { status: 'error', lastErrorCode: e.code, verified: false },
+        pool,
+      ).catch(() => {})
+    }
     throw e
   }
 }

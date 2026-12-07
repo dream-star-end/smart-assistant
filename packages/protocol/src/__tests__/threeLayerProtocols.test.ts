@@ -337,6 +337,11 @@ test('inference-pool: resolveLogicalModelId maps -remote legacy alias to pin_rem
     poolPreference: 'auto',
     isLegacyRemoteAlias: false,
   })
+  assert.deepEqual(resolveLogicalModelId('MiniMax-M4'), {
+    logicalModel: 'MiniMax-M4',
+    poolPreference: 'auto',
+    isLegacyRemoteAlias: false,
+  })
   assert.throws(() => resolveLogicalModelId(''), /INFERENCE_MODEL_ID_INVALID/)
   assert.throws(() => resolveLogicalModelId('-remote'), /INFERENCE_MODEL_ID_INVALID/)
 })

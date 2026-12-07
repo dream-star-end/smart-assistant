@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import type { TodoItem } from "./PinnedTaskTracker";
 import {
   deriveActivePlanStep,
+  formatActivityDisplay,
   splitElapsedSeconds,
   stripElapsedSeconds,
   TurnActivity,
@@ -73,13 +74,21 @@ describe("TurnActivity（激活 computeTypingLabel 死代码：阶段反馈接�
     expect(text).not.toContain("1943s");
   });
 
-  test("engine_starting → 正在准备中(不暴露启动引擎，不误标思考中)", () => {
-    renderTA({ startedAt: Date.now() - 8000, turnStatus: "engine_starting" });
-    const text = screen.getByLabelText("生成中").textContent ?? "";
-    expect(text).toContain("正在准备中");
-    expect(text).toContain("8s");
-    expect(text).not.toContain("启动引擎");
-    expect(text).not.toContain("思考中");
+  test("engine_starting → 正在准备 + 细线呼吸光环 + 流光（去冗余前缀/括号/省略号，不暴露启动引擎）", () => {
+    renderTA({ startedAt: Date.now() - 8000, agentName: "全能助手", turnStatus: "engine_starting" });
+    const row = screen.getByLabelText("生成中");
+    const phase = row.querySelector("[data-activity-phase]");
+    const elapsed = row.querySelector("[data-elapsed]");
+    expect(phase?.textContent).toBe("正在准备");
+    expect(phase?.className).toContain("oc-live-status-shine");
+    expect(elapsed?.textContent).toContain("8s");
+    expect(elapsed?.textContent).not.toContain("(");
+    expect(row.textContent ?? "").not.toContain("全能助手");
+    expect(row.textContent ?? "").not.toContain("…");
+    expect(row.textContent ?? "").not.toContain("启动引擎");
+    expect(row.textContent ?? "").not.toContain("思考中");
+    expect(screen.getByTestId("activity-ring")).toHaveAttribute("data-state", "running");
+    expect(row.querySelector("[data-solar-shell='running']")).not.toBeNull();
   });
 
   test("模型思考中(working detail=thinking)→ 深度思考中;结束后不回落「执行操作」", () => {
@@ -126,16 +135,19 @@ describe("TurnActivity（激活 computeTypingLabel 死代码：阶段反馈接�
     expect(text).not.toContain("过程可能未同步");
   });
 
-  test("engine_resuming → 正在准备中(长等待也不升级成深度思考)", () => {
+  test("engine_resuming → 正在准备(长等待也不升级成深度思考)", () => {
     renderTA({ startedAt: Date.now() - 35_000, turnStatus: "engine_resuming" });
     const text = screen.getByLabelText("生成中").textContent ?? "";
-    expect(text).toContain("正在准备中");
+    expect(text).toContain("正在准备");
     expect(text).not.toContain("深度思考");
   });
 
-  test("waiting_for_user → 不再显示模型卡住", () => {
+  test("waiting_for_user → 静态等待指示，不流光，不再显示模型卡住", () => {
     renderTA({ startedAt: Date.now() - 20 * 60_000, turnStatus: "waiting_for_user" });
-    expect(screen.getByText("等待你确认后继续")).toBeTruthy();
+    const phase = screen.getByText("等待你确认后继续");
+    expect(phase).toBeTruthy();
+    expect(phase.className).not.toContain("oc-live-status-shine");
+    expect(screen.getByTestId("activity-ring")).toHaveAttribute("data-state", "waiting");
   });
 
   // W3:仍是唯一一处自动重试提示、不用警示色;没有服务端进度时不写次数,兼容常量 max 不当作 N 显示。
@@ -270,15 +282,45 @@ describe("TurnActivity 读屏播报只跟阶段文案(M-04)", () => {
     expect(splitElapsedSeconds("主助手 思考中")).toEqual([{ text: "主助手 思考中", elapsed: false }]);
   });
 
-  test("秒数段对读屏 aria-hidden,可见文案逐字不变", () => {
+  test("formatActivityDisplay：剥离冗余助手前缀与括号，保留团队队长前缀与补充说明", () => {
+    expect(formatActivityDisplay("全能助手 正在准备中 (6s)…", "全能助手", "engine-starting")).toEqual({
+      primary: "正在准备",
+      elapsed: "6s",
+      tail: null,
+    });
+    expect(formatActivityDisplay("全能助手 正在准备中…", "全能助手", "engine-starting")).toEqual({
+      primary: "正在准备",
+      elapsed: null,
+      tail: null,
+    });
+    expect(
+      formatActivityDisplay(
+        "助手 深度思考中 (40s) · 复杂问题可能需要一两分钟,可随时停止",
+        "助手",
+        "long-thinking",
+      ),
+    ).toEqual({
+      primary: "深度思考中",
+      elapsed: "40s",
+      tail: "· 复杂问题可能需要一两分钟,可随时停止",
+    });
+    expect(formatActivityDisplay("队长正在执行:修复计划卡 (8s)", "助手", "")).toEqual({
+      primary: "队长正在执行:修复计划卡",
+      elapsed: "8s",
+      tail: null,
+    });
+  });
+
+  test("秒数段对读屏 aria-hidden，计时以等宽无括号形式展示", () => {
     renderTA({ startedAt: Date.now() - 10_000 });
     const row = screen.getByLabelText("生成中");
     expect(row).toHaveAttribute("aria-live", "polite");
-    expect(row.textContent).toContain("思考中 (10s)");
+    expect(row.querySelector("[data-activity-phase]")?.textContent).toBe("思考中");
     const hidden = row.querySelector("[data-elapsed]");
     expect(hidden).not.toBeNull();
     expect(hidden).toHaveAttribute("aria-hidden", "true");
-    expect(hidden?.textContent).toBe(" (10s)");
+    expect(hidden?.textContent).toContain("10s");
+    expect(hidden?.textContent).not.toContain("(");
   });
 
   test("每秒 tick 只改秒数 span 的文本节点,阶段文案的文本节点保持同一引用", () => {
@@ -287,21 +329,18 @@ describe("TurnActivity 读屏播报只跟阶段文案(M-04)", () => {
     const startedAt = Date.now() - 10_000;
     renderTA({ startedAt, lastFrameAt: Date.now() });
     const row = screen.getByLabelText("生成中");
-    const phaseNode = Array.from(row.querySelector(".break-words")!.childNodes).find(
-      (node) => node.nodeType === Node.TEXT_NODE,
-    );
-    expect(phaseNode?.textContent).toBe("助手 思考中");
+    const phaseEl = row.querySelector("[data-activity-phase]")!;
+    const phaseNode = Array.from(phaseEl.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
+    expect(phaseNode?.textContent).toBe("思考中");
     const secondsBefore = row.querySelector("[data-elapsed]")?.textContent;
 
     act(() => {
       vi.advanceTimersByTime(3_000);
     });
-    const phaseNodeAfter = Array.from(row.querySelector(".break-words")!.childNodes).find(
-      (node) => node.nodeType === Node.TEXT_NODE,
-    );
+    const phaseNodeAfter = Array.from(phaseEl.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
     // 阶段未变:文本节点未被替换、内容未变(live region 无可播报的变更)。
     expect(phaseNodeAfter).toBe(phaseNode);
-    expect(phaseNodeAfter?.textContent).toBe("助手 思考中");
+    expect(phaseNodeAfter?.textContent).toBe("思考中");
     // 秒数确实在跳,只是跳在 aria-hidden 里。
     expect(row.querySelector("[data-elapsed]")?.textContent).not.toBe(secondsBefore);
   });

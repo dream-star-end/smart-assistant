@@ -91,25 +91,28 @@ export function MusicPage(props: {
               配乐
             </h2>
             <div className="st-seg st-music-tabs" role="tablist" aria-label="音乐来源">
-              {tabs.map(([id, label, Icon, src]) => (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={!showEditor && tab === id}
-                  className={!showEditor && tab === id ? 'on' : ''}
-                  onClick={() => {
-                    setTab(id)
-                    setEditing(false)
-                  }}
-                >
-                  <Icon aria-hidden="true" />
-                  {label}
-                  {id === 'ai' && src?.state !== 'ready' ? (
-                    <span className="st-chip st-tab-off">未配置</span>
-                  ) : null}
-                </button>
-              ))}
+              {tabs.map(([id, label, Icon, src]) => {
+                const unconfigured = id === 'ai' && src?.state !== 'ready'
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={!showEditor && tab === id}
+                    aria-label={unconfigured ? `${label}（未配置）` : undefined}
+                    title={unconfigured ? `${label}（未配置）` : label}
+                    className={`min-w-0 overflow-hidden${!showEditor && tab === id ? ' on' : ''}`}
+                    onClick={() => {
+                      setTab(id)
+                      setEditing(false)
+                    }}
+                  >
+                    <Icon aria-hidden="true" className="shrink-0" />
+                    <span className="st-music-tab-label min-w-0 truncate">{label}</span>
+                    {unconfigured ? <span className="st-chip st-tab-off shrink-0">未配置</span> : null}
+                  </button>
+                )
+              })}
             </div>
             <span style={{ flex: 1 }} />
             {pending ? (

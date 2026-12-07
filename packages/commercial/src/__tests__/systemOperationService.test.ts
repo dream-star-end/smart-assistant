@@ -95,3 +95,31 @@ test('draining stops new approvals and waits for the existing business execution
   release(); await work; await drain
   assert.equal(drained, true)
 })
+test('applyDirect executes only server-evaluated low-risk operations, replays idempotently, and rejects medium/high fail-closed', async t => {
+  const fLow = fixture(t, { riskTier: 'low' })
+  const key = randomUUID()
+  const applied = await fLow.service.applyDirect(actor, 'fixture.change', { amount: 2 }, key)
+  assert.equal(applied.state, 'succeeded')
+  assert.equal(fLow.amount(), 200)
+  const replayed = await fLow.service.applyDirect(actor, 'fixture.change', { amount: 2 }, key)
+  assert.equal(replayed.id, applied.id)
+  assert.equal(fLow.amount(), 200)
+
+  const fDefault = fixture(t) // defaults to medium
+  await assert.rejects(fDefault.service.applyDirect(actor, 'fixture.change', { amount: 1 }, randomUUID()), e => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED')
+  assert.equal(fDefault.amount(), 0)
+
+  const fHigh = fixture(t, { riskTier: 'high' })
+  await assert.rejects(fHigh.service.applyDirect(actor, 'fixture.change', { amount: 1 }, randomUUID()), e => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED')
+  assert.equal(fHigh.amount(), 0)
+
+  const fDynamic = fixture(t, {
+    riskTier: 'low',
+    resolveRiskTier: (_actor, args) => ((args as { amount: number }).amount <= 100 ? 'low' : 'medium'),
+  })
+  const ok = await fDynamic.service.applyDirect(actor, 'fixture.change', { amount: 1 }, randomUUID())
+  assert.equal(ok.state, 'succeeded')
+  assert.equal(fDynamic.amount(), 100)
+  await assert.rejects(fDynamic.service.applyDirect(actor, 'fixture.change', { amount: 2 }, randomUUID()), e => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED')
+  assert.equal(fDynamic.amount(), 100)
+})

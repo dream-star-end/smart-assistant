@@ -396,4 +396,51 @@ describe('v5-governance-cockpit-digest', () => {
       rmSync(tmp, { recursive: true, force: true })
     }
   })
+
+  test('M8: reads dead-code-weekly.json when present and degrades gracefully to N/A when absent', async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'cockpit-deadcode-'))
+    try {
+      const seDir = path.join(tmp, 'selfevolve')
+      mkdirSync(seDir, { recursive: true })
+      writeFileSync(
+        path.join(seDir, 'dead-code-weekly.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          generatedAt: '2026-12-06T12:00:00Z',
+          summary: {
+            scannedFiles: 3000,
+            entrypointFiles: 150,
+            totalExports: 1000,
+            unusedExportCount: 250,
+            orphanFileCount: 12,
+          },
+        }),
+      )
+      const opts = parseCockpitArgs([
+        '--offline',
+        '--date',
+        '2026-12-06',
+        '--selfevolve-report-dir',
+        seDir,
+      ])
+      const digest = await buildGovernanceCockpitDigest(opts)
+      assert.equal(digest.gauges.structureAndRework.deadCodeWeekly.orphanFileCount, 12)
+      assert.equal(digest.gauges.structureAndRework.deadCodeWeekly.unusedExportCount, 250)
+      assert.equal(digest.gauges.structureAndRework.deadCodeWeekly.unusedExportRatio, 0.25)
+      const md = renderCockpitMarkdown(digest)
+      assert.ok(md.includes('周度死代码巡检：孤儿文件 12，未使用导出 250/1000 (25.0%)'))
+
+      const optsMissing = parseCockpitArgs([
+        '--offline',
+        '--date',
+        '2026-12-06',
+        '--dead-code-json',
+        path.join(tmp, 'does-not-exist.json'),
+      ])
+      const digestMissing = await buildGovernanceCockpitDigest(optsMissing)
+      assert.equal(digestMissing.gauges.structureAndRework.deadCodeWeekly.orphanFileCount, 'N/A')
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
 })

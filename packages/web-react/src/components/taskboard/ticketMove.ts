@@ -39,23 +39,57 @@ export function formatMoveSuccess(
   return name ? `已${move.label}到「${name}」站` : `已${move.label}`
 }
 
+export interface ConfirmSkipStageInfo {
+  name: string
+  kind?: string
+  requireHumanAck?: boolean
+}
+
+export function isHumanReviewSkipStage(stage: ConfirmSkipStageInfo): boolean {
+  return (
+    stage.kind === 'human' ||
+    stage.requireHumanAck === true ||
+    /自验|审查|复核|审核|确认|review|audit/i.test(stage.name)
+  )
+}
+
 export function formatConfirmSkipMessage(detail: {
-  skippedStages?: Array<{ name: string }>
-  abandonedStage?: { name: string } | null
-}): { title: string; body: string } {
+  skippedStages?: ConfirmSkipStageInfo[]
+  humanReviewSkippedStages?: ConfirmSkipStageInfo[]
+  abandonedStage?: ConfirmSkipStageInfo | null
+}): { title: string; body: string; hasHumanReview: boolean } {
   const abandoned = detail.abandonedStage?.name
-  const skipped = (detail.skippedStages ?? []).map((s) => s.name)
+  const skippedList = detail.skippedStages ?? []
+  const explicitHumanReview = detail.humanReviewSkippedStages ?? []
+  const humanReviewNames = Array.from(
+    new Set([
+      ...explicitHumanReview.map((s) => s.name),
+      ...skippedList.filter(isHumanReviewSkipStage).map((s) => s.name),
+    ]),
+  ).filter(Boolean)
+  const hasHumanReview = humanReviewNames.length > 0
+  const skipped = skippedList.map((s) => s.name).filter(Boolean)
   const lines: string[] = []
   if (abandoned) {
     lines.push(`「${abandoned}」站的工作将被视为不需要。`)
   }
-  if (skipped.length) {
-    lines.push(`将跳过：${skipped.map((n) => `「${n}」`).join('、')}。`)
+  if (hasHumanReview) {
+    lines.push(
+      `将跳过人工审核/确认阶段：${humanReviewNames.map((n) => `「${n}」`).join('、')}，确认继续？`,
+    )
+  }
+  const otherSkipped = skipped.filter((n) => !humanReviewNames.includes(n))
+  if (otherSkipped.length) {
+    lines.push(`将跳过：${otherSkipped.map((n) => `「${n}」`).join('、')}。`)
   }
   if (!lines.length) {
     lines.push('这次移动会跳过中间站，需要确认后再继续。')
   }
-  return { title: '确认跳过阶段？', body: lines.join('\n') }
+  return {
+    title: hasHumanReview ? '确认跳过人工审核阶段？' : '确认跳过阶段？',
+    body: lines.join('\n'),
+    hasHumanReview,
+  }
 }
 
 export function formatBlockersMessage(

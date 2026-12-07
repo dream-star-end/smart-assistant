@@ -35,24 +35,30 @@ function session(id: string, over: Partial<Session> = {}): Session {
 const sessions = [session("s1"), session("s2"), session("s3")];
 
 /** 模拟 App 一次重渲：所有回调和 isSending 都是新闭包，socketVersion 前进。 */
-function frame(version: number, sending: ReadonlySet<string> = new Set(), extra: Partial<SidebarProps> = {}) {
+function frame(
+  version: number,
+  sending: ReadonlySet<string> = new Set(),
+  extra: Partial<SidebarProps["sessionActions"]> = {},
+) {
   return (
     <Sidebar
-      sessions={sessions}
-      user={user}
-      activeId="s1"
-      onSelect={() => {}}
-      onNew={() => {}}
-      onRename={() => {}}
-      onDelete={() => {}}
-      onTogglePin={() => {}}
-      onArchive={() => {}}
-      onMarkRead={() => {}}
-      isSending={(id) => sending.has(id)}
-      liveTerminal={() => undefined}
-      socketVersion={version}
-      virtualizeThreshold={1000}
-      {...extra}
+      sessionData={{ sessions, activeId: "s1", virtualizeThreshold: 1000 }}
+      sessionActions={{
+        onSelect: () => {},
+        onNew: () => {},
+        onRename: () => {},
+        onDelete: () => {},
+        onTogglePin: () => {},
+        onArchive: () => {},
+        onMarkRead: () => {},
+        ...extra,
+      }}
+      liveStatus={{
+        isSending: (id) => sending.has(id),
+        liveTerminal: () => undefined,
+        socketVersion: version,
+      }}
+      account={{ user }}
     />
   );
 }
@@ -80,6 +86,7 @@ describe("Sidebar 渲染预算 (#1240)", () => {
     vi.useFakeTimers();
     const search = vi.fn(async (_q: string, _signal: AbortSignal) => [] as never[]);
     const { rerender } = render(frame(1, new Set(), { onSearchMessages: search }));
+    fireEvent.click(screen.getByTestId("sidebar-search-toggle"));
     fireEvent.change(screen.getByPlaceholderText("搜索标题或消息"), { target: { value: "京都" } });
     // 流式回合：每 50ms 一帧，每帧都是新的 onSearchMessages 闭包。
     for (let v = 2; v <= 12; v++) {

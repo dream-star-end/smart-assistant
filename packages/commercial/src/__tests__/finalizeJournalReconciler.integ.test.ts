@@ -15,9 +15,14 @@ import { after, before, beforeEach, describe, test } from 'node:test'
 import {
   DEFAULT_DURABLE_WAIVER_AGE_MS,
   gcFinalizeJournal,
+  reconcileDrainedCodexJournal,
   reconcileStuckFinalizeJournal,
   scanStuckDurableFinalizing,
 } from '../billing/finalizeJournalReconciler.js'
+import {
+  productFrictionEventKey,
+  recordProductFrictionEvent,
+} from '../productFriction/events.js'
 import {
   DURABLE_CODEX_RECOVERY_VERSION,
   permanentCodexWaiverReason,
@@ -100,7 +105,7 @@ after(async () => {
 beforeEach(async () => {
   if (!pgAvailable) return
   await query(
-    'TRUNCATE TABLE request_finalize_journal, usage_records, credit_ledger, users, turn_dispatches RESTART IDENTITY CASCADE',
+    'TRUNCATE TABLE request_finalize_journal, usage_records, credit_ledger, users, turn_dispatches, client_sessions, client_session_turn_tapes, turn_tape_settlement_jobs, product_friction_events RESTART IDENTITY CASCADE',
   )
 })
 
@@ -619,5 +624,386 @@ describe('scanStuckDurableFinalizing (integ)', () => {
     await insertJournal('s3', u, { state: 'finalizing', ageMs: AGED_MS + 2000, durable: true })
     const rows = await scanStuckDurableFinalizing(ALERT_AGE_MS, 2)
     assert.equal(rows.length, 2)
+  })
+})
+
+describe('OCV5-926: terminal no-billing durable Codex journal reconciliation (integ)', () => {
+  async function insertSessionAndTape(opts: {
+    userId: bigint
+    sessionId: string
+    dispatchId: string
+    tapeId: string
+    turnKey: string
+    status?: 'completed' | 'interrupted' | 'crashed'
+    finalized?: boolean
+    engineBillings?: unknown[]
+    usage?: Record<string, unknown> | null
+    attemptNo?: number
+  }): Promise<void> {
+    const nowMs = Date.now()
+    const userKey = `c:${opts.userId.toString()}`
+    await query(
+      `INSERT INTO client_sessions(id, user_id, created_at, last_at, updated_at)
+       VALUES ($1, $2, $3, $3, $3)
+       ON CONFLICT (id) DO NOTHING`,
+      [opts.sessionId, userKey, String(nowMs)],
+    )
+    await query(
+      `INSERT INTO client_session_turn_tapes(
+         session_id, user_id, tape_id, agent_id, turn_index, status, turn_key,
+         tape_sha256, total_bytes, part_count, created_at, finalized_at,
+         engine_billings, usage, dispatch_id, attempt_no)
+       VALUES ($1, $2, $3, 'main', 1, $4, $5, $6, 128, 1, $7, $8, $9::jsonb, $10::jsonb, $11::uuid, $12)`,
+      [
+        opts.sessionId,
+        userKey,
+        opts.tapeId,
+        opts.status ?? 'interrupted',
+        opts.turnKey,
+        'a'.repeat(64),
+        String(nowMs),
+        opts.finalized === false ? null : String(nowMs),
+        JSON.stringify(opts.engineBillings ?? []),
+        opts.usage === undefined
+          ? JSON.stringify({
+              turn: 1,
+              model: 'gpt-6-luna',
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              cacheCreationTokens: 0,
+            })
+          : opts.usage === null
+            ? null
+            : JSON.stringify(opts.usage),
+        opts.dispatchId,
+        opts.attemptNo ?? 1,
+      ],
+    )
+  }
+
+  async function insertDispatch(opts: {
+    dispatchId: string
+    userId: bigint
+    sessionId: string
+    clientMessageId: string
+    requestId: string
+    status: 'admitted' | 'accepted' | 'rejecting' | 'terminal'
+    outcome?: 'completed' | 'interrupted' | 'crashed' | 'executed_error' | 'not_accepted' | null
+    failureCode?: string | null
+    terminalAgeMs?: number
+  }): Promise<void> {
+    await query(
+      `INSERT INTO turn_dispatches(
+         dispatch_id, user_id, session_id, client_message_id, agent_id, model,
+         request_hash, billing_request_id, attempt_no, status, outcome, failure_code,
+         admitted_at, accepted_at, terminal_at)
+       VALUES (
+         $1::uuid, $2, $3, $4, 'main', 'gpt-6-luna',
+         $5, $6, 1, $7, $8, $9,
+         NOW() - INTERVAL '2 minutes',
+         NOW() - INTERVAL '2 minutes',
+         CASE WHEN $7 = 'terminal'
+              THEN NOW() - ($10::bigint * INTERVAL '1 millisecond')
+              ELSE NULL END
+       )`,
+      [
+        opts.dispatchId,
+        opts.userId.toString(),
+        opts.sessionId,
+        opts.clientMessageId,
+        'b'.repeat(64),
+        opts.requestId,
+        opts.status,
+        opts.outcome ?? null,
+        opts.failureCode ?? null,
+        String(opts.terminalAgeMs ?? 120_000),
+      ],
+    )
+  }
+
+  test('Link A (reconcileDrainedCodexJournal): USER_CANCELLED + finalized empty-billing tape → atomic aborted(USER_CANCELLED, 0)', async (t) => {
+    if (skipIfNoPg(t)) return
+    const u = await createUser('ocv5-926-drain-abort@t.co')
+    const reqId = '11111111111111111111111111111111'
+    const dispatchId = '10000000-0000-4000-8000-000000000001'
+    await insertDispatch({
+      dispatchId,
+      userId: u,
+      sessionId: 'sess-cancel-1',
+      clientMessageId: 'cm-cancel-1',
+      requestId: reqId,
+      status: 'terminal',
+      outcome: 'interrupted',
+      failureCode: 'USER_CANCELLED',
+      terminalAgeMs: 5_000,
+    })
+    await insertSessionAndTape({
+      userId: u,
+      sessionId: 'sess-cancel-1',
+      dispatchId,
+      tapeId: 'tape-cancel-1',
+      turnKey: '1'.repeat(64),
+    })
+    await insertJournal(reqId, u, { state: 'inflight', ageMs: 6_000, durable: true, dispatchId })
+
+    const outcome = await reconcileDrainedCodexJournal(getPool(), {
+      requestId: reqId,
+      userId: u,
+      dispatchId,
+      attemptNo: 1,
+    })
+    assert.deepEqual(outcome, { kind: 'aborted', failureCode: 'USER_CANCELLED' })
+    const j = await getJournal(reqId)
+    assert.equal(j?.state, 'aborted')
+    assert.equal(j?.failure_code, 'USER_CANCELLED')
+    assert.equal(j?.final_credits, '0')
+    assert.equal(j?.error_msg, permanentCodexWaiverReason('user_cancelled_ws_detached'))
+  })
+
+  test('Link A CAS guards: never aborts when usage/committed/finalizing/engine_billings/nonzero-tokens/settlement-job/running/remoteNative', async (t) => {
+    if (skipIfNoPg(t)) return
+    const u = await createUser('ocv5-926-guards@t.co')
+
+    // 1) Has usage_records → already_committed, journal NOT aborted
+    const reqUsage = '21111111111111111111111111111111'
+    const dispUsage = '20000000-0000-4000-8000-000000000001'
+    await insertDispatch({
+      dispatchId: dispUsage, userId: u, sessionId: 's-g1', clientMessageId: 'cm-g1',
+      requestId: reqUsage, status: 'terminal', outcome: 'interrupted', failureCode: 'USER_CANCELLED',
+    })
+    await insertSessionAndTape({
+      userId: u, sessionId: 's-g1', dispatchId: dispUsage, tapeId: 't-g1', turnKey: '2'.repeat(64),
+    })
+    await insertUsage(u, reqUsage, { cost: 15n })
+    await insertJournal(reqUsage, u, { state: 'inflight', durable: true, dispatchId: dispUsage })
+    assert.deepEqual(
+      await reconcileDrainedCodexJournal(getPool(), { requestId: reqUsage, userId: u, dispatchId: dispUsage }),
+      { kind: 'already_committed' },
+    )
+    assert.equal((await getJournal(reqUsage))?.state, 'inflight')
+
+    // 2) Already committed → already_committed
+    const reqComm = '22222222222222222222222222222222'
+    const dispComm = '20000000-0000-4000-8000-000000000002'
+    await insertJournal(reqComm, u, { state: 'committed', durable: true, dispatchId: dispComm })
+    assert.deepEqual(
+      await reconcileDrainedCodexJournal(getPool(), { requestId: reqComm, userId: u, dispatchId: dispComm }),
+      { kind: 'already_committed' },
+    )
+    assert.equal((await getJournal(reqComm))?.state, 'committed')
+
+    // 3) Finalizing → still_inflight (never cross settlement fence)
+    const reqFin = '23333333333333333333333333333333'
+    const dispFin = '20000000-0000-4000-8000-000000000003'
+    await insertDispatch({
+      dispatchId: dispFin, userId: u, sessionId: 's-g3', clientMessageId: 'cm-g3',
+      requestId: reqFin, status: 'terminal', outcome: 'interrupted', failureCode: 'USER_CANCELLED',
+    })
+    await insertSessionAndTape({
+      userId: u, sessionId: 's-g3', dispatchId: dispFin, tapeId: 't-g3', turnKey: '3'.repeat(64),
+    })
+    await insertJournal(reqFin, u, {
+      state: 'finalizing', durable: true, dispatchId: dispFin, settlementClaimId: 'claim-1',
+    })
+    assert.deepEqual(
+      await reconcileDrainedCodexJournal(getPool(), { requestId: reqFin, userId: u, dispatchId: dispFin }),
+      { kind: 'still_inflight' },
+    )
+    assert.equal((await getJournal(reqFin))?.state, 'finalizing')
+
+    // 4) Non-empty engine_billings → still_inflight
+    const reqEb = '24444444444444444444444444444444'
+    const dispEb = '20000000-0000-4000-8000-000000000004'
+    await insertDispatch({
+      dispatchId: dispEb, userId: u, sessionId: 's-g4', clientMessageId: 'cm-g4',
+      requestId: reqEb, status: 'terminal', outcome: 'interrupted', failureCode: 'USER_CANCELLED',
+    })
+    await insertSessionAndTape({
+      userId: u, sessionId: 's-g4', dispatchId: dispEb, tapeId: 't-g4', turnKey: '4'.repeat(64),
+      engineBillings: [{ requestId: reqEb, status: 'error' }],
+    })
+    await insertJournal(reqEb, u, { state: 'inflight', durable: true, dispatchId: dispEb })
+    assert.deepEqual(
+      await reconcileDrainedCodexJournal(getPool(), { requestId: reqEb, userId: u, dispatchId: dispEb }),
+      { kind: 'still_inflight' },
+    )
+    assert.equal((await getJournal(reqEb))?.state, 'inflight')
+
+    // 5) Non-zero token usage on tape even with empty engine_billings → still_inflight
+    const reqTok = '25555555555555555555555555555555'
+    const dispTok = '20000000-0000-4000-8000-000000000005'
+    await insertDispatch({
+      dispatchId: dispTok, userId: u, sessionId: 's-g5', clientMessageId: 'cm-g5',
+      requestId: reqTok, status: 'terminal', outcome: 'interrupted', failureCode: 'USER_CANCELLED',
+    })
+    await insertSessionAndTape({
+      userId: u, sessionId: 's-g5', dispatchId: dispTok, tapeId: 't-g5', turnKey: '5'.repeat(64),
+      usage: { inputTokens: 120, outputTokens: 42, cacheReadTokens: 0, cacheCreationTokens: 0 },
+    })
+    await insertJournal(reqTok, u, { state: 'inflight', durable: true, dispatchId: dispTok })
+    assert.deepEqual(
+      await reconcileDrainedCodexJournal(getPool(), { requestId: reqTok, userId: u, dispatchId: dispTok }),
+      { kind: 'still_inflight' },
+    )
+    assert.equal((await getJournal(reqTok))?.state, 'inflight')
+
+    // 6) Active turn_tape_settlement_jobs row → still_inflight
+    const reqJob = '26666666666666666666666666666666'
+    const dispJob = '20000000-0000-4000-8000-000000000006'
+    await insertDispatch({
+      dispatchId: dispJob, userId: u, sessionId: 's-g6', clientMessageId: 'cm-g6',
+      requestId: reqJob, status: 'terminal', outcome: 'interrupted', failureCode: 'USER_CANCELLED',
+    })
+    await insertSessionAndTape({
+      userId: u, sessionId: 's-g6', dispatchId: dispJob, tapeId: 't-g6', turnKey: '6'.repeat(64),
+    })
+    await query(
+      `INSERT INTO turn_tape_settlement_jobs(session_id, user_id, tape_id, dispatch_id, kind, request_id)
+       VALUES ('s-g6', $1, 't-g6', $2::uuid, 'billing', $3)`,
+      [`c:${u.toString()}`, dispJob, reqJob],
+    )
+    await insertJournal(reqJob, u, { state: 'inflight', durable: true, dispatchId: dispJob })
+    assert.deepEqual(
+      await reconcileDrainedCodexJournal(getPool(), { requestId: reqJob, userId: u, dispatchId: dispJob }),
+      { kind: 'still_inflight' },
+    )
+    assert.equal((await getJournal(reqJob))?.state, 'inflight')
+
+    // 7) Running turn (accepted, not terminal) → still_inflight
+    const reqRun = '27777777777777777777777777777777'
+    const dispRun = '20000000-0000-4000-8000-000000000007'
+    await insertDispatch({
+      dispatchId: dispRun, userId: u, sessionId: 's-g7', clientMessageId: 'cm-g7',
+      requestId: reqRun, status: 'accepted',
+    })
+    await insertJournal(reqRun, u, { state: 'inflight', durable: true, dispatchId: dispRun })
+    assert.deepEqual(
+      await reconcileDrainedCodexJournal(getPool(), { requestId: reqRun, userId: u, dispatchId: dispRun }),
+      { kind: 'still_inflight' },
+    )
+    assert.equal((await getJournal(reqRun))?.state, 'inflight')
+  })
+
+  test('Link B (reconcileStuckFinalizeJournal): sweeps missed cancelled/crashed zero-billing inflight rows, transitions friction to abandoned, and spares active long-running turns', async (t) => {
+    if (skipIfNoPg(t)) return
+    const u = await createUser('ocv5-926-reconciler@t.co')
+
+    // 1) Stale USER_CANCELLED row that missed expireDrain (e.g. process restart) + failed billing_recovery friction event
+    const reqCancel = '31111111111111111111111111111111'
+    const dispCancel = '30000000-0000-4000-8000-000000000001'
+    await insertDispatch({
+      dispatchId: dispCancel, userId: u, sessionId: 's-r1', clientMessageId: 'cm-r1',
+      requestId: reqCancel, status: 'terminal', outcome: 'interrupted', failureCode: 'USER_CANCELLED',
+      terminalAgeMs: 120_000,
+    })
+    await insertSessionAndTape({
+      userId: u, sessionId: 's-r1', dispatchId: dispCancel, tapeId: 't-r1', turnKey: '7'.repeat(64),
+    })
+    await insertJournal(reqCancel, u, { state: 'inflight', ageMs: 120_000, durable: true, dispatchId: dispCancel })
+    await recordProductFrictionEvent({
+      correlation: reqCancel,
+      userId: u,
+      surface: 'ws',
+      stage: 'billing_recovery',
+      code: 'USER_WS_DETACHED',
+      outcome: 'failed',
+      model: 'gpt-6-luna',
+    })
+
+    // 2) Runner crashed before start (terminalAgeMs = 120s)
+    const reqCrash = '32222222222222222222222222222222'
+    const dispCrash = '30000000-0000-4000-8000-000000000002'
+    await insertDispatch({
+      dispatchId: dispCrash, userId: u, sessionId: 's-r2', clientMessageId: 'cm-r2',
+      requestId: reqCrash, status: 'terminal', outcome: 'crashed', failureCode: 'RUNNER_CRASHED',
+      terminalAgeMs: 120_000,
+    })
+    await insertSessionAndTape({
+      userId: u, sessionId: 's-r2', dispatchId: dispCrash, tapeId: 't-r2', turnKey: '8'.repeat(64),
+      status: 'crashed',
+    })
+    await insertJournal(reqCrash, u, { state: 'inflight', ageMs: 120_000, durable: true, dispatchId: dispCrash })
+
+    // 3) Active long-running turn (accepted, heartbeated fresh updated_at + another aged 40min) → MUST NOT be harmed!
+    const reqActiveFresh = '33333333333333333333333333333333'
+    const dispActiveFresh = '30000000-0000-4000-8000-000000000003'
+    await insertDispatch({
+      dispatchId: dispActiveFresh, userId: u, sessionId: 's-r3', clientMessageId: 'cm-r3',
+      requestId: reqActiveFresh, status: 'accepted',
+    })
+    await insertJournal(reqActiveFresh, u, { state: 'inflight', ageMs: 5_000, durable: true, dispatchId: dispActiveFresh })
+
+    const reqActiveLong = '34444444444444444444444444444444'
+    const dispActiveLong = '30000000-0000-4000-8000-000000000004'
+    await insertDispatch({
+      dispatchId: dispActiveLong, userId: u, sessionId: 's-r4', clientMessageId: 'cm-r4',
+      requestId: reqActiveLong, status: 'accepted',
+    })
+    await insertJournal(reqActiveLong, u, { state: 'inflight', ageMs: STUCK_MS, durable: true, dispatchId: dispActiveLong })
+
+    // 4) Terminal cancelled turn still inside 30s grace (terminalAgeMs = 5s) → NOT waived yet
+    const reqGrace = '35555555555555555555555555555555'
+    const dispGrace = '30000000-0000-4000-8000-000000000005'
+    await insertDispatch({
+      dispatchId: dispGrace, userId: u, sessionId: 's-r5', clientMessageId: 'cm-r5',
+      requestId: reqGrace, status: 'terminal', outcome: 'interrupted', failureCode: 'USER_CANCELLED',
+      terminalAgeMs: 5_000,
+    })
+    await insertSessionAndTape({
+      userId: u, sessionId: 's-r5', dispatchId: dispGrace, tapeId: 't-r5', turnKey: '9'.repeat(64),
+    })
+    await insertJournal(reqGrace, u, { state: 'inflight', ageMs: 6_000, durable: true, dispatchId: dispGrace })
+
+    // 5) Terminal cancelled turn WITH usage_records (terminalAgeMs = 120s) → repaired to committed, NEVER aborted
+    const reqBilled = '36666666666666666666666666666666'
+    const dispBilled = '30000000-0000-4000-8000-000000000006'
+    await insertDispatch({
+      dispatchId: dispBilled, userId: u, sessionId: 's-r6', clientMessageId: 'cm-r6',
+      requestId: reqBilled, status: 'terminal', outcome: 'interrupted', failureCode: 'USER_CANCELLED',
+      terminalAgeMs: 120_000,
+    })
+    await insertSessionAndTape({
+      userId: u, sessionId: 's-r6', dispatchId: dispBilled, tapeId: 't-r6', turnKey: 'a'.repeat(64),
+    })
+    const usageId = await insertUsage(u, reqBilled, { cost: 25n })
+    await insertJournal(reqBilled, u, { state: 'inflight', ageMs: 120_000, durable: true, dispatchId: dispBilled })
+
+    const res = await reconcileStuckFinalizeJournal(THRESHOLD_MS)
+    assert.deepEqual(res, { committed: 1, aborted: 0, durableWaived: 2 })
+
+    const jCancel = await getJournal(reqCancel)
+    assert.equal(jCancel?.state, 'aborted')
+    assert.equal(jCancel?.failure_code, 'USER_CANCELLED')
+    assert.equal(jCancel?.final_credits, '0')
+    assert.equal(jCancel?.error_msg, permanentCodexWaiverReason('terminal_dispatch_user_cancelled_no_billing'))
+
+    const jCrash = await getJournal(reqCrash)
+    assert.equal(jCrash?.state, 'aborted')
+    assert.equal(jCrash?.failure_code, 'INTERNAL_ERROR')
+    assert.equal(jCrash?.final_credits, '0')
+    assert.equal(jCrash?.error_msg, permanentCodexWaiverReason('terminal_dispatch_no_billing'))
+
+    assert.equal((await getJournal(reqActiveFresh))?.state, 'inflight')
+    assert.equal((await getJournal(reqActiveLong))?.state, 'inflight')
+    assert.equal((await getJournal(reqGrace))?.state, 'inflight')
+
+    const jBilled = await getJournal(reqBilled)
+    assert.equal(jBilled?.state, 'committed')
+    assert.equal(jBilled?.usage_id, usageId.toString())
+    assert.equal(jBilled?.final_credits, '25')
+
+    // Wait briefly for fire-and-forget friction transition and verify failed → abandoned
+    await new Promise<void>((r) => setTimeout(r, 150))
+    const frictionKey = productFrictionEventKey({
+      correlation: reqCancel,
+      surface: 'ws',
+      stage: 'billing_recovery',
+    })
+    const fr = await query<{ outcome: string }>(
+      'SELECT outcome FROM product_friction_events WHERE event_key = $1',
+      [frictionKey],
+    )
+    assert.equal(fr.rows[0]?.outcome, 'abandoned')
   })
 })

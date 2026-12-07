@@ -7,13 +7,19 @@ import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import {
   AGENT_MODEL_AUTO,
   collabConfigVersionOf,
+  collabModeToSwarmMode,
   isAntigravityEngineModel,
+  isCollaborationMode,
   isCursorEngineModel,
   isRemoteDriverExecutionBackend,
   parseSwarmSlashCommand,
+  sanitizeRoundtableHandoffPayload,
   type CollaborationMode as CollabMode,
+  type ExpertTeamPayload,
+  type RoundtableHandoffPayload,
 } from '@openclaude/protocol'
 import { paths, type AgentDef, type AgentsConfig } from '@openclaude/storage'
+import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
 import {
   hasLiveCoreAntigravitySwarmWorkers,
   prepareAntigravitySwarmInboundDirective,
@@ -23,8 +29,10 @@ import { isModelAuthorityRequired, type TurnExecutionDescriptor } from '../model
 import { getLocalCatalogView } from '../modelCatalogClient.js'
 import { buildRemoteInboundTurnPayload } from '../remotePool/remoteInboundMultimodal.js'
 import { prepareRemoteSwarmInboundTurn } from '../remoteSwarmLocal.js'
-import type { AgentSession } from '../sessionManager.js'
+import { resolveSafeWorkspaceArtifactPath } from '../roundtable/artifactWriter.js'
+import type { AgentSession } from '../sessionTypes.js'
 import {
+  buildExpertTeamPreamble,
   buildTeamPreamble,
   pickDeliberationPanel,
   type DeliberationPanelMember,
@@ -37,10 +45,24 @@ export interface SwarmTurnContext {
   isAntigravityTurn: boolean
   isRemoteAntigravity: boolean
   boundSwarmConversationId: string | undefined
+  topLevelCollabEligible?: boolean
   effectiveSwarmMode: boolean
   swarmRequested: boolean
   isAntigravitySwarmActive: boolean
+  effectiveCollabMode: CollabMode
   teamMode: boolean
+}
+
+function isEligibleTopLevelCollabTurn(opts: {
+  agentId: string
+  sessionKey: string
+  adapter?: ChannelAdapter
+}): boolean {
+  return (
+    !opts.adapter &&
+    isTopLevelCollabAgent(opts.agentId) &&
+    isTopLevelInteractiveSessionKey(opts.sessionKey)
+  )
 }
 
 function resolveBoundSwarmConversationId(
@@ -62,18 +84,20 @@ function resolveBoundSwarmConversationId(
 function resolveEffectiveSwarmMode(opts: {
   frame: ExtendedInboundMessage
   sessionKey: string
-  swarmMode: boolean
+  inboundCollabMode: CollabMode
+  swarmMode?: boolean
   isAntigravityTurn: boolean
   isRemoteAntigravity: boolean
   boundSwarmConversationId: string | undefined
 }): boolean {
-  if (opts.swarmMode) return true
+  if (collabModeToSwarmMode(opts.inboundCollabMode) || opts.swarmMode === true) return true
   const rawRecovery = (
     opts.frame.content as { recovery?: { automatic?: unknown; mode?: unknown } } | undefined
   )?.recovery
   const isLegacyCheckpoint =
     opts.isAntigravityTurn &&
     typeof opts.frame.swarmMode !== 'boolean' &&
+    !isCollaborationMode(opts.frame.collabMode) &&
     rawRecovery?.automatic === true &&
     rawRecovery?.mode === 'checkpoint'
   if (!isLegacyCheckpoint) return false
@@ -94,7 +118,7 @@ export function resolveSwarmTurnContext(opts: {
   turnAuthority: TurnExecutionDescriptor | undefined
   isAntigravityAuthority: boolean
   inboundCollabMode: CollabMode
-  swarmMode: boolean
+  swarmMode?: boolean
   rawUserText: string
 }): SwarmTurnContext {
   const { host, frame, agent, session, sessionKey, turnAuthority } = opts
@@ -114,25 +138,39 @@ export function resolveSwarmTurnContext(opts: {
     isAntigravityTurn,
     isRemoteAntigravity,
   )
-  const effectiveSwarmMode = resolveEffectiveSwarmMode({
-    frame,
-    sessionKey,
-    swarmMode: opts.swarmMode,
-    isAntigravityTurn,
-    isRemoteAntigravity,
-    boundSwarmConversationId,
-  })
-  const swarmRequested = effectiveSwarmMode || Boolean(parseSwarmSlashCommand(opts.rawUserText)?.matched)
+  const topLevelCollabEligible =
+    isTopLevelCollabAgent(agent.id) && isTopLevelInteractiveSessionKey(sessionKey)
+  const effectiveSwarmMode = topLevelCollabEligible
+    ? resolveEffectiveSwarmMode({
+        frame,
+        sessionKey,
+        inboundCollabMode: opts.inboundCollabMode,
+        swarmMode: opts.swarmMode,
+        isAntigravityTurn,
+        isRemoteAntigravity,
+        boundSwarmConversationId,
+      })
+    : false
+  const slashSwarmMatched =
+    topLevelCollabEligible && Boolean(parseSwarmSlashCommand(opts.rawUserText)?.matched)
+  const swarmRequested = effectiveSwarmMode || slashSwarmMatched
   const isAntigravitySwarmActive = isAntigravityTurn && swarmRequested
-  const teamMode = opts.inboundCollabMode === 'team' && !isAntigravitySwarmActive
+  const effectiveCollabMode: CollabMode = !topLevelCollabEligible
+    ? 'solo'
+    : isAntigravitySwarmActive
+      ? 'swarm'
+      : opts.inboundCollabMode
+  const teamMode = effectiveCollabMode === 'team'
   return {
     effectiveModelForSwarm,
     isAntigravityTurn,
     isRemoteAntigravity,
     boundSwarmConversationId,
+    topLevelCollabEligible,
     effectiveSwarmMode,
     swarmRequested,
     isAntigravitySwarmActive,
+    effectiveCollabMode,
     teamMode,
   }
 }
@@ -168,8 +206,7 @@ export async function applyAdvisorPreambleIfActive(opts: {
   if (
     opts.inboundCollabMode !== 'advisor' ||
     opts.isAntigravitySwarmActive ||
-    agent.id !== 'main' ||
-    opts.adapter
+    !isEligibleTopLevelCollabTurn({ agentId: agent.id, sessionKey, adapter: opts.adapter })
   ) {
     return {
       ok: true,
@@ -246,10 +283,13 @@ async function readSingleMemberCapabilityHint(agent: AgentDef): Promise<string> 
 
 export async function applyTeamModePreambleIfActive(opts: {
   host: InboundDispatchHost
+  adapter?: ChannelAdapter
   agent: AgentDef
   sessionKey: string
   safeModelForRouting: string | undefined
   teamMode: boolean
+  expertTeam?: ExpertTeamPayload
+  isAntigravitySwarmActive?: boolean
   finalText: string
   requireLocalEngines: boolean
   listCollaboratorAgents: (
@@ -257,12 +297,20 @@ export async function applyTeamModePreambleIfActive(opts: {
     opts: { selfId: string; includeMain: boolean },
   ) => AgentDef[]
 }): Promise<string> {
-  const { host, agent, sessionKey, teamMode, listCollaboratorAgents } = opts
-  if (teamMode && agent.id === 'main') {
+  const { host, agent, sessionKey, teamMode, expertTeam, listCollaboratorAgents } = opts
+  const leaderModelForTeam =
+    opts.safeModelForRouting ?? agent.model ?? host.deps.config.defaults.model
+  const cursorEngine =
+    typeof leaderModelForTeam === 'string' && isCursorEngineModel(leaderModelForTeam)
+  if (
+    teamMode &&
+    isEligibleTopLevelCollabTurn({ agentId: agent.id, sessionKey, adapter: opts.adapter })
+  ) {
     const teamCfg = await host._getAgentsConfig()
-    const members = listCollaboratorAgents(teamCfg, { selfId: 'main', includeMain: false })
-    const leaderModelForTeam =
-      opts.safeModelForRouting ?? agent.model ?? host.deps.config.defaults.model
+    const members = listCollaboratorAgents(teamCfg, {
+      selfId: agent.id,
+      includeMain: agent.id !== 'main',
+    })
     let panel: DeliberationPanelMember[] = []
     if (isModelAuthorityRequired()) {
       try {
@@ -282,8 +330,6 @@ export async function applyTeamModePreambleIfActive(opts: {
       members.map(async (m) => [m.id, await readSingleMemberCapabilityHint(m)] as const),
     )
     const hintById = new Map<string, string>(hintEntries)
-    const cursorEngine =
-      typeof leaderModelForTeam === 'string' && isCursorEngineModel(leaderModelForTeam)
     const teamPreamble = buildTeamPreamble({
       members,
       memberHint: (a) => hintById.get(a.id) ?? '',
@@ -292,15 +338,125 @@ export async function applyTeamModePreambleIfActive(opts: {
       leaderModel: leaderModelForTeam,
       cursorEngine,
     })
+    const expertTeamPreamble = expertTeam
+      ? buildExpertTeamPreamble({
+          expertTeam,
+          leadAgentId: agent.id,
+          availableCollaborators: members,
+          memberHint: (a) => hintById.get(a.id) ?? '',
+          autoModelToken: AGENT_MODEL_AUTO,
+          cursorEngine,
+          teamDelegationActive: true,
+          isAntigravitySwarmActive: Boolean(opts.isAntigravitySwarmActive),
+        })
+      : ''
     host.log.info('team_mode_turn', {
       sessionKey,
       leaderModel: leaderModelForTeam,
       panel: panel.map((p) => p.modelId),
       members: members.map((m) => m.id),
+      ...(expertTeam ? { expertTeamId: expertTeam.id } : {}),
     })
-    return teamPreamble + opts.finalText
+    return expertTeamPreamble + teamPreamble + opts.finalText
   }
+
+  if (
+    expertTeam &&
+    isEligibleTopLevelCollabTurn({ agentId: agent.id, sessionKey, adapter: opts.adapter })
+  ) {
+    const teamCfg = await host._getAgentsConfig()
+    const collaborators = listCollaboratorAgents(teamCfg, {
+      selfId: agent.id,
+      includeMain: agent.id !== 'main',
+    })
+    const hintEntries = await Promise.all(
+      collaborators.map(async (m) => [m.id, await readSingleMemberCapabilityHint(m)] as const),
+    )
+    const hintById = new Map<string, string>(hintEntries)
+    const isAntigravitySwarmActive = Boolean(opts.isAntigravitySwarmActive)
+    const teamDelegationActive =
+      (teamMode || Boolean(expertTeam.playbookId)) && !isAntigravitySwarmActive
+    const expertTeamPreamble = buildExpertTeamPreamble({
+      expertTeam,
+      leadAgentId: agent.id,
+      availableCollaborators: collaborators,
+      memberHint: (a) => hintById.get(a.id) ?? '',
+      autoModelToken: AGENT_MODEL_AUTO,
+      cursorEngine,
+      teamDelegationActive,
+      isAntigravitySwarmActive,
+    })
+    host.log.info('expert_team_turn', {
+      sessionKey,
+      expertTeamId: expertTeam.id,
+      leadAgentId: agent.id,
+      leaderModel: leaderModelForTeam,
+      collabMode: expertTeam.collabMode,
+      teamDelegationActive,
+      members: collaborators.map((m) => m.id),
+    })
+    return expertTeamPreamble + opts.finalText
+  }
+
   return opts.finalText
+}
+
+function escapeHandoffXmlAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/**
+ * Validates `roundtableHandoff` (defense-in-depth sanitize + strict containment of
+ * `resolutionPath` and optional `transcriptPath` inside `workspaceDir`) and appends
+ * `<roundtable_resolution_handoff>` strictly to the TAIL of the user message
+ * (never prepended to the system prompt prefix, preserving KV cache).
+ */
+export function appendRoundtableHandoffTailIfActive(opts: {
+  finalText: string
+  roundtableHandoff?: RoundtableHandoffPayload
+  workspaceDir: string
+  log?: { warn(msg: string, fields?: Record<string, unknown>): void }
+}): string {
+  const safe = sanitizeRoundtableHandoffPayload(opts.roundtableHandoff)
+  if (!safe) return opts.finalText
+
+  const safeResolutionPath = resolveSafeWorkspaceArtifactPath(safe.resolutionPath, opts.workspaceDir)
+  if (!safeResolutionPath) {
+    opts.log?.warn('roundtable_handoff_path_rejected', {
+      roundtableId: safe.roundtableId,
+      resolutionPath: safe.resolutionPath,
+      workspaceDir: opts.workspaceDir,
+    })
+    return opts.finalText
+  }
+
+  let safeTranscriptPath: string | null = null
+  if (safe.transcriptPath) {
+    safeTranscriptPath = resolveSafeWorkspaceArtifactPath(safe.transcriptPath, opts.workspaceDir)
+    if (!safeTranscriptPath) {
+      opts.log?.warn('roundtable_handoff_transcript_path_rejected', {
+        roundtableId: safe.roundtableId,
+        transcriptPath: safe.transcriptPath,
+        workspaceDir: opts.workspaceDir,
+      })
+      return opts.finalText
+    }
+  }
+
+  const lines: string[] = [
+    `<roundtable_resolution_handoff id="${escapeHandoffXmlAttr(safe.roundtableId)}" title="${escapeHandoffXmlAttr(safe.title)}" target_mode="${escapeHandoffXmlAttr(safe.targetMode)}">`,
+    `本轮执行承接圆桌讨论「${safe.title}」的最终决议：`,
+    `- 决议书路径（请先读取）：${safeResolutionPath}`,
+  ]
+  if (safeTranscriptPath) {
+    lines.push(`- 完整讨论纪要路径（按需查阅）：${safeTranscriptPath}`)
+  }
+  if (safe.summary) {
+    lines.push(`- 决议摘要：${safe.summary}`)
+  }
+  lines.push('</roundtable_resolution_handoff>')
+
+  return `${opts.finalText}\n\n${lines.join('\n')}`
 }
 
 export async function prepareSwarmAndTurnPayload(opts: {
@@ -315,6 +471,7 @@ export async function prepareSwarmAndTurnPayload(opts: {
   savedMedia: readonly SavedMedia[]
   turnAuthority: TurnExecutionDescriptor | undefined
   swarmCtx: SwarmTurnContext
+  expertTeam?: ExpertTeamPayload
 }) {
   const { host, frame, agent, session, sessionKey, swarmCtx } = opts
   const activeRemoteSwarmRuntime = await prepareRemoteSwarmInboundTurn({
@@ -322,6 +479,8 @@ export async function prepareSwarmAndTurnPayload(opts: {
     isRemoteAntigravity: swarmCtx.isRemoteAntigravity,
     effectiveModel: swarmCtx.effectiveModelForSwarm,
     swarmRequested: swarmCtx.swarmRequested,
+    rawUserText: opts.rawUserText,
+    ...(opts.expertTeam ? { expertTeam: opts.expertTeam } : {}),
     effort: opts.safeEffortLevel ?? undefined,
     workspaceCwd: session.workspaceCwd || agent.cwd || process.cwd(),
     parentAgentId: agent.id,
@@ -338,9 +497,15 @@ export async function prepareSwarmAndTurnPayload(opts: {
       swarmMode: swarmCtx.effectiveSwarmMode,
       swarmRequested: swarmCtx.swarmRequested,
       boundSwarmConversationId: swarmCtx.boundSwarmConversationId,
+      expectedPlaybookId: session._localSwarmPlaybookId,
+      ...(opts.expertTeam ? { expertTeam: opts.expertTeam } : {}),
       routeAllowedModelsRaw: frame._antigravitySwarmAllowedModels,
       loadLocalCatalogModels: async () => (await getLocalCatalogView()).models,
     })
+  session._localSwarmPlaybookId = swarmCtx.swarmRequested
+    ? antigravitySwarmCompactionCtx?.playbookPolicy?.playbookId
+    : undefined
+  const remoteCoordinatorReadOnly = Boolean(activeRemoteSwarmRuntime?.isCoordinatorReadOnly(sessionKey))
   const finalText = swarmDirectiveResult.text
   if (swarmDirectiveResult.mode === 'on') {
     host.log.info('antigravity_swarm_mode_turn', {
@@ -362,7 +527,7 @@ export async function prepareSwarmAndTurnPayload(opts: {
     savedMedia: opts.savedMedia,
     executionBackend: opts.turnAuthority?.executionBackend,
   })
-  return { finalText, payload, activeRemoteSwarmRuntime, antigravitySwarmCompactionCtx }
+  return { finalText, payload, activeRemoteSwarmRuntime, antigravitySwarmCompactionCtx, remoteCoordinatorReadOnly }
 }
 
 export function stashSessionTurnState(opts: {
@@ -374,6 +539,7 @@ export function stashSessionTurnState(opts: {
   adapter?: ChannelAdapter
   teamMode: boolean
   inboundCollabMode: CollabMode
+  expertTeam?: ExpertTeamPayload
   isAntigravitySwarmActive: boolean
   advisorTurnAllowed: boolean
   frozenAdvisorModel: string
@@ -387,11 +553,15 @@ export function stashSessionTurnState(opts: {
   host._hiddenDelegateGuard.resetForParent(sessionKey)
   host._memberDelegateGuard?.resetForParent(sessionKey)
   ;(host._turnDelegatedNonHiddenByParent ??= new Set()).delete(sessionKey)
-  session._teamModeTurn = opts.teamMode && agent.id === 'main' && !opts.adapter
-  session._collabModeTurn =
-    agent.id === 'main' && !opts.adapter && !opts.isAntigravitySwarmActive
-      ? opts.inboundCollabMode
-      : 'solo'
+  const collabEligible = isEligibleTopLevelCollabTurn({
+    agentId: agent.id,
+    sessionKey,
+    adapter: opts.adapter,
+  })
+  const effectiveCollabMode: CollabMode =
+    opts.isAntigravitySwarmActive ? 'swarm' : opts.inboundCollabMode
+  session._teamModeTurn = opts.teamMode && collabEligible
+  session._collabModeTurn = collabEligible ? effectiveCollabMode : 'solo'
   const inboundConfigVersion = collabConfigVersionOf({
     mode: opts.advisorTurnAllowed ? 'advisor' : (session._collabModeTurn ?? 'solo'),
     advisorModel: opts.frozenAdvisorModel,

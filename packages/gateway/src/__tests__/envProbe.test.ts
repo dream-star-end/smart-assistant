@@ -97,8 +97,12 @@ describe('envProbe', () => {
     assert.match(slot.content, /^host=yes HOME=\/home\/agent host 'cmd'$/m)
     assert.match(
       slot.content,
-      new RegExp(`^snap=${COMMIT} -> /opt/openclaude/openclaude-v5-selfhost$`, 'm'),
+      new RegExp(
+        `^snap=${COMMIT.slice(0, 8)}\\(/opt/openclaude ro,无web-react/src,勿读MANIFEST\\) host:/opt/openclaude/openclaude-v5-selfhost$`,
+        'm',
+      ),
     )
+    assert.doesNotMatch(slot.content, / -> /)
     assert.match(
       slot.content,
       /^rt=\/home\/agent\/\.openclaude gen=\/home\/agent\/\.openclaude\/generated up=\/home\/agent\/\.openclaude\/uploads$/m,
@@ -107,6 +111,15 @@ describe('envProbe', () => {
     assert.doesNotMatch(slot.content, /商业版容器/)
     const bytes = Buffer.byteLength(slot.content, 'utf8')
     assert.ok(bytes <= ENV_SLOT_MAX_BYTES, `env slot ${bytes} bytes exceeds ${ENV_SLOT_MAX_BYTES}`)
+    // Realistic longer agentId (e.g. personal-butler) must also keep snap= & rt= under budget.
+    const butlerSlot = buildEnvSlot({ agentId: 'personal-butler' }, fakeDeps({ env: selfhostEnv, files: selfhostFiles }))
+    assert.ok(butlerSlot)
+    assert.match(butlerSlot.content, /^snap=/m)
+    assert.match(butlerSlot.content, /^rt=/m)
+    assert.ok(
+      Buffer.byteLength(butlerSlot.content, 'utf8') <= ENV_SLOT_MAX_BYTES,
+      `personal-butler env slot exceeds ${ENV_SLOT_MAX_BYTES}`,
+    )
     const traced = deps
     assert.equal(traced._existsPaths.includes(CLAUDE_MD), false)
     assert.equal(traced._readPaths.includes(CLAUDE_MD), false)
@@ -151,7 +164,10 @@ describe('envProbe', () => {
     assert.match(slot.content, /uid=1/)
     assert.match(slot.content, /inst=V5商业版生产/)
     assert.match(slot.content, /^host=no$/m)
-    assert.match(slot.content, new RegExp(`^snap=${COMMIT}$`, 'm'))
+    assert.match(
+      slot.content,
+      new RegExp(`^snap=${COMMIT.slice(0, 8)}\\(/opt/openclaude ro,无web-react/src,勿读MANIFEST\\)$`, 'm'),
+    )
     assert.doesNotMatch(slot.content, /openclaude-v5-selfhost/)
     assert.doesNotMatch(slot.content, /openclaude-v5-aurora/)
   })

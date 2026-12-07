@@ -1041,4 +1041,66 @@ describe('ContainerWebPreview audit fixes', () => {
     act(() => vi.advanceTimersByTime(3_001))
     expect(screen.queryByRole('button', { name: '关闭网页预览' })).not.toBeInTheDocument()
   })
+
+  test('B-P1-4: docked mode renders side-by-side aside, toggles fullscreen without losing comments, and Escape exits fullscreen first', () => {
+    const onClose = vi.fn()
+    const onUseComments = vi.fn()
+    const view = render(
+      <ContainerWebPreview
+        open
+        docked
+        width={520}
+        sourceUrl="http://localhost:3000/"
+        auth={auth}
+        onClose={onClose}
+        onUseComments={onUseComments}
+      />,
+    )
+
+    const aside = screen.getByTestId('container-preview-docked')
+    expect(aside).toBeInTheDocument()
+    expect(aside).toHaveStyle({ width: '520px' })
+    expect(screen.queryByTestId('container-preview-fullscreen')).not.toBeInTheDocument()
+
+    // 在停靠态添加一条元素评论
+    fireEvent.click(screen.getByRole('button', { name: '评论' }))
+    previewMock.selection = { sequence: 1, target: heroTarget }
+    view.rerender(
+      <ContainerWebPreview
+        open
+        docked
+        width={520}
+        sourceUrl="http://localhost:3000/"
+        auth={auth}
+        onClose={onClose}
+        onUseComments={onUseComments}
+      />,
+    )
+    fireEvent.change(screen.getByRole('textbox', { name: '描述网页修改' }), {
+      target: { value: '主按钮字号放大一点' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '添加评论' }))
+    expect(screen.getByRole('button', { name: '1 条评论' })).toBeInTheDocument()
+
+    // 返回操作态后点击「展开全屏」，保持单实例不丢状态
+    fireEvent.click(screen.getByRole('button', { name: '返回操作网页' }))
+    const toggleBtn = screen.getByTestId('container-preview-fullscreen-toggle')
+    expect(toggleBtn).toHaveAttribute('aria-label', '展开全屏')
+    fireEvent.click(toggleBtn)
+    expect(screen.getByTestId('container-preview-fullscreen')).toBeInTheDocument()
+    expect(screen.getByTestId('container-preview-fullscreen-docked')).toBeInTheDocument()
+    expect(toggleBtn).toHaveAttribute('aria-label', '收起到右侧')
+
+    // 全屏态按 Esc 优先退回右侧停靠态，不关闭预览
+    fireEvent.keyDown(toggleBtn, { key: 'Escape' })
+    expect(screen.queryByTestId('container-preview-fullscreen')).not.toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+
+    // 评论保留，提交评论到左侧输入框后保留停靠预览不强制关闭
+    fireEvent.click(screen.getByRole('button', { name: '评论' }))
+    expect(screen.getByRole('button', { name: '1 条评论' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /加入输入框/ }))
+    expect(onUseComments).toHaveBeenCalledWith(expect.stringContaining('主按钮字号放大一点'))
+    expect(onClose).not.toHaveBeenCalled()
+  })
 })

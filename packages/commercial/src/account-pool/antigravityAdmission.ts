@@ -41,10 +41,60 @@ export class AntigravityAdmissionError extends Error {
     | 'ANTIGRAVITY_NO_ACCOUNT'
     | 'ANTIGRAVITY_MODEL_COOLING_DOWN'
     | 'ANTIGRAVITY_AUTH_UNAVAILABLE'
-  constructor(code: AntigravityAdmissionError['code']) {
-    super(code)
+  readonly accountId?: bigint
+  constructor(
+    code: AntigravityAdmissionError['code'],
+    opts?: { cause?: unknown; accountId?: bigint },
+  ) {
+    super(code, opts?.cause !== undefined ? { cause: opts.cause } : undefined)
     this.name = 'AntigravityAdmissionError'
     this.code = code
+    if (opts?.accountId !== undefined) this.accountId = opts.accountId
+  }
+}
+
+function summarizeErrorNode(err: unknown, depth: number): Record<string, unknown> | undefined {
+  if (err === undefined || err === null || depth > 3) return undefined
+  if (!(err instanceof Error)) {
+    return { message: String(err).slice(0, 240) }
+  }
+  const out: Record<string, unknown> = {
+    name: err.name,
+    message: err.message.slice(0, 240),
+  }
+  const withCode = err as Error & { code?: unknown; statusCode?: unknown; oauthCode?: unknown }
+  if (typeof withCode.code === 'string' && withCode.code.length > 0) {
+    out.code = withCode.code.slice(0, 64)
+  }
+  if (typeof withCode.statusCode === 'number' && Number.isFinite(withCode.statusCode)) {
+    out.statusCode = withCode.statusCode
+  }
+  if (typeof withCode.oauthCode === 'string' && withCode.oauthCode.length > 0) {
+    out.oauthCode = withCode.oauthCode.slice(0, 64)
+  }
+  const nested = summarizeErrorNode((err as Error & { cause?: unknown }).cause, depth + 1)
+  if (nested) out.cause = nested
+  return out
+}
+
+/**
+ * Structured, secret-free diagnostic fields for logging Antigravity admission
+ * failures so underlying OAuth/network causes (e.g. UND_ERR_CONNECT_TIMEOUT,
+ * HTTP 503, invalid_grant) are preserved alongside the admission code.
+ */
+export function describeAntigravityAdmissionError(err: unknown): Record<string, unknown> {
+  if (err instanceof AntigravityAdmissionError) {
+    const cause = summarizeErrorNode((err as Error & { cause?: unknown }).cause, 0)
+    return {
+      code: err.code,
+      ...(err.accountId !== undefined ? { accountId: err.accountId.toString() } : {}),
+      ...(cause ? { cause } : {}),
+    }
+  }
+  const detail = summarizeErrorNode(err, 0)
+  return {
+    code: err instanceof Error ? err.message.slice(0, 120) : 'unknown',
+    ...(detail ? { cause: detail } : {}),
   }
 }
 
@@ -75,6 +125,8 @@ export async function admitAntigravityTurn(
   let cooled = false
   const coolingUntil = deps.modelCoolingUntil ?? antigravityModelCoolingUntil
   const deadGrants = new Set<bigint>()
+  let lastAuthErr: unknown = undefined
+  let lastAccountId: bigint | undefined = undefined
   let account: Awaited<ReturnType<typeof pickAntigravityAccount>>
   let limited: Awaited<ReturnType<typeof mintAntigravityLimitedToken>>
   for (;;) {
@@ -92,7 +144,12 @@ export async function admitAntigravityTurn(
       },
     })
     if (!account) {
-      if (deadGrants.size > 0) throw new AntigravityAdmissionError('ANTIGRAVITY_AUTH_UNAVAILABLE')
+      if (deadGrants.size > 0) {
+        throw new AntigravityAdmissionError('ANTIGRAVITY_AUTH_UNAVAILABLE', {
+          cause: lastAuthErr,
+          accountId: lastAccountId,
+        })
+      }
       throw new AntigravityAdmissionError(
         cooled ? 'ANTIGRAVITY_MODEL_COOLING_DOWN' : 'ANTIGRAVITY_NO_ACCOUNT',
       )
@@ -108,12 +165,17 @@ export async function admitAntigravityTurn(
     } catch (err) {
       // Not admitted: give back the in-flight unit the pick reserved for this turn.
       releaseInflight(args.requestId)
+      lastAuthErr = err
+      lastAccountId = account.accountId
       // Only this account's grant is dead (reported above): try another one.
       // invalid_client is the shared OAuth client, so every account would fail.
       const accountGrantDead =
         err instanceof AntigravityOAuthError && err.authInvalid && err.oauthCode !== 'invalid_client'
       if (!accountGrantDead || deadGrants.size + 1 >= ANTIGRAVITY_ADMISSION_MAX_ACCOUNTS) {
-        throw new AntigravityAdmissionError('ANTIGRAVITY_AUTH_UNAVAILABLE')
+        throw new AntigravityAdmissionError('ANTIGRAVITY_AUTH_UNAVAILABLE', {
+          cause: err,
+          accountId: account.accountId,
+        })
       }
       deadGrants.add(account.accountId)
     }

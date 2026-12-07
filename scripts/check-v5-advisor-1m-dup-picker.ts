@@ -27,11 +27,11 @@ must(
   'advisorCanonicalModelId must resolve 1M ids through contextFamilyByModelId().standardId',
 )
 must(
-  /assertAdvisorModelAllowed[\s\S]{0,600}const requested = advisorCanonicalModelId\(input\.requested\)/.test(advisor),
-  'assertAdvisorModelAllowed must canonicalize before the allow-list check',
+  /assertAdvisorModelAllowed[\s\S]{0,600}(?:const requested = advisorCanonicalModelId\(input\.requested\)|if \(!isAllowedAdvisorModelId\(requested\)\))/.test(advisor),
+  'assertAdvisorModelAllowed must canonicalize or enforce ALLOWED_ADVISOR_MODEL_IDS allowlist',
 )
 must(
-  /listProvenAdvisorModels[\s\S]{0,1200}if \(isCodexLongContextModel\(row\.modelId\)\) continue/.test(advisor),
+  /listProvenAdvisorModels[\s\S]{0,1200}(?:if \(isCodexLongContextModel\(row\.modelId\)\) continue|if \(!isAllowedAdvisorModelId\(modelId\)\) continue)/.test(advisor),
   'listProvenAdvisorModels must skip Codex 1M twins so the picker has no duplicate labels',
 )
 

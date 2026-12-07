@@ -13,6 +13,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { antigravityRoot } from './engine/antigravityPlatform.js'
+import { isTransientNativeWorktreePorcelain } from './engine/antigravitySwarmCleanup.js'
 import {
   type RemoteSwarmLocation,
   atomicWriteJson,
@@ -24,30 +25,154 @@ import {
 const SWARM_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SLOT_DIR_RE = /^s-[0-9a-f]{16}$/i
 
-export function findGitRepoTopLevel(cwd: string): string | null {
+export type GitWorkspaceProbeResult =
+  | { readonly state: 'git_repo'; readonly repoTop: string }
+  | { readonly state: 'non_git' }
+  | { readonly state: 'git_error'; readonly reason: string }
+
+interface GitExecResult {
+  readonly ok: boolean
+  readonly stdout: string
+  readonly stderr: string
+  readonly status: number | null
+  readonly signal: string | null
+  readonly errCode?: string
+}
+
+function execGitCaptured(cwd: string, args: readonly string[], timeout = 5_000): GitExecResult {
   try {
-    const out = execFileSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], {
+    const stdout = execFileSync('git', ['-C', cwd, ...args], {
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 5_000,
-    }).trim()
-    return out || null
-  } catch {
-    return null
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout,
+    })
+    return { ok: true, stdout, stderr: '', status: 0, signal: null }
+  } catch (err: unknown) {
+    const rec = err && typeof err === 'object' ? (err as Record<string, unknown>) : {}
+    const stderr =
+      typeof rec.stderr === 'string'
+        ? rec.stderr
+        : Buffer.isBuffer(rec.stderr)
+          ? rec.stderr.toString('utf8')
+          : ''
+    const stdout =
+      typeof rec.stdout === 'string'
+        ? rec.stdout
+        : Buffer.isBuffer(rec.stdout)
+          ? rec.stdout.toString('utf8')
+          : ''
+    return {
+      ok: false,
+      stdout,
+      stderr,
+      status: typeof rec.status === 'number' ? rec.status : null,
+      signal: typeof rec.signal === 'string' ? rec.signal : null,
+      ...(typeof rec.code === 'string' ? { errCode: rec.code } : {}),
+    }
   }
 }
 
-export function isGitWorktreeDirty(wtPath: string): boolean {
+function lstatWithErrCode(targetPath: string): { stat: ReturnType<typeof lstatSync> | null; errCode?: string } {
   try {
-    const out = execFileSync('git', ['-C', wtPath, 'status', '--porcelain'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 5_000,
-    }).trim()
-    return out.length > 0
-  } catch {
-    return true
+    return { stat: lstatSync(targetPath) }
+  } catch (err: unknown) {
+    const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined
+    return { stat: null, ...(typeof code === 'string' ? { errCode: code } : {}) }
   }
+}
+
+function inspectAncestorGitMarkers(startDir: string): {
+  validStartDir: boolean
+  sawGitMarker: boolean
+  ioErrorReason?: string
+} {
+  const startProbe = lstatWithErrCode(startDir)
+  if (!startProbe.stat || !startProbe.stat.isDirectory()) {
+    return {
+      validStartDir: false,
+      sawGitMarker: false,
+      ioErrorReason: `workspace_not_accessible:${startProbe.errCode ?? 'NOT_DIRECTORY'}`,
+    }
+  }
+  const mountDev = startProbe.stat.dev
+  let cur = startDir
+  for (let depth = 0; depth < 128; depth += 1) {
+    const dirProbe = depth === 0 ? startProbe : lstatWithErrCode(cur)
+    if (!dirProbe.stat) {
+      return { validStartDir: true, sawGitMarker: false, ioErrorReason: `ancestor_stat_failed:${dirProbe.errCode ?? 'IO'}` }
+    }
+    if (depth > 0 && dirProbe.stat.dev !== mountDev) break
+    const dotGitProbe = lstatWithErrCode(join(cur, '.git'))
+    if (dotGitProbe.stat) {
+      return { validStartDir: true, sawGitMarker: true }
+    }
+    if (dotGitProbe.errCode && dotGitProbe.errCode !== 'ENOENT') {
+      return { validStartDir: true, sawGitMarker: true, ioErrorReason: `dot_git_stat_failed:${dotGitProbe.errCode}` }
+    }
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return { validStartDir: true, sawGitMarker: false }
+}
+
+function isConfirmedNonGitStderr(stderr: string): boolean {
+  if (!/fatal:\s*not a git repository\b/i.test(stderr)) return false
+  if (/dubious ownership|permission denied|unable to read|cannot change to/i.test(stderr)) return false
+  // Broken `.git` file pointers emit `fatal: not a git repository: /unreachable/gitdir`,
+  // whereas genuine non-repo directories end with `: .git` (or mount-point notice).
+  const colonTail = /not a git repository[^:\n]*:\s*([^\r\n]+)/i.exec(stderr)?.[1]?.trim() ?? ''
+  return !colonTail || colonTail === '.git'
+}
+
+/**
+ * B04: Three-state Git workspace probe separating:
+ *   - `git_repo` : valid Git working tree with resolved `repoTop`
+ *   - `non_git`  : proven non-Git directory (zero `.git` entries up to mount boundary AND Git
+ *                  explicitly exited 128 with `not a git repository`)
+ *   - `git_error`: broken `.git` gitdir pointer, dubious ownership, permission error, or timeout
+ *                  (callers MUST fail closed instead of downgrading `share` writers to `inherit`).
+ */
+export function probeGitWorkspaceState(cwd: string, timeoutMs = 5_000): GitWorkspaceProbeResult {
+  const trimmed = cwd.trim()
+  if (!trimmed) return { state: 'git_error', reason: 'empty_workspace_cwd' }
+  const startDir = resolve(trimmed)
+  const walk = inspectAncestorGitMarkers(startDir)
+  if (!walk.validStartDir) {
+    return { state: 'git_error', reason: walk.ioErrorReason ?? 'workspace_not_directory' }
+  }
+  if (walk.ioErrorReason) {
+    return { state: 'git_error', reason: walk.ioErrorReason }
+  }
+  const gitRes = execGitCaptured(startDir, ['rev-parse', '--show-toplevel'], timeoutMs)
+  if (gitRes.ok) {
+    const top = gitRes.stdout.trim()
+    return top ? { state: 'git_repo', repoTop: top } : { state: 'git_error', reason: 'empty_git_toplevel' }
+  }
+  if (
+    !walk.sawGitMarker &&
+    !gitRes.errCode &&
+    gitRes.signal === null &&
+    gitRes.status === 128 &&
+    isConfirmedNonGitStderr(gitRes.stderr)
+  ) {
+    return { state: 'non_git' }
+  }
+  const detail = gitRes.stderr.trim() || gitRes.errCode || gitRes.signal || `exit_${String(gitRes.status)}`
+  return {
+    state: 'git_error',
+    reason: walk.sawGitMarker ? `git_marker_unresolvable:${detail}` : detail,
+  }
+}
+
+export function findGitRepoTopLevel(cwd: string): string | null {
+  const res = execGitCaptured(cwd, ['rev-parse', '--show-toplevel'], 5_000)
+  return res.ok ? res.stdout.trim() || null : null
+}
+
+export function isGitWorktreeDirty(wtPath: string): boolean {
+  const res = execGitCaptured(wtPath, ['status', '--porcelain=v1', '--ignored=matching', '-z', '-uall'], 5_000)
+  return !res.ok || !isTransientNativeWorktreePorcelain(res.stdout).clean
 }
 
 /**
@@ -56,21 +181,10 @@ export function isGitWorktreeDirty(wtPath: string): boolean {
  * deleting the worktree without proving its commit is reachable from main HEAD orphans work.
  */
 export function hasUnmergedGitWorktreeCommits(repoTop: string, wtPath: string): boolean {
-  try {
-    const wtHead = execFileSync('git', ['-C', wtPath, 'rev-parse', 'HEAD'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 5_000,
-    }).trim()
-    if (!wtHead) return true
-    execFileSync('git', ['-C', repoTop, 'merge-base', '--is-ancestor', wtHead, 'HEAD'], {
-      stdio: 'ignore',
-      timeout: 5_000,
-    })
-    return false
-  } catch {
-    return true
-  }
+  const headRes = execGitCaptured(wtPath, ['rev-parse', 'HEAD'], 5_000)
+  const wtHead = headRes.ok ? headRes.stdout.trim() : ''
+  if (!wtHead) return true
+  return !execGitCaptured(repoTop, ['merge-base', '--is-ancestor', wtHead, 'HEAD'], 5_000).ok
 }
 
 /**
@@ -79,52 +193,30 @@ export function hasUnmergedGitWorktreeCommits(repoTop: string, wtPath: string): 
  */
 export function listRegisteredGitWorktrees(repoTop: string): Set<string> {
   const registered = new Set<string>()
-  try {
-    const out = execFileSync('git', ['-C', repoTop, 'worktree', 'list', '--porcelain'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 5_000,
-    })
-    for (const line of out.split('\n')) {
-      if (!line.startsWith('worktree ')) continue
-      const rawPath = line.slice('worktree '.length).trim()
-      if (!rawPath) continue
-      try {
-        registered.add(realpathSync(rawPath))
-      } catch {
-        registered.add(resolve(rawPath))
-      }
-    }
-  } catch {
-    return new Set()
+  const res = execGitCaptured(repoTop, ['worktree', 'list', '--porcelain'], 5_000)
+  if (!res.ok) return registered
+  for (const line of res.stdout.split('\n')) {
+    if (!line.startsWith('worktree ')) continue
+    const rawPath = line.slice('worktree '.length).trim()
+    if (!rawPath) continue
+    try { registered.add(realpathSync(rawPath)) } catch { registered.add(resolve(rawPath)) }
   }
   return registered
 }
 
 function listRegisteredGitWorktreeBranches(repoTop: string): Map<string, string> {
   const byPath = new Map<string, string>()
-  try {
-    const out = execFileSync('git', ['-C', repoTop, 'worktree', 'list', '--porcelain'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 5_000,
-    })
-    for (const block of out.split(/\n\n+/)) {
-      const lines = block.split('\n')
-      const wtLine = lines.find((l) => l.startsWith('worktree '))
-      const brLine = lines.find((l) => l.startsWith('branch refs/heads/'))
-      if (!wtLine || !brLine) continue
-      const rawPath = wtLine.slice('worktree '.length).trim()
-      const branch = brLine.slice('branch refs/heads/'.length).trim()
-      if (!rawPath || !branch) continue
-      try {
-        byPath.set(realpathSync(rawPath), branch)
-      } catch {
-        byPath.set(resolve(rawPath), branch)
-      }
-    }
-  } catch {
-    /* ignore */
+  const res = execGitCaptured(repoTop, ['worktree', 'list', '--porcelain'], 5_000)
+  if (!res.ok) return byPath
+  for (const block of res.stdout.split(/\n\n+/)) {
+    const lines = block.split('\n')
+    const wtLine = lines.find((l) => l.startsWith('worktree '))
+    const brLine = lines.find((l) => l.startsWith('branch refs/heads/'))
+    if (!wtLine || !brLine) continue
+    const rawPath = wtLine.slice('worktree '.length).trim()
+    const branch = brLine.slice('branch refs/heads/'.length).trim()
+    if (!rawPath || !branch) continue
+    try { byPath.set(realpathSync(rawPath), branch) } catch { byPath.set(resolve(rawPath), branch) }
   }
   return byPath
 }
@@ -144,8 +236,8 @@ export function isRegisteredGitWorktree(
   registeredWorktrees?: ReadonlySet<string>,
 ): boolean {
   try {
-    const st = lstatSync(wtPath)
-    if (st.isSymbolicLink() || !st.isDirectory()) return false
+    const st = lstatWithErrCode(wtPath).stat
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) return false
     const realWt = realpathSync(wtPath)
     const realRepoTop = realpathSync(repoTop)
     if (realWt === realRepoTop) return false
@@ -181,16 +273,86 @@ export function worktreePathForWorker(repoTop: string, swarmId: string, workerNa
   return wtPath
 }
 
+/**
+ * When `workspace: "share"` is requested inside a confirmed non-Git workspace directory,
+ * downgrade to `"inherit"` and log a structured warning. If `.git` is broken/unreachable
+ * or Git probing errors (`git_error`), fail closed BEFORE recruiting any writer (B04).
+ */
+export function normalizeRemoteSwarmAddArgsForWorkspace(
+  workspaceCwd: string,
+  swarmId: string,
+  args: Record<string, unknown>,
+  log?: { warn?: (msg: string, fields?: Record<string, unknown>) => void },
+): { args: Record<string, unknown>; fellBackFromShare: boolean } {
+  if (args.workspace !== 'share') {
+    return { args, fellBackFromShare: false }
+  }
+  const probe = probeGitWorkspaceState(workspaceCwd)
+  if (probe.state === 'git_repo') {
+    return { args, fellBackFromShare: false }
+  }
+  if (probe.state === 'git_error') {
+    throw new Error(
+      `SWARM_GIT_PROBE_FAILED: cannot verify git repository for isolated workspace (${workspaceCwd}): ${probe.reason}`,
+    )
+  }
+  log?.warn?.('remote_swarm_share_workspace_fallback_inherit', {
+    swarmId,
+    workspaceCwd,
+    requestedWorkspace: 'share',
+    effectiveWorkspace: 'inherit',
+    reason: 'workspace_not_git_repository',
+  })
+  return {
+    args: { ...args, workspace: 'inherit' },
+    fellBackFromShare: true,
+  }
+}
+
+export function resolveWorkerWorkspaceForCwd(
+  baseCwd: string,
+  swarmId: string,
+  workerName: string,
+  mode: 'inherit' | 'share' | 'branch',
+  log?: { warn?: (msg: string, fields?: Record<string, unknown>) => void },
+): { mode: 'inherit' | 'share' | 'branch'; path: string; branch?: string; fellBackFromShare?: boolean } {
+  if (mode === 'inherit') return { mode: 'inherit', path: baseCwd }
+  const probe = probeGitWorkspaceState(baseCwd)
+  if (probe.state === 'git_error') {
+    throw new Error(
+      `SWARM_GIT_PROBE_FAILED: cannot verify git repository for isolated workspace (${baseCwd}): ${probe.reason}`,
+    )
+  }
+  if (mode === 'share' && probe.state === 'non_git') {
+    log?.warn?.('remote_swarm_share_workspace_fallback_inherit', {
+      swarmId,
+      workerName,
+      workspaceCwd: baseCwd,
+      requestedWorkspace: 'share',
+      effectiveWorkspace: 'inherit',
+      reason: 'workspace_not_git_repository',
+    })
+    return { mode: 'inherit', path: baseCwd, fellBackFromShare: true }
+  }
+  return createWorkerGitWorktree(baseCwd, swarmId, workerName, mode)
+}
+
 export function createWorkerGitWorktree(
   baseCwd: string,
   swarmId: string,
   workerName: string,
   mode: 'share' | 'branch',
 ): { mode: 'share' | 'branch'; path: string; branch?: string } {
-  const repoTop = findGitRepoTopLevel(baseCwd)
-  if (!repoTop) {
+  const probe = probeGitWorkspaceState(baseCwd)
+  if (probe.state === 'git_error') {
+    throw new Error(
+      `SWARM_GIT_PROBE_FAILED: cannot verify git repository (${baseCwd}): ${probe.reason}`,
+    )
+  }
+  if (probe.state === 'non_git') {
     throw new Error(`SWARM_WORKTREE_CREATE_FAILED: workspace is not a git repository (${baseCwd})`)
   }
+  const repoTop = probe.repoTop
   const wtBase = join(repoTop, '.oc-swarm-worktrees')
   ensurePrivateDir(wtBase)
   const slug = `${swarmId.slice(0, 8)}-${workerName}`
@@ -200,23 +362,17 @@ export function createWorkerGitWorktree(
       if (isGitWorktreeUnsafeToDelete(repoTop, wtPath)) {
         throw new Error(`existing worktree has uncommitted or unmerged changes (${wtPath})`)
       }
-      execFileSync('git', ['-C', repoTop, 'worktree', 'remove', '--force', wtPath], {
-        stdio: 'ignore',
-        timeout: 10_000,
-      })
+      const rmRes = execGitCaptured(repoTop, ['worktree', 'remove', '--force', wtPath], 10_000)
+      if (!rmRes.ok) throw new Error(rmRes.stderr.trim() || 'git worktree remove failed')
     }
     if (mode === 'branch') {
       const branchName = `swarm/${slug}-${Date.now().toString(36)}`
-      execFileSync('git', ['-C', repoTop, 'worktree', 'add', '-b', branchName, wtPath, 'HEAD'], {
-        stdio: 'ignore',
-        timeout: 15_000,
-      })
+      const addRes = execGitCaptured(repoTop, ['worktree', 'add', '-b', branchName, wtPath, 'HEAD'], 15_000)
+      if (!addRes.ok) throw new Error(addRes.stderr.trim() || 'git worktree add -b failed')
       return { mode: 'branch', path: wtPath, branch: branchName }
     }
-    execFileSync('git', ['-C', repoTop, 'worktree', 'add', '--detach', wtPath, 'HEAD'], {
-      stdio: 'ignore',
-      timeout: 15_000,
-    })
+    const detachRes = execGitCaptured(repoTop, ['worktree', 'add', '--detach', wtPath, 'HEAD'], 15_000)
+    if (!detachRes.ok) throw new Error(detachRes.stderr.trim() || 'git worktree add --detach failed')
     return { mode: 'share', path: wtPath }
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err)
@@ -227,16 +383,8 @@ export function createWorkerGitWorktree(
 const SAFE_SWARM_BRANCH_RE = /^swarm\/[A-Za-z0-9._/-]{1,120}$/
 
 function getCheckedOutBranch(wtPath: string): string | null {
-  try {
-    const out = execFileSync('git', ['-C', wtPath, 'symbolic-ref', '--short', 'HEAD'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 3_000,
-    }).trim()
-    return out || null
-  } catch {
-    return null
-  }
+  const res = execGitCaptured(wtPath, ['symbolic-ref', '--short', 'HEAD'], 3_000)
+  return res.ok ? res.stdout.trim() || null : null
 }
 
 /**
@@ -287,23 +435,11 @@ export function deleteMergedSwarmBranchIfSafe(
 ): boolean {
   if (!branchName || !branchMatchesSwarmOwner(branchName, opts)) return false
   const fullRef = `refs/heads/${branchName}`
-  try {
-    execFileSync('git', ['-C', repoTop, 'rev-parse', '--verify', `${fullRef}^{commit}`], {
-      stdio: 'ignore',
-      timeout: 3_000,
-    })
-    execFileSync('git', ['-C', repoTop, 'merge-base', '--is-ancestor', fullRef, 'HEAD'], {
-      stdio: 'ignore',
-      timeout: 3_000,
-    })
-    execFileSync('git', ['-C', repoTop, 'branch', '-d', branchName], {
-      stdio: 'ignore',
-      timeout: 5_000,
-    })
-    return true
-  } catch {
-    return false
-  }
+  return (
+    execGitCaptured(repoTop, ['rev-parse', '--verify', `${fullRef}^{commit}`], 3_000).ok &&
+    execGitCaptured(repoTop, ['merge-base', '--is-ancestor', fullRef, 'HEAD'], 3_000).ok &&
+    execGitCaptured(repoTop, ['branch', '-d', branchName], 5_000).ok
+  )
 }
 
 export function removeWorkerGitWorktree(
@@ -367,12 +503,7 @@ export function removeWorkerGitWorktree(
     return { removed: false, preservedDirtyPath: resolvedWt }
   }
   const branchToDelete = actualBranch ?? undefined
-  try {
-    execFileSync('git', ['-C', repoTop!, 'worktree', 'remove', '--force', resolvedWt], {
-      stdio: 'ignore',
-      timeout: 10_000,
-    })
-  } catch {
+  if (!execGitCaptured(repoTop!, ['worktree', 'remove', '--force', resolvedWt], 10_000).ok) {
     // B1: Fail closed when git refuses worktree removal — never fallback to recursive fs.rmSync.
     return { removed: false, preservedDirtyPath: resolvedWt }
   }
@@ -631,14 +762,7 @@ export async function reconcileRemoteSwarmOnBoot(
       }
     }
     if (prunedAny) {
-      try {
-        execFileSync('git', ['-C', repoTop, 'worktree', 'prune'], {
-          stdio: 'ignore',
-          timeout: 5_000,
-        })
-      } catch {
-        /* best-effort git worktree metadata prune */
-      }
+      void execGitCaptured(repoTop, ['worktree', 'prune'], 5_000)
     }
   }
 

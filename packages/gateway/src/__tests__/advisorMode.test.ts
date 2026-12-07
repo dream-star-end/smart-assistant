@@ -9,12 +9,14 @@ import {
   ADVISOR_NO_WRITE_CONSTRAINT,
   ADVISOR_PREAMBLE,
   advisorCanonicalModelId,
+  advisorExecutionFromSnapshotJson,
   assertAdvisorModelAllowed,
   assertAdvisorReadOnlyNoTools,
   coerceHistoryMessages,
   freezeAdvisorConsultContext,
   isAdvisorConsultParentEngine,
   isConsultAdvisorToolName,
+  openAdvisorEngines,
   uniquePendingConsultInvocationId,
   advisorConsultParentGate,
   buildAdvisorSnapshot,
@@ -572,8 +574,8 @@ describe('advisorMode snapshot', () => {
 
   it('Antigravity main session freezes read-only consult context, refuses weak-model downgrade, and forbids advisor write tools', () => {
     const provenModels = [
-      { id: 'gpt-6-astra', label: 'GPT-6 Astra', engine: 'codex' },
-      { id: 'MiniMax-M3', label: 'MiniMax M3', engine: 'ccb', providerId: 'minimax' },
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' },
+      { id: 'antigravity-gemini-4-neon', label: 'Gemini 4 Neon', engine: 'antigravity' },
     ]
     const mutableHistory = [{ role: 'user', text: '请用只读模式互审方案，不要改文件' }]
     const mutableTools: Array<{ name?: string; input?: unknown; result?: string; completed?: boolean }> = [
@@ -582,7 +584,7 @@ describe('advisorMode snapshot', () => {
 
     const frozen = freezeAdvisorConsultContext({
       parentEngine: 'antigravity',
-      requestedAdvisorModel: 'gpt-6-astra',
+      requestedAdvisorModel: 'gpt-6.2-astra',
       advisorModels: provenModels,
       question: '这个并发锁设计是否存在竞态？',
       concern: 'TOCTOU',
@@ -594,14 +596,14 @@ describe('advisorMode snapshot', () => {
         currentTools: mutableTools,
         authorizedArtifacts: [],
       },
-      execution: { modelId: 'gpt-6-astra', engine: 'codex', providerId: 'codex' },
+      execution: { modelId: 'gpt-6.2-astra', engine: 'codex', providerId: 'codex' },
       toolPolicy: { toolsDisabled: true, allowedTools: [] },
     })
 
     assert.equal(frozen.ok, true)
     if (frozen.ok) {
       assert.equal(frozen.parentEngine, 'antigravity')
-      assert.equal(frozen.advisorModel, 'gpt-6-astra')
+      assert.equal(frozen.advisorModel, 'gpt-6.2-astra')
       assert.equal(Object.isFrozen(frozen.snapshot), true)
       assert.equal(Object.isFrozen(frozen.snapshot.history), true)
       assert.match(frozen.prompt, /你是无工具顾问/)
@@ -629,7 +631,7 @@ describe('advisorMode snapshot', () => {
     // Refuse granting write or any tools to the advisor
     const withWriteTool = freezeAdvisorConsultContext({
       parentEngine: 'antigravity',
-      requestedAdvisorModel: 'gpt-6-astra',
+      requestedAdvisorModel: 'gpt-6.2-astra',
       advisorModels: provenModels,
       question: 'review',
       concern: '',
@@ -673,15 +675,39 @@ describe('advisorMode snapshot', () => {
     )
   })
 
-  it('assertAdvisorModelAllowed refuses silent fallback when the requested slug is absent', () => {
+  it('assertAdvisorModelAllowed strictly enforces the 3-model allowlist and refuses silent fallback', () => {
     const listed = [
-      { id: 'gpt-6-astra', label: 'GPT-6 Astra', engine: 'codex' },
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' },
+      { id: 'antigravity-gemini-4-neon', label: 'Gemini 4 Neon', engine: 'antigravity' },
     ]
-    assert.equal(assertAdvisorModelAllowed({ requested: 'gpt-6-astra', advisorModels: listed }).ok, true)
-    const denied = assertAdvisorModelAllowed({ requested: 'deepseek-v4-flash', advisorModels: listed })
-    assert.equal(denied.ok, false)
+    assert.equal(assertAdvisorModelAllowed({ requested: 'gpt-6.2-astra', advisorModels: listed }).ok, true)
+    assert.equal(
+      assertAdvisorModelAllowed({ requested: 'antigravity-gemini-4-neon', advisorModels: listed }).ok,
+      true,
+    )
+    for (const deniedId of [
+      'deepseek-v4-flash',
+      'gpt-6.2-sol',
+      'gpt-6-luna',
+      'gpt-6.2-astra-1m',
+      'gpt-6.2-astra-remote',
+      'MiniMax-M3',
+      'MiniMax-M4',
+      'antigravity-gemini-4-hydrogen',
+      'antigravity-gemini-4-neon-remote',
+    ]) {
+      const denied = assertAdvisorModelAllowed({ requested: deniedId, advisorModels: listed })
+      assert.equal(denied.ok, false, deniedId)
+      if (!denied.ok) assert.match(denied.error, /不在顾问允许模型白名单/)
+    }
+    const absentFromCatalog = assertAdvisorModelAllowed({
+      requested: 'antigravity-gemini-4-carbon',
+      advisorModels: listed,
+    })
+    assert.equal(absentFromCatalog.ok, false)
+    if (!absentFromCatalog.ok) assert.match(absentFromCatalog.error, /不在已证明 catalog 中/)
     const closed = assertAdvisorModelAllowed({
-      requested: 'gpt-6-astra',
+      requested: 'gpt-6.2-astra',
       advisorModels: [],
       unavailableReason: 'catalog unavailable',
     })
@@ -689,56 +715,102 @@ describe('advisorMode snapshot', () => {
     if (!closed.ok) assert.match(closed.error, /catalog unavailable/)
   })
 
-  it('listProvenAdvisorModels hides Codex 1M twins and keeps the standard id', () => {
+  it('listProvenAdvisorModels exposes only the 3 allowlisted strong models in canonical order', () => {
     const catalog = [
-      { modelId: 'gpt-6-astra', displayName: 'GPT-6-Astra', engine: 'codex', available: true },
-      { modelId: 'gpt-6-astra-1m', displayName: 'GPT-6-Astra', engine: 'codex', available: true },
-      { modelId: 'gpt-5.6-sol', displayName: 'GPT-5.6-Sol', engine: 'codex', available: true },
-      { modelId: 'gpt-5.6-sol-1m', displayName: 'GPT-5.6-Sol', engine: 'codex', available: true },
-      { modelId: 'qwen3.8-max', displayName: 'Qwen3.8 Max', engine: 'codex', available: true },
+      { modelId: 'antigravity-gemini-4-carbon', displayName: 'Gemini 4 Carbon', engine: 'antigravity', available: true },
+      { modelId: 'antigravity-gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', engine: 'antigravity', available: true },
+      { modelId: 'antigravity-gemini-4-neon-remote', displayName: 'Gemini 4 Neon Remote', engine: 'antigravity', available: true },
+      { modelId: 'antigravity-gemini-4-neon', displayName: 'Gemini 4 Neon', engine: 'antigravity', available: true },
+      { modelId: 'gpt-6.2-sol', displayName: 'GPT-6.2-Sol', engine: 'codex', available: true },
+      { modelId: 'gpt-6-luna', displayName: 'GPT-6-Luna', engine: 'codex', available: true },
+      { modelId: 'gpt-6.2-astra-1m', displayName: 'GPT-6.2-Astra (1M)', engine: 'codex', available: true },
+      { modelId: 'gpt-6.2-astra-remote', displayName: 'GPT-6.2-Astra Remote', engine: 'codex', available: true },
+      { modelId: 'gpt-6.2-astra', displayName: 'GPT-6.2-Astra', engine: 'codex', available: true },
+      { modelId: 'MiniMax-M4', displayName: 'MiniMax M4', engine: 'ccb', providerId: 'minimax', available: true },
     ]
-    const open = listProvenAdvisorModels({ catalog, provenEngines: ['codex'] })
-    assert.deepEqual(
-      open.advisorModels.map((row) => row.id),
-      ['gpt-6-astra', 'gpt-5.6-sol', 'qwen3.8-max'],
-    )
+    const allOpen = listProvenAdvisorModels({ catalog, provenEngines: ['codex', 'antigravity'] })
+    assert.deepEqual(allOpen.advisorModels, [
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' },
+      { id: 'antigravity-gemini-4-neon', label: 'Gemini 4 Neon', engine: 'antigravity' },
+      { id: 'antigravity-gemini-4-carbon', label: 'Gemini 4 Carbon', engine: 'antigravity' },
+    ])
+    const codexOnly = listProvenAdvisorModels({ catalog, provenEngines: ['codex'] })
+    assert.deepEqual(codexOnly.advisorModels, [
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' },
+    ])
+    const agyOnly = listProvenAdvisorModels({ catalog, provenEngines: ['antigravity'] })
+    assert.deepEqual(agyOnly.advisorModels, [
+      { id: 'antigravity-gemini-4-neon', label: 'Gemini 4 Neon', engine: 'antigravity' },
+      { id: 'antigravity-gemini-4-carbon', label: 'Gemini 4 Carbon', engine: 'antigravity' },
+    ])
   })
 
-  it('listProvenAdvisorModels drops a 1M twin even when the standard id is absent', () => {
+  it('listProvenAdvisorModels drops Codex 1M twins even when the standard id is absent', () => {
     const catalog = [
-      { modelId: 'gpt-6-astra-1m', displayName: 'GPT-6-Astra', engine: 'codex', available: true },
+      { modelId: 'gpt-6.2-astra-1m', displayName: 'GPT-6.2-Astra', engine: 'codex', available: true },
     ]
     const open = listProvenAdvisorModels({ catalog, provenEngines: ['codex'] })
     assert.deepEqual(open.advisorModels, [])
     assert.match(open.advisorUnavailableReason ?? '', /没有已证明引擎的可用顾问型号/)
   })
 
-  it('assertAdvisorModelAllowed canonicalizes Codex 1M twins onto the standard id', () => {
-    assert.equal(advisorCanonicalModelId('gpt-6-astra-1m'), 'gpt-6-astra')
-    assert.equal(advisorCanonicalModelId('gpt-6-astra'), 'gpt-6-astra')
-    const listed = [{ id: 'gpt-6-astra', label: 'GPT-6-Astra', engine: 'codex' }]
-    const allowed = assertAdvisorModelAllowed({ requested: 'gpt-6-astra-1m', advisorModels: listed })
-    assert.equal(allowed.ok, true)
-    if (allowed.ok) assert.equal(allowed.model, 'gpt-6-astra')
+  it('advisorCanonicalModelId maps Codex 1M twins while assertAdvisorModelAllowed rejects -1m', () => {
+    assert.equal(advisorCanonicalModelId('gpt-6.2-astra-1m'), 'gpt-6.2-astra')
+    assert.equal(advisorCanonicalModelId('gpt-6.2-astra'), 'gpt-6.2-astra')
+    const listed = [{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' }]
+    const rejected = assertAdvisorModelAllowed({ requested: 'gpt-6.2-astra-1m', advisorModels: listed })
+    assert.equal(rejected.ok, false)
   })
 
   it('listProvenAdvisorModels stays empty until an engine is proven', () => {
     const catalog = [
-      { modelId: 'gpt-6-astra', displayName: 'GPT-6 Astra', engine: 'codex', available: true },
+      { modelId: 'gpt-6.2-astra', displayName: 'GPT-6.2-Astra', engine: 'codex', available: true },
       { modelId: 'deepseek-v4-flash', displayName: 'DS', engine: 'ccb', available: true },
     ]
     const closed = listProvenAdvisorModels({ catalog, provenEngines: [] })
     assert.deepEqual(closed.advisorModels, [])
     assert.match(closed.advisorUnavailableReason ?? '', /尚未完成无工具证明/)
     const open = listProvenAdvisorModels({ catalog, provenEngines: ['codex'] })
-    assert.deepEqual(open.advisorModels, [{ id: 'gpt-6-astra', label: 'GPT-6 Astra', engine: 'codex' }])
+    assert.deepEqual(open.advisorModels, [{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' }])
   })
 
-  it('env or provenEngines=ccb cannot list CCB models; MiniMax proof does not open GLM', () => {
+  it('openAdvisorEngines includes built-in hermetic antigravity by default and respects empty kill-switch', () => {
+    assert.equal(openAdvisorEngines({}).has('antigravity'), true)
+    assert.equal(openAdvisorEngines({}).has('codex'), false)
+    assert.equal(openAdvisorEngines({}).has('grok'), false)
+    assert.equal(openAdvisorEngines({ OC_ADVISOR_OPEN_ENGINES: '' }).size, 0)
+    assert.equal(isAdvisorEngineOpen('antigravity', {}), true)
+    assert.equal(isAdvisorEngineOpen('antigravity', { OC_ADVISOR_OPEN_ENGINES: '' }), false)
+    assert.equal(isAdvisorEngineOpen('codex', {}, ['codex']), true)
+    assert.equal(isAdvisorEngineOpen('grok', {}, ['codex']), false)
+  })
+
+  it('advisorExecutionFromSnapshotJson parses codex, antigravity, and ccb executions', () => {
+    assert.deepEqual(
+      advisorExecutionFromSnapshotJson(
+        JSON.stringify({
+          execution: {
+            modelId: 'antigravity-gemini-4-neon',
+            engine: 'antigravity',
+            providerId: 'antigravity',
+          },
+        }),
+      ),
+      { modelId: 'antigravity-gemini-4-neon', engine: 'antigravity', providerId: 'antigravity' },
+    )
+    assert.equal(
+      advisorExecutionFromSnapshotJson(
+        JSON.stringify({ execution: { modelId: 'grok-build', engine: 'grok', providerId: 'xai' } }),
+      ),
+      null,
+    )
+  })
+
+  it('env or provenEngines=ccb cannot list CCB models; non-allowlisted MiniMax/GLM are never exposed', () => {
     const catalog = [
       { modelId: 'MiniMax-M3', displayName: 'MiniMax', engine: 'ccb', providerId: 'minimax', available: true },
       { modelId: 'glm-5.3-zai', displayName: 'GLM', engine: 'ccb', providerId: 'zai', available: true },
-      { modelId: 'gpt-6-astra', displayName: 'Astra', engine: 'codex', available: true },
+      { modelId: 'gpt-6.2-astra', displayName: 'Astra', engine: 'codex', available: true },
     ]
     const bypass = listProvenAdvisorModels({ catalog, provenEngines: ['ccb'] })
     assert.deepEqual(bypass.advisorModels, [])
@@ -750,9 +822,7 @@ describe('advisorMode snapshot', () => {
         { modelId: 'MiniMax-M3', providerId: 'minimax', profileVersion: 'ccb-advisor-v1' },
       ],
     })
-    assert.deepEqual(one.advisorModels, [
-      { id: 'MiniMax-M3', label: 'MiniMax', engine: 'ccb', providerId: 'minimax' },
-    ])
+    assert.deepEqual(one.advisorModels, [])
     assert.equal(
       isCcbAdvisorModelProven({
         modelId: 'glm-5.3-zai',

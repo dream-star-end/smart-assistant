@@ -5,7 +5,7 @@
 import type { IncomingMessage } from 'node:http'
 import { syncMarketplaceHub } from '@openclaude/storage'
 import type { AgentRoutesIo } from './agents.js'
-import type { Gateway } from '../server.js'
+import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHostPort.js'
 
 export async function syncMarketplaceHubSafe(timeoutMs = 4000): Promise<void> {
   try {

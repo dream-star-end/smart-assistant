@@ -10,9 +10,8 @@ import type { PricingCache } from "../../billing/pricing.js";
 import type { UserModelAuthzLoader } from "../../auth/userModelAuthz.js";
 import type { CatalogSource } from "../internalModelCatalog.js";
 import type { PreCheckRedis } from "../../billing/preCheck.js";
-import { rootLogger, type Logger } from "../../logging/logger.js";
+import { rootLogger } from "../../logging/logger.js";
 import type { HupijiaoClient, HupijiaoConfig } from "../../payment/hupijiao/client.js";
-import type { AgentHttpDeps } from "../agent.js";
 import type { V3SupervisorDeps } from "../../agent-sandbox/v3supervisor.js";
 import type { RemoteHostTester } from "../../remoteHosts/service.js";
 import type { AccountHealthTracker } from "../../account-pool/health.js";
@@ -20,10 +19,10 @@ import type { AnthropicProxyHandler, FallbackRateLimiter as _FallbackType } from
 import { FallbackRateLimiter } from "../proxy/shared.js";
 import type { ExternalModelsHandler } from "../proxy/externalModels.js";
 import type { ExternalUsageHandler } from "../proxy/externalUsage.js";
+import type { ExternalDeveloperApiHandler } from "../proxy/externalGateway/handler.js";
 import type { ContainerPreviewTicketStore } from "../../ws/containerPreviewTickets.js";
 import type { DirectContainerPreviewService } from "../../ws/directContainerPreview.js";
 import type { LiveBrowserTicketStore } from "../../ws/liveBrowserTickets.js";
-import type { ChatGptProxyHttpDeps } from "../chatgptProxy.js";
 import type { PluginRuntimeFacade } from "../../plugins/runtime.js";
 import type { KnowledgePlanetSetupManager } from "../../plugins/knowledgePlanetSetup.js";
 import type { WeiboSetupManager } from "../../plugins/weiboSetup.js";
@@ -39,9 +38,6 @@ import type { MuseBridgeHub } from "../../muse/hub.js";
 import type { StudioHttpDeps } from "../../media-studio/http.js";
 import type { PendingDecisionsService } from "../../pendingDecisions/index.js";
 import type { ResearchLibraryRouteDeps } from "../../research/libraryRoutes.js";
-import type { CommercialOfficePreviewDeps } from "../containerOfficePreviewProxy.js";
-import type { CommercialSwarmCommandDeps } from "../containerSwarmCommandProxy.js";
-import type { CommercialSessionBackgroundTasksDeps } from "../sessionBackgroundTasksProxy.js";
 import type { ThumbnailDiskCache } from "../mediaThumbnail.js";
 import {
   checkRateLimit,
@@ -53,11 +49,40 @@ import {
 import { HttpError, refreshClientIpFromRequest } from "../util.js";
 import { clearLaneCookie, readLaneCookie, setLaneCookie } from "../cookies.js";
 import { evaluateLaneForUser } from "../../deploy/laneEvaluate.js";
+import type {
+  AgentHttpDeps,
+  AuthenticatedHttpUser,
+  CommercialOfficePreviewDeps,
+  CommercialSessionBackgroundTasksDeps,
+  CommercialSwarmCommandDeps,
+  CommercialWebhookIngressDeps,
+  RequestContext,
+} from "./routeContext.js";
 
-export type AuthenticatedHttpUser = {
-  id: string;
-  role: "user" | "admin";
-};
+export type { AuthenticatedHttpUser, RequestContext };
+
+/**
+ * method 通配符。route.method = ANY_METHOD 时,该 path/pathPrefix 匹配任意 HTTP method,
+ * method 判定完全下放给 handler 自身(如 dispatchOrgRoute 依 ORG_ROUTES 判定 method / 405)。
+ */
+export const ANY_METHOD = "*";
+
+export type RouteHandler = (
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RequestContext,
+  deps: CommercialHttpDeps,
+) => Promise<void>;
+
+export interface Route {
+  /** HTTP method,或 ANY_METHOD('*')= 该路径任意 method 都转发给 handler。 */
+  method: string;
+  /** 精确路径。动态参数路由(如 `/api/payment/orders/:order_no`)用 `pathPrefix` 字段。 */
+  path?: string;
+  /** 前缀匹配:path 以 `pathPrefix` 开头的请求都会命中。同一 method 多个 prefix 顺序即优先级。 */
+  pathPrefix?: string;
+  handler: RouteHandler;
+}
 
 export interface CommercialHttpDeps {
   codexCommissioning?: import("../../account-pool/codexCommissioning.js").CodexCommissioning;
@@ -82,13 +107,15 @@ export interface CommercialHttpDeps {
   officePreviewRouteDeps?: CommercialOfficePreviewDeps;
   swarmCommandRouteDeps?: CommercialSwarmCommandDeps;
   sessionBackgroundTasksRouteDeps?: CommercialSessionBackgroundTasksDeps;
+  webhookIngressRouteDeps?: CommercialWebhookIngressDeps;
   verifyActiveAccount?: (userId: string) => Promise<boolean>;
   containerPreviewTickets?: ContainerPreviewTicketStore;
   containerPreviewAvailable?: () => boolean;
   liveBrowserTickets?: LiveBrowserTicketStore;
   liveBrowserStreamAvailable?: () => boolean;
   directContainerPreview?: DirectContainerPreviewService;
-  chatgptProxy?: ChatGptProxyHttpDeps;
+  changelogPath?: string;
+  isSelfhostV5?: boolean;
   pluginRuntime?: PluginRuntimeFacade;
   knowledgePlanetSetup?: KnowledgePlanetSetupManager;
   weiboSetup?: WeiboSetupManager;
@@ -154,14 +181,7 @@ export interface CommercialHttpDeps {
   externalApiKeyProxy?: AnthropicProxyHandler;
   externalApiKeyModels?: ExternalModelsHandler;
   externalApiKeyUsage?: ExternalUsageHandler;
-}
-
-export interface RequestContext {
-  requestId: string;
-  clientIp: string;
-  authBoundIp: string;
-  userAgent: string | null;
-  log: Logger;
+  externalDeveloperApi?: ExternalDeveloperApiHandler;
 }
 
 export const DEFAULT_RATE_LIMITS = {

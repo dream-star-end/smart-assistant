@@ -90,7 +90,7 @@ export function stampAutoMemoryFrontmatter(
       )
     }
   }
-  const rest = body.replace(/\s+$/, '')
+  const rest = body.trimEnd()
   return `---\nname: ${name}\ndescription: ${description}\ntype: ${type}\nsource: ${AUTO_MEMORY_SOURCE}\nexpires: ${expires}\n---\n${rest}\n`
 }
 

@@ -94,6 +94,10 @@ export interface DetectedToolResult {
   /** ms between tool_use finalization and tool_result arrival.
    *  0 if the tool_use was not observed in this parser (e.g. stale result). */
   durationMs: number
+  /** ms spent waiting in the local execution queue before tool start (remote lanes). */
+  queueDurationMs?: number
+  /** Actual tool execution ms excluding queue wait (remote lanes). */
+  execDurationMs?: number
   /** Truncated preview of tool input at finalization (<=500 chars). */
   inputPreview?: string
   /** Engine-authored process exit code; absent when the engine exposes text only. */
@@ -134,6 +138,12 @@ export interface TurnToolEntry {
   isError: boolean
   /** ms between tool_use finalization and tool_result arrival; 0 if unknown */
   durationMs: number
+  /** ms spent waiting in queue prior to execution when tracked (remote lanes). */
+  queueDurationMs?: number
+  /** Actual execution ms excluding queue wait when tracked (remote lanes). */
+  execDurationMs?: number
+  /** Engine/gateway-authored termination reason (cancelled, timeout, exit_code, tool_error). */
+  terminationReason?: ToolTerminationReason
   /** Wall-clock timestamp (Date.now ms) when the tool_result arrived */
   ts: number
   /** Fix B (2026-05-25) — wall-clock timestamp (Date.now ms) when the parser

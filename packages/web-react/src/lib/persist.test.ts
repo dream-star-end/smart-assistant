@@ -14,11 +14,13 @@ import {
   reconcileTimelineBashTailAuxiliaries,
   SessionStore,
   stableSortByTs,
+  turnOwnerId,
   type StoredPendingDispatch,
   type StoredPendingDispatchRecord,
   type StoredPendingControl,
   type StoredSession,
 } from "./persist";
+import { repositionActiveTurnRowsAfterOwner } from "./persistActiveTurn";
 
 // ---------------------------------------------------------------------------
 // P6 持久层：IndexedDB 封装（按 user 命名空间）+ 历史合并纯函数。
@@ -3386,5 +3388,189 @@ describe("OCV5-868: 活跃轮全量/增量同步绝不把更早耐久历史行�
       activeClientMessageId: turn2Owner,
     });
     expect(merged.map((m) => m.id)).toEqual(["srv-t1-tool-75", "srv-t1-s0", turn2Owner, "m-t2-inc"]);
+  });
+});
+
+describe("OCV5-969: persistActiveTurn 与 persist carry-forward 锚点防倒挂及自愈", () => {
+  const srvUser = (id: string, seq: number, ts: number): ChatMessage => ({
+    id,
+    role: "user",
+    text: id,
+    ts,
+    status: "replied",
+    _source: "server",
+    _seq: seq,
+    _orderSeq: seq,
+    _timelineRecord: true,
+  });
+  const srvAnswer = (id: string, owner: string, seq: number, ts: number): ChatMessage => ({
+    id,
+    role: "assistant",
+    text: id,
+    ts,
+    _source: "server",
+    _seq: seq,
+    _orderSeq: seq,
+    _turnTapeId: `tape-${owner}`,
+    _turnTapeOrdinal: 0,
+    _turnTapeComplete: true,
+    _dispatchOutcome: "completed",
+    _clientMessageId: owner,
+    _timelineRecord: true,
+  });
+
+  test("repositionActiveTurnRowsAfterOwner：ownerOrderSeq === null 时禁止把更晚的服务端耐久轮挪到旧 owner 前面", () => {
+    const uOld: ChatMessage = { id: "m-old-1", role: "user", text: "早期发送", ts: 1000, status: "sending" };
+    const u50 = srvUser("m-50", 100, 50_000);
+    const a50 = srvAnswer("srv-50", "m-50", 101, 50_100);
+    const u51 = srvUser("m-51", 102, 60_000);
+    const a51 = srvAnswer("srv-51", "m-51", 103, 60_100);
+
+    const out = repositionActiveTurnRowsAfterOwner(
+      [uOld, u50, a50, u51, a51],
+      uOld.id,
+      turnOwnerId,
+      stableSortByTs,
+    );
+    expect(out.map((m) => m.id)).toEqual(["m-old-1", "m-50", "srv-50", "m-51", "srv-51"]);
+  });
+
+  test("repositionActiveTurnRowsAfterOwner：ownerOrderSeq === null 时，混合更早与更晚耐久轮只挪更早轮、绝不挪更晚轮（含缺 ts 耐久行遵循 _orderSeq 单调性）", () => {
+    const uEarly = srvUser("m-1", 1, 500);
+    const aEarly = srvAnswer("srv-1", "m-1", 2, 600);
+    const uOwner: ChatMessage = { id: "m-mid", role: "user", text: "中间乐观轮", ts: 1000, status: "sending" };
+    const uLater = srvUser("m-50", 100, 50_000);
+    const aLaterZeroTs = srvAnswer("srv-50", "m-50", 101, 0);
+
+    const out = repositionActiveTurnRowsAfterOwner(
+      [uOwner, uEarly, aEarly, uLater, aLaterZeroTs],
+      uOwner.id,
+      turnOwnerId,
+      stableSortByTs,
+    );
+    expect(out.map((m) => m.id)).toEqual(["m-1", "srv-1", "m-mid", "m-50", "srv-50"]);
+  });
+
+  test("repositionActiveTurnRowsAfterOwner：ownerOrderSeq === null 且 owner 缺有效 ts 时 fail-closed 不盲目倒挂", () => {
+    const uNoTs: ChatMessage = { id: "m-no-ts", role: "user", text: "缺时间", ts: 0, status: "sending" };
+    const u50 = srvUser("m-50", 100, 50_000);
+    const a50 = srvAnswer("srv-50", "m-50", 101, 50_100);
+
+    const out = repositionActiveTurnRowsAfterOwner(
+      [uNoTs, u50, a50],
+      uNoTs.id,
+      turnOwnerId,
+      stableSortByTs,
+    );
+    expect(out.map((m) => m.id)).toEqual(["m-no-ts", "m-50", "srv-50"]);
+  });
+
+  test("repositionActiveTurnRowsAfterOwner：owner 缺席（ownerIdx < 0）时，不把更晚耐久轮挪到旧活跃行之前", () => {
+    const oldLive: ChatMessage = {
+      id: "live-old",
+      role: "tool",
+      toolName: "Read",
+      text: "",
+      ts: 1000,
+      _turnOwnerId: "m-old",
+      _clientMessageId: "m-old",
+    };
+    const uEarly = srvUser("m-1", 1, 500);
+    const uLater = srvUser("m-50", 100, 50_000);
+    const aLater = srvAnswer("srv-50", "m-50", 101, 50_100);
+
+    const out = repositionActiveTurnRowsAfterOwner(
+      [oldLive, uEarly, uLater, aLater],
+      "m-old",
+      turnOwnerId,
+      stableSortByTs,
+    );
+    expect(out.map((m) => m.id)).toEqual(["m-1", "live-old", "m-50", "srv-50"]);
+  });
+
+  test("stableSortByTs & mergeFullServerWins：自愈尾部焊死的倒挂旧 user 锚点且二次合并幂等", () => {
+    const u50 = srvUser("m-50", 100, 50_000);
+    const a50 = srvAnswer("srv-50", "m-50", 101, 50_100);
+    const uOld: ChatMessage = { id: "m-old-1", role: "user", text: "旧发送", ts: 1000, status: "sent" };
+
+    // 已被旧版本焊死在尾部：[u50, a50, uOld]
+    const sorted = stableSortByTs([u50, a50, uOld]);
+    expect(sorted.map((m) => m.id)).toEqual(["m-old-1", "m-50", "srv-50"]);
+    expect(stableSortByTs(sorted).map((m) => m.id)).toEqual(["m-old-1", "m-50", "srv-50"]);
+
+    const merged = mergeFullServerWins([u50, a50], [u50, a50, uOld], 0, undefined, {
+      deletionAuthority: true,
+    });
+    expect(merged.map((m) => m.id)).toEqual(["m-old-1", "m-50", "srv-50"]);
+
+    const mergedAgain = mergeFullServerWins([u50, a50], merged, 0, undefined, {
+      deletionAuthority: true,
+    });
+    expect(mergedAgain.map((m) => m.id)).toEqual(["m-old-1", "m-50", "srv-50"]);
+  });
+
+  test("mergeFullServerWins：自愈中段 preservedMid 焊死的倒挂旧 user（精确回退到对应更早耐久槽或 0）", () => {
+    const u1 = srvUser("m-1", 10, 500);
+    const a1 = srvAnswer("srv-1", "m-1", 11, 600);
+    const u50 = srvUser("m-50", 100, 50_000);
+    const a50 = srvAnswer("srv-50", "m-50", 101, 50_100);
+    const u51 = srvUser("m-51", 102, 60_000);
+    const a51 = srvAnswer("srv-51", "m-51", 103, 60_100);
+    const uBetween: ChatMessage = { id: "m-between", role: "user", text: "中间旧发送", ts: 1000, status: "sent" };
+    const uAncient: ChatMessage = { id: "m-ancient", role: "user", text: "远古旧发送", ts: 100, status: "sent" };
+
+    const server = [u1, a1, u50, a50, u51, a51];
+    // 两者均被错误焊死在 a50 与 u51 之间（preservedMid）
+    const poisonedLocal = [u1, a1, u50, a50, uBetween, uAncient, u51, a51];
+
+    const healed = mergeFullServerWins(server, poisonedLocal, 0, undefined, {
+      deletionAuthority: true,
+    });
+    expect(healed.map((m) => m.id)).toEqual([
+      "m-ancient",
+      "m-1",
+      "srv-1",
+      "m-between",
+      "m-50",
+      "srv-50",
+      "m-51",
+      "srv-51",
+    ]);
+
+    const healedAgain = mergeFullServerWins(server, healed, 0, undefined, {
+      deletionAuthority: true,
+    });
+    expect(healedAgain.map((m) => m.id)).toEqual(healed.map((m) => m.id));
+  });
+
+  test("applyServerIncremental：增量同步同样自愈已污染的倒挂旧 user 锚点", () => {
+    const u50 = srvUser("m-50", 100, 50_000);
+    const a50 = srvAnswer("srv-50", "m-50", 101, 50_100);
+    const u51 = srvUser("m-51", 102, 60_000);
+    const uOld: ChatMessage = { id: "m-old-inc", role: "user", text: "旧发送", ts: 1000, status: "sent" };
+
+    const merged = applyServerIncremental([u50, a50, uOld], [u51]);
+    expect(merged.map((m) => m.id)).toEqual(["m-old-inc", "m-50", "srv-50", "m-51"]);
+  });
+
+  test("正向保护：真实新乐观发送（ts 晚于已有服务端耐久行）在 mergeFullServerWins 中仍排在服务端尾行之后且流式行紧跟 owner", () => {
+    const u50 = srvUser("m-50", 100, 50_000);
+    const a50 = srvAnswer("srv-50", "m-50", 101, 50_100);
+    const uNew: ChatMessage = { id: "m-new-51", role: "user", text: "刚发的新问题", ts: 60_000, status: "sending" };
+    const tNewLive: ChatMessage = {
+      id: "m-new-51-tool",
+      role: "tool",
+      toolName: "oc_bash",
+      text: "",
+      ts: 60_050,
+      _turnOwnerId: "m-new-51",
+      _clientMessageId: "m-new-51",
+    };
+
+    const merged = mergeFullServerWins([u50, a50], [uNew, tNewLive], 0, undefined, {
+      deletionAuthority: true,
+      activeClientMessageId: "m-new-51",
+    });
+    expect(merged.map((m) => m.id)).toEqual(["m-50", "srv-50", "m-new-51", "m-new-51-tool"]);
   });
 });

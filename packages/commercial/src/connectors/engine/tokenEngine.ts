@@ -118,8 +118,9 @@ export interface ResolveApiCredentialsInput {
   /**
    * 连接上下文。有值(execute/write 路径)→ token-exchange 可读写缓存、oauth2 可自动续期;
    * 无值(bind 探针路径)→ 两者都不做(尚无连接行可锁/可写)。
+   * `allowErrorStatus`: 仅探活恢复路径显式开启,允许对 status='error' 的连接尝试 refresh 恢复。
    */
-  connection?: { row: DeclarativeConnectionRow; pool: Pool }
+  connection?: { row: DeclarativeConnectionRow; pool: Pool; allowErrorStatus?: boolean }
 }
 
 /** 是否已过期/将过期(带 skew)。**无 expiry = 永不过期**(GitHub 情形,绝不主动去 refresh)。 */
@@ -153,7 +154,7 @@ export async function resolveApiCredentials(
       return bagToResolvedCredentials('oauth2-auth-code', bag)
 
     // ③ 有 refresh_token → 进临界区自动续期。
-    return refreshOauth2Locked(contract, conn.row, conn.pool, deps)
+    return refreshOauth2Locked(contract, conn.row, conn.pool, deps, conn.allowErrorStatus)
   }
   if (contract.authMode === 'token-exchange') {
     const conn = input.connection
@@ -201,9 +202,12 @@ async function refreshOauth2Locked(
   row: DeclarativeConnectionRow,
   pool: Pool,
   deps: EngineHttpDeps | undefined,
+  allowErrorStatus = false,
 ): Promise<ResolvedCredentials> {
   return tx(async (c: PoolClient) => {
-    const fresh = await lockDeclarativeConnectionForUpdate(row.id, row.user_id, c)
+    const fresh = await lockDeclarativeConnectionForUpdate(row.id, row.user_id, c, {
+      allowErrorStatus,
+    })
     // 排队期间连接被撤销/停用 → fail-closed(绝不拿旧袋继续)。
     if (fresh === null) throw new ConnectorError('CONNECTION_REVOKED', 'connection revoked')
 

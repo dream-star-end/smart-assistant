@@ -132,6 +132,11 @@ ROLLBACK_ORIG_PREV=""
 # Lease Center(OCV5-131):worker 发车传 --lease-train/--target-sha;人工直跑登记 manual train。
 LEASE_TRAIN_ID=""
 LEASE_TARGET_SHA=""
+# OCV5-957: Fast / Full 双车道参数（--lane=auto|fast|full 或 OC_V5_SELFHOST_LANE）。
+SELFHOST_LANE_ARG=""
+SELFHOST_EFFECTIVE_LANE=""
+# Internal same-process CI-green provenance (set only by v5_selfhost_verify_ci_green); never inherit from env.
+OC_V5_CI_GREEN_SHA=""
 RELEASE_POLICY_RESUME=0
 RELEASE_POLICY_SAMPLER_RESTORE=0
 LEASE_LIB="$SCRIPT_DIR/v5-lease-lib.sh"
@@ -163,6 +168,10 @@ die() {
 
 # shellcheck disable=SC1091
 source "$MASTER_RELEASE_LIB"
+# OCV5-957: 默认开启双槽优雅排空与旧槽 5 分钟热备（可通过环境变量显式覆盖，如 SELFHOST_GRACEFUL_DRAIN=0）。
+export SELFHOST_GRACEFUL_DRAIN="${SELFHOST_GRACEFUL_DRAIN:-1}"
+export SELFHOST_GRACEFUL_DRAIN_MAX_SEC="${SELFHOST_GRACEFUL_DRAIN_MAX_SEC:-600}"
+export SELFHOST_OLD_SLOT_WARM_SEC="${SELFHOST_OLD_SLOT_WARM_SEC:-300}"
 source "$SCRIPT_DIR/v5-selfhost-dual-slot-lib.sh"       # OCV5-854: dual-slot master + tiered idle gate
 source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh"    # OCV5-855: blue-green remote-relay
 source "$SCRIPT_DIR/lib/v5-selfhost-prewarm.sh"
@@ -177,7 +186,9 @@ source "$SCRIPT_DIR/lib/v5-selfhost-train-summary.sh"   # OCV5-539: <trainId>.su
 source "$SCRIPT_DIR/lib/v5-selfhost-workspace-links.sh"  # OCV5-549: ws_links_ensure
 source "$SCRIPT_DIR/lib/v5-selfhost-prepare.sh"       # P4: lock-free prepare, locked flip
 source "$SCRIPT_DIR/lib/v5-selfhost-backup-lock.sh"     # OCV5-600: selfhost_backup_lock_holder
+source "$SCRIPT_DIR/lib/v5-selfhost-lane-policy.sh"     # OCV5-957: Fast / Full dual-lane policy
 source "$SCRIPT_DIR/lib/v5-selfhost-train-guards.sh"    # OCV5-904: pin/governor/ci-green/retention-rollback
+v5_selfhost_wrap_ci_green_for_fast_lane
 # P0-Web 前端热切换(OCV5-489):overlay 指针根 + 纯函数库 + --p0-web* 编排。
 WEB_OVERLAY_ROOT="${OC_V5_WEB_OVERLAY_ROOT:-/var/lib/openclaude-v5-selfhost/web-overlay}"
 # shellcheck source=scripts/v5-web-overlay-lib.sh
@@ -530,84 +541,29 @@ maybe_acquire_selfhost_deploy_lock() {
       ;;
   esac
 }
-usage() {
-  cat <<'EOF'
-用法: scripts/deploy-v5-selfhost.sh --preflight|--bootstrap|--deploy|--build-master-only|--cutover|--rollback|--smoke|--status [--dry-run] [--force-env] [--allow-dirty] [--platform-from-head] [--force-npm-ci] [--release=PATH]
-
-日常发布(另一位 agent 请看这里):
-  scripts/deploy-v5-selfhost.sh --deploy
-  scripts/deploy-v5-selfhost.sh --deploy --allow-dirty --platform-from-head
-
-  --preflight           只读硬门(残留/端口/密钥/个人版)。任何一条不满足即非 0 退出
-  --bootstrap           仅首次安装。本机已有 live symlink / env 时请改用 --deploy
-  --deploy              --platform-from-head 时先无锁 prepare、再持锁 flip;否则保持旧锁边界。构建不可变 master release(staging 内 vite)+容器制品,再走 --cutover 同一套翻转状态机
-  --prepare             --target-sha=SHA: 无 deploy.lock 构建并封存三面制品;不登记列车、不改 live
-  --prewarm-artifacts   idle worker 专用:锁外预热 tip 制品,不建列车/不切 live
-  --build-master-only   只建一份不可变 master rel-*(不迁库/不装 unit/不切 symlink/不重启)
-  --cutover             手动逃生:已有 rel-* 时只做翻转(静态门+迁移门+备份+survivor+装 unit+symlink+重启+smoke)
-  --rollback            退回 .prev-release 及它当时的运行四元组(一次一步;不跑迁移、不回滚 schema;
-                        上一版之后有破坏性迁移、history 血缘断开、制品已回收时拒绝)。走同一套 joint
-                        状态机与门禁,登记 manual train;先 --rollback --dry-run 看计划
-  --smoke               只读健康检查(含个人版回归;live 存在时比对 release dist oc-build)
-  --status              打印当前状态(含 live / .prev-release / 四元组)
-  --dry-run             与上述组合:打印将执行的命令,不改任何东西
-  --release=PATH        仅配合 --cutover:指定候选 rel-* 绝对路径(默认=sourceCommit 等于 HEAD 的最新完整 release)
-  --allow-inflight      仅selfhost正式列车的精确源授权:跳过600s空闲检查,接受在途回合中断;其余门不变
-  --allow-dirty         仅配合 --deploy:工作区有未提交改动时仍部署(默认拒绝,防脏 platform 进全员容器)
-  --platform-from-head  仅配合 --deploy/--bootstrap:平台 bundle 从 git archive 取已提交的 platform-runtime(默认仍拷工作树)
-  --resume-release-policy --lease-train=ID --target-sha=SHA
-                        仅核对/补齐同 operation 历史与验收;不切应用流量、不重启 master/egress,
-                        finalizer 可补齐独立采样器;未知现场保持阻塞
-  --restore-host-memory 仅与上述 resume 同用:由原 operation 回执选择首次 snapshot,
-                        只恢复独立采样器;保留应用 hold,返回79,不继续 forward 或写成功
-  --lease-train=ID --target-sha=SHA
-                        仅配合 --deploy:由 v5-lease-worker 发车时传入;HEAD 必须精确等于 SHA,否则拒绝。
-                        人工直跑 --deploy 会自动登记 manual train(有 open train 时拒绝并行发布)。见 scripts/oc-lease.sh
-  break-glass (仅宿主机 root): /opt/openclaude/harness-gate/control/{ci,trailer}-breakglass-<40hex> (禁止环境变量绕过)
-  --force-env           仅配合 --bootstrap:覆盖已存在的 env 文件
-  --force-npm-ci        配合 --build-master-only 或 --deploy:跳过硬链,在 staging 内冷装
-  --p0-web --target-sha=SHA
-                        P0 纯前端热修(OCV5-489):只换前端构建目录,不重启 master/不动 runtime。相对 live
-                        只改前端静态面才放行;切换后握手+UI 门 C1+C2,失败自动切回。构建在锁外,切换持锁
-  --p0-web-revert       切回上一份前端构建目录(秒级,不重启)
-  --p0-web-status       打印 overlay 指针、生效的 P0-Web sourceCommit 与最近 history
-
-脏工作树三面:
-  master live     = git archive HEAD → 脏文件不会上线
-  runtime-release = git archive HEAD → 脏文件不会进容器 bind
-  platform bundle = 默认拷工作树(可能带脏);加 --platform-from-head 则干净
-  别人在树上改文件时推荐: --deploy --allow-dirty --platform-from-head
-
-  写路径(--deploy/--bootstrap/--build-master-only/--cutover,非 dry-run)会在 /run/openclaude-v5-selfhost/deploy.lock 上排队等锁,默认 2400s。
-  覆盖: OC_V5_SELFHOST_DEPLOY_LOCK / OC_V5_SELFHOST_DEPLOY_LOCK_WAIT / OC_V5_SELFHOST_DEPLOY_LOCK_POLL
-  覆盖路径同样校验(普通文件、root 所有、目录非世界可写、拒绝跟随符号链接)。
-
-示例:
-  scripts/deploy-v5-selfhost.sh --deploy
-  scripts/deploy-v5-selfhost.sh --deploy --allow-dirty --platform-from-head
-  scripts/deploy-v5-selfhost.sh --build-master-only
-  scripts/deploy-v5-selfhost.sh --cutover --dry-run
-  scripts/deploy-v5-selfhost.sh --rollback --dry-run
-  scripts/deploy-v5-selfhost.sh --cutover --release=/opt/openclaude/openclaude-v5-selfhost-releases/rel-...
-  scripts/deploy-v5-selfhost.sh --smoke
-EOF
-}
-for arg in "$@"; do
+usage() { selfhost_deploy_usage; }
+while [[ $# -gt 0 ]]; do
+  arg="$1"
   case "$arg" in
-    --dry-run) DRY=1 ;;
-    --force-env) FORCE_ENV=1 ;;
-    --allow-inflight) ALLOW_INFLIGHT=1 ;;
-    --allow-dirty) ALLOW_DIRTY=1 ;;
-    --platform-from-head) PLATFORM_FROM_HEAD=1 ;;
-    --force-npm-ci) FORCE_NPM_CI=1 ;;
-    --release=*) CUTOVER_RELEASE="${arg#--release=}" ;;
-    --resume-release-policy) RELEASE_POLICY_RESUME=1 ;;
-    --restore-host-memory) RELEASE_POLICY_SAMPLER_RESTORE=1 ;;
-    --lease-train=*) LEASE_TRAIN_ID="${arg#--lease-train=}" ;;
-    --target-sha=*) LEASE_TARGET_SHA="${arg#--target-sha=}" ;;
+    --dry-run) DRY=1; shift ;;
+    --force-env) FORCE_ENV=1; shift ;;
+    --allow-inflight) ALLOW_INFLIGHT=1; shift ;;
+    --allow-dirty) ALLOW_DIRTY=1; shift ;;
+    --platform-from-head) PLATFORM_FROM_HEAD=1; shift ;;
+    --force-npm-ci) FORCE_NPM_CI=1; shift ;;
+    --release=*) CUTOVER_RELEASE="${arg#--release=}"; shift ;;
+    --lane=*) SELFHOST_LANE_ARG="${arg#--lane=}"; shift ;;
+    --lane)
+      [[ $# -ge 2 && -n "${2:-}" && "${2:-}" != --* ]] || die "--lane 需要值 (auto|fast|full)"
+      SELFHOST_LANE_ARG="$2"; shift 2 ;;
+    --resume-release-policy) RELEASE_POLICY_RESUME=1; shift ;;
+    --restore-host-memory) RELEASE_POLICY_SAMPLER_RESTORE=1; shift ;;
+    --lease-train=*) LEASE_TRAIN_ID="${arg#--lease-train=}"; shift ;;
+    --target-sha=*) LEASE_TARGET_SHA="${arg#--target-sha=}"; shift ;;
     --preflight|--bootstrap|--deploy|--prepare|--smoke|--status|--build-master-only|--prewarm-artifacts|--cutover|--rollback|--p0-web|--p0-web-revert|--p0-web-status)
       [[ -z "$MODE" ]] || die "只能指定一个主模式(已有 --$MODE,又收到 $arg)"
       MODE="${arg#--}"
+      shift
       ;;
     -h|--help)
       usage
@@ -620,6 +576,10 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+if [[ -n "$SELFHOST_LANE_ARG" ]]; then
+  SELFHOST_LANE_ARG="$(selfhost_lane_normalize "$SELFHOST_LANE_ARG")" || exit 2
+fi
 
 [[ -n "$MODE" ]] || { usage >&2; exit 2; }
 if [[ "$RELEASE_POLICY_RESUME" == 1 ]]; then
@@ -2087,7 +2047,7 @@ cmd_deploy() {
   log "流程: 构建 master release(Wave 1/2 治理快门 + staging vite) → runtime-release → platform bundle"
   log "      → 复用 --cutover 同一套状态机翻转(survivor / 两级回滚 / 候选 snapshot unit)"
   log "      前端不再吃工作树;masterRelease/transitionKind 记新 live rel-*"
-  sha="$(source_commit)"; if declare -F v5_selfhost_load_runtime_image_pin_for_commit >/dev/null 2>&1; then v5_selfhost_load_runtime_image_pin_for_commit "$sha"; fi; preflight_common
+  sha="$(source_commit)"; if declare -F resolve_selfhost_deploy_lane >/dev/null 2>&1; then resolve_selfhost_deploy_lane "$sha"; fi; if declare -F v5_selfhost_load_runtime_image_pin_for_commit >/dev/null 2>&1; then v5_selfhost_load_runtime_image_pin_for_commit "$sha"; fi; preflight_common
   explain_dirty_semantics
   dirty="$(git -c safe.directory='*' -C "$REPO_ROOT" status --porcelain)"
   if [[ -n "$dirty" && "$ALLOW_DIRTY" != 1 ]]; then
@@ -2246,7 +2206,12 @@ cutover_smoke_against_release() { # <rel> [internal recovery context]
     cutover_clog "  ✓ egress 双槽拓扑一致:active=$want"
   fi
   # Must pass before either branch persists phase=smoked (survivor invariant).
-  user_contract_gate "$rel" "$context" || { cutover_fail "cutover smoke: 用户契约门禁(C1–C3 + G1 Go 缓存)失败"; return 1; }
+  if [[ "${SELFHOST_EFFECTIVE_LANE:-${OC_V5_SELFHOST_LANE:-}}" == "fast" && "${OC_V5_FORCE_EXTERNAL_CANARY:-0}" != 1 ]]; then
+    fast_lane_deterministic_smoke_gate "$rel" || { cutover_fail "cutover smoke: Fast Lane 本地确定性验收失败(${CUTOVER_LAST_FAIL:-unknown})"; return 1; }
+  else
+    tsum_note smokeMode "full-canary" 2>/dev/null || :
+    user_contract_gate "$rel" "$context" || { cutover_fail "cutover smoke: 用户契约门禁(C1–C3 + G1 Go 缓存)失败"; return 1; }
+  fi
 }
 
 cutover_smoke_healthz_only() {
@@ -2799,8 +2764,11 @@ cmd_cutover() {
     CUTOVER_LOG="/opt/openclaude/tmp/cutover-$(date -u +%Y%m%d-%H%M%S).log"
   fi
   : >"$CUTOVER_LOG"
-  cutover_clog "══ v5 selfhost --cutover DRY=$DRY JOINT=${CUTOVER_JOINT:-0} log=$CUTOVER_LOG ══"
+  cutover_clog "══ v5 selfhost --cutover DRY=$DRY JOINT=${CUTOVER_JOINT:-0} lane=${SELFHOST_EFFECTIVE_LANE:-auto} log=$CUTOVER_LOG ══"
   head="$(cutover_expected_source_commit)" || die "无法确定本次切流 sourceCommit"
+  if [[ -z "${SELFHOST_EFFECTIVE_LANE:-}" ]] && declare -F resolve_selfhost_deploy_lane >/dev/null 2>&1; then
+    resolve_selfhost_deploy_lane "$head"
+  fi
 
   step=1
   if [[ "$DRY" == 1 ]]; then

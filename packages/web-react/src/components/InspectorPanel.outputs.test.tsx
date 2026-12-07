@@ -253,14 +253,119 @@ describe("产出页", () => {
   test("宽屏动态上限计算与全屏影院阅读模式切换", async () => {
     expect(computeDynamicPaneMaxWidth(1920, 268)).toBe(1120);
     expect(computeDynamicPaneMaxWidth(1200, 268)).toBe(512);
+    // B-P1-3: 不再硬编码 268px —— 侧栏折叠(0)释放空间，侧栏拉宽(420)收敛上限保护 420px 主对话
+    expect(computeDynamicPaneMaxWidth(1280)).toBe(793);
+    expect(computeDynamicPaneMaxWidth(1280, 0)).toBe(793);
+    expect(computeDynamicPaneMaxWidth(1280, 420)).toBe(440);
 
-    render(<InspectorPanel messages={session()} width={440} onClose={() => {}} />);
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true });
+    try {
+      const { rerender } = render(
+        <InspectorPanel
+          messages={session()}
+          width={700}
+          sidebarWidth={420}
+          onResizeStart={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      await outputsReady();
+      // 侧栏宽 420px 时，1280px 视口上限严格收敛到 440px，不挤压中间对话
+      expect(screen.getByRole("separator", { name: "调整会话工作区宽度" })).toHaveAttribute("aria-valuemax", "440");
+      expect(screen.getByRole("separator", { name: "调整会话工作区宽度" })).toHaveAttribute("aria-valuenow", "440");
+      expect(screen.getByRole("complementary")).toHaveStyle({ width: "440px", maxWidth: "440px" });
+
+      // 侧栏折叠（sidebarWidth=0）后，放开上限到 793px，width=700px 立即恢复
+      rerender(
+        <InspectorPanel
+          messages={session()}
+          width={700}
+          sidebarWidth={0}
+          onResizeStart={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      expect(screen.getByRole("separator", { name: "调整会话工作区宽度" })).toHaveAttribute("aria-valuemax", "793");
+      expect(screen.getByRole("separator", { name: "调整会话工作区宽度" })).toHaveAttribute("aria-valuenow", "700");
+      expect(screen.getByRole("complementary")).toHaveStyle({ width: "700px", maxWidth: "793px" });
+
+      fireEvent.click(screen.getByTestId("pane-fullscreen-toggle"));
+      const dialog = screen.getByTestId("pane-fullscreen-dialog");
+      const backdrop = screen.getByTestId("pane-fullscreen-backdrop");
+      const docked = screen.getByTestId("pane-fullscreen-docked");
+      expect(dialog).toBeInTheDocument();
+      expect(dialog.className).toContain("data-[state=open]:oc-dialog-in");
+      expect(backdrop.className).toContain("data-[state=open]:oc-backdrop-in");
+      expect(docked).toHaveTextContent("正在全屏阅读");
+      expect(docked).not.toHaveTextContent("工作台正在全屏影院阅读模式中打开");
+      expect(docked.querySelector(".oc-icon-badge.oc-icon-badge-accent")).not.toBeNull();
+      fireEvent.click(within(dialog).getByTestId("pane-fullscreen-toggle"));
+      expect(screen.queryByTestId("pane-fullscreen-dialog")).toBeNull();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: prevInnerWidth, configurable: true, writable: true });
+    }
+  });
+
+  test("B-P0-1: 切换全屏影院模式与恢复不卸载 InspectorPanelContent，保留选中轮次/文件/视图模式与 StepDetail 下钻态", async () => {
+    const onClose = vi.fn();
+    render(<InspectorPanel messages={session()} width={440} onClose={onClose} />);
     await outputsReady();
+
+    // 1. 翻回第 1 轮（多产物默认展示目录总览）-> 选中 style.css -> 切到「改动」视图，记录当前 detail-pane 实例
+    fireEvent.click(screen.getByLabelText("上一轮"));
+    expect(screen.getByTestId("outputs-turn-counter")).toHaveTextContent("第 1 / 2 轮");
+    const files = screen.getAllByTestId("outputs-file");
+    fireEvent.click(files[1] as HTMLElement);
+    expect(screen.getByTestId("outputs-hero-name")).toHaveTextContent("style.css");
+    fireEvent.click(screen.getByRole("radio", { name: "改动 1" }));
+    expect(screen.getAllByTestId("pane-file-change")).toHaveLength(1);
+    const paneBeforeFullscreen = screen.getByTestId("detail-pane");
+
+    // 2. 切入全屏影院模式再退出 -> DOM 实例保持同一挂载，第 1 轮 / style.css / 改动视图完整保留
     fireEvent.click(screen.getByTestId("pane-fullscreen-toggle"));
-    expect(screen.getByTestId("pane-fullscreen-dialog")).toBeInTheDocument();
-    expect(screen.getByTestId("pane-fullscreen-docked")).toBeInTheDocument();
-    fireEvent.click(within(screen.getByTestId("pane-fullscreen-dialog")).getByTestId("pane-fullscreen-toggle"));
+    const dialog = screen.getByTestId("pane-fullscreen-dialog");
+    expect(screen.getByTestId("detail-pane")).toBe(paneBeforeFullscreen);
+    expect(within(dialog).getByTestId("outputs-turn-counter")).toHaveTextContent("第 1 / 2 轮");
+    expect(within(dialog).getByTestId("outputs-hero-name")).toHaveTextContent("style.css");
+    expect(within(dialog).getAllByTestId("pane-file-change")).toHaveLength(1);
+
+    fireEvent.click(within(dialog).getByTestId("pane-fullscreen-toggle"));
     expect(screen.queryByTestId("pane-fullscreen-dialog")).toBeNull();
+    expect(screen.getByTestId("detail-pane")).toBe(paneBeforeFullscreen);
+    expect(screen.getByTestId("outputs-turn-counter")).toHaveTextContent("第 1 / 2 轮");
+    expect(screen.getByTestId("outputs-hero-name")).toHaveTextContent("style.css");
+    expect(screen.getAllByTestId("pane-file-change")).toHaveLength(1);
+
+    // 3. 再次全屏并下钻到 StepDetail，按 Escape 退出全屏 -> 不触发 onClose，且 StepDetail 下钻态完整保留
+    fireEvent.click(screen.getByTestId("pane-fullscreen-toggle"));
+    const dialog2 = screen.getByTestId("pane-fullscreen-dialog");
+    fireEvent.click(within(dialog2).getByRole("button", { name: "查看这一步" }));
+    expect(within(dialog2).getByTestId("pane-step-counter")).toHaveTextContent("4 / 5");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("pane-fullscreen-dialog")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("detail-pane")).toBe(paneBeforeFullscreen);
+    expect(screen.getByTestId("pane-step-counter")).toHaveTextContent("4 / 5");
+
+    // 4. 返回产出页 -> 仍然停在第 1 轮
+    fireEvent.click(screen.getByRole("button", { name: /返回产出/ }));
+    expect(await screen.findByTestId("outputs-turn-counter")).toHaveTextContent("第 1 / 2 轮");
+  });
+
+  test("OCV5-997: 空产出轮次的汇总跳转按钮统一使用「会话」术语", async () => {
+    const msgs: ChatMessage[] = [
+      user("u1", "写文件", TS),
+      tool("w1", "Write", { file_path: `${W}/a.md`, content: "# A\n" }),
+      assistant("a1", "已写好", TS + 1000),
+      user("u2", "随便聊聊", TS + 2000),
+      assistant("a2", "你好", TS + 3000),
+    ];
+    render(<InspectorPanelContent messages={msgs} onClose={() => {}} />);
+    await outputsReady();
+    const switchBtn = screen.getByTestId("outputs-empty-switch-all");
+    expect(switchBtn).toHaveTextContent("查看本次会话全部 1 项产出");
+    expect(switchBtn).not.toHaveTextContent("本次任务");
   });
 
   test("移动端底部 Sheet「2-Bar」紧凑阅读器：去 header-safe-t、单轮单文件全出血无套娃、多轮/多文件出极轻微条", async () => {
@@ -363,5 +468,81 @@ describe("产出页", () => {
     // 点击「返回文件列表」回到目录总览
     fireEvent.click(screen.getByTestId("outputs-back-to-list"));
     expect(screen.getByTestId("outputs-directory")).toBeInTheDocument();
+  });
+
+  test("OCV5-992: 跨多轮会话支持「全部产出 (N) / 按轮次」去重聚合与单层清爽精读顶栏，且顶栏采用 Manus 2.0 底线 Tab", async () => {
+    const multiTurnMsgs: ChatMessage[] = [
+      ...session(),
+      user("u3", "再优化一下首页", TS + 90_000),
+      tool("e2", "Edit", { file_path: `${W}/index.html`, old_string: "Hello world", new_string: "Hello Manus 2.0" }, { ts: TS + 92_000, completedAt: TS + 93_000 }),
+      assistant("a3", "首页已更新。", TS + 95_000),
+    ];
+
+    render(<InspectorPanelContent messages={multiTurnMsgs} onClose={() => {}} />);
+    await outputsReady();
+
+    // 顶栏采用全站统一底线 Tab 原语，无厚重套盒
+    const tablist = screen.getByRole("tablist", { name: "会话工作区分区" });
+    expect(tablist).toHaveAttribute("data-tabs-variant", "underline");
+    const outputsTab = screen.getByRole("tab", { name: "产出" });
+    expect(outputsTab).toHaveAttribute("data-active", "true");
+
+    // 跨多轮存在多个产出时展示「全部产出 (4) / 按轮次」切换开关（index.html 跨第 1/3 轮自动去重）
+    const scopeBar = screen.getByTestId("outputs-scope-switch");
+    expect(within(scopeBar).getByTestId("outputs-scope-all")).toHaveTextContent("全部产出(4)");
+    expect(within(scopeBar).getByTestId("outputs-scope-turn")).toHaveAttribute("aria-pressed", "true");
+
+    // 一键切换至「全部产出」：按最新轮次优先排序且去重（index.html 第 3 轮置顶、README.md 第 2 轮、style.css 第 1 轮）
+    fireEvent.click(within(scopeBar).getByTestId("outputs-scope-all"));
+    expect(screen.getByTestId("outputs-directory-header")).toHaveTextContent("全部产出 · 4 项");
+    const allFiles = screen.getAllByTestId("outputs-file");
+    expect(allFiles.map((f) => f.textContent)).toEqual([
+      expect.stringContaining("index.html"),
+      expect.stringContaining("README.md"),
+      expect.stringContaining("style.css"),
+    ]);
+    expect(allFiles[0]).toHaveTextContent("第 3 轮");
+    expect(allFiles[1]).toHaveTextContent("第 2 轮");
+    expect(allFiles[2]).toHaveTextContent("第 1 轮");
+
+    // 点击进入单文件精读：桌面端自动收敛冗余 TurnBar 与 FileHero 头部，合并为单层清爽顶栏
+    fireEvent.click(allFiles[0]);
+    expect(screen.queryByTestId("outputs-turn")).toBeNull();
+    const unifiedBar = screen.getByTestId("outputs-compact-strip");
+    expect(unifiedBar).toHaveAttribute("data-desktop-unified", "true");
+    expect(within(unifiedBar).getByTestId("outputs-back-to-list")).toHaveTextContent("全部产出(4)");
+    expect(within(unifiedBar).getByTestId("outputs-hero-name")).toHaveTextContent("index.html");
+    expect(within(unifiedBar).getByRole("radio", { name: "源码" })).toBeInTheDocument();
+    // 汇总模式下回放的是最新第 3 轮内容
+    fireEvent.click(within(unifiedBar).getByRole("radio", { name: "源码" }));
+    expect(await screen.findByTestId("output-preview-source")).toHaveTextContent("Hello Manus 2.0");
+
+    // 返回全部产出列表并切回按轮次查看
+    fireEvent.click(within(unifiedBar).getByTestId("outputs-back-to-list"));
+    expect(screen.getByTestId("outputs-directory")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("outputs-scope-turn"));
+    expect(screen.getByTestId("outputs-turn-counter")).toHaveTextContent("第 3 / 3 轮");
+  });
+
+  test("OCV5-992: 桌面端按轮多产物精读态自动收敛冗余 TurnBar，释放纵向阅读空间", async () => {
+    const messages = session();
+    render(
+      <InspectorPanelContent
+        messages={messages}
+        request={{ tab: "outputs", message: messages[2], nonce: 11 }}
+        onClose={() => {}}
+      />,
+    );
+    await outputsReady();
+
+    // Turn 1 有 3 项产出，直接进入 index.html 精读态时不再堆叠 TurnBar
+    expect(screen.queryByTestId("outputs-turn")).toBeNull();
+    const unifiedBar = screen.getByTestId("outputs-compact-strip");
+    expect(unifiedBar).toHaveAttribute("data-desktop-unified", "true");
+    expect(within(unifiedBar).getByTestId("outputs-back-to-list")).toHaveTextContent("文件列表(3)");
+    expect(within(unifiedBar).getByTestId("outputs-hero-name")).toHaveTextContent("index.html");
+    expect(within(unifiedBar).getByTestId("outputs-turn-counter")).toHaveTextContent("第 1 / 2 轮");
+    expect(within(unifiedBar).getByRole("radio", { name: "预览" })).toBeInTheDocument();
+    expect(within(unifiedBar).getByRole("radio", { name: "源码" })).toBeInTheDocument();
   });
 });

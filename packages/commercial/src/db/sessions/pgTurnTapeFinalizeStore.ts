@@ -122,6 +122,8 @@ async function executeFinalizeTxWithLockUpgrade(
           phaseA: input.phaseA,
           prepared: input.prepared,
           preparedModelRecordCount: input.preparedModelRecordCount,
+          allowConfirmedContainerRebuildAutoResume:
+            ctx.options.allowConfirmedContainerRebuildAutoResume === true,
           deps: ctx.deps,
         }));
     } catch (error) {

@@ -218,4 +218,99 @@ describe("useChatScroll (U4)", () => {
       cafSpy.mockRestore();
     }
   });
+
+  test("移动端视口锁定（OCV5-1063）：非键盘态忽略残留 offsetTop 并归零 scrollY；软键盘弹起时才跟随 offsetTop", () => {
+    const vvListeners = new Map<string, Set<EventListener>>();
+    const mockVv = {
+      height: 760,
+      offsetTop: 72,
+      scale: 1,
+      addEventListener: vi.fn((type: string, cb: EventListener) => {
+        const set = vvListeners.get(type) ?? new Set();
+        set.add(cb);
+        vvListeners.set(type, set);
+      }),
+      removeEventListener: vi.fn((type: string, cb: EventListener) => {
+        vvListeners.get(type)?.delete(cb);
+      }),
+    };
+    const emitVv = (type: string) => {
+      for (const cb of vvListeners.get(type) ?? []) cb(new Event(type));
+    };
+
+    const origVv = Object.getOwnPropertyDescriptor(window, "visualViewport");
+    const origInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+    const origScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    let scrollY = 72;
+    const scrollToSpy = vi.spyOn(window, "scrollTo").mockImplementation((() => {
+      scrollY = 0;
+    }) as typeof window.scrollTo);
+
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: mockVv });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+    Object.defineProperty(window, "scrollY", { configurable: true, get: () => scrollY });
+
+    const textarea = document.createElement("textarea");
+    document.body.appendChild(textarea);
+
+    try {
+      const el = makeScroller({ scrollHeight: 400, clientHeight: 400, scrollTop: 0 });
+      const scrollRef = { current: el };
+      const deps = makeStableDeps();
+
+      const { unmount } = renderHook(() =>
+        useChatScroll({
+          activeId: undefined,
+          archiveLoading: false,
+          ...deps,
+          chat: makeFakeChat(1),
+          chatScrollParent: el,
+          demo: false,
+          inWorkspace: true,
+          messages: [],
+          scrollRef,
+          sending: false,
+          streamText: "",
+          wsSending: false,
+        }),
+      );
+
+      // 1. 新建会话页非键盘态：即使浏览器报 offsetTop=72 / scrollY=72，也强制 --oc-visual-offset-top=0px 并复位 scrollTo(0, 0)
+      expect(document.documentElement.style.getPropertyValue("--oc-visual-height")).toBe("760px");
+      expect(document.documentElement.style.getPropertyValue("--oc-visual-offset-top")).toBe("0px");
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+
+      // 2. 聚焦输入框且软键盘弹起（高度从 800 收缩到 460，差值 340 >= 100）：正常跟随 offsetTop 防止顶栏飞出可视区
+      scrollToSpy.mockClear();
+      textarea.focus();
+      mockVv.height = 460;
+      mockVv.offsetTop = 64;
+      act(() => {
+        emitVv("resize");
+      });
+      expect(document.documentElement.style.getPropertyValue("--oc-visual-height")).toBe("460px");
+      expect(document.documentElement.style.getPropertyValue("--oc-visual-offset-top")).toBe("64px");
+      expect(scrollToSpy).not.toHaveBeenCalled();
+
+      // 3. 收起键盘失焦后残留 scrollY/offsetTop：立即归零并拉回顶部
+      textarea.blur();
+      scrollY = 64;
+      mockVv.height = 760;
+      mockVv.offsetTop = 64;
+      act(() => {
+        document.dispatchEvent(new FocusEvent("focusout"));
+      });
+      expect(document.documentElement.style.getPropertyValue("--oc-visual-offset-top")).toBe("0px");
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+
+      unmount();
+    } finally {
+      textarea.remove();
+      scrollToSpy.mockRestore();
+      if (origVv) Object.defineProperty(window, "visualViewport", origVv);
+      else delete (window as { visualViewport?: unknown }).visualViewport;
+      if (origInnerHeight) Object.defineProperty(window, "innerHeight", origInnerHeight);
+      if (origScrollY) Object.defineProperty(window, "scrollY", origScrollY);
+    }
+  });
 });

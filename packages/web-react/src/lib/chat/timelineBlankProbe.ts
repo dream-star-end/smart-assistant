@@ -248,14 +248,26 @@ export function collectProbeInput(args: {
     if (!el) return null;
     return { cssHeight: Math.round(parseFloat(el.style.height) || 0), top: Math.round(el.getBoundingClientRect().top - sr.top) };
   };
-  const footerEl = root?.querySelector<HTMLElement>("[data-testid='turn-activity-footer']");
-  const fr = footerEl?.getBoundingClientRect();
+  const activityFooterEl = root?.querySelector<HTMLElement>("[data-testid='turn-activity-footer']");
+  const noticeFooterEl = root?.querySelector<HTMLElement>("[data-testid='transient-notice-banner']");
+  const activityRect = activityFooterEl?.getBoundingClientRect();
+  const noticeRect = noticeFooterEl?.getBoundingClientRect();
+  let footer: BlankProbeInput["footer"] = null;
+  if (activityRect && activityRect.height > 0 && noticeRect && noticeRect.height > 0) {
+    const top = Math.min(activityRect.top, noticeRect.top);
+    const bottom = Math.max(activityRect.bottom, noticeRect.bottom);
+    footer = { top: Math.round(top - sr.top), height: Math.round(bottom - top) };
+  } else if (noticeRect && noticeRect.height > 0) {
+    footer = { top: Math.round(noticeRect.top - sr.top), height: Math.round(noticeRect.height) };
+  } else if (activityRect) {
+    footer = { top: Math.round(activityRect.top - sr.top), height: Math.round(activityRect.height) };
+  }
   return {
     scroller: { scrollTop: Math.round(scroller.scrollTop), scrollHeight: scroller.scrollHeight, clientHeight: scroller.clientHeight },
     rows,
     spacerTop: spacer("timeline-paint-spacer-top"),
     spacerBottom: spacer("timeline-paint-spacer-bottom"),
-    footer: fr ? { top: Math.round(fr.top - sr.top), height: Math.round(fr.height) } : null,
+    footer,
     windowCount: Number(root?.getAttribute("data-timeline-window-count") ?? 0),
     paintCount: Number(root?.getAttribute("data-timeline-paint-count") ?? 0),
     paintStart: args.paintStart,

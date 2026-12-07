@@ -214,6 +214,122 @@ describe('Gateway HTTP /api/project-assets/:id/versions and /restore', () => {
   })
 })
 
+describe('Gateway HTTP /api/project-assets cross-project list + source/limit filter (OCV5-997)', () => {
+  it('GET ?q=&source=upload&limit=100 lists across projects + ungrouped while ?projectId=none stays ungrouped-only', async () => {
+    const gw = new Gateway({
+      config: {
+        version: 1,
+        gateway: { bind: '127.0.0.1', port: 0, accessToken: TOKEN },
+        auth: { mode: 'subscription', claudeCodePath: '' },
+        sessions: { dbPath: join(home, 'sessions-cross.db') },
+        defaults: { model: 'glm-5.2' },
+      } as never,
+      agentsConfig: { agents: [{ id: 'main' }], routes: [], default: 'main' },
+    })
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      ;(gw as unknown as { handleHttp: (r: IncomingMessage, s: ServerResponse) => void }).handleHttp(
+        req,
+        res,
+      )
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const addr = server.address()
+    const port = typeof addr === 'object' && addr ? addr.port : 0
+    const base = `http://127.0.0.1:${port}`
+    const crossJwt = signJwt({ userId: 'cross-project-user', exp: Math.floor(Date.now() / 1000) + 3600 }, TOKEN)
+    const headers = { authorization: `Bearer ${crossJwt}`, 'content-type': 'application/json' }
+
+    try {
+      const projRes = await fetch(`${base}/api/chat-projects`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ name: 'CrossProj' }),
+      })
+      assert.equal(projRes.status, 200)
+      const projId = ((await projRes.json()) as { project: { id: string } }).project.id
+
+      // 1) Upload inside project
+      const pUp = await fetch(`${base}/api/project-assets`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          source: 'upload',
+          projectId: projId,
+          name: 'proj-doc.pdf',
+          url: `/api/media/${'cc'.repeat(32)}.pdf`,
+        }),
+      })
+      assert.equal(pUp.status, 200)
+
+      // 2) Output inside project
+      const pOut = await fetch(`${base}/api/project-assets`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          source: 'output',
+          projectId: projId,
+          name: 'proj-report.md',
+          containerPath: '/home/agent/.openclaude/generated/proj-report.md',
+          digest: 'dd'.repeat(32),
+        }),
+      })
+      assert.equal(pOut.status, 200)
+
+      // 3) Upload ungrouped
+      const uUp = await fetch(`${base}/api/project-assets`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          source: 'upload',
+          name: 'loose-notes.txt',
+          url: `/api/media/${'ee'.repeat(32)}.txt`,
+        }),
+      })
+      assert.equal(uUp.status, 200)
+
+      // Empty q + source=upload + limit=100 returns BOTH grouped and ungrouped uploads
+      const allUploadsRes = await fetch(`${base}/api/project-assets?q=&source=upload&limit=100`, { headers })
+      assert.equal(allUploadsRes.status, 200)
+      const allUploads = ((await allUploadsRes.json()) as { assets: Array<{ name: string }> }).assets
+      assert.deepEqual(
+        allUploads.map((a) => a.name).sort(),
+        ['loose-notes.txt', 'proj-doc.pdf'],
+      )
+
+      // Empty q + source=output returns only outputs across all projects
+      const allOutputsRes = await fetch(`${base}/api/project-assets?q=&source=output&limit=100`, { headers })
+      assert.equal(allOutputsRes.status, 200)
+      const allOutputs = ((await allOutputsRes.json()) as { assets: Array<{ name: string }> }).assets
+      assert.deepEqual(allOutputs.map((a) => a.name), ['proj-report.md'])
+
+      // Limit=1 caps results
+      const limitedRes = await fetch(`${base}/api/project-assets?q=&limit=1`, { headers })
+      assert.equal(limitedRes.status, 200)
+      assert.equal(((await limitedRes.json()) as { assets: unknown[] }).assets.length, 1)
+
+      // Explicit projectId=none returns ONLY ungrouped assets
+      const noneRes = await fetch(`${base}/api/project-assets?projectId=none`, { headers })
+      assert.equal(noneRes.status, 200)
+      const noneAssets = ((await noneRes.json()) as { assets: Array<{ name: string }> }).assets
+      assert.deepEqual(noneAssets.map((a) => a.name), ['loose-notes.txt'])
+
+      // Explicit projectId=<id> returns ONLY that project's assets
+      const singleRes = await fetch(`${base}/api/project-assets?projectId=${encodeURIComponent(projId)}`, { headers })
+      assert.equal(singleRes.status, 200)
+      const singleAssets = ((await singleRes.json()) as { assets: Array<{ name: string }> }).assets
+      assert.deepEqual(singleAssets.map((a) => a.name).sort(), ['proj-doc.pdf', 'proj-report.md'])
+
+      // Invalid source returns 400
+      const badSource = await fetch(`${base}/api/project-assets?q=&source=bogus`, { headers })
+      assert.equal(badSource.status, 400)
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      )
+    }
+  })
+})
+
 after(() => {
   /* tmp home is process-scoped */
 })

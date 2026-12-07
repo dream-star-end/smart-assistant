@@ -143,13 +143,17 @@ describe('MarkdownImpl 表格(M-02)', () => {
     }
   })
 
-  test('表格排版:表头 keep-all 不折行,正文单元格正常换行防中文长句撑爆横滑', () => {
+  test('表格排版:表头 keep-all 不折行,行内代码禁用 break-all/anywhere 防止窄屏被挤成逐字竖排', () => {
     render(<MarkdownImpl>{TABLE_SOURCE}</MarkdownImpl>)
     const table = screen.getByRole('table')
     expect(table).toHaveClass('[&_td]:[word-break:normal]')
     expect(table).toHaveClass('[&_td]:[overflow-wrap:break-word]')
     expect(table).toHaveClass('[&_th]:[word-break:keep-all]')
     expect(table).toHaveClass('[&_th]:whitespace-nowrap')
+    expect(table).toHaveClass('[&_td_code]:[word-break:normal]')
+    expect(table).toHaveClass('[&_td_code]:[overflow-wrap:break-word]')
+    expect(table.className).not.toContain('[&_td_code]:[word-break:break-all]')
+    expect(table.className).not.toContain('[&_td_code]:[overflow-wrap:anywhere]')
   })
 })
 

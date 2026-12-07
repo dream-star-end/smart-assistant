@@ -75,17 +75,22 @@ async function sealAndForwardAnnotatedFrame(
   const requestId = dispatchRecordA ? dispatchRecordA.billingRequestId : ensureRequestIdServerSide();
   let authorityFields: Record<string, unknown> = {};
   if (authorityExec !== null) {
+    const sealReject: { code: string | null } = { code: null };
+    const onSealReject = (code: string): void => {
+      sealReject.code = code;
+      rejectPromptQueueDispatch(code);
+    };
     const sealed = await sealAuthorityFieldsOrRejectImpl(ctx, {
       exec: authorityExec,
       billingRequestId: requestId,
       inboundFrame: enrichedParsed,
       forceNeedsVision: true,
       log: turnLogCapture,
-      onReject: rejectPromptQueueDispatch,
+      onReject: onSealReject,
       turn: annotatedTurnIdentity,
     });
     if (sealed === null) {
-      failDispatchPreForward(ctx, dispatchRecordA, "authority_seal_rejected");
+      failDispatchPreForward(ctx, dispatchRecordA, sealReject.code?.toLowerCase() ?? "authority_seal_rejected");
       return;
     }
     authorityFields = sealed;
@@ -345,14 +350,25 @@ async function sealBindAndForwardCcbTurn(args: {
   let fallbackAbortReason = "local_fallback_not_forwarded";
   try {
     if (authorityExec !== null) {
+      const sealReject: { code: string | null } = { code: null };
+      const onSealReject = (code: string): void => {
+        sealReject.code = code;
+        rejectPromptQueueDispatch(code);
+      };
       const sealed = await sealAuthorityFieldsOrReject(ctx, {
         exec: authorityExec,
         ...(authorityBillingRequestId === undefined ? {} : { billingRequestId: authorityBillingRequestId }),
         ...(authorityTurnId === undefined ? {} : { authorityTurnId }),
         inboundFrame: enrichedParsed,
         log: turnLogCapture,
-        onReject: rejectPromptQueueDispatch,
-        turn: ccbTurnIdentity,
+        onReject: onSealReject,
+        turn: lane.recoveryJob
+          ? {
+              ...ccbTurnIdentity,
+              isAutomaticRecovery: true,
+              recoveryRootClientMessageId: lane.recoveryJob.rootClientMessageId,
+            }
+          : ccbTurnIdentity,
         ...(ccbTurnIdentity.peerId ? { sessionId: ccbTurnIdentity.peerId } : {}),
         historicalMessages: Array.isArray(enrichedParsed._masterHistoricalMessages)
           ? (enrichedParsed._masterHistoricalMessages as readonly unknown[])
@@ -362,7 +378,7 @@ async function sealBindAndForwardCcbTurn(args: {
         ...makeCcbLocalFallbackOption(lane, authorityExec, enrichedParsed, dispatchRecordC, fallbackBox),
       });
       if (sealed === null) {
-        failDispatchPreForward(ctx, dispatchRecordC, "authority_seal_rejected");
+        failDispatchPreForward(ctx, dispatchRecordC, sealReject.code?.toLowerCase() ?? "authority_seal_rejected");
         return;
       }
       authorityFields = sealed;
@@ -383,7 +399,7 @@ async function sealBindAndForwardCcbTurn(args: {
       return;
     }
     const res = await encodeAndForwardCcbFrame({
-      lane, enrichedParsed, authorityFields, dispatchRecordC, codexFrameRequestId, fallbackBox, wireTracker,
+      lane, authorityExec, enrichedParsed, authorityFields, dispatchRecordC, codexFrameRequestId, fallbackBox, wireTracker,
     });
     if (res.forwarded) forwardAttempted = true;
     if (res.abortReason) fallbackAbortReason = res.abortReason;
@@ -441,6 +457,7 @@ async function bindCcbTurnDispatch(args: {
 
 async function encodeAndForwardCcbFrame(args: {
   lane: CcbLaneArgs;
+  authorityExec: ResolvedTurnExecution | null;
   enrichedParsed: Record<string, unknown>;
   authorityFields: Record<string, unknown>;
   dispatchRecordC: AdmittedDispatch | undefined;
@@ -448,7 +465,7 @@ async function encodeAndForwardCcbFrame(args: {
   fallbackBox: { current: LocalFallbackCommittedHandle | null };
   wireTracker: ReturnType<typeof createLocalFallbackWireTracker>;
 }): Promise<{ forwarded: boolean; abortReason?: string }> {
-  const { lane, enrichedParsed, authorityFields, dispatchRecordC, codexFrameRequestId, fallbackBox, wireTracker } = args;
+  const { lane, authorityExec, enrichedParsed, authorityFields, dispatchRecordC, codexFrameRequestId, fallbackBox, wireTracker } = args;
   const { ctx, turnLogCapture, ccbTurnIdentity, forwardPreparedFrame } = lane;
   const uid = ctx.uid;
   const dispatchAuthorityField = (rec: AdmittedDispatch | undefined) => dispatchAuthorityFieldImpl(ctx, rec);
@@ -487,6 +504,25 @@ async function encodeAndForwardCcbFrame(args: {
     dispatchRecordC,
     fallbackBox.current ? wireTracker.onWireOutcome : undefined,
   );
+  if (accepted && authorityExec?.placement === "remote_pool" && fallbackBox.current === null) {
+    const remoteRequestId = codexFrameRequestId ?? dispatchRecordC?.billingRequestId ?? null;
+    const remoteModel =
+      typeof authorityFields.model === "string" && authorityFields.model.length > 0
+        ? authorityFields.model
+        : authorityExec.canonicalModel;
+    if (remoteRequestId !== null && remoteRequestId.length > 0) {
+      ctx.remoteUpstreamPerformanceTracker.begin({
+        traceId: lane.turnTraceIdCapture,
+        clientMessageId: dispatchRecordC?.clientMessageId ?? ccbTurnIdentity.clientMessageId,
+        sessionId: dispatchRecordC?.sessionId ?? ccbTurnIdentity.peerId,
+        requestId: remoteRequestId,
+        dispatchId: dispatchRecordC?.dispatchId ?? null,
+        userId: ctx.uid,
+        model: remoteModel,
+        startedAtMs: Date.now(),
+      });
+    }
+  }
   await wireTracker.onSyncForwardResult(accepted, "container_forward_rejected");
   return { forwarded: accepted };
 }

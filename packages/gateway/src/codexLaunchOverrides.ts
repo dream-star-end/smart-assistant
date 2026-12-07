@@ -49,6 +49,13 @@ import { buildPromptContext, type IntelligentUiApplied, PLATFORM_MCP_TOOL_NAMES 
 import { ADVISOR_READ_ONLY_MCP_TOOLS, isAdvisorReadOnlyMcpTool } from '@openclaude/protocol'
 import { getPlatformPrompt } from './platformPrompts.js'
 import { resolveMcpMemoryEntry, resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
+import {
+  OPENCLAUDE_REMOTE_MCP_CODEX_ID,
+  OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC,
+  buildRemoteMcpBridgeEnv,
+  hasRemoteMcpBridgeEndpoint,
+  resolveMcpRemoteBridgeLaunch,
+} from './mcpRemoteBridgeEntry.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { isPatrolSessionKey } from './taskboard/domain.js'
 
@@ -473,6 +480,7 @@ export async function buildCodexLaunchOverrides(
       OPENCLAUDE_GATEWAY_TOKEN_FILE: tokenFile,
       OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
       OPENCLAUDE_DELEGATION_DEPTH: String(ctx.delegationDepth ?? 0),
+      OPENCLAUDE_ENGINE: 'codex',
       OPENCLAUDE_ADVISOR_READ_ONLY: ctx.readOnly ? '1' : '0',
       ...(process.env.OPENCLAUDE_BASELINE_SKILLS_DIR
         ? { OPENCLAUDE_BASELINE_SKILLS_DIR: process.env.OPENCLAUDE_BASELINE_SKILLS_DIR }
@@ -494,6 +502,38 @@ export async function buildCodexLaunchOverrides(
       '-c',
       `mcp_servers.openclaude_memory.enabled_tools=${tomlValue([...ADVISOR_READ_ONLY_MCP_TOOLS])}`,
     )
+  }
+
+  // Remote MCP bridge (credential-isolated proxy to Master /v3/mcp/*).
+  // Never places OPENCLAUDE_V3_CONTAINER_TOKEN literal in argv; reads container-auth.json via OPENCLAUDE_HOME.
+  if (!omitPlatformMcp && !ctx.readOnly) {
+    const resolvedHome = ctx.openclaudeHome ?? process.env.OPENCLAUDE_HOME
+    const probeEnv: NodeJS.ProcessEnv = resolvedHome
+      ? { ...process.env, OPENCLAUDE_HOME: resolvedHome }
+      : process.env
+    if (hasRemoteMcpBridgeEndpoint(probeEnv)) {
+      const remoteBridgeLaunch = resolveMcpRemoteBridgeLaunch(ctx.claudeCodePath, {
+        fallback: 'npx-tsx',
+      })
+      if (remoteBridgeLaunch) {
+        const remoteEnv = buildRemoteMcpBridgeEnv({
+          openclaudeHome: resolvedHome,
+          env: probeEnv,
+        })
+        argvOverrides.push(
+          '-c',
+          `mcp_servers.${OPENCLAUDE_REMOTE_MCP_CODEX_ID}.command=${tomlValue(remoteBridgeLaunch.command)}`,
+          '-c',
+          `mcp_servers.${OPENCLAUDE_REMOTE_MCP_CODEX_ID}.args=${tomlValue(remoteBridgeLaunch.args)}`,
+          '-c',
+          `mcp_servers.${OPENCLAUDE_REMOTE_MCP_CODEX_ID}.env=${tomlValue(remoteEnv)}`,
+          '-c',
+          `mcp_servers.${OPENCLAUDE_REMOTE_MCP_CODEX_ID}.default_tools_approval_mode=${tomlValue('approve')}`,
+          '-c',
+          `mcp_servers.${OPENCLAUDE_REMOTE_MCP_CODEX_ID}.tool_timeout_sec=${OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC}`,
+        )
+      }
+    }
   }
 
   return {

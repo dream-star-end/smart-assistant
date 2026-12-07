@@ -1,5 +1,7 @@
 import { availablePluginSlugs, isMarketplaceArtifactAvailable as isPluginArtifactAvailable, isPluginAvailable } from '../plugins/catalogPolicy.js'
 import { isPlatformPresetPaused, pausedPlatformPresetAgentSlugs } from './seedPlatformAgents.js'
+import { PLATFORM_OFFICIAL_SKILL_SLUGS } from './platformOfficialSkillsCatalog.js'
+import type { ArtifactKind, PublishInput } from './marketplacePublishTypes.js'
 import {
   type MarketplaceCapabilityInstallOutcome,
   type MarketplaceCapabilityRef,
@@ -85,10 +87,8 @@ import {
  */
 import type { RiskFlag } from './skillScanner.js'
 
-/** Artifact kind. The marketplace is generalized over this discriminator; the
- *  lifecycle (publish→scan→review→approve→install→sync→revoke) is shared, only
- *  the scanner / install-applier / detail-renderer vary by kind. */
-export type ArtifactKind = 'skill' | 'agent' | 'connector'
+/** Re-exported from `./marketplacePublishTypes.ts` for backward compatibility. */
+export type { ArtifactKind, PublishInput }
 
 /** Compose existing plugin availability with the same preset execution policy. */
 function isMarketplaceArtifactAvailable(kind: string, slug: string): boolean {
@@ -269,9 +269,6 @@ export async function getMarketplaceCatalogRevision(): Promise<string> {
   if (!revision) throw new Error('marketplace catalog revision row missing')
   return revision
 }
-import type { PublishInput } from "./marketplacePublishTypes.js";
-export type { PublishInput } from "./marketplacePublishTypes.js";
-
 interface CapabilityRequirementInput {
   slug: string
   kind: 'skill' | 'connector'
@@ -1084,6 +1081,7 @@ export async function approvePlatformVersion(
   slug: string,
   version: string,
   expectedArtifactHash: string,
+  expectedKind: 'agent' | 'skill' = 'agent',
 ): Promise<void> {
   const target = await query<{ id: string }>(
     'SELECT id::text FROM marketplace_skill_versions WHERE slug = $1 AND version = $2',
@@ -1098,13 +1096,15 @@ export async function approvePlatformVersion(
   await tx(async (c) => {
     const graph = await lockCapabilityApprovalGraph(c, versionId, discovered)
     const row = graph.rootVersion
-    // 只批准 agent 类(平台 seed 只产 agent)+ 内容必须与代码定义一致。否则可能把一个
+    // 只批准预期类型(agent 或 skill)+ 内容必须与代码定义一致。否则可能把一个
     // 早已存在的同名同版本(他人/历史/被拒)版本误批成「官方」——绝不批准外来内容。
-    if (graph.rootListing.kind !== 'agent')
+    if (graph.rootListing.kind !== expectedKind)
       throw new MarketplaceError(
         'KIND_MISMATCH',
-        `platform seed 期望 agent 类,实际 ${graph.rootListing.kind}(${slug}@${version})`,
+        `platform seed 期望 ${expectedKind} 类,实际 ${graph.rootListing.kind}(${slug}@${version})`,
       )
+    if (graph.rootListing.state === 'revoked')
+      throw new MarketplaceError('LISTING_REVOKED', `slug "${slug}" 已被平台下架`)
     if (row.slug !== slug || row.version !== version)
       throw new MarketplaceError('VERSION_NOT_FOUND', `version ${slug}@${version} 不存在`)
     if (row.artifactHash !== expectedArtifactHash)
@@ -1123,8 +1123,10 @@ export async function approvePlatformVersion(
     )
     await query(
       `UPDATE marketplace_skill_listings
-          SET current_approved_version_id = $2, updated_at = NOW()
-        WHERE slug = $1`,
+          SET current_approved_version_id = $2,
+              state = CASE WHEN state = 'unlisted' THEN 'active' ELSE state END,
+              updated_at = NOW()
+        WHERE slug = $1 AND state <> 'revoked'`,
       [slug, row.id],
       c,
     )
@@ -1569,6 +1571,10 @@ export async function listApprovedForSearch(
           execContractHash: verifiedRuntime?.execContractHash ?? null,
           reviewSource: x.review_source,
         }))
+    const officialPlatformSkill =
+      x.kind === 'skill' &&
+      x.review_source === 'platform' &&
+      PLATFORM_OFFICIAL_SKILL_SLUGS.has(x.slug)
     out.push({
       versionId: x.id,
       slug: x.slug,
@@ -1592,7 +1598,7 @@ export async function listApprovedForSearch(
         Number.parseInt(x.rating_up ?? '0', 10) || 0,
         Number.parseInt(x.rating_down ?? '0', 10) || 0,
       ),
-      ...(officialManagedBrowser ? { official: true } : {}),
+      ...(officialManagedBrowser || officialPlatformSkill ? { official: true } : {}),
     })
   }
   return out
@@ -1765,6 +1771,10 @@ export async function getListingDetail(
     }
   }
   const preinstalled = x.kind === 'connector' && isDefaultConnectorArtifact(x.slug, x.artifact_hash)
+  const officialPlatformSkill =
+    x.kind === 'skill' &&
+    x.review_source === 'platform' &&
+    PLATFORM_OFFICIAL_SKILL_SLUGS.has(x.slug)
   return {
     slug: x.slug,
     kind: x.kind as ArtifactKind,
@@ -1800,6 +1810,7 @@ export async function getListingDetail(
       Number.parseInt(x.rating_up ?? '0', 10) || 0,
       Number.parseInt(x.rating_down ?? '0', 10) || 0,
     ),
+    ...(officialPlatformSkill ? { official: true } : {}),
     ...(x.kind === 'connector'
       ? {
           official:
@@ -3169,6 +3180,105 @@ export async function listMyPublishes(userId: number): Promise<MyPublishRow[]> {
     isCurrent: x.is_current === true,
     listingState: x.state,
   }))
+}
+
+export interface MyPublishVersionDetail extends MyPublishRow {
+  submittedBy: string
+  ownerUserId: string
+  description: string
+  tags: string[]
+  rawArtifact: string
+  rawSkillMd: string | null
+  manifest: unknown
+  rawBundle: Record<string, string> | null
+  benchmark: { withPassRate: number; withoutPassRate: number; cases: number } | null
+  category: string | null
+  useCases: string[]
+  outcomeExamples: string[]
+  humanMd: string | null
+}
+
+/**
+ * 读取指定版本的完整草稿详情（含 manifest / rawSkillMd / rawBundle / 人向展示字段），
+ * 供作者本人或管理员在「我的发布」跨刷新重填草稿使用（已上架、待审核与被退回版本均可读）。
+ * 权限校验由调用方路由严格执行（submittedBy / ownerUserId === caller || admin）。
+ */
+export async function getMyPublishVersionDetail(
+  versionId: string,
+  runner?: QueryRunner,
+): Promise<MyPublishVersionDetail | null> {
+  const r = await query<{
+    id: string
+    slug: string
+    kind: string
+    plugin_type: string | null
+    version: string
+    name: string
+    description: string
+    tags: unknown
+    status: string
+    review_note: string | null
+    review_source: string | null
+    created_at: string
+    reviewed_at: string | null
+    is_current: boolean | null
+    state: string
+    submitted_by: string
+    owner_user_id: string
+    raw_artifact: string
+    raw_skill_md: string | null
+    manifest: unknown
+    raw_bundle: unknown
+    benchmark: unknown
+    category: string | null
+    use_cases: unknown
+    outcome_examples: unknown
+    human_md: string | null
+  }>(
+    `SELECT v.id::text, v.slug, l.kind, l.plugin_type, v.version, v.name, v.description,
+            v.tags, v.status, v.review_note, v.review_source, v.created_at::text, v.reviewed_at::text,
+            (l.current_approved_version_id = v.id) AS is_current, l.state,
+            v.submitted_by::text, l.owner_user_id::text,
+            v.raw_artifact, v.raw_skill_md, v.manifest, v.raw_bundle, v.benchmark,
+            v.category, v.use_cases, v.outcome_examples, v.human_md
+       FROM marketplace_skill_versions v
+       JOIN marketplace_skill_listings l ON l.slug = v.slug
+      WHERE v.id = $1`,
+    [versionId],
+    runner,
+  )
+  const x = r.rows[0]
+  if (!x) return null
+  return {
+    versionId: x.id,
+    slug: x.slug,
+    kind: x.kind as ArtifactKind,
+    pluginType: marketplacePluginType(x.kind as ArtifactKind, x.plugin_type),
+    version: x.version,
+    name: x.name,
+    description: x.description,
+    tags: Array.isArray(x.tags) ? (x.tags as string[]) : [],
+    status: x.status,
+    reviewNote: x.review_note,
+    reviewSource: marketplaceReviewSource(x.review_source),
+    createdAt: x.created_at,
+    reviewedAt: x.reviewed_at,
+    isCurrent: x.is_current === true,
+    listingState: x.state,
+    submittedBy: x.submitted_by,
+    ownerUserId: x.owner_user_id,
+    rawArtifact: x.raw_artifact,
+    rawSkillMd: x.raw_skill_md,
+    manifest: x.manifest ?? null,
+    rawBundle: (x.raw_bundle as Record<string, string> | null) ?? null,
+    benchmark:
+      (x.benchmark as { withPassRate: number; withoutPassRate: number; cases: number } | null) ??
+      null,
+    category: x.category ?? null,
+    useCases: Array.isArray(x.use_cases) ? (x.use_cases as string[]) : [],
+    outcomeExamples: Array.isArray(x.outcome_examples) ? (x.outcome_examples as string[]) : [],
+    humanMd: x.human_md ?? null,
+  }
 }
 
 /**

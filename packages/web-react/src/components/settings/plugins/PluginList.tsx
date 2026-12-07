@@ -12,7 +12,7 @@ import type { ReactNode } from 'react'
 import type { LocalPlugin } from '../../../lib/connectors'
 import type { PluginEntry } from '../../../lib/pluginDirectory'
 import { cn } from '../../../lib/utils'
-import { BUILTIN_PLUGIN_CATEGORY, CardMark } from '../../marketplace/CardMark'
+import { BUILTIN_PLUGIN_CATEGORY, CardMark } from '../../ui/CardMark'
 import { Button, StatusDot, type StatusTone, Switch } from '../../ui'
 
 export type PluginRowModel = {

@@ -1,7 +1,7 @@
 import { Check, Copy, ExternalLink, Link2, RefreshCw, Unlink } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 
-import { qrDataUrl } from '../../admin/pages/alerts/qr/qr'
+import { qrDataUrl } from '../../lib/qr'
 import { type QqBindingStart, type QqBindingStatus, api, apiErrorMessage } from '../../lib/api'
 import type { PrefsView } from '../../lib/modelPreferences'
 import type { AuthSession } from '../../lib/types'

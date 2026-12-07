@@ -7,6 +7,8 @@ import {
   parseOptionalPositiveInt,
   listProjectAssets,
   searchProjectAssets,
+  PROJECT_ASSET_LIST_LIMIT_DEFAULT,
+  PROJECT_ASSET_LIST_LIMIT_MAX,
   PROJECT_ASSET_SEARCH_LIMIT_DEFAULT,
   PROJECT_ASSET_SEARCH_LIMIT_MAX,
   PROJECT_ASSET_SEARCH_QUERY_MAX,
@@ -30,16 +32,16 @@ export function handleProjectAssetsHttp(io: GatewayHttpIo, req: IncomingMessage,
   if (url.pathname === '/api/project-assets') {
     const userId = io.getUserId(req)
     if (req.method === 'GET') {
+      const rawSource = url.searchParams.get('source')
+      if (rawSource !== null && rawSource !== '' && rawSource !== 'upload' && rawSource !== 'output') {
+        io.sendJson(res, 400, { error: 'invalid source' })
+        return true
+      }
+      const source = rawSource === 'upload' || rawSource === 'output' ? rawSource : undefined
       // ?q= switches to a cross-project search (Cmd+K): every non-deleted
       // asset of this user, in any project or ungrouped, by name/excerpt.
       const rawQ = url.searchParams.get('q')
       if (rawQ !== null && rawQ.trim() !== '') {
-        const rawSource = url.searchParams.get('source')
-        if (rawSource !== null && rawSource !== '' && rawSource !== 'upload' && rawSource !== 'output') {
-          io.sendJson(res, 400, { error: 'invalid source' })
-          return true
-        }
-        const source = rawSource === 'upload' || rawSource === 'output' ? rawSource : undefined
         const limit = parseOptionalPositiveInt(
           url.searchParams.get('limit'),
           PROJECT_ASSET_SEARCH_LIMIT_DEFAULT,
@@ -50,15 +52,30 @@ export function handleProjectAssetsHttp(io: GatewayHttpIo, req: IncomingMessage,
           .catch(() => io.sendJson(res, 500, { error: 'search failed' }))
         return true
       }
+      const rawScope = url.searchParams.get('scope')
       const rawProjectId = url.searchParams.get('projectId')
-      const projectId = rawProjectId === null || rawProjectId === '' || rawProjectId === 'none'
-        ? null
-        : rawProjectId
-      if (projectId !== null && (projectId.length < 8 || projectId.length > 64)) {
-        io.sendJson(res, 400, { error: 'invalid projectId' })
-        return true
+      let projectId: string | null | undefined
+      if (rawScope === 'all' || rawProjectId === null || rawProjectId === '') {
+        projectId = undefined
+      } else if (rawProjectId === 'none') {
+        projectId = null
+      } else {
+        if (rawProjectId.length < 8 || rawProjectId.length > 64) {
+          io.sendJson(res, 400, { error: 'invalid projectId' })
+          return true
+        }
+        projectId = rawProjectId
       }
-      listProjectAssets(userId, { projectId })
+      const limit = parseOptionalPositiveInt(
+        url.searchParams.get('limit'),
+        PROJECT_ASSET_LIST_LIMIT_DEFAULT,
+        PROJECT_ASSET_LIST_LIMIT_MAX,
+      )
+      listProjectAssets(userId, {
+        ...(projectId !== undefined ? { projectId } : {}),
+        ...(source ? { source } : {}),
+        limit,
+      })
         .then((assets) => io.sendJson(res, 200, { assets }))
         .catch(() => io.sendJson(res, 500, { error: 'list failed' }))
       return true

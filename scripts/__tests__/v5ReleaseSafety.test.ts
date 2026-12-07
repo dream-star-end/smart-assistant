@@ -2583,13 +2583,13 @@ describe('v5 release safety lanes', () => {
     )
     assert.match(
       build,
-      /VITE_TASKBOARD_ENABLED=0 npm run build --workspace packages\/web-react/,
-      'official immutable commercial build must hide taskboard',
+      /VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages\/web-react/,
+      'official immutable commercial build must enable taskboard',
     )
     assert.match(
       source,
-      /build_and_sync_dist\(\)[\s\S]*VITE_TASKBOARD_ENABLED=0 npm run build --workspace packages\/web-react/,
-      'official --dist path must hide taskboard too',
+      /build_and_sync_dist\(\)[\s\S]*VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages\/web-react/,
+      'official --dist path must enable taskboard too',
     )
     assert.ok(
       build.indexOf('harden_release_baseline "$staging"') < build.indexOf('publish_strong_release'),
@@ -3708,11 +3708,11 @@ exec(compile(source, "<actual-release-artifact-digest>", "exec"), dict(__name__=
     assert.doesNotMatch(source, /cd '\$REPO_ROOT\/packages\/web-react' && npx vite build/)
     assert.match(
       source,
-      /cd '\$staging' && VITE_TASKBOARD_ENABLED=0 npm run build --workspace packages\/web-react/,
+      /cd '\$staging' && VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages\/web-react/,
     )
     assert.match(
       source,
-      /cd '\$REPO_ROOT' && VITE_TASKBOARD_ENABLED=0 npm run build --workspace packages\/web-react/,
+      /cd '\$REPO_ROOT' && VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages\/web-react/,
     )
   })
 
@@ -9688,9 +9688,12 @@ wait $!
     assert.match(source, /localStorage\.setItem\("oc_auth_hint", "1"\)/)
     const cookieAt = source.indexOf('name: "oc_rt"')
     const hintAt = source.indexOf('localStorage.setItem("oc_auth_hint", "1")')
-    const reloadAt = source.indexOf('getByText("新建会话"')
+    const reloadAt = Math.max(
+      source.indexOf('getByText("新建会话"'),
+      source.indexOf('新建任务|新建会话'),
+    )
     assert.ok(cookieAt >= 0 && hintAt > cookieAt, 'oc_auth_hint 必须在种 oc_rt 之后写入')
-    assert.ok(reloadAt > hintAt, 'oc_auth_hint 必须在断言侧栏「新建会话」之前写入')
+    assert.ok(reloadAt > hintAt, 'oc_auth_hint 必须在断言侧栏新建按钮之前写入')
     assert.equal(
       source.split('localStorage.setItem("oc_auth_hint", "1")').length - 1,
       1,
@@ -10439,10 +10442,10 @@ esac
     assert.match(source, /glob\.glob\(os\.path\.join\(expected_dir, '\*\/evals\/evals\.json'\)\)/)
     assert.match(source, /缺少评测结果/)
     assert.match(source, /baseline coverage: \{done_expected\}\/\{len\(expected\)\} done/)
-    assert.match(service, /TimeoutStartSec=43200/, '10 个技能 × 单技能 60min 后必须保留汇总余量')
+    assert.match(service, /TimeoutStartSec=43200/, '11 个技能 × 单技能 60min 后必须保留汇总余量')
   })
 
-  test('repository baseline eval inventory is the reviewed ten-skill set', async () => {
+  test('repository baseline eval inventory is the reviewed eleven-skill set', async () => {
     const baselineSkills = path.join(root, 'packages/commercial/agent-sandbox/ccb-baseline/skills')
     const entries = await readdir(baselineSkills, { withFileTypes: true })
     const actual: string[] = []
@@ -10464,6 +10467,7 @@ esac
       'research-slides',
       'scheduled-tasks',
       'scientific-figures',
+      'site-design-craft',
       'skill-search',
       'web-context',
     ])
@@ -10703,14 +10707,14 @@ describe('v5 release speedup (B1-B5, C4)', () => {
       source.indexOf('\n# sessions-store-pg'),
     )
     assert.match(build, /try_reuse_web_dist "\$staging" "\$cur" "\$full_sha"/)
-    assert.match(build, /VITE_TASKBOARD_ENABLED=0 npm run build --workspace packages\/web-react/)
+    assert.match(build, /VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages\/web-react/)
     const helper = source.slice(
       source.indexOf('\ntry_reuse_web_dist() {'),
       source.indexOf('\nrecord_dist_reuse_in_complete() {'),
     )
     assert.match(helper, /当前 release \.complete\/dist 不完整/)
     assert.match(helper, /web workspace 闭包\/lock\/构建配置相对/)
-    assert.match(helper, /VITE_TASKBOARD_ENABLED=0 硬编码/)
+    assert.match(helper, /VITE_TASKBOARD_ENABLED=1 硬编码/)
     const resolver = source.slice(
       source.indexOf('\nresolve_web_dist_reuse_paths() {'),
       source.indexOf('\ntry_reuse_web_dist() {'),
@@ -10792,7 +10796,7 @@ describe('v5 release speedup (B1-B5, C4)', () => {
             'packages/protocol',
             'packages/web-react',
           ],
-          viteTaskboardEnabled: '0',
+          viteTaskboardEnabled: '1',
         },
       }
       await writeFile(path.join(release, '.complete'), JSON.stringify(marker, null, 2) + '\n')
@@ -11032,7 +11036,6 @@ describe('v5 release speedup (B1-B5, C4)', () => {
     assert.match(listed.stdout, /packages\/channels\//)
     assert.match(listed.stdout, /packages\/plugin-sdk\//)
     assert.doesNotMatch(listed.stdout, /packages\/commercial\//)
-    assert.match(listed.stdout, /packages\/web\/public\//)
     assert.match(listed.stdout, /packages\/web-react\/package.json/)
     // Of /scripts/ only the two files the container's remote-lane tool host runs.
     const scriptPaths = listed.stdout.split('\n').filter((row) => /\tscripts\//.test(row))

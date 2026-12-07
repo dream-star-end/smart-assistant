@@ -6,7 +6,6 @@ import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { ProjectScopeProvider } from '../../hooks/useProjectScope'
 import { api } from '../../lib/api'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import {
@@ -165,27 +164,20 @@ function stubBoard(input: {
 }
 
 function renderBoard(over: Partial<ComponentProps<typeof TaskboardView>> = {}) {
-  history.replaceState({}, '', '/board?project=chat-project-p1')
   return render(
-    <ProjectScopeProvider
-      auth={auth}
-      chatProjects={[{ id: 'chat-project-p1', name: 'V5 会话', boardProjectId: 'p1' }]}
-      userId="audit-fixes"
-    >
-      <ToastProvider>
-        <TooltipProvider>
-          <TaskboardView
-            auth={auth}
-            view="board"
-            ticketId={null}
-            onViewChange={() => {}}
-            onOpenTicket={() => {}}
-            onOpenMobileNav={() => {}}
-            {...over}
-          />
-        </TooltipProvider>
-      </ToastProvider>
-    </ProjectScopeProvider>,
+    <ToastProvider>
+      <TooltipProvider>
+        <TaskboardView
+          auth={auth}
+          view="board"
+          ticketId={null}
+          onViewChange={() => {}}
+          onOpenTicket={() => {}}
+          onOpenMobileNav={() => {}}
+          {...over}
+        />
+      </TooltipProvider>
+    </ToastProvider>,
   )
 }
 
@@ -230,8 +222,12 @@ describe('T-01 首屏一次加载即拿到 projects / agents', () => {
     expect(listAgents).toHaveBeenCalledTimes(1)
     // agents 没有被抢跑丢掉:执行者筛选里有具名 agent(jsdom 是窄屏,先展开筛选面板)。
     fireEvent.click(screen.getByRole('button', { name: /^筛选/ }))
-    const assignee = screen.getByLabelText('按执行者筛选') as HTMLSelectElement
-    expect([...assignee.options].map((o) => o.value)).toContain('agent:coding-assistant')
+    const assignee = screen.getByLabelText('按执行助手筛选')
+    fireEvent.click(assignee)
+    expect(
+      [...document.querySelectorAll('[role="option"]')].map((o) => o.getAttribute('data-value')),
+    ).toContain('agent:coding-assistant')
+    fireEvent.keyDown(assignee, { key: 'Escape' })
     // projects 没有被丢掉:「管理项目」入口第一屏就在(以前要等 60s 对账)。
     await openConfigMenu()
     expect(await screen.findByTestId('project-edit-open')).toBeInTheDocument()
@@ -239,11 +235,11 @@ describe('T-01 首屏一次加载即拿到 projects / agents', () => {
 })
 
 describe('T-03 看板接口失败落到错误态并可重试', () => {
-  test('getProjectBoard 502 → 「任务面板加载失败」+ 重试；重试成功后画出看板', async () => {
+  test('getProjectBoard 502 → 「我的任务加载失败」+ 重试；重试成功后画出看板', async () => {
     const { getProjectBoard } = stubBoard({ columns: [{ stage: stage(), tickets: [ticket()] }] })
     getProjectBoard.mockRejectedValueOnce(new Error('网关 502：上游任务服务暂时不可用'))
     renderBoard()
-    expect(await screen.findByText('任务面板加载失败')).toBeInTheDocument()
+    expect(await screen.findByText('我的任务加载失败')).toBeInTheDocument()
     expect(screen.getByText('网关 502：上游任务服务暂时不可用')).toBeInTheDocument()
     expect(screen.queryByText(/还没有.*流水线/)).not.toBeInTheDocument()
     await act(async () => {
@@ -254,8 +250,8 @@ describe('T-03 看板接口失败落到错误态并可重试', () => {
   })
 })
 
-describe('T-04 默认「在途」筛选可见、可回到', () => {
-  test('默认状态显示「在途（默认）」且不计入筛选数；选「全部」后计 1 个筛选，清除回到在途', () => {
+describe('T-04 默认「进行中」筛选可见、可回到', () => {
+  test('默认状态显示「进行中（默认）」且不计入筛选数；选「全部」后计 1 个筛选，清除回到进行中', () => {
     const onQueryChange = vi.fn()
     const { rerender } = wrap(
       <TicketListView
@@ -266,12 +262,13 @@ describe('T-04 默认「在途」筛选可见、可回到', () => {
     )
     // jsdom 是窄屏:先展开筛选面板。
     fireEvent.click(screen.getByRole('button', { name: '筛选' }))
-    const status = screen.getByLabelText('按状态筛选') as HTMLSelectElement
-    expect(status).toHaveDisplayValue('在途（默认）')
+    const status = screen.getByLabelText('按状态筛选')
+    expect(status).toHaveTextContent('进行中（默认）')
     expect(screen.queryByRole('button', { name: '清除筛选' })).not.toBeInTheDocument()
     expect(countActiveFilters({ status: ACTIVE_LIST_STATUSES })).toBe(0)
 
-    fireEvent.change(status, { target: { value: '' } })
+    fireEvent.click(status)
+    fireEvent.click(document.querySelector('[role="option"][data-value=""]')!)
     expect(onQueryChange).toHaveBeenLastCalledWith({ status: undefined })
 
     rerender(
@@ -282,7 +279,7 @@ describe('T-04 默认「在途」筛选可见、可回到', () => {
       </ToastProvider>,
     )
     expect(countActiveFilters({})).toBe(1)
-    expect(screen.getByLabelText('按状态筛选')).toHaveDisplayValue('全部状态（含已完成 / 已取消）')
+    expect(screen.getByLabelText('按状态筛选')).toHaveTextContent('全部状态（含已完成 / 已取消）')
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }))
     expect(onQueryChange).toHaveBeenLastCalledWith({ status: ACTIVE_LIST_STATUSES })
   })
@@ -299,7 +296,7 @@ describe('T-13 搜索输入 debounce', () => {
         onQueryChange={onQueryChange}
       />,
     )
-    const search = screen.getByLabelText('搜索单据') as HTMLInputElement
+    const search = screen.getByLabelText('搜索任务') as HTMLInputElement
     fireEvent.change(search, { target: { value: 'a' } })
     fireEvent.change(search, { target: { value: 'ab' } })
     fireEvent.change(search, { target: { value: 'abc' } })
@@ -322,7 +319,7 @@ describe('T-13 搜索输入 debounce', () => {
         onQueryChange={onQueryChange}
       />,
     )
-    const search = screen.getByLabelText('搜索单据')
+    const search = screen.getByLabelText('搜索任务')
     fireEvent.compositionStart(search)
     fireEvent.change(search, { target: { value: 'deng' } })
     act(() => {
@@ -340,32 +337,26 @@ describe('T-13 搜索输入 debounce', () => {
 })
 
 describe('T-16 空态给出下一步', () => {
-  test('有流水线、零单据 → 「还没有单据」+ 新建第一条单据（打开新建表单）', async () => {
+  test('零任务 → 展示 4 列看板并在待开始列给出「新建任务」入口', async () => {
     stubBoard({ columns: [{ stage: stage(), tickets: [] }] })
     renderBoard()
-    expect(await screen.findByText('还没有单据')).toBeInTheDocument()
-    expect(screen.queryByTestId('taskboard-column')).not.toBeInTheDocument()
+    expect(await screen.findByTestId('taskboard-col-todo')).toBeInTheDocument()
+    expect(screen.getByTestId('taskboard-col-queued')).toBeInTheDocument()
+    expect(screen.getByTestId('taskboard-col-running')).toBeInTheDocument()
+    expect(screen.getByTestId('taskboard-col-done')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('board-empty-create'))
     expect(await screen.findByTestId('ticket-create-form')).toBeInTheDocument()
   })
 
-  test('没有流水线 → 说清「这个项目还没有问题单流水线」并能直接去配置 / 套用模板', async () => {
+  test('没有流水线也能正常工作 → 优雅呈现 4 列看板，零「请先配置流水线」劝退提示', async () => {
     stubBoard({ columns: [] })
-    vi.spyOn(taskboardApi, 'listPipelines').mockResolvedValue([])
-    vi.spyOn(taskboardApi, 'listTemplates').mockResolvedValue([])
-    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
     renderBoard()
-    expect(await screen.findByText('这个项目还没有问题单流水线')).toBeInTheDocument()
-    expect(screen.queryByText('还没有流水线列')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('board-empty-configure'))
-    expect(await screen.findByTestId('stage-settings')).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('stage-settings-close'))
-    await waitFor(() => expect(screen.queryByTestId('stage-settings')).not.toBeInTheDocument())
-    fireEvent.click(screen.getByTestId('board-empty-templates'))
-    expect(await screen.findByTestId('template-library')).toBeInTheDocument()
+    expect(await screen.findByTestId('taskboard-col-todo')).toBeInTheDocument()
+    expect(screen.queryByText(/还没有.*流水线/)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('board-empty-configure')).not.toBeInTheDocument()
   })
 
-  test('列表默认视图为空 → 「没有在途的单据」而不是「没有符合筛选的单据」', () => {
+  test('列表默认视图为空 → 「没有进行中的任务」而不是「没有符合筛选的任务」', () => {
     const onCreate = vi.fn()
     wrap(
       <TicketListView
@@ -375,13 +366,13 @@ describe('T-16 空态给出下一步', () => {
         onCreateTicket={onCreate}
       />,
     )
-    expect(screen.getByText('没有在途的单据')).toBeInTheDocument()
-    expect(screen.queryByText('没有符合筛选的单据')).not.toBeInTheDocument()
+    expect(screen.getByText('没有进行中的任务')).toBeInTheDocument()
+    expect(screen.queryByText('没有符合筛选的任务')).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId('list-empty-create'))
     expect(onCreate).toHaveBeenCalledTimes(1)
   })
 
-  test('带筛选为空 → 「没有符合筛选的单据」+ 一键清除', () => {
+  test('带筛选为空 → 「没有符合筛选的任务」+ 一键清除', () => {
     const onQueryChange = vi.fn()
     wrap(
       <TicketListView
@@ -390,7 +381,7 @@ describe('T-16 空态给出下一步', () => {
         onQueryChange={onQueryChange}
       />,
     )
-    expect(screen.getByText('没有符合筛选的单据')).toBeInTheDocument()
+    expect(screen.getByText('没有符合筛选的任务')).toBeInTheDocument()
     fireEvent.click(screen.getAllByRole('button', { name: '清除筛选' })[0])
     expect(onQueryChange).toHaveBeenCalledWith({ status: ACTIVE_LIST_STATUSES })
   })
@@ -404,18 +395,18 @@ describe('T-05 / T-06 / T-07 / T-30 单据抽屉', () => {
     const onOpenTicket = vi.fn()
     renderBoard({ ticketId: 'OCV5-42', onOpenTicket })
     const drawer = await screen.findByTestId('ticket-drawer')
+    expect(within(drawer).getByTestId('ticket-progress-steps')).toBeInTheDocument()
     const more = within(drawer).getByRole('button', { name: '更多任务操作' })
     more.focus()
     fireEvent.keyDown(more, { key: 'Enter' })
-    expect(await screen.findByRole('menuitem', { name: '完成' })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: '标记受阻' })).toBeInTheDocument()
-    expect(screen.queryByRole('menuitem', { name: /^取消$/ })).not.toBeInTheDocument()
-    const cancel = screen.getByRole('menuitem', { name: '取消单据' })
+    expect(await screen.findByRole('menuitem', { name: '移回待开始' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: '暂缓执行' })).toBeInTheDocument()
+    const cancel = screen.getByRole('menuitem', { name: '取消任务' })
     cancel.focus()
     fireEvent.keyDown(cancel, { key: 'Enter' })
-    const dialog = await screen.findByRole('dialog', { name: '取消单据 OCV5-42？' })
+    const dialog = await screen.findByRole('dialog', { name: '取消任务「登录 500」？' })
     expect(within(dialog).getByRole('button', { name: '返回' })).toBeInTheDocument()
-    expect(within(dialog).getByRole('button', { name: '取消单据' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '确认取消' })).toBeInTheDocument()
     await act(async () => {
       fireEvent.click(within(dialog).getByRole('button', { name: '返回' }))
     })
@@ -424,42 +415,43 @@ describe('T-05 / T-06 / T-07 / T-30 单据抽屉', () => {
     expect(onOpenTicket).toHaveBeenCalledWith(null)
   })
 
-  test('OCV5-839 从「待拍板」深链直达任务单时，即使当前范围为「全部项目」也能打开详情并自动对齐工作项目', async () => {
+  test('OCV5-839 从「待拍板」深链直达任务单时，不污染全局 URL project 参数且自动对齐该单所属局部看板项目', async () => {
+    const p1 = project({ id: 'p1', key: 'OCV5', name: 'V5 自用' })
+    const p2 = project({ id: 'p2', key: 'DOCS', name: '文档站' })
     const waiting = ticket({
       id: 'tk-145',
-      identifier: 'OCV5-145',
-      projectId: 'p1',
+      identifier: 'DOCS-145',
+      projectId: 'p2',
       title: 'UX 持续迭代计划',
       status: 'waiting_human',
     })
-    stubBoard({ columns: [{ stage: stage(), tickets: [waiting] }], inbox: [waiting] })
+    const stubs = stubBoard({ columns: [{ stage: stage(), tickets: [waiting] }], inbox: [waiting] })
+    stubs.listProjects.mockResolvedValue([p1, p2])
     mockDrawerApis(waiting)
-    history.replaceState({}, '', '/board?ticket=OCV5-145')
+    history.replaceState({}, '', '/board?ticket=DOCS-145')
     render(
-      <ProjectScopeProvider auth={auth} chatProjects={[]} userId="audit-jump-all">
-        <ToastProvider>
-          <TooltipProvider>
-            <TaskboardView
-              auth={auth}
-              view="board"
-              ticketId="OCV5-145"
-              onViewChange={() => {}}
-              onOpenTicket={() => {}}
-              onOpenMobileNav={() => {}}
-            />
-          </TooltipProvider>
-        </ToastProvider>
-      </ProjectScopeProvider>,
+      <ToastProvider>
+        <TooltipProvider>
+          <TaskboardView
+            auth={auth}
+            view="board"
+            ticketId="DOCS-145"
+            onViewChange={() => {}}
+            onOpenTicket={() => {}}
+            onOpenMobileNav={() => {}}
+          />
+        </TooltipProvider>
+      </ToastProvider>,
     )
 
     const drawer = await screen.findByTestId('ticket-drawer')
     expect(within(drawer).getByText('UX 持续迭代计划')).toBeInTheDocument()
     expect(within(drawer).getByTestId('inbox-approve')).toBeInTheDocument()
-    // 详情载入后应自动把 ProjectScope 从 all 对齐到该单所属项目 p1，背景看板随之加载对应项目
+    // 详情载入后自动对齐局部活跃看板项目到 p2，同时不改写全局 URL project 参数
     await waitFor(() => {
-      expect(new URLSearchParams(window.location.search).get('project')).toBe('p1')
+      expect(screen.getByTestId('taskboard-project-select')).toHaveAttribute('data-value', 'p2')
     })
-    expect(screen.queryByText('任务看板按工作项目组织。请在上方选择一个具体的工作项目。')).not.toBeInTheDocument()
+    expect(new URLSearchParams(window.location.search).get('project')).toBeNull()
   })
 
   test('T-19 只有被点的按钮转圈，其余禁用', async () => {
@@ -475,8 +467,6 @@ describe('T-05 / T-06 / T-07 / T-30 单据抽屉', () => {
       ],
     })
     stubBoard({ columns: [{ stage: stage(), tickets: [running] }] })
-    // The detail API omits allowedMoves. Equal-version detail must not hide
-    // the capabilities supplied by the selected board row.
     mockDrawerApis({ ...running, allowedMoves: undefined })
     vi.spyOn(taskboardApi, 'moveTicket').mockImplementation(() => new Promise(() => {}))
     renderBoard({ ticketId: 'OCV5-42' })
@@ -486,7 +476,7 @@ describe('T-05 / T-06 / T-07 / T-30 单据抽屉', () => {
     await act(async () => {
       fireEvent.keyDown(moveMenu, { key: 'Enter' })
     })
-    const option = await screen.findByRole('menuitem', { name: /退回积压/ })
+    const option = await screen.findByRole('menuitem', { name: '移回待开始' })
     option.focus()
     await act(async () => {
       fireEvent.keyDown(option, { key: 'Enter' })
@@ -495,9 +485,7 @@ describe('T-05 / T-06 / T-07 / T-30 单据抽屉', () => {
       expect(moveMenu).toHaveAttribute('aria-busy', 'true')
       expect(moveMenu).toBeDisabled()
     })
-    // The menu closes after selection and its disabled trigger prevents a
-    // second move/status action while the first move is pending.
-    expect(screen.queryByRole('menuitem', { name: /退回积压/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '移回待开始' })).not.toBeInTheDocument()
   })
 
   test('T-30 深链到不在已加载列表里的单，详情到位后也有状态操作', async () => {
@@ -510,8 +498,8 @@ describe('T-05 / T-06 / T-07 / T-30 单据抽屉', () => {
     const more = within(drawer).getByRole('button', { name: '更多任务操作' })
     more.focus()
     fireEvent.keyDown(more, { key: 'Enter' })
-    expect(await screen.findByRole('menuitem', { name: '完成' })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: '标记受阻' })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: '标记完成' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: '暂缓执行' })).toBeInTheDocument()
   })
 
   test('T-27 乐观评论显示「我」与发送中，而不是 default', async () => {
@@ -575,13 +563,11 @@ describe('T-05 / T-06 / T-07 / T-30 单据抽屉', () => {
 })
 
 describe('T-08 状态术语统一', () => {
-  test('backlog / waiting_human 以列头文案为唯一权威，终态用「已完成 / 已取消」', () => {
-    expect(TICKET_STATUS_LABEL.backlog).toBe('积压')
-    expect(TICKET_STATUS_LABEL.waiting_human).toBe('待确认')
+  test('卡片面向用户展示白话状态：待开始 / 等你确认 / 暂缓中 / 已完成 / 已取消', () => {
     expect(TICKET_STATUS_LABEL.done).toBe('已完成')
     expect(TICKET_STATUS_LABEL.canceled).toBe('已取消')
     wrap(<TicketCard ticket={ticket({ status: 'backlog' })} />)
-    expect(screen.getByText('积压')).toBeInTheDocument()
+    expect(screen.getByText('待开始')).toBeInTheDocument()
     expect(screen.queryByText('待立项')).not.toBeInTheDocument()
   })
 })
@@ -608,16 +594,17 @@ describe('T-15 卡片语义', () => {
     fireEvent.click(title)
     expect(onOpen).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('fake-action').closest('[role="button"]')).toBeNull()
-    // 卡片态的执行者不再被截成「codin…」:完整文本在 DOM 里,带图标不带「批准人 」前缀。
     expect(screen.getByTestId('ticket-assignee')).toHaveTextContent('coding-assistant')
   })
 
-  test('紧凑态隐藏状态徽章（列名已表达），受阻仍保留', () => {
+  test('紧凑态隐藏冗余状态徽章，暂缓卡片呈现柔和提示且带 shrink-0', () => {
     wrap(<TicketCard ticket={ticket({ status: 'ready' })} compact hideStatus />)
     expect(screen.queryByText('待执行')).not.toBeInTheDocument()
+    expect(screen.getByTestId('ticket-card').className).toMatch(/\bshrink-0\b/)
     cleanup()
     wrap(<TicketCard ticket={ticket({ status: 'blocked', blockedReason: '等文案' })} compact hideStatus />)
-    expect(screen.getAllByText('受阻').length).toBeGreaterThan(0)
+    expect(screen.getByTestId('ticket-card').className).toMatch(/\bshrink-0\b/)
+    expect(screen.getByTestId('ticket-paused-hint')).toHaveTextContent('暂缓中 · 等文案')
   })
 })
 
@@ -625,13 +612,13 @@ describe('T-17 a11y 细节', () => {
   test('分区 Tabs 只给已挂载面板落 aria-controls，且面板真的在 DOM 里', async () => {
     stubBoard()
     renderBoard()
-    const tab = await screen.findByRole('tab', { name: '任务' })
+    const tab = await screen.findByRole('tab', { name: /任务看板/ })
     expect(tab).toHaveAttribute('aria-controls', 'taskboard-section-panel-tasks')
     const panel = screen.getByRole('tabpanel')
     expect(panel).toHaveAttribute('id', 'taskboard-section-panel-tasks')
     expect(panel).toHaveAttribute('aria-labelledby', 'taskboard-section-tab-tasks')
-    expect(screen.getByRole('tab', { name: '成本' })).not.toHaveAttribute('aria-controls')
-    expect(screen.getByRole('tab', { name: '周报' })).not.toHaveAttribute('aria-controls')
+    expect(screen.getByRole('tab', { name: /定时任务/ })).not.toHaveAttribute('aria-controls')
+    expect(screen.getByRole('tab', { name: /事件触发任务/ })).not.toHaveAttribute('aria-controls')
   })
 
   test('移动端「筛选」按钮收起时不落 aria-controls；展开后才指向面板', () => {
@@ -684,7 +671,8 @@ describe('T-22 护栏设置', () => {
 
     fireEvent.change(concurrent, { target: { value: '4' } })
     fireEvent.change(screen.getByLabelText('连续失败熔断'), { target: { value: '6' } })
-    fireEvent.change(screen.getByLabelText('静默结束'), { target: { value: '23' } })
+    fireEvent.click(screen.getByLabelText('静默结束'))
+    fireEvent.click(document.querySelector('[role="option"][data-value="23"]')!)
     expect(screen.getByTestId('board-settings-quiet-hint')).toHaveTextContent('不设静默时段')
     await act(async () => {
       fireEvent.click(screen.getByTestId('board-settings-save'))
@@ -785,25 +773,9 @@ describe('T-14 / T-21 成本与周报', () => {
     failedRuns: [],
   }
 
-  function renderScoped(node: ReactNode) {
-    history.replaceState({}, '', '/board?project=chat-project-p1')
-    return render(
-      <ProjectScopeProvider
-        auth={auth}
-        chatProjects={[{ id: 'chat-project-p1', name: 'V5 会话', boardProjectId: 'p1' }]}
-        userId="audit-scope"
-      >
-        <ToastProvider>
-          <TooltipProvider>{node}</TooltipProvider>
-        </ToastProvider>
-      </ProjectScopeProvider>,
-    )
-  }
-
   test('周报覆盖到今天时「下一周」禁用；工具栏不再有第二个项目选择器', async () => {
-    vi.spyOn(taskboardApi, 'listProjects').mockResolvedValue([project()])
     vi.spyOn(taskboardApi, 'getWeeklyReport').mockResolvedValue(report)
-    renderScoped(<WeeklyReportView auth={auth} />)
+    wrap(<WeeklyReportView auth={auth} projectId="p1" />)
     await waitFor(() => expect(screen.getByTestId('weekly-period')).toHaveTextContent('2099-W01'))
     expect(screen.getByTestId('weekly-next')).toBeDisabled()
     expect(screen.getByTestId('weekly-prev')).toBeEnabled()
@@ -812,7 +784,6 @@ describe('T-14 / T-21 成本与周报', () => {
   })
 
   test('成本页首句是用户语言；起止倒置时提示并禁用刷新', async () => {
-    vi.spyOn(taskboardApi, 'listProjects').mockResolvedValue([project()])
     const getCost = vi.spyOn(taskboardApi, 'getCostStats').mockResolvedValue({
       from: '2026-09-01',
       to: '2026-09-07',
@@ -821,7 +792,7 @@ describe('T-14 / T-21 成本与周报', () => {
       totals: report.cost,
       buckets: [],
     })
-    renderScoped(<CostStatsView auth={auth} />)
+    wrap(<CostStatsView auth={auth} projectId="p1" />)
     await waitFor(() => expect(getCost).toHaveBeenCalled())
     const root = screen.getByTestId('cost-stats')
     expect(root.textContent).not.toMatch(/tb_project|usage_records/)
@@ -832,3 +803,211 @@ describe('T-14 / T-21 成本与周报', () => {
     expect(screen.getByRole('button', { name: '刷新' })).toBeDisabled()
   })
 })
+
+describe("OCV5-1025 我的任务 4 列视觉与结构回归", () => {
+  test("桌面端主标题为「我的任务」，顶层 3 分区 underline Tabs，严格 4 列看板，更多菜单无重型工程项", async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("min-width"),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      const p1 = project({ id: "p1", key: "OCV5", name: "V5个人版和商业版任务系统" });
+      const p2 = project({ id: "p2", key: "DOCS", name: "产品文档站" });
+      vi.spyOn(taskboardApi, "listProjects").mockResolvedValue([p1, p2]);
+      vi.spyOn(taskboardApi, "listAgents").mockResolvedValue([{ id: "coding-assistant", name: "编码助手" }]);
+      const blockedTicket = ticket({ id: "t-blk", status: "blocked", blockedReason: "等待评审" });
+      vi.spyOn(taskboardApi, "listTickets").mockResolvedValue({ items: [blockedTicket], total: 1 });
+      vi.spyOn(taskboardApi, "getProjectBoard").mockResolvedValue({
+        project: p1,
+        pipeline,
+        ticketType: "bug",
+        columns: [{ stage: stage(), tickets: [] }],
+        inbox: [],
+        backlog: { tickets: [] },
+      });
+      renderBoard();
+
+      expect(await screen.findByRole("heading", { name: "我的任务" })).toBeInTheDocument();
+
+      const select = await screen.findByTestId("taskboard-project-select");
+      fireEvent.click(select);
+      expect([...document.querySelectorAll('[role="option"]')].map((o) => o.textContent)).toEqual([
+        "V5个人版和商业版任务系统",
+        "产品文档站",
+      ]);
+      fireEvent.keyDown(select, { key: "Escape" });
+
+      // 顶栏克制干净：有新建任务、更多菜单，无流水线/护栏按钮
+      const toolbar = screen.getByTestId("taskboard-responsive-toolbar");
+      expect(within(toolbar).queryByTestId("stage-settings-open")).toBeNull();
+      expect(within(toolbar).queryByTestId("board-settings-open")).toBeNull();
+      expect(within(toolbar).getByTestId("ticket-create-toggle")).toBeInTheDocument();
+      expect(within(toolbar).getByTestId("taskboard-config-menu")).toBeInTheDocument();
+
+      // 一级 3 分区页签采用统一 underline 变体
+      const tablist = screen.getByRole("tablist", { name: "我的任务分区" });
+      expect(tablist).toHaveAttribute("data-tabs-variant", "underline");
+
+      // 严格 4 列：待开始 / 排队中 / 运行中 / 已完成，blocked 归入排队中带暂缓提示
+      const queuedCol = await screen.findByTestId("taskboard-col-queued");
+      expect(screen.getByTestId("taskboard-col-todo").className).not.toMatch(/\bborder-dashed\b/);
+      const card = within(queuedCol).getByTestId("ticket-card");
+      expect(card.className).toMatch(/\bshrink-0\b/);
+      expect(within(card).getByTestId("ticket-paused-hint")).toHaveTextContent("暂缓中 · 等待评审");
+
+      // 打开 ⋯ 更多菜单，包含视图切换、项目管理以及收口在分组下的高级设置与统计周报入口
+      await openConfigMenu();
+      expect(await screen.findByTestId("taskboard-layout-toggle")).toHaveTextContent("切换为列表视图");
+      expect(screen.getByTestId("project-edit-open")).toHaveTextContent("项目管理");
+      expect(screen.getByTestId("project-create-open")).toHaveTextContent("新建项目");
+      expect(screen.getByTestId("taskboard-stage-settings-open")).toHaveTextContent("执行阶段");
+      expect(screen.getByTestId("taskboard-board-settings-open")).toHaveTextContent("护栏与限额");
+      expect(screen.getByTestId("taskboard-template-library-open")).toHaveTextContent("模板库");
+      expect(screen.getByTestId("taskboard-cost-stats-open")).toHaveTextContent("费用统计");
+      expect(screen.getByTestId("taskboard-weekly-report-open")).toHaveTextContent("每周汇总");
+      expect(screen.queryByTestId("stage-settings-open")).toBeNull();
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+});
+
+describe("Wave 2B P1-1 / P1-2 / P1-6 回归", () => {
+  test("P1-1: ⋯ 菜单可打开高级设置抽屉并切换至费用统计/每周汇总；TicketDrawer 在 needsSetup 时无论是否传 onConfigureStage 均展示中文诊断提示", async () => {
+    const unconfiguredStage = stage({ id: "s-no-agent", name: "智能分析", kind: "ai", agentId: null });
+    const t = ticket({ id: "t-need-setup", identifier: "OCV5-77", status: "ready", stageId: unconfiguredStage.id });
+    stubBoard({ columns: [{ stage: unconfiguredStage, tickets: [t] }] });
+    vi.spyOn(taskboardApi, "getTicketDetail").mockResolvedValue({
+      ticket: t,
+      stage: unconfiguredStage,
+      execution: null,
+    });
+    vi.spyOn(taskboardApi, "listTimeline").mockResolvedValue([]);
+    vi.spyOn(taskboardApi, "listPipelines").mockResolvedValue([pipeline]);
+    vi.spyOn(taskboardApi, "listStages").mockResolvedValue([unconfiguredStage]);
+    vi.spyOn(taskboardApi, "getSettings").mockResolvedValue({
+      maxConcurrentRuns: 2,
+      maxRunsPerDay: 200,
+      maxCostPerDayUsd: null,
+      quietHoursStart: 23,
+      quietHoursEnd: 8,
+      circuitBreakerThreshold: 3,
+      maxStageLoops: 5,
+      maxRunsPerTick: 2,
+      patrolPaused: false,
+      usage: {
+        activeRuns: 0,
+        runsToday: 0,
+        costTodayUsd: 0,
+        unpricedRunsToday: 0,
+      },
+    });
+    vi.spyOn(taskboardApi, "listTemplates").mockResolvedValue([]);
+
+    const onViewChange = vi.fn();
+    renderBoard({ ticketId: "OCV5-77", onViewChange });
+
+    // TicketDrawer 从 TaskboardView 获得 onConfigureStage，展示诊断提示并可直达执行阶段设置
+    const notice = await screen.findByTestId("ticket-needs-setup-notice");
+    expect(notice).toHaveTextContent("尚未配置执行助手");
+    expect(notice).toHaveTextContent("智能分析");
+    fireEvent.click(within(notice).getByTestId("ticket-configure-execution"));
+    expect(await screen.findByTestId("stage-settings")).toBeInTheDocument();
+
+    // ⋯ 菜单切换费用统计
+    await openConfigMenu();
+    fireEvent.click(await screen.findByTestId("taskboard-cost-stats-open"));
+    expect(onViewChange).toHaveBeenCalledWith("cost");
+
+    // 单独挂载 TicketDrawer 且不传 onConfigureStage 时，仍清晰展示诊断提示而非静默隐藏
+    cleanup();
+    wrap(
+      <TicketDrawer
+        auth={auth}
+        ticket={t}
+        ticketRef={t.identifier}
+        open
+        desktop
+        agents={[]}
+        stages={[unconfiguredStage]}
+        sessionIds={[]}
+        onClose={() => {}}
+        onReconcile={() => {}}
+        onTicketUpdated={() => {}}
+      />,
+    );
+    const standaloneNotice = await screen.findByTestId("ticket-needs-setup-notice");
+    expect(standaloneNotice).toHaveTextContent("尚未配置执行助手");
+    expect(standaloneNotice).toHaveTextContent("··· → 高级设置 → 执行阶段");
+    expect(within(standaloneNotice).queryByTestId("ticket-configure-execution")).toBeNull();
+  });
+
+  test("P1-2 & P1-6: 列表视图默认隐藏类型列、统一自然语言标签，并支持全选/多选吸底批量操作与运行中任务安全跳过", async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("min-width"),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      const tBacklog = ticket({ id: "t-b1", identifier: "OCV5-1", title: "待开始任务", status: "backlog", priority: "P0" });
+      const tReady = ticket({ id: "t-r1", identifier: "OCV5-2", title: "排队中任务", status: "ready", priority: "P1" });
+      const tRunning = ticket({ id: "t-run", identifier: "OCV5-3", title: "运行中任务", status: "running", priority: "P2" });
+      stubBoard({
+        columns: [{ stage: stage(), tickets: [tBacklog, tReady, tRunning] }],
+      });
+      vi.spyOn(taskboardApi, "listTickets").mockResolvedValue({
+        items: [tBacklog, tReady, tRunning],
+        total: 3,
+      });
+      const doneSpy = vi.spyOn(taskboardApi, "done").mockImplementation(async (_a, id) => ({
+        ok: true,
+        ticket: { ...(id === "t-b1" ? tBacklog : tReady), status: "done", version: 2 },
+      }));
+
+      renderBoard({ view: "list" });
+
+      expect(await screen.findByText("待开始任务")).toBeInTheDocument();
+      // 默认隐藏研发「类型」列，且状态/优先级均为自然语言
+      const table = screen.getByRole("table");
+      // OCV5-1095: 窄桌面表格需由 overflow-x-auto 包裹并保留外层 oc-surface-card 圆角裁切
+      expect(table.parentElement).toHaveClass("overflow-x-auto");
+      expect(table.parentElement?.parentElement).toHaveClass("oc-surface-card", "overflow-hidden", "rounded-xl");
+      expect(within(table).queryByRole("columnheader", { name: "类型" })).toBeNull();
+      expect(within(table).getByText("紧急")).toBeInTheDocument();
+      expect(within(table).getByText("高优")).toBeInTheDocument();
+      expect(within(table).getByText("待开始")).toBeInTheDocument();
+      expect(within(table).getByText("排队中")).toBeInTheDocument();
+      expect(within(table).getByText("运行中")).toBeInTheDocument();
+
+      // 全选当前页 → 吸底批量操作栏出现
+      fireEvent.click(screen.getByTestId("ticket-list-select-all"));
+      const batchBar = await screen.findByTestId("ticket-list-batch-bar");
+      expect(batchBar).toHaveTextContent("已选 3 条任务");
+
+      // 批量标记完成 → 因包含运行中任务，弹出安全提示并确认后跳过运行中任务
+      fireEvent.click(within(batchBar).getByTestId("ticket-batch-done"));
+      expect(await screen.findByText(/将跳过 1 条运行中任务/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "继续标记完成" }));
+
+      await waitFor(() => expect(doneSpy).toHaveBeenCalledTimes(2));
+      expect(doneSpy).toHaveBeenCalledWith(auth, "t-b1", tBacklog.version);
+      expect(doneSpy).toHaveBeenCalledWith(auth, "t-r1", tReady.version);
+      expect(await screen.findByText(/已批量标记完成 2 条任务，跳过 1 条（含 1 条运行中）/)).toBeInTheDocument();
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+});

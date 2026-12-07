@@ -5,6 +5,7 @@ import {
   ENGINE_DEAD_QUIET_MS,
   firstVisibleAtMsForDispatch,
   HARD_CAP_AGE_MS,
+  isHeadlessInternalSession,
   PARTS_COMPLETE_QUIET_MS,
   shouldFenceProducer,
 } from "../dispatch/visibleOrphan.js";
@@ -281,4 +282,32 @@ test("RF-link: exact live engine resets 6h quiet clock without any PG frames", (
   assert.equal(classifyVisibleOrphan({ ...evidence, lastEngineAliveAtMs: nowMs }), "skip");
   assert.equal(classifyVisibleOrphan({ ...evidence, lastEngineAliveAtMs: nowMs - ENGINE_DEAD_QUIET_MS }), "fence_hard_cap");
   assert.equal(classifyVisibleOrphan(evidence), "fence_hard_cap", "legacy / no positive engine evidence");
+});
+
+describe("isHeadlessInternalSession (OCV5-1016)", () => {
+  test("classifies swarm, delegate, cron, task, and taskboard sessions as headless internal", () => {
+    assert.equal(
+      isHeadlessInternalSession("agent:main:swarm:dm:0f147057c340_worker-zombie-tickets_g1_rw_w1_17ab9f41"),
+      true,
+    );
+    assert.equal(isHeadlessInternalSession("agent:main:swarm:group:g1"), true);
+    assert.equal(
+      isHeadlessInternalSession("agent:coding-assistant:delegate:main:1763719200000-a1b2c3d4"),
+      true,
+    );
+    assert.equal(isHeadlessInternalSession("agent:auditor:delegate:main:1"), true);
+    assert.equal(isHeadlessInternalSession("agent:main:cron:dm:hourly-audit"), true);
+    assert.equal(isHeadlessInternalSession("agent:main:task:dm:t-1"), true);
+    assert.equal(isHeadlessInternalSession("agent:main:taskboard:OCV5-1016:stage:run1"), true);
+  });
+
+  test("preserves visible classification for normal webchat and user session IDs", () => {
+    assert.equal(isHeadlessInternalSession("webmth73crycwcwbb"), false);
+    assert.equal(isHeadlessInternalSession("sess-vis"), false);
+    assert.equal(isHeadlessInternalSession("wsess-0123456789abcdef"), false);
+    assert.equal(isHeadlessInternalSession("agent:main:webchat:dm:webmth73crycwcwbb"), false);
+    assert.equal(isHeadlessInternalSession("agent:main:webchat:dm:my-swarm-chat"), false);
+    assert.equal(isHeadlessInternalSession("agent:main:main"), false);
+    assert.equal(isHeadlessInternalSession(""), false);
+  });
 });

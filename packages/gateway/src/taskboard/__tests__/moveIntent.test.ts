@@ -11,6 +11,7 @@ import {
   formatMoveComment,
   interpretMove,
   isAuditLikeStage,
+  isHumanReviewStage,
   listAllowedMoves,
   statusForStageKind,
 } from '../moveIntent.js'
@@ -368,5 +369,33 @@ describe('statusForStageKind', () => {
     assert.equal(statusForStageKind('ai'), 'ready')
     assert.equal(statusForStageKind('gate'), 'ready')
     assert.equal(statusForStageKind('human'), 'waiting_human')
+  })
+})
+
+describe('isHumanReviewStage — 人工审核/确认阶段识别', () => {
+  it('命中 human 阶段、requireHumanAck=true 阶段与自验审查类 AI 阶段', () => {
+    assert.equal(isHumanReviewStage({ name: '待我确认', kind: 'human' }), true)
+    assert.equal(isHumanReviewStage({ name: '交付验收', kind: 'ai', requireHumanAck: true }), true)
+    assert.equal(isHumanReviewStage({ name: '自验', kind: 'ai', requireHumanAck: false }), true)
+    assert.equal(isHumanReviewStage({ name: '开发实现', kind: 'ai', requireHumanAck: false }), false)
+  })
+
+  it('跳站跨过 human 或 requireHumanAck=true 阶段时 requiresConfirm=true 且 warning 显式标出', () => {
+    const customStages: MoveStageRef[] = [
+      { id: 'st1', name: '草稿', kind: 'ai', ordinal: 0, requireHumanAck: false },
+      { id: 'st2', name: '人工复核', kind: 'human', ordinal: 1, requireHumanAck: true },
+      { id: 'st3', name: '发布', kind: 'ai', ordinal: 2, requireHumanAck: false },
+    ]
+    const r = interpretMove({
+      status: 'ready',
+      stageId: 'st1',
+      pipelineId: 'p1',
+      toStageId: 'st3',
+      stages: customStages,
+    })
+    assert.equal(r.ok, true)
+    if (!r.ok) return
+    assert.equal(r.intent.requiresConfirm, true)
+    assert.match(r.intent.warning ?? '', /人工复核/)
   })
 })

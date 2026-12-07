@@ -6,6 +6,9 @@ import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { Composer } from "./Composer";
 import { AttachChip, middleTruncate } from "./ComposerAttachChip";
 import type { MediaRef } from "../lib/chat/frames";
+import { loadBeforeAll } from "../test/moduleLoad";
+
+loadBeforeAll(() => import("./composer/ComposerGoalCard"));
 
 afterEach(cleanup);
 
@@ -188,8 +191,8 @@ describe("F1b 剪贴板图片直接上传", () => {
   });
 });
 
-describe("Composer 目标 chip", () => {
-  test("有可见目标时在输入框上方渲染 chip，点击打开对话框", async () => {
+describe("Composer 常驻会话目标卡片", () => {
+  test("有可见目标时在输入框上方常驻渲染 ComposerGoalCard，支持展开、行内编辑与删除入口", async () => {
     render(
       <Composer
         onSend={() => {}}
@@ -199,18 +202,23 @@ describe("Composer 目标 chip", () => {
         onGoalAction={vi.fn()}
       />,
     );
-    const chip = screen.getByTestId("composer-goal-chip");
-    expect(chip).toHaveTextContent("迁移并验证");
-    expect(chip).toHaveTextContent("已启用");
-    fireEvent.click(chip);
-    expect(await screen.findByPlaceholderText("这次会话要达成什么？")).toBeInTheDocument();
+    const card = await screen.findByTestId("composer-goal-card", {}, { timeout: 5000 });
+    expect(card).toHaveTextContent("迁移并验证");
+    expect(screen.getByTestId("composer-goal-edit-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-goal-delete-btn")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("composer-goal-card-toggle"));
+    expect(card).toHaveTextContent("已启用");
+    fireEvent.click(screen.getByTestId("composer-goal-collapse-btn"));
+    fireEvent.click(screen.getByTestId("composer-goal-edit-btn"));
+    expect(screen.getByTestId("composer-goal-edit-input")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  test("保存响应把 goal 传入后 chip 立即出现；无目标不渲染", () => {
+  test("保存响应把 goal 传入后 ComposerGoalCard 立即出现；无目标不渲染", async () => {
     const { rerender } = render(
       <Composer onSend={() => {}} onUpload={uploadStub} onSetGoal={vi.fn()} onGoalAction={vi.fn()} />,
     );
-    expect(screen.queryByTestId("composer-goal-chip")).toBeNull();
+    expect(screen.queryByTestId("composer-goal-card")).toBeNull();
     rerender(
       <Composer
         onSend={() => {}}
@@ -220,10 +228,10 @@ describe("Composer 目标 chip", () => {
         onGoalAction={vi.fn()}
       />,
     );
-    expect(screen.getByTestId("composer-goal-chip")).toHaveTextContent("迁移并验证");
+    expect(await screen.findByTestId("composer-goal-card", {}, { timeout: 5000 })).toHaveTextContent("迁移并验证");
   });
 
-  test("已清除目标不渲染 chip", () => {
+  test("已清除目标不渲染 ComposerGoalCard", () => {
     render(
       <Composer
         onSend={() => {}}
@@ -233,7 +241,7 @@ describe("Composer 目标 chip", () => {
         onGoalAction={vi.fn()}
       />,
     );
-    expect(screen.queryByTestId("composer-goal-chip")).toBeNull();
+    expect(screen.queryByTestId("composer-goal-card")).toBeNull();
   });
 });
 

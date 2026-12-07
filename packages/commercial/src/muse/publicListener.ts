@@ -26,6 +26,9 @@ const HEADERS_TIMEOUT_MS = 15_000
 // Long-poll holds POLL_HOLD_SEC; a 4 MiB chunk PUT from a slow VM link gets the rest.
 const REQUEST_TIMEOUT_MS = Math.max(120_000, (POLL_HOLD_SEC + 30) * 1000)
 const CERT_RELOAD_MS = 60 * 60_000
+const DEFAULT_RETRY_MS = 250
+const DEFAULT_MAX_RETRY_MS = 5_000
+const DEFAULT_WARN_INTERVAL_MS = 60_000
 
 export interface MusePublicConfig {
   port: number
@@ -62,12 +65,17 @@ export interface MusePublicListenerDeps extends MusePublicConfig {
   /** Tests: shorter cert re-read and EADDRINUSE retry intervals. */
   certReloadMs?: number
   retryMs?: number
+  maxRetryMs?: number
+  warnIntervalMs?: number
+  /** Finite positive deadline in ms; omit, 0, or Infinity to keep retrying until bound or closed. */
   maxWaitMs?: number
+  now?: () => number
 }
 
 export interface MusePublicListener {
-  /** Resolves with the bound port once listening, or null when it gave up (logged). */
+  /** Resolves with the bound port once listening, or null when it gave up or closed. */
   readonly ready: Promise<number | null>
+  readonly server: HttpsServer
   close(): Promise<void>
 }
 
@@ -145,6 +153,8 @@ export function startMusePublicListener(deps: MusePublicListenerDeps): MusePubli
 
   let reloadTimer: ReturnType<typeof setInterval> | null = null
   let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let activeAttemptCleanup: (() => void) | null = null
+  let settleReady: (port: number | null) => void = () => {}
   let closing = false
 
   function maybeReloadCert(): void {
@@ -160,46 +170,121 @@ export function startMusePublicListener(deps: MusePublicListenerDeps): MusePubli
     }
   }
 
-  const retryMs = deps.retryMs ?? 250
-  const deadline = Date.now() + (deps.maxWaitMs ?? 10 * 60_000)
+  const now = deps.now ?? Date.now
+  const initialRetryMs = Math.max(1, deps.retryMs ?? DEFAULT_RETRY_MS)
+  const maxRetryMs = Math.max(initialRetryMs, deps.maxRetryMs ?? DEFAULT_MAX_RETRY_MS)
+  const warnIntervalMs = Math.max(0, deps.warnIntervalMs ?? DEFAULT_WARN_INTERVAL_MS)
+  const hasFiniteMaxWait =
+    deps.maxWaitMs !== undefined && Number.isFinite(deps.maxWaitMs) && deps.maxWaitMs > 0
+  const startedAt = now()
+  const deadline = hasFiniteMaxWait ? startedAt + deps.maxWaitMs! : Number.POSITIVE_INFINITY
+  let attempts = 0
+  let nextRetryMs = initialRetryMs
+  let lastWarnAt: number | null = null
+
   const ready = new Promise<number | null>((resolve) => {
+    let resolved = false
+    settleReady = (port: number | null) => {
+      if (resolved) return
+      resolved = true
+      resolve(port)
+    }
+
     const attempt = () => {
       retryTimer = null
-      if (closing) return resolve(null)
+      if (closing) {
+        settleReady(null)
+        return
+      }
+      let settled = false
+      const cleanup = () => {
+        if (settled) return
+        settled = true
+        server.off('listening', onListening)
+        server.off('error', onError)
+        if (activeAttemptCleanup === cleanup) activeAttemptCleanup = null
+      }
       const onError = (err: NodeJS.ErrnoException) => {
-        // The previous master may still hold the port during a restart.
-        if (err?.code === 'EADDRINUSE' && !closing && Date.now() < deadline) {
-          log.warn('muse_public_port_busy_retry', { port: deps.port, retryMs })
-          retryTimer = setTimeout(attempt, retryMs)
+        cleanup()
+        if (closing) {
+          settleReady(null)
+          return
+        }
+        const t = now()
+        const remaining = deadline - t
+        // The previous master (or active dual-slot peer) may hold the port until cutover/stop.
+        if (err?.code === 'EADDRINUSE' && remaining > 0) {
+          attempts += 1
+          const delay = Number.isFinite(remaining)
+            ? Math.min(nextRetryMs, Math.max(1, remaining))
+            : nextRetryMs
+          nextRetryMs = Math.min(nextRetryMs * 2, maxRetryMs)
+          const elapsedMs = Math.max(0, t - startedAt)
+          if (lastWarnAt === null || t - lastWarnAt >= warnIntervalMs) {
+            lastWarnAt = t
+            log.warn('muse_public_port_busy_retry', {
+              port: deps.port,
+              retryMs: delay,
+              attempts,
+              elapsedMs,
+            })
+          }
+          retryTimer = setTimeout(attempt, delay)
           return
         }
         log.error('muse_public_listen_failed', {
           port: deps.port,
+          ...(attempts > 0 ? { attempts, elapsedMs: Math.max(0, t - startedAt) } : {}),
           err: err?.message ?? String(err),
         })
-        resolve(null)
+        settleReady(null)
       }
-      server.once('error', onError)
-      server.listen(deps.port, deps.bind, () => {
-        server.off('error', onError)
+      const onListening = () => {
+        cleanup()
+        if (closing) {
+          try {
+            server.close()
+          } catch {
+            /* server already closed during shutdown race */
+          }
+          settleReady(null)
+          return
+        }
         const address = server.address()
         const port = typeof address === 'object' && address ? address.port : deps.port
-        reloadTimer = setInterval(maybeReloadCert, deps.certReloadMs ?? CERT_RELOAD_MS)
-        reloadTimer.unref?.()
-        log.info('muse_public_listening', { bind: deps.bind, port })
-        resolve(port)
-      })
+        if (!reloadTimer) {
+          reloadTimer = setInterval(maybeReloadCert, deps.certReloadMs ?? CERT_RELOAD_MS)
+          reloadTimer.unref?.()
+        }
+        log.info('muse_public_listening', {
+          bind: deps.bind,
+          port,
+          ...(attempts > 0 ? { attempts, elapsedMs: Math.max(0, now() - startedAt) } : {}),
+        })
+        settleReady(port)
+      }
+      activeAttemptCleanup = cleanup
+      server.once('listening', onListening)
+      server.once('error', onError)
+      try {
+        server.listen(deps.port, deps.bind)
+      } catch (err) {
+        onError(err as NodeJS.ErrnoException)
+      }
     }
     attempt()
   })
 
   return {
     ready,
+    server,
     close(): Promise<void> {
       closing = true
       if (reloadTimer) clearInterval(reloadTimer)
       if (retryTimer) clearTimeout(retryTimer)
       reloadTimer = retryTimer = null
+      activeAttemptCleanup?.()
+      settleReady(null)
       if (!server.listening) return Promise.resolve()
       return new Promise((resolve) => {
         server.close(() => resolve())

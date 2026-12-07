@@ -6,10 +6,10 @@
     "maxNesting": 5
   },
   "summary": {
-    "exceedingFunctions": 1914,
-    "overLines": 1224,
-    "overCcDirect": 1293,
-    "overMaxNesting": 55
+    "exceedingFunctions": 1749,
+    "overLines": 1111,
+    "overCcDirect": 1168,
+    "overMaxNesting": 44
   },
   "functions": {
     "packages/channels/feishu/src/cards.ts::parseFeishuApprovalCardCallback": {
@@ -63,8 +63,8 @@
       "maxNesting": 3
     },
     "packages/cli/src/commands/gateway.ts::gatewayCmd": {
-      "lines": 225,
-      "ccDirect": 25,
+      "lines": 212,
+      "ccDirect": 22,
       "maxNesting": 3
     },
     "packages/commercial/src/account-pool/accountPoolAdapter.ts::createAccountPoolAdapter": {
@@ -163,9 +163,9 @@
       "maxNesting": 5
     },
     "packages/commercial/src/account-pool/remoteBrainPool.ts::publishRemoteModelOffers": {
-      "lines": 311,
-      "ccDirect": 62,
-      "maxNesting": 5
+      "lines": 277,
+      "ccDirect": 60,
+      "maxNesting": 3
     },
     "packages/commercial/src/account-pool/remoteBrainPool.ts::runCc5LegacyReadonlyProbeOnce": {
       "lines": 103,
@@ -234,8 +234,8 @@
     },
     "packages/commercial/src/account-pool/remotePool/logicalModelBindingsSync.ts::resolveSelfhostLogicalModelPoolTarget": {
       "lines": 112,
-      "ccDirect": 22,
-      "maxNesting": 2
+      "ccDirect": 20,
+      "maxNesting": 1
     },
     "packages/commercial/src/account-pool/remotePool/logicalModelBindingsSync.ts::syncLogicalModelPoolBindingsFromCatalog": {
       "lines": 113,
@@ -263,9 +263,9 @@
       "maxNesting": 1
     },
     "packages/commercial/src/account-pool/remotePool/placement.ts::placeRemoteDriverLane": {
-      "lines": 662,
-      "ccDirect": 92,
-      "maxNesting": 6
+      "lines": 552,
+      "ccDirect": 67,
+      "maxNesting": 5
     },
     "packages/commercial/src/account-pool/remotePool/profileCutover.ts::convertProfileToDriverV4": {
       "lines": 229,
@@ -278,12 +278,12 @@
       "maxNesting": 4
     },
     "packages/commercial/src/account-pool/remotePool/registry.ts::loadRemoteDriverRegistry": {
-      "lines": 94,
+      "lines": 81,
       "ccDirect": 33,
       "maxNesting": 2
     },
     "packages/commercial/src/account-pool/remotePool/sandboxRedProof.ts::verifySandboxRedProofForDriver": {
-      "lines": 86,
+      "lines": 85,
       "ccDirect": 25,
       "maxNesting": 1
     },
@@ -537,14 +537,9 @@
       "ccDirect": 15,
       "maxNesting": 1
     },
-    "packages/commercial/src/agent-sandbox/artifactBlobStore.ts::LocalCasArtifactBlobStore.completeUpload": {
-      "lines": 110,
-      "ccDirect": 17,
-      "maxNesting": 4
-    },
     "packages/commercial/src/agent-sandbox/artifactBlobStore.ts::LocalCasArtifactBlobStore.materializeToPath": {
-      "lines": 98,
-      "ccDirect": 26,
+      "lines": 92,
+      "ccDirect": 24,
       "maxNesting": 4
     },
     "packages/commercial/src/agent-sandbox/artifactBlobStore.ts::LocalCasArtifactBlobStore.verifySignedTicket": {
@@ -553,7 +548,7 @@
       "maxNesting": 1
     },
     "packages/commercial/src/agent-sandbox/cc5Runtime.ts::createMasterCc5Runtime": {
-      "lines": 150,
+      "lines": 149,
       "ccDirect": 36,
       "maxNesting": 3
     },
@@ -588,7 +583,7 @@
       "maxNesting": 3
     },
     "packages/commercial/src/agent-sandbox/remoteRelayClient.ts::createRemoteRelayClient": {
-      "lines": 163,
+      "lines": 157,
       "ccDirect": 5,
       "maxNesting": 1
     },
@@ -638,7 +633,7 @@
       "maxNesting": 0
     },
     "packages/commercial/src/agent-sandbox/v3ensureRunning.ts::makeV3EnsureRunning": {
-      "lines": 488,
+      "lines": 442,
       "ccDirect": 4,
       "maxNesting": 0
     },
@@ -648,12 +643,12 @@
       "maxNesting": 5
     },
     "packages/commercial/src/agent-sandbox/v3readiness.ts::waitContainerReady": {
-      "lines": 66,
+      "lines": 65,
       "ccDirect": 23,
       "maxNesting": 4
     },
     "packages/commercial/src/agent-sandbox/v3supervisor.ts::provisionV3Container": {
-      "lines": 167,
+      "lines": 166,
       "ccDirect": 13,
       "maxNesting": 1
     },
@@ -666,11 +661,6 @@
       "lines": 110,
       "ccDirect": 34,
       "maxNesting": 1
-    },
-    "packages/commercial/src/auth/apiKeyIdentity.ts::resolveApiKeyIdentity": {
-      "lines": 121,
-      "ccDirect": 9,
-      "maxNesting": 2
     },
     "packages/commercial/src/auth/apiKeyRepo.ts::makePgApiKeyRepo": {
       "lines": 134,
@@ -889,7 +879,7 @@
     },
     "packages/commercial/src/billing/modelSwitchCost.ts::ModelSwitchCostService.calculate": {
       "lines": 162,
-      "ccDirect": 46,
+      "ccDirect": 43,
       "maxNesting": 2
     },
     "packages/commercial/src/billing/openTurnAttribution.ts::bindActiveDispatchTurnKey": {
@@ -903,14 +893,9 @@
       "maxNesting": 0
     },
     "packages/commercial/src/billing/proxyBilling.ts::makeFinalizer.runCommit": {
-      "lines": 143,
+      "lines": 141,
       "ccDirect": 27,
       "maxNesting": 2
-    },
-    "packages/commercial/src/billing/proxyBilling.ts::settleUsageAndLedger": {
-      "lines": 319,
-      "ccDirect": 59,
-      "maxNesting": 5
     },
     "packages/commercial/src/billing/reconciliation.ts::scanBillingReconciliation": {
       "lines": 197,
@@ -1072,25 +1057,10 @@
       "ccDirect": 12,
       "maxNesting": 0
     },
-    "packages/commercial/src/bootstrap/internalProxyBootstrap.ts::bootstrapExternalApiKeyProxy": {
-      "lines": 146,
-      "ccDirect": 6,
-      "maxNesting": 4
-    },
-    "packages/commercial/src/bootstrap/internalProxyBootstrap.ts::bootstrapExternalMtlsListener": {
-      "lines": 103,
-      "ccDirect": 10,
-      "maxNesting": 3
-    },
     "packages/commercial/src/bootstrap/internalProxyBootstrap.ts::bootstrapInternalProxyAndListeners": {
-      "lines": 1014,
-      "ccDirect": 31,
+      "lines": 333,
+      "ccDirect": 18,
       "maxNesting": 5
-    },
-    "packages/commercial/src/bootstrap/internalProxyBootstrap.ts::handleExternalMtlsRequest": {
-      "lines": 102,
-      "ccDirect": 25,
-      "maxNesting": 1
     },
     "packages/commercial/src/bootstrap/pendingDecisionsBootstrap.ts::createCommercialPendingDecisionsRuntime": {
       "lines": 294,
@@ -1114,13 +1084,8 @@
     },
     "packages/commercial/src/bootstrap/runtimeSupervisorBootstrap.ts::assembleV3SupervisorCore": {
       "lines": 215,
-      "ccDirect": 31,
+      "ccDirect": 26,
       "maxNesting": 3
-    },
-    "packages/commercial/src/bootstrap/runtimeSupervisorBootstrap.ts::bootstrapPluginsRuntime": {
-      "lines": 164,
-      "ccDirect": 4,
-      "maxNesting": 1
     },
     "packages/commercial/src/bootstrap/runtimeSupervisorBootstrap.ts::buildContainerHelpersAndPreview": {
       "lines": 206,
@@ -1128,7 +1093,7 @@
       "maxNesting": 0
     },
     "packages/commercial/src/bootstrap/shutdownBootstrap.ts::createCommercialShutdown": {
-      "lines": 107,
+      "lines": 105,
       "ccDirect": 1,
       "maxNesting": 0
     },
@@ -1136,16 +1101,6 @@
       "lines": 128,
       "ccDirect": 3,
       "maxNesting": 0
-    },
-    "packages/commercial/src/chatgptProxy/server.ts::createChatGptProxyServer": {
-      "lines": 353,
-      "ccDirect": 3,
-      "maxNesting": 0
-    },
-    "packages/commercial/src/chatgptProxy/server.ts::createChatGptProxyServer.handleConnect": {
-      "lines": 205,
-      "ccDirect": 29,
-      "maxNesting": 2
     },
     "packages/commercial/src/compute-pool/computeHostsDiskMonitor.ts::checkOneHost": {
       "lines": 112,
@@ -1208,7 +1163,7 @@
       "maxNesting": 2
     },
     "packages/commercial/src/config.ts::commercialConfigSchema": {
-      "lines": 554,
+      "lines": 551,
       "ccDirect": 22,
       "maxNesting": 3
     },
@@ -1374,7 +1329,7 @@
     },
     "packages/commercial/src/db/modelSwitchCostContextReader.ts::readSwitchContext": {
       "lines": 305,
-      "ccDirect": 67,
+      "ccDirect": 66,
       "maxNesting": 4
     },
     "packages/commercial/src/db/modelSwitchCostFailedStart.ts::readFailedStartSource": {
@@ -1443,7 +1398,7 @@
       "maxNesting": 0
     },
     "packages/commercial/src/deploy/cutoverReadiness.ts::handleCutoverControlRequest": {
-      "lines": 174,
+      "lines": 173,
       "ccDirect": 20,
       "maxNesting": 2
     },
@@ -1453,7 +1408,7 @@
       "maxNesting": 0
     },
     "packages/commercial/src/deploy/leaderLease.ts::createLeaderLeaseController": {
-      "lines": 610,
+      "lines": 607,
       "ccDirect": 13,
       "maxNesting": 0
     },
@@ -1503,24 +1458,19 @@
       "maxNesting": 5
     },
     "packages/commercial/src/dispatch/turnDispatchReconciler.ts::finalizeOrphanDispatch": {
-      "lines": 158,
+      "lines": 156,
       "ccDirect": 16,
       "maxNesting": 3
     },
     "packages/commercial/src/dispatch/turnDispatchReconciler.ts::runReconcileTick": {
       "lines": 303,
       "ccDirect": 53,
-      "maxNesting": 5
+      "maxNesting": 4
     },
     "packages/commercial/src/dispatch/turnDispatchReconciler.ts::settleTerminalUnnotified": {
       "lines": 105,
       "ccDirect": 17,
       "maxNesting": 3
-    },
-    "packages/commercial/src/dispatch/turnDispatchStore.ts::admitDispatch": {
-      "lines": 99,
-      "ccDirect": 22,
-      "maxNesting": 2
     },
     "packages/commercial/src/egress/costEventSink.ts::isDurableCostEventFile": {
       "lines": 18,
@@ -1722,11 +1672,6 @@
       "ccDirect": 22,
       "maxNesting": 3
     },
-    "packages/commercial/src/http/containerSwarmCommandProxy.ts::handleCommercialSwarmCommand": {
-      "lines": 115,
-      "ccDirect": 26,
-      "maxNesting": 3
-    },
     "packages/commercial/src/http/desktopBootstrap.ts::parseDesktopRuntimeManifestJson": {
       "lines": 63,
       "ccDirect": 25,
@@ -1878,7 +1823,7 @@
       "maxNesting": 2
     },
     "packages/commercial/src/http/internalServerAuthored.ts::makeServerAuthoredHandler": {
-      "lines": 1517,
+      "lines": 1429,
       "ccDirect": 4,
       "maxNesting": 0
     },
@@ -1984,7 +1929,7 @@
     },
     "packages/commercial/src/http/modelSwitchCost.ts::handleModelSwitchCost": {
       "lines": 83,
-      "ccDirect": 54,
+      "ccDirect": 52,
       "maxNesting": 2
     },
     "packages/commercial/src/http/oauthGithub.ts::handleGithubCallback": {
@@ -2507,13 +2452,8 @@
       "ccDirect": 25,
       "maxNesting": 3
     },
-    "packages/commercial/src/http/router.ts::buildCommercialRoutes": {
-      "lines": 994,
-      "ccDirect": 1,
-      "maxNesting": 0
-    },
     "packages/commercial/src/http/router.ts::createCommercialHandler": {
-      "lines": 633,
+      "lines": 255,
       "ccDirect": 2,
       "maxNesting": 0
     },
@@ -2531,16 +2471,6 @@
       "lines": 71,
       "ccDirect": 25,
       "maxNesting": 5
-    },
-    "packages/commercial/src/http/tunnelHttpReader.ts::readBodyChunked": {
-      "lines": 116,
-      "ccDirect": 1,
-      "maxNesting": 0
-    },
-    "packages/commercial/src/http/tunnelHttpReader.ts::readBodyChunked.drive": {
-      "lines": 71,
-      "ccDirect": 22,
-      "maxNesting": 3
     },
     "packages/commercial/src/inbox/email.ts::drainInboxEmailJobs": {
       "lines": 111,
@@ -2563,9 +2493,9 @@
       "maxNesting": 0
     },
     "packages/commercial/src/index.ts::registerCommercial": {
-      "lines": 1574,
-      "ccDirect": 93,
-      "maxNesting": 4
+      "lines": 179,
+      "ccDirect": 3,
+      "maxNesting": 0
     },
     "packages/commercial/src/literatureProxy.ts::makeLiteratureProxyHandler": {
       "lines": 233,
@@ -2633,7 +2563,7 @@
       "maxNesting": 3
     },
     "packages/commercial/src/marketplace/marketplaceRoutes.ts::handleMarketplaceAgentPublish": {
-      "lines": 108,
+      "lines": 103,
       "ccDirect": 10,
       "maxNesting": 2
     },
@@ -2691,11 +2621,6 @@
       "lines": 143,
       "ccDirect": 16,
       "maxNesting": 2
-    },
-    "packages/commercial/src/marketplace/seedPlatformAgents.ts::seedAgentDefs": {
-      "lines": 141,
-      "ccDirect": 19,
-      "maxNesting": 4
     },
     "packages/commercial/src/marketplace/seedWeiboPlugin.ts::seedWeiboPlugin": {
       "lines": 123,
@@ -2983,7 +2908,7 @@
       "maxNesting": 0
     },
     "packages/commercial/src/ocr/ocrProxy.ts::makeOcrProxyHandler": {
-      "lines": 448,
+      "lines": 447,
       "ccDirect": 14,
       "maxNesting": 2
     },
@@ -3463,12 +3388,12 @@
       "maxNesting": 2
     },
     "packages/commercial/src/remoteRelay/server.ts::createRemoteRelayRpcServer": {
-      "lines": 555,
+      "lines": 533,
       "ccDirect": 7,
       "maxNesting": 1
     },
     "packages/commercial/src/remoteRelay/server.ts::createRemoteRelayRpcServer.server": {
-      "lines": 465,
+      "lines": 443,
       "ccDirect": 1,
       "maxNesting": 0
     },
@@ -3588,22 +3513,12 @@
       "maxNesting": 3
     },
     "packages/commercial/src/sites/edgeClient.ts::createHttpSitesEdgeClient": {
-      "lines": 295,
+      "lines": 227,
       "ccDirect": 2,
       "maxNesting": 0
     },
-    "packages/commercial/src/sites/edgeClient.ts::createHttpSitesEdgeClient.sendSignedBuffer": {
-      "lines": 130,
-      "ccDirect": 26,
-      "maxNesting": 2
-    },
-    "packages/commercial/src/sites/edgeSandbox.ts::assertSafeSiteSql": {
-      "lines": 60,
-      "ccDirect": 26,
-      "maxNesting": 5
-    },
     "packages/commercial/src/sites/edgeSandbox.ts::executeTrustedOutboundFetch": {
-      "lines": 224,
+      "lines": 222,
       "ccDirect": 31,
       "maxNesting": 6
     },
@@ -3613,32 +3528,32 @@
       "maxNesting": 1
     },
     "packages/commercial/src/sites/edgeSandbox.ts::runInSiteSandbox": {
-      "lines": 286,
-      "ccDirect": 12,
+      "lines": 207,
+      "ccDirect": 9,
       "maxNesting": 2
     },
     "packages/commercial/src/sites/edgeServer.ts::createSitesEdgeServer": {
-      "lines": 1626,
-      "ccDirect": 4,
+      "lines": 1217,
+      "ccDirect": 1,
       "maxNesting": 0
     },
     "packages/commercial/src/sites/edgeServer.ts::createSitesEdgeServer.handleControlApi": {
-      "lines": 768,
-      "ccDirect": 71,
+      "lines": 587,
+      "ccDirect": 44,
       "maxNesting": 3
     },
     "packages/commercial/src/sites/edgeServer.ts::createSitesEdgeServer.handlePublicSite": {
-      "lines": 416,
-      "ccDirect": 100,
+      "lines": 254,
+      "ccDirect": 59,
       "maxNesting": 6
     },
     "packages/commercial/src/sites/internalHttp.ts::makeSitesInternalHandler": {
-      "lines": 295,
+      "lines": 227,
       "ccDirect": 2,
       "maxNesting": 0
     },
     "packages/commercial/src/sites/repo.ts::createPgSitesRepo": {
-      "lines": 1380,
+      "lines": 1348,
       "ccDirect": 1,
       "maxNesting": 0
     },
@@ -3648,37 +3563,37 @@
       "maxNesting": 0
     },
     "packages/commercial/src/sites/repo.ts::createPgSitesRepo.beginPublishReservation": {
-      "lines": 278,
+      "lines": 270,
       "ccDirect": 1,
       "maxNesting": 0
     },
     "packages/commercial/src/sites/service.ts::SitesService.publishSite": {
-      "lines": 349,
+      "lines": 343,
       "ccDirect": 11,
       "maxNesting": 3
     },
     "packages/commercial/src/sites/service.ts::SitesService.publishSite.attemptPublish": {
-      "lines": 316,
+      "lines": 307,
       "ccDirect": 1,
       "maxNesting": 0
     },
     "packages/commercial/src/sites/service.ts::SitesService.reconcilePendingByUser": {
-      "lines": 237,
+      "lines": 229,
       "ccDirect": 8,
       "maxNesting": 2
     },
     "packages/commercial/src/sites/service.ts::SitesService.setEnvVar": {
-      "lines": 126,
+      "lines": 117,
       "ccDirect": 3,
       "maxNesting": 1
     },
     "packages/commercial/src/sites/service.ts::SitesService.updateSite": {
-      "lines": 149,
-      "ccDirect": 13,
-      "maxNesting": 2
+      "lines": 116,
+      "ccDirect": 7,
+      "maxNesting": 1
     },
     "packages/commercial/src/sites/service.ts::SitesService.verifyCustomDomain": {
-      "lines": 117,
+      "lines": 104,
       "ccDirect": 1,
       "maxNesting": 0
     },
@@ -3691,11 +3606,6 @@
       "lines": 40,
       "ccDirect": 21,
       "maxNesting": 2
-    },
-    "packages/commercial/src/sites/types.ts::verifyEdgeHeaders": {
-      "lines": 84,
-      "ccDirect": 33,
-      "maxNesting": 3
     },
     "packages/commercial/src/sites/types.ts::verifySitePreviewToken": {
       "lines": 65,
@@ -3843,8 +3753,8 @@
       "maxNesting": 5
     },
     "packages/commercial/src/ws/containerLink.ts::ContainerLink.send": {
-      "lines": 223,
-      "ccDirect": 36,
+      "lines": 222,
+      "ccDirect": 34,
       "maxNesting": 3
     },
     "packages/commercial/src/ws/containerLinkControls.ts::ContainerLinkControls.deliver": {
@@ -3863,8 +3773,8 @@
       "maxNesting": 0
     },
     "packages/commercial/src/ws/cronOriginInject.ts::executeCronOriginInject": {
-      "lines": 221,
-      "ccDirect": 48,
+      "lines": 189,
+      "ccDirect": 36,
       "maxNesting": 2
     },
     "packages/commercial/src/ws/desktopMuxResponder.ts::attachDesktopMuxResponder": {
@@ -3933,12 +3843,12 @@
       "maxNesting": 3
     },
     "packages/commercial/src/ws/userChatBridgeLocalFallbackTransport.ts::prepareAntigravityLocalFallbackTransport": {
-      "lines": 232,
-      "ccDirect": 36,
+      "lines": 215,
+      "ccDirect": 28,
       "maxNesting": 3
     },
     "packages/commercial/src/ws/userChatBridgeLocalFallbackTransport.ts::prepareCodexLocalFallbackTransport": {
-      "lines": 413,
+      "lines": 410,
       "ccDirect": 61,
       "maxNesting": 5
     },
@@ -3953,8 +3863,8 @@
       "maxNesting": 1
     },
     "packages/commercial/src/ws/userChatBridgeRemotePoolSeal.ts::resolveRemotePoolBackendAndSeal": {
-      "lines": 583,
-      "ccDirect": 108,
+      "lines": 579,
+      "ccDirect": 105,
       "maxNesting": 5
     },
     "packages/commercial/src/ws/voiceTranscribe.ts::createVoiceTranscribeHandler": {
@@ -4047,18 +3957,13 @@
       "ccDirect": 14,
       "maxNesting": 4
     },
-    "packages/gateway/src/askUserPermissions.ts::_patchDetachedAskUserResolved": {
-      "lines": 90,
-      "ccDirect": 26,
-      "maxNesting": 3
-    },
     "packages/gateway/src/askUserPermissions.ts::handleEngineAskUser": {
       "lines": 150,
       "ccDirect": 22,
       "maxNesting": 2
     },
     "packages/gateway/src/askUserPermissions.ts::handlePermissionResponse": {
-      "lines": 257,
+      "lines": 256,
       "ccDirect": 40,
       "maxNesting": 2
     },
@@ -4132,55 +4037,10 @@
       "ccDirect": 24,
       "maxNesting": 2
     },
-    "packages/gateway/src/cc5ContainerRuntime.ts::RemoteLaneRuntime.adopt": {
-      "lines": 77,
-      "ccDirect": 31,
-      "maxNesting": 5
-    },
-    "packages/gateway/src/cc5ContainerRuntime.ts::RemoteLaneRuntime.bindRelayDrainAndAutoStop": {
-      "lines": 122,
-      "ccDirect": 1,
-      "maxNesting": 0
-    },
-    "packages/gateway/src/cc5ContainerRuntime.ts::RemoteLaneRuntime.cleanupAdoptedContainerOrphans": {
-      "lines": 63,
-      "ccDirect": 25,
-      "maxNesting": 6
-    },
-    "packages/gateway/src/cc5ContainerRuntime.ts::RemoteLaneRuntime.ensurePeerSessionHandover": {
-      "lines": 74,
-      "ccDirect": 23,
-      "maxNesting": 5
-    },
-    "packages/gateway/src/cc5ContainerRuntime.ts::RemoteLaneRuntime.findReleasingContainerOnDisk": {
-      "lines": 41,
-      "ccDirect": 18,
-      "maxNesting": 6
-    },
-    "packages/gateway/src/cc5ContainerRuntime.ts::RemoteLaneRuntime.hasLivePeerOwnedLane": {
-      "lines": 72,
-      "ccDirect": 35,
-      "maxNesting": 6
-    },
-    "packages/gateway/src/cc5ContainerRuntime.ts::RemoteLaneRuntime.startDriverV4Lane": {
-      "lines": 74,
-      "ccDirect": 27,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/cc5ContainerRuntime.ts::RemoteLaneRuntime.startLane": {
-      "lines": 118,
-      "ccDirect": 22,
-      "maxNesting": 3
-    },
     "packages/gateway/src/cc5FixedTool.ts::Cc5FixedToolExecutor.execute": {
       "lines": 133,
       "ccDirect": 37,
       "maxNesting": 2
-    },
-    "packages/gateway/src/cc5LaneOwnership.ts::isValidLaneOwnerMetadata": {
-      "lines": 24,
-      "ccDirect": 22,
-      "maxNesting": 1
     },
     "packages/gateway/src/cc5NativeToolExecutor.ts::Cc5NativeToolExecutor.execute": {
       "lines": 58,
@@ -4190,31 +4050,6 @@
     "packages/gateway/src/cc5NativeUsage.ts::Cc5NativeUsageObserver.observe": {
       "lines": 57,
       "ccDirect": 45,
-      "maxNesting": 2
-    },
-    "packages/gateway/src/cc5Relay.ts::Cc5Relay.constructor": {
-      "lines": 160,
-      "ccDirect": 47,
-      "maxNesting": 6
-    },
-    "packages/gateway/src/cc5Relay.ts::Cc5Relay.control": {
-      "lines": 182,
-      "ccDirect": 80,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/cc5Relay.ts::Cc5Relay.input": {
-      "lines": 53,
-      "ccDirect": 23,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/cc5Relay.ts::Cc5Relay.open": {
-      "lines": 120,
-      "ccDirect": 45,
-      "maxNesting": 8
-    },
-    "packages/gateway/src/cc5Relay.ts::Cc5Relay.tool": {
-      "lines": 86,
-      "ccDirect": 34,
       "maxNesting": 2
     },
     "packages/gateway/src/cc5SessionBackend.ts::assertFreshCc5Session": {
@@ -4231,21 +4066,6 @@
       "lines": 80,
       "ccDirect": 32,
       "maxNesting": 2
-    },
-    "packages/gateway/src/cc5StdioBridge.ts::runCc5StdioBridge": {
-      "lines": 429,
-      "ccDirect": 9,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/cc5StdioBridge.ts::runCc5StdioBridge.openStream": {
-      "lines": 167,
-      "ccDirect": 3,
-      "maxNesting": 0
-    },
-    "packages/gateway/src/cc5ToolCatalog.ts::fitRemotePlatformPrompt": {
-      "lines": 71,
-      "ccDirect": 35,
-      "maxNesting": 3
     },
     "packages/gateway/src/cc5ToolCatalogCache.ts::validEntry": {
       "lines": 25,
@@ -4317,26 +4137,6 @@
       "ccDirect": 29,
       "maxNesting": 2
     },
-    "packages/gateway/src/codexRemoteRelay.ts::CodexRemoteRelay.control": {
-      "lines": 50,
-      "ccDirect": 21,
-      "maxNesting": 2
-    },
-    "packages/gateway/src/codexRemoteRelay.ts::CodexRemoteRelay.native": {
-      "lines": 96,
-      "ccDirect": 54,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/codexRemoteRelay.ts::CodexRemoteRelay.rpc": {
-      "lines": 56,
-      "ccDirect": 38,
-      "maxNesting": 2
-    },
-    "packages/gateway/src/codexToolObservation.ts::CodexToolObservation.observe": {
-      "lines": 39,
-      "ccDirect": 23,
-      "maxNesting": 4
-    },
     "packages/gateway/src/containerPreview.ts::PreviewSession.handleControl": {
       "lines": 75,
       "ccDirect": 21,
@@ -4366,36 +4166,6 @@
       "lines": 64,
       "ccDirect": 21,
       "maxNesting": 1
-    },
-    "packages/gateway/src/cron.ts::CronScheduler.runJob": {
-      "lines": 384,
-      "ccDirect": 56,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/cron.ts::CronScheduler.runOriginSessionJob": {
-      "lines": 172,
-      "ccDirect": 39,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/cron.ts::CronScheduler.tick": {
-      "lines": 560,
-      "ccDirect": 97,
-      "maxNesting": 7
-    },
-    "packages/gateway/src/cron.ts::CronScheduler.updateJob": {
-      "lines": 76,
-      "ccDirect": 24,
-      "maxNesting": 2
-    },
-    "packages/gateway/src/cron.ts::cronExecutionTapeIsReplaySafe": {
-      "lines": 52,
-      "ccDirect": 35,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/cron.ts::loadRetryState": {
-      "lines": 41,
-      "ccDirect": 31,
-      "maxNesting": 3
     },
     "packages/gateway/src/cronDeliver.ts::deliverCronOutput": {
       "lines": 121,
@@ -4448,7 +4218,7 @@
       "maxNesting": 2
     },
     "packages/gateway/src/delegateAntigravityRoute.ts::acquireDelegateAntigravityRoute": {
-      "lines": 142,
+      "lines": 135,
       "ccDirect": 19,
       "maxNesting": 2
     },
@@ -4472,15 +4242,10 @@
       "ccDirect": 23,
       "maxNesting": 3
     },
-    "packages/gateway/src/delegateContext.ts::parseConsultTurnPayload": {
-      "lines": 25,
-      "ccDirect": 26,
-      "maxNesting": 2
-    },
     "packages/gateway/src/delegateContext.ts::verifyDelegateContextToken": {
-      "lines": 40,
-      "ccDirect": 32,
-      "maxNesting": 3
+      "lines": 33,
+      "ccDirect": 24,
+      "maxNesting": 2
     },
     "packages/gateway/src/delegateDurable.ts::DelegateDurableDb.constructor": {
       "lines": 317,
@@ -4542,21 +4307,6 @@
       "ccDirect": 33,
       "maxNesting": 3
     },
-    "packages/gateway/src/delegateJobs.ts::DelegateJobStore.adoptOrKill": {
-      "lines": 53,
-      "ccDirect": 21,
-      "maxNesting": 2
-    },
-    "packages/gateway/src/delegateJobs.ts::DelegateJobStore.complete": {
-      "lines": 52,
-      "ccDirect": 30,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/delegateJobs.ts::DelegateJobStore.create": {
-      "lines": 68,
-      "ccDirect": 26,
-      "maxNesting": 2
-    },
     "packages/gateway/src/delegateNotifyDispatch.ts::dispatchJobTerminalNotify": {
       "lines": 293,
       "ccDirect": 78,
@@ -4578,19 +4328,9 @@
       "maxNesting": 2
     },
     "packages/gateway/src/delegateRuntime.ts::_runDelegateTaskCore": {
-      "lines": 1863,
-      "ccDirect": 396,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/delegateRuntime.ts::handleDelegateTask": {
-      "lines": 382,
-      "ccDirect": 90,
-      "maxNesting": 5
-    },
-    "packages/gateway/src/delegateRuntime.ts::handleDelegateWait": {
-      "lines": 83,
-      "ccDirect": 25,
-      "maxNesting": 3
+      "lines": 112,
+      "ccDirect": 24,
+      "maxNesting": 2
     },
     "packages/gateway/src/detachedAskUser.ts::pendingFromDetachedAskUserMessage": {
       "lines": 41,
@@ -4602,35 +4342,10 @@
       "ccDirect": 21,
       "maxNesting": 3
     },
-    "packages/gateway/src/engine/antigravityAdapter.ts::AntigravityAdapter.handleStep": {
-      "lines": 73,
-      "ccDirect": 41,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/engine/antigravityAdapter.ts::AntigravityAdapter.handleToolStep": {
-      "lines": 132,
-      "ccDirect": 30,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/engine/antigravityAdapter.ts::AntigravityAdapter.settleResult": {
-      "lines": 131,
-      "ccDirect": 102,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/engine/antigravityAdapter.ts::AntigravityAdapter.spawnTurn": {
-      "lines": 222,
-      "ccDirect": 37,
-      "maxNesting": 1
-    },
     "packages/gateway/src/engine/antigravityNativeTrajectory.ts::prepareAntigravityNativeTrajectory": {
       "lines": 78,
       "ccDirect": 21,
       "maxNesting": 5
-    },
-    "packages/gateway/src/engine/antigravityPlatform.ts::projectAntigravityPlatform": {
-      "lines": 125,
-      "ccDirect": 20,
-      "maxNesting": 2
     },
     "packages/gateway/src/engine/antigravityPromptState.ts::buildAntigravitySlotHashes": {
       "lines": 44,
@@ -4642,23 +4357,8 @@
       "ccDirect": 24,
       "maxNesting": 3
     },
-    "packages/gateway/src/engine/antigravitySwarmConcurrency.ts::cleanupKilledNativeSwarmWorktrees": {
-      "lines": 158,
-      "ccDirect": 65,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/engine/antigravitySwarmConcurrency.ts::readSafeNativeSwarmRoster": {
-      "lines": 41,
-      "ccDirect": 21,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/engine/antigravitySwarmDirective.ts::buildAntigravitySwarmOnDirective": {
-      "lines": 81,
-      "ccDirect": 24,
-      "maxNesting": 1
-    },
     "packages/gateway/src/engine/antigravitySwarmDirective.ts::prepareAntigravitySwarmInboundDirective": {
-      "lines": 102,
+      "lines": 94,
       "ccDirect": 29,
       "maxNesting": 4
     },
@@ -4673,39 +4373,24 @@
       "maxNesting": 6
     },
     "packages/gateway/src/engine/antigravitySwarmTelemetry.ts::IncrementalTranscriptTelemetryCache.scan": {
-      "lines": 101,
+      "lines": 98,
       "ccDirect": 30,
       "maxNesting": 4
     },
     "packages/gateway/src/engine/antigravitySwarmTelemetry.ts::IncrementalTranscriptTelemetryCache.scanAsync": {
-      "lines": 130,
+      "lines": 126,
       "ccDirect": 45,
       "maxNesting": 4
     },
     "packages/gateway/src/engine/antigravitySwarmTelemetry.ts::readBoundedFileWithinRoot": {
-      "lines": 65,
+      "lines": 59,
       "ccDirect": 25,
       "maxNesting": 6
     },
     "packages/gateway/src/engine/antigravitySwarmTelemetry.ts::readBoundedFileWithinRootAsync": {
-      "lines": 64,
+      "lines": 60,
       "ccDirect": 25,
       "maxNesting": 6
-    },
-    "packages/gateway/src/engine/antigravitySwarmWatcher.ts::AntigravitySwarmWatcher.pollOnceAsync": {
-      "lines": 86,
-      "ccDirect": 31,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/engine/antigravitySwarmWatcher.ts::buildSwarmSnapshotFromLoadedData": {
-      "lines": 161,
-      "ccDirect": 44,
-      "maxNesting": 2
-    },
-    "packages/gateway/src/engine/antigravitySwarmWatcher.ts::parseMemberTranscriptTail": {
-      "lines": 218,
-      "ccDirect": 60,
-      "maxNesting": 3
     },
     "packages/gateway/src/engine/antigravityToolBackfill.ts::AntigravityToolBackfiller.refreshFromDisk": {
       "lines": 61,
@@ -4738,7 +4423,7 @@
       "maxNesting": 2
     },
     "packages/gateway/src/engine/ccbAdapter.ts::CcbAdapter.submitTurn": {
-      "lines": 175,
+      "lines": 160,
       "ccDirect": 8,
       "maxNesting": 2
     },
@@ -4818,99 +4503,14 @@
       "maxNesting": 1
     },
     "packages/gateway/src/engine/codexTurnExecution.ts::runTurn": {
-      "lines": 456,
+      "lines": 441,
       "ccDirect": 71,
       "maxNesting": 7
-    },
-    "packages/gateway/src/engine/cursorAdapter.ts::CursorAdapter.finish": {
-      "lines": 75,
-      "ccDirect": 64,
-      "maxNesting": 1
-    },
-    "packages/gateway/src/engine/cursorAdapter.ts::CursorAdapter.handleLine": {
-      "lines": 75,
-      "ccDirect": 55,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/engine/cursorAdapter.ts::CursorAdapter.spawnTurn": {
-      "lines": 322,
-      "ccDirect": 43,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/engine/cursorAdapter.ts::CursorAdapter.tickPendingKeepalive": {
-      "lines": 136,
-      "ccDirect": 35,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/engine/cursorAdapter.ts::parsePythonReprValue": {
-      "lines": 103,
-      "ccDirect": 2,
-      "maxNesting": 1
-    },
-    "packages/gateway/src/engine/cursorAdapter.ts::parsePythonReprValue.parseValue": {
-      "lines": 56,
-      "ccDirect": 23,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/engine/cursorAdapter.ts::relocateCursorResumeStore": {
-      "lines": 124,
-      "ccDirect": 35,
-      "maxNesting": 5
-    },
-    "packages/gateway/src/engine/cursorAdapter.ts::toolInputOf": {
-      "lines": 114,
-      "ccDirect": 84,
-      "maxNesting": 2
-    },
-    "packages/gateway/src/engine/cursorAdapter.ts::toolOutputOf": {
-      "lines": 72,
-      "ccDirect": 38,
-      "maxNesting": 2
-    },
-    "packages/gateway/src/engine/cursorBoxCcBridge.ts::BoxSession.run": {
-      "lines": 136,
-      "ccDirect": 48,
-      "maxNesting": 7
-    },
-    "packages/gateway/src/engine/cursorBoxCcBridge.ts::StdoutLines.transformLine": {
-      "lines": 60,
-      "ccDirect": 22,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/engine/cursorBoxCcBridge.ts::runBoxCcBridge": {
-      "lines": 165,
-      "ccDirect": 32,
-      "maxNesting": 3
     },
     "packages/gateway/src/engine/cursorBoxCcExec.ts::parseExecFramesStrict": {
       "lines": 66,
       "ccDirect": 38,
       "maxNesting": 3
-    },
-    "packages/gateway/src/engine/cursorBoxGptWeb.ts::inlineGptWebAttachmentsInUserLine": {
-      "lines": 102,
-      "ccDirect": 32,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/engine/cursorBoxGptWeb.ts::materializeGptWebOutputAttachmentsInStdoutLine": {
-      "lines": 101,
-      "ccDirect": 41,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/engine/cursorRoutingAdapter.ts::CursorRoutingAdapter.ensureVariant": {
-      "lines": 92,
-      "ccDirect": 22,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/engine/cursorSandAdapter.ts::CursorSandAdapter.submitTurn": {
-      "lines": 167,
-      "ccDirect": 1,
-      "maxNesting": 0
-    },
-    "packages/gateway/src/engine/cursorSandAdapter.ts::CursorSandAdapter.submitTurn.emitBilling": {
-      "lines": 85,
-      "ccDirect": 32,
-      "maxNesting": 2
     },
     "packages/gateway/src/engine/cursorSandBox.ts::CursorSandBoxResolver.control": {
       "lines": 48,
@@ -5008,19 +4608,14 @@
       "maxNesting": 7
     },
     "packages/gateway/src/engine/resumeArtifacts.ts::probeResumeArtifactForCapsule": {
-      "lines": 62,
-      "ccDirect": 39,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/engine/swarmStallMonitor.ts::SwarmStallMonitor.diagnoseStall": {
-      "lines": 145,
+      "lines": 49,
       "ccDirect": 27,
       "maxNesting": 2
     },
     "packages/gateway/src/engine/swarmStallMonitor.ts::SwarmStallMonitor.evaluate": {
-      "lines": 266,
-      "ccDirect": 27,
-      "maxNesting": 2
+      "lines": 119,
+      "ccDirect": 13,
+      "maxNesting": 1
     },
     "packages/gateway/src/engine/zcodeAdapter.ts::ZcodeAdapter.finalize": {
       "lines": 64,
@@ -5057,11 +4652,6 @@
       "ccDirect": 21,
       "maxNesting": 3
     },
-    "packages/gateway/src/envProbe.ts::renderEnvSlot": {
-      "lines": 56,
-      "ccDirect": 23,
-      "maxNesting": 2
-    },
     "packages/gateway/src/execEnv/containerLinkBrokerTransport.ts::ContainerLinkToolBrokerHost.handleFrame": {
       "lines": 114,
       "ccDirect": 21,
@@ -5078,7 +4668,7 @@
       "maxNesting": 3
     },
     "packages/gateway/src/execEnv/toolBroker.ts::ToolBrokerServer.executeInternal": {
-      "lines": 447,
+      "lines": 432,
       "ccDirect": 82,
       "maxNesting": 4
     },
@@ -5118,19 +4708,19 @@
       "maxNesting": 3
     },
     "packages/gateway/src/httpMiscHandlers.ts::handleApiFile": {
-      "lines": 160,
-      "ccDirect": 23,
-      "maxNesting": 4
+      "lines": 125,
+      "ccDirect": 19,
+      "maxNesting": 2
     },
     "packages/gateway/src/httpMiscHandlers.ts::handleCollaborationConfig": {
       "lines": 173,
-      "ccDirect": 43,
+      "ccDirect": 41,
       "maxNesting": 4
     },
     "packages/gateway/src/httpMiscHandlers.ts::handleMediaGet": {
-      "lines": 223,
-      "ccDirect": 38,
-      "maxNesting": 6
+      "lines": 113,
+      "ccDirect": 22,
+      "maxNesting": 3
     },
     "packages/gateway/src/httpMiscHandlers.ts::handleOAuthCallback": {
       "lines": 104,
@@ -5153,14 +4743,9 @@
       "maxNesting": 1
     },
     "packages/gateway/src/inboundDispatch.ts::dispatchInbound": {
-      "lines": 2570,
-      "ccDirect": 400,
+      "lines": 540,
+      "ccDirect": 80,
       "maxNesting": 9
-    },
-    "packages/gateway/src/inboundDispatch.ts::dispatchInbound.onLeaderEvent": {
-      "lines": 450,
-      "ccDirect": 81,
-      "maxNesting": 4
     },
     "packages/gateway/src/inferencePool/durableSettlementStore.ts::deserializePendingRecord": {
       "lines": 59,
@@ -5557,25 +5142,10 @@
       "ccDirect": 40,
       "maxNesting": 4
     },
-    "packages/gateway/src/promptSlots.ts::fetchPlatformSlotsFromMasterDetailed": {
-      "lines": 88,
-      "ccDirect": 31,
-      "maxNesting": 3
-    },
     "packages/gateway/src/remotePool/containerLane.ts::RemoteContainerLane.executeTurn": {
-      "lines": 177,
-      "ccDirect": 43,
+      "lines": 103,
+      "ccDirect": 5,
       "maxNesting": 2
-    },
-    "packages/gateway/src/remotePool/containerLane.ts::RemoteContainerLane.serveToolDelivery": {
-      "lines": 144,
-      "ccDirect": 27,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/remotePool/containerLane.ts::extractRemoteTurnContent": {
-      "lines": 63,
-      "ccDirect": 42,
-      "maxNesting": 3
     },
     "packages/gateway/src/remotePool/observationGate.ts::RemoteObservationGate.authorize": {
       "lines": 105,
@@ -5583,22 +5153,22 @@
       "maxNesting": 2
     },
     "packages/gateway/src/remotePool/relay.ts::RemotePoolRelay.admitTurn": {
-      "lines": 249,
+      "lines": 242,
       "ccDirect": 52,
       "maxNesting": 4
     },
     "packages/gateway/src/remotePool/relay.ts::RemotePoolRelay.handleClientCommand": {
-      "lines": 114,
-      "ccDirect": 39,
+      "lines": 111,
+      "ccDirect": 37,
       "maxNesting": 2
     },
     "packages/gateway/src/remotePool/relay.ts::RemotePoolRelay.handleControl": {
-      "lines": 126,
+      "lines": 121,
       "ccDirect": 39,
       "maxNesting": 2
     },
     "packages/gateway/src/remotePool/relay.ts::RemotePoolRelay.processNativeStdout": {
-      "lines": 113,
+      "lines": 109,
       "ccDirect": 34,
       "maxNesting": 3
     },
@@ -5613,19 +5183,9 @@
       "maxNesting": 3
     },
     "packages/gateway/src/remotePool/remoteEngineAdapter.ts::RemoteEngineAdapter.submitTurn": {
-      "lines": 876,
-      "ccDirect": 7,
-      "maxNesting": 1
-    },
-    "packages/gateway/src/remotePool/remoteEngineAdapter.ts::RemoteEngineAdapter.submitTurn.handleSecurityEvent": {
-      "lines": 208,
-      "ccDirect": 48,
-      "maxNesting": 3
-    },
-    "packages/gateway/src/remotePool/remoteEngineAdapter.ts::RemoteEngineAdapter.submitTurn.settleWithReceipt": {
-      "lines": 159,
-      "ccDirect": 37,
-      "maxNesting": 1
+      "lines": 360,
+      "ccDirect": 5,
+      "maxNesting": 0
     },
     "packages/gateway/src/remotePool/remoteMediaMaterializer.ts::materializeRemoteTurnContentBlocks": {
       "lines": 74,
@@ -5658,13 +5218,13 @@
       "maxNesting": 3
     },
     "packages/gateway/src/remoteSwarmLocal.ts::createGatewayRemoteSwarmExecutor": {
-      "lines": 252,
+      "lines": 180,
       "ccDirect": 1,
       "maxNesting": 0
     },
     "packages/gateway/src/remoteSwarmLocal.ts::createGatewayRemoteSwarmExecutor.runWorkerTurn": {
-      "lines": 221,
-      "ccDirect": 33,
+      "lines": 153,
+      "ccDirect": 29,
       "maxNesting": 3
     },
     "packages/gateway/src/remoteSwarmLocal.ts::handleRemoteSwarmLocal": {
@@ -5673,68 +5233,33 @@
       "maxNesting": 3
     },
     "packages/gateway/src/remoteSwarmLocks.ts::readBoardHeadSeqFromDisk": {
-      "lines": 124,
-      "ccDirect": 41,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/remoteSwarmLocks.ts::readBoardPostsFromDisk": {
-      "lines": 80,
-      "ccDirect": 35,
+      "lines": 73,
+      "ccDirect": 29,
       "maxNesting": 4
     },
     "packages/gateway/src/remoteSwarmLocks.ts::readBoardPostsSinceSeq": {
-      "lines": 168,
-      "ccDirect": 57,
+      "lines": 129,
+      "ccDirect": 45,
       "maxNesting": 5
     },
     "packages/gateway/src/remoteSwarmLocks.ts::readRosterStrict": {
-      "lines": 107,
-      "ccDirect": 46,
-      "maxNesting": 3
+      "lines": 60,
+      "ccDirect": 39,
+      "maxNesting": 2
     },
     "packages/gateway/src/remoteSwarmReconcile.ts::reconcileRemoteSwarmOnBoot": {
-      "lines": 224,
-      "ccDirect": 72,
+      "lines": 217,
+      "ccDirect": 71,
       "maxNesting": 6
     },
     "packages/gateway/src/remoteSwarmReconcile.ts::removeWorkerGitWorktree": {
-      "lines": 75,
+      "lines": 70,
       "ccDirect": 26,
       "maxNesting": 3
     },
-    "packages/gateway/src/remoteSwarmRuntime.ts::RemoteSwarmRuntime.handleToolCall": {
-      "lines": 284,
-      "ccDirect": 38,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/remoteSwarmRuntime.ts::RemoteSwarmRuntime.killMemberInternal": {
-      "lines": 145,
-      "ccDirect": 19,
-      "maxNesting": 5
-    },
-    "packages/gateway/src/remoteSwarmRuntime.ts::RemoteSwarmRuntime.notifyAfterBoardPost": {
-      "lines": 106,
-      "ccDirect": 38,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/remoteSwarmRuntime.ts::RemoteSwarmRuntime.runWorkerLoop": {
-      "lines": 307,
-      "ccDirect": 59,
-      "maxNesting": 6
-    },
-    "packages/gateway/src/remoteSwarmRuntime.ts::RemoteSwarmRuntime.verifyCallerToken": {
-      "lines": 49,
-      "ccDirect": 23,
-      "maxNesting": 1
-    },
-    "packages/gateway/src/remoteSwarmTools.ts::executeReadBoardTool": {
-      "lines": 94,
-      "ccDirect": 22,
-      "maxNesting": 2
-    },
     "packages/gateway/src/remoteSwarmTools.ts::executeSwarmAddAction": {
-      "lines": 296,
-      "ccDirect": 31,
+      "lines": 86,
+      "ccDirect": 21,
       "maxNesting": 3
     },
     "packages/gateway/src/reportRender.ts::buildReportDocument": {
@@ -5772,11 +5297,6 @@
       "ccDirect": 10,
       "maxNesting": 3
     },
-    "packages/gateway/src/routes/clientSessions.ts::handleClientSessionsHttp": {
-      "lines": 1125,
-      "ccDirect": 124,
-      "maxNesting": 4
-    },
     "packages/gateway/src/routes/internalBridgeAuth.ts::verifyInternalBridgeHeaderPrecheck": {
       "lines": 55,
       "ccDirect": 22,
@@ -5811,11 +5331,6 @@
       "lines": 77,
       "ccDirect": 25,
       "maxNesting": 2
-    },
-    "packages/gateway/src/server.ts::Gateway.constructor": {
-      "lines": 107,
-      "ccDirect": 6,
-      "maxNesting": 1
     },
     "packages/gateway/src/sessionAgentGroups.ts::deliverLateDelegateAgentGroup": {
       "lines": 124,
@@ -5873,8 +5388,8 @@
       "maxNesting": 1
     },
     "packages/gateway/src/sessionLifecycle.ts::compactSession": {
-      "lines": 295,
-      "ccDirect": 82,
+      "lines": 288,
+      "ccDirect": 78,
       "maxNesting": 4
     },
     "packages/gateway/src/sessionLifecycle.ts::preheatRunner": {
@@ -5912,18 +5427,13 @@
       "ccDirect": 15,
       "maxNesting": 2
     },
-    "packages/gateway/src/sessionResumeLadder.ts::_resumeIdFor": {
-      "lines": 110,
-      "ccDirect": 28,
-      "maxNesting": 2
-    },
     "packages/gateway/src/sessionSubmit.ts::_getOrCreateExclusive": {
       "lines": 93,
       "ccDirect": 37,
       "maxNesting": 3
     },
     "packages/gateway/src/sessionSubmit.ts::submit": {
-      "lines": 131,
+      "lines": 126,
       "ccDirect": 26,
       "maxNesting": 2
     },
@@ -5968,7 +5478,7 @@
       "maxNesting": 0
     },
     "packages/gateway/src/skillUsageReporter.ts::makeSkillUsageReporter": {
-      "lines": 275,
+      "lines": 267,
       "ccDirect": 8,
       "maxNesting": 0
     },
@@ -6023,17 +5533,17 @@
       "maxNesting": 2
     },
     "packages/gateway/src/subprocessRunner.ts::SubprocessRunner._startInternal": {
-      "lines": 620,
-      "ccDirect": 106,
+      "lines": 544,
+      "ccDirect": 87,
       "maxNesting": 6
     },
     "packages/gateway/src/subprocessRunner.ts::SubprocessRunner.buildLearningContext": {
-      "lines": 372,
-      "ccDirect": 78,
-      "maxNesting": 4
+      "lines": 137,
+      "ccDirect": 19,
+      "maxNesting": 2
     },
     "packages/gateway/src/subprocessRunner.ts::SubprocessRunner.submit": {
-      "lines": 134,
+      "lines": 133,
       "ccDirect": 30,
       "maxNesting": 2
     },
@@ -6043,17 +5553,12 @@
       "maxNesting": 2
     },
     "packages/gateway/src/swarmCommand.ts::handleSwarmCommandRoute": {
-      "lines": 152,
-      "ccDirect": 38,
-      "maxNesting": 2
-    },
-    "packages/gateway/src/swarmCommand.ts::injectSwarmDirective": {
-      "lines": 86,
-      "ccDirect": 25,
+      "lines": 122,
+      "ccDirect": 29,
       "maxNesting": 2
     },
     "packages/gateway/src/swarmCommand.ts::terminateSwarmMember": {
-      "lines": 85,
+      "lines": 72,
       "ccDirect": 21,
       "maxNesting": 1
     },
@@ -6098,8 +5603,8 @@
       "maxNesting": 3
     },
     "packages/gateway/src/taskboard/http.ts::handleCreateTicket": {
-      "lines": 94,
-      "ccDirect": 36,
+      "lines": 87,
+      "ccDirect": 32,
       "maxNesting": 3
     },
     "packages/gateway/src/taskboard/http.ts::handleMove": {
@@ -6163,7 +5668,7 @@
       "maxNesting": 3
     },
     "packages/gateway/src/turnDispatchInbox.ts::recoverOneRow": {
-      "lines": 106,
+      "lines": 99,
       "ccDirect": 28,
       "maxNesting": 4
     },
@@ -6208,8 +5713,8 @@
       "maxNesting": 2
     },
     "packages/gateway/src/v3ToolFailureReporter.ts::makeToolFailureReporter": {
-      "lines": 528,
-      "ccDirect": 12,
+      "lines": 467,
+      "ccDirect": 1,
       "maxNesting": 0
     },
     "packages/gateway/src/v3ToolFailureReporter.ts::makeToolFailureReporter.drainOnce": {
@@ -6218,7 +5723,7 @@
       "maxNesting": 3
     },
     "packages/gateway/src/v3ToolFailureReporter.ts::sendToolFailureReport": {
-      "lines": 69,
+      "lines": 37,
       "ccDirect": 24,
       "maxNesting": 4
     },
@@ -6233,7 +5738,7 @@
       "maxNesting": 2
     },
     "packages/gateway/src/v3WechatRetryQueue.ts::makeV3WechatRetryQueue": {
-      "lines": 188,
+      "lines": 174,
       "ccDirect": 4,
       "maxNesting": 0
     },
@@ -6277,30 +5782,15 @@
       "ccDirect": 17,
       "maxNesting": 2
     },
-    "packages/gateway/src/wsConnection.ts::autoResumeFromHello": {
-      "lines": 486,
-      "ccDirect": 58,
-      "maxNesting": 7
-    },
-    "packages/gateway/src/wsConnection.ts::deliver": {
-      "lines": 156,
-      "ccDirect": 38,
-      "maxNesting": 2
-    },
     "packages/gateway/src/wsConnection.ts::handleControlSessionCompactFrame": {
       "lines": 215,
-      "ccDirect": 47,
+      "ccDirect": 46,
       "maxNesting": 3
-    },
-    "packages/gateway/src/wsConnection.ts::handleStop": {
-      "lines": 75,
-      "ccDirect": 24,
-      "maxNesting": 4
     },
     "packages/gateway/src/wsConnection.ts::handleWsConnection": {
-      "lines": 657,
-      "ccDirect": 18,
-      "maxNesting": 3
+      "lines": 233,
+      "ccDirect": 2,
+      "maxNesting": 1
     },
     "packages/kernel/src/redact.ts::createRedactor.walk": {
       "lines": 38,
@@ -6331,11 +5821,6 @@
       "lines": 90,
       "ccDirect": 35,
       "maxNesting": 3
-    },
-    "packages/mcp-memory/src/localCliTools.ts::formatOcBashOutcome": {
-      "lines": 79,
-      "ccDirect": 28,
-      "maxNesting": 2
     },
     "packages/mcp-memory/src/memoryTools.ts::handleCoreSearch": {
       "lines": 155,
@@ -6546,16 +6031,6 @@
       "lines": 46,
       "ccDirect": 22,
       "maxNesting": 2
-    },
-    "packages/protocol/src/swarm.ts::compactSwarmSnapshotToByteBudget": {
-      "lines": 118,
-      "ccDirect": 14,
-      "maxNesting": 2
-    },
-    "packages/protocol/src/swarm.ts::mergeSwarmSnapshotsStrict": {
-      "lines": 67,
-      "ccDirect": 25,
-      "maxNesting": 3
     },
     "packages/protocol/src/timelineLifecycle.ts::deriveProcessKeyFromRecord": {
       "lines": 41,
@@ -6863,8 +6338,8 @@
       "maxNesting": 4
     },
     "packages/web-react/src/App.tsx::App": {
-      "lines": 2736,
-      "ccDirect": 355,
+      "lines": 1049,
+      "ccDirect": 100,
       "maxNesting": 1
     },
     "packages/web-react/src/admin/AdminShell.tsx::AdminShell": {
@@ -7257,29 +6732,14 @@
       "ccDirect": 10,
       "maxNesting": 1
     },
-    "packages/web-react/src/components/AgentPicker.tsx::AgentPicker": {
-      "lines": 434,
-      "ccDirect": 35,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/AppDialogs.tsx::AppDialogs": {
-      "lines": 643,
-      "ccDirect": 69,
-      "maxNesting": 0
-    },
     "packages/web-react/src/components/AuthGate.tsx::AuthGate": {
       "lines": 839,
       "ccDirect": 69,
       "maxNesting": 0
     },
-    "packages/web-react/src/components/ChatGptProxyDialog.tsx::ChatGptProxyDialog": {
-      "lines": 293,
-      "ccDirect": 18,
-      "maxNesting": 0
-    },
     "packages/web-react/src/components/ChatHeader.tsx::ChatHeader": {
-      "lines": 399,
-      "ccDirect": 44,
+      "lines": 373,
+      "ccDirect": 41,
       "maxNesting": 0
     },
     "packages/web-react/src/components/CodeBlock.tsx::CodeBlock": {
@@ -7288,44 +6748,29 @@
       "maxNesting": 0
     },
     "packages/web-react/src/components/CommandPalette.tsx::CommandPalette": {
-      "lines": 583,
+      "lines": 524,
       "ccDirect": 16,
       "maxNesting": 0
-    },
-    "packages/web-react/src/components/CommandPalette.tsx::CommandPalette.runAction": {
-      "lines": 102,
-      "ccDirect": 28,
-      "maxNesting": 2
     },
     "packages/web-react/src/components/CommandPalette.tsx::PaletteRow": {
       "lines": 280,
       "ccDirect": 50,
       "maxNesting": 2
     },
-    "packages/web-react/src/components/CommandPalette.tsx::renderActionIcon": {
-      "lines": 48,
-      "ccDirect": 22,
-      "maxNesting": 1
-    },
     "packages/web-react/src/components/Composer.tsx::Composer": {
-      "lines": 1289,
-      "ccDirect": 165,
-      "maxNesting": 3
+      "lines": 571,
+      "ccDirect": 66,
+      "maxNesting": 0
     },
     "packages/web-react/src/components/Composer.tsx::Composer.submit": {
-      "lines": 72,
-      "ccDirect": 28,
+      "lines": 66,
+      "ccDirect": 23,
       "maxNesting": 2
     },
     "packages/web-react/src/components/ComposerAttachChip.tsx::AttachChip": {
       "lines": 116,
       "ccDirect": 25,
       "maxNesting": 0
-    },
-    "packages/web-react/src/components/ComposerPlusMenu.tsx::ComposerPlusMenu": {
-      "lines": 181,
-      "ccDirect": 22,
-      "maxNesting": 1
     },
     "packages/web-react/src/components/ContainerWebPreview.tsx::CommentEditor": {
       "lines": 103,
@@ -7352,19 +6797,14 @@
       "ccDirect": 7,
       "maxNesting": 0
     },
-    "packages/web-react/src/components/GoalDialog.tsx::GoalDialog": {
-      "lines": 276,
-      "ccDirect": 22,
-      "maxNesting": 0
-    },
     "packages/web-react/src/components/HtmlEmbed.tsx::HtmlPreview": {
-      "lines": 249,
+      "lines": 248,
       "ccDirect": 22,
       "maxNesting": 0
     },
     "packages/web-react/src/components/HtmlEmbed.tsx::HtmlPreview.onMessage": {
-      "lines": 42,
-      "ccDirect": 39,
+      "lines": 41,
+      "ccDirect": 35,
       "maxNesting": 3
     },
     "packages/web-react/src/components/ImageAnnotationEditor.tsx::ImageAnnotationEditor": {
@@ -7392,11 +6832,6 @@
       "ccDirect": 13,
       "maxNesting": 0
     },
-    "packages/web-react/src/components/InboxDialog.tsx::InboxItem": {
-      "lines": 141,
-      "ccDirect": 18,
-      "maxNesting": 0
-    },
     "packages/web-react/src/components/InspectorPanel.tsx::InspectorPanel": {
       "lines": 184,
       "ccDirect": 13,
@@ -7413,34 +6848,14 @@
       "maxNesting": 0
     },
     "packages/web-react/src/components/Landing.tsx::Landing": {
-      "lines": 586,
+      "lines": 556,
       "ccDirect": 9,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/ManageCenter.tsx::ManageCenter": {
-      "lines": 246,
-      "ccDirect": 16,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/MarkdownImpl.tsx::MarkdownImpl": {
-      "lines": 267,
-      "ccDirect": 14,
-      "maxNesting": 1
-    },
-    "packages/web-react/src/components/MarkdownImpl.tsx::MarkdownImpl.components": {
-      "lines": 167,
-      "ccDirect": 4,
       "maxNesting": 0
     },
     "packages/web-react/src/components/MarkdownImpl.tsx::classifyEmbed": {
       "lines": 28,
       "ccDirect": 24,
       "maxNesting": 2
-    },
-    "packages/web-react/src/components/MarketplaceCenter.tsx::MarketplaceCenter": {
-      "lines": 267,
-      "ccDirect": 25,
-      "maxNesting": 0
     },
     "packages/web-react/src/components/MediaTaskCenter.tsx::MediaTaskCenter": {
       "lines": 614,
@@ -7459,7 +6874,7 @@
     },
     "packages/web-react/src/components/ModelSelectorPanel.tsx::ModelSelectorPanel": {
       "lines": 840,
-      "ccDirect": 67,
+      "ccDirect": 64,
       "maxNesting": 1
     },
     "packages/web-react/src/components/ModelSelectorPanel.tsx::ModelSelectorPanel.renderRow": {
@@ -7478,8 +6893,8 @@
       "maxNesting": 0
     },
     "packages/web-react/src/components/ProjectAssetsPanel.tsx::AssetRow": {
-      "lines": 125,
-      "ccDirect": 16,
+      "lines": 117,
+      "ccDirect": 15,
       "maxNesting": 0
     },
     "packages/web-react/src/components/ProjectAssetsPanel.tsx::ProjectAssetsPanel": {
@@ -7510,7 +6925,7 @@
     "packages/web-react/src/components/SettingsCenter.tsx::SettingsPanel": {
       "lines": 164,
       "ccDirect": 14,
-      "maxNesting": 2
+      "maxNesting": 1
     },
     "packages/web-react/src/components/ShareDialog.tsx::ShareDialog": {
       "lines": 191,
@@ -7518,14 +6933,9 @@
       "maxNesting": 0
     },
     "packages/web-react/src/components/Sidebar.tsx::Sidebar": {
-      "lines": 1170,
-      "ccDirect": 84,
+      "lines": 541,
+      "ccDirect": 28,
       "maxNesting": 0
-    },
-    "packages/web-react/src/components/Sidebar.tsx::Sidebar.renderFlat": {
-      "lines": 269,
-      "ccDirect": 60,
-      "maxNesting": 2
     },
     "packages/web-react/src/components/ToolCard.tsx::ToolCard": {
       "lines": 310,
@@ -7533,7 +6943,7 @@
       "maxNesting": 1
     },
     "packages/web-react/src/components/TutorialCenter.tsx::TutorialCenter": {
-      "lines": 369,
+      "lines": 321,
       "ccDirect": 33,
       "maxNesting": 0
     },
@@ -7593,8 +7003,8 @@
       "maxNesting": 1
     },
     "packages/web-react/src/components/chat/LiveAgentCapsule.tsx::LiveAgentCapsule": {
-      "lines": 535,
-      "ccDirect": 115,
+      "lines": 501,
+      "ccDirect": 110,
       "maxNesting": 3
     },
     "packages/web-react/src/components/chat/LiveBrowserCanvas.tsx::LiveBrowserCanvas": {
@@ -7668,7 +7078,7 @@
       "maxNesting": 0
     },
     "packages/web-react/src/components/chat/PermissionCard.tsx::PermissionCard": {
-      "lines": 412,
+      "lines": 411,
       "ccDirect": 115,
       "maxNesting": 2
     },
@@ -7743,8 +7153,8 @@
       "maxNesting": 1
     },
     "packages/web-react/src/components/chat/SwarmBoardDrawer.tsx::SwarmBoardDrawer": {
-      "lines": 1038,
-      "ccDirect": 67,
+      "lines": 1028,
+      "ccDirect": 61,
       "maxNesting": 1
     },
     "packages/web-react/src/components/chat/SwarmBoardRows.tsx::InteractivePostBody": {
@@ -7753,33 +7163,28 @@
       "maxNesting": 1
     },
     "packages/web-react/src/components/chat/SwarmBoardRows.tsx::PostRow": {
-      "lines": 157,
-      "ccDirect": 20,
+      "lines": 133,
+      "ccDirect": 12,
       "maxNesting": 0
     },
     "packages/web-react/src/components/chat/SwarmBoardRows.tsx::RosterMemberRow": {
-      "lines": 144,
-      "ccDirect": 27,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/chat/SwarmCommandBar.tsx::SwarmCommandBar": {
-      "lines": 290,
-      "ccDirect": 22,
-      "maxNesting": 1
-    },
-    "packages/web-react/src/components/chat/SwarmInlineCard.tsx::SwarmInlineCard": {
-      "lines": 453,
-      "ccDirect": 36,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/chat/SwarmInlineCard.tsx::SwarmInlineCard.renderMemberCard": {
-      "lines": 111,
+      "lines": 123,
       "ccDirect": 25,
       "maxNesting": 0
     },
+    "packages/web-react/src/components/chat/SwarmCommandBar.tsx::SwarmCommandBar": {
+      "lines": 233,
+      "ccDirect": 21,
+      "maxNesting": 1
+    },
+    "packages/web-react/src/components/chat/SwarmInlineCard.tsx::SwarmInlineCard": {
+      "lines": 389,
+      "ccDirect": 36,
+      "maxNesting": 0
+    },
     "packages/web-react/src/components/chat/SwarmMemberProfileBar.tsx::SwarmMemberProfileBar": {
-      "lines": 193,
-      "ccDirect": 45,
+      "lines": 191,
+      "ccDirect": 43,
       "maxNesting": 0
     },
     "packages/web-react/src/components/chat/SwarmPlaybookPopover.tsx::SwarmPlaybookPopover": {
@@ -7811,16 +7216,6 @@
       "lines": 104,
       "ccDirect": 10,
       "maxNesting": 0
-    },
-    "packages/web-react/src/components/chat/archivePaging.ts::restoreVisibleVirtualRowAnchor": {
-      "lines": 132,
-      "ccDirect": 1,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/chat/archivePaging.ts::restoreVisibleVirtualRowAnchor.correct": {
-      "lines": 96,
-      "ccDirect": 23,
-      "maxNesting": 1
     },
     "packages/web-react/src/components/chat/cards.tsx::AssistantCard": {
       "lines": 371,
@@ -7882,14 +7277,9 @@
       "ccDirect": 17,
       "maxNesting": 0
     },
-    "packages/web-react/src/components/chat/media.tsx::useSignedDownload": {
-      "lines": 104,
-      "ccDirect": 1,
-      "maxNesting": 0
-    },
     "packages/web-react/src/components/chat/media.tsx::useSignedDownload.start": {
-      "lines": 77,
-      "ccDirect": 26,
+      "lines": 68,
+      "ccDirect": 23,
       "maxNesting": 3
     },
     "packages/web-react/src/components/chat/phaseTimeline.ts::classifyMessagePhase": {
@@ -7898,8 +7288,8 @@
       "maxNesting": 2
     },
     "packages/web-react/src/components/chat/processStageList.tsx::ProcessStageList": {
-      "lines": 341,
-      "ccDirect": 12,
+      "lines": 305,
+      "ccDirect": 3,
       "maxNesting": 0
     },
     "packages/web-react/src/components/chat/processStageList.tsx::ProcessStageList.stepRow": {
@@ -7909,7 +7299,7 @@
     },
     "packages/web-react/src/components/chat/processStageList.tsx::extractStepSubtitle": {
       "lines": 57,
-      "ccDirect": 40,
+      "ccDirect": 39,
       "maxNesting": 3
     },
     "packages/web-react/src/components/chat/processStageList.tsx::stepNode": {
@@ -7917,35 +7307,15 @@
       "ccDirect": 21,
       "maxNesting": 2
     },
-    "packages/web-react/src/components/chat/stickToBottom.ts::createStickToBottomController": {
-      "lines": 179,
-      "ccDirect": 1,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/chat/swarmUtils.ts::detectSwarmAlerts": {
-      "lines": 65,
-      "ccDirect": 24,
-      "maxNesting": 4
-    },
     "packages/web-react/src/components/chat/swarmUtils.ts::summarizeSwarmTelemetry": {
       "lines": 45,
       "ccDirect": 21,
       "maxNesting": 3
     },
     "packages/web-react/src/components/chat/timelineProjection.ts::projectTimelineMessages": {
-      "lines": 127,
+      "lines": 115,
       "ccDirect": 2,
       "maxNesting": 1
-    },
-    "packages/web-react/src/components/chat/timelineProjection.ts::timelineMessagesFingerprint": {
-      "lines": 16,
-      "ccDirect": 28,
-      "maxNesting": 2
-    },
-    "packages/web-react/src/components/chat/turnSegment.ts::splitStoppedNarration": {
-      "lines": 61,
-      "ccDirect": 25,
-      "maxNesting": 3
     },
     "packages/web-react/src/components/chat/workbench.ts::collectTurnOutputs": {
       "lines": 79,
@@ -8177,11 +7547,6 @@
       "ccDirect": 54,
       "maxNesting": 0
     },
-    "packages/web-react/src/components/manage/CronPanel.tsx::CronForm.submit": {
-      "lines": 59,
-      "ccDirect": 21,
-      "maxNesting": 3
-    },
     "packages/web-react/src/components/manage/CronPanel.tsx::CronPanel": {
       "lines": 559,
       "ccDirect": 25,
@@ -8190,11 +7555,6 @@
     "packages/web-react/src/components/manage/CronPanel.tsx::CronPanel.renderJob": {
       "lines": 135,
       "ccDirect": 20,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/manage/IdentityManual.tsx::ManualEditor": {
-      "lines": 150,
-      "ccDirect": 14,
       "maxNesting": 0
     },
     "packages/web-react/src/components/manage/MemoryContextHealthCard.tsx::AutoDreamToggleRow": {
@@ -8210,46 +7570,6 @@
     "packages/web-react/src/components/manage/MemoryContextHealthCard.tsx::DeprecatedProjectMemoryDisclosure": {
       "lines": 109,
       "ccDirect": 6,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/manage/MemoryPanel.tsx::AutoDreamReportCard": {
-      "lines": 138,
-      "ccDirect": 31,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/manage/MemoryPanel.tsx::CoreMemorySection": {
-      "lines": 375,
-      "ccDirect": 25,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/manage/MemoryPanel.tsx::MemoryFileEditor": {
-      "lines": 343,
-      "ccDirect": 20,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/manage/MemoryPanel.tsx::MemoryPanel": {
-      "lines": 112,
-      "ccDirect": 13,
-      "maxNesting": 2
-    },
-    "packages/web-react/src/components/manage/MemoryPanel.tsx::MemoryUsageSection": {
-      "lines": 171,
-      "ccDirect": 10,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/manage/MemoryPanel.tsx::NewMemoryFileDialog": {
-      "lines": 176,
-      "ccDirect": 20,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/manage/MemoryPanel.tsx::ProjectMemorySection": {
-      "lines": 226,
-      "ccDirect": 10,
-      "maxNesting": 1
-    },
-    "packages/web-react/src/components/manage/MemoryPanel.tsx::UserProfileSection": {
-      "lines": 231,
-      "ccDirect": 16,
       "maxNesting": 0
     },
     "packages/web-react/src/components/manage/ProjectSkillOverlay.tsx::ProjectSkillOverlay": {
@@ -8290,96 +7610,6 @@
     "packages/web-react/src/components/manage/SkillsPanel.tsx::SkillsPanel": {
       "lines": 280,
       "ccDirect": 22,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/BrowsePanel.tsx::BrowsePanel": {
-      "lines": 544,
-      "ccDirect": 45,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/BrowsePanel.tsx::CardTile": {
-      "lines": 182,
-      "ccDirect": 50,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/DetailModal.tsx::AgentManifestView": {
-      "lines": 102,
-      "ccDirect": 10,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/DetailModal.tsx::DetailModal": {
-      "lines": 714,
-      "ccDirect": 113,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/FeaturedPanel.tsx::FeaturedPanel": {
-      "lines": 246,
-      "ccDirect": 11,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/InstalledPanel.tsx::InstalledPanel": {
-      "lines": 483,
-      "ccDirect": 22,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/InstalledPanel.tsx::InstalledPanel.renderRow": {
-      "lines": 126,
-      "ccDirect": 32,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/PublishPanel.tsx::AgentPublishForm": {
-      "lines": 490,
-      "ccDirect": 23,
-      "maxNesting": 1
-    },
-    "packages/web-react/src/components/marketplace/PublishPanel.tsx::ConnectorPublishForm": {
-      "lines": 235,
-      "ccDirect": 13,
-      "maxNesting": 1
-    },
-    "packages/web-react/src/components/marketplace/PublishPanel.tsx::HumanMetaFields": {
-      "lines": 149,
-      "ccDirect": 4,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/PublishPanel.tsx::MyPublishes": {
-      "lines": 226,
-      "ccDirect": 16,
-      "maxNesting": 1
-    },
-    "packages/web-react/src/components/marketplace/PublishPanel.tsx::PublishPanel": {
-      "lines": 232,
-      "ccDirect": 18,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/PublishPanel.tsx::SkillPublishForm": {
-      "lines": 480,
-      "ccDirect": 21,
-      "maxNesting": 1
-    },
-    "packages/web-react/src/components/marketplace/ReviewPanel.tsx::AiReviewLog": {
-      "lines": 115,
-      "ccDirect": 8,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/ReviewPanel.tsx::ReviewPanel": {
-      "lines": 616,
-      "ccDirect": 16,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/ReviewPanel.tsx::RevokeBox": {
-      "lines": 123,
-      "ccDirect": 4,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/SkillImportPicker.tsx::SkillImportPicker": {
-      "lines": 121,
-      "ccDirect": 6,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/marketplace/useMarketplacePublishes.ts::useMarketplacePublishes": {
-      "lines": 135,
-      "ccDirect": 1,
       "maxNesting": 0
     },
     "packages/web-react/src/components/org/CreateOrgWizard.tsx::CreateOrgWizard": {
@@ -8428,8 +7658,8 @@
       "maxNesting": 4
     },
     "packages/web-react/src/components/palette/paletteModel.ts::paletteActions": {
-      "lines": 182,
-      "ccDirect": 23,
+      "lines": 128,
+      "ccDirect": 20,
       "maxNesting": 1
     },
     "packages/web-react/src/components/payment/HupijiaoPaymentEntry.tsx::HupijiaoPaymentEntry": {
@@ -8452,14 +7682,9 @@
       "ccDirect": 8,
       "maxNesting": 0
     },
-    "packages/web-react/src/components/project/ProjectHome.tsx::OverviewTab": {
-      "lines": 165,
-      "ccDirect": 12,
-      "maxNesting": 0
-    },
     "packages/web-react/src/components/project/ProjectHome.tsx::ProjectHome": {
       "lines": 345,
-      "ccDirect": 30,
+      "ccDirect": 26,
       "maxNesting": 0
     },
     "packages/web-react/src/components/project/ProjectResearchTab.tsx::ProjectResearchTab": {
@@ -8467,14 +7692,9 @@
       "ccDirect": 23,
       "maxNesting": 0
     },
-    "packages/web-react/src/components/project/ScheduledRecipes.tsx::ConfirmScheduledRecipe": {
-      "lines": 105,
-      "ccDirect": 3,
-      "maxNesting": 0
-    },
     "packages/web-react/src/components/project/outputPreview.ts::fetchSignedCapped": {
-      "lines": 59,
-      "ccDirect": 24,
+      "lines": 52,
+      "ccDirect": 21,
       "maxNesting": 3
     },
     "packages/web-react/src/components/project/projectHomeModel.ts::outputKind": {
@@ -8508,8 +7728,8 @@
       "maxNesting": 0
     },
     "packages/web-react/src/components/settings/ApiKeysSection.tsx::ApiKeysSection": {
-      "lines": 714,
-      "ccDirect": 44,
+      "lines": 291,
+      "ccDirect": 13,
       "maxNesting": 1
     },
     "packages/web-react/src/components/settings/AssistantPrivacyPreferences.tsx::AssistantPrivacyPreferences": {
@@ -8518,8 +7738,8 @@
       "maxNesting": 0
     },
     "packages/web-react/src/components/settings/ConnectorsTab.tsx::ConnectorsTab": {
-      "lines": 874,
-      "ccDirect": 34,
+      "lines": 566,
+      "ccDirect": 25,
       "maxNesting": 1
     },
     "packages/web-react/src/components/settings/FeedbackTab.tsx::FeedbackTab": {
@@ -8633,13 +7853,13 @@
       "maxNesting": 2
     },
     "packages/web-react/src/components/sites/SiteAnalyticsTab.tsx::SiteAnalyticsTab": {
-      "lines": 295,
-      "ccDirect": 20,
+      "lines": 133,
+      "ccDirect": 18,
       "maxNesting": 0
     },
     "packages/web-react/src/components/sites/SiteDatabaseTab.tsx::SiteDatabaseTab": {
-      "lines": 207,
-      "ccDirect": 15,
+      "lines": 172,
+      "ccDirect": 13,
       "maxNesting": 0
     },
     "packages/web-react/src/components/sites/SiteDetailView.tsx::SiteDetailView": {
@@ -8649,7 +7869,7 @@
     },
     "packages/web-react/src/components/sites/SiteLiveEditModal.tsx::SiteCommentEditor": {
       "lines": 105,
-      "ccDirect": 8,
+      "ccDirect": 7,
       "maxNesting": 0
     },
     "packages/web-react/src/components/sites/SiteLiveEditModal.tsx::SiteLiveEditModal": {
@@ -8663,7 +7883,7 @@
       "maxNesting": 2
     },
     "packages/web-react/src/components/sites/SiteSettingsTab.tsx::SiteSettingsTab": {
-      "lines": 921,
+      "lines": 821,
       "ccDirect": 50,
       "maxNesting": 0
     },
@@ -8723,7 +7943,7 @@
       "maxNesting": 0
     },
     "packages/web-react/src/components/studio/pages/Board.tsx::BoardPage": {
-      "lines": 161,
+      "lines": 154,
       "ccDirect": 8,
       "maxNesting": 0
     },
@@ -8762,14 +7982,9 @@
       "ccDirect": 7,
       "maxNesting": 0
     },
-    "packages/web-react/src/components/taskboard/BoardColumns.tsx::BoardColumnFrame": {
-      "lines": 146,
-      "ccDirect": 41,
-      "maxNesting": 0
-    },
     "packages/web-react/src/components/taskboard/BoardColumns.tsx::BoardColumns": {
       "lines": 347,
-      "ccDirect": 25,
+      "ccDirect": 5,
       "maxNesting": 1
     },
     "packages/web-react/src/components/taskboard/BoardSettingsPanel.tsx::BoardSettingsPanel": {
@@ -8781,11 +7996,6 @@
       "lines": 209,
       "ccDirect": 17,
       "maxNesting": 0
-    },
-    "packages/web-react/src/components/taskboard/ProjectSettings.tsx::ProjectMemoryReview": {
-      "lines": 138,
-      "ccDirect": 4,
-      "maxNesting": 1
     },
     "packages/web-react/src/components/taskboard/ProjectSettings.tsx::ProjectSettings": {
       "lines": 477,
@@ -8816,26 +8026,6 @@
       "lines": 1030,
       "ccDirect": 35,
       "maxNesting": 0
-    },
-    "packages/web-react/src/components/taskboard/TaskboardView.tsx::TaskboardView.renderActions": {
-      "lines": 131,
-      "ccDirect": 15,
-      "maxNesting": 2
-    },
-    "packages/web-react/src/components/taskboard/TaskboardView.tsx::TaskboardView.renderCreateForm": {
-      "lines": 107,
-      "ccDirect": 12,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/taskboard/TaskboardView.tsx::TaskboardView.renderTaskContent": {
-      "lines": 105,
-      "ccDirect": 23,
-      "maxNesting": 1
-    },
-    "packages/web-react/src/components/taskboard/TaskboardView.tsx::TaskboardView.runMove": {
-      "lines": 89,
-      "ccDirect": 26,
-      "maxNesting": 2
     },
     "packages/web-react/src/components/taskboard/TemplateLibrary.tsx::TemplateLibrary": {
       "lines": 248,
@@ -9153,12 +8343,12 @@
       "maxNesting": 0
     },
     "packages/web-react/src/hooks/useChatCardActions.ts::useChatCardActions": {
-      "lines": 452,
+      "lines": 451,
       "ccDirect": 1,
       "maxNesting": 0
     },
     "packages/web-react/src/hooks/useChatCardActions.ts::useChatCardActions.cardCallbacks": {
-      "lines": 146,
+      "lines": 116,
       "ccDirect": 19,
       "maxNesting": 0
     },
@@ -9172,13 +8362,8 @@
       "ccDirect": 2,
       "maxNesting": 0
     },
-    "packages/web-react/src/hooks/useChatSocket.ts::persistSignature": {
-      "lines": 13,
-      "ccDirect": 22,
-      "maxNesting": 0
-    },
     "packages/web-react/src/hooks/useChatSocket.ts::useChatSocket": {
-      "lines": 990,
+      "lines": 985,
       "ccDirect": 3,
       "maxNesting": 1
     },
@@ -9292,11 +8477,6 @@
       "ccDirect": 8,
       "maxNesting": 1
     },
-    "packages/web-react/src/lib/api.ts::getExactDeferredPayload": {
-      "lines": 76,
-      "ccDirect": 28,
-      "maxNesting": 2
-    },
     "packages/web-react/src/lib/api/http.ts::refreshAuth": {
       "lines": 110,
       "ccDirect": 4,
@@ -9348,8 +8528,8 @@
       "maxNesting": 2
     },
     "packages/web-react/src/lib/chat/modelSwitchCostDispatch.ts::authorizeQueuedModelSwitch": {
-      "lines": 75,
-      "ccDirect": 25,
+      "lines": 57,
+      "ccDirect": 21,
       "maxNesting": 4
     },
     "packages/web-react/src/lib/chat/order.ts::clampProcessCardsToOwnerUserBounds": {
@@ -9457,11 +8637,6 @@
       "ccDirect": 31,
       "maxNesting": 4
     },
-    "packages/web-react/src/lib/chat/tapePayloadCore.ts::decodeTapePayload": {
-      "lines": 79,
-      "ccDirect": 30,
-      "maxNesting": 2
-    },
     "packages/web-react/src/lib/chat/useProgressiveImage.ts::useProgressiveImage": {
       "lines": 182,
       "ccDirect": 4,
@@ -9484,7 +8659,7 @@
     },
     "packages/web-react/src/lib/hotkeys.ts::resolveGlobalHotkey": {
       "lines": 35,
-      "ccDirect": 33,
+      "ccDirect": 26,
       "maxNesting": 2
     },
     "packages/web-react/src/lib/modelSwitchCostClient.tsx::checkedQuote": {
@@ -9493,7 +8668,7 @@
       "maxNesting": 1
     },
     "packages/web-react/src/lib/modelSwitchCostClient.tsx::createModelSwitchCostAuthorizer": {
-      "lines": 158,
+      "lines": 155,
       "ccDirect": 1,
       "maxNesting": 0
     },

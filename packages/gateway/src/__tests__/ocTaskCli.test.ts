@@ -210,6 +210,71 @@ describe('planTaskCommand', () => {
     if (block.kind === 'request') assert.deepEqual(block.body, { expectedVersion: 4, reason: 'r', evidence: 'e' })
   })
 
+  // OCV5-1024:个人版 agent 取消走 ticket cancel,理由与证据缺一即 usage(不发请求)。
+  test('ticket cancel requires id, expected-version, reason and evidence; supports --owner and ambient agent id', () => {
+    for (const argv of [
+      ['ticket', 'cancel'],
+      ['ticket', 'cancel', 'OCV5-1', '--expected-version', '3'],
+      ['ticket', 'cancel', 'OCV5-1', '--expected-version', '3', '--reason', 'duplicate'],
+      ['ticket', 'cancel', 'OCV5-1', '--expected-version', '3', '--evidence', 'https://x/chat/1'],
+      ['ticket', 'cancel', 'OCV5-1', '--reason', 'duplicate', '--evidence', 'https://x/chat/1'],
+    ]) {
+      assert.equal(planTaskCommand(argv, {}).kind, 'usage', argv.join(' '))
+    }
+    const cancel = planTaskCommand(
+      [
+        'ticket',
+        'cancel',
+        'OCV5-1',
+        '--expected-version',
+        '3',
+        '--reason',
+        'duplicate of OCV5-2',
+        '--evidence',
+        'https://x/chat/1024',
+        '--owner',
+        'agent:main',
+      ],
+      {},
+    )
+    assert.deepEqual(cancel, {
+      kind: 'request',
+      method: 'POST',
+      path: '/tickets/OCV5-1/cancel',
+      body: {
+        expectedVersion: 3,
+        reason: 'duplicate of OCV5-2',
+        evidence: 'https://x/chat/1024',
+        owner: 'agent:main',
+      },
+    })
+    const cancelAmbient = planTaskCommand(
+      [
+        'ticket',
+        'cancel',
+        'OCV5-1',
+        '--expected-version',
+        '3',
+        '--reason',
+        'duplicate of OCV5-2',
+        '--evidence',
+        'https://x/chat/1024',
+      ],
+      { OPENCLAUDE_AGENT_ID: 'coding-assistant' },
+    )
+    assert.deepEqual(cancelAmbient, {
+      kind: 'request',
+      method: 'POST',
+      path: '/tickets/OCV5-1/cancel',
+      body: {
+        expectedVersion: 3,
+        reason: 'duplicate of OCV5-2',
+        evidence: 'https://x/chat/1024',
+        owner: 'agent:coding-assistant',
+      },
+    })
+  })
+
   test('ticket update / claim / advance / block / comment require expectedVersion where needed', () => {
     assert.equal(planTaskCommand(['ticket', 'update', 'OCV5-1']).kind, 'usage')
     const upd = planTaskCommand(

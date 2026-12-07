@@ -29,11 +29,9 @@ import {
   requestUserContainerInternal,
   type ContainerInternalClientDeps,
 } from './containerInternalClient.js'
-import {
-  delegateInflightSurfaceAdvertised,
-  type CommercialHttpDeps,
-  type RequestContext,
-} from './handlers.js'
+import { delegateInflightSurfaceAdvertised } from './handlers.js'
+import type { CommercialSessionBackgroundTasksDeps } from './routes/routeContext.js'
+import type { CommercialHttpDeps, RequestContext } from './routes/shared.js'
 import { HttpError, sendJson } from './util.js'
 
 const SESSION_BG_TASKS_ROUTE_RE = /^\/api\/sessions\/([^/]+)\/background-tasks$/
@@ -52,21 +50,7 @@ const CONTAINER_READ_IDLE_MS = 3_000
 const CONTAINER_CONTROL_CONNECT_MS = 2_000
 const CONTAINER_CONTROL_IDLE_MS = 5_000
 
-export interface CommercialSessionBackgroundTasksDeps {
-  /** Test seam: override PG session ownership lookup ('owner' | 'forbidden' | 'not_found'). */
-  verifySessionOwnership?: (
-    userId: string,
-    sessionId: string,
-  ) => Promise<'owner' | 'forbidden' | 'not_found'>
-  /** Test seam: override container status lookup without PG/Docker. */
-  getContainerStatus?: (uid: number) => Promise<V3ContainerStatus | null>
-  /** Test seam: override container internal client (e.g., loopback test container). */
-  containerClientOverrides?: Partial<ContainerInternalClientDeps>
-  /** Test seam: skip DB active account check in unit tests without PG. */
-  skipDbActiveCheck?: boolean
-  /** Test seam: override `delegateInflightSurfaceAdvertised()`. */
-  isInflightSurfaceAdvertised?: () => boolean
-}
+export type { CommercialSessionBackgroundTasksDeps }
 
 export function isSessionBackgroundTasksPath(path: string): boolean {
   return (

@@ -809,7 +809,10 @@ describe("cross-session & trigger helpers", () => {
       s1: [{ id: "m1", role: "tool", toolName: "SwarmBoard", text: "", ts: 1, _swarmSnapshot: runningSwarm } as ChatMessage],
       s2: [],
     };
-    const sessions = [{ id: "s1", title: "A" }, { id: "s2", title: "B" }] as Session[];
+    const sessions = [
+      { id: "s1", title: "A", runState: "running" },
+      { id: "s2", title: "B", runState: "idle" },
+    ] as Session[];
 
     const { result, rerender } = renderHook(
       ({ activeId, latestSwarm, version }) =>
@@ -834,6 +837,142 @@ describe("cross-session & trigger helpers", () => {
     ];
     rerender({ activeId: "s2", latestSwarm: null, version: 3 });
     expect(result.current.has("s1")).toBe(false);
+  });
+
+  test("useTrackedSwarmSessionIds 排除权威非运行态（idle / 已有 liveTerminal）的残留 running 蜂群并在转 idle 后清除 trackedRef", () => {
+    const runningSwarm = {
+      swarmId: "sw-stale",
+      title: "残留蜂群",
+      phase: "running",
+      revision: 1,
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      totalPosts: 2,
+      members: [],
+      channels: [],
+      posts: [],
+    } as unknown as SwarmSnapshot;
+
+    const msgsBySession: Record<string, ChatMessage[]> = {
+      "s-active-idle": [
+        { id: "m1", role: "tool", toolName: "SwarmBoard", text: "", ts: 1, _swarmSnapshot: runningSwarm } as ChatMessage,
+      ],
+      "s-bg-idle": [
+        { id: "m2", role: "tool", toolName: "SwarmBoard", text: "", ts: 1, _swarmSnapshot: runningSwarm } as ChatMessage,
+      ],
+      "s-bg-terminal": [
+        { id: "m3", role: "tool", toolName: "SwarmBoard", text: "", ts: 1, _swarmSnapshot: runningSwarm } as ChatMessage,
+      ],
+      "s-transition": [
+        { id: "m4", role: "tool", toolName: "SwarmBoard", text: "", ts: 1, _swarmSnapshot: runningSwarm } as ChatMessage,
+      ],
+    };
+
+    const { result, rerender } = renderHook(
+      ({
+        activeId,
+        latestSwarm,
+        sessions,
+        sendingIds,
+        terminalIds,
+        version,
+      }: {
+        activeId?: string;
+        latestSwarm: SwarmSnapshot | null;
+        sessions: Session[];
+        sendingIds: ReadonlySet<string>;
+        terminalIds: ReadonlySet<string>;
+        version: number;
+      }) =>
+        useTrackedSwarmSessionIds({
+          demo: false,
+          activeId,
+          latestSwarm,
+          sessions,
+          getMessages: (id) => msgsBySession[id] ?? [],
+          isSending: (id) => sendingIds.has(id),
+          liveTerminal: (id) =>
+            terminalIds.has(id) ? { lastOutcome: "completed", lastErrorCode: null } : undefined,
+          version,
+        }),
+      {
+        initialProps: {
+          activeId: "s-active-idle",
+          latestSwarm: runningSwarm as SwarmSnapshot | null,
+          sessions: [
+            { id: "s-active-idle", title: "当前已结束", runState: "idle" },
+            { id: "s-bg-idle", title: "后台已结束", runState: "idle" },
+            { id: "s-bg-terminal", title: "本tab终态", runState: "running" },
+            { id: "s-transition", title: "运行转空闲", runState: "running" },
+          ] as Session[],
+          sendingIds: new Set<string>(),
+          terminalIds: new Set<string>(["s-bg-terminal"]),
+          version: 1,
+        },
+      },
+    );
+
+    // 当前活跃 idle、后台 idle、已有 liveTerminal 均不得收录；仅权威 running 的 s-transition 被收录
+    expect(result.current.has("s-active-idle")).toBe(false);
+    expect(result.current.has("s-bg-idle")).toBe(false);
+    expect(result.current.has("s-bg-terminal")).toBe(false);
+    expect(result.current.has("s-transition")).toBe(true);
+
+    // s-transition 从 running 转为 idle，即使缓存仍残留 phase=running 也必须排除并清除 trackedRef
+    rerender({
+      activeId: "s-active-idle",
+      latestSwarm: runningSwarm,
+      sessions: [
+        { id: "s-active-idle", title: "当前已结束", runState: "idle" },
+        { id: "s-bg-idle", title: "后台已结束", runState: "idle" },
+        { id: "s-bg-terminal", title: "本tab终态", runState: "running" },
+        { id: "s-transition", title: "运行转空闲", runState: "idle" },
+      ] as Session[],
+      sendingIds: new Set<string>(),
+      terminalIds: new Set<string>(["s-bg-terminal"]),
+      version: 2,
+    });
+    expect(result.current.size).toBe(0);
+
+    // 验证 trackedRef 已被彻底清除：后续 s-transition 以空消息发起普通发送时不会因旧 trackedRef 误复活
+    msgsBySession["s-transition"] = [];
+    rerender({
+      activeId: "s-active-idle",
+      latestSwarm: null,
+      sessions: [
+        { id: "s-active-idle", title: "当前已结束", runState: "idle" },
+        { id: "s-bg-idle", title: "后台已结束", runState: "idle" },
+        { id: "s-bg-terminal", title: "本tab终态", runState: "running" },
+        { id: "s-transition", title: "运行转空闲", runState: "idle" },
+      ] as Session[],
+      sendingIds: new Set<string>(["s-transition"]),
+      terminalIds: new Set<string>(["s-bg-terminal"]),
+      version: 3,
+    });
+    expect(result.current.has("s-transition")).toBe(false);
+
+    // 正常运行时（isSending=true 即使 runState 尚未刷新为 running，含尚未入 sessions 列表的活跃草稿）仍正常追踪
+    rerender({
+      activeId: "s-active-idle",
+      latestSwarm: runningSwarm,
+      sessions: [
+        { id: "s-active-idle", title: "当前发送中", runState: "idle" },
+      ] as Session[],
+      sendingIds: new Set<string>(["s-active-idle"]),
+      terminalIds: new Set<string>(),
+      version: 4,
+    });
+    expect(result.current.has("s-active-idle")).toBe(true);
+
+    rerender({
+      activeId: "s-new-draft",
+      latestSwarm: runningSwarm,
+      sessions: [{ id: "s-active-idle", title: "当前已结束", runState: "idle" }] as Session[],
+      sendingIds: new Set<string>(["s-new-draft"]),
+      terminalIds: new Set<string>(),
+      version: 5,
+    });
+    expect(result.current.has("s-new-draft")).toBe(true);
   });
 
   test("useBackgroundTaskTriggers 在 turn 结束 / 出现委派块 / 收到媒体事件时递增对应触发器", () => {

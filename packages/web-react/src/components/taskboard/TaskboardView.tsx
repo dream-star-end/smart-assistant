@@ -1,76 +1,43 @@
+import { ArrowLeft, BarChart3, CalendarRange, Check, CircleHelp, Clock, FolderCog, FolderKanban, FolderPlus, Kanban, Library, List, MoreHorizontal, Play, Plus, RotateCcw, Search, ShieldAlert, Square, Workflow, X, Zap, } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { BoardViewParam } from "../../hooks/useAppRoute";
+import { useMdViewport } from "../../hooks/useMdViewport";
+import { AuthEpochStaleError, api } from "../../lib/api";
+import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import {
-  ArrowRightLeft,
-  FolderCog,
-  FolderPlus,
-  Kanban,
-  Library,
-  List,
-  MoreHorizontal,
-  Plus,
-  Settings,
-  Settings2,
-  Workflow,
-  X,
-} from 'lucide-react'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
-import type { BoardViewParam } from '../../hooks/useAppRoute'
-import { useMdViewport } from '../../hooks/useMdViewport'
-import { useProjectScope } from '../../hooks/useProjectScope'
-import { UNBOUND_BOARD_COPY, boardWorkQuery } from '../../lib/projectScope'
+  type Project, TICKET_PRIORITIES, type Ticket, type TicketPriority, type TicketType, readLastProjectId, taskboardApi, taskboardErrorMessage, writeLastProjectId, } from "../../lib/taskboard";
+import type { AuthSession } from "../../lib/types";
+import { cn } from "../../lib/utils";
+import { jobStatus } from "../manage/CronPanel";
 import {
-  TICKET_TYPES,
-  TICKET_TYPE_LABEL,
-  type Ticket,
-  type TicketType,
-  boardErrorWhy,
-  taskboardErrorMessage,
-} from '../../lib/taskboard'
-import type { AuthSession } from '../../lib/types'
+  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Field, IconButton, Input, ListSkeleton, Modal, Switch, Tabs, Tooltip, useConfirm, usePrompt, useToast } from "../ui";
+import { Select } from "../ui/Select";
+import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
+import { BoardColumns } from "./BoardColumns";
+import { BoardSettingsPanel } from "./BoardSettingsPanel";
+import { CostStatsView } from "./CostStatsView";
+import { EventTasksTab } from "./EventTasksTab";
+import { ProjectSettings } from "./ProjectSettings";
+import { ScheduledTasksTab } from "./ScheduledTasksTab";
+import { StageSettings } from "./StageSettings";
+import { TemplateLibrary } from "./TemplateLibrary";
+import { TicketDrawer } from "./TicketDrawer";
+import { type TicketBatchAction, TicketListView } from "./TicketListView";
+import { type ConfirmSkipStageInfo, formatConfirmSkipMessage } from "./ticketMove";
+import { WeeklyReportView } from "./WeeklyReportView";
 import {
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  EmptyState,
-  Field,
-  IconButton,
-  Input,
-  ListSkeleton,
-  ProjectScopeSelect,
-  SegmentedControl,
-  Select,
-  Sheet,
-  Tabs,
-  useConfirm,
-  usePrompt,
-  useToast,
-} from '../ui'
-import { BoardColumns } from './BoardColumns'
-import { BoardSettingsPanel } from './BoardSettingsPanel'
-import { CostStatsView } from './CostStatsView'
-import { ProjectSettings } from './ProjectSettings'
-import { AtelierIcon } from '../ui/AtelierIcons'
-import { WorkspaceShellHeader } from '../ui/WorkspaceShellHeader'
-import { StageSettings } from './StageSettings'
-import { TemplateLibrary } from './TemplateLibrary'
-import { TicketDrawer } from './TicketDrawer'
-import { TicketListView } from './TicketListView'
-import { WeeklyReportView } from './WeeklyReportView'
-import {
-  dropIdForMove,
-  formatBlockersMessage,
-  formatConfirmSkipMessage,
-  formatMoveSuccess,
-  formatNoIntentMessage,
-  formatRunningRunMessage,
-  moveOptionLabel,
-} from './ticketMove'
-import { useTaskboard } from './useTaskboard'
+  type FourColumnId,
+  aggregateProjectTickets,
+  filterFourColumnTickets,
+  groupTicketsIntoFourColumns,
+  humanizePriority,
+  planFourColumnTransition,
+  resolveWaitingApprovePosition,
+} from "./fourColumnModel";
+import { useTaskboard } from "./useTaskboard";
 
-type ProjectPanelMode = 'create' | 'edit' | null
+type ProjectPanelMode = "create" | "edit" | null;
+type TopSection = "tasks" | "scheduled" | "events";
 
 export function TaskboardView({
   auth,
@@ -89,693 +56,980 @@ export function TaskboardView({
   sessionUnreadCount,
   updateAvailable,
   onReloadForUpdate,
+  onAskInChat,
+  onOpenHelp,
+  onOpenPlugins,
 }: {
-  auth: AuthSession
-  view: BoardViewParam
-  ticketId: string | null
-  ticketType?: TicketType | null
-  onViewChange: (view: BoardViewParam) => void
-  onOpenTicket: (identifier: string | null) => void
-  onTicketTypeChange?: (type: TicketType | null) => void
-  onOpenMobileNav: () => void
-  onOpenSession?: (sessionId: string) => void
-  sessionIds?: readonly string[]
-  sidebarCollapsed?: boolean
-  onExpandSidebar?: () => void
-  onOpenProjectSettings?: (projectId: string) => void
-  sessionUnreadCount?: number
-  updateAvailable?: boolean
-  onReloadForUpdate?: () => void
+  auth: AuthSession;
+  view: BoardViewParam;
+  ticketId: string | null;
+  ticketType?: TicketType | null;
+  onViewChange: (view: BoardViewParam) => void;
+  onOpenTicket: (identifier: string | null) => void;
+  onTicketTypeChange?: (type: TicketType | null) => void;
+  onOpenMobileNav: () => void;
+  onOpenSession?: (sessionId: string) => void;
+  sessionIds?: readonly string[];
+  sidebarCollapsed?: boolean;
+  onExpandSidebar?: () => void;
+  /** @deprecated 保留可选类型兼容旧调用方。 */
+  onOpenProjectSettings?: (projectId: string) => void;
+  sessionUnreadCount?: number;
+  updateAvailable?: boolean;
+  onReloadForUpdate?: () => void;
+  onAskInChat?: (text: string) => void;
+  onOpenHelp?: (featureId: ProductFeatureId) => void;
+  onOpenPlugins?: () => void;
 }) {
-  const projectScope = useProjectScope()
-  const workQuery = boardWorkQuery(projectScope.scope)
-  const lockedProjectId = 'projectId' in workQuery ? workQuery.projectId : null
-  // 锁定项目只有一条加载路径:useTaskboard.loadInitial 以 lockedProjectId 为准。以前这里还有一个
-  // selectProject(lockedProjectId) effect 与它同一 commit 抢跑,把首屏 projects / agents 整个丢掉
-  // (审计 T-01);selectProject 现在只留给项目创建 / 归档后的显式切换。
-  const board = useTaskboard(auth, Boolean(lockedProjectId), ticketTypeFromUrl, lockedProjectId)
-  const toast = useToast()
-  const [confirm, confirmEl] = useConfirm()
-  const [promptText, promptEl] = usePrompt()
-  const desktop = useMdViewport()
-  const [creating, setCreating] = useState(false)
-  const [draftTitle, setDraftTitle] = useState('')
-  const [draftBody, setDraftBody] = useState('')
-  const [draftType, setDraftType] = useState<TicketType>('bug')
-  const [draftReady, setDraftReady] = useState(false)
-  const [reviseOpen, setReviseOpen] = useState(false)
-  const [lastTaskView, setLastTaskView] = useState<'board' | 'list'>(
-    view === 'list' ? 'list' : 'board',
-  )
-  // 四个配置面板由本组件受控打开:桌面用各自的按钮,移动端收进一个「配置」菜单,
-  // 看板空态里的「配置流水线 / 套用模板 / 新建项目」也从这里进(审计 T-10 / T-16)。
-  const [projectMode, setProjectMode] = useState<ProjectPanelMode>(null)
-  const [stageSettingsOpen, setStageSettingsOpen] = useState(false)
-  const [templatesOpen, setTemplatesOpen] = useState(false)
-  const [guardrailsOpen, setGuardrailsOpen] = useState(false)
-  // 只让被点的那个按钮转圈,其余禁用(审计 T-19)。
+  void onOpenProjectSettings;
+  void onTicketTypeChange;
+
+  const [bootstrapProjects, setBootstrapProjects] = useState<Project[] | null>(null);
+  const [bootstrapReady, setBootstrapReady] = useState(false);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [bootstrapReloadTick, setBootstrapReloadTick] = useState(0);
+  const [activeBoardProjectId, setActiveBoardProjectId] = useState<string | null>(null);
+
+  // 顶层 3 分区的轻计数（后台静默拉取，不影响主看板渲染或测试）
+  const [scheduledActiveCount, setScheduledActiveCount] = useState<number>(0);
+  const [eventsActiveCount, setEventsActiveCount] = useState<number>(0);
+  const [scheduledCreateNonce, setScheduledCreateNonce] = useState(0);
+  const [eventsCreateNonce, setEventsCreateNonce] = useState(0);
+
+  useEffect(() => {
+    void bootstrapReloadTick;
+    let alive = true;
+    setBootstrapReady(false);
+    setBootstrapError(null);
+    taskboardApi
+      .listProjects(auth)
+      .then((list) => {
+        if (!alive) return;
+        const active = list.filter((p) => !p.archivedAt);
+        const saved = readLastProjectId();
+        const picked =
+          (saved && active.some((p) => p.id === saved) ? saved : null) ??
+          active[0]?.id ??
+          null;
+        setBootstrapProjects(list);
+        setActiveBoardProjectId(picked);
+        setBootstrapReady(true);
+      })
+      .catch((e) => {
+        if (!alive || e instanceof AuthEpochStaleError) return;
+        setBootstrapError(taskboardErrorMessage(e, "加载我的任务失败"));
+        setBootstrapReady(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [auth, bootstrapReloadTick]);
+
+  // 静默拉取定时任务与事件触发计数，让 3 个分区 Tab 首屏就能看到真实活跃数且不重复计数
+  useEffect(() => {
+    let alive = true;
+    Promise.all([
+      api.listCron(auth).catch(() => null),
+      api.listWebhooks(auth).catch(() => null),
+      api.getPluginManagement(auth).catch(() => null),
+    ]).then(([jobs, webhooks, pluginMgmt]) => {
+      if (!alive) return;
+      if (Array.isArray(jobs)) {
+        const activeCron = jobs.filter((j) => jobStatus(j) === "active").length;
+        setScheduledActiveCount(activeCron);
+      }
+      if (Array.isArray(webhooks) || pluginMgmt) {
+        const activeWebhooks = Array.isArray(webhooks)
+          ? webhooks.filter((w) => w.enabled !== false).length
+          : 0;
+        const activeEventPlugins = (pluginMgmt?.accounts ?? []).filter(
+          (acc) => acc.provider === "knowledge_planet" && acc.status === "active",
+        ).length;
+        setEventsActiveCount(activeWebhooks + activeEventPlugins);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [auth]);
+
+  const board = useTaskboard(
+    auth,
+    bootstrapReady && !bootstrapError,
+    ticketTypeFromUrl,
+    activeBoardProjectId,
+  );
+  const allProjects = board.projects ?? bootstrapProjects ?? [];
+  const activeProjects = useMemo(
+    () => allProjects.filter((p) => !p.archivedAt),
+    [allProjects],
+  );
+
+  useEffect(() => {
+    if (!bootstrapReady || bootstrapError) return;
+    if (activeBoardProjectId && activeProjects.some((p) => p.id === activeBoardProjectId)) return;
+    const nextId = activeProjects[0]?.id ?? null;
+    if (nextId !== activeBoardProjectId) {
+      setActiveBoardProjectId(nextId);
+      if (nextId) writeLastProjectId(nextId);
+    }
+  }, [activeBoardProjectId, activeProjects, bootstrapError, bootstrapReady]);
+
+  const toast = useToast();
+  const [confirm, confirmEl] = useConfirm();
+  const [promptText, promptEl] = usePrompt();
+  const desktop = useMdViewport();
+
+  // 极简新建任务弹窗状态
+  const [creating, setCreating] = useState(false);
+  const [draftTitle, setDraftTitle] = useState("");
+  const [draftBody, setDraftBody] = useState("");
+  const [draftPriority, setDraftPriority] = useState<TicketPriority>("P2");
+  const [draftQueueImmediately, setDraftQueueImmediately] = useState(false);
+
+  const [boardSearch, setBoardSearch] = useState("");
+  const prevBoardProjectRef = useRef<string | null>(activeBoardProjectId);
+  useEffect(() => {
+    if (prevBoardProjectRef.current !== activeBoardProjectId) {
+      prevBoardProjectRef.current = activeBoardProjectId;
+      setBoardSearch("");
+    }
+  }, [activeBoardProjectId]);
+  const [reviseOpen, setReviseOpen] = useState(false);
+  const [lastTaskView, setLastTaskView] = useState<"board" | "list">(
+    view === "list" ? "list" : "board",
+  );
+  const [projectMode, setProjectMode] = useState<ProjectPanelMode>(null);
+  const [stageSettingsOpen, setStageSettingsOpen] = useState(false);
+  const [boardSettingsOpen, setBoardSettingsOpen] = useState(false);
+  const [templateLibraryOpen, setTemplateLibraryOpen] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [pendingAction, setPendingAction] = useState<{ ticketId: string; testId: string } | null>(
     null,
-  )
-  // 深链打开的单不在当前已加载列表里时,详情由抽屉自己拉;这里留一份只读副本算操作按钮(审计 T-30)。
-  const [detailTicket, setDetailTicket] = useState<Ticket | null>(null)
+  );
+  const [detailTicket, setDetailTicket] = useState<Ticket | null>(null);
 
   useEffect(() => {
-    if (view === 'board' || view === 'list') setLastTaskView(view)
-  }, [view])
+    if (view === "board" || view === "list") setLastTaskView(view);
+  }, [view]);
 
   useEffect(() => {
-    if (pendingAction && !board.pending.includes(pendingAction.ticketId)) setPendingAction(null)
-  }, [board.pending, pendingAction])
+    if (pendingAction && !board.pending.includes(pendingAction.ticketId)) {
+      setPendingAction(null);
+    }
+  }, [board.pending, pendingAction]);
+
+  // 全项目任务聚合（打破 bug/feature/spike/chore 类型割裂）
+  const aggregatedTickets = useMemo(
+    () =>
+      aggregateProjectTickets({
+        tickets: board.tickets,
+        backlogTickets: board.backlogTickets,
+        terminalTickets: board.terminalTickets,
+        board: board.board,
+        projectId: board.projectId,
+      }),
+    [board.backlogTickets, board.board, board.projectId, board.terminalTickets, board.tickets],
+  );
+
+  const filteredBoardTickets = useMemo(
+    () => filterFourColumnTickets(aggregatedTickets, boardSearch),
+    [aggregatedTickets, boardSearch],
+  );
+
+  const activeBoardCount = useMemo(
+    () => groupTicketsIntoFourColumns(aggregatedTickets).activeCount,
+    [aggregatedTickets],
+  );
+
+  const webhookTickets = useMemo(
+    () => aggregatedTickets.filter((t) => t.source === "webhook"),
+    [aggregatedTickets],
+  );
 
   const selected = useMemo(() => {
-    if (!ticketId) return null
-    const match = (t: Ticket) => t.identifier === ticketId || t.id === ticketId
-    const fromList = board.tickets?.find(match)
-    if (fromList) return fromList
-    const fromBacklogTab = board.backlogTickets?.find(match)
-    if (fromBacklogTab) return fromBacklogTab
-    const fromBacklog = board.board?.backlog?.tickets?.find(match)
-    if (fromBacklog) return fromBacklog
-    return (board.board?.columns ?? []).flatMap((c) => c.tickets ?? []).find(match) ?? null
-  }, [board.backlogTickets, board.board, board.tickets, ticketId])
+    if (!ticketId) return null;
+    const match = (t: Ticket) => t.identifier === ticketId || t.id === ticketId;
+    return aggregatedTickets.find(match) ?? null;
+  }, [aggregatedTickets, ticketId]);
 
-  const ownedDetail = detailTicket && ticketId &&
-    (detailTicket.identifier === ticketId || detailTicket.id === ticketId) ? detailTicket : null
-  const actionTicket = ownedDetail && (!selected || ownedDetail.version > selected.version)
-    ? ownedDetail : selected
+  const ownedDetail =
+    detailTicket && ticketId && (detailTicket.identifier === ticketId || detailTicket.id === ticketId)
+      ? detailTicket
+      : null;
+  const actionTicket =
+    ownedDetail && (!selected || ownedDetail.version > selected.version) ? ownedDetail : selected;
 
-  // 从「待拍板」或 URL 深链直达具体任务单时，若当前未选工作项目或停在别的项目，
-  // 详情到达后自动切到该任务单所属工作项目（每张单仅自动对齐一次，不抢用户的手动切换）。
-  const autoScopedTicketRef = useRef<string | null>(null)
+  // 深链直达具体任务时，自动对齐该任务所属项目
+  const autoScopedTicketRef = useRef<string | null>(null);
   useEffect(() => {
     if (!ticketId) {
-      autoScopedTicketRef.current = null
-      return
+      autoScopedTicketRef.current = null;
+      return;
     }
-    if (!ownedDetail?.projectId || autoScopedTicketRef.current === ticketId) return
-    if (lockedProjectId === ownedDetail.projectId) {
-      autoScopedTicketRef.current = ticketId
-      return
+    if (!ownedDetail?.projectId || autoScopedTicketRef.current === ticketId) return;
+    if (activeBoardProjectId === ownedDetail.projectId) {
+      autoScopedTicketRef.current = ticketId;
+      return;
     }
-    if (projectScope.workProjects.some((p) => p.id === ownedDetail.projectId)) {
-      autoScopedTicketRef.current = ticketId
-      projectScope.setToken(ownedDetail.projectId)
+    if (activeProjects.some((p) => p.id === ownedDetail.projectId)) {
+      autoScopedTicketRef.current = ticketId;
+      setActiveBoardProjectId(ownedDetail.projectId);
+      writeLastProjectId(ownedDetail.projectId);
     }
-  }, [ticketId, ownedDetail?.projectId, lockedProjectId, projectScope])
+  }, [ticketId, ownedDetail?.projectId, activeBoardProjectId, activeProjects]);
 
-  const openTicket = (ticket: Ticket) => onOpenTicket(ticket.identifier)
+  const openTicket = useCallback(
+    (ticket: Ticket) => onOpenTicket(ticket.identifier),
+    [onOpenTicket],
+  );
 
-  const currentProject = board.projects?.find((p) => p.id === board.projectId) ?? null
-
-  const stageNameById = useMemo(() => {
-    const map = new Map<string, string>()
-    for (const col of board.board?.columns ?? []) map.set(col.stage.id, col.stage.name)
-    return map
-  }, [board.board])
+  const currentProject = board.projects?.find((p) => p.id === board.projectId) ?? null;
+  const boardStages = useMemo(
+    () => (board.board?.columns ?? []).map((c) => c.stage).filter(Boolean),
+    [board.board],
+  );
 
   const askReason = async (title: string, confirmText: string, body?: string) => {
-    const reason = await promptText({
+    return promptText({
       title,
       body,
       confirmText,
-      placeholder: '请填写理由',
+      placeholder: "请填写说明或理由",
       maxLength: 500,
-    })
-    return reason
-  }
+    });
+  };
 
-  const runMove = async (
+  const runMoveInternal = async (
     ticket: Ticket,
     toStageId: string | null,
     extras: { reason?: string; confirmSkippedStages?: boolean; cancelRunningRun?: boolean } = {},
-  ) => {
-    const outcome = await board.moveTicket(ticket, { toStageId, ...extras })
+  ): Promise<"ok" | "cancelled" | "failed"> => {
+    const outcome = await board.moveTicket(ticket, { toStageId, ...extras });
     if (outcome.ok) {
-      const destName =
-        outcome.result.move.toStageId === null
-          ? null
-          : stageNameById.get(outcome.result.move.toStageId)
-      toast(formatMoveSuccess(outcome.result.move, destName), 'success')
-      return true
+      toast(toStageId === null ? "已移回待开始" : "已更新任务状态", "success");
+      return "ok";
     }
-    const code = outcome.code
-    const detail = outcome.detail ?? {}
-    if (code === 'confirm_required') {
-      const skippedStages = Array.isArray(detail.skippedStages)
-        ? (detail.skippedStages as Array<{ name: string }>)
-        : []
-      const abandonedStage =
-        detail.abandonedStage && typeof detail.abandonedStage === 'object'
-          ? (detail.abandonedStage as { name: string })
-          : null
-      const copy = formatConfirmSkipMessage({ skippedStages, abandonedStage })
+    const code = outcome.code;
+    if (code === "confirm_required") {
+      const detail = (outcome.detail ?? {}) as {
+        skippedStages?: ConfirmSkipStageInfo[];
+        humanReviewSkippedStages?: ConfirmSkipStageInfo[];
+        abandonedStage?: ConfirmSkipStageInfo | null;
+      };
+      const promptCopy = formatConfirmSkipMessage(detail);
       const ok = await confirm({
-        title: copy.title,
-        body: copy.body,
-        confirmText: '确认移动',
-        cancelText: '先不移动',
-      })
+        title: promptCopy.title,
+        body: promptCopy.body,
+        confirmText: promptCopy.hasHumanReview ? "确认跳过并继续" : "确认继续",
+        cancelText: "先不跳过",
+        danger: promptCopy.hasHumanReview,
+      });
       if (ok) {
-        return runMove(ticket, toStageId, { ...extras, confirmSkippedStages: true })
+        return runMoveInternal(ticket, toStageId, { ...extras, confirmSkippedStages: true });
       }
-      return false
+      return "cancelled";
     }
-    if (code === 'reason_required') {
+    if (code === "reason_required") {
       const reason = await askReason(
-        `打回 ${ticket.identifier}？`,
-        '打回',
-        '这条理由会作为评论交给目标站的智能体。',
-      )
-      if (reason) return runMove(ticket, toStageId, { ...extras, reason })
-      return false
+        `调整「${ticket.title}」的状态？`,
+        "确认调整",
+        "这条说明将作为补充意见交给专家。",
+      );
+      if (reason) return runMoveInternal(ticket, toStageId, { ...extras, reason });
+      return "cancelled";
     }
-    if (code === 'running_run_active') {
-      const runId = typeof detail.runId === 'string' ? detail.runId : null
+    if (code === "running_run_active") {
       const ok = await confirm({
-        title: '单据正在执行',
-        body: formatRunningRunMessage(runId),
-        confirmText: '停止本次执行',
-        cancelText: '先不移动',
+        title: "任务正在运行中",
+        body: "需要先停止当前运行，再调整任务位置。确认停止并移动？",
+        confirmText: "停止并移动",
+        cancelText: "先不动",
         danger: true,
-      })
-      if (ok) return runMove(ticket, toStageId, { ...extras, cancelRunningRun: true })
-      return false
+      });
+      if (ok) return runMoveInternal(ticket, toStageId, { ...extras, cancelRunningRun: true });
+      return "cancelled";
     }
-    if (code === 'stop_pending') {
-      toast('已请求停止，收尾完成后请再次移动任务。', 'success')
-      void board.refresh()
-      return false
+    if (code === "stop_pending") {
+      toast("已请求停止，收尾完成后请再移动任务。", "success");
+      void board.refresh();
+      return "failed";
     }
-    if (code === 'run_control_unavailable' || code === 'run_changed') {
-      toast(outcome.error instanceof Error ? outcome.error.message : '执行状态已变化，请稍后重试', 'error')
-      return false
+    if (code === "version_conflict") {
+      toast(taskboardErrorMessage(outcome.error, "任务已被更新，已刷新最新内容"), "error");
+      return "failed";
     }
-    if (code === 'version_conflict') {
-      // 与 useTaskboard / TicketDrawer 同一句(moveTicket 已经触发对账,不用让人再手动刷新)。
-      toast(taskboardErrorMessage(outcome.error, '单据已被其他人更新，已刷新最新内容'), 'error')
-      return false
+    if (code === "forbidden") {
+      toast("当前账号无权执行此操作", "error");
+      return "failed";
     }
-    if (code === 'blocked_dependency') {
-      const blockers = Array.isArray(detail.blockers)
-        ? (detail.blockers as Array<{ identifier?: string; title?: string }>)
-        : []
-      toast(formatBlockersMessage(blockers), 'error')
-      return false
-    }
-    if (code === 'stage_pipeline_mismatch' || code === 'no_interpretable_intent') {
-      toast(formatNoIntentMessage(boardErrorWhy(outcome.error) ?? (detail.why as string)), 'error')
-      return false
-    }
-    if (code === 'forbidden') {
-      toast('当前身份无权执行此操作', 'error')
-      return false
-    }
-    toast(outcome.error instanceof Error ? outcome.error.message : '移动单据失败', 'error')
-    return false
-  }
+    toast(taskboardErrorMessage(outcome.error, "调整任务状态失败，请稍后再试"), "error");
+    return "failed";
+  };
 
-  type ActionTone = 'secondary' | 'danger' | 'ghost'
-  type TicketAction = {
-    label: string
-    testId: string
-    onClick: () => void
-    variant: ActionTone
-    kind: 'primary' | 'secondary' | 'destructive'
-  }
+  const handleRunningTargetAction = async (
+    ticket: Ticket,
+    target:
+      | { kind: "stop_only" }
+      | { kind: "ready" }
+      | { kind: "done" }
+      | { kind: "cancel" }
+      | { kind: "block"; reason: string },
+  ) => {
+    const copy =
+      target.kind === "stop_only"
+        ? {
+            title: `停止执行「${ticket.title}」？`,
+            body: "停止后会保留当前已有输出并收尾，任务将转为暂缓中，随时可以恢复或重新运行。",
+            confirmText: "确认停止",
+          }
+        : target.kind === "ready"
+          ? {
+              title: "任务正在运行中",
+              body: `需要先停止当前执行，才能将「${ticket.title}」移回排队中。确认停止本次执行？`,
+              confirmText: "停止并移回排队中",
+            }
+          : target.kind === "done"
+            ? {
+                title: "任务正在运行中",
+                body: `需要先停止当前执行，才能将「${ticket.title}」标记为已完成。确认停止本次执行？`,
+                confirmText: "停止并标记完成",
+              }
+            : target.kind === "cancel"
+              ? {
+                  title: `取消任务「${ticket.title}」？`,
+                  body: "任务正在运行中，需要先停止当前执行再取消任务，取消后会归入「已完成」底部的已取消区。",
+                  confirmText: "确认取消",
+                  cancelText: "返回",
+                }
+              : {
+                  title: "任务正在运行中",
+                  body: `需要先停止当前执行，才能暂缓「${ticket.title}」。确认停止本次执行？`,
+                  confirmText: "停止并暂缓",
+                };
+    const ok = await confirm({
+      title: copy.title,
+      body: copy.body,
+      confirmText: copy.confirmText,
+      cancelText: "cancelText" in copy && copy.cancelText ? copy.cancelText : "先不动",
+      danger: true,
+    });
+    if (!ok) return;
+    await board.stopAndTransition(ticket, target);
+  };
 
-  // 按钮文案就是动作本身:「取消单据」「标记受阻」,不再与「关闭 / 放弃编辑」的「取消」同词(审计 T-07)。
-  const collectActions = (ticket: Ticket): TicketAction[] => {
-    const items: TicketAction[] = []
-    if (ticket.status === 'backlog') {
-      items.push({
-        label: '批准',
-        testId: 'ticket-approve',
-        onClick: () => void board.runAction(ticket, { kind: 'approve' }),
-        variant: 'secondary',
-        kind: 'primary',
-      })
+  /**
+   * 4 列内部消化流转入口：拖拽与快捷按钮统一走此函数，对用户彻底隐藏后端复杂状态机。
+   */
+  const handleMoveColumn = async (ticket: Ticket, targetColumn: FourColumnId) => {
+    const plan = planFourColumnTransition(ticket, targetColumn);
+    switch (plan.kind) {
+      case "noop":
+        return;
+      case "move_to_backlog":
+        await runMoveInternal(ticket, null);
+        return;
+      case "approve_to_queue":
+        await board.runAction(ticket, { kind: "approve" });
+        return;
+      case "resume_to_queue":
+        await board.runAction(ticket, { kind: "ready" });
+        return;
+      case "stop_to_queue":
+        await handleRunningTargetAction(ticket, { kind: "ready" });
+        return;
+      case "reopen_to_queue": {
+        if (plan.toStageId !== null) {
+          const moved = await runMoveInternal(ticket, plan.toStageId);
+          if (moved === "ok" || moved === "cancelled") return;
+        }
+        await board.runAction(ticket, { kind: "ready" });
+        return;
+      }
+      case "start_now":
+        await board.startNow(ticket);
+        return;
+      case "approve_and_start":
+        await board.startNow(ticket, "approve");
+        return;
+      case "resume_and_start":
+        await board.startNow(ticket, "ready");
+        return;
+      case "mark_done":
+        if (ticket.status === "running") {
+          await handleRunningTargetAction(ticket, { kind: "done" });
+          return;
+        }
+        await board.runAction(ticket, { kind: "done" });
+        return;
+      case "stop_needed":
+      case "unsupported":
+        toast(plan.message, "error");
+        return;
     }
-    if (ticket.status === 'waiting_human') {
-      items.push(
-        {
-          label: '通过',
-          testId: 'inbox-approve',
-          onClick: () => void board.runAction(ticket, { kind: 'approve' }),
-          variant: 'secondary',
-          kind: 'primary',
-        },
-        {
-          label: '打回',
-          testId: 'inbox-reject',
-          onClick: () => {
-            void (async () => {
-              const reason = await askReason(`打回 ${ticket.identifier}？`, '打回')
-              if (reason) void board.runAction(ticket, { kind: 'reject', reason })
-            })()
-          },
-          variant: 'danger',
-          kind: 'destructive',
-        },
-        {
-          label: '改需求',
-          testId: 'inbox-revise',
-          onClick: () => {
-            setReviseOpen(true)
-            onOpenTicket(ticket.identifier)
-          },
-          variant: 'ghost',
-          kind: 'secondary',
-        },
-      )
-    }
-    if (ticket.status !== 'done' && ticket.status !== 'canceled' && ticket.status !== 'blocked') {
-      items.push({
-        label: '标记受阻',
-        testId: 'ticket-block',
-        onClick: () => {
-          void (async () => {
-            const reason = await askReason(`将 ${ticket.identifier} 标为受阻？`, '标记受阻')
-            if (reason) void board.runAction(ticket, { kind: 'block', reason })
-          })()
-        },
-        variant: 'ghost',
-        kind: 'secondary',
-      })
-    }
-    if (ticket.status !== 'done' && ticket.status !== 'canceled') {
-      items.push(
-        {
-          label: '完成',
-          testId: 'ticket-done',
-          onClick: () => {
-            void (async () => {
-              const ok = await confirm({
-                title: `完成 ${ticket.identifier}？`,
-                body: '完成后不再参与自动调度。',
-                confirmText: '标记完成',
-                cancelText: '返回',
-              })
-              if (ok) void board.runAction(ticket, { kind: 'done' })
-            })()
-          },
-          variant: 'secondary',
-          kind: 'secondary',
-        },
-        {
-          label: '取消单据',
-          testId: 'ticket-cancel',
-          onClick: () => {
-            void (async () => {
-              const ok = await confirm({
-                title: `取消单据 ${ticket.identifier}？`,
-                body: '取消后单据进入终态，不再参与自动调度，也不能再改动。',
-                confirmText: '取消单据',
-                cancelText: '返回',
-                danger: true,
-              })
-              if (ok) void board.runAction(ticket, { kind: 'cancel' })
-            })()
-          },
-          variant: 'danger',
-          kind: 'destructive',
-        },
-      )
-    }
-    return items
-  }
+  };
 
-  const renderActions = (ticket: Ticket, layout: 'board' | 'full' | 'drawer' = 'full') => {
-    const busy = board.isPending(ticket.id)
-    const items = collectActions(ticket).filter((action) => layout !== 'drawer' || action.testId !== 'inbox-revise')
-    const moves = ticket.allowedMoves ?? []
+  const handleRejectWaiting = async (ticket: Ticket) => {
+    const reason = await askReason(
+      `补充意见给「${ticket.title}」`,
+      "发送并打回",
+      "告诉专家需要修改或补充什么，确认后会重新推进。",
+    );
+    if (reason) {
+      await board.runAction(ticket, { kind: "reject", reason });
+    }
+  };
+
+  const handleCancelTicket = async (ticket: Ticket) => {
+    if (ticket.status === "running") {
+      await handleRunningTargetAction(ticket, { kind: "cancel" });
+      return;
+    }
+    const ok = await confirm({
+      title: `取消任务「${ticket.title}」？`,
+      body: "取消后任务会归入「已完成」底部的已取消区，不再自动执行。",
+      confirmText: "确认取消",
+      cancelText: "返回",
+      danger: true,
+    });
+    if (ok) {
+      await board.runAction(ticket, { kind: "cancel" });
+    }
+  };
+
+  const handleBlockTicket = async (ticket: Ticket) => {
+    if (ticket.status === "running") {
+      await handleRunningTargetAction(ticket, { kind: "block", reason: "用户手动暂缓" });
+      return;
+    }
+    const reason = await askReason(`暂缓任务「${ticket.title}」`, "确认暂缓");
+    if (reason) {
+      await board.runAction(ticket, { kind: "block", reason });
+    }
+  };
+
+  const handleBatchListAction = async (
+    action: TicketBatchAction,
+    selectedList: Ticket[],
+  ): Promise<boolean> => {
+    if (selectedList.length === 0 || batchBusy) return false;
+    const actionLabel =
+      action === "queue" ? "加入排队" : action === "done" ? "标记完成" : "取消任务";
+
+    const runningTickets = selectedList.filter((t) => t.status === "running");
+    const nonRunning = selectedList.filter((t) => t.status !== "running");
+
+    const eligible = nonRunning.filter((t) => {
+      if (action === "queue") return t.status !== "ready";
+      if (action === "done") return t.status !== "done" && t.status !== "canceled";
+      return t.status !== "canceled" && t.status !== "done";
+    });
+    const nonRunningSkipped = nonRunning.length - eligible.length;
+
+    if (eligible.length === 0) {
+      toast(
+        runningTickets.length > 0
+          ? `所选 ${runningTickets.length} 条任务正在运行中，请先单独停止后再操作`
+          : `所选任务均无需${actionLabel}`,
+        "error",
+      );
+      return false;
+    }
+
+    if (runningTickets.length > 0) {
+      const ok = await confirm({
+        title: `批量${actionLabel}（将跳过 ${runningTickets.length} 条运行中任务）`,
+        body: `所选任务中有 ${runningTickets.length} 条正在运行中，批量操作将自动跳过以避免中断执行。确认对其余 ${eligible.length} 条任务执行「${actionLabel}」？`,
+        confirmText: `继续${actionLabel}`,
+        cancelText: "取消",
+        danger: action === "cancel",
+      });
+      if (!ok) return false;
+    } else if (action === "cancel") {
+      const ok = await confirm({
+        title: `批量取消 ${eligible.length} 条任务？`,
+        body: "取消后这些任务将不再自动执行，并归入已取消列表。",
+        confirmText: "确认取消",
+        cancelText: "返回",
+        danger: true,
+      });
+      if (!ok) return false;
+    }
+
+    setBatchBusy(true);
+    let succeeded = 0;
+    let failed = 0;
+    try {
+      for (const item of eligible) {
+        let ok = false;
+        if (action === "queue") {
+          const plan = planFourColumnTransition(item, "queued");
+          if (plan.kind === "approve_to_queue") {
+            ok = await board.runAction(item, { kind: "approve" }, { silent: true, skipReconcile: true });
+          } else if (plan.kind === "resume_to_queue") {
+            ok = await board.runAction(item, { kind: "ready" }, { silent: true, skipReconcile: true });
+          } else if (plan.kind === "reopen_to_queue") {
+            if (plan.toStageId !== null) {
+              const moved = await board.moveTicket(item, { toStageId: plan.toStageId });
+              ok = moved.ok;
+            }
+            if (!ok) {
+              ok = await board.runAction(item, { kind: "ready" }, { silent: true, skipReconcile: true });
+            }
+          }
+        } else if (action === "done") {
+          ok = await board.runAction(item, { kind: "done" }, { silent: true, skipReconcile: true });
+        } else {
+          ok = await board.runAction(item, { kind: "cancel" }, { silent: true, skipReconcile: true });
+        }
+        if (ok) succeeded += 1;
+        else failed += 1;
+      }
+      const totalSkipped = runningTickets.length + nonRunningSkipped;
+      const parts = [`已批量${actionLabel} ${succeeded} 条任务`];
+      if (totalSkipped > 0) {
+        parts.push(
+          runningTickets.length > 0
+            ? `跳过 ${totalSkipped} 条（含 ${runningTickets.length} 条运行中）`
+            : `跳过 ${totalSkipped} 条`,
+        );
+      }
+      if (failed > 0) parts.push(`失败 ${failed} 条`);
+      toast(parts.join("，"), failed > 0 && succeeded === 0 ? "error" : "success");
+      void board.reconcile();
+      return true;
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const renderCardActions = (ticket: Ticket, layout: "board" | "list" | "drawer" = "board") => {
+    const busy = board.isPending(ticket.id);
     const isPendingOne = (testId: string) =>
-      busy && pendingAction?.ticketId === ticket.id && pendingAction.testId === testId
-    const btn = (action: TicketAction) => (
-      <Button
-        key={action.testId}
-        type="button"
-        size="sm"
-        variant={action.variant}
-        loading={isPendingOne(action.testId)}
-        disabled={busy && !isPendingOne(action.testId)}
-        data-testid={action.testId}
-        aria-label={action.label}
-        onClick={() => {
-          setPendingAction({ ticketId: ticket.id, testId: action.testId })
-          action.onClick()
-        }}
-      >
-        {action.label}
-      </Button>
-    )
-    const MOVE_MENU_ID = 'ticket-move-menu'
-    const startMove = (toStageId: string | null) => {
-      setPendingAction({ ticketId: ticket.id, testId: MOVE_MENU_ID })
-      void runMove(ticket, toStageId)
-    }
-    const moveMenu = (trigger: ReactNode) =>
-      moves.length > 0 ? (
+      busy && pendingAction?.ticketId === ticket.id && pendingAction.testId === testId;
+
+    const triggerAction = (testId: string, fn: () => unknown) => {
+      setPendingAction({ ticketId: ticket.id, testId });
+      void fn();
+    };
+
+    const primaryBtn = (() => {
+      if (ticket.status === "backlog") {
+        return (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            data-testid="ticket-approve"
+            loading={isPendingOne("ticket-approve")}
+            disabled={busy && !isPendingOne("ticket-approve")}
+            onClick={() => triggerAction("ticket-approve", () => handleMoveColumn(ticket, "queued"))}
+            className={cn(
+              layout !== "drawer" && "h-7 px-2 text-caption [@media(hover:none)]:min-h-11",
+            )}
+          >
+            加入排队
+          </Button>
+        );
+      }
+      if (ticket.status === "blocked") {
+        return (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            data-testid="ticket-resume"
+            loading={isPendingOne("ticket-resume")}
+            disabled={busy && !isPendingOne("ticket-resume")}
+            onClick={() => triggerAction("ticket-resume", () => handleMoveColumn(ticket, "queued"))}
+            className={cn(
+              layout !== "drawer" && "h-7 px-2 text-caption [@media(hover:none)]:min-h-11",
+            )}
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+            恢复执行
+          </Button>
+        );
+      }
+      if (ticket.status === "ready") {
+        return (
+          <Button
+            type="button"
+            size="sm"
+            variant={layout === "drawer" ? "primary" : "ghost"}
+            data-testid="ticket-start-now"
+            loading={isPendingOne("ticket-start-now")}
+            disabled={busy && !isPendingOne("ticket-start-now")}
+            onClick={() =>
+              triggerAction("ticket-start-now", () => handleMoveColumn(ticket, "running"))
+            }
+            className={cn(
+              layout === "board" &&
+                "h-7 px-2 text-caption text-muted opacity-100 transition-opacity hover:text-accent sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 [@media(hover:none)]:min-h-11 [@media(hover:none)]:opacity-100",
+              layout === "list" &&
+                "h-7 px-2 text-caption text-muted opacity-85 transition-opacity hover:text-accent group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:min-h-11 [@media(hover:none)]:opacity-100",
+            )}
+          >
+            <Play size={11} aria-hidden="true" />
+            立即开始
+          </Button>
+        );
+      }
+      if (ticket.status === "waiting_human") {
+        const approvePos = resolveWaitingApprovePosition(ticket, boardStages);
+        const isLastStage = approvePos === "last";
+        return (
+          <Button
+            type="button"
+            size="sm"
+            variant="primary"
+            data-testid="inbox-approve"
+            loading={isPendingOne("inbox-approve")}
+            disabled={busy && !isPendingOne("inbox-approve")}
+            onClick={() =>
+              triggerAction("inbox-approve", () =>
+                board.runAction(ticket, {
+                  kind: "approve",
+                  close: approvePos !== "middle",
+                  optimistic: approvePos !== "unknown",
+                }),
+              )
+            }
+            className={cn(
+              layout !== "drawer" && "h-7 px-2.5 text-caption [@media(hover:none)]:min-h-11",
+            )}
+          >
+            <Check size={12} aria-hidden="true" />
+            {isLastStage ? "确认并完成" : "确认通过"}
+          </Button>
+        );
+      }
+      if (ticket.status === "running") {
+        if (layout === "drawer") return null;
+        return (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid="ticket-stop-run"
+            loading={isPendingOne("ticket-stop-run")}
+            disabled={busy && !isPendingOne("ticket-stop-run")}
+            onClick={() =>
+              triggerAction("ticket-stop-run", () =>
+                handleRunningTargetAction(ticket, { kind: "stop_only" }),
+              )
+            }
+            className={cn(
+              layout === "board" &&
+                "h-7 px-2 text-caption text-danger/85 transition-colors hover:bg-danger-soft hover:text-danger [@media(hover:none)]:min-h-11",
+              layout === "list" &&
+                "h-7 px-2 text-caption text-danger/85 opacity-85 transition-opacity hover:bg-danger-soft hover:text-danger group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:min-h-11 [@media(hover:none)]:opacity-100",
+            )}
+          >
+            <Square size={11} aria-hidden="true" />
+            停止执行
+          </Button>
+        );
+      }
+      return null;
+    })();
+
+    const isTerminal = ticket.status === "done" || ticket.status === "canceled";
+
+    return (
+      <div className="flex shrink-0 items-center gap-1">
+        {primaryBtn}
+        {layout === "drawer" && ticket.status === "waiting_human" && (
+          <Button
+            type="button"
+            size="sm"
+            variant="danger"
+            data-testid="inbox-reject"
+            loading={isPendingOne("inbox-reject")}
+            disabled={busy && !isPendingOne("inbox-reject")}
+            onClick={() => triggerAction("inbox-reject", () => handleRejectWaiting(ticket))}
+          >
+            打回修改
+          </Button>
+        )}
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-          <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-            <DropdownMenuLabel>移动到…</DropdownMenuLabel>
-            {moves.map((m) => (
-              <DropdownMenuItem
-                key={`${m.action}:${dropIdForMove(m.toStageId)}`}
-                data-testid="ticket-move-option"
-                disabled={busy}
-                onSelect={() => startMove(m.toStageId)}
-              >
-                {moveOptionLabel(m, stageNameById)}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null
-    if (layout === 'full') {
-      // 详情抽屉:所有动作平铺成带文字的按钮(移动端也一样,不再折叠成一个无标签的「···」,审计 T-06);
-      // 「移动到…」单独做成带文字的按钮。
-      if (!items.length && !moves.length) return null
-      return (
-        <div className="flex flex-wrap gap-1" data-testid="ticket-actions-full">
-          {items.map(btn)}
-          {moveMenu(
-            <Button
+          <DropdownMenuTrigger asChild>
+            <IconButton
               type="button"
               size="sm"
-              variant="secondary"
-              data-testid={MOVE_MENU_ID}
-              loading={isPendingOne(MOVE_MENU_ID)}
-              disabled={busy && !isPendingOne(MOVE_MENU_ID)}
+              shape="square"
+              variant="ghost"
+              aria-label={layout === "drawer" ? "更多任务操作" : "更多操作"}
+              data-testid="ticket-more-actions"
+              aria-busy={busy || undefined}
+              disabled={busy}
+              className="size-7 text-faint hover:text-fg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
             >
-              <ArrowRightLeft size={14} />
-              移动到…
-            </Button>,
-          )}
-        </div>
-      )
-    }
-    const primary = items.find((a) => a.kind === 'primary')
-    const menuItems = items.filter((a) => a !== primary)
-    const showMenu = menuItems.length > 0 || moves.length > 0
-    if (!primary && !showMenu) return null
-    return (
-      <div className="flex shrink-0 items-center gap-0.5">
-        {primary ? btn(primary) : null}
-        {showMenu && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <IconButton
-                type="button"
-                size="sm"
-                shape="square"
-                variant="ghost"
-                aria-label={layout === 'drawer' ? '更多任务操作' : '更多操作'}
-                data-testid="ticket-more-actions"
-                aria-busy={busy || undefined}
+              <MoreHorizontal size={14} />
+            </IconButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+            {ticket.status === "backlog" && (
+              <DropdownMenuItem
+                data-testid="ticket-menu-start"
                 disabled={busy}
+                onSelect={() =>
+                  triggerAction("ticket-menu-start", () => handleMoveColumn(ticket, "running"))
+                }
               >
-                <MoreHorizontal size={14} />
-              </IconButton>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-              {moves.length > 0 && (
-                <>
-                  <DropdownMenuLabel>移动到…</DropdownMenuLabel>
-                  {moves.map((m) => (
-                    <DropdownMenuItem
-                      key={`${m.action}:${dropIdForMove(m.toStageId)}`}
-                      data-testid="ticket-move-option"
-                      disabled={busy}
-                      onSelect={() => startMove(m.toStageId)}
-                    >
-                      {moveOptionLabel(m, stageNameById)}
-                    </DropdownMenuItem>
-                  ))}
-                  {menuItems.length > 0 && <DropdownMenuSeparator />}
-                </>
-              )}
-              {menuItems.map((action) => (
+                立即开始
+              </DropdownMenuItem>
+            )}
+            {ticket.status === "waiting_human" && layout !== "drawer" && (
+              <DropdownMenuItem
+                data-testid="inbox-reject"
+                disabled={busy}
+                onSelect={() => triggerAction("inbox-reject", () => handleRejectWaiting(ticket))}
+              >
+                打回并补充意见
+              </DropdownMenuItem>
+            )}
+            {!isTerminal && ticket.status !== "backlog" && (
+              <DropdownMenuItem
+                data-testid="ticket-menu-todo"
+                disabled={busy}
+                onSelect={() =>
+                  triggerAction("ticket-menu-todo", () => handleMoveColumn(ticket, "todo"))
+                }
+              >
+                移回待开始
+              </DropdownMenuItem>
+            )}
+            {!isTerminal && (
+              <DropdownMenuItem
+                data-testid="ticket-done"
+                disabled={busy}
+                onSelect={() => triggerAction("ticket-done", () => handleMoveColumn(ticket, "done"))}
+              >
+                标记完成
+              </DropdownMenuItem>
+            )}
+            {!isTerminal && ticket.status !== "blocked" && (
+              <DropdownMenuItem
+                data-testid="ticket-block"
+                disabled={busy}
+                onSelect={() => triggerAction("ticket-block", () => handleBlockTicket(ticket))}
+              >
+                暂缓执行
+              </DropdownMenuItem>
+            )}
+            {isTerminal && (
+              <DropdownMenuItem
+                data-testid="ticket-reopen"
+                disabled={busy}
+                onSelect={() =>
+                  triggerAction("ticket-reopen", () => handleMoveColumn(ticket, "queued"))
+                }
+              >
+                重新打开
+              </DropdownMenuItem>
+            )}
+            {!isTerminal && (
+              <>
+                <DropdownMenuSeparator />
                 <DropdownMenuItem
-                  key={action.testId}
-                  data-testid={action.testId}
-                  destructive={action.variant === 'danger'}
+                  data-testid="ticket-cancel"
+                  destructive
                   disabled={busy}
-                  onSelect={() => {
-                    setPendingAction({ ticketId: ticket.id, testId: action.testId })
-                    action.onClick()
-                  }}
+                  onSelect={() => triggerAction("ticket-cancel", () => handleCancelTicket(ticket))}
                 >
-                  {action.label}
+                  取消任务
                 </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
-    )
-  }
+    );
+  };
 
   const submitCreate = async () => {
-    if (board.createBusy) return
-    const title = draftTitle.trim()
+    if (board.createBusy) return;
+    const title = draftTitle.trim();
     if (!title) {
-      toast('请填写标题', 'error')
-      return
+      toast("请填写任务名称", "error");
+      return;
     }
     if (!board.projectId) {
-      toast('请先选择项目', 'error')
-      return
+      toast("请先创建一个工作项目", "error");
+      return;
     }
     const created = await board.createTicket({
       projectId: board.projectId,
-      type: draftType,
+      type: "feature",
       title,
       body: draftBody.trim() || undefined,
-      source: 'manual',
-      ...(draftReady ? { status: 'ready' as const } : {}),
-    })
+      priority: draftPriority,
+      source: "manual",
+      ...(draftQueueImmediately ? { status: "ready" as const } : {}),
+    });
     if (created) {
-      setDraftTitle('')
-      setDraftBody('')
-      setDraftReady(false)
-      setCreating(false)
-      onOpenTicket(created.identifier)
+      setDraftTitle("");
+      setDraftBody("");
+      setDraftPriority("P2");
+      setDraftQueueImmediately(false);
+      setCreating(false);
     }
-  }
-
-  const switchTicketType = (type: TicketType) => {
-    void board.selectTicketType(type)
-    onTicketTypeChange?.(type)
-  }
-
-  const shownType = board.board?.ticketType || board.ticketType || ''
-  // 旧的 inbox / backlog 深链早已被 useAppRoute 归一到列表,这里同样只认 board / list(审计 T-20)。
-  const taskView = view === 'board' || view === 'list' || view === 'inbox' || view === 'backlog'
-  const effectiveTaskView: 'board' | 'list' = view === 'board' ? 'board' : 'list'
-  const sectionView = taskView ? 'tasks' : view
-
-  const switchSection = (next: string) => {
-    onViewChange(next === 'tasks' ? lastTaskView : (next as BoardViewParam))
-  }
-
-  const toggleTaskView = () => {
-    onViewChange(effectiveTaskView === 'board' ? 'list' : 'board')
-  }
+  };
 
   const openCreate = () => {
     if (!board.projectId) {
-      toast('请先选择项目', 'error')
-      return
+      setProjectMode("create");
+      return;
     }
-    setCreating(true)
-  }
+    setCreating(true);
+  };
 
-  const nextStepControl = (
-    <SegmentedControl
-      aria-label="下一步"
-      size="sm"
-      className="self-start"
-      value={draftReady ? 'ready' : 'backlog'}
-      onValueChange={(v) => setDraftReady(v === 'ready')}
-      options={[
-        { value: 'backlog', label: '先放积压' },
-        { value: 'ready', label: '直接开工' },
-      ]}
-    />
-  )
+  // 分区路由：scheduled → 定时任务，events → 事件触发任务，cost/weekly → 深链兼容视图，其余 → 任务看板
+  const isLegacyReportView = view === "cost" || view === "weekly";
+  const topSection: TopSection =
+    view === "scheduled" ? "scheduled" : view === "events" ? "events" : "tasks";
+  const effectiveTaskView: "board" | "list" = view === "list" ? "list" : "board";
 
-  const renderCreateForm = (mobile: boolean) => (
-    <div
-      data-testid="ticket-create-form"
-      className={
-        mobile
-          ? 'flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4'
-          : 'oc-surface-card mx-4 mt-3 mb-2 flex flex-col gap-3.5 rounded-xl p-4'
-      }
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-2.5">
-          <span className="oc-icon-badge oc-icon-badge-accent mt-0.5 size-8 rounded-lg" aria-hidden>
-            <Plus size={15} />
-          </span>
-          <div className="min-w-0">
-            <h2
-              className={
-                mobile
-                  ? 'text-title font-semibold tracking-tight text-fg'
-                  : 'text-section font-semibold tracking-tight text-fg'
-              }
-            >
-              新建单据
-            </h2>
-            <p className="mt-0.5 text-caption text-muted">
-              先记入积压最稳妥；确定要马上处理时再选直接开工。
-            </p>
-          </div>
-        </div>
-        {!mobile && (
-          <IconButton
-            type="button"
-            size="sm"
-            shape="square"
-            aria-label="关闭新建表单"
-            onClick={() => setCreating(false)}
-          >
-            <X size={16} />
-          </IconButton>
-        )}
-      </div>
-      <div className={mobile ? 'flex flex-col gap-3' : 'flex flex-wrap items-end gap-3'}>
-        <Field label="类型" className={mobile ? undefined : 'w-32'}>
-          <Select
-            aria-label="单据类型"
-            inputSize="sm"
-            value={draftType}
-            onValueChange={(v) => setDraftType(v as TicketType)}
-            options={TICKET_TYPES.map((t) => ({ value: t, label: TICKET_TYPE_LABEL[t] }))}
-          />
-        </Field>
-        <Field label="标题" required className={mobile ? undefined : 'min-w-[12rem] flex-1'}>
-          <Input
-            aria-label="单据标题"
-            inputSize="sm"
-            placeholder="一句话说明要解决什么"
-            value={draftTitle}
-            onChange={(e) => setDraftTitle(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !board.createBusy) void submitCreate()
-            }}
-          />
-        </Field>
-      </div>
-      <Field label="正文" hint="支持 Markdown：复现步骤、验收标准、范围内外">
-        <textarea
-          aria-label="单据正文"
-          data-testid="ticket-create-body"
-          placeholder="复现步骤 / 验收标准 / 范围内外"
-          className={
-            mobile
-              ? 'oc-field-control min-h-28 w-full rounded-lg border border-border-control bg-surface px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-ring'
-              : 'oc-field-control min-h-20 w-full rounded-lg border border-border-control bg-surface px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-sm'
-          }
-          value={draftBody}
-          onChange={(e) => setDraftBody(e.target.value)}
-        />
-      </Field>
-      <div className="oc-surface-recessed flex flex-col gap-2 rounded-xl p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-meta font-medium text-fg">下一步</span>
-          {nextStepControl}
-        </div>
-        <p className="text-caption text-muted">
-          积压里的单 AI 不会处理；直接开工会进入流水线第一站。
-        </p>
-      </div>
-      <div className={mobile ? 'mt-auto flex gap-2' : 'flex items-center gap-2 border-t border-border/60 pt-3'}>
-        <Button
-          type="button"
-          size="sm"
-          variant="primary"
-          aria-label="创建"
-          data-testid="ticket-create-submit"
-          className={mobile ? 'flex-1' : undefined}
-          loading={board.createBusy}
-          disabled={board.createBusy}
-          onClick={() => void submitCreate()}
-        >
-          {board.createBusy ? '创建中…' : '创建单据'}
-        </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={() => setCreating(false)}>
-          {mobile ? '关闭' : '收起'}
-        </Button>
-      </div>
-    </div>
-  )
+  const switchTopSection = (next: string) => {
+    if (next === "scheduled") {
+      onViewChange("scheduled");
+    } else if (next === "events") {
+      onViewChange("events");
+    } else {
+      onViewChange(lastTaskView);
+    }
+  };
 
-  const configMenu = (
-    <DropdownMenu>
+  const toggleTaskLayout = () => {
+    onViewChange(effectiveTaskView === "board" ? "list" : "board");
+  };
+
+  const moreMenu = (
+    <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <Button
+        <IconButton
           type="button"
           size="sm"
-          variant="secondary"
+          shape="square"
           data-testid="taskboard-config-menu"
-          aria-label="配置"
-          className="shrink-0"
+          aria-label="更多选项"
+          title="更多"
+          className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
         >
-          <Settings2 size={15} />
-          配置
-        </Button>
+          <MoreHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
+        </IconButton>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {currentProject ? (
-          <DropdownMenuItem data-testid="project-edit-open" onSelect={() => setProjectMode('edit')}>
-            <FolderCog size={14} />
-            管理项目
-          </DropdownMenuItem>
-        ) : null}
-        <DropdownMenuItem data-testid="project-create-open" onSelect={() => setProjectMode('create')}>
-          <FolderPlus size={14} />
-          新建工作项目
+      <DropdownMenuContent align="end" className="min-w-[12.5rem]">
+        <DropdownMenuItem
+          data-testid="taskboard-layout-toggle"
+          onSelect={toggleTaskLayout}
+        >
+          {effectiveTaskView === "board" ? (
+            <>
+              <List size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>切换为列表视图</span>
+            </>
+          ) : (
+            <>
+              <Kanban size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>切换为看板视图</span>
+            </>
+          )}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
+        {currentProject ? (
+          <DropdownMenuItem
+            data-testid="project-edit-open"
+            onSelect={() => setProjectMode("edit")}
+          >
+            <FolderCog size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>项目管理</span>
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuItem
-          data-testid="stage-settings-open"
+          data-testid="project-create-open"
+          onSelect={() => setProjectMode("create")}
+        >
+          <FolderPlus size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>新建项目</span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>高级设置</DropdownMenuLabel>
+        <DropdownMenuItem
+          data-testid="taskboard-stage-settings-open"
           disabled={!board.projectId}
           onSelect={() => setStageSettingsOpen(true)}
         >
-          <Workflow size={14} />
-          流水线配置
+          <Workflow size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>执行阶段</span>
         </DropdownMenuItem>
-        <DropdownMenuItem data-testid="template-library-open" onSelect={() => setTemplatesOpen(true)}>
-          <Library size={14} />
-          流水线模板
+        <DropdownMenuItem
+          data-testid="taskboard-board-settings-open"
+          onSelect={() => setBoardSettingsOpen(true)}
+        >
+          <ShieldAlert size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>护栏与限额</span>
         </DropdownMenuItem>
-        <DropdownMenuItem data-testid="board-settings-open" onSelect={() => setGuardrailsOpen(true)}>
-          <Settings size={14} />
-          护栏设置
+        <DropdownMenuItem
+          data-testid="taskboard-template-library-open"
+          disabled={!board.projectId}
+          onSelect={() => setTemplateLibraryOpen(true)}
+        >
+          <Library size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>模板库</span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>统计与周报</DropdownMenuLabel>
+        <DropdownMenuItem
+          data-testid="taskboard-cost-stats-open"
+          onSelect={() => onViewChange("cost")}
+        >
+          <BarChart3 size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>费用统计</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          data-testid="taskboard-weekly-report-open"
+          onSelect={() => onViewChange("weekly")}
+        >
+          <CalendarRange size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>每周汇总</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-  )
+  );
 
-  const panelId = `taskboard-section-panel-${sectionView}`
-
-  const renderTaskContent = () => {
-    if (board.loading && !board.tickets) {
+  const renderTaskBoardContent = () => {
+    if (!bootstrapReady || (board.loading && !board.tickets)) {
       return (
-        <div className="px-4">
-          <ListSkeleton rows={6} variant={effectiveTaskView === 'board' ? 'card' : 'row'} />
+        <div className="px-4 sm:px-6">
+          <ListSkeleton rows={6} variant={effectiveTaskView === "board" ? "card" : "row"} />
         </div>
-      )
+      );
+    }
+    if (bootstrapError) {
+      return (
+        <EmptyState
+          icon={Kanban}
+          title="我的任务加载失败"
+          hint={bootstrapError}
+          action={
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setBootstrapReloadTick((n) => n + 1)}
+            >
+              重试
+            </Button>
+          }
+        />
+      );
     }
     if (board.error) {
       return (
         <EmptyState
           icon={Kanban}
-          title="任务面板加载失败"
+          title="我的任务加载失败"
           hint={board.error}
           action={
             <Button type="button" variant="secondary" onClick={() => void board.refresh()}>
@@ -783,74 +1037,47 @@ export function TaskboardView({
             </Button>
           }
         />
-      )
+      );
     }
-    if (!lockedProjectId) {
+    if (activeBoardProjectId && !board.projectId && board.loading) {
+      return (
+        <div className="px-4 sm:px-6">
+          <ListSkeleton rows={6} variant={effectiveTaskView === "board" ? "card" : "row"} />
+        </div>
+      );
+    }
+    if (!activeBoardProjectId || !board.projectId) {
       return (
         <EmptyState
           icon={Kanban}
-          title={'blocked' in workQuery ? workQuery.blocked : UNBOUND_BOARD_COPY}
-          hint={
-            projectScope.scope.kind === 'all'
-              ? '任务看板按工作项目组织。请在上方选择一个具体的工作项目。'
-              : projectScope.scope.kind === 'chat'
-                ? '当前会话项目还没有绑定看板。请在上方选择一个已绑定的工作项目。'
-                : '任务看板按工作项目组织。请在上方选择一个具体的工作项目，或先把当前会话归入某个项目。'
-          }
+          title="还没有工作项目"
+          hint="创建一个工作项目后，就可以把待办任务交给专家排队处理。"
           action={
-            projectScope.scope.kind === 'all' ? (
-              <Button
-                type="button"
-                onClick={() => {
-                  const el = document.getElementById('taskboard-project-scope')
-                  el?.scrollIntoView({ block: 'nearest' })
-                  el?.focus()
-                }}
-              >
-                选择工作项目
-              </Button>
-            ) : projectScope.scope.kind === 'chat' && onOpenProjectSettings && projectScope.scope.chatProject ? (
-              <Button
-                type="button"
-                onClick={() => onOpenProjectSettings(projectScope.scope.chatProject!.id)}
-              >
-                去项目设置绑定
-              </Button>
-            ) : undefined
-          }
-        />
-      )
-    }
-    if (!board.projectId || (lockedProjectId && board.projectId !== lockedProjectId && !board.board)) {
-      return (
-        <EmptyState
-          icon={Kanban}
-          title="还没有项目"
-          hint="新建一个项目后即可开始建单。创建时会自动带上四条默认流水线。"
-          action={
-            <Button type="button" data-testid="board-empty-create-project" onClick={() => setProjectMode('create')}>
-              <FolderPlus size={14} />
-              新建工作项目
+            <Button
+              type="button"
+              variant="primary"
+              data-testid="board-empty-create-project"
+              onClick={() => setProjectMode("create")}
+            >
+              <FolderPlus size={14} aria-hidden="true" />
+              新建项目
             </Button>
           }
         />
-      )
+      );
     }
-    if (effectiveTaskView === 'board') {
+    if (effectiveTaskView === "board") {
       return (
         <BoardColumns
-          columns={board.board?.columns ?? []}
-          backlogTickets={board.board?.backlog?.tickets ?? []}
-          inboxTickets={board.board?.inbox ?? []}
-          ticketTypeLabel={shownType ? TICKET_TYPE_LABEL[shownType] : undefined}
+          tickets={filteredBoardTickets}
+          searchQuery={boardSearch}
+          onClearSearch={() => setBoardSearch("")}
           onOpenTicket={openTicket}
-          renderActions={(ticket) => renderActions(ticket, 'board')}
-          onMove={(ticket, toStageId) => void runMove(ticket, toStageId)}
+          renderActions={(ticket) => renderCardActions(ticket, "board")}
+          onMoveColumn={(ticket, col) => void handleMoveColumn(ticket, col)}
           onCreateTicket={openCreate}
-          onOpenStageSettings={() => setStageSettingsOpen(true)}
-          onOpenTemplates={() => setTemplatesOpen(true)}
         />
-      )
+      );
     }
     return (
       <TicketListView
@@ -860,14 +1087,29 @@ export function TaskboardView({
         agents={board.agents}
         onQueryChange={(q) => void board.applyListQuery(q)}
         onOpenTicket={openTicket}
-        renderActions={(ticket) => renderActions(ticket, 'board')}
+        renderActions={(ticket) => renderCardActions(ticket, "list")}
         total={board.listTotal}
         onLoadMore={() => void board.loadMoreTickets()}
         loadingMore={board.listLoadingMore}
         onCreateTicket={openCreate}
+        onBatchAction={handleBatchListAction}
+        batchBusy={batchBusy}
       />
-    )
-  }
+    );
+  };
+
+  const createButtonDisabled =
+    !bootstrapReady ||
+    Boolean(bootstrapError) ||
+    (Boolean(activeBoardProjectId) && !board.projectId);
+
+  const handleSelectProject = useCallback((nextId: string) => {
+    setBoardSearch("");
+    setActiveBoardProjectId(nextId || null);
+    if (nextId) writeLastProjectId(nextId);
+  }, []);
+
+  const panelId = `taskboard-section-panel-${topSection}`;
 
   return (
     <div data-testid="taskboard-root" className="flex h-full min-h-0 flex-col bg-bg">
@@ -878,203 +1120,504 @@ export function TaskboardView({
         sessionUnreadCount={sessionUnreadCount}
         updateAvailable={updateAvailable}
         onReloadForUpdate={onReloadForUpdate}
-        className="oc-surface-glass border-x-0 border-t-0"
-        contentClassName="flex-wrap gap-2 px-3 py-2 md:flex-nowrap md:px-4"
+        contentClassName="gap-x-3"
       >
-        <div className="order-1 flex min-w-0 items-center gap-2.5">
-          <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg" aria-hidden>
-            <AtelierIcon name="tasks" size={15} />
-          </span>
-          <h1 className="truncate text-title font-semibold tracking-tight text-fg">任务面板</h1>
+        <div className="flex min-w-0 items-center gap-2">
+          <h1 className="truncate text-title font-semibold tracking-tight text-fg">我的任务</h1>
         </div>
+
         <div
           data-testid="taskboard-responsive-toolbar"
-          className="order-3 flex w-full min-w-0 items-center gap-2 md:order-2 md:ml-auto md:w-auto"
+          className="ml-auto flex min-w-0 items-center gap-1.5 sm:gap-2"
         >
-          <ProjectScopeSelect
-            id="taskboard-project-scope"
-            variant="work"
-            className="min-w-0 flex-1 md:w-56 md:max-w-[16rem] md:flex-none"
-          />
-          {/* 移动端:四个配置入口收进一个菜单,不再是四个带 10px 标签的图标(审计 T-10)。
-              面板组件只挂一份:桌面显示它们自带的按钮,移动端隐藏按钮、由菜单受控打开
-              (Sheet 走 Portal,父级 display:none 不影响)。 */}
-          {!desktop && configMenu}
-          <div className={desktop ? 'flex shrink-0 items-center gap-1.5' : 'hidden'}>
-            <ProjectSettings
-              auth={auth}
-              agents={board.agents}
-              current={currentProject}
-              mode={projectMode}
-              onModeChange={setProjectMode}
-              hideTrigger={!desktop}
-              onCreate={async (input) => {
-                const created = await board.createProject(input)
-                if (created) {
-                  await projectScope.refreshWorkProjects()
-                  projectScope.setToken(created.id)
+          {topSection === "tasks" && activeProjects.length >= 2 && (
+            <span className="oc-inline-select flex min-w-0 max-w-[9.5rem] items-center gap-1 sm:max-w-[14rem] md:max-w-[16rem]">
+              <FolderKanban
+                size={14}
+                strokeWidth={1.75}
+                aria-hidden="true"
+                className="shrink-0 text-faint"
+              />
+              <Select
+                id="taskboard-project-select"
+                data-testid="taskboard-project-select"
+                aria-label="切换项目"
+                title={
+                  currentProject?.name
+                    ? `${currentProject.name} (${currentProject.key})`
+                    : currentProject?.key
                 }
-                return created
-              }}
-              onPatch={async (id, input) => {
-                const updated = await board.patchProject(id, input)
-                if (updated) await projectScope.refreshWorkProjects()
-                return updated
-              }}
-              onArchive={async (id) => {
-                const archived = await board.archiveProject(id)
-                if (archived) await projectScope.refreshWorkProjects()
-                return archived
-              }}
-              onUnarchive={async (id) => {
-                const restored = await board.unarchiveProject(id)
-                if (restored) await projectScope.refreshWorkProjects()
-                return Boolean(restored)
-              }}
-            />
-            <StageSettings
-              auth={auth}
-              projectId={board.projectId}
-              onChanged={() => void board.reconcile()}
-              open={stageSettingsOpen}
-              onOpenChange={setStageSettingsOpen}
-              hideTrigger={!desktop}
-            />
-            <TemplateLibrary
-              auth={auth}
-              agents={board.agents}
-              projectId={board.projectId}
-              onChanged={() => void board.reconcile()}
-              open={templatesOpen}
-              onOpenChange={setTemplatesOpen}
-              hideTrigger={!desktop}
-            />
-            <BoardSettingsPanel
-              auth={auth}
-              open={guardrailsOpen}
-              onOpenChange={setGuardrailsOpen}
-              hideTrigger={!desktop}
-            />
-          </div>
+                variant="ghost"
+                inputSize="sm"
+                value={activeBoardProjectId ?? ""}
+                onValueChange={handleSelectProject}
+                options={activeProjects.map((p) => {
+                  const baseLabel = p.name || p.key;
+                  const duplicated =
+                    Boolean(p.name) &&
+                    activeProjects.some((other) => other.id !== p.id && other.name === p.name);
+                  return {
+                    value: p.id,
+                    label: duplicated ? `${baseLabel} (${p.key})` : baseLabel,
+                  };
+                })}
+                className="w-auto min-w-0 max-w-full"
+              />
+            </span>
+          )}
+
+          {topSection === "tasks" && !isLegacyReportView && (
+            <>
+              {effectiveTaskView === "board" && board.projectId && (
+                <div className="relative hidden w-44 md:block xl:w-52">
+                  <Search
+                    size={14}
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"
+                  />
+                  <input
+                    type="search"
+                    value={boardSearch}
+                    onChange={(e) => setBoardSearch(e.target.value)}
+                    placeholder="搜索任务"
+                    aria-label="搜索任务"
+                    data-testid="taskboard-search-input"
+                    className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-7 text-body text-fg outline-none placeholder:text-fg/40 focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20"
+                  />
+                  {boardSearch && (
+                    <button
+                      type="button"
+                      aria-label="清空搜索"
+                      onClick={() => setBoardSearch("")}
+                      className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-faint hover:bg-hover hover:text-fg"
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <Button
+                type="button"
+                size="sm"
+                variant="accent"
+                className="shrink-0 [@media(hover:none)]:min-h-11"
+                data-testid="ticket-create-toggle"
+                disabled={createButtonDisabled}
+                title={
+                  !board.projectId && !createButtonDisabled
+                    ? "当前还没有工作项目，点击将先创建工作项目"
+                    : undefined
+                }
+                aria-expanded={creating}
+                onClick={openCreate}
+              >
+                <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                <span>新建任务</span>
+              </Button>
+
+              {moreMenu}
+            </>
+          )}
+
+          {topSection === "scheduled" && (
+            <Button
+              type="button"
+              size="sm"
+              variant="accent"
+              className="shrink-0 [@media(hover:none)]:min-h-11"
+              data-testid="scheduled-create-toggle"
+              onClick={() => setScheduledCreateNonce((n) => n + 1)}
+            >
+              <Plus size={14} strokeWidth={2} aria-hidden="true" />
+              <span>新建定时任务</span>
+            </Button>
+          )}
+
+          {topSection === "events" && (
+            <Button
+              type="button"
+              size="sm"
+              variant="accent"
+              className="shrink-0 [@media(hover:none)]:min-h-11"
+              data-testid="events-create-toggle"
+              onClick={() => setEventsCreateNonce((n) => n + 1)}
+            >
+              <Plus size={14} strokeWidth={2} aria-hidden="true" />
+              <span>新建触发任务</span>
+            </Button>
+          )}
+
+          {onOpenHelp && (
+            <Tooltip content="怎么用" side="bottom">
+              <IconButton
+                size="sm"
+                shape="square"
+                aria-label="怎么用"
+                onClick={() =>
+                  onOpenHelp(
+                    view === "scheduled" || view === "events"
+                      ? PRODUCT_CAPABILITIES.schedules.id
+                      : PRODUCT_CAPABILITIES.taskboard.id,
+                  )
+                }
+                className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg [@media(hover:none)]:size-11"
+              >
+                <CircleHelp size={16} strokeWidth={1.65} aria-hidden="true" />
+              </IconButton>
+            </Tooltip>
+          )}
         </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="primary"
-          className="order-2 ml-auto shrink-0 md:order-3 md:ml-0"
-          data-testid="ticket-create-toggle"
-          disabled={!board.projectId}
-          aria-expanded={creating}
-          onClick={() => setCreating((v) => !v)}
-        >
-          <Plus size={14} />
-          新建单据
-        </Button>
       </WorkspaceShellHeader>
 
-      <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-surface/40 px-4 py-2">
-        <Tabs
-          value={sectionView}
-          onValueChange={switchSection}
-          layout="scroll"
-          idBase="taskboard-section"
-          mountedPanels={[sectionView]}
-          aria-label="任务面板功能"
-          items={[
-            { value: 'tasks', label: '任务' },
-            { value: 'cost', label: '成本' },
-            { value: 'weekly', label: '周报' },
-          ]}
-        />
-        {taskView && (
-          <div className="ml-auto flex items-center gap-2">
-            <button
-              type="button"
-              data-testid="taskboard-layout-toggle"
-              aria-label={effectiveTaskView === 'board' ? '切换到列表展示' : '切换到看板展示'}
-              title={effectiveTaskView === 'board' ? '切换到列表展示' : '切换到看板展示'}
-              onClick={toggleTaskView}
-              className="oc-surface-recessed oc-btn-tactile inline-flex shrink-0 items-center gap-0.5 rounded-full p-0.5 text-caption font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11"
-            >
-              <span
-                aria-hidden
-                className={
-                  effectiveTaskView === 'board'
-                    ? 'oc-segmented-thumb inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-fg'
-                    : 'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-muted'
-                }
+      {/* 顶层 3 分区导航：任务看板 / 定时任务 / 事件触发任务 */}
+      {isLegacyReportView ? (
+        <div className="flex items-center gap-2 border-b border-border/75 px-4 py-2 sm:px-6">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid="taskboard-report-back"
+            onClick={() => onViewChange(lastTaskView)}
+            className="gap-1.5 text-muted hover:text-fg"
+          >
+            <ArrowLeft size={14} aria-hidden="true" />
+            返回我的任务
+          </Button>
+          <span className="text-section font-semibold text-fg">
+            {view === "cost" ? "费用统计" : "每周汇总"}
+          </span>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b border-border/75 px-4 pt-2 sm:px-6">
+          <Tabs
+            variant="underline"
+            size="md"
+            bordered={false}
+            value={topSection}
+            onValueChange={switchTopSection}
+            layout="scroll"
+            idBase="taskboard-section"
+            mountedPanels={[topSection]}
+            aria-label="我的任务分区"
+            items={[
+              {
+                value: "tasks",
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Kanban size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span>任务看板</span>
+                    {activeBoardCount > 0 && (
+                      <span className="rounded-full bg-hover px-1.5 py-0.5 text-caption font-medium tabular-nums text-muted">
+                        {activeBoardCount}
+                      </span>
+                    )}
+                  </span>
+                ),
+              },
+              {
+                value: "scheduled",
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Clock size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span>定时任务</span>
+                    {scheduledActiveCount > 0 && (
+                      <span className="rounded-full bg-hover px-1.5 py-0.5 text-caption font-medium tabular-nums text-muted">
+                        {scheduledActiveCount}
+                      </span>
+                    )}
+                  </span>
+                ),
+              },
+              {
+                value: "events",
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Zap size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span>事件触发任务</span>
+                    {eventsActiveCount > 0 && (
+                      <span className="rounded-full bg-hover px-1.5 py-0.5 text-caption font-medium tabular-nums text-muted">
+                        {eventsActiveCount}
+                      </span>
+                    )}
+                  </span>
+                ),
+              },
+            ]}
+          />
+        </div>
+      )}
+
+      {/* 移动端看板搜索栏（<md 展示） */}
+      {topSection === "tasks" && !isLegacyReportView && effectiveTaskView === "board" && board.projectId && (
+        <div className="px-4 pt-2.5 md:hidden">
+          <div className="relative w-full">
+            <Search
+              size={14}
+              strokeWidth={1.75}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint"
+            />
+            <input
+              type="search"
+              value={boardSearch}
+              onChange={(e) => setBoardSearch(e.target.value)}
+              placeholder="搜索任务名称或说明"
+              aria-label="移动端搜索任务"
+              className="oc-field-control h-11 w-full rounded-xl border border-border-control/30 pl-9 pr-9 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20"
+            />
+            {boardSearch && (
+              <button
+                type="button"
+                aria-label="清空移动端搜索"
+                onClick={() => setBoardSearch("")}
+                className="absolute right-2 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg"
               >
-                <Kanban size={13} />
-                <span className="hidden md:inline">看板</span>
-              </span>
-              <span
-                aria-hidden
-                className={
-                  effectiveTaskView === 'list'
-                    ? 'oc-segmented-thumb inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-fg'
-                    : 'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-muted'
-                }
-              >
-                <List size={13} />
-                <span className="hidden md:inline">列表</span>
-              </span>
-            </button>
-            {effectiveTaskView === 'board' && (
-              <Select
-                aria-label="看板类型"
-                className="w-24 md:w-36"
-                inputSize="sm"
-                value={shownType}
-                onValueChange={(v) => switchTicketType(v as TicketType)}
-                options={TICKET_TYPES.map((t) => ({ value: t, label: TICKET_TYPE_LABEL[t] }))}
-                placeholder="单据类型"
-              />
+                <X size={14} aria-hidden="true" />
+              </button>
             )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {creating && desktop && renderCreateForm(false)}
-
+      {/* 主内容面板 */}
       <div
         id={panelId}
         role="tabpanel"
-        aria-labelledby={`taskboard-section-tab-${sectionView}`}
-        className="flex min-h-0 flex-1 flex-col pt-3"
+        aria-labelledby={isLegacyReportView ? undefined : `taskboard-section-tab-${topSection}`}
+        className={
+          topSection === "tasks" && !isLegacyReportView
+            ? "flex min-h-0 flex-1 flex-col pt-3"
+            : "flex min-h-0 flex-1 flex-col"
+        }
       >
-        {view === 'cost' ? (
-          <CostStatsView auth={auth} />
-        ) : view === 'weekly' ? (
-          <WeeklyReportView auth={auth} />
+        {view === "cost" ? (
+          <CostStatsView
+            auth={auth}
+            projectId={activeBoardProjectId}
+            projects={activeProjects}
+            onProjectChange={handleSelectProject}
+          />
+        ) : view === "weekly" ? (
+          <WeeklyReportView
+            auth={auth}
+            projectId={activeBoardProjectId}
+            projects={activeProjects}
+            onProjectChange={handleSelectProject}
+          />
+        ) : view === "scheduled" ? (
+          <ScheduledTasksTab
+            auth={auth}
+            projects={activeProjects}
+            defaultBoardProjectId={activeBoardProjectId}
+            createNonce={scheduledCreateNonce}
+            onAskInChat={onAskInChat}
+            onActiveCountChange={setScheduledActiveCount}
+          />
+        ) : view === "events" ? (
+          <EventTasksTab
+            auth={auth}
+            webhookTickets={webhookTickets}
+            createNonce={eventsCreateNonce}
+            onOpenTicket={openTicket}
+            onOpenSession={onOpenSession}
+            onAskInChat={onAskInChat}
+            onOpenPlugins={onOpenPlugins}
+            onActiveCountChange={setEventsActiveCount}
+          />
         ) : (
-          renderTaskContent()
+          renderTaskBoardContent()
         )}
       </div>
 
-      {!desktop && (
-        <Sheet
+      {/* 极简新建任务弹窗：名称 + 补充说明 + 优先级 + 创建后立即加入排队开关 */}
+      {creating && (
+        <Modal
           open={creating}
           onOpenChange={(next) => {
-            if (!next) setCreating(false)
+            if (!next) setCreating(false);
           }}
-          side="bottom"
-          srTitle="新建单据"
+          title="新建任务"
+          description="写下你想交给专家处理的事项，默认先放入「待开始」。"
+          size="md"
         >
-          <div className="flex items-center justify-end px-3 pt-2">
-            <IconButton
-              type="button"
-              size="sm"
-              shape="square"
-              aria-label="关闭"
-              data-testid="ticket-create-close"
-              onClick={() => setCreating(false)}
-            >
-              <X size={16} />
-            </IconButton>
+          <div data-testid="ticket-create-form" className="flex flex-col gap-4">
+            <Field label="任务名称" required>
+              <Input
+                aria-label="任务名称"
+                placeholder="例如：整理本周竞品更新并输出要点摘要"
+                value={draftTitle}
+                onChange={(e) => setDraftTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !board.createBusy) void submitCreate();
+                }}
+              />
+            </Field>
+
+            <Field label="补充说明（选填）" hint="支持 Markdown：背景资料、具体要求或期望格式">
+              <textarea
+                aria-label="补充说明"
+                data-testid="ticket-create-body"
+                placeholder="补充上下文、具体目标或验收标准…"
+                className="oc-field-control min-h-24 w-full rounded-lg border border-border-control/30 px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-sm"
+                value={draftBody}
+                onChange={(e) => setDraftBody(e.target.value)}
+              />
+            </Field>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-caption font-medium text-muted">优先级</span>
+              <div className="grid grid-cols-4 gap-1.5" role="radiogroup" aria-label="任务优先级">
+                {TICKET_PRIORITIES.map((p) => {
+                  const selectedP = draftPriority === p;
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      // biome-ignore lint/a11y/useSemanticElements: tactile card radio button group
+                      role="radio"
+                      aria-checked={selectedP}
+                      data-testid={`ticket-create-priority-${p}`}
+                      onClick={() => setDraftPriority(p)}
+                      className={cn(
+                        "rounded-lg border px-2.5 py-1.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+                        selectedP
+                          ? "border-accent/40 bg-accent-soft text-accent"
+                          : "border-border bg-surface text-muted hover:border-border-strong hover:text-fg",
+                      )}
+                    >
+                      {humanizePriority(p)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="oc-surface-recessed flex items-center justify-between gap-3 rounded-xl px-3.5 py-3">
+              <div className="min-w-0">
+                <div className="text-body font-medium text-fg">创建后立即加入排队执行</div>
+                <p className="mt-0.5 text-caption text-muted">
+                  {draftQueueImmediately
+                    ? "将直接进入「排队中」，等待专家自动开始处理。"
+                    : "默认落在「待开始」，等你准备好再加入排队。"}
+                </p>
+              </div>
+              <Switch
+                checked={draftQueueImmediately}
+                onCheckedChange={setDraftQueueImmediately}
+                aria-label="创建后立即加入排队执行"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-border/60 pt-3">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setCreating(false)}
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="accent"
+                aria-label="创建任务"
+                data-testid="ticket-create-submit"
+                loading={board.createBusy}
+                disabled={board.createBusy}
+                onClick={() => void submitCreate()}
+              >
+                {board.createBusy ? "创建中…" : "创建任务"}
+              </Button>
+            </div>
           </div>
-          {renderCreateForm(true)}
-        </Sheet>
+        </Modal>
       )}
+
+      {/* 项目管理弹窗（仅从 ··· 菜单进入） */}
+      <ProjectSettings
+        auth={auth}
+        agents={board.agents}
+        current={currentProject}
+        mode={projectMode}
+        onModeChange={setProjectMode}
+        hideTrigger
+        onCreate={async (input) => {
+          const created = await board.createProject(input);
+          if (created) {
+            setBootstrapProjects((prev) => {
+              const list = prev ?? [];
+              return list.some((p) => p.id === created.id) ? list : [...list, created];
+            });
+            setActiveBoardProjectId(created.id);
+            writeLastProjectId(created.id);
+          }
+          return created;
+        }}
+        onPatch={async (id, input) => {
+          const updated = await board.patchProject(id, input);
+          if (updated) {
+            setBootstrapProjects((prev) =>
+              prev ? prev.map((p) => (p.id === updated.id ? updated : p)) : prev,
+            );
+          }
+          return updated;
+        }}
+        onArchive={async (id) => {
+          const archived = await board.archiveProject(id);
+          if (archived) {
+            setBootstrapProjects((prev) =>
+              prev ? prev.map((p) => (p.id === id ? { ...p, archivedAt: Date.now() } : p)) : prev,
+            );
+            if (activeBoardProjectId === id) {
+              const next = activeProjects.find((p) => p.id !== id);
+              setActiveBoardProjectId(next?.id ?? null);
+              if (next) writeLastProjectId(next.id);
+            }
+          }
+          return archived;
+        }}
+        onUnarchive={async (id) => {
+          const restored = await board.unarchiveProject(id);
+          if (restored) {
+            setBootstrapProjects((prev) => {
+              const list = prev ?? [];
+              const exists = list.some((p) => p.id === restored.id);
+              return exists
+                ? list.map((p) => (p.id === restored.id ? restored : p))
+                : [...list, restored];
+            });
+          }
+          return Boolean(restored);
+        }}
+      />
+
+      {/* 高级设置抽屉（仅从 ··· 菜单或任务详情抽屉引导进入） */}
+      <StageSettings
+        auth={auth}
+        projectId={board.projectId}
+        open={stageSettingsOpen}
+        onOpenChange={setStageSettingsOpen}
+        hideTrigger
+        onChanged={() => void board.reconcile()}
+      />
+      <BoardSettingsPanel
+        auth={auth}
+        open={boardSettingsOpen}
+        onOpenChange={setBoardSettingsOpen}
+        hideTrigger
+      />
+      <TemplateLibrary
+        auth={auth}
+        agents={board.agents}
+        projectId={board.projectId}
+        open={templateLibraryOpen}
+        onOpenChange={setTemplateLibraryOpen}
+        hideTrigger
+        onChanged={() => void board.reconcile()}
+      />
 
       <TicketDrawer
         auth={auth}
@@ -1086,19 +1629,25 @@ export function TaskboardView({
         stages={(board.board?.columns ?? []).map((c) => c.stage).filter(Boolean)}
         sessionIds={sessionIds}
         startEditing={reviseOpen}
-        actions={actionTicket ? renderActions(actionTicket, 'drawer') : null}
+        actions={actionTicket ? renderCardActions(actionTicket, "drawer") : null}
         onClose={() => {
-          setReviseOpen(false)
-          onOpenTicket(null)
+          setReviseOpen(false);
+          onOpenTicket(null);
         }}
         onReconcile={() => void board.reconcile()}
         onTicketUpdated={board.replaceTicket}
         onDetailLoaded={setDetailTicket}
         onOpenSession={onOpenSession}
-        onConfigureStage={() => { setReviseOpen(false); onOpenTicket(null); setStageSettingsOpen(true) }}
+        onConfigureStage={() => {
+          setReviseOpen(false);
+          onOpenTicket(null);
+          setStageSettingsOpen(true);
+        }}
+        onMoveColumn={(ticket, col) => void handleMoveColumn(ticket, col)}
       />
+
       {confirmEl}
       {promptEl}
     </div>
-  )
+  );
 }

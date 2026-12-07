@@ -389,17 +389,18 @@ function attachSkippedNoticeToErrorRows(
   sess: ChatSession,
   sourceClientMessageId: string,
   skipNotice: string,
+  reason?: string,
 ): boolean {
   let attached = false;
   for (const message of sess.messages) {
-    if (
-      message.role !== "assistant" ||
-      !message._errorCode ||
-      message._clientMessageId !== sourceClientMessageId
-    ) {
-      continue;
-    }
+    const isErrorRow =
+      (message.role === "assistant" ||
+        (message.role === "system" && message._turnStatusRecord === true)) &&
+      Boolean(message._errorCode) &&
+      message._clientMessageId === sourceClientMessageId;
+    if (!isErrorRow) continue;
     message._recoverySkippedNotice = skipNotice;
+    if (reason) message._recoverySkippedReason = reason;
     if (typeof message._errorCode === "string" && message._errorCode.trim()) {
       sess._recoveryRejectedNotices = {
         ...(sess._recoveryRejectedNotices ?? {}),
@@ -474,10 +475,20 @@ export function reconcileSkippedRecoveryAck(ctx: SocketCtx, frame: AckWire): boo
     };
   }
   const attachedToError = sourceClientMessageId
-    ? attachSkippedNoticeToErrorRows(sess, sourceClientMessageId, skipNotice)
+    ? attachSkippedNoticeToErrorRows(
+        sess,
+        sourceClientMessageId,
+        skipNotice,
+        frame.recoverySkippedReason,
+      )
     : false;
   if (!attachedToError) {
-    ctx.transientNotices.set(sessId, { text: skipNotice, ts: Date.now() });
+    ctx.transientNotices.set(sessId, {
+      text: skipNotice,
+      ts: Date.now(),
+      ...(frame.recoverySkippedReason ? { reason: frame.recoverySkippedReason } : {}),
+      ...(sourceClientMessageId ? { sourceClientMessageId } : {}),
+    });
   }
   const userIndex = sess.messages.findIndex(
     (message) => message.id === clientMessageId && isRecoveryControlUserTurn(message),

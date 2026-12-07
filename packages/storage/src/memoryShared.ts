@@ -12,6 +12,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rm, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { sleep } from '@openclaude/kernel'
 
 // Threat patterns — reject writes that match. These files are injected into
 // the model's system prompt so they're a prime target for self-injection.
@@ -61,8 +62,6 @@ export function scanMemoryContent(content: string): ScanResult {
   }
   return { ok: true }
 }
-
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 /**
  * 通用跨进程建议锁,基于 O_CREAT|O_EXCL 独占创建 lockfile。用于任何"多进程写同一份

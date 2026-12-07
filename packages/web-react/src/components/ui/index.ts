@@ -48,10 +48,10 @@ export { Pagination } from "./Pagination";
 export { EmptyState, Panel, PanelHeader } from "./Panel";
 export { Popover, PopoverContent, PopoverTrigger } from "./Popover";
 export { Progress, type ProgressProps } from "./Progress";
+export { InlineSelect } from "./InlineSelect";
 export {
   GroupHeading,
   HeaderSlotProvider,
-  InlineSelect,
   ListGroup,
   ListRow,
   MetaLine,
@@ -63,7 +63,12 @@ export {
 } from "./Quiet";
 export { SectionNav, type SectionNavItem } from "./SectionNav";
 export { StatusPill, type StatusPillProps } from "./StatusPill";
-export { Select, type SelectOption, type SelectProps } from "./Select";
+export {
+  Select,
+  type SelectOption,
+  type SelectProps,
+  type SelectVariant,
+} from "./Select";
 export { ProjectScopeSelect } from "./ProjectScopeSelect";
 export {
   SegmentedControl,
@@ -74,8 +79,19 @@ export { Sheet } from "./Sheet";
 export { Skeleton } from "./Skeleton";
 export { Spinner } from "./Spinner";
 export { StatCard, StatCardRow, type StatDelta, type StatTone } from "./StatCard";
+export {
+  SteppedLevelSlider,
+  type SteppedLevelOption,
+  type SteppedLevelSliderProps,
+} from "./SteppedLevelSlider";
 export { Switch } from "./Switch";
-export { Tabs, type TabItem, type TabsLayout } from "./Tabs";
+export { Tabs, type TabItem, type TabsLayout, type TabsSize, type TabsVariant } from "./Tabs";
+export {
+  WorkspacePageShell,
+  type WorkspaceCanvasWidth,
+  type WorkspacePageShellProps,
+} from "./WorkspacePageShell";
+export { HeaderCountBadge, WorkspaceShellHeader } from "./WorkspaceShellHeader";
 export { Textarea } from "./Textarea";
 export {
   TimeAgo,

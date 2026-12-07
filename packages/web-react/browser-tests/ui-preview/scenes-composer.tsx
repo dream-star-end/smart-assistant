@@ -9,7 +9,6 @@
  */
 import type { GoalStateSnapshot } from '@openclaude/protocol/goalState'
 import { AgentGate } from '../../src/components/AgentGate'
-import { AgentPicker } from '../../src/components/AgentPicker'
 import { AgentScopePicker, AgentScopeSummary } from '../../src/components/AgentScopePicker'
 import { ChatHeader } from '../../src/components/ChatHeader'
 import { Composer } from '../../src/components/Composer'
@@ -342,73 +341,6 @@ export const composerScenes: Scene[] = [
     ),
   },
   {
-    id: 'composer-agent-picker',
-    label: '智能体选择 · 协作方式三选一 + 顾问型号',
-    group: '工作区',
-    viewports: ['desktop', 'mobile'],
-    api: {
-      listMyAgents: async () => [
-        {
-          id: 'main',
-          slug: 'main',
-          name: '全能助手',
-          description: '通用全能智能体',
-          installed: true,
-          isDefault: true,
-        },
-        {
-          id: 'coding-assistant',
-          slug: 'coding-assistant',
-          name: '编程助手',
-          description: '读仓库、定位报错、补测试，交付可运行的改动。',
-          avatarEmoji: '🧑‍💻',
-          installed: true,
-          preset: true,
-        },
-        {
-          id: 'office-assistant',
-          slug: 'office-assistant',
-          name: '办公助手',
-          description: '周报、纪要、汇报大纲，一次成稿。',
-          avatarEmoji: '📄',
-          installed: true,
-          preset: true,
-        },
-        {
-          id: 'crawler-agent',
-          slug: 'crawler-agent',
-          name: '数据采集助手',
-          description: '定时抓取站点并整理成表，需要浏览器插件授权。',
-          avatarEmoji: '🕸️',
-          installed: true,
-          capabilityReadiness: { ready: false, needsAuthorization: ['browser-plugin'] },
-        },
-      ],
-    },
-    render: () => (
-      <div className="min-h-screen bg-bg text-fg">
-        <AgentPicker
-          open
-          current={MAIN_AGENT}
-          auth={auth}
-          collabMode="advisor"
-          advisorModels={[{ id: 'advisor-opus-5', label: 'Opus 5 顾问', engine: 'cursor' }]}
-          advisorModel="advisor-opus-5"
-          advisorConsultAllowed
-          advisorConsultParents={['ccb']}
-          parentEngine="ccb"
-          asDefault
-          onAsDefaultChange={() => {}}
-          onClose={() => {}}
-          onPick={() => {}}
-          onAddFromMarket={() => {}}
-          onCollabModeChange={() => {}}
-          onAdvisorModelChange={() => {}}
-        />
-      </div>
-    ),
-  },
-  {
     id: 'composer-agent-gate',
     label: '对话前置门 · 余额不足',
     group: '工作区',
@@ -476,7 +408,7 @@ export const composerScenes: Scene[] = [
             agents={scopeAgents}
             selectedIds={['main']}
             disabled
-            title="适用智能体（只读）"
+            title="适用专家（只读）"
           />
           <div className="flex flex-wrap items-center gap-3 text-sm text-muted">
             <span>摘要：</span>

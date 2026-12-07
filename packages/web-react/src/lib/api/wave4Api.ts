@@ -14,6 +14,12 @@
  *   4. Swarm 交互式操控与剧本模板：
  *      POST /api/sessions/:id/swarm/command
  */
+import {
+  SWARM_PLAYBOOK_CATALOG,
+  type SwarmMemberSnapshot,
+  type SwarmPlaybookCategory,
+  type SwarmPlaybookId,
+} from "@openclaude/protocol/browser";
 import type { AuthSession, ResearchLibraryDoc, ResearchLibraryUploadResult } from "../types";
 import { ApiError, bearerHeaders, callWithRefresh, jsonOrThrow } from "./http";
 
@@ -494,6 +500,7 @@ export interface SwarmSteerSuccess {
   text: string;
   mentions: string[];
   time: string;
+  deduplicated?: boolean;
   wakeDelivery?: SwarmWakeDelivery;
   wakeDetail?: string;
 }
@@ -507,6 +514,7 @@ export interface SwarmTerminateSuccess {
   alreadyKilled: boolean;
   noticeSeq?: number;
   time: string;
+  deduplicated?: boolean;
   wakeDelivery?: SwarmWakeDelivery;
   wakeDetail?: string;
 }
@@ -514,7 +522,7 @@ export interface SwarmTerminateSuccess {
 export async function sendSwarmSteer(
   auth: AuthSession,
   sessionId: string,
-  input: { target: string; message: string; channel?: string },
+  input: { target: string; message: string; channel?: string; idempotencyKey?: string },
 ): Promise<SwarmSteerSuccess> {
   return jsonOrThrow<SwarmSteerSuccess>(
     callWithRefresh(auth, (t) =>
@@ -524,12 +532,14 @@ export async function sendSwarmSteer(
         headers: {
           ...bearerHeaders(t),
           "content-type": "application/json",
+          ...(input.idempotencyKey ? { "Idempotency-Key": input.idempotencyKey } : {}),
         },
         body: JSON.stringify({
           action: "steer",
           target: input.target,
           message: input.message,
           ...(input.channel ? { channel: input.channel } : {}),
+          ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
         }),
       }),
     ),
@@ -560,90 +570,195 @@ export async function requestSwarmTerminate(
   );
 }
 
-export type SwarmPlaybookId =
-  | "parallel-impl-verify"
-  | "multi-source-lit-verify"
-  | "arch-deep-audit"
-  | "multi-option-review"
-  | "research-write-review-revise"
-  | "research-controlled-exp-loop";
+export interface RoundtableAddMemberInput {
+  model: string;
+  name?: string;
+  displayName?: string;
+  agentId?: string;
+  stance?: string;
+  triggerTurn?: boolean;
+}
+
+export interface RoundtableAddMemberSuccess {
+  ok: true;
+  action: "add_member";
+  roundtableId: string;
+  member: SwarmMemberSnapshot;
+  triggeredTurn: boolean;
+}
+
+export interface RoundtableNextRoundInput {
+  focus?: string;
+  rounds?: number;
+}
+
+export interface RoundtableNextRoundSuccess {
+  ok: true;
+  action: "next_round";
+  roundtableId: string;
+  cycle: number;
+  round: number;
+}
+
+export interface RoundtableConcludeInput {
+  note?: string;
+}
+
+export interface RoundtableConcludeSuccess {
+  ok: true;
+  action: "conclude";
+  roundtableId: string;
+  resolutionPath?: string;
+}
+
+export interface RoundtablePauseSuccess {
+  ok: true;
+  action: "pause";
+  roundtableId: string;
+  interrupted: boolean;
+  stage?: string;
+}
+
+export async function addRoundtableMember(
+  auth: AuthSession,
+  sessionId: string,
+  input: RoundtableAddMemberInput,
+): Promise<RoundtableAddMemberSuccess> {
+  return jsonOrThrow<RoundtableAddMemberSuccess>(
+    callWithRefresh(auth, (t) =>
+      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          ...bearerHeaders(t),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "add_member",
+          model: input.model,
+          ...(input.name?.trim() ? { name: input.name.trim() } : {}),
+          ...(input.displayName?.trim() ? { displayName: input.displayName.trim() } : {}),
+          ...(input.agentId?.trim() ? { agentId: input.agentId.trim() } : {}),
+          ...(input.stance?.trim() ? { stance: input.stance.trim() } : {}),
+          ...(input.triggerTurn !== undefined ? { triggerTurn: input.triggerTurn } : {}),
+        }),
+      }),
+    ),
+  );
+}
+
+export async function triggerRoundtableNextRound(
+  auth: AuthSession,
+  sessionId: string,
+  input: RoundtableNextRoundInput = {},
+): Promise<RoundtableNextRoundSuccess> {
+  return jsonOrThrow<RoundtableNextRoundSuccess>(
+    callWithRefresh(auth, (t) =>
+      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          ...bearerHeaders(t),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "next_round",
+          ...(input.focus?.trim() ? { focus: input.focus.trim() } : {}),
+          ...(typeof input.rounds === "number" && Number.isFinite(input.rounds)
+            ? { rounds: input.rounds }
+            : {}),
+        }),
+      }),
+    ),
+  );
+}
+
+export async function concludeRoundtable(
+  auth: AuthSession,
+  sessionId: string,
+  input: RoundtableConcludeInput = {},
+): Promise<RoundtableConcludeSuccess> {
+  return jsonOrThrow<RoundtableConcludeSuccess>(
+    callWithRefresh(auth, (t) =>
+      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          ...bearerHeaders(t),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "conclude",
+          ...(input.note?.trim() ? { note: input.note.trim() } : {}),
+        }),
+      }),
+    ),
+  );
+}
+
+export async function pauseRoundtable(
+  auth: AuthSession,
+  sessionId: string,
+  reason?: string,
+): Promise<RoundtablePauseSuccess> {
+  return jsonOrThrow<RoundtablePauseSuccess>(
+    callWithRefresh(auth, (t) =>
+      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          ...bearerHeaders(t),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "pause",
+          ...(reason?.trim() ? { reason: reason.trim() } : {}),
+        }),
+      }),
+    ),
+  );
+}
+
+export type { SwarmPlaybookCategory, SwarmPlaybookId };
 
 export interface SwarmPlaybookPreset {
   id: SwarmPlaybookId;
   title: string;
-  category: "engineering" | "research" | "decision";
+  category: SwarmPlaybookCategory;
   categoryLabel: string;
+  executionMode: "swarm_playbook" | "council";
   summary: string;
   roles: readonly string[];
+  readOnlyRoles: readonly string[];
+  allWorkersReadOnly: boolean;
+  coordinatorReadOnly: boolean;
   defaultTaskHint: string;
   guardrailSummary: string;
+  guardrailBadges: readonly string[];
+  expertTeamId: string;
 }
 
-export const SWARM_PLAYBOOK_PRESETS: readonly SwarmPlaybookPreset[] = Object.freeze([
-  {
-    id: "parallel-impl-verify",
-    title: "并行实现+验收",
-    category: "engineering",
-    categoryLabel: "工程交付",
-    summary: "按零冲突文件所有权并行拆解实现切片，P2P 直接交接验收与预整合闭环，避免协调者单点阻塞。",
-    roles: ["coordinator", "worker-a", "worker-b", "verifier"],
-    defaultTaskHint: "请填写要并行开发的功能需求、目标模块与验收标准",
-    guardrailSummary: "严格文件所有权隔离，P2P 直交 @verifier（勿 CC @coordinator），引前文写 #seq",
-  },
-  {
-    id: "multi-source-lit-verify",
-    title: "多源文献深研+核验",
-    category: "research",
-    categoryLabel: "科研综述",
-    summary: "多库并行检索去重、原文 Span 逐字证据抽取与 fail-closed 引用防幻觉核验。",
-    roles: ["coordinator", "lit-scout", "evidence-analyst", "fact-verifier"],
-    defaultTaskHint: "请填写研究主题、时间范围与核心对比问题",
-    guardrailSummary: "遵循 quote-first 红线，未验证标识符或撤稿文献必须显式标出",
-  },
-  {
-    id: "arch-deep-audit",
-    title: "架构深度体检",
-    category: "engineering",
-    categoryLabel: "架构审计",
-    summary: "全员只读三线并行审计：模块边界与债、鉴权安全与越界、性能热路径与泄漏。",
-    roles: ["coordinator", "boundary-auditor", "security-auditor", "perf-auditor"],
-    defaultTaskHint: "请填写要体检的子系统路径、关注风险与基线分支",
-    guardrailSummary: "全员严格只读，每条 P0/P1/P2 发现必须附具体文件路径与行号",
-  },
-  {
-    id: "multi-option-review",
-    title: "多方案评审",
-    category: "decision",
-    categoryLabel: "技术选型",
-    summary: "渐进稳健派、长期重构派与红队反方对抗评审，产出量化决策矩阵与回滚预案。",
-    roles: ["coordinator", "proposer-conservative", "proposer-radical", "devil-advocate"],
-    defaultTaskHint: "请填写待决策的技术问题、核心约束与评估维度",
-    guardrailSummary: "双提案独立发帖防锚定，最终结论须附明确回滚路径",
-  },
-  {
-    id: "research-write-review-revise",
-    title: "论文写作+盲审+批判修订",
-    category: "research",
-    categoryLabel: "科研写作",
-    summary: "跨强模型写稿、独立盲审与批判修订闭环，输出干净版 + Word 标黄 Diff 双版与去 AI 味报告。",
-    roles: ["coordinator", "author-writer", "blind-reviewer", "revision-editor"],
-    defaultTaskHint: "请填写论文题目/草稿路径、目标期刊引用规范与修订重点",
-    guardrailSummary: "盲审员严格只读，终稿必过 oc-cite A/B 分级、oc-docx diff 双版与 oc-stylecheck",
-  },
-  {
-    id: "research-controlled-exp-loop",
-    title: "受控实验循环（防刷分）",
-    category: "research",
-    categoryLabel: "受控实验",
-    summary: "锁评测脚本与测试集防 Reward Hacking，按单变量假设、复现验证与消融分析闭环迭代。",
-    roles: ["coordinator", "exp-engineer", "eval-guardian", "ablation-analyst"],
-    defaultTaskHint: "请填写实验目标、锁定评测脚本路径、基线指标与核心假设",
-    guardrailSummary: "严禁改动锁定评测与测试集，每轮单变量改动须经独立守护员复现核验",
-  },
-]);
+export const SWARM_PLAYBOOK_PRESETS: readonly SwarmPlaybookPreset[] = Object.freeze(
+  SWARM_PLAYBOOK_CATALOG.map((entry) => ({
+    id: entry.id,
+    title: entry.title,
+    category: entry.category,
+    categoryLabel: entry.categoryLabel,
+    executionMode: entry.executionMode,
+    summary: entry.summary,
+    roles: entry.roles,
+    readOnlyRoles: entry.readOnlyRoles,
+    allWorkersReadOnly: entry.allWorkersReadOnly,
+    coordinatorReadOnly: entry.coordinatorReadOnly,
+    defaultTaskHint: entry.defaultTaskHint,
+    guardrailSummary: entry.guardrailSummary,
+    guardrailBadges: entry.guardrailBadges,
+    expertTeamId: entry.expertTeamId,
+  })),
+);
 
 export function buildSwarmPlaybookDraft(preset: SwarmPlaybookPreset, existingText = ""): string {
-  const cleaned = existingText.replace(/^\/swarm(?:-playbook\s+\S+)?\s*/i, "").trim();
+  const cleaned = existingText.replace(/^\/swarm(?:-playbook(?:\s+\S+)?)?\s*/i, "").trim();
   const taskLine = cleaned || `[${preset.defaultTaskHint}]`;
   return [
     `/swarm-playbook ${preset.id} ${taskLine}`,

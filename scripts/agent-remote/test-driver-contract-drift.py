@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Automated Python <-> TypeScript single-source driver contract drift test suite (`OCV5-1006`).
+
+Verifies:
+1. Python (`core/contract.py` & `drivers/{cc,codex,antigravity,example_echo}.py`) and TypeScript
+   (`packages/gateway/src/remotePool/driverContract.ts`) read the exact same JSON contract and
+   agree 100% on driver capabilities, effort normalization, service tiers, error code semantics,
+   media bounds, and tool bridge lockdown rules.
+2. `install-v4-node.py` packages `core/driver_contract.json` into standalone content-addressed
+   remote-node bundles, preserves identical `coreDigest`, works with zero repo `packages/` access,
+   and detects 1-byte contract tampering via `coreDigest` mismatch.
+3. Red-green negative controls: tampered or missing contract fields fail closed immediately.
+"""
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+AGENT_REMOTE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = AGENT_REMOTE_DIR.parents[1]
+CONTRACT_SOT_PATH = REPO_ROOT / "packages" / "gateway" / "src" / "remotePool" / "driverContract.json"
+REGISTRY_PATH = AGENT_REMOTE_DIR / "drivers" / "registry.json"
+
+if str(AGENT_REMOTE_DIR) not in sys.path:
+    sys.path.insert(0, str(AGENT_REMOTE_DIR))
+
+from core import contract, mcp_client  # noqa: E402
+from drivers import antigravity, cc, codex, example_echo  # noqa: E402
+
+
+def _load_installer_module():
+    spec = importlib.util.spec_from_file_location("install_v4_node", AGENT_REMOTE_DIR / "install-v4-node.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class DriverContractDriftTests(unittest.TestCase):
+    def test_01_single_source_path_and_driver_parity(self) -> None:
+        resolved = contract.resolve_driver_contract_path()
+        self.assertIsNotNone(resolved)
+        self.assertEqual(resolved.resolve(), CONTRACT_SOT_PATH.resolve())
+
+        doc = contract.load_driver_contract()
+        reg = contract.load_registry()
+
+        self.assertEqual(set(reg.keys()), set(doc["drivers"].keys()))
+        for drv_id, reg_meta in reg.items():
+            drv_contract = doc["drivers"][drv_id]
+            self.assertEqual(drv_contract["driverId"], reg_meta["driverId"])
+            self.assertEqual(drv_contract["engineId"], reg_meta["engineId"])
+            self.assertEqual(drv_contract["authorityEngine"], reg_meta["authorityEngine"])
+            self.assertEqual(drv_contract["driverVersion"], reg_meta["driverVersion"])
+            self.assertEqual(drv_contract["runnerMode"], reg_meta["runnerMode"])
+
+        self.assertEqual(cc.usage_policy(), doc["drivers"]["cc"]["usagePolicy"])
+        self.assertEqual(codex.usage_policy(), doc["drivers"]["codex"]["usagePolicy"])
+        self.assertEqual(antigravity.usage_policy(), doc["drivers"]["antigravity"]["usagePolicy"])
+        self.assertEqual(example_echo.usage_policy(), doc["drivers"]["example_echo"]["usagePolicy"])
+
+        self.assertEqual(mcp_client.SERVER, doc["toolBridge"]["serverName"])
+        self.assertEqual(contract.TOOL_BRIDGE_SERVER, doc["toolBridge"]["serverName"])
+
+    def test_02_effort_service_tier_and_error_code_semantics(self) -> None:
+        doc = contract.load_driver_contract()
+
+        # Effort normalization (canonical + aliases + rejection)
+        for eff in doc["efforts"]["canonical"]:
+            self.assertEqual(contract.normalize_effort(eff), eff)
+            self.assertEqual(contract.normalize_effort(eff.upper()), eff)
+            self.assertEqual(antigravity._normalize_effort(f"  {eff}  "), eff)
+        self.assertEqual(contract.normalize_effort("extra_high"), "xhigh")
+        self.assertEqual(contract.normalize_effort("extra-high"), "xhigh")
+        self.assertEqual(contract.normalize_effort("med"), "medium")
+        self.assertEqual(antigravity._normalize_effort("extra_high"), "xhigh")
+        self.assertEqual(contract.normalize_effort(""), "")
+        self.assertEqual(contract.normalize_effort(None), "")
+
+        with self.assertRaisesRegex(ValueError, "REMOTE_ADMIT_EFFORT_INVALID"):
+            contract.normalize_effort("ultra")
+        with self.assertRaisesRegex(ValueError, "AGY_EFFORT_INVALID"):
+            antigravity._normalize_effort("ultra")
+
+        # Codex encode normalizes effort aliases through contract and rejects invalid effort
+        codex_state = {"initialized": True, "sessionId": "t-contract-1", "expectedModel": "gpt-6-luna"}
+        enc_ok = codex.encode(
+            {"kind": "newTurn", "commandId": "cmd-eff-1", "model": "gpt-6-luna", "prompt": "hi", "effort": "extra_high"},
+            codex_state,
+        )
+        self.assertIn('"effort":"xhigh"', enc_ok["lines"][0])
+        with self.assertRaisesRegex(ValueError, "REMOTE_ADMIT_EFFORT_INVALID"):
+            codex.encode(
+                {"kind": "newTurn", "commandId": "cmd-eff-2", "model": "gpt-6-luna", "prompt": "hi", "effort": "ultra"},
+                codex_state,
+            )
+
+        # Service tiers
+        for tier in doc["serviceTiers"]["canonical"]:
+            self.assertEqual(contract.normalize_service_tier(tier.upper()), tier)
+        with self.assertRaisesRegex(ValueError, "REMOTE_SERVICE_TIER_INVALID"):
+            contract.normalize_service_tier("priority")
+
+        # Error codes emitted by drivers are all registered in the shared contract
+        required_codes = (
+            "CC_AUTH_ERROR",
+            "CC_ACCOUNT_VERIFICATION_REQUIRED",
+            "CC_RATE_LIMITED",
+            "CC_CONTEXT_TOO_LONG",
+            "CC_API_ERROR",
+            "CC_TURN_EXECUTION_ERROR",
+            "CC_RESULT_CONFLICT",
+            "CODEX_AUTH_MISSING",
+            "CODEX_TURN_FAILED",
+            "CODEX_RPC_ERROR",
+            "AGY_TURN_ERROR",
+            "AGY_HOST_ERROR",
+            "AGY_EFFORT_INVALID",
+            "AGY_IMAGE_INVALID",
+            "AGY_IMAGE_LIMIT_EXCEEDED",
+            "ECHO_TURN_ERROR",
+            "REMOTE_NODE_MEMORY_EXHAUSTED",
+            "REMOTE_NODE_TASKS_EXHAUSTED",
+            "REMOTE_TOOL_RECEIPT_UNPROVEN",
+        )
+        for code in required_codes:
+            spec = contract.lookup_error_code_spec(code)
+            self.assertIsNotNone(spec, f"Missing canonical error code in contract: {code}")
+        self.assertEqual(contract.lookup_error_code_spec("CC_AUTH_ERROR")["category"], "auth")
+        self.assertFalse(contract.lookup_error_code_spec("CC_AUTH_ERROR")["retryable"])
+        self.assertTrue(contract.lookup_error_code_spec("CC_RATE_LIMITED")["retryable"])
+        self.assertTrue(contract.lookup_error_code_spec("REMOTE_TOOL_RECEIPT_UNPROVEN")["fenceLane"])
+
+    def test_03_ts_python_cross_process_parity(self) -> None:
+        tsx_bin = REPO_ROOT / "node_modules" / ".bin" / "tsx"
+        if not tsx_bin.is_file():
+            self.skipTest(f"tsx binary not present at {tsx_bin}")
+
+        ts_script = (
+            "import { REMOTE_DRIVER_CONTRACT, normalizeRemoteEffort, normalizeRemoteServiceTierFromContract } "
+            "from './packages/gateway/src/remotePool/driverContract.ts';"
+            "console.log(JSON.stringify({"
+            "contract: REMOTE_DRIVER_CONTRACT,"
+            "effortXhigh: normalizeRemoteEffort('extra_high'),"
+            "tierFast: normalizeRemoteServiceTierFromContract('FAST')"
+            "}));"
+        )
+        raw_out = subprocess.check_output(
+            [str(tsx_bin), "-e", ts_script],
+            cwd=str(REPO_ROOT),
+            timeout=20,
+            text=True,
+        )
+        ts_data = json.loads(raw_out)
+        py_doc = contract.load_driver_contract()
+        self.assertEqual(ts_data["contract"], py_doc)
+        self.assertEqual(ts_data["effortXhigh"], contract.normalize_effort("extra_high"))
+        self.assertEqual(ts_data["tierFast"], contract.normalize_service_tier("FAST"))
+
+    def test_04_install_v4_node_bundle_self_contained_and_tamper_evident(self) -> None:
+        installer = _load_installer_module()
+        payload = installer.build_bundle_payload("ocuser", ["127.0.0.1"], 22)
+        self.assertIn("core/driver_contract.json", payload["files"])
+
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-bundle-") as td:
+            res = installer.install_bundle_locally(payload, Path(td))
+            bundle_root = Path(res["bundleRoot"])
+            bundled_contract = bundle_root / "core" / "driver_contract.json"
+            self.assertTrue(bundled_contract.is_file())
+            self.assertEqual(bundled_contract.read_bytes(), CONTRACT_SOT_PATH.read_bytes())
+            self.assertEqual(res["coreDigest"], payload["coreDigest"])
+
+            # Verify isolated bundle loads contract & all production drivers without repo packages/
+            probe_code = "\n".join(
+                [
+                    "import sys",
+                    f"sys.path.insert(0, {str(bundle_root)!r})",
+                    "from core import contract",
+                    "doc = contract.load_driver_contract()",
+                    f"assert str(contract.resolve_driver_contract_path()) == {str(bundled_contract.resolve())!r}",
+                    "for d in ('cc', 'codex', 'antigravity'):",
+                    "    mod, _, _ = contract.load_driver(d)",
+                    "    assert mod.usage_policy() == doc['drivers'][d]['usagePolicy']",
+                    "print('BUNDLE_OK')",
+                ]
+            )
+            out = subprocess.check_output(
+                ["python3", "-I", "-B", "-c", probe_code],
+                cwd=str(bundle_root),
+                timeout=15,
+                text=True,
+            ).strip()
+            self.assertEqual(out, "BUNDLE_OK")
+
+            # Tampering 1 byte in bundled contract immediately changes coreDigest
+            tampered_bytes = bundled_contract.read_bytes().replace(b'"xhigh"', b'"XHIGH"', 1)
+            bundled_contract.write_bytes(tampered_bytes)
+            tampered_digest = contract.compute_core_digest(bundle_root / "core")
+            self.assertNotEqual(tampered_digest, payload["coreDigest"])
+
+    def test_05_red_green_tamper_and_missing_fields_fail_closed(self) -> None:
+        baseline = contract.load_driver_contract()
+
+        def mutate_and_assert(mutator, expected_regex: str) -> None:
+            doc = copy.deepcopy(baseline)
+            mutator(doc)
+            with self.assertRaisesRegex(ValueError, expected_regex):
+                contract.validate_driver_contract(doc)
+
+        mutate_and_assert(lambda d: d.pop("efforts"), "REMOTE_DRIVER_CONTRACT_EFFORTS_INVALID")
+        mutate_and_assert(lambda d: d.pop("errorCodes"), "REMOTE_DRIVER_CONTRACT_ERRORS_INVALID")
+        mutate_and_assert(lambda d: d.pop("drivers"), "REMOTE_DRIVER_CONTRACT_DRIVERS_INVALID")
+        mutate_and_assert(lambda d: d.pop("media"), "REMOTE_DRIVER_CONTRACT_MEDIA_INVALID")
+        mutate_and_assert(lambda d: d.pop("toolBridge"), "REMOTE_DRIVER_CONTRACT_TOOL_BRIDGE_INVALID")
+        mutate_and_assert(lambda d: d.__setitem__("schemaVersion", 2), "REMOTE_DRIVER_CONTRACT_SCHEMA_VERSION_INVALID")
+        mutate_and_assert(lambda d: d.__setitem__("protocolVersion", 5), "REMOTE_DRIVER_CONTRACT_PROTOCOL_VERSION_INVALID")
+        mutate_and_assert(
+            lambda d: d["efforts"]["aliases"].__setitem__("bogus", "nonexistent"),
+            "REMOTE_DRIVER_CONTRACT_EFFORTS_INVALID",
+        )
+        mutate_and_assert(
+            lambda d: d["errorCodes"]["CC_AUTH_ERROR"].__setitem__("retryable", "yes"),
+            "REMOTE_DRIVER_CONTRACT_ERRORS_INVALID",
+        )
+        mutate_and_assert(
+            lambda d: d["toolBridge"].__setitem__("serverName", "not_ocbridge"),
+            "REMOTE_DRIVER_CONTRACT_TOOL_BRIDGE_INVALID",
+        )
+
+        # Sandbox override guard rejects non-/tmp/oc-drvtest- path or allow_sandbox_override=False
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-ct-") as td:
+            copy_path = Path(td) / "driver_contract.json"
+            copy_path.write_bytes(CONTRACT_SOT_PATH.read_bytes())
+            os.chmod(copy_path, 0o600)
+            with self.assertRaisesRegex(ValueError, "REMOTE_CONTRACT_OVERRIDE_FORBIDDEN"):
+                contract.load_driver_contract(copy_path, allow_sandbox_override=False)
+            loaded = contract.load_driver_contract(copy_path, allow_sandbox_override=True)
+            self.assertEqual(loaded, baseline)
+
+
+if __name__ == "__main__":
+    unittest.main()

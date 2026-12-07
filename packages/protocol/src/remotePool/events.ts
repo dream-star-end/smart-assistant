@@ -126,7 +126,13 @@ export type RemoteDriverTurnContentBlock =
     }
 
 export type RemoteDriverCommand =
-  | { readonly kind: 'initialize'; readonly commandId: string; readonly model: string; readonly instructions?: string }
+  | {
+      readonly kind: 'initialize'
+      readonly commandId: string
+      readonly model: string
+      readonly instructions?: string
+      readonly effort?: string
+    }
   | {
       readonly kind: 'newTurn'
       readonly commandId: string
@@ -150,6 +156,7 @@ export type RemoteDriverCommand =
       readonly model: string
       readonly nativeSessionId: string
       readonly instructions?: string
+      readonly effort?: string
     }
   | { readonly kind: 'readState'; readonly commandId: string; readonly nativeSessionId: string }
 

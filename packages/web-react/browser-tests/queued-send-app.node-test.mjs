@@ -155,7 +155,7 @@ test("INC-20260923-QUEUE-ABOVE-COMPOSER: real App queues, edits and stops before
         await until("first real WS dispatch",()=>scenario.inbound.length===1);
         await page.getByRole("button",{name:"停止",exact:true}).waitFor();
         await composer.fill(queuedText);
-        await page.getByRole("button",{name:"排队发送",exact:true}).click();
+        await page.getByRole("button",{name:"发送",exact:true}).click();
         const saved=await until("actual IDB queued user",async()=>{const row=(await stored(page))?.messages.find(m=>m.role==="user"&&m.text===queuedText&&m.status==="queued");return row;});
         assert.equal(scenario.inbound.length,1,"queued user must not dispatch in active turn");
         const inTimeline=await page.getByTestId("user-row").filter({hasText:queuedText}).count();
@@ -186,7 +186,7 @@ test("INC-20260923-QUEUE-ABOVE-COMPOSER: real App queues, edits and stops before
         await until("queue removed durably after edit",async()=>{const session=await stored(page);return session!==null && !session.messages.some(m=>m.id===saved.id);});
         assert.equal(await list.count(),0);assert.equal(scenario.inbound.length,1);
         await composer.fill(editedText);
-        await page.getByRole("button",{name:"排队发送",exact:true}).click();
+        await page.getByRole("button",{name:"发送",exact:true}).click();
         await until("edited text durable queued",async()=>(await stored(page))?.messages.some(m=>m.text===editedText&&m.status==="queued"));
         await list.getByRole("button",{name:"立即发送",exact:true}).click();
         await until("real stop control applied",()=>scenario.stops.length===1&&typeof scenario.releaseOriginal==="function");

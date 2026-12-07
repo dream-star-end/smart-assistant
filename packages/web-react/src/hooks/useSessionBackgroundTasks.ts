@@ -1,7 +1,7 @@
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
 import type { MediaGenerationJob } from "@openclaude/protocol/mediaGeneration";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { latestSwarmSnapshot } from "../components/chat/swarmDetect";
+import { latestSwarmSnapshot } from "../lib/chat/swarmDetect";
 import type { MediaJobWire } from "../lib/chat/frames";
 import type { ChatMessage } from "../lib/chat/model";
 import {
@@ -21,6 +21,7 @@ import {
   type SessionMuseJobItem,
   type SessionMuseJobStatus,
 } from "../lib/chat/sessionBackgroundTasks";
+import { isSidebarSessionRunning } from "../lib/sessionStatus";
 import type { AuthSession, Session } from "../lib/types";
 
 const ACTIVE_POLL_MS = 5_000;
@@ -641,6 +642,8 @@ export function useLiveMediaJobStore() {
 
 /**
  * 派生跨会话活跃蜂群集合，供给 Sidebar「协作中」徽标与 CommandPalette。
+ * 仅对满足权威运行态（`isSidebarSessionRunning`）的会话生效，防止本地缓存残留的
+ * `SwarmBoard(phase="running")` 将已结束会话误标为协作中。
  */
 export function useTrackedSwarmSessionIds(opts: {
   demo: boolean;
@@ -649,9 +652,10 @@ export function useTrackedSwarmSessionIds(opts: {
   sessions: readonly Session[];
   getMessages: (id: string) => ChatMessage[];
   isSending: (id: string) => boolean;
+  liveTerminal?: (id: string) => unknown;
   version: number;
 }): ReadonlySet<string> {
-  const { demo, activeId, latestSwarm, sessions, getMessages, isSending, version } = opts;
+  const { demo, activeId, latestSwarm, sessions, getMessages, isSending, liveTerminal, version } = opts;
   const trackedRef = useRef(new Set<string>());
 
   return useMemo(() => {
@@ -661,13 +665,12 @@ export function useTrackedSwarmSessionIds(opts: {
       return EMPTY_STRING_SET;
     }
     const next = new Set<string>();
-    const knownIds = new Set(sessions.map((s) => s.id));
-
-    if (activeId && latestSwarm && isSwarmRunningPhase(latestSwarm.phase)) {
-      next.add(activeId);
-    }
+    const runningCtx = { isSending, liveTerminal };
+    let activeInSessions = false;
 
     for (const s of sessions) {
+      if (s.id === activeId) activeInSessions = true;
+      if (!isSidebarSessionRunning(s, runningCtx)) continue;
       if (s.id === activeId && latestSwarm) {
         if (isSwarmRunningPhase(latestSwarm.phase)) next.add(s.id);
         continue;
@@ -680,16 +683,19 @@ export function useTrackedSwarmSessionIds(opts: {
       }
     }
 
-    for (const prevId of trackedRef.current) {
-      if (!knownIds.has(prevId)) continue;
-      if (next.has(prevId)) continue;
-      const snap = latestSwarmSnapshot(getMessages(prevId));
-      if (snap && isSwarmRunningPhase(snap.phase)) next.add(prevId);
+    if (
+      activeId &&
+      !activeInSessions &&
+      latestSwarm &&
+      isSwarmRunningPhase(latestSwarm.phase) &&
+      isSidebarSessionRunning({ id: activeId }, runningCtx)
+    ) {
+      next.add(activeId);
     }
 
     trackedRef.current = next;
     return next.size === 0 ? EMPTY_STRING_SET : next;
-  }, [demo, activeId, latestSwarm, sessions, getMessages, isSending, version]);
+  }, [demo, activeId, latestSwarm, sessions, getMessages, isSending, liveTerminal, version]);
 }
 
 /**

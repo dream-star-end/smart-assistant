@@ -17,6 +17,7 @@ import {
   ChevronLeft,
   Copy,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   FileText,
   MessageSquarePlus,
@@ -30,7 +31,6 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   Suspense,
-  lazy,
   useCallback,
   useEffect,
   useMemo,
@@ -53,6 +53,7 @@ import {
 } from "../project/outputPreview";
 import { Badge, Button, IconButton, Skeleton, Spinner, useToast } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import {
   type AnnotationAnchor,
   type DeliverableMeta,
@@ -66,22 +67,14 @@ import {
   serializeCsvSlice,
 } from "./deliverablePreview";
 import { useFreshSignedUrl, useSignedDownload } from "./media";
-import { scrollContainerTo } from "./stickToBottom";
+import { scrollContainerTo } from "../../lib/chat/stickToBottom";
 import { AnnotationComposer, FileOverflowMenu, WorkbenchBottomBar, useWorkbenchSheet } from "./WorkbenchBottomBar";
 import { baseName, displayDir } from "./workbench";
 import "./workbenchPreview.css";
 
 const OFFICE_NATIVE_EXT_RE = /\.(pptx|docx|xlsx)$/i;
 
-function createLazyOfficeRichPreview() {
-  return lazy(() =>
-    import("./OfficeRichPreview").catch((err) => {
-      LazyOfficeRichPreview = createLazyOfficeRichPreview();
-      throw err;
-    }),
-  );
-}
-let LazyOfficeRichPreview = createLazyOfficeRichPreview();
+const LazyOfficeRichPreview = createRetryableLazy(() => import("./OfficeRichPreview"));
 
 class OfficePreviewFallbackBoundary extends Component<
   { fallback: ReactNode; children: ReactNode },
@@ -831,15 +824,28 @@ function BinaryOfficeCard({
 
 // ── PDF 论文 / 文档预览 ─────────────────────────────────────────────────
 
+export function isIosSafariOrMobilePdfHost(
+  nav: { userAgent?: string; platform?: string; maxTouchPoints?: number } | undefined =
+    typeof navigator !== "undefined" ? navigator : undefined,
+): boolean {
+  if (!nav) return false;
+  const ua = nav.userAgent ?? "";
+  const isIos = /iP(ad|hone|od)/i.test(ua) || (nav.platform === "MacIntel" && (nav.maxTouchPoints ?? 0) > 1);
+  if (isIos) return true;
+  return /Mobile|Android/i.test(ua);
+}
+
 function PdfPreviewView({
   path,
   name,
+  compact = false,
   onDispatchPrompt,
   onBackToList,
   onErrorChange,
 }: {
   path: string;
   name: string;
+  compact?: boolean;
   onDispatchPrompt: (prompt: string, label?: string) => Promise<boolean>;
   onBackToList?: () => void;
   onErrorChange?: (failed: boolean) => void;
@@ -907,8 +913,51 @@ function PdfPreviewView({
   }
 
   if (state.phase === "ready") {
+    const mobilePdfHint = compact || isIosSafariOrMobilePdfHost();
     return (
-      <div data-testid="deliverable-pdf">
+      <div className="flex min-h-0 flex-1 flex-col" data-testid="deliverable-pdf">
+        <div
+          className="wb-pdf-toolbar"
+          data-testid="deliverable-pdf-toolbar"
+          data-mobile-hint={mobilePdfHint ? "true" : undefined}
+        >
+          <span className="min-w-0 flex-1 text-caption text-muted">
+            {mobilePdfHint
+              ? "移动端内嵌 PDF 可能仅显示首页，建议新窗口打开查看完整多页或下载。"
+              : "内嵌 PDF 预览，支持新窗口全屏阅读或下载原文件。"}
+          </span>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <a
+              href={state.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="deliverable-pdf-open"
+              className={cn(
+                "oc-btn-tactile inline-flex min-h-8 items-center gap-1.5 rounded-lg px-2.5 text-caption font-medium no-underline outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+                mobilePdfHint
+                  ? "bg-primary text-primary-fg hover:opacity-90"
+                  : "oc-btn-secondary-craft text-fg",
+              )}
+            >
+              <ExternalLink size={13} aria-hidden />
+              新窗口打开
+            </a>
+            {isContainerFile && (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={dlState.phase === "downloading"}
+                onClick={() => void startDownload()}
+                data-testid="deliverable-pdf-download"
+                className="h-8 gap-1.5 px-2.5 text-caption [@media(hover:none)]:min-h-11"
+              >
+                {dlState.phase === "downloading" ? <Spinner size={13} /> : <Download size={13} aria-hidden />}
+                下载 PDF
+              </Button>
+            )}
+          </div>
+        </div>
         <iframe title={`${name} PDF 预览`} src={state.url} className="wb-pdf-frame" />
       </div>
     );
@@ -1109,6 +1158,7 @@ export function DeliverableRichPreview({
         <PdfPreviewView
           path={path}
           name={name}
+          compact={isCompact}
           onDispatchPrompt={dispatchPrompt}
           onBackToList={onBackToList}
           onErrorChange={handlePreviewError}

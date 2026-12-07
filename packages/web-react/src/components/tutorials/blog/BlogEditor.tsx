@@ -392,7 +392,7 @@ export function BlogEditor({
                 onBlur={() => markTouched("summary")}
                 onChange={(event) => update({ summary: event.target.value })}
                 placeholder="摘要：适合谁、能得到什么结果（会显示在卡片上）"
-                className="w-full resize-none rounded-xl border border-border-control bg-bg px-3 py-2.5 text-base leading-relaxed text-fg outline-none transition-colors placeholder:text-faint focus:border-accent focus:ring-2 focus:ring-ring md:text-body"
+                className="oc-field-control w-full resize-none rounded-xl border border-border-control/30 px-3 py-2.5 text-base leading-relaxed text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-body"
               />
               <div className="mt-1 flex items-center justify-between gap-2 text-caption">
                 <span className={cn(summaryHint ? (attemptedSubmit ? "text-danger" : "text-warning") : "text-faint")}>

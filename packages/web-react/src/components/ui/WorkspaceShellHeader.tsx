@@ -60,6 +60,7 @@ export function WorkspaceShellHeader({
   className,
   contentClassName,
   "data-product-entry-scope": productEntryScope,
+  entryScope,
   children,
 }: {
   onOpenMobileNav?: () => void;
@@ -80,6 +81,7 @@ export function WorkspaceShellHeader({
   className?: string;
   contentClassName?: string;
   "data-product-entry-scope"?: string;
+  entryScope?: string;
   children?: ReactNode;
 }) {
   const headerRef = useRef<HTMLElement>(null);
@@ -91,17 +93,17 @@ export function WorkspaceShellHeader({
   return (
     <header
       ref={headerRef}
-      data-product-entry-scope={productEntryScope}
+      data-product-entry-scope={productEntryScope ?? entryScope}
       className={cn(
         "@container shrink-0 header-safe-t transition-colors duration-150",
-        backdrop ? "bg-bg/85 backdrop-blur-md saturate-125" : "bg-bg",
-        border === "subtle" && "border-b border-border/70",
+        backdrop ? "bg-bg/92 backdrop-blur-sm" : "bg-bg",
+        border === "subtle" && "border-b border-border/50",
         className,
       )}
     >
       <div
         className={cn(
-          "flex min-h-12 w-full items-center gap-x-1.5 gap-y-0.5 px-2.5 py-1 sm:px-4 sm:py-1.5",
+          "flex min-h-12 w-full items-center gap-x-1.5 gap-y-0.5 px-2.5 py-1 sm:min-h-[52px] sm:px-4 sm:py-1.5",
           contentClassName,
         )}
       >
@@ -123,8 +125,9 @@ export function WorkspaceShellHeader({
                       : mobileNavLabel
                   }
                   shape="square"
+                  className="size-8 rounded-lg text-muted hover:bg-hover hover:text-fg [@media(hover:none)]:size-11"
                 >
-                  <Menu size={18} />
+                  <Menu size={18} strokeWidth={1.65} />
                 </IconButton>
                 <HeaderCountBadge
                   count={sessionUnreadCount}
@@ -155,8 +158,9 @@ export function WorkspaceShellHeader({
                       : "展开侧栏"
                   }
                   shape="square"
+                  className="size-8 rounded-lg text-muted hover:bg-hover hover:text-fg [@media(hover:none)]:size-11"
                 >
-                  <PanelLeft size={18} />
+                  <PanelLeft size={18} strokeWidth={1.65} />
                 </IconButton>
                 <HeaderCountBadge
                   count={sessionUnreadCount}

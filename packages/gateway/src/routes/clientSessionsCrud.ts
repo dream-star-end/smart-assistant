@@ -21,7 +21,7 @@ import type { DelegateJobStore } from '../delegateJobs.js'
 import type { isDelegateInflightSurfaceEffective } from '../delegateSmFlag.js'
 import type { attachPermissionSnapshotIfMissing } from '../pendingPermissionSnapshot.js'
 import type { cancelSessionBgCommand, listSessionBgCommands } from '../sessionBgCommands.js'
-import type { SessionManager } from '../sessionManager.js'
+import type { SessionRegistryPort as SessionManager } from '../contracts/sessionRegistryPort.js'
 import type { GatewayHttpIo } from './httpIo.js'
 import { listSessionOriginCrons, type CronJobsWithMetaReader } from './sessionBackgroundRoute.js'
 

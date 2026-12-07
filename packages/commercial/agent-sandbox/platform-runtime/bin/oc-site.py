@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 from urllib import error, parse, request
@@ -32,9 +33,13 @@ MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024
 MAX_TOTAL_BYTES = 25 * 1024 * 1024
 PUBLISH_TIMEOUT_SEC = 240
 TRANSFER_TIMEOUT_SEC = 180
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".oc-site-dev"}
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".oc-site-dev", ".vite-cache"}
 STATE_FILE_NAME = ".oc-site-state.json"
 SKIP_FILES = {".DS_Store", STATE_FILE_NAME, ".oc-site-dev"}
+CRAFT_SCRIPT_MAP = {
+    "scaffold": "scaffold_site.py",
+    "font-subset": "subset_cn_font.py",
+}
 
 
 class SiteCliError(Exception):
@@ -108,6 +113,36 @@ def _ext():
         sys.path.insert(0, ep)
     import oc_site_ext
     return oc_site_ext
+
+
+def _audit():
+    ep = str(SELF_ROOT / "entrypoint")
+    if ep not in sys.path:
+        sys.path.insert(0, ep)
+    import oc_site_audit
+    return oc_site_audit
+
+
+def _resolve_craft_script(script_name: str) -> Path:
+    candidates: list[Path] = []
+    env_dir = os.environ.get("OC_SITE_CRAFT_DIR", "").strip()
+    if env_dir:
+        candidates.append(Path(env_dir).expanduser() / "scripts" / script_name)
+    candidates.append(Path("/run/oc/claude-config/skills/site-design-craft/scripts") / script_name)
+    candidates.append(SELF_ROOT.parent / "ccb-baseline" / "skills" / "site-design-craft" / "scripts" / script_name)
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    raise SiteCliError("TOOL_NOT_FOUND", f"site-design-craft script not found: {script_name}")
+
+
+def _run_craft_script(script_name: str, forwarded_args: list[str]) -> int:
+    script_path = _resolve_craft_script(script_name)
+    proc = subprocess.run([sys.executable, str(script_path), *forwarded_args])
+    return int(proc.returncode)
 
 
 def call_raw(method: str, path: str, *, timeout: int = TRANSFER_TIMEOUT_SEC, accept: str = "application/x-oc-site-bundle, application/json", max_bytes: int | None = None, sink=None) -> tuple[bytes, dict[str, str]]:
@@ -373,6 +408,22 @@ def write_site_state(target_dir: Path, payload: dict) -> None:
 
 def cmd_publish(ns: argparse.Namespace) -> int:
     target_path = Path(ns.path).expanduser()
+    try:
+        audit_warnings = _audit().collect_publish_high_risk_warnings(
+            ns.path,
+            ns.api,
+            no_api=bool(getattr(ns, "no_api", False)),
+            source_dir=getattr(ns, "source_dir", None),
+        )
+        for item in audit_warnings:
+            code = item.get("code", "AUDIT_WARN")
+            rel_file = item.get("file") or "."
+            message = item.get("message", "")
+            hint = item.get("hint", "")
+            suffix = f" — {hint}" if hint else ""
+            print(f"[oc-site audit warn] {code} ({rel_file}): {message}{suffix}", file=sys.stderr)
+    except Exception:
+        pass
     gzipped, _, _ = collect_bundle(ns.path, ns.api, no_api=bool(getattr(ns, "no_api", False)), source_dir=getattr(ns, "source_dir", None))
     meta: dict = {}
     if ns.slug:
@@ -704,6 +755,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_del = subparsers.add_parser("delete", help="Delete a published site permanently")
     p_del.add_argument("slug", help="Site subdomain slug")
 
+    p_audit = subparsers.add_parser("audit", help="Run offline pre-publish static audit on a site directory or HTML file")
+    p_audit.add_argument("path", nargs="?", default=".", help="Directory containing index.html or a single .html file (default: .)")
+    p_audit.add_argument("--api", help="Optional .mjs/.ts/.js API handler path")
+    p_audit.add_argument("--no-api", dest="no_api", action="store_true", help="Audit static assets only; ignore server API handlers")
+    p_audit.add_argument("--source-dir", dest="source_dir", help="Explicit project source directory for DESIGN.md check")
+    p_audit.add_argument("--strict", action="store_true", help="Fail with exit code 1 on warnings as well as errors")
+    p_audit.add_argument("--json", dest="as_json", action="store_true", default=True, help="Output JSON report to stdout (default)")
+
+    p_scaf = subparsers.add_parser("scaffold", add_help=False, help="Create or retrofit a site with the golden React+TW4 scaffold (new|inspect|retrofit)")
+    p_scaf.add_argument("args", nargs=argparse.REMAINDER, help="Arguments forwarded verbatim to scaffold_site.py")
+
+    p_font = subparsers.add_parser("font-subset", add_help=False, help="Subset local Chinese/CJK fonts to compact WOFF2 (list|build)")
+    p_font.add_argument("args", nargs=argparse.REMAINDER, help="Arguments forwarded verbatim to subset_cn_font.py")
+
     p_dev = subparsers.add_parser("dev", help="Start local fullstack simulator on http://127.0.0.1:8787")
     p_dev.add_argument("path", nargs="?", default=".", help="Directory or single HTML file (default: .)")
     p_dev.add_argument("--port", type=int, default=8787, help="Local port (default: 8787)")
@@ -737,6 +802,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] in CRAFT_SCRIPT_MAP:
+        try:
+            return _run_craft_script(CRAFT_SCRIPT_MAP[raw_argv[0]], raw_argv[1:])
+        except SiteCliError as exc:
+            print(json.dumps(exc.payload, ensure_ascii=False), file=sys.stderr)
+            return 1
     parser = build_parser()
     ns = parser.parse_args(argv)
     if not ns.command:
@@ -752,6 +824,10 @@ def main(argv: list[str] | None = None) -> int:
         fn = dispatch.get(ns.command)
         if fn:
             return fn(ns)
+        if ns.command in CRAFT_SCRIPT_MAP:
+            return _run_craft_script(CRAFT_SCRIPT_MAP[ns.command], list(getattr(ns, "args", []) or []))
+        if ns.command == "audit":
+            return _audit().run_audit_command(ns)
         if ns.command == "dev":
             return _ext().run_dev_command(SELF_ROOT, ns)
         if ns.command in ("logs", "db-backup", "cron"):

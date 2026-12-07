@@ -3,8 +3,10 @@
  * 供管理中心「自治治理」页面与对话内一键审批卡共享，契约统一源自 `@openclaude/protocol/selfhostGovernance`。
  */
 import {
-  GOVERNANCE_APPROVAL_ID_RE, type DecideGovernanceApprovalRequest, type GovernanceApprovalClassification,
-  type GovernanceApprovalDecision, type GovernanceApprovalKind, type GovernanceApprovalStatus, type GovernanceAuditItem,
+  GOVERNANCE_APPROVAL_ID_RE, type AutoAuditGovernanceApprovalRequest, type DecideGovernanceApprovalRequest,
+  type GovernanceAgentAuditResult, type GovernanceAgentAuditVerdict, type GovernanceApprovalClassification,
+  type GovernanceApprovalDecision, type GovernanceApprovalKind, type GovernanceApprovalMode,
+  type GovernanceApprovalPolicy, type GovernanceApprovalStatus, type GovernanceAuditItem,
   type GovernanceBreakerState, type GovernanceCockpitGauge, type GovernanceCockpitSummary, type GovernanceEffectiveMode,
   type GovernanceMode, type GovernanceModeState, type GovernanceOverviewResponse, type GovernanceResumeStatus,
   type GovernanceSafetyLight, type GovernanceSafetyLightKey, type GovernanceStewardVerdict, type PendingGovernanceApproval, type SafetyLightLevel,
@@ -13,8 +15,10 @@ import type { AuthSession } from "../types";
 import { bearerHeaders, callWithRefresh, jsonOrThrow } from "./http";
 
 export {
-  GOVERNANCE_APPROVAL_ID_RE, type DecideGovernanceApprovalRequest, type GovernanceApprovalClassification,
-  type GovernanceApprovalDecision, type GovernanceApprovalKind, type GovernanceApprovalStatus, type GovernanceAuditItem,
+  GOVERNANCE_APPROVAL_ID_RE, type AutoAuditGovernanceApprovalRequest, type DecideGovernanceApprovalRequest,
+  type GovernanceAgentAuditResult, type GovernanceAgentAuditVerdict, type GovernanceApprovalClassification,
+  type GovernanceApprovalDecision, type GovernanceApprovalKind, type GovernanceApprovalMode,
+  type GovernanceApprovalPolicy, type GovernanceApprovalStatus, type GovernanceAuditItem,
   type GovernanceBreakerState, type GovernanceCockpitGauge, type GovernanceCockpitSummary, type GovernanceEffectiveMode,
   type GovernanceMode, type GovernanceModeState, type GovernanceOverviewResponse, type GovernanceResumeStatus,
   type GovernanceSafetyLight, type GovernanceSafetyLightKey, type GovernanceStewardVerdict, type PendingGovernanceApproval, type SafetyLightLevel,
@@ -115,5 +119,32 @@ export function resumeGovernanceApproval(
     "POST",
     `/approvals/${encodeURIComponent(id)}/resume`,
     { body: {}, fetchImpl },
+  );
+}
+
+export function autoAuditGovernanceApproval(
+  auth: AuthSession,
+  id: string,
+  body: AutoAuditGovernanceApprovalRequest = {},
+  fetchImpl?: typeof fetch,
+): Promise<{ ok: true; approval: PendingGovernanceApproval }> {
+  return governanceRequest<{ ok: true; approval: PendingGovernanceApproval }>(
+    auth,
+    "POST",
+    `/approvals/${encodeURIComponent(id)}/auto-audit`,
+    { body, fetchImpl },
+  );
+}
+
+export function autoAuditGovernanceBreaker(
+  auth: AuthSession,
+  body: { reason?: string } = {},
+  fetchImpl?: typeof fetch,
+): Promise<{ ok: true; breaker: GovernanceOverviewResponse["breaker"]; approval?: PendingGovernanceApproval }> {
+  return governanceRequest<{ ok: true; breaker: GovernanceOverviewResponse["breaker"]; approval?: PendingGovernanceApproval }>(
+    auth,
+    "POST",
+    "/breaker/auto-audit",
+    { body, fetchImpl },
   );
 }

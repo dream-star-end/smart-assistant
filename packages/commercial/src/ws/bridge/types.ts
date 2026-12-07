@@ -6,6 +6,7 @@ import type {
 } from "@openclaude/protocol";
 import type { TokenUsage } from "../../billing/calculator.js";
 import type { CodexFinalizeHandle } from "../../billing/codexFinalizer.js";
+import type { ReservationHandle } from "../../billing/preCheck.js";
 import type { ModelPricing, PricingCache } from "../../billing/pricing.js";
 import type { BillingAuthorityStamp, JournalFailureCode } from "../../billing/proxyBilling.js";
 import type { ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
@@ -22,6 +23,7 @@ import type { PromptQueueDispatchRequest } from "../promptQueueDispatchTypes.js"
 import type {
   ClientTelemetryContext,
   FirstVisiblePersistGate,
+  RemoteUpstreamPerformanceTracker,
   TurnResponseMilestoneTracker,
 } from "../turnPerformance.js";
 import type { FallbackWireOutcomeHandler } from "../userChatBridgeLocalFallbackTransport.js";
@@ -83,6 +85,9 @@ export interface CodexTurnSnapshot {
   accountId: bigint;
   traceId: string;
   codexRouteToken: string | null;
+  dispatchId: string | null;
+  attemptNo: number | null;
+  reservation: ReservationHandle;
   releaseBridgeTurnState?: (reason: string) => boolean;
   authority: BillingAuthorityStamp | null;
   authorityTurnId: string | null;
@@ -94,6 +99,8 @@ export type InboundTurnIdentity = {
   peerId: string | null;
   clientMessageId: string | null;
   sessionKey?: string;
+  isAutomaticRecovery?: boolean;
+  recoveryRootClientMessageId?: string | null;
 };
 
 export type AgentModelResolverHandle = {
@@ -236,6 +243,7 @@ export type BridgeEndpointInfo = {
   port: number;
   coldStart?: boolean;
   bundleRev?: string;
+  runtimeRelease?: string;
   desktop?: { containerId: number };
 };
 
@@ -471,6 +479,7 @@ export interface BridgeConnectionCtx {
   readonly linkHandle: ContainerLinkHandle | undefined;
   readonly firstVisiblePersist: FirstVisiblePersistGate;
   readonly responseMilestoneTracker: TurnResponseMilestoneTracker;
+  readonly remoteUpstreamPerformanceTracker: RemoteUpstreamPerformanceTracker;
   readonly skippedRecoveryIds: Set<string>;
   readonly attestQueue: AttestQueuedMessage[];
   readonly preopenQueue: PreopenQueuedMessage[];

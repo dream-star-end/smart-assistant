@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 124,
-    "totalCount": 374,
+    "totalEntries": 123,
+    "totalCount": 368,
     "byRule": {
-      "SEC-SAST-SQL-INTERPOLATION": 196,
-      "SEC-SAST-UNBOUNDED-LOOP-AWAIT": 178
+      "SEC-SAST-SQL-INTERPOLATION": 192,
+      "SEC-SAST-UNBOUNDED-LOOP-AWAIT": 176
     }
   },
   "entries": {
@@ -15,7 +15,7 @@
     "packages/commercial/src/account-pool/remotePool/driftCoordinator.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 4,
     "packages/commercial/src/account-pool/remotePool/legacyRetirement.ts|SEC-SAST-SQL-INTERPOLATION": 2,
     "packages/commercial/src/account-pool/remotePool/logicalModelBindingsSync.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 5,
-    "packages/commercial/src/account-pool/remotePool/placement.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 12,
+    "packages/commercial/src/account-pool/remotePool/placement.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 11,
     "packages/commercial/src/account-pool/remotePool/verificationCasesExt.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 3,
     "packages/commercial/src/account-pool/remotePool/verificationCatalog.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 4,
     "packages/commercial/src/account-pool/scheduler.ts|SEC-SAST-SQL-INTERPOLATION": 1,
@@ -42,7 +42,6 @@
     "packages/commercial/src/billing/cursorAuditReconciler.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 1,
     "packages/commercial/src/billing/durableAntigravityBilling.ts|SEC-SAST-SQL-INTERPOLATION": 1,
     "packages/commercial/src/billing/durableAntigravityBilling.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 1,
-    "packages/commercial/src/billing/proxyBilling.ts|SEC-SAST-SQL-INTERPOLATION": 2,
     "packages/commercial/src/billing/refund.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 4,
     "packages/commercial/src/billing/remoteDriverTurnBilling.ts|SEC-SAST-SQL-INTERPOLATION": 1,
     "packages/commercial/src/billing/remoteDriverTurnBilling.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 2,
@@ -74,7 +73,7 @@
     "packages/commercial/src/dispatch/admissionRestartRecovery.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 1,
     "packages/commercial/src/dispatch/turnControlStore.ts|SEC-SAST-SQL-INTERPOLATION": 1,
     "packages/commercial/src/dispatch/turnControlStore.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 1,
-    "packages/commercial/src/dispatch/turnDispatchStore.ts|SEC-SAST-SQL-INTERPOLATION": 17,
+    "packages/commercial/src/dispatch/turnDispatchStore.ts|SEC-SAST-SQL-INTERPOLATION": 15,
     "packages/commercial/src/goal/goalStateService.ts|SEC-SAST-SQL-INTERPOLATION": 3,
     "packages/commercial/src/http/desktopEnroll.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 1,
     "packages/commercial/src/http/internal/selfhealRepairs.ts|SEC-SAST-SQL-INTERPOLATION": 1,
@@ -82,7 +81,7 @@
     "packages/commercial/src/http/internalTurnObservation.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 1,
     "packages/commercial/src/http/proxy/boxClaudeProfileStore.ts|SEC-SAST-SQL-INTERPOLATION": 1,
     "packages/commercial/src/http/proxy/boxClaudeProfileStore.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 1,
-    "packages/commercial/src/http/proxy/boxDurableJournal.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 4,
+    "packages/commercial/src/http/proxy/boxDurableJournal.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 3,
     "packages/commercial/src/http/proxy/boxHoldRelease.ts|SEC-SAST-SQL-INTERPOLATION": 1,
     "packages/commercial/src/http/proxy/boxJournalFailure.ts|SEC-SAST-SQL-INTERPOLATION": 1,
     "packages/commercial/src/http/proxy/boxToolChainClose.ts|SEC-SAST-UNBOUNDED-LOOP-AWAIT": 3,

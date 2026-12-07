@@ -39,7 +39,7 @@ import { createHmac } from "node:crypto";
 import { basename } from "node:path";
 import { ACTIVE_CONTENT_TYPES, isActiveContentType } from "@openclaude/protocol";
 import type { TLSSocket } from "node:tls";
-import type { RequestContext } from "./handlers.js";
+import type { RequestContext } from "./routes/routeContext.js";
 import type { V3ContainerStatus, V3SupervisorDeps } from "../agent-sandbox/v3supervisor.js";
 import { getV3ContainerStatus } from "../agent-sandbox/v3supervisor.js";
 import { isPlatformContainerIp } from "../containerNet.js";

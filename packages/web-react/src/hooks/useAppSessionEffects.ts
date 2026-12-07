@@ -11,7 +11,8 @@ import { DEFAULT_AGENT, type Agent } from "../lib/agents";
 import { api } from "../lib/api";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import { deriveConnBanner } from "../lib/chat/pure";
-import type { CollabMode, CollabUiState } from "../lib/collaborationConfig";
+import { isTopLevelCollabAgent, type CollabMode, type CollabUiState } from "../lib/collaborationConfig";
+import type { GoalSaveResult, GoalSetInput } from "../lib/goalPresentation";
 import { createGoalStarter } from "../lib/goalStart";
 import { isDialogLayerOpen, resolveGlobalHotkey } from "../lib/hotkeys";
 import {
@@ -29,7 +30,14 @@ import {
 } from "../lib/sessionStatus";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
 import type { AuthSession, ChatProject, LockedPublicModel, Message, PublicModel, Session } from "../lib/types";
-import { activePanelOf, type BoardViewParam, type ProjectRoute, useAppRoute } from "./useAppRoute";
+import {
+  activePanelOf,
+  type BoardViewParam,
+  type PluginsSkillsRouteTab,
+  type ProjectRoute,
+  type WorkspaceView,
+  useAppRoute,
+} from "./useAppRoute";
 import type { QuickAskState, useCentersOverlayState } from "./useCentersOverlayState";
 import type { UseChatSocket } from "./useChatSocket";
 import { useDelayedConnBanner } from "./useDelayedConnBanner";
@@ -155,6 +163,10 @@ export function useGlobalAppHotkeys(input: {
   setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setFindOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setQuickAsk: React.Dispatch<React.SetStateAction<QuickAskState>>;
+  hotkeyOverrides?: Record<string, string>;
+  onToggleSidebar?: () => void;
+  onCopyLink?: () => void;
+  onOpenSettings?: () => void;
 }) {
   const {
     inWorkspace,
@@ -167,11 +179,30 @@ export function useGlobalAppHotkeys(input: {
     setPaletteOpen,
     setFindOpen,
     setQuickAsk,
+    hotkeyOverrides,
+    onToggleSidebar,
+    onCopyLink,
+    onOpenSettings,
   } = input;
+
+  const [liveHotkeys, setLiveHotkeys] = useState<Record<string, string> | undefined>(hotkeyOverrides);
+  useEffect(() => {
+    setLiveHotkeys(hotkeyOverrides);
+  }, [hotkeyOverrides]);
+  useEffect(() => {
+    const onHotkeysChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<Record<string, string> | undefined>).detail;
+      if (detail && typeof detail === "object") {
+        setLiveHotkeys(detail);
+      }
+    };
+    window.addEventListener("oc:hotkeys-changed", onHotkeysChanged);
+    return () => window.removeEventListener("oc:hotkeys-changed", onHotkeysChanged);
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const action = resolveGlobalHotkey(e);
+      const action = resolveGlobalHotkey(e, liveHotkeys);
       if (action === "search") {
         if (!inWorkspace) return;
         e.preventDefault();
@@ -180,6 +211,7 @@ export function useGlobalAppHotkeys(input: {
         return;
       }
       if (action === "new") {
+        if (!inWorkspace) return;
         e.preventDefault();
         setBoardOpen(false);
         handleNew();
@@ -199,10 +231,40 @@ export function useGlobalAppHotkeys(input: {
         e.preventDefault();
         setQuickAsk((s) => ({ ...s, open: !s.open, mounted: true }));
       }
+      if (action === "toggleSidebar") {
+        if (!inWorkspace) return;
+        e.preventDefault();
+        onToggleSidebar?.();
+      }
+      if (action === "copyLink") {
+        if (!inWorkspace) return;
+        e.preventDefault();
+        onCopyLink?.();
+      }
+      if (action === "openSettings") {
+        if (!inWorkspace) return;
+        e.preventDefault();
+        onOpenSettings?.();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleNew, inWorkspace, demo, gateAccess, wsMessageCount, setBoardOpen, paneToggleRef, setPaletteOpen, setFindOpen, setQuickAsk]);
+  }, [
+    handleNew,
+    inWorkspace,
+    demo,
+    gateAccess,
+    wsMessageCount,
+    setBoardOpen,
+    paneToggleRef,
+    setPaletteOpen,
+    setFindOpen,
+    setQuickAsk,
+    liveHotkeys,
+    onToggleSidebar,
+    onCopyLink,
+    onOpenSettings,
+  ]);
 }
 
 function useSyncSessionGoalFetch(input: {
@@ -271,20 +333,18 @@ export function useSessionGoalController(input: {
 
   const goalStarterRef = useRef(createGoalStarter());
   const setSessionGoal = useCallback(
-    async (goalInput: {
-      objective: string;
-      tokenBudget: number | null;
-      creditBudget: string | null;
-      expectedStateRevision: number;
-    }) => {
+    async (
+      goalInput: GoalSetInput,
+      options?: { autoStart?: boolean },
+    ): Promise<GoalSaveResult> => {
       const auth = authRef.current;
       if (!auth) throw new Error("请先登录后再设置目标");
+      const projectId = draftProjectRef.current;
       const sessionId = activeId ?? ensureActiveSession();
       if (!sessionId) throw new Error("会话尚未就绪，请稍后重试");
       const sessionTitle =
         activeSessTitle ?? sessions.find((s) => s.id === sessionId)?.title ?? "新对话";
-      const projectId = draftProjectRef.current;
-      await goalStarterRef.current(sessionId, {
+      const savedGoal = await goalStarterRef.current(sessionId, {
         isBusy: () => !!sockRef.current?.isSending(sessionId),
         save: async () => {
           const ensured = await sockRef.current?.ensureServerSession(sessionId, agentId, sessionTitle);
@@ -292,6 +352,7 @@ export function useSessionGoalController(input: {
           return api.setSessionGoal(auth, sessionId, goalInput);
         },
         apply: (goal) => sockRef.current?.setGoalState(sessionId, goal),
+        autoStart: options?.autoStart ?? false,
         start: (goal) => {
           if (authRef.current !== auth || !sockRef.current?.getSession(sessionId)) {
             throw new Error("登录状态已变化或原会话已关闭");
@@ -299,6 +360,7 @@ export function useSessionGoalController(input: {
           return send(goal.objective, undefined, undefined, undefined, undefined, { sessionId, projectId });
         },
       });
+      return { goal: savedGoal, sessionId, projectId };
     },
     [activeId, activeSessTitle, agentId, authRef, draftProjectRef, ensureActiveSession, sessions, send, sockRef],
   );
@@ -402,6 +464,9 @@ export function useAppDerivedChatState(input: {
           label: chat.status.label,
           browserOnline: chat.browserOnline,
           provisioning: chat.provisioning,
+          activeSessionId: activeId,
+          restoreBannerSessionIds: chat.restoreBannerSessionIds,
+          transportPendingSessionIds: chat.transportPendingSessionIds,
         });
   const connBanner = useDelayedConnBanner(rawConnBanner);
   const canRetryConnect =
@@ -460,13 +525,15 @@ export function buildModelSwitchOptions(input: {
   contextTier: CursorContextTier;
   serviceTier: ServiceTier | null;
 }): Partial<Pick<ModelSwitchCostRequest, "teamMode" | "collabMode" | "advisorModel" | "contextTier" | "serviceTier">> {
-  const isMain = input.agentId === "main";
+  const collabEligible = isTopLevelCollabAgent(input.agentId);
   return {
-    teamMode: isMain && input.teamMode,
-    ...(isMain
+    teamMode: collabEligible && input.teamMode,
+    ...(collabEligible
       ? {
           collabMode: input.collabUi.mode,
-          ...(input.collabUi.advisorModel ? { advisorModel: input.collabUi.advisorModel } : {}),
+          ...(input.collabUi.mode === "advisor" && input.collabUi.advisorModel
+            ? { advisorModel: input.collabUi.advisorModel }
+            : {}),
         }
       : {}),
     contextTier: input.contextTier,
@@ -484,13 +551,30 @@ export function isDraftPreparationEnabled(input: {
   projectHome: ProjectRoute | null;
   boardOpen: boolean;
   sitesOpen: boolean;
+  libraryOpen?: boolean;
+  expertsOpen?: boolean;
+  pluginsSkillsOpen?: boolean;
+  automationsOpen?: boolean;
+  memoryOpen?: boolean;
   collabMode: CollabMode;
   modelId: string | undefined;
   serviceTier: ServiceTier | null;
   models: PublicModel[];
 }): boolean {
   if (input.demo || !input.laneReady || input.view !== "app" || !input.serverListSettled) return false;
-  if (input.activeId || input.draftProjectId || input.projectHome || input.boardOpen || input.sitesOpen) return false;
+  if (
+    input.activeId ||
+    input.draftProjectId ||
+    input.projectHome ||
+    input.boardOpen ||
+    input.sitesOpen ||
+    input.libraryOpen ||
+    input.expertsOpen ||
+    input.pluginsSkillsOpen ||
+    input.automationsOpen ||
+    input.memoryOpen
+  )
+    return false;
   if (input.collabMode !== "solo" || !input.modelId) return false;
   if (normalizeServiceTierForModel(input.modelId, input.serviceTier) !== null) return false;
   return isCodexEngineModel(input.modelId) && input.models.some((m) => m.id === input.modelId);
@@ -555,6 +639,18 @@ export function useAppRouteSync(input: {
   activeSiteSlug: string | null;
   setActiveSiteSlug: React.Dispatch<React.SetStateAction<string | null>>;
   openSites: (slug?: string | null) => void;
+  libraryOpen?: boolean;
+  setLibraryOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  expertsOpen?: boolean;
+  setExpertsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  pluginsSkillsOpen?: boolean;
+  setPluginsSkillsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  pluginsSkillsTab?: PluginsSkillsRouteTab;
+  openPluginsSkills?: (tab?: PluginsSkillsRouteTab) => void;
+  automationsOpen?: boolean;
+  setAutomationsOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
+  memoryOpen?: boolean;
+  setMemoryOpenState?: React.Dispatch<React.SetStateAction<boolean>>;
   projectHome: ProjectRoute | null;
   setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
   pendingRouteProject: ProjectRoute | null;
@@ -572,19 +668,29 @@ export function useAppRouteSync(input: {
   const activePanel = activePanelOf({
     help: overlays.tutorialOpen,
     settings: overlays.settingsOpen,
-    market: overlays.marketplaceOpen,
-    manage: overlays.manageOpen,
+    market: false,
+    manage: false,
     org: overlays.orgOpen,
   });
   const routeProjectIds = useMemo(() => projects.map((p) => p.id), [projects]);
-  const workspace =
+  const workspace: WorkspaceView =
     TASKBOARD_ENABLED && input.boardOpen
       ? "board"
       : input.sitesOpen
         ? "sites"
-        : input.projectHome
-          ? "project"
-          : "chat";
+        : input.libraryOpen
+          ? "library"
+          : input.expertsOpen
+            ? "experts"
+            : input.pluginsSkillsOpen
+              ? "plugins"
+              : input.automationsOpen
+                ? "automations"
+                : input.memoryOpen
+                  ? "memory"
+                  : input.projectHome
+                    ? "project"
+                    : "chat";
 
   useAppRoute({
     enabled: input.routingEnabled,
@@ -597,6 +703,7 @@ export function useAppRouteSync(input: {
     selectSession: input.selectSession,
     onPopToRoot: input.onPopToRoot,
     activePanel,
+    activeSettingsSection: overlays.settingsOpen ? overlays.settingsSection : null,
     activeTopic: overlays.tutorialOpen ? overlays.tutorialTopic : null,
     activeCase: overlays.tutorialOpen ? overlays.tutorialCase : null,
     activeCommunity: overlays.tutorialOpen ? overlays.tutorialCommunity : null,
@@ -617,16 +724,57 @@ export function useAppRouteSync(input: {
       input.setBoardOpenState(false);
       input.setSitesOpenState(false);
       input.setActiveSiteSlug(null);
+      input.setLibraryOpenState?.(false);
+      input.setExpertsOpenState?.(false);
+      input.setPluginsSkillsOpenState?.(false);
+      input.setAutomationsOpenState?.(false);
+      input.setMemoryOpenState?.(false);
       input.setProjectHome(route);
     },
     siteSlug: input.activeSiteSlug,
     onOpenSites: (slug) => input.openSites(slug),
+    pluginsTab: input.pluginsSkillsTab,
+    onOpenPluginsSkills: (tab) => input.openPluginsSkills?.(tab),
     onPopWorkspace: (ws) => {
+      if (ws === "memory") {
+        input.setBoardOpenState(false);
+        input.setSitesOpenState(false);
+        input.setActiveSiteSlug(null);
+        input.setLibraryOpenState?.(false);
+        input.setExpertsOpenState?.(false);
+        input.setPluginsSkillsOpenState?.(false);
+        input.setAutomationsOpenState?.(false);
+        input.setMemoryOpenState?.(false);
+        input.setProjectHome(null);
+        overlays.setSubscribeOpenSignal(0);
+        overlays.setSettingsMobileLanding("detail");
+        overlays.setSettingsSection("memory");
+        overlays.setSettingsOpen(true);
+        return;
+      }
+      if (ws === "automations" && TASKBOARD_ENABLED) {
+        input.setBoardOpenState(true);
+        input.setBoardView("scheduled");
+        input.setSitesOpenState(false);
+        input.setActiveSiteSlug(null);
+        input.setLibraryOpenState?.(false);
+        input.setExpertsOpenState?.(false);
+        input.setPluginsSkillsOpenState?.(false);
+        input.setAutomationsOpenState?.(false);
+        input.setMemoryOpenState?.(false);
+        input.setProjectHome(null);
+        return;
+      }
       input.setBoardOpenState(TASKBOARD_ENABLED && ws === "board");
       if (ws !== "sites") {
         input.setSitesOpenState(false);
         input.setActiveSiteSlug(null);
       }
+      input.setLibraryOpenState?.(ws === "library");
+      input.setExpertsOpenState?.(ws === "experts");
+      input.setPluginsSkillsOpenState?.(ws === "plugins");
+      input.setAutomationsOpenState?.(ws === "automations");
+      input.setMemoryOpenState?.(false);
       if (ws !== "project") input.setProjectHome(null);
     },
     onPopBoardParams: (nextView, ticket, ticketType) => {

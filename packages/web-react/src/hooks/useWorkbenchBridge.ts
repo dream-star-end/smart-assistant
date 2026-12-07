@@ -1,6 +1,6 @@
 import type { ServiceTier } from "@openclaude/protocol/browser";
 import { useEffect, useRef } from "react";
-import type { PaneRequest, PaneTab } from "../components/chat/inspectorState";
+import type { PaneRequest, PaneTab } from "../lib/chat/inspectorState";
 import { subscribeSessionServiceTier } from "../lib/sessionServiceTier";
 import { subscribeOpenInWorkbench, type WorkbenchOpenRequest } from "../lib/workbenchOpen";
 
@@ -52,12 +52,15 @@ export function useWorkbenchBridge(opts: {
 
   const serviceTierRef = useRef(serviceTier);
   serviceTierRef.current = serviceTier;
+  const lastNonceRef = useRef(0);
 
   useEffect(() => {
     return subscribeOpenInWorkbench((req) => {
+      const nextNonce = Math.max(Date.now(), lastNonceRef.current + 1);
+      lastNonceRef.current = nextNonce;
       setPaneRequest({
         tab: resolveWorkbenchTab(req.tab),
-        nonce: Date.now(),
+        nonce: nextNonce,
         sessionId: activeIdRef.current,
         targetPath: req.path,
         targetTitle: req.title,

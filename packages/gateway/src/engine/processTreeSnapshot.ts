@@ -1,11 +1,4 @@
-/**
- * Linux `/proc` process-tree discovery, start-time-fenced PGID identity tracking,
- * and turn-tag orphan scanning for bounded CLI process-group teardown.
- *
- * Extracted as a cohesive `gateway-engines` module so `processGroupShutdown.ts`
- * stays well under the 800-line production module budget.
- */
-
+/** Linux `/proc` process-tree discovery, start-time-fenced PGID tracking, and turn-tag orphan scanning. */
 import {
   isParsedProcAlive,
   parseProcStatFull,
@@ -21,13 +14,7 @@ import {
   type ParsedProcStat,
 } from './linuxProcDiscovery.js'
 
-export {
-  collectTrackedPgids,
-  parseNumericProcEntry,
-  parseProcStat,
-  readLinuxProcFilesAsync,
-  type ParsedProcStat,
-}
+export { collectTrackedPgids, parseNumericProcEntry, parseProcStat, readLinuxProcFilesAsync, type ParsedProcStat }
 
 export interface TrackedProcessGroupIdentity {
   readonly pgid: number
@@ -65,6 +52,15 @@ export interface ProcessTreeOpts {
   readProcStat?: (pid: number) => string | null
   readProcCmdline?: (pid: number) => string | null
   readProcEnviron?: (pid: number) => string | null
+  readLinuxProcAsync?: typeof readLinuxProcFilesAsync
+}
+
+export function invokeLinuxProcFilesAsync(
+  override: typeof readLinuxProcFilesAsync | undefined,
+  needEnviron: boolean,
+  trackedPgids: ReadonlySet<number>,
+): ReturnType<typeof readLinuxProcFilesAsync> {
+  return (override ?? readLinuxProcFilesAsync)(needEnviron, trackedPgids)
 }
 
 export interface LiveProcView {
@@ -409,6 +405,53 @@ function canWalkRootProcessGroup(
   }
 }
 
+function setContainsAnyPid(unreadable: ReadonlySet<number>, pids: Iterable<number>): boolean {
+  for (const pid of pids) { if (unreadable.has(pid)) return true }
+  return false
+}
+
+function setContainsAnyMemberPid(
+  unreadable: ReadonlySet<number>,
+  members: ReadonlyArray<readonly [number, number]> | undefined,
+): boolean {
+  if (!members) return false
+  for (const [pid] of members) { if (unreadable.has(pid)) return true }
+  return false
+}
+
+function unreadableOverlapsPrevSnapshot(
+  unreadable: ReadonlySet<number>,
+  prev: ProcessTreeSnapshot | null | undefined,
+): boolean {
+  if (!prev) return false
+  if (prev.rootIdentity && unreadable.has(prev.rootIdentity.pgid)) return true
+  if (setContainsAnyMemberPid(unreadable, prev.rootIdentity?.memberStartTicks)) return true
+  if (setContainsAnyPid(unreadable, prev.descendantPids)) return true
+  if (setContainsAnyPid(unreadable, prev.descendantPgids)) return true
+  for (const group of prev.descendantGroups ?? []) {
+    if (unreadable.has(group.pgid) || setContainsAnyMemberPid(unreadable, group.memberStartTicks)) return true
+  }
+  return false
+}
+
+function hasRelevantUnreadablePid(input: {
+  rootPid: number
+  rootIdentity: TrackedProcessGroupIdentity
+  prevSnapshot: ProcessTreeSnapshot | null | undefined
+  procView: LiveProcView
+  descendantPgidSet: ReadonlySet<number>
+  descendantPids: readonly number[]
+}): boolean {
+  const unreadable = input.procView.unreadablePids
+  if (!unreadable || unreadable.size === 0) return false
+  if (unreadable.has(input.rootPid) || unreadable.has(input.rootIdentity.pgid)) return true
+  if (setContainsAnyMemberPid(unreadable, input.rootIdentity.memberStartTicks)) return true
+  if (unreadableOverlapsPrevSnapshot(unreadable, input.prevSnapshot)) return true
+  if (setContainsAnyPid(unreadable, input.descendantPids)) return true
+  if (setContainsAnyPid(unreadable, input.descendantPgidSet)) return true
+  return setContainsAnyPid(unreadable, input.procView.turnTaggedPids ?? [])
+}
+
 function finalizeWalkedSnapshot(input: {
   rootPid: number
   turnReapTag: string | undefined
@@ -435,7 +478,8 @@ function finalizeWalkedSnapshot(input: {
     ? [...new Set<number>([...input.prevSnapshot.descendantPids, ...input.descendantPids])]
     : input.descendantPids
   const scanIncomplete = Boolean(
-    input.procView.scanDegraded || (input.turnReapTag && (input.procView.unreadablePids?.size ?? 0) > 0),
+    input.procView.scanDegraded ||
+      (input.turnReapTag && hasRelevantUnreadablePid(input)),
   )
   return {
     rootPid: input.rootPid,
@@ -665,7 +709,7 @@ export async function snapshotDescendantProcessGroupsAsync(
   const needEnviron = Boolean(effectiveTag)
   const trackedPgids = collectTrackedPgids(rootPid, opts?.prevSnapshot)
   const { entries, statTexts, cmdlineTexts, environTexts, unreadablePids, scanDegraded } =
-    await readLinuxProcFilesAsync(needEnviron, trackedPgids)
+    await invokeLinuxProcFilesAsync(opts?.readLinuxProcAsync, needEnviron, trackedPgids)
   if (entries.length === 0 || scanDegraded) {
     return { ...(opts?.prevSnapshot ?? empty), scanIncomplete: true }
   }

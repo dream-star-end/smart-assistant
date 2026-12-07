@@ -122,13 +122,39 @@ describe("enqueueAlert — inbox 兜底(零订阅通道)", () => {
     assert.equal(r.inbox_mirror, false);
     assert.equal(await outboxCount(), 0);
     assert.equal(await inboxCount(), 1);
-    const row = (await query<{ audience: string; user_id: string; level: string; body_md: string }>(
-      `SELECT audience, user_id::text AS user_id, level, body_md FROM inbox_messages`,
+    const row = (await query<{
+      audience: string;
+      user_id: string;
+      level: string;
+      category: string;
+      thread_key: string;
+      body_md: string;
+    }>(
+      `SELECT audience, user_id::text AS user_id, level, category, thread_key, body_md FROM inbox_messages`,
     )).rows[0];
     assert.equal(row.audience, "user");
     assert.equal(row.user_id, "1");
     assert.equal(row.level, "warning"); // critical → warning(level 枚举无 critical)
+    assert.equal(row.category, "operations");
+    assert.equal(row.thread_key, "admin-alert:ops-monitor_check_failed");
     assert.match(row.body_md, /站内信兜底/);
+  });
+
+  test("billing.* 零通道兜底路由到 billing 分类并带规范 thread_key", async (t) => {
+    if (skipIfNoPg(t)) return;
+    const r = await enqueueAlert({
+      event_type: "billing.wallet_drift",
+      severity: "critical",
+      title: "钱包漂移",
+      body: "drift detected",
+      dedupe_key: "billing.wallet_drift:2026-10-30",
+    });
+    assert.equal(r.inbox_fallback, true);
+    const row = (await query<{ category: string; thread_key: string }>(
+      `SELECT category, thread_key FROM inbox_messages`,
+    )).rows[0];
+    assert.equal(row.category, "billing");
+    assert.equal(row.thread_key, "admin-alert:billing-wallet_drift");
   });
 
   test("有通道但 severity_min 太高(无人订阅)→ 仍兜底", async (t) => {
@@ -154,10 +180,12 @@ describe("enqueueAlert — critical 双落点镜像", () => {
     assert.equal(r.inbox_mirror, true);
     assert.equal(await outboxCount(), 1);
     assert.equal(await inboxCount(), 1);
-    assert.match(
-      (await query<{ b: string }>(`SELECT body_md AS b FROM inbox_messages`)).rows[0].b,
-      /双落点/,
-    );
+    const mirrored = (await query<{ b: string; category: string; thread_key: string }>(
+      `SELECT body_md AS b, category, thread_key FROM inbox_messages`,
+    )).rows[0];
+    assert.match(mirrored.b, /双落点/);
+    assert.equal(mirrored.category, "operations");
+    assert.equal(mirrored.thread_key, "admin-alert:ops-monitor_check_failed");
   });
 
   test("critical 多通道 → outbox N 行,但只镜像 1 条 inbox(与 fan-out 行数无关)", async (t) => {
@@ -279,24 +307,38 @@ describe("enqueueAlertToChannel — 测试送达路径不写 inbox", () => {
 
 describe("enqueueAlert — 零通道兜底去重与收件人(OCV5-365)", () => {
   function warnEvent(dedupe: string | null, title = "磁盘告警 87%"): AlertEventInput {
-    return { event_type: "health.compute_host_disk_high", severity: "warning", title, body: "disk", dedupe_key: dedupe };
+    return {
+      event_type: "health.compute_host_disk_high",
+      severity: "warning",
+      title,
+      body: "disk",
+      payload: { host_id: "host-1" },
+      dedupe_key: dedupe,
+    };
   }
 
   test("同 dedupe_key 重复兜底 → 只写 1 条,第二次 inbox_fallback=false", async (t) => {
     if (skipIfNoPg(t)) return;
-    const first = await enqueueAlert(warnEvent("health.compute_host_disk_high:1:warning:2026-10-09T14"));
+    const first = await enqueueAlert(warnEvent("health.compute_host_disk_high:1:warning:2026-10-09"));
     const second = await enqueueAlert(
-      warnEvent("health.compute_host_disk_high:1:warning:2026-10-09T14", "磁盘告警 88%"),
+      warnEvent("health.compute_host_disk_high:1:warning:2026-10-09", "磁盘告警 88%"),
     );
     assert.equal(first.inbox_fallback, true);
     assert.equal(second.inbox_fallback, false);
     assert.equal(second.skipped_no_channels, true);
     assert.equal(await inboxCount(), 1);
-    const row = (await query<{ source_type: string; source_phase: string }>(
-      `SELECT source_type, source_phase FROM inbox_messages`,
+    const row = (await query<{
+      source_type: string;
+      source_phase: string;
+      category: string;
+      thread_key: string;
+    }>(
+      `SELECT source_type, source_phase, category, thread_key FROM inbox_messages`,
     )).rows[0];
     assert.equal(row.source_type, "admin_alert");
-    assert.equal(row.source_phase, "health.compute_host_disk_high:1:warning:2026-10-09T14");
+    assert.equal(row.source_phase, "health.compute_host_disk_high:1:warning:2026-10-09");
+    assert.equal(row.category, "operations");
+    assert.equal(row.thread_key, "admin-alert:health-compute_host_disk_high:host-1");
   });
 
   test("不同 dedupe_key 各写一条;无 dedupe_key 不去重", async (t) => {

@@ -96,6 +96,42 @@
       "permanent": true,
       "scope": "packages/commercial/src/config.ts",
       "description": "Permanent transport mode switch selecting Box Model API routing"
+    },
+    {
+      "name": "OC_IMAGE2_ENABLED",
+      "owner": "@dream-star-end",
+      "createdAt": "2026-12-06",
+      "expireAt": null,
+      "permanent": true,
+      "scope": "packages/commercial/src/billing/image2Run.ts",
+      "description": "Deployment capability toggle enabling Image2 generation pipeline and Media Studio image2 routing"
+    },
+    {
+      "name": "OC_REMOTE_POOL_EXECUTION_ENABLED",
+      "owner": "@dream-star-end",
+      "createdAt": "2026-12-06",
+      "expireAt": null,
+      "permanent": true,
+      "scope": "packages/commercial/src/account-pool/remoteBrainPool.ts",
+      "description": "Permanent operational safety kill-switch governing remote brain pool execution routing and commissioning"
+    },
+    {
+      "name": "OC_SYSTEM_ACTIONS_ENABLED",
+      "owner": "@dream-star-end",
+      "createdAt": "2026-12-06",
+      "expireAt": null,
+      "permanent": true,
+      "scope": "packages/commercial/src/index.ts",
+      "description": "Deployment capability toggle enabling verified personal Docker selfhost system actions"
+    },
+    {
+      "name": "OC_UPLOAD_RETENTION_ENABLED",
+      "owner": "@dream-star-end",
+      "createdAt": "2026-12-06",
+      "expireAt": null,
+      "permanent": true,
+      "scope": "packages/gateway/src/uploadRetention.ts",
+      "description": "Permanent operational safety toggle enabling automated gateway upload retention cleanup sweeps"
     }
   ]
 }

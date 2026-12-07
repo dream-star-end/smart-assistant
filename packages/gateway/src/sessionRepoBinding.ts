@@ -8,8 +8,8 @@
  */
 import type { WebSocket } from 'ws'
 import type { SessionRepoBindFrame } from './sessionRepoWorkspace.js'
-import { makePeerKey, REPO_BIND_HELLO_GRACE_MS, REPO_BIND_PENDING_TIMEOUT_MS } from './server.js'
-import type { Gateway } from './server.js'
+import { makePeerKey, REPO_BIND_HELLO_GRACE_MS, REPO_BIND_PENDING_TIMEOUT_MS } from './gatewayTypes.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface SessionRepoBindingHost {
   _buildStatusCallback: Gateway['_buildStatusCallback']

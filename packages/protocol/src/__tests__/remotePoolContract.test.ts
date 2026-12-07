@@ -12,6 +12,8 @@ import {
   computeRawEvidenceDigest,
   encodeAuthorityEnvelope,
   isRemoteBackendAuthority,
+  isRemoteDriverGenerationAdvance,
+  isRemoteExecutionGenerationAdvance,
   normalizeUsageWithPolicy,
   parseRemoteExecutionBackend,
   remoteCanonicalJson,
@@ -203,6 +205,31 @@ test('RemoteDriverExecutionBackend supports cc, codex, synthetic 3rd driver, and
   assert.deepEqual(parseRemoteExecutionBackend(legacyCc5), legacyCc5)
   assert.deepEqual(parseRemoteExecutionBackend(legacyCodex), legacyCodex)
   assert.equal(sameRemoteExecutionBackend(legacyCc5, ccV4), false)
+
+  // Sticky generation advance for remote-driver-v4 (e.g. blue-green cutover or idle lane re-acquisition).
+  const ccV4Gen2 = { ...ccV4, generation: '2' }
+  const ccV4Gen10 = { ...ccV4, generation: '10', driverVersion: '1.1.0', authEpoch: 'epoch-2' }
+  const ccV4Gen9 = { ...ccV4, generation: '9' }
+  assert.equal(isRemoteDriverGenerationAdvance(ccV4, ccV4Gen2), true)
+  assert.equal(isRemoteExecutionGenerationAdvance(ccV4, ccV4Gen2), true)
+  assert.equal(isRemoteDriverGenerationAdvance(ccV4Gen9, ccV4Gen10), true) // numeric BigInt comparison, not lexicographic
+  assert.equal(isRemoteDriverGenerationAdvance(ccV4, { ...ccV4 }), false) // same generation
+  assert.equal(isRemoteDriverGenerationAdvance(ccV4Gen2, ccV4), false) // downgrade rejected
+  assert.equal(isRemoteDriverGenerationAdvance(ccV4, { ...ccV4, authEpoch: 'epoch-2' }), false) // same generation epoch drift rejected
+  assert.equal(
+    isRemoteDriverGenerationAdvance(ccV4, { ...ccV4Gen2, operationId: '33333333-3333-4333-8333-333333333333' }),
+    false,
+  )
+  assert.equal(isRemoteDriverGenerationAdvance(ccV4, { ...ccV4Gen2, profileId: 'other-profile' }), false)
+  assert.equal(isRemoteDriverGenerationAdvance(ccV4, { ...ccV4Gen2, driverId: 'codex' }), false)
+  assert.equal(
+    isRemoteDriverGenerationAdvance(ccV4, { ...ccV4Gen2, sessionKey: 'agent:main:webchat:dm:different_session' }),
+    false,
+  )
+  assert.equal(isRemoteExecutionGenerationAdvance(legacyCc5, ccV4Gen2), false)
+  assert.equal(isRemoteExecutionGenerationAdvance(legacyCodex, { ...legacyCodex, generation: '3' }), false)
+  assert.equal(isRemoteExecutionGenerationAdvance(undefined, ccV4Gen2), false)
+  assert.equal(isRemoteExecutionGenerationAdvance(ccV4, undefined), false)
 })
 
 test('5 normalized security events and pendingToolRequest enforce native-channel & canonical-hash invariants', () => {

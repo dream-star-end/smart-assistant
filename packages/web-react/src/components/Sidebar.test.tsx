@@ -4,7 +4,19 @@ import "@testing-library/jest-dom/vitest";
 import type { ChatProject, Session, User } from "../lib/types";
 import { ProjectScopeProvider } from "../hooks/useProjectScope";
 import { loadBeforeAll } from "../test/moduleLoad";
-import { Sidebar, type SidebarProps, preloadAccountMenu } from "./Sidebar";
+import {
+  Sidebar,
+  type SidebarAccountProps,
+  type SidebarLayoutProps,
+  type SidebarLiveStatus,
+  type SidebarProjectActions,
+  type SidebarProjectData,
+  type SidebarProps,
+  type SidebarSessionActions,
+  type SidebarSessionData,
+  type SidebarWorkspaceNav,
+  preloadAccountMenu,
+} from "./Sidebar";
 import { SESSION_ROW_HEIGHT, DEFAULT_PROJECT_ID, PROJECT_ROW_HEIGHT } from "./sidebar/constants";
 import { flattenSidebarItems } from "./sidebar/flattenItems";
 import { HighlightedText } from "./sidebar/highlight";
@@ -25,18 +37,149 @@ const user: User = {
 
 const sessions: Session[] = [];
 
-function renderSidebar(extra: Partial<SidebarProps> = {}) {
-  return render(
-    <Sidebar
-      sessions={sessions}
-      user={user}
-      onSelect={() => {}}
-      onNew={() => {}}
-      onRename={() => {}}
-      onDelete={() => {}}
-      {...extra}
-    />,
-  );
+type FlatSidebarTestProps = Partial<
+  SidebarSessionData &
+    SidebarSessionActions &
+    SidebarLiveStatus &
+    SidebarProjectData &
+    SidebarProjectActions &
+    SidebarWorkspaceNav &
+    SidebarAccountProps &
+    SidebarLayoutProps & {
+      onNewWithAgent?: () => void;
+      onOpenAutomation?: () => void;
+      isAutomationsActive?: boolean;
+      onOpenMemory?: () => void;
+      isMemoryActive?: boolean;
+      onOpenBlog?: () => void;
+      onOpenApiAccess?: () => void;
+    }
+>;
+
+function makeTestSidebarProps(extra: FlatSidebarTestProps = {}): SidebarProps {
+  return {
+    sessionData: {
+      sessions: extra.sessions ?? sessions,
+      activeId: extra.activeId,
+      hasMore: extra.hasMore,
+      loadingMore: extra.loadingMore,
+      loadMoreError: extra.loadMoreError,
+      loadingArchived: extra.loadingArchived,
+      searchProjectId: extra.searchProjectId,
+      virtualizeThreshold: extra.virtualizeThreshold,
+    },
+    sessionActions: {
+      onSelect: extra.onSelect ?? (() => {}),
+      onNew: extra.onNew ?? (() => {}),
+      onRename: extra.onRename ?? (() => {}),
+      onDelete: extra.onDelete ?? (() => {}),
+      onTogglePin: extra.onTogglePin,
+      onMoveToProject: extra.onMoveToProject,
+      onCreateProjectFromSession: extra.onCreateProjectFromSession,
+      onArchive: extra.onArchive,
+      onBatch: extra.onBatch,
+      onLoadMore: extra.onLoadMore,
+      onLoadArchived: extra.onLoadArchived,
+      onSearchMessages: extra.onSearchMessages,
+      onMarkRead: extra.onMarkRead,
+    },
+    liveStatus: {
+      isSending: extra.isSending,
+      liveTerminal: extra.liveTerminal,
+      sessionNeedsYou: extra.sessionNeedsYou,
+      socketVersion: extra.socketVersion,
+      unreadIds: extra.unreadIds,
+      swarmSessionIds: extra.swarmSessionIds,
+      showLiveActivityStrip: extra.showLiveActivityStrip,
+      onOpenLiveBrowser: extra.onOpenLiveBrowser,
+    },
+    projectData: {
+      projects: extra.projects,
+      collapsedProjectIds: extra.collapsedProjectIds,
+      activeProjectId: extra.activeProjectId,
+      defaultViewMode: extra.defaultViewMode,
+    },
+    projectActions: {
+      onToggleProjectCollapsed: extra.onToggleProjectCollapsed,
+      onCreateProject: extra.onCreateProject,
+      onRenameProject: extra.onRenameProject,
+      onDeleteProject: extra.onDeleteProject,
+      onNewInProject: extra.onNewInProject,
+      onToggleProjectPin: extra.onToggleProjectPin,
+      onArchiveProject: extra.onArchiveProject,
+      onOpenProjectArchive: extra.onOpenProjectArchive,
+      onOpenProjectSettings: extra.onOpenProjectSettings,
+      onOpenProject: extra.onOpenProject,
+      onOpenProjectAssets: extra.onOpenProjectAssets,
+      onReorderProjects: extra.onReorderProjects,
+    },
+    workspaceNav: {
+      onOpenManage: extra.onOpenManage,
+      onOpenExperts: extra.onOpenExperts,
+      isExpertsActive: extra.isExpertsActive,
+      onOpenSkills: extra.onOpenSkills,
+      isSkillsActive: extra.isSkillsActive,
+      onOpenPlugins: extra.onOpenPlugins,
+      isPluginsActive: extra.isPluginsActive,
+      isPluginsSkillsActive: extra.isPluginsSkillsActive,
+      onOpenLibrary: extra.onOpenLibrary,
+      isLibraryActive: extra.isLibraryActive,
+      onOpenBoard: extra.onOpenBoard,
+      boardActive: extra.boardActive,
+      tasksBadgeCount: extra.tasksBadgeCount,
+      pluginsBadgeCount: extra.pluginsBadgeCount,
+      onOpenSites: extra.onOpenSites,
+      sitesActive: extra.sitesActive,
+      onOpenPalette: extra.onOpenPalette,
+    },
+    account: {
+      user: "user" in extra ? (extra.user ?? null) : user,
+      credits: extra.credits,
+      theme: extra.theme,
+      onSetTheme: extra.onSetTheme,
+      onCycleTheme: extra.onCycleTheme,
+      showAdmin: extra.showAdmin,
+      unreadCount: extra.unreadCount,
+      inboxUnreadByCategory: extra.inboxUnreadByCategory,
+      onOpenInbox: extra.onOpenInbox,
+      onLogout: extra.onLogout,
+      onOpenAccount: extra.onOpenAccount,
+      onOpenPreferences: extra.onOpenPreferences,
+      onOpenFeedback: extra.onOpenFeedback,
+      onOpenTutorial: extra.onOpenTutorial,
+      onOpenOrg: extra.onOpenOrg,
+      onOpenMediaTasks: extra.onOpenMediaTasks,
+      onOpenStudio: extra.onOpenStudio,
+      onOpenChangelog: extra.onOpenChangelog,
+      changelogVersion: extra.changelogVersion,
+      changelogHasUnread: extra.changelogHasUnread,
+    },
+    layout: {
+      mobile: extra.mobile,
+      onCollapse: extra.onCollapse,
+      collapseLabel: extra.collapseLabel,
+      width: extra.width,
+      onResizeStart: extra.onResizeStart,
+      onResizeKeyDown: extra.onResizeKeyDown,
+      resizing: extra.resizing,
+    },
+  };
+}
+
+function sidebarEl(extra: FlatSidebarTestProps = {}) {
+  return <Sidebar {...makeTestSidebarProps(extra)} />;
+}
+
+function renderSidebar(extra: FlatSidebarTestProps = {}) {
+  return render(sidebarEl(extra));
+}
+
+/** 点击顶栏放大镜展开内联搜索框并返回输入框元素（OCV5-1052 Manus 极简顶栏）。 */
+function openSidebarSearch(): HTMLInputElement {
+  const existing = screen.queryByPlaceholderText("搜索标题或消息") as HTMLInputElement | null;
+  if (existing) return existing;
+  fireEvent.click(screen.getByTestId("sidebar-search-toggle"));
+  return screen.getByPlaceholderText("搜索标题或消息") as HTMLInputElement;
 }
 
 /** radix DropdownMenu Trigger 在 pointerdown 开启(click 不够),jsdom 里直接发。 */
@@ -94,28 +237,47 @@ describe("Sidebar 账号菜单（平台超管 / 反馈）", () => {
   });
 });
 
-describe("Sidebar 管理中心与市场一级导航（OCV5-843）", () => {
-  it("管理中心与市场提升为侧栏一级工作区导航，附速览提示且不再藏在账号菜单", () => {
-    const onOpenManage = vi.fn();
-    const onOpenMarketplace = vi.fn();
-    renderSidebar({ onOpenManage, onOpenMarketplace, onOpenAccount: () => {} });
+describe("Sidebar 专家/插件/技能单列轻分组（OCV5-1052 / OCV5-1064）", () => {
+  it("低频入口默认收起在「更多工具」轻分组，展开后单列分别展示插件、技能与专家", () => {
+    const onOpenExperts = vi.fn();
+    const onOpenSkills = vi.fn();
+    const onOpenPlugins = vi.fn();
+    renderSidebar({ onOpenExperts, onOpenSkills, onOpenPlugins, onOpenAccount: () => {} });
     const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
-    const manageBtn = screen.getByTestId("manage-nav");
-    const marketBtn = screen.getByTestId("marketplace-nav");
-    expect(primary.contains(manageBtn)).toBe(true);
-    expect(primary.contains(marketBtn)).toBe(true);
-    expect(manageBtn).toHaveTextContent("管理中心");
-    expect(manageBtn).toHaveAttribute("title", "管理中心：记忆 · 技能 · 定时 · 插件");
-    expect(marketBtn).toHaveTextContent("市场");
+    const toggle = screen.getByTestId("workspace-section-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("experts-nav")).toBeNull();
+    expect(screen.queryByTestId("plugins-nav")).toBeNull();
+    expect(screen.queryByTestId("skills-nav")).toBeNull();
+    expect(screen.queryByTestId("plugins-skills-nav")).toBeNull();
 
-    fireEvent.click(manageBtn);
-    fireEvent.click(marketBtn);
-    expect(onOpenManage).toHaveBeenCalledTimes(1);
-    expect(onOpenMarketplace).toHaveBeenCalledTimes(1);
+    fireEvent.click(toggle);
+    const expertsBtn = screen.getByTestId("experts-nav");
+    const pluginsBtn = screen.getByTestId("plugins-nav");
+    const skillsBtn = screen.getByTestId("skills-nav");
+    expect(primary.contains(expertsBtn)).toBe(true);
+    expect(primary.contains(pluginsBtn)).toBe(true);
+    expect(primary.contains(skillsBtn)).toBe(true);
+    expect(expertsBtn).toHaveTextContent("专家");
+    expect(pluginsBtn).toHaveTextContent("插件");
+    expect(skillsBtn).toHaveTextContent("技能");
+    expect(screen.queryByTestId("plugins-skills-nav")).toBeNull();
+    expect(screen.queryByTestId("manage-nav")).toBeNull();
+    expect(screen.queryByTestId("marketplace-nav")).toBeNull();
+    expect(screen.queryByTestId("sidebar-group-explore")).toBeNull();
+    expect(screen.queryByTestId("automation-nav")).toBeNull();
+    expect(screen.queryByTestId("memory-nav")).toBeNull();
+
+    fireEvent.click(expertsBtn);
+    fireEvent.click(pluginsBtn);
+    fireEvent.click(skillsBtn);
+    expect(onOpenExperts).toHaveBeenCalledTimes(1);
+    expect(onOpenPlugins).toHaveBeenCalledTimes(1);
+    expect(onOpenSkills).toHaveBeenCalledTimes(1);
 
     openAccountMenu();
     expect(screen.queryByRole("menuitem", { name: /管理中心/ })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: /^市场/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /^能力市场/ })).toBeNull();
   });
 
   it("一级导航不再渲染低频重复的「经验分享」（即使传入兼容 prop onOpenBlog）", () => {
@@ -194,8 +356,8 @@ describe("Sidebar 会话列表", () => {
     const onSetTheme = vi.fn();
     renderSidebar({
       credits: "1696777",
+      onOpenExperts: () => {},
       onOpenManage: () => {},
-      onOpenMarketplace: () => {},
       onOpenTutorial,
       onOpenOrg: () => {},
       onOpenStudio,
@@ -209,18 +371,22 @@ describe("Sidebar 会话列表", () => {
       theme: "light",
       onSetTheme,
     });
-    // 顶部「新建会话」+ 空态 CTA 同名(空态出口),取 DOM 序第一个(顶部按钮)锁 class 契约。
-    // SIDEBAR-R1：可见边界(描边 + 实底)画在外层卡片 [data-sidebar-new] 上，按钮本身透明铺满。
-    const create = screen.getAllByRole("button", { name: "新建会话" })[0];
-    const createCard = create.closest("[data-sidebar-new]");
-    expect(createCard).not.toBeNull();
-    expect(createCard).toHaveClass("text-section");
-    expect(createCard!.className).toMatch(/border-border/);
-    expect(createCard!.className).toMatch(/bg-surface/);
+    // 顶部「新建会话」+ 空态 CTA 均匹配 /新建会话/, 取 DOM 序第一个(顶部按钮)锁 Manus 无框扁平契约。
+    const create = screen.getAllByRole("button", { name: /^新建会话$/ })[0];
+    const createRow = create.closest("[data-sidebar-new]");
+    expect(createRow).not.toBeNull();
+    expect(createRow).toHaveClass("text-section");
+    expect(createRow!.className).not.toMatch(/border-border/);
+    expect(createRow!.className).not.toMatch(/bg-surface/);
 
-    // 管理中心与市场在一级主导航区；组织/后台/退出不在主导航区
-    expect(screen.getByTestId("manage-nav")).toBeInTheDocument();
-    expect(screen.getByTestId("marketplace-nav")).toBeInTheDocument();
+    // 专家/插件/技能默认收进「更多工具」轻分组，展开后可见；组织/后台/退出不在主导航区
+    fireEvent.click(screen.getByTestId("workspace-section-toggle"));
+    expect(screen.getByTestId("experts-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("plugins-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("skills-nav")).toBeInTheDocument();
+    expect(screen.queryByTestId("plugins-skills-nav")).toBeNull();
+    expect(screen.queryByTestId("manage-nav")).toBeNull();
+    expect(screen.queryByTestId("marketplace-nav")).toBeNull();
     expect(screen.queryByRole("button", { name: /^组织/ })).toBeNull();
     expect(screen.queryByRole("link", { name: /管理后台/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "退出登录" })).toBeNull();
@@ -258,7 +424,7 @@ describe("Sidebar 会话列表", () => {
     expect(screen.getByText("管理与接入")).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /^组织/ })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /管理后台/ })).toHaveAttribute("href", "/admin.html");
-    expect(screen.getByRole("menuitem", { name: "媒体工作台" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "媒体工坊" })).toBeInTheDocument();
 
     // 点顶部计费卡直达账户与计费并关闭菜单
     fireEvent.click(billingCard);
@@ -296,36 +462,71 @@ describe("Sidebar 会话列表", () => {
     expect(screen.getByTestId("sidebar-inbox-btn")).toHaveAttribute("aria-label", "站内信");
     expect(screen.queryByTestId("sidebar-inbox-badge")).toBeNull();
     rerender(
-      <Sidebar
-        sessions={sessions}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onOpenInbox={() => {}}
-        unreadCount={3}
-      />,
+      sidebarEl({
+        sessions,
+        onOpenInbox: () => {},
+        unreadCount: 3,
+      }),
     );
     expect(screen.getByTestId("sidebar-inbox-badge")).toHaveAttribute("data-unread-count", "3");
     expect(screen.getByTestId("sidebar-inbox-btn")).toHaveAttribute("aria-label", "站内信（3 条未读）");
   });
 
-  it("「ChatGPT 直连」只在 App 传入回调时出现在账号菜单的「管理与接入」分组，未授权不渲染", () => {
-    renderSidebar({ onOpenAccount: () => {}, onOpenMediaTasks: () => {} });
-    openAccountMenu();
-    expect(screen.queryByRole("menuitem", { name: "ChatGPT 直连" })).toBeNull();
-    expect(screen.queryByText("管理与接入")).toBeNull();
-    cleanup();
+  it("仅运维告警未读时铃铛点降为中性色调并标注运维告警文案，有个人/账单/自动化未读时保持主未读点", () => {
+    const { rerender } = renderSidebar({
+      onOpenInbox: () => {},
+      unreadCount: 12,
+      inboxUnreadByCategory: { operations: 12 },
+    });
+    const btn = screen.getByTestId("sidebar-inbox-btn");
+    const badge = screen.getByTestId("sidebar-inbox-badge");
+    expect(btn).toHaveAttribute("aria-label", "站内信（12 条运维告警未读）");
+    expect(btn).toHaveAttribute("title", "站内信（12 条运维告警未读）");
+    expect(badge).toHaveAttribute("data-tone", "idle");
+    expect(badge).toHaveAttribute("data-unread-scope", "operations");
 
-    const onOpenChatGptProxy = vi.fn();
-    renderSidebar({ onOpenAccount: () => {}, onOpenChatGptProxy });
+    rerender(
+      sidebarEl({
+        sessions,
+        onOpenInbox: () => {},
+        unreadCount: 14,
+        inboxUnreadByCategory: { operations: 12, user: 2 },
+      }),
+    );
+    const updatedBtn = screen.getByTestId("sidebar-inbox-btn");
+    const updatedBadge = screen.getByTestId("sidebar-inbox-badge");
+    expect(updatedBtn).toHaveAttribute("aria-label", "站内信（14 条未读）");
+    expect(updatedBtn).toHaveAttribute("title", "站内信（14 条未读）");
+    expect(updatedBadge).toHaveAttribute("data-status", "unread");
+    expect(updatedBadge).toHaveAttribute("data-tone", "done");
+    expect(updatedBadge).not.toHaveAttribute("data-unread-scope");
+  });
+
+  it("账号菜单在「意见反馈」正下方展示「更新日志」（含版本号与未读提示），且不再含代理直连入口", () => {
+    const onOpenChangelog = vi.fn();
+    renderSidebar({
+      onOpenAccount: () => {},
+      onOpenFeedback: () => {},
+      onOpenChangelog,
+      changelogVersion: "1.0.0.1",
+      changelogHasUnread: true,
+    });
     openAccountMenu();
-    expect(screen.getByText("管理与接入")).toBeInTheDocument();
-    const item = screen.getByRole("menuitem", { name: "ChatGPT 直连" });
-    expect(item).toHaveAttribute("data-product-control");
-    fireEvent.click(item);
-    expect(onOpenChatGptProxy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menuitem", { name: /直连/ })).toBeNull();
+    expect(screen.queryByText("管理与接入")).toBeNull();
+
+    const items = screen.getAllByRole("menuitem");
+    const feedbackIdx = items.findIndex((el) => el.textContent?.includes("意见反馈"));
+    const changelogIdx = items.findIndex((el) => el.textContent?.includes("更新日志"));
+    expect(feedbackIdx).toBeGreaterThanOrEqual(0);
+    expect(changelogIdx).toBe(feedbackIdx + 1);
+
+    const changelogItem = items[changelogIdx];
+    expect(within(changelogItem).getByTestId("account-menu-changelog-version")).toHaveTextContent("v1.0.0.1");
+    expect(within(changelogItem).getByRole("img", { name: "有新版本更新" })).toBeInTheDocument();
+
+    fireEvent.click(changelogItem);
+    expect(onOpenChangelog).toHaveBeenCalledTimes(1);
   });
 
   it("「API 接入」已收敛至设置中心，账号菜单不再重复外置（即使传入兼容 prop onOpenApiAccess）", () => {
@@ -386,7 +587,7 @@ describe("Sidebar 会话列表", () => {
 
   it("搜索按标题过滤（大小写不敏感），清空后全部恢复", () => {
     renderSidebar({ sessions: listSessions });
-    const search = screen.getByPlaceholderText("搜索标题或消息");
+    const search = openSidebarSearch();
 
     fireEvent.change(search, { target: { value: "beta" } });
     expect(screen.getByRole("button", { name: "Beta 上线检查" })).toBeInTheDocument();
@@ -399,7 +600,7 @@ describe("Sidebar 会话列表", () => {
 
   it("过滤无命中时给出空态提示，而不是一片空白", () => {
     renderSidebar({ sessions: listSessions });
-    fireEvent.change(screen.getByPlaceholderText("搜索标题或消息"), {
+    fireEvent.change(openSidebarSearch(), {
       target: { value: "不存在的关键词" },
     });
     expect(screen.getByText("没有匹配的会话")).toBeInTheDocument();
@@ -426,34 +627,38 @@ describe("Sidebar 会话列表", () => {
 });
 
 describe("Sidebar 搜索与跳转 (Ctrl/⌘K)", () => {
-  it("the search row carries a Ctrl K button that opens the palette; inline search keeps working", () => {
+  it("clicking the top-right search icon reveals inline search with Ctrl K palette button", () => {
     const onOpenPalette = vi.fn();
     renderSidebar({ onOpenPalette });
+    expect(screen.queryByPlaceholderText("搜索标题或消息")).toBeNull();
+    const input = openSidebarSearch();
     const btn = screen.getByRole("button", { name: "搜索与跳转（项目、会话、文件）" });
     expect(btn).toHaveTextContent("Ctrl K");
     fireEvent.click(btn);
     expect(onOpenPalette).toHaveBeenCalledTimes(1);
-    expect(screen.getByPlaceholderText("搜索标题或消息")).not.toHaveFocus();
+    expect(input).not.toHaveFocus();
     // Typing inline hides the hint (the clear button takes its place).
-    fireEvent.change(screen.getByPlaceholderText("搜索标题或消息"), { target: { value: "x" } });
+    fireEvent.change(input, { target: { value: "x" } });
     expect(screen.queryByRole("button", { name: "搜索与跳转（项目、会话、文件）" })).toBeNull();
     expect(screen.getByRole("button", { name: "清除搜索" })).toBeInTheDocument();
   });
 
   it("no button without onOpenPalette", () => {
     renderSidebar();
+    openSidebarSearch();
     expect(screen.queryByRole("button", { name: "搜索与跳转（项目、会话、文件）" })).toBeNull();
   });
 });
 
-describe("Sidebar 任务面板入口", () => {
-  it("传入 onOpenBoard 时渲染入口，并用 data-product-feature=taskboard 标注", () => {
+describe("Sidebar 我的任务入口", () => {
+  it("传入 onOpenBoard 时渲染「我的任务」入口，并保留 data-testid=taskboard-nav 与 data-product-feature=taskboard", () => {
     const onOpenBoard = vi.fn();
     renderSidebar({ onOpenBoard, boardActive: true });
-    const btn = screen.getByRole("button", { name: "任务" });
+    const btn = screen.getByRole("button", { name: "我的任务" });
+    expect(btn).toHaveAttribute("data-testid", "taskboard-nav");
     expect(btn).toHaveAttribute("data-product-feature", "taskboard");
     expect(btn).not.toHaveAttribute("data-product-control");
-    expect(btn).toHaveAttribute("aria-current", "true");
+    expect(btn).toHaveAttribute("aria-current", "page");
     expect(btn).not.toHaveTextContent("看板");
     fireEvent.click(btn);
     expect(onOpenBoard).toHaveBeenCalled();
@@ -461,7 +666,8 @@ describe("Sidebar 任务面板入口", () => {
 
   it("省略 onOpenBoard 时不渲染入口（demo）", () => {
     renderSidebar();
-    expect(screen.queryByRole("button", { name: /任务/ })).toBeNull();
+    expect(screen.queryByTestId("taskboard-nav")).toBeNull();
+    expect(screen.queryByRole("button", { name: "我的任务" })).toBeNull();
   });
 });
 
@@ -506,8 +712,8 @@ describe("Sidebar 项目分组", () => {
       collapsedProjectIds: new Set(),
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
+      defaultViewMode: "projects",
     });
-    expect(screen.getByText("项目")).toBeInTheDocument();
     expect(screen.getByText("工作")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "项目里的会话" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "未分组会话" })).toBeInTheDocument();
@@ -528,23 +734,20 @@ describe("Sidebar 项目分组", () => {
       collapsedProjectIds: new Set(),
       onToggleProjectCollapsed: onToggle,
       onCreateProject: () => {},
+      defaultViewMode: "projects",
     });
     fireEvent.click(screen.getByRole("button", { name: /工作/ }));
     expect(onToggle).toHaveBeenCalledWith("p-work");
 
     rerender(
-      <Sidebar
-        sessions={projectSessions}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        projects={projects}
-        collapsedProjectIds={new Set(["p-work"])}
-        onToggleProjectCollapsed={onToggle}
-        onCreateProject={() => {}}
-      />,
+      sidebarEl({
+        sessions: projectSessions,
+        projects,
+        collapsedProjectIds: new Set(["p-work"]),
+        onToggleProjectCollapsed: onToggle,
+        onCreateProject: () => {},
+        defaultViewMode: "projects",
+      }),
     );
     expect(screen.queryByRole("button", { name: "项目里的会话" })).toBeNull();
     expect(screen.getByRole("button", { name: /工作/ })).toHaveAttribute("aria-expanded", "false");
@@ -557,8 +760,9 @@ describe("Sidebar 项目分组", () => {
       collapsedProjectIds: new Set(),
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
+      defaultViewMode: "projects",
     });
-    fireEvent.change(screen.getByPlaceholderText("搜索标题或消息"), { target: { value: "项目里" } });
+    fireEvent.change(openSidebarSearch(), { target: { value: "项目里" } });
     expect(screen.getByRole("button", { name: "项目里的会话" })).toBeInTheDocument();
     expect(screen.queryByText("项目")).toBeNull();
     expect(screen.queryByRole("button", { name: /工作/ })).toBeNull();
@@ -575,6 +779,7 @@ describe("Sidebar 项目分组", () => {
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
       onMoveToProject,
+      defaultViewMode: "projects",
     });
     const dt = dragData();
     const row = screen.getByRole("button", { name: "未分组会话" }).closest("div")!;
@@ -596,6 +801,7 @@ describe("Sidebar 项目分组", () => {
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
       onMoveToProject,
+      defaultViewMode: "projects",
     });
     openSessionMenu("未分组会话");
     const sub = screen.getByRole("menuitem", { name: "移动到项目" });
@@ -618,6 +824,7 @@ describe("Sidebar 项目分组", () => {
       onCreateProject: () => {},
       onMoveToProject: () => {},
       onCreateProjectFromSession,
+      defaultViewMode: "projects",
     });
     openSessionMenu("未分组会话");
     const sub = screen.getByRole("menuitem", { name: "移动到项目" });
@@ -640,6 +847,7 @@ describe("Sidebar 项目分组", () => {
       onCreateProject: () => {},
       onOpenProject,
       activeProjectId: "p-work",
+      defaultViewMode: "projects",
     });
     const open = screen.getByRole("button", { name: "工作" });
     expect(open).toHaveAttribute("aria-current", "page");
@@ -672,6 +880,7 @@ describe("Sidebar 项目分组", () => {
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
       onOpenProject: () => {},
+      defaultViewMode: "projects",
     });
     expect(screen.getByRole("button", { name: "展开 工作 的会话" })).toHaveAttribute(
       "aria-expanded",
@@ -688,6 +897,7 @@ describe("Sidebar 项目分组", () => {
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
       onNewInProject,
+      defaultViewMode: "projects",
     });
     fireEvent.click(screen.getByRole("button", { name: "在 工作 新建会话" }));
     expect(onNewInProject).toHaveBeenCalledTimes(1);
@@ -704,6 +914,7 @@ describe("Sidebar 项目分组", () => {
       onCreateProject: () => {},
       onRenameProject: () => {},
       onNewInProject,
+      defaultViewMode: "projects",
     });
     fireEvent.pointerDown(screen.getByRole("button", { name: "项目 工作 更多" }), {
       button: 0,
@@ -722,6 +933,7 @@ describe("Sidebar 项目分组", () => {
       projects: [],
       onCreateProject: () => {},
       onNewInProject,
+      defaultViewMode: "projects",
     });
     expect(screen.queryByRole("button", { name: "在 未分类 新建会话" })).toBeNull();
   });
@@ -736,6 +948,7 @@ describe("Sidebar 项目分组", () => {
       onDeleteProject: () => {},
       onOpenProjectSettings: () => {},
       onReorderProjects: () => {},
+      defaultViewMode: "projects",
     });
     expect(screen.queryByText("还没有项目")).toBeNull();
     expect(screen.getByRole("button", { name: /未分类/ })).toBeInTheDocument();
@@ -756,6 +969,7 @@ describe("Sidebar 项目分组", () => {
       onOpenProjectSettings: () => {},
       onOpenProjectAssets,
       onReorderProjects: () => {},
+      defaultViewMode: "projects",
     });
     fireEvent.pointerDown(screen.getByRole("button", { name: "项目 未分类 更多" }), {
       button: 0,
@@ -780,6 +994,7 @@ describe("Sidebar 项目分组", () => {
       collapsedProjectIds: new Set(),
       onToggleProjectCollapsed: onToggle,
       onCreateProject: () => {},
+      defaultViewMode: "projects",
     });
     fireEvent.click(screen.getByRole("button", { name: /未分类/ }));
     expect(onToggle).toHaveBeenCalledWith(DEFAULT_PROJECT_ID);
@@ -794,6 +1009,7 @@ describe("Sidebar 项目分组", () => {
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
       onMoveToProject,
+      defaultViewMode: "projects",
     });
     const dt = dragData();
     const row = screen.getByRole("button", { name: "项目里的会话" }).closest("div")!;
@@ -878,15 +1094,10 @@ describe("Sidebar 会话状态点", () => {
     expect(screen.getByRole("img", { name: "未读" })).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "出错" })).toBeInTheDocument();
     rerender(
-      <Sidebar
-        sessions={sessions}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        unreadIds={new Set()}
-      />,
+      sidebarEl({
+        sessions,
+        unreadIds: new Set(),
+      }),
     );
     expect(screen.queryByRole("img", { name: "未读" })).toBeNull();
     expect(screen.getByRole("img", { name: "出错" })).toBeInTheDocument();
@@ -1172,7 +1383,7 @@ describe("Sidebar 归档与批量", () => {
     expect(onBatch).toHaveBeenCalledWith(["s-beta"], "archive", undefined);
   });
 
-  it("搜索行常驻「多选」，不依赖行 hover，移动端也能进多选", async () => {
+  it("顶区提供常驻「多选」与按需搜索入口，不依赖行 hover，移动端也能进多选", async () => {
     const onBatch = vi.fn();
     renderSidebar({ sessions: listSessions, onBatch });
     const chrome = document.querySelector("[data-product-entry-scope='sidebar-primary']");
@@ -1183,7 +1394,7 @@ describe("Sidebar 归档与批量", () => {
     const entry = screen.getByRole("button", { name: "多选" });
     expect(entry).toBeVisible();
     expect(chrome!.contains(entry)).toBe(true);
-    expect(chrome!.contains(screen.getByPlaceholderText("搜索标题或消息"))).toBe(true);
+    expect(chrome!.contains(screen.getByTestId("sidebar-search-toggle"))).toBe(true);
     fireEvent.click(entry);
     expect(await screen.findByTestId("sidebar-batch-bar")).toHaveTextContent("已选 0 条");
     expect(screen.getByLabelText("选择 季度复盘 Alpha")).toBeInTheDocument();
@@ -1278,7 +1489,7 @@ describe("Sidebar 服务端搜索三态", () => {
       },
     ]);
     renderSidebar({ sessions: listSessions, onSearchMessages });
-    fireEvent.change(screen.getByPlaceholderText("搜索标题或消息"), { target: { value: "beta" } });
+    fireEvent.change(openSidebarSearch(), { target: { value: "beta" } });
     expect(screen.getByRole("button", { name: "Beta 上线检查" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "季度复盘 Alpha" })).toBeNull();
     expect(screen.getByText("正在搜索消息…")).toBeInTheDocument();
@@ -1294,7 +1505,7 @@ describe("Sidebar 服务端搜索三态", () => {
       throw new Error("boom");
     });
     renderSidebar({ sessions: listSessions, onSearchMessages });
-    fireEvent.change(screen.getByPlaceholderText("搜索标题或消息"), { target: { value: "zzz-none" } });
+    fireEvent.change(openSidebarSearch(), { target: { value: "zzz-none" } });
     await waitFor(() => expect(screen.getByText("消息搜索失败")).toBeInTheDocument());
   });
 
@@ -1306,9 +1517,10 @@ describe("Sidebar 服务端搜索三态", () => {
       return [];
     });
     renderSidebar({ sessions: listSessions, onSearchMessages });
-    fireEvent.change(screen.getByPlaceholderText("搜索标题或消息"), { target: { value: "al" } });
+    const searchInput = openSidebarSearch();
+    fireEvent.change(searchInput, { target: { value: "al" } });
     await waitFor(() => expect(onSearchMessages).toHaveBeenCalledTimes(1));
-    fireEvent.change(screen.getByPlaceholderText("搜索标题或消息"), { target: { value: "alpha" } });
+    fireEvent.change(searchInput, { target: { value: "alpha" } });
     expect(seen[0]?.aborted).toBe(true);
   });
 });
@@ -1334,6 +1546,19 @@ describe("Sidebar 未读", () => {
     expect(onMarkRead).toHaveBeenCalledWith("s-alpha");
     expect(onSelect).toHaveBeenCalledWith("s-alpha");
   });
+
+  it("点击运行中的会话只切换选中、不提前触发 onMarkRead（避免水位早于 terminal_at）", () => {
+    const onMarkRead = vi.fn();
+    const onSelect = vi.fn();
+    renderSidebar({
+      sessions: [{ ...listSessions[0]!, runState: "running" }],
+      onMarkRead,
+      onSelect,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "季度复盘 Alpha" }));
+    expect(onSelect).toHaveBeenCalledWith("s-alpha");
+    expect(onMarkRead).not.toHaveBeenCalled();
+  });
 });
 
 describe("Sidebar 项目排序", () => {
@@ -1348,6 +1573,7 @@ describe("Sidebar 项目排序", () => {
       projects,
       onCreateProject: () => {},
       onReorderProjects,
+      defaultViewMode: "projects",
     });
     fireEvent.pointerDown(screen.getByRole("button", { name: "项目 甲 更多" }), {
       button: 0,
@@ -1400,18 +1626,13 @@ describe("Sidebar 运行中置顶", () => {
     expect(sessionTitlesInList()).toEqual(["钉住的跑", "钉住的新"]);
 
     rerender(
-      <Sidebar
-        sessions={[
+      sidebarEl({
+        sessions: [
           session({ id: "pin-idle", title: "钉住的新", pinned: true, updatedAt: iso(12) }),
           session({ id: "pin-run", title: "钉住的跑", pinned: true, updatedAt: iso(10), runState: "idle" }),
-        ]}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onTogglePin={() => {}}
-      />,
+        ],
+        onTogglePin: () => {},
+      }),
     );
     expect(sessionTitlesInList()).toEqual(["钉住的新", "钉住的跑"]);
   });
@@ -1431,6 +1652,7 @@ describe("Sidebar 运行中置顶", () => {
       collapsedProjectIds: new Set(),
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
+      defaultViewMode: "projects",
     });
     expect(projectNamesInList()).toEqual(["乙", "甲", "未分类"]);
     expect(sessionTitlesInList()).toEqual(["乙的运行", "甲的空闲", "default 运行"]);
@@ -1449,6 +1671,7 @@ describe("Sidebar 运行中置顶", () => {
       collapsedProjectIds: new Set(["p-work"]),
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
+      defaultViewMode: "projects",
     });
     expect(screen.queryByRole("button", { name: "跑着 A" })).toBeNull();
     const collapsedBtn = screen.getByRole("button", { name: /工作/ });
@@ -1459,18 +1682,14 @@ describe("Sidebar 运行中置顶", () => {
     expect(collapsedDot).toHaveClass("border-status-running", "oc-session-running");
 
     rerender(
-      <Sidebar
-        sessions={sessions}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        projects={projects}
-        collapsedProjectIds={new Set()}
-        onToggleProjectCollapsed={() => {}}
-        onCreateProject={() => {}}
-      />,
+      sidebarEl({
+        sessions,
+        projects,
+        collapsedProjectIds: new Set(),
+        onToggleProjectCollapsed: () => {},
+        onCreateProject: () => {},
+        defaultViewMode: "projects",
+      }),
     );
     const expandedBtn = screen.getByRole("button", { name: /工作/ });
     expect(expandedBtn.querySelector("[data-project-running]")).toBeNull();
@@ -1489,6 +1708,7 @@ describe("Sidebar 运行中置顶", () => {
       collapsedProjectIds: new Set([DEFAULT_PROJECT_ID]),
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
+      defaultViewMode: "projects",
     });
     const btn = screen.getByRole("button", { name: /未分类/ });
     expect(btn.querySelector("[data-project-running='1']")).not.toBeNull();
@@ -1508,34 +1728,24 @@ describe("Sidebar 运行中置顶", () => {
     expect(sessionTitlesInList()).toEqual(["较早那条", "较新空闲"]);
 
     rerender(
-      <Sidebar
-        sessions={[
+      sidebarEl({
+        sessions: [
           { ...olderRunning, runState: "idle", lastOutcome: "completed" },
           newerIdle,
-        ]}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-      />,
+        ],
+      }),
     );
     expect(sessionTitlesInList()).toEqual(["较新空闲", "较早那条"]);
 
     rerender(
-      <Sidebar
-        sessions={[
+      sidebarEl({
+        sessions: [
           { ...olderRunning, runState: "idle", lastOutcome: "completed" },
           newerIdle,
-        ]}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        isSending={(id) => id === "s-old"}
-        socketVersion={2}
-      />,
+        ],
+        isSending: (id) => id === "s-old",
+        socketVersion: 2,
+      }),
     );
     expect(sessionTitlesInList()).toEqual(["较早那条", "较新空闲"]);
   });
@@ -1550,19 +1760,30 @@ describe("HighlightedText", () => {
   });
 });
 
-describe("Sidebar 选择智能体后新建", () => {
-  it("传入 onNewWithAgent 时渲染 split 按钮，点击右侧触发回调", () => {
+describe("Sidebar 新建会话整条圆角按钮（OCV5-1068 移除 split 专家弹窗箭头）", () => {
+  it("即使传入已废弃的 onNewWithAgent，也不再渲染「选择专家后新建」split 小箭头，保持整条圆角新建按钮", () => {
+    const onNew = vi.fn();
     const onNewWithAgent = vi.fn();
-    renderSidebar({ onNewWithAgent });
-    const split = screen.getByRole("button", { name: "选择智能体后新建" });
-    expect(split).toBeInTheDocument();
-    fireEvent.click(split);
-    expect(onNewWithAgent).toHaveBeenCalledTimes(1);
+    renderSidebar({ onNew, onNewWithAgent });
+    expect(screen.queryByRole("button", { name: "选择专家后新建" })).toBeNull();
+    const newContainer = document.querySelector("[data-sidebar-new]") as HTMLElement;
+    expect(newContainer).toBeTruthy();
+    const buttons = newContainer.querySelectorAll("button");
+    expect(buttons).toHaveLength(1);
+    const newBtn = buttons[0]!;
+    expect(newBtn).toHaveClass("rounded-lg");
+    expect(newBtn).not.toHaveClass("rounded-l-lg");
+    fireEvent.click(newBtn);
+    expect(onNew).toHaveBeenCalledTimes(1);
+    expect(onNewWithAgent).not.toHaveBeenCalled();
   });
 
-  it("不传 onNewWithAgent 时不渲染「选择智能体后新建」", () => {
+  it("不传 onNewWithAgent 时同样不渲染「选择专家后新建」", () => {
     renderSidebar();
-    expect(screen.queryByRole("button", { name: "选择智能体后新建" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "选择专家后新建" })).toBeNull();
+    const buttons = document.querySelectorAll("[data-sidebar-new] button");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toHaveClass("rounded-lg");
   });
 });
 
@@ -1588,9 +1809,12 @@ describe("Sidebar S-01 / UI-1 空项目不占行", () => {
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
       onNewInProject: () => {},
+      defaultViewMode: "projects",
     });
     expect(document.querySelectorAll("[data-flat-kind='hint']")).toHaveLength(0);
     expect(screen.queryByText("暂无会话")).toBeNull();
+    // 精确文本「新建会话」必须在有会话时依然可见（C1 用户契约门禁 `getByText("新建会话", { exact: true })`）。
+    expect(screen.getByText("新建会话")).toBeVisible();
     expect(screen.getAllByRole("button", { name: /^新建会话$/ })).toHaveLength(1);
     expect(screen.getByRole("button", { name: "在 乙 新建会话" })).toBeInTheDocument();
   });
@@ -1647,6 +1871,7 @@ describe("Sidebar S-13 零会话零项目的引导空态", () => {
       sessions: [session({ id: "s1", title: "第一条" })],
       projects: [],
       onCreateProject: () => {},
+      defaultViewMode: "projects",
     });
     expect(screen.queryByTestId("sidebar-empty-all")).toBeNull();
     expect(screen.getByRole("button", { name: /未分类/ })).toBeInTheDocument();
@@ -1675,7 +1900,7 @@ describe("Sidebar S-03 项目排序失败回滚", () => {
       const onReorderProjects = vi.fn(async () => {
         throw new Error("server down");
       });
-      renderSidebar({ sessions: [], projects, onCreateProject: () => {}, onReorderProjects });
+      renderSidebar({ sessions: [], projects, onCreateProject: () => {}, onReorderProjects, defaultViewMode: "projects" });
       expect(projectNamesInList()).toEqual(["甲", "乙", "未分类"]);
       await moveDownFirst();
       expect(onReorderProjects).toHaveBeenCalledWith(["p-b", "p-a"]);
@@ -1689,7 +1914,7 @@ describe("Sidebar S-03 项目排序失败回滚", () => {
 
   it("onReorderProjects 成功（或同步回调）时本地顺序立刻生效", async () => {
     const onReorderProjects = vi.fn(async () => {});
-    renderSidebar({ sessions: [], projects, onCreateProject: () => {}, onReorderProjects });
+    renderSidebar({ sessions: [], projects, onCreateProject: () => {}, onReorderProjects, defaultViewMode: "projects" });
     await moveDownFirst();
     expect(projectNamesInList()).toEqual(["乙", "甲", "未分类"]);
   });
@@ -1706,6 +1931,7 @@ describe("Sidebar S-12 未知项目的会话落回未分类", () => {
       collapsedProjectIds: new Set(),
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
+      defaultViewMode: "projects",
     });
     expect(screen.getByRole("button", { name: "项目已被删的会话" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "项目里的会话" })).toBeInTheDocument();
@@ -1793,27 +2019,19 @@ describe("Sidebar S-02 归档展开态晚到恢复", () => {
     localStorage.setItem("oc_v5_sidebar_archived_expanded:u1", "1");
     const onLoadArchived = vi.fn();
     const { rerender } = render(
-      <Sidebar
-        sessions={[]}
-        user={null}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onLoadArchived={onLoadArchived}
-      />,
+      sidebarEl({
+        sessions: [],
+        user: null,
+        onLoadArchived,
+      }),
     );
     expect(onLoadArchived).not.toHaveBeenCalled();
     rerender(
-      <Sidebar
-        sessions={[]}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onLoadArchived={onLoadArchived}
-      />,
+      sidebarEl({
+        sessions: [],
+        user,
+        onLoadArchived,
+      }),
     );
     expect(screen.getByRole("button", { name: /已归档/ })).toHaveAttribute("aria-expanded", "true");
     expect(onLoadArchived).toHaveBeenCalledTimes(1);
@@ -1821,9 +2039,9 @@ describe("Sidebar S-02 归档展开态晚到恢复", () => {
 });
 
 describe("Sidebar S-07 搜索框清除", () => {
-  it("有输入时出现「清除搜索」按钮，点击或按 Escape 都清空并恢复列表", () => {
+  it("有输入时出现「清除搜索」按钮，点击或按 Escape 都清空并恢复列表，空态再按 Escape 收起搜索条", () => {
     renderSidebar({ sessions: listSessions });
-    const search = screen.getByPlaceholderText("搜索标题或消息");
+    const search = openSidebarSearch();
     expect(screen.queryByRole("button", { name: "清除搜索" })).toBeNull();
     fireEvent.change(search, { target: { value: "beta" } });
     expect(screen.queryByRole("button", { name: "季度复盘 Alpha" })).toBeNull();
@@ -1833,11 +2051,13 @@ describe("Sidebar S-07 搜索框清除", () => {
     fireEvent.keyDown(search, { key: "Escape" });
     expect(screen.getByRole("button", { name: "季度复盘 Alpha" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "清除搜索" })).toBeNull();
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(screen.queryByPlaceholderText("搜索标题或消息")).toBeNull();
   });
 
   it("搜索态标题命中词用 <mark> 高亮（与消息命中一致）", () => {
     renderSidebar({ sessions: listSessions });
-    fireEvent.change(screen.getByPlaceholderText("搜索标题或消息"), { target: { value: "上线" } });
+    fireEvent.change(openSidebarSearch(), { target: { value: "上线" } });
     const mark = screen.getByText("上线");
     expect(mark.tagName).toBe("MARK");
   });
@@ -1894,7 +2114,7 @@ describe("Sidebar BB 批量条", () => {
       async (_q: string, _signal: AbortSignal, _projectId?: string | null, _includeArchived?: boolean) => [],
     );
     renderSidebar({ sessions: listSessions, onSearchMessages });
-    fireEvent.change(screen.getByPlaceholderText("搜索标题或消息"), { target: { value: "beta" } });
+    fireEvent.change(openSidebarSearch(), { target: { value: "beta" } });
     await waitFor(() => expect(onSearchMessages).toHaveBeenCalled());
     expect(onSearchMessages.mock.calls[0]![3]).toBe(true);
   });
@@ -1940,28 +2160,18 @@ describe("Sidebar S-05 拖宽把手可访问性", () => {
 describe("Sidebar S-06 折叠按钮可访问名称", () => {
   it("默认「折叠侧栏」，App 在移动端抽屉可传 collapseLabel 改成「关闭导航」", () => {
     const { rerender } = render(
-      <Sidebar
-        sessions={[]}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onCollapse={() => {}}
-      />,
+      sidebarEl({
+        sessions: [],
+        onCollapse: () => {},
+      }),
     );
     expect(screen.getByRole("button", { name: "折叠侧栏" })).toBeInTheDocument();
     rerender(
-      <Sidebar
-        sessions={[]}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onCollapse={() => {}}
-        collapseLabel="关闭导航"
-      />,
+      sidebarEl({
+        sessions: [],
+        onCollapse: () => {},
+        collapseLabel: "关闭导航",
+      }),
     );
     expect(screen.getByRole("button", { name: "关闭导航" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "折叠侧栏" })).toBeNull();
@@ -2041,11 +2251,11 @@ describe("Sidebar SIDEBAR-R1 行菜单：右键 / 触屏长按", () => {
     }
   });
 
-  it("多选入口收进搜索行尾部的图标钮，可访问名仍是「多选」且不被 label 包裹", async () => {
+  it("多选入口可访问名仍是「多选」且不被 label 包裹，点击立即进入批量态", async () => {
     renderSidebar({ sessions: rows, onBatch: () => {} });
     const entry = screen.getByRole("button", { name: "多选" });
     expect(entry.closest("label")).toBeNull();
-    expect(entry.parentElement?.querySelector("[data-sidebar-search]")).not.toBeNull();
+    expect(entry).toHaveAttribute("data-sidebar-multiselect");
     fireEvent.click(entry);
     expect(await screen.findByTestId("sidebar-batch-bar")).toBeInTheDocument();
   });
@@ -2061,6 +2271,7 @@ describe("Sidebar SIDEBAR-R1 行菜单：右键 / 触屏长按", () => {
       collapsedProjectIds: new Set(),
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
+      defaultViewMode: "projects",
     });
     const rowOf = (t: string) =>
       screen.getByRole("button", { name: t }).closest("[data-session-row]")!;
@@ -2081,7 +2292,7 @@ describe("Sidebar SIDEBAR-R1 行菜单：右键 / 触屏长按", () => {
     expect(countEl).toHaveClass("tabular-nums", "text-faint");
   });
 
-  it("主导航区与会话列表之间有发丝分隔线，激活导航无红竖条", () => {
+  it("主导航区与会话列表自然无硬线过渡，激活导航无红竖条", () => {
     renderSidebar({
       onOpenBoard: () => {},
       onOpenSites: () => {},
@@ -2089,14 +2300,14 @@ describe("Sidebar SIDEBAR-R1 行菜单：右键 / 触屏长按", () => {
       boardActive: true,
     });
     const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
-    expect(primary).toHaveClass("border-b", "border-border/60");
+    expect(primary).not.toHaveClass("border-b");
     const boardBtn = screen.getByTestId("taskboard-nav");
     expect(boardBtn).toHaveClass("bg-sidebar-active", "shadow-sidebar-active");
     expect(boardBtn.className).not.toContain("before:bg-accent");
   });
 });
 
-describe("Sidebar 搜索范围可见（QW6）", () => {
+describe("Sidebar 全局搜索不锁项目范围（OCV5-1001）", () => {
   const scoped = [project({ id: "p-work-0001", name: "工作", sessionCount: 1 })];
   const scopedSessions: Session[] = [
     session({ id: "s-in", title: "复盘 项目内", projectId: "p-work-0001" }),
@@ -2107,19 +2318,14 @@ describe("Sidebar 搜索范围可见（QW6）", () => {
     window.history.replaceState({}, "", "/?project=p-work-0001");
     const utils = render(
       <ProjectScopeProvider auth={null} chatProjects={scoped} userId="u1">
-        <Sidebar
-          sessions={scopedSessions}
-          user={user}
-          projects={scoped}
-          collapsedProjectIds={new Set()}
-          onToggleProjectCollapsed={() => {}}
-          onCreateProject={() => {}}
-          onSearchMessages={onSearchMessages}
-          onSelect={() => {}}
-          onNew={() => {}}
-          onRename={() => {}}
-          onDelete={() => {}}
-        />
+        {sidebarEl({
+          sessions: scopedSessions,
+          projects: scoped,
+          collapsedProjectIds: new Set(),
+          onToggleProjectCollapsed: () => {},
+          onCreateProject: () => {},
+          onSearchMessages,
+        })}
       </ProjectScopeProvider>,
     );
     return { ...utils, onSearchMessages };
@@ -2127,23 +2333,14 @@ describe("Sidebar 搜索范围可见（QW6）", () => {
 
   afterEach(() => window.history.replaceState({}, "", "/"));
 
-  it("a scope chosen elsewhere is shown as a chip, and title matches follow it", async () => {
+  it("即使外部存在 ProjectScopeProvider，侧栏搜索始终搜全站全部会话，不显示收窄提示条", async () => {
     const { onSearchMessages } = renderScoped();
-    fireEvent.change(screen.getByLabelText("搜索标题或消息"), { target: { value: "复盘" } });
-    expect(await screen.findByTestId("sidebar-search-scope")).toHaveTextContent("仅在「工作」中搜索");
-    expect(screen.getByRole("button", { name: "复盘 项目内" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "复盘 项目外" })).toBeNull();
-    await waitFor(() => expect(onSearchMessages).toHaveBeenCalled());
-    expect(onSearchMessages.mock.calls.at(-1)![2]).toBe("p-work-0001");
-  });
-
-  it("the chip clears the filter for this search", async () => {
-    const { onSearchMessages } = renderScoped();
-    fireEvent.change(screen.getByLabelText("搜索标题或消息"), { target: { value: "复盘" } });
-    fireEvent.click(await screen.findByRole("button", { name: "搜索全部项目" }));
+    fireEvent.change(openSidebarSearch(), { target: { value: "复盘" } });
     expect(screen.queryByTestId("sidebar-search-scope")).toBeNull();
+    expect(screen.getByRole("button", { name: "复盘 项目内" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "复盘 项目外" })).toBeInTheDocument();
-    await waitFor(() => expect(onSearchMessages.mock.calls.at(-1)![2]).toBeUndefined());
+    await waitFor(() => expect(onSearchMessages).toHaveBeenCalled());
+    expect(onSearchMessages.mock.calls.at(-1)![2]).toBeUndefined();
   });
 
   it("title hits show which project they are in", async () => {
@@ -2154,7 +2351,7 @@ describe("Sidebar 搜索范围可见（QW6）", () => {
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
     });
-    fireEvent.change(screen.getByLabelText("搜索标题或消息"), { target: { value: "复盘" } });
+    fireEvent.change(openSidebarSearch(), { target: { value: "复盘" } });
     const hints = await screen.findAllByTestId("session-row-project");
     expect(hints.map((h) => h.textContent)).toEqual(["工作"]);
   });
@@ -2177,6 +2374,7 @@ describe("Sidebar 项目归档/置顶（P2）", () => {
       onToggleProjectPin,
       onArchiveProject,
       onOpenProjectArchive: () => {},
+      defaultViewMode: "projects",
     });
     const names = screen.getAllByRole("button", { name: /^项目 .+ 更多$/ }).map((b) => b.getAttribute("aria-label"));
     expect(names).toEqual(["项目 乙 更多", "项目 甲 更多"]);
@@ -2192,13 +2390,14 @@ describe("Sidebar 项目归档/置顶（P2）", () => {
 });
 
 
-describe("Sidebar UI-1 层级", () => {
-  it("任务/站点/管理中心/市场位于一级主导航；站内信铃铛在账号行右侧；案例与主题收进账号菜单", () => {
+describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
+  it("常驻单列主导航与默认折叠「更多工具」位于一级主导航；站内信铃铛在账号行右侧；案例与主题收进账号菜单", () => {
     renderSidebar({
       onOpenBoard: () => {},
       onOpenSites: () => {},
-      onOpenManage: () => {},
-      onOpenMarketplace: () => {},
+      onOpenExperts: () => {},
+      onOpenSkills: () => {},
+      onOpenPlugins: () => {},
       onOpenTutorial: () => {},
       onOpenInbox: () => {},
       theme: "light",
@@ -2207,16 +2406,298 @@ describe("Sidebar UI-1 层级", () => {
     const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
     const account = document.querySelector("[data-product-entry-scope='sidebar-account']")!;
     expect(document.querySelector("[data-product-entry-scope='sidebar-nav']")).toBeNull();
-    for (const name of ["任务", "站点", "管理中心", "市场"]) {
+    // 「我的任务」常驻可见；低频项收进「更多工具」默认折叠
+    expect(primary.contains(screen.getByRole("button", { name: "我的任务" }))).toBe(true);
+    expect(screen.queryByRole("button", { name: "网站" })).toBeNull();
+    fireEvent.click(screen.getByTestId("workspace-section-toggle"));
+    for (const name of ["我的任务", "插件", "技能", "网站", "专家"]) {
       const btn = screen.getByRole("button", { name });
       expect(primary.contains(btn)).toBe(true);
       expect(btn).toHaveTextContent(name);
     }
+    expect(screen.queryByTestId("manage-nav")).toBeNull();
+    expect(screen.queryByTestId("marketplace-nav")).toBeNull();
+    expect(screen.queryByTestId("sidebar-group-explore")).toBeNull();
+    expect(screen.queryByTestId("automation-nav")).toBeNull();
+    expect(screen.queryByTestId("memory-nav")).toBeNull();
     const inbox = screen.getByTestId("sidebar-inbox-btn");
     expect(account.contains(inbox)).toBe(true);
     expect(primary.contains(inbox)).toBe(false);
     expect(screen.queryByRole("button", { name: "打开案例展厅" })).toBeNull();
     expect(screen.queryByRole("button", { name: /切换主题/ })).toBeNull();
+  });
+
+  it("OCV5-1052 / OCV5-1064 顶区常驻新建会话/资料库/我的任务单列无框行；低频入口默认折叠进「更多工具」并拆分为独立「插件」「技能」", () => {
+    const onOpenLibrary = vi.fn();
+    const onOpenExperts = vi.fn();
+    const onOpenSkills = vi.fn();
+    const onOpenPlugins = vi.fn();
+    const onOpenAutomation = vi.fn();
+    const onOpenMemory = vi.fn();
+    const onOpenPreferences = vi.fn();
+
+    const { rerender } = renderSidebar({
+      onOpenLibrary,
+      isLibraryActive: true,
+      onOpenExperts,
+      isExpertsActive: false,
+      onOpenSkills,
+      isSkillsActive: false,
+      onOpenPlugins,
+      isPluginsActive: false,
+      onOpenAutomation,
+      isAutomationsActive: false,
+      onOpenMemory,
+      isMemoryActive: false,
+      onOpenSites: () => {},
+      onOpenBoard: () => {},
+      onOpenPreferences,
+    });
+
+    expect(screen.getByTestId("sidebar-new-shortcut")).toBeInTheDocument();
+    // 非 Mac（Linux/Windows）使用完整 Shift 文本，避免 Linux 缺字方块 Ctrl+▯+O
+    expect(screen.getByTestId("sidebar-new-shortcut")).toHaveTextContent("Ctrl+Shift+O");
+    const libBtn = screen.getByTestId("library-nav");
+    expect(libBtn).toHaveAttribute("aria-current", "page");
+    fireEvent.click(libBtn);
+    expect(onOpenLibrary).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("taskboard-nav")).toHaveTextContent("我的任务");
+
+    // 云端电脑、自动化、记忆、能力市场入口均已移除
+    expect(screen.queryByTestId("computer-nav")).toBeNull();
+    expect(screen.queryByText("云端电脑")).toBeNull();
+    expect(screen.queryByTestId("automation-nav")).toBeNull();
+    expect(screen.queryByTestId("memory-nav")).toBeNull();
+    expect(screen.queryByTestId("manage-nav")).toBeNull();
+    expect(screen.queryByTestId("marketplace-nav")).toBeNull();
+    expect(screen.queryByTestId("sidebar-group-explore")).toBeNull();
+
+    // 顶区具备最大高度与内部滚动保护，避免窄矮屏展开分组时挤出下方会话列表
+    const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
+    expect(primary).toHaveClass("max-h-[62%]", "overflow-y-auto");
+
+    // 低频轻分组默认折叠，点击展开后单列展示「插件 / 技能 / 网站 / 专家」并持久化到桌面 localStorage
+    const workspaceGroup = screen.getByTestId("sidebar-group-workspace");
+    const workspaceToggle = screen.getByTestId("workspace-section-toggle");
+    expect(workspaceGroup).toHaveAttribute("data-workspace-collapsed", "true");
+    expect(workspaceToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("experts-nav")).toBeNull();
+
+    fireEvent.click(workspaceToggle);
+    expect(workspaceGroup).toHaveAttribute("data-workspace-collapsed", "false");
+    expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
+    expect(localStorage.getItem("oc_v5_sidebar_more_tools_collapsed_v2")).toBe("0");
+    expect(within(workspaceGroup).getByTestId("plugins-nav")).toHaveTextContent("插件");
+    expect(within(workspaceGroup).getByTestId("skills-nav")).toHaveTextContent("技能");
+    expect(within(workspaceGroup).getByTestId("sites-nav")).toBeInTheDocument();
+    expect(within(workspaceGroup).getByTestId("experts-nav")).toHaveTextContent("专家");
+    expect(screen.queryByTestId("plugins-skills-nav")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("experts-nav"));
+    fireEvent.click(screen.getByTestId("plugins-nav"));
+    fireEvent.click(screen.getByTestId("skills-nav"));
+    expect(onOpenExperts).toHaveBeenCalledTimes(1);
+    expect(onOpenPlugins).toHaveBeenCalledTimes(1);
+    expect(onOpenSkills).toHaveBeenCalledTimes(1);
+
+    // 验证「专家」「技能」「插件」各自独立的激活态
+    rerender(
+      sidebarEl({
+        sessions,
+        onOpenExperts,
+        isExpertsActive: true,
+        onOpenSkills,
+        onOpenPlugins,
+        onOpenPreferences,
+      }),
+    );
+    const activeExperts = screen.getByTestId("experts-nav");
+    expect(activeExperts).toHaveAttribute("aria-current", "page");
+    expect(activeExperts).toHaveClass("bg-sidebar-active", "shadow-sidebar-active");
+
+    rerender(
+      sidebarEl({
+        sessions,
+        onOpenExperts,
+        onOpenSkills,
+        isSkillsActive: true,
+        onOpenPlugins,
+        onOpenPreferences,
+      }),
+    );
+    expect(screen.getByTestId("skills-nav")).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("plugins-nav")).not.toHaveAttribute("aria-current");
+
+    rerender(
+      sidebarEl({
+        sessions,
+        onOpenExperts,
+        onOpenSkills,
+        onOpenPlugins,
+        isPluginsActive: true,
+        onOpenPreferences,
+      }),
+    );
+    expect(screen.getByTestId("plugins-nav")).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("skills-nav")).not.toHaveAttribute("aria-current");
+
+    // 账号菜单「设置」行展示快捷键提示且不破坏可访问名称（非 Mac 使用 Ctrl+Shift+,）
+    openAccountMenu();
+    expect(screen.getByRole("menuitem", { name: "设置" })).toBeInTheDocument();
+    expect(screen.getByTestId("account-menu-settings-shortcut")).toHaveTextContent("Ctrl+Shift+,");
+  });
+
+  it("移动端与桌面端「更多工具」均默认折叠，折叠持久化键双端严格隔离（OCV5-1052）", () => {
+    // 即使桌面端已展开「更多工具」，移动端首次打开仍默认折叠保持清爽
+    localStorage.setItem("oc_v5_sidebar_more_tools_collapsed_v2", "0");
+
+    const { unmount } = renderSidebar({
+      mobile: true,
+      projects: [project({ id: "p-mob", name: "移动端项目" })],
+      onCreateProject: () => {},
+      onOpenExperts: () => {},
+      onOpenSkills: () => {},
+      onOpenPlugins: () => {},
+      onOpenAutomation: () => {},
+      onOpenMemory: () => {},
+      onOpenSites: () => {},
+      onOpenBoard: () => {},
+      defaultViewMode: "projects",
+    });
+
+    const workspaceGroup = screen.getByTestId("sidebar-group-workspace");
+    const workspaceToggle = screen.getByTestId("workspace-section-toggle");
+    const projectsToggle = screen.getByTestId("sidebar-projects-toggle");
+    expect(workspaceGroup).toHaveAttribute("data-workspace-collapsed", "true");
+    expect(workspaceToggle).toHaveAttribute("aria-expanded", "false");
+    expect(projectsToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByTestId("sidebar-group-explore")).toBeNull();
+    expect(screen.getByTestId("taskboard-nav")).toBeInTheDocument();
+    expect(screen.queryByTestId("experts-nav")).toBeNull();
+    expect(screen.getByText("移动端项目")).toBeInTheDocument();
+
+    // 移动端展开「更多工具」，只写入移动端独立存储键，不污染桌面键
+    fireEvent.click(workspaceToggle);
+    expect(workspaceGroup).toHaveAttribute("data-workspace-collapsed", "false");
+    expect(workspaceToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("plugins-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("skills-nav")).toBeInTheDocument();
+    expect(screen.queryByTestId("plugins-skills-nav")).toBeNull();
+    expect(screen.getByTestId("sites-nav")).toBeInTheDocument();
+    expect(screen.getByTestId("experts-nav")).toBeInTheDocument();
+    expect(localStorage.getItem("oc_v5_sidebar_more_tools_collapsed_mobile_v2")).toBe("0");
+    expect(localStorage.getItem("oc_v5_sidebar_more_tools_collapsed_v2")).toBe("0");
+
+    // 移动端点击折叠「项目」大组
+    fireEvent.click(projectsToggle);
+    expect(projectsToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("移动端项目")).toBeNull();
+    unmount();
+
+    // 桌面端按桌面存储键保持展开态，不被移动端操作污染
+    localStorage.setItem("oc_v5_sidebar_more_tools_collapsed_v2", "0");
+    renderSidebar({
+      projects: [project({ id: "p-desk", name: "桌面端项目" })],
+      onCreateProject: () => {},
+      onOpenSkills: () => {},
+      onOpenAutomation: () => {},
+      onOpenMemory: () => {},
+      onOpenSites: () => {},
+      onOpenBoard: () => {},
+      defaultViewMode: "projects",
+    });
+    expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
+    expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
+    expect(screen.getByTestId("sites-nav")).toBeInTheDocument();
+    const deskProjectsToggle = screen.getByTestId("sidebar-projects-toggle");
+    expect(deskProjectsToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("桌面端项目")).toBeInTheDocument();
+    fireEvent.click(deskProjectsToggle);
+    expect(deskProjectsToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("桌面端项目")).toBeNull();
+    expect(
+      JSON.parse(localStorage.getItem("oc_v5_sidebar_nav_sections_v1") ?? "{}"),
+    ).toMatchObject({ projects: true });
+  });
+
+  it("视口进入 compact（useViewportClass <640px）时未传 mobile prop 也自动读取移动端「更多工具」折叠态（OCV5-1052）", () => {
+    const originalMatchMedia = window.matchMedia;
+    localStorage.setItem("oc_v5_sidebar_more_tools_collapsed_v2", "1");
+    localStorage.setItem("oc_v5_sidebar_more_tools_collapsed_mobile_v2", "0");
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query === "(max-width: 639px)",
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    try {
+      renderSidebar({
+        onOpenSkills: () => {},
+        onOpenAutomation: () => {},
+        onOpenSites: () => {},
+      });
+      expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
+      expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("桌面视口动态缩窄至 compact（useViewportClass change）同步切换为移动端「更多工具」折叠态，回到桌面恢复桌面态（OCV5-1052）", () => {
+    const originalMatchMedia = window.matchMedia;
+    localStorage.setItem("oc_v5_sidebar_more_tools_collapsed_v2", "0");
+    localStorage.setItem("oc_v5_sidebar_more_tools_collapsed_mobile_v2", "1");
+    let isCompact = false;
+    const listeners = new Set<() => void>();
+    window.matchMedia = vi.fn((query: string) => ({
+      get matches() {
+        return query === "(max-width: 639px)" ? isCompact : false;
+      },
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: (_type: string, cb: () => void) => {
+        if (query === "(max-width: 639px)") listeners.add(cb);
+      },
+      removeEventListener: (_type: string, cb: () => void) => {
+        listeners.delete(cb);
+      },
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    try {
+      renderSidebar({
+        onOpenSkills: () => {},
+        onOpenSites: () => {},
+      });
+      expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
+      expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
+
+      act(() => {
+        isCompact = true;
+        for (const cb of listeners) cb();
+      });
+      expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "true");
+      expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
+
+      act(() => {
+        isCompact = false;
+        for (const cb of listeners) cb();
+      });
+      expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
+      expect(screen.getByTestId("workspace-section-toggle")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 
   it("项目超过 5 条时末尾「查看全部 N 条」打开项目主页", () => {
@@ -2231,6 +2712,7 @@ describe("Sidebar UI-1 层级", () => {
       onToggleProjectCollapsed: () => {},
       onCreateProject: () => {},
       onOpenProject,
+      defaultViewMode: "projects",
     });
     expect(screen.getAllByRole("button", { name: /^大项目会话 / })).toHaveLength(5);
     fireEvent.click(screen.getByRole("button", { name: /查看全部 7 条/ }));
@@ -2285,20 +2767,138 @@ it("OD-P1 sidebar filters foreign titles, previews and archived sessions across 
   ];
   localStorage.setItem("oc_v5_sidebar_archived_expanded:u1", "1");
   localStorage.setItem("oc_v5_sidebar_archived_expanded:u2", "1");
-  const props = { sessions: mixed, user, onSelect: () => {}, onNew: () => {}, onRename: () => {}, onDelete: () => {} };
-  const view = render(<Sidebar {...props} />);
+  const props: FlatSidebarTestProps = { sessions: mixed, user };
+  const view = render(sidebarEl(props));
   expect(screen.getByRole("button", { name: "Alice private title" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Alice private archive" })).toBeInTheDocument();
   expect(screen.queryByText(/Bob private|Bob secret/)).toBeNull();
-  view.rerender(<Sidebar {...props} user={{ ...user, id: "u2" }} />);
+  view.rerender(sidebarEl({ ...props, user: { ...user, id: "u2" } }));
   expect(screen.getByRole("button", { name: "Bob private title" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Bob private archive" })).toBeInTheDocument();
   expect(screen.queryByText(/Alice private|Alice secret/)).toBeNull();
-  view.rerender(<Sidebar {...props} user={null} />);
+  view.rerender(sidebarEl({ ...props, user: null }));
   expect(screen.queryByText(/Alice private|Alice secret|Bob private|Bob secret/)).toBeNull();
 });
 
 it("OD-P1 demo owner stays visible under the same owner filter", () => {
   renderSidebar({ user: { ...user, id: "demo" }, sessions: [session({ id: "demo-session", ownerUserId: "demo", title: "Demo visible" })] });
   expect(screen.getByRole("button", { name: "Demo visible" })).toBeInTheDocument();
+});
+
+describe("Sidebar 改版重构（OCV5-1047 / OCV5-1051：去中间进度条 / 单色工作台 / 最近-项目双视图）", () => {
+  it("默认进入「最近」时间流并隐藏冗余中间会话进度条，支持一键切「项目」视图并持久化", async () => {
+    const onSelect = vi.fn();
+    const onMarkRead = vi.fn();
+    const onToggleProjectCollapsed = vi.fn();
+    const nowIso = new Date().toISOString();
+    const projects = [
+      project({ id: "p-idle", name: "闲置项目", sortOrder: 0 }),
+      project({ id: "p-done", name: "核心研发", sortOrder: 1 }),
+    ];
+    const items: Session[] = [
+      session({ id: "s-done", title: "并行跑完的接口压测", projectId: "p-done", updatedAt: nowIso, lastOutcome: "completed", unread: true }),
+      session({ id: "s-run", title: "后台模型评估", projectId: "p-done", updatedAt: nowIso, runState: "running" }),
+      session({ id: "s-old", title: "早期资料整理", projectId: "p-idle", updatedAt: "2026-01-10T00:00:00.000Z" }),
+    ];
+
+    renderSidebar({
+      sessions: items,
+      projects,
+      unreadIds: new Set(["s-done"]),
+      collapsedProjectIds: new Set(["p-done", "p-idle"]),
+      onToggleProjectCollapsed,
+      onCreateProject: () => {},
+      onSelect,
+      onMarkRead,
+    });
+
+    // 1) 彻底不渲染旧「待拍板」横栏与冗余中间会话进度停留舱
+    expect(screen.queryByTestId("pending-decisions-dock")).toBeNull();
+    expect(screen.queryByTestId("sidebar-live-strip")).toBeNull();
+
+    // 2) 默认处于「最近」视图，直接展示运行中/刚完成会话与项目微胶囊，点击即可验收并标已读
+    expect(screen.getByTestId("sidebar-view-recent")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("今天")).toBeInTheDocument();
+    expect(screen.getByText("更早")).toBeInTheDocument();
+    const projChips = screen.getAllByTestId("session-row-project").map((el) => el.textContent);
+    expect(projChips).toContain("核心研发");
+    expect(projChips).toContain("闲置项目");
+    fireEvent.click(screen.getByRole("button", { name: "并行跑完的接口压测" }));
+    expect(onMarkRead).toHaveBeenCalledWith("s-done");
+    expect(onSelect).toHaveBeenCalledWith("s-done");
+
+    // 3) 一键切到「项目」视图：持久化、活跃项目上浮、折叠态同时显示蓝(运行)+绿(刚完成)双角标
+    fireEvent.click(screen.getByTestId("sidebar-view-projects"));
+    expect(screen.getByTestId("sidebar-view-projects")).toHaveAttribute("aria-selected", "true");
+    expect(localStorage.getItem("oc_v5_sidebar_view_mode_v1")).toBe("projects");
+    expect(projectNamesInList()).toEqual(["核心研发", "闲置项目", "未分类"]);
+    const activeProjRow = screen.getByRole("button", { name: /核心研发/ }).closest("[data-project-row]")!;
+    expect(activeProjRow.querySelector("[data-project-running='1']")).not.toBeNull();
+    expect(activeProjRow.querySelector("[data-project-unread-done='1']")).not.toBeNull();
+
+    // 4) 支持一键展开全部项目
+    fireEvent.click(screen.getByTestId("sidebar-toggle-all-projects"));
+    expect(onToggleProjectCollapsed).toHaveBeenCalledWith("p-done");
+    expect(onToggleProjectCollapsed).toHaveBeenCalledWith("p-idle");
+  });
+
+  it("项目视图锁定横向滚动并防止长项目名双角标与视图工具栏在窄抽屉溢出", () => {
+    const nowIso = new Date().toISOString();
+    const projects = [
+      project({ id: "p-long", name: "V5个人版和商业版超长项目名称测试", sortOrder: 0 }),
+    ];
+    const items: Session[] = [
+      session({ id: "s-run", title: "后台运行会话", projectId: "p-long", updatedAt: nowIso, runState: "running" }),
+      session({ id: "s-done", title: "未读完成会话", projectId: "p-long", updatedAt: nowIso, lastOutcome: "completed", unread: true }),
+    ];
+    const { container } = renderSidebar({
+      mobile: true,
+      defaultViewMode: "projects",
+      sessions: items,
+      projects,
+      unreadIds: new Set(["s-done"]),
+      collapsedProjectIds: new Set(["p-long"]),
+      onToggleProjectCollapsed: () => {},
+      onOpenProject: () => {},
+      onCreateProject: () => {},
+      onOpenProjectArchive: () => {},
+      onBatch: () => {},
+    });
+
+    const aside = container.querySelector("aside")!;
+    const nav = screen.getByRole("navigation", { name: "会话列表" });
+    const list = container.querySelector("[data-sidebar-list]")!;
+    expect(aside.className).toContain("overflow-x-hidden");
+    expect(nav.className).toContain("overflow-x-hidden");
+    expect(list.className).toContain("overflow-x-hidden");
+    expect(list.className).toContain("touch-pan-y");
+
+    const row = container.querySelector("[data-project-row]")!;
+    expect(row.firstElementChild?.className).toContain("overflow-hidden");
+    const trailingArea = row.querySelector("[data-project-trailing-area]")!;
+    expect(trailingArea.className).toContain("grow");
+    expect(trailingArea.className).toContain("shrink-0");
+    expect(trailingArea.className).not.toContain("flex-1");
+
+    const viewBar = screen.getByTestId("sidebar-view-bar");
+    const archiveBtn = within(viewBar).getByRole("button", { name: "已归档和最近删除的项目" });
+    expect(archiveBtn.className).toContain("[@media(hover:none)]:w-8");
+  });
+
+  it("OCV5-1083: 侧栏「新建会话」与工作区入口均渲染 Solar 柔彩双色图标", () => {
+    const { container } = renderSidebar({
+      onOpenLibrary: () => {},
+      onOpenBoard: () => {},
+      onOpenPlugins: () => {},
+      onOpenSkills: () => {},
+      onOpenSites: () => {},
+      onOpenExperts: () => {},
+    });
+    const newBtn = container.querySelector("[data-sidebar-new]")!;
+    const newChatSvg = newBtn.querySelector('svg[data-solar-icon="newChat"]');
+    expect(newChatSvg).not.toBeNull();
+    expect(newChatSvg).toHaveAttribute("aria-hidden", "true");
+    expect(newChatSvg).toHaveClass("oc-sb-solar-icon", "oc-sb-solar-newChat");
+    expect(newChatSvg?.querySelector('path[opacity="0.5"]')).not.toBeNull();
+  });
 });

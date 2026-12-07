@@ -812,4 +812,30 @@ describe('internalDelegateRemoteLane (OCV5-835)', () => {
       h.restore()
     }
   })
+
+  it("OCV5-1019: writes runtime_kind='docker' (never runtime_channel 'v5') on delegate remote-lane ensure", async () => {
+    const ctx = { hostUuid: 'host-1', boundIp: '172.18.0.5' }
+    const h = makeHarness()
+    try {
+      const r = makeRes()
+      await h.handler(
+        makeReq('POST', {
+          sessionKey: VALID_SWARM_KEY,
+          model: 'antigravity-gemini-4-neon-remote',
+          delegateAgentId: 'author-reconciler',
+          parentTurnKey: OWNED_PARENT_TURN_KEY,
+        }),
+        r.res,
+        ctx,
+        DELEGATE_REMOTE_LANE_ENSURE_PATH,
+      )
+      assert.equal(r.status, 200, JSON.stringify(r.json()))
+      const insertCall = h.sqlCalls.find((c) => c.sql.includes('INSERT INTO turn_dispatches'))
+      assert.ok(insertCall, 'must insert turn_dispatches row')
+      assert.equal(insertCall.params[13], 'docker', 'turn_dispatches.runtime_kind must be docker, never v5')
+      assert.notEqual(insertCall.params[13], 'v5')
+    } finally {
+      h.restore()
+    }
+  })
 })

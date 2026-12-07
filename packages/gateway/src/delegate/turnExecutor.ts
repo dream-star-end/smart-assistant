@@ -11,7 +11,8 @@ import {
 } from '@openclaude/protocol'
 import { classifyDelegateOutputError } from '../errorClassify.js'
 import { triggerLocalCatalogRefreshOnConfigChanged } from '../modelCatalogClient.js'
-import type { AgentSession, SessionStreamEvent as StreamEvent } from '../sessionManager.js'
+import type { SessionStreamEvent as StreamEvent } from '../ccbMessageParser.js'
+import type { AgentSession } from '../sessionTypes.js'
 import type { RunDelegateInput } from '../delegatePolicy.js'
 import {
   waitForDelegateSettlement,
@@ -263,9 +264,11 @@ async function settleTimedOutSubmit(
 function buildDelegateSubmitOptions(
   session: AgentSession,
   routeBundle: DelegateRouteBundle,
+  input?: Pick<RunDelegateInput, 'readOnly'>,
 ) {
   return {
     platformGoal: session._platformGoal ?? null,
+    ...(input?.readOnly ? { readOnly: true } : {}),
     ...(routeBundle.remoteLaneLease ? { modelAuthority: routeBundle.remoteLaneLease.turnModelAuthority } : {}),
     ...(routeBundle.engineBillingAdmission?.grokExecutionDescriptor
       ? { grokExecutionDescriptor: routeBundle.engineBillingAdmission.grokExecutionDescriptor }
@@ -385,7 +388,7 @@ export async function executeDelegateTurn(
     submitRequestId,
     input.traceId,
     undefined,
-    buildDelegateSubmitOptions(session, routeBundle),
+    buildDelegateSubmitOptions(session, routeBundle, input),
   )
   try {
     await Promise.race([submitPromise, watchdog.timeoutPromise])

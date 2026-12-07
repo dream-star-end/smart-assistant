@@ -20,8 +20,9 @@ describe('bridge API allowlist', () => {
       matchCommercialContainerApiProxy('/api/collaboration-config', 'PUT')?.label,
       '/api/collaboration-config',
     )
-    // v5 纯市场:不允许经容器代理创建容器内 agent(其它 agent 一律走市场安装)。POST 被砍。
-    assert.equal(matchCommercialContainerApiProxy('/api/agents', 'POST'), null)
+    // Personal private experts can be created via POST /api/agents inside the user's isolated container
+    // (server stamps source='private' and enforces bridge-safe field sanitization).
+    assert.equal(matchCommercialContainerApiProxy('/api/agents', 'POST')?.label, '/api/agents')
     assert.equal(
       matchCommercialContainerApiProxy('/api/agents/main', 'PUT')?.label,
       '/api/agents/:id',
@@ -140,6 +141,16 @@ describe('bridge API allowlist', () => {
       matchCommercialContainerApiProxy('/api/cron/job-1', 'DELETE')?.label,
       '/api/cron/:id',
     )
+    assert.equal(
+      matchCommercialContainerApiProxy('/api/cron/job-1/run', 'POST')?.label,
+      '/api/cron/:id/run',
+    )
+    assert.equal(matchCommercialContainerApiProxy('/api/cron/job-1/run', 'GET'), null)
+    assert.equal(
+      matchCommercialContainerApiProxy('/api/cron/job-1/runs', 'GET')?.label,
+      '/api/cron/:id/runs',
+    )
+    assert.equal(matchCommercialContainerApiProxy('/api/cron/job-1/runs', 'POST'), null)
     // Taskboard `/api/board/*` —— 契约里每个端点都能被商业代理命中。
     assert.equal(
       matchCommercialContainerApiProxy('/api/board/projects', 'GET')?.label,
@@ -348,6 +359,30 @@ describe('bridge API allowlist', () => {
       matchCommercialContainerApiProxy('/api/tasks-executions', 'GET')?.label,
       '/api/tasks-executions',
     )
+    // Webhooks management + test + inbound trigger
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks', 'GET')?.label, '/api/webhooks')
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks', 'POST')?.label, '/api/webhooks')
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks', 'DELETE'), null)
+    for (const m of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+      assert.equal(
+        matchCommercialContainerApiProxy('/api/webhooks/gh-push', m)?.label,
+        '/api/webhooks/:id',
+        `webhook item ${m} must be allowed`,
+      )
+    }
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks/gh-push', 'GET'), null)
+    assert.equal(
+      matchCommercialContainerApiProxy('/api/webhooks/gh-push/test', 'POST')?.label,
+      '/api/webhooks/:id/test',
+    )
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks/gh-push/test', 'GET'), null)
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks/a/b/test', 'POST'), null)
+    assert.equal(
+      matchCommercialContainerApiProxy('/api/webhooks/gh-push/logs', 'GET')?.label,
+      '/api/webhooks/:id/logs',
+    )
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks/gh-push/logs', 'POST'), null)
+    assert.equal(matchCommercialContainerApiProxy('/api/webhooks/a/b/logs', 'GET'), null)
     // v5 轻量组队重构:旧「团队」重后端(/api/agent-teams、/api/team-runs*)已从产品面移除,
     // 从容器代理 allowlist 删除 → 浏览器→商业宿主→用户容器 这条唯一外部可达路径关闭(默认拒绝)。
     for (const [p, m] of [

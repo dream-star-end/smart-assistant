@@ -259,7 +259,128 @@ describe('Muse public listener', () => {
     }
   })
 
-  it('gives up (null, no throw) when the port stays busy past the deadline', async () => {
+  it('gives up (null, no throw) when the port stays busy past the deadline and clears listeners', async () => {
+    const blocker: Server = createNetServer()
+    await new Promise<void>((r) => blocker.listen(0, '127.0.0.1', () => r()))
+    const port = (blocker.address() as { port: number }).port
+    const errors: Array<{ msg: string; meta?: Record<string, unknown> }> = []
+    const capturing = {
+      child: () => capturing,
+      info: () => {},
+      warn: () => {},
+      error: (msg: string, meta?: Record<string, unknown>) => errors.push({ msg, meta }),
+      debug: () => {},
+    } as never
+    const l = startMusePublicListener({
+      port,
+      bind: '127.0.0.1',
+      certPath: tls.cert,
+      keyPath: tls.key,
+      handler,
+      logger: capturing,
+      retryMs: 20,
+      maxWaitMs: 80,
+    })
+    try {
+      assert.equal(await l.ready, null)
+      const customListening = l.server
+        .listeners('listening')
+        .filter((fn) => fn.name !== 'setupConnectionsTracking')
+      assert.equal(customListening.length, 0)
+      assert.equal(l.server.listening, false)
+      assert.ok(errors.some((e) => e.msg === 'muse_public_listen_failed'))
+    } finally {
+      await l.close()
+      await new Promise<void>((r) => blocker.close(() => r()))
+    }
+  })
+
+  it('retries >=15 EADDRINUSE with exponential backoff, throttled WARN, zero listener leak, and automatic takeover (OCV5-999)', async () => {
+    const blocker: Server = createNetServer()
+    await new Promise<void>((r) => blocker.listen(0, '127.0.0.1', () => r()))
+    const port = (blocker.address() as { port: number }).port
+    const warns: Array<{ msg: string; meta: Record<string, unknown> }> = []
+    const infos: Array<{ msg: string; meta: Record<string, unknown> }> = []
+    const warnings: Error[] = []
+    const onWarning = (w: Error) => {
+      if (w.name === 'MaxListenersExceededWarning') warnings.push(w)
+    }
+    process.on('warning', onWarning)
+
+    const capturing = {
+      child: () => capturing,
+      info: (msg: string, meta: Record<string, unknown> = {}) => infos.push({ msg, meta }),
+      warn: (msg: string, meta: Record<string, unknown> = {}) => warns.push({ msg, meta }),
+      error: () => {},
+      debug: () => {},
+    } as never
+
+    const l = startMusePublicListener({
+      port,
+      bind: '127.0.0.1',
+      certPath: tls.cert,
+      keyPath: tls.key,
+      handler,
+      logger: capturing,
+      retryMs: 5,
+      maxRetryMs: 20,
+      warnIntervalMs: 80,
+    })
+    let blockerClosed = false
+    const customListeningCount = () =>
+      l.server.listeners('listening').filter((fn) => fn.name !== 'setupConnectionsTracking').length
+    try {
+      let maxCustomListening = customListeningCount()
+      const waitDeadline = Date.now() + 5_000
+      while (Date.now() < waitDeadline) {
+        maxCustomListening = Math.max(maxCustomListening, customListeningCount())
+        const latestAttempts = Number(warns.at(-1)?.meta?.attempts ?? 0)
+        if (latestAttempts >= 15) break
+        await new Promise((r) => setTimeout(r, 10))
+      }
+
+      const busyWarns = warns.filter((w) => w.msg === 'muse_public_port_busy_retry')
+      const maxAttempts = Number(busyWarns.at(-1)?.meta?.attempts ?? 0)
+      assert.ok(maxAttempts >= 15, `expected >=15 EADDRINUSE retries, observed ${maxAttempts}`)
+      assert.ok(
+        maxCustomListening <= 1,
+        `listening listener leaked: max custom=${maxCustomListening}`,
+      )
+      assert.ok(customListeningCount() <= 1)
+      assert.equal(warnings.length, 0, `unexpected warnings: ${warnings.map((w) => w.message)}`)
+      assert.equal(busyWarns[0]?.meta?.attempts, 1)
+      assert.equal(busyWarns[0]?.meta?.retryMs, 5)
+      assert.equal(
+        busyWarns.at(-1)?.meta?.retryMs,
+        20,
+        'exponential backoff should ramp up to maxRetryMs',
+      )
+      assert.ok(
+        busyWarns.length >= 2 && busyWarns.length < maxAttempts,
+        `WARN logs should be throttled (${busyWarns.length} warns for ${maxAttempts} attempts)`,
+      )
+
+      await new Promise<void>((r) => blocker.close(() => r()))
+      blockerClosed = true
+
+      assert.equal(await l.ready, port)
+      assert.equal(customListeningCount(), 0)
+      assert.equal(warnings.length, 0)
+
+      const res = await call(port, 'POST', '/api/muse-bridge/v1/hello')
+      assert.equal(res.status, 200)
+      const listeningLog = infos.find((i) => i.msg === 'muse_public_listening')
+      assert.ok(listeningLog, 'expected muse_public_listening log after takeover')
+      assert.equal(listeningLog.meta.port, port)
+      assert.ok(Number(listeningLog.meta.attempts ?? 0) >= 15)
+    } finally {
+      process.off('warning', onWarning)
+      await l.close()
+      if (!blockerClosed) await new Promise<void>((r) => blocker.close(() => r()))
+    }
+  })
+
+  it('close() while retrying aborts cleanly and resolves ready to null', async () => {
     const blocker: Server = createNetServer()
     await new Promise<void>((r) => blocker.listen(0, '127.0.0.1', () => r()))
     const port = (blocker.address() as { port: number }).port
@@ -270,13 +391,18 @@ describe('Muse public listener', () => {
       keyPath: tls.key,
       handler,
       logger: silent,
-      retryMs: 20,
-      maxWaitMs: 80,
+      retryMs: 10,
+      maxRetryMs: 20,
     })
     try {
-      assert.equal(await l.ready, null)
-    } finally {
+      await new Promise((r) => setTimeout(r, 35))
       await l.close()
+      assert.equal(await l.ready, null)
+      const customListening = l.server
+        .listeners('listening')
+        .filter((fn) => fn.name !== 'setupConnectionsTracking')
+      assert.equal(customListening.length, 0)
+    } finally {
       await new Promise<void>((r) => blocker.close(() => r()))
     }
   })

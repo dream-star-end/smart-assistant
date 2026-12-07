@@ -32,10 +32,10 @@ describe('ModelSelector 团队模式诚信显示', () => {
     render(<ModelSelector models={MODELS} selectedId="glm-5.2" onSelect={() => {}} />)
     const trigger = screen.getByRole('button', { name: '选择对话模型' })
     expect(trigger.textContent).toContain('GLM-5.2')
-    expect(trigger.textContent).not.toContain('团队模式')
+    expect(trigger.textContent).not.toContain('圆桌模式')
   })
 
-  it('团队态：触发器禁用并如实显示服务端队长引擎与倍率，不再展开假选单(U1)', () => {
+  it('圆桌态：触发器保持可用并展示当前模型与圆桌微标，允许自由切换模型(OCV5-1053)', async () => {
     const modelsWithCost: PublicModel[] = [
       ...MODELS.slice(0, 3),
       { id: 'gpt-7-leader', display_name: 'GPT-7-Leader', cost_x: 4.5 },
@@ -46,20 +46,21 @@ describe('ModelSelector 团队模式诚信显示', () => {
         models={modelsWithCost}
         selectedId="glm-5.2"
         onSelect={onSelect}
-        teamEngineActive
-        teamLeaderModelId="gpt-7-leader"
+        collabMode="team"
+        onSelectCollabMode={() => {}}
       />,
     )
     const trigger = screen.getByRole('button', { name: '选择对话模型' })
-    expect(trigger).toBeDisabled()
-    expect(trigger.textContent).toContain('队长引擎 · GPT-7-Leader')
-    expect(trigger.textContent).toContain('4.5')
-    expect(trigger.textContent).not.toContain('团队模式 · ')
-    expect(trigger.textContent).not.toContain('GLM-5.2')
+    expect(trigger).not.toBeDisabled()
+    expect(trigger.textContent).toContain('GLM-5.2')
+    expect(trigger.textContent).not.toContain('队长引擎 · ')
+    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('圆桌')
     openMenu(trigger)
-    fireEvent.click(trigger)
-    expect(screen.queryByRole('menuitem')).toBeNull()
-    expect(onSelect).not.toHaveBeenCalled()
+    const items = await screen.findAllByRole('menuitem')
+    const target = items.find((i) => i.textContent?.includes('DeepSeek-V4'))
+    expect(target).toBeTruthy()
+    if (target) fireEvent.click(target)
+    expect(onSelect).toHaveBeenCalledWith('deepseek-v4')
   })
 
   it('常态：菜单不渲染团队说明态', async () => {
@@ -77,44 +78,32 @@ describe('ModelSelector 团队模式诚信显示', () => {
     expect(document.querySelector('[data-model-id="deepseek-v4"]')).toHaveTextContent('DeepSeek-V4')
   })
 
-  it('团队态切换与退出：开启时自动收起既有菜单并禁用，退出后恢复原自选模型且可正常选模(U1)', async () => {
+  it('圆桌态保持模型选择器可用且展示「圆桌」微标，允许自由切换模型(OCV5-1053)', async () => {
     const onSelect = vi.fn()
-    const onOpenChange = vi.fn()
     const { rerender } = render(
       <ModelSelector
         models={MODELS}
         selectedId="glm-5.2"
         onSelect={onSelect}
-        open
-        onOpenChange={onOpenChange}
+        collabMode="team"
+        onSelectCollabMode={() => {}}
       />,
     )
-    expect((await screen.findAllByRole('menuitem')).length).toBeGreaterThan(0)
-    rerender(
-      <ModelSelector
-        models={MODELS}
-        selectedId="glm-5.2"
-        onSelect={onSelect}
-        open
-        onOpenChange={onOpenChange}
-        teamEngineActive
-        teamLeaderModelId="gpt-6-astra"
-      />,
-    )
-    expect(onOpenChange).toHaveBeenCalledWith(false)
-    await waitFor(() => expect(screen.queryByRole('menuitem')).toBeNull())
-    expect(screen.getByRole('button', { name: '选择对话模型' })).toBeDisabled()
-
-    rerender(<ModelSelector models={MODELS} selectedId="glm-5.2" onSelect={onSelect} />)
     const trigger = screen.getByRole('button', { name: '选择对话模型' })
     expect(trigger).not.toBeDisabled()
+    expect(trigger).toHaveAttribute('data-collab-mode', 'team')
     expect(trigger.textContent).toContain('GLM-5.2')
+    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('圆桌')
+
     openMenu(trigger)
     const items = await screen.findAllByRole('menuitem')
     const target = items.find((i) => i.textContent?.includes('DeepSeek-V4'))
     expect(target).toBeTruthy()
     if (target) fireEvent.click(target)
     expect(onSelect).toHaveBeenCalledWith('deepseek-v4')
+
+    rerender(<ModelSelector models={MODELS} selectedId="glm-5.2" onSelect={onSelect} collabMode="solo" />)
+    expect(screen.queryByTestId('model-trigger-collab-badge')).toBeNull()
   })
 
   it('teamEngineLabel：优先以服务端 teamLeaderModelId 为准(含 lockedModels 或未知新 id)，缺省回退协议默认', () => {
@@ -258,9 +247,12 @@ describe('ModelSelector Cursor 家族 + 思考档 + Fast', () => {
     )
     expect(screen.getByTestId('model-trigger-tier').textContent).not.toContain('Fast')
     rerender(
-      <ModelSelector models={CURSOR_MODELS} selectedId="cursor-grok-4.6-low" onSelect={() => {}} teamEngineActive />,
+      <ModelSelector models={CURSOR_MODELS} selectedId="cursor-grok-4.6-low" onSelect={() => {}} collabMode="team" />,
     )
-    expect(screen.queryByTestId('model-trigger-tier')).toBeNull()
+    expect(screen.getByTestId('model-trigger-tier')).toHaveTextContent(
+      `· ${EFFORT_OPTIONS.find((o) => o.value === 'low')!.label}`,
+    )
+    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('圆桌')
   })
 
   it('非 Cursor 模型按会话思考偏好显示档位;无偏好不显示', () => {
@@ -363,9 +355,10 @@ describe('ModelSelector Cursor Opus/Fable 上下文档(turn 级 contextTier)', (
     expect(std).toBeTruthy()
     expect(long).toBeTruthy()
     expect(std?.textContent).toContain('默认')
-    // OCV5-836: 分段滑块去掉生硬 ✓ 对勾，改用浮起亮卡 .oc-segmented-thumb + aria-pressed 表达选中
+    // 药丸圆点滑块去掉生硬 ✓ 对勾，使用蓝色胶囊填充条 + data-active + aria-pressed 表达选中
     expect(std).toHaveAttribute('aria-pressed', 'true')
-    expect(std?.className).toContain('oc-segmented-thumb')
+    expect(std).toHaveAttribute('data-active', 'true')
+    expect(screen.getByTestId('model-picker-context-slider')).toHaveAttribute('data-slider-index', '0')
     expect(std?.querySelector('svg')).toBeNull()
     expect(long).toHaveAttribute('aria-pressed', 'false')
     expect(long?.querySelector('svg')).toBeNull()
@@ -390,9 +383,10 @@ describe('ModelSelector Cursor Opus/Fable 上下文档(turn 级 contextTier)', (
     const std = document.querySelector('[data-cursor-context="300k"]')
     const long = document.querySelector('[data-cursor-context="1m"]')
     expect(long).toHaveAttribute('aria-pressed', 'true')
-    expect(long?.className).toContain('oc-segmented-thumb')
+    expect(long).toHaveAttribute('data-active', 'true')
+    expect(screen.getByTestId('model-picker-context-slider')).toHaveAttribute('data-slider-index', '1')
     expect(std).toHaveAttribute('aria-pressed', 'false')
-    expect(std?.className).not.toContain('oc-segmented-thumb')
+    expect(std).toHaveAttribute('data-active', 'false')
     if (std) fireEvent.click(std)
     expect(onSelectContextTier).toHaveBeenCalledWith('300k')
     expect(onSelect).not.toHaveBeenCalled()
@@ -984,7 +978,8 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
     const ultra = document.querySelector('[data-gpt-ultrafast="true"]')
     expect(fast?.textContent).toContain('按 2× 计费')
     expect(fast).toHaveAttribute('aria-pressed', 'true')
-    expect(fast?.className).toContain('oc-segmented-thumb')
+    expect(fast).toHaveAttribute('data-active', 'true')
+    expect(screen.getByTestId('model-picker-speed-slider')).toHaveAttribute('data-slider-index', '1')
     expect(ultra?.textContent).toContain('按 6× 计费')
     expect(ultra).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(ultra!)
@@ -1014,7 +1009,8 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
       const fast = document.querySelector('[data-gpt-fast="true"]')
       expect(fast?.textContent).toContain('按 2× 计费')
       expect(std).toHaveAttribute('aria-pressed', 'true')
-      expect(std?.className).toContain('oc-segmented-thumb')
+      expect(std).toHaveAttribute('data-active', 'true')
+      expect(screen.getByTestId('model-picker-speed-slider')).toHaveAttribute('data-slider-index', '0')
       expect(document.querySelector('[data-gpt-ultrafast]')).toBeNull()
     }
   })
@@ -1108,16 +1104,14 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
         models={pricedModels}
         selectedId="gpt-6.2-sol"
         onSelect={() => {}}
-        teamEngineActive={true}
-        teamLeaderModelId="gpt-6.2-astra"
+        collabMode="team"
         serviceTier="ultrafast"
         onSelectServiceTier={() => {}}
       />,
     )
-    trigger = screen.getByRole('button', { name: '选择对话模型' })
-    expect(screen.queryByTestId('model-trigger-tier')).toBeNull()
-    expect(trigger.textContent).toContain('x4.1')
-    expect(trigger.textContent).not.toContain('Ultrafast')
+    trigger = screen.getByRole('button', { name: '选择对话模型', hidden: true })
+    expect(screen.getByTestId('model-trigger-tier').textContent).toContain('Ultrafast')
+    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('圆桌')
 
     view.rerender(
       <ModelSelector
@@ -1514,10 +1508,14 @@ describe('ModelSelector OCV5-836 现代品牌徽标、去刷屏名称清洗与�
     expect(summary.textContent).toContain('Gemini 4 Neon')
     expect(summary.textContent).not.toContain('(Antigravity)')
 
-    // 思考档位分段控件使用浮起滑块 + 弹簧触感且不含生硬对勾 SVG
+    // 思考档位采用药丸圆点分段滑块（蓝色进度条 + 白色大圆滑块 + 圆点刻度）且按钮不含生硬对勾 SVG
+    const effortSlider = screen.getByTestId('model-picker-effort-slider')
+    expect(effortSlider.querySelector('.ms-pill-fill')).toBeTruthy()
+    expect(effortSlider.querySelector('.ms-pill-thumb')).toBeTruthy()
+    expect(effortSlider.querySelectorAll('.ms-pill-dot')).toHaveLength(4)
     const highBtn = document.querySelector('[data-effort="high"]')
     expect(highBtn).toHaveAttribute('aria-pressed', 'true')
-    expect(highBtn?.className).toContain('oc-segmented-thumb')
+    expect(highBtn).toHaveAttribute('data-active', 'true')
     expect(highBtn?.className).toContain('oc-spring-press')
     expect(highBtn?.querySelector('svg')).toBeNull()
   })
@@ -1584,7 +1582,7 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     expect(nativeClaudeRow?.querySelector('[data-testid="model-row-swarm-capable"]')).toBeNull()
 
     const swarmSection = screen.getByTestId('model-picker-swarm-section')
-    expect(swarmSection.textContent).toContain('协作模式')
+    expect(swarmSection.textContent).toContain('协作方式')
     expect(swarmSection.textContent).toContain('多智能体并行拆解与讨论板')
 
     const swarmPill = document.querySelector('[data-swarm-mode="swarm"]') as HTMLButtonElement
@@ -1632,21 +1630,202 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     expect(screen.getByTestId('model-picker-extras-swarm-tag')).toHaveTextContent('蜂群')
     expect(screen.getByTestId('model-picker-swarm-running-hint')).toHaveTextContent('当前蜂群运行中')
 
-    // 团队模式锁定态不叠加蜂群样式
+    // 切换为团队模式（四态互斥）：不再展示蜂群样式，改展示「团队」微标
     rerender(
       <ModelSelector
         models={SWARM_MODELS}
         selectedId="antigravity-gemini-4-neon"
         onSelect={() => {}}
-        teamEngineActive
+        collabMode="team"
+        onSelectCollabMode={() => {}}
         swarmSupported
-        swarmMode
+        swarmMode={false}
         swarmRunning
-        onSelectSwarmMode={() => {}}
       />,
     )
-    expect(screen.getByRole('button', { name: '选择对话模型' })).not.toHaveAttribute('data-swarm-active')
+    expect(screen.getByRole('button', { name: '选择对话模型', hidden: true })).not.toHaveAttribute('data-swarm-active')
     expect(screen.queryByTestId('model-trigger-swarm-badge')).toBeNull()
+    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('圆桌')
+  })
+
+  it('OCV5-1053: 统一四态协作方式（单人/顾问/圆桌/蜂群）、顾问型号内联选择与默认复选框、短屏 Tab 完整承载', async () => {
+    const onSelectCollabMode = vi.fn()
+    const onSelectAdvisorModel = vi.fn()
+    const onCollabAsDefaultChange = vi.fn()
+    const advisorModels = [
+      { id: 'antigravity-gemini-4-carbon', label: 'Gemini 4 Carbon', engine: 'antigravity' },
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' },
+      { id: 'antigravity-gemini-4-neon', label: 'Gemini 4 Neon', engine: 'antigravity' },
+      { id: 'kimi-k2.7-code', label: 'Kimi', engine: 'ccb' },
+    ]
+    const { rerender } = render(
+      <ModelSelector
+        models={SWARM_MODELS}
+        selectedId="claude-opus-5.5"
+        onSelect={() => {}}
+        collabMode="solo"
+        onSelectCollabMode={onSelectCollabMode}
+        advisorModels={advisorModels}
+        advisorModel={null}
+        onSelectAdvisorModel={onSelectAdvisorModel}
+        collabAsDefault={false}
+        onCollabAsDefaultChange={onCollabAsDefaultChange}
+        swarmSupported={false}
+      />,
+    )
+
+    openMenu(screen.getByRole('button', { name: '选择对话模型' }))
+    const section = await screen.findByTestId('model-picker-collab-section')
+    expect(section.textContent).toContain('协作方式')
+
+    const soloBtn = section.querySelector('[data-collab-mode="solo"]') as HTMLButtonElement
+    const advisorBtn = section.querySelector('[data-collab-mode="advisor"]') as HTMLButtonElement
+    const teamBtn = section.querySelector('[data-collab-mode="team"]') as HTMLButtonElement
+    const swarmBtn = section.querySelector('[data-collab-mode="swarm"]') as HTMLButtonElement
+    expect(soloBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(advisorBtn).not.toBeDisabled()
+    expect(teamBtn).not.toBeDisabled()
+    expect(swarmBtn).toBeDisabled()
+    expect(swarmBtn).toHaveAttribute('title', expect.stringContaining('切换至 Antigravity 模型即可开启'))
+
+    fireEvent.click(teamBtn)
+    expect(onSelectCollabMode).toHaveBeenCalledWith('team')
+
+    const asDefaultBox = screen.getByLabelText('同时设为新对话的默认协作方式')
+    expect(asDefaultBox).toHaveAttribute('data-ui', 'checkbox')
+    fireEvent.click(asDefaultBox)
+    expect(onCollabAsDefaultChange).toHaveBeenCalledWith(true)
+
+    // 切到团队态：提示当前模型任队长（不写死 GPT-6.2-Astra）
+    rerender(
+      <ModelSelector
+        models={SWARM_MODELS}
+        selectedId="claude-opus-5.5"
+        onSelect={() => {}}
+        collabMode="team"
+        onSelectCollabMode={onSelectCollabMode}
+        advisorModels={advisorModels}
+        advisorModel={null}
+        onSelectAdvisorModel={onSelectAdvisorModel}
+        collabAsDefault={false}
+        onCollabAsDefaultChange={onCollabAsDefaultChange}
+        swarmSupported={false}
+      />,
+    )
+    expect(screen.getByText(/去中心化跨家族圆桌讨论，盲投交锋并由 Carbon 独立裁判收敛决议/)).toBeInTheDocument()
+    expect(screen.queryByText(/队长切换为 GPT-6\.2-Astra/)).toBeNull()
+
+    // 切到顾问态且已配置顾问不在目录：警告并保持空选，不静默选第一项
+    rerender(
+      <ModelSelector
+        models={SWARM_MODELS}
+        selectedId="claude-opus-5.5"
+        onSelect={() => {}}
+        collabMode="advisor"
+        onSelectCollabMode={onSelectCollabMode}
+        advisorModels={advisorModels}
+        advisorModel="MiniMax-M3"
+        onSelectAdvisorModel={onSelectAdvisorModel}
+        collabAsDefault={false}
+        onCollabAsDefaultChange={onCollabAsDefaultChange}
+        swarmSupported={false}
+      />,
+    )
+    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('顾问')
+    expect(screen.getByText(/MiniMax-M3 当前不可用/)).toBeInTheDocument()
+    const select = screen.getByRole('combobox', { name: '选择顾问型号' })
+    expect(select).toHaveAttribute('data-value', '')
+    expect(select).toHaveTextContent('请重新选择顾问型号')
+    expect(onSelectAdvisorModel).not.toHaveBeenCalled()
+
+    // 展开自定义顾问选择器：仅呈现三强模型（按白名单顺序）+ 能力定位副标题 + 引擎微标签，且选择不误关外层面板
+    fireEvent.click(select)
+    const options = screen.getAllByRole('option')
+    expect(options.map((o) => o.getAttribute('data-value'))).toEqual([
+      'gpt-6.2-astra',
+      'antigravity-gemini-4-neon',
+      'antigravity-gemini-4-carbon',
+    ])
+    expect(screen.getByText('深度审校 · 严苛排错')).toBeInTheDocument()
+    expect(screen.getByText('综合主力 · 均衡建议')).toBeInTheDocument()
+    expect(screen.getByText('重架构方案 · 高阶推理')).toBeInTheDocument()
+    expect(screen.queryByText(/Kimi/)).toBeNull()
+
+    fireEvent.pointerDown(options[2]!)
+    fireEvent.click(options[2]!)
+    expect(onSelectAdvisorModel).toHaveBeenCalledWith('antigravity-gemini-4-carbon')
+    expect(screen.getByTestId('model-picker-collab-section')).toBeInTheDocument()
+
+    // 已选顾问在触发器上显示干净名称，不带括号引擎后缀
+    rerender(
+      <ModelSelector
+        models={SWARM_MODELS}
+        selectedId="claude-opus-5.5"
+        onSelect={() => {}}
+        collabMode="advisor"
+        onSelectCollabMode={onSelectCollabMode}
+        advisorModels={advisorModels}
+        advisorModel="gpt-6.2-astra"
+        onSelectAdvisorModel={onSelectAdvisorModel}
+        collabAsDefault={false}
+        onCollabAsDefaultChange={onCollabAsDefaultChange}
+        swarmSupported={false}
+      />,
+    )
+    const selectedTrigger = screen.getByRole('combobox', { name: '选择顾问型号' })
+    expect(selectedTrigger).toHaveTextContent('GPT-6.2-Astra')
+    expect(selectedTrigger.textContent).not.toMatch(/（codex）|\(codex\)/i)
+
+    // 切到支持蜂群的 Antigravity 模型后蜂群按钮可点击
+    rerender(
+      <ModelSelector
+        models={SWARM_MODELS}
+        selectedId="antigravity-gemini-4-neon"
+        onSelect={() => {}}
+        collabMode="solo"
+        onSelectCollabMode={onSelectCollabMode}
+        advisorModels={advisorModels}
+        advisorModel={null}
+        onSelectAdvisorModel={onSelectAdvisorModel}
+        collabAsDefault={false}
+        onCollabAsDefaultChange={onCollabAsDefaultChange}
+        swarmSupported
+      />,
+    )
+    const enabledSwarmBtn = screen.getByTestId('model-picker-collab-section').querySelector('[data-collab-mode="swarm"]') as HTMLButtonElement
+    expect(enabledSwarmBtn).not.toBeDisabled()
+    fireEvent.click(enabledSwarmBtn)
+    expect(onSelectCollabMode).toHaveBeenCalledWith('swarm')
+  })
+
+  it('OCV5-1053: 短屏模式在「执行参数」Tab 内完整承载四态协作方式', async () => {
+    const restore = stubViewport({ width: 844, height: 480 })
+    const onSelectCollabMode = vi.fn()
+    try {
+      render(
+        <ModelSelector
+          models={SWARM_MODELS}
+          selectedId="antigravity-gemini-4-neon"
+          onSelect={() => {}}
+          collabMode="solo"
+          onSelectCollabMode={onSelectCollabMode}
+          advisorModels={[{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' }]}
+          collabAsDefault={false}
+          onCollabAsDefaultChange={() => {}}
+          swarmSupported
+        />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: '选择对话模型' }))
+      await screen.findByTestId('model-picker-short-tabs')
+      fireEvent.click(screen.getByTestId('model-picker-tab-extras'))
+      const extrasPanel = await screen.findByTestId('model-picker-extras-panel')
+      expect(extrasPanel.querySelector('[data-testid="model-picker-collab-section"]')).toBeTruthy()
+      const teamBtn = extrasPanel.querySelector('[data-collab-mode="team"]') as HTMLButtonElement
+      fireEvent.click(teamBtn)
+      expect(onSelectCollabMode).toHaveBeenCalledWith('team')
+    } finally {
+      restore()
+    }
   })
 
   it('移动端 BottomSheet 头部副标同步显示蜂群微标签，并在底部参数坞可切换协作模式', async () => {
@@ -1677,8 +1856,8 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     }
   })
 
-  it('非支持蜂群的模型在面板内展示触屏可读引导（品牌中性文案，不暴露内部代号）', async () => {
-    render(
+  it('非支持蜂群的模型在单栏与双栏执行参数面板内均不展示「不支持蜂群」引导条', async () => {
+    const { rerender } = render(
       <ModelSelector
         models={SWARM_MODELS}
         selectedId="claude-opus-5-5-native"
@@ -1690,9 +1869,24 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     )
     const trigger = screen.getByRole('button', { name: '选择对话模型' })
     openMenu(trigger)
-    const hint = await screen.findByTestId('model-picker-swarm-hint')
-    expect(hint.textContent).toContain('切至带蜂群星轨徽标的模型即可启用蜂群协作')
-    expect(hint.textContent).not.toContain('Antigravity')
+    await screen.findByTestId('model-picker-single-col')
+    expect(screen.queryByTestId('model-picker-swarm-hint')).toBeNull()
+
+    rerender(
+      <ModelSelector
+        models={SWARM_MODELS}
+        selectedId="claude-opus-5-5-native"
+        onSelect={() => {}}
+        effortSupported={['low', 'medium', 'high']}
+        effortActive="high"
+        onSelectEffort={() => {}}
+        swarmSupported={false}
+        swarmMode={false}
+        onSelectSwarmMode={() => {}}
+      />,
+    )
+    await screen.findByTestId('model-picker-two-col')
+    expect(screen.queryByTestId('model-picker-swarm-hint')).toBeNull()
   })
 
   it('OCV5-872: placement="composer" 渲染输入坞融合胶囊且桌面弹层向上右对齐展开', async () => {
@@ -1723,5 +1917,170 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     const twoCol = await screen.findByTestId('model-picker-two-col')
     expect(twoCol).toHaveAttribute('data-side', 'top')
     expect(twoCol).toHaveAttribute('data-align', 'end')
+  })
+
+  it('OCV5-1078: 移动端全量参数（速度+上下文+顾问模式+思考档位）使用视口上限参数坞且思考档位优先置顶，不挤压模型列表', async () => {
+    const restore = stubViewport({ width: 390, height: 661 })
+    try {
+      const fullModels: PublicModel[] = [
+        { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', cost_x: 0.5 },
+        { id: 'gpt-6.2-sol-1m', display_name: 'GPT-6.2 Sol', cost_x: 0.8 },
+        { id: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra', cost_x: 4.1 },
+        { id: 'deepseek-v4', display_name: 'DeepSeek-V4', cost_x: 0.3 },
+      ]
+      render(
+        <ModelSelector
+          models={fullModels}
+          selectedId="gpt-6.2-sol"
+          onSelect={() => {}}
+          serviceTier={null}
+          onSelectServiceTier={() => {}}
+          effortSupported={['low', 'medium', 'high']}
+          effortActive="high"
+          onSelectEffort={() => {}}
+          collabMode="advisor"
+          onSelectCollabMode={() => {}}
+          advisorModels={[{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' }]}
+          advisorModel="gpt-6.2-astra"
+          onSelectAdvisorModel={() => {}}
+          collabAsDefault={false}
+          onCollabAsDefaultChange={() => {}}
+        />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: '选择对话模型' }))
+      await screen.findByRole('dialog')
+
+      const sheet = screen.getByTestId('model-picker-sheet')
+      expect(sheet.className).toContain('overflow-hidden')
+
+      const dock = screen.getByTestId('model-picker-extras-dock')
+      expect(dock.className).toContain('model-picker-extras-dock')
+      expect(dock.className).not.toContain('max-h-[44%]')
+
+      const effortSlider = screen.getByTestId('model-picker-effort-slider')
+      const collabSection = screen.getByTestId('model-picker-collab-section')
+      expect(
+        effortSlider.compareDocumentPosition(collabSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+    } finally {
+      restore()
+    }
+  })
+
+  it('OCV5-1086: 触发器与协作模式分段/摘要标签统一使用 Solar 双色图标', async () => {
+    const { rerender } = render(
+      <ModelSelector
+        models={[
+          { id: 'claude-sonnet-4-6-antigravity', display_name: 'Claude 4.6 (Antigravity)', cost_x: 1 },
+          { id: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', cost_x: 2 },
+        ]}
+        selectedId="claude-sonnet-4-6-antigravity"
+        onSelect={() => {}}
+        collabMode="swarm"
+        onSelectCollabMode={() => {}}
+        advisorModels={[{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' }]}
+        advisorModel="gpt-6.2-astra"
+        swarmSupported
+        swarmMode
+        open
+        onOpenChange={() => {}}
+      />,
+    )
+    expect(
+      screen.getByTestId('model-trigger-swarm-icon').querySelector('svg[data-solar-icon="swarm"]'),
+    ).toHaveClass('oc-solar-icon', 'oc-solar-swarm')
+
+    const collabSection = await screen.findByTestId('model-picker-collab-section')
+    expect(collabSection.querySelector('[data-collab-mode="advisor"] svg[data-solar-icon="advisor"]')).toHaveClass(
+      'oc-solar-advisor',
+    )
+    expect(collabSection.querySelector('[data-collab-mode="team"] svg[data-solar-icon="team"]')).toHaveClass(
+      'oc-solar-team',
+    )
+    const activeSwarmSegIcon = collabSection.querySelector('[data-collab-mode="swarm"] svg[data-solar-icon="swarm"]')
+    expect(activeSwarmSegIcon).toHaveClass('oc-solar-icon')
+    expect(activeSwarmSegIcon).not.toHaveClass('oc-solar-swarm')
+
+    rerender(
+      <ModelSelector
+        models={[{ id: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', cost_x: 2 }]}
+        selectedId="gpt-6.2-sol"
+        onSelect={() => {}}
+        collabMode="team"
+        onSelectCollabMode={() => {}}
+      />,
+    )
+    expect(
+      screen.getByTestId('model-trigger-collab-icon').querySelector('svg[data-solar-icon="team"]'),
+    ).toHaveClass('oc-solar-icon', 'oc-solar-team')
+
+    rerender(
+      <ModelSelector
+        models={[{ id: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', cost_x: 2 }]}
+        selectedId="gpt-6.2-sol"
+        onSelect={() => {}}
+        collabMode="advisor"
+        onSelectCollabMode={() => {}}
+      />,
+    )
+    expect(
+      screen.getByTestId('model-trigger-collab-icon').querySelector('svg[data-solar-icon="advisor"]'),
+    ).toHaveClass('oc-solar-icon', 'oc-solar-advisor')
+  })
+
+  it('OCV5-1095: placement="composer" 触发器具备窄屏收缩与防溢出约束，并收口 <sm 冗余协作文字徽标同时保留图标与速度徽标', () => {
+    const { rerender } = render(
+      <ModelSelector
+        placement="composer"
+        models={[
+          { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol (Antigravity)', engine: 'antigravity', cost_x: 1 },
+        ]}
+        selectedId="gpt-6.2-sol"
+        onSelect={() => {}}
+        serviceTier="ultrafast"
+        onSelectServiceTier={() => {}}
+        swarmSupported
+        swarmMode
+        onSelectSwarmMode={() => {}}
+      />,
+    )
+
+    const trigger = screen.getByRole('button', { name: '选择对话模型' })
+    expect(trigger).toHaveClass('min-w-0', 'max-w-full', 'overflow-hidden', 'px-2', 'sm:px-2.5')
+    expect(screen.getByTestId('model-trigger-swarm-icon')).toBeInTheDocument()
+    const swarmBadge = screen.getByTestId('model-trigger-swarm-badge')
+    expect(swarmBadge).toHaveClass('hidden', 'sm:inline-flex')
+    const speedBadge = screen.getByTestId('model-trigger-speed-mobile')
+    expect(speedBadge).toHaveTextContent('Ultra 6×')
+    expect(speedBadge).toHaveClass('px-1', 'sm:hidden')
+
+    rerender(
+      <ModelSelector
+        placement="composer"
+        models={[
+          { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', engine: 'codex', cost_x: 1 },
+        ]}
+        selectedId="gpt-6.2-sol"
+        onSelect={() => {}}
+        collabMode="team"
+        onSelectCollabMode={() => {}}
+      />,
+    )
+    expect(screen.getByTestId('model-trigger-collab-icon')).toBeInTheDocument()
+    expect(screen.getByTestId('model-trigger-collab-badge')).toHaveClass('hidden', 'sm:inline-flex')
+
+    rerender(
+      <ModelSelector
+        placement="composer"
+        models={[
+          { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', engine: 'codex', cost_x: 1 },
+        ]}
+        selectedId="gpt-6.2-sol"
+        onSelect={() => {}}
+        loading
+        onCancelSwitch={() => {}}
+      />,
+    )
+    expect(screen.getByTestId('model-trigger-loading')).toHaveClass('hidden', 'sm:inline')
   })
 })

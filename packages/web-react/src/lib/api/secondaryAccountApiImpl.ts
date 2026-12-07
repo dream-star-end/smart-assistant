@@ -1,10 +1,11 @@
 /**
  * Non-first-screen settings / usage / API keys / QQ binding / feedback /
- * container preview / ChatGPT proxy / desktop enroll REST implementations.
+ * container preview / desktop enroll REST implementations.
  * Loaded on demand via `createLazyApiDomain` so these endpoints stay out of
  * the first-screen static closure.
  */
 import type { ContainerPreviewViewport } from "@openclaude/protocol/containerPreview";
+import type { ModelSwitchCostQuote, ModelSwitchCostRequest } from "@openclaude/protocol/browser";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import type {
   AgentCancelResult,
@@ -14,21 +15,23 @@ import type {
   ApiKeySummary,
   ApiKeyUsageReport,
   AuthSession,
+  CreateApiKeyInput,
   CreatedApiKey,
+  DeveloperApiModelsResponse,
   RegisterResult,
   SessionArchivePage,
   SessionBatchInput,
   SessionBatchResult,
   SessionSearchResponse,
   SessionTimelinePage,
+  TapeRecordPayload,
   UsageQuery,
   UsageReport,
   UsageReportWindow,
   UsageResponse,
 } from "../types";
 import type {
-  ChatGptProxyAccess,
-  ChatGptProxyCredential,
+  ChangelogResponse,
   ContainerPreviewTicketResponse,
   FeedbackSubmitInput,
   FeedbackSubmitResult,
@@ -40,49 +43,142 @@ import type {
   SessionRatingSnapshot,
   SessionRatingsMap,
 } from "../api";
-import { ApiError, bearerHeaders, callWithRefresh, fetchWithExecutionGuard, jsonOrThrow, sleep } from "./http";
+import { getExactDeferredPayload } from "../api";
+import {
+  ApiError,
+  bearerHeaders,
+  callWithRefresh,
+  fetchWithExecutionGuard,
+  jsonOrThrow,
+  sleep,
+} from "./http";
 
 function fetchAgentStatusForPoll(a: AuthSession): Promise<AgentStatus> {
   return jsonOrThrow<{
-    runtime_ready: boolean; ondemand?: boolean;
-    subscription: { id: string; plan: string; status: string; start_at: string; end_at: string; auto_renew: boolean; last_renewed_at: string | null } | null;
-    container: { id: string; subscription_id: string | null; docker_id: string | null; docker_name: string | null; image: string | null; status: string; last_started_at: string | null; last_stopped_at: string | null; volume_gc_at: string | null; last_error: string | null } | null;
-  }>(callWithRefresh(a, (t) => fetchWithExecutionGuard("/api/agent/status", { credentials: "include", headers: bearerHeaders(t) }))).then((b) => ({
-    runtimeReady: b.runtime_ready, ondemand: Boolean(b.ondemand),
-    subscription: b.subscription ? { id: b.subscription.id, plan: b.subscription.plan, status: b.subscription.status, startAt: b.subscription.start_at, endAt: b.subscription.end_at, autoRenew: b.subscription.auto_renew, lastRenewedAt: b.subscription.last_renewed_at } : null,
-    container: b.container ? { id: b.container.id, subscriptionId: b.container.subscription_id, dockerId: b.container.docker_id, dockerName: b.container.docker_name, image: b.container.image, status: b.container.status, lastStartedAt: b.container.last_started_at, lastStoppedAt: b.container.last_stopped_at, volumeGcAt: b.container.volume_gc_at, lastError: b.container.last_error } : null,
+    runtime_ready: boolean;
+    ondemand?: boolean;
+    subscription: {
+      id: string;
+      plan: string;
+      status: string;
+      start_at: string;
+      end_at: string;
+      auto_renew: boolean;
+      last_renewed_at: string | null;
+    } | null;
+    container: {
+      id: string;
+      subscription_id: string | null;
+      docker_id: string | null;
+      docker_name: string | null;
+      image: string | null;
+      status: string;
+      last_started_at: string | null;
+      last_stopped_at: string | null;
+      volume_gc_at: string | null;
+      last_error: string | null;
+    } | null;
+  }>(
+    callWithRefresh(a, (t) =>
+      fetchWithExecutionGuard("/api/agent/status", {
+        credentials: "include",
+        headers: bearerHeaders(t),
+      }),
+    ),
+  ).then((b) => ({
+    runtimeReady: b.runtime_ready,
+    ondemand: Boolean(b.ondemand),
+    subscription: b.subscription
+      ? {
+          id: b.subscription.id,
+          plan: b.subscription.plan,
+          status: b.subscription.status,
+          startAt: b.subscription.start_at,
+          endAt: b.subscription.end_at,
+          autoRenew: b.subscription.auto_renew,
+          lastRenewedAt: b.subscription.last_renewed_at,
+        }
+      : null,
+    container: b.container
+      ? {
+          id: b.container.id,
+          subscriptionId: b.container.subscription_id,
+          dockerId: b.container.docker_id,
+          dockerName: b.container.docker_name,
+          image: b.container.image,
+          status: b.container.status,
+          lastStartedAt: b.container.last_started_at,
+          lastStoppedAt: b.container.last_stopped_at,
+          volumeGcAt: b.container.volume_gc_at,
+          lastError: b.container.last_error,
+        }
+      : null,
   }));
 }
 
 /** /api/me/api-keys 线上形状（snake_case）；list / PATCH 共用。 */
 type ApiKeyWire = {
-  id: string; label: string; key_prefix: string; created_at: string;
-  last_used_at: string | null; disabled_at?: string | null; credit_limit?: string | null; spent_credits?: string;
+  id: string;
+  label: string;
+  key_prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+  disabled_at?: string | null;
+  credit_limit?: string | null;
+  spent_credits?: string;
+  expires_at?: string | null;
+  allowed_models?: string[] | null;
+  rpm_limit?: number | null;
 };
 
 function apiKeyFromWire(k: ApiKeyWire): ApiKeySummary {
   return {
-    id: k.id, label: k.label, keyPrefix: k.key_prefix, createdAt: k.created_at, lastUsedAt: k.last_used_at,
-    disabledAt: k.disabled_at ?? null, creditLimit: k.credit_limit ?? null, spentCredits: k.spent_credits ?? "0",
+    id: k.id,
+    label: k.label,
+    keyPrefix: k.key_prefix,
+    createdAt: k.created_at,
+    lastUsedAt: k.last_used_at,
+    disabledAt: k.disabled_at ?? null,
+    creditLimit: k.credit_limit ?? null,
+    spentCredits: k.spent_credits ?? "0",
+    expiresAt: k.expires_at ?? null,
+    allowedModels: Array.isArray(k.allowed_models) ? k.allowed_models : null,
+    rpmLimit: typeof k.rpm_limit === "number" ? k.rpm_limit : null,
   };
 }
 
 export const secondaryAccountApiImpl = {
   getQqBinding: (a: AuthSession) =>
     jsonOrThrow<QqBindingStatus>(
-      callWithRefresh(a, (t) => fetchWithExecutionGuard("/api/me/qq-binding", { credentials: "include", headers: bearerHeaders(t) })),
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/me/qq-binding", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
     ),
 
   startQqBinding: (a: AuthSession) =>
     jsonOrThrow<QqBindingStart>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard("/api/me/qq-binding/start", { method: "POST", credentials: "include", headers: bearerHeaders(t, true), body: "{}" }),
+        fetchWithExecutionGuard("/api/me/qq-binding/start", {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: "{}",
+        }),
       ),
     ),
 
   deleteQqBinding: (a: AuthSession) =>
     jsonOrThrow<{ ok: boolean; unbound: boolean }>(
-      callWithRefresh(a, (t) => fetchWithExecutionGuard("/api/me/qq-binding", { method: "DELETE", credentials: "include", headers: bearerHeaders(t) })),
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/me/qq-binding", {
+          method: "DELETE",
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
     ),
 
   submitFeedback: (a: AuthSession, input: FeedbackSubmitInput): Promise<FeedbackSubmitResult> =>
@@ -142,7 +238,10 @@ export const secondaryAccountApiImpl = {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return jsonOrThrow<UsageResponse>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard(`/api/me/usage${suffix}`, { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard(`/api/me/usage${suffix}`, {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
       ),
     );
   },
@@ -169,18 +268,32 @@ export const secondaryAccountApiImpl = {
     );
   },
 
-  // ── API Keys（注意：当前后端 admin-only rollout，普通用户调用返 403） ─────────
+  // ── API Keys（个人版默认对全体登录用户开放；商业版按服务端开关控制） ─────────
 
   /** 列出我的 API key（GET /api/me/api-keys，Bearer）。不含明文。 */
   listApiKeys: (a: AuthSession): Promise<ApiKeySummary[]> =>
     jsonOrThrow<{ keys: ApiKeyWire[] }>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard("/api/me/api-keys", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/me/api-keys", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
       ),
     ).then((b) => b.keys.map(apiKeyFromWire)),
 
+  /** 列出开发者 API 可用模型与端点元数据（GET /api/me/api-keys/models，Bearer）。 */
+  listDeveloperApiModels: (a: AuthSession): Promise<DeveloperApiModelsResponse> =>
+    jsonOrThrow<DeveloperApiModelsResponse>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/me/api-keys/models", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ),
+
   /**
-   * 0277：改名 / 临时禁用 / 单 key 上限（PATCH /api/me/api-keys/:id，Bearer）。
+   * 改名 / 临时禁用 / 单 key 积分上限 / 过期时间 / 模型白名单 / RPM 限流（PATCH /api/me/api-keys/:id，Bearer）。
    * 400 INVALID_LABEL / INVALID_LIMIT / INVALID_BODY，404 不存在或非本人，经 ApiError 抛。
    */
   updateApiKey: (a: AuthSession, id: string, patch: ApiKeyPatch): Promise<ApiKeySummary> => {
@@ -188,6 +301,9 @@ export const secondaryAccountApiImpl = {
     if (patch.label !== undefined) body.label = patch.label;
     if (patch.disabled !== undefined) body.disabled = patch.disabled;
     if (patch.creditLimit !== undefined) body.credit_limit = patch.creditLimit;
+    if (patch.expiresAt !== undefined) body.expires_at = patch.expiresAt;
+    if (patch.allowedModels !== undefined) body.allowed_models = patch.allowedModels;
+    if (patch.rpmLimit !== undefined) body.rpm_limit = patch.rpmLimit;
     return jsonOrThrow<ApiKeyWire>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/me/api-keys/${encodeURIComponent(id)}`, {
@@ -224,31 +340,32 @@ export const secondaryAccountApiImpl = {
 
   /**
    * 新建 API key（POST /api/me/api-keys，201，Bearer）。返完整明文 plaintext **仅一次**，
-   * 必须立即引导用户复制保存；后端永远无法重新生成。400 INVALID_LABEL 经 ApiError 抛。
+   * 必须立即引导用户复制保存；后端永远无法重新生成。支持可选限制参数（保留 2 参数兼容调用）。
    */
-  createApiKey: (a: AuthSession, label: string): Promise<CreatedApiKey> =>
-    jsonOrThrow<{
-      id: string;
-      label: string;
-      key_prefix: string;
-      plaintext: string;
-      created_at: string;
-    }>(
+  createApiKey: (
+    a: AuthSession,
+    label: string,
+    opts?: CreateApiKeyInput,
+  ): Promise<CreatedApiKey> => {
+    const body: Record<string, unknown> = { label };
+    if (opts?.creditLimit !== undefined) body.credit_limit = opts.creditLimit;
+    if (opts?.expiresAt !== undefined) body.expires_at = opts.expiresAt;
+    if (opts?.allowedModels !== undefined) body.allowed_models = opts.allowedModels;
+    if (opts?.rpmLimit !== undefined) body.rpm_limit = opts.rpmLimit;
+    return jsonOrThrow<ApiKeyWire & { plaintext: string }>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard("/api/me/api-keys", {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
-          body: JSON.stringify({ label }),
+          body: JSON.stringify(body),
         }),
       ),
     ).then((b) => ({
-      id: b.id,
-      label: b.label,
-      keyPrefix: b.key_prefix,
+      ...apiKeyFromWire(b),
       plaintext: b.plaintext,
-      createdAt: b.created_at,
-    })),
+    }));
+  },
 
   /**
    * 撤销 API key（DELETE /api/me/api-keys/:id，Bearer）。软撤销，幂等。
@@ -304,43 +421,6 @@ export const secondaryAccountApiImpl = {
           headers: bearerHeaders(token, true),
           body: JSON.stringify({ sessionId }),
           keepalive: true,
-        }),
-      ),
-    ).then(() => undefined),
-
-  // ── ChatGPT 直连代理（仅管理员 + system_settings 白名单用户） ───────────────
-
-  /** GET /api/chatgpt-proxy/access：授权状态 + 连接信息。未授权 → `{ enabled: false }`。 */
-  getChatGptProxyAccess: (a: AuthSession): Promise<ChatGptProxyAccess> =>
-    jsonOrThrow<ChatGptProxyAccess>(
-      callWithRefresh(a, (token) =>
-        fetchWithExecutionGuard("/api/chatgpt-proxy/access", {
-          credentials: "include",
-          headers: bearerHeaders(token),
-        }),
-      ),
-    ),
-
-  /** POST /api/chatgpt-proxy/credential：生成 / 轮换代理凭据，明文密码只返回这一次。 */
-  createChatGptProxyCredential: (a: AuthSession): Promise<ChatGptProxyCredential> =>
-    jsonOrThrow<ChatGptProxyCredential>(
-      callWithRefresh(a, (token) =>
-        fetchWithExecutionGuard("/api/chatgpt-proxy/credential", {
-          method: "POST",
-          credentials: "include",
-          headers: bearerHeaders(token),
-        }),
-      ),
-    ),
-
-  /** DELETE /api/chatgpt-proxy/credential：吊销当前凭据。 */
-  revokeChatGptProxyCredential: (a: AuthSession): Promise<void> =>
-    jsonOrThrow<{ ok: true }>(
-      callWithRefresh(a, (token) =>
-        fetchWithExecutionGuard("/api/chatgpt-proxy/credential", {
-          method: "DELETE",
-          credentials: "include",
-          headers: bearerHeaders(token),
         }),
       ),
     ).then(() => undefined),
@@ -556,10 +636,13 @@ export const secondaryAccountApiImpl = {
     if (ref.sha256) params.set("sha256", ref.sha256);
     return jsonOrThrow(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(id)}/live-frames/payload?${params.toString()}`, {
-          credentials: "include",
-          headers: bearerHeaders(t),
-        }),
+        fetchWithExecutionGuard(
+          `/api/sessions/${encodeURIComponent(id)}/live-frames/payload?${params.toString()}`,
+          {
+            credentials: "include",
+            headers: bearerHeaders(t),
+          },
+        ),
       ),
     );
   },
@@ -624,10 +707,13 @@ export const secondaryAccountApiImpl = {
     const qs = params.toString();
     return jsonOrThrow<SessionArchivePage>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(id)}/archive${qs ? `?${qs}` : ""}`, {
-          credentials: "include",
-          headers: bearerHeaders(t),
-        }),
+        fetchWithExecutionGuard(
+          `/api/sessions/${encodeURIComponent(id)}/archive${qs ? `?${qs}` : ""}`,
+          {
+            credentials: "include",
+            headers: bearerHeaders(t),
+          },
+        ),
       ),
     );
   },
@@ -721,7 +807,7 @@ export const secondaryAccountApiImpl = {
     a: AuthSession,
     body: {
       sessionId?: string;
-      mode: "solo" | "advisor" | "team";
+      mode: "solo" | "advisor" | "team" | "swarm";
       advisorModel?: string | null;
       expectedRev?: number;
       asDefault?: boolean;
@@ -729,10 +815,10 @@ export const secondaryAccountApiImpl = {
   ) =>
     jsonOrThrow<{
       rev: number;
-      defaultMode: "solo" | "advisor" | "team";
+      defaultMode: "solo" | "advisor" | "team" | "swarm";
       defaultAdvisorModel: string | null;
       session: {
-        mode: "solo" | "advisor" | "team";
+        mode: "solo" | "advisor" | "team" | "swarm";
         advisorModel: string | null;
         configVersion: string;
         source: "session" | "default";
@@ -746,16 +832,26 @@ export const secondaryAccountApiImpl = {
     }>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard("/api/collaboration-config", {
-          method: "PUT", credentials: "include", headers: bearerHeaders(t, true), body: JSON.stringify(body),
+          method: "PUT",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(body),
         }),
       ),
     ),
 
-  patchSessionModel: (a: AuthSession, id: string, modelId: string): Promise<{ ok: true; updatedAt: number }> =>
+  patchSessionModel: (
+    a: AuthSession,
+    id: string,
+    modelId: string,
+  ): Promise<{ ok: true; updatedAt: number }> =>
     jsonOrThrow<{ ok: true; updatedAt: number }>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(id)}`, {
-          method: "PATCH", credentials: "include", headers: bearerHeaders(t, true), body: JSON.stringify({ modelId }),
+          method: "PATCH",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify({ modelId }),
         }),
       ),
     ),
@@ -764,7 +860,9 @@ export const secondaryAccountApiImpl = {
     jsonOrThrow<{ ok: true }>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(id)}`, {
-          method: "DELETE", credentials: "include", headers: bearerHeaders(t),
+          method: "DELETE",
+          credentials: "include",
+          headers: bearerHeaders(t),
         }),
       ),
     ).then(() => undefined),
@@ -773,8 +871,91 @@ export const secondaryAccountApiImpl = {
     jsonOrThrow<{ available?: boolean }>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard("/api/media-generation/capabilities", {
-          credentials: "include", headers: bearerHeaders(t),
+          credentials: "include",
+          headers: bearerHeaders(t),
         }),
       ),
     ),
+
+  getAgentStatus: fetchAgentStatusForPoll,
+
+  getTapeRecordPayload: (
+    a: AuthSession,
+    id: string,
+    tapeId: string,
+    recordOrdinal: number,
+    signal?: AbortSignal,
+  ): Promise<TapeRecordPayload> =>
+    getExactDeferredPayload(
+      a,
+      `/api/sessions/${encodeURIComponent(id)}/tape/${encodeURIComponent(tapeId)}/records/${recordOrdinal}/payload`,
+      signal,
+    ),
+
+  getUserMessagePayload: (
+    a: AuthSession,
+    id: string,
+    messageId: string,
+    signal?: AbortSignal,
+  ): Promise<TapeRecordPayload> =>
+    getExactDeferredPayload(
+      a,
+      `/api/sessions/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/payload`,
+      signal,
+    ),
+
+  getChangelog: (): Promise<ChangelogResponse> =>
+    jsonOrThrow<ChangelogResponse>(
+      fetch("/api/public/changelog", { headers: { Accept: "application/json" } }),
+    ),
+
+  async modelSwitchCost(
+    auth: AuthSession,
+    input: ModelSwitchCostRequest,
+    proof?: { consent?: string; quoteToken?: string },
+  ): Promise<ModelSwitchCostQuote> {
+    const ac = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        ac.abort();
+        reject(
+          new ApiError({
+            status: 503,
+            code: "MODEL_SWITCH_UNAVAILABLE",
+            message: "费用确认暂不可用，请重试",
+          }),
+        );
+      }, 5_000);
+    });
+    const work = jsonOrThrow<ModelSwitchCostQuote>(
+      callWithRefresh(auth, (token) =>
+        fetchWithExecutionGuard(
+          `/api/me/sessions/${encodeURIComponent(input.sessionId)}/model-switch-estimate`,
+          {
+            method: "POST",
+            credentials: "include",
+            signal: ac.signal,
+            headers: { ...bearerHeaders(token), "content-type": "application/json" },
+            body: JSON.stringify({ ...input, ...proof }),
+          },
+        ),
+      ),
+    );
+    void work.catch(() => {});
+    try {
+      return await Promise.race([work, timeout]);
+    } catch (err) {
+      if (ac.signal.aborted) {
+        throw new ApiError({
+          status: 503,
+          code: "MODEL_SWITCH_UNAVAILABLE",
+          message: "费用确认暂不可用，请重试",
+        });
+      }
+      throw err;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  },
 };

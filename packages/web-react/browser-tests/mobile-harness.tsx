@@ -26,8 +26,8 @@ import { ChatHeader } from "../src/components/ChatHeader";
 import { Composer } from "../src/components/Composer";
 import { MessageList } from "../src/components/MessageRenderer";
 import { ModelSelector } from "../src/components/ModelSelector";
-import { createStickToBottomController } from "../src/components/chat/stickToBottom";
-import { attachWheelFence } from "../src/components/chat/wheelFence";
+import { createStickToBottomController } from "../src/lib/chat/stickToBottom";
+import { attachWheelFence } from "../src/lib/chat/wheelFence";
 import type { Agent } from "../src/lib/agents";
 import type { MediaRef } from "../src/lib/chat/frames";
 import type { ChatMessage } from "../src/lib/chat/model";
@@ -262,6 +262,7 @@ function MobileChatPage() {
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         <ChatHeader
           agent={MOBILE_AGENT}
+          sessionTitle="移动端布局回归会话"
           onAgentClick={() => {}}
           models={MOBILE_MODELS}
           selectedModelId={modelId}

@@ -1,7 +1,7 @@
 import type { PromptPrivacySupport } from '@openclaude/protocol/browser'
-import { Bell, Keyboard, Monitor, Moon, Palette, SlidersHorizontal, Sparkles, Sun } from 'lucide-react'
-import { useEffect, useState, useSyncExternalStore } from 'react'
-import { useLocalComposerPrefs } from '../../hooks/useLocalComposerPrefs'
+import { Check, Contrast, Moon, RotateCcw, Sun, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type RunningSendBehavior, useLocalComposerPrefs } from "../../hooks/useLocalComposerPrefs";
 import type { Theme } from '../../hooks/useTheme'
 import { api, apiErrorMessage } from '../../lib/api'
 import {
@@ -9,9 +9,18 @@ import {
   requestDesktopNotifyToggle,
   subscribeDesktopNotifyState,
 } from '../../lib/desktopNotifyPref'
+import {
+  type CustomizableHotkeyAction,
+  DEFAULT_HOTKEY_BINDINGS,
+  HOTKEY_ACTION_META,
+  eventToHotkeyCombo,
+  formatHotkeyDisplay,
+  normalizeHotkeyCombo,
+} from '../../lib/hotkeys'
 import { setInputPredictionPref, setIntelligentUiPref, useIntelligentUiState } from '../../lib/intelligentUi'
 import { longContextCostConfirmationRequired } from '../../lib/cursorModelPicker'
 import {
+  type AutoDreamFeatureView,
   type PreferenceEffort,
   type PrefsView,
   initialModelFromPreferences,
@@ -24,7 +33,7 @@ import {
   LONG_CONTEXT_CONFIRM_TITLE,
   LongContextCostWarning,
 } from '../LongContextCostWarning'
-import { Alert, Button, Select, Switch, useConfirm, useToast } from '../ui'
+import { Alert, Button, Select, SteppedLevelSlider, Switch, useConfirm, useToast } from '../ui'
 import { QqBindingCard } from './QqBindingCard'
 import { EFFORT_OPTIONS } from './labels'
 import { AssistantPrivacyPreferences } from './AssistantPrivacyPreferences'
@@ -32,20 +41,14 @@ import { AssistantPrivacyPreferences } from './AssistantPrivacyPreferences'
 const THEME_OPTIONS: { value: Theme; label: string; icon: typeof Sun }[] = [
   { value: 'light', label: '浅色', icon: Sun },
   { value: 'dark', label: '深色', icon: Moon },
-  { value: 'system', label: '跟随系统', icon: Monitor },
+  { value: 'system', label: '自动', icon: Contrast },
 ]
+
+export type { RunningSendBehavior };
 
 /** UI 主题枚举 ↔ 后端 preferences 枚举（system ↔ auto）。 */
 const uiToServerTheme = (t: Theme): 'light' | 'dark' | 'auto' => (t === 'system' ? 'auto' : t)
 
-// 微信两开关(wechat_show_tool_calls / wechat_proactive_push)在 v5 通道下是死开关:
-// v5 作为控制面 follower 硬关 wechat broker(index.ts controlPlaneEnabled 恒 false),
-// binding/inbound/outbound/proactive 全链缺席,推送尝试被 master 404 静默回退 webchat。
-// 在 v5 微信通道接通前(roadmap P1.2 专项决策)不渲染这两个开关,避免 UI 承诺做不到的事。
-// 偏好字段本身保留(preferences.ts allowlist),将来通道接通再放回渲染。
-//
-// Telegram 同理(审计 SET-05):后端只有管理员告警通道(admin/alertChannels),用户侧没有任何
-// 绑定入口,`notify_telegram` 打开也不会有消息送达 —— 通道接通并有绑定流程前不渲染。
 const NOTIF_FIELDS: { key: keyof PrefsView; label: string; hint?: string }[] = [
   { key: 'notify_email', label: '邮件通知', hint: '支付到账、订阅到期等重要事件发送到账号邮箱' },
 ]
@@ -60,20 +63,83 @@ export function modifierKeyLabel(): string {
   return isMacPlatform() ? '⌘' : 'Ctrl'
 }
 
+/** 迷你界面线框预览示意（浅色 / 深色 / 自动双拼，全部基于语义 Token）。 */
+function ThemeMiniPreview({ variant }: { variant: Theme }) {
+  if (variant === 'light') {
+    return (
+      <div
+        aria-hidden="true"
+        className="flex h-12 w-full overflow-hidden rounded-md border border-border bg-bg shadow-soft"
+      >
+        <div className="flex w-[30%] flex-col gap-1 border-r border-border bg-sidebar p-1.5">
+          <span className="h-1.5 w-4 rounded-full bg-border-strong" />
+          <span className="h-1 w-full rounded-full bg-border" />
+          <span className="h-1 w-3/4 rounded-full bg-border" />
+        </div>
+        <div className="flex flex-1 flex-col justify-between bg-bg p-1.5">
+          <div className="space-y-1">
+            <span className="block h-1.5 w-1/2 rounded-full bg-fg/70" />
+            <span className="block h-1 w-4/5 rounded-full bg-border-strong" />
+          </div>
+          <div className="h-3 w-full rounded-sm border border-border bg-surface" />
+        </div>
+      </div>
+    )
+  }
+  if (variant === 'dark') {
+    return (
+      <div
+        aria-hidden="true"
+        className="dark flex h-12 w-full overflow-hidden rounded-md border border-border bg-bg shadow-soft"
+      >
+        <div className="flex w-[30%] flex-col gap-1 border-r border-border bg-sidebar p-1.5">
+          <span className="h-1.5 w-4 rounded-full bg-border-strong" />
+          <span className="h-1 w-full rounded-full bg-border" />
+          <span className="h-1 w-3/4 rounded-full bg-border" />
+        </div>
+        <div className="flex flex-1 flex-col justify-between bg-bg p-1.5">
+          <div className="space-y-1">
+            <span className="block h-1.5 w-1/2 rounded-full bg-fg/80" />
+            <span className="block h-1 w-4/5 rounded-full bg-border-strong" />
+          </div>
+          <div className="h-3 w-full rounded-sm border border-border bg-surface" />
+        </div>
+      </div>
+    )
+  }
+  // auto / system: 左右双拼线框（左常规 + 右暗色语义块）
+  return (
+    <div
+      aria-hidden="true"
+      className="relative flex h-12 w-full overflow-hidden rounded-md border border-border shadow-soft"
+    >
+      <div className="flex w-1/2 flex-col justify-between bg-bg p-1.5">
+        <div className="space-y-1">
+          <span className="block h-1.5 w-3/4 rounded-full bg-fg/70" />
+          <span className="block h-1 w-full rounded-full bg-border-strong" />
+        </div>
+        <div className="h-3 w-full rounded-l-sm border border-r-0 border-border bg-surface" />
+      </div>
+      <div className="dark flex w-1/2 flex-col justify-between border-l border-border bg-bg p-1.5">
+        <div className="space-y-1">
+          <span className="block h-1.5 w-3/4 rounded-full bg-fg/80" />
+          <span className="block h-1 w-full rounded-full bg-border-strong" />
+        </div>
+        <div className="h-3 w-full rounded-r-sm border border-l-0 border-border bg-surface" />
+      </div>
+    </div>
+  )
+}
+
 /**
- * 偏好 Tab：外观主题（接 useTheme，写穿到 preferences）+ 默认模型 + 思考深度 +
- * 通知开关。（Auto‑Dream「全面优化」开关随管理中心「优化」分区一起下线，OCV5-360；
- * 仍处于开启态的账号只剩一个"只能关"的出口，见 OptimizerOffRow。）快捷键是独立导航，由 SettingsCenter 直接渲染 `BuiltinHotkeysTable`
- * （不经过本组件，也不依赖 prefs）。prefs 状态由 SettingsCenter 集中持有，本组件只负责 patch。
- * 本组件受控（onPatch 返回后由父刷新快照）。
- *
- * 主题权威源仍是 useTheme（live + localStorage）；这里只在用户切换时写穿一份到
- * 后端 preferences（供跨端 / 未来登录态水合用），不在加载时反向覆盖 live 主题，
- * 避免与顶栏快捷开关互相打架。
+ * 通用偏好 Tab（Manus 2.0 视觉重构）：
+ *  - 外观主题三选一可视化图标大卡（浅色 / 深色 / 自动 + 迷你界面线框示意）；
+ *  - 对话默认 / 回答样式 / 系统助手隐私 / 输入（仅本设备）/ 通知完整保留。
  */
 export function PreferencesTab({
   activeSessionId,
   privacySupport,
+  autoDreamFeature,
   auth,
   prefs,
   theme,
@@ -82,6 +148,7 @@ export function PreferencesTab({
 }: {
   activeSessionId?: string
   privacySupport?: PromptPrivacySupport
+  autoDreamFeature?: AutoDreamFeatureView | null
   auth: AuthSession
   prefs: PrefsView
   theme: Theme
@@ -93,16 +160,25 @@ export function PreferencesTab({
   const [modelsErr, setModelsErr] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [savingFields, setSavingFields] = useState<ReadonlySet<string>>(() => new Set())
+  const [effortPreview, setEffortPreview] = useState<string | null>(null)
   const [optimizerClosing, setOptimizerClosing] = useState(false)
   const [confirmLongContext, confirmLongContextEl] = useConfirm()
   const toast = useToast()
-  const composerPrefs = useLocalComposerPrefs()
-  const iui = useIntelligentUiState()
+  const composerPrefs = useLocalComposerPrefs();
+  const iui = useIntelligentUiState();
   const desktopNotify = useSyncExternalStore(
     subscribeDesktopNotifyState,
     getDesktopNotifyState,
     getDesktopNotifyState,
-  )
+  );
+
+  function handleSendKeyChange(next: "enter" | "mod-enter") {
+    composerPrefs.setSendKey(next);
+  }
+
+  function handleFontSizeChange(next: "default" | "large") {
+    composerPrefs.setFontSize(next);
+  }
 
   useEffect(() => {
     let alive = true
@@ -110,7 +186,6 @@ export function PreferencesTab({
     api
       .getPublicModels(auth)
       .then((res) => {
-        // 返回体缺 models(旧网关 / 桩)时退化为空列表,而不是让下面的 find 把整页打崩。
         if (alive) setModels(Array.isArray(res?.models) ? res.models : [])
       })
       .catch(() => {
@@ -151,7 +226,6 @@ export function PreferencesTab({
     }
   }
 
-  /** Intelligent UI 开关:先本地生效(新回合与已有消息的渲染立即切换),写失败再回滚。 */
   async function changeIntelligentUi(checked: boolean) {
     const prev = iui.pref
     setIntelligentUiPref(checked)
@@ -164,7 +238,6 @@ export function PreferencesTab({
     }
   }
 
-  /** 输入预测开关(OCV5-375):同上,先本地生效,写失败回滚。 */
   async function changeInputPrediction(checked: boolean) {
     const prev = iui.predict
     setInputPredictionPref(checked)
@@ -178,8 +251,8 @@ export function PreferencesTab({
   }
 
   function changeTheme(t: Theme) {
-    onSetTheme(t) // live 权威：立即切换
-    void patch({ theme: uiToServerTheme(t) }) // 写穿后端（best-effort）
+    onSetTheme(t)
+    void patch({ theme: uiToServerTheme(t) })
   }
 
   async function changeDefaultModel(value: string) {
@@ -206,243 +279,268 @@ export function PreferencesTab({
       : ''
   const effortDisabled = models.length > 0 && effortOptions.length === 0
   const modelOptions = [
-    { value: '', label: '跟随智能体默认' },
-    // 当前值不在可选列表里时（如已下架）仍补一条，避免显示错位
+    { value: '', label: '跟随专家默认' },
     ...(prefs.default_model && !models.some((m) => m.id === prefs.default_model)
       ? [{ value: prefs.default_model, label: prefs.default_model }]
       : []),
     ...models.map((m) => ({ value: m.id, label: modelLabel(m) })),
   ]
-  const effortSelectOptions = [
-    { value: '', label: effortDisabled ? '当前模型不支持' : '跟随模型默认' },
-    ...effortOptions.map((o) => ({ value: o.value, label: o.label })),
+  const effortSliderOptions = [
+    { value: '' as const, label: '默认', summaryLabel: '跟随模型默认' },
+    ...effortOptions.map((o) => ({ value: o.value, label: o.label, summaryLabel: o.label })),
   ]
+  const activeEffortSummary =
+    selectedEffort === ''
+      ? effortDisabled
+        ? '当前模型不支持'
+        : '跟随模型默认'
+      : (EFFORT_OPTIONS.find((o) => o.value === selectedEffort)?.label ?? selectedEffort)
   const mod = modifierKeyLabel()
 
   return (
-    <div className="flex flex-col gap-3 py-3">
+    <div className="flex max-w-2xl flex-col divide-y divide-border px-5 pb-6 md:px-7">
       {err && (
-        <div className="px-5">
+        <div className="py-3">
           <Alert tone="danger" className="text-meta">
             {err}
           </Alert>
         </div>
       )}
 
-      {/* 外观主题 */}
-      <div className="px-5">
-        <section className="oc-surface-card rounded-2xl p-4">
-          <div className="mb-3 flex items-center gap-2.5">
-            <span className="oc-icon-badge oc-icon-badge-accent h-7 w-7 rounded-sm" aria-hidden>
-              <Palette size={14} strokeWidth={1.75} />
-            </span>
-            <div className="text-section font-semibold text-fg">外观主题</div>
-          </div>
-          <div className="grid grid-cols-3 gap-2.5">
-            {THEME_OPTIONS.map((o) => {
-              const active = theme === o.value
-              return (
-                <button
-                  key={o.value}
-                  onClick={() => changeTheme(o.value)}
-                  aria-pressed={active}
-                  className={cn(
-                    'oc-btn-tactile flex flex-col items-center gap-2 rounded-xl border px-3 py-3 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
-                    active
-                      ? 'border-accent/45 bg-accent-soft text-accent shadow-soft'
-                      : 'border-border bg-bg/50 text-muted hover:border-border-strong hover:bg-hover hover:text-fg',
-                  )}
-                >
+      {/* 外观：Manus 2.0 三选一可视化图标大卡（浅色 / 深色 / 自动） */}
+      <section id="settings-pref-theme" className="scroll-mt-4 py-5 first:pt-4">
+        <div className="mb-1 text-section font-semibold text-fg">外观</div>
+        <div className="mb-3 text-caption text-muted">主题</div>
+        <div className="grid max-w-md grid-cols-3 gap-3" data-testid="theme-selector-grid">
+          {THEME_OPTIONS.map((o) => {
+            const active = theme === o.value
+            return (
+              <button
+                key={o.value}
+                type="button"
+                data-active={active}
+                onClick={() => changeTheme(o.value)}
+                aria-pressed={active}
+                className={cn(
+                  'oc-manus-theme-card relative flex flex-col items-center gap-2.5 p-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
+                  active
+                    ? 'text-fg'
+                    : 'text-muted hover:border-border-strong hover:text-fg',
+                )}
+              >
+                <ThemeMiniPreview variant={o.value} />
+                <span className="inline-flex items-center gap-1.5 pb-0.5 text-meta">
+                  <o.icon size={15} strokeWidth={1.7} aria-hidden />
+                  <span>{o.label}</span>
+                </span>
+                {active && (
                   <span
-                    className={cn(
-                      'oc-icon-badge h-8 w-8 rounded-sm',
-                      active && 'oc-icon-badge-accent',
-                    )}
-                    aria-hidden
+                    aria-hidden="true"
+                    className="absolute right-1.5 top-1.5 flex size-4 items-center justify-center rounded-full bg-fg text-surface"
                   >
-                    <o.icon size={16} strokeWidth={1.75} />
+                    <Check size={10} strokeWidth={2.5} />
                   </span>
-                  {o.label}
-                </button>
-              )
-            })}
-          </div>
-        </section>
-      </div>
+                )}
+              </button>
+            )
+          })}
+        </div>
+      </section>
 
       {/* 默认模型 + 思考深度 */}
-      <div className="px-5">
-        <section className="oc-surface-card rounded-2xl p-4">
-          <div className="mb-2.5 flex items-center gap-2.5">
-            <span className="oc-icon-badge h-7 w-7 rounded-sm" aria-hidden>
-              <SlidersHorizontal size={14} strokeWidth={1.75} />
-            </span>
-            <div className="text-section font-semibold text-fg">对话默认</div>
-          </div>
-          {/* 下拉统一走 ui/Select(与 API 接入页同源),不再自绘一套原生 select(审计 SET-21)。 */}
-          <div className="divide-y divide-border/60">
-            <label className="flex items-center justify-between gap-3 py-2.5">
-              <span className="text-section font-medium text-fg">默认模型</span>
-              <Select
-                aria-label="默认模型"
-                inputSize="sm"
-                className="w-auto max-w-[55%]"
-                value={prefs.default_model ?? ''}
-                disabled={savingFields.has('default_model')}
-                onValueChange={(v) => {
-                  void changeDefaultModel(v)
-                }}
-                options={modelOptions}
-              />
-            </label>
-            <label className="flex items-center justify-between gap-3 py-2.5">
-              <span className="text-section font-medium text-fg">思考深度</span>
-              <Select
-                aria-label="思考深度"
-                inputSize="sm"
-                className="w-auto max-w-[55%]"
-                value={selectedEffort}
-                onValueChange={(v) =>
-                  void patch(
-                    { default_effort: v === '' ? null : v },
-                    { field: 'default_effort', savedToast: '已保存思考深度' },
-                  )
-                }
-                disabled={effortDisabled || savingFields.has('default_effort')}
-                options={effortSelectOptions}
-              />
-            </label>
-          </div>
-          {modelsErr && (
-            <p className="mt-2 text-caption text-warning" role="status">
-              {modelsErr}
-            </p>
-          )}
-        </section>
-      </div>
-
-      {/* 回答样式：Intelligent UI(OCV5-361)。偏好存服务端,跨设备生效;服务端总开关关闭时不可切换。 */}
-      <div className="px-5">
-        <section className="oc-surface-card rounded-2xl p-4">
-          <div className="mb-2.5 flex items-center gap-2.5">
-            <span className="oc-icon-badge oc-icon-badge-accent h-7 w-7 rounded-sm" aria-hidden>
-              <Sparkles size={14} strokeWidth={1.75} />
-            </span>
-            <div className="text-section font-semibold text-fg">回答样式</div>
-          </div>
-          <div className="divide-y divide-border/60">
-            <div className="flex items-start justify-between gap-4 py-2.5">
-              <div className="min-w-0">
-                <div className="text-section font-medium text-fg">交互式回答</div>
-                <p className="mt-0.5 text-meta leading-relaxed text-muted">
-                  回答里直接给出表格、图表、清单、对比卡和可调的计算器,可以点选、排序、改数。关闭后只用文字回答,已有的组件也按文字显示。
-                </p>
-                {!iui.available && (
-                  <p className="mt-1 text-meta text-warning">服务端已暂停此功能。</p>
+      <section id="settings-pref-model" className="scroll-mt-4 py-5">
+        <div className="mb-2 text-section font-semibold text-fg">对话默认</div>
+        <div className="divide-y divide-border">
+          <label className="flex items-center justify-between gap-4 py-3.5">
+            <span className="text-body font-medium text-fg">默认模型</span>
+            <Select
+              aria-label="默认模型"
+              inputSize="sm"
+              className="w-auto max-w-[55%]"
+              value={prefs.default_model ?? ''}
+              disabled={savingFields.has('default_model')}
+              onValueChange={(v) => {
+                void changeDefaultModel(v)
+              }}
+              options={modelOptions}
+            />
+          </label>
+          <div className="py-3.5">
+            <div className="mb-2.5 flex items-center justify-between gap-4">
+              <span className="text-body font-medium text-fg">思考深度</span>
+              <span
+                className={cn(
+                  'shrink-0 rounded-full px-2.5 py-0.5 text-caption font-medium tabular-nums',
+                  effortPreview || selectedEffort !== ''
+                    ? 'bg-accent-soft text-accent ring-1 ring-inset ring-accent/25'
+                    : 'bg-bg text-muted ring-1 ring-inset ring-border',
                 )}
-              </div>
-              <Switch
-                aria-label="交互式回答"
-                checked={iui.available && iui.pref}
-                disabled={!iui.available}
-                onCheckedChange={(checked) => {
-                  void changeIntelligentUi(checked)
-                }}
-              />
+              >
+                {effortPreview ?? activeEffortSummary}
+              </span>
             </div>
-            <div className="flex items-start justify-between gap-4 py-2.5">
-              <div className="min-w-0">
-                <div className="text-section font-medium text-fg">输入预测</div>
-                <p className="mt-0.5 text-meta leading-relaxed text-muted">
-                  每条回答的末尾，助手会预测你接下来可能要说的话，用浅色字显示在输入框里：不打字直接点发送就发出这句，想改就按 Tab 或 → 填入后再改。每条回答约多写几十个字，按正常回答计费。打字时也会按本会话说过的话补全。
-                </p>
-                {!iui.predictAvailable && (
-                  <p className="mt-1 text-meta text-warning">服务端已暂停此功能。</p>
-                )}
+            {effortDisabled ? (
+              <p className="text-caption text-faint">当前默认模型不支持单独调节思考深度。</p>
+            ) : effortOptions.length === 0 ? (
+              <p className="text-caption text-faint">跟随模型默认思考深度。</p>
+            ) : (
+              <div className="max-w-md">
+                <SteppedLevelSlider
+                  ariaLabel="思考深度"
+                  options={effortSliderOptions}
+                  value={selectedEffort}
+                  disabled={savingFields.has('default_effort')}
+                  onPreviewChange={(opt) => setEffortPreview(opt?.summaryLabel ?? null)}
+                  onChange={(v) =>
+                    void patch(
+                      { default_effort: v === '' ? null : v },
+                      { field: 'default_effort', savedToast: '已保存思考深度' },
+                    )
+                  }
+                  testId="settings-default-effort-slider"
+                />
               </div>
-              <Switch
-                aria-label="输入预测"
-                checked={iui.predictAvailable && iui.predict}
-                disabled={!iui.predictAvailable}
-                onCheckedChange={(checked) => {
-                  void changeInputPrediction(checked)
-                }}
-              />
-            </div>
+            )}
           </div>
-        </section>
-      </div>
+        </div>
+        {modelsErr && (
+          <p className="mt-2 text-caption text-warning" role="status">
+            {modelsErr}
+          </p>
+        )}
+      </section>
 
-      <AssistantPrivacyPreferences key={`${auth.snapshot().epoch}:${activeSessionId ?? "none"}`} auth={auth} privacySupport={privacySupport} sessionId={activeSessionId} profile={prefs.system_assistant_profile} onPatch={onPatch} />
+      {/* 回答样式：Intelligent UI */}
+      <section id="settings-pref-iui" className="scroll-mt-4 py-5">
+        <div className="mb-2 text-section font-semibold text-fg">回答样式</div>
+        <div className="divide-y divide-border">
+          <div className="flex items-start justify-between gap-6 py-3.5">
+            <div className="min-w-0">
+              <div className="text-body font-medium text-fg">交互式回答</div>
+              <p className="mt-1 text-meta leading-relaxed text-muted">
+                回答里直接给出表格、图表、清单、对比卡和可调的计算器,可以点选、排序、改数。关闭后只用文字回答,已有的组件也按文字显示。
+              </p>
+              {!iui.available && (
+                <p className="mt-1 text-meta text-warning">服务端已暂停此功能。</p>
+              )}
+            </div>
+            <Switch
+              aria-label="交互式回答"
+              checked={iui.available && iui.pref}
+              disabled={!iui.available}
+              onCheckedChange={(checked) => {
+                void changeIntelligentUi(checked)
+              }}
+            />
+          </div>
+          <div className="flex items-start justify-between gap-6 py-3.5">
+            <div className="min-w-0">
+              <div className="text-body font-medium text-fg">输入预测</div>
+              <p className="mt-1 text-meta leading-relaxed text-muted">
+                每条回答的末尾，助手会预测你接下来可能要说的话，用浅色字显示在输入框里：不打字直接点发送就发出这句，想改就按 Tab 或 → 填入后再改。每条回答约多写几十个字，按正常回答计费。打字时也会按本会话说过的话补全。
+              </p>
+              {!iui.predictAvailable && (
+                <p className="mt-1 text-meta text-warning">服务端已暂停此功能。</p>
+              )}
+            </div>
+            <Switch
+              aria-label="输入预测"
+              checked={iui.predictAvailable && iui.predict}
+              disabled={!iui.predictAvailable}
+              onCheckedChange={(checked) => {
+                void changeInputPrediction(checked)
+              }}
+            />
+          </div>
+        </div>
+      </section>
+
+      <div id="settings-pref-privacy" className="scroll-mt-4 py-5 -mx-5 md:-mx-7">
+        <AssistantPrivacyPreferences
+          key={`${auth.snapshot().epoch}:${activeSessionId ?? "none"}`}
+          auth={auth}
+          privacySupport={privacySupport}
+          sessionId={activeSessionId}
+          profile={prefs.system_assistant_profile}
+          autoDreamEnabled={prefs.auto_dream_enabled}
+          autoDreamFeature={autoDreamFeature}
+          onPatch={onPatch}
+        />
+      </div>
 
       {/* 输入：仅本设备 */}
-      <div className="px-5">
-        <section className="oc-surface-card rounded-2xl p-4">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <span className="oc-icon-badge h-7 w-7 rounded-sm" aria-hidden>
-                <Keyboard size={14} strokeWidth={1.75} />
-              </span>
-              <div className="text-section font-semibold text-fg">输入</div>
+      <section id="settings-pref-send-key" className="scroll-mt-4 py-5">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div className="text-section font-semibold text-fg">输入</div>
+          <span className="text-caption text-faint">仅本设备生效</span>
+        </div>
+        <div className="space-y-4">
+          <div>
+            <div className="mb-2 text-meta font-medium text-muted">发送键</div>
+            <div className="grid max-w-md grid-cols-2 gap-2.5">
+              {(
+                [
+                  { value: 'enter' as const, label: 'Enter 发送' },
+                  { value: 'mod-enter' as const, label: `${mod}+Enter 发送` },
+                ] as const
+              ).map((o) => {
+                const active = composerPrefs.sendKey === o.value
+                return (
+                  <button
+                    key={o.value}
+                    type="button"
+                    data-active={active}
+                    onClick={() => handleSendKeyChange(o.value)}
+                    aria-pressed={active}
+                    className={cn(
+                      'oc-manus-theme-card flex items-center justify-center px-3 py-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
+                      active
+                        ? 'text-fg'
+                        : 'text-muted hover:border-border-strong hover:text-fg',
+                    )}
+                  >
+                    {o.label}
+                  </button>
+                )
+              })}
             </div>
-            <span className="text-caption text-faint">仅本设备生效</span>
           </div>
-          <div className="pb-2 text-meta font-medium text-muted">发送键</div>
-          <div className="mb-3.5 grid grid-cols-2 gap-2">
-            {(
-              [
-                { value: 'enter' as const, label: 'Enter 发送' },
-                // 修饰键随平台(审计 SET-20):Windows / Linux 用户看到的是 Ctrl,不是 ⌘。
-                { value: 'mod-enter' as const, label: `${mod}+Enter 发送` },
-              ] as const
-            ).map((o) => (
-              <button
-                key={o.value}
-                type="button"
-                onClick={() => composerPrefs.setSendKey(o.value)}
-                aria-pressed={composerPrefs.sendKey === o.value}
-                className={cn(
-                  'oc-btn-tactile flex items-center justify-center rounded-xl border px-3 py-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
-                  composerPrefs.sendKey === o.value
-                    ? 'border-accent/45 bg-accent-soft text-accent shadow-soft'
-                    : 'border-border bg-bg/50 text-muted hover:border-border-strong hover:bg-hover hover:text-fg',
-                )}
-              >
-                {o.label}
-              </button>
-            ))}
+          <div>
+            <div className="mb-2 text-meta font-medium text-muted">字号</div>
+            <div className="grid max-w-md grid-cols-2 gap-2.5">
+              {(
+                [
+                  { value: 'default' as const, label: '默认' },
+                  { value: 'large' as const, label: '大' },
+                ] as const
+              ).map((o) => {
+                const active = composerPrefs.fontSize === o.value
+                return (
+                  <button
+                    key={o.value}
+                    type="button"
+                    data-active={active}
+                    onClick={() => handleFontSizeChange(o.value)}
+                    aria-pressed={active}
+                    className={cn(
+                      'oc-manus-theme-card flex items-center justify-center px-3 py-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
+                      active
+                        ? 'text-fg'
+                        : 'text-muted hover:border-border-strong hover:text-fg',
+                    )}
+                  >
+                    {o.label}
+                  </button>
+                )
+              })}
+            </div>
           </div>
-          <div className="pb-2 text-meta font-medium text-muted">字号</div>
-          <div className="grid grid-cols-2 gap-2">
-            {(
-              [
-                { value: 'default' as const, label: '默认' },
-                { value: 'large' as const, label: '大' },
-              ] as const
-            ).map((o) => (
-              <button
-                key={o.value}
-                type="button"
-                onClick={() => composerPrefs.setFontSize(o.value)}
-                aria-pressed={composerPrefs.fontSize === o.value}
-                className={cn(
-                  'oc-btn-tactile flex items-center justify-center rounded-xl border px-3 py-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
-                  composerPrefs.fontSize === o.value
-                    ? 'border-accent/45 bg-accent-soft text-accent shadow-soft'
-                    : 'border-border bg-bg/50 text-muted hover:border-border-strong hover:bg-hover hover:text-fg',
-                )}
-              >
-                {o.label}
-              </button>
-            ))}
-          </div>
-        </section>
-      </div>
+        </div>
+      </section>
 
-      {/* 全面优化已下线：仍开着的账号只给一个关闭出口（关 = 收回授权，无需同意弹窗）；
-          未开启时什么都不渲染。后端会把 auto_dream_enabled 一并置 false（normalizeAutoDreamPreferencePatch）。 */}
+      {/* 全面优化已下线关闭出口 */}
       {prefs.auto_optimizer_enabled === true && (
-        <div className="px-5">
+        <div className="py-4">
           <div className="oc-callout oc-callout-warning flex items-center justify-between gap-3 rounded-xl px-4 py-3.5">
             <span className="min-w-0">
               <span className="block text-section font-medium text-fg">全面优化已下线</span>
@@ -468,98 +566,376 @@ export function PreferencesTab({
       )}
 
       {/* 通知 */}
-      <div className="px-5 pb-2">
-        <section className="oc-surface-card rounded-2xl p-4">
-          <div className="mb-3 flex items-center gap-2.5">
-            <span className="oc-icon-badge oc-icon-badge-info h-7 w-7 rounded-sm" aria-hidden>
-              <Bell size={14} strokeWidth={1.75} />
-            </span>
-            <div className="text-section font-semibold text-fg">通知</div>
-          </div>
-          <div className="mb-3">
-            <QqBindingCard auth={auth} prefs={prefs} onPatch={patch} />
-          </div>
-          <div className="divide-y divide-border/60">
-            <label className="flex items-center justify-between gap-3 py-2.5" data-testid="desktop-notify-pref">
-              <span className="min-w-0">
-                <span className="block text-section font-medium text-fg">桌面通知</span>
-                <span className="block text-caption text-faint">
-                  {desktopNotify.permission === 'unsupported'
-                    ? '当前浏览器不支持系统桌面通知'
-                    : desktopNotify.permission === 'denied'
-                      ? '浏览器已拦截通知权限，请在地址栏站点设置中允许后重新开启'
-                      : '后台会话完成、出错或等待你拍板时发送系统通知'}
-                </span>
+      <section id="settings-pref-notify" className="scroll-mt-4 py-5">
+        <div className="mb-3 text-section font-semibold text-fg">通知</div>
+        <div className="mb-3">
+          <QqBindingCard auth={auth} prefs={prefs} onPatch={patch} />
+        </div>
+        <div className="divide-y divide-border">
+          <label className="flex items-center justify-between gap-4 py-3.5" data-testid="desktop-notify-pref">
+            <span className="min-w-0">
+              <span className="block text-body font-medium text-fg">桌面通知</span>
+              <span className="mt-0.5 block text-meta text-muted">
+                {desktopNotify.permission === 'unsupported'
+                  ? '当前浏览器不支持系统桌面通知'
+                  : desktopNotify.permission === 'denied'
+                    ? '浏览器已拦截通知权限，请在地址栏站点设置中允许后重新开启'
+                    : '后台会话完成、出错或等待你拍板时发送系统通知'}
               </span>
-              <Switch
-                aria-label="桌面通知"
-                checked={desktopNotify.enabled}
-                disabled={
-                  desktopNotify.permission === 'unsupported' || desktopNotify.permission === 'denied'
-                }
-                onCheckedChange={(checked) => {
-                  void requestDesktopNotifyToggle(checked)
-                }}
-              />
-            </label>
-            {NOTIF_FIELDS.map((f) => {
-              const fieldKey = String(f.key)
-              return (
-                <label key={fieldKey} className="flex items-center justify-between gap-3 py-2.5">
-                  <span className="min-w-0">
-                    <span className="block text-section font-medium text-fg">{f.label}</span>
-                    {f.hint && <span className="block text-caption text-faint">{f.hint}</span>}
-                  </span>
-                  <Switch
-                    checked={prefs[f.key] === true}
-                    disabled={savingFields.has(fieldKey)}
-                    onCheckedChange={(c) =>
-                      void patch({ [f.key]: c }, { field: fieldKey, savedToast: `已更新${f.label}` })
-                    }
-                  />
-                </label>
-              )
-            })}
-          </div>
-        </section>
-      </div>
+            </span>
+            <Switch
+              aria-label="桌面通知"
+              checked={desktopNotify.enabled}
+              disabled={
+                desktopNotify.permission === 'unsupported' || desktopNotify.permission === 'denied'
+              }
+              onCheckedChange={(checked) => {
+                void requestDesktopNotifyToggle(checked)
+              }}
+            />
+          </label>
+          {NOTIF_FIELDS.map((f) => {
+            const fieldKey = String(f.key)
+            return (
+              <label key={fieldKey} className="flex items-center justify-between gap-4 py-3.5">
+                <span className="min-w-0">
+                  <span className="block text-body font-medium text-fg">{f.label}</span>
+                  {f.hint && <span className="mt-0.5 block text-meta text-muted">{f.hint}</span>}
+                </span>
+                <Switch
+                  checked={prefs[f.key] === true}
+                  disabled={savingFields.has(fieldKey)}
+                  onCheckedChange={(c) =>
+                    void patch({ [f.key]: c }, { field: fieldKey, savedToast: `已更新${f.label}` })
+                  }
+                />
+              </label>
+            )
+          })}
+        </div>
+      </section>
 
       {confirmLongContextEl}
     </div>
   )
 }
 
-/** 内置快捷键只读表。由 SettingsCenter 的「快捷键」分区直接渲染,不依赖 prefs / 模型列表。 */
-export function BuiltinHotkeysTable() {
+function sanitizeHotkeyOverrides(raw?: Record<string, string>): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {}
+  const out: Record<string, string> = {}
+  for (const meta of HOTKEY_ACTION_META) {
+    if (!Object.prototype.hasOwnProperty.call(raw, meta.action)) continue
+    const val = raw[meta.action]
+    if (typeof val !== 'string') continue
+    if (val === '') {
+      out[meta.action] = ''
+      continue
+    }
+    const norm = normalizeHotkeyCombo(val)
+    if (norm && norm !== meta.defaultCombo) {
+      out[meta.action] = norm
+    }
+  }
+  return out
+}
+
+/**
+ * 交互式键盘快捷键自定义面板（保持 `BuiltinHotkeysTable` 导出名向后兼容）。
+ * 支持真实按键录制、冲突红框提示、单行清除/重置、底部「重置为默认值」，
+ * 并读写 `PATCH /api/me/preferences` 的 `hotkeys: Record<string, string>`。
+ * 无 props 调用时不发起任何网络请求，直接渲染默认快捷键与固定交互说明。
+ */
+export function BuiltinHotkeysTable({
+  hotkeys,
+  onSaveHotkeys,
+}: {
+  hotkeys?: Record<string, string>
+  onSaveHotkeys?: (next: Record<string, string>) => Promise<void> | void
+} = {}) {
+  const isMac = isMacPlatform()
   const mod = modifierKeyLabel()
   const composerPrefs = useLocalComposerPrefs()
+  const [overrides, setOverrides] = useState<Record<string, string>>(() =>
+    sanitizeHotkeyOverrides(hotkeys),
+  )
+  const [recordingAction, setRecordingAction] = useState<CustomizableHotkeyAction | null>(null)
+  const [conflictMsg, setConflictMsg] = useState<string | null>(null)
+  const [saveErr, setSaveErr] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const prevOverridesRef = useRef<Record<string, string>>(overrides)
+
+  // 外部 prefs 水合或更新时同步本地绑定（仅当外部确实传入 hotkeys 时同步）。
+  useEffect(() => {
+    if (hotkeys !== undefined) {
+      const next = sanitizeHotkeyOverrides(hotkeys)
+      setOverrides(next)
+      prevOverridesRef.current = next
+    }
+  }, [hotkeys])
+
+  const effectiveCombo = useCallback(
+    (action: CustomizableHotkeyAction): string => {
+      if (Object.prototype.hasOwnProperty.call(overrides, action)) {
+        return overrides[action] ?? ''
+      }
+      return DEFAULT_HOTKEY_BINDINGS[action]
+    },
+    [overrides],
+  )
+
+  const commitOverrides = useCallback(
+    async (next: Record<string, string>) => {
+      const prev = prevOverridesRef.current
+      setOverrides(next)
+      setSaveErr(null)
+      if (!onSaveHotkeys) {
+        prevOverridesRef.current = next
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('oc:hotkeys-changed', { detail: next }))
+        }
+        return
+      }
+      setSaving(true)
+      try {
+        await onSaveHotkeys(next)
+        prevOverridesRef.current = next
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('oc:hotkeys-changed', { detail: next }))
+        }
+      } catch (e) {
+        setOverrides(prev)
+        setSaveErr(apiErrorMessage(e, '保存快捷键失败'))
+      } finally {
+        setSaving(false)
+      }
+    },
+    [onSaveHotkeys],
+  )
+
+  const applyBinding = useCallback(
+    (action: CustomizableHotkeyAction, combo: string) => {
+      if (combo) {
+        const conflict = HOTKEY_ACTION_META.find(
+          (m) => m.action !== action && effectiveCombo(m.action) === combo,
+        )
+        if (conflict) {
+          const disp = formatHotkeyDisplay(combo, isMac).join('+')
+          setConflictMsg(`快捷键「${disp}」与「${conflict.label}」冲突，请换一个组合键`)
+          return
+        }
+      }
+      setConflictMsg(null)
+      setRecordingAction(null)
+      const next = { ...overrides }
+      if (combo === DEFAULT_HOTKEY_BINDINGS[action]) {
+        delete next[action]
+      } else {
+        next[action] = combo
+      }
+      void commitOverrides(next)
+    },
+    [commitOverrides, effectiveCombo, isMac, overrides],
+  )
+
+  useEffect(() => {
+    if (!recordingAction) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.key === 'Escape') {
+        setRecordingAction(null)
+        setConflictMsg(null)
+        return
+      }
+      if (
+        (e.key === 'Backspace' || e.key === 'Delete') &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        applyBinding(recordingAction, '')
+        return
+      }
+      const combo = eventToHotkeyCombo(e)
+      if (!combo) return
+      applyBinding(recordingAction, combo)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [recordingAction, applyBinding])
+
+  const hasCustomOverrides = useMemo(
+    () => Object.keys(overrides).length > 0,
+    [overrides],
+  )
+
   const sendKeys =
     composerPrefs.sendKey === 'mod-enter' ? `${mod}+Enter / Enter` : 'Enter / Shift+Enter'
-  const rows: Array<{ keys: string; action: string }> = [
-    { keys: `${mod}+K`, action: '搜索与跳转（项目、会话、文件）' },
-    { keys: `${mod}+Shift+O`, action: '新建会话' },
+  const fixedRows: Array<{ keys: string; action: string }> = [
     { keys: 'Esc', action: '确认停止（生成中）' },
     { keys: sendKeys, action: '发送 / 换行（桌面）' },
     { keys: `${mod}+V`, action: '粘贴图片为附件' },
-    { keys: `${mod}+F`, action: '会话内查找' },
     { keys: '↑(空输入框)', action: '编辑上一条' },
   ]
+
   return (
-    <div className="px-5 py-4">
-      <section className="oc-surface-card rounded-2xl p-4">
-        <div className="mb-3 flex items-center gap-2.5">
-          <span className="oc-icon-badge oc-icon-badge-accent h-7 w-7 rounded-sm" aria-hidden>
-            <Keyboard size={14} strokeWidth={1.75} />
-          </span>
-          <div className="text-section font-semibold text-fg">内置快捷键</div>
+    <div id="settings-pref-hotkeys" className="scroll-mt-4 max-w-2xl px-5 py-4 md:px-7 md:py-5" data-testid="hotkeys-editor">
+      {/* 分区 1：可自定义快捷键 */}
+      <section aria-labelledby="hotkeys-customizable-heading" data-testid="hotkeys-customizable-section">
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h3 id="hotkeys-customizable-heading" className="text-section font-semibold text-fg">
+              可自定义快捷键
+            </h3>
+            <p className="mt-0.5 text-caption text-muted">
+              点击动作右侧按键框，按下新的组合键即可保存（Backspace / Delete 清除）。
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={!hasCustomOverrides || saving}
+            onClick={() => {
+              setRecordingAction(null)
+              setConflictMsg(null)
+              void commitOverrides({})
+            }}
+            className="shrink-0 rounded-lg"
+          >
+            重置为默认值
+          </Button>
         </div>
-        <ul className="flex flex-col divide-y divide-border/60">
-          {rows.map((row) => (
+
+        {conflictMsg && (
+          <Alert tone="danger" className="mb-3 text-meta" data-testid="hotkey-conflict-alert">
+            {conflictMsg}
+          </Alert>
+        )}
+        {saveErr && (
+          <Alert tone="danger" className="mb-3 text-meta">
+            {saveErr}
+          </Alert>
+        )}
+
+        <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-surface px-4">
+          {HOTKEY_ACTION_META.map((meta) => {
+            const combo = effectiveCombo(meta.action)
+            const caps = formatHotkeyDisplay(combo, isMac)
+            const isRecording = recordingAction === meta.action
+            const isCustomized = Object.prototype.hasOwnProperty.call(overrides, meta.action)
+            const hasConflict = isRecording && Boolean(conflictMsg)
+
+            return (
+              <li
+                key={meta.action}
+                className="flex flex-wrap items-center justify-between gap-4 py-3"
+                data-hotkey-action={meta.action}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-body font-medium text-fg">{meta.label}</div>
+                  {meta.description && (
+                    <div className="mt-0.5 text-caption text-faint">{meta.description}</div>
+                  )}
+                </div>
+
+                <div
+                  data-conflict={hasConflict || undefined}
+                  className={cn(
+                    "flex h-9 min-w-[184px] shrink-0 items-center justify-between gap-2 rounded-lg border bg-surface px-2.5 transition-colors focus-within:border-border-strong focus-within:ring-2 focus-within:ring-ring/30 [@media(hover:none)]:h-11",
+                    hasConflict
+                      ? "oc-callout-danger ring-2 ring-danger/25"
+                      : isRecording
+                        ? "border-fg ring-2 ring-fg/15"
+                        : "border-border hover:border-border-strong",
+                  )}
+                >
+                  <button
+                    type="button"
+                    disabled={saving}
+                    aria-label={`录制快捷键：${meta.label}`}
+                    onClick={() => {
+                      setConflictMsg(null)
+                      setRecordingAction(isRecording ? null : meta.action)
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
+                  >
+                    {isRecording ? (
+                      <span className="truncate text-caption font-medium text-fg">
+                        按下新组合键…（Esc 取消）
+                      </span>
+                    ) : caps.length > 0 ? (
+                      <>
+                        <span className="sr-only">{caps.join('+')}</span>
+                        <span aria-hidden="true" className="inline-flex items-center gap-1">
+                          {caps.map((cap, idx) => (
+                            <kbd
+                              key={`${meta.action}-${idx}`}
+                              className="oc-kbd-cap"
+                            >
+                              {cap}
+                            </kbd>
+                          ))}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-caption text-faint">点击录制</span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={saving}
+                    aria-label={isCustomized ? `重置 ${meta.label} 为默认` : `清除 ${meta.label}`}
+                    title={isCustomized ? '恢复默认' : '清除快捷键'}
+                    onClick={() => {
+                      setConflictMsg(null)
+                      setRecordingAction(null)
+                      if (isCustomized) {
+                        const next = { ...overrides }
+                        delete next[meta.action]
+                        void commitOverrides(next)
+                      } else {
+                        void commitOverrides({ ...overrides, [meta.action]: '' })
+                      }
+                    }}
+                    className="flex size-5 shrink-0 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-9"
+                  >
+                    {isCustomized ? (
+                      <RotateCcw size={12} strokeWidth={1.8} />
+                    ) : (
+                      <X size={13} strokeWidth={1.8} />
+                    )}
+                  </button>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      </section>
+
+      {/* 分区 2：系统保留快捷键 */}
+      <section
+        aria-labelledby="hotkeys-reserved-heading"
+        data-testid="hotkeys-reserved-section"
+        className="mt-6"
+      >
+        <div className="mb-2.5">
+          <h3 id="hotkeys-reserved-heading" className="text-section font-semibold text-fg">
+            系统保留快捷键
+          </h3>
+          <p className="mt-0.5 text-caption text-muted">
+            用于对话输入与生成控制的系统固定绑定，暂不支持修改。
+          </p>
+        </div>
+        <ul className="flex flex-col divide-y divide-border/70 rounded-xl border border-border/80 bg-bg/50 px-4">
+          {fixedRows.map((row) => (
             <li
               key={row.action}
-              className="flex items-center justify-between gap-3 py-2.5"
+              className="flex items-center justify-between gap-4 py-2.5"
             >
-              <span className="min-w-0 flex-1 text-body text-fg">{row.action}</span>
+              <span className="min-w-0 flex-1 text-body text-muted">{row.action}</span>
               <kbd className="oc-kbd shrink-0">{row.keys}</kbd>
             </li>
           ))}

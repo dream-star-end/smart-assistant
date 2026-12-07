@@ -39,7 +39,11 @@ import type {
   SysContextCompactedWire,
 } from "../frames";
 import { addMessage, type ChatSession } from "../model";
-import { COST_CHARGED_LAST_FINAL_TTL_MS, RECONNECT_BACKOFF_RESET_MS } from "../pure";
+import {
+  COST_CHARGED_LAST_FINAL_TTL_MS,
+  isCutoverFencingBridgeError,
+  RECONNECT_BACKOFF_RESET_MS,
+} from "../pure";
 import {
   applyCallUsage,
   applyCostCharged,
@@ -88,23 +92,28 @@ function handleFinalFrameEffect(
   isCronOrHeartbeat: boolean,
   clientMessageId: string | undefined,
 ): void {
-  if (!isCronOrHeartbeat) {
-    reportRecoveredProblemCardInSocket(ctx, sess, frame, clientMessageId);
-    ctx.clearLiveJournalDegraded(sess);
-    settleTurnStopSettlement(sess, frame.clientMessageId ?? clientMessageId, (id, s) =>
-      ctx.settleControl(id, s),
-    );
-    ctx.finishDispatch(sess.id, clientMessageId);
-    ctx.kickQueuedDrainIfIdle();
-    ctx.dismissStaleRestoreBanner();
+  if (isCronOrHeartbeat) {
+    if (!sess._sendingInFlight) {
+      ctx.clearTransientNotice(sess.id);
+      clearSessionFromReconnectSet(ctx, sess.id);
+    }
+    ctx.deps.persistSession?.(sess.id);
+    return;
   }
+  reportRecoveredProblemCardInSocket(ctx, sess, frame, clientMessageId);
+  ctx.clearLiveJournalDegraded(sess);
+  settleTurnStopSettlement(sess, frame.clientMessageId ?? clientMessageId, (id, s) =>
+    ctx.settleControl(id, s),
+  );
+  ctx.finishDispatch(sess.id, clientMessageId);
+  ctx.kickQueuedDrainIfIdle();
+  ctx.dismissStaleRestoreBanner();
   ctx.clearTransientNotice(sess.id);
   clearSessionFromReconnectSet(ctx, sess.id);
   ctx.deps.persistSession?.(sess.id);
 
   const shouldSyncAfterFinal =
     !ctx.durableHydrationStates.has(sess.id) &&
-    !isCronOrHeartbeat &&
     frame.meta?.reconcile !== "turn_completed" &&
     frame.meta?.reconcile !== "interrupted" &&
     (sess._stopSettlement?.phase === "sync" || !frame.meta?.interrupted);
@@ -261,7 +270,14 @@ function reconcileDeduplicatedTurnAck(ctx: SocketCtx, frame: AckWire): boolean {
     sess._activeClientMessageId === clientMessageId ||
     ctx.offlineQueue.some((item) => item.sessId === sessId && item.msgId === clientMessageId);
   if (!owns) return false;
-  ctx.finishDispatch(sessId, clientMessageId);
+  const hadQueuedBefore = ctx.offlineQueue.some(
+    (item) => item.sessId === sessId && item.msgId === clientMessageId,
+  );
+  ctx.finishDispatch(sessId, clientMessageId, frame.idempotencyKey);
+  const stillQueuedNewerRetry =
+    hadQueuedBefore &&
+    ctx.offlineQueue.some((item) => item.sessId === sessId && item.msgId === clientMessageId);
+  if (stillQueuedNewerRetry) return true;
   ctx.clearSendingState(sess);
   const user = sess.messages.find((m) => m.role === "user" && m.id === clientMessageId);
   if (user) user.status = "sent";
@@ -289,10 +305,15 @@ function handleOutboundAckFrame(ctx: SocketCtx, frame: AckWire): void {
     } else if (frame.cronOrigin) {
       adoptCronOriginTurnInSocket(ctx, frame.peer.id, frame.clientMessageId, frame.cronOrigin);
     }
-    ctx.confirmDispatchAdmission(frame.peer.id, frame.clientMessageId, frame.accepted === true);
+    ctx.confirmDispatchAdmission(
+      frame.peer.id,
+      frame.clientMessageId,
+      frame.accepted === true,
+      frame.idempotencyKey,
+    );
   }
   if (frame.accepted && !frame.admitted && frame.peer?.id && frame.clientMessageId) {
-    ctx.confirmDispatchAdmission(frame.peer.id, frame.clientMessageId);
+    ctx.confirmDispatchAdmission(frame.peer.id, frame.clientMessageId, true, frame.idempotencyKey);
   }
   if (frame.deduplicated) {
     const reconciled = reconcileDeduplicatedTurnAck(ctx, frame);
@@ -332,7 +353,7 @@ function dispatchTurnStreamFrame(ctx: SocketCtx, f: OutboundWire): boolean {
       const frame = f as OutboundMessageWire;
       const sess = frame.peer?.id ? ctx.sessions.get(frame.peer.id) : undefined;
       if (!sess) return true;
-      if (frame.clientMessageId) {
+      if (frame.clientMessageId && !frame.cronJob) {
         ctx.confirmDispatchAdmission(sess.id, frame.clientMessageId, !frame.meta?.reconcile);
       }
       applyOutboundMessage(sess, frame, ctx.effects());
@@ -372,10 +393,42 @@ function dispatchTurnStreamFrame(ctx: SocketCtx, f: OutboundWire): boolean {
   }
 }
 
+function handleCutoverFencingErrorFrame(
+  ctx: SocketCtx,
+  sess: ChatSession | null,
+  frame: Pick<LegacyBridgeErrorWire | OutboundErrorWire, "clientMessageId">,
+): void {
+  // 旧槽 cutover-fence 紧接着会 close(4509, "server_restart")：先阻断继续往旧槽泵帧，
+  // 且保留 offlineQueue 中的未准入消息，等 4509 重连到新槽并收到 sys.relay_ready 后静默幂等重发。
+  ctx.relayReady = false;
+  if (!sess) return;
+  const activeCmid = sess._activeClientMessageId;
+  const ownsActive = !frame.clientMessageId || activeCmid === frame.clientMessageId;
+  const targetCmid = frame.clientMessageId ?? (ownsActive ? activeCmid : undefined);
+  const queuedForReplay = Boolean(
+    targetCmid
+      ? ctx.offlineQueue.some((item) => item.sessId === sess.id && item.msgId === targetCmid)
+      : ctx.offlineQueue.some((item) => item.sessId === sess.id),
+  );
+  if (queuedForReplay) return;
+  // 极端边界：若消息已不在 offlineQueue（例如已被提前确认/非队列路径），仍不出红卡，
+  // 同时释放 dispatchSlots 与 _sendingInFlight，防止会话发送态永久卡死。
+  if (targetCmid && ctx.dispatchSlots.get(sess.id) === targetCmid) {
+    ctx.dispatchSlots.delete(sess.id);
+  }
+  if (ownsActive && sess._sendingInFlight) {
+    ctx.clearSendingState(sess);
+  }
+}
+
 function dispatchTurnErrorFrame(ctx: SocketCtx, f: OutboundWire): boolean {
   if (f.type === "outbound.error") {
     const frame = f as OutboundErrorWire;
     const sess = ctx.sessions.get(frame.peer?.id);
+    if (isCutoverFencingBridgeError(frame.code, frame.message)) {
+      handleCutoverFencingErrorFrame(ctx, sess ?? null, frame);
+      return true;
+    }
     if (sess) {
       const activeCmid = sess._activeClientMessageId;
       const ownsActive = !frame.clientMessageId || activeCmid === frame.clientMessageId;
@@ -391,6 +444,10 @@ function dispatchTurnErrorFrame(ctx: SocketCtx, f: OutboundWire): boolean {
     const sess = frame.peer?.id
       ? (ctx.sessions.get(frame.peer.id) ?? null)
       : uniquePreAdmissionInFlightSession(ctx);
+    if (isCutoverFencingBridgeError(frame.code, frame.message)) {
+      handleCutoverFencingErrorFrame(ctx, sess, frame);
+      return true;
+    }
     if (sess) {
       const activeCmid = sess._activeClientMessageId;
       const ownsActive = !frame.clientMessageId || activeCmid === frame.clientMessageId;

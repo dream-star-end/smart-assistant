@@ -147,4 +147,34 @@ describe('static file cache revalidates against disk mtime', () => {
     assert.equal(serve(missing, 'no-cache', fakeReq(), r as unknown as ServerResponse, 'text/html'), false)
     assert.equal(r.status, 0)
   })
+
+  it('serves 206 Partial Content with Content-Range and Accept-Ranges for byte Range requests (iOS Safari MP4 playback)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oc-static-range-'))
+    tmpDirs.push(dir)
+    const file = join(dir, 'demo.mp4')
+    writeFileSync(file, '0123456789abcdef')
+
+    const serve = makeServe()
+    const rFull = new ResRecorder()
+    assert.equal(serve(file, 'public, max-age=3600', fakeReq(), rFull as unknown as ServerResponse, 'video/mp4'), true)
+    assert.equal(rFull.status, 200)
+    assert.equal(rFull.headers['Accept-Ranges'], 'bytes')
+    assert.equal(rFull.headers['Content-Length'], '16')
+
+    const rangeReq = { headers: { range: 'bytes=0-1' } } as unknown as IncomingMessage
+    const rPart = new ResRecorder()
+    assert.equal(serve(file, 'public, max-age=3600', rangeReq, rPart as unknown as ServerResponse, 'video/mp4'), true)
+    assert.equal(rPart.status, 206)
+    assert.equal(rPart.headers['Accept-Ranges'], 'bytes')
+    assert.equal(rPart.headers['Content-Range'], 'bytes 0-1/16')
+    assert.equal(rPart.headers['Content-Length'], '2')
+    assert.equal(rPart.body.toString(), '01')
+
+    const rangeMid = { headers: { range: 'bytes=10-15' } } as unknown as IncomingMessage
+    const rMid = new ResRecorder()
+    assert.equal(serve(file, 'public, max-age=3600', rangeMid, rMid as unknown as ServerResponse, 'video/mp4'), true)
+    assert.equal(rMid.status, 206)
+    assert.equal(rMid.headers['Content-Range'], 'bytes 10-15/16')
+    assert.equal(rMid.body.toString(), 'abcdef')
+  })
 })

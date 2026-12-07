@@ -38,6 +38,7 @@ import { request as httpRequest } from "node:http";
 import { randomBytes } from "node:crypto";
 import type { TLSSocket } from "node:tls";
 import { WebSocket } from "ws";
+import { sleep as kernelSleep } from "@openclaude/kernel";
 
 import { dialTunnelSocket, hostRowToTarget, type NodeAgentTarget } from "../compute-pool/nodeAgentClient.js";
 import * as queries from "../compute-pool/queries.js";
@@ -332,8 +333,7 @@ export async function waitContainerReady(
   const intervalMs = options.intervalMs ?? DEFAULT_READINESS_INTERVAL_MS;
   const httpProbeMs = options.httpProbeMs ?? DEFAULT_HTTP_PROBE_MS;
   const wsProbeMs = options.wsProbeMs ?? DEFAULT_WS_PROBE_MS;
-  const sleep =
-    options.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+  const sleep = options.sleep ?? ((ms: number) => kernelSleep(ms));
   const now = options.now ?? Date.now;
 
   let probeHttp: () => Promise<boolean>;

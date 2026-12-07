@@ -5,6 +5,7 @@ import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { cn } from "../../lib/utils";
 import { revealFocusedElement, useScrollBodyTabbable } from "./a11y";
 import { IconButton } from "./IconButton";
+import { guardSelectPortalOutside, isWithinSelectPortalEvent } from "./selectPortal";
 
 /** 桌面宽度档。默认 md = 改造前的 max-w-lg。 */
 export type ModalSize = "sm" | "md" | "lg" | "xl";
@@ -56,9 +57,9 @@ export const modalContentVariants = cva(
         // 同属性会被折叠为最后一个,vh 回退反而被剥掉;更老 WebView 的 vh 回退与 safe-area
         // 契约由 .oc-center-dialog 承担。
         center:
-          "oc-center-dialog left-1/2 top-1/2 max-h-[88dvh] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border",
+          "oc-center-dialog left-1/2 top-1/2 max-h-[88dvh] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl2 border border-border",
         fullscreen:
-          "bottom-auto left-0 right-0 top-[var(--oc-visual-offset-top,0px)] h-[var(--oc-visual-height,100dvh)] max-h-[var(--oc-visual-height,100dvh)] w-full max-w-none translate-x-0 translate-y-0 rounded-none border-0 border-border pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:bottom-auto md:left-1/2 md:right-auto md:top-1/2 md:h-auto md:max-h-[88dvh] md:w-[calc(100vw-2rem)] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-xl md:border md:p-0",
+          "bottom-auto left-0 right-0 top-[var(--oc-visual-offset-top,0px)] h-[var(--oc-visual-height,100dvh)] max-h-[var(--oc-visual-height,100dvh)] w-full max-w-none translate-x-0 translate-y-0 rounded-none border-0 border-border pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:bottom-auto md:left-1/2 md:right-auto md:top-1/2 md:h-auto md:max-h-[88dvh] md:w-[calc(100vw-2rem)] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-xl2 md:border md:p-0",
         /**
          * 定位完全交给调用方:本轴一个类都不输出(连 oc-center-dialog 也不挂)。
          *
@@ -130,6 +131,26 @@ export interface ModalProps extends VariantProps<typeof modalContentVariants> {
 // 一律拦截该次 outside dismiss。
 const openModalStack: symbol[] = [];
 
+/** 让嵌套在 Modal 之上的 Sheet 等 Radix 弹层共享顶层栈判定，避免关闭顶层抽屉时误关底层 Modal（OCV5-845）。 */
+export function useModalStackRegistration(open: boolean): void {
+  const layerIdRef = useRef<symbol | null>(null);
+  if (layerIdRef.current === null) {
+    layerIdRef.current = Symbol("overlay-layer");
+  }
+  const layerId = layerIdRef.current;
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const prevIdx = openModalStack.indexOf(layerId);
+    if (prevIdx !== -1) openModalStack.splice(prevIdx, 1);
+    openModalStack.push(layerId);
+    return () => {
+      const idx = openModalStack.indexOf(layerId);
+      if (idx !== -1) openModalStack.splice(idx, 1);
+    };
+  }, [open, layerId]);
+}
+
 /**
  * 居中模态。基于 Radix Dialog,免费获得焦点陷阱 / Escape / aria-modal。
  * 无可见标题时传 srTitle 提供无障碍名(Radix 要求每个 Dialog 有 Title)。
@@ -191,7 +212,7 @@ export function Modal({
   return (
     <RD.Root open={open} onOpenChange={onOpenChange}>
       <RD.Portal>
-        <RD.Overlay className="fixed inset-0 z-[var(--z-modal)] bg-black/40 backdrop-blur-sm data-[state=open]:oc-backdrop-in data-[state=closed]:oc-backdrop-out" />
+        <RD.Overlay className="fixed inset-0 z-[var(--z-modal)] bg-black/25 backdrop-blur-md data-[state=open]:oc-backdrop-in data-[state=closed]:oc-backdrop-out" />
         <RD.Content
           {...(hasDescription ? {} : { "aria-describedby": undefined })}
           {...(dataProductFeature
@@ -199,6 +220,10 @@ export function Modal({
             : {})}
           onEscapeKeyDown={onEscapeKeyDown}
           onPointerDownOutside={(event) => {
+            if (isWithinSelectPortalEvent(event)) {
+              event.preventDefault();
+              return;
+            }
             if (
               !wasTopAtPointerDownRef.current ||
               openModalStack[openModalStack.length - 1] !== modalId
@@ -208,6 +233,8 @@ export function Modal({
             }
             onPointerDownOutside?.(event);
           }}
+          onFocusOutside={guardSelectPortalOutside()}
+          onInteractOutside={guardSelectPortalOutside()}
           onOpenAutoFocus={onOpenAutoFocus}
           onCloseAutoFocus={onCloseAutoFocus}
           // Tab 回绕时 Radix 用 preventScroll 聚焦,目标若滚出了弹层可视区要自己滚回来(a11y shell#8)。

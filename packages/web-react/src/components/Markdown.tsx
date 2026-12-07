@@ -7,8 +7,9 @@
  * 静默替换为富文本。组件契约与历史一致（{ children: string; signMedia?: boolean }），
  * 所有调用方（Message / chat/cards / chat/AgentGroupCard）无需改动。
  */
-import { Component, lazy, memo, Suspense, type ReactNode, useState } from "react";
+import { Component, memo, Suspense, type ReactNode, useState } from "react";
 import { wrapWithCspOnly } from "./embedCsp";
+import { createRetryableLazy } from "./ui/retryableLazy";
 
 export type MarkdownProps = {
   children: string;
@@ -49,39 +50,42 @@ export type MarkdownProps = {
   tutorialImage?: (sha256: string, image: { alt: string; title?: string }) => ReactNode;
 };
 
-let markdownImplLoader: Promise<typeof import("./MarkdownImpl")> | null = null;
-// chunk 到达后的模块本体。React.lazy 首次渲染必然挂起一次（它只经 .then 得知结果，哪怕
-// promise 早已兑现），于是 chunk 已在手时每个 lazy 首帧仍先出纯文本占位、再整块换成富文本
-// （OCV5-373）。有了它，之后挂载的 Markdown 直接渲染实现，不再走这一次占位。
-let markdownImplModule: typeof import("./MarkdownImpl") | null = null;
+type MarkdownImplModule = typeof import("./MarkdownImpl");
 
-function makeLazyMarkdownImpl() {
-  return lazy(() => prefetchMarkdownImpl());
-}
+// chunk 到达后的模块本体。chunk 已在手时，之后挂载的 Markdown 直接渲染实现，不再走一次 Suspense 占位（OCV5-373）。
+let markdownImplModule: MarkdownImplModule | null = null;
+let markdownImplPending: Promise<MarkdownImplModule> | null = null;
 
-let LazyMarkdownImpl = makeLazyMarkdownImpl();
-
-/** Kick the lazy chunk as soon as a session mounts, before the first Suspense. */
-export function prefetchMarkdownImpl(): Promise<typeof import("./MarkdownImpl")> {
-  if (!markdownImplLoader) {
-    markdownImplLoader = import("./MarkdownImpl").then(
+function loadMarkdownImpl(): Promise<MarkdownImplModule> {
+  if (!markdownImplPending) {
+    markdownImplPending = import("./MarkdownImpl").then(
       (mod) => {
         markdownImplModule = mod;
         return mod;
       },
       (err: unknown) => {
-        markdownImplLoader = null;
-        LazyMarkdownImpl = makeLazyMarkdownImpl();
+        markdownImplPending = null;
         throw err;
       },
     );
   }
-  return markdownImplLoader;
+  return markdownImplPending;
 }
 
-function RetryableMarkdownImpl(props: MarkdownProps) {
-  const Impl = LazyMarkdownImpl;
-  return <Impl {...props} />;
+const RetryableMarkdownImpl = createRetryableLazy(() => loadMarkdownImpl());
+let markdownImplPrefetch: Promise<MarkdownImplModule> | null = null;
+
+/** Kick the lazy chunk as soon as a session mounts, before the first Suspense. */
+export function prefetchMarkdownImpl(): Promise<MarkdownImplModule> {
+  if (!markdownImplPrefetch) {
+    markdownImplPrefetch = (
+      RetryableMarkdownImpl.preload() as Promise<MarkdownImplModule>
+    ).catch((err: unknown) => {
+      markdownImplPrefetch = null;
+      throw err;
+    });
+  }
+  return markdownImplPrefetch;
 }
 
 type HtmlFenceFallback = {

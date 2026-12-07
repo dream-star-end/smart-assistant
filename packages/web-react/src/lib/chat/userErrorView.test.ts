@@ -5,7 +5,7 @@ import { errorTechnicalDetails, pickErrorActions, standaloneErrorTitle } from ".
 import {
   knownUserError,
   readUserError,
-} from "./userErrorView";
+} from "../userErrorView";
 
 const wire = {
   code: "model_capacity",

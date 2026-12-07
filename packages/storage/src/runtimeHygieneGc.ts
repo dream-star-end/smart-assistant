@@ -3,9 +3,12 @@
  *
  * Cleans up bounded runtime debris safely with strict fail-open semantics:
  *   1. Stale terminal cron occurrence tapes (`cron/occurrence-tapes/<id>.jsonl`)
+ *      and >14d non-active `needs_confirmation` zombie tapes
  *   2. Stale / over-budget v3 master retry queue dead-letters (`v3-master-retry.d/<entry>.quarantine*`)
  *   3. Stale terminal rows + WAL truncation in `delegate-inflight-surface.db`
  *   4. Stale backup files (`.bak`, `.bak.*`) at top-level homeDir and `agents/<id>/`
+ *   5. Stale `exec-env-broker-wal/` closed WAL pairs, >7d dangling attempts, and `spill/` / `spill-owners/`
+ *   6. Stale >1h `*.tmp-*` orphan files under `tool-failure-report.d/` (+ `turn-observation/`, `diagnostics/`)
  *
  * Safety invariants:
  *   - `dryRun: true` performs zero unlinks, zero file writes, and zero DB mutations.
@@ -31,10 +34,15 @@ export interface DelegateInflightSurfacePruner {
 const DAY_MS = 24 * 3600_000
 
 export const DEFAULT_CRON_TAPE_MAX_AGE_MS = 7 * DAY_MS
+export const DEFAULT_CRON_NEEDS_CONFIRMATION_TAPE_MAX_AGE_MS = 14 * DAY_MS
 export const DEFAULT_RETRY_QUARANTINE_MAX_AGE_MS = 14 * DAY_MS
 export const DEFAULT_RETRY_QUARANTINE_MAX_BYTES = 50 * 1024 * 1024
 export const DEFAULT_INFLIGHT_SURFACE_MAX_AGE_MS = 24 * 3600_000
 export const DEFAULT_STALE_BAK_MAX_AGE_MS = 30 * DAY_MS
+export const DEFAULT_BROKER_WAL_MAX_AGE_MS = 48 * 3600_000
+export const DEFAULT_BROKER_WAL_DANGLING_ATTEMPT_MAX_AGE_MS = 7 * DAY_MS
+export const DEFAULT_BROKER_SPILL_MAX_AGE_MS = 48 * 3600_000
+export const DEFAULT_TOOL_FAILURE_TMP_MAX_AGE_MS = 60 * 60_000
 
 /** Terminal states allowed for active dir, occurrences.json index, and standalone .jsonl tail. */
 const CRON_TERMINAL_STATES = new Set(['delivery_terminal', 'execution_terminal'])
@@ -223,6 +231,7 @@ export interface GcCronOccurrenceTapesOptions {
   occurrencesSettledDir?: string
   occurrencesIndexFile?: string
   maxAgeMs?: number
+  needsConfirmationMaxAgeMs?: number
   nowMs?: number
   dryRun?: boolean
 }
@@ -237,19 +246,29 @@ export interface GcCronOccurrenceTapesReport {
   errors: string[]
 }
 
-function isTerminalTapePayload(value: unknown, depth = 0): boolean {
+function matchesTapePayloadStates(value: unknown, states: ReadonlySet<string>, depth = 0): boolean {
   if (depth > 2 || value == null) return false
-  if (typeof value === 'string') return CRON_TERMINAL_STATES.has(value)
+  if (typeof value === 'string') return states.has(value)
   if (typeof value !== 'object' || Array.isArray(value)) return false
   const rec = value as Record<string, unknown>
   for (const key of ['state', 'kind', 'type', 'status'] as const) {
     const field = rec[key]
-    if (typeof field === 'string' && CRON_TERMINAL_STATES.has(field)) return true
+    if (typeof field === 'string' && states.has(field)) return true
   }
   if ('event' in rec && rec.event !== undefined) {
-    return isTerminalTapePayload(rec.event, depth + 1)
+    return matchesTapePayloadStates(rec.event, states, depth + 1)
   }
   return false
+}
+
+const CRON_NEEDS_CONFIRMATION_STATES = new Set(['needs_confirmation'])
+
+function isTerminalTapePayload(value: unknown): boolean {
+  return matchesTapePayloadStates(value, CRON_TERMINAL_STATES)
+}
+
+function isNeedsConfirmationTapePayload(value: unknown): boolean {
+  return matchesTapePayloadStates(value, CRON_NEEDS_CONFIRMATION_STATES)
 }
 
 async function readLastValidJsonLine(filepath: string, fileSize: number): Promise<unknown | undefined> {
@@ -378,9 +397,12 @@ export async function gcCronOccurrenceTapes(
   const occurrencesSettledDir = opts.occurrencesSettledDir ?? join(homeDir, 'cron', 'occurrences-settled')
   const occurrencesIndexFile = opts.occurrencesIndexFile ?? join(homeDir, 'cron', 'occurrences.json')
   const maxAgeMs = opts.maxAgeMs ?? DEFAULT_CRON_TAPE_MAX_AGE_MS
+  const needsConfirmationMaxAgeMs =
+    opts.needsConfirmationMaxAgeMs ?? DEFAULT_CRON_NEEDS_CONFIRMATION_TAPE_MAX_AGE_MS
   const nowMs = opts.nowMs ?? Date.now()
   const dryRun = opts.dryRun === true
   const cutoff = nowMs - maxAgeMs
+  const needsConfirmationCutoff = nowMs - needsConfirmationMaxAgeMs
 
   const report: GcCronOccurrenceTapesReport = {
     scannedFiles: 0,
@@ -493,13 +515,26 @@ export async function gcCronOccurrenceTapes(
 
       // 3. Check settled occurrence directory (`cron/occurrences-settled/<deliveryId>.json`).
       // Normal cron completion writes `state: 'delivered'` here after moving out of active `occurrences/`.
+      // Non-active `needs_confirmation` zombie tapes are also reclaimable once older than
+      // `needsConfirmationMaxAgeMs` (default 14d), while recent confirmations (<=14d) stay protected.
       const settledRec = await readOccurrenceStateFromSafeDir(realSettledDir, deliveryId)
       if (settledRec.exists) {
-        if (
-          settledRec.corrupt ||
-          !settledRec.state ||
-          !CRON_SETTLED_RECLAIMABLE_STATES.has(settledRec.state)
-        ) {
+        if (settledRec.corrupt || !settledRec.state) {
+          report.skippedActive++
+          continue
+        }
+        if (settledRec.state === 'needs_confirmation') {
+          if (st.mtimeMs >= needsConfirmationCutoff) {
+            report.skippedActive++
+            continue
+          }
+          if (await unlinkIfNotDryRun(fileCheck.realFile, dryRun)) {
+            report.deletedFiles++
+            report.reclaimedBytes += st.size
+          }
+          continue
+        }
+        if (!CRON_SETTLED_RECLAIMABLE_STATES.has(settledRec.state)) {
           report.skippedActive++
           continue
         }
@@ -511,9 +546,13 @@ export async function gcCronOccurrenceTapes(
       }
 
       // 4. No occurrence record found: require explicit terminal event (`delivery_terminal` / `execution_terminal`)
-      // on the last valid JSON line (never accept `delivered` unconditionally on standalone tapes).
+      // on the last valid JSON line, or a >14d non-active `needs_confirmation` zombie event
+      // (never accept `delivered` unconditionally on standalone tapes).
       const lastEvent = await readLastValidJsonLine(fileCheck.realFile, st.size)
-      if (!isTerminalTapePayload(lastEvent)) {
+      const reclaimableStandalone =
+        isTerminalTapePayload(lastEvent) ||
+        (isNeedsConfirmationTapePayload(lastEvent) && st.mtimeMs < needsConfirmationCutoff)
+      if (!reclaimableStandalone) {
         report.skippedUnknown++
         continue
       }
@@ -931,6 +970,321 @@ export async function gcStaleBakFiles(
 }
 
 // ---------------------------------------------------------------------------
+// 5. Exec-env tool broker WAL & spill GC (`exec-env-broker-wal/`)
+// ---------------------------------------------------------------------------
+
+export interface GcExecEnvBrokerWalOptions {
+  homeDir?: string
+  walDir?: string
+  brokerWalMaxAgeMs?: number
+  danglingAttemptMaxAgeMs?: number
+  brokerSpillMaxAgeMs?: number
+  nowMs?: number
+  dryRun?: boolean
+}
+
+export interface GcExecEnvBrokerWalReport {
+  scannedFiles: number
+  deletedFiles: number
+  deletedWalClosedFiles: number
+  deletedDanglingAttempts: number
+  deletedSpillFiles: number
+  reclaimedBytes: number
+  skippedFresh: number
+  skippedOpenAttempts: number
+  errors: string[]
+}
+
+const BROKER_ATTEMPT_SUFFIX = '.attempt.json'
+const BROKER_RESULT_SUFFIX = '.result.json'
+const BROKER_SPILL_SUBDIRS = ['spill', 'spill-owners'] as const
+
+interface VerifiedWalFile {
+  name: string
+  realFile: string
+  mtimeMs: number
+  size: number
+}
+
+export async function gcExecEnvBrokerWal(
+  opts: GcExecEnvBrokerWalOptions = {},
+): Promise<GcExecEnvBrokerWalReport> {
+  const hasExplicitHome = opts.homeDir !== undefined
+  const homeDir = opts.homeDir ?? paths.home
+  const walDir = opts.walDir ?? join(homeDir, 'exec-env-broker-wal')
+  const brokerWalMaxAgeMs = opts.brokerWalMaxAgeMs ?? DEFAULT_BROKER_WAL_MAX_AGE_MS
+  const danglingAttemptMaxAgeMs =
+    opts.danglingAttemptMaxAgeMs ?? DEFAULT_BROKER_WAL_DANGLING_ATTEMPT_MAX_AGE_MS
+  const brokerSpillMaxAgeMs = opts.brokerSpillMaxAgeMs ?? DEFAULT_BROKER_SPILL_MAX_AGE_MS
+  const nowMs = opts.nowMs ?? Date.now()
+  const dryRun = opts.dryRun === true
+  const walCutoff = nowMs - brokerWalMaxAgeMs
+  const danglingAttemptCutoff = nowMs - danglingAttemptMaxAgeMs
+  const spillCutoff = nowMs - brokerSpillMaxAgeMs
+
+  const report: GcExecEnvBrokerWalReport = {
+    scannedFiles: 0,
+    deletedFiles: 0,
+    deletedWalClosedFiles: 0,
+    deletedDanglingAttempts: 0,
+    deletedSpillFiles: 0,
+    reclaimedBytes: 0,
+    skippedFresh: 0,
+    skippedOpenAttempts: 0,
+    errors: [],
+  }
+
+  const walRoot = !hasExplicitHome && opts.walDir ? opts.walDir : homeDir
+  const walCheck = await verifySafeSubdirWithinRoot(walRoot, walDir)
+  if (!walCheck.ok) {
+    if (!walCheck.missing) report.errors.push(walCheck.error)
+    return report
+  }
+
+  let names: string[]
+  try {
+    names = await readdir(walCheck.realDir)
+  } catch (err) {
+    if (isEnoent(err)) return report
+    report.errors.push(`readdir ${walDir}: ${formatErr(err)}`)
+    return report
+  }
+
+  const attempts = new Map<string, VerifiedWalFile>()
+  const results = new Map<string, VerifiedWalFile>()
+
+  for (const name of names) {
+    const isAttempt = name.endsWith(BROKER_ATTEMPT_SUFFIX)
+    const isResult = !isAttempt && name.endsWith(BROKER_RESULT_SUFFIX)
+    if (!isAttempt && !isResult) continue
+    const id = isAttempt
+      ? name.slice(0, -BROKER_ATTEMPT_SUFFIX.length)
+      : name.slice(0, -BROKER_RESULT_SUFFIX.length)
+    if (!id) continue
+
+    const fullPath = join(walCheck.realDir, name)
+    try {
+      const fileCheck = await verifySafeFileWithinDir(walCheck.realDir, fullPath)
+      if (!fileCheck.ok) {
+        if (!fileCheck.skipSilently && fileCheck.error) report.errors.push(fileCheck.error)
+        continue
+      }
+      report.scannedFiles++
+      const rec: VerifiedWalFile = {
+        name,
+        realFile: fileCheck.realFile,
+        mtimeMs: fileCheck.stat.mtimeMs,
+        size: fileCheck.stat.size,
+      }
+      if (isAttempt) attempts.set(id, rec)
+      else results.set(id, rec)
+    } catch (err) {
+      report.errors.push(`${name}: ${formatErr(err)}`)
+    }
+  }
+
+  const allIds = new Set<string>([...attempts.keys(), ...results.keys()])
+  for (const id of allIds) {
+    const att = attempts.get(id)
+    const res = results.get(id)
+    if (att && res) {
+      if (att.mtimeMs >= walCutoff || res.mtimeMs >= walCutoff) {
+        report.skippedFresh += 2
+        continue
+      }
+      for (const item of [att, res]) {
+        try {
+          if (await unlinkIfNotDryRun(item.realFile, dryRun)) {
+            report.deletedFiles++
+            report.deletedWalClosedFiles++
+            report.reclaimedBytes += item.size
+          }
+        } catch (err) {
+          report.errors.push(`${item.name}: ${formatErr(err)}`)
+        }
+      }
+      continue
+    }
+    if (res) {
+      if (res.mtimeMs >= walCutoff) {
+        report.skippedFresh++
+        continue
+      }
+      try {
+        if (await unlinkIfNotDryRun(res.realFile, dryRun)) {
+          report.deletedFiles++
+          report.deletedWalClosedFiles++
+          report.reclaimedBytes += res.size
+        }
+      } catch (err) {
+        report.errors.push(`${res.name}: ${formatErr(err)}`)
+      }
+      continue
+    }
+    if (att) {
+      if (att.mtimeMs >= danglingAttemptCutoff) {
+        report.skippedOpenAttempts++
+        continue
+      }
+      try {
+        if (await unlinkIfNotDryRun(att.realFile, dryRun)) {
+          report.deletedFiles++
+          report.deletedDanglingAttempts++
+          report.reclaimedBytes += att.size
+        }
+      } catch (err) {
+        report.errors.push(`${att.name}: ${formatErr(err)}`)
+      }
+    }
+  }
+
+  for (const subName of BROKER_SPILL_SUBDIRS) {
+    const subDir = join(walDir, subName)
+    const subCheck = await verifySafeSubdirWithinRoot(walRoot, subDir)
+    if (!subCheck.ok) {
+      if (!subCheck.missing) report.errors.push(subCheck.error)
+      continue
+    }
+    let subEntries: string[]
+    try {
+      subEntries = await readdir(subCheck.realDir)
+    } catch (err) {
+      if (!isEnoent(err)) report.errors.push(`readdir ${subDir}: ${formatErr(err)}`)
+      continue
+    }
+    for (const entryName of subEntries) {
+      const fullPath = join(subCheck.realDir, entryName)
+      try {
+        const fileCheck = await verifySafeFileWithinDir(subCheck.realDir, fullPath)
+        if (!fileCheck.ok) {
+          if (!fileCheck.skipSilently && fileCheck.error) report.errors.push(fileCheck.error)
+          continue
+        }
+        report.scannedFiles++
+        if (fileCheck.stat.mtimeMs >= spillCutoff) {
+          report.skippedFresh++
+          continue
+        }
+        if (await unlinkIfNotDryRun(fileCheck.realFile, dryRun)) {
+          report.deletedFiles++
+          report.deletedSpillFiles++
+          report.reclaimedBytes += fileCheck.stat.size
+        }
+      } catch (err) {
+        report.errors.push(`${subName}/${entryName}: ${formatErr(err)}`)
+      }
+    }
+  }
+
+  return report
+}
+
+// ---------------------------------------------------------------------------
+// 6. Tool failure reporter orphan `.tmp-*` GC (`tool-failure-report.d/`)
+// ---------------------------------------------------------------------------
+
+export interface GcToolFailureReportOrphanTmpsOptions {
+  homeDir?: string
+  reportDir?: string
+  maxAgeMs?: number
+  nowMs?: number
+  dryRun?: boolean
+}
+
+export interface GcToolFailureReportOrphanTmpsReport {
+  scannedFiles: number
+  deletedFiles: number
+  reclaimedBytes: number
+  skippedFresh: number
+  errors: string[]
+}
+
+const TOOL_FAILURE_REPORT_SUBDIRS = ['turn-observation', 'diagnostics'] as const
+
+export function isToolFailureOrphanTmpFileName(name: string): boolean {
+  return /\.tmp-[A-Za-z0-9._-]+$/.test(name)
+}
+
+async function scanSafeDirForOrphanTmps(
+  realDir: string,
+  cutoff: number,
+  dryRun: boolean,
+  report: GcToolFailureReportOrphanTmpsReport,
+): Promise<void> {
+  let names: string[]
+  try {
+    names = await readdir(realDir)
+  } catch (err) {
+    if (isEnoent(err)) return
+    report.errors.push(`readdir ${realDir}: ${formatErr(err)}`)
+    return
+  }
+  for (const name of names) {
+    if (!isToolFailureOrphanTmpFileName(name)) continue
+    const fullPath = join(realDir, name)
+    try {
+      const fileCheck = await verifySafeFileWithinDir(realDir, fullPath)
+      if (!fileCheck.ok) {
+        if (!fileCheck.skipSilently && fileCheck.error) report.errors.push(fileCheck.error)
+        continue
+      }
+      report.scannedFiles++
+      if (fileCheck.stat.mtimeMs >= cutoff) {
+        report.skippedFresh++
+        continue
+      }
+      if (await unlinkIfNotDryRun(fileCheck.realFile, dryRun)) {
+        report.deletedFiles++
+        report.reclaimedBytes += fileCheck.stat.size
+      }
+    } catch (err) {
+      report.errors.push(`${fullPath}: ${formatErr(err)}`)
+    }
+  }
+}
+
+export async function gcToolFailureReportOrphanTmps(
+  opts: GcToolFailureReportOrphanTmpsOptions = {},
+): Promise<GcToolFailureReportOrphanTmpsReport> {
+  const hasExplicitHome = opts.homeDir !== undefined
+  const homeDir = opts.homeDir ?? paths.home
+  const reportDir = opts.reportDir ?? join(homeDir, 'tool-failure-report.d')
+  const maxAgeMs = opts.maxAgeMs ?? DEFAULT_TOOL_FAILURE_TMP_MAX_AGE_MS
+  const nowMs = opts.nowMs ?? Date.now()
+  const dryRun = opts.dryRun === true
+  const cutoff = nowMs - maxAgeMs
+
+  const report: GcToolFailureReportOrphanTmpsReport = {
+    scannedFiles: 0,
+    deletedFiles: 0,
+    reclaimedBytes: 0,
+    skippedFresh: 0,
+    errors: [],
+  }
+
+  const reportRoot = !hasExplicitHome && opts.reportDir ? opts.reportDir : homeDir
+  const rootCheck = await verifySafeSubdirWithinRoot(reportRoot, reportDir)
+  if (!rootCheck.ok) {
+    if (!rootCheck.missing) report.errors.push(rootCheck.error)
+    return report
+  }
+
+  await scanSafeDirForOrphanTmps(rootCheck.realDir, cutoff, dryRun, report)
+
+  for (const subName of TOOL_FAILURE_REPORT_SUBDIRS) {
+    const subDir = join(reportDir, subName)
+    const subCheck = await verifySafeSubdirWithinRoot(reportRoot, subDir)
+    if (!subCheck.ok) {
+      if (!subCheck.missing) report.errors.push(subCheck.error)
+      continue
+    }
+    await scanSafeDirForOrphanTmps(subCheck.realDir, cutoff, dryRun, report)
+  }
+
+  return report
+}
+
+// ---------------------------------------------------------------------------
 // Unified Runtime Hygiene GC Entrypoint
 // ---------------------------------------------------------------------------
 
@@ -947,6 +1301,11 @@ export interface RuntimeHygieneGcOptions {
     'homeDir' | 'nowMs' | 'dryRun' | 'inflightSurface' | 'dbPath'
   >
   staleBak?: Omit<GcStaleBakFilesOptions, 'homeDir' | 'nowMs' | 'dryRun'>
+  brokerWal?: Omit<GcExecEnvBrokerWalOptions, 'homeDir' | 'nowMs' | 'dryRun'>
+  toolFailureOrphanTmps?: Omit<
+    GcToolFailureReportOrphanTmpsOptions,
+    'homeDir' | 'nowMs' | 'dryRun'
+  >
   log?: (event: string, fields: Record<string, unknown>) => void
 }
 
@@ -958,6 +1317,8 @@ export interface RuntimeHygieneGcReport {
   retryQuarantine: GcRetryQueueQuarantineReport
   inflightSurface: GcDelegateInflightSurfaceReport
   staleBak: GcStaleBakFilesReport
+  brokerWal: GcExecEnvBrokerWalReport
+  toolFailureOrphanTmps: GcToolFailureReportOrphanTmpsReport
   totalDeletedFiles: number
   totalDeletedRows: number
   totalReclaimedBytes: number
@@ -1032,6 +1393,36 @@ export async function runRuntimeHygieneGc(
     errors: [formatErr(err)],
   }))
 
+  const brokerWal = await gcExecEnvBrokerWal({
+    ...opts.brokerWal,
+    homeDir,
+    nowMs: startedAt,
+    dryRun,
+  }).catch((err): GcExecEnvBrokerWalReport => ({
+    scannedFiles: 0,
+    deletedFiles: 0,
+    deletedWalClosedFiles: 0,
+    deletedDanglingAttempts: 0,
+    deletedSpillFiles: 0,
+    reclaimedBytes: 0,
+    skippedFresh: 0,
+    skippedOpenAttempts: 0,
+    errors: [formatErr(err)],
+  }))
+
+  const toolFailureOrphanTmps = await gcToolFailureReportOrphanTmps({
+    ...opts.toolFailureOrphanTmps,
+    homeDir,
+    nowMs: startedAt,
+    dryRun,
+  }).catch((err): GcToolFailureReportOrphanTmpsReport => ({
+    scannedFiles: 0,
+    deletedFiles: 0,
+    reclaimedBytes: 0,
+    skippedFresh: 0,
+    errors: [formatErr(err)],
+  }))
+
   const warnings: string[] = []
   if (retryQuarantine.quarantineBudgetExceeded) {
     warnings.push('retry_queue_quarantine_budget_exceeded')
@@ -1042,6 +1433,8 @@ export async function runRuntimeHygieneGc(
     ...retryQuarantine.errors.map((e) => `retryQuarantine: ${e}`),
     ...inflightSurface.errors.map((e) => `inflightSurface: ${e}`),
     ...staleBak.errors.map((e) => `staleBak: ${e}`),
+    ...brokerWal.errors.map((e) => `brokerWal: ${e}`),
+    ...toolFailureOrphanTmps.errors.map((e) => `toolFailureOrphanTmps: ${e}`),
   ]
 
   const report: RuntimeHygieneGcReport = {
@@ -1052,10 +1445,21 @@ export async function runRuntimeHygieneGc(
     retryQuarantine,
     inflightSurface,
     staleBak,
-    totalDeletedFiles: cronTapes.deletedFiles + retryQuarantine.deletedFiles + staleBak.deletedFiles,
+    brokerWal,
+    toolFailureOrphanTmps,
+    totalDeletedFiles:
+      cronTapes.deletedFiles +
+      retryQuarantine.deletedFiles +
+      staleBak.deletedFiles +
+      brokerWal.deletedFiles +
+      toolFailureOrphanTmps.deletedFiles,
     totalDeletedRows: inflightSurface.deletedRows,
     totalReclaimedBytes:
-      cronTapes.reclaimedBytes + retryQuarantine.reclaimedBytes + staleBak.reclaimedBytes,
+      cronTapes.reclaimedBytes +
+      retryQuarantine.reclaimedBytes +
+      staleBak.reclaimedBytes +
+      brokerWal.reclaimedBytes +
+      toolFailureOrphanTmps.reclaimedBytes,
     walCheckpointed: inflightSurface.checkpointed,
     warnings,
     errors,

@@ -1,10 +1,16 @@
 import { isClientMessageId, type OutboundAck } from '@openclaude/protocol'
 import { bindActiveDispatchTurnKey, TURN_KEY_RE } from '../billing/openTurnAttribution.js'
 import { rejectedDispatchFailureCode } from '../dispatch/attachmentTotalFailure.js'
+import { isRemoteCarrierFault, markContainerCrashFenced } from '../dispatch/containerStopFence.js'
 import type { Pool } from 'pg'
 import { casAdmittedToAccepted, casToTerminal, getDispatchByLogicalKey } from '../dispatch/turnDispatchStore.js'
-import { markRecoveryContainerReceipt, type ClaimedRecoveryJob } from '../dispatch/turnRecoveryStore.js'
+import {
+  isRemoteCarrierDispatch,
+  markRecoveryContainerReceipt,
+  type ClaimedRecoveryJob,
+} from '../dispatch/turnRecoveryStore.js'
 import { recoveryRunningFrame } from './recoveryPresentation.js'
+import { clearRemoteNativeErrorFrameDebounce } from './userErrorFrames.js'
 
 const ACTIVE_RECEIPT_STATES = new Set([
   'queued',
@@ -22,6 +28,7 @@ type Receipt = {
 type ReceiptRecord = {
   clientMessageId: string; sessionId: string; dispatchId: string; attemptNo: number
   leaseEpoch: number; leaseOwnerId: string; recoveryJob?: ClaimedRecoveryJob
+  remoteLane?: boolean
 }
 type ClaimResult = { kind: 'claimed' } | { kind: 'rejected' } | { kind: 'delivery_unknown' }
 type ReceiptContext<R extends ReceiptRecord, E extends { record: R }> = {
@@ -29,6 +36,11 @@ type ReceiptContext<R extends ReceiptRecord, E extends { record: R }> = {
   uid: bigint
   agentContainerId?: number | null
   runtimeKind?: string | null
+  isRemoteExecution?(ref: {
+    dispatchId?: string
+    clientMessageId?: string
+    sessionId?: string
+  }): boolean
   admittedDispatches: ReadonlyMap<string, R>
   enrichmentDispatches: Map<string, E>
   claimEnrichmentTerminalization(state: E): boolean
@@ -37,13 +49,18 @@ type ReceiptContext<R extends ReceiptRecord, E extends { record: R }> = {
   settleCronOriginClaim(dispatchId: string, result: ClaimResult): void
   hasCronOriginClaim(dispatchId: string): boolean
   noteDispatchStreamFrame(sessionId: string, clientMessageId: string, final: boolean): void
-  onDispatchAccepted?(record: R, receiptState?: unknown): void
+  onDispatchAccepted?(
+    record: R,
+    receiptState?: unknown,
+    receiptOutcome?: 'completed' | 'interrupted' | 'crashed' | null,
+  ): void
   onFollowupActiveReceipt?(receipt: {
     clientMessageId: string
     dispatchId: string
     attemptNo: number
     sessionId: string
     state: 'running' | 'terminal'
+    outcome?: 'completed' | 'interrupted' | 'crashed' | null
   }): void
   broadcast(frame: unknown): void
   warn(message: string, meta: Record<string, unknown>): void
@@ -64,6 +81,51 @@ export function classifyTurnDispatchReceipt(
   }
   return receipt.outcome === null && ['queued', 'running', 'recovery_pending', 'sink_staged', 'sink_stage_failed'].includes(receipt.state as string)
     ? 'accepted' : 'invalid'
+}
+
+function maybeFenceCrashedContainerOnReceipt<R extends ReceiptRecord, E extends { record: R }>(
+  receipt: Receipt,
+  rec: R | undefined,
+  verifiedContainerId: number | undefined,
+  context: ReceiptContext<R, E>,
+): void {
+  if (
+    verifiedContainerId === undefined ||
+    context.runtimeKind === 'desktop' ||
+    receipt.state !== 'terminal' ||
+    receipt.outcome !== 'crashed'
+  ) {
+    return
+  }
+  const receiptDispatchId = typeof receipt.dispatchId === 'string' ? receipt.dispatchId : undefined
+  const receiptClientMessageId = isClientMessageId(receipt.clientMessageId)
+    ? receipt.clientMessageId
+    : undefined
+  const receiptSessionId = typeof receipt.sessionId === 'string' ? receipt.sessionId : undefined
+  const receiptFailureCode =
+    typeof receipt.userFailureCode === 'string' ? receipt.userFailureCode : undefined
+  const knownRemote =
+    isRemoteCarrierFault(receiptFailureCode) ||
+    rec?.remoteLane === true ||
+    context.isRemoteExecution?.({
+      dispatchId: receiptDispatchId,
+      clientMessageId: receiptClientMessageId,
+      sessionId: receiptSessionId,
+    }) === true
+  if (knownRemote) return
+  if (context.pool && receiptDispatchId) {
+    void isRemoteCarrierDispatch(context.pool, receiptDispatchId)
+      .then((isRemote) => {
+        if (!isRemote) {
+          markContainerCrashFenced(verifiedContainerId, 'receipt_crashed')
+        }
+      })
+      .catch(() => {
+        // Never crash-fence a live container when remote/local attribution lookup fails.
+      })
+    return
+  }
+  markContainerCrashFenced(verifiedContainerId, 'receipt_crashed')
 }
 
 /** Consume the internal inbox receipt. Only a committed admission CAS emits
@@ -87,6 +149,8 @@ export function handleTurnDispatchReceipt<R extends ReceiptRecord, E extends { r
     context.agentContainerId > 0
       ? context.agentContainerId
       : undefined
+  const rec = isClientMessageId(receipt.clientMessageId) ? context.admittedDispatches.get(receipt.clientMessageId) : undefined
+  maybeFenceCrashedContainerOnReceipt(receipt, rec, verifiedContainerId, context)
   const bindReceiptTurnKey = (
     targetPool: Pool,
     target: { dispatchId: string; attemptNo: number; sessionId: string; clientMessageId: string },
@@ -109,7 +173,6 @@ export function handleTurnDispatchReceipt<R extends ReceiptRecord, E extends { r
       })
     })
   }
-  const rec = isClientMessageId(receipt.clientMessageId) ? context.admittedDispatches.get(receipt.clientMessageId) : undefined
   if (!rec) {
     // Follow-up `running` receipt carrying `turnKey` normally arrives after the
     // initial `queued` receipt has already moved the dispatch to `accepted` and
@@ -162,6 +225,12 @@ export function handleTurnDispatchReceipt<R extends ReceiptRecord, E extends { r
         attemptNo: receipt.attemptNo,
         sessionId: receipt.sessionId,
         state: receipt.state,
+        outcome:
+          receipt.outcome === 'completed' ||
+          receipt.outcome === 'interrupted' ||
+          receipt.outcome === 'crashed'
+            ? receipt.outcome
+            : null,
       })
     }
     return true
@@ -210,11 +279,18 @@ export function handleTurnDispatchReceipt<R extends ReceiptRecord, E extends { r
   }
   // Claim the enrichment fence synchronously, before the PG await or a close.
   if (!context.acceptEnrichmentReceipt(rec)) return true
+  clearRemoteNativeErrorFrameDebounce(rec.sessionId)
   context.noteDispatchStreamFrame(rec.sessionId, rec.clientMessageId, false)
   const acceptedFrame = (): OutboundAck => ({
     type: 'outbound.ack', peer: { id: rec.sessionId, kind: 'dm' },
     clientMessageId: rec.clientMessageId, accepted: true,
   })
+  const terminalReceiptOutcome: 'completed' | 'interrupted' | 'crashed' | null =
+    receipt.outcome === 'completed' ||
+    receipt.outcome === 'interrupted' ||
+    receipt.outcome === 'crashed'
+      ? receipt.outcome
+      : null
   if (!pool) {
     context.settleCronOriginClaim(rec.dispatchId, { kind: 'delivery_unknown' })
     context.dropAdmittedDispatch(rec.clientMessageId)
@@ -226,7 +302,7 @@ export function handleTurnDispatchReceipt<R extends ReceiptRecord, E extends { r
       // The atomic recovery statement verifies this exact attempt/epoch is
       // accepted before it commits forwarded; duplicate receipts cannot win it.
       if (accepted) {
-        context.onDispatchAccepted?.(rec, receipt.state)
+        context.onDispatchAccepted?.(rec, receipt.state, terminalReceiptOutcome)
         context.broadcast(acceptedFrame())
         context.broadcast(recoveryRunningFrame(rec.recoveryJob!))
       }
@@ -247,14 +323,14 @@ export function handleTurnDispatchReceipt<R extends ReceiptRecord, E extends { r
         })
         if (accepted !== null) {
           claimed = true
-          context.onDispatchAccepted?.(rec, receipt.state)
+          context.onDispatchAccepted?.(rec, receipt.state, terminalReceiptOutcome)
           context.broadcast(acceptedFrame())
         } else if (mustConfirmCronClaim) {
           const durable = await getDispatchByLogicalKey(pool, {
             userId: context.uid, sessionId: rec.sessionId, clientMessageId: rec.clientMessageId,
           })
           claimed = durable?.dispatchId === rec.dispatchId && durable.attemptNo === rec.attemptNo && durable.status === 'accepted'
-          if (claimed) context.onDispatchAccepted?.(rec, receipt.state)
+          if (claimed) context.onDispatchAccepted?.(rec, receipt.state, terminalReceiptOutcome)
         }
         if (receiptTurnKey) {
           await bindReceiptTurnKey(pool, rec, receiptTurnKey)

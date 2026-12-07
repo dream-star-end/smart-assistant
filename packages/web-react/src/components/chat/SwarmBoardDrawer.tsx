@@ -11,7 +11,7 @@
  *    with unread counter, and active/read-only SwarmCommandBar
  */
 import * as RD from "@radix-ui/react-dialog";
-import type { SwarmBoardPost, SwarmSnapshot } from "@openclaude/protocol/browser";
+import type { RoundtableHandoffPayload, SwarmBoardPost, SwarmSnapshot } from "@openclaude/protocol/browser";
 import {
   Activity,
   AlertTriangle,
@@ -27,18 +27,25 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalAuth } from "../../hooks/useProjectScope";
-import type { AuthSession } from "../../lib/types";
+import type { Agent } from "../../lib/agents";
+import type { SwarmWakeDelivery } from "../../lib/api/wave4Api";
+import type { AuthSession, PublicModel } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Badge, Button, IconButton, Spinner, useToast } from "../ui";
-import { AtelierIcon } from "../ui/AtelierIcons";
+import { SolarIcon } from "../ui/SolarIcons";
+import { RoundtableDrawerContent } from "./RoundtableDrawerContent";
+import { isRoundtableSnapshot } from "./roundtableUtils";
 import { PostRow, RosterMemberRow } from "./SwarmBoardRows";
-import { scrollContainerTo, snapScrollToBottomOnce } from "./stickToBottom";
+import { scrollContainerTo, snapScrollToBottomOnce } from "../../lib/chat/stickToBottom";
 import { SwarmCommandBar } from "./SwarmCommandBar";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import { SwarmMemberProfileBar } from "./SwarmMemberProfileBar";
+import { buildSwarmPostQuoteText, pickBestSwarmFollowUpPost } from "./SwarmPostQuoteAction";
 import {
   detectSwarmAlerts,
+  extractPendingKillTargets,
   formatTelemetryTokens,
+  getPreservedDirtyWorktrees,
   isSwarmActive,
   memberInitial,
   postMatchesMember,
@@ -50,30 +57,106 @@ import {
 
 export { hasRichMarkdown, linkifySwarmMarkdownTokens } from "./SwarmBoardRows";
 
-export function SwarmBoardDrawer({
-  open,
-  onOpenChange,
+function resolveDrawerInitialFocus(
+  snap: SwarmSnapshot | null,
+  focusMember: string | null,
+  focusChannel: string | null,
+  focusSeq: number | null,
+): { nextMember: string | null; nextChannel: string | null; focusedIsKilled: boolean; headSeq: number } {
+  const targetPost = typeof focusSeq === "number" && focusSeq > 0 ? snap?.posts.find((p) => p.seq === focusSeq) : undefined;
+  const nextChannel = targetPost
+    ? focusChannel && (targetPost.channel || "main") === focusChannel ? focusChannel : null
+    : (focusChannel ?? null);
+  const nextMember = targetPost
+    ? focusMember && postMatchesMember(targetPost, focusMember) ? focusMember : null
+    : (focusMember ?? null);
+  const focusedIsKilled = Boolean(
+    nextMember && snap?.members.some((m) => m.status === "killed" && m.name.toLowerCase() === nextMember.toLowerCase()),
+  );
+  return { nextMember, nextChannel, focusedIsKilled, headSeq: snap?.posts[snap.posts.length - 1]?.seq ?? 0 };
+}
+
+function mergeOptimisticSwarmPosts(
+  snapshot: SwarmSnapshot | null,
+  optimisticPosts: readonly SwarmBoardPost[],
+): { mergedPosts: SwarmBoardPost[]; optimisticSeqSet: Set<number> } {
+  if (!snapshot) return { mergedPosts: [], optimisticSeqSet: new Set<number>() };
+  if (optimisticPosts.length === 0) return { mergedPosts: snapshot.posts, optimisticSeqSet: new Set<number>() };
+  const confirmedSeqs = new Set(snapshot.posts.map((p) => p.seq));
+  const pending = optimisticPosts.filter((p) => !confirmedSeqs.has(p.seq));
+  if (pending.length === 0) return { mergedPosts: snapshot.posts, optimisticSeqSet: new Set<number>() };
+  const merged = [...snapshot.posts, ...pending].sort((a, b) => a.seq - b.seq);
+  return { mergedPosts: merged, optimisticSeqSet: new Set(pending.map((p) => p.seq)) };
+}
+
+function drawerIconBadgeClass(active: boolean, phase: SwarmSnapshot["phase"]): string {
+  if (active) return "oc-icon-badge-accent";
+  if (phase === "completed") return "oc-icon-badge-success";
+  return phase === "error" ? "oc-icon-badge-danger" : "oc-icon-badge-warning";
+}
+
+function SwarmDrawerHeaderMetaRow({
   snapshot,
-  sessionId = null,
-  auth: authProp,
-  initialFocusMember = null,
-  initialFocusChannel = null,
-  initialFocusSeq = null,
-  syncStale = false,
-  onStopSwarm,
-  onQuoteToComposer,
+  active,
+  counts,
+  totalTokensLabel,
+  cacheHitRatePct,
+  dirtyWorktrees,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  snapshot: SwarmSnapshot | null;
-  sessionId?: string | null;
-  auth?: AuthSession | null;
-  initialFocusMember?: string | null;
-  initialFocusChannel?: string | null;
-  initialFocusSeq?: number | null;
-  syncStale?: boolean;
-  onStopSwarm?: () => void;
-  onQuoteToComposer?: (text: string) => void;
+  snapshot: SwarmSnapshot;
+  active: boolean;
+  counts: ReturnType<typeof summarizeSwarmCounts>;
+  totalTokensLabel: string;
+  cacheHitRatePct: number | null | undefined;
+  dirtyWorktrees: readonly string[];
+}) {
+  return (
+    <div className="mt-0.5 hidden flex-wrap items-center gap-x-3 gap-y-0.5 text-caption text-faint sm:flex">
+      <span className="tabular-nums">
+        {counts.working > 0 ? `${counts.working} 运行中 · ${counts.waiting} 待命` : `${counts.live} 名成员`}
+        {counts.killed > 0 ? ` · ${counts.killed} 已回收` : ""}
+      </span>
+      <span className="tabular-nums">{snapshot.totalPosts} 条讨论</span>
+      <SwarmElapsedTicker
+        startedAt={snapshot.startedAt} endedAt={snapshot.updatedAt} active={active}
+        prefix={active ? undefined : "总耗时 "} data-testid="swarm-drawer-elapsed" className="font-mono tabular-nums text-muted"
+      />
+      {totalTokensLabel && (
+        <span
+          data-testid="swarm-drawer-total-tokens"
+          title={cacheHitRatePct != null ? `整群总 Token · 缓存命中率 ${cacheHitRatePct}%` : "整群输入 / 输出 Token 汇总"}
+          className="inline-flex items-center gap-1 font-mono tabular-nums text-muted"
+        >
+          <Activity size={11} aria-hidden className="text-faint" />
+          <span>{totalTokensLabel}</span>
+          {cacheHitRatePct != null && <span className="rounded bg-hover px-1 py-0 text-micro text-muted">缓存 {cacheHitRatePct}%</span>}
+        </span>
+      )}
+      {counts.failed > 0 && <span className="inline-flex items-center gap-1 text-danger"><AlertTriangle size={11} />{counts.failed} 成员异常</span>}
+      {dirtyWorktrees.length > 0 && (
+        <span data-testid="swarm-drawer-dirty-worktrees" className="inline-flex items-center gap-1 rounded bg-warning-soft px-1.5 py-0 text-warning" title={dirtyWorktrees.join(", ")}>
+          <AlertTriangle size={11} />{dirtyWorktrees.length} 未合入 worktree
+        </span>
+      )}
+    </div>
+  );
+}
+
+export function SwarmBoardDrawer({
+  open, onOpenChange, snapshot, sessionId = null, auth: authProp,
+  initialFocusMember = null, initialFocusChannel = null, initialFocusSeq = null,
+  syncStale = false, swarmMode = false, onExitSwarmMode, onStopSwarm, onQuoteToComposer,
+  myAgents, models, onRoundtableHandoff, onSaveRoundtableTicket,
+}: {
+  open: boolean; onOpenChange: (open: boolean) => void; snapshot: SwarmSnapshot | null;
+  sessionId?: string | null; auth?: AuthSession | null;
+  initialFocusMember?: string | null; initialFocusChannel?: string | null; initialFocusSeq?: number | null;
+  syncStale?: boolean; swarmMode?: boolean; onExitSwarmMode?: () => void;
+  onStopSwarm?: () => void; onQuoteToComposer?: (text: string) => void;
+  myAgents?: readonly Agent[];
+  models?: readonly PublicModel[];
+  onRoundtableHandoff?: (handoff: RoundtableHandoffPayload, targetMode: "swarm" | "solo") => void;
+  onSaveRoundtableTicket?: (snapshot: SwarmSnapshot) => Promise<void> | void;
 }) {
   const ctxAuth = useOptionalAuth();
   const effectiveAuth = authProp !== undefined ? authProp : ctxAuth;
@@ -86,9 +169,12 @@ export function SwarmBoardDrawer({
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [unreadNewCount, setUnreadNewCount] = useState(0);
   const [mobileTab, setMobileTab] = useState<"board" | "roster">("board");
+  const [rtMobileTab, setRtMobileTab] = useState<"feed" | "whiteboard">("feed");
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
   const [confirmAbort, setConfirmAbort] = useState(false);
   const [optimisticPosts, setOptimisticPosts] = useState<SwarmBoardPost[]>([]);
+  const [optimisticDeliveries, setOptimisticDeliveries] = useState<Record<number, SwarmWakeDelivery>>({});
+  const [localStopRequested, setLocalStopRequested] = useState<ReadonlySet<string>>(() => new Set());
   const toast = useToast();
 
   const contentRef = useRef<HTMLDivElement>(null);
@@ -107,6 +193,8 @@ export function SwarmBoardDrawer({
   const currentSwarmId = snapshot?.swarmId ?? null;
   useEffect(() => {
     setOptimisticPosts([]);
+    setOptimisticDeliveries({});
+    setLocalStopRequested(new Set());
     setConfirmAbort(false);
   }, [currentSwarmId]);
 
@@ -115,38 +203,20 @@ export function SwarmBoardDrawer({
       setConfirmAbort(false);
       return;
     }
-    const snap = snapshotRef.current;
-    const targetPost =
-      typeof initialFocusSeq === "number" && initialFocusSeq > 0
-        ? snap?.posts.find((p) => p.seq === initialFocusSeq)
-        : undefined;
-
-    // Guarantee target post visibility when jumping into a specific #seq across channels/members.
-    const nextChannel = targetPost
-      ? initialFocusChannel && (targetPost.channel || "main") === initialFocusChannel
-        ? initialFocusChannel
-        : null
-      : (initialFocusChannel ?? null);
-    const nextMember = targetPost
-      ? initialFocusMember && postMatchesMember(targetPost, initialFocusMember)
-        ? initialFocusMember
-        : null
-      : (initialFocusMember ?? null);
-
+    const { nextMember, nextChannel, focusedIsKilled, headSeq } = resolveDrawerInitialFocus(
+      snapshotRef.current,
+      initialFocusMember,
+      initialFocusChannel,
+      initialFocusSeq,
+    );
     setSelectedMember(nextMember);
     setSelectedChannel(nextChannel);
     setSearch("");
     setMobileSearchOpen(false);
     setMobileTab("board");
+    setRtMobileTab("feed");
     setUnreadNewCount(0);
-    const focusedIsKilled = Boolean(
-      nextMember &&
-        snap?.members.some(
-          (m) => m.status === "killed" && m.name.toLowerCase() === nextMember.toLowerCase(),
-        ),
-    );
     setShowKilledRoster(focusedIsKilled);
-    const headSeq = snap?.posts[snap.posts.length - 1]?.seq ?? 0;
     lastSeenSeqRef.current = headSeq;
 
     if (typeof initialFocusSeq === "number" && initialFocusSeq > 0) {
@@ -183,20 +253,10 @@ export function SwarmBoardDrawer({
     };
   }, []);
 
-  // Merge confirmed snapshot posts with any pending optimistic steer posts (auto-deduplicated by seq).
-  const { mergedPosts, optimisticSeqSet } = useMemo(() => {
-    if (!snapshot) return { mergedPosts: [] as SwarmBoardPost[], optimisticSeqSet: new Set<number>() };
-    if (optimisticPosts.length === 0) {
-      return { mergedPosts: snapshot.posts, optimisticSeqSet: new Set<number>() };
-    }
-    const confirmedSeqs = new Set(snapshot.posts.map((p) => p.seq));
-    const pending = optimisticPosts.filter((p) => !confirmedSeqs.has(p.seq));
-    if (pending.length === 0) {
-      return { mergedPosts: snapshot.posts, optimisticSeqSet: new Set<number>() };
-    }
-    const merged = [...snapshot.posts, ...pending].sort((a, b) => a.seq - b.seq);
-    return { mergedPosts: merged, optimisticSeqSet: new Set(pending.map((p) => p.seq)) };
-  }, [snapshot, optimisticPosts]);
+  const { mergedPosts, optimisticSeqSet } = useMemo(
+    () => mergeOptimisticSwarmPosts(snapshot, optimisticPosts),
+    [snapshot, optimisticPosts],
+  );
 
   // Drop confirmed optimistic posts so memory stays clean.
   useEffect(() => {
@@ -292,11 +352,15 @@ export function SwarmBoardDrawer({
     setMobileTab("board");
   }, []);
 
-  const handleOptimisticSteer = useCallback((post: SwarmBoardPost) => {
-    setOptimisticPosts((prev) => {
-      if (prev.some((p) => p.seq === post.seq)) return prev;
-      return [...prev, post];
-    });
+  const handleOptimisticSteer = useCallback((post: SwarmBoardPost, wakeDelivery?: SwarmWakeDelivery) => {
+    setOptimisticPosts((prev) => (prev.some((p) => p.seq === post.seq) ? prev : [...prev, post]));
+    if (wakeDelivery) setOptimisticDeliveries((prev) => ({ ...prev, [post.seq]: wakeDelivery }));
+  }, []);
+
+  const handleMemberStopRequested = useCallback((memberName: string) => {
+    const key = memberName.trim().toLowerCase();
+    if (!key) return;
+    setLocalStopRequested((prev) => (prev.has(key) ? prev : new Set([...prev, key])));
   }, []);
 
   const jumpToSeq = useCallback(
@@ -351,9 +415,7 @@ export function SwarmBoardDrawer({
   const quotePostToMainline = useCallback(
     (post: SwarmBoardPost) => {
       if (!onQuoteToComposer) return;
-      const snippet = post.text.trim().slice(0, 600);
-      const quote = `> [蜂群讨论 #${post.seq} @${post.agent}]\n> ${snippet.replace(/\n/g, "\n> ")}`;
-      onQuoteToComposer(quote);
+      onQuoteToComposer(buildSwarmPostQuoteText(post));
       onOpenChange(false);
       toast(`已引用 #${post.seq} 到主输入框`, "success");
     },
@@ -362,15 +424,22 @@ export function SwarmBoardDrawer({
 
   const followUpSummaryToMainline = useCallback(() => {
     if (!onQuoteToComposer || !snapshot) return;
-    const tail = mergedPosts[mergedPosts.length - 1];
-    if (tail) {
-      quotePostToMainline(tail);
+    const best = pickBestSwarmFollowUpPost(mergedPosts, highlightedSeq);
+    if (best) {
+      quotePostToMainline(best);
       return;
     }
     onQuoteToComposer(`> [蜂群协作「${snapshot.title || "蜂群协作"}」]\n> 请基于上述协作结果继续：`);
     onOpenChange(false);
     toast("已引用蜂群上下文到主输入框", "success");
-  }, [onQuoteToComposer, snapshot, mergedPosts, quotePostToMainline, onOpenChange, toast]);
+  }, [onQuoteToComposer, snapshot, mergedPosts, highlightedSeq, quotePostToMainline, onOpenChange, toast]);
+
+  const switchToSoloFollowUp = useCallback(() => {
+    if (!onExitSwarmMode) return;
+    onExitSwarmMode();
+    onOpenChange(false);
+    toast("已切回单兵模式，可直接继续追问", "success");
+  }, [onExitSwarmMode, onOpenChange, toast]);
 
   // `[` / `]` keyboard stepping across currently filtered posts when not typing in inputs.
   useEffect(() => {
@@ -409,13 +478,101 @@ export function SwarmBoardDrawer({
     return snapshot.members.find((m) => m.name.toLowerCase() === key) ?? null;
   }, [snapshot, selectedMember]);
 
-  const telemetrySummary = useMemo(
-    () => (snapshot ? summarizeSwarmTelemetry(snapshot.members) : null),
-    [snapshot],
-  );
+  const telemetrySummary = useMemo(() => (snapshot ? summarizeSwarmTelemetry(snapshot.members) : null), [snapshot]);
   const alerts = useMemo(() => (snapshot ? detectSwarmAlerts(snapshot) : null), [snapshot]);
+  const dirtyWorktrees = useMemo(() => (snapshot ? getPreservedDirtyWorktrees(snapshot) : []), [snapshot]);
+  const stopRequestedSet = useMemo(() => {
+    if (!snapshot) return localStopRequested;
+    const derived = extractPendingKillTargets(mergedPosts, snapshot.members);
+    for (const k of localStopRequested) {
+      const m = snapshot.members.find((it) => it.name.toLowerCase() === k);
+      if (m && m.status !== "killed") derived.add(k);
+    }
+    return derived;
+  }, [snapshot, mergedPosts, localStopRequested]);
 
   if (!snapshot) return null;
+
+  if (isRoundtableSnapshot(snapshot)) {
+    return (
+      <RoundtableDrawerContent
+        open={open}
+        onOpenChange={onOpenChange}
+        snapshot={snapshot}
+        active={active}
+        syncStale={syncStale}
+        sessionId={sessionId}
+        auth={effectiveAuth}
+        contentRef={contentRef}
+        feedRef={feedRef}
+        mobileSearchInputRef={mobileSearchInputRef}
+        search={search}
+        onSearchChange={setSearch}
+        mobileSearchOpen={mobileSearchOpen}
+        onToggleMobileSearch={() => {
+          if (mobileSearchOpen) {
+            setSearch("");
+            setMobileSearchOpen(false);
+          } else {
+            setMobileSearchOpen(true);
+          }
+        }}
+        onCloseMobileSearch={() => {
+          setSearch("");
+          setMobileSearchOpen(false);
+        }}
+        confirmAbort={confirmAbort}
+        onToggleConfirmAbort={() => setConfirmAbort((v) => !v)}
+        onCancelConfirmAbort={() => setConfirmAbort(false)}
+        onStopSwarm={onStopSwarm}
+        selectedMember={selectedMember}
+        onSelectMember={setSelectedMember}
+        rtMobileTab={rtMobileTab}
+        onChangeRtMobileTab={setRtMobileTab}
+        filteredPosts={filteredPosts}
+        highlightedSeq={highlightedSeq}
+        isNearBottom={isNearBottom}
+        unreadNewCount={unreadNewCount}
+        onFeedScroll={(el) => {
+          const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+          if (programmaticScrollRef.current) {
+            if (nearBottom) {
+              programmaticScrollRef.current = false;
+              setIsNearBottom(true);
+              setUnreadNewCount(0);
+              lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, latestPostSeq);
+            }
+            return;
+          }
+          setIsNearBottom(nearBottom);
+          if (!nearBottom && followLatest) {
+            setFollowLatest(false);
+            lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, latestPostSeq);
+          } else if (nearBottom && !followLatest) {
+            setFollowLatest(true);
+            setUnreadNewCount(0);
+            lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, latestPostSeq);
+          }
+        }}
+        onJumpToBottom={() => {
+          setFollowLatest(true);
+          setIsNearBottom(true);
+          setUnreadNewCount(0);
+          lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, latestPostSeq);
+          scrollFeedToBottom(true);
+        }}
+        onJumpSeq={jumpToSeq}
+        onQuotePost={onQuoteToComposer ? quotePostToMainline : undefined}
+        onFollowUpSummary={onQuoteToComposer ? followUpSummaryToMainline : undefined}
+        onOptimisticSteer={handleOptimisticSteer}
+        registerRowRef={registerRowRef}
+        myAgents={myAgents}
+        models={models}
+        onRoundtableHandoff={onRoundtableHandoff}
+        onSaveRoundtableTicket={onSaveRoundtableTicket}
+      />
+    );
+  }
 
   const phase = swarmPhaseMeta(snapshot.phase);
   const counts = summarizeSwarmCounts(snapshot.members);
@@ -464,18 +621,9 @@ export function SwarmBoardDrawer({
           <div className="flex items-center gap-2 border-b border-border/80 bg-surface px-3.5 py-2 sm:gap-2.5 sm:px-4 sm:py-3">
             <span
               data-testid="swarm-drawer-icon"
-              className={cn(
-                "oc-icon-badge relative size-7 shrink-0 rounded-xl sm:size-8",
-                active
-                  ? "oc-icon-badge-accent"
-                  : snapshot.phase === "completed"
-                    ? "oc-icon-badge-success"
-                    : snapshot.phase === "error"
-                      ? "oc-icon-badge-danger"
-                      : "oc-icon-badge-warning",
-              )}
+              className={cn("oc-icon-badge relative size-7 shrink-0 rounded-xl sm:size-8", drawerIconBadgeClass(active, snapshot.phase))}
             >
-              <AtelierIcon name="swarm" size={16} />
+              <SolarIcon name="swarm" size={16} tone="inherit" />
             </span>
 
             <div className="min-w-0 flex-1">
@@ -483,61 +631,17 @@ export function SwarmBoardDrawer({
                 <RD.Title className="min-w-0 truncate text-section font-semibold tracking-[-0.015em] text-fg sm:text-title">
                   {snapshot.title || "蜂群协作看板"}
                 </RD.Title>
-                <Badge tone={phase.tone} className="shrink-0">
-                  {phase.label}
-                </Badge>
+                <Badge tone={phase.tone} className="shrink-0">{phase.label}</Badge>
                 {syncStale && (
-                  <span
-                    data-testid="swarm-sync-reconnecting"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-micro font-medium text-warning"
-                  >
-                    <Spinner size={10} />
-                    同步重连中
+                  <span data-testid="swarm-sync-reconnecting" className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-micro font-medium text-warning">
+                    <Spinner size={10} />同步重连中
                   </span>
                 )}
               </div>
-              <div className="mt-0.5 hidden flex-wrap items-center gap-x-3 gap-y-0.5 text-caption text-faint sm:flex">
-                <span className="tabular-nums">
-                  {counts.working > 0
-                    ? `${counts.working} 运行中 · ${counts.waiting} 待命`
-                    : `${counts.live} 名成员`}
-                  {counts.killed > 0 ? ` · ${counts.killed} 已回收` : ""}
-                </span>
-                <span className="tabular-nums">{snapshot.totalPosts} 条讨论</span>
-                <SwarmElapsedTicker
-                  startedAt={snapshot.startedAt}
-                  endedAt={snapshot.updatedAt}
-                  active={active}
-                  prefix={active ? undefined : "总耗时 "}
-                  data-testid="swarm-drawer-elapsed"
-                  className="font-mono tabular-nums text-muted"
-                />
-                {totalTokensLabel && (
-                  <span
-                    data-testid="swarm-drawer-total-tokens"
-                    title={
-                      telemetrySummary?.cacheHitRatePct != null
-                        ? `整群总 Token · 缓存命中率 ${telemetrySummary.cacheHitRatePct}%`
-                        : "整群输入 / 输出 Token 汇总"
-                    }
-                    className="inline-flex items-center gap-1 font-mono tabular-nums text-muted"
-                  >
-                    <Activity size={11} aria-hidden className="text-faint" />
-                    <span>{totalTokensLabel}</span>
-                    {telemetrySummary?.cacheHitRatePct != null && (
-                      <span className="rounded bg-hover px-1 py-0 text-micro text-muted">
-                        缓存 {telemetrySummary.cacheHitRatePct}%
-                      </span>
-                    )}
-                  </span>
-                )}
-                {counts.failed > 0 && (
-                  <span className="inline-flex items-center gap-1 text-danger">
-                    <AlertTriangle size={11} />
-                    {counts.failed} 成员异常
-                  </span>
-                )}
-              </div>
+              <SwarmDrawerHeaderMetaRow
+                snapshot={snapshot} active={active} counts={counts} totalTokensLabel={totalTokensLabel}
+                cacheHitRatePct={telemetrySummary?.cacheHitRatePct} dirtyWorktrees={dirtyWorktrees}
+              />
             </div>
 
             {/* Desktop inline search (sm+) + Abort swarm + Mobile search toggle + Close */}
@@ -572,7 +676,7 @@ export function SwarmBoardDrawer({
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="搜索讨论、@成员或 #序号"
                   aria-label="搜索蜂群讨论"
-                  className="oc-field-control h-8 w-full rounded-lg border border-border-control/60 pl-8 pr-2.5 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-meta"
+                  className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-2.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-meta"
                 />
               </div>
               <IconButton
@@ -701,7 +805,7 @@ export function SwarmBoardDrawer({
                   placeholder="搜索讨论、@成员或 #序号"
                   aria-label="输入关键词搜索讨论"
                   data-testid="swarm-mobile-search-input"
-                  className="oc-field-control h-9 w-full rounded-lg border border-border-control/60 pl-8 pr-2.5 text-base text-fg outline-none transition-colors placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-ring"
+                  className="oc-field-control h-9 w-full rounded-lg border border-border-control/30 pl-8 pr-2.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20"
                 />
               </div>
               <button
@@ -836,11 +940,9 @@ export function SwarmBoardDrawer({
                 <div className="space-y-1" data-testid="swarm-roster-live-list">
                   {liveMembers.map((member) => (
                     <RosterMemberRow
-                      key={member.name}
-                      member={member}
-                      activeSwarm={active}
-                      selected={selectedMember?.toLowerCase() === member.name.toLowerCase()}
-                      onSelect={handleSelectRosterMember}
+                      key={member.name} member={member} activeSwarm={active} phase={snapshot.phase}
+                      stopRequested={stopRequestedSet.has(member.name.toLowerCase())} fallbackStartedAt={snapshot.startedAt}
+                      selected={selectedMember?.toLowerCase() === member.name.toLowerCase()} onSelect={handleSelectRosterMember}
                     />
                   ))}
                 </div>
@@ -885,27 +987,15 @@ export function SwarmBoardDrawer({
                   {showKilledRoster && (
                     <div className="space-y-1" data-testid="swarm-roster-killed-list">
                       {killedMembers.map((member) => (
-                        <RosterMemberRow
-                          key={member.name}
-                          member={member}
-                          activeSwarm={active}
-                          selected={selectedMember?.toLowerCase() === member.name.toLowerCase()}
-                          onSelect={handleSelectRosterMember}
-                        />
+                        <RosterMemberRow key={member.name} member={member} activeSwarm={active} phase={snapshot.phase} selected={selectedMember?.toLowerCase() === member.name.toLowerCase()} onSelect={handleSelectRosterMember} />
                       ))}
                     </div>
                   )}
                 </div>
               )}
             </aside>
-
             {/* Right Stage: Board Feed */}
-            <section
-              className={cn(
-                "relative min-w-0 flex-1 flex-col overflow-hidden md:flex",
-                mobileTab === "board" ? "flex" : "hidden",
-              )}
-            >
+            <section className={cn("relative min-w-0 flex-1 flex-col overflow-hidden md:flex", mobileTab === "board" ? "flex" : "hidden")}>
               {(selectedMember || selectedChannel || trimmedSearch) && (
                 <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-surface/40 px-3.5 py-1.5 text-caption sm:px-4">
                   {selectedMember && (
@@ -961,9 +1051,8 @@ export function SwarmBoardDrawer({
               {/* Collapsible Member Profile Dossier when a member is selected */}
               {selectedMemberObj && (
                 <SwarmMemberProfileBar
-                  member={selectedMemberObj}
-                  activeSwarm={active}
-                  onJumpSeq={jumpToSeq}
+                  member={selectedMemberObj} activeSwarm={active} phase={snapshot.phase}
+                  stopRequested={stopRequestedSet.has(selectedMemberObj.name.toLowerCase())} onJumpSeq={jumpToSeq}
                 />
               )}
 
@@ -1004,7 +1093,7 @@ export function SwarmBoardDrawer({
                   {filteredPosts.length === 0 ? (
                     <div className="flex h-48 flex-col items-center justify-center gap-2 text-center">
                       <span className="oc-icon-badge oc-icon-badge-accent flex size-10 items-center justify-center rounded-2xl">
-                        <AtelierIcon name="swarm" size={20} />
+                        <SolarIcon name="swarm" size={20} tone="inherit" />
                       </span>
                       <p className="text-body font-medium text-fg">
                         {mergedPosts.length === 0
@@ -1020,15 +1109,10 @@ export function SwarmBoardDrawer({
                   ) : (
                     filteredPosts.map((post) => (
                       <PostRow
-                        key={post.seq}
-                        post={post}
-                        highlighted={highlightedSeq === post.seq}
-                        optimistic={optimisticSeqSet.has(post.seq)}
-                        onMention={handleMention}
-                        onChannel={handleChannel}
-                        onJumpSeq={jumpToSeq}
-                        onQuote={onQuoteToComposer ? quotePostToMainline : undefined}
-                        registerRowRef={registerRowRef}
+                        key={post.seq} post={post} members={snapshot.members} highlighted={highlightedSeq === post.seq}
+                        optimistic={optimisticSeqSet.has(post.seq)} optimisticDelivery={optimisticDeliveries[post.seq]}
+                        onMention={handleMention} onChannel={handleChannel} onJumpSeq={jumpToSeq}
+                        onQuote={onQuoteToComposer ? quotePostToMainline : undefined} registerRowRef={registerRowRef}
                       />
                     ))
                   )}
@@ -1059,13 +1143,11 @@ export function SwarmBoardDrawer({
 
               {/* Interactive Swarm Command Console */}
               <SwarmCommandBar
-                sessionId={sessionId}
-                auth={effectiveAuth}
-                members={snapshot.members}
-                selectedMember={selectedMember}
-                selectedChannel={selectedChannel}
-                active={active}
+                sessionId={sessionId} auth={effectiveAuth} members={snapshot.members}
+                selectedMember={selectedMember} selectedChannel={selectedChannel} active={active}
+                swarmMode={swarmMode} stopRequestedMembers={stopRequestedSet} onMemberStopRequested={handleMemberStopRequested}
                 onFollowUpToComposer={onQuoteToComposer ? followUpSummaryToMainline : undefined}
+                onSwitchToSoloFollowUp={onExitSwarmMode ? switchToSoloFollowUp : undefined}
                 onOptimisticSteer={handleOptimisticSteer}
               />
 

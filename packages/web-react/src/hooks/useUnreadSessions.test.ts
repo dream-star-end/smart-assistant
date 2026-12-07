@@ -440,4 +440,149 @@ describe("useUnreadSessions", () => {
     expect(document.title).toBe("OpenClaude");
     unmount();
   });
+
+  test("刷新页面 IndexedDB 先注水（无 runState/lastOutcome）后服务端返回 unread=false → 不亮绿点、不弹通知", () => {
+    const created: string[] = [];
+    class FakeNotification {
+      static permission: NotificationPermission = "granted";
+      constructor(title: string) {
+        created.push(title);
+      }
+    }
+    vi.stubGlobal("Notification", FakeNotification);
+    localStorage.setItem(unreadNotifyStorageKey("u1"), "1");
+
+    // 第 1 步：IndexedDB 注水行（storedToSession 不带 runState / lastOutcome / unread）
+    const { result, rerender } = hook({
+      sessions: [
+        { id: "s-read-1", title: "历史已读 A" },
+        { id: "s-read-2", title: "历史已读 B" },
+        { id: "s-unread", title: "真正未读 C" },
+      ],
+      activeId: "s-active",
+      userId: "u1",
+    });
+    expect(result.current.unreadIds.size).toBe(0);
+
+    // 第 2 步：服务端 GET /api/sessions/list 返回权威元数据
+    rerender({
+      sessions: [
+        { id: "s-read-1", title: "历史已读 A", runState: "idle", lastOutcome: "completed", unread: false },
+        { id: "s-read-2", title: "历史已读 B", runState: "idle", lastOutcome: "completed", unread: false },
+        { id: "s-unread", title: "真正未读 C", runState: "idle", lastOutcome: "completed", unread: true },
+      ],
+      activeId: "s-active",
+      userId: "u1",
+    });
+
+    expect(result.current.unreadIds.has("s-read-1")).toBe(false);
+    expect(result.current.unreadIds.has("s-read-2")).toBe(false);
+    expect(result.current.unreadIds.has("s-unread")).toBe(true);
+    expect(created).toEqual([]);
+  });
+
+  test("他端已读的会话在本 tab 轮询从 running→idle 且服务端返回 unread=false → 不亮绿点、不弹通知", () => {
+    const created: string[] = [];
+    class FakeNotification {
+      static permission: NotificationPermission = "granted";
+      constructor(title: string) {
+        created.push(title);
+      }
+    }
+    vi.stubGlobal("Notification", FakeNotification);
+    localStorage.setItem(unreadNotifyStorageKey("u1"), "1");
+
+    const { result, rerender } = hook({
+      sessions: [{ id: "s1", title: "手机已读", runState: "running", unread: false }],
+      activeId: "other",
+      userId: "u1",
+    });
+    rerender({
+      sessions: [{ id: "s1", title: "手机已读", runState: "idle", lastOutcome: "completed", unread: false }],
+      activeId: "other",
+      userId: "u1",
+    });
+    expect(result.current.unreadIds.has("s1")).toBe(false);
+    expect(created).toEqual([]);
+  });
+
+  test("本 tab 连续多轮对话（<60s 未经 listSessions 轮询）：当前会话终态补发 1 次 mark-read；后台会话立刻亮绿点", async () => {
+    const auth = createMemoryAuthSession(() => {}, "token");
+    const mark = vi.spyOn(api, "markSessionRead").mockResolvedValue({ ok: true, updated: 1 });
+    let sending = new Set<string>();
+    const terminals = new Map<string, { lastOutcome: string; lastErrorCode: string | null }>();
+    const isSending = (id: string) => sending.has(id);
+    const liveTerminal = (id: string) => terminals.get(id);
+
+    const baseSessions: UnreadSessionInput[] = [
+      { id: "s-active", title: "当前多轮", runState: "idle", lastOutcome: "completed", unread: false },
+      { id: "s-bg", title: "后台多轮", runState: "idle", lastOutcome: "completed", unread: false },
+    ];
+
+    const { result, rerender } = renderHook(
+      (p: Parameters<typeof useUnreadSessions>[0]) => useUnreadSessions(p),
+      {
+        initialProps: {
+          sessions: baseSessions,
+          activeId: "s-active",
+          userId: "u1",
+          auth,
+          isSending,
+          liveTerminal,
+          metaVersion: 1,
+        },
+      },
+    );
+    await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
+    mark.mockClear();
+
+    // 两个会话同时发起第 2 轮（服务端 listSessions 尚未轮询，runState 仍为 idle）
+    sending = new Set(["s-active", "s-bg"]);
+    rerender({
+      sessions: baseSessions,
+      activeId: "s-active",
+      userId: "u1",
+      auth,
+      isSending,
+      liveTerminal,
+      metaVersion: 2,
+    });
+    expect(mark).not.toHaveBeenCalled();
+
+    // 第 2 轮完成：isSending 归零，liveTerminal 同步就绪
+    sending = new Set();
+    terminals.set("s-active", { lastOutcome: "completed", lastErrorCode: null });
+    terminals.set("s-bg", { lastOutcome: "completed", lastErrorCode: null });
+    rerender({
+      sessions: baseSessions,
+      activeId: "s-active",
+      userId: "u1",
+      auth,
+      isSending,
+      liveTerminal,
+      metaVersion: 3,
+    });
+
+    await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
+    expect(mark).toHaveBeenCalledWith(auth, "s-active");
+    expect(result.current.unreadIds.has("s-active")).toBe(false);
+    expect(result.current.unreadIds.has("s-bg")).toBe(true);
+
+    // 随后 applySessionTerminal 更新 sessions 数组不重复触发 mark-read
+    rerender({
+      sessions: [
+        { id: "s-active", title: "当前多轮", runState: "idle", lastOutcome: "completed", unread: true },
+        { id: "s-bg", title: "后台多轮", runState: "idle", lastOutcome: "completed", unread: true },
+      ],
+      activeId: "s-active",
+      userId: "u1",
+      auth,
+      isSending,
+      liveTerminal,
+      metaVersion: 3,
+    });
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(result.current.unreadIds.has("s-active")).toBe(false);
+    expect(result.current.unreadIds.has("s-bg")).toBe(true);
+  });
 });

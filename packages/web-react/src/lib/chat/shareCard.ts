@@ -1,4 +1,4 @@
-import { uiPlainText } from "../../components/iui/plainText";
+import { uiPlainText } from "../iuiPlainText";
 import { publicArtifactText } from "./publicArtifactText";
 import { BRAND } from "../brand";
 import { sessionExportFilename } from "./exportFilename";
@@ -87,7 +87,7 @@ export function parseShareBlocks(markdown: string): ShareBlock[] {
       i++;
       while (i < lines.length && !lines[i].trim().startsWith(close)) body.push(lines[i++]);
       if (lang === "mermaid") blocks.push({ kind: "para", text: "[图表]" });
-      else if (body.join("").trim()) blocks.push({ kind: "code", text: body.join("\n").replace(/\s+$/, "") });
+      else if (body.join("").trim()) blocks.push({ kind: "code", text: body.join("\n").trimEnd() });
       continue;
     }
     if (line.trim() === "$$") {
@@ -224,24 +224,28 @@ export const SHARE_SANS =
 export const SHARE_MONO =
   'ui-monospace, "SFMono-Regular", Menlo, Consolas, "Noto Sans Mono CJK SC", "Noto Sans CJK SC", monospace';
 
+const WHITE = "#ffffff";
+
 const C = {
   bg: "#f4f4f1",
-  card: "#ffffff",
+  card: WHITE,
   fg: "#15151b",
   muted: "#6b6b76",
   border: "#e6e6e3",
-  brand: "#c7ff64",
-  brandFg: "#0a0b09",
+  brand: "#2c84ec",
+  brandFg: "#0d0e12",
+  brandTop: "#1e2027",
+  brandBlueLight: "#7ec2ff",
+  brandSilver: "#bfc8d6",
+  brandIvory: "#f7f8fa",
   user: "#17171d",
-  userFg: "#ffffff",
+  userFg: WHITE,
   codeBg: "#f3f3f6",
   quote: "#d6d6dd",
-  accent: "#5a3fee",
 };
 
 const F = {
   brand: `800 15px ${SHARE_SANS}`,
-  mark: `900 15px ${SHARE_SANS}`,
   title: `700 22px ${SHARE_SANS}`,
   meta: `400 12px ${SHARE_SANS}`,
   who: `600 12px ${SHARE_SANS}`,
@@ -260,7 +264,8 @@ const GAP = 16;
 
 export type DrawOp =
   | { t: "rect"; x: number; y: number; w: number; h: number; r: number; fill: string; stroke?: string }
-  | { t: "text"; x: number; y: number; text: string; font: string; color: string; align?: "left" | "right" | "center" };
+  | { t: "text"; x: number; y: number; text: string; font: string; color: string; align?: "left" | "right" | "center" }
+  | { t: "brandMark"; x: number; y: number; size: number };
 
 type Section = { height: number; ops: DrawOp[] };
 
@@ -488,7 +493,7 @@ function userSection(m: ShareMessage, measure: Measure): Section {
   const maxBubble = SHARE_WIDTH - PAD * 2 - 56;
   const inner = maxBubble - CARD_PAD * 2;
   const { lines, truncated } = messageLines(m, inner, measure, C.userFg);
-  if (truncated) lines.push({ ...truncNote(), color: "#b8b8c2" });
+  if (truncated) lines.push({ ...truncNote(), color: C.brandSilver });
   const textW = Math.max(...lines.map((l) => measure(l.text, l.font)), 20);
   const w = Math.min(maxBubble, textW + CARD_PAD * 2);
   const h = lines.reduce((s, l) => s + l.lh, 0) + 24;
@@ -533,8 +538,7 @@ export function layoutShareCard(input: ShareCardInput, measure: Measure, maxHeig
   const W = SHARE_WIDTH;
   const head: DrawOp[] = [];
   // 品牌行
-  head.push({ t: "rect", x: PAD, y: PAD, w: 28, h: 28, r: 8, fill: C.brand });
-  head.push({ t: "text", x: PAD + 14, y: PAD + 6, text: "从", font: F.mark, color: C.brandFg, align: "center" });
+  head.push({ t: "brandMark", x: PAD, y: PAD, size: 28 });
   head.push({ t: "text", x: PAD + 38, y: PAD + 6, text: `${BRAND.name} · ${BRAND.nameEn}`, font: F.brand, color: C.fg });
   let y = PAD + 28 + 18;
   const titleLines = wrapText((input.title ?? "").trim() || "新对话", W - PAD * 2, F.title, measure).slice(0, 3);
@@ -577,12 +581,11 @@ export function layoutShareCard(input: ShareCardInput, measure: Measure, maxHeig
   y += 8;
   ops.push({ t: "rect", x: PAD, y, w: W - PAD * 2, h: 1, r: 0, fill: C.border });
   y += 18;
-  ops.push({ t: "rect", x: PAD, y, w: 22, h: 22, r: 6, fill: C.brand });
-  ops.push({ t: "text", x: PAD + 11, y: y + 4, text: "从", font: `900 12px ${SHARE_SANS}`, color: C.brandFg, align: "center" });
+  ops.push({ t: "brandMark", x: PAD, y, size: 22 });
   ops.push({ t: "text", x: PAD + 30, y: y + 3, text: `由 ${BRAND.name} ${BRAND.nameEn} 生成`, font: F.footer, color: C.fg });
   ops.push({ t: "text", x: W - PAD, y: y + 4, text: BRAND.slogan, font: F.note, color: C.muted, align: "right" });
   y += 22 + 8;
-  ops.push({ t: "text", x: PAD, y, text: "内容由 AI 生成，仅供参考", font: F.note, color: "#9a9aa3" });
+  ops.push({ t: "text", x: PAD, y, text: "内容由 AI 生成，仅供参考", font: F.note, color: C.muted });
   y += LH.note + PAD;
   const height = Math.ceil(Math.min(y, maxHeight));
   (ops[0] as Extract<DrawOp, { t: "rect" }>).h = height;
@@ -592,6 +595,81 @@ export function layoutShareCard(input: ShareCardInput, measure: Measure, maxHeig
 // ── 绘制 ────────────────────────────────────────────────────────────────────
 
 export class ShareRenderError extends Error {}
+
+function roundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  ctx.beginPath();
+  if (r > 0 && typeof ctx.roundRect === "function") {
+    ctx.roundRect(x, y, w, h, r);
+  } else if (r > 0) {
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  } else {
+    ctx.rect(x, y, w, h);
+  }
+}
+
+/** 方案 A（折简双行 · 曜石澄蓝）64×64 权威矢量徽标绘制。 */
+function drawBrandMark(ctx: CanvasRenderingContext2D, x: number, y: number, size: number): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(size / 64, size / 64);
+
+  roundedRectPath(ctx, 0, 0, 64, 64, 15);
+  const bg = ctx.createLinearGradient(0, 0, 0, 64);
+  bg.addColorStop(0, C.brandTop);
+  bg.addColorStop(1, C.brandFg);
+  ctx.fillStyle = bg;
+  ctx.fill();
+
+  // 左「人」主斜刃（银灰）
+  ctx.beginPath();
+  ctx.moveTo(22.2, 21.5);
+  ctx.lineTo(11.8, 46.5);
+  ctx.lineTo(18.2, 46.5);
+  ctx.lineTo(26.2, 26.8);
+  ctx.closePath();
+  ctx.fillStyle = C.brandSilver;
+  ctx.fill();
+
+  // 左「人」澄蓝伴刃
+  ctx.beginPath();
+  ctx.moveTo(24.2, 35.6);
+  ctx.lineTo(28.6, 46.5);
+  ctx.lineTo(22.2, 46.5);
+  ctx.lineTo(20.5, 41.6);
+  ctx.closePath();
+  const blue = ctx.createLinearGradient(20, 30, 30, 46);
+  blue.addColorStop(0, C.brandBlueLight);
+  blue.addColorStop(1, C.brand);
+  ctx.fillStyle = blue;
+  ctx.fill();
+
+  // 右「人」象牙双刃
+  ctx.beginPath();
+  ctx.moveTo(37.5, 16.5);
+  ctx.lineTo(25.6, 46.5);
+  ctx.lineTo(32.2, 46.5);
+  ctx.lineTo(39.6, 27.6);
+  ctx.lineTo(47.0, 46.5);
+  ctx.lineTo(53.6, 46.5);
+  ctx.lineTo(41.7, 16.5);
+  ctx.closePath();
+  ctx.fillStyle = C.brandIvory;
+  ctx.fill();
+
+  // 微白内边
+  roundedRectPath(ctx, 0.75, 0.75, 62.5, 62.5, 14.25);
+  ctx.globalAlpha = 0.14;
+  ctx.strokeStyle = C.card;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.restore();
+}
 
 /** 画出长图 PNG。没有 canvas(老 WebView / jsdom)时抛 ShareRenderError。 */
 export async function renderShareCard(input: ShareCardInput): Promise<{ blob: Blob; layout: ShareLayout }> {
@@ -617,9 +695,7 @@ export async function renderShareCard(input: ShareCardInput): Promise<{ blob: Bl
   ctx.textBaseline = "top";
   for (const op of layout.ops) {
     if (op.t === "rect") {
-      ctx.beginPath();
-      if (op.r > 0 && typeof ctx.roundRect === "function") ctx.roundRect(op.x, op.y, op.w, op.h, op.r);
-      else ctx.rect(op.x, op.y, op.w, op.h);
+      roundedRectPath(ctx, op.x, op.y, op.w, op.h, op.r);
       ctx.fillStyle = op.fill;
       ctx.fill();
       if (op.stroke) {
@@ -627,6 +703,8 @@ export async function renderShareCard(input: ShareCardInput): Promise<{ blob: Bl
         ctx.lineWidth = 1;
         ctx.stroke();
       }
+    } else if (op.t === "brandMark") {
+      drawBrandMark(ctx, op.x, op.y, op.size);
     } else {
       ctx.font = op.font;
       ctx.fillStyle = op.color;

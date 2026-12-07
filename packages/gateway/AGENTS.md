@@ -19,8 +19,9 @@
 ## 3. 本地秒级验证与必跑构建
 
 - **改码快门（`<10s`）**：
-  - `npm run check:no-weak-downgrade && npm run check:route-sync`
-  - `npx tsx scripts/check-architecture.ts --enforce`
+  - `npm run check:governance:fast`（个人版本地阻断快门，默认 6 项 core 门，含 `no-weak-downgrade`、`context-static` 等；权威清单见 `scripts/run-governance-fast.ts`）
+  - 涉敏感/memory 子路由时补跑 `npm run check:route-sync`
+  - `npx tsx scripts/check-architecture.ts --enforce`（个人版已降级为 advisory，按需体检参考，非本地阻断门）
 - **提交前必跑构建与单测**：
   - `node packages/cli/scripts/build-container-gateway.mjs`（验证容器运行时打包零断链）
   - `npm run test:gateway`（核心单测；涉协议/存储同时跑 `npm run test:protocol && npm run test:storage`）

@@ -363,7 +363,7 @@ test("OCV5-265 App E2E: real WebSocket fixture, not a disconnected preview", { t
       await align(desktop.page, desktop.page.getByTestId("process-stage").first());
       await desktop.page.screenshot({ path: join(shots, "ocv5-265-e2e-desktop-expanded.png") });
       await desktop.page.getByTestId("process-detail-toggle").first().click();
-      assert.equal(await desktop.page.getByText("summarize-stock.mjs").count(), 0);
+      assert.equal(await desktop.page.getByTestId("process-step-tech").count(), 0);
       await desktop.page.getByTestId("process-step-row").filter({ hasText: "运行命令" }).getByRole("button").first().click();
       await desktop.page.getByTestId("process-step-tech").locator("pre").getByText("summarize-stock.mjs").waitFor();
       await desktop.page.getByTestId("process-toggle").first().focus();

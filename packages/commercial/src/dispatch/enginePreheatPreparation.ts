@@ -1,4 +1,4 @@
-import type { SessionWorkspaceMode } from '@openclaude/protocol'
+import { boxClaudeRunner, type SessionWorkspaceMode } from '@openclaude/protocol'
 import type { DraftPreparationHint } from '../agent-sandbox/draftPreparation.js'
 import type { EnginePreheatPreparation, EnginePreheatRequest } from './enginePreheatClient.js'
 
@@ -12,6 +12,9 @@ export function makeEnginePreheatPreparation(deps: {
     try {
       const model = await deps.resolveAllowedModel(uid, args.modelId)
       if (!model) return null
+      if (model.canonicalModel.endsWith('-remote') || boxClaudeRunner(model.canonicalModel) === 'interactive') {
+        return null
+      }
       if (model.engine !== 'codex') return args.codexOnly ? null : { modelId: model.canonicalModel }
       for (const group of await deps.listGroups(model.canonicalModel)) {
         // Never skip a preferred API group or mint a route token for speculation.

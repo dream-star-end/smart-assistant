@@ -767,6 +767,17 @@ export function classifyClose(code: number, reason: unknown): CloseDecision {
       fastFirstReconnect: true,
     };
   }
+  // 4000 visibility ping timeout(移动端后台挂起后切回前台探活发现旧 TCP 已假死):
+  // 属于客户端切回恢复而非服务端过载,首次走短抖动快恢复,后续失败回落标准指数退避防风暴。
+  if (code === WS_CLOSE_CODE_STALLED && reason === "visibility ping timeout") {
+    return {
+      action: "reconnect",
+      serverHintedDelay: 0,
+      provisioning: false,
+      closeReasonLabel: "",
+      fastFirstReconnect: true,
+    };
+  }
 
   let serverHintedDelay = 0;
   let provisioning = false;
@@ -800,16 +811,41 @@ const FRIENDLY_CONN_BANNER_LABELS: Record<string, string> = {
   "会话续期中…": "正在重新连接…",
   "正在恢复上一轮…": "正在同步最新进展…",
 };
+const OFFLINE_REPLAY_BANNER_PREFIX = "补发离线消息…";
 
 export function deriveConnBanner(input: {
   cls: ChatStatusClass;
   label: string;
   browserOnline: boolean;
   provisioning: boolean;
+  activeSessionId?: string | null;
+  restoreBannerSessionIds?: ReadonlySet<string> | null;
+  transportPendingSessionIds?: ReadonlySet<string> | null;
 }): ConnBanner {
   if (input.cls === "connected") return null;
   if (!input.browserOnline) return { tone: "warning", text: "网络已断开，恢复后自动重连" };
   if (input.provisioning) return { tone: "info", text: "环境启动中，正在为你准备工作区…" };
+  if (input.label === "正在恢复上一轮…" && input.restoreBannerSessionIds !== undefined) {
+    if (
+      !input.activeSessionId ||
+      !input.restoreBannerSessionIds ||
+      !input.restoreBannerSessionIds.has(input.activeSessionId)
+    ) {
+      return null;
+    }
+  }
+  if (
+    input.label.startsWith(OFFLINE_REPLAY_BANNER_PREFIX) &&
+    input.transportPendingSessionIds !== undefined
+  ) {
+    if (
+      !input.activeSessionId ||
+      !input.transportPendingSessionIds ||
+      !input.transportPendingSessionIds.has(input.activeSessionId)
+    ) {
+      return null;
+    }
+  }
   const text = FRIENDLY_CONN_BANNER_LABELS[input.label] ?? input.label;
   return { tone: input.cls === "disconnected" ? "warning" : "info", text };
 }
@@ -867,6 +903,29 @@ export function normalizeBridgeErrorCode(code: unknown): string {
 
 export function isBridgeAuthControlError(code: unknown): boolean {
   return normalizeBridgeErrorCode(code) === "unauthorized";
+}
+
+const CUTOVER_FENCING_BRIDGE_ERROR_CODES: ReadonlySet<string> = new Set([
+  "cutover_fencing_retry_later",
+  "cutover_fencing",
+  "server_restart",
+]);
+
+/**
+ * 切流围栏（cutover-fence）瞬态拒帧判定：旧槽进入 cutover-fence 后拒绝新回合并紧随
+ * close(4509, "server_restart") 引导客户端静默重连到新槽幂等重发。
+ * - 新线缆契约码：`CUTOVER_FENCING_RETRY_LATER`（及同语义 `cutover_fencing` / `server_restart`）；
+ * - 滚动升级兼容：旧槽曾用 `SESSION_PERSIST_UNAVAILABLE` + 含 `"cutover fencing"` 的 message；
+ * - 严格不误杀真实存储故障：普通 `SESSION_PERSIST_UNAVAILABLE` 必须返回 false。
+ */
+export function isCutoverFencingBridgeError(code?: string, message?: string): boolean {
+  const normalized = normalizeBridgeErrorCode(code);
+  if (CUTOVER_FENCING_BRIDGE_ERROR_CODES.has(normalized)) return true;
+  return (
+    normalized === "session_persist_unavailable" &&
+    typeof message === "string" &&
+    /cutover\s+fencing/i.test(message)
+  );
 }
 
 /**
@@ -958,6 +1017,7 @@ export const BRIDGE_ERROR_FALLBACK = "系统暂时不可用，请稍后重试。
 
 export function friendlyBridgeErrorMessage(code: unknown, message?: string): string {
   const n = normalizeBridgeErrorCode(code);
+  if (isCutoverFencingBridgeError(n, message)) return CLOSE_REASON_LABELS.server_restart;
   // 服务端 message 白名单透传(任务①):仅当该码 allowPublicServerMessage===true 且 message 过
   // 展示守卫(≤200 字符、非 JSON/堆栈形态)→ 直显服务端原因(如 container_outdated 的具体指路、
   // image_upstream_rejected 的审核说明);否则一律回按码文案,绝不把裸技术串抛给用户。
@@ -1004,12 +1064,19 @@ export const REPORT_EXEMPT_TURN_ERR_CODES: ReadonlySet<string> = REPORT_EXEMPT_T
  * waived 或 taxonomy.expected===true → yellow（warning 卡）；否则 red（danger 卡）。
  */
 export function problemCardPresentation(code: string, waived: boolean): "red" | "yellow" {
-  if (waived || turnErrorSemantics(normalizeTurnErrorCode(code)).expected === true) return "yellow";
+  const normalized = normalizeTurnErrorCode(code);
+  if (
+    waived ||
+    turnErrorSemantics(normalized).expected === true ||
+    CUTOVER_FENCING_BRIDGE_ERROR_CODES.has(normalized)
+  ) {
+    return "yellow";
+  }
   return "red";
 }
 
 /**
- * 这些终态不是故障卡。点停、计划内重启、容器回收一律不出错误卡。
+ * 这些终态不是故障卡。点停、计划内重启、容器回收、切流围栏一律不出错误卡。
  * 已恢复成功和旧错误重放由调用方丢弃，不在这里画第二张。
  */
 export const SILENT_TURN_ERROR_CODES: ReadonlySet<string> = new Set([
@@ -1017,6 +1084,9 @@ export const SILENT_TURN_ERROR_CODES: ReadonlySet<string> = new Set([
   "user_cancelled",
   "service_restart",
   "codex_container_recycled",
+  "cutover_fencing_retry_later",
+  "cutover_fencing",
+  "server_restart",
 ]);
 
 export function isSilentTurnErrorCode(code: unknown): boolean {

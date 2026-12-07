@@ -22,7 +22,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
   return out;
 }
 
-const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".git", "coverage", ".vite", ".cache"]);
+const SKIP_DIRS = new Set(["node_modules", "dist", "dist-types", "build", ".git", "coverage", ".vite", ".cache"]);
 
 /** All files under dir (relative to root), skipping build output and node_modules. */
 export function walk(root, rel, filter = () => true) {

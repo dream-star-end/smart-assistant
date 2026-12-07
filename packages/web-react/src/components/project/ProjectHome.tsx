@@ -1,14 +1,14 @@
 import {
   ArrowRight,
   ArrowUp,
-  Brain,
+  BookOpen,
   CalendarDays,
-  ChevronRight,
-  Clock3,
   Download,
+  FileText,
   FolderOpen,
   MessageSquare,
   MoreHorizontal,
+  Paperclip,
   Pencil,
   Pin,
   Plus,
@@ -16,10 +16,8 @@ import {
   Search,
   Settings2,
   Sparkles,
-  SquareKanban,
   Trash2,
   Upload,
-  type LucideIcon,
 } from "lucide-react";
 import {
   Component,
@@ -28,30 +26,23 @@ import {
   Suspense,
   lazy,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
 } from "react";
 import type { ProjectTab } from "../../hooks/useAppRoute";
+import { useProjectAssets } from "../../hooks/useProjectAssets";
 import { api } from "../../lib/api";
 import { formatBytes } from "../../lib/chat/download";
-import { useProjectAssets } from "../../hooks/useProjectAssets";
-import { useProjectScope } from "../../hooks/useProjectScope";
 import { PROJECT_COLORS } from "../../lib/projectColors";
 import type { AuthSession, ChatProject, ProjectAsset, Session } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { ProjectAssetsPanel } from "../ProjectAssetsPanel";
 import { useSignedDownload } from "../chat/media";
-import { ProjectFolderBrowser } from "./ProjectFolderBrowser";
-import { WorkspaceShellHeader } from "../ui/WorkspaceShellHeader";
-import { OutputRow, OutputViewer } from "./OutputViewer";
-import { ScheduledRecipeChips } from "./ScheduledRecipes";
 import {
   Alert,
   Badge,
   Button,
-  Card,
   Chip,
   DropdownMenu,
   DropdownMenuContent,
@@ -65,12 +56,16 @@ import {
   Modal,
   Skeleton,
   Spinner,
+  type TabItem,
   Tabs,
   TimeAgo,
+  WorkspacePageShell,
   useConfirm,
   usePrompt,
   useToast,
 } from "../ui";
+import { OutputRow, OutputViewer } from "./OutputViewer";
+import { ProjectFolderBrowser } from "./ProjectFolderBrowser";
 import {
   OUTPUT_KIND_LABELS,
   type OutputKind,
@@ -81,11 +76,9 @@ import {
   pinnedOf,
   projectSessionsOf,
   projectSummary,
-  type ActivityCron,
-  type ActivityItem,
-  type ActivityTicket,
-  mergeActivity,
 } from "./projectHomeModel";
+
+export type ProjectSurface = "board" | "memory" | "skills" | "cron";
 
 export type ProjectHomeProps = {
   project: ChatProject;
@@ -116,28 +109,17 @@ export type ProjectHomeProps = {
   sessionUnreadCount?: number;
   updateAvailable?: boolean;
   onReloadForUpdate?: () => void;
-  /**
-   * 项目的看板/记忆/技能/定时任务在各自的页面里,按本项目的范围打开。
-   * onPrepareBoard 确保本项目的看板已在容器里建好(首次用时创建);成功后本组件把
-   * 项目范围切到这块看板,再由 onShowSurface 打开对应页面。不传则不显示入口。
-   */
+  /** @deprecated OCV5-1001 项目主页已收敛为 Manus 2.0 轻项目空间，不再渲染旧版 4 座跨工作区跳转卡。 */
   onPrepareBoard?: () => Promise<boolean>;
+  /** @deprecated OCV5-1001 项目主页已收敛为 Manus 2.0 轻项目空间，不再联动全局项目范围切换。 */
   onShowSurface?: (surface: ProjectSurface) => void;
-  /** P5c（OC_P5_RECIPE_SCHEDULE）：快捷开始旁出现「定时」快捷任务。需要看板入口（上面两个）。 */
+  /** @deprecated OCV5-1001 项目主页不再内嵌定时快捷任务胶囊，定时任务统一在自动化工作区管理。 */
   recipeSchedule?: boolean;
 };
 
-export type ProjectSurface = "board" | "memory" | "skills" | "cron";
-/** 图标与管理中心 / 侧栏同一套（同一分区处处同一个图形）。hint 只在宽容器里显示。 */
-const SURFACES: Array<{ id: ProjectSurface; label: string; hint: string; icon: LucideIcon }> = [
-  { id: "board", label: "看板", hint: "任务与进度", icon: SquareKanban },
-  { id: "memory", label: "记忆", hint: "项目记住的事", icon: Brain },
-  { id: "skills", label: "技能", hint: "项目专用技能", icon: Sparkles },
-  { id: "cron", label: "定时任务", hint: "按时自动运行", icon: Clock3 },
-];
-
-const OVERVIEW_SESSION_LIMIT = 5;
+const OVERVIEW_SESSION_LIMIT = 6;
 const OVERVIEW_OUTPUT_LIMIT = 6;
+const REFERENCE_PREVIEW_LIMIT = 4;
 
 function createLazyProjectResearchTab() {
   return lazy(() =>
@@ -184,9 +166,10 @@ class ResearchTabErrorBoundary extends Component<
 }
 
 /**
- * 项目主页（`/p/<id>[/<tab>]`）：一个项目的所有东西在一处 —— 开始新会话、最近会话、
- * 项目指令、常用文件、产出。只用已有接口（会话列表来自 App、资产来自 useProjectAssets）。
- * App 懒加载本组件（首屏预算），demo 模式下资产为空、上传走本地。
+ * 项目主页（`/p/<id>[/<tab>]`）：对标 Manus 2.0 Projects 轻盈专属空间 ——
+ * 1. 专属项目发起输入舱（回车直发，自动带入本项目指令与参考文件）；
+ * 2. 双要素配置区（项目指令 Instructions + 参考文件 Files）；
+ * 3. 清爽底线 Tab 与本项目会话 / 近期产出速览。
  */
 export function ProjectHome(props: ProjectHomeProps) {
   const {
@@ -213,8 +196,12 @@ export function ProjectHome(props: ProjectHomeProps) {
     sessionUnreadCount,
     updateAvailable,
     onReloadForUpdate,
-    recipeSchedule = false,
+    recipeSchedule,
   } = props;
+
+  void onPrepareBoard;
+  void onShowSurface;
+  void recipeSchedule;
 
   const [confirmDialog, confirmEl] = useConfirm();
   // 项目文件夹里「加入常用」后重挂文件面板，让它重拉列表。
@@ -227,7 +214,7 @@ export function ProjectHome(props: ProjectHomeProps) {
     authSession,
     confirmDialog,
     promptText,
-    // 「文件」页签由 ProjectAssetsPanel 自带一份；这里只为概览 / 产出拉。
+    // 「文件」页签由 ProjectAssetsPanel 自带一份；这里为概览 / 产出与计数拉取。
     enabled: tab !== "files",
   });
   const { assets, loading: assetsLoading, error: assetsError, reload: reloadAssets } = assetsState;
@@ -253,6 +240,12 @@ export function ProjectHome(props: ProjectHomeProps) {
     [sessions],
   );
   const outputs = useMemo(() => outputsOf(assets), [assets]);
+  const pinned = useMemo(() => pinnedOf(assets), [assets]);
+  const referenceFiles = useMemo(() => {
+    const refs = assets.filter((a) => a.source !== "output");
+    return refs.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+  }, [assets]);
+
   // 产出查看器与版本历史挂在主页这一层：概览和产出页签共用，查看器里也能跳到版本历史。
   const [viewing, setViewing] = useState<ProjectAsset | null>(null);
   const [historyFor, setHistoryFor] = useState<ProjectAsset | null>(null);
@@ -265,19 +258,7 @@ export function ProjectHome(props: ProjectHomeProps) {
   useEffect(() => {
     if (needsArchived) loadArchivedRef.current?.();
   }, [needsArchived]);
-  const surfaces = useSurfaceOpener(project.boardProjectId, onPrepareBoard, onShowSurface);
-  const boardActivity = useProjectActivity(project.boardProjectId, authSession, !demo && tab === "overview");
-  const activity = useMemo(
-    () =>
-      mergeActivity({
-        sessions: projectSessions,
-        tickets: boardActivity.tickets,
-        cron: boardActivity.cron,
-        limit: OVERVIEW_SESSION_LIMIT,
-      }),
-    [projectSessions, boardActivity],
-  );
-  const pinned = useMemo(() => pinnedOf(assets), [assets]);
+
   const lastSession = projectSessions[0];
   const swatch = PROJECT_COLORS.find((c) => c.key === project.color);
   const instructions = project.instructions?.trim() ?? "";
@@ -288,227 +269,373 @@ export function ProjectHome(props: ProjectHomeProps) {
     sessionCount: projectSessions.length,
   });
 
-  const tabItems = [
-    { value: "overview", label: "概览" },
-    {
-      value: "chats",
-      label: (
-        <>
-          会话
-          {projectSessions.length > 0 && (
-            <span className="ml-1 tabular-nums text-faint">{projectSessions.length}</span>
-          )}
-        </>
-      ),
-    },
-    { value: "files", label: "文件" },
-    { value: "research", label: "文献" },
-    {
-      value: "outputs",
-      label: (
-        <>
-          产出
-          {assetsReady && outputs.length > 0 && (
-            <span className="ml-1 tabular-nums text-faint">{outputs.length}</span>
-          )}
-        </>
-      ),
-    },
-  ];
+  const tabItems = useMemo(() => {
+    const base: Array<{ value: ProjectTab; label: string; count?: number }> = [
+      { value: "overview", label: "概览" },
+      {
+        value: "chats",
+        label: "会话",
+        count: projectSessions.length > 0 ? projectSessions.length : undefined,
+      },
+      {
+        value: "files",
+        label: "文件",
+        count: assetsReady && referenceFiles.length > 0 ? referenceFiles.length : undefined,
+      },
+      {
+        value: "outputs",
+        label: "产出",
+        count: assetsReady && outputs.length > 0 ? outputs.length : undefined,
+      },
+    ];
+    if (tab === "research") {
+      base.splice(3, 0, { value: "research", label: "文献" });
+    }
+    return base;
+  }, [assetsReady, outputs.length, projectSessions.length, referenceFiles.length, tab]);
+
+  const underlineTabItems = useMemo<TabItem[]>(
+    () =>
+      tabItems.map((item) => ({
+        value: item.value,
+        label: (
+          <>
+            <span>{item.label}</span>
+            {typeof item.count === "number" && (
+              <span className="text-caption tabular-nums text-faint">{item.count}</span>
+            )}
+          </>
+        ),
+      })),
+    [tabItems],
+  );
+
+  void updateAvailable;
+  void onReloadForUpdate;
 
   return (
-    <div data-testid="project-home" className="flex h-full min-h-0 flex-col bg-bg">
+    <WorkspacePageShell
+      data-testid="project-home"
+      className="h-full"
+      maxWidth="narrow"
+      onOpenMobileNav={onOpenMobileNav}
+      sidebarCollapsed={sidebarCollapsed}
+      onExpandSidebar={onExpandSidebar}
+      sessionUnreadCount={sessionUnreadCount}
+      headerContentClassName="gap-2.5"
+      scrollClassName="overscroll-contain"
+      contentClassName="@container pb-12 sm:pt-7"
+      title={
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span
+            className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-surface"
+            aria-hidden
+          >
+            {swatch ? (
+              <span className={cn("size-2.5 rounded-full shadow-soft", swatch.dotClass)} />
+            ) : (
+              <FolderOpen size={14} strokeWidth={1.75} className="text-muted" />
+            )}
+          </span>
+          <h1 className="min-w-0 truncate text-title font-semibold tracking-tight text-fg">
+            {project.name}
+          </h1>
+        </div>
+      }
+      headerRight={
+        <>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <IconButton
+                aria-label={`项目 ${project.name} 更多`}
+                size="sm"
+                shape="square"
+                className="size-8 rounded-lg text-muted hover:bg-hover hover:text-fg [@media(hover:none)]:size-11"
+              >
+                <MoreHorizontal size={16} strokeWidth={1.75} />
+              </IconButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-44 rounded-xl">
+              <DropdownMenuItem onSelect={onOpenSettings}>
+                <Settings2 size={14} className="shrink-0 text-muted" />
+                项目设置
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={onRename}>
+                <Pencil size={14} className="shrink-0 text-muted" />
+                重命名
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem destructive onSelect={onDelete}>
+                <Trash2 size={14} className="shrink-0" />
+                删除
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <Button size="sm" variant="primary" onClick={onNewSession}>
+            <Plus size={14} strokeWidth={2} aria-hidden />
+            <span>新建会话</span>
+          </Button>
+        </>
+      }
+    >
       {confirmEl}
       {promptEl}
-      <WorkspaceShellHeader
-        onOpenMobileNav={onOpenMobileNav}
-        sidebarCollapsed={sidebarCollapsed}
-        onExpandSidebar={onExpandSidebar}
-        sessionUnreadCount={sessionUnreadCount}
-        updateAvailable={updateAvailable}
-        onReloadForUpdate={onReloadForUpdate}
-      >
-        <span className="text-meta font-medium text-muted">项目</span>
-      </WorkspaceShellHeader>
-
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="@container mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pb-10 pt-1 md:px-5 md:pt-4">
-          {/* 标题行：图标徽章 · 名称 · ⋯ */}
-          <div className="flex min-w-0 items-start gap-3">
-            <span className="oc-icon-badge mt-0.5 size-10 shrink-0 rounded-xl" aria-hidden>
-              {swatch ? (
-                <span className={cn("size-3.5 rounded-full shadow-soft", swatch.dotClass)} />
-              ) : (
-                <FolderOpen size={18} strokeWidth={1.75} className="text-muted" />
-              )}
-            </span>
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <div className="flex min-w-0 items-center gap-2">
-                <h1 className="min-w-0 truncate text-title font-semibold tracking-tight md:text-xl">
-                  {project.name}
-                </h1>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <IconButton aria-label={`项目 ${project.name} 更多`} size="sm" shape="square">
-                      <MoreHorizontal size={16} />
-                    </IconButton>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-44">
-                    <DropdownMenuItem onSelect={onOpenSettings}>
-                      <Settings2 size={14} className="shrink-0 text-muted" />
-                      项目设置
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={onRename}>
-                      <Pencil size={14} className="shrink-0 text-muted" />
-                      重命名
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem destructive onSelect={onDelete}>
-                      <Trash2 size={14} className="shrink-0" />
-                      删除
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-              <p data-testid="project-home-summary" className="text-meta text-muted">
+          {/* 核心区域 1：专属项目发起输入舱 + 轻摘要与快捷开始 */}
+          <section className="flex flex-col gap-2.5" aria-label="在项目中发起新对话">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+              <p data-testid="project-home-summary" className="text-caption text-muted">
                 {summary}
               </p>
+              <span className="text-caption text-faint">新对话自动带入本项目指令与文件</span>
             </div>
-          </div>
 
-          <StartBox projectName={project.name} onStart={onStart} />
+            <StartBox projectName={project.name} onStart={onStart} />
 
-          <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0">
-            {PROJECT_RECIPES.map((r) => (
-              <Chip key={r.key} onClick={() => onStart(r.prompt)}>
-                {r.key === "progress" ? (
-                  <Sparkles size={13} aria-hidden />
-                ) : (
-                  <CalendarDays size={13} aria-hidden />
-                )}
-                {r.label}
-              </Chip>
-            ))}
-            {recipeSchedule && !demo && project.boardProjectId && onPrepareBoard && surfaces.open && (
-              <ScheduledRecipeChips
-                boardProjectId={project.boardProjectId}
-                authSession={authSession}
-                onPrepareBoard={onPrepareBoard}
-                onOpenCron={() => void surfaces.open?.("cron")}
-              />
-            )}
-            {lastSession && (
-              <Chip
-                onClick={() => onOpenSession(lastSession.id)}
-                title={lastSession.title || "新对话"}
-                className="max-w-[18rem]"
-              >
-                <RotateCcw size={13} aria-hidden />
-                <span className="min-w-0 truncate">继续上次：{lastSession.title || "新对话"}</span>
-              </Chip>
-            )}
-          </div>
-
-          {surfaces.open && <ProjectSurfaceLinks open={surfaces.open} opening={surfaces.opening} />}
-
-          <div className="flex min-w-0 items-center gap-2 border-b border-border pb-2">
-            <div className="min-w-0 flex-1">
-              <Tabs
-                aria-label="项目页签"
-                value={tab}
-                onValueChange={(v) => onTabChange(v as ProjectTab)}
-                items={tabItems}
-                idBase="project-home"
-              />
-            </div>
-            <Button variant="ghost" size="sm" onClick={onOpenSettings} className="shrink-0">
-              <Settings2 size={14} aria-hidden />
-              设置
-            </Button>
-          </div>
-
-          <div id={`project-home-panel-${tab}`} role="tabpanel" aria-labelledby={`project-home-tab-${tab}`}>
-            {tab === "overview" && (
-              <OverviewTab
-                sessions={projectSessions}
-                activity={activity}
-                onOpenSurface={surfaces.open ? (surface) => void surfaces.open?.(surface) : undefined}
-                instructions={instructions}
-                pinned={pinned}
-                outputs={outputs}
-                assetsLoading={assetsLoading}
-                assetsError={assetsError}
-                onReloadAssets={reloadAssets}
-                titleById={titleById}
-                onOpenSession={onOpenSession}
-                onOpenOutput={setViewing}
-                onOpenSettings={onOpenSettings}
-                onTabChange={onTabChange}
-              />
-            )}
-            {tab === "chats" && (
-              <ChatsTab
-                sessions={allProjectSessions}
-                loadingArchived={loadingArchived}
-                onOpenSession={onOpenSession}
-                onNewSession={onNewSession}
-              />
-            )}
-            {tab === "files" && (
-              <div className="flex min-w-0 flex-col gap-4">
-                <ProjectAssetsPanel
-                  key={filesPanelKey}
-                  projectId={project.id}
-                  demo={demo}
-                  auth={auth}
-                  authSession={authSession}
-                  sessions={sessions}
-                  onOpenSession={onOpenSession}
-                />
-                {!demo && project.boardProjectId && (
-                  <ProjectFolderBrowser
-                    chatProjectId={project.id}
-                    boardProjectId={project.boardProjectId}
-                    authSession={authSession}
-                    onPinned={() => setFilesPanelKey((k) => k + 1)}
-                  />
-                )}
-              </div>
-            )}
-            {tab === "research" && (
-              <ResearchTabErrorBoundary
-                onRetry={() => {
-                  LazyProjectResearchTab = createLazyProjectResearchTab();
-                }}
-              >
-                <Suspense
-                  fallback={
-                    <div className="space-y-3 py-2">
-                      <Skeleton className="h-36 w-full rounded-xl" />
-                      <Skeleton className="h-24 w-full rounded-xl" />
-                    </div>
-                  }
+            <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:px-0">
+              {PROJECT_RECIPES.map((r) => (
+                <Chip key={r.key} onClick={() => onStart(r.prompt)}>
+                  {r.key === "progress" ? (
+                    <Sparkles size={13} aria-hidden />
+                  ) : (
+                    <CalendarDays size={13} aria-hidden />
+                  )}
+                  {r.label}
+                </Chip>
+              ))}
+              {lastSession && (
+                <Chip
+                  onClick={() => onOpenSession(lastSession.id)}
+                  title={lastSession.title || "新对话"}
+                  className="max-w-[18rem]"
                 >
-                  <LazyProjectResearchTab
+                  <RotateCcw size={13} aria-hidden />
+                  <span className="min-w-0 truncate">继续上次：{lastSession.title || "新对话"}</span>
+                </Chip>
+              )}
+            </div>
+          </section>
+
+          {/* 核心区域 2：Manus 2.0 双要素配置区（项目指令 + 参考文件） */}
+          <section
+            data-testid="project-home-context-grid"
+            aria-label="项目上下文配置"
+            className="grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2"
+          >
+            {/* 项目指令卡片 */}
+            <div
+              data-testid="project-home-instructions"
+              className="flex min-w-0 flex-col gap-2.5 rounded-2xl border border-border/80 bg-surface p-4 transition-colors hover:border-border-strong"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-hover text-muted"
+                    aria-hidden
+                  >
+                    <BookOpen size={14} strokeWidth={1.75} />
+                  </span>
+                  <h2 className="truncate text-section font-semibold text-fg">项目指令</h2>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={onOpenSettings}
+                  className="h-7 shrink-0 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+                >
+                  编辑
+                </Button>
+              </div>
+              {instructions ? (
+                <p className="line-clamp-3 whitespace-pre-wrap text-body leading-relaxed text-fg/90">
+                  {instructions}
+                </p>
+              ) : (
+                <p className="text-meta leading-relaxed text-muted">
+                  设定本项目的长期规则、角色或输出格式，项目内新对话自动遵守
+                </p>
+              )}
+            </div>
+
+            {/* 参考文件卡片 */}
+            <div
+              data-testid="project-home-files-card"
+              className="flex min-w-0 flex-col gap-2.5 rounded-2xl border border-border/80 bg-surface p-4 transition-colors hover:border-border-strong"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-hover text-muted"
+                    aria-hidden
+                  >
+                    <Paperclip size={14} strokeWidth={1.75} />
+                  </span>
+                  <h2 className="truncate text-section font-semibold text-fg">参考文件</h2>
+                  {assetsReady && referenceFiles.length > 0 && (
+                    <span
+                      data-testid="project-home-files-count"
+                      className="inline-flex shrink-0 items-center rounded-full bg-hover px-2 py-0.5 text-caption font-medium tabular-nums text-muted"
+                    >
+                      {referenceFiles.length}
+                    </span>
+                  )}
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => onTabChange("files")}
+                  className="h-7 shrink-0 rounded-lg px-2 text-caption text-muted hover:text-fg [@media(hover:none)]:min-h-11"
+                >
+                  管理文件
+                </Button>
+              </div>
+
+              {assetsError ? (
+                <AssetsError error={assetsError} onReload={reloadAssets} />
+              ) : assetsLoading ? (
+                <Skeleton className="h-10 w-full rounded-lg" />
+              ) : referenceFiles.length === 0 ? (
+                <div className="flex flex-col items-start gap-2.5">
+                  <p className="text-meta leading-relaxed text-muted">
+                    上传文档、规范或参考资料，项目内新对话可随时引用。
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => onTabChange("files")}
+                    className="h-7 rounded-lg px-2.5 text-caption [@media(hover:none)]:min-h-11"
+                  >
+                    <Upload size={13} aria-hidden />
+                    上传
+                  </Button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {referenceFiles.slice(0, REFERENCE_PREVIEW_LIMIT).map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() => onTabChange("files")}
+                      title={a.name}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-hover/80 px-2.5 py-1 text-caption text-fg outline-none transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {a.pinned ? (
+                        <Pin size={11} aria-hidden className="shrink-0 text-warning" />
+                      ) : (
+                        <FileText size={11} aria-hidden className="shrink-0 text-faint" />
+                      )}
+                      <span className="min-w-0 truncate">{a.name}</span>
+                    </button>
+                  ))}
+                  {referenceFiles.length > REFERENCE_PREVIEW_LIMIT && (
+                    <button
+                      type="button"
+                      onClick={() => onTabChange("files")}
+                      className="rounded-lg px-2 py-1 text-caption tabular-nums text-muted transition-colors hover:bg-hover hover:text-fg"
+                    >
+                      +{referenceFiles.length - REFERENCE_PREVIEW_LIMIT} 份
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 核心区域 3：极简底线 Tab 切换 + 本项目会话 / 文件 / 产出 */}
+          <div className="flex flex-col gap-4">
+            <Tabs
+              variant="underline"
+              size="md"
+              idBase="project-home"
+              aria-label="项目页签"
+              value={tab}
+              onValueChange={(next) => onTabChange(next as ProjectTab)}
+              items={underlineTabItems}
+            />
+
+            <div
+              id={`project-home-panel-${tab}`}
+              role="tabpanel"
+              aria-labelledby={`project-home-tab-${tab}`}
+            >
+              {tab === "overview" && (
+                <OverviewTab
+                  sessions={projectSessions}
+                  outputs={outputs}
+                  assetsLoading={assetsLoading}
+                  assetsError={assetsError}
+                  onReloadAssets={reloadAssets}
+                  titleById={titleById}
+                  onOpenSession={onOpenSession}
+                  onOpenOutput={setViewing}
+                  onTabChange={onTabChange}
+                />
+              )}
+              {tab === "chats" && (
+                <ChatsTab
+                  sessions={allProjectSessions}
+                  loadingArchived={loadingArchived}
+                  onOpenSession={onOpenSession}
+                  onNewSession={onNewSession}
+                />
+              )}
+              {tab === "files" && (
+                <div className="flex min-w-0 flex-col gap-4">
+                  <ProjectAssetsPanel
+                    key={filesPanelKey}
                     projectId={project.id}
-                    projectName={project.name}
                     demo={demo}
+                    auth={auth}
                     authSession={authSession}
+                    sessions={sessions}
+                    onOpenSession={onOpenSession}
                   />
-                </Suspense>
-              </ResearchTabErrorBoundary>
-            )}
-            {tab === "outputs" && (
-              <OutputsTab
-                outputs={outputs}
-                loading={assetsLoading}
-                error={assetsError}
-                onReload={reloadAssets}
-                titleById={titleById}
-                onOpenOutput={setViewing}
-              />
-            )}
+                  {!demo && project.boardProjectId && (
+                    <ProjectFolderBrowser
+                      chatProjectId={project.id}
+                      boardProjectId={project.boardProjectId}
+                      authSession={authSession}
+                      onPinned={() => setFilesPanelKey((k) => k + 1)}
+                    />
+                  )}
+                </div>
+              )}
+              {tab === "research" && (
+                <ResearchTabErrorBoundary
+                  onRetry={() => {
+                    LazyProjectResearchTab = createLazyProjectResearchTab();
+                  }}
+                >
+                  <Suspense
+                    fallback={
+                      <div className="space-y-3 py-2">
+                        <Skeleton className="h-36 w-full rounded-xl" />
+                        <Skeleton className="h-24 w-full rounded-xl" />
+                      </div>
+                    }
+                  >
+                    <LazyProjectResearchTab
+                      projectId={project.id}
+                      projectName={project.name}
+                      demo={demo}
+                      authSession={authSession}
+                    />
+                  </Suspense>
+                </ResearchTabErrorBoundary>
+              )}
+              {tab === "outputs" && (
+                <OutputsTab
+                  outputs={outputs}
+                  loading={assetsLoading}
+                  error={assetsError}
+                  onReload={reloadAssets}
+                  titleById={titleById}
+                  onOpenOutput={setViewing}
+                />
+              )}
+            </div>
           </div>
+
           {viewing && (
             <OutputViewer
               key={viewing.id}
@@ -528,9 +655,7 @@ export function ProjectHome(props: ProjectHomeProps) {
               onRestored={reloadAssets}
             />
           )}
-        </div>
-      </div>
-    </div>
+    </WorkspacePageShell>
   );
 }
 
@@ -550,7 +675,7 @@ function StartBox({ projectName, onStart }: { projectName: string; onStart: (tex
   };
   return (
     <form
-      className="oc-composer-dock flex items-end gap-2 rounded-2xl p-3"
+      className="oc-composer-dock flex items-end gap-2.5 rounded-2xl p-3.5"
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -578,31 +703,14 @@ function StartBox({ projectName, onStart }: { projectName: string; onStart: (tex
   );
 }
 
-function SectionCard({
-  title,
-  action,
-  children,
-  testId,
-}: {
-  title: string;
-  action?: ReactNode;
-  children: ReactNode;
-  testId?: string;
-}) {
-  return (
-    <Card padding="md" className="flex min-w-0 flex-col gap-3" data-testid={testId}>
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-section font-semibold text-fg">{title}</h2>
-        {action}
-      </div>
-      {children}
-    </Card>
-  );
-}
-
 function LinkAction({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <Button variant="link" size="sm" onClick={onClick} className="h-auto px-0 [@media(hover:none)]:min-h-11">
+    <Button
+      variant="link"
+      size="sm"
+      onClick={onClick}
+      className="h-auto px-0 text-caption [@media(hover:none)]:min-h-11"
+    >
       {children}
     </Button>
   );
@@ -621,11 +729,11 @@ function SessionLine({
     <button
       type="button"
       onClick={() => onOpen(session.id)}
-      className="flex w-full min-w-0 items-center gap-3 rounded-md px-2 py-2 text-left outline-none transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+      className="flex w-full min-w-0 items-center gap-3 px-3.5 py-2.5 text-left outline-none transition-colors hover:bg-hover/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:min-h-11"
     >
       <MessageSquare size={14} aria-hidden className="shrink-0 text-faint" />
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-body text-fg">{session.title || "新对话"}</span>
+        <span className="truncate text-body font-medium text-fg">{session.title || "新对话"}</span>
         {showPreview && session.lastMessagePreview && (
           <span className="truncate text-caption text-muted">{session.lastMessagePreview}</span>
         )}
@@ -633,7 +741,7 @@ function SessionLine({
       {session.archived && <Badge size="sm">已归档</Badge>}
       <TimeAgo
         value={session.lastAt ?? session.updatedAt}
-        className="shrink-0 text-caption text-faint"
+        className="shrink-0 text-caption tabular-nums text-faint"
       />
     </button>
   );
@@ -645,7 +753,7 @@ function AssetsError({ error, onReload }: { error: string; onReload: () => void 
       tone="danger"
       action={
         <Button size="sm" variant="secondary" onClick={onReload}>
-          继续
+          重试
         </Button>
       }
     >
@@ -656,10 +764,6 @@ function AssetsError({ error, onReload }: { error: string; onReload: () => void 
 
 function OverviewTab({
   sessions,
-  activity,
-  onOpenSurface,
-  instructions,
-  pinned,
   outputs,
   assetsLoading,
   assetsError,
@@ -667,15 +771,9 @@ function OverviewTab({
   titleById,
   onOpenSession,
   onOpenOutput,
-  onOpenSettings,
   onTabChange,
 }: {
   sessions: Session[];
-  /** 会话 + 看板任务 + 定时任务合并后的最近活动（无看板时只有会话）。 */
-  activity: ActivityItem[];
-  onOpenSurface?: (surface: ProjectSurface) => void;
-  instructions: string;
-  pinned: ProjectAsset[];
   outputs: ProjectAsset[];
   assetsLoading: boolean;
   assetsError: string | null;
@@ -683,127 +781,60 @@ function OverviewTab({
   titleById: Map<string, string>;
   onOpenSession: (id: string) => void;
   onOpenOutput: (asset: ProjectAsset) => void;
-  onOpenSettings: () => void;
   onTabChange: (tab: ProjectTab) => void;
 }) {
-  const recent = activity;
+  const recentSessions = sessions.slice(0, OVERVIEW_SESSION_LIMIT);
   const latestOutputs = outputs.slice(0, OVERVIEW_OUTPUT_LIMIT);
+
   return (
-    <div className="grid min-w-0 gap-4 @2xl:grid-cols-2">
-      <SectionCard
-        title="最近活动"
-        testId="project-home-recent"
-        action={
-          sessions.length > OVERVIEW_SESSION_LIMIT ? (
+    <div className="flex min-w-0 flex-col gap-6">
+      {/* 本项目会话列表 */}
+      <section data-testid="project-home-recent" className="flex min-w-0 flex-col gap-2">
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <h2 className="text-meta font-semibold text-muted">最近会话</h2>
+          {sessions.length > OVERVIEW_SESSION_LIMIT && (
             <LinkAction onClick={() => onTabChange("chats")}>
               全部 {sessions.length}
               <ArrowRight size={13} aria-hidden />
             </LinkAction>
-          ) : undefined
-        }
-      >
-        {recent.length === 0 ? (
-          <p className="text-meta text-muted">
+          )}
+        </div>
+
+        {recentSessions.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-border/80 bg-surface/50 px-4 py-6 text-center text-meta text-muted">
             还没有会话。在上面的输入框说点什么，或点一个快捷开始。
-          </p>
-        ) : (
-          <div className="-mx-2 flex flex-col">
-            {recent.map((item) =>
-              item.kind === "chat" ? (
-                <SessionLine key={`chat-${item.id}`} session={item.session} onOpen={onOpenSession} />
-              ) : (
-                <ActivityLine
-                  key={`${item.kind}-${item.id}`}
-                  item={item}
-                  onOpen={onOpenSurface ? () => onOpenSurface(item.kind === "ticket" ? "board" : "cron") : undefined}
-                />
-              ),
-            )}
-          </div>
-        )}
-      </SectionCard>
-
-      <SectionCard
-        title="项目指令"
-        testId="project-home-instructions"
-        action={<LinkAction onClick={onOpenSettings}>{instructions ? "编辑" : "添加"}</LinkAction>}
-      >
-        {instructions ? (
-          <>
-            <p className="oc-surface-recessed line-clamp-4 whitespace-pre-wrap rounded-xl px-3.5 py-2.5 text-body text-fg">
-              {instructions}
-            </p>
-            <p className="text-caption text-faint">这个项目里的所有会话都会遵守这些指令。</p>
-          </>
-        ) : (
-          <p className="text-meta text-muted">
-            还没有项目指令。写下这个项目的背景、偏好和要求，项目里的所有会话都会遵守。
-          </p>
-        )}
-      </SectionCard>
-
-      <SectionCard
-        title="常用文件"
-        testId="project-home-pinned"
-        action={
-          <LinkAction onClick={() => onTabChange("files")}>
-            管理
-            <ArrowRight size={13} aria-hidden />
-          </LinkAction>
-        }
-      >
-        {assetsError ? (
-          <AssetsError error={assetsError} onReload={onReloadAssets} />
-        ) : assetsLoading ? (
-          <Skeleton className="h-8 w-2/3" />
-        ) : pinned.length === 0 ? (
-          <div className="flex flex-col items-start gap-2">
-            <p className="text-meta text-muted">
-              还没有常用文件。在「文件」里上传资料并设为常用，项目里的所有会话都会参考它们。
-            </p>
-            <Button size="sm" variant="secondary" onClick={() => onTabChange("files")}>
-              <Upload size={14} aria-hidden />
-              上传文件
-            </Button>
           </div>
         ) : (
-          <div className="flex flex-wrap gap-2">
-            {pinned.map((a) => (
-              <span
-                key={a.id}
-                title={a.name}
-                className="oc-badge-craft inline-flex max-w-full items-center gap-1.5 rounded-full bg-hover px-2.5 py-1 text-meta text-fg"
-              >
-                <Pin size={12} aria-hidden className="shrink-0 text-warning" />
-                <span className="min-w-0 truncate">{a.name}</span>
-              </span>
+          <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/75 bg-surface">
+            {recentSessions.map((s) => (
+              <SessionLine key={s.id} session={s} onOpen={onOpenSession} showPreview />
             ))}
           </div>
         )}
-      </SectionCard>
+      </section>
 
-      <SectionCard
-        title="最新产出"
-        testId="project-home-outputs"
-        action={
-          outputs.length > 0 ? (
+      {/* 近期产出速览 */}
+      <section data-testid="project-home-outputs" className="flex min-w-0 flex-col gap-2">
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <h2 className="text-meta font-semibold text-muted">近期产出</h2>
+          {outputs.length > 0 && (
             <LinkAction onClick={() => onTabChange("outputs")}>
               全部 {outputs.length}
               <ArrowRight size={13} aria-hidden />
             </LinkAction>
-          ) : undefined
-        }
-      >
+          )}
+        </div>
+
         {assetsError ? (
           <AssetsError error={assetsError} onReload={onReloadAssets} />
         ) : assetsLoading ? (
-          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-full rounded-2xl" />
         ) : latestOutputs.length === 0 ? (
-          <p className="text-meta text-muted">
-            还没有产出。智能体在这个项目的会话里生成的文件会出现在这里。
-          </p>
+          <div className="rounded-2xl border border-dashed border-border/80 bg-surface/50 px-4 py-5 text-center text-meta text-muted">
+            还没有产出。专家在这个项目的会话里生成的文件会出现在这里。
+          </div>
         ) : (
-          <div className="-mx-2 flex flex-col">
+          <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/75 bg-surface px-1.5 py-1">
             {latestOutputs.map((a) => (
               <OutputRow
                 key={a.id}
@@ -815,7 +846,7 @@ function OverviewTab({
             ))}
           </div>
         )}
-      </SectionCard>
+      </section>
     </div>
   );
 }
@@ -987,7 +1018,7 @@ function ChatsTab({
       <EmptyState
         icon={MessageSquare}
         title="这个项目还没有会话"
-        hint="在上面的输入框开始第一个会话，项目指令和常用文件会自动带上。"
+        hint="在上面的输入框开始第一个会话，项目指令和参考文件会自动带上。"
         action={
           <Button size="sm" variant="secondary" onClick={onNewSession}>
             <Plus size={14} aria-hidden />
@@ -1029,7 +1060,7 @@ function ChatsTab({
       {shown.length === 0 ? (
         <p className="px-2 py-6 text-center text-meta text-muted">没有标题匹配「{query.trim()}」的会话</p>
       ) : (
-        <div className="-mx-2 flex flex-col">
+        <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/75 bg-surface">
           {shown.map((s) => (
             <SessionLine key={s.id} session={s} onOpen={onOpenSession} showPreview />
           ))}
@@ -1071,7 +1102,7 @@ function OutputsTab({
     return (
       <div className="flex flex-col gap-2">
         {[0, 1, 2].map((i) => (
-          <Skeleton key={i} className="h-16 w-full" />
+          <Skeleton key={i} className="h-16 w-full rounded-xl" />
         ))}
       </div>
     );
@@ -1081,7 +1112,7 @@ function OutputsTab({
       <EmptyState
         icon={Sparkles}
         title="还没有产出"
-        hint="在这个项目的会话里让智能体写文档、做表格或生成图片，产出的文件会自动收在这里。"
+        hint="在这个项目的会话里让专家写文档、做表格或生成图片，产出的文件会自动收在这里。"
       />
     );
   }
@@ -1104,7 +1135,6 @@ function OutputsTab({
       {shown.length === 0 ? (
         <p className="px-2 py-6 text-center text-meta text-muted">没有这类产出</p>
       ) : (
-        // 安静表面的分组列表：一个容器 + 行间发丝线，整行可点开查看器（不是一格一张大卡）。
         <ListGroup data-testid="project-outputs-list">
           {shown.map((a) => (
             <li key={a.id} className="oc-list-row" data-interactive>
@@ -1118,153 +1148,5 @@ function OutputsTab({
         </ListGroup>
       )}
     </div>
-  );
-}
-
-/** 按本项目的看板范围打开看板/记忆/技能/定时任务。入口链接和「最近活动」共用。 */
-function useSurfaceOpener(
-  boardProjectId: string | null | undefined,
-  onPrepareBoard: (() => Promise<boolean>) | undefined,
-  onShowSurface: ((surface: ProjectSurface) => void) | undefined,
-): { open: ((surface: ProjectSurface) => Promise<void>) | null; opening: ProjectSurface | null } {
-  const scope = useProjectScope();
-  const toast = useToast();
-  const [opening, setOpening] = useState<ProjectSurface | null>(null);
-  if (!boardProjectId || !onPrepareBoard || !onShowSurface) return { open: null, opening };
-  const open = async (surface: ProjectSurface) => {
-    setOpening(surface);
-    try {
-      if (!(await onPrepareBoard())) return;
-      // Only switch scope once the refreshed list really has this board; otherwise the
-      // token would resolve to 全部项目 and the page would show other projects' data.
-      const boards = await scope.refreshWorkProjects();
-      if (!boards.some((b) => b.id === boardProjectId)) {
-        toast("项目看板暂时没有加载出来，请稍后再试", "error");
-        return;
-      }
-      scope.setToken(boardProjectId);
-      onShowSurface(surface);
-    } finally {
-      setOpening(null);
-    }
-  };
-  return { open, opening };
-}
-
-/**
- * 项目里的看板 / 记忆 / 技能 / 定时任务入口。安静表面（管理中心第 3 轮）的写法：
- * 一个小号分组标题 + 一个 10px 圆角容器，格与格之间是发丝线（gap-px 透出底色），
- * 每格 = 图标 + 名称（宽容器再带一行说明）+ ›。窄屏两列两行、宽容器一行四格；
- * 每格最小 48px 高（≥44px 触控靶）。和上面的快捷开始药丸拉开一段距离，层级靠标题与留白。
- */
-function ProjectSurfaceLinks({
-  open,
-  opening,
-}: {
-  open: (surface: ProjectSurface) => Promise<void>;
-  opening: ProjectSurface | null;
-}) {
-  const id = useId();
-  return (
-    <nav aria-labelledby={`${id}-title`} className="mt-2 flex flex-col gap-2" data-testid="project-surface-links">
-      <h2 id={`${id}-title`} className="text-meta font-medium text-faint">
-        项目空间
-      </h2>
-      <ul className="oc-surface-card grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-border/60 @2xl:grid-cols-4">
-        {SURFACES.map((s) => {
-          const Icon = s.icon;
-          const busy = opening === s.id;
-          return (
-            <li key={s.id} className="flex bg-surface">
-              <button
-                type="button"
-                onClick={() => void open(s.id)}
-                aria-label={s.label}
-                aria-describedby={`${id}-${s.id}`}
-                aria-busy={busy || undefined}
-                data-surface={s.id}
-                className="group flex min-h-12 w-full min-w-0 items-center gap-2.5 px-3.5 py-2.5 text-left outline-none transition-colors duration-100 hover:bg-hover/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-              >
-                <span className="oc-icon-badge size-7 shrink-0 rounded-md" aria-hidden>
-                  <Icon size={14} strokeWidth={1.75} />
-                </span>
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-body font-medium text-fg">{s.label}</span>
-                  <span id={`${id}-${s.id}`} className="hidden truncate text-caption text-faint @md:block">
-                    {s.hint}
-                  </span>
-                </span>
-                {busy ? (
-                  <Spinner size={13} />
-                ) : (
-                  <ChevronRight
-                    size={15}
-                    strokeWidth={1.75}
-                    aria-hidden
-                    className="shrink-0 text-faint transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-muted"
-                  />
-                )}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </nav>
-  );
-}
-
-/**
- * 项目的看板任务与定时任务（主页「最近活动」用）。只读已有接口；失败不打扰，只显示会话。
- * lib/taskboard 动态引入，不进首屏。
- */
-function useProjectActivity(
-  boardProjectId: string | null | undefined,
-  authSession: AuthSession,
-  enabled: boolean,
-): { tickets: ActivityTicket[]; cron: ActivityCron[] } {
-  const [data, setData] = useState<{ tickets: ActivityTicket[]; cron: ActivityCron[] }>({ tickets: [], cron: [] });
-  useEffect(() => {
-    if (!enabled || !boardProjectId) {
-      setData({ tickets: [], cron: [] });
-      return;
-    }
-    let alive = true;
-    void (async () => {
-      const [tickets, cron] = await Promise.all([
-        import("../../lib/taskboard")
-          .then(({ taskboardApi }) => taskboardApi.listTickets(authSession, { projectId: boardProjectId }))
-          .then((page) => (page.items ?? []) as unknown as ActivityTicket[])
-          .catch(() => [] as ActivityTicket[]),
-        api.listCron(authSession, { boardProjectId }).then((jobs) => jobs as unknown as ActivityCron[]).catch(() => [] as ActivityCron[]),
-      ]);
-      if (alive) setData({ tickets, cron });
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [boardProjectId, authSession, enabled]);
-  return data;
-}
-
-function ActivityLine({ item, onOpen }: { item: Exclude<ActivityItem, { kind: "chat" }>; onOpen?: () => void }) {
-  const tag = item.kind === "ticket" ? "任务" : "定时";
-  const tone =
-    item.kind === "ticket"
-      ? "oc-badge-craft bg-accent-soft text-accent"
-      : "oc-badge-craft bg-warning-soft text-warning";
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      disabled={!onOpen}
-      data-testid={`activity-${item.kind}`}
-      className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left transition-colors hover:bg-hover disabled:cursor-default disabled:hover:bg-transparent"
-    >
-      <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-caption font-medium", tone)}>{tag}</span>
-      <span className="min-w-0 flex-1 truncate text-body">
-        {item.kind === "ticket" ? `${item.identifier} ${item.title}` : item.title}
-      </span>
-      <TimeAgo className="shrink-0 text-caption text-faint" value={item.at} />
-    </button>
   );
 }

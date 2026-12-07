@@ -1,6 +1,6 @@
 import type { TapeRecordPayload } from "../types";
 import type { ChatMessage } from "./model";
-import { decodeTapePayload } from "./tapePayloadCore";
+import { decodeTapePayload } from "../tapePayloadCore";
 
 export type TapePayloadExpectation = {
   recordId: string;

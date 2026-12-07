@@ -1,6 +1,6 @@
 import type { ChatMessage } from "../../lib/chat/model";
 import { asArr, asStr, resolveToolInput } from "../tool/format";
-import { currentTurnStartIndex } from "./turnSegment";
+import { currentTurnStartIndex } from "../../lib/chat/turnSegment";
 
 export type TodoItem = { content: string; status: string; activeForm?: string };
 

@@ -518,6 +518,7 @@ describe('Layer 3 Unified ToolBrokerServer (7 Gates: R8/R9/R10/R11, WAL, Concurr
     const broker = new ToolBrokerServer({
       leaseManager: leaseMgr,
       capabilityAuthority: capAuth,
+      shellHookGuardMode: 'deny',
       walDir: makeTempWalDir(),
       detachedFallbackAfterMs: 40,
       onDetachedApprovalCard: (card) => detachedCards.push(card),

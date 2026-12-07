@@ -6,6 +6,12 @@
  */
 import { join, resolve } from 'node:path'
 import {
+  ANTIGRAVITY_ENGINE_MODEL_IDS,
+  CODEX_ENGINE_MODEL_IDS,
+  CURSOR_ENGINE_MODEL_IDS,
+  GROK_ENGINE_MODEL_IDS,
+  STATIC_KEY_INBOUND_MODEL_IDS,
+  ZCODE_ENGINE_MODEL_IDS,
   isAllowedDelegateModel,
   isCodexEngineModel,
   isGrokEngineModel,
@@ -27,8 +33,27 @@ import {
   isBilledDelegateMasterAdmittedEngine,
   isCommercialBilledDelegateEngine,
 } from './engine/engineDelegateCapabilities.js'
-import { ALLOWED_INBOUND_MODELS, assertKnownExplicitDelegateModel } from './delegatePolicy.js'
-import type { LiveRunnerSessionView } from './server.js'
+import {
+  getGatewayAntigravityFailover,
+  isAntigravityFailoverEnabled,
+  type AntigravityFailoverController,
+  type FailoverSelectionResult,
+} from './antigravityFailoverRuntime.js'
+import type { LiveRunnerSessionView } from './gatewayTypes.js'
+
+export const ALLOWED_INBOUND_MODELS = new Set<string>([
+  ...CODEX_ENGINE_MODEL_IDS,
+  ...GROK_ENGINE_MODEL_IDS,
+  ...CURSOR_ENGINE_MODEL_IDS,
+  ...ZCODE_ENGINE_MODEL_IDS,
+  ...ANTIGRAVITY_ENGINE_MODEL_IDS,
+  ...STATIC_KEY_INBOUND_MODEL_IDS,
+])
+
+export function assertKnownExplicitDelegateModel(model: string | undefined | null): void {
+  if (typeof model !== 'string' || model === '') return
+  resolveExecutionModel(model, undefined, undefined, { explicit: true })
+}
 
 function delegateSuggestionPool(
   models: readonly Pick<LocalCatalogModel, 'modelId' | 'engine' | 'available'>[],
@@ -81,12 +106,53 @@ export function decideLocalExecution(args: {
    */
   preferAgentModelOverPreferred?: boolean
   kind: LocalTurnKind
+  /** 会话键（OCV5-1090：供反重力粘性 Failover 按会话保 KV 缓存）。 */
+  sessionKey?: string
+  /** 可选自定义 Failover 控制器（单测注入用；默认取网关单例）。 */
+  failoverController?: AntigravityFailoverController
   env?: NodeJS.ProcessEnv
   /** 沿用会话模型失败并回退时调用(dispatchInbound 接到 this.log.warn)。 */
   warn?: (message: string, fields?: Record<string, unknown>) => void
 }): LocalExecutionDecision {
   const { view, agent, kind } = args
   const env = args.env ?? process.env
+  const failoverActive =
+    isAntigravityFailoverEnabled(env) && (kind === 'turn' || kind === 'billed_delegate')
+  const failoverCtrl = failoverActive
+    ? (args.failoverController ?? getGatewayAntigravityFailover())
+    : undefined
+
+  const tryPreflightFailover = (requestedCanonical: string): LocalExecutionDecision | undefined => {
+    if (!failoverCtrl) return undefined
+    const sel = failoverCtrl.selectPreflightFailover({
+      sessionKey: args.sessionKey,
+      requestedModel: requestedCanonical,
+      isRoutable: (candidate) => {
+        const cc = view.canonicalize(candidate)
+        if (!view.isRoutable(cc)) return false
+        if (view.resolve(cc)?.engine == null) return false
+        if (kind === 'billed_delegate' && !isAllowedDelegateModel(cc)) return false
+        return true
+      },
+    })
+    if (!sel) return undefined
+    const targetCanonical = view.canonicalize(sel.toModel)
+    const desc = view.resolve(targetCanonical)
+    if (!desc) return undefined
+    args.warn?.('antigravity_preflight_failover', {
+      from: sel.fromModel,
+      to: targetCanonical,
+      reason: sel.reason,
+      sticky: sel.sticky,
+      tier: sel.tier,
+    })
+    return {
+      canonicalModel: targetCanonical,
+      engine: desc.engine,
+      supportsVision: desc.supportsVision,
+      failover: { ...sel, toModel: targetCanonical },
+    }
+  }
 
   // ① provider 硬 pin:engine 恒 codex,换模型无效 → 本地 turn 一律拒(prewarm 除外)。
   if (
@@ -108,6 +174,14 @@ export function decideLocalExecution(args: {
   const explicitModel = typeof args.model === 'string' && args.model !== '' ? args.model : undefined
   if (explicitModel) {
     const canonical = view.canonicalize(explicitModel)
+    const knownExplicit =
+      view.isRoutable(canonical) ||
+      ALLOWED_INBOUND_MODELS.has(canonical) ||
+      ALLOWED_INBOUND_MODELS.has(explicitModel)
+    if (knownExplicit && (kind !== 'billed_delegate' || isAllowedDelegateModel(canonical))) {
+      const failoverHit = tryPreflightFailover(canonical)
+      if (failoverHit) return failoverHit
+    }
     if (!view.isRoutable(canonical) || view.resolve(canonical)?.engine == null) {
       // 自愈提示:只从**可路由**集合里挑近邻(不泄露不可用/无权限型号),仅作建议不自动替换。
       // billed_delegate 候选池额外限制为四大家族可委派型号（商业模式还要求商业引擎）。
@@ -136,7 +210,7 @@ export function decideLocalExecution(args: {
       throw new LocalExecutionRejected(
         'DELEGATE_MODEL_FAMILY_NOT_ALLOWED',
         `model '${explicitModel}' (canonical '${canonical}') is not allowed for delegation: ` +
-          `委派仅允许 Grok / Gemini / GPT / DeepSeek 四大家族。${hint}`,
+          `委派仅允许 Gemini / GPT / MiniMax / DeepSeek 四大家族。${hint}`,
       )
     }
   }
@@ -191,6 +265,12 @@ export function decideLocalExecution(args: {
         ...(args.preferredModels ?? []).map((raw) => ({ raw, fromAgent: false })),
         { raw: agent.model, fromAgent: true },
       ]
+  const selfhostAntigravityFallback = failoverActive
+    ? [
+        { raw: 'antigravity-gemini-4-neon', fromAgent: false },
+        { raw: 'antigravity-gemini-4-hydrogen', fromAgent: false },
+      ]
+    : []
   const candidates: CandidateEntry[] = explicitModel
     ? [{ raw: explicitModel, fromAgent: false }]
     : [
@@ -203,6 +283,7 @@ export function decideLocalExecution(args: {
         },
         ...orderedDefaults,
         { raw: args.defaultModel, fromAgent: false },
+        ...selfhostAntigravityFallback,
         ...EXECUTION_MODEL_FALLBACK_ROUTE.map((raw) => ({ raw, fromAgent: false })),
       ]
   for (const { raw, fromAgent } of candidates) {
@@ -210,6 +291,10 @@ export function decideLocalExecution(args: {
     const canonicalModel = view.canonicalize(raw)
     if (!view.isRoutable(canonicalModel)) continue // 未 active / 未授权 / 未知 → 下一档
     if (kind === 'billed_delegate' && !isAllowedDelegateModel(canonicalModel)) continue
+    if (!explicitModel) {
+      const implicitFailover = tryPreflightFailover(canonicalModel)
+      if (implicitFailover) return decorate(implicitFailover)
+    }
     const descriptor = view.resolve(canonicalModel)
     const engine = descriptor?.engine
     if (engine === undefined || descriptor == null) continue
@@ -222,10 +307,10 @@ export function decideLocalExecution(args: {
       return decorate({ canonicalModel, engine, supportsVision: descriptor.supportsVision, ...agentMark })
     }
     // These callers admit master billing before executing locally (OCV5-895: codex delegates
-    // also admit master billing + provider route via OCV5-729).
+    // also admit master billing + provider route via OCV5-729; OCV5-1112: antigravity advisors).
     if (
       (kind === 'billed_delegate' && isBilledDelegateMasterAdmittedEngine(engine)) ||
-      (kind === 'billed_advisor' && engine === 'codex')
+      (kind === 'billed_advisor' && (engine === 'codex' || engine === 'antigravity'))
     ) {
       return decorate({ canonicalModel, engine, supportsVision: descriptor.supportsVision, ...agentMark })
     }
@@ -293,6 +378,8 @@ export async function resolveLocalExecutionIfEnforced(args: {
   agent: Pick<AgentDef, 'id' | 'model' | 'provider'>
   kind: LocalTurnKind
   model?: string
+  sessionKey?: string
+  failoverController?: AntigravityFailoverController
   liveSessionModel?: string
   liveSessionSkipReason?: string
   /** catalog 投影拉完后再取样,缩小「读 runner → await catalog → getOrCreate」窗口。 */
@@ -328,7 +415,7 @@ export async function resolveLocalExecutionIfEnforced(args: {
       throw new LocalExecutionRejected(
         'DELEGATE_MODEL_FAMILY_NOT_ALLOWED',
         `model '${explicitModel}' is not allowed for delegation: ` +
-          `委派仅允许 Grok / Gemini / GPT / DeepSeek 四大家族。${hint}`,
+          `委派仅允许 Gemini / GPT / MiniMax / DeepSeek 四大家族。${hint}`,
       )
     }
   }
@@ -400,6 +487,7 @@ export function localExecutionOverride(decision: LocalExecutionDecision | undefi
   executionAuthority?: {
     canonicalModel: string
     engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+    supportsVision: boolean
     source: 'local_catalog'
   }
 } {
@@ -409,6 +497,7 @@ export function localExecutionOverride(decision: LocalExecutionDecision | undefi
     executionAuthority: {
       canonicalModel: decision.canonicalModel,
       engine: decision.engine,
+      supportsVision: decision.supportsVision,
       source: 'local_catalog',
     },
   }
@@ -430,6 +519,8 @@ export interface LocalExecutionDecision {
    * 而回退到原阶梯时的说明。成功沿用或冷启动(没有 liveSessionModel)时缺省。
    */
   readonly liveSessionFallback?: { readonly from: string; readonly reason: string }
+  /** 非空 = OCV5-1090 反重力粘性 Failover 在 Pre-flight 接管了执行模型。 */
+  readonly failover?: FailoverSelectionResult
 }
 
 // ─── 本地路径(无 envelope)的执行判定 —— 方案 §3 真值表 ─────────────────────

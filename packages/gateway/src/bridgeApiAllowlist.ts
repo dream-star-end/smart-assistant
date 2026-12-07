@@ -74,13 +74,12 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
   // only when served by the master singleton; proxied to a user's own container they
   // operate on that user's isolated volume/session state.
   {
-    // v5 纯市场模型:用户不能自建容器内 agent(其它 agent 一律走市场安装,由
-    // syncMarketplaceHub 直写 agents.yaml)。故砍掉唯一的创建路径 POST /api/agents,
-    // 只保留 GET(列表)。这样容器里无 source 标记的非 main agent 只可能是已退役的平台
-    // 幽灵 seed → listCollaboratorAgents 的 marketplace-source 过滤可证明完备。
+    // 用户在自己隔离容器内列举与创建个人私用专家（POST 由 agentHandlers 严格白名单校验
+    // 并强制打上 source:'private'，且剥离 cwd/permissionMode/mcpServers/toolsets 等高危字段；
+    // 无 source 的已退役幽灵 seed 仍被 listCollaboratorAgents 排除）。
     label: '/api/agents',
     re: /^\/api\/agents$/,
-    methods: M('GET'),
+    methods: M('GET', 'POST'),
     proxyFromCommercial: true,
   },
   {
@@ -378,6 +377,18 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     methods: M('GET', 'PUT', 'DELETE'),
     proxyFromCommercial: true,
   },
+  {
+    label: '/api/cron/:id/run',
+    re: /^\/api\/cron\/[^/]+\/run$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/cron/:id/runs',
+    re: /^\/api\/cron\/[^/]+\/runs$/,
+    methods: M('GET'),
+    proxyFromCommercial: true,
+  },
 
   // Taskboard (`/api/board/*`). 每条子路径 + method 都要有条目,且必须
   // proxyFromCommercial:true,否则 commercial 不代理进容器,containerRouteProxyClosure 红。
@@ -604,6 +615,33 @@ export const BRIDGE_API_ALLOWLIST: readonly BridgeApiAllowRule[] = [
     label: '/api/tasks-executions',
     re: /^\/api\/tasks-executions$/,
     methods: M('GET'),
+    proxyFromCommercial: true,
+  },
+  // Webhooks management + test trigger + bridge-authenticated inbound trigger.
+  // External inbound hits commercial master's HMAC-signed `/api/webhooks/in/:uid/:id/:token`,
+  // which verifies token + active account before forwarding here with bridge HMAC.
+  {
+    label: '/api/webhooks',
+    re: /^\/api\/webhooks$/,
+    methods: M('GET', 'POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/webhooks/:id/test',
+    re: /^\/api\/webhooks\/[a-zA-Z0-9_-]+\/test$/,
+    methods: M('POST'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/webhooks/:id/logs',
+    re: /^\/api\/webhooks\/[a-zA-Z0-9_-]+\/logs$/,
+    methods: M('GET'),
+    proxyFromCommercial: true,
+  },
+  {
+    label: '/api/webhooks/:id',
+    re: /^\/api\/webhooks\/[a-zA-Z0-9_-]+$/,
+    methods: M('POST', 'PUT', 'PATCH', 'DELETE'),
     proxyFromCommercial: true,
   },
 ]

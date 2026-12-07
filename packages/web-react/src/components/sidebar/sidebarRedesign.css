@@ -1,0 +1,5 @@
+:root{--oc-sb-seg-bg:color-mix(in srgb,var(--fg) 5.5%,transparent);--oc-sb-seg-shadow:0 1px 3px color-mix(in srgb,var(--fg) 8%,transparent),0 0 0 .5px color-mix(in srgb,var(--fg) 4%,transparent)}
+.dark{--oc-sb-seg-bg:color-mix(in srgb,var(--fg) 6.5%,transparent);--oc-sb-seg-shadow:var(--shadow-soft)}
+.oc-sb-seg-ctrl{background:var(--oc-sb-seg-bg)}
+.oc-sb-seg-btn:is(.is-active,[aria-selected="true"]){background:var(--surface);color:var(--fg);box-shadow:var(--oc-sb-seg-shadow)}
+.dark .oc-sb-seg-btn:is(.is-active,[aria-selected="true"]){background:var(--elevated)}

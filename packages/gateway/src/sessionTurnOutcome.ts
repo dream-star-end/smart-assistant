@@ -11,11 +11,14 @@ import type {
   SegmentRecord,
   TurnToolEntry,
 } from './engine/engineEvents.js'
-import { getV3MasterSinkOrNull, type V3MasterSinkPayload } from './v3MasterSink.js'
+import {
+  getV3MasterSinkOrNull,
+  isCommercialManagedRuntime,
+  type V3MasterSinkPayload,
+} from './v3MasterSink.js'
 import type { TurnWaiveReason, DurableAgentGroup } from '@openclaude/protocol'
 import { log } from './sessionManagerLog.js'
-import { isCommercialManagedRuntime } from './sessionManager.js'
-import type { TapePersistResult } from './sessionManager.js'
+import type { TapePersistResult } from './session/types.js'
 
 /** server-authored turn 持久化三态(见 TapePersistResult):把 V3MasterSink /
  *  legacy 本地写的结果收敛成 acked|queued|dropped 的单一权威分类。 */

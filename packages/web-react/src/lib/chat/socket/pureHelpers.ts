@@ -240,6 +240,52 @@ export function preciseRetryEligible(
   );
 }
 
+/**
+ * Whether a queued user message can be steered onto an active swarm board
+ * without losing media, reply quotes, deferred sidecars, or distinct `_modelText` (OCV5-945 B11).
+ */
+export function canSteerQueuedMessageToSwarm(
+  msg: Pick<
+    ChatMessage,
+    | "role"
+    | "status"
+    | "text"
+    | "_modelText"
+    | "_media"
+    | "_retryMedia"
+    | "_imageEdit"
+    | "_replyTo"
+    | "_userPayloadDeferred"
+    | "_payloadDeferred"
+  >,
+): boolean {
+  if (msg.role !== "user" || msg.status !== "queued") return false;
+  const visible = msg.text ?? "";
+  if (visible.trim().length === 0) return false;
+  if (msg._modelText !== undefined && msg._modelText !== visible) return false;
+  if ((msg._media?.length ?? 0) > 0 || (msg._retryMedia?.length ?? 0) > 0) return false;
+  if (msg._imageEdit || msg._replyTo) return false;
+  if (msg._userPayloadDeferred === true || msg._payloadDeferred === true) return false;
+  return true;
+}
+
+/**
+ * True ONLY when a `sendSwarmSteer` error proves the server rejected the request before
+ * appending any board post (HTTP 4xx excluding 408 Request Timeout and 429 Too Many Requests).
+ * Timeouts, network disconnects, and 5xx leave outcome unknown so `_steerPendingKey` is preserved.
+ */
+export function isDefiniteSteerRejectionError(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status;
+  return (
+    typeof status === "number" &&
+    Number.isInteger(status) &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 408 &&
+    status !== 429
+  );
+}
+
 /** Reconstruct one exact user replay body for retry and regenerate. */
 export function exactUserReplayPayload(
   msg: Pick<ChatMessage, "text" | "_modelText" | "_media" | "_retryMedia" | "_imageEdit" | "_replyTo">,
@@ -298,6 +344,8 @@ export function routingWireFields(
   if (routing.collabMode) out.collabMode = routing.collabMode;
   if (routing.advisorModel) out.advisorModel = routing.advisorModel;
   if (routing.collabConfigVersion) out.collabConfigVersion = routing.collabConfigVersion;
+  if (routing.expertTeam) out.expertTeam = routing.expertTeam;
+  if (routing.roundtableHandoff) out.roundtableHandoff = routing.roundtableHandoff;
   if (routing.contextTier) out.contextTier = routing.contextTier;
   if (routing.serviceTier) out.serviceTier = routing.serviceTier;
   return out;

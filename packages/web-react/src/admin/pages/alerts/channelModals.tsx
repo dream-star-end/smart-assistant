@@ -276,7 +276,7 @@ function IlinkBindFlow({ onConfirmed }: { onConfirmed: () => void }) {
       else if (IMG_URL_RE.test(raw)) src = raw;
       else if (raw) {
         try {
-          const { qrDataUrl } = await import("./qr/qr");
+          const { qrDataUrl } = await import("../../../lib/qr");
           src = qrDataUrl(raw);
         } catch (e) {
           console.error("[alerts] QR encode failed:", e);

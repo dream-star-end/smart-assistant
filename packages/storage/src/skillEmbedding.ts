@@ -199,11 +199,23 @@ export function skillContentHash(m: SkillEmbedMeta): string {
  * agent executes". Any drift between two copies of this logic would silently
  * break that guarantee, so both callers import this one function.
  */
+function stripTrailingAsciiBlankPerLine(text: string): string {
+  const parts = text.split(/([\n\r\u2028\u2029])/)
+  for (let i = 0; i < parts.length; i += 2) {
+    const seg = parts[i]!
+    let end = seg.length
+    while (end > 0) {
+      const ch = seg.charCodeAt(end - 1)
+      if (ch !== 0x20 && ch !== 0x09) break
+      end--
+    }
+    if (end !== seg.length) parts[i] = seg.slice(0, end)
+  }
+  return parts.join('')
+}
+
 export function marketplaceArtifactHash(rawSkillMd: string): string {
-  const norm = rawSkillMd
-    .replace(/\r\n/g, '\n')
-    .replace(/[ \t]+$/gm, '')
-    .trimEnd()
+  const norm = stripTrailingAsciiBlankPerLine(rawSkillMd.replace(/\r\n/g, '\n')).trimEnd()
   return createHash('sha256').update(norm).digest('hex')
 }
 

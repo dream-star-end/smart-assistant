@@ -55,6 +55,7 @@ const PROOF_PENDING_BASELINE = 19;
 // 其余校验(锚点、路径形态、runner、血缘、trailer 闭环)两版完全相同。商业版不传 --edition,行为不变。
 const EDITION_ARG = process.argv.find((arg) => arg.startsWith("--edition="));
 const EDITION = EDITION_ARG ? EDITION_ARG.slice("--edition=".length) : "commercial";
+const TRAILER_ONLY = process.argv.includes("--trailer-only");
 const SELFHOST_PROOF_DEBT = join(ROOT, "e2e/session-display/selfhost-proof-debt.json");
 /** 个人版存量无 proof 事故清单的条数上界(2026-10-11 OCV5-376 盘点所得);只许降不许升。 */
 const SELFHOST_PROOF_DEBT_CEILING = 63;
@@ -380,6 +381,7 @@ if (EDITION === "selfhost") {
   }
 }
 
+if (!TRAILER_ONLY) {
 for (const incident of manifest.incidents) {
   if (!/^INC-[0-9]{8}-[A-Z0-9-]{3,40}$/.test(incident.id)) fail(`invalid id ${incident.id}`);
   if (ids.has(incident.id)) fail(`duplicate id ${incident.id}`);
@@ -508,6 +510,7 @@ if (!/MATRIX=\(gpt-5\.6-luna deepseek-v4-flash\)/.test(runner)) fail("run.sh fix
 if (!runner.includes("OC_E2E_REQUIRE_DIRECT_TIMELINE=1")) fail("run.sh must fail closed on direct-timeline skips");
 if (!runner.includes('OC_E2E_EMAIL="v5-evals@claudeai.chat"')) fail("run.sh must use v5-evals");
 if (!runner.includes("export CI=1")) fail("run.sh must forbid focused test subsets");
+}
 
 // ── Incident trailer 闭环门 ─────────────────────────────────────────────────
 // manifest 停更(最后更新停在 2026-07-23,此后 29 个 PR 自述的 5 个事故一条没登记)
@@ -594,7 +597,6 @@ const IMPORTED_TRAILER_HISTORY_TIPS = [
   // gate ran. Shared branch forbids rewriting it. Deploy failed before it
   // became live. Freeze this tip only; later commits still go through the gate.
   "197735db77dfbf05280c526963ae04846544cabe",
-
   // OCV5-308: preserve all immutable commercial fences and freeze imported selfhost history.
   "839ad442098f8e68e0b9fd2b0e8f01519334031e",
   "f4f1430885612c9d377b7495831fb08375d0c6cb",
@@ -609,6 +611,7 @@ const IMPORTED_TRAILER_HISTORY_TIPS = [
   // expiring Oct-2026 waivers (6fda2cdf et al.). Reachable on both editions;
   // only its immutable ancestors are exempt, later commits still go through the gate.
   "57883717626705624dfd39e53f782297a6d3af88",
+  "74e7a6beafd922134b3b8402a7d942fb1c96b02f", // 2026-12-07 commercial sync: freeze imported live feat/v5-selfhost history tip
 ] as const;
 
 // OCV5-180: user-approved (2026-09-08) exact immutable format repair, not an
@@ -798,6 +801,12 @@ function checkTrailerClosure(): number {
 }
 
 const trailerChecked = checkTrailerClosure();
+if (TRAILER_ONLY) {
+  process.stdout.write(
+    `[incident-regressions] PASS (trailer-only): trailer-closure checked ${trailerChecked} fix(v5) commits\n`,
+  );
+  process.exit(0);
+}
 const proofDebtSummary = EDITION === "selfhost"
   ? `selfhost proof debt ${selfhostProofDebt.size}/${SELFHOST_PROOF_DEBT_CEILING}, proofPending ${proofPending}/${SELFHOST_PROOF_PENDING_BASELINE}`
   : `proofPending ${proofPending}/${PROOF_PENDING_BASELINE}`;

@@ -22,6 +22,7 @@ import { retryActivityLabel } from "../../lib/chat/retryStatus";
 import type { DispatchStatus } from "../../lib/chat/socket";
 import { cn } from "../../lib/utils";
 import { Notice } from "../ui/Notice";
+import { ProcessShellSolarIcon } from "./ProcessShellSolarIcon";
 
 /**
  * 喂给 TurnActivity 的会话级快照（由 App 从当前活跃会话 + 当前 agent 派生）。刻意是「值快照」
@@ -99,14 +100,19 @@ export function deriveActivePlanStep(todos: TodoItem[]): string | null {
   return next ? (next.content || "").trim() || null : null;
 }
 
-function ActivityDots() {
-  // 与 cards.tsx 的 TypingDots 视觉一致；此处内联三点避免 cards ↔ TurnActivity 循环 import。
+/** 极简呼吸光环（复用 ProcessShellSolarIcon 细线旋环），与后续「处理中」过程条零跳变衔接。 */
+function ActivityGlyph({ waiting }: { waiting: boolean }) {
+  if (waiting) {
+    return (
+      <span className="oc-activity-ring" aria-hidden="true" data-testid="activity-ring" data-state="waiting">
+        <span className="oc-activity-ring-waiting" />
+      </span>
+    );
+  }
   return (
-    // OCV5-307:三颗 6px 小点依次轻跃(oc-dot-wave,styles.css),取代三颗 8px 深灰点同步闪烁。
-    <span className="oc-dots" aria-hidden>
-      <span />
-      <span />
-      <span />
+    <span className="oc-activity-ring" aria-hidden="true" data-testid="activity-ring" data-state="running">
+      <span className="oc-activity-ring-halo" />
+      <ProcessShellSolarIcon name="running" size={16} />
     </span>
   );
 }
@@ -199,33 +205,92 @@ export function TurnActivity({ info }: { info: TurnActivityInfo }) {
     }));
   }
 
-  // 读屏播报只跟**阶段文案**走:文案里每秒变化的「(Ns)」段单独包进 aria-hidden 的 span —— 它不在
-  // 无障碍树里,秒数跳动不产生 live region 变更;阶段文案(思考中 → 正在生成内容 → 深度思考中…)
-  // 的文本节点只在阶段真的切换时才变,读屏此时才播报一次,而不是整轮生成期间每秒被朗读
-  // 一遍「主助手 思考中 (12s)」。可见文案逐字不变。
-  const segments = splitElapsedSeconds(text);
+  // 读屏播报只跟**阶段文案**走:每秒变化的计时段单独包进 aria-hidden 的 span —— 它不在
+  // 无障碍树里,秒数跳动不产生 live region 变更;阶段文案(正在准备 → 思考中 → 深度思考中…)
+  // 的文本节点只在阶段真的切换时才变,读屏此时才播报一次。
+  const display = formatActivityDisplay(text, info.agentName, cls);
+  const waiting = info.turnStatus === "waiting_for_user";
 
   return (
     <div
-      className={cn("flex items-center gap-2.5 py-1.5 text-body text-muted", cls)}
+      className={cn("flex items-center gap-2 py-1.5 text-body text-muted", cls)}
       aria-label="生成中"
       aria-live="polite"
     >
-      <ActivityDots />
-      <span className="min-w-0 break-words">
-        {segments.map((segment, index) =>
-          segment.elapsed ? (
-            // biome-ignore lint/suspicious/noArrayIndexKey: 片段按位置稳定,无身份可取。
-            <span key={index} aria-hidden data-elapsed className="font-mono text-caption tabular-nums text-faint">
-              {segment.text}
-            </span>
-          ) : (
-            segment.text
-          ),
-        )}
+      <ActivityGlyph waiting={waiting} />
+      <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5 break-words">
+        <span
+          data-activity-phase
+          className={cn(
+            "font-medium tracking-[-0.005em]",
+            !waiting && "oc-live-status-shine",
+          )}
+        >
+          {display.primary}
+        </span>
+        {display.elapsed ? (
+          <span
+            aria-hidden="true"
+            data-elapsed
+            className="inline-flex items-baseline gap-1.5 font-mono text-caption tabular-nums text-faint"
+          >
+            <span className="select-none text-fg/25">·</span>
+            <span>{display.elapsed}</span>
+          </span>
+        ) : null}
+        {display.tail ? (
+          <span data-activity-tail className="text-meta text-faint">
+            {display.tail}
+          </span>
+        ) : null}
       </span>
     </div>
   );
+}
+
+export type ActivityDisplayParts = {
+  primary: string;
+  elapsed: string | null;
+  tail: string | null;
+};
+
+/**
+ * 将底层状态文案格式化为展示分层：
+ * - 剥离单助手场景冗余的 `${agentName} ` 前缀（保留团队模式「队长正在执行:」等）；
+ * - 剥离括号计时 `(6s)` 外壳为洁净等宽计时字符串 `6s`；
+ * - 将冷启态「正在准备中…」精简为干净的「正在准备」（动效已由光环与流光表达，不再缀多余省略号）。
+ */
+export function formatActivityDisplay(
+  text: string,
+  agentName?: string,
+  cls?: string,
+): ActivityDisplayParts {
+  const segments = splitElapsedSeconds(text);
+  const elapsedIdx = segments.findIndex((s) => s.elapsed);
+  let before = (elapsedIdx >= 0 ? segments.slice(0, elapsedIdx) : segments)
+    .map((s) => s.text)
+    .join("");
+  const elapsedRaw = elapsedIdx >= 0 ? segments[elapsedIdx].text : "";
+  let after = (elapsedIdx >= 0 ? segments.slice(elapsedIdx + 1) : [])
+    .map((s) => s.text)
+    .join("");
+
+  const trimmedAgent = agentName?.trim();
+  if (trimmedAgent && before.startsWith(`${trimmedAgent} `)) {
+    before = before.slice(trimmedAgent.length + 1);
+  }
+
+  // 冷启态原串形如 `正在准备中 (6s)…` 或 `正在准备中…`：切出 `(6s)` 后 after 仅剩孤立省略号。
+  if (cls === "engine-starting") {
+    before = before.replace(/…+$/, "").replace(/^正在准备中$/, "正在准备");
+    after = after.replace(/^\s*…+\s*/, "");
+  }
+
+  const primary = before.trim();
+  const elapsed = elapsedRaw ? elapsedRaw.trim().replace(/^\(/, "").replace(/\)$/, "").trim() : null;
+  const tail = after.trim() || null;
+
+  return { primary, elapsed: elapsed || null, tail };
 }
 
 /** 文案里每秒变化的经过秒数段,形如 ` (12s)` / ` (40s · 35s 无新数据)`(computeTypingLabel 产出)。 */

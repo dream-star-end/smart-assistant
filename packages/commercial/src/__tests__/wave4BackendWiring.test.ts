@@ -63,6 +63,7 @@ function makeReq(opts: {
   url: string
   token?: string
   cookieToken?: string
+  headers?: Record<string, string>
   body?: unknown
 }): IncomingMessage {
   const payload = opts.body !== undefined ? JSON.stringify(opts.body) : ''
@@ -74,6 +75,7 @@ function makeReq(opts: {
     ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
     ...(opts.cookieToken ? { cookie: `oc_session=${opts.cookieToken}` } : {}),
     ...(payload ? { 'content-type': 'application/json' } : {}),
+    ...(opts.headers ?? {}),
   }
   Object.defineProperty(req, 'socket', {
     value: { remoteAddress: '127.0.0.1' },
@@ -784,6 +786,7 @@ describe('Wave 4A Group 4: Swarm command end-to-end (commercial router -> contai
       OC_BRIDGE_NONCE: containerNonce,
     }
 
+    let containerWakeCount = 0
     const swarmReplayCache = new InternalBridgeReplayCache()
     const containerSrv = await startHttpServer(async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -792,9 +795,16 @@ describe('Wave 4A Group 4: Swarm command end-to-end (commercial router -> contai
           env: containerEnv,
           replayCache: swarmReplayCache,
           antigravityRootDir: () => agyRoot,
-          lookupSessionTarget: (sid) =>
+          resolveSessionSwarm: async (_uid, sid) =>
             sid === sessionId
-              ? { sessionKey: `agent:main:webchat:dm:${sessionId}`, brainDir, conversationId: COORD_CONV }
+              ? {
+                  brainDir,
+                  conversationId: COORD_CONV,
+                  wakeTarget: async () => {
+                    containerWakeCount += 1
+                    return { status: 'woken', detail: 'e2e_wake_ok' }
+                  },
+                }
               : null,
         })
         return
@@ -803,6 +813,8 @@ describe('Wave 4A Group 4: Swarm command end-to-end (commercial router -> contai
       res.end()
     })
 
+    const prevOpenClaudeHome = process.env.OPENCLAUDE_HOME
+    process.env.OPENCLAUDE_HOME = path.join(agyRoot, 'oc-home')
     try {
       const handler = createCommercialHandler(
         stubDeps({
@@ -938,9 +950,122 @@ describe('Wave 4A Group 4: Swarm command end-to-end (commercial router -> contai
       assert.equal(rTerm.status(), 200)
       assert.equal((rTerm.json() as { status: string }).status, 'requested')
 
+      // Steward R3: Two public steer requests supplying ONLY `Idempotency-Key` HTTP header (omitting body key)
+      // must return identical `seq`, append only ONE record to `board.jsonl`, and wake target only ONCE!
+      const wakesBeforeHeaderIdem = containerWakeCount
+      const rHdr1 = makeRes()
+      assert.equal(
+        await handler(
+          makeReq({
+            method: 'POST',
+            url: `/api/sessions/${sessionId}/swarm/command`,
+            token: tokenA,
+            headers: { 'idempotency-key': '  hdr-only-steer-key-r3  ' },
+            body: { action: 'steer', target: 'worker-a', message: 'header-only idempotent steer' },
+          }),
+          rHdr1.res,
+        ),
+        true,
+      )
+      assert.equal(rHdr1.status(), 200)
+      const hdrJson1 = rHdr1.json() as { seq: number; deduplicated?: boolean; wakeDelivery?: string }
+      assert.equal(hdrJson1.seq, 4)
+      assert.equal(hdrJson1.deduplicated, undefined)
+      assert.equal(hdrJson1.wakeDelivery, 'woken')
+
+      const rHdr2 = makeRes()
+      assert.equal(
+        await handler(
+          makeReq({
+            method: 'POST',
+            url: `/api/sessions/${sessionId}/swarm/command`,
+            token: tokenA,
+            headers: { 'idempotency-key': 'hdr-only-steer-key-r3' },
+            body: { action: 'steer', target: 'worker-a', message: 'header-only idempotent steer' },
+          }),
+          rHdr2.res,
+        ),
+        true,
+      )
+      assert.equal(rHdr2.status(), 200)
+      const hdrJson2 = rHdr2.json() as { seq: number; deduplicated?: boolean; wakeDelivery?: string }
+      assert.equal(hdrJson2.seq, 4, 'header-only Idempotency-Key retry must return identical seq=4')
+      assert.equal(hdrJson2.deduplicated, true)
+      assert.equal(hdrJson2.wakeDelivery, 'woken')
+      assert.equal(
+        containerWakeCount - wakesBeforeHeaderIdem,
+        1,
+        'header-only Idempotency-Key retry must wake container target only once',
+      )
+
       const lines = readFileSync(path.join(swarmDir, 'board.jsonl'), 'utf8').trim().split('\n')
-      assert.equal(lines.length, 3)
+      assert.equal(lines.length, 4)
+
+      // Steward R15-P1-B5: Unicode `requestId` ("任务-1") in JSON body MUST deliver through commercial proxy
+      // without Node `ERR_INVALID_CHAR` on outgoing HTTP headers, persist `request_id: "任务-1"` in board.jsonl,
+      // and deduplicate idempotent retries with zero extra wake or board post!
+      const wakesBeforeUnicode = containerWakeCount
+      const rUni1 = makeRes()
+      assert.equal(
+        await handler(
+          makeReq({
+            method: 'POST',
+            url: `/api/sessions/${sessionId}/swarm/command`,
+            token: tokenA,
+            body: {
+              action: 'steer',
+              target: 'worker-a',
+              message: 'unicode requestId steer delivery',
+              requestId: '任务-1',
+            },
+          }),
+          rUni1.res,
+        ),
+        true,
+      )
+      assert.equal(rUni1.status(), 200, 'Unicode requestId must succeed without ERR_INVALID_CHAR')
+      const uniJson1 = rUni1.json() as { seq: number; deduplicated?: boolean; wakeDelivery?: string; requestId?: string }
+      assert.equal(uniJson1.seq, 5)
+      assert.equal(uniJson1.deduplicated, undefined)
+      assert.equal(uniJson1.wakeDelivery, 'woken')
+
+      const rUni2 = makeRes()
+      assert.equal(
+        await handler(
+          makeReq({
+            method: 'POST',
+            url: `/api/sessions/${sessionId}/swarm/command`,
+            token: tokenA,
+            body: {
+              action: 'steer',
+              target: 'worker-a',
+              message: 'unicode requestId steer delivery',
+              requestId: '任务-1',
+            },
+          }),
+          rUni2.res,
+        ),
+        true,
+      )
+      assert.equal(rUni2.status(), 200, 'Unicode requestId retry must succeed idempotently')
+      const uniJson2 = rUni2.json() as { seq: number; deduplicated?: boolean; wakeDelivery?: string }
+      assert.equal(uniJson2.seq, 5, 'Unicode requestId retry must return identical seq=5')
+      assert.equal(uniJson2.deduplicated, true)
+      assert.equal(uniJson2.wakeDelivery, 'woken')
+      assert.equal(
+        containerWakeCount - wakesBeforeUnicode,
+        1,
+        'Unicode requestId retry must wake container target only once',
+      )
+
+      const linesAfterUni = readFileSync(path.join(swarmDir, 'board.jsonl'), 'utf8').trim().split('\n')
+      assert.equal(linesAfterUni.length, 5)
+      const persistedUniPost = JSON.parse(linesAfterUni[4]!) as { seq: number; request_id?: string }
+      assert.equal(persistedUniPost.seq, 5)
+      assert.equal(persistedUniPost.request_id, '任务-1')
     } finally {
+      if (prevOpenClaudeHome === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_HOME')
+      else process.env.OPENCLAUDE_HOME = prevOpenClaudeHome
       await containerSrv.close()
       rmSync(agyRoot, { recursive: true, force: true })
     }

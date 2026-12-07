@@ -539,7 +539,8 @@ grep -Fxq 'CPUWeight=1000' "${ROOT}/deploy/v5-selfhost/openclaude-v5-selfhost.se
   && grep -Fxq 'MemoryMin=1024M' "${ROOT}/deploy/v5-selfhost/qos/system-openclaude-v5-selfhost.slice.conf" \
   && grep -Fxq 'MemoryLow=1536M' "${ROOT}/deploy/v5-selfhost/qos/system-openclaude-v5-selfhost.slice.conf" \
   && grep -Fxq 'CPUQuota=1200%' "${ROOT}/deploy/v5-selfhost/oc-host-cmd.slice" \
-  && grep -Fxq 'MemoryMax=8G' "${ROOT}/deploy/v5-selfhost/oc-host-cmd.slice" \
+  && grep -Fxq 'MemoryHigh=7G' "${ROOT}/deploy/v5-selfhost/oc-host-cmd.slice" \
+  && grep -Fxq 'MemoryMax=9G' "${ROOT}/deploy/v5-selfhost/oc-host-cmd.slice" \
   && ! grep -Eq '^(OOMPolicy|OOMScoreAdjust)=' "${ROOT}/deploy/v5-selfhost/oc-host-cmd.slice" "${ROOT}/deploy/v5-selfhost/qos/"*.slice.conf \
   && pass "repo static unit templates, slice drop-ins, and oc-host-cmd.slice carry valid aligned QoS settings" \
   || fail "repo static unit templates, slice drop-ins, or oc-host-cmd.slice missing/invalid QoS settings"

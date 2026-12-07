@@ -55,9 +55,11 @@ import {
   TURN_LEASE_HEADER,
   encodeLocalCatalogToken,
   enforceModelAuthority as enforceModelAuthorityRaw,
+  isPureRemotePoolRecoveryTransition,
   type CatalogSource,
   type EnforceArgs,
 } from "../http/proxy/modelAuthorityGate.js";
+import { attachRecoveryEpochHistory } from "../egress/recoveryEpochFence.js";
 import {
   MODEL_CATALOG_EPOCH_PATH,
   MODEL_CATALOG_PATH,
@@ -1322,5 +1324,242 @@ describe("modelAuthorityGate × ModelCatalogClient — OCV5-745 constant-epoch 4
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// ─── OCV5-961: remote auto-recovery blast-radius isolation ──────────────────
+
+describe("OCV5-961 — remote pool auto-recovery must not 409 unrelated in-flight models", () => {
+  function remoteEntry(entryId: number, modelId: string, state: "active" | "disabled"): ModelCatalogEntry {
+    return entry({
+      entryId,
+      modelId,
+      engine: "antigravity",
+      providerId: "antigravity",
+      placement: "remote_pool",
+      state,
+    });
+  }
+
+  function makeOcv5961Snapshot(opts: {
+    epoch: bigint;
+    remoteState: "active" | "disabled";
+    flashState?: "active" | "disabled";
+    glmState?: "active" | "disabled";
+  }): ModelCatalogSnapshot {
+    const entries: ModelCatalogEntry[] = [
+      entry({ ...GLM, state: opts.glmState ?? "active" }),
+      SOL,
+      entry({ ...FLASH, state: opts.flashState ?? "active" }),
+      remoteEntry(101, "antigravity-gemini-4-neon-remote", opts.remoteState),
+      remoteEntry(102, "antigravity-gemini-4-carbon-remote", opts.remoteState),
+      remoteEntry(103, "antigravity-gemini-4-hydrogen-remote", opts.remoteState),
+      remoteEntry(104, "antigravity-orchestrator-carbon-remote", opts.remoteState),
+      remoteEntry(105, "antigravity-orchestrator-neon-remote", opts.remoteState),
+    ];
+    const pricing = new Map<string, ModelCatalogPricing>(
+      [
+        price("glm-5.2"),
+        price("gpt-5.6-sol"),
+        price(DEFAULT_SECONDARY_UTILITY_MODEL, {
+          inputPerMtok: 101n,
+          outputPerMtok: 202n,
+          cacheReadPerMtok: 3n,
+        }),
+        price("antigravity-gemini-4-neon-remote"),
+        price("antigravity-gemini-4-carbon-remote"),
+        price("antigravity-gemini-4-hydrogen-remote"),
+        price("antigravity-orchestrator-carbon-remote"),
+        price("antigravity-orchestrator-neon-remote"),
+      ].map((p) => [p.modelId, p]),
+    );
+    return new ModelCatalogSnapshot({
+      entries,
+      aliases: new Map([["glm-latest", 1]]),
+      pricing,
+      securityEpoch: opts.epoch,
+    });
+  }
+
+  test("in-flight deepseek-v4-flash (bridge authority+lease, lease-only, and local_catalog) succeeds without 409 when 5 *-remote models batch-recover at same epoch", async () => {
+    // T0: 5 *-remote models are auto-disabled; deepseek-v4-flash is active at epoch=522.
+    const snapBefore = makeOcv5961Snapshot({ epoch: 522n, remoteState: "disabled" });
+    // T1: remoteBrainPool/verificationCatalog batch-recovers all 5 *-remote models WITHOUT bumping epoch (stays 522).
+    const snapAfterRecovery = makeOcv5961Snapshot({ epoch: 522n, remoteState: "active" });
+
+    assert.equal(isPureRemotePoolRecoveryTransition(snapBefore, snapAfterRecovery), true);
+    assert.notEqual(snapBefore.executionRevision, snapAfterRecovery.executionRevision);
+
+    // Mint in-flight credentials for deepseek-v4-flash BEFORE the remote recovery happened.
+    const { minted, keyring } = signerFor(snapBefore, {
+      canonicalModel: DEFAULT_SECONDARY_UTILITY_MODEL,
+      engine: "ccb",
+    });
+    const localTokenBefore = encodeLocalCatalogToken({
+      v: 1,
+      kind: LOCAL_CATALOG_KIND,
+      projectionRevision: snapBefore.projectionRevisionFor({
+        uid: UID.toString(),
+        role: "user",
+        grantedModelIds: new Set(),
+      }),
+      securityEpoch: snapBefore.securityEpoch.toString(),
+    });
+
+    // Simulate egress ModelCatalogCache with attachRecoveryEpochHistory receiving background rebuild on model_catalog_changed.
+    let currentSnap = snapBefore;
+    const egressCatalog = {
+      peek: () => currentSnap,
+      assertFresh: async () => currentSnap,
+      onRebuild: (_s: ModelCatalogSnapshot) => {},
+    };
+    attachRecoveryEpochHistory(egressCatalog);
+
+    // Trigger background catalog rebuild to snapAfterRecovery (same epoch 522, +5 remote models).
+    currentSnap = snapAfterRecovery;
+    egressCatalog.onRebuild(snapAfterRecovery);
+
+    // 1) In-flight bridge full authority + lease on deepseek-v4-flash -> MUST NOT 409!
+    const bridgeFullDecision = await enforceModelAuthority({
+      catalog: egressCatalog,
+      keyring,
+      headers: headers({
+        [AUTHORITY_HEADER]: minted.bundle.authority,
+        [TURN_LEASE_HEADER]: minted.bundle.lease,
+      }),
+      uid: UID,
+      containerId: CONTAINER_ID,
+      model: DEFAULT_SECONDARY_UTILITY_MODEL,
+    });
+    assert.equal(bridgeFullDecision.canonicalModel, DEFAULT_SECONDARY_UTILITY_MODEL);
+    assert.equal(bridgeFullDecision.securityEpoch, 522n);
+
+    // 2) In-flight bridge lease-only on deepseek-v4-flash -> MUST NOT 409!
+    const leaseOnlyDecision = await enforceModelAuthority({
+      catalog: egressCatalog,
+      keyring,
+      headers: headers({ [TURN_LEASE_HEADER]: minted.bundle.lease }),
+      uid: UID,
+      containerId: CONTAINER_ID,
+      model: DEFAULT_SECONDARY_UTILITY_MODEL,
+    });
+    assert.equal(leaseOnlyDecision.canonicalModel, DEFAULT_SECONDARY_UTILITY_MODEL);
+
+    // 3) In-flight local_catalog on deepseek-v4-flash -> MUST NOT 409!
+    const localDecision = await enforceModelAuthority({
+      catalog: egressCatalog,
+      keyring: null,
+      headers: headers({ [LOCAL_CATALOG_HEADER]: localTokenBefore }),
+      uid: UID,
+      containerId: CONTAINER_ID,
+      model: DEFAULT_SECONDARY_UTILITY_MODEL,
+    });
+    assert.equal(localDecision.canonicalModel, DEFAULT_SECONDARY_UTILITY_MODEL);
+    // Authoritative current projectionRevision is recorded (no stale audit value).
+    assert.equal(
+      localDecision.projectionRevision,
+      snapAfterRecovery.projectionRevisionFor({
+        uid: UID.toString(),
+        role: "user",
+        grantedModelIds: new Set(),
+      }),
+    );
+
+    // 4) Negative control: tightening / disabling ANY model bumps epoch (522 -> 523) -> egress IMMEDIATELY rejects with 409!
+    const snapAfterTighten = makeOcv5961Snapshot({
+      epoch: 523n,
+      remoteState: "active",
+      glmState: "disabled",
+    });
+    currentSnap = snapAfterTighten;
+    egressCatalog.onRebuild(snapAfterTighten);
+
+    await expectReject(
+      enforceModelAuthority({
+        catalog: egressCatalog,
+        keyring,
+        headers: headers({
+          [AUTHORITY_HEADER]: minted.bundle.authority,
+          [TURN_LEASE_HEADER]: minted.bundle.lease,
+        }),
+        uid: UID,
+        containerId: CONTAINER_ID,
+        model: DEFAULT_SECONDARY_UTILITY_MODEL,
+      }),
+      "MODEL_CONFIG_CHANGED_RETRY_TURN",
+    );
+    await expectReject(
+      enforceModelAuthority({
+        catalog: egressCatalog,
+        keyring: null,
+        headers: headers({ [LOCAL_CATALOG_HEADER]: localTokenBefore }),
+        uid: UID,
+        containerId: CONTAINER_ID,
+        model: DEFAULT_SECONDARY_UTILITY_MODEL,
+      }),
+      "MODEL_CONFIG_CHANGED_RETRY_TURN",
+    );
+
+    // 5) Negative control: disabling deepseek-v4-flash itself -> IMMEDIATELY blocked (403 MODEL_NOT_AVAILABLE)!
+    const snapFlashDisabled = makeOcv5961Snapshot({
+      epoch: 524n,
+      remoteState: "active",
+      flashState: "disabled",
+    });
+    currentSnap = snapFlashDisabled;
+    egressCatalog.onRebuild(snapFlashDisabled);
+
+    const flashDisabledErr = await expectReject(
+      enforceModelAuthority({
+        catalog: egressCatalog,
+        keyring,
+        headers: headers({
+          [AUTHORITY_HEADER]: minted.bundle.authority,
+          [TURN_LEASE_HEADER]: minted.bundle.lease,
+        }),
+        uid: UID,
+        containerId: CONTAINER_ID,
+        model: DEFAULT_SECONDARY_UTILITY_MODEL,
+      }),
+      "MODEL_NOT_AVAILABLE",
+    );
+    assert.equal(flashDisabledErr.status, 403);
+  });
+
+  test("non-remote model addition or bogus revision at same epoch is still rejected with 409 (fail-closed)", async () => {
+    const snapBefore = makeOcv5961Snapshot({ epoch: 522n, remoteState: "disabled" });
+    const snapLocalAdded = new ModelCatalogSnapshot({
+      entries: [...snapBefore.entries, entry({ entryId: 200, modelId: "new-local-ccb", placement: "local" })],
+      aliases: snapBefore.aliases,
+      pricing: new Map([...snapBefore.pricing.entries(), ["new-local-ccb", price("new-local-ccb")]]),
+      securityEpoch: 522n,
+    });
+    assert.equal(isPureRemotePoolRecoveryTransition(snapBefore, snapLocalAdded), false);
+
+    const { minted, keyring } = signerFor(snapBefore, {
+      canonicalModel: DEFAULT_SECONDARY_UTILITY_MODEL,
+      engine: "ccb",
+    });
+    let currentSnap = snapBefore;
+    const egressCatalog = {
+      peek: () => currentSnap,
+      assertFresh: async () => currentSnap,
+      onRebuild: (_s: ModelCatalogSnapshot) => {},
+    };
+    attachRecoveryEpochHistory(egressCatalog);
+    currentSnap = snapLocalAdded;
+    egressCatalog.onRebuild(snapLocalAdded);
+
+    await expectReject(
+      enforceModelAuthority({
+        catalog: egressCatalog,
+        keyring,
+        headers: headers({ [AUTHORITY_HEADER]: minted.bundle.authority }),
+        uid: UID,
+        containerId: CONTAINER_ID,
+        model: DEFAULT_SECONDARY_UTILITY_MODEL,
+      }),
+      "MODEL_CONFIG_CHANGED_RETRY_TURN",
+    );
   });
 });

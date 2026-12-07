@@ -6,6 +6,8 @@ import type { ProjectTab } from "../../hooks/useAppRoute";
 import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import type { ChatProject, ProjectAsset, Session } from "../../lib/types";
+import { loadBeforeAll } from "../../test/moduleLoad";
+import { prefetchMarkdownImpl } from "../Markdown";
 import { ToastProvider, TooltipProvider } from "../ui";
 import { ProjectHome, type ProjectHomeProps } from "./ProjectHome";
 import {
@@ -15,8 +17,6 @@ import {
   projectSessionsOf,
   projectSummary,
 } from "./projectHomeModel";
-import { prefetchMarkdownImpl } from "../Markdown";
-import { loadBeforeAll } from "../../test/moduleLoad";
 
 // 点开图片后断言查看器内容:懒加载的 ImageViewer 先在用例窗口外取好(src/test/moduleLoad.ts)。
 loadBeforeAll(() => import("../ImageViewer"));
@@ -165,11 +165,36 @@ describe("projectHomeModel", () => {
   });
 });
 
-describe("ProjectHome", () => {
-  it("概览：标题、摘要、最近会话、项目指令、常用文件、最新产出", async () => {
+describe("ProjectHome（Manus 2.0 轻项目空间）", () => {
+  it("概览：顶栏标题与新建会话、双要素配置（项目指令 + 参考文件）、最近会话与近期产出", async () => {
     const h = renderHome();
     expect(screen.getByRole("heading", { level: 1, name: "V5 自用版改版" })).toBeInTheDocument();
 
+    // 极简底线 Tab：默认 4 项（概览 / 会话 / 文件 / 产出）
+    const tablist = screen.getByRole("tablist", { name: "项目页签" });
+    expect(tablist).toHaveAttribute("data-tabs-variant", "underline");
+    const tabs = within(tablist).getAllByRole("tab");
+    expect(tabs.map((t) => t.id)).toEqual([
+      "project-home-tab-overview",
+      "project-home-tab-chats",
+      "project-home-tab-files",
+      "project-home-tab-outputs",
+    ]);
+
+    // 双要素 1：项目指令卡片
+    const instr = screen.getByTestId("project-home-instructions");
+    expect(within(instr).getByText("中文回答；先给结论再给依据。")).toBeInTheDocument();
+    fireEvent.click(within(instr).getByRole("button", { name: "编辑" }));
+    expect(h.onOpenSettings).toHaveBeenCalledTimes(1);
+
+    // 双要素 2：参考文件卡片（显示参考文件计数与预览，排除 output 产出）
+    const filesCard = screen.getByTestId("project-home-files-card");
+    await waitFor(() => expect(within(filesCard).getByText("设计规范.pdf")).toBeInTheDocument());
+    expect(within(filesCard).getByText("竞品截图.zip")).toBeInTheDocument();
+    expect(within(filesCard).getByTestId("project-home-files-count")).toHaveTextContent("2");
+    expect(within(filesCard).queryByText("PROPOSAL.md")).toBeNull();
+
+    // 本项目会话列表（按最近活跃时间倒序，不含其他项目与归档）
     const recent = screen.getByTestId("project-home-recent");
     const titles = within(recent)
       .getAllByRole("button")
@@ -181,23 +206,14 @@ describe("ProjectHome", () => {
     fireEvent.click(within(recent).getByText("项目功能重构调研"));
     expect(h.onOpenSession).toHaveBeenCalledWith("s-old");
 
-    const instr = screen.getByTestId("project-home-instructions");
-    expect(within(instr).getByText("中文回答；先给结论再给依据。")).toBeInTheDocument();
-    fireEvent.click(within(instr).getByRole("button", { name: "编辑" }));
-    expect(h.onOpenSettings).toHaveBeenCalledTimes(1);
-
-    const pinned = screen.getByTestId("project-home-pinned");
-    await waitFor(() => expect(within(pinned).getByText("设计规范.pdf")).toBeInTheDocument());
-    expect(within(pinned).queryByText("竞品截图.zip")).toBeNull();
-
+    // 近期产出速览：点产出就地打开查看器；「在会话中打开」是查看器里的次要操作
     const outputs = screen.getByTestId("project-home-outputs");
     expect(within(outputs).getByText("PROPOSAL.md")).toBeInTheDocument();
     expect(within(outputs).getByText("usage-sept.xlsx")).toBeInTheDocument();
-    // 点产出就地打开查看器；「在会话中打开」是查看器里的次要操作。
     fireEvent.click(within(outputs).getByRole("button", { name: "查看 sidebar-mock.png" }));
     const viewer = await screen.findByRole("dialog");
     expect(within(viewer).getByTestId("output-viewer")).toHaveAttribute("data-preview-kind", "image");
-    expect(h.onOpenSession).toHaveBeenCalledTimes(1); // 只有上面点会话那一次：点产出不跳会话
+    expect(h.onOpenSession).toHaveBeenCalledTimes(1);
     fireEvent.click(within(viewer).getByRole("button", { name: /在会话中打开/ }));
     expect(h.onOpenSession).toHaveBeenLastCalledWith("s-new");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -207,7 +223,23 @@ describe("ProjectHome", () => {
     );
   });
 
-  it("开始框：提交文本回调 onStart 并清空；空白不提交", () => {
+  it("不再渲染旧版 4 座跨工作区跳转卡（看板/记忆/技能/定时任务）与定时快捷胶囊（OCV5-1001）", async () => {
+    const onPrepareBoard = vi.fn(async () => true);
+    const onShowSurface = vi.fn();
+    renderHome({
+      project: { ...project, boardProjectId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
+      onPrepareBoard,
+      onShowSurface,
+      recipeSchedule: true,
+    });
+    await waitFor(() => expect(screen.getByText("设计规范.pdf")).toBeInTheDocument());
+    expect(screen.queryByTestId("project-surface-links")).toBeNull();
+    expect(screen.queryByRole("button", { name: "每周五生成项目周报" })).toBeNull();
+    expect(onPrepareBoard).not.toHaveBeenCalled();
+    expect(onShowSurface).not.toHaveBeenCalled();
+  });
+
+  it("开始框：提交文本回调 onStart 并清空；空白与 Shift+Enter 不提交", () => {
     const h = renderHome();
     const box = screen.getByRole("textbox", { name: "在「V5 自用版改版」里开始" });
     expect(box).toHaveAttribute("placeholder", "在「V5 自用版改版」里开始…");
@@ -239,21 +271,37 @@ describe("ProjectHome", () => {
     expect(h.onOpenSession).toHaveBeenLastCalledWith("s-new");
   });
 
-  it("没有会话时不显示「继续上次」，各卡片给出下一步提示", async () => {
-    renderHome({
+  it("空态：未设指令给出温柔提示与编辑入口，无参考文件给出上传入口直达文件页签", async () => {
+    const h = renderHome({
       sessions: [],
       project: { ...project, instructions: null },
       assets: [],
     });
     expect(screen.queryByRole("button", { name: /继续上次/ })).toBeNull();
     expect(screen.getByText(/还没有会话。在上面的输入框说点什么/)).toBeInTheDocument();
-    expect(screen.getByText(/还没有项目指令/)).toBeInTheDocument();
+
+    const instr = screen.getByTestId("project-home-instructions");
     expect(
-      within(screen.getByTestId("project-home-instructions")).getByRole("button", { name: "添加" }),
+      within(instr).getByText("设定本项目的长期规则、角色或输出格式，项目内新对话自动遵守"),
     ).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByText(/还没有常用文件/)).toBeInTheDocument());
+    fireEvent.click(within(instr).getByRole("button", { name: "编辑" }));
+    expect(h.onOpenSettings).toHaveBeenCalledTimes(1);
+
+    const filesCard = screen.getByTestId("project-home-files-card");
+    await waitFor(() => expect(within(filesCard).getByRole("button", { name: "上传" })).toBeInTheDocument());
     expect(screen.getByText(/还没有产出。/)).toBeInTheDocument();
     expect(screen.getByTestId("project-home-summary")).toHaveTextContent("还没有会话");
+
+    fireEvent.click(within(filesCard).getByRole("button", { name: "上传" }));
+    expect(h.onTabChange).toHaveBeenLastCalledWith("files");
+  });
+
+  it("参考文件卡片点击「管理文件」切换到文件页签", async () => {
+    const h = renderHome();
+    const filesCard = screen.getByTestId("project-home-files-card");
+    await waitFor(() => expect(within(filesCard).getByText("设计规范.pdf")).toBeInTheDocument());
+    fireEvent.click(within(filesCard).getByRole("button", { name: "管理文件" }));
+    expect(h.onTabChange).toHaveBeenLastCalledWith("files");
   });
 
   it("页签切换：会话页签列出全部会话（含归档）并可按标题筛选", () => {
@@ -275,14 +323,16 @@ describe("ProjectHome", () => {
     });
     expect(screen.getByText("没有标题匹配「不存在」的会话")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    const newBtns = screen.getAllByRole("button", { name: "新建会话" });
+    fireEvent.click(newBtns[newBtns.length - 1]!);
     expect(h.onNewSession).toHaveBeenCalledTimes(1);
   });
 
   it("会话页签空态给出新建入口", () => {
     const h = renderHome({ sessions: [], tab: "chats" });
     expect(screen.getByText("这个项目还没有会话")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    const newBtns = screen.getAllByRole("button", { name: "新建会话" });
+    fireEvent.click(newBtns[newBtns.length - 1]!);
     expect(h.onNewSession).toHaveBeenCalledTimes(1);
   });
 
@@ -292,13 +342,18 @@ describe("ProjectHome", () => {
     expect(screen.getByText(/设为常用的文件/)).toBeInTheDocument();
   });
 
+  it("兼容 research 路由不崩溃，并可切回概览页签", () => {
+    const h = renderHome({ tab: "research" });
+    expect(screen.getByRole("tab", { name: "文献" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "概览" }));
+    expect(h.onTabChange).toHaveBeenLastCalledWith("overview");
+  });
+
   it("产出页签：类型筛选，点一行就地打开查看器，「在会话中打开」留作次要操作", async () => {
     const h = renderHome({ tab: "outputs" });
     await waitFor(() => expect(screen.getByText("PROPOSAL.md")).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "全部 3" })).toHaveAttribute("aria-pressed", "true");
-    // 一个分组列表，每个产出一行（不再是一格一张大卡）。
     expect(within(screen.getByTestId("project-outputs-list")).getAllByTestId("output-row")).toHaveLength(3);
-    // 卡片上不再直接挂「在会话中打开」。
     expect(screen.queryByRole("button", { name: /在会话中打开/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "图片 1" }));
     expect(screen.getByText("sidebar-mock.png")).toBeInTheDocument();
@@ -312,7 +367,6 @@ describe("ProjectHome", () => {
     fireEvent.click(screen.getByRole("button", { name: "表格 1" }));
     fireEvent.click(screen.getByRole("button", { name: "查看 usage-sept.xlsx" }));
     viewer = await screen.findByRole("dialog");
-    // xlsx 不能在线预览：详情 + 下载；没有来源会话就不给「在会话中打开」。
     expect(within(viewer).getByTestId("output-details")).toHaveTextContent("usage-sept.xlsx");
     expect(within(viewer).getByRole("button", { name: "下载 usage-sept.xlsx" })).toBeInTheDocument();
     expect(within(viewer).queryByRole("button", { name: /在会话中打开/ })).toBeNull();
@@ -336,10 +390,8 @@ describe("ProjectHome", () => {
       .mockResolvedValue({ asset: { ...versions[1]!, id: "o-v4" }, created: true });
     renderHome({ tab: "outputs", assets: [...ASSETS, latest] });
     await waitFor(() => expect(screen.getByText("report.md")).toBeInTheDocument());
-    // 单版本产出没有版本号。
     expect(screen.getAllByTestId("output-version-badge")).toHaveLength(1);
 
-    // 版本历史从查看器里进入。
     fireEvent.click(screen.getByRole("button", { name: "查看 report.md" }));
     const viewer = await screen.findByRole("dialog");
     fireEvent.click(within(viewer).getByRole("button", { name: "report.md 共 3 个版本，查看版本历史" }));
@@ -354,7 +406,6 @@ describe("ProjectHome", () => {
     for (const label of ["下载 v3", "下载 v2", "下载 v1"]) {
       expect(within(dialog).getByRole("button", { name: label })).toBeEnabled();
     }
-    // 最新版不给恢复；没有单独副本的旧登记也不给。
     expect(within(rows[0]!).queryByRole("button", { name: /恢复/ })).toBeNull();
     expect(within(rows[2]!).queryByRole("button", { name: /恢复/ })).toBeNull();
     expect(within(rows[2]!).getByText("未单独保存")).toBeInTheDocument();
@@ -383,10 +434,19 @@ describe("ProjectHome", () => {
     await waitFor(() => expect(screen.getByText("还没有产出")).toBeInTheDocument());
   });
 
-  it("设置按钮与 ⋯ 菜单接到 App 回调", () => {
+  it("顶栏新建会话按钮与 ⋯ 菜单接到 App 回调", () => {
     const h = renderHome();
-    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
+    expect(h.onNewSession).toHaveBeenCalledTimes(1);
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "项目 V5 自用版改版 更多" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "项目设置" }));
     expect(h.onOpenSettings).toHaveBeenCalledTimes(1);
+
     fireEvent.pointerDown(screen.getByRole("button", { name: "项目 V5 自用版改版 更多" }), {
       button: 0,
       ctrlKey: false,
@@ -394,6 +454,7 @@ describe("ProjectHome", () => {
     });
     fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
     expect(h.onRename).toHaveBeenCalledTimes(1);
+
     fireEvent.pointerDown(screen.getByRole("button", { name: "项目 V5 自用版改版 更多" }), {
       button: 0,
       ctrlKey: false,
@@ -426,199 +487,5 @@ describe("ProjectHome", () => {
     const h2 = renderHome();
     await waitFor(() => expect(screen.getByText("PROPOSAL.md")).toBeInTheDocument());
     expect(h2.onLoadArchived).not.toHaveBeenCalled();
-  });
-});
-
-const scopeBoards = { current: [] as Array<{ id: string }> };
-const setToken = vi.fn();
-vi.mock("../../hooks/useProjectScope", () => ({
-  useProjectScope: () => ({
-    refreshWorkProjects: async () => scopeBoards.current,
-    setToken,
-  }),
-}));
-
-describe("ProjectHome surfaces (P2)", () => {
-  afterEach(() => setToken.mockClear());
-  it("a project with a board links to its board, memory, skills and cron; the board is prepared first", async () => {
-    const order: string[] = [];
-    const onPrepareBoard = vi.fn(async () => {
-      order.push("prepare");
-      return true;
-    });
-    const onShowSurface = vi.fn((s: string) => void order.push(`show ${s}`));
-    scopeBoards.current = [{ id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" }];
-    renderHome({
-      project: { ...project, boardProjectId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
-      onPrepareBoard,
-      onShowSurface,
-    } as Overrides);
-    const links = await screen.findByTestId("project-surface-links");
-    // 一个有标题的分组：四个入口，每个都是 ≥44px（min-h-12 = 48px）的整格按钮。
-    expect(links).toHaveAccessibleName("项目空间");
-    const buttons = within(links).getAllByRole("button");
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["看板", "记忆", "技能", "定时任务"]);
-    for (const b of buttons) expect(b.className).toMatch(/\bmin-h-12\b/);
-    expect(within(links).getByRole("button", { name: "看板" })).toHaveAccessibleDescription("任务与进度");
-    fireEvent.click(screen.getByRole("button", { name: "记忆" }));
-    await waitFor(() => expect(onShowSurface).toHaveBeenCalledWith("memory"));
-    expect(order).toEqual(["prepare", "show memory"]);
-    expect(setToken).toHaveBeenCalledWith("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
-  });
-
-  it("does not switch scope or open the page when the refreshed list lacks the board", async () => {
-    scopeBoards.current = [];
-    const onShowSurface = vi.fn();
-    renderHome({
-      project: { ...project, boardProjectId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
-      onPrepareBoard: async () => true,
-      onShowSurface,
-    } as Overrides);
-    fireEvent.click(await screen.findByRole("button", { name: "定时任务" }));
-    await new Promise((r) => setTimeout(r, 30));
-    expect(onShowSurface).not.toHaveBeenCalled();
-    expect(setToken).not.toHaveBeenCalled();
-  });
-
-  it("no links when the board cannot be prepared, and none without a board", async () => {
-    const onShowSurface = vi.fn();
-    renderHome({
-      project: { ...project, boardProjectId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
-      onPrepareBoard: async () => false,
-      onShowSurface,
-    } as Overrides);
-    fireEvent.click(await screen.findByRole("button", { name: "定时任务" }));
-    await new Promise((r) => setTimeout(r, 20));
-    expect(onShowSurface).not.toHaveBeenCalled();
-    cleanup();
-    renderHome({ onPrepareBoard: async () => true, onShowSurface } as Overrides);
-    expect(screen.queryByTestId("project-surface-links")).toBeNull();
-  });
-});
-
-const boardTickets = { current: [] as Array<Record<string, unknown>> };
-vi.mock("../../lib/taskboard", () => ({
-  taskboardApi: { listTickets: async () => ({ items: boardTickets.current }) },
-}));
-
-describe("ProjectHome activity (P3)", () => {
-  it("最近活动合并会话、看板任务与定时任务，按时间倒序；点任务打开看板", async () => {
-    const board = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-    boardTickets.current = [{ id: "t1", identifier: "PRJ-3", title: "补齐验收截图", status: "doing", updatedAt: 7_000 }];
-    vi.spyOn(api, "listCron").mockResolvedValue([
-      { id: "c1", label: "每周汇总", enabled: true, lastRunAt: 3_000 },
-    ] as never);
-    scopeBoards.current = [{ id: board }];
-    const onShowSurface = vi.fn();
-    renderHome({ project: { ...project, boardProjectId: board }, onPrepareBoard: async () => true, onShowSurface } as Overrides);
-    const card = await screen.findByTestId("project-home-recent");
-    await waitFor(() => expect(within(card).getByTestId("activity-ticket")).toBeInTheDocument());
-    const text = card.textContent ?? "";
-    expect(text.indexOf("PRJ-3 补齐验收截图")).toBeLessThan(text.indexOf("侧栏搜索交互"));
-    expect(text.indexOf("侧栏搜索交互")).toBeLessThan(text.indexOf("每周汇总"));
-    expect(text.indexOf("每周汇总")).toBeLessThan(text.indexOf("项目功能重构调研"));
-    fireEvent.click(within(card).getByTestId("activity-ticket"));
-    await waitFor(() => expect(onShowSurface).toHaveBeenCalledWith("board"));
-  });
-
-  it("没有看板时只有会话，不请求任务与定时任务", async () => {
-    const spy = vi.spyOn(api, "listCron");
-    renderHome();
-    const card = await screen.findByTestId("project-home-recent");
-    expect(within(card).queryByTestId("activity-ticket")).toBeNull();
-    expect(card).toHaveTextContent("侧栏搜索交互");
-    expect(spy).not.toHaveBeenCalled();
-  });
-});
-
-describe("ProjectHome scheduled recipes (P5c)", () => {
-  const board = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-  const withBoard = { ...project, boardProjectId: board };
-
-  it("hidden when the flag is off, without a board, or in demo", () => {
-    vi.spyOn(api, "listCron").mockResolvedValue([]);
-    renderHome({ project: withBoard, onPrepareBoard: async () => true, onShowSurface: vi.fn() } as Overrides);
-    expect(screen.queryByRole("button", { name: "每周五生成项目周报" })).toBeNull();
-    cleanup();
-    renderHome({ recipeSchedule: true, onPrepareBoard: async () => true, onShowSurface: vi.fn() } as Overrides);
-    expect(screen.queryByRole("button", { name: "每周五生成项目周报" })).toBeNull();
-    cleanup();
-    renderHome({ recipeSchedule: true, demo: true, project: withBoard, onPrepareBoard: async () => true, onShowSurface: vi.fn() } as Overrides);
-    expect(screen.queryByRole("button", { name: "每天汇总进展" })).toBeNull();
-  });
-
-  it("confirm → prepare the board → create one fixed cron job for this board, then toast", async () => {
-    const order: string[] = [];
-    const onPrepareBoard = vi.fn(async () => {
-      order.push("prepare");
-      return true;
-    });
-    // 最近活动也会读 listCron；这里只看确认之后的那次。
-    const list = vi.spyOn(api, "listCron").mockImplementation(async () => {
-      order.push("list");
-      return [{ id: "c0", label: "别的任务" }] as never;
-    });
-    const create = vi.spyOn(api, "createCron").mockImplementation(async () => {
-      order.push("create");
-      return { ok: true, job: { id: "c1" } };
-    });
-    renderHome({ recipeSchedule: true, project: withBoard, onPrepareBoard, onShowSurface: vi.fn() } as Overrides);
-    fireEvent.click(screen.getByRole("button", { name: "每周五生成项目周报" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByTestId("scheduled-recipe-when")).toHaveTextContent("每周五 17:00（北京时间）");
-    const box = within(dialog).getByRole("textbox", { name: "定时任务指令" });
-    fireEvent.change(box, { target: { value: "  请写本周周报  " } });
-    await waitFor(() => expect(list).toHaveBeenCalled());
-    order.length = 0;
-    fireEvent.click(within(dialog).getByRole("button", { name: "创建定时任务" }));
-    await screen.findByText("已创建定时任务");
-    expect(order).toEqual(["prepare", "list", "create"]);
-    expect(list).toHaveBeenLastCalledWith(expect.anything(), { boardProjectId: board });
-    expect(create).toHaveBeenCalledTimes(1);
-    expect(create).toHaveBeenCalledWith(expect.anything(), {
-      schedule: "0 17 * * 5",
-      prompt: "请写本周周报",
-      label: "每周五生成项目周报",
-      deliver: "webchat",
-      oneshot: false,
-      projectMode: "fixed",
-      boardProjectId: board,
-    });
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("weekday recipe uses a Monday–Friday schedule", async () => {
-    vi.spyOn(api, "listCron").mockResolvedValue([]);
-    const create = vi.spyOn(api, "createCron").mockResolvedValue({ ok: true });
-    renderHome({ recipeSchedule: true, project: withBoard, onPrepareBoard: async () => true, onShowSurface: vi.fn() } as Overrides);
-    fireEvent.click(screen.getByRole("button", { name: "每天汇总进展" }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByTestId("scheduled-recipe-when")).toHaveTextContent("周一至周五");
-    fireEvent.click(within(dialog).getByRole("button", { name: "创建定时任务" }));
-    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
-    expect(create.mock.calls[0][1]).toMatchObject({ schedule: "0 18 * * 1-5", label: "每天汇总进展", oneshot: false });
-  });
-
-  it("an existing job with the same label on this board is reported, not duplicated", async () => {
-    vi.spyOn(api, "listCron").mockResolvedValue([
-      { id: "c9", label: "每周五生成项目周报", boardProjectId: board },
-    ] as never);
-    const create = vi.spyOn(api, "createCron");
-    renderHome({ recipeSchedule: true, project: withBoard, onPrepareBoard: async () => true, onShowSurface: vi.fn() } as Overrides);
-    fireEvent.click(screen.getByRole("button", { name: "每周五生成项目周报" }));
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "创建定时任务" }));
-    await screen.findByText(/已经有「每周五生成项目周报」定时任务了/);
-    expect(create).not.toHaveBeenCalled();
-  });
-
-  it("board not ready → stays in the dialog with an error, nothing created", async () => {
-    vi.spyOn(api, "listCron").mockResolvedValue([]);
-    const create = vi.spyOn(api, "createCron");
-    renderHome({ recipeSchedule: true, project: withBoard, onPrepareBoard: async () => false, onShowSurface: vi.fn() } as Overrides);
-    fireEvent.click(screen.getByRole("button", { name: "每周五生成项目周报" }));
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "创建定时任务" }));
-    await within(dialog).findByText("项目看板暂时打不开，请稍后再试");
-    expect(create).not.toHaveBeenCalled();
   });
 });

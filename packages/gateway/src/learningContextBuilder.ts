@@ -1,0 +1,756 @@
+/**
+ * L1/L2/L3 learning-loop context builder, MCP schema/config injection,
+ * prompt-freeze orchestration, broker hook settings, delegate context token
+ * refresh, and remote tool-lane environment construction for `SubprocessRunner`.
+ *
+ * Extracted from `subprocessRunner.ts` to separate subprocess process/IPC
+ * lifecycle from prompt/MCP/workspace artifact preparation.
+ */
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, resolve } from 'node:path'
+import type { GoalStateSnapshot } from '@openclaude/protocol'
+import {
+  type McpServerConfig,
+  type OpenClaudeConfig,
+  identityCompatEnvironment,
+  isProjectSearchEnabled,
+  paths as storagePaths,
+} from '@openclaude/storage'
+import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken } from './delegateContext.js'
+import { ccbDelegateMcpBudgetEnvironment } from './delegateMcpBudget.js'
+import {
+  atomicWriteJsonFile,
+  buildCcbEfficiencySettings,
+  isEfficiencyBrokerHookRequired,
+  resolveActiveEfficiencyBrokerHook,
+} from './efficiencyHookConfig.js'
+import { decideEngineCwd, resolveDesktopWorkspaceDir } from './engineCwd.js'
+import { renderCcbGoalPrompt } from './goalPrompt.js'
+import type { resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
+import {
+  OPENCLAUDE_REMOTE_MCP_SERVER_ID,
+  buildRemoteMcpBridgeEnv,
+  hasRemoteMcpBridgeEndpoint,
+  resolveMcpRemoteBridgeLaunch,
+} from './mcpRemoteBridgeEntry.js'
+import { modelHintAppliedTotal } from './metrics.js'
+import {
+  type FrozenPromptBuild,
+  type PromptFreezeInputs,
+  applyPromptFreeze,
+  promptFreezeInputsKey,
+  recordPromptFreezeEvalEvent,
+  resolvePromptFreezeMode,
+} from './promptFreeze.js'
+import type { buildPromptContext } from './promptSlots.js'
+import { persistRunContextSnapshot } from './runContextPersist.js'
+import type { RepoSnapshot } from './sessionRepoWorkspace.js'
+import {
+  type SubprocessRunnerOpts,
+  assertOfficialCcSpawnPreconditions,
+  resolveClaudeCodeLaunch,
+  usesStaticFirstPromptLayout,
+} from './subprocessSpawnConfig.js'
+import { systemHelpEnvironment } from './systemHelpEnvironment.js'
+
+/** Never handed to a remote lane's container tool host: it makes no model calls. */
+const CC5_LANE_CREDENTIAL_ENV =
+  /^(?:ANTHROPIC_|CLAUDE_CODE_OAUTH|OPENAI_|GEMINI_|GOOGLE_API|NODE_OPTIONS$)|(?:_API_KEY|_AUTH_TOKEN|_SECRET)$/
+
+export interface LearningContextLogger {
+  info(msg: string, meta?: Record<string, unknown>): void
+  warn(msg: string, meta?: Record<string, unknown>, err?: unknown): void
+}
+
+export interface LearningContextPaths {
+  extraPromptFile?: string
+  mcpConfigFile?: string
+  settingsFile?: string
+  workingDir?: string
+}
+
+export interface SessionPromptFreezeOutcome {
+  chosen: FrozenPromptBuild
+  ccbContextFreezeFile: string
+  promptFreezeActive: boolean
+  promptFreezeTouchedAt: number
+}
+
+export interface LearningMcpCollection {
+  allowedMcpIds: Set<string> | null
+  configuredTools: string[]
+}
+
+type StdioMcpServerEntry = {
+  type: 'stdio'
+  command: string
+  args: string[]
+  env: Record<string, string>
+}
+
+type HttpMcpServerEntry = {
+  type: 'http' | 'sse'
+  url: string
+  headers?: Record<string, string>
+}
+
+type McpConfigEntry = StdioMcpServerEntry | HttpMcpServerEntry
+
+export function resolveHarnessBinaryLaunch(input: {
+  harness: 'ccb' | 'official-cc'
+  opts: SubprocessRunnerOpts
+}): {
+  command: string
+  binaryDir: string
+  ccbEntry?: string
+  ccbRuntime?: string
+} {
+  if (input.harness === 'official-cc') {
+    assertOfficialCcSpawnPreconditions(input.opts)
+    const command = process.env.OPENCLAUDE_OFFICIAL_CLAUDE_PATH?.trim() || '/usr/local/bin/claude'
+    if (!isAbsolute(command)) {
+      throw new Error('Official Claude Code binary path must be absolute')
+    }
+    if (!existsSync(command)) {
+      throw new Error(`Official Claude Code binary not found: ${command}`)
+    }
+    return { command, binaryDir: dirname(command) }
+  }
+  const launch = resolveClaudeCodeLaunch(input.opts.config)
+  if (!existsSync(launch.binaryDir)) {
+    throw new Error(
+      `Claude Code path not found: ${launch.binaryDir}. Set auth.claudeCodePath in ~/.openclaude/openclaude.json or OPENCLAUDE_CLAUDE_CODE_PATH`,
+    )
+  }
+  return {
+    command: launch.runtime,
+    binaryDir: launch.binaryDir,
+    ccbEntry: launch.entry,
+    ccbRuntime: launch.runtime,
+  }
+}
+
+export function readSessionRepoSnapshot(input: {
+  opts: SubprocessRunnerOpts
+  log: LearningContextLogger
+}): {
+  repoSnapshot: RepoSnapshot | null
+  effectiveAddDir: string
+  boundRepoBinding: { selectionVersion: number; workspaceDir: string } | null
+} {
+  let repoSnapshot: RepoSnapshot | null = null
+  if (!input.opts.hermeticNoTools && input.opts.sessionId && input.opts.getRepoSnapshot) {
+    try {
+      repoSnapshot = input.opts.getRepoSnapshot(input.opts.sessionId)
+    } catch (err) {
+      input.log.warn(
+        'getRepoSnapshot threw; treating as no-bind',
+        { sessionKey: input.opts.sessionKey },
+        err,
+      )
+      repoSnapshot = null
+    }
+  }
+  const desktopWorkspaceDir = resolveDesktopWorkspaceDir()
+  const isReady = repoSnapshot?.status === 'ready' && Boolean(repoSnapshot.workspaceDir)
+  const effectiveAddDir =
+    isReady && repoSnapshot?.workspaceDir
+      ? repoSnapshot.workspaceDir
+      : desktopWorkspaceDir || input.opts.agentBaseDir
+  const boundRepoBinding =
+    isReady && repoSnapshot?.workspaceDir
+      ? {
+          selectionVersion: repoSnapshot.selectionVersion,
+          workspaceDir: repoSnapshot.workspaceDir,
+        }
+      : null
+  return { repoSnapshot, effectiveAddDir, boundRepoBinding }
+}
+
+export function buildHermeticNoToolsContext(input: {
+  sessionDir: string
+  isAdvisorHermetic: boolean
+}): {
+  result: LearningContextPaths
+  advisorHomeDir: string | null
+  advisorConfigDir: string | null
+} {
+  const { sessionDir, isAdvisorHermetic } = input
+  const mcpPath = resolve(sessionDir, 'mcp-config.json')
+  const settingsPath = resolve(sessionDir, 'settings.json')
+  writeFileSync(mcpPath, JSON.stringify({ mcpServers: {} }), { mode: 0o600 })
+  // --bare deliberately ignores ANTHROPIC_AUTH_TOKEN as an auth source.
+  // Restore the existing commercial bearer through an explicit flag
+  // setting without copying its value into argv or onto disk.
+  writeFileSync(
+    settingsPath,
+    JSON.stringify({ apiKeyHelper: `printf '%s' "$ANTHROPIC_AUTH_TOKEN"` }),
+    { mode: 0o600 },
+  )
+  let advisorHomeDir: string | null = null
+  let advisorConfigDir: string | null = null
+  if (isAdvisorHermetic) {
+    const homeDir = resolve(sessionDir, 'home')
+    const configDir = resolve(sessionDir, 'claude-config')
+    mkdirSync(homeDir, { recursive: true, mode: 0o700 })
+    mkdirSync(configDir, { recursive: true, mode: 0o700 })
+    mkdirSync(resolve(homeDir, '.config'), { recursive: true, mode: 0o700 })
+    mkdirSync(resolve(homeDir, '.cache'), { recursive: true, mode: 0o700 })
+    advisorHomeDir = homeDir
+    advisorConfigDir = configDir
+  }
+  return {
+    result: {
+      mcpConfigFile: mcpPath,
+      settingsFile: settingsPath,
+      workingDir: sessionDir,
+    },
+    advisorHomeDir,
+    advisorConfigDir,
+  }
+}
+
+/**
+ * Resolve provider/toolset-scoped MCP availability before building the prompt,
+ * so provider hints only mention tools that will actually exist.
+ */
+export function collectConfiguredMcpTools(input: {
+  config: OpenClaudeConfig
+  effectiveProvider: string | undefined
+  agentToolsets?: string[]
+  agentMcpServers?: McpServerConfig[]
+  readOnly: boolean
+}): LearningMcpCollection {
+  const toolsetDefs = input.config.toolsets
+  const agentToolsets = input.agentToolsets
+  let allowedMcpIds: Set<string> | null = null
+  if (agentToolsets && agentToolsets.length > 0 && toolsetDefs) {
+    allowedMcpIds = new Set<string>()
+    for (const ts of agentToolsets) {
+      const ids = toolsetDefs[ts]
+      if (ids) for (const id of ids) allowedMcpIds.add(id)
+    }
+    // Built-in platform MCPs are always exempt from toolset filtering (each has its own gating).
+    allowedMcpIds.add('openclaude-memory')
+    allowedMcpIds.add(OPENCLAUDE_REMOTE_MCP_SERVER_ID)
+  }
+  const availableMcpTools = new Set<string>()
+  const addTools = (tools?: readonly string[]) => {
+    for (const tool of tools ?? []) availableMcpTools.add(tool)
+  }
+  for (const srv of input.config.mcpServers ?? []) {
+    if (input.readOnly || srv.enabled === false) continue
+    if (srv.provider && srv.provider !== input.effectiveProvider) continue
+    if (allowedMcpIds && !allowedMcpIds.has(srv.id)) continue
+    addTools(srv.tools)
+  }
+  for (const srv of input.agentMcpServers ?? []) {
+    if (input.readOnly || srv.enabled === false) continue
+    addTools(srv.tools)
+  }
+  return { allowedMcpIds, configuredTools: [...availableMcpTools] }
+}
+
+/**
+ * OCV5-755: resolve the platform prompt this spawn runs with (see `promptFreeze.ts`).
+ * Freezing is an optimization: any failure falls back to the fresh build.
+ */
+export function applySessionPromptFreeze(input: {
+  sessionKey: string
+  agentId: string
+  fresh: FrozenPromptBuild
+  freezeInputs: PromptFreezeInputs
+  log: LearningContextLogger
+}): SessionPromptFreezeOutcome {
+  try {
+    const home = storagePaths.home
+    const mode = resolvePromptFreezeMode(home)
+    if (mode === 'off') {
+      return {
+        chosen: input.fresh,
+        ccbContextFreezeFile: '',
+        promptFreezeActive: false,
+        promptFreezeTouchedAt: 0,
+      }
+    }
+    const outcome = applyPromptFreeze({
+      home,
+      sessionKey: input.sessionKey,
+      mode,
+      inputsKey: promptFreezeInputsKey(input.freezeInputs),
+      fresh: input.fresh,
+    })
+    const touchedAt = Date.now()
+    input.log.info('prompt_freeze', {
+      sessionKey: input.sessionKey,
+      mode,
+      decision: outcome.decision,
+      reused: outcome.reused,
+      same_content: outcome.sameContent,
+      changed_slots: outcome.changedSlots,
+      age_min: outcome.ageMs === null ? null : Math.round(outcome.ageMs / 60_000),
+    })
+    recordPromptFreezeEvalEvent({
+      sessionKey: input.sessionKey,
+      agentId: input.agentId,
+      inputs: input.freezeInputs,
+      outcome,
+    })
+    return {
+      chosen: outcome.chosen,
+      ccbContextFreezeFile: outcome.ccbContextFile,
+      promptFreezeActive: true,
+      promptFreezeTouchedAt: touchedAt,
+    }
+  } catch (err) {
+    input.log.warn('prompt_freeze failed; using fresh prompt', { sessionKey: input.sessionKey }, err)
+    return {
+      chosen: input.fresh,
+      ccbContextFreezeFile: '',
+      promptFreezeActive: false,
+      promptFreezeTouchedAt: 0,
+    }
+  }
+}
+
+export async function finalizeExtraPromptArtifact(input: {
+  sessionDir: string
+  opts: SubprocessRunnerOpts
+  effectiveProvider: string | undefined
+  harness: 'ccb' | 'official-cc'
+  projectedMcpTools: readonly string[]
+  repoSnapshot: RepoSnapshot | null
+  modelSupportsVision?: boolean
+  platformGoal: GoalStateSnapshot | null
+  promptResult: Awaited<ReturnType<typeof buildPromptContext>>
+  log: LearningContextLogger
+}): Promise<{
+  extraPromptFile?: string
+  workingDir: string
+  freeze: SessionPromptFreezeOutcome
+}> {
+  const { opts, promptResult } = input
+  const cwdDecision = decideEngineCwd({
+    agentBaseDir: opts.agentBaseDir,
+    repoSnapshot: input.repoSnapshot,
+    projectBound: Boolean(opts.projectId),
+    desktopWorkspaceDir: resolveDesktopWorkspaceDir(),
+  })
+  const freshPrompt: FrozenPromptBuild = {
+    content: promptResult.content,
+    contentSha256: promptResult.contentSha256,
+    applied: promptResult.applied,
+    ...(promptResult.frozenProjectContext
+      ? { frozenProjectContext: promptResult.frozenProjectContext }
+      : {}),
+  }
+  const freeze = applySessionPromptFreeze({
+    sessionKey: opts.sessionKey,
+    agentId: opts.agentId,
+    fresh: freshPrompt,
+    freezeInputs: {
+      agentId: opts.agentId,
+      model: opts.model,
+      effortLevel: opts.effortLevel,
+      provider: input.effectiveProvider === 'claude-subscription' ? 'claude-subscription' : 'ccb',
+      cacheLayout: usesStaticFirstPromptLayout(input.harness, opts.boxResidentCc)
+        ? 'static-first'
+        : 'legacy',
+      modelSupportsVision: input.modelSupportsVision,
+      availableMcpTools: [...input.projectedMcpTools],
+      projectId: opts.projectId ?? null,
+      sessionId: opts.sessionId,
+      cwd: cwdDecision.cwd,
+      persona: opts.persona,
+      identityProfile: opts.identityCompat?.fingerprint ?? opts.identityCompat?.assets?.profile,
+      repoSnapshot: input.repoSnapshot,
+      skillEval: [opts.skillEvalExclude ?? null, opts.skillEvalDraft ?? null],
+      intelligentUi: promptResult.intelligentUi ?? false,
+      promptPolicyFingerprint: promptResult.promptPolicyFingerprint,
+    },
+    log: input.log,
+  })
+  await persistRunContextSnapshot({
+    descriptor: opts.runContext,
+    applied: freeze.chosen.applied,
+    promptContentSha256: freeze.chosen.contentSha256,
+    frozen: freeze.chosen.frozenProjectContext,
+    cwd: cwdDecision.cwd,
+    cwdSource: cwdDecision.source,
+    sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
+  })
+  const goalPrompt = renderCcbGoalPrompt(input.platformGoal)
+  const mergedPrompt = [freeze.chosen.content, goalPrompt].filter(Boolean).join('\n\n')
+  let extraPromptFile: string | undefined
+  if (mergedPrompt) {
+    const promptPath = resolve(input.sessionDir, 'extra-prompt.md')
+    writeFileSync(promptPath, mergedPrompt)
+    extraPromptFile = promptPath
+  }
+  const mergedPromptSha256 = createHash('sha256').update(mergedPrompt).digest('hex')
+  input.log.info('prompt_context_built', {
+    sessionKey: opts.sessionKey,
+    agentId: opts.agentId,
+    backend: 'ccb',
+    prompt_bytes: Buffer.byteLength(mergedPrompt, 'utf8'),
+    prompt_sha256: mergedPromptSha256.slice(0, 12),
+    board_project_id: opts.runContext?.boardProjectId ?? opts.projectId ?? null,
+  })
+  // Only canonical model_id from provider enters metrics/logs (never raw user input).
+  const hint = freeze.chosen.applied.find((s) => s.name === 'MODEL_HINT')
+  const canonicalModelId = hint?.meta?.model_id
+  if (hint && canonicalModelId) {
+    input.log.info('model_hint_applied', {
+      sessionKey: opts.sessionKey,
+      agentId: opts.agentId,
+      model_id: canonicalModelId,
+      backend: 'ccb',
+      hint_bytes: hint.bytes,
+      hint_sha256: hint.sha256.slice(0, 8),
+    })
+    modelHintAppliedTotal.inc({ model_id: canonicalModelId, backend: 'ccb' })
+  }
+  return { extraPromptFile, workingDir: cwdDecision.cwd, freeze }
+}
+
+function toMcpConfigEntry(srv: McpServerConfig): McpConfigEntry {
+  if ((srv.type === 'http' || srv.type === 'sse') && srv.url) {
+    return {
+      type: srv.type,
+      url: srv.url,
+      ...(srv.headers && Object.keys(srv.headers).length > 0 ? { headers: srv.headers } : {}),
+    }
+  }
+  return {
+    type: 'stdio',
+    command: srv.command ?? '',
+    args: srv.args ?? [],
+    env: srv.env ?? {},
+  }
+}
+
+/**
+ * Write `mcp-config.json` with built-in `openclaude-memory`, optional
+ * credential-isolated `openclaude-remote-mcp`, and 3-layer merged user MCPs.
+ */
+export function writeLearningMcpConfig(input: {
+  sessionDir: string
+  opts: SubprocessRunnerOpts
+  effectiveProvider: string | undefined
+  allowedMcpIds: Set<string> | null
+  mcpLaunch: ReturnType<typeof resolveMcpMemoryLaunch>
+  readOnly: boolean
+  toolOnly: boolean
+  engineEnv: Record<string, string>
+  log: LearningContextLogger
+}): { mcpConfigFile?: string; delegateContextFile: string | null } {
+  const { sessionDir, opts, mcpLaunch } = input
+  let delegateContextFile: string | null = null
+  const mcpServers: Record<string, McpConfigEntry> = {}
+
+  if (mcpLaunch) {
+    delegateContextFile = resolve(sessionDir, 'delegate-context')
+    writeFileSync(
+      delegateContextFile,
+      `${issueDelegateContextToken({
+        agentId: opts.agentId,
+        sessionKey: opts.sessionKey,
+        depth: opts.delegationDepth ?? 0,
+      })}\n`,
+      { mode: 0o600 },
+    )
+    mcpServers['openclaude-memory'] = {
+      type: 'stdio',
+      command: mcpLaunch.command,
+      args: mcpLaunch.args,
+      env: {
+        ...ccbDelegateMcpBudgetEnvironment(process.env, { toolOnly: input.toolOnly }),
+        OPENCLAUDE_AGENT_ID: opts.agentId,
+        OPENCLAUDE_ADVISOR_READ_ONLY: input.readOnly ? '1' : '0',
+        OC_AGENT_ID: opts.agentId,
+        ...identityCompatEnvironment(opts.identityCompat),
+        ...(opts.projectId ? { OPENCLAUDE_PROJECT_ID: opts.projectId } : {}),
+        ...(isProjectSearchEnabled(process.env)
+          ? { OC_PROJECT_CONTEXT: '1', OC_P5_PROJECT_SEARCH: '1' }
+          : {}),
+        ...(process.env.OPENCLAUDE_HOME ? { OPENCLAUDE_HOME: process.env.OPENCLAUDE_HOME } : {}),
+        OPENCLAUDE_SESSION_KEY: opts.sessionKey,
+        ...(opts.systemHelpContextFile
+          ? { OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE: opts.systemHelpContextFile }
+          : {}),
+        OPENCLAUDE_GATEWAY_PORT: String(opts.config.gateway.port),
+        OPENCLAUDE_GATEWAY_TOKEN: opts.config.gateway.accessToken,
+        OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
+        OPENCLAUDE_DELEGATION_DEPTH: String(opts.delegationDepth ?? 0),
+        ...input.engineEnv,
+        ...(process.env.OPENCLAUDE_BASELINE_SKILLS_DIR
+          ? { OPENCLAUDE_BASELINE_SKILLS_DIR: process.env.OPENCLAUDE_BASELINE_SKILLS_DIR }
+          : {}),
+        ...(opts.skillEvalMode ? { OPENCLAUDE_SKILL_EVAL_MODE: '1' } : {}),
+        ...(opts.skillEvalExclude ? { OPENCLAUDE_SKILL_EVAL_EXCLUDE: opts.skillEvalExclude } : {}),
+        ...(opts.skillEvalDraft
+          ? {
+              OPENCLAUDE_SKILL_EVAL_DRAFT_NAME: opts.skillEvalDraft.name,
+              OPENCLAUDE_SKILL_EVAL_DRAFT_DIR: opts.skillEvalDraft.dir,
+            }
+          : {}),
+        ...(opts.skillTrainRunId ? { OPENCLAUDE_SKILL_TRAIN_RUN_ID: opts.skillTrainRunId } : {}),
+      },
+    }
+  } else {
+    input.log.warn('mcp-memory entry not found, skipping built-in MCP', {
+      sessionKey: opts.sessionKey,
+    })
+  }
+
+  // Built-in: openclaude-remote-mcp (credential-isolated Remote MCP bridge)
+  if (!input.readOnly && !opts.skillEvalMode && hasRemoteMcpBridgeEndpoint(process.env)) {
+    try {
+      const remoteMcpLaunch = resolveMcpRemoteBridgeLaunch(opts.config.auth.claudeCodePath, {
+        fallback: input.toolOnly ? 'node-tsx' : 'npx-tsx',
+      })
+      if (remoteMcpLaunch) {
+        mcpServers[OPENCLAUDE_REMOTE_MCP_SERVER_ID] = {
+          type: 'stdio',
+          command: remoteMcpLaunch.command,
+          args: remoteMcpLaunch.args,
+          env: buildRemoteMcpBridgeEnv({ openclaudeHome: process.env.OPENCLAUDE_HOME }),
+        }
+      }
+    } catch (err) {
+      input.log.warn(
+        'failed to resolve remote MCP bridge launch, skipping',
+        { sessionKey: opts.sessionKey, agentId: opts.agentId },
+        err,
+      )
+    }
+  }
+
+  // Layer 1 + 2: Global MCPs (provider-scoped + toolset filtered)
+  for (const srv of opts.config.mcpServers ?? []) {
+    if (input.readOnly || srv.enabled === false) continue
+    if (srv.provider && srv.provider !== input.effectiveProvider) continue
+    if (input.allowedMcpIds && !input.allowedMcpIds.has(srv.id)) continue
+    mcpServers[srv.id] = toMcpConfigEntry(srv)
+  }
+
+  // Layer 3: Agent-specific MCPs (override same id, bypass toolset filter)
+  for (const srv of opts.agentMcpServers ?? []) {
+    if (input.readOnly || srv.enabled === false) continue
+    mcpServers[srv.id] = toMcpConfigEntry(srv)
+  }
+
+  if (Object.keys(mcpServers).length > 0) {
+    const mcpPath = resolve(sessionDir, 'mcp-config.json')
+    writeFileSync(mcpPath, JSON.stringify({ mcpServers }, null, 2))
+    return { mcpConfigFile: mcpPath, delegateContextFile }
+  }
+  return { delegateContextFile }
+}
+
+export function buildRemoteToolLaneEnv(input: {
+  opts: SubprocessRunnerOpts
+  workingDir: string
+  mcpConfigFile: string
+  settingsFile: string
+  disallowedTools: readonly string[]
+}): {
+  env: Record<string, string>
+  profile: {
+    cwd: string
+    mcpConfigPath: string
+    settingsPath: string
+    disallowedTools: string[]
+  }
+} {
+  const laneEnv: Record<string, string> = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (
+      value !== undefined &&
+      !CC5_LANE_CREDENTIAL_ENV.test(key) &&
+      !key.startsWith('OPENCLAUDE_TOOL_BROKER_') &&
+      !key.startsWith('OC_TOOL_BROKER_')
+    ) {
+      laneEnv[key] = value
+    }
+  }
+  Object.assign(laneEnv, {
+    OC_SESSION_KEY: input.opts.sessionKey,
+    OPENCLAUDE_SESSION_KEY: input.opts.sessionKey,
+    OPENCLAUDE_AGENT_ID: input.opts.agentId,
+    OC_AGENT_ID: input.opts.agentId,
+    OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE: input.opts.systemHelpContextFile ?? '',
+    ...systemHelpEnvironment(input.opts.systemHelpContextFile, input.opts.config.gateway?.port),
+    ...identityCompatEnvironment(input.opts.identityCompat),
+    IS_SANDBOX: '1',
+    CLAUDE_CODE_DISABLE_CRON: '1',
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+  })
+  return {
+    env: laneEnv,
+    profile: {
+      cwd: input.workingDir,
+      mcpConfigPath: input.mcpConfigFile,
+      settingsPath: input.settingsFile,
+      disallowedTools: [...input.disallowedTools],
+    },
+  }
+}
+
+export async function setupCcbBrokerHookAndSettings(input: {
+  sessionDir: string
+  sessionKey: string
+  agentId: string
+  getGatewayPort: () => number
+  readOnly: boolean
+  hermeticNoTools: boolean
+  workspaceCwd: string
+  prevSlotPath: string | null
+  revokePrev: () => void
+  buildSessionSettings: (efficiency: Record<string, unknown> | null) => Record<string, unknown>
+  log: LearningContextLogger
+}): Promise<{
+  settingsFile?: string
+  revoke: (() => void) | null
+  slotPath: string | null
+  fresh: boolean
+}> {
+  const brokerRequired = isEfficiencyBrokerHookRequired()
+  let brokerHook: Awaited<ReturnType<typeof resolveActiveEfficiencyBrokerHook>> = null
+  try {
+    brokerHook = await resolveActiveEfficiencyBrokerHook({
+      protocol: 'ccb',
+      sessionKey: input.sessionKey,
+      gatewayPort: input.getGatewayPort(),
+      readOnly: input.readOnly,
+      hermeticNoTools: input.hermeticNoTools,
+      workspaceCwd: input.workspaceCwd,
+      ...(input.prevSlotPath ? { tokenFilePath: input.prevSlotPath } : {}),
+    })
+    if (brokerRequired && !brokerHook) throw new Error('missing selfhost broker hook binding')
+    input.revokePrev()
+    const settingsPath = resolve(input.sessionDir, 'settings.json')
+    atomicWriteJsonFile(
+      settingsPath,
+      input.buildSessionSettings(
+        buildCcbEfficiencySettings(
+          undefined,
+          undefined,
+          brokerHook ? { brokerApprovalActive: true, brokerHook } : undefined,
+        ),
+      ),
+      0o600,
+    )
+    return {
+      settingsFile: settingsPath,
+      revoke: brokerHook?.revoke ?? null,
+      slotPath: brokerHook?.hookTokenFile ?? null,
+      fresh: Boolean(brokerHook),
+    }
+  } catch (err) {
+    brokerHook?.revoke()
+    input.revokePrev()
+    if (brokerRequired) {
+      throw new Error(
+        `TOOL_BROKER_HOOK_SETUP_FAILED: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+    input.log.warn(
+      'failed to write CCB session settings',
+      { sessionKey: input.sessionKey, agentId: input.agentId },
+      err,
+    )
+    return { revoke: null, slotPath: input.prevSlotPath, fresh: false }
+  }
+}
+
+export async function refreshCcbBrokerHookSettings(input: {
+  sessionDir: string | null
+  sessionKey: string
+  getGatewayPort: () => number
+  readOnly: boolean
+  hermeticNoTools: boolean
+  workspaceCwd: string
+  slotPath: string | null
+  prevRevoke: (() => void) | null
+  revokeAll: () => void
+  buildSessionSettings: (efficiency: Record<string, unknown> | null) => Record<string, unknown>
+}): Promise<{ revoke: (() => void) | null; slotPath: string | null }> {
+  const brokerRequired = isEfficiencyBrokerHookRequired()
+  if (!brokerRequired && !input.slotPath) {
+    return { revoke: input.prevRevoke, slotPath: input.slotPath }
+  }
+  let next: Awaited<ReturnType<typeof resolveActiveEfficiencyBrokerHook>> = null
+  try {
+    next = await resolveActiveEfficiencyBrokerHook({
+      protocol: 'ccb',
+      sessionKey: input.sessionKey,
+      gatewayPort: input.getGatewayPort(),
+      readOnly: input.readOnly,
+      hermeticNoTools: input.hermeticNoTools,
+      workspaceCwd: input.workspaceCwd,
+      ...(input.slotPath ? { tokenFilePath: input.slotPath } : {}),
+    })
+    if (brokerRequired && !next) throw new Error('missing selfhost broker hook binding')
+    input.prevRevoke?.()
+    let slotPath = input.slotPath
+    if (next && input.sessionDir && next.hookTokenFile !== slotPath) {
+      slotPath = next.hookTokenFile
+      atomicWriteJsonFile(
+        resolve(input.sessionDir, 'settings.json'),
+        input.buildSessionSettings(
+          buildCcbEfficiencySettings(undefined, undefined, {
+            brokerApprovalActive: true,
+            brokerHook: next,
+          }),
+        ),
+        0o600,
+      )
+    }
+    return { revoke: next?.revoke ?? null, slotPath }
+  } catch (err) {
+    next?.revoke()
+    input.prevRevoke?.()
+    input.revokeAll()
+    if (brokerRequired) {
+      throw new Error(
+        `TOOL_BROKER_HOOK_SETUP_FAILED: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+    return { revoke: null, slotPath: input.slotPath }
+  }
+}
+
+export function writeDelegateContextTokenFile(input: {
+  delegateContextFile: string
+  agentId: string
+  sessionKey: string
+  delegationDepth: number
+  traceId?: string
+  consult?: { turnKey: string; turnIndex: number; configVersion: string }
+  existingReceipt?: string
+}): string | undefined {
+  const token = input.consult
+    ? issueConsultTurnToken({
+        agentId: input.agentId,
+        sessionKey: input.sessionKey,
+        depth: input.delegationDepth,
+        traceId: input.traceId,
+        turnKey: input.consult.turnKey,
+        turnIndex: input.consult.turnIndex,
+        collabMode: 'advisor',
+        configVersion: input.consult.configVersion,
+        ...(input.existingReceipt ? { receipt: input.existingReceipt } : {}),
+      })
+    : issueDelegateContextToken({
+        agentId: input.agentId,
+        sessionKey: input.sessionKey,
+        depth: input.delegationDepth,
+        traceId: input.traceId,
+      })
+  const receipt =
+    input.consult && !input.existingReceipt ? hashConsultTurnToken(token) : input.existingReceipt
+  writeFileSync(input.delegateContextFile, `${token}\n`, { mode: 0o600 })
+  return receipt
+}

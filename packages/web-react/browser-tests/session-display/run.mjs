@@ -26,7 +26,7 @@ const { chromium } = require('playwright-core')
 const here = dirname(fileURLToPath(import.meta.url))
 const HONEST =
   /思考中|正在思考|处理过程|工具中|执行操作|处理时间较长|后台运行中|正在后台处理中|深度思考中|正在生成内容/
-const STALE_ENGINE = /正在启动引擎|正在准备中/
+const STALE_ENGINE = /正在启动引擎|正在准备/
 // The mock gateway stamps admission with host time. Share its epoch so that
 // replayed thinking cannot sort before the user after a fixed calendar date.
 const CLOCK_ORIGIN = new Date()
@@ -431,7 +431,7 @@ async function runR9(browser, gateway) {
   try {
     await sendTask(page, gateway, text)
     await page.locator('textarea').fill('继续')
-    await page.getByRole('button', { name: '排队发送', exact: true }).click()
+    await page.getByRole('button', { name: '发送', exact: true }).click()
     const queued = page.getByTestId('queued-send-row').getByText('继续', { exact: true })
     const toast = page.getByText('已加入队列，本轮结束后发送')
     const start = Date.now()
@@ -448,11 +448,11 @@ async function runR9(browser, gateway) {
     }
     await assertContent(page, gateway, text)
     const label = await surfaceText(page)
-    // A just-admitted turn still says 正在准备中 (legacy: 正在启动引擎). That copy is fresh, not the stale timer #1198 removed.
-    assert.doesNotMatch(label, /(?:正在启动引擎|正在准备中)\s*\(\d{3,}/)
+    // A just-admitted turn still says 正在准备 (legacy: 正在准备中 / 正在启动引擎). That copy is fresh, not the stale timer #1198 removed.
+    assert.doesNotMatch(label, /(?:正在启动引擎|正在准备中?)\s*[·(]\s*\d{3,}/)
     assert.match(
       label,
-      /正在启动引擎|正在准备中|思考中|正在思考|处理时间较长|后台运行中|正在后台处理中|工具中|执行操作/,
+      /正在启动引擎|正在准备|思考中|正在思考|处理时间较长|后台运行中|正在后台处理中|工具中|执行操作/,
     )
     if (gateway.inboundMessages.length !== 1) {
       throw new Error(

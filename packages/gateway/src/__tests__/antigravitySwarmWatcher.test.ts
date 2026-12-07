@@ -36,11 +36,14 @@ import {
   compactSwarmSnapshotForPersistence,
   formatSwarmWorkingDetail,
   getSwarmRealRootResolveCount,
+  isSwarmActivatingToolCall,
   parseMemberTranscriptTail,
   readAntigravitySwarmSnapshot,
   resetSwarmRealRootCache,
   settleSwarmSnapshotTerminal,
 } from '../engine/antigravitySwarmWatcher.js'
+import { handleAntigravityLine, type AntigravityStreamHost } from '../engine/antigravity/streamProtocol.js'
+import type { TurnContext } from '../engine/antigravity/types.js'
 import {
   readBoundedFileWithinRoot,
   readBoundedFileWithinRootAsync,
@@ -3411,3 +3414,628 @@ test('OCV5-932 R1 P1-1..P1-3: >256KiB tail scrollout, >64 live task overflow, du
     await rm(brainDir, { recursive: true, force: true })
   }
 })
+
+test('OCV5-945: skips fork:"coordinator" ghost swarm dirs, caches unchanged transcript tails by (size, mtimeMs), and converges/cleans orphan worktrees on turn end', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const { reconcileAndCleanupNativeSwarmOnTurnEnd } = await import('../engine/antigravitySwarmConcurrency.js')
+  const brainDir = await mkdtemp(path.join(tmpdir(), 'oc-agy-swarm-945-'))
+  const repoDir = await mkdtemp(path.join(tmpdir(), 'oc-agy-repo-945-'))
+  try {
+    await writeSwarmFixture(brainDir)
+
+    // 1. Ghost directory cloned into WORKER_CONV via fork:"coordinator" (both un-rewritten and rewritten swarm_id)
+    const ghostSwarmDir = path.join(brainDir, WORKER_CONV, '.system_generated', 'swarm')
+    await mkdir(ghostSwarmDir, { recursive: true })
+    await writeFile(
+      path.join(ghostSwarmDir, 'members.json'),
+      JSON.stringify({
+        swarm_id: WORKER_CONV,
+        title: 'Cloned Ghost Swarm',
+        members: {
+          coordinator: { conversation_id: WORKER_CONV, role: 'coordinator', killed: false },
+        },
+      }),
+    )
+    await writeFile(
+      path.join(ghostSwarmDir, 'board.jsonl'),
+      `${JSON.stringify({ seq: 1, agent: 'coordinator', channel: 'main', text: 'ghost' })}\n`,
+    )
+
+    assert.equal(
+      readAntigravitySwarmSnapshot({
+        brainDir,
+        conversationId: WORKER_CONV,
+        phase: 'running',
+        revision: 1,
+      }),
+      null,
+      'child worker conversation registered under parent coordinator MUST be skipped as a ghost swarm dir',
+    )
+    const parentSnap = readAntigravitySwarmSnapshot({
+      brainDir,
+      conversationId: COORD_CONV,
+      phase: 'running',
+      revision: 1,
+    })
+    assert.ok(parentSnap, 'real parent coordinator swarm snapshot must still load normally')
+
+    // 2. Watcher (dev, ino, size, mtimeMs) tail cache avoids re-reading/re-parsing unchanged sleeping members
+    const coordLogDir = path.join(brainDir, COORD_CONV, '.system_generated', 'logs')
+    await mkdir(coordLogDir, { recursive: true })
+    await writeFile(
+      path.join(coordLogDir, 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', arguments: { since: 2 } }] })}\n`,
+    )
+    await writeFile(
+      path.join(brainDir, WORKER_CONV, '.system_generated', 'logs', 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', arguments: { since: 2 } }] })}\n`,
+    )
+    await writeFile(
+      path.join(brainDir, VERIFIER_CONV, '.system_generated', 'logs', 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'swarm_wait', arguments: { since: 2 } }] })}\n`,
+    )
+
+    let fakeNow = 10_000
+    const watcher = new AntigravitySwarmWatcher({
+      brainDir,
+      conversationId: COORD_CONV,
+      pollMs: 1_000,
+      activityThrottleMs: 0,
+      now: () => fakeNow,
+      onSnapshot: () => {},
+    })
+    watcher.start()
+    const statsAfterStart = watcher.tailCacheStats()
+    assert.equal(statsAfterStart.misses, 3)
+    assert.equal(statsAfterStart.hits, 0)
+
+    // Append a board post without touching any member transcript -> all 3 sleeping members MUST hit tailCache!
+    const boardPath = path.join(brainDir, COORD_CONV, '.system_generated', 'swarm', 'board.jsonl')
+    fakeNow += 1_000
+    await writeFile(
+      boardPath,
+      `${readFileSync(boardPath, 'utf8')}${JSON.stringify({ seq: 99, agent: 'coordinator', channel: 'main', kind: 'brief', text: '@parser check' })}\n`,
+    )
+    watcher.kick()
+    const statsAfterBoardOnly = watcher.tailCacheStats()
+    assert.equal(statsAfterBoardOnly.misses, 3, 'unchanged member transcripts must not miss tail cache')
+    assert.ok(statsAfterBoardOnly.hits >= 3, `expected >=3 tail cache hits, got ${statsAfterBoardOnly.hits}`)
+    watcher.stop()
+
+    // 3. Turn-end orphan convergence (RUNNING/WAITING -> STOPPED), transient .tsbuildinfo/lease.db ignore, and preservedDirtyWorktrees
+    execFileSync('git', ['init', '-b', 'main', repoDir], { stdio: 'ignore' })
+    execFileSync('git', ['-C', repoDir, 'config', 'user.email', 'test@example.com'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Test'], { stdio: 'ignore' })
+    await writeFile(path.join(repoDir, 'README.md'), '# test\n')
+    execFileSync('git', ['-C', repoDir, 'add', 'README.md'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', repoDir, 'commit', '-m', 'init'], { stdio: 'ignore' })
+
+    const prefix = COORD_CONV.slice(0, 8)
+    const wtBase = path.join(repoDir, '.oc-swarm-worktrees')
+    await mkdir(wtBase, { recursive: true })
+    const wtTransient = path.join(wtBase, `${prefix}-parser`)
+    const wtDirty = path.join(wtBase, `${prefix}-verifier`)
+    execFileSync(
+      'git',
+      ['-C', repoDir, 'worktree', 'add', '-b', `swarm/${prefix}-parser`, wtTransient, 'HEAD'],
+      { stdio: 'ignore' },
+    )
+    execFileSync(
+      'git',
+      ['-C', repoDir, 'worktree', 'add', '-b', `swarm/${prefix}-verifier`, wtDirty, 'HEAD'],
+      { stdio: 'ignore' },
+    )
+
+    // Populate approved untracked .tsbuildinfo files in wtTransient (B03: non-transient files like lease.db are preserved), and real uncommitted work in wtDirty
+    await writeFile(path.join(wtTransient, 'tsconfig.tsbuildinfo'), '{"version":"5.0"}')
+    await mkdir(path.join(wtTransient, 'packages', 'gateway'), { recursive: true })
+    await writeFile(path.join(wtTransient, 'packages', 'gateway', 'tsconfig.tsbuildinfo'), '{"version":"5.0"}')
+    await writeFile(path.join(wtDirty, 'unmerged-feature.ts'), 'export const x = 1\n')
+
+    const membersPath = path.join(brainDir, COORD_CONV, '.system_generated', 'swarm', 'members.json')
+    await writeFile(
+      membersPath,
+      JSON.stringify({
+        title: '收口清理测试',
+        members: {
+          coordinator: {
+            conversation_id: COORD_CONV,
+            role: 'coordinator',
+            phase: 'RUNNING',
+            desired_state: 'RUNNING',
+            wake_mode: 'mentions',
+            killed: false,
+          },
+          parser: {
+            conversation_id: WORKER_CONV,
+            role: 'worker',
+            phase: 'RUNNING',
+            desired_state: 'RUNNING',
+            wake_mode: 'working',
+            killed: false,
+            workspace_mode: 'branch',
+            workspace: wtTransient,
+          },
+          verifier: {
+            conversation_id: VERIFIER_CONV,
+            role: 'verifier',
+            phase: 'WAITING',
+            desired_state: 'RUNNING',
+            wake_mode: 'mentions',
+            killed: false,
+            workspace_mode: 'branch',
+            workspace: wtDirty,
+          },
+        },
+      }),
+    )
+
+    const cleanup1 = reconcileAndCleanupNativeSwarmOnTurnEnd(brainDir, COORD_CONV, repoDir)
+    assert.deepEqual(cleanup1.reconciledMembers.sort(), ['parser', 'verifier'])
+    assert.equal(existsSync(wtTransient), false, 'clean worktree with only .tsbuildinfo/lease.db must be removed')
+    assert.equal(existsSync(wtDirty), true, 'dirty worktree with real source edits must be preserved')
+    assert.deepEqual(cleanup1.preservedDirtyWorktrees, [`${prefix}-verifier`])
+
+    const updatedRoster = JSON.parse(readFileSync(membersPath, 'utf8')) as {
+      members: Record<string, { phase: string; desired_state: string; wake_mode: string }>
+    }
+    assert.equal(updatedRoster.members.parser?.phase, 'STOPPED')
+    assert.equal(updatedRoster.members.parser?.desired_state, 'STOPPED')
+    assert.equal(updatedRoster.members.parser?.wake_mode, 'mentions')
+    assert.equal(updatedRoster.members.verifier?.phase, 'STOPPED')
+
+    // Idempotent second invocation does zero redundant member mutations
+    const cleanup2 = reconcileAndCleanupNativeSwarmOnTurnEnd(brainDir, COORD_CONV, repoDir)
+    assert.deepEqual(cleanup2.reconciledMembers, [])
+    assert.deepEqual(cleanup2.preservedDirtyWorktrees, [`${prefix}-verifier`])
+  } finally {
+    await rm(brainDir, { recursive: true, force: true })
+    await rm(repoDir, { recursive: true, force: true })
+  }
+})
+
+test('OCV5-1018: killed member cancellation ERROR does not trigger false failed, and remote sequential TOOL_CALL ACTIVE ending in swarm_wait does not stick on Bash/working', async () => {
+  const brainDir = await mkdtemp(path.join(tmpdir(), 'oc-swarm-1018-'))
+  try {
+    const swarmDir = path.join(brainDir, COORD_CONV, '.system_generated', 'swarm')
+    const coordLogs = path.join(brainDir, COORD_CONV, '.system_generated', 'logs')
+    const killedLogs = path.join(brainDir, WORKER_CONV, '.system_generated', 'logs')
+    const phaseKilledLogs = path.join(brainDir, VERIFIER_CONV, '.system_generated', 'logs')
+    const activeWorkerConv = '55555555-6666-4777-8888-999999999999'
+    const failedWorkerConv = '66666666-7777-4888-8999-aaaaaaaaaaaa'
+    const activeWorkerLogs = path.join(brainDir, activeWorkerConv, '.system_generated', 'logs')
+    const failedWorkerLogs = path.join(brainDir, failedWorkerConv, '.system_generated', 'logs')
+    await Promise.all([
+      mkdir(swarmDir, { recursive: true }),
+      mkdir(coordLogs, { recursive: true }),
+      mkdir(killedLogs, { recursive: true }),
+      mkdir(phaseKilledLogs, { recursive: true }),
+      mkdir(activeWorkerLogs, { recursive: true }),
+      mkdir(failedWorkerLogs, { recursive: true }),
+    ])
+
+    await writeFile(
+      path.join(swarmDir, 'members.json'),
+      JSON.stringify({
+        title: 'OCV5-1018 远端遥测回归',
+        runtime: 'remote',
+        members: {
+          coordinator: {
+            conversation_id: COORD_CONV,
+            role: 'coordinator',
+            phase: 'WAITING',
+            wake_mode: 'mentions',
+            last_read_seq: 4,
+            killed: false,
+            workspace: { mode: 'inherit' },
+          },
+          'author-audit': {
+            conversation_id: WORKER_CONV,
+            role: 'verifier',
+            phase: 'KILLED',
+            wake_mode: 'mentions',
+            last_read_seq: 2,
+            killed: true,
+            workspace: { mode: 'inherit' },
+          },
+          'phase-killed-only': {
+            conversation_id: VERIFIER_CONV,
+            role: 'worker',
+            phase: 'KILLED',
+            wake_mode: 'mentions',
+            last_read_seq: 1,
+            killed: false,
+            workspace: { mode: 'inherit' },
+          },
+          'active-worker': {
+            conversation_id: activeWorkerConv,
+            role: 'worker',
+            phase: 'RUNNING',
+            wake_mode: 'mentions',
+            last_read_seq: 4,
+            killed: false,
+            workspace: { mode: 'share' },
+          },
+          'real-failed-worker': {
+            conversation_id: failedWorkerConv,
+            role: 'worker',
+            phase: 'WAITING',
+            wake_mode: 'mentions',
+            last_read_seq: 4,
+            killed: false,
+            workspace: { mode: 'share' },
+          },
+        },
+      }),
+    )
+
+    // 1. Exact production coordinator transcript from s-0a1adedfa307fd39:
+    //    append-only TOOL_CALL status:"ACTIVE" without DONE/TOOL_RESULT, ending in ExecuteExtraTool(swarm_wait) + swarm_wait
+    const coordTranscript = `${[
+      JSON.stringify({
+        step_index: 88,
+        type: 'TOOL_CALL',
+        status: 'ACTIVE',
+        tool_calls: [{ name: 'ExecuteExtraTool', arguments: { params: { action: 'status' }, tool_name: 'mcp__openclaude-memory__swarm' } }],
+      }),
+      JSON.stringify({
+        step_index: 89,
+        type: 'TOOL_CALL',
+        status: 'ACTIVE',
+        tool_calls: [{ name: 'swarm', arguments: { action: 'status' } }],
+      }),
+      JSON.stringify({
+        step_index: 90,
+        type: 'TOOL_CALL',
+        status: 'ACTIVE',
+        tool_calls: [{ name: 'Bash', arguments: { command: "host 'git status'" } }],
+      }),
+      JSON.stringify({
+        step_index: 91,
+        type: 'TOOL_CALL',
+        status: 'ACTIVE',
+        tool_calls: [{ name: 'ExecuteExtraTool', arguments: { params: { since: 4 }, tool_name: 'mcp__openclaude-memory__swarm_wait' } }],
+      }),
+      JSON.stringify({
+        step_index: 92,
+        type: 'TOOL_CALL',
+        status: 'ACTIVE',
+        tool_calls: [{ name: 'swarm_wait', arguments: { since: 4 } }],
+      }),
+    ].join('\n')}\n`
+    await writeFile(path.join(coordLogs, 'transcript.jsonl'), coordTranscript)
+
+    // 2. Killed worker with cancellation ERROR at tail (as emitted by swarm kill cancelling in-flight turn)
+    await writeFile(
+      path.join(killedLogs, 'transcript.jsonl'),
+      `${[
+        JSON.stringify({ step_index: 2, type: 'TOOL_CALL', status: 'ACTIVE', tool_calls: [{ name: 'Bash', arguments: { command: 'npm test' } }] }),
+        JSON.stringify({ step_index: 3, type: 'ERROR', status: 'ERROR', content: 'Turn cancelled by user' }),
+      ].join('\n')}\n`,
+    )
+    // Member with phase=KILLED (killed flag false) and aborted error
+    await writeFile(
+      path.join(phaseKilledLogs, 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 1, type: 'ERROR', status: 'ERROR', content: 'aborted' })}\n`,
+    )
+
+    // 3. Active remote worker still running Bash after an earlier swarm status call
+    await writeFile(
+      path.join(activeWorkerLogs, 'transcript.jsonl'),
+      `${[
+        JSON.stringify({ step_index: 1, type: 'TOOL_CALL', status: 'ACTIVE', tool_calls: [{ name: 'swarm', arguments: { action: 'status' } }] }),
+        JSON.stringify({ step_index: 2, type: 'TOOL_CALL', status: 'ACTIVE', tool_calls: [{ name: 'Bash', arguments: { command: 'npx tsx --test' } }] }),
+      ].join('\n')}\n`,
+    )
+
+    // 4. Non-killed remote worker with a genuine failure after a Bash tool call must still surface failed=true
+    await writeFile(
+      path.join(failedWorkerLogs, 'transcript.jsonl'),
+      `${[
+        JSON.stringify({ step_index: 1, type: 'TOOL_CALL', status: 'ACTIVE', tool_calls: [{ name: 'Bash', arguments: { command: 'git diff' } }] }),
+        JSON.stringify({ step_index: 2, type: 'ERROR', status: 'ERROR', content: 'quota exceeded' }),
+      ].join('\n')}\n`,
+    )
+
+    const snap = readAntigravitySwarmSnapshot({
+      brainDir,
+      conversationId: COORD_CONV,
+      phase: 'running',
+      revision: 1,
+      now: 10_000,
+    })
+    assert.ok(snap)
+
+    const coord = snap.members.find((m) => m.name === 'coordinator')!
+    assert.equal(coord.status, 'waiting', 'remote coordinator at swarm_wait must not stick in working')
+    assert.equal(coord.activity, '等待讨论板消息')
+    assert.equal(coord.waitingOnBoard, true)
+
+    const killed = snap.members.find((m) => m.name === 'author-audit')!
+    assert.equal(killed.status, 'killed')
+    assert.equal(killed.activity, '已回收')
+    assert.equal(killed.failed, undefined, 'killed member with Turn cancelled by user must NOT set failed=true')
+    assert.equal(killed.lastError, undefined, 'killed member must NOT carry misleading lastError')
+    assert.equal(killed.unreadCount, 0)
+
+    const phaseKilled = snap.members.find((m) => m.name === 'phase-killed-only')!
+    assert.equal(phaseKilled.status, 'killed')
+    assert.equal(phaseKilled.activity, '已回收')
+    assert.equal(phaseKilled.failed, undefined)
+    assert.equal(phaseKilled.lastError, undefined)
+
+    const active = snap.members.find((m) => m.name === 'active-worker')!
+    assert.equal(active.status, 'working')
+    assert.equal(active.activity, '执行 Bash', 'active remote worker should reflect latest sequential tool call')
+
+    const realFailed = snap.members.find((m) => m.name === 'real-failed-worker')!
+    assert.equal(realFailed.status, 'waiting')
+    assert.equal(realFailed.failed, true, 'genuine non-cancellation error on live member must still surface failed=true')
+    assert.equal(realFailed.lastError, 'quota exceeded')
+
+    // 5. Direct parseMemberTranscriptTail with ExecuteExtraTool(swarm_wait) as the LAST step (no raw swarm_wait after it)
+    const executeExtraWaitOnly = `${[
+      JSON.stringify({ step_index: 1, type: 'USER_INPUT', status: 'DONE' }),
+      JSON.stringify({ step_index: 2, type: 'TOOL_CALL', status: 'ACTIVE', tool_calls: [{ name: 'Bash', arguments: { command: 'ls' } }] }),
+      JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', usage: { input_tokens: 100, output_tokens: 20 } }),
+      JSON.stringify({
+        step_index: 4,
+        type: 'TOOL_CALL',
+        status: 'ACTIVE',
+        tool_calls: [{ name: 'ExecuteExtraTool', arguments: { params: { since: 4 }, tool_name: 'mcp__openclaude-memory__swarm_wait' } }],
+      }),
+    ].join('\n')}\n`
+    const parsedExtraWait = parseMemberTranscriptTail(executeExtraWaitOnly)
+    assert.equal(parsedExtraWait.status, 'waiting')
+    assert.equal(parsedExtraWait.activity, '等待讨论板消息')
+    assert.equal(parsedExtraWait.waitingOnBoard, true)
+    assert.equal(parsedExtraWait.hasActiveNonWaitTool, undefined)
+
+    // 6. Anti-fake-sleep contract preserved: same-batch PLANNER_RESPONSE [run_command, ExecuteExtraTool(swarm_wait)]
+    //    MUST still stay working + hasActiveNonWaitTool=true + waitingOnBoard=false!
+    const concurrentBatchWithExtraWait = `${[
+      JSON.stringify({
+        step_index: 0,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [
+          { name: 'run_command', args: { CommandLine: 'python3 train.py' } },
+          { name: 'ExecuteExtraTool', arguments: { params: { since: 1 }, tool_name: 'mcp__openclaude-memory__swarm_wait' } },
+        ],
+      }),
+      JSON.stringify({ step_index: 1, type: 'GENERIC', status: 'DONE', content: 'Waiting...' }),
+    ].join('\n')}\n`
+    const parsedConcurrent = parseMemberTranscriptTail(concurrentBatchWithExtraWait)
+    assert.equal(parsedConcurrent.status, 'working', 'same-batch concurrent run_command + swarm_wait must stay working')
+    assert.equal(parsedConcurrent.hasActiveNonWaitTool, true)
+    assert.equal(parsedConcurrent.waitingOnBoard, false)
+  } finally {
+    await rm(brainDir, { recursive: true, force: true })
+  }
+})
+
+test('OCV5-1033: isSwarmActivatingToolCall ignores read-only swarm queries across native, MCP, and ExecuteExtraTool calls', () => {
+  // Read-only inspections must never activate a dormant SwarmBoard
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: 'status' }), false)
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: ' STATUS ' }), false)
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: 'models' }), false)
+  assert.equal(isSwarmActivatingToolCall('swarm', {}), false)
+  assert.equal(isSwarmActivatingToolCall('swarm', undefined), false)
+  assert.equal(isSwarmActivatingToolCall('read_board', { since: 0 }), false)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm', { action: 'status' }), false)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm', { action: 'models' }), false)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm', { action: 'channel' }), false)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm', { action: 'channel', op: 'list' }), false)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__read_board', { since: 0 }), false)
+  assert.equal(isSwarmActivatingToolCall('swarm', JSON.stringify({ action: 'status' })), false)
+  assert.equal(
+    isSwarmActivatingToolCall('ExecuteExtraTool', {
+      tool_name: 'mcp__openclaude-memory__swarm',
+      arguments: { action: 'status' },
+    }),
+    false,
+  )
+  assert.equal(isSwarmActivatingToolCall('Bash', { command: 'ls' }), false)
+
+  // Mutating / active coordination calls must activate
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: 'add', name: 'scout', brief: 'check' }), true)
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: 'title', title: 'New Task' }), true)
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: 'model', name: 'scout', model: 'm' }), true)
+  assert.equal(isSwarmActivatingToolCall('swarm', { action: 'kill', name: 'scout' }), true)
+  assert.equal(isSwarmActivatingToolCall('post_message', { text: '@scout go' }), true)
+  assert.equal(isSwarmActivatingToolCall('swarm_wait', { since: 1 }), true)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm', { action: 'add', name: 'w' }), true)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm', { action: 'channel', op: 'create', channel: 'ui' }), true)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__post_message', { text: 'hi' }), true)
+  assert.equal(isSwarmActivatingToolCall('mcp__openclaude-memory__swarm_wait', { since: 2 }), true)
+  assert.equal(isSwarmActivatingToolCall('swarm', JSON.stringify({ action: 'title', title: 'JSON string args' })), true)
+  assert.equal(
+    isSwarmActivatingToolCall('ExecuteExtraTool', {
+      tool_name: 'mcp__openclaude-memory__swarm',
+      arguments: { action: 'add', name: 'w', brief: 'go' },
+    }),
+    true,
+  )
+})
+
+test('OCV5-1033: dormant all-killed historical SwarmBoard is not resurrected by read-only stream steps or unchanged activateTurnSwarm, but activates on real new swarm writes', async () => {
+  const brainDir = await mkdtemp(path.join(tmpdir(), 'oc-swarm-ocv5-1033-'))
+  try {
+    const swarmDir = path.join(brainDir, COORD_CONV, '.system_generated', 'swarm')
+    await mkdir(swarmDir, { recursive: true })
+    const oldMembers = {
+      title: 'MATLAB V5 瘦身重构与 30/30 封版',
+      members: {
+        coordinator: { conversation_id: COORD_CONV, role: 'coordinator', model: 'MODEL_PLACEHOLDER_M1' },
+        'matlab-1': { conversation_id: WORKER_CONV, role: 'worker', phase: 'KILLED', killed: true },
+        'matlab-2': { conversation_id: VERIFIER_CONV, role: 'worker', phase: 'KILLED', killed: true },
+      },
+    }
+    await writeFile(path.join(swarmDir, 'members.json'), JSON.stringify(oldMembers), 'utf8')
+    await writeFile(
+      path.join(swarmDir, 'board.jsonl'),
+      `${JSON.stringify({ seq: 1, agent: 'coordinator', text: '[done] MATLAB 封版完成', time: '2026-12-04T09:36:00Z' })}\n`,
+      'utf8',
+    )
+
+    // Part A: Watcher-level guard — activateTurnSwarm() on dormant all-killed baseline
+    // without disk mutation must NOT emit or mark turnActive.
+    const emittedWatcher: SwarmSnapshot[] = []
+    const watcher = new AntigravitySwarmWatcher({
+      brainDir,
+      conversationId: COORD_CONV,
+      pollMs: 60_000,
+      seedBaselineOnStart: true,
+      onSnapshot: (snap) => emittedWatcher.push(snap),
+    })
+    watcher.start()
+    watcher.activateTurnSwarm()
+    assert.equal(emittedWatcher.length, 0, 'all-killed historical board must not be resurrected without disk change')
+    assert.equal(watcher.hasTurnActivity(), false)
+    assert.equal(watcher.stopAndReadFinal('completed'), null)
+
+    // Part B: Real streamProtocol path — resumed turn invokes read-only swarm(status),
+    // swarm(models), and read_board. Must emit zero swarm snapshots and persist nothing.
+    const emittedStream: SwarmSnapshot[] = []
+    const streamWatcher = new AntigravitySwarmWatcher({
+      brainDir,
+      conversationId: COORD_CONV,
+      pollMs: 60_000,
+      seedBaselineOnStart: true,
+      onSnapshot: (snap) => emittedStream.push(snap),
+    })
+    streamWatcher.start()
+    const makeCtx = (w: AntigravitySwarmWatcher): TurnContext =>
+      ({
+        terminal: false,
+        abandoned: false,
+        stdoutEvents: 0,
+        stepEvents: 0,
+        conversationId: COORD_CONV,
+        requestedConversationId: COORD_CONV,
+        resumedLaunch: true,
+        nativeBinding: { baseline: 10 },
+        firstOwnStepIndex: null,
+        lastWasText: false,
+        sawOutput: false,
+        trailingErrorStep: false,
+        trailingErrorDetail: null,
+        tools: new Map(),
+        toolStartedAt: new Map(),
+        pendingToolIds: new Set(),
+        boundedFileToolStartedAt: new Map(),
+        swarmWatcher: w,
+        params: {
+          onEvent: () => {},
+          toolUseIdToName: new Map(),
+        },
+        timing: { once: () => {} },
+      }) as unknown as TurnContext
+    const host = {
+      sessionKey: 'agent:main:webchat:dm:ocv5-1033-test',
+      ensureSwarmWatcher: () => {},
+      emitAdapterEvent: () => {},
+    } as unknown as AntigravityStreamHost
+
+    const ctx = makeCtx(streamWatcher)
+    handleAntigravityLine(
+      ctx,
+      JSON.stringify({
+        event: 'step_update',
+        step_update: { conversation_id: COORD_CONV, step_index: 11, step_type: 'user_input', state: 'DONE' },
+      }),
+      host,
+    )
+    for (const [idx, toolInfo] of [
+      [12, { name: 'swarm', parameters: { action: 'status' }, output: 'matlab-1: killed\nmatlab-2: killed' }],
+      [13, { name: 'swarm', parameters: { action: 'models' }, output: 'gemini-4-neon-high' }],
+      [14, { name: 'read_board', parameters: { since: 0 }, output: '#1 [done]' }],
+    ] as const) {
+      handleAntigravityLine(
+        ctx,
+        JSON.stringify({
+          event: 'step_update',
+          step_update: { conversation_id: COORD_CONV, step_index: idx, step_type: 'tool', state: 'ACTIVE', tool_info: { name: toolInfo.name, parameters: toolInfo.parameters } },
+        }),
+        host,
+      )
+      handleAntigravityLine(
+        ctx,
+        JSON.stringify({
+          event: 'step_update',
+          step_update: { conversation_id: COORD_CONV, step_index: idx, step_type: 'tool', state: 'DONE', tool_info: toolInfo },
+        }),
+        host,
+      )
+    }
+    assert.equal(emittedStream.length, 0, 'read-only swarm calls in resumed turn must never emit stale SwarmBoard')
+    assert.equal(streamWatcher.hasTurnActivity(), false)
+    assert.equal(streamWatcher.stopAndReadFinal('completed'), null)
+
+    // Part C: Same resumed turn now actually starts a NEW swarm via swarm(title) + disk write.
+    // On ACTIVE (before disk write), stale MATLAB board must NOT flash; on DONE (after disk write),
+    // the new PPT board emits cleanly.
+    const emittedNew: SwarmSnapshot[] = []
+    const newWatcher = new AntigravitySwarmWatcher({
+      brainDir,
+      conversationId: COORD_CONV,
+      pollMs: 60_000,
+      seedBaselineOnStart: true,
+      onSnapshot: (snap) => emittedNew.push(snap),
+    })
+    newWatcher.start()
+    const ctx2 = makeCtx(newWatcher)
+    handleAntigravityLine(
+      ctx2,
+      JSON.stringify({
+        event: 'step_update',
+        step_update: { conversation_id: COORD_CONV, step_index: 11, step_type: 'user_input', state: 'DONE' },
+      }),
+      host,
+    )
+    handleAntigravityLine(
+      ctx2,
+      JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          conversation_id: COORD_CONV,
+          step_index: 12,
+          step_type: 'tool',
+          state: 'ACTIVE',
+          tool_info: { name: 'swarm', parameters: { action: 'title', title: 'PPT 终稿润色' } },
+        },
+      }),
+      host,
+    )
+    assert.equal(emittedNew.length, 0, 'stale all-killed MATLAB board must not flash before disk update lands')
+
+    await writeFile(
+      path.join(swarmDir, 'members.json'),
+      JSON.stringify({ ...oldMembers, title: 'PPT 终稿润色' }),
+      'utf8',
+    )
+    handleAntigravityLine(
+      ctx2,
+      JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          conversation_id: COORD_CONV,
+          step_index: 12,
+          step_type: 'tool',
+          state: 'DONE',
+          tool_info: { name: 'swarm', parameters: { action: 'title', title: 'PPT 终稿润色' }, output: 'ok' },
+        },
+      }),
+      host,
+    )
+    assert.equal(emittedNew.length, 1, 'real swarm title update must emit the fresh board immediately')
+    assert.equal(emittedNew[0]!.title, 'PPT 终稿润色')
+    assert.equal(newWatcher.hasTurnActivity(), true)
+    const finalNew = newWatcher.stopAndReadFinal('completed')
+    assert.ok(finalNew)
+    assert.equal(finalNew.title, 'PPT 终稿润色')
+  } finally {
+    await rm(brainDir, { recursive: true, force: true })
+  }
+})
+

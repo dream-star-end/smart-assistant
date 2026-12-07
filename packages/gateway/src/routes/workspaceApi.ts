@@ -15,11 +15,12 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
-import { type AgentsConfig, paths } from '@openclaude/storage'
-import { filterUserVisibleByAgentField } from '../agentVisibility.js'
+import { type AgentsConfig, type TaskStore, paths } from '@openclaude/storage'
+import { filterUserVisibleByAgentField, isHiddenSystemAgentId } from '../agentVisibility.js'
+import type { GatewayDeps } from '../gatewayTypes.js'
+import type { Logger } from '../logger.js'
 import { handleTaskboardApi, resolveTaskboardActor, type TaskboardHttpContext } from '../taskboard/http.js'
-import type { WebhookRouter } from '../webhooks.js'
-import type { Gateway, GatewayDeps } from '../server.js'
+import { type WebhookRouter, redactWebhookSecret } from '../webhooks.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
 
 export interface WorkspaceApiRoutesIo {
@@ -28,7 +29,9 @@ export interface WorkspaceApiRoutesIo {
   _getAgentsConfigUserView(): Promise<AgentsConfig>
   _handleTaskItem(req: IncomingMessage, res: ServerResponse, taskId: string): Promise<void>
   _handleTasksApi(req: IncomingMessage, res: ServerResponse): Promise<void>
+  _handleWebhooksApi(req: IncomingMessage, res: ServerResponse): Promise<void>
   _handleWebhook(req: IncomingMessage, res: ServerResponse, whId: string): Promise<void>
+  _handleWebhookTest(req: IncomingMessage, res: ServerResponse, whId: string): Promise<void>
   _handleWechat(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void>
   checkBridgeBypass(req: IncomingMessage, url: URL): boolean
   getUserId(req: IncomingMessage): string
@@ -36,19 +39,21 @@ export interface WorkspaceApiRoutesIo {
   handleCronApi(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleCronChannels(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleCronItem(req: IncomingMessage, res: ServerResponse, id: string): Promise<void>
+  handleCronRun(req: IncomingMessage, res: ServerResponse, id: string): Promise<void>
+  handleCronRuns(req: IncomingMessage, res: ServerResponse, id: string): Promise<void>
   handleMediaGet(req: IncomingMessage, res: ServerResponse, rawFilename: string): Promise<void>
   handleOAuthCallback(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleOAuthStart(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleSearch(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void>
   handleUpload(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleChunkedUpload(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void>
-  readBody: Gateway['readBody']
+  readBody(req: IncomingMessage, maxBytes?: number): Promise<string>
   sendInternalError(res: ServerResponse, err: unknown): void
   sendJson(res: ServerResponse, code: number, body: unknown): void
   verifyCommercialJwt(token: string): { sub: string; role: 'user' | 'admin'; exp: number } | null
-  readonly _taskStore: Gateway['_taskStore']
+  readonly _taskStore: TaskStore
   readonly deps: GatewayDeps
-  readonly log: Gateway['log']
+  readonly log: Logger
   readonly webhookRouter: WebhookRouter | null
 }
 
@@ -170,6 +175,22 @@ export const WORKSPACE_API_ROUTES: readonly HttpRoute<WorkspaceApiRoutesIo>[] = 
       return true
     },
   ),
+  regexRoute(
+    '/api/cron/:1/run',
+    (_req, url) => url.pathname.match(/^\/api\/cron\/([a-zA-Z0-9_-]+)\/run$/),
+    (io, req, res, _url, cronRunMatch) => {
+      io.handleCronRun(req, res, cronRunMatch[1]).catch((err) => io.sendInternalError(res, err))
+      return true
+    },
+  ),
+  regexRoute(
+    '/api/cron/:1/runs',
+    (_req, url) => url.pathname.match(/^\/api\/cron\/([a-zA-Z0-9_-]+)\/runs$/),
+    (io, req, res, _url, cronRunsMatch) => {
+      io.handleCronRuns(req, res, cronRunsMatch[1]).catch((err) => io.sendInternalError(res, err))
+      return true
+    },
+  ),
   // ── Taskboard REST API (`/api/board/*`) ──
   // 分发形态必须写在本文件的 url.pathname === / match 上,containerRouteInventory
   // 靠扫描这三种字面量收路由;藏进 helper 会让 allowlist 闭包测试变死规则。
@@ -273,7 +294,44 @@ export const WORKSPACE_API_ROUTES: readonly HttpRoute<WorkspaceApiRoutesIo>[] = 
     (req, url) => url.pathname === '/api/webhooks' && req.method === 'GET',
     (io, _req, res, _url) => {
       const list = filterUserVisibleByAgentField(io.webhookRouter?.list() ?? [])
-      io.sendJson(res, 200, { webhooks: list })
+      io.sendJson(res, 200, { webhooks: list.map(redactWebhookSecret) })
+      return true
+    },
+  ),
+  predicateRoute(
+    'POST /api/webhooks',
+    (req, url) => url.pathname === '/api/webhooks' && req.method === 'POST',
+    (io, req, res, _url) => {
+      io._handleWebhooksApi(req, res).catch((err) => io.sendInternalError(res, err))
+      return true
+    },
+  ),
+  regexRoute(
+    '/api/webhooks/:1/test',
+    (_req, url) => url.pathname.match(/^\/api\/webhooks\/([a-zA-Z0-9_-]+)\/test$/),
+    (io, req, res, _url, webhookTestMatch) => {
+      io._handleWebhookTest(req, res, webhookTestMatch[1]).catch((err) =>
+        io.sendInternalError(res, err),
+      )
+      return true
+    },
+  ),
+  regexRoute(
+    'GET /api/webhooks/:1/logs',
+    (req, url) =>
+      req.method === 'GET' ? url.pathname.match(/^\/api\/webhooks\/([a-zA-Z0-9_-]+)\/logs$/) : null,
+    (io, _req, res, _url, webhookLogsMatch) => {
+      if (!io.webhookRouter) {
+        io.sendJson(res, 503, { error: 'webhooks not initialized' })
+        return true
+      }
+      const whId = webhookLogsMatch[1]
+      const existing = io.webhookRouter.get(whId)
+      if (!existing || isHiddenSystemAgentId(existing.agent)) {
+        io.sendJson(res, 404, { error: 'webhook not found' })
+        return true
+      }
+      io.sendJson(res, 200, { ok: true, webhookId: whId, logs: io.webhookRouter.getLogs(whId) })
       return true
     },
   ),

@@ -32,7 +32,7 @@ const PinnedHudStackLazy = createRetryableLazy(() =>
   import("./components/chat/PinnedHudStack").then((m) => ({ default: m.PinnedHudStack })),
 );
 const AppDialogsLazy = createRetryableLazy(() =>
-  import("./components/AppDialogs").then((m) => ({ default: m.AppDialogs })),
+  import("./components/AppDialogs").then((m) => ({ default: m.AppDialogsAdapter })),
 );
 export function RepoStatusBanner(props: ComponentProps<typeof RepoStatusBannerLazy>) {
   return <LazyBoundary fallback={null}><RepoStatusBannerLazy {...props} /></LazyBoundary>;
@@ -72,6 +72,43 @@ export const TaskboardView = createRetryableLazy(() =>
 );
 export const SitesWorkspaceView = createRetryableLazy(() =>
   import("./components/sites/SitesWorkspaceView").then((m) => ({ default: m.SitesWorkspaceView })),
+);
+export const LibraryWorkspaceView = createRetryableLazy(() =>
+  import("./components/library/LibraryWorkspaceView").then((m) => ({
+    default: m.LibraryWorkspaceView,
+  })),
+);
+export const ExpertsWorkspaceView = createRetryableLazy(() =>
+  import("./components/manage/ExpertsWorkspaceView").then((m) => ({
+    default: m.ExpertsWorkspaceView,
+  })),
+);
+export const SkillsWorkspaceView = createRetryableLazy(() =>
+  import("./components/manage/SkillsWorkspaceView").then((m) => ({
+    default: m.SkillsWorkspaceView,
+  })),
+);
+export const PluginsWorkspaceView = createRetryableLazy(() =>
+  Promise.all([
+    import("./components/manage/PluginsWorkspaceView"),
+    import("./components/settings/ConnectorsTab"),
+  ]).then(([ws, conn]) => ({
+    default: function BoundPluginsWorkspaceView(
+      props: Omit<ComponentProps<typeof ws.PluginsWorkspaceView>, "ConnectorsComponent">,
+    ) {
+      return <ws.PluginsWorkspaceView {...props} ConnectorsComponent={conn.ConnectorsTab} />;
+    },
+  })),
+);
+export const AutomationsWorkspaceView = createRetryableLazy(() =>
+  import("./components/manage/AutomationsWorkspaceView").then((m) => ({
+    default: m.AutomationsWorkspaceView,
+  })),
+);
+export const MemoryWorkspaceView = createRetryableLazy(() =>
+  import("./components/manage/MemoryWorkspaceView").then((m) => ({
+    default: m.MemoryWorkspaceView,
+  })),
 );
 // 2026-09-17 首屏体量门(first-screen-budget)超限修复:下列对话框/编辑器都是「点开才需要」的
 // 覆盖层,此前静态 import 把它们(连同 ImageViewer 三模式、ProjectAssetsPanel 等)钉在入口静态
@@ -116,10 +153,7 @@ export function prefetchLazyCentersOnIdle(): () => void {
     fired = true;
     // 省流量模式 / 2G 下不在后台下完全部中心(shell 审计 S-16);API 缺席的浏览器照常预取。
     if (!shouldPrefetchCenters(readNetworkInformation())) return;
-    void import("./components/AgentPicker").catch(() => {});
     void import("./components/SettingsCenter").catch(() => {});
-    void import("./components/ManageCenter").catch(() => {});
-    void import("./components/MarketplaceCenter").catch(() => {});
     void import("./components/OrgCenter").catch(() => {});
     void import("./components/TutorialCenter").catch(() => {});
     void import("./components/MediaTaskCenter").catch(() => {});
@@ -131,6 +165,10 @@ export function prefetchLazyCentersOnIdle(): () => void {
       .then((m) => m.preloadModelSelectorPanel())
       .catch(() => {});
     void import("./components/sites/SitesWorkspaceView").catch(() => {});
+    void import("./components/library/LibraryWorkspaceView").catch(() => {});
+    void import("./components/manage/ExpertsWorkspaceView").catch(() => {});
+    void import("./components/manage/SkillsWorkspaceView").catch(() => {});
+    void import("./components/manage/PluginsWorkspaceView").catch(() => {});
     if (TASKBOARD_ENABLED) {
       void import("./components/taskboard/TaskboardView").catch(() => {});
     }

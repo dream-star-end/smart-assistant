@@ -2,7 +2,6 @@
 // Anthropic 兼容上游(不占 OAuth 账号池)的 provider 的单一权威声明。
 //
 // 当前成员：DeepSeek、MiniMax、火山方舟 Ark(glm-5.2/5.1 兼容存量)、
-// 智谱国际版 Z.AI Coding Plan(glm-5.3-zai 平台 alias,执行面将退役)、
 // 超算互联网 Token Plan scnet(glm-5.3 / glm-5.3-flash)、
 // OpenCode Go(Zen 网关 Go 档,DeepSeek V4 Flash 平台 alias + Qwen3.7 兼容存量)、
 // Ark Agent Plan Kimi(kimi-k2.7-code,与 minimax 同订阅同 key,2026-07-06)。
@@ -24,7 +23,6 @@ export type StaticProviderId =
   | 'deepseek'
   | 'minimax'
   | 'ark'
-  | 'zai'
   | 'scnet'
   | 'opencodego'
   | 'kimi'
@@ -255,22 +253,37 @@ const MINIMAX: StaticKeyProviderSpec = {
   // 超时),而 MiniMax 官方 Anthropic 端点同一张图 4.9s 且描述准确(input_tokens=1284 真识图)。
   // 官方 /anthropic/v1/messages 本就 Anthropic 兼容(2026-06-17 实测接受 image block),格式无需转换;
   // key 改回 MINIMAX_TOKEN_PLAN_KEY(见 staticProviderMeta)。api.minimaxi.com 新加坡端点必须直连。
+  // 2026-12-04:接入 MiniMax-M4(1M 上下文、原生多模态、恒思考且支持 5 档 output_config.effort)。
   upstreamEndpoint: 'https://api.minimaxi.com/anthropic/v1/messages',
   matchesRoute(modelId) {
-    return modelId.toLowerCase() === 'minimax-m3'
+    const m = modelId.toLowerCase()
+    return m === 'minimax-m4' || m === 'minimax-m3'
   },
-  inboundModelIds: ['MiniMax-M3'],
+  inboundModelIds: ['MiniMax-M4', 'MiniMax-M3'],
   canonicalizeForPricing(modelId) {
-    return modelId.toLowerCase() === 'minimax-m3' ? 'MiniMax-M3' : null
+    const m = modelId.toLowerCase()
+    if (m === 'minimax-m4') return 'MiniMax-M4'
+    if (m === 'minimax-m3') return 'MiniMax-M3'
+    return null
   },
   stripHeaders: ['anthropic-beta'],
-  // **保留 thinking**(2026-06-16):MiniMax-M3 是思考模型,直连验证其 Anthropic 兼容端点接受
+  // **保留 thinking**(2026-06-16):MiniMax-M3/M4 是思考模型,直连验证其 Anthropic 兼容端点接受
   // thinking:{type:enabled,budget_tokens} 并返回带 signature 的 thinking block(同 ark/glm-5.1)。
-  // CCB modelSupportsThinking(MiniMax-M3)=true 会发 thinking,故不能 strip。其余 firstParty-only 字段仍 strip。
+  // CCB modelSupportsThinking(MiniMax-M3/M4)=true 会发 thinking,故不能 strip。其余 firstParty-only 字段仍 strip。
+  // MiniMax-M4 通过 modelOutputConfigEfforts 单独放行 5 档 effort,不影响 M3 的整体 strip。
   stripBodyFields: ['output_config', 'context_management', 'service_tier'],
-  maxInputTokens: 512_000,
-  // MiniMax-M3 原生多模态(2026-06-17 直连验证其 Anthropic 端点接受 base64 image block 并准确识图)。
-  // → master 不 strip 它的图;它也作为 understand_image 工具给纯文本模型识图的 backend。
+  // 2026-12-04 直连探针:MiniMax-M4 接受 output_config.effort 全部 5 档且思考深度单调递增。
+  modelOutputConfigEfforts: {
+    'minimax-m4': ['low', 'medium', 'high', 'xhigh', 'max'],
+  },
+  // 2026-12-04 直连探针:MiniMax-M4 对 thinking:{type:'disabled'} 返回 400 (2013 requires adaptive thinking),
+  // 故按模型精确剥离 disabled thinking;保留 M3 历史行为不变。
+  stripDisabledThinkingModels: ['minimax-m4'],
+  // provider 机制上限取较大的 MiniMax-M4 1,000,000;MiniMax-M3 的 512,000 由 CCB per-model 表与
+  // signed catalog descriptor 收紧。
+  maxInputTokens: 1_000_000,
+  // MiniMax-M3/M4 均原生多模态(2026-06-17 M3 / 2026-12-04 M4 红蓝图直连实测准确识图)。
+  // → master 不 strip 它的图;understand_image 视觉工具不对它启用。
   supportsVision: true,
 }
 
@@ -297,33 +310,6 @@ const ARK: StaticKeyProviderSpec = {
   allowedOutputConfigEfforts: ['high', 'max'],
   // glm-5.2/5.3 机制窗口 1M；glm-5.1 的 200K 由 CCB per-model authority 收紧。
   maxInputTokens: 1_000_000,
-}
-
-const ZAI_CODING_PLAN: StaticKeyProviderSpec = {
-  id: 'zai',
-  // 智谱国际版 Z.AI GLM Coding Plan Anthropic 兼容端点。2026-08-15 从生产网络实测
-  // glm-5.3 normal/SSE/high|max effort/tool_use+tool_result 全通，usage 数字完整。
-  // 平台使用独立 canonical alias，不能覆盖已由火山 Ark 服务的 glm-5.3。
-  upstreamEndpoint: 'https://api.z.ai/api/anthropic/v1/messages',
-  matchesRoute(modelId) {
-    return modelId.toLowerCase() === 'glm-5.3-zai'
-  },
-  inboundModelIds: ['glm-5.3-zai'],
-  canonicalizeForPricing(modelId) {
-    return modelId.toLowerCase() === 'glm-5.3-zai' ? 'glm-5.3-zai' : null
-  },
-  upstreamModelForRequest(modelId) {
-    return modelId.toLowerCase() === 'glm-5.3-zai' ? 'glm-5.3' : modelId
-  },
-  stripHeaders: ['anthropic-beta'],
-  // Z.AI 接受 enabled+budget、disabled 与 output_config.effort；只保留产品开放的
-  // high/max，first-party-only context/service 字段在边界剥离。
-  stripBodyFields: ['context_management', 'service_tier'],
-  allowedOutputConfigEfforts: ['high', 'max'],
-  maxInputTokens: 1_000_000,
-  // 官方 Cline 配置要求关闭图片；红/蓝对照探针把红图也回答为蓝，证明兼容端点没有
-  // 可靠消费图像内容。按纯文本接入并由 understand_image 工具兜底。
-  supportsVision: false,
 }
 
 const SCNET_TOKEN_PLAN: StaticKeyProviderSpec = {
@@ -584,7 +570,6 @@ export const STATIC_KEY_PROVIDERS: readonly StaticKeyProviderSpec[] = [
   DEEPSEEK,
   MINIMAX,
   ARK,
-  ZAI_CODING_PLAN,
   SCNET_TOKEN_PLAN,
   OPENCODE_GO,
   ARK_PLAN_KIMI,
@@ -597,7 +582,6 @@ const BY_ID: Record<StaticProviderId, StaticKeyProviderSpec> = {
   deepseek: DEEPSEEK,
   minimax: MINIMAX,
   ark: ARK,
-  zai: ZAI_CODING_PLAN,
   scnet: SCNET_TOKEN_PLAN,
   opencodego: OPENCODE_GO,
   kimi: ARK_PLAN_KIMI,

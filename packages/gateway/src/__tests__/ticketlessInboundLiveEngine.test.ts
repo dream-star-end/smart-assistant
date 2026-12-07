@@ -14,7 +14,7 @@ import { afterEach, describe, test } from 'node:test'
 import type { AgentDef, OpenClaudeConfig } from '@openclaude/storage'
 
 import '../engine/ccbAdapter.js'
-import '../engine/cursorAdapter.js'
+import '../engine/codexAdapter.js'
 import {
   type LocalCatalogView,
   ModelCatalogClient,
@@ -33,9 +33,6 @@ import {
   resolveLocalExecutionIfEnforced,
 } from '../server.js'
 import { SessionManager } from '../sessionManager.js'
-import { installFakeCursorWrapper } from './helpers/fakeCursorWrapper.js'
-
-installFakeCursorWrapper()
 
 const MASTER_ENV = {
   OPENCLAUDE_V3_MASTER_BASE_URL: 'http://master.invalid:18791',
@@ -77,6 +74,7 @@ function catalogView(): LocalCatalogView {
   return view([
     row('cursor-auto', 'cursor'),
     row('cursor-grok-4.6-high', 'cursor'),
+    row('gpt-5.6-sol', 'codex'),
     row('glm-5.2', 'ccb'),
     row('deepseek-v4-pro', 'ccb'),
   ])
@@ -139,12 +137,13 @@ describe('无票 inbound + 存活 runner → 沿用会话 engine/model', () => {
       executionAuthority: {
         canonicalModel: 'cursor-grok-4.6-high',
         engine: 'cursor',
+        supportsVision: false,
         source: 'local_catalog',
       },
     })
   })
 
-  test('getOrCreate + local_catalog 权威:沿用会话不 teardown 现存 cursor runner', async () => {
+  test('getOrCreate + local_catalog 权威:沿用会话不 teardown 现存 codex runner', async () => {
     const prevAuth = process.env.OC_MODEL_AUTHORITY
     const prevExempt = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
     process.env.OC_MODEL_AUTHORITY = '1'
@@ -157,14 +156,14 @@ describe('无票 inbound + 存活 runner → 沿用会话 engine/model', () => {
         agent: { id: 'main', model: 'glm-5.2' } as AgentDef,
         channel: 'webchat',
         peerId: 'ticketless-keep',
-        model: 'cursor-auto',
+        model: 'gpt-5.6-sol',
         executionAuthority: {
-          canonicalModel: 'cursor-auto',
-          engine: 'cursor',
+          canonicalModel: 'gpt-5.6-sol',
+          engine: 'codex',
           source: 'local_catalog',
         },
       })
-      assert.equal(first.providerTag, 'cursor')
+      assert.equal(first.providerTag, 'codex')
       let shutdown = false
       const orig = first.runner.shutdown.bind(first.runner)
       first.runner.shutdown = async () => {
@@ -180,7 +179,7 @@ describe('无票 inbound + 存活 runner → 沿用会话 engine/model', () => {
         kind: 'turn',
         env: EXEMPT,
       })
-      assert.equal(d.engine, 'cursor')
+      assert.equal(d.engine, 'codex')
       const again = await sm.getOrCreate({
         sessionKey: key,
         agent: { id: 'main', model: 'glm-5.2' } as AgentDef,
@@ -188,8 +187,8 @@ describe('无票 inbound + 存活 runner → 沿用会话 engine/model', () => {
         peerId: 'ticketless-keep',
         ...localExecutionOverride(d),
       })
-      assert.equal(again, first, '无票 inbound 必须复用现存 cursor session')
-      assert.equal(again.providerTag, 'cursor')
+      assert.equal(again, first, '无票 inbound 必须复用现存 codex session')
+      assert.equal(again.providerTag, 'codex')
       assert.equal(shutdown, false, '不得 teardown 现存 runner')
     } finally {
       if (prevAuth === undefined) Reflect.deleteProperty(process.env, 'OC_MODEL_AUTHORITY')
@@ -246,10 +245,10 @@ describe('带 model 的 inbound → 行为不变', () => {
         agent: { id: 'main', model: 'glm-5.2' } as AgentDef,
         channel: 'webchat',
         peerId: 'ticketless-switch',
-        model: 'cursor-auto',
+        model: 'gpt-5.6-sol',
         executionAuthority: {
-          canonicalModel: 'cursor-auto',
-          engine: 'cursor',
+          canonicalModel: 'gpt-5.6-sol',
+          engine: 'codex',
           source: 'local_catalog',
         },
       })
@@ -434,10 +433,10 @@ describe('正在替换/关闭的 session 不得沿用', () => {
         agent: { id: 'main', model: 'glm-5.2' } as AgentDef,
         channel: 'webchat',
         peerId: 'ticketless-replacing',
-        model: 'cursor-auto',
+        model: 'gpt-5.6-sol',
         executionAuthority: {
-          canonicalModel: 'cursor-auto',
-          engine: 'cursor',
+          canonicalModel: 'gpt-5.6-sol',
+          engine: 'codex',
           source: 'local_catalog',
         },
       })

@@ -490,6 +490,7 @@ donor=''
 full_sha=${q('a'.repeat(40))}
 MASTER_GATE_DB_URL='fixture-private-database'
 MASTER_GATE_LOAD_SCALE=1
+V5_SELFHOST_FULL_GOVERNANCE_GATES=1
 WEB_DIST_REUSE_RECORD=.web-dist-reuse.json
 master_web_dist_key() { :; }
 ${badDonor ? `master_web_dist_key() { echo ${'a'.repeat(64)}; }

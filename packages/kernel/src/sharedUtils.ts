@@ -9,6 +9,7 @@
 
 const UTF8_ENCODER = new TextEncoder()
 const UTF8_DECODER = new TextDecoder('utf-8')
+const UTF8_DECODER_FATAL = new TextDecoder('utf-8', { fatal: true })
 
 const SHA256_INIT = new Uint32Array([
   0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -131,21 +132,42 @@ function toAbortError(reason: unknown): Error {
   return err
 }
 
-/** Promise-based delay supporting optional `AbortSignal` cancellation without timer leaks. */
-export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+export interface SleepOptions {
+  /** Optional cancellation signal. */
+  signal?: AbortSignal
+  /** Call `timer.unref()` when supported so background waits do not keep the event loop alive. */
+  unref?: boolean
+  /** When `true`, resolve instead of rejecting if `signal` aborts (default `false`). */
+  resolveOnAbort?: boolean
+}
+
+/** Promise-based delay supporting optional `AbortSignal`, `unref`, and `resolveOnAbort` without timer leaks. */
+export function sleep(ms: number, signalOrOptions?: AbortSignal | SleepOptions): Promise<void> {
+  const opts: SleepOptions =
+    signalOrOptions && 'aborted' in signalOrOptions
+      ? { signal: signalOrOptions }
+      : (signalOrOptions ?? {})
+  const { signal, unref = false, resolveOnAbort = false } = opts
   if (signal?.aborted) {
-    return Promise.reject(toAbortError(signal.reason))
+    return resolveOnAbort ? Promise.resolve() : Promise.reject(toAbortError(signal.reason))
   }
   const delay = Number.isFinite(ms) && ms > 0 ? ms : 0
   return new Promise<void>((resolve, reject) => {
     const onAbort = () => {
       clearTimeout(timer)
-      reject(toAbortError(signal?.reason))
+      if (resolveOnAbort) resolve()
+      else reject(toAbortError(signal?.reason))
     }
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort)
       resolve()
     }, delay)
+    if (unref && typeof timer === 'object' && timer !== null && 'unref' in timer) {
+      const maybeUnref = (timer as { unref?: unknown }).unref
+      if (typeof maybeUnref === 'function') {
+        maybeUnref.call(timer)
+      }
+    }
     signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
@@ -157,7 +179,7 @@ export interface AtomicWriteFileHandle {
 }
 
 export interface AtomicWriteFsDeps {
-  mkdir(path: string, options?: { recursive?: boolean }): Promise<unknown>
+  mkdir(path: string, options?: { recursive?: boolean; mode?: number }): Promise<unknown>
   open(path: string, flags: string, mode?: number): Promise<AtomicWriteFileHandle>
   rename(oldPath: string, newPath: string): Promise<void>
   unlink(path: string): Promise<void>
@@ -168,6 +190,10 @@ export interface AtomicWriteJsonOptions {
   indent?: number
   /** File mode applied to the temporary file before atomic rename (default `0o600`). */
   mode?: number
+  /** Whether to create missing parent directories before writing (default `true`). */
+  createDir?: boolean
+  /** Directory mode applied when creating missing parent directories (optional). */
+  dirMode?: number
   /** Whether to fsync the parent directory when supported by the OS/filesystem (default `true`). */
   syncDir?: boolean
   /** Optional injected filesystem promises implementation (defaults to Node `fs/promises`). */
@@ -209,7 +235,12 @@ export async function atomicWriteJson(
   }
   const fsDeps = options.fs ?? (await resolveDefaultFs())
   const dir = parentDirOf(filePath)
-  await fsDeps.mkdir(dir, { recursive: true })
+  if (options.createDir !== false) {
+    await fsDeps.mkdir(
+      dir,
+      options.dirMode !== undefined ? { recursive: true, mode: options.dirMode } : { recursive: true },
+    )
+  }
 
   const pid = typeof process !== 'undefined' && typeof process.pid === 'number' ? process.pid : 0
   const nonce = `${Date.now().toString(36)}-${(++writeSeq).toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -258,6 +289,16 @@ export async function atomicWriteJson(
   }
 }
 
+export interface ReadBoundedJsonOptions {
+  /**
+   * Value returned when the body is empty (or whitespace-only).
+   * When omitted, an empty body throws `SyntaxError('empty body')`.
+   */
+  emptyValue?: unknown
+  /** Reject invalid UTF-8 byte sequences instead of replacing with U+FFFD (default `false`). */
+  fatalUtf8?: boolean
+}
+
 /**
  * Read and parse a JSON body from an async byte/string stream (such as Node `http.IncomingMessage`),
  * enforcing a strict `maxBytes` ceiling before buffering unbounded payloads.
@@ -265,10 +306,12 @@ export async function atomicWriteJson(
 export async function readBoundedJson(
   req: AsyncIterable<Uint8Array | string>,
   maxBytes: number,
+  options?: ReadBoundedJsonOptions,
 ): Promise<unknown> {
   if (!Number.isFinite(maxBytes) || maxBytes < 1) {
     throw new RangeError(`maxBytes must be a positive finite number, got ${String(maxBytes)}`)
   }
+  const hasEmptyFallback = options !== undefined && 'emptyValue' in options
   const chunks: Uint8Array[] = []
   let total = 0
   for await (const chunk of req) {
@@ -285,6 +328,7 @@ export async function readBoundedJson(
     chunks.push(bytes)
   }
   if (total === 0) {
+    if (hasEmptyFallback) return options.emptyValue
     throw new SyntaxError('empty body')
   }
   const merged = new Uint8Array(total)
@@ -293,12 +337,17 @@ export async function readBoundedJson(
     merged.set(part, offset)
     offset += part.byteLength
   }
-  return JSON.parse(UTF8_DECODER.decode(merged))
+  const decoded = (options?.fatalUtf8 ? UTF8_DECODER_FATAL : UTF8_DECODER).decode(merged)
+  if (hasEmptyFallback && decoded.trim().length === 0) {
+    return options.emptyValue
+  }
+  return JSON.parse(decoded)
 }
 
 /** Structural contract satisfied by Node's `http.ServerResponse` without importing `node:http`. */
 export interface JsonResponseLike {
   readonly headersSent?: boolean
+  readonly destroyed?: boolean
   statusCode?: number
   setHeader?(name: string, value: string | number): unknown
   writeHead?(statusCode: number, headers?: Record<string, string | number>): unknown
@@ -307,29 +356,33 @@ export interface JsonResponseLike {
 
 /**
  * Write a UTF-8 JSON response with status code and optional extra headers.
- * Safely no-ops if `res.headersSent` is already `true`.
+ * Safely no-ops if `res.headersSent` or `res.destroyed` is already `true`.
  */
 export function sendJson(
   res: JsonResponseLike,
   status: number,
   body: unknown,
-  extraHeaders?: Readonly<Record<string, string>>,
+  extraHeaders?: Readonly<Record<string, string | number>>,
 ): void {
-  if (res.headersSent) return
+  if (res.headersSent || res.destroyed) return
   const payload = JSON.stringify(body) ?? 'null'
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json; charset=utf-8',
-    ...(extraHeaders ?? {}),
-  }
+  const hasCustomContentType =
+    extraHeaders !== undefined &&
+    Object.keys(extraHeaders).some((k) => k.toLowerCase() === 'content-type')
+  const headers: Record<string, string | number> = hasCustomContentType
+    ? { ...(extraHeaders ?? {}) }
+    : {
+        'Content-Type': 'application/json; charset=utf-8',
+        ...(extraHeaders ?? {}),
+      }
+  res.statusCode = status
   if (typeof res.setHeader === 'function') {
-    res.statusCode = status
     for (const [k, v] of Object.entries(headers)) {
       res.setHeader(k, v)
     }
-  } else if (typeof res.writeHead === 'function') {
+  }
+  if (typeof res.writeHead === 'function') {
     res.writeHead(status, headers)
-  } else {
-    res.statusCode = status
   }
   res.end(payload)
 }

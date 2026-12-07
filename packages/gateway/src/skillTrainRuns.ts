@@ -16,7 +16,7 @@ import { MAX_SESSION_EXCERPTS, SESSION_EXCERPT_MAX_CHARS, buildSessionExcerpt, b
 import { SKILL_TRAIN_DEFAULT_MODEL } from './skillTrain.js'
 import { postInboxMessage } from './v3InboxPost.js'
 import { buildSkillTrainCompleteNotice } from './ocSkillLocalRelay.js'
-import type { Gateway } from './server.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface SkillTrainRunsHost {
   _getAgentsConfig: Gateway['_getAgentsConfig']

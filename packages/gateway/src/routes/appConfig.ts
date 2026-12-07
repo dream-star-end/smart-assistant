@@ -13,7 +13,7 @@
  */
 import { readServerFeatures } from '@openclaude/protocol'
 import type { ServerResponse } from 'node:http'
-import type { GatewayDeps } from '../server.js'
+import type { GatewayDeps } from '../gatewayTypes.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
 
 export interface AppConfigRoutesIo {

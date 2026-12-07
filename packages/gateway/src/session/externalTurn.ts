@@ -42,7 +42,11 @@ export interface ExternalTurnDeps {
     fence: PromptQueueExecutionFence | undefined,
   ) => boolean
   beginClientTurn: (session: AgentSession) => void
-  endClientTurn: (session: AgentSession, outcome: 'completed' | 'errored') => void
+  endClientTurn: (
+    session: AgentSession,
+    outcome: 'completed' | 'errored',
+    clientMessageId?: string,
+  ) => void
   hasQueueExecutionSession: (session: AgentSession) => boolean
   hasQueueExecutionKey: (sessionKey: string) => boolean
   hasDispatchFenceKey: (sessionKey: string) => boolean
@@ -200,7 +204,7 @@ export async function beginExternalTurnFlow(
         (deps.hasDispatchFenceKey(session.sessionKey) && !ownsDispatchFence),
     )
   } catch (err) {
-    deps.endClientTurn(session, 'errored')
+    deps.endClientTurn(session, 'errored', opts?.clientMessageId)
     throw err
   }
   if (queueTurn) deps.addQueueExecution(session)
@@ -211,7 +215,7 @@ export async function beginExternalTurnFlow(
   try {
     await prev
   } catch (err) {
-    deps.endClientTurn(session, 'errored')
+    deps.endClientTurn(session, 'errored', opts?.clientMessageId)
     if (queueTurn) deps.deleteQueueExecution(session)
     release()
     throw err
@@ -230,7 +234,7 @@ export async function beginExternalTurnFlow(
       }
       session._currentTurnKey = undefined
       session._currentTurnIndex = undefined
-      deps.endClientTurn(session, outcome)
+      deps.endClientTurn(session, outcome, opts?.clientMessageId)
       if (queueTurn) deps.deleteQueueExecution(session)
       release()
     },

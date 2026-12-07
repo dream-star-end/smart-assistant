@@ -51,6 +51,8 @@ ticket   list [--project-id ID] [--status S] [--type T] [--priority P] [--assign
          block <idOrIdent> --expected-version N --reason TEXT [--evidence LINK]
          done <idOrIdent> --expected-version N --reason TEXT --evidence LINK
               agent 关单必须给理由与证据链接(PR、提交、日志路径等),写入审计;重开只能由人
+         cancel <idOrIdent> --expected-version N --reason TEXT --evidence LINK [--owner agent:<id>]
+              个人版 agent 取消单据必须给理由与证据链接,写入 cancel_audit 审计;商业版拒绝 403,重开只能由人
          comment <idOrIdent> --body MD [--run-id ID]
 relation add <fromIdOrIdent> --to <toIdOrIdent> --kind parent|blocks|related
          remove <relationId>
@@ -401,6 +403,19 @@ function planTicket(
       if (owner) body.owner = owner
       return request('POST', `/tickets/${encodeSeg(id)}/done`, { body })
     }
+    case 'cancel': {
+      const id = positional[0]
+      const ver = requireIntFlag(flags, 'expected-version')
+      const reason = optionalFlag(flags, 'reason')
+      const evidence = optionalFlag(flags, 'evidence')
+      if (!id || !ver.ok || !reason || !evidence) {
+        return usage('ticket cancel <idOrIdent> --expected-version N --reason TEXT --evidence LINK')
+      }
+      const body: Record<string, unknown> = { expectedVersion: ver.value, reason, evidence }
+      const owner = optionalFlag(flags, 'owner') ?? ambientAgentOwner(env)
+      if (owner) body.owner = owner
+      return request('POST', `/tickets/${encodeSeg(id)}/cancel`, { body })
+    }
     case 'comment': {
       const id = positional[0]
       const bodyText = optionalFlag(flags, 'body')
@@ -413,7 +428,7 @@ function planTicket(
       return request('POST', `/tickets/${encodeSeg(id)}/comment`, { body })
     }
     default:
-      return usage('ticket list|get|create|update|claim|approve|advance|block|done|comment')
+      return usage('ticket list|get|create|update|claim|approve|advance|block|done|cancel|comment')
   }
 }
 

@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { api } from "../../lib/api";
+import { ApiError, api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import type { AuthSession, MarketplaceMyAgent, SkillDetail } from "../../lib/types";
 import { TooltipProvider } from "../ui";
@@ -502,5 +502,214 @@ describe("技能工作台 删除入口(OCV5-360:删除从列表行挪进工作�
     mountWithDelete({ ...DETAIL, writable: false, layer: "hub" }, vi.fn().mockResolvedValue(true));
     await screen.findByText(/内容由作者维护/);
     expect(screen.queryByRole("button", { name: "删除技能" })).not.toBeInTheDocument();
+  });
+});
+
+describe("SkillEditor 二进制与截断文件只读保护（P0-5）", () => {
+  test("isBinary 与 truncated 文件禁止进入可写 Textarea，展示安全只读占位且绝不触发误保存", async () => {
+    const detailWithUnsafeFiles: SkillDetail = {
+      ...DETAIL,
+      files: ["SKILL.md", "assets/logo.png", "references/huge.txt", "references/normal.md"],
+    };
+    const putFile = vi.spyOn(api, "putSkillFile").mockResolvedValue({ ok: true });
+    vi.spyOn(api, "getSkill").mockResolvedValue(detailWithUnsafeFiles);
+    vi.spyOn(api, "listMyAgents").mockResolvedValue([]);
+    vi.spyOn(api, "getSkillHistory").mockResolvedValue({ history: [], writable: true });
+    vi.spyOn(api, "getSkillFile").mockImplementation(async (_a, _n, path) => {
+      if (path === "assets/logo.png") {
+        return { path, content: "", size: 12288, isBinary: true };
+      }
+      if (path === "references/huge.txt") {
+        return { path, content: "前段预览文本", size: 1048576, truncated: true };
+      }
+      return { path, content: "正常文本", size: 12 };
+    });
+
+    render(
+      <SkillEditor
+        auth={auth}
+        skillName={detailWithUnsafeFiles.name}
+        open
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    await screen.findByDisplayValue("原始正文");
+
+    // 1) 二进制文件：显示只读占位卡片，不渲染可写 textarea，保存按钮保持禁用
+    await pickAux(/^logo\.png/);
+    const binaryCard = await screen.findByTestId("skill-editor-binary-file-card");
+    expect(binaryCard).toHaveTextContent("assets/logo.png");
+    expect(binaryCard).toHaveTextContent("12.0 KB");
+    expect(document.getElementById("skill-editor-aux-editor")).toBeNull();
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+
+    // 2) 截断文件：显示只读警告与预览，不渲染可写 textarea
+    fireEvent.click(screen.getByRole("button", { name: /^huge\.txt/ }));
+    const truncatedCard = await screen.findByTestId("skill-editor-truncated-file-card");
+    expect(truncatedCard).toHaveTextContent("1.0 MB");
+    expect(truncatedCard).toHaveTextContent("前段预览文本");
+    expect(document.getElementById("skill-editor-aux-editor")).toBeNull();
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+
+    // 3) 正常文本文件仍可正常编辑和保存，且 putSkillFile 绝不会写 binary/truncated 文件
+    fireEvent.click(screen.getByRole("button", { name: /^normal\.md/ }));
+    const editor = await screen.findByDisplayValue("正常文本");
+    fireEvent.change(editor, { target: { value: "更新后的正常文本" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存（1）" }));
+    await waitFor(() =>
+      expect(putFile).toHaveBeenCalledWith(auth, detailWithUnsafeFiles.name, "references/normal.md", "更新后的正常文本"),
+    );
+    expect(putFile).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("SkillEditor Wave 2B（P1-5 Fork / P1-6 来源三态 / P1-7 标签编辑与预览 / P1-8 市场技能适用专家）", () => {
+  test("支持在右侧栏增删 tags 标签并在保存时透传，支持正文「编辑 / 预览」切换（P1-7）", async () => {
+    const update = vi.spyOn(api, "updateSkill").mockResolvedValue({ ok: true });
+    mount({
+      ...DETAIL,
+      tags: ["办公", "周报"],
+      body: "# 周报助手\n\n支持 **结构化** 输出。",
+    });
+
+    const tagsInput = await screen.findByLabelText("标签");
+    expect(tagsInput).toHaveValue("办公, 周报");
+    expect(screen.getByTestId("skill-editor-tags-list")).toHaveTextContent("#办公");
+    expect(screen.getByTestId("skill-editor-tags-list")).toHaveTextContent("#周报");
+
+    // 移除「办公」并补充「效率」
+    fireEvent.click(screen.getByRole("button", { name: "移除标签 办公" }));
+    expect(tagsInput).toHaveValue("周报");
+    fireEvent.change(tagsInput, { target: { value: "周报, 效率" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "保存（1）" }));
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(
+        auth,
+        "写作助手",
+        expect.objectContaining({ tags: ["周报", "效率"] }),
+      ),
+    );
+
+    // 正文编辑 / 预览切换复用 SkillMarkdownPreview
+    fireEvent.click(screen.getByRole("button", { name: "预览" }));
+    const preview = await screen.findByTestId("skill-editor-body-preview");
+    expect(preview).toHaveTextContent("周报助手");
+    expect(preview.querySelector("strong")).toHaveTextContent("结构化");
+    expect(screen.queryByRole("textbox", { name: "正文" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    expect(await screen.findByRole("textbox", { name: "正文" })).toBeInTheDocument();
+  });
+
+  test("市场安装技能（hub）支持修改适用专家并调用 updateMarketplaceInstallAgents，来源显示「社区技能」，只读提示带一键 Fork（P1-5 / P1-6 / P1-8）", async () => {
+    const hubAgentsUpdate = vi
+      .spyOn(api, "updateMarketplaceInstallAgents")
+      .mockResolvedValue({ ok: true, agentIds: ["main", "analyst"] });
+    const createSpy = vi.spyOn(api, "createSkill").mockResolvedValue({ ok: true });
+    const hubDetail: SkillDetail = {
+      name: "market-skill",
+      description: "市场安装技能描述",
+      version: "1.2.0",
+      tags: ["科研"],
+      layer: "hub",
+      writable: false,
+      agentIds: ["main"],
+      body: "# 市场技能\n\n原版规则",
+      files: ["SKILL.md"],
+    };
+    mount(hubDetail, [
+      { id: "main", slug: "main", name: "全能助手", description: "", installed: true, isDefault: true },
+      { id: "analyst", slug: "analyst", name: "数据分析师", description: "", installed: true },
+    ]);
+
+    expect(await screen.findByText(/可直接点击右侧「复制为自建技能」/)).toBeInTheDocument();
+    expect(document.querySelector("[data-skill-facts]")).toHaveTextContent("社区技能");
+
+    // 初始未改适用专家时，不显示多余保存按钮；调整专家后出现保存按钮并调用 updateMarketplaceInstallAgents
+    expect(screen.queryByRole("button", { name: /^保存/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /数据分析师/ }));
+    fireEvent.click(screen.getByRole("button", { name: "保存（1）" }));
+
+    await waitFor(() =>
+      expect(hubAgentsUpdate).toHaveBeenCalledWith(auth, "market-skill", ["main", "analyst"]),
+    );
+
+    // 点击只读提示条内的「复制为自建技能」并创建副本
+    fireEvent.click(screen.getByTestId("skill-editor-fork-btn"));
+    expect(await screen.findByDisplayValue("market-skill-custom")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "创建自建副本" }));
+    await waitFor(() =>
+      expect(createSpy).toHaveBeenCalledWith(
+        auth,
+        "market-skill-custom",
+        expect.objectContaining({
+          description: "市场安装技能描述",
+          tags: ["科研"],
+          body: "# 市场技能\n\n原版规则",
+        }),
+      ),
+    );
+  });
+
+  test("系统内置只读技能在信息栏来源显示「系统内置」而非「自建」（P1-6）", async () => {
+    mount({ ...DETAIL, name: "builtin-skill", layer: "system", writable: false });
+    await screen.findByText(/内容由作者维护/);
+    const facts = document.querySelector("[data-skill-facts]") as HTMLElement;
+    expect(facts).toHaveTextContent("系统内置");
+    expect(facts).not.toHaveTextContent("自建");
+  });
+});
+
+describe("SkillEditor Wave 3 P2 打磨（Skill-P2-4 描述 1024 校验计数与英文错误中文化）", () => {
+  test("描述字段实时展示 1024 字符计数，清空或超限时红字提示并阻止保存提交", async () => {
+    const update = vi.spyOn(api, "updateSkill").mockResolvedValue({ ok: true });
+    mount();
+
+    const descInput = await screen.findByLabelText("描述");
+    const counter = screen.getByTestId("skill-editor-desc-count");
+    expect(counter).toHaveTextContent("2 / 1024");
+
+    // 超过 1024 字 -> 红字计数 + 中文超限错误 + 保存按钮禁用且不发请求
+    fireEvent.change(descInput, { target: { value: "a".repeat(1025) } });
+    expect(counter).toHaveTextContent("1025 / 1024");
+    expect(counter.className).toContain("text-danger");
+    expect(screen.getByText(/不能超过 1024 个字符（当前已超出 1 字）/)).toBeInTheDocument();
+    expect(descInput).toHaveAttribute("aria-invalid", "true");
+    const saveBtn = screen.getByRole("button", { name: "保存（1）" });
+    expect(saveBtn).toBeDisabled();
+    fireEvent.click(saveBtn);
+    expect(update).not.toHaveBeenCalled();
+
+    // 清空描述 -> 必填红字校验 + 保存按钮禁用
+    fireEvent.change(descInput, { target: { value: "   " } });
+    expect(counter).toHaveTextContent("0 / 1024");
+    expect(screen.getByText("请填写技能描述（触发该技能的重要依据）")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保存（1）" })).toBeDisabled();
+
+    // 改回合法长度 -> 恢复可保存
+    fireEvent.change(descInput, { target: { value: "合法技能描述" } });
+    expect(counter).toHaveTextContent("6 / 1024");
+    expect(screen.queryByText(/不能超过 1024 个字符/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保存（1）" })).toBeEnabled();
+  });
+
+  test("保存时后端返回英文保留名或描述校验错误，自动映射为友好中文报错", async () => {
+    vi.spyOn(api, "updateSkill").mockRejectedValueOnce(
+      new ApiError({
+        status: 400,
+        message: "name 'advisor' reserved for platform baseline skill — choose a different name",
+      }),
+    );
+    mount();
+
+    fireEvent.change(await screen.findByDisplayValue("原始正文"), { target: { value: "新正文" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存（1）" }));
+
+    expect(
+      await screen.findByText(/技能标识「advisor」为平台内置保留名称，请更换其他标识后重试。/),
+    ).toBeInTheDocument();
   });
 });

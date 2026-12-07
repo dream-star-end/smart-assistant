@@ -208,6 +208,7 @@ export function buildAutoManifest(
   ctx: UnifiedPoolAdapterWrapContext,
   logicalModel: string,
   upstreamModel: string,
+  supportsVisionOverride?: boolean,
 ): DriverCapabilityManifest {
   const rawAuth = ctx.engineId || baseAdapter.engineId
   const authEngine: AuthorityEngineKind = AUTHORITY_ENGINE_KINDS.find((k) => k === rawAuth) ?? 'ccb'
@@ -218,10 +219,14 @@ export function buildAutoManifest(
   const supportsHermeticNoTools =
     readExplicitHermeticSupport(baseAdapter.capabilities) ??
     (ctx.poolKind === 'local_pool' && baseAdapter.capabilities.permissionModel === 'native')
+  const supportsVision =
+    ctx.poolKind === 'remote_pool' && typeof supportsVisionOverride === 'boolean'
+      ? supportsVisionOverride
+      : baseAdapter.capabilities.multimodalInput === 'native'
   const cap: LogicalModelCapability = Object.freeze({
     logicalModel,
     upstreamModelId: upstreamModel,
-    supportsVision: baseAdapter.capabilities.multimodalInput === 'native',
+    supportsVision,
     supportedEfforts: Object.freeze([...PLATFORM_REASONING_EFFORTS]),
     defaultEffort: 'medium',
     supportedServiceTiers: Object.freeze([...INFERENCE_SERVICE_TIERS]),
@@ -535,7 +540,7 @@ export async function executeUnifiedTurnLifecycle(args: {
   readonly turnCtx: LiveTurnContext
   readonly router: UnifiedPoolRouterLike
   readonly baseAdapter: EngineAdapter
-  readonly ensureReady: (rawModel: string) => void
+  readonly ensureReady: (rawModel: string, supportsVisionOverride?: boolean) => void
   readonly isShuttingDown: () => boolean
   readonly onOperationId: (operationId: string) => void
   readonly onReceipt: (receipt: TurnReceiptV5) => void
@@ -554,7 +559,12 @@ export async function executeUnifiedTurnLifecycle(args: {
     baseAdapter,
   } = args
   try {
-    args.ensureReady(rawModel)
+    const turnSupportsVision =
+      poolKind === 'remote_pool' &&
+      typeof turnCtx.fullParams.modelAuthority?.executionDescriptor?.supportsVision === 'boolean'
+        ? turnCtx.fullParams.modelAuthority.executionDescriptor.supportsVision
+        : undefined
+    args.ensureReady(rawModel, turnSupportsVision)
     const admitted = await router.admit(poolKind, driverRequest)
     turnCtx.admissionId = admitted.admission.admissionId
     args.onOperationId(admitted.admission.operationId)

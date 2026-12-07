@@ -25,34 +25,6 @@ import type {
 } from "../../lib/types";
 import { UsageTab, appendSessionRows, topModelsWithOther } from "./UsageTab";
 
-const projectScopeState = vi.hoisted(() => ({
-  kind: "all" as "all" | "work" | "ungrouped" | "chat",
-}));
-
-vi.mock("../../hooks/useProjectScope", () => ({
-  useProjectScope: () => ({
-    scope: {
-      kind: projectScopeState.kind,
-      token: projectScopeState.kind === "work" ? "p1" : "all",
-      chatProject: null,
-      workProject: projectScopeState.kind === "work" ? { id: "p1", key: "OCV5", name: "自用" } : null,
-      bound: projectScopeState.kind === "work",
-      chatProjectIdForFilter: undefined,
-      invalid: false,
-    },
-    token: projectScopeState.kind === "work" ? "p1" : "all",
-    setToken: () => {},
-    workProjects: projectScopeState.kind === "work" ? [{ id: "p1", key: "OCV5", name: "自用" }] : [],
-    chatProjects: [],
-    selectOptions: [
-      { value: "all", label: "全部项目" },
-      { value: "p1", label: "自用" },
-    ],
-    loading: false,
-    refreshWorkProjects: async () => [],
-  }),
-}));
-
 const { chartConstructed } = vi.hoisted(() => ({ chartConstructed: vi.fn() }));
 
 // 精确保留 useChart 的 effect/deps/ref 语义，仅把真实 Chart.js 构造替换为可观测桩。
@@ -182,7 +154,6 @@ function chatRow(overrides: Partial<UsageSessionRow> = {}): UsageSessionRow {
 afterEach(cleanup);
 beforeEach(() => {
   vi.clearAllMocks();
-  projectScopeState.kind = "all";
   // 默认两端点都成功（个别用例可覆盖）。
   mockedGetUsage.mockResolvedValue(makeResponse([chatRow()]));
   mockedGetReport.mockResolvedValue(makeReport("7d"));
@@ -242,11 +213,15 @@ describe("UsageTab 图表化窗口口径", () => {
     expect(within(trendTable).getByRole("cell", { name: "688 积分" })).toBeInTheDocument();
   });
 
-  test("切换窗口 pill → 以新窗口重拉 getMyUsageReport", async () => {
+  test("切换窗口分段控件 → 以新窗口重拉 getMyUsageReport；主视图走 underline Tabs", async () => {
     render(<UsageTab auth={auth} />);
     await screen.findByText("42");
+    expect(screen.getByRole("tablist", { name: "用量视图" })).toHaveAttribute(
+      "data-tabs-variant",
+      "underline",
+    );
     mockedGetReport.mockResolvedValue(makeReport("30d"));
-    fireEvent.click(screen.getByRole("tab", { name: "30 天" }));
+    fireEvent.click(screen.getByRole("radio", { name: "30 天" }));
     await waitFor(() => expect(mockedGetReport).toHaveBeenCalledWith(auth, "30d"));
   });
 
@@ -427,37 +402,14 @@ describe("UsageTab 会话标题与口径说明", () => {
     expect(screen.getByText("uuid-chat-1")).toBeInTheDocument();
   });
 
-  test("全局范围时不渲染口径说明文案", async () => {
-    render(<UsageTab auth={auth} />);
+  test("默认全局查询与展示，不渲染项目范围选择器或项目口径提示（OCV5-1001）", async () => {
+    render(<UsageTab auth={auth} onOpenProjectSettings={vi.fn()} />);
     expect(await screen.findByText("用量统计")).toBeInTheDocument();
-    expect(screen.queryByText(/按会话当时所属项目统计/)).not.toBeInTheDocument();
-  });
-
-  test("项目范围时渲染口径说明文案", async () => {
-    projectScopeState.kind = "work";
-    render(<UsageTab auth={auth} />);
-    expect(
-      await screen.findByText(
-        "按会话当时所属项目统计，后续移动会话不改写历史；组队成员的消耗计入发起会话。",
-      ),
-    ).toBeInTheDocument();
-  });
-
-  test("未绑定聊天项目:回落到全部项目照常出数据,并给人话说明可去项目设置", async () => {
-    // 审计 SET-04:之前这一态不请求、整页只剩提示,文案却说"按全部项目统计"。
-    projectScopeState.kind = "chat";
-    const onOpenProjectSettings = vi.fn();
-    render(<UsageTab auth={auth} onOpenProjectSettings={onOpenProjectSettings} />);
-    expect(
-      await screen.findByText("当前聊天项目还没绑定任务看板，以下按全部项目统计。"),
-    ).toBeInTheDocument();
-    // 请求按「全部项目」发出(不带 boardProjectId),数据照常渲染。
     expect(mockedGetUsage).toHaveBeenCalledWith(auth, { sessionsLimit: 20 });
     expect(mockedGetReport).toHaveBeenCalledWith(auth, "7d");
-    expect(await screen.findByText("累计请求")).toBeInTheDocument();
-    expect(screen.getByText("uuid-chat-1")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "去项目设置" }));
-    expect(onOpenProjectSettings).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("combobox", { name: /项目范围/ })).toBeNull();
+    expect(screen.queryByText(/按会话当时所属项目统计/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/当前聊天项目还没绑定任务看板/)).not.toBeInTheDocument();
   });
 });
 
@@ -528,5 +480,32 @@ describe("UsageTab 会话明细翻页", () => {
     );
     // has_more=false → 「加载更多」收起
     expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
+  });
+});
+
+describe("UsageTab 真按日明细视图与交互可达性", () => {
+  test("按日查看按钮补齐 focus-visible 环与触屏最小高度，点击后优先展示真实自然日聚合与标注清晰的会话分组", async () => {
+    const reportWithSeries = {
+      ...makeReport("7d"),
+      series: [
+        { bucket: "2026-07-04", requests: "11", credits: "210" },
+        { bucket: "2026-07-05", requests: "31", credits: "678" },
+      ],
+    } as UsageReport;
+    mockedGetReport.mockResolvedValue(reportWithSeries);
+    render(<UsageTab auth={auth} />);
+
+    const dailyBtn = await screen.findByRole("button", { name: "按日查看 →" });
+    expect(dailyBtn).toHaveClass("focus-visible:ring-2", "[@media(hover:none)]:min-h-11");
+    fireEvent.click(dailyBtn);
+
+    const summary = await screen.findByTestId("usage-daily-summary");
+    expect(within(summary).getByText(/每日用量汇总/)).toBeInTheDocument();
+    expect(within(summary).getByTestId("daily-bucket-2026-07-05")).toHaveTextContent("-678");
+    expect(within(summary).getByTestId("daily-bucket-2026-07-05")).toHaveTextContent("31 次请求");
+    expect(within(summary).getByTestId("daily-bucket-2026-07-04")).toHaveTextContent("-210");
+
+    const sessionsBlock = screen.getByTestId("usage-daily-sessions");
+    expect(within(sessionsBlock).getByText("按会话最近活跃日分组（已加载前 1 条）")).toBeInTheDocument();
   });
 });

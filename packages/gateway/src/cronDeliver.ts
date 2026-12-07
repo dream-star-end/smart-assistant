@@ -44,7 +44,7 @@ export interface CronOutboundMessage {
   sessionKey: string
   channel: 'webchat'
   peer: { id: string; kind: 'dm' }
-  blocks: Array<{ kind: 'text'; text: string }>
+  blocks: Array<{ kind: 'text'; text: string; messageId?: string }>
   isFinal: true
   cronJob: { id: string; heartbeat: boolean; label: string }
   _userId?: string
@@ -115,6 +115,7 @@ export async function deliverCronOutput(
   const now = deps.now?.() ?? Date.now()
   const stableDeliveryId =
     delivery?.deliveryId ?? cronDeliveryId(`${job.id}:${text}`, Math.floor(now / 60_000))
+  const stableMessageId = `cron:${stableDeliveryId}`
 
   let deliverText = text
   const icon = jobIcon(job)
@@ -123,7 +124,13 @@ export async function deliverCronOutput(
     sessionKey: sessionKey || `agent:${job.agent}:cron:dm:${job.id}`,
     channel: 'webchat',
     peer: { id: peerId, kind: 'dm' },
-    blocks: [{ kind: 'text', text: `${icon} ${job.label || job.id}\n\n${deliverText}` }],
+    blocks: [
+      {
+        kind: 'text',
+        text: `${icon} ${job.label || job.id}\n\n${deliverText}`,
+        messageId: stableMessageId,
+      },
+    ],
     isFinal: true,
     cronJob: { id: job.id, heartbeat: !!job.heartbeat, label: job.label || job.id },
   })

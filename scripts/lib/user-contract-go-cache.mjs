@@ -10,6 +10,13 @@ export const GO_CACHE_TURNS = 3
 // of the unstable prefix (0.319 in real usage), so the former Luna threshold 0.3 would
 // wrongly pass. Require 0.5 for Muse; one full cache eviction now fails this check.
 export const GO_CACHE_MIN_RATIO = 0.5
+// Upstream OpenCode Go occasionally evicts a single turn (~10%), dropping a 3-turn
+// session's ratio to ~0.33–0.36 while at least one turn still hits the prefix cache
+// (read > 0). Allow at most one fresh-session retry for that partial-miss shape;
+// total cache breakage (read === 0) and incomplete usage fail fast, and a persistent
+// partial-prefix defect still fails on attempt 2.
+export const GO_CACHE_MAX_ATTEMPTS = 2
+export const GO_CACHE_RETRY_DELAY_MS = 5_000
 
 export function goCachePrompts(nonce) {
   if (!/^[a-f0-9]{8,32}$/.test(nonce)) throw new Error('Invalid go-cache nonce')
@@ -37,4 +44,22 @@ export function assessGoCache(row, { turns = GO_CACHE_TURNS, minRatio = GO_CACHE
   if (ratio < minRatio)
     return { ok: false, reason: `cache read ratio ${facts.ratio} < ${minRatio}`, ...facts }
   return { ok: true, reason: 'cache hit', ...facts }
+}
+
+/** Decide whether a failed G1 attempt qualifies for a single fresh-session jitter retry. */
+export function shouldRetryGoCache(
+  verdict,
+  attempt,
+  {
+    maxAttempts = GO_CACHE_MAX_ATTEMPTS,
+    turns = GO_CACHE_TURNS,
+    minRatio = GO_CACHE_MIN_RATIO,
+  } = {},
+) {
+  if (!verdict || verdict.ok) return false
+  if (!Number.isInteger(attempt) || attempt < 1 || attempt >= maxAttempts) return false
+  if (!Number.isFinite(verdict.requests) || verdict.requests < turns) return false
+  if (!Number.isFinite(verdict.read) || verdict.read <= 0) return false
+  if (!Number.isFinite(verdict.ratio) || verdict.ratio >= minRatio) return false
+  return true
 }

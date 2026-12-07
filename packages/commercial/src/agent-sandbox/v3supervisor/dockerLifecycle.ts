@@ -14,6 +14,7 @@ import {
 } from "../../compute-pool/dockerInspection.js"
 import { getRuntimeChannel } from "../../runtimeChannel.js"
 import { SupervisorError } from "../types.js"
+import { settleCc5ReleaseAfterDockerCleanup } from "./cc5ReleaseCleanup.js"
 import {
   aggregatePartialV3Cleanup,
   isNotFound,
@@ -150,11 +151,8 @@ export async function cleanupV3ContainerDockerWithCodexDir(
   dbHostUuid: string | null,
   localCodexContainerDir: string,
 ): Promise<void> {
-  const cc5Release = beginCc5Release(
-    deps,
-    containerRow.id,
-    containerRow.container_internal_id ?? undefined,
-  )
+  const dockerId = containerRow.container_internal_id ?? undefined
+  const cc5Release = beginCc5Release(deps, containerRow.id, dockerId)
   let dockerFailed = false
   let dockerError: unknown
   try {
@@ -163,17 +161,8 @@ export async function cleanupV3ContainerDockerWithCodexDir(
     dockerFailed = true
     dockerError = error
   }
-  let remoteFailed = false
-  try {
-    await cc5Release
-  } catch {
-    remoteFailed = true
-    console.error("[v3supervisor] cc5 remote exit unproved; own operation retained")
-  }
+  await settleCc5ReleaseAfterDockerCleanup(deps, containerRow.id, dockerId, cc5Release)
   if (dockerFailed) throw dockerError
-  if (remoteFailed) {
-    throw new SupervisorError("PartialV3Cleanup", "cc5 remote exit remains unproved")
-  }
 }
 
 export async function markV3ContainerActivity(

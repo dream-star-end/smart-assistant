@@ -22,6 +22,7 @@ import {
 import {
   friendlyBridgeErrorMessage,
   isBridgeAuthControlError,
+  isCutoverFencingBridgeError,
   isSilentTurnErrorCode,
   normalizeBridgeErrorCode,
   problemCardPresentation,
@@ -29,7 +30,7 @@ import {
   safeBridgeErrorDetail,
 } from "../pure";
 import { commitErrorCardSnapshot, errorLabel } from "../render";
-import { readUserError } from "../userErrorView";
+import { readUserError } from "../../userErrorView";
 import {
   acceptFrameSeq,
   advanceFrameSeqCursorTo,
@@ -41,12 +42,24 @@ import type { DeferredTerminalErrorPaint, FrameEffects } from "./types";
 
 const COST_CHARGED_LAST_FINAL_TTL_MS = 60_000;
 
+function isUserStopErrorCode(code: string | undefined): boolean {
+  if (typeof code !== "string" || !code) return false;
+  const normalized = normalizeBridgeErrorCode(code);
+  return normalized === "stopped" || normalized === "user_cancelled";
+}
+
 function isCompletedTapeAssistant(m: ChatMessage): boolean {
   return m.role === "assistant" && m._turnTapeComplete === true && !m._errorCode;
 }
 
+function isStoppedTapeAssistant(m: ChatMessage): boolean {
+  return m.role === "assistant" && m._turnTapeComplete === true && isUserStopErrorCode(m._errorCode);
+}
+
 function matchesCompletedOrRecoveredCmid(m: ChatMessage, cmid: string): boolean {
-  if (m._clientMessageId === cmid && isCompletedTapeAssistant(m)) return true;
+  if (m._clientMessageId === cmid && (isCompletedTapeAssistant(m) || isStoppedTapeAssistant(m))) {
+    return true;
+  }
   return (
     m.role === "user" &&
     m._automaticRecovery === true &&
@@ -95,20 +108,34 @@ function settleOrphanProcesses(sess: ChatSession, ownerId: string | undefined): 
   }
 }
 
+function hasCommittedUserStopInTailTurn(messages: readonly ChatMessage[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m?.role === "user") break;
+    if (m?.role === "assistant" && isUserStopErrorCode(m._errorCode)) return true;
+  }
+  return false;
+}
+
 function commitTerminalErrorRowIfNeeded(
   sess: ChatSession,
   paint: DeferredTerminalErrorPaint,
   silent: boolean,
   keepQuietStopLine: boolean,
 ): boolean {
+  // User-stop rows (`stopped` / `user_cancelled`) freeze with `disposition: "silent"`,
+  // so checking only `disposition === "card"` misses an already-committed stop row
+  // (e.g. from server tape hydration or an earlier stop frame) and would append a
+  // duplicate「已停止」card (OCV5-1020).
   const alreadyCommitted = paint.clientMessageId
     ? sess.messages.some(
         (m) =>
           m.role === "assistant" &&
           m._clientMessageId === paint.clientMessageId &&
-          m._errorCardSnapshot?.disposition === "card",
+          (m._errorCardSnapshot?.disposition === "card" ||
+            (keepQuietStopLine && isUserStopErrorCode(m._errorCode))),
       )
-    : false;
+    : keepQuietStopLine && hasCommittedUserStopInTailTurn(sess.messages);
   const painted = !alreadyCommitted && (!silent || keepQuietStopLine);
   if (painted) {
     const msg = addMessage(sess, "assistant", paint.displayMessage ?? paint.text, {
@@ -331,7 +358,11 @@ function emitTurnErrorTelemetry(
   reportMessage: string | undefined,
   effects: FrameEffects,
 ): void {
-  if (reportMessage !== undefined && !REPORT_EXEMPT_TURN_ERR_CODES.has(normalized)) {
+  if (
+    reportMessage !== undefined &&
+    !REPORT_EXEMPT_TURN_ERR_CODES.has(normalized) &&
+    !isCutoverFencingBridgeError(normalized, reportMessage)
+  ) {
     effects.reportTurnError?.({
       code: normalized,
       message: `${normalized}: ${reportMessage}`,
@@ -400,12 +431,45 @@ function dispatchTerminalErrorPaint(
   if (canRecover) effects.scheduleAutomaticRecovery?.(sess.id, clientMessageId);
 }
 
+function isCcbTaskNotificationCmid(cmid: string | undefined): boolean {
+  return typeof cmid === "string" && cmid.startsWith("ccb-tn-");
+}
+
+/**
+ * Only opaque/generic interruption codes on a CCB background-task callback
+ * (`ccb-tn-*`) should swap to the generic continuation prompt (replacing
+ * misleading "请直接重试本条消息" copy). Specific semantic reasons such as
+ * `model_config_changed_retry_turn`, `insufficient_credits`, `rate_limited`,
+ * `context_too_long`, `auth_error`, or `stopped` must keep their real cause.
+ */
+const CCB_TASK_NOTIFICATION_GENERIC_INTERRUPT_CODES: ReadonlySet<string> = new Set([
+  "upstream_failed",
+  "upstream_error",
+  "engine_error",
+  "internal_error",
+  "err_internal",
+  "runner_crashed",
+]);
+
+const CCB_TASK_NOTIFICATION_INTERRUPTED_TEXT =
+  "后台任务回传时执行中断，请发送消息继续后续步骤。";
+
 export function applyOutboundError(
   sess: ChatSession,
   frame: OutboundErrorWire,
   effects: FrameEffects = {},
 ): void {
-  if (shouldSuppressStaleOutboundError(sess, frame)) return;
+  if (isCutoverFencingBridgeError(frame.code, frame.message)) return;
+  if (shouldSuppressStaleOutboundError(sess, frame)) {
+    // Still suppress the paired compat `[error] ...` text final at frameSeq + 1
+    // so stale/suppressed errors never leak raw `[error]` prose into chat.
+    if (typeof frame.frameSeq === "number" && frame.frameSeq > 0) {
+      if (acceptFrameSeq(sess, frame)) {
+        sess._suppressErrorBubbleAtSeq = frame.frameSeq + 1;
+      }
+    }
+    return;
+  }
   if (typeof frame.frameSeq === "number" && frame.frameSeq > 0) {
     if (!acceptFrameSeq(sess, frame)) return;
     sess._suppressErrorBubbleAtSeq = frame.frameSeq + 1;
@@ -414,12 +478,22 @@ export function applyOutboundError(
     normalizeBridgeErrorCode(frame.code) === "upstream_failed" && frame.detail === "本轮已由用户停止。"
       ? "user_cancelled"
       : normalizeBridgeErrorCode(frame.code);
-  const userError = readUserError(frame.userError);
+  const rawUserError = readUserError(frame.userError);
+  const useGenericCcbInterruptCopy =
+    isCcbTaskNotificationCmid(frame.clientMessageId) &&
+    CCB_TASK_NOTIFICATION_GENERIC_INTERRUPT_CODES.has(normalized);
+  const text = useGenericCcbInterruptCopy
+    ? CCB_TASK_NOTIFICATION_INTERRUPTED_TEXT
+    : friendlyBridgeErrorMessage(normalized, frame.message || "出错了");
+  const userError =
+    rawUserError && useGenericCcbInterruptCopy
+      ? { ...rawUserError, message: CCB_TASK_NOTIFICATION_INTERRUPTED_TEXT }
+      : rawUserError;
   dispatchTerminalErrorPaint(
     sess,
     {
       normalized,
-      text: friendlyBridgeErrorMessage(normalized, frame.message || "出错了"),
+      text,
       detail: safeBridgeErrorDetail(normalized, frame.traceId),
       ...(frame.clientMessageId ? { clientMessageId: frame.clientMessageId } : {}),
       ...(typeof frame.traceId === "string" && frame.traceId ? { traceId: frame.traceId } : {}),
@@ -440,6 +514,7 @@ export function applyLegacyBridgeError(
     effects.onAuthControlError?.();
     return;
   }
+  if (isCutoverFencingBridgeError(frame.code, frame.message)) return;
   const normalized = normalizeBridgeErrorCode(frame.code);
   const userError = readUserError(frame.userError);
   dispatchTerminalErrorPaint(

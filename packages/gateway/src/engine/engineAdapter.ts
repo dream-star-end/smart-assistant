@@ -240,6 +240,21 @@ export interface EngineAdapter extends EventEmitter {
    * shutdown stage so remote side effects start inside the stop grace. */
   beginPlannedShutdown?(): void
   shutdown(): Promise<void>
+  /**
+   * Local-only cleanup when the host has already superseded this remote lane's
+   * generation with a strictly newer sticky generation for the same `operationId`
+   * (e.g. after blue-green cutover or idle lane re-acquisition). Must NOT call
+   * `/stop` on the shared `relay.sock` now owned by the newer generation.
+   */
+  detachSupersededGeneration?(nextBackend: RemoteExecutionBackend): Promise<void>
+  /**
+   * Local-only cleanup when the container replaces this session/adapter for a
+   * non-backend change (e.g. `projectId`, `workspaceCwd`, or agent identity)
+   * while the replacement adapter reuses the exact same live host `relay.sock`
+   * binding (`operationId` + `generation`). Must NOT call `/stop` on the shared
+   * socket or the host will unlink `relay.sock` before the replacement admits.
+   */
+  detachForSameBackendReplacement?(nextBackend: RemoteExecutionBackend): Promise<void>
   /** Resolves only after the current process generation's stdout has closed.
    * `shutdown()` itself is deliberately bounded for process supervision, so
    * terminal persistence must additionally await this barrier before freezing

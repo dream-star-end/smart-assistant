@@ -671,5 +671,5 @@ export function main(argv = process.argv.slice(2)): number {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  process.exit(main(process.argv.slice(2)))
+  process.exitCode = main(process.argv.slice(2))
 }

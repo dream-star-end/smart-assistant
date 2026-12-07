@@ -8,7 +8,13 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
-import { type DurableCodexBilling, ADVISOR_AGENT_ID } from '@openclaude/protocol'
+import {
+  ADVISOR_AGENT_ID,
+  ALLOWED_ADVISOR_MODEL_IDS,
+  isAllowedAdvisorModelId,
+  type DurableCodexBilling,
+} from '@openclaude/protocol'
+import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from './agentVisibility.js'
 import {
   CONSULT_INVOCATION_HEADER,
   DELEGATE_CONTEXT_HEADER,
@@ -16,7 +22,7 @@ import {
   inspectConsultTurnToken,
   matchesStoredConsultReceipt,
 } from './delegateContext.js'
-import type { AgentSession } from './sessionManager.js'
+import type { AgentSession } from './sessionTypes.js'
 import { type AgentDef, paths, listTurnTapeRecords } from '@openclaude/storage'
 import {
   advisorExecutionFromSnapshotJson,
@@ -44,20 +50,29 @@ import type { DelegateJobStore } from './delegateJobs.js'
 import {
   defaultDelegateEngineBilling,
   type DelegateEngineBillingAdmission,
+  type DelegateEngineBillingSettlePayload,
 } from './delegateEngineBilling.js'
+import {
+  acquireDelegateAntigravityRoute,
+  type DelegateAntigravityRouteLease,
+} from './delegateAntigravityRoute.js'
 import { parseAdvisorAdmitRoute, type AdvisorAdmitRouteOk } from './advisorCodexRoute.js'
-import { _buildCodexAdmitRouteOverride } from './routeOverrides.js'
+import {
+  _buildCodexAdmitRouteOverride,
+  _buildSafeAntigravityRouteOverride,
+} from './routeOverrides.js'
 import { resolveEngine } from './engine/registry.js'
 import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './modelAuthority.js'
 import { getLocalCatalogView } from './modelCatalogClient.js'
 import type { CodexProviderConfigOverride } from './engine/codexShared.js'
-import {
-  resolveLocalExecutionIfEnforced,
-  localExecutionOverride,
-} from './server.js'
-import type { Gateway } from './server.js'
+import type { AntigravityRouteOverride } from './engine/antigravityAdapter.js'
+import { resolveGatewayPort } from './gatewayTypes.js'
+import type { LocalExecutionPort } from './contracts/gatewayPorts.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface AdvisorHandlersHost {
+  _localExecution: LocalExecutionPort
+  _acquireDelegateAntigravityRoute: Gateway['_acquireDelegateAntigravityRoute']
   _adviceFromConsult: Gateway['_adviceFromConsult']
   _advisorConfig: Gateway['_advisorConfig']
   _advisorConsultAborts: Gateway['_advisorConsultAborts']
@@ -379,6 +394,161 @@ export async function _invocationFromLiveConsultTool(
   return found
 }
 
+type AcquireAdvisorRouteResult =
+  | {
+      ok: true
+      codexRoute?: CodexProviderConfigOverride
+      antigravityRoute?: AntigravityRouteOverride
+      antigravityRouteLease?: DelegateAntigravityRouteLease
+    }
+  | {
+      ok: false
+      status: number
+      body: Record<string, unknown>
+    }
+
+async function acquireAdvisorConsultRoute(args: {
+  host: AdvisorHandlersHost
+  engine: 'codex' | 'antigravity'
+  modelId: string
+  consultId: string
+  admission: DelegateEngineBillingAdmission
+  billingApi: typeof defaultDelegateEngineBilling
+  store: AdvisorConsultStore
+  originIntact: () => boolean
+}): Promise<AcquireAdvisorRouteResult> {
+  const { host, engine, modelId, consultId, admission, billingApi, store, originIntact } = args
+  const failRouteUnavailable = async (skipAbandon = false): Promise<AcquireAdvisorRouteResult> => {
+    if (skipAbandon) {
+      store.update(consultId, { state: 'failed', billingRequestId: admission.requestId })
+      return {
+        ok: false,
+        status: 503,
+        body: {
+          error: '顾问路由不可用（该准入已铸造过路由）',
+          consultId,
+          state: 'failed',
+          requestId: admission.requestId,
+        },
+      }
+    }
+    try {
+      await billingApi.abandon(admission.requestId)
+      store.update(consultId, {
+        state: 'failed',
+        billingRequestId: admission.requestId,
+      })
+      return {
+        ok: false,
+        status: 503,
+        body: {
+          error: '顾问路由不可用，已按原 requestId abandon',
+          consultId,
+          state: 'failed',
+          requestId: admission.requestId,
+        },
+      }
+    } catch {
+      store.update(consultId, {
+        state: 'admission_unknown',
+        billingRequestId: admission.requestId,
+      })
+      return {
+        ok: false,
+        status: 503,
+        body: {
+          error: '已准入但顾问路由不可用，abandon 不确定',
+          consultId,
+          state: 'admission_unknown',
+          requestId: admission.requestId,
+        },
+      }
+    }
+  }
+
+  if (engine === 'codex') {
+    const parsedRoute = parseAdvisorAdmitRoute(admission.route)
+    const codexRoute = parsedRoute.ok
+      ? host._advisorConsultRouteOverride(parsedRoute.route, modelId)
+      : null
+    if (!codexRoute) return failRouteUnavailable()
+    return { ok: true, codexRoute }
+  }
+
+  const acquired = await (host._acquireDelegateAntigravityRoute ?? acquireDelegateAntigravityRoute)({
+    requestId: admission.requestId,
+    log: host.log,
+  })
+  if (!originIntact()) {
+    if (acquired.ok) await acquired.lease.release().catch(() => {})
+    if (!acquired.ok && acquired.alreadyMinted) {
+      store.update(consultId, {
+        state: 'cancelled',
+        billingRequestId: admission.requestId,
+      })
+      return {
+        ok: false,
+        status: 409,
+        body: {
+          error: 'parent Stop',
+          state: 'cancelled',
+          consultId,
+          requestId: admission.requestId,
+        },
+      }
+    }
+    try {
+      await billingApi.abandon(admission.requestId)
+      store.update(consultId, {
+        state: 'cancelled',
+        billingRequestId: admission.requestId,
+      })
+      return {
+        ok: false,
+        status: 409,
+        body: {
+          error: 'parent Stop',
+          state: 'cancelled',
+          consultId,
+          requestId: admission.requestId,
+        },
+      }
+    } catch {
+      store.update(consultId, {
+        state: 'admission_unknown',
+        billingRequestId: admission.requestId,
+      })
+      return {
+        ok: false,
+        status: 503,
+        body: {
+          error: '已准入但父回合已停止，abandon 不确定',
+          consultId,
+          state: 'admission_unknown',
+          requestId: admission.requestId,
+        },
+      }
+    }
+  }
+  const antigravityRoute = acquired.ok
+    ? _buildSafeAntigravityRouteOverride({
+        agent: { id: ADVISOR_AGENT_ID },
+        model: modelId,
+        rawRoute: acquired.lease.route,
+        officialRelayPort: host.deps.config.gateway.port,
+        authority: {
+          canonicalModel: modelId,
+          engine: 'antigravity',
+        },
+      })
+    : null
+  if (!acquired.ok || !antigravityRoute) {
+    if (acquired.ok) await acquired.lease.release().catch(() => {})
+    return failRouteUnavailable(!acquired.ok && acquired.alreadyMinted === true)
+  }
+  return { ok: true, antigravityRoute, antigravityRouteLease: acquired.lease }
+}
+
 export async function handleConsultAdvisor(
   this: AdvisorHandlersHost,
   req: IncomingMessage,
@@ -458,7 +628,10 @@ export async function handleConsultAdvisor(
   const parent = this.sessions?.getByKey(claims.sessionKey)
   if (
     !parent ||
-    parent.agentId !== 'main' ||
+    !isTopLevelCollabAgent(parent.agentId) ||
+    !isTopLevelInteractiveSessionKey(claims.sessionKey) ||
+    Boolean(parent.parentSessionKey) ||
+    claims.depth > 0 ||
     parent._collabModeTurn !== 'advisor' ||
     !parent._advisorTurn
   ) {
@@ -512,6 +685,7 @@ export async function handleConsultAdvisor(
   }
   let handedToSpawn = false
   let recordedConsultId: string | undefined
+  let antigravityRouteLease: DelegateAntigravityRouteLease | undefined
   try {
     let historyRecords: ReturnType<typeof historyFromSessionMessages>['records']
     let historyMissing: string[] = []
@@ -640,8 +814,9 @@ export async function handleConsultAdvisor(
         error: spawned.error,
       })
     }
+    const consultEngine = resolvedExec.value.engine
     const proven = this.advisorConfigStore().read().provenEngines
-    if (!isAdvisorEngineOpen('codex', process.env, proven)) {
+    if (!isAdvisorEngineOpen(consultEngine, process.env, proven)) {
       releaseEarly()
       store.update(inserted.record.consultId, { state: 'failed' })
       return this.sendJson(res, 503, {
@@ -660,7 +835,7 @@ export async function handleConsultAdvisor(
     try {
       admission = await billingApi.admit({
         model: frozen.advisorModel,
-        engine: 'codex',
+        engine: consultEngine,
         agentId: ADVISOR_AGENT_ID,
         delegateAgentId: ADVISOR_AGENT_ID,
         sessionKey: advisorSessionKey,
@@ -704,44 +879,32 @@ export async function handleConsultAdvisor(
         })
       }
     }
-    const parsedRoute = parseAdvisorAdmitRoute(admission.route)
-    const codexRoute = parsedRoute.ok
-      ? this._advisorConsultRouteOverride(parsedRoute.route, frozen.advisorModel)
-      : null
-    if (!codexRoute) {
-      try {
-        await billingApi.abandon(admission.requestId)
-        store.update(inserted.record.consultId, {
-          state: 'failed',
-          billingRequestId: admission.requestId,
-        })
-        releaseEarly()
-        return this.sendJson(res, 503, {
-          error: '顾问路由不可用，已按原 requestId abandon',
-          consultId: inserted.record.consultId,
-          state: 'failed',
-          requestId: admission.requestId,
-        })
-      } catch {
-        store.update(inserted.record.consultId, {
-          state: 'admission_unknown',
-          billingRequestId: admission.requestId,
-        })
-        releaseEarly()
-        return this.sendJson(res, 503, {
-          error: '已准入但顾问路由不可用，abandon 不确定',
-          consultId: inserted.record.consultId,
-          state: 'admission_unknown',
-          requestId: admission.requestId,
-        })
-      }
+    const routeAcquired = await acquireAdvisorConsultRoute({
+      host: this,
+      engine: consultEngine,
+      modelId: resolvedExec.value.modelId,
+      consultId: inserted.record.consultId,
+      admission,
+      billingApi,
+      store,
+      originIntact,
+    })
+    if (!routeAcquired.ok) {
+      releaseEarly()
+      return this.sendJson(res, routeAcquired.status, routeAcquired.body)
     }
+    antigravityRouteLease = routeAcquired.antigravityRouteLease
     try {
       store.update(inserted.record.consultId, {
         state: 'admitted',
         billingRequestId: admission.requestId,
       })
     } catch (err) {
+      if (antigravityRouteLease) {
+        const leaseToRelease = antigravityRouteLease
+        antigravityRouteLease = undefined
+        await leaseToRelease.release().catch(() => {})
+      }
       try {
         await billingApi.abandon(admission.requestId)
       } catch {
@@ -767,10 +930,16 @@ export async function handleConsultAdvisor(
       originTurnKey: frozen.originTurnKey,
       snapshot,
       requestId: admission.requestId,
+      engineSessionId: admission.engineSessionId,
       billingApi,
       abort,
       unregister: unregisterEarly,
-      codexRoute,
+      engine: consultEngine,
+      ...(routeAcquired.codexRoute ? { codexRoute: routeAcquired.codexRoute } : {}),
+      ...(routeAcquired.antigravityRoute
+        ? { antigravityRoute: routeAcquired.antigravityRoute }
+        : {}),
+      ...(antigravityRouteLease ? { antigravityRouteLease } : {}),
     })
     return this.sendJson(res, 200, {
       status: spawned.state,
@@ -801,7 +970,12 @@ export async function handleConsultAdvisor(
     }
     return this.sendError(res, 500, String((err as Error)?.message ?? err))
   } finally {
-    if (!handedToSpawn) releaseEarly()
+    if (!handedToSpawn) {
+      if (antigravityRouteLease) {
+        await antigravityRouteLease.release().catch(() => {})
+      }
+      releaseEarly()
+    }
   }
 }
 
@@ -822,21 +996,45 @@ export async function _resolveAdvisorConsultExecution(
 ): Promise<
   ResolveAdvisorConsultExecutionResult
 > {
+  const requested = advisorModel.trim()
+  if (!isAllowedAdvisorModelId(requested)) {
+    return {
+      ok: false,
+      status: 400,
+      error: `顾问模型 ${requested || '(空)'} 不在允许模型白名单中（仅支持 ${ALLOWED_ADVISOR_MODEL_IDS.join('、')}）`,
+    }
+  }
   const store = this.advisorConfigStore().read()
   if (!isModelAuthorityRequired()) {
-    const baked = resolveEngine(advisorModel, { id: ADVISOR_AGENT_ID })
+    const baked = resolveEngine(requested, { id: ADVISOR_AGENT_ID })
     if (baked === 'codex' && isAdvisorEngineOpen('codex', process.env, store.provenEngines)) {
       return {
         ok: true,
-        value: { modelId: advisorModel, engine: 'codex', providerId: 'codex' },
+        value: { modelId: requested, engine: 'codex', providerId: 'codex' },
+      }
+    }
+    if (
+      baked === 'antigravity' &&
+      isAdvisorEngineOpen('antigravity', process.env, store.provenEngines)
+    ) {
+      return {
+        ok: true,
+        value: { modelId: requested, engine: 'antigravity', providerId: 'antigravity' },
       }
     }
   }
   try {
     const view = await getLocalCatalogView()
-    const row = view.resolve(view.canonicalize(advisorModel))
+    const row = view.resolve(view.canonicalize(requested))
     if (!row || row.available === false) {
       return { ok: false, status: 400, error: '顾问型号不在当前 catalog' }
+    }
+    if (!isAllowedAdvisorModelId(row.modelId)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `顾问模型 ${row.modelId} 不在允许模型白名单中（仅支持 ${ALLOWED_ADVISOR_MODEL_IDS.join('、')}）`,
+      }
     }
     if (row.engine === 'ccb') {
       const providerId = (row.providerId ?? '').trim()
@@ -872,11 +1070,24 @@ export async function _resolveAdvisorConsultExecution(
         },
       }
     }
-    return { ok: false, status: 409, error: '顾问型号引擎不是已证明的 Codex 或 CCB' }
+    if (row.engine === 'antigravity') {
+      if (!isAdvisorEngineOpen('antigravity', process.env, store.provenEngines)) {
+        return { ok: false, status: 503, error: '顾问引擎尚未完成无工具证明，不能咨询' }
+      }
+      return {
+        ok: true,
+        value: {
+          modelId: row.modelId,
+          engine: 'antigravity',
+          providerId: (row.providerId ?? 'antigravity').trim() || 'antigravity',
+        },
+      }
+    }
+    return { ok: false, status: 409, error: '顾问型号引擎不是已证明的 Codex 或 Antigravity' }
   } catch (err) {
     // Authority mode: catalog failure is always fail-closed.
-    // Non-authority Codex already returned via baked resolveEngine above;
-    // CCB/unknown must not inherit a proven Codex engine.
+    // Non-authority Codex/Antigravity already returned via baked resolveEngine above;
+    // CCB/unknown must not inherit a proven engine.
     return {
       ok: false,
       status: 503,
@@ -967,7 +1178,8 @@ export async function _spawnCcbAdvisorConsult(
       mcpServers: [],
       toolsets: [],
     }
-    const execution = await resolveLocalExecutionIfEnforced({
+    const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
+    const execution = await localExec.resolveLocalExecutionIfEnforced({
       agent,
       kind: 'turn',
       model: input.execution.modelId,
@@ -1013,7 +1225,7 @@ export async function _spawnCcbAdvisorConsult(
     const session = await this.sessions.getOrCreate({
       sessionKey: advisorSessionKey,
       agent,
-      ...localExecutionOverride(execution),
+      ...localExec.localExecutionOverride(execution),
       channel: 'advisor',
       peerId: input.parent.peerId,
       userId: input.parent.userId,
@@ -1185,10 +1397,14 @@ export type SpawnAdvisorConsultInput = {
     originTurnKey: string
     snapshot: ReturnType<typeof buildAdvisorSnapshot>
     requestId: string
+    engineSessionId?: string
     billingApi: typeof defaultDelegateEngineBilling
     abort?: AbortController
     unregister?: (() => void) | null
-    codexRoute: import('./engine/codexShared.js').CodexProviderConfigOverride
+    engine?: 'codex' | 'antigravity'
+    codexRoute?: import('./engine/codexShared.js').CodexProviderConfigOverride
+    antigravityRoute?: AntigravityRouteOverride
+    antigravityRouteLease?: DelegateAntigravityRouteLease
   }
 
 export async function _spawnAdvisorConsult(
@@ -1197,6 +1413,8 @@ export async function _spawnAdvisorConsult(
 ): Promise<SpawnAdvisorConsultResult> {
   const consultStore = this.advisorConsultStore()
   const advisorSessionKey = `advisor:${input.originTurnKey}:${input.consultId}`
+  const expectedEngine: 'codex' | 'antigravity' =
+    input.engine ?? (input.antigravityRoute ? 'antigravity' : 'codex')
   const slotOpts = { parentBucketKey: input.parent.sessionKey, isReview: false }
   const unregister =
     input.unregister ?? this._registerActiveDelegation(input.parent.sessionKey, advisorSessionKey)
@@ -1205,9 +1423,12 @@ export async function _spawnAdvisorConsult(
   let slotHeld = false
   let jobId: string | undefined
   let jobs: DelegateJobStore | undefined
-  let liveBilling: DurableCodexBilling | null = null
+  let liveBilling: DelegateEngineBillingSettlePayload | null = null
+  let liveExternalBilling: { status: 'success' | 'error' | 'unavailable'; terminalCode?: string } | null = null
   let advice = ''
   let settleError: string | undefined
+  let toolViolation = false
+  const turnStartedAt = Date.now()
   const cancelIfAborted = async (): Promise<{
     state: string
     advice: string
@@ -1263,18 +1484,29 @@ export async function _spawnAdvisorConsult(
       mcpServers: [],
       toolsets: [],
     }
-    const execution = await resolveLocalExecutionIfEnforced({
+    const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
+    const execution = await localExec.resolveLocalExecutionIfEnforced({
       agent,
       kind: 'billed_advisor',
       model: input.snapshot.advisorModel,
       defaultModel: this.deps.config.defaults.model,
     })
-    const engine = execution?.engine ?? 'codex'
+    const engine = execution?.engine ?? expectedEngine
     if (
-      engine !== 'codex' ||
-      !isAdvisorEngineOpen('codex', process.env, this.advisorConfigStore().read().provenEngines)
+      engine !== expectedEngine ||
+      !isAdvisorEngineOpen(expectedEngine, process.env, this.advisorConfigStore().read().provenEngines)
     ) {
-      throw new Error('顾问引擎未开放或型号不是已证明的 Codex 顾问')
+      throw new Error(
+        expectedEngine === 'antigravity'
+          ? '顾问引擎未开放或型号不是已证明的 Antigravity 顾问'
+          : '顾问引擎未开放或型号不是已证明的 Codex 顾问',
+      )
+    }
+    if (expectedEngine === 'antigravity' && !input.antigravityRoute) {
+      throw new Error('顾问 Antigravity 路由缺失，拒绝启动')
+    }
+    if (expectedEngine === 'codex' && !input.codexRoute) {
+      throw new Error('顾问 Codex 路由缺失，拒绝启动')
     }
     jobs = this._ensureDelegateJobStore()
     const gate = await this._waitForDelegateCapacity({
@@ -1313,7 +1545,7 @@ export async function _spawnAdvisorConsult(
     const session = await this.sessions.getOrCreate({
       sessionKey: advisorSessionKey,
       agent,
-      ...localExecutionOverride(execution),
+      ...localExec.localExecutionOverride(execution),
       channel: 'advisor',
       peerId: input.parent.peerId,
       userId: input.parent.userId,
@@ -1332,24 +1564,48 @@ export async function _spawnAdvisorConsult(
     let cancelCode: string | undefined
     let settleTask: Promise<void> | undefined
     const originConsultId = input.consultId
+    const startSettle = (billing: DelegateEngineBillingSettlePayload): void => {
+      if (settleTask) return
+      liveBilling = billing
+      settleTask = input.billingApi.settle(billing).catch((settleErr) => {
+        settleError = String((settleErr as Error)?.message ?? settleErr)
+        this.log.warn('advisor_engine_billing_settle_failed', {
+          consultId: input.consultId,
+          requestId: billing.requestId,
+          err: settleError,
+        })
+      })
+    }
+    const lockToolViolation = (): void => {
+      if (toolViolation) return
+      toolViolation = true
+      try {
+        session.runner.interrupt()
+      } catch {
+        /* interrupt is best-effort; finally still destroys the session */
+      }
+    }
+    const submitOpts =
+      expectedEngine === 'antigravity'
+        ? { antigravityRoute: input.antigravityRoute }
+        : { codexRoute: input.codexRoute }
     try {
       await this.sessions.submit(
         session,
         formatAdvisorConsultPrompt(input.snapshot),
         (e) => {
           if (e.kind === 'codex_billing') {
-            const billing = { ...e } as DurableCodexBilling & { kind?: string }
+            const billing = { ...e } as DelegateEngineBillingSettlePayload & { kind?: string }
             // biome-ignore lint/performance/noDelete: moved verbatim from server.ts (OCV5-479); pre-existing there
             delete billing.kind
-            liveBilling = billing
-            settleTask = input.billingApi.settle(billing).catch((settleErr) => {
-              settleError = String((settleErr as Error)?.message ?? settleErr)
-              this.log.warn('advisor_engine_billing_settle_failed', {
-                consultId: input.consultId,
-                requestId: billing.requestId,
-                err: settleError,
-              })
-            })
+            startSettle(billing)
+            return
+          }
+          if (e.kind === 'external_billing') {
+            liveExternalBilling = {
+              status: e.status,
+              ...(e.terminalCode ? { terminalCode: e.terminalCode } : {}),
+            }
             return
           }
           const latest = consultStore.findById(originConsultId)
@@ -1362,26 +1618,63 @@ export async function _spawnAdvisorConsult(
           ) {
             return
           }
-          if (e.kind === 'block' && e.block.kind === 'text') advice += e.block.text ?? ''
           if (e.kind === 'error') {
             error = e.error
             const code = (e as { errorCode?: string }).errorCode
-            if (code === 'USER_CANCELLED') cancelCode = code
+            if (code === 'USER_CANCELLED' || code === 'user_cancelled') cancelCode = 'USER_CANCELLED'
           }
+          if (toolViolation) return
+          const eventKind = (e as { kind?: string }).kind
+          if (eventKind === 'tool_use_detected' || eventKind === 'permission_request') {
+            lockToolViolation()
+            return
+          }
+          if (
+            e.kind === 'block' &&
+            (e.block.kind === 'tool_use' || e.block.kind === 'tool_result')
+          ) {
+            lockToolViolation()
+            return
+          }
+          if (e.kind === 'block' && e.block.kind === 'text') advice += e.block.text ?? ''
         },
         undefined,
         input.snapshot.advisorModel,
         input.requestId,
         undefined,
         undefined,
-        { codexRoute: input.codexRoute },
+        submitOpts,
       )
     } catch (err) {
       const code = (err as { errorCode?: string })?.errorCode
-      if (code === 'USER_CANCELLED') cancelCode = code
+      if (code === 'USER_CANCELLED' || code === 'user_cancelled') cancelCode = 'USER_CANCELLED'
       error = String((err as Error)?.message ?? err)
     }
-    if (advice) {
+    if (expectedEngine === 'antigravity' && !liveBilling && liveExternalBilling) {
+      const ext = liveExternalBilling as {
+        status: 'success' | 'error' | 'unavailable'
+        terminalCode?: DelegateEngineBillingSettlePayload['terminalCode']
+      }
+      startSettle({
+        requestId: input.requestId,
+        engineSessionId: input.engineSessionId ?? advisorSessionKey,
+        engine: 'antigravity',
+        status: ext.status === 'success' ? 'success' : 'error',
+        durationMs: Math.max(0, Date.now() - turnStartedAt),
+        delegateAgentId: ADVISOR_AGENT_ID,
+        parentSessionId: input.parent.peerId,
+        parentTurnKey: input.originTurnKey,
+        ...(ext.terminalCode ? { terminalCode: ext.terminalCode } : {}),
+      })
+    }
+    if (toolViolation) {
+      error = '顾问发出了工具或权限事件，不能作为无工具完成'
+      try {
+        consultStore.update(input.consultId, { state: 'failed', advice: advice || null })
+      } catch {
+        /* best-effort early lock so billing receipt projection cannot flip to settled */
+      }
+    } else if (advice) {
       try {
         consultStore.update(input.consultId, { advice })
       } catch {
@@ -1389,21 +1682,36 @@ export async function _spawnAdvisorConsult(
       }
     }
     if (settleTask) await settleTask
+    const jobSnap = jobs.snapshotOf(jobId)
+    const fence = jobSnap?.claimToken
+      ? { claimToken: jobSnap.claimToken, fencingEpoch: jobSnap.fencingEpoch }
+      : undefined
+    const cancelled = !toolViolation && (cancelCode === 'USER_CANCELLED' || abort.signal.aborted)
+    const usage = (liveBilling as DelegateEngineBillingSettlePayload | null)?.usage
+    if (toolViolation) {
+      if (!liveBilling) {
+        await input.billingApi.abandon(input.requestId).catch(() => {})
+      }
+      const detail = '顾问发出了工具或权限事件，不能作为无工具完成'
+      consultStore.update(input.consultId, { state: 'failed', advice: advice || null })
+      jobs.fail(jobId, {
+        failureClass: 'child_error',
+        detail,
+        httpStatus: 500,
+        body: { ok: false, error: detail, advice, consultId: input.consultId },
+        ...(fence ?? {}),
+      })
+      return { state: 'failed', advice, jobId, error: detail, ...(usage ? { usage } : {}) }
+    }
     // Only project after an authoritative 2xx for this requestId. Advice or
     // observed usage is not payment evidence.
-    if (!settleError && liveBilling && advice) {
+    if (!settleError && liveBilling && advice && !cancelled && !error) {
       try {
         consultStore.projectOneReceipt(input.requestId)
       } catch {
         /* keep settle_pending / spawned until receipt-driven auto-retry */
       }
     }
-    const jobSnap = jobs.snapshotOf(jobId)
-    const fence = jobSnap?.claimToken
-      ? { claimToken: jobSnap.claimToken, fencingEpoch: jobSnap.fencingEpoch }
-      : undefined
-    const cancelled = cancelCode === 'USER_CANCELLED'
-    const usage = (liveBilling as DurableCodexBilling | null)?.usage
     if (!liveBilling) {
       await input.billingApi.abandon(input.requestId).catch(() => {})
       const state = cancelled ? 'cancelled' : 'failed'
@@ -1533,6 +1841,9 @@ export async function _spawnAdvisorConsult(
     this._advisorConsultAborts?.delete(advisorSessionKey)
     unregister?.()
     if (slotHeld) this._releaseDelegateSlot(slotOpts)
+    if (input.antigravityRouteLease) {
+      await input.antigravityRouteLease.release().catch(() => {})
+    }
     await this.sessions.destroySession(advisorSessionKey).catch(() => {})
   }
 }

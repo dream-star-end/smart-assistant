@@ -12,7 +12,8 @@
   },
   "include": [
     "src",
-    "scripts"
+    "scripts",
+    "agent-sandbox/platform-runtime/entrypoint/platformBundle.ts"
   ],
   "references": [
     {

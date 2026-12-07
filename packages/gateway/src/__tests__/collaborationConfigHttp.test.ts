@@ -71,8 +71,8 @@ function catalogView() {
       available: true,
     },
     {
-      modelId: 'gpt-6-astra',
-      displayName: 'GPT-6-Astra',
+      modelId: 'gpt-6.2-astra',
+      displayName: 'GPT-6.2-Astra',
       engine: 'codex' as const,
       providerId: 'codex',
       contextWindow: 200000,
@@ -181,18 +181,18 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
       const putCfg = await json(base, 'PUT', '/api/collaboration-config', access, {
         sessionId: sid,
         mode: 'advisor',
-        advisorModel: 'gpt-6-astra',
+        advisorModel: 'gpt-6.2-astra',
         expectedRev: get1.body.rev,
       })
       assert.equal(putCfg.status, 200, JSON.stringify(putCfg.body))
       assert.equal(putCfg.body.session.mode, 'advisor')
-      assert.equal(putCfg.body.session.advisorModel, 'gpt-6-astra')
-      assert.match(String(putCfg.body.session.configVersion), /v1:advisor:gpt-6-astra/)
+      assert.equal(putCfg.body.session.advisorModel, 'gpt-6.2-astra')
+      assert.match(String(putCfg.body.session.configVersion), /v1:advisor:gpt-6.2-astra/)
 
       const get2 = await json(base, 'GET', `/api/collaboration-config?sessionId=${sid}`, access)
       assert.equal(get2.status, 200)
       assert.equal(get2.body.session.mode, 'advisor')
-      assert.equal(get2.body.session.advisorModel, 'gpt-6-astra')
+      assert.equal(get2.body.session.advisorModel, 'gpt-6.2-astra')
 
       const otherSid = 'collabjwt3'
       const jwtSess = await json(base, 'PUT', `/api/sessions/${otherSid}`, user3, {
@@ -243,7 +243,7 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
     })
   })
 
-  it('commercial (no exemption) serves and saves collaboration-config; non-main session is 400; unknown parent fail-closes advisor PUT; CAS is 409', async () => {
+  it('commercial (no exemption) serves and saves four-state collaboration-config for main and experts; internal roles are 400; unknown parent fail-closes advisor PUT; CAS is 409', async () => {
     await withServer(async (base) => {
       const access = { authorization: `Bearer ${ACCESS}`, 'content-type': 'application/json' }
       delete process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
@@ -259,33 +259,70 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
       assert.equal(teamDefault.body.defaultMode, 'team')
       const reread = await json(base, 'GET', '/api/collaboration-config', access)
       assert.equal(reread.body.defaultMode, 'team')
+      const swarmDefault = await json(base, 'PUT', '/api/collaboration-config', access, {
+        mode: 'swarm',
+        advisorModel: 'gpt-6.2-astra',
+        asDefault: true,
+        expectedRev: reread.body.rev,
+      })
+      assert.equal(swarmDefault.status, 200, JSON.stringify(swarmDefault.body))
+      assert.equal(swarmDefault.body.defaultMode, 'swarm')
+      assert.equal(swarmDefault.body.defaultAdvisorModel, null)
       const back = await json(base, 'PUT', '/api/collaboration-config', access, {
         mode: 'solo',
         asDefault: true,
-        expectedRev: reread.body.rev,
+        expectedRev: swarmDefault.body.rev,
       })
       assert.equal(back.status, 200)
       process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '1'
 
       const coder = await json(base, 'PUT', '/api/sessions/collabcoder', access, {
         agentId: 'coder',
-        title: 'not main',
+        title: 'expert session',
         modelId: 'glm-5.2',
       })
       assert.equal(coder.status, 200)
-      const notMain = await json(base, 'GET', '/api/collaboration-config?sessionId=collabcoder', access)
-      assert.equal(notMain.status, 400)
+      const expertGet = await json(base, 'GET', '/api/collaboration-config?sessionId=collabcoder', access)
+      assert.equal(expertGet.status, 200, JSON.stringify(expertGet.body))
+      assert.equal(expertGet.body.advisorConsultAllowed, true)
+      const expertSwarm = await json(base, 'PUT', '/api/collaboration-config', access, {
+        sessionId: 'collabcoder',
+        mode: 'swarm',
+        advisorModel: 'gpt-6.2-astra',
+        expectedRev: expertGet.body.rev,
+      })
+      assert.equal(expertSwarm.status, 200, JSON.stringify(expertSwarm.body))
+      assert.equal(expertSwarm.body.session.mode, 'swarm')
+      assert.equal(expertSwarm.body.session.advisorModel, null)
+      assert.equal(expertSwarm.body.session.configVersion, 'v1:swarm:')
+      const expertAdvisor = await json(base, 'PUT', '/api/collaboration-config', access, {
+        sessionId: 'collabcoder',
+        mode: 'advisor',
+        advisorModel: 'gpt-6.2-astra',
+        expectedRev: expertSwarm.body.rev,
+      })
+      assert.equal(expertAdvisor.status, 200, JSON.stringify(expertAdvisor.body))
+      assert.equal(expertAdvisor.body.session.mode, 'advisor')
+      assert.equal(expertAdvisor.body.session.advisorModel, 'gpt-6.2-astra')
+
+      const badMode = await json(base, 'PUT', '/api/collaboration-config', access, {
+        mode: 'invalid-mode',
+        asDefault: true,
+        expectedRev: expertAdvisor.body.rev,
+      })
+      assert.equal(badMode.status, 400)
+      assert.match(String(badMode.body.error), /solo\|advisor\|team\|swarm/)
 
       const sid = 'collabccb1'
       await json(base, 'PUT', `/api/sessions/${sid}`, access, {
         agentId: 'main',
         title: 'ccb',
-        modelId: 'gpt-6-astra',
+        modelId: 'gpt-6.2-astra',
       })
       const unknownParent = await json(base, 'PUT', '/api/collaboration-config', access, {
         sessionId: sid,
         mode: 'advisor',
-        advisorModel: 'gpt-6-astra',
+        advisorModel: 'gpt-6.2-astra',
         expectedRev: 0,
       })
       assert.equal(unknownParent.status, 409, JSON.stringify(unknownParent.body))
@@ -299,7 +336,7 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
     })
   })
 
-  it('bridge trusted parent lets missing local row read/write; forged ACCESS metadata does not', async () => {
+  it('bridge trusted parent lets missing local row read/write for main and experts; internal system roles stay 400; forged ACCESS metadata does not', async () => {
     process.env.OPENCLAUDE_TRUST_BRIDGE_IP = '127.0.0.1'
     process.env.OC_CONTAINER_ID = '3'
     process.env.OC_BRIDGE_NONCE = NONCE
@@ -320,7 +357,7 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
       const put = await json(base, 'PUT', '/api/collaboration-config', trusted, {
         sessionId: sid,
         mode: 'advisor',
-        advisorModel: 'gpt-6-astra',
+        advisorModel: 'gpt-6.2-astra',
         expectedRev: get.body.rev,
       })
       assert.equal(put.status, 200, JSON.stringify(put.body))
@@ -343,7 +380,36 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
         ...trusted,
         [COLLAB_BRIDGE_AGENT_HEADER]: 'coder',
       })
-      assert.equal(coder.status, 400)
+      assert.equal(coder.status, 200, JSON.stringify(coder.body))
+      assert.equal(coder.body.advisorConsultAllowed, true)
+
+      const coderPutSwarm = await json(base, 'PUT', '/api/collaboration-config', {
+        ...trusted,
+        [COLLAB_BRIDGE_AGENT_HEADER]: 'coder',
+      }, {
+        sessionId: sid,
+        mode: 'swarm',
+        expectedRev: put.body.rev,
+      })
+      assert.equal(coderPutSwarm.status, 200, JSON.stringify(coderPutSwarm.body))
+      assert.equal(coderPutSwarm.body.session.mode, 'swarm')
+
+      for (const hiddenAgent of ['advisor', 'hidden-reviewer']) {
+        const hiddenGet = await json(base, 'GET', `/api/collaboration-config?sessionId=${sid}`, {
+          ...trusted,
+          [COLLAB_BRIDGE_AGENT_HEADER]: hiddenAgent,
+        })
+        assert.equal(hiddenGet.status, 400, hiddenAgent)
+        const hiddenPut = await json(base, 'PUT', '/api/collaboration-config', {
+          ...trusted,
+          [COLLAB_BRIDGE_AGENT_HEADER]: hiddenAgent,
+        }, {
+          sessionId: sid,
+          mode: 'team',
+          expectedRev: coderPutSwarm.body.rev,
+        })
+        assert.equal(hiddenPut.status, 400, hiddenAgent)
+      }
     })
   })
 

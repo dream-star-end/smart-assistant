@@ -42,6 +42,7 @@ import {
   authorityKeyringProvider,
   getModelCatalogCache,
   isModelAuthorityEnforced,
+  shutdownModelCatalogRuntime,
 } from "../billing/modelCatalogRuntime.js";
 import { releasePreCheck, wrapIoredisForPreCheck } from "../billing/preCheck.js";
 import { settleBoxReplayBeforeDelivery } from "../billing/boxBillingRecovery.js";
@@ -94,6 +95,7 @@ import { makeBoxUserStopHandler } from "../http/proxy/boxUserStopHandler.js";
 import { makeBoxIdleProofHandler } from "../http/proxy/boxIdleProofHandler.js";
 import { BoxHoldRelease } from "../http/proxy/boxHoldRelease.js";
 import { startLatencyProber } from "./latencyProber.js";
+import { attachRecoveryEpochHistory } from "./recoveryEpochFence.js";
 import { startRecoveryProber } from "./recoveryProber.js";
 import { snapshotInflight } from "../http/proxy/inflightTracker.js";
 import {
@@ -258,6 +260,7 @@ export async function startEgress(): Promise<void> {
   // 加载失败 → 抛 → egress 拒启(fail-closed:半开状态会让每条请求都被 fence 拒)。
   // **生效面**:改本段或 gate/路由代码,部署必须 `deploy-v5.sh --egress`。
   const modelCatalog = await getModelCatalogCache();
+  attachRecoveryEpochHistory(modelCatalog);
   const modelAuthorityEnforce = isModelAuthorityEnforced();
   log.info("model_catalog_ready", {
     enforce: modelAuthorityEnforce,
@@ -1044,6 +1047,7 @@ export async function startEgress(): Promise<void> {
     server.close(() => {
       void (async () => {
         try { await costSink.flush(); } finally {
+          try { await shutdownModelCatalogRuntime(); } catch { /* best-effort */ }
           try { await shutdownDurableMetricRollups(); } catch { /* best-effort */ }
           process.exit(0);
         }

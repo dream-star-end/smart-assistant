@@ -7,6 +7,7 @@
  *
  * 扩展:新工具只需在 RESEARCH_CARD_REGISTRY 里加一条 {match, render}。
  */
+import { fetchResourceJson } from "../../lib/api/resourceFetch";
 import { ThsToolCard, thsUiBlocks } from "./thsCard";
 import {
   AlertTriangle,
@@ -565,8 +566,7 @@ function EvidenceSection({ src, coverage }: {
   useEffect(() => {
     if (!open || !signed || manifest || error) return;
     let cancelled = false;
-    fetch(signed)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+    fetchResourceJson<unknown>(signed)
       .then((m: unknown) => {
         if (cancelled) return;
         // 轻校验:三个数组 + coverage 对象在(渲染组件按此假设写),畸形则走错误态不崩。
@@ -853,7 +853,7 @@ function MarketItems({ items }: { items: MarketItem[] }) {
           <li key={it.slug || `${i}`} className="py-2.5 first:pt-0 last:pb-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-body font-medium text-fg">{asStr(it.name) || asStr(it.slug)}</span>
-              {it.kind && <Chip>{it.kind === "agent" ? "智能体" : it.kind === "plugin" ? "插件" : "技能"}</Chip>}
+              {it.kind && <Chip>{it.kind === "agent" ? "专家" : it.kind === "plugin" ? "插件" : "技能"}</Chip>}
               {it.version && <Chip>v{asStr(it.version)}</Chip>}
             </div>
             {it.description && (
@@ -922,7 +922,7 @@ function MarketToolCard({ command, tool }: { command: string; tool: ToolLike }):
     install: "安装市场能力",
     uninstall: "卸载市场能力",
     "publish-skill": "发布技能",
-    "publish-agent": "发布智能体",
+    "publish-agent": "发布专家",
   };
   if (!title[action]) return null;
   return (

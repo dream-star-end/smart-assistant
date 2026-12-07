@@ -13,10 +13,22 @@
  * 跑法:npx tsx --test packages/gateway/src/__tests__/memoryRoutes.test.ts
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
+import { createMemoryDirForAgentDir } from '@openclaude/storage'
+import {
+  deriveMemoryDescription,
+  ensureMemoryContentDescription,
+} from '../agentHandlers.js'
+import {
+  handleAgentContextHealth,
+  handleAgentMemoryFilesBatchDelete,
+} from '../contextHealthApi.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const SERVER_TS = readFileSync(join(__dirname, '..', 'server.ts'), 'utf-8')
@@ -118,5 +130,183 @@ describe('Auto-Dream 用户可见报告路由', () => {
     assert.match(handleAutoDreamReport, /isHiddenSystemAgentId\(agentId\)/)
     assert.match(handleAutoDreamReport, /req\.method !== 'GET'/)
     assert.match(handleAutoDreamReport, /this\.autoDream\.getPublicStatus\(agentId\)/)
+  })
+})
+
+function mockReq(method: string, body?: unknown): IncomingMessage {
+  const payload = body === undefined ? '' : JSON.stringify(body)
+  const stream = Readable.from(payload ? [Buffer.from(payload, 'utf8')] : []) as IncomingMessage
+  stream.method = method
+  stream.headers = { 'content-type': 'application/json' }
+  return stream
+}
+
+function mockRes() {
+  let status = 200
+  let raw = ''
+  const res = {
+    writeHead(code: number) {
+      status = code
+      return res
+    },
+    end(chunk?: string | Buffer) {
+      if (chunk) raw += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : chunk
+    },
+  } as unknown as ServerResponse
+  return {
+    res,
+    status: () => status,
+    json: <T = Record<string, unknown>>() => JSON.parse(raw) as T,
+  }
+}
+
+describe('OCV5-1007 后端记忆接口升级', () => {
+  it('deriveMemoryDescription & ensureMemoryContentDescription 自动兜底空/缺失 description 且 ≤120 字', () => {
+    assert.equal(deriveMemoryDescription('# 标题\n- 第一句说明。第二句补充'), '标题')
+    assert.equal(deriveMemoryDescription('默认使用 pnpm 与 TypeScript 进行开发。后续还有说明。'), '默认使用 pnpm 与 TypeScript 进行开发。')
+    const longBody = '很长的记忆内容'.repeat(40)
+    const derived = deriveMemoryDescription(longBody, 120)
+    assert.ok(derived.length <= 120)
+    assert.ok(derived.endsWith('…'))
+
+    const missingDesc = ['---', 'name: 部署习惯', 'type: user', '---', '', '默认使用 pnpm 与 TypeScript 严格模式。'].join('\n')
+    const filled = ensureMemoryContentDescription(missingDesc)
+    assert.match(filled, /description: 默认使用 pnpm 与 TypeScript 严格模式。/)
+
+    const emptyDesc = ['---', 'name: 部署习惯', 'description: ""', 'type: user', '---', '', '使用 vitest 跑单测'].join('\n')
+    const filledEmpty = ensureMemoryContentDescription(emptyDesc)
+    assert.match(filledEmpty, /description: 使用 vitest 跑单测/)
+
+    const kept = ['---', 'name: 部署习惯', 'description: 已有描述', 'type: user', '---', '', '其他正文'].join('\n')
+    assert.equal(ensureMemoryContentDescription(kept), kept)
+
+    const plain = '没有 frontmatter 的旧文本'
+    assert.equal(ensureMemoryContentDescription(plain), plain)
+  })
+
+  it('POST /api/agents/:id/memory/files/batch-delete 安全校验文件名、删除并同步 MEMORY.md 索引', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'oc-mem-batch-del-'))
+    try {
+      const agentDir = join(tmp, 'agent-main')
+      const md = createMemoryDirForAgentDir(agentDir, 'main')
+      await md.write('keep.md', '---\nname: 保留\ndescription: 保留项\ntype: user\n---\n\n内容 A')
+      await md.write('drop-1.md', '---\nname: 删除1\ndescription: 删除项1\ntype: project\n---\n\n内容 B')
+      await md.write('drop-2.md', '---\nname: 删除2\ndescription: 删除项2\ntype: feedback\n---\n\n内容 C')
+
+      const deps = { agentDir: () => agentDir }
+      const r = mockRes()
+      await handleAgentMemoryFilesBatchDelete(
+        mockReq('POST', {
+          files: ['drop-1.md', 'drop-2.md', '../escape.md', 'missing.md', 'bad name.txt'],
+        }),
+        r.res,
+        'main',
+        deps,
+      )
+      assert.equal(r.status(), 200)
+      const data = r.json<{ ok: boolean; deleted: string[]; failed: Array<{ file: string; error: string }> }>()
+      assert.equal(data.ok, true)
+      assert.deepEqual(data.deleted, ['drop-1.md', 'drop-2.md'])
+      assert.equal(data.failed.length, 3)
+      assert.equal(data.failed[0].file, '../escape.md')
+      assert.equal(data.failed[0].error, 'invalid memory file name')
+      assert.equal(data.failed[1].file, 'missing.md')
+      assert.equal(data.failed[1].error, 'memory file not found')
+      assert.equal(data.failed[2].file, 'bad name.txt')
+      assert.equal(data.failed[2].error, 'invalid memory file name')
+
+      const remaining = await md.list()
+      assert.deepEqual(remaining.map((f) => f.file), ['keep.md'])
+      const indexText = readFileSync(md.indexPath(), 'utf-8')
+      assert.match(indexText, /keep\.md/)
+      assert.doesNotMatch(indexText, /drop-1\.md/)
+      assert.doesNotMatch(indexText, /drop-2\.md/)
+
+      const badRes = mockRes()
+      await handleAgentMemoryFilesBatchDelete(mockReq('POST', { files: [] }), badRes.res, 'main', deps)
+      assert.equal(badRes.status(), 400)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('GET /api/agents/:id/context-health?scope=memory 仅统计记忆数据，不混入技能候选与计数', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'oc-ctx-scope-mem-'))
+    try {
+      const agentDir = join(tmp, 'agent-main')
+      const skillsDir = join(tmp, 'skills')
+      mkdirSync(join(skillsDir, 'cold-demo-skill'), { recursive: true })
+      writeFileSync(
+        join(skillsDir, 'cold-demo-skill', 'SKILL.md'),
+        '---\nname: cold-demo-skill\ndescription: demo skill\n---\n\nbody\n',
+        'utf-8',
+      )
+      const md = createMemoryDirForAgentDir(agentDir, 'main')
+      await md.write(
+        'expired-note.md',
+        '---\nname: 过期记忆\ndescription: 过期\ntype: project\nexpires: 2020-01-01\n---\n\n已过期的记录',
+      )
+
+      const deps = {
+        agentDir: () => agentDir,
+        skillsDir,
+        userProfilePath: join(tmp, 'user.md'),
+        getSessionsDb: async () => undefined,
+      }
+
+      const rAll = mockRes()
+      await handleAgentContextHealth(
+        mockReq('GET'),
+        rAll.res,
+        'main',
+        new URL('http://localhost/api/agents/main/context-health'),
+        deps,
+      )
+      const allData = rAll.json<{
+        slots: Array<{ id: string }>
+        summary: { activeSkillCount: number; coreMemoryCount: number; expiredMemoryCount: number }
+      }>()
+      assert.equal(allData.summary.activeSkillCount, 1)
+      assert.ok(allData.slots.some((s) => s.id === 'skills'))
+
+      const rMem = mockRes()
+      await handleAgentContextHealth(
+        mockReq('GET'),
+        rMem.res,
+        'main',
+        new URL('http://localhost/api/agents/main/context-health?scope=memory'),
+        deps,
+      )
+      assert.equal(rMem.status(), 200)
+      const memData = rMem.json<{
+        scope?: string
+        slots: Array<{ id: string }>
+        slimCandidates: Array<{ kind: string }>
+        summary: {
+          activeSkillCount: number
+          coldSkillCount: number
+          archivedSkillCount: number
+          coreMemoryCount: number
+          expiredMemoryCount: number
+        }
+      }>()
+      assert.equal(memData.scope, 'memory')
+      assert.equal(memData.summary.activeSkillCount, 0)
+      assert.equal(memData.summary.coldSkillCount, 0)
+      assert.equal(memData.summary.archivedSkillCount, 0)
+      assert.equal(memData.summary.coreMemoryCount, 1)
+      assert.equal(memData.summary.expiredMemoryCount, 1)
+      assert.ok(!memData.slots.some((s) => s.id === 'skills'))
+      assert.ok(memData.slimCandidates.every((c) => !c.kind.includes('skill')))
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('handleMemory GET 透出 source / sourceSessionId 且 routes/agents.ts 注册了 batch-delete', () => {
+    assert.match(handleMemory, /sourceSessionId/)
+    const AGENT_ROUTES_TS = readFileSync(join(__dirname, '..', 'routes', 'agents.ts'), 'utf-8')
+    assert.match(AGENT_ROUTES_TS, /memory\\\/files\\\/batch-delete/)
+    assert.match(AGENT_ROUTES_TS, /handleAgentMemoryFilesBatchDelete\(/)
   })
 })

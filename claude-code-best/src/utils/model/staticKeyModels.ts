@@ -1,4 +1,6 @@
-import { isMiniMaxM3Model } from './minimax.js'
+import { isMiniMaxM3Model, isMiniMaxM4Model, isMiniMaxModel } from './minimax.js'
+
+export { isMiniMaxM3Model, isMiniMaxM4Model, isMiniMaxModel }
 
 const MODEL_EXECUTION_DESCRIPTOR_ENV = 'OC_MODEL_EXECUTION_DESCRIPTOR'
 
@@ -208,7 +210,7 @@ export function isCapabilityZeroStaticModel(model: string): boolean {
   const authority = getAuthorityModelCapabilities(model)
   if (authority) return authority.capabilityZero
   return (
-    isMiniMaxM3Model(model) ||
+    isMiniMaxModel(model) ||
     isArkGlmModel(model) ||
     isZaiGlm53Model(model) ||
     isScnetGlmModel(model) ||
@@ -230,6 +232,7 @@ export const STATIC_MODEL_CONTEXT_WINDOW: ReadonlyArray<{
   matches: (model: string) => boolean
   contextWindow: number
 }> = [
+  { matches: isMiniMaxM4Model, contextWindow: 1_000_000 },
   { matches: isMiniMaxM3Model, contextWindow: 512_000 },
   // DeepSeek 只放行已接入的两个精确 canonical id；未来 deepseek-* 仍落默认值。
   {

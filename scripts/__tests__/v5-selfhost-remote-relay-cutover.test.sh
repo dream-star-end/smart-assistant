@@ -39,7 +39,7 @@ UNIT_FILE="$ROOT/deploy/v5-selfhost/openclaude-v5-selfhost-remote-relay@.service
   && grep -qx 'Environment="OC_REMOTE_RELAY_SOCKET=/run/openclaude-v5-selfhost/remote-relay-active.sock"' "$UNIT_FILE" \
   && grep -qx 'Environment="OC_REMOTE_RELAY_STATE_FILE=/var/lib/openclaude-v5-selfhost/remote-relay-state.json"' "$UNIT_FILE" \
   && grep -q 'assert-flavor.sh identity --effector /opt/openclaude/openclaude-v5-selfhost-live/scripts/lib' "$UNIT_FILE" \
-  && grep -qx 'ExecStart=/usr/bin/node --import tsx packages/commercial/src/remoteRelay/main.ts' "$UNIT_FILE" \
+  && grep -qx 'ExecStart=/usr/bin/node dist/remote-relay.mjs' "$UNIT_FILE" \
   && grep -qx 'KillMode=mixed' "$UNIT_FILE" \
   && ! grep -qx 'KillMode=control-group' "$UNIT_FILE" \
   && grep -qx 'KillSignal=SIGTERM' "$UNIT_FILE" \
@@ -592,6 +592,7 @@ if bash -c '
   export V5_REMOTE_RELAY_ACTIVE_SOCK="$TMPD/e2e-run/remote-relay-active.sock"
   export V5_REMOTE_RELAY_STATE_FILE="$TMPD/e2e-rr-state.json"
   export V5_DUAL_SLOT_RECOVERY_LOCK="$TMPD/e2e-recovery.lock"
+  export V5_FRONTDOOR_STATE_FILE="$TMPD/e2e-fd-state.json"
   mkdir -p "$TMPD/e2e-rel-old" "$TMPD/e2e-rel-new/deploy/v5-selfhost" "$TMPD/e2e-rel-new/scripts" "$TMPD/e2e-run" "$TMPD/e2e-sys"
   : >"$TMPD/e2e-rel-new/deploy/v5-selfhost/openclaude-v5-selfhost-remote-relay@.service"
   : >"$TMPD/e2e-rel-new/scripts/v5-selfhost-frontdoor.mjs"
@@ -601,6 +602,7 @@ if bash -c '
   FAIL_RELAY_DRAIN=0
   FAIL_IDLE_GATE=1
   FAIL_LEADER_B=0
+  PG_CALL_FILE="$TMPD/e2e-pg-calls"
 
   egress_slot_flip() { echo "EGRESS_FLIP" >>"$TRACE"; return 0; }
   systemctl() {
@@ -643,6 +645,7 @@ if bash -c '
     printf "200\n{\"ok\":true}\n"
   }
   export OC_SELFHOST_REMOTE_RELAY_HTTP_CMD=mock_rr_http
+  selfhost_frontdoor_read_slot() { cat "$TMPD/e2e-fd"; }
   selfhost_frontdoor_current_slot() { cat "$TMPD/e2e-fd"; }
   selfhost_frontdoor_switch_verified() { echo "$1" >"$TMPD/e2e-fd"; echo "FD_SWITCH:$1" >>"$TRACE"; SELFHOST_LAST_FRONTDOOR_SLOT="$1"; return 0; }
   selfhost_deploy_state_read_lock_version() { echo 10; }
@@ -655,7 +658,12 @@ if bash -c '
   }
   selfhost_healthz_18790_ok() { return 0; }
   selfhost_query_tiered_idle_pg() {
-    if (( FAIL_IDLE_GATE == 1 )); then echo "IDLE_GATE_FAIL" >>"$TRACE"; return 1; fi
+    local calls=0
+    [[ -f "$PG_CALL_FILE" ]] && calls="$(cat "$PG_CALL_FILE")"
+    calls=$((calls + 1))
+    printf "%s\n" "$calls" >"$PG_CALL_FILE"
+    # OCV5-1019 runs [2a] pre-fence preflight before [3/5] fenced idle gate; pass call 1 so [3/5] fails inside _abort_before_switch.
+    if (( FAIL_IDLE_GATE == 1 && calls >= 2 )); then echo "IDLE_GATE_FAIL" >>"$TRACE"; return 1; fi
     printf "0|0|0|0|0||0|0|\n"
   }
   remote_v4_cutover_drain() { echo "OLD_MASTER_DRAIN" >>"$TRACE"; return 0; }
@@ -678,7 +686,7 @@ if bash -c '
   export OC_SELFHOST_PRIV_CONTROL_CMD=mock_e2e_priv
 
   # 1a: [3/5] idle gate fails -> relay drained & stopped STRICTLY BEFORE old Master reopen & unfence!
-  echo A >"$TMPD/e2e-fd"; echo false >"$TMPD/e2e-fence-A"; echo inactive >"$TMPD/e2e-sys/rrA"
+  echo A >"$TMPD/e2e-fd"; echo false >"$TMPD/e2e-fence-A"; echo inactive >"$TMPD/e2e-sys/rrA"; echo 0 >"$PG_CALL_FILE"
   rm -f -- "$V5_REMOTE_RELAY_ACTIVE_SOCK" "$V5_REMOTE_RELAY_STATE_FILE" "$V5_DUAL_SLOT_RECOVERY_LOCK"
   : >"$TRACE"; FAIL_IDLE_GATE=1; FAIL_RELAY_DRAIN=0; FAIL_LEADER_B=0
   rc=0; selfhost_flip_egress_relay_and_master || rc=$?
@@ -693,7 +701,7 @@ if bash -c '
   [[ ! -e "$V5_REMOTE_RELAY_ACTIVE_SOCK" && ! -e "$V5_REMOTE_RELAY_STATE_FILE" ]]
 
   # 1b: [3/5] idle gate fails + relay drain fails -> rc=79, recovery lock, OLD MASTER NEVER REOPENED/UNFENCED!
-  echo A >"$TMPD/e2e-fd"; echo false >"$TMPD/e2e-fence-A"; echo inactive >"$TMPD/e2e-sys/rrA"
+  echo A >"$TMPD/e2e-fd"; echo false >"$TMPD/e2e-fence-A"; echo inactive >"$TMPD/e2e-sys/rrA"; echo 0 >"$PG_CALL_FILE"
   rm -f -- "$V5_REMOTE_RELAY_ACTIVE_SOCK" "$V5_REMOTE_RELAY_STATE_FILE" "$V5_DUAL_SLOT_RECOVERY_LOCK"
   : >"$TRACE"; FAIL_IDLE_GATE=1; FAIL_RELAY_DRAIN=1; FAIL_LEADER_B=0
   rc=0; selfhost_flip_egress_relay_and_master || rc=$?
@@ -702,7 +710,7 @@ if bash -c '
   ! grep -q "^FENCE:A:false$" "$TRACE"
 
   # 1c: [4/5] post-CAS verified rollback -> reverts fd+ds, THEN drains+stops relay BEFORE reopen+unfence!
-  echo A >"$TMPD/e2e-fd"; echo false >"$TMPD/e2e-fence-A"; echo inactive >"$TMPD/e2e-sys/rrA"
+  echo A >"$TMPD/e2e-fd"; echo false >"$TMPD/e2e-fence-A"; echo inactive >"$TMPD/e2e-sys/rrA"; echo 0 >"$PG_CALL_FILE"
   rm -f -- "$V5_REMOTE_RELAY_ACTIVE_SOCK" "$V5_REMOTE_RELAY_STATE_FILE" "$V5_DUAL_SLOT_RECOVERY_LOCK"
   : >"$TRACE"; FAIL_IDLE_GATE=0; FAIL_RELAY_DRAIN=0; FAIL_LEADER_B=1
   rc=0; selfhost_flip_egress_relay_and_master || rc=$?
@@ -1017,11 +1025,18 @@ else
 fi
 
 # RED 1: Legacy old slot A without remoteRelayExternal -> invokes remote_v4_cutover_drain & blocks
+# (OCV5-1019 preflight passes on call 1 so [2b] invokes remote_v4_cutover_drain and [3/5] blocks on live v4 turn.)
 MOCK_SLOT_A_READINESS='{"ok":true,"slot":"A","role":"leader","vipOwner":true,"fencing":false,"containerLinkEnabled":true,"nonSurvivableInFlight":0,"remoteRelayExternal":false,"remoteRelayHealthy":false,"remoteRelaySlot":null,"remoteRelayInstanceId":null,"remoteRelayActiveCount":0}'
 printf 'A\n' >"$TMP/fd-slot"
 printf 'A|A|A|stable|20|%s|2|\n' "$TMP/mrel-old" >"$TMP/ds-row"
 : >"$TMP/mflip.trace"
+printf '0\n' >"$TMP/red1-pg-calls"
+selfhost_query_tiered_idle_pg() {
+  local c; c="$(cat "$TMP/red1-pg-calls")"; c=$((c + 1)); printf '%s\n' "$c" >"$TMP/red1-pg-calls"
+  if (( c == 1 )); then printf '0|0|0|0|0||0|0|\n'; else printf '%s\n' "$MOCK_PG_ROW"; fi
+}
 rc=0; selfhost_master_dual_slot_flip "$TMP/mrel-new" || rc=$?
+selfhost_query_tiered_idle_pg() { printf '%s\n' "$MOCK_PG_ROW"; }
 assert_eq "RED 1 (old slot no remoteRelayExternal): flip blocked (rc=1)" "1" "$rc"
 grep -q 'CALLED_REMOTE_V4_DRAIN' "$TMP/mflip.trace" \
   && pass "RED 1: legacy old slot strictly invoked remote_v4_cutover_drain" \

@@ -36,12 +36,15 @@ import {
   ENSURE_RUNNING_DEFAULTS,
   buildReadinessOpts,
   requestRuntimeRecycleDrain,
+  type V3HealthzSelfHealEvent,
 } from "../agent-sandbox/v3ensureRunning.js";
 import { ContainerUnreadyError } from "../ws/userChatBridge.js";
 import {
   _resetContainerStopFenceForTest,
   acquireContainerStopInFlight,
+  isContainerCrashFenced,
   isContainerStopFenced,
+  markContainerCrashFenced,
   markContainerStopTainted,
 } from "../dispatch/containerStopFence.js";
 import {
@@ -359,6 +362,8 @@ type DockerBehavior = {
   inspectState?: "running" | "stopped" | "missing";
   /** true 时 stop() 调用后 inspect 仍返回 running(模拟慢停止/挂起 SIGTERM) */
   keepRunningAfterStop?: boolean;
+  /** 可选钩子:拦截 container.stop() 用于测试并发自愈防重入 */
+  onStop?: () => Promise<void>;
   /** 运行容器的 Config.Image(默认匹配 deps.image → 不触发镜像回收)。 */
   containerImage?: string;
   /** 第 N 个 createContainer 抛(模拟 image missing) */
@@ -454,6 +459,7 @@ function makeDocker(behavior: DockerBehavior = {}): { docker: Docker; captured: 
       logs: async () => Buffer.alloc(0),
       stop: async () => {
         captured.stopped++;
+        if (behavior.onStop) await behavior.onStop();
         if (!behavior.keepRunningAfterStop) stoppedIds.add(_id);
       },
       remove: async (opts?: { force?: boolean }) => {
@@ -1488,5 +1494,345 @@ describe("makeV3EnsureRunning", () => {
       if (prevOptional === undefined) Reflect.deleteProperty(process.env, "OC_V3_CCB_BASELINE_OPTIONAL");
       else process.env.OC_V3_CCB_BASELINE_OPTIONAL = prevOptional;
     }
+  });
+
+  test("OCV5-995 崩溃围栏:RUNNER_CRASHED 标记旧容器后 ensureRunning 跳过 drain 握手立即 stopAndRemove 并 provision 新容器且清围栏", async () => {
+    const prevOptional = process.env.OC_V3_CCB_BASELINE_OPTIONAL;
+    process.env.OC_V3_CCB_BASELINE_OPTIONAL = "1";
+    try {
+      const pool = new FakePool();
+      const crashed = pool.preInsertActive(995, "172.31.9.95", "dockerid-crashed-7439");
+      const { docker, captured } = makeDocker({ inspectState: "running" });
+      let drainCalled = false;
+      const ensureRunning = makeV3EnsureRunning(makeDeps(docker, pool as unknown as Pool), {
+        probeHealthz: async () => true,
+        probeWsUpgrade: async () => true,
+        sleep: noSleep,
+        now: fixedNow,
+        runtimeChannelForTest: "v5",
+        requestRuntimeRecycleDrain: async () => {
+          drainCalled = true;
+          return "failed";
+        },
+      });
+
+      markContainerCrashFenced(crashed.id, "runner_crashed");
+      assert.equal(isContainerCrashFenced(crashed.id), true);
+
+      const endpoint = await ensureRunning(995n);
+      assert.equal(drainCalled, false, "crash-fenced container must skip graceful drain handshake");
+      assert.equal(captured.stopped, 1, "crashed container stopped");
+      assert.equal(captured.removed, 1, "crashed container removed");
+      assert.equal(captured.containersCreated, 1, "replacement container provisioned");
+      assert.notEqual(endpoint.containerId, crashed.id, "never returns crashed containerId");
+      assert.equal(endpoint.coldStart, true);
+      assert.equal(crashed.state, "vanished");
+      assert.equal(isContainerCrashFenced(crashed.id), false, "crash fence cleared after vanish");
+    } finally {
+      _resetContainerStopFenceForTest();
+      if (prevOptional === undefined) Reflect.deleteProperty(process.env, "OC_V3_CCB_BASELINE_OPTIONAL");
+      else process.env.OC_V3_CCB_BASELINE_OPTIONAL = prevOptional;
+    }
+  });
+
+  describe("OCV5-1050 P1-3 /healthz continuous-unready self-heal guardrail", () => {
+    test("冷启宽限期内反复 /healthz 失败不误杀，超过宽限期与阈值后自动强拆重建", async () => {
+      try {
+        const healEvents: V3HealthzSelfHealEvent[] = [];
+        let ready = false;
+        let clockVal = 2_000_000;
+        const pool = new FakePool();
+        const { docker, captured } = makeDocker({ inspectState: "running" });
+        const ensureRunning = makeV3EnsureRunning(makeDeps(docker, pool as unknown as Pool), {
+          probeHealthz: async () => ready,
+          probeWsUpgrade: async () => ready,
+          sleep: async (ms) => { clockVal += ms; },
+          now: () => clockVal,
+          healthzTimeoutMs: 5_000,
+          healthzIntervalMs: 1_000,
+          healthzSelfHeal: {
+            coldStartGraceMs: 90_000,
+            unreadyDurationMs: 60_000,
+            minConsecutiveFailures: 3,
+            cooldownMs: 120_000,
+          },
+          onHealthzSelfHeal: (ev) => {
+            healEvents.push(ev);
+            ready = true; // 模拟重建后新容器就绪
+          },
+        });
+
+        // 1) 首次冷启 provision，但冷启后首轮 /healthz 超时(t=0..5s)
+        await assert.rejects(ensureRunning(10502n), (err) => {
+          assert.ok(err instanceof ContainerUnreadyError);
+          assert.equal(err.reason, "starting");
+          return true;
+        });
+        const firstRow = pool.rows[0]!;
+        assert.equal(captured.containersCreated, 1);
+        assert.equal(captured.stopped, 0);
+
+        // 2) 冷启宽限期内(90s 内)连续 4 次 running 探活失败 → 绝不误杀
+        for (let i = 0; i < 4; i++) {
+          clockVal += 15_000; // 4 次累计 ~85s < 90s 宽限期
+          await assert.rejects(ensureRunning(10502n), (err) => {
+            assert.ok(err instanceof ContainerUnreadyError);
+            assert.equal(err.reason, "starting");
+            return true;
+          });
+        }
+        assert.equal(captured.stopped, 0, "冷启宽限期内绝不触发强拆");
+        assert.equal(captured.containersCreated, 1);
+        assert.equal(healEvents.length, 0);
+
+        // 3) 跨越 90s 冷启宽限期后再次探活失败 → 触发强拆重建并返回新健康容器
+        clockVal += 15_000;
+        const rebuilt = await ensureRunning(10502n);
+        assert.equal(rebuilt.coldStart, true);
+        assert.notEqual(rebuilt.containerId, firstRow.id);
+        assert.equal(firstRow.state, "vanished");
+        assert.equal(captured.stopped, 1);
+        assert.equal(captured.removed, 1);
+        assert.equal(captured.containersCreated, 2);
+        assert.equal(healEvents.length, 1);
+        assert.equal(healEvents[0]!.everReady, false);
+        assert.ok(healEvents[0]!.consecutiveFailures >= 5);
+        assert.equal(isContainerCrashFenced(firstRow.id), false);
+      } finally {
+        _resetContainerStopFenceForTest();
+      }
+    });
+
+    test("运行中假死(曾就绪)连续 /healthz 超时超阈值 → 强拆重建；短暂抖动或长间隔失败重置计数不误杀", async () => {
+      try {
+        const pool = new FakePool();
+        const seeded = pool.preInsertActive(10503, "172.31.10.53", "dockerid-freeze-10503");
+        const { docker, captured } = makeDocker({ inspectState: "running" });
+        let nowVal = 5_000_000;
+        let healthy = true;
+        const healEvents: V3HealthzSelfHealEvent[] = [];
+        const ensureRunning = makeV3EnsureRunning(makeDeps(docker, pool as unknown as Pool), {
+          probeHealthz: async () => healthy,
+          probeWsUpgrade: async () => healthy,
+          sleep: async (ms) => { nowVal += ms; },
+          now: () => nowVal,
+          healthzTimeoutMs: 5_000,
+          healthzIntervalMs: 1_000,
+          healthzSelfHeal: {
+            coldStartGraceMs: 90_000,
+            unreadyDurationMs: 60_000,
+            minConsecutiveFailures: 3,
+            cooldownMs: 120_000,
+            resetGapMs: 150_000,
+          },
+          onHealthzSelfHeal: (ev) => {
+            healEvents.push(ev);
+            healthy = true; // 模拟重建后新容器健康
+          },
+        });
+
+        // 1) 曾正常就绪(everReady=true)
+        const warm = await ensureRunning(10503n);
+        assert.equal(warm.coldStart, false);
+        assert.equal(warm.containerId, seeded.id);
+
+        // 2) 短暂抖动 2 次后恢复健康 → 计数必须清零
+        healthy = false;
+        nowVal += 5_000;
+        await assert.rejects(ensureRunning(10503n), (e) => e instanceof ContainerUnreadyError && e.reason === "starting");
+        nowVal += 30_000;
+        await assert.rejects(ensureRunning(10503n), (e) => e instanceof ContainerUnreadyError && e.reason === "starting");
+        healthy = true;
+        nowVal += 5_000;
+        const recovered = await ensureRunning(10503n);
+        assert.equal(recovered.containerId, seeded.id);
+        assert.equal(captured.stopped, 0);
+
+        // 3) 孤立失败 + 超过 resetGapMs(150s) 的空闲间隔 → 不累积误杀
+        healthy = false;
+        nowVal += 10_000;
+        await assert.rejects(ensureRunning(10503n), (e) => e instanceof ContainerUnreadyError && e.reason === "starting");
+        nowVal += 200_000; // > resetGapMs，旧失败记录应重置为 1
+        await assert.rejects(ensureRunning(10503n), (e) => e instanceof ContainerUnreadyError && e.reason === "starting");
+        assert.equal(captured.stopped, 0, "长间隔孤立失败不得累积触发强拆");
+
+        // 4) 真正持续假死：第 2 次(+30s)未达 60s/3次；第 3 次(+30s，总计 >=65s 且连续 3 次)触发强拆重建
+        nowVal += 30_000;
+        await assert.rejects(ensureRunning(10503n), (e) => e instanceof ContainerUnreadyError && e.reason === "starting");
+        assert.equal(captured.stopped, 0);
+        nowVal += 30_000;
+        const healed = await ensureRunning(10503n);
+        assert.equal(healed.coldStart, true);
+        assert.notEqual(healed.containerId, seeded.id);
+        assert.equal(seeded.state, "vanished");
+        assert.equal(captured.stopped, 1);
+        assert.equal(captured.removed, 1);
+        assert.equal(captured.containersCreated, 1);
+        assert.equal(healEvents.length, 1);
+        assert.equal(healEvents[0]!.everReady, true);
+        assert.equal(healEvents[0]!.consecutiveFailures, 3);
+        assert.ok(healEvents[0]!.unreadyElapsedMs >= 60_000);
+        assert.equal(isContainerCrashFenced(seeded.id), false);
+      } finally {
+        _resetContainerStopFenceForTest();
+      }
+    });
+
+    test("并发重入与冷却防抖：同容器并发达阈值只强拆一次；冷却期内新容器再假死不触发重建风暴", async () => {
+      try {
+        const pool = new FakePool();
+        const seeded = pool.preInsertActive(10504, "172.31.10.54", "dockerid-race-10504");
+        let releaseStop!: () => void;
+        let stopEntered!: () => void;
+        const stopEnteredPromise = new Promise<void>((r) => { stopEntered = r; });
+        const stopBlockPromise = new Promise<void>((r) => { releaseStop = r; });
+        let blockFirstStop = true;
+        const { docker, captured } = makeDocker({
+          inspectState: "running",
+          onStop: async () => {
+            if (blockFirstStop) {
+              blockFirstStop = false;
+              stopEntered();
+              await stopBlockPromise;
+            }
+          },
+        });
+        let nowVal = 9_000_000;
+        let healthy = true;
+        const healEvents: V3HealthzSelfHealEvent[] = [];
+        const ensureRunning = makeV3EnsureRunning(makeDeps(docker, pool as unknown as Pool), {
+          probeHealthz: async () => healthy,
+          probeWsUpgrade: async () => healthy,
+          sleep: async (ms) => { nowVal += ms; },
+          now: () => nowVal,
+          healthzTimeoutMs: 1_000,
+          healthzIntervalMs: 500,
+          healthzSelfHeal: {
+            coldStartGraceMs: 60_000,
+            unreadyDurationMs: 60_000,
+            minConsecutiveFailures: 2,
+            cooldownMs: 120_000,
+          },
+          onHealthzSelfHeal: (ev) => {
+            healEvents.push(ev);
+            healthy = true;
+          },
+        });
+
+        await ensureRunning(10504n); // everReady = true
+        healthy = false;
+        nowVal += 5_000;
+        await assert.rejects(ensureRunning(10504n), (e) => e instanceof ContainerUnreadyError && e.reason === "starting");
+
+        // 跨越 60s 后同时发起两个并发调用：第一个进入 stopAndRemove，第二个命中 in-flight 围栏返回 starting(2s)
+        nowVal += 65_000;
+        const p1 = ensureRunning(10504n);
+        await stopEnteredPromise;
+        const p2 = ensureRunning(10504n);
+        await assert.rejects(p2, (err) => {
+          assert.ok(err instanceof ContainerUnreadyError);
+          assert.equal(err.reason, "starting");
+          assert.equal(err.retryAfterSec, 2);
+          return true;
+        });
+        releaseStop();
+        const rebuilt = await p1;
+        assert.equal(rebuilt.coldStart, true);
+        assert.notEqual(rebuilt.containerId, seeded.id);
+        assert.equal(captured.stopped, 1, "并发调用绝不得重复 stop");
+        assert.equal(captured.containersCreated, 1, "并发调用绝不得重复 provision");
+        assert.equal(healEvents.length, 1);
+
+        // 冷却期(120s)内新容器若再次连续假死 65s → 冷却护栏抑制重建风暴
+        healthy = false;
+        nowVal += 10_000;
+        await assert.rejects(ensureRunning(10504n), (e) => e instanceof ContainerUnreadyError && e.reason === "starting");
+        nowVal += 65_000; // 距上次自愈仅 75s < 120s cooldown
+        await assert.rejects(ensureRunning(10504n), (e) => e instanceof ContainerUnreadyError && e.reason === "starting");
+        assert.equal(captured.stopped, 1, "冷却期内不得再次强拆引发抖动风暴");
+
+        // 过冷却期后(总计 >120s)再失败 → 允许自愈
+        nowVal += 60_000;
+        const rebuilt2 = await ensureRunning(10504n);
+        assert.equal(rebuilt2.coldStart, true);
+        assert.equal(captured.stopped, 2);
+        assert.equal(healEvents.length, 2);
+      } finally {
+        _resetContainerStopFenceForTest();
+      }
+    });
+
+    test("存在 open migration 或 stop-tainted 时自愈护栏严禁绕过保护强拆容器", async () => {
+      try {
+        const pool = new FakePool();
+        const seeded = pool.preInsertActive(10505, "172.31.10.55", "dockerid-guard-10505");
+        const { docker, captured } = makeDocker({ inspectState: "running" });
+        let openMigration = false;
+        const origQuery = pool.query.bind(pool);
+        pool.query = (async (sql: string, params?: unknown[]) => {
+          if (
+            openMigration
+            && typeof sql === "string"
+            && /SELECT m\.id, m\.phase/i.test(sql)
+            && /JOIN agent_migrations m/i.test(sql)
+          ) {
+            return {
+              rowCount: 1,
+              rows: [{ id: "42", phase: "created", agent_container_id: String(seeded.id) }],
+            };
+          }
+          return origQuery(sql, params);
+        }) as typeof pool.query;
+
+        let nowVal = 12_000_000;
+        let healthy = true;
+        let triggerMidProbeMigration = false;
+        const ensureRunning = makeV3EnsureRunning(makeDeps(docker, pool as unknown as Pool), {
+          probeHealthz: async () => {
+            if (triggerMidProbeMigration) openMigration = true;
+            return healthy;
+          },
+          probeWsUpgrade: async () => healthy,
+          sleep: async (ms) => { nowVal += ms; },
+          now: () => nowVal,
+          healthzTimeoutMs: 1_000,
+          healthzIntervalMs: 500,
+          healthzSelfHeal: {
+            coldStartGraceMs: 60_000,
+            unreadyDurationMs: 60_000,
+            minConsecutiveFailures: 2,
+          },
+        });
+
+        await ensureRunning(10505n); // everReady = true
+        healthy = false;
+        nowVal += 5_000;
+        await assert.rejects(ensureRunning(10505n), (e) => e instanceof ContainerUnreadyError && e.reason === "starting");
+
+        // 探活中途开启 migration → 达自愈阈值前复检 migration 必须拦下，不拆容器
+        nowVal += 65_000;
+        triggerMidProbeMigration = true;
+        await assert.rejects(ensureRunning(10505n), (err) => {
+          assert.ok(err instanceof ContainerUnreadyError);
+          assert.equal(err.reason, "migration_in_progress");
+          return true;
+        });
+        assert.equal(captured.stopped, 0, "open migration 存在时严禁自愈强拆");
+        assert.equal(seeded.state, "active");
+
+        // migration 关闭，但容器被标记 stop-tainted → 交回 retiring/stop-fence，不走自愈强拆
+        openMigration = false;
+        triggerMidProbeMigration = false;
+        markContainerStopTainted(seeded.id);
+        await assert.rejects(ensureRunning(10505n), (err) => {
+          assert.ok(err instanceof ContainerUnreadyError);
+          assert.equal(err.reason, "starting");
+          return true;
+        });
+        assert.equal(captured.stopped, 0);
+      } finally {
+        _resetContainerStopFenceForTest();
+      }
+    });
   });
 });

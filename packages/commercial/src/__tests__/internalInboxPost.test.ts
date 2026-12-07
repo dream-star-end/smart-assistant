@@ -334,4 +334,43 @@ describe("inbox-post handler", () => {
     assert.equal(p.posts[0].msg.level, "warning");
     assert.equal(p.posts[0].msg.deliveryKey, "taskboard-fuse:stage-a:2026-08-17");
   });
+
+  test("optional category and threadKey are validated and forwarded (Auto-Dream wire contract)", async () => {
+    const p = capturePost();
+    const h = makeInboxPostHandler({ identityRepo: repoFor(42), postMessage: p.postMessage });
+
+    let res = makeRes();
+    await h(
+      makeReq({
+        auth: `Bearer ${TOKEN}`,
+        body: {
+          title: "Auto-Dream 梦境报告",
+          bodyMd: "已整理 3 条记忆",
+          category: "automation",
+          threadKey: "auto-dream",
+        },
+      }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.ok, true);
+    assert.equal(p.posts.length, 1);
+    assert.equal(p.posts[0]!.uid, 42);
+    assert.equal(p.posts[0]!.msg.category, "automation");
+    assert.equal(p.posts[0]!.msg.threadKey, "auto-dream");
+
+    for (const bad of [
+      { title: "t", bodyMd: "b", category: "operations" },
+      { title: "t", bodyMd: "b", category: "billing" },
+      { title: "t", bodyMd: "b", threadKey: "" },
+      { title: "t", bodyMd: "b", threadKey: "Auto.Dream" },
+      { title: "t", bodyMd: "b", threadKey: "a".repeat(121) },
+    ]) {
+      res = makeRes();
+      await h(makeReq({ auth: `Bearer ${TOKEN}`, body: bad }), res, CTX);
+      assert.equal(res.statusCode, 400, JSON.stringify(bad));
+    }
+    assert.equal(p.posts.length, 1);
+  });
 });

@@ -262,15 +262,21 @@ export function ImageViewer({
     blobKey: viewerBlobKey,
     percent: viewerPercent,
     status: viewerStatus,
+    reload: reloadViewerImage,
+    onImageError: handleViewerImageError,
   } = useProgressiveImage({
-    src: open ? src : null,
+    src: open ? src || null : null,
     width: null,
     cacheIdentity,
     resolveSrc: get,
     lazy: false,
+    allowCachedWithoutSrc: open && Boolean(signPath),
   })
   // 只复用同源签名媒体的原图 Blob。direct URL 没有稳定租户内 identity,维持原生下载。
-  const currentOriginalKey = isMediaSignedUrl(src) ? byteCacheKey(cacheIdentity, null) : null
+  const currentOriginalKey =
+    isMediaSignedUrl(src) || (!src && Boolean(signPath) && Boolean(cacheIdentity))
+      ? byteCacheKey(cacheIdentity, null)
+      : null
   const downloadName = deriveDownloadName(alt, signPath)
   // Radix DismissableLayer 的 onEscapeKeyDown 会绑定挂载时那一版闭包(不随 mode/moreOpen
   // 重渲刷新),直接读 state 会拿到陈旧值 → ESC 误把子模式当 view 直接关掉整个查看器。用
@@ -719,6 +725,7 @@ export function ImageViewer({
                       alt={alt}
                       decoding="async"
                       referrerPolicy={referrerPolicy}
+                      onError={handleViewerImageError}
                       onDoubleClick={toggleDoubleClickZoom}
                       style={{
                         transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`,
@@ -729,6 +736,14 @@ export function ImageViewer({
                       )}
                       draggable={false}
                     />
+                  ) : viewerStatus === 'error' ? (
+                    <button
+                      type="button"
+                      onClick={reloadViewerImage}
+                      className="oc-spring-press rounded-full border border-white/15 bg-elevated/90 px-4 py-2 text-sm font-medium text-fg backdrop-blur transition-colors hover:bg-elevated"
+                    >
+                      加载失败 · 点击重试
+                    </button>
                   ) : (
                     <span aria-hidden className="oc-img-skeleton absolute inset-6 rounded-xl" />
                   )}

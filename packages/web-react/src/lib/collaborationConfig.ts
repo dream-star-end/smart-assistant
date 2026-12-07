@@ -1,6 +1,31 @@
-/** Collaboration config wire types and UI helpers for solo/advisor/team. */
+/** Collaboration config wire types and UI helpers for solo/advisor/team/swarm. */
+import {
+  ADVISOR_AGENT_ID,
+  ALLOWED_ADVISOR_MODEL_IDS,
+  COLLABORATION_MODES,
+  HIDDEN_REVIEWER_AGENT_ID,
+  collabModeToSwarmMode,
+  collabModeToTeamMode,
+  isAllowedAdvisorModelId,
+  isCollaborationMode,
+  normalizeCollabMode,
+  sanitizeExpertTeamPayload,
+  type AllowedAdvisorModelId,
+  type CollaborationMode,
+  type ExpertTeamPayload,
+} from "@openclaude/protocol/browser";
 
-export type CollabMode = "solo" | "advisor" | "team";
+export {
+  ALLOWED_ADVISOR_MODEL_IDS,
+  COLLABORATION_MODES,
+  collabModeToSwarmMode,
+  collabModeToTeamMode,
+  isAllowedAdvisorModelId,
+  normalizeCollabMode,
+  type AllowedAdvisorModelId,
+};
+
+export type CollabMode = CollaborationMode;
 
 export type AdvisorModelOption = {
   id: string;
@@ -63,18 +88,84 @@ export const ADVISOR_ENABLED_HINT = "主模型不变，只多一个出主意的�
 
 export const ADVISOR_UNAVAILABLE_REASON = "暂时没有可用的顾问型号，不会自动改成别的。";
 
+export const SWARM_UNSUPPORTED_REASON =
+  "当前模型暂不支持蜂群，切换至 Antigravity 模型即可开启";
+
+export const LEGACY_EXPERT_ADVISOR_UPGRADE_NOTICE =
+  "当前运行环境正在升级，非默认专家的顾问模式将在本轮对话结束后自动生效";
+
+const LEGACY_REQ_ID_SUFFIX_RE = /（追踪号\s+[^）]+）$/;
+
+function legacyCollabApiErrorText(err: unknown): string | null {
+  if (!err || typeof err !== "object") return null;
+  const e = err as { status?: unknown; body?: unknown; message?: unknown };
+  if (e.status !== 400) return null;
+  const body = e.body as { error?: unknown } | null | undefined;
+  if (typeof body?.error === "string") return body.error.trim();
+  if (body?.error && typeof body.error === "object") {
+    const nested = (body.error as { message?: unknown }).message;
+    if (typeof nested === "string") return nested.trim();
+  }
+  if (typeof e.message === "string") {
+    return e.message.replace(LEGACY_REQ_ID_SUFFIX_RE, "").trim();
+  }
+  return null;
+}
+
+/**
+ * Rolling-upgrade skew detection: host frontend (OCV5-1053+) talking to a live container
+ * gateway still pinned to a pre-OCV5-1053 release (deferred recycle during active turns).
+ */
+export function isLegacySwarmModeUnsupportedError(err: unknown): boolean {
+  const text = legacyCollabApiErrorText(err);
+  return text !== null && /^mode must be solo\|advisor\|team$/i.test(text);
+}
+
+export function isLegacyMainOnlyCollabError(err: unknown): boolean {
+  const text = legacyCollabApiErrorText(err);
+  return text !== null && /^collaboration config is main-only$/i.test(text);
+}
+
 export function isCollabMode(value: unknown): value is CollabMode {
-  return value === "solo" || value === "advisor" || value === "team";
+  return isCollaborationMode(value);
+}
+
+export function isTopLevelCollabAgent(agentId: string): boolean {
+  const id = agentId.trim();
+  return Boolean(id) && id !== ADVISOR_AGENT_ID && id !== HIDDEN_REVIEWER_AGENT_ID;
+}
+
+/**
+ * 过滤并按协议白名单顺序排列顾问模型（仅展示三强模型）。
+ * 滚动升级过渡期即使旧网关返回多余型号，前端也只展示白名单内的型号。
+ */
+export function filterAllowedAdvisorModels(
+  models: readonly AdvisorModelOption[] | undefined,
+): AdvisorModelOption[] {
+  if (!Array.isArray(models) || models.length === 0) return [];
+  const byId = new Map<AllowedAdvisorModelId, AdvisorModelOption>();
+  for (const row of models) {
+    const id = typeof row?.id === "string" ? row.id.trim() : "";
+    if (!isAllowedAdvisorModelId(id) || byId.has(id)) continue;
+    byId.set(id, { ...row, id });
+  }
+  const ordered: AdvisorModelOption[] = [];
+  for (const allowedId of ALLOWED_ADVISOR_MODEL_IDS) {
+    const matched = byId.get(allowedId);
+    if (matched) ordered.push(matched);
+  }
+  return ordered;
 }
 
 export function docToUiState(doc: CollaborationConfigDoc): CollabUiState {
+  const mode: CollabMode = isCollaborationMode(doc.session.mode) ? doc.session.mode : "solo";
   return {
     rev: doc.rev,
-    mode: doc.session.mode,
-    advisorModel: doc.session.advisorModel,
+    mode,
+    advisorModel: mode === "advisor" ? doc.session.advisorModel : null,
     configVersion: doc.session.configVersion,
     source: doc.session.source,
-    advisorModels: Array.isArray(doc.advisorModels) ? doc.advisorModels : [],
+    advisorModels: filterAllowedAdvisorModels(doc.advisorModels),
     advisorCatalogResolved: Array.isArray(doc.advisorModels) && !/^catalog unavailable(?::|$)/i.test(doc.advisorUnavailableReason ?? ""),
     advisorUnavailableReason: doc.advisorUnavailableReason,
     advisorConsultParents: Array.isArray(doc.advisorConsultParents) ? doc.advisorConsultParents : [],
@@ -85,8 +176,8 @@ export function docToUiState(doc: CollaborationConfigDoc): CollabUiState {
 }
 
 /**
- * A failed collaboration-config save must never lock the user out of solo/team.
- * Those two modes travel per turn on the send frame and need no server-side config,
+ * A failed collaboration-config save must never lock the user out of solo/team/swarm.
+ * Those modes travel per turn on the send frame and need no server-side configVersion,
  * so the user's pick stays; only advisor depends on the saved config and rolls back.
  */
 export function keepCollabChoiceOnSaveFailure(mode: CollabMode): boolean {
@@ -101,10 +192,8 @@ export function isStaleCollabEpoch(started: number, current: number): boolean {
 export function recommendedAdvisorModel(state: CollabUiState): string | null {
   const listed = state.advisorModels;
   if (listed.length === 0) return null;
-  const astra =
-    listed.find((row) => row.id === "gpt-6.2-astra") ??
-    listed.find((row) => row.id === "gpt-6-astra");
-  return (astra ?? listed[0]).id;
+  const preferred = listed.find((row) => row.id === "gpt-6.2-astra");
+  return (preferred ?? listed[0]).id;
 }
 
 /** PUT body: asDefault is included only when explicitly true; omitting sessionId is only for default writes. */
@@ -160,16 +249,65 @@ export function sendCollabFields(input: {
   advisorConsultParents?: readonly string[];
   advisorConsultAllowed?: boolean;
   advisorConsultParentReason?: string;
+  expertTeam?: (Pick<
+    ExpertTeamPayload,
+    "id" | "name" | "collabMode" | "systemHint" | "playbookId" | "executionMode"
+  > & { memberSlugs: readonly string[]; leadAgentId?: string }) | null;
+  swarmSupported?: boolean;
 }): {
   teamMode: boolean;
+  swarmMode?: boolean;
   collabMode: CollabMode;
   advisorModel?: string;
   collabConfigVersion?: string;
+  expertTeam?: ExpertTeamPayload;
   blockedReason?: string;
+  swarmFallbackToSolo?: boolean;
 } {
-  const mode: CollabMode = input.agentId === "main" ? input.mode : "solo";
+  if (input.expertTeam && isTopLevelCollabAgent(input.agentId)) {
+    const safeTeam = sanitizeExpertTeamPayload({
+      id: input.expertTeam.id,
+      name: input.expertTeam.name,
+      leadAgentId: input.agentId || input.expertTeam.leadAgentId,
+      memberSlugs: input.expertTeam.memberSlugs,
+      collabMode: input.expertTeam.collabMode,
+      systemHint: input.expertTeam.systemHint,
+      ...(input.expertTeam.playbookId ? { playbookId: input.expertTeam.playbookId } : {}),
+      ...(input.expertTeam.executionMode
+        ? { executionMode: input.expertTeam.executionMode }
+        : {}),
+    });
+    if (safeTeam) {
+      const useNativeSwarm =
+        safeTeam.collabMode === "swarm" && input.swarmSupported === true;
+      if (useNativeSwarm) {
+        return {
+          teamMode: false,
+          swarmMode: true,
+          collabMode: "swarm",
+          expertTeam: safeTeam,
+        };
+      }
+      // Active expert team explicitly runs real team collaboration (or falls back from
+      // swarm to team on non-Antigravity models), scoped to the turn without mutating global prefs.
+      return { teamMode: true, collabMode: "team", expertTeam: safeTeam };
+    }
+  }
+  const mode: CollabMode =
+    isTopLevelCollabAgent(input.agentId) && isCollaborationMode(input.mode) ? input.mode : "solo";
+  if (mode === "swarm") {
+    if (input.swarmSupported === false) {
+      return {
+        teamMode: false,
+        swarmMode: false,
+        collabMode: "solo",
+        swarmFallbackToSolo: true,
+      };
+    }
+    return { teamMode: false, swarmMode: true, collabMode: "swarm" };
+  }
   if (mode !== "advisor") {
-    return { teamMode: mode === "team", collabMode: mode };
+    return { teamMode: collabModeToTeamMode(mode), collabMode: mode };
   }
   const parentReason = input.advisorConsultParentReason || ADVISOR_PARENT_BLOCK_REASON;
   if (

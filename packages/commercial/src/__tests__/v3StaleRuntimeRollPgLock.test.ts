@@ -214,7 +214,7 @@ describe("OCV5-944 real PostgreSQL Pool admission vs stale-roll row lock seriali
       ownerId: "verify-op-1",
       anchorSeq: null,
       agentContainerId: containerId,
-      runtimeKind: "v5",
+      runtimeKind: "docker",
     });
 
     await keyShareHeld;
@@ -319,7 +319,7 @@ describe("OCV5-944 real PostgreSQL Pool admission vs stale-roll row lock seriali
       ownerId: "delegate-remote-2",
       anchorSeq: null,
       agentContainerId: containerId,
-      runtimeKind: "v5",
+      runtimeKind: "docker",
     }).then((res) => {
       if (res.kind === "admitted") workerStarted = true;
       return res;

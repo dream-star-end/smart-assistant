@@ -15,7 +15,7 @@ import { canonicalUserFailureCode } from '@openclaude/protocol'
 import { randomBytes } from 'node:crypto'
 
 import { computeInboundNonce } from '../bridgeSecret.js'
-import type { ContainerTransport } from '../wechat/inboundDispatcher.js'
+import type { ContainerTransport } from '../wechat/types.js'
 
 /** 容器 durable inbox 的行状态(与 gateway 侧 turn_dispatch_inbox.state 契约同源,RFC §3)。 */
 export type ContainerInboxState =

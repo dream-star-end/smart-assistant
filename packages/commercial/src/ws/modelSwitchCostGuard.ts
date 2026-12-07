@@ -1,4 +1,9 @@
-import { isCursorContextTier, isServiceTier } from '@openclaude/protocol'
+import {
+  collabModeToTeamMode,
+  isCollaborationMode,
+  isCursorContextTier,
+  isServiceTier,
+} from '@openclaude/protocol'
 import { ModelSwitchCostError, type ModelSwitchCostService } from '../billing/modelSwitchCost.js'
 
 /** The trusted image feature is a separate fixed-price request, not a chat switch. */
@@ -24,6 +29,13 @@ export async function checkModelSwitchFrame(
       frame.content && typeof frame.content === 'object'
         ? (frame.content as Record<string, unknown>)
         : {}
+    const explicitCollabMode = isCollaborationMode(frame.collabMode) ? frame.collabMode : undefined
+    const collabMode = explicitCollabMode ?? (frame.swarmMode === true ? 'swarm' : undefined)
+    const teamMode = explicitCollabMode
+      ? collabModeToTeamMode(explicitCollabMode)
+      : frame.swarmMode === true
+        ? false
+        : frame.teamMode === true
     await service.assertAuthorized(
       uid,
       {
@@ -31,8 +43,8 @@ export async function checkModelSwitchFrame(
         requestId: input.requestId,
         targetModel: input.targetModel,
         agentId: typeof frame.agentId === 'string' ? frame.agentId : 'main',
-        teamMode: frame.teamMode === true,
-        ...(typeof frame.collabMode === 'string' ? { collabMode: frame.collabMode } : {}),
+        teamMode,
+        ...(collabMode !== undefined ? { collabMode } : {}),
         ...(typeof frame.advisorModel === 'string' ? { advisorModel: frame.advisorModel } : {}),
         text: input.text,
         ...(isCursorContextTier(frame.contextTier) ? { contextTier: frame.contextTier } : {}),

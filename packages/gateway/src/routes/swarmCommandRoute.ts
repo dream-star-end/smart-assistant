@@ -18,6 +18,7 @@ import { lstatSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import { antigravityRoot, antigravitySessionBrainDir } from '../engine/antigravityPlatform.js'
 import {
   type RemoteSwarmRuntime,
@@ -25,6 +26,8 @@ import {
   remoteSwarmLocationForSession,
   resolveDefaultRemoteSwarmRuntime,
 } from '../remoteSwarmRuntime.js'
+import { tryHandleRoundtableSwarmCommand } from '../roundtable/commandHandler.js'
+import type { RoundtableManager } from '../roundtable/roundtableManager.js'
 import {
   createNativeSwarmWakeTarget,
   handleSwarmCommandRoute,
@@ -69,14 +72,12 @@ export interface InternalSwarmCommandDeps {
   ) => Promise<ResolvedSessionSwarmTarget | 'forbidden' | null>
   antigravityRootDir?: () => string
   getRemoteSwarmRuntime?: () => RemoteSwarmRuntime | null
+  getRoundtableManager?: () => RoundtableManager | null
   now?: () => number
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Cache-Control', 'no-store')
-  res.end(JSON.stringify(payload))
+  kernelSendJson(res, status, payload, { 'Cache-Control': 'no-store' })
 }
 
 function lstatSafe(p: string) {
@@ -344,6 +345,16 @@ export async function handleInternalSwarmCommand(
     sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'missing internal user identity' })
     return
   }
+
+  // Roundtable Phase 1: intercept control commands for active or paused Roundtable sessions first.
+  const handledByRoundtable = await tryHandleRoundtableSwarmCommand({
+    sessionId,
+    userId,
+    rawBody,
+    res,
+    manager: deps.getRoundtableManager ? deps.getRoundtableManager() : undefined,
+  })
+  if (handledByRoundtable) return
 
   // B6: Resolve the authoritative target ONCE and share it across BOTH `steer` and `terminate`.
   // Only hydrate and dispatch to RemoteSwarmRuntime when the resolved binding is explicitly `remote`;

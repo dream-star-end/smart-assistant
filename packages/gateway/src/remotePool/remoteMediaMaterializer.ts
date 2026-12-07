@@ -34,13 +34,14 @@ import {
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { RemoteDriverTurnContentBlock } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
+import { REMOTE_DRIVER_CONTRACT } from './driverContract.js'
 import { remotePoolNeed } from './types.js'
 
-export const DEFAULT_MAX_IMAGE_BYTES = 12 * 1024 * 1024
+export const DEFAULT_MAX_IMAGE_BYTES = REMOTE_DRIVER_CONTRACT.media.maxBase64ImageBytes
 
 const MAX_IMAGE_PATH_LENGTH = 4096
 const CONTENT_MIME_RE = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i
-const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const SUPPORTED_IMAGE_MIMES = new Set<string>(REMOTE_DRIVER_CONTRACT.media.supportedImageMimes)
 const DEFAULT_OPENCLAUDE_HOME = '/home/agent/.openclaude'
 const DEFAULT_TRUSTED_HOME_SUBDIRS = ['workspace', 'uploads', 'generated', 'media', 'attachments'] as const
 
@@ -68,11 +69,13 @@ export interface MaterializeTurnContentOptions {
     blobId: string,
   ) => Promise<{ readonly mimeType: string; readonly data: string }>
   readonly isInferredMimeBlock?: (block: RemoteDriverTurnContentBlock) => boolean
+  readonly isOptionalBlock?: (block: RemoteDriverTurnContentBlock) => boolean
+  readonly onSkippedOptionalImage?: (block: RemoteDriverTurnContentBlock, reason: string) => void
 }
 
 export function normalizeDeclaredImageMime(raw: string): string {
   const lowered = raw.trim().toLowerCase()
-  return lowered === 'image/jpg' ? 'image/jpeg' : lowered
+  return REMOTE_DRIVER_CONTRACT.media.mimeAliases[lowered] ?? lowered
 }
 
 export function inferImageMimeFromPath(filePath: string): SupportedImageMime {
@@ -502,61 +505,119 @@ export async function materializeRemoteTurnContentBlocks(
       continue
     }
 
+    const optional = options.isOptionalBlock?.(block) === true
+
     if (typeof block.data === 'string' && block.data.length > 0) {
-      remotePoolNeed(
+      const validInline =
         typeof block.mimeType === 'string' &&
-          block.mimeType.length <= 128 &&
-          CONTENT_MIME_RE.test(block.mimeType) &&
-          !block.data.includes('\u0000'),
-        'REMOTE_CONTENT_BLOCK_INVALID',
-      )
-      totalImageBytes += Buffer.byteLength(block.data, 'utf8')
-      remotePoolNeed(totalImageBytes <= maxBytes, 'REMOTE_IMAGE_PAYLOAD_TOO_LARGE')
+        block.mimeType.length <= 128 &&
+        CONTENT_MIME_RE.test(block.mimeType) &&
+        !block.data.includes('\u0000')
+      if (!validInline) {
+        if (optional) {
+          options.onSkippedOptionalImage?.(block, 'REMOTE_CONTENT_BLOCK_INVALID')
+          continue
+        }
+        throw new Error('REMOTE_CONTENT_BLOCK_INVALID')
+      }
+      const nextBytes = totalImageBytes + Buffer.byteLength(block.data, 'utf8')
+      if (nextBytes > maxBytes) {
+        if (optional) {
+          options.onSkippedOptionalImage?.(block, 'REMOTE_IMAGE_PAYLOAD_TOO_LARGE')
+          continue
+        }
+        throw new Error('REMOTE_IMAGE_PAYLOAD_TOO_LARGE')
+      }
+      totalImageBytes = nextBytes
       out.push({ type: 'image', mimeType: block.mimeType, data: block.data })
       continue
     }
 
     if (typeof block.path === 'string' && block.path.length > 0) {
       const remainingBytes = maxBytes - totalImageBytes
-      remotePoolNeed(remainingBytes > 0, 'REMOTE_IMAGE_PAYLOAD_TOO_LARGE')
-      const materialized = materializeTrustedImagePath(block.path, {
-        trustedMediaRoots: options.trustedMediaRoots,
-        maxImageBytes: remainingBytes,
-        declaredMimeType: block.mimeType,
-        enforceDeclaredMimeMatch: !(options.isInferredMimeBlock?.(block) ?? false),
-      })
-      totalImageBytes += Buffer.byteLength(materialized.data, 'utf8')
-      remotePoolNeed(totalImageBytes <= maxBytes, 'REMOTE_IMAGE_PAYLOAD_TOO_LARGE')
-      out.push(materialized)
+      if (remainingBytes <= 0) {
+        if (optional) {
+          options.onSkippedOptionalImage?.(block, 'REMOTE_IMAGE_PAYLOAD_TOO_LARGE')
+          continue
+        }
+        throw new Error('REMOTE_IMAGE_PAYLOAD_TOO_LARGE')
+      }
+      try {
+        const materialized = materializeTrustedImagePath(block.path, {
+          trustedMediaRoots: options.trustedMediaRoots,
+          maxImageBytes: remainingBytes,
+          declaredMimeType: block.mimeType,
+          enforceDeclaredMimeMatch: !(options.isInferredMimeBlock?.(block) ?? false),
+        })
+        const nextBytes = totalImageBytes + Buffer.byteLength(materialized.data, 'utf8')
+        remotePoolNeed(nextBytes <= maxBytes, 'REMOTE_IMAGE_PAYLOAD_TOO_LARGE')
+        totalImageBytes = nextBytes
+        out.push(materialized)
+      } catch (err) {
+        if (optional) {
+          options.onSkippedOptionalImage?.(
+            block,
+            err instanceof Error ? err.message : String(err),
+          )
+          continue
+        }
+        throw err
+      }
       continue
     }
 
     if (typeof block.blobId === 'string' && block.blobId.length > 0) {
       const resolver = options.blobResolver
-      remotePoolNeed(typeof resolver === 'function', 'REMOTE_IMAGE_BLOB_UNRESOLVED')
+      if (typeof resolver !== 'function') {
+        if (optional) {
+          options.onSkippedOptionalImage?.(block, 'REMOTE_IMAGE_BLOB_UNRESOLVED')
+          continue
+        }
+        throw new Error('REMOTE_IMAGE_BLOB_UNRESOLVED')
+      }
       let resolved: { readonly mimeType: string; readonly data: string } | undefined
       try {
         resolved = await resolver(block.blobId)
       } catch {
+        if (optional) {
+          options.onSkippedOptionalImage?.(block, 'REMOTE_IMAGE_BLOB_UNRESOLVED')
+          continue
+        }
         throw new Error('REMOTE_IMAGE_BLOB_UNRESOLVED')
       }
-      remotePoolNeed(
+      const validResolved =
         resolved !== undefined &&
-          typeof resolved.mimeType === 'string' &&
-          resolved.mimeType.length > 0 &&
-          resolved.mimeType.length <= 128 &&
-          CONTENT_MIME_RE.test(resolved.mimeType) &&
-          typeof resolved.data === 'string' &&
-          resolved.data.length > 0 &&
-          !resolved.data.includes('\u0000'),
-        'REMOTE_IMAGE_BLOB_UNRESOLVED',
-      )
-      totalImageBytes += Buffer.byteLength(resolved.data, 'utf8')
-      remotePoolNeed(totalImageBytes <= maxBytes, 'REMOTE_IMAGE_PAYLOAD_TOO_LARGE')
+        typeof resolved.mimeType === 'string' &&
+        resolved.mimeType.length > 0 &&
+        resolved.mimeType.length <= 128 &&
+        CONTENT_MIME_RE.test(resolved.mimeType) &&
+        typeof resolved.data === 'string' &&
+        resolved.data.length > 0 &&
+        !resolved.data.includes('\u0000')
+      if (!validResolved || !resolved) {
+        if (optional) {
+          options.onSkippedOptionalImage?.(block, 'REMOTE_IMAGE_BLOB_UNRESOLVED')
+          continue
+        }
+        throw new Error('REMOTE_IMAGE_BLOB_UNRESOLVED')
+      }
+      const nextBytes = totalImageBytes + Buffer.byteLength(resolved.data, 'utf8')
+      if (nextBytes > maxBytes) {
+        if (optional) {
+          options.onSkippedOptionalImage?.(block, 'REMOTE_IMAGE_PAYLOAD_TOO_LARGE')
+          continue
+        }
+        throw new Error('REMOTE_IMAGE_PAYLOAD_TOO_LARGE')
+      }
+      totalImageBytes = nextBytes
       out.push({ type: 'image', mimeType: resolved.mimeType, data: resolved.data })
       continue
     }
 
+    if (optional) {
+      options.onSkippedOptionalImage?.(block, 'REMOTE_IMAGE_BLOB_UNRESOLVED')
+      continue
+    }
     throw new Error('REMOTE_IMAGE_BLOB_UNRESOLVED')
   }
 

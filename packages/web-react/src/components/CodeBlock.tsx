@@ -76,16 +76,18 @@ export function CodeBlock({
 
   const isShell = /^(?:sh|bash|zsh|shell|console|terminal|powershell|cmd)$/i.test(language || "");
   const LangIcon = isShell ? Terminal : Code2;
+  const showLineNumbers = !wrap && lineCount > 1 && lineCount <= 500;
+  const gutterCount = collapsed ? Math.min(lineCount, COLLAPSED_LINES + 2) : lineCount;
 
   return (
     // overflow-clip(而非 hidden)不建立滚动容器,表头才能 sticky 在聊天滚动区顶部:长代码块
     // 展开后滚到中段,「复制 / 换行」仍在手边。
     <div className="oc-code-shell my-4 overflow-clip rounded-xl">
-      {/* IDE 级精致顶栏:微凹底槽 + 语言微胶囊 + 触感动作按钮。 */}
-      <div className="oc-code-shell-header sticky top-0 z-[1] flex items-center justify-between gap-2 px-3 py-1.5 backdrop-blur-sm">
+      {/* Manus 2.0 极简代码顶栏:清淡浅雾/深炭底槽 + 无框语言标识 + 一键复制回执。 */}
+      <div className="oc-code-shell-header sticky top-0 z-[1] flex items-center justify-between gap-2 px-3.5 py-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-border/70 bg-surface/80 px-2 py-0.5 font-mono text-caption font-medium tracking-wide text-muted">
-            <LangIcon size={12} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-faint" />
+          <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-caption font-medium tracking-wide text-muted">
+            <LangIcon size={13} strokeWidth={1.65} aria-hidden="true" className="shrink-0 text-faint" />
             <span className="truncate">{language || "code"}</span>
           </span>
           {lineCount > 0 && (
@@ -102,7 +104,7 @@ export function CodeBlock({
               aria-label="收起代码块"
               className="oc-btn-tactile flex items-center justify-center gap-1 rounded-md px-2 py-1 text-caption font-medium text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11 max-sm:min-w-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 [@media(hover:none)]:px-3"
             >
-              <ChevronUp size={13} strokeWidth={1.75} />
+              <ChevronUp size={13} strokeWidth={1.65} />
               收起
             </button>
           )}
@@ -119,7 +121,7 @@ export function CodeBlock({
                 : "border-transparent text-faint hover:bg-hover hover:text-fg",
             )}
           >
-            <WrapText size={13} strokeWidth={1.75} aria-hidden="true" />
+            <WrapText size={13} strokeWidth={1.65} aria-hidden="true" />
             <span className="hidden sm:inline">换行</span>
           </button>
           <button
@@ -135,7 +137,7 @@ export function CodeBlock({
             {copied ? (
               <Check size={13} strokeWidth={2} className="oc-check-pop" aria-hidden="true" />
             ) : (
-              <Copy size={13} strokeWidth={1.75} aria-hidden="true" />
+              <Copy size={13} strokeWidth={1.65} aria-hidden="true" />
             )}
             {copied ? "已复制" : "复制"}
           </button>
@@ -146,12 +148,25 @@ export function CodeBlock({
           data-code-collapsed={collapsed || undefined}
           style={collapsed ? { maxHeight: `calc(${COLLAPSED_LINES} * 1.7 * 13px + 1.5rem)` } : undefined}
           className={cn(
-            "overflow-x-auto px-4 py-3.5 text-body leading-[1.7] [scrollbar-width:thin]",
+            "m-0 overflow-x-auto px-4 py-3.5 text-body leading-[1.7] [scrollbar-width:thin]",
+            showLineNumbers && "flex items-start",
             collapsed && "overflow-y-hidden",
             wrap && "whitespace-pre-wrap break-words",
           )}
         >
-          <code ref={ref} className="font-mono">
+          {showLineNumbers && (
+            <span
+              aria-hidden="true"
+              className="mr-4 shrink-0 select-none border-r border-border/60 pr-3.5 text-right font-mono text-body leading-[1.7] tabular-nums text-faint/55"
+            >
+              {Array.from({ length: gutterCount }, (_, i) => (
+                <span key={i + 1} className="block">
+                  {i + 1}
+                </span>
+              ))}
+            </span>
+          )}
+          <code ref={ref} className="min-w-0 flex-1 font-mono">
             {children}
           </code>
         </pre>
@@ -162,7 +177,7 @@ export function CodeBlock({
               onClick={() => setCollapsed(false)}
               className="oc-btn-tactile oc-btn-secondary-craft flex items-center gap-1.5 rounded-full border border-border bg-surface px-3.5 py-1.5 text-caption font-medium text-fg shadow-soft transition-colors hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-4"
             >
-              <ChevronDown size={13} strokeWidth={1.75} />
+              <ChevronDown size={13} strokeWidth={1.65} />
               展开全部（{lineCount} 行）
             </button>
           </div>

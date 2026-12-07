@@ -114,7 +114,14 @@ import {
   handleTaskList,
   handleTaskUpdate,
 } from './taskboardMcp.js'
-import { REMOTE_SWARM_TOOLS, SKILL_PROPOSE_TOOL, TOOLS, normalizeAskUserQuestions } from './toolDefs.js'
+import {
+  REMOTE_SWARM_TOOLS,
+  SKILL_PROPOSE_TOOL,
+  TOOLS,
+  filterMemoryMcpTools,
+  normalizeAskUserQuestions,
+  parseDisabledMemoryMcpTools,
+} from './toolDefs.js'
 import {
   handleRemoteSwarmTool,
   isRemoteSwarmEnabled,
@@ -129,13 +136,6 @@ import {
   handlePresentTaskApproval,
   shouldListPresentTaskApproval,
 } from './presentTaskApproval.js'
-import {
-  cursorDelegateCliHint,
-  delegateWaitDisabledText,
-  filterListedDelegateTools,
-  isCursorHiddenDelegateTool,
-  shouldExposeDelegateWait,
-} from './cursorDelegatePolicy.js'
 import {
   mcpDelegateWaitHttpTimeoutMs,
   runMcpDelegateWait,
@@ -154,6 +154,7 @@ const DELEGATION_DEPTH = Math.max(
  *  恢复时仍只挂在 Cursor 主会话上 —— CCB/Codex 各有原生提问工具。 */
 const ENGINE_ID = (process.env.OPENCLAUDE_ENGINE || '').trim().toLowerCase()
 const ADVISOR_READ_ONLY = process.env.OPENCLAUDE_ADVISOR_READ_ONLY === '1'
+const DISABLED_MCP_TOOLS = parseDisabledMemoryMcpTools(process.env.OPENCLAUDE_MCP_MEMORY_DISABLE)
 const ASK_USER_MCP_ESCAPE = process.env.OC_ASK_USER_MCP === '1'
 const ASK_USER_ENABLED = ENGINE_ID === 'cursor'
 const consumePresentOptionsCall = createPresentOptionsCallBudget(4)
@@ -232,14 +233,18 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   if (isRemoteSwarmEnabled() && !ADVISOR_READ_ONLY && !SKILL_EVAL_MODE) {
     base = [...base, ...REMOTE_SWARM_TOOLS]
   }
-  // Cursor's normal consult transport is Bash. Ask mode removes shell tools,
-  // so this turn must retain the same authenticated no-tools consult over MCP.
-  const listed = filterListedDelegateTools(base, ENGINE_ID)
-  if (ADVISOR_READ_ONLY && ENGINE_ID === 'cursor') {
-    const consult = base.find((tool) => tool.name === 'consult_advisor')
-    if (consult) listed.push(consult)
-  }
-  const tools = filterAdvisorReadOnlyMcpTools(filterSkillEvalTools(listed, SKILL_EVAL_MODE), ADVISOR_READ_ONLY)
+  // delegate_wait was only ever exposed for the retired Cursor MCP engine.
+  const listed = base.filter((t) => t.name !== 'delegate_wait')
+  const policyFiltered = filterAdvisorReadOnlyMcpTools(
+    filterSkillEvalTools(listed, SKILL_EVAL_MODE),
+    ADVISOR_READ_ONLY,
+  )
+  const tools = filterMemoryMcpTools(policyFiltered, {
+    disabledNames: DISABLED_MCP_TOOLS,
+    delegationDepth: DELEGATION_DEPTH,
+    advisorReadOnly: ADVISOR_READ_ONLY,
+    skillEvalMode: SKILL_EVAL_MODE,
+  })
   return {
     tools: ADVISOR_READ_ONLY
       ? tools.map((tool) => ({
@@ -271,11 +276,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     if (SKILL_EVAL_MODE && (isSkillEvalBlockedTool(name) || isRemoteSwarmToolName(name))) {
       return toolError(`tool "${name}" is disabled in eval sessions`)
     }
-    if (isCursorHiddenDelegateTool(name) && !(ADVISOR_READ_ONLY && name === 'consult_advisor')) {
-      return toolError(cursorDelegateCliHint(name))
-    }
-    if (name === 'delegate_wait' && !shouldExposeDelegateWait()) {
-      return toolError(delegateWaitDisabledText())
+    if (name === 'delegate_wait') {
+      return toolError('status=disabled tool=delegate_wait\ndelegate_wait 已随 Cursor MCP 退役。请用 Bash: oc-memory delegate-wait <jobId>')
     }
     if (isLocalCliToolName(name) && !isLocalCliToolEnabled(ENGINE_ID) && !(ADVISOR_READ_ONLY && isAdvisorReadOnlyMcpTool(name))) {
       return {
@@ -967,9 +969,6 @@ async function runAsyncDelegateToAgent(
 }
 
 async function handleDelegateWait(args: { jobId?: unknown; waitMs?: unknown }) {
-  if (!shouldExposeDelegateWait()) {
-    return toolError(delegateWaitDisabledText())
-  }
   const jobId = typeof args?.jobId === 'string' ? args.jobId : ''
   try {
     const r = await runMcpDelegateWait({

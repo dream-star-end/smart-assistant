@@ -14,6 +14,13 @@ import { isAdvisorReadOnlyMcpTool } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
 import { issueParentCallerToken } from '../delegateContext.js'
 import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
+import {
+  OPENCLAUDE_REMOTE_MCP_SERVER_ID,
+  OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC,
+  buildRemoteMcpBridgeEnv,
+  hasRemoteMcpBridgeEndpoint,
+  resolveMcpRemoteBridgeLaunch,
+} from '../mcpRemoteBridgeEntry.js'
 import { PLATFORM_MEMORY_MCP_TOOLS } from './platformMemoryMcpTools.js'
 
 export const GROK_MEMORY_MCP_TOOLS = PLATFORM_MEMORY_MCP_TOOLS
@@ -183,6 +190,30 @@ tool_timeout_sec = ${GROK_MCP_TOOL_TIMEOUT_SEC}
 [mcp_servers."openclaude-memory".env]
 ${envLines}
 `
+    if (!input.readOnly && !input.skillEvalMode) {
+      const openclaudeHome = process.env.OPENCLAUDE_HOME?.trim() || paths.home
+      const probeEnv: NodeJS.ProcessEnv = { ...process.env, OPENCLAUDE_HOME: openclaudeHome }
+      if (hasRemoteMcpBridgeEndpoint(probeEnv)) {
+        const remoteLaunch = resolveMcpRemoteBridgeLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
+        if (remoteLaunch) {
+          const remoteEnv = buildRemoteMcpBridgeEnv({ openclaudeHome, env: probeEnv })
+          const remoteEnvLines = Object.entries(remoteEnv)
+            .map(([key, value]) => `${key} = ${tomlString(value)}`)
+            .join('\n')
+          mcpToml += `
+[mcp_servers.${tomlString(OPENCLAUDE_REMOTE_MCP_SERVER_ID)}]
+command = ${tomlString(remoteLaunch.command)}
+args = [${remoteLaunch.args.map(tomlString).join(', ')}]
+enabled = true
+startup_timeout_sec = 30
+tool_timeout_sec = ${OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC}
+
+[mcp_servers.${tomlString(OPENCLAUDE_REMOTE_MCP_SERVER_ID)}.env]
+${remoteEnvLines}
+`
+        }
+      }
+    }
     advertisedMcpTools.push(...GROK_MEMORY_MCP_TOOLS.filter((name) => !input.readOnly || isAdvisorReadOnlyMcpTool(name)))
   }
 

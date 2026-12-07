@@ -240,6 +240,34 @@ describe('prompt queue TypeBox frames', () => {
     }
     assert.equal(anyCheck.Check(snapshot), true, snapshot.type)
   })
+
+  it('accepts unified four-state collabMode including swarm in queue frames', () => {
+    const enqueueCheck = TypeCompiler.Compile(InboundPromptQueueEnqueue)
+    const snapCheck = TypeCompiler.Compile(PromptQueueSnapshot)
+    for (const mode of ['solo', 'advisor', 'team', 'swarm'] as const) {
+      assert.equal(
+        enqueueCheck.Check({
+          ...enqueue,
+          requestedExecution: { ...enqueue.requestedExecution, collabMode: mode },
+        }),
+        true,
+        `enqueue collabMode=${mode}`,
+      )
+      assert.equal(
+        snapCheck.Check({
+          ...snapshot,
+          items: [
+            {
+              ...snapshot.items[0]!,
+              requestedExecution: { ...snapshot.items[0]!.requestedExecution, collabMode: mode },
+            },
+          ],
+        }),
+        true,
+        `snapshot collabMode=${mode}`,
+      )
+    }
+  })
 })
 
 describe('prompt queue pure identity/version helpers', () => {

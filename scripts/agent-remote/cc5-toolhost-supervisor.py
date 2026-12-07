@@ -69,7 +69,13 @@ def supervise(command, proof_path, lifecycle_id):
         os.close(pidfd)
 
 
+STANDBY_FLAG = '--standby'
+
+
 def command_for(node, entry, host_profile_path):
+    if host_profile_path == STANDBY_FLAG:
+        return [node, str(entry), 'mcp', 'serve', '--tool-profile', 'full',
+                STANDBY_FLAG]
     return [node, str(entry), 'mcp', 'serve', '--tool-profile', 'full',
             '--host-profile', host_profile_path]
 
@@ -80,10 +86,14 @@ def main():
     node, proof_path, lifecycle_id, host_profile_path = sys.argv[1:]
     directory = Path(proof_path).parent
     meta = directory.lstat()
+    valid_target = (
+        host_profile_path == STANDBY_FLAG
+        or Path(host_profile_path).is_absolute()
+    )
     if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.getuid()
             or meta.st_mode & 0o077 or Path(proof_path).name != 'stopped.json'
             or len(lifecycle_id) != 36
-            or not Path(host_profile_path).is_absolute()):
+            or not valid_target):
         return 126
     entry = Path(__file__).resolve().parents[2] / 'claude-code-best/dist/cli-node.js'
     return supervise(command_for(node, entry, host_profile_path),

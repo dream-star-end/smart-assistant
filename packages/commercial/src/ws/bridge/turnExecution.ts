@@ -1,7 +1,8 @@
 import { WebSocket, type RawData } from "ws";
 import { isClientMessageId } from "@openclaude/protocol";
-import { isContainerStopFenced } from "../../dispatch/containerStopFence.js";
+import { isContainerCrashFenced, isContainerStopFenced } from "../../dispatch/containerStopFence.js";
 import {
+  CRASH_FENCE_RECOVERY_WAIT_MAX_MS,
   forwardRecoveryUnderRootFence,
   pauseRecoveryForRefusal,
   releaseRecoveryForTransportWait,
@@ -89,7 +90,11 @@ function handleRecoveryJobRefusal(
         void err;
       });
   } else {
-    ctx.shared.trackRecoveryPromise(releaseRecoveryForTransportWait(pool, recoveryJob));
+    const fastCap =
+      isContainerCrashFenced(ctx.containerId) || reasonCode === "SERVER_RESTART"
+        ? CRASH_FENCE_RECOVERY_WAIT_MAX_MS
+        : undefined;
+    ctx.shared.trackRecoveryPromise(releaseRecoveryForTransportWait(pool, recoveryJob, 0, fastCap));
   }
 }
 

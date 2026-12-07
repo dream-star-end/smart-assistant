@@ -15,7 +15,6 @@ import type { LockedSelectInfo } from "../components/ModelSelector";
 import { lockedModelUnlockNotice } from "../lib/cursorModelPicker";
 import type { PrefsView } from "../lib/modelPreferences";
 import { type ManageTab, normalizeManageTab } from "../lib/manageTabs";
-import type { MarketplaceTab, MarketplaceKind } from "../components/MarketplaceCenter";
 import type { OrgSection } from "../components/OrgCenter";
 import { type ProductFeatureId, type ProductCapability, PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
@@ -27,7 +26,8 @@ import type { ConfirmChoice, ConfirmOpts } from "../components/ui/ConfirmDialog"
 import type { PreferenceEffort } from "../lib/modelPreferences";
 import type { AuthMode } from "../components/AuthGate";
 import type { SettingsDestinationSection } from "../lib/productCapabilities";
-import type { TutorialTab } from "./useAppRoute";
+import type { PluginsSkillsRouteTab, TutorialTab } from "./useAppRoute";
+import { syncRunningSendBehavior } from "./useLocalComposerPrefs";
 import type { UseChatSocket } from "./useChatSocket";
 import type { ToastFn } from "../components/ui/Toast";
 
@@ -78,22 +78,22 @@ export type AppNavigationActionsInput = {
   setCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; } | null>>;
   setInboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setManageOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setManageTab: React.Dispatch<React.SetStateAction<ManageTab>>;
-  setMarketplaceBrowseKind: React.Dispatch<React.SetStateAction<MarketplaceKind>>;
-  setMarketplaceOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setMarketplaceTab: React.Dispatch<React.SetStateAction<MarketplaceTab>>;
+  openMemory: () => void;
+  openExperts?: () => void;
+  openPluginsSkills: (tab?: PluginsSkillsRouteTab) => void;
+  openAutomations: () => void;
   setMobileNavOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setModelPrefs: React.Dispatch<React.SetStateAction<PrefsView>>;
   setOrgOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setOrgSection: React.Dispatch<React.SetStateAction<OrgSection>>;
-  setPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setPreferenceEffort: React.Dispatch<React.SetStateAction<PreferenceEffort | undefined>>;
   setRepoModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setSessions: React.Dispatch<React.SetStateAction<Session[]>>;
   setSettingsOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setSettingsSection: React.Dispatch<React.SetStateAction<SettingsDestinationSection>>;
+  setSettingsMobileLanding?: React.Dispatch<React.SetStateAction<"home" | "detail">>;
   setSubscribeOpenSignal: React.Dispatch<React.SetStateAction<number>>;
+  setFeatureHelpTopic: React.Dispatch<React.SetStateAction<ProductFeatureId | null>>;
   setTutorialCase: React.Dispatch<React.SetStateAction<"research-evidence-map" | "research-bike-demand" | "research-systematic-screening" | "research-open-peer-review" | "research-replication-audit" | "coding-swe-bench-fix" | "coding-feature-delivery" | "coding-regression-rescue" | "coding-frontend-quality" | "coding-dependency-upgrade" | "general-meeting-actions" | "general-public-data-brief" | null>>;
   setTutorialCommunity: React.Dispatch<React.SetStateAction<string | null>>;
   setTutorialOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -132,22 +132,22 @@ export function useAppNavigationActions({
   setCollapsed,
   setComposerPrefill,
   setInboxOpen,
-  setManageOpen,
-  setManageTab,
-  setMarketplaceBrowseKind,
-  setMarketplaceOpen,
-  setMarketplaceTab,
+  openMemory,
+  openExperts,
+  openPluginsSkills,
+  openAutomations,
   setMobileNavOpen,
   setModelPrefs,
   setOrgOpen,
   setOrgSection,
-  setPickerOpen,
   setPreferenceEffort,
   setRepoModalOpen,
   setSessions,
   setSettingsOpen,
   setSettingsSection,
+  setSettingsMobileLanding,
   setSubscribeOpenSignal,
+  setFeatureHelpTopic,
   setTutorialCase,
   setTutorialCommunity,
   setTutorialOpen,
@@ -237,13 +237,17 @@ export function useAppNavigationActions({
   // 打开设置中心并顺带刷新余额（顶栏 pill / 侧栏 / AgentGate 充值入口统一走此）。
   // 先清零旧的 subscribeOpenSignal，确保普通点「设置」不会误弹订阅弹窗；紧随其后的
   // setSubscribeOpenSignal((n) => n + 1) 在同一批里会将其置为 1（OCV5-845）。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setSettingsOpen, setSettingsSection, setSubscribeOpenSignal are App useState setter/useRef passed in, stable
-  const openSettings = useCallback((section: SettingsSection = "account") => {
-    void refreshMe();
-    setSubscribeOpenSignal(0);
-    setSettingsSection(section);
-    setSettingsOpen(true);
-  }, [refreshMe]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setSettingsOpen, setSettingsSection, setSettingsMobileLanding, setSubscribeOpenSignal are App useState setter/useRef passed in, stable
+  const openSettings = useCallback(
+    (section: SettingsSection = "account", options?: { mobileLanding?: "home" | "detail" }) => {
+      void refreshMe();
+      setSubscribeOpenSignal(0);
+      setSettingsMobileLanding?.(options?.mobileLanding ?? "detail");
+      setSettingsSection(section);
+      setSettingsOpen(true);
+    },
+    [refreshMe],
+  );
 
   // OCV5-86:锁定模型先弹说明(为什么锁、任意订阅即可解锁),用户确认后才跳订阅面板;
   // 之前一句 toast 直接跳转,用户不知道任何一档订阅都够。
@@ -278,25 +282,38 @@ export function useAppNavigationActions({
       // 的会话与空会话态;已显式选过模型的会话保持自身选择(per-session 隔离语义)。
       // 仅当设置/系统助手显式修改 default_model 时打本地变更戳,打开设置重读或改 theme 不改此水位。
       setModelPrefs((prev) => mergeModelPrefsUpdate(prev, prefs, patch));
+      if (prefs.running_send_behavior) {
+        syncRunningSendBehavior(prefs.running_send_behavior);
+      }
     },
     [],
   );
 
-  // 打开管理中心到指定分区（侧栏入口 + 工具卡「打开记忆/技能/定时」按钮统一走此）。
+  // 统一全站「记忆 / 技能 / 插件 / 定时任务」入口：
+  // - memory：统一打开设置中心的「记忆」分区（OCV5-1025）；
+  // - cron：统一打开「我的任务」并切到 view="scheduled"；
+  // - skills / connectors：打开「插件与技能」独立全屏工作区。
   // 归一化：已下线分区（文献 / 优化）或未知值从旧入口进来时回落默认分区，不开空白页。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setManageOpen, setManageTab are App useState setter/useRef passed in, stable
-  const openManage = useCallback((tab: ManageTab) => {
-    setManageTab(normalizeManageTab(tab));
-    setManageOpen(true);
-  }, []);
-
-  // 打开 AI 市场到指定分区（侧栏入口 / 「从市场添加智能体」)。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setMarketplaceBrowseKind, setMarketplaceOpen, setMarketplaceTab are App useState setter/useRef passed in, stable
-  const openMarketplace = useCallback((tab: MarketplaceTab, kind: MarketplaceKind = "skill") => {
-    setMarketplaceTab(tab);
-    setMarketplaceBrowseKind(kind);
-    setMarketplaceOpen(true);
-  }, []);
+  const openManage = useCallback(
+    (tab: ManageTab) => {
+      switch (normalizeManageTab(tab)) {
+        case "memory":
+          openSettings("memory");
+          break;
+        case "skills":
+          openPluginsSkills("skills");
+          break;
+        case "connectors":
+          openPluginsSkills("plugins");
+          break;
+        case "cron":
+          openAutomations();
+          break;
+      }
+    },
+    [openSettings, openPluginsSkills, openAutomations],
+  );
+  void openMemory;
 
   // 打开组织中心(企业版第四中心;仅 owner/admin 有入口)。顺带刷新余额/归属。
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setOrgOpen, setOrgSection are App useState setter/useRef passed in, stable
@@ -306,12 +323,15 @@ export function useAppNavigationActions({
     setOrgOpen(true);
   }, [refreshMe]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setManageOpen, setMarketplaceOpen, setOrgOpen, setSettingsOpen, setTutorialCase, setTutorialCommunity, setTutorialOpen, setTutorialStep, setTutorialTab, setTutorialTopic, setTutorialWork are App useState setter/useRef passed in, stable
+  // biome-ignore lint/correctness/useExhaustiveDependencies: setFeatureHelpTopic is stable overlay store setter
+  const openFeatureHelp = useCallback((id: ProductFeatureId) => {
+    setFeatureHelpTopic(id);
+  }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setOrgOpen, setSettingsOpen, setTutorialCase, setTutorialCommunity, setTutorialOpen, setTutorialStep, setTutorialTab, setTutorialTopic, setTutorialWork are App useState setter/useRef passed in, stable
   const openTutorial = useCallback((id?: ProductFeatureId) => {
     // 教程是单一顶层中心：打开前收起其他中心，避免多层 Radix Dialog 叠加与焦点陷阱互抢。
     setSettingsOpen(false);
-    setManageOpen(false);
-    setMarketplaceOpen(false);
     setOrgOpen(false);
     setTutorialTopic(id ?? null);
     setTutorialCase(null);
@@ -383,7 +403,7 @@ export function useAppNavigationActions({
     requestAnimationFrame(() => requestAnimationFrame(() => window.setTimeout(() => focus(), 120)));
   }, []);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setCollapsed, setInboxOpen, setMobileNavOpen, setPickerOpen, setTutorialOpen are App useState setter/useRef passed in, stable
+  // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setCollapsed, setInboxOpen, setMobileNavOpen, setTutorialOpen are App useState setter/useRef passed in, stable
   const runTutorialAction = useCallback(
     (feature: ProductCapability) => {
       const resolved = resolveTutorialAction(feature, tutorialActionContext);
@@ -403,7 +423,7 @@ export function useAppNavigationActions({
           focusProductFeature(destination.target);
           break;
         case "agent-picker":
-          setPickerOpen(true);
+          openExperts?.();
           break;
         case "settings":
           openSettings(destination.section);
@@ -412,7 +432,13 @@ export function useAppNavigationActions({
           openManage(destination.tab);
           break;
         case "market":
-          openMarketplace(destination.tab, destination.marketKind ?? "skill");
+          if (destination.marketKind === "agent") {
+            openExperts?.();
+          } else if (destination.marketKind === "connector") {
+            openPluginsSkills("plugins");
+          } else {
+            openPluginsSkills("skills");
+          }
           break;
         case "inbox":
           setInboxOpen(true);
@@ -435,9 +461,10 @@ export function useAppNavigationActions({
       tutorialActionContext,
       handleNew,
       focusProductFeature,
+      openExperts,
       openSettings,
       openManage,
-      openMarketplace,
+      openPluginsSkills,
       openRepo,
       openOrg,
       setBoardOpen,
@@ -474,7 +501,7 @@ export function useAppNavigationActions({
     inWorkspace,
     loadExactUserMessage,
     openManage,
-    openMarketplace,
+    openFeatureHelp,
     openOrg,
     openRepo,
     openSettings,

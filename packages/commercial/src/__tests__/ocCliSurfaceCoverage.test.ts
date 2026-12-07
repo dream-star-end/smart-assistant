@@ -133,7 +133,7 @@ function browserLauncherProbe(): void {
 
 function cursorLauncherProbe(): void {
   const value = readFileSync(join(BIN_DIR, 'oc-cursor.sh'), 'utf8')
-  assert.match(value, /cursor_bin=\/opt\/cursor-agent\/versions\/2026\.10\.16-e3cb207\/cursor-agent/)
+  assert.match(value, /cursor_bin=\/opt\/cursor-agent\/versions\/2026\.12\.04-3564be9\/cursor-agent/)
   assert.match(value, /auth_file=\/run\/oc\/cursor-auth\/api-key/)
   assert.match(value, /--output-format stream-json --stream-partial-output/)
   assert.match(value, /CURSOR_API_KEY="\$api_key"/)
@@ -332,10 +332,13 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
     'db-inspect': scriptProbe('oc-site.py', ['db-inspect', '--help'], { code: 0, stdout: /--table/ }),
     'db-sql': scriptProbe('oc-site.py', ['db-sql', '--help'], { code: 0, stdout: /--params-json/ }),
     delete: scriptProbe('oc-site.py', ['delete', '--help'], { code: 0, stdout: /slug/ }),
+    audit: scriptProbe('oc-site.py', ['audit', '--help'], { code: 0, stdout: /--strict/ }),
     dev: scriptProbe('oc-site.py', ['dev', '--help'], { code: 0, stdout: /--port/ }),
     logs: scriptProbe('oc-site.py', ['logs', '--help'], { code: 0, stdout: /--limit/ }),
     'db-backup': scriptProbe('oc-site.py', ['db-backup', '--help'], { code: 0, stdout: /--out/ }),
     cron: scriptProbe('oc-site.py', ['cron', '--help'], { code: 0, stdout: /upsert/ }),
+    scaffold: scriptProbe('oc-site.py', ['scaffold', '--help'], { code: 0, stdout: /retrofit/ }),
+    'font-subset': scriptProbe('oc-site.py', ['font-subset', '--help'], { code: 0, stdout: /subset_cn_font/ }),
   },
   'oc-h3': {
     generate: scriptProbe('oc-h3.py', ['generate', '--help'], {
@@ -464,6 +467,7 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
       ['consult-advisor', '--question', 'why red?'],
       /OPENCLAUDE_DELEGATE_CONTEXT_FILE/,
     ),
+    'mcp-batch': memoryProbe(['mcp-batch'], /mcp-batch requires --script/),
     'memory.retired': memoryProbe(['memory'], /子命令已退役/),
     'skill-list': async () => {
       const result = await run(TSX, ['packages/mcp-memory/src/ocMemoryCli.ts', 'skill-list'])
@@ -587,6 +591,7 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
     catalog: scriptProbe('oc-system.py', ['catalog'], { code: 1, stderr: /CONTEXT_OR_OPERATION_UNAVAILABLE/ }),
     read: scriptProbe('oc-system.py', ['read', 'preferences.read'], { code: 1, stderr: /CONTEXT_OR_OPERATION_UNAVAILABLE/ }),
     prepare: scriptProbe('oc-system.py', ['prepare', 'preferences.update', '--request-id', 'synthetic-surface-probe'], { code: 1, stderr: /CONTEXT_OR_OPERATION_UNAVAILABLE/ }),
+    apply: scriptProbe('oc-system.py', ['apply', 'preferences.update', '--request-id', 'synthetic-surface-probe'], { code: 1, stderr: /CONTEXT_OR_OPERATION_UNAVAILABLE/ }),
     result: scriptProbe('oc-system.py', ['result', '00000000-0000-4000-8000-000000000001'], { code: 1, stderr: /CONTEXT_OR_OPERATION_UNAVAILABLE/ }),
   },
   'oc-skill': {

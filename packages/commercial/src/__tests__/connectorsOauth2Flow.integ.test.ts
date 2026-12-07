@@ -568,11 +568,15 @@ async function oauthStart(
 /** 调 oauth/callback(浏览器导航),回 302 Location。 */
 async function oauthCallback(opts: {
   state: string
-  code: string
+  code?: string
+  error?: string
   cookie?: string
 }): Promise<string> {
   const res = makeRes()
-  const url = `/api/connectors/oauth/callback?state=${encodeURIComponent(opts.state)}&code=${encodeURIComponent(opts.code)}`
+  const qs = new URLSearchParams({ state: opts.state })
+  if (opts.code !== undefined) qs.set('code', opts.code)
+  if (opts.error !== undefined) qs.set('error', opts.error)
+  const url = `/api/connectors/oauth/callback?${qs.toString()}`
   await dispatchConnectorsRoute(
     makeReq({ method: 'GET', url, ...(opts.cookie ? { cookie: opts.cookie } : {}) }),
     res.res,
@@ -773,7 +777,30 @@ describe('oauth2-auth-code · 对抗', () => {
       code: 'code-pin-drift',
       cookie: `${oauthCookieName(slug)}=${encodeURIComponent(started.cookieNonce)}`,
     })
-    assert.equal(location, '/?connector_error=RELINK_REQUIRED')
+    assert.equal(
+      location,
+      `/?connector_error=RELINK_REQUIRED&connector_slug=${encodeURIComponent(slug)}`,
+    )
+    assert.equal(server.requests.length, 0)
+    assert.equal(await activeConnectionCount(userId), 0)
+  })
+
+  test('用户点击取消(?error=access_denied)→ 302 OAUTH_CANCELLED 并附带 connector_slug', async (t) => {
+    if (skipIfNoDb(t)) return
+    const { versionId, slug } = await approvedConnector(oauth2Spec, oauth2Decision, 'cancel-oauth')
+    const userId = await mkUser()
+    const started = await oauthStart(userId, versionId, slug)
+    server.requests.length = 0
+
+    const location = await oauthCallback({
+      state: started.state,
+      error: 'access_denied',
+      cookie: `${oauthCookieName(slug)}=${encodeURIComponent(started.cookieNonce)}`,
+    })
+    assert.equal(
+      location,
+      `/?connector_error=OAUTH_CANCELLED&connector_slug=${encodeURIComponent(slug)}`,
+    )
     assert.equal(server.requests.length, 0)
     assert.equal(await activeConnectionCount(userId), 0)
   })

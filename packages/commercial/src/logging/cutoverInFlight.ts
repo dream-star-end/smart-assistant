@@ -7,7 +7,7 @@
  */
 import type { ServerResponse } from "node:http";
 
-export type NonSurvivableKind = "externalApi" | "cursorExternal" | "chatgptProxy" | "muse";
+export type NonSurvivableKind = "externalApi" | "cursorExternal" | "muse";
 
 export const DEFAULT_CUTOVER_FENCE_TTL_MS = 900_000;
 export const MIN_CUTOVER_FENCE_TTL_MS = 1_000;
@@ -39,7 +39,6 @@ export interface CutoverInFlightTrackerOptions {
 export interface CutoverInFlightSnapshot {
   activeExternalApi: number;
   activeCursorExternal: number;
-  activeChatgptProxy: number;
   activeMuse: number;
   nonSurvivableInFlight: number;
   fencing: boolean;
@@ -48,8 +47,6 @@ export interface CutoverInFlightSnapshot {
 export interface CutoverInFlightTracker {
   /** Increment in-flight count; returned release() is strictly idempotent. */
   begin(kind: NonSurvivableKind, res?: Pick<ServerResponse, "once">): () => void;
-  /** Optional live tunnel count provider for ChatGPT CONNECT proxy. */
-  setChatgptProxyTunnelsGetter(getter: (() => number) | null): void;
   /** Authoritative provider for open non-durable Muse jobs (replaces HTTP polling count). */
   setMuseJobsGetter(getter: (() => number) | null): void;
   /** Toggle cutover admission fence with optional ownerId + bounded TTL auto-expiry. */
@@ -179,20 +176,17 @@ function createInFlightRelease(
 
 function buildTrackerSnapshot(
   counts: Record<NonSurvivableKind, number>,
-  chatgptTunnelsGetter: (() => number) | null,
   museJobsGetter: (() => number) | null,
   fencing: boolean,
 ): CutoverInFlightSnapshot {
   const activeExternalApi = counts.externalApi;
   const activeCursorExternal = counts.cursorExternal;
-  const activeChatgptProxy = counts.chatgptProxy + (chatgptTunnelsGetter ? Math.max(0, chatgptTunnelsGetter()) : 0);
   const activeMuse = counts.muse + (museJobsGetter ? Math.max(0, museJobsGetter()) : 0);
   return {
     activeExternalApi,
     activeCursorExternal,
-    activeChatgptProxy,
     activeMuse,
-    nonSurvivableInFlight: activeExternalApi + activeCursorExternal + activeChatgptProxy + activeMuse,
+    nonSurvivableInFlight: activeExternalApi + activeCursorExternal + activeMuse,
     fencing,
   };
 }
@@ -215,10 +209,8 @@ export function createCutoverInFlightTracker(
   const counts: Record<NonSurvivableKind, number> = {
     externalApi: 0,
     cursorExternal: 0,
-    chatgptProxy: 0,
     muse: 0,
   };
-  let chatgptTunnelsGetter: (() => number) | null = null;
   let museJobsGetter: (() => number) | null = null;
   const fence: InternalFenceState = {
     fencing: false,
@@ -236,9 +228,6 @@ export function createCutoverInFlightTracker(
 
   return {
     begin: (kind, res) => createInFlightRelease(counts, kind, res),
-    setChatgptProxyTunnelsGetter: (getter) => {
-      chatgptTunnelsGetter = getter;
-    },
     setMuseJobsGetter: (getter) => {
       museJobsGetter = getter;
     },
@@ -262,14 +251,12 @@ export function createCutoverInFlightTracker(
     },
     snapshot() {
       expire();
-      return buildTrackerSnapshot(counts, chatgptTunnelsGetter, museJobsGetter, fence.fencing);
+      return buildTrackerSnapshot(counts, museJobsGetter, fence.fencing);
     },
     reset() {
       counts.externalApi = 0;
       counts.cursorExternal = 0;
-      counts.chatgptProxy = 0;
       counts.muse = 0;
-      chatgptTunnelsGetter = null;
       museJobsGetter = null;
       fence.fencing = false;
       fence.ownerId = null;

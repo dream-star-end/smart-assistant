@@ -21,7 +21,9 @@ import { buildAdvisorReadOnlyArgs, readAdvisorReadOnlyConfig } from './codexAdvi
 import {
   asRecord,
   isGoalAlreadyClearedError,
+  isGoalsFeatureDisabledError,
   jsonRpcResult,
+  log,
   type PendingCodexUserInput,
 } from './codexAppServerProtocol.js'
 import {
@@ -40,7 +42,7 @@ import {
   codexReasoningEffortConfig,
 } from './codexShared.js'
 import type { NativeModelHandoffArtifact } from './engineAdapter.js'
-import { log, type CodexAppServerRunner } from './codexAppServerRunner.js'
+import type { CodexAppServerRunner } from './codexAppServerRunner.js'
 
 const RUNNER_SHUTDOWN_GRACE_DEFAULT_MS = 3_000
 const RUNNER_SHUTDOWN_FINAL_DRAIN_DEFAULT_MS = 3_000
@@ -147,7 +149,8 @@ export function platformGoalSignature(this: CodexRpcTransportHost): string {
 
 export async function syncPlatformGoal(this: CodexRpcTransportHost): Promise<void> {
   // thread/goal/set is outside the node's closed RPC grammar; goal cards stay container-side.
-  if (this.opts.remote) return
+  // Advisor read-only processes disable `features.goals`, so syncing platform goals is invalid there.
+  if (this.opts.remote || this.advisorReadOnly || this.spawnedAdvisorReadOnly) return
   if (!this.platformGoalInitialized || !this.threadId || !this.attached) return
   const signature = this.platformGoalSignature()
   if (signature === this.syncedPlatformGoalSignature) return
@@ -167,6 +170,13 @@ export async function syncPlatformGoal(this: CodexRpcTransportHost): Promise<voi
   } catch (err) {
     if (cleared && isGoalAlreadyClearedError(err)) {
       log.info('codex thread/goal/set: no goal upstream — treating clear as no-op', {
+        sessionKey: this.opts.sessionKey,
+        threadId: this.threadId,
+      })
+      return
+    }
+    if (cleared && isGoalsFeatureDisabledError(err)) {
+      log.info('codex thread/goal/set: goals feature disabled upstream — treating clear as no-op', {
         sessionKey: this.opts.sessionKey,
         threadId: this.threadId,
       })

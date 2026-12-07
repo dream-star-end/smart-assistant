@@ -8,6 +8,7 @@ import type { IdentityCompatRuntimeContext } from '@openclaude/storage'
 import type { EngineAdapter } from './engine/engineAdapter.js'
 import type { DurableRuntimeEvent, EngineBillingEvent } from './engine/engineEvents.js'
 import type {
+  CollaborationMode,
   ServiceTier,
   TurnWaiveReason,
   DurableGoalUsageRecord,
@@ -18,19 +19,20 @@ import type { GatewayTurnPhase } from './ccbMessageParser.js'
 import type { ExecutionTarget } from './remoteTarget.js'
 import type { UsageAttributionTag } from './subprocessRunner.js'
 import type {
-  PendingExternalExchange,
+  GetOrCreateOpts,
   PendingAgentGroupEntry,
+  PendingExternalExchange,
+  SessionDispatchContext,
   TailFoldStreamState,
   TailPersistQueueItem,
-  SessionManager,
-} from './sessionManager.js'
+} from './session/types.js'
 
 // 一个 sessionKey 对应一个 EngineAdapter(CCB = CcbAdapter 组合 SubprocessRunner)
 // + 一把 Mutex(同 session 串行)。跨 session 完全并行。
 export interface AgentSession {
   /** In-memory execution identity only. Durable session/owner fields are untouched. */
   _identityCreationOpts?: Omit<
-    Parameters<SessionManager['getOrCreate']>[0],
+    GetOrCreateOpts,
     'promptQueueExecutionFence' | 'modelSwitchId'
   >
   _identityAgentFingerprint?: string
@@ -136,6 +138,8 @@ export interface AgentSession {
   _turnServiceTier?: ServiceTier | null
   /** Set and cleared only while owning session.lock (OCV5-882). */
   _antigravitySwarmCompaction?: import('./engine/antigravitySwarmDirective.js').AntigravitySwarmCompactionContext
+  /** Durable local swarm playbook identity required across follow-up turns & cold recovery (OCV5-945 R11). */
+  _localSwarmPlaybookId?: string
   /** Active turn's fail-safe tape finalizer. The outer liveness watchdog uses
    * this instead of emitting an unpersisted error and abandoning the parser. */
   _persistActiveTurn?: (
@@ -386,8 +390,8 @@ export interface AgentSession {
   /** 队长自主送审(2026-07-07)— 本 turn 是否为团队模式队长回合(dispatchInbound 每
    *  turn 刷新)。_runDelegateTask 的审查门读它:目标为隐藏审查员的委派仅在 true 时放行。 */
   _teamModeTurn?: boolean
-  /** Frozen collaboration mode for this inbound turn (main only). */
-  _collabModeTurn?: 'solo' | 'advisor' | 'team'
+  /** Frozen collaboration mode for this inbound turn (top-level interactive agents). */
+  _collabModeTurn?: CollaborationMode
   _advisorTurn?: { advisorModel: string; configVersion: string }
 
   /** 本 turn 入站用户文本的服务端权威快照(≤8000 字,dispatchInbound 每 turn 刷新)。
@@ -440,11 +444,5 @@ export interface AgentSession {
    * runOneTurnWithRetry 用它在**模型调用前**落 inbox running;turn-end 持久化
    * 用它把 dispatchId/attemptNo 带进 tape payload,ACK 回调据此驱动 terminal。
    * 仅 webchat-DM durable turn 有;legacy/本地路径恒 undefined。 */
-  _currentDispatch?: {
-    userId: string
-    sessionId: string
-    clientMessageId: string
-    dispatchId: string
-    attemptNo: number
-  }
+  _currentDispatch?: SessionDispatchContext
 }

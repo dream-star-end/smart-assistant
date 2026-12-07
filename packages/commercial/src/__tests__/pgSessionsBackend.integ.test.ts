@@ -174,8 +174,18 @@ before(async () => {
   await pool.query(await readFile(MIGRATION_GOAL_STATE, { encoding: "utf8" }));
   await pool.query(await readFile(MIGRATION_0157, { encoding: "utf8" }));
   // 0170 会 ALTER 计费/观测三表;本套件不测它们,建最小 stub 让迁移可 apply。
+  // OCV5-1019: closeVisibleOrphans / hasLiveRemoteV4Turn 读取 state/ctx/updated_at。
   await pool.query(
-    "CREATE TABLE IF NOT EXISTS request_finalize_journal (request_id TEXT PRIMARY KEY)",
+    `CREATE TABLE IF NOT EXISTS request_finalize_journal (
+      request_id TEXT PRIMARY KEY,
+      user_id BIGINT,
+      state TEXT NOT NULL DEFAULT 'inflight',
+      ctx JSONB NOT NULL DEFAULT '{}'::jsonb,
+      error_msg TEXT,
+      failure_code TEXT,
+      final_credits BIGINT,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
   );
   await pool.query(`CREATE TABLE IF NOT EXISTS usage_records (
     id BIGSERIAL PRIMARY KEY,
@@ -281,7 +291,16 @@ before(async () => {
       id BIGSERIAL PRIMARY KEY,
       user_id BIGINT NOT NULL,
       state TEXT NOT NULL,
-      runtime_kind TEXT NOT NULL DEFAULT 'docker'
+      runtime_kind TEXT NOT NULL DEFAULT 'docker',
+      update_required BOOLEAN NOT NULL DEFAULT FALSE
+    );
+    -- OCV5-1019: closeVisibleOrphans / hasLiveRemoteV4Turn JOIN remote_agent_bindings
+    -- to guard active remote-native-v4 turns from false orphan closure.
+    CREATE TABLE remote_agent_bindings (
+      operation_id UUID PRIMARY KEY,
+      generation BIGINT NOT NULL DEFAULT 1,
+      state TEXT NOT NULL DEFAULT 'running',
+      remote_protocol_version INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE admin_audit (
       id BIGSERIAL PRIMARY KEY,

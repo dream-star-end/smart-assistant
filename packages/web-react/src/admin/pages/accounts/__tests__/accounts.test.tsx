@@ -85,7 +85,7 @@ describe("AccountsPage", () => {
     expect(await screen.findByText("acct-tokyo")).toBeTruthy();
     expect(screen.getByText("Claude")).toBeTruthy();
     expect(screen.getByText("Cursor(Box)")).toBeTruthy();
-    expect(screen.getByText("Codex / ChatGPT")).toBeTruthy();
+    expect(screen.getByText("Codex")).toBeTruthy();
     // KPI:可用 / 冷却
     expect(screen.getByText("8 / 1")).toBeTruthy();
     // 总账号

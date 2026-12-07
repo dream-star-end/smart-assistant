@@ -1,50 +1,48 @@
 /* ── 从简 marketing landing ─────────────────────────────────────────────
-   首页是刻意独立于工作区的深色品牌面：参考 agent 产品常见的“强主张 + 真实工作台
-   + 少量高密度能力卡”结构，但颜色、字标与节奏均由从简自己定义。所有语义 token 在
-   容器内局部覆盖，避免把品牌试验扩散到已稳定的聊天/管理工作区。 */
+   首页是刻意独立于工作区的深墨编辑感品牌面：克制、锐利、去光球/去荧光渐变字，
+   采用深炭画布 + 纯白主行动 + Manus 澄澈蓝高亮主张。所有语义 token 在容器内局部
+   完整覆盖（满足 designTokens.test.ts 四套主题键集合一致与 WCAG AA ≥ 4.5:1 契约）。 */
 .congjian-landing {
   color-scheme: dark;
-  --bg: #090a08;
-  --surface: #121410;
-  --sidebar: #0d0f0c;
-  --sidebar-active: rgba(255, 255, 255, 0.07);
-  --sidebar-active-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+  --bg: #0c0d10;
+  --surface: #14161b;
+  --sidebar: #101115;
+  --sidebar-active: rgba(255, 255, 255, 0.08);
+  --sidebar-active-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
   --sidebar-btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --elevated: #171a15;
+  --elevated: #1b1e25;
   --hover: rgba(255, 255, 255, 0.075);
   --active: rgba(255, 255, 255, 0.12);
   --border: rgba(255, 255, 255, 0.09);
   --border-strong: rgba(255, 255, 255, 0.17);
-  --border-control: #687064;
-  --fg: #f5f4ed;
-  --muted: #aeb1a8;
-  --faint: #8a9086; /* was #777d73 — vs surface 4.38 / elevated 4.16,低于 AA(shell 审计 S-05) */
+  --border-control: #787e8c;
+  --fg: #f4f4f6;
+  --muted: #b4b8c2;
+  --faint: #9297a4;
   --shine-base: var(--faint);
   --shine-peak: var(--fg);
-  --accent: #c7ff64;
-  --accent-soft: rgba(199, 255, 100, 0.1);
-  --accent-strong: #d7ff91;
-  --accent-fg: #0a0b09;
-  --primary: #c7ff64;
-  --primary-fg: #0a0b09;
-  --bubble: #1a1d17;
-  /* 错误态原先漏定义,回落 :root 的浅色主题红压在近黑画布上只有 ≈3.9:1,
-     --danger-soft 的 8% 红几乎不可见(shell 审计 S-04)。取与 success/warning/info 同一亮度带的暖红。 */
+  --accent: #66b0ff;
+  --accent-soft: rgba(102, 176, 255, 0.12);
+  --accent-strong: #8ac4ff;
+  --accent-fg: #0a0c10;
+  --primary: #f4f4f6;
+  --primary-fg: #0c0d10;
+  --bubble: #1e2129;
   --danger: #ff8d80;
   --danger-soft: rgba(255, 141, 128, 0.12);
-  --danger-fg: #0a0b09;
-  --success: #8de68f;
-  --success-soft: rgba(141, 230, 143, 0.1);
-  --success-fg: #0a0b09;
-  --warning: #f6c66a;
-  --warning-soft: rgba(246, 198, 106, 0.1);
-  --warning-fg: #0a0b09;
-  --info: #79d8ff;
-  --info-soft: rgba(121, 216, 255, 0.1);
-  --ring: #c7ff64;
-  --skeleton: #252920;
-  --code: #080907;
-  --grad-cta: linear-gradient(125deg, #d5ff84 0%, #b4f04e 100%);
+  --danger-fg: #0a0c10;
+  --success: #52d394;
+  --success-soft: rgba(82, 211, 148, 0.11);
+  --success-fg: #0a0c10;
+  --warning: #f2be63;
+  --warning-soft: rgba(242, 190, 99, 0.11);
+  --warning-fg: #0a0c10;
+  --info: #7cc4ff;
+  --info-soft: rgba(124, 196, 255, 0.11);
+  --ring: #66b0ff;
+  --skeleton: #2d323d;
+  --code: #0a0b0e;
+  --grad-cta: linear-gradient(125deg, #f4f4f6 0%, #dce6f5 100%);
   /* 状态语义别名:同 :root(指向本容器自己的语义色)。 */
   --status-running: var(--accent);
   --status-attention: var(--warning);
@@ -53,249 +51,68 @@
   --status-idle: var(--faint);
   /* Tailwind v4 会把 @theme 中的 --color-* 优化成已解析值；仅覆盖底层
      --primary/--surface 不足以让工具类换肤，因此营销页同步覆盖编译后 token。 */
-  --color-bg: #090a08;
-  --color-surface: #121410;
-  --color-sidebar: #0d0f0c;
-  --color-elevated: #171a15;
+  --color-bg: #0c0d10;
+  --color-surface: #14161b;
+  --color-sidebar: #101115;
+  --color-elevated: #1b1e25;
   --color-hover: rgba(255, 255, 255, 0.075);
   --color-active: rgba(255, 255, 255, 0.12);
   --color-border: rgba(255, 255, 255, 0.09);
   --color-border-strong: rgba(255, 255, 255, 0.17);
-  --color-border-control: #687064;
-  --color-fg: #f5f4ed;
-  --color-muted: #aeb1a8;
-  --color-faint: #8a9086;
-  --color-accent: #c7ff64;
-  --color-accent-soft: rgba(199, 255, 100, 0.1);
-  --color-accent-strong: #d7ff91;
-  --color-accent-fg: #0a0b09;
-  --color-primary: #c7ff64;
-  --color-primary-fg: #0a0b09;
-  --color-warning-fg: #0a0b09;
-  --shadow-soft-val: 0 1px 2px rgba(0, 0, 0, 0.32), 0 4px 16px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --color-border-control: #787e8c;
+  --color-fg: #f4f4f6;
+  --color-muted: #b4b8c2;
+  --color-faint: #9297a4;
+  --color-accent: #66b0ff;
+  --color-accent-soft: rgba(102, 176, 255, 0.12);
+  --color-accent-strong: #8ac4ff;
+  --color-accent-fg: #0a0c10;
+  --color-primary: #f4f4f6;
+  --color-primary-fg: #0c0d10;
+  --color-warning-fg: #0a0c10;
+  --shadow-soft-val: 0 1px 2px rgba(0, 0, 0, 0.34), 0 4px 16px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --shadow-pop-val: 0 10px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --shadow-float-val: 0 4px 12px rgba(0, 0, 0, 0.42), 0 16px 44px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --color-bubble: #1a1d17;
+  --color-bubble: #1e2129;
   --color-danger: #ff8d80;
   --color-danger-soft: rgba(255, 141, 128, 0.12);
-  --color-danger-fg: #0a0b09;
-  --color-success: #8de68f;
-  --color-success-soft: rgba(141, 230, 143, 0.1);
-  --color-success-fg: #0a0b09;
-  --color-warning: #f6c66a;
-  --color-warning-soft: rgba(246, 198, 106, 0.1);
-  --color-info: #79d8ff;
-  --color-info-soft: rgba(121, 216, 255, 0.1);
-  --color-ring: #c7ff64;
-  --color-skeleton: #252920;
-  --color-code: #080907;
-  background:
-    radial-gradient(circle at 50% -8%, rgba(199, 255, 100, 0.06), transparent 24%),
-    #090a08;
+  --color-danger-fg: #0a0c10;
+  --color-success: #52d394;
+  --color-success-soft: rgba(82, 211, 148, 0.11);
+  --color-success-fg: #0a0c10;
+  --color-warning: #f2be63;
+  --color-warning-soft: rgba(242, 190, 99, 0.11);
+  --color-info: #7cc4ff;
+  --color-info-soft: rgba(124, 196, 255, 0.11);
+  --color-ring: #66b0ff;
+  --color-skeleton: #2d323d;
+  --color-code: #0a0b0e;
+  background-color: var(--bg);
 }
-
-.congjian-grid {
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
-  background-size: 72px 72px;
-  background-position: center top;
+.congjian-hero-word{color:var(--accent)}
+.congjian-kicker{display:inline-flex;align-items:center;gap:0.45rem;border:1px solid var(--border);border-radius:999px;background:rgba(255,255,255,0.03);padding:0.38rem 0.78rem;color:var(--muted);font-size:12px;font-weight:500;letter-spacing:0.02em}
+.congjian-shell{position:relative;isolation:isolate}
+.congjian-section{scroll-margin-top:84px}
+.cj-nav[data-scrolled="true"]{border-color:rgba(255,255,255,0.13);background-color:rgba(16,17,21,0.9);box-shadow:0 16px 40px rgba(0,0,0,0.45)}
+.cj-grid-fade{background-image:linear-gradient(rgba(255,255,255,0.03) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,0.03) 1px,transparent 1px);background-size:64px 64px;background-position:center top;mask-image:linear-gradient(to bottom,#000 0%,rgba(0,0,0,0.45) 45%,transparent 82%);-webkit-mask-image:linear-gradient(to bottom,#000 0%,rgba(0,0,0,0.45) 45%,transparent 82%)}
+.cj-dot-grid{background-image:radial-gradient(rgba(255,255,255,0.08) 1px,transparent 1px);background-size:14px 14px}
+.cj-prompt{border:1px solid rgba(255,255,255,0.13);background-color:var(--surface);box-shadow:0 20px 56px -12px rgba(0,0,0,0.55),inset 0 1px 0 rgba(255,255,255,0.05);transition:border-color 0.2s var(--ease-standard),box-shadow 0.2s var(--ease-standard)}
+.cj-prompt:focus-within{border-color:rgba(102,176,255,0.5);box-shadow:0 24px 64px -12px rgba(0,0,0,0.6),0 0 0 3px rgba(102,176,255,0.16)}
+.cj-card{border:1px solid var(--border);background-color:var(--surface);box-shadow:inset 0 1px 0 rgba(255,255,255,0.045);transition:border-color 0.2s var(--ease-standard),transform 0.2s var(--ease-standard)}
+.cj-card:hover{border-color:var(--border-strong)}
+.cj-scenario{background-color:var(--surface)}
+.cj-track{background:linear-gradient(90deg,rgba(102,176,255,0.45),rgba(255,255,255,0.12),rgba(255,255,255,0.06))}
+.cj-flow{animation:cj-dash 2.4s linear infinite}
+@keyframes cj-dash{to{stroke-dashoffset:-6}
 }
-
-.congjian-hero-glow {
-  background:
-    radial-gradient(circle at 50% 16%, rgba(199, 255, 100, 0.13), transparent 29%),
-    radial-gradient(circle at 18% 40%, rgba(121, 216, 255, 0.045), transparent 25%);
+.cj-marquee{overflow:hidden;mask-image:linear-gradient(90deg,transparent,#000 10%,#000 90%,transparent);-webkit-mask-image:linear-gradient(90deg,transparent,#000 10%,#000 90%,transparent)}
+.cj-marquee-track{display:flex;width:max-content;animation:cj-marquee 46s linear infinite}
+.cj-marquee:hover .cj-marquee-track{animation-play-state:paused}
+@keyframes cj-marquee{to{transform:translate3d(-50%,0,0)}
 }
-
-.congjian-cta-glow {
-  background: radial-gradient(circle at 50% 50%, rgba(199, 255, 100, 0.12), transparent 35%);
-}
-
-.congjian-hero-word {
-  background: linear-gradient(120deg, #f5f4ed 15%, #c7ff64 55%, #85d77b 100%);
-  background-clip: text;
-  color: transparent;
-  -webkit-background-clip: text;
-}
-
-.congjian-kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.025);
-  padding: 0.4rem 0.72rem;
-  color: #aeb1a8;
-  font-size: 12px;
-  font-weight: 550;
-  letter-spacing: 0.02em;
-}
-
-.congjian-shell {
-  position: relative;
-  isolation: isolate;
-}
-
-.congjian-shell::before {
-  position: absolute;
-  z-index: -1;
-  inset: -1px;
-  border-radius: inherit;
-  background: linear-gradient(135deg, rgba(199, 255, 100, 0.2), transparent 32%, rgba(121, 216, 255, 0.08));
-  content: "";
-  opacity: 0.6;
-  filter: blur(0.2px);
-}
-
-.congjian-section {
-  scroll-margin-top: 84px;
-}
-
-@media (max-width: 640px) {
-  .congjian-grid { background-size: 48px 48px; }
-  .congjian-hero-glow {
-    background: radial-gradient(circle at 50% 13%, rgba(199, 255, 100, 0.12), transparent 32%);
-  }
-}
-
-/* ── 首页重构(OCV5-342):极光背景 / 英雄输入框 / 浮动导航 / bento 卡 / 跑马灯 ──
-   全部只用渐变 + transform/opacity 动画(合成层),不引入图片与新字体;减少动效偏好下全部静止。 */
-.cj-nav[data-scrolled="true"] {
-  border-color: rgba(255, 255, 255, 0.12);
-  background-color: rgba(12, 14, 11, 0.88);
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
-}
-
-.cj-aurora > span {
-  position: absolute;
-  border-radius: 50%;
-  will-change: transform;
-}
-.cj-aurora > span:nth-child(1) {
-  left: 8%;
-  top: 2%;
-  width: 46%;
-  height: 520px;
-  background: radial-gradient(closest-side, rgba(199, 255, 100, 0.2), transparent);
-  animation: cj-drift-a 18s ease-in-out infinite alternate;
-}
-.cj-aurora > span:nth-child(2) {
-  right: 6%;
-  top: 0;
-  width: 44%;
-  height: 560px;
-  background: radial-gradient(closest-side, rgba(121, 216, 255, 0.14), transparent);
-  animation: cj-drift-b 22s ease-in-out infinite alternate;
-}
-.cj-aurora > span:nth-child(3) {
-  left: 32%;
-  top: 26%;
-  width: 36%;
-  height: 420px;
-  background: radial-gradient(closest-side, rgba(246, 198, 106, 0.08), transparent);
-  animation: cj-drift-c 26s ease-in-out infinite alternate;
-}
-.cj-aurora-soft > span:nth-child(1) { top: -30%; height: 130%; }
-.cj-aurora-soft > span:nth-child(2) { top: -20%; height: 120%; }
-.cj-aurora-soft > span:nth-child(3) { top: 10%; height: 100%; }
-
-@keyframes cj-drift-a { to { transform: translate3d(8%, 6%, 0) scale(1.08); } }
-@keyframes cj-drift-b { to { transform: translate3d(-10%, 8%, 0) scale(0.94); } }
-@keyframes cj-drift-c { to { transform: translate3d(6%, -10%, 0) scale(1.12); } }
-
-.cj-grid-fade {
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
-  background-size: 64px 64px;
-  background-position: center top;
-  mask-image: radial-gradient(ellipse 70% 60% at 50% 18%, #000 20%, transparent 75%);
-  -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 18%, #000 20%, transparent 75%);
-}
-
-.cj-dot-grid {
-  background-image: radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1px);
-  background-size: 14px 14px;
-}
-
-/* 英雄输入框:1px 渐变描边 + 聚焦时品牌绿光环(焦点可见性落在外框上,textarea 自身不画 outline)。 */
-.cj-prompt {
-  background: linear-gradient(135deg, rgba(199, 255, 100, 0.5), rgba(255, 255, 255, 0.1) 38%, rgba(121, 216, 255, 0.4));
-  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.55);
-  transition: box-shadow 0.3s var(--ease-standard);
-}
-.cj-prompt:focus-within {
-  box-shadow:
-    0 30px 90px rgba(0, 0, 0, 0.55),
-    0 0 0 4px rgba(199, 255, 100, 0.16),
-    0 0 70px rgba(199, 255, 100, 0.14);
-}
-
-.cj-demo-halo {
-  background: radial-gradient(ellipse at 50% 30%, rgba(199, 255, 100, 0.1), transparent 60%);
-  filter: blur(20px);
-}
-
-/* 通用暗色卡:顶部一道极细高光 + 渐变底,hover 只换描边色。 */
-.cj-card {
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012)),
-    #10120f;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  transition: border-color 0.3s var(--ease-standard), transform 0.3s var(--ease-standard);
-}
-.cj-card:hover { border-color: rgba(255, 255, 255, 0.17); }
-
-.cj-scenario {
-  background:
-    radial-gradient(120% 60% at 0% 0%, color-mix(in srgb, var(--cj-accent, #c7ff64) 12%, transparent), transparent 60%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012)),
-    #10120f;
-}
-
-.cj-track {
-  background: linear-gradient(90deg, rgba(199, 255, 100, 0.5), rgba(121, 216, 255, 0.35), rgba(255, 255, 255, 0.08));
-}
-
-.cj-flow { animation: cj-dash 2.4s linear infinite; }
-@keyframes cj-dash { to { stroke-dashoffset: -6; } }
-
-.cj-pulse { animation: cj-pulse 2.6s var(--ease-standard) infinite; }
-@keyframes cj-pulse {
-  0% { transform: scale(0.7); opacity: 0.9; }
-  100% { transform: scale(1.9); opacity: 0; }
-}
-
-.cj-marquee {
-  overflow: hidden;
-  mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
-}
-.cj-marquee-track {
-  display: flex;
-  width: max-content;
-  animation: cj-marquee 46s linear infinite;
-}
-.cj-marquee:hover .cj-marquee-track { animation-play-state: paused; }
-@keyframes cj-marquee { to { transform: translate3d(-50%, 0, 0); } }
-
-.cj-cta {
-  background:
-    radial-gradient(ellipse at 50% 0%, rgba(199, 255, 100, 0.1), transparent 60%),
-    #0d0f0c;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 40px 120px rgba(0, 0, 0, 0.5);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .cj-aurora > span,
-  .cj-flow,
-  .cj-pulse,
-  .cj-marquee-track { animation: none !important; }
-  /* 静止的跑马灯不再需要第二份清单 —— 改成可换行的静态标签云,不会被截在屏幕外。 */
-  .cj-marquee { mask-image: none; -webkit-mask-image: none; }
-  .cj-marquee-track { width: auto; flex-wrap: wrap; justify-content: center; padding: 0 1rem; }
-  .cj-marquee-track > :nth-child(n + 13) { display: none; }
+.cj-cta{background-color:var(--surface);box-shadow:inset 0 1px 0 rgba(255,255,255,0.06),0 32px 96px rgba(0,0,0,0.48)}
+@media (prefers-reduced-motion:reduce){.cj-flow,.cj-marquee-track{animation:none !important}
+.cj-marquee{mask-image:none;-webkit-mask-image:none}
+.cj-marquee-track{width:auto;flex-wrap:wrap;justify-content:center;padding:0 1rem}
+.cj-marquee-track>:nth-child(n + 13){display:none}
 }

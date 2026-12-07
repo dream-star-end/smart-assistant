@@ -1,7 +1,6 @@
-import { randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { readFile } from 'node:fs/promises'
 
+import { atomicWriteJson } from '@openclaude/kernel'
 import {
   AUTO_DREAM_OPTIMIZER_ABANDON_PATH as ABANDON_PATH,
   AUTO_DREAM_OPTIMIZER_ACTION_PATH as ACTION_PATH,
@@ -412,7 +411,7 @@ async function readQueue(agentId: string): Promise<BillingQueue> {
 }
 
 async function writeQueue(agentId: string, queue: BillingQueue): Promise<void> {
-  await writeDurableJson(paths.agentAutoDreamOptimizerBilling(agentId), queue)
+  await atomicWriteJson(paths.agentAutoDreamOptimizerBilling(agentId), queue, { indent: 0 })
 }
 
 async function readFindingQueue(agentId: string): Promise<FindingQueue> {
@@ -480,26 +479,7 @@ async function readFindingQueue(agentId: string): Promise<FindingQueue> {
 }
 
 async function writeFindingQueue(agentId: string, queue: FindingQueue): Promise<void> {
-  await writeDurableJson(paths.agentAutoDreamOptimizerFindings(agentId), queue)
-}
-
-async function writeDurableJson(path: string, value: unknown): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
-  const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`
-  await writeFile(tmp, `${JSON.stringify(value)}\n`, { mode: 0o600 })
-  const file = await open(tmp, 'r')
-  try {
-    await file.sync()
-  } finally {
-    await file.close()
-  }
-  await rename(tmp, path)
-  const dir = await open(dirname(path), 'r')
-  try {
-    await dir.sync()
-  } finally {
-    await dir.close()
-  }
+  await atomicWriteJson(paths.agentAutoDreamOptimizerFindings(agentId), queue, { indent: 0 })
 }
 
 function isNotFound(err: unknown): boolean {

@@ -11,6 +11,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 
+import { sendJson } from '@openclaude/kernel'
 import { CODEX_RELAY_PREFIX, TRACE_ID_HEADER } from '@openclaude/protocol'
 
 import { codexRelayTrace } from './relayTrace.js'
@@ -55,12 +56,6 @@ export function isLoopbackRemoteAddress(remoteAddress: string | undefined | null
   return remoteAddress === '127.0.0.1'
     || remoteAddress === '::1'
     || remoteAddress === '::ffff:127.0.0.1'
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.end(JSON.stringify(body))
 }
 
 function appendHeader(headers: Headers, key: string, value: string | string[] | undefined): void {

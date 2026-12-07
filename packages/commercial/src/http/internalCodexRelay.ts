@@ -116,6 +116,7 @@ export interface CodexRelayDispatcherInfo {
   accountId: bigint
   proxyId: bigint
   dispatcher: Dispatcher
+  acceptLanguage?: string
 }
 
 export interface CodexRelayDeps {
@@ -831,7 +832,12 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
   const upstreamBaseUrls = resolveCodexRelayUpstreamBases(envUpstreamBaseUrl)
   const resolveDispatcher = deps.resolveDispatcher ?? (async (accountId: bigint) => {
     const r = await resolveCodexAccountEgressDispatcher(accountId)
-    return { accountId: r.accountId, proxyId: r.proxyId, dispatcher: r.dispatcher }
+    return {
+      accountId: r.accountId,
+      proxyId: r.proxyId,
+      dispatcher: r.dispatcher,
+      acceptLanguage: r.acceptLanguage,
+    }
   })
   const resolveRoute = deps.resolveRouteContext ?? resolveCodexRouteContext
   const markCredentialFailure = deps.markCredentialFailure ?? markRelayCredentialFailure
@@ -1406,7 +1412,10 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       } catch { /* observation must never change transport or billing */ }
     }
     try {
-      const headers = buildUpstreamHeaders(req)
+      const headers = buildUpstreamHeaders(
+        req,
+        egress?.acceptLanguage ? { acceptLanguageOverride: egress.acceptLanguage } : undefined,
+      )
       if (imageRequestContentType) headers.set('content-type', imageRequestContentType)
       // 仅 FormData(native imagegen 的 multipart 透传)需删掉容器带来的 content-type,
       // 让 undici 依据重新序列化的 FormData 生成带 boundary 的 multipart 头。annotated

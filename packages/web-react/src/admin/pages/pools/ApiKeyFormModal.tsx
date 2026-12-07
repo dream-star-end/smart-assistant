@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { Button, Input, Modal, Spinner, useToast } from "../../../components/ui";
+import { Select } from "../../../components/ui/Select";
 import { adminSend, apiErrorMessage } from "../../lib/adminApi";
 import { serviceLabel } from "./types";
 
@@ -81,17 +82,12 @@ export function ApiKeyFormModal({
           API key 提交后以密文入库并立即参与该服务池调度；明文仅传输一次，后续列表仅展示末 4 位。
         </div>
         <Field label="服务池">
-          <select
-            className="oc-field-control h-10 w-full rounded-lg border border-border bg-surface px-3 text-base md:text-sm text-fg outline-none focus:border-accent focus:ring-2 focus:ring-ring"
+          <Select
+            aria-label="服务池"
             value={service}
-            onChange={(e) => setService(e.target.value)}
-          >
-            {services.map((s) => (
-              <option key={s} value={s}>
-                {serviceLabel(s)}
-              </option>
-            ))}
-          </select>
+            onValueChange={setService}
+            options={services.map((s) => ({ value: s, label: serviceLabel(s) }))}
+          />
         </Field>
         <Field label="API key" hint="加密保存;提交后页面只显示末 4 位。">
           <Input className="oc-field-control font-mono" type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />

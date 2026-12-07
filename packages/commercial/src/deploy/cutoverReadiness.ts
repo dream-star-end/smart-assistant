@@ -8,6 +8,7 @@
  *   - POST /internal/v5/drain-ws
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isRecord, readBoundedJson, sendJson } from "@openclaude/kernel";
 import {
   CUTOVER_FENCING_ERROR_CODE,
   createCutoverInFlightTracker,
@@ -81,13 +82,6 @@ export interface CutoverControlDeps {
   probeRemoteRelayReadiness?: () => Promise<RemoteRelayReadinessSnapshot>;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, body: Record<string, unknown>): void {
-  if (res.headersSent || res.destroyed) return;
-  res.statusCode = statusCode;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.end(JSON.stringify(body));
-}
-
 function authorizePrivateControl(
   req: IncomingMessage,
   res: ServerResponse,
@@ -114,20 +108,9 @@ function isVipOwned(deps: CutoverControlDeps): boolean {
 }
 
 async function readSmallJsonObject(req: IncomingMessage): Promise<Record<string, unknown> | null> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > MAX_FENCE_BODY_BYTES) return null;
-    chunks.push(buf);
-  }
-  if (total === 0) return null;
   try {
-    const parsed = JSON.parse(Buffer.concat(chunks, total).toString("utf8")) as unknown;
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
+    const parsed = await readBoundedJson(req, MAX_FENCE_BODY_BYTES);
+    return isRecord(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -259,7 +242,6 @@ export function handleCutoverControlRequest(
         containerLinkEnabled: Boolean(deps.getContainerLinkEnabled?.()),
         activeExternalApi: snap.activeExternalApi,
         activeCursorExternal: snap.activeCursorExternal,
-        activeChatgptProxy: snap.activeChatgptProxy,
         activeMuse: snap.activeMuse,
         activeBrowserWs,
         nonSurvivableInFlight: snap.nonSurvivableInFlight,

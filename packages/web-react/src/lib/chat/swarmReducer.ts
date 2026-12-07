@@ -21,6 +21,14 @@ function extractExistingSwarmSnapshot(m: ChatMessage | null | undefined): SwarmS
   return null;
 }
 
+function canUpdateFrozenRoundtableRow(hit: ChatMessage, incoming: SwarmSnapshot): boolean {
+  if (incoming.boardMode !== "roundtable") return false;
+  const existingSnap = extractExistingSwarmSnapshot(hit);
+  if (!existingSnap || existingSnap.boardMode !== "roundtable") return false;
+  if (existingSnap.roundtable?.stage === "concluded") return false;
+  return incoming.revision > existingSnap.revision;
+}
+
 export function applySwarmSnapshotBlock(
   sess: ChatSession,
   block: { blockId?: string; snapshot?: unknown },
@@ -37,13 +45,14 @@ export function applySwarmSnapshotBlock(
 
   // 1. Exact blockId lookup across the session first: if an authoritative frozen/tape
   //    historical row already represents this exact blockId, ignore late/replayed frames
-  //    instead of mutating the immutable row or minting a duplicate card.
+  //    instead of mutating the immutable row or minting a duplicate card — except for
+  //    active/paused roundtables that advance strictly in revision before concluding.
   let existing: ChatMessage | null = null;
   if (sess._blockIdToMsgId?.has(blockId)) {
     const mid = sess._blockIdToMsgId.get(blockId);
     const hit = sess.messages.find((m) => m.id === mid && m.role === "tool") ?? null;
     if (hit) {
-      if (isFrozenRow(hit)) return "ignored";
+      if (isFrozenRow(hit) && !canUpdateFrozenRoundtableRow(hit, snap)) return "ignored";
       existing = hit;
     }
   }
@@ -51,7 +60,7 @@ export function applySwarmSnapshotBlock(
     for (let idx = sess.messages.length - 1; idx >= 0; idx -= 1) {
       const cand = sess.messages[idx];
       if (cand?.role === "tool" && cand.toolName === SWARM_BOARD_TOOL_NAME && cand.blockId === blockId) {
-        if (isFrozenRow(cand)) return "ignored";
+        if (isFrozenRow(cand) && !canUpdateFrozenRoundtableRow(cand, snap)) return "ignored";
         existing = cand;
         break;
       }
@@ -126,6 +135,29 @@ export function applySwarmSnapshotBlock(
   return "applied";
 }
 
+const MAX_INTERRUPTED_ACTIVITY_CHARS = 48;
+
+export function formatInterruptedActivity(activity?: string): string {
+  const trimmed = activity?.trim() ?? "";
+  if (
+    !trimmed ||
+    trimmed === "待命" ||
+    trimmed === "已暂停" ||
+    trimmed === "已中断" ||
+    trimmed === "等待讨论板消息" ||
+    trimmed === "等待 @提及" ||
+    trimmed === "等待成员汇报"
+  ) {
+    return "已中断";
+  }
+  if (trimmed.startsWith("已中断")) return trimmed;
+  const capped =
+    trimmed.length > MAX_INTERRUPTED_ACTIVITY_CHARS
+      ? `${trimmed.slice(0, MAX_INTERRUPTED_ACTIVITY_CHARS - 1)}…`
+      : trimmed;
+  return `已中断（停于：${capped}）`;
+}
+
 export function finalizeSwarmMessageOnTurnEnd(
   m: ChatMessage,
   interrupted: boolean,
@@ -140,16 +172,27 @@ export function finalizeSwarmMessageOnTurnEnd(
   ) {
     return;
   }
+  if (
+    !interrupted &&
+    m._swarmSnapshot.boardMode === "roundtable" &&
+    m._swarmSnapshot.roundtable?.stage === "paused_for_user"
+  ) {
+    return;
+  }
   const nextPhase = interrupted ? "interrupted" : "completed";
   const settled: SwarmSnapshot = {
     ...m._swarmSnapshot,
     phase: nextPhase,
     revision: m._swarmSnapshot.revision + 1,
     updatedAt: Date.now(),
-    members: m._swarmSnapshot.members.map((member) => ({
-      ...member,
-      status: member.status === "killed" ? "killed" : "waiting",
-    })),
+    members: m._swarmSnapshot.members.map((member) => {
+      if (member.status === "killed") return { ...member, status: "killed" };
+      return {
+        ...member,
+        status: "waiting",
+        ...(interrupted ? { activity: formatInterruptedActivity(member.activity) } : {}),
+      };
+    }),
   };
   m._swarmSnapshot = settled;
   m.inputJson = {

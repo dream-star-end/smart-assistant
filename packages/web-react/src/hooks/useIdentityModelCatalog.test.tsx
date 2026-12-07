@@ -13,6 +13,8 @@ import {
 } from '../lib/resolvedIdentity'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
 import { catalogOwnerIsCurrent, useIdentityModelCatalog } from './useIdentityModelCatalog'
+import { COMPOSER_PREFS_STORAGE_KEY, readLocalComposerPrefs } from './useLocalComposerPrefs'
+import { THEME_STORAGE_KEY } from './useTheme'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -71,7 +73,7 @@ function fixture() {
       leader,
     }
   }
-  return { auth, identity, nextIdentity, harness, prefsSpy, uiSpy }
+  return { auth, authRef, identity, nextIdentity, harness, prefsSpy, uiSpy }
 }
 afterEach(() => {
   cleanup()
@@ -168,4 +170,79 @@ it('a still-current same-UID catalog stays usable during its ordinary background
     await pending.promise
   })
   expect(view.result.current.visible.map((m) => m.id)).toEqual(['gpt-5.5'])
+})
+
+it('冷启动水合 running_send_behavior 到本地 composer prefs，并在无显式本地主题时调用 syncThemeFromServer (OCV5-997)', async () => {
+  localStorage.removeItem(COMPOSER_PREFS_STORAGE_KEY)
+  localStorage.removeItem(THEME_STORAGE_KEY)
+  const f = fixture()
+  const syncThemeFromServer = vi.fn().mockReturnValue(true)
+  f.prefsSpy.mockResolvedValueOnce({
+    prefs: { running_send_behavior: 'steer', theme: 'dark' },
+  } as never)
+  vi.spyOn(api, 'getPublicModels').mockResolvedValueOnce(catalog('gpt-5.5'))
+  const before = Date.now()
+  renderHook(() => {
+    const [, setModels] = useState<PublicModel[]>([])
+    const [, setLockedModels] = useState<LockedPublicModel[]>([])
+    const [, setCatalogOwner] = useState<ResolvedIdentity | null>(null)
+    const [, setModelPrefs] = useState<PrefsView>({})
+    const [, setPreferenceEffort] = useState<PreferenceEffort | undefined>()
+    const [, setModelsLoading] = useState(false)
+    const [, setTeamLeaderModelId] = useState<string | undefined>()
+    useIdentityModelCatalog({
+      auth: f.auth,
+      authRef: f.authRef,
+      demo: false,
+      resolvedIdentity: f.identity,
+      setCatalogOwner,
+      setModels,
+      setLockedModels,
+      setModelPrefs,
+      setPreferenceEffort,
+      setModelsLoading,
+      setTeamLeaderModelId,
+      syncThemeFromServer,
+    })
+  })
+  await waitFor(() => expect(readLocalComposerPrefs().runningSendBehavior).toBe('steer'))
+  expect(syncThemeFromServer).toHaveBeenCalledTimes(1)
+  expect(syncThemeFromServer.mock.calls[0]?.[0]).toBe('dark')
+  expect(syncThemeFromServer.mock.calls[0]?.[1]).toBeGreaterThanOrEqual(before)
+})
+
+it('本地已有显式 dark 主题时，冷启动 preferences 返回 light 不回退覆盖 (OCV5-997)', async () => {
+  localStorage.setItem(THEME_STORAGE_KEY, 'dark')
+  const f = fixture()
+  const syncThemeFromServer = vi.fn().mockReturnValue(true)
+  f.prefsSpy.mockResolvedValueOnce({
+    prefs: { theme: 'light' },
+  } as never)
+  vi.spyOn(api, 'getPublicModels').mockResolvedValueOnce(catalog('gpt-5.5'))
+  renderHook(() => {
+    const [, setModels] = useState<PublicModel[]>([])
+    const [, setLockedModels] = useState<LockedPublicModel[]>([])
+    const [, setCatalogOwner] = useState<ResolvedIdentity | null>(null)
+    const [, setModelPrefs] = useState<PrefsView>({})
+    const [, setPreferenceEffort] = useState<PreferenceEffort | undefined>()
+    const [, setModelsLoading] = useState(false)
+    const [, setTeamLeaderModelId] = useState<string | undefined>()
+    useIdentityModelCatalog({
+      auth: f.auth,
+      authRef: f.authRef,
+      demo: false,
+      resolvedIdentity: f.identity,
+      setCatalogOwner,
+      setModels,
+      setLockedModels,
+      setModelPrefs,
+      setPreferenceEffort,
+      setModelsLoading,
+      setTeamLeaderModelId,
+      syncThemeFromServer,
+    })
+  })
+  await waitFor(() => expect(f.prefsSpy).toHaveBeenCalledTimes(1))
+  expect(syncThemeFromServer).not.toHaveBeenCalled()
+  localStorage.removeItem(THEME_STORAGE_KEY)
 })

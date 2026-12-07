@@ -75,16 +75,16 @@ test("OCV5-512 unavailable advisor continues the same main task with its attachm
       const page = await context.newPage();
       const errors = [];
       page.on("pageerror", (e) => errors.push(e.message));
-      const doc = (refresh = true) => ({ rev: current.rev, defaultMode: "advisor", defaultAdvisorModel: "gpt-6-astra",
-        session: { mode: current.mode, advisorModel: current.mode === "advisor" ? "gpt-6-astra" : null,
-          configVersion: current.mode === "advisor" ? "v1:advisor:gpt-6-astra" : "v1:solo:", source: "session" },
+      const doc = (refresh = true) => ({ rev: current.rev, defaultMode: "advisor", defaultAdvisorModel: "gpt-6.2-astra",
+        session: { mode: current.mode, advisorModel: current.mode === "advisor" ? "gpt-6.2-astra" : null,
+          configVersion: current.mode === "advisor" ? "v1:advisor:gpt-6.2-astra" : "v1:solo:", source: "session" },
         advisorModels: [], advisorUnavailableReason: unavailableReason,
         advisorConsultParents: ["ccb"], advisorConsultAllowed: true, parentEngine: "ccb",
         ...(refresh && current.refreshForSend && ["fresh-team", "fresh-advisor", "restore-original"].includes(variant) ? {
           session: { mode: variant === "fresh-team" ? "team" : "advisor",
-            advisorModel: variant === "fresh-team" ? null : variant === "fresh-advisor" ? "other-advisor" : "gpt-6-astra",
-            configVersion: `v1:advisor:${variant === "fresh-advisor" ? "other-advisor" : "gpt-6-astra"}`, source: "session" },
-          advisorModels: [{ id: variant === "fresh-advisor" ? "other-advisor" : "gpt-6-astra", label: "Proven advisor", engine: "codex" }],
+            advisorModel: variant === "fresh-team" ? null : variant === "fresh-advisor" ? "other-advisor" : "gpt-6.2-astra",
+            configVersion: `v1:advisor:${variant === "fresh-advisor" ? "other-advisor" : "gpt-6.2-astra"}`, source: "session" },
+          advisorModels: [{ id: variant === "fresh-advisor" ? "other-advisor" : "gpt-6.2-astra", label: "Proven advisor", engine: "codex" }],
           advisorUnavailableReason: undefined,
         } : {}),
       });
@@ -119,10 +119,10 @@ test("OCV5-512 unavailable advisor continues the same main task with its attachm
       });
       const boot = async () => {
         await page.waitForURL(`**/s/${BOARD_SESSION}`);
-        await page.getByRole("button", { name: /切换智能体/ }).click();
-        await page.getByRole("dialog").getByText(unavailableReason, { exact: true }).first().waitFor();
+        await page.getByRole("button", { name: "选择对话模型" }).click();
+        await page.getByTestId("model-picker-collab-section").getByText(unavailableReason, { exact: true }).first().waitFor();
         await page.keyboard.press("Escape");
-        await page.getByRole("dialog").waitFor({ state: "hidden" });
+        await page.getByTestId("model-picker-collab-section").waitFor({ state: "hidden" });
       };
       const submit = async (number) => {
         const text = `G512_KEEP_MAIN_TASK_${number}`;
@@ -181,8 +181,8 @@ test("OCV5-512 unavailable advisor continues the same main task with its attachm
         assert.deepEqual(f.content.media, [MEDIA]);
         assert.equal(f.teamMode, undefined, "solo/advisor omit the false team flag on the wire");
         if (variant === "restore-original") {
-          assert.equal(f.collabMode, "advisor"); assert.equal(f.advisorModel, "gpt-6-astra");
-          assert.equal(f.collabConfigVersion, "v1:advisor:gpt-6-astra");
+          assert.equal(f.collabMode, "advisor"); assert.equal(f.advisorModel, "gpt-6.2-astra");
+          assert.equal(f.collabConfigVersion, "v1:advisor:gpt-6.2-astra");
           assert.equal(await page.getByText(NOTICE, { exact: true }).count(), 0);
         } else {
           assert.equal(f.collabMode, "solo");
@@ -190,9 +190,9 @@ test("OCV5-512 unavailable advisor continues the same main task with its attachm
           assert.equal(current.noticeObserved, !navigate ? true : undefined);
           if (persistence) await persistence;
           if (!navigate) {
-          await page.getByRole("button", { name: /切换智能体/ }).click();
-          assert.equal(await page.getByRole("button", { name: /主模型独立完成/ }).getAttribute("aria-pressed"), "true");
-          assert.equal(await page.getByRole("button", { name: /队长切换为/ }).getAttribute("aria-pressed"), "false");
+          await page.getByRole("button", { name: "选择对话模型" }).click();
+          assert.equal(await page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="solo"]').getAttribute("aria-pressed"), "true");
+          assert.equal(await page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="team"]').getAttribute("aria-pressed"), "false");
           await page.keyboard.press("Escape");
           }
         }

@@ -35,7 +35,8 @@
 
 import type { PoolClient } from "pg";
 import { query } from "../db/queries.js";
-import { sumMemberOrgMonthSpend } from "../org/orgBilling.js";
+import { resolveOrgBillingContext, sumMemberOrgMonthSpend } from "../org/orgBilling.js";
+export { resolveOrgBillingContext };
 import type { LedgerBucket, LedgerRef, LedgerReason } from "./ledger.js";
 
 export interface SpendTwoBucketInput {

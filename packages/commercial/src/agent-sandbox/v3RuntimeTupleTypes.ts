@@ -39,6 +39,14 @@ export interface V3RuntimeTuple {
   platformRoot?: string;
   /** releases 根(默认 DEFAULT_RUNTIME_RELEASES_ROOT);release realpath 必在其下。 */
   releasesRoot?: string;
+  /**
+   * P1 (OCV5-957): 可选 runtime release 父目录 + `runtime-current` 原子软链挂载模式。
+   * - `true`: 强制启用(对应 `OC_RUNTIME_SYMLINK_MOUNT=1`);挂载 `<releasesRoot>:/run/oc/runtime-releases:ro`
+   *   并校验 `runtime-current` 软链一致性。
+   * - `false`: 强制禁用(对应 `OC_RUNTIME_SYMLINK_MOUNT=0`),保持传统直接 bind-mount。
+   * - `undefined`: 自动检测 `<releasesRoot>/runtime-current` 有效软链,缺失时无缝回落直接 bind-mount。
+   */
+  runtimeSymlinkMount?: boolean;
   /** 启动期校验结果:必需的 CCB 基线是否可用(false 表示重建必抛 CcbBaselineMissing,禁止后台滚动回收)。 */
   ccbBaselineReady?: boolean;
   /** 启动期解析:CCB 平台基线 skills 目录 realpath(仅在 deploy_state=stable 稳态后台滚动中比对)。 */

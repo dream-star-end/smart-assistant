@@ -19,6 +19,7 @@ const ents = readdirSync(csrc, { withFileTypes: true });
 add("commercial.topDirs", ents.filter((e) => e.isDirectory() && !e.name.startsWith("__")).length, "commercial/src top-level dirs, excluding __tests__ (§1.1/§1.3)");
 add("commercial.rootFiles", ents.filter((e) => e.isFile() && /\.(ts|tsx)$/.test(e.name) && !/\.test\./.test(e.name)).length, "commercial/src root non-test .ts files (§1.1)");
 add("lines.gateway", pkgLines("packages/gateway"), "packages/gateway (§1.1)");
+add("lines.kernel", pkgLines("packages/kernel"), "packages/kernel (§1.1)");
 add("lines.protocol", pkgLines("packages/protocol"), "packages/protocol (§1.1)");
 add("lines.storage", pkgLines("packages/storage"), "packages/storage (§1.1)");
 add("lines.mcp-memory", pkgLines("packages/mcp-memory"), "packages/mcp-memory (§1.1)");

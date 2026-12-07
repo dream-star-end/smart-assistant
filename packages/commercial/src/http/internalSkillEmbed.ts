@@ -17,6 +17,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
+import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import {
   type RankedSkill,
   applyExactNameGuard,
@@ -136,9 +137,7 @@ function asStringArray(v: unknown): string[] | undefined {
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown, requestId: string): void {
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.end(JSON.stringify({ ...(body as object), requestId }))
+  kernelSendJson(res, status, { ...(body as object), requestId })
 }
 
 async function readBody(req: IncomingMessage, cap: number): Promise<string> {

@@ -83,6 +83,14 @@ export {
   type ProcessAliveChecker,
   type SocketListeningChecker,
 } from './cc5LaneOwnership.js'
+export {
+  RemotePoolSshMuxPool,
+  buildPinnedSshMasterArgs,
+  type RemotePoolSshMuxPoolOptions,
+  type RemotePoolSshMuxPort,
+  type RemotePoolSshMuxTarget,
+  type SshMuxLease,
+} from './remotePool/sshMuxPool.js'
 export { cc5ControlRequest, type Cc5BridgeBinding } from './cc5BridgePort.js'
 export { Cc5SshHost, defaultRemoteCcTarget } from './cc5SshHost.js'
 export { CodexSshHost, type CodexLaneSpec } from './codexCommissioning.js'

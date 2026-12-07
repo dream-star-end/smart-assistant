@@ -35,7 +35,6 @@ import { proveEmptyRecoveryCliResult, proveReadPdfDocument } from "./lib/boxRead
 import { proveRefusedRecoveryClosed as refusedRecoveryProof } from "./lib/boxRefusedRecoveryProof.js";
 import { proveGptWebCitationMarkers } from "./lib/boxGptWebCitationProof.js"; // OCV5-584 (file-size ratchet): [ocv5-584-gpt-web-citation-markers] PASS — ChatGPT Web citation markers cut across SSE frames never reach a text delta and a known source becomes a link
 import { misrecordedRun, proveCliRepairedToolInput, proveForeignToolHistory, rereadError } from "./lib/boxCliRepairProof.js";
-import { boxBridgeFailed, boxBridgeOutcome } from "./lib/boxBridgeFailureProof.js";
 import { scaledMs } from "./lib/gateLoadScale.js";
 import { proveUpstreamRefusal, proveUid4FirstFailurePreserved,
   proveUid4StoppedWorkerConverges } from "./lib/boxUid4FailureProof.js";
@@ -1465,8 +1464,8 @@ async function withSessionsBackend<T>(api: Api, config: unknown,
     await migrate("0066_wechat_pointer_outbox_audit.sql", "0078_wechat_outbox_backoff_hol.sql",
       "0134_sessions_master_pg.sql", "0147_lossless_turn_tapes.sql", "0159_goal_state.sql",
       "0157_lossless_runtime_batches.sql");
-    // 0170 alters three billing/observability tables this schema does not otherwise need
-    await pool.query(`CREATE TABLE request_finalize_journal (request_id TEXT PRIMARY KEY);
+    // 0170 alters three billing/observability tables; OCV5-1050 turnRecoveryStore reads request_finalize_journal.ctx
+    await pool.query(`CREATE TABLE request_finalize_journal (request_id TEXT PRIMARY KEY, ctx JSONB NOT NULL DEFAULT '{}'::jsonb);
       CREATE TABLE usage_records (id BIGSERIAL PRIMARY KEY, user_id BIGINT, turn_key TEXT, status TEXT,
         output_tokens BIGINT NOT NULL DEFAULT 0, cache_read_tokens BIGINT NOT NULL DEFAULT 0);
       CREATE TABLE turn_traces (trace_id TEXT PRIMARY KEY)`);
@@ -1640,143 +1639,14 @@ async function proveRefusedRecoveryClosed(api: Api, database: unknown): Promise<
 const proveCliRepaired = (api: Api) => proveCliRepairedToolInput({ boxHost: (spool, faults) => boxHost(api, spool, faults),
   spoolOf, cliInit, start, event, stop, BOX_BASH, CLI_MODEL, must, codeOf });
 
-/** A Box for the resident CLI lane: an exec endpoint that really runs what the bridge sends (the product's
- * launch, write and stop scripts) around a stand-in for the Claude binary. `refuse.writes` makes the Box
- * answer a stdin write with exit 1 without running it. */
-async function boxCliBox(tag: string, claudeScript: string) {
-  const dir = mkdtempSync(join(tmpdir(), `${tag}-box-`));
-  cleanups.add(() => rmSync(dir, { recursive: true, force: true }));
-  const claude = join(dir, "claude");
-  writeFileSync(claude, claudeScript, { mode: 0o755 });
-  const fifoBase = `/tmp/oc-box-cc-${randomBytes(8).toString("hex")}`;
-  const readers = (): number[] => readdirSync("/proc").filter((entry) => /^\d+$/.test(entry)).filter((pid) => {
-    try { return readlinkSync(`/proc/${pid}/fd/0`).startsWith(`${fifoBase}.`); } catch { return false; }
-  }).map(Number);
-  const execs = new Set<ChildProcess>();
-  const refuse = { writes: false };
-  cleanups.add(() => {
-    for (const run of execs) run.kill("SIGKILL");
-    for (const pid of readers()) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
-    // an interactive host whose bridge gave up runs on in tmux -L oc-box: end the sessions started in this Box
-    const sessions = spawnSync("tmux", ["-L", "oc-box", "list-sessions", "-F", "#{session_name} #{session_path}"],
-      { encoding: "utf8" });
-    for (const row of (sessions.stdout ?? "").split("\n")) {
-      const [name, path] = row.split(" ");
-      if (name && path === dir) spawnSync("tmux", ["-L", "oc-box", "kill-session", "-t", `=${name}`]);
-    }
-    // the interactive host also leaves its run directory (`<fifo>.d`) beside the fifo
-    for (const name of readdirSync("/tmp")) if (`/tmp/${name}`.startsWith(`${fifoBase}.`)) rmSync(`/tmp/${name}`, { recursive: true, force: true });
-  });
-  const execFrame = (body: unknown): Buffer => {
-    const payload = Buffer.from(JSON.stringify(body));
-    const head = Buffer.alloc(5);
-    head.writeUInt32BE(payload.length, 1);
-    return Buffer.concat([head, payload]);
-  };
-  const box = createServer((req, res) => {
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => {
-      const body = JSON.parse(Buffer.concat(chunks).subarray(5).toString("utf8")) as { command: string;
-        args: string[]; environment: Record<string, string> };
-      res.writeHead(200, { "content-type": "application/connect+json" });
-      if (refuse.writes && body.environment.OC_BOX_CC_SEQ !== undefined) {
-        res.end(execFrame({ exitEvent: { exitCode: 1 } }));
-        return;
-      }
-      const run = spawn(body.command, body.args, { cwd: dir, stdio: ["ignore", "pipe", "pipe"],
-        env: { ...body.environment, PATH: process.env.PATH ?? "/usr/bin:/bin" } });
-      execs.add(run);
-      res.flushHeaders();
-      // a pipe chunk can end inside a multi-byte character
-      const utf8 = new StringDecoder("utf8");
-      const utf8Err = new StringDecoder("utf8");
-      run.stdout!.on("data", (chunk: Buffer) => res.write(execFrame({ stdoutEvent: { data: utf8.write(chunk) } })));
-      // the Box streams stderr too; the interactive host announces READY there
-      run.stderr!.on("data", (chunk: Buffer) => res.write(execFrame({ stderrEvent: { data: utf8Err.write(chunk) } })));
-      run.on("close", (code) => { execs.delete(run); res.end(execFrame({ exitEvent: code ? { exitCode: code } : {} })); });
-    });
-  });
-  await new Promise<void>((resolve) => box.listen(0, "127.0.0.1", () => resolve()));
-  cleanups.add(() => { box.closeAllConnections(); box.close(); });
-  const address = box.address();
-  if (!address || typeof address === "string") fail("BOX_CLI_ENDPOINT");
-  return { readers, refuse, control: { execUrl: `http://127.0.0.1:${address.port}/agent.v1.ControlService/Exec`,
-    execToken: "exec", networkToken: "network", remoteClaude: claude, fifo: `${fifoBase}.fifo`, cwd: dir } };
-}
-
-/** Since OCV5-378 the resident CLI lane runs only interactive Claude Code: the launch exec starts the host
- * (packages/gateway/box-bridge-mod/host.py) as the fifo reader, which runs `claude` under tmux -L oc-box and
- * hands each gateway line to it through the oc-bridge mod; there is no `-p` runner. This stand-in does what the
- * mod does (READY, then one /out record per line it is handed) and answers each line with its own pid and the
- * sha256 and size of the user text it was handed (the host re-encodes the line itself), so a proof can tell which
- * Claude took a line and whether the user's text arrived whole. */
-const BOX_CLI_STAND_IN = `#!/usr/bin/python3
-import hashlib, json, os, socket, subprocess
-d = os.environ['OC_BRIDGE_DIR']
-sock = d + '/bridge.sock'
-token = open(d + '/token').read().strip()
-def call(method, path, body=b''):
-    s = socket.socket(socket.AF_UNIX)
-    s.connect(sock)
-    s.sendall(b'%s %s HTTP/1.1\\r\\nx-oc-bridge-token: %s\\r\\nContent-Length: %d\\r\\n\\r\\n' % (method.encode(), path.encode(), token.encode(), len(body)) + body)
-    while s.recv(65536):
-        pass
-    s.close()
-# Real Claude Code takes seconds to load its plugins; the host reads claude.pid by polling and refuses
-# a peer that calls before that read (BOX_BRIDGE_PEER_REFUSED), so a stand-in must not be faster.
-import time as _startup; _startup.sleep(0.5)
-call('POST', '/ready', b'{"plugins":["oc-bridge"]}')
-tap = subprocess.Popen(['python3', d + '/tap.py', sock], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-tap.stdin.write(token.encode() + b'\\n'); tap.stdin.close()
-for line in tap.stdout:
-    content = json.loads(line).get('message', {}).get('content')
-    text = content if isinstance(content, str) else ''.join(part.get('text', '') for part in content or [] if isinstance(part, dict))
-    data = text.encode()
-    call('POST', '/out', (json.dumps({'type': 'result', 'pid': os.getpid(), 'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}) + '\\n').encode())
-`;
-
-/** The product's bridge (runBoxCcBridge) as a container runs it for box-claude-*: interactive, default login. */
-function boxCliBridge(api: Api, box: Awaited<ReturnType<typeof boxCliBox>>, tag: string) {
-  const stdin = new PassThrough();
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  // biome-ignore lint/style/useSingleVarDeclarator: moved verbatim from the commercial copy of this file (OCV5-488)
-  let out = "", err = "";
-  stdout.on("data", (chunk: Buffer) => { out += chunk.toString("utf8"); });
-  stderr.on("data", (chunk: Buffer) => { err += chunk.toString("utf8"); });
-  const loginState = mkdtempSync(join(tmpdir(), `${tag}-login-`));
-  cleanups.add(() => rmSync(loginState, { recursive: true, force: true }));
-  const bridge = api.boxCli.bridge({ control: box.control, args: ["--model", "box-claude-opus-5-5"], stdin, stdout,
-    stderr, runner: "interactive", env: {}, loginStateDir: loginState,
-    login: { choose: async () => ({ profile: "default", source: "master" }), report: async () => {} } });
-  const results = (): Array<{ pid: number; sha256: string; bytes: number }> => out.split("\n").filter(Boolean)
-    .flatMap((raw) => { try { const record = JSON.parse(raw) as { type?: string }; return record.type === "result" ? [record as never] : []; } catch { return []; } });
-  return { stdin, bridge, results, err: () => err };
-}
-/** The user text of one gateway stdin line, hashed the way BOX_CLI_STAND_IN reports it. */
-const textOf = (line: string): string => (JSON.parse(line) as { message: { content: string } }).message.content;
-const lineHash = (line: string) => createHash("sha256").update(textOf(line)).digest("hex");
-
-/** The stop script has killed the box Claude; on a loaded host its /proc entry can outlive the kill by a moment
- * (OCV5-557: more than the old 2 s at load 40). Polled until a deadline, not for a fixed count. */
-async function gone(readers: () => number[]): Promise<boolean> {
-  const end = Date.now() + scaledMs(15_000);
-  while (readers().length !== 0 && Date.now() < end) await tick(25);
-  return readers().length === 0;
-}
-
-/** INC-20261005-BOX-CC-FOLLOWUP-TURN. Production rel-97e6472b5: on box-claude-* the second turn of a session
- * ended as "服务正在更新，本轮已中断" (子进程被信号 SIGKILL 终止). The runner took the box CLI for the
- * engine=ccb proxy lane and recycled it before every turn; the bridge ignored its closed stdin, was SIGKILLed,
- * and the box Claude stayed alive on the session. The Box here is an exec endpoint that really runs what the
- * bridge sends (the product's launch, write and stop scripts) around a stand-in for the Claude binary. */
+/** INC-20261005-BOX-CC-FOLLOWUP-TURN: SubprocessRunner keeps the same box process across turns
+ *  and lease renewals instead of recycling it like the engine=ccb proxy lane. (The retired
+ *  cursorBoxCcBridge stdio transport was removed in Phase 1 retirement.) */
 async function proveBoxCliFollowUpTurn(api: Api): Promise<string> {
   const descriptor = { canonicalModel: "box-claude-opus-5-5", contextWindow: 200_000, capabilityZero: true,
     supportsThinking: true, supportsVision: true, supportedEfforts: [] };
   const turn = (lease: string) => ({ authorityEnvelope: `authority-${lease}`, leaseEnvelope: lease,
     executionDescriptor: descriptor });
-  // A wrong recycle SIGKILLs the child's process group: give it a real one of its own.
   const sleeper = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
   cleanups.add(() => { try { process.kill(-sleeper.pid!, "SIGKILL"); } catch { /* already gone */ } });
   const written: string[] = [];
@@ -1794,75 +1664,7 @@ async function proveBoxCliFollowUpTurn(api: Api): Promise<string> {
   if ((runner as unknown as { proc: unknown }).proc !== child || stdinEnded || written.length !== 2) {
     fail(`FOLLOWUP_TURN_RECYCLED_BOX_PROCESS_${written.length}_${stdinEnded}`);
   }
-
-  // The lane itself (interactive since OCV5-378): both turns reach the same Claude behind the same host.
-  const box = await boxCliBox("ocv5-315", BOX_CLI_STAND_IN);
-  const readers = box.readers;
-  const { stdin, bridge, results, err } = boxCliBridge(api, box, "ocv5-315");
-  const answer = async (marker: string): Promise<{ pid: number; sha256: string }> => {
-    const line = `${JSON.stringify({ type: "user", message: { role: "user", content: marker } })}\n`;
-    const before = results().length;
-    stdin.write(line);
-    for (let i = 0; i < 1200 && results().length === before; i++) await tick(25);
-    const got = results()[before];
-    if (!got || got.sha256 !== lineHash(line)) fail(`FOLLOWUP_TURN_NOT_ANSWERED_${marker} ${err().trim().split("\n").slice(-3).join(" | ").slice(-400)}`);
-    return got;
-  };
-  const first = await answer("turn-one");
-  const serving = readers();
-  const second = await answer("turn-two");
-  if (serving.length === 0 || !isDeepStrictEqual(readers(), serving) || first.pid !== second.pid) {
-    fail("FOLLOWUP_TURN_CHANGED_BOX_CLAUDE");
-  }
-  // the gateway retires the process: shutdown, model switch, idle recycle
-  stdin.end();
-  const code = await within(bridge, scaledMs(20_000));
-  if (code !== 0) fail(`FOLLOWUP_STDIN_CLOSE_${code}`);
-  if (!await gone(readers)) fail("FOLLOWUP_BOX_CLAUDE_LEFT_RUNNING");
-  return "[ocv5-315-box-cli-follow-up-turn] PASS — a follow-up turn reaches the same box Claude and closing stdin ends it";
-}
-
-/** INC-20261005-BOX-CC-LARGE-LINE. Production rel-e4d81bfac: a session switched to box-claude-opus-5-5 with
- * 496 history messages; twice the turn was silent for about 303 s and ended as runner_crashed. The bridge put
- * each stdin line into one environment variable of the write exec; above 128 KiB the kernel does not start
- * that process, and the bridge never looked at the exit code. A line of any size must reach the box Claude
- * whole, once and in order, and a write the Box did not complete must end the turn at once. */
-async function proveBoxCliLargeLine(api: Api): Promise<string> {
-  const line = (content: string) => `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
-  const large = line("历史🙂 context ".repeat(45_000));
-  if (Buffer.byteLength(large) < 800_000) fail("LARGE_LINE_FIXTURE");
-  // the recorded shape: the kernel refuses to start a process with this line as one environment string
-  const before = spawnSync("python3", ["-c", "pass"],
-    { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", OC_BOX_CC_LINE: large } });
-  if ((before.error as NodeJS.ErrnoException | undefined)?.code !== "E2BIG") fail("LARGE_LINE_SHAPE_STARTED_A_PROCESS");
-
-  // Interactive since OCV5-378: the host hands each line to Claude; Claude reports what it was handed.
-  const box = await boxCliBox("ocv5-317", BOX_CLI_STAND_IN);
-  const { stdin, bridge, results } = boxCliBridge(api, box, "ocv5-317");
-  const sent = [line("before"), large, line("after")];
-  for (const item of sent) stdin.write(item);
-  for (let i = 0; i < 2400 && results().length < sent.length; i++) await tick(25);
-  const got = results();
-  if (!isDeepStrictEqual(got.map((item) => [item.sha256, item.bytes]), sent.map((item) => [lineHash(item), Buffer.byteLength(textOf(item))]))
-    || new Set(got.map((item) => item.pid)).size !== 1) {
-    fail(`LARGE_LINE_NOT_WHOLE_${got.map((item) => item.bytes).join("+")}_OF_${sent.map((item) => Buffer.byteLength(textOf(item))).join("+")}`);
-  }
-  stdin.end();
-  const code = await within(bridge, scaledMs(20_000));
-  if (code !== 0 || !await gone(box.readers)) fail(`LARGE_LINE_CLOSE_${code}`);
-
-  // the Box does not complete a write: the bridge reports it and ends, instead of waiting for an answer
-  const failing = await boxCliBox("ocv5-317-refused", BOX_CLI_STAND_IN);
-  failing.refuse.writes = true;
-  const refused = boxCliBridge(api, failing, "ocv5-317-refused");
-  refused.stdin.write(line("never delivered"));
-  const outcome = await boxBridgeOutcome(refused.bridge, tick(30_000));
-  if (!boxBridgeFailed(outcome) || !refused.err().includes("BOX_CC_WRITE_FAILED") || refused.results().length !== 0) {
-    fail(`LARGE_LINE_WRITE_FAILURE_${JSON.stringify(outcome)} ${refused.err().trim().split("\n").slice(-4).join(" | ").slice(-500)}`);
-  }
-  refused.stdin.end();
-  if (!await gone(failing.readers)) fail("LARGE_LINE_REFUSED_HOST_LEFT_RUNNING");
-  return "[ocv5-317-box-cli-large-line] PASS — a 900 KB stdin line reaches the box Claude whole and a failed write ends the turn at once";
+  return "[ocv5-315-box-cli-follow-up-turn] PASS — follow-up turns reuse the box runner without recycling";
 }
 
 /** INC-20261004-BOX-CLI-VERSION-UNREADABLE. Production v5-0ee3b3710: the version gate asked the exec transport
@@ -2889,7 +2691,7 @@ async function main(): Promise<void> {
     provePendingUser(api), await proveLocalCatalogOwner(api), proveImageCaption(api), proveParallelImageCaption(api),
     proveForeignToolHistory(api), await (await import("./lib/boxGptWebCitationProof.js")).proveGptWebCitationMarkers(CANDIDATE), await proveCliRepaired(api), await proveResultRewriteEcho(api), await proveCliRejectedCall(api),
     await proveMixedCallTurnCut(api), await (await import("./lib/boxCapacityHeldProof.js")).proveCapacityHeldReleased(CANDIDATE), // OCV5-649 (file-size ratchet): [ocv5-649-capacity-held-ghost] PASS — a run gone from the Box is released on its second look through the real exec transport, and its 409 BOX_CAPACITY_HELD is box_capacity_held on wire and tape and never automatically recovered
-    await proveSpoolReadTransient(api), await proveBoxCliFollowUpTurn(api), await proveBoxCliLargeLine(api),
+    await proveSpoolReadTransient(api), await proveBoxCliFollowUpTurn(api),
     await proveCliVersionRead(api), proveFreshProjectsDir(api), await proveSandInstallNotResent(api),
     await proveSandInstallerHostF95dbfb(api), await proveSandInstallerHostF1727e3(api), await (await import("./lib/boxRunCleanupProof.js")).proveRunCleanupToolResults(CANDIDATE), // OCV5-645 (file-size ratchet): [ocv5-645-run-cleanup-tool-results] PASS — a recovered run whose CLI wrote a session tool-results tree finishes its privacy cleanup instead of retrying it forever, and any other folder there stays refused
     ...await withJournalDatabase(database, async (db) => [await (await import("./lib/boxContextTransportProof.js")).proveContextTransport(CANDIDATE, db), await proveRejectedStreamWedge(api, db), // [ocv5-607-lossless-context-transport] PASS

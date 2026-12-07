@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { shouldShowHistorySkeleton } from "../components/chat/HistorySkeleton";
 import {
   countSubstantiveHistoryMessages,
   type HistorySurface,
   isSubstantiveHistoryMessage,
   sessionHistorySurface,
+  shouldShowHistorySkeleton,
 } from "../lib/chat/historyLoadState";
 
 export { countSubstantiveHistoryMessages, isSubstantiveHistoryMessage };

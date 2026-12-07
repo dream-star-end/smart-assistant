@@ -177,6 +177,52 @@ function severityToInboxLevel(sev: Severity): "info" | "warning" {
   return sev === "info" ? "info" : "warning";
 }
 
+function normalizeThreadSegment(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9:_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * 路由 admin_alert 站内信分类:
+ *   - billing.* → 'billing'
+ *   - 其余系统/运维/健康/风控/支付监控告警 → 'operations'
+ */
+export function resolveAdminAlertInboxCategory(eventType: string): "billing" | "operations" {
+  return eventType.startsWith("billing.") ? "billing" : "operations";
+}
+
+const ALERT_THREAD_ID_KEYS = ["host_id", "account_id", "provider"] as const;
+
+/**
+ * 为 admin_alert 生成稳定的 inbox thread_key(满足 PostgreSQL CHECK `^[a-z0-9:_-]{1,160}$`)。
+ */
+export function resolveAdminAlertThreadKey(
+  event: Pick<AlertEventInput, "event_type" | "payload">,
+): string {
+  const normalizedType = normalizeThreadSegment(event.event_type) || "unknown";
+  let targetSegment = "";
+  const payload = event.payload;
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    for (const key of ALERT_THREAD_ID_KEYS) {
+      const value = payload[key];
+      if (typeof value === "string" || (typeof value === "number" && Number.isFinite(value))) {
+        const normalized = normalizeThreadSegment(String(value));
+        if (normalized) {
+          targetSegment = normalized;
+          break;
+        }
+      }
+    }
+  }
+  const rawKey = targetSegment
+    ? `admin-alert:${normalizedType}:${targetSegment}`
+    : `admin-alert:${normalizedType}`;
+  return rawKey.slice(0, 160);
+}
+
 /**
  * 送达不变量兜底:直接往 inbox_messages 写一条系统站内信(收件人见 resolveAlertInboxUid)。
  * opts.dedupe=true(零通道兜底)时同 dedupe_key 24h 内只写一次,命中去重返回 false。
@@ -202,13 +248,15 @@ async function writeSystemInbox(
     const title = `${event.title}`.replace(/[\r\n]+/g, " ").slice(0, 190) || event.event_type;
     const body = `${event.body}\n\n${note}`.slice(0, 16000) || note;
     const level = severityToInboxLevel(event.severity);
+    const category = resolveAdminAlertInboxCategory(event.event_type);
+    const threadKey = resolveAdminAlertThreadKey(event);
     const uid = await resolveAlertInboxUid();
     const dedupeKey = opts.dedupe ? event.dedupe_key ?? null : null;
     if (!dedupeKey) {
       await query(
-        `INSERT INTO inbox_messages (audience, user_id, title, body_md, level, created_by)
-         VALUES ('user', $1::bigint, $2, $3, $4, $1::bigint)`,
-        [uid, title, body, level],
+        `INSERT INTO inbox_messages (audience, user_id, title, body_md, level, category, thread_key, created_by)
+         VALUES ('user', $1::bigint, $2, $3, $4, $5, $6, $1::bigint)`,
+        [uid, title, body, level, category, threadKey],
       );
       return true;
     }
@@ -220,14 +268,14 @@ async function writeSystemInbox(
       ]);
       const r = await client.query(
         `INSERT INTO inbox_messages
-           (audience, user_id, title, body_md, level, created_by, source_type, source_phase)
-         SELECT 'user', $1::bigint, $2, $3, $4, $1::bigint, 'admin_alert', $5
+           (audience, user_id, title, body_md, level, category, thread_key, created_by, source_type, source_phase)
+         SELECT 'user', $1::bigint, $2, $3, $4, $5, $6, $1::bigint, 'admin_alert', $7
           WHERE NOT EXISTS (
             SELECT 1 FROM inbox_messages
-             WHERE source_type = 'admin_alert' AND source_phase = $5
-               AND created_at > NOW() - make_interval(hours => $6::int)
+             WHERE source_type = 'admin_alert' AND source_phase = $7
+               AND created_at > NOW() - make_interval(hours => $8::int)
           )`,
-        [uid, title, body, level, dedupeKey, INBOX_FALLBACK_DEDUPE_WINDOW_HOURS],
+        [uid, title, body, level, category, threadKey, dedupeKey, INBOX_FALLBACK_DEDUPE_WINDOW_HOURS],
       );
       return (r.rowCount ?? 0) > 0;
     });

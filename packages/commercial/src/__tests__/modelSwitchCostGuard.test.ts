@@ -118,3 +118,71 @@ test('only explicit user-action codes pause recovery', () => {
     assert.equal(_recoveryRefusalAction(code), 'requeue', code)
   }
 })
+
+test('four-state collabMode and legacy swarmMode/teamMode precedence reach ModelSwitchCostService', async () => {
+  const f = fixture()
+  await checkModelSwitchFrame(
+    f.service,
+    '765',
+    { agentId: 'coding-assistant', collabMode: 'swarm', teamMode: true },
+    input,
+  )
+  await checkModelSwitchFrame(
+    f.service,
+    '765',
+    { agentId: 'main', collabMode: 'team', teamMode: false },
+    input,
+  )
+  await checkModelSwitchFrame(
+    f.service,
+    '765',
+    { agentId: 'main', swarmMode: true, teamMode: true },
+    input,
+  )
+  await checkModelSwitchFrame(
+    f.service,
+    '765',
+    { agentId: 'main', collabMode: 'solo', teamMode: true, swarmMode: true },
+    input,
+  )
+  assert.deepEqual((f.calls[0] as unknown[])[1], {
+    sessionId: 'own',
+    requestId: 'm-cost-guard',
+    targetModel: 'gpt-6-astra',
+    agentId: 'coding-assistant',
+    teamMode: false,
+    collabMode: 'swarm',
+    text: 'question',
+    mediaCount: 0,
+  })
+  assert.deepEqual((f.calls[1] as unknown[])[1], {
+    sessionId: 'own',
+    requestId: 'm-cost-guard',
+    targetModel: 'gpt-6-astra',
+    agentId: 'main',
+    teamMode: true,
+    collabMode: 'team',
+    text: 'question',
+    mediaCount: 0,
+  })
+  assert.deepEqual((f.calls[2] as unknown[])[1], {
+    sessionId: 'own',
+    requestId: 'm-cost-guard',
+    targetModel: 'gpt-6-astra',
+    agentId: 'main',
+    teamMode: false,
+    collabMode: 'swarm',
+    text: 'question',
+    mediaCount: 0,
+  })
+  assert.deepEqual((f.calls[3] as unknown[])[1], {
+    sessionId: 'own',
+    requestId: 'm-cost-guard',
+    targetModel: 'gpt-6-astra',
+    agentId: 'main',
+    teamMode: false,
+    collabMode: 'solo',
+    text: 'question',
+    mediaCount: 0,
+  })
+})

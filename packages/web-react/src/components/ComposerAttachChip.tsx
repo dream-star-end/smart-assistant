@@ -31,7 +31,7 @@ export function AttachChip({
   return (
     <div
       className={cn(
-        "oc-surface-card flex items-center gap-2 rounded-md py-1.5 pr-1.5 text-meta transition-colors",
+        "flex items-center gap-2 rounded-xl border border-border bg-bg py-1.5 pr-1.5 text-meta transition-colors",
         isImage ? "pl-1.5" : "pl-2",
         a.status === "error" && "ring-1 ring-inset ring-danger/35",
       )}
@@ -42,28 +42,28 @@ export function AttachChip({
           type="button"
           onClick={onPreview}
           aria-label={`预览 ${a.name}`}
-          className="oc-btn-tactile relative size-8 shrink-0 overflow-hidden rounded-xs ring-1 ring-inset ring-border/70 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11"
+          className="oc-btn-tactile relative size-8 shrink-0 overflow-hidden rounded-md ring-1 ring-inset ring-border/70 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11"
         >
           <img src={a.previewUrl} alt={a.name} className="size-full object-cover" />
           {a.status === "uploading" && (
             <span className="absolute inset-0 flex items-center justify-center bg-black/45">
-              <Loader2 size={13} strokeWidth={2} className="animate-spin text-white" />
+              <Loader2 size={13} strokeWidth={1.75} className="animate-spin text-white" />
             </span>
           )}
         </button>
       ) : a.status === "uploading" ? (
-        <span aria-hidden className="oc-icon-badge oc-icon-badge-accent size-7 rounded-xs">
-          <Loader2 size={13} strokeWidth={2} className="animate-spin" />
+        <span aria-hidden className="oc-icon-badge oc-icon-badge-accent size-7 rounded-md">
+          <Loader2 size={13} strokeWidth={1.75} className="animate-spin" />
         </span>
       ) : (
         <span
           aria-hidden
           className={cn(
-            "oc-icon-badge size-7 rounded-xs",
+            "oc-icon-badge size-7 rounded-md",
             a.status === "error" && "oc-icon-badge-danger",
           )}
         >
-          <FileText size={13} strokeWidth={1.75} />
+          <FileText size={13} strokeWidth={1.65} />
         </span>
       )}
       {/* 文件名中段截断(C-18):保留扩展名,同名不同格式的文件仍可分辨;完整名在 title。
@@ -96,9 +96,9 @@ export function AttachChip({
           type="button"
           onClick={onRetry}
           aria-label={`继续上传 ${a.name}`}
-          className="oc-btn-tactile flex h-6 shrink-0 items-center gap-1 rounded-xs px-1.5 font-medium text-danger hover:bg-danger/10 [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-2.5"
+          className="oc-btn-tactile flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-medium text-danger hover:bg-danger/10 [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-2.5"
         >
-          <RotateCcw size={12} strokeWidth={1.75} />
+          <RotateCcw size={12} strokeWidth={1.65} />
           继续
         </button>
       )}
@@ -109,9 +109,9 @@ export function AttachChip({
           disabled={!onAnnotate}
           aria-label={`编辑图片 ${a.name}`}
           title={annotateDisabledReason ?? "编辑图片"}
-          className="oc-btn-tactile flex h-7 min-h-11 shrink-0 items-center gap-1 rounded-xs px-2 text-caption font-medium text-accent hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-35 sm:min-h-7"
+          className="oc-btn-tactile flex h-7 min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-caption font-medium text-accent hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-35 sm:min-h-7"
         >
-          <Pencil size={13} strokeWidth={1.75} />
+          <Pencil size={13} strokeWidth={1.65} />
           编辑
         </button>
       )}
@@ -119,9 +119,9 @@ export function AttachChip({
         type="button"
         onClick={onRemove}
         aria-label={`移除 ${a.name}`}
-        className="oc-btn-tactile flex size-6 shrink-0 items-center justify-center rounded-xs text-faint hover:bg-hover hover:text-danger [@media(hover:none)]:size-11"
+        className="oc-btn-tactile flex size-6 shrink-0 items-center justify-center rounded-full text-faint hover:bg-hover hover:text-danger [@media(hover:none)]:size-11"
       >
-        <X size={13} strokeWidth={1.75} />
+        <X size={13} strokeWidth={1.65} />
       </button>
     </div>
   );

@@ -473,6 +473,62 @@ export interface RemotePoolSealDeps<TExec extends SealExecLike> {
     poolMigration?: AuthorityPoolMigrationGrant,
   ) => ModelAuthorityBundle;
   readonly reject: (code: string, message: string, reason: string) => Promise<null>;
+  /** OCV5-1022: Optional bounded backoff delays (ms) for transient `REMOTE_POOL_DRAINING_RETRY_LATER`. */
+  readonly drainingRetryDelaysMs?: readonly number[];
+  /** OCV5-1022: Injectable sleep seam for deterministic draining-retry tests. */
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+const REMOTE_POOL_DRAINING_RETRY_LATER_CODE = "REMOTE_POOL_DRAINING_RETRY_LATER" as const;
+const DEFAULT_DRAINING_RETRY_DELAYS_MS: readonly number[] = Object.freeze([400, 800, 1500]);
+
+export function isRemotePoolDrainingRetryError(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 4 && cur !== null && cur !== undefined; depth += 1) {
+    if (typeof cur === "string") {
+      return cur === REMOTE_POOL_DRAINING_RETRY_LATER_CODE;
+    }
+    if (typeof cur === "object") {
+      const code = (cur as { code?: unknown }).code;
+      if (code === REMOTE_POOL_DRAINING_RETRY_LATER_CODE) return true;
+      const msg = (cur as { message?: unknown }).message;
+      if (msg === REMOTE_POOL_DRAINING_RETRY_LATER_CODE) return true;
+      cur = (cur as { cause?: unknown }).cause;
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
+async function selectRemoteBackendWithDrainingRetry<TExec extends SealExecLike>(
+  input: RemotePoolSealDeps<TExec>,
+  selectorReq: ReturnType<typeof buildCc5SelectorRequest>,
+): Promise<RemoteExecutionBackend | undefined> {
+  const retryDelays = input.drainingRetryDelaysMs ?? DEFAULT_DRAINING_RETRY_DELAYS_MS;
+  const sleepFn = input.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  let attempt = 0;
+  while (true) {
+    try {
+      return await input.cc5BackendSelector!(selectorReq);
+    } catch (selErr) {
+      if (!isRemotePoolDrainingRetryError(selErr) || attempt >= retryDelays.length) {
+        throw selErr;
+      }
+      const delayMs = Math.max(0, Math.floor(retryDelays[attempt]!));
+      attempt += 1;
+      input.log?.info("user-chat-bridge: remote pool draining, retrying lane selection", {
+        model: input.exec.canonicalModel,
+        sessionKey: input.sessionKey,
+        attempt,
+        maxRetries: retryDelays.length,
+        delayMs,
+      });
+      if (delayMs > 0) {
+        await sleepFn(delayMs);
+      }
+    }
+  }
 }
 
 function buildCc5SelectorRequest<TExec extends SealExecLike>(
@@ -525,7 +581,8 @@ export async function resolveRemotePoolBackendAndSeal<TExec extends SealExecLike
       if (!input.sessionKey || !input.cc5BackendSelector || input.containerId === undefined) {
         throw new Error("REMOTE_LANE_UNAVAILABLE");
       }
-      executionBackend = await input.cc5BackendSelector(
+      executionBackend = await selectRemoteBackendWithDrainingRetry(
+        input,
         buildCc5SelectorRequest(input, input.containerId, input.sessionKey),
       );
       if (!executionBackend) throw new Error("REMOTE_LANE_UNAVAILABLE");
@@ -985,6 +1042,13 @@ export async function resolveRemotePoolBackendAndSeal<TExec extends SealExecLike
           errCode,
           `远端节点${errCode === "REMOTE_NODE_TASKS_EXHAUSTED" ? "进程/线程额度不足" : "内存不足"}，当前底座已有 ${count} 个会话在跑`,
           errCode.toLowerCase(),
+        );
+      }
+      if (isRemotePoolDrainingRetryError(err)) {
+        return await input.reject(
+          REMOTE_POOL_DRAINING_RETRY_LATER_CODE,
+          "切流排水中，请稍后重试",
+          "remote_pool_draining_retry_later",
         );
       }
       return await input.reject(

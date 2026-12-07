@@ -396,7 +396,7 @@ test('Group 2: verificationBudget enforces policy auth epoch/sha, turn cap, run 
       ownerId: 'owner-1',
       anchorSeq: null,
       agentContainerId: Number(fx.containerDbId),
-      runtimeKind: 'v5',
+      runtimeKind: 'docker',
     })
   }
   await assert.rejects(

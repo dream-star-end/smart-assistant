@@ -5,7 +5,7 @@ import {
   isAntigravityModelForUi,
   latestSwarmCard,
   type SwarmOpenRequest,
-} from "../components/chat/swarmDetect";
+} from "../lib/chat/swarmDetect";
 import type { ChatMessage } from "../lib/chat/model";
 import { isDialogLayerOpen } from "../lib/hotkeys";
 import {
@@ -77,7 +77,11 @@ export function useSwarmMode(opts: UseSwarmModeOptions) {
     if (hasSessionSwarm) return true;
     if (!persistedId || !wsMessages?.length) return false;
     const card = latestSwarmCard(wsMessages);
-    return Boolean(card && (card.snapshot.phase === "starting" || card.snapshot.phase === "running"));
+    return Boolean(
+      card &&
+        card.snapshot.boardMode !== "roundtable" &&
+        (card.snapshot.phase === "starting" || card.snapshot.phase === "running"),
+    );
   }, [hasSessionSwarm, persistedId, wsMessages, messagesVersion]);
 
   useEffect(() => {

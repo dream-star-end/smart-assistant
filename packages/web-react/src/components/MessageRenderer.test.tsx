@@ -12,7 +12,7 @@ import { AgentGroupCard } from "./chat/AgentGroupCard";
 import * as AgentGroupMod from "./chat/AgentGroupCard";
 import * as MarkdownMod from "./Markdown";
 import { PAINT_MIN_ITEMS } from "../lib/chat/timelinePaint";
-import { createStickToBottomController } from "./chat/stickToBottom";
+import { createStickToBottomController } from "../lib/chat/stickToBottom";
 import { resetPermissionAutoOpenMemory, type PermissionRespond } from "./chat/PermissionCard";
 import { ResponseRatingProvider } from "./chat/ResponseRating";
 import type { CardCallbacks } from "./chat/cards";
@@ -1495,7 +1495,7 @@ describe("MessageList coalesceTeam 聚合(零回归关键路径)", () => {
 
   test("连续 ≥2 条 agent-group → 聚成团队面板", () => {
     renderList([g("g1", "任务A"), g("g2", "任务B")]);
-    expect(screen.getByText("团队协作 · 2 个智能体")).toBeInTheDocument();
+    expect(screen.getByText("团队协作 · 2 个专家")).toBeInTheDocument();
   });
 
   test("旧缓存把 usage.delegates 存成对象时跳过成本聚合而不炸整条会话", () => {
@@ -1530,7 +1530,7 @@ describe("MessageList coalesceTeam 聚合(零回归关键路径)", () => {
 
   test("三条连续 → 团队面板计数为 3", () => {
     renderList([g("g1", "A"), g("g2", "B"), g("g3", "C")]);
-    expect(screen.getByText("团队协作 · 3 个智能体")).toBeInTheDocument();
+    expect(screen.getByText("团队协作 · 3 个专家")).toBeInTheDocument();
   });
 
   // ── (turn 锚点, 叙事阶段) 归组:工具/thinking/骨架混排不劈裂,队长叙事文本才断组 ──
@@ -1542,7 +1542,7 @@ describe("MessageList coalesceTeam 聚合(零回归关键路径)", () => {
       mk("thinking", { id: "th1", text: "思考下一步" }),
       g("g2", "任务B"),
     ]);
-    expect(screen.getByText("团队协作 · 2 个智能体")).toBeInTheDocument();
+    expect(screen.getByText("团队协作 · 2 个专家")).toBeInTheDocument();
   });
 
   test("队长叙事文本行断组:文本之后的委派另起阶段,不吸回上方面板(时序诚实)", () => {
@@ -1567,7 +1567,7 @@ describe("MessageList coalesceTeam 聚合(零回归关键路径)", () => {
       g("g3", "B1"),
       g("g4", "B2"),
     ]);
-    expect(screen.getAllByText("团队协作 · 2 个智能体")).toHaveLength(2);
+    expect(screen.getAllByText("团队协作 · 2 个专家")).toHaveLength(2);
   });
 
   test("跨两轮的委派各自成面板(user 边界 = 独立 turn,不跨轮合并)", () => {
@@ -1579,7 +1579,7 @@ describe("MessageList coalesceTeam 聚合(零回归关键路径)", () => {
       g("g3", "B1"),
       g("g4", "B2"),
     ]);
-    expect(screen.getAllByText("团队协作 · 2 个智能体")).toHaveLength(2);
+    expect(screen.getAllByText("团队协作 · 2 个专家")).toHaveLength(2);
   });
 
   test("server 骨架行与本地富卡混排同一 turn → 聚一个面板,超时成员单独计数", () => {
@@ -1600,7 +1600,7 @@ describe("MessageList coalesceTeam 聚合(零回归关键路径)", () => {
       mk("tool", { id: "t1", toolName: "Bash", _completed: true }),
       serverMember,
     ]);
-    expect(screen.getByText("团队协作 · 2 个智能体")).toBeInTheDocument();
+    expect(screen.getByText("团队协作 · 2 个专家")).toBeInTheDocument();
     expect(screen.getByText(/1 完成/)).toBeInTheDocument();
     expect(screen.getByText(/1 超时/)).toBeInTheDocument();
   });
@@ -1797,7 +1797,7 @@ describe("审查裁决徽记 + per-delegate 成本(债C/债D)", () => {
       g("g3", "审查草稿", { _delegateAgentId: "hidden-reviewer", _completed: true, _reviewVerdict: "PASS" }),
     ]);
     // 面板只含并行两人;审查卡独立出现,且 DOM 顺序在整合文本之后。
-    expect(screen.getByText("团队协作 · 2 个智能体")).toBeInTheDocument();
+    expect(screen.getByText("团队协作 · 2 个专家")).toBeInTheDocument();
     expect(screen.getByText("通过")).toBeInTheDocument();
     const html = container.innerHTML;
     expect(html.indexOf("队长整合结论")).toBeGreaterThan(html.indexOf("团队协作"));

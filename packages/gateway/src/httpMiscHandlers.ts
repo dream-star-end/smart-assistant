@@ -24,7 +24,13 @@ import {
 import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, join, resolve } from 'node:path'
-import { shouldServeInline, uploadQuotaExceeded, uploadQuotaMessage } from '@openclaude/protocol'
+import {
+  isCollaborationMode,
+  shouldServeInline,
+  uploadQuotaExceeded,
+  uploadQuotaMessage,
+} from '@openclaude/protocol'
+import { isTopLevelCollabAgent } from './agentVisibility.js'
 import { resolveOpenedPath } from './openedPath.js'
 import { localSessionDir, remoteReservationRemainder, remoteSessionDir, sumUploadReservationBytes } from './uploadChunkStore.js'
 import { paths, readConfig, searchSessions, updateConfig } from '@openclaude/storage'
@@ -46,11 +52,15 @@ import {
 import { serveFileFdWithRange } from './httpRange.js'
 import { isEngineLocalTurnExempt } from './modelAuthority.js'
 import { getLocalCatalogView } from './modelCatalogClient.js'
-import { CLAUDE_OAUTH_USER_AGENT, _uploadFsOps, isFileAllowed, makeUserScopedMediaPredicate, isFileBlocked, isUploadMimeAllowed, uploadExtForMime } from './server.js'
+import { resolveGatewayPort, resolveOptionalGatewayPort } from './gatewayTypes.js'
+import { _uploadFsOps } from './httpUploadFsOps.js'
 import { MAX_UPLOAD_SINGLE, mimeFor } from './httpUploadStatic.js'
-import type { Gateway } from './server.js'
+import type { GatewayFilePolicyPort } from './contracts/gatewayPorts.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface HttpMiscHandlersHost {
+  _claudeOauthUserAgent?: string
+  _filePolicy: GatewayFilePolicyPort
   OAUTH_PROVIDERS: Gateway['OAUTH_PROVIDERS']
   _collaborationCapabilityFields: Gateway['_collaborationCapabilityFields']
   _parentEngineForCollabSession: Gateway['_parentEngineForCollabSession']
@@ -249,14 +259,15 @@ export async function handleApiFile(
     // p.startsWith(dir + '/')`),不裸 startsWith(防 `uploads-evil/x` 误中)。
     // 拉到字节后仍走 isFileBlocked + active MIME→attachment + inline/attachment
     // 双模,与本地分支完全对称(Codex review 2:remote 安全语义不能降级)。
+    const filePolicy = this._filePolicy ?? resolveGatewayPort<GatewayFilePolicyPort>('filePolicy')
     if (
       mediaLoc.kind === 'fail' &&
       mediaLoc.reason === 'remote-host' &&
       (await tryServeRemoteHostApiFile(this, res, {
         resolvedPath: resolved,
         mediaLocation: mediaLoc,
-        isScopedMediaPath: makeUserScopedMediaPredicate(mediaLoc.uploads, mediaLoc.generated),
-        isFileBlocked,
+        isScopedMediaPath: filePolicy.makeUserScopedMediaPredicate(mediaLoc.uploads, mediaLoc.generated),
+        isFileBlocked: filePolicy.isFileBlocked,
       }))
     ) {
       return
@@ -265,6 +276,7 @@ export async function handleApiFile(
     res.end('not found')
     return
   }
+  const filePolicy = this._filePolicy ?? resolveGatewayPort<GatewayFilePolicyPort>('filePolicy')
   const agentCwds = this.deps.agentsConfig.agents.map((a) => a.cwd).filter((c): c is string => !!c)
   // V3 multi-tenant: resolve the caller's docker-volume {uploads, generated}
   // dirs for a **user-scoped** allowlist predicate. Critical: this is what
@@ -282,14 +294,14 @@ export async function handleApiFile(
   const userScopedAllowed =
     mediaLoc.kind === 'fail'
       ? undefined
-      : makeUserScopedMediaPredicate(mediaLoc.uploads, mediaLoc.generated)
-  if (!isFileAllowed(realPath, agentCwds, userScopedAllowed)) {
+      : filePolicy.makeUserScopedMediaPredicate(mediaLoc.uploads, mediaLoc.generated)
+  if (!filePolicy.isFileAllowed(realPath, agentCwds, userScopedAllowed)) {
     this.log.warn('api/file denied (not in allowlist)', { path: realPath })
     res.writeHead(403)
     res.end('access denied')
     return
   }
-  if (isFileBlocked(realPath)) {
+  if (filePolicy.isFileBlocked(realPath)) {
     this.log.warn('api/file blocked sensitive', { path: realPath })
     res.writeHead(403)
     res.end('access denied')
@@ -365,10 +377,11 @@ export async function handleMediaGet(
     res.end('bad request')
     return
   }
+  const filePolicy = this._filePolicy ?? resolveGatewayPort<GatewayFilePolicyPort>('filePolicy')
   const userIdForMedia = this.getUserId(req)
   const mediaLocation = await this._resolveMediaDirs(userIdForMedia)
   if (mediaLocation.kind === 'fail') {
-    await handleMediaGetFailLocation(this, req, res, { userId: userIdForMedia, filename, mediaLocation, isFileBlocked })
+    await handleMediaGetFailLocation(this, req, res, { userId: userIdForMedia, filename, mediaLocation, isFileBlocked: filePolicy.isFileBlocked })
     return
   }
   // Search in uploads first, then generated. Resolve via realpath so a
@@ -402,7 +415,7 @@ export async function handleMediaGet(
   if (!realPath) {
     if (
       mediaLocation.kind === 'ok' &&
-      (await tryServeCasMediaFallback(this, req, res, { userId: userIdForMedia, filename, isFileBlocked }))
+      (await tryServeCasMediaFallback(this, req, res, { userId: userIdForMedia, filename, isFileBlocked: filePolicy.isFileBlocked }))
     ) {
       return
     }
@@ -417,12 +430,12 @@ export async function handleMediaGet(
   // the predicate is a no-op there). In commercial mode this is what
   // prevents cross-tenant absolute-path leaks — without it, a textual
   // predicate would let user A read user B's docker volume files.
-  const userScopedAllowed = makeUserScopedMediaPredicate(
+  const userScopedAllowed = filePolicy.makeUserScopedMediaPredicate(
     mediaLocation.uploads,
     mediaLocation.generated,
   )
   // Blocklist check — someone could drop a .env into uploads/.
-  if (isFileBlocked(realPath)) {
+  if (filePolicy.isFileBlocked(realPath)) {
     res.writeHead(403)
     res.end('access denied')
     return
@@ -672,7 +685,8 @@ export async function handleUpload(
     req.destroy()
     return
   }
-  if (!isUploadMimeAllowed(ctype)) {
+  const filePolicy = this._filePolicy ?? resolveGatewayPort<GatewayFilePolicyPort>('filePolicy')
+  if (!filePolicy.isUploadMimeAllowed(ctype)) {
     this.sendError(res, 415, `unsupported mime: ${ctype}`)
     req.destroy()
     return
@@ -1032,7 +1046,7 @@ export async function handleUpload(
     const digest = hash.digest('hex')
     const filenameHint =
       typeof req.headers['x-filename'] === 'string' ? req.headers['x-filename'] : undefined
-    const ext = uploadExtForMime(ctype, filenameHint)
+    const ext = filePolicy.uploadExtForMime(ctype, filenameHint)
     const finalName = `${digest}.${ext}`
     const finalPath = join(baseReal, finalName)
 
@@ -1175,8 +1189,12 @@ export async function handleCollaborationConfig(
       if (sessionId) {
         const parent = await this._parentEngineForCollabSession({ sessionId, userId, req, url })
         if (parent.missing) return this.sendError(res, 404, 'session not found')
-        if (parent.agentId !== 'main')
-          return this.sendError(res, 400, 'collaboration config is main-only')
+        if (!isTopLevelCollabAgent(parent.agentId))
+          return this.sendError(
+            res,
+            400,
+            'collaboration config is not available for internal system agents',
+          )
         parentEngine = parent.engine
       }
       const resolved = resolveSessionCollab(doc, sessionId)
@@ -1224,8 +1242,8 @@ export async function handleCollaborationConfig(
   } catch {
     return this.sendError(res, 400, 'invalid JSON')
   }
-  if (parsed.mode !== 'solo' && parsed.mode !== 'advisor' && parsed.mode !== 'team') {
-    return this.sendError(res, 400, 'mode must be solo|advisor|team')
+  if (!isCollaborationMode(parsed.mode)) {
+    return this.sendError(res, 400, 'mode must be solo|advisor|team|swarm')
   }
   if (
     parsed.mode === 'advisor' &&
@@ -1242,8 +1260,12 @@ export async function handleCollaborationConfig(
   if (sessionId) {
     const parent = await this._parentEngineForCollabSession({ sessionId, userId, req, url })
     if (parent.missing) return this.sendError(res, 404, 'session not found')
-    if (parent.agentId !== 'main')
-      return this.sendError(res, 400, 'collaboration config is main-only')
+    if (!isTopLevelCollabAgent(parent.agentId))
+      return this.sendError(
+        res,
+        400,
+        'collaboration config is not available for internal system agents',
+      )
     parentEngine = parent.engine
     if (parsed.mode === 'advisor') {
       const gate = advisorConsultParentGate(parentEngine)
@@ -1399,7 +1421,14 @@ export async function handleOAuthCallback(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(providerKey === 'claude' ? { 'User-Agent': CLAUDE_OAUTH_USER_AGENT } : {}),
+        ...(providerKey === 'claude'
+          ? {
+              'User-Agent':
+                this._claudeOauthUserAgent ??
+                resolveOptionalGatewayPort<string>('claudeOauthUserAgent') ??
+                'claude-cli/2.1.888 (external, cli)',
+            }
+          : {}),
       },
       // 出站硬超时:token 端点挂起时回调请求无限卡(与 commercial refresh.ts 同款收口)。
       signal: AbortSignal.timeout(30_000),

@@ -1161,9 +1161,18 @@ export class ModelCatalogCache {
       }
     });
     c.on("error", (err) => this.onError(err));
-    await c.connect();
-    await c.query(`LISTEN ${EPOCH_CHANNEL}`);
-    await c.query(`LISTEN ${CATALOG_CHANNEL}`);
+    try {
+      await c.connect();
+      await c.query(`LISTEN ${EPOCH_CHANNEL}`);
+      await c.query(`LISTEN ${CATALOG_CHANNEL}`);
+    } catch (err) {
+      try {
+        await c.end();
+      } catch {
+        /* ignore cleanup error */
+      }
+      throw err;
+    }
     this.listener = c;
   }
 

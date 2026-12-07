@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { freemem } from 'node:os'
 import { getHeapStatistics } from 'node:v8'
+import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import { PromptQueueMutationFrame, PROMPT_QUEUE_MAX_TOTAL_CONTENT_BYTES } from '@openclaude/protocol'
 import { Value } from '@sinclair/typebox/value'
 
@@ -23,8 +24,11 @@ import {
   PROMPT_QUEUE_SNAPSHOT_PATH,
   PROMPT_QUEUE_DETAIL_PATH,
   PROMPT_QUEUE_CLAIM_PATH,
+  isCollaborationMode,
   isCursorContextTier,
   isServiceTier,
+  sanitizeExpertTeamPayload,
+  sanitizeRoundtableHandoffPayload,
 } from '@openclaude/protocol'
 
 export {
@@ -237,11 +241,31 @@ function validateMutation(value: unknown, owner: PromptQueueOwner): void {
       if (!isRecord(value.requestedExecution)) {
         throw new InvalidPromptQueueBodyError('requestedExecution object required')
       }
-      assertOnlyKeys(value.requestedExecution, ['model', 'effortLevel', 'teamMode', 'swarmMode', 'collabMode', 'advisorModel', 'collabConfigVersion', 'contextTier', 'serviceTier'])
+      assertOnlyKeys(value.requestedExecution, ['model', 'effortLevel', 'teamMode', 'swarmMode', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'contextTier', 'serviceTier'])
       assertOptionalString('model', value.requestedExecution.model, 256)
       assertOptionalString('effortLevel', value.requestedExecution.effortLevel, 64, true)
+      if (value.requestedExecution.teamMode !== undefined && typeof value.requestedExecution.teamMode !== 'boolean') {
+        throw new InvalidPromptQueueBodyError('teamMode invalid')
+      }
       if (value.requestedExecution.swarmMode !== undefined && typeof value.requestedExecution.swarmMode !== 'boolean') {
         throw new InvalidPromptQueueBodyError('swarmMode invalid')
+      }
+      if (value.requestedExecution.collabMode !== undefined && !isCollaborationMode(value.requestedExecution.collabMode)) {
+        throw new InvalidPromptQueueBodyError('collabMode invalid')
+      }
+      assertOptionalString('advisorModel', value.requestedExecution.advisorModel, 128)
+      assertOptionalString('collabConfigVersion', value.requestedExecution.collabConfigVersion, 128)
+      if (
+        value.requestedExecution.expertTeam !== undefined &&
+        sanitizeExpertTeamPayload(value.requestedExecution.expertTeam) === undefined
+      ) {
+        throw new InvalidPromptQueueBodyError('expertTeam invalid')
+      }
+      if (
+        value.requestedExecution.roundtableHandoff !== undefined &&
+        sanitizeRoundtableHandoffPayload(value.requestedExecution.roundtableHandoff) === undefined
+      ) {
+        throw new InvalidPromptQueueBodyError('roundtableHandoff invalid')
       }
       if (
         value.requestedExecution.contextTier !== undefined &&
@@ -525,10 +549,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  if (res.headersSent) return
-  const json = JSON.stringify(payload)
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Content-Length', String(Buffer.byteLength(json, 'utf8')))
-  res.end(json)
+  const json = JSON.stringify(payload) ?? 'null'
+  kernelSendJson(res, status, payload, {
+    'Content-Length': String(Buffer.byteLength(json, 'utf8')),
+  })
 }

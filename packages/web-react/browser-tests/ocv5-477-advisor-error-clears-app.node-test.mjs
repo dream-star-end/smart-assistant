@@ -32,7 +32,7 @@ test("a failed advisor save shows inline only and no error is left after a later
   });
   const server = createServer((_req, res) => {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.end('<!doctype html><meta charset="utf-8"><div id="root"></div>');
+    res.end('<!doctype html><meta charset="utf-8"><style>svg{width:16px;height:16px}</style><div id="root"></div>');
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   let browser;
@@ -88,7 +88,7 @@ test("a failed advisor save shows inline only and no error is left after a later
           defaultMode: "solo",
           defaultAdvisorModel: null,
           session: { mode, advisorModel: null, configVersion: `v1:${mode}:`, source: "session" },
-          advisorModels: [{ id: "gpt-6-astra", label: "GPT-6-Astra", engine: "codex" }],
+          advisorModels: [{ id: "gpt-6.2-astra", label: "GPT-6-Astra", engine: "codex" }],
           advisorConsultParents: ["ccb"],
           advisorConsultAllowed: true,
           parentEngine: "ccb",
@@ -105,33 +105,34 @@ test("a failed advisor save shows inline only and no error is left after a later
     });
     const putDone = () =>
       page.waitForResponse((res) => res.url().includes("/api/collaboration-config") && res.request().method() === "PUT").then((res) => res.status());
-    const pressed = (name) => page.getByRole("button", { name }).getAttribute("aria-pressed");
+    const collabBtn = (mode) => page.locator(`[data-testid="model-picker-collab-section"] [data-collab-mode="${mode}"]`);
+    const pressed = (mode) => collabBtn(mode).getAttribute("aria-pressed");
     try {
       await page.goto(`http://127.0.0.1:${server.address().port}`);
       await page.addScriptTag({ content: bundle.outputFiles[0].text });
-      await page.getByRole("button", { name: /切换智能体/ }).waitFor();
+      await page.getByRole("button", { name: "选择对话模型" }).waitFor();
       // A real session so every switch is a server save.
       await page.getByPlaceholder(/和「全能助手」对话/).fill("先建一个会话");
       await page.getByRole("button", { name: "发送" }).click();
       await page.getByTestId("queued-send-row").filter({ hasText: "先建一个会话" }).waitFor();
-      await page.getByRole("button", { name: /切换智能体/ }).click();
-      const advisorBtn = page.locator('[data-product-feature="advisor-mode"]');
+      await page.getByRole("button", { name: "选择对话模型" }).click();
+      const advisorBtn = collabBtn("advisor");
       await page.waitForFunction(() => {
-        const b = document.querySelector('[data-product-feature="advisor-mode"]');
+        const b = document.querySelector('[data-testid="model-picker-collab-section"] [data-collab-mode="advisor"]');
         return b && !b.hasAttribute("disabled");
       });
       const advisorPut = putDone();
       await advisorBtn.click();
       assert.equal(await advisorPut, 503);
       await page.waitForTimeout(300);
-      const dialog = page.getByRole("dialog");
-      assert.equal(await dialog.getByText(/协作配置保存失败/).count(), 1, "inline error in the picker");
+      const section = page.getByTestId("model-picker-collab-section");
+      assert.equal(await section.getByText(/协作配置保存失败/).count(), 1, "inline error in the picker");
       assert.equal(await page.getByText(/协作配置保存失败/).count(), 1, "no extra error toast outside the picker");
-      assert.equal(await pressed(/主模型独立完成/), "true", "advisor failure rolls back to solo");
-      await page.getByRole("button", { name: /队长切换为/ }).click();
+      assert.equal(await pressed("solo"), "true", "advisor failure rolls back to solo");
+      await collabBtn("team").click();
       await page.waitForTimeout(150);
       const soloPut = putDone();
-      await page.getByRole("button", { name: /主模型独立完成/ }).click();
+      await collabBtn("solo").click();
       assert.equal(await soloPut, 200);
       await page.waitForTimeout(300);
       assert.equal(await page.getByText(/协作配置保存失败/).count(), 0, "no stale save error after a successful save");

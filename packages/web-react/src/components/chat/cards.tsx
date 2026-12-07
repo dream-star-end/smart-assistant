@@ -10,7 +10,10 @@ import {
   ChevronRight,
   Check,
   Copy,
+  FileText,
+  Globe,
   Hash,
+  History,
   Info,
   ListTodo,
   RotateCcw,
@@ -40,6 +43,11 @@ import {
   speechLangFor,
   summarizeSystemCallbackUserTurn,
 } from "../../lib/chat/pure";
+import {
+  isModelSwitchConfirmationNotice,
+  isModelSwitchConfirmationReason,
+  MODEL_SWITCH_CONFIRMATION_CTA_LABEL,
+} from "../../lib/chat/recoveryNotices";
 import { BRAND } from "../../lib/brand";
 import { STATUS } from "../../lib/ui/statusTone";
 import {
@@ -54,14 +62,14 @@ import {
   stripMarkdown,
 } from "../../lib/chat/render";
 import { canRenderPrimaryAssistantMarkdown, normalizeLegacyVisibleFallback } from "../../lib/chat/sanitizeChatMessages";
-import { readUserError } from "../../lib/chat/userErrorView";
+import { readUserError } from "../../lib/userErrorView";
 // 从 lib 取(不是 settings/SubscriptionDialog):红卡在首屏同步渲染,静态引订阅弹窗会把弹窗 +
 // 支付入口一并钉进入口闭包(2026-09-17 first-screen-budget 超限修复)。
 import { lastKnownSubscriptionPaid } from "../../lib/subscribeIntent";
 import { thinkingSegments, thinkingSummaryTitle } from "../../lib/thinkingText";
 import { reportClientFrictionOnce } from "../../lib/clientFriction";
 import { cn, groupDigits } from "../../lib/utils";
-import { useUiPlainText } from "../iui/plainText";
+import { useUiPlainText } from "../../lib/iuiPlainText";
 import { Markdown } from "../Markdown";
 import { hasMarkdownDefinitions, hasStatefulBlock, splitLiveMarkdown } from "./liveMarkdownChunks";
 import { OptionsGroupFooter, OptionsGroupProvider } from "../optionsGroup";
@@ -94,6 +102,12 @@ import {
   TokenUsageBadge,
   type DisplayTokenUsage,
 } from "./tokenUsage";
+import {
+  parseUserContextChips,
+  type UserContextChip,
+} from "./userContextChips";
+
+export { parseUserContextChips, type ParsedUserContext, type UserContextChip, type UserContextChipKind } from "./userContextChips";
 
 /** 渲染上下文。turnActivity=当前活跃会话本轮活动快照（流式空正文分支的阶段反馈源）。*/
 export type RenderCtx = {
@@ -158,6 +172,11 @@ export type CardCallbacks = {
   onTimelineBlank?: (input: { sessionId?: string; report: TimelineBlankReport }) => void;
   /** 重试一条发送失败的用户消息（复用原 payload 走既有发送入口原地重发）。*/
   onRetrySend?: (msg: ChatMessage) => void;
+  /** 模型切换首轮费用确认被拒/暂停时的一键重试并确认费用入口。 */
+  onRetryModelSwitchConfirmation?: (target?: {
+    sourceClientMessageId?: string;
+    message?: ChatMessage;
+  }) => void;
   /** Resume an executed interrupted turn as one new, deduplicated user turn. */
   onContinueInterrupted?: (error: ChatMessage) => void;
   /** Truthful checkpoint gate: original routing + durable process evidence. */
@@ -401,7 +420,7 @@ function TouchActionRow({
       </IconButton>
       <div
         className={cn(
-          "flex items-center gap-0.5 rounded-lg opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:hover)]:oc-surface-glass [@media(hover:hover)]:p-0.5",
+          "flex items-center gap-0.5 rounded-md opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:hover)]:border [@media(hover:hover)]:border-border/75 [@media(hover:hover)]:bg-surface/95 [@media(hover:hover)]:p-0.5",
           open ? "[@media(hover:none)]:opacity-100" : "[@media(hover:none)]:hidden",
         )}
       >
@@ -709,6 +728,53 @@ const USER_STATUS_LABEL: Record<string, string> = {
   error: "发送失败",
 };
 
+function UserContextChipsRow({
+  chips,
+  hasBody,
+}: {
+  chips: readonly UserContextChip[];
+  hasBody: boolean;
+}) {
+  return (
+    <div
+      data-testid="user-context-chips"
+      className={cn("flex flex-wrap items-center gap-1.5", hasBody && "mb-2")}
+    >
+      {chips.map((chip, idx) => {
+        const toneClass =
+          chip.kind === "website"
+            ? "border-info/30 bg-info-soft/80 text-info"
+            : chip.kind === "skill"
+              ? "border-accent/25 bg-accent-soft/80 text-accent"
+              : "border-border/80 bg-surface/80 text-fg/85";
+        return (
+          <span
+            key={`${chip.kind}:${chip.label}:${idx}`}
+            data-testid="user-context-chip"
+            data-chip-kind={chip.kind}
+            title={chip.label}
+            className={cn(
+              "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-caption font-medium leading-snug",
+              toneClass,
+            )}
+          >
+            {chip.kind === "website" ? (
+              <Globe size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />
+            ) : chip.kind === "skill" ? (
+              <Sparkles size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />
+            ) : chip.kind === "session" ? (
+              <History size={11} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted" />
+            ) : (
+              <FileText size={11} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted" />
+            )}
+            <span className="truncate">{chip.label}</span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 function ReplyQuoteBlock({
   role,
   text,
@@ -716,6 +782,11 @@ function ReplyQuoteBlock({
   role: "user" | "assistant";
   text: string;
 }) {
+  const parsed = role === "user" ? parseUserContextChips(text) : null;
+  const quoteText =
+    parsed && parsed.chips.length > 0
+      ? parsed.body || parsed.chips.map((c) => c.label).join(" · ")
+      : text;
   return (
     <div
       className="mb-2 rounded-lg border-l-2 border-accent/55 bg-surface/55 px-2.5 py-1.5 text-left text-fg/80"
@@ -725,7 +796,7 @@ function ReplyQuoteBlock({
         {role === "assistant" ? BRAND.name : "你"}
       </div>
       <div className="line-clamp-2 whitespace-pre-wrap break-words text-meta leading-5 [overflow-wrap:anywhere]">
-        {text}
+        {quoteText}
       </div>
     </div>
   );
@@ -807,10 +878,19 @@ export function UserCard({
       ? status === "sent" && msg._deliveryState === "accepted" ? "已送达" : USER_STATUS_LABEL[status]
       : undefined;
   const showStatus = Boolean(statusLabel) && !(status === "error" && failurePresentedBelow);
+  const needsModelSwitchConfirm = status === "error" && isModelSwitchConfirmationReason(msg._errorCode);
+  const canRetrySwitchConfirm =
+    needsModelSwitchConfirm &&
+    !failurePresentedBelow &&
+    Boolean(cb?.onRetryModelSwitchConfirmation || cb?.onRetrySend || cb?.onContinueInterrupted);
   const canContinue = status === "error" && !failurePresentedBelow && Boolean(cb?.onContinueInterrupted) &&
     (!cb?.resolveInterruptedContinuation || !!cb.resolveInterruptedContinuation(msg));
   const canQuote = !readOnly && status !== "error" && Boolean(cb?.onQuote);
   const canEdit = !readOnly && Boolean(cb?.onEditResend);
+  const parsedContext = parseUserContextChips(msg.text || "");
+  const hasContextChips = parsedContext.chips.length > 0;
+  const displayBody = hasContextChips ? parsedContext.body : msg.text;
+  const copyText = hasContextChips && parsedContext.body ? parsedContext.body : (msg.text || "");
   return (
     // OCV5-307 节奏:每轮从用户提问开始,上方多留一点呼吸(pt-3),问与答之间收紧。
     // 桌面(hover:hover)上动作条贴在气泡左侧底边、绝对定位不占高度 —— 原先它在气泡下方
@@ -821,17 +901,24 @@ export function UserCard({
     <div className="group flex min-w-0 flex-col items-end pt-3 animate-in" data-testid="user-row">
       <div className="relative flex min-w-0 max-w-[78%] flex-col items-end">
         <div
-          className="min-w-0 max-w-full whitespace-pre-wrap break-words rounded-2xl rounded-br-sm border border-border/75 bg-bubble px-4 py-2.5 text-title leading-relaxed text-fg shadow-soft [overflow-wrap:anywhere]"
+          className="min-w-0 max-w-full whitespace-pre-wrap break-words rounded-xl rounded-br-xs border border-border/75 bg-bubble px-4 py-2.5 text-title leading-relaxed text-fg [overflow-wrap:anywhere]"
           data-testid="message-text"
         >
           {msg._replyTo && (
             <ReplyQuoteBlock role={msg._replyTo.role} text={msg._replyTo.text} />
           )}
-          {msg.text}
+          {hasContextChips ? (
+            <>
+              <UserContextChipsRow chips={parsedContext.chips} hasBody={Boolean(displayBody)} />
+              {displayBody && <div data-testid="user-message-body">{displayBody}</div>}
+            </>
+          ) : (
+            msg.text
+          )}
         </div>
         {status !== "sending" && status !== "queued" && (
           <TouchActionRow className="mt-1 [@media(hover:hover)]:absolute [@media(hover:hover)]:bottom-0.5 [@media(hover:hover)]:right-full [@media(hover:hover)]:mr-2 [@media(hover:hover)]:mt-0">
-            <CopyIconButton getText={() => msg.text || ""} label="复制" icon={<Copy size={15} strokeWidth={1.75} />} />
+            <CopyIconButton getText={() => copyText} label="复制" icon={<Copy size={15} strokeWidth={1.75} />} />
             {canQuote && (
               <IconButton
                 aria-label="引用"
@@ -888,17 +975,29 @@ export function UserCard({
               立即发送
             </button>
           )}
-          {/* 仅当前仍可恢复的来源提供同会话继续。 */}
-          {status === "error" && canContinue && (
+          {/* 仅当前仍可恢复的来源提供同会话继续；费用确认拒绝直达确认重试入口。 */}
+          {status === "error" && (canRetrySwitchConfirm || canContinue) && (
             <button
               type="button"
-              onClick={() => cb?.onContinueInterrupted?.(msg)}
+              onClick={() => {
+                if (canRetrySwitchConfirm) {
+                  if (cb?.onRetryModelSwitchConfirmation) {
+                    cb.onRetryModelSwitchConfirmation({ message: msg, sourceClientMessageId: msg.id });
+                  } else if (cb?.onRetrySend) {
+                    cb.onRetrySend(msg);
+                  } else {
+                    cb?.onContinueInterrupted?.(msg);
+                  }
+                  return;
+                }
+                cb?.onContinueInterrupted?.(msg);
+              }}
               className={cn(
                 "inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors hover:brightness-95 [@media(hover:none)]:min-h-11",
                 cancelledByUser ? "bg-card text-fg" : "bg-danger-soft text-danger",
               )}
             >
-              <RotateCcw size={11} /> 继续
+              <RotateCcw size={11} /> {canRetrySwitchConfirm ? MODEL_SWITCH_CONFIRMATION_CTA_LABEL : "继续"}
             </button>
           )}
         </div>
@@ -1106,13 +1205,39 @@ export function AssistantCard({
       cb.getToken?.(),
     );
   }, [isInsufficient, msg.id, cb]);
+  const needsModelSwitchConfirm =
+    isModelSwitchConfirmationReason(msg._recoverySkippedReason) ||
+    isModelSwitchConfirmationReason(normalizedCode) ||
+    isModelSwitchConfirmationNotice({
+      text: msg._recoverySkippedNotice,
+      reason: msg._recoverySkippedReason,
+    });
+  const retrySwitchConfirm =
+    needsModelSwitchConfirm && isLastTurn && !ctx.sending
+      ? cb.onRetryModelSwitchConfirmation
+        ? () =>
+            cb.onRetryModelSwitchConfirmation?.({
+              message: msg,
+              sourceClientMessageId: msg._clientMessageId,
+            })
+        : showInterruptedContinuation
+          ? () => cb.onContinueInterrupted?.(msg)
+          : sourceUser && cb.onRetrySend
+            ? () => cb.onRetrySend?.(sourceUser)
+            : undefined
+      : undefined;
   const errorActions: Omit<ErrorNoticeActionsInput, "userError"> = {
       msg,
       cb,
       isLastTurn,
       waived: presentedError?.waived === true,
       editTarget: sourceUser,
-      continueInterrupted: showInterruptedContinuation ? () => cb.onContinueInterrupted?.(msg) : undefined,
+      continueInterrupted: retrySwitchConfirm
+        ? retrySwitchConfirm
+        : showInterruptedContinuation
+          ? () => cb.onContinueInterrupted?.(msg)
+          : undefined,
+      retryLabel: retrySwitchConfirm ? MODEL_SWITCH_CONFIRMATION_CTA_LABEL : undefined,
       topUp: isInsufficient && cb.onTopUp
         ? { label: creditsCopy.cta, intent: creditsCopy.intent }
         : undefined,
@@ -1260,7 +1385,13 @@ export function AssistantCard({
             tone="attention"
             className="mt-2.5 max-w-full [overflow-wrap:anywhere]"
             title="这句没有发出去"
-            actions={() => showInterruptedContinuation ? [{ label: "继续", onClick: () => cb.onContinueInterrupted?.(msg) }] : []}
+            actions={() =>
+              retrySwitchConfirm
+                ? [{ label: MODEL_SWITCH_CONFIRMATION_CTA_LABEL, onClick: retrySwitchConfirm }]
+                : showInterruptedContinuation
+                  ? [{ label: "继续", onClick: () => cb.onContinueInterrupted?.(msg) }]
+                  : []
+            }
             details={technicalDetails}
             fixedBody={msg._recoverySkippedNotice}
           />
@@ -1299,15 +1430,22 @@ export function AssistantCard({
         {(() => {
           // OCV5-390: copy / more sit with the rating — once per turn, on its final answer. Text the
           // model wrote before a tool, or before the error the turn ended on, carries no action row.
+          // OCV5-1101: an intermediate deliverable (e.g. htmlpreview) stays visible outside
+          // ProcessDisclosure while subsequent tools are still running (`live=false`,
+          // `turnFinalAssistant=true`). Keep the action row hidden until the active turn settles.
           const showActions = !live && !hasError && !standaloneError && !!msg.text && !isSyntheticEmptyNotice &&
+            !recoveredStep && !(ctx.sending && ctx.inActiveTurn) &&
             (ctx.turnFinalAssistant ?? ctx.isLast ?? true);
           // OCV5-459: a user-stop row whose text went into the steps keeps copy / more like any
           // finished message; copy takes the turn's last text (_stopCopyText, view-only).
+          // OCV5-1015: never show minimal actions on recovered steps inside ProcessDisclosure or
+          // while the active turn is still running (e.g. automatic/manual recovery in flight).
           const minimalText = presentedError?.bodyText || (isUserCancelled ? msg._stopCopyText : undefined);
-          const showMinimalActions = !live && hasError && !!minimalText;
+          const showMinimalActions =
+            !live && hasError && !!minimalText && !recoveredStep && !(ctx.sending && ctx.inActiveTurn);
           // 中断轮仍要露出 requestId / 积分：这是 server usage 上的持久字段，
           // 刷新后跟 server-wins 回显，不能因为 stopped 就整行藏掉。
-          const showMeta = metaVisible && !hideOrphanSilentMeta;
+          const showMeta = metaVisible && !hideOrphanSilentMeta && !recoveredStep;
           // 逐条评价(👍👎):仅对有正文、非 error 的 assistant 回复出现,且**只挂在所在轮的末条
           // assistant 正文上**(turnFinalAssistant,轮边界判定在 turnSegment.ts)—— 一轮里穿插的
           // 中间文本回复不各自带评价(boss 07-11)。流式中 / 团队编排未终态时不出;历史各轮末条各自可评。
@@ -1465,7 +1603,7 @@ export const ThinkingCard = memo(
       );
     }
     return (
-      <div className="oc-surface-card overflow-hidden rounded-xl animate-in">
+      <div className="oc-surface-card overflow-hidden rounded-lg animate-in">
         {/* 折叠开关暴露展开态(aria-expanded,与 DelegateProgressCard / RuntimeEventCard 一致);
             触屏下头部加高到 44px 触控靶。 */}
         <button
@@ -1537,7 +1675,7 @@ export function PlanCard({
       !!s && typeof s === "object" && typeof s.step === "string" && typeof s.status === "string",
   );
   return (
-    <div className="oc-surface-card overflow-hidden rounded-xl animate-in">
+    <div className="oc-surface-card overflow-hidden rounded-lg animate-in">
       <div className="flex items-center gap-2.5 border-b border-border/70 px-3.5 py-2.5">
         <span className="oc-icon-badge oc-icon-badge-accent flex size-6 shrink-0 items-center justify-center rounded-sm">
           <ListTodo size={13} strokeWidth={1.75} />
@@ -1576,7 +1714,7 @@ export function PlanCard({
 export function GoalCard({ msg }: { msg: ChatMessage }) {
   const status = msg.cleared ? "已清除" : msg.goalStatus || "已同步";
   return (
-    <div className="oc-surface-card rounded-xl px-3.5 py-3 animate-in">
+    <div className="oc-surface-card rounded-lg px-3.5 py-3 animate-in">
       <div className="flex items-center gap-2.5">
         <span className="oc-icon-badge oc-icon-badge-accent flex size-6 shrink-0 items-center justify-center rounded-sm">
           <Target size={13} strokeWidth={1.75} />
@@ -1629,7 +1767,7 @@ export function DelegateProgressCard({ msg }: { msg: ChatMessage }) {
   const collapsed = userCollapsed ?? done;
   const tokenUsage = delegateTokenUsage(msg);
   return (
-    <div className="oc-surface-card overflow-hidden rounded-xl animate-in">
+    <div className="oc-surface-card overflow-hidden rounded-lg animate-in">
       <button
         type="button"
         onClick={() => setUserCollapsed(!collapsed)}

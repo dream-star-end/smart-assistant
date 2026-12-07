@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { isProdTs, resolveRelative, scanImports, scc, stripComments } from '../arch-measure/lib.mjs'
+import { isProdTs, prodFiles, resolveRelative, scanImports, scc, stripComments, walk } from '../arch-measure/lib.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -84,6 +84,21 @@ test("isProdTs follows the plan's non-test rule", () => {
   assert.equal(isProdTs('packages/x/src/a.test.ts'), false)
   assert.equal(isProdTs('packages/x/src/__tests__/a.ts'), false)
   assert.equal(isProdTs('packages/x/src/a.js'), false)
+})
+
+test('walk and prodFiles skip dist and dist-types build artifacts', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'arch-walk-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (rel, text = 'export const x = 1;\n') => {
+    mkdirSync(path.dirname(path.join(root, rel)), { recursive: true })
+    writeFileSync(path.join(root, rel), text)
+  }
+  put('packages/demo/src/index.ts')
+  put('packages/demo/dist/index.d.ts', 'export declare const x: number;\n')
+  put('packages/demo/dist-types/src/index.d.ts', 'export declare const x: number;\n')
+  put('packages/demo/dist-types/generated.ts', 'export const y = 2;\n')
+  assert.deepEqual(walk(root, 'packages/demo'), ['packages/demo/src/index.ts'])
+  assert.deepEqual(prodFiles(root, 'packages/demo'), ['packages/demo/src/index.ts'])
 })
 
 test('resolveRelative maps .js to .ts and directories to index', (t) => {

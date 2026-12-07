@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { createStickToBottomController, isNearBottom } from "./stickToBottom";
+import { createStickToBottomController, isNearBottom } from "../../lib/chat/stickToBottom";
 
 function scroller(partial: { scrollHeight: number; scrollTop: number; clientHeight: number }) {
   return { ...partial };

@@ -124,7 +124,7 @@ export class CodexCommissioning {
           ...(d.capabilityProfile.reasoning.codexModelDefault===null?{}:{codexDefaultEffort:d.capabilityProfile.reasoning.codexModelDefault}),supportsVision:false}}, {leaseTtlMs:10*60_000})
       await bindAuthorityTurnDispatch(this.deps.pool,{authorityTurnId:signed.payload.authorityTurnId,dispatchId:run.dispatchId,userId:3n,
         sessionId:run.binding.sessionKey,dispatchModel:COMMISSION_MODEL,canonicalModel:COMMISSION_MODEL,attemptNo:run.attemptNo,
-        ownerId:run.ownerId,leaseEpoch:run.leaseEpoch,agentContainerId:Number(run.binding.containerDbId),runtimeKind:'v5'})
+        ownerId:run.ownerId,leaseEpoch:run.leaseEpoch,agentContainerId:Number(run.binding.containerDbId),runtimeKind:'docker'})
       const host=new CodexSshHost(run.target,run.spec)
       const preflight=await host.preflight();requireCommission(preflight.memoryOk,preflight.code??'NODE_MEMORY')
       await recordRemoteLaneState(run.binding.operationId,'running',this.deps.pool,'1')

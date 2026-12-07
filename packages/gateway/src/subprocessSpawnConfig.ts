@@ -31,6 +31,7 @@ import {
 import type { ExecutionTarget } from './remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { CCB_ADVISOR_PROFILE_VERSION, type AdvisorConsultExecution } from './advisorMode.js'
+import type { CcbExecutionDescriptor, TurnModelAuthority } from './contracts/turnAuthorityTypes.js'
 import { figcheckTurnIdEnv } from './figcheckRounds.js'
 
 /** The engine=ccb official-cc lane puts per-turn headers in the spawn env and
@@ -422,22 +423,12 @@ const REQUIRE_AUTHORITY_ENV = 'OC_MODEL_AUTHORITY'
 
 export const MODEL_EXECUTION_DESCRIPTOR_ENV = 'OC_MODEL_EXECUTION_DESCRIPTOR'
 
+export type { CcbExecutionDescriptor }
+
 export const BOX_NATIVE_CONTEXT_OWNER = 'box-native-v1' as const
 
 /** One listed Box model, kept for fixtures and proofs. Checks use isBoxApiModel. */
 export const BOX_NATIVE_CONTEXT_MODEL = BOX_API_MODELS[0].id
-
-export interface CcbExecutionDescriptor {
-  /** Signed remote scope: a CC lane or a codex lane, never a caller-chosen alias. */
-  readonly executionBackend?: RemoteExecutionBackend
-  readonly canonicalModel: string
-  readonly contextWindow: number | null
-  readonly capabilityZero: boolean
-  readonly supportsThinking: boolean
-  readonly supportsVision: boolean
-  readonly supportedEfforts: readonly string[]
-  readonly contextOwner?: typeof BOX_NATIVE_CONTEXT_OWNER
-}
 
 export function shouldRecycleForVisionCapability(
   spawned: CcbExecutionDescriptor | undefined,
@@ -451,14 +442,7 @@ export function shouldRecycleForVisionCapability(
  * `TurnExecutionDescriptor` 原样带到这里)。短 authority 只用于启动 turn；CCB 上游请求
  * 仅投影长 lease。本地路径 turn 无此物(见 `resolveTurnRuntime`)。
  */
-export interface TurnModelAuthority {
-  /** 完整签名 authority envelope(base64url；仅作已消费的入站启动凭据保留)。 */
-  readonly authorityEnvelope: string
-  /** Latest rolling lease; the logical turn shares this owner across retries. */
-  leaseEnvelope: string
-  /** 已验签的 CCB 执行语义；与两张 envelope 同一份 descriptor。 */
-  readonly executionDescriptor: CcbExecutionDescriptor
-}
+export type { TurnModelAuthority }
 
 /** 本 turn 要挂到每个上游请求上的 header 集合(三者互斥使用见 resolveTurnUpstreamHeaders)。 */
 export interface TurnUpstreamHeaders {
@@ -798,6 +782,14 @@ export function buildHostSpawnProviderEnv(input: HostSpawnProviderEnvInput): Hos
 export interface SubprocessRunnerOpts {
   /** Only supplied from the verified bridge authority; never from local catalog or client fields. */
   executionBackend?: RemoteExecutionBackend
+  /** Verified execution authority override forwarded to adapters (e.g. RemoteEngineAdapter supportsVision). */
+  executionAuthority?: {
+    readonly executionBackend?: RemoteExecutionBackend
+    readonly engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+    readonly canonicalModel: string
+    readonly supportsVision?: boolean
+    readonly source?: 'bridge_signed' | 'local_catalog'
+  }
   /** Trusted cc5-only transport. No user-selected URL, command or credentials. */
   cc5BridgePort?: import('./cc5BridgePort.js').Cc5BridgePort
   /** Actual chat peer; sessionId below may be a delegated repository parent. */

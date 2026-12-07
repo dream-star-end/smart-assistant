@@ -93,4 +93,69 @@ describe("useDelayedConnBanner", () => {
     rerender({ r: banner("4 秒后重连…") }); // 仍断开态，内容更新
     expect(result.current?.text).toBe("4 秒后重连…"); // 立即反映
   });
+
+  test("后台挂起期间不消耗宽限期，切回前台后在 2s 内连上零闪烁，超过 2s 再显示", () => {
+    vi.useFakeTimers();
+    let visState: DocumentVisibilityState = "hidden";
+    const visSpy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visState);
+
+    try {
+      const { result, rerender } = renderHook(({ r }: { r: ConnBanner }) => useDelayedConnBanner(r, DELAY), {
+        initialProps: { r: null as ConnBanner },
+      });
+
+      // 后台期间断线超过 10s：不应点亮
+      rerender({ r: banner("已断线") });
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(result.current).toBeNull();
+
+      // 切回前台触发立即重连（状态切为连接中…）：应重新给予完整 2s 宽限期
+      visState = "visible";
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      rerender({ r: { tone: "info", text: "连接中…" } });
+      expect(result.current).toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(1500);
+      });
+      expect(result.current).toBeNull();
+
+      // 切回后 1.5s 连上：全程零闪烁
+      rerender({ r: null });
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(result.current).toBeNull();
+
+      // 再次切回后台断线后返回前台，若超过 2s 仍未连上则正常展示
+      visState = "hidden";
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      rerender({ r: { tone: "info", text: "连接中…" } });
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(result.current).toBeNull();
+
+      visState = "visible";
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      act(() => {
+        vi.advanceTimersByTime(DELAY - 1);
+      });
+      expect(result.current).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(2);
+      });
+      expect(result.current).toEqual({ tone: "info", text: "连接中…" });
+    } finally {
+      visSpy.mockRestore();
+    }
+  });
 });

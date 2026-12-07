@@ -20,7 +20,7 @@ import {
 } from './delegateInflightSurface.js'
 import type { DelegateJobSnapshot, DelegateJobStore } from './delegateJobs.js'
 import { cancelDelegateTraceWait } from './delegateTrace.js'
-import type { SessionManager } from './sessionManager.js'
+import type { SessionRegistryPort as SessionManager } from './contracts/sessionRegistryPort.js'
 
 const SAFE_DELEGATE_JOB_ID_RE = /^[A-Za-z0-9._:-]{1,180}$/
 

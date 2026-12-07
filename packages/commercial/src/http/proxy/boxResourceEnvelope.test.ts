@@ -51,9 +51,9 @@ import {
   readBoxNativeContextOwner,
   runWithVerifiedProxyByteBudget,
   selectVerifiedBoxByteBudget,
-  type AnthropicProxyDeps,
   type ProxyBody,
 } from "./shared.js";
+import type { AnthropicProxyDeps } from "./proxyDepsTypes.js";
 
 const MODEL = "box-api-claude-opus-5-5";
 const CHUNK = 128 * 1024;

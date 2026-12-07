@@ -705,7 +705,7 @@ function TaskApprovalGroupFooterCard(props: {
           type="text" aria-label="审批补充说明" data-testid="task-approval-group-note-input"
           value={groupNote} disabled={busy} onChange={(e) => onNoteChange(e.target.value)}
           placeholder="选填：输入统一要求或优先级，随审批结果一并发出"
-          className="oc-surface-recessed w-full rounded-lg border border-border-control/70 bg-elevated px-3 py-1.5 text-base text-fg outline-none transition-[border-color,box-shadow] focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-meta"
+          className="oc-field-control w-full rounded-lg border border-border-control/30 px-3 py-1.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-meta"
         />
       ) : null}
     </div>

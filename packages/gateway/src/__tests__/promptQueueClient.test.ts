@@ -96,4 +96,35 @@ describe('HttpPromptQueueClient strict P1 boundary', () => {
 
     await assert.rejects(client().detail(owner, 'different-item'), PromptQueueClientError)
   })
+
+  test('detail accepts four-state collabMode including swarm and rejects unknown values', async () => {
+    const text = 'hello swarm'
+    const canonical = JSON.stringify({ text })
+    const baseDetail = {
+      owner: snapshot().owner,
+      snapshotVersion: '10',
+      itemId: 'item-swarm',
+      clientMessageId: 'message-swarm',
+      state: 'dispatch_claimed',
+      content: { text },
+      contentHash: createHash('sha256').update(canonical).digest('hex'),
+      contentBytes: String(Buffer.byteLength(canonical)),
+      attachments: [],
+      requestedExecution: { agentId: 'main', collabMode: 'swarm', swarmMode: true },
+      createdAt: 1,
+      updatedAt: 2,
+    }
+    response = { ok: true, detail: baseDetail }
+    const detail = await client().detail(owner, 'item-swarm')
+    assert.equal(detail.requestedExecution.collabMode, 'swarm')
+
+    response = {
+      ok: true,
+      detail: {
+        ...baseDetail,
+        requestedExecution: { agentId: 'main', collabMode: 'bogus' },
+      },
+    }
+    await assert.rejects(client().detail(owner, 'item-swarm'), PromptQueueClientError)
+  })
 })

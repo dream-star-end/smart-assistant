@@ -15,7 +15,8 @@ import type { TurnExecutionDescriptor } from '../modelAuthority.js'
 import type { resolveChatRunWorkspace } from '../projectWorkspace.js'
 import type { createRunContextDescriptor, webchatRunId } from '../runContextPersist.js'
 import type { savePendingCheckpointWithGeneration } from '../sessionCheckpointStore.js'
-import type { AgentSession, PromptQueueExecutionFence } from '../sessionManager.js'
+import type { PromptQueueExecutionFence } from '../session/types.js'
+import type { AgentSession } from '../sessionTypes.js'
 import type { getDispatchContext } from '../turnDispatchInbox.js'
 import { buildProjectUnavailableMessage } from './precheck.js'
 import type {
@@ -49,6 +50,7 @@ export async function resolveLocalExecutionForTurn(opts: {
       agent: turnOpts.effectiveAgent,
       kind: 'turn',
       model: turnOpts.safeModel,
+      sessionKey,
       resolveLiveSessionModel:
         turnOpts.safeModel === undefined
           ? () => opts.readLiveRunnerModel(host.sessions.getByKey(sessionKey))
@@ -134,6 +136,7 @@ function buildGetOrCreateSessionArgs(opts: {
           executionAuthority: {
             canonicalModel: turnAuthority.canonicalModel,
             engine: turnAuthority.engine,
+            supportsVision: turnAuthority.supportsVision,
             source: 'bridge_signed' as const,
             ...(turnAuthority.executionBackend
               ? { executionBackend: turnAuthority.executionBackend }

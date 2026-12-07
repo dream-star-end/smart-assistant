@@ -314,3 +314,31 @@ test('positive exact receipt reconciles only unknown and never takes over a live
     store.prepare(input({ idempotencyKey: 'new-explicit-approval' }))
   } finally { store.close() }
 })
+
+test('beginDirect enforces low-risk non-destructive master invariant, idempotency replay and resource fencing', () => {
+  const fixture = setup(); const store = fixture.create()
+  try {
+    const lowPreview: SystemActionPreview = { ...preview, riskTier: 'low', destructive: false }
+    throwsCode(() => store.beginDirect(input({ idempotencyKey: 'no-tier', preview }), 'exec-1'), 'INVALID_INPUT')
+    throwsCode(() => store.beginDirect(input({ idempotencyKey: 'med-tier', preview: { ...preview, riskTier: 'medium' } }), 'exec-1'), 'INVALID_INPUT')
+    throwsCode(() => store.beginDirect(input({ idempotencyKey: 'high-tier', preview: { ...preview, riskTier: 'high' } }), 'exec-1'), 'INVALID_INPUT')
+    throwsCode(() => store.beginDirect(input({ idempotencyKey: 'destructive-low', preview: { ...lowPreview, destructive: true } }), 'exec-1'), 'INVALID_INPUT')
+    throwsCode(() => store.beginDirect(input({ idempotencyKey: 'browser-low', executor: 'browser', preview: lowPreview }), 'exec-1'), 'INVALID_INPUT')
+    throwsCode(() => store.prepare(input({ idempotencyKey: 'bad-tier', preview: { ...preview, riskTier: 'critical' as never } })), 'INVALID_INPUT')
+
+    const reqHash = systemActionRequestHash({ operationId: 'preferences.update', args: { theme: 'dark' } })
+    const claim = store.beginDirect(input({ idempotencyKey: 'direct-1', requestHash: reqHash, preview: lowPreview }), 'exec-1')
+    assert.ok('executionNonce' in claim)
+    assert.equal(store.get(USER, claim.id).state, 'executing')
+    // Concurrent write on same resource is fenced while executing
+    throwsCode(() => store.beginDirect(input({ idempotencyKey: 'direct-2', requestHash: reqHash, preview: lowPreview }), 'exec-1'), 'CONFLICT')
+    const finished = store.finish(claim, 'succeeded', { summary: '已生效', completion: 'done', effectReference: 'preferences:self' })
+    assert.equal(finished.state, 'succeeded')
+    assert.equal((materials(fixture.dbPath, claim.id) as { sealed: unknown }).sealed, null)
+    // Idempotent replay with same key & requestHash
+    const replayed = store.beginDirect(input({ idempotencyKey: 'direct-1', requestHash: reqHash, preview: lowPreview }), 'exec-1')
+    assert.ok('replayed' in replayed && replayed.replayed.id === claim.id && replayed.replayed.state === 'succeeded')
+    // Different requestHash on same idempotencyKey conflicts
+    throwsCode(() => store.beginDirect(input({ idempotencyKey: 'direct-1', requestHash: systemActionRequestHash({ different: true }), preview: lowPreview }), 'exec-1'), 'CONFLICT')
+  } finally { store.close() }
+})

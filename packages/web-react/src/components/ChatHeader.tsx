@@ -1,14 +1,9 @@
 import type { CursorContextTier, ServiceTier } from "@openclaude/protocol/browser";
 import {
-  ChevronDown,
-  Crown,
-  FolderOpen,
   Loader2,
-  MessageCircleQuestion,
   MoreHorizontal,
   Search,
   Share2,
-  Users,
 } from "lucide-react";
 import { memo, useState } from "react";
 import type { SubscriptionSummary } from "../hooks/useSubscriptionSummary";
@@ -17,8 +12,7 @@ import type { PreferenceEffort } from "../lib/modelPreferences";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import type { LockedPublicModel, PublicModel } from "../lib/types";
 import { cn } from "../lib/utils";
-import { AgentAvatar } from "./AgentAvatar";
-import { type LockedSelectInfo, compactMobileModelLabel, teamEngineLabel } from "./ModelSelector";
+import { type LockedSelectInfo, compactMobileModelLabel } from "./ModelSelector";
 
 export { compactMobileModelLabel };
 import {
@@ -26,14 +20,13 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
   IconButton,
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "./ui";
-import { AtelierIcon } from "./ui/AtelierIcons";
+import { SolarIcon } from "./ui/SolarIcons";
 import { WorkspaceShellHeader } from "./ui/WorkspaceShellHeader";
 
 /** 快捷键修饰键按平台显示:Mac 系 ⌘,其余 Ctrl(C-24:Windows/Linux 用户此前看到的是 Mac 符号)。 */
@@ -86,8 +79,10 @@ function buildSubscriptionEntryMeta(summary?: SubscriptionSummary | null): {
 }
 
 export type ChatHeaderProps = {
-  agent: Agent;
-  onAgentClick: () => void;
+  /** @deprecated OCV5-1068 顶栏不再展示专家选择按钮，保留可选类型兼容旧调用方。 */
+  agent?: Agent;
+  /** @deprecated OCV5-1068 顶栏不再展示专家选择按钮，保留可选类型兼容旧调用方。 */
+  onAgentClick?: () => void;
   /** 对话模型列表（GET /api/public/models 驱动；省略则不渲染选择器）。 */
   models?: PublicModel[];
   /** 订阅门槛锁定行；永不并入 models。 */
@@ -165,9 +160,11 @@ export type ChatHeaderProps = {
   unreadCount?: number;
   /** 会话未读数（侧栏折叠/移动抽屉入口 6px 呼吸点）。 */
   sessionUnreadCount?: number;
+  /** @deprecated OCV5-1001 顶栏不再渲染项目面包屑胶囊，保留可选类型兼容旧调用方。 */
   projectBreadcrumb?: { chatName?: string | null; workName?: string | null } | null;
   /** @deprecated 顶栏不再展示未分类会话推荐胶囊，保留可选类型兼容旧调用方。 */
   projectSuggestion?: { name: string; onAccept: () => void; onDismiss: () => void } | null;
+  /** @deprecated OCV5-1001 顶栏与溢出菜单不再渲染项目跳转入口，保留可选类型兼容旧调用方。 */
   onOpenProjectScope?: () => void;
   /** 可选当前会话标题（桌面宽屏在模型区旁以安静层次展示，省略则不占空间）。 */
   sessionTitle?: string | null;
@@ -228,7 +225,11 @@ export const ChatHeader = memo(function ChatHeader({
   updateAvailable = false,
   onReloadForUpdate,
 }: ChatHeaderProps) {
+  void agent;
+  void onAgentClick;
+  void projectBreadcrumb;
   void projectSuggestion;
+  void onOpenProjectScope;
   void running;
   void selectedModelId;
   void onSelectModel;
@@ -248,20 +249,21 @@ export const ChatHeader = memo(function ChatHeader({
   void onSelectSwarmMode;
   void modelPickerOpen;
   void onModelPickerOpenChange;
+  void models;
+  void lockedModels;
+  void teamLeaderModelId;
   const trimmedSessionTitle = typeof sessionTitle === "string" ? sessionTitle.trim() : "";
   const showSessionTitle = Boolean(trimmedSessionTitle && trimmedSessionTitle !== "新对话");
   const hasWorkspaceToggles = Boolean(onToggleQuickAsk || onTogglePane);
-  const hasProjectOverflow = Boolean(projectBreadcrumb?.chatName && onOpenProjectScope);
   const hasDesktopOverflowTools = Boolean(onOpenFind || onShare);
   const hasAnyOverflowTools = Boolean(onToggleQuickAsk || hasDesktopOverflowTools);
-  const hasAnyOverflowItems = hasProjectOverflow || hasAnyOverflowTools;
-  const hasDesktopOverflowItems = hasProjectOverflow || hasDesktopOverflowTools;
+  const hasAnyOverflowItems = hasAnyOverflowTools;
+  const hasDesktopOverflowItems = hasDesktopOverflowTools;
   const subscriptionMeta = buildSubscriptionEntryMeta(subscriptionSummary);
   // 团队模式说明弹层的受控开关：点「关闭团队模式」需要主动收起弹层（chip 随
   // teamModeActive 翻 false 一起卸载,不控 open 会留下无锚点的浮层）。
   const [teamPopoverOpen, setTeamPopoverOpen] = useState(false);
   const [advisorPopoverOpen, setAdvisorPopoverOpen] = useState(false);
-  const engineLabel = teamEngineLabel(models ?? [], teamLeaderModelId, lockedModels);
 
   return (
     <WorkspaceShellHeader
@@ -272,28 +274,24 @@ export const ChatHeader = memo(function ChatHeader({
       sessionUnreadCount={sessionUnreadCount}
       updateAvailable={updateAvailable}
       onReloadForUpdate={onReloadForUpdate}
-      className="relative z-[var(--z-header)] border-x-0 border-t-0 border-b border-border/80 bg-bg/95 backdrop-blur-md shadow-xs"
-      contentClassName="min-h-12 flex-nowrap items-center gap-1 px-2 py-1 sm:min-h-[52px] sm:gap-1.5 sm:px-4 sm:py-1.5"
+      className="relative z-[var(--z-header)] border-x-0 border-t-0 border-b border-border/50 bg-bg/92 backdrop-blur-md"
+      contentClassName="h-12 min-h-12 flex-nowrap items-center gap-1 px-2 py-1 sm:h-[52px] sm:min-h-[52px] sm:gap-1.5 sm:px-5 sm:py-1.5"
     >
-      {/* 智能体与协作态核心区（OCV5-872）：模型选择迁至输入坞底栏后，智能体常驻顶栏原模型位置；
-          手机 <640px 居中紧凑胶囊（对称留白），桌面 sm+ 左对齐。 */}
+      {/* 顶栏主位（OCV5-1068）：移除顶栏专家选择后扶正会话标题，并承接顾问/团队模式状态胶囊；
+          移动端 <640px 居中展示并截断，桌面 sm+ 左对齐；新对话/空标题时干净留白，绝不挤压右侧操作区。 */}
       <div
-        className="flex min-w-0 flex-1 items-center justify-center gap-0.5 sm:flex-initial sm:justify-start sm:gap-1.5"
-        data-testid="chat-agent-row"
+        className="flex min-w-0 flex-1 items-center justify-center gap-1.5 sm:justify-start sm:gap-2"
+        data-testid="chat-header-primary"
       >
-        <button
-          type="button"
-          data-product-feature={PRODUCT_CAPABILITIES.agents.id}
-          data-testid="chat-agent-chip"
-          onClick={onAgentClick}
-          aria-label={`切换智能体，当前${agent.name}`}
-          title={`当前智能体：${agent.name}（点击切换）`}
-          className="oc-btn-tactile oc-spring-press flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-surface/85 px-2.5 py-1 text-section font-medium text-fg shadow-xs outline-none hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:min-h-10 sm:rounded-lg sm:border-border/60 sm:bg-surface/65 sm:px-2.5 sm:py-1.5 [@media(hover:none)]:min-h-11"
-        >
-          <AgentAvatar agent={agent} className="size-5 shrink-0 rounded-full sm:size-[22px]" iconSize={12} />
-          <span className="min-w-0 max-w-[10.5rem] truncate font-medium sm:max-w-[14rem]">{agent.name}</span>
-          <ChevronDown size={14} strokeWidth={1.75} className="shrink-0 text-faint" />
-        </button>
+        {showSessionTitle && (
+          <span
+            data-testid="chat-session-title"
+            title={trimmedSessionTitle}
+            className="min-w-0 truncate text-section font-medium text-fg"
+          >
+            {trimmedSessionTitle}
+          </span>
+        )}
         {advisorModeActive && (
             <Popover open={advisorPopoverOpen} onOpenChange={setAdvisorPopoverOpen}>
               <PopoverTrigger asChild>
@@ -302,10 +300,10 @@ export const ChatHeader = memo(function ChatHeader({
                   data-product-feature={PRODUCT_CAPABILITIES.advisorMode.id}
                   aria-label="顾问模式已开启"
                   title="顾问模式已开启"
-                  className="oc-btn-tactile oc-spring-press group flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+                  className="oc-btn-tactile oc-spring-press group flex min-h-11 min-w-9 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg min-[430px]:min-w-11 sm:min-h-8 sm:min-w-0 [@media(hover:none)]:min-h-11"
                 >
                   <span className="oc-badge-craft flex items-center gap-1 rounded-full bg-accent-soft px-1.5 py-1 text-caption font-medium leading-none text-accent transition-colors group-hover:bg-accent/15 sm:px-2.5">
-                    <AtelierIcon name="shield" size={12} className="shrink-0" />
+                    <SolarIcon name="advisor" size={13} tone="inherit" />
                     <span className="sr-only min-[430px]:not-sr-only sm:hidden">顾问</span>
                     <span className="hidden sm:inline">顾问模式</span>
                     {advisorModelLabel ? (
@@ -319,7 +317,7 @@ export const ChatHeader = memo(function ChatHeader({
               <PopoverContent>
                 <div className="flex items-start gap-2.5">
                   <span aria-hidden className="oc-icon-badge oc-icon-badge-accent mt-0.5 size-7">
-                    <AtelierIcon name="shield" size={14} />
+                    <SolarIcon name="advisor" size={15} tone="semantic" />
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="text-body font-semibold text-fg">顾问模式已开启</p>
@@ -353,26 +351,26 @@ export const ChatHeader = memo(function ChatHeader({
                 <button
                   type="button"
                   data-product-feature={PRODUCT_CAPABILITIES.teamMode.id}
-                  aria-label="团队模式已开启"
-                  title="团队模式已开启"
-                  className="oc-btn-tactile oc-spring-press group flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+                  aria-label="圆桌模式已开启"
+                  title="圆桌模式已开启"
+                  className="oc-btn-tactile oc-spring-press group flex min-h-11 min-w-9 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg min-[430px]:min-w-11 sm:min-h-8 sm:min-w-0 [@media(hover:none)]:min-h-11"
                 >
                   <span className="oc-badge-craft flex items-center gap-1 rounded-full bg-accent-soft px-1.5 py-1 text-caption font-medium leading-none text-accent transition-colors group-hover:bg-accent/15 sm:px-2.5">
-                    <Users size={12} strokeWidth={1.75} className="shrink-0" />
-                    <span className="sr-only min-[430px]:not-sr-only sm:hidden">团队</span>
-                    <span className="hidden sm:inline">团队模式</span>
+                    <SolarIcon name="team" size={13} tone="inherit" />
+                    <span className="sr-only min-[430px]:not-sr-only sm:hidden">圆桌</span>
+                    <span className="hidden sm:inline">圆桌模式</span>
                   </span>
                 </button>
               </PopoverTrigger>
               <PopoverContent>
                 <div className="flex items-start gap-2.5">
                   <span aria-hidden className="oc-icon-badge oc-icon-badge-accent mt-0.5 size-7">
-                    <Users size={14} strokeWidth={1.75} />
+                    <SolarIcon name="team" size={15} tone="semantic" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p className="text-body font-semibold text-fg">团队模式已开启</p>
+                    <p className="text-body font-semibold text-fg">圆桌模式已开启</p>
                     <p className="mt-1 text-meta leading-relaxed text-muted">
-                      团队模式已开启：队长引擎为 {engineLabel}（计费高于默认模型），并会按需委派已安装智能体协作、按对应模型计费。
+                      圆桌模式已开启：去中心化跨家族圆桌讨论，首轮独立盲投、多轮交锋辩论并由 Carbon 独立裁判沉淀共识与分歧，各席位按实际调用模型计费。
                     </p>
                   </div>
                 </div>
@@ -387,7 +385,7 @@ export const ChatHeader = memo(function ChatHeader({
                       onDisableTeamMode();
                     }}
                   >
-                    关闭团队模式
+                    关闭圆桌模式
                   </Button>
                 )}
               </PopoverContent>
@@ -395,34 +393,7 @@ export const ChatHeader = memo(function ChatHeader({
           )}
       </div>
 
-      {/* 次级上下文区（桌面宽屏）：会话标题、项目归属。 */}
-      {showSessionTitle && (
-        <span
-          data-testid="chat-session-title"
-          title={trimmedSessionTitle}
-          className="hidden min-w-0 max-w-[12rem] shrink items-center gap-1.5 text-meta font-medium text-muted @[880px]:inline-flex"
-        >
-          <span aria-hidden className="text-border-strong">/</span>
-          <span className="truncate">{trimmedSessionTitle}</span>
-        </span>
-      )}
-
-      {projectBreadcrumb?.chatName ? (
-        <button
-          type="button"
-          data-testid="chat-project-breadcrumb"
-          data-product-control="project-breadcrumb"
-          onClick={onOpenProjectScope}
-          aria-label={`所在项目：${projectBreadcrumb.chatName}，点击打开项目`}
-          className="oc-btn-tactile hidden min-w-0 max-w-[11rem] shrink items-center gap-1.5 rounded-full border border-transparent px-2.5 py-1 text-caption font-medium text-faint outline-none hover:border-border hover:bg-surface/80 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring @[720px]:inline-flex"
-          title={`所在项目：${projectBreadcrumb.chatName}`}
-        >
-          <FolderOpen size={12.5} strokeWidth={1.75} aria-hidden className="shrink-0" />
-          <span className="truncate">{projectBreadcrumb.chatName}</span>
-        </button>
-      ) : null}
-
-      {/* 右侧当前会话操作区：桌面 [订阅] + [快问] + [◫ 工作台] + [···]；移动 [订阅] + [◫ 工作台(对话态)] + [···]（零红点）。 */}
+      {/* 右侧当前会话操作区：桌面 [订阅] | [快问] [◫ 工作台] [···]；移动 [订阅] [◫ 工作台(对话态)] [···]（零红点）。 */}
       <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
         {onOpenSubscription && (
           <button
@@ -434,17 +405,28 @@ export const ChatHeader = memo(function ChatHeader({
             aria-label={subscriptionMeta.detailLabel}
             title={subscriptionMeta.detailLabel}
             className={cn(
-              "oc-btn-tactile oc-spring-press oc-badge-craft inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md border text-caption font-medium leading-none outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:h-8 sm:min-h-0 sm:w-auto sm:min-w-0 sm:gap-1.5 sm:rounded-full sm:px-2.5 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11",
+              "oc-btn-tactile inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full border text-caption font-medium leading-none outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg sm:h-8 sm:min-h-0 sm:w-auto sm:min-w-0 sm:gap-1.5 sm:rounded-lg sm:px-2.5 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11",
               subscriptionMeta.paid
-                ? "border-warning/30 bg-warning-soft/80 text-warning hover:border-warning/50 hover:bg-warning-soft"
-                : "border-accent/25 bg-accent-soft/75 text-accent hover:border-accent/45 hover:bg-accent-soft",
+                ? "border-border/70 bg-surface text-fg hover:border-border-strong hover:bg-hover"
+                : "border-border/70 bg-surface/80 text-muted hover:border-border-strong hover:bg-hover hover:text-fg",
             )}
           >
-            <Crown size={15} strokeWidth={1.85} aria-hidden className="shrink-0" />
+            <SolarIcon
+              name="subscription"
+              size={15}
+              className={cn(!subscriptionMeta.paid && "opacity-75")}
+            />
             <span className="hidden max-w-[5.5rem] truncate sm:inline">
               {subscriptionMeta.chipText}
             </span>
           </button>
+        )}
+        {onOpenSubscription && (hasWorkspaceToggles || hasDesktopOverflowItems) && (
+          <span
+            aria-hidden
+            data-testid="header-actions-divider"
+            className="mx-0.5 hidden h-4 w-px shrink-0 bg-border/60 sm:block"
+          />
         )}
         {hasWorkspaceToggles && (
           <div className="flex items-center gap-0.5 sm:gap-1" data-testid="header-workspace-toggles">
@@ -458,16 +440,16 @@ export const ChatHeader = memo(function ChatHeader({
                 title={`${quickAskOpen ? "收起" : "打开"}快问小窗：并行问答不打断主线 (${altKeyLabel()}K)`}
                 shape="square"
                 className={cn(
-                  "oc-btn-tactile oc-spring-press oc-icon-nudge hidden sm:flex",
+                  "oc-btn-tactile oc-spring-press oc-icon-nudge hidden size-8 rounded-lg [@media(hover:none)]:size-11 sm:flex",
                   quickAskOpen
                     ? "oc-badge-craft bg-accent-soft text-accent"
-                    : "text-muted hover:text-fg",
+                    : "text-muted hover:bg-hover hover:text-fg",
                 )}
               >
                 {quickAskSending && !quickAskOpen ? (
-                  <Loader2 size={17} strokeWidth={1.75} className="animate-spin text-accent" />
+                  <Loader2 size={17} strokeWidth={1.65} className="animate-spin text-accent" />
                 ) : (
-                  <MessageCircleQuestion size={17} strokeWidth={1.75} />
+                  <SolarIcon name="quickAsk" size={17} tone={quickAskOpen ? "inherit" : "semantic"} />
                 )}
               </IconButton>
             )}
@@ -476,16 +458,18 @@ export const ChatHeader = memo(function ChatHeader({
                 data-product-control
                 data-testid="detail-pane-toggle"
                 onClick={onTogglePane}
-                aria-label="工作台（产出、浏览器、计划）"
+                aria-label="会话工作区（产出、浏览器、计划）"
                 aria-pressed={paneOpen}
-                title={`${paneOpen ? "收起" : "打开"}工作台（产出、浏览器、计划） (${modKeyLabel()}\\)`}
+                title={`${paneOpen ? "收起" : "打开"}会话工作区（产出、浏览器、计划） (${modKeyLabel()}\\)`}
                 shape="square"
                 className={cn(
-                  "oc-btn-tactile oc-spring-press oc-icon-nudge",
-                  paneOpen ? "oc-badge-craft bg-accent-soft text-accent" : "text-muted hover:text-fg",
+                  "oc-btn-tactile oc-spring-press oc-icon-nudge size-8 rounded-lg [@media(hover:none)]:size-11",
+                  paneOpen
+                    ? "oc-badge-craft bg-accent-soft text-accent"
+                    : "text-muted hover:bg-hover hover:text-fg",
                 )}
               >
-                <AtelierIcon name="workbench" size={17} />
+                <SolarIcon name="workbench" size={17} tone={paneOpen ? "inherit" : "semantic"} />
               </IconButton>
             )}
           </div>
@@ -501,25 +485,12 @@ export const ChatHeader = memo(function ChatHeader({
                 aria-label="更多操作"
                 title="更多操作"
                 shape="square"
-                className="oc-btn-tactile oc-spring-press text-faint hover:text-fg"
+                className="oc-btn-tactile oc-spring-press size-8 rounded-lg text-muted hover:bg-hover hover:text-fg [@media(hover:none)]:size-11"
               >
-                <MoreHorizontal size={18} strokeWidth={1.75} />
+                <MoreHorizontal size={17} strokeWidth={1.65} />
               </IconButton>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-[13.5rem]">
-              {hasProjectOverflow && (
-                <DropdownMenuItem
-                  data-product-control
-                  data-testid="overflow-project-item"
-                  onSelect={onOpenProjectScope}
-                >
-                  <FolderOpen size={15} strokeWidth={1.75} className="shrink-0 text-muted" />
-                  <span className="flex-1 truncate">项目：{projectBreadcrumb?.chatName}</span>
-                </DropdownMenuItem>
-              )}
-              {hasProjectOverflow && hasAnyOverflowTools && (
-                <DropdownMenuSeparator className={hasDesktopOverflowTools ? undefined : "sm:hidden"} />
-              )}
+            <DropdownMenuContent align="end" className="min-w-[13.5rem] rounded-xl">
               {onToggleQuickAsk && (
                 <DropdownMenuItem
                   data-product-control
@@ -528,9 +499,9 @@ export const ChatHeader = memo(function ChatHeader({
                   className="sm:hidden"
                 >
                   {quickAskSending && !quickAskOpen ? (
-                    <Loader2 size={15} strokeWidth={1.75} className="shrink-0 animate-spin text-accent" />
+                    <Loader2 size={15} strokeWidth={1.65} className="shrink-0 animate-spin text-accent" />
                   ) : (
-                    <MessageCircleQuestion size={15} strokeWidth={1.75} className="shrink-0 text-muted" />
+                    <SolarIcon name="quickAsk" size={15} />
                   )}
                   <span className="flex-1">{quickAskOpen ? "收起快问小窗" : "快问小窗"}</span>
                   {quickAskSending && !quickAskOpen && (
@@ -549,7 +520,7 @@ export const ChatHeader = memo(function ChatHeader({
                   data-testid="overflow-find-item"
                   onSelect={onOpenFind}
                 >
-                  <Search size={15} strokeWidth={1.75} className="shrink-0 text-muted" />
+                  <Search size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
                   <span className="flex-1">会话内查找</span>
                   <span
                     data-testid="overflow-find-shortcut"
@@ -565,7 +536,7 @@ export const ChatHeader = memo(function ChatHeader({
                   data-testid="overflow-share-item"
                   onSelect={onShare}
                 >
-                  <Share2 size={15} strokeWidth={1.75} className="shrink-0 text-muted" />
+                  <Share2 size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
                   <span className="flex-1">分享会话</span>
                 </DropdownMenuItem>
               )}

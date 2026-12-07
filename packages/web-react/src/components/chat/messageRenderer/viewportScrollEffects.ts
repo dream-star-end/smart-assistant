@@ -20,7 +20,7 @@ import {
   selectPaintRange,
 } from "../../../lib/chat/timelinePaint";
 import { prefetchMarkdownImpl } from "../../Markdown";
-import { captureVisibleVirtualRowAnchor, type VisibleVirtualRowAnchor } from "../archivePaging";
+import { captureVisibleVirtualRowAnchor, type VisibleVirtualRowAnchor } from "../../../lib/chat/archivePaging";
 import type { CardCallbacks } from "../cards";
 import {
   defaultTailStart,

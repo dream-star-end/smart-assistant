@@ -21,6 +21,7 @@
 
 // helpers / 常量 / schema / 类型 / 测试 re-export(_parseSseEvent / _UsageObserver)
 export * from "./proxy/shared.js";
+export type { AnthropicProxyDeps } from "./proxy/proxyDepsTypes.js";
 
 // handler 工厂
 export { makeAnthropicProxyHandler, buildProxyJournalCtxJson } from "./proxy/index.js";

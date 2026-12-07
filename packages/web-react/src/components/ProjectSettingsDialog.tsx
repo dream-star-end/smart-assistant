@@ -5,6 +5,7 @@ import { isVersionConflict, taskboardApi, type Project as BoardProject } from ".
 import type { AuthSession, ChatProject, Session } from "../lib/types";
 import { cn } from "../lib/utils";
 import { ProjectAssetsPanel } from "./ProjectAssetsPanel";
+import { ProjectSkillOverlay } from "./manage/ProjectSkillOverlay";
 import { Alert, Button, Field, Input, Modal, Select, Tabs, Textarea, useConfirm } from "./ui";
 
 // 色板定义已下沉到 lib/projectColors(侧栏首屏同步渲染要用,不能反向把本对话框拖进入口闭包);
@@ -259,9 +260,9 @@ export function ProjectSettingsDialog(props: {
       title={<span id={titleId}>{assetsOnly ? "未分类的文件" : "项目设置"}</span>}
       description={
         assetsOnly
-          ? "没放进项目的会话里上传的文件和智能体产出。"
+          ? "没放进项目的会话里上传的文件和专家产出。"
           : activeTab === "assets"
-            ? "这个项目的上传文件和智能体产出。"
+            ? "这个项目的上传文件和专家产出。"
             : "项目指令会在该项目下的会话里作为额外偏好生效，不会覆盖平台规则。"
       }
       size="lg"
@@ -449,6 +450,15 @@ export function ProjectSettingsDialog(props: {
             >
               所选看板项目自带的指令与当前内容不同。保存时以文本域内容为准。
             </Alert>
+          ) : null}
+
+          {authSession && boardProjectId.trim() ? (
+            <ProjectSkillOverlay
+              auth={authSession}
+              projectId={boardProjectId.trim()}
+              onVersionChange={setContextVersion}
+              className="mx-0 mb-0"
+            />
           ) : null}
 
           {error ? (

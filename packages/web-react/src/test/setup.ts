@@ -1,7 +1,12 @@
 import { configure } from "@testing-library/react";
 import { beforeAll } from "vitest";
 import { preloadTurnErrorNotice } from "../components/chat/lazyTurnErrorNotice";
+import { registerUiToMarkdownLoader } from "../lib/iuiPlainText";
 import { MODULE_LOAD_TIMEOUT_MS } from "./moduleLoad";
+
+registerUiToMarkdownLoader(() =>
+  import("../components/iui/toMarkdown").then((m) => (text) => m.uiFencesToMarkdown(text)),
+);
 
 // waitFor/findBy 的失败截止线从 RTL 默认 1s 提到 5s —— 这是**真实时钟**,不是等待时长:
 // 条件满足即刻返回,绿路径零成本;只在断言注定失败时才等满。1s 是按空闲开发机标定的默认值,

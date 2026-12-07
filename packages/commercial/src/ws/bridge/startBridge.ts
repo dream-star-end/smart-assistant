@@ -5,6 +5,7 @@ import type { Conn } from "../connections.js";
 import { getContainerLinkHandle } from "../containerLink.js";
 import {
   FirstVisiblePersistGate,
+  RemoteUpstreamPerformanceTracker,
   TurnResponseMilestoneTracker,
 } from "../turnPerformance.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
@@ -31,6 +32,7 @@ function createConnectionCollections(params: StartBridgeParams) {
   return {
     firstVisiblePersist: new FirstVisiblePersistGate(),
     responseMilestoneTracker: new TurnResponseMilestoneTracker(512, params.clientTelemetry),
+    remoteUpstreamPerformanceTracker: new RemoteUpstreamPerformanceTracker(),
     skippedRecoveryIds: new Set<string>(),
     attestQueue: [],
     preopenQueue: [],

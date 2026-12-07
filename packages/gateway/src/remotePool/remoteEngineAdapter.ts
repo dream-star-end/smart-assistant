@@ -1,191 +1,61 @@
 /**
- * Unified `EngineAdapter` for all `remote-driver-v4` remote-pool drivers (`cc`, `codex`, and
- * future 5-duty drivers such as `example_echo`).
+ * Unified `EngineAdapter` Facade for all `remote-driver-v4` remote-pool drivers (`cc`, `codex`,
+ * `antigravity`, and future 5-duty drivers such as `example_echo`).
  *
- * Zero driver-specific conditionals:
- * - Consumes normalized `RemoteSecurityEvent`s (`toolCallObserved`, `textDelta`, `usage`, `turnTerminal`)
- *   and `RemotePresentationItem`s (`compaction`, `status`),
- * - Derives `EngineCapabilities` and optional `EngineBillingEvent` sideband strictly from
- *   `executionBackend.authorityEngine`,
- * - Delegates container tool execution, observation gating, lease renewal, and dual-proof stop
- *   to `RemoteContainerLane`.
+ * Delegates:
+ * - Container tool execution, observation gating, lease renewal, and dual-proof stop to `RemoteContainerLane`,
+ * - SwarmBoard watcher & sleep/wake activation filtering to `remoteSwarmBridge`,
+ * - Usage normalization, event translation, and terminal receipt settlement to `remoteAdapterHelpers`.
  */
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
-import type { OpenClaudeConfig } from '@openclaude/storage'
 import {
-  SWARM_BOARD_TOOL_NAME,
-  mergeSwarmSnapshots,
   parseRemoteDriverExecutionBackend,
   sameRemoteExecutionBackend,
-  type CallTokenUsageSnapshot,
-  type ContextCompaction,
   type GoalStateSnapshot,
-  type OutboundContentBlock,
   type PromptPrivacyPolicy,
   type RemoteDriverExecutionBackend,
+  type RemoteExecutionBackend,
   type RemoteReceiptV4,
   type RemoteSecurityEvent,
-  type SwarmPhase,
-  type SwarmSnapshot,
-  type TurnTokenUsageSnapshot,
 } from '@openclaude/protocol'
-import {
-  AntigravitySwarmWatcher,
-  buildDurableSwarmBoardInput,
-  formatSwarmWorkingDetail,
-  settleSwarmSnapshotTerminal,
-} from '../engine/antigravitySwarmWatcher.js'
-import { buildCodexBillingEvent } from '../engine/codexAdapter.js'
-import {
-  lookupRemoteSwarmMcpContext,
-  lookupRemoteSwarmRuntimeForSession,
-  remoteSwarmLocationForSession,
-} from '../remoteSwarmRuntime.js'
-import type { IntelligentUiApplied } from '../promptSlots.js'
+import type { OpenClaudeConfig } from '@openclaude/storage'
+import { CreditBudgetGuard } from '../creditExhaustion.js'
 import type {
   EngineAdapter,
   EngineCapabilities,
   EngineTurnRun,
   TurnParams,
 } from '../engine/engineAdapter.js'
-import type {
-  DurableRuntimeEvent,
-  PartialSnapshot,
-  PermissionRequest,
-  PhantomSignals,
-  SegmentRecord,
-  TurnSummary,
-  TurnToolEntry,
-} from '../engine/engineEvents.js'
+import type { PartialSnapshot, PermissionRequest, TurnSummary } from '../engine/engineEvents.js'
 import { engineSessionId } from '../engine/engineSessionId.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
+import type { IntelligentUiApplied } from '../promptSlots.js'
 import type { ExecutionTarget } from '../remoteTarget.js'
-import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from '../creditExhaustion.js'
-import { classifyRunError } from '../errorClassify.js'
 import { RemoteContainerLane, type RemoteContainerLaneOptions } from './containerLane.js'
+import { resolveRemoteDriverCapabilities } from './driverContract.js'
+import {
+  DEFAULT_PHANTOM_SIGNALS,
+  ZERO_RAW_USAGE,
+  applyPresentationItemEvent,
+  applyTextDeltaEvent,
+  applyToolCallObservedStarted,
+  applyUsageSecurityEvent,
+  clonePartialSnapshotFromState,
+  completeAdapterToolResult,
+  createAdapterTurnStreamState,
+  rawUsageFromCounters,
+  resolveAdapterSupportsVision,
+  settleTurnWithReceipt,
+  type RawUsageCounters,
+} from './remoteAdapterHelpers.js'
+import { createRemoteSwarmBoardBridge, resolveActiveRemoteSwarmTarget } from './remoteSwarmBridge.js'
 import {
   extractPortableNativeSessionId,
   parseRemoteV4ResumeId,
   remoteV4ResumeId,
 } from './resumeId.js'
 import { remotePoolNeed } from './types.js'
-
-const DEFAULT_PHANTOM_SIGNALS: PhantomSignals = { apiState: 'called', skipReason: null }
-
-const REMOTE_SWARM_TOOL_NAMES = new Set(['swarm', 'post_message', 'read_board', 'swarm_wait'])
-
-function isRemoteSwarmToolName(toolName: string): boolean {
-  if (REMOTE_SWARM_TOOL_NAMES.has(toolName)) return true
-  if (toolName.startsWith('mcp__openclaude-memory__')) {
-    return REMOTE_SWARM_TOOL_NAMES.has(toolName.slice('mcp__openclaude-memory__'.length))
-  }
-  return false
-}
-
-function renderToolResultText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (Array.isArray(content)) {
-    return content
-      .map((b) => {
-        if (b && typeof b === 'object' && (b as { type?: unknown }).type === 'text' && typeof (b as { text?: unknown }).text === 'string') {
-          return (b as { text: string }).text
-        }
-        return JSON.stringify(b)
-      })
-      .join('\n')
-  }
-  return JSON.stringify(content ?? '')
-}
-
-function formatInputPreview(input: unknown): string {
-  const raw = typeof input === 'string' ? input : JSON.stringify(input ?? {})
-  return raw.length > 400 ? `${raw.slice(0, 400)}…` : raw
-}
-
-function pickUsageCounter(raw: Readonly<Record<string, number>>, keys: readonly string[]): number {
-  for (const key of keys) {
-    const val = raw[key]
-    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
-      return Math.trunc(val)
-    }
-  }
-  return 0
-}
-
-interface RawUsageCounters {
-  readonly rawInput: number
-  readonly output: number
-  readonly cacheRead: number
-  readonly cacheCreation: number
-}
-
-interface NormalizedUsageSnapshot {
-  readonly inputTokens: number
-  readonly outputTokens: number
-  readonly cacheReadTokens: number
-  readonly cacheCreationTokens: number
-  readonly totalTokens: number
-}
-
-const ZERO_RAW_USAGE: RawUsageCounters = {
-  rawInput: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheCreation: 0,
-}
-
-const ZERO_NORMALIZED_USAGE: NormalizedUsageSnapshot = {
-  inputTokens: 0,
-  outputTokens: 0,
-  cacheReadTokens: 0,
-  cacheCreationTokens: 0,
-  totalTokens: 0,
-}
-
-function rawUsageFromCounters(raw: Readonly<Record<string, number>>): RawUsageCounters {
-  return {
-    rawInput: pickUsageCounter(raw, ['input_tokens', 'inputTokens']),
-    output: pickUsageCounter(raw, ['output_tokens', 'outputTokens']),
-    cacheRead: pickUsageCounter(raw, [
-      'cache_read_input_tokens',
-      'cachedInputTokens',
-      'cache_read_tokens',
-      'cacheReadTokens',
-    ]),
-    cacheCreation: pickUsageCounter(raw, [
-      'cache_creation_input_tokens',
-      'cacheWriteInputTokens',
-      'cacheWriteTokens',
-      'cache_write_tokens',
-      'cacheCreationTokens',
-    ]),
-  }
-}
-
-function normalizeUsageSnapshot(
-  raw: RawUsageCounters,
-  baseline: RawUsageCounters | null,
-  inputIncludesCacheRead: boolean,
-): NormalizedUsageSnapshot {
-  const deltaRawInput = baseline ? Math.max(0, raw.rawInput - baseline.rawInput) : raw.rawInput
-  const deltaOutput = baseline ? Math.max(0, raw.output - baseline.output) : raw.output
-  const deltaCacheRead = baseline ? Math.max(0, raw.cacheRead - baseline.cacheRead) : raw.cacheRead
-  const deltaCacheCreation = baseline
-    ? Math.max(0, raw.cacheCreation - baseline.cacheCreation)
-    : raw.cacheCreation
-  const inputTokens = inputIncludesCacheRead
-    ? Math.max(0, deltaRawInput - deltaCacheRead)
-    : deltaRawInput
-  return {
-    inputTokens,
-    outputTokens: deltaOutput,
-    cacheReadTokens: deltaCacheRead,
-    cacheCreationTokens: deltaCacheCreation,
-    totalTokens: inputTokens + deltaOutput + deltaCacheRead + deltaCacheCreation,
-  }
-}
 
 export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   readonly executionBackend: RemoteDriverExecutionBackend
@@ -248,60 +118,25 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     )
     remotePoolNeed(this.lane.binding.canonicalModel === opts.model, 'REMOTE_MODEL_BINDING_MISMATCH')
 
-    const optsWithAuthority = opts as EngineCreateOpts & {
-      readonly executionAuthority?: {
-        readonly supportsVision?: boolean
-        readonly executionDescriptor?: { readonly supportsVision?: boolean }
-      }
-    }
-    const bindingVision = (
-      this.lane.binding as unknown as { readonly supportsVision?: boolean }
-    ).supportsVision
-    const supportsVision =
-      optsWithAuthority.executionAuthority?.executionDescriptor?.supportsVision === true ||
-      optsWithAuthority.executionAuthority?.supportsVision === true ||
-      bindingVision === true
-
-    const isCodexAuthority = backend.authorityEngine === 'codex'
-    const isAntigravityAuthority = backend.authorityEngine === 'antigravity'
-    const needsServerReqId =
-      isCodexAuthority || isAntigravityAuthority ||
-      backend.authorityEngine === 'grok' || backend.authorityEngine === 'cursor' || backend.authorityEngine === 'zcode'
-    this.capabilities = {
-      billingMode: isCodexAuthority ? 'engine-reported' : 'proxy',
-      supportsEffort: true,
-      resumeKind: isAntigravityAuthority
-        ? 'antigravity-session'
-        : isCodexAuthority
-          ? 'codex-thread'
-          : 'ccb-session',
-      needsServerRequestId: needsServerReqId,
-      historyMode: 'native-resume',
-      permissionModel: 'native',
-      emitsCallUsage: true,
-      emitsToolInputDeltas: false,
-      supportsNativeCompact: false,
-      multimodalInput: supportsVision ? 'native' : 'text-only',
-      supportsDisconnectedAskUserDetach: !needsServerReqId,
-    }
+    const supportsVision = resolveAdapterSupportsVision(opts, this.lane.binding)
+    this.capabilities = resolveRemoteDriverCapabilities(backend.authorityEngine, supportsVision)
   }
 
   get fenceReason(): string | undefined {
     return this.lane.fenceError?.message
   }
-  get remoteBindingUid(): string { return this.lane.binding.uid }
+
+  get remoteBindingUid(): string {
+    return this.lane.binding.uid
+  }
 
   /** Expose active container-side Remote Swarm board location for `POST /internal/swarm/command`. */
   getActiveSwarmTarget(): { brainDir: string; conversationId: string } | null {
-    if (
-      this.engineId !== 'antigravity' ||
-      this.executionBackend.sessionKey.includes(':swarm:')
-    ) {
-      return null
-    }
-    const loc = remoteSwarmLocationForSession(this.executionBackend.sessionKey)
-    if (!existsSync(join(loc.swarmDir, 'members.json'))) return null
-    return { brainDir: loc.brainDir, conversationId: loc.swarmId }
+    return resolveActiveRemoteSwarmTarget(
+      this.executionBackend.authorityEngine,
+      this.executionBackend.sessionKey,
+      existsSync,
+    )
   }
 
   async start(): Promise<void> {
@@ -324,19 +159,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     const validated = this.lane.validateTurnSubmission(params)
     this.lastActivityAt = Date.now()
 
-    let assistantBuf = ''
-    let thinkingBuf = ''
-    const assistantSegments: SegmentRecord[] = []
-    const thinkingSegments: SegmentRecord[] = []
-    let currentTextSegmentIndex = 0
-    let currentThinkingSegmentIndex = 0
-    let pendingTextBump = false
-    let pendingThinkingBump = false
-    const toolsById = new Map<string, TurnToolEntry>()
-    const toolStartPerf = new Map<string, number>()
-    const emittedToolResultIds = new Set<string>()
-    const runtimeEvents: DurableRuntimeEvent[] = []
-    let pendingToolCalls = 0
+    const state = createAdapterTurnStreamState(this._threadCumulativeBaseline)
     const pendingPermissions = new Map<
       string,
       { resolve: (response: Record<string, unknown>) => void; reject: (err: Error) => void }
@@ -352,7 +175,8 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     let interruptReason: 'user' | 'system' | null = null
     const startedAtMs = Date.now()
     let localOrdinal = 0
-    const nextOrdinal = () => (params.nextDurableEventOrdinal ? params.nextDurableEventOrdinal() : ++localOrdinal)
+    const nextOrdinal = () =>
+      params.nextDurableEventOrdinal ? params.nextDurableEventOrdinal() : ++localOrdinal
 
     let resolveSubmitted!: () => void
     let rejectSubmitted!: (err: Error) => void
@@ -377,169 +201,37 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       resolveSummary = res
     })
 
-    // Remote Antigravity coordinator sessions watch their container-side SwarmBoard
-    // directory (`remoteSwarmLocationForSession`) so SwarmBoard UI receives live
-    // snapshots, delta posts, and durable turn persistence identically to local AGY.
-    let swarmWatcher: AntigravitySwarmWatcher | null = null
-    let lastEmittedSwarmSnapshot: SwarmSnapshot | null = null
-    let swarmBlockId: string | undefined
-    let swarmEventOrdinal: number | undefined
-    let swarmCommitted = false
-
-    const swarmBlockIdFor = (swarmId: string): string => {
-      if (!swarmBlockId) {
-        swarmBlockId = `agy-swarm-${swarmId.slice(0, 8)}-t${params.sessionTotals.turns}`
-      }
-      return swarmBlockId
-    }
-
-    const emitSwarmSnapshot = (snapshot: SwarmSnapshot): void => {
-      if (finalized) return
-      lastEmittedSwarmSnapshot =
-        swarmWatcher?.latestSnapshot() ??
-        mergeSwarmSnapshots(lastEmittedSwarmSnapshot, snapshot) ??
-        structuredClone(snapshot)
+    const touchActivity = (): void => {
       this.lastActivityAt = Date.now()
       this.emit('activity')
-      const blockId = swarmBlockIdFor(snapshot.swarmId)
-      if (swarmEventOrdinal === undefined) {
-        swarmEventOrdinal = nextOrdinal()
-      }
-      params.onEvent({
-        kind: 'block',
-        block: {
-          kind: 'swarm_snapshot',
-          blockId,
-          snapshot,
-        } as OutboundContentBlock,
-      })
-      if (snapshot.phase === 'running' || snapshot.phase === 'starting') {
-        params.onEvent({
-          kind: 'turn_status',
-          status: { status: 'working', detail: formatSwarmWorkingDetail(snapshot) },
-        })
-      }
     }
 
-    const commitTerminalSwarmBoard = (
-      phase: SwarmPhase,
-      opts: { emitEvent: boolean; readDisk: boolean },
-    ): void => {
-      if (swarmCommitted) {
-        swarmWatcher?.stop()
-        swarmWatcher = null
-        return
-      }
-      const watcher = swarmWatcher
-      swarmWatcher = null
-      let finalSwarm: SwarmSnapshot | null = null
-      if (opts.readDisk && watcher) {
-        finalSwarm = watcher.stopAndReadFinal(phase)
-      } else {
-        watcher?.stop()
-        const hadActivity = (watcher?.hasTurnActivity() ?? false) || lastEmittedSwarmSnapshot !== null
-        const base = lastEmittedSwarmSnapshot ?? (hadActivity ? watcher?.latestSnapshot() ?? null : null)
-        if (hadActivity && base) {
-          finalSwarm = settleSwarmSnapshotTerminal(base, phase)
-        }
-      }
-      if (!finalSwarm) return
-      swarmCommitted = true
-      lastEmittedSwarmSnapshot = structuredClone(finalSwarm)
-      const blockId = swarmBlockIdFor(finalSwarm.swarmId)
-      if (opts.emitEvent && !finalized) {
-        params.onEvent({
-          kind: 'block',
-          block: {
-            kind: 'swarm_snapshot',
-            blockId,
-            snapshot: finalSwarm,
-          } as OutboundContentBlock,
-        })
-      }
-      const durableInput = buildDurableSwarmBoardInput(finalSwarm)
-      const swarmSummary = formatSwarmWorkingDetail(finalSwarm)
-      const swarmStartedAt = finalSwarm.startedAt ?? startedAtMs
-      toolsById.set(blockId, {
-        toolUseId: blockId,
-        blockId,
-        toolName: SWARM_BOARD_TOOL_NAME,
-        inputJson: durableInput,
-        inputPreview: durableInput.title.slice(0, 500),
-        output: swarmSummary,
-        completed: true,
-        isError: phase === 'error',
-        durationMs: Math.max(0, Date.now() - swarmStartedAt),
-        ts: Date.now(),
-        arrivedAt: swarmStartedAt,
-        eventOrdinal: swarmEventOrdinal ?? nextOrdinal(),
-      })
-    }
-
-    if (
-      this.engineId === 'antigravity' &&
-      !this.executionBackend.sessionKey.includes(':swarm:')
-    ) {
-      const loc = remoteSwarmLocationForSession(this.executionBackend.sessionKey)
-      const sessionKeyForSwarm = this.executionBackend.sessionKey
-      lookupRemoteSwarmRuntimeForSession(sessionKeyForSwarm)?.setSessionAllowedModels(
-        sessionKeyForSwarm,
-        params.antigravitySwarmCompaction?.availableRemoteSwarmModels,
-        this._effortLevel,
-      )
-      swarmWatcher = new AntigravitySwarmWatcher({
-        brainDir: loc.brainDir,
-        conversationId: loc.swarmId,
-        seedBaselineOnStart: existsSync(loc.swarmDir),
-        onSnapshot: emitSwarmSnapshot,
-        onStallDetected: (alert) => {
-          if (finalized || userCancelled || interruptReason !== null) return
-          const runtime = lookupRemoteSwarmRuntimeForSession(sessionKeyForSwarm)
-          if (!runtime) {
-            swarmWatcher?.rollbackStallAlert(alert)
-            return
-          }
-          try {
-            const posted = runtime.postGatewayStallAlert(sessionKeyForSwarm, alert)
-            if (posted) {
-              swarmWatcher?.kick()
-            } else {
-              swarmWatcher?.rollbackStallAlert(alert)
-            }
-          } catch {
-            // Roll back alert budget on `.board.lock` contention so transient lock busy never wastes 1/3 quota.
-            swarmWatcher?.rollbackStallAlert(alert)
-          }
-        },
-      })
-      swarmWatcher.start()
-    }
+    const swarmBridge = createRemoteSwarmBoardBridge({
+      authorityEngine: this.executionBackend.authorityEngine,
+      sessionKey: this.executionBackend.sessionKey,
+      turnNumber: params.sessionTotals.turns,
+      startedAtMs,
+      effortLevel: this._effortLevel,
+      availableRemoteSwarmModels: params.antigravitySwarmCompaction?.availableRemoteSwarmModels,
+      toolsById: state.toolsById,
+      pathExists: existsSync,
+      nextOrdinal,
+      isFinalized: () => finalized,
+      isCancelledOrInterrupted: () => userCancelled || interruptReason !== null,
+      onActivity: touchActivity,
+      onEvent: params.onEvent,
+    })
 
     const getPartialSnapshot = (): PartialSnapshot => {
       if (userCancelled || interruptReason !== null) {
-        commitTerminalSwarmBoard('interrupted', { emitEvent: false, readDisk: false })
+        swarmBridge.commitTerminal('interrupted', { emitEvent: false, readDisk: false })
       }
-      return {
-        assistantText: assistantBuf,
-        thinkingText: thinkingBuf,
-        completedTools: [...toolsById.values()].map((t) => structuredClone(t)),
-        assistantSegments: assistantSegments.map((s) => ({ ...s })),
-        thinkingSegments: thinkingSegments.map((s) => ({ ...s })),
-        runtimeEvents: runtimeEvents.map((e) => structuredClone(e)),
-      }
+      return clonePartialSnapshotFromState(state)
     }
 
     const finalizeWith = (value: TurnSummary | null): void => {
       if (finalized) return
-      if (!swarmCommitted) {
-        commitTerminalSwarmBoard(
-          userCancelled || interruptReason !== null ? 'interrupted' : 'error',
-          { emitEvent: false, readDisk: false },
-        )
-      } else {
-        swarmWatcher?.stop()
-        swarmWatcher = null
-      }
+      swarmBridge.finalizeOnTurnEnd(userCancelled || interruptReason !== null)
       finalized = true
       rejectPendingPermissions('TURN_FINALIZED')
       if (this._activeRun === activeHandle) {
@@ -548,80 +240,6 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       resolveSummary(value)
     }
 
-    const completeToolResult = (callId: string, toolName: string, content: unknown, isError: boolean): void => {
-      if (emittedToolResultIds.has(callId)) return
-      emittedToolResultIds.add(callId)
-      if (pendingToolCalls > 0) pendingToolCalls -= 1
-
-      const fullOutput = renderToolResultText(content)
-      const preview = fullOutput.length > 3000 ? `${fullOutput.slice(0, 3000)}…` : fullOutput
-      const startedPerf = toolStartPerf.get(callId)
-      toolStartPerf.delete(callId)
-      const durationMs = startedPerf !== undefined ? Math.max(0, Math.round(performance.now() - startedPerf)) : 0
-      const nowMs = Date.now()
-
-      const existing = toolsById.get(callId)
-      const inputPreview = existing?.inputPreview ?? '{}'
-      if (existing) {
-        existing.output = fullOutput
-        existing.outputJson = content
-        existing.completed = true
-        existing.isError = isError
-        existing.durationMs = durationMs
-        existing.ts = nowMs
-      } else {
-        toolsById.set(callId, {
-          toolUseId: callId,
-          blockId: callId,
-          toolName,
-          inputJson: {},
-          inputPreview,
-          output: fullOutput,
-          outputJson: content,
-          completed: true,
-          isError,
-          durationMs,
-          ts: nowMs,
-          arrivedAt: nowMs,
-          eventOrdinal: nextOrdinal(),
-        })
-      }
-
-      if (!finalized) {
-        params.onEvent({
-          kind: 'block',
-          block: {
-            kind: 'tool_result',
-            blockId: `${callId}:result`,
-            toolUseBlockId: callId,
-            toolName,
-            isError,
-            preview,
-            output: fullOutput,
-            outputJson: content,
-          } as OutboundContentBlock,
-        })
-        params.onEvent({
-          kind: 'tool_result_detected',
-          result: {
-            toolUseId: callId,
-            toolName,
-            preview: preview.slice(0, 500),
-            isError,
-            durationMs,
-            inputPreview,
-          },
-        })
-      }
-    }
-
-    let presentationErrorText: string | undefined
-    let presentationErrorCode: string | undefined
-    let terminalErrorCode: string | undefined
-    const latestUsageByScope = new Map<string, NormalizedUsageSnapshot>()
-    let turnStartBaseline: RawUsageCounters = { ...this._threadCumulativeBaseline }
-    let latestCumulativeRaw: RawUsageCounters | null = null
-    let prevTurnNet: NormalizedUsageSnapshot = { ...ZERO_NORMALIZED_USAGE }
     const creditGuard = new CreditBudgetGuard({
       budgetFen: params.creditBudgetFen,
       modelId: () => this._model ?? this.lane.binding.canonicalModel,
@@ -638,377 +256,81 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     })
 
     const handleSecurityEvent = (ev: RemoteSecurityEvent): void => {
-      this.lastActivityAt = Date.now()
-      this.emit('activity')
+      touchActivity()
       if (finalized) return
-
       const payload = ev.payload
-      if (payload.kind === 'turnTerminal' && typeof payload.errorCode === 'string' && payload.errorCode.length > 0) {
-        terminalErrorCode = payload.errorCode
+      if (
+        payload.kind === 'turnTerminal' &&
+        typeof payload.errorCode === 'string' &&
+        payload.errorCode.length > 0
+      ) {
+        state.terminalErrorCode = payload.errorCode
       }
       if (payload.kind === 'usage') {
-        const isCumulative =
-          this.capabilities.billingMode === 'engine-reported' ||
-          payload.semanticsId.startsWith('codex-') ||
-          payload.semanticsId.includes('cumulative')
-        const inputIncludesCacheRead =
-          isCumulative ||
-          Object.prototype.hasOwnProperty.call(payload.rawCounters, 'cachedInputTokens')
-        const rawCounters = rawUsageFromCounters(payload.rawCounters)
-        if (payload.scopeId === 'resume_replay') {
-          if (isCumulative) {
-            turnStartBaseline = { ...rawCounters }
-            this._threadCumulativeBaseline = { ...rawCounters }
-          }
-          return
-        }
-        if (isCumulative) {
-          latestCumulativeRaw = rawCounters
-        }
-        const scopeSnapshot = normalizeUsageSnapshot(
-          rawCounters,
-          isCumulative ? turnStartBaseline : null,
-          inputIncludesCacheRead,
-        )
-        const scopeKey = isCumulative ? '__thread_cumulative__' : payload.scopeId || payload.sampleId
-        const prevScope = latestUsageByScope.get(scopeKey)
-        const deltaInput = Math.max(0, scopeSnapshot.inputTokens - (prevScope?.inputTokens ?? 0))
-        const deltaOutput = Math.max(0, scopeSnapshot.outputTokens - (prevScope?.outputTokens ?? 0))
-        const deltaCacheRead = Math.max(
-          0,
-          scopeSnapshot.cacheReadTokens - (prevScope?.cacheReadTokens ?? 0),
-        )
-        const deltaCacheCreation = Math.max(
-          0,
-          scopeSnapshot.cacheCreationTokens - (prevScope?.cacheCreationTokens ?? 0),
-        )
-        const deltaTotal = deltaInput + deltaOutput + deltaCacheRead + deltaCacheCreation
-        latestUsageByScope.set(scopeKey, scopeSnapshot)
-
-        if (prevScope === undefined || deltaTotal > 0) {
-          const primaryTarget = params.assistantMessageId
-            ? `${params.assistantMessageId}-s${currentTextSegmentIndex}`
-            : payload.scopeId || payload.sampleId
-          const callUsage: CallTokenUsageSnapshot = {
-            callId: payload.sampleId,
-            targetIds: [primaryTarget],
-            usage: {
-              inputTokens: deltaInput,
-              outputTokens: deltaOutput,
-              cacheReadTokens: deltaCacheRead,
-              cacheCreationTokens: deltaCacheCreation,
-              totalTokens: deltaTotal,
-            },
-          }
-          params.onEvent({ kind: 'call_usage', call: callUsage })
-        }
-
-        let runningInput = 0
-        let runningOutput = 0
-        let runningCacheRead = 0
-        let runningCacheCreation = 0
-        for (const latest of latestUsageByScope.values()) {
-          runningInput += latest.inputTokens
-          runningOutput += latest.outputTokens
-          runningCacheRead += latest.cacheReadTokens
-          runningCacheCreation += latest.cacheCreationTokens
-        }
-        const nextTurnNet: NormalizedUsageSnapshot = {
-          inputTokens: runningInput,
-          outputTokens: runningOutput,
-          cacheReadTokens: runningCacheRead,
-          cacheCreationTokens: runningCacheCreation,
-          totalTokens: runningInput + runningOutput + runningCacheRead + runningCacheCreation,
-        }
-        const hasPositiveNetDelta =
-          nextTurnNet.inputTokens > prevTurnNet.inputTokens ||
-          nextTurnNet.outputTokens > prevTurnNet.outputTokens ||
-          nextTurnNet.cacheReadTokens > prevTurnNet.cacheReadTokens ||
-          nextTurnNet.cacheCreationTokens > prevTurnNet.cacheCreationTokens
-        prevTurnNet = nextTurnNet
-        if (creditGuard.active && hasPositiveNetDelta) {
-          creditGuard.observe({
-            inputTokens: nextTurnNet.inputTokens,
-            outputTokens: nextTurnNet.outputTokens,
-            cacheReadTokens: nextTurnNet.cacheReadTokens,
-            cacheCreationTokens: nextTurnNet.cacheCreationTokens,
-          })
-        }
+        applyUsageSecurityEvent({
+          payload,
+          billingMode: this.capabilities.billingMode,
+          state,
+          params,
+          creditGuard,
+          onThreadBaselineUpdate: (next) => {
+            this._threadCumulativeBaseline = next
+          },
+        })
         return
       }
       if (payload.kind === 'toolCallObserved' && payload.phase === 'started') {
-        const callId = payload.callId
         const toolName = this.lane.resolveClientToolName(payload.name)
-        if (
-          isRemoteSwarmToolName(toolName) &&
-          lookupRemoteSwarmMcpContext(this.executionBackend.sessionKey) !== undefined
-        ) {
-          swarmWatcher?.activateTurnSwarm()
-        }
-        const inputPreview = formatInputPreview(payload.arguments)
-        const nowMs = Date.now()
-        params.toolUseIdToName.set(callId, toolName)
-        if (assistantSegments.length > 0) pendingTextBump = true
-        if (thinkingSegments.length > 0) pendingThinkingBump = true
-        pendingToolCalls += 1
-        toolStartPerf.set(callId, performance.now())
-
-        toolsById.set(callId, {
-          toolUseId: callId,
-          blockId: callId,
+        swarmBridge.activateIfSwarmTool(toolName, payload.arguments)
+        applyToolCallObservedStarted({
+          callId: payload.callId,
           toolName,
-          inputJson: structuredClone(payload.arguments),
-          inputPreview,
-          output: '',
-          completed: false,
-          isError: false,
-          durationMs: 0,
-          ts: nowMs,
-          arrivedAt: nowMs,
-          eventOrdinal: nextOrdinal(),
+          arguments: payload.arguments,
+          state,
+          params,
+          nextOrdinal,
         })
-
-        params.onEvent({
-          kind: 'tool_use_detected',
-          tool: {
-            id: callId,
-            name: toolName,
-            input: structuredClone(payload.arguments),
-          },
-        })
-        const block: Record<string, unknown> = {
-          kind: 'tool_use',
-          blockId: callId,
-          toolName,
-          inputPreview,
-          inputJson: structuredClone(payload.arguments),
-          partial: false,
-        }
-        if (params.toolMessageIdFactory) {
-          block.messageId = params.toolMessageIdFactory(callId)
-        }
-        params.onEvent({ kind: 'block', block: block as unknown as OutboundContentBlock })
         return
       }
-
       if (payload.kind === 'textDelta' && payload.delta.length > 0) {
-        if (payload.channel === 'answer') {
-          if (pendingTextBump) {
-            currentTextSegmentIndex += 1
-            pendingTextBump = false
-          }
-          assistantBuf += payload.delta
-          let cur = assistantSegments[assistantSegments.length - 1]
-          if (!cur || cur.index !== currentTextSegmentIndex) {
-            cur = {
-              index: currentTextSegmentIndex,
-              text: '',
-              ts: Date.now(),
-              eventOrdinal: nextOrdinal(),
-            }
-            assistantSegments.push(cur)
-          }
-          cur.text += payload.delta
-          const block: Record<string, unknown> = {
-            kind: 'text',
-            text: payload.delta,
-          }
-          if (params.assistantMessageId) {
-            block.messageId = `${params.assistantMessageId}-s${currentTextSegmentIndex}`
-          }
-          params.onEvent({ kind: 'block', block: block as unknown as OutboundContentBlock })
-        } else if (payload.channel === 'reasoning') {
-          if (pendingThinkingBump) {
-            currentThinkingSegmentIndex += 1
-            pendingThinkingBump = false
-          }
-          thinkingBuf += payload.delta
-          let cur = thinkingSegments[thinkingSegments.length - 1]
-          if (!cur || cur.index !== currentThinkingSegmentIndex) {
-            cur = {
-              index: currentThinkingSegmentIndex,
-              text: '',
-              ts: Date.now(),
-              eventOrdinal: nextOrdinal(),
-            }
-            thinkingSegments.push(cur)
-          }
-          cur.text += payload.delta
-          const block: Record<string, unknown> = {
-            kind: 'thinking',
-            text: payload.delta,
-          }
-          if (params.thinkingMessageId) {
-            block.messageId = `${params.thinkingMessageId}-s${currentThinkingSegmentIndex}`
-          }
-          params.onEvent({ kind: 'block', block: block as unknown as OutboundContentBlock })
-        }
+        applyTextDeltaEvent({
+          channel: payload.channel,
+          delta: payload.delta,
+          state,
+          params,
+          nextOrdinal,
+        })
       }
     }
 
     const settleWithReceipt = (receipt: RemoteReceiptV4, durationMs: number): void => {
       if (finalized) return
       this.emit('remote_receipt_v4', receipt)
-      if (receipt.usageMode === 'cumulative' || this.capabilities.billingMode === 'engine-reported') {
-        const finalRaw = rawUsageFromCounters(receipt.countersFinal)
-        this._threadCumulativeBaseline = {
-          rawInput: Math.max(
-            this._threadCumulativeBaseline.rawInput,
-            finalRaw.rawInput,
-            latestCumulativeRaw?.rawInput ?? 0,
-          ),
-          output: Math.max(
-            this._threadCumulativeBaseline.output,
-            finalRaw.output,
-            latestCumulativeRaw?.output ?? 0,
-          ),
-          cacheRead: Math.max(
-            this._threadCumulativeBaseline.cacheRead,
-            finalRaw.cacheRead,
-            latestCumulativeRaw?.cacheRead ?? 0,
-          ),
-          cacheCreation: Math.max(
-            this._threadCumulativeBaseline.cacheCreation,
-            finalRaw.cacheCreation,
-            latestCumulativeRaw?.cacheCreation ?? 0,
-          ),
-        }
-      }
-      const u = receipt.usage
-      const totalTokens = u.inputTokens + u.outputTokens + u.cacheReadTokens + u.cacheWriteTokens
-      const usageSnapshot: TurnTokenUsageSnapshot = {
-        inputTokens: u.inputTokens,
-        outputTokens: u.outputTokens,
-        cacheReadTokens: u.cacheReadTokens,
-        cacheCreationTokens: u.cacheWriteTokens,
-        totalTokens,
-      }
-      params.onEvent({ kind: 'usage', usage: usageSnapshot })
-
-      const isInterrupted = receipt.nativeStatus === 'interrupted' || userCancelled
-      const isError = receipt.status === 'error' || isInterrupted
-      const finalSwarmPhase: SwarmPhase = isInterrupted
-        ? 'interrupted'
-        : isError
-          ? 'error'
-          : 'completed'
-      commitTerminalSwarmBoard(finalSwarmPhase, { emitEvent: true, readDisk: true })
-
-      if (this.capabilities.billingMode === 'engine-reported' && params.requestId) {
-        this.emit(
-          'billing',
-          buildCodexBillingEvent(
-            {
-              is_error: isError,
-              ...(isInterrupted ? { billing_terminal_code: 'USER_CANCELLED' } : {}),
-              duration_ms: durationMs,
-              usage: {
-                input_tokens: receipt.usage.inputTokens,
-                output_tokens: receipt.usage.outputTokens,
-                cache_read_input_tokens: receipt.usage.cacheReadTokens,
-                cache_creation_input_tokens: receipt.usage.cacheWriteTokens,
-              },
-            },
-            params.requestId,
-            this._engineSessionId,
-            params.turnKey,
-            params.usageAttribution,
-          ),
-        )
-      }
-
-      params.sessionTotals.turns += 1
-
-      const effectiveErrorCode = terminalErrorCode ?? presentationErrorCode
-      const rawErrorText =
-        presentationErrorText ??
-        (effectiveErrorCode
-          ? `Remote turn ended with status ${receipt.nativeStatus} (${effectiveErrorCode})`
-          : `Remote turn ended with status ${receipt.nativeStatus}`)
-      const classified =
-        isError && !isInterrupted
-          ? classifyRunError([effectiveErrorCode, presentationErrorText].filter(Boolean).join('\n') || rawErrorText)
-          : { code: 'unknown' as const, message: '' }
-      const isAuthError =
-        isError &&
-        !isInterrupted &&
-        (classified.code === 'auth_error' ||
-          effectiveErrorCode === 'CC_AUTH_ERROR' ||
-          effectiveErrorCode === 'CC_ACCOUNT_VERIFICATION_REQUIRED')
-
-      if (creditGuard.isExhausted) {
-        params.onEvent({
-          kind: 'error',
-          error: CREDIT_EXHAUSTED_DETAIL,
-          errorCode: 'engine_error',
-        })
-      } else if (isInterrupted) {
-        params.onEvent({
-          kind: 'error',
-          error: 'Turn cancelled by user',
-          errorCode: 'user_cancelled',
-        })
-      } else if (isError) {
-        params.onEvent({
-          kind: 'error',
-          error: rawErrorText,
-          ...(isAuthError
-            ? { errorCode: 'auth_error' as const, errorClass: 'auth_error' as const }
-            : classified.code !== 'unknown'
-              ? { errorClass: classified.code }
-              : { errorCode: 'engine_error' as const }),
-        })
-      } else {
-        params.onEvent({
-          kind: 'final',
-          meta: {
-            cost: 0,
-            inputTokens: receipt.usage.inputTokens,
-            outputTokens: receipt.usage.outputTokens,
-            cacheReadTokens: receipt.usage.cacheReadTokens,
-            cacheCreationTokens: receipt.usage.cacheWriteTokens,
-            totalTokens,
-            totalCost: params.sessionTotals.totalCostUSD,
-            turn: params.sessionTotals.turns,
-            stopReason: 'end_turn',
-          },
-        })
-      }
-
-      finalizeWith({
-        usage: {
-          cost: 0,
-          inputTokens: receipt.usage.inputTokens,
-          outputTokens: receipt.usage.outputTokens,
-          cacheReadTokens: receipt.usage.cacheReadTokens,
-          cacheCreationTokens: receipt.usage.cacheWriteTokens,
-          totalTokens,
+      const turnSummary = settleTurnWithReceipt({
+        receipt,
+        durationMs,
+        userCancelled,
+        billingMode: this.capabilities.billingMode,
+        engineSessionId: this._engineSessionId,
+        currentThreadBaseline: this._threadCumulativeBaseline,
+        state,
+        params,
+        creditGuard,
+        commitSwarmBoard: (phase) =>
+          swarmBridge.commitTerminal(phase, { emitEvent: true, readDisk: true }),
+        emitBilling: (event) => {
+          this.emit('billing', event)
         },
-        assistantText: assistantBuf,
-        thinkingText: thinkingBuf,
-        assistantSegments: assistantSegments.map((s) => ({ ...s })),
-        thinkingSegments: thinkingSegments.map((s) => ({ ...s })),
-        tools: [...toolsById.values()].map((t) => structuredClone(t)),
-        runtimeEvents: runtimeEvents.map((e) => structuredClone(e)),
-        stopReason: isInterrupted ? 'aborted' : isError ? null : 'end_turn',
-        ...(isInterrupted ? { terminalReason: 'aborted_streaming' } : {}),
-        numTurns: 1,
-        isError,
-        ...(isError && !isInterrupted
-          ? {
-              errorKind: isAuthError ? ('auth' as const) : ('other' as const),
-              ...(classified.code !== 'unknown' ? { errorClass: classified.code } : {}),
-              errorDetail: rawErrorText,
-            }
-          : {}),
-        staleResumeId: false,
-        phantomSignals: { ...DEFAULT_PHANTOM_SIGNALS },
+        onThreadBaselineUpdate: (next) => {
+          this._threadCumulativeBaseline = next
+        },
       })
+      finalizeWith(turnSummary)
     }
 
     const activeHandle: NonNullable<RemoteEngineAdapter['_activeRun']> = {
       getPartialSnapshot,
-      getPendingTools: () => pendingToolCalls,
+      getPendingTools: () => state.pendingToolCalls,
       hasPendingPermissions: () => pendingPermissions.size > 0,
       resolvePermission: (requestId: string, response: Record<string, unknown>) => {
         const waiter = pendingPermissions.get(requestId)
@@ -1046,8 +368,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
           },
           {
             onNativeSession: (nativeId) => {
-              this.lastActivityAt = Date.now()
-              this.emit('activity')
+              touchActivity()
               if (!this._spawnEmitted) {
                 this._spawnEmitted = true
                 this.emit('spawn', { resumed: Boolean(this._initialResumeNativeId) })
@@ -1055,15 +376,14 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
               if (this._nativeId !== nativeId) {
                 this._nativeId = nativeId
               }
-              this.emit('session_id', remoteV4ResumeId(this.executionBackend.operationId, nativeId))
+              this.emit(
+                'session_id',
+                remoteV4ResumeId(this.executionBackend.operationId, nativeId),
+              )
             },
             onAdmittedBaseline: (countersBaseline) => {
-              // B04: Adopt the authoritative thread cumulative baseline returned by relay
-              // admission (`finance.bindNativeThread`) so a freshly-instantiated or migrated
-              // adapter resuming a long Codex thread never counts historical thread tokens
-              // toward this turn's budget guard.
               const admittedRaw = rawUsageFromCounters(countersBaseline)
-              turnStartBaseline = { ...admittedRaw }
+              state.turnStartBaseline = { ...admittedRaw }
               this._threadCumulativeBaseline = { ...admittedRaw }
             },
             onSubmitted: () => {
@@ -1071,8 +391,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
             },
             onSecurityEvent: handleSecurityEvent,
             onPermissionRequest: (request: PermissionRequest) => {
-              this.lastActivityAt = Date.now()
-              this.emit('activity')
+              touchActivity()
               if (finalized || userCancelled || interruptReason !== null) {
                 return Promise.reject(new Error('TURN_NOT_ACTIVE'))
               }
@@ -1082,39 +401,38 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
               })
             },
             onPresentationItem: (item) => {
-              this.lastActivityAt = Date.now()
-              this.emit('activity')
+              touchActivity()
               if (finalized) return
-              if (item.kind === 'status' && item.code === 'compacting') {
-                params.onEvent({ kind: 'turn_status', status: 'compacting' })
-              } else if (item.kind === 'compaction') {
-                const compaction: ContextCompaction = {
-                  engine: this.engineId,
-                  scope: 'native_context',
-                  strategy: item.code === 'checkpoint_reset' ? 'checkpoint_reset' : 'native_summary',
-                  ...(typeof item.text === 'string' && item.text.trim().length > 0
-                    ? { summaryPreview: item.text.trim().slice(0, 500) }
-                    : {}),
-                  ...(this._nativeId ? { sessionId: this._nativeId } : {}),
-                  ...(params.requestId ? { requestId: params.requestId } : {}),
-                }
-                params.onEvent({ kind: 'context_compacted', compaction })
-              } else if (item.kind === 'error') {
-                if (!presentationErrorCode && typeof item.code === 'string' && item.code.length > 0) {
-                  presentationErrorCode = item.code
-                }
-                if (!presentationErrorText && typeof item.text === 'string' && item.text.trim().length > 0) {
-                  presentationErrorText = item.text.trim().slice(0, 2_000)
-                }
-              }
+              applyPresentationItemEvent({
+                item,
+                engineName: this.engineId,
+                nativeId: this._nativeId,
+                requestId: params.requestId,
+                state,
+                onEvent: params.onEvent,
+              })
             },
-            onToolExecuted: ({ callId, clientToolName, result }) => {
-              this.lastActivityAt = Date.now()
-              this.emit('activity')
-              completeToolResult(callId, clientToolName, result.content, result.isError)
-              if (isRemoteSwarmToolName(clientToolName)) {
-                swarmWatcher?.kick()
-              }
+            onToolExecuted: ({
+              callId,
+              clientToolName,
+              result,
+              queueMs,
+              execMs,
+              terminationReason,
+            }) => {
+              touchActivity()
+              completeAdapterToolResult({
+                callId,
+                toolName: clientToolName,
+                content: result.content,
+                isError: result.isError,
+                meta: { queueMs, execMs, terminationReason },
+                state,
+                finalized,
+                nextOrdinal,
+                onEvent: params.onEvent,
+              })
+              swarmBridge.kickIfSwarmTool(clientToolName)
             },
           },
         )
@@ -1150,7 +468,8 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         resolveSubmitted()
         settleWithReceipt(outcome.receipt, Math.max(0, Date.now() - startedAtMs))
       } catch (err) {
-        const error = err instanceof Error ? err : new Error('REMOTE_TURN_FAILED')
+        const error =
+          this.lane.fenceError ?? (err instanceof Error ? err : new Error('REMOTE_TURN_FAILED'))
         if (this._shuttingDown) {
           if (!finalized) {
             this.emit('exit', { code: 0, signal: 'SIGTERM', crashed: false })
@@ -1184,7 +503,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         return finalized
       },
       get pendingToolCalls() {
-        return pendingToolCalls
+        return state.pendingToolCalls
       },
     }
   }
@@ -1196,7 +515,9 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
 
   beginPlannedShutdown(): void {
     this._shuttingDown = true
-    void this.lane.stopLane().catch(() => {})
+    void this.lane.stopLane().catch((err) => {
+      void err
+    })
   }
 
   async shutdown(): Promise<void> {
@@ -1204,8 +525,32 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     await this.lane.stopLane()
   }
 
+  async detachSupersededGeneration(nextBackend: RemoteExecutionBackend): Promise<void> {
+    const prev = this._shuttingDown
+    this._shuttingDown = true
+    try {
+      await this.lane.detachSupersededGeneration(nextBackend)
+    } catch (err) {
+      this._shuttingDown = prev
+      throw err
+    }
+  }
+
+  async detachForSameBackendReplacement(nextBackend: RemoteExecutionBackend): Promise<void> {
+    const prev = this._shuttingDown
+    this._shuttingDown = true
+    try {
+      await this.lane.detachForSameBackendReplacement(nextBackend)
+    } catch (err) {
+      this._shuttingDown = prev
+      throw err
+    }
+  }
+
   async waitForOutputDrain(): Promise<void> {
-    await this._activeRun?.drainPromise.catch(() => {})
+    await this._activeRun?.drainPromise.catch((err) => {
+      void err
+    })
   }
 
   get nativeSessionId(): string | null {
@@ -1269,7 +614,10 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   }
 
   setModel(model: string | undefined): void {
-    remotePoolNeed(model === this.lane.binding.canonicalModel, 'REMOTE_ROUTE_CHANGED_REOPEN_SESSION')
+    remotePoolNeed(
+      model === this.lane.binding.canonicalModel,
+      'REMOTE_ROUTE_CHANGED_REOPEN_SESSION',
+    )
     this._model = model
   }
 
@@ -1342,7 +690,12 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   }
 
   sendPermissionResponse(requestId: string, response: unknown): boolean {
-    if (!this._activeRun || !response || typeof response !== 'object' || Array.isArray(response)) {
+    if (
+      !this._activeRun ||
+      !response ||
+      typeof response !== 'object' ||
+      Array.isArray(response)
+    ) {
       return false
     }
     const behavior = (response as { behavior?: unknown }).behavior

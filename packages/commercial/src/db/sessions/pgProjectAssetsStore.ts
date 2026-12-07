@@ -92,6 +92,12 @@ const DELETE_PROJECT_ASSET_SQL = `UPDATE project_assets
        updated_at = GREATEST(updated_at + 1, ${CLOCK_MS_SQL})
  WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`;
 
+const DELETE_OUTPUT_ASSET_VERSIONS_SQL = `UPDATE project_assets
+   SET deleted_at = ${CLOCK_MS_SQL},
+       updated_at = GREATEST(updated_at + 1, ${CLOCK_MS_SQL})
+ WHERE user_id = $1 AND deleted_at IS NULL AND source = 'output'
+   AND project_id IS NOT DISTINCT FROM $2 AND container_path = $3`;
+
 type PgProjectAssetRow = {
   id: string;
   project_id: string | null;
@@ -272,22 +278,39 @@ async function pgResolveAssetProjectId(
   return { ok: true, projectId };
 }
 
-function buildListProjectAssetsSql(versionGroupSql: string): string {
+function buildListProjectAssetsSql(
+  versionGroupSql: string,
+  opts: { hasProjectFilter: boolean; hasSourceFilter: boolean },
+): string {
+  const whereParts = ["user_id = $1", "deleted_at IS NULL"];
+  let nextParam = 2;
+  if (opts.hasProjectFilter) {
+    whereParts.push(`project_id IS NOT DISTINCT FROM $${nextParam}`);
+    nextParam += 1;
+  }
+  if (opts.hasSourceFilter) {
+    whereParts.push(`source = $${nextParam}`);
+    nextParam += 1;
+  }
+  const limitParam = nextParam;
+  const partitionBy = opts.hasProjectFilter
+    ? versionGroupSql
+    : `project_id, ${versionGroupSql}`;
   return `SELECT id, project_id, source, session_id, name, url, container_path, mime,
           size_bytes::text AS size_bytes, digest, excerpt, pinned,
           created_at::text AS created_at, updated_at::text AS updated_at,
           version_count::text AS version_count
      FROM (
        SELECT *,
-              ROW_NUMBER() OVER (PARTITION BY ${versionGroupSql}
+              ROW_NUMBER() OVER (PARTITION BY ${partitionBy}
                                  ORDER BY created_at DESC, id DESC) AS version_rank,
-              COUNT(*) OVER (PARTITION BY ${versionGroupSql}) AS version_count
+              COUNT(*) OVER (PARTITION BY ${partitionBy}) AS version_count
          FROM project_assets
-        WHERE user_id = $1 AND deleted_at IS NULL AND project_id IS NOT DISTINCT FROM $2
+        WHERE ${whereParts.join(" AND ")}
      ) AS versioned
     WHERE version_rank = 1
-    ORDER BY created_at DESC
-    LIMIT $3`;
+    ORDER BY created_at DESC, id DESC
+    LIMIT $${limitParam}`;
 }
 
 function buildSearchProjectAssetsSql(versionGroupSql: string, hasSource: boolean): string {
@@ -363,20 +386,25 @@ async function listProjectAssetsImpl(
   pool: Pool,
   deps: PgSessionsDeps,
   userId: string,
-  opts: ListProjectAssetsOpts,
+  opts: ListProjectAssetsOpts = {},
 ): Promise<ProjectAsset[]> {
   const limit =
     typeof opts.limit === "number" && Number.isFinite(opts.limit) && opts.limit > 0
       ? Math.min(deps.storage.PROJECT_ASSET_LIST_LIMIT_MAX, Math.floor(opts.limit))
       : deps.storage.PROJECT_ASSET_LIST_LIMIT_DEFAULT;
+  const hasProjectFilter = opts.projectId !== undefined;
+  const hasSourceFilter = opts.source === "upload" || opts.source === "output";
+  const params: unknown[] = [userId];
+  if (hasProjectFilter) params.push(opts.projectId);
+  if (hasSourceFilter) params.push(opts.source);
+  params.push(limit);
   // 产出物按源路径折叠成一条(最新版本)并带版本数;与 SQLite 同一分组键。
-  const sql = buildListProjectAssetsSql(deps.storage.PROJECT_ASSET_VERSION_GROUP_SQL);
+  const sql = buildListProjectAssetsSql(deps.storage.PROJECT_ASSET_VERSION_GROUP_SQL, {
+    hasProjectFilter,
+    hasSourceFilter,
+  });
   const rows = (
-    await pool.query<PgProjectAssetRow & { version_count: string }>(sql, [
-      userId,
-      opts.projectId,
-      limit,
-    ])
+    await pool.query<PgProjectAssetRow & { version_count: string }>(sql, params)
   ).rows;
   return rows.map((r) => deps.storage.withVersionCount(mapPgProjectAssetRow(r), Number(r.version_count)));
 }
@@ -602,14 +630,34 @@ async function updateProjectAssetImpl(
   );
 }
 
+async function runDeleteProjectAssetTx(
+  client: PoolClient,
+  userId: string,
+  assetId: string,
+): Promise<ProjectAssetDeleteResult> {
+  // 软删只标 deleted_at,绝不 unlink 磁盘文件。
+  const existing = await readPgProjectAsset(client, userId, assetId);
+  if (!existing) return { ok: false, error: "not_found" };
+  // 与 buildListProjectAssetsSql 的折叠口径一致：删除带源路径的会话产出物时，
+  // 同一事务内软删同 (user_id, project_id, container_path) 下所有未删版本，防止旧版本复活。
+  if (existing.source === "output" && existing.containerPath) {
+    const res = await client.query(DELETE_OUTPUT_ASSET_VERSIONS_SQL, [
+      userId,
+      existing.projectId,
+      existing.containerPath,
+    ]);
+    return (res.rowCount ?? 0) === 0 ? { ok: false, error: "not_found" } : { ok: true };
+  }
+  const res = await client.query(DELETE_PROJECT_ASSET_SQL, [assetId, userId]);
+  return (res.rowCount ?? 0) === 0 ? { ok: false, error: "not_found" } : { ok: true };
+}
+
 async function deleteProjectAssetImpl(
   pool: Pool,
   userId: string,
   assetId: string,
 ): Promise<ProjectAssetDeleteResult> {
-  // 软删只标 deleted_at,绝不 unlink 磁盘文件。
-  const res = await pool.query(DELETE_PROJECT_ASSET_SQL, [assetId, userId]);
-  return (res.rowCount ?? 0) === 0 ? { ok: false, error: "not_found" } : { ok: true };
+  return withTx(pool, (client) => runDeleteProjectAssetTx(client, userId, assetId));
 }
 
 async function listPinnedProjectAssetsForSessionImpl(
@@ -652,7 +700,7 @@ export function createPgProjectAssetsStore(ctx: PgSessionsCtx) {
   return {
     listPinnedProjectAssetsForChatProject: (userId: string, chatProjectId: string | null) =>
       listPinnedProjectAssetsForChatProjectImpl(pool, deps, userId, chatProjectId),
-    listProjectAssets: (userId: string, opts: ListProjectAssetsOpts) =>
+    listProjectAssets: (userId: string, opts?: ListProjectAssetsOpts) =>
       listProjectAssetsImpl(pool, deps, userId, opts),
     listProjectAssetVersions: (userId: string, assetId: string) =>
       listProjectAssetVersionsImpl(pool, deps, userId, assetId),

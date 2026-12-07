@@ -13,7 +13,7 @@ import {
 } from "../../lib/productCapabilities";
 import { TASKBOARD_ENABLED } from "../../lib/taskboardFeature";
 import { cn } from "../../lib/utils";
-import { AtelierIcon } from "../ui/AtelierIcons";
+import { SolarIcon } from "../ui/SolarIcons";
 import { Badge, Button } from "../ui";
 import {
   GUIDE_BASICS_STORAGE_KEY,
@@ -190,7 +190,7 @@ export function PracticalGuideView({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="oc-icon-badge oc-icon-badge-accent size-8 rounded-lg">
-                    <AtelierIcon name={item.icon} size={16} />
+                    <SolarIcon name={item.icon} size={16} />
                   </span>
                   <span className="font-mono text-caption tabular-nums text-faint">
                     0{idx + 1}
@@ -361,7 +361,7 @@ export function PracticalGuideView({
                           onChange={(event) =>
                             handlePromptChange(scenario.id, event.target.value)
                           }
-                          className="w-full resize-y rounded-lg border border-border-control bg-surface px-3 py-2 text-base leading-relaxed text-fg outline-none placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-body"
+                          className="oc-field-control w-full resize-y rounded-lg border border-border-control/30 px-3 py-2 text-base leading-relaxed text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-body"
                         />
                       </div>
 

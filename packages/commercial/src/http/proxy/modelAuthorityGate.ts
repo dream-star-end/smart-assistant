@@ -59,6 +59,7 @@ import {
   UnknownCapabilitySchemaError,
   type ModelCatalogSnapshot,
   type ModelExecutionDescriptor,
+  type UserModelScope,
 } from "../../billing/modelCatalog.js";
 import type { UserModelAuthz, UserModelAuthzLoader } from "../../auth/userModelAuthz.js";
 import { rootLogger, type Logger } from "../../logging/logger.js";
@@ -270,6 +271,202 @@ export interface ModelAuthorityDecision {
  */
 export interface CatalogSource {
   assertFresh(): Promise<ModelCatalogSnapshot>;
+  /** Optional synchronous rebuild for same-epoch remote-recovery convergence (OCV5-961). */
+  rebuild?(): Promise<ModelCatalogSnapshot>;
+}
+
+const MAX_SAME_EPOCH_RECOVERY_SNAPSHOTS = 8;
+
+function descriptorsEqual(
+  a: ModelExecutionDescriptor | null,
+  b: ModelExecutionDescriptor | null,
+): boolean {
+  if (!a || !b) return false;
+  return (
+    a.canonicalModel === b.canonicalModel &&
+    a.engine === b.engine &&
+    a.providerId === b.providerId &&
+    a.upstreamModelId === b.upstreamModelId &&
+    a.contextWindow === b.contextWindow &&
+    a.capabilitySchemaVersion === b.capabilitySchemaVersion &&
+    a.defaultEffort === b.defaultEffort &&
+    a.placement === b.placement &&
+    JSON.stringify(a.capabilityProfile) === JSON.stringify(b.capabilityProfile)
+  );
+}
+
+/**
+ * OCV5-961: Verifies whether transitioning `prev -> next` within the SAME `securityEpoch`
+ * is strictly a pure `remote_pool` availability recovery (zero model removals, zero field
+ * mutations on existing active models, zero pricing/visibility/alias changes, only new
+ * `placement === 'remote_pool'` entries becoming active).
+ */
+export function isPureRemotePoolRecoveryTransition(
+  prev: ModelCatalogSnapshot,
+  next: ModelCatalogSnapshot,
+): boolean {
+  if (prev.securityEpoch !== next.securityEpoch) return false;
+  if (prev.executionRevision === next.executionRevision) return false;
+  if (prev.billingRevision !== next.billingRevision) return false;
+
+  const prevActive = new Set(prev.activeModelIds());
+  const nextActive = new Set(next.activeModelIds());
+
+  for (const modelId of prevActive) {
+    if (!nextActive.has(modelId)) return false;
+    let prevDesc: ModelExecutionDescriptor | null;
+    let nextDesc: ModelExecutionDescriptor | null;
+    try {
+      prevDesc = prev.resolve(modelId);
+      nextDesc = next.resolve(modelId);
+    } catch {
+      return false;
+    }
+    if (!descriptorsEqual(prevDesc, nextDesc)) return false;
+    const prevPricing = prev.pricing.get(modelId);
+    const nextPricing = next.pricing.get(modelId);
+    if (
+      prevPricing?.visibility !== nextPricing?.visibility ||
+      prevPricing?.minPlanCode !== nextPricing?.minPlanCode ||
+      prevPricing?.minPlanTier !== nextPricing?.minPlanTier
+    ) {
+      return false;
+    }
+  }
+
+  let addedRemoteCount = 0;
+  for (const modelId of nextActive) {
+    if (prevActive.has(modelId)) continue;
+    const nextEntry = next.entries.find((e) => e.modelId === modelId && e.state === "active");
+    if (!nextEntry || nextEntry.placement !== "remote_pool") {
+      return false;
+    }
+    addedRemoteCount += 1;
+  }
+  if (addedRemoteCount === 0) return false;
+
+  for (const [alias] of prev.aliases) {
+    const prevTarget = prev.aliasToCanonical(alias);
+    if (prevActive.has(prevTarget) && next.aliasToCanonical(alias) !== prevTarget) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Tracks bounded same-epoch pure remote-pool recovery predecessor snapshots so in-flight
+ * turns on unaffected models (e.g. `deepseek-v4-flash`) are not evicted with 409 when
+ * unrelated `*-remote` models auto-recover. Immediately clears on any epoch advance or
+ * non-recovery catalog change (fail-closed).
+ */
+export class SameEpochRecoveryHistory {
+  private epoch: bigint | null = null;
+  private latest: ModelCatalogSnapshot | null = null;
+  private predecessors: ModelCatalogSnapshot[] = [];
+
+  observe(next: ModelCatalogSnapshot | null): void {
+    if (!next) return;
+    if (this.epoch === null || this.epoch !== next.securityEpoch) {
+      this.epoch = next.securityEpoch;
+      this.latest = next;
+      this.predecessors = [];
+      return;
+    }
+    const prev = this.latest;
+    if (prev === null || prev.executionRevision === next.executionRevision) {
+      this.latest = next;
+      return;
+    }
+    if (isPureRemotePoolRecoveryTransition(prev, next)) {
+      if (!this.predecessors.some((p) => p.executionRevision === prev.executionRevision)) {
+        this.predecessors.push(prev);
+        if (this.predecessors.length > MAX_SAME_EPOCH_RECOVERY_SNAPSHOTS) {
+          this.predecessors.shift();
+        }
+      }
+      this.latest = next;
+      return;
+    }
+    this.latest = next;
+    this.predecessors = [];
+  }
+
+  snapshotsForEpoch(epoch: bigint): readonly ModelCatalogSnapshot[] {
+    return this.epoch === epoch ? this.predecessors : [];
+  }
+}
+
+const recoveryHistoryByCatalog = new WeakMap<CatalogSource, SameEpochRecoveryHistory>();
+
+export function getOrCreateRecoveryHistory(catalog: CatalogSource): SameEpochRecoveryHistory {
+  let history = recoveryHistoryByCatalog.get(catalog);
+  if (!history) {
+    history = new SameEpochRecoveryHistory();
+    recoveryHistoryByCatalog.set(catalog, history);
+  }
+  return history;
+}
+
+function safeResolveSnapshotDescriptor(
+  snapshot: ModelCatalogSnapshot,
+  modelId: string,
+): ModelExecutionDescriptor | null {
+  try {
+    return snapshot.resolve(modelId);
+  } catch (err) {
+    if (err instanceof UnknownCapabilitySchemaError) return null;
+    throw err;
+  }
+}
+
+function matchesSameEpochRecoveryExecution(
+  predecessors: readonly ModelCatalogSnapshot[],
+  current: ModelCatalogSnapshot,
+  executionRevision: string,
+  canonicalModel: string,
+  authorityCanonicalModel: string,
+): boolean {
+  const currentDesc = safeResolveSnapshotDescriptor(current, canonicalModel);
+  const currentAuthDesc =
+    authorityCanonicalModel === canonicalModel
+      ? currentDesc
+      : safeResolveSnapshotDescriptor(current, authorityCanonicalModel);
+  for (const prior of predecessors) {
+    if (prior.securityEpoch !== current.securityEpoch) continue;
+    if (prior.executionRevision !== executionRevision) continue;
+    if (!descriptorsEqual(safeResolveSnapshotDescriptor(prior, canonicalModel), currentDesc)) {
+      continue;
+    }
+    if (
+      authorityCanonicalModel !== canonicalModel &&
+      !descriptorsEqual(safeResolveSnapshotDescriptor(prior, authorityCanonicalModel), currentAuthDesc)
+    ) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function matchesSameEpochRecoveryProjection(
+  predecessors: readonly ModelCatalogSnapshot[],
+  current: ModelCatalogSnapshot,
+  scope: UserModelScope,
+  claimedProjectionRevision: string,
+  canonicalModel: string,
+): boolean {
+  const currentDesc = safeResolveSnapshotDescriptor(current, canonicalModel);
+  for (const prior of predecessors) {
+    if (prior.securityEpoch !== current.securityEpoch) continue;
+    if (prior.projectionRevisionFor(scope) !== claimedProjectionRevision) continue;
+    if (!descriptorsEqual(safeResolveSnapshotDescriptor(prior, canonicalModel), currentDesc)) {
+      continue;
+    }
+    if (!prior.canUseModel(scope, canonicalModel)) continue;
+    return true;
+  }
+  return false;
 }
 
 export interface EnforceArgs {
@@ -401,6 +598,8 @@ async function enforceForChannel(args: EnforceArgs, channel: 'anthropic' | 'remo
       `catalog fence failed: ${(err as Error)?.message ?? String(err)}`,
     );
   }
+  const recoveryHistory = getOrCreateRecoveryHistory(args.catalog);
+  recoveryHistory.observe(snapshot);
 
   // ② 可路由性(active + 有价 + capability schema 可理解)
   let canonicalModel = snapshot.aliasToCanonical(args.model);
@@ -450,17 +649,55 @@ async function enforceForChannel(args: EnforceArgs, channel: 'anthropic' | 'remo
   const localRaw = readHeader(args.headers, LOCAL_CATALOG_HEADER);
 
   if (authorityRaw || leaseRaw) {
-    const decision = verifyBridgeAuthority({
-      authorityRaw,
-      leaseRaw,
-      keyring: args.keyring,
-      now,
-      uid: args.uid,
-      containerId: args.containerId,
-      canonicalModel,
-      descriptor,
-      snapshot,
-    });
+    let decision: Omit<ModelAuthorityDecision, "deniedModelIds">;
+    try {
+      decision = verifyBridgeAuthority({
+        authorityRaw,
+        leaseRaw,
+        keyring: args.keyring,
+        now,
+        uid: args.uid,
+        containerId: args.containerId,
+        canonicalModel,
+        descriptor,
+        snapshot,
+        recoveryPredecessors: recoveryHistory.snapshotsForEpoch(snapshot.securityEpoch),
+        logger: args.logger,
+      });
+    } catch (err) {
+      // OCV5-961: If master already rebuilt after a same-epoch pure remote-pool recovery
+      // before egress processed `model_catalog_changed`, do one synchronous rebuild and retry.
+      if (
+        err instanceof ModelGateReject &&
+        err.kind === "config_changed" &&
+        err.detail.startsWith("execution revision drift:") &&
+        typeof args.catalog.rebuild === "function"
+      ) {
+        const rebuilt = await args.catalog.rebuild();
+        recoveryHistory.observe(rebuilt);
+        const refreshedDesc = rebuilt.resolve(canonicalModel);
+        if (!refreshedDesc) {
+          throw new ModelGateReject("not_available", `model '${canonicalModel}' not routable`);
+        }
+        snapshot = rebuilt;
+        descriptor = refreshedDesc;
+        decision = verifyBridgeAuthority({
+          authorityRaw,
+          leaseRaw,
+          keyring: args.keyring,
+          now,
+          uid: args.uid,
+          containerId: args.containerId,
+          canonicalModel,
+          descriptor,
+          snapshot,
+          recoveryPredecessors: recoveryHistory.snapshotsForEpoch(snapshot.securityEpoch),
+          logger: args.logger,
+        });
+      } else {
+        throw err;
+      }
+    }
     const authz = await loadAndAssertFencedAuthz(args, snapshot, canonicalModel);
     return {
       ...decision,
@@ -481,6 +718,8 @@ async function enforceForChannel(args: EnforceArgs, channel: 'anthropic' | 'remo
       uid: args.uid,
       claimed: token.projectionRevision,
       authz,
+      canonicalModel,
+      recoveryPredecessors: recoveryHistory.snapshotsForEpoch(snapshot.securityEpoch),
       logger: args.logger ?? rootLogger.child({ subsys: "modelAuthorityGate" }),
     });
     return {
@@ -556,17 +795,38 @@ async function recomputeProjectionRevision(a: {
   uid: bigint;
   claimed: string;
   authz: UserModelAuthz;
+  canonicalModel: string;
+  recoveryPredecessors: readonly ModelCatalogSnapshot[];
   logger: Logger;
 }): Promise<string> {
-  const computed = a.snapshot.projectionRevisionFor({
+  const scope: UserModelScope = {
     uid: a.uid.toString(),
     role: a.authz.role,
     grantedModelIds: a.authz.grantedModelIds,
     deniedModelIds: a.authz.deniedModelIds,
     userPlanTier: a.authz.userPlanTier ?? null,
     orgPlanCode: a.authz.orgPlanCode ?? null,
-  });
+  };
+  const computed = a.snapshot.projectionRevisionFor(scope);
   if (computed !== a.claimed) {
+    if (
+      matchesSameEpochRecoveryProjection(
+        a.recoveryPredecessors,
+        a.snapshot,
+        scope,
+        a.claimed,
+        a.canonicalModel,
+      )
+    ) {
+      a.logger.debug("local_catalog_same_epoch_remote_recovery_tolerated", {
+        uid: a.uid.toString(),
+        model: a.canonicalModel,
+        claimed: a.claimed.slice(0, 12),
+        computed: computed.slice(0, 12),
+        securityEpoch: a.snapshot.securityEpoch.toString(),
+      });
+      return computed;
+    }
     a.logger.warn("local_catalog_projection_revision_mismatch", {
       uid: a.uid.toString(),
       claimed: a.claimed.slice(0, 12),
@@ -591,6 +851,8 @@ function verifyBridgeAuthority(a: {
   canonicalModel: string;
   descriptor: ModelExecutionDescriptor;
   snapshot: ModelCatalogSnapshot;
+  recoveryPredecessors?: readonly ModelCatalogSnapshot[];
+  logger?: Logger;
 }): Omit<ModelAuthorityDecision, "deniedModelIds"> {
   if (!a.keyring || a.keyring.size === 0) {
     throw new ModelGateReject("authority_invalid", "no authority keyring configured");
@@ -653,13 +915,31 @@ function verifyBridgeAuthority(a: {
 
   // executionRevision 只在完整 envelope 里有。相等 epoch 下它必然相等(execution 字段变更
   // 一定 bump epoch,0143 trigger 保证)—— 不等 = 签发方与本进程有一方快照陈旧(R4-m6:
-  // "master 新 / egress 旧" 必须拒),按配置漂移处理。
+  // "master 新 / egress 旧" 必须拒),按配置漂移处理;唯一例外是 OCV5-961 同 epoch 下的
+  // 纯远端池自动恢复(不改变任何已有 active 模型的执行语义,仅恢复无关 `*-remote` 模型)。
   if (authority && authority.executionRevision !== a.snapshot.executionRevision) {
-    throw new ModelGateReject(
-      "config_changed",
-      `execution revision drift: authority=${authority.executionRevision.slice(0, 12)} ` +
-        `snapshot=${a.snapshot.executionRevision.slice(0, 12)}`,
+    const tolerated = matchesSameEpochRecoveryExecution(
+      a.recoveryPredecessors ?? [],
+      a.snapshot,
+      authority.executionRevision,
+      a.canonicalModel,
+      authority.canonicalModel,
     );
+    if (tolerated) {
+      a.logger?.debug("bridge_authority_same_epoch_remote_recovery_tolerated", {
+        model: a.canonicalModel,
+        authorityCanonicalModel: authority.canonicalModel,
+        authorityRevision: authority.executionRevision.slice(0, 12),
+        snapshotRevision: a.snapshot.executionRevision.slice(0, 12),
+        securityEpoch: a.snapshot.securityEpoch.toString(),
+      });
+    } else {
+      throw new ModelGateReject(
+        "config_changed",
+        `execution revision drift: authority=${authority.executionRevision.slice(0, 12)} ` +
+          `snapshot=${a.snapshot.executionRevision.slice(0, 12)}`,
+      );
+    }
   }
 
   return {

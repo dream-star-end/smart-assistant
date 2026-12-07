@@ -1,12 +1,13 @@
 /* 管理中心「插件」分区的组成部分 —— 从 ConnectorsTab.tsx 原样拆出（OCV5-379），行为不变。 */
-import { ArrowUpCircle, Check, Pencil, Store, Trash2, X } from 'lucide-react'
+import { ArrowUpCircle, Check, Pencil, RefreshCw, Store, Trash2, X } from 'lucide-react'
 import { type ReactNode, useRef, useState } from 'react'
 import {
-  type ConnectorConnection,
   type DeclarativeManagementConnector,
+  connectionHasTokenWarning,
   connectorErrorText,
   connectorNeedsRelink,
   isPublicAuthMode,
+  resolveConnectionTokenStatus,
 } from '../../../lib/connectors'
 import {
   Alert,
@@ -17,6 +18,7 @@ import {
   ListGroup,
   ListRow,
   MetaLine,
+  Spinner,
   StatusDot,
   type StatusTone,
   TimeAgo,
@@ -50,6 +52,8 @@ export function ProviderCard({
   onUnbind,
   onRename,
   onRelink,
+  onProbe,
+  probingConnectionId,
 }: {
   slug: string
   label: string
@@ -67,8 +71,10 @@ export function ProviderCard({
   onUpdate?: () => Promise<void>
   onUninstallMarket?: () => Promise<void>
   onUnbind: (conn: UnifiedConnection) => Promise<void>
-  onRename: (conn: ConnectorConnection, displayName: string) => void
+  onRename: (conn: UnifiedConnection, displayName: string) => void
   onRelink: (conn: UnifiedConnection) => void
+  onProbe?: (conn: UnifiedConnection) => Promise<void>
+  probingConnectionId?: string | null
 }) {
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const runAction = async (key: string, action: () => Promise<void>) => {
@@ -81,6 +87,9 @@ export function ProviderCard({
     }
   }
   const broken = connections.filter((c) => c.status === 'error').length
+  const tokenWarnings = connections.filter(
+    (c) => c.status !== 'error' && connectionHasTokenWarning(c),
+  ).length
   // 公开接口插件（OCV5-402）：没有账号的概念，一条连接 = 已启用，不能再「添加账号」。
   const isPublic = isPublicAuthMode(management?.contract?.authMode)
   const orphanInstall = management?.installation === 'orphan'
@@ -99,7 +108,9 @@ export function ProviderCard({
       : connections.length > 0
         ? broken > 0
           ? { tone: 'warning', text: `${broken} 个账号需重新绑定` }
-          : { tone: 'success', text: isPublic ? '已启用' : `已绑定 ${connections.length} 个账号` }
+          : tokenWarnings > 0
+            ? { tone: 'warning', text: `${tokenWarnings} 个账号凭据即将过期或已过期` }
+            : { tone: 'success', text: isPublic ? '已启用' : `已绑定 ${connections.length} 个账号` }
         : null
   const canUpdate = Boolean(management?.updateAvailable && onUpdate)
   const canUninstall = management?.installation === 'marketplace' && onUninstallMarket != null
@@ -116,7 +127,7 @@ export function ProviderCard({
           !canBind ? (
             orphanInstall && onOpenMarketplace ? (
               <Button variant="secondary" size="sm" onClick={onOpenMarketplace}>
-                <Store size={14} strokeWidth={1.75} aria-hidden="true" /> 去市场安装
+                <Store size={14} strokeWidth={1.75} aria-hidden="true" /> 在商店安装
               </Button>
             ) : undefined
           ) : isPublic && connections.length > 0 ? undefined : (
@@ -169,7 +180,7 @@ export function ProviderCard({
       ) : (
         !canBind &&
         !orphanInstall && (
-          <ConnectorNote tone="neutral">暂不可绑定，市场恢复后即可添加账号。</ConnectorNote>
+          <ConnectorNote tone="neutral">暂不可绑定，插件服务恢复后即可添加账号。</ConnectorNote>
         )
       )}
 
@@ -185,10 +196,12 @@ export function ProviderCard({
             <ConnectionRow
               key={c.id}
               conn={c}
-              canRename={c.system === 'v1'}
+              canRename={c.id !== 'github'}
               onUnbind={onUnbind}
               onRename={onRename}
               onRelink={() => onRelink(c)}
+              onProbe={c.system === 'declarative' && onProbe ? () => onProbe(c) : undefined}
+              probing={probingConnectionId === c.id}
             />
           ))}
         </ListGroup>
@@ -197,7 +210,7 @@ export function ProviderCard({
   )
 }
 
-// ── 已绑连接行（备注名行内编辑 / 状态 / RELINK 引导 / 解绑） ──────────────────
+// ── 已绑连接行（备注名行内编辑 / 真实健康态 / Token 过期警示 / 测试连接 / 解绑） ──
 
 export function ConnectionRow({
   conn,
@@ -205,19 +218,46 @@ export function ConnectionRow({
   onUnbind,
   onRename,
   onRelink,
+  onProbe,
+  probing = false,
 }: {
   conn: UnifiedConnection
-  /** 是否支持改名（声明式后端无 rename → 传 false 隐藏铅笔与行内编辑）。 */
+  /** 是否支持改名（v1 非 github 与声明式连接均支持改名）。 */
   canRename?: boolean
   onUnbind: (conn: UnifiedConnection) => Promise<void>
-  onRename: (conn: ConnectorConnection, displayName: string) => void
+  onRename: (conn: UnifiedConnection, displayName: string) => void
   onRelink: () => void
+  onProbe?: () => Promise<void>
+  probing?: boolean
 }) {
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState(conn.displayName)
   const [unbinding, setUnbinding] = useState(false)
   const needsRelink = connectorNeedsRelink(conn)
   const hasError = conn.status === 'error'
+  const tokenStatus = resolveConnectionTokenStatus(conn)
+  const tokenExpired = !hasError && tokenStatus === 'expired'
+  const tokenExpiringSoon = !hasError && tokenStatus === 'expiring_soon'
+  const showRelinkAction =
+    needsRelink ||
+    (hasError && conn.lastErrorCode === 'UPSTREAM_AUTH_FAILED') ||
+    tokenExpired
+  const statusTone: StatusTone = hasError
+    ? needsRelink
+      ? 'warning'
+      : 'danger'
+    : tokenExpired || tokenExpiringSoon
+      ? 'warning'
+      : 'success'
+  const statusLabel = hasError
+    ? needsRelink
+      ? '需要重新绑定'
+      : '连接异常'
+    : tokenExpired
+      ? '凭据已过期'
+      : tokenExpiringSoon
+        ? '凭据即将过期'
+        : '正常'
   /** 「取消」按钮在 mousedown 阶段置真：blur 先于 click，否则失焦提交会把取消变成保存。 */
   const cancelingRef = useRef(false)
   /** 从「⋯」进入改名：菜单关闭时不把焦点还给 ⋯（否则刚出现的输入框立刻失焦提交）。 */
@@ -280,15 +320,20 @@ export function ConnectionRow({
             {conn.displayName || conn.accountHint || '未命名连接'}
           </div>
         )}
-        {/* 状态 = 圆点 + 词（与账号提示、绑定时间同一行元信息，· 分隔）。
+        {/* 状态 = 圆点 + 词（与账号提示、校验/绑定时间同一行元信息，· 分隔）。
             标题已在 displayName 为空时回落显示 accountHint；这里不再重复（manage 审计 M-18）。 */}
         <MetaLine className="mt-0.5">
           <span className="inline-flex items-center gap-1.5 text-muted">
-            <StatusDot tone={!hasError ? 'success' : needsRelink ? 'warning' : 'danger'} />
-            {!hasError ? '正常' : needsRelink ? '需要重新绑定' : '连接异常'}
+            <StatusDot tone={statusTone} />
+            {statusLabel}
           </span>
           {conn.displayName && conn.accountHint && (
             <span className="min-w-0 truncate">{conn.accountHint}</span>
+          )}
+          {conn.lastVerifiedAt && (
+            <span>
+              检测于 <TimeAgo value={conn.lastVerifiedAt} format="short" tooltip={false} />
+            </span>
           )}
           {conn.createdAt && (
             <span>
@@ -300,42 +345,70 @@ export function ConnectionRow({
         {hasError && !needsRelink && (
           <p className="mt-0.5 text-meta text-danger">{connectorErrorText(conn.lastErrorCode)}</p>
         )}
+        {tokenExpired && (
+          <p className="mt-0.5 text-meta text-warning">
+            访问令牌已过期，请点击「测试连接」尝试续期或重新绑定。
+          </p>
+        )}
+        {tokenExpiringSoon && (
+          <p className="mt-0.5 text-meta text-warning">
+            访问令牌即将过期，建议测试连接或提前重新授权。
+          </p>
+        )}
         {/* 修复动作只在需要时出现，安静的文字按钮，与名称左缘对齐。 */}
-        {needsRelink && (
+        {showRelinkAction && (
           <Button variant="ghost" size="sm" className="-ml-3 mt-1 text-fg" onClick={onRelink}>
             重新绑定
           </Button>
         )}
       </div>
       {!editing && (
-        <OverflowMenu
-          label={`账号「${conn.displayName || conn.accountHint || '未命名连接'}」的更多操作`}
-          disabled={unbinding}
-          busy={unbinding}
-          preventCloseFocus={keepFocusRef}
-        >
-          {canRename && (
+        <div className="flex shrink-0 items-center gap-1">
+          {onProbe && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={probing || unbinding}
+              onClick={() => void onProbe()}
+              aria-label={`测试连接「${conn.displayName || conn.accountHint || '未命名连接'}」`}
+            >
+              {probing ? (
+                <Spinner size={13} />
+              ) : (
+                <RefreshCw size={13} strokeWidth={1.75} aria-hidden="true" />
+              )}
+              <span>{probing ? '检测中…' : '测试连接'}</span>
+            </Button>
+          )}
+          <OverflowMenu
+            label={`账号「${conn.displayName || conn.accountHint || '未命名连接'}」的更多操作`}
+            disabled={unbinding || probing}
+            busy={unbinding}
+            preventCloseFocus={keepFocusRef}
+          >
+            {canRename && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  keepFocusRef.current = true
+                  setName(conn.displayName)
+                  setEditing(true)
+                }}
+              >
+                <Pencil size={15} strokeWidth={1.75} aria-hidden="true" /> 编辑备注名
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem
+              destructive
               onSelect={() => {
-                keepFocusRef.current = true
-                setName(conn.displayName)
-                setEditing(true)
+                if (unbinding) return
+                setUnbinding(true)
+                void onUnbind(conn).finally(() => setUnbinding(false))
               }}
             >
-              <Pencil size={15} strokeWidth={1.75} aria-hidden="true" /> 编辑备注名
+              <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" /> 解绑
             </DropdownMenuItem>
-          )}
-          <DropdownMenuItem
-            destructive
-            onSelect={() => {
-              if (unbinding) return
-              setUnbinding(true)
-              void onUnbind(conn).finally(() => setUnbinding(false))
-            }}
-          >
-            <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" /> 解绑
-          </DropdownMenuItem>
-        </OverflowMenu>
+          </OverflowMenu>
+        </div>
       )}
     </ListRow>
   )

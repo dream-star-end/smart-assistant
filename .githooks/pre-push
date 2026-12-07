@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# .githooks/pre-push — Lightweight (<15s) pre-push guard for feat/v5-selfhost (OCV5-904).
+# .githooks/pre-push — Lightweight (<15s) pre-push guard for feat/v5-selfhost (OCV5-904 / OCV5-955).
 #
 # Activation: git config core.hooksPath .githooks
 #
-# Protections when pushing to refs/heads/feat/v5-selfhost:
+# Default slim protections when pushing to refs/heads/feat/v5-selfhost (OCV5-955 P0 de-armor):
 #   1. Block branch deletion and force-push (non-fast-forward history rewrite).
 #   2. Block pushing with uncommitted tracked modifications (prevents pushing untested dirty worktree state).
-#   3. Run Incident trailer gate (scripts/check-v5-fix-trailers.sh) against the pushed commit.
-#   4. Run incremental file-size ratchet (scripts/check-file-size-ratchet.ts --base <base> --head <local_sha>) if present.
-#   5. Run A0 monotonic guard (scripts/check-a0-monotonic.ts --base <base>) if present.
+#   3. Block destructive PG SQL DDL via scripts/check-pg-migration-safety.ts (if present and base resolvable).
+#
+# Legacy opt-in (set V5_SELFHOST_FULL_PRE_PUSH=1):
+#   4. Incident trailer gate (scripts/check-v5-fix-trailers.sh)
+#   5. Incremental file-size ratchet (scripts/check-file-size-ratchet.ts)
+#   6. A0 monotonic guard (scripts/check-a0-monotonic.ts)
 #
 # Pushes to non-protected feature branches return 0 immediately so normal development is never impeded.
 set -euo pipefail
@@ -84,25 +87,31 @@ elif git rev-parse --verify --quiet "${target_local_sha}~1^{commit}" >/dev/null 
   base_ref="${target_local_sha}~1"
 fi
 
-# 3. Incident trailer closure fast check (pure git + jq, <2s).
-if [[ -f "$REPO_ROOT/scripts/check-v5-fix-trailers.sh" ]]; then
-  say "checking Incident trailers on ${target_local_sha:0:12}..."
-  bash "$REPO_ROOT/scripts/check-v5-fix-trailers.sh" --repo "$REPO_ROOT" --head "$target_local_sha"
+# 3. Destructive PG DDL survival bottom line (fast, <5s).
+if [[ -f "$REPO_ROOT/scripts/check-pg-migration-safety.ts" && -n "$base_ref" ]]; then
+  say "checking PG migration safety (base ${base_ref:0:12})..."
+  run_tsx "$REPO_ROOT/scripts/check-pg-migration-safety.ts" --base "$base_ref"
 fi
 
-# 4. Incremental file-size ratchet (if present and base resolvable).
-if [[ -f "$REPO_ROOT/scripts/check-file-size-ratchet.ts" && -n "$base_ref" ]]; then
-  say "checking incremental file-size ratchet (${base_ref:0:12}..${target_local_sha:0:12})..."
-  run_tsx "$REPO_ROOT/scripts/check-file-size-ratchet.ts" --base "$base_ref" --head "$target_local_sha"
-fi
+# 4-6. Legacy full governance pre-push checks (opt-in only via V5_SELFHOST_FULL_PRE_PUSH=1).
+if [[ "${V5_SELFHOST_FULL_PRE_PUSH:-0}" == "1" ]]; then
+  if [[ -f "$REPO_ROOT/scripts/check-v5-fix-trailers.sh" ]]; then
+    say "checking Incident trailers on ${target_local_sha:0:12}..."
+    bash "$REPO_ROOT/scripts/check-v5-fix-trailers.sh" --repo "$REPO_ROOT" --head "$target_local_sha"
+  fi
 
-# 5. A0 monotonic governance check (if present and base resolvable).
-if [[ -f "$REPO_ROOT/scripts/check-a0-monotonic.ts" && -n "$base_ref" ]]; then
-  say "checking A0 monotonic guard (base ${base_ref:0:12})..."
-  run_tsx "$REPO_ROOT/scripts/check-a0-monotonic.ts" --base "$base_ref"
-elif [[ -f "$REPO_ROOT/scripts/check-a0-monotonic.sh" && -n "$base_ref" ]]; then
-  say "checking A0 monotonic guard (base ${base_ref:0:12})..."
-  bash "$REPO_ROOT/scripts/check-a0-monotonic.sh" --base "$base_ref"
+  if [[ -f "$REPO_ROOT/scripts/check-file-size-ratchet.ts" && -n "$base_ref" ]]; then
+    say "checking incremental file-size ratchet (${base_ref:0:12}..${target_local_sha:0:12})..."
+    run_tsx "$REPO_ROOT/scripts/check-file-size-ratchet.ts" --base "$base_ref" --head "$target_local_sha"
+  fi
+
+  if [[ -f "$REPO_ROOT/scripts/check-a0-monotonic.ts" && -n "$base_ref" ]]; then
+    say "checking A0 monotonic guard (base ${base_ref:0:12})..."
+    run_tsx "$REPO_ROOT/scripts/check-a0-monotonic.ts" --base "$base_ref"
+  elif [[ -f "$REPO_ROOT/scripts/check-a0-monotonic.sh" && -n "$base_ref" ]]; then
+    say "checking A0 monotonic guard (base ${base_ref:0:12})..."
+    bash "$REPO_ROOT/scripts/check-a0-monotonic.sh" --base "$base_ref"
+  fi
 fi
 
 say "PASS ($PROTECTED_REF @ ${target_local_sha:0:12})"

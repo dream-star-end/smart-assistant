@@ -21,14 +21,16 @@ const spec = (agentId: string | null, model: string | null = null): TaskboardExe
 })
 const config = (agents: AgentDef[]): AgentsConfig => ({ agents, routes: [], default: 'main' })
 
+const AGY_PREF = ['antigravity-gemini-4-neon', 'antigravity-gemini-4-carbon', 'antigravity-gemini-4-hydrogen']
+
 test('task preflight follows stage > agent > auto without changing configuration or routing preference', async () => {
   for (const [stageModel, agentModel, expectedModel, expectedAgentModel, preferred, preferAgent] of [
     ['gpt-5.6-sol', 'deepseek-v4-flash', 'gpt-5.6-sol', 'gpt-5.6-sol', undefined, false],
-    [null, 'deepseek-v4-flash', undefined, 'deepseek-v4-flash', ['grok-build'], true],
-    [null, 'glm-5.2', undefined, 'glm-5.2', ['grok-build'], true],
-    ['grok-build', 'auto', 'grok-build', 'grok-build', undefined, false],
-    [null, 'auto', undefined, 'auto', ['grok-build'], false],
-    [null, undefined, undefined, undefined, ['grok-build'], false],
+    [null, 'deepseek-v4-flash', undefined, 'deepseek-v4-flash', AGY_PREF, true],
+    [null, 'glm-5.2', undefined, 'glm-5.2', AGY_PREF, true],
+    ['MiniMax-M4', 'auto', 'MiniMax-M4', 'MiniMax-M4', undefined, false],
+    [null, 'auto', undefined, 'auto', AGY_PREF, false],
+    [null, undefined, undefined, undefined, AGY_PREF, false],
   ] as const) {
     const cfg = config([{ id: 'main', model: agentModel }])
     const before = JSON.stringify(cfg)
@@ -55,17 +57,17 @@ test('task preflight follows stage > agent > auto without changing configuration
   }
 })
 
-test('OCV5-897 B6: selfhost taskboard preflight resolves member catalog alias (sol-alias -> gpt-6.2-sol) ahead of grok-build', async () => {
+test('OCV5-897 B6 / OCV5-1090: selfhost taskboard preflight resolves member catalog alias (sol-alias -> gpt-6.2-sol) ahead of antigravity default', async () => {
   const view = parseCatalogResponse({
     models: [
       {
-        model_id: 'grok-build',
-        display_name: 'grok-build',
-        engine: 'grok',
-        provider_id: 'grok',
+        model_id: 'antigravity-gemini-4-neon',
+        display_name: 'antigravity-gemini-4-neon',
+        engine: 'antigravity',
+        provider_id: 'antigravity',
         context_window: 200_000,
         supported_efforts: ['high'],
-        supports_vision: false,
+        supports_vision: true,
         capability_zero: false,
         supports_thinking: true,
         default_effort: 'high',
@@ -116,7 +118,7 @@ test('OCV5-897 B6: selfhost taskboard preflight resolves member catalog alias (s
     },
   })
   assert.deepEqual(await check([spec('alias-member'), spec('legacy-glm')]), [null, null])
-  assert.deepEqual(picked, ['gpt-6.2-sol', 'grok-build'])
+  assert.deepEqual(picked, ['gpt-6.2-sol', 'antigravity-gemini-4-neon'])
 })
 
 test('OCV5-897 B6: commercial taskboard preflight admits explicit antigravity Gemini, falls back legacy GLM agent, and rejects explicit GLM stage.model', async () => {

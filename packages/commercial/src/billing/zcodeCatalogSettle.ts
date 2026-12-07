@@ -5,7 +5,8 @@
 import type { Pool } from "pg";
 import { computeCost, type TokenUsage } from "./calculator.js";
 import type { ModelPricing, PricingCache } from "./pricing.js";
-import { settleUsageAndLedger, type SettleResult } from "./proxyBilling.js";
+import type { SettleResult } from "./billingContracts.js";
+import { settleUsageAndLedger } from "./ledgerWriter.js";
 
 export type ZcodeEngineStatus = "success" | "error" | "unavailable";
 

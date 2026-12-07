@@ -2,13 +2,12 @@
 // While decoding, or when the browser cannot decode, it shows a quiet placeholder bar row instead.
 
 import { useEffect, useState } from 'react'
+import { fetchResourceArrayBuffer } from '../../lib/api/resourceFetch'
 
 const peaksCache = new Map<string, Promise<number[]>>()
 
 async function computePeaks(url: string, bars: number): Promise<number[]> {
-  const res = await fetch(url)
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  const data = await res.arrayBuffer()
+  const data = await fetchResourceArrayBuffer(url)
   const Ctx =
     window.OfflineAudioContext ??
     (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext })

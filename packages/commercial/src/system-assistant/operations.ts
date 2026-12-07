@@ -1,7 +1,7 @@
 /** Trusted operation implementations. An operation ID never becomes an arbitrary URL or command. */
 import type { ZodTypeAny } from 'zod'
 import { isDeepStrictEqual } from 'node:util'
-import type { SystemActionExecutor, SystemActionPreview, SystemActionResult } from '@openclaude/protocol'
+import type { SystemActionExecutor, SystemActionPreview, SystemActionResult, SystemActionRiskTier } from '@openclaude/protocol'
 import type { SystemActionExecution } from '@openclaude/storage'
 export interface SystemActor {
   userId: string
@@ -16,6 +16,8 @@ export interface SystemOperationDescriptor {
   topic: string
   effect: 'read' | 'write'
   executor: SystemActionExecutor
+  /** Base risk tier for write operations; dynamic rules may elevate it at prepare/apply time. */
+  riskTier?: SystemActionRiskTier
   /** Static data-format description; full help remains in the on-demand skill. */
   input: Readonly<Record<string, unknown>>
 }
@@ -31,6 +33,8 @@ export interface SystemOperation extends SystemOperationDescriptor {
   schema: ZodTypeAny
   /** Frozen shape is separate from public input; validation may not transform stored values. */
   frozenSchema?: ZodTypeAny
+  /** Server-authoritative dynamic risk tier evaluation for write operations. Defaults to riskTier ?? 'medium'. */
+  resolveRiskTier?(actor: SystemActor, args: unknown): SystemActionRiskTier
   visible?(actor: SystemActor): Promise<boolean>
   authorize(actor: SystemActor, args: unknown): Promise<void>
   authorizeExecution?(actor: SystemActor, execution: SystemActionExecution): Promise<void>
@@ -41,7 +45,7 @@ export interface SystemOperation extends SystemOperationDescriptor {
 }
 /** Only throw this when no business side effect occurred. Ambiguous outcomes must remain unknown. */
 export class SystemOperationRejected extends Error {
-  constructor(readonly code: 'FORBIDDEN' | 'CONFLICT' | 'UNAVAILABLE' | 'INVALID_INPUT' | 'NOT_FOUND') { super(code) }
+  constructor(readonly code: 'FORBIDDEN' | 'CONFLICT' | 'UNAVAILABLE' | 'INVALID_INPUT' | 'NOT_FOUND' | 'CONFIRMATION_REQUIRED') { super(code) }
 }
 export class SystemOperationRegistry {
   private readonly entries = new Map<string, SystemOperation>()
@@ -63,11 +67,16 @@ export class SystemOperationRegistry {
     for (const operation of [...this.entries.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
       if (operation.id <= after || !operation.roles.includes(actor.role) || (operation.visible && !await operation.visible(actor))) continue
       const { id, version, title, topic, effect, executor, input } = operation
-      visible.push({ id, version, title, topic, effect, executor, input })
+      visible.push({ id, version, title, topic, effect, executor, ...(effect === 'write' ? { riskTier: operation.riskTier ?? 'medium' } : {}), input })
       if (visible.length > limit) break
     }
     const items = visible.slice(0, limit)
     return { items, next: visible.length > limit ? items.at(-1)?.id ?? null : null }
+  }
+  private evaluateRiskTier(operation: SystemOperation, actor: SystemActor, args: unknown): SystemActionRiskTier {
+    const tier = operation.resolveRiskTier ? operation.resolveRiskTier(actor, args) : (operation.riskTier ?? 'medium')
+    if (tier === 'low' || tier === 'medium' || tier === 'high') return tier
+    return 'high'
   }
   private parse(operation: SystemOperation, raw: unknown): unknown {
     const result = operation.schema.safeParse(raw)
@@ -87,20 +96,25 @@ export class SystemOperationRegistry {
     return operation.read(actor, args)
   }
   /** Fresh permission and input validation also precede an owner-only idempotent receipt replay. */
-  async authorizePreparation(actor: SystemActor, id: string, raw: unknown): Promise<void> {
+  async authorizePreparation(actor: SystemActor, id: string, raw: unknown): Promise<{ riskTier: SystemActionRiskTier }> {
     const operation = await this.find(actor, id)
     if (operation.effect !== 'write') throw new SystemOperationRejected('INVALID_INPUT')
-    await operation.authorize(actor, this.parse(operation, raw))
+    const args = this.parse(operation, raw)
+    await operation.authorize(actor, args)
+    return { riskTier: this.evaluateRiskTier(operation, actor, args) }
   }
-  async prepare(actor: SystemActor, id: string, raw: unknown): Promise<{ operation: SystemOperationDescriptor; prepared: PreparedOperation }> {
+  async prepare(actor: SystemActor, id: string, raw: unknown): Promise<{ operation: SystemOperationDescriptor; prepared: PreparedOperation; riskTier: SystemActionRiskTier }> {
     const operation = await this.find(actor, id)
     if (operation.effect !== 'write' || !operation.prepare) throw new SystemOperationRejected('INVALID_INPUT')
     const args = this.parse(operation, raw)
     await operation.authorize(actor, args)
+    const resolvedTier = this.evaluateRiskTier(operation, actor, args)
     const prepared = await operation.prepare(actor, args)
     this.frozen(operation, prepared.args)
+    const effectiveTier: SystemActionRiskTier = prepared.preview.destructive ? 'high' : resolvedTier
+    const preview: SystemActionPreview = { ...prepared.preview, riskTier: effectiveTier }
     const { version, title, topic, effect, executor, input } = operation
-    return { operation: { id, version, title, topic, effect, executor, input }, prepared }
+    return { operation: { id, version, title, topic, effect, executor, riskTier: effectiveTier, input }, prepared: { ...prepared, preview }, riskTier: effectiveTier }
   }
   async execute(actor: SystemActor, execution: SystemActionExecution): Promise<SystemActionResult> {
     if (actor.userId !== execution.userId) throw new SystemOperationRejected('FORBIDDEN')

@@ -15,7 +15,6 @@
  * 数据:消息对象由 ChatSocket 就地 mutate,App 随 version 重渲时面板自然读到最新流式内容。
  * 状态徽标与卡片共用 {@link resolveToolStatus}(T-05):卡片「受阻/未成功」面板就不会是「完成/已结束」。
  */
-import * as RD from "@radix-ui/react-dialog";
 import {
   ArrowDownToLine,
   Check,
@@ -31,6 +30,7 @@ import {
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   lazy,
   useEffect,
   useId,
@@ -43,17 +43,19 @@ import {
   InspectorStopTurnContext,
   PANE_TAB_STORAGE_KEY,
   computeDynamicPaneMaxWidth,
+  measureDesktopSidebarWidth,
   type DeferredPayloadLoader,
   type PaneRequest,
   type PaneTab,
   type PrimaryPaneTab,
   type TargetOutputRequest,
-} from "./chat/inspectorState";
+} from "../lib/chat/inspectorState";
 export {
   DETAIL_PANE_WIDTH,
   PANE_OPEN_STORAGE_KEY,
   PANE_TAB_STORAGE_KEY,
   computeDynamicPaneMaxWidth,
+  measureDesktopSidebarWidth,
   paneRequestForSession,
   readDetailPaneOpen,
   writeDetailPaneOpen,
@@ -63,7 +65,9 @@ export {
   type PaneTab,
   type PrimaryPaneTab,
   type TargetOutputRequest,
-} from "./chat/inspectorState";
+} from "../lib/chat/inspectorState";
+import { subscribeResizableWidth } from "../hooks/useResizableWidth";
+import { SIDEBAR_WIDTH_STORAGE_KEY } from "../hooks/useSidebarWidth";
 import type { ChatMessage } from "../lib/chat/model";
 import type { AuthSession } from "../lib/types";
 import { cn } from "../lib/utils";
@@ -72,6 +76,7 @@ import { CopyIconButton, FullToolBody } from "./chat/paneParts";
 import { collectWorkTurns, formatStepSummary, turnIndexOf } from "./chat/workTurns";
 import { findTurnIndexForPath } from "./chat/workbench";
 import { isBrowserStepMessage } from "./tool/browserDetect";
+import { useChatInteraction } from "./tool/context";
 import { collectPaneSteps } from "./chat/workPane";
 import {
   type DisplayTool,
@@ -88,7 +93,7 @@ import { resolveToolStatus } from "./tool/status";
 import { toneTileClass } from "./tool/tone";
 import { Badge, IconButton, Skeleton, Spinner, StatusPill, Tabs } from "./ui";
 import { LazyBoundary } from "./ChunkErrorBoundary";
-import { AtelierIcon } from "./ui/AtelierIcons";
+import { SolarIcon } from "./ui/SolarIcons";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
 import { WorkbenchSheetContext } from "./chat/WorkbenchBottomBar";
 
@@ -153,7 +158,14 @@ export function inspectorCopyText(display: DisplayTool): string {
 function isEditableTarget(node: EventTarget | null): boolean {
   if (!(node instanceof HTMLElement)) return false;
   const tag = node.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || node.isContentEditable;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    node.isContentEditable ||
+    node.getAttribute("role") === "combobox" ||
+    node.hasAttribute("data-oc-select-trigger")
+  );
 }
 
 function idOf(message: ToolLike | null | undefined): string | undefined {
@@ -270,19 +282,24 @@ function primaryTabLabel(tab: PrimaryPaneTab): string {
   }
 }
 
-function readStoredTab(): PrimaryPaneTab {
+function readStoredTabPreference(): PrimaryPaneTab | null {
   try {
     const v = localStorage.getItem(PANE_TAB_STORAGE_KEY);
     if (v === "plan" || v === "outputs" || v === "browser") return v;
     if (v === "steps") {
       // OCV5-844: 旧缓存「过程」Tab 静默迁回「产出」
       localStorage.setItem(PANE_TAB_STORAGE_KEY, "outputs");
+      return "outputs";
     }
   } catch {
     /* private mode */
   }
-  // 没记过 / 旧版「改动」或「过程」缓存:产出页。
-  return "outputs";
+  return null;
+}
+
+function readStoredTab(): PrimaryPaneTab {
+  // 没记过 / 旧版「改动」缓存:产出页。
+  return readStoredTabPreference() ?? "outputs";
 }
 
 function writeStoredTab(tab: PrimaryPaneTab): void {
@@ -305,9 +322,9 @@ function StepHeader({ message }: { message: ToolLike }) {
   const summary = formatStepSummary(display.name, display.input, rawSummary);
   const status = resolveToolStatus(display);
   return (
-    <div className="flex shrink-0 items-center gap-3 border-b border-border bg-gradient-to-b from-hover/35 to-transparent px-4 py-3">
-      <span className={cn("oc-icon-badge size-8 shrink-0 rounded-md", toneTileClass(meta.tone))}>
-        <Icon size={15} strokeWidth={1.75} />
+    <div className="flex shrink-0 items-center gap-3 border-b border-border bg-bg/50 px-4 py-3">
+      <span className={cn("oc-icon-badge size-8 shrink-0 rounded-lg", toneTileClass(meta.tone))}>
+        <Icon size={15} strokeWidth={1.65} />
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
@@ -362,23 +379,29 @@ function StepDetail({
   const message = hydrated.message;
   return (
     <>
-      <div className="oc-surface-glass flex shrink-0 items-center gap-1.5 border-b border-border px-2.5 py-1.5" data-testid="pane-stepper">
-        <button type="button" className={navButtonClass} onClick={onBack} data-testid="pane-step-back">
-          <ChevronLeft size={14} aria-hidden />
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-surface px-3 py-1.5" data-testid="pane-stepper">
+        <button
+          type="button"
+          className={navButtonClass}
+          onClick={onBack}
+          title={`返回${backLabel} (Esc)`}
+          data-testid="pane-step-back"
+        >
+          <ChevronLeft size={14} strokeWidth={1.65} aria-hidden />
           返回{backLabel}
         </button>
         <span className="flex-1" />
         {following ? (
           <span
             data-testid="pane-following"
-            className="oc-badge-craft oc-breathe-aura inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 text-caption font-medium text-accent"
+            className="inline-flex items-center gap-1.5 rounded-full border border-accent/25 bg-accent-soft px-2.5 py-0.5 text-caption font-medium text-accent"
           >
             <StatusPill status="running" decorative className="oc-alive-dot" />
             跟随中
           </span>
         ) : showLatest ? (
           <button type="button" className={navButtonClass} onClick={onLatest} data-testid="pane-latest">
-            <ArrowDownToLine size={13} aria-hidden />
+            <ArrowDownToLine size={13} strokeWidth={1.65} aria-hidden />
             回到最新
           </button>
         ) : null}
@@ -395,7 +418,7 @@ function StepDetail({
               disabled={index <= 0}
               onClick={onPrev}
             >
-              <ChevronUp size={15} />
+              <ChevronUp size={15} strokeWidth={1.65} />
             </IconButton>
             <IconButton
               size="sm"
@@ -405,7 +428,7 @@ function StepDetail({
               disabled={index >= total - 1}
               onClick={onNext}
             >
-              <ChevronDown size={15} />
+              <ChevronDown size={15} strokeWidth={1.65} />
             </IconButton>
           </div>
         )}
@@ -440,7 +463,7 @@ function PlanView({ todos }: { todos: TodoItem[] }) {
   const pct = todos.length > 0 ? Math.round((done / todos.length) * 100) : 0;
   return (
     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3.5" data-testid="pane-plan">
-      <div className="oc-surface-card rounded-xl p-3.5">
+      <div className="rounded-2xl border border-border bg-surface p-3.5">
         <div className="mb-2 flex items-center justify-between gap-2 text-meta">
           <span className="font-medium text-fg">已完成 {done} / {todos.length}</span>
           <span className="font-mono text-caption font-semibold tabular-nums text-accent">{pct}%</span>
@@ -452,7 +475,7 @@ function PlanView({ todos }: { todos: TodoItem[] }) {
           />
         </div>
       </div>
-      <ol className="oc-surface-card divide-y divide-border/60 overflow-hidden rounded-xl">
+      <ol className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-surface">
         {todos.map((t, i) => {
           const isDone = t.status === "completed";
           const active = t.status === "in_progress";
@@ -583,6 +606,8 @@ export function InspectorPanelContent({
   const [tab, setTabState] = useState<PrimaryPaneTab>(() => {
     const resolved = request ? resolveRequest(request) : null;
     if (resolved?.kind === "tab") return resolved.tab;
+    const stored = readStoredTabPreference();
+    if (stored) return stored;
     if (messages.length === 0 && liveBrowserAgentId && liveBrowserAuth) return "browser";
     return readStoredTab();
   });
@@ -744,6 +769,9 @@ export function InspectorPanelContent({
     [request, consumedHandoffNonce],
   );
 
+  const { sessionId: chatSessionId } = useChatInteraction();
+  const browserSessionKey = chatSessionId ?? "__default__";
+
   const view: PrimaryPaneTab =
     (tab === "plan" && todos.length === 0) ||
     (tab === "browser" && browserCount === 0 && !browserPending && !liveBrowserAvailable)
@@ -752,6 +780,24 @@ export function InspectorPanelContent({
   const shown: ToolLike | null = stepShown;
   const index = shown ? steps.findIndex((s) => sameMessage(s.message, shown)) : -1;
   const following = follow && running && !!latest;
+
+  // B-P0-4: 实时浏览器保活 —— 只要当前会话挂载过 BrowserView 且具备实时浏览器能力，
+  // 切去「产出 / 计划」Tab 或下钻 StepDetail 时仅用 CSS hidden 隐藏，不卸载 BrowserView，
+  // 仅在切换会话（sessionId 变化）或关闭工作台时才卸载。
+  const browserVisible = !shown && view === "browser" && !browserPending;
+  const [browserMountedFor, setBrowserMountedFor] = useState<string | null>(() =>
+    liveBrowserAvailable && browserVisible ? browserSessionKey : null,
+  );
+  useEffect(() => {
+    if (!liveBrowserAvailable) {
+      setBrowserMountedFor(null);
+    } else if (browserVisible) {
+      setBrowserMountedFor(browserSessionKey);
+    } else if (browserMountedFor !== null && browserMountedFor !== browserSessionKey) {
+      setBrowserMountedFor(null);
+    }
+  }, [liveBrowserAvailable, browserVisible, browserSessionKey, browserMountedFor]);
+  const renderBrowserView = browserVisible || (liveBrowserAvailable && browserMountedFor === browserSessionKey);
 
   const handledNonce = useRef(request?.nonce);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只响应新请求(nonce);latest / running 取请求到来那一刻
@@ -797,6 +843,29 @@ export function InspectorPanelContent({
     setFollow(false);
   };
 
+  const detailPaneRef = useRef<HTMLDivElement>(null);
+
+  // B-P1-5: 在捕获阶段拦截单步下钻态的 Escape，确保优先于 Radix Sheet(DismissableLayer)
+  // 与外层 InspectorPanel 顶层关闭监听器，逐级退回所属分区而非直接关闭整个右侧工作台或抽屉；
+  // 全屏影院阅读模式仍优先退出全屏（保留下钻上下文），再按一次 Esc 退出下钻。
+  useEffect(() => {
+    if (!shown || fullscreen) return;
+    const onEscapeCapture = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (!(e.target instanceof Node) || !detailPaneRef.current?.contains(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setSelected(null);
+      setFollow(false);
+      requestAnimationFrame(() => {
+        detailPaneRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+      });
+    };
+    window.addEventListener("keydown", onEscapeCapture, true);
+    return () => window.removeEventListener("keydown", onEscapeCapture, true);
+  }, [shown, fullscreen]);
+
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!shown || index < 0) return;
     if (e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
@@ -815,7 +884,7 @@ export function InspectorPanelContent({
 
   const subtleCount = (n: number) =>
     n > 0 ? <span className="ml-1 text-caption font-normal tabular-nums text-faint">{n}</span> : null;
-  const tabItems = [
+  const tabItems: { value: PrimaryPaneTab; label: ReactNode }[] = [
     {
       value: "outputs",
       label: (
@@ -828,7 +897,7 @@ export function InspectorPanelContent({
     ...(browserCount > 0 || browserPending || liveBrowserAvailable
       ? [
           {
-            value: "browser",
+            value: "browser" as const,
             label: (
               <span className="inline-flex items-center gap-1.5">
                 <AtelierLazyIcon name="browser" size={14} />
@@ -841,10 +910,10 @@ export function InspectorPanelContent({
     ...(todos.length > 0
       ? [
           {
-            value: "plan",
+            value: "plan" as const,
             label: (
               <span className="inline-flex items-center gap-1.5">
-                <AtelierIcon name="tasks" size={14} />
+                <SolarIcon name="tasks" size={14} />
                 <span>计划</span>
               </span>
             ),
@@ -856,25 +925,28 @@ export function InspectorPanelContent({
   return (
     <WorkbenchSheetContext.Provider value={sheet}>
     <InspectorStopTurnContext.Provider value={onStopTurn}>
-    <div className="flex min-h-0 flex-1 flex-col bg-surface" onKeyDown={onKeyDown} data-testid="detail-pane">
+    <div ref={detailPaneRef} className="flex min-h-0 flex-1 flex-col bg-surface" onKeyDown={onKeyDown} data-testid="detail-pane">
       <header
         data-testid="pane-header"
         className={cn(
-          "oc-surface-glass flex min-h-12 shrink-0 items-center gap-1.5 border-b border-border px-3 py-1.5",
+          "flex min-h-12 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-4",
           (!sheet || fullscreen) && "header-safe-t",
         )}
       >
         <h2 id={headingId} className="sr-only text-ellipsis">
-          工作台
+          会话工作区
         </h2>
         <div className="min-w-0 flex-1">
           <Tabs
+            variant="underline"
+            size="sm"
+            bordered={false}
             value={view}
             onValueChange={(v) => setTab(v as PrimaryPaneTab)}
             items={tabItems}
             idBase={idBase}
-            aria-label="工作台分区"
-            className="[&_[role=tab]]:px-2.5 [&_[role=tab]]:py-1 [&_[role=tab]]:text-meta [&_[role=tab]]:transition-all [&_[role=tab]]:duration-150"
+            aria-label="会话工作区分区"
+            className="h-12 [&_[role=tab]]:h-full [&_[role=tab]]:pb-0"
           />
         </div>
         {onToggleFullscreen && (fullscreen || !(view === "browser" && liveBrowserAvailable && !shown)) && (
@@ -887,19 +959,19 @@ export function InspectorPanelContent({
             data-testid="pane-fullscreen-toggle"
             onClick={onToggleFullscreen}
           >
-            {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            {fullscreen ? <Minimize2 size={15} strokeWidth={1.65} /> : <Maximize2 size={15} strokeWidth={1.65} />}
           </IconButton>
         )}
         <IconButton
-          aria-label="关闭工作台"
-          title="关闭工作台"
+          aria-label="关闭会话工作区"
+          title="关闭会话工作区"
           size="sm"
           shape="square"
           className="oc-spring-press"
           data-inspector-close=""
           onClick={onClose}
         >
-          <X size={16} />
+          <X size={16} strokeWidth={1.65} />
         </IconButton>
       </header>
       <div
@@ -908,6 +980,35 @@ export function InspectorPanelContent({
         aria-labelledby={`${idBase}-tab-${view}`}
         className="flex min-h-0 flex-1 flex-col"
       >
+        {renderBrowserView && (
+          <div
+            className={browserVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}
+            aria-hidden={!browserVisible || undefined}
+            data-testid="pane-browser-keepalive"
+          >
+            <LazyBoundary fallback={<OutputsFallback />}>
+              <BrowserView
+                key={browserSessionKey}
+                turns={browserTurns}
+                index={outputsIndex}
+                running={liveBrowserRunning && outputsIndex === lastTurn}
+                liveRunning={liveBrowserRunning}
+                focusId={browserFocus}
+                onSelectTurn={(i) => {
+                  const t = workTurns[i];
+                  if (t) setTurnKey(i === lastTurn ? null : t.key);
+                  setBrowserFocus(null);
+                }}
+                onOpenStep={openStep}
+                liveBrowserAgentId={liveBrowserAgentId}
+                liveBrowserAuth={liveBrowserAuth}
+                liveHandoff={liveBrowserHandoff}
+                onHandoffSettled={setConsumedHandoffNonce}
+                onAnnotateToComposer={onAnnotateToComposer}
+              />
+            </LazyBoundary>
+          </div>
+        )}
         {shown ? (
           <StepDetail
             message={shown}
@@ -930,27 +1031,6 @@ export function InspectorPanelContent({
             <Spinner size={13} className="text-accent" />
             正在读取这一轮的浏览器记录…
           </div>
-        ) : view === "browser" ? (
-          <LazyBoundary fallback={<OutputsFallback />}>
-            <BrowserView
-              turns={browserTurns}
-              index={outputsIndex}
-              running={liveBrowserRunning && outputsIndex === lastTurn}
-              liveRunning={liveBrowserRunning}
-              focusId={browserFocus}
-              onSelectTurn={(i) => {
-                const t = workTurns[i];
-                if (t) setTurnKey(i === lastTurn ? null : t.key);
-                setBrowserFocus(null);
-              }}
-              onOpenStep={openStep}
-              liveBrowserAgentId={liveBrowserAgentId}
-              liveBrowserAuth={liveBrowserAuth}
-              liveHandoff={liveBrowserHandoff}
-              onHandoffSettled={setConsumedHandoffNonce}
-              onAnnotateToComposer={onAnnotateToComposer}
-            />
-          </LazyBoundary>
         ) : view === "outputs" ? (
           <LazyBoundary fallback={<OutputsFallback />}>
             <OutputsView
@@ -968,9 +1048,9 @@ export function InspectorPanelContent({
               onAnnotateToComposer={onAnnotateToComposer}
             />
           </LazyBoundary>
-        ) : (
+        ) : view === "plan" ? (
           <PlanView todos={todos} />
-        )}
+        ) : null}
       </div>
     </div>
     </InspectorStopTurnContext.Provider>
@@ -989,6 +1069,7 @@ export function InspectorPanel({
   resizing = false,
   widthMin,
   widthMax,
+  sidebarWidth,
   onResizeStart,
   onResizeKeyDown,
   focusNonce,
@@ -999,16 +1080,25 @@ export function InspectorPanel({
   resizing?: boolean;
   widthMin?: number;
   widthMax?: number;
+  /** 可选：显式传入当前真实左侧栏宽度（折叠态为 0）；缺省自动观测桌面侧栏实时宽度，不再硬编码 268px。 */
+  sidebarWidth?: number;
   onResizeStart?: (e: ReactPointerEvent) => void;
   onResizeKeyDown?: (e: ReactKeyboardEvent) => void;
   focusNonce?: number;
 }) {
   const asideRef = useRef<HTMLElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
+  const fullscreenReturnFocusRef = useRef<HTMLElement | null>(null);
+  const prevFullscreenRef = useRef(false);
   const titleId = useId();
+  const fullscreenTitleId = useId();
   const [fullscreen, setFullscreen] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth : 1440,
+  );
+  const [observedSidebarWidth, setObservedSidebarWidth] = useState<number>(() =>
+    sidebarWidth !== undefined ? Math.max(0, Math.round(sidebarWidth)) : measureDesktopSidebarWidth(),
   );
 
   useEffect(() => {
@@ -1018,22 +1108,98 @@ export function InspectorPanel({
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  useEffect(() => {
+    if (sidebarWidth !== undefined) {
+      setObservedSidebarWidth(Math.max(0, Math.round(sidebarWidth)));
+      return;
+    }
+    const sync = () => setObservedSidebarWidth(measureDesktopSidebarWidth());
+    sync();
+    const unsubWidth = subscribeResizableWidth(SIDEBAR_WIDTH_STORAGE_KEY, sync);
+    let resizeObserver: ResizeObserver | null = null;
+    const attachSidebarObserver = () => {
+      resizeObserver?.disconnect();
+      const sidebarAside = document
+        .querySelector<HTMLElement>('[data-testid="sidebar-resize-handle"]')
+        ?.closest("aside");
+      if (sidebarAside && typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(sync);
+        resizeObserver.observe(sidebarAside);
+      }
+    };
+    attachSidebarObserver();
+    const parent = asideRef.current?.parentElement;
+    const mutationObserver =
+      parent && typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            sync();
+            attachSidebarObserver();
+          })
+        : null;
+    if (parent && mutationObserver) {
+      mutationObserver.observe(parent, { childList: true });
+    }
+    return () => {
+      unsubWidth();
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [sidebarWidth]);
+
+  const effectiveMin = widthMin ?? DETAIL_PANE_WIDTH.min;
   const configuredMax = widthMax ?? DETAIL_PANE_WIDTH.max;
-  const effectiveMax =
+  const resolvedSidebarWidth =
+    sidebarWidth !== undefined ? Math.max(0, Math.round(sidebarWidth)) : observedSidebarWidth;
+  const effectiveMax = Math.max(
+    effectiveMin,
     viewportWidth >= 1024
-      ? Math.min(configuredMax, computeDynamicPaneMaxWidth(viewportWidth))
-      : configuredMax;
+      ? Math.min(configuredMax, computeDynamicPaneMaxWidth(viewportWidth, resolvedSidebarWidth))
+      : configuredMax,
+  );
+  const effectiveWidth =
+    width !== undefined ? Math.min(effectiveMax, Math.max(effectiveMin, Math.round(width))) : undefined;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Radix 弹层(Dialog/Sheet/Popover)处理过的 Escape 会 preventDefault,不抢。
-      if (e.key !== "Escape" || e.defaultPrevented || fullscreen) return;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (fullscreen) {
+        e.preventDefault();
+        setFullscreen(false);
+        return;
+      }
       if (!(e.target instanceof Node) || !asideRef.current?.contains(e.target)) return;
       onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, fullscreen]);
+
+  // 全屏影院模式焦点管理：进入时记下原焦点并确保焦点落在全屏浮层内，退出时归还焦点。
+  useEffect(() => {
+    const wasFullscreen = prevFullscreenRef.current;
+    prevFullscreenRef.current = fullscreen;
+    if (fullscreen && !wasFullscreen) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== document.body) {
+        fullscreenReturnFocusRef.current = active;
+      }
+      if (
+        dialogRef.current &&
+        (!(active instanceof Node) || !dialogRef.current.contains(active))
+      ) {
+        dialogRef.current.focus();
+      }
+    } else if (!fullscreen && wasFullscreen) {
+      const target = fullscreenReturnFocusRef.current;
+      fullscreenReturnFocusRef.current = null;
+      if (target?.isConnected) {
+        target.focus();
+      } else {
+        asideRef.current?.querySelector<HTMLElement>('[data-testid="pane-fullscreen-toggle"]')?.focus();
+      }
+    }
+  }, [fullscreen]);
 
   const liveBrowserFocusOwnedRef = useRef(false);
   liveBrowserFocusOwnedRef.current = Boolean(
@@ -1076,95 +1242,100 @@ export function InspectorPanel({
     [],
   );
 
+  // B-P0-1: 始终保持单一 <InspectorPanelContent> 挂载实例；切全屏时仅将外层容器切换为
+  // fixed 全屏影院浮层并在原位保留轻占位卡片，避免卸载重建子树导致轮次/文件/页码/批注草稿/StepDetail 丢失。
   return (
-    <>
-      <aside
-        ref={asideRef}
-        aria-labelledby={titleId}
-        style={width !== undefined ? { width, maxWidth: effectiveMax } : { maxWidth: effectiveMax }}
-        className={cn(
-          "relative flex min-h-0 max-w-[62vw] shrink-0 flex-col border-l border-border",
-          width === undefined && "w-[clamp(20rem,36vw,34rem)]",
-          resizing && "select-none",
-        )}
-      >
-        {onResizeStart && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="调整工作台宽度"
-            aria-valuenow={width}
-            aria-valuemin={widthMin}
-            aria-valuemax={effectiveMax}
-            title="拖动调整宽度，双击复位默认宽度"
-            tabIndex={onResizeKeyDown ? 0 : undefined}
-            onKeyDown={onResizeKeyDown}
-            onPointerDown={onResizeStart}
-            data-testid="pane-resize-handle"
-            className={cn(
-              "absolute inset-y-0 left-0 z-10 w-1 -translate-x-1/2 cursor-col-resize touch-none outline-none hover:bg-accent/40 focus-visible:bg-accent/60",
-              resizing && "bg-accent/40",
-            )}
-          />
-        )}
-        {fullscreen ? (
-          <div
-            className="flex flex-1 flex-col items-center justify-center bg-bg/40 px-6 text-center"
-            data-testid="pane-fullscreen-docked"
-          >
-            <div className="oc-surface-card flex max-w-xs flex-col items-center gap-3 rounded-2xl px-6 py-7">
-              <span className="oc-icon-badge-accent flex size-11 items-center justify-center rounded-xl">
-                <Maximize2 size={18} strokeWidth={1.75} aria-hidden />
-              </span>
-              <p className="text-meta leading-relaxed text-muted">工作台正在全屏影院阅读模式中打开</p>
-              <button
-                type="button"
-                onClick={() => setFullscreen(false)}
-                className="oc-btn-tactile oc-btn-secondary-craft inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3.5 text-meta font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
-              >
-                <Minimize2 size={13} aria-hidden />
-                恢复到侧栏
-              </button>
-            </div>
+    <aside
+      ref={asideRef}
+      aria-labelledby={titleId}
+      style={effectiveWidth !== undefined ? { width: effectiveWidth, maxWidth: effectiveMax } : { maxWidth: effectiveMax }}
+      className={cn(
+        "relative flex min-h-0 max-w-[62vw] shrink-0 flex-col border-l border-border bg-surface",
+        effectiveWidth === undefined && "w-[clamp(20rem,36vw,34rem)]",
+        resizing && "select-none",
+      )}
+    >
+      {onResizeStart && !fullscreen && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整会话工作区宽度"
+          aria-valuenow={effectiveWidth}
+          aria-valuemin={effectiveMin}
+          aria-valuemax={effectiveMax}
+          title="拖动调整宽度，双击复位默认宽度"
+          tabIndex={onResizeKeyDown ? 0 : undefined}
+          onKeyDown={onResizeKeyDown}
+          onPointerDown={onResizeStart}
+          data-testid="pane-resize-handle"
+          className={cn(
+            "absolute inset-y-0 left-0 z-10 w-1 -translate-x-1/2 cursor-col-resize touch-none outline-none hover:bg-accent/40 focus-visible:bg-accent/60",
+            resizing && "bg-accent/40",
+          )}
+        />
+      )}
+      {fullscreen && (
+        <div
+          className="flex flex-1 flex-col items-center justify-center bg-bg/40 px-6 text-center"
+          data-testid="pane-fullscreen-docked"
+        >
+          <div className="oc-surface-card flex max-w-xs flex-col items-center gap-3 rounded-2xl px-6 py-7">
+            <span className="oc-icon-badge oc-icon-badge-accent size-11 rounded-xl">
+              <Maximize2 size={18} strokeWidth={1.75} aria-hidden />
+            </span>
+            <p className="text-meta leading-relaxed text-muted">正在全屏阅读</p>
+            <button
+              type="button"
+              onClick={() => setFullscreen(false)}
+              className="oc-btn-tactile oc-btn-secondary-craft inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3.5 text-meta font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            >
+              <Minimize2 size={13} aria-hidden />
+              恢复到侧栏
+            </button>
           </div>
-        ) : (
-          <InspectorPanelContent
-            {...content}
-            onClose={onClose}
-            fullscreen={false}
-            onToggleFullscreen={() => setFullscreen(true)}
-            titleId={titleId}
-          />
+        </div>
+      )}
+      {fullscreen && (
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="关闭全屏遮罩"
+          data-state="open"
+          data-testid="pane-fullscreen-backdrop"
+          className="fixed inset-0 z-[var(--z-viewer)] border-0 bg-bg/75 p-0 backdrop-blur-md data-[state=open]:oc-backdrop-in"
+          onClick={() => setFullscreen(false)}
+        />
+      )}
+      <div
+        ref={dialogRef}
+        role={fullscreen ? "dialog" : undefined}
+        aria-modal={fullscreen ? true : undefined}
+        aria-labelledby={fullscreen ? fullscreenTitleId : undefined}
+        tabIndex={fullscreen ? -1 : undefined}
+        data-state={fullscreen ? "open" : undefined}
+        data-testid={fullscreen ? "pane-fullscreen-dialog" : undefined}
+        className={
+          fullscreen
+            ? "oc-surface-popover fixed left-1/2 top-1/2 z-[var(--z-viewer)] flex h-[92dvh] w-[min(94vw,90rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl outline-none data-[state=open]:oc-dialog-in"
+            : "flex min-h-0 flex-1 flex-col"
+        }
+      >
+        {fullscreen && (
+          <h2 id={fullscreenTitleId} className="sr-only text-ellipsis">
+            会话工作区全屏影院阅读
+          </h2>
         )}
-      </aside>
-
-      <RD.Root open={fullscreen} onOpenChange={setFullscreen}>
-        <RD.Portal>
-          <RD.Overlay
-            className="fixed inset-0 z-[var(--z-viewer)] bg-bg/75 backdrop-blur-md"
-            data-testid="pane-fullscreen-backdrop"
-          />
-          <RD.Content
-            aria-describedby={undefined}
-            data-testid="pane-fullscreen-dialog"
-            className="oc-surface-popover fixed left-1/2 top-1/2 z-[var(--z-viewer)] flex h-[92dvh] w-[min(94vw,90rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl outline-none"
-          >
-            <RD.Title className="sr-only text-ellipsis">工作台全屏影院阅读</RD.Title>
-            {fullscreen ? (
-              <InspectorPanelContent
-                {...content}
-                onClose={() => {
-                  setFullscreen(false);
-                  onClose();
-                }}
-                fullscreen
-                onToggleFullscreen={() => setFullscreen(false)}
-                titleId={titleId}
-              />
-            ) : null}
-          </RD.Content>
-        </RD.Portal>
-      </RD.Root>
-    </>
+        <InspectorPanelContent
+          {...content}
+          onClose={() => {
+            if (fullscreen) setFullscreen(false);
+            onClose();
+          }}
+          fullscreen={fullscreen}
+          onToggleFullscreen={() => setFullscreen((prev) => !prev)}
+          titleId={titleId}
+        />
+      </div>
+    </aside>
   );
 }

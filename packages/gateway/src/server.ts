@@ -5,8 +5,14 @@ import { createGatewayRemoteSwarmRuntime, createGatewayToolBrokerRuntime, handle
 import { handleToolBrokerLocalHttp } from './routes/toolBrokerLocalRoute.js'
 import type { ToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
 import { createTaskboardPreflight } from './taskboard/stagePreflight.js'
-export { runSessionPreheat, validateEnginePreheatBody } from './sessionPreheat.js'
+import { runSessionPreheat, validateEnginePreheatBody } from './sessionPreheat.js'
+export { runSessionPreheat, validateEnginePreheatBody }
 export type { EnginePreheatBody, EnginePreheatValidation, SessionPreheatHost } from './sessionPreheat.js'
+import type {
+  GatewayFilePolicyPort,
+  LocalExecutionPort,
+  SessionPreheatPort,
+} from './contracts/gatewayPorts.js'
 import type { GatewayHttpIo } from './routes/httpIo.js'
 export { _buildHealthzDeps } from './routes/system.js'
 import type { PreAuthRoutesIo } from './routes/preAuth.js'
@@ -31,9 +37,11 @@ import { buildAppConfigRoutesIo, buildClientSessionsIo, buildPlatformRoutesIo, b
 import { buildAgentRoutesIo, readJsonBodySafe, syncMarketplaceHubSafe } from './routes/skillEvalHandlers.js'
 export { collectAvailableMcpToolNames }
 import { randomBytes } from 'node:crypto'
-import { fchmodSync, fchownSync, linkSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse, createServer } from 'node:http'
+import { disposeStandbyCc5ToolHostPool, prewarmStandbyCc5ToolHost } from './cc5ToolHost.js'
+import { CC5_AUTHORITY_KEYRING_FILE } from './execEnv/remoteToolPrimitives.js'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import { type InboundFrame, type OutboundMessage, shouldServeInline, type JobTerminal } from '@openclaude/protocol'
 import { getDelegateMaxConcurrent, getDelegateReviewReservedSlots } from './delegateCapacity.js'
@@ -101,23 +109,50 @@ import { type DelegateRuntimeHost, type DelegateTaskResult, _isDelegateHttpPath 
 import { type AdvisorHandlersHost, advisorConsultStore as advisorConsultStoreImpl, _ensureConsultBillingProjection as _ensureConsultBillingProjectionImpl, advisorConfigStore as advisorConfigStoreImpl, _projectAdvisorConsultSettled as _projectAdvisorConsultSettledImpl, _adviceFromConsult as _adviceFromConsultImpl, _advisorSessionKey as _advisorSessionKeyImpl, _closeStaleConsult as _closeStaleConsultImpl, _presentConsultBody as _presentConsultBodyImpl, _presentExistingConsult as _presentExistingConsultImpl, _freezeAdvisorTurn as _freezeAdvisorTurnImpl, _invocationFromLiveConsultTool as _invocationFromLiveConsultToolImpl, handleConsultAdvisor as handleConsultAdvisorImpl, _loadConsultHistoryTape as _loadConsultHistoryTapeImpl, _resolveAdvisorConsultExecution as _resolveAdvisorConsultExecutionImpl, _spawnCcbAdvisorConsult as _spawnCcbAdvisorConsultImpl, _advisorConsultRouteOverride as _advisorConsultRouteOverrideImpl, _spawnAdvisorConsult as _spawnAdvisorConsultImpl } from './advisorHandlers.js'
 import { type AskUserPermissionsHost, DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTests, cancelDisconnectedAskUserForSession, handlePermissionResponse as handlePermissionResponseImpl, _broadcastPermissionSettled as _broadcastPermissionSettledImpl, handleEngineAskUser as handleEngineAskUserImpl, _finishInWindowAskUserWait as _finishInWindowAskUserWaitImpl, _compensateInWindowAskUserAnswer as _compensateInWindowAskUserAnswerImpl, _persistDetachedAskUserCard as _persistDetachedAskUserCardImpl, _patchDetachedAskUserResolved as _patchDetachedAskUserResolvedImpl, _loadDetachedAskUserCard as _loadDetachedAskUserCardImpl, _hydrateDetachedAskUserPending as _hydrateDetachedAskUserPendingImpl, _submitDetachedAskUserAnswer as _submitDetachedAskUserAnswerImpl, _forceDenyPendingPermission as _forceDenyPendingPermissionImpl, _reapCrashedSessionPendingPermissions as _reapCrashedSessionPendingPermissionsImpl, _settlePendingPermissionsForStop as _settlePendingPermissionsForStopImpl, _autoDenyPendingPermissions as _autoDenyPendingPermissionsImpl, _handlePeerBrowserPresence as _handlePeerBrowserPresenceImpl, _sweepStalePendingPermissions as _sweepStalePendingPermissionsImpl } from './askUserPermissions.js'
 export { DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTests }
-import { type CronTaskWebhookHost, _drainFlagOffCronOriginNotifies as _drainFlagOffCronOriginNotifiesImpl, _handleWebhook as _handleWebhookImpl, _handleTasksApi as _handleTasksApiImpl, _handleTaskItem as _handleTaskItemImpl, _triggerTask as _triggerTaskImpl, injectCronOriginFromTerminal as injectCronOriginFromTerminalImpl, injectCronOriginSession as injectCronOriginSessionImpl, cronProjectPorts as cronProjectPortsImpl, stampCronProject as stampCronProjectImpl, handleCronChannels as handleCronChannelsImpl, handleCronApi as handleCronApiImpl, handleCronItem as handleCronItemImpl } from './cronTaskWebhook.js'
+import { type CronTaskWebhookHost, _drainFlagOffCronOriginNotifies as _drainFlagOffCronOriginNotifiesImpl, _handleWebhooksApi as _handleWebhooksApiImpl, _handleWebhook as _handleWebhookImpl, _handleWebhookTest as _handleWebhookTestImpl, _handleTasksApi as _handleTasksApiImpl, _handleTaskItem as _handleTaskItemImpl, _triggerTask as _triggerTaskImpl, injectCronOriginFromTerminal as injectCronOriginFromTerminalImpl, injectCronOriginSession as injectCronOriginSessionImpl, cronProjectPorts as cronProjectPortsImpl, stampCronProject as stampCronProjectImpl, handleCronChannels as handleCronChannelsImpl, handleCronApi as handleCronApiImpl, handleCronItem as handleCronItemImpl, handleCronRun as handleCronRunImpl, handleCronRuns as handleCronRunsImpl } from './cronTaskWebhook.js'
 import { type HttpMiscHandlersHost, _resolveMediaDirs as _resolveMediaDirsImpl, _sendMediaResolveError as _sendMediaResolveErrorImpl, handleApiFile as handleApiFileImpl, handleMediaGet as handleMediaGetImpl, handleUpload as handleUploadImpl, handleCollaborationConfig as handleCollaborationConfigImpl, handleSearch as handleSearchImpl, handleOAuthStart as handleOAuthStartImpl, handleOAuthCallback as handleOAuthCallbackImpl, refreshClaudeOAuthIfNeeded as refreshClaudeOAuthIfNeededImpl } from './httpMiscHandlers.js'
 import { handleChunkedUpload as handleChunkedUploadImpl } from './httpUploadChunks.js'
 import { LiveBrowserController, handleLiveBrowserActionHttp, handleLiveBrowserLiveHttp } from './liveBrowserController.js'
 import { type ChannelHandlersHost, _updateWechatIdempotency as _updateWechatIdempotencyImpl, checkInboundBypass as checkInboundBypassImpl, handleTurnCancelIfQueued as handleTurnCancelIfQueuedImpl, handleTurnRejectIfAbsent as handleTurnRejectIfAbsentImpl, handleTurnDispatchState as handleTurnDispatchStateImpl, handleWechatInbound as handleWechatInboundImpl, handleWechatStop as handleWechatStopImpl, handleWechatInboundCompensate as handleWechatInboundCompensateImpl, _handleWechat as _handleWechatImpl, handleEnginePreheat as handleEnginePreheatImpl } from './channelHandlers.js'
 import { type EngineCapsuleRuntime, type InboundDispatchHost, dispatchInbound as dispatchInboundImpl, installTurnAuthorityRuntime } from './inboundDispatch.js'
 import { type WsConnectionHost, handleWsConnection as handleWsConnectionImpl, autoResumeFromHello as autoResumeFromHelloImpl, handleStop as handleStopImpl, deliver as deliverImpl, _sendStatusFrame as _sendStatusFrameImpl, _sendStampedSessionFrame as _sendStampedSessionFrameImpl, _consumeFrameAuthority as _consumeFrameAuthorityImpl } from './wsConnection.js'
-export { FILE_BLOCKED_PATTERNS, isFileAllowed, FILE_ALLOWED_DIRS, MIME_MAP, uploadExtForMime, UPLOAD_MIME_TO_EXT, isUploadMimeAllowed, makeUserScopedMediaPredicate, COMMERCIAL_USER_VOLUME_MEDIA_GATE, MEDIA_EXTENSIONS, TRUSTED_CONTAINER_HOME, isTrustedContainerFileServeEnabled, OPT_OPENCLAUDE_EXPORT_RE, TEMP_PREFIX, isFileBlocked, safeUploadExtension } from './gatewayFilePolicy.js'
+import { FILE_BLOCKED_PATTERNS, isFileAllowed, FILE_ALLOWED_DIRS, MIME_MAP, uploadExtForMime, UPLOAD_MIME_TO_EXT, isUploadMimeAllowed, makeUserScopedMediaPredicate, COMMERCIAL_USER_VOLUME_MEDIA_GATE, MEDIA_EXTENSIONS, TRUSTED_CONTAINER_HOME, isTrustedContainerFileServeEnabled, OPT_OPENCLAUDE_EXPORT_RE, TEMP_PREFIX, isFileBlocked, safeUploadExtension } from './gatewayFilePolicy.js'
+export { FILE_BLOCKED_PATTERNS, isFileAllowed, FILE_ALLOWED_DIRS, MIME_MAP, uploadExtForMime, UPLOAD_MIME_TO_EXT, isUploadMimeAllowed, makeUserScopedMediaPredicate, COMMERCIAL_USER_VOLUME_MEDIA_GATE, MEDIA_EXTENSIONS, TRUSTED_CONTAINER_HOME, isTrustedContainerFileServeEnabled, OPT_OPENCLAUDE_EXPORT_RE, TEMP_PREFIX, isFileBlocked, safeUploadExtension }
 export type { UserMediaLocationLike, UploadFsOps } from './gatewayFilePolicy.js'
-import type { UploadFsOps } from './gatewayFilePolicy.js'
-export { decideLocalExecution, resolveLocalExecutionIfEnforced, localExecutionOverride, resolveExecutionModel, EXECUTION_MODEL_FALLBACK_ROUTE, resolveSyntheticTurnModel, downgradeSyntheticCodex, readLiveRunnerModel, peekLiveRunnerModel, liveSessionModelUnusableReason, liveSessionReuseSkipReason, EXECUTION_MODEL_FALLBACK, SYNTHETIC_TURN_NON_CODEX_MODEL_DEFAULT, TICKETLESS_INBOUND_LIVE_SESSION_FALLBACK_WARN, TICKETLESS_LIVE_SESSION_REPLACING_REASON } from './localExecution.js'
+export { _uploadFsOps, __setUploadFsOpsForTests } from './httpUploadFsOps.js'
+import { decideLocalExecution, resolveLocalExecutionIfEnforced, localExecutionOverride, resolveExecutionModel, EXECUTION_MODEL_FALLBACK_ROUTE, resolveSyntheticTurnModel, downgradeSyntheticCodex, readLiveRunnerModel, peekLiveRunnerModel, liveSessionModelUnusableReason, liveSessionReuseSkipReason, EXECUTION_MODEL_FALLBACK, SYNTHETIC_TURN_NON_CODEX_MODEL_DEFAULT, TICKETLESS_INBOUND_LIVE_SESSION_FALLBACK_WARN, TICKETLESS_LIVE_SESSION_REPLACING_REASON } from './localExecution.js'
+export { decideLocalExecution, resolveLocalExecutionIfEnforced, localExecutionOverride, resolveExecutionModel, EXECUTION_MODEL_FALLBACK_ROUTE, resolveSyntheticTurnModel, downgradeSyntheticCodex, readLiveRunnerModel, peekLiveRunnerModel, liveSessionModelUnusableReason, liveSessionReuseSkipReason, EXECUTION_MODEL_FALLBACK, SYNTHETIC_TURN_NON_CODEX_MODEL_DEFAULT, TICKETLESS_INBOUND_LIVE_SESSION_FALLBACK_WARN, TICKETLESS_LIVE_SESSION_REPLACING_REASON }
 export type { LocalExecutionDecision, LocalTurnKind, SyntheticTurnModel } from './localExecution.js'
-export { _shouldPushTurnInterruptedFinal, _buildTurnTraceContext, _buildEngineErrorFrame, _earlyRejectErrorFrames, _inheritOutboundRouting, preparedModelSwitchCatchupFrame, _stripPrivateRoutingFields, _buildTurnStatusFrame, _turnStatusWireFields, _helloTurnStatusResendPhase, _buildContextRebuiltFrame, _matchActiveTurnReplayCandidate, _unservedActiveTurnReplay, _noteActiveTurnReplayServed, _shouldInterruptUnknownInFlight, GATEWAY_TERMINAL_CODE_MESSAGES, _safeErrorFrameDetail, _parseConnectionTraceIdFromUpgrade, ACTIVE_TURN_REPLAY_CANDIDATE_MAX } from './turnFrames.js'
+import { _shouldPushTurnInterruptedFinal, _buildTurnTraceContext, _buildEngineErrorFrame, _earlyRejectErrorFrames, _inheritOutboundRouting, preparedModelSwitchCatchupFrame, _stripPrivateRoutingFields, _buildTurnStatusFrame, _turnStatusWireFields, _helloTurnStatusResendPhase, _buildContextRebuiltFrame, _matchActiveTurnReplayCandidate, _unservedActiveTurnReplay, _noteActiveTurnReplayServed, _shouldInterruptUnknownInFlight, GATEWAY_TERMINAL_CODE_MESSAGES, _safeErrorFrameDetail, _parseConnectionTraceIdFromUpgrade, ACTIVE_TURN_REPLAY_CANDIDATE_MAX } from './turnFrames.js'
+export { _shouldPushTurnInterruptedFinal, _buildTurnTraceContext, _buildEngineErrorFrame, _earlyRejectErrorFrames, _inheritOutboundRouting, preparedModelSwitchCatchupFrame, _stripPrivateRoutingFields, _buildTurnStatusFrame, _turnStatusWireFields, _helloTurnStatusResendPhase, _buildContextRebuiltFrame, _matchActiveTurnReplayCandidate, _unservedActiveTurnReplay, _noteActiveTurnReplayServed, _shouldInterruptUnknownInFlight, GATEWAY_TERMINAL_CODE_MESSAGES, _safeErrorFrameDetail, _parseConnectionTraceIdFromUpgrade, ACTIVE_TURN_REPLAY_CANDIDATE_MAX }
 export type { PrivateRoutingFields } from './turnFrames.js'
-import { _stripPrivateRoutingFields } from './turnFrames.js'
-export type { CommercialHook } from './gatewayTypes.js'
-import type { CommercialHook } from './gatewayTypes.js'
+import {
+  JWT_TTL_SECONDS,
+  PENDING_PERMISSION_SWEEP_MS,
+  REPO_BIND_HELLO_GRACE_MS,
+  REPO_BIND_PENDING_TIMEOUT_MS,
+  SESSION_OPEN_PREHEAT_DEBOUNCE_MS,
+  V3_QQBOT_OUTBOUND_ADAPTER_ID,
+  V3_WECHAT_OUTBOUND_ADAPTER_ID,
+  makePeerKey,
+  registerGatewayPort,
+  type CommercialHook,
+  type GatewayDeps,
+  type LiveRunnerSessionView,
+} from './gatewayTypes.js'
+export {
+  JWT_TTL_SECONDS,
+  PENDING_PERMISSION_SWEEP_MS,
+  REPO_BIND_HELLO_GRACE_MS,
+  REPO_BIND_PENDING_TIMEOUT_MS,
+  SESSION_OPEN_PREHEAT_DEBOUNCE_MS,
+  V3_QQBOT_OUTBOUND_ADAPTER_ID,
+  V3_WECHAT_OUTBOUND_ADAPTER_ID,
+  makePeerKey,
+  type CommercialHook,
+  type GatewayDeps,
+  type LiveRunnerSessionView,
+}
 import { type GatewayLifecycleHost, start as startImpl, _doShutdown as _doShutdownImpl, shutdown as shutdownImpl, bootAutoResume as bootAutoResumeImpl, _recoverTurnDispatchInbox as _recoverTurnDispatchInboxImpl, _startTurnDispatchRecoveryLoop as _startTurnDispatchRecoveryLoopImpl, _runTurnDispatchRecoverySweep as _runTurnDispatchRecoverySweepImpl, _ensureEngineNotifier as _ensureEngineNotifierImpl, _armNotifyRetryScheduler as _armNotifyRetrySchedulerImpl, _tickScheduledTasks as _tickScheduledTasksImpl } from './gatewayLifecycle.js'
 import { type GatewayHttpHost, handleHttp as handleHttpImpl, _handleHttpAfterCommercial as _handleHttpAfterCommercialImpl, _serveStaticCached as _serveStaticCachedImpl, _staticCacheFreshOnDisk as _staticCacheFreshOnDiskImpl, openFileHardened as openFileHardenedImpl, setSessionCookie as setSessionCookieImpl, _refreshToken as _refreshTokenImpl, verifyCommercialJwt as verifyCommercialJwtImpl, checkHttpAuth as checkHttpAuthImpl, extractToken as extractTokenImpl, isHttps as isHttpsImpl, getUserId as getUserIdImpl, readBody as readBodyImpl } from './gatewayHttp.js'
 import { type SessionRepoBindingHost, _handleSessionRepoBind as _handleSessionRepoBindImpl, _handleSessionRepoUnbind as _handleSessionRepoUnbindImpl, _checkRepoBindSession as _checkRepoBindSessionImpl, _flushPendingRepoBinds as _flushPendingRepoBindsImpl } from './sessionRepoBinding.js'
@@ -154,42 +189,41 @@ export { GATEWAY_PENDING_PERMISSION_TTL_MS, BLOCKING_USER_INPUT_TOOLS, _isBlocki
 void _stripPrivateRoutingFields
 
 export const CLAUDE_OAUTH_USER_AGENT = `claude-cli/${process.env.OPENCLAUDE_CC_VERSION_FOR_OAUTH || '2.1.888'} (external, cli)`
-export const V3_WECHAT_OUTBOUND_ADAPTER_ID = 'v3-wechat-outbound'
-export const V3_QQBOT_OUTBOUND_ADAPTER_ID = 'v3-qqbot-outbound'
 
-export type LiveRunnerSessionView = {
-  runner?: { model?: string }
-  model?: string
-  _replacing?: boolean
+const DEFAULT_GATEWAY_LOCAL_EXECUTION_PORT: LocalExecutionPort = {
+  resolveLocalExecutionIfEnforced,
+  localExecutionOverride,
+  resolveSyntheticTurnModel,
+  resolveExecutionModel,
 }
 
-const defaultUploadFsOps: UploadFsOps = { fchmodSync, fchownSync, linkSync }
-export let _uploadFsOps: UploadFsOps = defaultUploadFsOps
-export function __setUploadFsOpsForTests(overrides: Partial<UploadFsOps> | null): void {
-  _uploadFsOps = overrides ? { ...defaultUploadFsOps, ...overrides } : defaultUploadFsOps
+const DEFAULT_GATEWAY_PREHEAT_PORT: SessionPreheatPort = {
+  validateEnginePreheatBody,
+  runSessionPreheat,
 }
 
-export interface GatewayDeps {
-  config: OpenClaudeConfig
-  agentsConfig: AgentsConfig
-  webRoot?: string
-  staticMode?: 'vanilla' | 'spa'
-  webAssetsPool?: string
-  channelFactories?: Array<(deps: { config: OpenClaudeConfig }) => ChannelAdapter>
-  commercial?: CommercialHook
-  toolBrokerSelfhostEnabled?: boolean
+const DEFAULT_GATEWAY_FILE_POLICY_PORT: GatewayFilePolicyPort = {
+  isFileAllowed,
+  makeUserScopedMediaPredicate,
+  isFileBlocked,
+  isUploadMimeAllowed,
+  uploadExtForMime,
 }
 
-export function makePeerKey(userId: string, channel: string, peerId: string): string {
-  return `${userId}:${channel}:${peerId}`
-}
-
-export const PENDING_PERMISSION_SWEEP_MS = 60_000
-export const REPO_BIND_HELLO_GRACE_MS = 5_000
-export const REPO_BIND_PENDING_TIMEOUT_MS = 5_000
-export const JWT_TTL_SECONDS = 30 * 86400
+registerGatewayPort('localExecution', DEFAULT_GATEWAY_LOCAL_EXECUTION_PORT)
+registerGatewayPort('preheat', DEFAULT_GATEWAY_PREHEAT_PORT)
+registerGatewayPort('filePolicy', DEFAULT_GATEWAY_FILE_POLICY_PORT)
+registerGatewayPort('claudeOauthUserAgent', CLAUDE_OAUTH_USER_AGENT)
+registerGatewayPort('hasContainerCatalogEnv', hasContainerCatalogEnv)
+registerGatewayPort('buildTurnStatusFrame', _buildTurnStatusFrame)
 
 export class Gateway {
+  /** @internal */ get _localExecution(): LocalExecutionPort { return DEFAULT_GATEWAY_LOCAL_EXECUTION_PORT }
+  /** @internal */ get _preheatPort(): SessionPreheatPort { return DEFAULT_GATEWAY_PREHEAT_PORT }
+  /** @internal */ get _filePolicy(): GatewayFilePolicyPort { return DEFAULT_GATEWAY_FILE_POLICY_PORT }
+  /** @internal */ get _claudeOauthUserAgent(): string { return CLAUDE_OAUTH_USER_AGENT }
+  /** @internal */ get _hasContainerCatalogEnv(): typeof hasContainerCatalogEnv { return hasContainerCatalogEnv }
+  /** @internal */ get _buildTurnStatusFrame(): typeof _buildTurnStatusFrame { return _buildTurnStatusFrame }
   private wss!: WebSocketServer
   private readonly httpIo: GatewayHttpIo = {
     sendJson: (res, code, body) => this.sendJson(res, code, body),
@@ -425,7 +459,12 @@ export class Gateway {
   private _createAutoDreamService(): AutoDreamService {
     return new AutoDreamService({
       runModel: (input) => this._runAutoDreamModel(input),
-      notifyResult: (report) => postInboxMessage(formatAutoDreamReceipt(report)),
+      notifyResult: (report) =>
+        postInboxMessage({
+          ...formatAutoDreamReceipt(report),
+          category: 'automation',
+          threadKey: 'auto-dream',
+        }),
       runRuntimeGc: (nowMs) =>
         runRuntimeHygieneGc({
           nowMs,
@@ -543,12 +582,28 @@ export class Gateway {
   async start(): Promise<void> {
     if (this._isToolBrokerEnabled()) this._ensureToolBrokerRuntime()
     await reconcileGatewayRemoteSwarmOnBoot({ agentsConfig: this.deps.agentsConfig, log: this.log })
-    return startImpl.call(this as unknown as GatewayLifecycleHost)
+    await startImpl.call(this as unknown as GatewayLifecycleHost)
+    this._prewarmStandbyCc5ToolHostIfContainer()
+  }
+  private _prewarmStandbyCc5ToolHostIfContainer(): void {
+    if (!hasContainerCatalogEnv()) return
+    const executionRoot = join(paths.home, '.cc5-native-tools')
+    void stat(CC5_AUTHORITY_KEYRING_FILE)
+      .then(() => prewarmStandbyCc5ToolHost(executionRoot))
+      .catch((err) => {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code
+        if (code !== 'ENOENT' && code !== 'EACCES') {
+          this.log.warn('standby cc5 toolhost prewarm failed', undefined, err)
+        }
+      })
   }
   public shutdown(exit = true): Promise<void> { return shutdownImpl.call(this as unknown as GatewayLifecycleHost, exit) }
   public get isShuttingDown(): boolean { return this._shuttingDown }
-  private _doShutdown(exit: boolean): Promise<void> {
+  private async _doShutdown(exit: boolean): Promise<void> {
     this._toolBrokerRuntime?.dispose()
+    await disposeStandbyCc5ToolHostPool().catch((err) => {
+      this.log.warn('standby cc5 toolhost dispose failed', undefined, err)
+    })
     return _doShutdownImpl.call(this as unknown as GatewayLifecycleHost, exit)
   }
 
@@ -813,7 +868,7 @@ export class Gateway {
   private advisorConsultStore(): AdvisorConsultStore { return advisorConsultStoreImpl.call(this as unknown as AdvisorHandlersHost) }
   private _ensureConsultBillingProjection(store: AdvisorConsultStore, billing: typeof defaultDelegateEngineBilling): void { _ensureConsultBillingProjectionImpl.call(this as unknown as AdvisorHandlersHost, store, billing) }
   /** @internal */ advisorConfigStore(): AdvisorConfigStore { return advisorConfigStoreImpl.call(this as unknown as AdvisorHandlersHost) }
-  private _liveMainSessionForClient(sessionId: string, userId: string): AgentSession | undefined { return _liveMainSessionForClientImpl.call(this as unknown as DelegateGuardHost, sessionId, userId) }
+  private _liveMainSessionForClient(sessionId: string, userId: string, agentId?: string): AgentSession | undefined { return _liveMainSessionForClientImpl.call(this as unknown as DelegateGuardHost, sessionId, userId, agentId) }
   private _catalogEngineForModel(modelId: string | undefined): Promise<string | undefined> { return _catalogEngineForModelImpl.call(this as unknown as DelegateGuardHost, modelId) }
   private _loadClientSession(sessionId: string, userId: string) { return _loadClientSessionImpl.call(this as unknown as DelegateGuardHost, sessionId, userId) }
   private _parentEngineForCollabSession(input: ParentEngineForCollabSessionInput): Promise<{ missing: boolean; agentId?: string; engine?: string }> { return _parentEngineForCollabSessionImpl.call(this as unknown as DelegateGuardHost, input) }
@@ -845,7 +900,9 @@ export class Gateway {
   private _runDelegateTaskCore(input: RunDelegateInput, hooks?: { onSessionSpawned?: () => void }): Promise<DelegateTaskResult> { return _runDelegateTaskCoreImpl.call(this as unknown as DelegateRuntimeHost, input, hooks) }
   private _runTaskboardDelegate(input: import('./taskboard/patrol.js').PatrolDelegateInput): Promise<import('./taskboard/patrol.js').PatrolDelegateResult> { return _runTaskboardDelegateImpl.call(this as unknown as DelegateRuntimeHost, input) }
 
+  /** @internal */ _handleWebhooksApi(req: IncomingMessage, res: ServerResponse): Promise<void> { return _handleWebhooksApiImpl.call(this as unknown as CronTaskWebhookHost, req, res) }
   /** @internal */ _handleWebhook(req: IncomingMessage, res: ServerResponse, whId: string): Promise<void> { return _handleWebhookImpl.call(this as unknown as CronTaskWebhookHost, req, res, whId) }
+  /** @internal */ _handleWebhookTest(req: IncomingMessage, res: ServerResponse, whId: string): Promise<void> { return _handleWebhookTestImpl.call(this as unknown as CronTaskWebhookHost, req, res, whId) }
   /** @internal */ _handleWechat(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> { return _handleWechatImpl.call(this as unknown as ChannelHandlersHost, req, res, pathname) }
   /** @internal */ _handleTasksApi(req: IncomingMessage, res: ServerResponse): Promise<void> { return _handleTasksApiImpl.call(this as unknown as CronTaskWebhookHost, req, res) }
   /** @internal */ _handleTaskItem(req: IncomingMessage, res: ServerResponse, taskId: string): Promise<void> { return _handleTaskItemImpl.call(this as unknown as CronTaskWebhookHost, req, res, taskId) }
@@ -876,6 +933,8 @@ export class Gateway {
   /** @internal */ handleCronChannels(req: IncomingMessage, res: ServerResponse): Promise<void> { return handleCronChannelsImpl.call(this as unknown as CronTaskWebhookHost, req, res) }
   /** @internal */ handleCronApi(req: IncomingMessage, res: ServerResponse): Promise<void> { return handleCronApiImpl.call(this as unknown as CronTaskWebhookHost, req, res) }
   /** @internal */ handleCronItem(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> { return handleCronItemImpl.call(this as unknown as CronTaskWebhookHost, req, res, id) }
+  /** @internal */ handleCronRun(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> { return handleCronRunImpl.call(this as unknown as CronTaskWebhookHost, req, res, id) }
+  /** @internal */ handleCronRuns(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> { return handleCronRunsImpl.call(this as unknown as CronTaskWebhookHost, req, res, id) }
 
   private oauthPending = new Map<string, { codeVerifier: string; createdAt: number; provider: string }>()
   private readonly OAUTH_PROVIDERS: Record<string, OAuthProviderConfig> = GATEWAY_OAUTH_PROVIDERS
@@ -951,8 +1010,6 @@ export class Gateway {
   private _sendAdapterOutboundMessage(out: OutboundMessage, adapter: ChannelAdapter): Promise<void> { return _sendAdapterOutboundMessageImpl.call(this as unknown as AgentMessageHost, out, adapter) }
   private deliver(out: DeliverOut, adapter?: ChannelAdapter): void { deliverImpl.call(this as unknown as WsConnectionHost, out, adapter) }
 }
-
-export const SESSION_OPEN_PREHEAT_DEBOUNCE_MS = 30_000
 
 export function hasContainerCatalogEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(

@@ -7,6 +7,7 @@ import { App } from './App'
 import { ChatSocket } from './lib/chat/socket'
 import { ToastProvider } from './components/ui'
 import { byteCacheKey, imageByteCache } from './lib/chat/imageBytes'
+import { createMemoryImageDiskBackend, imageDiskCache } from './lib/chat/imageDiskCache'
 import { setAuthHint } from './lib/authHint'
 import { prefetchMarkdownImpl } from './components/Markdown'
 import { loadBeforeAll } from './test/moduleLoad'
@@ -23,19 +24,21 @@ loadBeforeAll(() =>
   Promise.all([
     prefetchMarkdownImpl(),
     import('./lib/modelSwitchCostClient'),
-    import('./components/AgentPicker'),
-    import('./components/GoalDialog'),
+    import('./components/composer/ComposerGoalCard'),
     import('./components/Landing'),
     import('./components/AuthGate'),
     import('./components/AccountSwitchNotice'),
     import('./components/SettingsCenter'),
-    import('./components/ManageCenter'),
-    import('./components/MarketplaceCenter'),
     import('./components/OrgCenter'),
     import('./components/TutorialCenter'),
     import('./components/MediaTaskCenter'),
     import('./components/ImageViewer'),
     import('./components/sites/SitesWorkspaceView'),
+    import('./components/library/LibraryWorkspaceView'),
+    import('./components/manage/PluginsWorkspaceView'),
+    import('./components/manage/SkillsWorkspaceView'),
+    import('./components/manage/AutomationsWorkspaceView'),
+    import('./components/manage/MemoryWorkspaceView'),
     import('./components/taskboard/TaskboardView'),
   ]),
 )
@@ -144,14 +147,14 @@ function collabDoc(over: Record<string, unknown> = {}) {
   return {
     rev: 0,
     defaultMode: 'solo',
-    defaultAdvisorModel: 'gpt-6-astra',
+    defaultAdvisorModel: 'gpt-6.2-astra',
     session: {
       mode: 'solo',
       advisorModel: null,
       configVersion: 'v1:solo:',
       source: 'default',
     },
-    advisorModels: [{ id: 'gpt-6-astra', label: 'GPT-6-Astra', engine: 'codex' }],
+    advisorModels: [{ id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', engine: 'codex' }],
     advisorConsultParents: ['ccb'],
     advisorConsultAllowed: true,
     parentEngine: 'ccb',
@@ -187,8 +190,11 @@ function routedFetch(over?: {
         sessionId?: string
         asDefault?: boolean
       }
-      const mode = body.mode === 'advisor' || body.mode === 'team' ? body.mode : 'solo'
-      const advisorModel = mode === 'advisor' ? body.advisorModel || 'gpt-6-astra' : null
+      const mode =
+        body.mode === 'advisor' || body.mode === 'team' || body.mode === 'swarm'
+          ? body.mode
+          : 'solo'
+      const advisorModel = mode === 'advisor' ? body.advisorModel || 'gpt-6.2-astra' : null
       collab = collabDoc({
         rev: Number(collab.rev ?? 0) + 1,
         defaultMode: body.asDefault ? mode : collab.defaultMode,
@@ -269,7 +275,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  imageByteCache.clear()
+  imageDiskCache.setBackendForTest(null)
+  imageByteCache.clear({ clearPersistent: true })
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   window.history.replaceState({}, '', '/')
@@ -314,18 +321,33 @@ function requestToken(init?: RequestInit): string {
   return String(raw).replace(/^Bearer\s+/i, '')
 }
 
-async function openAgentPicker() {
-  const chip = await screen.findByTestId('chat-agent-chip')
-  fireEvent.click(chip)
-  await screen.findByRole('dialog', { name: '选择智能体' })
+async function openModelCollabPanel() {
+  const trigger = await screen.findByRole('button', { name: '选择对话模型' })
+  fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+  fireEvent.click(trigger)
+  await screen.findByTestId('model-picker-collab-section')
+}
+
+async function closeModelCollabPanel() {
+  const menu =
+    screen.queryByTestId('model-picker-two-col') ??
+    screen.queryByTestId('model-picker-single-col')
+  if (menu) {
+    fireEvent.keyDown(menu, { key: 'Escape' })
+  }
+  await waitFor(() => expect(screen.queryByTestId('model-picker-collab-section')).not.toBeInTheDocument())
 }
 
 function teamChoice() {
-  return screen.getByRole('button', { name: /队长切换为/ })
+  return screen
+    .getByTestId('model-picker-collab-section')
+    .querySelector('[data-collab-mode="team"]') as HTMLButtonElement
 }
 
 function soloChoice() {
-  return screen.getByRole('button', { name: /主模型独立完成/ })
+  return screen
+    .getByTestId('model-picker-collab-section')
+    .querySelector('[data-collab-mode="solo"]') as HTMLButtonElement
 }
 
 describe('Aurora v5 skeleton — landing (de-branded)', () => {
@@ -384,9 +406,14 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     expect(screen.getByRole('alert', { name: '连接状态' })).toHaveTextContent('连接中…')
   })
 
-  test('登录与退出清空图片 Blob 缓存，跨账号相同容器路径不得复用', async () => {
-    const key = byteCacheKey('/home/agent/same-path.png', null)
+  test('登录与退出清空图片 Blob 缓存（含磁盘持久化），跨账号相同容器路径不得复用', async () => {
+    const disk = createMemoryImageDiskBackend()
+    imageDiskCache.setBackendForTest(disk)
+    const key = byteCacheKey('/home/agent/same-path.png', null)!
     imageByteCache.set(key, new Blob(['account-a']))
+    await imageDiskCache.flush()
+    expect(disk.size()).toBe(1)
+
     fetchMock = routedFetch()
     vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
 
@@ -395,8 +422,13 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     // 侧栏空态(暂无会话)有顶部+空态 CTA 两个「新建会话」按钮,断言任一存在即工作区可见。
     await waitFor(() => expect(screen.getAllByRole('button', { name: /新建会话/ }).length).toBeGreaterThan(0))
     expect(imageByteCache.get(key)).toBeNull()
+    await imageDiskCache.flush()
+    expect(disk.size()).toBe(0)
 
     imageByteCache.set(key, new Blob(['account-b']))
+    await imageDiskCache.flush()
+    expect(disk.size()).toBe(1)
+
     fireEvent.pointerDown(screen.getByRole('button', { name: '账号菜单' }), {
       button: 0,
       pointerType: 'mouse',
@@ -404,6 +436,38 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: '退出登录' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '登录' })).toBeInTheDocument())
     expect(imageByteCache.get(key)).toBeNull()
+    await imageDiskCache.flush()
+    expect(disk.size()).toBe(0)
+  })
+
+  test('onBootAuthed（F5 重载静默续期）仅清内存 LRU，保留磁盘图片缓存', async () => {
+    const disk = createMemoryImageDiskBackend()
+    imageDiskCache.setBackendForTest(disk)
+    const key = byteCacheKey('u1\u0000/home/agent/keep-on-reload.png', 640)!
+    imageByteCache.set(key, new Blob(['cached-before-reload']))
+    await imageDiskCache.flush()
+    expect(disk.size()).toBe(1)
+
+    fetchMock = vi.fn(async (url: string) => {
+      const u = String(url)
+      if (u.includes('/api/auth/refresh')) return REFRESH_OK
+      if (u.includes('/api/public/models')) return okJson(MODELS)
+      if (u.includes('/api/agent/status')) return okJson(AGENT_READY)
+      if (u.includes('/api/me'))
+        return okJson({ user: { id: 'u1', email: 'a@b.com', role: 'user', display_name: 'Alice', credits: '300' } })
+      return okJson({})
+    }) as unknown as FetchMock
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+
+    setAuthHint()
+    render(<App />)
+
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /新建会话/ }).length).toBeGreaterThan(0))
+    // onBootAuthed 清内存 LRU，但必须保留磁盘缓存供刷新后秒出
+    expect(imageByteCache.get(key)).toBeNull()
+    await imageDiskCache.flush()
+    expect(disk.size()).toBe(1)
+    expect((await imageDiskCache.get(key))?.size).toBe('cached-before-reload'.length)
   })
 
   test('login posts to v5 /api/auth/login (credentials include) and enters workspace', async () => {
@@ -813,17 +877,20 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     expect(modelTarget).toBeTruthy()
     fireEvent.click(modelTarget!)
     expect(modelTrigger.textContent).toContain('GPT-5.6-Terra')
-    // 目标入口已迁入输入框「+」选项菜单(07-17 boss 产品决策):先开菜单再点设定目标。
+    // 目标入口在输入框「+」选项菜单:点「会话目标」点亮输入框目标标签，在主输入框直接输入并发送即创建目标。
     // Radix DropdownMenu trigger 在 jsdom 下需要 pointerdown 序列才会开菜单。
     const plusTrigger = await screen.findByRole('button', { name: '更多选项' })
     fireEvent.pointerDown(plusTrigger, { button: 0, pointerType: 'mouse' })
     fireEvent.click(plusTrigger)
-    const goalItem = await screen.findByText('设定目标')
+    const goalItem = await screen.findByTestId('composer-menu-goal')
+    expect(goalItem).toHaveTextContent('会话目标')
     fireEvent.click(goalItem)
-    fireEvent.change(await screen.findByPlaceholderText('这次会话要达成什么？'), {
+    expect(await screen.findByTestId('composer-goal-draft-chip')).toBeInTheDocument()
+    const composerInput = screen.getByLabelText('消息输入框')
+    fireEvent.change(composerInput, {
       target: { value: '先设目标再执行' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '设置并开始' }))
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
 
     await waitFor(() => expect(mutations).toContain('goal'))
     expect(mutations.indexOf('session')).toBeLessThan(mutations.indexOf('goal'))
@@ -832,12 +899,11 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     expect(screen.queryByText(/会话尚未创建成功/)).toBeNull()
 
     if (navigate) {
-      fireEvent.click(screen.getByRole('button', { name: '关闭' }))
       fireEvent.click(screen.getAllByRole('button', { name: /新建会话/ })[0]!)
       await act(async () => { releaseSave() })
     }
     // No extra "start" message is needed; the goal itself becomes the first prompt/title.
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.queryByRole('dialog')).toBeNull()
     await waitFor(() => expect(
       patchBodies.some((body) => body.title === '先设目标再执行'),
     ).toBe(true))
@@ -856,11 +922,37 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     if (!navigate) {
       await waitFor(() => expect(screen.getAllByTestId('queued-send-row')).toHaveLength(1))
       expect(screen.getByTestId('queued-send-row').querySelector('p')?.textContent).toBe('先设目标再执行')
+      await waitFor(() => expect(screen.getByLabelText('消息输入框')).toHaveValue(''))
+      expect(screen.queryByTestId('composer-goal-draft-chip')).toBeNull()
     } else expect(screen.queryAllByTestId('queued-send-row')).toHaveLength(0)
     expect(screen.queryAllByTestId('user-row')).toHaveLength(0)
   })
 
-  test('team mode switch persists while reopening the agent picker', async () => {
+  test('OCV5-1056: 设定长目标取消后切到资料库再返回对话，不误弹窗且不重现目标标签', async () => {
+    fetchMock = routedFetch()
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+
+    render(<App />)
+    await loginViaUi()
+    fireEvent.click((await screen.findAllByRole('button', { name: /新建会话/ }))[0])
+
+    const starterGoalBtns = await screen.findAllByRole('button', { name: /设定长目标/ })
+    fireEvent.click(starterGoalBtns[0]!)
+    expect(await screen.findByTestId('composer-goal-draft-chip')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('composer-goal-draft-dismiss'))
+    expect(screen.queryByTestId('composer-goal-draft-chip')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('library-nav'))
+    const backBtn = await screen.findByRole('button', { name: '返回对话' })
+    fireEvent.click(backBtn)
+
+    await screen.findByLabelText('消息输入框')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByTestId('composer-goal-draft-chip')).toBeNull()
+  })
+
+  test('team mode switch persists while reopening the model selector and legacy AgentPicker entry points are retired', async () => {
     fetchMock = routedFetch()
     vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
 
@@ -873,7 +965,13 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
       fireEvent.click(screen.getByRole('button', { name: '发送' }))
     })
     await waitFor(() => expect(screen.getAllByText('开场').length).toBeGreaterThan(0))
-    await openAgentPicker()
+
+    // OCV5-1068: 顶栏不再渲染专家选择芯片、侧栏不再渲染「选择专家后新建」split 箭头、聊天页不唤起旧 AgentPicker 弹窗
+    expect(screen.queryByTestId('chat-agent-chip')).toBeNull()
+    expect(screen.queryByRole('button', { name: '选择专家后新建' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '选择专家' })).toBeNull()
+
+    await openModelCollabPanel()
     expect(teamChoice()).toHaveAttribute('aria-pressed', 'false')
 
     fireEvent.click(teamChoice())
@@ -892,11 +990,10 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
       )
     })
 
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: /队长切换为/ })).not.toBeInTheDocument())
+    await closeModelCollabPanel()
 
-    await openAgentPicker()
-    expect(await screen.findByRole('button', { name: /队长切换为/ })).toHaveAttribute('aria-pressed', 'true')
+    await openModelCollabPanel()
+    expect(teamChoice()).toHaveAttribute('aria-pressed', 'true')
     const lastPut = [...fetchMock.mock.calls].reverse().find(
       ([url, init]) =>
         String(url).includes('/api/collaboration-config') &&
@@ -923,8 +1020,8 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
         fetchMock.mock.calls.some(([url]) => String(url).includes('/api/collaboration-config')),
       ).toBe(true),
     )
-    await openAgentPicker()
-    expect(await screen.findByRole('button', { name: /队长切换为/ })).toHaveAttribute('aria-pressed', 'true')
+    await openModelCollabPanel()
+    expect(teamChoice()).toHaveAttribute('aria-pressed', 'true')
   })
 
   test('unauthenticated App does not GET collaboration-config; login then loads current identity', async () => {
@@ -960,8 +1057,8 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
         0,
       ),
     )
-    await openAgentPicker()
-    expect(await screen.findByRole('button', { name: /队长切换为/ })).toHaveAttribute('aria-pressed', 'true')
+    await openModelCollabPanel()
+    expect(teamChoice()).toHaveAttribute('aria-pressed', 'true')
   })
 
   test('logout drops in-flight collaboration GET so it cannot paint the next identity', async () => {
@@ -1012,7 +1109,7 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     await act(async () => {
       await Promise.resolve()
     })
-    await openAgentPicker()
+    await openModelCollabPanel()
     expect(soloChoice()).toHaveAttribute('aria-pressed', 'true')
     expect(teamChoice()).toHaveAttribute('aria-pressed', 'false')
   })
@@ -1110,16 +1207,15 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
       fireEvent.click(screen.getByRole('button', { name: '发送' }))
     })
     await waitFor(() => expect(screen.getAllByText('A 开场').length).toBeGreaterThan(0))
-    await openAgentPicker()
-    expect(await screen.findByRole('button', { name: /队长切换为/ })).toHaveAttribute('aria-pressed', 'true')
+    await openModelCollabPanel()
+    expect(teamChoice()).toHaveAttribute('aria-pressed', 'true')
     const asDefaultBox = screen.getByLabelText(/同时设为新对话的默认协作方式/)
     fireEvent.click(asDefaultBox)
     await waitFor(() => expect(asDefaultBox).toBeChecked())
     fireEvent.click(soloChoice())
     try {
     await waitFor(() => expect(casArmed && rereadStarted).toBe(true))
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: /队长切换为/ })).not.toBeInTheDocument())
+    await closeModelCollabPanel()
 
     fireEvent.pointerDown(screen.getByRole('button', { name: '账号菜单' }), {
       button: 0,
@@ -1130,7 +1226,7 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     await loginViaUi('b@c.com')
     await waitFor(() => expect(screen.getAllByRole('button', { name: /新建会话/ }).length).toBeGreaterThan(0))
     await waitFor(() => expect(bLoaded).toBe(true))
-    await openAgentPicker()
+    await openModelCollabPanel()
     expect(soloChoice()).toHaveAttribute('aria-pressed', 'true')
     expect(teamChoice()).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByLabelText(/同时设为新对话的默认协作方式/)).not.toBeChecked()
@@ -1144,7 +1240,7 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     expect(teamChoice()).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByLabelText(/同时设为新对话的默认协作方式/)).not.toBeChecked()
 
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    await closeModelCollabPanel()
     const tb = await screen.findByPlaceholderText('和「全能助手」对话…')
     fireEvent.change(tb, { target: { value: 'B 新消息' } })
     await act(async () => {
@@ -1155,7 +1251,7 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     expect(ordinaryBPuts).toHaveLength(1)
     expect(ordinaryBPuts[0]!.body).toEqual(expect.objectContaining({ mode: 'solo', sessionId: expect.any(String) }))
     expect(ordinaryBPuts[0]!.body.asDefault).not.toBe(true)
-    await openAgentPicker()
+    await openModelCollabPanel()
     expect(screen.getByLabelText(/同时设为新对话的默认协作方式/)).not.toBeChecked()
     fireEvent.click(teamChoice())
     await waitFor(() =>
@@ -1188,7 +1284,7 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
         fetchMock.mock.calls.some(([url]) => String(url).includes('/api/collaboration-config')),
       ).toBe(true),
     )
-    await openAgentPicker()
+    await openModelCollabPanel()
     expect(soloChoice()).toHaveAttribute('aria-pressed', 'true')
     expect(teamChoice()).toHaveAttribute('aria-pressed', 'false')
   })
@@ -1281,6 +1377,7 @@ describe('Aurora v5 skeleton — demo mode (no network)', () => {
     fireEvent.click(screen.getAllByRole('button', { name: '新建项目' })[0])
     fireEvent.change(await screen.findByPlaceholderText('例如：博士论文第三章'), { target: { value: '论文综述' } })
     fireEvent.click(screen.getByRole('button', { name: '创建并开始' }))
+    fireEvent.click(screen.getAllByTestId('sidebar-view-projects')[0])
     const open = await screen.findByRole('button', { name: '论文综述' })
     fireEvent.click(open)
     expect(await screen.findByTestId('project-home')).toBeInTheDocument()
@@ -1306,6 +1403,7 @@ describe('Aurora v5 skeleton — demo mode (no network)', () => {
     render(<App />)
     fireEvent.click(screen.getAllByRole('button', { name: /^打开菜单/ })[0])
     const drawer = await screen.findByRole('dialog', { name: '会话导航' })
+    fireEvent.click(within(drawer).getByTestId('sidebar-search-toggle'))
     fireEvent.click(within(drawer).getByRole('button', { name: '搜索与跳转（项目、会话、文件）' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '会话导航' })).toBeNull())
     expect(await screen.findByTestId('command-palette')).toBeInTheDocument()
@@ -1365,7 +1463,7 @@ describe('Aurora v5 — P3 对话前置（模型选择器 + 订阅/容器门）'
     await loginViaUi()
 
     // 未订阅 → 引导面板 + 开通 CTA（Composer 仍禁用）。
-    const openBtn = await screen.findByRole('button', { name: /开通智能体/ })
+    const openBtn = await screen.findByRole('button', { name: /开通专家/ })
     expect(screen.getByPlaceholderText('和「全能助手」对话…')).toBeDisabled()
 
     await act(async () => {
@@ -1397,7 +1495,7 @@ describe('Aurora v5 — P3 对话前置（模型选择器 + 订阅/容器门）'
     render(<App />)
     await loginViaUi()
 
-    const openBtn = await screen.findByRole('button', { name: /开通智能体/ })
+    const openBtn = await screen.findByRole('button', { name: /开通专家/ })
     await act(async () => {
       fireEvent.click(openBtn)
     })
@@ -1446,22 +1544,23 @@ describe('Aurora v5 — P3 对话前置（模型选择器 + 订阅/容器门）'
     expect(notice.textContent).toContain('即可解锁')
     // cursor 家族锁定行上抛的是家族名(Opus 5),标题据此生成。
     expect(screen.getByText('「Opus 5」为订阅专享模型')).toBeTruthy()
-    expect(screen.queryByLabelText('设置分区')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '设置' })).toBeNull()
 
     // 2) 暂不 → 对话框关、设置中心不开。
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '暂不' }))
     })
     await waitFor(() => expect(screen.queryByTestId('locked-model-unlock-notice')).toBeNull())
-    expect(screen.queryByLabelText('设置分区')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: '设置' })).toBeNull()
 
-    // 3) 前往订阅 → 设置中心打开。
+    // 3) 前往订阅 → 设置中心打开并直达账户页。
     await openLocked()
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '前往订阅' }))
     })
     await waitFor(() => expect(screen.queryByTestId('locked-model-unlock-notice')).toBeNull())
-    await screen.findByLabelText('设置分区')
+    expect(await screen.findByTestId('settings-mobile-detail-title')).toHaveTextContent('账户')
+    expect(screen.getByRole('heading', { name: '设置', hidden: true })).toBeInTheDocument()
   })
 })
 
@@ -1836,6 +1935,41 @@ describe('Aurora v5 — P7 最小路由', () => {
     expect(window.location.search).toContain('panel=settings')
   })
 
+  test('OCV5-1025 路由兼容：直接访问 /memory 自动打开设置中心「记忆」分区', async () => {
+    await preloadLazyPanels()
+    window.history.replaceState({}, '', '/memory')
+    fetchMock = routedFetchTwoSessions()
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+
+    render(<App />)
+    await waitFor(
+      () => expect(screen.getByRole('heading', { name: '设置' })).toBeInTheDocument(),
+      { timeout: 5000 },
+    )
+    expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent('记忆')
+    await waitFor(
+      () => expect(screen.getByTestId('memory-workspace')).toBeInTheDocument(),
+      { timeout: 5000 },
+    )
+    expect(window.location.search).toContain('panel=settings')
+  })
+
+  test('OCV5-1025 路由兼容：直接访问 /automations 自动跳转至「我的任务」定时任务页（/board?view=scheduled）', async () => {
+    await preloadLazyPanels()
+    window.history.replaceState({}, '', '/automations')
+    fetchMock = routedFetchTwoSessions()
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+
+    render(<App />)
+    await waitFor(
+      () => {
+        expect(window.location.pathname).toBe('/board')
+        expect(window.location.search).toContain('view=scheduled')
+      },
+      { timeout: 5000 },
+    )
+  })
+
   test('教程深链：?panel=help&topic=<稳定 id> 打开对应教程并保留可分享 URL', async () => {
     await preloadLazyPanels()
     window.history.replaceState({}, '', '/?campaign=docs&panel=help&topic=models-reasoning')
@@ -2161,6 +2295,7 @@ const terra = (await screen.findAllByRole('menuitem')).find((item) => item.textC
     if (direct) await act(async () => { fireEvent.click(direct) })
     await waitFor(() => expect(trigger.textContent).toContain('GPT-5.6-Terra'))
 
+    fireEvent.click(screen.getAllByTestId('sidebar-view-projects')[0])
     fireEvent.click(await screen.findByRole('button', { name: '论文综述' }))
     const box = await screen.findByRole('textbox', { name: '在「论文综述」里开始' })
     fireEvent.change(box, { target: { value: '整理文献清单' } })
@@ -2187,6 +2322,7 @@ const terra = (await screen.findAllByRole('menuitem')).find((item) => item.textC
       resolveList(okJson(PROJECTS))
       await list
     })
+    fireEvent.click(screen.getAllByTestId('sidebar-view-projects')[0])
     await waitFor(() => expect(screen.getByRole('button', { name: '论文综述' })).toBeInTheDocument())
     expect(screen.queryByTestId('project-home')).toBeNull()
     expect(window.location.pathname).toBe('/')
@@ -2233,10 +2369,18 @@ describe('经验分享入口跟随 feature_community_blog（OCV5-577）', () => 
     render(<App />)
   }
 
-  test('已登录（静默续期）且开关打开：经验分享收口至帮助与案例，侧栏一级导航不重复渲染 blog-nav', async () => {
+  test('已登录（静默续期）且开关打开：经验分享收口至帮助与案例，侧栏常驻核心入口且展开「更多工具」分别展示插件/技能/专家，不重复渲染 blog-nav', async () => {
     bootLoggedIn(true)
-    expect(await screen.findByTestId('manage-nav')).toBeInTheDocument()
-    expect(screen.getByTestId('marketplace-nav')).toBeInTheDocument()
+    expect(await screen.findByTestId('library-nav')).toBeInTheDocument()
+    const moreToggle = screen.getByTestId('workspace-section-toggle')
+    expect(moreToggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(moreToggle)
+    expect(screen.getByTestId('experts-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('plugins-nav')).toBeInTheDocument()
+    expect(screen.getByTestId('skills-nav')).toBeInTheDocument()
+    expect(screen.queryByTestId('plugins-skills-nav')).toBeNull()
+    expect(screen.queryByTestId('manage-nav')).toBeNull()
+    expect(screen.queryByTestId('marketplace-nav')).toBeNull()
     expect(screen.queryByTestId('blog-nav')).toBeNull()
     const accountTrigger = screen.getByRole('button', { name: '账号菜单' })
     fireEvent.pointerDown(accountTrigger, { button: 0, pointerType: 'mouse' })

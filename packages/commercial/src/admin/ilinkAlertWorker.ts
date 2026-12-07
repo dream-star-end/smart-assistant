@@ -19,6 +19,7 @@
  *   - 如果未来多实例,这里要加 DB advisory lock。MVP 留 TODO。
  */
 
+import { sleep as kernelSleep } from '@openclaude/kernel'
 import {
   getIlinkUpdates,
   sendIlinkText,
@@ -408,19 +409,7 @@ export function startIlinkAlertWorker(opts: IlinkWorkerOptions = {}): IlinkWorke
 // ─── helpers ─────────────────────────────────────────────────────────
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const t = setTimeout(resolve, ms)
-    if (signal) {
-      signal.addEventListener(
-        'abort',
-        () => {
-          clearTimeout(t)
-          resolve()
-        },
-        { once: true },
-      )
-    }
-  })
+  return kernelSleep(ms, { signal, resolveOnAbort: true })
 }
 
 /**

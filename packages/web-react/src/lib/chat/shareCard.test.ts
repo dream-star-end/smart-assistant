@@ -269,6 +269,12 @@ describe("layoutShareCard", () => {
       measure,
     );
     const texts = layout.ops.flatMap((o) => (o.t === "text" ? [o.text] : []));
+    const marks = layout.ops.filter((o): o is Extract<typeof o, { t: "brandMark" }> => o.t === "brandMark");
+    expect(marks).toHaveLength(2);
+    expect(marks[0]).toMatchObject({ t: "brandMark", size: 28 });
+    expect(marks[1]).toMatchObject({ t: "brandMark", size: 22 });
+    expect(marks[1].y).toBeGreaterThan(marks[0].y);
+    expect(texts).not.toContain("从");
     expect(texts).toContain("从简 · Clarvy");
     expect(texts).toContain("周末安排");
     expect(texts.some((t) => t.startsWith("2026-10-10 · 1 轮对话"))).toBe(true);

@@ -14,14 +14,15 @@ import {
   type DelegateOwnerTurnLocator,
 } from './delegateLateCompletion.js'
 import { log } from './sessionManagerLog.js'
-import { takeDurableEventOrdinal, persistServerAuthoredTurnOutcome } from './sessionManager.js'
+import { takeDurableEventOrdinal } from './session/sessionUtils.js'
+import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
+import type { SessionHostPort as SessionManager } from './contracts/sessionHostPort.js'
+import type { AgentSession } from './sessionTypes.js'
 import type {
-  SessionManager,
-  AgentSession,
+  ExactOwnerRunState,
   PendingAgentGroupEntry,
   TapePersistResult,
-  ExactOwnerRunState,
-} from './sessionManager.js'
+} from './session/types.js'
 
 export interface SessionAgentGroupsHost {
   _admitExactOwnerRun: SessionManager['_admitExactOwnerRun']

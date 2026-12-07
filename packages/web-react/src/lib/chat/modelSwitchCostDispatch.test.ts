@@ -98,14 +98,27 @@ test.each([
     expect(f.session.messages[0].text).toBe('keep this message')
     expect(f.deps.slots.size).toBe(0)
     expect(f.deps.clear).toHaveBeenCalledOnce()
+    expect(f.deps.notice).toHaveBeenCalledWith('own', expect.stringContaining(message), {
+      reason: code,
+      sourceClientMessageId: 'm-kept',
+    })
   },
 )
 
-test('missing consent pauses with confirmation copy', async () => {
+test('missing consent pauses with confirmation copy and preserves recovery source id', async () => {
   const f = fixture()
+  ;(f.user as { _recoveryOfClientMessageId?: string })._recoveryOfClientMessageId = 'm-root'
   await authorizeQueuedModelSwitch(f.item, async () => null, f.deps)
   expect(f.session.messages[0]._errorCode).toBe('MODEL_SWITCH_CONFIRMATION_REQUIRED')
   expect(f.session._dispatchPaused).toBe(true)
+  expect(f.deps.notice).toHaveBeenCalledWith(
+    'own',
+    expect.stringContaining('首轮费用需要重新确认'),
+    {
+      reason: 'MODEL_SWITCH_CONFIRMATION_REQUIRED',
+      sourceClientMessageId: 'm-root',
+    },
+  )
 })
 
 test('a late refusal cannot mutate a queue cleared by identity change', async () => {

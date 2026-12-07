@@ -168,7 +168,7 @@ describe('lintBashCommand — false positives (must not fire)', () => {
     assert.deepEqual(codes('ls -la packages/gateway/src | tail -n 20'), [])
   })
 
-  it('exempts rg/grep for Antigravity native run_command (allowNativeSearchCli) while pointing cat/head at read_file', async () => {
+  it('exempts rg/grep for Antigravity native run_command (allowNativeSearchCli) and keeps local_file_via_shell advisory-only even in deny mode', async () => {
     const { evaluateShellForHook } = await import('../agentEfficiencyGuard.js')
     const grepCmd =
       'grep -rn "pgSessionsBackend" /home/agent/.openclaude/workspace/wt-b1-cs1/packages/commercial/src/__tests__/ | head -n 60 && rg "HYDRATE_TAPE_ID_CHUNK" packages/commercial/src/ || true'
@@ -176,19 +176,32 @@ describe('lintBashCommand — false positives (must not fire)', () => {
       evaluateShellForHook(grepCmd, 'deny', { engine: 'antigravity', allowNativeSearchCli: true }).decision,
       'allow',
     )
-    const catDeny = evaluateShellForHook('cat packages/gateway/src/server.ts', 'deny', {
+    const catAdvisory = evaluateShellForHook('cat packages/gateway/src/server.ts', 'deny', {
       engine: 'antigravity',
       allowNativeSearchCli: true,
     })
-    assert.equal(catDeny.decision, 'deny')
-    assert.match(catDeny.message ?? '', /read_file/)
-    assert.equal((catDeny.message ?? '').includes('Read/Grep/Glob'), false)
-    assert.equal((catDeny.message ?? '').includes('oc_grep'), false)
-    // Runaway sleep is still blocked in deny mode even when allowNativeSearchCli is true.
+    assert.equal(catAdvisory.decision, 'allow')
+    assert.equal(catAdvisory.hits[0]?.code, 'local_file_via_shell')
+    assert.equal(catAdvisory.hits[0]?.action, 'warn')
+    assert.match(catAdvisory.message ?? '', /read_file/)
+    assert.equal((catAdvisory.message ?? '').includes('Read/Grep/Glob'), false)
+    assert.equal((catAdvisory.message ?? '').includes('oc_grep'), false)
+    // Generic engine cat/grep is also advisory-only in deny mode (no hard block on style hints).
+    const ccbCat = evaluateShellForHook('cat packages/gateway/src/server.ts', 'deny')
+    assert.equal(ccbCat.decision, 'allow')
+    assert.equal(ccbCat.hits[0]?.action, 'warn')
+    assert.match(ccbCat.message ?? '', /Read\/Grep\/Glob/)
+    // Stall/hang rules remain hard-blocked in deny mode, including mixed commands with cat.
     assert.equal(
       evaluateShellForHook('sleep 120', 'deny', { engine: 'antigravity', allowNativeSearchCli: true }).decision,
       'deny',
     )
+    assert.equal(
+      evaluateShellForHook('sleep 120 && cat packages/gateway/src/server.ts', 'deny').decision,
+      'deny',
+    )
+    assert.equal(evaluateShellForHook('gh pr checks --watch', 'deny').decision, 'deny')
+    assert.equal(evaluateShellForHook('while true; do oc-lease renew; sleep 5; done', 'deny').decision, 'deny')
   })
 })
 

@@ -5,6 +5,7 @@
 import { ChevronDown, Minus, Plus, Send, TrendingDown, TrendingUp } from "lucide-react";
 import { type CSSProperties, useId, useMemo, useState } from "react";
 import { cn } from "../../lib/utils";
+import { Select } from "../ui/Select";
 import { useChatInteraction } from "../tool/context";
 import { CartesianChart, useWidth } from "./ChartBlock";
 import { computeOutputs, substitute } from "./formula";
@@ -121,13 +122,17 @@ function SelectField({ input, value, onChange, disabled }: { input: CalcInput; v
       <label htmlFor={id} className="oc-iui-field-label">
         {input.label}
       </label>
-      <select id={id} className="oc-iui-select" value={String(value)} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))}>
-        {input.options.map((o) => (
-          <option key={`${o.value}:${o.label}`} value={String(o.value)}>
-            {o.label}
-          </option>
-        ))}
-      </select>
+      <Select
+        id={id}
+        selectClassName="oc-iui-select"
+        value={String(value)}
+        disabled={disabled}
+        onValueChange={(next) => onChange(Number(next))}
+        options={input.options.map((o) => ({
+          value: String(o.value),
+          label: o.label,
+        }))}
+      />
     </div>
   );
 }

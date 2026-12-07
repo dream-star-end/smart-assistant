@@ -9,8 +9,9 @@ import {
 } from '@openclaude/protocol'
 import type { AntigravityRouteRenewResult } from '../../delegateAntigravityRoute.js'
 import type { PassiveStageTiming } from '../../passiveStageTiming.js'
-import type { ProcessTreeSnapshot } from '../../processGroupShutdown.js'
+import type { KillProcessTreeOpts, ProcessTreeSnapshot } from '../../processGroupShutdown.js'
 import type { TurnParams } from '../engineAdapter.js'
+import { ensureDefaultMaxOldSpaceSize } from '../antigravitySwarmConcurrency.js'
 import type {
   PartialSnapshot,
   PhantomSignals,
@@ -58,6 +59,14 @@ export type AntigravityTimingTestHooks = {
   staleErrorExitWaitMs?: number
   deadlockTermGraceMs?: number
   deadlockKillGraceMs?: number
+  reapSettlementBudgetMs?: number
+  reapTermGraceMs?: number
+  reapKillGraceMs?: number
+  maxDeferredSlotReleaseMs?: number
+  turnEndCleanupBudgetMs?: number
+  gitBin?: string
+  reapTreeOpts?: Partial<KillProcessTreeOpts>
+  onForcedSwarmSlotRelease?: (info: { pid: number | undefined; attempts: number; elapsedMs: number }) => void
   swarmWatcher?: { pollMs?: number; now?: () => number; stallMonitor?: SwarmStallMonitorOptions }
   nativeSwarmWake?: NativeSwarmWakeHandler
 }
@@ -118,6 +127,8 @@ export interface TurnContext {
   terminal: boolean
   deliveredSuccess: boolean
   procClosed: boolean
+  reapConfirmed?: boolean
+  reapAttemptedAfterClose?: boolean
   abandoned: boolean
   interrupted: boolean
   interruptReason: 'user' | 'system' | null
@@ -156,6 +167,12 @@ export interface TurnContext {
   swarmEventOrdinal: number | undefined
   swarmCommitted: boolean
   lastEmittedSwarmSnapshot: SwarmSnapshot | null
+  turnEndSwarmCleanup?: {
+    reconciledMembers: string[]
+    cleanedWorktrees: string[]
+    preservedDirtyWorktrees: string[]
+    allowRemoveApplied: boolean
+  }
   workerUsageDelta: StepUsage
   releaseSwarmSlot: (() => void) | null
   workspaceCwd: string | null
@@ -201,6 +218,10 @@ export const ANTIGRAVITY_RESUMED_PREAMBLE = [
 
 export function antigravitySpawnPath(hostPathDir: string | null): string {
   return hostPathDir ? `${hostPathDir}:${ANTIGRAVITY_SPAWN_PATH}` : ANTIGRAVITY_SPAWN_PATH
+}
+
+export function antigravityNodeOptions(raw: string | undefined): string {
+  return ensureDefaultMaxOldSpaceSize(raw)
 }
 
 export function normalizeAntigravityErrorDetail(detail: string): string {

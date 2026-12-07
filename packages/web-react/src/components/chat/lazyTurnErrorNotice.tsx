@@ -5,21 +5,19 @@
  * - 模块就绪后 lazy 工厂返回同步 thenable,React 当场解析、不挂起;
  * - 用例在 src/test/setup.ts 里先取好(块很小),渲染即同步出卡。
  */
-import { type ComponentProps, type ComponentType, lazy, Suspense } from "react";
+import type { ComponentProps } from "react";
+import { LazyBoundary } from "../ChunkErrorBoundary";
 import type { ErrorTechDetails as ErrorTechDetailsImpl } from "../ErrorTechDetails";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import type { TurnErrorNoticeProps } from "./TurnErrorNotice";
 
 type NoticeModule = typeof import("./TurnErrorNotice");
 
-let loaded: NoticeModule | null = null;
 let pending: Promise<NoticeModule> | null = null;
 
-export function preloadTurnErrorNotice(): Promise<NoticeModule> {
+function loadNoticeModule(): Promise<NoticeModule> {
   pending ??= import("./TurnErrorNotice").then(
-    (module) => {
-      loaded = module;
-      return module;
-    },
+    (module) => module,
     (error: unknown) => {
       // 取失败(离线、发版后旧 chunk 已删)不缓存:下一张错误卡重新取。
       pending = null;
@@ -29,26 +27,26 @@ export function preloadTurnErrorNotice(): Promise<NoticeModule> {
   return pending;
 }
 
-/** 模块就绪后给 React.lazy 同步 thenable(同 lazyToolBody),当场解析不挂起;否则按需取。 */
-function fromModule<P>(pick: (module: NoticeModule) => ComponentType<P>) {
-  return lazy(() => {
-    const ready = loaded;
-    if (ready) {
-      const sync = {
-        // biome-ignore lint/suspicious/noThenProperty: 模块已就绪时给 React.lazy 的同步 thenable(同 lazyToolBody),当场解析不挂起。
-        then(resolve: (value: { default: ComponentType<P> }) => void) {
-          resolve({ default: pick(ready) });
-        },
-      };
-      return sync as unknown as Promise<{ default: ComponentType<P> }>;
-    }
-    return preloadTurnErrorNotice().then((module) => ({ default: pick(module) }));
+const LazyTurnErrorNotice = createRetryableLazy(() =>
+  loadNoticeModule().then((module) => ({ default: module.TurnErrorNotice })),
+);
+const LazyErrorTechDetails = createRetryableLazy(() =>
+  loadNoticeModule().then((module) => ({ default: module.ErrorTechDetails })),
+);
+const LazyTurnStatusCard = createRetryableLazy(() =>
+  loadNoticeModule().then((module) => ({ default: module.TurnStatusCard })),
+);
+
+export function preloadTurnErrorNotice(): Promise<NoticeModule> {
+  return loadNoticeModule().then(async (module) => {
+    await Promise.all([
+      LazyTurnErrorNotice.preload(),
+      LazyErrorTechDetails.preload(),
+      LazyTurnStatusCard.preload(),
+    ]);
+    return module;
   });
 }
-
-const LazyTurnErrorNotice = fromModule((module) => module.TurnErrorNotice);
-const LazyErrorTechDetails = fromModule((module) => module.ErrorTechDetails);
-const LazyTurnStatusCard = fromModule((module) => module.TurnStatusCard);
 
 function prefetchWhenIdle(): void {
   preloadTurnErrorNotice().catch(() => {});
@@ -62,26 +60,26 @@ if (typeof window !== "undefined") {
 
 export function ErrorNotice(props: TurnErrorNoticeProps) {
   return (
-    <Suspense fallback={null}>
+    <LazyBoundary fallback={null}>
       <LazyTurnErrorNotice {...props} />
-    </Suspense>
+    </LazyBoundary>
   );
 }
 
 /** 「技术详情」(可复制)。只在出错时出现,跟错误卡同一块;块未就绪时先不显示(默认是收起的)。 */
 export function ErrorTechDetails(props: ComponentProps<typeof ErrorTechDetailsImpl>) {
   return (
-    <Suspense fallback={null}>
+    <LazyBoundary fallback={null}>
       <LazyErrorTechDetails {...props} />
-    </Suspense>
+    </LazyBoundary>
   );
 }
 
 /** Durable dispatch failure: all error-only presentation stays in the notice chunk. */
 export function TurnStatusCard(props: ComponentProps<NoticeModule["TurnStatusCard"]>) {
   return (
-    <Suspense fallback={null}>
+    <LazyBoundary fallback={null}>
       <LazyTurnStatusCard {...props} />
-    </Suspense>
+    </LazyBoundary>
   );
 }

@@ -39,7 +39,7 @@ export function extractHeredocBody(command: string): string | null {
     /<<\s*(['"]?)(\w+)\1\r?\n([\s\S]*?)\r?\n\2\b/.exec(command) ??
     /<<\s*(['"]?)(\w+)\1\r?\n([\s\S]*?)\r?\n\s*\2\s*\)/.exec(command);
   if (!match) return null;
-  return (match[3] ?? "").replace(/\s+$/, "");
+  return (match[3] ?? "").trimEnd();
 }
 
 function firstNonEmptyLine(text: string): string {

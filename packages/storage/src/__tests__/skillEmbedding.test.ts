@@ -8,12 +8,14 @@
  * Run: npx tsx --test packages/storage/src/__tests__/skillEmbedding.test.ts
  */
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { describe, it } from 'node:test'
 
 import {
   applyExactNameGuard,
   cleanSkillQuery,
   cosineSim,
+  marketplaceArtifactHash,
   rankSkillsByVectors,
   skillCanonicalInput,
   skillContentHash,
@@ -185,5 +187,25 @@ describe('applyExactNameGuard', () => {
   })
   it('respects the limit', () => {
     assert.equal(applyExactNameGuard('q', ranked, 2).length, 2)
+  })
+})
+
+describe('marketplaceArtifactHash', () => {
+  it('normalizes CRLF, per-line trailing spaces/tabs, and trailing blank lines identically to legacy regex', () => {
+    const raw = 'title  \t\r\n  indented line \t \r\n\u00a0kept\u00a0\r\n\r\n  \n'
+    const expectedNorm = 'title\n  indented line\n\u00a0kept'
+    const expectedHash = createHash('sha256').update(expectedNorm).digest('hex')
+    assert.equal(marketplaceArtifactHash(raw), expectedHash)
+  })
+
+  it('hashes 80k leading-space line in linear time without /[ \\t]+$/gm backtracking (TEST-19)', () => {
+    const payload = `${' '.repeat(80_000)}x  \t\nsecond line\t\n\n`
+    const expectedNorm = `${' '.repeat(80_000)}x\nsecond line`
+    const expectedHash = createHash('sha256').update(expectedNorm).digest('hex')
+    const started = performance.now()
+    const actual = marketplaceArtifactHash(payload)
+    const elapsedMs = performance.now() - started
+    assert.equal(actual, expectedHash)
+    assert.ok(elapsedMs < 500, `expected linear hashing (<500ms), got ${elapsedMs.toFixed(1)}ms`)
   })
 })

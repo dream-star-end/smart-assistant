@@ -7,10 +7,14 @@
  * Cached in memory per account (10 min) so the admin page never hammers
  * Google; never on the chat path. No token is logged or returned.
  */
-import { request } from 'undici'
+import { type Dispatcher, request } from 'undici'
 import { query } from '../db/queries.js'
+import {
+  type AntigravityEgressDispatcher,
+  AntigravityEgressError,
+  resolveAntigravityAccountEgressDispatcher,
+} from './antigravityEgress.js'
 import { getFreshAntigravityAccessToken } from './antigravityOAuth.js'
-import { directEgressDispatcher } from './egressDispatcher.js'
 
 export const ANTIGRAVITY_QUOTA_BASE_URL = 'https://daily-cloudcode-pa.googleapis.com'
 export const ANTIGRAVITY_QUOTA_TTL_MS = 10 * 60 * 1000
@@ -19,7 +23,8 @@ export const ANTIGRAVITY_QUOTA_TTL_MS = 10 * 60 * 1000
  * without this user-agent loadCodeAssist answers allowedTiers/ineligibleTiers
  * only (no project), so the quota call cannot be made. Matches the pinned CLI.
  */
-export const ANTIGRAVITY_QUOTA_USER_AGENT = 'antigravity/cli/1.5.18 (aidev_client; os_type=linux; arch=amd64; cl=1030252320; auth_method=consumer)'
+export const ANTIGRAVITY_QUOTA_USER_AGENT =
+  'antigravity/cli/1.5.26 (aidev_client; os_type=linux; arch=amd64; cl=1037545395; auth_method=consumer)'
 const TIMEOUT_MS = 8_000
 
 export interface QuotaWindow {
@@ -66,10 +71,14 @@ export function parseQuotaSummary(body: unknown): QuotaWindow[] {
   const out: QuotaWindow[] = []
   for (const g of groups) {
     for (const b of Array.isArray(g.buckets) ? g.buckets : []) {
-      const frac = typeof b.remainingFraction === 'number' && Number.isFinite(b.remainingFraction) ? b.remainingFraction : null
+      const frac =
+        typeof b.remainingFraction === 'number' && Number.isFinite(b.remainingFraction)
+          ? b.remainingFraction
+          : null
       out.push({
         label: `${groupLabel(g.displayName)} · ${WINDOW_LABEL[b.window ?? ''] ?? b.window ?? b.bucketId ?? '窗口'}`,
-        usedPct: frac === null ? null : Math.max(0, Math.min(100, Math.round((1 - frac) * 1000) / 10)),
+        usedPct:
+          frac === null ? null : Math.max(0, Math.min(100, Math.round((1 - frac) * 1000) / 10)),
         resetsAt: typeof b.resetTime === 'string' ? b.resetTime : null,
       })
     }
@@ -77,18 +86,35 @@ export function parseQuotaSummary(body: unknown): QuotaWindow[] {
   return out
 }
 
-export type AntigravityModelAvailability = Record<string, { remainingFraction: number | null; resetTime: string | null }>
+export type AntigravityModelAvailability = Record<
+  string,
+  { remainingFraction: number | null; resetTime: string | null }
+>
 
-export async function saveAntigravityMetadata(accountId: string, paidTier: string | null, models: AntigravityModelAvailability | null): Promise<void> {
-  await query(`UPDATE gemini_oauth_accounts SET paid_tier=$2, tier_updated_at=NOW(),
+export async function saveAntigravityMetadata(
+  accountId: string,
+  paidTier: string | null,
+  models: AntigravityModelAvailability | null,
+): Promise<void> {
+  await query(
+    `UPDATE gemini_oauth_accounts SET paid_tier=$2, tier_updated_at=NOW(),
     available_models=COALESCE($3::jsonb, available_models), updated_at=NOW() WHERE id=$1`,
-    [accountId, paidTier, models === null ? null : JSON.stringify(models)])
+    [accountId, paidTier, models === null ? null : JSON.stringify(models)],
+  )
 }
 
 export interface AntigravityQuotaDeps {
   clientSecret: () => string
   freshToken?: (accountId: bigint) => Promise<Buffer>
   post?: (path: string, token: string, body: unknown) => Promise<{ status: number; json: unknown }>
+  dispatcher?: Dispatcher
+  resolveDispatcher?: (
+    accountId: bigint | string,
+  ) => Promise<
+    Pick<AntigravityEgressDispatcher, 'dispatcher'> &
+      Partial<Pick<AntigravityEgressDispatcher, 'acceptLanguage'>>
+  >
+  requestFn?: typeof request
   now?: () => number
   saveMetadata?: typeof saveAntigravityMetadata
 }
@@ -100,11 +126,24 @@ export function _resetAntigravityQuotaCacheForTest(): void {
   cache.clear()
 }
 
-async function defaultPost(path: string, token: string, body: unknown): Promise<{ status: number; json: unknown }> {
-  const res = await request(`${ANTIGRAVITY_QUOTA_BASE_URL}${path}`, {
+async function defaultPost(
+  path: string,
+  token: string,
+  body: unknown,
+  dispatcher: Dispatcher,
+  requestFn: typeof request = request,
+  acceptLanguage?: string,
+): Promise<{ status: number; json: unknown }> {
+  const res = await requestFn(`${ANTIGRAVITY_QUOTA_BASE_URL}${path}`, {
     method: 'POST',
-    dispatcher: directEgressDispatcher(),
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': ANTIGRAVITY_QUOTA_USER_AGENT },
+    dispatcher,
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      accept: 'application/json',
+      'user-agent': ANTIGRAVITY_QUOTA_USER_AGENT,
+      'accept-language': acceptLanguage ?? 'en-US,en;q=0.9',
+    },
     body: JSON.stringify(body),
     headersTimeout: TIMEOUT_MS,
     bodyTimeout: TIMEOUT_MS,
@@ -120,50 +159,134 @@ async function defaultPost(path: string, token: string, body: unknown): Promise<
 }
 
 /** Quota for one account (cached); never throws — failures come back as a note. */
-export async function antigravityAccountQuota(accountId: string, deps: AntigravityQuotaDeps): Promise<MemberQuota> {
+export async function antigravityAccountQuota(
+  accountId: string,
+  deps: AntigravityQuotaDeps,
+): Promise<MemberQuota> {
   const now = (deps.now ?? Date.now)()
   const hit = cache.get(accountId)
   if (hit && now - hit.at < ANTIGRAVITY_QUOTA_TTL_MS) return hit.value
   const value = await fetchQuota(accountId, deps, now)
   // Keep the last good windows when a refresh fails (with the failure as the note).
-  const kept = value.windows.length === 0 && hit && hit.value.windows.length > 0 ? { ...hit.value, note: value.note } : value
+  const kept =
+    value.windows.length === 0 && hit && hit.value.windows.length > 0
+      ? { ...hit.value, note: value.note }
+      : value
   cache.set(accountId, { at: now, value: kept })
   return kept
 }
 
-async function fetchQuota(accountId: string, deps: AntigravityQuotaDeps, now: number): Promise<MemberQuota> {
+async function fetchQuota(
+  accountId: string,
+  deps: AntigravityQuotaDeps,
+  now: number,
+): Promise<MemberQuota> {
   const secret = deps.clientSecret()
-  if (!secret) return { windows: [], updatedAt: null, note: '未配置 Antigravity OAuth，无法读取额度' }
-  const post = deps.post ?? defaultPost
+  if (!secret)
+    return { windows: [], updatedAt: null, note: '未配置 Antigravity OAuth，无法读取额度' }
+  let dispatcher: Dispatcher | undefined = deps.dispatcher
+  let acceptLanguage: string | undefined
+  const resolveEgress = async (): Promise<MemberQuota | null> => {
+    if (dispatcher) return null
+    try {
+      const resolved = await (deps.resolveDispatcher ?? resolveAntigravityAccountEgressDispatcher)(
+        BigInt(accountId),
+      )
+      dispatcher = resolved.dispatcher
+      acceptLanguage = resolved.acceptLanguage
+      return null
+    } catch (err) {
+      const detail = err instanceof AntigravityEgressError ? err.code : 'egress_unavailable'
+      return { windows: [], updatedAt: null, note: `出口代理不可用（${detail}），读不到额度` }
+    }
+  }
+  if (!deps.freshToken && !deps.post && !dispatcher) {
+    const egressErr = await resolveEgress()
+    if (egressErr) return egressErr
+  }
   let token: string
   try {
-    const buf = await (deps.freshToken ?? ((id) => getFreshAntigravityAccessToken(id, { clientSecret: secret })))(BigInt(accountId))
+    const buf = await (
+      deps.freshToken ??
+      ((id) =>
+        getFreshAntigravityAccessToken(id, {
+          clientSecret: secret,
+          ...(dispatcher ? { dispatcher } : {}),
+          ...(acceptLanguage ? { acceptLanguage } : {}),
+          ...(deps.resolveDispatcher ? { resolveDispatcher: deps.resolveDispatcher } : {}),
+        }))
+    )(BigInt(accountId))
     token = buf.toString('utf8')
     buf.fill(0)
-  } catch {
-    return { windows: [], updatedAt: null, note: '登录凭证无法刷新，读不到额度（账号处于认证冷却时由恢复探测处理）' }
+  } catch (err) {
+    if (err instanceof AntigravityEgressError) {
+      return { windows: [], updatedAt: null, note: `出口代理不可用（${err.code}），读不到额度` }
+    }
+    return {
+      windows: [],
+      updatedAt: null,
+      note: '登录凭证无法刷新，读不到额度（账号处于认证冷却时由恢复探测处理）',
+    }
   }
+  if (!deps.post && !dispatcher) {
+    const egressErr = await resolveEgress()
+    if (egressErr) {
+      token = ''
+      return egressErr
+    }
+  }
+  const post =
+    deps.post ??
+    ((path: string, tok: string, body: unknown) =>
+      defaultPost(path, tok, body, dispatcher!, deps.requestFn, acceptLanguage))
   try {
     // A tier upgrade must be visible without restarting the process. Reload on
     // the existing ten-minute quota TTL, even when the project is unchanged.
-    const lca = await post('/v1internal:loadCodeAssist', token, { metadata: { ideType: 'ANTIGRAVITY' } })
-    const loaded = lca.json as { cloudaicompanionProject?: string | { id?: string }; paidTier?: { id?: string } } | null
+    const lca = await post('/v1internal:loadCodeAssist', token, {
+      metadata: { ideType: 'ANTIGRAVITY' },
+    })
+    const loaded = lca.json as {
+      cloudaicompanionProject?: string | { id?: string }
+      paidTier?: { id?: string }
+    } | null
     const p = loaded?.cloudaicompanionProject
     const project = typeof p === 'string' ? p : p?.id
     if (lca.status !== 200 || !project) {
-      return { windows: [], updatedAt: null, note: `上游未返回项目信息（loadCodeAssist HTTP ${lca.status}），读不到额度` }
+      return {
+        windows: [],
+        updatedAt: null,
+        note: `上游未返回项目信息（loadCodeAssist HTTP ${lca.status}），读不到额度`,
+      }
     }
-    const paidTier = typeof loaded?.paidTier?.id === 'string' ? loaded.paidTier.id.slice(0, 120) : null
-    const directory = await post('/v1internal:fetchAvailableModels', token, { project }).catch(() => null)
-    const rawModels = (directory?.json as { models?: Record<string, { disabled?: boolean; quotaInfo?: { remainingFraction?: number; resetTime?: string } }> } | null)?.models
+    const paidTier =
+      typeof loaded?.paidTier?.id === 'string' ? loaded.paidTier.id.slice(0, 120) : null
+    const directory = await post('/v1internal:fetchAvailableModels', token, { project }).catch(
+      () => null,
+    )
+    const rawModels = (
+      directory?.json as {
+        models?: Record<
+          string,
+          { disabled?: boolean; quotaInfo?: { remainingFraction?: number; resetTime?: string } }
+        >
+      } | null
+    )?.models
     let models: AntigravityModelAvailability | null = null
-    if (directory?.status === 200 && rawModels && typeof rawModels === 'object' && !Array.isArray(rawModels)) {
+    if (
+      directory?.status === 200 &&
+      rawModels &&
+      typeof rawModels === 'object' &&
+      !Array.isArray(rawModels)
+    ) {
       models = {}
       for (const [id, value] of Object.entries(rawModels)) {
         if (!/^[a-zA-Z0-9._-]{1,128}$/.test(id) || value?.disabled === true) continue
         const q = value?.quotaInfo
         models[id] = {
-          remainingFraction: typeof q?.remainingFraction === 'number' && Number.isFinite(q.remainingFraction) ? q.remainingFraction : null,
+          remainingFraction:
+            typeof q?.remainingFraction === 'number' && Number.isFinite(q.remainingFraction)
+              ? q.remainingFraction
+              : null,
           resetTime: typeof q?.resetTime === 'string' ? q.resetTime : null,
         }
       }
@@ -176,12 +299,17 @@ async function fetchQuota(accountId: string, deps: AntigravityQuotaDeps, now: nu
     const windows = parseQuotaSummary(q.json)
     return {
       windows,
-      paidTier, tierUpdatedAt: new Date(now).toISOString(),
+      paidTier,
+      tierUpdatedAt: new Date(now).toISOString(),
       updatedAt: new Date(now).toISOString(),
       note: windows.length === 0 ? '上游额度接口没有返回任何窗口' : null,
     }
   } catch (err) {
-    return { windows: [], updatedAt: null, note: `读取额度失败：${err instanceof Error ? err.message.slice(0, 80) : '网络错误'}` }
+    return {
+      windows: [],
+      updatedAt: null,
+      note: `读取额度失败：${err instanceof Error ? err.message.slice(0, 80) : '网络错误'}`,
+    }
   } finally {
     token = ''
   }

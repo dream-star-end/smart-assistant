@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MessageList } from "../src/components/MessageRenderer";
 import { PinnedGoalBar } from "../src/components/chat/PinnedGoalBar";
-import { createStickToBottomController } from "../src/components/chat/stickToBottom";
+import { createStickToBottomController } from "../src/lib/chat/stickToBottom";
 import type { ChatMessage } from "../src/lib/chat/model";
 import { TooltipProvider } from "../src/components/ui";
 import { BASH_CMD, OLD_TS, READ_PATH, STAGE_TEXT, answerText, recentTs } from "./process-disclosure-story.mjs";

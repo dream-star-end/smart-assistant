@@ -202,6 +202,46 @@ export type SitePreviewSession = {
   expiresAt: string;
 };
 
+export type SiteThumbnailFetchResult =
+  | { status: "ready"; blob: Blob; etag: string | null }
+  | { status: "pending" }
+  | { status: "unavailable" };
+
+export type SiteThumbnailRefreshResult = {
+  ok: boolean;
+  capturedAt: string;
+  revision: number;
+  sha256?: string;
+};
+
+export type SiteDeploymentItem = {
+  revision: number;
+  contentSha256: string;
+  fileCount: number;
+  sizeBytes: number;
+  hasServerApi: boolean;
+  publishedAt: string;
+  actorUserId: number | null;
+  actorLabel: string | null;
+  note: string | null;
+  rollbackFromRevision: number | null;
+  isCurrent: boolean;
+  canRollback: boolean;
+  rollbackBlockedReason: string | null;
+};
+
+export type SiteDeploymentsResponse = {
+  activeRevision: number;
+  currentRevision: number;
+  deployments: SiteDeploymentItem[];
+};
+
+export type SiteRollbackResponse = {
+  site: SiteItem;
+  rolledBackFromRevision: number;
+  deployments: SiteDeploymentItem[];
+};
+
 export const sitesApi = {
   listSites: (a: AuthSession): Promise<SitesSummaryResponse & { sites: SiteItem[] }> =>
     jsonOrThrow<SitesSummaryResponse & { sites: SiteItem[] }>(
@@ -636,6 +676,92 @@ export const sitesApi = {
           credentials: "include",
           headers: bearerHeaders(t, true),
           body: "{}",
+        }),
+      ),
+    ),
+
+  fetchSiteThumbnail: async (
+    a: AuthSession,
+    slug: string,
+    rev?: number | string,
+    signal?: AbortSignal,
+  ): Promise<SiteThumbnailFetchResult> => {
+    const qs =
+      rev !== undefined && rev !== null && String(rev).length > 0
+        ? `?rev=${encodeURIComponent(String(rev))}`
+        : "";
+    const res = await callWithRefresh(a, (t) =>
+      fetch(`/api/sites/${encodeURIComponent(slug)}/thumbnail${qs}`, {
+        credentials: "include",
+        signal,
+        headers: {
+          Authorization: `Bearer ${t}`,
+          Accept: "image/webp, image/*, application/json",
+        },
+      }),
+    );
+    assertAuthResponseCurrent(res);
+    if (res.status === 202) {
+      return { status: "pending" };
+    }
+    if (res.status === 404) {
+      return { status: "unavailable" };
+    }
+    if (!res.ok) {
+      await throwApi(res);
+    }
+    const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+    if (contentType && !contentType.startsWith("image/")) {
+      return { status: "unavailable" };
+    }
+    const blob =
+      typeof res.blob === "function"
+        ? await res.blob()
+        : new Blob([await res.arrayBuffer()], { type: "image/webp" });
+    assertAuthResponseCurrent(res);
+    if (blob.size === 0) {
+      return { status: "unavailable" };
+    }
+    return { status: "ready", blob, etag: res.headers.get("etag") };
+  },
+
+  refreshSiteThumbnail: (
+    a: AuthSession,
+    slug: string,
+  ): Promise<SiteThumbnailRefreshResult> =>
+    jsonOrThrow<SiteThumbnailRefreshResult>(
+      callWithRefresh(a, (t) =>
+        fetch(`/api/sites/${encodeURIComponent(slug)}/thumbnail/refresh`, {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: "{}",
+        }),
+      ),
+    ),
+
+  listSiteDeployments: (a: AuthSession, slug: string): Promise<SiteDeploymentsResponse> =>
+    jsonOrThrow<SiteDeploymentsResponse>(
+      callWithRefresh(a, (t) =>
+        fetch(`/api/sites/${encodeURIComponent(slug)}/deployments`, {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ),
+
+  rollbackSiteDeployment: (
+    a: AuthSession,
+    slug: string,
+    input: { revision: number; expectedRevision?: number },
+  ): Promise<SiteRollbackResponse> =>
+    jsonOrThrow<SiteRollbackResponse>(
+      callWithRefresh(a, (t) =>
+        fetch(`/api/sites/${encodeURIComponent(slug)}/deployments/rollback`, {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(input),
         }),
       ),
     ),

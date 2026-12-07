@@ -4,7 +4,7 @@
 import { randomBytes } from 'node:crypto'
 import type { DurableCodexBilling, DurableGoalUsageRecord, DurableRuntimeEvent } from '@openclaude/protocol'
 import { isHiddenSystemAgentId } from '../agentVisibility.js'
-import type { AgentSession } from '../sessionManager.js'
+import type { AgentSession } from '../sessionTypes.js'
 import type { ReleaseDelegateSlotOpts } from '../delegateCapacityRuntime.js'
 import type { RunDelegateInput } from '../delegatePolicy.js'
 import type { DelegateProgressRouting } from '../delegateProgress.js'
@@ -149,6 +149,7 @@ export function buildDelegateExecutionModelOverride(
         canonicalModel: routeBundle.remoteLaneLease.canonicalModel,
         engine: routeBundle.remoteLaneLease.engine,
         executionBackend: routeBundle.remoteLaneLease.executionBackend,
+        supportsVision: routeBundle.remoteLaneLease.turnModelAuthority.executionDescriptor.supportsVision,
         source: 'bridge_signed' as const,
       },
     }

@@ -22,7 +22,11 @@ import { EventEmitter } from 'node:events'
 import type { GoalStateSnapshot, JobTerminal, ServiceTier } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { IntelligentUiApplied } from '../promptSlots.js'
-import { CcbMessageParser, type TurnResult } from '../ccbMessageParser.js'
+import {
+  CcbMessageParser,
+  isSyntheticTaskNotificationEmptyResult,
+  type TurnResult,
+} from '../ccbMessageParser.js'
 import { isCcbSlashCommandPrompt } from '../ccbNativeCompaction.js'
 import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from '../creditExhaustion.js'
 import type { ExecutionTarget } from '../remoteTarget.js'
@@ -747,6 +751,21 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
       return
     }
     if (m?.type !== 'system' || m?.subtype !== 'bash_output_tail') {
+      if (isSyntheticTaskNotificationEmptyResult(msg)) {
+        const raw = msg as {
+          session_id?: unknown
+          result_index?: unknown
+          subtype?: unknown
+          origin?: { kind?: unknown }
+        }
+        log.info('ccb ignored synthetic empty task-notification result frame', {
+          harness: this.harness,
+          sessionId: typeof raw.session_id === 'string' ? raw.session_id : undefined,
+          resultIndex: typeof raw.result_index === 'number' ? raw.result_index : undefined,
+          subtype: typeof raw.subtype === 'string' ? raw.subtype : undefined,
+          originKind: typeof raw.origin?.kind === 'string' ? raw.origin.kind : undefined,
+        })
+      }
       // 非 tail:逐字节维持 _routeTurn 路由。
       this._routeTurn?.parser.parse(msg)
       return

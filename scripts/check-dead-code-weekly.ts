@@ -196,6 +196,8 @@ function loadPackagesAndFiles(root: string): {
   const rawPkgManifests = new Map<string, Record<string, unknown>>()
 
   const registerPkg = (id: string, dir: string) => {
+    const scanBase = dir === '.' ? 'src' : `${dir}/src`
+    if (!existsSync(path.join(root, scanBase))) return
     const pjAbs = path.join(root, dir, 'package.json')
     let name = `@openclaude/${id}`
     if (existsSync(pjAbs)) {
@@ -203,8 +205,8 @@ function loadPackagesAndFiles(root: string): {
       rawPkgManifests.set(id, pj)
       if (typeof pj.name === 'string') name = pj.name
     }
-    const scanBase = dir === '.' ? 'src' : `${dir}/src`
     const files = walkDir(root, scanBase, isProductionTsFile)
+    if (id === 'web' && files.length === 0) return
     for (const f of files) knownFiles.add(f)
     filesByPkg.set(id, files)
     pkgs.push({ id, name, dir, entryFiles: new Set() })

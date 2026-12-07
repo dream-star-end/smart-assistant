@@ -111,6 +111,7 @@ function validatePreview(p: SystemActionPreview): void {
   if (p.price.kind === 'usage' && !p.price.rates?.length) throw new SystemActionError('INVALID_INPUT')
   for (const row of p.price.rates ?? []) { required(row.label, 500); content(row.value, 4000) }
   if (p.price.note !== undefined) content(p.price.note, 4000)
+  if (p.riskTier !== undefined && !['low', 'medium', 'high'].includes(p.riskTier)) throw new SystemActionError('INVALID_INPUT')
 }
 
 function validatedResult(result: SystemActionResult): SystemActionResult {
@@ -246,6 +247,45 @@ export class SystemActionStore {
         input.operationVersion, input.executor, digest(input.resourceKey), input.idempotencyKey, input.requestHash ?? null, inputHash, previewHash, input.operationTitle,
         now, now, now + ttl, sealed, input.quoteHash ?? null, input.expectedVersion ?? null)
       return this.summary(this.row(input.userId, id))
+    }).immediate()
+  }
+  /** Server-side low-risk direct execution claim. Enforces idempotency, resource fencing and audit trail. */
+  beginDirect(input: PrepareSystemAction, executorId: string): SystemActionExecution | { replayed: SystemActionSummary } {
+    required(executorId, 128)
+    for (const v of [input.userId, input.sessionId, input.agentId, input.operationId, input.operationTitle, input.resourceKey, input.idempotencyKey]) required(v)
+    if (!/^[1-9]\d{0,18}$/.test(input.userId) || !Number.isSafeInteger(input.operationVersion) || input.operationVersion < 1 || input.executor !== 'master') throw new SystemActionError('INVALID_INPUT')
+    if (input.requestHash !== undefined && !/^[a-f0-9]{64}$/.test(input.requestHash)) throw new SystemActionError('INVALID_INPUT')
+    validatePreview(input.preview)
+    if (input.preview.riskTier !== 'low' || input.preview.destructive) throw new SystemActionError('INVALID_INPUT')
+    const body = { args: input.args, preview: input.preview }
+    const inputHash = digest(canonical({ ...body, operationId: input.operationId, operationVersion: input.operationVersion,
+      resourceKey: input.resourceKey, operationTitle: input.operationTitle, executor: input.executor, quoteHash: input.quoteHash ?? null, expectedVersion: input.expectedVersion ?? null,
+      sessionId: input.sessionId, agentId: input.agentId }))
+    const previewHash = digest(canonical({ preview: input.preview, inputHash }))
+    const resourceHash = digest(input.resourceKey)
+    this.expire()
+    return this.db.transaction(() => {
+      const existing = this.db.prepare('SELECT * FROM system_actions WHERE user_id=? AND idempotency_key=?').get(input.userId, input.idempotencyKey) as Row | undefined
+      if (existing) {
+        if (input.requestHash !== undefined ? existing.request_hash !== input.requestHash : existing.input_hash !== inputHash) throw new SystemActionError('CONFLICT')
+        return { replayed: this.summary(existing) }
+      }
+      const blocked = this.db.prepare("SELECT state FROM system_actions WHERE user_id=? AND resource_key=? AND state IN ('unknown','executing') ORDER BY CASE state WHEN 'unknown' THEN 0 ELSE 1 END LIMIT 1").get(input.userId, resourceHash) as { state: string } | undefined
+      if (blocked) throw new SystemActionError(blocked.state === 'unknown' ? 'RECONCILIATION_REQUIRED' : 'CONFLICT')
+      const id = randomUUID()
+      const now = this.now()
+      const ttl = input.ttlMs ?? 300000
+      if (!Number.isSafeInteger(ttl) || ttl <= 0 || ttl > 3600000) throw new SystemActionError('INVALID_INPUT')
+      const nonce = randomBytes(32).toString('base64url')
+      const sealed = this.seal(body, { id, user_id: input.userId, input_hash: inputHash })
+      this.db.prepare(`INSERT INTO system_actions (id,user_id,session_id,agent_id,operation_id,operation_version,executor,
+        resource_key,idempotency_key,request_hash,input_hash,preview_hash,title,state,created_at,updated_at,expires_at,sealed,quote_hash,expected_version,execution_hash,executor_id)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'executing',?,?,?,?,?,?,?,?)`).run(id, input.userId, input.sessionId, input.agentId, input.operationId,
+        input.operationVersion, input.executor, resourceHash, input.idempotencyKey, input.requestHash ?? null, inputHash, previewHash, input.operationTitle,
+        now, now, now + ttl, sealed, input.quoteHash ?? null, input.expectedVersion ?? null, digest(nonce), executorId)
+      return { id, userId: input.userId, executorId, operationId: input.operationId, operationVersion: input.operationVersion,
+        sessionId: input.sessionId, agentId: input.agentId, executionNonce: nonce, requestHash: input.requestHash ?? null, inputHash,
+        args: input.args, preview: input.preview, quoteHash: input.quoteHash ?? null, expectedVersion: input.expectedVersion ?? null }
     }).immediate()
   }
   get(userId: string, id: string): SystemActionSummary { this.expire(); return this.summary(this.row(userId, id)) }

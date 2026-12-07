@@ -31,14 +31,6 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { paths } from '@openclaude/storage'
-import {
-  cursorResumeStorePath,
-  cursorSandBoxCcResumeInnerId,
-  cursorSandOfficialCcResumeInnerId,
-  cursorSandResumeInnerId,
-  isCursorSandBoxCcResumeId,
-  isAnyCursorSandResumeId,
-} from './cursorAdapter.js'
 
 export type ResumeArtifactEngine = 'ccb' | 'cursor' | 'codex' | 'grok' | 'zcode' | 'antigravity'
 
@@ -232,27 +224,10 @@ export function probeResumeArtifact(
     case 'ccb':
       r = ccbJsonlArtifact(resumeId, claudeConfigDir)
       break
-    case 'cursor': {
-      if (isCursorSandBoxCcResumeId(resumeId)) {
-        r = cursorSandBoxCcResumeInnerId(resumeId) ? { exists: true } : null
-        break
-      }
-      const inner = cursorSandResumeInnerId(resumeId) ?? cursorSandOfficialCcResumeInnerId(resumeId)
-      if (inner) {
-        r = ccbJsonlArtifact(inner, claudeConfigDir)
-      } else if (isAnyCursorSandResumeId(resumeId)) {
-        r = null // malformed sand id
-      } else {
-        // Native cursor: chats/<md5(cwd)>/<id>/store.db — only checkable with a cwd.
-        const ws = typeof ctx.workspacePath === 'string' ? ctx.workspacePath.trim() : ''
-        if (!ws || !UUID_RE.test(resumeId)) {
-          r = 'unknown'
-        } else {
-          r = nonEmptyFile(cursorResumeStorePath(ws, resumeId))
-        }
-      }
+    case 'cursor':
+      // Cursor gateway engine is retired; persisted cursor artifacts are no longer resumable.
+      r = null
       break
-    }
     case 'codex':
       r = codexRolloutArtifact(resumeId, codexHome)
       break
@@ -372,21 +347,8 @@ export function probeResumeArtifactForCapsule(
       const db = join(openclaudeHome, 'zcode-cli', 'cli', 'db', 'db.sqlite')
       return nonEmptyFile(db) ? 'present' : 'missing'
     }
-    case 'cursor': {
-      if (isCursorSandBoxCcResumeId(resumeId)) {
-        return cursorSandBoxCcResumeInnerId(resumeId) ? 'present' : 'missing'
-      }
-      const inner = cursorSandResumeInnerId(resumeId) ?? cursorSandOfficialCcResumeInnerId(resumeId)
-      if (inner) {
-        const root = claudeConfigDir || join(homedir(), '.claude')
-        if (!existsSync(join(root, 'projects'))) return 'missing'
-        const r = ccbJsonlArtifact(inner, root)
-        return r === null ? 'missing' : r === 'unknown' ? 'unprobeable' : 'present'
-      }
-      const ws = typeof ctx.workspacePath === 'string' ? ctx.workspacePath.trim() : ''
-      if (!ws || !UUID_RE.test(resumeId)) return 'unprobeable'
-      return nonEmptyFile(cursorResumeStorePath(ws, resumeId)) ? 'present' : 'missing'
-    }
+    case 'cursor':
+      return 'missing'
     default:
       return 'unprobeable'
   }

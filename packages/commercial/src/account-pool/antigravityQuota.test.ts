@@ -4,6 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
+import { ANTIGRAVITY_OAUTH_USER_AGENT } from "./antigravityOAuth.js";
 import {
   ANTIGRAVITY_QUOTA_TTL_MS,
   ANTIGRAVITY_QUOTA_USER_AGENT,
@@ -120,11 +121,45 @@ describe("paidTier and model metadata refresh (OCV5-516)", () => {
     assert.equal(saved[1][2], null, 'SQL COALESCE preserves last valid directory');
   });
 
-  it("uses CLI 1.5.18 cl=1030252320 user-agent matching the pinned Antigravity binary (OCV5-899)", () => {
-    assert.match(ANTIGRAVITY_QUOTA_USER_AGENT, /^antigravity\/cli\/1\.5\.18 /);
-    assert.match(ANTIGRAVITY_QUOTA_USER_AGENT, /cl=1030252320;/);
+  it("uses CLI 1.5.26 cl=1037545395 user-agent matching the pinned Antigravity binary (OCV5-1126)", () => {
+    assert.match(ANTIGRAVITY_QUOTA_USER_AGENT, /^antigravity\/cli\/1\.5\.26 /);
+    assert.match(ANTIGRAVITY_QUOTA_USER_AGENT, /cl=1037545395;/);
+    assert.equal(ANTIGRAVITY_OAUTH_USER_AGENT, ANTIGRAVITY_QUOTA_USER_AGENT);
+    assert.equal(ANTIGRAVITY_QUOTA_USER_AGENT.includes("cl=1030252320"), false);
     assert.equal(ANTIGRAVITY_QUOTA_USER_AGENT.includes("cl=1027744018"), false);
     assert.equal(ANTIGRAVITY_QUOTA_USER_AGENT.includes("cl=1020628950"), false);
     assert.equal(ANTIGRAVITY_QUOTA_USER_AGENT.includes("cl=1000494485"), false);
+  });
+
+  it("propagates resolveDispatcher acceptLanguage and fixed headers to defaultPost (OCV5-1123)", async () => {
+    _resetAntigravityQuotaCacheForTest();
+    const seenHeaders: Array<Record<string, string>> = [];
+    const res = await antigravityAccountQuota("9", {
+      clientSecret: () => "secret",
+      freshToken: async () => Buffer.from("tok"),
+      saveMetadata: async () => {},
+      resolveDispatcher: async () => ({
+        dispatcher: {} as never,
+        acceptLanguage: "ja-JP,ja;q=0.9,en;q=0.8",
+      }),
+      requestFn: (async (url: string | URL, opts?: Record<string, unknown>) => {
+        seenHeaders.push((opts?.headers ?? {}) as Record<string, string>);
+        const u = String(url);
+        const json = u.endsWith("loadCodeAssist")
+          ? { cloudaicompanionProject: "proj-jp" }
+          : u.endsWith("fetchAvailableModels")
+            ? { models: {} }
+            : SUMMARY;
+        const text = JSON.stringify(json);
+        return { statusCode: 200, headers: {}, body: { text: async () => text } } as never;
+      }) as never,
+    });
+    assert.equal(res.note, null);
+    assert.equal(seenHeaders.length, 3);
+    for (const h of seenHeaders) {
+      assert.equal(h["user-agent"], ANTIGRAVITY_QUOTA_USER_AGENT);
+      assert.equal(h.accept, "application/json");
+      assert.equal(h["accept-language"], "ja-JP,ja;q=0.9,en;q=0.8");
+    }
   });
 });

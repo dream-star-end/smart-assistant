@@ -34,6 +34,18 @@ import {
   type ConnectorOp,
   callConnectors,
 } from './ocConnectorsClient.js'
+import {
+  type AddContainerRemoteMcpInput,
+  type AddContainerRemoteMcpResult,
+  type ContainerRemoteMcpProbeResult,
+  type ContainerRemoteMcpServer,
+  type ContainerRemoteMcpTransport,
+  type ProbeContainerRemoteMcpInput,
+  RemoteMcpProxyError,
+  addContainerRemoteMcpServer,
+  listContainerRemoteMcpServers,
+  probeContainerRemoteMcpServer,
+} from './ocRemoteMcpClient.js'
 
 export type OcConnectResult = {
   exitCode: number
@@ -49,6 +61,14 @@ export interface OcConnectDeps {
   /** --out 落盘。默认 writeFileSync。 */
   writeOut?: (path: string, data: Buffer) => void
   env?: NodeJS.ProcessEnv
+  /** Remote MCP 传输自定义 fetch（测试或特殊环境可注入）。 */
+  fetchImpl?: typeof fetch
+  /** Remote MCP 客户端覆写（仅用于单测注入）。 */
+  mcp?: {
+    list?: () => Promise<ContainerRemoteMcpServer[]>
+    probe?: (input: ProbeContainerRemoteMcpInput) => Promise<ContainerRemoteMcpProbeResult>
+    add?: (input: AddContainerRemoteMcpInput) => Promise<AddContainerRemoteMcpResult>
+  }
 }
 
 interface CliSurface {
@@ -90,7 +110,8 @@ const PLUGIN_SURFACE: CliSurface = {
   rpcSurface: 'plugins',
   listKey: 'plugins',
   catalogKey: 'plugins',
-  emptyListText: '当前没有可调用的插件。请在管理中心 → 插件连接账号；尚未安装的插件可从 AI 市场安装。',
+  emptyListText:
+    '当前没有可调用的插件。请在管理中心 → 插件连接账号；尚未安装的插件可从 AI 市场安装。',
   emptyCatalogText: '暂无已安装且可用的插件。',
   listTitle: '可调用的插件:',
   catalogTitle: '已安装且可用的插件:',
@@ -110,7 +131,7 @@ const VALUE_FLAGS = new Set(['account', 'confirm', 'out'])
 
 function usage(surface: CliSurface): string {
   const plugin = surface.rpcSurface === 'plugins'
-  return [
+  const lines = [
     `Usage: ${surface.program} <command> [options]`,
     '',
     'Commands:',
@@ -126,6 +147,16 @@ function usage(surface: CliSurface): string {
     plugin
       ? '  describe <plugin> [<action>]          查看操作说明与参数结构'
       : '  describe <provider> [<action>]        查看操作说明与参数结构',
+  ]
+  if (plugin) {
+    lines.push(
+      '  mcp list                                列出当前已启用的 Remote MCP 服务与工具摘要',
+      '  mcp probe <url> [--transport <type>]    探测免鉴权公开 Remote MCP 服务并发现工具',
+      '  mcp add --name <名称> --url <https://...> [--slug <slug>] [--transport <type>]',
+      '                                          挂载免鉴权公开 Remote MCP 服务并立即生效',
+    )
+  }
+  lines.push(
     '',
     'Options (call):',
     plugin
@@ -135,7 +166,18 @@ function usage(surface: CliSurface): string {
       ? '  --confirm <id>             执行已被用户在确认卡批准的插件写操作'
       : '  --confirm <id>             执行已被用户确认的写操作(凭确认卡返回的 id)',
     '  --out <file>               结果含文件时,解码 base64 落盘到 <file>(只打印路径与大小)',
-  ].join('\n')
+  )
+  if (plugin) {
+    lines.push(
+      '',
+      'Options (mcp):',
+      '  --transport <streamable-http|sse>  指定 Remote MCP 传输协议(默认 streamable-http)',
+      '  --name <名称>                      服务显示名称(mcp add 必填)',
+      '  --url <https://...>                公网 HTTPS MCP 地址(mcp add 必填)',
+      '  --slug <slug>                      自定义短标识(mcp add 可选)',
+    )
+  }
+  return lines.join('\n')
 }
 
 type ParsedFlags =
@@ -302,7 +344,13 @@ function formatConnections(connections: any[], surface: CliSurface): string {
     lines.push('')
   }
   if (surface.listFooter) lines.push(surface.listFooter)
-  return lines.join('\n').replace(/\n+$/, '')
+  return trimTrailingNewlines(lines.join('\n'))
+}
+
+function trimTrailingNewlines(text: string): string {
+  let end = text.length
+  while (end > 0 && text.charCodeAt(end - 1) === 10) end--
+  return end === text.length ? text : text.slice(0, end)
 }
 
 /**
@@ -311,14 +359,10 @@ function formatConnections(connections: any[], surface: CliSurface): string {
  */
 function formatCatalog(connectors: any[], surface: CliSurface, query?: string): string {
   if (!connectors.length) {
-    return query
-      ? `未找到匹配「${query}」的插件。可不带关键词再列全部。`
-      : surface.emptyCatalogText
+    return query ? `未找到匹配「${query}」的插件。可不带关键词再列全部。` : surface.emptyCatalogText
   }
   const lines: string[] = [
-    query
-      ? `匹配「${query}」的插件:`
-      : surface.catalogTitle,
+    query ? `匹配「${query}」的插件:` : surface.catalogTitle,
     surface.catalogBindHint,
     '',
   ]
@@ -338,7 +382,7 @@ function formatCatalog(connectors: any[], surface: CliSurface, query?: string): 
     }
     lines.push('')
   }
-  return lines.join('\n').replace(/\n+$/, '')
+  return trimTrailingNewlines(lines.join('\n'))
 }
 
 interface CallCtx {
@@ -395,8 +439,7 @@ async function cmdDescribe(
   if (!provider) return usageError('describe requires <provider>', ctx.surface)
   if (extra.length)
     return usageError('describe takes <provider> and an optional <action>', ctx.surface)
-  if (flags.confirm || flags.out)
-    return usageError('describe only accepts --account', ctx.surface)
+  if (flags.confirm || flags.out) return usageError('describe only accepts --account', ctx.surface)
 
   if (!action) {
     const listResp = await ctx.transport('list', {})
@@ -427,9 +470,18 @@ async function cmdDescribe(
   const resp = await ctx.transport('describe', { connectionId, action })
   if (resp?.kind === 'error') return formatCallResponse(resp, provider, {}, () => {}, ctx.surface)
   if (resp?.kind !== 'describe')
-    return { exitCode: 1, stdout: '', stderr: `${ctx.surface.program}: CONNECTOR_UNEXPECTED_RESPONSE\n` }
-  const mark = resp.readOnly ? '[只读]' : resp.writeMode === 'account_preapproval'
-    ? '[写·账号免确认]' : resp.writeMode === 'disabled' ? '[写·已关闭]' : '[写·需确认]'
+    return {
+      exitCode: 1,
+      stdout: '',
+      stderr: `${ctx.surface.program}: CONNECTOR_UNEXPECTED_RESPONSE\n`,
+    }
+  const mark = resp.readOnly
+    ? '[只读]'
+    : resp.writeMode === 'account_preapproval'
+      ? '[写·账号免确认]'
+      : resp.writeMode === 'disabled'
+        ? '[写·已关闭]'
+        : '[写·需确认]'
   const description = authorBlock(strOrUndef(resp.description) ?? '(作者未提供说明)')
   const params = resp.params && typeof resp.params === 'object' ? resp.params : {}
   return ok(
@@ -650,10 +702,229 @@ export async function runOcConnectCli(
   return runOcCapabilityCli(argv, deps, CONNECTOR_SURFACE)
 }
 
+const MCP_FORBIDDEN_CRED_FLAGS = new Set([
+  'auth',
+  'auth-type',
+  'authType',
+  'bearer-token',
+  'bearerToken',
+  'token',
+  'api-key',
+  'apiKey',
+  'header',
+  'headers',
+  'query-param',
+  'query-params',
+  'queryParams',
+])
+
+function mcpUsage(): string {
+  return [
+    'Usage: oc-plugin mcp <subcommand> [options]',
+    '',
+    'Subcommands:',
+    '  list                                    列出当前已启用的 Remote MCP 服务与工具摘要',
+    '  probe <url> [--transport <type>]        探测免鉴权公开 Remote MCP 服务并发现工具',
+    '  add --name <名称> --url <https://...> [--slug <slug>] [--transport <type>]',
+    '                                          挂载免鉴权公开 Remote MCP 服务并立即生效',
+    '',
+    'Options:',
+    '  --transport <streamable-http|sse>       指定 MCP 传输协议(默认 streamable-http)',
+    '  --name <名称>                           服务显示名称(add 必填)',
+    '  --url <https://...>                     公网 HTTPS MCP 地址(add 必填)',
+    '  --slug <slug>                           自定义短标识(可选，默认按名称生成)',
+  ].join('\n')
+}
+
+function parseMcpFlags(rest: string[], allowedFlags: Set<string>): ParsedFlags {
+  const flags: Record<string, string> = {}
+  const positional: string[] = []
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i]
+    if (!tok.startsWith('--')) {
+      positional.push(tok)
+      continue
+    }
+    const body = tok.slice(2)
+    const eq = body.indexOf('=')
+    const key = eq >= 0 ? body.slice(0, eq) : body
+    const inline = eq >= 0 ? body.slice(eq + 1) : undefined
+    if (MCP_FORBIDDEN_CRED_FLAGS.has(key)) {
+      return {
+        ok: false,
+        error:
+          '容器内仅支持探测与挂载免鉴权公开 MCP，含密钥的服务请让用户在「插件 → 添加插件」安全输入，严禁在对话或命令行中传输密钥',
+      }
+    }
+    if (!allowedFlags.has(key)) return { ok: false, error: `unknown flag --${key}` }
+    if (inline !== undefined) {
+      flags[key] = inline
+      continue
+    }
+    const next = rest[i + 1]
+    if (next === undefined || next.startsWith('--')) {
+      return { ok: false, error: `flag --${key} requires a value` }
+    }
+    flags[key] = next
+    i++
+  }
+  return { ok: true, flags, positional }
+}
+
+function parseMcpTransport(
+  raw: string | undefined,
+): { ok: true; transport?: ContainerRemoteMcpTransport } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, transport: undefined }
+  const cleaned = raw.trim()
+  if (cleaned === 'streamable-http' || cleaned === 'sse') {
+    return { ok: true, transport: cleaned }
+  }
+  return { ok: false, error: "flag --transport must be 'streamable-http' or 'sse'" }
+}
+
+function summarizeMcpTools(tools: Array<{ name: string; description: string }>) {
+  return tools.map((t) => {
+    const desc = typeof t.description === 'string' ? authorLine(t.description) : ''
+    return desc ? { name: t.name, description: desc } : { name: t.name }
+  })
+}
+
+async function runOcPluginMcpCli(subArgv: string[], deps: OcConnectDeps): Promise<OcConnectResult> {
+  const env = deps.env ?? process.env
+  const mcpOpts = { env, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) }
+  const listMcp = deps.mcp?.list ?? (() => listContainerRemoteMcpServers(mcpOpts))
+  const probeMcp = deps.mcp?.probe ?? ((input) => probeContainerRemoteMcpServer(input, mcpOpts))
+  const addMcp = deps.mcp?.add ?? ((input) => addContainerRemoteMcpServer(input, mcpOpts))
+
+  const [subcommand, ...rest] = subArgv
+  const help = mcpUsage()
+  if (!subcommand) return { exitCode: 2, stdout: '', stderr: `${help}\n` }
+  if (subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
+    return { exitCode: 0, stdout: `${help}\n`, stderr: '' }
+  }
+  if (rest.includes('--help') || rest.includes('-h')) {
+    return { exitCode: 0, stdout: `${help}\n`, stderr: '' }
+  }
+
+  try {
+    if (subcommand === 'list') {
+      const parsed = parseMcpFlags(rest, new Set())
+      if (!parsed.ok) return usageError(parsed.error, PLUGIN_SURFACE)
+      if (parsed.positional.length) return usageError('mcp list takes no arguments', PLUGIN_SURFACE)
+      const servers = await listMcp()
+      const payload = {
+        ok: true,
+        count: servers.length,
+        servers: servers.map((s) => ({
+          slug: s.slug,
+          name: s.name,
+          transport: s.transport,
+          toolCount: s.tools.length,
+          tools: summarizeMcpTools(s.tools),
+          lastProbedAt: s.lastProbedAt,
+        })),
+      }
+      return ok(`${JSON.stringify(payload, null, 2)}\n`)
+    }
+
+    if (subcommand === 'probe') {
+      const parsed = parseMcpFlags(rest, new Set(['transport']))
+      if (!parsed.ok) return usageError(parsed.error, PLUGIN_SURFACE)
+      if (parsed.positional.length !== 1) {
+        return usageError(
+          'mcp probe requires <url> [--transport streamable-http|sse]',
+          PLUGIN_SURFACE,
+        )
+      }
+      const targetUrl = parsed.positional[0]!.trim()
+      if (!targetUrl) {
+        return usageError('mcp probe requires a non-empty <url>', PLUGIN_SURFACE)
+      }
+      const tr = parseMcpTransport(parsed.flags.transport)
+      if (!tr.ok) return usageError(tr.error, PLUGIN_SURFACE)
+      const probe = await probeMcp({
+        url: targetUrl,
+        ...(tr.transport ? { transport: tr.transport } : {}),
+      })
+      const payload = {
+        ok: true,
+        url: targetUrl,
+        transport: tr.transport ?? 'streamable-http',
+        protocolVersion: probe.protocolVersion,
+        serverInfo: probe.serverInfo ?? null,
+        latencyMs: probe.latencyMs,
+        toolCount: probe.tools.length,
+        tools: summarizeMcpTools(probe.tools),
+      }
+      return ok(`${JSON.stringify(payload, null, 2)}\n`)
+    }
+
+    if (subcommand === 'add') {
+      const parsed = parseMcpFlags(rest, new Set(['name', 'url', 'slug', 'transport']))
+      if (!parsed.ok) return usageError(parsed.error, PLUGIN_SURFACE)
+      if (parsed.positional.length) {
+        return usageError(
+          'mcp add takes flags only: --name <名称> --url <https://...> [--slug <slug>] [--transport streamable-http|sse]',
+          PLUGIN_SURFACE,
+        )
+      }
+      const name = parsed.flags.name?.trim() ?? ''
+      const targetUrl = parsed.flags.url?.trim() ?? ''
+      const slug = parsed.flags.slug?.trim() || undefined
+      if (!name) return usageError('mcp add requires --name <名称>', PLUGIN_SURFACE)
+      if (!targetUrl) return usageError('mcp add requires --url <https://...>', PLUGIN_SURFACE)
+      const tr = parseMcpTransport(parsed.flags.transport)
+      if (!tr.ok) return usageError(tr.error, PLUGIN_SURFACE)
+
+      const added = await addMcp({
+        name,
+        url: targetUrl,
+        ...(slug ? { slug } : {}),
+        ...(tr.transport ? { transport: tr.transport } : {}),
+      })
+      const toolCount = added.server.toolCount ?? added.probe.tools.length
+      const payload = {
+        ok: true,
+        server: {
+          slug: added.server.slug,
+          name: added.server.name,
+          transport: added.server.transport,
+          toolCount,
+          tools: summarizeMcpTools(added.server.tools),
+          lastProbedAt: added.server.lastProbedAt,
+        },
+        probe: {
+          protocolVersion: added.probe.protocolVersion,
+          serverInfo: added.probe.serverInfo ?? null,
+          latencyMs: added.probe.latencyMs,
+          toolCount: added.probe.tools.length,
+        },
+        message: '已生效，可直接在对话中使用或在「插件」页管理',
+      }
+      return ok(`${JSON.stringify(payload, null, 2)}\n`)
+    }
+
+    return usageError(`unknown mcp subcommand '${subcommand}'\n${help}`, PLUGIN_SURFACE)
+  } catch (err) {
+    if (err instanceof RemoteMcpProxyError && (err.remoteCode || err.remoteMessage)) {
+      const detail = [err.remoteCode ?? err.code, err.remoteMessage].filter(Boolean).join(': ')
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `${PLUGIN_SURFACE.program}: ${redactSecrets(detail, env)}\n`,
+      }
+    }
+    return errorResult(err, env, PLUGIN_SURFACE)
+  }
+}
+
 export async function runOcPluginCli(
   argv: string[],
   deps: OcConnectDeps = {},
 ): Promise<OcConnectResult> {
+  if (argv[0] === 'mcp') {
+    return runOcPluginMcpCli(argv.slice(1), deps)
+  }
   return runOcCapabilityCli(argv, deps, PLUGIN_SURFACE)
 }
 

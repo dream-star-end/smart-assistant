@@ -83,12 +83,89 @@ function structuredErrorMessage(obj: Record<string, unknown>): string {
   return ''
 }
 
+const OC_BASH_HEADER_RE =
+  /^(?:Encountered error in tool execution:\s*)?(?:status=([a-z_]+)\s+(?:job_id=\S+\s+)?)?(?:exit=(\d+|none)\b)?([^\r\n]*)/i
+
+function friendlyExitReason(exitCode: number | null, signal: string): string {
+  const sig = signal.toUpperCase()
+  if (exitCode === 141 || sig === 'SIGPIPE') return '输出管道提前关闭（退出码 141）'
+  if (exitCode === 130 || sig === 'SIGINT') return '命令已中断（退出码 130）'
+  if (exitCode === 137 || sig === 'SIGKILL') return '命令被强行终止（退出码 137）'
+  if (exitCode === 143 || sig === 'SIGTERM') return '命令已终止（退出码 143）'
+  if (exitCode === 124) return '命令执行超时（退出码 124）'
+  if (exitCode === 126) return '命令无执行权限（退出码 126）'
+  if (exitCode === 127) return '未找到目标命令（退出码 127）'
+  if (exitCode !== null && exitCode !== 0) return `命令返回异常（退出码 ${exitCode}）`
+  return '命令执行未成功'
+}
+
+/** 解析 oc_bash 文本输出（exit=N / status=... / --- stderr ---），避免把裸 `exit=141` 直接甩给用户。 */
+function parseOcBashErrorSummary(trimmed: string): string | null {
+  const head = OC_BASH_HEADER_RE.exec(trimmed)
+  if (!head) return null
+  const status = (head[1] ?? '').toLowerCase()
+  const rawExit = head[2] ?? ''
+  const restHeader = head[3] ?? ''
+  if (!status && !rawExit) return null
+  // 只匹配 oc_bash 协议头（exit=N 或 status=terminated_*/killed），不误伤普通文本。
+  if (
+    !rawExit &&
+    status !== 'terminated_idle' &&
+    status !== 'terminated_max_lifetime' &&
+    status !== 'terminated_env_migrated' &&
+    status !== 'killed'
+  ) {
+    return null
+  }
+
+  const exitCode = rawExit && rawExit !== 'none' ? Number(rawExit) : null
+  const signal = /\bsignal=([A-Za-z0-9]+)/i.exec(restHeader)?.[1] ?? ''
+  const timeoutMatch = /\btimed out after (\d+)ms\b/i.exec(restHeader)
+
+  // 1. 优先取 --- stderr --- 中的首条真实报错信息
+  const stderrIdx = trimmed.indexOf('\n--- stderr ---\n')
+  if (stderrIdx >= 0) {
+    const stderrBody = trimmed.slice(stderrIdx + '\n--- stderr ---\n'.length)
+    const stderrLine = stderrBody
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l && !/^=+\s.*\s=+$/.test(l) && !/^\+\s/.test(l))
+    if (stderrLine) return clampLine(stderrLine.replace(/^error:\s*/i, ''))
+  }
+
+  // 2. 次选 [oc_bash] 人类可读说明行（如空闲超时/环境迁移终止提示）
+  const ocBashNote = /^\[oc_bash\]\s*(.+)$/m.exec(trimmed)?.[1]?.trim()
+  if (ocBashNote) return clampLine(ocBashNote)
+
+  // 3. 明确的超时/终止态
+  if (timeoutMatch?.[1]) {
+    const sec = Math.max(1, Math.round(Number(timeoutMatch[1]) / 1000))
+    return `命令执行超时（超过 ${sec} 秒）`
+  }
+  if (status === 'terminated_idle' || /idle timeout/i.test(restHeader)) {
+    return '后台命令长时间无人续等，已自动终止'
+  }
+  if (status === 'terminated_max_lifetime' || /max lifetime/i.test(restHeader)) {
+    return '后台命令超过最长运行时间，已自动终止'
+  }
+  if (status === 'terminated_env_migrated') {
+    return '执行环境已迁移，后台命令已终止'
+  }
+  if (status === 'killed') {
+    return '命令已被终止'
+  }
+
+  // 4. 映射常见退出码为人话中文
+  return friendlyExitReason(Number.isFinite(exitCode) ? exitCode : null, signal)
+}
+
 /**
  * 表头错误摘要(tools 审计 T-02):
  *   1. 带 confirmation_required(人机确认触发)→ 固定文案「待确认」,不露内部 JSON;
  *   2. Cursor shell 信封 / 裸 shell 结果 → stderr 首行,没有 stderr 则「退出码 N」;
- *   3. 其它 JSON 对象 → error / error.message / message / reason;认不出 → ""(宁可空,不露 JSON);
- *   4. 普通文本 → 首个非空行(剥 markdown # 前缀与 `error:` 前缀);
+ *   3. oc_bash 文本输出（exit=N / --- stderr ---）→ stderr 首行，无 stderr 则中文退出原因;
+ *   4. 其它 JSON 对象 → error / error.message / message / reason;认不出 → ""(宁可空,不露 JSON);
+ *   5. 普通文本 → 首个非空行(剥 markdown # 前缀与 `error:` 前缀);
  *   统一夹到 120 字。
  */
 export function errorSummaryLine(outputText: string): string {
@@ -113,6 +190,8 @@ export function errorSummaryLine(outputText: string): string {
     }
     return ''
   }
+  const ocBashErr = parseOcBashErrorSummary(trimmed)
+  if (ocBashErr !== null) return ocBashErr
   return clampLine(firstMeaningfulLine(trimmed))
 }
 

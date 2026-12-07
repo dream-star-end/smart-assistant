@@ -4,7 +4,11 @@ import {
   AUTO_RESUME_SAFE_CONTINUE_MESSAGE,
   type AutoResumeBindingContext,
   LiveBrowserAutoResumeController,
+  MAX_HANDOFF_CONTINUE_PROMPT_LEN,
+  evaluateClientResumeWhenUrl,
   formatAutoResumeUiFilename,
+  hasClientOnlyUrlResumeWhen,
+  sanitizeHandoffContinuePrompt,
 } from "./liveBrowserAutoResume";
 
 function readyEvt(overrides: Partial<LiveBrowserHandoffReadyMessage> = {}): LiveBrowserHandoffReadyMessage {
@@ -33,6 +37,40 @@ describe("B2 trust boundary & UI-only filename helper", () => {
     expect(formatAutoResumeUiFilename('../../dir/paper"<script>.pdf')).toBe("paperscript.pdf");
     expect(formatAutoResumeUiFilename("  ")).toBeNull();
     expect(formatAutoResumeUiFilename(undefined)).toBeNull();
+  });
+
+  test("sanitizes protocol continuePrompt by stripping control chars, trimming, and capping length", () => {
+    expect(sanitizeHandoffContinuePrompt("  已完成登录\x00\x07，请继续下载论文。  ")).toBe(
+      "已完成登录，请继续下载论文。",
+    );
+    expect(sanitizeHandoffContinuePrompt("   \n\t  ")).toBeNull();
+    expect(sanitizeHandoffContinuePrompt(null)).toBeNull();
+    const oversized = "A".repeat(MAX_HANDOFF_CONTINUE_PROMPT_LEN + 80);
+    expect(sanitizeHandoffContinuePrompt(oversized)?.length).toBe(MAX_HANDOFF_CONTINUE_PROMPT_LEN);
+  });
+
+  test("evaluates URL-only resumeWhen rules with B6 urlLeave guard and rejects selector/download rules", () => {
+    expect(hasClientOnlyUrlResumeWhen({ urlLeave: ["/login"] })).toBe(true);
+    expect(hasClientOnlyUrlResumeWhen({ urlLeave: ["/login"], selectorAppear: "#ok" })).toBe(false);
+    expect(hasClientOnlyUrlResumeWhen({ urlMatch: ["/done"], waitDownload: true })).toBe(false);
+
+    // B6: urlLeave must observe matching URL first before leaving
+    const step1 = evaluateClientResumeWhenUrl({ urlLeave: ["/login"] }, "https://app.example/help", false);
+    expect(step1).toEqual({ matched: false, sawUrlLeaveMatch: false });
+    const step2 = evaluateClientResumeWhenUrl({ urlLeave: ["/login"] }, "https://app.example/login", false);
+    expect(step2).toEqual({ matched: false, sawUrlLeaveMatch: true });
+    const step3 = evaluateClientResumeWhenUrl(
+      { urlLeave: ["/login"], urlMatch: ["/dashboard"] },
+      "https://app.example/other",
+      step2.sawUrlLeaveMatch,
+    );
+    expect(step3).toEqual({ matched: false, sawUrlLeaveMatch: true });
+    const step4 = evaluateClientResumeWhenUrl(
+      { urlLeave: ["/login"], urlMatch: ["/dashboard"] },
+      "https://app.example/dashboard",
+      step3.sawUrlLeaveMatch,
+    );
+    expect(step4).toEqual({ matched: true, sawUrlLeaveMatch: true });
   });
 });
 

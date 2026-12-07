@@ -1,6 +1,10 @@
 import type { RiskFlag } from './skillScanner.js';
 import type { MarketplacePluginType } from '@openclaude/protocol';
-import type { ArtifactKind } from './marketplaceDb.js';
+
+/** Artifact kind. The marketplace is generalized over this discriminator; the
+ *  lifecycle (publish→scan→review→approve→install→sync→revoke) is shared, only
+ *  the scanner / install-applier / detail-renderer vary by kind. */
+export type ArtifactKind = 'skill' | 'agent' | 'connector';
 
 export interface PublishInput {
   slug: string

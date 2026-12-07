@@ -24,10 +24,15 @@ def need(ok):
     if not ok: raise RuntimeError('REMOTE_RESOURCE_STATE_UNKNOWN')
 
 
+SETTINGS_PATH = Path('/etc/openclaude/remote-engine-resources.json')
+
+
 def settings():
-    path = Path('/etc/openclaude/remote-engine-resources.json')
-    if not path.exists(): return {}
-    st = path.lstat()
+    path = SETTINGS_PATH
+    try:
+        st = path.lstat()
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        return {}
     need(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and st.st_nlink == 1 and not st.st_mode & 0o022)
     return json.loads(path.read_text())
 

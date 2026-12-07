@@ -21,7 +21,7 @@ test('advisor read-only MCP removes mutators and rejects direct calls before gat
   await new Promise<void>((resolve) => gateway.listen(0, '127.0.0.1', resolve))
   const port = (gateway.address() as { port: number }).port
   try {
-    for (const engine of ['ccb', 'codex', 'grok', 'cursor']) {
+    for (const engine of ['ccb', 'codex', 'grok']) {
       const env: Record<string, string> = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === 'string'))
       Object.assign(env, { HOME: home, OPENCLAUDE_HOME: home, OPENCLAUDE_AGENT_ID: 'main', OPENCLAUDE_ENGINE: engine, OPENCLAUDE_ADVISOR_READ_ONLY: '1', OPENCLAUDE_GATEWAY_PORT: String(port), OPENCLAUDE_GATEWAY_TOKEN: 'test' })
       for (const key of ['OPENCLAUDE_SKILL_TRAIN_RUN_ID', 'OPENCLAUDE_SKILL_EVAL_MODE', 'OPENCLAUDE_SKILL_EVAL_EXCLUDE', 'OPENCLAUDE_SKILL_EVAL_DRAFT_NAME', 'OPENCLAUDE_SKILL_EVAL_DRAFT_DIR']) delete env[key]

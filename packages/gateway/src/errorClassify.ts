@@ -69,7 +69,10 @@ const PATTERNS: Array<{
     message: '本轮资料未能完整处理，文件和对话均已保留。',
   },
   {
-    re: /(?:"code"\s*:\s*"MODEL_CONFIG_CHANGED_RETRY_TURN")|(?:\\"code\\"\s*:\s*\\"MODEL_CONFIG_CHANGED_RETRY_TURN\\")/,
+    // Match both structured JSON `"code":"MODEL_CONFIG_CHANGED_RETRY_TURN"` and
+    // CCB-unwrapped plain-text 409 diagnostics (e.g.
+    // `API Error: 409 model configuration changed, please retry in a new turn`).
+    re: /(?:"code"\s*:\s*"MODEL_CONFIG_CHANGED_RETRY_TURN")|(?:\\"code\\"\s*:\s*\\"MODEL_CONFIG_CHANGED_RETRY_TURN\\")|(?:\b409\b[^\n]{0,120}(?:\bMODEL_CONFIG_CHANGED_RETRY_TURN\b|model configuration changed,\s*please (?:retry in a new turn|resend)\b))/i,
     code: 'model_config_changed_retry_turn',
     message: '模型配置已更新，请重发',
   },

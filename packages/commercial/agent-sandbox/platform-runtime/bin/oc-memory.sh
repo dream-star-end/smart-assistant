@@ -30,6 +30,7 @@ usage:
   oc-memory delegate-wait <jobId> [<jobId>...]
   oc-memory delegate --goal "<text>" [--agent-id ID] [--model SLUG] [--context "..."] [--effort low|medium|high] [--toolsets a,b] [--resume-session-key KEY]
   oc-memory request-review --draft "<text>" [--revision-note "..."] [--resume-session-key KEY]
+  oc-memory mcp-batch [--list-servers | --list-tools <id> | --script <code_or_@file>] [--mcp-config <path>] [--servers a,b]
 EOF
   exit 0
 fi

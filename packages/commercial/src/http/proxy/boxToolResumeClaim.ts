@@ -1,7 +1,7 @@
 /** Fully bound journal continuation claim; its transaction precedes every remote write. */
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { BoxDurableJournalError, lock, type BoxToolResumeClaim } from "./boxDurableJournal.js";
+import { BoxDurableJournalError, lock, type BoxToolResumeClaim } from "./boxJournalPrimitives.js";
 import { deriveBoxImageIdentity } from "./boxImageIdentity.js";
 import { consumePrepared, PreparedConsumptionError, trustedIdentitiesBind, authorityFromJournalCtx,
   type AuthorityProjection, type PreparedContinuation, type PreparedConsumption } from "./boxPreparedContinuation.js";

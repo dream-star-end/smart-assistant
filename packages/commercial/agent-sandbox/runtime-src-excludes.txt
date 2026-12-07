@@ -82,8 +82,8 @@ tmp/
 /claude-code-best/docs/
 
 # ── C. host-only surfaces that survive A/B but are not user-container runtime ──
-# 用户容器不注入 OC_RUNTIME_CHANNEL,CLI 落到 v3,web root = packages/web/public
-# (见 packages/web/README.md + gateway.ts)。packages/web 必须保留。
+# 用户容器（headless 模式）默认不挂载静态 web root，遗留 packages/web 已彻底移除
+# （见 packages/cli/src/commands/gateway.ts）。
 # v5 master SPA(web-react)由 host master release 服务,runtime 不 vite 构建、
 # 容器也不走 spa 根;只留 package.json 以免 npm workspaces 在 npm ci 时 ENOENT。
 # e2e / .github / desktop 同理:进 digest 会把纯前端/CI 批次打成 runtime miss。

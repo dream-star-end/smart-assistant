@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 SELF_ROOT = Path(__file__).resolve().parent.parent
 GUIDES = SELF_ROOT / "prompts" / "system-assistant"
-TOPICS = ('index', 'account-privacy', 'preferences', 'models', 'sessions-goals', 'projects-files', 'memory-profile', 'skills-market', 'plugins', 'schedules', 'usage-billing', 'sharing-notices', 'collaboration-media', 'organization-admin', 'tasks', 'ui-system-actions', 'ui', 'ui-preview', 'input-prediction')
+TOPICS = ('index', 'account-privacy', 'preferences', 'models', 'sessions-goals', 'projects-files', 'memory-profile', 'skills-market', 'plugins', 'schedules', 'usage-billing', 'sharing-notices', 'collaboration-media', 'organization-admin', 'tasks', 'ui-system-actions', 'ui', 'ui-preview', 'input-prediction', 'dev-api', 'sites', 'modes-experts')
 MAX_BYTES = 4 * 1024 * 1024
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 
@@ -60,7 +60,7 @@ def request_help(command):
 
 
 def arguments(options):
-    if options.command in ('read', 'prepare'):
+    if options.command in ('read', 'prepare', 'apply'):
         if not re.fullmatch(r'[a-z][a-z0-9.-]{1,99}', options.operation):
             raise ValueError('INVALID_INPUT')
         if options.args_file:
@@ -71,7 +71,7 @@ def arguments(options):
         if len(raw) > MAX_BYTES:
             raise ValueError('INVALID_INPUT')
         value = {'kind': options.command, 'operationId': options.operation, 'args': json.loads(raw)}
-        if options.command == 'prepare':
+        if options.command in ('prepare', 'apply'):
             if not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', options.request_id):
                 raise ValueError('INVALID_INPUT')
             value['idempotencyKey'] = options.request_id
@@ -97,13 +97,14 @@ def main(argv=None):
     catalog.add_argument('--limit', type=int, choices=range(1, 51), default=20, metavar='1..50')
     read = subparsers.add_parser("read", help='只读状态')
     prepare = subparsers.add_parser("prepare", help='冻结提议；不执行写操作')
-    for name, operation in (('read', read), ('prepare', prepare)):
+    apply_cmd = subparsers.add_parser("apply", help='直接执行低风险写操作；中/高风险将拒绝并提示改用 prepare')
+    for name, operation in (('read', read), ('prepare', prepare), ('apply', apply_cmd)):
         operation.add_argument('operation')
         inputs = operation.add_mutually_exclusive_group()
         inputs.add_argument('--args', default='{}', help='操作参数JSON')
         inputs.add_argument('--args-file', help='从数据文件读取JSON；不执行文件')
-        if name == 'prepare':
-            operation.add_argument('--request-id', required=True, help='本次提议的唯一请求标识；断流重试复用同一值')
+        if name in ('prepare', 'apply'):
+            operation.add_argument('--request-id', required=True, help='本次请求的唯一标识；断流重试复用同一值')
     result = subparsers.add_parser("result", help='只读取本人提议的状态/脱敏回执')
     result.add_argument('proposal')
     if not args or args == ['help']:
@@ -124,13 +125,20 @@ def main(argv=None):
         value = request_help(arguments(options))
         if options.command == 'prepare' and isinstance(value, dict) and isinstance(value.get('id'), str) and UUID.fullmatch(value['id']):
             value = {'proposal': value, 'reference': {'type': 'system_action', 'proposalId': value['id']}}
+        elif options.command == 'apply' and isinstance(value, dict) and isinstance(value.get('id'), str) and UUID.fullmatch(value['id']):
+            value = {'action': value, 'reference': {'type': 'system_action', 'proposalId': value['id']}}
         print(json.dumps(value, ensure_ascii=False))
         return 0
     except HTTPError as error:
         code = 'UNAVAILABLE' if error.code >= 500 else 'CONTEXT_OR_OPERATION_REJECTED'
     except (OSError, URLError, ValueError, TypeError, KeyError):
         code = 'CONTEXT_OR_OPERATION_UNAVAILABLE'
-    print(json.dumps({'error': {'code': code, 'message': '系统帮助未完成；请重新读取状态。写操作必须经用户确认，不能改用旧工具绕过。'}}, ensure_ascii=False), file=sys.stderr)
+    msg = (
+        '低风险直通未执行；若该操作属于中/高风险需要用户确认，请改用 oc-system prepare 生成确认卡，不能改用旧工具绕过。'
+        if options.command == 'apply'
+        else '系统帮助未完成；请重新读取状态。写操作必须经用户确认，不能改用旧工具绕过。'
+    )
+    print(json.dumps({'error': {'code': code, 'message': msg}}, ensure_ascii=False), file=sys.stderr)
     return 1
 
 

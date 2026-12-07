@@ -129,3 +129,54 @@ it.each([
   expect(fetcher).not.toHaveBeenCalled()
   expect(screen.queryByRole('button', { name: '查看并确认' })).not.toBeInTheDocument()
 })
+
+it("direct-applied low-risk receipt in Markdown renders succeeded status and triggers real-time UI sync with GET only", async () => {
+  const applyPreferences = vi.fn();
+  const refreshSessions = vi.fn();
+  const auth = createMemoryAuthSession(() => {}, "fixture-access");
+  const receipt = {
+    ...succeeded(),
+    operationId: "sessions.archive.update",
+    title: "归档会话",
+    result: { summary: "已归档会话", completion: "done", effectReference: "session:s-42" },
+  };
+  const fetcher = vi.fn<typeof fetch>(async (url, opts) => {
+    if ((opts?.method ?? "GET") === "GET" && String(url) === `/api/me/system-actions/${id}`) {
+      return reply(receipt);
+    }
+    throw new Error(`Unexpected request: ${String(url)}`);
+  });
+  vi.stubGlobal("fetch", fetcher);
+
+  const input = {
+    authRef: { current: auth },
+    userId: "765",
+    identity: resolveIdentity(captureIdentityAttempt(auth, auth.snapshot().token), "765"),
+    demo: false,
+    applyPreferences,
+    refreshSessions,
+    setTheme: vi.fn(),
+    onSyncError: vi.fn(),
+  };
+  function Harness() {
+    const { systemActions, sessionsRevision } = useSystemActionCardActions(input);
+    return (
+      <>
+        <output data-testid="sessions-revision">{sessionsRevision}</output>
+        <ToolCardActionsContext.Provider value={{ systemActions }}>
+          <Markdown>{fence(ref)}</Markdown>
+        </ToolCardActionsContext.Provider>
+      </>
+    );
+  }
+  render(<Harness />);
+  await screen.findByText("已归档会话");
+  expect(screen.getByText("已生效")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "查看并确认" })).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("sessions-revision")).toHaveTextContent("1"));
+  expect(refreshSessions).toHaveBeenCalledExactlyOnceWith({
+    operationId: "sessions.archive.update",
+    sessionId: "s-42",
+  });
+  expect(fetcher.mock.calls.every(([, opts]) => (opts?.method ?? "GET") === "GET")).toBe(true);
+});

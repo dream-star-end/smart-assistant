@@ -43,7 +43,6 @@ import {
 import { V3_CODEX_RELAY_PREFIX } from '../v3CodexRelay.js'
 import { CodexRelayPathDeniedTracker } from './codexRelayPathGuard.js'
 import { writeCodexDelegateContext } from './codexDelegateContext.js'
-import { createLogger } from '../logger.js'
 import { type ClassifiedErrorCode, classifyRunError } from '../errorClassify.js'
 import { withCodexTurnTrace } from '../relayTrace.js'
 import type {
@@ -52,6 +51,7 @@ import type {
   NativeModelHandoffArtifact,
 } from './engineAdapter.js'
 import {
+  log,
   type PendingRequest,
   type CodexGoalBlock,
   type CodexTokenBreakdown,
@@ -125,6 +125,7 @@ import { rememberImageStderr, redactImageUpstream } from './imageGenerationFailu
 export {
   isMissingRolloutError,
   isGoalAlreadyClearedError,
+  isGoalsFeatureDisabledError,
   _codexUsageToAnthropicShape,
   _stringifyItemBounded,
   _CODEX_5H_WINDOW_MINS,
@@ -134,8 +135,7 @@ export {
   summarizeCommandForDescription,
 } from './codexAppServerProtocol.js'
 export type { JsonRpcCallError, RuntimeRateLimits } from './codexAppServerProtocol.js'
-
-export const log = createLogger({ module: 'codexAppServerRunner' })
+export { log }
 
 // ── turn/start 窄路径自动重试(turn-retry 批,2026-07-18)──────────────────
 /** 第 N 次失败后、第 N+1 次尝试前的基础退避(index = 失败的 attempt 序号 − 1)。 */

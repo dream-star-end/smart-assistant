@@ -34,9 +34,11 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 type FixtureOpts = {
+  migrationExit?: number
   trailerExit?: number
   ratchetExit?: number
   a0Mode?: 'absent' | 'pass' | 'fail'
+  fullPrePush?: boolean
 }
 
 function createFixture(t: test.TestContext, opts: FixtureOpts = {}) {
@@ -58,6 +60,7 @@ set -euo pipefail
 script="$1"; shift
 printf 'tsx:%s:%s\\n' "$(basename "$script")" "$*" >> ${JSON.stringify(logFile)}
 case "$(basename "$script")" in
+  check-pg-migration-safety.ts) exit ${opts.migrationExit ?? 0} ;;
   check-file-size-ratchet.ts) exit ${opts.ratchetExit ?? 0} ;;
   check-a0-monotonic.ts) exit ${opts.a0Mode === 'fail' ? 1 : 0} ;;
   *) exit 0 ;;
@@ -76,6 +79,7 @@ exit ${opts.trailerExit ?? 0}
   )
   chmodSync(join(dir, 'scripts/check-v5-fix-trailers.sh'), 0o755)
 
+  writeFileSync(join(dir, 'scripts/check-pg-migration-safety.ts'), '// stub\n')
   writeFileSync(join(dir, 'scripts/check-file-size-ratchet.ts'), '// stub\n')
   if (opts.a0Mode && opts.a0Mode !== 'absent') {
     writeFileSync(join(dir, 'scripts/check-a0-monotonic.ts'), '// stub\n')
@@ -99,6 +103,7 @@ exit ${opts.trailerExit ?? 0}
       env: {
         ...process.env,
         OC_PRE_PUSH_TSX_BIN: fakeTsx,
+        V5_SELFHOST_FULL_PRE_PUSH: opts.fullPrePush ? '1' : '0',
       },
       timeout: 15_000,
     })
@@ -168,31 +173,48 @@ test('blocks pushing feat/v5-selfhost with dirty tracked files, but allows untra
   assert.match(blockedStaged.stderr, /tracked working tree has uncommitted changes/)
 })
 
-test('fast-forward push runs trailers + incremental file-size ratchet + optional check-a0-monotonic', (t) => {
-  const f = createFixture(t, { a0Mode: 'pass' })
+test('default slim fast-forward push runs pg-migration-safety only and skips trailers/ratchet/A0', (t) => {
+  const f = createFixture(t, { trailerExit: 1, ratchetExit: 1, a0Mode: 'fail', migrationExit: 0 })
   const r = f.runHook(`${TARGET_REF} ${f.headSha} ${TARGET_REF} ${f.baseSha}`)
   assert.equal(r.status, 0, r.stderr)
   const calls = f.readLog()
-  assert.equal(calls.length, 3, JSON.stringify(calls))
-  assert.match(calls[0]!, new RegExp(`^trailers:.*--head ${f.headSha}`))
-  assert.equal(calls[1], `tsx:check-file-size-ratchet.ts:--base ${f.baseSha} --head ${f.headSha}`)
-  assert.equal(calls[2], `tsx:check-a0-monotonic.ts:--base ${f.baseSha}`)
+  assert.deepEqual(calls, [`tsx:check-pg-migration-safety.ts:--base ${f.baseSha}`])
 })
 
-test('fails closed when any of trailers, file-size ratchet, or check-a0-monotonic fails', (t) => {
-  const badTrailer = createFixture(t, { trailerExit: 1, a0Mode: 'pass' })
+test('default slim push fails closed when check-pg-migration-safety fails', (t) => {
+  const badMig = createFixture(t, { migrationExit: 1 })
+  assert.equal(
+    badMig.runHook(`${TARGET_REF} ${badMig.headSha} ${TARGET_REF} ${badMig.baseSha}`).status,
+    1,
+  )
+})
+
+test('opt-in V5_SELFHOST_FULL_PRE_PUSH=1 runs migration-safety + trailers + file-size ratchet + a0-monotonic', (t) => {
+  const f = createFixture(t, { a0Mode: 'pass', fullPrePush: true })
+  const r = f.runHook(`${TARGET_REF} ${f.headSha} ${TARGET_REF} ${f.baseSha}`)
+  assert.equal(r.status, 0, r.stderr)
+  const calls = f.readLog()
+  assert.equal(calls.length, 4, JSON.stringify(calls))
+  assert.equal(calls[0], `tsx:check-pg-migration-safety.ts:--base ${f.baseSha}`)
+  assert.match(calls[1]!, new RegExp(`^trailers:.*--head ${f.headSha}`))
+  assert.equal(calls[2], `tsx:check-file-size-ratchet.ts:--base ${f.baseSha} --head ${f.headSha}`)
+  assert.equal(calls[3], `tsx:check-a0-monotonic.ts:--base ${f.baseSha}`)
+})
+
+test('opt-in V5_SELFHOST_FULL_PRE_PUSH=1 fails closed when trailers, ratchet, or a0-monotonic fails', (t) => {
+  const badTrailer = createFixture(t, { trailerExit: 1, a0Mode: 'pass', fullPrePush: true })
   assert.equal(
     badTrailer.runHook(`${TARGET_REF} ${badTrailer.headSha} ${TARGET_REF} ${badTrailer.baseSha}`).status,
     1,
   )
 
-  const badRatchet = createFixture(t, { ratchetExit: 1, a0Mode: 'pass' })
+  const badRatchet = createFixture(t, { ratchetExit: 1, a0Mode: 'pass', fullPrePush: true })
   assert.equal(
     badRatchet.runHook(`${TARGET_REF} ${badRatchet.headSha} ${TARGET_REF} ${badRatchet.baseSha}`).status,
     1,
   )
 
-  const badA0 = createFixture(t, { a0Mode: 'fail' })
+  const badA0 = createFixture(t, { a0Mode: 'fail', fullPrePush: true })
   assert.equal(
     badA0.runHook(`${TARGET_REF} ${badA0.headSha} ${TARGET_REF} ${badA0.baseSha}`).status,
     1,

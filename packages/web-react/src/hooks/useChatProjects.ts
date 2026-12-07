@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_PROJECT_ID } from "../components/sidebar/constants";
 import { useToast } from "../components/ui";
 import { api, apiErrorMessage } from "../lib/api";
+import { DEFAULT_PROJECT_ID } from "../lib/projectConstants";
 import {
   fenceAndDeleteProject,
   type LifecycleDeps,

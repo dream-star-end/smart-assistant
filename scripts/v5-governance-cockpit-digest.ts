@@ -68,6 +68,7 @@ export function parseCockpitArgs(
   let explicitResults: string | null = null
   let explicitGovRoot: string | null = null
   let explicitSelfevolve: string | null = null
+  let explicitDeadCodeJson: string | null = null
   let explicitArchJson: string | null = null
   let explicitCostJson: string | null = null
   let explicitStewardDir: string | null = null
@@ -117,6 +118,9 @@ export function parseCockpitArgs(
       case '--selfevolve-report-dir':
         explicitSelfevolve = next()
         break
+      case '--dead-code-json':
+        explicitDeadCodeJson = next()
+        break
       case '--arch-telemetry-json':
         explicitArchJson = next()
         break
@@ -138,6 +142,15 @@ export function parseCockpitArgs(
     }
   }
 
+  const resolvedSelfevolve = explicitOffline
+    ? explicitSelfevolve
+    : (explicitSelfevolve ?? DEFAULT_SELFEVOLVE_DIR)
+  const resolvedDeadCodeJson = explicitDeadCodeJson
+    ? explicitDeadCodeJson
+    : explicitOffline
+      ? (resolvedSelfevolve ? path.join(resolvedSelfevolve, 'dead-code-weekly.json') : null)
+      : (env.OC_V5_DEAD_CODE_JSON ?? path.join(resolvedSelfevolve!, 'dead-code-weekly.json'))
+
   return {
     date,
     offline: explicitOffline,
@@ -149,7 +162,8 @@ export function parseCockpitArgs(
     governorRoot: explicitOffline
       ? explicitGovRoot
       : (explicitGovRoot ?? env.OC_GOVERNOR_ROOT ?? DEFAULT_GOVERNOR_ROOT),
-    selfevolveReportDir: explicitOffline ? explicitSelfevolve : (explicitSelfevolve ?? DEFAULT_SELFEVOLVE_DIR),
+    selfevolveReportDir: resolvedSelfevolve,
+    deadCodeJson: resolvedDeadCodeJson,
     archTelemetryJson: explicitOffline
       ? explicitArchJson
       : (explicitArchJson ?? env.OC_V5_ARCH_TELEMETRY_JSON ?? DEFAULT_ARCH_TELEMETRY),
@@ -181,6 +195,7 @@ export function renderCockpitMarkdown(digest: GovernanceCockpitDigest): string {
     `- 架构违规基线：总计 ${fmtNum(g1.archViolations.total)}（7d净变 ${fmtSigned(g1.archViolations.netDelta7d)}），其中 R2=${fmtNum(g1.archViolations.r2Total)}（7d净变 ${fmtSigned(g1.archViolations.r2NetDelta7d)}）`,
     `- Top-10 上帝文件：总行数 ${fmtNum(g1.top10GodFiles.totalLines)}，7d净增减 ${fmtSigned(g1.top10GodFiles.netDelta7d)}（增长文件数 ${fmtNum(g1.top10GodFiles.grownCount)}）`,
     `- 过期债务 TTL 数：${fmtNum(g1.expiredDebtTtlCount)}`,
+    `- 周度死代码巡检：孤儿文件 ${fmtNum(g1.deadCodeWeekly.orphanFileCount)}，未使用导出 ${fmtNum(g1.deadCodeWeekly.unusedExportCount)}/${fmtNum(g1.deadCodeWeekly.totalExports)} (${fmtPct(g1.deadCodeWeekly.unusedExportRatio)})`,
     '',
     '## 仪表 2 · 交付与体验稳定度',
     `- 发布列车一次通过率：近 7 天 ${fmtPct(g2.trainPassRate7d.rate)} (${fmtNum(g2.trainPassRate7d.committed)}/${fmtNum(g2.trainPassRate7d.terminalTotal)})，近 30 天 ${fmtPct(g2.trainPassRate30d.rate)}（对比 26.0% 基线 / >80.0% 目标）`,
@@ -249,6 +264,7 @@ const USAGE = `Usage: npx tsx scripts/v5-governance-cockpit-digest.ts [options]
   --harness-results-dir DIR    Override /opt/openclaude/harness-gate/results
   --governor-root DIR          Override /opt/openclaude/harness-gate
   --selfevolve-report-dir DIR  Override /opt/openclaude/var/selfevolve-report
+  --dead-code-json PATH        Optional dead-code-weekly.json (default <selfevolve-report-dir>/dead-code-weekly.json)
   --arch-telemetry-json PATH   Optional runtime archTelemetry snapshot JSON
   --cost-report-json PATH      Optional weekly compute cost JSON
   --steward-receipt-dir DIR    Optional Steward receipt directory

@@ -1,0 +1,785 @@
+/**
+ * Pure event-translation, usage accounting, tool receipt settlement, schema/capability conversion,
+ * and cross-pool resume/migration helpers for `RemoteEngineAdapter`.
+ */
+import type {
+  CallTokenUsageSnapshot,
+  ContextCompaction,
+  OutboundContentBlock,
+  RemotePresentationItem,
+  RemoteReceiptV4,
+  RemoteSecurityEvent,
+  SwarmPhase,
+  TurnTokenUsageSnapshot,
+} from '@openclaude/protocol'
+import { CREDIT_EXHAUSTED_DETAIL, type CreditBudgetGuard } from '../creditExhaustion.js'
+import { buildCodexBillingEvent } from '../engine/codexAdapter.js'
+import type { EngineCapabilities, TurnParams } from '../engine/engineAdapter.js'
+import type {
+  DurableRuntimeEvent,
+  PartialSnapshot,
+  PhantomSignals,
+  SegmentRecord,
+  TurnSummary,
+  TurnToolEntry,
+} from '../engine/engineEvents.js'
+import type { EngineCreateOpts } from '../engine/registry.js'
+import { classifyRunError, type ClassifiedErrorCode } from '../errorClassify.js'
+import { lookupRemoteDriverErrorSpec, lookupUsagePolicyBySemanticsId } from './driverContract.js'
+import {
+  applyCompletedToolResultEntry,
+  snapshotSettledTurnTools,
+  type ToolResultCompletionMeta,
+} from './toolExecutionPool.js'
+import type { RemotePoolBinding } from './types.js'
+
+export const DEFAULT_PHANTOM_SIGNALS: PhantomSignals = { apiState: 'called', skipReason: null }
+
+export interface RawUsageCounters {
+  readonly rawInput: number
+  readonly output: number
+  readonly cacheRead: number
+  readonly cacheCreation: number
+}
+
+export interface NormalizedUsageSnapshot {
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly cacheReadTokens: number
+  readonly cacheCreationTokens: number
+  readonly totalTokens: number
+}
+
+export const ZERO_RAW_USAGE: RawUsageCounters = {
+  rawInput: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheCreation: 0,
+}
+
+export const ZERO_NORMALIZED_USAGE: NormalizedUsageSnapshot = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+  totalTokens: 0,
+}
+
+export function renderToolResultText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map((b) => {
+        if (
+          b &&
+          typeof b === 'object' &&
+          (b as { type?: unknown }).type === 'text' &&
+          typeof (b as { text?: unknown }).text === 'string'
+        ) {
+          return (b as { text: string }).text
+        }
+        return JSON.stringify(b)
+      })
+      .join('\n')
+  }
+  return JSON.stringify(content ?? '')
+}
+
+export function formatInputPreview(input: unknown): string {
+  const raw = typeof input === 'string' ? input : JSON.stringify(input ?? {})
+  return raw.length > 400 ? `${raw.slice(0, 400)}…` : raw
+}
+
+function pickUsageCounter(raw: Readonly<Record<string, number>>, keys: readonly string[]): number {
+  for (const key of keys) {
+    const val = raw[key]
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+      return Math.trunc(val)
+    }
+  }
+  return 0
+}
+
+export function rawUsageFromCounters(raw: Readonly<Record<string, number>>): RawUsageCounters {
+  return {
+    rawInput: pickUsageCounter(raw, ['input_tokens', 'inputTokens']),
+    output: pickUsageCounter(raw, ['output_tokens', 'outputTokens']),
+    cacheRead: pickUsageCounter(raw, [
+      'cache_read_input_tokens',
+      'cachedInputTokens',
+      'cache_read_tokens',
+      'cacheReadTokens',
+    ]),
+    cacheCreation: pickUsageCounter(raw, [
+      'cache_creation_input_tokens',
+      'cacheWriteInputTokens',
+      'cacheWriteTokens',
+      'cache_write_tokens',
+      'cacheCreationTokens',
+    ]),
+  }
+}
+
+export function normalizeUsageSnapshot(
+  raw: RawUsageCounters,
+  baseline: RawUsageCounters | null,
+  inputIncludesCacheRead: boolean,
+): NormalizedUsageSnapshot {
+  const deltaRawInput = baseline ? Math.max(0, raw.rawInput - baseline.rawInput) : raw.rawInput
+  const deltaOutput = baseline ? Math.max(0, raw.output - baseline.output) : raw.output
+  const deltaCacheRead = baseline ? Math.max(0, raw.cacheRead - baseline.cacheRead) : raw.cacheRead
+  const deltaCacheCreation = baseline
+    ? Math.max(0, raw.cacheCreation - baseline.cacheCreation)
+    : raw.cacheCreation
+  const inputTokens = inputIncludesCacheRead
+    ? Math.max(0, deltaRawInput - deltaCacheRead)
+    : deltaRawInput
+  return {
+    inputTokens,
+    outputTokens: deltaOutput,
+    cacheReadTokens: deltaCacheRead,
+    cacheCreationTokens: deltaCacheCreation,
+    totalTokens: inputTokens + deltaOutput + deltaCacheRead + deltaCacheCreation,
+  }
+}
+
+export function mergeCumulativeUsageBaseline(
+  current: RawUsageCounters,
+  finalRaw: RawUsageCounters,
+  latestCumulativeRaw: RawUsageCounters | null,
+): RawUsageCounters {
+  return {
+    rawInput: Math.max(current.rawInput, finalRaw.rawInput, latestCumulativeRaw?.rawInput ?? 0),
+    output: Math.max(current.output, finalRaw.output, latestCumulativeRaw?.output ?? 0),
+    cacheRead: Math.max(current.cacheRead, finalRaw.cacheRead, latestCumulativeRaw?.cacheRead ?? 0),
+    cacheCreation: Math.max(
+      current.cacheCreation,
+      finalRaw.cacheCreation,
+      latestCumulativeRaw?.cacheCreation ?? 0,
+    ),
+  }
+}
+
+export function resolveAdapterSupportsVision(
+  opts: EngineCreateOpts,
+  binding: Readonly<RemotePoolBinding>,
+): boolean {
+  const optsWithAuthority = opts as EngineCreateOpts & {
+    readonly executionAuthority?: {
+      readonly supportsVision?: boolean
+      readonly executionDescriptor?: { readonly supportsVision?: boolean }
+    }
+  }
+  const bindingVision = Reflect.get(binding, 'supportsVision') === true
+  return (
+    optsWithAuthority.executionAuthority?.executionDescriptor?.supportsVision === true ||
+    optsWithAuthority.executionAuthority?.supportsVision === true ||
+    bindingVision
+  )
+}
+
+export interface AdapterTurnStreamState {
+  assistantBuf: string
+  thinkingBuf: string
+  readonly assistantSegments: SegmentRecord[]
+  readonly thinkingSegments: SegmentRecord[]
+  currentTextSegmentIndex: number
+  currentThinkingSegmentIndex: number
+  pendingTextBump: boolean
+  pendingThinkingBump: boolean
+  readonly toolsById: Map<string, TurnToolEntry>
+  readonly toolStartPerf: Map<string, number>
+  readonly emittedToolResultIds: Set<string>
+  readonly runtimeEvents: DurableRuntimeEvent[]
+  pendingToolCalls: number
+  presentationErrorText?: string
+  presentationErrorCode?: string
+  terminalErrorCode?: string
+  readonly latestUsageByScope: Map<string, NormalizedUsageSnapshot>
+  turnStartBaseline: RawUsageCounters
+  latestCumulativeRaw: RawUsageCounters | null
+  prevTurnNet: NormalizedUsageSnapshot
+}
+
+export function createAdapterTurnStreamState(
+  initialBaseline: RawUsageCounters,
+): AdapterTurnStreamState {
+  return {
+    assistantBuf: '',
+    thinkingBuf: '',
+    assistantSegments: [],
+    thinkingSegments: [],
+    currentTextSegmentIndex: 0,
+    currentThinkingSegmentIndex: 0,
+    pendingTextBump: false,
+    pendingThinkingBump: false,
+    toolsById: new Map(),
+    toolStartPerf: new Map(),
+    emittedToolResultIds: new Set(),
+    runtimeEvents: [],
+    pendingToolCalls: 0,
+    latestUsageByScope: new Map(),
+    turnStartBaseline: { ...initialBaseline },
+    latestCumulativeRaw: null,
+    prevTurnNet: { ...ZERO_NORMALIZED_USAGE },
+  }
+}
+
+export function clonePartialSnapshotFromState(state: AdapterTurnStreamState): PartialSnapshot {
+  return {
+    assistantText: state.assistantBuf,
+    thinkingText: state.thinkingBuf,
+    completedTools: [...state.toolsById.values()].map((t) => structuredClone(t)),
+    assistantSegments: state.assistantSegments.map((s) => ({ ...s })),
+    thinkingSegments: state.thinkingSegments.map((s) => ({ ...s })),
+    runtimeEvents: state.runtimeEvents.map((e) => structuredClone(e)),
+  }
+}
+
+export function completeAdapterToolResult(input: {
+  readonly callId: string
+  readonly toolName: string
+  readonly content: unknown
+  readonly isError: boolean
+  readonly meta?: ToolResultCompletionMeta
+  readonly state: AdapterTurnStreamState
+  readonly finalized: boolean
+  readonly nextOrdinal: () => number
+  readonly onEvent: TurnParams['onEvent']
+}): void {
+  const { state, callId, toolName, content, isError, meta } = input
+  if (state.emittedToolResultIds.has(callId)) return
+  state.emittedToolResultIds.add(callId)
+  if (state.pendingToolCalls > 0) state.pendingToolCalls -= 1
+  const fullOutput = renderToolResultText(content)
+  const startedPerf = state.toolStartPerf.get(callId)
+  state.toolStartPerf.delete(callId)
+  const { preview, detected } = applyCompletedToolResultEntry({
+    toolsById: state.toolsById,
+    callId,
+    toolName,
+    content,
+    fullOutput,
+    isError,
+    startedPerf,
+    nowMs: Date.now(),
+    nextOrdinal: input.nextOrdinal,
+    meta,
+  })
+  if (!input.finalized) {
+    const block: OutboundContentBlock = {
+      kind: 'tool_result',
+      blockId: `${callId}:result`,
+      toolUseBlockId: callId,
+      toolName,
+      isError,
+      preview,
+      output: fullOutput,
+      outputJson: content,
+    }
+    input.onEvent({ kind: 'block', block })
+    input.onEvent({ kind: 'tool_result_detected', result: detected })
+  }
+}
+
+function resolveUsageEventPolicy(
+  semanticsId: string,
+  rawCounters: Readonly<Record<string, number>>,
+  billingMode: EngineCapabilities['billingMode'],
+): { readonly isCumulative: boolean; readonly inputIncludesCacheRead: boolean } {
+  const contractPolicy = lookupUsagePolicyBySemanticsId(semanticsId)
+  const isCumulative =
+    contractPolicy !== undefined
+      ? contractPolicy.mode === 'cumulative'
+      : billingMode === 'engine-reported' ||
+        semanticsId.startsWith('codex-') ||
+        semanticsId.includes('cumulative')
+  const inputIncludesCacheRead =
+    contractPolicy !== undefined
+      ? contractPolicy.inputIncludesCacheRead
+      : isCumulative || Object.prototype.hasOwnProperty.call(rawCounters, 'cachedInputTokens')
+  return { isCumulative, inputIncludesCacheRead }
+}
+
+function sumNormalizedUsageScopes(
+  scopes: ReadonlyMap<string, NormalizedUsageSnapshot>,
+): NormalizedUsageSnapshot {
+  let inputTokens = 0
+  let outputTokens = 0
+  let cacheReadTokens = 0
+  let cacheCreationTokens = 0
+  for (const latest of scopes.values()) {
+    inputTokens += latest.inputTokens
+    outputTokens += latest.outputTokens
+    cacheReadTokens += latest.cacheReadTokens
+    cacheCreationTokens += latest.cacheCreationTokens
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheCreationTokens,
+    totalTokens: inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens,
+  }
+}
+
+function hasUsageNetIncrease(
+  next: NormalizedUsageSnapshot,
+  prev: NormalizedUsageSnapshot,
+): boolean {
+  return (
+    next.inputTokens > prev.inputTokens ||
+    next.outputTokens > prev.outputTokens ||
+    next.cacheReadTokens > prev.cacheReadTokens ||
+    next.cacheCreationTokens > prev.cacheCreationTokens
+  )
+}
+
+export function applyUsageSecurityEvent(input: {
+  readonly payload: Extract<RemoteSecurityEvent['payload'], { readonly kind: 'usage' }>
+  readonly billingMode: EngineCapabilities['billingMode']
+  readonly state: AdapterTurnStreamState
+  readonly params: TurnParams
+  readonly creditGuard: CreditBudgetGuard
+  readonly onThreadBaselineUpdate: (next: RawUsageCounters) => void
+}): void {
+  const { payload, state, params, creditGuard } = input
+  const { isCumulative, inputIncludesCacheRead } = resolveUsageEventPolicy(
+    payload.semanticsId,
+    payload.rawCounters,
+    input.billingMode,
+  )
+  const rawCounters = rawUsageFromCounters(payload.rawCounters)
+  if (payload.scopeId === 'resume_replay') {
+    if (isCumulative) {
+      state.turnStartBaseline = { ...rawCounters }
+      input.onThreadBaselineUpdate({ ...rawCounters })
+    }
+    return
+  }
+  if (isCumulative) state.latestCumulativeRaw = rawCounters
+  const scopeSnapshot = normalizeUsageSnapshot(
+    rawCounters,
+    isCumulative ? state.turnStartBaseline : null,
+    inputIncludesCacheRead,
+  )
+  const scopeKey = isCumulative ? '__thread_cumulative__' : payload.scopeId || payload.sampleId
+  const prevScope = state.latestUsageByScope.get(scopeKey)
+  const deltaInput = Math.max(0, scopeSnapshot.inputTokens - (prevScope?.inputTokens ?? 0))
+  const deltaOutput = Math.max(0, scopeSnapshot.outputTokens - (prevScope?.outputTokens ?? 0))
+  const deltaCacheRead = Math.max(
+    0,
+    scopeSnapshot.cacheReadTokens - (prevScope?.cacheReadTokens ?? 0),
+  )
+  const deltaCacheCreation = Math.max(
+    0,
+    scopeSnapshot.cacheCreationTokens - (prevScope?.cacheCreationTokens ?? 0),
+  )
+  const deltaTotal = deltaInput + deltaOutput + deltaCacheRead + deltaCacheCreation
+  state.latestUsageByScope.set(scopeKey, scopeSnapshot)
+
+  if (prevScope === undefined || deltaTotal > 0) {
+    const primaryTarget = params.assistantMessageId
+      ? `${params.assistantMessageId}-s${state.currentTextSegmentIndex}`
+      : payload.scopeId || payload.sampleId
+    const callUsage: CallTokenUsageSnapshot = {
+      callId: payload.sampleId,
+      targetIds: [primaryTarget],
+      usage: {
+        inputTokens: deltaInput,
+        outputTokens: deltaOutput,
+        cacheReadTokens: deltaCacheRead,
+        cacheCreationTokens: deltaCacheCreation,
+        totalTokens: deltaTotal,
+      },
+    }
+    params.onEvent({ kind: 'call_usage', call: callUsage })
+  }
+
+  const nextTurnNet = sumNormalizedUsageScopes(state.latestUsageByScope)
+  const hasPositiveNetDelta = hasUsageNetIncrease(nextTurnNet, state.prevTurnNet)
+  state.prevTurnNet = nextTurnNet
+  if (creditGuard.active && hasPositiveNetDelta) {
+    creditGuard.observe({
+      inputTokens: nextTurnNet.inputTokens,
+      outputTokens: nextTurnNet.outputTokens,
+      cacheReadTokens: nextTurnNet.cacheReadTokens,
+      cacheCreationTokens: nextTurnNet.cacheCreationTokens,
+    })
+  }
+}
+
+export function applyToolCallObservedStarted(input: {
+  readonly callId: string
+  readonly toolName: string
+  readonly arguments: Record<string, unknown>
+  readonly state: AdapterTurnStreamState
+  readonly params: TurnParams
+  readonly nextOrdinal: () => number
+}): void {
+  const { callId, toolName, state, params } = input
+  const inputPreview = formatInputPreview(input.arguments)
+  const nowMs = Date.now()
+  params.toolUseIdToName.set(callId, toolName)
+  if (state.assistantSegments.length > 0) state.pendingTextBump = true
+  if (state.thinkingSegments.length > 0) state.pendingThinkingBump = true
+  state.pendingToolCalls += 1
+  state.toolStartPerf.set(callId, performance.now())
+
+  state.toolsById.set(callId, {
+    toolUseId: callId,
+    blockId: callId,
+    toolName,
+    inputJson: structuredClone(input.arguments),
+    inputPreview,
+    output: '',
+    completed: false,
+    isError: false,
+    durationMs: 0,
+    ts: nowMs,
+    arrivedAt: nowMs,
+    eventOrdinal: input.nextOrdinal(),
+  })
+
+  params.onEvent({
+    kind: 'tool_use_detected',
+    tool: {
+      id: callId,
+      name: toolName,
+      input: structuredClone(input.arguments),
+    },
+  })
+  const messageId = params.toolMessageIdFactory ? params.toolMessageIdFactory(callId) : undefined
+  const block: OutboundContentBlock = {
+    kind: 'tool_use',
+    blockId: callId,
+    toolName,
+    inputPreview,
+    inputJson: structuredClone(input.arguments),
+    partial: false,
+    ...(messageId !== undefined ? { messageId } : {}),
+  }
+  params.onEvent({ kind: 'block', block })
+}
+
+export function applyTextDeltaEvent(input: {
+  readonly channel: 'answer' | 'reasoning'
+  readonly delta: string
+  readonly state: AdapterTurnStreamState
+  readonly params: TurnParams
+  readonly nextOrdinal: () => number
+}): void {
+  const { channel, delta, state, params } = input
+  if (channel === 'answer') {
+    if (state.pendingTextBump) {
+      state.currentTextSegmentIndex += 1
+      state.pendingTextBump = false
+    }
+    state.assistantBuf += delta
+    let cur = state.assistantSegments[state.assistantSegments.length - 1]
+    if (!cur || cur.index !== state.currentTextSegmentIndex) {
+      cur = {
+        index: state.currentTextSegmentIndex,
+        text: '',
+        ts: Date.now(),
+        eventOrdinal: input.nextOrdinal(),
+      }
+      state.assistantSegments.push(cur)
+    }
+    cur.text += delta
+    const block: OutboundContentBlock = {
+      kind: 'text',
+      text: delta,
+      ...(params.assistantMessageId
+        ? { messageId: `${params.assistantMessageId}-s${state.currentTextSegmentIndex}` }
+        : {}),
+    }
+    params.onEvent({ kind: 'block', block })
+    return
+  }
+  if (state.pendingThinkingBump) {
+    state.currentThinkingSegmentIndex += 1
+    state.pendingThinkingBump = false
+  }
+  state.thinkingBuf += delta
+  let cur = state.thinkingSegments[state.thinkingSegments.length - 1]
+  if (!cur || cur.index !== state.currentThinkingSegmentIndex) {
+    cur = {
+      index: state.currentThinkingSegmentIndex,
+      text: '',
+      ts: Date.now(),
+      eventOrdinal: input.nextOrdinal(),
+    }
+    state.thinkingSegments.push(cur)
+  }
+  cur.text += delta
+  const block: OutboundContentBlock = {
+    kind: 'thinking',
+    text: delta,
+    ...(params.thinkingMessageId
+      ? { messageId: `${params.thinkingMessageId}-s${state.currentThinkingSegmentIndex}` }
+      : {}),
+  }
+  params.onEvent({ kind: 'block', block })
+}
+
+export function applyPresentationItemEvent(input: {
+  readonly item: RemotePresentationItem
+  readonly engineName: string
+  readonly nativeId: string | null
+  readonly requestId: string | undefined
+  readonly state: AdapterTurnStreamState
+  readonly onEvent: TurnParams['onEvent']
+}): void {
+  const { item, state } = input
+  if (item.kind === 'status' && item.code === 'compacting') {
+    input.onEvent({ kind: 'turn_status', status: 'compacting' })
+  } else if (item.kind === 'compaction') {
+    const compaction: ContextCompaction = {
+      engine: input.engineName,
+      scope: 'native_context',
+      strategy: item.code === 'checkpoint_reset' ? 'checkpoint_reset' : 'native_summary',
+      ...(typeof item.text === 'string' && item.text.trim().length > 0
+        ? { summaryPreview: item.text.trim().slice(0, 500) }
+        : {}),
+      ...(input.nativeId ? { sessionId: input.nativeId } : {}),
+      ...(input.requestId ? { requestId: input.requestId } : {}),
+    }
+    input.onEvent({ kind: 'context_compacted', compaction })
+  } else if (item.kind === 'error') {
+    if (!state.presentationErrorCode && typeof item.code === 'string' && item.code.length > 0) {
+      state.presentationErrorCode = item.code
+    }
+    if (!state.presentationErrorText && typeof item.text === 'string' && item.text.trim().length > 0) {
+      state.presentationErrorText = item.text.trim().slice(0, 2_000)
+    }
+  }
+}
+
+function resolveReceiptErrorDetails(input: {
+  readonly receipt: RemoteReceiptV4
+  readonly state: AdapterTurnStreamState
+  readonly isError: boolean
+  readonly isInterrupted: boolean
+}): {
+  readonly rawErrorText: string
+  readonly isAuthError: boolean
+  readonly resolvedErrorClass: ClassifiedErrorCode | undefined
+} {
+  const effectiveErrorCode = input.state.terminalErrorCode ?? input.state.presentationErrorCode
+  const rawErrorText =
+    input.state.presentationErrorText ??
+    (effectiveErrorCode
+      ? `Remote turn ended with status ${input.receipt.nativeStatus} (${effectiveErrorCode})`
+      : `Remote turn ended with status ${input.receipt.nativeStatus}`)
+  const classified =
+    input.isError && !input.isInterrupted
+      ? classifyRunError(
+          [effectiveErrorCode, input.state.presentationErrorText].filter(Boolean).join('\n') ||
+            rawErrorText,
+        )
+      : { code: 'unknown' as const, message: '' }
+  const contractError = lookupRemoteDriverErrorSpec(effectiveErrorCode)
+  const isAuthError =
+    input.isError &&
+    !input.isInterrupted &&
+    (classified.code === 'auth_error' || contractError?.category === 'auth')
+  const resolvedErrorClass =
+    classified.code !== 'unknown'
+      ? classified.code
+      : contractError && contractError.errorClass !== 'engine_error'
+        ? contractError.errorClass
+        : undefined
+  return { rawErrorText, isAuthError, resolvedErrorClass }
+}
+
+function emitReceiptTerminalEvent(input: {
+  readonly receipt: RemoteReceiptV4
+  readonly totalTokens: number
+  readonly params: TurnParams
+  readonly creditExhausted: boolean
+  readonly isInterrupted: boolean
+  readonly isError: boolean
+  readonly rawErrorText: string
+  readonly isAuthError: boolean
+  readonly resolvedErrorClass: ClassifiedErrorCode | undefined
+}): void {
+  if (input.creditExhausted) {
+    input.params.onEvent({
+      kind: 'error',
+      error: CREDIT_EXHAUSTED_DETAIL,
+      errorCode: 'engine_error',
+    })
+    return
+  }
+  if (input.isInterrupted) {
+    input.params.onEvent({
+      kind: 'error',
+      error: 'Turn cancelled by user',
+      errorCode: 'user_cancelled',
+    })
+    return
+  }
+  if (input.isError) {
+    input.params.onEvent({
+      kind: 'error',
+      error: input.rawErrorText,
+      ...(input.isAuthError
+        ? { errorCode: 'auth_error' as const, errorClass: 'auth_error' as const }
+        : input.resolvedErrorClass !== undefined
+          ? { errorClass: input.resolvedErrorClass }
+          : { errorCode: 'engine_error' as const }),
+    })
+    return
+  }
+  input.params.onEvent({
+    kind: 'final',
+    meta: {
+      cost: 0,
+      inputTokens: input.receipt.usage.inputTokens,
+      outputTokens: input.receipt.usage.outputTokens,
+      cacheReadTokens: input.receipt.usage.cacheReadTokens,
+      cacheCreationTokens: input.receipt.usage.cacheWriteTokens,
+      totalTokens: input.totalTokens,
+      totalCost: input.params.sessionTotals.totalCostUSD,
+      turn: input.params.sessionTotals.turns,
+      stopReason: 'end_turn',
+    },
+  })
+}
+
+function emitReceiptBillingIfEnabled(input: {
+  readonly billingMode: EngineCapabilities['billingMode']
+  readonly receipt: RemoteReceiptV4
+  readonly durationMs: number
+  readonly isError: boolean
+  readonly isInterrupted: boolean
+  readonly engineSessionId: string
+  readonly params: TurnParams
+  readonly emitBilling: (event: ReturnType<typeof buildCodexBillingEvent>) => void
+}): void {
+  if (input.billingMode !== 'engine-reported' || !input.params.requestId) return
+  input.emitBilling(
+    buildCodexBillingEvent(
+      {
+        is_error: input.isError,
+        ...(input.isInterrupted ? { billing_terminal_code: 'USER_CANCELLED' } : {}),
+        duration_ms: input.durationMs,
+        usage: {
+          input_tokens: input.receipt.usage.inputTokens,
+          output_tokens: input.receipt.usage.outputTokens,
+          cache_read_input_tokens: input.receipt.usage.cacheReadTokens,
+          cache_creation_input_tokens: input.receipt.usage.cacheWriteTokens,
+        },
+      },
+      input.params.requestId,
+      input.engineSessionId,
+      input.params.turnKey,
+      input.params.usageAttribution,
+    ),
+  )
+}
+
+export interface SettleTurnWithReceiptInput {
+  readonly receipt: RemoteReceiptV4
+  readonly durationMs: number
+  readonly userCancelled: boolean
+  readonly billingMode: EngineCapabilities['billingMode']
+  readonly engineSessionId: string
+  readonly currentThreadBaseline: RawUsageCounters
+  readonly state: AdapterTurnStreamState
+  readonly params: TurnParams
+  readonly creditGuard: CreditBudgetGuard
+  readonly commitSwarmBoard: (phase: SwarmPhase) => void
+  readonly emitBilling: (event: ReturnType<typeof buildCodexBillingEvent>) => void
+  readonly onThreadBaselineUpdate: (next: RawUsageCounters) => void
+}
+
+export function settleTurnWithReceipt(input: SettleTurnWithReceiptInput): TurnSummary {
+  const { receipt, state, params, creditGuard } = input
+  if (receipt.usageMode === 'cumulative' || input.billingMode === 'engine-reported') {
+    const finalRaw = rawUsageFromCounters(receipt.countersFinal)
+    input.onThreadBaselineUpdate(
+      mergeCumulativeUsageBaseline(input.currentThreadBaseline, finalRaw, state.latestCumulativeRaw),
+    )
+  }
+
+  const u = receipt.usage
+  const totalTokens = u.inputTokens + u.outputTokens + u.cacheReadTokens + u.cacheWriteTokens
+  const usageSnapshot: TurnTokenUsageSnapshot = {
+    inputTokens: u.inputTokens,
+    outputTokens: u.outputTokens,
+    cacheReadTokens: u.cacheReadTokens,
+    cacheCreationTokens: u.cacheWriteTokens,
+    totalTokens,
+  }
+  params.onEvent({ kind: 'usage', usage: usageSnapshot })
+
+  const isInterrupted = receipt.nativeStatus === 'interrupted' || input.userCancelled
+  const isError = receipt.status === 'error' || isInterrupted
+  const finalSwarmPhase: SwarmPhase = isInterrupted
+    ? 'interrupted'
+    : isError
+      ? 'error'
+      : 'completed'
+  input.commitSwarmBoard(finalSwarmPhase)
+  emitReceiptBillingIfEnabled({
+    billingMode: input.billingMode,
+    receipt,
+    durationMs: input.durationMs,
+    isError,
+    isInterrupted,
+    engineSessionId: input.engineSessionId,
+    params,
+    emitBilling: input.emitBilling,
+  })
+  params.sessionTotals.turns += 1
+
+  const { rawErrorText, isAuthError, resolvedErrorClass } = resolveReceiptErrorDetails({
+    receipt,
+    state,
+    isError,
+    isInterrupted,
+  })
+  emitReceiptTerminalEvent({
+    receipt,
+    totalTokens,
+    params,
+    creditExhausted: creditGuard.isExhausted,
+    isInterrupted,
+    isError,
+    rawErrorText,
+    isAuthError,
+    resolvedErrorClass,
+  })
+
+  return {
+    usage: {
+      cost: 0,
+      inputTokens: u.inputTokens,
+      outputTokens: u.outputTokens,
+      cacheReadTokens: u.cacheReadTokens,
+      cacheCreationTokens: u.cacheWriteTokens,
+      totalTokens,
+    },
+    assistantText: state.assistantBuf,
+    thinkingText: state.thinkingBuf,
+    assistantSegments: state.assistantSegments.map((s) => ({ ...s })),
+    thinkingSegments: state.thinkingSegments.map((s) => ({ ...s })),
+    tools: snapshotSettledTurnTools(state.toolsById, isInterrupted),
+    runtimeEvents: state.runtimeEvents.map((e) => structuredClone(e)),
+    stopReason: isInterrupted ? 'aborted' : isError ? null : 'end_turn',
+    ...(isInterrupted ? { terminalReason: 'aborted_streaming' } : {}),
+    numTurns: 1,
+    isError,
+    ...(isError && !isInterrupted
+      ? {
+          errorKind: isAuthError ? ('auth' as const) : ('other' as const),
+          ...(resolvedErrorClass !== undefined ? { errorClass: resolvedErrorClass } : {}),
+          errorDetail: rawErrorText,
+        }
+      : {}),
+    staleResumeId: false,
+    phantomSignals: { ...DEFAULT_PHANTOM_SIGNALS },
+  }
+}

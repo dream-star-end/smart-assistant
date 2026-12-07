@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { computeDispatchRequestHash, isClientMessageId } from "@openclaude/protocol";
 import { ModelSwitchCostError, type ModelSwitchCostService } from "../billing/modelSwitchCost.js";
-import { readClientSessionModelId } from "../db/pgSessionsBackend.js";
+import { readClientSessionModelId } from "../db/sessions/sqlHelpers.js";
 import {
   assessDispatchBilling,
   type BillingAssessment,
@@ -16,7 +16,7 @@ import type {
   CronOriginInjectInput,
   CronOriginInjectResult,
   UserChatBridgeDeps,
-} from "./userChatBridge.js";
+} from "./bridge/publicTypes.js";
 
 function mintCronOriginRequestId(): string {
   return randomBytes(16).toString("hex");

@@ -40,6 +40,7 @@ lease_valid_id() { [[ "$1" =~ ^ls-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$ ]]; }
 lease_valid_train_id() { [[ "$1" =~ ^tr-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$ ]]; }
 lease_valid_label() { [[ -n "$1" && ${#1} -le 200 && "$1" =~ ^[A-Za-z0-9._/@:+-]+$ ]]; }
 lease_valid_resource() { [[ "$1" =~ ^[a-z][a-z0-9-]*:[A-Za-z0-9._-]+$ ]]; }
+lease_valid_lane() { [[ "$1" == auto || "$1" == fast || "$1" == full ]]; }
 lease_new_id() { printf '%s-%s-%s' "$1" "$(date -u +%Y%m%dT%H%M%SZ)" "$(openssl rand -hex 6)"; }
 
 # transport_id 必须满足 protocol isClientMessageId ^[A-Za-z0-9_-]{1,128}$(冒号不行)。
@@ -83,6 +84,7 @@ CREATE TABLE IF NOT EXISTS lease (
   notify_deadline TEXT,
   last_alert_at TEXT,
   result_json TEXT,
+  lane TEXT DEFAULT 'auto',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -102,6 +104,7 @@ CREATE TABLE IF NOT EXISTS train (
   log_path TEXT,
   evidence_json TEXT,
   reason TEXT,
+  lane TEXT DEFAULT 'auto',
   created_at TEXT NOT NULL,
   started_at TEXT,
   finished_at TEXT,
@@ -137,6 +140,15 @@ CREATE TABLE IF NOT EXISTS event (
   created_at TEXT NOT NULL
 );
 SQL
+  # OCV5-957: 旧库平滑兼容，自动补齐 lease.lane 与 train.lane 列（绝不破坏旧表数据）。
+  if ! sqlite3 -cmd '.timeout 5000' -noheader "$LEASE_DB" "PRAGMA table_info(lease);" \
+       | awk -F'|' '$2 == "lane" { found=1 } END { exit !found }'; then
+    sqlite3 -cmd '.timeout 5000' "$LEASE_DB" "ALTER TABLE lease ADD COLUMN lane TEXT DEFAULT 'auto';" >/dev/null
+  fi
+  if ! sqlite3 -cmd '.timeout 5000' -noheader "$LEASE_DB" "PRAGMA table_info(train);" \
+       | awk -F'|' '$2 == "lane" { found=1 } END { exit !found }'; then
+    sqlite3 -cmd '.timeout 5000' "$LEASE_DB" "ALTER TABLE train ADD COLUMN lane TEXT DEFAULT 'auto';" >/dev/null
+  fi
   chmod 600 "$LEASE_DB" 2>/dev/null || true
 }
 

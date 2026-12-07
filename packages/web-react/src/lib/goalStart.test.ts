@@ -67,4 +67,17 @@ describe("goal start orchestration", () => {
     expect(a.start).not.toHaveBeenCalled(); expect(b.start).toHaveBeenCalledTimes(1);
     save.resolve(goal); await first; expect(a.start).toHaveBeenCalledExactlyOnceWith(goal);
   });
+  it("saves and applies without calling start when autoStart is false while coalescing concurrent submissions", async () => {
+    const run = createGoalStarter(), deps = fixture(), save = deferred<GoalStateSnapshot>();
+    deps.save.mockImplementation(() => save.promise);
+    const first = run("a", { ...deps, autoStart: false });
+    const second = run("a", { ...deps, autoStart: false });
+    expect(second).toBe(first);
+    save.resolve(goal);
+    const saved = await first;
+    expect(saved).toBe(goal);
+    expect(deps.save).toHaveBeenCalledTimes(1);
+    expect(deps.apply).toHaveBeenCalledExactlyOnceWith(goal);
+    expect(deps.start).not.toHaveBeenCalled();
+  });
 });

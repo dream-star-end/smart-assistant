@@ -470,3 +470,65 @@ describe('Codex 0.172.0 generated schema fixture (runtime image pin 2026-11-26, 
     }
   })
 })
+
+describe('Codex 0.174.0 generated schema fixture (runtime image pin 2026-12-07, OCV5-1126)', () => {
+  const root174 = new URL('./fixtures/codex-app-server-0.174.0/', import.meta.url)
+  const read174 = (name: string): Buffer => readFileSync(new URL(name, root174))
+  const manifest174 = JSON.parse(read174('manifest.json').toString('utf8')) as JsonObject
+
+  it('pins 0.174.0 and keeps response/requestUserInput byte-identical while TurnSteerParams remains structurally compatible', () => {
+    assert.equal(manifest174.codexVersion, '0.174.0')
+    assert.equal(
+      manifest174.binarySha256,
+      '3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f',
+    )
+    assert.deepEqual(manifest174.methods, ['turn/steer', 'item/tool/requestUserInput'])
+    const generated174 = object(manifest174.generatedFiles, 'manifest174.generatedFiles')
+    const repository174 = object(manifest174.repositoryFiles, 'manifest174.repositoryFiles')
+    const manifest172 = JSON.parse(
+      readFileSync(new URL('./fixtures/codex-app-server-0.172.0/manifest.json', import.meta.url)).toString('utf8'),
+    ) as JsonObject
+    const generated172 = object(manifest172.generatedFiles, 'manifest172.generatedFiles')
+    for (const name of [
+      'TurnSteerResponse.json',
+      'ToolRequestUserInputParams.json',
+      'ToolRequestUserInputResponse.json',
+    ] as const) {
+      const raw = read174(name)
+      assert.equal(repository174[name], sha256(raw), `${name} repository bytes`)
+      assert.equal(raw.at(-1), 0x0a, `${name} repository fixture must end in LF`)
+      assert.equal(generated174[name], sha256(raw.subarray(0, -1)), `${name} generator bytes`)
+      assert.equal(generated174[name], generated172[name], `${name} must not drift from 0.172.0`)
+    }
+
+    const steer = read174('TurnSteerParams.json')
+    assert.equal(repository174['TurnSteerParams.json'], sha256(steer))
+    assert.equal(steer.at(-1), 0x0a, 'TurnSteerParams.json repository fixture must end in LF')
+    assert.equal(generated174['TurnSteerParams.json'], sha256(steer.subarray(0, -1)))
+    assert.notEqual(generated174['TurnSteerParams.json'], generated172['TurnSteerParams.json'])
+
+    const schema174 = JSON.parse(steer.toString('utf8')) as JsonObject
+    const schema172 = JSON.parse(
+      readFileSync(new URL('./fixtures/codex-app-server-0.172.0/TurnSteerParams.json', import.meta.url)).toString('utf8'),
+    ) as JsonObject
+    assert.deepEqual(schema174.required, ['expectedTurnId', 'input', 'threadId'])
+    const props174 = object(schema174.properties, 'TurnSteerParams174.properties')
+    assert.deepEqual(object(props174.threadId, 'threadId'), { type: 'string' })
+    assert.equal(object(props174.expectedTurnId, 'expectedTurnId').type, 'string')
+    assert.deepEqual(object(props174.clientUserMessageId, 'clientUserMessageId').type, ['string', 'null'])
+    assert.deepEqual(object(props174.input, 'input'), {
+      type: 'array',
+      items: { $ref: '#/definitions/UserInput' },
+    })
+    assert.deepEqual(schema174.definitions, schema172.definitions)
+    // Only additionalContext.description changed between 0.172.0 and 0.174.0 (--experimental).
+    const props172 = object(schema172.properties, 'TurnSteerParams172.properties')
+    assert.deepEqual(Object.keys(props174).sort(), Object.keys(props172).sort())
+    assert.deepEqual(
+      { ...object(props174.additionalContext, 'additionalContext174'), description: undefined },
+      { ...object(props172.additionalContext, 'additionalContext172'), description: undefined },
+    )
+    assert.deepEqual(props174.responsesapiClientMetadata, props172.responsesapiClientMetadata)
+    assert.deepEqual(props174.responsesapiClientMetadataPatch, props172.responsesapiClientMetadataPatch)
+  })
+})

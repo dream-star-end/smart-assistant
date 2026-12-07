@@ -85,3 +85,59 @@ test('runtime support lost while the confirmation sheet is open cannot create a 
   expect(writes).not.toHaveBeenCalled()
   await screen.findByText('运行环境状态已变化，请更新后重新授权。')
 })
+
+test('自动从对话中学习记忆（Auto-Dream）全局开关复用 auto_dream_enabled 偏好并联动禁用/错误态', async () => {
+  const auth = createMemoryAuthSession(() => {})
+  const writes = vi.fn(async (_patch: Record<string, unknown>) => {})
+  function Harness() {
+    const [enabled, setEnabled] = useState(false)
+    return (
+      <AssistantPrivacyPreferences
+        privacySupport={{ version: 1, state: 'ready' }}
+        auth={auth}
+        sessionId="scope-a"
+        autoDreamEnabled={enabled}
+        onPatch={async (p) => {
+          await writes(p)
+          if (typeof p.auto_dream_enabled === 'boolean') setEnabled(p.auto_dream_enabled)
+        }}
+      />
+    )
+  }
+
+  const first = render(<Harness />)
+  const autoDreamSwitch = screen.getByRole('switch', { name: '自动从对话中学习记忆（Auto-Dream）' })
+  expect(autoDreamSwitch).toHaveAttribute('aria-checked', 'false')
+
+  fireEvent.click(autoDreamSwitch)
+  await waitFor(() => expect(autoDreamSwitch).toHaveAttribute('aria-checked', 'true'))
+  expect(writes).toHaveBeenCalledWith({ auto_dream_enabled: true })
+
+  fireEvent.click(autoDreamSwitch)
+  await waitFor(() => expect(autoDreamSwitch).toHaveAttribute('aria-checked', 'false'))
+  expect(writes).toHaveBeenCalledWith({ auto_dream_enabled: false })
+  first.unmount()
+
+  // 套餐不支持时开关置灰并给出直白说明
+  render(
+    <AssistantPrivacyPreferences
+      privacySupport={{ version: 1, state: 'ready' }}
+      auth={auth}
+      sessionId="scope-a"
+      autoDreamEnabled={false}
+      autoDreamFeature={{
+        eligible: false,
+        available: true,
+        enabled: false,
+        legacy_enabled: false,
+        effective: false,
+        minimum_plan_code: 'max',
+        min_interval_hours: 24,
+        min_new_sessions: 3,
+      }}
+      onPatch={writes}
+    />,
+  )
+  expect(screen.getByRole('switch', { name: '自动从对话中学习记忆（Auto-Dream）' })).toBeDisabled()
+  expect(screen.getByText(/当前套餐暂未包含此功能/)).toBeVisible()
+})

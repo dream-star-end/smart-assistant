@@ -7,6 +7,7 @@
 
 import { timingSafeEqual } from "node:crypto";
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
+import { readBoundedJson } from "@openclaude/kernel";
 
 export const SLOT_ONLINE_PATH = "/internal/v5/slot-online";
 export const SLOT_BROADCAST_PATH = "/internal/v5/slot-broadcast";
@@ -49,15 +50,14 @@ function reply(res: ServerResponse, status: number, body: Record<string, unknown
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const raw of req) {
-    const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-    size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new Error("BODY_TOO_LARGE");
-    chunks.push(chunk);
+  try {
+    return await readBoundedJson(req, MAX_BODY_BYTES);
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === "PAYLOAD_TOO_LARGE") {
+      throw new Error("BODY_TOO_LARGE");
+    }
+    throw err;
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
 /** 命中 relay 路径返回 true；调用方据此不再进入 anthropic dispatcher。 */

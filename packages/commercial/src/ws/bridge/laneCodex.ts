@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import {
+  AntigravityFailoverController,
+  formatAntigravityFailoverNotice,
   isClientMessageId,
   isGrokEngineModel,
+  isRecoverableFailoverError,
   resolveEffectiveTurnServiceTier,
+  type AntigravityFailoverReason,
 } from "@openclaude/protocol";
+import { executeAntigravityTurnLane } from "./laneAntigravity.js";
 import {
   applyAdmittedServiceTierToFrame,
   extractInboundPromptText,
@@ -401,6 +406,112 @@ async function runBilledCodexTurn(args: {
   });
 }
 
+const masterCodexFailover = new AntigravityFailoverController();
+
+export function isMasterEngineLocalTurnExempt(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env.OC_SELFHOST_ENGINE_LOCAL_TURNS === "1";
+}
+
+function isMasterAntigravityFailoverEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.OC_ANTIGRAVITY_FAILOVER ?? "").trim().toLowerCase();
+  if (raw === "0" || raw === "off" || raw === "false") return false;
+  if (raw === "1" || raw === "on" || raw === "true") return true;
+  return isMasterEngineLocalTurnExempt(env);
+}
+
+async function resolveMasterCatalogRoutableSet(
+  ctx: Pick<BridgeConnectionCtx, "authorityDeps">,
+  rejectRemoteModels = false,
+): Promise<((candidate: string) => boolean) | null> {
+  if (!ctx.authorityDeps) return null;
+  try {
+    const snap = await ctx.authorityDeps.catalog.assertFresh();
+    return (candidate: string) => {
+      if (rejectRemoteModels && candidate.trim().toLowerCase().endsWith("-remote")) {
+        return false;
+      }
+      const canonical = snap.aliasToCanonical(candidate);
+      if (rejectRemoteModels && canonical.trim().toLowerCase().endsWith("-remote")) {
+        return false;
+      }
+      try {
+        return Boolean(snap.resolve(canonical));
+      } catch {
+        return false;
+      }
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveMasterFailoverRoutable(
+  ctx: Pick<BridgeConnectionCtx, "authorityDeps">,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<(candidate: string) => boolean> {
+  const rejectRemoteModels = !isMasterEngineLocalTurnExempt(env);
+  const catalogRoutable = await resolveMasterCatalogRoutableSet(ctx, rejectRemoteModels);
+  return catalogRoutable ?? (() => false);
+}
+
+async function handoffCodexToAntigravityLane(args: {
+  lane: CodexLaneArgs;
+  fromModel: string;
+  toModel: string;
+  reason: AntigravityFailoverReason;
+  sticky: boolean;
+}): Promise<AdmittedDispatch | undefined> {
+  const { lane, fromModel, toModel, reason, sticky } = args;
+  const { ctx, codexTurnState, turnLogCapture, turnIdentity } = lane;
+  releaseCodexTurnState(ctx, codexTurnState, "failover_to_antigravity");
+  const notice = formatAntigravityFailoverNotice({ fromModel, toModel, reason });
+  turnLogCapture?.warn("user-chat-bridge: codex_failover_to_antigravity", {
+    fromModel,
+    toModel,
+    reason,
+    sticky,
+    peerId: lane.peerIdForAcquire,
+  });
+  if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
+    try {
+      ctx.userWs.send(
+        JSON.stringify({
+          type: "outbound.turn_status",
+          status: "working",
+          detail: notice,
+          ...(lane.peerIdForAcquire ? { peer: { id: lane.peerIdForAcquire, kind: "dm" } } : {}),
+          ...(turnIdentity.clientMessageId ? { clientMessageId: turnIdentity.clientMessageId } : {}),
+        }),
+      );
+    } catch {
+      /* ignore transient ws write error */
+    }
+  }
+  const rewrittenParsed: Record<string, unknown> = {
+    ...(lane.inboundParsedCapture ?? {}),
+    model: toModel,
+  };
+  await executeAntigravityTurnLane({
+    ctx,
+    parsedCapture: rewrittenParsed,
+    traceCapture: lane.turnTraceIdCapture ?? "",
+    logCapture: turnLogCapture,
+    authorityModelCapture: toModel,
+    modelCapture: toModel,
+    peerCapture: lane.peerIdForAcquire,
+    cid: lane.cid,
+    persistUserRow: lane.persistUserRow,
+    recoveryJob: lane.recoveryJob,
+    pretrackedEnrichment: lane.pretrackedEnrichment,
+    rejectPromptQueueDispatch: lane.rejectPromptQueueDispatch,
+    forwardPreparedFrame: lane.forwardPreparedFrame,
+    antigravityTurnIdentity: turnIdentity,
+  });
+  return undefined;
+}
+
 export async function executeCodexTurnLane(
   args: CodexLaneArgs,
 ): Promise<AdmittedDispatch | undefined> {
@@ -413,7 +524,35 @@ export async function executeCodexTurnLane(
     releaseCodexTurnState(ctx, codexTurnState, "failure");
   };
   const engineDisplayName = isGrokEngineModel(args.effectiveModelCapture) ? "Grok Build" : "GPT";
+  const canFailoverToAgy =
+    isMasterAntigravityFailoverEnabled() &&
+    typeof args.effectiveModelCapture === "string" &&
+    args.effectiveModelCapture.length > 0 &&
+    Boolean(ctx.shared.deps.pgPool && ctx.shared.deps.admitAntigravityTurn);
+  const failoverSessionKey = turnIdentity.sessionKey || args.peerIdForAcquire || undefined;
+
+  // OCV5-1090 Pre-flight sticky/breaker check: 0ms Antigravity failover to preserve KV cache & avoid timeout waits
+  if (canFailoverToAgy && args.effectiveModelCapture) {
+    const isRoutable = await resolveMasterFailoverRoutable(ctx);
+    const preflight = masterCodexFailover.selectPreflightFailover({
+      sessionKey: failoverSessionKey,
+      requestedModel: args.effectiveModelCapture,
+      isRoutable,
+    });
+    if (preflight) {
+      codexTurnState.acquireInflight = false;
+      return handoffCodexToAntigravityLane({
+        lane: args,
+        fromModel: preflight.fromModel,
+        toModel: preflight.toModel,
+        reason: preflight.reason,
+        sticky: preflight.sticky,
+      });
+    }
+  }
+
   let turnForwarded = false;
+  let handedOffToAntigravity = false;
   let dispatchRecordB: AdmittedDispatch | undefined;
   try {
     if (args.turnTraceIdCapture === null || args.inboundParsedCapture === null) {
@@ -452,13 +591,38 @@ export async function executeCodexTurnLane(
           lane: args, preparedInbound, authorityExec, dispatchRecordB, routeRes,
           sendTurnErrorFrame, releaseOnFailure,
         });
+    if (turnForwarded && args.effectiveModelCapture) {
+      masterCodexFailover.recordSuccess(args.effectiveModelCapture);
+    }
     return dispatchRecordB;
   } catch (err) {
+    const cls = isRecoverableFailoverError(err);
+    if (!turnForwarded && canFailoverToAgy && args.effectiveModelCapture && cls.recoverable) {
+      const isRoutable = await resolveMasterFailoverRoutable(ctx);
+      const sel = masterCodexFailover.selectRuntimeFailover({
+        sessionKey: failoverSessionKey,
+        failedModel: args.effectiveModelCapture,
+        reason: cls.reason,
+        immediateTrip: cls.immediateTrip,
+        isRoutable,
+      });
+      if (sel) {
+        handedOffToAntigravity = true;
+        codexTurnState.acquireInflight = false;
+        return handoffCodexToAntigravityLane({
+          lane: args,
+          fromModel: sel.fromModel,
+          toModel: sel.toModel,
+          reason: sel.reason,
+          sticky: sel.sticky,
+        });
+      }
+    }
     handleCodexLaneException(ctx, turnLogCapture, engineDisplayName, err, sendTurnErrorFrame);
     return dispatchRecordB;
   } finally {
     codexTurnState.acquireInflight = false;
-    if (!turnForwarded) {
+    if (!turnForwarded && !handedOffToAntigravity) {
       releaseCodexTurnState(ctx, codexTurnState, "not_forwarded");
       failDispatchPreForward(ctx, dispatchRecordB, "codex_pre_forward_abandoned");
     }

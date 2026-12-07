@@ -3,6 +3,7 @@ import { type Dispatch, type MutableRefObject, type SetStateAction, useCallback,
 import { useOptionalAuth } from "../../hooks/useProjectScope";
 import {
   GOVERNANCE_APPROVAL_ID_RE,
+  autoAuditGovernanceApproval,
   decideGovernanceApproval,
   getGovernanceApproval,
   resumeGovernanceApproval,
@@ -88,13 +89,47 @@ function describeResumeForReceipt(approval: PendingGovernanceApproval): string {
   }
 }
 
+function isAgentAuditorReceipt(approval: PendingGovernanceApproval): boolean {
+  const decision = approval.decision;
+  if (!decision) return Boolean(approval.agentAudit);
+  if (decision.decidedByKind === "human_admin") return false;
+  if (decision.decidedByKind === "agent_auditor") return true;
+  if (decision.decidedBy.startsWith("agent-auditor:")) return true;
+  return Boolean(decision.agentAudit ?? approval.agentAudit);
+}
+
 export function buildContinueReceipt(approval: PendingGovernanceApproval): string {
   const approved = approval.status === "approved";
-  const action = approved ? "已批准" : "已驳回";
+  const agentAudit = approval.decision?.agentAudit ?? approval.agentAudit;
+  const isAgent = isAgentAuditorReceipt(approval);
   const artifact = approved && approval.decision?.issuedArtifactId
     ? `（凭证 ${approval.decision.issuedArtifactId}）`
     : "";
   const resumePart = describeResumeForReceipt(approval);
+
+  if (isAgent) {
+    const modelTag = agentAudit?.model ? `（${agentAudit.model}）` : "";
+    const isAgentError = !approved && (agentAudit?.verdict === "error" || Boolean(agentAudit?.error && agentAudit.verdict !== "reject"));
+    const action = approved
+      ? `已由独立审计 Agent${modelTag}自动批准`
+      : isAgentError
+        ? `因独立审计 Agent${modelTag}调用异常已按 fail-closed 自动拦截`
+        : `已由独立审计 Agent${modelTag}自动驳回`;
+    const detailText = (
+      isAgentError
+        ? (agentAudit?.error || agentAudit?.summary || approval.decision?.note)
+        : (agentAudit?.summary || agentAudit?.reason || approval.decision?.note)
+    )?.trim();
+    const detailPart = detailText ? `；结论：${detailText}` : "";
+    const tail = approved
+      ? "请直接继续后续验收与处理。"
+      : isAgentError
+        ? "请排查独立审计 Agent 异常原因后再重新触发。"
+        : "请根据独立审计 Agent 驳回意见调整后重试。";
+    return `审批单 ${approval.id} ${action}${artifact}${resumePart}${detailPart}。${tail}`;
+  }
+
+  const action = approved ? "已批准" : "已驳回";
   const noteText = approval.decision?.note?.trim();
   const notePart = noteText ? `；备注：${noteText}` : "";
   const tail = approved ? "请直接继续后续验收与处理。" : "请根据驳回意见调整或给出后续方案。";
@@ -165,6 +200,14 @@ function buildDecideBody(
   };
 }
 
+function buildAutoAuditBody(current: PendingGovernanceApproval | null) {
+  return {
+    autoResumeTrain: true,
+    ...(current?.version !== undefined ? { expectedVersion: current.version } : {}),
+    ...(current?.sha256 ? { expectedSha256: current.sha256 } : {}),
+  };
+}
+
 function conflictNoticeFor(synced: PendingGovernanceApproval): string {
   return synced.status === "approving"
     ? "该审批单正在处理中，请稍候刷新。"
@@ -219,6 +262,31 @@ function useGovernanceApprovalActions(params: {
     }
   }, [approvalId, auth, busy, currentApprovalIdRef, isCurrent, loadApproval, mountedRef, onDecided, reqGenRef, setActionError, setBusy, setDecidedHere, setState, setSyncNotice, state, validId]);
 
+  const handleAutoAudit = useCallback(async () => {
+    if (!auth || !validId || busy) return;
+    const targetId = approvalId;
+    const gen = ++reqGenRef.current;
+    const body = buildAutoAuditBody(state.kind === "ready" ? state.approval : null);
+    setBusy(true); setActionError(null); setSyncNotice(null);
+    try {
+      const res = await autoAuditGovernanceApproval(auth, targetId, body);
+      if (!isCurrent(gen, targetId)) return;
+      setState({ kind: "ready", approval: res.approval });
+      setDecidedHere(true);
+      onDecided(res.approval);
+    } catch (err) {
+      if (!isCurrent(gen, targetId)) return;
+      if (err instanceof ApiError && err.status === 409) {
+        const synced = await loadApproval(targetId);
+        if (synced && mountedRef.current && currentApprovalIdRef.current === targetId) setSyncNotice(conflictNoticeFor(synced));
+      } else {
+        setActionError(err instanceof Error ? err.message : "独立 Agent 自动审计失败，请稍后重试。");
+      }
+    } finally {
+      if (mountedRef.current && currentApprovalIdRef.current === targetId) setBusy(false);
+    }
+  }, [approvalId, auth, busy, currentApprovalIdRef, isCurrent, loadApproval, mountedRef, onDecided, reqGenRef, setActionError, setBusy, setDecidedHere, setState, setSyncNotice, state, validId]);
+
   const handleResume = useCallback(async () => {
     if (!auth || !validId || busy) return;
     const targetId = approvalId;
@@ -236,7 +304,7 @@ function useGovernanceApprovalActions(params: {
     }
   }, [approvalId, auth, busy, currentApprovalIdRef, isCurrent, mountedRef, reqGenRef, setActionError, setBusy, setState, setSyncNotice, validId]);
 
-  return { handleDecide, handleResume };
+  return { handleDecide, handleAutoAudit, handleResume };
 }
 
 function buildQueuedReceipt(approval: PendingGovernanceApproval): QueuedReceipt {
@@ -460,14 +528,14 @@ function useGovernanceApprovalState(params: {
     retryNotifyFor(state.kind === "ready" ? state.approval : null);
   }, [retryNotifyFor, state]);
 
-  const { handleDecide, handleResume } = useGovernanceApprovalActions({
+  const { handleDecide, handleAutoAudit, handleResume } = useGovernanceApprovalActions({
     approvalId, validId, auth, state, busy, mountedRef, reqGenRef, currentApprovalIdRef,
     isCurrent, loadApproval, setState, setBusy, setActionError, setSyncNotice, setDecidedHere, onDecided: handleDecided,
   });
 
   return {
     state, confirmedAuthorized, busy, actionError, syncNotice, decidedHere, autoNotifyState,
-    handleRefresh, handleDecide, handleResume, handleRetryNotify,
+    handleRefresh, handleDecide, handleAutoAudit, handleResume, handleRetryNotify,
   };
 }
 
@@ -578,6 +646,7 @@ export function GovernanceApprovalBlock({
         busy={ctrl.busy}
         error={ctrl.actionError}
         onDecide={ctrl.handleDecide}
+        onAutoAudit={ctrl.handleAutoAudit}
         onResume={ctrl.handleResume}
         onRefresh={ctrl.handleRefresh}
       />

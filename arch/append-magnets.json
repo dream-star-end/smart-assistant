@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-26T13:00:00Z",
-  "sourceCommit": "120d63ea1c1278a5969a706f576c33e761f887f7",
+  "generatedAt": "2026-12-07T04:35:48Z",
+  "sourceCommit": "86ad37987ed2fc5f2273ea0617a3c1c32f04adbe",
   "sourceBranch": "feat/v5-selfhost",
   "refreshPolicy": {
     "cadence": "weekly",
@@ -16,262 +16,307 @@
     {
       "rank": 1,
       "path": "packages/web-react/src/App.tsx",
-      "lines": 2989,
-      "commits60d": 162,
-      "commits90d": 223,
-      "magnetScore": 1870,
+      "lines": 1267,
+      "commits60d": 192,
+      "commits90d": 226,
+      "magnetScore": 1979,
       "module": "web-app",
       "layer": "F5",
-      "scope": ["browser"],
+      "scope": [
+        "browser"
+      ],
       "category": "entry-orchestrator",
       "rationale": "Frontend root shell with highest 60d churn; new UI features frequently append state/effects here instead of F2/F4 domain modules."
     },
     {
       "rank": 2,
       "path": "packages/commercial/src/index.ts",
-      "lines": 2913,
-      "commits60d": 127,
-      "commits90d": 165,
-      "magnetScore": 1462,
+      "lines": 363,
+      "commits60d": 152,
+      "commits90d": 168,
+      "magnetScore": 1293,
       "module": "commercial-bootstrap",
       "layer": "L6",
-      "scope": ["master"],
+      "scope": [
+        "master"
+      ],
       "category": "entry-orchestrator",
-      "rationale": "Master composition root; high churn risks accumulating domain logic and ad-hoc wiring inside bootstrap."
+      "rationale": "Refactored master composition root (was 2.9k LOC); high churn risks re-accumulating domain logic and ad-hoc wiring inside bootstrap."
     },
     {
       "rank": 3,
       "path": "packages/commercial/src/ws/userChatBridge.ts",
-      "lines": 10672,
-      "commits60d": 98,
-      "commits90d": 138,
-      "magnetScore": 1311,
+      "lines": 532,
+      "commits60d": 112,
+      "commits90d": 125,
+      "magnetScore": 1014,
       "module": "interface-ws",
       "layer": "L5",
-      "scope": ["master"],
+      "scope": [
+        "master"
+      ],
       "category": "god-file",
-      "rationale": "10.6k-LOC WebSocket bridge god-file; primary append magnet for chat streaming, turn relay, and permission flows."
+      "rationale": "Refactored WebSocket bridge hub facade (was 10.6k LOC); remains guarded against re-accumulating chat streaming, turn relay, and permission flows."
     },
     {
       "rank": 4,
-      "path": "packages/commercial/src/db/pgSessionsBackend.ts",
-      "lines": 13973,
-      "commits60d": 65,
-      "commits90d": 94,
-      "magnetScore": 895,
-      "module": "platform-pg",
-      "layer": "L2",
-      "scope": ["master", "egress"],
-      "category": "god-file",
-      "rationale": "Largest file in repository (13.9k LOC); mixes session, billing, and domain persistence queries scheduled for P6 domain store split."
-    },
-    {
-      "rank": 5,
-      "path": "packages/web-react/src/lib/chat/socket.ts",
-      "lines": 6408,
-      "commits60d": 70,
-      "commits90d": 94,
-      "magnetScore": 885,
-      "module": "web-lib",
-      "layer": "F1",
-      "scope": ["browser"],
-      "category": "god-file",
-      "rationale": "6.4k-LOC frontend WS client and stream state manager; high risk of re-entry races and ad-hoc event handlers."
-    },
-    {
-      "rank": 6,
-      "path": "packages/commercial/src/http/proxy/boxDurableJournal.ts",
-      "lines": 2518,
-      "commits60d": 74,
-      "commits90d": 86,
-      "magnetScore": 836,
-      "module": "llm-proxy",
-      "layer": "L3",
-      "scope": ["master", "egress"],
-      "category": "hotspot-hub",
-      "rationale": "High-churn durable Box proxy journal; changes carry billing, retry, and recovery blast radius."
-    },
-    {
-      "rank": 7,
       "path": "packages/gateway/src/server.ts",
-      "lines": 2998,
-      "commits60d": 72,
-      "commits90d": 158,
-      "magnetScore": 832,
+      "lines": 1027,
+      "commits60d": 78,
+      "commits90d": 94,
+      "magnetScore": 780,
       "module": "gateway-shell",
       "layer": "L6",
-      "scope": ["master", "container"],
+      "scope": [
+        "master",
+        "container"
+      ],
       "category": "entry-orchestrator",
       "rationale": "Gateway HTTP/WS shell; multi-tenant route security and container bootstrap hotspot."
     },
     {
-      "rank": 8,
-      "path": "packages/gateway/src/sessionManager.ts",
-      "lines": 2701,
-      "commits60d": 68,
-      "commits90d": 116,
-      "magnetScore": 775,
-      "module": "gateway-session",
-      "layer": "L3",
-      "scope": ["container"],
-      "category": "hotspot-hub",
-      "rationale": "Core container session lifecycle orchestrator; frequent target for quick stateful patches."
-    },
-    {
-      "rank": 9,
-      "path": "packages/web-react/src/components/MessageRenderer.tsx",
-      "lines": 3164,
-      "commits60d": 60,
-      "commits90d": 104,
-      "magnetScore": 698,
-      "module": "web-views",
-      "layer": "F4",
-      "scope": ["browser"],
-      "category": "god-file",
-      "rationale": "3.1k-LOC chat message renderer; frequent append magnet for markdown, media, and tool-block UI branches."
-    },
-    {
-      "rank": 10,
+      "rank": 5,
       "path": "packages/gateway/src/sessionSubmit.ts",
-      "lines": 2997,
-      "commits60d": 60,
-      "commits90d": 60,
-      "magnetScore": 693,
+      "lines": 1124,
+      "commits60d": 74,
+      "commits90d": 74,
+      "magnetScore": 750,
       "module": "gateway-session",
       "layer": "L3",
-      "scope": ["container"],
+      "scope": [
+        "container"
+      ],
       "category": "hotspot-hub",
-      "rationale": "Turn submission pipeline hub; sits at ceiling of 3k-LOC zone with high concurrency complexity."
+      "rationale": "Refactored turn submission pipeline hub (was 3.0k LOC); high concurrency complexity and churn make it a prime append magnet."
     },
     {
-      "rank": 11,
-      "path": "packages/gateway/src/engine/antigravityAdapter.ts",
-      "lines": 1994,
-      "commits60d": 60,
-      "commits90d": 60,
-      "magnetScore": 658,
-      "module": "gateway-engines",
-      "layer": "L2",
-      "scope": ["container"],
-      "category": "hotspot-hub",
-      "rationale": "Primary Antigravity engine adapter with rapid protocol/swarm iteration and high state complexity."
+      "rank": 6,
+      "path": "packages/web-react/src/lib/chat/socket.ts",
+      "lines": 1331,
+      "commits60d": 70,
+      "commits90d": 85,
+      "magnetScore": 726,
+      "module": "web-lib",
+      "layer": "F1",
+      "scope": [
+        "browser"
+      ],
+      "category": "god-file",
+      "rationale": "Refactored frontend WS client hub (was 6.4k LOC); remains high-churn risk for re-entry races and ad-hoc event handlers."
     },
     {
-      "rank": 12,
+      "rank": 7,
       "path": "packages/web-react/src/components/chat/cards.tsx",
-      "lines": 1788,
-      "commits60d": 57,
+      "lines": 1918,
+      "commits60d": 56,
       "commits90d": 81,
-      "magnetScore": 616,
+      "magnetScore": 611,
       "module": "web-views",
       "layer": "F4",
-      "scope": ["browser"],
+      "scope": [
+        "browser"
+      ],
       "category": "hotspot-hub",
       "rationale": "Monolithic chat tool/status card renderer; new card variants tend to append into shared switch blocks."
     },
     {
-      "rank": 13,
-      "path": "packages/commercial/src/egress/main.ts",
-      "lines": 1071,
-      "commits60d": 56,
-      "commits90d": 67,
-      "magnetScore": 564,
-      "module": "egress",
-      "layer": "L6",
-      "scope": ["egress"],
-      "category": "entry-orchestrator",
-      "rationale": "Egress process entrypoint; cross-process boundary violations and upstream proxy shortcuts accumulate here."
-    },
-    {
-      "rank": 14,
-      "path": "packages/web-react/src/components/chat/ProcessDisclosure.tsx",
-      "lines": 1402,
-      "commits60d": 51,
-      "commits90d": 68,
-      "magnetScore": 533,
-      "module": "web-views",
-      "layer": "F4",
-      "scope": ["browser"],
+      "rank": 8,
+      "path": "packages/gateway/src/engine/antigravityAdapter.ts",
+      "lines": 608,
+      "commits60d": 64,
+      "commits90d": 64,
+      "magnetScore": 592,
+      "module": "gateway-engines",
+      "layer": "L2",
+      "scope": [
+        "container"
+      ],
       "category": "hotspot-hub",
-      "rationale": "High-churn execution/thinking disclosure UI component prone to branching sprawl."
+      "rationale": "Primary Antigravity engine adapter with rapid protocol/swarm iteration and high state complexity."
     },
     {
-      "rank": 15,
+      "rank": 9,
+      "path": "packages/gateway/src/sessionManager.ts",
+      "lines": 1134,
+      "commits60d": 55,
+      "commits90d": 97,
+      "magnetScore": 558,
+      "module": "gateway-session",
+      "layer": "L3",
+      "scope": [
+        "container"
+      ],
+      "category": "hotspot-hub",
+      "rationale": "Core container session lifecycle orchestrator; frequent target for quick stateful patches."
+    },
+    {
+      "rank": 10,
       "path": "packages/gateway/src/inboundDispatch.ts",
-      "lines": 2762,
-      "commits60d": 44,
-      "commits90d": 44,
-      "magnetScore": 503,
+      "lines": 701,
+      "commits60d": 58,
+      "commits90d": 58,
+      "magnetScore": 548,
       "module": "gateway-turn",
       "layer": "L4",
-      "scope": ["container"],
+      "scope": [
+        "container"
+      ],
       "category": "hotspot-hub",
       "rationale": "Inbound turn dispatch router; touches queue ordering, dedup, and multi-channel session routing."
     },
     {
-      "rank": 16,
-      "path": "packages/commercial/src/http/proxy/index.ts",
-      "lines": 2054,
-      "commits60d": 45,
-      "commits90d": 57,
-      "magnetScore": 495,
-      "module": "llm-proxy",
-      "layer": "L3",
-      "scope": ["master", "egress"],
-      "category": "hotspot-hub",
-      "rationale": "Central LLM proxy router; provider-specific branches and billing hooks concentrate here."
-    },
-    {
-      "rank": 17,
+      "rank": 11,
       "path": "packages/gateway/src/promptSlots.ts",
-      "lines": 2319,
-      "commits60d": 40,
-      "commits90d": 50,
-      "magnetScore": 447,
+      "lines": 2371,
+      "commits60d": 46,
+      "commits90d": 48,
+      "magnetScore": 516,
       "module": "gateway-runtime",
       "layer": "L3",
-      "scope": ["container"],
+      "scope": [
+        "container"
+      ],
       "category": "hotspot-hub",
       "rationale": "Prompt slot assembly hub; sensitive to cache-freeze invariants and context budget drift."
     },
     {
-      "rank": 18,
-      "path": "packages/web-react/src/lib/chat/reducer.ts",
-      "lines": 3393,
-      "commits60d": 37,
-      "commits90d": 50,
-      "magnetScore": 434,
-      "module": "web-lib",
-      "layer": "F1",
-      "scope": ["browser"],
+      "rank": 12,
+      "path": "packages/web-react/src/components/chat/ProcessDisclosure.tsx",
+      "lines": 1210,
+      "commits60d": 46,
+      "commits90d": 77,
+      "magnetScore": 471,
+      "module": "web-views",
+      "layer": "F4",
+      "scope": [
+        "browser"
+      ],
+      "category": "hotspot-hub",
+      "rationale": "High-churn execution/thinking disclosure UI component prone to branching sprawl."
+    },
+    {
+      "rank": 13,
+      "path": "packages/commercial/src/db/pgSessionsBackend.ts",
+      "lines": 336,
+      "commits60d": 55,
+      "commits90d": 69,
+      "magnetScore": 462,
+      "module": "platform-pg",
+      "layer": "L2",
+      "scope": [
+        "master",
+        "egress"
+      ],
       "category": "god-file",
-      "rationale": "3.3k-LOC chat state reducer; adding ad-hoc action cases deepens state coupling."
+      "rationale": "Refactored Postgres sessions facade (was 13.9k LOC); remains guarded against re-mixing session, billing, and domain persistence queries."
+    },
+    {
+      "rank": 14,
+      "path": "packages/commercial/src/http/proxy/index.ts",
+      "lines": 2059,
+      "commits60d": 38,
+      "commits90d": 54,
+      "magnetScore": 418,
+      "module": "llm-proxy",
+      "layer": "L3",
+      "scope": [
+        "master",
+        "egress"
+      ],
+      "category": "hotspot-hub",
+      "rationale": "Central LLM proxy router; provider-specific branches and billing hooks concentrate here."
+    },
+    {
+      "rank": 15,
+      "path": "packages/commercial/src/egress/main.ts",
+      "lines": 1074,
+      "commits60d": 34,
+      "commits90d": 58,
+      "magnetScore": 342,
+      "module": "egress",
+      "layer": "L6",
+      "scope": [
+        "egress"
+      ],
+      "category": "entry-orchestrator",
+      "rationale": "Egress process entrypoint; cross-process boundary violations and upstream proxy shortcuts accumulate here."
+    },
+    {
+      "rank": 16,
+      "path": "packages/commercial/src/http/proxy/boxDurableJournal.ts",
+      "lines": 2414,
+      "commits60d": 29,
+      "commits90d": 79,
+      "magnetScore": 326,
+      "module": "llm-proxy",
+      "layer": "L3",
+      "scope": [
+        "master",
+        "egress"
+      ],
+      "category": "hotspot-hub",
+      "rationale": "High-churn durable Box proxy journal; changes carry billing, retry, and recovery blast radius."
+    },
+    {
+      "rank": 17,
+      "path": "packages/gateway/src/delegateRuntime.ts",
+      "lines": 527,
+      "commits60d": 36,
+      "commits90d": 36,
+      "magnetScore": 325,
+      "module": "gateway-delegation",
+      "layer": "L4",
+      "scope": [
+        "container"
+      ],
+      "category": "god-file",
+      "rationale": "Refactored delegation execution runtime facade (was 3.1k LOC); remains guarded against re-coupling billing admission, queues, and subagent lifecycles."
+    },
+    {
+      "rank": 18,
+      "path": "packages/web-react/src/components/MessageRenderer.tsx",
+      "lines": 223,
+      "commits60d": 41,
+      "commits90d": 84,
+      "magnetScore": 320,
+      "module": "web-views",
+      "layer": "F4",
+      "scope": [
+        "browser"
+      ],
+      "category": "god-file",
+      "rationale": "Refactored chat message renderer facade (was 3.1k LOC); remains guarded against re-accumulating markdown, media, and tool-block UI branches."
     },
     {
       "rank": 19,
-      "path": "packages/gateway/src/delegateRuntime.ts",
-      "lines": 3104,
-      "commits60d": 29,
-      "commits90d": 29,
-      "magnetScore": 336,
-      "module": "gateway-delegation",
-      "layer": "L4",
-      "scope": ["container"],
+      "path": "packages/web-react/src/lib/chat/reducer.ts",
+      "lines": 105,
+      "commits60d": 27,
+      "commits90d": 34,
+      "magnetScore": 181,
+      "module": "web-lib",
+      "layer": "F1",
+      "scope": [
+        "browser"
+      ],
       "category": "god-file",
-      "rationale": "3.1k-LOC delegation execution runtime; couples billing admission, capacity queues, and subagent lifecycles."
+      "rationale": "Refactored chat state reducer facade (was 3.4k LOC); remains guarded against ad-hoc action cases deepening state coupling."
     },
     {
       "rank": 20,
       "path": "packages/storage/src/sessionsDb.ts",
-      "lines": 6278,
-      "commits60d": 25,
-      "commits90d": 30,
-      "magnetScore": 315,
+      "lines": 200,
+      "commits60d": 22,
+      "commits90d": 23,
+      "magnetScore": 168,
       "module": "storage",
       "layer": "L2",
-      "scope": ["master", "container"],
+      "scope": [
+        "master",
+        "container"
+      ],
       "category": "god-file",
-      "rationale": "6.2k-LOC SQLite sidecar storage engine; schema, WAL recovery, and session query god-file."
+      "rationale": "Refactored SQLite sidecar facade (was 6.2k LOC); remains guarded against re-accumulating schema, WAL recovery, and session query bloat."
     }
   ]
 }

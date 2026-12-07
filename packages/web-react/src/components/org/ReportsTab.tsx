@@ -10,7 +10,7 @@ import type {
 } from "../../lib/types";
 import { cn, formatCompactCount, formatCredits, groupDigits, ratioPct } from "../../lib/utils";
 import { StatTile } from "../settings/StatTile";
-import { Alert, Button, Spinner, Tabs } from "../ui";
+import { Alert, Button, SegmentedControl, Spinner } from "../ui";
 import { orgErrText } from "./orgShared";
 
 const WINDOWS: { value: OrgUsageWindow; label: string }[] = [
@@ -162,12 +162,13 @@ export function ReportsTab({ auth }: { auth: AuthSession }) {
 
   return (
     <div className="flex flex-col gap-3.5 p-5">
-      <div className="overflow-x-auto">
-        <Tabs
+      <div>
+        <SegmentedControl<OrgUsageWindow>
           aria-label="统计窗口"
+          size="sm"
           value={window}
-          onValueChange={(v) => setWindow(v as OrgUsageWindow)}
-          items={WINDOWS}
+          onValueChange={setWindow}
+          options={WINDOWS}
         />
       </div>
 

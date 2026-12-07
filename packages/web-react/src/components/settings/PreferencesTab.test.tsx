@@ -38,7 +38,8 @@ describe('PreferencesTab · 对话行为', () => {
     )
 
     const select = await screen.findByRole('combobox', { name: '默认模型' })
-    fireEvent.change(select, { target: { value: 'gpt-6.1-sol-1m' } })
+    fireEvent.click(select)
+    fireEvent.click(document.querySelector('[role="option"][data-value="gpt-6.1-sol-1m"]')!)
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('实际总费用不一定只增加 50%')
     expect(onPatch).not.toHaveBeenCalled()
@@ -196,7 +197,7 @@ describe('PreferencesTab · 通知分区', () => {
       />,
     )
     const select = await screen.findByRole('combobox', { name: '默认模型' })
-    expect(select).toHaveValue('cursor-x')
+    expect(select).toHaveAttribute('data-value', 'cursor-x')
   })
 })
 
@@ -220,5 +221,140 @@ describe('PreferencesTab · 输入分区', () => {
     expect(screen.queryByRole('button', { name: '⌘+Enter 发送' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '默认' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '大' })).toBeInTheDocument()
+  })
+})
+
+describe('PreferencesTab · 主题同步与无障碍锚点', () => {
+  test('不再渲染冗余的「任务运行时的默认发送行为」下拉设置项（OCV5-998）', () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
+    const { container } = render(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ running_send_behavior: 'steer' } as PrefsView}
+        theme="light"
+        onSetTheme={() => {}}
+        onPatch={async () => {}}
+      />,
+    )
+
+    expect(screen.queryByRole('combobox', { name: '任务运行时的默认发送行为' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('chat-task-preferences')).not.toBeInTheDocument()
+    expect(container.querySelector('#settings-pref-running-send')).toBeNull()
+  })
+
+  test('切换主题同步调 onSetTheme 与 onPatch(system → auto)，旧 prefs 重渲染不覆盖已选主题', async () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
+    const onSetTheme = vi.fn()
+    const onPatch = vi.fn(async () => {})
+    const { rerender } = render(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ theme: 'light' }}
+        theme="light"
+        onSetTheme={onSetTheme}
+        onPatch={onPatch}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '深色' }))
+    expect(onSetTheme).toHaveBeenCalledWith('dark')
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ theme: 'dark' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '自动' }))
+    expect(onSetTheme).toHaveBeenCalledWith('system')
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ theme: 'auto' }))
+
+    rerender(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ theme: 'light' }}
+        theme="dark"
+        onSetTheme={onSetTheme}
+        onPatch={onPatch}
+      />,
+    )
+    expect(screen.getByRole('button', { name: '深色' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  test('各子区块具备稳定 DOM id 锚点；快捷键录制外框具 focus-within 环与触屏按钮尺寸', () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
+    const { container } = render(
+      <PreferencesTab
+        auth={auth}
+        prefs={{}}
+        theme="system"
+        onSetTheme={() => {}}
+        onPatch={async () => {}}
+      />,
+    )
+    for (const id of [
+      'settings-pref-theme',
+      'settings-pref-model',
+      'settings-pref-iui',
+      'settings-pref-privacy',
+      'settings-pref-send-key',
+      'settings-pref-notify',
+    ]) {
+      expect(container.querySelector(`#${id}`)).not.toBeNull()
+    }
+
+    const hotkeysView = render(<BuiltinHotkeysTable />)
+    expect(hotkeysView.container.querySelector('#settings-pref-hotkeys')).not.toBeNull()
+    expect(hotkeysView.getByRole('heading', { name: '可自定义快捷键' })).toBeInTheDocument()
+    expect(hotkeysView.getByRole('heading', { name: '系统保留快捷键' })).toBeInTheDocument()
+    expect(hotkeysView.getByTestId('hotkeys-customizable-section')).toBeInTheDocument()
+    expect(hotkeysView.getByTestId('hotkeys-reserved-section')).toBeInTheDocument()
+    const recordBtn = hotkeysView.getByRole('button', { name: '录制快捷键：新建会话' })
+    expect(recordBtn.parentElement).toHaveClass('focus-within:border-border-strong', 'focus-within:ring-2')
+    const clearBtn = hotkeysView.getByRole('button', { name: '清除 新建会话' })
+    expect(clearBtn).toHaveClass('[@media(hover:none)]:size-9')
+  })
+
+  test('隐私与助手区域提供「自动从对话中学习记忆（Auto-Dream）」全局开关并写入 auto_dream_enabled', async () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
+    const onPatch = vi.fn(async () => {})
+    render(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ auto_dream_enabled: false }}
+        theme="light"
+        onSetTheme={() => {}}
+        onPatch={onPatch}
+      />,
+    )
+
+    const toggle = screen.getByRole('switch', { name: '自动从对话中学习记忆（Auto-Dream）' })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(toggle)
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ auto_dream_enabled: true }))
+  })
+
+  test('思考深度使用药丸圆点滑块渲染并写入 default_effort', async () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({
+      models: [
+        {
+          id: 'gpt-6.2-sol',
+          display_name: 'GPT-6.2 Sol',
+          supported_efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        },
+      ],
+      lockedModels: [],
+    })
+    const onPatch = vi.fn(async () => {})
+    render(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ default_model: 'gpt-6.2-sol', default_effort: 'medium' }}
+        theme="light"
+        onSetTheme={() => {}}
+        onPatch={onPatch}
+      />,
+    )
+
+    const slider = await screen.findByTestId('settings-default-effort-slider')
+    expect(slider).toHaveAttribute('data-slider-count', '6')
+    expect(slider).toHaveAttribute('data-slider-index', '2')
+    fireEvent.click(screen.getByRole('button', { name: '高' }))
+    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ default_effort: 'high' }))
   })
 })

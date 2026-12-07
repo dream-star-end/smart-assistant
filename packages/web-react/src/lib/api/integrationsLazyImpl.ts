@@ -9,6 +9,7 @@ import type {
   GithubBranch,
   GithubLink,
   GithubRepo,
+  InboxCategoryFilter,
   InboxMessage,
   RepoSelection,
   MarketplaceDetail,
@@ -333,13 +334,19 @@ export const integrationsLazyImpl = {
     ).then((b) => b.agents || []),
 
 
-  /** 拉站内信列表 + 未读数（GET /api/me/messages，Bearer）。unreadOnly 仅返未读。 */
+  /** 拉站内信列表 + 未读数（GET /api/me/messages，Bearer）。unreadOnly 仅返未读，category 按分类过滤。 */
   listInboxMessages: (
     a: AuthSession,
-    opts?: { unreadOnly?: boolean; limit?: number; offset?: number },
+    opts?: {
+      unreadOnly?: boolean;
+      category?: InboxCategoryFilter;
+      limit?: number;
+      offset?: number;
+    },
   ): Promise<{ messages: InboxMessage[]; unread_count: number }> => {
     const qs = new URLSearchParams();
     if (opts?.unreadOnly) qs.set("unread_only", "1");
+    if (opts?.category && opts.category !== "all") qs.set("category", opts.category);
     if (opts?.limit != null) qs.set("limit", String(opts.limit));
     if (opts?.offset != null) qs.set("offset", String(opts.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
@@ -356,6 +363,18 @@ export const integrationsLazyImpl = {
     jsonOrThrow<{ ok: boolean; already: boolean }>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/me/messages/${encodeURIComponent(id)}/read`, {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ),
+
+  /** 标记单条未读（POST /api/me/messages/:id/unread，Bearer，幂等）。 */
+  markInboxUnread: (a: AuthSession, id: string): Promise<{ ok: boolean; already: boolean }> =>
+    jsonOrThrow<{ ok: boolean; already: boolean }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/me/messages/${encodeURIComponent(id)}/unread`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t),
@@ -380,17 +399,24 @@ export const integrationsLazyImpl = {
       ),
     ),
 
-  /** 全部标记已读（POST /api/me/messages/read_all，Bearer）。返插入行数。 */
-  markAllInboxRead: (a: AuthSession): Promise<{ ok: boolean; inserted: number }> =>
-    jsonOrThrow<{ ok: boolean; inserted: number }>(
+  /** 全部/按分类标记已读（POST /api/me/messages/read_all，Bearer）。返插入行数。 */
+  markAllInboxRead: (
+    a: AuthSession,
+    opts?: { category?: InboxCategoryFilter },
+  ): Promise<{ ok: boolean; inserted: number }> => {
+    const scopedCategory =
+      opts?.category && opts.category !== "all" ? opts.category : undefined;
+    return jsonOrThrow<{ ok: boolean; inserted: number }>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard("/api/me/messages/read_all", {
           method: "POST",
           credentials: "include",
-          headers: bearerHeaders(t),
+          headers: bearerHeaders(t, Boolean(scopedCategory)),
+          ...(scopedCategory ? { body: JSON.stringify({ category: scopedCategory }) } : {}),
         }),
       ),
-    ),
+    );
+  },
 
   // ── GitHub 仓库绑定 ──────────────────────────────────────────────────
 

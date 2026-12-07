@@ -583,13 +583,13 @@ jobs:
       - name: Install isolated proof runtimes
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends redis-server python3-docx python3-pil pandoc libreoffice-writer libreoffice-math poppler-utils
+          sudo apt-get install -y --no-install-recommends redis-server python3-docx python3-pil python3-fonttools python3-brotli fonts-noto-cjk pandoc libreoffice-writer libreoffice-math poppler-utils
           redis-server --version
-          /usr/bin/python3 -c 'import docx, PIL; print("python-docx", docx.__version__, "Pillow", PIL.__version__)'
+          /usr/bin/python3 -c 'import docx, PIL, fontTools, brotli, os; assert os.path.isfile("/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc"); print("python-docx", docx.__version__, "Pillow", PIL.__version__, "fontTools", fontTools.__version__)'
           pandoc --version
           soffice --version
           pdftotext -v 2>&1 | head -n 1
-          dpkg-query -W redis-server python3-docx python3-pil pandoc libreoffice-writer libreoffice-math poppler-utils
+          dpkg-query -W redis-server python3-docx python3-pil python3-fonttools python3-brotli fonts-noto-cjk pandoc libreoffice-writer libreoffice-math poppler-utils
 
       - name: Wait for test fixtures
         shell: bash

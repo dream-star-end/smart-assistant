@@ -524,7 +524,7 @@ export function AuthGate({
                 type="email"
                 autoComplete="email"
                 placeholder="name@example.com"
-                className="rounded-xl bg-bg"
+                className="rounded-xl"
               />
             </label>
             <div className="flex flex-col gap-1.5">
@@ -547,7 +547,7 @@ export function AuthGate({
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="current-password"
                 aria-label="密码"
-                className="rounded-xl bg-bg"
+                className="rounded-xl"
               />
             </div>
 
@@ -616,7 +616,7 @@ export function AuthGate({
                 type="email"
                 autoComplete="email"
                 placeholder="name@example.com"
-                className="rounded-xl bg-bg"
+                className="rounded-xl"
               />
             </label>
             <label className="flex flex-col gap-1.5">
@@ -628,7 +628,7 @@ export function AuthGate({
                 autoComplete="nickname"
                 placeholder="怎么称呼你"
                 maxLength={32}
-                className="rounded-xl bg-bg"
+                className="rounded-xl"
               />
             </label>
             {/* 密码字段用 div + htmlFor 而非包裹式 <label>:内含「显示密码」按钮,包裹式 label 会把点击按钮转发成聚焦输入框。 */}
@@ -643,7 +643,7 @@ export function AuthGate({
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="new-password"
                 placeholder={`至少 ${MIN_PW} 位`}
-                className="rounded-xl bg-bg"
+                className="rounded-xl"
               />
             </div>
             <div className="flex flex-col gap-1.5">
@@ -657,7 +657,7 @@ export function AuthGate({
                 onChange={(e) => setConfirmPw(e.target.value)}
                 autoComplete="new-password"
                 placeholder="再输一次密码"
-                className="rounded-xl bg-bg"
+                className="rounded-xl"
               />
               {confirmPw.length > 0 && (
                 <p
@@ -740,7 +740,7 @@ export function AuthGate({
                 autoComplete="one-time-code"
                 placeholder="输入 6 位验证码"
                 // 0.4em 字距是给 6 位数字排版的,占位文案不能跟着被拉开成「请 输 入 …」。
-                className="rounded-xl bg-bg text-center text-lg tracking-[0.4em] placeholder:tracking-normal"
+                className="rounded-xl text-center text-lg tracking-[0.4em] placeholder:tracking-normal"
               />
             </label>
 
@@ -801,7 +801,7 @@ export function AuthGate({
                     type="email"
                     autoComplete="email"
                     placeholder="注册邮箱"
-                    className="rounded-xl bg-bg"
+                    className="rounded-xl"
                   />
                 </label>
 
@@ -859,7 +859,7 @@ export function AuthGate({
                     onChange={(e) => setNewPw(e.target.value)}
                     autoComplete="new-password"
                     placeholder={`至少 ${MIN_PW} 位`}
-                    className="rounded-xl bg-bg"
+                    className="rounded-xl"
                   />
                 </div>
                 <div className="flex flex-col gap-1.5">
@@ -873,7 +873,7 @@ export function AuthGate({
                     onChange={(e) => setNewPwConfirm(e.target.value)}
                     autoComplete="new-password"
                     placeholder="再输一次新密码"
-                    className="rounded-xl bg-bg"
+                    className="rounded-xl"
                   />
                 </div>
 

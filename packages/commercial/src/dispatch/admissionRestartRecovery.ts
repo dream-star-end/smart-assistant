@@ -4,36 +4,60 @@
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import {
-  AUTOMATIC_TURN_RETRY_MAX, computeDispatchRequestHash, isClientMessageId,
-  turnRecoveryAttemptIdentity, type DispatchRequestContent,
+  AUTOMATIC_TURN_RETRY_MAX, computeDispatchRequestHash, isClientMessageId, isCollaborationMode,
+  sanitizeExpertTeamPayload, sanitizeRoundtableHandoffPayload, turnRecoveryAttemptIdentity, type DispatchRequestContent,
 } from '@openclaude/protocol'
 import type { MessageLike } from '@openclaude/storage'
 import { getDispatch, getDispatchForUpdate, type TurnDispatchRow } from './turnDispatchStore.js'
-import { abortNeverExecutedJournalForDispatch, assessDispatchBilling,
-  type AbortedJournalRef } from './turnDispatchReconciler.js'
+import { isRemoteCarrierFault, markContainerCrashFenced } from './containerStopFence.js'
+import {
+  abortNeverExecutedJournalForDispatch,
+  assessDispatchBilling,
+} from './turnDispatchReconciler.js'
+import type {
+  AbortedJournalRef,
+  AdmissionRestartRecoveryDeps,
+  AdmissionRestartSnapshot,
+  AdmissionRestartStorageDeps,
+} from './admissionRestartRecoveryTypes.js'
 import { enqueueAutomaticRecoveryJob, lockRecoveryRoot } from './turnRecoveryStore.js'
+
+export type {
+  AdmissionRestartRecoveryDeps,
+  AdmissionRestartSnapshot,
+  AdmissionRestartStorageDeps,
+}
 
 export const ADMISSION_RESTART_UNEXECUTED = 'admission_restart_unexecuted'
 const REQUEST_FIELDS = [
   'type', 'idempotencyKey', 'channel', 'peer', 'agentId', 'replyToId', 'effortLevel',
   'model', 'modelSwitchId', 'contextTier', 'serviceTier', 'teamMode', 'swarmMode', 'collabMode',
-  'advisorModel', 'collabConfigVersion', 'conversationMode', 'clientMessageId', 'ts',
+  'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'conversationMode', 'clientMessageId', 'ts',
 ] as const
 const CONTENT_FIELDS = ['text', 'displayText', 'media', 'replyTo', 'imageEdit'] as const
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
-
-export interface AdmissionRestartSnapshot {
-  version: 1
-  wireBase64: string
-}
 
 /** Only user input is saved: never persist/replay master authority, billing,
  * route tokens, trace ids or injected history. JSON cloning freezes nested
  * media/quotes before any later preparation mutation. */
 export function snapshotAdmissionRequest(frame: Record<string, unknown>): AdmissionRestartSnapshot {
   const request: Record<string, unknown> = {}
-  for (const key of REQUEST_FIELDS) if (frame[key] !== undefined) request[key] = frame[key]
+  for (const key of REQUEST_FIELDS) {
+    if (frame[key] === undefined) continue
+    if (key === 'collabMode' && !isCollaborationMode(frame[key])) continue
+    if (key === 'expertTeam') {
+      const safeExpertTeam = sanitizeExpertTeamPayload(frame[key])
+      if (safeExpertTeam) request[key] = safeExpertTeam
+      continue
+    }
+    if (key === 'roundtableHandoff') {
+      const safeHandoff = sanitizeRoundtableHandoffPayload(frame[key])
+      if (safeHandoff) request[key] = safeHandoff
+      continue
+    }
+    request[key] = frame[key]
+  }
   const content: Record<string, unknown> = {}
   if (typeof frame.content === 'string') content.text = frame.content
   else if (record(frame.content)) {
@@ -41,14 +65,6 @@ export function snapshotAdmissionRequest(frame: Record<string, unknown>): Admiss
   }
   request.content = content
   return { version: 1, wireBase64: Buffer.from(JSON.stringify(request)).toString('base64') }
-}
-
-export interface AdmissionRestartRecoveryDeps {
-  releaseReservation(ref: AbortedJournalRef): Promise<void>
-}
-export interface AdmissionRestartStorageDeps extends AdmissionRestartRecoveryDeps {
-  loadLatestSource(q: Pool | PoolClient, row: TurnDispatchRow, lock: boolean): Promise<MessageLike | null>
-  advanceTimeline(q: PoolClient, sessionId: string, userId: string): Promise<void>
 }
 
 function lineage(source: MessageLike): { root: string; attempt: number } | null {
@@ -188,6 +204,18 @@ export async function recoverAdmissionAfterRestart(pool: Pool, dispatchId: strin
     client.release()
   }
   if (committed) {
+    // OCV5-995 safety net: repeated not_accepted on the same docker container in
+    // one recovery chain proves the carrier is unable to accept turns; fence it
+    // immediately so subsequent attempts switch to a fresh replacement container.
+    if (
+      original.runtimeKind !== 'desktop' &&
+      original.agentContainerId !== null &&
+      original.agentContainerId !== undefined &&
+      initialLineage.attempt >= 2 &&
+      !isRemoteCarrierFault(original.failureCode)
+    ) {
+      markContainerCrashFenced(original.agentContainerId, 'admission_restart_not_accepted')
+    }
     // A pre-check can precede journal creation; its stable reservation must
     // also be released when the old request has no journal row at all.
     const refs = new Map(reservations.map(ref => [ref.requestId, ref]))

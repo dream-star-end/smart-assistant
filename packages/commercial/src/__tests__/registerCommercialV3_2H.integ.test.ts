@@ -27,6 +27,7 @@ import {
 import { query } from "../db/queries.js";
 import { runMigrations } from "../db/migrate.js";
 import { registerCommercial, type RegisterCommercialResult } from "../index.js";
+import { peekModelCatalogCache } from "../billing/modelCatalogRuntime.js";
 import { signAccess } from "../auth/jwt.js";
 import { ContainerUnreadyError } from "../ws/userChatBridge.js";
 import { resetTestSchemaForTest } from "./helpers/db.js";
@@ -171,6 +172,62 @@ describe("V3 2H — registerCommercial 接入装配", () => {
       s.once("error", reject);
       s.listen(port, "127.0.0.1", () => s.close(() => resolve()));
     });
+  });
+
+  test("shutdown 释放 ModelCatalogCache LISTEN 连接（pg_stat_activity 归零且单例清空）", async (t) => {
+    if (skipIfNoDb(t)) return;
+    const countCatalogListeners = async (): Promise<number> => {
+      const probePool = createPool({ connectionString: TEST_DB_URL, max: 1 });
+      try {
+        const res = await probePool.query<{ cnt: string }>(
+          `SELECT count(*)::text AS cnt
+             FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND application_name = 'openclaude-commercial-model-catalog'`,
+        );
+        return Number(res.rows[0]?.cnt ?? "0");
+      } finally {
+        await probePool.end();
+      }
+    };
+
+    const port = await pickFreePort();
+    process.env.INTERNAL_PROXY_BIND = "127.0.0.1";
+    process.env.INTERNAL_PROXY_PORT = String(port);
+    const r = await registerCommercial(null, { jwtSecret: JWT_SECRET });
+    try {
+      assert.notEqual(
+        peekModelCatalogCache(),
+        null,
+        "内部代理启动后应初始化进程级 ModelCatalogCache 单例",
+      );
+      const beforeShutdown = await countCatalogListeners();
+      assert.ok(
+        beforeShutdown >= 1,
+        `预期至少有 1 条 openclaude-commercial-model-catalog LISTEN 连接，实际=${beforeShutdown}`,
+      );
+    } finally {
+      await r.shutdown();
+    }
+
+    assert.equal(
+      peekModelCatalogCache(),
+      null,
+      "shutdown 后进程级 ModelCatalogCache 单例应清空",
+    );
+
+    // 等待 PG 后端回收已关闭的 TCP 会话（通常 <50ms）
+    let remaining = await countCatalogListeners();
+    const deadline = Date.now() + 2000;
+    while (remaining > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      remaining = await countCatalogListeners();
+    }
+    assert.equal(
+      remaining,
+      0,
+      `shutdown 后不应残留 openclaude-commercial-model-catalog LISTEN 连接，实际=${remaining}`,
+    );
   });
 
   test("INTERNAL_PROXY_BIND=0.0.0.0 → ConfigError(防裸暴公网)", async (t) => {

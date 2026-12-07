@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { insertFeedback } from "../../admin/feedback.js";
 import { verifyCommercialJwtSync } from "../../auth/jwtSync.js";
 import { query } from "../../db/queries.js";
+import { isInboxCategory, type InboxCategory } from "../../inbox/inbox.js";
 import { HttpError, readJsonBody, sendJson } from "../util.js";
 import {
   DEFAULT_RATE_LIMITS,
@@ -141,6 +142,14 @@ function parseInboxOffset(raw: string | null): number | undefined {
   return n;
 }
 
+function parseInboxCategoryParam(raw: unknown): InboxCategory | undefined {
+  if (raw === undefined || raw === null || raw === "" || raw === "all") return undefined;
+  if (isInboxCategory(raw)) return raw;
+  throw new HttpError(400, "VALIDATION", "invalid category", {
+    issues: [{ path: "category", message: String(raw) }],
+  });
+}
+
 export async function serveListMyInbox(
   req: IncomingMessage,
   res: ServerResponse,
@@ -150,11 +159,12 @@ export async function serveListMyInbox(
   const sp = url.searchParams;
   const unreadOnlyRaw = sp.get("unread_only");
   const unreadOnly = unreadOnlyRaw === "1" || unreadOnlyRaw === "true";
+  const category = parseInboxCategoryParam(sp.get("category"));
   const limit = parseInboxLimit(sp.get("limit"));
   const offset = parseInboxOffset(sp.get("offset"));
 
   const { listMyInbox } = await import("../../inbox/inbox.js");
-  const r = await listMyInbox({ userId: user.id, unreadOnly, limit, offset });
+  const r = await listMyInbox({ userId: user.id, unreadOnly, category, limit, offset });
   sendJson(res, 200, r);
 }
 
@@ -162,9 +172,9 @@ export async function serveCountMyInboxUnread(
   res: ServerResponse,
   user: AuthenticatedHttpUser,
 ): Promise<void> {
-  const { countMyUnread } = await import("../../inbox/inbox.js");
-  const n = await countMyUnread(user.id);
-  sendJson(res, 200, { unread_count: n });
+  const { countMyUnreadSummary } = await import("../../inbox/inbox.js");
+  const summary = await countMyUnreadSummary(user.id);
+  sendJson(res, 200, summary);
 }
 
 export async function serveMarkInboxRead(
@@ -173,14 +183,15 @@ export async function serveMarkInboxRead(
   user: AuthenticatedHttpUser,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
-  const m = url.pathname.match(/^\/api\/me\/messages\/([1-9][0-9]{0,19})\/read$/);
+  const m = url.pathname.match(/^\/api\/me\/messages\/([1-9][0-9]{0,19})\/(read|unread)$/);
   if (!m) {
-    throw new HttpError(404, "NOT_FOUND", "expected /api/me/messages/:id/read");
+    throw new HttpError(404, "NOT_FOUND", "expected /api/me/messages/:id/read or /unread");
   }
   const id = m[1]!;
-  const { markRead, InboxError } = await import("../../inbox/inbox.js");
+  const action = m[2]!;
+  const { markRead, markUnread, InboxError } = await import("../../inbox/inbox.js");
   try {
-    const r = await markRead(user.id, id);
+    const r = action === "unread" ? await markUnread(user.id, id) : await markRead(user.id, id);
     sendJson(res, 200, { ok: true, already: r.already });
   } catch (err) {
     if (err instanceof InboxError && err.code === "NOT_FOUND") {
@@ -191,10 +202,21 @@ export async function serveMarkInboxRead(
 }
 
 export async function serveReadAllInbox(
+  req: IncomingMessage,
   res: ServerResponse,
   user: AuthenticatedHttpUser,
 ): Promise<void> {
+  const body = await readJsonBody(req);
+  let category: InboxCategory | undefined;
+  if (body !== undefined) {
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      throw new HttpError(400, "VALIDATION", "body must be an object", {
+        issues: [{ path: "body", message: "must be object" }],
+      });
+    }
+    category = parseInboxCategoryParam((body as Record<string, unknown>).category);
+  }
   const { readAll } = await import("../../inbox/inbox.js");
-  const r = await readAll(user.id);
+  const r = await readAll(user.id, category);
   sendJson(res, 200, { ok: true, inserted: r.inserted });
 }

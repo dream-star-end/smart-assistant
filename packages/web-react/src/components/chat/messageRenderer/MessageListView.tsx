@@ -1,7 +1,7 @@
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
 import { createBlankDetector } from "../../../lib/chat/timelineBlankProbe";
-import type { VisibleVirtualRowAnchor } from "../archivePaging";
+import type { VisibleVirtualRowAnchor } from "../../../lib/chat/archivePaging";
 import { PermissionPromptHost } from "../lazyTimelineCards";
 import {
   ScrollToBottomButton,
@@ -480,6 +480,7 @@ function MessageListTranscript({
   );
   const renderItem = createTimelineItemRenderer({
     renderItems: pipeline.renderItems, turnStart: pipeline.turnStart,
+    turnLineageParents: projection.turnLineageParents,
     actionRowFinal: pipeline.actionRowFinal, failureIsPresentedBelow: projection.failureIsPresentedBelow,
     sending, sessionId, historyGeneration, processPaging: core.processPaging,
     turnActivity, readOnly, cb, onRespondPermission, findQuery: findState.findQuery,
@@ -556,6 +557,7 @@ export function MessageListView({
       turnActivity={turnActivity}
       transientNotice={transientNotice}
       historyLoading={historyLoading}
+      cb={props.cb}
     />
   );
   const pendingSig = core.messages

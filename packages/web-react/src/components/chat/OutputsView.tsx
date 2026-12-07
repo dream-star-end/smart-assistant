@@ -17,14 +17,14 @@ import {
   MessageSquarePlus,
   MonitorPlay,
 } from "lucide-react";
-import { type ReactNode, lazy, useEffect, useState } from "react";
+import { type ReactNode, lazy, useEffect, useRef, useState } from "react";
 import { useViewportClass } from "../../hooks/useMdViewport";
 import type { ChatMessage } from "../../lib/chat/model";
 import { cn } from "../../lib/utils";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import type { ToolLike } from "../tool/format";
 import { SegmentedControl, Skeleton, Spinner } from "../ui";
-import type { TargetOutputRequest } from "./inspectorState";
+import type { TargetOutputRequest } from "../../lib/chat/inspectorState";
 import { useSignedSrc } from "./media";
 import type { FilePreviewStatus } from "./OutputPreview";
 import { DownloadButton, QuickAnnotateDrawer, WorkbenchEvidenceCard } from "./OutputsAuxParts";
@@ -94,13 +94,14 @@ function ExtTile({ path, kind, className }: { path: string; kind: OutputKind; cl
   );
 }
 
-/** 本轮标题 + 翻轮 + 一行摘要(浏览器视图也用)。 */
+/** 本轮标题 + 翻轮 + 一行摘要(浏览器视图也用)。`condensed` 用于桌面端单文件精读态收敛高度。 */
 export function TurnBar({
   turn,
   index,
   total,
   running,
   fileCount,
+  condensed = false,
   onPrev,
   onNext,
 }: {
@@ -109,6 +110,7 @@ export function TurnBar({
   total: number;
   running: boolean;
   fileCount: number;
+  condensed?: boolean;
   onPrev: () => void;
   onNext: () => void;
 }) {
@@ -117,41 +119,76 @@ export function TurnBar({
   if (s.durationMs !== null && !running) parts.push(`用时 ${formatDuration(s.durationMs)}`);
   if (s.steps > 0) parts.push(`${s.steps} 步${s.failedSteps > 0 ? `（${s.failedSteps} 步失败）` : ""}`);
   if (fileCount > 0) parts.push(`${fileCount} 个文件`);
+
+  const turnSwitcher = (
+    <div className="oc-surface-recessed inline-flex shrink-0 items-center gap-0.5 rounded-full p-0.5">
+      <button
+        type="button"
+        aria-label="上一轮"
+        disabled={index <= 0}
+        onClick={onPrev}
+        className="oc-btn-tactile inline-flex size-5 items-center justify-center rounded-full outline-none transition-colors hover:bg-surface hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 [@media(hover:none)]:size-11"
+      >
+        <ChevronLeft size={13} strokeWidth={1.65} />
+      </button>
+      <span className="px-1.5 font-medium tabular-nums text-muted" data-testid="outputs-turn-counter">
+        第 {index + 1} / {total} 轮
+      </span>
+      <button
+        type="button"
+        aria-label="下一轮"
+        disabled={index >= total - 1}
+        onClick={onNext}
+        className="oc-btn-tactile inline-flex size-5 items-center justify-center rounded-full outline-none transition-colors hover:bg-surface hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 [@media(hover:none)]:size-11"
+      >
+        <ChevronRight size={13} strokeWidth={1.65} />
+      </button>
+    </div>
+  );
+
+  const statusBadge =
+    s.status === "running" ? (
+      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-0.5 font-medium text-muted">
+        <span className="oc-manus-orb" aria-hidden="true" />
+        进行中
+      </span>
+    ) : s.status === "error" ? (
+      <span className="oc-badge-craft shrink-0 rounded-full px-2.5 py-0.5 font-medium text-danger">出错</span>
+    ) : null;
+
+  if (condensed) {
+    return (
+      <div
+        className="flex min-h-10 shrink-0 items-center gap-2 border-b border-border/80 bg-bg/40 px-4 py-1.5 text-caption text-faint"
+        data-testid="outputs-turn"
+        data-condensed="true"
+      >
+        {turnSwitcher}
+        <h3 className="min-w-0 flex-1 truncate text-meta font-medium text-fg" title={turn.title}>
+          {turn.title}
+        </h3>
+        {parts.length > 0 && (
+          <p className="hidden shrink-0 items-center gap-x-1.5 text-caption text-faint sm:flex" data-testid="outputs-summary">
+            {parts.map((p, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: 摘要片段按位置
+              <span key={i} className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                {i > 0 && <span aria-hidden>·</span>}
+                {p}
+              </span>
+            ))}
+          </p>
+        )}
+        {statusBadge}
+      </div>
+    );
+  }
+
   return (
-    <div className="border-b border-border/60 px-4 pt-3 pb-2.5" data-testid="outputs-turn">
+    <div className="border-b border-border bg-surface px-4 pt-3 pb-2.5" data-testid="outputs-turn">
       <div className="mb-1.5 flex items-center gap-1.5 text-caption text-faint">
-        <div className="oc-surface-recessed inline-flex items-center gap-0.5 rounded-full p-0.5">
-          <button
-            type="button"
-            aria-label="上一轮"
-            disabled={index <= 0}
-            onClick={onPrev}
-            className="oc-btn-tactile inline-flex size-5 items-center justify-center rounded-full outline-none transition-colors hover:bg-surface hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 [@media(hover:none)]:size-11"
-          >
-            <ChevronLeft size={13} />
-          </button>
-          <span className="px-1.5 font-medium tabular-nums text-muted" data-testid="outputs-turn-counter">
-            第 {index + 1} / {total} 轮
-          </span>
-          <button
-            type="button"
-            aria-label="下一轮"
-            disabled={index >= total - 1}
-            onClick={onNext}
-            className="oc-btn-tactile inline-flex size-5 items-center justify-center rounded-full outline-none transition-colors hover:bg-surface hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-30 [@media(hover:none)]:size-11"
-          >
-            <ChevronRight size={13} />
-          </button>
-        </div>
+        {turnSwitcher}
         <span className="flex-1" />
-        {s.status === "running" ? (
-          <span className="oc-badge-craft inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 font-medium text-accent">
-            <Spinner size={11} />
-            进行中
-          </span>
-        ) : s.status === "error" ? (
-          <span className="oc-badge-craft rounded-full px-2.5 py-0.5 font-medium text-danger">出错</span>
-        ) : null}
+        {statusBadge}
       </div>
       <h3 className="line-clamp-2 text-body font-semibold leading-snug tracking-tight text-fg" title={turn.title}>
         {turn.title}
@@ -203,15 +240,18 @@ function computeHeroMeta(
   return { replayed, meta, richPreview, textual, change, options };
 }
 
-/** 主卡片:文件。移动端紧凑态全出血单滚动直出正文，读取失败时自动隐藏底部「批注修改」。 */
+/** 主卡片:文件。移动端紧凑态全出血单滚动直出正文，桌面端统一精读顶栏模式下自动省略重复头部。 */
 function FileHero({
   file,
   messages,
   turnEnd,
   compact = false,
   singleFileDesktop = false,
+  hideHeader = false,
+  hideDownloadInFooter = false,
   controlledView,
   onControlledViewChange,
+  onPreviewStatusChange,
   showCompactViewInBar = false,
   onBackToList,
   onOpenStep,
@@ -223,8 +263,13 @@ function FileHero({
   compact?: boolean;
   /** 桌面端单文件直达模式：头部附带文件改动摘要标识，免于下方重复列单文件卡片。 */
   singleFileDesktop?: boolean;
+  /** 桌面端已由 OutputsCompactBar 合并承载单层顶栏时隐藏重复内部 header。 */
+  hideHeader?: boolean;
+  /** 下载按钮已上提到统一顶栏时，底栏不再重复渲染。 */
+  hideDownloadInFooter?: boolean;
   controlledView?: HeroView | null;
   onControlledViewChange?: (v: HeroView) => void;
+  onPreviewStatusChange?: (status: FilePreviewStatus) => void;
   showCompactViewInBar?: boolean;
   onBackToList?: () => void;
   onOpenStep: (message: ToolLike) => void;
@@ -237,6 +282,11 @@ function FileHero({
   const [previewStatus, setPreviewStatus] = useState<FilePreviewStatus>(() =>
     replayed !== null ? "ready" : "loading",
   );
+  const onPreviewStatusChangeRef = useRef(onPreviewStatusChange);
+  onPreviewStatusChangeRef.current = onPreviewStatusChange;
+  useEffect(() => {
+    onPreviewStatusChangeRef.current?.(previewStatus);
+  }, [previewStatus]);
   const activeChosen = controlledView !== undefined ? controlledView : chosen;
   const setView = onControlledViewChange ?? setChosen;
   const view: HeroView =
@@ -353,41 +403,43 @@ function FileHero({
       data-testid="outputs-hero"
       aria-label={`${meta.label} ${file.name}`}
     >
-      <header
-        className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border/70 px-4 py-2.5"
-        data-testid={singleFileDesktop ? "outputs-file" : undefined}
-      >
-        <ExtTile path={file.path} kind={file.kind} />
-        <div className="min-w-32 flex-1" title={file.path}>
-          <div className="flex items-center gap-2">
-            <span className="truncate text-body font-semibold text-fg" data-testid="outputs-hero-name">
-              {file.name}
-            </span>
-            {change?.hasError && <span className="shrink-0 text-caption font-medium text-danger">有失败</span>}
-            {change && (change.hasCounts !== false || change.hasError) && (
-              <LineCounts added={change.added} removed={change.removed} />
-            )}
+      {!hideHeader && (
+        <header
+          className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border/70 px-4 py-2.5"
+          data-testid={singleFileDesktop ? "outputs-file" : undefined}
+        >
+          <ExtTile path={file.path} kind={file.kind} />
+          <div className="min-w-32 flex-1" title={file.path}>
+            <div className="flex items-center gap-2">
+              <span className="truncate text-body font-semibold text-fg" data-testid="outputs-hero-name">
+                {file.name}
+              </span>
+              {change?.hasError && <span className="shrink-0 text-caption font-medium text-danger">有失败</span>}
+              {change && (change.hasCounts !== false || change.hasError) && (
+                <LineCounts added={change.added} removed={change.removed} />
+              )}
+            </div>
+            <div className="truncate text-caption text-faint">
+              {[
+                dir,
+                change ? `${change.entries.length} 次改动` : meta.label,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </div>
           </div>
-          <div className="truncate text-caption text-faint">
-            {[
-              dir,
-              change ? `${change.entries.length} 次改动` : meta.label,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </div>
-        </div>
-        {options.length > 1 && (
-          <SegmentedControl
-            className="ml-auto"
-            size="sm"
-            value={view}
-            onValueChange={(v) => setView(v)}
-            options={options}
-            aria-label="查看方式"
-          />
-        )}
-      </header>
+          {options.length > 1 && (
+            <SegmentedControl
+              className="ml-auto"
+              size="sm"
+              value={view}
+              onValueChange={(v) => setView(v)}
+              options={options}
+              aria-label="查看方式"
+            />
+          )}
+        </header>
+      )}
       {body}
       {quickAnnotateOpen && !usesRichBar && canAnnotate && (
         <QuickAnnotateDrawer
@@ -398,7 +450,7 @@ function FileHero({
           onClose={() => setQuickAnnotateOpen(false)}
         />
       )}
-      <footer className="flex items-center gap-2 border-t border-border/70 bg-hover/15 px-4 py-2 text-caption text-faint">
+      <footer className="flex items-center gap-2 border-t border-border bg-bg/45 px-4 py-2 text-caption text-faint">
         <span className="min-w-0 flex-1 truncate" data-testid="outputs-hero-origin">
           {view === "changes"
             ? `${change?.entries.length ?? 0} 次改动`
@@ -413,14 +465,16 @@ function FileHero({
             type="button"
             data-testid="hero-quick-annotate"
             onClick={() => setQuickAnnotateOpen((v) => !v)}
-            className="oc-btn-tactile inline-flex min-h-7 items-center gap-1 rounded-md px-2 text-caption font-medium text-accent outline-none transition-colors hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            className="oc-btn-tactile inline-flex min-h-7 items-center gap-1 rounded-lg px-2.5 text-caption font-medium text-accent outline-none transition-colors hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
           >
-            <MessageSquarePlus size={12} aria-hidden />
+            <MessageSquarePlus size={12} strokeWidth={1.65} aria-hidden />
             批注修改
           </button>
         )}
         <CopyIconButton getText={() => file.path} label="复制路径" doneText="已复制路径" />
-        {!isPreviewError && file.path.startsWith("/") && <DownloadButton path={file.path} name={file.name} />}
+        {!hideDownloadInFooter && !isPreviewError && file.path.startsWith("/") && (
+          <DownloadButton path={file.path} name={file.name} />
+        )}
       </footer>
     </article>
   );
@@ -429,10 +483,14 @@ function FileHero({
 function MediaHero({
   media,
   compact = false,
+  hideNameInFooter = false,
+  hideDownloadInFooter = false,
   onAnnotateToComposer,
 }: {
   media: OutputMedia;
   compact?: boolean;
+  hideNameInFooter?: boolean;
+  hideDownloadInFooter?: boolean;
   onAnnotateToComposer?: (draft: string) => void;
 }) {
   const [annotateOpen, setAnnotateOpen] = useState(false);
@@ -481,21 +539,27 @@ function MediaHero({
           onClose={() => setAnnotateOpen(false)}
         />
       )}
-      <footer className="flex items-center gap-2 border-t border-border/70 bg-hover/15 px-4 py-2 text-caption text-faint">
-        <span className="min-w-0 flex-1 truncate font-medium text-fg" data-testid="outputs-hero-name" title={media.src}>
-          {media.name}
-        </span>
+      <footer className="flex items-center gap-2 border-t border-border bg-bg/45 px-4 py-2 text-caption text-faint">
+        {hideNameInFooter ? (
+          <span className="min-w-0 flex-1 truncate" title={media.src}>
+            媒体产物
+          </span>
+        ) : (
+          <span className="min-w-0 flex-1 truncate font-medium text-fg" data-testid="outputs-hero-name" title={media.src}>
+            {media.name}
+          </span>
+        )}
         <button
           type="button"
           data-testid="hero-quick-annotate"
           onClick={() => setAnnotateOpen((v) => !v)}
-          className="oc-btn-tactile inline-flex min-h-7 items-center gap-1 rounded-md px-2 text-caption font-medium text-accent outline-none transition-colors hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+          className="oc-btn-tactile inline-flex min-h-7 items-center gap-1 rounded-lg px-2.5 text-caption font-medium text-accent outline-none transition-colors hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
         >
-          <MessageSquarePlus size={12} aria-hidden />
+          <MessageSquarePlus size={12} strokeWidth={1.65} aria-hidden />
           批注修改
         </button>
         <CopyIconButton getText={() => media.src} label="复制路径" doneText="已复制路径" />
-        {media.src.startsWith("/") && <DownloadButton path={media.src} name={media.name} />}
+        {!hideDownloadInFooter && media.src.startsWith("/") && <DownloadButton path={media.src} name={media.name} />}
       </footer>
     </article>
   );
@@ -511,8 +575,8 @@ function Thumb({ media, active, onPick }: { media: OutputMedia; active: boolean;
       aria-pressed={active}
       data-testid="outputs-media"
       className={cn(
-        "relative aspect-square overflow-hidden rounded-lg border bg-hover outline-none transition focus-visible:ring-2 focus-visible:ring-ring",
-        active ? "border-accent ring-2 ring-accent/25" : "border-border/70 hover:border-border-strong",
+        "relative aspect-square overflow-hidden rounded-xl border bg-surface outline-none transition-[border-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring",
+        active ? "border-accent ring-2 ring-accent/25" : "border-border hover:border-border-strong",
       )}
     >
       {url ? (
@@ -581,7 +645,7 @@ function DeliverableSummaryStrip({
           data-testid="outputs-filter-all"
           onClick={() => onSelectCategory("all")}
           className={cn(
-            "oc-btn-tactile inline-flex h-7 shrink-0 items-center gap-1 rounded-sm px-2.5 text-caption font-medium whitespace-nowrap outline-none transition-all focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+            "oc-btn-tactile inline-flex h-7 shrink-0 items-center gap-1 rounded-sm px-2.5 text-caption font-medium whitespace-nowrap outline-none transition-[background-color,border-color,color,opacity] focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
             activeCategory === "all"
               ? "oc-segmented-thumb text-accent"
               : "text-muted hover:text-fg",
@@ -600,7 +664,7 @@ function DeliverableSummaryStrip({
               data-testid={`outputs-filter-${c.category}`}
               onClick={() => onSelectCategory(active ? "all" : c.category)}
               className={cn(
-                "oc-btn-tactile inline-flex h-7 shrink-0 items-center gap-1 rounded-sm px-2.5 text-caption font-medium whitespace-nowrap outline-none transition-all focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+                "oc-btn-tactile inline-flex h-7 shrink-0 items-center gap-1 rounded-sm px-2.5 text-caption font-medium whitespace-nowrap outline-none transition-[background-color,border-color,color,opacity] focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
                 active
                   ? "oc-segmented-thumb text-accent"
                   : "text-muted hover:text-fg",
@@ -616,7 +680,7 @@ function DeliverableSummaryStrip({
   );
 }
 
-/** Codex 风格清爽文件目录总览：顶行汇总 `文件与产出 · N 项` + `+add −del`，发丝分隔文件行 + 媒体/链接/来源。 */
+/** Codex 风格清爽文件目录总览：顶行汇总 `文件与产出 · N 项`（或 `全部产出 · N 项`）+ `+add −del`，发丝分隔文件行 + 媒体/链接/来源。 */
 function DirectoryOverview({
   outputs,
   hero,
@@ -624,6 +688,8 @@ function DirectoryOverview({
   compact,
   turnIndex,
   turnTotal,
+  headerTitle = "文件与产出",
+  fileTurnIndex,
   onPrevTurn,
   onNextTurn,
   onSelectCategory,
@@ -636,6 +702,9 @@ function DirectoryOverview({
   compact: boolean;
   turnIndex: number;
   turnTotal: number;
+  headerTitle?: string;
+  /** 跨轮汇总模式：记录每个文件最近一次更新所在轮次下标（0-based）。 */
+  fileTurnIndex?: ReadonlyMap<string, number>;
   onPrevTurn: () => void;
   onNextTurn: () => void;
   onSelectCategory: (cat: DeliverableCategory | "all") => void;
@@ -665,13 +734,13 @@ function DirectoryOverview({
             data-testid="outputs-directory-header"
           >
             <span className="font-medium text-fg">
-              文件与产出 · <span className="tabular-nums">{deliverableTotal}</span> 项
+              {headerTitle} · <span className="tabular-nums">{deliverableTotal}</span> 项
             </span>
             {totals.hasCounts && (
               <LineCounts added={totals.added} removed={totals.removed} />
             )}
             <span className="flex-1" />
-            {compact && turnTotal > 1 && (
+            {compact && turnTotal > 1 && !fileTurnIndex && (
               <div className="oc-surface-recessed inline-flex shrink-0 items-center gap-0.5 rounded-md p-0.5">
                 <button
                   type="button"
@@ -707,15 +776,17 @@ function DirectoryOverview({
 
       <div className="space-y-5 pb-6">
         {includeFilesAndMedia && filteredFiles.length > 0 && (
-          <section data-testid="outputs-files">
-            <ul className="divide-y divide-border/55 border-b border-border/60">
+          <section data-testid="outputs-files" className="px-4 pt-3">
+            <ul className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-surface">
               {filteredFiles.map((f) => {
                 const active = hero?.type === "file" && hero.path === f.path;
                 const meta = classifyDeliverable(f.path);
                 const dir = displayDir(f.path);
+                const fromTurn = fileTurnIndex?.get(f.path);
                 const subline = [
                   dir,
                   f.change ? `${f.change.entries.length} 次改动` : meta.label,
+                  fromTurn !== undefined ? `第 ${fromTurn + 1} 轮` : "",
                 ]
                   .filter(Boolean)
                   .join(" · ");
@@ -745,10 +816,14 @@ function DirectoryOverview({
                         ) : (
                           <span className="wb-type-pill">{meta.shortBadge}</span>
                         )}
+                        <span className="hidden rounded-lg border border-border bg-surface px-2 py-0.5 text-caption font-medium text-muted transition-colors group-hover:border-border-strong group-hover:text-fg sm:inline-flex">
+                          查看
+                        </span>
                         <ChevronRight
                           size={14}
+                          strokeWidth={1.65}
                           aria-hidden
-                          className="text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-muted"
+                          className="text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-muted sm:hidden"
                         />
                       </span>
                     </button>
@@ -779,20 +854,22 @@ function DirectoryOverview({
         {links.length > 0 && (
           <div className="pt-3">
             <Section icon={MonitorPlay} title="本机预览" count={links.length} testId="outputs-links">
-              <ul className="divide-y divide-border/55 overflow-hidden rounded-lg border border-border/70">
+              <ul className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-surface">
                 {links.map((l) => (
                   <li key={l.url}>
                     {/* 普通链接:App 的全局点击监听会把容器回环地址交给「容器预览」打开。 */}
                     <a
                       href={l.url}
-                      className="group flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left outline-none transition-colors hover:bg-hover/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                      className="group flex w-full min-w-0 items-center gap-3 px-3.5 py-2.5 text-left outline-none transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:min-h-11"
                       data-testid="outputs-link"
                     >
-                      <span className="oc-icon-badge-accent flex size-7 shrink-0 items-center justify-center rounded-md">
-                        <MonitorPlay size={14} strokeWidth={1.75} />
+                      <span className="oc-icon-badge-accent flex size-7 shrink-0 items-center justify-center rounded-lg">
+                        <MonitorPlay size={14} strokeWidth={1.65} />
                       </span>
                       <span className="min-w-0 flex-1 truncate font-mono text-meta font-medium text-fg">{l.label}</span>
-                      <span className="shrink-0 text-caption font-medium text-accent">打开预览</span>
+                      <span className="shrink-0 rounded-lg bg-primary px-2.5 py-1 text-caption font-medium text-primary-fg transition-opacity group-hover:opacity-90">
+                        打开预览
+                      </span>
                     </a>
                   </li>
                 ))}
@@ -804,7 +881,7 @@ function DirectoryOverview({
         {sources.length > 0 && (
           <div className="pt-3">
             <Section icon={Globe} title="参考来源" count={sources.length} testId="outputs-sources">
-              <ul className="divide-y divide-border/55 overflow-hidden rounded-lg border border-border/70 p-0.5">
+              <ul className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-surface p-1">
                 {shownSources.map((s) => (
                   <li key={s.url} data-container-preview-ignore="">
                     <a href={s.url} target="_blank" rel="noopener noreferrer" className={quietRow} data-testid="outputs-source" title={s.url}>
@@ -842,6 +919,86 @@ function DirectoryOverview({
   );
 }
 
+type SessionAggregatedOutputs = {
+  outputs: TurnOutputs;
+  fileTurnIndex: Map<string, number>;
+  turnsWithDeliverables: number;
+  totalDeliverables: number;
+};
+
+/** 跨轮聚合本次会话的全部交付物：按最新轮次优先排序并按路径去重，同名文件跨轮改动自动合并统计。 */
+export function collectAllSessionOutputs(turns: readonly WorkTurn[]): SessionAggregatedOutputs {
+  const fileMap = new Map<string, OutputFile>();
+  const fileOrder: string[] = [];
+  const fileTurnIndex = new Map<string, number>();
+  const media: OutputMedia[] = [];
+  const seenMedia = new Set<string>();
+  const links: TurnOutputs["links"] = [];
+  const seenLinks = new Set<string>();
+  const sources: TurnOutputs["sources"] = [];
+  const seenSources = new Set<string>();
+  let turnsWithDeliverables = 0;
+
+  for (let ti = turns.length - 1; ti >= 0; ti -= 1) {
+    const turn = turns[ti];
+    if (!turn) continue;
+    const o = collectTurnOutputs(turn);
+    if (o.files.length + o.media.length > 0) turnsWithDeliverables += 1;
+
+    for (const f of o.files) {
+      const existing = fileMap.get(f.path);
+      if (!existing) {
+        fileOrder.push(f.path);
+        fileTurnIndex.set(f.path, ti);
+        fileMap.set(f.path, {
+          ...f,
+          change: f.change ? { ...f.change, entries: [...f.change.entries] } : undefined,
+        });
+      } else if (f.change) {
+        if (!existing.change) {
+          existing.change = { ...f.change, entries: [...f.change.entries] };
+        } else {
+          existing.change = {
+            ...existing.change,
+            entries: [...f.change.entries, ...existing.change.entries],
+            added: existing.change.added + f.change.added,
+            removed: existing.change.removed + f.change.removed,
+            hasCounts: existing.change.hasCounts !== false && f.change.hasCounts !== false,
+            hasError: existing.change.hasError || f.change.hasError,
+            running: existing.change.running || f.change.running,
+          };
+        }
+      }
+    }
+
+    for (const m of o.media) {
+      if (seenMedia.has(m.src)) continue;
+      seenMedia.add(m.src);
+      media.push(m);
+    }
+
+    for (const l of o.links) {
+      if (seenLinks.has(l.url)) continue;
+      seenLinks.add(l.url);
+      links.push(l);
+    }
+
+    for (const s of o.sources) {
+      if (seenSources.has(s.url)) continue;
+      seenSources.add(s.url);
+      sources.push(s);
+    }
+  }
+
+  const files = fileOrder.map((p) => fileMap.get(p)!);
+  return {
+    outputs: { files, media, links, sources },
+    fileTurnIndex,
+    turnsWithDeliverables,
+    totalDeliverables: files.length + media.length,
+  };
+}
+
 function buildAdHocTarget(target: TargetOutputRequest): { file?: OutputFile; media?: OutputMedia } {
   const rawPath = target.path?.trim();
   if (!rawPath) return {};
@@ -863,6 +1020,58 @@ function buildAdHocTarget(target: TargetOutputRequest): { file?: OutputFile; med
       kind: outputKindOf(rawPath),
     },
   };
+}
+
+function OutputsScopeSwitch({
+  scope,
+  totalDeliverables,
+  turnsWithDeliverables,
+  onChange,
+}: {
+  scope: "all" | "turn";
+  totalDeliverables: number;
+  turnsWithDeliverables: number;
+  onChange: (next: "all" | "turn") => void;
+}) {
+  return (
+    <div
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-bg/45 px-4 py-1.5"
+      data-testid="outputs-scope-switch"
+    >
+      <div className="oc-surface-recessed inline-flex items-center gap-0.5 rounded-lg p-0.5" role="group" aria-label="产出查看范围">
+        <button
+          type="button"
+          aria-pressed={scope === "all"}
+          data-testid="outputs-scope-all"
+          onClick={() => onChange("all")}
+          className={cn(
+            "oc-btn-tactile inline-flex h-6 items-center gap-1 rounded-sm px-2.5 text-caption font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+            scope === "all" ? "oc-segmented-thumb text-fg" : "text-muted hover:text-fg",
+          )}
+        >
+          <span>全部产出</span>
+          <span className="tabular-nums text-faint">({totalDeliverables})</span>
+        </button>
+        <button
+          type="button"
+          aria-pressed={scope === "turn"}
+          data-testid="outputs-scope-turn"
+          onClick={() => onChange("turn")}
+          className={cn(
+            "oc-btn-tactile inline-flex h-6 items-center gap-1 rounded-sm px-2.5 text-caption font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+            scope === "turn" ? "oc-segmented-thumb text-fg" : "text-muted hover:text-fg",
+          )}
+        >
+          <span>按轮次</span>
+        </button>
+      </div>
+      {scope === "all" && (
+        <span className="truncate text-caption tabular-nums text-faint">
+          跨 {turnsWithDeliverables} 轮汇总 · 最新优先
+        </span>
+      )}
+    </div>
+  );
 }
 
 export function OutputsView({
@@ -889,7 +1098,28 @@ export function OutputsView({
   onAnnotateToComposer?: (draft: string) => void;
 }) {
   const isCompact = useWorkbenchSheet() || useViewportClass() === "compact";
+  const [scope, setScope] = useState<"turn" | "all">("turn");
+  const [suppressScopeBar, setSuppressScopeBar] = useState(false);
   const turn = turns[index];
+
+  useEffect(() => {
+    if (targetOutput?.nonce !== undefined) {
+      setScope("turn");
+    }
+  }, [targetOutput?.nonce]);
+
+  const sessionAgg = turns.length >= 2 ? collectAllSessionOutputs(turns) : null;
+  const currentTurnOutputs = turn ? collectTurnOutputs(turn) : null;
+  const currentDeliverables = currentTurnOutputs
+    ? currentTurnOutputs.files.length + currentTurnOutputs.media.length
+    : 0;
+  const canShowScopeSwitch = Boolean(
+    sessionAgg &&
+      sessionAgg.totalDeliverables > 0 &&
+      (sessionAgg.turnsWithDeliverables >= 2 || sessionAgg.totalDeliverables > currentDeliverables),
+  );
+  const activeScope: "turn" | "all" = canShowScopeSwitch ? scope : "turn";
+
   if (!turn) {
     if (targetOutput?.path || targetOutput?.manifestSrc) {
       const adHoc = buildAdHocTarget(targetOutput);
@@ -933,23 +1163,197 @@ export function OutputsView({
       </div>
     );
   }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" data-testid="outputs-view">
-      {/* key:换轮时主卡片的视图选择从头来。 */}
-      <TurnOutputsBody
-        key={turn.key}
-        messages={messages}
-        turn={turn}
-        index={index}
-        total={turns.length}
-        running={running}
-        compact={isCompact}
-        targetOutput={targetOutput}
-        onSelectTurn={onSelectTurn}
-        onOpenStep={onOpenStep}
-        onAnnotateToComposer={onAnnotateToComposer}
-      />
+      {canShowScopeSwitch && sessionAgg && !suppressScopeBar && (
+        <OutputsScopeSwitch
+          scope={activeScope}
+          totalDeliverables={sessionAgg.totalDeliverables}
+          turnsWithDeliverables={sessionAgg.turnsWithDeliverables}
+          onChange={(next) => {
+            setSuppressScopeBar(false);
+            setScope(next);
+          }}
+        />
+      )}
+      {activeScope === "all" && sessionAgg ? (
+        <AllOutputsBody
+          messages={messages}
+          aggregated={sessionAgg}
+          compact={isCompact}
+          onOpenStep={onOpenStep}
+          onAnnotateToComposer={onAnnotateToComposer}
+          onDetailModeChange={setSuppressScopeBar}
+        />
+      ) : (
+        /* key:换轮时主卡片的视图选择从头来。 */
+        <TurnOutputsBody
+          key={turn.key}
+          messages={messages}
+          turn={turn}
+          index={index}
+          total={turns.length}
+          running={running}
+          compact={isCompact}
+          targetOutput={targetOutput}
+          sessionDeliverableTotal={canShowScopeSwitch && sessionAgg ? sessionAgg.totalDeliverables : 0}
+          onSwitchToAll={canShowScopeSwitch ? () => setScope("all") : undefined}
+          onSelectTurn={onSelectTurn}
+          onOpenStep={onOpenStep}
+          onAnnotateToComposer={onAnnotateToComposer}
+          onDetailModeChange={setSuppressScopeBar}
+        />
+      )}
     </div>
+  );
+}
+
+/** 全任务聚合视图：汇总本次会话全部轮次的去重交付物，点击单文件直接进入单层清爽精读顶栏。 */
+function AllOutputsBody({
+  messages,
+  aggregated,
+  compact,
+  onOpenStep,
+  onAnnotateToComposer,
+  onDetailModeChange,
+}: {
+  messages: readonly ChatMessage[];
+  aggregated: SessionAggregatedOutputs;
+  compact: boolean;
+  onOpenStep: (message: ToolLike) => void;
+  onAnnotateToComposer?: (draft: string) => void;
+  onDetailModeChange: (inUnifiedDetail: boolean) => void;
+}) {
+  const { outputs, fileTurnIndex } = aggregated;
+  const [picked, setPicked] = useState<HeroRef | null>(null);
+  const [activeCategory, setActiveCategory] = useState<DeliverableCategory | "all">("all");
+  const [heroView, setHeroView] = useState<{ path: string; view: CompactHeroView } | null>(null);
+  const [previewErrorPath, setPreviewErrorPath] = useState<string | null>(null);
+
+  const valid =
+    picked &&
+    (picked.type === "file"
+      ? outputs.files.some((f) => f.path === picked.path)
+      : outputs.media.some((m) => m.src === picked.src));
+  const hero = valid ? picked : null;
+  const heroFile = hero?.type === "file" ? outputs.files.find((f) => f.path === hero.path) : undefined;
+  const heroMedia = hero?.type === "media" ? outputs.media.find((m) => m.src === hero.src) : undefined;
+  const inDetail = Boolean(heroFile || heroMedia);
+  const desktopUnified = !compact && inDetail;
+
+  useEffect(() => {
+    onDetailModeChange(desktopUnified);
+    return () => onDetailModeChange(false);
+  }, [desktopUnified, onDetailModeChange]);
+
+  const heroMeta = heroFile ? computeHeroMeta(heroFile, messages, undefined) : null;
+  const activeHeroView: CompactHeroView | undefined =
+    heroMeta && heroFile
+      ? heroView?.path === heroFile.path && heroMeta.options.some((o) => o.value === heroView.view)
+        ? heroView.view
+        : (heroMeta.options[0]?.value ?? "changes")
+      : undefined;
+
+  const backToList = () => setPicked(null);
+  const isFilePreviewError = Boolean(heroFile && activeHeroView !== "changes" && previewErrorPath === heroFile.path);
+  const heroTurnIdx = heroFile ? fileTurnIndex.get(heroFile.path) : undefined;
+
+  if (inDetail && (heroFile || heroMedia)) {
+    return (
+      <>
+        <OutputsCompactBar
+          turnIndex={0}
+          turnTotal={1}
+          onPrevTurn={() => {}}
+          onNextTurn={() => {}}
+          outputs={outputs}
+          hero={hero}
+          heroName={heroFile?.name ?? heroMedia?.name}
+          heroTitle={heroFile?.path ?? heroMedia?.src}
+          backLabel="全部产出"
+          showFileName
+          desktopUnified={desktopUnified}
+          leadingBadge={desktopUnified && heroFile ? <ExtTile path={heroFile.path} kind={heroFile.kind} /> : undefined}
+          metaAddon={
+            desktopUnified ? (
+              <span className="flex shrink-0 items-center gap-1.5">
+                {heroFile?.change?.hasError && <span className="text-caption font-medium text-danger">有失败</span>}
+                {heroFile?.change && (heroFile.change.hasCounts !== false || heroFile.change.hasError) && (
+                  <LineCounts added={heroFile.change.added} removed={heroFile.change.removed} />
+                )}
+                {heroTurnIdx !== undefined && (
+                  <span className="hidden rounded-full border border-border bg-bg px-2 py-0.5 text-caption tabular-nums text-faint sm:inline-flex">
+                    第 {heroTurnIdx + 1} 轮
+                  </span>
+                )}
+              </span>
+            ) : undefined
+          }
+          trailingAction={
+            desktopUnified ? (
+              heroFile && !isFilePreviewError && heroFile.path.startsWith("/") ? (
+                <DownloadButton path={heroFile.path} name={heroFile.name} />
+              ) : heroMedia && heroMedia.src.startsWith("/") ? (
+                <DownloadButton path={heroMedia.src} name={heroMedia.name} />
+              ) : undefined
+            ) : undefined
+          }
+          onBackToList={backToList}
+          onPick={(ref) => setPicked(ref)}
+          view={activeHeroView}
+          viewOptions={heroMeta?.options}
+          onChangeView={heroFile ? (v) => setHeroView({ path: heroFile.path, view: v }) : undefined}
+        />
+        <div className="flex min-h-0 flex-1 flex-col">
+          {heroFile ? (
+            <FileHero
+              key={heroFile.path}
+              file={heroFile}
+              messages={messages}
+              turnEnd={undefined}
+              compact={compact}
+              hideHeader={desktopUnified}
+              hideDownloadInFooter={desktopUnified}
+              controlledView={activeHeroView ?? null}
+              onControlledViewChange={(v) => setHeroView({ path: heroFile.path, view: v })}
+              onPreviewStatusChange={(status) =>
+                setPreviewErrorPath(status === "error" ? heroFile.path : previewErrorPath === heroFile.path ? null : previewErrorPath)
+              }
+              showCompactViewInBar={false}
+              onBackToList={backToList}
+              onOpenStep={onOpenStep}
+              onAnnotateToComposer={onAnnotateToComposer}
+            />
+          ) : heroMedia ? (
+            <MediaHero
+              media={heroMedia}
+              compact={compact}
+              hideNameInFooter={desktopUnified}
+              hideDownloadInFooter={desktopUnified}
+              onAnnotateToComposer={onAnnotateToComposer}
+            />
+          ) : null}
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <DirectoryOverview
+      outputs={outputs}
+      hero={hero}
+      activeCategory={activeCategory}
+      compact={compact}
+      turnIndex={0}
+      turnTotal={1}
+      headerTitle="全部产出"
+      fileTurnIndex={fileTurnIndex}
+      onPrevTurn={() => {}}
+      onNextTurn={() => {}}
+      onSelectCategory={setActiveCategory}
+      onPick={(ref) => setPicked(ref)}
+    />
   );
 }
 
@@ -961,9 +1365,12 @@ function TurnOutputsBody({
   running,
   compact,
   targetOutput,
+  sessionDeliverableTotal = 0,
+  onSwitchToAll,
   onSelectTurn,
   onOpenStep,
   onAnnotateToComposer,
+  onDetailModeChange,
 }: {
   messages: readonly ChatMessage[];
   turn: WorkTurn;
@@ -972,15 +1379,19 @@ function TurnOutputsBody({
   running: boolean;
   compact: boolean;
   targetOutput?: TargetOutputRequest | null;
+  sessionDeliverableTotal?: number;
+  onSwitchToAll?: () => void;
   onSelectTurn: (index: number) => void;
   onOpenStep: (message: ToolLike) => void;
   onAnnotateToComposer?: (draft: string) => void;
+  onDetailModeChange: (inUnifiedDetail: boolean) => void;
 }) {
   const outputs = collectTurnOutputs(turn);
   const [picked, setPicked] = useState<HeroRef | null>(null);
   const [adHocTarget, setAdHocTarget] = useState<TargetOutputRequest | null>(null);
   const [activeCategory, setActiveCategory] = useState<DeliverableCategory | "all">("all");
-  const [compactView, setCompactView] = useState<{ path: string; view: CompactHeroView } | null>(null);
+  const [heroView, setHeroView] = useState<{ path: string; view: CompactHeroView } | null>(null);
+  const [previewErrorPath, setPreviewErrorPath] = useState<string | null>(null);
 
   // 响应从主对话文件卡 / 科研报告 / 智能 UI 交付物卡点进来的精确定位请求。
   useEffect(() => {
@@ -1033,20 +1444,29 @@ function TurnOutputsBody({
   const fileCount = outputs.files.filter((f) => f.change).length;
   const activeManifestSrc = adHocTarget?.manifestSrc ?? null;
 
-  const compactHeroMeta = compact && heroFile ? computeHeroMeta(heroFile, messages, turnEnd) : null;
-  const activeCompactView =
-    compactHeroMeta && heroFile
-      ? compactView?.path === heroFile.path && compactHeroMeta.options.some((o) => o.value === compactView.view)
-        ? compactView.view
-        : (compactHeroMeta.options[0]?.value ?? "changes")
-      : undefined;
-
   const backToList = multiDeliverable
     ? () => {
         setPicked(null);
         setAdHocTarget(null);
       }
     : undefined;
+
+  // 桌面端多产物进入精读态：自动收敛冗余 TurnBar + FileHero 头部，全部收口进单层 ~52px 清爽顶栏。
+  const desktopUnifiedDetail = !compact && inDetail && Boolean(heroFile || heroMedia) && Boolean(backToList);
+
+  useEffect(() => {
+    onDetailModeChange(desktopUnifiedDetail);
+    return () => onDetailModeChange(false);
+  }, [desktopUnifiedDetail, onDetailModeChange]);
+
+  const controlledBarNeeded = compact || desktopUnifiedDetail;
+  const barHeroMeta = controlledBarNeeded && heroFile ? computeHeroMeta(heroFile, messages, turnEnd) : null;
+  const activeBarView: CompactHeroView | undefined =
+    barHeroMeta && heroFile
+      ? heroView?.path === heroFile.path && barHeroMeta.options.some((o) => o.value === heroView.view)
+        ? heroView.view
+        : (barHeroMeta.options[0]?.value ?? "changes")
+      : undefined;
 
   const showDetailNavBar =
     (inDetail && Boolean(heroFile || heroMedia) && (Boolean(backToList) || (compact && total > 1))) ||
@@ -1055,16 +1475,18 @@ function TurnOutputsBody({
   // 单产物 + 存在本机预览链接/参考来源时，在精读视图下方展示非重复的链接与来源
   const showAuxLinksOrSources =
     inDetail && !multiDeliverable && (outputs.links.length > 0 || outputs.sources.length > 0);
+  const isFilePreviewError = Boolean(heroFile && activeBarView !== "changes" && previewErrorPath === heroFile.path);
 
   return (
     <>
-      {!compact && (
+      {!compact && !desktopUnifiedDetail && (
         <TurnBar
           turn={turn}
           index={index}
           total={total}
           running={running}
           fileCount={fileCount}
+          condensed={inDetail && Boolean(heroFile || heroMedia)}
           onPrev={() => onSelectTurn(index - 1)}
           onNext={() => onSelectTurn(index + 1)}
         />
@@ -1079,15 +1501,45 @@ function TurnOutputsBody({
           outputs={outputs}
           hero={hero}
           heroName={heroFile?.name ?? heroMedia?.name}
-          showFileName={compact}
+          heroTitle={heroFile?.path ?? heroMedia?.src}
+          showFileName={compact || desktopUnifiedDetail}
+          desktopUnified={desktopUnifiedDetail}
+          leadingBadge={desktopUnifiedDetail && heroFile ? <ExtTile path={heroFile.path} kind={heroFile.kind} /> : undefined}
+          metaAddon={
+            desktopUnifiedDetail ? (
+              <span className="flex shrink-0 items-center gap-1.5">
+                {heroFile?.change?.hasError && <span className="text-caption font-medium text-danger">有失败</span>}
+                {heroFile?.change && (heroFile.change.hasCounts !== false || heroFile.change.hasError) && (
+                  <LineCounts added={heroFile.change.added} removed={heroFile.change.removed} />
+                )}
+                {total > 1 && (
+                  <span
+                    className="hidden rounded-full border border-border bg-bg px-2 py-0.5 text-caption tabular-nums text-faint sm:inline-flex"
+                    data-testid="outputs-turn-counter"
+                  >
+                    第 {index + 1} / {total} 轮
+                  </span>
+                )}
+              </span>
+            ) : undefined
+          }
+          trailingAction={
+            desktopUnifiedDetail ? (
+              heroFile && !isFilePreviewError && heroFile.path.startsWith("/") ? (
+                <DownloadButton path={heroFile.path} name={heroFile.name} />
+              ) : heroMedia && heroMedia.src.startsWith("/") ? (
+                <DownloadButton path={heroMedia.src} name={heroMedia.name} />
+              ) : undefined
+            ) : undefined
+          }
           onBackToList={backToList}
           onPick={(ref) => {
             setAdHocTarget(null);
             setPicked(ref);
           }}
-          view={compact ? activeCompactView : undefined}
-          viewOptions={compact ? compactHeroMeta?.options : undefined}
-          onChangeView={compact && heroFile ? (v) => setCompactView({ path: heroFile.path, view: v }) : undefined}
+          view={controlledBarNeeded ? activeBarView : undefined}
+          viewOptions={controlledBarNeeded ? barHeroMeta?.options : undefined}
+          onChangeView={controlledBarNeeded && heroFile ? (v) => setHeroView({ path: heroFile.path, view: v }) : undefined}
         />
       )}
 
@@ -1101,15 +1553,26 @@ function TurnOutputsBody({
               turnEnd={turnEnd}
               compact={compact}
               singleFileDesktop={!compact && !multiDeliverable}
-              controlledView={compact ? (activeCompactView ?? null) : undefined}
-              onControlledViewChange={compact ? (v) => setCompactView({ path: heroFile.path, view: v }) : undefined}
+              hideHeader={desktopUnifiedDetail}
+              hideDownloadInFooter={desktopUnifiedDetail}
+              controlledView={controlledBarNeeded ? (activeBarView ?? null) : undefined}
+              onControlledViewChange={controlledBarNeeded ? (v) => setHeroView({ path: heroFile.path, view: v }) : undefined}
+              onPreviewStatusChange={(status) =>
+                setPreviewErrorPath(status === "error" ? heroFile.path : previewErrorPath === heroFile.path ? null : previewErrorPath)
+              }
               showCompactViewInBar={compact && !showDetailNavBar}
               onBackToList={backToList}
               onOpenStep={onOpenStep}
               onAnnotateToComposer={onAnnotateToComposer}
             />
           ) : heroMedia ? (
-            <MediaHero media={heroMedia} compact={compact} onAnnotateToComposer={onAnnotateToComposer} />
+            <MediaHero
+              media={heroMedia}
+              compact={compact}
+              hideNameInFooter={desktopUnifiedDetail}
+              hideDownloadInFooter={desktopUnifiedDetail}
+              onAnnotateToComposer={onAnnotateToComposer}
+            />
           ) : null}
           {showAuxLinksOrSources && (
             <DirectoryOverview
@@ -1164,6 +1627,16 @@ function TurnOutputsBody({
           <p className="max-w-xs text-meta leading-relaxed text-muted">
             {running ? "写出的文件、生成的图片和查过的网页会出现在这里。" : "回答在左侧对话里；展开左侧完成摘要即可查看本轮执行过程。"}
           </p>
+          {onSwitchToAll && sessionDeliverableTotal > 0 && (
+            <button
+              type="button"
+              onClick={onSwitchToAll}
+              data-testid="outputs-empty-switch-all"
+              className="oc-btn-tactile oc-btn-secondary-craft mt-1 inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3 text-caption font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            >
+              查看本次会话全部 {sessionDeliverableTotal} 项产出
+            </button>
+          )}
         </div>
       ) : null}
 

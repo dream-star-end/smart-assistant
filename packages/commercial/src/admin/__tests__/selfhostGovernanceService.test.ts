@@ -11,7 +11,9 @@ import {
   RESUME_WRAPPER_SCRIPT,
 } from "../selfhostGovernanceExec.js";
 import {
+  buildFallbackCockpit,
   computeApprovalSha256,
+  normalizeAgentAudit,
   normalizePendingApproval,
   translateAuditEntry,
 } from "../selfhostGovernanceFormat.js";
@@ -33,6 +35,7 @@ interface RecordedExec {
   file: string;
   args: readonly string[];
   env?: Readonly<Record<string, string | undefined>>;
+  timeout?: number;
 }
 
 function makeSignedApprovalDoc(
@@ -117,7 +120,7 @@ describe("selfhostGovernanceService", () => {
     opts?: { delayDecideMs?: number; breakerTrippedModeReject?: boolean; conflictOnClaim?: boolean },
   ): ExecFileFn {
     return async (file, args, options) => {
-      calls.push({ file, args, env: options.env });
+      calls.push({ file, args, env: options.env, timeout: options.timeout });
       const cmd = args[0];
       if (cmd === "mode") {
         const mode = args[1]!;
@@ -1097,5 +1100,348 @@ describe("selfhostGovernanceService", () => {
       outcome: "ok_auto_no_runtime_billing",
     });
     assert.equal(noRuntimeAudit?.label, "纯注释/类型声明自动放行");
+
+    const billingAdvisory = translateAuditEntry({
+      ts: NOW_ISO,
+      action: "check_blast_radius",
+      actor: "root",
+      branch: "feat/v5-selfhost",
+      outcome: "ok_billing_advisory",
+    });
+    assert.equal(billingAdvisory?.label, "计费变更提示放行");
+  });
+
+  it("OCV5-1014: normalizes agentAudit + decidedByKind, translates agent_auto_audit & unlock_breaker entries, and updates fallback cockpit", () => {
+    const nowMs = Date.parse(NOW_ISO);
+
+    const agentAuditPayload = {
+      verdict: "approve" as const,
+      model: "gpt-6.2-astra",
+      summary: "仅调整非破坏性字段并附带回滚方案，准予放行。",
+      reason: "DDL 已核验为向后兼容变更",
+      riskLevel: "low" as const,
+      checkedAt: NOW_ISO,
+      durationMs: 4200,
+    };
+    assert.deepEqual(normalizeAgentAudit(agentAuditPayload), agentAuditPayload);
+    assert.equal(normalizeAgentAudit({ verdict: "bogus" }), undefined);
+
+    // Infer decidedByKind from agent-auditor: prefix when omitted, and preserve top-level + decision agentAudit
+    const agentApprovedDoc = makeSignedApprovalDoc({
+      id: "gov-agent-norm-01",
+      status: "approved",
+      version: 2,
+      agentAudit: agentAuditPayload,
+      decision: {
+        action: "approve",
+        decidedBy: "agent-auditor:gpt-6.2-astra",
+        decidedAt: NOW_ISO,
+        issuedArtifactId: "bv-agent000111222333",
+        agentAudit: agentAuditPayload,
+      },
+    });
+    const normAgent = normalizePendingApproval(agentApprovedDoc, nowMs);
+    assert.ok(normAgent);
+    assert.equal(normAgent.decision?.decidedByKind, "agent_auditor");
+    assert.equal(normAgent.agentAudit?.model, "gpt-6.2-astra");
+    assert.equal(normAgent.decision?.agentAudit?.verdict, "approve");
+
+    const humanDecidedDoc = makeSignedApprovalDoc({
+      id: "gov-human-norm-02",
+      status: "rejected",
+      version: 2,
+      decision: { action: "reject", decidedBy: "admin:3", decidedAt: NOW_ISO },
+    });
+    assert.equal(normalizePendingApproval(humanDecidedDoc, nowMs)?.decision?.decidedByKind, "human_admin");
+
+    // Audit entry translations for agent_auto_audit (approve / reject / error) and unlock_breaker (agent vs human)
+    const auditApprove = translateAuditEntry({
+      ts: NOW_ISO,
+      action: "agent_auto_audit",
+      actor: "agent-auditor:gpt-6.2-astra",
+      approvalId: "gov-auto-01",
+      verdict: "approve",
+      model: "gpt-6.2-astra",
+      issuedArtifactId: "bv-9988776655443322",
+      summary: "风险可控，已自动签发凭证",
+      outcome: "ok",
+    });
+    assert.equal(auditApprove?.label, "Agent 自动审计批准");
+    assert.match(auditApprove?.detail ?? "", /gov-auto-01/);
+    assert.match(auditApprove?.detail ?? "", /gpt-6\.2-astra/);
+    assert.match(auditApprove?.detail ?? "", /bv-9988776655443322/);
+
+    const auditReject = translateAuditEntry({
+      ts: NOW_ISO,
+      action: "agent_auto_audit",
+      actor: "agent-auditor:gpt-6.2-astra",
+      approvalId: "gov-auto-02",
+      verdict: "reject",
+      model: "gpt-6.2-astra",
+      reason: "检测到未保护的 DROP COLUMN",
+      outcome: "rejected",
+    });
+    assert.equal(auditReject?.label, "Agent 自动审计驳回");
+    assert.match(auditReject?.detail ?? "", /DROP COLUMN/);
+
+    const auditError = translateAuditEntry({
+      ts: NOW_ISO,
+      action: "agent_auto_audit",
+      actor: "agent-auditor:gpt-6.2-astra",
+      approvalId: "gov-auto-03",
+      verdict: "error",
+      model: "gpt-6.2-astra",
+      error: "codex exec timeout",
+      outcome: "error",
+    });
+    assert.equal(auditError?.label, "Agent 自动审计失败拦截");
+    assert.match(auditError?.detail ?? "", /fail-closed/);
+    assert.match(auditError?.detail ?? "", /codex exec timeout/);
+
+    const agentUnlock = translateAuditEntry({
+      ts: NOW_ISO,
+      action: "unlock_breaker",
+      actor: "agent-auditor:gpt-6.2-astra",
+      reason: "已核验回滚根因修复",
+      outcome: "ok",
+    });
+    assert.equal(agentUnlock?.label, "Agent 自动审计解锁熔断");
+
+    const humanUnlock = translateAuditEntry({
+      ts: NOW_ISO,
+      action: "unlock_breaker",
+      actor: "admin:3",
+      reason: "管理员确认解锁",
+      outcome: "ok",
+    });
+    assert.equal(humanUnlock?.label, "人工解锁熔断");
+
+    const fb = buildFallbackCockpit({
+      mode: { mode: "autonomous", effectiveMode: "autonomous", autoMergeFrozen: false, reason: "", updatedAt: NOW_ISO, updatedBy: "root" },
+      breaker: { tripped: false, cardLines: [], costTripped: false, recentRollbacks: 0 },
+      hasCostBreakerFile: false,
+      pendingApprovals: [],
+      auditTrail: [],
+      nowIso: NOW_ISO,
+    });
+    assert.equal(fb.gauges.some((g) => g.light === "green"), false);
+    assert.match(fb.gauges[3]!.summary, /全自动/);
+  });
+
+  it("OCV5-1014: getOverview returns approvalPolicy, autoAuditApproval handles approve+resume, reject/fail-closed without 502, A0 github status, and commercial hard-lock 403", async () => {
+    const calls: RecordedExec[] = [];
+    const spawns: SpawnDetachedDeployInput[] = [];
+    await writeApproval(makeSignedApprovalDoc({ id: "gov-auto-ok-01" }));
+    await writeApproval(makeSignedApprovalDoc({ id: "gov-auto-rej-02" }));
+    await writeApproval(makeSignedApprovalDoc({ id: "gov-auto-a0-03", kind: "a0_approval", code: "A0_GUARDRAIL_CHANGED" }));
+    await writeApproval(makeSignedApprovalDoc({ id: "gov-auto-comm-04", branch: "feat/v5-aurora-rewrite" }));
+    await writeApproval(makeSignedApprovalDoc({ id: "gov-auto-abs-05", classification: "absolute_reject" }));
+
+    const fakeBase = createFakeGovernor(calls);
+    const svc = createSelfhostGovernanceService({
+      governorRoot: govRoot,
+      governorBin: "/usr/local/bin/oc-governor",
+      cockpitDir: path.join(tmpRoot, "missing-cockpit"),
+      repoRoot: "/opt/openclaude/openclaude-v5-selfhost",
+      deployScriptPath: "/opt/openclaude/openclaude-v5-selfhost/scripts/deploy-v5-selfhost.sh",
+      githubRepo: "openclaude/openclaude",
+      auditModel: "gpt-6.2-astra",
+      now: NOW_DATE,
+      readRepoHeadShaFn: async () => VALID_SHA,
+      checkDeployBusyFn: async () => ({ busy: false }),
+      probeUnitStatusFn: async () => ({ status: "unknown" }),
+      spawnDetachedDeployFn: async (input) => {
+        spawns.push(input);
+        return { started: true, unitName: input.unitName, detail: "auto-resumed" };
+      },
+      execFileFn: async (file, args, options) => {
+        if (args[0] === "auto-audit-approval") {
+          calls.push({ file, args, env: options.env, timeout: options.timeout });
+          const id = args[args.indexOf("--id") + 1]!;
+          const p = path.join(pendingDir, `${id}.json`);
+          const raw = JSON.parse(await readFile(p, "utf8")) as Record<string, unknown>;
+          if (id === "gov-auto-rej-02") {
+            const audit = {
+              verdict: "reject",
+              model: "gpt-6.2-astra",
+              summary: "包含高危不可逆删表语句，已自动驳回。",
+              reason: "DROP TABLE 缺少备份迁移步骤",
+              riskLevel: "high",
+              checkedAt: NOW_ISO,
+              durationMs: 3100,
+            };
+            raw.status = "rejected";
+            raw.version = Number(raw.version ?? 1) + 1;
+            raw.agentAudit = audit;
+            raw.decision = { action: "reject", decidedBy: "agent-auditor:gpt-6.2-astra", decidedByKind: "agent_auditor", decidedAt: NOW_ISO, note: audit.summary, agentAudit: audit };
+            raw.sha256 = computeApprovalSha256(raw);
+            await writeFile(p, JSON.stringify(raw, null, 2), "utf8");
+            throw new Error(JSON.stringify(raw));
+          }
+          const audit = {
+            verdict: "approve",
+            model: "gpt-6.2-astra",
+            summary: "独立审计确认安全，自动签发凭证。",
+            riskLevel: "low",
+            checkedAt: NOW_ISO,
+            durationMs: 2500,
+          };
+          raw.status = "approved";
+          raw.version = Number(raw.version ?? 1) + 1;
+          raw.agentAudit = audit;
+          raw.decision = {
+            action: "approve",
+            decidedBy: "agent-auditor:gpt-6.2-astra",
+            decidedByKind: "agent_auditor",
+            decidedAt: NOW_ISO,
+            note: audit.summary,
+            issuedArtifactId: raw.kind === "blast_voucher" ? "bv-auto112233445566" : "a0-auto-01",
+            resumeStatus: raw.kind === "blast_voucher" ? "not_started" : "not_applicable",
+            agentAudit: audit,
+          };
+          raw.sha256 = computeApprovalSha256(raw);
+          await writeFile(p, JSON.stringify(raw, null, 2), "utf8");
+          return { stdout: JSON.stringify(raw), stderr: "" };
+        }
+        return fakeBase(file, args, options);
+      },
+    });
+
+    // 1. Overview exposes approvalPolicy
+    const ov = await svc.getOverview();
+    assert.deepEqual(ov.approvalPolicy, {
+      mode: "agent_auto_strict",
+      strictFailClosed: true,
+      commercialBranchHardLock: true,
+      auditModel: "gpt-6.2-astra",
+    });
+
+    // 2. Approve blast_voucher + autoResumeTrain -> started with auditTimeoutMs (150_000)
+    const approved = await svc.autoAuditApproval("gov-auto-ok-01", { expectedVersion: 1 }, "admin:3");
+    assert.equal(approved.status, "approved");
+    assert.equal(approved.decision?.decidedByKind, "agent_auditor");
+    assert.equal(approved.decision?.resumeStatus, "started");
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0]!.env.OC_V5_BLAST_VOUCHER, "bv-auto112233445566");
+    const firstAuditCall = calls.find((c) => c.args[0] === "auto-audit-approval")!;
+    assert.equal(firstAuditCall.timeout, 150_000);
+    assert.ok(firstAuditCall.args.includes("--repo-root"));
+    assert.ok(firstAuditCall.args.includes("--expected-version"));
+    assert.ok(firstAuditCall.args.includes("--expected-sha256"));
+
+    // 3. Reject / fail-closed returns rejected approval cleanly (no 502!)
+    const rejected = await svc.autoAuditApproval("gov-auto-rej-02", {}, "admin:3");
+    assert.equal(rejected.status, "rejected");
+    assert.equal(rejected.agentAudit?.verdict, "reject");
+    assert.equal(rejected.decision?.decidedByKind, "agent_auditor");
+
+    // 4. Already resolved -> 409 CONFLICT_ALREADY_RESOLVED
+    await assert.rejects(
+      () => svc.autoAuditApproval("gov-auto-rej-02", {}, "admin:3"),
+      (e: unknown) => e instanceof GovernanceServiceError && e.status === 409 && e.code === "CONFLICT_ALREADY_RESOLVED",
+    );
+
+    // 5. A0 approval passes --publish-github-status
+    const a0Approved = await svc.autoAuditApproval("gov-auto-a0-03", {}, "admin:3");
+    assert.equal(a0Approved.status, "approved");
+    const a0Call = calls.find((c) => c.args[0] === "auto-audit-approval" && c.args.includes("gov-auto-a0-03"))!;
+    assert.ok(a0Call.args.includes("--publish-github-status"));
+
+    // 6. Commercial branch & absolute_reject -> 403 without invoking oc-governor
+    const callsBeforeForbidden = calls.length;
+    await assert.rejects(
+      () => svc.autoAuditApproval("gov-auto-comm-04", {}, "admin:3"),
+      (e: unknown) => e instanceof GovernanceServiceError && e.status === 403 && e.code === "COMMERCIAL_BRANCH_FORBIDDEN",
+    );
+    await assert.rejects(
+      () => svc.autoAuditApproval("gov-auto-abs-05", {}, "admin:3"),
+      (e: unknown) => e instanceof GovernanceServiceError && e.status === 403 && e.code === "COMMERCIAL_BRANCH_FORBIDDEN",
+    );
+    assert.equal(calls.length, callsBeforeForbidden);
+  });
+
+  it("OCV5-1014: autoAuditBreaker returns latest breaker + approval on both unlock (exit 0) and reject/fail-closed (exit 1)", async () => {
+    const calls: RecordedExec[] = [];
+    let shouldApprove = false;
+    await writeControlFile("breaker.json", JSON.stringify({ schemaVersion: 1, tripped: true, reason: "3 consecutive rollbacks" }));
+
+    const svc = createSelfhostGovernanceService({
+      governorRoot: govRoot,
+      governorBin: "/usr/local/bin/oc-governor",
+      cockpitDir,
+      repoRoot: "/opt/openclaude/openclaude-v5-selfhost",
+      auditTimeoutMs: 120_000,
+      now: NOW_DATE,
+      execFileFn: async (file, args, options) => {
+        calls.push({ file, args, env: options.env, timeout: options.timeout });
+        assert.equal(args[0], "auto-audit-breaker");
+        if (!shouldApprove) {
+          const rejDoc = makeSignedApprovalDoc({
+            id: "gov-breaker-1001",
+            kind: "breaker_unlock",
+            status: "rejected",
+            code: "BREAKER_TRIPPED",
+            agentAudit: {
+              verdict: "reject",
+              model: "gpt-6.2-astra",
+              summary: "尚未观察到根因修复提交，维持熔断。",
+              reason: "最近回滚原因仍未收敛",
+              riskLevel: "high",
+              checkedAt: NOW_ISO,
+            },
+            decision: {
+              action: "reject",
+              decidedBy: "agent-auditor:gpt-6.2-astra",
+              decidedByKind: "agent_auditor",
+              decidedAt: NOW_ISO,
+              note: "尚未观察到根因修复提交，维持熔断。",
+            },
+          });
+          await writeApproval(rejDoc);
+          throw new Error(JSON.stringify(rejDoc));
+        }
+        const okDoc = makeSignedApprovalDoc({
+          id: "gov-breaker-1002",
+          kind: "breaker_unlock",
+          status: "approved",
+          code: "BREAKER_TRIPPED",
+          agentAudit: {
+            verdict: "approve",
+            model: "gpt-6.2-astra",
+            summary: "根因修复已落地且检查全绿，自动解锁熔断。",
+            riskLevel: "low",
+            checkedAt: NOW_ISO,
+          },
+          decision: {
+            action: "approve",
+            decidedBy: "agent-auditor:gpt-6.2-astra",
+            decidedByKind: "agent_auditor",
+            decidedAt: NOW_ISO,
+          },
+        });
+        await writeApproval(okDoc);
+        await writeControlFile("breaker.json", JSON.stringify({ schemaVersion: 1, tripped: false }));
+        return { stdout: JSON.stringify(okDoc), stderr: "" };
+      },
+    });
+
+    // 1. Audit rejects (exit 1) -> breaker remains tripped, rejected approval returned cleanly
+    const rejRes = await svc.autoAuditBreaker("请核验熔断状态", "admin:3");
+    assert.equal(rejRes.breaker.tripped, true);
+    assert.equal(rejRes.approval?.id, "gov-breaker-1001");
+    assert.equal(rejRes.approval?.status, "rejected");
+    assert.equal(rejRes.approval?.agentAudit?.verdict, "reject");
+    assert.equal(calls[0]!.timeout, 120_000);
+    assert.ok(calls[0]!.args.includes("--reason"));
+    assert.ok(calls[0]!.args.includes("--repo-root"));
+
+    // 2. Audit approves (exit 0) -> breaker unlocked, approved approval returned
+    shouldApprove = true;
+    const okRes = await svc.autoAuditBreaker(undefined, "admin:3");
+    assert.equal(okRes.breaker.tripped, false);
+    assert.equal(okRes.approval?.id, "gov-breaker-1002");
+    assert.equal(okRes.approval?.status, "approved");
+    assert.equal(okRes.approval?.decision?.decidedByKind, "agent_auditor");
+    assert.ok(!calls[1]!.args.includes("--reason"));
   });
 });

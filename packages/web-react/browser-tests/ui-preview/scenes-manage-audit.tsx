@@ -1,27 +1,18 @@
 /**
- * 「管理中心」审计补充场景（2026-09 A·manage 审计 · 只增不改既有 scenes-manage.tsx）。
- *
- * 既有 scenes-manage.tsx 只覆盖各 Tab 的首屏三态（有数据 / 空 / 错），且仅「记忆」「定时」
- * 给了移动端视口。本文件补三类缺口：
- *  1. **其余两个 Tab 的移动端视口**：直接复用既有场景对象派生（不复制 mock 数据）；
- *  2. **要点一下才能到达的二级状态**：技能工作台五个页签（含只读技能 / 训练草稿 diff）、
- *     记忆编辑器 / 新建 / 用户画像 / 用量 / 冷启动、定时新建 / 高级 cron 编辑、
- *     插件扫码授权中间态 / 过期态 / 写入免责确认；
- *  3. **工作项目作用域**下才出现的三块面板：项目专属技能、项目记忆、Agent 项目上下文预览，
- *     以及「未绑定聊天项目」下定时任务的 cronBlocked 分支。
- *
- * 二级状态靠 <AutoClick> 在挂载后按顺序模拟点击到达 —— 预览台是静态挂载，没有交互驱动。
- * 工作项目作用域的数据走 taskboardApi / identityCompatApi（原生 fetch，不经 api 代理），
- * 用 installBoardStub() 在场景 render 时接管这些路径；其余请求仍回落 harness 的 204。
- *
- * 时间字段沿用 scenes-manage.tsx 的约定：相对时间用「相对 now 的固定偏移」保证文案稳定。
+ * 「管理中心」审计补充场景（移动端视口补齐、二级交互态、工作项目作用域；原 ManageCenter 已拆分为
+ * MemoryWorkspaceView / CronPanel / PluginsWorkspaceView / SkillsWorkspaceView）。二级状态由 <AutoClick> 驱动，
+ * /api/board/* 与 /api/agents 由 installBoardStub() 接管；时间字段用相对 now 固定偏移。
  */
 import { type ReactNode, useEffect } from 'react'
 
-import { ManageCenter, type ManageTab } from '../../src/components/ManageCenter'
 import { AgentProjectPreview } from '../../src/components/manage/AgentProjectPreview'
-import { ProjectAssetsManagePanel } from '../../src/components/manage/ProjectAssetsManagePanel'
+import { CronPanel } from '../../src/components/manage/CronPanel'
+import { MemoryUsageSection } from '../../src/components/manage/MemoryShared'
+import { type MemoryWorkspaceTab, MemoryWorkspaceView } from '../../src/components/manage/MemoryWorkspaceView'
+import { PluginsWorkspaceView } from '../../src/components/manage/PluginsWorkspaceView'
 import { SkillEditor, type WorkbenchTab } from '../../src/components/manage/SkillEditor'
+import { SkillsWorkspaceView } from '../../src/components/manage/SkillsWorkspaceView'
+import { ConnectorsTab } from '../../src/components/settings/ConnectorsTab'
 import { QuietSurface } from '../../src/components/ui'
 import { ProjectScopeProvider } from '../../src/hooks/useProjectScope'
 import { ApiError } from '../../src/lib/api'
@@ -33,6 +24,7 @@ import type {
   PluginManagementResponse,
   RuntimePluginAccount,
 } from '../../src/lib/connectors'
+import type { ManageTab } from '../../src/lib/manageTabs'
 import type {
   AutoDreamReportResponse,
   CronJob,
@@ -201,19 +193,23 @@ const BASE: ApiMockTable = {
   ]),
 }
 
-function shell(tab: ManageTab): ReactNode {
-  return (
-    <ManageCenter
-      open
-      tab={tab}
-      auth={auth}
-      agentId="main"
-      agents={AGENTS}
-      onTabChange={() => {}}
-      onClose={() => {}}
-      onOpenMarketplace={() => {}}
-    />
-  )
+function shell(tab: ManageTab, memoryInitialTab?: MemoryWorkspaceTab): ReactNode {
+  if (tab === 'memory') {
+    return (
+      <MemoryWorkspaceView auth={auth} agentId="main" agents={AGENTS} initialTab={memoryInitialTab} />
+    )
+  }
+  if (tab === 'cron') {
+    return (
+      <div className="mx-auto max-w-3xl bg-surface p-4 text-fg">
+        <CronPanel auth={auth} />
+      </div>
+    )
+  }
+  if (tab === 'skills') {
+    return <SkillsWorkspaceView auth={auth} />
+  }
+  return <PluginsWorkspaceView auth={auth} ConnectorsComponent={ConnectorsTab} />
 }
 
 /** 既有场景 → 仅移动端视口的派生副本（同一份 mock，不复制数据）。 */
@@ -1010,15 +1006,15 @@ export const manageAuditScenes: Scene[] = [
   // ── 记忆二级状态 ──
   {
     id: 'manage-memory-usage',
-    label: '记忆 · 用量页签（未定义 token 类：text-body-sm / text-foreground / bg-surface-subtle）',
+    label: '记忆 · 用量页签（命中统计与诊断）',
     group: '管理中心',
     viewports: ['desktop', 'mobile'],
     api: memoryBase,
     render: () =>
       quiet(
-        <AutoClick steps={[{ selector: '#memory-section-tab-usage' }]}>
-          {shell('memory')}
-        </AutoClick>,
+        <div className="mx-auto max-w-3xl bg-surface p-6 text-fg">
+          <MemoryUsageSection auth={auth} agentId="main" showDiagnostics />
+        </div>,
       ),
   },
   {
@@ -1027,12 +1023,7 @@ export const manageAuditScenes: Scene[] = [
     group: '管理中心',
     viewports: ['desktop', 'mobile'],
     api: memoryBase,
-    render: () =>
-      quiet(
-        <AutoClick steps={[{ selector: '#memory-section-tab-profile' }]}>
-          {shell('memory')}
-        </AutoClick>,
-      ),
+    render: () => quiet(shell('memory', 'about-me')),
   },
   {
     id: 'manage-memory-editor',
@@ -1042,7 +1033,7 @@ export const manageAuditScenes: Scene[] = [
     api: memoryBase,
     render: () =>
       quiet(
-        <AutoClick steps={[{ selector: '#memory-section-panel-core ul li button' }]}>
+        <AutoClick steps={[{ selector: '#memory-ws-panel-long-term ul li button' }]}>
           {shell('memory')}
         </AutoClick>,
       ),
@@ -1052,7 +1043,12 @@ export const manageAuditScenes: Scene[] = [
     label: '记忆 · 新建记忆弹层',
     group: '管理中心',
     api: memoryBase,
-    render: () => quiet(<AutoClick steps={[{ text: '新建记忆' }]}>{shell('memory')}</AutoClick>),
+    render: () =>
+      quiet(
+        <AutoClick steps={[{ selector: '[data-testid="memory-quick-add"]' }]}>
+          {shell('memory')}
+        </AutoClick>,
+      ),
   },
   {
     id: 'manage-memory-coldstart',
@@ -1283,14 +1279,7 @@ export const manageAuditScenes: Scene[] = [
     group: '管理中心',
     api: memoryBase,
     render: () =>
-      scoped(
-        CHAT_BOUND.id,
-        [CHAT_BOUND],
-        BOARD_WORK,
-        <AutoClick steps={[{ selector: '#memory-section-tab-project', delay: 320 }]}>
-          {shell('memory')}
-        </AutoClick>,
-      ),
+      scoped(CHAT_BOUND.id, [CHAT_BOUND], BOARD_WORK, shell('memory', 'projects')),
   },
   {
     id: 'manage-memory-workscope-appendix',
@@ -1306,7 +1295,6 @@ export const manageAuditScenes: Scene[] = [
         BOARD_WORK,
         // 这两块在真实壳里挂在核心记忆列表之后（定高壳内要滚一屏才看得到），这里裸铺出来。
         <div className="mx-auto max-w-2xl bg-surface p-4 text-fg">
-          <ProjectAssetsManagePanel auth={auth} />
           <AgentProjectPreview auth={auth} agentId="main" />
         </div>,
       ),

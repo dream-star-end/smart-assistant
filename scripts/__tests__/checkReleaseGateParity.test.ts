@@ -38,34 +38,40 @@ test("red: a new train gate not in the manifest", () => {
   assert.match(p[0]!.message, /check-v5-new-gate\.ts/);
 });
 
-test("red: a manifest gate whose CI workflow step was removed", () => {
+test("red: a manifest core gate whose CI workflow step was removed", () => {
   const input = real();
   const wf = "v5-selfhost-release-gates.yml";
-  input.workflows[wf] = input.workflows[wf]!.replace(/\n\s+- name: callback payload hash WS proof\n\s+run: node scripts\/check-v5-callback-payload-hash\.mjs/, "");
+  input.workflows[wf] = input.workflows[wf]!.replace(
+    /\n\s+- name: oc-memory MCP bundle build\n(?:\s+env:\n\s+BUN_BIN:[^\n]+\n)?\s+run: bash packages\/mcp-memory\/scripts\/build-oc-memory-mcp\.sh/,
+    "",
+  );
   const p = check(input);
   assert.deepEqual(kinds(p), ["ci-missing"]);
-  assert.match(p[0]!.message, /callback-payload-hash/);
+  assert.match(p[0]!.message, /oc-memory-mcp-build/);
 });
 
-test("red: a gate named only in a workflow comment or step name is not run", () => {
+test("red: a core gate named only in a workflow comment or step name is not run", () => {
   const input = real();
   const wf = "v5-selfhost-release-gates.yml";
   input.workflows[wf] = input.workflows[wf]!
-    .replace("run: node scripts/check-v5-callback-payload-hash.mjs", "run: echo skipped # node scripts/check-v5-callback-payload-hash.mjs");
+    .replace(
+      "run: bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh",
+      "run: echo skipped # bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh",
+    );
   assert.ok(workflowRuns(input.workflows[wf]!).includes("echo skipped"));
   assert.deepEqual(kinds(check(input)), ["ci-missing"]);
 });
 
-test("red: a CI step that only prints, quotes or comments the gate does not run it (Codex r1)", () => {
+test("red: a CI step that only prints, quotes or comments a core gate does not run it (Codex r1)", () => {
   const wf = "v5-selfhost-release-gates.yml";
   for (const fake of [
-    "run: echo node scripts/check-v5-callback-payload-hash.mjs",
-    "run: echo \"node scripts/check-v5-callback-payload-hash.mjs\"",
-    "run: true # node scripts/check-v5-callback-payload-hash.mjs",
-    "run: printf '%s' 'npx --no-install tsx scripts/check-v5-callback-payload-hash.mjs'",
+    "run: echo bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh",
+    "run: echo \"bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh\"",
+    "run: true # bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh",
+    "run: printf '%s' 'bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh'",
   ]) {
     const input = real();
-    input.workflows[wf] = input.workflows[wf]!.replace("run: node scripts/check-v5-callback-payload-hash.mjs", fake);
+    input.workflows[wf] = input.workflows[wf]!.replace("run: bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh", fake);
     const p = check(input);
     assert.deepEqual(kinds(p), ["ci-missing"], fake);
   }
@@ -77,42 +83,42 @@ test("red: a CI step that only prints, quotes or comments the gate does not run 
 test("red: the Codex final r3 backtick case in a CI step", () => {
   const wf = "v5-selfhost-release-gates.yml";
   const input = real();
-  input.workflows[wf] = input.workflows[wf]!.replace("run: node scripts/check-v5-callback-payload-hash.mjs",
-    "run: |\n          out=`printf '%s' '\\` ; node scripts/check-v5-callback-payload-hash.mjs'` # '");
+  input.workflows[wf] = input.workflows[wf]!.replace("run: bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh",
+    "run: |\n          out=`printf '%s' '\\` ; bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh'` # '");
   assert.deepEqual(kinds(check(input)), ["ci-missing"]);
 });
 
 test("red: the Codex fresh r1 quoted command word in a CI step", () => {
   const wf = "v5-selfhost-release-gates.yml";
   const input = real();
-  input.workflows[wf] = input.workflows[wf]!.replace("run: node scripts/check-v5-callback-payload-hash.mjs",
-    "run: |\n          \"echo\" node scripts/check-v5-callback-payload-hash.mjs");
+  input.workflows[wf] = input.workflows[wf]!.replace("run: bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh",
+    "run: |\n          \"echo\" bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh");
   assert.deepEqual(kinds(check(input)), ["ci-missing"]);
 });
 
 test("red: a quote or heredoc spanning lines that only prints the gate does not run it (Codex r2)", () => {
   const wf = "v5-selfhost-release-gates.yml";
-  const step = "run: node scripts/check-v5-callback-payload-hash.mjs";
+  const step = "run: bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh";
   for (const fake of [
-    "run: |\n          echo '\n          node scripts/check-v5-callback-payload-hash.mjs\n          '",
-    "run: |\n          echo \"\n          node scripts/check-v5-callback-payload-hash.mjs\n          \"",
-    "run: |\n          cat <<'EOF'\n          node scripts/check-v5-callback-payload-hash.mjs\n          EOF",
+    "run: |\n          echo '\n          bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh\n          '",
+    "run: |\n          echo \"\n          bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh\n          \"",
+    "run: |\n          cat <<'EOF'\n          bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh\n          EOF",
     // Codex r3: any bash word is a delimiter
-    "run: |\n          cat <<'END-OF-TEXT'\n          node scripts/check-v5-callback-payload-hash.mjs\n          END-OF-TEXT",
-    "run: |\n          cat <<42\n          node scripts/check-v5-callback-payload-hash.mjs\n          42",
-    "run: |\n          cat <<\"two words\"\n          node scripts/check-v5-callback-payload-hash.mjs\n          two words",
+    "run: |\n          cat <<'END-OF-TEXT'\n          bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh\n          END-OF-TEXT",
+    "run: |\n          cat <<42\n          bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh\n          42",
+    "run: |\n          cat <<\"two words\"\n          bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh\n          two words",
     // Codex fresh r3 r2: a `<<` inside a comment opens no heredoc
-    "run: |\n          cat <<'A' # <<'B'\n          A\n          echo '\n          B\n          node scripts/check-v5-callback-payload-hash.mjs\n          ' # '",
+    "run: |\n          cat <<'A' # <<'B'\n          A\n          echo '\n          B\n          bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh\n          ' # '",
     // Codex fresh r3: two heredocs on one line, the gate in the second body
-    "run: |\n          cat <<'A' <<'B'\n          A\n          node scripts/check-v5-callback-payload-hash.mjs\n          B",
+    "run: |\n          cat <<'A' <<'B'\n          A\n          bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh\n          B",
     // Codex final4 r1: a delimiter word mixing quoted and unquoted parts (bash: EOF, not E)
-    "run: |\n          cat <<E\"OF\"\n          E\n          node scripts/check-v5-callback-payload-hash.mjs\n          EOF",
-    "run: |\n          cat <<'E'OF\n          E\n          node scripts/check-v5-callback-payload-hash.mjs\n          EOF",
-    "run: |\n          cat <<E\\OF\n          E\n          node scripts/check-v5-callback-payload-hash.mjs\n          EOF",
+    "run: |\n          cat <<E\"OF\"\n          E\n          bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh\n          EOF",
+    "run: |\n          cat <<'E'OF\n          E\n          bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh\n          EOF",
+    "run: |\n          cat <<E\\OF\n          E\n          bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh\n          EOF",
     // Codex item8 final: a newline inside a quote does not end the command around it
-    "run: |\n          echo '\n          ' node scripts/check-v5-callback-payload-hash.mjs",
-    "run: |\n          echo \"\n          \" node scripts/check-v5-callback-payload-hash.mjs",
-    "run: |\n          echo `\n          ` node scripts/check-v5-callback-payload-hash.mjs",
+    "run: |\n          echo '\n          ' bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh",
+    "run: |\n          echo \"\n          \" bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh",
+    "run: |\n          echo `\n          ` bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh",
   ]) {
     const input = real();
     input.workflows[wf] = input.workflows[wf]!.replace(step, fake);
@@ -227,8 +233,8 @@ test("red: the deploy-stage trailer gate is no longer really called (Codex final
 test("red: an escaped separator does not start a command (Codex final r1)", () => {
   const wf = "v5-selfhost-release-gates.yml";
   const input = real();
-  input.workflows[wf] = input.workflows[wf]!.replace("run: node scripts/check-v5-callback-payload-hash.mjs",
-    "run: echo \\; node scripts/check-v5-callback-payload-hash.mjs");
+  input.workflows[wf] = input.workflows[wf]!.replace("run: bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh",
+    "run: echo \\; bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh");
   assert.deepEqual(kinds(check(input)), ["ci-missing"]);
   assert.deepEqual([...runsIn(shellCommands("a \\\nnode scripts/x.mjs")).scripts], [], "continuation joins into a's arguments");
   assert.deepEqual([...runsIn(shellCommands("a;\\\nnode scripts/x.mjs")).scripts], ["scripts/x.mjs"]);
@@ -236,7 +242,7 @@ test("red: an escaped separator does not start a command (Codex final r1)", () =
 
 test("exempt needs a written reason; a real reason is accepted", () => {
   const input = real();
-  const gate = input.manifest.gates.find((g) => g.id === "callback-payload-hash")!;
+  const gate = input.manifest.gates.find((g) => g.id === "oc-memory-mcp-build")!;
   gate.ci = undefined;
   gate.ciExempt = "n/a";
   assert.deepEqual(kinds(check(input)), ["ci-missing"]);
@@ -247,8 +253,8 @@ test("exempt needs a written reason; a real reason is accepted", () => {
 test("npm run in CI counts through package.json", () => {
   const input = real();
   const wf = "v5-selfhost-release-gates.yml";
-  input.workflows[wf] = input.workflows[wf]!.replace("run: node scripts/check-v5-callback-payload-hash.mjs", "run: npm run proof:callback");
-  input.pkgScripts = { ...input.pkgScripts, "proof:callback": "node scripts/check-v5-callback-payload-hash.mjs" };
+  input.workflows[wf] = input.workflows[wf]!.replace("run: bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh", "run: npm run proof:mcp-bundle");
+  input.pkgScripts = { ...input.pkgScripts, "proof:mcp-bundle": "bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh" };
   assert.deepEqual(check(input), []);
 });
 
@@ -268,9 +274,9 @@ test("messages, file-presence tests and comments in build_master_release are not
   assert.deepEqual([...r.npm], ["npm run build --workspace packages/web-react"]);
 });
 
-test("red: a CI step that a PR may skip, or whose failure CI ignores, is not a run (Codex final4 r2 item 8)", () => {
+test("red: a CI step that a PR may skip, or whose failure CI ignores, is not a run for core gates (Codex final4 r2 item 8)", () => {
   const wf = "v5-selfhost-release-gates.yml";
-  const step = "      - name: callback payload hash WS proof\n        run: node scripts/check-v5-callback-payload-hash.mjs";
+  const step = "      - name: oc-memory MCP bundle build\n        env:\n          BUN_BIN: ${{ steps.bun.outputs.bun-path }}\n        run: bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh";
   const job = "  offline-gates:\n    name: release-gates-offline\n    runs-on: ubuntu-latest\n";
   const onPr = "on:\n  pull_request:\n    branches: [feat/v5-selfhost]\n  push:\n    branches: [feat/v5-selfhost]\n  workflow_dispatch:\n";
   const stepWith = (extra: string) => (y: string) => y.replace(step, `${step}\n        ${extra}`);
@@ -310,9 +316,9 @@ test("red: a CI step that a PR may skip, or whose failure CI ignores, is not a r
     input.workflows[wf] = mutate(before);
     assert.notEqual(input.workflows[wf], before, `${name}: mutation applied`);
     const p = check(input);
-    // other gates in the same job/workflow go uncounted too; every problem must be ci-missing
+    // other core gates in the same job/workflow go uncounted too; every problem must be ci-missing
     const ok = p.length > 0 && p.every((x) => x.kind === "ci-missing")
-      && p.some((x) => /callback-payload-hash.*not counted: /.test(x.message));
+      && p.some((x) => /oc-memory-mcp-build.*not counted: /.test(x.message));
     if (!ok) counted.push(name);
   }
   assert.deepEqual(counted, [], "cases still counted as a CI run");
@@ -320,7 +326,7 @@ test("red: a CI step that a PR may skip, or whose failure CI ignores, is not a r
 
 test("a CI step that always runs and fails CI on error still counts", () => {
   const wf = "v5-selfhost-release-gates.yml";
-  const step = "      - name: callback payload hash WS proof\n        run: node scripts/check-v5-callback-payload-hash.mjs";
+  const step = "      - name: oc-memory MCP bundle build\n        env:\n          BUN_BIN: ${{ steps.bun.outputs.bun-path }}\n        run: bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh";
   for (const extra of ["if: always()", "if: ${{ success() }}", "if: '!cancelled()'", "continue-on-error: false", "shell: bash"]) {
     const input = real();
     input.workflows[wf] = input.workflows[wf]!.replace(step, `${step}\n        ${extra}`);
@@ -331,6 +337,22 @@ test("a CI step that always runs and fails CI on error still counts", () => {
   bare.workflows[wf] = before.replace("on:\n  pull_request:\n    branches: [feat/v5-selfhost]\n  push:\n    branches: [feat/v5-selfhost]\n  workflow_dispatch:\n", "on: [pull_request, push]\n");
   assert.notEqual(bare.workflows[wf], before);
   assert.deepEqual(check(bare), []);
+});
+
+test("OCV5-955: full-tier opt-in gates allow advisory continue-on-error in CI while core gates fail closed", () => {
+  const advisoryFull = real();
+  advisoryFull.workflows["v5-selfhost-gates.yml"] = advisoryFull.workflows["v5-selfhost-gates.yml"]!.replace(
+    "npx tsx scripts/check-debt-ttl.ts",
+    "echo advisory-full-gate",
+  );
+  assert.deepEqual(check(advisoryFull), [], "tier='full' gate may be advisory in CI");
+
+  const missingCore = real();
+  missingCore.workflows["v5-selfhost-gates.yml"] = missingCore.workflows["v5-selfhost-gates.yml"]!.replace(
+    "scripts/check-security-sast.ts",
+    "scripts/nonexistent-sast.ts",
+  );
+  assert.deepEqual(kinds(check(missingCore)), ["ci-missing"], "tier='core' gate MUST still fail closed when missing from CI");
 });
 
 test("red: governance fast-gate parity catches missing manifest or CI wiring", () => {
@@ -349,9 +371,9 @@ test("red: governance fast-gate parity catches missing manifest or CI wiring", (
   assert.deepEqual(kinds(check(removedFromTrain)), ["manifest-not-in-train"]);
 
   const removedFromCi = real();
-  removedFromCi.workflows["v5-selfhost-gates.yml"] = removedFromCi.workflows["v5-selfhost-gates.yml"]!.replace(
-    "npx tsx scripts/check-debt-ttl.ts",
-    "echo skipped",
+  removedFromCi.workflows["v5-selfhost-gates.yml"] = removedFromCi.workflows["v5-selfhost-gates.yml"]!.replaceAll(
+    "scripts/check-pg-migration-safety.ts",
+    "scripts/removed-pg-migration-safety.ts",
   );
   assert.deepEqual(kinds(check(removedFromCi)), ["ci-missing"]);
 });

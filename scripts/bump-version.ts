@@ -19,7 +19,7 @@
 //   bun scripts/bump-version.ts --check  # verify files are at HEAD, exit 1 if not
 
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,29 +27,20 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..");
 const PUBLIC_DIR = join(REPO_ROOT, "packages", "web", "public");
 
-// Files to rewrite.
-//
-// Static targets: top-level entry files that contain cache-bust tokens
-// (sw.js VERSION + index.html ?v= query strings). The vanilla admin console
-// (admin.html) has been retired — the admin UI now ships as web-react's second
-// Vite entry (dist/admin.html, content-hashed by the bundler, no ?v= tokens).
-//
-// Dynamic targets: every modules/*.js — because (since v1.0.15) all inter-module
-// imports use `?v=auto` placeholders that bump-version rewrites to the current
-// commit hash on every deploy. Hardcoding a subset here was the v1.0.13/14
-// drift bug: a new module file (or a new import in an old module) would ship
-// to prod with stale ?v= tokens and users would 4h-cache the old code.
+// Files to rewrite (legacy V3 vanilla frontend — removed on V5, where
+// `packages/web-react` uses Vite content-hashed assets without `?v=` tokens).
 const STATIC_TARGETS = ["sw.js", "index.html"];
 
 function listModuleTargets(): string[] {
   const modulesDir = join(PUBLIC_DIR, "modules");
+  if (!existsSync(modulesDir)) return [];
   return readdirSync(modulesDir)
     .filter((f) => f.endsWith(".js"))
     .sort()
     .map((f) => `modules/${f}`);
 }
 
-const TARGETS = [...STATIC_TARGETS, ...listModuleTargets()];
+const TARGETS = existsSync(PUBLIC_DIR) ? [...STATIC_TARGETS, ...listModuleTargets()] : [];
 
 function gitShortHead(): string {
   const r = spawnSync("git", ["rev-parse", "--short", "HEAD"], {
@@ -206,6 +197,12 @@ function scanPublicForCacheBustTokens(): string[] {
 }
 
 function main() {
+  if (!existsSync(PUBLIC_DIR)) {
+    console.log(
+      "[bump-version] skipped: legacy packages/web/public has been removed (V5 uses Vite content-hashed web-react/dist)",
+    );
+    return;
+  }
   const args = process.argv.slice(2);
   const checkMode = args.includes("--check");
   const dryRun = checkMode || args.includes("--dry-run");

@@ -335,7 +335,7 @@ describe("v2 interactive components", () => {
   });
 
   it("BrowserHandoffBlock updates ONLY the matching sessionId + handoffId card without affecting sibling same-origin cards", async () => {
-    const { notifyLiveBrowserHandback } = await import("../chat/inspectorState");
+    const { notifyLiveBrowserHandback } = await import("../../lib/chat/inspectorState");
     const openLiveBrowser = vi.fn();
     const sendUserText = vi.fn();
     render(
@@ -420,7 +420,7 @@ describe("v2 interactive components", () => {
   });
 
   it("BrowserHandoffBlock transitions phase opening -> blocked -> active -> error strictly isolated by sessionId + handoffId", async () => {
-    const { notifyLiveBrowserHandoffPhase } = await import("../chat/inspectorState");
+    const { notifyLiveBrowserHandoffPhase } = await import("../../lib/chat/inspectorState");
     const openLiveBrowser = vi.fn();
     const sendUserText = vi.fn();
     render(
@@ -476,7 +476,7 @@ describe("v2 interactive components", () => {
   });
 
   it("BrowserHandoffBlock awaits handback handler release before continuing, avoids duplicate sendUserText, and falls back when unhandled", async () => {
-    const { notifyLiveBrowserHandback, registerLiveBrowserHandbackHandler } = await import("../chat/inspectorState");
+    const { notifyLiveBrowserHandback, registerLiveBrowserHandbackHandler } = await import("../../lib/chat/inspectorState");
     const openLiveBrowser = vi.fn();
     const sendUserText = vi.fn();
     let resolveRelease!: () => void;

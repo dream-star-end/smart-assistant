@@ -7,12 +7,12 @@ import {
   PROJECT_KEY_RE,
   type Project,
   type ProjectCreateInput,
-  type ProjectMemoryItem,
   type ProjectPatchInput,
   taskboardApi,
   taskboardErrorMessage,
 } from '../../lib/taskboard'
 import type { AuthSession } from '../../lib/types'
+import { ProjectMemorySection } from '../manage/MemoryProjectTab'
 import { Badge, Button, Field, IconButton, Input, Textarea, useConfirm, useToast } from '../ui'
 import { PanelSheet } from './PanelSheet'
 import { StageAgentSelect } from './StageAgentSelect'
@@ -81,8 +81,9 @@ export function ProjectSettings({
   const [archived, setArchived] = useState<Project[]>([])
   const [templateIds, setTemplateIds] = useState<string[]>(() =>
     BUILTIN_TEMPLATE_OPTIONS.map((t) => t.id),
-  )
-  const [executionAgentId, setExecutionAgentId] = useState('')
+  );
+  const [templatesCustomized, setTemplatesCustomized] = useState(false);
+  const [executionAgentId, setExecutionAgentId] = useState('');
   const [workspaceKind, setWorkspaceKind] = useState<WorkspaceKind>('default')
   const [workspacePath, setWorkspacePath] = useState('')
   const [workspaceError, setWorkspaceError] = useState('')
@@ -103,6 +104,7 @@ export function ProjectSettings({
       setName('')
       setDescription('')
       setTemplateIds(BUILTIN_TEMPLATE_OPTIONS.map((t) => t.id))
+      setTemplatesCustomized(false)
       setExecutionAgentId('')
       setWorkspaceKind('default')
       setWorkspacePath('')
@@ -147,39 +149,39 @@ export function ProjectSettings({
   }
 
   const submitCreate = async () => {
-    const normalized = key.trim().toUpperCase()
-    const title = name.trim()
+    const normalized = key.trim().toUpperCase();
+    const title = name.trim();
     if (!PROJECT_KEY_RE.test(normalized)) {
-      toast('项目前缀须为 2–12 位大写字母或数字，且以字母开头', 'error')
-      return
+      toast("项目前缀须为 2–12 位大写字母或数字，且以字母开头", "error");
+      return;
     }
     if (!title) {
-      toast('请填写项目名称', 'error')
-      return
+      toast("请填写项目名称", "error");
+      return;
     }
-    if (templateIds.length > 0 && !executionAgentId) {
-      toast('请选择新增 AI 阶段的执行助手', 'error')
-      return
+    if (templatesCustomized && templateIds.length > 0 && !executionAgentId) {
+      toast("已勾选内置流水线模板，请选择默认执行助手，或取消勾选模板", "error");
+      return;
     }
-    const spec = workspaceSpecPayload()
-    if (!spec) return
-    setSaving(true)
+    const spec = workspaceSpecPayload();
+    if (!spec) return;
+    setSaving(true);
     try {
-      const allBuiltin = BUILTIN_TEMPLATE_OPTIONS.every((t) => templateIds.includes(t.id))
-      const none = templateIds.length === 0
+      const seedBuiltin = Boolean(executionAgentId) && templateIds.length > 0;
+      const allBuiltin = BUILTIN_TEMPLATE_OPTIONS.every((t) => templateIds.includes(t.id));
       const created = await onCreate({
         key: normalized,
         name: title,
         description: description.trim() || null,
         workspaceSpec: spec,
-        templateIds: allBuiltin ? undefined : none ? [] : templateIds,
-        ...(none ? {} : { executionAgentId }),
-      })
-      if (created) close()
+        templateIds: seedBuiltin ? (allBuiltin ? undefined : templateIds) : [],
+        ...(seedBuiltin ? { executionAgentId } : {}),
+      });
+      if (created) close();
     } finally {
-      setSaving(false)
+      setSaving(false);
     }
-  }
+  };
 
   const submitEdit = async () => {
     if (!current) return
@@ -207,7 +209,7 @@ export function ProjectSettings({
     if (!current) return
     const ok = await confirm({
       title: `归档 ${current.key}？`,
-      body: '归档后项目不再出现在下拉里，单据仍保留。可以稍后取消归档。',
+      body: '归档后项目不再出现在下拉里，任务仍保留。可以稍后取消归档。',
       confirmText: '归档',
       cancelText: '返回',
       danger: true,
@@ -268,7 +270,7 @@ export function ProjectSettings({
         hint={
           mode === 'edit'
             ? '前缀创建后不可改。归档项目默认不出现在下拉里。'
-            : '创建后会自动切到该项目。可选择要种的流水线模板；默认四条内置线全选，全部取消则不种。'
+            : '创建后会自动切到该项目。填写项目名称即可快速创建，工作区与流程模板收在「高级设置」中。'
         }
         testId={mode === 'edit' ? 'project-edit' : 'project-create'}
         headerExtra={
@@ -325,106 +327,173 @@ export function ProjectSettings({
               onChange={(e) => setDescription(e.target.value)}
             />
           </Field>
-          <Field
-            label="工作区"
-            hint="绑定到本项目的会话默认在这个目录里干活；若会话绑定了 GitHub 仓库且仓库已就绪，会改用仓库目录。"
-            error={workspaceError || undefined}
-          >
-            <div className="flex flex-col gap-2" data-testid="project-workspace-spec">
-              {WORKSPACE_OPTIONS.map((opt) => {
-                const selected = workspaceKind === opt.kind
-                return (
-                  <label
-                    key={opt.kind}
-                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2.5 text-body text-fg transition-all ${
-                      selected
-                        ? 'oc-surface-card ring-1 ring-accent/55'
-                        : 'oc-surface-recessed hover:border-border-strong'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="project-workspace-kind"
-                      className="mt-1 accent-accent"
-                      data-testid={`project-workspace-${opt.kind}`}
-                      checked={selected}
-                      onChange={() => {
-                        setWorkspaceKind(opt.kind)
-                        setWorkspaceError('')
-                      }}
-                    />
-                    <span className="flex min-w-0 flex-col gap-0.5">
-                      <span className="font-medium">{opt.label}</span>
-                      <span className="text-caption leading-snug text-muted">{opt.hint}</span>
-                    </span>
-                  </label>
-                )
-              })}
-              {workspaceKind === 'container_path' && (
-                <Input
-                  aria-label="容器工作区路径"
-                  data-testid="project-workspace-path"
-                  inputSize="sm"
-                  placeholder="/home/agent/.openclaude/workspace/..."
-                  value={workspacePath}
-                  onChange={(e) => setWorkspacePath(e.target.value)}
-                />
-              )}
-            </div>
-          </Field>
-        </div>
-        {mode === 'create' && (
-          <div className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3.5">
+          {mode === "edit" && (
             <Field
-              label="流水线模板"
-              hint="默认全选四条内置线。内置模板不能删除，可在「流水线模板」里对已有项目再套用。"
+              label="工作区"
+              hint="绑定到本项目的会话默认在这个目录里干活；若会话绑定了 GitHub 仓库且仓库已就绪，会改用仓库目录。"
+              error={workspaceError || undefined}
             >
-              <div className="flex flex-col gap-1.5" data-testid="project-templates">
-                {BUILTIN_TEMPLATE_OPTIONS.map((t) => {
-                  const checked = templateIds.includes(t.id)
+              <div className="flex flex-col gap-2" data-testid="project-workspace-spec">
+                {WORKSPACE_OPTIONS.map((opt) => {
+                  const selected = workspaceKind === opt.kind;
                   return (
                     <label
-                      key={t.id}
-                      className={`flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-body text-fg transition-all ${
-                        checked
-                          ? 'oc-surface-card ring-1 ring-accent/40'
-                          : 'oc-surface-recessed hover:border-border-strong'
+                      key={opt.kind}
+                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2.5 text-body text-fg transition-all ${
+                        selected
+                          ? "oc-surface-card ring-1 ring-accent/55"
+                          : "oc-surface-recessed hover:border-border-strong"
                       }`}
                     >
                       <input
-                        type="checkbox"
-                        className="oc-checkbox-box accent-accent"
-                        data-testid={`project-template-${t.id}`}
-                        checked={checked}
+                        type="radio"
+                        name="project-workspace-kind"
+                        className="mt-1 accent-accent"
+                        data-testid={`project-workspace-${opt.kind}`}
+                        checked={selected}
                         onChange={() => {
-                          setTemplateIds((cur) =>
-                            checked ? cur.filter((id) => id !== t.id) : [...cur, t.id],
-                          )
+                          setWorkspaceKind(opt.kind);
+                          setWorkspaceError("");
                         }}
                       />
-                      <span className="min-w-0 flex-1 truncate font-medium">{t.name}</span>
-                      <Badge size="sm" tone="info">
-                        内置
-                      </Badge>
+                      <span className="flex min-w-0 flex-col gap-0.5">
+                        <span className="font-medium">{opt.label}</span>
+                        <span className="text-caption leading-snug text-muted">{opt.hint}</span>
+                      </span>
                     </label>
-                  )
+                  );
                 })}
+                {workspaceKind === "container_path" && (
+                  <Input
+                    aria-label="容器工作区路径"
+                    data-testid="project-workspace-path"
+                    inputSize="sm"
+                    placeholder="/home/agent/.openclaude/workspace/..."
+                    value={workspacePath}
+                    onChange={(e) => setWorkspacePath(e.target.value)}
+                  />
+                )}
               </div>
             </Field>
-          </div>
+          )}
+        </div>
+        {mode === "create" && templateIds.length > 0 && (
+          <StageAgentSelect
+            auth={auth}
+            agents={agents}
+            value={executionAgentId}
+            onValueChange={setExecutionAgentId}
+            label="默认执行助手（可选）"
+            required={false}
+            placeholder="暂不选择（可稍后在高级设置中配置）"
+            hint="可选。选定助手后会自动配置默认执行流程；暂不选择也可直接创建项目，后续随时在「··· → 高级设置」中调整。"
+          />
         )}
-        {mode === 'create' && templateIds.length > 0 && (
-          <StageAgentSelect auth={auth} agents={agents} value={executionAgentId} onValueChange={setExecutionAgentId} />
+        {mode === "create" && (
+          <details
+            data-testid="project-create-advanced"
+            className="oc-surface-card rounded-xl p-3.5"
+          >
+            <summary className="cursor-pointer select-none text-body font-medium text-fg">
+              高级设置（工作区与流水线模板）
+            </summary>
+            <div className="mt-3 flex flex-col gap-3 border-t border-border/60 pt-3">
+              <Field
+                label="工作区"
+                hint="绑定到本项目的会话默认在这个目录里干活；若会话绑定了 GitHub 仓库且仓库已就绪，会改用仓库目录。"
+                error={workspaceError || undefined}
+              >
+                <div className="flex flex-col gap-2" data-testid="project-workspace-spec">
+                  {WORKSPACE_OPTIONS.map((opt) => {
+                    const selected = workspaceKind === opt.kind;
+                    return (
+                      <label
+                        key={opt.kind}
+                        className={`flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2.5 text-body text-fg transition-all ${
+                          selected
+                            ? "oc-surface-card ring-1 ring-accent/55"
+                            : "oc-surface-recessed hover:border-border-strong"
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="project-workspace-kind"
+                          className="mt-1 accent-accent"
+                          data-testid={`project-workspace-${opt.kind}`}
+                          checked={selected}
+                          onChange={() => {
+                            setWorkspaceKind(opt.kind);
+                            setWorkspaceError("");
+                          }}
+                        />
+                        <span className="flex min-w-0 flex-col gap-0.5">
+                          <span className="font-medium">{opt.label}</span>
+                          <span className="text-caption leading-snug text-muted">{opt.hint}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                  {workspaceKind === "container_path" && (
+                    <Input
+                      aria-label="容器工作区路径"
+                      data-testid="project-workspace-path"
+                      inputSize="sm"
+                      placeholder="/home/agent/.openclaude/workspace/..."
+                      value={workspacePath}
+                      onChange={(e) => setWorkspacePath(e.target.value)}
+                    />
+                  )}
+                </div>
+              </Field>
+              <Field
+                label="流水线模板"
+                hint="选定默认执行助手后将自动套用所选内置模板；也可创建后在任务看板右上角「··· → 高级设置 → 模板库」中随时套用。内置模板不可删除。"
+              >
+                <div className="flex flex-col gap-1.5" data-testid="project-templates">
+                  {BUILTIN_TEMPLATE_OPTIONS.map((t) => {
+                    const checked = templateIds.includes(t.id);
+                    return (
+                      <label
+                        key={t.id}
+                        className={`flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-body text-fg transition-all ${
+                          checked
+                            ? "oc-surface-card ring-1 ring-accent/40"
+                            : "oc-surface-recessed hover:border-border-strong"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          className="oc-checkbox-box accent-accent"
+                          data-testid={`project-template-${t.id}`}
+                          checked={checked}
+                          onChange={() => {
+                            setTemplatesCustomized(true);
+                            setTemplateIds((cur) =>
+                              checked ? cur.filter((id) => id !== t.id) : [...cur, t.id],
+                            );
+                          }}
+                        />
+                        <span className="min-w-0 flex-1 truncate font-medium">{t.name}</span>
+                        <Badge size="sm" tone="info">
+                          内置
+                        </Badge>
+                      </label>
+                    );
+                  })}
+                </div>
+              </Field>
+            </div>
+          </details>
         )}
         <div className="flex flex-wrap gap-1.5">
-          {mode === 'create' ? (
+          {mode === "create" ? (
             <Button
               type="button"
               size="sm"
               variant="primary"
               loading={saving}
               data-testid="project-create-submit"
-              disabled={templateIds.length > 0 && !executionAgentId}
+              disabled={templatesCustomized && templateIds.length > 0 && !executionAgentId}
               onClick={() => void submitCreate()}
             >
               创建项目
@@ -445,7 +514,23 @@ export function ProjectSettings({
         {mode === 'edit' && current && (
           <>
             <ProjectContextPanel auth={auth} project={current} />
-            <ProjectMemoryReview auth={auth} project={current} confirm={confirm} />
+            <div className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3.5">
+              <div className="flex items-center gap-2">
+                <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg" aria-hidden>
+                  <Brain size={14} />
+                </span>
+                <h3 className="text-section font-semibold tracking-tight text-fg">项目记忆</h3>
+              </div>
+              <p className="text-caption leading-relaxed text-muted">
+                可在左侧「记忆 → 项目记忆」集中管理所有项目的记忆与待确认建议，也可直接在此处理当前项目条目。
+              </p>
+              <ProjectMemorySection
+                auth={auth}
+                projectId={current.id}
+                projectName={current.name}
+                compact
+              />
+            </div>
           </>
         )}
         {mode === 'edit' && archived.length > 0 && (
@@ -495,7 +580,7 @@ export function ProjectSettings({
               <h3 className="text-section font-semibold tracking-tight text-danger">危险操作</h3>
             </div>
             <p className="text-caption leading-relaxed text-muted">
-              归档后项目从下拉里消失，单据仍保留，随时可以取消归档。
+              归档后项目从下拉里消失，任务仍保留，随时可以取消归档。
             </p>
             <div>
               <Button
@@ -614,145 +699,6 @@ function ProjectContextPanel({ auth, project }: { auth: AuthSession; project: Pr
             ),
           )}
         </ul>
-      )}
-    </div>
-  )
-}
-
-function ProjectMemoryReview({
-  auth,
-  project,
-  confirm,
-}: {
-  auth: AuthSession
-  project: Project
-  confirm: ReturnType<typeof useConfirm>[0]
-}) {
-  const toast = useToast()
-  const [items, setItems] = useState<{ official: ProjectMemoryItem[]; candidates: ProjectMemoryItem[] } | null>(
-    null,
-  )
-  useEffect(() => {
-    let cancelled = false
-    void taskboardApi
-      .listProjectMemories(auth, project.id)
-      .then((res) => {
-        if (!cancelled) setItems({ official: res.official, candidates: res.candidates })
-      })
-      .catch((e) => {
-        if (!cancelled) toast(taskboardErrorMessage(e, '加载项目记忆失败'), 'error')
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [auth, project.id, toast])
-
-  const refresh = () =>
-    taskboardApi.listProjectMemories(auth, project.id).then((res) => {
-      setItems({ official: res.official, candidates: res.candidates })
-    })
-
-  const deprecate = async (o: ProjectMemoryItem) => {
-    // 界面上没有反向操作,废弃前二次确认(审计 T-23)。
-    const ok = await confirm({
-      title: `废弃记忆「${o.slug}」？`,
-      body: '废弃后这条记忆不再注入 agent，界面上不能恢复。',
-      confirmText: '废弃',
-      cancelText: '返回',
-      danger: true,
-    })
-    if (!ok) return
-    try {
-      await taskboardApi.deprecateProjectMemory(auth, project.id, o.slug, o.version)
-      await refresh()
-    } catch (e) {
-      toast(taskboardErrorMessage(e, '废弃失败'), 'error')
-    }
-  }
-
-  if (!items) return null
-  // 候选队列只剩存量:自动晋升之前写下的 pending/conflict 还需要人工消化,之后这一段消失。
-  const leftover = items.candidates.filter((c) => c.status === 'pending' || c.status === 'conflict')
-  return (
-    <div className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3.5" data-testid="project-memory-review">
-      <div className="flex items-center gap-2">
-        <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg" aria-hidden>
-          <Brain size={14} />
-        </span>
-        <h3 className="text-section font-semibold tracking-tight text-fg">项目记忆</h3>
-      </div>
-      <p className="text-caption leading-relaxed text-muted">
-        agent 整理出的项目记忆会在下一次执行时自动带上；不再需要的可以在下方废弃。
-      </p>
-      {leftover.length > 0 && (
-        <p className="text-caption text-muted">以下条目写于改为自动生效之前，还没有生效：</p>
-      )}
-      {leftover.map((c) => (
-        <div key={c.id ?? c.file} className="oc-surface-recessed flex flex-col gap-2 rounded-xl p-3 text-body">
-          <div className="font-medium text-fg">{c.slug}</div>
-          <pre className="oc-code-shell max-h-32 overflow-auto p-2.5 whitespace-pre-wrap text-caption text-muted">
-            {(c.content ?? '').slice(0, 800)}
-          </pre>
-          <div className="flex gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="primary"
-              data-testid={`project-memory-promote-${c.id}`}
-              onClick={() => {
-                void taskboardApi
-                  .promoteProjectMemory(auth, project.id, c.id ?? '', c.version)
-                  .then(() => refresh())
-                  .catch((e) => toast(taskboardErrorMessage(e, '采纳失败'), 'error'))
-              }}
-            >
-              采纳
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                void taskboardApi
-                  .rejectProjectMemory(auth, project.id, c.id ?? '', c.version)
-                  .then(() => refresh())
-                  .catch((e) => toast(taskboardErrorMessage(e, '忽略失败'), 'error'))
-              }}
-            >
-              忽略
-            </Button>
-          </div>
-        </div>
-      ))}
-      <h4 className="pt-1 text-meta font-semibold text-fg">生效中的记忆</h4>
-      {items.official.length === 0 ? (
-        <p className="text-caption text-muted">还没有项目记忆。</p>
-      ) : (
-        <div className="flex flex-col gap-1.5">
-          {items.official.map((o) => (
-            <div
-              key={o.slug}
-              className="oc-surface-recessed flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-body"
-            >
-              <span className="min-w-0 truncate text-fg">
-                {o.slug}
-                {o.deprecated ? '（已废弃）' : ''}
-                {o.tampered ? '（文件被改动过，未注入）' : ''}
-              </span>
-              {!o.deprecated && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  data-testid={`project-memory-deprecate-${o.slug}`}
-                  onClick={() => void deprecate(o)}
-                >
-                  废弃
-                </Button>
-              )}
-            </div>
-          ))}
-        </div>
       )}
     </div>
   )

@@ -149,6 +149,21 @@ describe('commercial prompt queue dispatch grant', () => {
       },
     }
     assert.deepEqual(parsePromptQueueDispatchRequest(withCollab), withCollab)
+    for (const mode of ['solo', 'advisor', 'team', 'swarm'] as const) {
+      const candidate = {
+        ...request,
+        item: {
+          ...request.item,
+          requestedExecution: {
+            ...request.item.requestedExecution,
+            collabMode: mode,
+            teamMode: mode === 'team',
+            swarmMode: mode === 'swarm',
+          },
+        },
+      }
+      assert.deepEqual(parsePromptQueueDispatchRequest(candidate), candidate, `collabMode=${mode}`)
+    }
     assert.equal(
       parsePromptQueueDispatchRequest({
         ...withCollab,

@@ -6,7 +6,7 @@ import type {
   ErrorActionHandlers,
   ErrorNoticeAction,
   UserError,
-} from "../../lib/chat/userErrorView";
+} from "../../lib/userErrorView";
 import type { NoticeAction } from "../ui/Notice";
 import type { CardCallbacks } from "./cards";
 
@@ -29,6 +29,7 @@ export type ErrorNoticeActionsInput = {
   /** 原 user 行(修改消息用),不要求可重试。 */
   editTarget?: ChatMessage;
   continueInterrupted?: () => void;
+  retryLabel?: string;
   topUp?: { label: string; intent: SubscribeIntent };
   contactAdmin?: () => void;
 };
@@ -54,7 +55,9 @@ export function errorNoticeActions(input: ErrorNoticeActionsInput): ErrorNoticeA
   }
   const h: ErrorActionHandlers = {};
   if (isLastTurn) {
-    if (input.continueInterrupted) h.retry = { label: "继续", onClick: input.continueInterrupted };
+    if (input.continueInterrupted) {
+      h.retry = { label: input.retryLabel ?? "继续", onClick: input.continueInterrupted };
+    }
     if (!waived) {
       if (cb.onOpenModelPicker) h.switch_model = { label: "切换模型", onClick: cb.onOpenModelPicker };
       const editTarget = input.editTarget;

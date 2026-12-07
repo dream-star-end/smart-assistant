@@ -431,3 +431,74 @@ describe("reducer — resume_failed 落地 dbPut 写点", () => {
     expect(forceSync).toHaveBeenCalledWith("s1");
   });
 });
+
+describe("socket — OCV5-969 倒挂缓存跨重启自愈与持久化闭环", () => {
+  test("已污染 IndexedDB（旧 user 倒挂在最新回复之后 + 过期 _sendingInFlight）→ 权威历史合并 → toStored → 新 socket 重载完全自愈", () => {
+    const persist = vi.fn();
+    const first = socket(persist);
+    const oldUser: ChatMessage = {
+      id: "m-mobile-stale-1",
+      role: "user",
+      text: "早期手机发送",
+      ts: 1000,
+      status: "sending",
+    };
+    const serverU50: ChatMessage = {
+      id: "m-turn-50",
+      role: "user",
+      text: "更新提问",
+      ts: 50_000,
+      status: "replied",
+      _source: "server",
+      _seq: 100,
+      _orderSeq: 100,
+    };
+    const serverA50: ChatMessage = {
+      id: "srv-turn-50-s0",
+      role: "assistant",
+      text: "更新终态回复",
+      ts: 50_100,
+      _source: "server",
+      _seq: 101,
+      _orderSeq: 101,
+      _turnTapeId: "tape-50",
+      _turnTapeOrdinal: 0,
+      _turnTapeComplete: true,
+      _dispatchOutcome: "completed",
+      _clientMessageId: "m-turn-50",
+    };
+
+    first.loadStored(
+      storedFix("s-heal", {
+        messages: [serverU50, serverA50, oldUser],
+        _sendingInFlight: true,
+        _activeClientMessageId: oldUser.id,
+        _turnStartedAt: 1000,
+      }),
+    );
+
+    first.applyServerMessages("s-heal", "main", [serverU50, serverA50], true, 101, {
+      serverUpdatedAt: 50_200,
+    });
+
+    const healedSess = first.sessions.get("s-heal")!;
+    expect(healedSess._sendingInFlight).toBe(false);
+    expect(healedSess._activeClientMessageId).toBeUndefined();
+    expect(healedSess.messages.map((m) => m.id)).toEqual([oldUser.id, "m-turn-50", "srv-turn-50-s0"]);
+
+    const saved = first.toStored("s-heal")!;
+    expect(saved._sendingInFlight).toBeUndefined();
+    expect(saved.messages.map((m) => m.id)).toEqual([oldUser.id, "m-turn-50", "srv-turn-50-s0"]);
+
+    const second = socket();
+    second.loadStored(saved);
+    second.applyServerMessages("s-heal", "main", [serverU50, serverA50], true, 101, {
+      serverUpdatedAt: 50_300,
+    });
+    const reloadedSess = second.sessions.get("s-heal")!;
+    expect(reloadedSess._sendingInFlight).toBe(false);
+    expect(reloadedSess.messages.map((m) => m.id)).toEqual([oldUser.id, "m-turn-50", "srv-turn-50-s0"]);
+    first.stop();
+    second.stop();
+  });
+});

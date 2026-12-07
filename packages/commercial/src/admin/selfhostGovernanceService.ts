@@ -18,35 +18,19 @@ import {
   defaultExecFile,
 } from "./selfhostGovernanceExec.js";
 import {
-  buildFallbackCockpit,
-  formatCockpitFromDigest,
-  normalizeBreakerState,
-  normalizeModeState,
-  normalizePendingApproval,
-  translateAuditEntry,
+  buildFallbackCockpit, formatCockpitFromDigest, normalizeBreakerState, normalizeModeState,
+  normalizePendingApproval, parseApprovalJsonCandidate, translateAuditEntry,
 } from "./selfhostGovernanceFormat.js";
 import {
-  GovernanceServiceError,
-  isCommercialGovernanceBranch,
-  isValidGovernanceApprovalId,
-  isValidGovernanceMode,
-  type CheckDeployBusyFn,
-  type DecideGovernanceApprovalInput,
-  type ExecFileFn,
-  type ExecFileResult,
-  type GovernanceAuditItem,
-  type GovernanceBreakerState,
-  type GovernanceCockpitSummary,
-  type GovernanceMode,
-  type GovernanceModeState,
-  type GovernanceOverviewResponse,
-  type GovernanceResumeStatus,
-  type PendingGovernanceApproval,
-  type ProbeUnitStatusFn,
-  type ReadRepoHeadShaFn,
-  type SelfhostGovernanceConfig,
-  type SelfhostGovernanceService,
-  type SpawnDetachedDeployFn,
+  assertGovernanceExpectedMatch, GovernanceServiceError, isCommercialGovernanceBranch,
+  isValidGovernanceApprovalId, isValidGovernanceMode, validateGovernanceDecideInput,
+  validateGovernanceExpectedLocks, validateGovernanceOptionalText, validateGovernanceReason,
+  type AutoAuditGovernanceApprovalRequest, type CheckDeployBusyFn, type DecideGovernanceApprovalInput,
+  type ExecFileFn, type ExecFileResult, type GovernanceAuditItem, type GovernanceBreakerState,
+  type GovernanceCockpitSummary, type GovernanceErrorCode, type GovernanceMode, type GovernanceModeState,
+  type GovernanceOverviewResponse, type GovernanceResumeStatus, type PendingGovernanceApproval,
+  type ProbeUnitStatusFn, type ReadRepoHeadShaFn, type SelfhostGovernanceConfig,
+  type SelfhostGovernanceService, type SpawnDetachedDeployFn,
 } from "./selfhostGovernanceTypes.js";
 
 const DEFAULT_COCKPIT_DIR = "/opt/openclaude/var/selfevolve-report";
@@ -54,7 +38,10 @@ const DEFAULT_DEPLOY_LOCK_PATH = "/run/openclaude-v5-selfhost/deploy.lock";
 const DEFAULT_SYSTEMD_RUN_BIN = "/usr/bin/systemd-run";
 const DEFAULT_SYSTEMCTL_BIN = "/usr/bin/systemctl";
 const DEFAULT_SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const DEFAULT_AUDIT_MODEL = "gpt-6.2-astra";
 const MAX_COMMAND_TIMEOUT_MS = 15_000;
+const DEFAULT_AUDIT_TIMEOUT_MS = 150_000;
+const MAX_AUDIT_TIMEOUT_MS = 300_000;
 const MAX_APPROVAL_FILE_BYTES = 256 * 1024;
 const MAX_AUX_FILE_BYTES = 2 * 1024 * 1024;
 const AUDIT_TAIL_BYTES = 256 * 1024;
@@ -64,7 +51,6 @@ const MAX_RECENT_DECISIONS = 20;
 const MAX_AUDIT_ITEMS = 30;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const SHA40_RE = /^[0-9a-f]{40}$/;
-const SHA64_RE = /^[0-9a-f]{64}$/;
 
 type JsonRecord = Record<string, unknown>;
 type SafeReadOutcome =
@@ -86,7 +72,9 @@ interface GovernanceRuntime {
   repoRoot?: string;
   deployLockPath: string;
   githubRepo?: string;
+  auditModel: string;
   timeoutMs: number;
+  auditTimeoutMs: number;
   commandEnv: Readonly<Record<string, string>>;
   execFn: ExecFileFn;
   checkDeployBusy: CheckDeployBusyFn;
@@ -183,29 +171,9 @@ async function readTailWithinDir(dirPath: string, fileName: string, tailBytes: n
   }
 }
 
-function validateReason(raw: string, fieldName: string): string {
-  if (typeof raw !== "string" || /[\r\n\0]/.test(raw)) {
-    throw new GovernanceServiceError(400, "VALIDATION", `${fieldName} must be a single-line string`);
-  }
-  const trimmed = raw.trim();
-  if (trimmed.length < 4 || trimmed.length > 400) {
-    throw new GovernanceServiceError(400, "VALIDATION", `${fieldName} must be between 4 and 400 characters`);
-  }
-  return trimmed;
-}
-
-function validateOptionalNote(raw: unknown): string | undefined {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "string" || /[\r\n\0]/.test(raw)) throw new GovernanceServiceError(400, "VALIDATION", "note must be a single-line string");
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) return undefined;
-  if (trimmed.length > 400) throw new GovernanceServiceError(400, "VALIDATION", "note must be <= 400 characters");
-  return trimmed;
-}
-
-async function execGovernor(rt: GovernanceRuntime, args: readonly string[]): Promise<ExecFileResult> {
+async function execGovernor(rt: GovernanceRuntime, args: readonly string[], customTimeoutMs?: number): Promise<ExecFileResult> {
   try {
-    return await rt.execFn(rt.governorBin, args, { timeout: rt.timeoutMs, env: rt.commandEnv, cwd: rt.repoRoot });
+    return await rt.execFn(rt.governorBin, args, { timeout: customTimeoutMs ?? rt.timeoutMs, env: rt.commandEnv, cwd: rt.repoRoot });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new GovernanceServiceError(502, "GOVERNOR_FAILED", `oc-governor failed: ${msg.slice(0, 300)}`);
@@ -582,59 +550,47 @@ async function mapGovernorDecideError(rt: GovernanceRuntime, id: string, err: un
   throw err;
 }
 
-function validateDecideInput(id: string, input: DecideGovernanceApprovalInput): { note?: string } {
-  if (!isValidGovernanceApprovalId(id)) throw new GovernanceServiceError(400, "VALIDATION", "invalid approval id");
-  if (input.decision !== "approve" && input.decision !== "reject") {
-    throw new GovernanceServiceError(400, "VALIDATION", "decision must be 'approve' or 'reject'");
-  }
-  if (input.expectedVersion !== undefined && (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 1)) {
-    throw new GovernanceServiceError(400, "VALIDATION", "expectedVersion must be a positive integer");
-  }
-  if (input.expectedSha256 !== undefined && !SHA64_RE.test(input.expectedSha256)) {
-    throw new GovernanceServiceError(400, "VALIDATION", "expectedSha256 must be a 64-char lowercase hex digest");
-  }
-  return { note: validateOptionalNote(input.note) };
-}
-
-function assertDecidePreconditions(
-  current: PendingGovernanceApproval,
-  input: DecideGovernanceApprovalInput,
-): { expVer?: number; expSha?: string } {
-  if (current.status !== "pending") {
-    throw new GovernanceServiceError(409, "CONFLICT_ALREADY_RESOLVED", `approval ${current.id} is already ${current.status}`, { approval: current });
-  }
-  if (input.decision === "approve" && (isCommercialGovernanceBranch(current.branch) || current.classification === "absolute_reject")) {
-    throw new GovernanceServiceError(403, "COMMERCIAL_BRANCH_FORBIDDEN", "physical hard-lock: commercial or absolute_reject approval cannot be approved");
-  }
-  if (
-    (input.expectedVersion !== undefined && current.version !== undefined && current.version !== input.expectedVersion) ||
-    (input.expectedSha256 !== undefined && current.sha256 !== undefined && current.sha256 !== input.expectedSha256)
-  ) {
-    throw new GovernanceServiceError(409, "CONFLICT_ALREADY_RESOLVED", `approval ${current.id} changed since it was loaded`, { approval: current });
-  }
-  return { expVer: input.expectedVersion ?? current.version, expSha: input.expectedSha256 ?? current.sha256 };
-}
-
-async function runDecideApproval(
-  rt: GovernanceRuntime,
-  id: string,
-  input: DecideGovernanceApprovalInput,
-  actor: string,
-): Promise<PendingGovernanceApproval> {
-  const { note } = validateDecideInput(id, input);
+async function withInFlightApproval<T>(
+  rt: GovernanceRuntime, id: string, conflictCode: GovernanceErrorCode, busyMessage: string, fn: () => Promise<T>,
+): Promise<T> {
   if (rt.inFlightApprovals.has(id)) {
     const latest = await loadApprovalById(rt, id).catch((e) => { void e; return undefined; });
-    throw new GovernanceServiceError(409, "CONFLICT_ALREADY_RESOLVED", `approval ${id} is currently being resolved`, { approval: latest });
+    throw new GovernanceServiceError(409, conflictCode, busyMessage, { approval: latest });
   }
   rt.inFlightApprovals.add(id);
-  try {
-    let current: PendingGovernanceApproval;
-    try {
-      current = await loadApprovalById(rt, id, { allowReconcileApproving: true, strictReconcile: true });
-    } catch (err) {
-      return await mapGovernorDecideError(rt, id, err);
+  try { return await fn(); } finally { rt.inFlightApprovals.delete(id); }
+}
+
+async function maybeAutoResumeBlast(
+  rt: GovernanceRuntime, updated: PendingGovernanceApproval, autoResumeTrain: boolean | undefined, skipDetail: string,
+): Promise<PendingGovernanceApproval> {
+  if (updated.status !== "approved" || updated.kind !== "blast_voucher") return updated;
+  if (autoResumeTrain === false) {
+    try { return await recordResumeStatus(rt, updated.id, "skipped", { claimFrom: "not_started", detail: skipDetail }); }
+    catch (err) {
+      if (err instanceof Error && /RESUME_ALREADY_CLAIMED|RESUME_FENCE_REQUIRED/.test(err.message)) return await loadApprovalByIdRaw(rt, updated.id);
+      throw err;
     }
-    const { expVer, expSha } = assertDecidePreconditions(current, input);
+  }
+  return await runSafeBlastResume(rt, updated);
+}
+
+async function loadApprovalForMutation(rt: GovernanceRuntime, id: string): Promise<PendingGovernanceApproval> {
+  try { return await loadApprovalById(rt, id, { allowReconcileApproving: true, strictReconcile: true }); }
+  catch (err) { return await mapGovernorDecideError(rt, id, err); }
+}
+
+async function runDecideApproval(rt: GovernanceRuntime, id: string, input: DecideGovernanceApprovalInput, actor: string): Promise<PendingGovernanceApproval> {
+  const { note } = validateGovernanceDecideInput(id, input);
+  return withInFlightApproval(rt, id, "CONFLICT_ALREADY_RESOLVED", `approval ${id} is currently being resolved`, async () => {
+    const current = await loadApprovalForMutation(rt, id);
+    if (current.status !== "pending") {
+      throw new GovernanceServiceError(409, "CONFLICT_ALREADY_RESOLVED", `approval ${current.id} is already ${current.status}`, { approval: current });
+    }
+    if (input.decision === "approve" && (isCommercialGovernanceBranch(current.branch) || current.classification === "absolute_reject")) {
+      throw new GovernanceServiceError(403, "COMMERCIAL_BRANCH_FORBIDDEN", "physical hard-lock: commercial or absolute_reject approval cannot be approved");
+    }
+    const { expVer, expSha } = assertGovernanceExpectedMatch(current, input);
     const publishGh = input.decision === "approve" && current.kind === "a0_approval" && Boolean(rt.githubRepo);
     const args: string[] = [
       "decide-pending-approval", "--id", id, "--decision", input.decision, "--actor", actor,
@@ -644,91 +600,139 @@ async function runDecideApproval(
       ...(input.allowWholeCommit === true ? ["--allow-whole-commit"] : []),
       ...(publishGh ? ["--publish-github-status"] : []),
     ];
+    try { await execGovernor(rt, args); } catch (err) { return await mapGovernorDecideError(rt, id, err); }
+    const updated = await loadApprovalByIdRaw(rt, id);
+    return input.decision === "reject" ? updated : maybeAutoResumeBlast(rt, updated, input.autoResumeTrain, "已按管理员选择跳过自动续跑发版");
+  });
+}
+
+async function runAutoAuditApproval(rt: GovernanceRuntime, id: string, input: AutoAuditGovernanceApprovalRequest, _actor: string): Promise<PendingGovernanceApproval> {
+  validateGovernanceExpectedLocks(id, input);
+  return withInFlightApproval(rt, id, "CONFLICT_ALREADY_RESOLVED", `approval ${id} is currently being audited`, async () => {
+    const current = await loadApprovalForMutation(rt, id);
+    if (isCommercialGovernanceBranch(current.branch) || current.classification === "absolute_reject") {
+      throw new GovernanceServiceError(403, "COMMERCIAL_BRANCH_FORBIDDEN", "physical hard-lock: commercial or absolute_reject approval cannot be auto-audited");
+    }
+    if (current.status !== "pending") {
+      throw new GovernanceServiceError(409, "CONFLICT_ALREADY_RESOLVED", `approval ${current.id} is already ${current.status}`, { approval: current });
+    }
+    const { expVer, expSha } = assertGovernanceExpectedMatch(current, input);
+    const publishGh = current.kind === "a0_approval" && Boolean(rt.githubRepo);
+    const args: string[] = [
+      "auto-audit-approval", "--id", id,
+      ...(expVer !== undefined ? ["--expected-version", String(expVer)] : []),
+      ...(expSha ? ["--expected-sha256", expSha] : []),
+      ...(rt.repoRoot ? ["--repo-root", rt.repoRoot] : []),
+      ...(publishGh ? ["--publish-github-status"] : []),
+    ];
     try {
-      await execGovernor(rt, args);
+      await execGovernor(rt, args, rt.auditTimeoutMs);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/ALREADY_RESOLVED|CONFLICT_VERSION_MISMATCH|CONFLICT_SHA256_MISMATCH|COMMERCIAL_BRANCH_HARD_LOCK|ABSOLUTE_REJECT/.test(msg)) {
+        const reloaded = await loadApprovalByIdRaw(rt, id).catch(() => null);
+        if (reloaded && reloaded.status === "rejected") return reloaded;
+      }
       return await mapGovernorDecideError(rt, id, err);
     }
-    const updated = await loadApprovalByIdRaw(rt, id);
-    if (input.decision === "reject" || updated.status !== "approved" || updated.kind !== "blast_voucher") return updated;
-    if (input.autoResumeTrain === false) {
-      try {
-        return await recordResumeStatus(rt, id, "skipped", { claimFrom: "not_started", detail: "已按管理员选择跳过自动续跑发版" });
-      } catch (err) {
-        if (err instanceof Error && /RESUME_ALREADY_CLAIMED|RESUME_FENCE_REQUIRED/.test(err.message)) return await loadApprovalByIdRaw(rt, id);
-        throw err;
-      }
-    }
-    return await runSafeBlastResume(rt, updated);
-  } finally {
-    rt.inFlightApprovals.delete(id);
+    return maybeAutoResumeBlast(rt, await loadApprovalByIdRaw(rt, id), input.autoResumeTrain, "已按请求跳过自动续跑发版");
+  });
+}
+
+async function listBreakerApprovalFiles(pendingDir: string): Promise<Set<string>> {
+  const dirRes = await resolveRegularDir(pendingDir);
+  if (dirRes.status !== "ok") return new Set();
+  return new Set((await readdir(dirRes.realDir)).filter((n) => n.startsWith("gov-breaker-") && n.endsWith(".json") && !n.includes(".expired-")));
+}
+
+async function resolveBreakerAuditApproval(
+  rt: GovernanceRuntime, rawOutput: string, beforeFiles: ReadonlySet<string>,
+): Promise<PendingGovernanceApproval | undefined> {
+  const cand = parseApprovalJsonCandidate(rawOutput);
+  if (cand && typeof cand.id === "string") {
+    const fromDisk = await loadApprovalByIdRaw(rt, cand.id).catch(() => null);
+    if (fromDisk) return fromDisk;
+    const normalized = normalizePendingApproval(cand, rt.nowFn().getTime());
+    if (normalized) return normalized;
   }
+  const created = [...(await listBreakerApprovalFiles(rt.pendingDir))].filter((f) => !beforeFiles.has(f)).sort((a, b) => b.localeCompare(a));
+  for (const name of created) {
+    const loaded = await loadApprovalByIdRaw(rt, name.slice(0, -5)).catch(() => null);
+    if (loaded) return loaded;
+  }
+  return undefined;
+}
+
+async function runAutoAuditBreaker(
+  rt: GovernanceRuntime, reason: string | undefined, _actor: string,
+): Promise<{ breaker: GovernanceBreakerState; approval?: PendingGovernanceApproval }> {
+  const trimmedReason = validateGovernanceOptionalText(reason, "reason");
+  const beforeFiles = await listBreakerApprovalFiles(rt.pendingDir);
+  const args: string[] = [
+    "auto-audit-breaker",
+    ...(trimmedReason ? ["--reason", trimmedReason] : []),
+    ...(rt.repoRoot ? ["--repo-root", rt.repoRoot] : []),
+  ];
+  let rawOutput = "";
+  try {
+    const res = await rt.execFn(rt.governorBin, args, { timeout: rt.auditTimeoutMs, env: rt.commandEnv, cwd: rt.repoRoot });
+    rawOutput = [res.stdout, res.stderr].filter(Boolean).join("\n");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/COMMERCIAL_BRANCH_HARD_LOCK|ABSOLUTE_REJECT/.test(msg)) throw new GovernanceServiceError(403, "COMMERCIAL_BRANCH_FORBIDDEN", msg);
+    if (isErrnoCode(err, "ENOENT") || isErrnoCode(err, "EACCES")) throw new GovernanceServiceError(502, "GOVERNOR_FAILED", `oc-governor failed: ${msg.slice(0, 300)}`);
+    rawOutput = msg;
+  }
+  const [breakerMeta, approval] = await Promise.all([
+    readBreakerStateWithMeta(rt.ctrlDir, rt.nowFn().getTime()),
+    resolveBreakerAuditApproval(rt, rawOutput, beforeFiles),
+  ]);
+  return { breaker: breakerMeta.breaker, ...(approval ? { approval } : {}) };
 }
 
 async function runResumeApproval(rt: GovernanceRuntime, id: string, _actor: string): Promise<PendingGovernanceApproval> {
   if (!isValidGovernanceApprovalId(id)) throw new GovernanceServiceError(400, "VALIDATION", "invalid approval id");
-  if (rt.inFlightApprovals.has(id)) {
-    const latest = await loadApprovalById(rt, id).catch((e) => { void e; return undefined; });
-    throw new GovernanceServiceError(409, "RESUME_ALREADY_CLAIMED", `approval ${id} is currently busy`, { approval: latest });
-  }
-  rt.inFlightApprovals.add(id);
-  try {
-    let current: PendingGovernanceApproval;
-    try {
-      current = await loadApprovalById(rt, id, { allowReconcileApproving: true, strictReconcile: true });
-    } catch (err) {
-      return await mapGovernorDecideError(rt, id, err);
-    }
+  return withInFlightApproval(rt, id, "RESUME_ALREADY_CLAIMED", `approval ${id} is currently busy`, async () => {
+    const current = await loadApprovalForMutation(rt, id);
     if (current.status !== "approved") {
       throw new GovernanceServiceError(409, "CONFLICT_ALREADY_RESOLVED", `approval ${id} is not approved (status=${current.status})`, { approval: current });
     }
-    if (current.kind !== "blast_voucher") {
-      throw new GovernanceServiceError(400, "VALIDATION", "only blast_voucher approvals support resume");
-    }
+    if (current.kind !== "blast_voucher") throw new GovernanceServiceError(400, "VALIDATION", "only blast_voucher approvals support resume");
     const rs = current.decision?.resumeStatus;
     if (rs === "starting" || rs === "started" || rs === "running" || rs === "completed") {
       throw new GovernanceServiceError(409, "RESUME_ALREADY_CLAIMED", `approval ${id} resume is already ${rs}`, { approval: current });
     }
     return await runSafeBlastResume(rt, current);
-  } finally {
-    rt.inFlightApprovals.delete(id);
-  }
+  });
 }
 
 export {
-  GovernanceServiceError,
-  type DecideGovernanceApprovalInput,
-  type GovernanceMode,
-  type GovernanceOverviewResponse,
-  type PendingGovernanceApproval,
-  type SelfhostGovernanceConfig,
-  type SelfhostGovernanceService,
+  GovernanceServiceError, type AutoAuditGovernanceApprovalRequest, type DecideGovernanceApprovalInput,
+  type GovernanceMode, type GovernanceOverviewResponse, type PendingGovernanceApproval,
+  type SelfhostGovernanceConfig, type SelfhostGovernanceService,
 };
 
 export function createSelfhostGovernanceService(config: SelfhostGovernanceConfig): SelfhostGovernanceService {
   const governorRoot = path.resolve(config.governorRoot);
   const ctrlDir = path.join(governorRoot, "control");
   const timeoutMs = Math.min(config.commandTimeoutMs ?? MAX_COMMAND_TIMEOUT_MS, MAX_COMMAND_TIMEOUT_MS);
+  const auditTimeoutMs = Math.min(Math.max(config.auditTimeoutMs ?? DEFAULT_AUDIT_TIMEOUT_MS, 1_000), MAX_AUDIT_TIMEOUT_MS);
+  const auditModel = config.auditModel?.trim() || DEFAULT_AUDIT_MODEL;
   const execFn = config.execFileFn ?? defaultExecFile;
   const commandEnv: Readonly<Record<string, string>> = {
     PATH: config.commandPath ?? DEFAULT_SAFE_PATH,
     OC_GOVERNOR_ROOT: governorRoot,
     ...(config.githubRepo ? { GITHUB_REPOSITORY: config.githubRepo } : {}),
+    ...(config.auditModel ? { OC_GOVERNOR_AUDIT_MODEL: auditModel } : {}),
     ...(config.commandEnv ?? {}),
   };
   const rt: GovernanceRuntime = {
-    governorRoot,
-    governorBin: config.governorBin,
-    ctrlDir,
+    governorRoot, governorBin: config.governorBin, ctrlDir,
     pendingDir: path.join(ctrlDir, "pending-approvals"),
     cockpitDir: path.resolve(config.cockpitDir ?? DEFAULT_COCKPIT_DIR),
-    deployScriptPath: config.deployScriptPath,
-    repoRoot: config.repoRoot,
+    deployScriptPath: config.deployScriptPath, repoRoot: config.repoRoot,
     deployLockPath: config.deployLockPath ?? DEFAULT_DEPLOY_LOCK_PATH,
-    githubRepo: config.githubRepo,
-    timeoutMs,
-    commandEnv,
-    execFn,
+    githubRepo: config.githubRepo, auditModel, timeoutMs, auditTimeoutMs, commandEnv, execFn,
     checkDeployBusy: config.checkDeployBusyFn ?? createDefaultCheckDeployBusy(execFn, timeoutMs, commandEnv),
     readRepoHeadSha: config.readRepoHeadShaFn ?? createDefaultReadRepoHeadSha(execFn, timeoutMs, commandEnv),
     probeUnitStatus: config.probeUnitStatusFn ?? createDefaultProbeUnitStatus(execFn, config.systemctlBin ?? DEFAULT_SYSTEMCTL_BIN, commandEnv),
@@ -754,12 +758,18 @@ export function createSelfhostGovernanceService(config: SelfhostGovernanceConfig
         mode, breaker: breakerMeta.breaker, hasCostBreakerFile: breakerMeta.hasCostBreakerFile,
         pendingApprovals: approvals.pendingApprovals, auditTrail, nowIso: now.toISOString(),
       });
-      return { enabled: true, mode, breaker: breakerMeta.breaker, pendingApprovals: approvals.pendingApprovals, recentDecisions: approvals.recentDecisions, cockpit, auditTrail };
+      return {
+        enabled: true,
+        approvalPolicy: { mode: "agent_auto_strict", strictFailClosed: true, commercialBranchHardLock: true, auditModel: rt.auditModel },
+        mode, breaker: breakerMeta.breaker,
+        pendingApprovals: approvals.pendingApprovals, recentDecisions: approvals.recentDecisions,
+        cockpit, auditTrail,
+      };
     },
     getApproval: (id: string) => loadApprovalById(rt, id),
     async setMode(mode: GovernanceMode, reason: string, _actor: string): Promise<GovernanceModeState> {
       if (!isValidGovernanceMode(mode)) throw new GovernanceServiceError(400, "VALIDATION", `invalid governance mode: ${String(mode)}`);
-      const trimmedReason = validateReason(reason, "reason");
+      const trimmedReason = validateGovernanceReason(reason, "reason");
       try {
         await execGovernor(rt, ["mode", mode, "--reason", trimmedReason]);
       } catch (err) {
@@ -772,12 +782,14 @@ export function createSelfhostGovernanceService(config: SelfhostGovernanceConfig
       return readModeStateFromDisk(rt.ctrlDir);
     },
     async unlockBreaker(reason: string, actor: string): Promise<GovernanceBreakerState> {
-      const trimmedReason = validateReason(reason, "reason");
+      const trimmedReason = validateGovernanceReason(reason, "reason");
       const govReason = trimmedReason.length >= 8 ? trimmedReason : `[${actor}] ${trimmedReason}`;
       await execGovernor(rt, ["unlock-breaker", "--reason", govReason]);
       return (await readBreakerStateWithMeta(rt.ctrlDir, rt.nowFn().getTime())).breaker;
     },
     decideApproval: (id, input, actor) => runDecideApproval(rt, id, input, actor),
     resumeApproval: (id, actor) => runResumeApproval(rt, id, actor),
+    autoAuditApproval: (id, input, actor) => runAutoAuditApproval(rt, id, input, actor),
+    autoAuditBreaker: (reason, actor) => runAutoAuditBreaker(rt, reason, actor),
   };
 }

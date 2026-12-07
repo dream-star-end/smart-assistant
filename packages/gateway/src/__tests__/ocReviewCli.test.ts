@@ -1173,7 +1173,7 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
     const schema = JSON.parse(schemaRes.stdout)
     assert.match(
       schema.properties.reviewer.properties.model.description,
-      /gpt-6\.2-astra.*antigravity-gemini-4-neon.*grok-build.*deepseek-v4-flash/,
+      /gpt-6\.2-astra.*antigravity-gemini-4-neon.*MiniMax-M4.*deepseek-v4-flash/,
     )
     assert.equal(schema.properties.reviewer.properties.model_family.type, 'string')
     const fProps = schema.properties.findings.items.properties
@@ -1512,7 +1512,7 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
       // 场景 A: 作者在评审 JSON 自填 verified_by_machine="refuted" 但无权威 --verification 报告 → 绝不能消除 P0!
       const selfClaim = collateReviews(
         [
-          review('grok-build', 'reject', [
+          review('MiniMax-M4', 'reject', [
             {
               location: '§3.2',
               severity: 'blocker',
@@ -1545,7 +1545,7 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
       writeFileSync(
         join(dir, 'reviews-grok.json'),
         JSON.stringify({
-          reviewer: { model: 'grok-build', role: '红队盲审' },
+          reviewer: { model: 'MiniMax-M4', role: '红队盲审' },
           verdict: 'minor',
           findings: [
             {
@@ -1615,7 +1615,7 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
       writeFileSync(
         join(dir, 'reviews-grok.json'),
         JSON.stringify({
-          reviewer: { model: 'grok-build', role: '红队盲审' },
+          reviewer: { model: 'MiniMax-M4', role: '红队盲审' },
           verdict: 'minor',
           findings: [
             {
@@ -1730,7 +1730,7 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
       writeFileSync(
         join(dir, 'reviews-grok.json'),
         JSON.stringify({
-          reviewer: { model: 'grok-build' },
+          reviewer: { model: 'MiniMax-M4' },
           verdict: 'reject',
           findings: [
             {
@@ -1900,7 +1900,7 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
         review('gpt-6.2-astra', 'minor', [
           { location: '§2', severity: 'minor', category: 'math_physics', topic: '量纲说明', issue: '量纲推导边界需补注' },
         ]),
-        review('grok-build', 'minor', [
+        review('MiniMax-M4', 'minor', [
           { location: '§2', severity: 'minor', category: 'consistency', topic: '有效位数', issue: '表2与正文有效位数存在舍入差异' },
         ]),
       ],
@@ -1989,7 +1989,7 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
       [
         review('gpt-6.2-sol', 'accept', []),
         review('antigravity-gemini-4-neon', 'accept', []),
-        review('grok-build', 'accept', []),
+        review('MiniMax-M4', 'accept', []),
         review('deepseek-v4-flash', 'accept', []),
       ],
       [],
@@ -1998,14 +1998,14 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
     assert.deepEqual(allFourStrong.scientificMetrics?.distinctFamilies, [
       'deepseek',
       'google',
+      'minimax',
       'openai',
-      'xai',
     ])
     assert.equal(allFourStrong.scientificMetrics?.familyCount, 4)
     assert.deepEqual(allFourStrong.scientificMetrics?.excludedReviewers, [])
     assert.equal(allFourStrong.gate.status, 'PASS_READY')
 
-    // 2. 反例: 弱档(non_strong_tier) + 非四大家族(family_not_allowed) 均进 excludedReviewers(去重且按 model 字典序)
+    // 2. 反例: 弱档(non_strong_tier) + 非四大家族(family_not_allowed,含退役 grok-build-fast) 均进 excludedReviewers(去重且按 model 字典序)
     //    且不计入 familyCount → 仅有 1 位强档(gpt-6.2-astra)时触发 INSUFFICIENT_COVERAGE 并提示强档审计池
     const excludedMix = collateReviews(
       [
@@ -2032,9 +2032,9 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
       { model: 'box-api-claude-opus-5-5', family: 'anthropic', reason: 'family_not_allowed' },
       { model: 'glm-5.3-flash-go', family: 'zhipu', reason: 'family_not_allowed' },
       { model: 'gpt-6-luna', family: 'openai', reason: 'non_strong_tier' },
-      { model: 'grok-build-fast', family: 'xai', reason: 'non_strong_tier' },
+      { model: 'grok-build-fast', family: 'xai', reason: 'family_not_allowed' },
       { model: 'k3.1-pro', family: 'moonshot', reason: 'family_not_allowed' },
-      { model: 'minimax-m3-go', family: 'minimax', reason: 'family_not_allowed' },
+      { model: 'minimax-m3-go', family: 'minimax', reason: 'non_strong_tier' },
       { model: 'qwen3.7-plus-go', family: 'qwen', reason: 'family_not_allowed' },
     ])
     assert.equal(excludedMix.gate.status, 'INSUFFICIENT_COVERAGE')
@@ -2129,7 +2129,7 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
       [
         review('openai/gpt-6.2-sol-1m', 'accept', []),
         review('google/gemini-4-neon', 'accept', []),
-        review('xai/grok-build', 'accept', []),
+        review('minimax/MiniMax-M4', 'accept', []),
         review('deepseek/deepseek-v4-flash', 'accept', []),
       ],
       [],
@@ -2138,8 +2138,8 @@ describe('科学深审反例法庭、安全边界与 Chao1 门禁 (OCV5-895)', (
     assert.deepEqual(prefixedStrongFour.scientificMetrics?.distinctFamilies, [
       'deepseek',
       'google',
+      'minimax',
       'openai',
-      'xai',
     ])
     assert.equal(prefixedStrongFour.scientificMetrics?.familyCount, 4)
     assert.deepEqual(prefixedStrongFour.scientificMetrics?.excludedReviewers, [])

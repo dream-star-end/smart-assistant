@@ -1,0 +1,126 @@
+/**
+ * RoundtableHandoffBar — 圆桌结案态无缝转执行动作条（OCV5-1113 · 方案 A 预填确认）。
+ *
+ * 呈现三大动作：
+ *   1. 转蜂群并行执行（自动切 swarm + Antigravity 模型 + 预填决议芯片）
+ *   2. 转单兵执行（自动切 solo + 预填决议芯片）
+ *   3. 存为任务待办（调用 taskboardApi.createTicket 建 backlog 单）
+ */
+import type { RoundtableHandoffPayload, SwarmSnapshot } from "@openclaude/protocol/browser";
+import { CheckCircle2, ClipboardList, Play, Quote } from "lucide-react";
+import { useState } from "react";
+import { cn } from "../../lib/utils";
+import { Button, Spinner } from "../ui";
+import { SolarIcon } from "../ui/SolarIcons";
+import { buildRoundtableHandoffPayload } from "./roundtableUtils";
+
+export type RoundtableHandoffBarProps = {
+  snapshot: SwarmSnapshot;
+  compact?: boolean;
+  onHandoff?: (handoff: RoundtableHandoffPayload, targetMode: "swarm" | "solo") => void;
+  onSaveTicket?: (snapshot: SwarmSnapshot) => Promise<void> | void;
+  onQuoteFollowUp?: () => void;
+  className?: string;
+};
+
+export function RoundtableHandoffBar({
+  snapshot,
+  compact = false,
+  onHandoff,
+  onSaveTicket,
+  onQuoteFollowUp,
+  className,
+}: RoundtableHandoffBarProps) {
+  const [savingTicket, setSavingTicket] = useState(false);
+
+  const handleHandoff = (targetMode: "swarm" | "solo") => {
+    if (!onHandoff) return;
+    const payload = buildRoundtableHandoffPayload(snapshot, targetMode);
+    if (!payload) return;
+    onHandoff(payload, targetMode);
+  };
+
+  const handleSaveTicket = async () => {
+    if (!onSaveTicket || savingTicket) return;
+    setSavingTicket(true);
+    try {
+      await onSaveTicket(snapshot);
+    } finally {
+      setSavingTicket(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="roundtable-handoff-bar"
+      className={cn(
+        "flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface/90",
+        compact ? "rounded-xl border px-3 py-2" : "px-3.5 py-2.5 sm:px-4",
+        className,
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-1.5 text-caption text-muted">
+        <CheckCircle2 size={14} aria-hidden className="shrink-0 text-success" />
+        <span className="truncate font-medium text-fg">
+          圆桌已决议，可将结论直接转为执行任务
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        {onHandoff && (
+          <>
+            <Button
+              type="button"
+              size="sm"
+              variant="accent"
+              data-testid="roundtable-handoff-swarm-btn"
+              onClick={() => handleHandoff("swarm")}
+              className="oc-spring-press min-h-10 gap-1.5 sm:min-h-8"
+            >
+              <SolarIcon name="swarm" size={13} tone="inherit" />
+              <span>转蜂群并行执行</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              data-testid="roundtable-handoff-solo-btn"
+              onClick={() => handleHandoff("solo")}
+              className="oc-spring-press min-h-10 gap-1.5 sm:min-h-8"
+            >
+              <Play size={12} aria-hidden />
+              <span>转单兵执行</span>
+            </Button>
+          </>
+        )}
+        {onSaveTicket && (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={savingTicket}
+            data-testid="roundtable-save-ticket-btn"
+            onClick={() => void handleSaveTicket()}
+            className="oc-spring-press min-h-10 gap-1.5 sm:min-h-8"
+          >
+            {savingTicket ? <Spinner size={12} /> : <ClipboardList size={12} aria-hidden />}
+            <span>存为任务待办</span>
+          </Button>
+        )}
+        {onQuoteFollowUp && !compact && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-testid="roundtable-quote-followup-btn"
+            onClick={onQuoteFollowUp}
+            className="oc-spring-press min-h-10 gap-1 text-muted hover:text-fg sm:min-h-8"
+          >
+            <Quote size={12} aria-hidden />
+            <span>引用继续追问</span>
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}

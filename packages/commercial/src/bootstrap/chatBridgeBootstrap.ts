@@ -45,7 +45,10 @@ import {
   markV3ContainerActivity,
   type V3SupervisorDeps,
 } from "../agent-sandbox/index.js";
-import { RUNTIME_BUNDLE_REV_LABEL_KEY } from "../agent-sandbox/platformBundle.js";
+import {
+  RUNTIME_BUNDLE_REV_LABEL_KEY,
+  RUNTIME_RELEASE_LABEL_KEY,
+} from "../agent-sandbox/platformBundle.js";
 import {
   DEFAULT_V3_CODEX_CONTAINER_DIR,
   V3_CONTAINER_PORT,
@@ -491,11 +494,20 @@ export function createCommercialUserChatBridge(deps: {
     containerLinkToolBrokerEnabled: isSelfhostV5,
     resolveContainerLinkEndpoint: async (uid, cid) => {
       const ep = await resolveContainerLinkEndpoint(getPool(), deps.runtimeChannel, uid, cid);
-      if (!ep || ep === "pending" || ep.desktop || ep.bundleRev || !deps.v3Deps) return ep;
+      if (!ep || ep === "pending" || ep.desktop || !deps.v3Deps) return ep;
+      if (ep.bundleRev && ep.runtimeRelease) return ep;
       const status = await getV3ContainerStatus(deps.v3Deps, Number(uid)).catch(() => null);
-      const rev =
-        status?.containerId === cid ? status.labels?.[RUNTIME_BUNDLE_REV_LABEL_KEY] : undefined;
-      return typeof rev === "string" && rev !== "" ? { ...ep, bundleRev: rev } : ep;
+      if (status?.containerId !== cid) return ep;
+      const rev = !ep.bundleRev ? status.labels?.[RUNTIME_BUNDLE_REV_LABEL_KEY] : undefined;
+      const release = !ep.runtimeRelease ? status.labels?.[RUNTIME_RELEASE_LABEL_KEY] : undefined;
+      const nextBundleRev = typeof rev === "string" && rev !== "" ? rev : undefined;
+      const nextRuntimeRelease = typeof release === "string" && release !== "" ? release : undefined;
+      if (!nextBundleRev && !nextRuntimeRelease) return ep;
+      return {
+        ...ep,
+        ...(nextBundleRev ? { bundleRev: nextBundleRev } : {}),
+        ...(nextRuntimeRelease ? { runtimeRelease: nextRuntimeRelease } : {}),
+      };
     },
     containerLinkRecovery: { channel: deps.runtimeChannel },
     deferBackgroundActivation: deps.dualMasterEnabled,

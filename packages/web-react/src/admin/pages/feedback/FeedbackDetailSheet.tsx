@@ -1,17 +1,7 @@
-import {
-  Check,
-  CheckCircle2,
-  ClipboardList,
-  Code2,
-  MessageSquareText,
-  RotateCcw,
-  Save,
-  Search,
-  Sparkles,
-  X,
-} from "lucide-react";
+import { Check, CheckCircle2, ClipboardList, Code2, MessageSquareText, RotateCcw, Save, Search, Sparkles, X, } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Alert, Badge, Button, IconButton, Input, Sheet, Textarea, useToast } from "../../../components/ui";
+import { Select } from "../../../components/ui/Select";
 import { CopyChip, KeyValue, TimeAgo } from "../../components";
 import { ApiError, adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
 import type { TraceInfo, TraceLookupResp } from "../audit/types";
@@ -363,10 +353,11 @@ export function FeedbackDetailSheet({
                 </div>
               </div>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                <label className="flex flex-col gap-1.5 text-meta font-medium text-muted">
-                  负责人
+                <div className="flex flex-col gap-1.5 text-meta font-medium text-muted">
+                  <label htmlFor="feedback-owner-input">负责人</label>
                   <div className="flex gap-2">
                     <Input
+                      id="feedback-owner-input"
                       aria-label="反馈负责人"
                       value={owner}
                       onChange={(event) => setOwner(event.target.value)}
@@ -384,23 +375,26 @@ export function FeedbackDetailSheet({
                       <Save size={14} />保存
                     </Button>
                   </div>
-                </label>
-                <label className="flex flex-col gap-1.5 text-meta font-medium text-muted">
-                  优先级
+                </div>
+                <div className="flex flex-col gap-1.5 text-meta font-medium text-muted">
+                  <label htmlFor="feedback-priority-select">优先级</label>
                   <div className="flex gap-2">
-                    <select
+                    <Select
+                      id="feedback-priority-select"
                       aria-label="反馈优先级"
+                      inputSize="sm"
+                      className="min-w-0 flex-1"
                       value={priority}
-                      onChange={(event) => setPriority(event.target.value as FeedbackPriority | "")}
+                      onValueChange={(next) => setPriority(next as FeedbackPriority | "")}
                       disabled={busy}
-                      className="oc-field-control h-9 min-w-0 flex-1 rounded-lg border border-border px-2.5 text-meta text-fg outline-none"
-                    >
-                      <option value="">未设置</option>
-                      <option value="low">低</option>
-                      <option value="normal">普通</option>
-                      <option value="high">高</option>
-                      <option value="urgent">紧急</option>
-                    </select>
+                      options={[
+                        { value: "", label: "未设置" },
+                        { value: "low", label: "低" },
+                        { value: "normal", label: "普通" },
+                        { value: "high", label: "高" },
+                        { value: "urgent", label: "紧急" },
+                      ]}
+                    />
                     <Button
                       size="sm"
                       variant="secondary"
@@ -411,11 +405,12 @@ export function FeedbackDetailSheet({
                       <Save size={14} />保存
                     </Button>
                   </div>
-                </label>
+                </div>
               </div>
-              <label className="mt-4 flex flex-col gap-1.5 text-meta font-medium text-muted">
-                解决结论
+              <div className="mt-4 flex flex-col gap-1.5 text-meta font-medium text-muted">
+                <label htmlFor="feedback-resolution-textarea">解决结论</label>
                 <Textarea
+                  id="feedback-resolution-textarea"
                   aria-label="反馈解决结论"
                   value={resolution}
                   onChange={(event) => setResolution(event.target.value)}
@@ -423,7 +418,7 @@ export function FeedbackDetailSheet({
                   rows={4}
                   disabled={busy}
                 />
-              </label>
+              </div>
               <div className="mt-2.5 flex justify-end">
                 <Button
                   size="sm"

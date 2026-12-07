@@ -10,16 +10,24 @@ import { parseCapabilityProfile } from '../billing/modelCatalog.js'
 import { projectCodexRemoteCapabilities } from '../account-pool/codexRemoteProfile.js'
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { Pool } from 'pg'
-import { createRemoteLaneRuntime, type RemoteDriverV4LanePlacement } from '@openclaude/gateway/cc5-container-runtime'
+import { createRemoteLaneRuntime } from '@openclaude/gateway/cc5-container-runtime'
 import { setPoolOverride, closePool } from '../db/index.js'
 import { runMigrations } from '../db/migrate.js'
 import { resetAndMigrateBefore } from './helpers/db.js'
 import { placeRemoteLane, recordRemoteLaneState, recordRemoteStartAttempt, applyRemoteNodeProbeResult, publishRemoteModelOffers } from '../account-pool/remoteBrainPool.js'
+import {
+  claimDriverVerificationRun,
+  completeDriverVerificationRun,
+  loadRemoteDriverRegistry,
+  placeRemoteDriverLane,
+  recordDriverProbeSnapshot,
+  recordRemoteDriverLaneState,
+} from '../account-pool/remotePool/index.js'
 import { createRemoteNativeTurnFinance, recoverRemoteNativeTurnBilling } from '../billing/remoteNativeTurnBilling.js'
 import { ModelCatalogSnapshot, type ModelCatalogCache, type ModelCatalogEntry } from '../billing/modelCatalog.js'
 import { createLogger } from '../logging/logger.js'
 import { authoritySigningInput, encodeAuthorityEnvelope, encodeTurnLeaseEnvelope, turnLeaseSigningInput,
-  REMOTE_DRIVER_BACKEND, REMOTE_DRIVER_PROTOCOL_VERSION, remoteCanonicalSha256,
+  REMOTE_DRIVER_PROTOCOL_VERSION,
   type ModelAuthorityPayload, type TurnLease } from '@openclaude/protocol'
 import { buildCodexReceipt, codexBackend, zeroNativeTokens, type CodexRemoteBinding } from '@openclaude/gateway/remote-finance'
 
@@ -54,6 +62,23 @@ const expectedSuffix = [
         ...(existsSync(new URL('../db/migrations/0352_pending_browser_handoffs.sql', import.meta.url))
           ? ['0352_pending_browser_handoffs']
           : []),
+        '0353_context_eval_observability',
+        '0354_three_layer_pool_unification',
+        '0355_turn_dispatches_active_user_turn_key_unique',
+        '0356_sites_overhaul_p0_p2',
+        ...(existsSync(new URL('../db/migrations/0357_antigravity_gemini_vision.sql', import.meta.url))
+          ? [
+              '0357_antigravity_gemini_vision',
+              '0358_model_logical_pool_bindings_admin_disabled',
+              '0359_user_remote_mcp_servers',
+              '0360_agent_audit_privacy_guard_sentinels',
+              '0361_selfhost_minimax_m4_catalog',
+              '0362_developer_api_and_antigravity_egress',
+              '0363_developer_api_indexes',
+              '0364_gemini_oauth_egress_fk_not_valid',
+              '0365_gemini_oauth_egress_fk_validate',
+            ]
+          : []),
       ]
     : [
         '0340_commercial_sync_compat',
@@ -69,6 +94,15 @@ const expectedSuffix = [
         '0350_commercial_three_layer_pool_unification',
         '0351_commercial_turn_dispatches_active_user_turn_key_unique',
         '0352_commercial_sites_overhaul_p0_p2',
+        '20261207095944_antigravity_gemini_vision',
+        '20261207095945_model_logical_pool_bindings_admin_disabled',
+        '20261207095946_user_remote_mcp_servers',
+        '20261207095947_agent_audit_privacy_guard_sentinels',
+        '20261207095948_commercial_minimax_m4_catalog',
+        '20261207095949_developer_api_and_antigravity_egress',
+        '20261207095950_developer_api_indexes',
+        '20261207095951_gemini_oauth_egress_fk_not_valid',
+        '20261207095952_gemini_oauth_egress_fk_validate',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL
@@ -445,7 +479,40 @@ test('complete migration chain preserves old users/Muse writes and records exact
 
 
 test('R1 PG prepare failure then same-chat retry frees exactly one slot; unknown proof keeps it occupied', {skip: process.getuid?.() !== 0}, async () => {
-  const hex64 = '1'.repeat(64)
+  const ccReg = loadRemoteDriverRegistry().get('cc')!
+  const recorded = await recordDriverProbeSnapshot(pool, {
+    profileId: cc,
+    policySha256: '1'.repeat(64),
+    snapshot: {
+      schemaVersion: REMOTE_DRIVER_PROTOCOL_VERSION,
+      engineId: ccReg.engineId,
+      driverId: ccReg.driverId,
+      driverVersion: ccReg.driverVersion,
+      source: 'cc:live-probe',
+      freshness: 'cli-observed',
+      observedAt: '2026-11-28T00:00:00Z',
+      cliVersion: '1.0.0',
+      cliSha256: 'a'.repeat(64),
+      bridgeSha256: 'b'.repeat(64),
+      authPresent: true,
+      accountObserved: true,
+      rawResponseSha256: 'c'.repeat(64),
+      models: [{
+        upstreamModelId: 'claude-sonnet-5',
+        displayName: 'claude-sonnet-5',
+        supportedEfforts: ['medium', 'high'],
+        defaultEffort: 'high',
+        supportsAdaptiveThinking: true,
+        supportsVision: true,
+      }],
+    },
+  })
+  const claimed = await claimDriverVerificationRun(pool, { leaseOwner: 'r1-integ', profileId: cc })
+  assert.ok(claimed && claimed.id === recorded.verificationRunId)
+  const verified = await completeDriverVerificationRun(pool, {
+    runId: claimed.id, leaseOwner: 'r1-integ', outcome: 'passed', evidenceDigest: '2'.repeat(64),
+  })
+  assert.equal(verified.executionReadyRestored, true)
   for (const unproven of [false,true]) {
     const root=mkdtempSync('/tmp/rl-')
     const sessionKey=`agent:main:webchat:dm:r1prepare${unproven}`
@@ -458,84 +525,19 @@ test('R1 PG prepare failure then same-chat retry frees exactly one slot; unknown
       }),
       hooks:{place:async request=>{
         if (request.engine === 'antigravity') throw new Error('REMOTE_LANE_UNAVAILABLE')
-        const placed = await placeRemoteLane({...request, engine: request.engine},{pool,packet:async()=>Buffer.from('fixture')})
-        const manifest = Object.freeze({
-          version: REMOTE_DRIVER_PROTOCOL_VERSION,
-          root: placed.taskRoot,
-          driverId: 'cc',
-          engineId: 'ccb',
-          operationId: placed.operationId,
-          runId: placed.runId,
-          generation: placed.generation,
-          profileId: placed.profileId,
-          authEpoch: 'epoch1',
-          model: placed.target.upstreamModel,
-          driverDigest: hex64,
-          coreDigest: hex64,
-          nativeSessionId: null,
-          maxConcurrentLanes: 5,
-        })
-        const v4: RemoteDriverV4LanePlacement = {
-          binding: Object.freeze({
-            version: REMOTE_DRIVER_PROTOCOL_VERSION,
-            backendKind: REMOTE_DRIVER_BACKEND,
-            operationId: placed.operationId,
-            runId: placed.runId,
-            uid: String(request.uid),
-            containerDbId: request.containerDbId,
-            dockerId: request.dockerId,
-            sessionKey: request.sessionKey,
-            canonicalModel: request.canonicalModel,
-            upstreamModel: placed.target.upstreamModel,
-            driverId: 'cc',
-            engineId: 'ccb',
-            authorityEngine: 'ccb',
-            driverVersion: '1.0.0',
-            driverDigest: hex64,
-            coreDigest: hex64,
-            probeFingerprint: hex64,
-            manifestSha256: remoteCanonicalSha256(manifest),
-            generation: placed.generation,
-            profileId: placed.profileId,
-            authEpoch: 'epoch1',
-            capability: randomBytes(32).toString('hex'),
-            expiresAt: Date.now() + 600_000,
-          }),
-          sshTarget: placed.target,
-          spec: {
-            controllerPath: '/opt/openclaude/remote-driver/controller.py',
-            controllerSha256: '0'.repeat(64),
-            manifest,
-            driverContext: {},
-            verifiedProbe: Object.freeze({
-              schemaVersion: REMOTE_DRIVER_PROTOCOL_VERSION,
-              engineId: 'ccb',
-              driverId: 'cc',
-              driverVersion: '1.0.0',
-              source: 'cc:probe',
-              freshness: 'cli-observed' as const,
-              authPresent: true,
-              accountObserved: true,
-              cliVersion: '1.0.0',
-              cliSha256: hex64,
-              models: Object.freeze([{
-                upstreamModelId: placed.target.upstreamModel,
-                displayName: placed.target.upstreamModel,
-                supportedEfforts: ['medium', 'high'],
-                defaultEffort: 'high',
-                supportsAdaptiveThinking: true,
-                supportsVision: true,
-              }]),
-              rawResponseSha256: hex64,
-              observedAt: '2026-11-28T00:00:00.000Z',
-            }),
-          },
+        const v4 = await placeRemoteDriverLane({
+          uid: request.uid, containerDbId: request.containerDbId, dockerId: request.dockerId,
+          sessionKey: request.sessionKey, canonicalModel: request.canonicalModel, driverId: 'cc',
+        }, { pool })
+        return {
+          target: v4.sshTarget, taskRoot: v4.spec.manifest.root, operationId: v4.binding.operationId,
+          runId: v4.binding.runId, provisionPacket: Buffer.alloc(0), profileId: v4.profileUuid,
+          generation: v4.generation, v4: { binding: v4.binding, spec: v4.spec, sshTarget: v4.sshTarget },
         }
-        return { ...placed, v4 }
       },
         onState:async (op,state,generation)=>{
           if (failPrepare && state === 'running') throw new Error('transient preparation failure')
-          return recordRemoteLaneState(op,state,pool,generation)
+          return recordRemoteDriverLaneState(op,generation!,state,pool)
         },
         onNativeThread:async()=>{},
         onRemoteStart:async()=>{}},
@@ -547,18 +549,20 @@ test('R1 PG prepare failure then same-chat retry frees exactly one slot; unknown
       })}),
     })!
     const ensure=()=>runtime.ensureLane({uid:Number(uid),containerDbId:'7',sessionKey,canonicalModel:'claude-sonnet-5-remote'})
-    const rows=async()=> (await pool.query(`SELECT state,generation FROM remote_agent_bindings WHERE uid=$1 AND session_key=$2`,[uid,sessionKey])).rows
+    const rows=async()=> (await pool.query(`SELECT state,generation,remote_protocol_version FROM remote_agent_bindings WHERE uid=$1 AND session_key=$2`,[uid,sessionKey])).rows
     try {
       const key=generateKeyPairSync('ed25519')
       const handle=(await runtime.prepare({uid:Number(uid),containerDbId:'7',local:true,publicKeyring:`fixture-key:${key.publicKey.export({format:'jwk'}).x}`}))!
       await runtime.bindCreated(handle,'a'.repeat(64));await runtime.activate(handle,'a'.repeat(64))
       await assert.rejects(ensure(),/REMOTE_LANE_UNAVAILABLE/)
-      assert.equal((await rows())[0].state,unproven?'unknown':'released')
+      const afterFail = await rows()
+      assert.equal(afterFail[0].remote_protocol_version,4)
+      assert.equal(afterFail[0].state,unproven?'unknown':'released')
       if(unproven){await assert.rejects(ensure(),/REMOTE_LANE_UNAVAILABLE/);assert.equal((await rows())[0].state,'unknown')}
       failPrepare=false;failStop=false
       const recovered=await ensure();assert.ok(recovered.operationId)
       const occupied=(await rows()).filter(r=>r.state!=='released')
-      assert.equal(occupied.length,1);assert.equal(occupied[0].state,'running')
+      assert.equal(occupied.length,1);assert.equal(occupied[0].state,'running');assert.equal(occupied[0].remote_protocol_version,4)
       await runtime.release('7')
       assert.equal((await rows()).filter(r=>r.state!=='released').length,0)
     } finally {failStop=false;await runtime.release('7');rmSync(root,{recursive:true,force:true})}

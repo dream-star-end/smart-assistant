@@ -24,9 +24,26 @@ export async function waitForAnimationsSettled(locator) {
 }
 
 /**
+ * OCV5-998 / OCV5-1040 / 方案 C：390 视口下等待 matchMedia("(max-width: 767.98px)") change 事件与 React 提交完成，
+ * 断言「更多工具」轻分组默认折叠（避免 setViewportSize 后首拍竞态，不放松断言）。
+ */
+export async function assertMobileNavSectionsCollapsed(page) {
+  try {
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#codex-density-root");
+      if (!root) return false;
+      const ws = root.querySelector('[data-testid="workspace-section-toggle"]');
+      return ws?.getAttribute("aria-expanded") === "false";
+    }, null, { timeout: 3000 });
+  } catch {
+    throw new Error("390 视口下侧栏「更多工具」轻分组默认应折叠(OCV5-998)");
+  }
+}
+
+/**
  * T41 Codex 密度 token 明暗主题断言（Composer / ToolCard / Sidebar / 账号菜单）。
  */
-export async function assertCodexDensityTheme(page, theme) {
+export async function assertCodexDensityTheme(page, theme, { mobile = false } = {}) {
   await page.evaluate((next) => {
     document.documentElement.classList.toggle("dark", next === "dark");
   }, theme);
@@ -119,19 +136,47 @@ export async function assertCodexDensityTheme(page, theme) {
     .evaluate((btn) => btn.closest("div")?.getAttribute("data-active") === "true");
   if (idleCard) throw new Error(`空闲会话不应是选中卡片(${theme})`);
 
-  // SIDEBAR-R1：描边 + 实底画在外层卡片 [data-sidebar-new] 上，按钮本身透明铺满。
+  // Manus 无框扁平契约：[data-sidebar-new] 保持 text-section，无 border-border 描边与 bg-surface 实底。
   const createClass = await sidebar
     .getByRole("button", { name: "新建会话" })
     .evaluate((btn) => btn.closest("[data-sidebar-new]")?.getAttribute("class") ?? "");
-  if (!createClass.includes("text-section") || !createClass.includes("border-border") || !createClass.includes("bg-surface")) {
-    throw new Error(`新建会话未保持 secondary(${theme}): ${createClass}`);
+  if (!createClass.includes("text-section") || createClass.includes("border-border") || createClass.includes("bg-surface")) {
+    throw new Error(`新建会话未保持 Manus 无框扁平契约(${theme}): ${createClass}`);
   }
-  // SIDEBAR-R1 / UI-1：管理中心与市场位于一级主导航；组织/管理后台/退出不在主导航；案例与主题收进账号菜单。
-  if ((await sidebar.getByTestId("manage-nav").count()) !== 1) {
-    throw new Error(`侧栏一级主导航缺少「管理中心」(${theme})`);
+  // 方案 C / A-P1-5：低频入口「专家」「技能」「插件」收进默认折叠的「更多工具」轻分组，点击展开后核验入口。
+  const workspaceToggle = sidebar.getByTestId("workspace-section-toggle");
+  await workspaceToggle.waitFor({ state: "visible", timeout: 3000 });
+  if ((await workspaceToggle.getAttribute("aria-expanded")) === "false") {
+    await workspaceToggle.click();
   }
-  if ((await sidebar.getByTestId("marketplace-nav").count()) !== 1) {
-    throw new Error(`侧栏一级主导航缺少「市场」(${theme})`);
+  void mobile;
+  if ((await sidebar.getByRole("button", { name: "探索", exact: true }).count()) !== 0) {
+    throw new Error(`侧栏仍残留已取消的「探索」分组(${theme})`);
+  }
+  for (const [testId, expectedLabel] of [
+    ["experts-nav", "专家"],
+    ["skills-nav", "技能"],
+    ["plugins-nav", "插件"],
+  ]) {
+    const nav = sidebar.getByTestId(testId);
+    if ((await nav.count()) !== 1) {
+      throw new Error(`侧栏一级主导航缺少「${expectedLabel}」(${theme})`);
+    }
+    if (((await nav.textContent()) ?? "").trim() !== expectedLabel) {
+      throw new Error(`侧栏 ${testId} 文案漂移(${theme}): ${await nav.textContent()}`);
+    }
+  }
+  if ((await sidebar.getByTestId("manage-nav").count()) !== 0) {
+    throw new Error(`侧栏一级主导航仍残留已拆分的「插件与技能」(${theme})`);
+  }
+  if ((await sidebar.getByTestId("marketplace-nav").count()) !== 0) {
+    throw new Error(`侧栏一级主导航仍残留已取消的「能力市场」(${theme})`);
+  }
+  if ((await sidebar.getByTestId("automation-nav").count()) !== 0) {
+    throw new Error(`侧栏一级主导航仍残留已迁走的「自动化」(${theme})`);
+  }
+  if ((await sidebar.getByTestId("memory-nav").count()) !== 0) {
+    throw new Error(`侧栏一级主导航仍残留已迁入设置的「记忆」(${theme})`);
   }
   if ((await sidebar.getByRole("button", { name: "打开案例展厅", exact: true }).count()) !== 0) {
     throw new Error(`底栏仍残留旧「打开案例展厅」按钮(${theme})`);

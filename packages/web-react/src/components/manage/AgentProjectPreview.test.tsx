@@ -101,7 +101,7 @@ describe('AgentProjectPreview', () => {
     await screen.findByText('项目技能')
     const text = container.textContent ?? ''
     expect(text).not.toMatch(/\/api\/|API|facade|注入槽|\d+B\b|preview/)
-    expect(text).toContain('智能体会带着这些项目信息开始对话')
+    expect(text).toContain('专家会带着这些项目信息开始对话')
   })
 
   test('非工作项目作用域不渲染', () => {

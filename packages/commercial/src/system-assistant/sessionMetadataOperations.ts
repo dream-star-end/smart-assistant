@@ -21,7 +21,7 @@ export function sessionMetadataOperations(deps: SessionMetadataOperationDeps): S
   const read = deps.snapshot ?? readSessionMetadata
   const write = deps.write ?? patchSessionMetadataInTx
   const effect = deps.effect ?? withPgActionReceipt
-  return [{ id: 'sessions.metadata.update', version: 1, topic: 'sessions-goals', title: '更改会话名称或置顶', executor: 'master', effect: 'write', roles: ['user','admin'],
+  return [{ id: 'sessions.metadata.update', version: 1, topic: 'sessions-goals', title: '更改会话名称或置顶', executor: 'master', effect: 'write', riskTier: 'low', roles: ['user','admin'],
     schema: input, frozenSchema: frozen, input: { sessionId: 'owned session ID', patch: { title: 'optional new title,1-120 characters', pinned: 'optional boolean' } }, authorize: deps.authorize,
     prepare: async (actor, raw) => {
       requirePg()

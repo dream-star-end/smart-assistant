@@ -534,3 +534,21 @@ export function fetchWithExecutionGuard(input: RequestInfo | URL, init: RequestI
   if (guard?.signal?.aborted) throw new DOMException('aborted', 'AbortError')
   return fetch(input, { ...init, ...(guard ? { signal: guard.signal } : {}) })
 }
+
+/** Authenticated fetch with transparent refresh, credentials, Bearer header, and epoch fence. */
+export async function fetchAuthenticated(auth: AuthSession, path: string, init?: RequestInit): Promise<Response> {
+  const res = await callWithRefresh(auth, (token) =>
+    fetch(path, {
+      ...init,
+      credentials: "include",
+      headers: { ...bearerHeaders(token, init?.body !== undefined), ...init?.headers },
+    }),
+  );
+  assertAuthResponseCurrent(res);
+  return res;
+}
+
+/** Authenticated JSON fetch with transparent refresh, epoch fence, and ApiError unwrapping. */
+export function fetchAuthenticatedJson<T>(auth: AuthSession, path: string, init?: RequestInit): Promise<T> {
+  return jsonOrThrow<T>(fetchAuthenticated(auth, path, init));
+}

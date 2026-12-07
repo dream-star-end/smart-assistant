@@ -570,7 +570,7 @@ describe('configPointerSelfHeal', () => {
         models: [
           { modelId: 'gpt-6.2-sol', engine: 'ccb', providerId: 'openai' },
           { modelId: 'gpt-6.2-astra', engine: 'ccb', providerId: null },
-          { modelId: 'cursor-grok-4.7-high', engine: 'cursor', providerId: 'cursor' },
+          { modelId: 'antigravity-gemini-4-neon', engine: 'antigravity', providerId: 'antigravity' },
           { modelId: 'claude-sonnet-4-6', engine: 'ccb', providerId: 'anthropic' },
         ],
       })
@@ -678,8 +678,8 @@ describe('configPointerSelfHeal', () => {
       }
       assert.equal(healedAgents.default, 'main')
       assert.equal(healedAgents.routes.length, 1)
-      assert.equal(healedAgents.agents[0]!.model, 'gpt-6.2-sol')
-      assert.equal(healedAgents.agents[0]!.provider, 'openai')
+      assert.equal(healedAgents.agents[0]!.model, 'antigravity-gemini-4-neon')
+      assert.equal(healedAgents.agents[0]!.provider, 'antigravity')
       assert.equal(healedAgents.agents[0]!.displayName, 'Main Agent')
       assert.deepEqual(healedAgents.agents[0]!.toolsets, ['coding'])
       assert.equal(healedAgents.agents[1]!.model, 'gpt-6.2-astra')
@@ -694,7 +694,7 @@ describe('configPointerSelfHeal', () => {
       const healedCollab = store.read()
       assert.equal(healedCollab.rev, 4)
       assert.equal(healedCollab.defaultAdvisorModel, 'gpt-6.2-astra')
-      assert.equal(healedCollab.sessions['web-1']?.advisorModel, 'cursor-grok-4.7-high')
+      assert.equal(healedCollab.sessions['web-1']?.advisorModel, 'antigravity-gemini-4-neon')
       assert.equal(healedCollab.sessions['web-2']?.advisorModel, 'gpt-6.2-sol')
 
       // Real run #2: 100% idempotent, completely silent, rev unchanged!

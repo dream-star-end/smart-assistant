@@ -212,7 +212,7 @@ export function ToolCard({
         {body && (
           <div
             className={cn(
-              "oc-reveal oc-surface-card mb-1.5 mt-1 overflow-hidden rounded-lg px-3 py-2.5 [&>*:first-child]:mt-0",
+              "oc-reveal oc-surface-recessed mb-1.5 mt-1 overflow-hidden rounded-md px-3 py-2 [&>*:first-child]:mt-0",
               isActive && "ring-1 ring-accent/45",
             )}
           >

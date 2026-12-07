@@ -1,7 +1,7 @@
 import { recordContainerLinkGap, type LinkDispatch } from "./containerLinkRecoveryStore.js";
 import { containerLinkGap, containerLinkSendEvents } from "../admin/metrics.js";
 import { ContainerLinkHello, extractHelloPeerTargets } from "./containerLinkHello.js";
-import { ContainerLinkExecutors } from "./bridgeExecutorRegistration.js";
+import { ContainerLinkExecutors } from "./containerLinkExecutors.js";
 import { ContainerLinkBrokerTap, attachContainerLinkExecEnvHandle, createContainerLinkFrameLinkOpener, isToolBrokerBridgeEnabled, type AttachContainerLinkExecEnvHandleDeps, type ContainerLinkBrokerLinkLike, type ContainerLinkExecEnvHandle, type ToolBrokerFlavorIdentityLike } from "./containerLinkToolBroker.js";
 import { EventEmitter } from "node:events";
 import { WebSocket, type RawData } from "ws";

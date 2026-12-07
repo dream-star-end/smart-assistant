@@ -15,7 +15,7 @@
  * cards.tsx）同源:role==='assistant' 且有非空 text 且无 _errorCode。
  */
 import type { ChatMessage } from "./chat/model";
-import { currentTurnStartIndex } from "../components/chat/turnSegment";
+import { currentTurnStartIndex } from "./turnBoundary";
 
 /** 命中的隐式反馈目标:评价行所在的 messageId + best-effort per-turn traceId（可空）。 */
 export type ImplicitTarget = { messageId: string; traceId: string | null };

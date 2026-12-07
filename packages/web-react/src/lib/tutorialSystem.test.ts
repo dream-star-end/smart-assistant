@@ -109,6 +109,16 @@ describe("v5 教程单一能力注册表", () => {
     // 只影响任务面板这一篇。
     expect(resolveTutorialAction(PRODUCT_CAPABILITIES.chatBasics, { ...base, taskboardEnabled: false }).enabled).toBe(true);
   });
+
+  it("agent-picker 目的地按钮文案已收口为「打开专家页」（OCV5-1068）", () => {
+    const base = { authenticated: true, featureImage2: true, microphone: true, orgRole: "owner" as const };
+    expect(resolveTutorialAction(PRODUCT_CAPABILITIES.agents, base)).toMatchObject({
+      enabled: true,
+      label: "打开专家页",
+    });
+    expect(resolveTutorialAction(PRODUCT_CAPABILITIES.teamMode, base).label).toBe("打开专家页");
+    expect(resolveTutorialAction(PRODUCT_CAPABILITIES.advisorMode, base).label).toBe("打开专家页");
+  });
 });
 
 describe("v5 真实场景案例注册表", () => {

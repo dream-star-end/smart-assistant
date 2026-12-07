@@ -480,7 +480,7 @@ describe("LiveBrowserStage", () => {
   });
 
   test("re-queues idle handoff on transient 409 AGENT_RUNNING, reports blocked phase, and does not settle early", async () => {
-    const { getLiveBrowserHandoffPhaseFor } = await import("./inspectorState");
+    const { getLiveBrowserHandoffPhaseFor } = await import("../../lib/chat/inspectorState");
     fetchLiveMock.mockResolvedValue({ available: true, active: false, agentBusy: false });
     const conflictErr = Object.assign(new Error("助手正在操作浏览器，请等待当前浏览器操作完成后再接管"), { status: 409 });
     sendActionMock.mockRejectedValueOnce(conflictErr).mockResolvedValueOnce(ACTIVE_STATE);
@@ -513,7 +513,7 @@ describe("LiveBrowserStage", () => {
   });
 
   test("preserves pending handoff across temporary assistant lock and transitions phase blocked -> active once unlocked", async () => {
-    const { getLiveBrowserHandoffPhaseFor } = await import("./inspectorState");
+    const { getLiveBrowserHandoffPhaseFor } = await import("../../lib/chat/inspectorState");
     fetchLiveMock.mockResolvedValue(ACTIVE_STATE);
     const onSettled = vi.fn();
     const handoff = {
@@ -1196,7 +1196,7 @@ describe("LiveBrowserStage", () => {
   });
 
   test("HTTP 409 TAKEOVER_ALREADY_HELD revokes takeover immediately and cold-start 409 retry preserves handoffId (R2 #5 & #12)", async () => {
-    const { getLiveBrowserHandbackFor } = await import("./inspectorState");
+    const { getLiveBrowserHandbackFor } = await import("../../lib/chat/inspectorState");
 
     // Part A (R2 #5): 409 TAKEOVER_ALREADY_HELD immediately exits takeover and surfaces exclusive notice
     fetchLiveMock.mockResolvedValue(ACTIVE_STATE);
@@ -1242,7 +1242,7 @@ describe("LiveBrowserStage", () => {
     );
 
     // 1st open hits 409 -> enters blocked phase with agentBusy=true (no stacked waiting banner)
-    const { getLiveBrowserHandoffPhaseFor } = await import("./inspectorState");
+    const { getLiveBrowserHandoffPhaseFor } = await import("../../lib/chat/inspectorState");
     await waitFor(() =>
       expect(getLiveBrowserHandoffPhaseFor("sess-409", "hid-409-retry")?.phase).toBe("blocked"),
     );
@@ -1264,9 +1264,9 @@ describe("LiveBrowserStage", () => {
     expect(sendUserText).toHaveBeenCalledWith("我已完成浏览器接管操作，请继续处理。");
   });
 
-  test("manual takeover never auto-resumes on WS handoff_ready; user clicks 「完成并继续」 to hand back", async () => {
+  test("manual takeover without resumeWhen never auto-resumes on WS handoff_ready; user clicks 「完成并继续」 to hand back", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const { getLiveBrowserHandbackFor } = await import("./inspectorState");
+    const { getLiveBrowserHandbackFor } = await import("../../lib/chat/inspectorState");
     class MockManualOnlyWS {
       static instances: MockManualOnlyWS[] = [];
       public binaryType = "blob";
@@ -1313,7 +1313,6 @@ describe("LiveBrowserStage", () => {
               expand: false,
               url: "https://arxiv.org/login",
               handoffId: "hid-manual-1",
-              resumeWhen: { urlLeave: ["/login"], autoResumeDelayMs: 3000 },
             }}
           />
         </ChatInteractionContext.Provider>,
@@ -1496,7 +1495,7 @@ describe("LiveBrowserStage", () => {
   });
 
   test("initial fetch failure renders dedicated connect-error recovery view instead of idle launcher and clears on session switch", async () => {
-    const { getLiveBrowserHandoffPhaseFor } = await import("./inspectorState");
+    const { getLiveBrowserHandoffPhaseFor } = await import("../../lib/chat/inspectorState");
     fetchLiveMock
       .mockRejectedValueOnce(new Error("502 Bad Gateway"))
       .mockResolvedValueOnce({ available: true, active: false });
@@ -1658,7 +1657,7 @@ describe("LiveBrowserStage", () => {
       getLiveBrowserHandbackFor,
       getLiveBrowserHandoffPhaseFor,
       requestLiveBrowserHandback,
-    } = await import("./inspectorState");
+    } = await import("../../lib/chat/inspectorState");
     fetchLiveMock.mockResolvedValue(ACTIVE_STATE);
     let resolveRelease!: () => void;
     const releasePromise = new Promise<LiveBrowserState>((r) => {
@@ -1745,7 +1744,7 @@ describe("LiveBrowserStage", () => {
   });
 
   test("lease loss reports error phase to active handoff card and TAKEOVER_REQUIRED is classified as non-retryable business error", async () => {
-    const { getLiveBrowserHandoffPhaseFor } = await import("./inspectorState");
+    const { getLiveBrowserHandoffPhaseFor } = await import("../../lib/chat/inspectorState");
     fetchLiveMock.mockResolvedValue(ACTIVE_STATE);
     const heldErr = Object.assign(new Error("TAKEOVER_ALREADY_HELD"), {
       status: 409,
@@ -1773,5 +1772,289 @@ describe("LiveBrowserStage", () => {
     await waitFor(() => expect(getLiveBrowserHandoffPhaseFor("sess-lost", "hid-lost")?.phase).toBe("error"));
     expect(screen.getByTestId("live-browser-error")).toHaveTextContent("当前由另一标签页独占接管");
     expect(screen.queryByTestId("live-browser-error-retry")).toBeNull();
+  });
+
+  test("B-P0-3: preserves sanitized handoffRequest.continuePrompt on sendUserText auto-send", async () => {
+    fetchLiveMock.mockResolvedValue(ACTIVE_STATE);
+    sendActionMock.mockResolvedValue({ ...ACTIVE_STATE, humanTakeover: true });
+    const sendUserText = vi.fn();
+
+    render(
+      <ChatInteractionContext.Provider value={{ sendUserText, busy: false, sessionId: "sess-custom-prompt" }}>
+        <LiveBrowserStage
+          agentId="main"
+          auth={MOCK_AUTH}
+          running={false}
+          handoffRequest={{
+            nonce: 901,
+            takeover: true,
+            expand: false,
+            url: "https://arxiv.org/login",
+            handoffId: "hid-custom-prompt",
+            continuePrompt: "  \u0007已完成 arXiv 登录，请继续下载目标论文 PDF。  ",
+          }}
+        />
+      </ChatInteractionContext.Provider>,
+    );
+
+    await screen.findByTestId("live-browser-takeover-dock");
+    fireEvent.click(screen.getByTestId("live-browser-handback-btn"));
+
+    await waitFor(() =>
+      expect(sendUserText).toHaveBeenCalledWith("已完成 arXiv 登录，请继续下载目标论文 PDF。"),
+    );
+  });
+
+  test("B-P0-3: WS resumeWhen triggers cancellable countdown on handoff_ready, cancels on wait/veto, and auto-hands-back with customPrompt", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { getLiveBrowserHandbackFor } = await import("../../lib/chat/inspectorState");
+    class MockAutoResumeWS {
+      static instances: MockAutoResumeWS[] = [];
+      public binaryType = "blob";
+      public readyState = 0;
+      public sent: Array<Record<string, unknown>> = [];
+      public onopen: ((ev: Event) => void) | null = null;
+      public onmessage: ((ev: MessageEvent) => void) | null = null;
+      public onerror: ((ev: Event) => void) | null = null;
+      public onclose: ((ev: CloseEvent) => void) | null = null;
+      constructor() {
+        MockAutoResumeWS.instances.push(this);
+      }
+      send(data: string) {
+        this.sent.push(JSON.parse(data) as Record<string, unknown>);
+      }
+      close(code = 1000, reason = "") {
+        this.readyState = 3;
+        this.onclose?.({ code, reason } as CloseEvent);
+      }
+    }
+
+    const origWS = globalThis.WebSocket;
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = MockAutoResumeWS;
+    requestTicketMock.mockResolvedValue({
+      ticket: "tkt-autoresume",
+      expiresAt: Date.now() + 60_000,
+      agentId: "main",
+      wsPath: LIVE_BROWSER_PUBLIC_WS_PATH,
+      protocol: LIVE_BROWSER_TICKET_PROTOCOL,
+    });
+    fetchLiveMock.mockResolvedValue(ACTIVE_STATE);
+    const sendUserText = vi.fn();
+
+    try {
+      render(
+        <ChatInteractionContext.Provider value={{ sendUserText, busy: false, sessionId: "sess-ar-ws" }}>
+          <LiveBrowserStage
+            agentId="main"
+            auth={MOCK_AUTH}
+            running={false}
+            handoffRequest={{
+              nonce: 902,
+              takeover: true,
+              expand: false,
+              url: "https://arxiv.org/login",
+              handoffId: "hid-ar-ws",
+              continuePrompt: "登录已完成，请继续检索文献。",
+              resumeWhen: { urlLeave: ["/login"], autoResumeDelayMs: 3000 },
+            }}
+          />
+        </ChatInteractionContext.Provider>,
+      );
+
+      await waitFor(() => expect(MockAutoResumeWS.instances.length).toBeGreaterThanOrEqual(1));
+      const ws = MockAutoResumeWS.instances[0]!;
+      act(() => {
+        ws.readyState = 1;
+        ws.onopen?.(new Event("open"));
+        ws.onmessage?.({
+          data: JSON.stringify({
+            type: "ready",
+            protocolVersion: 1,
+            agentId: "main",
+            state: {
+              active: true,
+              agentBusy: false,
+              humanTakeover: true,
+              url: "https://arxiv.org/login",
+              origin: "https://arxiv.org",
+              targetId: "tgt-1",
+              navGen: 1,
+              title: "arXiv Login",
+              loading: false,
+              viewport: { width: 1280, height: 720 },
+              tabs: [{ index: 0, id: "tgt-1", title: "arXiv Login", url: "https://arxiv.org/login", active: true }],
+              dialog: null,
+            },
+          }),
+        } as MessageEvent);
+      });
+
+      // Forwards resumeWhen + watchId on WS takeover
+      await waitFor(() =>
+        expect(ws.sent).toContainEqual(
+          expect.objectContaining({
+            type: "takeover",
+            active: true,
+            resumeWhen: { urlLeave: ["/login"], autoResumeDelayMs: 3000 },
+            watchId: "handoff-902",
+          }),
+        ),
+      );
+
+      // 1. User idle > 2s -> server emits handoff_ready -> countdown strip renders
+      act(() => {
+        vi.advanceTimersByTime(2_200);
+        ws.onmessage?.({
+          data: JSON.stringify({
+            type: "handoff_ready",
+            signal: "resume_when_matched",
+            url: "https://arxiv.org/abs/2501.00001",
+            watchId: "handoff-902",
+            detectedAt: Date.now(),
+          }),
+        } as MessageEvent);
+      });
+      const banner = await screen.findByTestId("live-browser-autoresume-banner");
+      expect(banner).toHaveTextContent("检测到已完成操作");
+      expect(banner).toHaveTextContent("3 秒后自动交还助手继续");
+
+      // Click "再等等" -> cancels countdown and does NOT sendUserText
+      fireEvent.click(screen.getByTestId("live-browser-autoresume-wait"));
+      expect(screen.queryByTestId("live-browser-autoresume-banner")).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(4_000);
+      });
+      expect(sendUserText).not.toHaveBeenCalled();
+
+      // 2. New handoff_ready -> server handoff_vetoed immediately cancels countdown
+      act(() => {
+        vi.advanceTimersByTime(2_200);
+        ws.onmessage?.({
+          data: JSON.stringify({
+            type: "handoff_ready",
+            signal: "resume_when_matched",
+            url: "https://arxiv.org/abs/2501.00002",
+            watchId: "handoff-902",
+            detectedAt: Date.now(),
+          }),
+        } as MessageEvent);
+      });
+      await screen.findByTestId("live-browser-autoresume-banner");
+      act(() => {
+        ws.onmessage?.({
+          data: JSON.stringify({
+            type: "handoff_vetoed",
+            reason: "visible_otp_input",
+            url: "https://arxiv.org/abs/2501.00002",
+            watchId: "handoff-902",
+            detectedAt: Date.now(),
+          }),
+        } as MessageEvent);
+      });
+      expect(screen.queryByTestId("live-browser-autoresume-banner")).toBeNull();
+
+      // 3. Subsequent genuine handoff_ready -> countdown expires -> releases takeover and sends sanitized customPrompt
+      act(() => {
+        vi.advanceTimersByTime(2_200);
+        ws.onmessage?.({
+          data: JSON.stringify({
+            type: "handoff_ready",
+            signal: "resume_when_matched",
+            url: "https://arxiv.org/abs/2501.00003",
+            watchId: "handoff-902",
+            detectedAt: Date.now(),
+          }),
+        } as MessageEvent);
+      });
+      await screen.findByTestId("live-browser-autoresume-banner");
+      act(() => {
+        vi.advanceTimersByTime(3_200);
+      });
+      expect(ws.sent).toContainEqual(expect.objectContaining({ type: "takeover", active: false }));
+      // Server confirms humanTakeover: false -> wakes assistant with preserved customPrompt
+      act(() => {
+        ws.onmessage?.({
+          data: JSON.stringify({
+            type: "state",
+            active: true,
+            url: "https://arxiv.org/abs/2501.00003",
+            title: "Paper",
+            viewport: { width: 1280, height: 720 },
+            tabs: [{ index: 0, title: "Paper", url: "https://arxiv.org/abs/2501.00003", active: true }],
+            agentBusy: false,
+            humanTakeover: false,
+            cdpAvailable: true,
+          }),
+        } as MessageEvent);
+      });
+      await waitFor(() => expect(sendUserText).toHaveBeenCalledWith("登录已完成，请继续检索文献。"));
+      expect(getLiveBrowserHandbackFor("sess-ar-ws", "hid-ar-ws")?.autoSent).toBe(true);
+    } finally {
+      (globalThis as unknown as { WebSocket: unknown }).WebSocket = origWS;
+      vi.useRealTimers();
+    }
+  });
+
+  test("B-P0-3: HTTP fallback resumeWhen urlLeave detects URL transition, supports cancel, and auto-hands-back with customPrompt", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const loginState: LiveBrowserState = {
+      ...ACTIVE_STATE,
+      url: "https://arxiv.org/login",
+      title: "arXiv Login",
+      loading: false,
+      humanTakeover: true,
+    };
+    const loggedInState: LiveBrowserState = {
+      ...ACTIVE_STATE,
+      url: "https://arxiv.org/abs/2501.99999",
+      title: "Target Paper",
+      loading: false,
+      humanTakeover: true,
+    };
+    fetchLiveMock.mockResolvedValueOnce(loginState).mockResolvedValue(loggedInState);
+    sendActionMock.mockResolvedValue({ ...loggedInState, humanTakeover: true });
+    const sendUserText = vi.fn();
+
+    try {
+      render(
+        <ChatInteractionContext.Provider value={{ sendUserText, busy: false, sessionId: "sess-ar-http" }}>
+          <LiveBrowserStage
+            agentId="main"
+            auth={MOCK_AUTH}
+            running={false}
+            handoffRequest={{
+              nonce: 903,
+              takeover: true,
+              expand: false,
+              url: "https://arxiv.org/login",
+              handoffId: "hid-ar-http",
+              continuePrompt: "HTTP 模式登录已完成，请继续抓取。",
+              resumeWhen: { urlLeave: ["/login"], autoResumeDelayMs: 2000 },
+            }}
+          />
+        </ChatInteractionContext.Provider>,
+      );
+
+      await screen.findByTestId("live-browser-takeover-dock");
+      // Still on /login -> no countdown banner
+      expect(screen.queryByTestId("live-browser-autoresume-banner")).toBeNull();
+
+      // Advance past idle guard + next poll (which returns /abs/2501.99999) -> countdown appears!
+      act(() => {
+        vi.advanceTimersByTime(2_600);
+      });
+      const banner = await screen.findByTestId("live-browser-autoresume-banner");
+      expect(banner).toHaveTextContent("检测到已完成操作");
+
+      // Let 2s countdown finish -> auto hands back and calls sendUserText with customPrompt!
+      act(() => {
+        vi.advanceTimersByTime(2_400);
+      });
+      await waitFor(() =>
+        expect(sendUserText).toHaveBeenCalledWith("HTTP 模式登录已完成，请继续抓取。"),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

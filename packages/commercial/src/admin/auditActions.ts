@@ -170,9 +170,11 @@ export const ADMIN_AUDIT_ACTIONS = {
   // ── 个人版自托管视觉治理控制面(OCV5-914)───────────────────────────
   "governance.mode": { kind: "write", mode: "best-effort" },
   "governance.breaker.unlock": { kind: "write", mode: "best-effort" },
+  "governance.breaker.auto_audit": { kind: "write", mode: "best-effort" },
   "governance.approval.approve": { kind: "write", mode: "best-effort" },
   "governance.approval.reject": { kind: "write", mode: "best-effort" },
   "governance.approval.resume": { kind: "write", mode: "best-effort" },
+  "governance.approval.auto_audit": { kind: "write", mode: "best-effort" },
 
   // ── 敏感读取────────────────────────────────────────────────────────
   // sessions.read 有意 fail-closed(直接 await writeAdminAudit,失败 → 500):

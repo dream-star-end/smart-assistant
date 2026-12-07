@@ -38,10 +38,20 @@ import { query } from '../db/queries.js'
 import {
   DURABLE_CODEX_RECOVERY_VERSION,
   permanentCodexWaiverReason,
-} from './codexFinalizer.js'
+} from './billingContracts.js'
+import {
+  DEFAULT_TERMINAL_NO_BILLING_GRACE_MS,
+  waiveTerminalNoBillingDurableJournals,
+} from './finalizeTerminalNoBilling.js'
 import { transitionProductFrictionEventIfPresent } from '../productFriction/events.js'
 import { safeEnqueueAlert } from '../admin/alertOutbox.js'
 import { EVENTS } from '../admin/alertEvents.js'
+
+export {
+  DEFAULT_TERMINAL_NO_BILLING_GRACE_MS,
+  reconcileDrainedCodexJournal,
+  type DrainedCodexJournalOutcome,
+} from './finalizeTerminalNoBilling.js'
 
 export const DEFAULT_RECONCILE_INTERVAL_MS = 60_000
 export const MIN_INTERVAL_MS = 5_000
@@ -327,8 +337,10 @@ export async function alertStuckDurableFinalizing(
 export async function reconcileStuckFinalizeJournal(
   thresholdMs: number,
   durableWaiverAgeMs: number = DEFAULT_DURABLE_WAIVER_AGE_MS,
+  terminalNoBillingGraceMs: number = DEFAULT_TERMINAL_NO_BILLING_GRACE_MS,
 ): Promise<ReconcileCounts> {
   const ms = String(Math.max(0, Math.floor(thresholdMs)))
+  const terminalGraceMs = String(Math.max(0, Math.floor(terminalNoBillingGraceMs)))
   const committedRes = await query<{ request_id: string }>(
     `UPDATE request_finalize_journal rfj
         SET state = 'committed',
@@ -349,13 +361,26 @@ export async function reconcileStuckFinalizeJournal(
           OR EXISTS (
             SELECT 1 FROM turn_dispatches td
              WHERE td.dispatch_id = rfj.dispatch_id
-               AND td.status IN ('admitted', 'rejecting')
-               AND (td.lease_until IS NULL OR td.lease_until <= NOW())
+               AND (
+                 (td.status IN ('admitted', 'rejecting')
+                   AND (td.lease_until IS NULL OR td.lease_until <= NOW()))
+                 OR (td.status = 'terminal'
+                   AND td.terminal_at IS NOT NULL
+                   AND td.terminal_at < NOW() - ($2::bigint * INTERVAL '1 millisecond'))
+               )
           )
         )
       RETURNING rfj.request_id`,
-    [ms],
+    [ms, terminalGraceMs],
   )
+  for (const row of committedRes.rows) {
+    void transitionProductFrictionEventIfPresent({
+      correlation: row.request_id,
+      surface: 'ws',
+      stage: 'billing_recovery',
+      outcome: 'recovered',
+    }).catch(() => false)
+  }
   // P1-02: Atomically reset crashed delegate_antigravity finalizing rows (no usage_records)
   // back to inflight AND unlock their corresponding settling antigravity_turns rows in one CTE
   // so a mid-recovery crash can never leave `inflight + settling` split state.
@@ -430,6 +455,12 @@ export async function reconcileStuckFinalizeJournal(
       RETURNING rfj.request_id`,
     [ms, DURABLE_CODEX_RECOVERY_VERSION],
   )
+  // OCV5-926: fast-waive durable Codex inflight rows whose dispatch already
+  // terminated with finalized zero-billing tape (or explicit not_accepted) and
+  // zero usage/settlement jobs, instead of leaving them inflight for 24h.
+  const terminalNoBillingRows = await waiveTerminalNoBillingDurableJournals(
+    terminalNoBillingGraceMs,
+  )
   const durableMs = String(
     resolveDurableWaiverAgeMs(durableWaiverAgeMs, Math.max(0, Math.floor(thresholdMs))),
   )
@@ -461,7 +492,7 @@ export async function reconcileStuckFinalizeJournal(
     [durableMs, DURABLE_CODEX_RECOVERY_VERSION, waiverReason],
   )
   // Analytics must never roll back or delay a completed billing decision.
-  for (const row of durableWaivedRes.rows) {
+  for (const row of [...terminalNoBillingRows, ...durableWaivedRes.rows]) {
     void transitionProductFrictionEventIfPresent({
       correlation: row.request_id,
       surface: 'ws',
@@ -472,7 +503,7 @@ export async function reconcileStuckFinalizeJournal(
   return {
     committed: committedRes.rowCount ?? 0,
     aborted: abortedRes.rowCount ?? 0,
-    durableWaived: durableWaivedRes.rowCount ?? 0,
+    durableWaived: terminalNoBillingRows.length + (durableWaivedRes.rowCount ?? 0),
   }
 }
 

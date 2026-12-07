@@ -1,5 +1,4 @@
 import {
-  DEFAULT_CODEX_ENGINE_MODEL,
   cursorModelSupportsContextTier,
   resolveEffectiveTurnServiceTier,
 } from '@openclaude/protocol/browser'
@@ -7,7 +6,7 @@ export { resolveEffectiveTurnServiceTier }
 import type { ModelSwitchCostQuote } from '@openclaude/protocol/browser'
 import type { ConfirmChoice } from '../components/ui/ConfirmDialog'
 import { api, apiErrorMessage, ApiError } from './api'
-import { mintMsgId } from './chat/model'
+import { mintMsgId } from './msgId'
 import {
   SWITCH_COST_WARNING,
   type AuthorizeSwitch,
@@ -122,10 +121,7 @@ export function createModelSwitchCostAuthorizer({
   >()
   const flight = new Map<string, Promise<SwitchAuthorization | null>>()
   return (original, opts = {}) => {
-    const effective =
-      original.agentId === 'main' && original.teamMode
-        ? DEFAULT_CODEX_ENGINE_MODEL
-        : original.targetModel
+    const effective = original.targetModel
     original = {
       ...original,
       contextTier: cursorModelSupportsContextTier(effective) ? original.contextTier : undefined,

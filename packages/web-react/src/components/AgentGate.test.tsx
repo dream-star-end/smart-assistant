@@ -23,7 +23,7 @@ describe("AgentGate 标题层级与数字格式", () => {
 
   it("面板标题是 h2(一页只保留 App 的 h1)", () => {
     render(<AgentGate phase={{ kind: "unsubscribed" }} onOpen={noop} onRetry={noop} onTopUp={noop} />);
-    expect(screen.getByRole("heading", { level: 2, name: "开通你的专属智能体" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "开通你的专属专家" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
   });
 
@@ -36,7 +36,7 @@ describe("AgentGate 标题层级与数字格式", () => {
 
   it("缺口未知时不出现数字句式", () => {
     render(<AgentGate phase={{ kind: "insufficient", shortfall: null }} onOpen={noop} onRetry={noop} onTopUp={noop} />);
-    expect(screen.getByText("开通智能体所需积分不足，充值后即可开通。")).toBeInTheDocument();
+    expect(screen.getByText("开通专家所需积分不足，充值后即可开通。")).toBeInTheDocument();
   });
 
   it("ready / idle 不渲染面板", () => {

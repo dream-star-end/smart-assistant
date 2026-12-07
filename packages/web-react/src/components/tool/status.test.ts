@@ -146,4 +146,23 @@ describe('errorSummaryLine:表头错误摘要不露 JSON(T-02)', () => {
     expect(errorSummaryLine(long).endsWith('…')).toBe(true)
     expect(errorSummaryLine('   ')).toBe('')
   })
+
+  test('oc_bash 输出：优先提取 stderr 首行，无 stderr 时将 exit=141 / exit=1 等映射为人话中文', () => {
+    expect(errorSummaryLine('exit=141')).toBe('输出管道提前关闭（退出码 141）')
+    expect(errorSummaryLine('exit=1')).toBe('命令返回异常（退出码 1）')
+    expect(errorSummaryLine('Encountered error in tool execution: exit=127')).toBe(
+      '未找到目标命令（退出码 127）',
+    )
+    expect(
+      errorSummaryLine(
+        'exit=1\n=== 1. CHECK ===\nok\n--- stderr ---\nfatal: not a git repository: /tmp/x',
+      ),
+    ).toBe('fatal: not a git repository: /tmp/x')
+    expect(errorSummaryLine('exit=124 timed out after 60000ms')).toBe('命令执行超时（超过 60 秒）')
+    expect(
+      errorSummaryLine(
+        'status=terminated_idle job_id=ocb-1 exit=none elapsed_ms=120000\n[oc_bash] 任务因无人续等超过空闲租约已被自动终止（vitest）。',
+      ),
+    ).toBe('任务因无人续等超过空闲租约已被自动终止（vitest）。')
+  })
 })

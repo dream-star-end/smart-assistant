@@ -1,15 +1,14 @@
 export interface WorkspaceDraftHint {
-  viewId: string
-  revision: number
-  sessionId: string
-  agentId: string
-  modelId: string
-  effortLevel?: string | null
-  cancel?: boolean
+  viewId: string;
+  revision: number;
+  sessionId: string;
+  agentId: string;
+  modelId: string;
+  effortLevel?: string | null;
+  cancel?: boolean;
 }
 
 import type {
-  AgentStatus,
   AuthSession,
   LoginResult,
   Preferences,
@@ -29,9 +28,14 @@ import type {
   User,
   VerifyEmailResult,
 } from "./types";
-import { assertResolvedIdentity, captureIdentityAttempt, resolveIdentity, type ResolvedIdentity } from './resolvedIdentity';
+import {
+  assertResolvedIdentity,
+  captureIdentityAttempt,
+  resolveIdentity,
+  type ResolvedIdentity,
+} from "./resolvedIdentity";
+import type { TextPreviewResult } from "./projectAssetsTextPreview";
 import type { ContainerPreviewViewport } from "@openclaude/protocol/containerPreview";
-import type { ModelSwitchCostQuote, ModelSwitchCostRequest } from "@openclaude/protocol/browser";
 import {
   type RefreshSurface,
   refreshStates,
@@ -48,7 +52,7 @@ import {
 } from "./api/http";
 import { createLazyApiDomain } from "./api/lazyDomain";
 import { projectsApi } from "./api/projectsApi";
-import { knownUserError } from "./chat/userErrorView";
+import { knownUserError } from "./userErrorView";
 import { memorySkillsApi } from "./api/memorySkillsApi";
 import { integrationsApi } from "./api/integrationsApi";
 export {
@@ -57,6 +61,8 @@ export {
   AuthEpochStaleError,
   assertAuthResponseCurrent,
   bearerHeaders,
+  fetchAuthenticated,
+  fetchAuthenticatedJson,
   ApiError,
   throwApi,
   jsonOrThrow,
@@ -259,8 +265,7 @@ const CROSS_DOMAIN_ERROR_MESSAGES: Record<string, string> = {
 
 /** 管理台 VALIDATION issues.path → 中文。不进 CROSS_DOMAIN（VALIDATION 跨域语义不同）。 */
 const ADMIN_ISSUE_MESSAGES: Record<string, string> = {
-  egress_proxy_already_bound_to_claude:
-    "该出口已绑定其他启用中的 Claude 账号（已停用的号不占坑）",
+  egress_proxy_already_bound_to_claude: "该出口已绑定其他启用中的 Claude 账号（已停用的号不占坑）",
 };
 
 /** throwApi→withReqId 烙进 message 尾部的「（追踪号 …）」后缀（withReqId 的确定格式）。 */
@@ -290,7 +295,9 @@ export function isNetworkError(err: unknown): boolean {
 /** Per-attempt timeout abort error from AbortController / fetch. */
 export function isTimeoutError(err: unknown): boolean {
   return (
-    (typeof DOMException !== "undefined" && err instanceof DOMException && err.name === "TimeoutError") ||
+    (typeof DOMException !== "undefined" &&
+      err instanceof DOMException &&
+      err.name === "TimeoutError") ||
     (err instanceof Error && err.name === "TimeoutError")
   );
 }
@@ -393,10 +400,30 @@ type WireUser = {
   } | null;
   /** cohort lane（P3 RFC D1）：兼容后端把 lane 嵌进 user 对象的情形（body 级优先）。 */
   lane?: string | null;
+  /** 媒体工作室按用户可用性提示（D13）：false 时跳过 /api/studio/providers 探测避免首屏 404。 */
+  studio_available?: boolean;
 };
+
+const userStudioAvailableCache = new Map<string, boolean>();
+let cachedPublicConfig: PublicConfig | null = null;
+
+/** 读取最近一次由 /api/me 或 /api/auth/login 下发的 studio_available 提示；未知返回 undefined。 */
+export function getCachedUserStudioAvailable(userId: string): boolean | undefined {
+  return userStudioAvailableCache.get(userId);
+}
+
+/** 读取最近一次成功拉取的 /api/public/config 快照；尚未拉取返回 null。 */
+export function getCachedPublicConfig(): PublicConfig | null {
+  return cachedPublicConfig;
+}
 
 /** v5 `/api/me` / login user → 前端 User。displayName/roles 由后端字段适配，组件层零改动。 */
 function adaptUser(u: WireUser): User {
+  if (typeof u.studio_available === "boolean") {
+    userStudioAvailableCache.set(u.id, u.studio_available);
+  } else {
+    userStudioAvailableCache.delete(u.id);
+  }
   return {
     id: u.id,
     displayName: u.display_name || u.email || "用户",
@@ -411,6 +438,7 @@ function adaptUser(u: WireUser): User {
     org: u.org ?? null,
     // cohort lane（P3 RFC D1）：兼容 lane 嵌在 user 对象内的情形；body 级 lane 由调用点覆盖。
     lane: u.lane ?? null,
+    ...(typeof u.studio_available === "boolean" ? { studioAvailable: u.studio_available } : {}),
   };
 }
 
@@ -427,27 +455,30 @@ export type ContainerPreviewTicketResponse = {
   };
 };
 
-/** GET /api/chatgpt-proxy/access — unentitled users only ever see `{ enabled: false }`. */
-export type ChatGptProxyAccess =
-  | { enabled: false }
-  | {
-      enabled: true;
-      proxyHost: string;
-      proxyPort: number;
-      pacUrl: string;
-      homeUrl: string;
-      username: string;
-      hasCredential: boolean;
-      createdAt: string | null;
-      rotatedAt: string | null;
-      lastUsedAt: string | null;
-    };
-
-/** POST /api/chatgpt-proxy/credential — plaintext password is returned exactly once. */
-export type ChatGptProxyCredential = {
-  username: string;
-  password: string;
-  rotatedAt: string;
+export type ChangelogCategory = "feature" | "improvement" | "fix";
+export type ChangelogChannel = "public" | "preview";
+export type ChangelogMedia = { src: string; alt: string; caption?: string };
+export type ChangelogHighlight = {
+  tag: ChangelogCategory;
+  title: string;
+  description: string;
+  tip?: string;
+  image?: ChangelogMedia;
+};
+export type ChangelogRelease = {
+  version: string;
+  date: string;
+  title: string;
+  summary?: string;
+  cover?: ChangelogMedia;
+  highlights?: ChangelogHighlight[];
+  items?: string[];
+  channel?: ChangelogChannel;
+};
+export type ChangelogResponse = {
+  schemaVersion: 2;
+  currentVersion: string;
+  releases: ChangelogRelease[];
 };
 
 /** Resolve immutable metadata with a one-byte Range GET, then assemble the exact JSON via lazy range loader. */
@@ -470,6 +501,32 @@ export async function getExactDeferredPayload(
       }),
     signal,
   );
+}
+
+/**
+ * Fetch text preview from an asset/blob URL via the registered net authority.
+ * Requests `Range: bytes=0-204799` by default and cancels the `ReadableStream`
+ * early at `maxBytes` so multi-megabyte files are never downloaded in full.
+ */
+export async function fetchTextPreview(
+  url: string,
+  options?: AbortSignal | { signal?: AbortSignal; maxBytes?: number },
+): Promise<TextPreviewResult> {
+  const { fetchTextPreviewImpl } = await import("./projectAssetsTextPreview");
+  return fetchTextPreviewImpl(url, fetchWithExecutionGuard, options);
+}
+
+/** Fetch JSON with cookie credentials and optional static headers (e.g. ComposerPlusMenu fallback). */
+export async function fetchJsonWithCredentials<T>(
+  url: string,
+  headers?: Record<string, string>,
+): Promise<T> {
+  const res = await fetchWithExecutionGuard(url, {
+    credentials: "include",
+    ...(headers ? { headers } : {}),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as T;
 }
 
 /** Per live-frames HTTP request. Journal hydrate adds its own page/time cap. */
@@ -523,6 +580,7 @@ const secondaryAccountApiProxy = createLazyApiDomain<SecondaryAccountApiImpl>(
     "getUsage",
     "getMyUsageReport",
     "listApiKeys",
+    "listDeveloperApiModels",
     "updateApiKey",
     "getApiKeyUsage",
     "createApiKey",
@@ -530,9 +588,6 @@ const secondaryAccountApiProxy = createLazyApiDomain<SecondaryAccountApiImpl>(
     "createContainerPreviewTicket",
     "heartbeatContainerPreview",
     "revokeContainerPreview",
-    "getChatGptProxyAccess",
-    "createChatGptProxyCredential",
-    "revokeChatGptProxyCredential",
     "confirmDesktopEnroll",
     "register",
     "resendVerification",
@@ -558,6 +613,11 @@ const secondaryAccountApiProxy = createLazyApiDomain<SecondaryAccountApiImpl>(
     "patchSessionModel",
     "deleteSession",
     "getMediaCapabilities",
+    "getAgentStatus",
+    "getTapeRecordPayload",
+    "getUserMessagePayload",
+    "getChangelog",
+    "modelSwitchCost",
   ],
 );
 
@@ -692,7 +752,11 @@ export const api = {
 
   /** 当前用户（GET /api/me，Bearer）。credits 为字符串大数，adaptUser 原样保留。
    *  P3 RFC D1：响应体附带 cohort `lane`（body 级优先，兼容嵌套在 user 内）；缺失=后端未部署=null。 */
-  getMe: (a: AuthSession, onIdentity?: (identity: ResolvedIdentity) => void, onAttempt?: (attempt: ReturnType<typeof captureIdentityAttempt>) => void) => {
+  getMe: (
+    a: AuthSession,
+    onIdentity?: (identity: ResolvedIdentity) => void,
+    onAttempt?: (attempt: ReturnType<typeof captureIdentityAttempt>) => void,
+  ) => {
     let attempt: ReturnType<typeof captureIdentityAttempt> | undefined;
     return jsonOrThrow<{ user: WireUser; lane?: string | null }>(
       callWithRefresh(a, (t) => {
@@ -701,7 +765,11 @@ export const api = {
           attempt = captureIdentityAttempt(a, t);
           onAttempt?.(attempt);
         }
-        return fetch("/api/me", { credentials: "include", headers: bearerHeaders(t), cache: "no-store" });
+        return fetch("/api/me", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+          cache: "no-store",
+        });
       }),
     ).then((r) => {
       const user = adaptUser(r.user);
@@ -723,21 +791,21 @@ export const api = {
 
   getCollaborationConfig: (a: AuthSession, sessionId?: string, opts?: { signal?: AbortSignal }) =>
     jsonOrThrow<{
-      rev: number
-      defaultMode: "solo" | "advisor" | "team"
-      defaultAdvisorModel: string | null
+      rev: number;
+      defaultMode: "solo" | "advisor" | "team" | "swarm";
+      defaultAdvisorModel: string | null;
       session: {
-        mode: "solo" | "advisor" | "team"
-        advisorModel: string | null
-        configVersion: string
-        source: "session" | "default"
-      }
-      advisorModels?: Array<{ id: string; label: string; engine: string }>
-      advisorUnavailableReason?: string
-      advisorConsultParents?: string[]
-      advisorConsultParentReason?: string
-      advisorConsultAllowed?: boolean
-      parentEngine?: string
+        mode: "solo" | "advisor" | "team" | "swarm";
+        advisorModel: string | null;
+        configVersion: string;
+        source: "session" | "default";
+      };
+      advisorModels?: Array<{ id: string; label: string; engine: string }>;
+      advisorUnavailableReason?: string;
+      advisorConsultParents?: string[];
+      advisorConsultParentReason?: string;
+      advisorConsultAllowed?: boolean;
+      parentEngine?: string;
     }>(
       callWithRefresh(a, (t) =>
         fetch(
@@ -751,9 +819,15 @@ export const api = {
   patchPreferences: (a: AuthSession, patch: Preferences, identity?: ResolvedIdentity) =>
     jsonOrThrow<Preferences>(
       callWithRefresh(a, (t) => {
-        if (identity) { assertResolvedIdentity(identity, a); if (a.snapshot().token !== t) throw new AuthEpochStaleError(); }
+        if (identity) {
+          assertResolvedIdentity(identity, a);
+          if (a.snapshot().token !== t) throw new AuthEpochStaleError();
+        }
         return fetch("/api/me/preferences", {
-          method: "PATCH", credentials: "include", headers: bearerHeaders(t, true), body: JSON.stringify(patch),
+          method: "PATCH",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(patch),
         });
       }),
     ),
@@ -774,17 +848,23 @@ export const api = {
       feature_community_blog?: boolean;
       feature_community_blog_ai_review?: boolean;
       feature_delegate_inflight?: boolean;
-    }>(fetch("/api/public/config", { headers: { Accept: "application/json" } })).then((b) => ({
-      turnstileSiteKey: b.turnstile_site_key,
-      turnstileBypass: b.turnstile_bypass,
-      requireEmailVerified: b.require_email_verified,
-      featureRemoteSsh: b.feature_remote_ssh,
-      featureImage2: b.feature_image2,
-      featureCommunityBlog: b.feature_community_blog === true,
-      featureCommunityBlogAiReview: b.feature_community_blog_ai_review === true,
-      featureDelegateInflight: b.feature_delegate_inflight === true,
-      allowRegistration: b.allow_registration,
-    })),
+      feature_developer_api_public?: boolean;
+    }>(fetch("/api/public/config", { headers: { Accept: "application/json" } })).then((b) => {
+      const cfg: PublicConfig = {
+        turnstileSiteKey: b.turnstile_site_key,
+        turnstileBypass: b.turnstile_bypass,
+        requireEmailVerified: b.require_email_verified,
+        featureRemoteSsh: b.feature_remote_ssh,
+        featureImage2: b.feature_image2,
+        featureCommunityBlog: b.feature_community_blog === true,
+        featureCommunityBlogAiReview: b.feature_community_blog_ai_review === true,
+        featureDelegateInflight: b.feature_delegate_inflight === true,
+        featureDeveloperApiPublic: b.feature_developer_api_public === true,
+        allowRegistration: b.allow_registration,
+      };
+      cachedPublicConfig = cfg;
+      return cfg;
+    }),
 
   /**
    * 公开模型列表（GET /api/public/models）。可选带 Bearer（登录用户走
@@ -793,7 +873,11 @@ export const api = {
    */
   async getPublicModels(
     a?: AuthSession,
-  ): Promise<{ models: PublicModel[]; lockedModels: LockedPublicModel[]; teamLeaderModelId?: string }> {
+  ): Promise<{
+    models: PublicModel[];
+    lockedModels: LockedPublicModel[];
+    teamLeaderModelId?: string;
+  }> {
     const run = (t?: string) =>
       fetch("/api/public/models", {
         headers: t ? bearerHeaders(t) : { Accept: "application/json" },
@@ -818,109 +902,24 @@ export const api = {
   // ── 对话前置（Agent 订阅 / 容器） ────────────────────────────────────
 
   /** Workspace-open hint: no subscription, message, or model request. */
-  prepareWorkspace: (a: AuthSession, signal?: AbortSignal, draft?: WorkspaceDraftHint): Promise<{ accepted: boolean }> =>
-    jsonOrThrow<{ accepted: boolean }>(callWithRefresh(a, t => fetch('/api/agent/prepare', {
-      method: 'POST', headers: { Authorization: `Bearer ${t}`,
-        ...(draft ? { 'Content-Type': 'application/json' } : {}) }, signal,
-      ...(draft ? { body: JSON.stringify(draft) } : {}),
-    }))),
-
-  /** Agent 订阅/容器状态（GET /api/agent/status，Bearer）。 */
-  getAgentStatus: (a: AuthSession): Promise<AgentStatus> =>
-    jsonOrThrow<{
-      runtime_ready: boolean;
-      ondemand?: boolean;
-      subscription: {
-        id: string;
-        plan: string;
-        status: string;
-        start_at: string;
-        end_at: string;
-        auto_renew: boolean;
-        last_renewed_at: string | null;
-      } | null;
-      container: {
-        id: string;
-        subscription_id: string | null;
-        docker_id: string | null;
-        docker_name: string | null;
-        image: string | null;
-        status: string;
-        last_started_at: string | null;
-        last_stopped_at: string | null;
-        volume_gc_at: string | null;
-        last_error: string | null;
-      } | null;
-    }>(
+  prepareWorkspace: (
+    a: AuthSession,
+    signal?: AbortSignal,
+    draft?: WorkspaceDraftHint,
+  ): Promise<{ accepted: boolean }> =>
+    jsonOrThrow<{ accepted: boolean }>(
       callWithRefresh(a, (t) =>
-        fetch("/api/agent/status", { credentials: "include", headers: bearerHeaders(t) }),
-      ),
-    ).then((b) => ({
-      runtimeReady: b.runtime_ready,
-      ondemand: Boolean(b.ondemand),
-      subscription: b.subscription
-        ? {
-            id: b.subscription.id,
-            plan: b.subscription.plan,
-            status: b.subscription.status,
-            startAt: b.subscription.start_at,
-            endAt: b.subscription.end_at,
-            autoRenew: b.subscription.auto_renew,
-            lastRenewedAt: b.subscription.last_renewed_at,
-          }
-        : null,
-      container: b.container
-        ? {
-            id: b.container.id,
-            subscriptionId: b.container.subscription_id,
-            dockerId: b.container.docker_id,
-            dockerName: b.container.docker_name,
-            image: b.container.image,
-            status: b.container.status,
-            lastStartedAt: b.container.last_started_at,
-            lastStoppedAt: b.container.last_stopped_at,
-            volumeGcAt: b.container.volume_gc_at,
-            lastError: b.container.last_error,
-          }
-        : null,
-    })),
-
-  async modelSwitchCost(
-    auth: AuthSession,
-    input: ModelSwitchCostRequest,
-    proof?: { consent?: string; quoteToken?: string },
-  ): Promise<ModelSwitchCostQuote> {
-    const ac = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        ac.abort();
-        reject(new ApiError({ status: 503, code: "MODEL_SWITCH_UNAVAILABLE", message: "费用确认暂不可用，请重试" }));
-      }, 5_000);
-    });
-    const work = jsonOrThrow<ModelSwitchCostQuote>(
-      callWithRefresh(auth, (token) =>
-        fetchWithExecutionGuard(`/api/me/sessions/${encodeURIComponent(input.sessionId)}/model-switch-estimate`, {
+        fetch("/api/agent/prepare", {
           method: "POST",
-          credentials: "include",
-          signal: ac.signal,
-          headers: { ...bearerHeaders(token), "content-type": "application/json" },
-          body: JSON.stringify({ ...input, ...proof }),
+          headers: {
+            Authorization: `Bearer ${t}`,
+            ...(draft ? { "Content-Type": "application/json" } : {}),
+          },
+          signal,
+          ...(draft ? { body: JSON.stringify(draft) } : {}),
         }),
       ),
-    );
-    void work.catch(() => {});
-    try {
-      return await Promise.race([work, timeout]);
-    } catch (err) {
-      if (ac.signal.aborted) {
-        throw new ApiError({ status: 503, code: "MODEL_SWITCH_UNAVAILABLE", message: "费用确认暂不可用，请重试" });
-      }
-      throw err;
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
-  },
+    ),
 
   // ── 会话历史（权威源 = gateway，camelCase wire；走 Bearer + callWithRefresh） ──
 
@@ -1020,8 +1019,7 @@ export const api = {
       const raced = new Promise<SessionDetail>((resolve, reject) => {
         const onAbort = () => {
           reject(
-            controller.signal.reason ??
-              new DOMException("session request timeout", "TimeoutError"),
+            controller.signal.reason ?? new DOMException("session request timeout", "TimeoutError"),
           );
         };
         if (controller.signal.aborted) {
@@ -1172,36 +1170,6 @@ export const api = {
       clearTimeout(timeout);
       parent?.removeEventListener("abort", onParentAbort);
     });
-  },
-
-  /** 读取单条真实、脱敏后不可变 JSON；Range 分块，不发整条巨型响应。 */
-  getTapeRecordPayload: async (
-    a: AuthSession,
-    id: string,
-    tapeId: string,
-    recordOrdinal: number,
-    signal?: AbortSignal,
-  ): Promise<TapeRecordPayload> => {
-    return getExactDeferredPayload(
-      a,
-      `/api/sessions/${encodeURIComponent(id)}/tape/${encodeURIComponent(tapeId)}` +
-        `/records/${recordOrdinal}/payload`,
-      signal,
-    );
-  },
-
-  /** 超长 user 行的原始 JSON。与 tape payload 共用 Range + SHA 契约。 */
-  getUserMessagePayload: async (
-    a: AuthSession,
-    id: string,
-    messageId: string,
-    signal?: AbortSignal,
-  ): Promise<TapeRecordPayload> => {
-    return getExactDeferredPayload(
-      a,
-      `/api/sessions/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/payload`,
-      signal,
-    );
   },
 
   /**

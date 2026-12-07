@@ -200,6 +200,8 @@ describe("http/admin/governance (real createCommercialHandler router)", () => {
     headSha: string;
     unitProbe: ProbeUnitStatusResult;
     spawns: Array<Record<string, string>>;
+    autoAuditApprovalMode?: "approve" | "reject";
+    autoAuditBreakerMode?: "approve" | "reject";
   }) {
     return createSelfhostGovernanceService({
       governorRoot: govRoot,
@@ -225,6 +227,65 @@ describe("http/admin/governance (real createCommercialHandler router)", () => {
         if (cmd === "unlock-breaker") {
           await writeFile(path.join(govRoot, "control", "breaker.json"), JSON.stringify({ tripped: false }), "utf8");
           return { stdout: JSON.stringify({ ok: true }), stderr: "" };
+        }
+        if (cmd === "auto-audit-approval") {
+          const id = args[args.indexOf("--id") + 1]!;
+          const p = path.join(pendingDir, `${id}.json`);
+          const doc = JSON.parse(await readFile(p, "utf8")) as Record<string, unknown>;
+          if (doc.status !== "pending") throw new Error("ALREADY_RESOLVED");
+          const verdict = state.autoAuditApprovalMode === "reject" ? "reject" : "approve";
+          const audit = {
+            verdict,
+            model: "gpt-6.2-astra",
+            summary: verdict === "approve" ? "独立审计批准放行" : "独立审计驳回该变更",
+            checkedAt: NOW_ISO,
+          };
+          doc.status = verdict === "approve" ? "approved" : "rejected";
+          doc.version = Number(doc.version ?? 1) + 1;
+          doc.agentAudit = audit;
+          doc.decision = {
+            action: verdict,
+            decidedBy: "agent-auditor:gpt-6.2-astra",
+            decidedByKind: "agent_auditor",
+            decidedAt: NOW_ISO,
+            note: audit.summary,
+            agentAudit: audit,
+            ...(verdict === "approve" ? { issuedArtifactId: "bv-auto1234567890ab", resumeStatus: "not_started" } : {}),
+          };
+          doc.sha256 = computeApprovalSha256(doc);
+          await writeFile(p, JSON.stringify(doc), "utf8");
+          if (verdict === "reject") throw new Error(JSON.stringify(doc));
+          return { stdout: JSON.stringify(doc), stderr: "" };
+        }
+        if (cmd === "auto-audit-breaker") {
+          const verdict = state.autoAuditBreakerMode === "reject" ? "reject" : "approve";
+          const audit = {
+            verdict,
+            model: "gpt-6.2-astra",
+            summary: verdict === "approve" ? "熔断根因已核验解除" : "熔断风险未解除，维持锁定",
+            checkedAt: NOW_ISO,
+          };
+          const brDoc = makeSignedApproval({
+            id: verdict === "approve" ? "gov-breaker-http-ok" : "gov-breaker-http-rej",
+            kind: "breaker_unlock",
+            status: verdict === "approve" ? "approved" : "rejected",
+            code: "BREAKER_TRIPPED",
+            agentAudit: audit,
+            decision: {
+              action: verdict,
+              decidedBy: "agent-auditor:gpt-6.2-astra",
+              decidedByKind: "agent_auditor",
+              decidedAt: NOW_ISO,
+              note: audit.summary,
+              agentAudit: audit,
+            },
+          });
+          await writeFile(path.join(pendingDir, `${String(brDoc.id)}.json`), JSON.stringify(brDoc), "utf8");
+          if (verdict === "approve") {
+            await writeFile(path.join(govRoot, "control", "breaker.json"), JSON.stringify({ tripped: false }), "utf8");
+            return { stdout: JSON.stringify(brDoc), stderr: "" };
+          }
+          throw new Error(JSON.stringify(brDoc));
         }
         if (cmd === "decide-pending-approval") {
           const id = args[args.indexOf("--id") + 1]!;
@@ -639,5 +700,123 @@ describe("http/admin/governance (real createCommercialHandler router)", () => {
     const ovAfterCrash = (await dispatch(handler, "GET", "/api/admin/governance/overview", { token: tokenUid3 })).json<GovernanceOverviewResponse>();
     const healedOvItem = ovAfterCrash.pendingApprovals.find((a) => a.id === "gov-crash-overview");
     assert.equal(healedOvItem?.status, "pending");
+  });
+
+  it("OCV5-1014: enforces auth gates and records audit trail for POST /approvals/:id/auto-audit and POST /breaker/auto-audit", async () => {
+    const state: {
+      lockBusy: boolean;
+      headSha: string;
+      unitProbe: ProbeUnitStatusResult;
+      spawns: Array<Record<string, string>>;
+      autoAuditApprovalMode: "approve" | "reject";
+      autoAuditBreakerMode: "approve" | "reject";
+    } = {
+      lockBusy: false,
+      headSha: VALID_SHA,
+      unitProbe: { status: "unknown" },
+      spawns: [],
+      autoAuditApprovalMode: "approve",
+      autoAuditBreakerMode: "reject",
+    };
+    const audits: Array<{ action: string; target: string | null; after: unknown }> = [];
+    const selfhostHandler = createCommercialHandler(
+      baseDeps({
+        selfhostGovernance: createServiceWithFakeGovernor(state),
+        governanceAuditWriter: async (_ctx, action, target, _before, after) => {
+          audits.push({ action, target, after });
+        },
+      }),
+    );
+    const commercialHandler = createCommercialHandler(baseDeps({ selfhostGovernance: undefined }));
+
+    // 1. Security gates on new endpoints (401 / 403 uid7 / 404 disabled)
+    assert.equal((await dispatch(selfhostHandler, "POST", "/api/admin/governance/approvals/gov-auto-http-01/auto-audit")).status, 401);
+    assert.equal((await dispatch(selfhostHandler, "POST", "/api/admin/governance/approvals/gov-auto-http-01/auto-audit", { token: tokenUid7 })).status, 403);
+    assert.equal((await dispatch(commercialHandler, "POST", "/api/admin/governance/approvals/gov-auto-http-01/auto-audit", { token: tokenUid3 })).status, 404);
+    assert.equal((await dispatch(selfhostHandler, "POST", "/api/admin/governance/breaker/auto-audit")).status, 401);
+    assert.equal((await dispatch(selfhostHandler, "POST", "/api/admin/governance/breaker/auto-audit", { token: tokenUid7 })).status, 403);
+    assert.equal((await dispatch(commercialHandler, "POST", "/api/admin/governance/breaker/auto-audit", { token: tokenUid3 })).status, 404);
+
+    // 2. Overview returns approvalPolicy
+    const ov = (await dispatch(selfhostHandler, "GET", "/api/admin/governance/overview", { token: tokenUid3 })).json<GovernanceOverviewResponse>();
+    assert.equal(ov.approvalPolicy?.mode, "agent_auto_strict");
+    assert.equal(ov.approvalPolicy?.strictFailClosed, true);
+    assert.equal(ov.approvalPolicy?.commercialBranchHardLock, true);
+
+    // 3. Approval auto-audit approve + auto-resume + audit record
+    const okDoc = makeSignedApproval({ id: "gov-auto-http-01" });
+    await writeFile(path.join(pendingDir, "gov-auto-http-01.json"), JSON.stringify(okDoc), "utf8");
+    const appOkRes = await dispatch(selfhostHandler, "POST", "/api/admin/governance/approvals/gov-auto-http-01/auto-audit", {
+      token: tokenUid3,
+      body: { expectedVersion: 1, expectedSha256: okDoc.sha256, autoResumeTrain: true },
+    });
+    assert.equal(appOkRes.status, 200);
+    const appOk = appOkRes.json<{ ok: true; approval: PendingGovernanceApproval }>().approval;
+    assert.equal(appOk.status, "approved");
+    assert.equal(appOk.decision?.decidedByKind, "agent_auditor");
+    assert.equal(appOk.decision?.resumeStatus, "started");
+    assert.equal(state.spawns.length, 1);
+
+    // 4. Approval auto-audit reject returns 200 with rejected approval + audit record (no 502)
+    state.autoAuditApprovalMode = "reject";
+    await writeFile(path.join(pendingDir, "gov-auto-http-02.json"), JSON.stringify(makeSignedApproval({ id: "gov-auto-http-02" })), "utf8");
+    const appRejRes = await dispatch(selfhostHandler, "POST", "/api/admin/governance/approvals/gov-auto-http-02/auto-audit", {
+      token: tokenUid3,
+    });
+    assert.equal(appRejRes.status, 200);
+    assert.equal((appRejRes.json().approval as PendingGovernanceApproval).status, "rejected");
+
+    // 5. Commercial branch hard-lock -> 403
+    await writeFile(
+      path.join(pendingDir, "gov-auto-http-comm.json"),
+      JSON.stringify(makeSignedApproval({ id: "gov-auto-http-comm", branch: "feat/v5-aurora-rewrite" })),
+      "utf8",
+    );
+    const appCommRes = await dispatch(selfhostHandler, "POST", "/api/admin/governance/approvals/gov-auto-http-comm/auto-audit", {
+      token: tokenUid3,
+      body: {},
+    });
+    assert.equal(appCommRes.status, 403);
+    assert.equal((appCommRes.json().error as { code: string }).code, "COMMERCIAL_BRANCH_FORBIDDEN");
+
+    // 6. Breaker auto-audit reject -> 200 with tripped=true + rejected approval; then approve -> 200 with tripped=false
+    await writeFile(path.join(govRoot, "control", "breaker.json"), JSON.stringify({ tripped: true, reason: "rollback storm" }), "utf8");
+    const brRejRes = await dispatch(selfhostHandler, "POST", "/api/admin/governance/breaker/auto-audit", {
+      token: tokenUid3,
+      body: { reason: "检查熔断是否可解锁" },
+    });
+    assert.equal(brRejRes.status, 200);
+    const brRejBody = brRejRes.json<{ ok: true; breaker: { tripped: boolean }; approval?: PendingGovernanceApproval }>();
+    assert.equal(brRejBody.breaker.tripped, true);
+    assert.equal(brRejBody.approval?.status, "rejected");
+
+    state.autoAuditBreakerMode = "approve";
+    const brOkRes = await dispatch(selfhostHandler, "POST", "/api/admin/governance/breaker/auto-audit", {
+      token: tokenUid3,
+    });
+    assert.equal(brOkRes.status, 200);
+    const brOkBody = brOkRes.json<{ ok: true; breaker: { tripped: boolean }; approval?: PendingGovernanceApproval }>();
+    assert.equal(brOkBody.breaker.tripped, false);
+    assert.equal(brOkBody.approval?.status, "approved");
+
+    // 7. Validation errors -> 400
+    assert.equal(
+      (await dispatch(selfhostHandler, "POST", "/api/admin/governance/breaker/auto-audit", { token: tokenUid3, body: { reason: 123 } })).status,
+      400,
+    );
+    assert.equal(
+      (await dispatch(selfhostHandler, "POST", "/api/admin/governance/approvals/gov-auto-http-01/auto-audit", { token: tokenUid3, body: { autoResumeTrain: "yes" } })).status,
+      400,
+    );
+
+    assert.deepEqual(
+      audits.map((a) => ({ action: a.action, target: a.target })),
+      [
+        { action: "governance.approval.auto_audit", target: "approval:gov-auto-http-01" },
+        { action: "governance.approval.auto_audit", target: "approval:gov-auto-http-02" },
+        { action: "governance.breaker.auto_audit", target: "governance:breaker" },
+        { action: "governance.breaker.auto_audit", target: "governance:breaker" },
+      ],
+    );
   });
 });

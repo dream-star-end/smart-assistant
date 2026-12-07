@@ -41,8 +41,10 @@ const DEFAULT_ALLOWS = new Set<string>([
   'human:blocked>canceled',
   'human:done>ready',
   'human:done>waiting_human',
+  'human:done>backlog',
   'human:canceled>ready',
   'human:canceled>waiting_human',
+  'human:canceled>backlog',
   // agent:默认上下文可显式批准积压;认领/推进/关单仍要额外条件
   'agent:backlog>ready',
   'agent:running>waiting_human',
@@ -135,7 +137,7 @@ describe('重点:AI 不能给 done、不能自动批准积压', () => {
     if (!v.ok) assert.equal(v.code, 'auto_close_required')
   })
 
-  it('agent 不能重开、不能取消（仍只属于人）', () => {
+  it('agent 不能重开、默认/商业版不能取消（仍只属于人）', () => {
     for (const from of ['done', 'canceled'] as const) {
       const v = canTransition({ from, to: 'ready', actor: 'agent', audit: { reason: 'x', evidence: 'y' } })
       assert.equal(v.ok, false)
@@ -143,7 +145,122 @@ describe('重点:AI 不能给 done、不能自动批准积压', () => {
     }
     const c = canTransition({ from: 'ready', to: 'canceled', actor: 'agent', audit: { reason: 'x', evidence: 'y' } })
     assert.equal(c.ok, false)
-    if (!c.ok) assert.equal(c.code, 'actor_denied')
+    if (!c.ok) {
+      assert.equal(c.code, 'actor_denied')
+      assert.equal(c.reason, '取消单据只有人能做。')
+    }
+  })
+
+  // OCV5-1024:个人版显式开启 allowAgentCancelWithAudit=true 时 agent 可带审计取消。
+  it('OCV5-1024: allowAgentCancelWithAudit=true 下非终态需齐备审计,终态/system/重开仍受限', () => {
+    const fullAudit = { reason: '用户已明确取消重复单', evidence: 'https://example.invalid/chat/1024' }
+    for (const from of TICKET_STATUSES) {
+      if (from === 'canceled') {
+        const same = canTransition({
+          from,
+          to: 'canceled',
+          actor: 'agent',
+          allowAgentCancelWithAudit: true,
+          audit: fullAudit,
+        })
+        assert.equal(same.ok, false)
+        if (!same.ok) assert.equal(same.code, 'same_status')
+        continue
+      }
+      if (from === 'done') {
+        const locked = canTransition({
+          from,
+          to: 'canceled',
+          actor: 'agent',
+          allowAgentCancelWithAudit: true,
+          audit: fullAudit,
+        })
+        assert.equal(locked.ok, false)
+        if (!locked.ok) assert.equal(locked.code, 'terminal_locked')
+        continue
+      }
+      const bare = canTransition({ from, to: 'canceled', actor: 'agent', allowAgentCancelWithAudit: true })
+      const reasonOnly = canTransition({
+        from,
+        to: 'canceled',
+        actor: 'agent',
+        allowAgentCancelWithAudit: true,
+        audit: { reason: '用户取消' },
+      })
+      const evidenceOnly = canTransition({
+        from,
+        to: 'canceled',
+        actor: 'agent',
+        allowAgentCancelWithAudit: true,
+        audit: { evidence: 'https://example.invalid/chat/1' },
+      })
+      const blank = canTransition({
+        from,
+        to: 'canceled',
+        actor: 'agent',
+        allowAgentCancelWithAudit: true,
+        audit: { reason: '  ', evidence: '  ' },
+      })
+      for (const v of [bare, reasonOnly, evidenceOnly, blank]) {
+        assert.equal(v.ok, false, `agent 缺完整审计不应从 ${from} 取消`)
+        if (!v.ok) assert.equal(v.code, 'audit_required')
+      }
+      const allowed = canTransition({
+        from,
+        to: 'canceled',
+        actor: 'agent',
+        allowAgentCancelWithAudit: true,
+        audit: fullAudit,
+      })
+      assert.equal(allowed.ok, true, `allowAgentCancelWithAudit=true 带审计应允许从 ${from} 取消`)
+
+      // system 即使传入 allowAgentCancelWithAudit=true 与完整审计仍被 actor_denied 拒绝
+      const sys = canTransition({
+        from,
+        to: 'canceled',
+        actor: 'system',
+        allowAgentCancelWithAudit: true,
+        audit: fullAudit,
+      })
+      assert.equal(sys.ok, false)
+      if (!sys.ok) assert.equal(sys.code, 'actor_denied')
+    }
+
+    // 重开仍仅 human，即使 allowAgentCancelWithAudit=true
+    for (const from of ['done', 'canceled'] as const) {
+      for (const to of ['ready', 'waiting_human'] as const) {
+        const v = canTransition({
+          from,
+          to,
+          actor: 'agent',
+          allowAgentCancelWithAudit: true,
+          audit: fullAudit,
+        })
+        assert.equal(v.ok, false)
+        if (!v.ok) assert.equal(v.code, 'actor_denied')
+      }
+    }
+
+    // listAllowedTransitions 与 canTransition 保持一致
+    assert.equal(listAllowedTransitions('ready', 'agent', { audit: fullAudit }).includes('canceled'), false)
+    assert.equal(
+      listAllowedTransitions('ready', 'agent', { allowAgentCancelWithAudit: true }).includes('canceled'),
+      false,
+    )
+    assert.equal(
+      listAllowedTransitions('ready', 'agent', {
+        allowAgentCancelWithAudit: true,
+        audit: fullAudit,
+      }).includes('canceled'),
+      true,
+    )
+    assert.equal(
+      listAllowedTransitions('done', 'agent', {
+        allowAgentCancelWithAudit: true,
+        audit: fullAudit,
+      }).includes('canceled'),
+      false,
+    )
   })
 
   it('agent 可把待执行 / 等我确认标为受阻，但必须给理由', () => {
@@ -226,8 +343,8 @@ describe('gated 转移', () => {
 })
 
 describe('终态与自转', () => {
-  it('done/canceled 人重开只能 ready 或 waiting_human,agent 不能转出', () => {
-    const reopenTo = new Set<TicketStatus>(['ready', 'waiting_human'])
+  it('done/canceled 人重开只能 ready / waiting_human / backlog,agent 与 system 不能转出', () => {
+    const reopenTo = new Set<TicketStatus>(['ready', 'waiting_human', 'backlog'])
     for (const from of ['done', 'canceled'] as const) {
       for (const to of TICKET_STATUSES) {
         if (to === from) continue
@@ -238,6 +355,7 @@ describe('终态与自转', () => {
           if (!human.ok) assert.equal(human.code, 'terminal_locked')
         }
         assert.equal(canTransition({ from, to, actor: 'agent' }).ok, false)
+        assert.equal(canTransition({ from, to, actor: 'system' }).ok, false)
       }
     }
   })

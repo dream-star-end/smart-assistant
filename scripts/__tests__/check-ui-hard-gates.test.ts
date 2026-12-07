@@ -238,18 +238,74 @@ describe('UI static hard gates (scripts/check-ui-hard-gates.ts)', () => {
     }
   })
 
+  it('UI-NO-BARE-REACT-LAZY: allows retryableLazy.ts, createRetryableLazy, and boundary-guarded files, and blocks bare React.lazy / lazy()', () => {
+    const good = makeFixture({
+      'components/ui/retryableLazy.ts':
+        'import { lazy } from "react";\nexport const make = (fn: any) => lazy(fn);\n',
+      'components/GoodRetryable.tsx': [
+        'import { createRetryableLazy } from "./ui/retryableLazy";',
+        'import { LazyBoundary } from "./ChunkErrorBoundary";',
+        'const View = createRetryableLazy(() => import("./View"));',
+        'export function Good() { return <LazyBoundary fallback={null}><View /></LazyBoundary>; }',
+      ].join('\n'),
+      'components/GoodGuarded.tsx': [
+        'import { lazy } from "react";',
+        'import { LazyBoundary } from "./ChunkErrorBoundary";',
+        'const View = lazy(() => import("./View"));',
+        'export function Guarded() { return <LazyBoundary fallback={null}><View /></LazyBoundary>; }',
+      ].join('\n'),
+      'components/GoodCommentOnly.tsx': [
+        '// React.lazy() in comment must be ignored',
+        'export function helper(obj: { lazy: () => void }) { obj.lazy(); }',
+      ].join('\n'),
+      'components/Ignored.test.tsx':
+        'import { lazy } from "react";\nexport const T = lazy(() => import("./View"));\n',
+    })
+    try {
+      const scan = scanUiHardGates(good.srcDir)
+      assert.equal(evaluateUiHardGates(scan, createEmptyBaseline()).ok, true)
+      assert.equal(scan.findings.length, 0)
+    } finally {
+      good.cleanup()
+    }
+
+    const bad = makeFixture({
+      'components/BadBareLazy.tsx': [
+        'import { Suspense, lazy } from "react";',
+        'const Panel = lazy(() => import("./Panel"));',
+        'export function Bad() { return <Suspense fallback={null}><Panel /></Suspense>; }',
+      ].join('\n'),
+      'admin/BadRegistry.tsx': [
+        'import React from "react";',
+        'export const Page = React.lazy(() => import("./Page"));',
+      ].join('\n'),
+    })
+    try {
+      const cli = runCli(bad.srcDir, bad.baselinePath)
+      assert.equal(cli.status, 1)
+      assert.match(cli.stderr, /\[GATE-ERROR\] UI-NO-BARE-REACT-LAZY/)
+      assert.match(cli.stderr, /BadBareLazy\.tsx:2/)
+      assert.match(cli.stderr, /BadRegistry\.tsx:2/)
+      assert.match(cli.stderr, /createRetryableLazy/)
+    } finally {
+      bad.cleanup()
+    }
+  })
+
   it('Monotonic baseline guard: allows debt paydown and blocks baseline inflation or new entries', () => {
     const base: UiStaticBaseline = {
       'UI-SCROLL-SINGLE-WRITER': { 'components/chat/A.tsx': 3 },
       'UI-ZINDEX-LADDER': { 'components/X.tsx': 2 },
       'UI-ZERO-LEARNING-COPY': {},
       'UI-REDUCED-MOTION': { 'styles/legacy.css': 4 },
+      'UI-NO-BARE-REACT-LAZY': {},
     }
     const paidDown: UiStaticBaseline = {
       'UI-SCROLL-SINGLE-WRITER': { 'components/chat/A.tsx': 1 },
       'UI-ZINDEX-LADDER': {},
       'UI-ZERO-LEARNING-COPY': {},
       'UI-REDUCED-MOTION': { 'styles/legacy.css': 2 },
+      'UI-NO-BARE-REACT-LAZY': {},
     }
     assert.deepEqual(evaluateBaselineMonotonic(base, paidDown), [])
 
@@ -258,6 +314,7 @@ describe('UI static hard gates (scripts/check-ui-hard-gates.ts)', () => {
       'UI-ZINDEX-LADDER': { 'components/X.tsx': 2, 'components/NewBad.tsx': 1 },
       'UI-ZERO-LEARNING-COPY': {},
       'UI-REDUCED-MOTION': { 'styles/legacy.css': 4 },
+      'UI-NO-BARE-REACT-LAZY': {},
     }
     const regs = evaluateBaselineMonotonic(base, inflated)
     assert.equal(regs.length, 2)

@@ -124,6 +124,7 @@ const REQUIRED_GOV_STUBS = [
   'scripts/check-file-size-ratchet.ts',
   'scripts/check-gate-couplings.ts',
   'scripts/check-pg-migration-safety.ts',
+  'scripts/check-security-sast.ts',
   'scripts/check-changelog-guard.ts',
 ]
 
@@ -383,6 +384,7 @@ process.exit(0)
           `OC_V5_REFEREE_NODE_MODULES=${q(join(REPO_ROOT, 'node_modules'))}`,
           `MASTER_GATE_TMPDIR=${q(gateTmp)}`,
           `OC_V5_GOVERNANCE_BASE_REF=${q(baseSha)}`,
+          'V5_SELFHOST_FULL_GOVERNANCE_GATES=1',
           `master_run_governance_fast_gates ${q(staging)} ${q(sha)}`,
         ].join('\n'),
         { ...f.env, ...extraEnv },
@@ -657,6 +659,7 @@ process.exit(0)
           `OC_V5_REFEREE_ROOT=${q(refDir)}`,
           `MASTER_GATE_TMPDIR=${q(gateTmp)}`,
           `OC_V5_GOVERNANCE_BASE_REF=${q(baseSha)}`,
+          'V5_SELFHOST_FULL_GOVERNANCE_GATES=1',
           `master_run_governance_fast_gates ${q(staging)} ${q(cleanSha)}`,
         ].join('\n'),
         {
@@ -873,10 +876,10 @@ describe('B5. 45s debounce, 3-state CI classification, trusted events & safe FF 
       INVOCATION_ID: '',
     }
 
-    // Register ONE ride for c2 (never re-registered!)
+    // Register ONE full-lane ride for c2 (never re-registered!) to exercise Full Lane 45s debounce + 3-state CI gate
     let r = spawnSync(
       'bash',
-      [LEASE_CLI, 'register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--sha', c2, '--owner', 'agent-b5', '--callback', 'none'],
+      [LEASE_CLI, 'register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--lane', 'full', '--sha', c2, '--owner', 'agent-b5', '--callback', 'none'],
       { env: workerEnv, encoding: 'utf8' },
     )
     assert.equal(r.status, 0, r.stderr)
@@ -952,7 +955,7 @@ describe('B5. 45s debounce, 3-state CI classification, trusted events & safe FF 
     assert.equal(sqlVal('SELECT status FROM lease;'), 'registered', 'pending timeout must stay distinct from terminal red')
     assert.equal(sqlVal('SELECT COUNT(*) FROM train;'), '0')
 
-    // Tick 4c: Terminal CI failure -> clear terminal red logged, NO doomed deploy spawned!
+    // Tick 4c: Terminal CI failure -> clear terminal red logged, outbox alert enqueued & delivered, NO doomed deploy spawned!
     setRuns([
       { id: 1, name: 'V5 selfhost gates', path: '.github/workflows/v5-selfhost-gates.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'failure', created_at: '2026-11-26T10:03:00Z' },
       { id: 2, name: 'V5 selfhost release gates', path: '.github/workflows/v5-selfhost-release-gates.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-11-26T10:01:00Z' },
@@ -962,6 +965,12 @@ describe('B5. 45s debounce, 3-state CI classification, trusted events & safe FF 
     assert.equal(r.status, 0, r.stderr)
     assert.match(r.stdout, /必需 CI 终态失败/)
     assert.equal(sqlVal('SELECT COUNT(*) FROM train;'), '0', 'terminal CI failure must NOT spawn doomed deploy')
+    assert.equal(sqlVal(`SELECT status FROM lease WHERE id='${rideId}';`), 'registered', 'terminal CI failure must keep ride registered')
+    assert.equal(
+      sqlVal(`SELECT kind||':'||status FROM outbox WHERE id='lease:${rideId}:ci-failed:${c2}';`),
+      'alert:delivered',
+      'terminal CI failure must enqueue & deliver alert outbox in the same tick',
+    )
 
     // Tick 5 (+140s): All 3 required workflows green on trusted push/pull_request -> DISPATCHED!
     setRuns([
@@ -1020,11 +1029,11 @@ describe('B5. 45s debounce, 3-state CI classification, trusted events & safe FF 
         { ...workerEnv, OC_V5_WORKER_CI_STATUS_CMD: ciStatusCmd },
       )
 
-    // Register a ride for c3 (NOT yet on live c2!) that must survive defer intact (never marked failed!)
+    // Register a full-lane ride for c3 (NOT yet on live c2!) that must survive defer intact (never marked failed!)
     execFileSync('sqlite3', [
       db,
-      `INSERT INTO lease(id,resource,mode,status,owner,owner_uid,want_sha,created_at,updated_at)
-         VALUES('ls-b5-defer-keep','deploy:selfhost','ride','registered','dev',1000,'${c3}','2026-11-26T12:00:00Z','2026-11-26T12:00:00Z');`,
+      `INSERT INTO lease(id,resource,mode,lane,status,owner,owner_uid,want_sha,created_at,updated_at)
+         VALUES('ls-b5-defer-keep','deploy:selfhost','ride','full','registered','dev',1000,'${c3}','2026-11-26T12:00:00Z','2026-11-26T12:00:00Z');`,
     ])
 
     // FF-1 (B5 defer): Remote tip is c4 (pending) while older c3 is green -> MUST NOT pick c3 AND MUST return defer (rc=10),
@@ -1113,6 +1122,266 @@ describe('B5. 45s debounce, 3-state CI classification, trusted events & safe FF 
       c4,
       `next green tick must dispatch c4; stdout=${rGreenTick.stdout}\nstderr=${rGreenTick.stderr}`,
     )
+  })
+
+  test('OCV5-1029: ci-gate failed branch enqueues & delivers lease_id+tip deduplicated alert outbox for registered rides, keeps registered, and re-notifies on new failed tip', async (t) => {
+    const secretHex = 'a'.repeat(64)
+    const sessionRequests: Array<{ url: string; body: Record<string, unknown> }> = []
+    const srv = http.createServer((req, res) => {
+      let raw = ''
+      req.setEncoding('utf8')
+      req.on('data', (chunk) => { raw += chunk })
+      req.on('end', () => {
+        assert.equal(req.headers['x-oc-lease-secret'], secretHex)
+        const parsed = JSON.parse(raw) as Record<string, unknown>
+        if (req.url === '/internal/v3/lease-callback/validate') {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ kind: 'validated' }))
+          return
+        }
+        if (req.url === '/internal/v3/lease-callback') {
+          sessionRequests.push({ url: req.url, body: parsed })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ kind: 'injected' }))
+          return
+        }
+        res.writeHead(404)
+        res.end('{}')
+      })
+    })
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve))
+    t.after(() => srv.close())
+    const addr = srv.address() as { port: number }
+    const callbackUrl = `http://127.0.0.1:${addr.port}/internal/v3/lease-callback`
+
+    const sb = makeSandbox(t, 'ocv5-1029-cigate-')
+    const origin = join(sb.dir, 'origin.git')
+    const wt = join(sb.dir, 'wt')
+    const pushWt = join(sb.dir, 'push-wt')
+    const releases = join(sb.dir, 'releases')
+    const bin = join(sb.dir, 'bin')
+    const logs = join(sb.dir, 'logs')
+    const runDir = join(sb.dir, 'run')
+    const db = join(sb.dir, 'lease.db')
+    const modeFile = join(sb.dir, 'mode.json')
+    const secretFile = join(sb.dir, 'secret.env')
+    const ticketComments = join(sb.dir, 'ticket-comments.log')
+    const startsLog = join(sb.dir, 'deploy-starts.log')
+    const ghRespFile = join(sb.dir, 'gh-runs.json')
+    const fakeDeploy = join(bin, 'fake-deploy.sh')
+    const fakeTask = join(bin, 'fake-oc-task')
+    const fakeGh = join(bin, 'gh')
+    mkdirSync(releases, { recursive: true })
+    mkdirSync(bin, { recursive: true })
+    mkdirSync(logs, { recursive: true })
+    mkdirSync(runDir, { recursive: true })
+    writeFileSync(secretFile, `OC_LEASE_CALLBACK_SECRET=${secretHex}\n`)
+
+    const g = (cwd: string, ...args: string[]) =>
+      execFileSync('git', ['-C', cwd, ...args], { env: sb.env, encoding: 'utf8' }).trim()
+    execFileSync('git', ['init', '-q', '--bare', origin], { env: sb.env })
+    execFileSync('git', ['init', '-q', '-b', 'feat/v5-selfhost', wt], { env: sb.env })
+    g(wt, 'config', 'user.name', 'cigate-test')
+    g(wt, 'config', 'user.email', 'cigate-test@example.invalid')
+    const mk = (cwd: string, name: string) => {
+      writeFileSync(join(cwd, name), `${name}\n`)
+      g(cwd, 'add', '-A')
+      g(cwd, 'commit', '-qm', `fix(v5): ${name}`)
+      return g(cwd, 'rev-parse', 'HEAD')
+    }
+    const c0 = mk(wt, 'c0')
+    const c1 = mk(wt, 'c1')
+    g(wt, 'remote', 'add', 'origin', origin)
+    g(wt, 'push', '-q', 'origin', 'feat/v5-selfhost')
+    execFileSync('git', ['clone', '-q', '-b', 'feat/v5-selfhost', origin, pushWt], { env: sb.env })
+    g(pushWt, 'config', 'user.name', 'cigate-test')
+    g(pushWt, 'config', 'user.email', 'cigate-test@example.invalid')
+
+    const rel0 = join(releases, `rel-${c0}`)
+    mkdirSync(rel0, { recursive: true })
+    writeFileSync(join(rel0, '.complete'), JSON.stringify({ sourceCommit: c0 }))
+    symlinkSync(rel0, join(sb.dir, 'live'))
+    writeFileSync(join(runDir, 'survivor.state'), 'phase=committed\n')
+    writeFileSync(join(runDir, 'survivor.committed'), 'committed_at=2026-12-04T00:00:00Z\n')
+
+    writeFileSync(
+      fakeDeploy,
+      [
+        '#!/usr/bin/env bash',
+        `echo "$*" >> ${q(startsLog)}`,
+        'target=""',
+        'for a in "$@"; do case "$a" in --target-sha=*) target="${a#*=}";; esac; done',
+        `rel=${q(releases)}/rel-$target`,
+        'mkdir -p "$rel"',
+        'jq -cn --arg s "$target" \'{sourceCommit:$s}\' >"$rel/.complete"',
+        `ln -sfn "$rel" ${q(join(sb.dir, 'live'))}`,
+        `printf 'phase=committed\\n' > ${q(join(runDir, 'survivor.state'))}`,
+        `sqlite3 -cmd ".timeout 10000" ${q(db)} "UPDATE train SET status='committed', rel_path='$rel', finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id='$OC_V5_LEASE_TRAIN_ID';"`,
+        'exit 0',
+      ].join('\n'),
+    )
+    chmodSync(fakeDeploy, 0o755)
+    writeFileSync(
+      fakeTask,
+      [
+        '#!/usr/bin/env bash',
+        'case "$1 $2" in',
+        `  "ticket get") cat ${q(ticketComments)} 2>/dev/null || true ;;`,
+        `  "ticket comment") printf '%s\\n---\\n' "$5" >> ${q(ticketComments)}; echo '{"ok":true}' ;;`,
+        '  *) exit 2 ;;',
+        'esac',
+      ].join('\n'),
+    )
+    chmodSync(fakeTask, 0o755)
+    writeFileSync(fakeGh, `#!/usr/bin/env bash\ncat ${q(ghRespFile)}\n`)
+    chmodSync(fakeGh, 0o755)
+
+    const workerEnv: NodeJS.ProcessEnv = {
+      ...sb.env,
+      OC_V5_AUTORECOVER: 'off',
+      OC_V5_LEASE_DB: db,
+      OC_V5_LEASE_LOCK: join(runDir, 'lease-db.lock'),
+      OC_V5_LEASE_WORKER_LOCK: join(runDir, 'worker.lock'),
+      OC_V5_SELFHOST_DEPLOY_LOCK: join(runDir, 'deploy.lock'),
+      OC_V5_LEASE_LIVE_LINK: join(sb.dir, 'live'),
+      OC_V5_LEASE_SURVIVOR_STATE: join(runDir, 'survivor.state'),
+      OC_V5_LEASE_SURVIVOR_COMMITTED: join(runDir, 'survivor.committed'),
+      OC_V5_LEASE_CUTOVER_GRACE_FILE: join(runDir, 'grace'),
+      OC_V5_LEASE_REPO_ROOT: wt,
+      OC_V5_LEASE_BRANCH: 'feat/v5-selfhost',
+      OC_V5_LEASE_LOG_DIR: logs,
+      OC_V5_LEASE_DEPLOY_BIN: fakeDeploy,
+      OC_V5_LEASE_TASK_CLI: fakeTask,
+      OC_V5_LEASE_CALLBACK_URL: callbackUrl,
+      OC_V5_LEASE_CALLBACK_SECRET_FILE: secretFile,
+      OC_V5_GOVERNOR_MODE_FILE: modeFile,
+      OC_V5_TRAIN_DEBOUNCE_SEC: '0',
+      OC_V5_GH_BIN: fakeGh,
+      OC_V5_GH_REPO: 'dream-star-end/openclaude',
+      OC_V5_WORKER_CI_REQUIRED: '1',
+      OC_USER_ID: '3',
+      INVOCATION_ID: '',
+    }
+
+    const execAsync = (cmd: string, args: string[], env: NodeJS.ProcessEnv) =>
+      new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+        let stdout = ''
+        let stderr = ''
+        child.stdout.setEncoding('utf8')
+        child.stderr.setEncoding('utf8')
+        child.stdout.on('data', (d) => { stdout += d })
+        child.stderr.on('data', (d) => { stderr += d })
+        child.on('error', reject)
+        child.on('close', (status) => resolve({ status, stdout, stderr }))
+      })
+
+    // Register two full-lane rides: one ticket-only, one session-backed
+    let r = await execAsync(
+      'bash',
+      [LEASE_CLI, 'register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--lane', 'full', '--sha', c1, '--ticket', 'OCV5-1029', '--owner', 'agent-ticket', '--callback', 'none'],
+      workerEnv,
+    )
+    assert.equal(r.status, 0, r.stderr)
+    r = await execAsync(
+      'bash',
+      [LEASE_CLI, 'register', '--resource', 'deploy:selfhost', '--mode', 'ride', '--lane', 'full', '--sha', c1, '--ticket', 'OCV5-1029', '--owner', 'agent-session', '--callback', 'auto'],
+      { ...workerEnv, OC_SESSION_KEY: 'agent:main:webchat:dm:cigate' },
+    )
+    assert.equal(r.status, 0, r.stderr)
+
+    const sqlVal = (qStr: string) =>
+      execFileSync('sqlite3', ['-noheader', db, qStr], { encoding: 'utf8' }).trim()
+    const ticketLeaseId = sqlVal("SELECT id FROM lease WHERE owner='agent-ticket';")
+    const sessionLeaseId = sqlVal("SELECT id FROM lease WHERE owner='agent-session';")
+    assert.ok(ticketLeaseId && sessionLeaseId)
+
+    const tick = (nowEpoch: number) =>
+      runBashAsync(
+        `source ${q(LEASE_WORKER)}; lease_deploy_process_running() { return 1; }; main`,
+        { ...workerEnv, OC_V5_NOW_EPOCH: String(nowEpoch) },
+      )
+    const setRuns = (runs: Array<Record<string, unknown>>) => {
+      writeFileSync(ghRespFile, JSON.stringify({ workflow_runs: runs }))
+    }
+
+    // 1. First tick with failed CI on c1 -> 1 outbox row per registered ride, delivered in SAME tick, rides stay registered
+    setRuns([
+      { id: 1, name: 'V5 selfhost gates', path: '.github/workflows/v5-selfhost-gates.yml', head_sha: c1, event: 'push', status: 'completed', conclusion: 'failure', created_at: '2026-12-04T10:00:00Z' },
+      { id: 2, name: 'V5 selfhost release gates', path: '.github/workflows/v5-selfhost-release-gates.yml', head_sha: c1, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:00:00Z' },
+      { id: 3, name: 'V5 selfhost commercial', path: '.github/workflows/v5-selfhost-commercial.yml', head_sha: c1, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:00:00Z' },
+    ])
+    const baseEpoch = Math.floor(Date.now() / 1000)
+    r = await tick(baseEpoch)
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stdout, /必需 CI 终态失败/)
+    assert.equal(sqlVal('SELECT COUNT(*) FROM train;'), '0')
+    assert.equal(sqlVal("SELECT COUNT(*) FROM lease WHERE status='registered';"), '2')
+    assert.equal(sqlVal('SELECT COUNT(*) FROM outbox;'), '2')
+    assert.equal(sqlVal(`SELECT kind||':'||status FROM outbox WHERE id='lease:${ticketLeaseId}:ci-failed:${c1}';`), 'alert:delivered')
+    assert.equal(sqlVal(`SELECT kind||':'||status FROM outbox WHERE id='lease:${sessionLeaseId}:ci-failed:${c1}';`), 'alert:delivered')
+    const c1Body = sqlVal(`SELECT body FROM outbox WHERE id='lease:${ticketLeaseId}:ci-failed:${c1}';`)
+    assert.match(c1Body, new RegExp(c1.slice(0, 12)))
+    assert.match(c1Body, /必需 CI 终态失败/)
+    assert.match(c1Body, /V5 selfhost gates=completed\/failure\(push\)/)
+    assert.match(c1Body, /列车已暂缓发车/)
+    assert.match(c1Body, /registered/)
+    assert.equal(sessionRequests.length, 1)
+    assert.match(String(sessionRequests[0]?.body.clientMessageId ?? ''), /^lsc-[0-9a-f]{24}$/)
+    assert.match(readFileSync(ticketComments, 'utf8'), new RegExp(c1.slice(0, 12)))
+
+    // 2. Second & next-hour tick on SAME failed tip c1 -> strict lease_id+tip dedupe, ZERO new outbox or deliveries
+    r = await tick(baseEpoch + 60)
+    assert.equal(r.status, 0, r.stderr)
+    r = await tick(baseEpoch + 3700)
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(sqlVal('SELECT COUNT(*) FROM outbox;'), '2', 'same failed tip must NEVER spam across ticks or hours')
+    assert.equal(sessionRequests.length, 1, 'session callback must not fire twice for same failed tip')
+    assert.equal((readFileSync(ticketComments, 'utf8').match(/lease-outbox/g) ?? []).length, 1)
+
+    // 3. New failed tip c2 pushed -> new outbox row per ride for c2, delivered in same tick; repeat tick deduplicates
+    const c2 = mk(pushWt, 'c2-also-failing')
+    g(pushWt, 'push', '-q', 'origin', 'feat/v5-selfhost')
+    setRuns([
+      { id: 11, name: 'V5 selfhost gates', path: '.github/workflows/v5-selfhost-gates.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:05:00Z' },
+      { id: 12, name: 'V5 selfhost release gates', path: '.github/workflows/v5-selfhost-release-gates.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'timed_out', created_at: '2026-12-04T10:05:00Z' },
+      { id: 13, name: 'V5 selfhost commercial', path: '.github/workflows/v5-selfhost-commercial.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:05:00Z' },
+    ])
+    r = await tick(baseEpoch + 3760)
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(sqlVal('SELECT COUNT(*) FROM train;'), '0')
+    assert.equal(sqlVal("SELECT COUNT(*) FROM lease WHERE status='registered';"), '2')
+    assert.equal(sqlVal('SELECT COUNT(*) FROM outbox;'), '4', 'new failed tip must emit 1 new outbox per registered ride')
+    assert.equal(sqlVal(`SELECT kind||':'||status FROM outbox WHERE id='lease:${ticketLeaseId}:ci-failed:${c2}';`), 'alert:delivered')
+    assert.equal(sqlVal(`SELECT kind||':'||status FROM outbox WHERE id='lease:${sessionLeaseId}:ci-failed:${c2}';`), 'alert:delivered')
+    const c2Body = sqlVal(`SELECT body FROM outbox WHERE id='lease:${ticketLeaseId}:ci-failed:${c2}';`)
+    assert.match(c2Body, new RegExp(c2.slice(0, 12)))
+    assert.match(c2Body, /V5 selfhost release gates=completed\/timed_out\(push\)/)
+    assert.equal(sessionRequests.length, 2)
+    assert.equal((readFileSync(ticketComments, 'utf8').match(/lease-outbox/g) ?? []).length, 2)
+
+    // Repeat tick on c2 -> still 4
+    r = await tick(baseEpoch + 3800)
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(sqlVal('SELECT COUNT(*) FROM outbox;'), '4')
+
+    // 4. c2 turns green -> dispatches train and settles BOTH existing registered rides to satisfied
+    setRuns([
+      { id: 21, name: 'V5 selfhost gates', path: '.github/workflows/v5-selfhost-gates.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:10:00Z' },
+      { id: 22, name: 'V5 selfhost release gates', path: '.github/workflows/v5-selfhost-release-gates.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:10:00Z' },
+      { id: 23, name: 'V5 selfhost commercial', path: '.github/workflows/v5-selfhost-commercial.yml', head_sha: c2, event: 'push', status: 'completed', conclusion: 'success', created_at: '2026-12-04T10:10:00Z' },
+    ])
+    r = await tick(baseEpoch + 3830)
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(sqlVal('SELECT COUNT(*) FROM train;'), '1')
+    for (let i = 0; i < 200; i++) {
+      if (sqlVal('SELECT status FROM train;') === 'committed') break
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    assert.equal(sqlVal('SELECT status FROM train;'), 'committed')
+    r = await tick(baseEpoch + 3860)
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(sqlVal("SELECT COUNT(*) FROM lease WHERE status='satisfied';"), '2')
   })
 })
 
@@ -1458,7 +1727,7 @@ print(d)
         `original train MUST end in failed (NEVER committed!) for ${policyMode ? 'policy' : 'legacy'}`,
       )
       assert.equal(sc.sql(`SELECT status FROM lease WHERE id='${sc.rideId}';`), 'registered')
-      assert.match(readFileSync(sc.breakerLog, 'utf8'), new RegExp(`trip-breaker --train ${sc.trainId}`))
+      assert.match(readFileSync(sc.breakerLog, 'utf8'), new RegExp(`record-rollback --train ${sc.trainId}`))
     }
 
     // ── Case 4a: Retention FAIL + Rollback FAILS (rc!=0) -> recovery_required & forward dispatch paused! ──
@@ -1773,6 +2042,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           `OC_V5_GH_BIN=${q(ghStub)}`,
           'OC_V5_GH_REPO=dream-star-end/openclaude',
           `OC_V5_RETENTION_RUNNER=${q(retentionStub)}`,
+          'OC_V5_DISABLE_AGENT_AUTO_AUDIT=1',
           extra,
           `v5_selfhost_enforce_forward_cutover_guards ${q(sha)} ${q(baseSha)} ${q(branch)}`,
         ].join('\n'),
@@ -1826,15 +2096,28 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
     assert.notEqual(r.status, 0)
     assert.match(r.stderr, /emergency_stop/)
 
-    // 6. debt_first blocks feat(...) and allows bug(...)
+    // 6. OCV5-955: Personal selfhost edition lifts debt_first freeze by default (only enforces when OC_V5_ENFORCE_DEBT_FIRST=1);
+    //    cost-breaker.json tripped=true MUST still block forward cutover!
     writeFileSync(modeFile, JSON.stringify({ mode: 'debt_first', reason: 'rework high' }))
     setAllGreen(featSha, 'push')
     r = runGuards(featSha)
+    assert.equal(r.status, 0, `default personal mode lifts debt_first freeze: ${r.stderr}`)
+    assert.match(r.stdout, /已解除 debt_first 冻结硬阻断/)
+    r = runGuards(featSha, 'OC_V5_ENFORCE_DEBT_FIRST=1')
     assert.notEqual(r.status, 0)
     assert.match(r.stderr, /debt_first/)
     setAllGreen(cleanSha, 'push')
-    r = runGuards(cleanSha)
+    r = runGuards(cleanSha, 'OC_V5_ENFORCE_DEBT_FIRST=1')
     assert.equal(r.status, 0, r.stderr)
+
+    // 6b. Cost breaker tripped=true blocks forward cutover until unlocked!
+    const costFile = join(ctrl, 'cost-breaker.json')
+    writeFileSync(modeFile, JSON.stringify({ mode: 'autonomous', reason: 'ok' }))
+    writeFileSync(costFile, JSON.stringify({ schemaVersion: 1, tripped: true, dailyUsd: 350, limitUsd: 300 }))
+    r = runGuards(cleanSha)
+    assert.notEqual(r.status, 0, 'tripped cost-breaker.json MUST block forward cutover')
+    assert.match(r.stderr, /\[cost-breaker\].*已熔断/)
+    rmSync(costFile, { force: true })
 
     // 7. Physical oc-governor check-blast-radius:
     writeFileSync(modeFile, JSON.stringify({ mode: 'autonomous', reason: 'ok' }))
@@ -1843,13 +2126,16 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
     assert.notEqual(r.status, 0, 'commercial branch MUST be hard-locked by oc-governor')
     assert.match(r.stderr, /COMMERCIAL_BRANCH_HARD_LOCK/)
 
-    // 7b: Unvouchered billing core change blocked!
+    // 7b: OCV5-955: Personal edition passes billing core with advisory notice by default;
+    //     OC_GOVERNOR_STRICT_BILLING_LOCK=1 enforces BILLING_CORE_LOCKED unless vouchered!
     setAllGreen(billingSha, 'push')
     r = runGuards(billingSha)
-    assert.notEqual(r.status, 0, 'unvouchered billing core edit MUST be blocked')
+    assert.equal(r.status, 0, `default personal mode passes billing edit with advisory: ${r.stderr}`)
+    r = runGuards(billingSha, 'OC_GOVERNOR_STRICT_BILLING_LOCK=1')
+    assert.notEqual(r.status, 0, 'strict mode unvouchered billing core edit MUST be blocked')
     assert.match(r.stderr, /BILLING_CORE_LOCKED/)
 
-    // 7c: Issue valid root voucher -> billing core change allowed!
+    // 7c: Issue valid root voucher -> billing core change allowed even under strict lock!
     const vRes = spawnSync(
       'bash',
       [
@@ -1866,7 +2152,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
     )
     assert.equal(vRes.status, 0, vRes.stderr)
     const voucherId = JSON.parse(vRes.stdout).id
-    r = runGuards(billingSha, `OC_V5_BLAST_VOUCHER=${q(voucherId)}`)
+    r = runGuards(billingSha, `OC_GOVERNOR_STRICT_BILLING_LOCK=1\nOC_V5_BLAST_VOUCHER=${q(voucherId)}`)
     assert.equal(r.status, 0, `vouchered billing edit should pass: ${r.stderr}`)
 
     // 7d: Unvouchered destructive DDL blocked!
@@ -1936,6 +2222,8 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           `OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
           `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
           `OC_GOVERNOR_STEWARD_VERIFIER=${q(join(REPO_ROOT, 'scripts/lib/archStewardReceipt.ts'))}`,
+          'OC_GOVERNOR_STRICT_BILLING_LOCK=1',
+          'OC_V5_DISABLE_AGENT_AUTO_AUDIT=1',
           extraEnv,
           branch !== undefined
             ? `v5_selfhost_check_blast_radius ${q(sha)} ${q(baseSha)} ${q(branch)}`
@@ -2035,6 +2323,8 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
         `OC_GOVERNOR_ROOT=${q(lockedGovRoot)}`,
         `OC_V5_GOVERNOR_CONTROL_DIR=${q(lockedCtrl)}`,
         `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
+        'OC_GOVERNOR_STRICT_BILLING_LOCK=1',
+        'OC_V5_DISABLE_AGENT_AUTO_AUDIT=1',
         `v5_selfhost_check_blast_radius ${q(coreSha)} ${q(baseSha)} feat/v5-selfhost`,
       ].join('\n'),
       f.env,
@@ -2091,6 +2381,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           `OC_V5_GH_BIN=${q(ghStub)}`,
           'OC_V5_GH_REPO=dream-star-end/openclaude',
           `OC_V5_RETENTION_RUNNER=${q(retentionStub)}`,
+          'OC_V5_DISABLE_AGENT_AUTO_AUDIT=1',
           extra,
           `v5_selfhost_enforce_forward_cutover_guards ${q(sha)} ${q(baseSha)} feat/v5-selfhost`,
         ].join('\n'),
@@ -2121,6 +2412,8 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
           `OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
           `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
           'OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER=1',
+          'OC_GOVERNOR_STRICT_BILLING_LOCK=1',
+          'OC_V5_DISABLE_AGENT_AUTO_AUDIT=1',
           extra,
           `v5_selfhost_check_blast_radius ${q(sha)} ${q(baseSha)} feat/v5-selfhost`,
         ].join('\n'),
@@ -2175,7 +2468,148 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
     assert.match(ddlApprovalDoc.whyNeedYou, /用户体验/)
   })
 
-  test('removes OC_V5_SKIP_TRAILER_GATE=1 env escape hatch while allowing exact-SHA host break-glass file', (t) => {
+  test('OCV5-1014 E2E train guards: db/rollbacks passes cleanly; blast-radius & cost-breaker auto-audit approve->pass and reject/error->fail-closed rejected (zero pending)', (t) => {
+    const f = makeTempGitRepo(t)
+    const govRoot = join(f.dir, 'governor')
+    const ctrl = join(govRoot, 'control')
+    const pendingDir = join(ctrl, 'pending-approvals')
+    mkdirSync(ctrl, { recursive: true })
+
+    mkdirSync(join(f.repo, 'packages/commercial/src/db/rollbacks'), { recursive: true })
+    mkdirSync(join(f.repo, 'packages/commercial/src/db/migrations'), { recursive: true })
+    writeFileSync(join(f.repo, 'README.md'), 'init\n')
+    f.git('add', '.')
+    f.git('commit', '-qm', 'chore(v5): base')
+    const baseSha = f.git('rev-parse', 'HEAD')
+
+    // 1. db/rollbacks/*.sql containing DROP TABLE MUST NOT trigger DESTRUCTIVE_DDL_LOCKED or invoke auditor!
+    writeFileSync(
+      join(f.repo, 'packages/commercial/src/db/rollbacks/0359_rollback.sql'),
+      'DROP TABLE IF EXISTS temporary_feature_rows;\n',
+    )
+    f.git('add', '.')
+    f.git('commit', '-qm', 'chore(v5): add manual rollback sql script')
+    const rollbackSqlSha = f.git('rev-parse', 'HEAD')
+
+    const spyMarker = join(f.dir, 'AUDITOR_INVOKED.flag')
+    const spyFailCmd = `touch ${q(spyMarker)}; exit 1`
+    const runBlastAuto = (sha: string, extraEnv: Record<string, string> = {}, branch = 'feat/v5-selfhost') =>
+      runBash(
+        [
+          `source ${q(TRAIN_GUARDS_LIB)}`,
+          `REPO_ROOT=${q(f.repo)}`,
+          `OC_GOVERNOR_ROOT=${q(govRoot)}`,
+          `OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
+          `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
+          'OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER=1',
+          `v5_selfhost_check_blast_radius ${q(sha)} ${q(baseSha)} ${q(branch)}`,
+        ].join('\n'),
+        { ...f.env, OC_GOVERNOR_AUDIT_MODEL: 'gpt-6.2-astra', ...extraEnv },
+      )
+
+    const rbPass = runBlastAuto(rollbackSqlSha, { OC_GOVERNOR_AUDIT_CMD: spyFailCmd })
+    assert.equal(rbPass.status, 0, `db/rollbacks/*.sql must pass without invoking auditor: ${rbPass.stderr}`)
+    assert.equal(existsSync(spyMarker), false, 'db/rollbacks/*.sql must NOT invoke audit agent')
+
+    // 2. Destructive migration -> auto-audit approves -> mints voucher -> re-checks and returns exit 0!
+    f.git('checkout', '-q', baseSha)
+    mkdirSync(join(f.repo, 'packages/commercial/src/db/migrations'), { recursive: true })
+    writeFileSync(
+      join(f.repo, 'packages/commercial/src/db/migrations/0361_drop_unused.sql'),
+      'ALTER TABLE legacy_cache DROP COLUMN dead_col;\n',
+    )
+    f.git('add', '.')
+    f.git('commit', '-qm', 'fix(v5): drop dead_col after contract window')
+    const ddlApproveSha = f.git('rev-parse', 'HEAD')
+
+    const approveCmd = `cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"仅清理废弃缓存列，风险极低，自动批准放行","reason":"已核对 diff 与表结构","riskLevel":"low"}'`
+    const blastApprove = runBlastAuto(ddlApproveSha, { OC_GOVERNOR_AUDIT_CMD: approveCmd })
+    assert.equal(blastApprove.status, 0, `auto-audit approve MUST re-check & pass: ${blastApprove.stderr}`)
+    assert.match(blastApprove.stdout, /独立审计 Agent 自动批准并复验通过/)
+    const approvedId = `gov-ddl-${ddlApproveSha.slice(0, 12)}`
+    const approvedDoc = JSON.parse(readFileSync(join(pendingDir, `${approvedId}.json`), 'utf8'))
+    assert.equal(approvedDoc.status, 'approved')
+    assert.equal(approvedDoc.decision.decidedByKind, 'agent_auditor')
+    assert.match(approvedDoc.decision.issuedArtifactId, /^bv-[0-9a-f]{16}$/)
+
+    // 3. Destructive migration -> auto-audit rejects -> fail-closed exit 1 AND persisted as status=rejected (zero pending!)
+    f.git('checkout', '-q', baseSha)
+    mkdirSync(join(f.repo, 'packages/commercial/src/db/migrations'), { recursive: true })
+    writeFileSync(
+      join(f.repo, 'packages/commercial/src/db/migrations/0362_drop_users.sql'),
+      'DROP TABLE users;\n',
+    )
+    f.git('add', '.')
+    f.git('commit', '-qm', 'fix(v5): dangerous drop users table')
+    const ddlRejectSha = f.git('rev-parse', 'HEAD')
+
+    const rejectCmd = `cat >/dev/null; printf '%s\\n' '{"verdict":"reject","summary":"试图删除核心用户表 users，已强制驳回","reason":"存在不可逆用户数据丢失风险","riskLevel":"high"}'`
+    const blastReject = runBlastAuto(ddlRejectSha, { OC_GOVERNOR_AUDIT_CMD: rejectCmd })
+    assert.notEqual(blastReject.status, 0, 'auto-audit reject MUST fail closed')
+    assert.match(blastReject.stderr, /DESTRUCTIVE_DDL_LOCKED/)
+    assert.match(blastReject.stderr, /gpt-6\.2-astra/)
+    assert.match(blastReject.stderr, /核心用户表/)
+    const rejectedId = `gov-ddl-${ddlRejectSha.slice(0, 12)}`
+    const rejectedDoc = JSON.parse(readFileSync(join(pendingDir, `${rejectedId}.json`), 'utf8'))
+    assert.equal(rejectedDoc.status, 'rejected', 'rejected audit MUST NOT stay pending')
+    assert.equal(rejectedDoc.agentAudit.verdict, 'reject')
+
+    // 4. Destructive migration -> auditor crashes -> fail-closed exit 1 AND persisted as status=rejected with verdict=error!
+    f.git('checkout', '-q', baseSha)
+    mkdirSync(join(f.repo, 'packages/commercial/src/db/migrations'), { recursive: true })
+    writeFileSync(
+      join(f.repo, 'packages/commercial/src/db/migrations/0363_drop_other.sql'),
+      'DROP TABLE audit_logs;\n',
+    )
+    f.git('add', '.')
+    f.git('commit', '-qm', 'fix(v5): drop audit logs')
+    const ddlErrorSha = f.git('rev-parse', 'HEAD')
+    const blastErr = runBlastAuto(ddlErrorSha, { OC_GOVERNOR_AUDIT_CMD: 'echo "broken" >&2; exit 2' })
+    assert.notEqual(blastErr.status, 0)
+    const errId = `gov-ddl-${ddlErrorSha.slice(0, 12)}`
+    const errDoc = JSON.parse(readFileSync(join(pendingDir, `${errId}.json`), 'utf8'))
+    assert.equal(errDoc.status, 'rejected')
+    assert.equal(errDoc.agentAudit.verdict, 'error')
+    assert.ok(typeof errDoc.lastError === 'string' && errDoc.lastError.length > 0)
+
+    // 5. v5_selfhost_check_cost_breaker E2E: tripped -> reject blocks (exit 1), approve unlocks (exit 0)!
+    const costFile = join(ctrl, 'cost-breaker.json')
+    writeFileSync(costFile, JSON.stringify({ schemaVersion: 1, tripped: true, dailyUsd: 380, limitUsd: 300 }))
+
+    const runCostBreakerAuto = (extraEnv: Record<string, string>) =>
+      runBash(
+        [
+          `source ${q(TRAIN_GUARDS_LIB)}`,
+          `REPO_ROOT=${q(f.repo)}`,
+          `OC_GOVERNOR_ROOT=${q(govRoot)}`,
+          `OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
+          `OC_V5_GOVERNOR_BIN=${q(OC_GOVERNOR)}`,
+          `OC_V5_COST_BREAKER_FILE=${q(costFile)}`,
+          'OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER=1',
+          'v5_selfhost_check_cost_breaker',
+        ].join('\n'),
+        { ...f.env, OC_GOVERNOR_AUDIT_MODEL: 'gpt-6.2-astra', ...extraEnv },
+      )
+
+    const costRej = runCostBreakerAuto({
+      OC_GOVERNOR_NOW_ISO: '2026-12-03T19:00:00Z',
+      OC_GOVERNOR_AUDIT_CMD: `cat >/dev/null; printf '%s\\n' '{"verdict":"reject","summary":"单日算力超支原因未查明，保持熔断拦截","reason":"需要核实费用峰值来源","riskLevel":"high"}'`,
+    })
+    assert.notEqual(costRej.status, 0, 'cost-breaker reject MUST fail closed')
+    assert.match(costRej.stderr, /\[cost-breaker\].*已熔断/)
+    assert.match(costRej.stderr, /单日算力超支原因未查明/)
+    assert.equal(JSON.parse(readFileSync(costFile, 'utf8')).tripped, true)
+
+    const costOk = runCostBreakerAuto({
+      OC_GOVERNOR_NOW_ISO: '2026-12-03T19:01:00Z',
+      OC_GOVERNOR_AUDIT_CMD: `cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"算力峰值已核实为一次性回归测试，自动解锁恢复发版","reason":"确认预算已恢复可控","riskLevel":"low"}'`,
+    })
+    assert.equal(costOk.status, 0, `cost-breaker approve MUST unlock & pass: ${costOk.stderr}`)
+    assert.match(costOk.stdout, /独立审计 Agent 自动审计通过并已解锁熔断/)
+    assert.equal(JSON.parse(readFileSync(costFile, 'utf8')).tripped, false)
+  })
+
+  test('skips fix-trailer gate in default personal slim mode, and enforces break-glass rules when V5_SELFHOST_FULL_GOVERNANCE_GATES=1', (t) => {
     const sb = makeSandbox(t, 'ocv5-903-trailer-')
     const ctrl = join(sb.dir, 'control')
     mkdirSync(ctrl, { recursive: true })
@@ -2185,13 +2619,28 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
     writeFileSync(fakeGate, '#!/usr/bin/env bash\necho "TRAILER-GATE-FAILED" >&2\nexit 1\n')
     chmodSync(fakeGate, 0o755)
 
+    // Default slim mode skips check-v5-fix-trailers.sh cleanly
     let r = runBash(
       [
         `source ${q(TRAIN_GUARDS_LIB)}`,
         'log() { echo "$*"; }; die() { echo "✗ $*" >&2; exit 1; }',
         `REPO_ROOT=${q(REPO_ROOT)}; FIX_TRAILER_GATE=${q(fakeGate)}; OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
         fnSrc,
-        `OC_V5_SKIP_TRAILER_GATE=1 assert_fix_trailers ${q(sha)}`,
+        `assert_fix_trailers ${q(sha)}`,
+      ].join('\n'),
+      sb.env,
+    )
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stdout, /跳过 check-v5-fix-trailers\.sh/)
+
+    // Opt-in full mode enforces trailer gate and blocks OC_V5_SKIP_TRAILER_GATE=1
+    r = runBash(
+      [
+        `source ${q(TRAIN_GUARDS_LIB)}`,
+        'log() { echo "$*"; }; die() { echo "✗ $*" >&2; exit 1; }',
+        `REPO_ROOT=${q(REPO_ROOT)}; FIX_TRAILER_GATE=${q(fakeGate)}; OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
+        fnSrc,
+        `V5_SELFHOST_FULL_GOVERNANCE_GATES=1 OC_V5_SKIP_TRAILER_GATE=1 assert_fix_trailers ${q(sha)}`,
       ].join('\n'),
       sb.env,
     )
@@ -2205,7 +2654,7 @@ describe('B7. Shared forward cutover guard boundary, physical blast-radius & tru
         'log() { echo "$*"; }; die() { echo "✗ $*" >&2; exit 1; }',
         `REPO_ROOT=${q(REPO_ROOT)}; FIX_TRAILER_GATE=${q(fakeGate)}; OC_V5_GOVERNOR_CONTROL_DIR=${q(ctrl)}`,
         fnSrc,
-        `assert_fix_trailers ${q(sha)}`,
+        `V5_SELFHOST_FULL_GOVERNANCE_GATES=1 assert_fix_trailers ${q(sha)}`,
       ].join('\n'),
       sb.env,
     )
@@ -2440,6 +2889,8 @@ describe('Static wiring & syntax integrity across all modified scripts', () => {
       'scripts/lib/v5-lease-train-debounce.sh',
       'scripts/v5-selfhost-cutover-survivor.sh',
       'scripts/check-biome-changed.sh',
+      'scripts/harness-gate/oc-governor.sh',
+      'scripts/harness-gate/agent-audit-approval.sh',
     ]) {
       const r = spawnSync('bash', ['-n', join(REPO_ROOT, rel)], { encoding: 'utf8' })
       assert.equal(r.status, 0, `bash -n failed for ${rel}: ${r.stderr}`)
@@ -2472,5 +2923,139 @@ describe('Static wiring & syntax integrity across all modified scripts', () => {
     const masterSrc = readFileSync(MASTER_LIB, 'utf8')
     assert.match(masterSrc, /master_referee_prepare_exec_root "\$staging" scripts\/check-architecture\.ts "\$full_sha"/)
     assert.match(masterSrc, /env -u NODE_OPTIONS -u NODE_PATH -u TSX_TSCONFIG_PATH npx --no-install tsx scripts\/check-architecture\.ts/)
+  })
+
+  test('OCV5-994: worker_sha_ci_status and v5_selfhost_verify_ci_green fall back to unfiltered runs?per_page=100 when head_sha= lags', (t) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'v5-ci-headsha-fb-'))
+    t.after(() => rmSync(tmp, { recursive: true, force: true }))
+    const targetSha = 'a'.repeat(40)
+    const otherSha = 'b'.repeat(40)
+    const fakeGh = join(tmp, 'gh')
+    const callsLog = join(tmp, 'gh-calls.log')
+
+    writeFileSync(
+      fakeGh,
+      `#!/usr/bin/env bash
+echo "$*" >> ${q(callsLog)}
+if [[ "$*" == *"head_sha="* ]]; then
+  echo '{"total_count":0,"workflow_runs":[]}'
+  exit 0
+fi
+if [[ "$*" == *"/actions/runs?per_page=100"* ]]; then
+  cat <<'JSON'
+{"total_count":4,"workflow_runs":[
+  {"id":90,"name":"V5 selfhost gates","path":".github/workflows/v5-selfhost-gates.yml","head_sha":"${otherSha}","event":"push","status":"completed","conclusion":"failure","created_at":"2026-12-02T17:16:00Z"},
+  {"id":91,"name":"V5 selfhost gates","path":".github/workflows/v5-selfhost-gates.yml","head_sha":"${targetSha}","event":"push","status":"completed","conclusion":"success","created_at":"2026-12-02T17:15:31Z"},
+  {"id":92,"name":"V5 selfhost release gates","path":".github/workflows/v5-selfhost-release-gates.yml","head_sha":"${targetSha}","event":"push","status":"completed","conclusion":"success","created_at":"2026-12-02T17:15:31Z"},
+  {"id":93,"name":"V5 selfhost commercial","path":".github/workflows/v5-selfhost-commercial.yml","head_sha":"${targetSha}","event":"push","status":"completed","conclusion":"success","created_at":"2026-12-02T17:15:31Z"}
+]}
+JSON
+  exit 0
+fi
+exit 1
+`,
+      { mode: 0o755 },
+    )
+
+    const rWorker = runBash(
+      [
+        `source ${q(DEBOUNCE_LIB)}`,
+        '_worker_detect_gh_repo() { echo "owner/repo"; }',
+        '_worker_oldest_pending_ride_age_sec() { echo 10; }',
+        `OC_V5_GH_BIN=${q(fakeGh)} worker_sha_ci_status ${q(targetSha)}`,
+      ].join('\n'),
+    )
+    assert.equal(rWorker.status, 0, rWorker.stderr)
+    assert.match(rWorker.stdout, /^success\t/)
+
+    const rGuard = runBash(
+      [
+        `source ${q(TRAIN_GUARDS_LIB)}`,
+        '_v5_selfhost_detect_gh_repo() { echo "owner/repo"; }',
+        `OC_V5_GH_BIN=${q(fakeGh)} v5_selfhost_verify_ci_green ${q(targetSha)}`,
+      ].join('\n'),
+    )
+    assert.equal(rGuard.status, 0, rGuard.stderr + rGuard.stdout)
+
+    const calls = readFileSync(callsLog, 'utf8').trim().split('\n')
+    assert.equal(calls.length, 4, `expected 2 primary + 2 fallback gh calls, got: ${calls.join(' | ')}`)
+    assert.ok(calls.some((c) => c.includes(`head_sha=${targetSha}`)))
+    assert.ok(calls.some((c) => c.includes('/actions/runs?per_page=100')))
+  })
+
+  test('OCV5-994: partial head_sha= index (missing some required workflows) falls back and merges both responses', (t) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'v5-ci-headsha-partial-'))
+    t.after(() => rmSync(tmp, { recursive: true, force: true }))
+    const targetSha = 'c'.repeat(40)
+    const otherSha = 'd'.repeat(40)
+    const fakeGh = join(tmp, 'gh')
+    const callsLog = join(tmp, 'gh-calls.log')
+
+    // Primary head_sha= query only returns 1 of 3 required workflows (V5 selfhost release gates);
+    // unfiltered runs?per_page=100 has the missing 2 required workflows (and NOT the first one,
+    // proving primary + fallback union preserves runs from both).
+    writeFileSync(
+      fakeGh,
+      `#!/usr/bin/env bash
+echo "$*" >> ${q(callsLog)}
+if [[ "$*" == *"head_sha="* ]]; then
+  cat <<'JSON'
+{"total_count":1,"workflow_runs":[
+  {"id":102,"name":"V5 selfhost release gates","path":".github/workflows/v5-selfhost-release-gates.yml","head_sha":"${targetSha}","event":"push","status":"completed","conclusion":"success","created_at":"2026-12-02T18:38:19Z"}
+]}
+JSON
+  exit 0
+fi
+if [[ "$*" == *"/actions/runs?per_page=100"* ]]; then
+  cat <<'JSON'
+{"total_count":3,"workflow_runs":[
+  {"id":100,"name":"V5 selfhost gates","path":".github/workflows/v5-selfhost-gates.yml","head_sha":"${otherSha}","event":"push","status":"completed","conclusion":"failure","created_at":"2026-12-02T18:40:00Z"},
+  {"id":101,"name":"V5 selfhost gates","path":".github/workflows/v5-selfhost-gates.yml","head_sha":"${targetSha}","event":"push","status":"completed","conclusion":"success","created_at":"2026-12-02T18:38:19Z"},
+  {"id":103,"name":"V5 selfhost commercial","path":".github/workflows/v5-selfhost-commercial.yml","head_sha":"${targetSha}","event":"push","status":"completed","conclusion":"success","created_at":"2026-12-02T18:38:19Z"}
+]}
+JSON
+  exit 0
+fi
+exit 1
+`,
+      { mode: 0o755 },
+    )
+
+    const rWorker = runBash(
+      [
+        `source ${q(DEBOUNCE_LIB)}`,
+        '_worker_detect_gh_repo() { echo "owner/repo"; }',
+        '_worker_oldest_pending_ride_age_sec() { echo 10; }',
+        `OC_V5_GH_BIN=${q(fakeGh)} worker_sha_ci_status ${q(targetSha)}`,
+      ].join('\n'),
+    )
+    assert.equal(rWorker.status, 0, rWorker.stderr)
+    assert.match(rWorker.stdout, /^success\t/)
+
+    const rGuard = runBash(
+      [
+        `source ${q(TRAIN_GUARDS_LIB)}`,
+        '_v5_selfhost_detect_gh_repo() { echo "owner/repo"; }',
+        `OC_V5_GH_BIN=${q(fakeGh)} v5_selfhost_verify_ci_green ${q(targetSha)}`,
+      ].join('\n'),
+    )
+    assert.equal(rGuard.status, 0, rGuard.stderr + rGuard.stdout)
+
+    // Regression: deploy-v5-selfhost.sh wraps v5_selfhost_verify_ci_green via `declare -f` + `eval`
+    // in v5_selfhost_wrap_ci_green_for_fast_lane. Verify partial head_sha= fallback survives wrapping.
+    const lanePolicyLib = join(REPO_ROOT, 'scripts/lib/v5-selfhost-lane-policy.sh')
+    const rWrapped = runBash(
+      [
+        `source ${q(TRAIN_GUARDS_LIB)}`,
+        `source ${q(lanePolicyLib)}`,
+        'v5_selfhost_wrap_ci_green_for_fast_lane',
+        '_v5_selfhost_detect_gh_repo() { echo "owner/repo"; }',
+        `SELFHOST_EFFECTIVE_LANE=full OC_V5_GH_BIN=${q(fakeGh)} v5_selfhost_verify_ci_green ${q(targetSha)}`,
+      ].join('\n'),
+    )
+    assert.equal(rWrapped.status, 0, rWrapped.stderr + rWrapped.stdout)
+
+    const calls = readFileSync(callsLog, 'utf8').trim().split('\n')
+    assert.equal(calls.length, 6, `expected 3 primary + 3 fallback gh calls, got: ${calls.join(' | ')}`)
   })
 })

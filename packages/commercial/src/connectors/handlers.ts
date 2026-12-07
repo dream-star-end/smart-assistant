@@ -24,6 +24,7 @@ import { isPluginAvailable } from '../plugins/catalogPolicy.js'
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
+import { isRecord, readBoundedJson } from '@openclaude/kernel'
 import { AeadError } from '../crypto/aead.js'
 import { getPool } from '../db/index.js'
 import { revokeGithubLinkAndClearSessions } from '../github/tokenStore.js'
@@ -73,6 +74,11 @@ import {
 } from './registry.js'
 import { buildWriteDetail } from './service.js'
 import { loadVerifiedContractWithMeta } from './spec/review.js'
+import {
+  OpenApiImportError,
+  fetchOpenApiSpecFromUrl,
+  importOpenApiToBlueprint,
+} from './spec/openapiImporter.js'
 import { ConnectorSpecError } from './spec/types.js'
 import {
   type ConnectionRow,
@@ -87,6 +93,7 @@ import {
 } from './store.js'
 
 const MAX_BODY_BYTES = 64 * 1024
+const MAX_OPENAPI_PREVIEW_BODY_BYTES = 512 * 1024
 
 // ─── wire 翻译 ───────────────────────────────────────────────────────────
 
@@ -148,24 +155,23 @@ function toHttpError(err: unknown, context: 'bind' | 'oauth' | 'generic'): HttpE
 
 // ─── 公共 helpers ────────────────────────────────────────────────────────
 
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    total += chunk.length
-    if (total > MAX_BODY_BYTES) throw new HttpError(413, 'BODY_TOO_LARGE', 'body too large')
-    chunks.push(chunk)
-  }
-  if (total === 0) return {}
+async function readJsonBody(
+  req: IncomingMessage,
+  maxBytes: number = MAX_BODY_BYTES,
+): Promise<Record<string, unknown>> {
+  let parsed: unknown
   try {
-    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('not object')
+    parsed = await readBoundedJson(req, maxBytes, { emptyValue: {} })
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
+      throw new HttpError(413, 'BODY_TOO_LARGE', 'body too large')
     }
-    return parsed as Record<string, unknown>
-  } catch {
     throw new HttpError(400, 'BAD_REQUEST', 'body must be a JSON object')
   }
+  if (!isRecord(parsed)) {
+    throw new HttpError(400, 'BAD_REQUEST', 'body must be a JSON object')
+  }
+  return parsed
 }
 
 function sendRedirect(res: ServerResponse, location: string): void {
@@ -176,8 +182,9 @@ function sendRedirect(res: ServerResponse, location: string): void {
   res.end(`Redirecting to ${location}\n`)
 }
 
-function connectorErrorRedirect(code: string): string {
-  return `/?connector_error=${encodeURIComponent(code)}`
+function connectorErrorRedirect(code: string, slug?: string): string {
+  const base = `/?connector_error=${encodeURIComponent(code)}`
+  return slug ? `${base}&connector_slug=${encodeURIComponent(slug)}` : base
 }
 
 function connectionWire(row: ConnectionRow): Record<string, unknown> {
@@ -234,6 +241,13 @@ export async function dispatchConnectorsRoute(
   // 声明式连接器子路由(/api/connectors/declarative/*):catalog/bind/connections/unbind。
   if (segs[0] === 'declarative') {
     await dispatchDeclarativeConnectors(req, res, deps, segs.slice(1), method)
+    return
+  }
+
+  // POST /api/connectors/openapi/preview — OpenAPI 3.x / Swagger -> plugin-blueprint-v1 预览
+  if (segs[0] === 'openapi' && segs[1] === 'preview' && segs.length === 2) {
+    if (method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'POST only')
+    await handleOpenApiPreview(req, res, deps)
     return
   }
 
@@ -563,10 +577,16 @@ async function handleOauthCallback(
     return
   }
 
-  // 用户在授权页点了拒绝(?error=...):pending 已消费(一次性),回错误 toast
+  // 用户在授权页点了拒绝(?error=access_denied)或取消授权:pending 已消费(一次性),
+  // 区分用户主动取消(OAUTH_CANCELLED)与其他换码失败(TOKEN_EXCHANGE_FAILED),并透传 slug 供前端回跳插件详情重试。
   if (providerError || !code) {
-    ctx.log.info('connector_oauth_provider_error', { provider, hasCode: !!code })
-    sendRedirect(res, connectorErrorRedirect('TOKEN_EXCHANGE_FAILED'))
+    const errorCode = providerError === 'access_denied' ? 'OAUTH_CANCELLED' : 'TOKEN_EXCHANGE_FAILED'
+    ctx.log.info('connector_oauth_provider_error', {
+      provider,
+      hasCode: !!code,
+      cancelled: providerError === 'access_denied',
+    })
+    sendRedirect(res, connectorErrorRedirect(errorCode, provider))
     return
   }
 
@@ -575,7 +595,7 @@ async function handleOauthCallback(
   if (consumed.draft.connectorVersionId !== undefined) {
     if (consumed.pins === null) {
       ctx.log.warn('connector_declarative_oauth_pins_missing', { provider })
-      sendRedirect(res, connectorErrorRedirect('CONNECTOR_UNAVAILABLE'))
+      sendRedirect(res, connectorErrorRedirect('CONNECTOR_UNAVAILABLE', provider))
       return
     }
     await completeDeclarativeOauth(res, ctx, {
@@ -659,7 +679,7 @@ async function handleOauthCallback(
       provider,
       code: err instanceof ConnectorError ? err.code : 'INTERNAL',
     })
-    sendRedirect(res, connectorErrorRedirect(codeOut))
+    sendRedirect(res, connectorErrorRedirect(codeOut, provider))
   }
 }
 
@@ -804,7 +824,7 @@ async function completeDeclarativeOauth(
       code:
         err instanceof ConnectorError || err instanceof ConnectorSpecError ? err.code : 'INTERNAL',
     })
-    sendRedirect(res, connectorErrorRedirect(codeOut))
+    sendRedirect(res, connectorErrorRedirect(codeOut, provider))
   }
 }
 
@@ -942,4 +962,51 @@ async function handleUnbind(
     upstreamRevoke: existing.provider === 'feishu' ? 'unsupported_no_endpoint' : 'not_applicable',
   })
   sendJson(res, 200, { ok: true })
+}
+
+// ─── POST /api/connectors/openapi/preview (OpenAPI 3.x -> plugin-blueprint-v1) ───
+
+async function handleOpenApiPreview(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: CommercialHttpDeps,
+): Promise<void> {
+  await requireAuth(req, deps.jwtSecret)
+  const body = await readJsonBody(req, MAX_OPENAPI_PREVIEW_BODY_BYTES)
+
+  let specText = typeof body.specText === 'string' ? body.specText : undefined
+  const rawUrl = typeof body.url === 'string' ? body.url.trim() : undefined
+  const rawOverrides =
+    body.overrides && typeof body.overrides === 'object' && !Array.isArray(body.overrides)
+      ? (body.overrides as Record<string, unknown>)
+      : undefined
+
+  try {
+    if (!specText && rawUrl) {
+      specText = await fetchOpenApiSpecFromUrl(rawUrl)
+    }
+    if (!specText && !body.specObject) {
+      throw new OpenApiImportError('BAD_REQUEST', '请提供 OpenAPI specText 或公开 https:// url', 400)
+    }
+    const result = importOpenApiToBlueprint({
+      specText,
+      specObject: body.specObject,
+      overrides: rawOverrides
+        ? {
+            slug: typeof rawOverrides.slug === 'string' ? rawOverrides.slug : undefined,
+            name: typeof rawOverrides.name === 'string' ? rawOverrides.name : undefined,
+            baseUrl: typeof rawOverrides.baseUrl === 'string' ? rawOverrides.baseUrl : undefined,
+            category: typeof rawOverrides.category === 'string' ? rawOverrides.category : undefined,
+            maxActions:
+              typeof rawOverrides.maxActions === 'number' ? rawOverrides.maxActions : undefined,
+          }
+        : undefined,
+    })
+    sendJson(res, 200, result)
+  } catch (err) {
+    if (err instanceof OpenApiImportError) {
+      throw new HttpError(err.httpStatus, err.code, err.message)
+    }
+    throw err
+  }
 }

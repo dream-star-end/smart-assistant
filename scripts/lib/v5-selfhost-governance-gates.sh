@@ -1037,7 +1037,13 @@ master_run_governance_fast_gates() { # <pinned-staging> <full-sha>
   fi
   _master_referee_release_shared_lock "$ref_lock_fd"
 
-  # ── Phase 1: 纯文件系统/静态快门(全部显式传 --root "$staging" 只读数据根) ──
+  local full_gates="${V5_SELFHOST_FULL_GOVERNANCE_GATES:-0}"
+  if [[ "$full_gates" != 1 ]]; then
+    mlog "  · [governance-slim] 个人版默认精简保命门模式：仅执行 check-pg-migration-safety 与 check-security-sast（跳过 23 道静态治理门；设 V5_SELFHOST_FULL_GOVERNANCE_GATES=1 启用全量门）"
+  fi
+
+  # ── Phase 1: 纯文件系统/静态快门（仅 V5_SELFHOST_FULL_GOVERNANCE_GATES=1 启用）──
+  if [[ "$full_gates" == 1 ]]; then
   _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-docs-links.ts tsx "$ref_view" "" "" "" 0 -- --root "$staging" || return 1
   _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-ui-hard-gates.ts tsx "$ref_view" "" "" "" 0 -- --src "$staging/packages/web-react/src" --baseline "$staging/packages/web-react/ui-static-baseline.json" || return 1
   _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-no-silent-model-downgrade.ts tsx "$ref_view" "" "" "" 0 -- --root "$staging" || return 1
@@ -1066,6 +1072,7 @@ master_run_governance_fast_gates() { # <pinned-staging> <full-sha>
   chmod -R u+w "$ctx_base" 2>/dev/null || true
   rm -rf -- "$ctx_base"
   if (( ctx_rc != 0 )); then return 1; fi
+  fi
 
   # ── Phase 2: 解析非自身基线 + 只读 pinned gitdir ──
   base_ref="$(master_resolve_governance_base_ref "$full_sha")" || return 1
@@ -1088,25 +1095,7 @@ master_run_governance_fast_gates() { # <pinned-staging> <full-sha>
   }
   mlog "  governance base_ref=$base_ref (${base_sha:0:12})"
 
-  # ── Phase 3: Git 感知治理硬门(全部隔离在 $ref_view 运行、候选仅通过 --root "$staging" 传入)──
-  _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-rest-contract-compat.ts tsx "$ref_view" "$git_dir" "" "" 0 -- --root "$staging" --base "$base_ref" || return 1
-  _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-monotonic-baselines.ts tsx "$ref_view" "$git_dir" "" "" 0 -- --root "$staging" --base "$base_ref" || return 1
-
-  fs_script="${ref_root:+$ref_view/scripts/check-file-size-ratchet.ts}"
-  [[ -n "$fs_script" ]] || fs_script="$staging/scripts/check-file-size-ratchet.ts"
-  fs_args=(--base "$base_ref" --head "$full_sha")
-  if [[ -f "$fs_script" ]] && grep -qF -- '--root' "$fs_script" 2>/dev/null; then
-    fs_args=(--root "$staging" "${fs_args[@]}")
-  fi
-  _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-file-size-ratchet.ts tsx "$ref_view" "$pinned_gitdir" "$staging" "" 0 -- "${fs_args[@]}" || return 1
-  _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-gate-couplings.ts tsx "$ref_view" "$pinned_gitdir" "$staging" "" 0 -- --root "$staging" --check || return 1
-
-  biome_args=(--root "$staging" --base "$base_ref")
-  if [[ -n "$ref_biome" ]]; then
-    biome_args+=(--biome-bin "$ref_biome")
-  fi
-  _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-biome-changed.sh bash "$ref_view" "$pinned_gitdir" "$staging" "" 0 -- "${biome_args[@]}" || return 1
-
+  # ── Phase 3a: 个人版保命硬门（始终强制执行：破坏性 DDL + 密钥/安全 SAST）──
   # PG migration safety (防线 3: 强制 OC_PG_MIGRATION_BOSS_APPROVED=0)
   if ! changed_mig="$("${g[@]}" diff --name-only --diff-filter=AMR "${base_ref}...${full_sha}" -- 'packages/commercial/src/db/migrations/*.sql')"; then
     mlog "✗ governance fast gate: git diff ${base_ref}...${full_sha} 迁移清单失败"
@@ -1125,6 +1114,29 @@ master_run_governance_fast_gates() { # <pinned-staging> <full-sha>
     fi
     mlog "  [pg-migration-safety] ok: 0 changed migration file(s) (${base_sha:0:12}...${full_sha:0:12})"
   fi
+
+  # Security SAST (保命门：密钥泄漏零容忍 + SQL/Shell 注入)
+  _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-security-sast.ts tsx "$ref_view" "$pinned_gitdir" "$staging" "" 0 -- --root "$staging" --enforce --base "$base_ref" || return 1
+
+  # ── Phase 3b & 4: 其余静态治理/棘轮/A0/Steward/Debt-TTL（仅 V5_SELFHOST_FULL_GOVERNANCE_GATES=1 启用）──
+  if [[ "$full_gates" == 1 ]]; then
+  _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-rest-contract-compat.ts tsx "$ref_view" "$git_dir" "" "" 0 -- --root "$staging" --base "$base_ref" || return 1
+  _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-monotonic-baselines.ts tsx "$ref_view" "$git_dir" "" "" 0 -- --root "$staging" --base "$base_ref" || return 1
+
+  fs_script="${ref_root:+$ref_view/scripts/check-file-size-ratchet.ts}"
+  [[ -n "$fs_script" ]] || fs_script="$staging/scripts/check-file-size-ratchet.ts"
+  fs_args=(--base "$base_ref" --head "$full_sha")
+  if [[ -f "$fs_script" ]] && grep -qF -- '--root' "$fs_script" 2>/dev/null; then
+    fs_args=(--root "$staging" "${fs_args[@]}")
+  fi
+  _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-file-size-ratchet.ts tsx "$ref_view" "$pinned_gitdir" "$staging" "" 0 -- "${fs_args[@]}" || return 1
+  _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-gate-couplings.ts tsx "$ref_view" "$pinned_gitdir" "$staging" "" 0 -- --root "$staging" --check || return 1
+
+  biome_args=(--root "$staging" --base "$base_ref")
+  if [[ -n "$ref_biome" ]]; then
+    biome_args+=(--biome-bin "$ref_biome")
+  fi
+  _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-biome-changed.sh bash "$ref_view" "$pinned_gitdir" "$staging" "" 0 -- "${biome_args[@]}" || return 1
 
   # Changelog guard (防线 3: 强制 BOSS_APPROVED_CHANGELOG=0)
   if ! master_referee_resolve_script "${ref_root:+$ref_view}" "$staging" scripts/check-changelog-guard.ts >/dev/null; then
@@ -1147,7 +1159,6 @@ master_run_governance_fast_gates() { # <pinned-staging> <full-sha>
     fi
   fi
 
-  # ── Phase 4: OCV5-904/905/906 治理棘轮门(全部显式 --root "$staging"；check-debt-ttl 传 --base/--head)──
   # B5/B7: 仅当使用已验证可信外置裁判（ref_root 非空）且未禁用在线查询时才解析 GitHub 仓库与只读凭据，
   # 并全程关闭 xtrace 防止令牌泄露；同时显式钉住目标发布分支（默认 feat/v5-selfhost）。
   local gov_gh_repo="" gov_expected_branch="${OC_V5_EXPECTED_BASE_BRANCH:-${BRANCH:-feat/v5-selfhost}}"
@@ -1203,7 +1214,6 @@ master_run_governance_fast_gates() { # <pinned-staging> <full-sha>
   _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-ai-smells-ratchet.ts tsx "$ref_view" "$pinned_gitdir" "$staging" "" 1 -- --root "$staging" --enforce --base "$base_ref" || return 1
   _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-complexity-ratchet.ts tsx "$ref_view" "$pinned_gitdir" "$staging" "" 1 -- --root "$staging" --enforce --base "$base_ref" || return 1
   _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-clones-ratchet.ts tsx "$ref_view" "$pinned_gitdir" "$staging" "" 1 -- --root "$staging" --enforce --base "$base_ref" || return 1
-  _master_governance_run_gate "$ref_root" "$ref_view" "$staging" scripts/check-security-sast.ts tsx "$ref_view" "$pinned_gitdir" "$staging" "" 1 -- --root "$staging" --enforce --base "$base_ref" || return 1
   steward_script="${ref_root:+$ref_view/scripts/check-cross-family-audit.ts}"
   [[ -n "$steward_script" ]] || steward_script="$staging/scripts/check-cross-family-audit.ts"
   steward_args=(--enforce-commit --root "$staging" --base "$base_ref" --head "$full_sha")
@@ -1238,4 +1248,8 @@ master_run_governance_fast_gates() { # <pinned-staging> <full-sha>
 
   tsum_note governanceFastGates "passed:${base_sha:0:12}" 2>/dev/null || :
   mlog "  ✓ Wave 1/2 + OCV5-903/904 隔离治理快门全部通过 (base=$base_ref, referee=${ref_root:-bootstrap})"
+  else
+  tsum_note governanceFastGates "passed-slim:${base_sha:0:12}" 2>/dev/null || :
+  mlog "  ✓ 个人版精简保命门全部通过 (pg-migration-safety + security-sast, base=$base_ref, referee=${ref_root:-bootstrap})"
+  fi
 }

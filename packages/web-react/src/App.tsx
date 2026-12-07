@@ -1,24 +1,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { ModelSwitchCostRequest } from "@openclaude/protocol/browser";
+import type { ModelSwitchCostRequest, RoundtableHandoffPayload, SwarmSnapshot } from "@openclaude/protocol/browser";
 import { appUpdate } from "./lib/appUpdate";
 import {
   AccountSwitchNotice,
   AgentGate,
   AppDialogs,
   AuthGate,
+  AutomationsWorkspaceView,
   ContainerWebPreview,
   DesktopEnrollPage,
   ErrorBanner,
+  ExpertsWorkspaceView,
   IdentityRecoveryNotice,
   ImageAnnotationEditor,
   InspectorPanel,
   InspectorPanelContent,
   Landing,
+  LibraryWorkspaceView,
+  MemoryWorkspaceView,
   PinnedHudStack,
+  PluginsWorkspaceView,
   ProjectHome,
   QuickAskWindow,
   RepoStatusBanner,
   SitesWorkspaceView,
+  SkillsWorkspaceView,
   SplashFallback,
   StudioApp,
   TaskboardView,
@@ -41,7 +47,7 @@ import {
   AppWorkspaceOverlays,
   renderPreWorkspaceView,
   type AppRouterViews,
-} from "./components/chat/AppViewportRouter";
+} from "./components/AppViewportRouter";
 import { ImageEditActionsContext } from "./components/chat/imageEditActions";
 import {
   DETAIL_PANE_WIDTH,
@@ -49,7 +55,7 @@ import {
   paneRequestForSession,
   readDetailPaneOpen,
   writeDetailPaneOpen,
-} from "./components/chat/inspectorState";
+} from "./lib/chat/inspectorState";
 import { MediaSignProvider } from "./components/chat/media";
 import {
   ArtifactInspectActiveContext,
@@ -77,12 +83,12 @@ import {
   useSessionGoalController,
   useSessionNeedsYou,
 } from "./hooks/useAppSessionEffects";
-import { buildAppDialogsProps } from "./hooks/useAppDialogsProps";
 import { buildAppSidebarProps } from "./hooks/useAppSidebarProps";
 import { useAppWorkspaceState } from "./hooks/useAppWorkspaceState";
 import { useArchiveScrollPagination } from "./hooks/useArchiveScrollPagination";
 import { useAuth } from "./hooks/useAuth";
 import { useBackgroundTurn } from "./hooks/useBackgroundTurn";
+import { useChangelog } from "./hooks/useChangelog";
 import {
   useCentersOverlayState,
   useDetailPaneState,
@@ -123,13 +129,17 @@ import { useSessionModelAndCollab } from "./hooks/useSessionModelAndCollab";
 import { useSidebarWidth } from "./hooks/useSidebarWidth";
 import { useStopShortcut } from "./hooks/useStopShortcut";
 import { useSubscriptionSummary } from "./hooks/useSubscriptionSummary";
-import { usePersistDefaultSwarmMode, useSwarmBoard, useSwarmMode } from "./hooks/useSwarmUi";
+import { useSwarmBoard } from "./hooks/useSwarmUi";
+import { isAntigravityModelForUi } from "./lib/chat/swarmDetect";
+import { registerUiToMarkdownLoader } from "./lib/iuiPlainText";
 import { useSystemActionCardActions } from "./hooks/useSystemActionCardActions";
 import { useTheme } from "./hooks/useTheme";
 import { useUnreadSessions } from "./hooks/useUnreadSessions";
 import { useWorkbenchBridge } from "./hooks/useWorkbenchBridge";
 import { DEFAULT_AGENT, type Agent } from "./lib/agents";
-import { apiErrorMessage } from "./lib/api";
+import type { ExpertTeamPreset } from "./lib/expertCatalog";
+import type { SummonExpertPayload } from "./components/manage/ExpertsWorkspaceView";
+import { api, apiErrorMessage } from "./lib/api";
 import type { RepoBindErrorWire, RepoStatusWire } from "./lib/chat/frames";
 import { imageByteCache } from "./lib/chat/imageBytes";
 import type { ChatMessage } from "./lib/chat/model";
@@ -148,6 +158,10 @@ import { useSiteReferralAndSsoAuth } from "./hooks/useSiteReferralAndSsoAuth";
 import type { ChatProject, Message, ToolCard } from "./lib/types";
 
 export { prefetchLazyCentersOnIdle } from "./appLazyViews";
+
+registerUiToMarkdownLoader(() =>
+  import("./components/iui/toMarkdown").then((m) => (text) => m.uiFencesToMarkdown(text)),
+);
 
 const EMPTY_WS_MESSAGES: ChatMessage[] = [];
 
@@ -188,6 +202,12 @@ const ROUTER_VIEWS: AppRouterViews = {
   TutorialCenter,
   TaskboardView,
   SitesWorkspaceView,
+  LibraryWorkspaceView,
+  ExpertsWorkspaceView,
+  SkillsWorkspaceView,
+  PluginsWorkspaceView,
+  AutomationsWorkspaceView,
+  MemoryWorkspaceView,
   ProjectHome,
   InspectorPanel,
   InspectorPanelContent,
@@ -198,26 +218,43 @@ const ROUTER_VIEWS: AppRouterViews = {
 
 export function App() {
   const {
-    urlRoute, demo, resetToken, desktopEnroll, studio, routingEnabled,
+    urlRoute, demo, resetToken, desktopEnroll, studio, routingEnabled, initialSettingsMemory,
     pendingRouteSession, setPendingRouteSession, boardOpen, setBoardOpen, setBoardOpenState,
     sitesOpen, setSitesOpenState, activeSiteSlug, setActiveSiteSlug, openSites,
+    libraryOpen, setLibraryOpenState, openLibrary,
+    expertsOpen, setExpertsOpenState, openExperts,
+    pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, openPluginsSkills,
+    automationsOpen, setAutomationsOpenState, openAutomations,
+    memoryOpen, setMemoryOpenState,
     projectHome, setProjectHome, pendingRouteProject, setPendingRouteProject, boardView, setBoardView,
     boardTicketId, setBoardTicketId, boardTicketType, setBoardTicketType, view, setView, authMode, setAuthMode,
   } = useAppWorkspaceState();
-  const { theme, setTheme, cycle } = useTheme();
+  const { theme, setTheme, cycle, syncThemeFromServer } = useTheme();
   const [messages, setMessages] = useState<Message[]>([]);
   const [busy, setBusy] = useState(false);
   const [streamText, setStreamText] = useState("");
   const [toolCards] = useState<ToolCard[]>([]);
   const composerPrefs = useLocalComposerPrefs();
   const [agent, setAgent] = useState(DEFAULT_AGENT);
+  const [activeExpertTeam, setActiveExpertTeam] = useState<ExpertTeamPreset | null>(null);
   const [myAgents, setMyAgents] = useState<Agent[]>([DEFAULT_AGENT]);
   const [chatError, setChatError] = useState<ChatError | null>(null);
   const updateBannerVisible = useSyncExternalStore(appUpdate.subscribe, appUpdate.getBannerVisible);
   const isMdViewport = useMdViewport();
   const viewportClass = useViewportClass();
   const isWideViewport = viewportClass === "expanded" || viewportClass === "wide";
-  const overlays = useCentersOverlayState(urlRoute, isMdViewport);
+  const overlays = useCentersOverlayState(urlRoute, isMdViewport, initialSettingsMemory);
+  const openMemory = useCallback(() => {
+    overlays.setSubscribeOpenSignal(0);
+    overlays.setSettingsMobileLanding("detail");
+    overlays.setSettingsSection("memory");
+    overlays.setSettingsOpen(true);
+  }, [
+    overlays.setSubscribeOpenSignal,
+    overlays.setSettingsMobileLanding,
+    overlays.setSettingsSection,
+    overlays.setSettingsOpen,
+  ]);
   const pane = useDetailPaneState({ isWideViewport, readInitialOpen: readDetailPaneOpen, writeOpen: writeDetailPaneOpen, widthConfig: DETAIL_PANE_WIDTH });
   const { liveMediaJobs, liveMediaJob, mediaJobVersion, onMediaJob, clearLiveMediaJobs } = useLiveMediaJobStore();
   const catalog = useModelCatalogState({ demo, activeIdRef: pane.activeIdRef, setMessages });
@@ -249,23 +286,28 @@ export function App() {
       catalog.clearModelCatalog();
       teardownComposerDrafts(user?.id);
       resetComposerAttachmentCache();
-      imageByteCache.clear();
+      imageByteCache.clear({ clearPersistent: true });
       localStore.current.clear();
       sessionsResetRef.current();
       setMessages([]);
       setChatError(null);
+      setActiveExpertTeam(null);
       overlays.resetForClearAuth(routingEnabled, clearLiveMediaJobs);
       setView(siteAuth.clearAuthDestination());
     },
-    onLogout: () => void sockRef.current?.wipePersistence(),
+    onLogout: () => {
+      imageByteCache.clear({ clearPersistent: true });
+      void sockRef.current?.wipePersistence();
+    },
     onSessionExpired: () => { setAuthMode("login"); setView("app"); },
-    onAccountSwitchPending: () => { catalog.clearModelCatalog(); overlays.resetForAccountSwitch(clearLiveMediaJobs); },
+    onAccountSwitchPending: () => { catalog.clearModelCatalog(); setActiveExpertTeam(null); overlays.resetForAccountSwitch(clearLiveMediaJobs); },
     onBootAuthed: () => { imageByteCache.clear(); if (!siteAuth.handleBootAuthed()) setView("app"); },
     onLoginSuccess: () => {
       catalog.clearModelCatalog();
-      imageByteCache.clear();
+      imageByteCache.clear({ clearPersistent: true });
       sessionsResetRef.current();
       setMessages([]);
+      setActiveExpertTeam(null);
       siteAuth.handleLoginSuccess(authRef);
     },
   });
@@ -287,11 +329,21 @@ export function App() {
   }, [authed, demo]);
 
   const publicFlags = usePublicConfigFlags({ demo, authed, tutorialOpen: overlays.tutorialOpen });
-  const disableChatGptProxy = useCallback(() => overlays.setChatGptProxyOpen(false), [overlays.setChatGptProxyOpen]);
+  const changelog = useChangelog({
+    demo,
+    userId: user?.id ?? null,
+    enabled: authed || overlays.changelogOpen,
+  });
+  useEffect(() => {
+    if (overlays.changelogOpen && changelog.latestVersion) {
+      changelog.markSeen(changelog.latestVersion);
+    }
+  }, [overlays.changelogOpen, changelog.latestVersion, changelog.markSeen]);
   const openContainerPreview = useCallback((url: string) => overlays.setContainerPreviewUrl(url), [overlays.setContainerPreviewUrl]);
   const featureProbes = useFeatureCapabilityProbes({
-    demo, userId: user?.id ?? null, signedIn: !!user, auth, authRef, authed, toast,
-    onDisableChatGptProxy: disableChatGptProxy, onOpenContainerPreview: openContainerPreview,
+    demo, userId: user?.id ?? null, signedIn: !!user, auth, authRef, authed,
+    studioAvailableHint: user?.studioAvailable, toast,
+    onOpenContainerPreview: openContainerPreview,
   });
 
   const interrupt = useCallback(() => {
@@ -329,10 +381,17 @@ export function App() {
       writeSessionServiceTier(id, null);
       clearSessionSwarmMode(id);
     },
-    onActiveSessionDeleted: () => { setMessages([]); setChatError(null); },
+    onActiveSessionDeleted: () => { setMessages([]); setChatError(null); setActiveExpertTeam(null); },
     holdAutoSelect: pendingRouteSession !== null,
   });
-  const { sessions, setSessions, activeId, setActiveId, selectSession, newSession } = sessionList;
+  const { sessions, setSessions, activeId, setActiveId, selectSession: selectSessionRaw, newSession } = sessionList;
+  const selectSession = useCallback(
+    (id: string) => {
+      setActiveExpertTeam(null);
+      selectSessionRaw(id);
+    },
+    [selectSessionRaw],
+  );
 
   const draftProjectRef = useRef<string | null>(null);
   const [draftProjectId, setDraftProjectIdState] = useState<string | null>(null);
@@ -340,9 +399,17 @@ export function App() {
     draftProjectRef.current = projectId;
     setDraftProjectIdState(projectId);
   }, []);
-  const handleNew = useCallback(() => { setDraftProject(null); newSession(); }, [newSession, setDraftProject]);
+  const handleNew = useCallback(() => {
+    setDraftProject(null);
+    setActiveExpertTeam(null);
+    newSession();
+  }, [newSession, setDraftProject]);
   const newSessionInProject = useCallback(
-    (projectId: string) => { setDraftProject(projectId); newSession(); },
+    (projectId: string) => {
+      setDraftProject(projectId);
+      setActiveExpertTeam(null);
+      newSession();
+    },
     [newSession, setDraftProject],
   );
 
@@ -352,8 +419,15 @@ export function App() {
     if (!projectsRef.current.some((x) => x.id === projectId)) return;
     setPendingRouteProject(null);
     setBoardOpenState(false);
+    setSitesOpenState(false);
+    setActiveSiteSlug(null);
+    setLibraryOpenState(false);
+    setExpertsOpenState(false);
+    setPluginsSkillsOpenState(false);
+    setAutomationsOpenState(false);
+    setMemoryOpenState(false);
     setProjectHome({ projectId, tab: "overview" });
-  }, [setPendingRouteProject, setBoardOpenState, setProjectHome]);
+  }, [setPendingRouteProject, setBoardOpenState, setSitesOpenState, setActiveSiteSlug, setLibraryOpenState, setExpertsOpenState, setPluginsSkillsOpenState, setAutomationsOpenState, setMemoryOpenState, setProjectHome]);
 
   const chatProjects = useChatProjects({
     demo, auth, authSession: authRef.current, userId: user?.id, promptText, confirmDialog,
@@ -394,7 +468,7 @@ export function App() {
     if (projectHome && projectsLoaded && !homeProject) setProjectHome(null);
   }, [projectHome, projectsLoaded, homeProject, setProjectHome]);
 
-  const chatViewActiveId = !boardOpen && !sitesOpen && !projectHome ? activeId : undefined;
+  const chatViewActiveId = !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !projectHome ? activeId : undefined;
   const palette = usePaletteRecentsAndSearch({
     demo, auth, authRef, userId: user?.id, homeProjectId: homeProject?.id ?? null,
     chatViewActiveId, searchSessionMessages: sessionList.searchSessionMessages,
@@ -419,6 +493,7 @@ export function App() {
     agent, auth, confirmDialog, demo, handleNew, modelId: catalog.modelId, modelPrefs: catalog.modelPrefs,
     modelSwitchPreparing: catalog.modelSwitchPreparing, models, queueModelPatch: sessionList.queueModelPatch,
     resetSessionList: sessionList.reset, sessions, sessionsResetRef, serviceTier, setServiceTier,
+    userId: user?.id, legacyDefaultSwarmMode: catalog.modelPrefs.default_swarm_mode,
     setModelId: catalog.setModelId, setModelSwitchPreparing: catalog.setModelSwitchPreparing,
     setSessions, sockRef, toast,
   });
@@ -432,7 +507,7 @@ export function App() {
       sessionEffort !== undefined ? sessionEffort : catalog.preferenceEffort),
     enabled: isDraftPreparationEnabled({
       demo, laneReady, view, serverListSettled: sessionList.serverListSettled, activeId, draftProjectId,
-      projectHome, boardOpen, sitesOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
+      projectHome, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, collabMode: modelCollab.collabMode, modelId: catalog.modelId,
       serviceTier, models,
     }),
   });
@@ -440,8 +515,8 @@ export function App() {
   selectedSessionIdRef.current = activeId;
 
   const composerSend = useComposerSend({
-    activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
-    boardOpen: boardOpen || sitesOpen, collabAsDefault: modelCollab.collabAsDefault,
+    activeExpertTeam, activeId, authorizeSwitch, agent, applyCollabDoc: modelCollab.applyCollabDoc, auth, authRef,
+    boardOpen: boardOpen || sitesOpen || libraryOpen || expertsOpen || pluginsSkillsOpen || automationsOpen || memoryOpen, collabAsDefault: modelCollab.collabAsDefault,
     collabEpochRef: modelCollab.collabEpochRef, collabUi: modelCollab.collabUi,
     promoteDraftCollab: modelCollab.promoteDraftCollab, contextTier, demo, draftProjectId,
     draftProjectRef, draftSessionId, modelId: catalog.modelId, models, newSessionInProject,
@@ -460,13 +535,15 @@ export function App() {
     messages, modelId: catalog.modelId, refreshMe, send: composerSend.send, serviceTier, sessionEffort,
     setActiveId, setAuthMode, setBoardOpen, setCollapsed: overlays.setCollapsed,
     setComposerPrefill: overlays.setComposerPrefill, setInboxOpen: overlays.setInboxOpen,
-    setManageOpen: overlays.setManageOpen, setManageTab: overlays.setManageTab,
-    setMarketplaceBrowseKind: overlays.setMarketplaceBrowseKind, setMarketplaceOpen: overlays.setMarketplaceOpen,
-    setMarketplaceTab: overlays.setMarketplaceTab, setMobileNavOpen: overlays.setMobileNavOpen,
+    openMemory, openExperts, openPluginsSkills, openAutomations,
+    setMobileNavOpen: overlays.setMobileNavOpen,
     setModelPrefs: catalog.setModelPrefs, setOrgOpen: overlays.setOrgOpen, setOrgSection: overlays.setOrgSection,
-    setPickerOpen: overlays.setPickerOpen, setPreferenceEffort: catalog.setPreferenceEffort,
+    setPreferenceEffort: catalog.setPreferenceEffort,
     setRepoModalOpen: overlays.setRepoModalOpen, setSessions, setSettingsOpen: overlays.setSettingsOpen,
-    setSettingsSection: overlays.setSettingsSection, setSubscribeOpenSignal: overlays.setSubscribeOpenSignal,
+    setSettingsSection: overlays.setSettingsSection,
+    setSettingsMobileLanding: overlays.setSettingsMobileLanding,
+    setSubscribeOpenSignal: overlays.setSubscribeOpenSignal,
+    setFeatureHelpTopic: overlays.setFeatureHelpTopic,
     setTutorialCase: overlays.setTutorialCase, setTutorialCommunity: overlays.setTutorialCommunity,
     setTutorialOpen: overlays.setTutorialOpen, setTutorialStep: overlays.setTutorialStep,
     setTutorialTab: overlays.setTutorialTab, setTutorialTopic: overlays.setTutorialTopic,
@@ -477,11 +554,12 @@ export function App() {
     auth, resolvedIdentity, setCatalogOwner: catalog.setCatalogOwner, authRef, authed, confirmDialog,
     demo, handleNew, inWorkspace: navActions.inWorkspace, publicCfgRetryNonce: publicFlags.publicCfgRetryNonce,
     refreshMe, routingEnabled, setComposerPrefill: overlays.setComposerPrefill,
-    setLockedModels: catalog.setLockedModels, setManageOpen: overlays.setManageOpen,
-    setManageTab: overlays.setManageTab, setModelPrefs: catalog.setModelPrefs, setModels: catalog.setModels,
+    setLockedModels: catalog.setLockedModels, openPluginsSkills,
+    setManageAutoAuthorizePluginSlug: overlays.setManageAutoAuthorizePluginSlug,
+    setModelPrefs: catalog.setModelPrefs, setModels: catalog.setModels,
     setModelsLoading: catalog.setModelsLoading, setMyAgents, setPreferenceEffort: catalog.setPreferenceEffort,
     setPublicCfg: publicFlags.setPublicCfg, setPublicCfgRetryNonce: publicFlags.setPublicCfgRetryNonce,
-    toast, user, view,
+    syncThemeFromServer, toast, user, view,
   });
 
   const gate = useAgentGate(auth, navActions.inWorkspace && !demo);
@@ -505,18 +583,28 @@ export function App() {
   useActiveSessionAgentSync({ demo, activeId, activeSessAgentId, agent, myAgents, chat, setAgent });
 
   const wsMessages = !demo && activeId ? chat.getMessages(activeId) : EMPTY_WS_MESSAGES;
-  const persistDefaultSwarmMode = usePersistDefaultSwarmMode({
-    demo, auth, authRef, resolvedIdentity, setModelPrefs: catalog.setModelPrefs,
-  });
-  const { swarmSupported, swarmMode, setSwarmMode, toggleSwarmMode } = useSwarmMode({
-    demo, sessionKey: activeId ?? draftSessionId, activeSessionId: activeId, userId: user?.id,
-    defaultSwarmMode: catalog.modelPrefs.default_swarm_mode, onPersistDefaultSwarmMode: persistDefaultSwarmMode,
-    wsMessages, messagesVersion: chat.version, modelId: catalog.modelId, models,
-  });
+  const swarmSupported = !demo && isAntigravityModelForUi(catalog.modelId, models);
+  const swarmMode = !demo && swarmSupported && modelCollab.collabMode === "swarm";
+  const setSwarmMode = useCallback(
+    (next: boolean, opts?: { persistDefault?: boolean }) => {
+      if (demo) return;
+      void modelCollab.persistCollab(next ? "swarm" : "solo", {
+        asDefault: opts?.persistDefault === true,
+      });
+    },
+    [demo, modelCollab.persistCollab],
+  );
+  const toggleSwarmMode = useCallback(
+    (opts?: { persistDefault?: boolean }) => {
+      setSwarmMode(!swarmMode, opts);
+    },
+    [setSwarmMode, swarmMode],
+  );
   const swarmUi = useSwarmBoard({ sessionKey: activeId ?? draftSessionId, wsMessages, messagesVersion: chat.version });
   const swarmRunning = Boolean(
     swarmUi.latestSwarm && (swarmUi.latestSwarm.phase === "starting" || swarmUi.latestSwarm.phase === "running"),
   );
+  const exitSwarmMode = useCallback(() => setSwarmMode(false, { persistDefault: false }), [setSwarmMode]);
   swarmStateRef.current = { swarmMode, swarmRunning, disableSwarm: () => setSwarmMode(false, { persistDefault: false }) };
 
   useEffect(() => {
@@ -528,8 +616,163 @@ export function App() {
   const wsSending = !demo && chat.isSending(activeId);
   const sending = demo ? busy : wsSending;
   pane.activeIdRef.current = activeId ?? null;
+  const prevPluginsOpenRef = useRef(pluginsSkillsOpen);
+  useEffect(() => {
+    const wasOpen = prevPluginsOpenRef.current;
+    prevPluginsOpenRef.current = pluginsSkillsOpen;
+    if (wasOpen && !pluginsSkillsOpen) {
+      overlays.setManageAutoAuthorizePluginSlug(null);
+      if (!demo && auth) void refreshMyAgents().catch(() => {});
+    }
+  }, [pluginsSkillsOpen, demo, auth, refreshMyAgents, overlays.setManageAutoAuthorizePluginSlug]);
+
+  const pluginsAlertCount = useMemo(() => {
+    const slugs = new Set<string>();
+    for (const item of myAgents) {
+      for (const slug of item.needsAuthorization ?? []) {
+        if (slug) slugs.add(slug);
+      }
+    }
+    return slugs.size;
+  }, [myAgents]);
+
+  const [pendingLiveEditAutoSend, setPendingLiveEditAutoSend] = useState<{
+    prompt: string;
+    nonce: number;
+  } | null>(null);
+  const consumedLiveEditNonceRef = useRef<number | null>(null);
+  const handleSendLiveEditPrompt = useCallback(
+    (prompt: string, sessionId: string | null) => {
+      if (sessionId) {
+        void composerSend
+          .send(prompt, undefined, undefined, undefined, undefined, { sessionId })
+          .then((ok) => {
+            if (!ok) {
+              overlays.setComposerPrefill({ text: prompt, nonce: Date.now() });
+            }
+          })
+          .catch(() => {
+            overlays.setComposerPrefill({ text: prompt, nonce: Date.now() });
+          });
+        return;
+      }
+      setPendingLiveEditAutoSend({ prompt, nonce: Date.now() + Math.random() });
+    },
+    [composerSend.send, overlays.setComposerPrefill],
+  );
+  useEffect(() => {
+    const pending = pendingLiveEditAutoSend;
+    if (!pending || consumedLiveEditNonceRef.current === pending.nonce) return;
+    if (sitesOpen || (!demo && activeId !== undefined)) return;
+    consumedLiveEditNonceRef.current = pending.nonce;
+    setPendingLiveEditAutoSend(null);
+    void composerSend
+      .send(pending.prompt)
+      .then((ok) => {
+        if (!ok) {
+          overlays.setComposerPrefill({ text: pending.prompt, nonce: Date.now() });
+        }
+      })
+      .catch(() => {
+        overlays.setComposerPrefill({ text: pending.prompt, nonce: Date.now() });
+      });
+  }, [pendingLiveEditAutoSend, sitesOpen, demo, activeId, composerSend.send, overlays.setComposerPrefill]);
+
+  const handleSummonExpert = useCallback(
+    ({ agent: nextAgent, prompt, teamPreset }: SummonExpertPayload) => {
+      setMyAgents((current) =>
+        current.some((item) => item.id === nextAgent.id)
+          ? current.map((item) => (item.id === nextAgent.id ? nextAgent : item))
+          : [...current, nextAgent],
+      );
+      setAgent(nextAgent);
+      setActiveExpertTeam(teamPreset ?? null);
+      setChatError(null);
+      setBoardOpen(false);
+      const activeEntry = activeId ? sessions.find((s) => s.id === activeId) : undefined;
+      const hasHistory = Boolean(activeEntry && activeEntry.messageCount > 0);
+      if (hasHistory && (nextAgent.id !== agent.id || Boolean(teamPreset))) {
+        setDraftProject(null);
+        newSession();
+      } else if (!demo && activeId && nextAgent.id !== agent.id) {
+        chat.switchAgent(activeId, nextAgent.id);
+      }
+      if (prompt?.trim()) {
+        overlays.setComposerPrefill({ text: prompt.trim(), nonce: Date.now() });
+      }
+    },
+    [
+      activeId, agent.id, chat, demo, newSession, overlays,
+      sessions, setBoardOpen, setDraftProject,
+    ],
+  );
+
+  const handleSelectExpertInPlace = useCallback(
+    (nextAgent: Agent) => {
+      setMyAgents((current) =>
+        current.some((item) => item.id === nextAgent.id)
+          ? current.map((item) => (item.id === nextAgent.id ? nextAgent : item))
+          : [...current, nextAgent],
+      );
+      setActiveExpertTeam(null);
+      setAgent(nextAgent);
+      setChatError(null);
+      setBoardOpen(false);
+      if (!demo && activeId && nextAgent.id !== agent.id) {
+        chat.switchAgent(activeId, nextAgent.id);
+      }
+    },
+    [activeId, agent.id, chat, demo, setBoardOpen],
+  );
+
+  const handleSelectExpertTeamInPlace = useCallback(
+    (team: ExpertTeamPreset, leadAgent?: Agent) => {
+      const leadSlug = team.memberSlugs[0];
+      const nextLead =
+        leadAgent ??
+        (leadSlug ? myAgents.find((item) => item.id === leadSlug) : undefined) ??
+        DEFAULT_AGENT;
+      if (leadAgent) {
+        setMyAgents((current) =>
+          current.some((item) => item.id === leadAgent.id)
+            ? current.map((item) => (item.id === leadAgent.id ? leadAgent : item))
+            : [...current, leadAgent],
+        );
+      }
+      setActiveExpertTeam(team);
+      setAgent(nextLead);
+      setChatError(null);
+      setBoardOpen(false);
+      if (!demo && activeId && nextLead.id !== agent.id) {
+        chat.switchAgent(activeId, nextLead.id);
+      }
+    },
+    [activeId, agent.id, chat, demo, myAgents, setBoardOpen],
+  );
+
+  const handleOpenPluginAuthForAgent = useCallback(
+    (targetAgent: Agent) => {
+      const firstSlug = targetAgent.needsAuthorization?.[0] ?? null;
+      overlays.setManageAutoAuthorizePluginSlug(firstSlug);
+      openPluginsSkills("plugins");
+    },
+    [openPluginsSkills, overlays],
+  );
+
+  const openPluginsManage = useCallback(() => {
+    openPluginsSkills("plugins");
+  }, [openPluginsSkills]);
+
+  const handleClearExpert = useCallback(() => {
+    setActiveExpertTeam(null);
+    if (agent.id !== DEFAULT_AGENT.id) {
+      if (!demo && activeId) chat.switchAgent(activeId, DEFAULT_AGENT.id);
+      setAgent(DEFAULT_AGENT);
+    }
+  }, [activeId, agent.id, chat, demo]);
+
   const paneSync = useDetailPaneSync({
-    activeId, boardOpen, sitesOpen, projectHome, demo, auth, agentId: agent.id,
+    activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, projectHome, demo, auth, agentId: agent.id,
     wsMessageCount: wsMessages.length, viewportClass, isWideViewport, paneOpen: pane.paneOpen,
     paneSheetOpen: pane.paneSheetOpen, paneRequest: pane.paneRequest, setPaneRequest: pane.setPaneRequest,
     setPaneActive: pane.setPaneActive, setPaneSheetOpen: pane.setPaneSheetOpen, setPaneOpen: pane.setPaneOpen,
@@ -552,22 +795,47 @@ export function App() {
     sessionId: !demo && activeId ? activeId : null, enabled: !demo && gate.access && !!activeId,
     auth, liveMediaJobs, refreshTrigger: bgTasksRefreshTrigger,
   });
+  const { liveTerminal } = useLiveTerminals({ demo, chat, sessions, applySessionTerminal: sessionList.applySessionTerminal });
   const swarmSessionIds = useTrackedSwarmSessionIds({
     demo, activeId, latestSwarm: swarmUi.latestSwarm, sessions,
-    getMessages: chat.getMessages, isSending: chat.isSending, version: chat.metaVersion ?? chat.version,
+    getMessages: chat.getMessages, isSending: chat.isSending, liveTerminal, version: chat.metaVersion ?? chat.version,
   });
-  const { liveTerminal } = useLiveTerminals({ demo, chat, sessions, applySessionTerminal: sessionList.applySessionTerminal });
   const sessionNeedsYou = useSessionNeedsYou({ demo, chat, sessions });
   const unreadSessions = useUnreadSessions({
     sessions, activeId: activeId ?? null, userId: user?.id ?? null, auth: demo ? null : auth,
+    isSending: demo ? undefined : chat.isSending, liveTerminal: demo ? undefined : liveTerminal,
     sessionNeedsYou: demo ? undefined : sessionNeedsYou, metaVersion: chat.metaVersion ?? chat.version,
-    onNotificationOpen: (id: string) => { setProjectHome(null); setPendingRouteProject(null); selectSession(id); },
+    onNotificationOpen: (id: string) => { setBoardOpen(false); selectSession(id); },
   });
+
+  const handleToggleSidebarHotkey = useCallback(() => {
+    if (isMdViewport) overlays.setCollapsed((v) => !v);
+    else overlays.setMobileNavOpen((v) => !v);
+  }, [isMdViewport, overlays.setCollapsed, overlays.setMobileNavOpen]);
+  const handleCopyLinkHotkey = useCallback(() => {
+    if (!activeId) return;
+    const url = `${window.location.origin}/s/${activeId}`;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(url).then(
+        () => toast("已复制当前会话链接", "success"),
+        () => toast("复制链接失败，请手动复制地址栏", "error"),
+      );
+    } else {
+      toast("当前环境不支持自动复制，请手动复制地址栏", "info");
+    }
+  }, [activeId, toast]);
+
+  const handleOpenSettingsHotkey = useCallback(() => {
+    navActions.openSettings("preferences");
+  }, [navActions.openSettings]);
 
   useGlobalAppHotkeys({
     inWorkspace: navActions.inWorkspace, demo, gateAccess: gate.access, wsMessageCount: wsMessages.length,
     paneToggleRef: pane.paneToggleRef, handleNew, setBoardOpen, setPaletteOpen: overlays.setPaletteOpen,
     setFindOpen: overlays.setFindOpen, setQuickAsk: overlays.setQuickAsk,
+    hotkeyOverrides: catalog.modelPrefs.hotkeys,
+    onToggleSidebar: handleToggleSidebarHotkey, onCopyLink: handleCopyLinkHotkey,
+    onOpenSettings: handleOpenSettingsHotkey,
   });
 
   const activeSess = !demo && activeId ? chat.getSession(activeId) : undefined;
@@ -577,7 +845,7 @@ export function App() {
     send: composerSend.send,
   });
 
-  const teamLeaderActive = !demo && modelCollab.teamMode && agent.id === "main";
+  const teamLeaderActive = !demo && modelCollab.teamMode;
   const { effortSupported, effortActive } = resolveEffortState({
     models, modelId: catalog.modelId, teamLeaderActive, teamLeaderModelId,
     sessionEffort, preferenceEffort: catalog.preferenceEffort,
@@ -595,16 +863,162 @@ export function App() {
     (target: BlogOpenTarget) => overlays.openBlogTarget(target, navActions.openTutorial),
     [overlays.openBlogTarget, navActions.openTutorial],
   );
+  const syncSessionsAfterSystemAction = useCallback(
+    async (event: { operationId: string; sessionId?: string; projectId?: string }) => {
+      if (demo) return;
+      if (event.operationId === "sessions.delete" && event.sessionId) {
+        const deletedId = event.sessionId;
+        localStore.current.delete(deletedId);
+        clearTeamModeForSession(deletedId);
+        clearSessionEffort(deletedId);
+        clearContextTierForSession(deletedId);
+        writeSessionServiceTier(deletedId, null);
+        clearSessionSwarmMode(deletedId);
+        setSessions((cur) => cur.filter((s) => s.id !== deletedId));
+        if (pane.activeIdRef.current === deletedId) {
+          setActiveId(undefined);
+          setMessages([]);
+          setChatError(null);
+          setActiveExpertTeam(null);
+        }
+        return;
+      }
+      const capturedAuth = authRef.current;
+      const capturedEpoch = capturedAuth.snapshot().epoch;
+      const capturedUserId = user?.id;
+      if (!capturedUserId) return;
+      const page = await api.listSessionsPage(capturedAuth, {
+        includeArchived: event.operationId === "sessions.archive.update",
+      });
+      if (authRef.current !== capturedAuth || capturedAuth.snapshot().epoch !== capturedEpoch) {
+        return;
+      }
+      const byId = new Map(page.sessions.map((m) => [m.id, m]));
+      setSessions((cur) => {
+        const seen = new Set<string>();
+        const next = cur.map((s) => {
+          const m = byId.get(s.id);
+          if (!m) return s;
+          seen.add(s.id);
+          return {
+            ...s,
+            title: m.title || s.title,
+            pinned: m.pinned === true,
+            archived: m.archived === true,
+            projectId: m.projectId ?? null,
+            updatedAt: new Date(m.updatedAt ?? m.lastAt ?? Date.now()).toISOString(),
+            ...(m.modelId ? { modelId: m.modelId } : {}),
+            ...(m.agentId ? { agentId: m.agentId } : {}),
+            ...(m.lastMessagePreview ? { lastMessagePreview: m.lastMessagePreview } : {}),
+          };
+        });
+        for (const m of page.sessions) {
+          if (seen.has(m.id)) continue;
+          next.push({
+            id: m.id,
+            title: m.title || "新对话",
+            ownerUserId: capturedUserId,
+            createdAt: m.createdAt,
+            updatedAt: new Date(m.updatedAt ?? m.lastAt ?? Date.now()).toISOString(),
+            messageCount: m.messageCount ?? 0,
+            pinned: m.pinned === true,
+            projectId: m.projectId ?? null,
+            runState: m.runState === "running" ? "running" : "idle",
+            lastOutcome: m.lastOutcome ?? null,
+            lastErrorCode: m.lastErrorCode ?? null,
+            archived: m.archived === true,
+            unread: m.unread === true,
+            lastAt: m.lastAt,
+            ...(m.modelId ? { modelId: m.modelId } : {}),
+            ...(m.agentId ? { agentId: m.agentId } : {}),
+            ...(m.lastMessagePreview ? { lastMessagePreview: m.lastMessagePreview } : {}),
+          });
+        }
+        return next.sort((a, b) =>
+          a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0,
+        );
+      });
+    },
+    [demo, authRef, user?.id, setSessions, pane.activeIdRef, setActiveId],
+  );
   const { systemActions, preferencesRevision, inboxRevision } = useSystemActionCardActions({
     authRef, userId: user?.id, identity: resolvedIdentity, demo,
     applyPreferences: navActions.applyConversationPreferences,
     applyInboxUnreadCount: inbox.applyUnreadCountSnapshot,
-    applySessionMetadata: sessionList.applySessionMetadata, setTheme,
+    applySessionMetadata: sessionList.applySessionMetadata,
+    refreshSessions: syncSessionsAfterSystemAction,
+    refreshProjects: () => chatProjects.reloadProjects(),
+    notifyPluginsChanged: () => {
+      void import("./hooks/useActivePluginsList").then((m) => m.notifyActivePluginsChanged());
+    },
+    setTheme, syncThemeFromServer,
     onSyncError: () => toast("操作已完成，页面显示暂未同步，请手动刷新。"),
   });
   const { contextHealthOpen, setContextHealthOpen, handleCompactSession } = useContextCompactAction({
     demo, activeId, wsSending, chat, toast,
   });
+  const handleRoundtableHandoff = useCallback(
+    (handoff: RoundtableHandoffPayload, targetMode: "swarm" | "solo") => {
+      modelCollab.setCollabMode(targetMode);
+      swarmUi.setBoardOpen(false);
+      void import("./components/chat/roundtableUtils").then(
+        ({ buildRoundtableHandoffDraftText, pickPreferredAntigravityModel, publicModelDisplayName }) => {
+          if (targetMode === "swarm" && !isAntigravityModelForUi(catalog.modelId, models)) {
+            const preferred = pickPreferredAntigravityModel(models);
+            if (preferred) {
+              modelCollab.selectModel(preferred.id);
+              toast(`已切换至 ${publicModelDisplayName(preferred)} 以支持蜂群并行执行`, "info");
+            } else {
+              toast("当前暂无可用的 Antigravity 模型，请先配置后再执行蜂群", "info");
+            }
+          }
+          overlays.setComposerPrefill({
+            text: buildRoundtableHandoffDraftText(handoff),
+            nonce: Date.now(),
+            mode: "replace",
+            roundtableHandoff: handoff,
+          });
+        },
+      );
+    },
+    [modelCollab.setCollabMode, modelCollab.selectModel, catalog.modelId, models, swarmUi.setBoardOpen, overlays.setComposerPrefill, toast],
+  );
+  const handleSaveRoundtableTicket = useCallback(
+    async (snapshot: SwarmSnapshot) => {
+      if (demo || !auth) {
+        toast("请先登录后再存为任务待办", "info");
+        return;
+      }
+      try {
+        const [{ taskboardApi }, { buildRoundtableTicketMarkdown }] = await Promise.all([
+          import("./lib/taskboard"),
+          import("./components/chat/roundtableUtils"),
+        ]);
+        let projectId = chipsBoardProjectId;
+        if (!projectId) {
+          const boardProjects = await taskboardApi.listProjects(auth);
+          projectId = boardProjects[0]?.id ?? null;
+        }
+        if (!projectId) {
+          toast("请先在任务面板创建项目后再存入待办", "info");
+          return;
+        }
+        const { title, body } = buildRoundtableTicketMarkdown(snapshot);
+        const created = await taskboardApi.createTicket(auth, {
+          projectId,
+          type: "feature",
+          title,
+          body,
+          originSessionKey: activeId ?? null,
+          status: "backlog",
+        });
+        toast(`已存为任务待办（${created.ticket.identifier}）`, "success");
+      } catch (err: unknown) {
+        toast(apiErrorMessage(err, "存为任务待办失败，请稍后重试"), "error");
+      }
+    },
+    [demo, auth, chipsBoardProjectId, activeId, toast],
+  );
   const cardActions = useChatCardActions({
     identity: resolvedIdentity, systemActions, activeId, agent, authRef, chat, chipsBoardProjectId,
     chipsProjectName, communityBlogEnabled: publicFlags.communityBlogEnabled, demo,
@@ -612,7 +1026,10 @@ export function App() {
     loadExactUserMessage: navActions.loadExactUserMessage,
     messageFeedbackTriggerRef: overlays.messageFeedbackTriggerRef, newSession, openBlog,
     openManage: navActions.openManage, openPane: pane.openPane, openSettings: navActions.openSettings,
-    onOpenSwarmBoard: swarmUi.openBoard, regenerate: navActions.regenerate, send: composerSend.send,
+    onOpenSwarmBoard: swarmUi.openBoard, swarmMode, onExitSwarmMode: demo ? undefined : exitSwarmMode,
+    onRoundtableHandoff: demo ? undefined : handleRoundtableHandoff,
+    onSaveRoundtableTicket: demo ? undefined : handleSaveRoundtableTicket,
+    regenerate: navActions.regenerate, send: composerSend.send,
     sendImplicitRatingRef, sending, setBoardOpen, setBoardTicketId, setBusy, setChatError,
     setCollapsed: overlays.setCollapsed, setComposerPrefill: overlays.setComposerPrefill,
     setMessageFeedback: overlays.setMessageFeedback, setMessageReplyTarget: overlays.setMessageReplyTarget,
@@ -661,9 +1078,14 @@ export function App() {
   useAppRouteSync({
     routingEnabled, inWorkspace: navActions.inWorkspace, activeId, sessions,
     serverListSettled: sessionList.serverListSettled, pendingRouteSession, setPendingRouteSession,
-    selectSession, onPopToRoot: () => { setActiveId(undefined); setMessages([]); setChatError(null); },
+    selectSession, onPopToRoot: () => { setActiveId(undefined); setMessages([]); setChatError(null); setActiveExpertTeam(null); },
     overlays, boardOpen, setBoardOpenState, sitesOpen, setSitesOpenState, activeSiteSlug,
-    setActiveSiteSlug, openSites, projectHome, setProjectHome, pendingRouteProject,
+    setActiveSiteSlug, openSites, libraryOpen, setLibraryOpenState,
+    expertsOpen, setExpertsOpenState,
+    pluginsSkillsOpen, setPluginsSkillsOpenState, pluginsSkillsTab, openPluginsSkills,
+    automationsOpen, setAutomationsOpenState,
+    memoryOpen, setMemoryOpenState,
+    projectHome, setProjectHome, pendingRouteProject,
     setPendingRouteProject, boardView, setBoardView, boardTicketId, setBoardTicketId,
     boardTicketType, setBoardTicketType, projects, projectsLoaded,
   });
@@ -694,39 +1116,27 @@ export function App() {
   if (preWorkspace) return preWorkspace;
 
   const sidebarProps = buildAppSidebarProps({
-    demo, user, sessions, activeId, homeProject, sitesOpen, boardOpen, projects,
-    collapsedProjectIds: chatProjects.collapsedIds, models, theme, setTheme, cycle, chat,
-    inboxUnreadCount: inbox.unreadCount, mediaTasksAvailable: featureProbes.mediaTasksAvailable,
-    studioAvailable: featureProbes.studioAvailable, chatGptProxyEnabled: featureProbes.chatGptProxyEnabled,
-    liveTerminal, sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
-    onMarkRead: unreadSessions.markRead, sidebarWidth, hasMoreSessions: sessionList.hasMoreSessions,
-    loadingMoreSessions: sessionList.loadingMoreSessions, loadMoreError: sessionList.loadMoreError,
-    loadingArchived: sessionList.loadingArchived, setMobileNavOpen: overlays.setMobileNavOpen,
-    openProject, setDraftProject, setBoardOpen, setBoardTicketId, setBoardView, openSites,
-    selectSession, handleNew, newSessionInProject, setPickerOpen: overlays.setPickerOpen,
-    openSettings: navActions.openSettings, setInboxOpen: overlays.setInboxOpen, logout,
-    openManage: navActions.openManage, openMarketplace: navActions.openMarketplace,
-    openTutorial: navActions.openTutorial, setMediaTasksOpen: overlays.setMediaTasksOpen,
-    setChatGptProxyOpen: overlays.setChatGptProxyOpen, openOrg: navActions.openOrg,
-    setCreateProjectFrom: projectOverlays.setCreateProjectFrom,
-    setProjectArchiveOpen: projectOverlays.setProjectArchiveOpen,
-    setProjectSettings: projectOverlays.setProjectSettings,
-    setUngroupedAssetsOpen: projectOverlays.setUngroupedAssetsOpen,
-    setPaletteOpen: overlays.setPaletteOpen, renameSessionPrompt: sessionList.renameSessionPrompt,
-    deleteSessionConfirm: sessionList.deleteSessionConfirm, togglePinSession: sessionList.togglePinSession,
-    moveSessionToProject: sessionList.moveSessionToProject, toggleProjectCollapsed: chatProjects.toggleCollapsed,
-    renameProjectPrompt: chatProjects.renameProjectPrompt, deleteProjectConfirm: chatProjects.deleteProjectConfirm,
-    setProjectPinned: chatProjects.setProjectPinned, setProjectArchived: chatProjects.setProjectArchived,
-    reorderProjects: chatProjects.reorderProjects, toggleArchiveSession: sessionList.toggleArchiveSession,
-    batchUpdateSessions: sessionList.batchUpdateSessions, loadMoreSessions: sessionList.loadMoreSessions,
-    loadArchivedSessions: sessionList.loadArchivedSessions, searchSessionMessages: sessionList.searchSessionMessages,
-    openPane: pane.openPane,
+    demo, user, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, expertsOpen,
+    pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen,
+    theme, setTheme, cycle, chat, inbox, pluginsAlertCount,
+    mediaTasksAvailable: featureProbes.mediaTasksAvailable, studioAvailable: featureProbes.studioAvailable,
+    changelog, liveTerminal, sessionNeedsYou, unreadSessions, swarmSessionIds, sidebarWidth,
+    overlays, projectOverlays, navActions, sessionList, chatProjects,
+    openProject, setDraftProject, setBoardOpen, setBoardTicketId, setBoardView,
+    openSites, openLibrary, openExperts, openPluginsSkills,
+    selectSession, handleNew, newSessionInProject, logout, openPane: pane.openPane,
   });
 
   const chatMain = (
     <AppChatViewport
       views={CHAT_LAZY_VIEWS} demo={demo} auth={auth} authRef={authRef}
       authRecoveryAvailable={authRecoveryAvailable} retryBoot={retryBoot} user={user} agent={agent}
+      myAgents={myAgents} activeExpertTeam={activeExpertTeam}
+      onSelectExpert={demo ? undefined : handleSelectExpertInPlace}
+      onSelectExpertTeam={demo ? undefined : handleSelectExpertTeamInPlace}
+      onClearExpert={handleClearExpert}
+      openPluginsManage={demo ? undefined : openPluginsManage}
+      onOpenPluginAuth={demo ? undefined : handleOpenPluginAuthForAgent}
       sessions={sessions} activeId={activeId} activeSess={activeSess} projects={projects}
       draftProjectId={draftProjectId} setDraftProject={setDraftProject} openProject={openProject}
       models={models} lockedModels={lockedModels} modelId={catalog.modelId}
@@ -735,12 +1145,14 @@ export function App() {
       cancelModelSwitch={modelCollab.cancelModelSwitch} teamMode={modelCollab.teamMode}
       setTeamMode={modelCollab.setTeamMode} teamLeaderActive={teamLeaderActive} teamLeaderModelId={teamLeaderModelId}
       collabMode={modelCollab.collabMode} collabUi={modelCollab.collabUi} setCollabMode={modelCollab.setCollabMode}
+      collabAsDefault={modelCollab.collabAsDefault} setCollabAsDefault={modelCollab.setCollabAsDefault}
+      collabSaveError={modelCollab.collabSaveError} persistCollab={modelCollab.persistCollab}
       effortSupported={effortSupported} effortActive={effortActive} setSessionEffort={setSessionEffort}
       contextTier={contextTier} setContextTier={setContextTier} serviceTier={serviceTier} setServiceTier={setServiceTier}
       swarmSupported={swarmSupported} swarmMode={swarmMode} swarmRunning={swarmRunning}
       setSwarmMode={setSwarmMode} toggleSwarmMode={toggleSwarmMode} swarmUi={swarmUi}
       collapsed={overlays.collapsed} setCollapsed={overlays.setCollapsed} handleNew={handleNew}
-      setMobileNavOpen={overlays.setMobileNavOpen} setPickerOpen={overlays.setPickerOpen}
+      setMobileNavOpen={overlays.setMobileNavOpen} openExperts={demo ? undefined : openExperts}
       setFindOpen={overlays.setFindOpen} setShareOpen={overlays.setShareOpen}
       quickAsk={overlays.quickAsk} setQuickAsk={overlays.setQuickAsk} quickAskSeedRef={overlays.quickAskSeedRef}
       paneAvailable={paneSync.paneAvailable} paneShown={paneSync.paneShown} togglePane={paneSync.togglePane}
@@ -768,7 +1180,7 @@ export function App() {
       canRetryConnect={derivedChat.canRetryConnect} isMdViewport={isMdViewport}
       updateBannerVisible={updateBannerVisible} bannersExpanded={overlays.bannersExpanded}
       setBannersExpanded={overlays.setBannersExpanded}
-      guardAndSend={(text, media, replyTo) => { siteAuth.flushActiveReferral(authRef); return backgroundTurn.guardSend(text, media, () => composerSend.send(text, media, undefined, undefined, replyTo)); }}
+      guardAndSend={(text, media, replyTo, target, roundtableHandoff) => { siteAuth.flushActiveReferral(authRef); return backgroundTurn.guardSend(text, media, () => composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff)); }}
       retryErrorSend={(t) => {
         if (activeId) void composerSend.send(t, undefined, undefined, undefined, undefined, { sessionId: activeId });
       }}
@@ -777,7 +1189,8 @@ export function App() {
       inputPrediction={inputPrediction} composerReplyTo={derivedChat.composerReplyTo}
       setMessageReplyTarget={overlays.setMessageReplyTarget} setSessionGoal={setSessionGoal}
       transitionSessionGoal={transitionSessionGoal} composerPrefs={composerPrefs}
-      goalOpenNonce={overlays.goalOpenNonce} setGoalOpenNonce={overlays.setGoalOpenNonce}
+      goalIntentNonce={overlays.goalIntentNonce} requestGoalIntent={overlays.requestGoalIntent}
+      consumeGoalIntent={overlays.consumeGoalIntent}
       handleCompactSession={handleCompactSession} setContextHealthOpen={setContextHealthOpen}
       modelPickerOpen={overlays.modelPickerOpen} setModelPickerOpen={overlays.setModelPickerOpen}
     />
@@ -794,18 +1207,11 @@ export function App() {
     <div className="flex h-full min-h-0 overflow-hidden bg-bg text-fg safe-px">
       {!overlays.collapsed && (
         <div className="hidden md:contents">
-          <Sidebar {...sidebarProps} onCollapse={() => overlays.setCollapsed(true)} />
+          <Sidebar {...sidebarProps} layout={{ ...sidebarProps.layout, onCollapse: () => overlays.setCollapsed(true) }} />
         </div>
       )}
-      <Sheet
-        open={overlays.mobileNavOpen && !isMdViewport}
-        onOpenChange={overlays.setMobileNavOpen}
-        side="left"
-        srTitle="会话导航"
-        className="w-[268px] max-w-[82vw] md:hidden"
-        overlayClassName="md:hidden"
-      >
-        <Sidebar {...sidebarProps} onCollapse={() => overlays.setMobileNavOpen(false)} collapseLabel="关闭导航" width={undefined} onResizeStart={undefined} resizing={false} />
+      <Sheet open={overlays.mobileNavOpen && !isMdViewport} onOpenChange={overlays.setMobileNavOpen} side="left" srTitle="会话导航" className="w-[268px] max-w-[82vw] md:hidden" overlayClassName="md:hidden">
+        <Sidebar {...sidebarProps} layout={{ mobile: true, onCollapse: () => overlays.setMobileNavOpen(false), collapseLabel: "关闭导航" }} />
       </Sheet>
       <main className="@container flex min-h-0 min-w-0 flex-1 flex-col">
         <AppWorkspaceMainBranch
@@ -813,8 +1219,41 @@ export function App() {
           boardView={boardView} boardTicketId={boardTicketId} boardTicketType={boardTicketType}
           setBoardView={setBoardView} setBoardTicketId={setBoardTicketId} setBoardTicketType={setBoardTicketType}
           setBoardOpen={setBoardOpen} sitesOpen={sitesOpen} activeSiteSlug={activeSiteSlug}
-          setActiveSiteSlug={setActiveSiteSlug} homeProject={homeProject} projectHome={projectHome}
-          setProjectHome={setProjectHome} sessions={sessions} projects={projects}
+          setActiveSiteSlug={setActiveSiteSlug} openSites={openSites} openLibrary={openLibrary}
+          libraryOpen={libraryOpen} expertsOpen={expertsOpen}
+          currentAgent={agent} knownAgents={myAgents}
+          onSummonExpert={handleSummonExpert}
+          onAgentsChanged={() => {
+            if (!demo && auth) void refreshMyAgents().catch(() => {});
+          }}
+          onOpenPluginAuth={(slug) => {
+            overlays.setManageAutoAuthorizePluginSlug(slug);
+            openPluginsSkills("plugins");
+          }}
+          pluginsSkillsOpen={pluginsSkillsOpen} pluginsSkillsTab={pluginsSkillsTab}
+          automationsOpen={automationsOpen} memoryOpen={memoryOpen}
+          onOpenPluginsSkills={openPluginsSkills}
+          agentId={agent.id} agents={myAgents}
+          autoAuthorizePluginSlug={overlays.manageAutoAuthorizePluginSlug}
+          onAutoAuthorizeConsumed={() => overlays.setManageAutoAuthorizePluginSlug(null)}
+          onOpenHelp={(featureId) => navActions.openFeatureHelp(featureId)}
+          onRequireLogin={() => {
+            setBoardOpen(false);
+            if (demo) {
+              window.location.href = "/";
+              return;
+            }
+            setAuthMode("login");
+            setView("app");
+          }}
+          homeProject={homeProject} projectHome={projectHome}
+          setProjectHome={setProjectHome} activeId={activeId} userId={user?.id ?? null}
+          sessions={sessions} setSessions={setSessions} toast={toast}
+          isSessionBusy={(sid) =>
+            !demo && (chat.isSending(sid) || sessions.find((s) => s.id === sid)?.runState === "running")
+          }
+          onSendLiveEditPrompt={handleSendLiveEditPrompt}
+          projects={projects}
           collapsed={overlays.collapsed} setCollapsed={overlays.setCollapsed}
           setMobileNavOpen={overlays.setMobileNavOpen} unreadCount={unreadSessions.unreadIds.size}
           selectSession={selectSession} handleNew={handleNew} newSessionInProject={newSessionInProject}
@@ -841,23 +1280,45 @@ export function App() {
         setPaneOpen={pane.setPaneOpen} closePaneSheet={pane.closePaneSheet}
         paneWidth={pane.paneWidth} widthMin={DETAIL_PANE_WIDTH.min} widthMax={DETAIL_PANE_WIDTH.max}
         appendToComposer={overlays.appendToComposer}
+        containerPreviewUrl={overlays.containerPreviewUrl}
+        setContainerPreviewUrl={overlays.setContainerPreviewUrl}
       />
       <AppDialogs
-        {...buildAppDialogsProps({
-          preferencesRevision, inboxRevision, activeId, activeSess, agent, auth, authRef, authed,
-          boardOpen, chat, chatViewActiveId, demo, draftProjectId, handleNew, homeProject, inbox,
-          liveMediaJob, modelId: catalog.modelId, models, myAgents, newSession, newSessionInProject,
-          prepareProjectBoard, projects, refreshMe: refreshMeWithSub, refreshMyAgents, repo,
-          selectSession, sending, sessions, setAgent, setAuthMode, setBoardOpen, setBoardOpenState,
-          setChatError, setDraftProject, setMyAgents, setPendingRouteProject, setProjectHome,
-          setTheme, setView, sitesOpen, theme, toast, user, wsMessages, liveTerminal,
-          sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
-          onMarkRead: unreadSessions.markRead, contextHealthOpen,
-          onContextHealthOpenChange: setContextHealthOpen, overlays, projectOverlays, modelCollab,
-          chatProjects, sessionList, navActions, palette,
-          chatGptProxyEnabled: featureProbes.chatGptProxyEnabled, gated, openSites, swarmUi,
-          handleCompactSession,
-        })}
+        account={{ demo, authed, auth, authRef, user, refreshMe: refreshMeWithSub, setAuthMode, setView }}
+        ui={{ theme, setTheme, onToggleTheme: cycle, toast, preferencesRevision }}
+        session={{
+          activeId, activeSess, chatViewActiveId, chat, sessions, wsMessages, sending, agent, myAgents,
+          setAgent, setChatError, modelId: catalog.modelId, models, selectSession, handleNew, newSession,
+          newSessionInProject, liveTerminal, sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
+          onMarkRead: unreadSessions.markRead, onClearExpertTeam: () => setActiveExpertTeam(null),
+          contextHealthOpen, onContextHealthOpenChange: setContextHealthOpen,
+        }}
+        projects={{ projects, homeProject, draftProjectId, setDraftProject, setProjectHome, setPendingRouteProject, prepareProjectBoard }}
+        workspace={{
+          boardOpen, setBoardOpen, setBoardOpenState, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen,
+          openLibrary: demo ? undefined : openLibrary, openSettings: navActions.openSettings,
+          onTogglePane: paneSync.paneAvailable && !demo ? paneSync.togglePane : undefined,
+          onFindInSession: demo || wsMessages.length === 0 ? undefined : () => { setBoardOpen(false); overlays.setFindOpen(true); },
+        }}
+        inbox={{ ...inbox, revision: inboxRevision }}
+        repo={repo}
+        liveMediaJob={liveMediaJob}
+        overlays={overlays}
+        projectOverlays={projectOverlays}
+        modelCollab={modelCollab}
+        chatProjects={chatProjects}
+        sessionList={sessionList}
+        navActions={navActions}
+        palette={palette}
+        changelog={changelog}
+        gated={gated}
+        openSites={openSites}
+        openExperts={openExperts}
+        swarmUi={swarmUi}
+        swarmSupported={swarmSupported}
+        swarmMode={swarmMode}
+        toggleSwarmMode={() => toggleSwarmMode()}
+        handleCompactSession={handleCompactSession}
       />
       <AppWorkspaceOverlays
         views={ROUTER_VIEWS} tutorialProps={tutorialProps} confirmDialogEl={confirmDialogEl}
@@ -865,15 +1326,17 @@ export function App() {
         quickAsk={overlays.quickAsk} inWorkspace={navActions.inWorkspace} gated={gated}
         closeQuickAsk={overlays.closeQuickAsk} onQuickAskSending={overlays.onQuickAskSending}
         appendToComposer={overlays.appendToComposer} sendKey={composerPrefs.sendKey}
-        chat={chat} auth={auth} authRef={authRef} user={user} demo={demo} agent={agent}
+        chat={chat} auth={auth} authRef={authRef} user={user} demo={demo} agent={agent} myAgents={myAgents}
         models={models} modelId={catalog.modelId} authorizeSwitch={authorizeSwitch}
         activeId={activeId} activeSess={activeSess} sessions={sessions} wsMessages={wsMessages}
         wsSending={wsSending} paneInline={paneSync.paneInline} paneWidthPx={pane.paneWidth.width}
-        isMdViewport={isMdViewport} localStore={localStore} setMessages={setMessages}
+        isMdViewport={isMdViewport} isWideViewport={isWideViewport} localStore={localStore} setMessages={setMessages}
         setSessions={setSessions} setActiveId={setActiveId} setBoardOpen={setBoardOpen}
         setProjectHome={setProjectHome} imageAnnotationSource={overlays.imageAnnotationSource}
         setImageAnnotationSource={overlays.setImageAnnotationSource}
-        submitImageEdit={composerSend.submitImageEdit} swarmUi={swarmUi}
+        submitImageEdit={composerSend.submitImageEdit} swarmUi={swarmUi} swarmMode={swarmMode} onExitSwarmMode={demo ? undefined : exitSwarmMode}
+        onRoundtableHandoff={demo ? undefined : handleRoundtableHandoff}
+        onSaveRoundtableTicket={demo ? undefined : handleSaveRoundtableTicket}
         stopTurn={cardActions.stopTurn} containerPreviewUrl={overlays.containerPreviewUrl}
         setContainerPreviewUrl={overlays.setContainerPreviewUrl}
       />

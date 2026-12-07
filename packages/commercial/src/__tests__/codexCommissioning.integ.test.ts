@@ -86,7 +86,7 @@ test('real dispatch, precheck, receipt v3 and debit precede independent confirme
   const lease:TurnLease={v:1,keyId:'test',uid:3,containerId:7,authorityTurnId:authority.authorityTurnId,connectionChallenge:authority.connectionChallenge,
     canonicalModel:COMMISSION_MODEL,securityEpoch:5,issuedAt:now,expiresAt:now+600000}
   await bindAuthorityTurnDispatch(pool,{authorityTurnId:authority.authorityTurnId,dispatchId:run.dispatchId,userId:3n,sessionId:run.binding.sessionKey,
-    dispatchModel:COMMISSION_MODEL,canonicalModel:COMMISSION_MODEL,attemptNo:run.attemptNo,ownerId:run.ownerId,leaseEpoch:run.leaseEpoch,agentContainerId:7,runtimeKind:'v5'})
+    dispatchModel:COMMISSION_MODEL,canonicalModel:COMMISSION_MODEL,attemptNo:run.attemptNo,ownerId:run.ownerId,leaseEpoch:run.leaseEpoch,agentContainerId:7,runtimeKind:'docker'})
   const finance=createRemoteNativeTurnFinance({pool,preCheckRedis:wrapIoredisForPreCheck(redis),catalog,keyring:keys,loadUserModelAuthz:authz,log:createLogger({out:()=>{}}),upstreamModel:'gpt-6-luna'})
   const input={binding:run.binding,authorityEnvelope:encodeAuthorityEnvelope(authority,sign(null,authoritySigningInput(authority),key.privateKey)),
     leaseEnvelope:encodeTurnLeaseEnvelope(lease,sign(null,turnLeaseSigningInput(lease),key.privateKey)),sessionKey:run.binding.sessionKey,turnKey:'e'.repeat(64)}

@@ -80,8 +80,8 @@ function newManager(dir: string): Internals {
   return m
 }
 
-test('Cursor Sand: dead head + durable prior id → promotes prior id instead of dropping to replay', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'oc-ladder-sand-'))
+test('CCB: dead head + durable prior id → promotes prior id instead of dropping to replay', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'oc-ladder-ccb-promote-'))
   const configDir = join(dir, 'claude-config')
   const proj = join(configDir, 'projects', 'p')
   mkdirSync(proj, { recursive: true })
@@ -90,18 +90,18 @@ test('Cursor Sand: dead head + durable prior id → promotes prior id instead of
     await withEnv({ CLAUDE_CONFIG_DIR: configDir }, async () => {
       const m = newManager(dir)
       const key = 'agent:main:webchat:dm:webmtokw68s7yinxj'
-      m._resumeMap.set(key, `sand-ccb:${DEAD}`)
-      m._resumeMapProvider.set(key, 'cursor')
-      m._resumeMapHistory.set(key, [`sand-ccb:${OLD}`, `sand-ccb:${OLDER}`])
+      m._resumeMap.set(key, DEAD)
+      m._resumeMapProvider.set(key, 'ccb')
+      m._resumeMapHistory.set(key, [OLD, OLDER])
 
-      assert.equal(m._resumeIdFor(key, 'cursor', join(dir, 'ws')), `sand-ccb:${OLD}`)
+      assert.equal(m._resumeIdFor(key, 'ccb', join(dir, 'ws')), OLD)
       // promoted in place; dead head gone; only ids older than promoted remain
-      assert.equal(m._resumeMap.get(key), `sand-ccb:${OLD}`)
-      assert.deepEqual(m._resumeMapHistory.get(key), [`sand-ccb:${OLDER}`])
+      assert.equal(m._resumeMap.get(key), OLD)
+      assert.deepEqual(m._resumeMapHistory.get(key), [OLDER])
       await m.awaitResumeMapFlush()
       const saved = JSON.parse(readFileSync(m.resumeMapPath, 'utf8'))
-      assert.equal(saved[key].id, `sand-ccb:${OLD}`)
-      assert.deepEqual(saved[key].history, [`sand-ccb:${OLDER}`])
+      assert.equal(saved[key].id, OLD)
+      assert.deepEqual(saved[key].history, [OLDER])
     })
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -545,43 +545,43 @@ test('circuit breaker: id CCB refused is excluded from the ladder even though it
         const key = 'agent:main:webchat:dm:webmtqk468nmfkvrb'
         // State right after the crash: CCB minted DEAD for the failed spawn, OLD
         // (the refused id) sits on the history ladder.
-        m._resumeMap.set(key, `sand-ccb:${DEAD}`)
-        m._resumeMapProvider.set(key, 'cursor')
-        m._resumeMapHistory.set(key, [`sand-ccb:${OLD}`])
+        m._resumeMap.set(key, DEAD)
+        m._resumeMapProvider.set(key, 'ccb')
+        m._resumeMapHistory.set(key, [OLD])
 
-        // Before the fix: ladder re-promotes sand-ccb:OLD → infinite loop.
+        // Before the fix: ladder re-promotes OLD → infinite loop.
         assert.equal(
-          m._resolveDurableResumeId(key, 'cursor', undefined, undefined, { exclude: `sand-ccb:${DEAD}` }),
-          `sand-ccb:${OLD}`,
+          m._resolveDurableResumeId(key, 'ccb', undefined, undefined, { exclude: DEAD }),
+          OLD,
         )
         // Reset to crash-time state and apply the breaker as finalizeTurn does.
-        m._resumeMap.set(key, `sand-ccb:${DEAD}`)
-        m._resumeMapHistory.set(key, [`sand-ccb:${OLD}`])
+        m._resumeMap.set(key, DEAD)
+        m._resumeMapHistory.set(key, [OLD])
         const marked = m._markResumeRejectedFromError(
           key,
           JSON.stringify({ errors: [`No conversation found with session ID: ${OLD}`] }),
-          `sand-ccb:${DEAD}`,
+          DEAD,
         )
-        assert.deepEqual(marked, [`sand-ccb:${OLD}`])
+        assert.deepEqual(marked, [OLD])
         // history entry is gone immediately…
         assert.equal(m._resumeMapHistory.has(key), false)
         // …and even if something pushes it back, the ladder refuses it.
-        m._resumeMapHistory.set(key, [`sand-ccb:${OLD}`, `sand-ccb:${OLDER}`])
-        m._markResumeRejected(key, `sand-ccb:${DEAD}`)
+        m._resumeMapHistory.set(key, [OLD, OLDER])
+        m._markResumeRejected(key, DEAD)
         assert.equal(
-          m._resolveDurableResumeId(key, 'cursor', undefined, undefined, { exclude: `sand-ccb:${DEAD}` }),
+          m._resolveDurableResumeId(key, 'ccb', undefined, undefined, { exclude: DEAD }),
           undefined,
           'nothing resumable is left → caller drops to history replay instead of looping',
         )
         // _pushResumeHistory ignores rejected ids too (the session_id handler path).
         m._resumeMapHistory.delete(key)
-        m._pushResumeHistory(key, `sand-ccb:${OLD}`)
+        m._pushResumeHistory(key, OLD)
         assert.equal(m._resumeMapHistory.has(key), false)
-        m._pushResumeHistory(key, `sand-ccb:${OLDER}`)
-        assert.deepEqual(m._resumeMapHistory.get(key), [`sand-ccb:${OLDER}`])
+        m._pushResumeHistory(key, OLDER)
+        assert.deepEqual(m._resumeMapHistory.get(key), [OLDER])
         // A head that is itself rejected is not returned even when its file exists.
-        m._resumeMap.set(key, `sand-ccb:${OLD}`)
-        assert.equal(m._resolveDurableResumeId(key, 'cursor', `sand-ccb:${OLD}`), undefined)
+        m._resumeMap.set(key, OLD)
+        assert.equal(m._resolveDurableResumeId(key, 'ccb', OLD), undefined)
       } finally {
         // Drain the real async writer before restoring env/removing its fixture directory.
         await m.awaitResumeMapFlush()

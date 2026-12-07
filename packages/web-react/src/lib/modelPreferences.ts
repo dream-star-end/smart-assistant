@@ -23,6 +23,7 @@ export type PrefsView = {
   default_model_updated_at?: number;
   default_effort?: PreferenceEffort;
   default_swarm_mode?: boolean;
+  running_send_behavior?: "steer" | "queue" | "interrupt";
   notify_email?: boolean;
   notify_telegram?: boolean;
   qq_proactive_push?: boolean;
@@ -195,12 +196,13 @@ export function effortForModel(
   return model.supported_efforts?.includes(preferred) ? preferred : null;
 }
 
-/** Team mode replaces main's selected model at the bridge, so effort follows Sol's capability. */
+/** Team mode keeps the user's selected model as leader; only falls back when no model is chosen. */
 export function effectiveEffortModelId(
   selectedModelId: string | undefined,
   teamLeaderActive: boolean,
   teamLeaderModelId?: string,
 ): string | undefined {
+  if (selectedModelId) return selectedModelId;
   if (!teamLeaderActive) return selectedModelId;
   const serverLeader =
     typeof teamLeaderModelId === "string" && teamLeaderModelId.trim()

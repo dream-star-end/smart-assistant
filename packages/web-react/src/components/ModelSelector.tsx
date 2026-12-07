@@ -7,9 +7,10 @@ import {
   normalizeServiceTierForModel,
   serviceTierBillingMultiplierNumber,
 } from '@openclaude/protocol/browser'
-import { AlertTriangle, ChevronDown, Loader2, Users } from 'lucide-react'
+import { AlertTriangle, ChevronDown, Loader2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useShortViewport, useViewportClass } from '../hooks/useMdViewport'
+import type { AdvisorModelOption, CollabMode } from '../lib/collaborationConfig'
 import {
   GROK_BUILD_MODEL_ID,
   cursorPickerDef,
@@ -23,9 +24,10 @@ import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
 import { cn } from '../lib/utils'
 import { LazyModelSelectorPanel, preloadModelSelectorPanel } from './lazyModelSelectorPanel'
-import { EFFORT_OPTIONS } from './settings/effortOptions'
+import { EFFORT_OPTIONS } from '../lib/effortOptions'
 import { Badge, DropdownMenu, DropdownMenuTrigger } from './ui'
 import { AtelierIcon } from './ui/AtelierIcons'
+import { SolarIcon } from './ui/SolarIcons'
 
 export { preloadModelSelectorPanel }
 
@@ -173,6 +175,19 @@ export function ModelSelector({
   onSelectContextTier,
   serviceTier,
   onSelectServiceTier,
+  collabMode,
+  onSelectCollabMode,
+  advisorModels,
+  advisorModel,
+  advisorUnavailableReason,
+  advisorConsultParents,
+  advisorConsultParentReason,
+  advisorConsultAllowed,
+  parentEngine,
+  onSelectAdvisorModel,
+  collabAsDefault,
+  onCollabAsDefaultChange,
+  collabSaveError,
   swarmSupported,
   swarmMode,
   swarmRunning,
@@ -188,7 +203,9 @@ export function ModelSelector({
   onSelect: (id: string) => void
   onLockedSelect?: (info: LockedSelectInfo) => void
   loading?: boolean
+  /** @deprecated OCV5-1053: 团队模式不再锁死模型选择器；保留可选类型避免外部调用方破坏。 */
   teamEngineActive?: boolean
+  /** @deprecated OCV5-1053: 团队模式不再强制覆盖为固定队长模型。 */
   teamLeaderModelId?: string
   effortSupported?: readonly string[]
   effortActive?: PreferenceEffort | null
@@ -203,6 +220,20 @@ export function ModelSelector({
    */
   serviceTier?: ServiceTier | null
   onSelectServiceTier?: (tier: ServiceTier | null) => void
+  /** OCV5-1053 统一四态协作方式（单人 / 顾问 / 团队 / 蜂群）。 */
+  collabMode?: CollabMode
+  onSelectCollabMode?: (mode: CollabMode) => void
+  advisorModels?: readonly AdvisorModelOption[]
+  advisorModel?: string | null
+  advisorUnavailableReason?: string
+  advisorConsultParents?: readonly string[]
+  advisorConsultParentReason?: string
+  advisorConsultAllowed?: boolean
+  parentEngine?: string | null
+  onSelectAdvisorModel?: (id: string) => void
+  collabAsDefault?: boolean
+  onCollabAsDefaultChange?: (v: boolean) => void
+  collabSaveError?: string | null
   /** OCV5-843 Antigravity 蜂群模式：面板内协作模式开关 + 模型胶囊激活态样式。 */
   swarmSupported?: boolean
   swarmMode?: boolean
@@ -215,25 +246,21 @@ export function ModelSelector({
   /** 渲染宿主：header = 顶栏向下左对齐；composer = 输入框底栏右侧向上右对齐（OCV5-872）。 */
   placement?: 'header' | 'composer'
 }) {
+  void teamEngineActive
+  void teamLeaderModelId
   const selected = models.find((m) => m.id === selectedId)
   const selectedCursor = cursorPickerDef(
     selected ?? (selectedId ? { id: selectedId } : null),
   )
   const selectedDegraded = selected ? isDegraded(selected) : false
-  const leaderModel = resolveTeamLeaderModel(models, teamLeaderModelId, lockedModels)
-  const engineLabel = teamEngineLabel(models, teamLeaderModelId, lockedModels)
   const effectiveServiceTier = normalizeServiceTierForModel(selectedId, serviceTier)
-  const triggerCostMultiplier = teamEngineActive
-    ? 1
-    : serviceTierBillingMultiplierNumber(selectedId, effectiveServiceTier)
-  const baseLabel = triggerLabel(models, selectedId, loading)
-  const label = teamEngineActive ? engineLabel : baseLabel
+  const triggerCostMultiplier = serviceTierBillingMultiplierNumber(selectedId, effectiveServiceTier)
+  const label = triggerLabel(models, selectedId, loading)
   const mobileLabel = compactMobileModelLabel(label)
   const hasCompactLabel = mobileLabel !== label
   const fastTierMult = serviceTierBillingMultiplierNumber(selectedId, 'fast')
   const ultraTierMult = serviceTierBillingMultiplierNumber(selectedId, 'ultrafast')
   const mobileSpeedBadge = (() => {
-    if (teamEngineActive) return null
     if (selectedCursor?.fast) return 'Fast'
     if (grokBuildFastSelected(selectedId)) return 'Fast'
     if (effectiveServiceTier === 'ultrafast') return `Ultra ${ultraTierMult}×`
@@ -241,7 +268,6 @@ export function ModelSelector({
     return null
   })()
   const tierLabel = (() => {
-    if (teamEngineActive) return null
     const parts: string[] = []
     if (selectedCursor) {
       const effort = EFFORT_OPTIONS.find((o) => o.value === selectedCursor.effort)?.label
@@ -258,31 +284,34 @@ export function ModelSelector({
     }
     return parts.length > 0 ? parts.join(' · ') : null
   })()
-  const disabled = Boolean(loading || teamEngineActive || (models.length === 0 && lockedModels.length === 0))
+  const disabled = Boolean(loading || (models.length === 0 && lockedModels.length === 0))
   const viewportClass = useViewportClass()
   const shortViewport = useShortViewport()
   const useSheet = viewportClass === 'compact' || shortViewport
   const [uncontrolledSheetOpen, setUncontrolledSheetOpen] = useState(false)
-  const sheetOpen = teamEngineActive ? false : (open ?? uncontrolledSheetOpen)
+  const sheetOpen = open ?? uncontrolledSheetOpen
   const [everOpened, setEverOpened] = useState(Boolean(open))
   useEffect(() => {
     if (sheetOpen) setEverOpened(true)
   }, [sheetOpen])
   const setSheetOpen = (next: boolean) => {
-    if (teamEngineActive && next) return
     if (next) setEverOpened(true)
     onOpenChange?.(next)
     if (open === undefined) setUncontrolledSheetOpen(next)
   }
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 进入团队态即收起既有模型弹层,避免悬挂菜单仍可点选。
-  useEffect(() => {
-    if (!teamEngineActive) return
-    onOpenChange?.(false)
-    setUncontrolledSheetOpen(false)
-  }, [teamEngineActive])
 
   const selectedPromo = promoLabelOf(selected)
-  const swarmActive = Boolean(swarmMode && !teamEngineActive)
+  const effectiveCollabMode: CollabMode = collabMode ?? (swarmMode ? 'swarm' : 'solo')
+  const swarmActive = Boolean(effectiveCollabMode === 'swarm' && swarmSupported !== false)
+  const teamActive = effectiveCollabMode === 'team'
+  const advisorActive = effectiveCollabMode === 'advisor'
+  const activeCollabBadgeMode: Exclude<CollabMode, 'solo'> | null = swarmActive
+    ? 'swarm'
+    : teamActive
+      ? 'team'
+      : advisorActive
+        ? 'advisor'
+        : null
   const swarmRunningActive = Boolean(swarmRunning && swarmActive)
   const isComposer = placement === 'composer'
 
@@ -305,28 +334,32 @@ export function ModelSelector({
       title={
         loading && selected
           ? '正在切换模型，请稍候'
-          : teamEngineActive
-            ? `团队模式固定由队长模型 ${engineLabel} 执行与计费，关闭团队模式后可切换模型`
-            : selectedDegraded
-              ? '当前模型暂不可用，点击更换'
-              : swarmActive
-                ? `${label} · 蜂群模式已开启`
-                : hasCompactLabel
-                  ? label
-                  : undefined
+          : selectedDegraded
+            ? '当前模型暂不可用，点击更换'
+            : swarmActive
+              ? `${label} · 蜂群模式已开启`
+              : teamActive
+                ? `${label} · 圆桌模式已开启`
+                : advisorActive
+                  ? `${label} · 顾问模式已开启`
+                  : hasCompactLabel
+                    ? label
+                    : undefined
       }
       aria-busy={loading || undefined}
-      data-degraded={selectedDegraded && !teamEngineActive ? 'true' : undefined}
+      data-degraded={selectedDegraded ? 'true' : undefined}
       data-swarm-active={swarmActive ? 'true' : undefined}
       data-swarm-running={swarmRunningActive ? 'true' : undefined}
+      data-collab-mode={activeCollabBadgeMode ?? undefined}
       className={cn(
         isComposer
-          ? 'oc-btn-tactile oc-spring-press flex h-9 min-w-0 max-w-full items-center gap-1 rounded-full border border-border/70 bg-bg/70 px-2.5 text-caption font-medium text-fg outline-none sm:gap-1.5 sm:px-2.5 sm:text-meta [@media(hover:none)]:min-h-11 hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface'
+          ? 'oc-btn-tactile oc-spring-press flex h-9 min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full border border-border/70 bg-bg/70 px-2 text-caption font-medium text-fg outline-none sm:gap-1.5 sm:px-2.5 sm:text-meta hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface'
           : 'oc-btn-tactile oc-spring-press flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-surface/85 px-3 py-1 text-section font-medium text-fg shadow-xs outline-none sm:min-h-10 sm:rounded-lg sm:border-border/60 sm:bg-surface/65 sm:px-2.5 sm:py-1.5 [@media(hover:none)]:min-h-11 hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
         'disabled:pointer-events-none disabled:opacity-50',
-        sheetOpen && 'border-accent/45 bg-surface shadow-soft',
+        sheetOpen && 'border-border-strong bg-surface shadow-soft',
         swarmActive && 'oc-model-trigger-swarm',
-        teamEngineActive && 'border-accent/25 bg-accent-soft/70 text-accent hover:text-accent disabled:opacity-100',
+        (teamActive || advisorActive) &&
+          'border-fg/15 bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:border-fg/18 dark:bg-fg/[0.06]',
       )}
     >
       {loading ? (
@@ -337,20 +370,25 @@ export function ModelSelector({
           aria-hidden
           data-testid="model-trigger-spinner"
         />
-      ) : teamEngineActive ? (
-        <Users size={14} strokeWidth={1.75} className="shrink-0 text-accent" />
       ) : swarmActive && !selectedDegraded ? (
         <span
           className="relative inline-flex shrink-0 items-center justify-center"
           data-testid="model-trigger-swarm-icon"
         >
-          <AtelierIcon name="swarm" size={14} className="shrink-0 text-accent" />
+          <SolarIcon name="swarm" size={15} />
+        </span>
+      ) : teamActive && !selectedDegraded ? (
+        <span className="relative inline-flex shrink-0 items-center justify-center" data-testid="model-trigger-collab-icon">
+          <SolarIcon name="team" size={15} />
+        </span>
+      ) : advisorActive && !selectedDegraded ? (
+        <span className="relative inline-flex shrink-0 items-center justify-center" data-testid="model-trigger-collab-icon">
+          <SolarIcon name="advisor" size={15} />
         </span>
       ) : !selectedDegraded ? (
         <AtelierIcon name="sparkles" size={14} className="hidden shrink-0 text-accent/85 sm:block" />
       ) : null}
-      {teamEngineActive && <span className="hidden sm:inline">{'队长引擎 · '}</span>}
-      {selectedDegraded && !teamEngineActive && (
+      {selectedDegraded && (
         <AlertTriangle
           size={13}
           strokeWidth={1.75}
@@ -386,8 +424,11 @@ export function ModelSelector({
           {label}
         </span>
       )}
-      {loading && selected && !teamEngineActive ? (
-        <span className="shrink-0 text-faint" data-testid="model-trigger-loading">
+      {loading && selected ? (
+        <span
+          className={cn('text-faint', isComposer ? 'hidden shrink-0 sm:inline' : 'shrink-0')}
+          data-testid="model-trigger-loading"
+        >
           · 切换中…
         </span>
       ) : (
@@ -400,15 +441,43 @@ export function ModelSelector({
           {swarmActive && (
             <span
               data-testid="model-trigger-swarm-badge"
-              className="oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-accent/14 px-1.5 py-0.5 text-micro font-semibold leading-none text-accent"
+              className={cn(
+                'oc-badge-craft shrink-0 items-center rounded-full bg-fg/[0.065] px-1.5 py-0.5 text-micro font-medium leading-none text-fg/80 dark:bg-fg/[0.11] dark:text-fg/85',
+                isComposer ? 'hidden sm:inline-flex' : 'inline-flex',
+              )}
             >
               蜂群
+            </span>
+          )}
+          {teamActive && (
+            <span
+              data-testid="model-trigger-collab-badge"
+              className={cn(
+                'oc-badge-craft shrink-0 items-center rounded-full bg-fg/[0.065] px-1.5 py-0.5 text-micro font-medium leading-none text-fg/80 dark:bg-fg/[0.11] dark:text-fg/85',
+                isComposer ? 'hidden sm:inline-flex' : 'inline-flex',
+              )}
+            >
+              圆桌
+            </span>
+          )}
+          {advisorActive && (
+            <span
+              data-testid="model-trigger-collab-badge"
+              className={cn(
+                'oc-badge-craft shrink-0 items-center rounded-full bg-fg/[0.065] px-1.5 py-0.5 text-micro font-medium leading-none text-fg/80 dark:bg-fg/[0.11] dark:text-fg/85',
+                isComposer ? 'hidden sm:inline-flex' : 'inline-flex',
+              )}
+            >
+              顾问
             </span>
           )}
           {mobileSpeedBadge && (
             <span
               data-testid="model-trigger-speed-mobile"
-              className="oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-semibold tabular-nums text-accent sm:hidden"
+              className={cn(
+                'oc-badge-craft inline-flex shrink-0 items-center rounded-full bg-accent-soft py-0.5 text-micro font-semibold leading-none tabular-nums text-accent sm:hidden',
+                isComposer ? 'px-1' : 'px-1.5',
+              )}
             >
               {mobileSpeedBadge}
             </span>
@@ -416,22 +485,19 @@ export function ModelSelector({
         </>
       )}
       <CostMark
-        model={teamEngineActive ? leaderModel : selected}
+        model={selected}
         multiplier={triggerCostMultiplier}
-        className={cn(isComposer && 'hidden sm:inline', swarmActive && 'text-accent/80')}
+        className={cn(isComposer && 'hidden sm:inline')}
       />
-      {!teamEngineActive && <PromoBadge label={selectedPromo} className="hidden sm:inline-flex" />}
-      {!teamEngineActive && (
-        <ChevronDown
-          size={14}
-          strokeWidth={1.75}
-          className={cn(
-            'shrink-0 text-faint transition-transform duration-200 ease-spring',
-            swarmActive && 'text-accent/75',
-            sheetOpen && 'rotate-180 text-accent',
-          )}
-        />
-      )}
+      <PromoBadge label={selectedPromo} className="hidden sm:inline-flex" />
+      <ChevronDown
+        size={14}
+        strokeWidth={1.75}
+        className={cn(
+          'shrink-0 text-faint transition-transform duration-200 ease-spring',
+          sheetOpen && 'rotate-180 text-fg',
+        )}
+      />
     </button>
   )
 
@@ -443,7 +509,6 @@ export function ModelSelector({
     selectedId,
     onSelect,
     onLockedSelect,
-    teamEngineActive,
     effortSupported,
     effortActive,
     onSelectEffort,
@@ -451,9 +516,22 @@ export function ModelSelector({
     onSelectContextTier,
     serviceTier,
     onSelectServiceTier,
+    collabMode,
+    onSelectCollabMode,
+    advisorModels,
+    advisorModel,
+    advisorUnavailableReason,
+    advisorConsultParents,
+    advisorConsultParentReason,
+    advisorConsultAllowed,
+    parentEngine,
+    onSelectAdvisorModel,
+    collabAsDefault,
+    onCollabAsDefaultChange,
+    collabSaveError,
     swarmSupported,
     swarmMode: swarmActive,
-    swarmRunning: Boolean(swarmRunning && !teamEngineActive),
+    swarmRunning: Boolean(swarmRunning),
     onSelectSwarmMode,
     label,
     tierLabel,
@@ -484,7 +562,7 @@ export function ModelSelector({
           className={cn(
             'shrink-0 text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring',
             isComposer
-              ? 'h-9 rounded-full px-2 text-caption [@media(hover:none)]:min-h-11'
+              ? 'h-9 rounded-full px-2 text-caption'
               : 'min-h-11 rounded-xl px-2 text-meta',
           )}
         >

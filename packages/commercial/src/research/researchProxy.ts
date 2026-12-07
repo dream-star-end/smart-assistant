@@ -20,6 +20,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { Dispatcher } from "undici";
+import {
+  readBoundedJson as kernelReadBoundedJson,
+  sendJson as kernelSendJson,
+} from "@openclaude/kernel";
 import type { CitationStyle, EvidenceManifest, NormalizedDocument } from "@openclaude/protocol/research";
 import { resolveEvidenceGrade } from "@openclaude/protocol/research";
 import {
@@ -266,26 +270,21 @@ export type ResearchProxyHandler = (
 ) => Promise<void>;
 
 async function readBoundedJson(req: IncomingMessage, maxBytes: number): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    total += chunk.length;
-    if (total > maxBytes) throw new Error("body_too_large");
-    chunks.push(chunk);
+  try {
+    return await kernelReadBoundedJson(req, maxBytes, { emptyValue: null });
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === "PAYLOAD_TOO_LARGE") {
+      throw new Error("body_too_large");
+    }
+    throw err;
   }
-  if (total === 0) return null;
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown, requestId: string): void {
-  if (res.headersSent) return;
-  const json = JSON.stringify(body);
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
+  kernelSendJson(res, status, body, {
     "cache-control": "no-store",
     [REQUEST_ID_HEADER]: requestId,
   });
-  res.end(json);
 }
 
 function sendErr(

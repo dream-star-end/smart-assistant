@@ -1479,7 +1479,7 @@ export function validateProposal(output: string, memory: MemorySnapshot): Propos
       throw new Error('AUTO_DREAM_INVALID_BODY')
     totalBody += row.body.length
     if (totalBody > MAX_TOTAL_BODY_CHARS) throw new Error('AUTO_DREAM_BODY_BUDGET_EXCEEDED')
-    const content = `---\nname: ${row.name.trim()}\ndescription: ${row.description.trim()}\ntype: ${row.type}\n---\n${row.body.replace(/\s+$/, '')}\n`
+    const content = `---\nname: ${row.name.trim()}\ndescription: ${row.description.trim()}\ntype: ${row.type}\n---\n${row.body.trimEnd()}\n`
     if (!scanMemoryContent(content).ok) throw new Error('AUTO_DREAM_UNSAFE_MEMORY_CONTENT')
     upsertFiles.add(row.file)
     upserts.push({

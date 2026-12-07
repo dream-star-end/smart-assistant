@@ -6,6 +6,8 @@
  * 维护一套清单。稳定 id 会进入 URL 与 localStorage，发布后不得改名；改标题不改 id。
  */
 
+import type { ProductFeatureId } from "./ui/productFeatureId";
+
 export type ProductFeatureCategory = "start" | "create" | "automate" | "extend" | "account";
 
 /** 管理中心教程落点。须是 lib/manageTabs 里 ManageTab 的子集（文献 / 优化分区已下线，OCV5-360）。 */
@@ -15,6 +17,7 @@ export type SettingsDestinationSection =
   | "usage"
   | "api-access"
   | "preferences"
+  | "memory"
   | "hotkeys"
   | "feedback"
   | "about";
@@ -175,21 +178,21 @@ export const PRODUCT_CAPABILITIES = {
   },
   agents: {
     id: "agents",
-    title: "切换与安装专属智能体",
-    shortTitle: "智能体",
+    title: "切换与安装专属专家",
+    shortTitle: "专家",
     category: "extend",
     icon: "bot",
-    aliases: ["助手", "角色", "专家", "预设", "Agent"],
+    aliases: ["助手", "角色", "智能体", "预设", "Agent"],
     destination: { kind: "agent-picker" },
     requirements: ["authenticated"],
   },
   teamMode: {
     id: "team-mode",
-    title: "让多个智能体组队完成复杂任务",
-    shortTitle: "团队模式",
+    title: "让跨家族专家展开去中心化圆桌讨论",
+    shortTitle: "圆桌模式",
     category: "extend",
     icon: "users",
-    aliases: ["并行", "委派", "队长", "审查", "多 Agent", "团队"],
+    aliases: ["圆桌", "辩论", "审议", "盲投", "多 Agent", "团队"],
     destination: { kind: "agent-picker" },
     requirements: ["authenticated"],
   },
@@ -249,13 +252,13 @@ export const PRODUCT_CAPABILITIES = {
     shortTitle: "AI 市场",
     category: "extend",
     icon: "store",
-    aliases: ["市场", "安装", "更新", "卸载", "技能市场", "智能体市场", "插件市场"],
+    aliases: ["市场", "安装", "更新", "卸载", "技能市场", "专家市场", "智能体市场", "插件市场"],
     destination: { kind: "market", tab: "browse", marketKind: "skill" },
     requirements: ["authenticated"],
   },
   publish: {
     id: "marketplace-publishing",
-    title: "创建并发布技能、智能体与插件",
+    title: "创建并发布技能、专家与插件",
     shortTitle: "创作与发布",
     category: "extend",
     icon: "upload",
@@ -316,7 +319,13 @@ export const PRODUCT_CAPABILITIES = {
 } as const satisfies Record<string, ProductCapability>;
 
 export type ProductCapabilityKey = keyof typeof PRODUCT_CAPABILITIES;
-export type ProductFeatureId = (typeof PRODUCT_CAPABILITIES)[ProductCapabilityKey]["id"];
+type DerivedProductFeatureId = (typeof PRODUCT_CAPABILITIES)[ProductCapabilityKey]["id"];
+type AssertExact<A, B> = [Exclude<A, B>, Exclude<B, A>] extends [never, never] ? true : never;
+type RequireTrue<T extends true> = T;
+export type _ProductFeatureIdMatchesRegistry = RequireTrue<
+  AssertExact<DerivedProductFeatureId, ProductFeatureId>
+>;
+export type { ProductFeatureId };
 
 export const PRODUCT_CAPABILITY_LIST = Object.values(PRODUCT_CAPABILITIES) as ProductCapability[];
 
@@ -347,7 +356,7 @@ export const PRODUCT_FEATURE_CATEGORIES: readonly {
   {
     id: "extend",
     label: "扩展能力",
-    description: "智能体、团队、技能、插件与市场",
+    description: "专家、团队、技能、插件与市场",
   },
   {
     id: "account",

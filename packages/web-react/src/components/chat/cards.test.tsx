@@ -13,9 +13,11 @@ import {
   COPY_FAILED_TOAST,
   DelegateProgressCard,
   GoalCard,
+  RecoveredStepContext,
   type RenderCtx,
   ThinkingCard,
   UserCard,
+  parseUserContextChips,
 } from "./cards";
 import { prefetchMarkdownImpl } from "../Markdown";
 import { loadBeforeAll } from "../../test/moduleLoad";
@@ -1725,5 +1727,233 @@ describe("OCV5-940 存量 visible-fallback 归一化与 _emptyTurn 正文抑制"
     expect(screen.getByTestId("empty-turn-notice")).toHaveTextContent("模型本轮没有产生新内容，可直接继续对话。");
     expect(screen.queryByText("这段空轮内部文案不应在蓝框上方重复渲染")).toBeNull();
     expect(screen.queryByTestId("assistant-actions")).toBeNull();
+  });
+});
+
+describe("OCV5-997 parseUserContextChips & UserCard 上下文胶囊渲染", () => {
+  test("parseUserContextChips 解析四类上下文前缀并剥离内部 id 与容器路径，保留多行正文", () => {
+    const raw = [
+      "[网站构建模式] 请以可预览、可发布的现代 Web 站点方式设计与实现以下需求。",
+      "[使用技能] /web-design、/seo-audit — 请按对应技能规范执行。",
+      "[引用最近任务] 《竞品分析报告》(id:sess-1)、《A、B 方案对比》(id:sess-2)",
+      "[引用资料库文件] Q4-report.pdf (/api/media/q4.pdf)、design (v2).png (/home/agent/.openclaude/workspace/uploads/design (v2).png)、readme.md",
+      "",
+      "请帮我做一个产品官网。",
+      "",
+      "第二段补充需求。",
+    ].join("\n");
+
+    const parsed = parseUserContextChips(raw);
+    expect(parsed.chips).toEqual([
+      { kind: "website", label: "网站构建模式" },
+      { kind: "skill", label: "/web-design" },
+      { kind: "skill", label: "/seo-audit" },
+      { kind: "session", label: "竞品分析报告" },
+      { kind: "session", label: "A、B 方案对比" },
+      { kind: "library", label: "Q4-report.pdf" },
+      { kind: "library", label: "design (v2).png" },
+      { kind: "library", label: "readme.md" },
+    ]);
+    expect(parsed.body).toBe("请帮我做一个产品官网。\n\n第二段补充需求。");
+  });
+
+  test("parseUserContextChips 支持仅发上下文无正文、CRLF 换行、新旧会话前缀与普通消息透传", () => {
+    const contextOnly =
+      "[引用最近会话] 《移动端改版》(id:sess-9)\r\n[使用技能] /ui-polish — 请按对应技能规范执行。";
+    expect(parseUserContextChips(contextOnly)).toEqual({
+      chips: [
+        { kind: "session", label: "移动端改版" },
+        { kind: "skill", label: "/ui-polish" },
+      ],
+      body: "",
+    });
+
+    const normal = "普通问题\n[使用技能] /not-a-prefix 不应被剥离";
+    expect(parseUserContextChips(normal)).toEqual({
+      chips: [],
+      body: normal,
+    });
+
+    // 非路径括号（如版本号）保留在文件名内
+    expect(parseUserContextChips("[引用资料库文件] spec (final).pdf")).toEqual({
+      chips: [{ kind: "library", label: "spec (final).pdf" }],
+      body: "",
+    });
+  });
+
+  test("UserCard 将上下文前缀渲染为只读引用 Chip 胶囊并隐藏 id 与容器路径", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const raw = [
+      "[网站构建模式] 请以可预览、可发布的现代 Web 站点方式设计与实现以下需求。",
+      "[使用技能] /web-design — 请按对应技能规范执行。",
+      "[引用最近任务] 《竞品分析报告》(id:sess-42)",
+      "[引用资料库文件] Q4-report.pdf (/var/lib/docker/volumes/oc/_data/q4.pdf)",
+      "",
+      "生成一个现代科技落地页",
+    ].join("\n");
+
+    render(<UserCard msg={userMsg({ status: "replied", text: raw })} cb={{}} />);
+    const bubble = screen.getByTestId("message-text");
+    const chips = screen.getAllByTestId("user-context-chip");
+    expect(chips).toHaveLength(4);
+    expect(chips.map((el) => [el.getAttribute("data-chip-kind"), el.textContent])).toEqual([
+      ["website", "网站构建模式"],
+      ["skill", "/web-design"],
+      ["session", "竞品分析报告"],
+      ["library", "Q4-report.pdf"],
+    ]);
+    expect(screen.getByTestId("user-message-body")).toHaveTextContent("生成一个现代科技落地页");
+    // 不暴露内部 id 与容器路径
+    expect(bubble.textContent).not.toContain("id:sess-42");
+    expect(bubble.textContent).not.toContain("/var/lib/docker");
+    expect(bubble.textContent).not.toContain("[引用最近任务]");
+
+    // 复制按钮复制纯净正文而非内部前缀
+    fireEvent.click(screen.getByRole("button", { name: "复制" }));
+    expect(writeText).toHaveBeenCalledWith("生成一个现代科技落地页");
+  });
+
+  test("UserCard 仅发上下文无正文时只渲染引用 Chip 行不留空正文块", () => {
+    render(
+      <UserCard
+        msg={userMsg({
+          status: "replied",
+          text: "[引用资料库文件] brief.md (/workspace/brief.md)",
+        })}
+        cb={{}}
+      />,
+    );
+    expect(screen.getByTestId("user-context-chips")).toBeInTheDocument();
+    expect(screen.getByTestId("user-context-chip")).toHaveTextContent("brief.md");
+    expect(screen.queryByTestId("user-message-body")).toBeNull();
+  });
+});
+
+describe("OCV5-1015 精简动作条在活跃进行中轮与已恢复过程步骤内隐藏", () => {
+  test("活跃进行中轮（sending=true, inActiveTurn=true）带部分正文的错误行不提前露出复制/引用/更多", () => {
+    const partial = errMsg({
+      id: "a-active-held",
+      text: "已完成第四步，正在继续核验。",
+      _errorCode: "upstream_failed",
+      _errorHeldForRecovery: true,
+      usage: { costCredits: "12", traceId: "trace-active-held" },
+    });
+    const { rerender } = render(
+      <ToastProvider>
+        <AssistantCard
+          msg={partial}
+          ctx={{ isLast: false, sending: true, inActiveTurn: true }}
+          cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getByText("已完成第四步，正在继续核验。")).toBeInTheDocument();
+    expect(screen.queryByTestId("assistant-actions")).toBeNull();
+    expect(screen.queryByTestId("assistant-meta")).toBeNull();
+
+    // 对照：本轮收口后（sending=false）恢复显示精简动作条
+    rerender(
+      <ToastProvider>
+        <AssistantCard
+          msg={partial}
+          ctx={{ isLast: true, sending: false, inActiveTurn: true }}
+          cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("assistant-actions")).toBeInTheDocument();
+  });
+
+  test("折叠过程内的已恢复步骤（RecoveredStepContext）不显示精简动作条与元数据行", () => {
+    const recovered = errMsg({
+      id: "a-recovered-step",
+      text: "已完成第四步，正在继续核验。",
+      _errorCode: "upstream_failed",
+      _errorHeldForRecovery: true,
+      usage: { costCredits: "12", traceId: "trace-recovered-step" },
+    });
+    render(
+      <ToastProvider>
+        <RecoveredStepContext.Provider value>
+          <AssistantCard
+            msg={recovered}
+            ctx={{ isLast: false, sending: false, inActiveTurn: false }}
+            cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+          />
+        </RecoveredStepContext.Provider>
+      </ToastProvider>,
+    );
+    expect(screen.getByText("已完成第四步，正在继续核验。")).toBeInTheDocument();
+    expect(screen.queryByTestId("assistant-actions")).toBeNull();
+    expect(screen.queryByTestId("assistant-meta")).toBeNull();
+  });
+});
+
+describe("OCV5-1101 运行中活跃轮的中间正文不提前显示主动作条", () => {
+  const deliverableMsg = {
+    id: "a-live-deliverable",
+    role: "assistant",
+    text: "先给你一个预览卡片：\n\n```htmlpreview\n<div>preview</div>\n```",
+    ts: 1_700_000_000_000,
+    usage: { costCredits: "18", traceId: "trace-live-deliverable" },
+  } as ChatMessage;
+
+  test("活跃轮运行中（sending=true, inActiveTurn=true）即使非末行且暂为 turnFinalAssistant，也不提前渲染主动作条；收口后恢复", () => {
+    const { rerender } = render(
+      <ToastProvider>
+        <AssistantCard
+          msg={deliverableMsg}
+          ctx={{ isLast: false, sending: true, inActiveTurn: true, turnFinalAssistant: true }}
+          cb={{ onQuote: vi.fn(), onRegenerate: vi.fn(), onSaveToProject: vi.fn() }}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.queryByTestId("assistant-actions")).toBeNull();
+    expect(screen.queryByTestId("assistant-meta")).toBeNull();
+
+    // 对照：同一条回复在本轮收口后（sending=false）正常露出完整动作条
+    rerender(
+      <ToastProvider>
+        <AssistantCard
+          msg={deliverableMsg}
+          ctx={{ isLast: false, sending: false, inActiveTurn: true, turnFinalAssistant: true }}
+          cb={{ onQuote: vi.fn(), onRegenerate: vi.fn(), onSaveToProject: vi.fn() }}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("assistant-actions")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重新生成" })).toBeInTheDocument();
+  });
+
+  test("新轮运行中（sending=true）时，历史轮次（inActiveTurn=false）的动作条保持可见", () => {
+    render(
+      <ToastProvider>
+        <AssistantCard
+          msg={deliverableMsg}
+          ctx={{ isLast: false, sending: true, inActiveTurn: false, turnFinalAssistant: true }}
+          cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("assistant-actions")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制" })).toBeInTheDocument();
+  });
+
+  test("折叠过程内的已恢复普通步骤（RecoveredStepContext）不显示主动作条", () => {
+    render(
+      <ToastProvider>
+        <RecoveredStepContext.Provider value>
+          <AssistantCard
+            msg={deliverableMsg}
+            ctx={{ isLast: false, sending: false, inActiveTurn: false, turnFinalAssistant: true }}
+            cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+          />
+        </RecoveredStepContext.Provider>
+      </ToastProvider>,
+    );
+    expect(screen.queryByTestId("assistant-actions")).toBeNull();
+    expect(screen.queryByTestId("assistant-meta")).toBeNull();
   });
 });

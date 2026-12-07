@@ -347,6 +347,62 @@ describe('POST /move 动作落库', () => {
     db.close()
   })
 
+  it('P0-2: 终态 done/canceled 允许 human 移回 backlog 并清空 closedAt 记录审计，无流水线项目同样支持', async () => {
+    const db = freshDb()
+    await withServer(humanCtx(db), async (base) => {
+      const { projectId, stages } = await setup(base, db)
+      for (const terminalStatus of ['done', 'canceled'] as const) {
+        const created = await call(base, 'POST', '/api/board/tickets', {
+          projectId,
+          type: 'bug',
+          title: `终态重开-${terminalStatus}`,
+        })
+        assert.equal(created.status, 201, JSON.stringify(created.body))
+        const ticket = created.body.ticket as TicketJson
+        const closed = updateTicket(db, ticket.id, ticket.version, {
+          status: terminalStatus,
+          stageId: stages[0]!.id,
+          closedAt: Date.now(),
+        })
+        const res = await call(base, 'POST', movePath(ticket.id), {
+          toStageId: null,
+          expectedVersion: closed.version,
+        })
+        assert.equal(res.status, 200, JSON.stringify(res.body))
+        const updated = res.body.ticket as TicketJson & { closedAt: number | null }
+        assert.equal(updated.status, 'backlog')
+        assert.equal(updated.closedAt, null)
+        const acts = listActivities(db, ticket.id)
+        assert.ok(
+          acts.some((a) => a.action === 'status_changed' && a.fromValue === terminalStatus && a.toValue === 'backlog'),
+        )
+        assert.ok(acts.some((a) => a.action === 'move:return_to_backlog'))
+      }
+
+      // 无流水线项目：pipelineId === null 且 toStageId === null 应直接放行回 backlog
+      const createdNoPipe = await call(base, 'POST', '/api/board/tickets', {
+        projectId,
+        type: 'bug',
+        title: '无流水线重开',
+      })
+      assert.equal(createdNoPipe.status, 201, JSON.stringify(createdNoPipe.body))
+      const ticketNoPipe = createdNoPipe.body.ticket as TicketJson
+      const noPipe = updateTicket(db, ticketNoPipe.id, ticketNoPipe.version, {
+        status: 'done',
+        pipelineId: null,
+        stageId: null,
+        closedAt: Date.now(),
+      })
+      const resNoPipe = await call(base, 'POST', movePath(ticketNoPipe.id), {
+        toStageId: null,
+        expectedVersion: noPipe.version,
+      })
+      assert.equal(resNoPipe.status, 200, JSON.stringify(resNoPipe.body))
+      assert.equal((resNoPipe.body.ticket as TicketJson).status, 'backlog')
+    })
+    db.close()
+  })
+
   it('reopen: 终态拖到站,需确认', async () => {
     const db = freshDb()
     await withServer(humanCtx(db), async (base) => {
@@ -809,6 +865,36 @@ describe('新建单据 status', () => {
         status: 'ready',
       })
       assert.equal(res.status, 403)
+    })
+    db.close()
+  })
+})
+
+describe('confirm_required 保护中间人工审核阶段', () => {
+  it('跳过中间 human/requireHumanAck 阶段未传 confirmSkippedStages 时 422 返回 humanReviewSkippedStages', async () => {
+    const db = freshDb()
+    await withServer(humanCtx(db), async (base) => {
+      const { ticket, stages } = await setup(base, db)
+      const lastStage = stages[stages.length - 1]!
+      const ready = updateTicket(db, ticket.id, ticket.version, {
+        status: 'ready',
+        stageId: stages[0]!.id,
+      })
+      const denied = await call(base, 'POST', movePath(ticket.id), {
+        toStageId: lastStage.id,
+        expectedVersion: ready.version,
+      })
+      assert.equal(denied.status, 422, JSON.stringify(denied.body))
+      assert.equal(denied.body.code, 'confirm_required')
+      const detail = denied.body.detail as {
+        humanReviewSkippedStages: Array<{ name: string; kind: string; requireHumanAck?: boolean }>
+        warning: string | null
+      }
+      assert.ok(detail.humanReviewSkippedStages.length > 0)
+      assert.ok(
+        detail.humanReviewSkippedStages.some((s) => s.kind === 'human' || s.requireHumanAck === true),
+      )
+      assert.ok(detail.warning && detail.warning.length > 0)
     })
     db.close()
   })

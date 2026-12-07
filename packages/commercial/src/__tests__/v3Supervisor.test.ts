@@ -30,6 +30,16 @@ import type Docker from "dockerode";
 import type { Pool, PoolClient } from "pg";
 
 import {
+  _activeBackgroundCc5ReleaseCountForTest,
+  _resetCc5ReleaseCleanupForTest,
+  _setCc5ReleaseCleanupTimingForTest,
+} from "../agent-sandbox/v3supervisor/cc5ReleaseCleanup.js";
+import {
+  _resetContainerStopFenceForTest,
+  isContainerCrashFenced,
+  markContainerCrashFenced,
+} from "../dispatch/containerStopFence.js";
+import {
   provisionV3Container,
   stopAndRemoveV3Container,
   getV3ContainerStatus,
@@ -4910,13 +4920,142 @@ describe("cc5 fresh container supervisor boundary", () => {
       if (failure === "tx2") assert.equal(f.order.includes("activate"), false);
     });
   }
-  test("stop releases after the DB guard; unknown remote exit still allows Docker stop/remove", async () => {
-    const f = setup("release"); const row = await provisionV3Container(f.deps, 912);
-    await assert.rejects(stopAndRemoveV3Container(f.deps, { id: row.containerId, container_internal_id: row.dockerContainerId }),
-      (error: unknown) => error instanceof SupervisorError && error.code === "PartialV3Cleanup");
-    assert.ok(f.captured.stopped > 0 && f.captured.removed > 0);
-    assert.equal(f.pool.rows[0]!.state, "vanished");
-    assert.deepEqual(f.releaseRows, [String(row.containerId)]);
+  test("OCV5-1050: stop releases after DB guard; unproved cc5 remote exit after Docker removal completes cleanly and retries in background instead of throwing PartialV3Cleanup", async () => {
+    _resetCc5ReleaseCleanupForTest();
+    _resetContainerStopFenceForTest();
+    _setCc5ReleaseCleanupTimingForTest({ inlineWaitMs: 50, retryDelaysMs: [10, 20] });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const f = setup();
+      const row = await provisionV3Container(f.deps, 912);
+      let releaseAttempts = 0;
+      f.deps.cc5.release = async (rowId: string) => {
+        releaseAttempts++;
+        f.order.push(`release#${releaseAttempts}`);
+        f.releaseRows.push(rowId);
+        if (releaseAttempts === 1) throw new Error("REMOTE_LANE_PEER_RELEASE_UNPROVEN");
+      };
+      markContainerCrashFenced(row.containerId, "runner_crashed");
+
+      const stopped = await stopAndRemoveV3Container(f.deps, {
+        id: row.containerId,
+        container_internal_id: row.dockerContainerId,
+      });
+      assert.equal(stopped, true, "stopAndRemove must succeed once Docker container is removed");
+      assert.ok(f.captured.stopped > 0 && f.captured.removed > 0);
+      assert.equal(f.pool.rows[0]!.state, "vanished");
+      assert.equal(isContainerCrashFenced(row.containerId), false, "crash fence must be cleared after successful Docker teardown");
+      assert.equal(releaseAttempts, 1);
+
+      // Background retry runs asynchronously and succeeds on attempt #2
+      await new Promise<void>((r) => setTimeout(r, 60));
+      assert.equal(releaseAttempts, 2, "background retry must re-invoke cc5.release until proven");
+      assert.equal(_activeBackgroundCc5ReleaseCountForTest(), 0);
+      assert.equal(unhandled.length, 0);
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+      _resetCc5ReleaseCleanupForTest();
+      _resetContainerStopFenceForTest();
+    }
+  });
+  test("OCV5-1050: persistent cc5 release failure exhausts bounded background retries without unhandledRejection and never blocks fresh provision", async () => {
+    _resetCc5ReleaseCleanupForTest();
+    _setCc5ReleaseCleanupTimingForTest({ inlineWaitMs: 25, retryDelaysMs: [10, 10] });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const f = setup("release");
+      const row = await provisionV3Container(f.deps, 912);
+      const stopped = await stopAndRemoveV3Container(f.deps, {
+        id: row.containerId,
+        container_internal_id: row.dockerContainerId,
+      });
+      assert.equal(stopped, true);
+      assert.ok(f.captured.stopped > 0 && f.captured.removed > 0);
+      assert.equal(f.pool.rows[0]!.state, "vanished");
+
+      // Subsequent provision must succeed immediately rather than being blocked by PartialV3Cleanup
+      const replacement = await provisionV3Container(f.deps, 912);
+      assert.ok(replacement.containerId > row.containerId);
+
+      // Wait for bounded background retries (1 initial + 2 retries = 3 total)
+      await new Promise<void>((r) => setTimeout(r, 80));
+      assert.equal(f.releaseRows.filter((id) => id === String(row.containerId)).length, 3);
+      assert.equal(_activeBackgroundCc5ReleaseCountForTest(), 0);
+      assert.equal(unhandled.length, 0);
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+      _resetCc5ReleaseCleanupForTest();
+    }
+  });
+  test("OCV5-1050: slow/hanging cc5 release detaches after inline wait without blocking stopAndRemove, and real Docker remove failure still throws PartialV3Cleanup", async () => {
+    _resetCc5ReleaseCleanupForTest();
+    _setCc5ReleaseCleanupTimingForTest({ inlineWaitMs: 20, retryDelaysMs: [10] });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      // 1) Hanging cc5.release detaches cleanly after inlineWaitMs and retries if it later rejects
+      const fSlow = setup();
+      const row = await provisionV3Container(fSlow.deps, 912);
+      let releaseCalls = 0;
+      let rejectFirst!: (err: Error) => void;
+      fSlow.deps.cc5.release = async () => {
+        releaseCalls++;
+        if (releaseCalls === 1) {
+          await new Promise<void>((_res, rej) => { rejectFirst = rej; });
+        }
+      };
+      const started = Date.now();
+      const stopped = await stopAndRemoveV3Container(fSlow.deps, {
+        id: row.containerId,
+        container_internal_id: row.dockerContainerId,
+      });
+      const elapsed = Date.now() - started;
+      assert.equal(stopped, true);
+      assert.ok(elapsed < 500, `stopAndRemove should detach after bounded inline wait, got ${elapsed}ms`);
+      rejectFirst(new Error("REMOTE_LANE_UNAVAILABLE"));
+      await new Promise<void>((r) => setTimeout(r, 50));
+      assert.equal(releaseCalls, 2, "detached failure must schedule background retry");
+      assert.equal(_activeBackgroundCc5ReleaseCountForTest(), 0);
+
+      // 2) Real Docker remove failure MUST still throw PartialV3Cleanup even when cc5 release fails
+      const fFail = setup("release");
+      const { docker: baseDockerFail } = makeDocker({ containerId: fFail.full });
+      const origGetContainer = baseDockerFail.getContainer.bind(baseDockerFail);
+      const dockerFail = {
+        ...baseDockerFail,
+        getContainer(cid: string) {
+          const handle = origGetContainer(cid);
+          return {
+            ...handle,
+            async remove() {
+              throw httpError(500, "docker daemon remove failed");
+            },
+          };
+        },
+      } as unknown as Docker;
+      const failDeps = { ...fFail.deps, docker: dockerFail };
+      const rowFail = await provisionV3Container(failDeps, 912);
+      await assert.rejects(
+        stopAndRemoveV3Container(failDeps, {
+          id: rowFail.containerId,
+          container_internal_id: rowFail.dockerContainerId,
+        }),
+        (err: unknown) =>
+          err instanceof SupervisorError &&
+          err.code === "PartialV3Cleanup" &&
+          /remove/i.test(err.message),
+      );
+      await new Promise<void>((r) => setTimeout(r, 50));
+      assert.equal(unhandled.length, 0);
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+      _resetCc5ReleaseCleanupForTest();
+    }
   });
   test("DB guard zero rows causes no release and no Docker cleanup", async () => {
     const f = setup();

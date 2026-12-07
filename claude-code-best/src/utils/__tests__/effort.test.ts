@@ -382,6 +382,24 @@ describe("MiniMax-M3 effort support", () => {
   });
 });
 
+describe("MiniMax-M4 effort support", () => {
+  test("MiniMax-M4 放行 low/medium/high/xhigh/max，不注入硬编码默认", () => {
+    const saved = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+    Reflect.deleteProperty(process.env, "CLAUDE_CODE_EFFORT_LEVEL");
+    for (const model of ["MiniMax-M4", "minimax-m4"]) {
+      expect(modelSupportsEffort(model)).toBe(true);
+      expect(modelSupportsMaxEffort(model)).toBe(true);
+      expect(resolveAppliedEffort(model, "low")).toBe("low");
+      expect(resolveAppliedEffort(model, "medium")).toBe("medium");
+      expect(resolveAppliedEffort(model, "high")).toBe("high");
+      expect(resolveAppliedEffort(model, "xhigh")).toBe("xhigh");
+      expect(resolveAppliedEffort(model, "max")).toBe("max");
+      expect(resolveAppliedEffort(model, undefined)).toBeUndefined();
+    }
+    if (saved !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = saved;
+  });
+});
+
 describe("Moonshot K3 family effort support", () => {
   test("kimi-k3/k3-256k 放行 low/high/max，不注入默认，xhigh 降级 high", () => {
     const saved = process.env.CLAUDE_CODE_EFFORT_LEVEL;

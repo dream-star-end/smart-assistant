@@ -46,12 +46,30 @@ import { type DeclarativeSecretBag, storedBagSources, validateSecretBag } from '
  */
 export const META_TOKEN_EXPIRES_AT = 'token_expires_at'
 
+/** Token expiry status derived from non-secret `meta.token_expires_at`. */
+export type ConnectorTokenStatus = 'valid' | 'expiring_soon' | 'expired' | 'unknown'
+
+/** Threshold before expiry to warn the user proactively (24 hours). */
+export const TOKEN_EXPIRING_SOON_MS = 24 * 60 * 60 * 1000
+
 /** 从连接 meta 读 access_token 过期时刻;缺失/非法 → null(= 永不过期,见 META_TOKEN_EXPIRES_AT)。 */
 export function readTokenExpiresAt(meta: Record<string, unknown> | null | undefined): Date | null {
   const raw = meta?.[META_TOKEN_EXPIRES_AT]
   if (typeof raw !== 'string' || raw.length === 0) return null
   const t = Date.parse(raw)
   return Number.isFinite(t) ? new Date(t) : null
+}
+
+/** 根据过期时刻派生健康态:无过期时间 → unknown(长期有效/不适用);已过 → expired;24h 内 → expiring_soon。 */
+export function computeTokenStatus(
+  expiresAt: Date | null,
+  nowMs: number = Date.now(),
+): ConnectorTokenStatus {
+  if (expiresAt === null) return 'unknown'
+  const remaining = expiresAt.getTime() - nowMs
+  if (remaining <= 0) return 'expired'
+  if (remaining <= TOKEN_EXPIRING_SOON_MS) return 'expiring_soon'
+  return 'valid'
 }
 
 /** 声明式连接行(读取执行/撤销所需列)。 */
@@ -71,13 +89,16 @@ export interface DeclarativeConnectionRow {
   exec_contract_hash: Buffer | null
   auth_contract_version: number | null
   status: 'active' | 'error'
+  last_error_code: string | null
+  last_verified_at: Date | null
   meta: Record<string, unknown>
+  created_at: Date
 }
 
 const DECL_COLS = `id::text AS id, user_id::int AS user_id, provider, display_name, revision,
   aad_seed::text AS aad_seed, secret_enc, secret_nonce,
   connector_version_id::text AS connector_version_id, spec_hash, exec_contract_hash,
-  auth_contract_version, status, meta`
+  auth_contract_version, status, last_error_code, last_verified_at, meta, created_at`
 
 export interface InsertDeclarativeConnectionInput {
   userId: number
@@ -168,8 +189,9 @@ export async function insertDeclarativeConnection(
       `INSERT INTO connections
          (user_id, provider, display_name, account_key, aad_seed,
           secret_enc, secret_nonce, meta,
-          connector_version_id, spec_hash, exec_contract_hash, auth_contract_version)
-       VALUES ($1,$2,$3,$4,$5::uuid,$6,$7,$8::jsonb,$9,$10,$11,$12)
+          connector_version_id, spec_hash, exec_contract_hash, auth_contract_version,
+          status, last_verified_at, last_error_code)
+       VALUES ($1,$2,$3,$4,$5::uuid,$6,$7,$8::jsonb,$9,$10,$11,$12,'active',now(),NULL)
        RETURNING id::text AS id`,
       [
         input.userId,
@@ -190,7 +212,7 @@ export async function insertDeclarativeConnection(
   }, pool)
 }
 
-/** 列出用户的活跃声明式连接(管理界面/列表用;不含 secret)。 */
+/** 列出用户的活跃声明式连接(管理界面/列表用;不含 secret,带真实健康态与过期态)。 */
 export async function listDeclarativeConnections(
   userId: number,
   pool: Pool = getPool(),
@@ -200,6 +222,11 @@ export async function listDeclarativeConnections(
     slug: string
     displayName: string
     connectorVersionId: string | null
+    status: 'active' | 'error'
+    lastErrorCode: string | null
+    lastVerifiedAt: Date | null
+    tokenExpiresAt: Date | null
+    tokenStatus: ConnectorTokenStatus
     meta: Record<string, unknown>
     createdAt: Date
   }>
@@ -209,11 +236,16 @@ export async function listDeclarativeConnections(
     provider: string
     display_name: string
     connector_version_id: string | null
+    status: 'active' | 'error'
+    last_error_code: string | null
+    last_verified_at: Date | null
     meta: Record<string, unknown>
     created_at: Date
   }>(
     `SELECT c.id::text AS id, c.provider, c.display_name,
-            c.connector_version_id::text AS connector_version_id, c.meta, c.created_at
+            c.connector_version_id::text AS connector_version_id,
+            c.status, c.last_error_code, c.last_verified_at,
+            c.meta, c.created_at
        FROM connections c
        JOIN marketplace_skill_versions v ON v.id = c.connector_version_id
        JOIN marketplace_skill_listings l ON l.slug = v.slug
@@ -222,14 +254,88 @@ export async function listDeclarativeConnections(
       ORDER BY c.created_at DESC`,
     [userId],
   )
-  return r.rows.map((row) => ({
-    id: row.id,
-    slug: row.provider,
-    displayName: row.display_name,
-    connectorVersionId: row.connector_version_id,
-    meta: row.meta ?? {},
-    createdAt: row.created_at,
-  }))
+  const nowMs = Date.now()
+  return r.rows.map((row) => {
+    const meta = row.meta ?? {}
+    const tokenExpiresAt = readTokenExpiresAt(meta)
+    return {
+      id: row.id,
+      slug: row.provider,
+      displayName: row.display_name,
+      connectorVersionId: row.connector_version_id,
+      status: row.status === 'error' ? 'error' : 'active',
+      lastErrorCode: row.last_error_code ?? null,
+      lastVerifiedAt: row.last_verified_at ?? null,
+      tokenExpiresAt,
+      tokenStatus: computeTokenStatus(tokenExpiresAt, nowMs),
+      meta,
+      createdAt: row.created_at,
+    }
+  })
+}
+
+/** 读取一条未撤销的声明式连接(含 error 态,供测试探活 / 重命名 / 解绑使用)。 */
+export async function getDeclarativeConnectionAnyStatus(
+  id: string,
+  userId: number,
+  pool: Pool = getPool(),
+): Promise<DeclarativeConnectionRow | null> {
+  const r = await pool.query<DeclarativeConnectionRow>(
+    `SELECT id::text AS id, user_id::int AS user_id, provider, display_name, revision,
+        aad_seed::text AS aad_seed, secret_enc, secret_nonce,
+        connector_version_id::text AS connector_version_id, spec_hash, exec_contract_hash,
+        auth_contract_version, status, last_error_code, last_verified_at, meta, created_at
+      FROM connections
+      WHERE id = $1::bigint AND user_id = $2 AND revoked_at IS NULL
+        AND connector_version_id IS NOT NULL`,
+    [id, userId],
+  )
+  return r.rows[0] ?? null
+}
+
+/** 重命名声明式连接备注名(空串视为清空回退默认账号提示;最长 64 字符)。 */
+export async function renameDeclarativeConnection(
+  id: string,
+  userId: number,
+  displayName: string,
+  pool: Pool = getPool(),
+): Promise<{ id: string; displayName: string } | null> {
+  const clean = displayName.trim().slice(0, 64)
+  const r = await pool.query<{ id: string; display_name: string }>(
+    `UPDATE connections
+        SET display_name = $3, updated_at = now()
+      WHERE id = $1::bigint AND user_id = $2 AND revoked_at IS NULL
+        AND connector_version_id IS NOT NULL
+      RETURNING id::text AS id, display_name`,
+    [id, userId, clean],
+  )
+  const row = r.rows[0]
+  return row ? { id: row.id, displayName: row.display_name } : null
+}
+
+/** 回写声明式连接真实健康态(探活/运行期凭据失败或恢复)。 */
+export async function markDeclarativeConnectionHealth(
+  id: string,
+  userId: number,
+  update: { status: 'active' | 'error'; lastErrorCode: string | null; verified?: boolean },
+  pool: Pool = getPool(),
+): Promise<boolean> {
+  const errorCode =
+    update.status === 'error' && update.lastErrorCode
+      ? update.lastErrorCode.slice(0, 64)
+      : null
+  const touchVerified = update.verified === true || update.status === 'active'
+  const r = await pool.query(
+    `UPDATE connections
+        SET status = $3,
+            last_error_code = $4,
+            last_verified_at = CASE WHEN $5::boolean THEN now() ELSE last_verified_at END,
+            updated_at = now()
+      WHERE id = $1::bigint AND user_id = $2 AND revoked_at IS NULL
+        AND connector_version_id IS NOT NULL`,
+    [id, userId, update.status, errorCode, touchVerified],
+  )
+  return (r.rowCount ?? 0) > 0
 }
 
 /** 读取一条**活跃**声明式连接(id + user + 未撤销 + active + connector_version_id 非空)。 */
@@ -258,11 +364,13 @@ export async function lockDeclarativeConnectionForUpdate(
   id: string,
   userId: number,
   client: PoolClient,
+  opts?: { allowErrorStatus?: boolean },
 ): Promise<DeclarativeConnectionRow | null> {
+  const statusClause = opts?.allowErrorStatus ? '' : `AND status = 'active' `
   const r = await client.query<DeclarativeConnectionRow>(
     `SELECT ${DECL_COLS} FROM connections
       WHERE id = $1::bigint AND user_id = $2 AND revoked_at IS NULL
-        AND status = 'active' AND connector_version_id IS NOT NULL
+        ${statusClause}AND connector_version_id IS NOT NULL
       FOR UPDATE`,
     [id, userId],
   )
@@ -316,6 +424,7 @@ export async function updateDeclarativeConnectionSecret(
     `UPDATE connections
         SET secret_enc = $3, secret_nonce = $4,
             meta = COALESCE(meta, '{}'::jsonb) || $5::jsonb,
+            status = 'active', last_error_code = NULL, last_verified_at = now(),
             updated_at = now()
       WHERE id = $1::bigint AND user_id = $2 AND revoked_at IS NULL`,
     [input.connectionId, input.userId, enc.ciphertext, enc.nonce, metaPatch],

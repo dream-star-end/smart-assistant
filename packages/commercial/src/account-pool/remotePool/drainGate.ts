@@ -14,6 +14,7 @@ import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname } from 'node:path'
 import type { Pool } from 'pg'
+import { isRecord, readBoundedJson } from '@openclaude/kernel'
 
 export const DEFAULT_REMOTE_V4_DRAIN_SOCKET = '/run/openclaude-v5-selfhost/remote-v4-drain.sock'
 
@@ -177,18 +178,15 @@ export interface RemoteReleaseDrainSocketHandle {
 const activeDrainServers = new Map<string, RemoteReleaseDrainSocketHandle>()
 
 async function readSmallJson(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const c of req) {
-    total += c.length
-    if (total > 65_536) throw new Error('DRAIN_REQUEST_TOO_LARGE')
-    chunks.push(c)
+  try {
+    const parsed = await readBoundedJson(req, 65_536, { emptyValue: {} })
+    return isRecord(parsed) ? parsed : {}
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
+      throw new Error('DRAIN_REQUEST_TOO_LARGE')
+    }
+    throw err
   }
-  if (total === 0) return {}
-  const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-    ? (parsed as Record<string, unknown>)
-    : {}
 }
 
 export function startRemoteReleaseDrainSocketServer(

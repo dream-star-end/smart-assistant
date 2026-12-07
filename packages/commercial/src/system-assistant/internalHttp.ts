@@ -19,6 +19,7 @@ const command = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('catalog'), grant: token, after: z.string().max(100).optional(), limit: z.number().int().min(1).max(50).optional() }).strict(),
   z.object({ kind: z.literal('read'), grant: token, operationId, args: z.unknown().optional() }).strict(),
   z.object({ kind: z.literal('prepare'), grant: token, operationId, args: z.unknown().optional(), idempotencyKey: z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/) }).strict(),
+  z.object({ kind: z.literal('apply'), grant: token, operationId, args: z.unknown().optional(), idempotencyKey: z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/) }).strict(),
   z.object({ kind: z.literal('result'), grant: token, proposalId: z.string().uuid() }).strict(),
 ])
 export function makeInternalSystemActionsHandler(deps: {
@@ -51,6 +52,7 @@ export function makeInternalSystemActionsHandler(deps: {
           case 'catalog': sendJson(res, 200, await deps.service.registry.catalog(actor, input.after, input.limit)); return
           case 'read': sendJson(res, 200, await deps.service.registry.read(actor, input.operationId, input.args === undefined ? {} : input.args)); return
           case 'prepare': sendJson(res, 200, await deps.service.prepare(actor, input.operationId, input.args === undefined ? {} : input.args, input.idempotencyKey)); return
+          case 'apply': sendJson(res, 200, await deps.service.applyDirect(actor, input.operationId, input.args === undefined ? {} : input.args, input.idempotencyKey)); return
           case 'result': sendJson(res, 200, deps.service.result(actor.userId, input.proposalId)); return
         }
       })
@@ -58,8 +60,11 @@ export function makeInternalSystemActionsHandler(deps: {
       if (e instanceof ContainerIdentityError) { sendJson(res, 401, { error: { code: 'UNAUTHORIZED', message: '容器身份无法核验。' } }); return }
       if (e instanceof SystemHelpGrantError) { sendJson(res, e.code === 'UNAVAILABLE' ? 503 : 403, { error: { code: e.code, message: '当前回合的系统帮助凭证已失效，请重新核验。' } }); return }
       if (e instanceof SystemOperationRejected || e instanceof SystemActionError) {
-        const status = e.code === 'NOT_FOUND' ? 404 : e.code === 'INVALID_INPUT' ? 400 : e.code === 'FORBIDDEN' ? 403 : e.code === 'UNAVAILABLE' ? 503 : 409
-        sendJson(res, status, { error: { code: e.code, message: '操作不可用或状态已变化，请重新查看。' } }); return
+        const status = e.code === 'NOT_FOUND' ? 404 : e.code === 'INVALID_INPUT' ? 400 : e.code === 'FORBIDDEN' || e.code === 'CONFIRMATION_REQUIRED' ? 403 : e.code === 'UNAVAILABLE' ? 503 : 409
+        const message = e.code === 'CONFIRMATION_REQUIRED'
+          ? '该操作属于中/高风险，需要用户确认，请改用 prepare 生成确认卡。'
+          : '操作不可用或状态已变化，请重新查看。'
+        sendJson(res, status, { error: { code: e.code, message } }); return
       }
       if (e instanceof HttpError) { sendJson(res, e.status, { error: { code: e.code, message: '系统帮助请求未完成，请重新核验。' } }); return }
       sendJson(res, 503, { error: { code: 'UNAVAILABLE', message: '系统操作暂不可用。' } })

@@ -200,6 +200,7 @@ export interface EngineAuthorityOverride {
   readonly executionBackend?: RemoteExecutionBackend
   readonly engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
   readonly canonicalModel: string
+  readonly supportsVision?: boolean
   /** 诊断/审计用(不参与判定)。 */
   readonly source?: 'bridge_signed' | 'local_catalog'
 }
@@ -320,6 +321,11 @@ export function createEngine(
   }
   const factory = engineFactories.get(engineId)
   if (!factory) {
+    if (engineId === 'cursor') {
+      throw new Error(
+        `[engine] engine 'cursor' has been retired — switch session/agent to an active model (registered: ${registeredEngines().join(', ') || 'none'})`,
+      )
+    }
     throw new Error(
       `[engine] no adapter registered for engine '${engineId}' — fail-closed (registered: ${registeredEngines().join(', ') || 'none'})`,
     )

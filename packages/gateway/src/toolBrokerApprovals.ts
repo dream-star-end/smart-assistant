@@ -97,6 +97,8 @@ export interface GatewayToolBrokerRuntimeOptions {
   readonly maxConsumedNonces?: number
   readonly approvalBridge?: ToolBrokerApprovalBridge
   readonly baseToolEnv?: Readonly<Record<string, string | undefined>>
+  /** Selfhost host wrapper binary path (null/undefined on commercial containers). */
+  readonly hostBin?: string | null
   readonly registerDefaultMcpTools?: boolean
   readonly registerAntigravityHook?: boolean
   readonly registerEfficiencyHook?: boolean

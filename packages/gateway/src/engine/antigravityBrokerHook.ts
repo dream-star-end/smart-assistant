@@ -28,6 +28,13 @@ import {
   installAntigravityReadOnlyGuard,
   resolveAntigravityReadOnlyPythonBin,
 } from './antigravityReadOnlyGuard.js'
+import {
+  buildAntigravityHookEventsConfig,
+  buildSwarmPlaybookGuardPySection,
+  hasEnforcedSwarmPlaybookReadOnly,
+  installAntigravitySwarmPlaybookGuard,
+} from './antigravitySwarmPlaybookGuard.js'
+import type { TrustedSwarmPlaybookPolicy } from './swarmPlaybookExpand.js'
 
 const TOOL_BROKER_LOCAL_PREFIX = '/internal/v3/tool-broker'
 
@@ -280,6 +287,9 @@ def main():
         _deny("broker_hook_invalid_payload")
         return
 
+    if _handle_session_start_if_needed(payload):
+        return
+
     calls = _extract_tool_calls(payload)
     if calls is None:
         _deny("broker_hook_invalid_payload")
@@ -309,6 +319,11 @@ def main():
         if local_err is not None:
             _deny(local_err)
             return
+    else:
+        swarm_pb_err = _local_swarm_playbook_check(payload, name, args)
+        if swarm_pb_err is not None:
+            _deny(swarm_pb_err)
+            return
 
     try:
         with open(TOKEN_FILE, "r", encoding="utf-8") as fh:
@@ -322,6 +337,9 @@ def main():
         return
 
     req_body = {"toolName": name, "arguments": args, "engine": "antigravity"}
+    conv_id_hdr = _extract_hook_conv_id(payload)
+    if conv_id_hdr:
+        req_body["conversationId"] = conv_id_hdr
     cmd = _extract_command(args)
     if cmd is not None:
         req_body["command"] = cmd
@@ -336,7 +354,8 @@ def main():
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SEC) as resp:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=HTTP_TIMEOUT_SEC) as resp:
             status = getattr(resp, "status", resp.getcode())
             resp_raw = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
@@ -382,6 +401,10 @@ export function buildAntigravityBrokerPreToolHookPy(opts: {
   readonly mode: ExecutionPolicyMode
   readonly brokerUrl: string
   readonly tokenFile: string
+  readonly swarmPlaybookPolicy?: TrustedSwarmPlaybookPolicy | null
+  readonly sessionBrainDir?: string
+  readonly rootConvFile?: string
+  readonly knownRootConvId?: string
 }): string {
   if (!isLoopbackBrokerUrl(opts.brokerUrl)) {
     throw new Error(
@@ -389,10 +412,18 @@ export function buildAntigravityBrokerPreToolHookPy(opts: {
     )
   }
   const evaluateUrl = `${opts.brokerUrl.replace(/\/+$/, '')}${TOOL_BROKER_LOCAL_PREFIX}/hook-evaluate`
+  const pbSection = buildSwarmPlaybookGuardPySection({
+    policy: opts.swarmPlaybookPolicy ?? null,
+    sessionBrainDir: opts.sessionBrainDir,
+    rootConvFile: opts.rootConvFile,
+    knownRootConvId: opts.knownRootConvId,
+  })
   const header = `#!/usr/bin/env python3
 import json
+import os
 import posixpath
 import re
+import stat
 import sys
 import urllib.error
 import urllib.request
@@ -449,7 +480,8 @@ ${formatPyStringSet(ANTIGRAVITY_READ_ONLY_DIRECT_MCP_TOOLS)}
 
 ALLOWED_CALL_MCP_TOOLS = frozenset({
 ${formatPyStringSet(ANTIGRAVITY_READ_ONLY_MCP_TOOLS)}
-})`
+})
+${pbSection}`
   return `${header}${ANTIGRAVITY_BROKER_HOOK_PY_BODY}`
 }
 
@@ -499,6 +531,9 @@ export function installAntigravityBrokerHook(opts: {
   readonly brokerUrl: string
   readonly hookToken: string
   readonly mcpToken?: string
+  readonly swarmPlaybookPolicy?: TrustedSwarmPlaybookPolicy | null
+  readonly sessionBrainDir?: string
+  readonly knownRootConvId?: string
   readonly pythonBinCandidates?: readonly string[]
   readonly timeoutSec?: number
   readonly trackCredFile?: (filePath: string) => void
@@ -512,6 +547,9 @@ export function installAntigravityBrokerHook(opts: {
   const hookTokenFile = join(credBase, `${prefix}${ANTIGRAVITY_BROKER_HOOK_TOKEN_FILE}`)
   atomicWriteVerifiedMode400(hookTokenFile, `${opts.hookToken.trim()}\n`)
   opts.trackCredFile?.(hookTokenFile)
+  const enforceSwarmPb = opts.mode === 'normal' && hasEnforcedSwarmPlaybookReadOnly(opts.swarmPlaybookPolicy)
+  const rootConvFile = enforceSwarmPb ? join(credBase, `${prefix}swarm-root-conv`) : undefined
+  if (rootConvFile) opts.trackCredFile?.(rootConvFile)
 
   let mcpTokenFile: string | null = null
   const trimmedMcpToken = opts.mcpToken?.trim()
@@ -526,10 +564,22 @@ export function installAntigravityBrokerHook(opts: {
     mode: opts.mode,
     brokerUrl: opts.brokerUrl,
     tokenFile: hookTokenFile,
+    swarmPlaybookPolicy: enforceSwarmPb ? opts.swarmPlaybookPolicy : null,
+    sessionBrainDir: opts.sessionBrainDir,
+    rootConvFile,
+    knownRootConvId: opts.knownRootConvId,
   })
   const guardScriptSha256 = atomicWriteVerifiedMode400(guardScriptPath, guardSource)
 
-  const hooksConfig = buildAntigravityBrokerHooksConfig(pythonBin, guardScriptPath, timeoutSec)
+  const hooksConfig = enforceSwarmPb
+    ? buildAntigravityHookEventsConfig({
+        groupName: ANTIGRAVITY_BROKER_HOOK_GROUP,
+        pythonBin,
+        scriptPath: guardScriptPath,
+        timeoutSec,
+        includeSessionStart: true,
+      })
+    : buildAntigravityBrokerHooksConfig(pythonBin, guardScriptPath, timeoutSec)
   const hooksConfigPath = join(opts.configDir, 'hooks.json')
   const hooksConfigSha256 = atomicWriteVerifiedMode400(
     hooksConfigPath,
@@ -599,6 +649,9 @@ function projectBoundAntigravityBrokerHook(
     readonly configDir: string
     readonly credDir?: string
     readonly ensurePrivateDir?: (dir: string) => string
+    readonly swarmPlaybookPolicy?: TrustedSwarmPlaybookPolicy | null
+    readonly sessionBrainDir?: string
+    readonly knownRootConvId?: string
   },
   mode: ExecutionPolicyMode,
   binding: AntigravityBrokerHookBinding,
@@ -617,6 +670,9 @@ function projectBoundAntigravityBrokerHook(
       brokerUrl: binding.brokerUrl,
       hookToken: binding.hookToken,
       mcpToken: binding.mcpToken,
+      swarmPlaybookPolicy: opts.swarmPlaybookPolicy,
+      sessionBrainDir: opts.sessionBrainDir,
+      knownRootConvId: opts.knownRootConvId,
       timeoutSec: binding.timeoutSec ?? ANTIGRAVITY_BROKER_HOOK_TIMEOUT_SEC,
       trackCredFile: binding.trackCredFile,
     })
@@ -632,16 +688,16 @@ function projectBoundAntigravityBrokerHook(
     ...(binding.leaseId ? { OPENCLAUDE_TOOL_BROKER_LEASE_ID: binding.leaseId } : {}),
     ...(binding.turnId ? { OPENCLAUDE_TOOL_BROKER_TURN_ID: binding.turnId } : {}),
   }
-  const readOnlyGuard: AntigravityReadOnlyGuardArtifacts | null =
-    effectiveMode === 'normal'
-      ? null
-      : {
-          pythonBin: artifacts.pythonBin,
-          guardScriptPath: artifacts.guardScriptPath,
-          guardScriptSha256: artifacts.guardScriptSha256,
-          hooksConfigPath: artifacts.hooksConfigPath,
-          hooksConfigSha256: artifacts.hooksConfigSha256,
-        }
+  const hasGuard = effectiveMode !== 'normal' || hasEnforcedSwarmPlaybookReadOnly(opts.swarmPlaybookPolicy)
+  const readOnlyGuard: AntigravityReadOnlyGuardArtifacts | null = !hasGuard
+    ? null
+    : {
+        pythonBin: artifacts.pythonBin,
+        guardScriptPath: artifacts.guardScriptPath,
+        guardScriptSha256: artifacts.guardScriptSha256,
+        hooksConfigPath: artifacts.hooksConfigPath,
+        hooksConfigSha256: artifacts.hooksConfigSha256,
+      }
   return {
     readOnlyGuard,
     brokerHook: artifacts,
@@ -650,15 +706,6 @@ function projectBoundAntigravityBrokerHook(
   }
 }
 
-/**
- * Unified turn hook projection for `antigravityPlatform.ts`.
- * - When a live ToolBroker binding is present (explicit or registered by Gateway),
- *   installs the 65s `PreToolUse` broker hook on ALL turns (`normal`, `read_only`,
- *   `hermetic_no_tools`) with credentials isolated outside `launchHome` (B02) and
- *   returns scoped MCP broker env variables plus synchronous `revokeTurnTokens`.
- * - When standalone (no Gateway broker active), preserves fail-closed offline
- *   `readonly_guard.py` / hermetic guard and scrubs stale hooks on normal turns.
- */
 export function projectAntigravityTurnHooks(opts: {
   readonly launchHome: string
   readonly configDir: string
@@ -670,6 +717,9 @@ export function projectAntigravityTurnHooks(opts: {
   readonly readOnly: boolean
   readonly hermeticNoTools: boolean
   readonly workspaceCwd?: string
+  readonly swarmPlaybookPolicy?: TrustedSwarmPlaybookPolicy | null
+  readonly sessionBrainDir?: string
+  readonly knownRootConvId?: string
   readonly explicitBrokerHook?: AntigravityBrokerHookBinding | null
 }): ProjectAntigravityTurnHooksResult {
   const mode: ExecutionPolicyMode = opts.hermeticNoTools
@@ -712,6 +762,25 @@ export function projectAntigravityTurnHooks(opts: {
       readOnlyGuard: installAntigravityReadOnlyGuard({
         launchHome: opts.launchHome,
         configDir: opts.configDir,
+      }),
+      brokerHook: null,
+      mcpBrokerEnv: {},
+      revokeTurnTokens: null,
+    }
+  }
+
+  if (hasEnforcedSwarmPlaybookReadOnly(opts.swarmPlaybookPolicy) && opts.sessionBrainDir) {
+    clearAntigravityHookGroupIfPresent(opts.configDir, ANTIGRAVITY_BROKER_HOOK_GROUP)
+    return {
+      readOnlyGuard: installAntigravitySwarmPlaybookGuard({
+        launchHome: opts.launchHome,
+        configDir: opts.configDir,
+        credDir: opts.credDir,
+        ensurePrivateDir: opts.ensurePrivateDir,
+        tokenFilePrefix: `pb_${Date.now().toString(36)}`,
+        policy: opts.swarmPlaybookPolicy,
+        sessionBrainDir: opts.sessionBrainDir,
+        knownRootConvId: opts.knownRootConvId,
       }),
       brokerHook: null,
       mcpBrokerEnv: {},

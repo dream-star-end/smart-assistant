@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 
 import {
   DELEGATE_CONTEXT_TTL_MS,
+  inspectConsultTurnToken,
   isConsultTurnClaims,
   issueConsultTurnToken,
   issueDelegateContextToken,
@@ -75,6 +76,39 @@ describe('delegateContext token', () => {
     assert.equal(claims.turnKey, 'a'.repeat(64))
     assert.equal(claims.turnIndex, 3)
     assert.equal(claims.collabMode, 'advisor')
+  })
+
+  it('v2 token validates four-state swarm collabMode while inspectConsultTurnToken only accepts advisor', () => {
+    const swarmToken = issueConsultTurnToken({
+      agentId: 'coding-assistant',
+      sessionKey: 'agent:coding-assistant:webchat:dm:s1',
+      depth: 0,
+      turnKey: 'b'.repeat(64),
+      turnIndex: 1,
+      collabMode: 'swarm',
+      configVersion: 'v1:swarm:',
+    })
+    const verified = verifyDelegateContextToken(swarmToken)
+    assert.ok(verified)
+    assert.equal(isConsultTurnClaims(verified), true)
+    if (isConsultTurnClaims(verified)) {
+      assert.equal(verified.collabMode, 'swarm')
+    }
+    assert.equal(inspectConsultTurnToken(swarmToken), null)
+
+    const advisorToken = issueConsultTurnToken({
+      agentId: 'coding-assistant',
+      sessionKey: 'agent:coding-assistant:webchat:dm:s1',
+      depth: 0,
+      turnKey: 'c'.repeat(64),
+      turnIndex: 1,
+      collabMode: 'advisor',
+      configVersion: 'v1:advisor:gpt-6-astra',
+    })
+    const inspected = inspectConsultTurnToken(advisorToken)
+    assert.ok(inspected)
+    assert.equal(inspected.hmacOk, true)
+    assert.equal(inspected.claims.agentId, 'coding-assistant')
   })
 })
 

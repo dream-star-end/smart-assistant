@@ -15,20 +15,19 @@
  */
 
 import {
-  closeSync,
-  constants as fsConstants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  readSync,
-  realpathSync,
-  unlinkSync,
-  writeSync,
+  closeSync, constants as fsConstants, fstatSync, lstatSync,
+  openSync, readFileSync, readSync, realpathSync,
 } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
-import { SWARM_MAX_POST_CHARS, type SwarmMemberRole, extractSwarmMentions } from "@openclaude/protocol";
+import {
+  SWARM_MAX_POST_CHARS,
+  type SwarmMemberRole,
+  type SwarmPlaybookCategory,
+  type SwarmPlaybookId,
+  extractSwarmMentions,
+} from "@openclaude/protocol";
+import { hasAuthoritativeCoordinatorRoster } from "./engine/antigravitySwarmCleanup.js";
 import {
   createNativeSwarmWakeTarget,
   extractMemberConversationId,
@@ -39,10 +38,50 @@ import {
   type SwarmWakeTargetContext,
   type SwarmWakeTargetHandler,
 } from "./engine/nativeSwarmWake.js";
-import { formatBoardTimestamp } from "./remoteSwarmLocks.js";
+import {
+  renderExpandedSwarmPlaybook,
+  type SwarmPlaybookRuntimeMode,
+} from "./engine/swarmPlaybookExpand.js";
+import { appendBoardLineNoSymlink, formatBoardTimestamp } from "./remoteSwarmLocks.js";
+import {
+  discoverLatestSwarmDirectory, hasValidCoordinatorMemberStructure, isForkedWorkerGhostSwarm,
+  listValidSwarmDirectories, resolveCoordinatorSwarmIdInBrain, type DiscoveredSwarmDirectory,
+} from "./swarmDirDiscovery.js";
+import { SWARM_FILE_LOCK_STALE_MS, withVerifiedSwarmFileMutex } from "./swarmFileMutex.js";
+import {
+  type InjectSwarmDirectiveResult,
+  type InjectSwarmDirectiveSuccess,
+  type SteerSessionIdempotencyScope,
+  type StoredSteerBoardPost,
+  type SwarmCommandErrorCode,
+  type SwarmCommandFailure,
+  extractSwarmSteerIdempotencyKey,
+  finalizeSteerDirectiveDelivery,
+  findExistingSteerPostByRequestId,
+  lookupCommittedRouteSteerReceipt,
+  normalizeSwarmIdempotencyKey,
+  runSteerWithImmutableTargetBinding,
+} from "./swarmSteerIdempotency.js";
 
-export { createNativeSwarmWakeTarget, lookupActiveNativeSwarmWakeHandler };
-export type { SwarmWakeDeliveryStatus, SwarmWakeOutcome, SwarmWakeTargetContext, SwarmWakeTargetHandler };
+export {
+  createNativeSwarmWakeTarget,
+  discoverLatestSwarmDirectory,
+  hasValidCoordinatorMemberStructure,
+  isForkedWorkerGhostSwarm,
+  listValidSwarmDirectories,
+  lookupActiveNativeSwarmWakeHandler,
+  resolveCoordinatorSwarmIdInBrain,
+};
+export type {
+  DiscoveredSwarmDirectory,
+  SwarmPlaybookCategory,
+  SwarmPlaybookId,
+  SwarmPlaybookRuntimeMode,
+  SwarmWakeDeliveryStatus,
+  SwarmWakeOutcome,
+  SwarmWakeTargetContext,
+  SwarmWakeTargetHandler,
+};
 
 const CONVERSATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_MEMBER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -53,35 +92,16 @@ const MAX_BOARD_SCAN_BYTES = 64 * 1024 * 1024;
 /** Tail window scanned first when `board.jsonl` grows past 256 KB so large boards stay O(1). */
 const BOARD_TAIL_SCAN_BYTES = 256 * 1024;
 const MAX_COMMAND_BODY_BYTES = 32 * 1024;
-const BOARD_LOCK_STALE_MS = 15_000;
 const BOARD_LOCK_TIMEOUT_MS = 5_000;
-const BOARD_LOCK_BASE_DELAY_MS = 15;
-const BOARD_LOCK_MAX_DELAY_MS = 120;
-const BOARD_LOCK_JITTER_MS = 15;
-
-/** Per-swarmDir in-process serialization queue to eliminate intra-process lock thrashing. */
-const boardLockQueues = new Map<string, Promise<unknown>>();
 
 export const SWARM_COMMAND_ROUTE_RE = /^\/api\/sessions\/([^/]+)\/swarm\/command\/?$/;
 
-export type SwarmCommandErrorCode =
-  | "INVALID_CONVERSATION_ID"
-  | "SWARM_NOT_FOUND"
-  | "SYMLINK_REJECTED"
-  | "INVALID_TARGET"
-  | "INVALID_MESSAGE"
-  | "MEMBER_NOT_FOUND"
-  | "MEMBER_ALREADY_KILLED"
-  | "CANNOT_KILL_COORDINATOR"
-  | "LOCK_CONTENTION"
-  | "ABORTED"
-  | "IO_FAILED";
-
-export interface SwarmCommandFailure {
-  ok: false;
-  code: SwarmCommandErrorCode;
-  error: string;
-}
+export type {
+  InjectSwarmDirectiveResult,
+  InjectSwarmDirectiveSuccess,
+  SwarmCommandErrorCode,
+  SwarmCommandFailure,
+};
 
 export interface InjectSwarmDirectiveOptions {
   brainDir: string;
@@ -96,29 +116,20 @@ export interface InjectSwarmDirectiveOptions {
   sender?: string;
   /** 控制事件类型(默认 `steer`,网关停滞告警传 `stall`)。 */
   controlKind?: string;
+  /** 可选幂等去重键(`Idempotency-Key` / `idempotencyKey` / `requestId`)。 */
+  idempotencyKey?: string;
+  requestId?: string;
+  /** 可选 HTTP 会话级不可变目标绑定作用域(`(userId, sessionId)`),防止跨 Swarm 重试重投。 */
+  sessionIdempotencyScope?: SteerSessionIdempotencyScope;
   now?: number;
-  /** 可选测试钩子:覆盖 `.board.lock` 异步等待上限(默认 5000ms)。 */
+  /** 可选测试钩子:覆盖 `.board.lock` 异步等待上限(默认 5000ms)与过期阈值(默认 30000ms)。 */
   lockTimeoutMs?: number;
+  lockStaleMs?: number;
   /** 可选取消围栏:在获得文件锁后、真正写入 `board.jsonl` 前做最后一次校验,返回 true 时放弃写入并返回 `ABORTED`。 */
   shouldAbort?: () => boolean;
   /** 可选实时唤醒回调:讨论板追加成功后触发,异常会被安全捕获为 `board_only_unwoken` 而不破坏已落盘消息。 */
   wakeTarget?: SwarmWakeTargetHandler;
 }
-
-export interface InjectSwarmDirectiveSuccess {
-  ok: true;
-  seq: number;
-  target: string;
-  channel: string;
-  agent: string;
-  text: string;
-  mentions: string[];
-  time: string;
-  wakeDelivery?: SwarmWakeDeliveryStatus;
-  wakeDetail?: string;
-}
-
-export type InjectSwarmDirectiveResult = InjectSwarmDirectiveSuccess | SwarmCommandFailure;
 
 export interface TerminateSwarmMemberOptions {
   brainDir: string;
@@ -129,8 +140,9 @@ export interface TerminateSwarmMemberOptions {
   now?: number;
   /** 可选权威执行器回执回调:仅当真实会话执行器确认目标实例已停止并返回 `true` 时,才返回 `status: 'confirmed'`;否则诚实返回 `status: 'requested'`。 */
   confirmByExecutor?: (memberName: string, reason: string) => boolean | Promise<boolean>;
-  /** 可选测试钩子:覆盖 `.board.lock` 异步等待上限(默认 5000ms)。 */
+  /** 可选测试钩子:覆盖 `.board.lock` 异步等待上限(默认 5000ms)与过期阈值(默认 30000ms)。 */
   lockTimeoutMs?: number;
+  lockStaleMs?: number;
   /** 可选实时唤醒回调:通知写入讨论板后触发,用于唤醒 coordinator 或诚实回传 `board_only_unwoken`。 */
   wakeTarget?: SwarmWakeTargetHandler;
 }
@@ -158,6 +170,7 @@ interface RawRosterRecord {
 }
 
 interface VerifiedSwarmDir {
+  conversationId: string;
   swarmDir: string;
   realBrainDir: string;
   dev: number;
@@ -198,7 +211,7 @@ function resolveSafeSwarmDir(
     }
     return {
       ok: true,
-      dir: { swarmDir: realSwarmDir, realBrainDir, dev: lastStat.dev, ino: lastStat.ino },
+      dir: { conversationId, swarmDir: realSwarmDir, realBrainDir, dev: lastStat.dev, ino: lastStat.ino },
     };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
@@ -207,6 +220,18 @@ function resolveSafeSwarmDir(
     }
     return { ok: false, code: "IO_FAILED", error: `cannot inspect swarm directory: ${(err as Error).message}` };
   }
+}
+
+async function resolveNonGhostSwarmDir(
+  brainDir: string,
+  conversationId: string,
+): Promise<{ ok: true; dir: VerifiedSwarmDir } | SwarmCommandFailure> {
+  const dirRes = resolveSafeSwarmDir(brainDir, conversationId);
+  if (!dirRes.ok) return dirRes;
+  if (await isForkedWorkerGhostSwarm(brainDir, conversationId)) {
+    return { ok: false, code: "SWARM_NOT_FOUND", error: "forked worker ghost swarm directory rejected" };
+  }
+  return dirRes;
 }
 
 function assertSwarmDirIdentity(dir: VerifiedSwarmDir): SwarmCommandFailure | null {
@@ -221,117 +246,50 @@ function assertSwarmDirIdentity(dir: VerifiedSwarmDir): SwarmCommandFailure | nu
   }
 }
 
-function sleepAsync(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, Math.max(1, ms));
-  });
-}
-
-async function runInSwarmDirQueue<T>(swarmDir: string, fn: () => Promise<T>): Promise<T> {
-  const prev = boardLockQueues.get(swarmDir) ?? Promise.resolve();
-  let release!: () => void;
-  const tail = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const chained = prev.catch(() => undefined).then(() => tail);
-  boardLockQueues.set(swarmDir, chained);
-  await prev.catch(() => undefined);
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (boardLockQueues.get(swarmDir) === chained) {
-      boardLockQueues.delete(swarmDir);
-    }
-  }
-}
-
 /**
- * 异步独占锁文件保护 `board.jsonl` 读序号 + 追加(防并发指令序号撞车，绝不阻塞事件循环)。
- * 采用进程内 per-swarmDir Promise 队列 + 异步带抖动指数退避重试，保持 `O_NOFOLLOW`/symlink 安全校验不降级。
+ * 复用全网关唯一的 `.board.lock` 持有者校验 + 心跳续租互斥实现 (`swarmFileMutex.ts`),
+ * 保证慢盘幂等扫描期间不会被其他进程按 mtime 误判过期夺锁,释放时严格核对锁 `(dev, ino)` 身份。
  */
 async function withSwarmBoardLock<T>(
   dir: VerifiedSwarmDir,
-  now: number,
+  _now: number,
   fn: () => T | SwarmCommandFailure | Promise<T | SwarmCommandFailure>,
   lockTimeoutMs: number = BOARD_LOCK_TIMEOUT_MS,
+  lockStaleMs: number = SWARM_FILE_LOCK_STALE_MS,
 ): Promise<T | SwarmCommandFailure> {
-  return runInSwarmDirQueue(dir.swarmDir, async () => {
-    const identityErr = assertSwarmDirIdentity(dir);
-    if (identityErr) return identityErr;
-
-    const lockPath = path.join(dir.swarmDir, ".board.lock");
-    const lockFlags =
-      fsConstants.O_WRONLY |
-      fsConstants.O_CREAT |
-      fsConstants.O_EXCL |
-      (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
-
-    const deadline = Date.now() + Math.max(20, lockTimeoutMs);
-    let lockFd: number | null = null;
-    let attempt = 0;
-    for (;;) {
-      try {
-        lockFd = openSync(lockPath, lockFlags, 0o600);
-        writeSync(lockFd, `${process.pid}:${now}\n`, null, "utf8");
-        closeSync(lockFd);
-        lockFd = null;
-        break;
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | null)?.code;
-        if (code === "ELOOP") {
-          return { ok: false, code: "SYMLINK_REJECTED", error: "board lock symlink rejected" };
-        }
-        if (code === "EEXIST") {
-          // 检查是否为过期孤儿锁或符号链接
-          let unlinkedStale = false;
-          try {
-            const st = lstatSync(lockPath);
-            if (st.isSymbolicLink()) {
-              return { ok: false, code: "SYMLINK_REJECTED", error: "board lock symlink rejected" };
-            }
-            if (Date.now() - st.mtimeMs > BOARD_LOCK_STALE_MS) {
-              try {
-                unlinkSync(lockPath);
-                unlinkedStale = true;
-              } catch {
-                /* raced */
-              }
-            }
-          } catch {
-            // lock already released
-            unlinkedStale = true;
-          }
-          const remaining = deadline - Date.now();
-          if (remaining <= 0 && !unlinkedStale) {
-            return { ok: false, code: "LOCK_CONTENTION", error: "swarm board lock busy; retry shortly" };
-          }
-          if (!unlinkedStale) {
-            const backoff = Math.min(
-              BOARD_LOCK_MAX_DELAY_MS,
-              BOARD_LOCK_BASE_DELAY_MS * Math.min(8, attempt + 1),
-            );
-            const jitter = Math.floor(Math.random() * BOARD_LOCK_JITTER_MS);
-            await sleepAsync(Math.min(remaining, backoff + jitter));
-          }
-          attempt += 1;
-          continue;
-        }
-        return { ok: false, code: "IO_FAILED", error: `cannot acquire board lock: ${(err as Error).message}` };
-      }
+  try {
+    return await withVerifiedSwarmFileMutex(
+      {
+        swarmDir: dir.swarmDir,
+        lockFileName: ".board.lock",
+        symlinkErrorCode: "SWARM_BOARD_SYMLINK_REJECTED",
+        timeoutErrorCode: "SWARM_BOARD_LOCK_TIMEOUT",
+        maxWaitMs: lockTimeoutMs,
+        staleMs: lockStaleMs,
+        beforeAcquire: () => {
+          const err = assertSwarmDirIdentity(dir);
+          if (err) throw err;
+        },
+        afterAcquire: () => {
+          const err = assertSwarmDirIdentity(dir);
+          if (err) throw err;
+        },
+      },
+      fn,
+    );
+  } catch (err: unknown) {
+    if (err && typeof err === "object" && "ok" in err && (err as { ok?: unknown }).ok === false) {
+      return err as SwarmCommandFailure;
     }
-
-    try {
-      const recheck = assertSwarmDirIdentity(dir);
-      if (recheck) return recheck;
-      return await fn();
-    } finally {
-      if (lockFd !== null) {
-        try { closeSync(lockFd); } catch { /* ignore */ }
-      }
-      try { unlinkSync(lockPath); } catch { /* ignore */ }
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg === "SWARM_BOARD_SYMLINK_REJECTED") {
+      return { ok: false, code: "SYMLINK_REJECTED", error: "board lock symlink rejected" };
     }
-  });
+    if (msg === "SWARM_BOARD_LOCK_TIMEOUT") {
+      return { ok: false, code: "LOCK_CONTENTION", error: "swarm board lock busy; retry shortly" };
+    }
+    return { ok: false, code: "IO_FAILED", error: `cannot acquire board lock: ${msg}` };
+  }
 }
 
 function readRosterSafe(
@@ -361,6 +319,9 @@ function readRosterSafe(
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { ok: false, code: "IO_FAILED", error: "members.json is not a JSON object" };
+    }
+    if (!hasAuthoritativeCoordinatorRoster(dir.conversationId, parsed as Record<string, unknown>)) {
+      return { ok: false, code: "SWARM_NOT_FOUND", error: "inconsistent or ghost swarm roster rejected" };
     }
     return { ok: true, membersPath, roster: parsed as RawRosterRecord };
   } catch (err) {
@@ -455,21 +416,27 @@ function readBoardHeadSeq(boardPath: string): { ok: true; headSeq: number } | Sw
 async function appendBoardPostLocked(
   dir: VerifiedSwarmDir,
   now: number,
-  post: { agent: string; channel: string; text: string; time: string; control?: Record<string, unknown> },
+  post: { agent: string; channel: string; text: string; time: string; control?: Record<string, unknown>; requestId?: string },
   lockTimeoutMs?: number,
   shouldAbort?: () => boolean,
-): Promise<{ ok: true; seq: number } | SwarmCommandFailure> {
+  lockStaleMs?: number,
+): Promise<{ ok: true; seq: number; deduplicated?: boolean; requestId?: string; existingPost?: StoredSteerBoardPost } | SwarmCommandFailure> {
   if (shouldAbort?.()) {
     return { ok: false, code: "ABORTED", error: "directive cancelled before commit" };
   }
+  const reqKey = normalizeSwarmIdempotencyKey(post.requestId);
   return withSwarmBoardLock(
     dir,
     now,
-    () => {
-      if (shouldAbort?.()) {
-        return { ok: false, code: "ABORTED", error: "directive cancelled before commit" };
-      }
+    async () => {
+      if (shouldAbort?.()) return { ok: false, code: "ABORTED", error: "directive cancelled before commit" };
+      const freshRoster = readRosterSafe(dir);
+      if (!freshRoster.ok) return freshRoster;
       const boardPath = path.join(dir.swarmDir, "board.jsonl");
+      if (reqKey) {
+        const existing = await findExistingSteerPostByRequestId(boardPath, reqKey, post.agent);
+        if (existing) return { ok: true, seq: existing.seq, deduplicated: true, requestId: reqKey, existingPost: existing };
+      }
       const seqRes = readBoardHeadSeq(boardPath);
       if (!seqRes.ok) return seqRes;
       const nextSeq = seqRes.headSeq + 1;
@@ -480,35 +447,22 @@ async function appendBoardPostLocked(
         text: post.text,
         time: post.time,
         ...(post.control ? { control: post.control } : {}),
+        ...(reqKey ? { request_id: reqKey } : {}),
       })}\n`;
 
-      let fd: number | null = null;
       try {
-        const flags =
-          fsConstants.O_WRONLY |
-          fsConstants.O_APPEND |
-          fsConstants.O_CREAT |
-          (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
-        fd = openSync(boardPath, flags, 0o600);
-        const fst = fstatSync(fd);
-        if (!fst.isFile()) {
-          return { ok: false, code: "SYMLINK_REJECTED", error: "board.jsonl is not a regular file" };
-        }
-        writeSync(fd, line, null, "utf8");
-        return { ok: true, seq: nextSeq };
+        appendBoardLineNoSymlink(dir.swarmDir, line);
+        return { ok: true, seq: nextSeq, ...(reqKey ? { requestId: reqKey } : {}) };
       } catch (err) {
-        const code = (err as NodeJS.ErrnoException | null)?.code;
-        if (code === "ELOOP") {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg === "SWARM_BOARD_SYMLINK_REJECTED" || (err as NodeJS.ErrnoException | null)?.code === "ELOOP") {
           return { ok: false, code: "SYMLINK_REJECTED", error: "board.jsonl symlink rejected" };
         }
-        return { ok: false, code: "IO_FAILED", error: `failed to append board.jsonl: ${(err as Error).message}` };
-      } finally {
-        if (fd !== null) {
-          try { closeSync(fd); } catch { /* ignore */ }
-        }
+        return { ok: false, code: "IO_FAILED", error: `failed to append board.jsonl: ${msg}` };
       }
     },
     lockTimeoutMs,
+    lockStaleMs,
   );
 }
 
@@ -520,6 +474,67 @@ function formatDirectedSwarmText(target: string, rawMsg: string): string {
   if (extractSwarmMentions(rawMsg).includes(target.toLowerCase())) return rawMsg;
   const sep = /^[ \t>]*(`{3,}|~{3,})/.test(rawMsg) ? "\n" : " ";
   return `@${target}${sep}${rawMsg}`;
+}
+
+async function prepareTargetSwarmForSteer(
+  opts: InjectSwarmDirectiveOptions,
+  target: string,
+  agent: string,
+  channel: string,
+  fullText: string,
+  time: string,
+  controlKind: string,
+  reqKey: string | undefined,
+  now: number,
+): Promise<
+  | {
+      ok: true;
+      conversationId: string;
+      swarmDir: string;
+      commitAndDeliver: () => Promise<InjectSwarmDirectiveResult>;
+    }
+  | { ok: false; failure: InjectSwarmDirectiveResult }
+> {
+  const dirRes = await resolveNonGhostSwarmDir(opts.brainDir, opts.conversationId);
+  if (!dirRes.ok) return { ok: false, failure: dirRes };
+  const rosterRes = readRosterSafe(dirRes.dir);
+  if (!rosterRes.ok) return { ok: false, failure: rosterRes };
+  const members =
+    rosterRes.roster.members && typeof rosterRes.roster.members === "object"
+      ? rosterRes.roster.members
+      : {};
+  if (target.toLowerCase() !== "all") {
+    const entry = members[target];
+    if (!entry && target.toLowerCase() !== "coordinator") {
+      return {
+        ok: false,
+        failure: { ok: false, code: "MEMBER_NOT_FOUND", error: `member "${target}" is not registered in this swarm` },
+      };
+    }
+    if (entry && entry.killed === true) {
+      return {
+        ok: false,
+        failure: { ok: false, code: "MEMBER_ALREADY_KILLED", error: `member "${target}" has already been terminated` },
+      };
+    }
+  }
+  return {
+    ok: true,
+    conversationId: dirRes.dir.conversationId,
+    swarmDir: dirRes.dir.swarmDir,
+    commitAndDeliver: async () => {
+      const appended = await appendBoardPostLocked(
+        dirRes.dir, now,
+        { agent, channel, text: fullText, time, control: { kind: controlKind, target }, requestId: reqKey },
+        opts.lockTimeoutMs, opts.shouldAbort, opts.lockStaleMs,
+      );
+      if (!appended.ok) return appended;
+      return finalizeSteerDirectiveDelivery({
+        swarmDir: dirRes.dir.swarmDir, target, channel, agent, fullText, time, controlKind,
+        targetConversationId: extractMemberConversationId(members, target), wakeTarget: opts.wakeTarget, appended,
+      });
+    },
+  };
 }
 
 /**
@@ -542,35 +557,6 @@ export async function injectSwarmDirective(
   }
   const agent = (opts.sender ?? "human").trim() || "human";
 
-  const dirRes = resolveSafeSwarmDir(opts.brainDir, opts.conversationId);
-  if (!dirRes.ok) return dirRes;
-
-  const rosterRes = readRosterSafe(dirRes.dir);
-  if (!rosterRes.ok) return rosterRes;
-
-  const members =
-    rosterRes.roster.members && typeof rosterRes.roster.members === "object"
-      ? rosterRes.roster.members
-      : {};
-
-  if (target.toLowerCase() !== "all") {
-    const entry = members[target];
-    if (!entry && target.toLowerCase() !== "coordinator") {
-      return {
-        ok: false,
-        code: "MEMBER_NOT_FOUND",
-        error: `member "${target}" is not registered in this swarm`,
-      };
-    }
-    if (entry && entry.killed === true) {
-      return {
-        ok: false,
-        code: "MEMBER_ALREADY_KILLED",
-        error: `member "${target}" has already been terminated`,
-      };
-    }
-  }
-
   const fullText = formatDirectedSwarmText(target, rawMsg);
   if (fullText.length > SWARM_MAX_POST_CHARS) {
     return {
@@ -583,17 +569,19 @@ export async function injectSwarmDirective(
   const now = opts.now ?? Date.now();
   const time = formatBoardTimestamp(new Date(now));
   const controlKind = (opts.controlKind ?? "steer").trim() || "steer";
-  const appended = await appendBoardPostLocked(
-    dirRes.dir, now,
-    { agent, channel, text: fullText, time, control: { kind: controlKind, target } },
-    opts.lockTimeoutMs, opts.shouldAbort,
-  );
-  if (!appended.ok) return appended;
-  const wake = await invokeSwarmWakeTarget(opts.wakeTarget, {
-    target, seq: appended.seq, channel, text: fullText, controlKind,
-    targetConversationId: extractMemberConversationId(members, target),
+  const reqKey = extractSwarmSteerIdempotencyKey({ idempotencyKey: opts.idempotencyKey, requestId: opts.requestId });
+
+  return runSteerWithImmutableTargetBinding({
+    brainDir: opts.brainDir,
+    currentConversationId: opts.conversationId,
+    sessionScope: opts.sessionIdempotencyScope,
+    sender: agent,
+    requestId: reqKey,
+    target,
+    fallbackTime: time,
+    prepareTarget: () =>
+      prepareTargetSwarmForSteer(opts, target, agent, channel, fullText, time, controlKind, reqKey, now),
   });
-  return { ok: true, seq: appended.seq, target, channel, agent, text: fullText, mentions: extractSwarmMentions(fullText), time, ...wake };
 }
 
 /**
@@ -620,7 +608,7 @@ export async function terminateSwarmMember(
     };
   }
 
-  const dirRes = resolveSafeSwarmDir(opts.brainDir, opts.conversationId);
+  const dirRes = await resolveNonGhostSwarmDir(opts.brainDir, opts.conversationId);
   if (!dirRes.ok) return dirRes;
 
   const rosterRes = readRosterSafe(dirRes.dir);
@@ -664,9 +652,11 @@ export async function terminateSwarmMember(
     dirRes.dir, now,
     {
       agent: sender, channel: "main", text: noticeText, time,
-      control: { kind: "terminate", target: memberName, status: confirmed ? "confirmed" : "requested", reason },
+      control: { kind: "terminate", action: "kill", target: memberName, status: confirmed ? "confirmed" : "requested", reason },
     },
     opts.lockTimeoutMs,
+    undefined,
+    opts.lockStaleMs,
   );
   if (!appended.ok) return appended;
   const wake = await invokeSwarmWakeTarget(opts.wakeTarget, {
@@ -676,16 +666,7 @@ export async function terminateSwarmMember(
   return { ok: true, status: confirmed ? "confirmed" : "requested", memberName, alreadyKilled: false, noticeSeq: appended.seq, time, ...wake };
 }
 
-// ── 高阶剧本库(7 套内置科研/工程默认模板) ─────────────────────────────────────
-
-export type SwarmPlaybookId =
-  | "parallel-impl-verify"
-  | "multi-source-lit-verify"
-  | "arch-deep-audit"
-  | "multi-option-review"
-  | "research-write-review-revise"
-  | "research-controlled-exp-loop"
-  | "scientific-deep-audit";
+// ── 高阶剧本库(8 套内置工程/科研/决策/产品默认模板) ───────────────────────────
 
 export interface SwarmPlaybookRoleSpec {
   name: string;
@@ -699,7 +680,7 @@ export interface SwarmPlaybookTemplate {
   id: SwarmPlaybookId;
   title: string;
   aliases: readonly string[];
-  category: "engineering" | "research" | "decision";
+  category: SwarmPlaybookCategory;
   summary: string;
   channels: readonly { name: string; topic: string }[];
   roles: readonly SwarmPlaybookRoleSpec[];
@@ -720,32 +701,10 @@ export const SWARM_PLAYBOOK_TEMPLATES: readonly SwarmPlaybookTemplate[] = Object
       { name: "verify", topic: "分支预合并、独立回归测试、边界审查与缺陷追踪" },
     ],
     roles: [
-      {
-        name: "coordinator",
-        role: "coordinator",
-        workspace: "inherit",
-        responsibility: "仅做最小边界切分与接口契约约定即发车，不亲手编码/串行消化过程讨论；收尾终审预整合结果并统一 commit/push。",
-      },
-      {
-        name: "worker-a",
-        role: "worker",
-        workspace: "share",
-        responsibility: "负责核心模块切片 A 实现及对应单元测试，严禁越界修改他人文件；完工后在 #verify 直接 @verifier 交接并附贴号 #seq（勿 CC @coordinator）。",
-      },
-      {
-        name: "worker-b",
-        role: "worker",
-        workspace: "share",
-        responsibility: "负责外围/集成切片 B 实现及对应单元测试，严禁越界修改他人文件；完工后在 #verify 直接 @verifier 交接并附贴号 #seq（勿 CC @coordinator）。",
-      },
-      {
-        name: "verifier",
-        role: "verifier",
-        workspace: "inherit",
-        readOnly: true,
-        responsibility:
-          "独立只读复核代码差异、运行触碰范围目标单测与类型检查（多分支收口时可由 coordinator 另派 integrator 预合并后验收；仅做功能自测核验，不替代 T2 跨家族独立审计），发现阻断问题直接 @原作者 返修（限 1 轮复核收口），全绿后一次 @coordinator [done]。",
-      },
+      { name: "coordinator", role: "coordinator", workspace: "inherit", responsibility: "仅做最小边界切分与接口契约约定即发车，不亲手编码/串行消化过程讨论；收尾终审预整合结果并统一 commit/push。" },
+      { name: "worker-a", role: "worker", workspace: "share", responsibility: "负责核心模块切片 A 实现及对应单元测试，严禁越界修改他人文件；完工后在 #verify 直接 @verifier 交接并附贴号 #seq（勿 CC @coordinator）。" },
+      { name: "worker-b", role: "worker", workspace: "share", responsibility: "负责外围/集成切片 B 实现及对应单元测试，严禁越界修改他人文件；完工后在 #verify 直接 @verifier 交接并附贴号 #seq（勿 CC @coordinator）。" },
+      { name: "verifier", role: "verifier", workspace: "inherit", readOnly: true, responsibility: "独立只读复核代码差异、运行触碰范围目标单测与类型检查（多分支收口时可由 coordinator 另派 integrator 预合并后验收；仅做功能自测核验，不替代 T2 跨家族独立审计），发现阻断问题直接 @原作者 返修（限 1 轮复核收口），全绿后一次 @coordinator [done]。" },
     ],
     workflow: [
       "1. @coordinator 发布最小接口契约、零交集文件所有权清单与下游交接链至 @all（本地原生蜂群需复用已读上下文可传 fork:\"coordinator\"，远端蜂群用自包含 brief + 贴号 #seq）。",
@@ -863,13 +822,13 @@ export const SWARM_PLAYBOOK_TEMPLATES: readonly SwarmPlaybookTemplate[] = Object
   },
   {
     id: "multi-option-review",
-    title: "多方案评审",
-    aliases: ["方案评审", "option-review", "rfc-review", "架构选型"],
+    title: "多方案对抗与圆桌评审",
+    aliases: ["方案评审", "多方案评审", "option-review", "rfc-review", "架构选型", "council", "圆桌评审"],
     category: "decision",
-    summary: "稳健渐进派、架构重构派与红队反方三视角对抗评审，产出量化决策矩阵与回滚预案。",
+    summary: "稳健渐进派、架构重构派与红队反方独立盲答对抗，结合跨家族五段分歧对比产出量化决策矩阵与强制回滚预案。",
     channels: [
-      { name: "main", topic: "决策背景、对比矩阵与最终选型建议" },
-      { name: "debate", topic: "多方案提案与红队质询交锋" },
+      { name: "main", topic: "决策背景、跨家族五段对比、量化决策矩阵与最终选型及回滚预案" },
+      { name: "debate", topic: "双提案独立盲答与红队质询交锋" },
     ],
     roles: [
       {
@@ -877,39 +836,40 @@ export const SWARM_PLAYBOOK_TEMPLATES: readonly SwarmPlaybookTemplate[] = Object
         role: "coordinator",
         workspace: "inherit",
         readOnly: true,
-        responsibility: "定义评判维度与硬约束，主持方案质询，收敛形成决策矩阵与最终推荐。",
+        responsibility: "定义评判维度与硬约束，主持双提案独立盲答与红队质询，按跨家族五段对比（共识/矛盾/部分覆盖/独有洞见/盲点）收敛形成量化决策矩阵、最终推荐与强制回滚预案。",
       },
       {
         name: "proposer-conservative",
         role: "worker",
         workspace: "inherit",
         readOnly: true,
-        responsibility: "提出低风险、最小改动、高向后兼容性的渐进方案，给出工期与收益。",
+        responsibility: "独立盲答提出低风险、最小改动、高向后兼容性的渐进方案，给出工期、收益与灰度回滚步骤，首轮严禁参考另一提案。",
       },
       {
         name: "proposer-radical",
         role: "worker",
         workspace: "inherit",
         readOnly: true,
-        responsibility: "提出面向长期演进的根治/重构方案，量化架构红利与迁移步骤。",
+        responsibility: "独立盲答提出面向长期演进的根治/重构方案，量化架构红利、迁移成本与回退开关，首轮严禁参考另一提案。",
       },
       {
         name: "devil-advocate",
         role: "verifier",
         workspace: "inherit",
         readOnly: true,
-        responsibility: "担任红队反方：逐一拆解两套方案的隐含假设、边界故障、运维与回滚成本。",
+        responsibility: "担任红队反方与跨家族对比审查员：逐一拆解双提案的隐含假设、边界故障、运维与回滚成本，输出「共识/矛盾/部分覆盖/独有洞见/盲点」五段对比。",
       },
     ],
     workflow: [
-      "1. @coordinator 发布问题背景、约束条件与评分维度（风险/工期/维护性/可回滚性）。",
-      "2. @proposer-conservative 与 @proposer-radical 独立提交方案，避免相互锚定。",
-      "3. @devil-advocate 针对两套方案发起结构化红队质询，指出最致命失效模式。",
-      "4. @coordinator 综合质询结果产出对比矩阵、推荐选项及灰度回滚预案。",
+      "1. @coordinator 发布问题背景、硬约束条件与评分维度（风险/工期/维护性/可回滚性），明确首轮双提案独立盲答规则。",
+      "2. @proposer-conservative 与 @proposer-radical 并行开展双提案独立盲答防锚定（互不参考对方输出），各自给出方案架构、收益、风险与回退路径。",
+      "3. @devil-advocate 针对双提案发起结构化红队质询，按跨家族五段对比（共识/矛盾/部分覆盖/独有洞见/盲点）拆解分歧并指出最致命失效模式。",
+      "4. @coordinator 综合五段对比与质询结果，产出量化决策矩阵、推荐选项、明确的不选理由与强制回滚预案（含触发阈值与可执行回退步骤）。",
     ],
     guardrails: [
-      "双提案阶段独立发帖，避免过早趋同。",
-      "最终推荐必须附带明确的不选理由与可验证的回滚路径。",
+      "双提案阶段强制独立盲答防锚定，严禁提前参考或照抄对方方案导致过早趋同。",
+      "对比收敛必须完整覆盖跨家族五段对比（共识/矛盾/部分覆盖/独有洞见/盲点），严禁把矛盾分歧抹平成单一结论。",
+      "全员严格只读，评审期间不修改仓库源码；最终推荐必须附带明确的不选理由与可验证的强制回滚预案。",
     ],
   },
   {
@@ -1052,7 +1012,7 @@ export const SWARM_PLAYBOOK_TEMPLATES: readonly SwarmPlaybookTemplate[] = Object
         role: "coordinator",
         workspace: "inherit",
         responsibility:
-          "冻结稿件/代码/数据基线 SHA-256 并用 `oc-docx extract --latex` 保真分片读稿；统筹四层节奏并在第三层并行调用 `delegate_tasks` 发起四大家族强档跨模型盲审（GPT `gpt-6.2-astra`/`gpt-6.2-sol`、Gemini `antigravity-gemini-4-neon`/`antigravity-gemini-4-carbon`、Grok `grok-build`、DeepSeek `deepseek-v4-flash`；非四大家族与弱档/轻量档在 `--scientific-gate` 中不计入跨家族覆盖，上游 500/429 自动切换同家族强档或其余三大家族强档替补）；第四层运行 `oc-review verify --dir <dir> --script-root <dir>`（默认只采集，经审计或净室脚本显式 `--unsafe-local-exec`，显式 `OC_WITNESS_VERDICT` 协议）与 `oc-review collate --scientific-gate --verification ...`（首轮先 `oc-review ledger init` 或省略 `--ledger`，复核轮次挂载 `--ledger`），仅在 `confirmedP0=0 && unverifiedP0=0 && familyCount>=2 && chao1Residual<0.5`（PASS_READY）时放行。",
+          "冻结稿件/代码/数据基线 SHA-256 并用 `oc-docx extract --latex` 保真分片读稿；统筹四层节奏并在第三层并行调用 `delegate_tasks` 发起四大家族强档跨模型盲审（GPT `gpt-6.2-astra`/`gpt-6.2-sol`、Gemini `antigravity-gemini-4-neon`/`antigravity-gemini-4-carbon`、MiniMax `MiniMax-M4`、DeepSeek `deepseek-v4-flash`；非四大家族与弱档/轻量档在 `--scientific-gate` 中不计入跨家族覆盖，上游 500/429 自动切换同家族强档或其余三大家族强档替补）；第四层运行 `oc-review verify --dir <dir> --script-root <dir>`（默认只采集，经审计或净室脚本显式 `--unsafe-local-exec`，显式 `OC_WITNESS_VERDICT` 协议）与 `oc-review collate --scientific-gate --verification ...`（首轮先 `oc-review ledger init` 或省略 `--ledger`，复核轮次挂载 `--ledger`），仅在 `confirmedP0=0 && unverifiedP0=0 && familyCount>=2 && chao1Residual<0.5`（PASS_READY）时放行。",
       },
       {
         name: "cleanroom-verifier",
@@ -1091,14 +1051,70 @@ export const SWARM_PLAYBOOK_TEMPLATES: readonly SwarmPlaybookTemplate[] = Object
       "1. @coordinator 冻结稿件/代码/指标表基线 SHA-256，使用 `oc-docx extract --latex`（大稿按 `--toc`/`--section` 分片）保真提取公式与正文，并先执行 `oc-review ledger init --file <dir>/decision-ledger.json`（或首轮 `collate` 省略 `--ledger`，复核轮次再挂 `--ledger`）后广播 @all。",
       "2. 第一层（#cleanroom）：@cleanroom-verifier 执行 SymPy/Octave/pint/hypothesis 非零大参数净室引擎与 SSOT 全表数值对账，产出遵循 `OC_WITNESS_VERDICT` 协议的反例脚本（`repro_script`）并同步至 #slices。",
       "3. 第二层（#slices）：@physics-slice-auditor、@math-code-parity-auditor、@impact-regression-guard 按零交集物理/代码/影响面边界并行只读深审，严格遵循「零反例不立项」，每条 P0/P1 必附 `.py`/`.m` 反例脚本（正常 `exit 0` 并经 `OC_WITNESS_VERDICT_FILE` 或 stdout `OC_WITNESS_VERDICT: {\"status\":\"confirmed\"|\"refuted\",\"summary\":\"...\"}` 输出裁决）。",
-      "4. 第三层（#redteam）：@coordinator 并行调用 `delegate_tasks` 发起四大家族强档跨模型独立盲审（GPT `gpt-6.2-astra`/`gpt-6.2-sol`、Gemini `antigravity-gemini-4-neon`/`antigravity-gemini-4-carbon`、Grok `grok-build`、DeepSeek `deepseek-v4-flash`）；非四大家族与弱档/轻量档在 `--scientific-gate` 中不计入跨家族覆盖与 Chao1 捕获，若任一上游返回 500/429，立即切同家族强档或其余三大家族强档替补，保住跨家族正交覆盖。",
+      "4. 第三层（#redteam）：@coordinator 并行调用 `delegate_tasks` 发起四大家族强档跨模型独立盲审（GPT `gpt-6.2-astra`/`gpt-6.2-sol`、Gemini `antigravity-gemini-4-neon`/`antigravity-gemini-4-carbon`、MiniMax `MiniMax-M4`、DeepSeek `deepseek-v4-flash`）；非四大家族与弱档/轻量档在 `--scientific-gate` 中不计入跨家族覆盖与 Chao1 捕获，若任一上游返回 500/429，立即切同家族强档或其余三大家族强档替补，保住跨家族正交覆盖。",
       "5. 第四层（#redteam → #main）：@coordinator 先运行 `oc-review verify --dir <dir> --script-root <dir> --manuscript <file>` 默认安全只采集（绝不直接执行未审计的外部评审脚本；无内核沙箱时 `--exec` 亦自动退回只采集）；仅当脚本由 `@cleanroom-verifier` 自写或经逐行审计无越界读写/外联后，方可显式加 `--unsafe-local-exec` 在当前容器内运行（明确不提供内核级文件系统/网络隔离；要求 `exit 0` + 携带匹配 `finding_digest` 的 `OC_WITNESS_VERDICT`，崩溃/非零退出/截断一律 `unverified` 绝不降级 P0），再执行 `oc-review collate --dir <dir> --script-root <dir> --manuscript <file> --scientific-gate --verification <dir>/verification-report.json [--ledger <dir>/decision-ledger.json]`；仅当 `confirmedP0=0 && unverifiedP0=0 && familyCount>=2 && chao1Residual<0.5`（`PASS_READY`）方可封版放行。",
     ],
     guardrails: [
       "全体审查员与净室验证员严格只读，审计阶段禁止私自改动稿件或业务源码。",
       "零反例不立项与诚实执行边界：所有数学/物理/代码 P0/P1 主张必须附 `.py`/`.m` `repro_script`；外部未审计脚本默认只采集不执行，仅经 `@cleanroom-verifier` 重写或逐行审计后才允许 `--unsafe-local-exec` 按 `OC_WITNESS_VERDICT`（必含匹配 `finding_digest`）协议仲裁；评审 JSON 自填 `verified_by_machine` 仅作展示、绝不能降级 P0，唯有绑定 `findingDigest` + `scriptSha256` + 稿件版本的机器证伪报告方可自动排除误判。",
       "根治修 1 破 2：每轮修订后必须过 `@impact-regression-guard` 调用链与门控穿透检查及非零大参数净室往返回归，杜绝半拉子补丁静默退回旧模型。",
-      "严格执行科学深审量化停机门禁：仅四大家族强档（GPT `gpt-6.2-astra`/`gpt-6.2-sol`、Gemini `antigravity-gemini-4-neon`/`antigravity-gemini-4-carbon`、Grok `grok-build`、DeepSeek `deepseek-v4-flash`）计入跨家族覆盖（非四大家族与弱档/轻量档在 `--scientific-gate` 中不计入覆盖），上游 500/429 立即切同家族强档或其余三大家族强档替补，必须经 `oc-review collate --scientific-gate` 达成 `confirmedP0=0 && unverifiedP0=0 && familyCount>=2 && chao1Residual<0.5`（`PASS_READY`）后方可交付。",
+      "严格执行科学深审量化停机门禁：仅四大家族强档（GPT `gpt-6.2-astra`/`gpt-6.2-sol`、Gemini `antigravity-gemini-4-neon`/`antigravity-gemini-4-carbon`、MiniMax `MiniMax-M4`、DeepSeek `deepseek-v4-flash`）计入跨家族覆盖（非四大家族与弱档/轻量档在 `--scientific-gate` 中不计入覆盖），上游 500/429 立即切同家族强档或其余三大家族强档替补，必须经 `oc-review collate --scientific-gate` 达成 `confirmedP0=0 && unverifiedP0=0 && familyCount>=2 && chao1Residual<0.5`（`PASS_READY`）后方可交付。",
+    ],
+  },
+  {
+    id: "product-discovery-prd",
+    title: "新产品调研与 PRD 策划",
+    aliases: ["产品调研", "product-discovery", "prd-discovery", "需求策划", "竞品PRD"],
+    category: "product",
+    summary:
+      "竞品侦察与用户痛点取证、技术与商业可行性评估、产品经理收敛输出结构化 PRD、竞品矩阵与分期路线图。",
+    channels: [
+      { name: "main", topic: "产品定位、核心假设、最终 PRD 与分期路线图交付" },
+      { name: "discovery", topic: "竞品矩阵、用户痛点取证与市场数据溯源" },
+      { name: "feasibility", topic: "技术/成本/合规可行性评估与 MVP 边界收敛" },
+    ],
+    roles: [
+      {
+        name: "coordinator",
+        role: "coordinator",
+        workspace: "inherit",
+        responsibility:
+          "明确目标用户群体、业务边界与核心待验证假设，统筹竞品调研→可行性评估→PRD 撰写节奏并把关最终交付质量。",
+      },
+      {
+        name: "market-scout",
+        role: "worker",
+        workspace: "inherit",
+        readOnly: true,
+        responsibility:
+          "独立只读开展竞品分析、市场格局与用户痛点取证，所有数据与引用必须标注来源与时间，禁止臆造指标。",
+      },
+      {
+        name: "feasibility-analyst",
+        role: "verifier",
+        workspace: "inherit",
+        readOnly: true,
+        responsibility:
+          "独立只读评估技术架构、研发工期、商业化与合规风险，标注 MVP 边界、关键依赖与不可行假设。",
+      },
+      {
+        name: "prd-architect",
+        role: "worker",
+        workspace: "share",
+        responsibility:
+          "整合竞品证据与可行性边界，输出结构化 PRD 文档（目标/用户场景/功能清单/验收标准/埋点指标/MVP 与分期路线图）。",
+      },
+    ],
+    workflow: [
+      "1. @coordinator 划定产品方向、目标用户画像、核心假设与必查竞品清单，广播至 @all。",
+      "2. @market-scout 在 #discovery 严格只读完成竞品功能矩阵、定价模式与用户痛点取证（每条数据附来源与时间），直接交接 @feasibility-analyst 与 @prd-architect（引用贴号 #seq，勿 CC @coordinator）。",
+      "3. @feasibility-analyst 在 #feasibility 严格只读评估技术可行性、成本边界、合规风险与 MVP 范围切分，标注待证伪假设并交接 @prd-architect。",
+      "4. @prd-architect 综合两线证据产出完整 PRD（含竞品矩阵、核心用户旅程、P0/P1/P2 优先级、验收口径与分期路线图），经 @feasibility-analyst 复核约束无遗漏后一次性 @coordinator [done] 收口交付。",
+    ],
+    guardrails: [
+      "竞品与市场数据必须标注来源与时间，禁止臆造用户规模、转化率或竞品定价指标。",
+      "@market-scout 与 @feasibility-analyst 保持严格只读，调研与评估期间不得改动项目源码或配置文件。",
+      "PRD 必须明确区分 MVP（首期必做）与后续迭代边界，并给出可量化的成功指标与风险降级方案。",
     ],
   },
 ]);
@@ -1120,6 +1136,7 @@ export function getSwarmPlaybook(idOrAlias: string): SwarmPlaybookTemplate | nul
 export interface ExpandSwarmPlaybookOptions {
   constraints?: readonly string[];
   extraContext?: string;
+  runtimeMode?: SwarmPlaybookRuntimeMode;
 }
 
 export interface ExpandedSwarmPlaybook {
@@ -1138,54 +1155,7 @@ export function expandSwarmPlaybook(
   opts: ExpandSwarmPlaybookOptions = {},
 ): ExpandedSwarmPlaybook | null {
   const template = getSwarmPlaybook(idOrAlias);
-  if (!template) return null;
-  const cleanTask = task.trim();
-  if (!cleanTask) return null;
-
-  const roleLines = template.roles
-    .map(
-      (r) =>
-        `- **${r.name}** (${r.role}, workspace=${r.workspace}${r.readOnly ? ", 只读" : ""}): ${r.responsibility}`,
-    )
-    .join("\n");
-  const channelLines = template.channels.map((c) => `- #${c.name}: ${c.topic}`).join("\n");
-  const workflowLines = template.workflow.join("\n");
-  const guardrailLines = [
-    ...template.guardrails,
-    ...(opts.constraints ?? []).map((c) => c.trim()).filter(Boolean),
-  ]
-    .map((g) => `- ${g}`)
-    .join("\n");
-
-  const coordinationLines = [
-    "- **P2P 交接防瓶颈**：`@name` 是唤醒门铃而非抄送（CC），上下游直接 `@下一环节负责人` 闭环交接与返修，仅在最终 `[done]` 交付、需要拍板或遇阻塞时唤醒 `@coordinator`。",
-    "- **频道与引用降噪**：过程讨论留在对应 `#channel`，`#main` 只发跨区契约与终态；引用前文汇报一律写贴号 `#seq`，禁整段复制转述；本地原生蜂群需复用已读上下文可传 `fork:\"coordinator\"`（远端蜂群靠自包含 `brief` + 贴号 `#seq` 传递上下文）。",
-    "- **收口与分层选模**：多 `share` 写手收口可派专职 `integrator` 预合并并跑完单测再交 `@coordinator` 终审 push；本地原生蜂群可按分工显式指定已放行模型档位（轻探索用快档、重攻坚用高档）。",
-  ].join("\n");
-
-  const prompt = [
-    `【Swarm 剧本：${template.title} (${template.id})】`,
-    `目标任务：${cleanTask}`,
-    opts.extraContext?.trim() ? `补充上下文：\n${opts.extraContext.trim()}` : "",
-    `角色编排：\n${roleLines}`,
-    `频道规划：\n${channelLines}`,
-    `执行流程：\n${workflowLines}`,
-    `去中心化协作约定：\n${coordinationLines}`,
-    `硬约束与红线：\n${guardrailLines}`,
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-
-  const kickoffBoardMessage = `@all 启动剧本「${template.title}」：${cleanTask}。请按各自角色与频道推进，阶段交接直接 @下一环节负责人（勿 CC @coordinator，引用前文写 #seq）。`;
-
-  return {
-    template,
-    task: cleanTask,
-    roles: template.roles,
-    channels: template.channels,
-    kickoffBoardMessage,
-    prompt,
-  };
+  return template ? renderExpandedSwarmPlaybook(template, task, opts) : null;
 }
 
 // ── 操作员斜杠控制命令解析 ────────────────────────────────────────────────────
@@ -1302,10 +1272,66 @@ function mapSwarmFailureStatus(code: SwarmCommandErrorCode): number {
   }
 }
 
-/**
- * `POST /api/sessions/:id/swarm/command`
- * 认证 uid → 校验 session 归属 → 解析服务端持有 swarm 目录 → 执行 steer / terminate / playbook。
- */
+async function normalizeResolvedRouteSwarm(
+  rawTarget: ResolvedSessionSwarmTarget | null,
+): Promise<ResolvedSessionSwarmTarget | null> {
+  if (!rawTarget) return null;
+  const effectiveConvId =
+    (rawTarget.conversationId
+      ? await resolveCoordinatorSwarmIdInBrain(rawTarget.brainDir, rawTarget.conversationId)
+      : (await discoverLatestSwarmDirectory(rawTarget.brainDir))?.conversationId) ?? null;
+  if (!effectiveConvId) return null;
+  return effectiveConvId === rawTarget.conversationId
+    ? rawTarget
+    : { ...rawTarget, conversationId: effectiveConvId };
+}
+
+function parsePlaybookConstraints(body: Record<string, unknown>): string[] | undefined {
+  return Array.isArray(body.constraints)
+    ? body.constraints.filter((c): c is string => typeof c === "string")
+    : undefined;
+}
+interface ExtractedRouteCommandFields {
+  action: string;
+  target: string;
+  message: string;
+  memberName: string;
+  reason?: string;
+  templateId: string;
+  task: string;
+}
+
+function extractRouteCommandFields(
+  body: Record<string, unknown>,
+): { ok: true; fields: ExtractedRouteCommandFields } | { ok: false } {
+  let action = typeof body.action === "string" ? body.action.trim().toLowerCase() : "";
+  let target = typeof body.target === "string" ? body.target : "";
+  let message = typeof body.message === "string" ? body.message : "";
+  let memberName = typeof body.memberName === "string" ? body.memberName : target;
+  let reason = typeof body.reason === "string" ? body.reason : undefined;
+  let templateId = typeof body.templateId === "string" ? body.templateId : "";
+  let task = typeof body.task === "string" ? body.task : "";
+
+  if (!action && typeof body.command === "string") {
+    const parsedCmd = parseSwarmControlCommand(body.command);
+    if (!parsedCmd) return { ok: false };
+    if (parsedCmd.kind === "steer") {
+      action = "steer";
+      target = parsedCmd.target;
+      message = parsedCmd.message;
+    } else if (parsedCmd.kind === "kill") {
+      action = "kill";
+      memberName = parsedCmd.memberName;
+      reason = parsedCmd.reason;
+    } else {
+      action = "playbook";
+      templateId = parsedCmd.templateId;
+      task = parsedCmd.task;
+    }
+  }
+  return { ok: true, fields: { action, target, message, memberName, reason, templateId, task } };
+}
+
 export async function handleSwarmCommandRoute(
   req: IncomingMessage,
   res: ServerResponse,
@@ -1361,53 +1387,40 @@ export async function handleSwarmCommandRoute(
     return;
   }
 
-  const targetSwarm = await deps.resolveSessionSwarm(user.id, sessionId);
-  if (targetSwarm === "forbidden") {
+  const extracted = extractRouteCommandFields(body);
+  if (!extracted.ok) {
+    sendRouteJson(res, 400, { ok: false, code: "INVALID_COMMAND", error: "unrecognized swarm control command" });
+    return;
+  }
+  const { action, target, message, memberName, reason, templateId, task } = extracted.fields;
+
+  const rawTargetSwarm = await deps.resolveSessionSwarm(user.id, sessionId);
+  if (rawTargetSwarm === "forbidden") {
     sendRouteJson(res, 403, { ok: false, code: "FORBIDDEN", error: "session does not belong to user" });
     return;
   }
+  const sender = `user:${user.id}`;
+  const steerIdempKey = action === "steer" ? extractSwarmSteerIdempotencyKey(body, req.headers) : undefined;
+  if (steerIdempKey) {
+    const committedReplay = await lookupCommittedRouteSteerReceipt({ userId: user.id, sessionId }, sender, steerIdempKey);
+    if (committedReplay) {
+      sendRouteJson(res, 200, committedReplay);
+      return;
+    }
+  }
+  const targetSwarm = await normalizeResolvedRouteSwarm(rawTargetSwarm);
   if (!targetSwarm) {
     sendRouteJson(res, 404, { ok: false, code: "SWARM_NOT_FOUND", error: "no active swarm for session" });
     return;
   }
 
   const now = deps.now ? deps.now() : Date.now();
-  const sender = `user:${user.id}`;
-
-  // 支持原始斜杠命令文本 `{ command: "/swarm-steer ..." }`
-  let action = typeof body.action === "string" ? body.action.trim().toLowerCase() : "";
-  let target = typeof body.target === "string" ? body.target : "";
-  let message = typeof body.message === "string" ? body.message : "";
-  let memberName = typeof body.memberName === "string" ? body.memberName : target;
-  let reason = typeof body.reason === "string" ? body.reason : undefined;
-  let templateId = typeof body.templateId === "string" ? body.templateId : "";
-  let task = typeof body.task === "string" ? body.task : "";
-
-  if (!action && typeof body.command === "string") {
-    const parsedCmd = parseSwarmControlCommand(body.command);
-    if (!parsedCmd) {
-      sendRouteJson(res, 400, { ok: false, code: "INVALID_COMMAND", error: "unrecognized swarm control command" });
-      return;
-    }
-    if (parsedCmd.kind === "steer") {
-      action = "steer";
-      target = parsedCmd.target;
-      message = parsedCmd.message;
-    } else if (parsedCmd.kind === "kill") {
-      action = "kill";
-      memberName = parsedCmd.memberName;
-      reason = parsedCmd.reason;
-    } else {
-      action = "playbook";
-      templateId = parsedCmd.templateId;
-      task = parsedCmd.task;
-    }
-  }
-
   if (action === "steer") {
     const result = await injectSwarmDirective({
       brainDir: targetSwarm.brainDir, conversationId: targetSwarm.conversationId, target, message,
       channel: typeof body.channel === "string" ? body.channel : undefined, sender, now, wakeTarget: targetSwarm.wakeTarget,
+      idempotencyKey: steerIdempKey,
+      sessionIdempotencyScope: { userId: user.id, sessionId },
     });
     sendRouteJson(res, result.ok ? 200 : mapSwarmFailureStatus(result.code), result);
     return;
@@ -1423,9 +1436,7 @@ export async function handleSwarmCommandRoute(
   }
 
   if (action === "playbook") {
-    const constraints = Array.isArray(body.constraints)
-      ? body.constraints.filter((c): c is string => typeof c === "string")
-      : undefined;
+    const constraints = parsePlaybookConstraints(body);
     const expanded = expandSwarmPlaybook(templateId, task, { constraints });
     if (!expanded) {
       sendRouteJson(res, 400, { ok: false, code: "INVALID_PLAYBOOK", error: "unknown playbook template or empty task" });

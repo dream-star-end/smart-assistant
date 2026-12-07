@@ -375,7 +375,107 @@ queued_turns = 0
 interrupted_flag = False
 pending_interrupt_cmd = None
 applied_launch_system_prompt = False
+pending_prompt_inject = None
 stderr_tail = collections.deque(maxlen=40)
+
+NEW_SESSION_INIT_WAIT_SEC = 30.0
+RESUME_INIT_WAIT_SEC = 1.5
+PROMPT_STATE_DIR_NAME = "oc-prompt-state"
+PROMPT_STATE_CONV_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}\Z")
+COMPACTION_STEP_TYPE = 23
+
+def _resolve_resume_init_wait_sec():
+    raw = cfg.get("resumeInitWaitSec")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        val = float(raw)
+        if 0.0 <= val <= NEW_SESSION_INIT_WAIT_SEC:
+            return val
+    return RESUME_INIT_WAIT_SEC
+
+def _prompt_state_file(target_conv_id):
+    if not isinstance(target_conv_id, str) or not PROMPT_STATE_CONV_RE.fullmatch(target_conv_id):
+        return None
+    state_dir = cli_home_dir / PROMPT_STATE_DIR_NAME
+    if state_dir.is_symlink():
+        return None
+    return state_dir / f"{target_conv_id}.json"
+
+def _should_elide_resumed_instructions(target_conv_id, inst_hash):
+    if not target_conv_id or not isinstance(inst_hash, str) or len(inst_hash) != 64:
+        return False
+    sf = _prompt_state_file(target_conv_id)
+    if sf is None or not sf.is_file() or sf.is_symlink():
+        return False
+    try:
+        st_file = os.lstat(str(sf))
+        if stat.S_ISLNK(st_file.st_mode) or not stat.S_ISREG(st_file.st_mode):
+            return False
+        doc = json.loads(sf.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if (
+        not isinstance(doc, dict)
+        or doc.get("v") != 1
+        or doc.get("conversationId") != target_conv_id
+        or doc.get("instructionsHash") != inst_hash
+    ):
+        return False
+    injected_after = doc.get("injectedAfterBaseline")
+    if type(injected_after) is not int or injected_after < -1:
+        return False
+    conv_dir = cli_home_dir / "conversations"
+    if not conv_dir.exists():
+        return False
+    try:
+        conv_real = pathlib.Path(os.path.realpath(str(conv_dir)))
+        db_file = conv_real / f"{target_conv_id}.db"
+        db_st = os.lstat(str(db_file))
+        if stat.S_ISLNK(db_st.st_mode) or not stat.S_ISREG(db_st.st_mode):
+            return False
+        conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=1.0)
+        try:
+            max_row = conn.execute("SELECT MAX(idx) FROM steps").fetchone()
+            max_idx = max_row[0] if max_row else None
+            if type(max_idx) is not int or max_idx <= injected_after:
+                return False
+            compacted = conn.execute(
+                "SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1",
+                (injected_after, COMPACTION_STEP_TYPE),
+            ).fetchone()
+            return compacted is None
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+def _persist_prompt_state(target_conv_id, inst_hash, injected_after_baseline):
+    if not target_conv_id or not isinstance(inst_hash, str) or len(inst_hash) != 64:
+        return
+    if type(injected_after_baseline) is not int or injected_after_baseline < -1:
+        return
+    sf = _prompt_state_file(target_conv_id)
+    if sf is None:
+        return
+    try:
+        state_dir = sf.parent
+        if state_dir.is_symlink():
+            return
+        state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if sf.is_symlink():
+            return
+        payload = json.dumps(
+            {
+                "v": 1,
+                "conversationId": target_conv_id,
+                "instructionsHash": inst_hash,
+                "injectedAfterBaseline": injected_after_baseline,
+                "updatedAt": int(time.time() * 1000),
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        _atomic_write_bytes(sf, payload, mode=0o600)
+    except Exception:
+        pass
 
 def resolve_cli_model(base_model, effort_val=""):
     eff = str(effort_val or "").strip().lower()
@@ -433,7 +533,7 @@ def stop_child_gracefully():
         if child is proc:
             child = None
 
-def spawn_cli(resume_id, effort_val=""):
+def spawn_cli(resume_id, effort_val="", wait_init=True):
     global child, current_child_model
     sync_sticky_isolation_files()
     launch_baseline = max(seen_max_step_idx, compute_db_baseline(resume_id)) if resume_id else -1
@@ -643,7 +743,7 @@ def spawn_cli(resume_id, effort_val=""):
         return {"path": target_path, "pretoolObserved": False}
 
     def read_out():
-        global conv_id, child, turn_in_flight, interrupted_flag, pending_interrupt_cmd, seen_max_step_idx
+        global conv_id, child, turn_in_flight, interrupted_flag, pending_interrupt_cmd, seen_max_step_idx, pending_prompt_inject
         try:
             for raw_ln in proc.stdout:
                 raw_ln = raw_ln.strip()
@@ -679,9 +779,18 @@ def spawn_cli(resume_id, effort_val=""):
                 with state_lock:
                     tseq = active_turn_seq
                     is_result = isinstance(parsed, dict) and parsed.get("event") == "result"
+                    finished_prompt_inject = None
                     if is_result:
                         turn_in_flight = False
+                        finished_prompt_inject = pending_prompt_inject
+                        pending_prompt_inject = None
                 if is_result:
+                    if finished_prompt_inject is not None:
+                        res_obj = parsed.get("result") if isinstance(parsed.get("result"), dict) else {}
+                        res_status = str(res_obj.get("status") or "").strip().upper()
+                        res_cid = str(res_obj.get("conversation_id") or conv_id or "").strip()
+                        if res_status == "SUCCESS" and res_cid:
+                            _persist_prompt_state(res_cid, finished_prompt_inject[0], finished_prompt_inject[1])
                     _prune_media_dir(keep_recent_turns=MEDIA_RETAIN_TURNS, current_turn_seq=tseq)
                 out_frame = {"ev": "cli", "turnSeq": tseq, "resumed": is_resumed, "baselineStepIndex": launch_baseline, "raw": parsed}
                 if media_read_proof is not None:
@@ -704,6 +813,7 @@ def spawn_cli(resume_id, effort_val=""):
                     turn_in_flight = False
                     interrupted_flag = False
                     pending_interrupt_cmd = None
+                    pending_prompt_inject = None
             if int_cmd:
                 emit({"ev": "interrupt_ack", "commandId": int_cmd})
             if was_active:
@@ -714,7 +824,10 @@ def spawn_cli(resume_id, effort_val=""):
 
     threading.Thread(target=read_err, daemon=True).start()
     threading.Thread(target=read_out, daemon=True).start()
-    ev.wait(timeout=30.0)
+    if wait_init:
+        wait_sec = _resolve_resume_init_wait_sec() if resume_id else NEW_SESSION_INIT_WAIT_SEC
+        if wait_sec > 0.0:
+            ev.wait(timeout=wait_sec)
     return proc
 
 def terminate_child(cmd_id):
@@ -788,6 +901,8 @@ try:
             if sid and sid != "new":
                 conv_id = sid
                 emit({"ev": "host_ready", "sessionId": conv_id, "model": resolve_cli_model(cfg["model"], res_eff)})
+                if child is None or child.poll() is not None:
+                    spawn_cli(conv_id, res_eff, wait_init=False)
             elif child is None:
                 spawn_cli("", res_eff)
         elif op == "turn":
@@ -806,11 +921,27 @@ try:
                     emit({"ev": "host_turn_error", "sessionId": conv_id, "turnSeq": tseq, "code": -1, "stderr": f"AGY_STICKY_SYNC_ERROR:{exc}"})
                     continue
                 prompt = str(cmd.get("prompt") or "")
-                if not cmd.get("hasInstructions") and cfg.get("systemPrompt") and not applied_launch_system_prompt:
-                    prompt = "<openclaude_platform_context>\n" + str(cfg["systemPrompt"]) + "\n</openclaude_platform_context>\n\n" + prompt
+                turn_prompt_inject = None
+                if cmd.get("hasInstructions"):
                     applied_launch_system_prompt = True
-                elif cmd.get("hasInstructions"):
-                    applied_launch_system_prompt = True
+                    inst_hash = cmd.get("instructionsHash")
+                    raw_user_prompt = cmd.get("userPrompt")
+                    if isinstance(inst_hash, str) and len(inst_hash) == 64 and isinstance(raw_user_prompt, str):
+                        if conv_id and _should_elide_resumed_instructions(conv_id, inst_hash):
+                            prompt = raw_user_prompt
+                        else:
+                            turn_prompt_inject = (inst_hash, compute_db_baseline(conv_id) if conv_id else -1)
+                elif cfg.get("systemPrompt") and not applied_launch_system_prompt:
+                    sys_prompt_str = str(cfg["systemPrompt"])
+                    sys_hash = hashlib.sha256(sys_prompt_str.encode("utf-8")).hexdigest()
+                    if conv_id and _should_elide_resumed_instructions(conv_id, sys_hash):
+                        applied_launch_system_prompt = True
+                    else:
+                        prompt = "<openclaude_platform_context>\n" + sys_prompt_str + "\n</openclaude_platform_context>\n\n" + prompt
+                        applied_launch_system_prompt = True
+                        turn_prompt_inject = (sys_hash, compute_db_baseline(conv_id) if conv_id else -1)
+                with state_lock:
+                    pending_prompt_inject = turn_prompt_inject
                 _prune_media_dir(keep_recent_turns=MEDIA_RETAIN_TURNS, current_turn_seq=tseq)
                 raw_images = cmd.get("images")
                 if raw_images is not None:
@@ -851,6 +982,7 @@ try:
                             turn_in_flight = False
                             interrupted_flag = False
                             pending_interrupt_cmd = None
+                            pending_prompt_inject = None
                         proc_to_send = None
                     else:
                         proc_to_send = proc
@@ -867,6 +999,7 @@ try:
                 except Exception as exc:
                     with state_lock:
                         turn_in_flight = False
+                        pending_prompt_inject = None
                     emit({"ev": "host_turn_error", "sessionId": conv_id, "turnSeq": tseq, "code": -1, "stderr": str(exc)})
             finally:
                 with state_lock:

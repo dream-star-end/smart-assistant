@@ -46,3 +46,30 @@ test("a splash that appears long after boot counts from its own mount", () => {
   act(() => { vi.advanceTimersByTime(4100); });
   expect(screen.getByTestId("boot-slow-hint")).toBeInTheDocument();
 });
+
+test("OCV5-967: BootSplash 不渲染发光光球、漂浮动画、呼吸光晕或扫光", () => {
+  start = Date.now();
+  const { container } = render(<BootSplash />);
+  expect(container.querySelector(".oc-home-glow")).toBeNull();
+  expect(container.querySelector(".oc-float-gentle")).toBeNull();
+  expect(container.querySelector(".oc-breathe-aura")).toBeNull();
+  expect(container.querySelector(".oc-shimmer-sheen")).toBeNull();
+});
+
+test("OCV5-1087: BootSplash 采用无卡片品牌徽标与发丝进度轨，并保留品牌字标与落款", () => {
+  start = Date.now();
+  const { container } = render(<BootSplash />);
+  expect(container.querySelector(".oc-surface-card")).toBeNull();
+  const svg = container.querySelector(".oc-boot-emblem svg");
+  expect(svg).not.toBeNull();
+  expect(svg?.querySelectorAll("path")).toHaveLength(3);
+  expect(svg?.querySelector("circle")).toBeNull();
+  const gradients = Array.from(svg?.querySelectorAll("defs > *") ?? []).filter(
+    (el) => el.localName.toLowerCase() === "lineargradient",
+  );
+  expect(gradients).toHaveLength(2);
+  expect(container.querySelector(".oc-boot-track .oc-boot-rail")).not.toBeNull();
+  expect(screen.getByText("从简")).toBeInTheDocument();
+  expect(screen.getByText("Clarvy")).toBeInTheDocument();
+  expect(screen.getByText("让复杂，从简。")).toBeInTheDocument();
+});

@@ -489,6 +489,71 @@ describe("attemptSend — multipart upload", () => {
     });
   }
 
+  for (const code of ["INVALID_BODY", "BAD_REQUEST", "VALIDATION_ERROR"]) {
+    test(`400 ${code} classifies as invalid_body on lossless turn tape`, async () => {
+      const { fetcher } = makeFetcher({
+        status: 400,
+        body: JSON.stringify({ error: { code, message: "body schema rejected" } }),
+      });
+      await assert.rejects(
+        () => attemptSend(PAYLOAD, { config: CFG, fetcher }),
+        (error: unknown) => error instanceof V3SinkError
+          && error.errorClass === "invalid_body"
+          && error.httpStatus === 400,
+      );
+    });
+  }
+
+  test("400 INVALID_BODY classifies as invalid_body on permission sidecar payload", async () => {
+    const sidecarPayload: V3MasterSinkPayload = {
+      sessionId: "sess-sidecar-400",
+      agentId: "main",
+      turnIndex: 0,
+      status: "completed",
+      text: "",
+      permissionPatches: [
+        {
+          requestId: "ask-user:tb:appr_9172ced3bafa",
+          behavior: "deny",
+          settledReason: "timeout",
+        },
+      ],
+    };
+    const { fetcher } = makeFetcher({
+      status: 400,
+      body: JSON.stringify({ error: { code: "INVALID_BODY", message: "body schema rejected" } }),
+    });
+    await assert.rejects(
+      () => attemptSend(sidecarPayload, { config: CFG, fetcher }),
+      (error: unknown) => error instanceof V3SinkError
+        && error.errorClass === "invalid_body"
+        && error.httpStatus === 400,
+    );
+  });
+
+  test("503 TURN_TAPE_RETRYABLE and 400 with non-deterministic code stay transient", async () => {
+    const { fetcher: f503 } = makeFetcher({
+      status: 503,
+      body: JSON.stringify({ error: { code: "TURN_TAPE_RETRYABLE", message: "turn tape is not fully staged" } }),
+    });
+    await assert.rejects(
+      () => attemptSend(PAYLOAD, { config: CFG, fetcher: f503 }),
+      (error: unknown) => error instanceof V3SinkError
+        && error.errorClass === "transient"
+        && error.httpStatus === 503,
+    );
+    const { fetcher: f400Other } = makeFetcher({
+      status: 400,
+      body: JSON.stringify({ error: { code: "UPSTREAM_PROXY_RETRY", message: "temporary" } }),
+    });
+    await assert.rejects(
+      () => attemptSend(PAYLOAD, { config: CFG, fetcher: f400Other }),
+      (error: unknown) => error instanceof V3SinkError
+        && error.errorClass === "transient"
+        && error.httpStatus === 400,
+    );
+  });
+
   test("network failure remains transient", async () => {
     const { fetcher } = makeFetcher({ throwError: new Error("ECONNREFUSED") });
     await assert.rejects(

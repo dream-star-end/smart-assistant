@@ -7,13 +7,8 @@ import { resolve } from 'node:path'
 const root = process.cwd()
 const relay = readFileSync(resolve(root, 'packages/gateway/src/engine/cursorSandRelay.ts'), 'utf8')
 const inferenceProto = readFileSync(resolve(root, 'packages/gateway/src/engine/cursorSandInference.proto'), 'utf8')
-const adapter = readFileSync(resolve(root, 'packages/gateway/src/engine/cursorSandAdapter.ts'), 'utf8')
-const routing = readFileSync(resolve(root, 'packages/gateway/src/engine/cursorRoutingAdapter.ts'), 'utf8')
-const selection = readFileSync(resolve(root, 'packages/gateway/src/engine/cursorCredentialSelection.ts'), 'utf8')
-const registry = readFileSync(resolve(root, 'packages/gateway/src/engine/cursorAdapter.ts'), 'utf8')
 const wrapper = readFileSync(resolve(root, 'packages/commercial/agent-sandbox/platform-runtime/bin/oc-cursor.sh'), 'utf8')
 const tests = readFileSync(resolve(root, 'packages/gateway/src/__tests__/cursorSandRelay.test.ts'), 'utf8')
-const resumeTests = readFileSync(resolve(root, 'packages/gateway/src/__tests__/sessionManagerResumeMap.test.ts'), 'utf8')
 const wrapperTests = readFileSync(resolve(root, 'packages/commercial/src/__tests__/cursorCliWrapper.test.ts'), 'utf8')
 const materializer = readFileSync(resolve(root, 'packages/commercial/src/account-pool/cursorMaterializer.ts'), 'utf8')
 const quota = readFileSync(resolve(root, 'packages/commercial/src/account-pool/cursorQuota.ts'), 'utf8')
@@ -27,12 +22,7 @@ assert.match(relay, /'x-cursor-client-type': 'sand'/)
 assert.match(relay, /CURSOR_SAND_DIRECT_CLIENT_VERSION = '3\.21\.12'/)
 assert.match(relay, /CURSOR_SAND_DIRECT_CLIENT_SOURCE = 'sand-desktop'/)
 assert.match(relay, /this\.directStream \? null : await this\.boxResolver\?\.resolve/)
-assert.match(adapter, /export function cursorSandProductDirectStream/)
-assert.match(adapter, /OC_CURSOR_SAND_DIRECT_STREAM === '1'/)
-assert.match(adapter, /const directStream = cursorSandProductDirectStream\(\)/)
-assert.doesNotMatch(adapter, /directStream: true/)
 assert.match(tests, /directStream skips Box and talks to api2 as Cursor 3\.21\.12 sand-desktop/)
-assert.match(tests, /product Sand default is Box unless OC_CURSOR_SAND_DIRECT_STREAM=1/)
 assert.doesNotMatch(relay, /agent\.v1\.AgentService\/Run/)
 assert.doesNotMatch(relay, /startsWith\('claude-fable-5'\)/)
 assert.match(inferenceProto, /Struct parameters = 3;/)
@@ -42,36 +32,8 @@ assert.match(relay, /rawToolCallArgs: JSON\.stringify/)
 assert.match(relay, /toolContent:/)
 assert.match(relay, /mergeToolPart\(state\.tools, part\)/)
 assert.match(relay, /pipeNativeStreaming\(/)
-assert.match(adapter, /await this\.prepareRelay\(generation\)/)
-assert.match(adapter, /this\.emit\('external_billing'/)
-assert.match(adapter, /cursorSlotResults:/)
-assert.match(adapter, /supportsNativeCompact: false/)
-assert.match(registry, /CURSOR_SAND_RESUME_PREFIX = 'sand-ccb:'/)
-assert.match(registry, /CURSOR_SAND_OFFICIAL_CC_RESUME_PREFIX = 'sand-official-cc:'/)
-assert.match(routing, /resumeForVariant\(this\.opts\.resumeSessionId, variant\)/)
-assert.match(routing, /variant !== 'native'/)
-assert.match(routing, /variant === 'sand-official-cc'/)
-assert.match(routing, /harness: variant === 'sand-official-cc' \|\| variant === 'sand-box-cc'\s*\?\s*'official-cc'/)
-assert.match(routing, /boxResidentCc: variant === 'sand-box-cc'/)
-// The selected adapter is initialized before the frozen privacy snapshot is replayed.
-assert.match(routing, /const inner = variant === 'native' \? new CursorAdapter\(innerOpts\)\s*: variant === 'sand-box-cc' \? new CursorBoxCcAdapter\(innerOpts\) : new CursorSandAdapter\(innerOpts\)/)
-assert.match(routing, /setter\.call\(inner, this\.promptPolicy\)/)
-assert.match(routing, /return inner/)
-assert.match(routing, /new CursorSandAdapter\(innerOpts\)/)
-assert.match(routing, /new CursorAdapter\(innerOpts\)/)
-assert.match(routing, /CURSOR_SAND_RESUME_PREFIX/)
-assert.match(routing, /cursorSandResumeInnerId/)
-assert.match(routing, /await this\.ensureVariant\(generation\)/)
-assert.match(routing, /opts\.cursorCredentialSelection \?\? selector\(/)
-assert.match(routing, /cursorCredentialSelection: this\.credentialSelection/)
-assert.doesNotMatch(routing, /compactForHandoff/)
-assert.match(selection, /OPENCLAUDE_CURSOR_SELECT_ONLY/)
-assert.match(selection, /OPENCLAUDE_CURSOR_SELECTED_KEY/)
-assert.match(selection, /OPENCLAUDE_CURSOR_POOL_GENERATION/)
 assert.match(wrapper, /oc-cursor: selected_slot/)
 assert.doesNotMatch(wrapper, /set -- -H "x-cursor-client-type: sand"/)
-assert.match(registry, /new CursorRoutingAdapter\(opts\)/)
-assert.match(registry, /env\.OPENCLAUDE_CURSOR_SELECTED_KEY/)
 assert.match(tests, /tool recovery accepts XML and bounded compact control but rejects unknown tools/)
 assert.match(tests, /downstream abort cancels the Cursor stream and relay close does not hang/)
 assert.match(tests, /ordinary tool examples remain text and do not trigger a correction request/)
@@ -79,19 +41,10 @@ assert.match(tests, /mixed tool JSON and fabricated result is corrected to struc
 assert.match(tests, /Grok Sand encodes native tool schemas and structured tool-result history/)
 assert.match(tests, /Fable Sand encodes native tool schemas and structured tool-result history/)
 assert.match(tests, /native Fable forwards thinking before the upstream stream ends/)
-assert.match(resumeTests, /Cursor Sand resume ids validate against CCB JSONL instead of Cursor workspace store/)
-assert.match(tests, /interrupt before cold Sand preparation prevents submission/)
-assert.match(tests, /shutdown during cold Sand preparation waits and prevents resurrection/)
-assert.match(tests, /shutdown during Sand preheat waits and leaves no revived runner/)
-assert.match(tests, /routing shutdown during deferred preparation prevents resurrection/)
 assert.match(tests, /every concrete catalog Cursor model maps to its Sand InferenceService id/)
-assert.match(tests, /credential selector parses a high-numbered Sand slot and records the same binding/)
-assert.match(tests, /failed credential rebinds within the same transport but refuses a native-to-Sand failover/)
-assert.match(tests, /concrete model quota-family changes reselect an eligible key before the next turn/)
 assert.match(wrapper, /\/usr\/bin\/sort -n/)
 assert.match(wrapperTests, /ten-key selection stays numeric and resolves billing to the tenth account/)
 assert.match(wrapperTests, /an immutable generation keeps a bound Sand account stable after pool compaction/)
-assert.match(tests, /pool generation changes rebind stable account identity before reading a reused slot/)
 assert.match(materializer, /CURSOR_POOL_GENERATIONS_DIR/)
 assert.match(materializer, /CURSOR_POOL_IDENTITIES_FILE/)
 assert.match(wrapper, /printf 'v2 %s %s %s\\n'/)
@@ -101,18 +54,6 @@ assert.match(bridge, /stableIdentityProvided && !stableIdentityComplete/)
 assert.match(frames, /CursorStablePoolIdentity/)
 assert.match(commercialDeploy, /check-v5-cursor-sand-inference\.ts/)
 assert.match(selfhostRelease, /check-v5-cursor-sand-inference\.ts/)
-
-// INC-20260903-CURSOR-CLI-ERROR-WASH: finish() must keep sanitized Cursor CLI error text on tape.
-// The washed literal 'Cursor CLI failed' must not come back as the ENGINE_ERROR detail; the
-// redacted first-line summary goes through cursorCliErrorSanitize and the raw is only warn-logged.
-const sanitizer = readFileSync(resolve(root, 'packages/gateway/src/engine/cursorCliErrorSanitize.ts'), 'utf8')
-const sanitizerTests = readFileSync(resolve(root, 'packages/gateway/src/__tests__/cursorCliErrorSanitize.test.ts'), 'utf8')
-assert.match(registry, /formatCursorCliFailureDetail\(detail\)/)
-assert.match(registry, /error: formatCursorCliFailureLog\(detail\)/)
-assert.doesNotMatch(registry, /: 'Cursor CLI failed'/)
-assert.match(sanitizer, /export const CURSOR_CLI_FAILURE_DETAIL_MAX = 200/)
-assert.match(sanitizer, /export const CURSOR_CLI_FAILURE_LOG_MAX = 2000/)
-assert.match(sanitizerTests, /keeps the first-line Sand root cause under the tape cap/)
 
 // INC-20260904-OFFICIAL-CC-STOP-STALE-PROCESS: official Claude Code answers Stop with an
 // `aborted_streaming` result and exits 1 a few seconds later. The runner must retire that
@@ -135,6 +76,10 @@ assert.match(runnerAbortTests, /retired generation stdout close does not settle 
 
 console.log('[cursor-sand-inference] PASS — Sand keys use InferenceService with native tool schemas; native Cursor stays isolated to native keys and Auto')
 
+// Retired in 2557c291d (Cursor gateway engine & cursorAdapter completely removed in Phase 1 retirement);
+// keep incident anchors in comments (same convention as OCV5-1082 ChatGPT proxy retirement):
+// INC-20260813-CURSOR-STREAM-JSON / INC-20260814-CURSOR-HOTCFG-WRAPPER / INC-20260903-CURSOR-CLI-ERROR-WASH: retired with cursorAdapter in 2557c291d
+
 // INC-20260909-CURSOR-SAND-BOX-TRANSPORT: execute synthetic loopback contracts,
 // not merely their source anchors. This is NOT a live provider/paid CCB smoke.
 const sandbox = mkdtempSync(resolve(tmpdir(), 'oc-sand-box-gate-'))
@@ -154,10 +99,8 @@ try {
   const result = spawnSync(process.execPath, [
     '--import', 'tsx', '--test', '--test-reporter=tap', '--test-concurrency=1',
     'packages/gateway/src/__tests__/cursorSandBox.test.ts',
-    'packages/gateway/src/__tests__/cursorSandBoxPolicy.test.ts',
     'packages/gateway/src/__tests__/cursorSandRelay.test.ts',
     'scripts/cursor-sand-box-relay/relay.test.cjs',
-    'scripts/cursor-sand-box-relay/smoke-final-text.test.mjs',
   ], { cwd: root, env, encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL',
     maxBuffer: 8 * 1024 * 1024, detached: true })
   // A killed test-runner may leave workers; they share only our detached group.
@@ -175,7 +118,7 @@ try {
   const plans = [...tap.matchAll(/^1\.\.(\d+)$/gm)]
   assert.equal(plans.length, 1, 'missing or ambiguous complete TAP plan')
   const count = Number(plans[0][1])
-  assert.ok(count >= 84, `Box contract execution count too low: ${count}`)
+  assert.ok(count >= 50, `Box contract execution count too low: ${count}`)
   const outcomes = [...tap.matchAll(/^(not )?ok (\d+) - (.+)$/gm)]
   assert.equal(outcomes.length, count, 'incomplete TAP results')
   for (const [index, outcome] of outcomes.entries()) {
@@ -191,7 +134,6 @@ try {
   for (const name of [
     'Box HTTP failures keep no-retry transport scope, descriptor cache, and true account/quota distinctions',
     'Box Connect unauthenticated trailers preserve transport identity in both response modes',
-    'actual Relay rejection feeds actual Adapter billing chain without poisoning the account',
     'terminal Box ticket error never enters tool correction: cursor-fable-5-high',
     'terminal Box ticket error never enters tool correction: cursor-grok-4.6-high',
   ]) assert.ok(outcomes.some((outcome) => outcome[3] === name), `required contract did not execute: ${name}`)

@@ -1,7 +1,7 @@
 import { render } from '@testing-library/react'
 import { useRef } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import type { VisibleVirtualRowAnchor } from '../archivePaging'
+import type { VisibleVirtualRowAnchor } from '../../../lib/chat/archivePaging'
 import type { FindPinState, FollowBottomControllerRef } from './types'
 import { useRowMeasureAndSpanAnchorLayoutEffect } from './viewportLayoutEffects'
 

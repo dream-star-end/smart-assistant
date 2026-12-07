@@ -12,6 +12,12 @@
 [[ -n "${__OC_SELFHOST_REMOTE_RELAY_LIB_LOADED:-}" ]] && return 0
 __OC_SELFHOST_REMOTE_RELAY_LIB_LOADED=1
 
+_v5_rr_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "${_v5_rr_lib_dir}/lib/v5-selfhost-skip-unchanged.sh" ]]; then
+  # shellcheck source=scripts/lib/v5-selfhost-skip-unchanged.sh
+  source "${_v5_rr_lib_dir}/lib/v5-selfhost-skip-unchanged.sh"
+fi
+
 V5_REMOTE_RELAY_SLOT_TPL="${V5_REMOTE_RELAY_SLOT_TPL:-openclaude-v5-selfhost-remote-relay@.service}"
 V5_REMOTE_RELAY_SOCK_PREFIX="${V5_REMOTE_RELAY_SOCK_PREFIX:-${OC_REMOTE_RELAY_SLOT_SOCK_PREFIX:-/run/openclaude-v5-selfhost/remote-relay}}"
 V5_REMOTE_RELAY_ACTIVE_SOCK="${V5_REMOTE_RELAY_ACTIVE_SOCK:-${OC_REMOTE_RELAY_SOCKET:-/run/openclaude-v5-selfhost/remote-relay-active.sock}}"
@@ -623,7 +629,12 @@ remote_relay_old_master_reports_external() {
 #   2) First migration (no active relay & old Master not external): fence+drain old in-process Master FIRST, start relay, THEN flip Master.
 #   3) Steady-state blue-green: egress_slot_flip -> remote_relay_slot_flip -> selfhost_master_restart_or_flip.
 selfhost_flip_egress_relay_and_master() {
-  egress_slot_flip || return $?
+  if declare -F v5_selfhost_should_skip_egress_flip >/dev/null 2>&1 \
+     && v5_selfhost_should_skip_egress_flip; then
+    :
+  else
+    egress_slot_flip || return $?
+  fi
 
   # Case 1: Reverse rollback to legacy release without independent remote-relay
   if ! remote_relay_live_release_has_unit; then
@@ -804,7 +815,12 @@ selfhost_flip_egress_relay_and_master() {
   fi
 
   # Case 3: Steady-state blue-green (external remote-relay already active)
-  remote_relay_slot_flip || return $?
+  if declare -F v5_selfhost_should_skip_remote_relay_flip >/dev/null 2>&1 \
+     && v5_selfhost_should_skip_remote_relay_flip; then
+    :
+  else
+    remote_relay_slot_flip || return $?
+  fi
   selfhost_master_restart_or_flip
 }
 

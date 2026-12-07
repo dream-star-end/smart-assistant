@@ -34,30 +34,26 @@ import {
   type SessionCompactOptions,
   type SessionLifecycleHost,
 } from './sessionLifecycle.js'
-import { buildRollingCheckpointPayload, type PromptQueueExecutionFence } from './sessionManager.js'
+import { buildRollingCheckpointPayload } from './session/historyContext.js'
+import type { PromptQueueExecutionFence } from './session/types.js'
+import {
+  canRunLocalCcbNativeSlashCompact,
+  clearSessionAutoCompactState,
+  getOrCreateAutoCompactState,
+  sessionAutoStates,
+  type SessionContextWatermark,
+} from './session/autoCompactState.js'
 import { log } from './sessionManagerLog.js'
 import type { AgentSession } from './sessionTypes.js'
+
+export { canRunLocalCcbNativeSlashCompact, clearSessionAutoCompactState }
+export type { SessionContextWatermark }
 
 export const DEFAULT_AUTO_COMPACT_RATIO = 0.78
 export const AUTO_COMPACT_COOLDOWN_MS = 3 * 60_000
 export const AUTO_COMPACT_WINDOW_MS = 15 * 60_000
 export const AUTO_COMPACT_MAX_PER_WINDOW = 3
 
-export interface SessionContextWatermark {
-  usedRatio: number
-  usedTokens: number
-  windowTokens: number
-  estimatedBytes: number
-  updatedAt: number
-}
-
-interface SessionAutoCompactState {
-  watermark: SessionContextWatermark
-  /** Epoch ms timestamps of recent successful auto-compactions (pruned to 15m window). */
-  recentRuns: number[]
-}
-
-const sessionAutoStates = new Map<string, SessionAutoCompactState>()
 /** B3: Marks a session whose inbound caller just called beginClientTurn(session) before submit(),
  *  preserving any active prompt-queue execution fence so inner local CCB `/compact` shares the same owner. */
 const selfClientTurnPending = new WeakMap<
@@ -170,24 +166,6 @@ export function resolveAutoCompactRatio(): number {
   return Math.min(0.95, Math.max(0.5, raw))
 }
 
-function getOrCreateState(sessionKey: string): SessionAutoCompactState {
-  let state = sessionAutoStates.get(sessionKey)
-  if (!state) {
-    state = {
-      watermark: {
-        usedRatio: 0,
-        usedTokens: 0,
-        windowTokens: 200_000,
-        estimatedBytes: 0,
-        updatedAt: 0,
-      },
-      recentRuns: [],
-    }
-    sessionAutoStates.set(sessionKey, state)
-  }
-  return state
-}
-
 /** Update per-session watermark from exact tokens or conservative byte delta. */
 export function recordSessionContextWatermark(
   sessionKey: string,
@@ -199,7 +177,7 @@ export function recordSessionContextWatermark(
     nowMs?: number
   },
 ): SessionContextWatermark {
-  const state = getOrCreateState(sessionKey)
+  const state = getOrCreateAutoCompactState(sessionKey)
   const now = input.nowMs ?? Date.now()
   const windowTokens = resolveEffectiveModelHistoryContextWindow(
     input.windowTokens,
@@ -235,7 +213,7 @@ export function resetSessionContextWatermark(
   after?: { afterTokens?: number; afterBytes?: number },
   nowMs = Date.now(),
 ): void {
-  const state = getOrCreateState(sessionKey)
+  const state = getOrCreateAutoCompactState(sessionKey)
   const afterBytes = Math.max(0, Math.floor(after?.afterBytes ?? 0))
   const afterTokens =
     typeof after?.afterTokens === 'number' && after.afterTokens >= 0
@@ -248,11 +226,6 @@ export function resetSessionContextWatermark(
       ? Number((afterTokens / state.watermark.windowTokens).toFixed(4))
       : 0
   state.watermark.updatedAt = nowMs
-}
-
-/** Clean up in-memory watermark and debounce state when a session is destroyed. */
-export function clearSessionAutoCompactState(sessionKey: string): void {
-  sessionAutoStates.delete(sessionKey)
 }
 
 /** Check anti-loop guard: >=3min cooldown & <3 auto-compactions in last 15 minutes. */
@@ -269,7 +242,7 @@ export function canRunAutoCompact(sessionKey: string, nowMs = Date.now()): boole
 }
 
 export function recordAutoCompactRun(sessionKey: string, nowMs = Date.now()): void {
-  const state = getOrCreateState(sessionKey)
+  const state = getOrCreateAutoCompactState(sessionKey)
   const windowCutoff = nowMs - AUTO_COMPACT_WINDOW_MS
   state.recentRuns = state.recentRuns.filter((ts) => ts > windowCutoff)
   state.recentRuns.push(nowMs)
@@ -609,21 +582,4 @@ export function recordTurnContextWatermarkForAutoCompact(
     windowTokens: params.modelContextWindow,
     turnBytesDelta: delta,
   })
-}
-
-export function canRunLocalCcbNativeSlashCompact(
-  session: AgentSession,
-  isCcbEngine: boolean,
-  hasRemoteBackend: boolean,
-  opts: { forceCheckpointReset?: boolean; skipLock?: boolean },
-): boolean {
-  if (opts.forceCheckpointReset || opts.skipLock || !isCcbEngine || hasRemoteBackend) {
-    return false
-  }
-  if (session.runner.capabilities.supportsNativeCompact !== true) return false
-  const ccbHist = (session.runner as { hasNativeConversationHistory?: boolean })
-    .hasNativeConversationHistory
-  return typeof ccbHist === 'boolean'
-    ? ccbHist
-    : Boolean(session.ccbSessionId || session.runner.nativeSessionId)
 }

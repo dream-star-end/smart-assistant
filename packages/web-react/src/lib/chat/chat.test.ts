@@ -3568,6 +3568,145 @@ describe("applyOutboundError double-frame suppression (§11)", () => {
     expect(s.messages.filter((m) => m._errorCode)).toHaveLength(0);
   });
 
+  test("suppressed stale outbound.error still arms _suppressErrorBubbleAtSeq so trailing [error] text never leaks into chat", () => {
+    const s = sess();
+    const user = addMessage(s, "user", "hi", { status: "replied", ts: 1 });
+    addMessage(s, "assistant", "done", { _clientMessageId: user.id, _turnTapeComplete: true, ts: 2 });
+    s._sendingInFlight = false;
+    s._activeClientMessageId = undefined;
+
+    applyOutboundError(s, {
+      type: "outbound.error",
+      sessionKey: "k",
+      channel: "webchat",
+      peer: { id: "s1", kind: "dm" },
+      clientMessageId: "ccb-tn-bwwpm2hx7",
+      code: "upstream_failed",
+      message: "任务执行暂时中断，请直接重试本条消息",
+      isFinal: false,
+      frameSeq: 17526,
+      ts: 10,
+    } as never);
+    expect(s._suppressErrorBubbleAtSeq).toBe(17527);
+
+    applyOutboundMessage(s, msgFrame({
+      clientMessageId: "ccb-tn-bwwpm2hx7",
+      frameSeq: 17527,
+      ts: 11,
+      isFinal: true,
+      blocks: [{ kind: "text", text: "[error] 任务执行暂时中断，请直接重试本条消息" }],
+    }));
+    expect(s.messages.some((m) => m.text.startsWith("[error]"))).toBe(false);
+  });
+
+  test("active ccb-tn-* callback error uses friendly continuation copy and skips deferred automatic retry", () => {
+    const s = sess();
+    s._sendingInFlight = true;
+    s._activeClientMessageId = "ccb-tn-b025jhv1i";
+    applyOutboundError(s, {
+      type: "outbound.error",
+      sessionKey: "k",
+      channel: "webchat",
+      peer: { id: "s1", kind: "dm" },
+      clientMessageId: "ccb-tn-b025jhv1i",
+      code: "upstream_failed",
+      message: "任务执行暂时中断，请直接重试本条消息",
+      isFinal: false,
+      frameSeq: 17618,
+      ts: 20,
+    } as never);
+    const errRow = s.messages.find((m) => m._errorCode === "upstream_failed");
+    expect(errRow).toBeDefined();
+    expect(errRow?.text).toBe("后台任务回传时执行中断，请发送消息继续后续步骤。");
+    expect(errRow?.text).not.toContain("请直接重试本条消息");
+
+    const sock = makeSocket();
+    sock.sessions.set("s1", s);
+    expect(sock.deferTerminalErrorForRecovery("s1", {
+      normalized: "service_restart",
+      text: "后台任务回传时执行中断，请发送消息继续后续步骤。",
+      clientMessageId: "ccb-tn-b025jhv1i",
+    }, true)).toBe(false);
+    sock.stop();
+  });
+
+  test("active ccb-tn-* callback preserves specific semantic error copy and userError instead of overwriting with generic interruption text", () => {
+    const s = sess();
+    s._sendingInFlight = true;
+    s._activeClientMessageId = "ccb-tn-bgspwa0qx";
+    applyOutboundError(s, {
+      type: "outbound.error",
+      sessionKey: "k",
+      channel: "webchat",
+      peer: { id: "s1", kind: "dm" },
+      clientMessageId: "ccb-tn-bgspwa0qx",
+      code: "model_config_changed_retry_turn",
+      message: "模型配置已更新，请重发",
+      userError: {
+        code: "model_config_changed_retry_turn",
+        category: "config",
+        retryable: true,
+        userMessageKey: "errors.model_config_changed_retry_turn",
+        message: "平台的模型配置刚刚更新，本轮在这里停止。停止前已完成的调用照常计费，被拒的这一次不计费。你的消息和已有进度已保留，可以在当前会话继续。",
+        actions: ["retry"],
+      },
+      isFinal: false,
+      frameSeq: 17619,
+      ts: 30,
+    } as never);
+    const errRow = s.messages.find((m) => m._errorCode === "model_config_changed_retry_turn");
+    expect(errRow).toBeDefined();
+    expect(errRow?.text).toBe(friendlyBridgeErrorMessage("model_config_changed_retry_turn"));
+    expect(errRow?.text).toContain("模型配置刚刚更新");
+    expect(errRow?.text).not.toBe("后台任务回传时执行中断，请发送消息继续后续步骤。");
+    expect(errRow?._userError?.message).toContain("模型配置刚刚更新");
+    expect(errRow?._errorCardSnapshot?.disposition).toBe("card");
+    if (errRow?._errorCardSnapshot?.disposition === "card") {
+      expect(errRow._errorCardSnapshot.title).toBe("模型配置已更新，请重发");
+      expect(errRow._errorCardSnapshot.message).toContain("模型配置刚刚更新");
+    }
+  });
+
+  test("active ccb-tn-* callback also preserves insufficient_credits and user_cancelled copy", () => {
+    const s1 = sess();
+    s1._sendingInFlight = true;
+    s1._activeClientMessageId = "ccb-tn-credit1";
+    applyOutboundError(s1, {
+      type: "outbound.error",
+      sessionKey: "k",
+      channel: "webchat",
+      peer: { id: "s1", kind: "dm" },
+      clientMessageId: "ccb-tn-credit1",
+      code: "insufficient_credits",
+      message: "积分已耗尽，请充值",
+      isFinal: false,
+      frameSeq: 101,
+      ts: 40,
+    } as never);
+    const creditRow = s1.messages.find((m) => m._errorCode === "insufficient_credits");
+    expect(creditRow?.text).toBe(friendlyBridgeErrorMessage("insufficient_credits"));
+    expect(creditRow?.text).not.toBe("后台任务回传时执行中断，请发送消息继续后续步骤。");
+
+    const s2 = sess();
+    s2._sendingInFlight = true;
+    s2._activeClientMessageId = "ccb-tn-stop1";
+    applyOutboundError(s2, {
+      type: "outbound.error",
+      sessionKey: "k",
+      channel: "webchat",
+      peer: { id: "s2", kind: "dm" },
+      clientMessageId: "ccb-tn-stop1",
+      code: "upstream_failed",
+      detail: "本轮已由用户停止。",
+      message: "本轮已由用户停止。",
+      isFinal: false,
+      frameSeq: 102,
+      ts: 41,
+    } as never);
+    const stopRow = s2.messages.find((m) => m._errorCode === "user_cancelled");
+    expect(stopRow?.text).toBe(friendlyBridgeErrorMessage("user_cancelled"));
+  });
+
   test("legacy bridge error 无 final：本地收尾后立即 persist false", () => {
     const s = sess();
     addMessage(s, "user", "hi", { status: "sent", ts: 1 });
@@ -6925,6 +7064,7 @@ describe("ChatSocket interrupted continuation", () => {
         ...oldRows[2],
         _errorCardSnapshot: expect.objectContaining({ disposition: "card" }),
         _recoverySkippedNotice: "未从断点继续：会话已有更新，原任务仍已保留。请在最新消息后再试。",
+        _recoverySkippedReason: "source_not_latest",
       },
     ]);
     expect(sock.getTransientNotice("s-auto-checkpoint")).toBeNull();
@@ -8228,7 +8368,11 @@ describe("ChatSocket safeWsSend backpressure (§2) + offline enqueue (§10)", ()
       peer: { id: "s1", kind: "dm" },
       clientMessageId: user.id,
     }) });
-    expect(deletePendingDispatch).toHaveBeenCalledWith("s1", user.id);
+    expect(deletePendingDispatch).toHaveBeenCalledWith(
+      "s1",
+      user.id,
+      expect.objectContaining({ attempt: 0, idempotencyKey: `web:${user.id}:0` }),
+    );
     expect(user.status).toBe("sent");
     expect(sock.sessions.get("s1")?._sendingInFlight).toBe(true);
   });
@@ -10415,6 +10559,150 @@ describe("ChatSocket 正在恢复上一轮 banner self-clear", () => {
     expect(sock.getSnapshot().status).toEqual({ label: "连接中…", cls: "connecting" });
     sock.stop();
   });
+
+  test("单会话忙碌排队或暂停排队不阻塞全局 connected，也不触发 30s 恢复横幅", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const sock = makeSocket();
+    sock.setGateReady(true);
+    const ws = FakeWS.instances.at(-1)!;
+
+    // 1) s-busy 正在跑上一轮，同时用户在该会话排了一条跟进消息
+    const busySess = sock.ensureSession("s-busy", "main");
+    busySess._sendingInFlight = true;
+    busySess._activeClientMessageId = "u-inflight";
+    await sock.sendMessage({ sessId: "s-busy", agentId: "main", text: "queued behind running turn" });
+
+    // 2) s-paused 存在 _dispatchPaused 暂停中的排队消息（例如 Stop 暂停或存储恢复后的待发送队列）
+    const pausedSess = sock.ensureSession("s-paused", "main");
+    await sock.sendMessage({ sessId: "s-paused", agentId: "main", text: "paused follow-up" });
+    pausedSess._dispatchPaused = true;
+
+    expect(sock.offlineQueue).toHaveLength(2);
+    ws.open();
+    await flushStatus();
+
+    expect(sock.getSnapshot().status).toEqual({ label: "已连接", cls: "connected" });
+    expect(sock.getSnapshot().transportPendingSessionIds.size).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flushStatus();
+    expect(sock.getSnapshot().status).toEqual({ label: "已连接", cls: "connected" });
+    expect(sock.getSnapshot().restoreBannerSessionIds).toBeNull();
+    sock.stop();
+  });
+
+  test("同会话断网连发两条消息：仅首条计入待补发，首条 ack 后立即升为 connected", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const sock = makeSocket();
+    sock.setGateReady(true);
+    const ws = FakeWS.instances.at(-1)!;
+
+    await sock.sendMessage({ sessId: "s-same", agentId: "main", text: "first offline" });
+    await sock.sendMessage({ sessId: "s-same", agentId: "main", text: "second queued behind first" });
+    const firstId = sock.sessions.get("s-same")!.messages.find((m) => m.role === "user")!.id;
+
+    ws.open();
+    await flushStatus();
+    expect(sock.getSnapshot().status).toEqual({ label: "补发离线消息… (1)", cls: "connecting" });
+    expect([...sock.getSnapshot().transportPendingSessionIds]).toEqual(["s-same"]);
+
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: "outbound.ack",
+        admitted: true,
+        peer: { id: "s-same", kind: "dm" },
+        clientMessageId: firstId,
+      }),
+    });
+    await flushStatus();
+
+    // 第二条仍在 offlineQueue 中等待首条回合结束，但连接已畅通，必须升为 connected
+    expect(sock.offlineQueue).toHaveLength(1);
+    expect(sock.getSnapshot().status).toEqual({ label: "已连接", cls: "connected" });
+    expect(sock.getSnapshot().transportPendingSessionIds.size).toBe(0);
+    sock.stop();
+  });
+
+  test("恢复横幅按归属会话隔离：空对话页和其他会话不显示，归属会话收尾后立即摘除", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const sock = makeSocket();
+    sock.setGateReady(true);
+    const ws = FakeWS.instances.at(-1)!;
+    const a = sock.ensureSession("s-bg-a", "main");
+    a._sendingInFlight = true;
+    a._activeClientMessageId = "u-a";
+    const b = sock.ensureSession("s-bg-b", "main");
+    b._sendingInFlight = true;
+    b._activeClientMessageId = "u-b";
+    ws.open();
+    await flushStatus();
+    (sock as unknown as { setStatus(label: string, cls: string): void })
+      .setStatus("会话续期中…", "connecting");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flushStatus();
+
+    const snapBoth = sock.getSnapshot();
+    expect([...(snapBoth.restoreBannerSessionIds ?? [])].sort()).toEqual(["s-bg-a", "s-bg-b"]);
+    expect(
+      deriveConnBanner({
+        cls: snapBoth.status.cls,
+        label: snapBoth.status.label,
+        browserOnline: snapBoth.browserOnline,
+        provisioning: snapBoth.provisioning,
+        activeSessionId: null,
+        restoreBannerSessionIds: snapBoth.restoreBannerSessionIds,
+        transportPendingSessionIds: snapBoth.transportPendingSessionIds,
+      }),
+    ).toBeNull();
+    expect(
+      deriveConnBanner({
+        cls: snapBoth.status.cls,
+        label: snapBoth.status.label,
+        browserOnline: snapBoth.browserOnline,
+        provisioning: snapBoth.provisioning,
+        activeSessionId: "s-bg-a",
+        restoreBannerSessionIds: snapBoth.restoreBannerSessionIds,
+        transportPendingSessionIds: snapBoth.transportPendingSessionIds,
+      }),
+    ).toEqual({ tone: "info", text: "正在同步最新进展…" });
+
+    // s-bg-a 率先收尾：s-bg-a 立即摘除横幅，s-bg-b 仍保留
+    (sock as unknown as { clearSendingState(sess: typeof a): void }).clearSendingState(a);
+    await flushStatus();
+    const snapOnlyB = sock.getSnapshot();
+    expect([...(snapOnlyB.restoreBannerSessionIds ?? [])]).toEqual(["s-bg-b"]);
+    expect(
+      deriveConnBanner({
+        cls: snapOnlyB.status.cls,
+        label: snapOnlyB.status.label,
+        browserOnline: snapOnlyB.browserOnline,
+        provisioning: snapOnlyB.provisioning,
+        activeSessionId: "s-bg-a",
+        restoreBannerSessionIds: snapOnlyB.restoreBannerSessionIds,
+        transportPendingSessionIds: snapOnlyB.transportPendingSessionIds,
+      }),
+    ).toBeNull();
+    expect(
+      deriveConnBanner({
+        cls: snapOnlyB.status.cls,
+        label: snapOnlyB.status.label,
+        browserOnline: snapOnlyB.browserOnline,
+        provisioning: snapOnlyB.provisioning,
+        activeSessionId: "s-bg-b",
+        restoreBannerSessionIds: snapOnlyB.restoreBannerSessionIds,
+        transportPendingSessionIds: snapOnlyB.transportPendingSessionIds,
+      }),
+    ).toEqual({ tone: "info", text: "正在同步最新进展…" });
+
+    (sock as unknown as { clearSendingState(sess: typeof b): void }).clearSendingState(b);
+    await flushStatus();
+    expect(sock.getSnapshot().status).toEqual({ label: "已连接", cls: "connected" });
+    expect(sock.getSnapshot().restoreBannerSessionIds).toBeNull();
+    sock.stop();
+  });
 });
 
 // ═══════════════ 鉴权契约：bearer 子协议（非 ?token= 非 header，§auth）═══════════════
@@ -10534,7 +10822,7 @@ describe("ChatSocket first-connect banner and visibility probe grace", () => {
     sock.stop();
   });
 
-  test("超过 grace 后 visibility 探活超时会 close(4000)", async () => {
+  test("超过 grace 后 visibility 探活超时会 close(4000) 并首连短抖动快恢复，后续失败回落标准退避", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
     const sock = makeSocket();
@@ -10547,6 +10835,17 @@ describe("ChatSocket first-connect banner and visibility probe grace", () => {
     await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_VISIBILITY_MS + 50);
     expect(ws.closed?.code).toBe(4000);
     expect(ws.closed?.reason).toBe("visibility ping timeout");
+    // 首连快恢复：[250, 600)ms 内即发起新 WS，无需干等 2-3s 退避
+    expect(FakeWS.instances.length).toBe(1);
+    await vi.advanceTimersByTimeAsync(650);
+    expect(FakeWS.instances.length).toBe(2);
+    // 若该次快恢复再失败，立即回落标准指数退避（attempts=1 → [4000, 5000)ms）
+    const ws2 = FakeWS.instances.at(-1)!;
+    ws2.close(1006, "");
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(FakeWS.instances.length).toBe(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(FakeWS.instances.length).toBe(3);
     sock.stop();
   });
 });
@@ -10711,6 +11010,196 @@ describe("ChatSocket 4509 fast first reconnect & anti-storm backoff (OCV5-854)",
       expect(perms[0].controlId).toBe(firstPerm.controlId);
       expect(perms[0].requestId).toBe("perm-4509-1");
     });
+    sock.stop();
+  });
+
+  test("cutover-fence 拒帧(CUTOVER_FENCING_RETRY_LATER) + 4509：0 红卡、0 遥测上报，600ms 重连后按原 clientMessageId 静默重发恰好 1 次", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const reportProblemCard = vi.fn();
+    const reportClientError = vi.fn();
+    const sock = makeSocket({ reportProblemCard, reportClientError });
+    sock.setGateReady(true);
+    const ws1 = FakeWS.instances.at(-1)!;
+    ws1.open();
+
+    sock.ensureSession("s-cutover-fence", "main");
+    await sock.sendMessage({ sessId: "s-cutover-fence", agentId: "main", text: "hi across cutover" });
+    await vi.waitFor(() =>
+      expect(ws1.sent.some((raw) => JSON.parse(raw).type === "inbound.message")).toBe(true),
+    );
+    const firstMsg = ws1.sent.map((raw) => JSON.parse(raw)).find((f) => f.type === "inbound.message");
+    expect(firstMsg).toBeTruthy();
+
+    // 旧槽命中 cutover-fence：先发 CUTOVER_FENCING_RETRY_LATER 帧，再紧跟 close(4509)
+    ws1.onmessage?.({
+      data: JSON.stringify({
+        type: "error",
+        code: "CUTOVER_FENCING_RETRY_LATER",
+        message: "master cutover fencing; retry on new slot",
+        retryable: true,
+        peer: { id: "s-cutover-fence", kind: "dm" },
+        clientMessageId: firstMsg.clientMessageId,
+      }),
+    });
+    ws1.close(4509, "server_restart");
+
+    // 600ms 内自动重连到新槽并收到 sys.relay_ready
+    vi.advanceTimersByTime(601);
+    expect(FakeWS.instances.length).toBe(2);
+    const ws2 = FakeWS.instances.at(-1)!;
+    ws2.open();
+
+    await vi.waitFor(() => {
+      const msgs = ws2.sent
+        .map((raw) => JSON.parse(raw))
+        .filter((f) => f.type === "inbound.message");
+      expect(msgs).toHaveLength(1);
+      expect(msgs[0].clientMessageId).toBe(firstMsg.clientMessageId);
+      expect(msgs[0].idempotencyKey).toBe(firstMsg.idempotencyKey);
+    });
+
+    // 旧连接未重复发送，且会话内 0 红卡、0 问题卡上报、0 client error 上报
+    expect(
+      ws1.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "inbound.message"),
+    ).toHaveLength(1);
+    const session = sock.sessions.get("s-cutover-fence")!;
+    expect(session.messages.filter((m) => m._errorCode)).toHaveLength(0);
+    expect(session.messages.find((m) => m.id === firstMsg.clientMessageId)?.status).not.toBe("error");
+    expect(reportProblemCard).not.toHaveBeenCalled();
+    expect(reportClientError).not.toHaveBeenCalled();
+    sock.stop();
+  });
+
+  test("cutover-fence 滚动升级兼容：旧槽发 SESSION_PERSIST_UNAVAILABLE + 'cutover fencing' 文案同样 0 红卡静默重发到 ws2", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const reportProblemCard = vi.fn();
+    const reportClientError = vi.fn();
+    const sock = makeSocket({ reportProblemCard, reportClientError });
+    sock.setGateReady(true);
+    const ws1 = FakeWS.instances.at(-1)!;
+    ws1.open();
+
+    sock.ensureSession("s-cutover-rolling", "main");
+    await sock.sendMessage({ sessId: "s-cutover-rolling", agentId: "main", text: "rolling upgrade msg" });
+    await vi.waitFor(() =>
+      expect(ws1.sent.some((raw) => JSON.parse(raw).type === "inbound.message")).toBe(true),
+    );
+    const firstMsg = ws1.sent.map((raw) => JSON.parse(raw)).find((f) => f.type === "inbound.message");
+
+    ws1.onmessage?.({
+      data: JSON.stringify({
+        type: "error",
+        code: "SESSION_PERSIST_UNAVAILABLE",
+        message: "master cutover fencing; retry on new slot",
+        peer: { id: "s-cutover-rolling", kind: "dm" },
+        clientMessageId: firstMsg.clientMessageId,
+      }),
+    });
+    ws1.close(4509, "server_restart");
+
+    vi.advanceTimersByTime(601);
+    expect(FakeWS.instances.length).toBe(2);
+    const ws2 = FakeWS.instances.at(-1)!;
+    ws2.open();
+
+    await vi.waitFor(() => {
+      const msgs = ws2.sent
+        .map((raw) => JSON.parse(raw))
+        .filter((f) => f.type === "inbound.message");
+      expect(msgs).toHaveLength(1);
+      expect(msgs[0].clientMessageId).toBe(firstMsg.clientMessageId);
+      expect(msgs[0].idempotencyKey).toBe(firstMsg.idempotencyKey);
+    });
+
+    const session = sock.sessions.get("s-cutover-rolling")!;
+    expect(session.messages.filter((m) => m._errorCode)).toHaveLength(0);
+    expect(session.messages.find((m) => m.id === firstMsg.clientMessageId)?.status).not.toBe("error");
+    expect(reportProblemCard).not.toHaveBeenCalled();
+    expect(reportClientError).not.toHaveBeenCalled();
+    sock.stop();
+  });
+
+  test("对照负例：真实存储不可用 SESSION_PERSIST_UNAVAILABLE 仍按既有逻辑画红卡并上报，不被 cutover-fence 误吞", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const reportProblemCard = vi.fn();
+    const sock = makeSocket({ reportProblemCard });
+    sock.setGateReady(true);
+    const ws1 = FakeWS.instances.at(-1)!;
+    ws1.open();
+
+    sock.ensureSession("s-persist-fail", "main");
+    await sock.sendMessage({ sessId: "s-persist-fail", agentId: "main", text: "real db failure" });
+    await vi.waitFor(() =>
+      expect(ws1.sent.some((raw) => JSON.parse(raw).type === "inbound.message")).toBe(true),
+    );
+    const firstMsg = ws1.sent.map((raw) => JSON.parse(raw)).find((f) => f.type === "inbound.message");
+
+    ws1.onmessage?.({
+      data: JSON.stringify({
+        type: "error",
+        code: "SESSION_PERSIST_UNAVAILABLE",
+        message: "user message could not be durably admitted; retry safely",
+        peer: { id: "s-persist-fail", kind: "dm" },
+        clientMessageId: firstMsg.clientMessageId,
+      }),
+    });
+
+    const session = sock.sessions.get("s-persist-fail")!;
+    const errCards = session.messages.filter((m) => m._errorCode === "session_persist_unavailable");
+    expect(errCards).toHaveLength(1);
+    expect(session.messages.find((m) => m.id === firstMsg.clientMessageId)?.status).toBe("error");
+    expect(session._sendingInFlight).toBe(false);
+    expect(sock.offlineQueue.some((item) => item.msgId === firstMsg.clientMessageId)).toBe(false);
+    expect(reportProblemCard).toHaveBeenCalledTimes(1);
+    expect(reportProblemCard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "s-persist-fail",
+        code: "session_persist_unavailable",
+        presentation: "red",
+        path: "immediate",
+      }),
+    );
+    sock.stop();
+  });
+
+  test("cutover-fence 极端边界：消息不在 offlineQueue 时不出红卡且释放 _sendingInFlight 与 dispatchSlots，不卡死会话", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const reportProblemCard = vi.fn();
+    const reportClientError = vi.fn();
+    const sock = makeSocket({ reportProblemCard, reportClientError });
+    sock.setGateReady(true);
+    const ws1 = FakeWS.instances.at(-1)!;
+    ws1.open();
+
+    const session = sock.ensureSession("s-cutover-unqueued", "main");
+    addMessage(session, "user", "already dequeued", { id: "u-unqueued", status: "sent" });
+    session._sendingInFlight = true;
+    session._activeClientMessageId = "u-unqueued";
+    sock.dispatchSlots.set("s-cutover-unqueued", "u-unqueued");
+
+    ws1.onmessage?.({
+      data: JSON.stringify({
+        type: "outbound.error",
+        channel: "webchat",
+        sessionKey: "agent:main:webchat:dm:s-cutover-unqueued",
+        peer: { id: "s-cutover-unqueued", kind: "dm" },
+        code: "CUTOVER_FENCING_RETRY_LATER",
+        message: "master cutover fencing; retry on new slot",
+        clientMessageId: "u-unqueued",
+        isFinal: true,
+      }),
+    });
+
+    expect(session.messages.filter((m) => m._errorCode)).toHaveLength(0);
+    expect(session._sendingInFlight).toBe(false);
+    expect(session._activeClientMessageId).toBeUndefined();
+    expect(sock.dispatchSlots.has("s-cutover-unqueued")).toBe(false);
+    expect(reportProblemCard).not.toHaveBeenCalled();
+    expect(reportClientError).not.toHaveBeenCalled();
     sock.stop();
   });
 });

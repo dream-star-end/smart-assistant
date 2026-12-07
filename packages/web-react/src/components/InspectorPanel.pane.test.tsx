@@ -12,6 +12,7 @@ import {
   PANE_TAB_STORAGE_KEY,
   paneRequestForSession,
 } from "./InspectorPanel";
+import { Sheet } from "./ui/Sheet";
 import { preloadToolBody } from "./tool/lazyToolBody";
 import { loadBeforeAll } from "../test/moduleLoad";
 
@@ -262,7 +263,7 @@ describe("计划页与记忆", () => {
       />,
     );
     expect(document.activeElement).toBe(composer);
-    const handle = screen.getByRole("separator", { name: "调整工作台宽度" });
+    const handle = screen.getByRole("separator", { name: "调整会话工作区宽度" });
     expect(handle).toHaveAttribute("aria-valuenow", "440");
     expect(screen.getByRole("complementary")).toHaveStyle({ width: "440px" });
     rafSpy.mockRestore();
@@ -404,5 +405,64 @@ describe("Codex r1 回归", () => {
     expect(headerRow).toHaveTextContent("tsc --noEmit");
     expect(headerRow).not.toHaveTextContent("env HOME=");
     expect(headerRow).not.toHaveTextContent("GIT_CONFIG_COUNT");
+  });
+
+  test("B-P1-5: StepDetail 单步下钻态按 Escape 逐级返回（先退出单步，再按一次才关闭工作台），且移动端 Sheet 下不误关抽屉", async () => {
+    const messages = session();
+    const onClose = vi.fn();
+    render(
+      <InspectorPanel
+        messages={messages}
+        request={{ tab: "steps", message: messages[5], nonce: 1 }}
+        onClose={onClose}
+      />,
+    );
+    const stepBody = screen.getByTestId("pane-step-body");
+    expect(screen.getByTestId("pane-step-counter")).toHaveTextContent("3 / 4");
+
+    // 第 1 次按 Esc：仅退出单步下钻，不关闭整个工作台
+    fireEvent.keyDown(stepBody, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("pane-step-counter")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("outputs-view")).toBeInTheDocument();
+
+    // 第 2 次按 Esc（焦点仍在工作台内）：关闭整个工作台
+    fireEvent.keyDown(screen.getByRole("tab", { name: "产出" }), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    cleanup();
+
+    // 不在顶层步骤里的子任务单步下钻（index < 0）：按 Esc 同样优先退出单步而非关闭工作台
+    const onCloseOrphan = vi.fn();
+    const orphan = tool("orphan-1", "Bash", { command: "echo hi" });
+    render(
+      <InspectorPanel
+        messages={messages}
+        request={{ tab: "steps", message: orphan, nonce: 2 }}
+        onClose={onCloseOrphan}
+      />,
+    );
+    fireEvent.keyDown(screen.getByTestId("pane-step-body"), { key: "Escape" });
+    expect(onCloseOrphan).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("pane-step-body")).not.toBeInTheDocument();
+
+    cleanup();
+
+    // 移动端底部 Sheet 中的单步下钻：按 Esc 退回分区而不关闭整个 Sheet
+    const onSheetOpenChange = vi.fn();
+    render(
+      <Sheet open onOpenChange={onSheetOpenChange} side="bottom" srTitle="工作台">
+        <InspectorPanelContent
+          messages={messages}
+          sheet
+          request={{ tab: "steps", message: messages[5], nonce: 3 }}
+          onClose={() => onSheetOpenChange(false)}
+        />
+      </Sheet>,
+    );
+    fireEvent.keyDown(screen.getByTestId("pane-step-body"), { key: "Escape" });
+    expect(onSheetOpenChange).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("pane-step-counter")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("outputs-view")).toBeInTheDocument();
   });
 });

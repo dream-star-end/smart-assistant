@@ -3,6 +3,7 @@
 # 由 scripts/v5-lease-worker.sh source；无阻塞 sleep，完全兼容 30s systemd oneshot tick 与隔离沙箱单测。
 
 OC_V5_TRAIN_DEBOUNCE_SEC="${OC_V5_TRAIN_DEBOUNCE_SEC:-45}"
+V5_TRAIN_FAST_DEBOUNCE_SEC="${V5_TRAIN_FAST_DEBOUNCE_SEC:-}"
 OC_V5_CI_PENDING_GRACE_SEC="${OC_V5_CI_PENDING_GRACE_SEC:-2700}"
 WORKER_CI_REQUIRED_WORKFLOWS_DEFAULT="V5 selfhost gates,V5 selfhost release gates,V5 selfhost commercial"
 
@@ -44,15 +45,40 @@ worker_governor_blocks_dispatch() {
   esac
 }
 
-# 45s 列车合流防抖窗口：
-# 收到首个待发 ride lease 后等待 OC_V5_TRAIN_DEBOUNCE_SEC(默认 45s)内的后续连推合流为同一趟车。
-# 返回 0 表示仍在防抖等待窗口内(本 tick 暂缓发车)；返回 1 表示窗口已满(或防抖=0)可立即发车。
-worker_train_debounce_waiting() {
-  local win="${OC_V5_TRAIN_DEBOUNCE_SEC:-45}" row first_epoch now_epoch pending_cnt age remain
-  if [[ ! "$win" =~ ^(0|[1-9][0-9]*)$ ]]; then
-    wlog "  ⚠ OC_V5_TRAIN_DEBOUNCE_SEC=$win 非法，回退默认 45s"
-    win=45
+# 按车道计算合流防抖窗口（秒）：
+# - fast lane: 默认 15s（由 V5_TRAIN_FAST_DEBOUNCE_SEC 控制；若未显式设置且 OC_V5_TRAIN_DEBOUNCE_SEC < 15 如单测设 0，则沿用更小值）。
+# - full / auto: 默认 45s（由 OC_V5_TRAIN_DEBOUNCE_SEC 控制）。
+worker_debounce_window_for_lane() { # [lane: fast|full|auto] -> stdout seconds
+  local lane="${1:-full}" win=""
+  if [[ "$lane" == "fast" ]]; then
+    if [[ -n "${V5_TRAIN_FAST_DEBOUNCE_SEC:-}" ]]; then
+      win="$V5_TRAIN_FAST_DEBOUNCE_SEC"
+    elif [[ -n "${OC_V5_TRAIN_DEBOUNCE_SEC:-}" && "$OC_V5_TRAIN_DEBOUNCE_SEC" =~ ^(0|[1-9][0-9]*)$ ]] \
+         && (( OC_V5_TRAIN_DEBOUNCE_SEC < 15 )); then
+      win="$OC_V5_TRAIN_DEBOUNCE_SEC"
+    else
+      win=15
+    fi
+    if [[ ! "$win" =~ ^(0|[1-9][0-9]*)$ ]]; then
+      wlog "  ⚠ V5_TRAIN_FAST_DEBOUNCE_SEC=$win 非法，回退默认 15s"
+      win=15
+    fi
+  else
+    win="${OC_V5_TRAIN_DEBOUNCE_SEC:-45}"
+    if [[ ! "$win" =~ ^(0|[1-9][0-9]*)$ ]]; then
+      wlog "  ⚠ OC_V5_TRAIN_DEBOUNCE_SEC=$win 非法，回退默认 45s"
+      win=45
+    fi
   fi
+  printf '%s\n' "$win"
+}
+
+# 列车合流防抖窗口（Full 默认 45s，Fast 默认 15s）：
+# 收到首个待发 ride lease 后等待窗口内的后续连推合流为同一趟车。
+# 返回 0 表示仍在防抖等待窗口内(本 tick 暂缓发车)；返回 1 表示窗口已满(或防抖=0)可立即发车。
+worker_train_debounce_waiting() { # [lane: fast|full|auto]
+  local lane="${1:-full}" win row first_epoch now_epoch pending_cnt age remain
+  win="$(worker_debounce_window_for_lane "$lane")"
   (( win > 0 )) || return 1
 
   row="$(lease_sql "SELECT COALESCE(CAST(strftime('%s', MIN(created_at)) AS INTEGER),0)||'|'||CAST(strftime('%s','now') AS INTEGER)||'|'||COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")" || return 1
@@ -66,10 +92,10 @@ worker_train_debounce_waiting() {
   (( age < 0 )) && age=0
   if (( age < win )); then
     remain=$(( win - age ))
-    wlog "⏳ 列车合流防抖窗口中: 首个待发 ride 已等 ${age}s / ${win}s (剩余 ${remain}s, 待合流 rides=${pending_cnt:-?})，等待后续连推合流"
+    wlog "⏳ 列车合流防抖窗口中(lane=${lane}): 首个待发 ride 已等 ${age}s / ${win}s (剩余 ${remain}s, 待合流 rides=${pending_cnt:-?})，等待后续连推合流"
     return 0
   fi
-  wlog "✓ 列车合流防抖窗口已满 (${age}s >= ${win}s, 合流 rides=${pending_cnt:-?})，放行发车"
+  wlog "✓ 列车合流防抖窗口已满(lane=${lane}, ${age}s >= ${win}s, 合流 rides=${pending_cnt:-?})，放行发车"
   return 1
 }
 
@@ -194,6 +220,64 @@ worker_sha_ci_status() { # <40-hex-sha>
     return 0
   fi
 
+  # OCV5-994: GitHub's head_sha= filter on /actions/runs can lag and return 0 or only a
+  # subset of workflows while unfiltered recent runs already contain the exact head_sha.
+  # Fall back once whenever any required workflow is absent, piping via a temp file
+  # (100 runs is ~1MB and would exceed Linux MAX_ARG_STRLEN in an env var) and merging
+  # matching head_sha runs from both responses.
+  if V5_CI_RUNS_JSON="$resp" python3 - "$req_csv" "$sha" <<'PY' >/dev/null 2>&1
+import json, os, sys
+req_csv, sha = sys.argv[1], sys.argv[2]
+required = [x.strip() for x in req_csv.split(",") if x.strip()]
+if not required:
+    sys.exit(1)
+try:
+    runs = json.loads(os.environ.get("V5_CI_RUNS_JSON", "")).get("workflow_runs")
+except Exception:
+    sys.exit(1)
+if not isinstance(runs, list):
+    sys.exit(1)
+present = {r.get("name") for r in runs if isinstance(r, dict) and r.get("head_sha") == sha}
+sys.exit(0 if any(wf not in present for wf in required) else 1)
+PY
+  then
+    local fb_tmp="" fb_filtered=""
+    fb_tmp="$(mktemp 2>/dev/null || true)"
+    if [[ -n "$fb_tmp" ]]; then
+      if "$gh_bin" api "repos/${gh_repo}/actions/runs?per_page=100" >"$fb_tmp" 2>/dev/null; then
+        fb_filtered="$(V5_CI_RUNS_JSON="$resp" python3 - "$sha" "$fb_tmp" <<'PY' 2>/dev/null || true
+import json, os, sys
+sha, path = sys.argv[1], sys.argv[2]
+keep = ("id", "name", "path", "workflow_id", "head_sha", "event", "status", "conclusion", "created_at")
+merged = {}
+def add_runs(items):
+    if not isinstance(items, list):
+        return
+    for r in items:
+        if isinstance(r, dict) and r.get("head_sha") == sha:
+            rid = r.get("id")
+            key = ("id", rid) if rid is not None else ("fb", r.get("name"), r.get("created_at"), r.get("status"), r.get("conclusion"))
+            merged[key] = {k: r.get(k) for k in keep}
+try:
+    add_runs(json.loads(os.environ.get("V5_CI_RUNS_JSON", "")).get("workflow_runs"))
+except Exception:
+    pass
+with open(path, "r", encoding="utf-8") as fh:
+    fb_runs = json.load(fh).get("workflow_runs")
+if not isinstance(fb_runs, list):
+    sys.exit(1)
+add_runs(fb_runs)
+if not merged:
+    sys.exit(1)
+print(json.dumps({"workflow_runs": list(merged.values())}, separators=(",", ":")))
+PY
+)"
+        [[ -n "$fb_filtered" ]] && resp="$fb_filtered"
+      fi
+      rm -f "$fb_tmp" 2>/dev/null || true
+    fi
+  fi
+
   V5_CI_RUNS_JSON="$resp" python3 - "$req_csv" "$sha" "$age" "$grace" <<'PY'
 import json, os, sys
 
@@ -308,11 +392,29 @@ worker_sha_ci_green() { # <40-hex-sha>
   [[ "$st" == "success" ]]
 }
 
+# 将非终态 CI gate 通知按显式 dedupe_key 写入 outbox（不改变 ride 的 registered 状态；使用白名单 kind=alert）。
+_worker_enqueue_ci_gate_alert() { # <lease_id> <dedupe_key> <body>
+  local rid="$1" key="$2" body="$3" tk="" tt=""
+  if declare -F enqueue_lease_outbox >/dev/null 2>&1; then
+    enqueue_lease_outbox "$rid" alert "$body" "$key" || true
+    return 0
+  fi
+  if declare -F lease_outbox_sql >/dev/null 2>&1 && declare -F lease_callback_target >/dev/null 2>&1 && declare -F lease_tx >/dev/null 2>&1; then
+    IFS=$'\t' read -r tk tt < <(lease_callback_target "$rid")
+    lease_tx <<SQL || { wlog "_worker_enqueue_ci_gate_alert $rid 写失败"; return 0; }
+.bail on
+BEGIN IMMEDIATE;
+$(lease_outbox_sql "$key" "$rid" alert "$tk" "$tt" "$body")
+COMMIT;
+SQL
+  fi
+}
+
 # 发车前对当前远端 tip 执行三态 CI 分类门：
 # - success         → 返回 0，放行建 train / 发车
 # - pending         → 返回 1，绝不建 train、绝不结算 ride 为 failed，保持 registered 等待下一 30s tick
 # - pending_timeout → 返回 1，发告警（仍明确区分超时与真红），绝不误杀 ride 为 CI 红，等待下一 tick
-# - failed          → 返回 1，清晰记录 CI 终态红，不启动注定失败的 deploy
+# - failed          → 返回 1，清晰记录 CI 终态红并按 lease_id+tip 去重写入 alert outbox，保持 ride=registered，不启动注定失败的 deploy
 worker_pre_dispatch_ci_gate() { # <40-hex-tip-sha>
   local tip="$1" out="" st="" detail=""
   worker_ci_precheck_applicable || return 0
@@ -341,6 +443,14 @@ worker_pre_dispatch_ci_gate() { # <40-hex-tip-sha>
       ;;
     failed)
       wlog "✗ [ci-gate] tip ${tip:0:12} 必需 CI 终态失败 ($detail)，拒绝启动注定失败的 deploy（等待修复推送新 tip）"
+      if declare -F lease_sql >/dev/null 2>&1; then
+        local rid="" res="${RESOURCE:-deploy:selfhost}" detail_text="${detail:-unknown}"
+        while read -r rid; do
+          [[ -n "$rid" ]] || continue
+          _worker_enqueue_ci_gate_alert "$rid" "lease:${rid}:ci-failed:${tip}" \
+            "❌ [CI 终态失败] 远端 tip ${tip:0:12} 必需 CI 终态失败（${detail_text}），列车已暂缓发车。你的 ride(${rid}) 仍保持 registered 排队，修复并推送新 tip 过绿后自动发车。"
+        done < <(lease_sql "SELECT id FROM lease WHERE resource='$(lease_q "$res")' AND status='registered' AND mode='ride';" 2>/dev/null || true)
+      fi
       return 1
       ;;
     *)
@@ -411,14 +521,30 @@ worker_planned_fast_forward_green_tip() { # <train_id> <tip_var_name>
     return 10
   fi
 
-  # 仅评估远端最新实际 tip，绝不派发已非 tip 的旧班 C3！
-  ci_out="$(worker_sha_ci_status "$latest_tip")"
-  IFS=$'\t' read -r ci_st ci_detail <<<"$ci_out"
-  if [[ "$ci_st" != "success" ]]; then
-    wlog "train $train_id planned 检测到远端新 tip ${latest_tip:0:12} CI=${ci_st} (${ci_detail})，不派必死旧班 ${cur_tip:0:12}，原子延期保留 rides 待新 tip 绿后再排"
-    _worker_defer_unspawned_planned_train "$train_id" "$cur_tip" "$latest_tip" "new-tip-ci-${ci_st:-unknown}" || true
-    PLANNED_FF_OUTCOME="defer"
-    return 10
+  # OCV5-957: Fast Lane 列车不阻塞等 CI，但若新提交命中 Full Lane 高危路径则必须延期升级为 Full Lane。
+  local train_lane=""
+  train_lane="$(train_field "$train_id" "COALESCE(lane,'auto')" 2>/dev/null || echo auto)"
+  if [[ "$train_lane" == "fast" ]]; then
+    if declare -F selfhost_classify_lane_range >/dev/null 2>&1; then
+      local ff_lane=""
+      ff_lane="$(OC_V5_SELFHOST_LANE="" selfhost_classify_lane_range "$LEASE_REPO_ROOT" "$cur_tip" "$latest_tip" 2>/dev/null || echo full)"
+      if [[ "$ff_lane" == "full" ]]; then
+        wlog "train $train_id (fast) 检测到远端新 tip ${latest_tip:0:12} 命中 Full Lane 高危路径，原子延期升级为 full lane 重排"
+        _worker_defer_unspawned_planned_train "$train_id" "$cur_tip" "$latest_tip" "fast-lane-escalated-to-full" || true
+        PLANNED_FF_OUTCOME="defer"
+        return 10
+      fi
+    fi
+  else
+    # Full / legacy auto: 仅评估远端最新实际 tip，绝不派发已非 tip 的旧班 C3！
+    ci_out="$(worker_sha_ci_status "$latest_tip")"
+    IFS=$'\t' read -r ci_st ci_detail <<<"$ci_out"
+    if [[ "$ci_st" != "success" ]]; then
+      wlog "train $train_id planned 检测到远端新 tip ${latest_tip:0:12} CI=${ci_st} (${ci_detail})，不派必死旧班 ${cur_tip:0:12}，原子延期保留 rides 待新 tip 绿后再排"
+      _worker_defer_unspawned_planned_train "$train_id" "$cur_tip" "$latest_tip" "new-tip-ci-${ci_st:-unknown}" || true
+      PLANNED_FF_OUTCOME="defer"
+      return 10
+    fi
   fi
 
   # 在持 deploy.lock(fd 8) 内将发版工作树快进到最新绿灯 tip

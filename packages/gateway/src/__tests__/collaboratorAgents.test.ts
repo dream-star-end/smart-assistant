@@ -83,4 +83,20 @@ describe('listCollaboratorAgents', () => {
       [],
     )
   })
+
+  it('包含用户个人私用专家(source===private)同时继续排除无 source 的幽灵 seed', () => {
+    const privateAgent: AgentDef = {
+      id: 'weekly-writer',
+      displayName: '周报写作官',
+      source: 'private',
+    }
+    const members = listCollaboratorAgents(
+      cfg([main, market1, privateAgent, ghostSeed, hiddenReviewer]),
+      { selfId: 'main', includeMain: false },
+    )
+    assert.deepEqual(
+      members.map((a) => a.id),
+      ['office-assistant', 'weekly-writer'],
+    )
+  })
 })
