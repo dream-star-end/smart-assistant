@@ -1456,6 +1456,7 @@
     "packages/web-react/src/lib/utils.ts",
     "packages/web-react/src/lib/ui/**",
     "packages/web-react/src/components/BrandMark.tsx",
+    "packages/web-react/src/components/WechatFollowCard.tsx",
     "packages/web-react/src/components/ChunkErrorBoundary.tsx",
     "packages/web-react/src/components/DialogFallback.tsx",
     "packages/web-react/src/components/ThemeToggle.tsx",

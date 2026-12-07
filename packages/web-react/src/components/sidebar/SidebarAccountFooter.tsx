@@ -1,10 +1,12 @@
 import { Bell, ChevronsUpDown } from "lucide-react";
 import { useState } from "react";
+import { BRAND } from "../../lib/brand";
 import { readNetworkInformation, shouldPrefetchCenters } from "../../lib/prefetchPolicy";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import type { InboxUnreadByCategory } from "../../lib/types";
 import { formatCompactCount, formatCredits } from "../../lib/utils";
 import { LazyBoundary } from "../ChunkErrorBoundary";
+import { WechatSidebarPopover } from "../WechatFollowCard";
 import { Avatar, DropdownMenu, DropdownMenuTrigger, IconButton, StatusPill } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import type { SidebarAccountProps } from "./sidebarTypes";
@@ -235,6 +237,7 @@ export function SidebarAccountFooter({ account }: { account: SidebarAccountProps
         ) : (
           userChip
         )}
+        <WechatSidebarPopover info={BRAND.wechatMp} />
         {account.onOpenInbox && (
           <SidebarInboxButton
             unreadCount={account.unreadCount}

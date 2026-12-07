@@ -13,6 +13,12 @@ export type Brand = {
   year: number
   /** 「联系合作」邮箱（landing L-02）。未填则落地页页脚不渲染该项；由运营提供后填入。 */
   contactEmail?: string
+  /** 官方微信公众号信息（用于官网页脚、侧栏弹出卡与设置关于页的统一关注入口）。 */
+  wechatMp: {
+    name: string
+    qrSrc: string
+    tagline: string
+  }
 }
 
 export const BRAND: Brand = {
@@ -27,4 +33,9 @@ export const BRAND: Brand = {
   companyShort: '启序智能',
   icp: '赣ICP备2026024567号-1',
   year: 2026,
+  wechatMp: {
+    name: '从简AI助手',
+    qrSrc: '/icons/wechat-mp-qrcode.jpg',
+    tagline: '微信扫码关注，获取版本动态与实战案例',
+  },
 }

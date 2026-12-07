@@ -55,6 +55,7 @@ import { BuiltinHotkeysTable, PreferencesTab } from "./settings/PreferencesTab";
 import { SubscriptionDialog } from "./settings/SubscriptionDialog";
 import { UsageTab, type UsageView } from "./settings/UsageTab";
 import { LazyBoundary } from "./ChunkErrorBoundary";
+import { WechatAboutCard } from "./WechatFollowCard";
 import { Avatar, Button, IconButton, Modal, SectionNav, Spinner } from "./ui";
 import { AtelierIcon } from "./ui/AtelierIcons";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
@@ -228,7 +229,7 @@ const SECTIONS: SectionDef[] = [
     label: "关于",
     heading: "关于",
     icon: <Info size={16} strokeWidth={1.7} />,
-    keywords: ["关于", "版本", "更新", "协议", "隐私", "about"],
+    keywords: ["关于", "版本", "更新", "协议", "隐私", "公众号", "微信", "二维码", "about", "wechat"],
     group: "other",
     mobileGroup: "support",
     mobileIconClass: "bg-hover text-muted",
@@ -1627,6 +1628,8 @@ function AboutSection({
       </dl>
 
       {build && <UpdateCheckRow clientBuild={build} />}
+
+      <WechatAboutCard info={BRAND.wechatMp} />
 
       <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-border pt-4 text-caption">
         <a

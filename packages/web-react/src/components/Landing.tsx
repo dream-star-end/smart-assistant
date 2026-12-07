@@ -43,6 +43,7 @@ import { AGENTS } from '../lib/landingAgents'
 import { api } from '../lib/api'
 import { BRAND } from '../lib/brand'
 import { filedIcp } from '../lib/legal'
+import { WechatLandingFooterCard } from './WechatFollowCard'
 import { minSeatPriceYuan } from '../lib/orgBilling'
 import { AgentAvatar } from './AgentAvatar'
 import { BrandMark } from './BrandMark'
@@ -1145,6 +1146,7 @@ export function Landing(props: {
                   </a>
                 )}
               </div>
+              <WechatLandingFooterCard info={BRAND.wechatMp} />
             </div>
           </div>
           <div className="mt-10 flex flex-col justify-between gap-2 border-t border-border pt-6 text-[11.5px] text-faint sm:flex-row">

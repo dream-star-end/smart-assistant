@@ -544,6 +544,16 @@ test("关于页:没有构建号时不渲染「检查更新」", () => {
   expect(screen.queryByRole("button", { name: "检查更新" })).toBeNull();
 });
 
+test("关于页:展示官方微信公众号关注卡片，二维码使用本地静态资源", () => {
+  render(<SettingsCenter {...base} initialSection="about" />);
+  expect(screen.getByTestId("about-wechat-follow")).toBeInTheDocument();
+  expect(screen.getByText(BRAND.wechatMp.name)).toBeInTheDocument();
+  expect(screen.getByAltText(`${BRAND.wechatMp.name}微信公众号二维码`)).toHaveAttribute(
+    "src",
+    BRAND.wechatMp.qrSrc,
+  );
+});
+
 test("关于页:检查更新 → 服务端同构建号时提示已是最新,不出现刷新按钮", async () => {
   const fetchSpy = vi
     .spyOn(globalThis, "fetch")

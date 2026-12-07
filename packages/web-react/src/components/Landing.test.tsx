@@ -245,6 +245,16 @@ describe('从简 Landing 页脚', () => {
       'mailto:hello@example.com',
     )
   })
+
+  test('页脚展示官方微信公众号扫码关注卡片', () => {
+    render(<Landing {...base} onStart={() => {}} onLogin={() => {}} />)
+    expect(screen.getByTestId('landing-wechat-follow')).toBeInTheDocument()
+    expect(screen.getByText(BRAND.wechatMp.name)).toBeInTheDocument()
+    expect(screen.getByAltText(`${BRAND.wechatMp.name}微信公众号二维码`)).toHaveAttribute(
+      'src',
+      BRAND.wechatMp.qrSrc,
+    )
+  })
 })
 
 describe('从简团队版', () => {
