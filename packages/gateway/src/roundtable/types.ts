@@ -13,6 +13,12 @@ import type {
   SwarmSnapshot,
 } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
+import type { LocalCatalogView } from '../modelCatalogClient.js'
+
+export type CatalogViewLike = Pick<
+  LocalCatalogView,
+  'models' | 'canonicalize' | 'isRoutable' | 'resolve'
+>
 
 export type {
   RoundtableJudgeVerdict,
@@ -30,6 +36,7 @@ export interface RoundtableMember {
   agentId: string
   stance?: string
   effort?: string
+  selectionReason?: string
   status: 'working' | 'waiting' | 'stopped' | 'killed'
   joinedAtRound: number
   turnsCompleted: number
@@ -98,6 +105,56 @@ export interface RoundtableJudgeCallResult {
   tokensOut?: number | null
   costUsd?: number | null
   cancelled?: boolean
+}
+
+export interface RoundtablePlannerCallInput {
+  model: string
+  prompt: string
+  readOnly: true
+  signal: AbortSignal
+  workspaceDir: string
+  parentSessionKey: string
+  traceId?: string
+  effort?: string
+}
+
+export interface RoundtablePlannerCallResult {
+  ok: boolean
+  output: string
+  error?: string
+  actualModel?: string
+  tokensIn?: number | null
+  tokensOut?: number | null
+  costUsd?: number | null
+  cancelled?: boolean
+}
+
+export interface RoundtablePlanningCandidateAgent {
+  id: string
+  displayName: string
+  description?: string
+  model?: string
+}
+
+export interface RoundtablePlanningCandidateModel {
+  modelId: string
+  displayName: string
+  family: string
+}
+
+export interface RoundtablePlannerContext {
+  candidateAgents: RoundtablePlanningCandidateAgent[]
+  candidateModels: RoundtablePlanningCandidateModel[]
+  lockedMembers?: RoundtableMember[]
+  catalogView?: CatalogViewLike | null
+}
+
+export interface ParsedRoundtablePlan {
+  briefing: string
+  rationale: string
+  recommendedRoundsPerCycle?: number
+  judgeEffort?: string
+  members: RoundtableMember[]
 }
 
 export interface RoundtableResolutionSections {
@@ -263,7 +320,11 @@ export interface RoundtableSessionConfig {
   maxCycles?: number
   expertTeam?: ExpertTeamPayload
   members: RoundtableMember[]
+  fallbackMembers?: RoundtableMember[]
   callbacks: RoundtableCallbacks
+  runPlannerTurn?: (input: RoundtablePlannerCallInput) => Promise<RoundtablePlannerCallResult>
+  plannerContext?: RoundtablePlannerContext
+  planningBriefing?: string
   runMemberTurn: (input: RoundtableMemberCallInput) => Promise<RoundtableMemberCallResult>
   runJudgeTurn: (input: RoundtableJudgeCallInput) => Promise<RoundtableJudgeCallResult>
   resolveAgentDef?: (agentId: string) => Promise<AgentDef | undefined>

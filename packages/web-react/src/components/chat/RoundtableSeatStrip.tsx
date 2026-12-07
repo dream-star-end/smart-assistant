@@ -15,6 +15,7 @@ import { Button, Popover, PopoverContent, PopoverTrigger, Spinner, useToast } fr
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import {
   formatRoundtableCostUsd,
+  formatRoundtableEffortLabel,
   publicModelDisplayName,
   roundtableMemberDisplayName,
 } from "./roundtableUtils";
@@ -86,6 +87,7 @@ export function RoundtableSeatStrip({
   const effectiveSelectedAgentId = selectedAgentId || selectableAgents[0]?.id || "";
   const effectiveSelectedModelId = selectedModelId || defaultModelId;
 
+  const isPlanning = snapshot.roundtable?.stage === "planning";
   const canDispatch = Boolean(canControl && auth && sessionId);
 
   const handleConfirmRemove = async (memberName: string) => {
@@ -159,10 +161,20 @@ export function RoundtableSeatStrip({
       className="border-b border-border/75 bg-surface/65 px-3.5 py-2 sm:px-4"
     >
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="inline-flex shrink-0 items-center gap-1 pr-1 text-caption font-medium text-muted">
-          <Users size={12} aria-hidden className="text-faint" />
-          <span>席位 {liveMembers.length}</span>
-        </span>
+        {liveMembers.length === 0 && isPlanning ? (
+          <span
+            data-testid="roundtable-seat-strip-planning"
+            className="inline-flex shrink-0 items-center gap-1.5 pr-1 text-caption font-medium text-muted"
+          >
+            <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-accent" />
+            <span>主模型正在动态组建席位…</span>
+          </span>
+        ) : (
+          <span className="inline-flex shrink-0 items-center gap-1 pr-1 text-caption font-medium text-muted">
+            <Users size={12} aria-hidden className="text-faint" />
+            <span>席位 {liveMembers.length}</span>
+          </span>
+        )}
 
         {liveMembers.map((member) => {
           const isSelected = selectedMember?.toLowerCase() === member.name.toLowerCase();
@@ -170,6 +182,8 @@ export function RoundtableSeatStrip({
           const visual = swarmMemberVisualState(member, snapshot.phase);
           const displayName = roundtableMemberDisplayName(member);
           const modelLabel = humanizeSwarmModel(member.model);
+          const effortLabel = formatRoundtableEffortLabel(member.effort);
+          const selectionReason = member.selectionReason?.trim() || "";
           const memberCost = formatRoundtableCostUsd(member.costUsd);
           const isConfirmingThis = confirmRemove === member.name;
           const isFailed = Boolean(member.failed);
@@ -194,7 +208,9 @@ export function RoundtableSeatStrip({
               title={[
                 displayName,
                 modelLabel ? `模型：${modelLabel}` : "",
+                effortLabel ? `思考强度：${effortLabel}` : "",
                 member.stance ? `视角：${member.stance}` : "",
+                selectionReason ? `选席理由：${selectionReason}` : "",
                 memberCost ? `费用：${memberCost}` : "",
                 isFailed ? `异常：${errorDetail}` : visual.statusLabel,
               ]
@@ -236,6 +252,14 @@ export function RoundtableSeatStrip({
                   <span className="hidden items-center gap-0.5 text-micro text-faint sm:inline-flex">
                     <ModelFamilyIcon model={member.model} size={11} className="shrink-0" />
                     <span className="max-w-[6.5rem] truncate">{member.family || modelLabel}</span>
+                  </span>
+                )}
+                {effortLabel && (
+                  <span
+                    data-testid={`roundtable-seat-effort-${member.name}`}
+                    className="inline-flex shrink-0 items-center rounded border border-border/80 bg-surface px-1 py-0 text-micro font-medium text-muted"
+                  >
+                    {effortLabel}
                   </span>
                 )}
               </button>

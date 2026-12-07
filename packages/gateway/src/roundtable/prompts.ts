@@ -43,10 +43,17 @@ function formatPostsList(posts: readonly RoundtablePost[], memberNameMap: Readon
     .join('\n\n')
 }
 
+function formatPlanningBriefingSection(briefing?: string): string | null {
+  const trimmed = briefing?.trim()
+  if (!trimmed) return null
+  return ['### 会前共享摸排简报（由主模型前置调研产出）', trimmed].join('\n')
+}
+
 export function buildBlindOpeningPrompt(opts: {
   topic: string
   member: Readonly<RoundtableMember>
   expertTeam?: ExpertTeamPayload
+  planningBriefing?: string
 }): string {
   const lines: string[] = [
     '你正在参与一场多模型去中心化圆桌讨论（Roundtable）。',
@@ -58,14 +65,16 @@ export function buildBlindOpeningPrompt(opts: {
   if (opts.expertTeam?.systemHint) {
     lines.push(`专家团背景指引：${opts.expertTeam.systemHint}`)
   }
+  lines.push('', '### 讨论议题', opts.topic)
+  const briefingSection = formatPlanningBriefingSection(opts.planningBriefing)
+  if (briefingSection) {
+    lines.push('', briefingSection)
+  }
   lines.push(
-    '',
-    '### 讨论议题',
-    opts.topic,
     '',
     '### 第 1 轮规则（独立盲投）',
     '1. 本轮为**独立盲投**，你看不到其他成员的观点，请完全独立地提出你的核心判断与方案。',
-    '2. **只读与工具纪律**：严禁修改工作区文件；若议题涉及代码/文件，**最多 3~5 次定向只读工具调用**核实关键信息，**禁止全仓地毯式扫描**；非代码或方案类议题优先直接作答，避免空转查仓。',
+    '2. **只读纪律**：严禁修改工作区文件；优先基于上方共享摸排简报展开分析，若涉及关键代码/配置/边界需要核实，可按需做定向只读查证，避免无意义重复全仓扫描。',
     '3. 请在回复最开头标注 `[tag: position]`，清晰阐述你的方案、关键理由、潜在风险与可落地建议，不做无谓客套；发言保持精炼高密度（建议 400~800 字）。',
   )
   return lines.join('\n')
@@ -81,6 +90,7 @@ export function buildCrossExamPrompt(opts: {
   chairPostsSinceLastTurn: readonly RoundtablePost[]
   memberNameMap: ReadonlyMap<string, string>
   isNewlyJoined: boolean
+  planningBriefing?: string
 }): string {
   const lines: string[] = [
     `圆桌交锋第 ${opts.round} 轮（周期 ${opts.cycle}）。`,
@@ -95,9 +105,12 @@ export function buildCrossExamPrompt(opts: {
       '',
       '### 议题目标',
       opts.topic,
-      '',
-      formatWhiteboardSection(opts.whiteboard),
     )
+    const briefingSection = formatPlanningBriefingSection(opts.planningBriefing)
+    if (briefingSection) {
+      lines.push('', briefingSection)
+    }
+    lines.push('', formatWhiteboardSection(opts.whiteboard))
   } else {
     lines.push('', formatWhiteboardSection(opts.whiteboard))
   }
@@ -119,7 +132,7 @@ export function buildCrossExamPrompt(opts: {
   lines.push(
     '',
     '### 本轮交锋要求',
-    '1. **只读与工具纪律**：严禁修改工作区文件；**不要重复扫仓**，仅针对具体分歧点做**最多 1~2 次定向只读核对**，直奔分歧。',
+    '1. **只读纪律**：严禁修改工作区文件；优先基于共享摸排简报、活体白板与上轮发言直奔分歧，按需做定向只读核实，避免无意义重复全仓扫描。',
     '2. 请在开头标注最贴切的观点标签：`[tag: challenge]`（质疑/挑刺）、`[tag: support]`（补充/强化）或 `[tag: synthesis]`（综合/收敛）。可用 `@成员代号` 直接回应具体观点。',
     '3. 针对分歧点给出实质性论据或改进方案，避免重复已有共识；发言直奔分歧、保持精炼高密度（建议 250~500 字）。',
     '4. **早停信号**：如果你认为当前方案已足够完整、你认同核心共识且没有实质性新反驳，请在回复末尾附上精确标记 `[已达成共识]`（如仍有质疑则不要加此标记）。',
@@ -136,6 +149,7 @@ export function buildSteerResponsePrompt(opts: {
   steerPost: RoundtablePost
   memberNameMap: ReadonlyMap<string, string>
   isNewlyJoined: boolean
+  planningBriefing?: string
 }): string {
   const lines: string[] = [
     `圆桌主席（用户）在暂停间隙向你发起追问/指示（当前第 ${opts.round} 轮）。`,
@@ -143,9 +157,14 @@ export function buildSteerResponsePrompt(opts: {
     '',
     '### 议题目标',
     opts.topic,
-    '',
-    formatWhiteboardSection(opts.whiteboard),
   ]
+  if (opts.isNewlyJoined) {
+    const briefingSection = formatPlanningBriefingSection(opts.planningBriefing)
+    if (briefingSection) {
+      lines.push('', briefingSection)
+    }
+  }
+  lines.push('', formatWhiteboardSection(opts.whiteboard))
 
   if (opts.isNewlyJoined || opts.recentRoundPosts.length > 0) {
     lines.push(
@@ -160,7 +179,7 @@ export function buildSteerResponsePrompt(opts: {
     '### 主席指示 / 追问',
     opts.steerPost.text,
     '',
-    '请以只读讨论方式直接回应主席的指示或问题，开头标注 `[tag: challenge]` / `[tag: support]` / `[tag: synthesis]` 或 `[tag: position]`。',
+    '请严格遵守只读纪律（严禁修改工作区文件），以只读讨论方式直接回应主席的指示或问题，开头标注 `[tag: challenge]` / `[tag: support]` / `[tag: synthesis]` 或 `[tag: position]`。',
   )
   return lines.join('\n')
 }
@@ -174,12 +193,19 @@ export function buildJudgePrompt(opts: {
   whiteboard: RoundtableWhiteboard
   cyclePosts: readonly RoundtablePost[]
   memberNameMap: ReadonlyMap<string, string>
+  planningBriefing?: string
 }): string {
   const lines: string[] = [
     '你是这场圆桌讨论的**独立中立裁判（Carbon Judge）**。你不持有先入为主的立场，只基于各方论据的严密性、可行性与风险覆盖度做客观裁决。',
     '',
     '### 讨论议题',
     opts.topic,
+  ]
+  const briefingSection = formatPlanningBriefingSection(opts.planningBriefing)
+  if (briefingSection) {
+    lines.push('', briefingSection)
+  }
+  lines.push(
     '',
     `### 当前进度：第 ${opts.cycle} 周期（上限 ${opts.maxCycles} 周期），已完成第 ${opts.round} 轮${opts.earlyStopTriggered ? '（全员已发出早停共识信号）' : ''}。`,
     '',
@@ -223,7 +249,7 @@ export function buildJudgePrompt(opts: {
     '  }',
     '}',
     '```',
-  ]
+  )
   return lines.join('\n')
 }
 
@@ -235,18 +261,25 @@ export function buildConcludePrompt(opts: {
   recentPosts: readonly RoundtablePost[]
   memberNameMap: ReadonlyMap<string, string>
   userNote?: string
+  planningBriefing?: string
 }): string {
   const lines: string[] = [
     '圆桌主席（用户）已决定**立即结案**，请你作为独立中立裁判整合最终决议书。',
     '',
     '### 讨论议题',
     opts.topic,
+  ]
+  const briefingSection = formatPlanningBriefingSection(opts.planningBriefing)
+  if (briefingSection) {
+    lines.push('', briefingSection)
+  }
+  lines.push(
     '',
     formatWhiteboardSection(opts.whiteboard),
     '',
     '### 最近讨论发言',
     formatPostsList(opts.recentPosts, opts.memberNameMap),
-  ]
+  )
   if (opts.userNote) {
     lines.push('', '### 主席最终拍板意见（最高优先级，必须忠实反映在决议中）', opts.userNote)
   }

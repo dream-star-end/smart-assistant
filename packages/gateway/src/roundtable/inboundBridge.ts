@@ -4,7 +4,12 @@
  * after `resolveSwarmTurnContext` and before `this.sessions.submit`.
  */
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
-import type { ExpertTeamPayload, OutboundMessage, SwarmSnapshot } from '@openclaude/protocol'
+import {
+  isHiddenSystemAgentId,
+  type ExpertTeamPayload,
+  type OutboundMessage,
+  type SwarmSnapshot,
+} from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
 import type { SwarmTurnContext } from '../inbound/turnPreamble.js'
 import type { ExtendedInboundMessage, ExtractedTurnOptions, InboundDispatchHost } from '../inbound/types.js'
@@ -13,6 +18,7 @@ import type { PromptQueueTurnLifecycle } from '../promptQueueCoordinator.js'
 import type { PromptQueueExecutionFence } from '../session/types.js'
 import type { AgentSession } from '../sessionTypes.js'
 import { createGatewayRoundtableExecutors } from './gatewayExecutors.js'
+import { collectPlannerCandidates } from './planner.js'
 import { buildRoundtableRoster } from './rosterBuilder.js'
 import {
   getOrCreateDefaultRoundtableManager,
@@ -175,12 +181,25 @@ export async function executeRoundtableInboundTurn(
       const workspaceDir = session.workspaceCwd || agent.cwd || process.cwd()
       const leaderModel =
         turnExecutionModel ?? turnOpts.safeModel ?? agent.model ?? host.deps.config.defaults.model
-      const members = await buildRoundtableRoster({
+      const requireLocalEngines = !isEngineLocalTurnExempt(process.env)
+      const fallbackMembers = await buildRoundtableRoster({
         expertTeam: turnOpts.safeExpertTeam,
         agentsConfig,
         parentAgentId: agent.id,
         leaderModel,
-        requireLocalEngines: !isEngineLocalTurnExempt(process.env),
+        requireLocalEngines,
+      })
+      const requestedSlugs = new Set(
+        (turnOpts.safeExpertTeam?.memberSlugs ?? []).filter((slug) => !isHiddenSystemAgentId(slug)),
+      )
+      const hasLockedExpertTeam =
+        requestedSlugs.size > 0 &&
+        agentsConfig.agents.some((a) => requestedSlugs.has(a.id))
+      const lockedMembers = hasLockedExpertTeam ? fallbackMembers : undefined
+      const plannerContext = await collectPlannerCandidates({
+        agentsConfig,
+        requireLocalEngines,
+        lockedMembers,
       })
 
       const roundtableId = RoundtableManager.newRoundtableId()
@@ -205,8 +224,11 @@ export async function executeRoundtableInboundTurn(
         traceId: typeof out.traceId === 'string' ? out.traceId : undefined,
         effort: turnOpts.safeEffortLevel ?? undefined,
         expertTeam: turnOpts.safeExpertTeam,
-        members,
+        members: lockedMembers ?? [],
+        fallbackMembers,
+        plannerContext,
         callbacks,
+        runPlannerTurn: executors.runPlannerTurn,
         runMemberTurn: executors.runMemberTurn,
         runJudgeTurn: executors.runJudgeTurn,
         resolveAgentDef: async (id) => {
@@ -222,7 +244,12 @@ export async function executeRoundtableInboundTurn(
         parentEffort: turnOpts.safeEffortLevel ?? undefined,
         memberDefaultEffort: resolveRoundtableMemberEffort(turnOpts.safeEffortLevel ?? undefined),
         judgeEffort: resolveRoundtableJudgeEffort(turnOpts.safeEffortLevel ?? undefined),
-        members: members.map((m) => ({ name: m.name, model: m.model, family: m.family })),
+        lockedExpertTeam: hasLockedExpertTeam,
+        members: (lockedMembers ?? fallbackMembers).map((m) => ({
+          name: m.name,
+          model: m.model,
+          family: m.family,
+        })),
       })
       outcome = await rtSession.runInitial()
     }

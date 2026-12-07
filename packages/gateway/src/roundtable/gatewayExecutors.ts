@@ -12,6 +12,8 @@ import type {
   RoundtableJudgeCallResult,
   RoundtableMemberCallInput,
   RoundtableMemberCallResult,
+  RoundtablePlannerCallInput,
+  RoundtablePlannerCallResult,
 } from './types.js'
 
 export interface GatewayRoundtableExecutorHost {
@@ -27,6 +29,7 @@ export function createGatewayRoundtableExecutors(opts: {
   parentAgentId: string
   projectId?: string
 }): {
+  runPlannerTurn: (input: RoundtablePlannerCallInput) => Promise<RoundtablePlannerCallResult>
   runMemberTurn: (input: RoundtableMemberCallInput) => Promise<RoundtableMemberCallResult>
   runJudgeTurn: (input: RoundtableJudgeCallInput) => Promise<RoundtableJudgeCallResult>
 } {
@@ -64,7 +67,57 @@ export function createGatewayRoundtableExecutors(opts: {
     }
   }
 
+  const runStatelessReadOnlyTurn = async (
+    kind: 'planner' | 'judge',
+    input: RoundtablePlannerCallInput | RoundtableJudgeCallInput,
+  ): Promise<RoundtablePlannerCallResult> => {
+    const callId = randomUUID().slice(0, 8)
+    const sessionKey = `agent:${parentAgentId}:delegate:rt-${roundtableId}-${kind}-${callId}`
+    const res = await runDelegateWithAbort(
+      {
+        allowSelf: true,
+        targetAgentId: parentAgentId,
+        sourceAgent: parentAgentId,
+        goal: input.prompt,
+        model: input.model,
+        depth: 0,
+        parentSessionKey: input.parentSessionKey,
+        workspaceCwd: input.workspaceDir,
+        ...(projectId ? { projectId } : {}),
+        ...(input.traceId ? { traceId: input.traceId } : {}),
+        ...(input.effort ? { effort: input.effort } : {}),
+        streamProgress: false,
+        resumable: false,
+        readOnly: true,
+        delegationGuardOwnerKey: `roundtable:${roundtableId}:${kind}-${callId}`,
+      },
+      sessionKey,
+      input.signal,
+    )
+
+    if (res.kind === 'completed') {
+      return {
+        ok: res.ok,
+        output: res.output,
+        error: res.error,
+        actualModel: res.actualModel,
+        tokensIn: res.tokensIn,
+        tokensOut: res.tokensOut,
+        costUsd: res.costUsd,
+        cancelled: res.cancelled,
+      }
+    }
+    return {
+      ok: false,
+      output: '',
+      error: res.message,
+      cancelled: res.kind === 'rejected' ? res.cancelled : res.failureClass === 'cancelled',
+    }
+  }
+
   return {
+    runPlannerTurn: (input) => runStatelessReadOnlyTurn('planner', input),
+
     runMemberTurn: async (input) => {
       const safeMember = input.member.name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 24)
       const sessionKey =
@@ -114,49 +167,6 @@ export function createGatewayRoundtableExecutors(opts: {
       }
     },
 
-    runJudgeTurn: async (input) => {
-      const callId = randomUUID().slice(0, 8)
-      const sessionKey = `agent:${parentAgentId}:delegate:rt-${roundtableId}-judge-${callId}`
-      const res = await runDelegateWithAbort(
-        {
-          allowSelf: true,
-          targetAgentId: parentAgentId,
-          sourceAgent: parentAgentId,
-          goal: input.prompt,
-          model: input.model,
-          depth: 0,
-          parentSessionKey: input.parentSessionKey,
-          workspaceCwd: input.workspaceDir,
-          ...(projectId ? { projectId } : {}),
-          ...(input.traceId ? { traceId: input.traceId } : {}),
-          ...(input.effort ? { effort: input.effort } : {}),
-          streamProgress: false,
-          resumable: false,
-          readOnly: true,
-          delegationGuardOwnerKey: `roundtable:${roundtableId}:judge-${callId}`,
-        },
-        sessionKey,
-        input.signal,
-      )
-
-      if (res.kind === 'completed') {
-        return {
-          ok: res.ok,
-          output: res.output,
-          error: res.error,
-          actualModel: res.actualModel,
-          tokensIn: res.tokensIn,
-          tokensOut: res.tokensOut,
-          costUsd: res.costUsd,
-          cancelled: res.cancelled,
-        }
-      }
-      return {
-        ok: false,
-        output: '',
-        error: res.message,
-        cancelled: res.kind === 'rejected' ? res.cancelled : res.failureClass === 'cancelled',
-      }
-    },
+    runJudgeTurn: (input) => runStatelessReadOnlyTurn('judge', input),
   }
 }

@@ -29,6 +29,8 @@ export interface WriteRoundtableArtifactsInput {
   whiteboard: RoundtableWhiteboard
   members: readonly RoundtableMember[]
   posts: readonly RoundtablePost[]
+  plannerModel?: string
+  planningBriefing?: string
   judgeModel?: string
   totalCostUsd: number
   sections?: RoundtableResolutionSections
@@ -127,19 +129,24 @@ function buildTranscriptMarkdown(input: WriteRoundtableArtifactsInput): string {
     `- **圆桌 ID**: \`${input.roundtableId}\``,
     `- **讨论议题**: ${input.topic}`,
     `- **结案时间**: ${ts}`,
+    ...(input.plannerModel ? [`- **摸排组局主模型**: \`${input.plannerModel}\``] : []),
     `- **独立裁判**: \`${input.judgeModel ?? 'auto'}\``,
     `- **累计估算成本**: $${input.totalCostUsd.toFixed(4)}`,
     '',
     '## 席位名单',
     '',
-    '| 成员 | 展示名 | 模型 | 家族 | 视角 | 状态 | 费用 (USD) |',
-    '| :--- | :--- | :--- | :--- | :--- | :--- | :--- |',
+    '| 成员 | 展示名 | 模型 | 家族 | 思考强度 | 视角 | 状态 | 费用 (USD) |',
+    '| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |',
   ]
 
   for (const m of input.members) {
     lines.push(
-      `| \`${m.name}\` | ${m.displayName} | \`${m.model}\` | ${m.family} | ${m.stance ?? '-'} | ${m.status} | $${m.costUsd.toFixed(4)} |`,
+      `| \`${m.name}\` | ${m.displayName} | \`${m.model}\` | ${m.family} | ${m.effort ?? '-'} | ${m.stance ?? '-'} | ${m.status} | $${m.costUsd.toFixed(4)} |`,
     )
+  }
+
+  if (input.planningBriefing?.trim()) {
+    lines.push('', '## 会前共享摸排简报', '', input.planningBriefing.trim())
   }
 
   lines.push('', '## 讨论记录', '')
@@ -151,7 +158,7 @@ function buildTranscriptMarkdown(input: WriteRoundtableArtifactsInput): string {
   }
   const rounds = [...byRound.keys()].sort((a, b) => a - b)
   for (const r of rounds) {
-    lines.push(`### 第 ${r} 轮`, '')
+    lines.push(r === 0 ? '### 会前摸排与组局' : `### 第 ${r} 轮`, '')
     for (const p of byRound.get(r) ?? []) {
       const body = p._hiddenText ?? p.text
       const timeTag = p.time ? ` · ${p.time}` : ''

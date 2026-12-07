@@ -15,6 +15,7 @@ export const ROUNDTABLE_STAGE_STEPS: readonly {
   label: string;
   shortLabel: string;
 }[] = [
+  { stage: "planning", label: "摸排组局", shortLabel: "摸排" },
   { stage: "opening", label: "独立盲投", shortLabel: "盲投" },
   { stage: "cross_exam", label: "交锋辩论", shortLabel: "交锋" },
   { stage: "judging", label: "Carbon 裁判", shortLabel: "裁判" },
@@ -37,12 +38,22 @@ export function roundtableStageMeta(stage?: RoundtableStage): {
 } {
   const effective: RoundtableStage = stage ?? "opening";
   switch (effective) {
+    case "planning":
+      return {
+        stage: "planning",
+        label: "摸排组局",
+        tone: "accent",
+        index: 0,
+        isLive: true,
+        isPaused: false,
+        isConcluded: false,
+      };
     case "opening":
       return {
         stage: "opening",
         label: "独立盲投",
         tone: "accent",
-        index: 0,
+        index: 1,
         isLive: true,
         isPaused: false,
         isConcluded: false,
@@ -52,7 +63,7 @@ export function roundtableStageMeta(stage?: RoundtableStage): {
         stage: "cross_exam",
         label: "交锋辩论",
         tone: "accent",
-        index: 1,
+        index: 2,
         isLive: true,
         isPaused: false,
         isConcluded: false,
@@ -62,7 +73,7 @@ export function roundtableStageMeta(stage?: RoundtableStage): {
         stage: "judging",
         label: "Carbon 裁判",
         tone: "accent",
-        index: 2,
+        index: 3,
         isLive: true,
         isPaused: false,
         isConcluded: false,
@@ -72,7 +83,7 @@ export function roundtableStageMeta(stage?: RoundtableStage): {
         stage: "paused_for_user",
         label: "待你拍板",
         tone: "warning",
-        index: 3,
+        index: 4,
         isLive: false,
         isPaused: true,
         isConcluded: false,
@@ -82,7 +93,7 @@ export function roundtableStageMeta(stage?: RoundtableStage): {
         stage: "concluded",
         label: "已决议",
         tone: "success",
-        index: 4,
+        index: 5,
         isLive: false,
         isPaused: false,
         isConcluded: true,
@@ -111,6 +122,8 @@ export function roundtablePostTagMeta(tag?: RoundtablePostTag): {
   className: string;
 } | null {
   switch (tag) {
+    case "briefing":
+      return { label: "摸排简报", className: "border-accent/30 bg-accent-soft/80 text-accent" };
     case "position":
       return { label: "立论", className: "border-border-strong bg-hover text-fg" };
     case "challenge":
@@ -123,6 +136,21 @@ export function roundtablePostTagMeta(tag?: RoundtablePostTag): {
       return { label: "裁判", className: "border-accent/30 bg-accent-soft text-accent" };
     case "user":
       return { label: "主席", className: "border-fg/20 bg-fg/[0.08] font-semibold text-fg" };
+    default:
+      return null;
+  }
+}
+
+export function formatRoundtableEffortLabel(effort?: string): string | null {
+  switch (effort?.trim().toLowerCase()) {
+    case "low":
+      return "轻量";
+    case "medium":
+      return "中等";
+    case "high":
+      return "深度";
+    case "xhigh":
+      return "极深";
     default:
       return null;
   }
@@ -147,6 +175,7 @@ export function roundtablePostSpeakerName(
 ): string {
   const lower = agent.trim().toLowerCase();
   if (tag === "user" || lower === "user") return "主席";
+  if (tag === "briefing" || lower === "chair-planner") return "主模型组局";
   if (tag === "judge" || lower === "carbon-judge" || lower.includes("judge")) {
     return member?.displayName?.trim() || "Carbon 裁判";
   }
@@ -165,7 +194,7 @@ export function groupRoundtablePostsByRound(
 ): RoundtableRoundGroup[] {
   const groups = new Map<number, RoundtableRoundGroup>();
   for (const post of posts) {
-    const round = typeof post.round === "number" && post.round > 0 ? post.round : 1;
+    const round = typeof post.round === "number" && post.round >= 0 ? post.round : 1;
     const cycle = typeof post.cycle === "number" && post.cycle > 0 ? post.cycle : 1;
     const existing = groups.get(round);
     if (existing) {

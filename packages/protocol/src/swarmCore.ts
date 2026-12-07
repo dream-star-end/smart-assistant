@@ -24,6 +24,8 @@ export interface SwarmMemberSnapshot {
   agentId?: string
   family?: string
   stance?: string
+  effort?: string
+  selectionReason?: string
   costUsd?: number
   model?: string
   channels?: string[]

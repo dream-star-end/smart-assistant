@@ -27,8 +27,8 @@ import {
 
 describe('roundtable constants, guards, and browser/root export parity', () => {
   it('validates stages, post tags, judge verdicts, and snapshot meta guards', () => {
-    assert.deepEqual(ROUNDTABLE_STAGES, ['opening', 'cross_exam', 'judging', 'paused_for_user', 'concluded'])
-    assert.deepEqual(ROUNDTABLE_POST_TAGS, ['position', 'challenge', 'support', 'synthesis', 'judge', 'user'])
+    assert.deepEqual(ROUNDTABLE_STAGES, ['planning', 'opening', 'cross_exam', 'judging', 'paused_for_user', 'concluded'])
+    assert.deepEqual(ROUNDTABLE_POST_TAGS, ['briefing', 'position', 'challenge', 'support', 'synthesis', 'judge', 'user'])
     assert.deepEqual(ROUNDTABLE_JUDGE_VERDICTS, ['CONVERGED', 'CONTINUE_FOCUSED', 'NEED_USER_DECISION'])
 
     for (const stage of ROUNDTABLE_STAGES) assert.equal(isRoundtableStage(stage), true)

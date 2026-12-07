@@ -20,6 +20,7 @@ import { SolarIcon } from "../ui/SolarIcons";
 import { RoundtableHandoffBar } from "./RoundtableHandoffBar";
 import {
   formatRoundtableCostUsd,
+  formatRoundtableEffortLabel,
   roundtableMemberDisplayName,
   roundtablePostSpeakerName,
   roundtablePostTagMeta,
@@ -55,6 +56,9 @@ export function RoundtableInlineCard({
   const active = isSwarmActive(snapshot.phase);
   const rtMeta = snapshot.roundtable;
   const rtStage = roundtableStageMeta(rtMeta?.stage);
+  const isPlanning = rtMeta?.stage === "planning";
+  const plannerModelLabel = humanizeSwarmModel(rtMeta?.plannerModel);
+  const planningRationale = rtMeta?.planningRationale?.trim() || "";
   const liveMembers = snapshot.members.filter((m) => m.status !== "killed");
   const failedCount = liveMembers.filter((m) => Boolean(m.failed)).length;
   const memberByName = new Map(snapshot.members.map((m) => [m.name.toLowerCase(), m]));
@@ -118,8 +122,11 @@ export function RoundtableInlineCard({
             className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-left text-caption text-faint outline-none transition-colors hover:text-muted focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring"
           >
             {rtMeta && (
-              <span className="font-mono tabular-nums text-muted">
-                周期 {rtMeta.cycle} · 第 {rtMeta.round}/{maxRounds} 轮
+              <span
+                data-testid="roundtable-inline-cycle-round"
+                className="font-mono tabular-nums text-muted"
+              >
+                {isPlanning ? "会前摸排" : `周期 ${rtMeta.cycle} · 第 ${rtMeta.round}/${maxRounds} 轮`}
               </span>
             )}
             <span className="inline-flex items-center gap-1 tabular-nums">
@@ -205,6 +212,30 @@ export function RoundtableInlineCard({
 
       {!collapsed && (
         <div className="space-y-3 border-t border-border/70 px-3.5 py-3">
+          {isPlanning && liveMembers.length === 0 && (
+            <div
+              data-testid="roundtable-inline-planning"
+              className="flex items-center gap-2 rounded-xl border border-accent/25 bg-accent-soft/40 px-3 py-2 text-caption text-fg/90"
+            >
+              <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-accent" />
+              <span className="leading-relaxed">
+                {plannerModelLabel
+                  ? `主模型（${plannerModelLabel}）正在摸排议题背景，动态挑选专家席位、模型与思考强度…`
+                  : "主模型正在摸排议题背景，动态挑选专家席位、模型与思考强度…"}
+              </span>
+            </div>
+          )}
+
+          {planningRationale && liveMembers.length > 0 && (
+            <div
+              data-testid="roundtable-inline-rationale"
+              className="flex items-start gap-2 rounded-xl border border-border/70 bg-bg/65 px-3 py-2 text-caption text-muted"
+            >
+              <span className="shrink-0 font-medium text-fg/85">组局说明</span>
+              <span className="min-w-0 flex-1 leading-relaxed">{planningRationale}</span>
+            </div>
+          )}
+
           {liveMembers.length > 0 && (
             <div
               className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
@@ -215,6 +246,16 @@ export function RoundtableInlineCard({
                 const visual = swarmMemberVisualState(member, snapshot.phase);
                 const displayName = roundtableMemberDisplayName(member);
                 const modelText = humanizeSwarmModel(member.model);
+                const effortLabel = formatRoundtableEffortLabel(member.effort);
+                const stanceText = member.stance?.trim() || "";
+                const selectionReason = member.selectionReason?.trim() || "";
+                const seatSubtitle = stanceText || selectionReason;
+                const seatSubtitleTitle = [
+                  stanceText ? `视角：${stanceText}` : "",
+                  selectionReason ? `选席理由：${selectionReason}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
                 const isFailed = Boolean(member.failed);
                 const isWorking = active && member.status === "working" && !isFailed;
                 const errorText = member.lastError?.trim() || "本轮执行异常";
@@ -274,14 +315,27 @@ export function RoundtableInlineCard({
                             </span>
                           ) : null}
                         </div>
-                        {modelText && (
-                          <div className="flex items-center gap-1 truncate text-micro text-faint">
-                            <ModelFamilyIcon
-                              model={member.model ?? modelText}
-                              size={11}
-                              className="shrink-0"
-                            />
-                            <span className="truncate">{modelText}</span>
+                        {(modelText || effortLabel) && (
+                          <div className="flex items-center gap-1.5 text-micro text-faint">
+                            {modelText && (
+                              <span className="flex min-w-0 items-center gap-1 truncate">
+                                <ModelFamilyIcon
+                                  model={member.model ?? modelText}
+                                  size={11}
+                                  className="shrink-0"
+                                />
+                                <span className="truncate">{modelText}</span>
+                              </span>
+                            )}
+                            {effortLabel && (
+                              <span
+                                data-testid={`roundtable-inline-seat-effort-${member.name}`}
+                                title={`思考强度：${effortLabel}`}
+                                className="inline-flex shrink-0 items-center rounded border border-border/80 bg-surface px-1 py-0 text-micro font-medium text-muted"
+                              >
+                                {effortLabel}
+                              </span>
+                            )}
                           </div>
                         )}
                       </div>
@@ -294,9 +348,13 @@ export function RoundtableInlineCard({
                       >
                         {errorText}
                       </p>
-                    ) : member.stance ? (
-                      <p className="truncate text-micro text-muted" title={member.stance}>
-                        {member.stance}
+                    ) : seatSubtitle ? (
+                      <p
+                        data-testid={`roundtable-inline-seat-subtitle-${member.name}`}
+                        className="truncate text-micro text-muted"
+                        title={seatSubtitleTitle || seatSubtitle}
+                      >
+                        {seatSubtitle}
                       </p>
                     ) : null}
                   </button>

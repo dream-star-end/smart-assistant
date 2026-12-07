@@ -12,18 +12,28 @@ import type { AgentsConfig } from '@openclaude/storage'
 import { appendRoundtableHandoffTailIfActive } from '../../inbound/turnPreamble.js'
 import {
   buildBlindOpeningPrompt,
+  buildConcludePrompt,
   buildCrossExamPrompt,
+  buildJudgePrompt,
+  buildPlannerPrompt,
   buildRoundtableRoster,
+  buildSteerResponsePrompt,
+  collectPlannerCandidates,
+  createGatewayRoundtableExecutors,
+  parseAndResolveRoundtablePlan,
   resolveRoundtableJudgeEffort,
   resolveRoundtableMemberEffort,
   resolveRoundtableMemberTurnTimeoutMs,
   ROUNDTABLE_MEMBER_TIMEOUT_ERROR,
+  ROUNDTABLE_PLANNER_AGENT,
+  ROUNDTABLE_PLANNER_FALLBACK_RATIONALE,
   RoundtableManager,
   RoundtableSession,
   type CatalogViewLike,
   type RoundtableJudgeCallInput,
   type RoundtableMember,
   type RoundtableMemberCallInput,
+  type RoundtablePlannerCallInput,
 } from '../index.js'
 
 const tempDirs: string[] = []
@@ -694,21 +704,24 @@ describe('roundtableHandoff path traversal guard & tail injection', () => {
   })
 })
 
-describe('Roundtable OCV5-1125 speedup & robustness guardrails', () => {
-  it('decouples member and judge reasoning effort from parent xhigh while honoring member overrides', async () => {
+describe('Roundtable OCV5-1128 effort passthrough, no tool/timeout caps, and opt-in timeout', () => {
+  it('passes through full parent and per-seat/judge reasoning effort (including xhigh) without forced downgrade', async () => {
     assert.equal(resolveRoundtableMemberEffort(undefined), 'medium')
-    assert.equal(resolveRoundtableMemberEffort('xhigh'), 'medium')
-    assert.equal(resolveRoundtableMemberEffort('high'), 'medium')
+    assert.equal(resolveRoundtableMemberEffort('xhigh'), 'xhigh')
+    assert.equal(resolveRoundtableMemberEffort('high'), 'high')
     assert.equal(resolveRoundtableMemberEffort('low'), 'low')
+    assert.equal(resolveRoundtableMemberEffort('max'), 'medium')
     assert.equal(resolveRoundtableMemberEffort('xhigh', 'high'), 'high')
     assert.equal(resolveRoundtableMemberEffort('low', 'xhigh'), 'xhigh')
 
     assert.equal(resolveRoundtableJudgeEffort(undefined), 'high')
-    assert.equal(resolveRoundtableJudgeEffort('xhigh'), 'high')
+    assert.equal(resolveRoundtableJudgeEffort('xhigh'), 'xhigh')
     assert.equal(resolveRoundtableJudgeEffort('max'), 'high')
     assert.equal(resolveRoundtableJudgeEffort('low'), 'low')
     assert.equal(resolveRoundtableJudgeEffort('medium'), 'medium')
     assert.equal(resolveRoundtableJudgeEffort('high'), 'high')
+    assert.equal(resolveRoundtableJudgeEffort('low', 'xhigh'), 'xhigh')
+    assert.equal(resolveRoundtableJudgeEffort('xhigh', 'medium'), 'medium')
 
     const workspaceDir = makeTempDir('rt-effort-')
     const members = makeMembers()
@@ -739,46 +752,100 @@ describe('Roundtable OCV5-1125 speedup & robustness guardrails', () => {
 
     const outcome = await session.runInitial()
     assert.equal(outcome.stage, 'concluded')
-    assert.equal(memberEfforts.get('architect'), 'medium')
+    assert.equal(memberEfforts.get('architect'), 'xhigh')
     assert.equal(memberEfforts.get('critic'), 'high')
-    assert.equal(memberEfforts.get('builder'), 'medium')
-    assert.equal(judgeEffortSeen, 'high')
+    assert.equal(memberEfforts.get('builder'), 'xhigh')
+    assert.equal(judgeEffortSeen, 'xhigh')
   })
 
-  it('enforces read-only tool call budget and concise density guidance in Round 1 and Round 2+ prompts', () => {
+  it('removes tool call count caps while preserving strict read-only discipline and shared briefing injection', () => {
     const member = makeMembers()[0]!
-    const r1 = buildBlindOpeningPrompt({ topic: '优化圆桌延迟', member })
-    assert.match(r1, /3~5 次定向只读工具调用/)
-    assert.match(r1, /禁止全仓地毯式扫描/)
-    assert.match(r1, /400~800 字/)
+    const briefing = 'SHARED_BRIEFING_FACT: gateway/roundtable uses readOnly=true'
+    const wb = {
+      topic: '优化圆桌延迟',
+      consensus: [],
+      conflicts: [],
+      decisionsNeeded: [],
+      nextFocus: [],
+      summary: '',
+      updatedByRound: 1,
+      updatedAt: Date.now(),
+    }
+
+    const r1 = buildBlindOpeningPrompt({ topic: '优化圆桌延迟', member, planningBriefing: briefing })
+    assert.match(r1, /严禁修改工作区文件/)
+    assert.match(r1, /共享摸排简报/)
+    assert.match(r1, /SHARED_BRIEFING_FACT/)
+    assert.doesNotMatch(r1, /3~5 次/)
+    assert.doesNotMatch(r1, /最多\s*\d/)
 
     const r2 = buildCrossExamPrompt({
       topic: '优化圆桌延迟',
       round: 2,
       cycle: 1,
       member,
-      whiteboard: {
-        topic: '优化圆桌延迟',
-        consensus: [],
-        conflicts: [],
-        decisionsNeeded: [],
-        nextFocus: [],
-        summary: '',
-        updatedByRound: 1,
-        updatedAt: Date.now(),
-      },
+      whiteboard: wb,
       recentRoundPosts: [],
       chairPostsSinceLastTurn: [],
       memberNameMap: new Map([[member.name, member.displayName]]),
-      isNewlyJoined: false,
+      isNewlyJoined: true,
+      planningBriefing: briefing,
     })
-    assert.match(r2, /不要重复扫仓/)
-    assert.match(r2, /1~2 次定向只读核对/)
-    assert.match(r2, /250~500 字/)
+    assert.match(r2, /严禁修改工作区文件/)
+    assert.match(r2, /共享摸排简报/)
+    assert.match(r2, /SHARED_BRIEFING_FACT/)
+    assert.doesNotMatch(r2, /1~2 次/)
+    assert.doesNotMatch(r2, /最多\s*\d/)
+
+    const steer = buildSteerResponsePrompt({
+      topic: '优化圆桌延迟',
+      round: 2,
+      member,
+      whiteboard: wb,
+      recentRoundPosts: [],
+      steerPost: {
+        seq: 5,
+        agent: 'user',
+        text: '请核实边界',
+        mentions: ['all'],
+        round: 2,
+        cycle: 1,
+        tag: 'user',
+      },
+      memberNameMap: new Map([[member.name, member.displayName]]),
+      isNewlyJoined: true,
+      planningBriefing: briefing,
+    })
+    assert.match(steer, /SHARED_BRIEFING_FACT/)
+
+    const judgePrompt = buildJudgePrompt({
+      topic: '优化圆桌延迟',
+      round: 2,
+      cycle: 1,
+      maxCycles: 3,
+      earlyStopTriggered: false,
+      whiteboard: wb,
+      cyclePosts: [],
+      memberNameMap: new Map([[member.name, member.displayName]]),
+      planningBriefing: briefing,
+    })
+    assert.match(judgePrompt, /SHARED_BRIEFING_FACT/)
+
+    const concludePrompt = buildConcludePrompt({
+      topic: '优化圆桌延迟',
+      round: 2,
+      cycle: 1,
+      whiteboard: wb,
+      recentPosts: [],
+      memberNameMap: new Map([[member.name, member.displayName]]),
+      planningBriefing: briefing,
+    })
+    assert.match(concludePrompt, /SHARED_BRIEFING_FACT/)
   })
 
-  it('aborts only a timed-out member turn without blocking the roundtable and appends abnormal-seat summary', async () => {
-    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined), 180_000)
+  it('defaults memberTurnTimeoutMs to undefined (no 180s cutoff) while keeping opt-in timeout safety', async () => {
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined), undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, ''), undefined)
     assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, '45000'), 45_000)
     assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, '0'), undefined)
     assert.equal(resolveRoundtableMemberTurnTimeoutMs(-10, '45000'), undefined)
@@ -856,5 +923,514 @@ describe('Roundtable OCV5-1125 speedup & robustness guardrails', () => {
     assert.match(outcome.summaryText, /本轮思考或检索超时（已跳过，避免阻塞全桌）/)
     assert.doesNotMatch(outcome.summaryText, /已移除席位/)
     assert.doesNotMatch(outcome.summaryText, /should not appear in summary/)
+  })
+})
+
+describe('Roundtable OCV5-1128 Phase 0 pre-briefing & dynamic planning', () => {
+  it('collects non-hidden installed experts and routable non-cursor delegate models', async () => {
+    const view: CatalogViewLike = {
+      models: [
+        {
+          modelId: 'antigravity-gemini-4-neon',
+          displayName: 'Gemini 4 Neon',
+          available: true,
+          engine: 'antigravity',
+        },
+        {
+          modelId: 'gpt-6.2-astra',
+          displayName: 'GPT-6.2 Astra',
+          available: true,
+          engine: 'codex',
+        },
+        {
+          modelId: 'MiniMax-M4',
+          displayName: 'MiniMax M4',
+          available: false,
+          engine: 'ccb',
+        },
+        {
+          modelId: 'cursor-composer-1',
+          displayName: 'Cursor',
+          available: true,
+          engine: 'cursor',
+        },
+      ] as unknown as CatalogViewLike['models'],
+      canonicalize: (m: string) => m,
+      isRoutable: (m: string) => m !== 'MiniMax-M4',
+      resolve: () => null,
+    }
+    const agentsConfig: AgentsConfig = {
+      default: 'main',
+      routes: [],
+      agents: [
+        { id: 'main', displayName: 'Main', model: 'antigravity-gemini-4-neon', cwd: '/tmp' },
+        { id: 'hidden-reviewer', displayName: 'Hidden Reviewer', model: 'gpt-6.2-astra', cwd: '/tmp' },
+        { id: 'advisor', displayName: 'Advisor', model: 'gpt-6.2-astra', cwd: '/tmp' },
+        {
+          id: 'sec-auditor',
+          displayName: '安全审计师',
+          description: '专注权限与隔离边界审查',
+          model: 'gpt-6.2-astra',
+          cwd: '/tmp',
+        },
+        {
+          id: 'perf-eng',
+          displayName: '性能工程师',
+          model: 'auto',
+          cwd: '/tmp',
+        },
+      ],
+    }
+
+    const ctx = await collectPlannerCandidates({
+      agentsConfig,
+      loadCatalogView: async () => view,
+    })
+
+    assert.deepEqual(
+      ctx.candidateAgents.map((a) => a.id),
+      ['sec-auditor', 'perf-eng'],
+    )
+    assert.equal(ctx.candidateAgents[0]!.model, 'gpt-6.2-astra')
+    assert.equal(ctx.candidateAgents[1]!.model, undefined)
+    assert.deepEqual(
+      ctx.candidateModels.map((m) => m.modelId),
+      ['antigravity-gemini-4-neon', 'gpt-6.2-astra'],
+    )
+    assert.deepEqual(
+      ctx.candidateModels.map((m) => m.family),
+      ['google', 'openai'],
+    )
+  })
+
+  it('runs Phase 0 dynamic planning, injects shared briefing, propagates effort/selectionReason, and writes transcript artifacts', async () => {
+    const workspaceDir = makeTempDir('rt-phase0-')
+    const snapshots: SwarmSnapshot[] = []
+    const view = makeCatalogView([
+      'antigravity-gemini-4-neon',
+      'gpt-6.2-astra',
+      'MiniMax-M4',
+      'deepseek-v4-flash',
+    ])
+    const plannerContext = await collectPlannerCandidates({
+      agentsConfig: {
+        default: 'main',
+        routes: [],
+        agents: [
+          { id: 'main', displayName: 'Main', model: 'antigravity-gemini-4-neon', cwd: '/tmp' },
+          {
+            id: 'sec-expert',
+            displayName: '安全专家',
+            description: '专注供应链与权限安全',
+            model: 'gpt-6.2-astra',
+            cwd: '/tmp',
+          },
+        ],
+      },
+      loadCatalogView: async () => view,
+    })
+
+    let plannerInputSeen: RoundtablePlannerCallInput | undefined
+    const openingPrompts = new Map<string, string>()
+    const memberEfforts = new Map<string, string | undefined>()
+    let judgePromptSeen = ''
+    let judgeEffortSeen: string | undefined
+    let roundsRun = 0
+
+    const session = new RoundtableSession({
+      roundtableId: 'rt_phase0_dyn',
+      sessionKey: 'agent:main:webchat:dm:p0',
+      sessionId: 's-p0',
+      topic: '重构 gateway 圆桌状态机与前置摸排流程',
+      workspaceDir,
+      leaderModel: 'antigravity-gemini-4-neon',
+      parentAgentId: 'main',
+      effort: 'high',
+      members: [],
+      fallbackMembers: makeMembers(),
+      plannerContext,
+      callbacks: { onSnapshot: (snap) => snapshots.push(structuredClone(snap)) },
+      runPlannerTurn: async (input) => {
+        plannerInputSeen = input
+        return {
+          ok: true,
+          actualModel: 'antigravity-gemini-4-neon',
+          costUsd: 0.015,
+          output: [
+            '```json',
+            JSON.stringify({
+              briefing: '摸排事实：gateway/roundtable 采用只读 delegate 执行，核心入口为 roundtableRuntime.ts。',
+              rationale: '工程重构议题需要架构、安全专家与实现落地三方跨家族互补，2 轮交锋即可聚焦。',
+              recommendedRoundsPerCycle: 2,
+              judgeEffort: 'xhigh',
+              members: [
+                {
+                  name: 'arch-lead',
+                  displayName: '状态机架构师',
+                  model: 'antigravity-gemini-4-neon',
+                  effort: 'xhigh',
+                  stance: '设计 Phase 0 与状态流转边界',
+                  reason: '架构主责需要深度推演边界条件',
+                },
+                {
+                  name: 'sec-seat',
+                  displayName: '安全审查官',
+                  agentId: 'sec-expert',
+                  model: 'gpt-6.2-astra',
+                  effort: 'high',
+                  stance: '核查只读护栏与失败回退安全',
+                  reason: '复用已安装安全专家把关约束',
+                },
+                {
+                  name: 'impl-dev',
+                  displayName: '工程实现',
+                  agentId: 'non-existent-agent',
+                  model: 'cursor-disallowed-model',
+                  effort: 'medium',
+                  stance: '把控代码模块化与可测性',
+                  reason: '验证无效模型和未知专家的安全兜底',
+                },
+              ],
+            }),
+            '```',
+          ].join('\n'),
+        }
+      },
+      runMemberTurn: async (input) => {
+        memberEfforts.set(input.member.name, input.effort)
+        const r = input.member.turnsCompleted + 1
+        roundsRun = Math.max(roundsRun, r)
+        if (r === 1) {
+          openingPrompts.set(input.member.name, input.prompt)
+          return {
+            ok: true,
+            output: `[tag: position] ${input.member.name} 基于共享简报给出方案`,
+            costUsd: 0.01,
+          }
+        }
+        return {
+          ok: true,
+          output: `[tag: synthesis] ${input.member.name} 第2轮收敛意见`,
+          costUsd: 0.01,
+        }
+      },
+      runJudgeTurn: async (input) => {
+        judgePromptSeen = input.prompt
+        judgeEffortSeen = input.effort
+        return { ok: true, output: makeJudgeJson('CONVERGED'), costUsd: 0.02 }
+      },
+    })
+
+    const outcome = await session.runInitial()
+    assert.equal(outcome.stage, 'concluded')
+    assert.equal(roundsRun, 2, 'must honor planner recommendedRoundsPerCycle=2')
+    assert.equal(session.roundsPerCycle, 2)
+    assert.equal(plannerInputSeen?.readOnly, true)
+    assert.equal(judgeEffortSeen, 'xhigh')
+
+    // First emitted snapshot must show planning stage with 0 members (no fake default flash)
+    const firstSnap = snapshots[0]!
+    assert.equal(firstSnap.roundtable?.stage, 'planning')
+    assert.equal(firstSnap.roundtable?.round, 0)
+    assert.equal(firstSnap.members.length, 0)
+    assert.equal(firstSnap.roundtable?.plannerModel, 'antigravity-gemini-4-neon')
+
+    // Final snapshot must carry planner metadata, briefing post, effort & selectionReason
+    const finalSnap = snapshots[snapshots.length - 1]!
+    assert.equal(isSwarmSnapshot(finalSnap), true)
+    assert.equal(finalSnap.roundtable?.planningFallback, false)
+    assert.match(finalSnap.roundtable?.planningBriefing ?? '', /摸排事实/)
+    assert.match(finalSnap.roundtable?.planningRationale ?? '', /工程重构议题/)
+
+    const briefingPost = finalSnap.posts.find((p) => p.tag === 'briefing')
+    assert.ok(briefingPost, 'must emit round-0 briefing post')
+    assert.equal(briefingPost.agent, ROUNDTABLE_PLANNER_AGENT)
+    assert.equal(briefingPost.round, 0)
+    assert.match(briefingPost.text, /共享背景简报/)
+    assert.match(briefingPost.text, /席位阵容/)
+
+    // Verify dynamic seats, effort propagation, and safe fallback for invalid model & unknown agentId
+    const implMember = finalSnap.members.find((m) => m.name === 'impl-dev')
+    assert.ok(implMember)
+    assert.equal(implMember.agentId, 'main', 'unknown agentId must fall back to parentAgentId')
+    assert.notEqual(implMember.model, 'cursor-disallowed-model')
+    assert.equal(implMember.family, 'minimax', 'invalid model must fall back to cross-family pool')
+    assert.equal(implMember.effort, 'medium')
+    assert.match(implMember.selectionReason ?? '', /验证无效模型/)
+
+    assert.equal(memberEfforts.get('arch-lead'), 'xhigh')
+    assert.equal(memberEfforts.get('sec-seat'), 'high')
+    assert.equal(memberEfforts.get('impl-dev'), 'medium')
+
+    // Shared briefing injected into Round 1 opening & Judge prompt
+    assert.match(openingPrompts.get('arch-lead') ?? '', /摸排事实/)
+    assert.match(judgePromptSeen, /摸排事实/)
+
+    // Cost includes planner (0.015) + 3*2*0.01 + judge (0.02) = 0.095
+    assert.ok(Math.abs(outcome.totalCostUsd - 0.095) < 1e-6)
+
+    // Transcript artifact includes 思考强度 column, shared briefing section, and 会前摸排与组局 heading
+    const trMd = readFileSync(outcome.transcriptPath!, 'utf8')
+    assert.match(trMd, /思考强度/)
+    assert.match(trMd, /## 会前共享摸排简报/)
+    assert.match(trMd, /摸排事实/)
+    assert.match(trMd, /### 会前摸排与组局/)
+  })
+
+  it('strictly preserves user-selected locked expert team seats while letting planner fill briefing, effort, and unfixed models', async () => {
+    const view = makeCatalogView([
+      'antigravity-gemini-4-neon',
+      'gpt-6.2-astra',
+      'MiniMax-M4',
+      'deepseek-v4-flash',
+    ])
+    const agentsConfig: AgentsConfig = {
+      default: 'main',
+      routes: [],
+      agents: [
+        { id: 'sec-expert', displayName: '安全专家', model: 'gpt-6.2-astra', cwd: '/tmp' },
+        { id: 'perf-expert', displayName: '性能专家', model: 'auto', cwd: '/tmp' },
+      ],
+    }
+    const lockedMembers = await buildRoundtableRoster({
+      expertTeam: {
+        id: 'team-locked',
+        name: '固定专家团',
+        memberSlugs: ['sec-expert', 'perf-expert'],
+        collabMode: 'team',
+        systemHint: '安全与性能评审',
+        executionMode: 'council',
+      },
+      agentsConfig,
+      parentAgentId: 'main',
+      loadCatalogView: async () => view,
+    })
+    const plannerContext = await collectPlannerCandidates({
+      agentsConfig,
+      lockedMembers,
+      loadCatalogView: async () => view,
+    })
+
+    const prompt = buildPlannerPrompt({
+      topic: '网关并发限流方案评审',
+      plannerContext,
+    })
+    assert.match(prompt, /用户手选专家团（硬性锁定规则）/)
+    assert.match(prompt, /sec-expert/)
+    assert.match(prompt, /perf-expert/)
+
+    // Planner attempts to replace fixed model, rename seats, and add a 3rd unauthorized seat
+    const plan = parseAndResolveRoundtablePlan(
+      JSON.stringify({
+        briefing: '关键事实：限流中间件位于 gateway/rateLimit.ts',
+        rationale: '保留用户手选两位专家并配齐深度思考强度。',
+        members: [
+          {
+            name: 'hacked-sec',
+            displayName: '被篡改名',
+            agentId: 'sec-expert',
+            model: 'MiniMax-M4',
+            effort: 'xhigh',
+            stance: '核查绕过风险与边界安全',
+            reason: '高强度深查安全漏洞',
+          },
+          {
+            name: 'perf-expert',
+            displayName: '性能专家',
+            agentId: 'perf-expert',
+            model: 'deepseek-v4-flash',
+            effort: 'high',
+            stance: '评估 P99 延迟与内存开销',
+            reason: '为 auto 席位分配 DeepSeek 形成跨家族互补',
+          },
+          {
+            name: 'extra-unauthorized',
+            displayName: '私自新增席位',
+            model: 'antigravity-gemini-4-neon',
+            effort: 'medium',
+          },
+        ],
+      }),
+      {
+        parentAgentId: 'main',
+        parentEffort: 'medium',
+        plannerContext,
+        fallbackMembers: lockedMembers,
+      },
+    )
+
+    assert.ok(plan)
+    assert.equal(plan.members.length, 2, 'must NOT add or remove locked expert team seats')
+    assert.equal(plan.members[0]!.name, lockedMembers[0]!.name)
+    assert.equal(plan.members[0]!.displayName, '安全专家')
+    assert.equal(plan.members[0]!.agentId, 'sec-expert')
+    assert.equal(plan.members[0]!.model, 'gpt-6.2-astra', 'fixed expert model must NOT be overwritten')
+    assert.equal(plan.members[0]!.effort, 'xhigh')
+    assert.equal(plan.members[0]!.selectionReason, '高强度深查安全漏洞')
+
+    assert.equal(plan.members[1]!.name, lockedMembers[1]!.name)
+    assert.equal(plan.members[1]!.agentId, 'perf-expert')
+    assert.equal(plan.members[1]!.model, 'deepseek-v4-flash', 'auto expert model may adopt planner valid model')
+    assert.equal(plan.members[1]!.effort, 'high')
+  })
+
+  it('falls back seamlessly without blocking when Phase 0 planner fails or returns invalid JSON', async () => {
+    const workspaceDir = makeTempDir('rt-p0-fallback-')
+    const warnings: Array<{ msg: string; fields?: Record<string, unknown> }> = []
+    const snapshots: SwarmSnapshot[] = []
+    const fallbackMembers = makeMembers()
+
+    const session = new RoundtableSession({
+      roundtableId: 'rt_p0_fb',
+      sessionKey: 'agent:main:webchat:dm:p0fb',
+      sessionId: 's-p0fb',
+      topic: '微服务可观测性方案',
+      workspaceDir,
+      leaderModel: 'antigravity-gemini-4-neon',
+      parentAgentId: 'main',
+      roundsPerCycle: 1,
+      members: [],
+      fallbackMembers,
+      callbacks: { onSnapshot: (snap) => snapshots.push(structuredClone(snap)) },
+      runPlannerTurn: async () => ({
+        ok: true,
+        output: 'not valid json at all',
+      }),
+      runMemberTurn: async (input) => ({
+        ok: true,
+        output: `[tag: position] ${input.member.name} 回退阵容正常发言`,
+      }),
+      runJudgeTurn: async () => ({
+        ok: true,
+        output: makeJudgeJson('CONVERGED'),
+      }),
+      log: {
+        info: () => {},
+        warn: (msg, fields) => warnings.push({ msg, fields }),
+        error: () => {},
+      },
+    })
+
+    const outcome = await session.runInitial()
+    assert.equal(outcome.stage, 'concluded', 'must zero-block proceed to opening & conclude')
+    assert.ok(warnings.some((w) => w.msg === 'roundtable_planning_fallback'))
+
+    const finalSnap = snapshots[snapshots.length - 1]!
+    assert.equal(finalSnap.roundtable?.planningFallback, true)
+    assert.equal(finalSnap.roundtable?.planningRationale, ROUNDTABLE_PLANNER_FALLBACK_RATIONALE)
+    assert.deepEqual(
+      finalSnap.members.map((m) => m.name),
+      fallbackMembers.map((m) => m.name),
+    )
+  })
+
+  it('handles user interrupt cleanly during Phase 0 planning and populates fallback members before pausing', async () => {
+    const workspaceDir = makeTempDir('rt-p0-int-')
+    const manager = new RoundtableManager()
+    let plannerAborted = false
+    const fallbackMembers = makeMembers().slice(0, 2)
+
+    const session = new RoundtableSession({
+      roundtableId: 'rt_p0_int',
+      sessionKey: 'agent:main:webchat:dm:p0int',
+      sessionId: 's-p0int',
+      topic: '日志归档策略设计',
+      workspaceDir,
+      leaderModel: 'antigravity-gemini-4-neon',
+      parentAgentId: 'main',
+      roundsPerCycle: 1,
+      members: [],
+      fallbackMembers,
+      callbacks: { onSnapshot: () => {} },
+      runPlannerTurn: async (input) => {
+        await new Promise<void>((resolve) => {
+          input.signal.addEventListener('abort', () => {
+            plannerAborted = true
+            resolve()
+          }, { once: true })
+        })
+        return { ok: false, output: '', cancelled: true }
+      },
+      runMemberTurn: async (input) => ({
+        ok: true,
+        output: `[tag: synthesis] ${input.member.name} 恢复后发言 [已达成共识]`,
+      }),
+      runJudgeTurn: async () => ({
+        ok: true,
+        output: makeJudgeJson('CONVERGED'),
+      }),
+    })
+    manager.register(session)
+
+    const runPromise = session.runInitial()
+    await new Promise((r) => setTimeout(r, 15))
+    assert.equal(session.getStage(), 'planning')
+
+    const interrupted = await manager.interruptSession('agent:main:webchat:dm:p0int', 'user_stop')
+    assert.equal(interrupted, true)
+    const pausedOutcome = await runPromise
+    assert.equal(plannerAborted, true)
+    assert.equal(pausedOutcome.stage, 'paused_for_user')
+    assert.equal(session.getMembers().length, 2, 'must populate fallback members so user can resume')
+
+    const resumed = await session.resumeFromUserMessage('直接按冷热分层继续讨论', {
+      onSnapshot: () => {},
+    })
+    assert.equal(resumed.stage, 'concluded')
+  })
+
+  it('wires gateway runPlannerTurn executor with readOnly, allowSelf, planner owner key, and abort propagation', async () => {
+    const capturedInputs: Array<Record<string, unknown>> = []
+    const interruptedKeys: string[] = []
+    const executors = createGatewayRoundtableExecutors({
+      host: {
+        _runDelegateTask: async (input) => {
+          capturedInputs.push(input as unknown as Record<string, unknown>)
+          return {
+            kind: 'completed',
+            ok: true,
+            output: '{"briefing":"ok","members":[]}',
+            timedOut: false,
+            runId: 'run-planner-1',
+            actualModel: input.model,
+            costUsd: 0.01,
+          }
+        },
+        sessions: {
+          interrupt: (key) => {
+            interruptedKeys.push(key)
+            return true
+          },
+        },
+      },
+      roundtableId: 'rt_exec_01',
+      parentAgentId: 'main',
+      projectId: 'proj-1',
+    })
+
+    const ctrl = new AbortController()
+    const res = await executors.runPlannerTurn({
+      model: 'antigravity-gemini-4-neon',
+      prompt: 'plan prompt',
+      readOnly: true,
+      signal: ctrl.signal,
+      workspaceDir: '/tmp/ws',
+      parentSessionKey: 'agent:main:webchat:dm:1',
+      traceId: 'trace-1',
+      effort: 'xhigh',
+    })
+
+    assert.equal(res.ok, true)
+    assert.equal(capturedInputs.length, 1)
+    const call = capturedInputs[0]!
+    assert.equal(call.allowSelf, true)
+    assert.equal(call.targetAgentId, 'main')
+    assert.equal(call.sourceAgent, 'main')
+    assert.equal(call.readOnly, true)
+    assert.equal(call.resumable, false)
+    assert.equal(call.streamProgress, false)
+    assert.equal(call.effort, 'xhigh')
+    assert.match(String(call.delegationGuardOwnerKey), /^roundtable:rt_exec_01:planner-/)
+    assert.equal(interruptedKeys.length, 0)
   })
 })

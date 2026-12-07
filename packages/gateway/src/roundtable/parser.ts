@@ -70,7 +70,13 @@ export function parseMemberResponse(
   if (!tag) {
     const genericTagMatch = /^\s*\[tag\s*[:：]\s*([a-z_]+)\]\s*/i.exec(body)
     const candidate = genericTagMatch?.[1]?.toLowerCase()
-    if (candidate && isRoundtablePostTag(candidate) && candidate !== 'judge' && candidate !== 'user') {
+    if (
+      candidate &&
+      isRoundtablePostTag(candidate) &&
+      candidate !== 'judge' &&
+      candidate !== 'user' &&
+      candidate !== 'briefing'
+    ) {
       tag = candidate
       body = body.slice(genericTagMatch![0].length).trim()
     }
@@ -102,7 +108,7 @@ function tryJsonParseObject(raw: string): Record<string, unknown> | null {
   return null
 }
 
-function extractBalancedJsonObject(raw: string): Record<string, unknown> | null {
+export function extractBalancedJsonObject(raw: string): Record<string, unknown> | null {
   const direct = tryJsonParseObject(raw.trim())
   if (direct) return direct
 

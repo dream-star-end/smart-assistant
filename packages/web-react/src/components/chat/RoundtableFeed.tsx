@@ -8,7 +8,7 @@
  *   - 单贴引用按钮、Markdown 富文本与 `@席位` / `#序号` 页内导航。
  */
 import type { SwarmBoardPost, SwarmMemberSnapshot, SwarmSnapshot } from "@openclaude/protocol/browser";
-import { AlertTriangle, ChevronDown, Eye, EyeOff, Lock, Scale, User } from "lucide-react";
+import { AlertTriangle, ChevronDown, Compass, Eye, EyeOff, Lock, Scale, User } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 import { cn } from "../../lib/utils";
 import { Markdown } from "../Markdown";
@@ -115,6 +115,7 @@ function RoundtablePostBody({
 const RoundtablePostCard = memo(function RoundtablePostCard({
   post,
   member,
+  plannerModel,
   blindMasked,
   highlighted,
   onMention,
@@ -124,6 +125,7 @@ const RoundtablePostCard = memo(function RoundtablePostCard({
 }: {
   post: SwarmBoardPost;
   member: SwarmMemberSnapshot | undefined;
+  plannerModel?: string;
   blindMasked: boolean;
   highlighted: boolean;
   onMention?: (name: string) => void;
@@ -131,19 +133,29 @@ const RoundtablePostCard = memo(function RoundtablePostCard({
   onQuote?: (post: SwarmBoardPost) => void;
   registerRowRef?: (seq: number, el: HTMLDivElement | null) => void;
 }) {
-  const isUser = post.tag === "user" || post.agent.toLowerCase() === "user";
-  const isJudge = post.tag === "judge" || post.agent.toLowerCase().includes("judge") || post.agent.toLowerCase() === "carbon-judge";
+  const lowerAgent = post.agent.toLowerCase();
+  const isUser = post.tag === "user" || lowerAgent === "user";
+  const isBriefing = post.tag === "briefing" || lowerAgent === "chair-planner";
+  const isJudge =
+    !isBriefing &&
+    (post.tag === "judge" || lowerAgent.includes("judge") || lowerAgent === "carbon-judge");
   const speakerLabel = isUser
     ? "主席（你）"
-    : isJudge
-      ? member?.displayName || "Carbon 裁判"
-      : member
-        ? roundtableMemberDisplayName(member)
-        : post.agent;
+    : isBriefing
+      ? "主模型组局"
+      : isJudge
+        ? member?.displayName || "Carbon 裁判"
+        : member
+          ? roundtableMemberDisplayName(member)
+          : post.agent;
   const tagMeta = roundtablePostTagMeta(post.tag);
   const style = swarmMemberStyle(post.agent, member?.role);
   const clock = formatPostClock(post.time);
-  const modelText = member?.model ? humanizeSwarmModel(member.model) : "";
+  const modelText = isBriefing
+    ? humanizeSwarmModel(plannerModel)
+    : member?.model
+      ? humanizeSwarmModel(member.model)
+      : "";
 
   return (
     <div
@@ -155,11 +167,13 @@ const RoundtablePostCard = memo(function RoundtablePostCard({
         "rounded-xl border px-3 py-2.5 transition-colors",
         highlighted
           ? "border-accent bg-accent-soft/25 ring-2 ring-accent/25"
-          : isJudge
-            ? "border-accent/30 bg-surface"
-            : isUser
-              ? "border-border-strong bg-hover/40"
-              : "border-border/80 bg-surface",
+          : isBriefing
+            ? "border-accent/25 bg-surface"
+            : isJudge
+              ? "border-accent/30 bg-surface"
+              : isUser
+                ? "border-border-strong bg-hover/40"
+                : "border-border/80 bg-surface",
       )}
     >
       <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
@@ -167,19 +181,23 @@ const RoundtablePostCard = memo(function RoundtablePostCard({
 
         <button
           type="button"
-          onClick={() => !isUser && !isJudge && onMention?.(post.agent)}
-          disabled={isUser || isJudge || !onMention}
+          onClick={() => !isUser && !isJudge && !isBriefing && onMention?.(post.agent)}
+          disabled={isUser || isJudge || isBriefing || !onMention}
           className={cn(
             "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-caption font-semibold",
             isUser
               ? "border-fg/20 bg-fg/[0.08] text-fg"
-              : isJudge
-                ? "border-accent/30 bg-accent-soft text-accent"
-                : style.badge,
+              : isBriefing
+                ? "border-accent/30 bg-accent-soft/80 text-accent"
+                : isJudge
+                  ? "border-accent/30 bg-accent-soft text-accent"
+                  : style.badge,
           )}
         >
           {isUser ? (
             <User size={11} aria-hidden />
+          ) : isBriefing ? (
+            <Compass size={11} aria-hidden />
           ) : isJudge ? (
             <Scale size={11} aria-hidden />
           ) : member?.model ? (
@@ -279,7 +297,7 @@ export function RoundtableFeed({
     if (!highlightedSeq) return;
     const hit = posts.find((p) => p.seq === highlightedSeq);
     if (!hit) return;
-    const targetRound = typeof hit.round === "number" && hit.round > 0 ? hit.round : 1;
+    const targetRound = typeof hit.round === "number" && hit.round >= 0 ? hit.round : 1;
     setCollapsedRounds((prev) => {
       if (!prev.has(targetRound)) return prev;
       const next = new Set(prev);
@@ -358,6 +376,40 @@ export function RoundtableFeed({
       );
     }
 
+    if (snapshot.posts.length === 0 && snapshot.roundtable?.stage === "planning") {
+      const plannerModelLabel = humanizeSwarmModel(snapshot.roundtable?.plannerModel);
+      return (
+        <div
+          data-testid="roundtable-feed-planning"
+          className="mx-auto my-6 flex max-w-xl flex-col items-center gap-2.5 rounded-2xl border border-border/80 bg-surface/85 px-5 py-6 text-center"
+        >
+          <span className="oc-icon-badge oc-icon-badge-accent flex size-10 items-center justify-center rounded-2xl">
+            <Compass size={20} aria-hidden />
+          </span>
+          <div className="inline-flex items-center gap-1.5 text-body font-semibold text-fg">
+            <span aria-hidden className="size-2 animate-pulse rounded-full bg-accent" />
+            <span>主模型正在摸排与动态组局</span>
+          </div>
+          {plannerModelLabel && (
+            <span
+              data-testid="roundtable-feed-planning-model"
+              className="inline-flex items-center gap-1 rounded-full border border-border bg-bg px-2.5 py-0.5 text-micro font-medium text-muted"
+            >
+              <ModelFamilyIcon
+                model={snapshot.roundtable?.plannerModel ?? plannerModelLabel}
+                size={11}
+                className="shrink-0"
+              />
+              <span>{plannerModelLabel}</span>
+            </span>
+          )}
+          <p className="text-caption leading-relaxed text-faint">
+            正在按需核实议题背景、整理共享摸排简报，并为本场圆桌匹配专家席位、模型与思考强度…
+          </p>
+        </div>
+      );
+    }
+
     return (
       <div
         data-testid="roundtable-feed-empty"
@@ -382,6 +434,7 @@ export function RoundtableFeed({
     <div data-testid="roundtable-feed" className="space-y-3">
       {groups.map((group) => {
         const isCollapsed = collapsedRounds.has(group.round);
+        const isBriefingRound = group.round === 0;
         const isBlindRound = group.round === 1;
         const hasHiddenInGroup =
           !blindOpeningRevealed && group.posts.some((p) => Boolean(p.blindHidden));
@@ -407,10 +460,14 @@ export function RoundtableFeed({
                 )}
               />
               <span className="text-caption font-semibold text-fg">
-                第 {group.round} 轮 · {isBlindRound ? "独立盲投" : "交锋辩论"}
+                {isBriefingRound
+                  ? "会前摸排与组局"
+                  : `第 ${group.round} 轮 · ${isBlindRound ? "独立盲投" : "交锋辩论"}`}
               </span>
               <span className="font-mono text-micro text-faint tabular-nums">
-                周期 {group.cycle} · {group.posts.length} 条发言
+                {isBriefingRound
+                  ? `${group.posts.length} 条简报`
+                  : `周期 ${group.cycle} · ${group.posts.length} 条发言`}
               </span>
 
               {isBlindRound && (
@@ -447,6 +504,7 @@ export function RoundtableFeed({
                       key={post.seq}
                       post={post}
                       member={memberMap.get(post.agent.toLowerCase())}
+                      plannerModel={snapshot.roundtable?.plannerModel}
                       blindMasked={blindMasked}
                       highlighted={highlightedSeq === post.seq}
                       onMention={onMention}

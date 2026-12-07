@@ -8,6 +8,7 @@ export const ROUNDTABLE_HANDOFF_PATH_MAX_CHARS = 512
 export const ROUNDTABLE_HANDOFF_SUMMARY_MAX_CHARS = 2400
 
 export const ROUNDTABLE_STAGES = [
+  'planning',
   'opening',
   'cross_exam',
   'judging',
@@ -17,6 +18,7 @@ export const ROUNDTABLE_STAGES = [
 export type RoundtableStage = (typeof ROUNDTABLE_STAGES)[number]
 
 export const ROUNDTABLE_POST_TAGS = [
+  'briefing',
   'position',
   'challenge',
   'support',
@@ -62,6 +64,7 @@ export type RoundtableWhiteboard = Static<typeof RoundtableWhiteboardSchema>
 export const RoundtableSnapshotMetaSchema = Type.Object({
   roundtableId: Type.String(),
   stage: Type.Union([
+    Type.Literal('planning'),
     Type.Literal('opening'),
     Type.Literal('cross_exam'),
     Type.Literal('judging'),
@@ -73,6 +76,10 @@ export const RoundtableSnapshotMetaSchema = Type.Object({
   roundsPerCycle: Type.Number(),
   maxCycles: Type.Number(),
   blindOpeningRevealed: Type.Boolean(),
+  plannerModel: Type.Optional(Type.String()),
+  planningBriefing: Type.Optional(Type.String()),
+  planningRationale: Type.Optional(Type.String()),
+  planningFallback: Type.Optional(Type.Boolean()),
   judgeModel: Type.Optional(Type.String()),
   lastVerdict: Type.Optional(
     Type.Union([
@@ -300,6 +307,7 @@ export function compactRoundtableSnapshotMeta(
   if (tier === 'bare') {
     return {
       ...core,
+      ...(rt.plannerModel !== undefined ? { plannerModel: rt.plannerModel } : {}),
       ...(rt.lastVerdict !== undefined ? { lastVerdict: rt.lastVerdict } : {}),
       ...(rt.totalCostUsd !== undefined ? { totalCostUsd: rt.totalCostUsd } : {}),
     }
@@ -307,8 +315,18 @@ export function compactRoundtableSnapshotMeta(
   const summaryCap = tier === 'slim' ? 600 : 180
   const reasonCap = tier === 'slim' ? 240 : 100
   const titleCap = tier === 'slim' ? 160 : 80
+  const briefingCap = tier === 'slim' ? 1200 : 320
+  const rationaleCap = tier === 'slim' ? 300 : 120
   return {
     ...core,
+    ...(rt.plannerModel !== undefined ? { plannerModel: rt.plannerModel } : {}),
+    ...(rt.planningBriefing !== undefined
+      ? { planningBriefing: clampSwarmText(rt.planningBriefing, briefingCap) }
+      : {}),
+    ...(rt.planningRationale !== undefined
+      ? { planningRationale: clampSwarmText(rt.planningRationale, rationaleCap) }
+      : {}),
+    ...(rt.planningFallback !== undefined ? { planningFallback: rt.planningFallback } : {}),
     ...(rt.judgeModel !== undefined ? { judgeModel: rt.judgeModel } : {}),
     ...(rt.lastVerdict !== undefined ? { lastVerdict: rt.lastVerdict } : {}),
     ...(rt.lastJudgeReason !== undefined ? { lastJudgeReason: clampSwarmText(rt.lastJudgeReason, reasonCap) } : {}),

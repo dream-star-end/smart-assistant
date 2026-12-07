@@ -37,6 +37,8 @@ export const SwarmSnapshotWireSchema = Type.Object({
       agentId: Type.Optional(Type.String()),
       family: Type.Optional(Type.String()),
       stance: Type.Optional(Type.String()),
+      effort: Type.Optional(Type.String()),
+      selectionReason: Type.Optional(Type.String()),
       costUsd: Type.Optional(Type.Number()),
       model: Type.Optional(Type.String()),
       channels: Type.Optional(Type.Array(Type.String())),

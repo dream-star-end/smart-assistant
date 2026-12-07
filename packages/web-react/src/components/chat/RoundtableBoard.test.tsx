@@ -12,9 +12,15 @@ import { PinnedSwarmDock } from "./PinnedSwarmDock";
 import { SwarmBoardDrawer } from "./SwarmBoardDrawer";
 import { SwarmInlineCard } from "./SwarmInlineCard";
 import {
+  ROUNDTABLE_STAGE_STEPS,
   buildRoundtableHandoffDraftText,
   buildRoundtableHandoffPayload,
+  formatRoundtableEffortLabel,
+  groupRoundtablePostsByRound,
   pickPreferredAntigravityModel,
+  roundtablePostSpeakerName,
+  roundtablePostTagMeta,
+  roundtableStageMeta,
 } from "./roundtableUtils";
 import { latestSwarmSnapshot } from "../../lib/chat/swarmDetect";
 
@@ -1146,5 +1152,289 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     fireEvent.click(screen.getByText("查看全员"));
     expect(screen.getByTestId("roundtable-feed-all-failed")).toHaveTextContent("本轮圆桌席位均执行异常");
     expect(screen.queryByText("圆桌席位正在独立思考")).toBeNull();
+  });
+
+  it("supports 6-stage roundtable utils, effort labels, briefing speaker/tag, and round 0 grouping (OCV5-1128)", () => {
+    expect(ROUNDTABLE_STAGE_STEPS.map((s) => s.stage)).toEqual([
+      "planning",
+      "opening",
+      "cross_exam",
+      "judging",
+      "paused_for_user",
+      "concluded",
+    ]);
+    expect(roundtableStageMeta("planning")).toEqual({
+      stage: "planning",
+      label: "摸排组局",
+      tone: "accent",
+      index: 0,
+      isLive: true,
+      isPaused: false,
+      isConcluded: false,
+    });
+    expect(roundtableStageMeta("concluded").index).toBe(5);
+    expect(roundtablePostTagMeta("briefing")?.label).toBe("摸排简报");
+    expect(roundtablePostSpeakerName("chair-planner", undefined, "briefing")).toBe("主模型组局");
+    expect(roundtablePostSpeakerName("chair-planner")).toBe("主模型组局");
+
+    expect(formatRoundtableEffortLabel("low")).toBe("轻量");
+    expect(formatRoundtableEffortLabel("medium")).toBe("中等");
+    expect(formatRoundtableEffortLabel("HIGH")).toBe("深度");
+    expect(formatRoundtableEffortLabel("xhigh")).toBe("极深");
+    expect(formatRoundtableEffortLabel("")).toBeNull();
+    expect(formatRoundtableEffortLabel(undefined)).toBeNull();
+
+    const groups = groupRoundtablePostsByRound([
+      { seq: 2, agent: "architect", text: "立论", mentions: [], round: 1, cycle: 1, tag: "position" },
+      { seq: 1, agent: "chair-planner", text: "简报", mentions: [], round: 0, cycle: 1, tag: "briefing" },
+    ]);
+    expect(groups.map((g) => g.round)).toEqual([0, 1]);
+    expect(groups[0]?.posts.map((p) => p.seq)).toEqual([1]);
+    expect(groups[1]?.posts.map((p) => p.seq)).toEqual([2]);
+  });
+
+  it("renders Phase 0 planning state across drawer header, seat strip, feed, whiteboard, and inline card (OCV5-1128)", () => {
+    const planningSnap = makeRoundtableSnapshot({
+      phase: "running",
+      members: [],
+      posts: [],
+      totalPosts: 0,
+      roundtable: {
+        roundtableId: "rt-phase0-plan",
+        stage: "planning",
+        round: 0,
+        cycle: 1,
+        roundsPerCycle: 3,
+        maxCycles: 3,
+        blindOpeningRevealed: false,
+        plannerModel: "antigravity-gemini-4-neon",
+        whiteboard: undefined,
+        lastVerdict: undefined,
+        lastJudgeReason: undefined,
+        totalCostUsd: undefined,
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={planningSnap}
+          sessionId="sess-rt-plan"
+          auth={MOCK_AUTH}
+        />
+      </ToastProvider>,
+    );
+
+    const stepper = screen.getByTestId("roundtable-stage-stepper");
+    expect(stepper.querySelectorAll("[data-stage]")).toHaveLength(6);
+    expect(stepper.querySelector('[data-stage="planning"]')).toHaveAttribute("data-active", "true");
+
+    expect(screen.getByTestId("roundtable-stage-badge")).toHaveTextContent("摸排组局");
+    expect(screen.getByTestId("roundtable-cycle-round-badge")).toHaveTextContent("会前摸排");
+    expect(screen.getByTestId("roundtable-header-progress-badge")).toHaveTextContent(
+      "主模型摸排中 · Gemini 4 Neon",
+    );
+
+    expect(screen.getByTestId("roundtable-seat-strip-planning")).toHaveTextContent(
+      "主模型正在动态组建席位…",
+    );
+    expect(screen.getByTestId("roundtable-seat-strip")).not.toHaveTextContent("席位 0");
+
+    const feedPlanning = screen.getByTestId("roundtable-feed-planning");
+    expect(feedPlanning).toHaveTextContent("主模型正在摸排与动态组局");
+    expect(screen.getByTestId("roundtable-feed-planning-model")).toHaveTextContent("Gemini 4 Neon");
+
+    expect(screen.getByTestId("roundtable-whiteboard-empty")).toHaveTextContent(
+      "主模型正在摸排议题背景并规划席位，完成后将在此呈现共享简报与组局说明。",
+    );
+
+    cleanup();
+
+    render(
+      <ToastProvider>
+        <SwarmInlineCard snapshot={planningSnap} onOpenBoard={() => {}} />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("roundtable-inline-stage-badge")).toHaveTextContent("摸排组局");
+    expect(screen.getByTestId("roundtable-inline-cycle-round")).toHaveTextContent("会前摸排");
+    if (!screen.queryByTestId("roundtable-inline-planning")) {
+      fireEvent.click(screen.getByTestId("swarm-collapse-toggle"));
+    }
+    expect(screen.getByTestId("roundtable-inline-planning")).toHaveTextContent(
+      "主模型（Gemini 4 Neon）正在摸排议题背景，动态挑选专家席位、模型与思考强度…",
+    );
+  });
+
+  it("renders round 0 briefing post, seat effort & selectionReason, rationale, and collapsible whiteboard briefing (OCV5-1128)", () => {
+    const longBriefingTail = "【尾部关键核实结论】网关路由层采用单写多读缓冲队列。";
+    const longBriefing = `${"议题前置摸排事实与代码上下文核实：已检查支付网关核心流水线、幂等键表结构与熔断阈值配置。".repeat(8)}${longBriefingTail}`;
+    expect(longBriefing.length).toBeGreaterThan(260);
+
+    const phase0DoneSnap = makeRoundtableSnapshot({
+      phase: "running",
+      members: [
+        {
+          name: "architect",
+          displayName: "架构视角",
+          family: "Gemini 4 Neon",
+          stance: "方案架构与扩展性",
+          effort: "xhigh",
+          selectionReason: "主导分布式支付主干设计与跨区一致性权衡",
+          role: "worker",
+          status: "waiting",
+          model: "antigravity-gemini-4-neon",
+          stepCount: 1,
+          unreadCount: 0,
+        },
+        {
+          name: "critic",
+          displayName: "风险审查",
+          family: "GPT-6.2",
+          effort: "high",
+          selectionReason: "专攻故障注入、双写脑裂与资金安全兜底",
+          role: "worker",
+          status: "working",
+          model: "gpt-6.2-astra",
+          stepCount: 1,
+          unreadCount: 0,
+        },
+        {
+          name: "pragmatist",
+          displayName: "工程落地",
+          family: "DeepSeek",
+          stance: "工程成本与上线节奏",
+          effort: "low",
+          selectionReason: "快速核算工期与灰度发布成本",
+          role: "worker",
+          status: "waiting",
+          model: "deepseek-v4-flash",
+          stepCount: 1,
+          unreadCount: 0,
+        },
+      ],
+      posts: [
+        {
+          seq: 1,
+          agent: "chair-planner",
+          channel: "main",
+          text: "已完成仓库前置摸排，锁定网关路由与账本幂等键两处核心约束。",
+          mentions: [],
+          round: 0,
+          cycle: 1,
+          tag: "briefing",
+        },
+        {
+          seq: 2,
+          agent: "architect",
+          channel: "main",
+          text: "基于 #1 摸排简报，建议首期优先落地全局幂等账本。",
+          mentions: [],
+          round: 1,
+          cycle: 1,
+          tag: "position",
+          blindHidden: false,
+        },
+      ],
+      totalPosts: 2,
+      roundtable: {
+        roundtableId: "rt-phase0-briefing",
+        stage: "opening",
+        round: 1,
+        cycle: 1,
+        roundsPerCycle: 3,
+        maxCycles: 3,
+        blindOpeningRevealed: true,
+        plannerModel: "antigravity-gemini-4-neon",
+        planningBriefing: longBriefing,
+        planningRationale: "挑选架构、风控、落地三视角并按任务复杂度分层分配思考强度。",
+        planningFallback: true,
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={phase0DoneSnap}
+          sessionId="sess-rt-brief"
+          auth={MOCK_AUTH}
+        />
+      </ToastProvider>,
+    );
+
+    // Round 0 group & briefing post card
+    const round0Group = screen.getByTestId("roundtable-round-group-0");
+    expect(round0Group).toHaveTextContent("会前摸排与组局");
+    expect(round0Group).not.toHaveTextContent("第 0 轮");
+    const briefingPost = screen.getByTestId("roundtable-post-1");
+    expect(briefingPost).toHaveTextContent("主模型组局");
+    expect(briefingPost).toHaveTextContent("Gemini 4 Neon");
+    expect(screen.getByTestId("roundtable-post-tag-1")).toHaveTextContent("摸排简报");
+    const speakerBtn = within(briefingPost).getByRole("button", { name: "主模型组局" });
+    expect(speakerBtn).toBeDisabled();
+
+    // Collapse round 0, then click #1 reference in post #2 -> auto-expands round 0
+    fireEvent.click(screen.getByTestId("roundtable-round-toggle-0"));
+    expect(screen.queryByTestId("roundtable-post-1")).toBeNull();
+    fireEvent.click(within(screen.getByTestId("roundtable-post-2")).getByRole("button", { name: "#1" }));
+    expect(screen.getByTestId("roundtable-post-1")).toBeInTheDocument();
+
+    // Seat strip effort tags and title details
+    expect(screen.getByTestId("roundtable-seat-effort-architect")).toHaveTextContent("极深");
+    expect(screen.getByTestId("roundtable-seat-effort-critic")).toHaveTextContent("深度");
+    expect(screen.getByTestId("roundtable-seat-effort-pragmatist")).toHaveTextContent("轻量");
+    const archPillTitle = screen.getByTestId("roundtable-seat-architect").getAttribute("title") ?? "";
+    expect(archPillTitle).toContain("思考强度：极深");
+    expect(archPillTitle).toContain("选席理由：主导分布式支付主干设计与跨区一致性权衡");
+
+    // Whiteboard shared briefing section + fallback + collapse/expand
+    const wbBriefing = screen.getByTestId("roundtable-wb-briefing");
+    expect(wbBriefing).toHaveTextContent("共享摸排简报");
+    expect(screen.getByTestId("roundtable-wb-briefing-model")).toHaveTextContent("Gemini 4 Neon");
+    expect(screen.getByTestId("roundtable-wb-briefing-fallback")).toHaveTextContent("回退");
+    expect(screen.getByTestId("roundtable-wb-briefing-rationale")).toHaveTextContent(
+      "挑选架构、风控、落地三视角并按任务复杂度分层分配思考强度。",
+    );
+    expect(screen.getByTestId("roundtable-wb-briefing-text")).not.toHaveTextContent(longBriefingTail);
+    const toggleBtn = screen.getByTestId("roundtable-wb-briefing-toggle");
+    expect(toggleBtn).toHaveTextContent("展开完整简报");
+    fireEvent.click(toggleBtn);
+    expect(screen.getByTestId("roundtable-wb-briefing-text")).toHaveTextContent(longBriefingTail);
+    expect(toggleBtn).toHaveTextContent("收起简报");
+
+    cleanup();
+
+    // Inline card rationale, effort badges, selectionReason fallback & tooltip, and briefing recent post
+    render(
+      <ToastProvider>
+        <SwarmInlineCard snapshot={phase0DoneSnap} onOpenBoard={() => {}} />
+      </ToastProvider>,
+    );
+    if (!screen.queryByTestId("roundtable-inline-seat-grid")) {
+      fireEvent.click(screen.getByTestId("swarm-collapse-toggle"));
+    }
+    expect(screen.getByTestId("roundtable-inline-rationale")).toHaveTextContent(
+      "挑选架构、风控、落地三视角并按任务复杂度分层分配思考强度。",
+    );
+    const archEffort = screen.getByTestId("roundtable-inline-seat-effort-architect");
+    expect(archEffort).toHaveTextContent("极深");
+    expect(archEffort).toHaveAttribute("title", "思考强度：极深");
+
+    const archSubtitle = screen.getByTestId("roundtable-inline-seat-subtitle-architect");
+    expect(archSubtitle).toHaveTextContent("方案架构与扩展性");
+    expect(archSubtitle.getAttribute("title")).toContain("视角：方案架构与扩展性");
+    expect(archSubtitle.getAttribute("title")).toContain(
+      "选席理由：主导分布式支付主干设计与跨区一致性权衡",
+    );
+
+    const criticSubtitle = screen.getByTestId("roundtable-inline-seat-subtitle-critic");
+    expect(criticSubtitle).toHaveTextContent("专攻故障注入、双写脑裂与资金安全兜底");
+
+    const inlineCard = screen.getByTestId("swarm-inline-card");
+    expect(inlineCard).toHaveTextContent("主模型组局");
+    expect(inlineCard).toHaveTextContent("摸排简报");
   });
 });

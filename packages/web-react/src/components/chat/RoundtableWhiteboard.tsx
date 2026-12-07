@@ -1,17 +1,33 @@
 /**
- * RoundtableWhiteboard — 活体白板侧栏（OCV5-1113 · Clarvy Atelier）。
+ * RoundtableWhiteboard — 活体白板侧栏（OCV5-1113 / OCV5-1128 · Clarvy Atelier）。
  *
- * 实时呈现 5 大结构化区块：
+ * 实时呈现结构化区块：
+ *   - 共享摸排简报 (`planningBriefing` / `planningRationale`)
+ *   - 待你拍板 🎯 (`decisionsNeeded`)
  *   - 已达共识 ✅ (`consensus`)
  *   - 核心分歧 ⚡ 及各方立场对比 (`conflicts`)
- *   - 待你拍板 🎯 (`decisionsNeeded`)
  *   - 下周期聚焦 🧭 (`nextFocus`)
  *   - 决议摘要 📄 (`resolutionSummary` / `summary` + 落盘路径)
  */
 import type { RoundtableSnapshotMeta } from "@openclaude/protocol/browser";
-import { CheckCircle2, Compass, FileText, Scale, Target, Zap } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Compass,
+  FileText,
+  Info,
+  Scale,
+  Sparkles,
+  Target,
+  Zap,
+} from "lucide-react";
+import { useState } from "react";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui";
+import { humanizeSwarmModel } from "./swarmUtils";
+
+const BRIEFING_COLLAPSE_THRESHOLD = 260;
 
 function keyedStrings(items: readonly string[]): Array<{ key: string; text: string }> {
   const seen = new Map<string, number>();
@@ -29,9 +45,23 @@ export type RoundtableWhiteboardProps = {
 
 export function RoundtableWhiteboard({ meta, className }: RoundtableWhiteboardProps) {
   const wb = meta?.whiteboard;
+  const isPlanning = meta?.stage === "planning";
   const summaryText = meta?.resolutionSummary?.trim() || wb?.summary?.trim() || "";
+  const planningBriefing = meta?.planningBriefing?.trim() || "";
+  const planningRationale = meta?.planningRationale?.trim() || "";
+  const planningFallback = Boolean(meta?.planningFallback);
+  const plannerModelLabel = humanizeSwarmModel(meta?.plannerModel);
+  const hasBriefingSection = Boolean(planningBriefing || planningRationale);
+  const isLongBriefing = planningBriefing.length > BRIEFING_COLLAPSE_THRESHOLD;
+  const [briefingExpanded, setBriefingExpanded] = useState(false);
+  const displayedBriefing =
+    isLongBriefing && !briefingExpanded
+      ? `${planningBriefing.slice(0, BRIEFING_COLLAPSE_THRESHOLD).trimEnd()}…`
+      : planningBriefing;
+
   const hasAnyContent = Boolean(
-    summaryText ||
+    hasBriefingSection ||
+      summaryText ||
       wb?.consensus?.length ||
       wb?.conflicts?.length ||
       wb?.decisionsNeeded?.length ||
@@ -63,9 +93,13 @@ export function RoundtableWhiteboard({ meta, className }: RoundtableWhiteboardPr
           data-testid="roundtable-whiteboard-empty"
           className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed border-border bg-bg/50 px-4 py-8 text-center"
         >
-          <p className="text-meta font-medium text-fg">白板待生成</p>
+          <p className="text-meta font-medium text-fg">
+            {isPlanning ? "主模型摸排组局中" : "白板待生成"}
+          </p>
           <p className="text-caption leading-relaxed text-faint">
-            待首轮盲投与交锋推进后，Carbon 裁判将自动提炼共识、分歧与待拍板事项。
+            {isPlanning
+              ? "主模型正在摸排议题背景并规划席位，完成后将在此呈现共享简报与组局说明。"
+              : "待首轮盲投与交锋推进后，Carbon 裁判将自动提炼共识、分歧与待拍板事项。"}
           </p>
         </div>
       ) : (
@@ -88,6 +122,81 @@ export function RoundtableWhiteboard({ meta, className }: RoundtableWhiteboardPr
                   </li>
                 ))}
               </ul>
+            </section>
+          )}
+
+          {/* 共享摸排简报 */}
+          {hasBriefingSection && (
+            <section
+              data-testid="roundtable-wb-briefing"
+              className="rounded-xl border border-border/80 bg-surface p-3"
+            >
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                <h3 className="flex items-center gap-1.5 text-caption font-semibold text-fg">
+                  <Sparkles size={13} aria-hidden className="text-accent" />
+                  <span>共享摸排简报</span>
+                </h3>
+                {plannerModelLabel && (
+                  <span
+                    data-testid="roundtable-wb-briefing-model"
+                    className="rounded-full border border-border/75 bg-bg px-2 py-0 text-micro text-muted"
+                  >
+                    {plannerModelLabel}
+                  </span>
+                )}
+              </div>
+
+              {planningFallback && (
+                <div
+                  data-testid="roundtable-wb-briefing-fallback"
+                  className="mb-2 flex items-start gap-1.5 rounded-lg border border-warning/30 bg-warning-soft/45 px-2.5 py-1.5 text-micro leading-snug text-warning"
+                >
+                  <Info size={12} aria-hidden className="mt-0.5 shrink-0" />
+                  <span>已启用默认组局回退，席位按基础配置启动。</span>
+                </div>
+              )}
+
+              {planningRationale && (
+                <p
+                  data-testid="roundtable-wb-briefing-rationale"
+                  className="mb-2 rounded-lg border border-border/65 bg-bg/70 px-2.5 py-1.5 text-micro leading-relaxed text-muted"
+                >
+                  <span className="font-medium text-fg/85">组局说明：</span>
+                  {planningRationale}
+                </p>
+              )}
+
+              {planningBriefing && (
+                <div>
+                  <p
+                    data-testid="roundtable-wb-briefing-text"
+                    className="whitespace-pre-wrap break-words text-caption leading-relaxed text-fg/90"
+                  >
+                    {displayedBriefing}
+                  </p>
+                  {isLongBriefing && (
+                    <button
+                      type="button"
+                      data-testid="roundtable-wb-briefing-toggle"
+                      aria-expanded={briefingExpanded}
+                      onClick={() => setBriefingExpanded((v) => !v)}
+                      className="mt-1.5 inline-flex items-center gap-1 text-micro font-medium text-accent transition-opacity hover:opacity-80"
+                    >
+                      {briefingExpanded ? (
+                        <>
+                          <ChevronUp size={12} aria-hidden />
+                          <span>收起简报</span>
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown size={12} aria-hidden />
+                          <span>展开完整简报</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              )}
             </section>
           )}
 

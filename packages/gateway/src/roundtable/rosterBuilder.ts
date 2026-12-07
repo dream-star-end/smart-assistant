@@ -11,9 +11,11 @@ import {
   type ExpertTeamPayload,
 } from '@openclaude/protocol'
 import type { AgentDef, AgentsConfig } from '@openclaude/storage'
-import { getLocalCatalogView, type LocalCatalogView } from '../modelCatalogClient.js'
+import { getLocalCatalogView } from '../modelCatalogClient.js'
 import { modelFamily, pickDeliberationPanel, type DeliberationPanelMember } from '../teamMode.js'
-import type { RoundtableMember } from './types.js'
+import type { CatalogViewLike, RoundtableMember } from './types.js'
+
+export type { CatalogViewLike }
 
 export const ROUNDTABLE_PREFERRED_MODELS = [
   'antigravity-gemini-4-neon',
@@ -41,7 +43,16 @@ export const DEFAULT_ROUNDTABLE_SEATS = [
   },
 ] as const
 
-const RESERVED_MEMBER_NAMES = new Set(['all', 'user', 'chair', 'carbon-judge', 'judge', 'coordinator'])
+const RESERVED_MEMBER_NAMES = new Set([
+  'all',
+  'user',
+  'chair',
+  'chair-planner',
+  'planner',
+  'carbon-judge',
+  'judge',
+  'coordinator',
+])
 
 export function resolveMemberModelFamily(modelId: string): string {
   return modelFamily(modelId)
@@ -68,11 +79,6 @@ export function resolveUniqueMemberName(
   }
   return `${fallbackPrefix}-${Date.now().toString(36).slice(-4)}`
 }
-
-export type CatalogViewLike = Pick<
-  LocalCatalogView,
-  'models' | 'canonicalize' | 'isRoutable' | 'resolve'
->
 
 function pickDiverseModelsFromView(
   view: CatalogViewLike | null,

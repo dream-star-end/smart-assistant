@@ -1,8 +1,8 @@
 /**
- * RoundtableHeaderBar — 去中心化圆桌抽屉顶栏（OCV5-1113 · Clarvy Atelier）。
+ * RoundtableHeaderBar — 去中心化圆桌抽屉顶栏（OCV5-1113 / OCV5-1128 · Clarvy Atelier）。
  *
- * 呈现议题标题、5 态阶段进度条（独立盲投 / 交锋辩论 / Carbon 裁判 / 待你拍板 / 已决议）、
- * 周期与轮次徽章（如 `周期 1 · 第 2/9 轮`）、累计费用与 Carbon 裁决提示。
+ * 呈现议题标题、6 态阶段进度条（摸排组局 / 独立盲投 / 交锋辩论 / Carbon 裁判 / 待你拍板 / 已决议）、
+ * 周期与轮次徽章（如 `会前摸排` / `周期 1 · 第 2/9 轮`）、累计费用与 Carbon 裁决提示。
  */
 import * as RD from "@radix-ui/react-dialog";
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
@@ -18,6 +18,7 @@ import {
   roundtableStageMeta,
   roundtableVerdictMeta,
 } from "./roundtableUtils";
+import { humanizeSwarmModel } from "./swarmUtils";
 
 export type RoundtableHeaderBarProps = {
   snapshot: SwarmSnapshot;
@@ -48,6 +49,8 @@ export function RoundtableHeaderBar({
 }: RoundtableHeaderBarProps) {
   const meta = snapshot.roundtable;
   const stageInfo = roundtableStageMeta(meta?.stage);
+  const isPlanning = meta?.stage === "planning";
+  const plannerModelLabel = humanizeSwarmModel(meta?.plannerModel);
   const verdict = roundtableVerdictMeta(meta?.lastVerdict);
   const costLabel = formatRoundtableCostUsd(meta?.totalCostUsd);
   const maxRounds = meta ? Math.max(1, meta.roundsPerCycle * meta.maxCycles) : 9;
@@ -62,7 +65,7 @@ export function RoundtableHeaderBar({
     : 0;
   const spokenInRound = new Set(
     snapshot.posts
-      .filter((p) => (typeof p.round === "number" && p.round > 0 ? p.round : 1) === currentRound)
+      .filter((p) => (typeof p.round === "number" && p.round >= 0 ? p.round : 1) === currentRound)
       .map((p) => p.agent.toLowerCase()),
   );
   const spokenCount = liveMembers.filter(
@@ -101,9 +104,19 @@ export function RoundtableHeaderBar({
               data-testid="roundtable-cycle-round-badge"
               className="inline-flex shrink-0 items-center rounded-full border border-border bg-bg px-2 py-0.5 font-mono text-micro font-medium text-muted tabular-nums"
             >
-              周期 {currentCycle} · 第 {currentRound}/{maxRounds} 轮
+              {isPlanning ? "会前摸排" : `周期 ${currentCycle} · 第 ${currentRound}/${maxRounds} 轮`}
             </span>
-            {active && liveMembers.length > 0 && failedMembers.length < liveMembers.length && (
+            {active && isPlanning ? (
+              <span
+                data-testid="roundtable-header-progress-badge"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-accent-soft/75 px-2 py-0.5 text-micro font-medium text-accent"
+              >
+                <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-accent" />
+                <span>
+                  {plannerModelLabel ? `主模型摸排中 · ${plannerModelLabel}` : "主模型摸排组局中"}
+                </span>
+              </span>
+            ) : active && liveMembers.length > 0 && failedMembers.length < liveMembers.length ? (
               <span
                 data-testid="roundtable-header-progress-badge"
                 className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-bg px-2 py-0.5 font-mono text-micro text-muted tabular-nums"
@@ -117,7 +130,7 @@ export function RoundtableHeaderBar({
                   <span>本轮已发言 {spokenCount}/{liveMembers.length}</span>
                 )}
               </span>
-            )}
+            ) : null}
             {failedMembers.length > 0 && (
               <span
                 data-testid="roundtable-header-failed-badge"
@@ -158,7 +171,7 @@ export function RoundtableHeaderBar({
             )}
           </div>
 
-          {/* 5-stage progress stepper */}
+          {/* 6-stage progress stepper */}
           <div
             data-testid="roundtable-stage-stepper"
             aria-label="圆桌讨论阶段进度"

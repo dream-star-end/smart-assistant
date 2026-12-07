@@ -41,6 +41,8 @@ export function toMemberSnapshot(m: RoundtableMember): SwarmMemberSnapshot {
     agentId: m.agentId,
     family: m.family,
     ...(m.stance ? { stance: m.stance } : {}),
+    ...(m.effort ? { effort: m.effort } : {}),
+    ...(m.selectionReason ? { selectionReason: m.selectionReason } : {}),
     costUsd: Number(m.costUsd.toFixed(6)),
     stepCount: m.turnsCompleted,
     unreadCount: 0,
@@ -61,6 +63,10 @@ export interface SnapshotStateView {
   roundsPerCycle: number
   maxCycles: number
   blindOpeningRevealed: boolean
+  plannerModel?: string
+  planningBriefing?: string
+  planningRationale?: string
+  planningFallback?: boolean
   judgeModel?: string
   lastVerdict?: RoundtableJudgeVerdict
   lastJudgeReason?: string
@@ -94,6 +100,10 @@ export function buildRoundtableSnapshot(state: SnapshotStateView): SwarmSnapshot
     roundsPerCycle: state.roundsPerCycle,
     maxCycles: state.maxCycles,
     blindOpeningRevealed: state.blindOpeningRevealed,
+    ...(state.plannerModel ? { plannerModel: state.plannerModel } : {}),
+    ...(state.planningBriefing ? { planningBriefing: state.planningBriefing } : {}),
+    ...(state.planningRationale ? { planningRationale: state.planningRationale } : {}),
+    ...(state.planningFallback !== undefined ? { planningFallback: state.planningFallback } : {}),
     ...(state.judgeModel ? { judgeModel: state.judgeModel } : {}),
     ...(state.lastVerdict ? { lastVerdict: state.lastVerdict } : {}),
     ...(state.lastJudgeReason ? { lastJudgeReason: state.lastJudgeReason } : {}),

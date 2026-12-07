@@ -1,68 +1,41 @@
 /**
  * Core Roundtable Phase 1 runtime state machine (`RoundtableSession`).
  */
-import type {
-  RoundtableJudgeVerdict,
-  RoundtableStage,
-  RoundtableWhiteboard,
-  SwarmSnapshot,
-} from '@openclaude/protocol'
+import type { RoundtableJudgeVerdict, RoundtableStage, RoundtableWhiteboard, SwarmSnapshot } from '@openclaude/protocol'
 import { writeRoundtableArtifacts } from './artifactWriter.js'
+import {
+  executeAddRoundtableMember, executeSteerRoundtable, executeTerminateRoundtableMember,
+  type RoundtableControlOpsContext,
+} from './controlOps.js'
 import { runJudgeWithFailover } from './judgeRunner.js'
-import { createInitialWhiteboard, parseMemberResponse } from './parser.js'
+import { executeRoundtableMemberTurn } from './memberRunner.js'
+import { createInitialWhiteboard } from './parser.js'
 import {
-  buildBlindOpeningPrompt, buildConcludePrompt, buildCrossExamPrompt,
-  buildJudgePrompt, buildSteerResponsePrompt,
-} from './prompts.js'
-import { prepareNewRoundtableMember } from './rosterBuilder.js'
+  DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS, executeRoundtablePhase0Planning,
+  formatPlanningBriefingPostText, resolveRoundtableJudgeEffort, resolveRoundtableMemberEffort,
+  resolveRoundtableMemberTurnTimeoutMs, ROUNDTABLE_MEMBER_TIMEOUT_ERROR,
+  ROUNDTABLE_PLANNER_AGENT, ROUNDTABLE_PLANNER_FALLBACK_RATIONALE,
+} from './planner.js'
+import { buildBlindOpeningPrompt, buildConcludePrompt, buildCrossExamPrompt, buildJudgePrompt } from './prompts.js'
+import { ROUNDTABLE_PREFERRED_MODELS } from './rosterBuilder.js'
 import {
-  buildRoundtableSnapshot, buildRoundtableTurnOutcome, formatJudgeVerdictPostText,
-  toMemberSnapshot, type SnapshotStateView,
+  buildRoundtableSnapshot, buildRoundtableTurnOutcome, formatJudgeVerdictPostText, type SnapshotStateView,
 } from './snapshotBuilder.js'
 import type {
   AddRoundtableMemberInput, AddRoundtableMemberResult, ConcludeRoundtableInput,
   ConcludeRoundtableResult, NextRoundInput, NextRoundResult, ParsedJudgeVerdict,
-  RoundtableCallbacks, RoundtableMember, RoundtableMemberCallInput, RoundtablePost,
-  RoundtableSessionConfig, RoundtableTurnOutcome, SteerRoundtableInput,
-  SteerRoundtableResult, TerminateRoundtableMemberInput, TerminateRoundtableMemberResult,
+  RoundtableCallbacks, RoundtableMember, RoundtablePost, RoundtableSessionConfig,
+  RoundtableTurnOutcome, SteerRoundtableInput, SteerRoundtableResult,
+  TerminateRoundtableMemberInput, TerminateRoundtableMemberResult,
 } from './types.js'
+
+export {
+  DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS, ROUNDTABLE_MEMBER_TIMEOUT_ERROR,
+  resolveRoundtableJudgeEffort, resolveRoundtableMemberEffort, resolveRoundtableMemberTurnTimeoutMs,
+}
 
 const DEFAULT_ROUNDS_PER_CYCLE = 3
 const DEFAULT_MAX_CYCLES = 3
-export const DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS = 180_000
-export const ROUNDTABLE_MEMBER_TIMEOUT_ERROR = '本轮思考或检索超时（已跳过，避免阻塞全桌）'
-
-export function resolveRoundtableMemberEffort(parentEffort?: string, memberEffort?: string): string {
-  const explicit = memberEffort?.trim()
-  if (explicit) return explicit
-  const parent = parentEffort?.trim().toLowerCase()
-  if (parent === 'low') return 'low'
-  return 'medium'
-}
-
-export function resolveRoundtableJudgeEffort(parentEffort?: string): string {
-  const parent = parentEffort?.trim().toLowerCase()
-  if (parent === 'low' || parent === 'medium' || parent === 'high') return parent
-  return 'high'
-}
-
-export function resolveRoundtableMemberTurnTimeoutMs(
-  configured?: number,
-  envValue: string | undefined = process.env.OPENCLAUDE_ROUNDTABLE_MEMBER_TIMEOUT_MS,
-): number | undefined {
-  if (configured !== undefined) {
-    if (typeof configured === 'number' && Number.isFinite(configured)) {
-      return configured > 0 ? Math.max(1, Math.floor(configured)) : undefined
-    }
-  }
-  if (envValue !== undefined && envValue.trim() !== '') {
-    const parsed = Number(envValue.trim())
-    if (Number.isFinite(parsed)) {
-      return parsed > 0 ? Math.max(1, Math.floor(parsed)) : undefined
-    }
-  }
-  return DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS
-}
 
 function formatIsoTime(ts: number): string {
   return new Date(ts).toISOString().slice(11, 19)
@@ -79,13 +52,18 @@ export class RoundtableSession {
   readonly traceId?: string
   readonly effort?: string
   readonly memberTurnTimeoutMs?: number
-  readonly roundsPerCycle: number
+  roundsPerCycle: number
   maxCycles: number
 
   private stage: RoundtableStage = 'opening'
   private round = 0
   private cycle = 1
   private blindOpeningRevealed = false
+  private plannerModel?: string
+  private planningBriefing?: string
+  private planningRationale?: string
+  private planningFallback?: boolean
+  private plannedJudgeEffort?: string
   private judgeModel?: string
   private lastVerdict?: RoundtableJudgeVerdict
   private lastJudgeReason?: string
@@ -97,6 +75,7 @@ export class RoundtableSession {
   private resolutionSummary?: string
 
   private members: RoundtableMember[]
+  private readonly fallbackMembers: RoundtableMember[]
   private posts: RoundtablePost[] = []
   private seqCounter = 0
   private revision = 0
@@ -127,6 +106,9 @@ export class RoundtableSession {
     this.roundsPerCycle = Math.max(1, Math.floor(config.roundsPerCycle ?? DEFAULT_ROUNDS_PER_CYCLE))
     this.maxCycles = Math.max(1, Math.floor(config.maxCycles ?? DEFAULT_MAX_CYCLES))
     this.members = config.members.map((m) => ({ ...m }))
+    this.fallbackMembers = (config.fallbackMembers ?? config.members).map((m) => ({ ...m }))
+    this.planningBriefing = config.planningBriefing?.trim() || undefined
+    if (config.runPlannerTurn) this.stage = 'planning'
     this.callbacks = config.callbacks
     this.startedAt = this.now()
     this.updatedAt = this.startedAt
@@ -152,6 +134,10 @@ export class RoundtableSession {
       roundsPerCycle: this.roundsPerCycle,
       maxCycles: this.maxCycles,
       blindOpeningRevealed: this.blindOpeningRevealed,
+      plannerModel: this.plannerModel,
+      planningBriefing: this.planningBriefing,
+      planningRationale: this.planningRationale,
+      planningFallback: this.planningFallback,
       judgeModel: this.judgeModel,
       lastVerdict: this.lastVerdict,
       lastJudgeReason: this.lastJudgeReason,
@@ -203,6 +189,7 @@ export class RoundtableSession {
     const map = new Map<string, string>()
     for (const m of this.members) map.set(m.name, m.displayName)
     map.set('user', '主席（用户）')
+    map.set(ROUNDTABLE_PLANNER_AGENT, '主模型组局')
     map.set('carbon-judge', 'Carbon 独立裁判')
     return map
   }
@@ -213,40 +200,6 @@ export class RoundtableSession {
 
   private isMemberKilled(member: RoundtableMember): boolean {
     return member.status === 'killed'
-  }
-
-  private createMemberSignal(memberName: string, parentSignal: AbortSignal) {
-    const ctrl = new AbortController()
-    this.memberAbortControllers.set(memberName, ctrl)
-    const onParentAbort = () => ctrl.abort(parentSignal.reason)
-    if (parentSignal.aborted) ctrl.abort(parentSignal.reason)
-    else parentSignal.addEventListener('abort', onParentAbort, { once: true })
-    return {
-      ctrl,
-      signal: ctrl.signal,
-      cleanup: () => {
-        parentSignal.removeEventListener('abort', onParentAbort)
-        if (this.memberAbortControllers.get(memberName) === ctrl) {
-          this.memberAbortControllers.delete(memberName)
-        }
-      },
-    }
-  }
-
-  private applyMemberUsage(
-    member: RoundtableMember,
-    res: { costUsd?: number | null; tokensIn?: number | null; tokensOut?: number | null },
-  ): void {
-    if (typeof res.costUsd === 'number' && Number.isFinite(res.costUsd) && res.costUsd > 0) {
-      member.costUsd += res.costUsd
-      this.totalCostUsd += res.costUsd
-    }
-    if (typeof res.tokensIn === 'number' && Number.isFinite(res.tokensIn) && res.tokensIn > 0) {
-      member.inputTokens += res.tokensIn
-    }
-    if (typeof res.tokensOut === 'number' && Number.isFinite(res.tokensOut) && res.tokensOut > 0) {
-      member.outputTokens += res.tokensOut
-    }
   }
 
   private async runSingleMemberTurn(
@@ -262,106 +215,50 @@ export class RoundtableSession {
     member.lastError = undefined
     this.emitSnapshot()
 
-    const { ctrl, signal, cleanup } = this.createMemberSignal(member.name, parentSignal)
-    let timedOut = false
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined
-    try {
-      const callInput: RoundtableMemberCallInput = {
-        member: { ...member },
-        prompt,
-        ...(member.resumeSessionKey ? { resumeSessionKey: member.resumeSessionKey } : {}),
-        readOnly: true,
-        signal,
-        workspaceDir: this.workspaceDir,
-        parentSessionKey: this.sessionKey,
-        traceId: this.traceId,
-        effort: resolveRoundtableMemberEffort(this.effort, member.effort),
-      }
-      const memberTurnPromise = this.config.runMemberTurn(callInput)
-      let res: Awaited<ReturnType<RoundtableSessionConfig['runMemberTurn']>>
-      if (this.memberTurnTimeoutMs !== undefined) {
-        memberTurnPromise.catch(() => undefined)
-        const timeoutPromise = new Promise<never>((_resolve, reject) => {
-          timeoutHandle = setTimeout(() => {
-            if (parentSignal.aborted || this.isMemberKilled(member)) return
-            timedOut = true
-            ctrl.abort('member_turn_timeout')
-            reject(new Error(ROUNDTABLE_MEMBER_TIMEOUT_ERROR))
-          }, this.memberTurnTimeoutMs)
-        })
-        res = await Promise.race([memberTurnPromise, timeoutPromise])
-      } else {
-        res = await memberTurnPromise
-      }
-      this.applyMemberUsage(member, res)
+    const outcome = await executeRoundtableMemberTurn({
+      roundtableId: this.roundtableId,
+      member,
+      prompt,
+      parentSignal,
+      memberAbortControllers: this.memberAbortControllers,
+      memberTurnTimeoutMs: this.memberTurnTimeoutMs,
+      workspaceDir: this.workspaceDir,
+      parentSessionKey: this.sessionKey,
+      traceId: this.traceId,
+      parentEffort: this.effort,
+      roundForPost: opts.roundForPost,
+      knownMemberNames: this.members.map((m) => m.name),
+      runMemberTurn: this.config.runMemberTurn,
+      log: this.config.log,
+    })
+    this.totalCostUsd += outcome.costDeltaUsd
 
-      if (this.isMemberKilled(member)) return { ok: false, consensusSignaled: false }
-      if (timedOut && !parentSignal.aborted) {
-        member.status = 'waiting'
-        member.lastError = ROUNDTABLE_MEMBER_TIMEOUT_ERROR
-        this.config.log?.warn('roundtable_member_turn_timeout', {
-          roundtableId: this.roundtableId,
-          member: member.name,
-          model: member.model,
-          round: opts.roundForPost,
-          timeoutMs: this.memberTurnTimeoutMs,
-        })
-        this.emitSnapshot()
-        return { ok: false, consensusSignaled: false }
-      }
-      if (signal.aborted || res.cancelled) {
-        member.status = 'waiting'
-        this.emitSnapshot()
-        return { ok: false, consensusSignaled: false }
-      }
-      if (!res.ok || !res.output.trim()) {
-        member.status = 'waiting'
-        member.lastError = res.error || '成员未返回有效发言'
-        this.emitSnapshot()
-        return { ok: false, consensusSignaled: false }
-      }
-
-      if (res.sessionKey) member.resumeSessionKey = res.sessionKey
-      member.turnsCompleted += 1
-      member.lastActiveAt = this.now()
+    if (this.isMemberKilled(member)) return { ok: false, consensusSignaled: false }
+    if (outcome.kind !== 'ok') {
       member.status = 'waiting'
-
-      const parsed = parseMemberResponse(res.output, opts.roundForPost, this.members.map((m) => m.name))
-      const isBlind = opts.blindRound1 === true && !this.blindOpeningRevealed
-      const post = this.appendPost({
-        agent: member.name,
-        text: isBlind ? '' : parsed.text,
-        ...(isBlind ? { _hiddenText: parsed.text, blindHidden: true } : {}),
-        mentions: parsed.mentions,
-        round: opts.roundForPost,
-        cycle: opts.cycleForPost,
-        tag: opts.blindRound1 ? 'position' : parsed.tag,
-      })
-      member.lastPostSeq = post.seq
+      if (outcome.error) member.lastError = outcome.error
       this.emitSnapshot()
-      return { ok: true, consensusSignaled: parsed.consensusSignaled }
-    } catch (err) {
-      if (!this.isMemberKilled(member)) {
-        member.status = 'waiting'
-        if (timedOut && !parentSignal.aborted) {
-          member.lastError = ROUNDTABLE_MEMBER_TIMEOUT_ERROR
-          this.config.log?.warn('roundtable_member_turn_timeout', {
-            roundtableId: this.roundtableId,
-            member: member.name,
-            model: member.model,
-            round: opts.roundForPost,
-            timeoutMs: this.memberTurnTimeoutMs,
-          })
-        } else if (!signal.aborted) {
-          member.lastError = err instanceof Error ? err.message : String(err)
-        }
-        this.emitSnapshot()
-      }
       return { ok: false, consensusSignaled: false }
-    } finally {
-      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle)
-      cleanup()
     }
+
+    if (outcome.sessionKey) member.resumeSessionKey = outcome.sessionKey
+    member.turnsCompleted += 1
+    member.lastActiveAt = this.now()
+    member.status = 'waiting'
+
+    const isBlind = opts.blindRound1 === true && !this.blindOpeningRevealed
+    const post = this.appendPost({
+      agent: member.name,
+      text: isBlind ? '' : outcome.parsed.text,
+      ...(isBlind ? { _hiddenText: outcome.parsed.text, blindHidden: true } : {}),
+      mentions: outcome.parsed.mentions,
+      round: opts.roundForPost,
+      cycle: opts.cycleForPost,
+      tag: opts.blindRound1 ? 'position' : outcome.parsed.tag,
+    })
+    member.lastPostSeq = post.seq
+    this.emitSnapshot()
+    return { ok: true, consensusSignaled: outcome.parsed.consensusSignaled }
   }
 
   private revealBlindOpeningPosts(): void {
@@ -381,7 +278,7 @@ export class RoundtableSession {
   private getRecentRoundPosts(targetRound: number): RoundtablePost[] {
     if (targetRound <= 0) return []
     return this.posts.filter(
-      (p) => p.round === targetRound && p.tag !== 'judge' && p.tag !== 'user' && !p.blindHidden,
+      (p) => p.round === targetRound && p.tag !== 'judge' && p.tag !== 'user' && p.tag !== 'briefing' && !p.blindHidden,
     )
   }
 
@@ -406,6 +303,7 @@ export class RoundtableSession {
           recentPosts: cyclePosts.length > 0 ? cyclePosts : this.posts.slice(-12),
           memberNameMap: this.memberNameMap(),
           userNote: opts.concludingNote || undefined,
+          planningBriefing: this.planningBriefing,
         })
       : buildJudgePrompt({
           topic: this.topic,
@@ -416,6 +314,7 @@ export class RoundtableSession {
           whiteboard: this.whiteboard,
           cyclePosts,
           memberNameMap: this.memberNameMap(),
+          planningBriefing: this.planningBriefing,
         })
 
     const res = await runJudgeWithFailover({
@@ -426,7 +325,7 @@ export class RoundtableSession {
       workspaceDir: this.workspaceDir,
       parentSessionKey: this.sessionKey,
       traceId: this.traceId,
-      effort: resolveRoundtableJudgeEffort(this.effort),
+      effort: resolveRoundtableJudgeEffort(this.effort, this.plannedJudgeEffort),
       leaderModel: this.leaderModel,
       overrideChain: this.config.judgeFailoverModels,
       defaultVerdictOnFailure: opts.concludingNote !== undefined ? 'CONVERGED' : 'NEED_USER_DECISION',
@@ -477,6 +376,8 @@ export class RoundtableSession {
       whiteboard: this.whiteboard,
       members: this.members,
       posts: this.posts,
+      plannerModel: this.plannerModel,
+      planningBriefing: this.planningBriefing,
       judgeModel: this.judgeModel,
       totalCostUsd: this.totalCostUsd,
       sections: verdict.resolutionSections,
@@ -502,6 +403,80 @@ export class RoundtableSession {
     return buildRoundtableTurnOutcome(this.stateView())
   }
 
+  private ensureMembersPopulated(): void {
+    if (this.members.length === 0 && this.fallbackMembers.length > 0) {
+      this.members = this.fallbackMembers.map((m) => ({ ...m }))
+    }
+  }
+
+  private applyPlanningFallback(reason: string): void {
+    this.config.log?.warn('roundtable_planning_fallback', {
+      roundtableId: this.roundtableId,
+      plannerModel: this.plannerModel,
+      reason,
+    })
+    this.planningFallback = true
+    this.planningRationale = ROUNDTABLE_PLANNER_FALLBACK_RATIONALE
+    this.ensureMembersPopulated()
+    this.emitSnapshot()
+  }
+
+  private async runPhase0Planning(signal: AbortSignal): Promise<'ok' | 'fallback' | 'aborted'> {
+    const runPlannerTurn = this.config.runPlannerTurn
+    if (!runPlannerTurn) return 'ok'
+    this.stage = 'planning'
+    this.round = 0
+    this.cycle = 1
+    this.plannerModel = this.leaderModel || ROUNDTABLE_PREFERRED_MODELS[0]
+    this.emitSnapshot()
+
+    const outcome = await executeRoundtablePhase0Planning({
+      topic: this.topic,
+      workspaceDir: this.workspaceDir,
+      parentSessionKey: this.sessionKey,
+      parentAgentId: this.parentAgentId,
+      parentEffort: this.effort,
+      leaderModel: this.plannerModel,
+      traceId: this.traceId,
+      expertTeam: this.config.expertTeam,
+      plannerContext: this.config.plannerContext,
+      fallbackMembers: this.fallbackMembers,
+      signal,
+      runPlannerTurn,
+    })
+    this.totalCostUsd += outcome.costDeltaUsd
+    this.plannerModel = outcome.plannerModel
+
+    if (outcome.kind === 'aborted') {
+      this.ensureMembersPopulated()
+      return 'aborted'
+    }
+    if (outcome.kind === 'fallback') {
+      this.applyPlanningFallback(outcome.reason)
+      return 'fallback'
+    }
+
+    const { plan } = outcome
+    this.members = plan.members
+    if (plan.briefing) this.planningBriefing = plan.briefing
+    this.planningRationale = plan.rationale
+    this.planningFallback = false
+    if (plan.recommendedRoundsPerCycle !== undefined && this.config.roundsPerCycle === undefined) {
+      this.roundsPerCycle = plan.recommendedRoundsPerCycle
+    }
+    if (plan.judgeEffort) this.plannedJudgeEffort = plan.judgeEffort
+    this.appendPost({
+      agent: ROUNDTABLE_PLANNER_AGENT,
+      text: formatPlanningBriefingPostText(plan, this.members, outcome.plannerModel),
+      mentions: [],
+      round: 0,
+      cycle: 1,
+      tag: 'briefing',
+    })
+    this.emitSnapshot()
+    return 'ok'
+  }
+
   runInitial(): Promise<RoundtableTurnOutcome> {
     if (this.activeRunPromise) return this.activeRunPromise
     const ctrl = new AbortController()
@@ -509,6 +484,14 @@ export class RoundtableSession {
 
     const task = (async (): Promise<RoundtableTurnOutcome> => {
       try {
+        if (this.config.runPlannerTurn) {
+          const planOutcome = await this.runPhase0Planning(ctrl.signal)
+          if (planOutcome === 'aborted' || ctrl.signal.aborted) {
+            return this.transitionPausedForUser()
+          }
+        }
+        this.ensureMembersPopulated()
+
         const cycleStartSeq = this.seqCounter
         this.stage = 'opening'
         this.round = 1
@@ -520,7 +503,12 @@ export class RoundtableSession {
           this.activeMembers().map((member) =>
             this.runSingleMemberTurn(
               member,
-              buildBlindOpeningPrompt({ topic: this.topic, member, expertTeam: this.config.expertTeam }),
+              buildBlindOpeningPrompt({
+                topic: this.topic,
+                member,
+                expertTeam: this.config.expertTeam,
+                planningBriefing: this.planningBriefing,
+              }),
               ctrl.signal,
               { blindRound1: true, roundForPost: 1, cycleForPost: 1 },
             ),
@@ -580,6 +568,7 @@ export class RoundtableSession {
                 chairPostsSinceLastTurn: this.getChairPostsSince(member.lastPostSeq ?? 0),
                 memberNameMap: nameMap,
                 isNewlyJoined: member.turnsCompleted === 0,
+                planningBriefing: this.planningBriefing,
               }),
               signal,
               { roundForPost: this.round, cycleForPost: this.cycle },
@@ -689,126 +678,47 @@ export class RoundtableSession {
     return hadActive
   }
 
-  async addMember(input: AddRoundtableMemberInput): Promise<AddRoundtableMemberResult> {
-    const prepared = await prepareNewRoundtableMember({
-      model: input.model,
-      name: input.name,
-      displayName: input.displayName,
-      agentId: input.agentId,
-      stance: input.stance,
+  private controlOpsContext(): RoundtableControlOpsContext {
+    return {
+      roundtableId: this.roundtableId,
+      topic: this.topic,
       parentAgentId: this.parentAgentId,
-      joinedAtRound: Math.max(1, this.round),
-      existingNames: new Set(this.members.map((m) => m.name)),
-      resolveAgentDef: this.config.resolveAgentDef,
-    })
-    if (!prepared.ok) return prepared
-    const { member } = prepared
-    this.members.push(member)
-    this.emitSnapshot()
-
-    let triggeredTurn = false
-    if (this.stage === 'paused_for_user' && input.triggerTurn !== false) {
-      triggeredTurn = true
-      const ctrl = new AbortController()
-      const prevRound = Math.max(1, this.round)
-      const prompt = buildCrossExamPrompt({
-        topic: this.topic,
-        round: prevRound,
-        cycle: this.cycle,
-        member,
-        whiteboard: this.whiteboard,
-        recentRoundPosts: this.getRecentRoundPosts(prevRound),
-        chairPostsSinceLastTurn: this.getChairPostsSince(0).slice(-2),
-        memberNameMap: this.memberNameMap(),
-        isNewlyJoined: true,
-      })
-      void this.runSingleMemberTurn(member, prompt, ctrl.signal, {
-        roundForPost: prevRound,
-        cycleForPost: this.cycle,
-      })
-    }
-
-    return { ok: true, action: 'add_member', roundtableId: this.roundtableId, member: toMemberSnapshot(member), triggeredTurn }
-  }
-
-  terminateMember(input: TerminateRoundtableMemberInput): TerminateRoundtableMemberResult {
-    const memberName = typeof input.memberName === 'string' ? input.memberName.trim() : ''
-    if (!memberName) return { ok: false, status: 400, code: 'INVALID_MEMBER', error: 'memberName is required' }
-    const member = this.members.find((m) => m.name === memberName)
-    if (!member) return { ok: false, status: 404, code: 'MEMBER_NOT_FOUND', error: `member not found: ${memberName}` }
-    if (member.status === 'killed') {
-      return { ok: true, action: 'terminate', status: 'already_killed', memberName, alreadyKilled: true }
-    }
-    member.status = 'killed'
-    this.memberAbortControllers.get(memberName)?.abort(input.reason || 'terminated')
-    this.emitSnapshot()
-    return { ok: true, action: 'terminate', status: 'confirmed', memberName, alreadyKilled: false }
-  }
-
-  steer(input: SteerRoundtableInput): SteerRoundtableResult {
-    const target = typeof input.target === 'string' ? input.target.trim() : ''
-    const message = typeof input.message === 'string' ? input.message.trim() : ''
-    if (!target) return { ok: false, status: 400, code: 'INVALID_TARGET', error: 'target is required' }
-    if (!message) return { ok: false, status: 400, code: 'INVALID_MESSAGE', error: 'message is required' }
-    if (target !== 'all' && !this.members.some((item) => item.name === target && item.status !== 'killed')) {
-      return { ok: false, status: 404, code: 'MEMBER_NOT_FOUND', error: `active member not found: ${target}` }
-    }
-    if (input.idempotencyKey && this.steerIdempotencySeqs.has(input.idempotencyKey)) {
-      return {
-        ok: true,
-        action: 'steer',
-        target,
-        seq: this.steerIdempotencySeqs.get(input.idempotencyKey)!,
-        wakeDelivery: this.stage === 'concluded' ? 'board_only_unwoken' : 'woken',
-      }
-    }
-
-    const post = this.appendPost({
-      agent: 'user',
-      text: message,
-      mentions: target === 'all' ? ['all'] : [target],
-      round: Math.max(1, this.round),
+      stage: this.stage,
+      round: this.round,
       cycle: this.cycle,
-      tag: 'user',
-    })
-    if (input.idempotencyKey) this.steerIdempotencySeqs.set(input.idempotencyKey, post.seq)
-    this.emitSnapshot()
-
-    if (this.stage === 'concluded') {
-      return { ok: true, action: 'steer', target, seq: post.seq, wakeDelivery: 'board_only_unwoken' }
-    }
-    if (this.stage === 'paused_for_user') {
-      const targets =
-        target === 'all' ? this.activeMembers() : this.activeMembers().filter((m) => m.name === target)
-      const ctrl = new AbortController()
-      const recentRoundPosts = this.getRecentRoundPosts(Math.max(1, this.round))
-      const nameMap = this.memberNameMap()
-      void Promise.all(
-        targets.map((member) =>
-          this.runSingleMemberTurn(
-            member,
-            buildSteerResponsePrompt({
-              topic: this.topic,
-              round: Math.max(1, this.round),
-              member,
-              whiteboard: this.whiteboard,
-              recentRoundPosts,
-              steerPost: post,
-              memberNameMap: nameMap,
-              isNewlyJoined: member.turnsCompleted === 0,
-            }),
-            ctrl.signal,
-            { roundForPost: Math.max(1, this.round), cycleForPost: this.cycle },
-          ),
-        ),
-      ).then(() => {
+      whiteboard: this.whiteboard,
+      planningBriefing: this.planningBriefing,
+      members: this.members,
+      memberAbortControllers: this.memberAbortControllers,
+      steerIdempotencySeqs: this.steerIdempotencySeqs,
+      resolveAgentDef: this.config.resolveAgentDef,
+      activeMembers: () => this.activeMembers(),
+      memberNameMap: () => this.memberNameMap(),
+      getRecentRoundPosts: (r) => this.getRecentRoundPosts(r),
+      getChairPostsSince: (seq) => this.getChairPostsSince(seq),
+      appendPost: (p) => this.appendPost(p),
+      emitSnapshot: () => this.emitSnapshot(),
+      touchWhiteboardIfPaused: () => {
         if (this.stage === 'paused_for_user') {
           this.whiteboard = { ...this.whiteboard, updatedAt: this.now() }
           this.emitSnapshot()
         }
-      })
+      },
+      runSingleMemberTurn: (member, prompt, signal, opts) =>
+        this.runSingleMemberTurn(member, prompt, signal, opts),
     }
-    return { ok: true, action: 'steer', target, seq: post.seq, wakeDelivery: 'woken' }
+  }
+
+  addMember(input: AddRoundtableMemberInput): Promise<AddRoundtableMemberResult> {
+    return executeAddRoundtableMember(this.controlOpsContext(), input)
+  }
+
+  terminateMember(input: TerminateRoundtableMemberInput): TerminateRoundtableMemberResult {
+    return executeTerminateRoundtableMember(this.controlOpsContext(), input)
+  }
+
+  steer(input: SteerRoundtableInput): SteerRoundtableResult {
+    return executeSteerRoundtable(this.controlOpsContext(), input)
   }
 
   nextRound(input: NextRoundInput): NextRoundResult {
@@ -841,6 +751,7 @@ export class RoundtableSession {
     this.activeAbortController?.abort('conclude_requested')
     for (const memberCtrl of this.memberAbortControllers.values()) memberCtrl.abort('conclude_requested')
     if (this.activeRunPromise) await this.activeRunPromise.catch(() => undefined)
+    this.ensureMembersPopulated()
 
     const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim() : undefined
     if (note) {
