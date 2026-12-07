@@ -787,7 +787,8 @@ describe('migrations 0362-0365 zero-downtime static verification', () => {
 
     // 0363 builds partial non-unique btree indexes online outside a transaction and verifies exact
     // schema/table, access method, key columns/order/direction, default opclass/collation, and
-    // partial predicates in both preflight and postflight
+    // partial predicates in both preflight and postflight (kept < 8 KiB so DDL audit never truncates)
+    assert.ok(Buffer.byteLength(sql0363, 'utf8') < 8192)
     assert.equal(sql0363.split('\n')[0]?.trim(), '-- no-transaction')
     assert.match(
       code0363,
@@ -812,9 +813,26 @@ describe('migrations 0362-0365 zero-downtime static verification', () => {
       assert.match(part, /ARRAY\[0, 0, 3\]::int2\[\]/i)
       assert.match(part, /'\(egress_proxy_id IS NOT NULL\)'/i)
       assert.match(part, /'\(protocol IS NOT NULL\)'/i)
-      assert.match(part, /pg_get_expr\(i\.indpred, i\.indrelid\) = req\.expected_pred/i)
+      assert.match(part, /pg_get_expr\(i\.indpred, i\.indrelid\) = req\.pred/i)
       assert.match(part, /oc\.opcdefault/i)
-      assert.match(part, /col\.coll_oid = a\.attcollation/i)
+      assert.match(part, /u\.coll = a\.attcollation/i)
+    }
+
+    // All four migrations must be registered in deploy/v5/release-metadata.json requiredMigrations
+    const metadataPath = path.resolve(here, '../../../../deploy/v5/release-metadata.json')
+    const metadata = JSON.parse(readFileSync(metadataPath, 'utf8')) as {
+      requiredMigrations: string[]
+    }
+    for (const name of [
+      '0362_developer_api_and_antigravity_egress',
+      '0363_developer_api_indexes',
+      '0364_gemini_oauth_egress_fk_not_valid',
+      '0365_gemini_oauth_egress_fk_validate',
+    ]) {
+      assert.ok(
+        metadata.requiredMigrations.includes(name),
+        `release-metadata.json requiredMigrations must include ${name}`,
+      )
     }
 
     // 0364 adds the FK NOT VALID in its own short transaction (no table scan, no VALIDATE)
