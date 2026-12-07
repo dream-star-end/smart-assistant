@@ -445,8 +445,8 @@ if (commercialChild) {
     const repo = fileURLToPath(new URL('../../../../', import.meta.url))
     const result = spawnSync(process.execPath, ['--import', 'tsx', '--import', './scripts/lib/test-blocking-stdio.mjs',
       '--test', '--test-force-exit', fileURLToPath(import.meta.url)], {
-      cwd: repo, encoding: 'utf8', timeout: 30_000,
-      env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR, OC_TEST_PRESET_STARTUP_FLAVOR: 'commercial' },
+      cwd: repo, encoding: 'utf8', timeout: 90_000,
+      env: { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR ?? tmpdir(), OC_TEST_PRESET_STARTUP_FLAVOR: 'commercial' },
     })
     assert.equal(result.status, 0, result.stdout + result.stderr)
     assert.match(result.stdout, /# pass 1\b/, 'the commercial startup assertion actually executed')

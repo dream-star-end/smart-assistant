@@ -76,6 +76,10 @@ assert.match(runnerAbortTests, /retired generation stdout close does not settle 
 
 console.log('[cursor-sand-inference] PASS — Sand keys use InferenceService with native tool schemas; native Cursor stays isolated to native keys and Auto')
 
+// Retired in 2557c291d (Cursor gateway engine & cursorAdapter completely removed in Phase 1 retirement);
+// keep incident anchors in comments (same convention as OCV5-1082 ChatGPT proxy retirement):
+// INC-20260813-CURSOR-STREAM-JSON / INC-20260814-CURSOR-HOTCFG-WRAPPER / INC-20260903-CURSOR-CLI-ERROR-WASH: retired with cursorAdapter in 2557c291d
+
 // INC-20260909-CURSOR-SAND-BOX-TRANSPORT: execute synthetic loopback contracts,
 // not merely their source anchors. This is NOT a live provider/paid CCB smoke.
 const sandbox = mkdtempSync(resolve(tmpdir(), 'oc-sand-box-gate-'))

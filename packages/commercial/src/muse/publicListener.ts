@@ -244,7 +244,9 @@ export function startMusePublicListener(deps: MusePublicListenerDeps): MusePubli
         if (closing) {
           try {
             server.close()
-          } catch {}
+          } catch {
+            /* server already closed during shutdown race */
+          }
           settleReady(null)
           return
         }

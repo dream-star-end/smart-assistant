@@ -239,7 +239,9 @@ export async function handleAgentsCollection(
           flag: 'wx',
           mode: 0o600,
         })
-      } catch {}
+      } catch {
+        /* EEXIST: preserve existing CLAUDE.md seeded earlier */
+      }
     }
     // 热更新路由
     this.router.reload(cfg)

@@ -597,7 +597,6 @@ const IMPORTED_TRAILER_HISTORY_TIPS = [
   // gate ran. Shared branch forbids rewriting it. Deploy failed before it
   // became live. Freeze this tip only; later commits still go through the gate.
   "197735db77dfbf05280c526963ae04846544cabe",
-
   // OCV5-308: preserve all immutable commercial fences and freeze imported selfhost history.
   "839ad442098f8e68e0b9fd2b0e8f01519334031e",
   "f4f1430885612c9d377b7495831fb08375d0c6cb",
@@ -612,6 +611,7 @@ const IMPORTED_TRAILER_HISTORY_TIPS = [
   // expiring Oct-2026 waivers (6fda2cdf et al.). Reachable on both editions;
   // only its immutable ancestors are exempt, later commits still go through the gate.
   "57883717626705624dfd39e53f782297a6d3af88",
+  "74e7a6beafd922134b3b8402a7d942fb1c96b02f", // 2026-12-07 commercial sync: freeze imported live feat/v5-selfhost history tip
 ] as const;
 
 // OCV5-180: user-approved (2026-09-08) exact immutable format repair, not an
