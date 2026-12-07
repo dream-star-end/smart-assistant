@@ -317,7 +317,7 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.getByTestId("memory-quick-add")).toBeInTheDocument();
   });
 
-  test("窄屏（<sm）顶栏仅留精简操作，自动学习状态与帮助合入 ⋯ 菜单且不再渲染移动端切换条", async () => {
+  test("窄屏（<sm）顶栏外露「怎么用」问号按钮与主操作，仅将自动学习状态合入 ⋯ 菜单且不再渲染移动端切换条", async () => {
     const onOpenHelp = vi.fn();
     renderView({ onOpenHelp });
     expect(await screen.findByText("深色模式偏好")).toBeInTheDocument();
@@ -330,25 +330,24 @@ describe("MemoryWorkspaceView", () => {
     expect(autoPill.className).toContain("hidden");
     expect(autoPill.className).toContain("sm:inline-flex");
 
+    // 顶栏「怎么用」问号按钮在移动端（<sm）直接外露，与其余工作区一致
     const topHelpBtn = screen.getByRole("button", { name: "怎么用" });
-    expect(topHelpBtn.className).toContain("hidden");
-    expect(topHelpBtn.className).toContain("sm:inline-flex");
+    expect(topHelpBtn.className).not.toContain("hidden");
+    expect(topHelpBtn.className).toContain("[@media(hover:none)]:size-11");
+    fireEvent.click(topHelpBtn);
+    expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.memory.id);
 
     // 顶栏主按钮与 ⋯ 触发器在 <sm 保持可见
     expect(screen.getByTestId("memory-quick-add").className).not.toContain("hidden");
     expect(screen.getByTestId("memory-more-trigger").className).not.toContain("hidden");
 
-    // ⋯ 菜单包含自动学习状态指示与移动端「怎么用」入口
+    // ⋯ 菜单保留自动学习状态指示，不再重复收纳「怎么用」
     await waitFor(() => expect(autoPill).toHaveTextContent("自动学习已开启"));
     openDropdown(screen.getByTestId("memory-more-trigger"));
     const statusBadge = await screen.findByTestId("memory-more-automation-status");
     expect(statusBadge.className).toContain("sm:hidden");
     expect(statusBadge).toHaveTextContent("已开启");
-
-    const mobileHelpItem = screen.getByTestId("memory-more-help-item");
-    expect(mobileHelpItem.className).toContain("sm:hidden");
-    fireEvent.click(mobileHelpItem);
-    expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.memory.id);
+    expect(screen.queryByTestId("memory-more-help-item")).not.toBeInTheDocument();
   });
 
   test("记住新内容抽屉具备 z-[var(--z-modal)] 层级，且自动学习关闭态下弹窗顶部依然直观呈现开关卡片", async () => {

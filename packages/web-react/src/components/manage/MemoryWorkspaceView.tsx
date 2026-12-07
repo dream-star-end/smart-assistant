@@ -15,7 +15,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
   IconButton,
@@ -117,7 +116,7 @@ export function MemoryWorkspaceView(props: MemoryWorkspaceViewProps) {
                 shape="square"
                 aria-label="怎么用"
                 onClick={() => props.onOpenHelp?.(PRODUCT_CAPABILITIES.memory.id)}
-                className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg"
+                className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg [@media(hover:none)]:size-11"
               >
                 <CircleHelp size={16} strokeWidth={1.65} aria-hidden="true" />
               </IconButton>
@@ -250,19 +249,6 @@ function AuthenticatedMemoryWorkspace({
               <span>{autoDreamRunning === true ? "已开启" : "已关闭"}</span>
             </span>
           </DropdownMenuItem>
-          {onOpenHelp && (
-            <>
-              <DropdownMenuSeparator className="sm:hidden" />
-              <DropdownMenuItem
-                data-testid="memory-more-help-item"
-                onSelect={() => onOpenHelp(PRODUCT_CAPABILITIES.memory.id)}
-                className="sm:hidden"
-              >
-                <CircleHelp size={14} strokeWidth={1.75} aria-hidden="true" />
-                <span>怎么用</span>
-              </DropdownMenuItem>
-            </>
-          )}
         </DropdownMenuContent>
       </DropdownMenu>
 
@@ -285,7 +271,7 @@ function AuthenticatedMemoryWorkspace({
             shape="square"
             aria-label="怎么用"
             onClick={() => onOpenHelp(PRODUCT_CAPABILITIES.memory.id)}
-            className="hidden size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg sm:inline-flex [@media(hover:none)]:size-11"
+            className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg [@media(hover:none)]:size-11"
           >
             <CircleHelp size={16} strokeWidth={1.65} aria-hidden="true" />
           </IconButton>

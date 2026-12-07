@@ -14,6 +14,7 @@ import {
   Upload,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { useHorizontalScrollFade } from "../../hooks/useHorizontalScrollFade";
 import type { MarketplaceKind, MarketplaceMyPublish } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Alert, Button, EmptyState, Spinner, formatDate } from "../ui";
@@ -618,6 +619,10 @@ export function MyPublishesSection({
     [effectiveFilter, groups],
   );
 
+  const statusFilterFade = useHorizontalScrollFade<HTMLFieldSetElement>(
+    statusFilterPills.map((p) => `${p.id}:${p.count}`).join("|"),
+  );
+
   // 单行概览模式（用于「我的专家 → 全部」顶部收口）
   if (summaryOnly) {
     return (
@@ -769,9 +774,13 @@ export function MyPublishesSection({
       {/* 多状态时按需提供轻量化状态筛选胶囊 */}
       {!compact && statusFilterPills.length > 0 && (
         <fieldset
+          ref={statusFilterFade.ref}
           aria-label="按发布状态筛选"
           data-testid={`my-publishes-status-filters-${kind}`}
-          className="no-scrollbar m-0 flex items-center gap-1.5 overflow-x-auto border-0 p-0 pb-0.5"
+          data-scroll-fade={statusFilterFade.edge}
+          onScroll={statusFilterFade.syncEdge}
+          style={statusFilterFade.maskStyle}
+          className="no-scrollbar m-0 flex items-center gap-1.5 overflow-x-auto overscroll-x-contain border-0 p-0 pb-0.5"
         >
           {statusFilterPills.map((pill) => {
             const active = effectiveFilter === pill.id;

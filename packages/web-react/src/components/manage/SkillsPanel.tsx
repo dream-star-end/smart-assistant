@@ -1,5 +1,6 @@
 import { Archive, Lock, MessageSquarePlus, Plus, SearchX, Sparkles, Store, Upload } from "lucide-react";
 import { type ChangeEvent, type FormEvent, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useHorizontalScrollFade } from "../../hooks/useHorizontalScrollFade";
 import { api, apiErrorMessage } from "../../lib/api";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
 import {
@@ -285,6 +286,9 @@ export function SkillsPanel({
   const total = skills?.length ?? 0;
   const isFiltered = Boolean(q) || effectiveFilterId !== "all" || sourceFilter === "mine";
   const countLabel = isFiltered ? `${visible.length} / ${total}` : null;
+  const categoryFade = useHorizontalScrollFade<HTMLDivElement>(
+    categoryPills.map((p) => `${p.id}:${p.label}`).join("|"),
+  );
 
   const archive = useCallback(
     async (sk: SkillSummary) => {
@@ -446,7 +450,11 @@ export function SkillsPanel({
           {isWorkspace ? (
             <div className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
               <div
-                className="no-scrollbar flex min-w-0 max-w-full flex-nowrap items-center gap-1 overflow-x-auto sm:flex-wrap sm:overflow-visible"
+                ref={categoryFade.ref}
+                data-scroll-fade={categoryFade.edge}
+                onScroll={categoryFade.syncEdge}
+                style={categoryFade.maskStyle}
+                className="no-scrollbar flex min-w-0 max-w-full flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain sm:flex-wrap sm:overflow-visible"
                 role="group"
                 aria-label="技能分类筛选"
               >

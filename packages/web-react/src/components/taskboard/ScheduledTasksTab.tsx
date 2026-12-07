@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useHorizontalScrollFade } from "../../hooks/useHorizontalScrollFade";
 import { api, apiErrorMessage } from "../../lib/api";
 import { cronHuman } from "../../lib/cron";
 import type { AuthSession, CronJob } from "../../lib/types";
@@ -472,6 +473,9 @@ export function ScheduledTasksTab({
     { value: "paused", label: "已暂停", count: counts.paused },
     { value: "done", label: "已完成", count: counts.done },
   ];
+  const filterFade = useHorizontalScrollFade<HTMLDivElement>(
+    filterPills.map((p) => `${p.value}:${p.count}`).join("|"),
+  );
 
   return (
     <div
@@ -483,9 +487,13 @@ export function ScheduledTasksTab({
         {/* 顶部状态筛选胶囊 + 紧凑搜索 */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div
+            ref={filterFade.ref}
             role="tablist"
             aria-label="定时任务状态筛选"
-            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto"
+            data-scroll-fade={filterFade.edge}
+            onScroll={filterFade.syncEdge}
+            style={filterFade.maskStyle}
+            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto overscroll-x-contain"
           >
             {filterPills.map((pill) => {
               const selected = filter === pill.value;

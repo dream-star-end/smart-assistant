@@ -1,5 +1,6 @@
 import { Search, X } from "lucide-react";
-import type { ReactNode, Ref } from "react";
+import { type ReactNode, type Ref, useEffect, useRef } from "react";
+import { useHorizontalScrollFade } from "../../hooks/useHorizontalScrollFade";
 import { cn } from "../../lib/utils";
 
 export interface WorkspaceSearchBoxProps {
@@ -145,20 +146,62 @@ export function WorkspaceCategoryPills<T extends string = string>({
   testId,
   className,
 }: WorkspaceCategoryPillsProps<T>) {
+  const itemsKey = items.map((pill) => `${pill.id}:${pill.label}:${pill.count ?? ""}`).join("|");
+  const activeIndex = items.findIndex((pill) => pill.id === value);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const { ref: scrollRef, edge, syncEdge, maskStyle } =
+    useHorizontalScrollFade<HTMLFieldSetElement>(itemsKey);
+
+  // 选中项位于渐隐遮罩或视口外时，仅滚动横向条将其平滑带入清晰视区（避免带动整页纵向跳动）。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: itemsKey triggers re-alignment when pills change
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container || container.scrollWidth - container.clientWidth <= 1) return;
+    const activeBtn = activeIndex >= 0 ? itemRefs.current[activeIndex] : null;
+    if (!activeBtn) return;
+    const fadePad = 32;
+    const btnLeft = activeBtn.offsetLeft;
+    const btnRight = btnLeft + activeBtn.offsetWidth;
+    const viewLeft = container.scrollLeft;
+    const viewRight = viewLeft + container.clientWidth;
+    const hiddenOnLeft = viewLeft > 1 && btnLeft < viewLeft + fadePad;
+    const hiddenOnRight =
+      viewRight < container.scrollWidth - 1 && btnRight > viewRight - fadePad;
+    if (!hiddenOnLeft && !hiddenOnRight) return;
+    const maxScroll = container.scrollWidth - container.clientWidth;
+    const targetLeft = Math.max(
+      0,
+      Math.min(maxScroll, btnLeft - (container.clientWidth - activeBtn.offsetWidth) / 2),
+    );
+    if (Math.abs(targetLeft - viewLeft) <= 1) return;
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    if (typeof container.scrollTo === "function") {
+      container.scrollTo({ left: targetLeft, behavior: reduced ? "auto" : "smooth" });
+    } else {
+      container.scrollLeft = targetLeft;
+    }
+  }, [activeIndex, itemsKey, scrollRef]);
+
   const fieldsetClass =
     variant === "expert"
-      ? "expert-category-pills m-0 min-w-0 border-0 p-0"
+      ? "expert-category-pills relative m-0 min-w-0 overscroll-x-contain border-0 p-0"
       : variant === "plugin"
-        ? "no-scrollbar -mx-1 m-0 flex items-center gap-1.5 overflow-x-auto border-0 p-0 px-1"
-        : "no-scrollbar m-0 flex min-w-0 items-center gap-1.5 overflow-x-auto border-0 p-0 pb-0.5";
+        ? "no-scrollbar relative -mx-1 m-0 flex items-center gap-1.5 overflow-x-auto overscroll-x-contain border-0 p-0 px-1"
+        : "no-scrollbar relative m-0 flex min-w-0 items-center gap-1.5 overflow-x-auto overscroll-x-contain border-0 p-0 pb-0.5";
 
   return (
     <fieldset
+      ref={scrollRef}
       aria-label={ariaLabel}
       data-testid={testId}
+      data-scroll-fade={edge}
+      onScroll={syncEdge}
+      style={maskStyle}
       className={cn(fieldsetClass, className)}
     >
-      {items.map((pill) => {
+      {items.map((pill, idx) => {
         const active = value === pill.id;
         const buttonClass =
           variant === "expert"
@@ -175,6 +218,9 @@ export function WorkspaceCategoryPills<T extends string = string>({
         return (
           <button
             key={pill.id}
+            ref={(el) => {
+              itemRefs.current[idx] = el;
+            }}
             type="button"
             data-active={variant === "skill" && active ? "true" : undefined}
             data-testid={pill.testId}

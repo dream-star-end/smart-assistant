@@ -1,5 +1,6 @@
 import { ChevronRight, Plus, SearchX } from "lucide-react";
 import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useHorizontalScrollFade } from "../../hooks/useHorizontalScrollFade";
 import type { Ticket } from "../../lib/taskboard";
 import { cn } from "../../lib/utils";
 import { Badge, Button, EmptyState, StatusDot, StatusPill } from "../ui";
@@ -298,6 +299,10 @@ export function BoardColumns({
     };
   }, [isEmptySearch]);
 
+  const mobileStageNavFade = useHorizontalScrollFade<HTMLElement>(
+    FOUR_COLUMNS.map((c) => `${c.id}:${grouped.columns[c.id].length}`).join("|"),
+  );
+
   if (isEmptySearch) {
     return (
       <div className="flex flex-1 items-center justify-center px-4 py-10">
@@ -340,9 +345,13 @@ export function BoardColumns({
     <div className="relative flex min-h-0 flex-1 flex-col" data-testid="board-columns-shell">
       {/* 移动端与平板顶部 4 列快捷切换胶囊 */}
       <nav
+        ref={mobileStageNavFade.ref}
         aria-label="任务状态列导航"
         data-testid="board-mobile-stage-nav"
-        className="no-scrollbar flex shrink-0 gap-1.5 overflow-x-auto px-4 pb-2.5 lg:hidden"
+        data-scroll-fade={mobileStageNavFade.edge}
+        onScroll={mobileStageNavFade.syncEdge}
+        style={mobileStageNavFade.maskStyle}
+        className="no-scrollbar flex shrink-0 gap-1.5 overflow-x-auto overscroll-x-contain px-4 pb-2.5 lg:hidden"
       >
         {FOUR_COLUMNS.map((col) => {
           const count = grouped.columns[col.id].length;
