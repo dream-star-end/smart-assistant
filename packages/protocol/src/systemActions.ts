@@ -5,6 +5,8 @@ export const SYSTEM_ACTION_STATES = [
 ] as const
 export type SystemActionState = (typeof SYSTEM_ACTION_STATES)[number]
 export type SystemActionExecutor = 'master' | 'control' | 'browser'
+export const SYSTEM_ACTION_RISK_TIERS = ['low', 'medium', 'high'] as const
+export type SystemActionRiskTier = (typeof SYSTEM_ACTION_RISK_TIERS)[number]
 export interface SystemActionField { label: string; value: string }
 export interface SystemActionPrice {
   kind: 'none' | 'fixed' | 'usage'
@@ -24,6 +26,7 @@ export interface SystemActionPreview {
   consequences: string[]
   price: SystemActionPrice
   destructive: boolean
+  riskTier?: SystemActionRiskTier
 }
 export interface SystemActionResult {
   summary: string

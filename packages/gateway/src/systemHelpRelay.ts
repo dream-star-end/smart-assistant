@@ -13,6 +13,7 @@ export const systemHelpCommand = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('catalog'), after: z.string().max(100).optional(), limit: z.number().int().min(1).max(50).optional() }).strict(),
   z.object({ kind: z.literal('read'), operationId, args: z.unknown().optional() }).strict(),
   z.object({ kind: z.literal('prepare'), operationId, args: z.unknown().optional(), idempotencyKey: z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/) }).strict(),
+  z.object({ kind: z.literal('apply'), operationId, args: z.unknown().optional(), idempotencyKey: z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/) }).strict(),
   z.object({ kind: z.literal('result'), proposalId: z.string().uuid() }).strict(),
 ])
 const requestSchema = z.object({ nonce: z.string().uuid(), context: opaque, command: systemHelpCommand }).strict()

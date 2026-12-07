@@ -17,6 +17,7 @@ async function fixture(t: import('node:test').TestContext) {
     const body = raw as Record<string, unknown>; calls.push(body)
     if (body.kind === 'refresh') return { token: 'synthetic-short-context', expiresAt: Date.now() + 60000 }
     if (body.kind === 'prepare') return { id: proposalId, state: 'prepared', executor: 'master', operationId: body.operationId }
+    if (body.kind === 'apply') return { id: proposalId, state: 'succeeded', executor: 'master', operationId: body.operationId, result: { summary: '已直接生效', completion: 'done' } }
     if (body.kind === 'result') return { id: proposalId, state: 'prepared', result: null }
     if (body.kind === 'catalog') return { items: [{ id: 'fixture.read', effect: 'read' }], next: null }
     return { prefs: { intelligent_ui: true } }
@@ -60,10 +61,15 @@ test('actual Python CLI loads skills offline and sends only scoped reads or froz
   assert.deepEqual(JSON.parse(prepared.stdout).reference, { type: 'system_action', proposalId: f.proposalId })
   assert.equal(JSON.parse(prepared.stdout).proposal.state, 'prepared')
   assert.equal(f.calls.find(x => x.kind === 'prepare')?.idempotencyKey, 'synthetic-original-request')
+  const applied = await f.run(['apply', 'fixture.low', '--args', '{"theme":"dark"}', '--request-id', 'synthetic-low-req'])
+  assert.equal(applied.status, 0)
+  assert.deepEqual(JSON.parse(applied.stdout).reference, { type: 'system_action', proposalId: f.proposalId })
+  assert.equal(JSON.parse(applied.stdout).action.state, 'succeeded')
+  assert.equal(f.calls.find(x => x.kind === 'apply')?.idempotencyKey, 'synthetic-low-req')
   const result = await f.run(['result', f.proposalId]); assert.equal(result.status, 0); assert.equal(JSON.parse(result.stdout).state, 'prepared')
   assert.equal((await f.run(['execute', f.proposalId])).status, 2)
   assert.equal((await f.run(['confirm', f.proposalId])).status, 2)
-  for (const output of [catalog, read, prepared, result]) {
+  for (const output of [catalog, read, prepared, applied, result]) {
     assert.equal(output.stdout.includes('synthetic-bootstrap-context'), false)
     assert.equal(output.stdout.includes('synthetic-short-context'), false)
     assert.equal(output.stderr, '')

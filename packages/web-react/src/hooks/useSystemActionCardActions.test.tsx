@@ -274,3 +274,152 @@ it('a warmed client checks a synchronous identity revocation after the lazy-clie
   await expect(pending).rejects.toThrow()
   expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/confirm'))).toBe(false)
 })
+
+it.each([
+  "sessions.archive.update",
+  "sessions.project.move",
+  "sessions.model.update",
+  "sessions.delete",
+])("synchronizes sessions once for succeeded %s receipt and guards identity boundary", async (operationId) => {
+  const { input } = setup();
+  const refreshSessions = vi.fn();
+  const receipt = {
+    ...succeeded(),
+    operationId,
+    result: { summary: "ok", completion: "done", effectReference: "session:sess-9" },
+  };
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => reply(receipt)));
+  const { result } = renderHook(() => useSystemActionCardActions({ ...input, refreshSessions }));
+  await act(async () => {
+    await result.current.systemActions!.getDetail(id);
+  });
+  await waitFor(() => expect(result.current.sessionsRevision).toBe(1));
+  expect(refreshSessions).toHaveBeenCalledExactlyOnceWith({ operationId, sessionId: "sess-9" });
+  await act(async () => {
+    await result.current.systemActions!.getDetail(id);
+  });
+  expect(refreshSessions).toHaveBeenCalledTimes(1);
+});
+
+it("a delayed sessions refresh cannot bump revision after an identity boundary", async () => {
+  const { auth, input } = setup();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const refreshSessions = vi.fn(() => pending);
+  const receipt = {
+    ...succeeded(),
+    operationId: "sessions.project.move",
+    result: { summary: "moved", completion: "done", effectReference: "session:sess-9" },
+  };
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => reply(receipt)));
+  const { result } = renderHook(() => useSystemActionCardActions({ ...input, refreshSessions }));
+  await act(async () => {
+    await result.current.systemActions!.getDetail(id);
+  });
+  await waitFor(() => expect(refreshSessions).toHaveBeenCalledOnce());
+  await act(async () => {
+    auth.beginIdentity();
+    release();
+    await pending;
+  });
+  expect(result.current.sessionsRevision).toBe(0);
+  expect(input.onSyncError).not.toHaveBeenCalled();
+});
+
+it("projects.delete refreshes both projects and sessions, while projects.create refreshes projects only", async () => {
+  const { input } = setup();
+  const refreshProjects = vi.fn();
+  const refreshSessions = vi.fn();
+  const createId = "11111111-1111-4111-8111-111111111111";
+  const deleteId = "22222222-2222-4222-8222-222222222222";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (url) => {
+      if (String(url).includes(createId)) {
+        return reply({
+          ...succeeded(),
+          id: createId,
+          operationId: "projects.create",
+          result: { summary: "created", completion: "done", effectReference: "project:p-1" },
+        });
+      }
+      return reply({
+        ...succeeded(),
+        id: deleteId,
+        operationId: "projects.delete",
+        result: { summary: "deleted", completion: "done", effectReference: "project:p-1" },
+      });
+    }),
+  );
+  const { result } = renderHook(() =>
+    useSystemActionCardActions({ ...input, refreshProjects, refreshSessions }),
+  );
+  await act(async () => {
+    await result.current.systemActions!.getDetail(createId);
+  });
+  await waitFor(() => expect(result.current.projectsRevision).toBe(1));
+  expect(result.current.sessionsRevision).toBe(0);
+  expect(refreshProjects).toHaveBeenCalledWith({
+    operationId: "projects.create",
+    projectId: "p-1",
+  });
+  expect(refreshSessions).not.toHaveBeenCalled();
+
+  await act(async () => {
+    await result.current.systemActions!.getDetail(deleteId);
+  });
+  await waitFor(() => expect(result.current.projectsRevision).toBe(2));
+  await waitFor(() => expect(result.current.sessionsRevision).toBe(1));
+  expect(refreshSessions).toHaveBeenCalledWith({
+    operationId: "projects.delete",
+    projectId: "p-1",
+  });
+});
+
+it("plugins.toggle refreshes preferences and notifies plugins; mcp.remote.update notifies plugins only", async () => {
+  const { input } = setup();
+  const notifyPluginsChanged = vi.fn();
+  vi.spyOn(intelligentUi, "applyIntelligentUiSnapshot").mockImplementation(() => {});
+  const toggleId = "33333333-3333-4333-8333-333333333333";
+  const mcpId = "44444444-4444-4444-8444-444444444444";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (url) => {
+      const path = String(url);
+      if (path === "/api/me/preferences") return reply({ prefs: { disabled_plugins: ["p1"] } });
+      if (path.includes(toggleId)) {
+        return reply({
+          ...succeeded(),
+          id: toggleId,
+          operationId: "plugins.toggle",
+          result: { summary: "toggled", completion: "done", effectReference: "plugin:p1" },
+        });
+      }
+      return reply({
+        ...succeeded(),
+        id: mcpId,
+        operationId: "mcp.remote.update",
+        result: { summary: "updated", completion: "done", effectReference: "remote-mcp:srv-1" },
+      });
+    }),
+  );
+  const { result } = renderHook(() =>
+    useSystemActionCardActions({ ...input, notifyPluginsChanged }),
+  );
+  await act(async () => {
+    await result.current.systemActions!.getDetail(toggleId);
+  });
+  await waitFor(() => expect(result.current.pluginsRevision).toBe(1));
+  expect(result.current.preferencesRevision).toBe(1);
+  expect(input.applyPreferences).toHaveBeenCalledTimes(1);
+  expect(notifyPluginsChanged).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    await result.current.systemActions!.getDetail(mcpId);
+  });
+  await waitFor(() => expect(result.current.pluginsRevision).toBe(2));
+  expect(result.current.preferencesRevision).toBe(1);
+  expect(notifyPluginsChanged).toHaveBeenCalledTimes(2);
+});

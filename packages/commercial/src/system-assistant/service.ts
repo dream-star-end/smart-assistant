@@ -31,6 +31,27 @@ export class SystemActionsService {
       idempotencyKey, requestHash, args: prepared.args, resourceKey: prepared.resourceKey, preview: prepared.preview,
       expectedVersion: prepared.expectedVersion, quoteHash: prepared.quoteHash })
   }
+  /** Direct execution for server-evaluated low-risk operations only. Medium/high fail closed with CONFIRMATION_REQUIRED. */
+  async applyDirect(actor: SystemActor, operationId: string, raw: unknown, idempotencyKey: string): Promise<SystemActionSummary> {
+    const { riskTier } = await this.registry.authorizePreparation(actor, operationId, raw)
+    if (riskTier !== 'low') throw new SystemOperationRejected('CONFIRMATION_REQUIRED')
+    const requestHash = systemActionRequestHash({ sessionId: actor.sessionId, agentId: actor.agentId, operationId, args: raw })
+    const replay = this.ledger.replayPrepared(actor.userId, idempotencyKey, requestHash)
+    if (replay) return replay
+    if (!this.accepting) throw new SystemOperationRejected('UNAVAILABLE')
+    const { operation, prepared, riskTier: effectiveTier } = await this.registry.prepare(actor, operationId, raw)
+    if (effectiveTier !== 'low' || prepared.preview.destructive || operation.executor !== 'master') {
+      throw new SystemOperationRejected('CONFIRMATION_REQUIRED')
+    }
+    const claim = this.ledger.beginDirect({ userId: actor.userId, sessionId: actor.sessionId, agentId: actor.agentId,
+      operationId, operationTitle: operation.title, operationVersion: operation.version, executor: operation.executor,
+      idempotencyKey, requestHash, args: prepared.args, resourceKey: prepared.resourceKey, preview: prepared.preview,
+      expectedVersion: prepared.expectedVersion, quoteHash: prepared.quoteHash }, this.executorId)
+    if ('replayed' in claim) return claim.replayed
+    const work = this.executeClaimForActor(actor, claim)
+    this.inFlight.add(work)
+    try { return await work } finally { this.inFlight.delete(work) }
+  }
   detail(userId: string, id: string): SystemActionDetail { return this.ledger.detail(userId, id) }
   result(userId: string, id: string): SystemActionSummary { return this.ledger.get(userId, id) }
   /** First-party owner gesture only. A missing receipt never permits another business execution. */
@@ -68,12 +89,11 @@ export class SystemActionsService {
     // A grant is approval only. The future browser-claim endpoint must recheck registry/ACL
     // and frozen version before releasing arguments; it cannot execute from this grant alone.
     if ('browserGrant' in claim) return claim
-    const work = this.executeClaim(principal, claim)
+    const work = this.executeClaimForActor({ userId: principal.id, role: principal.role, sessionId: claim.sessionId, agentId: claim.agentId }, claim)
     this.inFlight.add(work)
     try { return await work } finally { this.inFlight.delete(work) }
   }
-  private async executeClaim(principal: BrowserConfirmationPrincipal, claim: import('@openclaude/storage').SystemActionExecution): Promise<SystemActionSummary> {
-    const actor: SystemActor = { userId: principal.id, role: principal.role, sessionId: claim.sessionId, agentId: claim.agentId }
+  private async executeClaimForActor(actor: SystemActor, claim: import('@openclaude/storage').SystemActionExecution): Promise<SystemActionSummary> {
     try {
       const result = await this.registry.execute(actor, claim)
       return this.ledger.finish(claim, 'succeeded', result)

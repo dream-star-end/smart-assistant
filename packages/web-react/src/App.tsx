@@ -139,7 +139,7 @@ import { useWorkbenchBridge } from "./hooks/useWorkbenchBridge";
 import { DEFAULT_AGENT, type Agent } from "./lib/agents";
 import type { ExpertTeamPreset } from "./lib/expertCatalog";
 import type { SummonExpertPayload } from "./components/manage/ExpertsWorkspaceView";
-import { apiErrorMessage } from "./lib/api";
+import { api, apiErrorMessage } from "./lib/api";
 import type { RepoBindErrorWire, RepoStatusWire } from "./lib/chat/frames";
 import { imageByteCache } from "./lib/chat/imageBytes";
 import type { ChatMessage } from "./lib/chat/model";
@@ -863,11 +863,95 @@ export function App() {
     (target: BlogOpenTarget) => overlays.openBlogTarget(target, navActions.openTutorial),
     [overlays.openBlogTarget, navActions.openTutorial],
   );
+  const syncSessionsAfterSystemAction = useCallback(
+    async (event: { operationId: string; sessionId?: string; projectId?: string }) => {
+      if (demo) return;
+      if (event.operationId === "sessions.delete" && event.sessionId) {
+        const deletedId = event.sessionId;
+        localStore.current.delete(deletedId);
+        clearTeamModeForSession(deletedId);
+        clearSessionEffort(deletedId);
+        clearContextTierForSession(deletedId);
+        writeSessionServiceTier(deletedId, null);
+        clearSessionSwarmMode(deletedId);
+        setSessions((cur) => cur.filter((s) => s.id !== deletedId));
+        if (pane.activeIdRef.current === deletedId) {
+          setActiveId(undefined);
+          setMessages([]);
+          setChatError(null);
+          setActiveExpertTeam(null);
+        }
+        return;
+      }
+      const capturedAuth = authRef.current;
+      const capturedEpoch = capturedAuth.snapshot().epoch;
+      const capturedUserId = user?.id;
+      if (!capturedUserId) return;
+      const page = await api.listSessionsPage(capturedAuth, {
+        includeArchived: event.operationId === "sessions.archive.update",
+      });
+      if (authRef.current !== capturedAuth || capturedAuth.snapshot().epoch !== capturedEpoch) {
+        return;
+      }
+      const byId = new Map(page.sessions.map((m) => [m.id, m]));
+      setSessions((cur) => {
+        const seen = new Set<string>();
+        const next = cur.map((s) => {
+          const m = byId.get(s.id);
+          if (!m) return s;
+          seen.add(s.id);
+          return {
+            ...s,
+            title: m.title || s.title,
+            pinned: m.pinned === true,
+            archived: m.archived === true,
+            projectId: m.projectId ?? null,
+            updatedAt: new Date(m.updatedAt ?? m.lastAt ?? Date.now()).toISOString(),
+            ...(m.modelId ? { modelId: m.modelId } : {}),
+            ...(m.agentId ? { agentId: m.agentId } : {}),
+            ...(m.lastMessagePreview ? { lastMessagePreview: m.lastMessagePreview } : {}),
+          };
+        });
+        for (const m of page.sessions) {
+          if (seen.has(m.id)) continue;
+          next.push({
+            id: m.id,
+            title: m.title || "新对话",
+            ownerUserId: capturedUserId,
+            createdAt: m.createdAt,
+            updatedAt: new Date(m.updatedAt ?? m.lastAt ?? Date.now()).toISOString(),
+            messageCount: m.messageCount ?? 0,
+            pinned: m.pinned === true,
+            projectId: m.projectId ?? null,
+            runState: m.runState === "running" ? "running" : "idle",
+            lastOutcome: m.lastOutcome ?? null,
+            lastErrorCode: m.lastErrorCode ?? null,
+            archived: m.archived === true,
+            unread: m.unread === true,
+            lastAt: m.lastAt,
+            ...(m.modelId ? { modelId: m.modelId } : {}),
+            ...(m.agentId ? { agentId: m.agentId } : {}),
+            ...(m.lastMessagePreview ? { lastMessagePreview: m.lastMessagePreview } : {}),
+          });
+        }
+        return next.sort((a, b) =>
+          a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0,
+        );
+      });
+    },
+    [demo, authRef, user?.id, setSessions, pane.activeIdRef, setActiveId],
+  );
   const { systemActions, preferencesRevision, inboxRevision } = useSystemActionCardActions({
     authRef, userId: user?.id, identity: resolvedIdentity, demo,
     applyPreferences: navActions.applyConversationPreferences,
     applyInboxUnreadCount: inbox.applyUnreadCountSnapshot,
-    applySessionMetadata: sessionList.applySessionMetadata, setTheme, syncThemeFromServer,
+    applySessionMetadata: sessionList.applySessionMetadata,
+    refreshSessions: syncSessionsAfterSystemAction,
+    refreshProjects: () => chatProjects.reloadProjects(),
+    notifyPluginsChanged: () => {
+      void import("./hooks/useActivePluginsList").then((m) => m.notifyActivePluginsChanged());
+    },
+    setTheme, syncThemeFromServer,
     onSyncError: () => toast("操作已完成，页面显示暂未同步，请手动刷新。"),
   });
   const { contextHealthOpen, setContextHealthOpen, handleCompactSession } = useContextCompactAction({

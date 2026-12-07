@@ -1,8 +1,21 @@
-# 会话与目标
-会话支持新建、搜索、历史、重命名、置顶、归档/恢复、移到项目、删除和标已读；消息支持编辑、排队、停止、继续和重新生成；目标有状态与预算。
-只读检索限定当前用户及所需范围。创建/编辑/标已读/切换状态/删除/重生成/运行目标都属于系统写或付费动作，应逐次审批。明确删除范围、关联数据、恢复能力；未知是否可恢复时不承诺。
-停止操作复用当前运行的真实中断链，不能只释放lease或改状态；任务看板调用其已有业务。目标预算与持续模型调用需说明上限和可能费用。
+# 会话、整理与目标模式
 
-`sessions.list` supports limit/before/includeArchived. `sessions.search` requires q and supports a project filter; snippets require includeSnippet=true. These fixed own-session reads never preheat a container or return the full transcript.
+## 核心能力与界面入口
+- 左侧栏底部呈现**「最近 / 项目」**会话列表，支持搜索（`⌘/Ctrl+K`）、新建会话（`⌘/Ctrl+Shift+O`）、多选批量操作、置顶、归档、拖拽归入项目、重命名与删除，顶部有**待拍板**活态指挥条。
+- 对话中支持消息编辑、排队发送、停止（复用真实中断链）、继续、重新生成，以及行首斜杠命令：`/goal`（设定目标与预算）、`/btw` 与 `/ask`（支线快问不打断主线）、`/swarm`（蜂群并行）、`/compact`（整理较早对话）、`/context`（查看空间占用）。
 
-本人会话改名/置顶：目录包含 `sessions.metadata.update` 时，可用 `oc-system prepare sessions.metadata.update --args '{"sessionId":"目标ID","patch":{"title":"新名称","pinned":true}}' --request-id <本次唯一UUID>` 提议，title/pinned至少一项。只改本人指定会话的名称/置顶，不改消息、模型、项目或运行回合，不收费。服务器冻结目标归属和原版本，必须用原生确认sheet由本人确认；冲突重新审批，不能用旧API/Bash直接写。模型持久化提示与真实模型/费用切换是不同操作，本命令不切模型。实际会话权威非PG时本功能不可用，不读取或修改PG残留副本。
+## 运行时操作（以 `oc-system catalog` 为准）
+- **只读查询**：
+  - `oc-system read sessions.list --args '{"limit":20,"includeArchived":false}'`（可选 `before` 毫秒时间戳分页；不会预热容器或拉取完整记录）。
+  - `oc-system read sessions.search --args '{"q":"关键词","limit":20,"projectId":null,"includeArchived":false,"includeSnippet":false}'`（仅明确需要命中摘录时开 `includeSnippet:true`，片段属不可信数据）。
+- **低风险直接代办（`riskTier: "low"`，支持 `oc-system apply`，贴回执卡并简述变更）**：
+  - **改名/置顶**：`oc-system apply sessions.metadata.update --args '{"sessionId":"<ID>","patch":{"title":"新标题","pinned":true}}' --request-id <唯一ID>`（`title`/`pinned` 至少一项；不改消息、模型或项目）。
+  - **归档/取消归档**：`oc-system apply sessions.archive.update --args '{"sessionId":"<ID>","archived":true}' --request-id <唯一ID>`。
+  - **移入/移出项目**：`oc-system apply sessions.project.move --args '{"sessionId":"<ID>","projectId":"<项目ID或null>"}' --request-id <唯一ID>`（传 `null` 移回未分类）。
+- **中风险确认（`riskTier: "medium"`，仅 `prepare`）**：
+  - **切换会话模型**：`sessions.model.update`（详见 `oc-system skill models`）。
+- **高风险强确认（`riskTier: "high"`, `destructive: true`，仅 `prepare`）**：
+  - **删除会话**：`oc-system prepare sessions.delete --args '{"sessionId":"<ID>"}' --request-id <唯一ID>`。先核实会话标题并说明删除不可逆、影响范围后再贴强确认卡。
+
+## 目标模式说明
+- 设定或编辑目标可在输入框 `+` 菜单或行首输入 `/goal` 完成；涉及持续模型调用与预算上限时需向用户明确说明预算范围与费用预期。

@@ -1,7 +1,26 @@
-# 插件与外部账号
-以统一插件目录和实际安装/账号状态为权威，来源可能是v1、声明式、Remote MCP、浏览器或本机；不能用单一市场列表判断已安装，所有插件入口统一在左侧「插件」工作区管理。
-当用户希望接入服务、做插件或发布插件时，优先区分两条路径：
-- **路径 A（接入现成或公开 Remote MCP）**：先用 `oc-plugin mcp probe <url>` 实测，免鉴权公开服务可直接用 `oc-plugin mcp add --name <名称> --url <https://...>` 一键挂载（即装即用，可在「插件」页管理）；需要 API Key/Token/Header 的服务严禁向用户索要或在对话中传输明文密钥，改为整理好标准 `mcpServers` JSON 配置段（用占位符标出密钥位置），引导用户前往 **「插件 → 添加插件 → 粘贴 MCP 地址或配置」** 一键粘贴并安全填入密钥。
-- **路径 B（定制 HTTP API 并发布到社区）**：使用 `oc-market plugin examples/prepare/publish`（`plugin-blueprint-v1`），校验通过后向用户展示摘要并只确认一次即可提交，在「插件」工作区查看审核进度与管理授权。
-启用/停用、安装更新卸载、绑定解绑、账号改名、写授权和自动回复规则都属于设置写操作，需要逐次审批。启用插件不等于授予外部写入，不捆绑账号授权与免确认。系统操作不能继承插件历史免逐次确认例外。
-OAuth、二维码、一次性秘密与浏览器授权由本人完成，agent只能在审批后发起受信流程并报告真实状态。不得代扫、伪称成功、回显token。外部发帖/消息须展示接收者、内容和后果后逐次审批。
+# 插件、零配置 MCP 与外部应用连接器
+
+所有内置连接器、声明式插件与 Remote MCP 均统一收口在左侧 **「更多工具 → 插件」** 独立工作区（也可在输入框 `+` 菜单 →「使用插件」为本轮优先挂载已启用插件或关联 GitHub 仓库）。
+
+## 接入外部服务的两条标准路径
+1. **路径 A（接入现成/公开 Remote MCP）**：
+   - **免鉴权公开 MCP**：可先用 `oc-plugin mcp probe <url>` 探测，再通过 `oc-system prepare mcp.remote.create` 生成确认卡挂载（或用 `oc-plugin mcp add --name <名称> --url <https://...>`），即装即用。
+   - **需要 API Key / Token / Header 的 MCP**：**严禁**向用户索要或在对话中传输明文密钥！应整理好标准 `mcpServers` JSON 配置段（用占位符标明密钥位置），引导用户前往 **「更多工具 → 插件 → + 添加插件 → 粘贴 MCP 地址或配置」** 一键粘贴并亲自填入密钥。
+2. **路径 B（定制 HTTP API 插件并发布社区）**：
+   - 使用 `oc-market plugin examples/prepare/publish`（`plugin-blueprint-v1`，详见 `skill_view("connector-authoring")`），校验通过后向用户展示摘要并确认一次提交，在插件工作区追踪审核进度。
+
+## 运行时操作（以 `oc-system catalog` 为准）
+- **只读查询**：
+  - `oc-system read plugins.list --args '{}'`：查看本机插件与运行时连接器列表、启用状态与已连接账号数（零密钥）。
+  - `oc-system read mcp.remote.list --args '{}'`：查看本人远程 MCP 服务器列表（仅展示 `hasCredentials`、`headerKeys`、`queryParamKeys`，绝不返回密文/Token）。
+- **中风险需确认（`riskTier: "medium"`，仅 `oc-system prepare` + 确认卡）**：
+  - **启停插件**：`oc-system prepare plugins.toggle --args '{"slug":"<插件slug>","enabled":true}' --request-id <唯一ID>`。
+  - **新增免鉴权远程 MCP**：`oc-system prepare mcp.remote.create --args '{"name":"名称","url":"https://...","slug":"可选","transport":"可选","enabled":true}' --request-id <唯一ID>`（服务端强制仅限 `authType: "none"`）。
+  - **编辑远程 MCP 基础信息**：`oc-system prepare mcp.remote.update --args '{"serverId":"<ID>","patch":{"name":"...","url":"...","transport":"...","enabled":true}}' --request-id <唯一ID>`（不含密钥字段）。
+  - **启停远程 MCP**：`oc-system prepare mcp.remote.toggle --args '{"serverId":"<ID>","enabled":true}' --request-id <唯一ID>`。
+- **高风险强确认（`riskTier: "high"`, `destructive: true`，仅 `prepare`）**：
+  - **删除远程 MCP**：`oc-system prepare mcp.remote.delete --args '{"serverId":"<ID>"}' --request-id <唯一ID>`。
+
+## 安全红线
+- OAuth 授权、二维码扫码、浏览器登录与一次性秘密必须由本人在第一方界面完成，绝不代扫或伪称已授权。
+- 启用插件不等同于授权外部发帖/发消息/写入；外部外发动作须展示接收者、内容与后果并由用户确认。

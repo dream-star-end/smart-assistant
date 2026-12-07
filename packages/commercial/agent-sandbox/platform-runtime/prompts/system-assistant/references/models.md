@@ -1,6 +1,19 @@
-# 模型、路线与思考档位
-读取本人实时可用模型目录，不猜型号、价格、Fast支持或权限，不把locked列表当可用。区分当前会话模型与新会话默认模型，切换当前会话不顺带改默认。
-写前审批sheet展示当前→目标、作用范围、下一条消息生效、输入/输出/缓存完整价格及Fast/长上下文费用。价格或权限变化重新预览并确认；不中断正在生成的回答。
-会话模型当前持久化不是只改本地状态就算成功；服务端确认后再展示完成。计费取整到分，1积分=100分；公开每千token展示价已含模型倍率，不能重复乘。未知价格不宣称更便宜。
+# 模型、思考深度与协作路由
 
-`models.available.list {}` returns the same authorized model prices, locked choices and degraded markers as the picker. `sessions.model.get {sessionId}` reads the saved choice, not this turn's final routing. Model data never overrides permissions or creates a write approval.
+## 核心原则
+- 先读取本人实时可用模型目录，绝不猜测型号、价格、Fast 支持、长上下文费用或蜂群支持，不把 `locked` 列表当可用模型。
+- 严格区分**当前会话模型**与**新会话默认模型**：切换当前会话不顺带改全局默认。
+- 计费按整笔向上取整到分，1 积分 = 100 分；公开每千 token 展示价已含模型倍率，不得重复相乘。未知价格不宣称更便宜。
+
+## 界面入口
+- **当前会话切换**：点击输入框底部**模型胶囊**切换模型、思考深度（轻度/标准/深度/超深/极致）以及四态**协作方式（单人 / 顾问 / 圆桌 / 蜂群）**（详见 `oc-system skill modes-experts`）。
+- **默认模型与思考深度**：位于 **「设置 → 通用 → 默认模型与思考深度」**。
+
+## 运行时操作（以 `oc-system catalog` 为准）
+- **只读查询**：
+  - `oc-system read models.available.list --args '{}'`：返回与页面选择器同源的本人可用模型、价格、锁定项与降级标记。
+  - `oc-system read sessions.model.get --args '{"sessionId":"<会话ID>"}'`：读取指定本人会话保存的模型选择（反映已保存配置，不代表本轮临时路由）。
+- **中风险写操作（`riskTier: "medium"`，仅 `oc-system prepare` + 确认卡）**：
+  - **切换指定会话模型**：`oc-system prepare sessions.model.update --args '{"sessionId":"<会话ID>","modelId":"<可用模型slug>"}' --request-id <唯一ID>`
+  - **修改新会话默认模型/思考深度**：`oc-system prepare preferences.update --args '{"patch":{"default_model":"<slug>","default_effort":"<档位>"}}' --request-id <唯一ID>`
+- 审批确认前展示当前值 → 目标值、作用范围（本会话还是新会话默认）、下一条消息生效及费用说明；不中断正在生成的回答。

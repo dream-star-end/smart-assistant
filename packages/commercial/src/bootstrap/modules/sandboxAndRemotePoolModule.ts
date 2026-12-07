@@ -265,6 +265,9 @@ export function createSandboxAndRemotePoolModule(args: {
             readProject: (uid, id) => readPgChatProject(getPool(), uid, id),
             readRuntimeStatus: makeSystemRuntimeStatusRead(ctx.v3Deps),
           },
+          pluginRuntime: ctx.pluginsRuntime?.pluginFacade,
+          isSelfhost: flavorIdentity.status === "ok" && flavorIdentity.flavor === "selfhost",
+          onSessionsDeleted: (owner, ids) => ctx.sessionsDeletedRef.current(owner, ids),
         });
       }
 

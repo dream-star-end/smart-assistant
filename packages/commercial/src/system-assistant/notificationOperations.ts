@@ -32,7 +32,7 @@ export function notificationOperations(deps: NotificationOperationDeps): SystemO
   const effect = deps.effect ?? withPgActionReceipt
   return [false, true].map<SystemOperation>(all => ({
     id: all ? 'notifications.read-all' : 'notifications.mark-read', title: all ? '将本次未读通知全部标为已读' : '将通知标为已读',
-    version: 1, topic: 'sharing-notices', effect: 'write', executor: 'master', roles: ['user','admin'],
+    version: 1, topic: 'sharing-notices', effect: 'write', executor: 'master', riskTier: 'low', roles: ['user','admin'],
     schema: all ? empty : single, frozenSchema: frozen,
     input: all ? {} : { messageId: 'positive decimal notification ID' }, authorize: deps.authorize,
     prepare: async (actor, raw) => {
