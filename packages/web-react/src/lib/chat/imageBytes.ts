@@ -19,6 +19,7 @@ import {
   type ImageDiskCacheApi,
   captureImageDiskEpoch,
   clearImageDiskCache,
+  deleteFromImageDiskCache,
   getFromImageDiskCache,
   isImageDiskCacheAvailable,
   putToImageDiskCache,
@@ -95,6 +96,32 @@ const BROWSER_RENDERABLE_IMAGE_MIME_RE = /^image\/(png|jpe?g|webp|gif|avif|bmp)$
 export function isBrowserRenderableImageMime(mime: string | null | undefined): boolean {
   const base = (mime ?? '').split(';')[0]?.trim() ?? ''
   return BROWSER_RENDERABLE_IMAGE_MIME_RE.test(base)
+}
+
+/**
+ * 将 `<input type="file">` 拿到的 File/Blob 拷贝为独立内存纯字节 Blob，
+ * 脱离 iOS Safari/WebKit 相册临时文件句柄，防止页面挂后台或重载后 blob URL 解码失败。
+ */
+export async function detachBlobToMemory(blob: Blob, fallbackMime?: string): Promise<Blob | null> {
+  if (blob.size <= 0 || blob.size > IMAGE_BYTE_CACHE_MAX_ENTRY_BYTES) return null
+  const mime = fallbackMime || blob.type || ''
+  try {
+    let ab: ArrayBuffer | null = null
+    if (typeof blob.arrayBuffer === 'function') {
+      ab = await blob.arrayBuffer()
+    } else if (typeof FileReader !== 'undefined') {
+      ab = await new Promise<ArrayBuffer | null>((resolve) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(reader.result instanceof ArrayBuffer ? reader.result : null)
+        reader.onerror = () => resolve(null)
+        reader.readAsArrayBuffer(blob)
+      })
+    }
+    if (!ab || ab.byteLength <= 0) return null
+    return new Blob([ab], { type: mime })
+  } catch {
+    return null
+  }
 }
 
 type Entry = { blob: Blob; size: number; objectUrl: string | null }
@@ -283,6 +310,27 @@ export class ImageByteCache {
   }
 
   /**
+   * 驱逐单个缓存条目并释放其未固定 objectURL；传 `clearPersistent: true` 时同步触发磁盘删除。
+   */
+  delete(key: string | null | undefined, opts?: { clearPersistent?: boolean }): boolean {
+    if (!key) return false
+    const existing = this.map.get(key)
+    if (existing) {
+      this.map.delete(key)
+      this.totalBytes -= existing.size
+      this.releaseEntryUrl(existing.objectUrl)
+    }
+    if (opts?.clearPersistent === true && this.diskCache) {
+      if (this.diskCache === 'lazy-default') {
+        void deleteFromImageDiskCache(key)
+      } else {
+        void this.diskCache.delete(key)
+      }
+    }
+    return Boolean(existing)
+  }
+
+  /**
    * 清空内存缓存、释放未固定 objectURL 并推进内存鉴权代次。
    * 默认保留磁盘持久化缓存(供整页重载 `onBootAuthed` 冷启复用);仅在登出/切号/清空鉴权时传
    * `clearPersistent: true` 同步推进磁盘代次并清空持久化存储。
@@ -462,4 +510,19 @@ export async function getCachedThumbnailWithUrlAsync(
     }
   }
   return null
+}
+
+/**
+ * 同步驱逐内存 LRU 中的坏缓存键并等待 IndexedDB 删除落盘，
+ * 供 `<img>` onError 裂图自愈在回源重拉前彻底清掉坏条目。
+ */
+export async function evictCachedImageKeys(keys: readonly (string | null | undefined)[]): Promise<void> {
+  const unique = [...new Set(keys.filter((k): k is string => Boolean(k)))]
+  if (unique.length === 0) return
+  for (const key of unique) {
+    imageByteCache.delete(key)
+  }
+  if (isImageDiskCacheAvailable()) {
+    await Promise.all(unique.map((key) => deleteFromImageDiskCache(key)))
+  }
 }

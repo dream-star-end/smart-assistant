@@ -138,6 +138,10 @@ export interface ApiKeyMessageAuditRow {
     cacheWriteTokens?: number | null;
   };
   clientUserAgent: string | null;
+  /** OCV5-1117: external protocol (openai_chat | openai_responses | anthropic | gemini). */
+  protocol?: string | null;
+  /** OCV5-1117: time to first token in ms. */
+  ttftMs?: number | null;
 }
 
 /** 从 relay 的 Anthropic 形 usage 对象(snake_case)抽四个计数;缺省 null。 */
@@ -159,13 +163,15 @@ INSERT INTO api_key_message_audit (
   body_sha256, body_bytes, message_count, tool_count, stream,
   last_user_message, last_user_message_truncated,
   status, terminal_code, error_message, duration_ms,
-  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, client_user_agent
+  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, client_user_agent,
+  protocol, ttft_ms
 ) VALUES (
   $1, $2, $3, $4, $5, $6, $7, $8,
   $9, $10, $11, $12, $13,
   $14, $15,
   $16, $17, $18, $19,
-  $20, $21, $22, $23, $24
+  $20, $21, $22, $23, $24,
+  $25, $26
 )`;
 
 export interface AuditQueryRunner {
@@ -205,6 +211,8 @@ export async function recordApiKeyMessageAudit(
     row.usage.cacheReadTokens ?? null,
     row.usage.cacheWriteTokens ?? null,
     row.clientUserAgent,
+    row.protocol ?? null,
+    row.ttftMs === undefined || row.ttftMs === null ? null : Math.max(0, Math.round(row.ttftMs)),
   ]);
 }
 
@@ -236,6 +244,8 @@ export interface ApiKeyMessageAuditEntry {
   cache_read_tokens: string | null;
   cache_write_tokens: string | null;
   client_user_agent: string | null;
+  protocol: string | null;
+  ttft_ms: number | null;
 }
 
 export interface ListApiKeyMessageAuditOptions {
@@ -247,6 +257,8 @@ export interface ListApiKeyMessageAuditOptions {
   limit: number;
   /** 只看失败。 */
   errorsOnly: boolean;
+  /** OCV5-1117: 可选协议过滤 (openai_chat | openai_responses | anthropic | gemini)。 */
+  protocol?: string | null;
 }
 
 export const AUDIT_LIST_MAX_LIMIT = 200;
@@ -273,12 +285,17 @@ export async function listApiKeyMessageAudit(
     where.push(`a.id < $${params.length}`);
   }
   if (opts.errorsOnly) where.push(`a.status = 'error'`);
+  if (opts.protocol !== undefined && opts.protocol !== null && opts.protocol !== "") {
+    params.push(opts.protocol);
+    where.push(`a.protocol = $${params.length}`);
+  }
   params.push(limit + 1);
   const sql = `
 SELECT a.id, a.created_at, a.request_id, a.api_key_id, a.requested_model, a.model, a.effort, a.effort_source,
        a.account_id, a.body_sha256, a.body_bytes, a.message_count, a.tool_count, a.stream,
        a.last_user_message, a.last_user_message_truncated, a.status, a.terminal_code, a.error_message,
-       a.duration_ms, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens, a.client_user_agent
+       a.duration_ms, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens, a.client_user_agent,
+       a.protocol, a.ttft_ms
   FROM api_key_message_audit a
  WHERE ${where.join(" AND ")}
  ORDER BY a.id DESC
@@ -313,6 +330,8 @@ SELECT a.id, a.created_at, a.request_id, a.api_key_id, a.requested_model, a.mode
     cache_read_tokens: str(r.cache_read_tokens),
     cache_write_tokens: str(r.cache_write_tokens),
     client_user_agent: str(r.client_user_agent),
+    protocol: str(r.protocol),
+    ttft_ms: r.ttft_ms === null || r.ttft_ms === undefined ? null : Number(r.ttft_ms),
   }));
   const next_before = rows.length > limit ? entries[entries.length - 1]!.id : null;
   return { entries, next_before };

@@ -57,12 +57,21 @@ export interface ProxyIdentity {
    */
   containerId: bigint | null;
   /**
-   * 0277:API key strategy 专属。容器 strategy 不填(undefined)。
+   * 0277 / OCV5-1117:API key strategy 专属。容器 strategy 不填(undefined)。
    * handler 用 `id` 打戳 usage_records.api_key_id(settle 透传),用
-   * `creditLimit / spentCredits` 做单 key 上限 O(1) 预检(402 API_KEY_LIMIT_EXCEEDED)。
+   * `creditLimit / spentCredits` 做单 key 上限 O(1) 预检(402 API_KEY_LIMIT_EXCEEDED),
+   * 用 `allowedModels / rpmLimit / expiresAt` 做模型白名单、限流与过期校验。
    * spentCredits 是 resolve 时的快照,允许与并发结算有事务粒度的瞬时差。
    */
-  apiKey?: { id: bigint; creditLimit: bigint | null; spentCredits: bigint } | null;
+  apiKey?: {
+    id: bigint;
+    keyPrefix?: string;
+    creditLimit: bigint | null;
+    spentCredits: bigint;
+    expiresAt?: Date | null;
+    allowedModels?: string[] | null;
+    rpmLimit?: number | null;
+  } | null;
 }
 
 /**

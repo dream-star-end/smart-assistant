@@ -46,6 +46,7 @@ import {
 } from './handlers.js'
 import { SELFHEAL_REPAIRS_PREFIX } from './internal/selfhealRepairs.js'
 import { isLiveBrowserStreamTicketPath } from './liveBrowserTicket.js'
+import { redactApiKeyFromUrl } from './proxy/externalGateway/headerSanitizer.js'
 import { resolveRequestTrace } from './requestTrace.js'
 import { requireUserVerifyDb } from './requireUser.js'
 import {
@@ -313,6 +314,9 @@ export const COMMERCIAL_ROUTE_PREFIXES: readonly string[] = [
   '/api/tutorial-blobs',
   '/api/tutorial-embeds',
   '/api/anthropic/',
+  '/api/v1/',
+  '/api/v1beta/',
+  '/api/gemini/',
   '/api/desktop',
   '/api/file/office-preview',
   SELFHEAL_REPAIRS_PREFIX,
@@ -331,6 +335,9 @@ export const COMMERCIAL_PRE_ROUTE_PATHS: readonly {
   { path: '/api/anthropic/v1/messages/count_tokens', kind: 'exact', requiresPrefix: true },
   { path: '/api/anthropic/v1/models', kind: 'exact', requiresPrefix: true },
   { path: '/api/anthropic/v1/usage', kind: 'exact', requiresPrefix: true },
+  { path: '/api/v1/', kind: 'prefix', requiresPrefix: true },
+  { path: '/api/v1beta/', kind: 'prefix', requiresPrefix: true },
+  { path: '/api/gemini/', kind: 'prefix', requiresPrefix: true },
   { path: '/api/file', kind: 'prefix', requiresPrefix: false },
   { path: '/api/media/', kind: 'prefix', requiresPrefix: false },
   { path: '/api/sessions/:id/swarm/command', kind: 'exact', requiresPrefix: false },
@@ -347,7 +354,7 @@ export function sanitizeCommercialLogPath(pathname: string): string {
   if (pathname === '/api/site-invites' || pathname.startsWith('/api/site-invites/')) {
     return '/api/site-invites/:token'
   }
-  return pathname
+  return redactApiKeyFromUrl(pathname)
 }
 
 export function createCommercialHandler(

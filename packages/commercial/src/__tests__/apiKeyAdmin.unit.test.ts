@@ -22,12 +22,14 @@ import {
   handleListMyApiKeys,
   handleCreateMyApiKey,
   handleRevokeMyApiKey,
+  handleListMyDeveloperApiModels,
 } from "../http/apiKeyAdmin.js";
 import type { CommercialHttpDeps, RequestContext } from "../http/handlers.js";
 import { signAccess } from "../auth/jwt.js";
 import { setPoolOverride, resetPool } from "../db/index.js";
 import type { Pool } from "pg";
 import { ApiKeyRepoError } from "../auth/apiKeyRepo.js";
+import type { ModelPricing, PricingCache } from "../billing/pricing.js";
 
 const JWT_SECRET = "test-jwt-secret-not-actually-used-for-anything-real-32b";
 const USER_ID = "7";
@@ -218,10 +220,13 @@ describe("handleListMyApiKeys — GET list", () => {
         key_prefix: "abcd1234",
         created_at: "2026-05-18T00:00:00.000Z",
         last_used_at: "2026-05-18T01:00:00.000Z",
-        // 0277:fake pool 行没这三列 → 缺省 "未禁用 / 不限 / 0"。
+        // 0277 + OCV5-1117:fake pool 行没这些列 → 缺省 "未禁用 / 不限 / 0 / null"。
         disabled_at: null,
         credit_limit: null,
         spent_credits: "0",
+        expires_at: null,
+        allowed_models: null,
+        rpm_limit: null,
       });
       assert.equal(body.keys[1]!.last_used_at, null);
     } finally { await resetPool(); }
@@ -304,7 +309,7 @@ describe("handleCreateMyApiKey — POST create", () => {
       assert.equal(body.id, "999");
       assert.equal(body.label, "laptop");
       assert.match(body.key_prefix, /^[0-9a-z]{8}$/);
-      assert.match(body.plaintext, /^oc-cc\.[0-9a-z]{8}\.[0-9a-f]{48}$/);
+      assert.match(body.plaintext, /^sk-oc\.[0-9a-z]{8}\.[0-9a-f]{48}$/);
       // plaintext 的 prefix 与 key_prefix 必须一致
       const prefixFromToken = body.plaintext.split(".")[1];
       assert.equal(prefixFromToken, body.key_prefix);
@@ -647,5 +652,122 @@ describe("Phase 6 admin-only — 非 admin → 403 ADMIN_ONLY", () => {
       );
       assert.equal((pool as unknown as { queries: unknown[] }).queries.length, 0);
     } finally { await resetPool(); }
+  });
+});
+
+describe("OCV5-1117 — selfhost open access, new key fields, and GET /api/me/api-keys/models", () => {
+  test("isSelfhostV5=true allows normal user JWT to list/create keys with new options", async () => {
+    const futureIso = new Date(Date.now() + 86_400_000).toISOString();
+    setPoolOverride(
+      buildFakePool({
+        listRows: [],
+        createReturning: { id: "1001", created_at: new Date("2026-12-01T00:00:00Z") },
+      }),
+    );
+    try {
+      const selfhostDeps = {
+        ...makeDeps(),
+        isSelfhostV5: true,
+      } as CommercialHttpDeps;
+
+      const listReq = new MockReq({ headers: await makeUserAuthHeader() });
+      const listRes = new MockRes();
+      await handleListMyApiKeys(listReq as any, listRes as any, FAKE_CTX, selfhostDeps);
+      assert.equal(listRes.statusCode, 200);
+
+      const createReq = new MockReq({
+        method: "POST",
+        body: {
+          label: "dev-key",
+          credit_limit: 5000,
+          expires_at: futureIso,
+          allowed_models: ["gemini-4-neon", "gpt-6.2-astra"],
+          rpm_limit: 30,
+        },
+        headers: await makeUserAuthHeader(),
+      });
+      const createRes = new MockRes();
+      await handleCreateMyApiKey(createReq as any, createRes as any, FAKE_CTX, selfhostDeps);
+      assert.equal(createRes.statusCode, 201);
+      const created = createRes.bodyJson() as Record<string, unknown>;
+      assert.match(String(created.plaintext), /^sk-oc\.[0-9a-z]{8}\.[0-9a-f]{48}$/);
+      assert.equal(created.credit_limit, "5000");
+      assert.equal(created.expires_at, futureIso);
+      assert.deepEqual(created.allowed_models, ["gemini-4-neon", "gpt-6.2-astra"]);
+      assert.equal(created.rpm_limit, 30);
+    } finally { await resetPool(); }
+  });
+
+  test("GET /api/me/api-keys/models returns Section 3.3 shape for selfhost user", async () => {
+    const pricingRows = new Map<string, ModelPricing>([
+      [
+        "antigravity-gemini-4-neon",
+        {
+          model_id: "antigravity-gemini-4-neon",
+          display_name: "Gemini 4 Neon (Antigravity)",
+          input_per_mtok: 200n,
+          output_per_mtok: 1200n,
+          cache_read_per_mtok: 20n,
+          cache_write_per_mtok: 250n,
+          multiplier: "1.000",
+          enabled: true,
+          sort_order: 10,
+          visibility: "public",
+          extra_system_prompt: null,
+          default_effort: "high",
+          updated_at: new Date("2026-12-01T00:00:00Z"),
+        },
+      ],
+      [
+        "gpt-6.2-astra",
+        {
+          model_id: "gpt-6.2-astra",
+          display_name: "GPT 6.2 Astra",
+          input_per_mtok: 300n,
+          output_per_mtok: 1500n,
+          cache_read_per_mtok: 30n,
+          cache_write_per_mtok: 0n,
+          multiplier: "1.000",
+          enabled: true,
+          sort_order: 20,
+          visibility: "public",
+          extra_system_prompt: null,
+          default_effort: null,
+          updated_at: new Date("2026-12-01T00:00:00Z"),
+        },
+      ],
+    ]);
+    const deps = {
+      ...makeDeps(),
+      isSelfhostV5: true,
+      pricing: { get: (id: string) => pricingRows.get(id) ?? null } as unknown as PricingCache,
+      loadUserModelAuthz: async () => ({ role: "user" as const, grantedModelIds: new Set<string>() }),
+    } as CommercialHttpDeps;
+
+    const req = new MockReq({
+      url: "/api/me/api-keys/models",
+      method: "GET",
+      headers: await makeUserAuthHeader(),
+    });
+    const res = new MockRes();
+    await handleListMyDeveloperApiModels(req as any, res as any, FAKE_CTX, deps);
+    assert.equal(res.statusCode, 200);
+    const body = res.bodyJson() as {
+      models: Array<Record<string, unknown>>;
+      endpoints: Record<string, string>;
+    };
+    assert.deepEqual(body.endpoints, {
+      openai_base_url: "/api/v1",
+      anthropic_base_url: "/api",
+      anthropic_legacy_base_url: "/api/anthropic",
+      gemini_base_url: "/api",
+    });
+    assert.deepEqual(body.models.map((m) => m.id), ["gemini-4-neon", "gpt-6.2-astra"]);
+    assert.equal(body.models[0]!.canonical_id, "antigravity-gemini-4-neon");
+    assert.deepEqual(body.models[0]!.aliases, ["antigravity-gemini-4-neon"]);
+    assert.equal(body.models[0]!.family, "gemini");
+    assert.equal(body.models[0]!.native_protocol, "gemini");
+    assert.equal(body.models[1]!.family, "gpt");
+    assert.equal(body.models[1]!.native_protocol, "openai_responses");
   });
 });

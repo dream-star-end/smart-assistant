@@ -28,6 +28,8 @@ const log = rootLogger.child({ subsys: "modelCatalogRuntime" });
 
 let cache: ModelCatalogCache | null = null;
 let starting: Promise<ModelCatalogCache> | null = null;
+/** 单调代际号：shutdown/reset 时递增，防止在飞 startup 完成后把旧代际 listener 塞回单例。 */
+let runtimeGeneration = 0;
 /** 验签侧的**只读** keyring(私钥不在本进程;文件变更热重载)。 */
 let keyringReader: AuthorityKeyringReader | null = null;
 
@@ -43,7 +45,9 @@ export function isModelAuthorityEnforced(env: NodeJS.ProcessEnv = process.env): 
 export async function getModelCatalogCache(): Promise<ModelCatalogCache> {
   if (cache) return cache;
   if (starting) return starting;
-  starting = (async () => {
+  const myGeneration = runtimeGeneration;
+  let pending: Promise<ModelCatalogCache>;
+  pending = (async () => {
     const c = new ModelCatalogCache();
     c.onError = (err) => {
       log.error("catalog_cache_error", { err: (err as Error)?.message ?? String(err) });
@@ -56,35 +60,70 @@ export async function getModelCatalogCache(): Promise<ModelCatalogCache> {
         log.error("catalog_capability_violations", { violations });
       }
     };
-    await c.rebuild();
-    await c.startListener();
-    // 启动断言(方案 §4 "启动/激活期断言"):enforce 期一条违规就拒启 —— 带着"声明能识图但
-    // 上游是纯文本端点"这种行上线,等于给用户发一个必然 400 的模型。
-    const violations = checkSnapshotCapabilities(c.current());
-    if (violations.length > 0) {
-      if (isModelAuthorityEnforced()) {
-        throw new Error(
-          `[model-catalog] capability exceeds provider mechanism limits: ${violations.join("; ")}`,
-        );
+    try {
+      await c.rebuild();
+      // 启动断言(方案 §4 "启动/激活期断言"):enforce 期一条违规就拒启 —— 带着"声明能识图但
+      // 上游是纯文本端点"这种行上线,等于给用户发一个必然 400 的模型。
+      // 先校验再建 LISTEN，避免拒启路径白开一条 PG 连接；catch 兜底释放已建连接。
+      const violations = checkSnapshotCapabilities(c.current());
+      if (violations.length > 0) {
+        if (isModelAuthorityEnforced()) {
+          throw new Error(
+            `[model-catalog] capability exceeds provider mechanism limits: ${violations.join("; ")}`,
+          );
+        }
+        log.error("catalog_capability_violations_shadow", { violations });
       }
-      log.error("catalog_capability_violations_shadow", { violations });
+      await c.startListener();
+      if (myGeneration !== runtimeGeneration) {
+        await c.shutdown();
+        return c;
+      }
+      cache = c;
+      log.info("catalog_cache_ready", {
+        securityEpoch: c.current().securityEpoch.toString(),
+        executionRevision: c.current().executionRevision.slice(0, 12),
+        enforced: isModelAuthorityEnforced(),
+      });
+      return c;
+    } catch (err) {
+      await c.shutdown().catch(() => {});
+      throw err;
     }
-    cache = c;
-    log.info("catalog_cache_ready", {
-      securityEpoch: c.current().securityEpoch.toString(),
-      executionRevision: c.current().executionRevision.slice(0, 12),
-      enforced: isModelAuthorityEnforced(),
-    });
-    return c;
   })().finally(() => {
-    starting = null;
+    if (starting === pending) {
+      starting = null;
+    }
   });
-  return starting;
+  starting = pending;
+  return pending;
 }
 
 /** 已初始化的 cache(未初始化 → null)。诊断/装配判定用,不做懒初始化。 */
 export function peekModelCatalogCache(): ModelCatalogCache | null {
   return cache;
+}
+
+/**
+ * 关闭进程级 catalog cache 的 PostgreSQL LISTEN 连接并清空单例。
+ * 幂等：未初始化时为 no-op；若与启动并发，会等待在飞初始化落定并关闭其 listener。
+ */
+export async function shutdownModelCatalogRuntime(): Promise<void> {
+  runtimeGeneration += 1;
+  const active = cache;
+  const inflight = starting;
+  cache = null;
+  starting = null;
+  keyringReader = null;
+  if (active) {
+    await active.shutdown();
+  }
+  if (inflight) {
+    const started = await inflight.catch(() => null);
+    if (started && started !== active) {
+      await started.shutdown();
+    }
+  }
 }
 
 /**
@@ -112,6 +151,7 @@ export function authorityKeyringProvider(): () => AuthorityKeyring {
 
 /** 测试用:清空进程级单例。 */
 export function _resetModelCatalogRuntimeForTests(): void {
+  runtimeGeneration += 1;
   cache = null;
   starting = null;
   keyringReader = null;

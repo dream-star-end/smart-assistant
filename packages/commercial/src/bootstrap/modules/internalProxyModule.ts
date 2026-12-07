@@ -4,6 +4,8 @@
  */
 import type { IncomingMessage, Server as HttpServer, ServerResponse } from "node:http";
 import type { createPgIdentityRepo } from "../../auth/containerIdentity.js";
+import { setRuntimeDeveloperApiFlavor } from "../../auth/developerApiPolicy.js";
+import { peekModelCatalogCache } from "../../billing/modelCatalogRuntime.js";
 import { getPool } from "../../db/index.js";
 import type { GrokRelayHandler } from "../../http/internalGrokRelay.js";
 import { wireSiteVisitorAiPort } from "../../http/siteVisitorAiAdapter.js";
@@ -116,10 +118,17 @@ export function createInternalProxyModule(args: {
         appendCostCredits: ctx.appendCostCreditsForUser!,
       });
 
+      const isSelfhostV5 =
+        ctx.runtimeChannel === "v5" &&
+        ctx.flavorIdentity.status === "ok" &&
+        ctx.flavorIdentity.flavor === "selfhost";
+      setRuntimeDeveloperApiFlavor(isSelfhostV5);
+
       const externalApi = await bootstrapExternalApiKeyProxy({
         skipInternalProxy: ctx.options.skipInternalProxy,
         cfg: ctx.cfg,
         pricing: ctx.pricing!,
+        modelCatalog: peekModelCatalogCache() ?? undefined,
         preCheckRedis: ctx.preCheckRedis!,
         scheduler: ctx.scheduler!,
         healthTracker: ctx.healthTracker!,
@@ -133,6 +142,7 @@ export function createInternalProxyModule(args: {
       ctx.externalApiKeyProxy = externalApi.externalApiKeyProxy;
       ctx.externalApiKeyModels = externalApi.externalApiKeyModels;
       ctx.externalApiKeyUsage = externalApi.externalApiKeyUsage;
+      ctx.externalDeveloperApi = externalApi.externalDeveloperApi;
       ctx.cursorExternalRoute = externalApi.cursorExternalRoute;
       ctx.cursorExternalOutbox = externalApi.cursorExternalOutbox;
 

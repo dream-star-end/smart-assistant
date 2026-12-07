@@ -12,6 +12,7 @@ import {
   handleListMyApiKeyMessages,
   handleListMyApiKeyUsageRecent,
   handleListMyApiKeys,
+  handleListMyDeveloperApiModels,
   handleRevokeMyApiKey,
   handleUpdateMyApiKey,
 } from '../../apiKeyAdmin.js'
@@ -81,9 +82,10 @@ export function buildChatRoutes(deps: CommercialHttpDeps, core: ChatAccountCoreH
     // Usage & usage report
     { method: 'GET', path: '/api/me/usage', handler: core.handleGetMyUsage },
     { method: 'GET', path: '/api/me/usage/report', handler: core.handleGetMyUsageReport },
-    // External CC API keys management (exact paths before prefix)
+    // External CC / Developer API keys management (exact paths before prefix)
     { method: 'GET', path: '/api/me/api-keys', handler: handleListMyApiKeys },
     { method: 'POST', path: '/api/me/api-keys', handler: handleCreateMyApiKey },
+    { method: 'GET', path: '/api/me/api-keys/models', handler: handleListMyDeveloperApiModels },
     { method: 'GET', path: '/api/me/api-keys/usage', handler: handleGetMyApiKeyUsage },
     {
       method: 'GET',

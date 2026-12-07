@@ -75,6 +75,7 @@ import { configureModelAvailability } from '../billing/modelAvailability.js'
 import {
   authorityKeyringProvider,
   getModelCatalogCache,
+  shutdownModelCatalogRuntime,
 } from '../billing/modelCatalogRuntime.js'
 import { wrapIoredisForPreCheck } from '../billing/preCheck.js'
 import { createRemoteNativeTurnFinance } from '../billing/remoteNativeTurnBilling.js'
@@ -970,6 +971,11 @@ export async function startRemoteRelayDaemon(): Promise<void> {
       await redis.quit()
     } catch {
       redis.disconnect()
+    }
+    try {
+      await shutdownModelCatalogRuntime()
+    } catch {
+      // Best-effort model catalog LISTEN close
     }
     try {
       await closePool()

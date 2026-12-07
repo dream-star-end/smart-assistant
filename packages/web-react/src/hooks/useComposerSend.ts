@@ -54,7 +54,7 @@ import {
 } from "../lib/collaborationConfig";
 import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { apiErrorMessage, api } from "../lib/api";
-import { authScopedImageIdentity, byteCacheKey, imageByteCache, isBrowserRenderableImageMime } from "../lib/chat/imageBytes";
+import { authScopedImageIdentity, byteCacheKey, detachBlobToMemory, imageByteCache, isBrowserRenderableImageMime } from "../lib/chat/imageBytes";
 import { needsSignedSrc } from "../lib/chat/media";
 import { effortForModel, effectiveEffortModelId } from "../lib/modelPreferences";
 import type { ImageEditSubmit, ImageCommentSubmit, ImageEditActions } from "../components/chat/imageEditActions";
@@ -644,7 +644,10 @@ export function useComposerSend({
     let cachedLocalSrc: string | undefined;
     if (kind === "image" && r.url && needsSignedSrc(r.url) && isBrowserRenderableImageMime(mime)) {
       const cacheKey = byteCacheKey(authScopedImageIdentity(uploadAuthKey, r.url), null);
-      if (cacheKey && imageByteCache.setIfCurrentEpoch(cacheKey, file, cacheEpoch)) {
+      // 脱离 iOS Safari/WebKit 相册 File 临时文件句柄：拷贝为独立纯字节 Blob 再写入内存与 IndexedDB，
+      // 防止页面挂后台或重载后 blob URL 底层句柄失效触发裂图。
+      const detachedBlob = cacheKey ? await detachBlobToMemory(file, mime) : null;
+      if (cacheKey && detachedBlob && imageByteCache.setIfCurrentEpoch(cacheKey, detachedBlob, cacheEpoch)) {
         cachedLocalSrc = imageByteCache.getWithObjectUrl(cacheKey)?.objectUrl;
       }
     }

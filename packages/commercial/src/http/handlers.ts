@@ -6,6 +6,7 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { getSystemSetting } from "../admin/systemSettings.js";
+import { isDeveloperApiPublic } from "../auth/developerApiPolicy.js";
 import { communityBlogEnabled } from "../tutorials/tutorialImages.js";
 import { tutorialModerationMode } from "../tutorials/tutorialModerationQueue.js";
 import { resolveAuthorizedTeamLeaderModel } from "../ws/teamModeForwarding.js";
@@ -137,6 +138,7 @@ export async function handleGetPublicConfig(
     feature_community_blog: communityBlogEnabled(),
     feature_community_blog_ai_review: tutorialModerationMode() === "on",
     feature_delegate_inflight: delegateInflightSurfaceAdvertised(),
+    feature_developer_api_public: isDeveloperApiPublic({ isSelfhost: deps.isSelfhostV5 }),
     allow_registration,
   });
 }

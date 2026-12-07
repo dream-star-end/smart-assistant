@@ -262,6 +262,8 @@ export function ImageViewer({
     blobKey: viewerBlobKey,
     percent: viewerPercent,
     status: viewerStatus,
+    reload: reloadViewerImage,
+    onImageError: handleViewerImageError,
   } = useProgressiveImage({
     src: open ? src || null : null,
     width: null,
@@ -723,6 +725,7 @@ export function ImageViewer({
                       alt={alt}
                       decoding="async"
                       referrerPolicy={referrerPolicy}
+                      onError={handleViewerImageError}
                       onDoubleClick={toggleDoubleClickZoom}
                       style={{
                         transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`,
@@ -733,6 +736,14 @@ export function ImageViewer({
                       )}
                       draggable={false}
                     />
+                  ) : viewerStatus === 'error' ? (
+                    <button
+                      type="button"
+                      onClick={reloadViewerImage}
+                      className="oc-spring-press rounded-full border border-white/15 bg-elevated/90 px-4 py-2 text-sm font-medium text-fg backdrop-blur transition-colors hover:bg-elevated"
+                    >
+                      加载失败 · 点击重试
+                    </button>
                   ) : (
                     <span aria-hidden className="oc-img-skeleton absolute inset-6 rounded-xl" />
                   )}

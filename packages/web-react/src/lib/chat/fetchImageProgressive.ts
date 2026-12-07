@@ -262,6 +262,8 @@ export async function fetchProgressiveBlob(opts: {
   onProgress?: ProgressFn
   /** 内部优化:调用方已确认同代次磁盘 miss 时跳过二次查盘。 */
   skipDiskLookup?: boolean
+  /** 裂图自愈/强制刷新：跳过内存与磁盘缓存查找，直接回源拉取新字节并覆写缓存。 */
+  bypassCache?: boolean
 }): Promise<Blob> {
   if (opts.signal?.aborted) {
     throw makeAbortError()
@@ -272,7 +274,7 @@ export async function fetchProgressiveBlob(opts: {
   const cacheIdentity = opts.cacheIdentity ?? null
   const key = byteCacheKey(cacheIdentity, width)
 
-  if (cacheIdentity) {
+  if (cacheIdentity && !opts.bypassCache) {
     const cached = findReusableCachedImage(cacheIdentity, width)
     if (cached) {
       opts.onProgress?.(cached.blob.size, cached.blob.size)
@@ -291,7 +293,7 @@ export async function fetchProgressiveBlob(opts: {
     })
   }
 
-  const flightKey = `${cacheEpoch}\u0000${key}`
+  const flightKey = opts.bypassCache ? `${cacheEpoch}\u0000bypass\u0000${key}` : `${cacheEpoch}\u0000${key}`
   const existing = inFlight.get(flightKey)
   if (existing && !existing.settled) {
     return attachSubscriber(existing, opts)
@@ -303,7 +305,7 @@ export async function fetchProgressiveBlob(opts: {
     cacheEpoch,
     cacheIdentity,
     width,
-    skipDiskLookup: opts.skipDiskLookup === true,
+    skipDiskLookup: opts.skipDiskLookup === true || opts.bypassCache === true,
     controller: new AbortController(),
     subscribers: new Set(),
     settled: false,

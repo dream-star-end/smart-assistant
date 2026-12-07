@@ -135,25 +135,26 @@ describe("recordApiKeyMessageAudit", () => {
     assert.equal(calls.length, 1);
     assert.match(calls[0]!.sql, /INSERT INTO api_key_message_audit/);
     const p = calls[0]!.params;
-    assert.equal(p.length, 24);
+    assert.equal(p.length, 26);
     assert.deepEqual(p.slice(0, 8), ["req-1", "3", "14", "fable-5.1", "cursor-fable-5.1-high", "high", "request", "15"]);
     assert.deepEqual(p.slice(8, 13), ["ab".repeat(32), 83677, 2, 29, true]);
     assert.deepEqual(p.slice(13, 15), ["你好", false]);
     assert.deepEqual(p.slice(15, 19), ["error", "CURSOR_STREAM_FAILED", "Provider Error (400): We're having trouble connecting to the model provider.", 61901]);
-    assert.deepEqual(p.slice(19, 24), [0, 0, 0, 0, "claude-cli/2.1.263 (external, cli)"]);
+    assert.deepEqual(p.slice(19, 26), [0, 0, 0, 0, "claude-cli/2.1.263 (external, cli)", null, null]);
 
     calls.length = 0;
     await recordApiKeyMessageAudit(pool, rowFixture({
       apiKeyId: null, accountId: null, effort: null, effortSource: null,
       lastUserMessage: { text: null, truncated: false }, status: "success", terminalCode: null,
       errorMessage: "x".repeat(AUDIT_ERROR_MESSAGE_MAX_CHARS + 100), usage: {}, clientUserAgent: null,
+      protocol: "openai_chat", ttftMs: 412.6,
     }));
     const q = calls[0]!.params;
     assert.equal(q[2], null);
     assert.equal(q[7], null);
     assert.equal(q[13], null);
     assert.equal((q[17] as string).length, AUDIT_ERROR_MESSAGE_MAX_CHARS);
-    assert.deepEqual(q.slice(19, 24), [null, null, null, null, null]);
+    assert.deepEqual(q.slice(19, 26), [null, null, null, null, null, "openai_chat", 413]);
   });
 
   test("does not swallow DB errors (caller is the fail-soft layer)", async () => {
@@ -175,20 +176,29 @@ describe("listApiKeyMessageAudit", () => {
     }));
     const pool = { query: async (sql: string, params: unknown[]) => { capture.seen = { sql, params }; return { rows: mk(3) }; } };
 
-    const page = await listApiKeyMessageAudit(pool, "3", { apiKeyId: "14", beforeId: "200", limit: 2, errorsOnly: true });
+    const page = await listApiKeyMessageAudit(pool, "3", {
+      apiKeyId: "14",
+      beforeId: "200",
+      limit: 2,
+      errorsOnly: true,
+      protocol: "gemini",
+    });
     assert.ok(capture.seen);
     const { sql, params } = capture.seen!;
     assert.match(sql, /a\.user_id = \$1/);
     assert.match(sql, /a\.api_key_id = \$2 AND EXISTS \(SELECT 1 FROM user_api_keys k WHERE k\.id = a\.api_key_id AND k\.user_id = \$1\)/);
     assert.match(sql, /a\.id < \$3/);
     assert.match(sql, /a\.status = 'error'/);
+    assert.match(sql, /a\.protocol = \$4/);
     assert.match(sql, /ORDER BY a\.id DESC/);
-    assert.deepEqual(params, ["3", "14", "200", 3]); // limit+1 to detect next page
+    assert.deepEqual(params, ["3", "14", "200", "gemini", 3]); // limit+1 to detect next page
     assert.equal(page.entries.length, 2);
     assert.equal(page.next_before, "99");
     assert.equal(page.entries[0]!.created_at, "2026-09-08T16:35:04.000Z");
     assert.equal(page.entries[0]!.last_user_message, "你好");
     assert.equal(page.entries[0]!.duration_ms, 100);
+    assert.equal(page.entries[0]!.protocol, null);
+    assert.equal(page.entries[0]!.ttft_ms, null);
 
     // No filters, small result → next_before null; limit clamped to max.
     const pool2 = { query: async (sql: string, params: unknown[]) => { capture.seen = { sql, params }; return { rows: mk(1) }; } };

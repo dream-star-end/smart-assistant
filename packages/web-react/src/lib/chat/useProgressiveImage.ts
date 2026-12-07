@@ -20,6 +20,7 @@ import {
   type ResolveSignedSrc,
   byteCacheKey,
   byteCacheVariant,
+  evictCachedImageKeys,
   findReusableCachedImageWithUrl,
   findReusableCachedImageWithUrlAsync,
   getCachedThumbnailWithUrl,
@@ -48,6 +49,8 @@ export interface UseProgressiveImageResult {
   status: ProgressiveStatus
   /** 手动重试(失败态用)。 */
   reload: () => void
+  /** 绑定到 <img> onError：驱逐失效缓存并回源重拉一次；若仍失败则切至 error 态。返回 true 表示已由本 hook 接管恢复。 */
+  onImageError: () => boolean
 }
 
 type AsyncImageState = {
@@ -100,12 +103,25 @@ export function useProgressiveImage(params: {
   const [active, setActive] = useState<boolean>(!lazy || !hasIO)
   const isActive = active || !lazy || !hasIO
   const [attempt, setAttempt] = useState(0)
+  const [bypassAttempt, setBypassAttempt] = useState<{ stamp: string; attempt: number } | null>(null)
+  const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null)
+
+  const stateStamp = `${logicalKey}\u0000${currentEpoch}`
+  const isBypassingThisAttempt =
+    bypassAttempt?.stamp === stateStamp && bypassAttempt.attempt === attempt
 
   // 首帧同步尝试命中共享字节缓存(零骨架闪、零 IO 等待、零网络请求、复用稳定 objectURL)。
-  const syncHit = canUseCache ? findReusableCachedImageWithUrl(cacheIdentity, width) : null
+  const syncHit =
+    canUseCache && !isBypassingThisAttempt
+      ? findReusableCachedImageWithUrl(cacheIdentity, width)
+      : null
   // 原图(width=null) miss 时同步铺已缓存缩略图作首帧底图(零灰屏)。
+  const rawSyncPreview =
+    !syncHit && canUseCache && !isBypassingThisAttempt && width == null
+      ? getCachedThumbnailWithUrl(cacheIdentity)
+      : null
   const syncPreview =
-    !syncHit && canUseCache && width == null ? getCachedThumbnailWithUrl(cacheIdentity) : null
+    rawSyncPreview && rawSyncPreview.objectUrl !== failedPreviewUrl ? rawSyncPreview : null
 
   const [asyncState, setAsyncState] = useState<AsyncImageState | null>(() =>
     syncHit
@@ -126,7 +142,6 @@ export function useProgressiveImage(params: {
   // 缓存持有的共享 objectURL 与透传 src 不在此 revoke。
   const ownedUrlRef = useRef<string | null>(null)
   const observerRef = useRef<IntersectionObserver | null>(null)
-  const stateStamp = `${logicalKey}\u0000${currentEpoch}`
   const diskAttemptStamp = `${stateStamp}\u0000${attempt}`
   const diskAvailable = canUseCache && isImageDiskCacheAvailable()
   // 记录已完成磁盘查找并确认 miss 的 (stateStamp, attempt)，使 src/isActive 变化时不取消在途查盘也不重复发 fetch。
@@ -136,6 +151,10 @@ export function useProgressiveImage(params: {
   const loadedStampRef = useRef<{ stamp: string; attempt: number } | null>(
     syncHit ? { stamp: stateStamp, attempt: 0 } : null,
   )
+  // 记录当前 (logicalKey, epoch) 已执行过的 <img> onError 自动回源次数，防止坏图死循环。
+  const decodeRecoveryRef = useRef<{ stamp: string; count: number } | null>(null)
+  // 串行等待 IndexedDB 坏条目删除落盘后再回源拉取，避免删写乱序。
+  const pendingEvictionRef = useRef<Promise<void> | null>(null)
 
   const containerRef = useCallback(
     (node: Element | null) => {
@@ -178,17 +197,40 @@ export function useProgressiveImage(params: {
   let effectiveLoadedBytes: number
 
   if (directSrc) {
-    effectiveStatus = 'loaded'
-    effectiveObjectUrl = directSrc
-    effectiveBlob = null
-    effectiveBlobKey = null
-    effectivePercent = 100
-    effectiveLoadedBytes = 0
+    if (matchedAsync && matchedAsync.status === 'error') {
+      effectiveStatus = 'error'
+      effectiveObjectUrl = null
+      effectiveBlob = null
+      effectiveBlobKey = null
+      effectivePercent = null
+      effectiveLoadedBytes = 0
+    } else {
+      effectiveStatus = 'loaded'
+      effectiveObjectUrl = directSrc
+      effectiveBlob = null
+      effectiveBlobKey = null
+      effectivePercent = 100
+      effectiveLoadedBytes = 0
+    }
   } else if (matchedAsync && matchedAsync.status === 'loaded') {
     effectiveStatus = 'loaded'
     effectiveObjectUrl = matchedAsync.objectUrl
     effectiveBlob = matchedAsync.blob
     effectiveBlobKey = matchedAsync.blobKey
+    effectivePercent = matchedAsync.percent
+    effectiveLoadedBytes = matchedAsync.loadedBytes
+  } else if (matchedAsync && matchedAsync.status === 'error') {
+    effectiveStatus = 'error'
+    effectiveObjectUrl = matchedAsync.objectUrl
+    effectiveBlob = null
+    effectiveBlobKey = null
+    effectivePercent = null
+    effectiveLoadedBytes = 0
+  } else if (matchedAsync && matchedAsync.status === 'loading' && isBypassingThisAttempt) {
+    effectiveStatus = 'loading'
+    effectiveObjectUrl = matchedAsync.objectUrl
+    effectiveBlob = null
+    effectiveBlobKey = null
     effectivePercent = matchedAsync.percent
     effectiveLoadedBytes = matchedAsync.loadedBytes
   } else if (syncHit) {
@@ -240,7 +282,7 @@ export function useProgressiveImage(params: {
   // 阶段 1: 内存 miss 且持久化缓存可用时，独立于 src/isActive 优先异步查磁盘缓存。
   // 这样即使 src 仍为 null（尚未完成 /api/media-sign）或 src 在查盘途中就绪，都不会取消在途查盘或触发多余网络请求。
   useEffect(() => {
-    if (directSrc || !diskAvailable || !cacheIdentity) return
+    if (directSrc || !diskAvailable || !cacheIdentity || isBypassingThisAttempt) return
     if (
       loadedStampRef.current?.stamp === stateStamp &&
       loadedStampRef.current.attempt === attempt
@@ -310,6 +352,7 @@ export function useProgressiveImage(params: {
     stateStamp,
     attempt,
     diskAttemptStamp,
+    isBypassingThisAttempt,
   ])
 
   // 阶段 2: 内存/磁盘均 miss 后，等待 src 与懒加载视口就绪，再走 fetchProgressiveBlob 流式拉图。
@@ -321,7 +364,7 @@ export function useProgressiveImage(params: {
       }
     }
 
-    if (directSrc || (!src && !allowCachedWithoutSrc)) {
+    if (directSrc || (!src && !allowCachedWithoutSrc && !isBypassingThisAttempt)) {
       revokeOwned()
       loadedStampRef.current = null
       setDiskCheckedStamp(null)
@@ -337,7 +380,7 @@ export function useProgressiveImage(params: {
     }
 
     // 字节缓存命中(无论是否进视口、无论是否已重签)→ 锁存到状态,零网络请求。
-    if (canUseCache) {
+    if (canUseCache && !isBypassingThisAttempt) {
       const hit = findReusableCachedImageWithUrl(cacheIdentity, width)
       if (hit) {
         revokeOwned()
@@ -360,13 +403,19 @@ export function useProgressiveImage(params: {
       }
     }
 
-    // 未命中缓存且尚未拿到签名 URL 或尚未进入懒加载视口 → 保持等待。
-    if (!src || !isActive) {
+    // 未命中缓存且尚未拿到签名 URL 或尚未进入懒加载视口 → 保持等待；
+    // 自愈/手动重试态允许通过 resolveSrc 现场签发并立即回源。
+    const canResolveWithoutSrc = Boolean(isBypassingThisAttempt && resolveSrc)
+    if ((!src && !canResolveWithoutSrc) || (!isActive && !isBypassingThisAttempt)) {
       return
     }
 
     const key = byteCacheKey(cacheIdentity, width)
-    const preview = width == null && cacheIdentity ? getCachedThumbnailWithUrl(cacheIdentity) : null
+    const preview =
+      !isBypassingThisAttempt && width == null && cacheIdentity
+        ? getCachedThumbnailWithUrl(cacheIdentity)
+        : null
+    const safePreview = preview && preview.objectUrl !== failedPreviewUrl ? preview : null
     const controller = new AbortController()
     let alive = true
 
@@ -374,78 +423,101 @@ export function useProgressiveImage(params: {
       logicalKey,
       epoch: currentEpoch,
       status: 'loading',
-      objectUrl: preview?.objectUrl ?? null,
+      objectUrl: safePreview?.objectUrl ?? null,
       blob: null,
       blobKey: null,
       percent: null,
       loadedBytes: 0,
     })
 
-    void fetchProgressiveBlob({
-      url: src,
-      width,
-      cacheIdentity,
-      resolveSrc,
-      signal: controller.signal,
-      skipDiskLookup: diskAvailable && diskCheckedStamp === diskAttemptStamp,
-      onProgress: (loaded, total) => {
-        if (!alive) return
-        setAsyncState((prev) => ({
-          logicalKey,
-          epoch: currentEpoch,
-          status: 'loading',
-          objectUrl:
-            prev && prev.logicalKey === logicalKey && prev.epoch === currentEpoch
-              ? prev.objectUrl
-              : (preview?.objectUrl ?? null),
-          blob: null,
-          blobKey: null,
-          percent: downloadPercent(loaded, total),
-          loadedBytes: loaded,
-        }))
-      },
-    })
-      .then((got) => {
-        if (!alive) return
-        const cachedAfterFetch = cacheIdentity
-          ? findReusableCachedImageWithUrl(cacheIdentity, width)
-          : null
-        let objUrl: string
-        let resolvedBlobKey = key
-        if (cachedAfterFetch && cachedAfterFetch.blob === got) {
-          revokeOwned()
-          objUrl = cachedAfterFetch.objectUrl
-          resolvedBlobKey = cachedAfterFetch.key
-        } else {
-          revokeOwned()
-          objUrl = URL.createObjectURL(got)
-          ownedUrlRef.current = objUrl
+    void (async () => {
+      if (pendingEvictionRef.current) {
+        try {
+          await pendingEvictionRef.current
+        } catch {
+          /* ignore */
         }
-        loadedStampRef.current = { stamp: stateStamp, attempt }
-        setAsyncState({
-          logicalKey,
-          epoch: currentEpoch,
-          status: 'loaded',
-          objectUrl: objUrl,
-          blob: got,
-          blobKey: resolvedBlobKey,
-          percent: 100,
-          loadedBytes: got.size,
-        })
+        if (!alive || controller.signal.aborted) return
+      }
+
+      let fetchUrl = src
+      if (isBypassingThisAttempt && resolveSrc) {
+        try {
+          const resigned = await resolveSrc({ forceResign: true })
+          if (!alive || controller.signal.aborted) return
+          if (resigned) fetchUrl = resigned
+        } catch {
+          /* fall back to src if available */
+        }
+      }
+      if (!fetchUrl) {
+        throw new Error('无法获取图片签名地址')
+      }
+
+      const got = await fetchProgressiveBlob({
+        url: fetchUrl,
+        width,
+        cacheIdentity,
+        resolveSrc,
+        signal: controller.signal,
+        skipDiskLookup: isBypassingThisAttempt || (diskAvailable && diskCheckedStamp === diskAttemptStamp),
+        bypassCache: isBypassingThisAttempt,
+        onProgress: (loaded, total) => {
+          if (!alive) return
+          setAsyncState((prev) => ({
+            logicalKey,
+            epoch: currentEpoch,
+            status: 'loading',
+            objectUrl:
+              prev && prev.logicalKey === logicalKey && prev.epoch === currentEpoch
+                ? prev.objectUrl
+                : (safePreview?.objectUrl ?? null),
+            blob: null,
+            blobKey: null,
+            percent: downloadPercent(loaded, total),
+            loadedBytes: loaded,
+          }))
+        },
       })
-      .catch((err) => {
-        if (!alive || controller.signal.aborted || (err as Error)?.name === 'AbortError') return
-        setAsyncState({
-          logicalKey,
-          epoch: currentEpoch,
-          status: 'error',
-          objectUrl: preview?.objectUrl ?? null,
-          blob: null,
-          blobKey: null,
-          percent: null,
-          loadedBytes: 0,
-        })
+      if (!alive) return
+      const cachedAfterFetch = cacheIdentity
+        ? findReusableCachedImageWithUrl(cacheIdentity, width)
+        : null
+      let objUrl: string
+      let resolvedBlobKey = key
+      if (cachedAfterFetch && cachedAfterFetch.blob === got) {
+        revokeOwned()
+        objUrl = cachedAfterFetch.objectUrl
+        resolvedBlobKey = cachedAfterFetch.key
+      } else {
+        revokeOwned()
+        objUrl = URL.createObjectURL(got)
+        ownedUrlRef.current = objUrl
+      }
+      loadedStampRef.current = { stamp: stateStamp, attempt }
+      setAsyncState({
+        logicalKey,
+        epoch: currentEpoch,
+        status: 'loaded',
+        objectUrl: objUrl,
+        blob: got,
+        blobKey: resolvedBlobKey,
+        percent: 100,
+        loadedBytes: got.size,
       })
+    })().catch((err) => {
+      if (!alive || controller.signal.aborted || (err as Error)?.name === 'AbortError') return
+      setAsyncState({
+        logicalKey,
+        epoch: currentEpoch,
+        status: 'error',
+        objectUrl: safePreview?.objectUrl ?? null,
+        blob: null,
+        blobKey: null,
+        percent: null,
+        loadedBytes: 0,
+      })
+    })
 
     return () => {
       alive = false
@@ -467,6 +539,8 @@ export function useProgressiveImage(params: {
     diskAvailable,
     diskCheckedStamp,
     diskAttemptStamp,
+    isBypassingThisAttempt,
+    failedPreviewUrl,
   ])
 
   // 卸载时仅 revoke 非缓存自建 URL(共享缓存 URL 交由 imageByteCache 生命周期管理)。
@@ -479,7 +553,126 @@ export function useProgressiveImage(params: {
     }
   }, [])
 
-  const reload = useCallback(() => setAttempt((n) => n + 1), [])
+  const onImageError = useCallback((): boolean => {
+    if (effectiveStatus === 'error' || !effectiveObjectUrl) return false
+
+    // 1) 直链 / 本地 blob（非签名托管管线）：切到 error 态展示重试，绝不裸露坏 <img>。
+    if (directSrc) {
+      setAsyncState({
+        logicalKey,
+        epoch: currentEpoch,
+        status: 'error',
+        objectUrl: null,
+        blob: null,
+        blobKey: null,
+        percent: null,
+        loadedBytes: 0,
+      })
+      return false
+    }
+
+    // 2) 原图加载中仅预览底图解码失败：驱逐坏缩略并隐藏预览，不打断原图拉取。
+    if (effectiveStatus === 'loading' && syncPreview && effectiveObjectUrl === syncPreview.objectUrl) {
+      setFailedPreviewUrl(syncPreview.objectUrl)
+      void evictCachedImageKeys([syncPreview.key])
+      return true
+    }
+
+    // 3) 托管 blob URL 解码失败（典型为 iOS Safari 缓存句柄失效或损坏字节）：
+    // 驱逐内存与 IndexedDB 坏缓存键，首次自动回源重签拉取 1 次；二次仍败则切至 error 态。
+    const keysToEvict: string[] = []
+    if (effectiveBlobKey) keysToEvict.push(effectiveBlobKey)
+    const exactKey = byteCacheKey(cacheIdentity, width)
+    if (exactKey && !keysToEvict.includes(exactKey)) keysToEvict.push(exactKey)
+
+    if (ownedUrlRef.current) {
+      URL.revokeObjectURL(ownedUrlRef.current)
+      ownedUrlRef.current = null
+    }
+    loadedStampRef.current = null
+
+    if (keysToEvict.length > 0) {
+      const evictPromise = evictCachedImageKeys(keysToEvict)
+      pendingEvictionRef.current = evictPromise
+      void evictPromise.finally(() => {
+        if (pendingEvictionRef.current === evictPromise) {
+          pendingEvictionRef.current = null
+        }
+      })
+    }
+
+    const alreadyRecovered =
+      decodeRecoveryRef.current?.stamp === stateStamp && decodeRecoveryRef.current.count >= 1
+    const canRefetch = Boolean(src || resolveSrc)
+
+    if (!alreadyRecovered && canRefetch) {
+      decodeRecoveryRef.current = { stamp: stateStamp, count: 1 }
+      const nextAttempt = attempt + 1
+      setBypassAttempt({ stamp: stateStamp, attempt: nextAttempt })
+      setAsyncState({
+        logicalKey,
+        epoch: currentEpoch,
+        status: 'loading',
+        objectUrl: null,
+        blob: null,
+        blobKey: null,
+        percent: null,
+        loadedBytes: 0,
+      })
+      setAttempt(nextAttempt)
+      return true
+    }
+
+    setAsyncState({
+      logicalKey,
+      epoch: currentEpoch,
+      status: 'error',
+      objectUrl: null,
+      blob: null,
+      blobKey: null,
+      percent: null,
+      loadedBytes: 0,
+    })
+    return true
+  }, [
+    effectiveStatus,
+    effectiveObjectUrl,
+    directSrc,
+    logicalKey,
+    currentEpoch,
+    syncPreview,
+    effectiveBlobKey,
+    cacheIdentity,
+    width,
+    stateStamp,
+    src,
+    resolveSrc,
+    attempt,
+  ])
+
+  const reload = useCallback(() => {
+    decodeRecoveryRef.current = null
+    loadedStampRef.current = null
+    setFailedPreviewUrl(null)
+    if (directSrc) {
+      setAsyncState(null)
+      setAttempt((n) => n + 1)
+      return
+    }
+    const nextAttempt = attempt + 1
+    setBypassAttempt({ stamp: stateStamp, attempt: nextAttempt })
+    setAsyncState({
+      logicalKey,
+      epoch: currentEpoch,
+      status: 'loading',
+      objectUrl: null,
+      blob: null,
+      blobKey: null,
+      percent: null,
+      loadedBytes: 0,
+    })
+    setAttempt(nextAttempt)
+  }, [directSrc, attempt, stateStamp, logicalKey, currentEpoch])
 
   return {
     containerRef,
@@ -490,5 +683,6 @@ export function useProgressiveImage(params: {
     loadedBytes: effectiveLoadedBytes,
     status: effectiveStatus,
     reload,
+    onImageError,
   }
 }

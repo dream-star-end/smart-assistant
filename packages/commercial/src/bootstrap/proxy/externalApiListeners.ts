@@ -4,6 +4,7 @@
 import * as fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Server as HttpsServer } from "node:https";
+import { apiKeyPoolConfiguredServices } from "../../account-pool/apiKeyPool.js";
 import { listEnabledGroupsForModel } from "../../account-pool/groups.js";
 import type { AccountHealthTracker } from "../../account-pool/health.js";
 import type { AccountScheduler } from "../../account-pool/scheduler.js";
@@ -35,6 +36,11 @@ import {
   makeCursorExternalRoute,
   type CursorExternalRoute,
 } from "../../http/proxy/cursorExternal.js";
+import type { CatalogSource } from "../../http/internalModelCatalog.js";
+import {
+  makeExternalDeveloperApiHandler,
+  type ExternalDeveloperApiHandler,
+} from "../../http/proxy/externalGateway/handler.js";
 import {
   makeExternalModelsHandler,
   type ExternalModelsHandler,
@@ -43,6 +49,7 @@ import {
   makeExternalUsageHandler,
   type ExternalUsageHandler,
 } from "../../http/proxy/externalUsage.js";
+import { staticProviderKeysFromConfig } from "../../http/proxy/staticProviderMeta.js";
 import { rootLogger } from "../../logging/logger.js";
 import type { wrapIoredis } from "../../middleware/rateLimit.js";
 import { makePlatformContextLoader } from "../../platform/platformContextLoader.js";
@@ -52,6 +59,7 @@ export async function bootstrapExternalApiKeyProxy(deps: {
   skipInternalProxy: boolean | undefined;
   cfg: CommercialConfig;
   pricing: PricingCache;
+  modelCatalog?: CatalogSource;
   preCheckRedis: PreCheckRedis;
   scheduler: AccountScheduler;
   healthTracker: AccountHealthTracker;
@@ -67,12 +75,14 @@ export async function bootstrapExternalApiKeyProxy(deps: {
   externalApiKeyProxy: AnthropicProxyHandler | undefined;
   externalApiKeyModels: ExternalModelsHandler | undefined;
   externalApiKeyUsage: ExternalUsageHandler | undefined;
+  externalDeveloperApi: ExternalDeveloperApiHandler | undefined;
   cursorExternalRoute: CursorExternalRoute | undefined;
   cursorExternalOutbox: CursorExternalApiOutbox | undefined;
 }> {
   let externalApiKeyProxy: AnthropicProxyHandler | undefined;
   let externalApiKeyModels: ExternalModelsHandler | undefined;
   let externalApiKeyUsage: ExternalUsageHandler | undefined;
+  let externalDeveloperApi: ExternalDeveloperApiHandler | undefined;
   let cursorExternalRoute: CursorExternalRoute | undefined;
   let cursorExternalOutbox: CursorExternalApiOutbox | undefined;
 
@@ -86,93 +96,127 @@ export async function bootstrapExternalApiKeyProxy(deps: {
         logger: rootLogger.child({ subsys: "apiKeyIdentity" }),
       };
       const apiKeyStrategy = makeApiKeyIdentityStrategy(apiKeyIdentityDeps);
+      const isAnthropicApiKeyConfigured = () => apiKeyPoolConfiguredServices().has("anthropic");
+      const resolveReadOnlyIdentity = (req: IncomingMessage) =>
+        resolveApiKeyIdentity(apiKeyIdentityDeps, req, { enforceUserAgent: false });
+
       externalApiKeyModels = makeExternalModelsHandler({
-        resolveIdentity: (req) =>
-          resolveApiKeyIdentity(apiKeyIdentityDeps, req, { enforceUserAgent: false }),
+        resolveIdentity: resolveReadOnlyIdentity,
         pricing: deps.pricing,
+        modelCatalog: deps.modelCatalog,
         loadUserModelAuthz: deps.loadUserModelAuthz,
         ownedBy: "clarvy",
+        isAnthropicApiKeyConfigured,
+        includeCursor: false,
         logger: rootLogger.child({ subsys: "externalModels" }),
       });
       externalApiKeyUsage = makeExternalUsageHandler({
-        resolveIdentity: (req) =>
-          resolveApiKeyIdentity(apiKeyIdentityDeps, req, { enforceUserAgent: false }),
+        resolveIdentity: resolveReadOnlyIdentity,
         repo: apiKeyRepo,
         logger: rootLogger.child({ subsys: "externalUsage" }),
       });
-      if (!deps.cfg.PLATFORM_HMAC_SECRET) {
-        throw new Error(
-          "PLATFORM_HMAC_SECRET required for external ApiKey proxy (Phase 5 envelope)",
-        );
-      }
-      const platformContextLoader = makePlatformContextLoader({
-        reader: makeDefaultVolumeContextReader(),
-      });
-      if (deps.cursorExternalOutboxDir) {
-        try {
-          cursorExternalOutbox = await openCursorExternalApiOutbox({
-            directory: deps.cursorExternalOutboxDir,
-            logger: rootLogger.child({ subsys: "cursorExternalOutbox" }),
-          });
-          cursorExternalRoute = makeCursorExternalRoute({
-            pgPool: getPool(),
-            pricing: deps.pricing,
-            logger: rootLogger.child({ subsys: "cursorExternal" }),
-            outbox: cursorExternalOutbox,
-          });
-        } catch (err) {
-          // eslint-disable-next-line no-console
-          console.error(
-            "[commercial] cursor external API outbox failed; cursor engine models unavailable on api-key proxy:",
-            err,
-          );
-          cursorExternalOutbox = undefined;
-          const staleCursor = cursorExternalRoute;
-          cursorExternalRoute = undefined;
-          void staleCursor?.close().catch(() => undefined);
-        }
-      } else {
-        // eslint-disable-next-line no-console
-        console.log(
-          "[commercial] cursor external API outbox not configured; cursor engine models unavailable on api-key proxy",
-        );
-      }
-      const rawExternalApiKeyProxy = makeAnthropicProxyHandler({
+
+      const rawExternalDeveloperApi = makeExternalDeveloperApiHandler({
         pgPool: getPool(),
         pricing: deps.pricing,
-        preCheckRedis: deps.preCheckRedis,
-        scheduler: deps.scheduler,
-        identity: apiKeyStrategy,
-        cursorExternal: cursorExternalRoute,
-        allowCountTokens: true,
+        modelCatalog: deps.modelCatalog,
         loadUserModelAuthz: deps.loadUserModelAuthz,
-        rateLimitRedis: deps.sharedRateLimitRedis,
-        refreshDeps: {
-          health: deps.healthTracker,
-          triggerCodexDisableFanout: deps.triggerCodexDisableFanout,
-        },
+        resolveIdentity: (req) =>
+          apiKeyStrategy.resolve(req, {
+            hostUuid: "external-api-key",
+            boundIp: "external-api-key",
+          }),
+        resolveReadOnlyIdentity,
+        externalModelsHandler: externalApiKeyModels,
+        externalUsageHandler: externalApiKeyUsage,
+        staticProviderKeys: staticProviderKeysFromConfig(deps.cfg),
+        antigravityClientSecret: () => deps.cfg.OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET ?? "",
+        healthTracker: deps.healthTracker,
         broadcastToUser: (uid, payload) => deps.bridgeBroadcastRef.current(uid, payload),
-        appendCostCredits: deps.appendCostCreditsForUser,
-        staticProviderKeys: { deepseek: deps.cfg.DEEPSEEK_API_KEY },
-        platformContextLoader,
-        platformServerSecret: deps.cfg.PLATFORM_HMAC_SECRET,
-        getPhase6AccountUuidEnforce,
-        getSessionPinMode,
-        listEnabledAccountGroupsForModel: listEnabledGroupsForModel,
+        ownedBy: "clarvy",
+        isAnthropicApiKeyConfigured,
+        logger: rootLogger.child({ subsys: "externalDeveloperApi" }),
       });
-      externalApiKeyProxy = async (req, res, ctx) => {
+      externalDeveloperApi = async (req, res) => {
         if (rejectIfCutoverFencing(res)) return;
         const release = defaultCutoverInFlightTracker.begin("externalApi", res);
         try {
-          await rawExternalApiKeyProxy(req, res, ctx);
+          await rawExternalDeveloperApi(req, res);
         } finally {
           release();
         }
       };
       // eslint-disable-next-line no-console
       console.log(
-        "[commercial] external api-key anthropic proxy assembled (POST /api/anthropic/v1/messages + GET /v1/models + GET /v1/usage, engine models via relay)",
+        "[commercial] unified 3-protocol external Developer API gateway assembled (/api/v1/*, /api/v1beta/*, /api/anthropic/*, /api/gemini/*)",
       );
+
+      if (deps.cfg.PLATFORM_HMAC_SECRET) {
+        const platformContextLoader = makePlatformContextLoader({
+          reader: makeDefaultVolumeContextReader(),
+        });
+        if (deps.cursorExternalOutboxDir) {
+          try {
+            cursorExternalOutbox = await openCursorExternalApiOutbox({
+              directory: deps.cursorExternalOutboxDir,
+              logger: rootLogger.child({ subsys: "cursorExternalOutbox" }),
+            });
+            cursorExternalRoute = makeCursorExternalRoute({
+              pgPool: getPool(),
+              pricing: deps.pricing,
+              logger: rootLogger.child({ subsys: "cursorExternal" }),
+              outbox: cursorExternalOutbox,
+            });
+          } catch (err) {
+            // eslint-disable-next-line no-console
+            console.error(
+              "[commercial] cursor external API outbox failed; cursor engine models unavailable on api-key proxy:",
+              err,
+            );
+            cursorExternalOutbox = undefined;
+            const staleCursor = cursorExternalRoute;
+            cursorExternalRoute = undefined;
+            void staleCursor?.close().catch(() => undefined);
+          }
+        } else {
+          // eslint-disable-next-line no-console
+          console.log(
+            "[commercial] cursor external API outbox not configured; cursor engine models unavailable on api-key proxy",
+          );
+        }
+        const rawExternalApiKeyProxy = makeAnthropicProxyHandler({
+          pgPool: getPool(),
+          pricing: deps.pricing,
+          preCheckRedis: deps.preCheckRedis,
+          scheduler: deps.scheduler,
+          identity: apiKeyStrategy,
+          cursorExternal: cursorExternalRoute,
+          allowCountTokens: true,
+          loadUserModelAuthz: deps.loadUserModelAuthz,
+          rateLimitRedis: deps.sharedRateLimitRedis,
+          refreshDeps: {
+            health: deps.healthTracker,
+            triggerCodexDisableFanout: deps.triggerCodexDisableFanout,
+          },
+          broadcastToUser: (uid, payload) => deps.bridgeBroadcastRef.current(uid, payload),
+          appendCostCredits: deps.appendCostCreditsForUser,
+          staticProviderKeys: { deepseek: deps.cfg.DEEPSEEK_API_KEY },
+          platformContextLoader,
+          platformServerSecret: deps.cfg.PLATFORM_HMAC_SECRET,
+          getPhase6AccountUuidEnforce,
+          getSessionPinMode,
+          listEnabledAccountGroupsForModel: listEnabledGroupsForModel,
+        });
+        externalApiKeyProxy = async (req, res, ctx) => {
+          if (rejectIfCutoverFencing(res)) return;
+          const release = defaultCutoverInFlightTracker.begin("externalApi", res);
+          try {
+            await rawExternalApiKeyProxy(req, res, ctx);
+          } finally {
+            release();
+          }
+        };
+      }
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error(
@@ -182,6 +226,7 @@ export async function bootstrapExternalApiKeyProxy(deps: {
       externalApiKeyProxy = undefined;
       externalApiKeyModels = undefined;
       externalApiKeyUsage = undefined;
+      externalDeveloperApi = undefined;
       const stale = cursorExternalRoute;
       cursorExternalRoute = undefined;
       void stale?.close().catch(() => undefined);
@@ -192,6 +237,7 @@ export async function bootstrapExternalApiKeyProxy(deps: {
     externalApiKeyProxy,
     externalApiKeyModels,
     externalApiKeyUsage,
+    externalDeveloperApi,
     cursorExternalRoute,
     cursorExternalOutbox,
   };

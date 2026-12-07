@@ -41,6 +41,7 @@ import type { AnthropicProxyHandler, makeAnthropicProxyHandler } from "../../htt
 import type { AutoDreamOptimizerRuntime } from "../../http/internalAutoDreamOptimizer.js";
 import type { DelegateEngineBillingRuntime } from "../../http/internalDelegateEngineBilling.js";
 import type { CursorExternalRoute } from "../../http/proxy/cursorExternal.js";
+import type { ExternalDeveloperApiHandler } from "../../http/proxy/externalGateway/handler.js";
 import type { ExternalModelsHandler } from "../../http/proxy/externalModels.js";
 import type { ExternalUsageHandler } from "../../http/proxy/externalUsage.js";
 import type { CommercialHandler } from "../../http/router.js";
@@ -242,6 +243,7 @@ export interface CommercialBootstrapContext {
   externalApiKeyProxy?: AnthropicProxyHandler;
   externalApiKeyModels?: ExternalModelsHandler;
   externalApiKeyUsage?: ExternalUsageHandler;
+  externalDeveloperApi?: ExternalDeveloperApiHandler;
   cursorExternalRoute?: CursorExternalRoute;
   cursorExternalOutbox?: CursorExternalApiOutbox;
 

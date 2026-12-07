@@ -116,6 +116,7 @@ export function createChannelsAndConnectorsModule(args: {
         externalApiKeyProxy: ctx.externalApiKeyProxy,
         externalApiKeyModels: ctx.externalApiKeyModels,
         externalApiKeyUsage: ctx.externalApiKeyUsage,
+        externalDeveloperApi: ctx.externalDeveloperApi,
       });
 
       registerContainerPlaneLeaderMembers({

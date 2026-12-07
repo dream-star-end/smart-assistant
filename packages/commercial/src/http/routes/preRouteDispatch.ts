@@ -96,6 +96,56 @@ export async function tryHandleExternalAnthropicRoute(input: {
 }): Promise<boolean> {
   const { req, res, path, safeLogPath, method, deps, httpLogger } = input
 
+  // Unified 3-protocol external Developer API gateway (OCV5-1117)
+  const isUnifiedDevApiPath =
+    path.startsWith('/api/v1/') ||
+    path.startsWith('/api/v1beta/') ||
+    path.startsWith('/api/gemini/')
+  const isAnthropicExternalPath = path.startsWith('/api/anthropic/')
+  if (deps.externalDeveloperApi && (isUnifiedDevApiPath || isAnthropicExternalPath)) {
+    setSecurityHeaders(res)
+    const requestId = ensureRequestId(req)
+    res.setHeader(REQUEST_ID_HEADER, requestId)
+    const devApiLog = httpLogger.child({
+      requestId,
+      route: '__external_devapi__',
+      method,
+      path: safeLogPath,
+      clientIp: clientIpOf(req),
+    })
+    req.headers[REQUEST_ID_HEADER] = requestId
+    try {
+      await deps.externalDeveloperApi(req, res)
+    } catch (err) {
+      handleCommercialHttpError(err, res, requestId, devApiLog)
+    }
+    incrGatewayRequest('__external_devapi__', method, res.statusCode)
+    return true
+  }
+
+  if (isUnifiedDevApiPath) {
+    setSecurityHeaders(res)
+    const requestId = ensureRequestId(req)
+    res.setHeader(REQUEST_ID_HEADER, requestId)
+    const devApiLog = httpLogger.child({
+      requestId,
+      route: '__external_devapi__',
+      method,
+      path: safeLogPath,
+      clientIp: clientIpOf(req),
+    })
+    devApiLog.error('external_developer_api_not_assembled')
+    sendError(
+      res,
+      503,
+      'EXTERNAL_PROXY_UNAVAILABLE',
+      'external api key endpoint not available',
+      requestId,
+    )
+    incrGatewayRequest('__external_devapi__', method, res.statusCode)
+    return true
+  }
+
   const externalReadOnly =
     path === '/api/anthropic/v1/models'
       ? { route: '__cc_external_models__', handler: deps.externalApiKeyModels }
