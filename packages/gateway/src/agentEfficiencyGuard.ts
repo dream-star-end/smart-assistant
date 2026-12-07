@@ -346,9 +346,12 @@ export function lintBashCommand(
     if (opts?.allowNativeSearchCli && NATIVE_SEARCH_CLI_RE.test(cmdName)) continue
     const args = read[2] ?? ''
     if (!looksLikeSourcePath(args)) continue
+    // Style hint only: hard-blocking cat/grep/rg in compound diagnostic shell commands
+    // forces extra remote LLM turns (seconds of latency + full context replay) for a
+    // 100ms shell read. Always emit as 'warn' while stall rules above stay deny-capable.
     hits.push({
       code: 'local_file_via_shell',
-      action: act,
+      action: 'warn',
       message: formatLocalFileViaShellMessage(cmdName, engine, opts),
     })
     break
@@ -657,7 +660,7 @@ export function evaluateShellForHook(
   const hits = lintBashCommand(command, mode, opts?.engine, opts)
   if (hits.length === 0) return { decision: 'allow', escaped: false, hits: [], message: null }
   const lines = hits.map((h) => `${h.message} ${suggestAlternative(h, opts?.engine, opts)}`)
-  if (mode === 'deny') {
+  if (mode === 'deny' && hits.some((h) => h.action === 'deny')) {
     lines.push(`逃生: 命令中加 ${EFFICIENCY_ESCAPE_TOKEN} 可单次豁免(会记审计日志)。`)
     return { decision: 'deny', escaped: false, hits, message: lines.join('\n') }
   }

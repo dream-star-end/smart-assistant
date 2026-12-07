@@ -145,9 +145,9 @@ const QUICK_COMMANDS: readonly QuickCommandItem[] = [
   {
     id: "hotkey-workbench",
     keys: ["⌘/Ctrl+\\"],
-    title: "展开 / 收起右侧工作台",
+    title: "展开 / 收起右侧会话工作区",
     description: "随时切换右侧产出预览、云浏览器与计划视图，选中即可批注。",
-    keywords: ["ctrl+\\", "cmd+\\", "⌘+\\", "⌘/ctrl+\\", "快捷键", "热键", "工作台", "workbench", "预览", "批注"],
+    keywords: ["ctrl+\\", "cmd+\\", "⌘+\\", "⌘/ctrl+\\", "快捷键", "热键", "会话工作区", "工作台", "workbench", "预览", "批注"],
     relatedTopicId: "artifacts-download",
   },
 ] as const;
@@ -169,11 +169,11 @@ const COLLOQUIAL_TOPIC_KEYWORDS: Partial<Record<ProductFeatureId, readonly strin
   "team-mode": ["/swarm", "蜂群", "看板", "Alt+S", "⌥S", "并行", "分工", "快捷键"],
   taskboard: ["审批", "拍板", "待确认", "高风险", "工单", "阶段"],
   "github-repository": ["审批", "拍板", "修bug", "PR", "代码审查", "编程"],
-  "container-web-preview": ["建站", "网站", "上线", "托管", "元素评论", "工作台", "workbench", "浏览器"],
-  "artifacts-download": ["工作台", "workbench", "批注", "预览", "PPT", "Word", "Excel", "建站", "快捷键", "Ctrl+\\"],
-  "web-research": ["浏览器", "云浏览器", "接管", "论文", "综述", "工作台", "workbench", "联网"],
-  "memory-auto-dream": ["记忆", "长期记忆", "偏好", "自动记住", "梦境"],
-  "schedules-reminders": ["定时", "巡检", "日报", "自动", "周期"],
+  "container-web-preview": ["建站", "网站", "上线", "托管", "元素评论", "会话工作区", "工作台", "workbench", "浏览器"],
+  "artifacts-download": ["会话工作区", "工作台", "workbench", "批注", "预览", "PPT", "Word", "Excel", "建站", "快捷键", "Ctrl+\\"],
+  "web-research": ["浏览器", "云浏览器", "接管", "论文", "综述", "会话工作区", "工作台", "workbench", "联网"],
+  "memory-auto-dream": ["记忆", "长期记忆", "偏好", "自动记住", "梦境", "设置 → 记忆"],
+  "schedules-reminders": ["定时", "巡检", "日报", "自动", "周期", "我的任务", "定时/事件"],
   "sessions-history": ["快捷键", "Ctrl+K", "⌘K", "搜索会话", "新建"],
   "files-media": ["拖文件", "拖拽", "PDF", "表格", "图片", "多模态"],
 };
@@ -314,7 +314,7 @@ export function QuickLookupView({
           onChange={(event) => setQuery(event.target.value)}
           placeholder="搜功能、斜杠命令或场景词，如 /btw、/swarm、审批、建站、记忆、工作台…"
           aria-label="搜索功能、命令或场景"
-          className="oc-field-control min-h-11 w-full rounded-xl border border-border-control bg-surface py-2 pl-10 pr-10 text-base text-fg outline-none placeholder:text-faint hover:border-fg/45 focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:min-h-10 md:text-body"
+          className="oc-field-control min-h-11 w-full rounded-xl border border-border-control/30 py-2 pl-10 pr-10 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:min-h-10 md:text-body"
         />
         {trimmedQuery && (
           <button
@@ -905,20 +905,25 @@ function TopicOperationCard({
       >
         <div className="relative aspect-video w-full bg-sidebar">
           {playingVideo && !videoFailed ? (
-            <video
-              key={media.video}
-              controls
-              autoPlay
-              playsInline
-              muted
-              preload="metadata"
-              poster={media.poster}
-              aria-label={`${feature.shortTitle}演示视频`}
-              onError={() => setVideoFailed(true)}
-              className="h-full w-full object-cover"
-            >
-              <source src={media.video} type="video/webm; codecs=vp8" />
-            </video>
+              <video
+                key={media.videoMp4 ?? media.video}
+                controls
+                autoPlay
+                playsInline
+                muted
+                preload="metadata"
+                poster={media.poster}
+                aria-label={`${feature.shortTitle}演示视频`}
+                onError={() => setVideoFailed(true)}
+                className="h-full w-full object-cover"
+              >
+                {media.videoMp4 && <source src={media.videoMp4} type="video/mp4" />}
+                <source
+                  src={media.video}
+                  type="video/webm; codecs=vp8"
+                  onError={() => setVideoFailed(true)}
+                />
+              </video>
           ) : (
             <div className="relative h-full w-full">
               <img

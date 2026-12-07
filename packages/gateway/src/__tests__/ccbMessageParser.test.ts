@@ -8,6 +8,7 @@ import * as assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   CcbMessageParser,
+  isSyntheticTaskNotificationEmptyResult,
   type SessionStreamEvent,
 } from '../ccbMessageParser.js'
 
@@ -1572,4 +1573,105 @@ it('ordinary model text containing a valid marker remains verbatim and creates n
   p.parser.parse({ type: 'result', is_error: false } as never)
   assert.equal(p.getResult().assistantText, text)
   assert.equal(p.getResult().retryHint, undefined)
+})
+
+describe('OCV5-1074: synthetic empty task-notification startup result guard', () => {
+  const SYNTHETIC_STARTUP_RESULT = {
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    origin: { kind: 'task-notification' },
+    num_turns: 0,
+    duration_api_ms: 0,
+    duration_ms: 480,
+    result: '',
+    result_index: 0,
+    stop_reason: null,
+    total_cost_usd: 0.7961464,
+    usage: {
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+    },
+  }
+
+  it('ignores official-cc startup orphan-cleanup empty result and finalizes on the real turn result', () => {
+    const sessionTotals = { totalCostUSD: 0.7961464, turns: 8, _lastCcbCumulativeCost: 0.7961464 }
+    const events: SessionStreamEvent[] = []
+    let finishCount = 0
+    let finishResult: any = null
+    const parser = new CcbMessageParser({
+      toolUseIdToName: new Map(),
+      onEvent: (e) => events.push(e),
+      onFinish: (r) => {
+        finishCount += 1
+        finishResult = r
+      },
+      sessionTotals,
+    })
+
+    parser.parse(SYNTHETIC_STARTUP_RESULT as never)
+    assert.equal(parser.finalized, false)
+    assert.equal(finishCount, 0)
+    assert.equal(sessionTotals.turns, 8)
+    assert.equal(events.some((e) => e.kind === 'final'), false)
+
+    // Subsequent real user turn streams and finishes normally.
+    parser.parse({
+      type: 'stream_event',
+      event: { type: 'content_block_delta', delta: { type: 'text_delta', text: '真实回复正文' } },
+    } as never)
+    parser.parse({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      num_turns: 1,
+      duration_api_ms: 1420,
+      stop_reason: 'end_turn',
+      total_cost_usd: 0.8161464,
+      usage: { input_tokens: 120, output_tokens: 45 },
+    } as never)
+
+    assert.equal(parser.finalized, true)
+    assert.equal(finishCount, 1)
+    assert.equal(sessionTotals.turns, 9)
+    assert.equal(finishResult.assistantText, '真实回复正文')
+    assert.equal(finishResult.isError, false)
+    assert.equal(finishResult.stopReason, 'end_turn')
+    assert.equal(finishResult.numTurns, 1)
+    assert.equal(finishResult.inputTokens, 120)
+    assert.equal(finishResult.outputTokens, 45)
+    assert.ok(Math.abs(finishResult.cost - 0.02) < 1e-6)
+    // Raw synthetic frame is still retained in lossless runtimeEvents for audit.
+    assert.equal(finishResult.runtimeEvents.length, 3)
+  })
+
+  it('predicate rejects real empty results, errors, non-zero turns/api/usage, or non-empty text (zero false positives)', () => {
+    assert.equal(isSyntheticTaskNotificationEmptyResult(SYNTHETIC_STARTUP_RESULT), true)
+    assert.equal(isSyntheticTaskNotificationEmptyResult({ ...SYNTHETIC_STARTUP_RESULT, origin: undefined }), false)
+    assert.equal(isSyntheticTaskNotificationEmptyResult({ ...SYNTHETIC_STARTUP_RESULT, origin: { kind: 'user' } }), false)
+    assert.equal(isSyntheticTaskNotificationEmptyResult({ ...SYNTHETIC_STARTUP_RESULT, is_error: true }), false)
+    assert.equal(isSyntheticTaskNotificationEmptyResult({ ...SYNTHETIC_STARTUP_RESULT, subtype: 'error_during_execution' }), false)
+    assert.equal(isSyntheticTaskNotificationEmptyResult({ ...SYNTHETIC_STARTUP_RESULT, num_turns: 1 }), false)
+    assert.equal(isSyntheticTaskNotificationEmptyResult({ ...SYNTHETIC_STARTUP_RESULT, num_turns: undefined }), false)
+    assert.equal(isSyntheticTaskNotificationEmptyResult({ ...SYNTHETIC_STARTUP_RESULT, duration_api_ms: 12 }), false)
+    assert.equal(isSyntheticTaskNotificationEmptyResult({ ...SYNTHETIC_STARTUP_RESULT, stop_reason: 'end_turn' }), false)
+    assert.equal(isSyntheticTaskNotificationEmptyResult({ ...SYNTHETIC_STARTUP_RESULT, result: 'non-empty' }), false)
+    assert.equal(isSyntheticTaskNotificationEmptyResult({ ...SYNTHETIC_STARTUP_RESULT, errors: ['boom'] }), false)
+    assert.equal(isSyntheticTaskNotificationEmptyResult({ ...SYNTHETIC_STARTUP_RESULT, structured_output: { ok: true } }), false)
+    assert.equal(
+      isSyntheticTaskNotificationEmptyResult({
+        ...SYNTHETIC_STARTUP_RESULT,
+        usage: { ...SYNTHETIC_STARTUP_RESULT.usage, output_tokens: 1 },
+      }),
+      false,
+    )
+
+    // Genuine empty turn without task-notification origin must still finalize so fail-closed NO_RESPONSE works.
+    const genuineEmpty = createParser()
+    genuineEmpty.parser.parse({ ...SYNTHETIC_STARTUP_RESULT, origin: undefined } as never)
+    assert.equal(genuineEmpty.parser.finalized, true)
+    assert.equal(genuineEmpty.getFinished(), true)
+  })
 })

@@ -1370,7 +1370,7 @@
       "regressions": [
         {
           "layer": "unit",
-          "path": "packages/web-react/src/components/manage/MemoryPanel.test.tsx",
+          "path": "packages/web-react/src/components/manage/MemoryRefactor.test.tsx",
           "assertion": "全面优化模式不再展示永远不会更新的旧版失败回执"
         },
         {
@@ -4817,7 +4817,7 @@
         {
           "layer": "unit",
           "path": "packages/web-react/src/components/chat/QueuedSendList.test.tsx",
-          "assertion": "钉在输入框上方的卡片右侧是修改、删除、立即发送三个图标按钮，不把排队消息画进对话"
+          "assertion": "钉在输入框上方的卡片提供清晰的修改、删除与立即发送按钮，不把排队消息画进对话"
         },
         {
           "layer": "unit",

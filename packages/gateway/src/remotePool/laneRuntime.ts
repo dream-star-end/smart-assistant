@@ -53,6 +53,7 @@ import {
   type RemoteLaneRuntimePort,
   type RuntimeOptions,
   canonicalLaneCapabilityKey,
+  doesLiveLaneSatisfyCapabilities,
 } from './laneRuntimeTypes.js'
 import { remotePoolBackendOf } from './types.js'
 
@@ -408,17 +409,45 @@ class RemoteLaneRuntime implements RemoteLaneRuntimePort {
     request: RemoteLaneRequest,
     reqCapKey: string | null,
   ): lane is ActiveLane {
-    return (
-      Boolean(lane) &&
-      lane!.container === container &&
-      !lane!.creationFailed &&
-      !lane!.stopping &&
-      !lane!.relay.stopped &&
-      lane!.canonicalModel === request.canonicalModel &&
-      lane!.binding.expiresAt > Date.now() &&
-      (reqCapKey === null || Boolean(lane!.verifiedCapabilityKeys?.has(reqCapKey))) &&
-      lane!.binding.authorityEngine === (request.engine ?? 'ccb')
-    )
+    if (
+      !lane ||
+      lane.container !== container ||
+      lane.creationFailed ||
+      lane.stopping ||
+      lane.relay.stopped ||
+      !lane.relay.controlServer.listening ||
+      lane.canonicalModel !== request.canonicalModel ||
+      lane.binding.expiresAt <= Date.now() ||
+      lane.binding.authorityEngine !== (request.engine ?? 'ccb')
+    ) {
+      return false
+    }
+    if (reqCapKey === null || lane.verifiedCapabilityKeys?.has(reqCapKey)) {
+      return true
+    }
+    if (doesLiveLaneSatisfyCapabilities(lane, request.requiredCapabilities)) {
+      if (!lane.verifiedCapabilityKeys) {
+        lane.verifiedCapabilityKeys = new Set([reqCapKey])
+      } else {
+        lane.verifiedCapabilityKeys.add(reqCapKey)
+      }
+      return true
+    }
+    return false
+  }
+
+  private async isLiveMatchingLaneWithSocketAsync(
+    lane: ActiveLane | undefined,
+    container: ContainerState,
+    request: RemoteLaneRequest,
+    reqCapKey: string | null,
+  ): Promise<boolean> {
+    if (!this.isLiveMatchingLane(lane, container, request, reqCapKey)) return false
+    const [sockExists, bindingExists] = await Promise.all([
+      pathExistsAsync(join(lane.view, 'relay.sock')),
+      pathExistsAsync(join(lane.view, 'binding.json')),
+    ])
+    return sockExists && bindingExists
   }
 
   async ensureLane(request: RemoteLaneRequest): Promise<RemoteExecutionBackend> {
@@ -437,17 +466,26 @@ class RemoteLaneRuntime implements RemoteLaneRuntimePort {
     )
     const owner = this.chat(request.sessionKey)
     const reqCapKey = canonicalLaneCapabilityKey(request.requiredCapabilities)
-    let lane = owner.lane
-    if (!this.isLiveMatchingLane(lane, container, request, reqCapKey)) {
-      lane = await this.serial(owner, () =>
-        this.ensureLaneSerializedAsync(owner, container, request, reqCapKey),
-      )
-    }
-    const now = Date.now()
-    lane.lastUsedAt = now
-    if (this.admitReservationMs > 0) {
-      lane.admitReservationUntil = Math.max(lane.admitReservationUntil, now + this.admitReservationMs)
-    }
+    const lane = await this.serial(owner, async () => {
+      const currentContainer = this.containers.get(request.containerDbId) ?? container
+      const resolved = (await this.isLiveMatchingLaneWithSocketAsync(
+        owner.lane,
+        currentContainer,
+        request,
+        reqCapKey,
+      ))
+        ? owner.lane!
+        : await this.ensureLaneSerializedAsync(owner, container, request, reqCapKey)
+      const now = Date.now()
+      resolved.lastUsedAt = now
+      if (this.admitReservationMs > 0) {
+        resolved.admitReservationUntil = Math.max(
+          resolved.admitReservationUntil,
+          now + this.admitReservationMs,
+        )
+      }
+      return resolved
+    })
     return remotePoolBackendOf(lane.binding)
   }
 
@@ -458,7 +496,9 @@ class RemoteLaneRuntime implements RemoteLaneRuntimePort {
     reqCapKey: string | null,
   ): Promise<ActiveLane> {
     const container = this.containers.get(request.containerDbId) ?? initialContainer
-    if (this.isLiveMatchingLane(owner.lane, container, request, reqCapKey)) return owner.lane
+    if (await this.isLiveMatchingLaneWithSocketAsync(owner.lane, container, request, reqCapKey)) {
+      return owner.lane!
+    }
     try {
       requireLane(
         container.root === initialContainer.root &&

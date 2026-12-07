@@ -22,6 +22,7 @@ import {
 } from "../billing/finalizeJournalReconciler.js";
 import type { PreCheckRedis } from "../billing/preCheck.js";
 import { recoverRemoteNativeTurnBilling } from "../billing/remoteNativeTurnBilling.js";
+import { reclaimVanishedContainerOrphans } from "../billing/remoteOrphanReclaimer.js";
 import type { CommercialConfig } from "../config.js";
 import { startConnectorSweeper } from "../connectors/sweeper.js";
 import { getPool } from "../db/index.js";
@@ -33,6 +34,7 @@ import {
   startLiveFrameMaintenanceScheduler,
 } from "../db/liveFrameMaintenanceScheduler.js";
 import type { AutomaticRecoveryDecision, DispatchAdmissionBackend } from "../db/pgSessionsBackend.js";
+import { closeRefusedRecoveryChains } from "../db/refusedRecoveryCards.js";
 import { startTapeJobScheduler } from "../db/tapeJobScheduler.js";
 import type { LeaderBundle } from "../deploy/leaderBundle.js";
 import {
@@ -64,6 +66,7 @@ import {
 import {
   buildCronWakeSchedulerOptions,
   buildTapeJobSchedulerSetup,
+  resolveConfirmedContainerRebuildAutoResumeEnabled,
   buildTurnDispatchReconcilerConfig,
   wireTapeSchedulerKick,
 } from "./v5WorkersBootstrap.js";
@@ -275,6 +278,10 @@ function registerFinalizeAndLiveFrameMembers(deps: CoreOpsLeaderMembersDeps): vo
                   { pool: getPool(), preCheckRedis, log: rootLogger.child({ subsys: "remoteNativeBillingRecovery" }) },
                   { limit: 20 },
                 ),
+                reclaimVanishedContainerOrphans({
+                  pool: getPool(),
+                  log: rootLogger.child({ subsys: "remoteOrphanReclaimer" }),
+                }),
               ]);
               if (results.some((result) => result.status === "rejected")) {
                 throw new Error("BOX_RECOVERY_PARTIAL_FAILURE");
@@ -371,6 +378,12 @@ function registerTapeDispatchAndEngineReconcilers(deps: CoreOpsLeaderMembersDeps
         const { materializePool, schedulerOpts } = buildTapeJobSchedulerSetup({
           env,
           sessionsStoreGeneration: deps.sessionsStoreGeneration,
+          allowConfirmedContainerRebuildAutoResume:
+            resolveConfirmedContainerRebuildAutoResumeEnabled(
+              deps.flavorIdentity,
+              runtimeChannel,
+              env,
+            ),
           recoveryDecisionBroadcastRef: deps.recoveryDecisionBroadcastRef,
           settleTapeEngineBilling: deps.settleTapeEngineBilling,
         });
@@ -404,7 +417,12 @@ function registerTapeDispatchAndEngineReconcilers(deps: CoreOpsLeaderMembersDeps
         const h = trackScheduler(
           "turnDispatchReconciler",
           "shared",
-          startTurnDispatchReconciler({ ...reconcilerDeps, intervalMs, runOnStart: true }),
+          startTurnDispatchReconciler({
+            ...reconcilerDeps,
+            closeRefusedRecoveryChains,
+            intervalMs,
+            runOnStart: true,
+          }),
         );
         deps.setTurnDispatchShutdownHandoff(() =>
           runShutdownDispatchHandoff({

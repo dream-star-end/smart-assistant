@@ -1,5 +1,6 @@
 import {
   Bot,
+  Check,
   ChevronDown,
   ExternalLink,
   Pencil,
@@ -18,8 +19,6 @@ import {
   type PipelineStage,
   TICKET_PRIORITIES,
   TICKET_PRIORITY_TONE,
-  TICKET_STATUS_LABEL,
-  TICKET_TYPE_LABEL,
   type Ticket,
   type TicketComment,
   type TicketPriority,
@@ -38,10 +37,19 @@ import {
 } from '../../lib/taskboard'
 import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
-import { Markdown } from '../Markdown'
-import { Badge, Button, Field, IconButton, Input, ListSkeleton, Select, Sheet, useToast } from '../ui'
-import { ticketTypeBadgeClass, ticketTypeIcon } from './TicketCard'
+import { Markdown } from "../Markdown";
+import { Badge, Button, Field, IconButton, Input, ListSkeleton, Select, Sheet, useToast } from "../ui";
 import { LOCAL_COMMENT_ID_PREFIX, TicketTimeline } from './TicketTimeline'
+import {
+  FOUR_COLUMNS,
+  type FourColumnId,
+  canDropTicketToColumn,
+  fourColumnStepIndex,
+  getColumnTransitionDisabledReason,
+  humanizePriority,
+  humanizeTicketStatus,
+  isHighPriority,
+} from './fourColumnModel'
 import { useTimelineHistory } from './timelineHistory'
 
 function drawerStatusTone(
@@ -115,22 +123,15 @@ function TicketMarkdown({
 /** 抽屉顶部常驻的一行:编号 + 关闭。移动端贴底抽屉没有 Esc,遮罩只剩顶部 15%,必须有它(审计 T-05)。 */
 function DrawerBar({
   label,
-  ticketType,
   onClose,
 }: {
   label: string
   ticketType?: TicketType
   onClose: () => void
 }) {
-  const Icon = ticketType ? ticketTypeIcon(ticketType) : null
   return (
-    <div className="oc-surface-glass sticky top-0 z-10 flex shrink-0 items-center justify-between gap-2 border-x-0 border-t-0 border-b border-border/70 px-4 py-2.5">
+    <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-surface px-4 py-2.5">
       <div className="flex min-w-0 items-center gap-2">
-        {ticketType && Icon ? (
-          <span className={cn('size-6 rounded-md', ticketTypeBadgeClass(ticketType))} aria-hidden>
-            <Icon size={12} />
-          </span>
-        ) : null}
         <p className="inline-flex min-w-0 items-center truncate rounded-md bg-hover px-2 py-0.5 font-mono text-caption font-medium tracking-tight text-muted tabular-nums">
           {label}
         </p>
@@ -146,6 +147,69 @@ function DrawerBar({
         <X size={16} />
       </IconButton>
     </div>
+  );
+}
+
+/** 顶部 4 步任务进度条（待开始 → 排队中 → 运行中 → 已完成），仅开放后端状态机允许可达的目标列。 */
+function TicketFourStepBar({
+  ticket,
+  onMoveColumn,
+}: {
+  ticket: Ticket
+  onMoveColumn?: (ticket: Ticket, target: FourColumnId) => void
+}) {
+  const activeIdx = fourColumnStepIndex(ticket.status)
+  const canceled = ticket.status === 'canceled'
+  return (
+    <nav
+      aria-label="任务进度"
+      data-testid="ticket-progress-steps"
+      className="oc-surface-recessed rounded-xl p-2"
+    >
+      <ol className="grid grid-cols-4 gap-1">
+        {FOUR_COLUMNS.map((step, idx) => {
+          const isCurrent = !canceled && idx === activeIdx
+          const isCompleted = !canceled && activeIdx > idx
+          const reachable = canDropTicketToColumn(ticket, step.id)
+          const disabledReason =
+            !isCurrent && !reachable ? getColumnTransitionDisabledReason(ticket, step.id) : null
+          const clickable = Boolean(onMoveColumn) && !isCurrent && reachable
+          return (
+            <li key={step.id} className="min-w-0">
+              <button
+                type="button"
+                disabled={!clickable}
+                aria-current={isCurrent ? 'step' : undefined}
+                aria-disabled={!clickable && !isCurrent ? true : undefined}
+                title={disabledReason ?? undefined}
+                data-testid={`ticket-step-${step.id}`}
+                onClick={() => {
+                  if (clickable) onMoveColumn?.(ticket, step.id)
+                }}
+                className={cn(
+                  'flex w-full items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11',
+                  isCurrent
+                    ? 'bg-surface text-fg shadow-xs ring-1 ring-border'
+                    : !reachable
+                      ? 'cursor-not-allowed text-faint/55 opacity-60'
+                      : isCompleted
+                        ? 'text-success hover:bg-hover/70'
+                        : 'text-faint hover:bg-hover/60 hover:text-muted',
+                  !clickable && reachable && 'cursor-default',
+                )}
+              >
+                {isCompleted ? (
+                  <Check size={12} strokeWidth={2.2} className="shrink-0" aria-hidden="true" />
+                ) : (
+                  <span className="tabular-nums opacity-70">{idx + 1}</span>
+                )}
+                <span className="truncate">{step.title}</span>
+              </button>
+            </li>
+          )
+        })}
+      </ol>
+    </nav>
   )
 }
 
@@ -166,6 +230,7 @@ export function TicketDrawer({
   onDetailLoaded,
   onOpenSession,
   onConfigureStage,
+  onMoveColumn,
 }: {
   auth: AuthSession
   ticket: Ticket | null
@@ -187,6 +252,7 @@ export function TicketDrawer({
   onDetailLoaded?: (ticket: Ticket) => void
   onOpenSession?: (sessionId: string) => void
   onConfigureStage?: () => void
+  onMoveColumn?: (ticket: Ticket, target: FourColumnId) => void
 }) {
   const toast = useToast()
   const [descriptionOpen, setDescriptionOpen] = useState(desktop)
@@ -207,6 +273,9 @@ export function TicketDrawer({
   const [patrolling, setPatrolling] = useState(false)
   const [execution, setExecution] = useState<TicketRun | null>(null)
   const [executionNeedsSetup, setExecutionNeedsSetup] = useState(false)
+  const [executionSetupReason, setExecutionSetupReason] = useState<
+    "stage_agent_unavailable" | "stage_model_unavailable" | null
+  >(null)
   const [stopState, setStopState] = useState<'requesting' | 'stopping' | null>(null)
 
   const ownerLookup = ticketRef || ticket?.identifier || ticket?.id || null
@@ -243,6 +312,7 @@ export function TicketDrawer({
     if (execution) setExecution(null)
     if (stopState) setStopState(null)
     if (executionNeedsSetup) setExecutionNeedsSetup(false)
+    if (executionSetupReason) setExecutionSetupReason(null)
     paintedOwnerRef.current = paintedOwner
   }
   const current =
@@ -304,8 +374,10 @@ export function TicketDrawer({
       ? detailStage
       : (stages.find((stage) => stage.id === current?.stageId) ?? null)
   const needsSetup = currentStage?.kind === 'ai' && (!currentStage.agentId || executionNeedsSetup)
+  const hasExternalReadyStart = Boolean(actions) && current?.status === 'ready'
   const canRetry =
     !needsSetup &&
+    !hasExternalReadyStart &&
     !activeExecution &&
     !!execution &&
     !!current &&
@@ -316,6 +388,7 @@ export function TicketDrawer({
     currentStage?.kind === 'ai'
   const canStart =
     !needsSetup &&
+    !hasExternalReadyStart &&
     !canRetry &&
     !activeExecution &&
     !!current &&
@@ -411,7 +484,7 @@ export function TicketDrawer({
         setTimeline(mergeExecution(history.acceptLatest(items), executionRef.current))
       } catch (e) {
         if (e instanceof AuthEpochStaleError || cancelled || ownerGen.current !== gen) return
-        toast(taskboardErrorMessage(e, '加载单据详情失败'), 'error')
+        toast(taskboardErrorMessage(e, "加载任务详情失败"), "error")
       } finally {
         if (!cancelled && ownerGen.current === gen) setLoading(false)
       }
@@ -571,18 +644,18 @@ export function TicketDrawer({
         onTicketUpdated(out.ticket)
       }
       setEditing(false)
-      toast('已更新需求', 'success')
+      toast("已更新任务", "success")
       void onReconcile()
       void refreshAfterWrite(out.ticket.identifier, gen)
     } catch (e) {
       if (e instanceof AuthEpochStaleError || ownerGen.current !== gen) return
       if (isVersionConflict(e)) {
-        toast(taskboardErrorMessage(e, '单据已被更新，已刷新'), 'error')
+        toast(taskboardErrorMessage(e, "任务已被更新，已刷新"), "error")
         void onReconcile()
         void refreshAfterWrite(current.identifier, gen)
         return
       }
-      toast(taskboardErrorMessage(e, '保存需求失败'), 'error')
+      toast(taskboardErrorMessage(e, "保存任务失败"), "error")
     } finally {
       if (ownerGen.current === gen) setSaving(false)
     }
@@ -758,20 +831,23 @@ export function TicketDrawer({
         setDetail(out.ticket)
         onTicketUpdated(out.ticket)
       }
-      toast('已开始巡检', 'success')
+      toast("已开始执行", "success")
       void onReconcile()
       void refreshAfterWrite(out.ticket.identifier, gen)
     } catch (e) {
       if (e instanceof AuthEpochStaleError || ownerGen.current !== gen) return
       if (isVersionConflict(e)) {
-        toast(taskboardErrorMessage(e, '单据已被更新，已刷新'), 'error')
+        toast(taskboardErrorMessage(e, "任务已被更新，已刷新"), "error")
         void onReconcile()
         void refreshAfterWrite(current.identifier, gen)
         return
       }
-      if (['stage_agent_unavailable', 'stage_model_unavailable'].includes(boardErrorCode(e) ?? ''))
+      const errCode = boardErrorCode(e)
+      if (errCode === "stage_agent_unavailable" || errCode === "stage_model_unavailable") {
         setExecutionNeedsSetup(true)
-      toast(taskboardErrorMessage(e, '启动巡检失败'), 'error')
+        setExecutionSetupReason(errCode)
+      }
+      toast(taskboardErrorMessage(e, "启动执行失败"), "error")
     } finally {
       if (ownerGen.current === gen) setPatrolling(false)
     }
@@ -833,11 +909,11 @@ export function TicketDrawer({
         if (!next) onClose()
       }}
       side={desktop ? 'right' : 'bottom'}
-      srTitle={current ? current.identifier : '单据详情'}
+      srTitle={current ? current.identifier : '任务详情'}
       className={desktop ? 'w-[36rem] max-w-[96vw]' : 'h-[94dvh] max-h-[94dvh]'}
     >
       <DrawerBar
-        label={current?.identifier ?? ticketRef ?? '单据详情'}
+        label={current?.identifier ?? ticketRef ?? '任务详情'}
         ticketType={current?.type}
         onClose={onClose}
       />
@@ -847,24 +923,26 @@ export function TicketDrawer({
           ref={scrollContainer}
           className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 pt-3 pb-5"
         >
-          <div>
+          <TicketFourStepBar ticket={current} onMoveColumn={onMoveColumn} />
+
+          <div className="border-b border-border/60 pb-3.5">
             {editing ? (
               <div
-                className="oc-surface-card flex flex-col gap-3 rounded-xl p-3.5"
+                className="flex flex-col gap-3"
                 data-testid="ticket-drawer-edit-form"
               >
-                <Field label="标题" required>
+                <Field label="任务名称" required>
                   <Input
-                    aria-label="单据标题"
+                    aria-label="任务名称"
                     value={draftTitle}
                     onChange={(e) => setDraftTitle(e.target.value)}
                   />
                 </Field>
-                <Field label="描述" hint="支持 Markdown：标题、列表、代码块、链接">
+                <Field label="补充说明" hint="支持 Markdown：背景、验收标准、注意事项">
                   <textarea
-                    aria-label="单据描述"
-                    placeholder="写清复现步骤、验收标准、范围内外"
-                    className="oc-field-control min-h-28 w-full rounded-lg border border-border-control bg-surface px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-sm"
+                    aria-label="任务说明"
+                    placeholder="补充具体要求、验收标准或参考资料"
+                    className="oc-field-control min-h-28 w-full rounded-lg border border-border-control/30 px-3.5 py-2.5 text-base leading-relaxed text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-sm"
                     value={draftBody}
                     onChange={(e) => setDraftBody(e.target.value)}
                   />
@@ -876,10 +954,13 @@ export function TicketDrawer({
                       inputSize="sm"
                       value={draftPriority}
                       onValueChange={(v) => setDraftPriority(v as TicketPriority)}
-                      options={TICKET_PRIORITIES.map((p) => ({ value: p, label: p }))}
+                      options={TICKET_PRIORITIES.map((p) => ({
+                        value: p,
+                        label: `${humanizePriority(p)} (${p})`,
+                      }))}
                     />
                   </Field>
-                  <Field label="执行者">
+                  <Field label="执行助手">
                     <Select
                       aria-label="执行者"
                       inputSize="sm"
@@ -894,7 +975,7 @@ export function TicketDrawer({
                     任务已被更新，当前草稿已保留。保存时会检查冲突；可放弃修改后重新编辑最新内容。
                   </output>
                 )}
-                <div className="flex flex-wrap gap-1.5 border-t border-border/60 pt-2.5">
+                <div className="flex flex-wrap gap-1.5 pt-1">
                   <Button
                     type="button"
                     size="sm"
@@ -911,40 +992,32 @@ export function TicketDrawer({
                 </div>
               </div>
             ) : (
-              <div className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3.5">
+              <div className="flex flex-col gap-2.5">
                 <h2 className="text-title font-semibold leading-snug tracking-tight text-fg">
                   {current.title}
                 </h2>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge tone="neutral" size="sm">{TICKET_TYPE_LABEL[current.type]}</Badge>
-                  <span className="sr-only"> · </span>
-                  <Badge tone={TICKET_PRIORITY_TONE[current.priority]} size="sm">{current.priority}</Badge>
-                  <span className="sr-only"> · </span>
-                  <Badge tone={drawerStatusTone(current.status)} size="sm">{TICKET_STATUS_LABEL[current.status]}</Badge>
-                  {stageName && (<><span className="sr-only"> · </span><Badge tone="info" size="sm">{stageName}</Badge></>)}
+                  <Badge tone={drawerStatusTone(current.status)} size="sm">
+                    {humanizeTicketStatus(current.status)}
+                  </Badge>
+                  {isHighPriority(current.priority) && (
+                    <Badge tone={TICKET_PRIORITY_TONE[current.priority]} size="sm">
+                      {humanizePriority(current.priority)}
+                    </Badge>
+                  )}
                 </div>
                 {(assigneeLabel(current.assignee) || current.approvedBy) && (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-caption text-muted">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-caption text-muted">
                     {assigneeLabel(current.assignee) && (
                       <span className="inline-flex items-center gap-1.5">
-                        <span
-                          className="oc-avatar-ring inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"
-                          aria-hidden
-                        >
-                          <Bot size={10} />
-                        </span>
+                        <Bot size={12} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
                         <span>{assigneeLabel(current.assignee)}</span>
                       </span>
                     )}
                     {current.approvedBy && (
                       <span className="inline-flex items-center gap-1.5">
-                        <span
-                          className="oc-avatar-ring inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-hover text-muted"
-                          aria-hidden
-                        >
-                          <UserCheck size={10} />
-                        </span>
-                        <span>批准人 {assigneeLabel(current.approvedBy) ?? current.approvedBy}</span>
+                        <UserCheck size={12} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
+                        <span>确认人 {assigneeLabel(current.approvedBy) ?? current.approvedBy}</span>
                       </span>
                     )}
                   </div>
@@ -958,9 +1031,9 @@ export function TicketDrawer({
               <details
                 open={descriptionOpen}
                 onToggle={(event) => setDescriptionOpen(event.currentTarget.open)}
-                className="oc-surface-card group rounded-xl px-3.5 py-2"
+                className="group border-b border-border/60 pb-3"
               >
-                <summary className="flex min-h-11 cursor-pointer select-none items-center justify-between gap-2 text-caption font-medium text-muted [&::-webkit-details-marker]:hidden">
+                <summary className="flex min-h-9 cursor-pointer select-none items-center justify-between gap-2 text-caption font-medium text-muted [&::-webkit-details-marker]:hidden">
                   <span>任务说明</span>
                   <ChevronDown
                     size={14}
@@ -969,30 +1042,49 @@ export function TicketDrawer({
                   />
                 </summary>
                 {descriptionOpen && (
-                  <div className="mt-1 border-t border-border/60 pt-2.5 pb-1">
+                  <div className="pt-2">
                     <TicketMarkdown testId="ticket-body-md">{current.body}</TicketMarkdown>
                   </div>
                 )}
               </details>
             ) : (
-              <p className="oc-surface-recessed rounded-xl px-3.5 py-2.5 text-meta text-faint">
-                还没有描述
+              <p className="border-b border-border/60 pb-3 text-meta text-faint">
+                还没有补充说明
               </p>
             ))}
 
-          {current.status === 'blocked' && current.blockedReason && (
-            <p className="oc-callout oc-callout-danger rounded-xl px-3.5 py-2.5 text-body text-danger">
-              受阻：{current.blockedReason}
+          {current.status === "blocked" && current.blockedReason && (
+            <p className="oc-callout oc-callout-warning rounded-xl px-3.5 py-2.5 text-body text-warning">
+              暂缓原因：{current.blockedReason}
             </p>
           )}
 
           {needsSetup && (
-            <div className="oc-callout oc-callout-warning flex flex-col gap-2 rounded-xl px-3.5 py-3 text-body">
-              <div className="flex items-start gap-2.5">
-                <span className="oc-icon-badge oc-icon-badge-warning mt-0.5 size-7 rounded-lg" aria-hidden>
-                  <Wrench size={14} />
-                </span>
-                <p className="min-w-0 flex-1 text-fg">执行助手待配置，请先选择已安装且可用的助手。</p>
+            <div
+              data-testid="ticket-needs-setup-notice"
+              className="oc-callout oc-callout-warning flex flex-col gap-2 rounded-xl px-3.5 py-3 text-body"
+            >
+              <div className="flex items-start gap-2">
+                <Wrench size={14} strokeWidth={1.75} className="mt-0.5 shrink-0 text-warning" aria-hidden />
+                <p className="min-w-0 flex-1 text-fg">
+                  {!currentStage?.agentId
+                    ? `当前阶段「${currentStage?.name ?? "AI 执行"}」尚未配置执行助手，无法自动运行。${
+                        onConfigureStage
+                          ? "请点击下方按钮前往选择已安装的可用助手。"
+                          : "请前往任务看板右上角「··· → 高级设置 → 执行阶段」为该阶段选择可用助手。"
+                      }`
+                    : executionSetupReason === "stage_model_unavailable"
+                      ? `当前阶段「${currentStage.name}」指定的模型${currentStage.model ? `「${currentStage.model}」` : ""}当前不可用，无法运行。${
+                          onConfigureStage
+                            ? "请点击下方按钮前往更换可用模型或改为跟随助手默认。"
+                            : "请前往任务看板右上角「··· → 高级设置 → 执行阶段」更换可用模型。"
+                        }`
+                      : `当前阶段「${currentStage.name}」绑定的执行助手「${currentStage.agentId}」不可用或未安装，无法运行。${
+                          onConfigureStage
+                            ? "请点击下方按钮前往重新选择已安装的可用助手。"
+                            : "请前往任务看板右上角「··· → 高级设置 → 执行阶段」重新选择可用助手。"
+                        }`}
+                </p>
               </div>
               {onConfigureStage && (
                 <div>
@@ -1010,7 +1102,7 @@ export function TicketDrawer({
             </div>
           )}
 
-          <div className="oc-surface-recessed flex flex-wrap items-center gap-1.5 rounded-xl p-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {actions}
             {!editing && current.status !== 'done' && current.status !== 'canceled' && (
               <Button
@@ -1021,7 +1113,7 @@ export function TicketDrawer({
                 onClick={() => beginEdit(current)}
               >
                 <Pencil size={13} />
-                改需求
+                编辑
               </Button>
             )}
             {activeExecution && (
@@ -1054,7 +1146,7 @@ export function TicketDrawer({
                 onClick={() => void runPatrol(true)}
               >
                 <RotateCcw size={13} />
-                重新执行本阶段
+                重新运行
               </Button>
             )}
             {canStart && (
@@ -1068,7 +1160,7 @@ export function TicketDrawer({
                 onClick={() => void runPatrol()}
               >
                 <Play size={13} />
-                {current.status === 'waiting_human' ? '重新执行本阶段' : '开始执行'}
+                {current.status === "waiting_human" ? "重新运行" : "开始执行"}
               </Button>
             )}
             {current.originSessionKey && onOpenSession && (
@@ -1145,12 +1237,23 @@ export function TicketDrawer({
                   aria-label="评论"
                   data-testid="ticket-drawer-comment"
                   className="min-h-20 w-full resize-y bg-transparent px-1.5 py-1 text-base leading-relaxed text-fg outline-none placeholder:text-faint md:text-sm"
-                  placeholder="写一条拍板意见，支持 Markdown"
+                  placeholder={
+                    current.status === "waiting_human"
+                      ? "写一条拍板意见…（⌘/Ctrl + Enter 发送）"
+                      : "补充说明、进展或备注…（⌘/Ctrl + Enter 发送）"
+                  }
                   value={comment}
                   onChange={(e) => setComment(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                      e.preventDefault()
+                      if (!commenting) void submitComment()
+                    }
+                  }}
                 />
                 <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
-                  <span className="text-caption text-faint">支持 Markdown</span>
+                  <span className="text-caption text-faint">支持 Markdown · ⌘/Ctrl + Enter 发送</span>
                   <Button
                     type="button"
                     size="sm"

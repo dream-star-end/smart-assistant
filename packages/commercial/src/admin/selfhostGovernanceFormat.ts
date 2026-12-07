@@ -5,12 +5,12 @@
 import { sha256HexUtf8, timingSafeHexEqual } from "../crypto/digest.js";
 import {
   isValidGovernanceApprovalId, isValidGovernanceMode,
-  type GovernanceApprovalClassification, type GovernanceApprovalDecision, type GovernanceApprovalKind,
-  type GovernanceApprovalRecommendation, type GovernanceApprovalStatus, type GovernanceAuditItem,
-  type GovernanceBreakerState, type GovernanceCockpitGauge, type GovernanceCockpitSummary, type GovernanceMode,
-  type GovernanceModeState, type GovernanceResumeStatus, type GovernanceRiskCategory, type GovernanceSafetyLight,
-  type GovernanceSafetyLightKey, type GovernanceStewardVerdict, type PendingGovernanceApproval,
-  type SafetyLightLevel,
+  type GovernanceAgentAuditResult, type GovernanceAgentAuditVerdict, type GovernanceApprovalClassification,
+  type GovernanceApprovalDecision, type GovernanceApprovalKind, type GovernanceApprovalRecommendation,
+  type GovernanceApprovalStatus, type GovernanceAuditItem, type GovernanceBreakerState, type GovernanceCockpitGauge,
+  type GovernanceCockpitSummary, type GovernanceMode, type GovernanceModeState, type GovernanceResumeStatus,
+  type GovernanceRiskCategory, type GovernanceSafetyLight, type GovernanceSafetyLightKey,
+  type GovernanceStewardVerdict, type PendingGovernanceApproval, type SafetyLightLevel,
 } from "./selfhostGovernanceTypes.js";
 
 type JsonRecord = Record<string, unknown>;
@@ -41,6 +41,9 @@ const RESUME_STATUSES: ReadonlySet<string> = new Set<GovernanceResumeStatus>([
   "not_started", "starting", "started", "running", "not_started_busy", "head_moved", "completed", "failed", "skipped", "not_applicable",
 ]);
 const STEWARD_VERDICTS: ReadonlySet<string> = new Set(["approve", "veto", "missing", "invalid"]);
+const AGENT_AUDIT_VERDICTS: ReadonlySet<string> = new Set<GovernanceAgentAuditVerdict>(["approve", "reject", "error"]);
+const AGENT_AUDIT_RISK_LEVELS: ReadonlySet<string> = new Set(["low", "medium", "high"]);
+const DECIDED_BY_KINDS: ReadonlySet<string> = new Set(["agent_auditor", "human_admin", "system"]);
 
 const asRec = (v: unknown): JsonRecord | null => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as JsonRecord) : null);
 const asStr = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
@@ -183,16 +186,68 @@ function normalizeStewardVerdict(raw: unknown): GovernanceStewardVerdict {
   return out;
 }
 
+export function normalizeAgentAudit(raw: unknown): GovernanceAgentAuditResult | undefined {
+  const obj = asRec(raw);
+  const verdictRaw = asStr(obj?.verdict);
+  if (!obj || !verdictRaw || !AGENT_AUDIT_VERDICTS.has(verdictRaw)) return undefined;
+  const out: GovernanceAgentAuditResult = {
+    verdict: verdictRaw as GovernanceAgentAuditVerdict,
+    model: asStr(obj.model) ?? "unknown",
+    summary: asStr(obj.summary) ?? asStr(obj.reason) ?? asStr(obj.error) ?? "",
+    checkedAt: asStr(obj.checkedAt) ?? "",
+  };
+  const reason = asStr(obj.reason); if (reason) out.reason = reason;
+  const risk = asStr(obj.riskLevel); if (risk && AGENT_AUDIT_RISK_LEVELS.has(risk)) out.riskLevel = risk as GovernanceAgentAuditResult["riskLevel"];
+  const error = asStr(obj.error); if (error) out.error = error;
+  const durationMs = asNum(obj.durationMs); if (durationMs !== undefined && durationMs >= 0) out.durationMs = durationMs;
+  return out;
+}
+
+export function parseApprovalJsonCandidate(rawText: string): JsonRecord | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  const candidates: string[] = [trimmed];
+  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (lines[i]!.startsWith("{") && lines[i]!.endsWith("}")) candidates.push(lines[i]!);
+  }
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
+  for (const cand of candidates) {
+    try {
+      const parsed = asRec(JSON.parse(cand));
+      if (!parsed) continue;
+      const inner = asRec(parsed.approval) ?? parsed;
+      const id = asStr(inner.id);
+      if (id && isValidGovernanceApprovalId(id)) return inner;
+    } catch {
+      // ignore non-JSON chunks
+    }
+  }
+  return null;
+}
+
 function normalizeDecision(raw: unknown): GovernanceApprovalDecision | undefined {
   const obj = asRec(raw);
   if (!obj || (obj.action !== "approve" && obj.action !== "reject")) return undefined;
+  const decidedBy = asStr(obj.decidedBy) ?? "unknown";
+  const kindRaw = asStr(obj.decidedByKind);
+  const decidedByKind: GovernanceApprovalDecision["decidedByKind"] =
+    kindRaw && DECIDED_BY_KINDS.has(kindRaw)
+      ? (kindRaw as GovernanceApprovalDecision["decidedByKind"])
+      : decidedBy.startsWith("agent-auditor:")
+        ? "agent_auditor"
+        : "human_admin";
   const out: GovernanceApprovalDecision = {
     action: obj.action,
-    decidedBy: asStr(obj.decidedBy) ?? "unknown",
+    decidedBy,
+    decidedByKind,
     decidedAt: asStr(obj.decidedAt) ?? "",
   };
   const note = asStr(obj.note); if (note) out.note = note;
   const artifact = asStr(obj.issuedArtifactId) ?? asStr(obj.voucherId); if (artifact) out.issuedArtifactId = artifact;
+  const agentAudit = normalizeAgentAudit(obj.agentAudit); if (agentAudit) out.agentAudit = agentAudit;
   const rs = asStr(obj.resumeStatus); if (rs && RESUME_STATUSES.has(rs)) out.resumeStatus = rs as GovernanceResumeStatus;
   const ru = asStr(obj.resumeUnit); if (ru) out.resumeUnit = ru;
   const rd = asStr(obj.resumeDetail); if (rd) out.resumeDetail = rd;
@@ -336,6 +391,7 @@ function extractApprovalOptionals(raw: JsonRecord): Partial<PendingGovernanceApp
   const cls = asStr(raw.classification); if (cls && APPROVAL_CLASSES.has(cls)) opt.classification = cls as GovernanceApprovalClassification;
   const awc = asBool(raw.allowWholeCommit); if (awc !== undefined) opt.allowWholeCommit = awc;
   const lastErr = asStr(raw.lastError); if (lastErr) opt.lastError = lastErr;
+  const agentAudit = normalizeAgentAudit(raw.agentAudit); if (agentAudit) opt.agentAudit = agentAudit;
   const decision = normalizeDecision(raw.decision); if (decision) opt.decision = decision;
   return opt;
 }
@@ -411,9 +467,28 @@ const AUDIT_FORMATTERS: Readonly<Record<string, AuditFormatter>> = {
     const br = asStr(r.branch) ?? "未知分支";
     if (o === "ok_auto_noncore_billing") return { label: "非核心计费辅助自动放行", detail: "仅涉及非核心计费辅助模块，未改动计费规则，已自动放行" };
     if (o === "ok_semantic_no_runtime_billing" || o === "ok_auto_no_runtime_billing") return { label: "纯注释/类型声明自动放行", detail: "仅改动注释或类型声明，未影响计费运行逻辑，已自动放行" };
+    if (o === "ok_billing_advisory") return { label: "计费变更提示放行", detail: `计费辅助变更已通过提示性检查并自动放行（${br}）` };
     if (o === "ok_semantic_noncore") return { label: "爆破半径语义降噪放行", detail: `纯注释/类型变更且已过严格 HMAC 跨家族审计，自动放行（${br}）` };
     if (o === "blocked") return { label: "爆破半径拦截", detail: `已拦截高敏变更（${asStr(r.code) ?? "受保护路径"}，分支 ${br}）` };
     return { label: "爆破半径校验通过", detail: `分支 ${br} 爆破半径检查通过` };
+  },
+  agent_auto_audit: (r, o) => {
+    const id = asStr(r.approvalId) ?? asStr(r.id) ?? "-";
+    const actor = asStr(r.actor) ?? "";
+    const model = asStr(r.model) ?? (actor.startsWith("agent-auditor:") ? actor.slice("agent-auditor:".length) : "独立审计 Agent");
+    const verdict = asStr(r.verdict) ?? (o === "ok" ? "approve" : o === "rejected" ? "reject" : "error");
+    const summary = asStr(r.summary) ?? asStr(r.note);
+    if (verdict === "approve") {
+      const artifact = asStr(r.issuedArtifactId) ?? asStr(r.voucherId);
+      const head = [`审批单 ${id}`, `模型 ${model}`, ...(artifact ? [`凭证 ${artifact}`] : [])].join("，");
+      return { label: "Agent 自动审计批准", detail: `${head}：${summary ?? asStr(r.reason) ?? "已通过独立审计并自动放行"}` };
+    }
+    if (verdict === "reject") {
+      const reason = asStr(r.reason) ?? summary ?? "未通过独立安全审计";
+      return { label: "Agent 自动审计驳回", detail: `审批单 ${id}（模型 ${model}）已驳回：${reason}` };
+    }
+    const errText = asStr(r.error) ?? asStr(r.reason) ?? summary ?? `执行异常（${o}）`;
+    return { label: "Agent 自动审计失败拦截", detail: `审批单 ${id}（模型 ${model}）fail-closed 拦截：${errText}` };
   },
   issue_blast_voucher: (r) => ({ label: "签发爆破半径凭证", detail: `已签发凭证 ${asStr(r.voucherId) ?? "-"}（范围：${asStr(r.scope) ?? "-"}）` }),
   approve_a0: (r) => ({ label: "签发 A0 放行印章", detail: `已放行提交 ${shortSha(r)}${suffixReason(r)}` }),
@@ -423,7 +498,15 @@ const AUDIT_FORMATTERS: Readonly<Record<string, AuditFormatter>> = {
   record_rollback: (r) => ({ label: "记录发版回滚", detail: `列车 ${asStr(r.train) ?? "-"} 回滚（近 7 天累计 ${fmtNum(r.rollbackCount7d, " 次")}）` }),
   trip_breaker: (r) => ({ label: "触发熔断总闸", detail: `列车 ${asStr(r.train) ?? "-"} 触发熔断（近 7 天累计 ${fmtNum(r.rollbackCount7d, " 次")}）` }),
   check_cost_breaker: (r, o) => ({ label: "算力预算检查", detail: `当日开销 $${fmtNum(r.dailyUsd)} / 上限 $${fmtNum(r.limitUsd)}（${o === "tripped" ? "已熔断" : "正常"}）` }),
-  unlock_breaker: (r) => ({ label: "人工解锁熔断", detail: `已确认根因并恢复自治运行${suffixReason(r)}` }),
+  unlock_breaker: (r) => {
+    const isAgent = (asStr(r.actor) ?? "").startsWith("agent-auditor:");
+    return {
+      label: isAgent ? "Agent 自动审计解锁熔断" : "人工解锁熔断",
+      detail: isAgent
+        ? `独立审计 Agent 已核验根因并恢复自治运行${suffixReason(r)}`
+        : `已确认根因并恢复自治运行${suffixReason(r)}`,
+    };
+  },
   record_pending_approval: (r) => ({ label: "生成待拍板审批单", detail: `已创建审批单 ${asStr(r.approvalId) ?? asStr(r.id) ?? "-"}（${asStr(r.code) ?? "待审核"}）` }),
   decide_pending_approval: (r) => {
     const isRej = asStr(r.decision) === "reject";
@@ -540,8 +623,14 @@ function buildFallbackCostAndMetaGauges(
     },
     {
       id: "metaGuardrailIntegrity", title: "元护栏完整性审计", light: pendingCount > 0 ? "yellow" : "unknown",
-      summary: pendingCount > 0 ? `当前有 ${pendingCount} 项高敏拦截等待拍板` : "未采集周报（实时控制面暂无待拍板拦截）",
-      metrics: [{ label: "待拍板审批单", value: `${pendingCount} 项` }, { label: "近期拦截记录", value: `${blocked} 条` }],
+      summary: pendingCount > 0
+        ? `当前有 ${pendingCount} 项遗留待处理审批单，可交由独立审计 Agent 自动裁决`
+        : "严格全自动 Agent 审计已启用（无堆积待审批单，暂未采集周报）",
+      metrics: [
+        { label: "审批策略", value: "Agent 严格全自动" },
+        { label: "待处理审批单", value: `${pendingCount} 项` },
+        { label: "近期拦截记录", value: `${blocked} 条` },
+      ],
     },
   ];
 }
@@ -571,7 +660,7 @@ export function buildFallbackCockpit(input: {
     input.breaker.readError || input.breaker.tripped ? "red" : input.breaker.recentRollbacks > 0 ? "yellow" : "unknown";
   const deliverySummary = input.breaker.readError
     ? (input.breaker.readErrorMessage ?? "熔断状态文件读取异常，无法确认健康")
-    : input.breaker.tripped ? "发版熔断已触发，等待人工确认根因解锁" : "未采集周报（实时控制面暂无活跃熔断）";
+    : input.breaker.tripped ? "发版熔断已触发，等待独立审计 Agent 或管理员核验解锁" : "未采集周报（实时控制面暂无活跃熔断）";
   const [costGauge, metaGauge] = buildFallbackCostAndMetaGauges(
     input.breaker, input.hasCostBreakerFile, input.pendingApprovals.length, blocked,
   );

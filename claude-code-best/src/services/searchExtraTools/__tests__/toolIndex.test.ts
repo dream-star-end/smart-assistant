@@ -165,6 +165,37 @@ describe('searchTools', () => {
     expect(results).toEqual([])
   })
 
+  test('OCV5-978: snake_case MCP query skill_view ranks mcp__openclaude-memory__skill_view first despite sibling description mentions', async () => {
+    const tools = [
+      makeMockTool({
+        name: 'mcp__openclaude-memory__skill_list',
+        isMcp: true,
+        prompt: async () =>
+          'List all available skill names. Use `skill_search` or `skill_view` when the name is known. Metadata only; use `skill_view` for instructions.',
+      }),
+      makeMockTool({
+        name: 'mcp__openclaude-memory__skill_search',
+        isMcp: true,
+        prompt: async () =>
+          'Search available skills. Use this before `skill_view`. Returns metadata only; call `skill_view(name)` for full instructions.',
+      }),
+      makeMockTool({
+        name: 'mcp__openclaude-memory__skill_view',
+        isMcp: true,
+        prompt: async () =>
+          'Load the full instructions of a named skill (tier-2 progressive disclosure). Optionally pass `subfile`.',
+      }),
+    ] as unknown as import('../../../Tool.js').Tool[]
+
+    const index = await buildToolIndex(tools)
+    const results = searchTools('skill_view', index)
+    expect(results.length).toBeGreaterThan(0)
+    expect(results[0]!.name).toBe('mcp__openclaude-memory__skill_view')
+
+    const spaced = searchTools('skill view', index)
+    expect(spaced[0]!.name).toBe('mcp__openclaude-memory__skill_view')
+  })
+
   test('CJK tokenization produces bigrams', async () => {
     // Verify CJK text is tokenized into bigrams (delegated to localSearch.tokenize)
     const { tokenizeAndStem } = await import('../../skillSearch/localSearch.js')

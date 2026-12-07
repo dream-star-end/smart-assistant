@@ -15,10 +15,14 @@ export function delegateMcpBudgetEnvironment(
   }
 }
 
-/** Match CCB getMcpToolTimeoutMs; this changes only the delegate budget. */
+/** Match CCB getMcpToolTimeoutMs; for tool-only remote hosts, also expose resumable `oc_bash`. */
 export function ccbDelegateMcpBudgetEnvironment(
   env: NodeJS.ProcessEnv = process.env,
+  opts?: { readonly toolOnly?: boolean },
 ): Record<string, string> {
   const toolTimeoutMs = Number.parseInt(env.MCP_TOOL_TIMEOUT || '', 10) || 100_000_000
-  return delegateMcpBudgetEnvironment(toolTimeoutMs)
+  return {
+    ...delegateMcpBudgetEnvironment(toolTimeoutMs),
+    ...(opts?.toolOnly ? { OPENCLAUDE_ENGINE: 'antigravity' } : {}),
+  }
 }

@@ -9,6 +9,7 @@
  *   after a request has been transmitted over a connected socket.
  */
 import { request as httpRequest } from 'node:http'
+import { sleep as kernelSleep } from '@openclaude/kernel'
 import type {
   Cc5PreparedContainer,
   RemoteLaneRequest,
@@ -110,10 +111,7 @@ class PreConnectRetryableError extends Error {
 }
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
-  })
+  return kernelSleep(ms, { unref: true })
 }
 
 function sendUnixHttpOnce(args: {

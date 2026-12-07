@@ -47,20 +47,18 @@ check:ci-parity`(挂在 typecheck job 里)机器核对 —— 任一方向差集
 本地预检快车道:`npm run check:v5:fast`(`scripts/select-gates.ts` + `scripts/run-v5-fast.ts`)。它按 `git diff origin/feat/v5-aurora-rewrite...HEAD` ∪ 工作区裁剪要跑的门,并把独立门并行执行;带 `test-mutex.sh commercial` 锁的 两门(unit / integ)彼此串行,避免再制造锁竞争。**它不是 CI 的替代,也不进入 `check:v5` 链** —— parity 门只核对全量集合。T2 / nightly / 合并前仍跑 `npm run check:v5`。
 
 注意:`check:v5` 是 v5 的质量门,**不含** biome lint(`npm run lint`,当前 3657 error
-存量,见「已知风险」)/ `test:web` / `lint:undefined-refs`(后两者只服务
-`packages/web`);v3 / 个人版的全量门仍是 `npm run check`。
+存量,见「已知风险」)与 `lint:undefined-refs`(仅用于遗留 vanilla 模块检查);v3 / 个人版的全量门仍是 `npm run check`。
 
 integ 分两档:**PR 门第一梯队**(22 文件 / 473 例,pr-1/2/3 三片)已在 `check:v5` 与 CI 里;
 **夜跑梯队**(其余 87 文件)走 `.github/workflows/v5-integ-nightly.yml`,失败开工单而非阻塞 PR。
 梯队清单由 `npm run lint:integ-tiers` 强制:新增 `*.integ.test.ts` 不登记进任一梯队即红
 (近 30 天新增了 59 个 integ 文件,没有这条门一年后又会攒出一堆谁也不跑的用例)。
 
-`packages/web` 的作用面**不是"v5 完全不加载"那么简单**,见
-`packages/web/README.md`:v5 master 注入 `OC_RUNTIME_CHANNEL=v5` → web root =
-`packages/web-react/dist`,本包确实不加载;但 master **有意不**向用户容器注入该 env
-(v3supervisor 明确注释:它会改变 in-container CLI 的 web-root 语义),所以容器里
-CLI 落到默认 `v3` 分支、`packages/web/public` 就是容器的 web root。
-因此本轮只把它移出 v5 门禁范围,**没有**把它加进任何生产分发排除清单。
+前端静态资源与遗留包说明(OCV5-928 起生效):v5 master 注入 `OC_RUNTIME_CHANNEL=v5` →
+web root = `packages/web-react/dist`(`spa` 模式);v5 用户容器默认以 headless 模式运行、
+不挂载静态 web root;非 v5 默认模式也不再回退到已卸载的遗留 vanilla 前端包(如需本地静态托管,
+可显式传入 `--web-dir` 或 `OC_WEB_DIR`,见 `packages/cli/src/commands/gateway.ts`)。遗留
+vanilla 前端包及其 `test:web` 脚本已在 V5 仓库彻底移除。
 
 ### CI parity 门(`scripts/check-ci-parity.ts`)
 

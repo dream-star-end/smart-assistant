@@ -23,7 +23,8 @@ import { REVIEW_VERDICT_NEEDS_FIX, REVIEW_VERDICT_PASS } from "@openclaude/proto
 import { isServerAuthoredRow } from "./model";
 import type { BashTail, ChatMessage, ChildBlock } from "./model";
 import { friendlyBridgeErrorMessage, insufficientCreditsCopy, isSilentTurnErrorCode, problemCardPresentation } from "./pure";
-import { readUserError } from "./userErrorView";
+import { isModelSwitchConfirmationReason, modelSwitchConfirmationErrorPresentation } from "./recoveryNotices";
+import { readUserError } from "../userErrorView";
 
 /**
  * dispatch 终态错误码(免单语义:受理未执行 = 未计费 / 服务重启中断 = 已退款)。归一化小写。
@@ -122,17 +123,44 @@ export function collectTurnStatusRecordTurnIds(
 }
 
 export function isErrorCardSupersededByTurnStatus(
-  m: Pick<ChatMessage, "role" | "_errorCode" | "_clientMessageId" | "_turnStatusRecord" | "text">,
+  m: Pick<
+    ChatMessage,
+    | "role"
+    | "_errorCode"
+    | "_errorDetail"
+    | "_clientMessageId"
+    | "_turnStatusRecord"
+    | "text"
+    | "usage"
+    | "_turnTapeComplete"
+    | "_dispatchOutcome"
+  >,
   statusTurnIds: Set<string>,
 ): boolean {
-  return (
-    m.role === "assistant" &&
-    m._turnStatusRecord !== true &&
-    !!m._errorCode &&
-    typeof m._clientMessageId === "string" &&
-    statusTurnIds.has(m._clientMessageId) &&
-    !(m.text ?? "").trim()
+  if (
+    m.role !== "assistant" ||
+    m._turnStatusRecord === true ||
+    !m._errorCode ||
+    typeof m._clientMessageId !== "string" ||
+    !statusTurnIds.has(m._clientMessageId)
+  ) {
+    return false;
+  }
+  if (!(m.text ?? "").trim()) return true;
+  // Live bridge error cards store the fallback/code error copy in `m.text`
+  // without any model-authored prose; only keep the assistant error row when
+  // `errorPresentation` actually extracts a partial model answer (`bodyText`).
+  const presented = errorPresentation(
+    m._errorCode,
+    m.text,
+    m._errorDetail,
+    m.usage?.waived === true,
+    {
+      turnTapeComplete: m._turnTapeComplete,
+      dispatchOutcome: m._dispatchOutcome,
+    },
   );
+  return !presented.bodyText;
 }
 
 // ═══════════════ immutable turn tape lazy process controls ═══════════════
@@ -373,7 +401,7 @@ export function messageSignature(
         m.usage?.waived ? 1 : 0,
         m._truncated ?? "",
         m._errorCode ?? "",
-        JSON.stringify([Object.prototype.hasOwnProperty.call(m, "_recoverySkippedNotice"), m._recoverySkippedNotice ?? null]),
+        JSON.stringify([Object.prototype.hasOwnProperty.call(m, "_recoverySkippedNotice"), m._recoverySkippedNotice ?? null, m._recoverySkippedReason ?? null]),
         m._errorCardSnapshot?.disposition ?? "",
         m._errorCardSnapshot?.disposition === "card"
           ? `${m._errorCardSnapshot.tone}:${m._errorCardSnapshot.title}:${m._errorCardSnapshot.message}`
@@ -391,6 +419,7 @@ export function messageSignature(
         head,
         textSig(m.text),
         m.status ?? "",
+        m._errorCode ?? "",
         m._deliveryState ?? "",
         (m._media?.length ?? 0),
         m._replyTo
@@ -500,7 +529,7 @@ export function messageSignature(
         m._adoptedInto ?? "",
       ].join("|");
     default:
-      return [head, textSig(m.text)].join("|");
+      return [head, textSig(m.text), m._errorCode ?? "", m._recoverySkippedNotice ?? "", m._recoverySkippedReason ?? ""].join("|");
   }
 }
 
@@ -558,9 +587,10 @@ export function reviewVerdictBadge(
  * 末位 → 自动转完成态）。agent-group：以 _completed 为准（与末位无关，可并行多个）。
  */
 export function isLive(
-  m: Pick<ChatMessage, "role" | "_completed">,
+  m: Pick<ChatMessage, "role" | "_completed" | "cronPush">,
   ctx: { isLast: boolean; sending: boolean },
 ): boolean {
+  if (m.cronPush) return false;
   if (m.role === "agent-group" || m.role === "delegate-progress") return !m._completed;
   return ctx.isLast && ctx.sending;
 }
@@ -931,6 +961,9 @@ export function errorPresentation(
       ...(ref ? { detail: `请求 ID：${ref}` } : {}),
       waived: true,
     };
+  }
+  if (isModelSwitchConfirmationReason(normalized)) {
+    return modelSwitchConfirmationErrorPresentation(normalized, ref);
   }
   if (normalized === "service_restart") {
     // OCV5-646: master folds what the dispatch streamed into the restart tape;

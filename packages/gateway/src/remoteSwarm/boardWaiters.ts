@@ -3,21 +3,21 @@
  * tool execution for RemoteSwarmRuntime.
  */
 import { randomUUID } from 'node:crypto'
-import { extractSwarmMentions } from '@openclaude/protocol'
+import { join } from 'node:path'
 import { GATEWAY_STALL_MONITOR_AGENT } from '../engine/swarmStallMonitor.js'
+import { findExistingSteerPostByRequestId } from '../swarmSteerIdempotency.js'
 import {
   type BoardPostRecord,
   type RosterFile,
   appendBoardLineNoSymlink,
   formatBoardTimestamp,
   readBoardHeadSeqFromDisk,
-  readBoardPostsFromDisk,
   readOrInitRosterStrict,
-  readRosterStrict,
   withAsyncSwarmFileLock,
-  withSwarmFileLockNonBlocking,
 } from '../remoteSwarmLocks.js'
 import {
+  extractEffectiveBoardMentions,
+  isBriefPostRecord,
   memberMatchesMention,
   resolveSwarmWaitArgs,
   trustedStallAlertTarget,
@@ -36,7 +36,9 @@ export async function appendBoardPostOp(
     channel?: string
     kind?: string
     control?: Record<string, unknown>
+    requestId?: string
     expectedGeneration?: number
+    onRecordedOffset?: (byteOffset: number) => void
   },
 ): Promise<BoardPostRecord | null> {
   const expectedGen = input.expectedGeneration
@@ -45,44 +47,83 @@ export async function appendBoardPostOp(
     (state.shuttingDown || state.interruptGeneration !== expectedGen)
   if (isStaleGeneration()) return null
   const channel = (input.channel || 'main').trim() || 'main'
-  const writeRes = await withAsyncSwarmFileLock(state.location, '.board.lock', () => {
+  const cleanReqId = typeof input.requestId === 'string' && input.requestId.trim() ? input.requestId.trim() : undefined
+  const writeRes = await withAsyncSwarmFileLock(state.location, '.board.lock', async () => {
     // B4: Re-check generation AFTER acquiring `.board.lock` so a Stop arriving while
     // queued on `.board.lock` prevents the stale brief post and worker wake.
     if (isStaleGeneration()) return null
-    const existing = readBoardPostsFromDisk(state.location.swarmDir)
-    const headSeq = readBoardHeadSeqFromDisk(state.location.swarmDir)
+    const synced = host.boardCache.syncWithAuthority(state.location.swarmDir)
+    if (cleanReqId) {
+      const existing = synced.posts.find((p) => p.request_id === cleanReqId && p.agent === input.agent)
+      if (existing) return { post: existing, allPosts: synced.posts, deduplicated: true }
+      if (synced.posts.length === 0 || synced.posts[0]!.seq > 1 || !synced.authoritativeHead) {
+        const diskHit = await findExistingSteerPostByRequestId(
+          join(state.location.swarmDir, 'board.jsonl'),
+          cleanReqId,
+          input.agent,
+        )
+        if (isStaleGeneration()) return null
+        if (diskHit) return { post: diskHit as BoardPostRecord, allPosts: synced.posts, deduplicated: true }
+      }
+    }
+    const diskHead = synced.authoritativeHead
+      ? synced.headSeq
+      : readBoardHeadSeqFromDisk(state.location.swarmDir)
+    const nextSeq = Math.max(synced.headSeq, diskHead, state.boardSeqKnown) + 1
     const next: BoardPostRecord = {
-      seq: headSeq + 1,
+      seq: nextSeq,
       agent: input.agent,
       channel,
       text: input.text,
       time: formatBoardTimestamp(),
       ...(input.kind ? { kind: input.kind } : {}),
       ...(input.control ? { control: input.control } : {}),
-      request_id: randomUUID(),
+      request_id: cleanReqId ?? randomUUID(),
     }
-    appendBoardLineNoSymlink(state.location.swarmDir, `${JSON.stringify(next)}\n`)
-    return { post: next, allPosts: [...existing, next] }
+    const line = `${JSON.stringify(next)}\n`
+    const writtenBytes = appendBoardLineNoSymlink(state.location.swarmDir, line, {
+      onRecordOffset: input.onRecordedOffset,
+    })
+    const allPosts = host.boardCache.recordAppendedPost(
+      state.location.swarmDir,
+      next,
+      writtenBytes,
+    )
+    return { post: next, allPosts, deduplicated: false }
   })
   if (!writeRes) return null
-  notifyUnseenPostsOp(host, state, writeRes.allPosts, expectedGen)
+  const posterRt = state.workers.get(writeRes.post.agent.trim().toLowerCase())
+  if (posterRt && writeRes.post.seq > posterRt.lastOwnPostSeq) {
+    posterRt.lastOwnPostSeq = writeRes.post.seq
+  }
+  if (!writeRes.deduplicated) {
+    notifyUnseenPostsOp(host, state, writeRes.allPosts, expectedGen)
+  }
   return writeRes.post
 }
 
-export function postGatewayStallAlertOp(
+export async function postGatewayStallAlertOp(
   host: RemoteSwarmOpsHost,
   sessionKey: string,
   alert: { target: string; channel?: string; message: string; reason?: string; attempt?: number },
-): BoardPostRecord | null {
+): Promise<BoardPostRecord | null> {
   const state = host.sessions.get(sessionKey.trim())
   if (!state || state.shuttingDown) return null
+  const expectedGen = state.interruptGeneration
   const cleanTarget = alert.target.trim().toLowerCase()
   if (!cleanTarget || cleanTarget === 'all') return null
-  const { roster } = readOrInitRosterStrict(state.location, {
-    model: state.model,
+  const cachedRoster = host.rosterCache.read(state.location, {
+    defaultModel: state.model,
     sessionKey: state.sessionKey,
     workspaceCwd: state.workspaceCwd,
   })
+  const roster =
+    cachedRoster ??
+    readOrInitRosterStrict(state.location, {
+      model: state.model,
+      sessionKey: state.sessionKey,
+      workspaceCwd: state.workspaceCwd,
+    }).roster
   const targetRec = roster.members[cleanTarget]
   if (cleanTarget !== 'coordinator' && (!targetRec || targetRec.killed)) return null
   const requestedCh = (alert.channel ?? 'main').trim() || 'main'
@@ -90,32 +131,28 @@ export function postGatewayStallAlertOp(
   const text = alert.message.trim()
   if (!text) return null
 
-  const { post, allPosts } = withSwarmFileLockNonBlocking(state.location, '.board.lock', () => {
-    const existing = readBoardPostsFromDisk(state.location.swarmDir)
-    const headSeq = readBoardHeadSeqFromDisk(state.location.swarmDir)
-    const next: BoardPostRecord = {
-      seq: headSeq + 1,
-      agent: GATEWAY_STALL_MONITOR_AGENT,
-      channel,
-      text,
-      time: formatBoardTimestamp(),
-      kind: 'control',
-      control: {
-        kind: 'stall',
-        target: cleanTarget,
-        ...(alert.reason ? { reason: alert.reason } : {}),
-        ...(alert.attempt !== undefined ? { attempt: alert.attempt } : {}),
-      },
-      request_id: randomUUID(),
-    }
-    appendBoardLineNoSymlink(state.location.swarmDir, `${JSON.stringify(next)}\n`)
-    return { post: next, allPosts: [...existing, next] }
+  const stallControl = {
+    kind: 'stall',
+    action: 'stall',
+    status: 'confirmed',
+    target: cleanTarget,
+    ...(alert.reason ? { reason: alert.reason } : {}),
+    ...(alert.attempt !== undefined ? { attempt: alert.attempt } : {}),
+  }
+  return appendBoardPostOp(host, state, {
+    agent: GATEWAY_STALL_MONITOR_AGENT,
+    channel,
+    text,
+    kind: 'control',
+    control: stallControl,
+    requestId: randomUUID(),
+    expectedGeneration: expectedGen,
   })
-  notifyUnseenPostsOp(host, state, allPosts)
-  return post
 }
 
 function recordWakeReceipt(state: SwarmSessionState, seq: number, woken: readonly string[]): void {
+  if (woken.length === 0) return
+  state.recentWakeReceipts.delete(seq)
   state.recentWakeReceipts.set(seq, woken)
   if (state.recentWakeReceipts.size > 64) {
     const oldest = state.recentWakeReceipts.keys().next().value
@@ -130,6 +167,23 @@ export function notifyUnseenPostsOp(
   expectedGeneration?: number,
 ): string[] {
   const allWoken: string[] = []
+  if (allPosts.length > 0 && state.boardSeqKnown < allPosts[0]!.seq - 1) {
+    for (;;) {
+      const prevCursor = state.boardSeqKnown
+      const page = host.boardCache.querySinceSeq(state.location.swarmDir, prevCursor, {
+        maxPosts: 256,
+      })
+      if (page.posts.length === 0) break
+      for (const post of page.posts) {
+        if (post.seq <= state.boardSeqKnown) continue
+        state.boardSeqKnown = Math.max(state.boardSeqKnown, post.seq)
+        allWoken.push(...host.notifyAfterBoardPost(state, post, page.posts, expectedGeneration))
+      }
+      if (!page.hasMore || page.lastScannedSeq <= prevCursor) break
+      state.boardSeqKnown = Math.max(state.boardSeqKnown, page.lastScannedSeq)
+    }
+    return allWoken
+  }
   for (const post of allPosts) {
     if (post.seq <= state.boardSeqKnown) continue
     state.boardSeqKnown = Math.max(state.boardSeqKnown, post.seq)
@@ -150,7 +204,7 @@ export function onExternalBoardWriteOp(
 ): { woke: boolean; wokenMembers: string[] } {
   const state = host.sessions.get(sessionKey.trim())
   if (!state || state.shuttingDown) return { woke: false, wokenMembers: [] }
-  const freshWoken = notifyUnseenPostsOp(host, state, readBoardPostsFromDisk(state.location.swarmDir))
+  const freshWoken = notifyUnseenPostsOp(host, state, host.boardCache.sync(state.location.swarmDir).posts)
   const wokenMembers = opts?.seq !== undefined ? [...(state.recentWakeReceipts.get(opts.seq) ?? [])] : freshWoken
   const targetLower = opts?.target?.trim().toLowerCase()
   const woke =
@@ -171,10 +225,15 @@ function shouldWakeWaiterForPost(
   if (post.agent.toLowerCase() === waiter.memberName.toLowerCase()) return false
   if (waiter.channel && waiter.channel !== '*' && post.channel !== waiter.channel) return false
   const memberChannels = roster.members[waiter.memberName]?.channels ?? ['main']
+  const isBrief = isBriefPostRecord(post)
   const mentioned = trustedStallTarget
     ? waiter.memberName.toLowerCase() === trustedStallTarget
-    : mentions.some((m) => memberMatchesMention(waiter.memberName, m, memberChannels, post.channel))
-  if (trustedStallTarget || waiter.mentionsOnly) return mentioned
+    : mentions.some((m) =>
+        memberMatchesMention(waiter.memberName, m, memberChannels, post.channel, {
+          exactMemberOnly: isBrief,
+        }),
+      )
+  if (trustedStallTarget || waiter.mentionsOnly || isBrief) return mentioned
   const inChannel =
     waiter.memberName === 'coordinator' ||
     post.channel === 'main' ||
@@ -183,6 +242,7 @@ function shouldWakeWaiterForPost(
 }
 
 function wakeMatchingWaiters(
+  host: RemoteSwarmOpsHost,
   state: SwarmSessionState,
   post: BoardPostRecord,
   roster: RosterFile,
@@ -191,39 +251,50 @@ function wakeMatchingWaiters(
   preloadedPosts?: BoardPostRecord[],
 ): string[] {
   const wokenMembers: string[] = []
-  let cachedAllPosts: BoardPostRecord[] | null = preloadedPosts ?? null
-  let cachedHeadSeq: number | null =
-    preloadedPosts !== undefined
-      ? preloadedPosts.reduce((m, p) => Math.max(m, p.seq), post.seq)
-      : null
+  void preloadedPosts
 
   for (const waiter of [...state.waiters]) {
     if (!shouldWakeWaiterForPost(waiter, post, roster, trustedStallTarget, mentions)) continue
-    state.waiters.delete(waiter)
-    clearTimeout(waiter.timer)
-    if (waiter.since === post.seq - 1 && !cachedAllPosts) {
+    const memberChannels = roster.members[waiter.memberName]?.channels ?? ['main']
+    try {
+      if (waiter.since === post.seq - 1) {
+        const headSeq = Math.max(state.boardSeqKnown, post.seq)
+        waiter.resolve({
+          woke: true,
+          posts: [post],
+          headSeq,
+          nextSince: headSeq,
+          hasMore: false,
+          reason: 'new_post',
+        })
+        wokenMembers.push(waiter.memberName)
+        continue
+      }
+      const queried = host.boardCache.querySinceSeq(state.location.swarmDir, waiter.since, {
+        maxPosts: 256,
+        filter: (p) =>
+          matchesWaitFilterPost(p, {
+            since: waiter.since,
+            caller: waiter.memberName,
+            channel: waiter.channel,
+            mentionsOnly: waiter.mentionsOnly,
+            memberChannels,
+          }),
+      })
+      const headSeq = Math.max(queried.headSeq, state.boardSeqKnown, post.seq)
+      const nextSince = queried.hasMore ? queried.lastScannedSeq : headSeq
       waiter.resolve({
         woke: true,
-        posts: [post],
-        headSeq: Math.max(state.boardSeqKnown, post.seq),
+        posts: queried.posts,
+        headSeq,
+        nextSince,
+        hasMore: queried.hasMore,
         reason: 'new_post',
       })
       wokenMembers.push(waiter.memberName)
-      continue
+    } catch (err) {
+      waiter.reject(err)
     }
-    if (cachedAllPosts === null) {
-      cachedAllPosts = readBoardPostsFromDisk(state.location.swarmDir)
-    }
-    if (cachedHeadSeq === null) {
-      cachedHeadSeq = cachedAllPosts.reduce((m, p) => Math.max(m, p.seq), post.seq)
-    }
-    waiter.resolve({
-      woke: true,
-      posts: cachedAllPosts.filter((p) => p.seq > waiter.since),
-      headSeq: cachedHeadSeq,
-      reason: 'new_post',
-    })
-    wokenMembers.push(waiter.memberName)
   }
   return wokenMembers
 }
@@ -244,15 +315,18 @@ function wakeMatchingWorkers(
   ) {
     return
   }
+  const isBrief = isBriefPostRecord(post)
   for (const [name, member] of Object.entries(roster.members)) {
     if (name === 'coordinator' || member.killed) continue
     if (name.toLowerCase() === post.agent.toLowerCase()) continue
     const channels = member.channels ?? ['main']
     const shouldWake = trustedStallTarget
       ? name.toLowerCase() === trustedStallTarget
-      : mentions.some((m) => memberMatchesMention(name, m, channels, post.channel)) ||
-        (member.wake_mode === 'all' && (post.channel === 'main' || channels.includes(post.channel)))
-    if (shouldWake && host.scheduleWorkerRun(state, name, expectedGeneration)) {
+      : mentions.some((m) =>
+          memberMatchesMention(name, m, channels, post.channel, { exactMemberOnly: isBrief }),
+        ) ||
+        (!isBrief && member.wake_mode === 'all' && (post.channel === 'main' || channels.includes(post.channel)))
+    if (shouldWake && host.scheduleWorkerRun(state, name, expectedGeneration, post.seq)) {
       wokenMembers.push(name)
     }
   }
@@ -268,7 +342,7 @@ export function notifyAfterBoardPostOp(
   // Ordinary board messages NEVER parse or execute kill directives (BLOCKER 4).
   let roster: RosterFile | null = null
   try {
-    roster = readRosterStrict(state.location, {
+    roster = host.rosterCache.read(state.location, {
       defaultModel: state.model,
       sessionKey: state.sessionKey,
       workspaceCwd: state.workspaceCwd,
@@ -280,37 +354,40 @@ export function notifyAfterBoardPostOp(
   if (!roster) return []
 
   const trustedStallTarget = trustedStallAlertTarget(post)
-  const mentions = trustedStallTarget ? [trustedStallTarget] : extractSwarmMentions(post.text)
-  const wokenMembers = wakeMatchingWaiters(state, post, roster, trustedStallTarget, mentions, preloadedPosts)
+  const mentions = trustedStallTarget ? [trustedStallTarget] : extractEffectiveBoardMentions(post)
+  const wokenMembers = wakeMatchingWaiters(
+    host, state, post, roster, trustedStallTarget, mentions, preloadedPosts,
+  )
   wakeMatchingWorkers(host, state, post, roster, trustedStallTarget, mentions, wokenMembers, expectedGeneration)
   recordWakeReceipt(state, post.seq, wokenMembers)
   return wokenMembers
 }
 
-export function checkIdleWaitersOp(state: SwarmSessionState): void {
+export function checkIdleWaitersOp(host: RemoteSwarmOpsHost, state: SwarmSessionState): void {
   const anyRunning = [...state.workers.values()].some((w) => w.running)
   if (anyRunning) return
-  let allPosts: BoardPostRecord[]
-  try {
-    allPosts = readBoardPostsFromDisk(state.location.swarmDir)
-  } catch (err) {
-    void err
-    return
-  }
-  const headSeq = allPosts.reduce((m, p) => Math.max(m, p.seq), 0)
   for (const waiter of [...state.waiters]) {
     if (waiter.memberName !== 'coordinator') continue
-    const delta = allPosts.filter((p) => p.seq > waiter.since)
-    if (delta.length > 0) {
-      state.waiters.delete(waiter)
-      clearTimeout(waiter.timer)
-      waiter.resolve({ woke: true, posts: delta, headSeq, reason: 'workers_settled' })
+    try {
+      const queried = host.boardCache.querySinceSeq(state.location.swarmDir, waiter.since, { maxPosts: 256 })
+      if (queried.posts.length > 0) {
+        waiter.resolve({
+          woke: true,
+          posts: queried.posts,
+          headSeq: queried.headSeq,
+          nextSince: queried.hasMore ? queried.lastScannedSeq : queried.headSeq,
+          hasMore: queried.hasMore,
+          reason: 'workers_settled',
+        })
+      }
+    } catch (err) {
+      waiter.reject(err)
     }
   }
 }
 
-function filterWaitPosts(
-  posts: readonly BoardPostRecord[],
+function matchesWaitFilterPost(
+  p: BoardPostRecord,
   opts: {
     since: number
     caller: string
@@ -318,33 +395,35 @@ function filterWaitPosts(
     mentionsOnly: boolean
     memberChannels: string[]
   },
-): BoardPostRecord[] {
+): boolean {
   const lowerCaller = opts.caller.toLowerCase()
-  return posts.filter((p) => {
-    if (p.seq <= opts.since || p.agent.toLowerCase() === lowerCaller) return false
-    if (opts.channel && opts.channel !== '*' && p.channel !== opts.channel) return false
-    const stallTarget = trustedStallAlertTarget(p)
-    if (stallTarget !== null) return stallTarget === lowerCaller
-    const mentions = extractSwarmMentions(p.text)
-    const mentioned = mentions.some((m) =>
-      memberMatchesMention(opts.caller, m, opts.memberChannels, p.channel),
-    )
-    if (opts.mentionsOnly) return mentioned
-    const inChannel =
-      opts.caller === 'coordinator' ||
-      p.channel === 'main' ||
-      opts.memberChannels.includes(p.channel)
-    return inChannel || mentioned
-  })
+  if (p.seq <= opts.since || p.agent.toLowerCase() === lowerCaller) return false
+  if (opts.channel && opts.channel !== '*' && p.channel !== opts.channel) return false
+  const stallTarget = trustedStallAlertTarget(p)
+  if (stallTarget !== null) return stallTarget === lowerCaller
+  const isBrief = isBriefPostRecord(p)
+  const mentions = extractEffectiveBoardMentions(p)
+  const mentioned = mentions.some((m) =>
+    memberMatchesMention(opts.caller, m, opts.memberChannels, p.channel, {
+      exactMemberOnly: isBrief,
+    }),
+  )
+  if (opts.mentionsOnly || isBrief) return mentioned
+  const inChannel =
+    opts.caller === 'coordinator' ||
+    p.channel === 'main' ||
+    opts.memberChannels.includes(p.channel)
+  return inChannel || mentioned
 }
 
 function checkPostRegistrationWaitState(
+  host: RemoteSwarmOpsHost,
   state: SwarmSessionState,
   opts: {
     caller: string
     since: number
     waitStartGen: number
-    matchWaitPosts: (posts: readonly BoardPostRecord[]) => BoardPostRecord[]
+    matchSinglePost: (post: BoardPostRecord) => boolean
   },
 ): WaiterResult | null {
   if (state.shuttingDown) {
@@ -353,25 +432,36 @@ function checkPostRegistrationWaitState(
   if (state.interruptGeneration !== opts.waitStartGen) {
     return { woke: false, posts: [], headSeq: state.boardSeqKnown, reason: 'interrupted' }
   }
-  const rechecked = readBoardPostsFromDisk(state.location.swarmDir)
-  const recheckHead = rechecked.reduce((m, p) => Math.max(m, p.seq), 0)
-  const recheckMatched = opts.matchWaitPosts(rechecked)
-  if (recheckMatched.length > 0) {
-    return { woke: true, posts: recheckMatched, headSeq: recheckHead, reason: 'already_available' }
+  const rechecked = host.boardCache.querySinceSeq(state.location.swarmDir, opts.since, {
+    maxPosts: 256,
+    filter: opts.matchSinglePost,
+  })
+  if (rechecked.posts.length > 0) {
+    return {
+      woke: true,
+      posts: rechecked.posts,
+      headSeq: rechecked.headSeq,
+      nextSince: rechecked.hasMore ? rechecked.lastScannedSeq : rechecked.headSeq,
+      hasMore: rechecked.hasMore,
+      reason: 'already_available',
+    }
   }
   if (opts.caller === 'coordinator' && ![...state.workers.values()].some((w) => w.running)) {
-    const delta = rechecked.filter((p) => p.seq > opts.since)
+    const unseen = host.boardCache.querySinceSeq(state.location.swarmDir, opts.since, { maxPosts: 256 })
     return {
-      woke: delta.length > 0,
-      posts: delta,
-      headSeq: recheckHead,
-      reason: delta.length > 0 ? 'workers_settled' : 'no_working_members',
+      woke: unseen.posts.length > 0,
+      posts: unseen.posts,
+      headSeq: unseen.headSeq,
+      nextSince: unseen.hasMore ? unseen.lastScannedSeq : unseen.headSeq,
+      hasMore: unseen.hasMore,
+      reason: unseen.posts.length > 0 ? 'workers_settled' : 'no_working_members',
     }
   }
   return null
 }
 
 function awaitRegisteredBoardWaiter(
+  host: RemoteSwarmOpsHost,
   state: SwarmSessionState,
   opts: {
     caller: string
@@ -380,7 +470,7 @@ function awaitRegisteredBoardWaiter(
     channel?: string
     timeoutMs: number
     waitStartGen: number
-    matchWaitPosts: (posts: readonly BoardPostRecord[]) => BoardPostRecord[]
+    matchSinglePost: (post: BoardPostRecord) => boolean
   },
 ): Promise<WaiterResult> {
   return new Promise<WaiterResult>((resolveWait, rejectWait) => {
@@ -402,11 +492,13 @@ function awaitRegisteredBoardWaiter(
     const timer = setTimeout(() => {
       if (settled) return
       try {
-        const cur = readBoardPostsFromDisk(state.location.swarmDir)
+        const cur = host.boardCache.querySinceSeq(state.location.swarmDir, opts.since, { maxPosts: 256 })
         settle({
           woke: false,
-          posts: cur.filter((p) => p.seq > opts.since),
-          headSeq: cur.reduce((m, p) => Math.max(m, p.seq), 0),
+          posts: cur.posts,
+          headSeq: cur.headSeq,
+          nextSince: cur.hasMore ? cur.lastScannedSeq : cur.headSeq,
+          hasMore: cur.hasMore,
           reason: 'timeout',
         })
       } catch (err) {
@@ -420,11 +512,12 @@ function awaitRegisteredBoardWaiter(
       mentionsOnly: opts.mentionsOnly,
       channel: opts.channel,
       resolve: settle,
+      reject: fail,
       timer,
     }
     state.waiters.add(entry)
     try {
-      const immediate = checkPostRegistrationWaitState(state, opts)
+      const immediate = checkPostRegistrationWaitState(host, state, opts)
       if (immediate) settle(immediate)
     } catch (err) {
       fail(err)
@@ -441,22 +534,34 @@ export async function executeSwarmWaitTool(
   const { since, mentionsOnly, channel, timeoutMs } = resolveSwarmWaitArgs(args)
   const roster = await host.readRoster(state)
   const memberChannels = roster.members[caller]?.channels ?? ['main']
-  const matchWaitPosts = (posts: readonly BoardPostRecord[]) =>
-    filterWaitPosts(posts, { since, caller, channel, mentionsOnly, memberChannels })
+  const matchSinglePost = (post: BoardPostRecord) =>
+    matchesWaitFilterPost(post, { since, caller, channel, mentionsOnly, memberChannels })
 
-  const existing = readBoardPostsFromDisk(state.location.swarmDir)
-  const headSeq = existing.reduce((m, p) => Math.max(m, p.seq), 0)
-  const alreadyMatching = matchWaitPosts(existing)
-  if (alreadyMatching.length > 0) {
-    return { ok: true, woke: true, head_seq: headSeq, posts: alreadyMatching, reason: 'already_available' }
+  const existingMatch = host.boardCache.querySinceSeq(state.location.swarmDir, since, {
+    maxPosts: 256,
+    filter: matchSinglePost,
+  })
+  if (existingMatch.posts.length > 0) {
+    return {
+      ok: true,
+      woke: true,
+      head_seq: existingMatch.headSeq,
+      next_since: existingMatch.hasMore ? existingMatch.lastScannedSeq : existingMatch.headSeq,
+      has_more: existingMatch.hasMore,
+      posts: existingMatch.posts,
+      reason: 'already_available',
+    }
   }
   const anyRunning = [...state.workers.values()].some((w) => w.running)
   if (!anyRunning && caller === 'coordinator') {
+    const unseen = host.boardCache.querySinceSeq(state.location.swarmDir, since, { maxPosts: 256 })
     return {
       ok: true,
       woke: false,
-      head_seq: headSeq,
-      posts: existing.filter((p) => p.seq > since),
+      head_seq: unseen.headSeq,
+      next_since: unseen.hasMore ? unseen.lastScannedSeq : unseen.headSeq,
+      has_more: unseen.hasMore,
+      posts: unseen.posts,
       reason: 'no_working_members',
     }
   }
@@ -472,14 +577,14 @@ export async function executeSwarmWaitTool(
 
   let waited: WaiterResult
   try {
-    waited = await awaitRegisteredBoardWaiter(state, {
+    waited = await awaitRegisteredBoardWaiter(host, state, {
       caller,
       since,
       mentionsOnly,
       channel,
       timeoutMs,
       waitStartGen,
-      matchWaitPosts,
+      matchSinglePost,
     })
   } finally {
     if (!state.shuttingDown) {
@@ -497,6 +602,8 @@ export async function executeSwarmWaitTool(
     ok: true,
     woke: waited.woke,
     head_seq: waited.headSeq,
+    next_since: waited.nextSince ?? waited.headSeq,
+    has_more: Boolean(waited.hasMore),
     posts: waited.posts,
     reason: waited.reason,
   }

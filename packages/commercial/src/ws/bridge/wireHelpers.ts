@@ -5,10 +5,13 @@ import type { Pool } from "pg";
 import { WebSocket, type RawData } from "ws";
 import {
   isClientMessageId,
+  isCollaborationMode,
   isCursorContextTier,
   isServiceTier,
   modelHistorySemanticRole,
   modelHistorySemanticText,
+  sanitizeExpertTeamPayload,
+  sanitizeRoundtableHandoffPayload,
   type GoalStateSnapshot,
 } from "@openclaude/protocol";
 import type { AccessClaims } from "../../auth/jwt.js";
@@ -49,18 +52,57 @@ export function _isAuthorizedRecoveryNativeReset(input: {
   );
 }
 
+function isRoundtableSnapshotBlock(block: unknown): boolean {
+  if (!isPlainRecord(block) || block.kind !== "swarm_snapshot") return false;
+  return isPlainRecord(block.snapshot) && block.snapshot.boardMode === "roundtable";
+}
+
+function isConcludedRoundtableSnapshotBlock(block: unknown): boolean {
+  if (!isRoundtableSnapshotBlock(block)) return false;
+  const snap = (block as { snapshot: Record<string, unknown> }).snapshot;
+  return isPlainRecord(snap.roundtable) && snap.roundtable.stage === "concluded";
+}
+
+function isRoundtableHotWsSideband(wire: {
+  type?: unknown;
+  isFinal?: unknown;
+  blocks?: unknown;
+}): boolean {
+  if (wire.type !== "outbound.message" || !Array.isArray(wire.blocks) || wire.blocks.length === 0) {
+    return false;
+  }
+  if (!wire.isFinal) {
+    return wire.blocks.every(isRoundtableSnapshotBlock);
+  }
+  return (
+    wire.isFinal === true &&
+    wire.blocks.some(isConcludedRoundtableSnapshotBlock) &&
+    wire.blocks.every(
+      (b) => isRoundtableSnapshotBlock(b) || (isPlainRecord(b) && b.kind === "text"),
+    )
+  );
+}
+
 /** Leftover live-journal frames (no cmid) stay durable but never ride the hot WS. */
 export function isLeftoverHotWsFrame(wire: {
   type?: unknown;
   clientMessageId?: unknown;
+  isFinal?: unknown;
+  blocks?: unknown;
 }): boolean {
   if (isClientMessageId(wire.clientMessageId)) return false;
+  if (isRoundtableHotWsSideband(wire)) return false;
   return wire.type === "outbound.message" || wire.type === "outbound.error";
 }
 
 export function parseLeftoverHotWsPayload(data: string): boolean {
   try {
-    const parsed = JSON.parse(data) as { type?: unknown; clientMessageId?: unknown };
+    const parsed = JSON.parse(data) as {
+      type?: unknown;
+      clientMessageId?: unknown;
+      isFinal?: unknown;
+      blocks?: unknown;
+    };
     return isLeftoverHotWsFrame(parsed);
   } catch (err) {
     void err;
@@ -110,7 +152,7 @@ export function isValidatedAnnotatedImageInbound(frame: Record<string, unknown>)
 
 const PQ_EXECUTION_KEYS = [
   "agentId", "model", "modelSwitchId", "modelSwitchConsent", "effortLevel", "teamMode",
-  "swarmMode", "collabMode", "advisorModel", "collabConfigVersion", "contextTier", "serviceTier",
+  "swarmMode", "collabMode", "advisorModel", "collabConfigVersion", "expertTeam", "roundtableHandoff", "contextTier", "serviceTier",
 ];
 
 function parsePromptQueueOwner(owner: unknown): PromptQueueDispatchRequest["owner"] | null {
@@ -167,10 +209,11 @@ function validatePromptQueueExecutionFields(
 function validatePromptQueueExecutionOptions(raw: Record<string, unknown>): boolean {
   if (raw.teamMode !== undefined && typeof raw.teamMode !== "boolean") return false;
   if (raw.swarmMode !== undefined && typeof raw.swarmMode !== "boolean") return false;
-  const cm = raw.collabMode;
-  if (cm !== undefined && cm !== "solo" && cm !== "advisor" && cm !== "team") return false;
+  if (raw.collabMode !== undefined && !isCollaborationMode(raw.collabMode)) return false;
   if (raw.advisorModel !== undefined && typeof raw.advisorModel !== "string") return false;
   if (raw.collabConfigVersion !== undefined && typeof raw.collabConfigVersion !== "string") return false;
+  if (raw.expertTeam !== undefined && sanitizeExpertTeamPayload(raw.expertTeam) === undefined) return false;
+  if (raw.roundtableHandoff !== undefined && sanitizeRoundtableHandoffPayload(raw.roundtableHandoff) === undefined) return false;
   if (raw.contextTier !== undefined && !isCursorContextTier(raw.contextTier)) return false;
   if (raw.serviceTier !== undefined && raw.serviceTier !== null && !isServiceTier(raw.serviceTier)) {
     return false;
@@ -189,11 +232,17 @@ function buildPromptQueueExecution(
   if (raw.effortLevel !== undefined) out.effortLevel = raw.effortLevel as string | null;
   if (typeof raw.teamMode === "boolean") out.teamMode = raw.teamMode;
   if (typeof raw.swarmMode === "boolean") out.swarmMode = raw.swarmMode;
-  if (raw.collabMode === "solo" || raw.collabMode === "advisor" || raw.collabMode === "team") {
-    out.collabMode = raw.collabMode;
-  }
+  if (isCollaborationMode(raw.collabMode)) out.collabMode = raw.collabMode;
   if (typeof raw.advisorModel === "string") out.advisorModel = raw.advisorModel;
   if (typeof raw.collabConfigVersion === "string") out.collabConfigVersion = raw.collabConfigVersion;
+  if (raw.expertTeam !== undefined) {
+    const safeExpertTeam = sanitizeExpertTeamPayload(raw.expertTeam);
+    if (safeExpertTeam) out.expertTeam = safeExpertTeam;
+  }
+  if (raw.roundtableHandoff !== undefined) {
+    const safeHandoff = sanitizeRoundtableHandoffPayload(raw.roundtableHandoff);
+    if (safeHandoff) out.roundtableHandoff = safeHandoff;
+  }
   if (isCursorContextTier(raw.contextTier)) out.contextTier = raw.contextTier;
   if (raw.serviceTier === null || isServiceTier(raw.serviceTier)) out.serviceTier = raw.serviceTier;
   return out;

@@ -7,7 +7,8 @@ import { liveUnitToMessage } from "../lib/chat/liveUnitsHydrate";
 import type { ChatMessage } from "../lib/chat/model";
 import { canonicalTaskContinuationError, manualTaskContinuationSource } from "../lib/chat/manualTaskContinuation";
 import { MessageListSkeleton, PartialHistorySkeleton } from "./chat/HistorySkeleton";
-import { preloadPhaseTimelineSummary, workSummary } from "./chat/ProcessDisclosure";
+import { preloadPhaseTimelineSummary, turnOutcome, workSummary } from "./chat/ProcessDisclosure";
+import { ProcessSolarIcon, resolveToolSolarKind, type ProcessSolarIconName } from "./chat/ProcessSolarIcons";
 import { collectPaneSteps } from "./chat/workPane";
 import { MessageList } from "./MessageRenderer";
 import { ArtifactInspectContext } from "./tool/context";
@@ -291,6 +292,27 @@ describe("MessageList Manus 过程披露", () => {
       row("a", "assistant", "总结的前半段", { _clientMessageId: "u", _errorCode: "USER_CANCELLED", _errorDetail: "本轮已由用户停止。" }),
     ]);
     expect(screen.getByText("总结的前半段").closest("[data-testid=process-disclosure]")).toBeNull();
+    expect(screen.getAllByRole("status", { name: "已停止生成" })).toHaveLength(1);
+  });
+
+  test("OCV5-1020: 同轮服务端终态停机行与重放本地停机行并存时只渲染 1 张「已停止」卡片", () => {
+    renderList([
+      row("u", "user", "接手未竟任务", { status: "sent" }),
+      row("t1", "tool", "终端", { _clientMessageId: "u", toolName: "Bash", inputJson: { command: "git status" }, _completed: true, output: "ok" }),
+      row("srv-u-t1", "assistant", "本轮已由用户停止。", {
+        _clientMessageId: "u",
+        _source: "server",
+        _turnTapeId: "tape-stop-1",
+        _turnTapeComplete: true,
+        _errorCode: "USER_CANCELLED",
+        _errorDetail: "本轮已由用户停止。",
+        usage: { traceId: "trace-stop-srv", totalTokens: 120 },
+      }),
+      row("local-u-stop-dup", "assistant", "本轮已取消。", {
+        _clientMessageId: "u",
+        _errorCode: "user_cancelled",
+      }),
+    ]);
     expect(screen.getAllByRole("status", { name: "已停止生成" })).toHaveLength(1);
   });
 
@@ -1001,7 +1023,10 @@ describe("MessageList Manus 过程披露", () => {
       row("answer", "assistant", "可见的最终回答", { _clientMessageId: "u" }),
     ]);
     fireEvent.click(screen.getByTestId("process-toggle"));
-    fireEvent.click(screen.getByTestId("process-detail-toggle"));
+    for (const toggle of screen.queryAllByTestId("process-detail-toggle")) {
+      fireEvent.click(toggle);
+    }
+    expect(screen.getByTestId("process-details")).toBeInTheDocument();
     expect(screen.getByText("可见的最终回答")).toBeInTheDocument();
     expect(screen.queryByText("不该再出现的降级正文")).not.toBeInTheDocument();
   });
@@ -1270,19 +1295,16 @@ describe("MessageList Manus 过程披露", () => {
     const note = await screen.findByText("notes.v2.pdf");
     expect(note.closest("[data-testid=process-disclosure]")).toBeNull();
     expect(note.textContent).toBe("notes.v2.pdf");
-    // 带查询的 my.report.v2.png 与工具返回的同一文件名折成一件；裁短文件名则对不上，卡会留在顶层。
+    // 带查询的 my.report.v2.png 与工具返回的同一文件名折成一件；媒体生成一律收进过程(OCV5-1081)，
+    // 文档报告卡(oc-report)仅在助手未展示同文件时留在结果层。
     expect(document.querySelector("[data-chat-virtual-key=dup-image]")).toBeNull();
+    expect(document.querySelector("[data-chat-virtual-key=other-image]")).toBeNull();
     expect(document.querySelector("[data-chat-virtual-key=dup-report]")).toBeNull();
-    const otherImage = document.querySelector("[data-chat-virtual-key=other-image]");
     const otherReport = document.querySelector("[data-chat-virtual-key=other-report]");
-    expect(otherImage?.closest("[data-testid=process-disclosure]")).toBeNull();
     expect(otherReport?.closest("[data-testid=process-disclosure]")).toBeNull();
-    fireEvent.click(within(otherImage as HTMLElement).getByRole("button"));
-    expect(within(otherImage as HTMLElement).getByText("图片已生成")).toBeInTheDocument();
-    expect(within(otherImage as HTMLElement).getByText(/other\.v2\.png/)).toBeInTheDocument();
   });
 
-  test("只有输出里的真实图像留在结果层，命令里的截图路径不算；浏览器截图一律是过程(OCV5-374)", async () => {
+  test("浏览器截图(OCV5-374)与媒体生成(OCV5-1081)一律折进处理过程，不单独漏在外面", async () => {
     renderList([
       row("u", "user", "出图", { status: "replied" }),
       row("noise", "tool", "终端", {
@@ -1309,9 +1331,16 @@ describe("MessageList Manus 过程披露", () => {
       row("mmx", "tool", "媒体", {
         _clientMessageId: "u",
         toolName: "Bash",
-        inputJson: { command: "mmx image generate \"货架\"" },
+        inputJson: { command: "mmx image generate \"货架\" -o /home/agent/.openclaude/generated/shelf-unique.png" },
         _completed: true,
         output: "/home/agent/.openclaude/generated/shelf-unique.png\nbilling: 12 credits-cents",
+      }),
+      row("mmx-2", "tool", "媒体", {
+        _clientMessageId: "u",
+        toolName: "mcp__openclaude-memory__oc_bash",
+        inputJson: { command: "oc-minimax image generate --prompt '极简图标' -o /home/agent/.openclaude/generated/icon.png" },
+        _completed: true,
+        output: "/home/agent/.openclaude/generated/icon.png\nbilling: 12 credits-cents",
       }),
       row("empty-image", "tool", "生成图片", {
         _clientMessageId: "u",
@@ -1327,13 +1356,54 @@ describe("MessageList Manus 过程披露", () => {
     expect(screen.queryByText(/input-only\.png/)).not.toBeInTheDocument();
     expect(document.querySelector("[data-chat-virtual-key=named]")).toBeNull();
     expect(document.querySelector("[data-chat-virtual-key=empty-image]")).toBeNull();
-    // 浏览器截图即使存进 generated/ 也是助手自己核对用的过程:这一步折进处理过程(图在卡片和详情面板里)。
+    // 浏览器截图与媒体生成一律折进处理过程，避免过程外堆叠多张折叠空白卡片。
     expect(document.querySelector("[data-chat-virtual-key=shot]")).toBeNull();
-    const media = document.querySelector("[data-chat-virtual-key=mmx]");
-    expect(media?.closest("[data-testid=process-disclosure]")).toBeNull();
-    fireEvent.click(within(media as HTMLElement).getByRole("button"));
-    expect(within(media as HTMLElement).getByText("shelf-unique.png")).toBeInTheDocument();
-    expect(screen.getByText("shelf-unique.png").closest("[data-testid=process-disclosure]")).toBeNull();
+    expect(document.querySelector("[data-chat-virtual-key=mmx]")).toBeNull();
+    expect(document.querySelector("[data-chat-virtual-key=mmx-2]")).toBeNull();
+
+    // 展开处理过程与步骤明细后，媒体步骤带明确标签与副标题，点开仍可查看生成的图片。
+    fireEvent.click(screen.getByTestId("process-toggle"));
+    const detailToggle = screen.queryByTestId("process-detail-toggle");
+    if (detailToggle) fireEvent.click(detailToggle);
+    const shelfTitle = await screen.findByText(/生成图片 shelf-unique\.png · 货架/);
+    expect(shelfTitle).toBeInTheDocument();
+    expect(screen.getByText(/生成图片 icon\.png · 极简图标/)).toBeInTheDocument();
+    const shelfStep = shelfTitle.closest("[data-testid=process-step-row]") as HTMLElement;
+    fireEvent.click(within(shelfStep).getAllByRole("button")[0]!);
+    expect(await within(shelfStep).findByText("shelf-unique.png")).toBeInTheDocument();
+  });
+
+  test("OCV5-1081: 执行中途连续完成多张媒体生成时也全部收进处理过程，不外露空白卡", async () => {
+    renderList(
+      [
+        row("u", "user", "帮我找几个图标", { status: "sending" }),
+        row("mmx-done-1", "tool", "媒体", {
+          _clientMessageId: "u",
+          toolName: "mcp__openclaude-memory__oc_bash",
+          inputJson: { command: "mmx image generate '首页图标' -o /home/agent/.openclaude/generated/home.png" },
+          _completed: true,
+          output: "/home/agent/.openclaude/generated/home.png",
+        }),
+        row("mmx-done-2", "tool", "媒体", {
+          _clientMessageId: "u",
+          toolName: "mcp__openclaude-memory__oc_bash",
+          inputJson: { command: "oc-minimax image generate --prompt '设置图标' -o /home/agent/.openclaude/generated/settings.png" },
+          _completed: true,
+          output: "/home/agent/.openclaude/generated/settings.png",
+        }),
+        row("mmx-running", "tool", "媒体", {
+          _clientMessageId: "u",
+          toolName: "mcp__openclaude-memory__oc_bash",
+          inputJson: { command: "mmx image generate '用户图标' -o /home/agent/.openclaude/generated/user.png" },
+          _completed: false,
+        }),
+      ],
+      { sending: true },
+    );
+    expect(document.querySelector("[data-chat-virtual-key=mmx-done-1]")).toBeNull();
+    expect(document.querySelector("[data-chat-virtual-key=mmx-done-2]")).toBeNull();
+    expect(document.querySelector("[data-chat-virtual-key=mmx-running]")).toBeNull();
+    expect(screen.getByText(/正在生成图片/)).toBeInTheDocument();
   });
 
   test("OCV5-374:浏览器操作(默认截图 / 存进 generated 的截图)都是过程,不漏到处理过程外面", () => {
@@ -2833,6 +2903,120 @@ describe("MessageList Manus 过程披露", () => {
     expect(screen.getByTestId("process-title")).toHaveTextContent(/^完成 · 运行了 2 条命令$/);
     expect(screen.getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "done");
   });
+
+  test("连续后台回调无 user 消息分隔时，后续回合报错不连坐把前面已完成回合标成没完成", () => {
+    renderList([
+      row("u1", "user", "创建 ops admin", { status: "replied", ts: 1_700_000_000_000 }),
+      row("t1-bash", "tool", "终端", {
+        _clientMessageId: "u1",
+        toolName: "Bash",
+        inputJson: { command: "echo turn1" },
+        _completed: true,
+        output: "ok",
+        ts: 1_700_000_001_000,
+      }),
+      row("a1", "assistant", "已派后台执行", {
+        _clientMessageId: "u1",
+        _turnTapeComplete: true,
+        usage: { costCredits: "10" },
+        ts: 1_700_000_002_000,
+      }),
+      // Turn 2: background callback completed
+      row("t2-bash", "tool", "终端", {
+        _clientMessageId: "ccb-tn-bx3g67syt",
+        toolName: "Bash",
+        inputJson: { command: "echo turn2-check" },
+        _completed: true,
+        output: "ok",
+        ts: 1_700_000_010_000,
+      }),
+      row("a2", "assistant", "建号脚本已完成，等待最终核验。", {
+        _clientMessageId: "ccb-tn-bx3g67syt",
+        _turnTapeComplete: true,
+        usage: { costCredits: "25" },
+        ts: 1_700_000_020_000,
+      }),
+      // Turn 3: next background callback crashed with 409 model_config_changed_retry_turn
+      row("t3-bash", "tool", "终端", {
+        _clientMessageId: "ccb-tn-bgspwa0qx",
+        toolName: "Bash",
+        inputJson: { command: "echo turn3-verify" },
+        _completed: true,
+        output: "ok",
+        ts: 1_700_000_030_000,
+      }),
+      row("err3", "assistant", "模型配置已更新，请重发", {
+        _clientMessageId: "ccb-tn-bgspwa0qx",
+        _errorCode: "model_config_changed_retry_turn",
+        usage: { costCredits: "7" },
+        ts: 1_700_000_035_000,
+      }),
+    ]);
+
+    const shells = screen.getAllByTestId("process-disclosure");
+    expect(shells).toHaveLength(3);
+    expect(within(shells[0]!).getByTestId("process-title")).toHaveTextContent(/^完成 · 运行了 1 条命令$/);
+    expect(within(shells[0]!).getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "done");
+    expect(within(shells[0]!).getByTestId("process-round-credits")).toHaveTextContent("本轮 10 积分");
+
+    expect(within(shells[1]!).getByTestId("process-title")).toHaveTextContent(/^完成 · 运行了 1 条命令$/);
+    expect(within(shells[1]!).getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "done");
+    expect(within(shells[1]!).getByTestId("process-round-credits")).toHaveTextContent("本轮 25 积分");
+
+    expect(within(shells[2]!).getByTestId("process-title")).toHaveTextContent(/^没完成 · 运行了 1 条命令$/);
+    expect(within(shells[2]!).getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "failed");
+    expect(within(shells[2]!).getByTestId("process-round-credits")).toHaveTextContent("本轮 7 积分");
+  });
+
+  test("后续无工具的后台回调直接报错时，也不会污染前轮已完成过程外壳", () => {
+    renderList([
+      row("u1", "user", "执行长任务", { status: "replied", ts: 1_700_000_000_000 }),
+      row("t2-bash", "tool", "终端", {
+        _clientMessageId: "ccb-tn-turn2",
+        toolName: "Bash",
+        inputJson: { command: "echo turn2" },
+        _completed: true,
+        output: "ok",
+        ts: 1_700_000_010_000,
+      }),
+      row("a2", "assistant", "第二轮已完成", {
+        _clientMessageId: "ccb-tn-turn2",
+        _turnTapeComplete: true,
+        ts: 1_700_000_020_000,
+      }),
+      row("err3", "assistant", "模型配置已更新，请重发", {
+        _clientMessageId: "ccb-tn-turn3",
+        _errorCode: "model_config_changed_retry_turn",
+        ts: 1_700_000_030_000,
+      }),
+    ]);
+
+    const shells = screen.getAllByTestId("process-disclosure");
+    expect(shells).toHaveLength(1);
+    expect(within(shells[0]!).getByTestId("process-title")).toHaveTextContent(/^完成 · 运行了 1 条命令$/);
+    expect(within(shells[0]!).getByTestId("process-glyph-done")).toHaveAttribute("data-outcome", "done");
+  });
+
+  test("turnOutcome 直接调用时也不跨 ccb-tn-* 后台回调边界连坐", () => {
+    expect(
+      turnOutcome([
+        row("a2", "assistant", "第二轮完成", { _clientMessageId: "ccb-tn-turn2", _turnTapeComplete: true }),
+        row("err3", "assistant", "第三轮失败", {
+          _clientMessageId: "ccb-tn-turn3",
+          _errorCode: "model_config_changed_retry_turn",
+        }),
+      ]),
+    ).toBe("done");
+    expect(
+      turnOutcome([
+        row("a1", "assistant", "同轮中间回复", { _clientMessageId: "ccb-tn-turn3" }),
+        row("err3", "assistant", "同轮终态失败", {
+          _clientMessageId: "ccb-tn-turn3",
+          _errorCode: "model_config_changed_retry_turn",
+        }),
+      ]),
+    ).toBe("failed");
+  });
 });
 
 describe("OCV5-370 过程摘要上的详情面板入口", () => {
@@ -2857,13 +3041,20 @@ describe("OCV5-370 过程摘要上的详情面板入口", () => {
     );
     const chip = screen.getByTestId("process-pane-changes");
     expect(chip).toHaveTextContent("改动 1 个文件");
+    // OCV5-1043: 摘要行保持单行不折行，避免移动端把「N 个文件」挤到第二行悬空贴边，且右侧不再被 -mx-2 推出正文边缘。
+    const summaryRow = screen.getByTestId("process-summary-row");
+    expect(summaryRow).toHaveClass("flex-nowrap", "-ml-2");
+    expect(summaryRow).not.toHaveClass("flex-wrap");
+    expect(summaryRow).not.toHaveClass("-mx-2");
+    expect(summaryRow).toContainElement(screen.getByTestId("process-toggle"));
+    expect(summaryRow).toContainElement(chip);
     fireEvent.click(chip);
     // 带上这一轮的一行,面板据此定位到这一轮
     expect(openPane).toHaveBeenCalledWith("outputs", expect.objectContaining({ _clientMessageId: "u1" }));
     expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "false");
   });
 
-  test("OCV5-844: 无文件改动时不渲染 process-pane-steps 图标，已完成多步回合默认收起为单行完成摘要且展开后支持阶段筛选", () => {
+  test("OCV5-844: 无文件改动时不渲染 process-pane-steps 图标，已完成多阶段回合收起态不展示阶段条且展开仍支持筛选", () => {
     const openPane = vi.fn();
     const multiStepMessages: ChatMessage[] = [
       row("u1", "user", "检查项目构建", { status: "replied", ts: 1_700_000_000_000 }),
@@ -2878,22 +3069,30 @@ describe("OCV5-370 过程摘要上的详情面板入口", () => {
         <MessageList processDisclosure messages={multiStepMessages} sending={false} sessionId="session-a" cb={{}} onRespondPermission={() => {}} />
       </ArtifactInspectContext.Provider>,
     );
-    // 已完成回合默认只展示单行完成摘要，不展示阶段子行，也不展示 process-pane-steps 小图标
+    // 已完成多阶段回合收起态：仅保留单行摘要「已工作 12 秒」，不渲染阶段条、process-pane-steps 图标与改动胶囊
     expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("process-meta")).toHaveTextContent("已工作 12 秒");
     expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
     expect(screen.queryByTestId("process-pane-changes")).not.toBeInTheDocument();
     expect(screen.queryByTestId("process-pane-steps")).not.toBeInTheDocument();
 
-    // 点击完成行展开后，PhaseTimelineFilterBar 仍完整可用
+    // OCV5-1076: 点击完成行展开后不再渲染冗余阶段筛选栏与左侧缩进，直接展示时间线步骤
     fireEvent.click(screen.getByTestId("process-toggle"));
     expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "true");
-    const filterBar = screen.getByTestId("phase-filter-bar");
-    fireEvent.click(within(filterBar).getByTestId("phase-filter-verify"));
-    expect(screen.getByTestId("process-phase-filtered")).toHaveAttribute("data-phase-filter", "verify");
-    expect(within(screen.getByTestId("process-phase-filtered")).getAllByTestId("process-step-row")).toHaveLength(2);
+    expect(screen.queryByTestId("phase-filter-bar")).not.toBeInTheDocument();
+    const stages = screen.getByTestId("process-stages");
+    expect(stages.className).not.toContain("ml-2.5");
+    expect(stages.className).not.toContain("pl-3.5");
+    expect(within(stages).getAllByTestId("process-step-row")).toHaveLength(4);
 
     cleanup();
-    renderList(settledTurn());
+    // 单阶段历史回合同样不渲染冗余阶段条
+    renderList([
+      row("u1", "user", "跑测试", { status: "replied", ts: 1_700_000_000_000 }),
+      row("b1", "tool", "终端", { _clientMessageId: "u1", toolName: "Bash", inputJson: { command: "pnpm test" }, _completed: true, output: "ok" }),
+      row("b2", "tool", "终端", { _clientMessageId: "u1", toolName: "Bash", inputJson: { command: "pnpm lint" }, _completed: true, output: "ok" }),
+      row("a1", "assistant", "全部通过。", { _clientMessageId: "u1", ts: 1_700_000_005_000 }),
+    ]);
     expect(screen.queryByTestId("process-pane-steps")).not.toBeInTheDocument();
     expect(screen.queryByTestId("process-pane-changes")).not.toBeInTheDocument();
     expect(screen.queryByTestId("phase-timeline-strip")).not.toBeInTheDocument();
@@ -3083,7 +3282,7 @@ test("U6 委派多子任务在过程总览、分组折叠行与 TeamPanel 步骤
   const step = screen.getAllByTestId("process-step-row").find((node) => (node.textContent ?? "").includes("委派给"))!;
   expect(step).toHaveTextContent("委派给 research-assistant（3 个子任务）");
   fireEvent.click(within(step).getAllByRole("button")[0]!);
-  expect(step).toHaveTextContent("3 个智能体");
+  expect(step).toHaveTextContent("3 个专家");
 
   const fanoutCall = row("df", "tool", "并行委派", {
     ...owner,
@@ -3429,4 +3628,671 @@ test("OCV5-868: 跨 tab/分页尚缺新轮 user 行时，前轮已落盘终答�
   expect(
     answer.compareDocumentPosition(activeStage) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
+});
+
+test("OCV5-1015: 崩溃前已继续跑工具的中间叙述在自动断点恢复期间留在过程时间轴内，不倒置、不露动作条", async () => {
+  const user = row("m-t4", "user", "迁移远端反重力账号并验证", { status: "sent", _source: "server", ts: 1_700_000_000_000 });
+  const t1 = row("t4-tool-1", "tool", "", {
+    _source: "server",
+    _clientMessageId: "m-t4",
+    toolName: "mcp__openclaude-memory__oc_bash",
+    inputJson: { command: "echo step3" },
+    _completed: true,
+    output: "ok",
+    ts: 1_700_000_001_000,
+  });
+  const step3 = row("t4-s2", "assistant", "已完成第三步：OAuth 凭证已迁入。", {
+    _source: "server",
+    _clientMessageId: "m-t4",
+    ts: 1_700_000_002_000,
+  });
+  const t2 = row("t4-tool-2", "tool", "", {
+    _source: "server",
+    _clientMessageId: "m-t4",
+    toolName: "mcp__openclaude-memory__oc_bash",
+    inputJson: { command: "echo step4-prep" },
+    _completed: true,
+    output: "ok",
+    ts: 1_700_000_003_000,
+  });
+  // 网关把 503 upstream_failed 盖章在本轮最后一段叙述上，但其后同轮又跑了工具才崩溃
+  const step4 = row("t4-s3", "assistant", "已完成第四步：远端节点已注册，接下来刷新通道并核验。", {
+    _source: "server",
+    _clientMessageId: "m-t4",
+    _errorCode: "upstream_failed",
+    _errorHeldForRecovery: true,
+    usage: { costCredits: "88", traceId: "trace-t4-503" },
+    ts: 1_700_000_004_000,
+  });
+  const t3AfterStep4 = row("t4-tool-3", "tool", "", {
+    _source: "server",
+    _clientMessageId: "m-t4",
+    toolName: "mcp__openclaude-memory__oc_bash",
+    inputJson: { command: "echo after-step4" },
+    _completed: true,
+    output: "ok",
+    ts: 1_700_000_005_000,
+  });
+  const recoveryChild = row("m-rec-5", "user", "↻ 自动从断点继续", {
+    status: "sent",
+    _source: "server",
+    _isAutoRetry: true,
+    _automaticRecovery: true,
+    _recoveryOfClientMessageId: "m-t4",
+    ts: 1_700_000_006_000,
+  });
+  const t5Running = row("t5-tool-1", "tool", "", {
+    _source: "server",
+    _clientMessageId: "m-rec-5",
+    toolName: "mcp__openclaude-memory__oc_bash",
+    inputJson: { command: "echo verifying-node" },
+    _completed: false,
+    ts: 1_700_000_007_000,
+  });
+
+  const liveMessages = [user, t1, step3, t2, step4, t3AfterStep4, recoveryChild, t5Running];
+  const cb = { onQuote: vi.fn(), onRegenerate: vi.fn() };
+  const view = render(
+    <MessageList
+      processDisclosure
+      messages={liveMessages}
+      sending
+      sessionId="webmx7qyp3aflbrmn"
+      cb={cb}
+      onRespondPermission={() => {}}
+    />,
+  );
+
+  // 1) 自动恢复进行中：唯一过程壳、第四步留在过程内、且位于运行中工具之前（不倒置）、无错误卡/动作条
+  expect(screen.getAllByTestId("process-disclosure")).toHaveLength(1);
+  const shell = screen.getByTestId("process-disclosure");
+  expect(shell).toHaveAttribute("data-process-active", "true");
+  const step4Node = await screen.findByText(/已完成第四步：远端节点已注册/);
+  expect(step4Node.closest("[data-testid=process-disclosure]")).toBe(shell);
+  const liveGroup = within(shell).getAllByTestId("process-step-group").at(-1)!;
+  expect(step4Node.compareDocumentPosition(liveGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByTestId("assistant-actions")).toBeNull();
+  expect(screen.queryByTestId("assistant-meta")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  // 2) 恢复轮输出终答收口后：第四步随前几步一同收进折叠过程，不悬在终答外
+  const finalAnswer = row("t5-final", "assistant", "已完成断点后的排查与修复，节点探测全绿。", {
+    _source: "server",
+    _clientMessageId: "m-rec-5",
+    ts: 1_700_000_020_000,
+  });
+  view.rerender(
+    <MessageList
+      processDisclosure
+      messages={[
+        { ...user, status: "replied" },
+        t1,
+        step3,
+        t2,
+        step4,
+        t3AfterStep4,
+        { ...recoveryChild, status: "replied" },
+        { ...t5Running, _completed: true, output: "ok" },
+        finalAnswer,
+      ]}
+      sending={false}
+      sessionId="webmx7qyp3aflbrmn"
+      cb={cb}
+      onRespondPermission={() => {}}
+    />,
+  );
+
+  expect(await screen.findByText(/已完成断点后的排查与修复/)).toBeVisible();
+  expect(screen.getAllByTestId("process-disclosure")).toHaveLength(1);
+  expect(screen.queryByText(/已完成第四步：远端节点已注册/)).toBeNull();
+  // 展开过程后第四步可见，但作为过程步骤不带动作条或时间戳
+  fireEvent.click(screen.getByTestId("process-toggle"));
+  const card = screen.getByTestId("process-card");
+  expect(within(card).getByText(/已完成第四步：远端节点已注册/)).toBeVisible();
+  expect(within(card).queryByTestId("assistant-actions")).toBeNull();
+  expect(within(card).queryByTestId("assistant-meta")).toBeNull();
+});
+
+test("OCV5-1015: 挂起部分回答后无同轮工具时，恢复子轮运行中工具留在其下方不倒置，且运行中不露动作条", async () => {
+  const user = row("u-held-order", "user", "继续生成报告", { status: "sent", _source: "server", ts: 1_700_000_000_000 });
+  const t1 = row("t-before", "tool", "", {
+    _source: "server",
+    _clientMessageId: user.id,
+    toolName: "Read",
+    inputJson: { file_path: "a.md" },
+    _completed: true,
+    output: "ok",
+    ts: 1_700_000_001_000,
+  });
+  const partial = row("a-held-partial", "assistant", "已先整理出前半部分结论。", {
+    _source: "server",
+    _clientMessageId: user.id,
+    _errorCode: "upstream_failed",
+    _errorHeldForRecovery: true,
+    usage: { costCredits: "33", traceId: "trace-held-order" },
+    ts: 1_700_000_002_000,
+  });
+  const child = row("u-held-child", "user", "↻ 自动从断点继续", {
+    status: "sent",
+    _source: "server",
+    _isAutoRetry: true,
+    _automaticRecovery: true,
+    _recoveryOfClientMessageId: user.id,
+    ts: 1_700_000_003_000,
+  });
+  const t2 = row("t-child-running", "tool", "", {
+    _source: "server",
+    _clientMessageId: child.id,
+    toolName: "Bash",
+    inputJson: { command: "echo continuing" },
+    _completed: false,
+    ts: 1_700_000_004_000,
+  });
+
+  render(
+    <MessageList
+      processDisclosure
+      messages={[user, t1, partial, child, t2]}
+      sending
+      sessionId="session-held-order"
+      cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+      onRespondPermission={() => {}}
+    />,
+  );
+
+  const partialNode = await screen.findByText("已先整理出前半部分结论。");
+  const shells = screen.getAllByTestId("process-disclosure");
+  const activeShell = shells.find((node) => node.getAttribute("data-process-active") === "true");
+  if (!activeShell) throw new Error("missing active recovery process shell");
+  expect(partialNode.compareDocumentPosition(activeShell) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByTestId("assistant-actions")).toBeNull();
+});
+
+test("OCV5-1015: 非挂起错误后恢复子轮已开始跑工具时，旧错误行直接折叠进过程不再悬在底部", async () => {
+  const user = row("u-rec-tool", "user", "排查故障", { status: "sent", _source: "server", ts: 1_700_000_000_000 });
+  const t1 = row("t-rec-1", "tool", "", {
+    _source: "server",
+    _clientMessageId: user.id,
+    toolName: "Bash",
+    inputJson: { command: "echo probe" },
+    _completed: true,
+    output: "ok",
+    ts: 1_700_000_001_000,
+  });
+  const errRow = row("a-rec-err", "assistant", "正在切到备用节点排查。", {
+    _source: "server",
+    _clientMessageId: user.id,
+    _errorCode: "upstream_failed",
+    _errorCardSnapshot: {
+      disposition: "card",
+      tone: "red",
+      title: "请求出错了",
+      message: "上游连接中断",
+    },
+    ts: 1_700_000_002_000,
+  });
+  const child = row("u-rec-child", "user", "↻ 自动从断点继续", {
+    status: "sent",
+    _source: "server",
+    _isAutoRetry: true,
+    _automaticRecovery: true,
+    _recoveryOfClientMessageId: user.id,
+    ts: 1_700_000_003_000,
+  });
+  const t2 = row("t-rec-2", "tool", "", {
+    _source: "server",
+    _clientMessageId: child.id,
+    toolName: "Bash",
+    inputJson: { command: "echo recover" },
+    _completed: false,
+    ts: 1_700_000_004_000,
+  });
+
+  render(
+    <MessageList
+      processDisclosure
+      messages={[user, t1, errRow, child, t2]}
+      sending
+      sessionId="session-rec-tool"
+      cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+      onRespondPermission={() => {}}
+    />,
+  );
+
+  const shell = screen.getByTestId("process-disclosure");
+  const errText = await screen.findByText("正在切到备用节点排查。");
+  expect(errText.closest("[data-testid=process-disclosure]")).toBe(shell);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByTestId("assistant-actions")).toBeNull();
+});
+
+describe("OCV5-1086 / OCV5-1092: 响应过程步骤条极简细线矢量图标", () => {
+  test("外壳 ShellGlyph 四态（running / done / stopped / failed）渲染极简细线 SVG 且零糊块、零硬编码色值", () => {
+    const expectFineLineShellSvg = (svg: Element | null, state: string) => {
+      expect(svg).not.toBeNull();
+      expect(svg?.getAttribute("fill")).toBe("none");
+      expect(svg?.getAttribute("stroke")).toBe("currentColor");
+      expect(svg?.getAttribute("class") ?? "").toContain("oc-shell-solar-icon");
+      expect(svg?.getAttribute("class") ?? "").toContain(`oc-shell-solar-${state}`);
+      expect(svg?.querySelector('[opacity="0.5"]')).toBeNull();
+      expect(svg?.querySelector('[fill="currentColor"]')).toBeNull();
+      expect(svg?.innerHTML ?? "").not.toMatch(/#[0-9a-f]{3,6}/i);
+    };
+
+    // 1) 运行态 running（OCV5-1100：繁星闪烁星云动态星河粒子，零硬编码色值）
+    renderList(
+      [
+        row("u-run", "user", "运行中任务", { status: "sent" }),
+        row("t-run", "tool", "终端", {
+          _clientMessageId: "u-run",
+          toolName: "Bash",
+          inputJson: { command: "pnpm test" },
+          _completed: false,
+        }),
+      ],
+      { sending: true },
+    );
+    const liveGlyph = screen.getByTestId("process-glyph-live");
+    const liveSvg = liveGlyph.querySelector('svg[data-solar-shell="running"]');
+    expect(liveSvg).not.toBeNull();
+    expect(liveSvg?.getAttribute("data-galaxy-particles")).toBe("constellation");
+    expect(liveSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-icon");
+    expect(liveSvg?.getAttribute("class") ?? "").toContain("oc-shell-solar-running");
+    expect(liveSvg?.querySelector("linearGradient")).not.toBeNull();
+    expect(liveSvg?.querySelector("ellipse")).not.toBeNull();
+    expect(liveSvg?.querySelectorAll(".oc-gx-star")).toHaveLength(2);
+    expect(liveSvg?.querySelectorAll(".oc-gx-dot")).toHaveLength(8);
+    expect(liveSvg?.innerHTML ?? "").not.toMatch(/#[0-9a-f]{3,6}/i);
+    cleanup();
+
+    // 2) 完成态 done
+    renderList([
+      row("u-done", "user", "完成任务", { status: "replied" }),
+      row("t-done", "tool", "读取", {
+        _clientMessageId: "u-done",
+        toolName: "Read",
+        inputJson: { file_path: "src/app.ts" },
+        _completed: true,
+        output: "ok",
+      }),
+      row("a-done", "assistant", "已完成", { _clientMessageId: "u-done" }),
+    ]);
+    const doneGlyph = screen.getByTestId("process-glyph-done");
+    expect(doneGlyph).toHaveAttribute("data-outcome", "done");
+    expectFineLineShellSvg(doneGlyph.querySelector('svg[data-solar-shell="done"]'), "done");
+    cleanup();
+
+    // 3) 停止态 stopped
+    renderList([
+      row("u-stop", "user", "停止任务", { status: "replied" }),
+      row("t-stop", "tool", "终端", {
+        _clientMessageId: "u-stop",
+        toolName: "Bash",
+        inputJson: { command: "echo hi" },
+        _completed: true,
+        output: "hi",
+      }),
+      row("a-stop", "assistant", "已停止", {
+        _clientMessageId: "u-stop",
+        _errorCode: "USER_CANCELLED",
+        _errorDetail: "本轮已由用户停止。",
+      }),
+    ]);
+    const stoppedGlyph = screen.getByTestId("process-glyph-done");
+    expect(stoppedGlyph).toHaveAttribute("data-outcome", "stopped");
+    expectFineLineShellSvg(stoppedGlyph.querySelector('svg[data-solar-shell="stopped"]'), "stopped");
+    cleanup();
+
+    // 4) 失败态 failed
+    renderList([
+      row("u-fail", "user", "失败任务", { status: "replied" }),
+      row("t-fail", "tool", "终端", {
+        _clientMessageId: "u-fail",
+        toolName: "Bash",
+        inputJson: { command: "exit 1" },
+        _completed: true,
+        output: "err",
+      }),
+      row("a-fail", "assistant", "出错了", {
+        _clientMessageId: "u-fail",
+        _errorCode: "engine_error",
+        _errorDetail: "boom",
+      }),
+    ]);
+    const failedGlyph = screen.getByTestId("process-glyph-done");
+    expect(failedGlyph).toHaveAttribute("data-outcome", "failed");
+    expectFineLineShellSvg(failedGlyph.querySelector('svg[data-solar-shell="failed"]'), "failed");
+  });
+
+  test("展开后步骤行、探索聚簇、准备工作行按语义渲染极简细线图标且无彩虹色类", () => {
+    renderList([
+      row("u-steps", "user", "帮我重构并验证", { status: "replied" }),
+      row("think-1", "thinking", "先盘点结构", { _clientMessageId: "u-steps" }),
+      // 连续 3 条已完成只读探索触发 explore cluster
+      row("r1", "tool", "读取", {
+        _clientMessageId: "u-steps",
+        toolName: "Read",
+        inputJson: { file_path: "src/a.ts" },
+        _completed: true,
+        output: "a",
+      }),
+      row("r2", "tool", "读取", {
+        _clientMessageId: "u-steps",
+        toolName: "Read",
+        inputJson: { file_path: "src/b.ts" },
+        _completed: true,
+        output: "b",
+      }),
+      row("g1", "tool", "搜索", {
+        _clientMessageId: "u-steps",
+        toolName: "Grep",
+        inputJson: { pattern: "Solar" },
+        _completed: true,
+        output: "hit",
+      }),
+      row("e1", "tool", "编辑", {
+        _clientMessageId: "u-steps",
+        toolName: "Edit",
+        inputJson: { file_path: "src/a.ts" },
+        _completed: true,
+        output: "ok",
+      }),
+      row("b1", "tool", "终端", {
+        _clientMessageId: "u-steps",
+        toolName: "Bash",
+        inputJson: { command: "pnpm vitest run" },
+        _completed: true,
+        output: "pass",
+      }),
+      row("w1", "tool", "网页", {
+        _clientMessageId: "u-steps",
+        toolName: "WebSearch",
+        inputJson: { query: "solar icons" },
+        _completed: true,
+        output: "ok",
+      }),
+      row("m1", "tool", "图片", {
+        _clientMessageId: "u-steps",
+        toolName: "codex:imageGeneration",
+        inputJson: { type: "imageGeneration", prompt: "icon" },
+        _completed: true,
+        output: "ok",
+      }),
+      row("prep1", "tool", "查找工具", {
+        _clientMessageId: "u-steps",
+        toolName: "SearchExtraTools",
+        inputJson: { query: "task" },
+        _completed: true,
+        output: "ok",
+      }),
+      row("ans-steps", "assistant", "已完成升级", { _clientMessageId: "u-steps" }),
+    ]);
+
+    fireEvent.click(screen.getByTestId("process-toggle"));
+
+    // 探索聚簇使用 search 细线图标
+    const cluster = screen.getByTestId("process-explore-cluster");
+    const clusterNode = within(cluster).getByTestId("process-step-node");
+    expect(clusterNode).toHaveAttribute("data-solar-step", "search");
+    expect(clusterNode).toHaveAttribute("data-tone", "idle");
+    expect(clusterNode.querySelector('svg[data-solar-step="search"].oc-step-solar-search')).not.toBeNull();
+
+    // 准备工作折叠使用 tool 细线图标
+    const prep = screen.getByTestId("process-prep");
+    const prepNode = within(prep).getByTestId("process-step-node");
+    expect(prepNode).toHaveAttribute("data-solar-step", "tool");
+    expect(prepNode.querySelector('svg[data-solar-step="tool"].oc-step-solar-tool')).not.toBeNull();
+
+    // 各类步骤节点具备对应语义 data-solar-step，且均为极简细线 SVG（无 opacity 0.5 糊块与彩虹类）
+    const stepNodes = screen.getAllByTestId("process-step-node");
+    const stepKinds = stepNodes.map((node) => node.getAttribute("data-solar-step"));
+    expect(stepKinds).toContain("thinking");
+    expect(stepKinds).toContain("edit");
+    expect(stepKinds).toContain("command");
+    expect(stepKinds).toContain("web");
+    expect(stepKinds).toContain("media");
+    expect(stepKinds).toContain("search");
+    expect(stepKinds).toContain("tool");
+
+    for (const node of stepNodes) {
+      const svg = node.querySelector("svg[data-solar-step]");
+      expect(svg).not.toBeNull();
+      expect(svg?.getAttribute("fill")).toBe("none");
+      expect(svg?.getAttribute("stroke")).toBe("currentColor");
+      expect(svg?.getAttribute("class") ?? "").not.toMatch(/\boc-solar-/);
+      expect(svg?.querySelector('[opacity="0.5"]')).toBeNull();
+      expect(svg?.querySelector('[fill="currentColor"]')).toBeNull();
+      expect(svg?.innerHTML ?? "").not.toMatch(/#[0-9a-f]{3,6}/i);
+    }
+  });
+
+  test("等待尾行（等待模型响应 → thinking，蜂群等待 → swarm）渲染带 live 动效的极简细线图标", () => {
+    const T0 = 1_700_000_100_000;
+    const u = row("u-wait", "user", "执行并汇总", { status: "sent", ts: T0 - 30_000 });
+    const mid = row("m-wait", "assistant", "正在核对", { _clientMessageId: u.id, ts: T0 - 10_000 });
+    const doneBash = row("t-wait-done", "tool", "终端", {
+      _clientMessageId: u.id,
+      toolName: "Bash",
+      inputJson: { command: "echo ok" },
+      _completed: true,
+      output: "ok",
+      ts: T0 - 20_000,
+      completedAt: T0 - 15_000,
+    });
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+    try {
+      // 1) 等待模型响应 -> thinking + tone="live"
+      renderList([u, doneBash, mid], {
+        sending: true,
+        turnActivity: { startedAt: T0 - 30_000, lastFrameAt: T0 - 5_000, agentName: "助手" },
+      });
+      const waitTail = screen.getByTestId("process-live-tail");
+      const waitNode = within(waitTail).getByTestId("process-step-node");
+      expect(waitNode).toHaveAttribute("data-tone", "live");
+      expect(waitNode).toHaveAttribute("data-solar-step", "thinking");
+      expect(waitNode.className).toContain("oc-codex-icon-live");
+      const thinkSvg = waitNode.querySelector('svg[data-solar-step="thinking"].oc-step-solar-thinking');
+      expect(thinkSvg).not.toBeNull();
+      expect(thinkSvg?.getAttribute("fill")).toBe("none");
+      expect(thinkSvg?.getAttribute("stroke")).toBe("currentColor");
+      expect(thinkSvg?.querySelector('[opacity="0.5"]')).toBeNull();
+      cleanup();
+
+      // 2) 蜂群等待 -> swarm + tone="live"
+      const swarmBoardSnapshot: SwarmSnapshot = {
+        swarmId: "sw-solar",
+        title: "Solar 升级",
+        phase: "running",
+        revision: 2,
+        updatedAt: T0,
+        members: [
+          { name: "coordinator", role: "coordinator", status: "waiting", waitingOnBoard: true, stepCount: 1, unreadCount: 0 },
+          { name: "author", role: "worker", status: "working", waitingOnBoard: false, stepCount: 2, unreadCount: 0 },
+        ],
+        channels: [],
+        posts: [],
+        totalPosts: 0,
+      };
+      const boardRow = liveUnitToMessage({
+        id: "sw-board",
+        blockId: "agy-swarm-solar",
+        clientMessageId: u.id,
+        kind: "tool",
+        toolName: "SwarmBoard",
+        inputJson: { snapshot: swarmBoardSnapshot },
+        open: true,
+        seqFirst: 1,
+        seqLast: 5,
+        recordIdFirst: "r1",
+        recordIdLast: "r5",
+      });
+      const swarmWaitTool = row("sw-wait", "tool", "", {
+        _clientMessageId: u.id,
+        toolName: "SwarmWait",
+        _completed: true,
+        ts: T0 - 12_000,
+        completedAt: T0 - 10_000,
+      });
+      renderList([u, boardRow, swarmWaitTool], {
+        sending: true,
+        turnActivity: { startedAt: T0 - 30_000, lastFrameAt: T0, agentName: "助手" },
+      });
+      const swarmTail = screen.getByTestId("process-live-tail");
+      const swarmNode = within(swarmTail).getByTestId("process-step-node");
+      expect(swarmNode).toHaveAttribute("data-tone", "live");
+      expect(swarmNode).toHaveAttribute("data-solar-step", "swarm");
+      expect(swarmNode.className).toContain("oc-codex-icon-live");
+      const swarmSvg = swarmNode.querySelector('svg[data-solar-step="swarm"].oc-step-solar-swarm');
+      expect(swarmSvg).not.toBeNull();
+      expect(swarmSvg?.getAttribute("fill")).toBe("none");
+      expect(swarmSvg?.getAttribute("stroke")).toBe("currentColor");
+      expect(swarmSvg?.querySelectorAll("circle")).toHaveLength(4);
+      expect(swarmSvg?.querySelector('[opacity="0.5"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("18 类 ProcessSolarIcon 全覆盖渲染极简细线 SVG（无 opacity 0.5 糊块与硬编码色）", () => {
+    const ALL_STEP_KINDS: readonly ProcessSolarIconName[] = [
+      "tool",
+      "thinking",
+      "swarm",
+      "command",
+      "read",
+      "edit",
+      "search",
+      "web",
+      "plan",
+      "goal",
+      "subtask",
+      "question",
+      "permission",
+      "warning",
+      "media",
+      "memory",
+      "plugin",
+      "skill",
+    ];
+    const { container } = render(
+      <div>
+        {ALL_STEP_KINDS.map((kind) => (
+          <ProcessSolarIcon key={kind} name={kind} />
+        ))}
+      </div>,
+    );
+    const svgs = container.querySelectorAll("svg[data-solar-step]");
+    expect(svgs).toHaveLength(18);
+    for (const kind of ALL_STEP_KINDS) {
+      const svg = container.querySelector(`svg[data-solar-step="${kind}"]`);
+      expect(svg).not.toBeNull();
+      expect(svg?.getAttribute("fill")).toBe("none");
+      expect(svg?.getAttribute("stroke")).toBe("currentColor");
+      expect(svg?.getAttribute("stroke-width")).toBe("1.55");
+      expect(svg?.getAttribute("class") ?? "").toContain(`oc-step-solar-${kind}`);
+      expect(svg?.getAttribute("class") ?? "").not.toMatch(/\boc-solar-/);
+      expect(svg?.querySelector('[opacity="0.5"]')).toBeNull();
+      expect(svg?.querySelector('[fill="currentColor"]')).toBeNull();
+      expect(svg?.innerHTML ?? "").not.toMatch(/#[0-9a-f]{3,6}/i);
+    }
+  });
+
+  test("resolveToolSolarKind 覆盖所有 18 类工具与 CLI 的精准映射", () => {
+    expect(resolveToolSolarKind("Bash", { command: "git status" })).toBe("command");
+    expect(resolveToolSolarKind("Read", { file_path: "src/a.ts" })).toBe("read");
+    expect(resolveToolSolarKind("Edit", { file_path: "src/a.ts" })).toBe("edit");
+    expect(resolveToolSolarKind("Write", { file_path: "src/b.ts" })).toBe("edit");
+    expect(resolveToolSolarKind("Grep", { pattern: "foo" })).toBe("search");
+    expect(resolveToolSolarKind("Glob", { pattern: "*.ts" })).toBe("search");
+    expect(resolveToolSolarKind("WebFetch", { url: "https://example.com" })).toBe("web");
+    expect(resolveToolSolarKind("Bash", { command: "oc-browser open https://example.com" })).toBe("web");
+    expect(resolveToolSolarKind("TodoWrite", {})).toBe("plan");
+    expect(resolveToolSolarKind("Bash", { command: "oc-task list" })).toBe("plan");
+    expect(resolveToolSolarKind("GoalUpdate", {}, "更新目标")).toBe("goal");
+    expect(resolveToolSolarKind("Task", {})).toBe("subtask");
+    expect(resolveToolSolarKind("delegate_task", {})).toBe("subtask");
+    expect(resolveToolSolarKind("AskUserQuestion", {})).toBe("question");
+    expect(resolveToolSolarKind("mcp__openclaude-memory__present_task_approval", {})).toBe("permission");
+    expect(resolveToolSolarKind("SwarmManage", {})).toBe("swarm");
+    expect(resolveToolSolarKind("Bash", { command: "oc-minimax image -p cat" })).toBe("media");
+    expect(resolveToolSolarKind("Bash", { command: "oc-poster gen" })).toBe("media");
+    expect(resolveToolSolarKind("Bash", { command: "oc-memory core-search foo" })).toBe("memory");
+    expect(resolveToolSolarKind("Write", { file_path: "/home/agent/.openclaude/user.md" }, "记忆更新")).toBe("memory");
+    expect(resolveToolSolarKind("Bash", { command: "oc-plugin list" })).toBe("plugin");
+    expect(resolveToolSolarKind("use_tool", {})).toBe("plugin");
+    expect(resolveToolSolarKind("mcp__custom-server__ping", {})).toBe("plugin");
+    expect(resolveToolSolarKind("Skill", {})).toBe("skill");
+    expect(resolveToolSolarKind("Bash", { command: "oc-skill train" })).toBe("skill");
+    expect(resolveToolSolarKind("UnknownCustomOp", {})).toBe("tool");
+  });
+});
+
+test("OCV5-1101: 运行中含沙盒预览的中间回复留在折叠壳外时，后续工具仍在运行期间不提前露出结尾动作条", () => {
+  const user = row("u-deliverable-live", "user", "帮我整理一份可视化方案并继续跑完分析", {
+    status: "sent",
+    _source: "server",
+    ts: 1_700_000_000_000,
+  });
+  const previewReply = row(
+    "a-deliverable-live",
+    "assistant",
+    "已先生成初版交互视图：\n\n```htmlpreview\n<div>初步方案</div>\n```",
+    {
+      _source: "server",
+      _clientMessageId: user.id,
+      ts: 1_700_000_001_000,
+    },
+  );
+  const runningTool = row("t-after-deliverable", "tool", "", {
+    _source: "server",
+    _clientMessageId: user.id,
+    toolName: "Bash",
+    inputJson: { command: "python3 analyze.py" },
+    _completed: false,
+    ts: 1_700_000_002_000,
+  });
+
+  const view = render(
+    <MessageList
+      processDisclosure
+      messages={[user, previewReply, runningTool]}
+      sending
+      sessionId="session-ocv5-1101"
+      cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+      onRespondPermission={() => {}}
+    />,
+  );
+
+  // 1) 运行中：带 htmlpreview 的回复留在过程壳外可见，下方过程壳处于活跃状态，但绝不提前露出结尾动作条
+  expect(screen.getByText(/已先生成初版交互视图/)).toBeInTheDocument();
+  expect(screen.getByTestId("process-disclosure")).toHaveAttribute("data-process-active", "true");
+  expect(screen.queryByTestId("assistant-actions")).toBeNull();
+  expect(screen.queryByTestId("assistant-meta")).toBeNull();
+
+  // 2) 本轮收口后（无论后面是否再输出最终答复）：结尾动作条仅落在真正的终答上
+  const finalReply = row("a-deliverable-final", "assistant", "全部统计已跑完，结论如下。", {
+    _source: "server",
+    _clientMessageId: user.id,
+    ts: 1_700_000_005_000,
+  });
+  view.rerender(
+    <MessageList
+      processDisclosure
+      messages={[
+        { ...user, status: "replied" },
+        previewReply,
+        { ...runningTool, _completed: true, output: "done" },
+        finalReply,
+      ]}
+      sending={false}
+      sessionId="session-ocv5-1101"
+      cb={{ onQuote: vi.fn(), onRegenerate: vi.fn() }}
+      onRespondPermission={() => {}}
+    />,
+  );
+
+  const bars = screen.getAllByTestId("assistant-actions");
+  expect(bars).toHaveLength(1);
+  expect(screen.getByText(/全部统计已跑完/)).toBeInTheDocument();
 });

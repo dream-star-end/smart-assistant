@@ -12,8 +12,8 @@
 
 ## 2. 性能预算、滚动与状态不变量
 
-- **470 KiB 首屏预算不可抬门**：`packages/web-react/budgets.json`（`481,280 B`）与 `packages/web-react/vite.config.ts` 受 A 类 `CODEOWNERS` 锁定；二级中心与重图表一律按需懒加载。
-- **单 Writer 滚动铁律**：聊天主视口仅允许 `packages/web-react/src/components/chat/stickToBottom.ts` 与 `packages/web-react/src/hooks/useChatScroll.ts` 写 `scrollTop`（`.chat-scroll-area { overflow-anchor: none }`）；程序化跳转唯一路径为 `followBottomRef.current = false → stick.correctTo(scroller, targetTop)`；聊天核心域严禁新增 `.scrollTop =`/`.scrollTo(`/`.scrollIntoView(`。
+- **470 KiB 首屏预算守恒**：严控首屏产物不超过 `packages/web-react/budgets.json`（`481,280 B`），二级中心与重图表一律按需懒加载；改动入口或 `packages/web-react/vite.config.ts` 后必跑 `npm run build:web-react` 核验预算（个人版全仓门禁与治理规则统一以 `docs/V5_SELFHOST_PLAYBOOK.md` 为准）。
+- **单 Writer 滚动铁律**：聊天主视口仅允许 `packages/web-react/src/lib/chat/stickToBottom.ts` 与 `packages/web-react/src/hooks/useChatScroll.ts` 写 `scrollTop`（`.chat-scroll-area { overflow-anchor: none }`）；程序化跳转唯一路径为 `followBottomRef.current = false → stick.correctTo(scroller, targetTop)`；聊天核心域严禁新增 `.scrollTop =`/`.scrollTo(`/`.scrollIntoView(`。
 - **禁裸 `React.lazy`**：所有动态导入视图必须经 `LazyBoundary` / `ChunkErrorBoundary`（`packages/web-react/src/components/ChunkErrorBoundary.tsx`、`packages/web-react/src/appLazyViews.tsx`）包裹，避免旧标签页 chunk 404 白屏。
 - **Owner 围栏与三出口锁释放**：所有异步回调（含 `response.json()` 后与 `finally`）重核 `账号 epoch → 项目 → 会话/工单 → 请求`；互斥锁在跨会话切换、请求终态、组件卸载三出口幂等释放。
 - **嵌套弹窗留父子树**：对话框内唤起子弹窗必须保留在父 React 子树内防 Radix `deferPointerDownOutside` 级联误关，并在关闭时清零唤起信号。

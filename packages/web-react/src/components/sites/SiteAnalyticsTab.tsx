@@ -1,21 +1,36 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Sparkles, TrendingUp } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import {
   type SiteAnalyticsData,
   type SiteAttributionData,
+  type SiteItem,
   sitesApi,
 } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
 import { Alert, Badge, Button, SegmentedControl, Skeleton } from "../ui";
 import {
-  SiteAnalyticsEventsSection,
-  SiteAnalyticsFunnelSection,
+  SiteAnalyticsAdvancedSection,
   SiteAnalyticsMetricsGrid,
   SiteAnalyticsTopRankings,
   formatShortDate,
 } from "./SiteAnalyticsParts";
+import { type SitePromptTarget, buildSiteAgentPrompt } from "./siteAgentPrompts";
 
 type SeriesPoint = SiteAnalyticsData["series"][number];
+
+function fallbackPromptTarget(slug: string, site?: SiteItem): SitePromptTarget {
+  return (
+    site ?? {
+      title: slug,
+      slug,
+      url: "",
+      customDomain: null,
+      customDomainStatus: "none",
+      sourceDir: null,
+    }
+  );
+}
 
 function buildAnalyticsChart(series: SeriesPoint[]) {
   const maxRaw = series.reduce(
@@ -31,6 +46,7 @@ function buildAnalyticsChart(series: SeriesPoint[]) {
   const padB = 26;
   const innerW = width - padL - padR;
   const innerH = height - padT - padB;
+  const baseY = padT + innerH;
   const xAt = (i: number) =>
     series.length <= 1 ? padL + innerW / 2 : padL + (i / (series.length - 1)) * innerW;
   const yAt = (val: number) => padT + innerH - (val / niceMax) * innerH;
@@ -38,6 +54,13 @@ function buildAnalyticsChart(series: SeriesPoint[]) {
     series
       .map((p, i) => `${i === 0 ? "M" : "L"}${xAt(i).toFixed(1)},${yAt(pick(p)).toFixed(1)}`)
       .join(" ");
+  const buildAreaPath = (pick: (p: SeriesPoint) => number) => {
+    if (series.length < 2) return "";
+    const line = buildPath(pick);
+    const lastX = xAt(series.length - 1).toFixed(1);
+    const firstX = xAt(0).toFixed(1);
+    return `${line} L${lastX},${baseY.toFixed(1)} L${firstX},${baseY.toFixed(1)} Z`;
+  };
 
   const ticks = [
     0,
@@ -64,11 +87,14 @@ function buildAnalyticsChart(series: SeriesPoint[]) {
     padT,
     innerW,
     innerH,
+    baseY,
     ticks,
     yAt,
     requestsPath: buildPath((p) => p.requests),
+    requestsAreaPath: buildAreaPath((p) => p.requests),
     pageViewsPath: buildPath((p) => p.pageViews),
     visitorsPath: buildPath((p) => p.uniqueVisitors),
+    visitorsAreaPath: buildAreaPath((p) => p.uniqueVisitors),
   };
 }
 
@@ -85,24 +111,27 @@ function SiteAnalyticsTrendLegend({ activePoint }: { activePoint: SeriesPoint | 
       </span>
       <span className="oc-surface-recessed inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 tabular-nums">
         <svg width="8" height="8" aria-hidden="true" className="shrink-0">
-          <circle cx="4" cy="4" r="4" fill="var(--accent)" />
-        </svg>
-        请求数{activePoint ? ` ${activePoint.requests}` : ""}
-      </span>
-      <span className="oc-surface-recessed inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 tabular-nums">
-        <svg width="8" height="8" aria-hidden="true" className="shrink-0">
           <circle cx="4" cy="4" r="4" fill="var(--warning)" />
         </svg>
-        页面浏览量{activePoint ? ` ${activePoint.pageViews}` : ""}
+        页面浏览{activePoint ? ` ${activePoint.pageViews}` : ""}
       </span>
-      {activePoint && activePoint.botRequests !== undefined && (
-        <span className="oc-surface-recessed inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 tabular-nums">
-          爬虫 {activePoint.botRequests}
-        </span>
-      )}
+      <span className="oc-surface-recessed inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 tabular-nums">
+        <svg width="14" height="8" aria-hidden="true" className="shrink-0">
+          <line
+            x1="0"
+            y1="4"
+            x2="14"
+            y2="4"
+            stroke="var(--accent)"
+            strokeWidth="2"
+            strokeDasharray="3 2"
+          />
+        </svg>
+        总访问{activePoint ? ` ${activePoint.requests}` : ""}
+      </span>
       {activePoint && activePoint.apiErrors !== undefined && activePoint.apiErrors > 0 && (
         <Badge tone="danger" size="sm">
-          错误 {activePoint.apiErrors}
+          异常 {activePoint.apiErrors}
         </Badge>
       )}
       {activePoint && (
@@ -148,29 +177,55 @@ function SiteAnalyticsTrendAxes({ chart }: { chart: AnalyticsChartModel }) {
 
 function SiteAnalyticsTrendSvg({
   chart,
+  hoverIdx,
   onHoverIdx,
 }: {
   chart: AnalyticsChartModel;
+  hoverIdx: number | null;
   onHoverIdx: (idx: number | null) => void;
 }) {
+  const rawUid = useId();
+  const uid = rawUid.replace(/:/g, "");
+  const visitorsGradId = `site-uv-area-${uid}`;
+  const requestsGradId = `site-req-area-${uid}`;
   const sliceWidth = chart.innerW / Math.max(chart.series.length, 1);
+  const hoveredPoint = hoverIdx !== null ? (chart.points[hoverIdx] ?? null) : null;
+
   return (
     <svg
       viewBox={`0 0 ${chart.width} ${chart.height}`}
-      className="h-56 w-full select-none"
+      className="h-48 w-full select-none sm:h-56"
       role="img"
-      aria-label="站点每日流量趋势图"
+      aria-label="网站每日访问趋势图"
       onMouseLeave={() => onHoverIdx(null)}
     >
-      <title>站点每日流量趋势图</title>
+      <title>网站每日访问趋势图</title>
+      <defs>
+        <linearGradient id={visitorsGradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="var(--info)" stopOpacity="0.18" />
+          <stop offset="100%" stopColor="var(--info)" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient id={requestsGradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.14" />
+          <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
+        </linearGradient>
+      </defs>
       <SiteAnalyticsTrendAxes chart={chart} />
       {chart.series.length > 0 && (
         <>
+          {chart.requestsAreaPath && (
+            <path d={chart.requestsAreaPath} fill={`url(#${requestsGradId})`} />
+          )}
+          {chart.visitorsAreaPath && (
+            <path d={chart.visitorsAreaPath} fill={`url(#${visitorsGradId})`} />
+          )}
           <path
             d={chart.requestsPath}
             fill="none"
             stroke="var(--accent)"
-            strokeWidth={2}
+            strokeWidth={1.5}
+            strokeOpacity={0.75}
+            strokeDasharray="4 3"
             strokeLinejoin="round"
             strokeLinecap="round"
           />
@@ -178,7 +233,7 @@ function SiteAnalyticsTrendSvg({
             d={chart.pageViewsPath}
             fill="none"
             stroke="var(--warning)"
-            strokeWidth={2}
+            strokeWidth={2.2}
             strokeLinejoin="round"
             strokeLinecap="round"
           />
@@ -186,11 +241,48 @@ function SiteAnalyticsTrendSvg({
             d={chart.visitorsPath}
             fill="none"
             stroke="var(--info)"
-            strokeWidth={2}
+            strokeWidth={2.2}
             strokeLinejoin="round"
             strokeLinecap="round"
           />
         </>
+      )}
+      {hoveredPoint && (
+        <g pointerEvents="none">
+          <line
+            x1={hoveredPoint.x}
+            x2={hoveredPoint.x}
+            y1={chart.padT}
+            y2={chart.baseY}
+            stroke="var(--border-strong)"
+            strokeWidth={1.25}
+            strokeDasharray="3 3"
+          />
+          <circle
+            cx={hoveredPoint.x}
+            cy={chart.yAt(hoveredPoint.pt.requests)}
+            r={3.5}
+            fill="var(--accent)"
+            stroke="var(--surface)"
+            strokeWidth={1.5}
+          />
+          <circle
+            cx={hoveredPoint.x}
+            cy={chart.yAt(hoveredPoint.pt.pageViews)}
+            r={4}
+            fill="var(--warning)"
+            stroke="var(--surface)"
+            strokeWidth={1.5}
+          />
+          <circle
+            cx={hoveredPoint.x}
+            cy={chart.yAt(hoveredPoint.pt.uniqueVisitors)}
+            r={4.5}
+            fill="var(--info)"
+            stroke="var(--surface)"
+            strokeWidth={1.5}
+          />
+        </g>
       )}
       {chart.points.map(({ pt, index, x, showLabel }) => (
         <g key={pt.date}>
@@ -211,7 +303,9 @@ function SiteAnalyticsTrendSvg({
             width={sliceWidth}
             height={chart.innerH}
             fill="transparent"
+            className="cursor-pointer"
             onMouseEnter={() => onHoverIdx(index)}
+            onPointerDown={() => onHoverIdx(hoverIdx === index ? null : index)}
           />
         </g>
       ))}
@@ -220,43 +314,85 @@ function SiteAnalyticsTrendSvg({
 }
 
 type SiteAnalyticsTrendCardProps = {
+  days: 7 | 30;
   chart: AnalyticsChartModel;
+  hoverIdx: number | null;
   activePoint: SeriesPoint | null;
   initialSkeleton: boolean;
+  isEmptyTraffic: boolean;
   onHoverIdx: (idx: number | null) => void;
+  onAddAnalyticsWithAi?: () => void;
 };
 
 function SiteAnalyticsTrendCard({
+  days,
   chart,
+  hoverIdx,
   activePoint,
   initialSkeleton,
+  isEmptyTraffic,
   onHoverIdx,
+  onAddAnalyticsWithAi,
 }: SiteAnalyticsTrendCardProps) {
   return (
     <div className="oc-surface-card rounded-2xl p-5">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-section font-semibold text-fg">流量趋势</h3>
-          <p className="text-caption text-muted">每日趋势对比</p>
+          <h3 className="text-section font-semibold text-fg">每日趋势</h3>
+          {!isEmptyTraffic && (
+            <p className="text-caption text-muted">悬停或轻点日期查看当日访客与浏览明细</p>
+          )}
         </div>
-        <SiteAnalyticsTrendLegend activePoint={activePoint} />
+        {!isEmptyTraffic && <SiteAnalyticsTrendLegend activePoint={activePoint} />}
       </div>
       {initialSkeleton ? (
-        <Skeleton className="h-56 w-full rounded-lg" />
+        <Skeleton className="h-48 w-full rounded-lg sm:h-56" />
+      ) : isEmptyTraffic ? (
+        <div className="oc-surface-recessed flex flex-col items-center justify-center gap-2.5 rounded-xl px-5 py-10 text-center">
+          <span className="oc-icon-badge oc-icon-badge-info size-10 rounded-xl" aria-hidden="true">
+            <TrendingUp size={18} strokeWidth={1.75} />
+          </span>
+          <p className="text-body font-medium text-fg">近 {days} 天还没有访客记录</p>
+          <p className="max-w-md text-caption text-muted">
+            将网站链接分享给朋友或开启搜索引擎收录后，每日访问趋势与热门页面会自动展示在这里。
+          </p>
+          {onAddAnalyticsWithAi && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="mt-1 rounded-full"
+              onClick={onAddAnalyticsWithAi}
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              让 AI 帮我加上数据统计
+            </Button>
+          )}
+        </div>
       ) : (
-        <SiteAnalyticsTrendSvg chart={chart} onHoverIdx={onHoverIdx} />
+        <SiteAnalyticsTrendSvg
+          chart={chart}
+          hoverIdx={hoverIdx}
+          onHoverIdx={onHoverIdx}
+        />
       )}
     </div>
   );
 }
 
+export type SiteAnalyticsTabProps = {
+  auth: AuthSession;
+  slug: string;
+  site?: SiteItem;
+  onAskAgent?: (prompt: string) => void;
+};
+
 export function SiteAnalyticsTab({
   auth,
   slug,
-}: {
-  auth: AuthSession;
-  slug: string;
-}) {
+  site,
+  onAskAgent,
+}: SiteAnalyticsTabProps) {
   const [days, setDays] = useState<7 | 30>(30);
   const [data, setData] = useState<SiteAnalyticsData | null>(null);
   const [topAttribution, setTopAttribution] = useState<SiteAttributionData | null>(null);
@@ -288,7 +424,7 @@ export function SiteAnalyticsTab({
         setTopAttribution(res.analytics.attribution ?? res.attribution ?? null);
       } catch (e) {
         if (slugRef.current !== reqSlug || reqIdRef.current !== reqId) return;
-        setErr(apiErrorMessage(e, "加载流量分析失败"));
+        setErr(apiErrorMessage(e, "加载访问数据失败"));
       } finally {
         if (slugRef.current === reqSlug && reqIdRef.current === reqId) {
           setLoading(false);
@@ -307,13 +443,27 @@ export function SiteAnalyticsTab({
   const attribution = data?.attribution ?? topAttribution;
   const initialSkeleton = loading && !data;
 
+  const totalTraffic =
+    (data?.totals?.requests ?? 0) +
+    (data?.totals?.pageViews ?? 0) +
+    (data?.totals?.uniqueVisitors ?? 0);
+  const seriesHasTraffic =
+    data?.series.some((p) => p.requests > 0 || p.pageViews > 0 || p.uniqueVisitors > 0) ?? false;
+  const isEmptyTraffic = Boolean(!initialSkeleton && !err && data && totalTraffic === 0 && !seriesHasTraffic);
+
+  const handleAddAnalyticsWithAi = onAskAgent
+    ? () => {
+        onAskAgent(buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "add_analytics"));
+      }
+    : undefined;
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-section font-semibold text-fg">流量与转化概览</h3>
+          <h3 className="text-section font-semibold text-fg">访问数据</h3>
           <p className="text-caption text-muted">
-            区分真人独立访客与爬虫流量，追踪接口健康度、站内事件与主站引流漏斗
+            了解访客规模、每日趋势与大家最常浏览的页面
           </p>
         </div>
         <SegmentedControl<string>
@@ -342,16 +492,14 @@ export function SiteAnalyticsTab({
       )}
 
       <SiteAnalyticsTrendCard
+        days={days}
         chart={chart}
+        hoverIdx={hoverIdx}
         activePoint={activePoint}
         initialSkeleton={initialSkeleton}
+        isEmptyTraffic={isEmptyTraffic}
         onHoverIdx={setHoverIdx}
-      />
-
-      <SiteAnalyticsFunnelSection
-        slug={slug}
-        attribution={attribution}
-        initialSkeleton={initialSkeleton}
+        onAddAnalyticsWithAi={handleAddAnalyticsWithAi}
       />
 
       <SiteAnalyticsTopRankings
@@ -359,7 +507,16 @@ export function SiteAnalyticsTab({
         topReferers={data?.topReferers ?? []}
       />
 
-      <SiteAnalyticsEventsSection events={data?.events ?? []} />
+      <SiteAnalyticsAdvancedSection
+        key={slug}
+        slug={slug}
+        site={site}
+        totals={data?.totals}
+        attribution={attribution}
+        events={data?.events ?? []}
+        initialSkeleton={initialSkeleton}
+        onAskAgent={onAskAgent}
+      />
     </div>
   );
 }

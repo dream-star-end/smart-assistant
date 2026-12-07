@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { cursorResumeStorePath } from '../engine/cursorAdapter.js'
 import { pickResumableId, probeResumeArtifact } from '../engine/resumeArtifacts.js'
 
 const A = '11111111-1111-4111-8111-111111111111'
@@ -44,8 +43,9 @@ test('probeResumeArtifact: CCB / Cursor Sand JSONL must exist and be non-empty',
     assert.equal(probeResumeArtifact('ccb', A, ctx).exists, true)
     assert.equal(probeResumeArtifact('ccb', B, ctx).exists, false)
     assert.equal(probeResumeArtifact('ccb', C, ctx).exists, false)
-    assert.equal(probeResumeArtifact('cursor', `sand-ccb:${A}`, ctx).exists, true)
-    assert.equal(probeResumeArtifact('cursor', `sand-official-cc:${A}`, ctx).exists, true)
+    // Cursor engine is retired; persisted cursor resume ids are never treated as resumable.
+    assert.equal(probeResumeArtifact('cursor', `sand-ccb:${A}`, ctx).exists, false)
+    assert.equal(probeResumeArtifact('cursor', `sand-official-cc:${A}`, ctx).exists, false)
     assert.equal(probeResumeArtifact('cursor', `sand-ccb:${C}`, ctx).exists, false)
     assert.equal(probeResumeArtifact('cursor', 'sand-ccb:../../escape', ctx).exists, false)
     // Unknown CLAUDE_CONFIG_DIR → conservative true.
@@ -104,15 +104,12 @@ test('probeResumeArtifact: grok session dir must exist with content; zcode is db
   }
 })
 
-test('probeResumeArtifact: native cursor store.db at spawn cwd; unknown without cwd', () => {
+test('probeResumeArtifact: retired cursor engine always reports missing', () => {
   const { dir, ctx } = scaffold()
   try {
-    const store = cursorResumeStorePath(ctx.workspacePath, A)
-    mkdirSync(join(store, '..'), { recursive: true })
-    writeFileSync(store, 'sqlite')
-    assert.equal(probeResumeArtifact('cursor', A, ctx).exists, true)
+    assert.equal(probeResumeArtifact('cursor', A, ctx).exists, false)
     assert.equal(probeResumeArtifact('cursor', B, ctx).exists, false)
-    assert.equal(probeResumeArtifact('cursor', B, { ...ctx, workspacePath: null }).exists, true)
+    assert.equal(probeResumeArtifact('cursor', B, { ...ctx, workspacePath: null }).exists, false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

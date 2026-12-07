@@ -286,7 +286,8 @@ export async function bindAuthorityTurnDispatch(
     !Number.isInteger(input.attemptNo) || input.attemptNo < 1 ||
     input.ownerId.length === 0 ||
     !Number.isSafeInteger(input.leaseEpoch) || input.leaseEpoch < 0 ||
-    (input.agentContainerId !== undefined && input.agentContainerId !== null && (!Number.isSafeInteger(input.agentContainerId) || input.agentContainerId < 1))
+    (input.agentContainerId !== undefined && input.agentContainerId !== null && (!Number.isSafeInteger(input.agentContainerId) || input.agentContainerId < 1)) ||
+    (input.runtimeKind !== undefined && input.runtimeKind !== null && input.runtimeKind !== "docker" && input.runtimeKind !== "desktop")
   ) {
     throw new VerificationSponsorshipInvariantError("invalid authority turn dispatch identity");
   }

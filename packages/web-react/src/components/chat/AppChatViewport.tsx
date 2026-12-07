@@ -1,10 +1,9 @@
 import type { ComponentProps, ComponentType } from "react";
-import type { CursorContextTier, MessageReplyQuote, ServiceTier } from "@openclaude/protocol/browser";
+import type { CursorContextTier, MessageReplyQuote, RoundtableHandoffPayload, ServiceTier } from "@openclaude/protocol/browser";
 import type { AgentGate } from "../AgentGate";
 import type { IdentityRecoveryNotice } from "../AccountSwitchNotice";
 import { ChatHeader } from "../ChatHeader";
 import { LazyBoundary } from "../ChunkErrorBoundary";
-import { EmptyState, greetingName } from "../EmptyState";
 import type { ChatError, ErrorBanner } from "../ErrorBanner";
 import type { MessageList, MessageListArchive } from "../MessageRenderer";
 import type { LockedSelectInfo } from "../ModelSelector";
@@ -28,10 +27,12 @@ import type { useSessionBackgroundTasks } from "../../hooks/useSessionBackground
 import type { SubscriptionSummary } from "../../hooks/useSubscriptionSummary";
 import type { useSwarmBoard } from "../../hooks/useSwarmUi";
 import type { Agent } from "../../lib/agents";
+import type { ExpertTeamPreset } from "../../lib/expertCatalog";
 import type { MediaRef } from "../../lib/chat/frames";
 import type { ChatMessage, ChatSession } from "../../lib/chat/model";
 import type { ConnBanner } from "../../lib/chat/pure";
 import type { CollabMode, CollabUiState } from "../../lib/collaborationConfig";
+import type { GoalSaveResult, GoalSetInput } from "../../lib/goalPresentation";
 import type { PreferenceEffort } from "../../lib/modelPreferences";
 import type { SettingsDestinationSection } from "../../lib/productCapabilities";
 import type {
@@ -44,9 +45,18 @@ import type {
   ToolCard,
   User,
 } from "../../lib/types";
+import { cn } from "../../lib/utils";
 
 const AppChatLiveTimelineLazy = createRetryableLazy(() =>
   import("./AppChatLiveTimeline").then((m) => ({ default: m.AppChatLiveTimeline })),
+);
+
+const EmptyStateLazy = createRetryableLazy(() =>
+  import("../EmptyState").then((m) => ({ default: m.EmptyState })),
+);
+
+const NewSessionStartersLazy = createRetryableLazy(() =>
+  import("../EmptyState").then((m) => ({ default: m.NewSessionStarters })),
 );
 
 export function preloadChatLiveTimeline(): void {
@@ -81,6 +91,13 @@ export type AppChatViewportProps = {
   retryBoot: () => void;
   user: User | null;
   agent: Agent;
+  myAgents?: readonly Agent[];
+  activeExpertTeam?: ExpertTeamPreset | null;
+  onSelectExpert?: (agent: Agent) => void;
+  onSelectExpertTeam?: (team: ExpertTeamPreset, leadAgent?: Agent) => void;
+  onClearExpert?: () => void;
+  openPluginsManage?: () => void;
+  onOpenPluginAuth?: (agent: Agent) => void;
   sessions: Session[];
   activeId: string | undefined;
   activeSess: ChatSession | undefined;
@@ -103,6 +120,13 @@ export type AppChatViewportProps = {
   collabMode: CollabMode;
   collabUi: CollabUiState;
   setCollabMode: (mode: CollabMode) => void;
+  collabAsDefault: boolean;
+  setCollabAsDefault: React.Dispatch<React.SetStateAction<boolean>>;
+  collabSaveError: string | null;
+  persistCollab: (
+    mode: CollabMode,
+    opts?: { advisorModel?: string | null; asDefault?: boolean },
+  ) => Promise<void>;
   effortSupported: PreferenceEffort[];
   effortActive: PreferenceEffort | null;
   setSessionEffort: (e: PreferenceEffort | null) => void;
@@ -120,7 +144,7 @@ export type AppChatViewportProps = {
   setCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   handleNew: () => void;
   setMobileNavOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  openExperts?: () => void;
   setFindOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setShareOpen: React.Dispatch<React.SetStateAction<boolean>>;
   quickAsk: QuickAskState;
@@ -159,7 +183,7 @@ export type AppChatViewportProps = {
   timelineMessages: ChatMessage[];
   queuedOutgoing: ChatMessage[];
   hasToolTimelineMessage: boolean;
-  transientNotice: { text: string; ts: number } | null;
+  transientNotice: import("../../lib/chat/recoveryNotices").TransientNotice | null;
   messageListArchive: MessageListArchive | undefined;
   cardCallbacks: CardCallbacks;
   onRespondPermission: ComponentProps<typeof MessageList>["onRespondPermission"];
@@ -183,32 +207,40 @@ export type AppChatViewportProps = {
   updateBannerVisible: boolean;
   bannersExpanded: boolean;
   setBannersExpanded: React.Dispatch<React.SetStateAction<boolean>>;
-  guardAndSend: (text: string, media?: MediaRef[], replyTo?: MessageReplyQuote) => void;
+  guardAndSend: (
+    text: string,
+    media?: MediaRef[],
+    replyTo?: MessageReplyQuote,
+    target?: { sessionId: string; projectId?: string | null },
+    roundtableHandoff?: RoundtableHandoffPayload,
+  ) => unknown;
   retryErrorSend: (retryText: string) => void;
   uploadMedia: (file: File) => Promise<MediaRef>;
   composerPrefill: ComposerPrefillState | null;
-  setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number } | null>>;
+  setComposerPrefill: React.Dispatch<React.SetStateAction<ComposerPrefillState | null>>;
   lastUserText: string | undefined;
   inputPrediction: ReturnType<typeof useSessionInputPrediction>;
   composerReplyTo: MessageReplyQuote | null;
   setMessageReplyTarget: React.Dispatch<React.SetStateAction<{ sessionId: string; quote: MessageReplyQuote } | null>>;
-  setSessionGoal: (input: {
-    objective: string;
-    tokenBudget: number | null;
-    creditBudget: string | null;
-    expectedStateRevision: number;
-  }) => Promise<void>;
+  setSessionGoal: (input: GoalSetInput) => Promise<GoalSaveResult | void>;
   transitionSessionGoal: (action: "pause" | "resume" | "complete" | "clear") => Promise<void>;
   composerPrefs: ReturnType<typeof useLocalComposerPrefs>;
-  goalOpenNonce: number;
-  setGoalOpenNonce: React.Dispatch<React.SetStateAction<number>>;
+  goalIntentNonce: number;
+  requestGoalIntent: () => void;
+  consumeGoalIntent: () => void;
   handleCompactSession: (instructions?: string) => Promise<void>;
   setContextHealthOpen: React.Dispatch<React.SetStateAction<boolean>>;
   modelPickerOpen: boolean;
   setModelPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
 };
 
-function AppChatTimeline(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
+function AppChatTimeline(
+  props: AppChatViewportProps & {
+    onOpenTopUp: () => void;
+    isCenteredEmpty: boolean;
+    onPrefillStarter: (text: string) => void;
+  },
+) {
   const { views, gated, loadingHistory, historySurface, activeId, retryHistory, historyError } = props;
   if (gated) {
     return (
@@ -241,13 +273,15 @@ function AppChatTimeline(props: AppChatViewportProps & { onOpenTopUp: () => void
   }
   if (props.showEmpty || historySurface === "empty") {
     return (
-      <EmptyState
-        agent={props.agent}
-        userName={props.demo ? undefined : greetingName(props.user)}
-        onPrefill={(text) => props.setComposerPrefill({ text, nonce: Date.now() })}
-        onChangeAgent={() => props.setPickerOpen(true)}
-        onOpenGoal={props.demo ? undefined : () => props.setGoalOpenNonce(Date.now())}
-      />
+      <LazyBoundary fallback={<div className="min-h-12" />}>
+        <EmptyStateLazy
+          agent={props.agent}
+          user={props.demo ? null : props.user}
+          onPrefill={props.onPrefillStarter}
+          onOpenGoal={props.demo ? undefined : props.requestGoalIntent}
+          desktopHideStarters={props.isCenteredEmpty}
+        />
+      </LazyBoundary>
     );
   }
   if (props.demo) {
@@ -294,28 +328,20 @@ function AppChatTimeline(props: AppChatViewportProps & { onOpenTopUp: () => void
 }
 
 function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => void }) {
-  const { demo, activeId, activeSess, agent, sessions, projects } = props;
-  const activeProjectId = sessions.find((s) => s.id === activeId)?.projectId;
-  const activeProject = activeProjectId ? projects.find((p) => p.id === activeProjectId) : undefined;
-  const isMainAgent = agent.id === "main";
+  const { demo, activeSess } = props;
   return (
     <>
       <h1 className="sr-only">{activeSess?.title || "新对话"}</h1>
       <ChatHeader
-        agent={agent}
         sessionTitle={activeSess?.title}
-        onAgentClick={() => props.setPickerOpen(true)}
-        projectBreadcrumb={activeProject ? { chatName: activeProject.name } : null}
-        onOpenProjectScope={() => {
-          if (activeProjectId) props.openProject(activeProjectId);
-        }}
+        projectBreadcrumb={null}
         models={props.models}
         lockedModels={props.lockedModels}
-        teamModeActive={!demo && props.teamMode && isMainAgent}
+        teamModeActive={!demo && props.teamMode}
         teamLeaderModelId={props.teamLeaderModelId}
         onDisableTeamMode={() => props.setTeamMode(false)}
-        advisorModeActive={!demo && props.collabMode === "advisor" && isMainAgent}
-        advisorModelLabel={props.collabMode === "advisor" && isMainAgent ? props.collabUi.advisorModel : undefined}
+        advisorModeActive={!demo && props.collabMode === "advisor"}
+        advisorModelLabel={props.collabMode === "advisor" ? props.collabUi.advisorModel : undefined}
         onDisableAdvisorMode={() => props.setCollabMode("solo")}
         sidebarCollapsed={props.collapsed}
         onExpandSidebar={() => props.setCollapsed(false)}
@@ -342,6 +368,16 @@ export function AppChatViewport(props: AppChatViewportProps) {
     props.openSettings("account");
     props.setSubscribeOpenSignal((n) => n + 1);
   };
+  const isCenteredEmpty =
+    !props.gated &&
+    !props.loadingHistory &&
+    props.historySurface !== "skeleton" &&
+    props.historySurface !== "error" &&
+    (props.showEmpty || props.historySurface === "empty");
+  const onPrefillStarter = (text: string) => {
+    props.setComposerPrefill({ text, nonce: Date.now(), selectPlaceholder: true });
+  };
+  const onOpenGoal = demo ? undefined : props.requestGoalIntent;
   return (
     <>
       <AppChatHeaderBar {...props} onOpenTopUp={onOpenTopUp} />
@@ -362,28 +398,64 @@ export function AppChatViewport(props: AppChatViewportProps) {
         />
       )}
       <div
-        ref={props.bindChatScroll}
-        onScroll={props.onChatScroll}
-        onWheel={props.markUserChatScroll}
-        onTouchStart={props.beginDirectUserChatScroll}
-        onTouchMove={props.beginDirectUserChatScroll}
-        onTouchEnd={props.endDirectUserChatScroll}
-        onTouchCancel={props.endDirectUserChatScroll}
-        onPointerDown={props.beginDirectUserChatScroll}
-        onPointerUp={props.endDirectUserChatScroll}
-        onPointerCancel={(event) => {
-          if (event.pointerType !== "touch") props.endDirectUserChatScroll();
-        }}
-        onLostPointerCapture={(event) => {
-          if (event.pointerType !== "touch") props.endDirectUserChatScroll();
-        }}
-        onKeyDown={props.markUserChatScroll}
-        className="chat-scroll-area min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
-        data-font-size={props.composerPrefs.fontSize}
+        className={cn(
+          "flex min-h-0 flex-1 flex-col",
+          isCenteredEmpty && "sm:overflow-y-auto sm:overscroll-y-contain",
+        )}
       >
-        <AppChatTimeline {...props} onOpenTopUp={onOpenTopUp} />
+        <div
+          aria-hidden="true"
+          className={isCenteredEmpty ? "hidden sm:block sm:min-h-6 sm:flex-1" : "hidden"}
+        />
+        <div
+          ref={props.bindChatScroll}
+          onScroll={props.onChatScroll}
+          onWheel={props.markUserChatScroll}
+          onTouchStart={props.beginDirectUserChatScroll}
+          onTouchMove={props.beginDirectUserChatScroll}
+          onTouchEnd={props.endDirectUserChatScroll}
+          onTouchCancel={props.endDirectUserChatScroll}
+          onPointerDown={props.beginDirectUserChatScroll}
+          onPointerUp={props.endDirectUserChatScroll}
+          onPointerCancel={(event) => {
+            if (event.pointerType !== "touch") props.endDirectUserChatScroll();
+          }}
+          onLostPointerCapture={(event) => {
+            if (event.pointerType !== "touch") props.endDirectUserChatScroll();
+          }}
+          onKeyDown={props.markUserChatScroll}
+          className={cn(
+            "chat-scroll-area min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain",
+            isCenteredEmpty && "sm:flex-none sm:overflow-visible",
+          )}
+          data-font-size={props.composerPrefs.fontSize}
+        >
+          <AppChatTimeline
+            {...props}
+            onOpenTopUp={onOpenTopUp}
+            isCenteredEmpty={isCenteredEmpty}
+            onPrefillStarter={onPrefillStarter}
+          />
+        </div>
+        <AppChatComposerSection {...props} onOpenTopUp={onOpenTopUp} />
+        {isCenteredEmpty && (
+          <div className="hidden shrink-0 sm:block">
+            <LazyBoundary fallback={<div className="h-9 pt-1" />}>
+              <NewSessionStartersLazy
+                layout="desktop"
+                agent={props.agent}
+                onPrefill={onPrefillStarter}
+                onOpenGoal={onOpenGoal}
+                className="pt-1"
+              />
+            </LazyBoundary>
+          </div>
+        )}
+        <div
+          aria-hidden="true"
+          className={isCenteredEmpty ? "hidden sm:block sm:min-h-8 sm:flex-[1.35]" : "hidden"}
+        />
       </div>
-      <AppChatComposerSection {...props} onOpenTopUp={onOpenTopUp} />
     </>
   );
 }

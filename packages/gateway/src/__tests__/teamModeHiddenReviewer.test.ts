@@ -25,15 +25,22 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
 const SERVER_TS = join(__dirname, '..', 'server.ts')
 const CRON_TS = join(__dirname, '..', 'cron.ts')
+const CRON_SCHEDULER_TS = join(__dirname, '..', 'cronScheduler.ts')
 
 
 const TEAM_MODE_TS = join(__dirname, '..', 'teamMode.ts')
 
 describe('team mode preamble — 两策略(审议/执行)+ 队长自主送审纪律(2026-09-04 起在 teamMode.ts)', () => {
-  it('server.ts 仍是唯一注入点:队长 main + teamMode → buildTeamPreamble(catalog panel)', () => {
+  it('server.ts 仍是唯一注入点:顶层交互专家 + teamMode → buildTeamPreamble(catalog panel)', () => {
     const src = readGatewaySource() // FINDINGS §7: server.ts + split-out modules
-    assert.match(src, /if \(teamMode && agent\.id === 'main'\)/)
-    assert.match(src, /listCollaboratorAgents\(teamCfg, \{ selfId: 'main', includeMain: false \}\)/)
+    assert.match(
+      src,
+      /teamMode &&\s*isEligibleTopLevelCollabTurn\(\{ agentId: agent\.id, sessionKey, adapter: opts\.adapter \}\)/,
+    )
+    assert.match(
+      src,
+      /listCollaboratorAgents\(teamCfg, \{\s*selfId: agent\.id,\s*includeMain: agent\.id !== 'main',\s*\}\)/,
+    )
     assert.match(src, /pickDeliberationPanel\(view, \{/)
     assert.match(src, /buildTeamPreamble\(\{/)
     assert.match(src, /collabAgentPolicy: 'team-mode-prefer-delegate'/)
@@ -108,7 +115,7 @@ describe('team mode hidden reviewer — 可见性守护(不变)', () => {
 
   it('rejects hidden reviewer from other user-controlled execution and mutation surfaces', () => {
     const src = readGatewaySource() // FINDINGS §7: server.ts + split-out modules
-    const cronSrc = readFileSync(CRON_TS, 'utf8')
+    const cronSrc = `${readFileSync(CRON_TS, 'utf8')}\n${readFileSync(CRON_SCHEDULER_TS, 'utf8')}`
     // 枚举面(P2 债E 收口):skill 作用域 / webhook·task·cron 列表改走用户可见投影
     // (_getAgentsConfigUserView / filterUserVisibleByAgentField),不再各自手工过滤;
     // 守护意图不变=隐藏系统 agent 不进这些枚举面。判定面(下方 404/拒绝)仍用 predicate。

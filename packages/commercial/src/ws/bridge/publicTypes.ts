@@ -3,6 +3,7 @@ import type { Duplex } from "node:stream";
 import type { Pool } from "pg";
 import type { WebSocket } from "ws";
 import type {
+  CollaborationMode,
   GoalStateSnapshot,
   MessageReplyQuote,
   RemoteExecutionBackend,
@@ -13,30 +14,30 @@ import type { ModelSwitchCostService } from "../../billing/modelSwitchCost.js";
 import type { PreCheckRedis } from "../../billing/preCheck.js";
 import type { PricingCache } from "../../billing/pricing.js";
 import type { NodeAgentTarget } from "../../compute-pool/nodeAgentClient.js";
-import type { AdmitUserTurnInput, AdmitUserTurnResult } from "../../db/pgSessionsBackend.js";
+import type { AdmitUserTurnInput, AdmitUserTurnResult } from "../../db/sessions/types.js";
 import type { Logger } from "../../logging/logger.js";
 import type { SystemHelpIdentityScope } from "../../system-assistant/helpGrant.js";
 import type { AgentModelResolver } from "../agentModelAuthority.js";
 import type { ConnectionRegistry } from "../connections.js";
 import type { ContainerLinkRegistry, ContainerLinkSnapshot } from "../containerLink.js";
 import type { RemotePoolSealDeps, SealExecLike } from "../userChatBridgeRemotePoolSeal.js";
-import type { BridgeMetricSink, BridgeModelAuthorityDeps } from "../userChatBridgeTypes.js";
+import type {
+  BridgeMetricSink,
+  BridgeModelAuthorityDeps,
+  CronOriginExecutor,
+  CronOriginExecutorClaimResult,
+  CronOriginInjectInput,
+  CronOriginInjectResult,
+  ResolveContainerEndpoint,
+} from "../userChatBridgeTypes.js";
 
-export type ResolveContainerEndpoint = (
-  uid: bigint,
-) => Promise<{
-  host: string;
-  port: number;
-  containerId?: number;
-  coldStart?: boolean;
-  tunnel?: {
-    hostId: string;
-    containerInternalId: string;
-    nodeAgent: NodeAgentTarget;
-  };
-  desktop?: { containerId: number };
-  bundleRev?: string;
-}>;
+export type {
+  CronOriginExecutor,
+  CronOriginExecutorClaimResult,
+  CronOriginInjectInput,
+  CronOriginInjectResult,
+  ResolveContainerEndpoint,
+};
 
 export interface CodexBindingHandle {
   acquire(
@@ -213,6 +214,9 @@ export interface UserChatBridgeDeps {
         model?: string;
         teamMode: boolean;
         swarmMode?: boolean;
+        collabMode?: CollaborationMode;
+        advisorModel?: string;
+        collabConfigVersion?: string;
         effortLevel: string | null;
       };
     },
@@ -289,32 +293,6 @@ export interface UserChatBridgeDeps {
   ) => Promise<unknown>;
 }
 
-export type CronOriginExecutorClaimResult =
-  | { kind: "claimed" }
-  | { kind: "not_claimed" }
-  | { kind: "rejected" }
-  | { kind: "delivery_unknown" };
-
-export type CronOriginExecutor = ((payload: {
-  encoded: Buffer;
-  admitted: {
-    clientMessageId: string;
-    sessionId: string;
-    agentId: string;
-    dispatchId: string;
-    billingRequestId: string;
-    attemptNo: number;
-    leaseEpoch: number;
-    leaseOwnerId: string;
-    anchorSeq: bigint | null;
-    requestHash: string;
-  };
-}) => CronOriginExecutorClaimResult | Promise<CronOriginExecutorClaimResult>) & {
-  agentContainerId?: number | null;
-  runtimeKind?: "docker" | "desktop" | null;
-  isAvailable?: () => boolean;
-};
-
 export interface UserChatBridgeHandler {
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean;
   shutdown(reason?: string): Promise<void>;
@@ -337,21 +315,6 @@ export interface UserChatBridgeHandler {
   _testRegisterCronOriginExecutor(uid: string, executor: CronOriginExecutor): void;
   _testGetCronOriginExecutor(uid: string): CronOriginExecutor | null;
 }
-
-export type CronOriginInjectInput = {
-  uid: bigint;
-  sessionId: string;
-  text: string;
-  clientMessageId: string;
-  agentId: string;
-};
-
-export type CronOriginInjectResult =
-  | { kind: "injected" }
-  | { kind: "gone" }
-  | { kind: "in_flight" }
-  | { kind: "no_transport" }
-  | { kind: "failed"; reason: string };
 
 export type TurnGoalResolution =
   | { kind: "ok"; goalState: GoalStateSnapshot | null }

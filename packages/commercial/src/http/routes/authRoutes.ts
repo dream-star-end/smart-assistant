@@ -201,8 +201,11 @@ export async function handleLogin(
       code: "email",
       outcome: "succeeded",
     });
+    const studioAvailable = deps.studio
+      ? deps.studio.access.allows({ id: result.user.id, role: result.user.role })
+      : false;
     sendJson(res, 200, {
-      user: result.user,
+      user: { ...result.user, studio_available: studioAvailable },
       access_token: result.access_token,
       access_exp: result.access_exp,
       refresh_exp: result.refresh_exp,
@@ -401,10 +404,13 @@ export async function handleVerifyEmail(
       code: "VERIFIED",
       outcome: "succeeded",
     });
+    const studioAvailable = deps.studio
+      ? deps.studio.access.allows({ id: session.user.id, role: session.user.role })
+      : false;
     sendJson(res, 200, {
       user_id: r.user_id,
       newly_verified: r.newly_verified,
-      user: session.user,
+      user: { ...session.user, studio_available: studioAvailable },
       access_token: session.access_token,
       access_exp: session.access_exp,
       refresh_exp: session.refresh_exp,

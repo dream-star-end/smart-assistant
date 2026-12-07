@@ -1,6 +1,6 @@
-import { ChevronDown } from "lucide-react";
-import { type ReactNode, type SelectHTMLAttributes, forwardRef } from "react";
+import type { ReactNode } from "react";
 import { cn } from "../../../lib/utils";
+import { NativeSelectAdapter } from "../../components/NativeSelectAdapter";
 
 /**
  * 表单字段包裹:标签 + 控件 + 可选说明。account/proxy/group 表单共用排版。
@@ -28,25 +28,5 @@ export function Field({
   );
 }
 
-/** 原生 select 套 Input 视觉,与设计系统对齐(无 Select 原语时的表单单选)。 */
-export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(
-  ({ className, children, ...props }, ref) => (
-    <div className="relative">
-      <select
-        ref={ref}
-        className={cn(
-          "oc-field-control h-10 w-full appearance-none rounded-lg border border-border bg-surface pl-3.5 pr-9 text-base md:text-sm text-fg outline-none transition-[border-color,box-shadow] duration-150 ease-standard focus:border-accent focus:ring-2 focus:ring-ring disabled:opacity-50",
-          className,
-        )}
-        {...props}
-      >
-        {children}
-      </select>
-      <ChevronDown
-        size={15}
-        className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-faint"
-      />
-    </div>
-  ),
-);
-Select.displayName = "Select";
+/** 表单下拉选择，底层统一走平台自定义 ui/Select。 */
+export const Select = NativeSelectAdapter;

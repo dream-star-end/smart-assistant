@@ -2,10 +2,11 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+import { atomicWriteJson } from '@openclaude/kernel'
 import {
   TOOL_CALL_ROLLUP_PATH,
   TOOL_FAILURE_AUDIT_PATH,
@@ -49,6 +50,9 @@ const TURN_QUEUE_PREFIX = 'turn-'
 const DIAGNOSTIC_RING_SUBDIR = 'diagnostics'
 const DIAGNOSTIC_FILE_PREFIX = 'diag-'
 export const MAX_LOCAL_DIAGNOSTIC_RING_ENTRIES = 50
+/** 孤儿 .tmp-* 临时文件回收阈值(1h,严格按 OS wall clock 判断,绝不误删正在写入的临时文件)。 */
+const ORPHAN_TMP_TTL_MS = 60 * 60_000
+const ORPHAN_TMP_NAME_RE = /\.tmp-[A-Za-z0-9._-]+$/
 
 export const TOOL_FAILURE_AUDIT_ENV = 'OC_TOOL_FAILURE_AUDIT'
 
@@ -500,7 +504,9 @@ export function buildToolFailureReportPayload(
   ev: ToolCalledEvent,
 ): ToolFailureReportPayloadV5 | null {
   if (!ev.isError) return null
-  const { errorMsg, redactedReason } = sanitizeToolFailureErrorMsg(ev.outputPreview)
+  const { errorMsg, redactedReason } = sanitizeToolFailureErrorMsg(ev.outputPreview, {
+    exitCode: ev.exitCode,
+  })
   const classification = classifyToolFailure({
     outputPreview: ev.outputPreview,
     exitCode: ev.exitCode,
@@ -825,14 +831,19 @@ async function writeDiagnosticRingEntry(
   const fname = `${DIAGNOSTIC_FILE_PREFIX}${String(Math.max(0, Math.trunc(nowMs))).padStart(13, '0')}-${randomBytes(6).toString('hex')}.json`
   const target = join(diagDir, fname)
   const tmp = `${target}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-  const fh = await open(tmp, 'w')
   try {
-    await fh.writeFile(JSON.stringify(record), 'utf8')
-    await fh.sync()
-  } finally {
-    await fh.close()
+    const fh = await open(tmp, 'w')
+    try {
+      await fh.writeFile(JSON.stringify(record), 'utf8')
+      await fh.sync()
+    } finally {
+      await fh.close()
+    }
+    await rename(tmp, target)
+  } catch (err) {
+    await unlink(tmp).catch(() => {})
+    throw err
   }
-  await rename(tmp, target)
   return record
 }
 
@@ -967,16 +978,29 @@ export function makeToolFailureReporter(deps: MakeToolFailureReporterDeps): Tool
     return file.startsWith(ROLLUP_QUEUE_PREFIX) ? 'rollup' : file.startsWith(TURN_QUEUE_PREFIX) ? 'turn' : 'failure'
   }
 
-  async function atomicWriteJson(filepath: string, data: unknown): Promise<void> {
-    const tmp = `${filepath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-    const fh = await open(tmp, 'w')
-    try {
-      await fh.writeFile(JSON.stringify(data), 'utf8')
-      await fh.sync()
-    } finally {
-      await fh.close()
+  async function cleanStaleOrphanTmps(): Promise<void> {
+    const wallNow = Date.now()
+    for (const targetDir of [dir, turnDir, diagDir]) {
+      let names: string[]
+      try {
+        names = await readdir(targetDir)
+      } catch {
+        continue
+      }
+      for (const name of names) {
+        if (!ORPHAN_TMP_NAME_RE.test(name)) continue
+        const fullPath = join(targetDir, name)
+        try {
+          const st = await lstat(fullPath)
+          if (st.isSymbolicLink() || !st.isFile()) continue
+          if (wallNow - st.mtimeMs >= ORPHAN_TMP_TTL_MS) {
+            await unlink(fullPath).catch(() => {})
+          }
+        } catch {
+          // Best-effort orphan tmp cleanup; never abort drain pass.
+        }
+      }
     }
-    await rename(tmp, filepath)
   }
 
   async function updateEntryInPlace(filepath: string, data: unknown): Promise<boolean> {
@@ -1013,10 +1037,14 @@ export function makeToolFailureReporter(deps: MakeToolFailureReporterDeps): Tool
         })
       }
     }
-    await atomicWriteJson(join(targetDir, filename(kind)), {
-      schemaVersion: kind === 'rollup' ? 2 : 1,
-      kind, payload, firstSeenAt: now(), attempts: 0,
-    } satisfies ToolReportQueueEntry)
+    await atomicWriteJson(
+      join(targetDir, filename(kind)),
+      {
+        schemaVersion: kind === 'rollup' ? 2 : 1,
+        kind, payload, firstSeenAt: now(), attempts: 0,
+      } satisfies ToolReportQueueEntry,
+      { indent: 0, createDir: false, syncDir: false },
+    )
     scheduleKick()
   }
 
@@ -1194,6 +1222,7 @@ export function makeToolFailureReporter(deps: MakeToolFailureReporterDeps): Tool
     dropped: number
   }> {
     await ensureDir()
+    await cleanStaleOrphanTmps()
     const orphanPayloads = drainOrphanContextEvalPayloads(
       now(),
       CONTEXT_EVAL_ORPHAN_AGE_MS,

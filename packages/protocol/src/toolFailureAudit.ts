@@ -106,60 +106,121 @@ function kindForClass(errorClass: ToolFailureErrorClass): ToolFailureKind {
   return 'tool_error'
 }
 
+const BASH_NONZERO_EXIT_RE =
+  /(?:exit\s+code|exit_code|exited\s+with(?:\s+code)?|exit\s*=)\s*:?\s*(\d{1,3})\b/i
+
+function extractNonZeroBashExitCode(text: string): number | null {
+  const match = BASH_NONZERO_EXIT_RE.exec(text)
+  if (!match) return null
+  const code = Number(match[1])
+  return Number.isInteger(code) && code >= 1 && code <= 255 ? code : null
+}
+
 function classifyToolFailureText(value: string | undefined): ToolFailureErrorClass {
   if (!value?.trim()) return 'empty_output'
   if (
+    /^tool_failed:empty_output$/i.test(value.trim()) ||
     /^TaskOutput: empty failed output task_id=\S+ engine=(cursor|grok) status=\S+$/i.test(value)
   ) {
     return 'empty_output'
   }
   if (
     /^No task found with ID: /i.test(value) ||
-    /task (id )?(not found|does not exist)|unknown task/i.test(value)
+    /task (id )?(not found|does not exist)|unknown task/i.test(value) ||
+    /oc_bash:\s*未找到任务/i.test(value) ||
+    /<retrieval_status>not_found<\/retrieval_status>/i.test(value) ||
+    /^tool_failed:task_not_found$/i.test(value.trim())
   ) {
     return 'task_not_found'
   }
   if (
     /task (already )?(killed|exited|gone)\b/i.test(value) ||
-    /^task \S+ already (completed|failed|killed|error)\b/i.test(value)
+    /^task \S+ already (completed|failed|killed|error)\b/i.test(value) ||
+    /<retrieval_status>already_terminal<\/retrieval_status>/i.test(value) ||
+    /^tool_failed:task_dead$/i.test(value.trim())
   ) {
     return 'task_dead'
   }
   const text = value.toLowerCase()
-  if (/unknown skill/.test(text)) return 'unknown_skill'
-  if (/command not found|not recognized as (?:an internal|a) command/.test(text)) {
+  if (
+    /unknown skill|skill(?:_view)?\s*(?:draft\s*)?(?:subfile\s*)?not found|skill_view.*(?:未找到|不存在)|(?:未找到|找不到).*(?:skill|技能)|^tool_failed:skill_not_found$/.test(
+      text,
+    )
+  ) {
+    return 'unknown_skill'
+  }
+  if (
+    /command not found|not recognized as (?:an internal|a) command|找不到\s*rg|^tool_failed:(?:command_not_found|bash_exit_code:127)$/.test(
+      text,
+    )
+  ) {
     return 'command_not_found'
   }
-  if (/cannot execute|not executable/.test(text)) return 'not_executable'
+  if (/cannot execute|not executable|^tool_failed:(?:not_executable|bash_exit_code:126)$/.test(text)) {
+    return 'not_executable'
+  }
   if (
-    /old_string.*not found|string to replace.*not found|file (?:was|has been) modified/.test(text)
+    /old_string.*not found|string to replace.*not found|file (?:was|has been) modified|file has not been read yet|^tool_failed:(?:edit_conflict|edit_file_unread)$/.test(
+      text,
+    )
   ) {
     return 'edit_conflict'
   }
-  if (/\benoent\b|no such file or directory|cannot find (?:the )?(?:file|path)/.test(text)) {
+  if (
+    /\benoent\b|no such file or directory|cannot find (?:the )?(?:file|path)|file does not exist|path does not exist|directory does not exist|文件不存在|路径不存在|目录不存在|^tool_failed:file_not_found$/.test(
+      text,
+    )
+  ) {
     return 'file_not_found'
   }
-  if (/\beacces\b|permission denied|operation not permitted/.test(text)) {
+  if (/\beacces\b|permission denied|operation not permitted|^tool_failed:permission_denied$/.test(text)) {
     return 'permission_denied'
   }
-  if (/timed? out|timeout|deadline exceeded/.test(text)) return 'timeout'
-  if (/\babort(?:ed)?\b|cancelled|canceled/.test(text)) return 'cancelled'
-  if (/too many requests|rate.?limit|\bhttp\s*429\b|\bstatus\s*429\b/.test(text)) {
+  if (
+    /timed? out|timeout|deadline exceeded|<retrieval_status>timeout<\/retrieval_status>|^tool_failed:timeout$/.test(
+      text,
+    )
+  )
+    return 'timeout'
+  if (/\babort(?:ed)?\b|cancelled|canceled|^tool_failed:cancelled$/.test(text)) return 'cancelled'
+  if (
+    /too many requests|rate.?limit|\bhttp\s*429\b|\bstatus\s*429\b|capacity_queue_full|委派队列已满|^tool_failed:(?:rate_limited|delegate_queue_full)$/.test(
+      text,
+    )
+  ) {
     return 'rate_limited'
   }
-  if (/service unavailable|bad gateway|\bhttp\s*50[23]\b|\bstatus\s*50[23]\b/.test(text)) {
+  if (
+    /service unavailable|bad gateway|\bhttp\s*50[23]\b|\bstatus\s*50[23]\b|model_catalog_unavailable|^tool_failed:(?:service_unavailable|model_catalog_unavailable)$/.test(
+      text,
+    )
+  ) {
     return 'service_unavailable'
   }
   if (
-    /\beconn(?:refused|reset|aborted)\b|\benotfound\b|network error|fetch failed|socket hang up|\bdns\b/.test(
+    /\beconn(?:refused|reset|aborted)\b|\benotfound\b|network error|fetch failed|socket hang up|\bdns\b|^tool_failed:network_error$/.test(
       text,
     )
   ) {
     return 'network_error'
   }
-  if (/validation|invalid (?:input|argument|request)|schema error|bad request/.test(text)) {
+  if (
+    /validation|invalid (?:input|argument|request)|schema error|bad request|expectedversion\s*(?:必填|缺失|is required)|(?:^|[\s:：])id\s*(?:必填|缺失)|projectid.*必填|body\s*必填|没有要修改的字段|编号由服务端生成|不能为空|无效的\s*(?:action|lifecycle_class)|不能同时传入|不能指定\s*action|不能修改\s*lifecycle_class|delegate_model_family_not_allowed|delegate_model_unknown|delegate_codex_unsupported|model_not_available|不能把任务委派给自己|cursor mcp 已不再提供 delegate_task|goal required|缺少\s*goal|agentid\s*(?:必须是字符串|只能是平台成员)|model\s*(?:必须是字符串|无效)|tasks\s*必填|delegate_tasks\s*单次最多|no such tool available|not been discovered yet|deferred tool.*not (?:loaded|discovered)|regex parse error|error parsing glob|invalid regex|^tool_failed:(?:validation_error|taskboard_(?:(?:read|update|create|approve|comment|list)_)?validation_400|taskboard_missing_(?:expected_version|id)|skill_validation_400|mcp_validation_400|delegate_(?:model_family_not_allowed|model_invalid|self_not_allowed|unsupported|validation_400)|tool_not_available|grep_invalid_pattern)$/.test(
+      text,
+    )
+  ) {
     return 'validation_error'
   }
+  if (/^tool_failed:mcp_spawn_error$|oc_(?:grep|glob|bash|read|find|tree):\s*启动失败/.test(text)) {
+    return 'process_exit'
+  }
+  if (/^tool_failed:bash_exit_code:(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])$/.test(text)) {
+    return 'process_exit'
+  }
+  const bashExitCode = extractNonZeroBashExitCode(text)
+  if (bashExitCode === 127) return 'command_not_found'
+  if (bashExitCode === 126) return 'not_executable'
+  if (bashExitCode !== null) return 'process_exit'
   return 'other'
 }
 
@@ -274,24 +335,113 @@ const SECRET_RULES: Array<{ re: RegExp; replace: string | ((match: string, ...ar
 
 const HOME_PATH_RE = /\/home\/[^/\s]+/g
 
-const ALLOWED_ERROR_TEMPLATES: RegExp[] = [
-  /^tool_failed:(empty_output|redacted_output)$/,
-  /unknown skill/i,
-  /command not found|not recognized as (?:an internal|a) command/i,
-  /cannot execute|not executable/i,
-  /old_string.*not found|string to replace.*not found|file (?:was|has been) modified/i,
-  /\benoent\b|no such file or directory|cannot find (?:the )?(?:file|path)/i,
-  /\beacces\b|permission denied|operation not permitted/i,
-  /timed? out|timeout|deadline exceeded/i,
-  /\babort(?:ed)?\b|cancelled|canceled/i,
-  /too many requests|rate.?limit|\bhttp\s*429\b|\bstatus\s*429\b/i,
-  /service unavailable|bad gateway|\bhttp\s*50[23]\b/i,
-  /\beconn(?:refused|reset|aborted)\b|\benotfound\b|network error|fetch failed|socket hang up|\bdns\b/i,
-  /validation|invalid (?:input|argument|request)|schema error|bad request/i,
-  /^No task found with ID: \S+/i,
-  /^task \S+ already (completed|failed|killed|error)\b/i,
-  /^TaskOutput: empty failed output task_id=\S+ engine=(cursor|grok) status=\S+$/i,
-  /<retrieval_status>(not_found|already_terminal|timeout)<\/retrieval_status>/i,
+/**
+ * Closed allowlist of privacy-safe constant `tool_failed:*` sentinels.
+ * Must stay strictly in sync with `agent_audit_privacy_guard()` in
+ * `packages/commercial/src/db/migrations/0360_agent_audit_privacy_guard_sentinels.sql`.
+ * Never widen to an open format regex, which would allow arbitrary identifiers
+ * such as `tool_failed:other:customer_12345` to bypass audit redaction.
+ */
+export const ALLOWED_TOOL_FAILURE_SENTINELS = [
+  TOOL_FAILED_EMPTY_SENTINEL,
+  TOOL_FAILED_REDACTED_SENTINEL,
+  'tool_failed:taskboard_read_not_found',
+  'tool_failed:taskboard_read_version_conflict_409',
+  'tool_failed:taskboard_read_forbidden',
+  'tool_failed:taskboard_read_validation_400',
+  'tool_failed:taskboard_read_generic',
+  'tool_failed:taskboard_update_not_found',
+  'tool_failed:taskboard_update_version_conflict_409',
+  'tool_failed:taskboard_update_forbidden',
+  'tool_failed:taskboard_update_validation_400',
+  'tool_failed:taskboard_update_generic',
+  'tool_failed:taskboard_create_not_found',
+  'tool_failed:taskboard_create_version_conflict_409',
+  'tool_failed:taskboard_create_forbidden',
+  'tool_failed:taskboard_create_validation_400',
+  'tool_failed:taskboard_create_generic',
+  'tool_failed:taskboard_approve_not_found',
+  'tool_failed:taskboard_approve_version_conflict_409',
+  'tool_failed:taskboard_approve_forbidden',
+  'tool_failed:taskboard_approve_validation_400',
+  'tool_failed:taskboard_approve_generic',
+  'tool_failed:taskboard_comment_not_found',
+  'tool_failed:taskboard_comment_version_conflict_409',
+  'tool_failed:taskboard_comment_forbidden',
+  'tool_failed:taskboard_comment_validation_400',
+  'tool_failed:taskboard_comment_generic',
+  'tool_failed:taskboard_list_not_found',
+  'tool_failed:taskboard_list_version_conflict_409',
+  'tool_failed:taskboard_list_forbidden',
+  'tool_failed:taskboard_list_validation_400',
+  'tool_failed:taskboard_list_generic',
+  'tool_failed:taskboard_version_conflict_409',
+  'tool_failed:taskboard_missing_expected_version',
+  'tool_failed:taskboard_missing_id',
+  'tool_failed:taskboard_validation_400',
+  'tool_failed:skill_not_found',
+  'tool_failed:skill_validation_400',
+  'tool_failed:container_path_mismatch',
+  'tool_failed:delegate_model_family_not_allowed',
+  'tool_failed:delegate_model_invalid',
+  'tool_failed:model_catalog_unavailable',
+  'tool_failed:delegate_self_not_allowed',
+  'tool_failed:delegate_unsupported',
+  'tool_failed:delegate_queue_full',
+  'tool_failed:delegate_validation_400',
+  'tool_failed:tool_not_available',
+  'tool_failed:mcp_validation_400',
+  'tool_failed:mcp_spawn_error',
+  'tool_failed:task_not_found',
+  'tool_failed:task_dead',
+  'tool_failed:grep_invalid_pattern',
+  'tool_failed:grep_no_matches',
+  'tool_failed:file_not_found',
+  'tool_failed:file_is_directory',
+  'tool_failed:file_not_a_directory',
+  'tool_failed:edit_file_unread',
+  'tool_failed:edit_conflict',
+  'tool_failed:command_not_found',
+  'tool_failed:not_executable',
+  'tool_failed:permission_denied',
+  'tool_failed:timeout',
+  'tool_failed:cancelled',
+  'tool_failed:rate_limited',
+  'tool_failed:service_unavailable',
+  'tool_failed:network_error',
+  'tool_failed:validation_error',
+] as const
+
+const ALLOWED_TOOL_FAILURE_SENTINEL_SET = new Set<string>(ALLOWED_TOOL_FAILURE_SENTINELS)
+
+export const BASH_EXIT_CODE_SENTINEL_RE =
+  /^tool_failed:bash_exit_code:(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])$/
+
+export function isAllowedToolFailureSentinel(text: string): boolean {
+  return ALLOWED_TOOL_FAILURE_SENTINEL_SET.has(text) || BASH_EXIT_CODE_SENTINEL_RE.test(text)
+}
+
+/**
+ * Normalize recognized English/system error templates to closed constant
+ * sentinels so free-text details (emails, customer identifiers, file paths)
+ * are never persisted verbatim.
+ */
+const ALLOWED_TEMPLATE_SENTINELS: ReadonlyArray<{ readonly re: RegExp; readonly sentinel: string }> = [
+  { re: /unknown skill/i, sentinel: 'tool_failed:skill_not_found' },
+  { re: /command not found|not recognized as (?:an internal|a) command/i, sentinel: 'tool_failed:command_not_found' },
+  { re: /cannot execute|not executable/i, sentinel: 'tool_failed:not_executable' },
+  { re: /old_string.*not found|string to replace.*not found|file (?:was|has been) modified/i, sentinel: 'tool_failed:edit_conflict' },
+  { re: /\benoent\b|no such file or directory|cannot find (?:the )?(?:file|path)/i, sentinel: 'tool_failed:file_not_found' },
+  { re: /\beacces\b|permission denied|operation not permitted/i, sentinel: 'tool_failed:permission_denied' },
+  { re: /timed? out|timeout|deadline exceeded|<retrieval_status>timeout<\/retrieval_status>/i, sentinel: 'tool_failed:timeout' },
+  { re: /\babort(?:ed)?\b|cancelled|canceled/i, sentinel: 'tool_failed:cancelled' },
+  { re: /too many requests|rate.?limit|\bhttp\s*429\b|\bstatus\s*429\b/i, sentinel: 'tool_failed:rate_limited' },
+  { re: /service unavailable|bad gateway|\bhttp\s*50[23]\b|\bstatus\s*50[23]\b/i, sentinel: 'tool_failed:service_unavailable' },
+  { re: /\beconn(?:refused|reset|aborted)\b|\benotfound\b|network error|fetch failed|socket hang up|\bdns\b/i, sentinel: 'tool_failed:network_error' },
+  { re: /validation|invalid (?:input|argument|request)|schema error|bad request/i, sentinel: 'tool_failed:validation_error' },
+  { re: /^No task found with ID: \S+|<retrieval_status>not_found<\/retrieval_status>/i, sentinel: 'tool_failed:task_not_found' },
+  { re: /^task \S+ already (?:completed|failed|killed|error)\b|<retrieval_status>already_terminal<\/retrieval_status>/i, sentinel: 'tool_failed:task_dead' },
+  { re: /^TaskOutput: empty failed output task_id=\S+ engine=(cursor|grok) status=\S+$/i, sentinel: 'tool_failed:empty_output' },
 ]
 
 function detectSecretBeforeRedaction(text: string): boolean {
@@ -320,8 +470,144 @@ function stillLooksSecret(text: string): boolean {
   )
 }
 
-function matchesAllowedErrorTemplate(text: string): boolean {
-  return ALLOWED_ERROR_TEMPLATES.some((re) => re.test(text))
+function matchAllowedTemplateSentinel(text: string): string | null {
+  for (const rule of ALLOWED_TEMPLATE_SENTINELS) {
+    if (rule.re.test(text)) return rule.sentinel
+  }
+  return null
+}
+
+const TASKBOARD_OP_RULES: ReadonlyArray<{ readonly re: RegExp; readonly op: string }> = [
+  { re: /读取任务单失败/, op: 'taskboard_read' },
+  { re: /更新任务单失败/, op: 'taskboard_update' },
+  { re: /创建任务单失败/, op: 'taskboard_create' },
+  { re: /批准任务单失败/, op: 'taskboard_approve' },
+  { re: /评论任务单失败|写评论失败/, op: 'taskboard_comment' },
+  { re: /列出任务单失败/, op: 'taskboard_list' },
+]
+
+function classifyTaskboardFailureReason(text: string): string {
+  if (/\b404\b|not[_\s]?found|不存在|未找到/i.test(text)) return 'not_found'
+  if (/\b409\b|version[_\s]?conflict|版本冲突/i.test(text)) return 'version_conflict_409'
+  if (/\b403\b|forbidden|actor_denied|transition_denied|无权|禁止|不允许/i.test(text)) {
+    return 'forbidden'
+  }
+  if (/\b400\b|validation|invalid\b|bad request|必填|非法/i.test(text)) return 'validation_400'
+  return 'generic'
+}
+
+/**
+ * Normalize deterministic, high-frequency Chinese MCP/Taskboard/Skill errors into
+ * constant privacy-safe sentinels (zero user/ticket text persisted).
+ */
+function matchPreAllowlistSentinel(text: string): string | null {
+  for (const rule of TASKBOARD_OP_RULES) {
+    if (rule.re.test(text)) {
+      return `tool_failed:${rule.op}_${classifyTaskboardFailureReason(text)}`
+    }
+  }
+  if (/版本冲突\s*\(409\)/.test(text)) return 'tool_failed:taskboard_version_conflict_409'
+  if (/expectedVersion\s*(?:必填|is required|缺失|必须是整数)/i.test(text)) {
+    return 'tool_failed:taskboard_missing_expected_version'
+  }
+  if (/(?:^|[\s:：])id\s*(?:必填|is required|缺失)/i.test(text)) {
+    return 'tool_failed:taskboard_missing_id'
+  }
+  if (/projectId.*必填|body\s*必填|没有要修改的字段|编号由服务端生成/i.test(text)) {
+    return 'tool_failed:taskboard_validation_400'
+  }
+  if (
+    /skill(?:_view)?\s*(?:draft\s*)?(?:subfile\s*)?not found|skill_view.*(?:未找到|不存在)|(?:未找到|找不到).*(?:skill|技能)/i.test(
+      text,
+    )
+  ) {
+    return 'tool_failed:skill_not_found'
+  }
+  if (/skill name required|query required/i.test(text)) {
+    return 'tool_failed:skill_validation_400'
+  }
+  if (/容器内仓库路径为\s*\/opt\/openclaude|非法路径穿越|路径安全校验失败/i.test(text)) {
+    return 'tool_failed:container_path_mismatch'
+  }
+  if (/DELEGATE_MODEL_FAMILY_NOT_ALLOWED/i.test(text)) {
+    return 'tool_failed:delegate_model_family_not_allowed'
+  }
+  if (/DELEGATE_MODEL_UNKNOWN|DELEGATE_CODEX_UNSUPPORTED|MODEL_NOT_AVAILABLE/i.test(text)) {
+    return 'tool_failed:delegate_model_invalid'
+  }
+  if (/MODEL_CATALOG_UNAVAILABLE/i.test(text)) {
+    return 'tool_failed:model_catalog_unavailable'
+  }
+  if (/不能把任务委派给自己/.test(text)) {
+    return 'tool_failed:delegate_self_not_allowed'
+  }
+  if (/Cursor MCP 已不再提供 delegate_task|delegate_task.*不支持|不支持.*delegate_task/i.test(text)) {
+    return 'tool_failed:delegate_unsupported'
+  }
+  if (/capacity_queue_full|委派队列已满/i.test(text)) {
+    return 'tool_failed:delegate_queue_full'
+  }
+  if (
+    /goal required|缺少\s*goal|agentId\s*(?:必须是字符串|只能是平台成员)|model\s*(?:必须是字符串|无效)|tasks\s*必填|delegate_tasks\s*单次最多/i.test(
+      text,
+    )
+  ) {
+    return 'tool_failed:delegate_validation_400'
+  }
+  if (/no such tool available|not been discovered yet|deferred tool.*not (?:loaded|discovered)/i.test(text)) {
+    return 'tool_failed:tool_not_available'
+  }
+  if (
+    /oc_(?:grep|glob|bash|read|find|tree):.*(?:不能为空|无效的\s*(?:action|lifecycle_class)|不能同时传入|不能指定\s*action|不能修改\s*lifecycle_class|并发上限|正在等待中)/i.test(
+      text,
+    )
+  ) {
+    return 'tool_failed:mcp_validation_400'
+  }
+  if (/oc_(?:grep|glob|bash|read|find|tree):\s*启动失败/i.test(text)) {
+    return 'tool_failed:mcp_spawn_error'
+  }
+  if (/oc_bash:\s*未找到任务/i.test(text)) {
+    return 'tool_failed:task_not_found'
+  }
+  if (
+    /regex parse error|error parsing glob|invalid regex|unclosed (?:group|character class)|(?:oc_grep|rg):.*(?:regex parse|error parsing glob|unrecognized flag|unexpected argument)/i.test(
+      text,
+    )
+  ) {
+    return 'tool_failed:grep_invalid_pattern'
+  }
+  return null
+}
+
+/**
+ * Fallback sentinels for high-frequency file/directory/process errors that do not
+ * match the verbatim English allowlist templates (OCV5-925).
+ */
+function matchFallbackFailureSentinel(text: string): string | null {
+  if (/file does not exist|path does not exist|directory does not exist|文件不存在|路径不存在|目录不存在/i.test(text)) {
+    return 'tool_failed:file_not_found'
+  }
+  if (/\beisdir\b|illegal operation on a directory|\bis a directory\b|目标不是常规文件/i.test(text)) {
+    return 'tool_failed:file_is_directory'
+  }
+  if (/\benotdir\b|\bnot a directory\b/i.test(text)) {
+    return 'tool_failed:file_not_a_directory'
+  }
+  if (/file has not been read yet/i.test(text)) {
+    return 'tool_failed:edit_file_unread'
+  }
+  if (/找不到\s*rg/i.test(text)) {
+    return 'tool_failed:command_not_found'
+  }
+  if (/^(?:(?:oc_(?:grep|glob)|rg):\s*)?(?:no matches|未找到匹配)(?:\s|$)/i.test(text)) {
+    return 'tool_failed:grep_no_matches'
+  }
+  const code = extractNonZeroBashExitCode(text)
+  if (code !== null) {
+    return `tool_failed:bash_exit_code:${code}`
+  }
+  return null
 }
 
 export function synthesizeEmptyFailedToolPreview(args: {
@@ -338,28 +624,57 @@ export function synthesizeEmptyFailedToolPreview(args: {
   return TOOL_FAILED_EMPTY_SENTINEL
 }
 
-export function sanitizeToolFailureErrorMsg(raw: string | undefined): {
+export function sanitizeToolFailureErrorMsg(
+  raw: string | undefined,
+  opts?: { exitCode?: number },
+): {
   errorMsg: string
   redactedReason?: RedactedReason
 } {
   try {
+    const nonZeroExitCode =
+      opts?.exitCode !== undefined && isToolExitCode(opts.exitCode) && opts.exitCode !== 0
+        ? opts.exitCode
+        : undefined
     if (!raw || !raw.trim()) {
+      if (nonZeroExitCode !== undefined) {
+        return { errorMsg: `tool_failed:bash_exit_code:${nonZeroExitCode}` }
+      }
       return { errorMsg: TOOL_FAILED_EMPTY_SENTINEL, redactedReason: 'empty' }
     }
     let text = stripAnsi(raw).replace(/\s+/g, ' ').trim()
     const hadSecret = detectSecretBeforeRedaction(text)
     text = applyOrderedRedaction(text)
-    if (stillLooksSecret(text)) {
+    if (hadSecret || stillLooksSecret(text)) {
       return { errorMsg: TOOL_FAILED_REDACTED_SENTINEL, redactedReason: 'secret_pattern' }
     }
-    if (!matchesAllowedErrorTemplate(text)) {
-      return {
-        errorMsg: TOOL_FAILED_REDACTED_SENTINEL,
-        redactedReason: hadSecret ? 'secret_pattern' : 'unmatched_template',
-      }
+    if (text === 'command not found') {
+      return { errorMsg: 'command not found' }
     }
-    const errorMsg = truncateCodePoints(text, TOOL_FAILURE_ERROR_MSG_MAX_CODE_POINTS)
-    return hadSecret ? { errorMsg, redactedReason: 'secret_pattern' } : { errorMsg }
+    if (/^tool_failed:/i.test(text)) {
+      return isAllowedToolFailureSentinel(text)
+        ? { errorMsg: text }
+        : { errorMsg: TOOL_FAILED_REDACTED_SENTINEL, redactedReason: 'unmatched_template' }
+    }
+    const preSentinel = matchPreAllowlistSentinel(text)
+    if (preSentinel) {
+      return { errorMsg: preSentinel }
+    }
+    const templateSentinel = matchAllowedTemplateSentinel(text)
+    if (templateSentinel) {
+      return { errorMsg: templateSentinel }
+    }
+    const fallbackSentinel = matchFallbackFailureSentinel(text)
+    if (fallbackSentinel) {
+      return { errorMsg: fallbackSentinel }
+    }
+    if (nonZeroExitCode !== undefined) {
+      return { errorMsg: `tool_failed:bash_exit_code:${nonZeroExitCode}` }
+    }
+    return {
+      errorMsg: TOOL_FAILED_REDACTED_SENTINEL,
+      redactedReason: 'unmatched_template',
+    }
   } catch {
     return { errorMsg: TOOL_FAILED_REDACTED_SENTINEL, redactedReason: 'sanitize_uncertain' }
   }

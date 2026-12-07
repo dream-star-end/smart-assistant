@@ -4,7 +4,9 @@ import { rootLogger } from '../logging/logger.js'
 import type { SitesEdgeClient } from './edgeClient.js'
 const sitesLog = rootLogger.child({ module: 'sites.service' })
 import { computeEnvMapDigest, decryptSiteSecretFromDb, deriveSiteDbEnvKey, encryptSiteSecretForDb, sealEdgeEnvMap } from './envCrypto.js'
+import type { SiteDeploymentsListDto } from './edgeDeployments.js'
 import type { SitesRepo, StoredSiteCollaboratorRow, StoredSiteEnvVarRow, StoredSiteInviteRow } from './repo.js'
+import { type SiteRollbackResultDto, listSiteDeploymentsWithDeps, rollbackSiteDeploymentWithDeps } from './siteDeploymentsService.js'
 import type { SitesOverhaulRepo } from './siteOverhaulRepo.js'
 import { SitesOverhaulService } from './siteOverhaulService.js'
 import {
@@ -20,54 +22,33 @@ import {
   SITE_MAX_ENV_VALUE_BYTES, SITE_MAX_ENV_VARS, SITE_PREVIEW_BOOT_TTL_SEC, SITE_PREVIEW_TTL_SEC,
   type SiteAccessRole, type SiteAnalyticsResponse, type SiteCollaboratorDto, type SiteCollaboratorRole,
   type SiteDbInspectResponse, type SiteDbQueryResponse, type SiteEnvVarDto, type SiteInviteDto,
-  type SiteInvitePreviewDto, type SitePreviewSessionDto, type SiteVisibility, SitesError,
+  type SiteInvitePreviewDto, type SitePreviewSessionDto, type SiteThumbnailLookupResult,
+  type SiteThumbnailRefreshDto, type SiteVisibility, SitesError,
   type UserSiteDto, type UserSiteRow, customDomainTxtValueFor, decodeSiteBundle,
   generateRandomSiteSlug, hashSiteInviteToken, hashSitePassword, normalizePreviewParentOrigin,
   normalizeSiteTitle, parseSiteCollaboratorRole, parseSiteVisibility, signSitePreviewToken,
   toUserSiteDto, validateCustomDomain, validateEnvVarKey, validateSitePasswordInput, validateSiteSlug,
 } from './types.js'
+import { type SiteThumbnailCaptureTarget, SiteThumbnailService } from './siteThumbnailService.js'
 
 export interface SitesServiceConfig {
-  enabled: boolean
-  baseDomain: string
-  maxPerUser?: number
-  maxSiteBytes?: number
-  edgeSecret?: string
-  repo?: SitesRepo
-  edge?: SitesEdgeClientExtended
-  overhaulRepo?: SitesOverhaulRepo
-  visitorAiPort?: SiteVisitorAiPort
-  visitorAiUserPerMin?: number
-  visitorAiSitePerMin?: number
-  allowLoopbackRedirect?: boolean
-  resolveTxt?: (hostname: string) => Promise<string[][]>
+  enabled: boolean; baseDomain: string; maxPerUser?: number; maxSiteBytes?: number; edgeSecret?: string
+  repo?: SitesRepo; edge?: SitesEdgeClientExtended; overhaulRepo?: SitesOverhaulRepo
+  visitorAiPort?: SiteVisitorAiPort; visitorAiUserPerMin?: number; visitorAiSitePerMin?: number
+  allowLoopbackRedirect?: boolean; resolveTxt?: (hostname: string) => Promise<string[][]>
+  thumbnailService?: SiteThumbnailService | null
 }
 
 export interface PublishSiteInput {
-  slug?: string
-  title?: string
-  visibility?: SiteVisibility
-  password?: string
-  spaMode?: boolean
-  allowIndexing?: boolean
-  sourceDir?: string | null
-  originSessionId?: string | null
-  bindOriginSession?: boolean
-  expectedSiteId?: string
-  expectedBaseRevision?: number
-  expectedBaseContentSha256?: string
-  forceOverwrite?: boolean
-  gzippedBundle: Buffer
+  slug?: string; title?: string; visibility?: SiteVisibility; password?: string; spaMode?: boolean
+  allowIndexing?: boolean; sourceDir?: string | null; originSessionId?: string | null; bindOriginSession?: boolean
+  expectedSiteId?: string; expectedBaseRevision?: number; expectedBaseContentSha256?: string; forceOverwrite?: boolean
+  deployNote?: string; rollbackFromRevision?: number; gzippedBundle: Buffer
 }
 
 export interface UpdateSiteInput {
-  title?: string
-  visibility?: SiteVisibility
-  password?: string
-  spaMode?: boolean
-  allowIndexing?: boolean
-  sourceDir?: string | null
-  customDomain?: string | null
+  title?: string; visibility?: SiteVisibility; password?: string; spaMode?: boolean
+  allowIndexing?: boolean; sourceDir?: string | null; customDomain?: string | null
 }
 
 function effectiveAllowIndexing(visibility: SiteVisibility, allowIndexing?: boolean): boolean {
@@ -128,18 +109,10 @@ function buildEdgeMetaFromSite(args: {
   }
 }
 
-export interface SetSiteEnvVarInput {
-  key: string
-  value: string
-  isSecret?: boolean
-}
+export interface SetSiteEnvVarInput { key: string; value: string; isSecret?: boolean }
 
 export interface SitesSummaryResponse {
-  enabled: boolean
-  baseDomain: string
-  maxPerUser: number
-  maxSiteBytes: number
-  sites: UserSiteDto[]
+  enabled: boolean; baseDomain: string; maxPerUser: number; maxSiteBytes: number; sites: UserSiteDto[]
 }
 
 async function defaultResolveTxtWithTimeout(hostname: string, timeoutMs = 5_000): Promise<string[][]> {
@@ -169,7 +142,9 @@ export class SitesService {
   private readonly edge?: SitesEdgeClientExtended
   private readonly resolveTxt: (hostname: string) => Promise<string[][]>
   private readonly slugLocks = new Map<string, Promise<void>>()
+  private readonly overhaulRepo?: SitesOverhaulRepo
   private readonly overhaul: SitesOverhaulService
+  private readonly thumbnails?: SiteThumbnailService
 
   constructor(cfg: SitesServiceConfig) {
     this.enabled = cfg.enabled
@@ -180,7 +155,20 @@ export class SitesService {
     this.dbEnvKey = this.edgeSecret ? deriveSiteDbEnvKey(this.edgeSecret) : null
     this.repo = cfg.repo
     this.edge = cfg.edge
+    this.overhaulRepo = cfg.overhaulRepo
     this.resolveTxt = cfg.resolveTxt ?? defaultResolveTxtWithTimeout
+    const isTestRunner = Boolean(
+      process.env.VITEST ||
+        process.env.NODE_ENV === 'test' ||
+        process.env.NODE_TEST_CONTEXT ||
+        process.execArgv.includes('--test'),
+    )
+    this.thumbnails =
+      cfg.thumbnailService !== undefined
+        ? (cfg.thumbnailService ?? undefined)
+        : !isTestRunner
+          ? new SiteThumbnailService({ baseDomain: this.baseDomain })
+          : undefined
     this.overhaul = new SitesOverhaulService({
       baseDomain: this.baseDomain,
       getSecret: () => this.edgeSecret,
@@ -603,12 +591,15 @@ export class SitesService {
     }
     await this.reconcilePendingByUser(userId)
     const rows = await this.repo.listByUser(userId)
+    const sites = await Promise.all(
+      rows.map((r) => this.attachThumbnailMeta(toUserSiteDto(r, this.baseDomain))),
+    )
     return {
       enabled: true,
       baseDomain: this.baseDomain,
       maxPerUser: this.maxPerUser,
       maxSiteBytes: this.maxSiteBytes,
-      sites: rows.map((r) => toUserSiteDto(r, this.baseDomain)),
+      sites,
     }
   }
 
@@ -620,7 +611,7 @@ export class SitesService {
     if (!row) {
       throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
     }
-    return toUserSiteDto(row, this.baseDomain)
+    return await this.attachThumbnailMeta(toUserSiteDto(row, this.baseDomain))
   }
 
   async publishSite(userId: number, input: PublishSiteInput): Promise<UserSiteDto> {
@@ -684,7 +675,7 @@ export class SitesService {
         const reservation = await repo.beginPublishReservation({
           userId, slug, title: hintTitle, visibility: hintVisibility,
           passwordSalt: preSalt, passwordHash: preHash, spaMode: hintSpaMode,
-          allowIndexing: effectiveAllowIndexing(hintVisibility, hintAllowIndexing),
+          allowIndexing: hintAllowIndexing,
           ...(normalizedSourceDir !== undefined ? { sourceDir: normalizedSourceDir } : {}),
           originSessionId: input.originSessionId ?? null,
           bindOriginSession: input.bindOriginSession === true,
@@ -796,13 +787,20 @@ export class SitesService {
         const effectiveAclVersion = Math.max(
           1, lockedExisting?.previewAclVersion ?? 1, lockedExisting?.previewAclTargetVersion ?? 1,
         )
+        const actorProfile =
+          userId === ownerId && (preHint?.ownerDisplayName || preHint?.ownerEmail)
+            ? (preHint.ownerDisplayName || preHint.ownerEmail)
+            : await this.overhaulRepo?.getActiveUserProfile(userId).then((u) => u?.displayName || u?.email || null).catch(() => null)
         const meta: EdgeMetaEnvelope = {
           siteId: reservation.siteId, title: finalTitle, visibility: finalVisibility,
           passwordSalt: finalSalt, passwordHash: finalHash, spaMode: finalSpa,
           allowIndexing: finalAllowIndexing, customDomain: activeVerifiedDomain,
           hasServerApi: decoded.hasServerApi, envDigest: envPayload.digest,
           contentSha256: decoded.contentSha256, previewAclVersion: effectiveAclVersion,
-          expectedBaseRevision: reservation.baseRevision,
+          expectedBaseRevision: reservation.baseRevision, deployActorId: userId,
+          ...(actorProfile ? { deployActorLabel: actorProfile } : {}),
+          ...(input.deployNote ? { deployNote: input.deployNote } : {}),
+          ...(input.rollbackFromRevision ? { rollbackFromRevision: input.rollbackFromRevision } : {}),
         }
 
         let committedOnEdge = false
@@ -909,7 +907,7 @@ export class SitesService {
         const committed = await repo.commitPublish({
           siteId: reservation.siteId, userId: ownerId, leaseId: reservation.leaseId,
           title: finalTitle, visibility: finalVisibility, passwordSalt: finalSalt,
-          passwordHash: finalHash, spaMode: finalSpa, allowIndexing: finalAllowIndexing,
+          passwordHash: finalHash, spaMode: finalSpa, allowIndexing: rawAllowIndexing,
           ...(accessRole === 'owner' && normalizedSourceDir !== undefined
             ? { sourceDir: normalizedSourceDir }
             : {}),
@@ -942,6 +940,7 @@ export class SitesService {
 
     if (explicitSlug) {
       const row = await attemptPublish(explicitSlug)
+      this.scheduleThumbnailCapture(row)
       return toUserSiteDto(row, this.baseDomain)
     }
 
@@ -949,6 +948,7 @@ export class SitesService {
       const candidate = generateRandomSiteSlug()
       try {
         const row = await attemptPublish(candidate)
+        this.scheduleThumbnailCapture(row)
         return toUserSiteDto(row, this.baseDomain)
       } catch (err) {
         if (err instanceof SitesError && err.code === 'SLUG_TAKEN' && i < 2) continue
@@ -1061,9 +1061,11 @@ export class SitesService {
       const nextTitle =
         patch.title !== undefined ? normalizeSiteTitle(patch.title, slug) : site.title
       const nextSpaMode = patch.spaMode !== undefined ? Boolean(patch.spaMode) : site.spaMode
-      const nextAllowIndexing = effectiveAllowIndexing(
+      const persistedAllowIndexing =
+        patch.allowIndexing !== undefined ? Boolean(patch.allowIndexing) : site.allowIndexing
+      const nextEffectiveAllowIndexing = effectiveAllowIndexing(
         nextVisibility,
-        patch.allowIndexing !== undefined ? Boolean(patch.allowIndexing) : site.allowIndexing,
+        persistedAllowIndexing,
       )
 
       let nextCustomDomain = site.customDomain
@@ -1103,7 +1105,7 @@ export class SitesService {
       const meta = buildEdgeMetaFromSite({
         site, envDigest: envPayload.digest, customDomain: edgeCustomDomain,
         title: nextTitle, visibility: nextVisibility, passwordSalt: nextSalt,
-        passwordHash: nextHash, spaMode: nextSpaMode, allowIndexing: nextAllowIndexing,
+        passwordHash: nextHash, spaMode: nextSpaMode, allowIndexing: nextEffectiveAllowIndexing,
       })
 
       await this.pushMetaWithLeaseHandling({
@@ -1115,7 +1117,8 @@ export class SitesService {
         const committed = await repo.commitMetaUpdate({
           siteId: site.id, userId: ownerId, leaseId, title: nextTitle,
           visibility: nextVisibility, passwordSalt: nextSalt, passwordHash: nextHash,
-          spaMode: nextSpaMode, allowIndexing: nextAllowIndexing,
+          spaMode: nextSpaMode,
+          ...(patch.allowIndexing !== undefined ? { allowIndexing: persistedAllowIndexing } : {}),
           ...(normalizedSourceDir !== undefined ? { sourceDir: normalizedSourceDir } : {}),
           customDomain: nextCustomDomain, customDomainVerified: nextDomainVerified,
           customDomainToken: nextDomainToken, envDigest: envPayload.digest,
@@ -1732,6 +1735,120 @@ export class SitesService {
     }
   }
 
+  private async attachThumbnailMeta(dto: UserSiteDto): Promise<UserSiteDto> {
+    if (!this.thumbnails) return dto
+    const meta = await this.thumbnails.readThumbnailMeta(dto.id)
+    return {
+      ...dto,
+      hasThumbnail: Boolean(meta),
+      thumbnailUpdatedAt: meta?.capturedAt ?? null,
+    }
+  }
+
+  private buildThumbnailCaptureTarget(row: UserSiteRow): SiteThumbnailCaptureTarget {
+    const siteOrigin = `https://${row.slug}.${this.baseDomain}`
+    let targetUrl = `${siteOrigin}/`
+    if (this.edgeSecret) {
+      const nowSec = Math.floor(Date.now() / 1000)
+      const bootCode = signSitePreviewToken({
+        secret: this.edgeSecret,
+        kind: 'boot',
+        siteId: row.id,
+        slug: row.slug,
+        parentOrigin: siteOrigin,
+        aclVersion: Math.max(1, row.previewAclVersion ?? 1, row.previewAclTargetVersion ?? 1),
+        nonce: randomBytes(16).toString('hex'),
+        expSec: nowSec + SITE_PREVIEW_BOOT_TTL_SEC,
+      })
+      targetUrl = `${siteOrigin}/__oc_site_preview_bootstrap?code=${encodeURIComponent(bootCode)}`
+    } else if (row.customDomain && row.customDomainVerified) {
+      targetUrl = `https://${row.customDomain}/`
+    }
+    return {
+      siteId: row.id,
+      slug: row.slug,
+      revision: row.edgeRevision,
+      targetUrl,
+      customDomain: row.customDomain,
+      customDomainVerified: row.customDomainVerified,
+    }
+  }
+
+  private scheduleThumbnailCapture(row: UserSiteRow, opts?: { force?: boolean }): void {
+    if (!this.thumbnails || row.visibility === 'disabled') return
+    try {
+      this.thumbnails.enqueueBackground(this.buildThumbnailCaptureTarget(row), opts)
+    } catch (err) {
+      sitesLog.warn('failed to enqueue site thumbnail capture', {
+        siteId: row.id,
+        slug: row.slug,
+        err: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  async getSiteThumbnail(userId: number, rawSlug: string): Promise<SiteThumbnailLookupResult> {
+    const { repo } = this.requireReady()
+    const slug = validateSiteSlug(rawSlug)
+    await this.reconcilePendingByUser(userId)
+    const row = await repo.getByUserAndSlug(userId, slug)
+    if (!row) {
+      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
+    }
+    if (!this.thumbnails) {
+      return { status: 'unavailable' }
+    }
+    const cached = await this.thumbnails.readThumbnail(row.id)
+    if (cached) {
+      if (cached.meta.revision < row.edgeRevision && row.visibility !== 'disabled') {
+        this.scheduleThumbnailCapture(row)
+      }
+      return {
+        status: 'ready',
+        buffer: cached.buffer,
+        contentType: 'image/webp',
+        etag: `"${cached.meta.sha256}"`,
+        meta: cached.meta,
+      }
+    }
+    if (row.visibility === 'disabled') {
+      return { status: 'unavailable' }
+    }
+    this.scheduleThumbnailCapture(row)
+    return { status: 'pending', revision: row.edgeRevision }
+  }
+
+  async refreshSiteThumbnail(
+    userId: number,
+    rawSlug: string,
+    opts?: { timeoutMs?: number },
+  ): Promise<SiteThumbnailRefreshDto> {
+    const { repo } = this.requireReady()
+    const slug = validateSiteSlug(rawSlug)
+    await this.reconcilePendingByUser(userId)
+    const row = await repo.getByUserAndSlug(userId, slug)
+    if (!row) {
+      throw new SitesError('SITE_NOT_FOUND', `未找到站点 "${slug}"`, 404)
+    }
+    this.assertCanEdit(row, '刷新站点封面')
+    if (row.visibility === 'disabled') {
+      throw new SitesError('SITE_DISABLED', '已下线站点无法刷新封面，请先恢复上线', 409)
+    }
+    if (!this.thumbnails) {
+      throw new SitesError('THUMBNAIL_BROWSER_UNAVAILABLE', '站点封面截图服务暂不可用', 503)
+    }
+    const meta = await this.thumbnails.capture(this.buildThumbnailCaptureTarget(row), {
+      force: true,
+      timeoutMs: opts?.timeoutMs ?? 15_000,
+    })
+    return {
+      ok: true,
+      capturedAt: meta.capturedAt,
+      revision: meta.revision,
+      sha256: meta.sha256,
+    }
+  }
+
   async getSharingState(
     userId: number,
     rawSlug: string,
@@ -2009,6 +2126,23 @@ export class SitesService {
     }
   }
 
+  private getDeploymentsDeps() {
+    return {
+      requireReady: () => this.requireReady(),
+      reconcilePendingByUser: (uid: number) => this.reconcilePendingByUser(uid),
+      assertCanEdit: (row: UserSiteRow, label: string) => this.assertCanEdit(row, label),
+      publishRollbackBundle: (uid: number, args: Parameters<typeof this.publishSite>[1]) => this.publishSite(uid, args),
+    }
+  }
+
+  listDeployments(userId: number, rawSlug: string): Promise<SiteDeploymentsListDto> {
+    return listSiteDeploymentsWithDeps(this.getDeploymentsDeps(), userId, rawSlug)
+  }
+
+  rollbackDeployment(userId: number, rawSlug: string, input: { targetRevision: number; expectedRevision?: number }): Promise<SiteRollbackResultDto> {
+    return rollbackSiteDeploymentWithDeps(this.getDeploymentsDeps(), userId, rawSlug, input)
+  }
+
   async deleteSite(userId: number, rawSlug: string): Promise<{ ok: true; slug: string }> {
     const { repo, edge } = this.requireReady()
     const slug = validateSiteSlug(rawSlug)
@@ -2057,6 +2191,7 @@ export class SitesService {
         if (!deletedOnEdge) throw err
       }
       await repo.commitDelete(site.id, userId, leaseId, deleteRevision)
+      void this.thumbnails?.deleteThumbnail(site.id).catch(() => undefined)
     })
     return { ok: true, slug }
   }

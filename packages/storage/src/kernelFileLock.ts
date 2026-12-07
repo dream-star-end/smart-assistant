@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { chmod, mkdir, open, readFile, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { sleep as kernelSleep } from '@openclaude/kernel'
 
 export interface KernelFileLock {
   release(): Promise<void>
@@ -94,7 +95,7 @@ async function acquireWin32FileLock(
   const pid = deps.pid ?? process.pid
   const pidAlive = deps.pidAlive ?? defaultPidAlive
   const now = deps.now ?? Date.now
-  const sleep = deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)))
+  const sleep = deps.sleep ?? ((ms: number) => kernelSleep(ms))
   const deadline = now() + timeoutMs
 
   while (true) {

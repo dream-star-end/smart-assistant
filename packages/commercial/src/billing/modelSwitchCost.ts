@@ -8,7 +8,9 @@ import {
   DEFAULT_CODEX_ENGINE_MODEL,
   cursorModelSupportsContextTier,
   codexServiceTierBillingMultiplier,
+  normalizeCollabMode,
   resolveEffectiveTurnServiceTier,
+  resolveLogicalModelId,
   type ModelSwitchCostRequest,
   type ModelSwitchCostQuote,
   type ModelSwitchUnitPrice,
@@ -70,6 +72,30 @@ interface Grant {
   expiresAt: number
 }
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+function isSameLogicalModel(a: string, b: string): boolean {
+  try {
+    return resolveLogicalModelId(a).logicalModel === resolveLogicalModelId(b).logicalModel
+  } catch {
+    return false
+  }
+}
+function isSameModelRoute(
+  sourceModel: string | null,
+  sourceRequestedModel: string | null | undefined,
+  sourceAgent: string,
+  targetAgent: string,
+  canonicalTarget: string,
+  canonicalize: (model: string) => string,
+): boolean {
+  if (sourceModel === null || sourceAgent !== targetAgent) return false
+  const canonicalSource = canonicalize(sourceModel)
+  if (canonicalSource === canonicalTarget) return true
+  if (!sourceRequestedModel) return false
+  return (
+    canonicalize(sourceRequestedModel) === canonicalTarget &&
+    isSameLogicalModel(canonicalSource, canonicalTarget)
+  )
+}
 const priceBasis = (p: ModelPricing) => [
   p.model_id,
   p.input_per_mtok.toString(),
@@ -79,9 +105,14 @@ const priceBasis = (p: ModelPricing) => [
   p.multiplier,
 ]
 export function effectiveSwitchCostModel(
-  p: Pick<ModelSwitchCostRequest, 'targetModel' | 'agentId' | 'teamMode'>,
+  p: Pick<ModelSwitchCostRequest, 'targetModel' | 'agentId' | 'teamMode' | 'collabMode'>,
 ): string {
-  return p.agentId === 'main' && p.teamMode ? DEFAULT_CODEX_ENGINE_MODEL : p.targetModel
+  if (typeof p.targetModel === 'string' && p.targetModel.trim() !== '') {
+    return p.targetModel
+  }
+  return normalizeCollabMode({ collabMode: p.collabMode, teamMode: p.teamMode }) === 'team'
+    ? DEFAULT_CODEX_ENGINE_MODEL
+    : p.targetModel
 }
 /** Effective token prices use the same raw credit unit as chat/ledger (not CNY /100). */
 export function switchUnitPrice(p: ModelPricing): ModelSwitchUnitPrice {
@@ -209,12 +240,19 @@ export class ModelSwitchCostService {
     uid: string,
     input: ModelSwitchCostRequest,
   ): Promise<{ quote: ModelSwitchCostQuote; grant?: Grant }> {
+    const normalizedCollabMode = normalizeCollabMode({
+      collabMode: input.collabMode,
+      teamMode: input.teamMode,
+    })
+    const allowLegacyTeamLeaderFallback =
+      normalizedCollabMode === 'team' &&
+      (typeof input.targetModel !== 'string' || input.targetModel.trim() === '')
     const requested = effectiveSwitchCostModel(input)
     const target = await this.deps.resolveTarget(
       uid,
       requested,
       cursorModelSupportsContextTier(requested) ? input.contextTier : undefined,
-      { allowLegacyTeamLeaderFallback: input.agentId === 'main' && Boolean(input.teamMode) },
+      { allowLegacyTeamLeaderFallback },
     )
     const canonical = target.pricing.model_id
     input = {
@@ -225,7 +263,7 @@ export class ModelSwitchCostService {
           model: canonical,
           serviceTier: input.serviceTier,
           agentId: input.agentId,
-          collabMode: input.collabMode,
+          collabMode: normalizedCollabMode,
           advisorModel: input.advisorModel,
           text: input.text,
         }) ?? undefined,
@@ -256,14 +294,19 @@ export class ModelSwitchCostService {
       canConfirm: true,
       expiresAt: this.now() + this.policy.ttlMs,
     }
+    const canonicalizeSource = (model: string) =>
+      target.canonicalize?.(model) ?? this.deps.pricing.get(model)?.model_id ?? model
     if (
       ctx.source === 'empty' ||
       (ctx.source === 'unchanged' && ctx.sourceAgent === input.agentId) ||
-      (ctx.sourceModel !== null &&
-        ctx.sourceAgent === input.agentId &&
-        (target.canonicalize?.(ctx.sourceModel) ??
-          this.deps.pricing.get(ctx.sourceModel)?.model_id ??
-          ctx.sourceModel) === canonical)
+      isSameModelRoute(
+        ctx.sourceModel,
+        ctx.sourceRequestedModel,
+        ctx.sourceAgent,
+        input.agentId,
+        canonical,
+        canonicalizeSource,
+      )
     )
       return { quote: base }
     const rawSource = ctx.sourceModel
@@ -355,7 +398,8 @@ export class ModelSwitchCostService {
       price: hash([
         priceBasis(to),
         from ? priceBasis(from) : null,
-        input.teamMode === true,
+        normalizedCollabMode === 'team',
+        normalizedCollabMode,
         input.contextTier ?? null,
         input.serviceTier ?? null,
       ]),
@@ -368,8 +412,15 @@ export class ModelSwitchCostService {
     return { quote: { ...quote, quoteToken: this.sign(grant) }, grant }
   }
   async validateTarget(uid: string, input: ModelSwitchCostRequest): Promise<void> {
+    const normalizedCollabMode = normalizeCollabMode({
+      collabMode: input.collabMode,
+      teamMode: input.teamMode,
+    })
+    const allowLegacyTeamLeaderFallback =
+      normalizedCollabMode === 'team' &&
+      (typeof input.targetModel !== 'string' || input.targetModel.trim() === '')
     await this.deps.resolveTarget(uid, effectiveSwitchCostModel(input), input.contextTier, {
-      allowLegacyTeamLeaderFallback: input.agentId === 'main' && Boolean(input.teamMode),
+      allowLegacyTeamLeaderFallback,
     })
   }
   async quote(

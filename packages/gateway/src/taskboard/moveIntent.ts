@@ -42,6 +42,7 @@ export interface MoveStageRef {
   name: string
   kind: StageKind
   ordinal: number
+  requireHumanAck?: boolean
 }
 
 export interface InterpretMoveInput {
@@ -84,8 +85,8 @@ export interface AllowedMove {
   requiresReason: boolean
   requiresConfirm: boolean
   warning?: string
-  skippedStages?: Array<{ id: string; name: string; kind: StageKind }>
-  abandonedStage?: { id: string; name: string; kind: StageKind }
+  skippedStages?: Array<{ id: string; name: string; kind: StageKind; requireHumanAck?: boolean }>
+  abandonedStage?: { id: string; name: string; kind: StageKind; requireHumanAck?: boolean }
 }
 
 /** 目标站 kind → 拖入后的 status。gate 不占 agent,按 ready 排队。 */
@@ -122,10 +123,17 @@ export function isAuditLikeStage(stage: Pick<MoveStageRef, 'name' | 'kind'>): bo
   return /自验|审查|review|audit/i.test(stage.name)
 }
 
+/** 命中人工确认 / 人工审核 / 自验审查关口 —— 跳过时绝不可静默放行，必须在确认弹窗中显式提醒。 */
+export function isHumanReviewStage(
+  stage: Pick<MoveStageRef, 'name' | 'kind' | 'requireHumanAck'>,
+): boolean {
+  return stage.kind === 'human' || stage.requireHumanAck === true || isAuditLikeStage(stage)
+}
+
 function skipWarning(skipped: readonly MoveStageRef[]): string | null {
-  const audit = skipped.filter(isAuditLikeStage)
-  if (audit.length === 0) return null
-  return `会跳过「${audit.map((s) => s.name).join('+')}」站`
+  const guarded = skipped.filter(isHumanReviewStage)
+  if (guarded.length === 0) return null
+  return `会跳过「${guarded.map((s) => s.name).join('+')}」站`
 }
 
 function skipForwardWarning(abandoned: MoveStageRef, skipped: readonly MoveStageRef[]): string {
@@ -135,15 +143,22 @@ function skipForwardWarning(abandoned: MoveStageRef, skipped: readonly MoveStage
   return parts.join('；')
 }
 
-export function publicStageRef(stage: MoveStageRef): { id: string; name: string; kind: StageKind }
+export function publicStageRef(
+  stage: MoveStageRef,
+): { id: string; name: string; kind: StageKind; requireHumanAck?: boolean }
 export function publicStageRef(
   stage: MoveStageRef | null | undefined,
-): { id: string; name: string; kind: StageKind } | null
+): { id: string; name: string; kind: StageKind; requireHumanAck?: boolean } | null
 export function publicStageRef(
   stage: MoveStageRef | null | undefined,
-): { id: string; name: string; kind: StageKind } | null {
+): { id: string; name: string; kind: StageKind; requireHumanAck?: boolean } | null {
   if (!stage) return null
-  return { id: stage.id, name: stage.name, kind: stage.kind }
+  return {
+    id: stage.id,
+    name: stage.name,
+    kind: stage.kind,
+    ...(stage.requireHumanAck !== undefined ? { requireHumanAck: stage.requireHumanAck } : {}),
+  }
 }
 
 function ok(
@@ -408,11 +423,7 @@ export function listAllowedMoves(input: ListAllowedMovesInput): AllowedMove[] {
     }
     if (intent.warning) move.warning = intent.warning
     if (intent.skippedStages.length > 0) {
-      move.skippedStages = intent.skippedStages.map((s) => ({
-        id: s.id,
-        name: s.name,
-        kind: s.kind,
-      }))
+      move.skippedStages = intent.skippedStages.map((s) => publicStageRef(s))
     }
     const abandoned = publicStageRef(intent.abandonedStage)
     if (abandoned) move.abandonedStage = abandoned

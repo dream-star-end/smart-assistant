@@ -289,7 +289,7 @@ export const SHA256_RE = /^[0-9a-f]{64}$/
 export const IDENT_8_128_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/
 export const TENANT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
 export const DRIVER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
-export const MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/
+export const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
 export const ENGINE_SET: ReadonlySet<string> = new Set<string>(AUTHORITY_ENGINE_KINDS)
 export const STORAGE_POOL_SET: ReadonlySet<string> = new Set<string>(STORAGE_POOL_KINDS)

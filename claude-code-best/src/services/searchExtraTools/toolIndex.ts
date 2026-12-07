@@ -11,6 +11,7 @@ import { isDeferredTool } from '@claude-code-best/builtin-tools/tools/SearchExtr
 export interface ToolIndexEntry {
   name: string
   normalizedName: string
+  actionName: string | undefined
   description: string
   searchHint: string | undefined
   isMcp: boolean
@@ -51,14 +52,19 @@ function isCjk(ch: string): boolean {
 export function parseToolName(name: string): {
   parts: string[]
   full: string
+  actionName: string | undefined
   isMcp: boolean
 } {
   if (name.startsWith('mcp__')) {
     const withoutPrefix = name.replace(/^mcp__/, '').toLowerCase()
-    const parts = withoutPrefix.split('__').flatMap(p => p.split('_'))
+    const segments = withoutPrefix.split('__').filter(Boolean)
+    const parts = segments.flatMap(p => p.split('_')).filter(Boolean)
+    const actionName =
+      segments.length >= 2 ? segments.slice(1).join('__') : segments[0]
     return {
-      parts: parts.filter(Boolean),
+      parts,
       full: withoutPrefix.replace(/__/g, ' ').replace(/_/g, ' '),
+      actionName,
       isMcp: true,
     }
   }
@@ -73,6 +79,7 @@ export function parseToolName(name: string): {
   return {
     parts,
     full: parts.join(' '),
+    actionName: undefined,
     isMcp: false,
   }
 }
@@ -100,9 +107,21 @@ export async function buildToolIndex(tools: Tools): Promise<ToolIndexEntry[]> {
       description = ''
     }
 
-    const { parts: nameParts, full: normalizedName } = parseToolName(tool.name)
+    const {
+      parts: nameParts,
+      full: normalizedName,
+      actionName,
+    } = parseToolName(tool.name)
     const searchHint = tool.searchHint ?? ''
-    const nameTokens = tokenizeAndStem(nameParts.join(' '))
+    const nameTokens = tokenizeAndStem(
+      [
+        tool.name,
+        ...(actionName ? [actionName] : []),
+        ...nameParts.flatMap(p => [p, ...p.split('-')]),
+      ]
+        .filter(Boolean)
+        .join(' '),
+    )
     const hintTokens = tokenizeAndStem(searchHint)
     const descTokens = tokenizeAndStem(description)
 
@@ -124,6 +143,7 @@ export async function buildToolIndex(tools: Tools): Promise<ToolIndexEntry[]> {
     entries.push({
       name: tool.name,
       normalizedName,
+      actionName,
       description,
       searchHint: tool.searchHint,
       isMcp: tool.isMcp === true,
@@ -155,7 +175,9 @@ export function searchTools(
 ): SearchExtraToolsResult[] {
   if (index.length === 0 || !query.trim()) return []
 
-  const queryTokens = tokenizeAndStem(query)
+  const rawQueryTokens = tokenizeAndStem(query)
+  const splitQueryTokens = tokenizeAndStem(query.replace(/[_-]+/g, ' '))
+  const queryTokens = [...new Set([...rawQueryTokens, ...splitQueryTokens])]
   if (queryTokens.length === 0) return []
 
   const queryTf = new Map<string, number>()
@@ -173,7 +195,8 @@ export function searchTools(
 
   const queryCjkTokens = queryTokens.filter(t => isCjk(t[0] ?? ''))
   const queryAsciiTokens = queryTokens.filter(t => !isCjk(t[0] ?? ''))
-  const queryLower = query.toLowerCase().replace(/[-_]/g, ' ')
+  const rawQueryLower = query.trim().toLowerCase()
+  const queryLower = rawQueryLower.replace(/[-_]/g, ' ')
 
   const results: SearchExtraToolsResult[] = []
   for (const entry of index) {
@@ -187,7 +210,16 @@ export function searchTools(
       }
     }
 
-    if (queryLower.includes(entry.normalizedName)) {
+    if (
+      entry.name.toLowerCase() === rawQueryLower ||
+      (entry.actionName !== undefined && entry.actionName === rawQueryLower)
+    ) {
+      score = Math.max(score, 0.98)
+    } else if (
+      queryLower.includes(entry.normalizedName) ||
+      (entry.actionName !== undefined &&
+        queryLower === entry.actionName.replace(/[-_]+/g, ' '))
+    ) {
       score = Math.max(score, 0.75)
     }
 

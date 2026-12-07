@@ -28,7 +28,7 @@ import {
   markContainerStopTainted,
 } from "../dispatch/containerStopFence.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
-import { SupervisorError } from "./types.js";
+import { settleCc5ReleaseAfterDockerCleanup } from "./v3supervisor/cc5ReleaseCleanup.js";
 import {
   beginCc5Release,
   markV3ContainerVanished,
@@ -340,14 +340,13 @@ export async function removeConfirmedStoppedContainer(
   } else if (deps.deleteRemoteCodexAuth) {
     await deps.deleteRemoteCodexAuth(hostUuid!, String(row.id)).catch(() => undefined);
   }
-  let cc5Failed = false;
-  try {
-    await cc5Release;
-  } catch {
-    cc5Failed = true;
-  }
+  await settleCc5ReleaseAfterDockerCleanup(
+    deps,
+    row.id,
+    row.containerInternalId || undefined,
+    cc5Release,
+  );
   if (rmErr !== null) throw rmErr;
-  if (cc5Failed) throw new SupervisorError("PartialV3Cleanup", "cc5 remote exit remains unproved");
 }
 
 export async function convergeRowVanishedAfterStop(

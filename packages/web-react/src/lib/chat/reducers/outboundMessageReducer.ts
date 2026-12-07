@@ -55,6 +55,7 @@ function checkCrossTurnMismatch(
   frame: OutboundMessageWire,
   effects: FrameEffects,
 ): boolean {
+  if (frame.cronJob) return false;
   if (
     frame.clientMessageId &&
     sess._activeClientMessageId &&
@@ -84,9 +85,6 @@ function isSuppressibleLegacyErrorTextFrame(
   frame: OutboundMessageWire,
 ): boolean {
   if (
-    sess._suppressErrorBubbleAtSeq === undefined ||
-    typeof frame.frameSeq !== "number" ||
-    frame.frameSeq !== sess._suppressErrorBubbleAtSeq ||
     !frame.isFinal ||
     !Array.isArray(frame.blocks) ||
     frame.blocks.length !== 1
@@ -96,7 +94,21 @@ function isSuppressibleLegacyErrorTextFrame(
   const first = frame.blocks[0];
   if (first?.kind !== "text") return false;
   const text = (first as { text?: unknown }).text;
-  return typeof text === "string" && text.startsWith("[error]");
+  if (typeof text !== "string" || !text.startsWith("[error]")) return false;
+  if (
+    sess._suppressErrorBubbleAtSeq !== undefined &&
+    typeof frame.frameSeq === "number" &&
+    frame.frameSeq === sess._suppressErrorBubbleAtSeq
+  ) {
+    return true;
+  }
+  // Defense-in-depth: CCB background-task callback turns (`ccb-tn-*`) never have a
+  // legacy-only consumer; suppress their bare `[error]` compat terminator even on
+  // replay when the paired `outbound.error` was already filtered or dropped.
+  if (typeof frame.clientMessageId === "string" && frame.clientMessageId.startsWith("ccb-tn-")) {
+    return true;
+  }
+  return false;
 }
 
 function resolveLegacyErrorTextSuppression(
@@ -186,8 +198,22 @@ function isStaleVsTrackerReset(sess: ChatSession, ts: number): boolean {
     : typeof sess._trackerResetAt === "number" && ts < sess._trackerResetAt;
 }
 
+function isRoundtableSnapshotFrame(frame: OutboundMessageWire): boolean {
+  if (!Array.isArray(frame.blocks) || frame.blocks.length === 0) return false;
+  return frame.blocks.some((b) => {
+    if (!b || (b as { kind?: unknown }).kind !== "swarm_snapshot") return false;
+    const snap = (b as { snapshot?: unknown }).snapshot;
+    return Boolean(
+      snap &&
+        typeof snap === "object" &&
+        (snap as { boardMode?: unknown }).boardMode === "roundtable",
+    );
+  });
+}
+
 function isStoppedTurnStreamSuppressed(sess: ChatSession, frame: OutboundMessageWire): boolean {
   if (frame.isFinal || frame.cronJob || !sess._stopSettlement) return false;
+  if (!frame.clientMessageId && isRoundtableSnapshotFrame(frame)) return false;
   return (
     !sess._stopSettlement.clientMessageId ||
     !frame.clientMessageId ||
@@ -208,9 +234,11 @@ function shouldDropStoppedOrStaleFrame(
   ) {
     return true;
   }
+  const isRoundtableSideband = !frame.clientMessageId && isRoundtableSnapshotFrame(frame);
   if (
     !frame.isFinal &&
     !frame.cronJob &&
+    !isRoundtableSideband &&
     !sess._sendingInFlight &&
     typeof sess._localTeardownAt === "number" &&
     Date.now() - sess._localTeardownAt < TEARDOWN_DROP_WINDOW_MS
@@ -221,6 +249,7 @@ function shouldDropStoppedOrStaleFrame(
     sess._agentSwitchedAt &&
       !sess._sendingInFlight &&
       !frame.isFinal &&
+      !isRoundtableSideband &&
       Date.now() - sess._agentSwitchedAt < 2000,
   );
 }
@@ -234,7 +263,10 @@ function classifyOutboundLifecycleFrame(
   lifecycleSidebandFrame: boolean;
   frameTurnOwnerId: string | undefined;
 } {
-  let frameTurnOwnerId = frame.clientMessageId ?? sess._activeClientMessageId;
+  const isCronSideband = Boolean(frame.cronJob);
+  let frameTurnOwnerId = isCronSideband
+    ? undefined
+    : (frame.clientMessageId ?? sess._activeClientMessageId);
   const hasBlocks = Array.isArray(frame.blocks) && frame.blocks.length > 0;
   const nonFinalBlocks =
     !frame.isFinal && hasBlocks ? (frame.blocks as Array<{ kind?: string }>) : null;
@@ -249,7 +281,7 @@ function classifyOutboundLifecycleFrame(
   return {
     hasBlocks,
     progressOnlyFrame,
-    lifecycleSidebandFrame: tailOnlyFrame || leftoverProgressSideband,
+    lifecycleSidebandFrame: isCronSideband || tailOnlyFrame || leftoverProgressSideband,
     frameTurnOwnerId,
   };
 }
@@ -441,7 +473,7 @@ function markTruncatedFinalAssistant(sess: ChatSession, stopReason: string | und
   for (let i = sess.messages.length - 1; i >= 0; i--) {
     const m = sess.messages[i];
     if (m.role === "user") break;
-    if (m.role === "assistant" && m.text?.trim()) {
+    if (m.role === "assistant" && !m.cronPush && m.text?.trim()) {
       m._truncated = truncatedReason;
       break;
     }
@@ -482,7 +514,7 @@ function flushPendingCostCreditsToTurnAssistant(sess: ChatSession): void {
     for (let k = sess.messages.length - 1; k >= 0; k--) {
       const m = sess.messages[k];
       if (m.role === "user") break;
-      if (m.role === "assistant") {
+      if (m.role === "assistant" && !m.cronPush) {
         lastAsst = m;
         break;
       }
@@ -504,6 +536,10 @@ function finalizeOutboundTurn(
   isCronOrHeartbeat: boolean,
   effects: FrameEffects,
 ): void {
+  if (isCronOrHeartbeat) {
+    effects.onFinal?.(sess, frame, true, undefined);
+    return;
+  }
   if (deferredEmptyNotice) {
     settleDeferredEmptyTurnNotice(sess, deferredEmptyNotice, frameTurnOwnerId, effects);
   }
@@ -519,10 +555,19 @@ function finalizeOutboundTurn(
   flushPendingCostCreditsToTurnAssistant(sess);
 
   const clientMessageId = frame.clientMessageId ?? sess._activeClientMessageId;
-  clearActiveStreamAndInFlight(sess);
+  const isSidebandRoundtableFinal =
+    !frame.clientMessageId &&
+    isRoundtableSnapshotFrame(frame) &&
+    sess._sendingInFlight &&
+    Boolean(sess._activeClientMessageId);
+  if (!isSidebandRoundtableFinal) {
+    clearActiveStreamAndInFlight(sess);
+  }
   resolveGenPlaceholders(sess, extractImageEditJobId(frame));
   sess.messages = repairPostFinalProcessOrder(sess.messages);
-  effects.onFinal?.(sess, frame, isCronOrHeartbeat, clientMessageId);
+  if (!isSidebandRoundtableFinal) {
+    effects.onFinal?.(sess, frame, isCronOrHeartbeat, clientMessageId);
+  }
   if (frame.meta?.interrupted === "service_restart") {
     effects.scheduleAutomaticRecovery?.(sess.id, clientMessageId);
   }
@@ -589,7 +634,7 @@ export function applyOutboundMessage(
 
   const { hasBlocks, progressOnlyFrame, lifecycleSidebandFrame, frameTurnOwnerId } =
     classifyOutboundLifecycleFrame(sess, frame);
-  if (hasBlocks || frame.isFinal) markFrameReceived(sess);
+  if ((hasBlocks || frame.isFinal) && !frame.cronJob) markFrameReceived(sess);
 
   let deferredEmptyNotice: DeferredEmptyNotice | null = null;
   if (!lifecycleSidebandFrame) {

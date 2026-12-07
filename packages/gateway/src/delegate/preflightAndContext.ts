@@ -11,7 +11,12 @@ import {
   type DelegateFailureClass,
   type OutboundMessage,
 } from '@openclaude/protocol'
-import { isTeamReviewExecution } from '../agentVisibility.js'
+import {
+  isTeamReviewExecution,
+  isTopLevelCollabAgent,
+  isTopLevelInteractiveSessionKey,
+} from '../agentVisibility.js'
+import { resolveGatewayPort } from '../gatewayTypes.js'
 import { resolveDelegateFlagOffModel } from '../localExecution.js'
 import { isModelAuthorityRequired } from '../modelAuthority.js'
 import { getLocalCatalogView } from '../modelCatalogClient.js'
@@ -23,7 +28,7 @@ import {
   type TeamReviewMode,
 } from '../teamMode.js'
 import { resolveDelegateProgressBinding } from '../terminalStreamFence.js'
-import type { LocalExecutionDecision } from '../server.js'
+import type { LocalExecutionDecision } from '../localExecution.js'
 import type { DelegateOwnerTurnLocator } from '../delegateLateCompletion.js'
 import type { RunDelegateInput } from '../delegatePolicy.js'
 import type {
@@ -78,7 +83,13 @@ export async function resolveTeamReviewSetup(
     typeof input.parentSessionKey === 'string' && input.parentSessionKey
       ? host.sessions.getByKey(input.parentSessionKey)
       : undefined
-  if (!parent?._teamModeTurn) {
+  if (
+    !parent?._teamModeTurn ||
+    input.depth > 0 ||
+    Boolean(parent.parentSessionKey) ||
+    !isTopLevelInteractiveSessionKey(input.parentSessionKey) ||
+    (typeof parent.agentId === 'string' && !isTopLevelCollabAgent(parent.agentId))
+  ) {
     return {
       ok: false,
       result: {
@@ -214,9 +225,11 @@ export async function resolveDelegateModelExecution(
       agent: execAgent,
       kind: 'billed_delegate',
       model: requestedModel,
+      sessionKey: input.parentSessionKey ?? input.sessionKey,
       defaultModel: host.deps.config.defaults.model,
       preferredModels: preferGrokDefault ? deps.DELEGATE_DEFAULT_PREFERRED_MODELS : undefined,
       preferAgentModelOverPreferred: hasTaskboardAgentDefault,
+      warn: (message, fields) => host.log.warn(message, { targetAgentId: input.targetAgentId, ...fields }),
     })
   } catch (err) {
     const mapped = host._mapLocalExecutionError(err)
@@ -386,7 +399,7 @@ function deliverProgressBlockToTarget(
 ): void {
   const { input, targetAgent, progressTarget, nestedProgress, emitProgressRunId, nestLabel } = ctx
   const { targetAgentId, goal } = input
-  const { formatDelegateParentWorkingDetail, _buildTurnStatusFrame } = deps
+  const { formatDelegateParentWorkingDetail } = deps
   const outBlock = nestedProgress
     ? deps.toNestedDelegateProgressLine(block, {
         runId: emitProgressRunId,
@@ -426,6 +439,9 @@ function deliverProgressBlockToTarget(
   })
   if (liveDetail) {
     if (sameOwnerTurn && !ctx.isBackgroundOriginInject) {
+      const _buildTurnStatusFrame =
+        host._buildTurnStatusFrame ??
+        resolveGatewayPort<DelegateRuntimeHost['_buildTurnStatusFrame']>('buildTurnStatusFrame')
       host.deliver(
         _buildTurnStatusFrame(
           {

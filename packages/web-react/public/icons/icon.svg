@@ -1,8 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="从简">
-  <rect width="512" height="512" rx="112" fill="#090a08"/>
-  <rect x="28" y="28" width="456" height="456" rx="92" fill="#c7ff64"/>
-  <!-- “从”的双向路径：从一个目标出发，分工协作后重新汇成结果。 -->
-  <path d="M188 132c0 88-30 172-88 244" fill="none" stroke="#090a08" stroke-width="54" stroke-linecap="round"/>
-  <path d="M278 132c0 92 44 176 134 244" fill="none" stroke="#090a08" stroke-width="54" stroke-linecap="round"/>
-  <circle cx="246" cy="262" r="25" fill="#090a08"/>
+<svg viewBox="0 0 64 64" width="512" height="512" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="从简">
+  <defs>
+    <linearGradient id="bgA" x1="32" y1="0" x2="32" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e2027"/>
+      <stop offset="100%" stop-color="#0d0e12"/>
+    </linearGradient>
+    <linearGradient id="blueA" x1="20" y1="30" x2="30" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7ec2ff"/>
+      <stop offset="100%" stop-color="#2c84ec"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#bgA)"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.25" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1.5"/>
+  <path d="M22.2 21.5L11.8 46.5H18.2L26.2 26.8L22.2 21.5Z" fill="#bfc8d6"/>
+  <path d="M24.2 35.6L28.6 46.5H22.2L20.5 41.6L24.2 35.6Z" fill="url(#blueA)"/>
+  <path d="M37.5 16.5L25.6 46.5H32.2L39.6 27.6L47.0 46.5H53.6L41.7 16.5H37.5Z" fill="#f7f8fa"/>
 </svg>

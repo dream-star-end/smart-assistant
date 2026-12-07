@@ -108,8 +108,8 @@ describe('containerApiProxy', () => {
     assert.equal(matchContainerApiProxyRoute('/api/tasks', 'POST'), true)
     assert.equal(matchContainerApiProxyRoute('/api/tasks-executions', 'GET'), true)
     assert.equal(matchContainerApiProxyRoute('/api/agents', 'GET'), true)
-    // v5 纯市场:不允许经容器代理创建容器内 agent(POST 已砍,其它 agent 走市场安装)。
-    assert.equal(matchContainerApiProxyRoute('/api/agents', 'POST'), false)
+    // Personal private experts can be created inside the user's own container via POST /api/agents.
+    assert.equal(matchContainerApiProxyRoute('/api/agents', 'POST'), true)
     assert.equal(matchContainerApiProxyRoute('/api/agents/main/memory/user', 'PUT'), true)
     assert.equal(matchContainerApiProxyRoute('/api/agents/main/memory/usage', 'GET'), true)
     assert.equal(matchContainerApiProxyRoute('/api/agents/main/memory/usage', 'POST'), false)
@@ -459,6 +459,69 @@ describe('containerApiProxy', () => {
     assert.equal(headers[COLLAB_BRIDGE_SESSION_HEADER], 'fresh-1')
     assert.equal(headers[COLLAB_BRIDGE_AGENT_HEADER], 'main')
     assert.equal(headers[COLLAB_BRIDGE_MODEL_HEADER], 'glm-5.2')
+  })
+
+  it('forwards PUT /api/collaboration-config with four-state mode=swarm and non-main expert parent headers', async () => {
+    const captured: { current?: { options: any; body: Buffer } } = {}
+    const httpRequestImpl = (options: any) => {
+      const req = new EventEmitter() as EventEmitter & {
+        write: (chunk: Buffer) => void
+        end: () => void
+        destroy: (err?: Error) => void
+      }
+      const chunks: Buffer[] = []
+      req.write = (chunk) => { chunks.push(Buffer.from(chunk)) }
+      req.destroy = (err?: Error) => { if (err) req.emit('error', err) }
+      req.end = () => {
+        captured.current = { options, body: Buffer.concat(chunks) }
+        const upstream = Readable.from([Buffer.from('{"ok":true,"session":{"mode":"swarm"}}')]) as Readable & {
+          statusCode: number
+          headers: Record<string, string>
+          socket: { setTimeout: () => void }
+        }
+        upstream.statusCode = 200
+        upstream.headers = { 'content-type': 'application/json' }
+        upstream.socket = { setTimeout() {} }
+        queueMicrotask(() => req.emit('response', upstream))
+      }
+      return req as any
+    }
+    const payload = { sessionId: 'expert-swarm-1', mode: 'swarm', expectedRev: 2 }
+    const req = makeReq({
+      method: 'PUT',
+      url: '/api/collaboration-config',
+      headers: {
+        host: 'claudeai.chat',
+        authorization: 'Bearer commercial-token',
+        'content-type': 'application/json',
+      },
+      body: Buffer.from(JSON.stringify(payload)),
+    })
+    const res = makeRes()
+    await containerApiProxy(
+      req as any,
+      res as any,
+      makeCtx() as any,
+      {
+        v3: {} as any,
+        bridgeSecret: 'bridge-secret',
+        getStatus: async () => makeStatus(),
+        httpRequestImpl: httpRequestImpl as any,
+        lookupCollabSessionParent: async ({ uid, sessionId }) => {
+          assert.equal(uid, 7n)
+          assert.equal(sessionId, 'expert-swarm-1')
+          return { agentId: 'coding-assistant', modelId: 'antigravity-gemini-4-neon' }
+        },
+      },
+      7n,
+    )
+    assert.equal(res.statusCode, 200)
+    if (!captured.current) throw new Error('upstream request was not captured')
+    const headers = captured.current.options.headers as Record<string, string>
+    assert.equal(headers[COLLAB_BRIDGE_SESSION_HEADER], 'expert-swarm-1')
+    assert.equal(headers[COLLAB_BRIDGE_AGENT_HEADER], 'coding-assistant')
+    assert.equal(headers[COLLAB_BRIDGE_MODEL_HEADER], 'antigravity-gemini-4-neon')
+    assert.deepEqual(JSON.parse(captured.current.body.toString('utf8')), payload)
   })
 
   it('fail-closes collab-config when owner is missing or lookup throws', async () => {

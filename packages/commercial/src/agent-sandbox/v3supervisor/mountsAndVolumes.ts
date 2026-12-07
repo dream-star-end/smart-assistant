@@ -26,6 +26,7 @@ import { codexBindingAffinityKey, getRuntimeChannel } from "../../runtimeChannel
 import { V3_AGENT_GID, V3_AGENT_UID } from "../constants.js"
 import {
   DEFAULT_PLATFORM_ROOT,
+  DEFAULT_RUNTIME_RELEASES_ROOT,
   PLATFORM_MOUNT_TARGET,
   RELEASE_MOUNT_TARGET,
   RUNTIME_BOOT_HASH_LABEL_KEY,
@@ -35,6 +36,13 @@ import {
   assertBaselineLeaf,
   assertCurrentMatches,
 } from "../platformBundle.js"
+import {
+  RUNTIME_MOUNT_MODE_LABEL_KEY,
+  RUNTIME_MOUNT_MODE_SYMLINK,
+  RUNTIME_RELEASES_MOUNT_TARGET,
+  resolveV5ReleaseSymlinkMount,
+  type AsyncRuntimeSymlinkFsPort,
+} from "../runtimeSymlinkMount.js"
 import {
   SYNTHETIC_EVAL_PROMPT_SLOTS_BIND_TARGET,
   SYNTHETIC_EVAL_PROMPTS_BIND_TARGET,
@@ -324,7 +332,9 @@ export interface ResolvedV5RuntimeTupleState {
   injectPlatformEnv: boolean;
   injectedBundleRev: string;
   injectReleaseEnv: boolean;
+  injectRuntimeSymlinkEnv: boolean;
   appliedBundleRev: string | undefined;
+  appliedRuntimeRelease: string | undefined;
 }
 
 function resolveV5BundleAxis(
@@ -384,18 +394,22 @@ function resolveV5BundleAxis(
   return { injectPlatformEnv, injectedBundleRev, appliedBundleRev };
 }
 
-export function resolveV5RuntimeTupleMountsAndLabels(
+export async function resolveV5RuntimeTupleMountsAndLabels(
   fs: SyncHostFsPort,
   tuple: V3SupervisorDeps["runtimeTuple"],
   uid: number,
   bundleOptional: boolean,
-): ResolvedV5RuntimeTupleState {
+  runtimeSymlinkMountOverride?: boolean,
+  asyncSymlinkFs?: AsyncRuntimeSymlinkFsPort,
+): Promise<ResolvedV5RuntimeTupleState> {
   const platformBinds: string[] = [];
   const runtimeLabels: Record<string, string> = {};
   let injectPlatformEnv = false;
   let injectedBundleRev = "";
   let injectReleaseEnv = false;
+  let injectRuntimeSymlinkEnv = false;
   let appliedBundleRev: string | undefined;
+  let appliedRuntimeRelease: string | undefined;
 
   if (getRuntimeChannel() === "v5" && tuple) {
     const bundleEnabled = Boolean(tuple.bundlePath && tuple.bundlePath.trim() !== "");
@@ -412,8 +426,22 @@ export function resolveV5RuntimeTupleMountsAndLabels(
     }
     if (releaseEnabled) {
       platformBinds.push(`${tuple.releaseResolvedPath}:${RELEASE_MOUNT_TARGET}:ro`);
-      runtimeLabels[RUNTIME_RELEASE_LABEL_KEY] = pathBasename(tuple.releasePath!);
+      appliedRuntimeRelease = pathBasename(tuple.releasePath!) || undefined;
+      runtimeLabels[RUNTIME_RELEASE_LABEL_KEY] = appliedRuntimeRelease ?? "";
       injectReleaseEnv = true;
+
+      const symlinkMode = tuple.runtimeSymlinkMount ?? runtimeSymlinkMountOverride;
+      const symlinkRes = await resolveV5ReleaseSymlinkMount(
+        tuple.releasesRoot ?? DEFAULT_RUNTIME_RELEASES_ROOT,
+        tuple.releaseResolvedPath!,
+        symlinkMode,
+        asyncSymlinkFs,
+      );
+      if (symlinkRes.enabled) {
+        platformBinds.push(`${symlinkRes.releasesRootReal}:${RUNTIME_RELEASES_MOUNT_TARGET}:ro`);
+        runtimeLabels[RUNTIME_MOUNT_MODE_LABEL_KEY] = RUNTIME_MOUNT_MODE_SYMLINK;
+        injectRuntimeSymlinkEnv = true;
+      }
     }
   } else if (tuple?.bundlePath || tuple?.releasePath) {
     console.warn(
@@ -428,7 +456,9 @@ export function resolveV5RuntimeTupleMountsAndLabels(
     injectPlatformEnv,
     injectedBundleRev,
     injectReleaseEnv,
+    injectRuntimeSymlinkEnv,
     appliedBundleRev,
+    appliedRuntimeRelease,
   };
 }
 

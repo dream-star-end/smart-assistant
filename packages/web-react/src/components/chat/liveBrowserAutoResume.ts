@@ -23,9 +23,86 @@ export const AUTO_RESUME_IDLE_GUARD_MS = 2_000;
 export const AUTO_RESUME_DEFAULT_COUNTDOWN_MS = 3_000;
 export const AUTO_RESUME_TRIP_WINDOW_MS = 15_000;
 export const AUTO_RESUME_MAX_RAPID_LOOPS = 2;
+export const MAX_HANDOFF_CONTINUE_PROMPT_LEN = 500;
 /** Fixed trusted continuation message (B2: never interpolate third-party page URL/filename). */
 export const AUTO_RESUME_SAFE_CONTINUE_MESSAGE = "我已完成浏览器接管操作，请继续处理。";
 const COUNTDOWN_TICK_MS = 250;
+
+/**
+ * Sanitize a trusted protocol `handoffRequest.continuePrompt` before sending or prefilling:
+ * strips ASCII control characters (preserving tabs/newlines), trims whitespace, and enforces a safe length cap.
+ */
+export function sanitizeHandoffContinuePrompt(raw?: string | null): string | null {
+  if (typeof raw !== "string") return null;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip control chars from protocol continuePrompt
+  const cleaned = raw.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim();
+  if (!cleaned) return null;
+  const bounded = cleaned.slice(0, MAX_HANDOFF_CONTINUE_PROMPT_LEN).trim();
+  return bounded || null;
+}
+
+/**
+ * True when `resumeWhen` expresses purely URL-based completion criteria (`urlLeave` / `urlMatch`)
+ * without DOM selector or download conditions that require container-side CDP probing.
+ */
+export function hasClientOnlyUrlResumeWhen(resumeWhen?: BrowserHandoffResumeWhen | null): boolean {
+  if (!resumeWhen) return false;
+  const hasUrlRule = Boolean(
+    (resumeWhen.urlLeave && resumeWhen.urlLeave.length > 0) ||
+      (resumeWhen.urlMatch && resumeWhen.urlMatch.length > 0),
+  );
+  if (!hasUrlRule) return false;
+  return !resumeWhen.selectorAppear && !resumeWhen.selectorGone && resumeWhen.waitDownload !== true;
+}
+
+function matchesUrlPatterns(url: string, patterns: readonly string[]): boolean {
+  const lower = url.toLowerCase();
+  return patterns.some((p) => {
+    const needle = p.trim().toLowerCase();
+    return needle.length > 0 && lower.includes(needle);
+  });
+}
+
+/**
+ * Client-side fallback evaluator for URL-only `resumeWhen` rules (used when WS gateway probing
+ * is unavailable, e.g. HTTP polling fallback). Preserves B6: `urlLeave` requires first observing
+ * a matching URL before leaving it.
+ */
+export function evaluateClientResumeWhenUrl(
+  resumeWhen: BrowserHandoffResumeWhen | null | undefined,
+  url: string | undefined,
+  sawUrlLeaveMatch: boolean,
+): { matched: boolean; sawUrlLeaveMatch: boolean } {
+  if (!resumeWhen || !hasClientOnlyUrlResumeWhen(resumeWhen) || !url) {
+    return { matched: false, sawUrlLeaveMatch };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { matched: false, sawUrlLeaveMatch };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { matched: false, sawUrlLeaveMatch };
+  }
+  let nextSawLeave = sawUrlLeaveMatch;
+  if (resumeWhen.urlLeave && resumeWhen.urlLeave.length > 0) {
+    const onLeaveTarget = matchesUrlPatterns(url, resumeWhen.urlLeave);
+    if (onLeaveTarget) {
+      nextSawLeave = true;
+      return { matched: false, sawUrlLeaveMatch: nextSawLeave };
+    }
+    if (!nextSawLeave) {
+      return { matched: false, sawUrlLeaveMatch: nextSawLeave };
+    }
+  }
+  if (resumeWhen.urlMatch && resumeWhen.urlMatch.length > 0) {
+    if (!matchesUrlPatterns(url, resumeWhen.urlMatch)) {
+      return { matched: false, sawUrlLeaveMatch: nextSawLeave };
+    }
+  }
+  return { matched: true, sawUrlLeaveMatch: nextSawLeave };
+}
 
 export type AutoResumePhase = "idle" | "waiting_idle" | "countdown" | "circuit_open";
 

@@ -201,6 +201,7 @@ export interface ProvisionedV3Container {
   token: string;
   hostId: string | null;
   bundleRev?: string;
+  runtimeRelease?: string;
 }
 
 export interface V3ContainerStatus {

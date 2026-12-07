@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ToastFn } from "../components/ui/Toast";
-import { api } from "../lib/api";
+import { api, getCachedUserStudioAvailable } from "../lib/api";
 import { containerPreviewHrefFromTarget } from "../lib/containerPreview";
 import { incidentStore } from "../lib/incidentStore";
 import { setTimelineLifecycleServerShadow } from "../lib/timeline/shadowLifecycle";
@@ -92,13 +92,23 @@ export function useFeatureCapabilityProbes(input: {
   auth: AuthSession | null;
   authRef: React.RefObject<AuthSession>;
   authed: boolean;
+  /** 服务端 /api/me 或登录态下发的 studio 可用性提示；明确 false 时跳过 probeStudio 避免首屏 404。 */
+  studioAvailableHint?: boolean;
   toast: ToastFn;
-  onDisableChatGptProxy: () => void;
   onOpenContainerPreview: (url: string) => void;
 }) {
-  const { demo, userId, signedIn, auth, authRef, authed, toast, onDisableChatGptProxy, onOpenContainerPreview } = input;
+  const {
+    demo,
+    userId,
+    signedIn,
+    auth,
+    authRef,
+    authed,
+    studioAvailableHint,
+    toast,
+    onOpenContainerPreview,
+  } = input;
   const [mediaTasksAvailable, setMediaTasksAvailable] = useState<boolean | null>(null);
-  const [chatGptProxyEnabled, setChatGptProxyEnabled] = useState(false);
   const [studioAvailable, setStudioAvailable] = useState(false);
 
   const serverFeatures = useServerFeatures(demo ? null : auth, demo);
@@ -122,8 +132,15 @@ export function useFeatureCapabilityProbes(input: {
     return () => { cancelled = true; };
   }, [mediaGateEnabled, authRef]);
 
+  const resolvedStudioHint =
+    studioAvailableHint !== undefined
+      ? studioAvailableHint
+      : userId
+        ? getCachedUserStudioAvailable(userId)
+        : undefined;
+
   useEffect(() => {
-    if (demo || !userId) {
+    if (demo || !userId || resolvedStudioHint === false) {
       setStudioAvailable(false);
       return;
     }
@@ -133,21 +150,7 @@ export function useFeatureCapabilityProbes(input: {
       .then((view) => { if (!cancelled) setStudioAvailable(view !== null); })
       .catch(() => { if (!cancelled) setStudioAvailable(false); });
     return () => { cancelled = true; };
-  }, [demo, userId, authRef]);
+  }, [demo, userId, authRef, resolvedStudioHint]);
 
-  useEffect(() => {
-    if (!mediaGateEnabled) {
-      setChatGptProxyEnabled(false);
-      onDisableChatGptProxy();
-      return;
-    }
-    let cancelled = false;
-    api
-      .getChatGptProxyAccess(authRef.current)
-      .then((access) => { if (!cancelled) setChatGptProxyEnabled(access.enabled === true); })
-      .catch(() => { if (!cancelled) setChatGptProxyEnabled(false); });
-    return () => { cancelled = true; };
-  }, [mediaGateEnabled, authRef, onDisableChatGptProxy]);
-
-  return { serverFeatures, mediaTasksAvailable, chatGptProxyEnabled, studioAvailable };
+  return { serverFeatures, mediaTasksAvailable, studioAvailable };
 }

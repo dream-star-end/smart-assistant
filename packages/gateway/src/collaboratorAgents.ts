@@ -35,6 +35,8 @@ export function listCollaboratorAgents(
     (a) =>
       a.id !== scope.selfId &&
       !isHiddenSystemAgentId(a.id) &&
-      (a.source === 'marketplace' || (scope.includeMain && a.id === 'main')),
+      (a.source === 'marketplace' ||
+        a.source === 'private' ||
+        (scope.includeMain && a.id === 'main')),
   )
 }

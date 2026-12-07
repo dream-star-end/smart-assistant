@@ -214,11 +214,10 @@ describe('webchat run ids', () => {
   })
 })
 
-describe('five engines hook persistRunContextSnapshot', () => {
+describe('four engines hook persistRunContextSnapshot', () => {
   const files = [
     'packages/gateway/src/subprocessRunner.ts',
     'packages/gateway/src/codexLaunchOverrides.ts',
-    'packages/gateway/src/engine/cursorAdapter.ts',
     'packages/gateway/src/engine/grokAdapter.ts',
     'packages/gateway/src/engine/zcodeAdapter.ts',
   ]

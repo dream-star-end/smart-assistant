@@ -72,9 +72,12 @@ export {
   ToolBrokerServer,
   extractActionPolicyTarget,
   loadAuthoritativeBrokerActionPolicy,
+  resolveAuthoritativeShellHookGuardMode,
 } from './toolBroker.js'
+export type { GuardMode } from '../agentEfficiencyGuard.js'
 export type {
   DetachedApprovalCard,
+  ReadOnlyLeaseToolAuthorizer,
   RegisteredToolDefinition,
   SpilledBlobRefOutput,
   ToolApprovalDecision,

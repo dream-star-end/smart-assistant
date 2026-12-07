@@ -5,15 +5,6 @@
  * with `remote-driver-v4` (`remotev4:`) bound-resume guards alongside `cc5:`.
  */
 import { isCc5ResumeId } from './engine/cc5ResumeId.js'
-import {
-  cursorResumeStoreExists,
-  cursorSandBoxCcResumeInnerId,
-  cursorSandOfficialCcResumeInnerId,
-  cursorSandResumeInnerId,
-  isAnyCursorSandResumeId,
-  isCursorSandBoxCcResumeId,
-  relocateCursorResumeStore,
-} from './engine/cursorAdapter.js'
 import { pickResumableId, probeResumeArtifact } from './engine/resumeArtifacts.js'
 import { isRemoteV4ResumeId } from './remotePool/resumeId.js'
 import { CCB_PROVIDER_TAG, normalizeEngineTag } from './resumeStore.js'
@@ -65,71 +56,8 @@ export function _resumeIdFor(
     return id
   }
 
-  if (tag === 'cursor' && isCursorSandBoxCcResumeId(id)) {
-    if (!cursorSandBoxCcResumeInnerId(id)) {
-      log.warn('resume-map Cursor box Claude entry is malformed — dropping silently', {
-        sessionKey,
-        resumeId: id,
-      })
-      this._forgetResumeEntry(sessionKey)
-      this._saveResumeMap()
-      return undefined
-    }
-    // The JSONL is on the account box, not in this container.
-    return id
-  }
-
-  if (tag === 'cursor' && isAnyCursorSandResumeId(id)) {
-    const sandJsonlId = cursorSandResumeInnerId(id) ?? cursorSandOfficialCcResumeInnerId(id)
-    if (!sandJsonlId) {
-      log.warn('resume-map Cursor Sand entry is malformed — dropping silently', {
-        sessionKey,
-        resumeId: id,
-      })
-      this._forgetResumeEntry(sessionKey)
-      this._saveResumeMap()
-      return undefined
-    }
-    if (this._ccbJsonlExists(sandJsonlId)) return id
-    const promoted = this._resolveDurableResumeId(sessionKey, tag, undefined, workspacePath)
-    if (promoted) return promoted
-    log.warn('resume-map Cursor Sand entry points to missing JSONL — dropping silently', {
-      sessionKey,
-      resumeId: id,
-    })
-    this._forgetResumeEntry(sessionKey)
-    this._saveResumeMap()
-    return undefined
-  }
-
   if (tag === 'cursor') {
-    if (!workspacePath) return id
-    if (cursorResumeStoreExists(workspacePath, id)) return id
-    // Do not drop the map: spawn cwd is the resume authority, and a
-    // recomputed overlay can hash to a different chats/ dir than the live
-    // CLI. Deleting here forces historical replay on the next follow-up
-    // even when store.db is still on disk.
-    // isolated_v1 次轮绑项目会改 spawn cwd → md5 目录对不上。旧 store 还在
-    // 时迁到当前哈希再 --resume;失败才走 history 梯子;再失败才跳过 lookup。
-    const relocated = relocateCursorResumeStore({
-      resumeId: id,
-      currentWorkspacePath: workspacePath,
-      sessionKey,
-    })
-    if (relocated) {
-      log.info('relocated Cursor resume store to current workspace', {
-        sessionKey,
-        resumeId: id,
-        relocated: relocated.relocated,
-      })
-      return id
-    }
-    const promoted = this._resolveDurableResumeId(sessionKey, tag, undefined, workspacePath)
-    if (promoted) return promoted
-    log.warn('resume-map Cursor store not at this workspace — keeping map, skipping this lookup', {
-      sessionKey,
-      resumeId: id,
-    })
+    // Cursor gateway engine is retired; ignore stale persisted cursor resume entries.
     return undefined
   }
 

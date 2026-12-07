@@ -92,6 +92,60 @@ export function targetOverlayStyle(
   return { left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` };
 }
 
+const ELEMENT_TAG_LABELS: Record<string, string> = {
+  h1: "标题",
+  h2: "标题",
+  h3: "标题",
+  h4: "标题",
+  h5: "标题",
+  h6: "标题",
+  p: "文字",
+  span: "文字",
+  label: "文字",
+  strong: "文字",
+  em: "文字",
+  button: "按钮",
+  a: "链接",
+  img: "图片",
+  svg: "图片",
+  picture: "图片",
+  figure: "图片",
+  input: "输入框",
+  textarea: "输入框",
+  select: "输入框",
+  nav: "导航栏",
+  header: "顶部栏",
+  footer: "页脚",
+  section: "内容区",
+  article: "内容区",
+  main: "内容区",
+  aside: "内容区",
+  ul: "列表",
+  ol: "列表",
+  li: "列表",
+  form: "表单",
+  table: "表格",
+};
+
+export function friendlyElementTag(tag: string): string {
+  const normalized = tag.trim().toLowerCase();
+  return ELEMENT_TAG_LABELS[normalized] ?? "页面元素";
+}
+
+export function describeElementTarget(target: ContainerPreviewElementTarget): {
+  kindLabel: string;
+  readableText: string;
+  primaryLabel: string;
+} {
+  const kindLabel = friendlyElementTag(target.tag);
+  const readableText = oneLine(target.ariaLabel || target.text, 160);
+  return {
+    kindLabel,
+    readableText,
+    primaryLabel: readableText || kindLabel,
+  };
+}
+
 export function buildSiteLiveEditPrompt({
   site,
   currentUrl,
@@ -113,40 +167,56 @@ export function buildSiteLiveEditPrompt({
     typeof site.originSessionId === "string" &&
     site.originSessionId.trim().length > 0;
 
-  let leadInstruction: string;
+  let publishConstraint: string;
   if (sourceDir) {
-    leadInstruction = `请按下面的站点页面元素标注修改已发布站点「${site.title}」（slug: ${site.slug}）。请直接进入工程源码目录 \`${sourceDir}\` 修改真实源码，完成后重新构建项目（如运行 \`npm run build\`）并执行 \`oc-site publish <构建产物目录> --slug ${site.slug}\` 发布上线；严禁对混淆打包后的 dist 目录运行 \`oc-site pull\` 覆盖真实源码！不要只描述方案。`;
+    publishConstraint = `请直接进入工程源码目录 \`${sourceDir}\` 修改真实源码，完成后重新构建项目（如运行 \`npm run build\`）并执行 \`oc-site publish <构建产物目录> --slug ${site.slug}\` 发布上线；严禁对混淆打包后的 dist 目录运行 \`oc-site pull\` 覆盖真实源码！不要只描述方案。`;
   } else if (hasOriginSession) {
-    leadInstruction = `请按下面的站点页面元素标注修改已发布站点「${site.title}」（slug: ${site.slug}）。请在当前原始开发会话的工作区中直接定位真实工程源码修改并重新构建，随后执行 \`oc-site publish <构建产物目录> --slug ${site.slug}\` 发布上线（严禁用线上混淆构建产物覆盖源码）；不要只描述方案。`;
+    publishConstraint = `请在当前原始开发会话的工作区中直接定位真实工程源码修改并重新构建，随后执行 \`oc-site publish <构建产物目录> --slug ${site.slug}\` 发布上线（严禁用线上混淆构建产物覆盖源码）；不要只描述方案。`;
   } else {
     const label = isCollaborator ? "协同站点" : "已发布站点";
-    leadInstruction = `请按下面的站点页面元素标注修改${label}「${site.title}」（slug: ${site.slug}）。当前未关联原会话或本地源码目录，如工作区尚无源码可先运行 \`oc-site pull ${site.slug} ./${site.slug}\` 拉取线上文件（注意：拉取的可能是已压缩混淆的前端构建产物 dist，请先检查目录结构，切勿覆盖已有真实工程源码），完成修改并核验后运行 \`oc-site publish ./${site.slug} --slug ${site.slug}\` 重新发布；不要只描述方案。`;
+    publishConstraint = `当前${label}未关联原会话或本地源码目录，如工作区尚无源码可先运行 \`oc-site pull ${site.slug} ./${site.slug}\` 拉取线上文件（注意：拉取的可能是已压缩混淆的前端构建产物 dist，请先检查目录结构，切勿覆盖已有真实工程源码），完成修改并核验后运行 \`oc-site publish ./${site.slug} --slug ${site.slug}\` 重新发布；不要只描述方案。`;
   }
 
-  const lines = [
-    leadInstruction,
-    `站点地址：${site.url}`,
-    `当前页面：${currentUrl}`,
-    `页面标题：${oneLine(title, 200) || site.title}`,
-    `检查视口：${mode} ${viewport.width} × ${viewport.height} CSS px（DPR ${viewport.deviceScaleFactor}）`,
-    ...(sourceDir ? [`工程源码目录：${sourceDir}`] : []),
+  const intentLines: string[] = [
+    `请帮我修改网站「${site.title}」的以下页面内容，完成后验证效果并直接发布上线：`,
     "",
   ];
+
+  const techAnnotations: string[] = [];
+
   annotations.forEach((annotation, index) => {
     const target = annotation.target;
-    const label = oneLine(target.ariaLabel || target.text, 160);
-    lines.push(`${index + 1}. ${annotation.comment.trim().slice(0, 2_000)}`);
-    lines.push(`   - 标注页面：${annotation.pageUrl}`);
-    lines.push(`   - CSS 选择器：${JSON.stringify(target.selector)}`);
-    lines.push(
-      `   - 元素：<${target.tag}>${target.role ? `，role=${target.role}` : ""}${label ? `，内容=${JSON.stringify(label)}` : ""}`,
-    );
-    lines.push(
-      `   - 位置：x=${Math.round(target.bounds.x)}，y=${Math.round(target.bounds.y)}，宽=${Math.round(target.bounds.width)}，高=${Math.round(target.bounds.height)} CSS px`,
-    );
-    if (annotation.missing) {
-      lines.push("   - 注意：页面滚动或刷新后该选择器暂时未重新匹配，请结合源码确认。");
-    }
+    const { kindLabel, readableText } = describeElementTarget(target);
+    const shortSnippet = readableText ? oneLine(readableText, 36) : "";
+    const elementBadge = shortSnippet ? `${kindLabel}「${shortSnippet}」` : kindLabel;
+    intentLines.push(`${index + 1}. 【${elementBadge}】${annotation.comment.trim().slice(0, 2_000)}`);
+
+    const rect = `(${Math.round(target.bounds.x)},${Math.round(target.bounds.y)},${Math.round(target.bounds.width)}×${Math.round(target.bounds.height)})`;
+    const parts = [
+      `page=${annotation.pageUrl}`,
+      `selector=${JSON.stringify(target.selector)}`,
+      `tag=<${target.tag}>`,
+      ...(target.role ? [`role=${target.role}`] : []),
+      ...(readableText ? [`text=${JSON.stringify(readableText)}`] : []),
+      `rect=${rect}`,
+      ...(annotation.missing ? ["note=选择器暂未重新匹配，请结合源码确认"] : []),
+    ];
+    techAnnotations.push(`  ${index + 1}. ${parts.join(" | ")}`);
   });
-  return lines.join("\n");
+
+  const detailLines = [
+    "<details>",
+    "<summary>页面定位与发布参考（供 AI 自动解析，无需手动修改）</summary>",
+    "",
+    `- 站点：${site.title}（slug: ${site.slug}，地址：${site.url}）`,
+    `- 页面：${oneLine(title, 200) || site.title}（${currentUrl}）`,
+    `- 视口：${mode} ${viewport.width} × ${viewport.height} CSS px（DPR ${viewport.deviceScaleFactor}）`,
+    ...(sourceDir ? [`- 源码目录：${sourceDir}`] : []),
+    `- 发布约束：${publishConstraint}`,
+    "- 标注定位：",
+    ...techAnnotations,
+    "</details>",
+  ];
+
+  return [...intentLines, "", ...detailLines].join("\n");
 }

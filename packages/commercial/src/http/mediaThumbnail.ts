@@ -22,12 +22,15 @@
  * `/home/agent/.openclaude/generated/foo.png`)指向不同内容;不带 userId 会跨租户投毒。
  * `media` kind 文件名虽是内容寻址 digest,同带 userId 更保守(容器内 tenant scope)。
  *
- * 缓存**启动即清**(见 ThumbnailDiskCache.init):按 spec「启动可清」,以重启节奏为磁盘
- * 增长上界;内容寻址路径在单次运行内碰撞概率可忽略,过期风险以启动清零兜底。
+ * 缓存**跨发版持久化**(见 ThumbnailDiskCache):`init()` 保留有效 `.webp` 并按 `mtime`
+ * 重建内存 LRU 索引,结合容量上限(`maxBytes` / `maxEntries`)与过期时间(`maxAgeMs`)自动
+ * 裁剪;蓝绿双槽共享目录时仅清理陈旧 `.tmp`(>60s),且 `get()` 对内存索引未知的新文件
+ * 仍回源读盘纳入索引,避免双槽并发写入误判 miss。同 key miss 经 `singleflight()` 合并,
+ * 避免并发重复拉取原图与 sharp 压缩。
  */
 
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import type { CapturedResponse } from './bufferingResponseSink.js'
@@ -129,29 +132,219 @@ export async function resizeToWebpThumbnail(input: Buffer, width: number): Promi
     .toBuffer()
 }
 
+/** 磁盘缩略图缓存默认总字节上限(512 MiB)。 */
+export const DEFAULT_THUMBNAIL_CACHE_MAX_BYTES = 512 * 1024 * 1024
+
+/** 磁盘缩略图缓存默认最大条目数。 */
+export const DEFAULT_THUMBNAIL_CACHE_MAX_ENTRIES = 5000
+
+/** 磁盘缩略图缓存默认过期时间(7 天)。 */
+export const DEFAULT_THUMBNAIL_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+/** 仅清理早于 60s 的残留 `.tmp` 文件,避免蓝绿双槽并发启动时误删另一槽正在写入的临时文件。 */
+const STALE_TMP_MAX_AGE_MS = 60 * 1000
+
+/** `get()` 命中时刷新磁盘 mtime 的最小节流间隔(60s),减少高频读的热点写放大。 */
+const MTIME_TOUCH_INTERVAL_MS = 60 * 1000
+
+export interface ThumbnailDiskCacheOptions {
+  maxBytes?: number
+  maxEntries?: number
+  maxAgeMs?: number
+}
+
+interface CacheIndexEntry {
+  size: number
+  mtimeMs: number
+}
+
 /**
  * 缩略图磁盘缓存。键 = thumbnailCacheKey 的 hex,落 `<dir>/<hex>.webp`。
  *
- * - init():启动清零(rm -rf + mkdir 0700)。以重启节奏为磁盘增长上界(见文件头注)。
- * - get():命中回 buffer(Content-Length = buffer.length,天然正确)。
- * - put():临时文件 + rename 原子落盘,防并发/半写。同键并发 resize 无害(rename 后写覆盖)。
+ * - init():跨发版持久化初始化(不清空目录),清理 >60s 的异常残留 `.tmp` 及空/过期 `.webp`,
+ *   按 mtime 升序重建内存 LRU 索引并按 maxBytes / maxEntries 裁剪最旧项。
+ * - get():校验过期时间;内存索引缺失时仍尝试读盘+stat(兼容蓝绿另一槽刚写入的文件),
+ *   命中时移至 MRU 并按 60s 节流异步刷新磁盘 mtime。
+ * - put():临时文件 + rename 原子落盘,更新索引并从队首(LRU)逐出超限项(不逐出当前 key)。
+ * - singleflight():合并同 key 并发 miss 计算,避免重复拉取原图与 sharp 压缩。
  */
 export class ThumbnailDiskCache {
-  constructor(private readonly dir: string) {}
+  private readonly maxBytes: number
+  private readonly maxEntries: number
+  private readonly maxAgeMs: number
+  /** 按 LRU→MRU 顺序维护(Map 迭代序:队首最旧,队尾最新)。 */
+  private readonly index = new Map<string, CacheIndexEntry>()
+  private totalBytes = 0
+  private readonly inflight = new Map<string, Promise<unknown>>()
 
-  /** 启动清零并重建缓存目录。registerCommercial 启动期 await 一次。 */
+  constructor(private readonly dir: string, opts?: ThumbnailDiskCacheOptions) {
+    this.maxBytes = opts?.maxBytes ?? DEFAULT_THUMBNAIL_CACHE_MAX_BYTES
+    this.maxEntries = opts?.maxEntries ?? DEFAULT_THUMBNAIL_CACHE_MAX_ENTRIES
+    this.maxAgeMs = opts?.maxAgeMs ?? DEFAULT_THUMBNAIL_CACHE_MAX_AGE_MS
+  }
+
+  /** 当前内存索引统计(供启动日志与单测核验)。 */
+  stats(): { entries: number; totalBytes: number } {
+    return { entries: this.index.size, totalBytes: this.totalBytes }
+  }
+
+  /**
+   * 跨发版持久化初始化:确保目录存在、清理陈旧 `.tmp` 与过期/空 `.webp`、
+   * 按 mtime 升序重建内存 LRU 索引并裁剪超限项。
+   */
   async init(): Promise<void> {
-    await rm(this.dir, { recursive: true, force: true })
     await mkdir(this.dir, { recursive: true, mode: 0o700 })
+    this.index.clear()
+    this.totalBytes = 0
+
+    const now = Date.now()
+    const dirents = await readdir(this.dir, { withFileTypes: true })
+    const validEntries: Array<{ key: string; size: number; mtimeMs: number }> = []
+
+    for (const dirent of dirents) {
+      if (!dirent.isFile()) continue
+      const name = dirent.name
+      const fullPath = join(this.dir, name)
+
+      if (name.endsWith('.tmp')) {
+        try {
+          const st = await stat(fullPath)
+          if (st.isFile() && now - st.mtimeMs > STALE_TMP_MAX_AGE_MS) {
+            await rm(fullPath, { force: true }).catch(() => {})
+          }
+        } catch {
+          /* 并发 rename/delete 导致文件已消失,忽略 */
+        }
+        continue
+      }
+
+      if (name.endsWith('.webp')) {
+        try {
+          const st = await stat(fullPath)
+          if (!st.isFile()) continue
+          if (st.size === 0 || now - st.mtimeMs > this.maxAgeMs) {
+            await rm(fullPath, { force: true }).catch(() => {})
+            continue
+          }
+          const key = name.slice(0, -'.webp'.length)
+          if (key.length > 0) {
+            validEntries.push({ key, size: st.size, mtimeMs: st.mtimeMs })
+          }
+        } catch {
+          /* 并发删除导致文件已消失,忽略 */
+        }
+      }
+    }
+
+    validEntries.sort((a, b) => a.mtimeMs - b.mtimeMs)
+    for (const entry of validEntries) {
+      this.index.set(entry.key, { size: entry.size, mtimeMs: entry.mtimeMs })
+      this.totalBytes += entry.size
+    }
+
+    await this.evictIfNeeded()
   }
 
   private pathFor(key: string): string {
     return join(this.dir, `${key}.webp`)
   }
 
+  private removeFromIndex(key: string): void {
+    const existing = this.index.get(key)
+    if (!existing) return
+    this.index.delete(key)
+    this.totalBytes = Math.max(0, this.totalBytes - existing.size)
+  }
+
+  private touchMru(key: string, entry: CacheIndexEntry, now: number, filePath: string): void {
+    this.index.delete(key)
+    if (now - entry.mtimeMs > MTIME_TOUCH_INTERVAL_MS) {
+      entry.mtimeMs = now
+      const nowDate = new Date(now)
+      void utimes(filePath, nowDate, nowDate).catch(() => {})
+    }
+    this.index.set(key, entry)
+  }
+
+  private async evictIfNeeded(protectedKey?: string): Promise<void> {
+    if (this.index.size <= this.maxEntries && this.totalBytes <= this.maxBytes) {
+      return
+    }
+    for (const [evictKey, entry] of this.index) {
+      if (this.index.size <= this.maxEntries && this.totalBytes <= this.maxBytes) {
+        break
+      }
+      if (evictKey === protectedKey) continue
+      this.index.delete(evictKey)
+      this.totalBytes = Math.max(0, this.totalBytes - entry.size)
+      await rm(this.pathFor(evictKey), { force: true }).catch(() => {})
+    }
+  }
+
   async get(key: string): Promise<{ buffer: Buffer } | null> {
+    const now = Date.now()
+    const filePath = this.pathFor(key)
+    const existing = this.index.get(key)
+
+    if (existing) {
+      if (now - existing.mtimeMs > this.maxAgeMs) {
+        // 再次核验磁盘 mtime,防止蓝绿另一槽刚刚覆盖刷新了同 key 文件
+        try {
+          const st = await stat(filePath)
+          if (st.isFile() && st.size > 0 && now - st.mtimeMs <= this.maxAgeMs) {
+            const buffer = await readFile(filePath)
+            if (buffer.length > 0) {
+              this.totalBytes = Math.max(0, this.totalBytes - existing.size) + buffer.length
+              const refreshed: CacheIndexEntry = { size: buffer.length, mtimeMs: st.mtimeMs }
+              this.touchMru(key, refreshed, now, filePath)
+              await this.evictIfNeeded(key)
+              return { buffer }
+            }
+          }
+        } catch {
+          /* 文件不存在或不可读,按过期清理 */
+        }
+        this.removeFromIndex(key)
+        await rm(filePath, { force: true }).catch(() => {})
+        return null
+      }
+
+      try {
+        const buffer = await readFile(filePath)
+        if (buffer.length === 0) {
+          this.removeFromIndex(key)
+          await rm(filePath, { force: true }).catch(() => {})
+          return null
+        }
+        if (buffer.length !== existing.size) {
+          this.totalBytes = Math.max(0, this.totalBytes - existing.size) + buffer.length
+          existing.size = buffer.length
+        }
+        this.touchMru(key, existing, now, filePath)
+        return { buffer }
+      } catch {
+        this.removeFromIndex(key)
+        return null
+      }
+    }
+
+    // 内存索引未知(例如蓝绿切换期间另一槽刚写入磁盘):仍尝试读盘 + stat
     try {
-      const buffer = await readFile(this.pathFor(key))
+      const st = await stat(filePath)
+      if (!st.isFile()) return null
+      if (st.size === 0 || now - st.mtimeMs > this.maxAgeMs) {
+        await rm(filePath, { force: true }).catch(() => {})
+        return null
+      }
+      const buffer = await readFile(filePath)
+      if (buffer.length === 0) {
+        await rm(filePath, { force: true }).catch(() => {})
+        return null
+      }
+      const entry: CacheIndexEntry = { size: buffer.length, mtimeMs: st.mtimeMs }
+      this.totalBytes += buffer.length
+      this.touchMru(key, entry, now, filePath)
+      await this.evictIfNeeded(key)
       return { buffer }
     } catch {
       return null
@@ -160,6 +353,12 @@ export class ThumbnailDiskCache {
 
   async put(key: string, buffer: Buffer): Promise<void> {
     const dest = this.pathFor(key)
+    if (buffer.length === 0 || buffer.length > this.maxBytes || this.maxEntries <= 0) {
+      this.removeFromIndex(key)
+      await rm(dest, { force: true }).catch(() => {})
+      return
+    }
+
     const tmp = `${dest}.${randomBytes(6).toString('hex')}.tmp`
     try {
       await writeFile(tmp, buffer, { mode: 0o600 })
@@ -172,6 +371,32 @@ export class ThumbnailDiskCache {
       }
       throw err
     }
+
+    this.removeFromIndex(key)
+    const now = Date.now()
+    this.index.set(key, { size: buffer.length, mtimeMs: now })
+    this.totalBytes += buffer.length
+    await this.evictIfNeeded(key)
+  }
+
+  /**
+   * 同 key 并发合并:同一 key 在途计算复用同一个 Promise,无论成功或失败都在
+   * finally 中安全移除,允许后续请求重试。
+   */
+  async singleflight<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const existing = this.inflight.get(key)
+    if (existing) {
+      return existing as Promise<T>
+    }
+    const promise = Promise.resolve()
+      .then(fn)
+      .finally(() => {
+        if (this.inflight.get(key) === promise) {
+          this.inflight.delete(key)
+        }
+      })
+    this.inflight.set(key, promise)
+    return promise
   }
 }
 

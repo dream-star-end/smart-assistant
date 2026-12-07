@@ -175,8 +175,14 @@ describe("ProjectSettingsDialog", () => {
     test("已有不同内容 → 不覆盖，先问；「保留当前内容」原文不动", async () => {
       mockBoard("from-project-md");
       renderDialog();
-      await waitFor(() => expect(screen.getByRole("option", { name: "B · Board" })).toBeTruthy());
-      fireEvent.change(screen.getByLabelText("绑定任务面板项目"), { target: { value: boardId } });
+      const boardSelect = screen.getByLabelText("绑定任务面板项目");
+      await waitFor(() => {
+        if (boardSelect.getAttribute("aria-expanded") !== "true") {
+          fireEvent.click(boardSelect);
+        }
+        expect(screen.getByRole("option", { name: "B · Board" })).toBeTruthy();
+      });
+      fireEvent.click(screen.getByRole("option", { name: "B · Board" }));
       const ask = await screen.findByText(/所选看板项目自带的指令与当前内容不同/);
       expect(ask).toBeTruthy();
       expect(screen.getByLabelText("项目指令")).toHaveValue("用中文回答");
@@ -188,8 +194,14 @@ describe("ProjectSettingsDialog", () => {
     test("「用看板指令覆盖」才替换文本域", async () => {
       mockBoard("from-project-md");
       renderDialog();
-      await waitFor(() => expect(screen.getByRole("option", { name: "B · Board" })).toBeTruthy());
-      fireEvent.change(screen.getByLabelText("绑定任务面板项目"), { target: { value: boardId } });
+      const boardSelect = screen.getByLabelText("绑定任务面板项目");
+      await waitFor(() => {
+        if (boardSelect.getAttribute("aria-expanded") !== "true") {
+          fireEvent.click(boardSelect);
+        }
+        expect(screen.getByRole("option", { name: "B · Board" })).toBeTruthy();
+      });
+      fireEvent.click(screen.getByRole("option", { name: "B · Board" }));
       fireEvent.click(await screen.findByRole("button", { name: "用看板指令覆盖" }));
       expect(screen.getByLabelText("项目指令")).toHaveValue("from-project-md");
       expect(screen.queryByRole("button", { name: "用看板指令覆盖" })).toBeNull();
@@ -198,8 +210,14 @@ describe("ProjectSettingsDialog", () => {
     test("文本域为空时直接回填，不打扰", async () => {
       mockBoard("from-project-md");
       renderDialog({ project: { ...project, instructions: "" } });
-      await waitFor(() => expect(screen.getByRole("option", { name: "B · Board" })).toBeTruthy());
-      fireEvent.change(screen.getByLabelText("绑定任务面板项目"), { target: { value: boardId } });
+      const boardSelect = screen.getByLabelText("绑定任务面板项目");
+      await waitFor(() => {
+        if (boardSelect.getAttribute("aria-expanded") !== "true") {
+          fireEvent.click(boardSelect);
+        }
+        expect(screen.getByRole("option", { name: "B · Board" })).toBeTruthy();
+      });
+      fireEvent.click(screen.getByRole("option", { name: "B · Board" }));
       await waitFor(() => expect(screen.getByLabelText("项目指令")).toHaveValue("from-project-md"));
       expect(screen.queryByRole("button", { name: "用看板指令覆盖" })).toBeNull();
     });
@@ -251,13 +269,17 @@ describe("ProjectSettingsDialog", () => {
     ]);
     renderDialog();
     const select = screen.getByLabelText("绑定任务面板项目");
-    await waitFor(() => expect(select.querySelectorAll("option")).toHaveLength(2));
-    expect(Array.from(select.querySelectorAll("option")).map((o) => o.textContent)).toEqual([
-      "不绑定",
-      "B · Board",
-    ]);
-    // 与 Input 同构的控件表面（appearance-none + 自绘箭头），不再是手写的 rounded-md/px-2。
-    expect(select.className).toContain("appearance-none");
+    await waitFor(() => {
+      if (select.getAttribute("aria-expanded") !== "true") {
+        fireEvent.click(select);
+      }
+      expect(document.querySelectorAll('[role="option"]')).toHaveLength(2);
+    });
+    expect(
+      Array.from(document.querySelectorAll('[role="option"]')).map((o) => o.textContent),
+    ).toEqual(["不绑定", "B · Board"]);
+    // 与 Input 同构的自定义 Select 控件表面，不再是手写的 rounded-md/px-2。
+    expect(select).toHaveAttribute("data-oc-select-trigger");
     expect(select.className).not.toContain("px-2");
   });
 
@@ -301,5 +323,69 @@ describe("ProjectSettingsDialog", () => {
       await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
       expect(screen.queryByText("放弃未保存的修改？")).toBeNull();
     });
+  });
+
+  // P0-3：已绑定工作项目的设置弹窗挂载 ProjectSkillOverlay，允许查看和移除已绑定的 skillOverlay。
+  test("绑定态挂载「项目专属技能」，支持查看与移除已绑定技能并同步版本号（P0-3）", async () => {
+    const boardId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    vi.spyOn(taskboardApi, "listProjects").mockResolvedValue([
+      { id: boardId, key: "B", name: "Board" } as never,
+    ]);
+    vi.spyOn(api, "listSkills").mockResolvedValue([
+      {
+        name: "writer-pro",
+        description: "写作增强技能",
+        writable: true,
+        layer: "shared",
+        agentIds: ["main"],
+      },
+    ]);
+    vi.spyOn(taskboardApi, "getProjectContext").mockResolvedValue({
+      version: 2,
+      instructions: "from-board",
+      skillOverlay: ["writer-pro"],
+    });
+    const put = vi
+      .spyOn(taskboardApi, "putProjectContext")
+      .mockResolvedValueOnce({
+        ok: true,
+        context: { version: 3, instructions: "from-board" },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        context: { version: 4, instructions: "from-board" },
+      });
+
+    const { onSave } = renderDialog({ project: { ...project, boardProjectId: boardId } });
+
+    const overlayToggle = await screen.findByTestId("project-skill-overlay-toggle");
+    await waitFor(() => expect(overlayToggle).toHaveTextContent("已启用 1"));
+    fireEvent.click(overlayToggle);
+
+    const sw = await screen.findByTestId("project-skill-writer-pro");
+    expect(sw).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(sw);
+    expect(sw).toHaveAttribute("aria-checked", "false");
+
+    const overlaySection = screen.getByTestId("project-skill-overlay");
+    const overlaySaveBtn = overlaySection.querySelector("button:not([data-testid])") as HTMLButtonElement;
+    fireEvent.click(overlaySaveBtn);
+
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(expect.anything(), boardId, {
+        expectedVersion: 2,
+        skillNames: [],
+      }),
+    );
+
+    // 紧接着点击弹窗底部保存项目指令，应使用更新后的 expectedVersion: 3（不触发 409）
+    fireEvent.click(screen.getAllByRole("button", { name: "保存" }).at(-1)!);
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(expect.anything(), boardId, {
+        expectedVersion: 3,
+        instructions: "from-board",
+      }),
+    );
+    expect(onSave).toHaveBeenCalledTimes(1);
   });
 });

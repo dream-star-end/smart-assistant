@@ -5,9 +5,21 @@
  * Run: npx tsx --test packages/commercial/src/ws/__tests__/turnTraces.test.ts
  */
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import type { Pool } from "pg";
-import { recordTurnTrace, TURN_TRACE_DISPATCH_BACKFILL_DELAYS_MS, updateTurnTraceDispatch } from "../turnTraces.js";
+import {
+  normalizeRuntimeRelease,
+  recordTurnTrace,
+  resolveRuntimeRelease,
+  TURN_TRACE_DISPATCH_BACKFILL_DELAYS_MS,
+  updateTurnTraceDispatch,
+} from "../turnTraces.js";
+
+const SAVED_OC_RUNTIME_RELEASE = process.env.OC_RUNTIME_RELEASE;
+afterEach(() => {
+  if (SAVED_OC_RUNTIME_RELEASE === undefined) delete process.env.OC_RUNTIME_RELEASE;
+  else process.env.OC_RUNTIME_RELEASE = SAVED_OC_RUNTIME_RELEASE;
+});
 
 const ROW = {
   traceId: "5abe495ea308943a99e853649297b1b5",
@@ -19,6 +31,7 @@ const ROW = {
 
 describe("recordTurnTrace", () => {
   it("有 pool → 以 ON CONFLICT DO NOTHING 形式插入全部字段", async () => {
+    delete process.env.OC_RUNTIME_RELEASE;
     const calls: Array<{ sql: string; params: unknown[] }> = [];
     const pool = {
       query: (sql: string, params: unknown[]) => {
@@ -30,6 +43,7 @@ describe("recordTurnTrace", () => {
     await new Promise((r) => setImmediate(r));
     assert.equal(calls.length, 1);
     assert.match(calls[0].sql, /INSERT INTO turn_traces/);
+    assert.match(calls[0].sql, /runtime_release/);
     assert.match(calls[0].sql, /ON CONFLICT \(trace_id\) DO NOTHING/);
     assert.deepEqual(calls[0].params, [
       ROW.traceId,
@@ -43,9 +57,38 @@ describe("recordTurnTrace", () => {
       null,
       null, // control-plane release absent in unit-test cwd
       null, // control-plane commit absent in unit-test cwd
+      null, // runtime release
       null, // bundle rev
       null, // client build
     ]);
+  });
+
+  it("runtime_release 优先取显式值，缺失时回落 OC_RUNTIME_RELEASE basename 并截断 <= 160", async () => {
+    process.env.OC_RUNTIME_RELEASE = "/var/lib/openclaude-v5/runtime-releases/rel-env123456789";
+    const calls: Array<{ sql: string; params: unknown[] }> = [];
+    const pool = {
+      query: (sql: string, params: unknown[]) => {
+        calls.push({ sql, params });
+        return Promise.resolve({ rows: [] });
+      },
+    } as unknown as Pool;
+    recordTurnTrace(pool, undefined, { ...ROW, runtimeRelease: "rel-label1234567" });
+    recordTurnTrace(pool, undefined, { ...ROW, traceId: "6abe495ea308943a99e853649297b1b6" });
+    const oversized = `rel-${"x".repeat(200)}`;
+    recordTurnTrace(pool, undefined, {
+      ...ROW,
+      traceId: "7abe495ea308943a99e853649297b1b7",
+      runtimeRelease: oversized,
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls.length, 3);
+    assert.equal(calls[0]!.params[9], "rel-label1234567");
+    assert.equal(calls[1]!.params[9], "rel-env123456789");
+    assert.equal(typeof calls[2]!.params[9], "string");
+    assert.equal((calls[2]!.params[9] as string).length, 160);
+    assert.equal(normalizeRuntimeRelease("  /opt/releases/rel-abc/// "), "rel-abc");
+    assert.equal(normalizeRuntimeRelease("   "), null);
+    assert.equal(resolveRuntimeRelease(null, "/var/lib/openclaude-v5/runtime-releases/rel-999"), "rel-999");
   });
 
   it("无 pool → 空转不抛(生产未注 pgPool 的形态)", () => {
@@ -86,6 +129,7 @@ describe("recordTurnTrace", () => {
   });
 
   it("agentId/model 缺省 → 落 NULL", async () => {
+    delete process.env.OC_RUNTIME_RELEASE;
     const calls: Array<{ params: unknown[] }> = [];
     const pool = {
       query: (_sql: string, params: unknown[]) => {
@@ -95,7 +139,7 @@ describe("recordTurnTrace", () => {
     } as unknown as Pool;
     recordTurnTrace(pool, undefined, { traceId: "t", userId: 2n, sessionKey: "k" });
     await new Promise((r) => setImmediate(r));
-    assert.deepEqual(calls[0].params, ["t", "2", "k", null, null, null, null, null, null, null, null]);
+    assert.deepEqual(calls[0].params, ["t", "2", "k", null, null, null, null, null, null, null, null, null]);
   });
 
   it("updateTurnTraceDispatch → COALESCE 回填 dispatch_id/request_id(纯展示,不动主链)", async () => {

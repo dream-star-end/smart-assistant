@@ -73,6 +73,39 @@ export function zonedDateParts(at: Date, timezone: string): ZonedDateParts {
   }
 }
 
+/** 与种子流水线 / 静默时段同一套本地时区。 */
+export const NOTIFY_TIMEZONE = 'Asia/Shanghai'
+
+export function zonedYmd(at: Date, timeZone: string = NOTIFY_TIMEZONE): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(at)
+  const grab = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((p) => p.type === type)?.value ?? ''
+  return `${grab('year')}-${grab('month')}-${grab('day')}`
+}
+
+/** 上海无 DST:本地 00:00 = UTC 前一天 16:00。其它时区走 Intl 反查。 */
+export function zonedDayRangeMs(
+  ymd: string,
+  timeZone: string = NOTIFY_TIMEZONE,
+): { start: number; end: number } {
+  const [y, m, d] = ymd.split('-').map(Number)
+  if (timeZone === 'Asia/Shanghai') {
+    const start = Date.UTC(y, m - 1, d, 0, 0, 0) - 8 * 3600_000
+    return { start, end: start + 24 * 3600_000 }
+  }
+  // 其它时区:从 UTC 正午附近扫到该本地日的 00:00。
+  const probe = Date.UTC(y, m - 1, d, 12, 0, 0)
+  const localHour = zonedDateParts(new Date(probe), timeZone).hour
+  const start = probe - localHour * 3600_000
+  return { start, end: start + 24 * 3600_000 }
+}
+
 // ── cron 字段匹配(与 gateway/src/cron.ts:730-760 对齐) ─────────────────────
 
 function fieldMatches(field: string, val: number): boolean {

@@ -1,5 +1,5 @@
 /** Error-card presentation helpers; imported only by the lazy notice chunk. */
-import type { ErrorActionHandlers, ErrorNoticeAction, UserError, UserErrorAction } from "./userErrorView";
+import type { ErrorActionHandlers, ErrorNoticeAction, UserError, UserErrorAction } from "../userErrorView";
 
 /**
  * 按目录给的顺序取能执行的动作,最多 `max` 个(Notice 只放两个按钮)。没有执行入口的建议

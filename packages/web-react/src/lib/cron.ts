@@ -117,11 +117,22 @@ export function cronHuman(cron?: string): string {
   return (when + time).trim();
 }
 
-export type ScheduleMode = "daily" | "weekly" | "after" | "once" | "advanced";
+export type ScheduleMode =
+  | "daily"
+  | "weekdays"
+  | "weekly"
+  | "monthly"
+  | "hourly"
+  | "after"
+  | "once"
+  | "advanced";
 
 export type ScheduleInput = {
-  time?: string; // "HH:mm"（daily/weekly，按服务时区/北京时间）
+  time?: string; // "HH:mm"（daily/weekdays/weekly/monthly，按服务时区/北京时间）
   weekday?: number; // 0-6（weekly）
+  monthday?: number; // 1-31（monthly）
+  everyHours?: number; // 1-23（hourly）
+  minute?: number; // 0-59（hourly，默认 0）
   minutes?: number; // （after）
   at?: string; // datetime-local 值（once，浏览器本地挂钟，转绝对时刻）
   cron?: string; // （advanced）
@@ -130,6 +141,27 @@ export type ScheduleInput = {
 };
 
 export type BuiltSchedule = { schedule: string; oneshot: boolean };
+
+export type RecoveredSchedulePreset =
+  | { mode: "daily"; time: string; weekday: number }
+  | { mode: "weekdays"; time: string }
+  | { mode: "weekly"; time: string; weekday: number }
+  | { mode: "monthly"; time: string; monthday: number }
+  | { mode: "hourly"; everyHours: number; minute: number };
+
+export interface LocalTimePreview {
+  hm: string;
+  dayOffset: -1 | 0 | 1;
+  label: string;
+}
+
+export function getBrowserTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || CRON_TZ;
+  } catch {
+    return CRON_TZ;
+  }
+}
 
 function parseHm(time?: string): { h: number; m: number } {
   const mt = String(time || "").match(/^(\d{1,2}):(\d{2})$/);
@@ -185,11 +217,28 @@ export function buildSchedule(mode: ScheduleMode, v: ScheduleInput = {}): BuiltS
     const { h, m } = parseHm(v.time);
     return { schedule: `${m} ${h} * * *`, oneshot: false };
   }
+  if (mode === "weekdays") {
+    const { h, m } = parseHm(v.time);
+    return { schedule: `${m} ${h} * * 1-5`, oneshot: false };
+  }
   if (mode === "weekly") {
     const { h, m } = parseHm(v.time);
     const wd = Number(v.weekday);
     if (!Number.isInteger(wd) || wd < 0 || wd > 6) throw new Error("请选择星期");
     return { schedule: `${m} ${h} * * ${wd}`, oneshot: false };
+  }
+  if (mode === "monthly") {
+    const { h, m } = parseHm(v.time);
+    const dom = Math.floor(Number(v.monthday));
+    if (!Number.isFinite(dom) || dom < 1 || dom > 31) throw new Error("请选择每月几号（1–31）");
+    return { schedule: `${m} ${h} ${dom} * *`, oneshot: false };
+  }
+  if (mode === "hourly") {
+    const step = Math.floor(Number(v.everyHours));
+    if (!Number.isFinite(step) || step < 1 || step > 23) throw new Error("请填写有效间隔小时数（1–23）");
+    const min = v.minute === undefined ? 0 : Math.floor(Number(v.minute));
+    if (!Number.isFinite(min) || min < 0 || min > 59) throw new Error("请填写有效分钟数（0–59）");
+    return { schedule: `${min} */${step} * * *`, oneshot: false };
   }
   if (mode === "after") {
     const mins = Math.floor(Number(v.minutes));
@@ -214,33 +263,109 @@ export function buildSchedule(mode: ScheduleMode, v: ScheduleInput = {}): BuiltS
 }
 
 /**
- * 尝试把 5 段 cron 还原成 每天/每周 预设（编辑表单预填）。只识别 buildSchedule
- * 会产出的简单形态（分/时为整数、日/月为 *、周为空或单数字）；其余（step/range/
- * 逗号列表等）返回 null，编辑表单回退到高级 cron 模式，不臆测语义。
+ * 将北京时间 HH:mm 换算为用户浏览器本地时间 HH:mm（仅当浏览器时区 !== Asia/Shanghai 时返回）。
  */
-export function scheduleToPreset(
-  schedule?: string,
-): { mode: "daily" | "weekly"; time: string; weekday: number } | null {
+export function formatShanghaiTimeInLocal(
+  time: string,
+  localTimeZone = getBrowserTimeZone(),
+  referenceDate = new Date(),
+): LocalTimePreview | null {
+  if (!localTimeZone || localTimeZone === CRON_TZ) return null;
+  const mt = String(time || "").match(/^(\d{1,2}):(\d{2})$/);
+  if (!mt) return null;
+  const h = Number(mt[1]);
+  const m = Number(mt[2]);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  const refSh = shanghaiParts(referenceDate);
+  const instant = new Date(Date.UTC(refSh.year, refSh.month - 1, refSh.day, h - 8, m, 0));
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: localTimeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).formatToParts(instant);
+    const get = (t: string) => parts.find((x) => x.type === t)?.value ?? "";
+    const rawH = get("hour");
+    const rawM = get("minute");
+    if (!rawH || !rawM) return null;
+    const hm = `${rawH.padStart(2, "0")}:${rawM.padStart(2, "0")}`;
+    const localDayMs = Date.UTC(Number(get("year")), Number(get("month")) - 1, Number(get("day")));
+    const shDayMs = Date.UTC(refSh.year, refSh.month - 1, refSh.day);
+    const rawDiff = Math.round((localDayMs - shDayMs) / 86_400_000);
+    const dayOffset: -1 | 0 | 1 = rawDiff > 0 ? 1 : rawDiff < 0 ? -1 : 0;
+    const dayTag = dayOffset > 0 ? "（次日）" : dayOffset < 0 ? "（前一日）" : "";
+    return {
+      hm,
+      dayOffset,
+      label: `约合你本地时间 ${hm}${dayTag}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 尝试把 5 段 cron 还原成友好预设（每天 / 工作日 / 每周 / 每月 / 每 N 小时）。
+ * 其余复杂形态返回 null，编辑表单回退到高级 Cron 模式，不臆测语义。
+ */
+export function scheduleToPreset(schedule?: string): RecoveredSchedulePreset | null {
   const p = (schedule || "").trim().split(/\s+/);
   if (p.length !== 5) return null;
   const [min, hr, dom, mon, dow] = p;
-  if (!isPlainInt(min) || !isPlainInt(hr) || dom !== "*" || mon !== "*") return null;
+  if (mon !== "*") return null;
+
+  // 每 N 小时：m */N * * *
+  const hrStep = parseStep(hr, 23);
+  if (hrStep !== null && dom === "*" && dow === "*" && isPlainInt(min) && Number(min) <= 59) {
+    return { mode: "hourly", everyHours: hrStep, minute: Number(min) };
+  }
+
+  if (!isPlainInt(min) || !isPlainInt(hr)) return null;
   const m = Number(min);
   const h = Number(hr);
   if (m > 59 || h > 23) return null;
   const time = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+
+  // 每月几号：m h D * *
+  if (dom !== "*" && dow === "*" && isPlainInt(dom)) {
+    const d = Number(dom);
+    if (d >= 1 && d <= 31) return { mode: "monthly", time, monthday: d };
+    return null;
+  }
+
+  if (dom !== "*") return null;
   if (dow === "*") return { mode: "daily", time, weekday: 1 };
+  if (dow === "1-5") return { mode: "weekdays", time };
   if (isPlainInt(dow) && Number(dow) <= 6) return { mode: "weekly", time, weekday: Number(dow) };
   return null;
 }
 
-export const SCHEDULE_MODE_LABELS: { value: ScheduleMode; label: string }[] = [
+export const FRIENDLY_SCHEDULE_MODE_LABELS: {
+  value: Exclude<ScheduleMode, "advanced">;
+  label: string;
+}[] = [
   { value: "daily", label: "每天" },
+  { value: "weekdays", label: "工作日（周一至周五）" },
   { value: "weekly", label: "每周" },
+  { value: "monthly", label: "每月" },
+  { value: "hourly", label: "每 N 小时" },
   { value: "after", label: "几分钟后" },
   { value: "once", label: "某时一次" },
+];
+
+export const SCHEDULE_MODE_LABELS: { value: ScheduleMode; label: string }[] = [
+  ...FRIENDLY_SCHEDULE_MODE_LABELS,
   { value: "advanced", label: "高级 Cron" },
 ];
+
+export const MONTHDAY_OPTIONS = Array.from({ length: 31 }, (_, i) => ({
+  value: i + 1,
+  label: `${i + 1} 号`,
+}));
 
 const WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 /** 星期下拉项（值 0-6，周一在前更符合中文习惯，周日=0）。 */

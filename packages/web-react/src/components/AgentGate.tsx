@@ -56,7 +56,7 @@ export function AgentGate({
       return (
         <Panel
           icon={<Spinner size={26} className="text-accent" />}
-          title="正在检查智能体状态"
+          title="正在检查专家状态"
           desc="确认你的订阅与专属容器状态，稍候片刻…"
         />
       );
@@ -65,11 +65,11 @@ export function AgentGate({
       return (
         <Panel
           icon={<Sparkles size={30} className="text-accent" />}
-          title="开通你的专属智能体"
+          title="开通你的专属专家"
           desc="开通后将为你启动一个独立、隔离的运行环境，即可使用全部模型与工具，按用量计费。"
         >
           <Button variant="accent" size="lg" shape="pill" onClick={onOpen}>
-            <Sparkles size={16} /> 开通智能体
+            <Sparkles size={16} /> 开通专家
           </Button>
         </Panel>
       );
@@ -101,8 +101,8 @@ export function AgentGate({
           desc={
             phase.shortfall
               ? // 顶栏余额是千分位「128,900」,这里的缺口也按同一格式,不再一处「12000」一处「12,000」(C-34)。
-                `开通智能体所需积分不足，还差 ${groupDigits(phase.shortfall)} 积分。充值后即可开通。`
-              : "开通智能体所需积分不足，充值后即可开通。"
+                `开通专家所需积分不足，还差 ${groupDigits(phase.shortfall)} 积分。充值后即可开通。`
+              : "开通专家所需积分不足，充值后即可开通。"
           }
         >
           <Button variant="accent" size="lg" shape="pill" onClick={onTopUp}>
@@ -118,8 +118,8 @@ export function AgentGate({
       return (
         <Panel
           icon={<AlertTriangle size={28} className="text-warning" />}
-          title="智能体服务暂未就绪"
-          desc="系统的智能体运行时正在准备中，请稍后再试。"
+          title="专家服务暂未就绪"
+          desc="系统的专家运行时正在准备中，请稍后再试。"
         >
           <Button variant="secondary" size="md" shape="pill" onClick={onRetry}>
             <RotateCcw size={15} /> 重试

@@ -21,16 +21,21 @@ import { queryCostStats, type CostTotals } from './db/costStats.js'
 //   熔断 / 预算触顶 = 穿透(自动化已经停了,日键幂等不会刷屏);
 //   简报 = 不穿透,挂在已有 60s tick 上按「当天是否已发过」判断,不新建 cron job。
 
-import type { TaskboardDb } from './db/index.js'
+import type { TaskboardDb } from './db/schema.js'
 import { getStage } from './db/pipelines.js'
-import { type TaskboardSettings, getSettings } from './db/settings.js'
+import { type TaskboardSettings, getSettings, getStageCircuitSnapshot } from './db/settings.js'
 import { getTicket } from './db/tickets.js'
 import type { PipelineStage, Ticket, TicketRun } from './domain.js'
-import type { GuardrailAlert } from './guardrails.js'
-import { isInQuietHours, zonedDateParts } from './patrolWindow.js'
+import { type GuardrailAlert, evaluateCircuit } from './guardrails.js'
+import {
+  NOTIFY_TIMEZONE,
+  isInQuietHours,
+  zonedDateParts,
+  zonedDayRangeMs,
+  zonedYmd,
+} from './patrolWindow.js'
 
-/** 与种子流水线 / 静默时段同一套本地时区。 */
-export const NOTIFY_TIMEZONE = 'Asia/Shanghai'
+export { NOTIFY_TIMEZONE, zonedDayRangeMs, zonedYmd }
 
 /** 简报最早发送的本地小时。默认静默是 23–08,20 点仍在工作时段。 */
 export const DIGEST_LOCAL_HOUR = 20
@@ -45,19 +50,6 @@ export function fuseOutboundId(stageId: string, ymd: string): string {
 
 export function digestOutboundId(ymd: string): string {
   return `taskboard-digest:${ymd}`
-}
-
-export function zonedYmd(at: Date, timeZone: string = NOTIFY_TIMEZONE): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hourCycle: 'h23',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(at)
-  const grab = (type: Intl.DateTimeFormatPartTypes): string =>
-    parts.find((p) => p.type === type)?.value ?? ''
-  return `${grab('year')}-${grab('month')}-${grab('day')}`
 }
 
 export type WechatDeliveryResult =
@@ -120,7 +112,7 @@ export interface DigestStats {
   created: number
   waitingHuman: number
   blocked: { identifier: string; title: string }[]
-  fusedStages: { id: string; name: string }[]
+  fusedStages: { id: string; name: string; projectKey?: string; projectName?: string }[]
   runs: number
   /** null = 当日 run 全部没有成本字段,文案降级为「成本未统计」。 */
   costUsd: number | null
@@ -284,7 +276,7 @@ export class TaskboardNotifier implements TaskboardNotifyHooks {
     // 面板从未用过(一张票都没有)就没有可汇报的东西:不发 0/0/0 简报,也不标 sent
     // (当天稍后建了票仍可正常出简报)。商业版另有 OC_TASKBOARD_ENABLED=0 整体关闭。
     if (!boardHasTickets(db)) return
-    const stats = collectDigestStats(db, date, this.timezone)
+    const stats = collectDigestStats(db, date, this.timezone, this.nowFn())
     const copy = formatDigestMessage(stats)
     await this.deliver({
       outboundId,
@@ -401,6 +393,20 @@ export function formatAwaitMessage(
   }
 }
 
+function formatFusedStages(stages: DigestStats['fusedStages']): string {
+  if (stages.length === 0) return '无'
+  const labels: string[] = []
+  const seen = new Set<string>()
+  for (const s of stages) {
+    const prefix = s.projectKey || s.projectName
+    const label = prefix ? `${prefix}/${s.name}` : s.name
+    if (seen.has(label)) continue
+    seen.add(label)
+    labels.push(label)
+  }
+  return labels.join('、')
+}
+
 export function formatDigestMessage(stats: DigestStats): { title: string; bodyMd: string } {
   const [, month, day] = stats.date.split('-')
   const title = `任务面板每日简报（${Number(month)}月${Number(day)}日）`
@@ -408,8 +414,7 @@ export function formatDigestMessage(stats: DigestStats): { title: string; bodyMd
     stats.blocked.length === 0
       ? '无'
       : stats.blocked.map((t) => t.identifier).join('、') + (stats.blocked.length >= 8 ? ' 等' : '')
-  const fused =
-    stats.fusedStages.length === 0 ? '无' : stats.fusedStages.map((s) => s.name).join('、')
+  const fused = formatFusedStages(stats.fusedStages)
   const cost = stats.cost
     ? stats.cost.priced.runCount > 0
       ? `${formatRecordedCostTotal(stats.cost.costUsd, stats.cost.amounts)}${stats.cost.unpriced.runCount > 0 ? `；另有 ${stats.cost.unpriced.runCount} 次有用量但无金额` : ''}${stats.cost.unknownRunCount > 0 ? `；${stats.cost.unknownRunCount} 次费用未记录` : ''}`
@@ -438,6 +443,7 @@ export function collectDigestStats(
   db: TaskboardDb,
   date: string,
   timeZone: string = NOTIFY_TIMEZONE,
+  now: number = Date.now(),
 ): DigestStats {
   const { start, end } = zonedDayRangeMs(date, timeZone)
   const completed = (
@@ -470,14 +476,47 @@ export function collectDigestStats(
         LIMIT 8`,
     )
     .all() as { identifier: string; title: string }[]
-  const fusedStages = db
+  const settings = getSettings(db)
+  const patrolledStages = db
     .prepare(
-      `SELECT id, name FROM tb_pipeline_stage
-        WHERE patrol_enabled = 0
-        ORDER BY name ASC
-        LIMIT 12`,
+      `SELECT s.id, s.name, s.circuit_breaker_threshold,
+              p.key AS project_key, p.name AS project_name
+         FROM tb_pipeline_stage s
+         JOIN tb_pipeline pl ON pl.id = s.pipeline_id
+         JOIN tb_project p ON p.id = pl.project_id
+        WHERE s.patrol_enabled = 1
+          AND p.archived_at IS NULL
+        ORDER BY p.key ASC, s.name ASC`,
     )
-    .all() as { id: string; name: string }[]
+    .all() as {
+    id: string
+    name: string
+    circuit_breaker_threshold: number
+    project_key: string
+    project_name: string
+  }[]
+  const fusedStages: DigestStats['fusedStages'] = []
+  for (const stage of patrolledStages) {
+    const snap = getStageCircuitSnapshot(db, stage.id)
+    const threshold = stage.circuit_breaker_threshold || settings.circuitBreakerThreshold
+    const circuit = evaluateCircuit({
+      consecutiveFailures: snap.consecutiveFailures,
+      threshold,
+      stageId: stage.id,
+      now,
+      lastFailureAt: snap.lastFailureAt,
+      halfOpenInFlight: snap.runningCount > 0,
+    })
+    if (!circuit.ok) {
+      fusedStages.push({
+        id: stage.id,
+        name: stage.name,
+        projectKey: stage.project_key,
+        projectName: stage.project_name,
+      })
+      if (fusedStages.length >= 12) break
+    }
+  }
   const cost = queryCostStats(db, { fromMs: start, toMs: end, timeZone }).totals
   return {
     date,
@@ -490,23 +529,6 @@ export function collectDigestStats(
     costUsd: cost.priced.runCount > 0 ? cost.costUsd : null,
     cost,
   }
-}
-
-/** 上海无 DST:本地 00:00 = UTC 前一天 16:00。其它时区走 Intl 反查。 */
-export function zonedDayRangeMs(
-  ymd: string,
-  timeZone: string = NOTIFY_TIMEZONE,
-): { start: number; end: number } {
-  const [y, m, d] = ymd.split('-').map(Number)
-  if (timeZone === 'Asia/Shanghai') {
-    const start = Date.UTC(y, m - 1, d, 0, 0, 0) - 8 * 3600_000
-    return { start, end: start + 24 * 3600_000 }
-  }
-  // 其它时区:从 UTC 正午附近扫到该本地日的 00:00。
-  const probe = Date.UTC(y, m - 1, d, 12, 0, 0)
-  const localHour = zonedDateParts(new Date(probe), timeZone).hour
-  const start = probe - localHour * 3600_000
-  return { start, end: start + 24 * 3600_000 }
 }
 
 export function previousZonedYmd(ymd: string): string {

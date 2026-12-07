@@ -8,48 +8,6 @@ import { loadBeforeAll } from '../../test/moduleLoad'
 // 断言渲染后的 Markdown 正文要等懒加载的 MarkdownImpl;先在用例窗口外取好(src/test/moduleLoad.ts)。
 loadBeforeAll(prefetchMarkdownImpl)
 
-const scopeState = vi.hoisted(() => ({
-  kind: 'work' as 'work' | 'all' | 'ungrouped' | 'chat',
-}))
-
-vi.mock('../../hooks/useProjectScope', () => ({
-  useProjectScope: () => ({
-    scope: {
-      kind: scopeState.kind,
-      token:
-        scopeState.kind === 'work'
-          ? 'p1'
-          : scopeState.kind === 'ungrouped'
-            ? 'none'
-            : scopeState.kind === 'chat'
-              ? 'chat-unbound'
-              : 'all',
-      chatProject:
-        scopeState.kind === 'chat' ? { id: 'chat-unbound', name: 'test', boardProjectId: null } : null,
-      workProject: scopeState.kind === 'work' ? { id: 'p1', key: 'OCV5', name: '自用' } : null,
-      bound: scopeState.kind === 'work',
-      chatProjectIdForFilter: scopeState.kind === 'chat' ? 'chat-unbound' : undefined,
-      invalid: false,
-    },
-    token: scopeState.kind === 'work' ? 'p1' : 'all',
-    setToken: (t: string) => {
-      if (t === 'all') scopeState.kind = 'all'
-      else if (t === 'none') scopeState.kind = 'ungrouped'
-      else if (t === 'chat-unbound') scopeState.kind = 'chat'
-      else scopeState.kind = 'work'
-    },
-    workProjects: [{ id: 'p1', key: 'OCV5', name: '自用' }],
-    chatProjects: [{ id: 'chat-unbound', name: 'test', boardProjectId: null }],
-    selectOptions: [
-      { value: 'all', label: '全部项目' },
-      { value: 'none', label: '未分类' },
-      { value: 'p1', label: 'OCV5 自用' },
-      { value: 'chat-unbound', label: '项目 · test' },
-    ],
-    loading: false,
-    refreshWorkProjects: async () => {},
-  }),
-}))
 import { api } from '../../lib/api'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import {
@@ -75,7 +33,6 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
-  scopeState.kind = 'work'
 })
 
 const auth = createMemoryAuthSession(() => {}, 'tok-m4')
@@ -270,7 +227,7 @@ describe('成本统计 API 与界面', () => {
       }),
       buckets: [],
     })
-    wrap(<CostStatsView auth={auth} />)
+    wrap(<CostStatsView auth={auth} projectId="p1" />)
     expect(await screen.findByTestId('cost-coverage-tokens')).toHaveTextContent(
       '106,071 token（入 97,519 / 出 8,552）',
     )
@@ -309,7 +266,7 @@ describe('成本统计 API 与界面', () => {
         },
       ],
     })
-    wrap(<CostStatsView auth={auth} />)
+    wrap(<CostStatsView auth={auth} projectId="p1" />)
     const money = await screen.findByTestId('cost-coverage-money')
     expect(money).toHaveTextContent('本区间全部无单价，仅有 token 数据')
     expect(money).not.toHaveTextContent('$0')
@@ -319,7 +276,7 @@ describe('成本统计 API 与界面', () => {
 
   test('接口失败给出可读错误而不是白屏', async () => {
     vi.spyOn(taskboardApi, 'getCostStats').mockRejectedValue(new Error('upstream down'))
-    wrap(<CostStatsView auth={auth} />)
+    wrap(<CostStatsView auth={auth} projectId="p1" />)
     expect(await screen.findByText('成本统计加载失败')).toBeInTheDocument()
     expect(screen.getByText(/upstream down|加载成本统计失败/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
@@ -379,7 +336,7 @@ describe('周报界面', () => {
 
   test('展示流转、阶段耗时、缺单价成本、受阻单和失败 run，并可切周/项目', async () => {
     const getWeekly = vi.spyOn(taskboardApi, 'getWeeklyReport').mockResolvedValue(report)
-    wrap(<WeeklyReportView auth={auth} />)
+    wrap(<WeeklyReportView auth={auth} projectId="p1" />)
     await waitFor(() => {
       expect(screen.getByTestId('weekly-period')).toHaveTextContent('2026-W34')
     })
@@ -402,7 +359,7 @@ describe('周报界面', () => {
 
   test('周报接口失败有重试', async () => {
     vi.spyOn(taskboardApi, 'getWeeklyReport').mockRejectedValue(new Error('report down'))
-    wrap(<WeeklyReportView auth={auth} />)
+    wrap(<WeeklyReportView auth={auth} projectId="p1" />)
     expect(await screen.findByText('周报加载失败')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
   })
@@ -623,8 +580,7 @@ describe('Taskboard/Cost/Weekly 范围不发全局请求', () => {
       backlog: { tickets: [] },
     })
 
-    scopeState.kind = 'work'
-    wrap(<CostStatsView auth={auth} />)
+    wrap(<CostStatsView auth={auth} projectId="p1" />)
     await waitFor(() => {
       expect(getCost).toHaveBeenCalledWith(auth, expect.objectContaining({ projectId: 'p1' }))
     })
@@ -632,20 +588,17 @@ describe('Taskboard/Cost/Weekly 范围不发全局请求', () => {
 
     cleanup()
     getCost.mockClear()
-    scopeState.kind = 'all'
-    wrap(<CostStatsView auth={auth} />)
-    expect(await screen.findByText('请选择一个工作项目以查看看板')).toBeInTheDocument()
+    wrap(<CostStatsView auth={auth} projectId={null} />)
+    expect(await screen.findByText('还没有可用的工作项目')).toBeInTheDocument()
     expect(getCost).not.toHaveBeenCalled()
 
     cleanup()
-    scopeState.kind = 'ungrouped'
-    wrap(<WeeklyReportView auth={auth} />)
-    expect(await screen.findByText('该会话项目未绑定看板')).toBeInTheDocument()
+    wrap(<WeeklyReportView auth={auth} projectId={null} />)
+    expect(await screen.findByText('还没有可用的工作项目')).toBeInTheDocument()
     expect(getWeekly).not.toHaveBeenCalled()
 
     cleanup()
     listTickets.mockClear()
-    scopeState.kind = 'chat'
     wrap(
       <TaskboardView
         auth={auth}
@@ -656,30 +609,62 @@ describe('Taskboard/Cost/Weekly 范围不发全局请求', () => {
         onOpenMobileNav={() => {}}
       />,
     )
-    expect(await screen.findByText('该会话项目未绑定看板')).toBeInTheDocument()
-    expect(listTickets).not.toHaveBeenCalled()
-    const workSelect = screen.getByTestId('project-scope-select-work')
-    expect(workSelect).toBeInTheDocument()
+    await waitFor(() => {
+      expect(listTickets).toHaveBeenCalledWith(auth, expect.objectContaining({ projectId: 'p1' }))
+    })
+    // 单活跃工作项目时隐藏切换器，且绝不渲染全局 ProjectScopeSelect
+    expect(screen.queryByTestId('project-scope-select-work')).toBeNull()
+    expect(screen.queryByTestId('taskboard-project-select')).toBeNull()
   })
 
-  test('chat 未绑定提供去项目设置绑定', async () => {
-    vi.spyOn(taskboardApi, 'listProjects').mockResolvedValue([sampleProject()])
+  test('存在多个活跃工作项目时渲染局部切换器并同步传递给成本与周报视图（OCV5-1001）', async () => {
+    const p1 = sampleProject({ id: 'p1', key: 'OCV5', name: '自用' })
+    const p2 = sampleProject({ id: 'p2', key: 'DOCS', name: '文档站' })
+    vi.spyOn(taskboardApi, 'listProjects').mockResolvedValue([p1, p2])
     vi.spyOn(taskboardApi, 'listAgents').mockResolvedValue([])
-    const onOpenProjectSettings = vi.fn()
-    scopeState.kind = 'chat'
+    vi.spyOn(taskboardApi, 'listTickets').mockResolvedValue({ items: [], total: 0 })
+    vi.spyOn(taskboardApi, 'getProjectBoard').mockImplementation(async (_a, pid) => ({
+      project: pid === 'p2' ? p2 : p1,
+      pipeline: {
+        id: `pipe-${pid}`,
+        projectId: pid,
+        name: '问题单默认线',
+        ticketType: 'bug',
+        isDefault: true,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      ticketType: 'bug',
+      columns: [],
+      inbox: [],
+      backlog: { tickets: [] },
+    }))
+    const getCost = vi.spyOn(taskboardApi, 'getCostStats').mockResolvedValue({
+      from: '2026-08-18',
+      to: '2026-08-18',
+      timeZone: 'Asia/Shanghai',
+      groupBy: 'day',
+      totals: sampleTotals(),
+      buckets: [],
+    })
     wrap(
       <TaskboardView
         auth={auth}
-        view="board"
+        view="cost"
         ticketId={null}
         onViewChange={() => {}}
         onOpenTicket={() => {}}
         onOpenMobileNav={() => {}}
-        onOpenProjectSettings={onOpenProjectSettings}
       />,
     )
-    expect(await screen.findByText('该会话项目未绑定看板')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '去项目设置绑定' }))
-    expect(onOpenProjectSettings).toHaveBeenCalledWith('chat-unbound')
+    const select = await screen.findByTestId('taskboard-project-select')
+    expect(screen.queryByTestId('project-scope-select-work')).toBeNull()
+    await waitFor(() => {
+      expect(getCost).toHaveBeenCalledWith(auth, expect.objectContaining({ projectId: 'p1' }))
+    })
+    fireEvent.change(select, { target: { value: 'p2' } })
+    await waitFor(() => {
+      expect(getCost).toHaveBeenCalledWith(auth, expect.objectContaining({ projectId: 'p2' }))
+    })
   })
 })

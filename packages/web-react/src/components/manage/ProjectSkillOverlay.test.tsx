@@ -201,4 +201,38 @@ describe('ProjectSkillOverlay', () => {
     // 服务端清单里即便带着它，摘要计数也不把它算作已启用。
     expect(screen.getByText('已启用 0')).toBeInTheDocument()
   })
+
+  test('显式传入 projectId 时即使全局在 ALL_SCOPE 也能挂载并同步版本号（P0-3）', async () => {
+    scopeRef.current = ALL_SCOPE
+    vi.spyOn(api, 'listSkills').mockResolvedValue(SKILLS)
+    vi.spyOn(taskboardApi, 'getProjectContext').mockResolvedValue({
+      version: 5,
+      skillOverlay: ['writer-pro'],
+      instructions: null,
+    })
+    const put = vi
+      .spyOn(taskboardApi, 'putProjectContext')
+      .mockResolvedValue({ ok: true, context: { version: 6, instructions: null } })
+    const onVersionChange = vi.fn()
+
+    render(
+      <ToastProvider>
+        <ProjectSkillOverlay auth={auth} projectId="wp_direct_1" onVersionChange={onVersionChange} />
+      </ToastProvider>,
+    )
+
+    const toggle = await screen.findByRole('button', { name: /项目专属技能/ })
+    expect(await within(toggle).findByText('已启用 1')).toBeInTheDocument()
+    fireEvent.click(toggle)
+    fireEvent.click(await screen.findByTestId('project-skill-writer-pro'))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(auth, 'wp_direct_1', {
+        expectedVersion: 5,
+        skillNames: [],
+      }),
+    )
+    expect(onVersionChange).toHaveBeenCalledWith(6)
+  })
 })

@@ -16,16 +16,28 @@ import {
   authorizeQueuedModelSwitch,
   commitAuthorizedModelSwitchDispatch,
 } from "../modelSwitchCostDispatch";
+import { parseDispatchAttempt } from "../dispatchClaimPolicy";
 import { rememberSettledPermissionRequestId } from "../reducer";
 import { stableControlId } from "./pureHelpers";
 import type { OfflineItem, PendingRecoveryErrorEntry, SocketCtx } from "./types";
 
 export function tryEnqueueOfflineItem(ctx: SocketCtx, item: OfflineItem): boolean {
-  if (
-    ctx.offlineQueue.some(
-      (candidate) => candidate.sessId === item.sessId && candidate.msgId === item.msgId,
-    )
-  ) {
+  const existing = ctx.offlineQueue.find(
+    (candidate) => candidate.sessId === item.sessId && candidate.msgId === item.msgId,
+  );
+  if (existing) {
+    if (parseDispatchAttempt(item.payload.idempotencyKey) > parseDispatchAttempt(existing.payload.idempotencyKey)) {
+      existing.payload = item.payload;
+      existing.enqueuedAt = item.enqueuedAt;
+      existing.state = "queued";
+      existing.localTabOrigin = false;
+      existing._dispatchClaimToken = undefined;
+      existing._steerPendingKey = item._steerPendingKey;
+      if (ctx.dispatchSlots.get(item.sessId) === item.msgId) {
+        ctx.dispatchSlots.delete(item.sessId);
+      }
+      ctx.offlineQueue.sort((a, b) => a.enqueuedAt - b.enqueuedAt);
+    }
     return true;
   }
   ctx.offlineQueue.push(item);
@@ -91,7 +103,111 @@ function sendPersistedDispatchItem(ctx: SocketCtx, item: OfflineItem): void {
   ctx.deps.persistSession?.(sess.id);
 }
 
+function revertCrossTabConflictedDispatch(
+  ctx: SocketCtx,
+  item: OfflineItem,
+  outcome: { status: "conflict_settled" } | { status: "conflict_other_channel"; steerPendingKey?: string },
+): void {
+  if (ctx.dispatchSlots.get(item.sessId) === item.msgId) {
+    ctx.dispatchSlots.delete(item.sessId);
+  }
+  item._overrideSteerHold = undefined;
+  const sess = ctx.sessions.get(item.sessId);
+  if (outcome.status === "conflict_settled") {
+    const idx = ctx.offlineQueue.indexOf(item);
+    if (idx >= 0) ctx.offlineQueue.splice(idx, 1);
+    if (sess) sess.messages = sess.messages.filter((m) => m.id !== item.msgId);
+    ctx.maybePromoteToConnected();
+    ctx.scheduleNotify();
+    return;
+  }
+  item.state = "queued";
+  if (outcome.steerPendingKey) {
+    item._steerPendingKey = outcome.steerPendingKey;
+    const user = sess?.messages.find((m) => m.role === "user" && m.id === item.msgId);
+    if (user) user._steerPendingKey = outcome.steerPendingKey;
+    if (sess) sess._dispatchPaused = true;
+  }
+  setUserRowStatus(ctx, item, "queued");
+  ctx.maybePromoteToConnected();
+  ctx.scheduleNotify();
+}
+
+function applyClaimedDispatchPayload(
+  ctx: SocketCtx,
+  item: OfflineItem,
+  outcome: { payload?: OfflineItem["payload"]; enqueuedAt?: number },
+): void {
+  if (outcome.payload) {
+    item.payload = outcome.payload;
+    const user = ctx.sessions
+      .get(item.sessId)
+      ?.messages.find((m) => m.role === "user" && m.id === item.msgId);
+    if (user) {
+      user._sendAttempt = parseDispatchAttempt(outcome.payload.idempotencyKey);
+    }
+  }
+  if (typeof outcome.enqueuedAt === "number") {
+    item.enqueuedAt = outcome.enqueuedAt;
+  }
+}
+
+function handleClaimDispatchRejection(ctx: SocketCtx, item: OfflineItem): void {
+  if (!ctx.offlineQueue.includes(item) || item.state !== "persisting") return;
+  const sess = ctx.sessions.get(item.sessId);
+  if (sess) sess._liveJournalDegraded = true;
+  ctx.scheduleDegradedJournalRetry(item.sessId);
+  const canDegradeOnline =
+    item.localTabOrigin === true &&
+    !item._steerPendingKey &&
+    !hasSessionSteerHold(ctx, item.sessId);
+  if (canDegradeOnline) {
+    item.localTabOrigin = false;
+    item._overrideSteerHold = undefined;
+    sendPersistedDispatchItem(ctx, item);
+    return;
+  }
+  if (ctx.dispatchSlots.get(item.sessId) === item.msgId) {
+    ctx.dispatchSlots.delete(item.sessId);
+  }
+  item._overrideSteerHold = undefined;
+  item.state = "queued";
+  setUserRowStatus(ctx, item, "queued");
+  ctx.scheduleNotify();
+}
+
 function persistAuthorizedDispatchItem(ctx: SocketCtx, item: OfflineItem): void {
+  if (ctx.deps.claimPendingDispatch) {
+    if (!ctx.offlineQueue.includes(item) || item.state !== "persisting") return;
+    const claimToken = item._dispatchClaimToken ?? (item._dispatchClaimToken = `chat:${mintMsgId()}`);
+    void ctx.deps
+      .claimPendingDispatch(
+        item.sessId,
+        { msgId: item.msgId, payload: item.payload, enqueuedAt: item.enqueuedAt },
+        {
+          channel: "chat",
+          claimToken,
+          overrideAmbiguousSteer: item._overrideSteerHold === true,
+        },
+      )
+      .then(
+        (outcome) => {
+          if (!ctx.offlineQueue.includes(item) || item.state !== "persisting") return;
+          if (outcome.status !== "acquired") {
+            revertCrossTabConflictedDispatch(ctx, item, outcome);
+            return;
+          }
+          applyClaimedDispatchPayload(ctx, item, outcome);
+          item.localTabOrigin = false;
+          item._overrideSteerHold = undefined;
+          sendPersistedDispatchItem(ctx, item);
+        },
+        () => {
+          handleClaimDispatchRejection(ctx, item);
+        },
+      );
+    return;
+  }
   commitAuthorizedModelSwitchDispatch(
     item,
     ctx.offlineQueue,
@@ -101,20 +217,72 @@ function persistAuthorizedDispatchItem(ctx: SocketCtx, item: OfflineItem): void 
         payload: item.payload,
         enqueuedAt: item.enqueuedAt,
       }),
-    () => sendPersistedDispatchItem(ctx, item),
+    () => {
+      item._overrideSteerHold = undefined;
+      sendPersistedDispatchItem(ctx, item);
+    },
     () => {
       if (!ctx.offlineQueue.includes(item) || item.state !== "persisting") return;
+      item._overrideSteerHold = undefined;
       sendPersistedDispatchItem(ctx, item);
     },
   );
 }
 
+export function hasSessionSteerHold(ctx: SocketCtx, sessId: string): boolean {
+  for (const claimed of ctx.claimedSteerDispatches.values()) {
+    if (claimed.sessId === sessId) return true;
+  }
+  return ctx.offlineQueue.some(
+    (item) => item.sessId === sessId && item.state === "queued" && Boolean(item._steerPendingKey),
+  );
+}
+
+/**
+ * 统计 `offlineQueue` 中真正属于「等待重连/准入补发」而非「单会话自身忙碌/暂停/steer-hold 排队」的条目。
+ * 与 `pumpPendingDispatchesFlow` 派发条件严格同源，避免单个会话的排队消息卡住全局连接态晋升。
+ */
+export function collectTransportPendingOfflineSummary(ctx: SocketCtx): {
+  count: number;
+  sessionIds: ReadonlySet<string>;
+} {
+  let count = 0;
+  const sessionIds = new Set<string>();
+  const countedQueuedSessionIds = new Set<string>();
+  for (const item of ctx.offlineQueue) {
+    if (item.state === "persisting" || item.state === "awaiting_admission") {
+      count += 1;
+      sessionIds.add(item.sessId);
+      continue;
+    }
+    if (item.state !== "queued" || item._steerPendingKey) continue;
+    if (countedQueuedSessionIds.has(item.sessId)) continue;
+    const sess = ctx.sessions.get(item.sessId);
+    if (!sess || sess._dispatchPaused || hasSessionSteerHold(ctx, item.sessId)) continue;
+    const user = sess.messages.find((m) => m.role === "user" && m.id === item.msgId);
+    if (user?._steerPendingKey || user?._steerClaimed) continue;
+    const slot = ctx.dispatchSlots.get(item.sessId);
+    if (slot !== undefined && slot !== item.msgId) continue;
+    if (sess._sendingInFlight && sess._activeClientMessageId !== item.msgId) continue;
+    countedQueuedSessionIds.add(item.sessId);
+    sessionIds.add(item.sessId);
+    count += 1;
+  }
+  return { count, sessionIds };
+}
+
+export function countTransportPendingOfflineItems(ctx: SocketCtx): number {
+  return collectTransportPendingOfflineSummary(ctx).count;
+}
+
 export function pumpPendingDispatchesFlow(ctx: SocketCtx): void {
   if (!ctx.ws || ctx.ws.readyState !== 1 || !ctx.relayReady) return;
   for (const item of ctx.offlineQueue) {
-    if (item.state !== "queued") continue;
+    if (item.state !== "queued" || item._steerPendingKey) continue;
     const sess = ctx.sessions.get(item.sessId);
-    if (!sess || sess._dispatchPaused) continue;
+    if (!sess || sess._dispatchPaused || hasSessionSteerHold(ctx, item.sessId)) continue;
+    const user = sess.messages.find((m) => m.role === "user" && m.id === item.msgId);
+    if (user?._steerPendingKey || user?._steerClaimed) continue;
     const slot = ctx.dispatchSlots.get(item.sessId);
     if (slot !== undefined && slot !== item.msgId) continue;
     if (sess._sendingInFlight && sess._activeClientMessageId !== item.msgId) continue;
@@ -127,7 +295,7 @@ export function pumpPendingDispatchesFlow(ctx: SocketCtx): void {
         slots: ctx.dispatchSlots,
         sessions: ctx.sessions,
         clear: (sid, id) => ctx.clearPendingDispatch(sid, id),
-        notice: (sid, text) => ctx.setTransientNotice(sid, text),
+        notice: (sid, text, meta) => ctx.setTransientNotice(sid, text, meta),
         persist: ctx.deps.persistSession,
         notify: () => ctx.scheduleNotify(),
       }).then((ok) => {
@@ -328,6 +496,7 @@ function stopDeferredRecoverySoftState(
   }
   ctx.deps.persistSession?.(sess.id);
   ctx.clearTransientNotice(sess.id);
+  ctx.maybePromoteToConnected();
   ctx.scheduleNotify();
 }
 
@@ -470,6 +639,25 @@ function markCancelledPendingUsers(
   }
 }
 
+function applyStopPauseFence(
+  ctx: SocketCtx,
+  sess: ChatSession,
+  pending: readonly OfflineItem[],
+  cancelIds: ReadonlySet<string>,
+  activeClientMessageId: string | undefined,
+): void {
+  const preservedManual = pending.filter(
+    (item) => !cancelIds.has(item.msgId) && item.msgId !== activeClientMessageId,
+  );
+  const hasSteerFence =
+    preservedManual.some((item) => Boolean(item._steerPendingKey)) ||
+    [...ctx.claimedSteerDispatches.values()].some((claimed) => claimed.sessId === sess.id);
+  sess._dispatchPaused = preservedManual.length > 0 || hasSteerFence;
+  if (preservedManual.length > 0) {
+    sess._dispatchPauseEpoch = (sess._dispatchPauseEpoch ?? 0) + 1;
+  }
+}
+
 export function stopTurnFlow(
   ctx: SocketCtx,
   sessId: string,
@@ -506,10 +694,7 @@ export function stopTurnFlow(
   const cancelPending = pending.filter(
     (item) => cancelIds.has(item.msgId) && !(mayHaveReachedServer && item.msgId === activeClientMessageId),
   );
-  const preservedManual = pending.filter(
-    (item) => !cancelIds.has(item.msgId) && item.msgId !== activeClientMessageId,
-  );
-  sess._dispatchPaused = preservedManual.length > 0;
+  applyStopPauseFence(ctx, sess, pending, cancelIds, activeClientMessageId);
   markCancelledPendingUsers(ctx, sess, cancelPending);
 
   if (mayHaveReachedServer) {
@@ -521,6 +706,7 @@ export function stopTurnFlow(
     sess._recoveryStatus = { kind: "completed" };
   }
   ctx.clearTransientNotice(sess.id);
+  ctx.maybePromoteToConnected();
   ctx.scheduleNotify();
 }
 

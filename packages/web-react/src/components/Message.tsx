@@ -33,7 +33,7 @@ function CopyBtn({ text }: { text: string }) {
         }
       }}
     >
-      {done ? <Check size={15} strokeWidth={2} /> : <Copy size={15} strokeWidth={1.75} />}
+      {done ? <Check size={15} strokeWidth={1.85} /> : <Copy size={15} strokeWidth={1.65} />}
     </IconButton>
   );
 }
@@ -41,7 +41,7 @@ function CopyBtn({ text }: { text: string }) {
 export function UserMessage({ content }: { content: string }) {
   return (
     <div className="group flex flex-col items-end animate-in">
-      <div className="max-w-[78%] whitespace-pre-wrap break-words rounded-2xl rounded-br-sm border border-border/75 bg-bubble px-4 py-2.5 text-title leading-relaxed text-fg shadow-soft">
+      <div className="oc-user-bubble max-w-[82%] whitespace-pre-wrap break-words rounded-2xl px-4 py-3 text-title leading-relaxed text-fg">
         {content}
       </div>
       {content && (
@@ -102,7 +102,7 @@ export function AssistantMessage({
                 className="oc-btn-tactile [@media(hover:none)]:size-11"
                 onClick={onRegenerate}
               >
-                <RotateCcw size={15} strokeWidth={1.75} />
+                <RotateCcw size={15} strokeWidth={1.65} />
               </IconButton>
             )}
           </div>

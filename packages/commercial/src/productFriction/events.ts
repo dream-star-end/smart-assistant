@@ -57,6 +57,30 @@ const PRESENTATIONS = new Set(["red", "yellow", "soft", "banner", "placeholder"]
 const FRICTION_PATH_RE = /^[a-z0-9_]{1,32}$/;
 const FRICTION_REASON_RE = /^[a-z0-9_]{1,48}$/;
 
+/**
+ * OCV5-996: Merge window for repeated `remote_native_unavailable` problem cards
+ * within the same session / crash cycle so retries update a single card with
+ * retry count and latest state instead of emitting one red card per attempt.
+ */
+export const REMOTE_NATIVE_PROBLEM_CARD_MERGE_WINDOW_MS = 10 * 60 * 1000;
+export const REMOTE_NATIVE_PROBLEM_CARD_RECOVERY_WINDOW_MS = 30 * 60 * 1000;
+
+export function isRemoteNativeProblemCard(
+  input: Pick<ProductFrictionEvent, "stage" | "code">,
+): boolean {
+  return (
+    input.stage === "problem_card" &&
+    input.code.trim().toLowerCase() === "remote_native_unavailable"
+  );
+}
+
+export function extractSessionIdFromProblemCardCorrelation(correlation: string): string | null {
+  const idx = correlation.indexOf(":");
+  if (idx <= 0) return null;
+  const candidate = correlation.slice(0, idx);
+  return /^[A-Za-z0-9_-]{1,96}$/.test(candidate) ? candidate : null;
+}
+
 function sanitizePresentation(
   value: ProductFrictionEvent["presentation"],
 ): ProductFrictionEvent["presentation"] {
@@ -91,22 +115,61 @@ export function productFrictionEventKey(input: Pick<ProductFrictionEvent, "corre
     .digest("hex");
 }
 
-/**
- * Atomic monotonic upsert. pending may become failed/terminal and failed may
- * recover; terminal outcomes can never be overwritten by late/replayed events.
- */
-export async function recordProductFrictionEvent(
-  input: ProductFrictionEvent,
-  runner?: QueryRunner,
-): Promise<void> {
-  const attempts = Math.max(1, Math.min(32, Math.trunc(input.attempts ?? 1)));
-  const latency = input.latencyMs == null
-    ? null
-    : Math.max(0, Math.min(86_400_000, Math.trunc(input.latencyMs)));
-  const clampLine = (value: number | null | undefined): number | null =>
-    value == null ? null : Math.max(0, Math.min(10_000_000, Math.trunc(value)));
-  await query(
-    `INSERT INTO product_friction_events
+const MERGE_REMOTE_NATIVE_PROBLEM_CARD_SQL = `WITH target AS (
+       SELECT event_key
+         FROM product_friction_events
+        WHERE surface = $1
+          AND stage = 'problem_card'
+          AND LOWER(code) = 'remote_native_unavailable'
+          AND session_id = $2
+          AND outcome IN ('pending', 'failed')
+          AND ($3::bigint IS NULL OR user_id IS NULL OR user_id = $3::bigint)
+          AND (
+            event_key = $4
+            OR updated_at >= NOW() - ($16::bigint * INTERVAL '1 millisecond')
+          )
+        ORDER BY (event_key = $4) DESC, updated_at DESC
+        LIMIT 1
+        FOR UPDATE
+     )
+     UPDATE product_friction_events e
+        SET outcome = CASE
+              WHEN e.outcome IN ('recovered','succeeded','abandoned','cancelled')
+                THEN e.outcome
+              WHEN e.outcome = 'failed'
+                   AND $5::varchar IN ('recovered','succeeded','abandoned','cancelled')
+                THEN $5::varchar
+              WHEN e.outcome = 'pending'
+                THEN $5::varchar
+              ELSE e.outcome
+            END,
+            attempts = LEAST(
+              32,
+              GREATEST(
+                CASE WHEN $5::varchar = 'failed' THEN e.attempts + 1 ELSE e.attempts END,
+                $6::int
+              )
+            ),
+            user_id = COALESCE(e.user_id, $3::bigint),
+            latency_ms = COALESCE($7, e.latency_ms),
+            model = COALESCE($8, e.model),
+            provider = COALESCE($9, e.provider),
+            client_build = COALESCE($10, e.client_build),
+            browser_family = COALESCE($11, e.browser_family),
+            device_class = COALESCE($12, e.device_class),
+            trace_id = COALESCE($13, e.trace_id),
+            presentation = COALESCE($14, e.presentation),
+            path = COALESCE($15, e.path),
+            reason = COALESCE($17, e.reason),
+            recovered_at = CASE
+              WHEN $5::varchar IN ('recovered','succeeded') THEN COALESCE(e.recovered_at, NOW())
+              ELSE e.recovered_at
+            END,
+            updated_at = NOW()
+       FROM target
+      WHERE e.event_key = target.event_key`;
+
+const UPSERT_PRODUCT_FRICTION_EVENT_SQL = `INSERT INTO product_friction_events
        (event_key, user_id, surface, stage, code, outcome, attempts, latency_ms,
         model, provider, client_build, browser_family, device_class, trace_id,
         session_id, entity_slug, error_name, script_ref, line_no, col_no,
@@ -150,35 +213,174 @@ export async function recordProductFrictionEvent(
          WHEN EXCLUDED.outcome IN ('recovered','succeeded') THEN NOW()
          ELSE product_friction_events.recovered_at
        END,
-       updated_at = NOW()`,
+       updated_at = NOW()`;
+
+interface NormalizedFrictionFields {
+  eventKey: string;
+  userIdStr: string | null;
+  attempts: number;
+  latency: number | null;
+  effectiveSessionId: string | null;
+  model: string | null;
+  provider: string | null;
+  clientBuild: string | null;
+  browserFamily: string | null;
+  traceId: string | null;
+  presentation: ProductFrictionEvent["presentation"];
+  path: string | null;
+  reason: string | null;
+}
+
+function clampLine(value: number | null | undefined): number | null {
+  return value == null ? null : Math.max(0, Math.min(10_000_000, Math.trunc(value)));
+}
+
+function normalizeFrictionFields(input: ProductFrictionEvent): NormalizedFrictionFields {
+  const attempts = Math.max(1, Math.min(32, Math.trunc(input.attempts ?? 1)));
+  const latency =
+    input.latencyMs == null
+      ? null
+      : Math.max(0, Math.min(86_400_000, Math.trunc(input.latencyMs)));
+  const effectiveSessionId =
+    clampText(input.sessionId, 96) ??
+    (isRemoteNativeProblemCard(input)
+      ? extractSessionIdFromProblemCardCorrelation(input.correlation)
+      : null);
+  return {
+    eventKey: productFrictionEventKey(input),
+    userIdStr: input.userId == null ? null : input.userId.toString(),
+    attempts,
+    latency,
+    effectiveSessionId,
+    model: clampText(input.model, 128),
+    provider: clampText(input.provider, 32),
+    clientBuild: clampText(input.clientBuild, 64),
+    browserFamily: clampText(input.browserFamily, 24),
+    traceId: clampText(input.traceId, 96),
+    presentation: sanitizePresentation(input.presentation),
+    path: sanitizePath(input.path),
+    reason: sanitizeReason(input.reason),
+  };
+}
+
+async function tryMergeRemoteNativeProblemCard(
+  input: ProductFrictionEvent,
+  fields: NormalizedFrictionFields,
+  sessionId: string,
+  runner?: QueryRunner,
+): Promise<boolean> {
+  const result = await query(
+    MERGE_REMOTE_NATIVE_PROBLEM_CARD_SQL,
     [
-      productFrictionEventKey(input),
-      input.userId == null ? null : input.userId.toString(),
+      input.surface,
+      sessionId,
+      fields.userIdStr,
+      fields.eventKey,
+      input.outcome,
+      fields.attempts,
+      fields.latency,
+      fields.model,
+      fields.provider,
+      fields.clientBuild,
+      fields.browserFamily,
+      input.deviceClass ?? null,
+      fields.traceId,
+      fields.presentation,
+      fields.path,
+      REMOTE_NATIVE_PROBLEM_CARD_MERGE_WINDOW_MS,
+      fields.reason,
+    ],
+    runner,
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
+/**
+ * Atomic monotonic upsert. pending may become failed/terminal and failed may
+ * recover; terminal outcomes can never be overwritten by late/replayed events.
+ * For `remote_native_unavailable` problem_cards (OCV5-996), repeated triggers
+ * within the same session/crash window merge into the single active card row.
+ */
+export async function recordProductFrictionEvent(
+  input: ProductFrictionEvent,
+  runner?: QueryRunner,
+): Promise<void> {
+  const fields = normalizeFrictionFields(input);
+  if (isRemoteNativeProblemCard(input) && fields.effectiveSessionId !== null) {
+    const merged = await tryMergeRemoteNativeProblemCard(
+      input,
+      fields,
+      fields.effectiveSessionId,
+      runner,
+    );
+    if (merged) return;
+  }
+  await query(
+    UPSERT_PRODUCT_FRICTION_EVENT_SQL,
+    [
+      fields.eventKey,
+      fields.userIdStr,
       input.surface,
       input.stage,
       input.code,
       input.outcome,
-      attempts,
-      latency,
-      clampText(input.model, 128),
-      clampText(input.provider, 32),
-      clampText(input.clientBuild, 64),
-      clampText(input.browserFamily, 24),
+      fields.attempts,
+      fields.latency,
+      fields.model,
+      fields.provider,
+      fields.clientBuild,
+      fields.browserFamily,
       input.deviceClass ?? null,
-      clampText(input.traceId, 96),
-      clampText(input.sessionId, 96),
+      fields.traceId,
+      fields.effectiveSessionId,
       clampText(input.entitySlug, 128),
       clampText(input.errorName, 64),
       clampText(input.scriptRef, 120),
       clampLine(input.lineNo),
       clampLine(input.colNo),
       clampText(input.errorFingerprint, 16),
-      sanitizePresentation(input.presentation),
-      sanitizePath(input.path),
-      sanitizeReason(input.reason),
+      fields.presentation,
+      fields.path,
+      fields.reason,
     ],
     runner,
   );
+}
+
+/**
+ * OCV5-996: Close any active `remote_native_unavailable` problem_card in this
+ * session once automatic recovery (or a replacement container turn) succeeds,
+ * keeping 24h problem-card recovery metrics accurate.
+ */
+export async function transitionRecentRemoteNativeProblemCardRecovered(
+  input: {
+    sessionId: string;
+    userId?: bigint | null;
+    windowMs?: number;
+  },
+  runner?: QueryRunner,
+): Promise<boolean> {
+  const sessionId = clampText(input.sessionId, 96);
+  if (!sessionId) return false;
+  const windowMs = Math.max(
+    1_000,
+    Math.trunc(input.windowMs ?? REMOTE_NATIVE_PROBLEM_CARD_RECOVERY_WINDOW_MS),
+  );
+  const result = await query(
+    `UPDATE product_friction_events
+        SET outcome = 'recovered',
+            recovered_at = COALESCE(recovered_at, NOW()),
+            updated_at = NOW()
+      WHERE stage = 'problem_card'
+        AND LOWER(code) = 'remote_native_unavailable'
+        AND session_id = $1
+        AND outcome IN ('pending', 'failed')
+        AND ($2::bigint IS NULL OR user_id IS NULL OR user_id = $2::bigint)
+        AND updated_at >= NOW() - ($3::bigint * INTERVAL '1 millisecond')`,
+    [sessionId, input.userId == null ? null : input.userId.toString(), windowMs],
+    runner,
+  );
+  return (result.rowCount ?? 0) > 0;
 }
 
 /** Transition an already-recorded journey without creating success noise.

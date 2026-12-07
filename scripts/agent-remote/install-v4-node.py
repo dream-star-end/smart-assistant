@@ -24,7 +24,13 @@ AGENT_REMOTE_DIR = Path(__file__).resolve().parent
 if str(AGENT_REMOTE_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_REMOTE_DIR))
 
-from core.contract import compute_core_digest, compute_driver_digest, file_sha256, load_registry  # noqa: E402
+from core.contract import (  # noqa: E402
+    compute_core_digest,
+    compute_driver_digest,
+    file_sha256,
+    load_registry,
+    resolve_driver_contract_path,
+)
 
 KEY_COMMENT = "oc-rpool-v4"
 PRODUCTION_DRIVERS = ("cc", "codex", "antigravity")
@@ -183,6 +189,14 @@ def build_bundle_payload(
                 "b64": base64.b64encode(py_file.read_bytes()).decode("ascii"),
                 "mode": 0o755,
             }
+    contract_src = resolve_driver_contract_path(core_dir=core_dir)
+    if contract_src is None or contract_src.is_symlink() or not contract_src.is_file():
+        raise RuntimeError(f"Missing single-source driver contract JSON for bundle: {core_dir}")
+    contract_bytes = contract_src.resolve().read_bytes()
+    files_b64["core/driver_contract.json"] = {
+        "b64": base64.b64encode(contract_bytes).decode("ascii"),
+        "mode": 0o644,
+    }
     driver_digests: Dict[str, str] = {}
     for drv_name in PRODUCTION_DRIVERS:
         meta = prod_drivers[drv_name]

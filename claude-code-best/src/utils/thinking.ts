@@ -20,7 +20,7 @@ import {
   isOpencodeGoNoThinkingModel,
   isZaiGlm53Model,
 } from './model/staticKeyModels.js'
-import { isMiniMaxM3Model } from './model/minimax.js'
+import { isMiniMaxModel } from './model/minimax.js'
 
 export type ThinkingConfig =
   | { type: 'adaptive' }
@@ -120,11 +120,11 @@ export function modelSupportsThinking(model: string): boolean {
   if (isScnetGlmModel(model)) {
     return true
   }
-  // MiniMax-M3 是思考模型 —— 它在 isCapabilityZeroStaticModel 集合里(betas/effort/adaptive-thinking
-  // 仍全关),但 thinking 是例外:2026-06-16 直连验证 https://api.minimaxi.com/anthropic/v1/messages
+  // MiniMax-M3/M4 是思考模型 —— 它们在 isCapabilityZeroStaticModel 集合里(betas/adaptive-thinking
+  // 仍关),但 thinking 是例外:直连验证 https://api.minimaxi.com/anthropic/v1/messages
   // 接受 thinking:{type:enabled,budget_tokens} 并返回带 signature 的 thinking block(同 glm-5.1 走
   // enabled+budget 分支)。故先判,放行 thinking。master 侧 minimax stripBodyFields 已去掉 'thinking'。
-  if (isMiniMaxM3Model(model)) {
+  if (isMiniMaxModel(model)) {
     return true
   }
   // OpenCode Go DeepSeek alias / 历史 qwen3.7 都是 thinking 模型 —— 同在 isCapabilityZeroStaticModel 集合

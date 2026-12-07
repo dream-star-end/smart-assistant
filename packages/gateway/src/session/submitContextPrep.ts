@@ -9,12 +9,6 @@ import {
 } from '@openclaude/protocol'
 import { getEngineContextMessages } from '@openclaude/storage'
 import { isCc5ResumeId, parseCc5ResumeId } from '../engine/cc5ResumeId.js'
-import {
-  cursorSandBoxCcResumeInnerId,
-  cursorSandOfficialCcResumeInnerId,
-  cursorSandResumeInnerId,
-  usableCursorResumeId,
-} from '../engine/cursorAdapter.js'
 import { isCcbSlashCommandPrompt } from '../ccbNativeCompaction.js'
 import {
   applyPendingCheckpointToSession,
@@ -22,6 +16,7 @@ import {
   peekPendingCheckpoint,
   type PersistedCheckpointRecord,
 } from '../sessionCheckpointStore.js'
+import { attachHistoricalRemoteImagesToPayload } from '../remotePool/remoteInboundMultimodal.js'
 import { log } from '../sessionManagerLog.js'
 import type { AgentSession } from '../sessionTypes.js'
 import {
@@ -174,26 +169,6 @@ function resolveBoundResumeIds(
   return { liveCc5ResumeId: liveMatch ?? storedMatch, isAnyBoundResume }
 }
 
-function resolveCursorResumeCandidate(
-  session: AgentSession,
-  spawnCwd: string | undefined,
-  isAnyBoundResume: (id: string | null | undefined) => boolean,
-  deps: SubmitContextPrepDeps,
-): string | undefined {
-  if (session.providerTag !== 'cursor') return undefined
-  const liveNativeId = session.runner.nativeSessionId
-  if (cursorSandBoxCcResumeInnerId(liveNativeId)) return liveNativeId ?? undefined
-  const liveSandJsonlId =
-    cursorSandResumeInnerId(liveNativeId) ?? cursorSandOfficialCcResumeInnerId(liveNativeId)
-  if (liveSandJsonlId && deps.ccbJsonlExists(liveSandJsonlId)) return liveNativeId ?? undefined
-  const mappedRaw = deps.getResumeMapId(session.sessionKey)
-  return usableCursorResumeId({
-    workspacePath: spawnCwd,
-    liveId: liveNativeId,
-    mappedId: isAnyBoundResume(mappedRaw) ? undefined : mappedRaw,
-  })
-}
-
 async function resolveProviderResumeAndGap(args: {
   session: AgentSession
   opts: SubmitOpts | undefined
@@ -220,11 +195,9 @@ async function resolveProviderResumeAndGap(args: {
     })
   }
   const spawnCwd = deps.cursorWorkspacePathForSession(session)
-  const { liveCc5ResumeId, isAnyBoundResume } = resolveBoundResumeIds(session, deps)
-  const usableCursorId = resolveCursorResumeCandidate(session, spawnCwd, isAnyBoundResume, deps)
+  const { liveCc5ResumeId } = resolveBoundResumeIds(session, deps)
   let providerResumeId =
     liveCc5ResumeId ??
-    usableCursorId ??
     deps.resumeIdFor(session.sessionKey, session.providerTag, spawnCwd)
   if (
     providerResumeId &&
@@ -303,6 +276,32 @@ async function loadLocalEngineContextMessages(
   )
 }
 
+function textFromTurnUserInput(input: TurnUserInput): string {
+  if (typeof input === 'string') return input
+  return input
+    .filter((block) => block.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text as string)
+    .join('\n')
+}
+
+function maybeAttachHistoricalRemoteImages(args: {
+  session: AgentSession
+  opts: SubmitOpts | undefined
+  historyMessages: readonly unknown[] | null | undefined
+  currentUserInput: TurnUserInput
+  payload: TurnUserInput
+}): TurnUserInput {
+  if (!args.historyMessages || args.historyMessages.length === 0) return args.payload
+  return attachHistoricalRemoteImagesToPayload({
+    payload: args.payload,
+    historyMessages: args.historyMessages,
+    currentUserText: textFromTurnUserInput(args.currentUserInput),
+    executionBackend: args.session.runner.executionBackend,
+    supportsVision: args.opts?.modelAuthority?.executionDescriptor.supportsVision,
+    runnerMultimodalInput: args.session.runner.capabilities.multimodalInput,
+  })
+}
+
 async function applyNativeHandoffIfNeeded(args: {
   session: AgentSession
   userTextOrBlocks: TurnUserInput
@@ -324,11 +323,17 @@ async function applyNativeHandoffIfNeeded(args: {
     historyForMedia,
     nativeHandoff.summaryText ?? '',
   )
-  const payload = buildNativeModelHandoffPayload(
-    nativeHandoff.summaryText!,
-    userTextOrBlocks,
-    mediaPathHints,
-  )
+  const payload = maybeAttachHistoricalRemoteImages({
+    session,
+    opts,
+    historyMessages: historyForMedia,
+    currentUserInput: userTextOrBlocks,
+    payload: buildNativeModelHandoffPayload(
+      nativeHandoff.summaryText!,
+      userTextOrBlocks,
+      mediaPathHints,
+    ),
+  })
   nativeHandoff.summaryInjected = true
   session._historicalContextInjected = true
   session._historicalContextInjectedKey = `native-switch:${nativeHandoff.id}`
@@ -402,7 +407,13 @@ async function tryInjectFallbackHistoricalContext(args: {
     }
     session._contextRebuildNotice = undefined
     session._forceHistoricalContextOnFirstTurn = false
-    return historicalPrompt
+    return maybeAttachHistoricalRemoteImages({
+      session,
+      opts,
+      historyMessages,
+      currentUserInput: userTextOrBlocks,
+      payload: historicalPrompt,
+    })
   } catch (err) {
     log.warn('historical context injection failed', { sessionKey: session.sessionKey }, err)
     return null
@@ -498,9 +509,15 @@ export async function prepareSubmitRunnerPayload(args: {
     !nativeHandoff && allowContextInjection ? peekPendingCheckpoint(session.sessionKey) : null
   if (pendingCheckpoint) {
     beginCheckpointTurnOutcome(session)
-    runnerPayload = applyPendingCheckpointToSession(
-      session, pendingCheckpoint, buildRollingCheckpointPayload, userTextOrBlocks,
-    )
+    runnerPayload = maybeAttachHistoricalRemoteImages({
+      session,
+      opts,
+      historyMessages: effectiveMasterHistoricalMessages,
+      currentUserInput: userTextOrBlocks,
+      payload: applyPendingCheckpointToSession(
+        session, pendingCheckpoint, buildRollingCheckpointPayload, userTextOrBlocks,
+      ),
+    })
   }
   if (
     !nativeHandoff &&

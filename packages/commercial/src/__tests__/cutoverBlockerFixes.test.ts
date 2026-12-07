@@ -840,8 +840,15 @@ test("B04: existing browser WS sending new inbound.message while cutover-fence=t
       "fenced inbound.message must NOT be forwarded to container",
     );
     assert.ok(
+      receivedFrames.some(
+        (f) => f.type === "error" && f.code === CUTOVER_FENCING_ERROR_CODE && f.retryable === true,
+      ),
+      `browser WS receives retryable cutover-fencing error before 4509 close; got=${JSON.stringify(receivedFrames)}`,
+    );
+    assert.equal(
       receivedFrames.some((f) => f.type === "error" && f.code === "SESSION_PERSIST_UNAVAILABLE"),
-      `browser WS receives retryable transient error before 4509 close; got=${JSON.stringify(receivedFrames)}`,
+      false,
+      `cutover-fencing rejection must NOT send SESSION_PERSIST_UNAVAILABLE; got=${JSON.stringify(receivedFrames)}`,
     );
   } finally {
     defaultCutoverInFlightTracker.reset();

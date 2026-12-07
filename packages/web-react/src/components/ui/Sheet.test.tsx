@@ -63,4 +63,90 @@ test("left / bottom 抽屉具备安全区与 CSS keyframes 滑入滑出类（OCV
   const bottomDialog = screen.getByRole("dialog", { name: "底抽屉" });
   expect(bottomDialog.className).toContain("data-[state=open]:oc-sheet-in-bottom");
   expect(bottomDialog.className).toContain("data-[state=closed]:oc-sheet-out-bottom");
+  expect(bottomDialog.className).toContain("pb-[env(safe-area-inset-bottom)]");
+  expect(bottomDialog.className).toContain("[--oc-sheet-safe-b:0px]");
+});
+
+test("B-P1-1: 底部 Sheet 抓握条支持真实触摸下滑跟手位移、超过阈值关闭、不足阈值回弹", () => {
+  const onOpenChange = vi.fn();
+  render(
+    <Sheet open onOpenChange={onOpenChange} side="bottom" srTitle="工作台抽屉">
+      <p>正文内容</p>
+    </Sheet>,
+  );
+  const dialog = screen.getByRole("dialog", { name: "工作台抽屉" });
+  const handle = screen.getByTestId("sheet-drag-handle");
+
+  const touch = (identifier: number, clientX: number, clientY: number) => ({
+    touches: [{ identifier, clientX, clientY }],
+    changedTouches: [{ identifier, clientX, clientY }],
+  });
+
+  // 1. 小幅慢速下滑（40px < 88px 阈值）：跟手位移，松手回弹不关闭
+  let now = 1_000;
+  const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+  try {
+    fireEvent.touchStart(handle, touch(1, 180, 100));
+    now = 1_400;
+    fireEvent.touchMove(handle, touch(1, 180, 140));
+    expect(dialog).toHaveAttribute("data-dragging", "true");
+    expect(dialog.style.transform).toBe("translate3d(0, 40px, 0)");
+    fireEvent.touchEnd(handle, { changedTouches: [{ identifier: 1, clientX: 180, clientY: 140 }] });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(dialog.style.transform).toBe("translate3d(0, 0px, 0)");
+
+    // 2. 下滑超过距离阈值（120px >= 88px）：关闭抽屉
+    now = 2_000;
+    fireEvent.touchStart(handle, touch(2, 180, 100));
+    now = 2_500;
+    fireEvent.touchMove(handle, touch(2, 180, 220));
+    expect(dialog.style.transform).toBe("translate3d(0, 120px, 0)");
+    fireEvent.touchEnd(handle, { changedTouches: [{ identifier: 2, clientX: 180, clientY: 220 }] });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  } finally {
+    nowSpy.mockRestore();
+  }
+});
+
+test("B-P1-1: 正文已向下滚动（scrollTop > 0）时不抢占下滑手势；回到顶部后允许下滑关闭；hideHandle/swipeToDismiss 可禁用", () => {
+  const onOpenChange = vi.fn();
+  const { rerender } = render(
+    <Sheet open onOpenChange={onOpenChange} side="bottom" srTitle="滚动抽屉">
+      <div data-testid="sheet-scroll-body" style={{ overflowY: "auto", height: 200 }}>
+        <p>长正文</p>
+      </div>
+    </Sheet>,
+  );
+  const body = screen.getByTestId("sheet-scroll-body");
+  Object.defineProperty(body, "scrollTop", { value: 60, configurable: true, writable: true });
+
+  const touch = (identifier: number, clientX: number, clientY: number) => ({
+    touches: [{ identifier, clientX, clientY }],
+    changedTouches: [{ identifier, clientX, clientY }],
+  });
+
+  // 内部已滚动：向下滑不触发抽屉关闭
+  fireEvent.touchStart(body, touch(3, 100, 100));
+  fireEvent.touchMove(body, touch(3, 100, 240));
+  fireEvent.touchEnd(body, { changedTouches: [{ identifier: 3, clientX: 100, clientY: 240 }] });
+  expect(onOpenChange).not.toHaveBeenCalled();
+
+  // 滚回顶部（scrollTop = 0）：向下滑超过阈值触发关闭
+  Object.defineProperty(body, "scrollTop", { value: 0, configurable: true, writable: true });
+  fireEvent.touchStart(body, touch(4, 100, 100));
+  fireEvent.touchMove(body, touch(4, 100, 112));
+  fireEvent.touchMove(body, touch(4, 100, 240));
+  fireEvent.touchEnd(body, { changedTouches: [{ identifier: 4, clientX: 100, clientY: 240 }] });
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+
+  // 全屏态禁用下滑手势并隐藏抓握条
+  onOpenChange.mockClear();
+  rerender(
+    <Sheet open onOpenChange={onOpenChange} side="bottom" srTitle="滚动抽屉" swipeToDismiss={false} hideHandle>
+      <div data-testid="sheet-scroll-body">
+        <p>长正文</p>
+      </div>
+    </Sheet>,
+  );
+  expect(screen.queryByTestId("sheet-drag-handle")).not.toBeInTheDocument();
 });

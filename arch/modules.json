@@ -74,6 +74,7 @@
   "gateway-core": {
    "layer": "L1",
    "match": [
+    "packages/gateway/src/contracts/**",
     "packages/gateway/src/logger.ts",
     "packages/gateway/src/metrics.ts",
     "packages/gateway/src/eventBus.ts",
@@ -92,6 +93,7 @@
     "core-types": {
      "rank": 0,
      "match": [
+      "packages/gateway/src/contracts/**",
       "packages/gateway/src/gatewayTypes.ts",
       "packages/gateway/src/sessionTypes.ts"
      ],
@@ -218,8 +220,7 @@
     "packages/commercial/src/minimax/**",
     "packages/commercial/src/grok/**",
     "packages/commercial/src/cursor/**",
-    "packages/commercial/src/codex-auth/**",
-    "packages/commercial/src/chatgptProxy/**"
+    "packages/commercial/src/codex-auth/**"
    ],
    "scope": [
     "master",
@@ -560,7 +561,8 @@
   "connectors": {
    "layer": "L3",
    "match": [
-    "packages/commercial/src/connectors/**"
+    "packages/commercial/src/connectors/**",
+    "packages/commercial/src/mcp/**"
    ],
    "scope": [
     "master"
@@ -949,7 +951,8 @@
     "packages/commercial/src/system-assistant/browserHttp.ts",
     "packages/commercial/src/system-assistant/internalHttp.ts",
     "packages/commercial/src/system-assistant/assemble.ts",
-    "packages/commercial/src/tavily/webSearchProxy.ts"
+    "packages/commercial/src/tavily/webSearchProxy.ts",
+    "packages/commercial/src/mcp/http.ts"
    ],
    "scope": [
     "master"
@@ -969,7 +972,8 @@
       "packages/commercial/src/media-studio/**",
       "packages/commercial/src/sites/**",
       "packages/commercial/src/system-assistant/**",
-      "packages/commercial/src/tavily/**"
+      "packages/commercial/src/tavily/**",
+      "packages/commercial/src/mcp/**"
      ],
      "note": "Self-contained domain HTTP adapters; must not couple upward into http/router or sibling route groups"
     },
@@ -1069,6 +1073,9 @@
     "packages/gateway/src/router.ts",
     "packages/gateway/src/gatewayHttp.ts",
     "packages/gateway/src/wsConnection.ts",
+    "packages/gateway/src/wsFrameDelivery.ts",
+    "packages/gateway/src/wsAutoResume.ts",
+    "packages/gateway/src/wsHandshake.ts",
     "packages/gateway/src/*Handlers.ts",
     "packages/gateway/src/http*.ts",
     "packages/gateway/src/openaiCompat.ts",
@@ -1188,6 +1195,7 @@
     "packages/web-react/src/main.tsx",
     "packages/web-react/src/registerSW.ts",
     "packages/web-react/src/components/AppDialogs.tsx",
+    "packages/web-react/src/components/AppViewportRouter.tsx",
     "packages/web-react/src/admin/main.tsx",
     "packages/web-react/src/admin/AdminApp.tsx",
     "packages/web-react/src/admin/AdminShell.tsx"
@@ -1210,6 +1218,7 @@
     "packages/web-react/src/components/SessionTimelineBoundary.tsx",
     "packages/web-react/src/components/ChatHeader.tsx",
     "packages/web-react/src/components/Composer*.tsx",
+    "packages/web-react/src/components/composer/**",
     "packages/web-react/src/components/ModelSelector*.tsx",
     "packages/web-react/src/components/lazyModelSelectorPanel.tsx",
     "packages/web-react/src/components/LongContextCostWarning.tsx",
@@ -1225,10 +1234,12 @@
     "packages/web-react/src/components/GoalDialog.tsx",
     "packages/web-react/src/components/ShareDialog.tsx",
     "packages/web-react/src/components/InboxDialog.tsx",
+    "packages/web-react/src/components/inbox/**",
     "packages/web-react/src/components/AgentAvatar.tsx",
     "packages/web-react/src/components/AgentPicker.tsx",
     "packages/web-react/src/components/LazyAgentPicker.tsx",
     "packages/web-react/src/components/github/**",
+    "packages/web-react/src/components/library/**",
     "packages/web-react/src/components/research/**"
    ],
    "scope": [
@@ -1270,7 +1281,6 @@
     "packages/web-react/src/components/chat/workbench.ts",
     "packages/web-react/src/components/chat/workPane.ts",
     "packages/web-react/src/components/chat/workTurns.ts",
-    "packages/web-react/src/components/chat/inspectorState.ts",
     "packages/web-react/src/components/chat/paneParts.tsx",
     "packages/web-react/src/components/chat/BrowserView.tsx",
     "packages/web-react/src/components/chat/LiveBrowserCanvas.tsx",
@@ -1297,6 +1307,8 @@
     "packages/web-react/src/components/taskboard/**",
     "packages/web-react/src/components/chat/Swarm*.tsx",
     "packages/web-react/src/components/chat/swarm*.ts",
+    "packages/web-react/src/components/chat/Roundtable*.tsx",
+    "packages/web-react/src/components/chat/roundtable*.ts",
     "packages/web-react/src/components/chat/PinnedSwarmDock.tsx",
     "packages/web-react/src/components/chat/TeamPanel.tsx",
     "packages/web-react/src/components/chat/AgentGroupCard.tsx",
@@ -1328,7 +1340,8 @@
     "packages/web-react/src/components/settings/**",
     "packages/web-react/src/components/SettingsCenter.tsx",
     "packages/web-react/src/components/payment/**",
-    "packages/web-react/src/components/ChatGptProxyDialog.tsx",
+    "packages/web-react/src/components/ChangelogDialog.tsx",
+    "packages/web-react/src/components/ChangelogLightbox.tsx",
     "packages/web-react/src/components/AuthGate.tsx",
     "packages/web-react/src/components/AgentGate.tsx",
     "packages/web-react/src/components/AccountSwitchNotice.tsx",
@@ -1348,10 +1361,10 @@
    "layer": "F4",
    "boundaryBaseline": "subdomain",
    "match": [
+    "packages/web-react/src/components/computer/**",
     "packages/web-react/src/components/manage/**",
-    "packages/web-react/src/components/ManageCenter.tsx",
     "packages/web-react/src/components/marketplace/**",
-    "packages/web-react/src/components/MarketplaceCenter.tsx",
+    "packages/web-react/src/components/publish/**",
     "packages/web-react/src/components/org/**",
     "packages/web-react/src/components/OrgCenter.tsx",
     "packages/web-react/src/components/tutorials/**",
@@ -1443,6 +1456,7 @@
     "packages/web-react/src/lib/utils.ts",
     "packages/web-react/src/lib/ui/**",
     "packages/web-react/src/components/BrandMark.tsx",
+    "packages/web-react/src/components/WechatFollowCard.tsx",
     "packages/web-react/src/components/ChunkErrorBoundary.tsx",
     "packages/web-react/src/components/DialogFallback.tsx",
     "packages/web-react/src/components/ThemeToggle.tsx",
@@ -1456,15 +1470,6 @@
     "browser"
    ],
    "note": "F0 zero-business-coupling UI design system primitives, cn() utilities & pure visual helpers"
-  },
-  "web-legacy": {
-   "layer": "F1",
-   "match": [
-    "packages/web/src/**"
-   ],
-   "scope": [
-    "browser"
-   ]
   },
   "platform-http": {
    "layer": "L1",

@@ -83,7 +83,7 @@ describe('renderCursorFamilies:压缩后展开必须与输入集合逐个相等'
 
 describe('renderDelegateModelSection', () => {
   const models = [
-    ...mk(['deepseek-v4-flash', 'glm-5.3-zai', 'kimi-k3'], 'ccb'),
+    ...mk(['deepseek-v4-flash', 'MiniMax-M4', 'glm-5.3-zai', 'kimi-k3'], 'ccb'),
     ...mk(['gpt-6-astra', 'gpt-5.6-sol'], 'codex'),
     ...mk(['deepseek-v4-pro'], 'ccb', false), // 不可用:不得出现
     ...mk(['grok-build'], 'grok'),
@@ -95,18 +95,19 @@ describe('renderDelegateModelSection', () => {
     assert.ok(s.startsWith(DELEGATE_MODEL_SECTION_HEADING))
     assert.doesNotMatch(s, /rev-42|已在线核验|仅本地缓存/)
     assert.match(s, /服务端仍会重新校验/)
-    assert.match(s, /Grok \/ Gemini \/ GPT \/ DeepSeek/)
+    assert.match(s, /Gemini \/ GPT \/ MiniMax \/ DeepSeek/)
     assert.match(s, /DELEGATE_MODEL_FAMILY_NOT_ALLOWED/)
-    assert.match(s, /^- CCB: `deepseek-v4-flash`$/m)
+    assert.match(s, /^- CCB: `MiniMax-M4`, `deepseek-v4-flash`$/m)
     assert.match(s, /^- Codex: `gpt-5\.6-sol`, `gpt-6-astra`$/m)
-    assert.match(s, /^- Grok: `grok-build`$/m)
     assert.match(s, /^- Antigravity: `antigravity-gemini-4-neon`$/m)
-    assert.match(s, /^- Cursor: `cursor-gemini-3\.8-flash-\{low,medium,high\}`, `cursor-grok-4\.6-\{low,medium,high,xhigh\}\[-fast\]`$/m)
+    assert.match(s, /^- Cursor: `cursor-gemini-3\.8-flash-\{low,medium,high\}`$/m)
     for (const forbidden of [
       'deepseek-v4-pro',
+      'grok-build',
       'glm-5.3-zai',
       'kimi-k3',
       'antigravity-claude-sonnet-5.5',
+      'cursor-grok-4.6',
       'cursor-fable-5.1',
       'cursor-opus-5',
       'cursor-sonnet-5',
@@ -220,17 +221,18 @@ function assertStaticContract(content: string): void {
 describe('commercial delegation catalog matches billed execution', () => {
   const models = [
     { modelId: 'deepseek-v4-flash', engine: 'ccb' as const, available: true },
+    { modelId: 'MiniMax-M4', engine: 'ccb' as const, available: true },
     { modelId: 'grok-build', engine: 'grok' as const, available: true },
     { modelId: 'gpt-6-astra', engine: 'codex' as const, available: true },
     { modelId: 'antigravity-gemini-4-neon', engine: 'antigravity' as const, available: true },
-    { modelId: 'cursor-grok-4.6-high', engine: 'cursor' as const, available: true },
+    { modelId: 'cursor-gemini-3.8-flash-high', engine: 'cursor' as const, available: true },
     { modelId: 'zcode-glm-5.3', engine: 'zcode' as const, available: true },
     { modelId: 'glm-5.3-flash-go', engine: 'ccb' as const, available: true },
     { modelId: 'antigravity-claude-sonnet-5.5', engine: 'antigravity' as const, available: true },
     { modelId: 'antigravity-gpt-oss-120b', engine: 'antigravity' as const, available: true },
   ]
   const input = { models, projectionRevision: 'contract', verifiedAt: 1 }
-  it('every advertised commercial slug passes billed_delegate local preflight (including Antigravity Gemini)', () => {
+  it('every advertised commercial slug passes billed_delegate local preflight (including Antigravity Gemini & MiniMax-M4)', () => {
     const text = renderDelegateModelSection(input, {})
     const catalog = parseCatalogResponse({ projection_revision: 'contract', security_epoch: '1',
       models: models.map(m => ({ model_id: m.modelId, display_name: m.modelId,
@@ -239,22 +241,23 @@ describe('commercial delegation catalog matches billed execution', () => {
     const advertised = [...text.matchAll(/^- [^:]+: (.+)$/gm)]
       .flatMap(line => [...line[1].matchAll(/`([^`]+)`/g)].map(match => match[1]))
     assert.deepEqual(advertised, [
+      'MiniMax-M4',
       'deepseek-v4-flash',
       'gpt-6-astra',
-      'grok-build',
       'antigravity-gemini-4-neon',
     ])
     for (const model of advertised) {
       assert.doesNotThrow(() => decideLocalExecution({ view: catalog, agent: { id: 'member' },
         model, kind: 'billed_delegate', env: {} }))
     }
-    assert.ok(!text.includes('cursor-grok-4.6-high'))
+    assert.ok(!text.includes('cursor-gemini-3.8-flash-high'))
     assert.throws(
       () => decideLocalExecution({ view: catalog, agent: { id: 'member' },
-        model: 'cursor-grok-4.6-high', kind: 'billed_delegate', env: {} }),
+        model: 'cursor-gemini-3.8-flash-high', kind: 'billed_delegate', env: {} }),
       (err: unknown) => (err as { code?: string })?.code === 'DELEGATE_CODEX_UNSUPPORTED',
     )
     for (const forbidden of [
+      'grok-build',
       'zcode-glm-5.3',
       'glm-5.3-flash-go',
       'antigravity-claude-sonnet-5.5',
@@ -270,24 +273,25 @@ describe('commercial delegation catalog matches billed execution', () => {
     assert.match(text, /DELEGATE_MODEL_FAMILY_NOT_ALLOWED/)
     assert.match(text, /DELEGATE_CODEX_UNSUPPORTED/)
   })
-  it('selfhost exemption retains 4-family engines (including cursor-grok) while excluding non-4-family models', () => {
+  it('selfhost exemption retains 4-family engines (including MiniMax-M4 & cursor-gemini) while excluding retired Grok and non-4-family models', () => {
     const text = renderDelegateModelSection(input, { OC_SELFHOST_ENGINE_LOCAL_TURNS: '1' })
     for (const allowed of [
+      'MiniMax-M4',
       'deepseek-v4-flash',
-      'grok-build',
       'gpt-6-astra',
       'antigravity-gemini-4-neon',
-      'cursor-grok-4.6-high',
+      'cursor-gemini-3.8-flash-high',
     ]) {
       assert.ok(text.includes(allowed), allowed)
     }
     for (const forbidden of [
+      'grok-build',
       'zcode-glm-5.3',
       'glm-5.3-flash-go',
       'antigravity-claude-sonnet-5.5',
       'antigravity-gpt-oss-120b',
     ]) {
-      assert.ok(!text.includes(forbidden), `selfhost must still hide non-4-family: ${forbidden}`)
+      assert.ok(!text.includes(forbidden), `selfhost must still hide non-4-family / retired Grok: ${forbidden}`)
     }
   })
 })

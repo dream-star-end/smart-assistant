@@ -70,6 +70,7 @@ test('launch HOME profile gives a login shell the selfhost host wrapper', async 
       assert.equal(projection.hostPathDir, path.join(projection.launchHome, '.oc-host-bin'))
       assert.deepEqual(readdirSync(projection.hostPathDir), ['host'])
       assert.equal(statSync(path.join(projection.launchHome, '.profile')).mode & 0o777, 0o600)
+      assert.equal(statSync(path.join(projection.launchHome, '.bashrc')).mode & 0o777, 0o600)
       // oc_bash runs /bin/bash -lc with the MCP process env. The launch HOME
       // profile must survive Debian /etc/profile resetting PATH on login.
       const shell = spawnSync('/bin/bash', ['-lc', 'command -v host; command -v sh'], {
@@ -80,10 +81,55 @@ test('launch HOME profile gives a login shell the selfhost host wrapper', async 
       const [hostPath, shPath] = shell.stdout.trim().split('\n')
       assert.equal(realpathSync(hostPath), realpathSync(hostBin))
       assert.ok(!shPath.startsWith(hostDir), `user shim shadowed sh: ${shPath}`)
+
+      // OCV5-974: Non-login bash -c (via BASH_ENV) and sh -c (via projected PATH) must also resolve host.
+      const nonLoginBash = spawnSync('/bin/bash', ['-c', 'command -v host; command -v sh'], {
+        encoding: 'utf8',
+        env: {
+          HOME: projection.launchHome,
+          PATH: '/usr/local/bin:/usr/bin:/bin',
+          BASH_ENV: path.join(projection.launchHome, '.profile'),
+        },
+      })
+      assert.equal(nonLoginBash.status, 0, nonLoginBash.stderr)
+      const [nlHostPath, nlShPath] = nonLoginBash.stdout.trim().split('\n')
+      assert.equal(realpathSync(nlHostPath), realpathSync(hostBin))
+      assert.ok(!nlShPath.startsWith(hostDir), `non-login bash sh shadowed: ${nlShPath}`)
+
+      const nonLoginSh = spawnSync('/bin/sh', ['-c', 'command -v host'], {
+        encoding: 'utf8',
+        env: { HOME: projection.launchHome, PATH: `${projection.hostPathDir}:/usr/local/bin:/usr/bin:/bin` },
+      })
+      assert.equal(nonLoginSh.status, 0, nonLoginSh.stderr)
+      assert.equal(realpathSync(nonLoginSh.stdout.trim()), realpathSync(hostBin))
     } finally {
       cleanupAntigravityLaunch(projection)
     }
     assert.equal(existsSync(projection.launchHome), false, 'cleanup removes the launch HOME and its host link')
+  })
+})
+
+test('MCP config exports BASH_ENV only when hostBin is projected on a writable turn (OCV5-974)', async () => {
+  await withHome(async (root) => {
+    const hostBin = await fakeBin(path.join(root, '.local', 'bin'), 'host')
+    const writable = projectAntigravityPlatform({ ...input(hostBin), gatewayToken: 'tok-974' })
+    const commercial = projectAntigravityPlatform({ ...input(null), gatewayToken: 'tok-974' })
+    const readOnly = projectAntigravityPlatform({ ...input(hostBin), gatewayToken: 'tok-974', readOnly: true })
+    try {
+      const readEnv = (launchHome: string) => {
+        const cfg = JSON.parse(readFileSync(path.join(launchHome, '.gemini', 'config', 'mcp_config.json'), 'utf8')) as {
+          mcpServers: Record<string, { env: Record<string, string> }>
+        }
+        return Object.values(cfg.mcpServers)[0]!.env
+      }
+      assert.equal(readEnv(writable.launchHome).BASH_ENV, path.join(writable.launchHome, '.profile'))
+      assert.equal('BASH_ENV' in readEnv(commercial.launchHome), false)
+      assert.equal('BASH_ENV' in readEnv(readOnly.launchHome), false)
+    } finally {
+      cleanupAntigravityLaunch(writable)
+      cleanupAntigravityLaunch(commercial)
+      cleanupAntigravityLaunch(readOnly)
+    }
   })
 })
 
@@ -93,6 +139,7 @@ test('launch HOME stays unchanged without a host wrapper (commercial)', async ()
     try {
       assert.equal(projection.hostPathDir, null)
       assert.equal(existsSync(path.join(projection.launchHome, '.profile')), false)
+      assert.equal(existsSync(path.join(projection.launchHome, '.bashrc')), false)
       assert.equal(existsSync(path.join(projection.launchHome, '.oc-host-bin')), false)
     } finally {
       cleanupAntigravityLaunch(projection)

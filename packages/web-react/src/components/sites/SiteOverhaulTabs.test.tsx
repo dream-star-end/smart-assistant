@@ -2,17 +2,20 @@ import "@testing-library/jest-dom/vitest";
 import { CONTAINER_PREVIEW_DESKTOP_VIEWPORT } from "@openclaude/protocol/containerPreview";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { SiteCronJobItem, SiteItem } from "../../lib/sitesApi";
-import type { AuthSession } from "../../lib/types";
-import { ToastProvider } from "../ui";
-import { buildQueryResultCsv, SiteDatabaseTab } from "./SiteDatabaseTab";
-import { SiteDetailView } from "./SiteDetailView";
-import { buildSiteLiveEditPrompt } from "./siteLiveEditPrompt";
 import {
   captureLandingSiteReferralFromUrl,
   consumeSafeSsoReturnTo,
   flushAuthedSiteReferral,
 } from "../../lib/siteReferralAndSsoReturn";
+import type { SiteCronJobItem, SiteItem } from "../../lib/sitesApi";
+import type { AuthSession } from "../../lib/types";
+import { ToastProvider } from "../ui";
+import { SiteAdvancedTab } from "./SiteAdvancedTab";
+import { SiteCronTab, humanizeCronExpr } from "./SiteCronTab";
+import { SiteDatabaseTab, buildQueryResultCsv } from "./SiteDatabaseTab";
+import { SiteDetailView } from "./SiteDetailView";
+import { SiteSettingsTab } from "./SiteSettingsTab";
+import { buildSiteLiveEditPrompt } from "./siteLiveEditPrompt";
 
 const AUTH: AuthSession = {
   snapshot: () => ({
@@ -161,9 +164,14 @@ describe("SiteOverhaulTabs", () => {
       </ToastProvider>,
     );
 
-    expect(await screen.findByText(/尚未生成 site\.db 文件/)).toBeInTheDocument();
-    const backupBtn = screen.getByRole("button", { name: /一键备份下载/ });
+    expect(await screen.findByText("还没有保存任何数据")).toBeInTheDocument();
+    const backupBtn = screen.getByRole("button", { name: /下载备份/ });
     expect(backupBtn).toBeDisabled();
+
+    // SQL console is collapsed by default
+    const sqlToggle = screen.getByRole("button", { name: /高级 SQL 查询/ });
+    expect(sqlToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("只读 SQL 查询语句")).not.toBeInTheDocument();
 
     // Flip to active database file and refresh
     hasDb = true;
@@ -190,7 +198,9 @@ describe("SiteOverhaulTabs", () => {
     expect(createObjectUrlMock).toHaveBeenCalled();
     expect(clickSpy).toHaveBeenCalled();
 
-    // Execute read-only SQL via Ctrl+Enter
+    // Expand SQL console and execute read-only SQL via Ctrl+Enter
+    fireEvent.click(sqlToggle);
+    expect(sqlToggle).toHaveAttribute("aria-expanded", "true");
     const sqlBox = screen.getByLabelText("只读 SQL 查询语句");
     fireEvent.change(sqlBox, {
       target: { value: "SELECT id, note FROM users LIMIT 2;" },
@@ -203,7 +213,7 @@ describe("SiteOverhaulTabs", () => {
     expect(screen.getByText('hello, "world"')).toBeInTheDocument();
 
     // CSV export
-    fireEvent.click(screen.getByRole("button", { name: /导出 CSV/ }));
+    fireEvent.click(screen.getByRole("button", { name: "导出 CSV" }));
     expect(createObjectUrlMock).toHaveBeenCalledTimes(2);
     const csvContent = buildQueryResultCsv({
       columns: ["id", "note"],
@@ -384,10 +394,11 @@ describe("SiteOverhaulTabs", () => {
       </ToastProvider>,
     );
 
-    // 1. Settings tab: sourceDir + allowIndexing toggle + SSO/AI/Event drawer
-    expect(await screen.findByText("/workspace/projects/demo-app")).toBeInTheDocument();
-    const seoSwitch = screen.getByRole("switch", {
-      name: "搜索引擎收录（robots.txt）开关",
+    // 1. Default tab is 概览; switch to 设置 tab for allowIndexing toggle
+    expect(screen.getByRole("tab", { name: "概览" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "设置" }));
+    const seoSwitch = await screen.findByRole("switch", {
+      name: "允许搜索引擎收录开关",
     });
     expect(seoSwitch).toHaveAttribute("aria-checked", "true");
     await waitFor(() => expect(seoSwitch).toBeEnabled());
@@ -402,7 +413,38 @@ describe("SiteOverhaulTabs", () => {
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /接入代码片段/ }));
+    // 2. Analytics tab: core metrics & top rankings visible; advanced section collapsed by default
+    fireEvent.click(screen.getByRole("tab", { name: "访问数据" }));
+    expect(await screen.findByText("128")).toBeInTheDocument();
+    expect(screen.getByText("/pricing")).toBeInTheDocument();
+    expect(screen.getByText("https://news.ycombinator.com")).toBeInTheDocument();
+
+    const advancedToggle = screen.getByRole("button", { name: /更多数据与引流分析/ });
+    expect(advancedToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("try_ai_demo")).not.toBeInTheDocument();
+
+    fireEvent.click(advancedToggle);
+    expect(advancedToggle).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByText("42")).toBeInTheDocument();
+    expect(screen.getByText("try_ai_demo")).toBeInTheDocument();
+    expect(screen.getAllByText("hero_cta").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("18")).toBeInTheDocument();
+
+    // 3. Settings -> 开发者与运维工具抽屉 -> 开发与接入: sourceDir, SPA switch, and SSO/AI/Event drawer
+    fireEvent.click(screen.getByRole("tab", { name: "设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "打开工具" }));
+    const devDrawer = await screen.findByRole("dialog");
+    expect(within(devDrawer).getByRole("radio", { name: "数据与 SQL" })).toBeInTheDocument();
+    expect(within(devDrawer).getByRole("radio", { name: "密钥与变量" })).toBeInTheDocument();
+    expect(within(devDrawer).getByRole("radio", { name: "定时任务" })).toBeInTheDocument();
+    expect(within(devDrawer).getByRole("radio", { name: "运行日志" })).toBeInTheDocument();
+    expect(within(devDrawer).getByRole("radio", { name: "开发与接入" })).toBeInTheDocument();
+
+    fireEvent.click(within(devDrawer).getByRole("radio", { name: "开发与接入" }));
+    expect(await within(devDrawer).findByText("/workspace/projects/demo-app")).toBeInTheDocument();
+    expect(within(devDrawer).getByRole("switch", { name: "SPA 单页应用路由开关" })).toBeInTheDocument();
+
+    fireEvent.click(within(devDrawer).getByRole("button", { name: /接入代码片段/ }));
     expect(await screen.findByText("平台能力一键接入指南")).toBeInTheDocument();
     expect(screen.getByText(/\/api\/sites\/oauth\/authorize/)).toBeInTheDocument();
     expect(screen.getByText(/crypto\.randomUUID\(\)/)).toBeInTheDocument();
@@ -421,55 +463,188 @@ describe("SiteOverhaulTabs", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "关闭接入代码抽屉" }));
 
-    // 2. Analytics tab: UV vs Bot, API errors, Top Paths/Referers, Events, Attribution funnel
-    fireEvent.click(screen.getByRole("tab", { name: "分析" }));
-    expect(await screen.findByText("128")).toBeInTheDocument();
-    expect(screen.getByText("42")).toBeInTheDocument();
-    expect(screen.getByText("/pricing")).toBeInTheDocument();
-    expect(screen.getByText("https://news.ycombinator.com")).toBeInTheDocument();
-    expect(screen.getByText("try_ai_demo")).toBeInTheDocument();
-    expect(screen.getAllByText("hero_cta").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText("18")).toBeInTheDocument();
+    // 4. Developer drawer -> 运行日志: Chinese stream labels, search & error-only filter
+    fireEvent.click(within(devDrawer).getByRole("radio", { name: "运行日志" }));
+    expect(await within(devDrawer).findByText("Health check passed")).toBeInTheDocument();
+    expect(within(devDrawer).getByText("Database lock timeout")).toBeInTheDocument();
+    expect(within(devDrawer).getByText("请求")).toBeInTheDocument();
+    expect(within(devDrawer).getByText("异常")).toBeInTheDocument();
 
-    // 3. Runtime Logs tab: search & error-only filter
-    fireEvent.click(screen.getByRole("tab", { name: "运行日志" }));
-    expect(await screen.findByText("Health check passed")).toBeInTheDocument();
-    expect(screen.getByText("Database lock timeout")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("radio", { name: "仅看错误" }));
+    fireEvent.click(within(devDrawer).getByRole("radio", { name: "仅看错误" }));
     await waitFor(() => {
-      expect(screen.queryByText("Health check passed")).not.toBeInTheDocument();
+      expect(within(devDrawer).queryByText("Health check passed")).not.toBeInTheDocument();
     });
-    expect(screen.getByText("Database lock timeout")).toBeInTheDocument();
+    expect(within(devDrawer).getByText("Database lock timeout")).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText("搜索运行日志"), {
+    fireEvent.change(within(devDrawer).getByLabelText("搜索运行日志"), {
       target: { value: "non-existent-keyword" },
     });
-    expect(screen.queryByText("Database lock timeout")).not.toBeInTheDocument();
+    expect(within(devDrawer).queryByText("Database lock timeout")).not.toBeInTheDocument();
 
-    // 4. Cron tab: create, Run Now, and delete
-    fireEvent.click(screen.getByRole("tab", { name: "定时任务" }));
-    expect(await screen.findByText("同步热门文章")).toBeInTheDocument();
+    // 5. Developer drawer -> 定时任务: friendly schedule label, Run Now, create, and confirm delete
+    fireEvent.click(within(devDrawer).getByRole("radio", { name: "定时任务" }));
+    expect(await within(devDrawer).findByText("同步热门文章")).toBeInTheDocument();
+    expect(within(devDrawer).getByText("每 15 分钟")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "立即试跑" }));
-    expect(await screen.findByText('{"refreshed":true}')).toBeInTheDocument();
+    fireEvent.click(within(devDrawer).getByRole("button", { name: "立即试跑" }));
+    expect(await within(devDrawer).findByText('{"refreshed":true}')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /新增定时任务/ }));
-    fireEvent.change(screen.getByLabelText("任务名称"), {
+    fireEvent.click(within(devDrawer).getByRole("button", { name: /新增定时任务/ }));
+    fireEvent.change(within(devDrawer).getByLabelText("任务名称"), {
       target: { value: "清理过期草稿" },
     });
-    fireEvent.change(screen.getByLabelText("触发路径"), {
+    fireEvent.change(within(devDrawer).getByLabelText("触发路径"), {
       target: { value: "/api/__cron/cleanup" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "保存任务" }));
-    expect(await screen.findByText("清理过期草稿")).toBeInTheDocument();
+    fireEvent.click(within(devDrawer).getByRole("button", { name: "保存任务" }));
+    expect(await within(devDrawer).findByText("清理过期草稿")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "删除定时任务 清理过期草稿" }));
-    const confirmModal = await screen.findByRole("dialog");
+    fireEvent.click(within(devDrawer).getByRole("button", { name: "删除定时任务 清理过期草稿" }));
+    const dialogs = await screen.findAllByRole("dialog");
+    const confirmModal = dialogs[dialogs.length - 1]!;
     fireEvent.click(within(confirmModal).getByRole("button", { name: "确认删除" }));
     await waitFor(() => {
-      expect(screen.queryByText("清理过期草稿")).not.toBeInTheDocument();
+      expect(within(devDrawer).queryByText("清理过期草稿")).not.toBeInTheDocument();
     });
+  });
+
+  test("Overview tab supports agent command composer, quick pills, error AI fix, data search + CSV export, and human-friendly cron tasks without /api/__cron exposure", async () => {
+    const onApplyLiveEdit = vi.fn();
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/sites/demo-app") {
+        return okJson({ site: BASE_SITE, envVars: [] });
+      }
+      if (url.startsWith("/api/sites/demo-app/analytics")) {
+        return okJson({
+          analytics: {
+            days: 7,
+            totals: { uniqueVisitors: 42, requests: 180, pageViews: 95, apiErrors: 2 },
+            series: [],
+          },
+        });
+      }
+      if (url.startsWith("/api/sites/demo-app/db")) {
+        return okJson({
+          db: {
+            connected: true,
+            hasDatabaseFile: true,
+            sizeBytes: 8192,
+            tables: [{ name: "leads", rowCount: 2 }],
+            selectedTable: "leads",
+            columns: [
+              { name: "name", type: "TEXT", pk: false, notnull: true },
+              { name: "city", type: "TEXT", pk: false, notnull: false },
+            ],
+            rows: [
+              { name: "Alice", city: "Shanghai" },
+              { name: "Bob", city: "Hangzhou" },
+            ],
+          },
+        });
+      }
+      if (url === "/api/sites/demo-app/cron") {
+        return okJson({
+          jobs: [
+            {
+              id: "cron-1",
+              slug: "demo-app",
+              name: "每日线索同步",
+              cronExpr: "0 9 * * *",
+              path: "/api/__cron/sync-leads",
+              enabled: true,
+              lastRunAt: "2026-11-28T08:00:00.000Z",
+              lastStatus: 200,
+              lastDurationMs: 45,
+              lastError: null,
+              createdAt: "2026-11-20T00:00:00.000Z",
+              updatedAt: "2026-11-28T08:00:00.000Z",
+            },
+          ],
+        });
+      }
+      if (url.startsWith("/api/sites/demo-app/logs")) {
+        return okJson({
+          logs: [
+            {
+              id: "err-1",
+              ts: "2026-11-28T08:05:00.000Z",
+              stream: "stderr",
+              level: "error",
+              method: "POST",
+              path: "/api/submit",
+              status: 500,
+              durationMs: 22,
+              message: "SQLITE_BUSY",
+            },
+          ],
+        });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+
+    render(
+      <ToastProvider>
+        <SiteDetailView
+          auth={AUTH}
+          slug="demo-app"
+          initialSite={BASE_SITE}
+          baseDomain="congjianai.com"
+          onBack={vi.fn()}
+          onEditSite={vi.fn()}
+          onApplyLiveEdit={onApplyLiveEdit}
+          onSiteUpdated={vi.fn()}
+          onSiteRenamed={vi.fn()}
+          onSiteDeleted={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    // 1. Free-form command composer
+    const composerInput = await screen.findByLabelText("描述你想修改的内容或新增的功能");
+    fireEvent.change(composerInput, { target: { value: "把顶部按钮改成圆角胶囊" } });
+    fireEvent.submit(composerInput.closest("form")!);
+    expect(onApplyLiveEdit).toHaveBeenCalledWith(
+      expect.objectContaining({ slug: "demo-app" }),
+      expect.stringContaining("把顶部按钮改成圆角胶囊"),
+    );
+
+    // 2. Quick capability pill
+    fireEvent.click(screen.getByRole("button", { name: "优化排版与手机端" }));
+    expect(onApplyLiveEdit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ slug: "demo-app" }),
+      expect.stringContaining("视觉设计"),
+    );
+
+    // 3. One-click error troubleshoot button
+    const fixBtn = await screen.findByRole("button", { name: /让 AI 一键排查修复/ });
+    fireEvent.click(fixBtn);
+    expect(onApplyLiveEdit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ slug: "demo-app" }),
+      expect.stringContaining("SQLITE_BUSY"),
+    );
+
+    // 4. Data table search + CSV export
+    const dataPanel = await screen.findByTestId("site-overview-data-panel");
+    expect(within(dataPanel).getByText("Alice")).toBeInTheDocument();
+    expect(within(dataPanel).getByText("Bob")).toBeInTheDocument();
+    fireEvent.change(within(dataPanel).getByLabelText("筛选当前表记录"), {
+      target: { value: "Shanghai" },
+    });
+    expect(within(dataPanel).getByText("Alice")).toBeInTheDocument();
+    expect(within(dataPanel).queryByText("Bob")).not.toBeInTheDocument();
+
+    fireEvent.click(within(dataPanel).getByRole("button", { name: "导出 CSV" }));
+    expect(createObjectUrlMock).toHaveBeenCalled();
+
+    // 5. Natural-language cron task without /api/__cron/* exposure
+    const cronPanel = await screen.findByTestId("site-overview-cron-panel");
+    expect(within(cronPanel).getByText("每日线索同步")).toBeInTheDocument();
+    expect(within(cronPanel).getByText("每天 09:00")).toBeInTheDocument();
+    expect(within(cronPanel).queryByText(/\/api\/__cron/)).not.toBeInTheDocument();
+    expect(within(cronPanel).queryByText("0 9 * * *")).not.toBeInTheDocument();
   });
 
   test("buildSiteLiveEditPrompt prioritizes sourceDir over oc-site pull and warns about dist bundles when pulling", () => {
@@ -597,5 +772,193 @@ describe("SiteOverhaulTabs", () => {
     ]) {
       expect(consumeSafeSsoReturnTo({ search: `?returnTo=${encodeURIComponent(unsafe)}` })).toBeNull();
     }
+  });
+
+  test("P0-1: SEO indexing switch is disabled for editor/viewer with owner-only hint", () => {
+    const editorSite: SiteItem = { ...BASE_SITE, accessRole: "editor" };
+    render(
+      <ToastProvider>
+        <SiteSettingsTab
+          auth={AUTH}
+          site={editorSite}
+          baseDomain="congjianai.com"
+          onSiteUpdated={vi.fn()}
+          onSiteRenamed={vi.fn()}
+          onSiteDeleted={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    const seoSwitch = screen.getByRole("switch", { name: "允许搜索引擎收录开关" });
+    expect(seoSwitch).toBeDisabled();
+    expect(screen.getByText("仅网站所有者可调整搜索引擎收录设置")).toBeInTheDocument();
+
+    fireEvent.click(seoSwitch);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test("P0-2: viewer cannot click database backup download in SiteAdvancedTab/SiteDatabaseTab", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/sites/demo-app/db")) {
+        return okJson({
+          db: {
+            connected: true,
+            hasDatabaseFile: true,
+            sizeBytes: 8192,
+            tables: [{ name: "leads", rowCount: 3 }],
+            selectedTable: "leads",
+            columns: [{ name: "id", type: "INTEGER", pk: true, notnull: true }],
+            rows: [{ id: 1 }],
+          },
+        });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    const viewerSite: SiteItem = { ...BASE_SITE, accessRole: "viewer" };
+    render(
+      <ToastProvider>
+        <SiteAdvancedTab
+          auth={AUTH}
+          site={viewerSite}
+          baseDomain="congjianai.com"
+          envVars={[]}
+          canEdit={false}
+          onSiteUpdated={vi.fn()}
+          onEnvVarsChange={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByRole("heading", { name: "leads" })).toBeInTheDocument();
+    const backupBtn = screen.getByRole("button", { name: /下载备份/ });
+    expect(backupBtn).toBeDisabled();
+    expect(backupBtn).toHaveAttribute("title", "仅所有者或可编辑成员可下载数据库备份");
+    expect(screen.getByText(/仅所有者或可编辑成员可下载数据库备份/)).toBeInTheDocument();
+
+    fireEvent.click(backupBtn);
+    expect(fetchMock).not.toHaveBeenCalledWith("/api/sites/demo-app/db/backup", expect.anything());
+  });
+
+  test("P0-3: Cron expressions display explicit UTC and local equivalent time in presets, hints, and rows", async () => {
+    expect(humanizeCronExpr("0 3 * * *", 480)).toBe("每天 UTC 03:00（本地 11:00）");
+    expect(humanizeCronExpr("0 9 * * 1", 480)).toBe("每周一 UTC 09:00（本地 17:00）");
+    expect(humanizeCronExpr("0 20 * * 1", 480)).toBe("每周一 UTC 20:00（本地 周二 04:00）");
+    expect(humanizeCronExpr("0 2 15 * *", -300)).toBe("每月 15 日 UTC 02:00（本地 前一日 21:00）");
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/sites/demo-app/cron") {
+        return okJson({
+          jobs: [
+            {
+              id: "cron-utc-1",
+              slug: "demo-app",
+              name: "每日清理",
+              cronExpr: "0 3 * * *",
+              path: "/api/__cron/cleanup",
+              enabled: true,
+              lastRunAt: null,
+              lastStatus: null,
+              lastDurationMs: null,
+              lastError: null,
+              createdAt: "2026-11-20T00:00:00.000Z",
+              updatedAt: "2026-11-28T08:00:00.000Z",
+            },
+          ],
+        });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    render(
+      <ToastProvider>
+        <SiteCronTab auth={AUTH} slug="demo-app" />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("每日清理")).toBeInTheDocument();
+    expect(screen.getByText(/每天 UTC 03:00（本地 \d{2}:\d{2}）/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /新增定时任务/ }));
+    expect(screen.getByText(/执行频率（Cron 表达式 · 按 UTC 调度）/)).toBeInTheDocument();
+    const dailyPreset = screen.getByRole("button", { name: /每天 UTC 03:00（本地 \d{2}:\d{2}）/ });
+    fireEvent.click(dailyPreset);
+    expect(screen.getByText(/将按「每天 UTC 03:00（本地 \d{2}:\d{2}）」自动执行/)).toBeInTheDocument();
+  });
+
+  test("P0-5: Delete site requires exact slug confirmation and offers DB backup download for server API sites", async () => {
+    const onSiteDeleted = vi.fn();
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/sites/demo-app/db/backup" && method === "GET") {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/x-sqlite3" },
+          blob: async () => new Blob(["SQLite format 3\0"], { type: "application/x-sqlite3" }),
+        };
+      }
+      if (url === "/api/sites/demo-app" && method === "DELETE") {
+        return okJson({ ok: true, slug: "demo-app" });
+      }
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+
+    render(
+      <ToastProvider>
+        <SiteSettingsTab
+          auth={AUTH}
+          site={BASE_SITE}
+          baseDomain="congjianai.com"
+          onSiteUpdated={vi.fn()}
+          onSiteRenamed={vi.fn()}
+          onSiteDeleted={onSiteDeleted}
+        />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "删除网站" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("业务数据清空提醒")).toBeInTheDocument();
+
+    const confirmBtn = within(dialog).getByRole("button", { name: "确认永久删除" });
+    expect(confirmBtn).toBeDisabled();
+
+    // Download backup from delete modal
+    fireEvent.click(within(dialog).getByRole("button", { name: /先下载数据备份/ }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/sites/demo-app/db/backup",
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: "Bearer tok-overhaul-test" }),
+        }),
+      );
+    });
+    expect(clickSpy).toHaveBeenCalled();
+
+    // Wrong slug keeps confirm disabled
+    const slugInput = within(dialog).getByLabelText("确认网站标识");
+    fireEvent.change(slugInput, { target: { value: "wrong-slug" } });
+    expect(confirmBtn).toBeDisabled();
+
+    // Exact slug enables confirm and executes DELETE
+    fireEvent.change(slugInput, { target: { value: "demo-app" } });
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/sites/demo-app",
+        expect.objectContaining({ method: "DELETE" }),
+      );
+    });
+    expect(onSiteDeleted).toHaveBeenCalledWith("demo-app");
   });
 });

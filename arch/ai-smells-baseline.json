@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-26",
+  "generatedAt": "2026-12-07",
   "note": "Zero-net-increase ratchet for 4 AI code smells (emptyCatch, typeEscape, syncIo, lintSuppress). Monotonic shrink-only per file and in total (OCV5-904).",
   "categories": [
     "emptyCatch",
@@ -9,11 +9,11 @@
     "lintSuppress"
   ],
   "totals": {
-    "emptyCatch": 1404,
-    "typeEscape": 894,
-    "syncIo": 2251,
+    "emptyCatch": 1343,
+    "typeEscape": 761,
+    "syncIo": 1950,
     "lintSuppress": 165,
-    "all": 4714
+    "all": 4219
   },
   "files": {
     "packages/channels/feishu/src/client.ts": {
@@ -391,7 +391,7 @@
     "packages/commercial/src/agent-sandbox/artifactBlobStore.ts": {
       "emptyCatch": 9,
       "typeEscape": 0,
-      "syncIo": 65,
+      "syncIo": 62,
       "lintSuppress": 0
     },
     "packages/commercial/src/agent-sandbox/cc5Runtime.ts": {
@@ -586,12 +586,6 @@
       "syncIo": 0,
       "lintSuppress": 0
     },
-    "packages/commercial/src/billing/proxyBilling.ts": {
-      "emptyCatch": 2,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/commercial/src/billing/remoteDriverTurnBilling.ts": {
       "emptyCatch": 4,
       "typeEscape": 1,
@@ -623,8 +617,8 @@
       "lintSuppress": 0
     },
     "packages/commercial/src/bootstrap/internalProxyBootstrap.ts": {
-      "emptyCatch": 11,
-      "typeEscape": 2,
+      "emptyCatch": 2,
+      "typeEscape": 1,
       "syncIo": 0,
       "lintSuppress": 0
     },
@@ -632,7 +626,7 @@
       "emptyCatch": 1,
       "typeEscape": 0,
       "syncIo": 0,
-      "lintSuppress": 11
+      "lintSuppress": 5
     },
     "packages/commercial/src/bootstrap/shutdownBootstrap.ts": {
       "emptyCatch": 32,
@@ -650,12 +644,6 @@
       "emptyCatch": 0,
       "typeEscape": 0,
       "syncIo": 7,
-      "lintSuppress": 0
-    },
-    "packages/commercial/src/chatgptProxy/server.ts": {
-      "emptyCatch": 5,
-      "typeEscape": 0,
-      "syncIo": 4,
       "lintSuppress": 0
     },
     "packages/commercial/src/compute-pool/baselineServer.ts": {
@@ -917,7 +905,7 @@
       "lintSuppress": 0
     },
     "packages/commercial/src/dispatch/turnDispatchReconciler.ts": {
-      "emptyCatch": 12,
+      "emptyCatch": 6,
       "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
@@ -1080,13 +1068,13 @@
     },
     "packages/commercial/src/http/internalSkillUsage.ts": {
       "emptyCatch": 0,
-      "typeEscape": 2,
+      "typeEscape": 1,
       "syncIo": 0,
       "lintSuppress": 0
     },
     "packages/commercial/src/http/internalToolFailureAudit.ts": {
       "emptyCatch": 0,
-      "typeEscape": 3,
+      "typeEscape": 2,
       "syncIo": 0,
       "lintSuppress": 0
     },
@@ -1349,7 +1337,7 @@
       "lintSuppress": 0
     },
     "packages/commercial/src/http/tunnelHttpReader.ts": {
-      "emptyCatch": 35,
+      "emptyCatch": 22,
       "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
@@ -1367,9 +1355,9 @@
       "lintSuppress": 1
     },
     "packages/commercial/src/index.ts": {
-      "emptyCatch": 4,
-      "typeEscape": 1,
-      "syncIo": 2,
+      "emptyCatch": 0,
+      "typeEscape": 0,
+      "syncIo": 0,
       "lintSuppress": 1
     },
     "packages/commercial/src/literatureProxy.ts": {
@@ -1828,28 +1816,16 @@
       "syncIo": 6,
       "lintSuppress": 0
     },
-    "packages/commercial/src/sites/edgeClient.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/commercial/src/sites/edgeSandbox.ts": {
-      "emptyCatch": 14,
+      "emptyCatch": 0,
       "typeEscape": 0,
-      "syncIo": 45,
+      "syncIo": 33,
       "lintSuppress": 0
     },
     "packages/commercial/src/sites/edgeServer.ts": {
-      "emptyCatch": 2,
-      "typeEscape": 0,
-      "syncIo": 74,
-      "lintSuppress": 0
-    },
-    "packages/commercial/src/sites/edgeSqlite.ts": {
       "emptyCatch": 0,
       "typeEscape": 0,
-      "syncIo": 3,
+      "syncIo": 53,
       "lintSuppress": 0
     },
     "packages/commercial/src/sites/repo.ts": {
@@ -2152,12 +2128,6 @@
       "syncIo": 14,
       "lintSuppress": 0
     },
-    "packages/gateway/src/cc5ContainerRuntime.ts": {
-      "emptyCatch": 10,
-      "typeEscape": 0,
-      "syncIo": 89,
-      "lintSuppress": 0
-    },
     "packages/gateway/src/cc5FixedTool.ts": {
       "emptyCatch": 1,
       "typeEscape": 0,
@@ -2165,21 +2135,15 @@
       "lintSuppress": 0
     },
     "packages/gateway/src/cc5LaneOwnership.ts": {
-      "emptyCatch": 2,
+      "emptyCatch": 0,
       "typeEscape": 0,
-      "syncIo": 14,
+      "syncIo": 12,
       "lintSuppress": 0
     },
     "packages/gateway/src/cc5NativeToolExecutor.ts": {
       "emptyCatch": 0,
       "typeEscape": 0,
       "syncIo": 2,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/cc5Relay.ts": {
-      "emptyCatch": 2,
-      "typeEscape": 0,
-      "syncIo": 27,
       "lintSuppress": 0
     },
     "packages/gateway/src/cc5SshHost.ts": {
@@ -2189,7 +2153,7 @@
       "lintSuppress": 0
     },
     "packages/gateway/src/cc5StdioBridge.ts": {
-      "emptyCatch": 2,
+      "emptyCatch": 0,
       "typeEscape": 0,
       "syncIo": 4,
       "lintSuppress": 0
@@ -2198,12 +2162,6 @@
       "emptyCatch": 4,
       "typeEscape": 0,
       "syncIo": 25,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/cc5ToolHost.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 0,
-      "syncIo": 7,
       "lintSuppress": 0
     },
     "packages/gateway/src/cc5ToolObservation.ts": {
@@ -2224,42 +2182,6 @@
       "syncIo": 0,
       "lintSuppress": 0
     },
-    "packages/gateway/src/codexCommissioningWorker.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 0,
-      "syncIo": 3,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/codexRemoteHost.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 0,
-      "syncIo": 1,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/codexRemoteLane.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/codexRemotePort.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 6,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/codexRemoteRelay.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 6,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/codexRemoteTransport.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 1,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/gateway/src/containerPreview.ts": {
       "emptyCatch": 26,
       "typeEscape": 4,
@@ -2270,12 +2192,6 @@
       "emptyCatch": 0,
       "typeEscape": 0,
       "syncIo": 8,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/cron.ts": {
-      "emptyCatch": 3,
-      "typeEscape": 0,
-      "syncIo": 25,
       "lintSuppress": 0
     },
     "packages/gateway/src/cronDeliver.ts": {
@@ -2338,12 +2254,6 @@
       "syncIo": 1,
       "lintSuppress": 0
     },
-    "packages/gateway/src/delegateJobs.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/gateway/src/delegateProgress.ts": {
       "emptyCatch": 0,
       "typeEscape": 2,
@@ -2357,7 +2267,7 @@
       "lintSuppress": 0
     },
     "packages/gateway/src/delegateRuntime.ts": {
-      "emptyCatch": 2,
+      "emptyCatch": 0,
       "typeEscape": 1,
       "syncIo": 1,
       "lintSuppress": 0
@@ -2381,7 +2291,7 @@
       "lintSuppress": 0
     },
     "packages/gateway/src/engine/antigravityAdapter.ts": {
-      "emptyCatch": 3,
+      "emptyCatch": 0,
       "typeEscape": 0,
       "syncIo": 3,
       "lintSuppress": 0
@@ -2407,13 +2317,13 @@
     "packages/gateway/src/engine/antigravityReadOnlyGuard.ts": {
       "emptyCatch": 5,
       "typeEscape": 0,
-      "syncIo": 23,
+      "syncIo": 20,
       "lintSuppress": 0
     },
     "packages/gateway/src/engine/antigravitySwarmConcurrency.ts": {
-      "emptyCatch": 3,
+      "emptyCatch": 0,
       "typeEscape": 0,
-      "syncIo": 24,
+      "syncIo": 14,
       "lintSuppress": 0
     },
     "packages/gateway/src/engine/antigravitySwarmDirective.ts": {
@@ -2426,12 +2336,6 @@
       "emptyCatch": 4,
       "typeEscape": 0,
       "syncIo": 14,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/engine/antigravitySwarmWatcher.ts": {
-      "emptyCatch": 4,
-      "typeEscape": 0,
-      "syncIo": 0,
       "lintSuppress": 0
     },
     "packages/gateway/src/engine/antigravityToolBackfill.ts": {
@@ -2500,12 +2404,6 @@
       "syncIo": 1,
       "lintSuppress": 0
     },
-    "packages/gateway/src/engine/codexDelegateContext.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 0,
-      "syncIo": 1,
-      "lintSuppress": 0
-    },
     "packages/gateway/src/engine/codexLifecycle.ts": {
       "emptyCatch": 2,
       "typeEscape": 0,
@@ -2524,52 +2422,10 @@
       "syncIo": 0,
       "lintSuppress": 0
     },
-    "packages/gateway/src/engine/cursorAdapter.ts": {
-      "emptyCatch": 13,
-      "typeEscape": 1,
-      "syncIo": 56,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/engine/cursorBoxCc.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 0,
-      "syncIo": 3,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/engine/cursorBoxCcAdapter.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 1,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/engine/cursorBoxCcBridge.ts": {
-      "emptyCatch": 7,
-      "typeEscape": 0,
-      "syncIo": 5,
-      "lintSuppress": 0
-    },
     "packages/gateway/src/engine/cursorBoxCcInteractive.ts": {
       "emptyCatch": 0,
       "typeEscape": 0,
       "syncIo": 4,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/engine/cursorBoxGptWeb.ts": {
-      "emptyCatch": 5,
-      "typeEscape": 0,
-      "syncIo": 10,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/engine/cursorCredentialSelection.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 0,
-      "syncIo": 5,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/engine/cursorSandAdapter.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
       "lintSuppress": 0
     },
     "packages/gateway/src/engine/cursorSandBox.ts": {
@@ -2599,19 +2455,13 @@
     "packages/gateway/src/engine/resumeArtifacts.ts": {
       "emptyCatch": 0,
       "typeEscape": 0,
-      "syncIo": 17,
+      "syncIo": 16,
       "lintSuppress": 0
     },
     "packages/gateway/src/engine/resumedEnvelopeDedup.ts": {
       "emptyCatch": 3,
       "typeEscape": 0,
       "syncIo": 11,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/engine/swarmStallMonitor.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
       "lintSuppress": 0
     },
     "packages/gateway/src/engine/zcodeAdapter.ts": {
@@ -2711,9 +2561,9 @@
       "lintSuppress": 0
     },
     "packages/gateway/src/inboundDispatch.ts": {
-      "emptyCatch": 8,
-      "typeEscape": 73,
-      "syncIo": 7,
+      "emptyCatch": 0,
+      "typeEscape": 5,
+      "syncIo": 0,
       "lintSuppress": 0
     },
     "packages/gateway/src/inferencePool/durableSettlementStore.ts": {
@@ -3011,9 +2861,9 @@
       "lintSuppress": 0
     },
     "packages/gateway/src/remotePool/containerLane.ts": {
-      "emptyCatch": 2,
-      "typeEscape": 2,
-      "syncIo": 7,
+      "emptyCatch": 0,
+      "typeEscape": 0,
+      "syncIo": 6,
       "lintSuppress": 0
     },
     "packages/gateway/src/remotePool/driverWorkerClient.ts": {
@@ -3026,12 +2876,6 @@
       "emptyCatch": 4,
       "typeEscape": 0,
       "syncIo": 6,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/remotePool/remoteEngineAdapter.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 4,
-      "syncIo": 2,
       "lintSuppress": 0
     },
     "packages/gateway/src/remotePool/remoteMediaMaterializer.ts": {
@@ -3052,32 +2896,26 @@
       "syncIo": 2,
       "lintSuppress": 0
     },
-    "packages/gateway/src/remoteSwarmLocal.ts": {
+    "packages/gateway/src/remoteSwarmLocks.ts": {
       "emptyCatch": 1,
       "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/remoteSwarmLocks.ts": {
-      "emptyCatch": 10,
-      "typeEscape": 0,
-      "syncIo": 42,
+      "syncIo": 20,
       "lintSuppress": 0
     },
     "packages/gateway/src/remoteSwarmReconcile.ts": {
-      "emptyCatch": 3,
+      "emptyCatch": 1,
       "typeEscape": 0,
-      "syncIo": 31,
+      "syncIo": 17,
       "lintSuppress": 0
     },
     "packages/gateway/src/remoteSwarmRuntime.ts": {
-      "emptyCatch": 6,
+      "emptyCatch": 0,
       "typeEscape": 0,
-      "syncIo": 4,
+      "syncIo": 3,
       "lintSuppress": 0
     },
     "packages/gateway/src/remoteSwarmTools.ts": {
-      "emptyCatch": 2,
+      "emptyCatch": 0,
       "typeEscape": 0,
       "syncIo": 1,
       "lintSuppress": 0
@@ -3086,12 +2924,6 @@
       "emptyCatch": 1,
       "typeEscape": 14,
       "syncIo": 3,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/routes/clientSessions.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
       "lintSuppress": 0
     },
     "packages/gateway/src/routes/officePreviewRoute.ts": {
@@ -3143,9 +2975,9 @@
       "lintSuppress": 0
     },
     "packages/gateway/src/server.ts": {
-      "emptyCatch": 2,
+      "emptyCatch": 0,
       "typeEscape": 229,
-      "syncIo": 1,
+      "syncIo": 0,
       "lintSuppress": 0
     },
     "packages/gateway/src/sessionAutoCompact.ts": {
@@ -3174,7 +3006,7 @@
     },
     "packages/gateway/src/sessionManager.ts": {
       "emptyCatch": 1,
-      "typeEscape": 46,
+      "typeEscape": 45,
       "syncIo": 2,
       "lintSuppress": 0
     },
@@ -3253,13 +3085,13 @@
     "packages/gateway/src/subprocessRunner.ts": {
       "emptyCatch": 6,
       "typeEscape": 1,
-      "syncIo": 17,
+      "syncIo": 4,
       "lintSuppress": 0
     },
     "packages/gateway/src/swarmCommand.ts": {
-      "emptyCatch": 6,
+      "emptyCatch": 2,
       "typeEscape": 0,
-      "syncIo": 27,
+      "syncIo": 16,
       "lintSuppress": 0
     },
     "packages/gateway/src/systemHelpRelay.ts": {
@@ -3461,8 +3293,8 @@
       "lintSuppress": 0
     },
     "packages/gateway/src/wsConnection.ts": {
-      "emptyCatch": 16,
-      "typeEscape": 57,
+      "emptyCatch": 5,
+      "typeEscape": 1,
       "syncIo": 0,
       "lintSuppress": 0
     },
@@ -3493,12 +3325,6 @@
     "packages/mcp-memory/src/index.ts": {
       "emptyCatch": 1,
       "typeEscape": 23,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/mcp-memory/src/localCliTools.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
     },
@@ -3790,12 +3616,6 @@
       "syncIo": 1,
       "lintSuppress": 0
     },
-    "packages/web-react/src/App.tsx": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/web-react/src/admin/lib/useAdminPoll.ts": {
       "emptyCatch": 0,
       "typeEscape": 0,
@@ -3968,7 +3788,7 @@
       "emptyCatch": 2,
       "typeEscape": 1,
       "syncIo": 0,
-      "lintSuppress": 2
+      "lintSuppress": 0
     },
     "packages/web-react/src/components/SettingsCenter.tsx": {
       "emptyCatch": 0,
@@ -3981,12 +3801,6 @@
       "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 1
-    },
-    "packages/web-react/src/components/Sidebar.tsx": {
-      "emptyCatch": 1,
-      "typeEscape": 1,
-      "syncIo": 0,
-      "lintSuppress": 4
     },
     "packages/web-react/src/components/TurnstileWidget.tsx": {
       "emptyCatch": 1,
@@ -4031,7 +3845,7 @@
       "lintSuppress": 2
     },
     "packages/web-react/src/components/chat/ProcessDisclosure.tsx": {
-      "emptyCatch": 3,
+      "emptyCatch": 2,
       "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
@@ -4042,19 +3856,7 @@
       "syncIo": 0,
       "lintSuppress": 0
     },
-    "packages/web-react/src/components/chat/TurnActivity.tsx": {
-      "emptyCatch": 0,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 1
-    },
     "packages/web-react/src/components/chat/inlineVideoSlot.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/web-react/src/components/chat/inspectorState.ts": {
       "emptyCatch": 1,
       "typeEscape": 0,
       "syncIo": 0,
@@ -4065,12 +3867,6 @@
       "typeEscape": 7,
       "syncIo": 0,
       "lintSuppress": 6
-    },
-    "packages/web-react/src/components/chat/lazyTurnErrorNotice.tsx": {
-      "emptyCatch": 0,
-      "typeEscape": 1,
-      "syncIo": 0,
-      "lintSuppress": 1
     },
     "packages/web-react/src/components/chat/phaseTimeline.ts": {
       "emptyCatch": 1,
@@ -4156,30 +3952,6 @@
       "syncIo": 0,
       "lintSuppress": 0
     },
-    "packages/web-react/src/components/marketplace/DetailModal.tsx": {
-      "emptyCatch": 0,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 2
-    },
-    "packages/web-react/src/components/marketplace/PublishPanel.tsx": {
-      "emptyCatch": 2,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/web-react/src/components/marketplace/ReviewPanel.tsx": {
-      "emptyCatch": 0,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 1
-    },
-    "packages/web-react/src/components/marketplace/useMarketplaceRevision.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/web-react/src/components/org/InvoicesTab.tsx": {
       "emptyCatch": 1,
       "typeEscape": 0,
@@ -4207,12 +3979,6 @@
     "packages/web-react/src/components/payment/PendingPaymentRecovery.tsx": {
       "emptyCatch": 2,
       "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/web-react/src/components/project/ProjectHome.tsx": {
-      "emptyCatch": 0,
-      "typeEscape": 2,
       "syncIo": 0,
       "lintSuppress": 0
     },
@@ -4282,12 +4048,6 @@
       "syncIo": 0,
       "lintSuppress": 1
     },
-    "packages/web-react/src/components/taskboard/TicketDrawer.tsx": {
-      "emptyCatch": 0,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 1
-    },
     "packages/web-react/src/components/taskboard/useTaskboard.ts": {
       "emptyCatch": 0,
       "typeEscape": 0,
@@ -4343,12 +4103,6 @@
       "lintSuppress": 0
     },
     "packages/web-react/src/components/tool/highlight.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 1,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/web-react/src/components/tool/lazyToolBody.tsx": {
       "emptyCatch": 0,
       "typeEscape": 1,
       "syncIo": 0,
@@ -4448,13 +4202,13 @@
       "emptyCatch": 0,
       "typeEscape": 0,
       "syncIo": 0,
-      "lintSuppress": 2
+      "lintSuppress": 1
     },
     "packages/web-react/src/hooks/useAppNavigationActions.tsx": {
       "emptyCatch": 1,
       "typeEscape": 0,
       "syncIo": 0,
-      "lintSuppress": 12
+      "lintSuppress": 10
     },
     "packages/web-react/src/hooks/useAuth.ts": {
       "emptyCatch": 1,
@@ -4654,12 +4408,6 @@
       "syncIo": 0,
       "lintSuppress": 0
     },
-    "packages/web-react/src/lib/chat/tapePayloadCore.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/web-react/src/lib/chat/timelineBlankProbe.ts": {
       "emptyCatch": 2,
       "typeEscape": 0,
@@ -4791,18 +4539,6 @@
       "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
-    },
-    "packages/web-react/src/lib/unfiledSuggest.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/web-react/src/lib/usePluginDirectory.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 1
     },
     "packages/web-react/src/test/setup.ts": {
       "emptyCatch": 0,

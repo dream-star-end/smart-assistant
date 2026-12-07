@@ -6,7 +6,7 @@
  */
 import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RatingEntry, ResponseRatingCtx } from "../components/chat/ResponseRating";
-import { turnFinalAssistantFlags } from "../components/chat/turnSegment";
+import { turnFinalAssistantFlags } from "../lib/chat/turnSegment";
 import { api } from "../lib/api";
 import { type ImplicitTarget, isExpensiveTurn, ratingNudgeBucket } from "../lib/implicitFeedback";
 import type { UseChatSocket } from "./useChatSocket";

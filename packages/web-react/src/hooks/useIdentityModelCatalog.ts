@@ -6,6 +6,8 @@ import { applyIntelligentUiSnapshot } from '../lib/intelligentUi'
 import { type PreferenceEffort, type PrefsView, extractPrefs } from '../lib/modelPreferences'
 import { type ResolvedIdentity, identityIsCurrent } from '../lib/resolvedIdentity'
 import type { AuthSession, LockedPublicModel, PublicModel } from '../lib/types'
+import { syncRunningSendBehavior } from './useLocalComposerPrefs'
+import { THEME_STORAGE_KEY } from './useTheme'
 
 export type IdentityModelCatalogInput = {
   auth: AuthSession | null
@@ -19,6 +21,16 @@ export type IdentityModelCatalogInput = {
   setPreferenceEffort: Dispatch<SetStateAction<PreferenceEffort | undefined>>
   setModelsLoading: Dispatch<SetStateAction<boolean>>
   setTeamLeaderModelId: Dispatch<SetStateAction<string | undefined>>
+  syncThemeFromServer?: (serverTheme: unknown, fetchedAtMs?: number) => boolean
+}
+
+function hasExplicitLocalTheme(): boolean {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEY)
+    return raw === 'light' || raw === 'dark'
+  } catch {
+    return false
+  }
 }
 
 export function catalogOwnerIsCurrent(
@@ -51,6 +63,7 @@ export function useIdentityModelCatalog(input: IdentityModelCatalogInput): void 
     setPreferenceEffort,
     setModelsLoading,
     setTeamLeaderModelId,
+    syncThemeFromServer,
   } = input
   useEffect(() => {
     if (demo) return
@@ -65,6 +78,7 @@ export function useIdentityModelCatalog(input: IdentityModelCatalogInput): void 
       !cancelled && authRef.current === auth && identityIsCurrent(identity, auth, identity.userId)
     if (!current()) return
     setModelsLoading(true)
+    const prefsFetchedAtMs = Date.now()
     Promise.all([api.getPublicModels(auth), api.getPreferences(auth).catch(() => undefined)])
       .then(([catalog, snapshot]) => {
         if (!current()) return
@@ -75,6 +89,12 @@ export function useIdentityModelCatalog(input: IdentityModelCatalogInput): void 
         setTeamLeaderModelId(catalog.teamLeaderModelId)
         setModelPrefs(prefs)
         setPreferenceEffort(prefs.default_effort)
+        if (prefs.running_send_behavior) {
+          syncRunningSendBehavior(prefs.running_send_behavior)
+        }
+        if (prefs.theme !== undefined && syncThemeFromServer && !hasExplicitLocalTheme()) {
+          syncThemeFromServer(prefs.theme, prefsFetchedAtMs)
+        }
         setCatalogOwner(identity)
       })
       .catch(() => {
@@ -117,5 +137,6 @@ export function useIdentityModelCatalog(input: IdentityModelCatalogInput): void 
     setPreferenceEffort,
     setModelsLoading,
     setTeamLeaderModelId,
+    syncThemeFromServer,
   ])
 }

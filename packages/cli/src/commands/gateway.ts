@@ -43,7 +43,8 @@ export interface GatewayStaticOptions {
  * - V5 headless containers (`OPENCLAUDE_V3_CONTAINER_TOKEN` / `OPENCLAUDE_V3_MASTER_BASE_URL` /
  *   `OC_GATEWAY_HEADLESS=1`) skip static web mounting by default.
  * - V5 master (`OC_RUNTIME_CHANNEL=v5`) serves `packages/web-react/dist` (or overlay) in `spa` mode.
- * - Legacy `packages/web/public` is only bound when `OC_LEGACY_WEB_STATIC === '1'`.
+ * - Legacy `packages/web` has been removed; non-V5 default mode disables static web mounting
+ *   unless `--web-dir` or `OC_WEB_DIR` is explicitly provided.
  */
 export function resolveGatewayStaticOptions(
   opts: Pick<GatewayCmdOptions, 'webDir'>,
@@ -93,21 +94,11 @@ export function resolveGatewayStaticOptions(
     }
   }
 
-  if (env.OC_LEGACY_WEB_STATIC === '1') {
-    return {
-      webRoot: resolve(here, '../../../web/public'),
-      staticMode: 'vanilla',
-      webAssetsPool: undefined,
-      webRootReason: 'OC_LEGACY_WEB_STATIC=1',
-      webRootOverlay: false,
-    }
-  }
-
   return {
     webRoot: undefined,
     staticMode: 'vanilla',
     webAssetsPool: undefined,
-    webRootReason: 'disabled (legacy packages/web decoupled; pass --web-dir or OC_LEGACY_WEB_STATIC=1)',
+    webRootReason: 'disabled (legacy packages/web removed; pass --web-dir or OC_WEB_DIR)',
     webRootOverlay: false,
   }
 }

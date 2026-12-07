@@ -105,6 +105,7 @@ export async function handleMarketplaceSearch(
     Math.max(Number.parseInt(url.searchParams.get('limit') ?? '20', 10) || 20, 1),
     50,
   )
+  const offset = Math.max(Number.parseInt(url.searchParams.get('offset') ?? '0', 10) || 0, 0)
   const kindParam = url.searchParams.get('kind')
   // An explicit but unknown kind returns empty (not a silent fall-through to all).
   if (
@@ -113,7 +114,7 @@ export async function handleMarketplaceSearch(
     kindParam !== 'agent' &&
     kindParam !== 'connector'
   ) {
-    sendJson(res, 200, { results: [], method: 'all' })
+    sendJson(res, 200, { results: [], method: 'all', total: 0, offset, limit, hasMore: false })
     return
   }
   // 无 kind 参数 → 默认 'skill'(而非"全部")。市场起家是技能市场(0087),agent 是
@@ -125,11 +126,11 @@ export async function handleMarketplaceSearch(
     kindParam === 'agent' ? 'agent' : kindParam === 'connector' ? 'connector' : 'skill'
   // agent 类市场仅 v5 可用(共享 DB,v3 容器无对应能力)。v3 渠道上 agent 搜索一律返空。
   if (kind === 'agent' && !marketplaceAgentsEnabled()) {
-    sendJson(res, 200, { results: [], method: 'all' })
+    sendJson(res, 200, { results: [], method: 'all', total: 0, offset, limit, hasMore: false })
     return
   }
   if (kind === 'connector' && !marketplaceConnectorsEnabled()) {
-    sendJson(res, 200, { results: [], method: 'all' })
+    sendJson(res, 200, { results: [], method: 'all', total: 0, offset, limit, hasMore: false })
     return
   }
 
@@ -138,29 +139,45 @@ export async function handleMarketplaceSearch(
   // callerOrgId 收口 org 可见性:org-private 技能只对本 org 成员搜出。
   const catalog = await listMarketBrowseCatalog(kind, callerOrgId)
   if (catalog.length === 0 || !q) {
+    const page = catalog.slice(offset, offset + limit).map((c) => toCard(c))
     sendJson(res, 200, {
-      results: catalog.slice(0, limit).map((c) => toCard(c)),
+      results: page,
       method: 'all',
+      total: catalog.length,
+      offset,
+      limit,
+      hasMore: offset + page.length < catalog.length,
     })
     return
   }
 
-  const keyword = (): unknown[] => {
+  const keyword = (): { results: unknown[]; total: number; hasMore: boolean } => {
     const ql = q.toLowerCase()
-    return catalog
-      .filter(
-        (s) =>
-          s.name.toLowerCase().includes(ql) ||
-          s.description.toLowerCase().includes(ql) ||
-          s.tags.some((t) => t.toLowerCase().includes(ql)),
-      )
-      .slice(0, limit)
-      .map((c) => toCard(c))
+    const matched = catalog.filter(
+      (s) =>
+        s.name.toLowerCase().includes(ql) ||
+        s.description.toLowerCase().includes(ql) ||
+        s.tags.some((t) => t.toLowerCase().includes(ql)),
+    )
+    const page = matched.slice(offset, offset + limit).map((c) => toCard(c))
+    return {
+      results: page,
+      total: matched.length,
+      hasMore: offset + page.length < matched.length,
+    }
   }
 
   const embedCfg = await resolvePlatformSkillEmbeddingConfig()
   if (!(embedCfg.apiKey ?? '').trim()) {
-    sendJson(res, 200, { results: keyword(), method: 'keyword' })
+    const kw = keyword()
+    sendJson(res, 200, {
+      results: kw.results,
+      method: 'keyword',
+      total: kw.total,
+      offset,
+      limit,
+      hasMore: kw.hasMore,
+    })
     return
   }
 
@@ -207,16 +224,28 @@ export async function handleMarketplaceSearch(
       await cache.putMany(toCache, backendId, dim).catch(() => {})
     }
 
-    const ranked = catalog
+    const rankedAll = catalog
       .map((c) => ({ c, score: cosineSim(qv, cached.get(c.embeddingHash) as Float32Array) }))
       .sort((a, b) => b.score - a.score)
-      .slice(0, limit)
+    const ranked = rankedAll.slice(offset, offset + limit)
     sendJson(res, 200, {
       results: ranked.map((x) => ({ ...toCard(x.c), score: x.score })),
       method: 'embed',
+      total: rankedAll.length,
+      offset,
+      limit,
+      hasMore: offset + ranked.length < rankedAll.length,
     })
   } catch {
     // fail-soft → keyword (never break search on an embedding hiccup)
-    sendJson(res, 200, { results: keyword(), method: 'keyword' })
+    const kw = keyword()
+    sendJson(res, 200, {
+      results: kw.results,
+      method: 'keyword',
+      total: kw.total,
+      offset,
+      limit,
+      hasMore: kw.hasMore,
+    })
   }
 }

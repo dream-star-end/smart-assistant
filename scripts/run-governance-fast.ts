@@ -1,6 +1,7 @@
 #!/usr/bin/env tsx
-// run-governance-fast.ts — Pure 14-gate concurrent executor for `npm run check:governance:fast`
-// (includes `tsx scripts/check-context-static.ts --skip-sub-evals`; OCV5-947).
+// run-governance-fast.ts — Lean safety-first concurrent executor for `npm run check:governance:fast`
+// (OCV5-955 2026-12-01 P0 selfhost de-armoring: default runs core safety gates only;
+// pass `--legacy-all` to opt into the full legacy governance/ratchet suite).
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import os from 'node:os'
@@ -9,50 +10,98 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-export type ScheduledTask = { id: string; script: string; args: readonly string[] }
+export type ScheduledTask = {
+  id: string
+  script: string
+  args: readonly string[]
+  needsBase?: boolean
+}
 export interface GovernanceFastOptions {
   cwd: string
   concurrency: number
   keepGoing: boolean
+  legacyAll?: boolean
+  base?: string
   help?: boolean
 }
 
-const RAW_GATES: readonly [string, string, (readonly string[])?][] = [
+type RawGateSpec = readonly [string, string, (readonly string[])?, boolean?]
+
+// Default lean safety-first gates:
+//   - Hard safety bottom lines: secrets/SAST (`check-security-sast`) + destructive DDL (`check-pg-migration-safety`)
+//   - Zero-false-positive lightweight structural guards (SQL lint, scheduler wiring, silent model downgrade, context static)
+const RAW_CORE_GATES: readonly RawGateSpec[] = [
+  ['security-sast', 'scripts/check-security-sast.ts', ['--enforce']],
+  ['pg-migration-safety', 'scripts/check-pg-migration-safety.ts', ['--no-squawk'], true],
+  ['agent-containers-sql', 'packages/commercial/scripts/lint-agent-containers-sql.ts'],
+  ['scheduler-wiring', 'scripts/check-schedulers.ts'],
+  ['no-weak-downgrade', 'scripts/check-no-silent-model-downgrade.ts'],
+  ['context-static', 'scripts/check-context-static.ts', ['--skip-sub-evals']],
+  ['incremental-hygiene', 'scripts/check-incremental-hygiene.ts', [], true],
+]
+
+// Legacy heavy/advisory governance gates (excluded from default fast gate; opt-in via `--legacy-all`).
+const RAW_LEGACY_GATES: readonly RawGateSpec[] = [
   ['docs-links', 'scripts/check-docs-links.ts'],
   ['ui-gates', 'scripts/check-ui-hard-gates.ts'],
-  ['no-weak-downgrade', 'scripts/check-no-silent-model-downgrade.ts'],
   ['route-sync', 'scripts/check-v5-route-sync.ts'],
   ['changelog-guard', 'scripts/check-changelog-guard.ts'],
   ['feature-flags-ttl', 'scripts/check-feature-flags-ttl.ts', ['--fail-on-expired']],
   ['rest-contract', 'scripts/check-rest-contract-compat.ts'],
-  ['scheduler-wiring', 'scripts/check-schedulers.ts'],
-  ['agent-containers-sql', 'packages/commercial/scripts/lint-agent-containers-sql.ts'],
   ['test-retries', 'scripts/check-v5-test-retries.ts'],
   ['integ-tiers', 'scripts/check-integ-tiers.ts'],
   ['e2e-selectors', 'scripts/check-v5-e2e-selectors.ts'],
   ['debt-ttl', 'scripts/check-debt-ttl.ts', ['--enforce']],
-  ['context-static', 'scripts/check-context-static.ts', ['--skip-sub-evals']],
+  ['monotonic-baselines', 'scripts/check-monotonic-baselines.ts', [], true],
+  ['file-size-ratchet', 'scripts/check-file-size-ratchet.ts', [], true],
+  ['ai-smells-ratchet', 'scripts/check-ai-smells-ratchet.ts', ['--enforce'], true],
+  ['complexity-ratchet', 'scripts/check-complexity-ratchet.ts', ['--enforce'], true],
+  ['clones-ratchet', 'scripts/check-clones-ratchet.ts', ['--enforce', '--changed-only'], true],
+  ['incident-regressions', 'scripts/check-v5-incident-regressions.ts', ['--edition=selfhost']],
+  ['fix-trailers', 'scripts/check-v5-fix-trailers.sh', ['--repo', '.']],
+  ['a0-monotonic', 'scripts/check-a0-monotonic.ts', [], true],
+  ['cross-family-audit', 'scripts/check-cross-family-audit.ts', ['--enforce-commit'], true],
 ]
 
-export const CORE_GOVERNANCE_GATES: readonly ScheduledTask[] = RAW_GATES.map(
-  ([id, script, args = []]) => ({ id, script, args }),
-)
+const toTask = ([id, script, args = [], needsBase = false]: RawGateSpec): ScheduledTask =>
+  needsBase ? { id, script, args, needsBase: true } : { id, script, args }
+
+export const CORE_GOVERNANCE_GATES: readonly ScheduledTask[] = RAW_CORE_GATES.map(toTask)
+export const LEGACY_GOVERNANCE_GATES: readonly ScheduledTask[] = RAW_LEGACY_GATES.map(toTask)
+export const ALL_LEGACY_GOVERNANCE_GATES: readonly ScheduledTask[] = [
+  ...CORE_GOVERNANCE_GATES,
+  ...LEGACY_GOVERNANCE_GATES,
+]
+
+export function selectGovernanceGates(opts: Pick<GovernanceFastOptions, 'legacyAll'>): readonly ScheduledTask[] {
+  return opts.legacyAll ? ALL_LEGACY_GOVERNANCE_GATES : CORE_GOVERNANCE_GATES
+}
 
 export function parseGovernanceFastArgs(argv: readonly string[], env = process.env) {
   const cpuCap = Math.max(2, Math.min(os.availableParallelism?.() ?? 4, 8))
   const concurrency = Number.parseInt(env.OC_GOV_FAST_CONCURRENCY ?? '', 10) || cpuCap
-  const opts: GovernanceFastOptions = { cwd: REPO_ROOT, concurrency, keepGoing: false }
+  const opts: GovernanceFastOptions = {
+    cwd: REPO_ROOT,
+    concurrency,
+    keepGoing: false,
+    legacyAll: false,
+  }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
     if (a === '--cwd') {
       const v = argv[++i]
       if (!v?.trim()) throw new Error('--cwd requires a value')
       opts.cwd = path.resolve(v)
+    } else if (a === '--base') {
+      const v = argv[++i]
+      if (!v?.trim()) throw new Error('--base requires a value')
+      opts.base = v.trim()
     } else if (a === '--concurrency') {
       const n = Number.parseInt(argv[++i] ?? '', 10)
       if (!Number.isInteger(n) || n <= 0) throw new Error(`invalid --concurrency: ${argv[i]}`)
       opts.concurrency = n
     } else if (a === '--keep-going') opts.keepGoing = true
+    else if (a === '--legacy-all') opts.legacyAll = true
     else if (a === '--help' || a === '-h') opts.help = true
     else throw new Error(`unknown argument: ${a}`)
   }
@@ -63,6 +112,20 @@ const GIT_ENV_STRIP = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'])
 
 function sanitizedGitEnv(): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(process.env).filter(([k]) => !GIT_ENV_STRIP.has(k)))
+}
+
+export function resolveDefaultBaseRef(realCwd: string, explicitBase?: string): string {
+  if (explicitBase) return explicitBase
+  const env = sanitizedGitEnv()
+  for (const candidate of ['origin/feat/v5-selfhost', 'HEAD~1', 'HEAD']) {
+    const r = spawnSync(
+      'git',
+      ['-C', realCwd, '-c', 'safe.directory=*', 'rev-parse', '--verify', '--quiet', `${candidate}^{commit}`],
+      { encoding: 'utf8', env },
+    )
+    if (r.status === 0) return candidate
+  }
+  return 'HEAD'
 }
 
 export function validateGovernanceRepo(cwd: string, gates = CORE_GOVERNANCE_GATES): string {
@@ -123,8 +186,12 @@ export async function runTasksParallel(tasks: readonly ScheduledTask[], o: Gover
     while (!aborted && cursor < tasks.length) {
       const task = tasks[cursor++]!
       const t0 = Date.now()
-      const cArgs = [...(tsx ? [tsx] : []), path.join(realCwd, task.script), ...task.args]
-      const child = spawn(tsx ? process.execPath : 'tsx', cArgs, {
+      const isShell = task.script.endsWith('.sh')
+      const cmd = isShell ? 'bash' : tsx ? process.execPath : 'tsx'
+      const cArgs = isShell
+        ? [path.join(realCwd, task.script), ...task.args]
+        : [...(tsx ? [tsx] : []), path.join(realCwd, task.script), ...task.args]
+      const child = spawn(cmd, cArgs, {
         cwd: realCwd,
         env: gateEnv,
         stdio: 'pipe',
@@ -166,22 +233,38 @@ export async function runTasksParallel(tasks: readonly ScheduledTask[], o: Gover
 
 export async function runGovernanceFast(opts: GovernanceFastOptions): Promise<number> {
   if (opts.help) {
-    console.log('Usage: tsx scripts/run-governance-fast.ts [--concurrency <n>] [--keep-going]')
+    console.log(
+      'Usage: tsx scripts/run-governance-fast.ts [--concurrency <n>] [--keep-going] [--base <ref>] [--legacy-all]',
+    )
     return 0
   }
+  const selectedGates = selectGovernanceGates(opts)
   let realRoot: string
   let res: { ok: boolean; failedIds: string[] }
   const t0 = Date.now()
   try {
-    realRoot = validateGovernanceRepo(opts.cwd)
-    res = await runTasksParallel(CORE_GOVERNANCE_GATES, { ...opts, cwd: realRoot })
+    realRoot = validateGovernanceRepo(opts.cwd, selectedGates)
+    const baseRef = selectedGates.some((g) => g.needsBase)
+      ? resolveDefaultBaseRef(realRoot, opts.base)
+      : undefined
+    const resolvedTasks = selectedGates.map((g) =>
+      g.needsBase && baseRef && !g.args.includes('--base')
+        ? { ...g, args: [...g.args, '--base', baseRef] }
+        : g,
+    )
+    res = await runTasksParallel(resolvedTasks, { ...opts, cwd: realRoot })
   } catch (err) {
     console.error(`[governance:fast] ERROR: ${(err as Error).message}`)
     return 1
   }
   const ms = Date.now() - t0
-  if (!res.ok) console.error(`[governance:fast] FAILED (${res.failedIds.join(', ')}) in ${ms}ms`)
-  else console.log(`[governance:fast] all ${CORE_GOVERNANCE_GATES.length} gates passed in ${ms}ms`)
+  const modeLabel = opts.legacyAll ? 'legacy-all' : 'core'
+  if (!res.ok)
+    console.error(`[governance:fast] FAILED (${modeLabel}: ${res.failedIds.join(', ')}) in ${ms}ms`)
+  else
+    console.log(
+      `[governance:fast] all ${selectedGates.length} ${modeLabel} gates passed in ${ms}ms`,
+    )
   return res.ok ? 0 : 1
 }
 

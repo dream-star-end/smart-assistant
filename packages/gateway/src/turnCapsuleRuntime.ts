@@ -33,7 +33,7 @@ import {
   setAntigravityPromptStateObserver,
 } from './engine/antigravityPromptState.js'
 import { setLocalCheckpointSavedObserver } from './sessionCheckpointStore.js'
-import type { SessionManager } from './sessionManager.js'
+import type { SessionRegistryPort as SessionManager } from './contracts/sessionRegistryPort.js'
 import {
   RemoteArtifactBlobStore,
   RemoteSessionAuthorityStore,

@@ -19,6 +19,7 @@ import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import {
   FILE_ALLOWED_DIRS,
   TRUSTED_CONTAINER_HOME,
@@ -172,10 +173,7 @@ function normalizeAuthOutcome(res: boolean | InternalBridgeAuthResult): Internal
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Cache-Control', 'no-store')
-  res.end(JSON.stringify(payload))
+  kernelSendJson(res, status, payload, { 'Cache-Control': 'no-store' })
 }
 
 function sendPreviewError(res: ServerResponse, status: number, code: string, message: string): void {

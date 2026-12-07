@@ -310,7 +310,7 @@ export function CommunityTutorials({
               }
             }}
           >
-            <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-control bg-bg px-3 focus-within:ring-2 focus-within:ring-ring">
+            <label className="oc-field-control flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-control/30 px-3 focus-within:border-accent focus-within:ring-2 focus-within:ring-ring/20">
               <Search size={15} className="shrink-0 text-faint" />
               <span className="sr-only">搜索社区教程</span>
               <input
@@ -318,7 +318,7 @@ export function CommunityTutorials({
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder="搜索标题或摘要"
-                className="h-10 min-w-0 flex-1 bg-transparent text-base text-fg outline-none placeholder:text-faint md:text-sm"
+                className="h-10 min-w-0 flex-1 bg-transparent text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm md:text-sm"
               />
             </label>
             <Select

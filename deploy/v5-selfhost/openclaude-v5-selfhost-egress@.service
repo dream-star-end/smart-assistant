@@ -17,9 +17,9 @@ EnvironmentFile=/etc/openclaude/commercial-v5-selfhost.env
 Environment="PATH=/root/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment="NODE_ENV=production"
 Environment="OC_EGRESS_SLOT=%i"
-# 直接 node --import tsx(不经 npx/npm 两层子进程):sd_listen_fds 要求 LISTEN_PID 等于
-# 最终收 fd 的进程 pid,npx 会 fork 导致 pid 不匹配、fd 被丢。
-ExecStart=/usr/bin/node --import tsx packages/commercial/src/egress/main.ts
+# 直接 node dist/egress.mjs(不经 npx/npm 两层子进程,也不冷跑 tsx):sd_listen_fds 要求
+# LISTEN_PID 等于最终收 fd 的进程 pid,npx 会 fork 导致 pid 不匹配、fd 被丢。
+ExecStart=/usr/bin/node dist/egress.mjs
 NonBlocking=true
 Restart=on-failure
 RestartSec=5

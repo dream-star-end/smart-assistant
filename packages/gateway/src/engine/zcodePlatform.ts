@@ -9,6 +9,12 @@ import { type IdentityCompatRuntimeContext, identityCompatEnvironment } from '@o
 import { paths } from '@openclaude/storage'
 import { issueDelegateContextToken } from '../delegateContext.js'
 import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
+import {
+  OPENCLAUDE_REMOTE_MCP_CODEX_ID,
+  buildRemoteMcpBridgeEnv,
+  hasRemoteMcpBridgeEndpoint,
+  resolveMcpRemoteBridgeLaunch,
+} from '../mcpRemoteBridgeEntry.js'
 import { PLATFORM_MEMORY_MCP_TOOLS } from './platformMemoryMcpTools.js'
 
 export const ZCODE_MEMORY_MCP_TOOLS = PLATFORM_MEMORY_MCP_TOOLS
@@ -126,17 +132,30 @@ export function createZcodePlatformArtifacts(
           : {}),
         ...(input.skillTrainRunId ? { OPENCLAUDE_SKILL_TRAIN_RUN_ID: input.skillTrainRunId } : {}),
       }
-      config.features = { mcp: true }
-      config.mcp = {
-        servers: {
-          openclaude_memory: {
-            type: 'stdio',
-            command: mcpLaunch.command,
-            args: mcpLaunch.args,
-            env,
-          },
+      const servers: Record<string, unknown> = {
+        openclaude_memory: {
+          type: 'stdio',
+          command: mcpLaunch.command,
+          args: mcpLaunch.args,
+          env,
         },
       }
+      if (!input.skillEvalMode) {
+        const probeEnv: NodeJS.ProcessEnv = { ...process.env, OPENCLAUDE_HOME: openclaudeHome }
+        if (hasRemoteMcpBridgeEndpoint(probeEnv)) {
+          const remoteLaunch = resolveMcpRemoteBridgeLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
+          if (remoteLaunch) {
+            servers[OPENCLAUDE_REMOTE_MCP_CODEX_ID] = {
+              type: 'stdio',
+              command: remoteLaunch.command,
+              args: remoteLaunch.args,
+              env: buildRemoteMcpBridgeEnv({ openclaudeHome, env: probeEnv }),
+            }
+          }
+        }
+      }
+      config.features = { mcp: true }
+      config.mcp = { servers }
       advertisedMcpTools.push(...ZCODE_MEMORY_MCP_TOOLS)
     }
 

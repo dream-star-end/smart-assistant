@@ -14,10 +14,13 @@ import path from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
+  ALL_LEGACY_GOVERNANCE_GATES,
   CORE_GOVERNANCE_GATES,
+  LEGACY_GOVERNANCE_GATES,
   parseGovernanceFastArgs,
   runGovernanceFast,
   runTasksParallel,
+  selectGovernanceGates,
 } from '../run-governance-fast.js'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -49,79 +52,106 @@ function makeTempGitRepo(
   return { dir, git }
 }
 
+function writeStubGates(
+  dir: string,
+  gates: readonly { id: string; script: string }[],
+  realIds: ReadonlySet<string> = new Set(),
+) {
+  for (const g of gates) {
+    mkdirSync(path.join(dir, path.dirname(g.script)), { recursive: true })
+    if (realIds.has(g.id)) {
+      copyFileSync(path.join(REPO_ROOT, g.script), path.join(dir, g.script))
+    } else if (g.script.endsWith('.sh')) {
+      writeFileSync(path.join(dir, g.script), '#!/usr/bin/env bash\nexit 0\n')
+    } else {
+      writeFileSync(path.join(dir, g.script), 'process.exit(0)\n')
+    }
+  }
+}
+
 function makeChangelogGateRepo(t: { after: (fn: () => void) => void }) {
   const repo = makeTempGitRepo(t)
   writeFileSync(path.join(repo.dir, 'changelog.json'), '{"entries":[]}\n')
   repo.git('add', 'changelog.json')
   repo.git('commit', '-qm', 'add changelog')
-  for (const g of CORE_GOVERNANCE_GATES) {
-    mkdirSync(path.join(repo.dir, path.dirname(g.script)), { recursive: true })
-    if (g.id === 'changelog-guard') {
-      copyFileSync(path.join(REPO_ROOT, g.script), path.join(repo.dir, g.script))
-    } else {
-      writeFileSync(path.join(repo.dir, g.script), 'process.exit(0)\n')
-    }
-  }
+  writeStubGates(repo.dir, ALL_LEGACY_GOVERNANCE_GATES, new Set(['changelog-guard']))
   repo.git('add', '.')
   repo.git('commit', '-qm', 'add gates')
   return repo
 }
 
-describe('run-governance-fast pure 14-gate concurrent executor', () => {
-  test('registers all 14 legacy governance fast gates with full literal paths and exact CLI args', () => {
-    assert.equal(CORE_GOVERNANCE_GATES.length, 14)
+describe('run-governance-fast lean safety-first concurrent executor (OCV5-955)', () => {
+  test('default CORE_GOVERNANCE_GATES keeps core safety gates and excludes heavy legacy governance gates unless --legacy-all', () => {
     const srcText = readFileSync(path.join(REPO_ROOT, 'scripts/run-governance-fast.ts'), 'utf8')
-    for (const g of CORE_GOVERNANCE_GATES) {
+    const coreIds = new Set(CORE_GOVERNANCE_GATES.map((g) => g.id))
+    const legacyIds = new Set(LEGACY_GOVERNANCE_GATES.map((g) => g.id))
+
+    // Must retain hard safety bottom lines in default fast gate
+    assert.ok(coreIds.has('security-sast'), 'missing check-security-sast in default gates')
+    assert.ok(coreIds.has('pg-migration-safety'), 'missing check-pg-migration-safety in default gates')
+    assert.ok(coreIds.has('context-static'), 'missing check-context-static in default gates')
+
+    const sastGate = CORE_GOVERNANCE_GATES.find((g) => g.id === 'security-sast')
+    assert.equal(sastGate?.script, 'scripts/check-security-sast.ts')
+    assert.deepEqual(sastGate?.args, ['--enforce'])
+
+    const pgGate = CORE_GOVERNANCE_GATES.find((g) => g.id === 'pg-migration-safety')
+    assert.equal(pgGate?.script, 'scripts/check-pg-migration-safety.ts')
+    assert.equal(pgGate?.needsBase, true)
+
+    const ctxGate = CORE_GOVERNANCE_GATES.find((g) => g.id === 'context-static')
+    assert.equal(ctxGate?.script, 'scripts/check-context-static.ts')
+    assert.deepEqual(ctxGate?.args, ['--skip-sub-evals'])
+
+    // Heavy/advisory governance gates MUST be excluded from default CORE_GOVERNANCE_GATES
+    // and available via --legacy-all (LEGACY_GOVERNANCE_GATES).
+    const movedOut = [
+      'debt-ttl',
+      'monotonic-baselines',
+      'file-size-ratchet',
+      'ai-smells-ratchet',
+      'complexity-ratchet',
+      'clones-ratchet',
+      'incident-regressions',
+      'fix-trailers',
+      'a0-monotonic',
+      'cross-family-audit',
+    ]
+    for (const id of movedOut) {
+      assert.equal(coreIds.has(id), false, `${id} must NOT be in default CORE_GOVERNANCE_GATES`)
+      assert.equal(legacyIds.has(id), true, `${id} should remain opt-in via --legacy-all`)
+    }
+
+    for (const g of ALL_LEGACY_GOVERNANCE_GATES) {
       assert.ok(srcText.includes(`'${g.script}'`), `missing literal '${g.script}'`)
       assert.equal(g.args.includes('--base'), false)
     }
-    const ctxGate = CORE_GOVERNANCE_GATES.find((g) => g.id === 'context-static')
-    assert.ok(ctxGate)
-    assert.equal(ctxGate.script, 'scripts/check-context-static.ts')
-    assert.deepEqual(ctxGate.args, ['--skip-sub-evals'])
 
-    const pkg = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')) as {
-      scripts: Record<string, string>
-    }
-    const npmBackedGates: Record<string, string> = {
-      'docs-links': 'check:docs-links',
-      'ui-gates': 'check:ui-gates',
-      'no-weak-downgrade': 'check:no-weak-downgrade',
-      'route-sync': 'check:route-sync',
-      'changelog-guard': 'check:changelog-guard',
-      'feature-flags-ttl': 'check:feature-flags-ttl',
-      'rest-contract': 'check:rest-contract',
-      'scheduler-wiring': 'lint:scheduler-wiring',
-      'agent-containers-sql': 'lint:agent-containers-sql',
-      'test-retries': 'check:test-retries',
-      'integ-tiers': 'lint:integ-tiers',
-      'e2e-selectors': 'check:v5:e2e-selectors',
-      'debt-ttl': 'check:debt-ttl',
-    }
-    for (const [id, npmKey] of Object.entries(npmBackedGates)) {
-      const gate = CORE_GOVERNANCE_GATES.find((g) => g.id === id)
-      assert.ok(gate, `missing gate ${id}`)
-      const expectedCmd = `tsx ${[gate.script, ...gate.args].join(' ')}`
-      assert.equal(pkg.scripts[npmKey], expectedCmd, `drift between ${npmKey} and ${id}`)
-    }
+    assert.equal(selectGovernanceGates({ legacyAll: false }).length, CORE_GOVERNANCE_GATES.length)
+    assert.equal(
+      selectGovernanceGates({ legacyAll: true }).length,
+      CORE_GOVERNANCE_GATES.length + LEGACY_GOVERNANCE_GATES.length,
+    )
 
     const parsed = parseGovernanceFastArgs(
-      ['--concurrency', '4', '--keep-going', '--cwd', REPO_ROOT],
+      ['--concurrency', '4', '--keep-going', '--legacy-all', '--base', 'HEAD', '--cwd', REPO_ROOT],
       {},
     )
     assert.equal(parsed.concurrency, 4)
     assert.equal(parsed.keepGoing, true)
+    assert.equal(parsed.legacyAll, true)
+    assert.equal(parsed.base, 'HEAD')
     assert.equal(parsed.cwd, REPO_ROOT)
     assert.throws(() => parseGovernanceFastArgs(['--bogus-flag'], {}), /unknown argument/)
-    assert.throws(() => parseGovernanceFastArgs(['--base', 'HEAD'], {}), /unknown argument/)
+    assert.throws(() => parseGovernanceFastArgs(['--base'], {}), /--base requires a value/)
     assert.throws(
       () => parseGovernanceFastArgs(['--concurrency', '0'], {}),
       /invalid --concurrency/,
     )
   })
 
-  test('fails closed on non-root --cwd and missing required gate scripts, and passes when all 14 succeed', async (t) => {
-    const { dir } = makeTempGitRepo(t)
+  test('fails closed on non-root --cwd and missing required gate scripts, passes when core gates succeed, and catches destructive DDL', async (t) => {
+    const { dir, git } = makeTempGitRepo(t)
     mkdirSync(path.join(dir, 'docs'), { recursive: true })
 
     assert.equal(
@@ -129,17 +159,27 @@ describe('run-governance-fast pure 14-gate concurrent executor', () => {
       1,
     )
 
-    for (const g of CORE_GOVERNANCE_GATES) {
-      mkdirSync(path.join(dir, path.dirname(g.script)), { recursive: true })
-      writeFileSync(path.join(dir, g.script), 'process.exit(0)\n')
-    }
-    rmSync(path.join(dir, 'scripts/check-docs-links.ts'))
+    writeStubGates(dir, CORE_GOVERNANCE_GATES, new Set(['pg-migration-safety']))
+    rmSync(path.join(dir, 'scripts/check-security-sast.ts'))
     assert.equal(await runGovernanceFast(parseGovernanceFastArgs(['--cwd', dir], {})), 1)
 
-    writeFileSync(path.join(dir, 'scripts/check-docs-links.ts'), 'process.exit(0)\n')
+    writeFileSync(path.join(dir, 'scripts/check-security-sast.ts'), 'process.exit(0)\n')
+    git('add', '.')
+    git('commit', '-qm', 'seed core gates')
+
     assert.equal(
       await runGovernanceFast(parseGovernanceFastArgs(['--cwd', dir, '--concurrency', '4'], {})),
       0,
+    )
+
+    // Destructive PG DDL MUST block default fast gate!
+    const migDir = path.join(dir, 'packages/commercial/src/db/migrations')
+    mkdirSync(migDir, { recursive: true })
+    writeFileSync(path.join(migDir, '9999_drop.sql'), 'ALTER TABLE users DROP COLUMN legacy;\n')
+    assert.equal(
+      await runGovernanceFast(parseGovernanceFastArgs(['--cwd', dir, '--concurrency', '4'], {})),
+      1,
+      'destructive PG DDL must fail default fast gate',
     )
   })
 
@@ -180,7 +220,7 @@ describe('run-governance-fast pure 14-gate concurrent executor', () => {
     assert.equal(keepRes.failedIds.length, 2)
   })
 
-  test('normalizes symlinked --cwd so real changelog-guard executes and fails on unauthorized edit', async (t) => {
+  test('normalizes symlinked --cwd so real changelog-guard executes under --legacy-all and fails on unauthorized edit', async (t) => {
     const { dir } = makeChangelogGateRepo(t)
     writeFileSync(path.join(dir, 'changelog.json'), '{"entries":["unauthorized"]}\n')
 
@@ -204,12 +244,14 @@ describe('run-governance-fast pure 14-gate concurrent executor', () => {
     assert.deepEqual(aliasRes.failedIds, ['changelog-guard'])
 
     assert.equal(
-      await runGovernanceFast(parseGovernanceFastArgs(['--cwd', dir, '--concurrency', '4'], {})),
+      await runGovernanceFast(
+        parseGovernanceFastArgs(['--cwd', dir, '--concurrency', '4', '--legacy-all'], {}),
+      ),
       1,
     )
     assert.equal(
       await runGovernanceFast(
-        parseGovernanceFastArgs(['--cwd', aliasPath, '--concurrency', '4'], {}),
+        parseGovernanceFastArgs(['--cwd', aliasPath, '--concurrency', '4', '--legacy-all'], {}),
       ),
       1,
     )
@@ -267,12 +309,16 @@ describe('run-governance-fast pure 14-gate concurrent executor', () => {
     const runner = path.join(REPO_ROOT, 'scripts/run-governance-fast.ts')
     const runCli = (targetCwd: string, runCwd: string, idxVal: string) => {
       try {
-        execFileSync(process.execPath, [tsxCli, runner, '--cwd', targetCwd, '--concurrency', '4'], {
-          cwd: runCwd,
-          env: { ...makeCleanGitEnv(dir), GIT_INDEX_FILE: idxVal },
-          encoding: 'utf8',
-          stdio: 'pipe',
-        })
+        execFileSync(
+          process.execPath,
+          [tsxCli, runner, '--cwd', targetCwd, '--concurrency', '4', '--legacy-all'],
+          {
+            cwd: runCwd,
+            env: { ...makeCleanGitEnv(dir), GIT_INDEX_FILE: idxVal },
+            encoding: 'utf8',
+            stdio: 'pipe',
+          },
+        )
         return { status: 0, stderr: '' }
       } catch (err) {
         const e = err as { status?: number; stderr?: string | Buffer }

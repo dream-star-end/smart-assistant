@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { createStickToBottomController } from "../src/components/chat/stickToBottom";
-import { attachWheelFence } from "../src/components/chat/wheelFence";
+import { createStickToBottomController } from "../src/lib/chat/stickToBottom";
+import { attachWheelFence } from "../src/lib/chat/wheelFence";
 import { createFindPendingFence } from "./find-pending-fence";
 
 describe("find fixture pending fence ownership", () => {

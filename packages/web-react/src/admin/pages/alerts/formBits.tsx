@@ -1,5 +1,5 @@
-import { type ReactNode, type SelectHTMLAttributes, forwardRef } from "react";
-import { cn } from "../../../lib/utils";
+import type { ReactNode } from "react";
+import { NativeSelectAdapter } from "../../components/NativeSelectAdapter";
 
 /** 表单行:标签 + 控件 + 可选说明。告警各建/改通道 Modal 共用。 */
 export function Field({
@@ -20,21 +20,8 @@ export function Field({
   );
 }
 
-/** 原生 select,套 Input 视觉(在 Modal 内比 DropdownMenu 更稳,无 portal/焦点纠缠)。 */
-export const NativeSelect = forwardRef<
-  HTMLSelectElement,
-  SelectHTMLAttributes<HTMLSelectElement>
->(({ className, ...props }, ref) => (
-  <select
-    ref={ref}
-    className={cn(
-      "oc-field-control h-10 w-full rounded-lg border border-border px-3 text-base md:text-sm text-fg outline-none disabled:opacity-50",
-      className,
-    )}
-    {...props}
-  />
-));
-NativeSelect.displayName = "NativeSelect";
+/** 告警表单下拉选择，底层统一走平台自定义 ui/Select（支持 Modal 内安全浮层）。 */
+export const NativeSelect = NativeSelectAdapter;
 
 /** 分步操作指引(建 Telegram/群机器人/智能机器人 通道时的前置说明)。 */
 export function StepHint({ steps }: { steps: ReactNode[] }) {

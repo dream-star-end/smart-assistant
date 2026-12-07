@@ -15,12 +15,13 @@
     {
       "id": "minimax",
       "inboundModelIds": [
+        "MiniMax-M4",
         "MiniMax-M3"
       ],
-      "maxInputTokens": 512000,
+      "maxInputTokens": 1000000,
       "upstreamEndpoint": "https://api.minimaxi.com/anthropic/v1/messages",
       "capabilityZero": true,
-      "contextWindow": 512000,
+      "contextWindow": 1000000,
       "supportsVision": true
     },
     {
@@ -31,17 +32,6 @@
       ],
       "maxInputTokens": 1000000,
       "upstreamEndpoint": "https://ark.cn-beijing.volces.com/api/coding/v1/messages",
-      "capabilityZero": true,
-      "contextWindow": 1000000,
-      "supportsVision": false
-    },
-    {
-      "id": "zai",
-      "inboundModelIds": [
-        "glm-5.3-zai"
-      ],
-      "maxInputTokens": 1000000,
-      "upstreamEndpoint": "https://api.z.ai/api/anthropic/v1/messages",
       "capabilityZero": true,
       "contextWindow": 1000000,
       "supportsVision": false

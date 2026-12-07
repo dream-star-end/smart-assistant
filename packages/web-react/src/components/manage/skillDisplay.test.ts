@@ -1,5 +1,13 @@
 import { describe, expect, test } from "vitest";
-import { isSecretSkill, skillDisplayTitle, skillHeading } from "./skillDisplay";
+import { ApiError } from "../../lib/api";
+import {
+  MAX_SKILL_DESCRIPTION_LENGTH,
+  formatSkillErrorMessage,
+  isSecretSkill,
+  skillDisplayTitle,
+  skillHeading,
+  validateSkillDescription,
+} from "../../lib/skillDisplay";
 
 describe("isSecretSkill", () => {
   test("改造前写死的三个 slug 都按规则命中", () => {
@@ -103,5 +111,92 @@ describe("skillHeading", () => {
     expect(skillHeading("``` a`b\n# 真的")).toBe("真的");
     expect(skillHeading("# ###")).toBeNull();
     expect(skillHeading("#")).toBeNull();
+  });
+});
+
+describe("validateSkillDescription 与 formatSkillErrorMessage（Skill-P2-4）", () => {
+  test("校验技能描述空值、边界 1024 字与超限红字文案", () => {
+    expect(validateSkillDescription("   ")).toEqual({
+      length: 0,
+      isEmpty: true,
+      isTooLong: false,
+      error: "请填写技能描述（触发该技能的重要依据）",
+    });
+
+    const atLimit = validateSkillDescription("测".repeat(MAX_SKILL_DESCRIPTION_LENGTH));
+    expect(atLimit).toEqual({
+      length: 1024,
+      isEmpty: false,
+      isTooLong: false,
+      error: null,
+    });
+
+    const overLimit = validateSkillDescription("测".repeat(MAX_SKILL_DESCRIPTION_LENGTH + 5));
+    expect(overLimit.isTooLong).toBe(true);
+    expect(overLimit.length).toBe(1029);
+    expect(overLimit.error).toContain("1024");
+    expect(overLimit.error).toContain("超出 5 字");
+  });
+
+  test("将后端英文保留名与字段校验错误映射为友好中文提示", () => {
+    expect(
+      formatSkillErrorMessage(
+        new ApiError({
+          status: 400,
+          message: "name 'advisor' reserved for platform baseline skill — choose a different name",
+        }),
+        "创建技能失败",
+      ),
+    ).toBe("技能标识「advisor」为平台内置保留名称，请更换其他标识后重试。");
+
+    expect(
+      formatSkillErrorMessage(
+        new ApiError({
+          status: 400,
+          message: "name 'daily-seed' reserved for a platform agent-seed skill — choose a different name",
+        }),
+        "创建技能失败",
+      ),
+    ).toBe("技能标识「daily-seed」为平台内置保留名称，请更换其他标识后重试。");
+
+    expect(
+      formatSkillErrorMessage(
+        new ApiError({ status: 400, message: "description required, max 1024 chars" }),
+        "保存失败",
+      ),
+    ).toContain("1024");
+
+    expect(
+      formatSkillErrorMessage(
+        new ApiError({ status: 400, message: "name must be lowercase a-z 0-9 hyphens" }),
+        "创建失败",
+      ),
+    ).toContain("仅支持小写字母、数字和连字符");
+
+    expect(
+      formatSkillErrorMessage(
+        new ApiError({ status: 400, message: "slug must match /^[a-z0-9-]+$/" }),
+        "创建失败",
+      ),
+    ).toContain("技能标识格式不正确");
+
+    expect(
+      formatSkillErrorMessage(
+        new ApiError({ status: 400, message: "name too long (max 64)" }),
+        "创建失败",
+      ),
+    ).toBe("技能标识长度不能超过 64 个字符。");
+
+    expect(
+      formatSkillErrorMessage(
+        new ApiError({ status: 412, message: "already exists" }),
+        "创建失败",
+        { slug: "weekly-report" },
+      ),
+    ).toBe("技能标识「weekly-report」已存在，请修改标识后重试。");
+
+    expect(formatSkillErrorMessage(new Error("unknown internal error"), "保存正文失败")).toBe(
+      "保存正文失败",
+    );
   });
 });

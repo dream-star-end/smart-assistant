@@ -160,7 +160,7 @@ export function CreateProjectDialog({
           />
         </Field>
 
-        <Field label="文件（可选）" hint={`拖进来或点选，最多 ${FILES_MAX} 个。创建后会作为项目文件，智能体可以读取。`}>
+        <Field label="文件（可选）" hint={`拖进来或点选，最多 ${FILES_MAX} 个。创建后会作为项目文件，专家可以读取。`}>
           <div>
             <label
               htmlFor={fileInputId}

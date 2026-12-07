@@ -446,26 +446,56 @@ function calcChart(v: unknown, inputs: CalcInput[], outIds: Set<string>): CalcCh
 
 function table(raw: Record<string, unknown>, ctx: Ctx): TableSpec | null {
   const columns: TableSpec["columns"] = [];
+  const colKeys: (string | undefined)[] = [];
   for (const c of arr(raw.columns)) {
     if (typeof c === "string" || typeof c === "number") {
       const label = str(c);
-      if (label) columns.push({ label, align: "left", bar: false });
+      if (label) {
+        columns.push({ label, align: "left", bar: false });
+        colKeys.push(undefined);
+      }
     } else if (c && typeof c === "object") {
       const o = c as Record<string, unknown>;
-      const label = str(o.label ?? o.name ?? o.title);
+      const key = str(o.key ?? o.id ?? o.field ?? o.dataIndex ?? (o.label != null || o.title != null ? o.name : undefined));
+      const label = str(o.label ?? o.name ?? o.title ?? key);
       if (!label) continue;
       columns.push({ label, ...optional("unit", str(o.unit, 24)), align: o.align === "right" ? "right" : "left", bar: o.bar === true });
+      colKeys.push(key);
     }
   }
   const cols = cap(columns, LIMITS.tableCols, ctx, "列");
+  const keys = colKeys.slice(0, cols.length);
   const rows: Cell[][] = [];
   for (const r of arr(raw.rows)) {
     let cells: unknown[];
     if (Array.isArray(r)) cells = r;
     else if (r && typeof r === "object") {
-      // 对象行:按列名取值(模型常写 [{"型号":"A","重量":1.2}])。
+      // 对象行:优先按列 key/id/field/dataIndex 取值,再按列名 label 取值(兼容模型写 {"key":"item","label":"检查项"} + {"item":"..."} 或 {"型号":"A"})。
       const o = r as Record<string, unknown>;
-      cells = cols.length ? cols.map((c) => o[c.label]) : Object.values(o);
+      if (cols.length) {
+        let matched = false;
+        cells = cols.map((c, idx) => {
+          const k = keys[idx];
+          if (k !== undefined && Object.prototype.hasOwnProperty.call(o, k)) {
+            matched = true;
+            return o[k];
+          }
+          if (Object.prototype.hasOwnProperty.call(o, c.label)) {
+            matched = true;
+            return o[c.label];
+          }
+          return undefined;
+        });
+        // 整行都未命中任何列 key 或 label(例如 columns 仅给中文名、rows 给英文键)时,按属性顺序兜底。
+        if (!matched) {
+          const vals = Object.values(o);
+          if (vals.length > 0 && vals.length <= cols.length) {
+            cells = vals;
+          }
+        }
+      } else {
+        cells = Object.values(o);
+      }
     } else continue;
     const row = cells.slice(0, cols.length || LIMITS.tableCols).map((x): Cell => {
       if (x === null || x === undefined) return null;
@@ -1145,7 +1175,7 @@ const DRAFT_KIND_ALIASES: Record<string, DraftKind> = {
 /** 成稿是要原样拿走的交付物:不截断(整块已受 IUI_MAX_BLOCK_BYTES 限制),只统一换行、去掉首尾空行。 */
 function draftText(v: unknown): string | undefined {
   if (typeof v !== "string") return undefined;
-  const t = v.replace(/\r\n?/g, "\n").replace(/^\n+|\s+$/g, "");
+  const t = v.replace(/\r\n?/g, "\n").replace(/^\n+/, "").trimEnd();
   return t || undefined;
 }
 

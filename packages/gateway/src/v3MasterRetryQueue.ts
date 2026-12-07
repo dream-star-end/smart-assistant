@@ -58,9 +58,14 @@ import { paths } from '@openclaude/storage'
 import { createLogger } from './logger.js'
 import {
   V3SinkError,
+  type DrainStats,
+  type V3MasterRetryEntry,
+  type V3MasterRetryQueue,
   type V3MasterSinkWirePayload,
   type V3SinkErrorClass,
-} from './v3MasterSink.js'
+} from './v3MasterSinkTypes.js'
+
+export type { DrainStats, V3MasterRetryEntry, V3MasterRetryQueue }
 
 const log = createLogger({ module: 'v3MasterRetryQueue' })
 
@@ -97,17 +102,19 @@ export function retryBackoffMs(attempts: number): number {
 
 /**
  * 长尾冷退避档位(仅降频,严守 lossless 绝不按年龄删除有效付费数据):
- * 长期无法收敛的条目(如历史 session_missing / 永久 incomplete 503 大文件)若一直停在 5min,
- * 会每 5 分钟全量重写+fsync 几十 MB 并持续打 503。达到长尾阈值后分两档降频:
- *   - Tier 1: attempts >= 30 且距 firstSeenAt >= 24h → 1h
- *   - Tier 2: attempts >= 100 且距 firstSeenAt >= 72h → 6h
+ * 长期无法收敛的条目(如历史 session_missing / 永久 incomplete 503 大文件)若在首日 24h 内
+ * 一直停在 5min,单条 5-16MB 文件首日就会重试 ~288 次、全量重写+重传数 GB。
+ * 达到长尾阈值后分两档降频(按 attempts 或 age 任一触发,同时保留前 5 次快速恢复窗口):
+ *   - Tier 1: attempts >= 20 或 (attempts >= 6 且距 firstSeenAt >= 24h) → 1h
+ *   - Tier 2: attempts >= 48 或 (attempts >= 20 且距 firstSeenAt >= 72h) → 6h
  * 账务/免单待结算(TURN_TAPE_BILLING_PENDING / TURN_WAIVER_PENDING)豁免冷退避,
  * 维持常规 5min 封顶以保障账务收敛速度。
  */
-export const COLD_BACKOFF_TIER1_ATTEMPTS = 30
+export const COLD_BACKOFF_AGE_MIN_ATTEMPTS = 6
+export const COLD_BACKOFF_TIER1_ATTEMPTS = 20
 export const COLD_BACKOFF_TIER1_AGE_MS = 24 * 60 * 60 * 1000
 export const COLD_BACKOFF_TIER1_MS = 60 * 60_000
-export const COLD_BACKOFF_TIER2_ATTEMPTS = 100
+export const COLD_BACKOFF_TIER2_ATTEMPTS = 48
 export const COLD_BACKOFF_TIER2_AGE_MS = 72 * 60 * 60 * 1000
 export const COLD_BACKOFF_TIER2_MS = 6 * 60 * 60_000
 
@@ -121,10 +128,16 @@ export function entryRetryBackoffMs(
     return base
   }
   const ageMs = Math.max(0, refNowMs - entry.firstSeenAt)
-  if (entry.attempts >= COLD_BACKOFF_TIER2_ATTEMPTS && ageMs >= COLD_BACKOFF_TIER2_AGE_MS) {
+  if (
+    entry.attempts >= COLD_BACKOFF_TIER2_ATTEMPTS ||
+    (entry.attempts >= COLD_BACKOFF_TIER1_ATTEMPTS && ageMs >= COLD_BACKOFF_TIER2_AGE_MS)
+  ) {
     return Math.max(base, COLD_BACKOFF_TIER2_MS)
   }
-  if (entry.attempts >= COLD_BACKOFF_TIER1_ATTEMPTS && ageMs >= COLD_BACKOFF_TIER1_AGE_MS) {
+  if (
+    entry.attempts >= COLD_BACKOFF_TIER1_ATTEMPTS ||
+    (entry.attempts >= COLD_BACKOFF_AGE_MIN_ATTEMPTS && ageMs >= COLD_BACKOFF_TIER1_AGE_MS)
+  ) {
     return Math.max(base, COLD_BACKOFF_TIER1_MS)
   }
   return base
@@ -145,63 +158,8 @@ export function defaultQueueDir(): string {
   return join(paths.home, 'v3-master-retry.d')
 }
 
-export interface V3MasterRetryEntry {
-  schemaVersion: 1
-  /** Wire payload shape — agentId optional so legacy on-disk entries
-   *  (pre-2026-05-13, before the agentId disambiguator was added) can
-   *  still be drained after a gateway upgrade. New entries always carry
-   *  agentId because live callers in sessionManager use the strict
-   *  V3MasterSinkPayload variant that requires it. */
-  payload: V3MasterSinkWirePayload & { createdAt: number }
-  firstSeenAt: number
-  attempts: number
-  lastErrorClass?: V3SinkErrorClass
-  lastErrorAt?: number
-  /** Truncated error message; never the bearer / payload body. */
-  lastErrorMessage?: string
-  /** Set after master 200 with settlementHandoff (rev2 B1). Retry cap applies
-   *  only then, and never to TURN_TAPE_BILLING_PENDING / TURN_WAIVER_PENDING. */
-  settlementHandoff?: boolean
-}
-
 export const FINALIZE_RETRY_CAP_AFTER_HANDOFF = 30
 const BILLING_OR_WAIVER_PENDING_RE = /TURN_TAPE_BILLING_PENDING|TURN_WAIVER_PENDING/
-
-export interface DrainStats {
-  considered: number
-  drained: number
-  retried: number
-  ttlDropped: number
-  fatalDropped: number
-  errors: number
-  /** Entry remained queued (transient/session_missing, attempts bumped). */
-  pending: number
-  /** Entries skipped in backoff window via in-memory (ino, mtimeMs, size) index without readFile/JSON.parse. */
-  backoffCacheHits?: number
-  /** Crash-orphaned *.json.tmp-<pid>-<hex> files older than STALE_TMP_TTL_MS unlinked in this pass. */
-  staleTmpCleaned?: number
-}
-
-export interface V3MasterRetryQueue {
-  /** Persist before the first network attempt. Returns an opaque receipt. */
-  stageDurable(entry: V3MasterRetryEntry): Promise<string>
-  /** Remove only after master success or an explicit 410 deletion ACK. */
-  ackDurable(receipt: string): Promise<void>
-  enqueueDurable(entry: V3MasterRetryEntry): Promise<void>
-  drainOnce(): Promise<DrainStats>
-  /** Fire-and-forget kick. Used by enqueue+post-attempt callers and the
-   *  periodic timer. Always single-flight. */
-  kick(): void
-  startPeriodic(): void
-  stopPeriodic(): void
-  /** Inspect-only — used by tests + metrics. */
-  pendingCount(): Promise<number>
-  /** RFC-v5-durable-turn-dispatch §3 boot recovery ① — is there a staged entry
-   *  for this (dispatchId, attemptNo)? True = tape was already fsynced before
-   *  the crash → the inbox row can safely go sink_staged (the drainer will
-   *  deliver it). Scans on-disk entries; ENOENT-tolerant. */
-  hasEntryForDispatch(dispatchId: string, attemptNo: number): Promise<boolean>
-}
 
 export interface MakeV3MasterRetryQueueDeps {
   /** Where to put files. Defaults to defaultQueueDir(). */
@@ -601,6 +559,27 @@ export function makeV3MasterRetryQueue(deps: MakeV3MasterRetryQueueDeps): V3Mast
             turnIndex: entry.payload.turnIndex,
           })
           await quarantine(filepath, 'immutable_conflict')
+          backoffCache.delete(name)
+          await fsyncDir()
+          continue
+        }
+        if (
+          err instanceof V3SinkError &&
+          err.errorClass === 'invalid_body' &&
+          err.httpStatus === 400
+        ) {
+          // 确定性客户端协议体错误(400 INVALID_BODY / BAD_REQUEST / VALIDATION_ERROR):
+          // 本地不可变 payload 重试恒失败。绝不删除数据，原子重命名隔离为
+          // *.quarantine-invalid_body-* 留存排障证据并立即移出热重试循环。
+          stats.fatalDropped++
+          log.warn('v3MasterRetryQueue: deterministic invalid_body (400), quarantining', {
+            name,
+            sessionId: entry.payload.sessionId,
+            turnIndex: entry.payload.turnIndex,
+            httpStatus: err.httpStatus,
+            error: err.message,
+          })
+          await quarantine(filepath, 'invalid_body')
           backoffCache.delete(name)
           await fsyncDir()
           continue

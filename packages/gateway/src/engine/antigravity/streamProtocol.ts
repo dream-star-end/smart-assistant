@@ -16,9 +16,10 @@ import {
   antigravityToolOutput,
 } from '../antigravityToolNormalize.js'
 import { AntigravityToolBackfiller, isBackfillableAntigravityFileTool } from '../antigravityToolBackfill.js'
-import { reapLingeringCliProcessGroup } from '../antigravitySwarmConcurrency.js'
 import { buildAntigravityTurnBillingPair } from '../antigravityDeadlockGuard.js'
 import { recoverAntigravityNativeTrajectory } from '../antigravityNativeTrajectory.js'
+import { reconcileAndCleanupNativeSwarmOnTurnEndAsync } from '../antigravitySwarmAsyncCleanup.js'
+import { isSwarmActivatingToolCall } from '../antigravitySwarmFormat.js'
 import {
   ANTIGRAVITY_ERROR_STEP,
   BOUNDED_FILE_TOOLS,
@@ -54,6 +55,7 @@ export interface AntigravityStreamHost {
   ensureSwarmWatcher(ctx: TurnContext, conversationId: string): void
   stopKeepalive(ctx: TurnContext): void
   commitTerminalSwarmBoard(ctx: TurnContext, phase: SwarmPhase, opts: { emitEvent: boolean; readDisk: boolean }): void
+  reapTurnProcessGroupBounded(ctx: TurnContext, opts?: { naturalExitGraceMs?: number }): Promise<boolean>
   commitNativeId(conversationId: string): void
   emitAdapterEvent(event: string, payload: unknown): void
 }
@@ -270,7 +272,12 @@ function handleToolStep(ctx: TurnContext, step: Record<string, unknown>, state: 
     ctx.boundedFileToolStartedAt.set(id, Date.now())
   }
   if (!ctx.tools.has(id)) registerNewToolStep(ctx, id, nativeName, info.parameters ?? {}, stepIndex)
-  if (SWARM_NATIVE_TOOLS.has(nativeName)) ctx.swarmWatcher?.activateTurnSwarm()
+  if (
+    SWARM_NATIVE_TOOLS.has(nativeName) &&
+    isSwarmActivatingToolCall(nativeName, info.parameters ?? ctx.tools.get(id)?.inputJson)
+  ) {
+    ctx.swarmWatcher?.activateTurnSwarm()
+  }
   if (state === 'DONE' || state === 'ERROR') completeToolStep(ctx, id, nativeName, info, state, stepIndex)
 }
 
@@ -592,6 +599,33 @@ function finalizeResultTextAndSession(
   }
 }
 
+async function settleSwarmReapAndTurnEndCleanup(
+  ctx: TurnContext,
+  host: AntigravityStreamHost,
+): Promise<boolean> {
+  if (ctx.swarmWatcher?.hasTurnActivity() && ctx.proc) {
+    ctx.reapConfirmed = await host.reapTurnProcessGroupBounded(ctx, {
+      naturalExitGraceMs: ctx.procClosed ? 0 : 150,
+    })
+    if (ctx.terminal || ctx.abandoned) return false
+  } else if (!ctx.proc) {
+    ctx.reapConfirmed = true
+  }
+  const hadSwarm = Boolean(ctx.swarmWatcher?.hasTurnActivity()) || ctx.lastEmittedSwarmSnapshot !== null
+  if (!hadSwarm || ctx.params.readOnly === true || !ctx.projection) return true
+  const hooks = host.getTimingHooks()
+  const allowRemove = ctx.reapConfirmed === true && (!ctx.proc || ctx.procClosed) && !ctx.abandoned
+  const cleanup = await reconcileAndCleanupNativeSwarmOnTurnEndAsync(
+    ctx.projection.sessionBrainDir,
+    ctx.conversationId ?? ctx.requestedConversationId,
+    ctx.workspaceCwd,
+    { allowRemove, totalBudgetMs: hooks?.turnEndCleanupBudgetMs, gitBin: hooks?.gitBin },
+  )
+  if (ctx.terminal || ctx.abandoned) return false
+  ctx.turnEndSwarmCleanup = { ...cleanup, allowRemoveApplied: allowRemove }
+  return true
+}
+
 export async function settleAntigravityResult(ctx: TurnContext, host: AntigravityStreamHost): Promise<void> {
   const result = ctx.pendingResult
   if (!result || ctx.terminal || ctx.abandoned || ctx.settling) return
@@ -611,10 +645,7 @@ export async function settleAntigravityResult(ctx: TurnContext, host: Antigravit
     const keepGoing = await maybeRecoverNativeAnswer(ctx, result, status, unanchoredResumeResponse, host)
     if (!keepGoing || ctx.terminal || ctx.abandoned) return
     finalizeResultTextAndSession(ctx, result, status, unanchoredResumeResponse, host)
-    if (ctx.swarmWatcher?.hasTurnActivity() && ctx.proc) {
-      await reapLingeringCliProcessGroup(ctx.proc, () => ctx.procClosed)
-      if (ctx.terminal || ctx.abandoned) return
-    }
+    if (!(await settleSwarmReapAndTurnEndCleanup(ctx, host))) return
     finishAntigravityTurn(ctx, typeof result.num_turns === 'number' ? count(result.num_turns) : 1, host)
   } finally {
     ctx.settling = false

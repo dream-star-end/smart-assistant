@@ -4,73 +4,23 @@
  * Moved verbatim out of server.ts (FINDINGS §7.6, OCV5-533); server.ts re-exports
  * these names, so importers are unchanged.
  */
-import { STATIC_KEY_INBOUND_MODEL_IDS, CODEX_ENGINE_MODEL_IDS, GROK_ENGINE_MODEL_IDS, CURSOR_ENGINE_MODEL_IDS, ZCODE_ENGINE_MODEL_IDS, ANTIGRAVITY_ENGINE_MODEL_IDS } from '@openclaude/protocol'
-import { resolveExecutionModel } from './localExecution.js'
+import { ALLOWED_INBOUND_MODELS, assertKnownExplicitDelegateModel } from './localExecution.js'
+
+export { ALLOWED_INBOUND_MODELS, assertKnownExplicitDelegateModel }
 
 /**
- * 协议级允许的 InboundMessage.model 值(2026-04-26 v1.0.4 加)。
- *
- * 不查 deps.pricing(GatewayDeps 没 pricing;商用版 admin 启用列表是 host 概念,
- * 容器 gateway 拿不到)。新增模型时这里同步更新。安全意义:防止用户 prefs 残留
- * 已下线模型 / 恶意 frame 注入字符串让 CCB --model 拿到非法值导致 spawn 失败 →
- * session 卡死。运行时校验在 server.ts:WS handler 里;export 出来便于 unit test
- * 与未来抽 helper。
- *
- * 当前 commercial 暴露集合:
- *   - gpt-5.5 — codex agent 走 codex JSON-RPC(v5 从 picker dropGptForV5Channel,但入站仍受)
- *   - deepseek-v4-pro — master 侧 direct DeepSeek 静态 key 路由(入站/回放仍注册;执行下线由 catalog 决定,同 glm-5.1/5.2)
- *   - deepseek-v4-flash — provider-neutral 产品 id，master 侧实际走 OpenCode Go 静态 key 路由
- *     二者都在 claude-subscription agent 上跑即可,不需要切 agent
- *   - MiniMax-M3 — master 侧切到 MiniMax Token Plan Anthropic 兼容端点,
- *     同样跑 claude-subscription/non-codex agent,不进 codex-native
- *   - glm-5.1 / glm-5.2 / glm-5.3 — master 侧切到火山方舟 Ark Coding Plan Anthropic 兼容端点,
- *     同 non-codex;2026-08-22 起平台全局默认是 glm-5.3-zai,glm-5.3(ark) 不再做默认
- *
- * **Claude 官方模型(claude-opus-4-7 / claude-sonnet-4-6 / claude-haiku-4-5)已全面下线**
- * (v3 + v5 均不支持),不在白名单;stale prefs / 构造帧带 Claude 模型会被拒,而不是路由到
- * 已下线的 Anthropic 上游。
- *
- * 静态 key 文本 provider 的字面量(deepseek-v4-flash/pro, MiniMax-M3, glm-5.1/5.2/5.3)从
- * @openclaude/protocol 注册表 STATIC_KEY_INBOUND_MODEL_IDS 注入,新增 provider 零改本处。
+ * delegate_task(s) 未显式指定 model 时的默认优先模型(OCV5-1090):
+ * 个人版反重力池额度充裕，默认强模型统一优先 Antigravity Gemini 4 系列
+ * (Neon 主力 / Carbon 备选 / Hydrogen 快档)，彻底移除退役的 grok-build。
+ * 只在 selfhost 豁免门(isEngineLocalTurnExempt)开着时插入候选;显式 model 完全不受影响。
  */
-export const ALLOWED_INBOUND_MODELS = new Set<string>([
-  ...CODEX_ENGINE_MODEL_IDS,
-  ...GROK_ENGINE_MODEL_IDS,
-  ...CURSOR_ENGINE_MODEL_IDS,
-  ...ZCODE_ENGINE_MODEL_IDS,
-  // antigravity 只经 master 签发的 relay route 执行(adapter 无 route 即
-  // ANTIGRAVITY_ROUTE_REQUIRED);列入白名单只是让它与其它托管引擎一样能通过
-  // 委派/入站的型号校验,不构成执行授权。
-  ...ANTIGRAVITY_ENGINE_MODEL_IDS,
-  ...STATIC_KEY_INBOUND_MODEL_IDS,
-])
+export const DELEGATE_DEFAULT_PREFERRED_MODELS = [
+  'antigravity-gemini-4-neon',
+  'antigravity-gemini-4-carbon',
+  'antigravity-gemini-4-hydrogen',
+] as const
 
-/**
- * delegate_task(s) 未显式指定 model 时的默认优先模型:先试 grok-build(上游 grok-4.6)。
- * 只在 selfhost 豁免门(isEngineLocalTurnExempt)开着时插入候选;catalog 无该行 / 不可路由
- * 会被 decideLocalExecution 的候选循环静默跳过,mint 失败则由 handleDelegateTask 回落到
- * DELEGATE_GROK_FALLBACK_MODEL(日志 delegate_grok_fallback)。显式 model 完全不受影响。
- */
-export const DELEGATE_DEFAULT_PREFERRED_MODELS = ['grok-build'] as const
-
-export const DELEGATE_GROK_FALLBACK_MODEL = 'deepseek-v4-flash'
-
-/**
- * Fail-loud for an explicit delegate `--model` slug against the baked inbound set.
- *
- * - absent / empty → inherit, no-op
- * - known baked slug → no-op
- * - unknown → throws `DELEGATE_MODEL_UNKNOWN` (does not inherit)
- *
- * Does **not** consult the model catalog. Catalog outages stay
- * `MODEL_CATALOG_UNAVAILABLE` on the `OC_MODEL_AUTHORITY=1` path; mixing
- * the two would collapse "master unreachable" into "typo". Catalog-only
- * slugs remain the flag-on `decideLocalExecution` path.
- */
-export function assertKnownExplicitDelegateModel(model: string | undefined | null): void {
-  if (typeof model !== 'string' || model === '') return
-  resolveExecutionModel(model, undefined, undefined, { explicit: true })
-}
+export const DELEGATE_GROK_FALLBACK_MODEL = 'antigravity-gemini-4-neon'
 
 /** 同时排队者上限:内存高压期每个等待者都挂着一条 HTTP 请求,不设上限会把
  *  "排队"本身堆成第二波雪崩;超出直接按原闸形状立即拒。 */
@@ -110,6 +60,8 @@ export interface RunDelegateInput {
   isReview?: boolean
   /** 覆盖默认 `agent:<id>:delegate:...`。taskboard 巡检必须传入 buildPatrolSessionKey()。 */
   sessionKey?: string
+  /** Optional read-only guardrail propagated to `sessions.submit` (used by Roundtable). */
+  readOnly?: boolean
   projectId?: string
   workspaceCwd?: string
   runContext?: import('./runContextPersist.js').RunContextDescriptor

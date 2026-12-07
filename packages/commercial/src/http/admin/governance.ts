@@ -31,9 +31,11 @@ const SHA64_RE = /^[0-9a-f]{64}$/;
 const GOVERNANCE_AUDIT_ACTIONS = {
   mode: "governance.mode",
   breakerUnlock: "governance.breaker.unlock",
+  breakerAutoAudit: "governance.breaker.auto_audit",
   approvalApprove: "governance.approval.approve",
   approvalReject: "governance.approval.reject",
   approvalResume: "governance.approval.resume",
+  approvalAutoAudit: "governance.approval.auto_audit",
 } as const;
 
 type GovernanceAuditActionName =
@@ -100,6 +102,15 @@ async function readRequiredObjectBody(req: IncomingMessage): Promise<Record<stri
   return body;
 }
 
+async function readOptionalObjectBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const body = await readJsonBody(req);
+  if (body === undefined) return {};
+  if (!isObj(body) || Array.isArray(body)) {
+    throw new HttpError(400, "VALIDATION", "request body must be a JSON object");
+  }
+  return body;
+}
+
 async function handlePostMode(
   req: IncomingMessage,
   res: ServerResponse,
@@ -139,6 +150,35 @@ async function handlePostBreakerUnlock(
     reason: reason.trim(),
   });
   sendJson(res, 200, { ok: true, breaker });
+}
+
+async function handlePostBreakerAutoAudit(
+  req: IncomingMessage,
+  res: ServerResponse,
+  service: SelfhostGovernanceService,
+  auditCtx: AdminAuditRequestCtx,
+  auditWriter: AdminGovernanceAuditWriter | undefined,
+): Promise<void> {
+  const body = await readOptionalObjectBody(req);
+  if (body.reason !== undefined && typeof body.reason !== "string") {
+    throw new HttpError(400, "VALIDATION", "reason must be a string");
+  }
+  const reason = typeof body.reason === "string" ? body.reason : undefined;
+  const actor = `admin:${String(auditCtx.adminId)}`;
+  const result = await service.autoAuditBreaker(reason, actor);
+  const auditMeta = result.approval?.agentAudit ?? result.approval?.decision?.agentAudit;
+  await recordGovernanceAudit(auditWriter, auditCtx, GOVERNANCE_AUDIT_ACTIONS.breakerAutoAudit, "governance:breaker", null, {
+    tripped: result.breaker.tripped,
+    approvalId: result.approval?.id ?? null,
+    approvalStatus: result.approval?.status ?? null,
+    verdict: auditMeta?.verdict ?? null,
+    model: auditMeta?.model ?? null,
+  });
+  sendJson(res, 200, {
+    ok: true,
+    breaker: result.breaker,
+    ...(result.approval ? { approval: result.approval } : {}),
+  });
 }
 
 function parseOptionalLockFields(body: Record<string, unknown>): {
@@ -238,6 +278,41 @@ async function handlePostApprovalResume(
   sendJson(res, 200, { ok: true, approval });
 }
 
+async function handlePostApprovalAutoAudit(
+  req: IncomingMessage,
+  res: ServerResponse,
+  rawIdSegment: string,
+  service: SelfhostGovernanceService,
+  auditCtx: AdminAuditRequestCtx,
+  auditWriter: AdminGovernanceAuditWriter | undefined,
+): Promise<void> {
+  const id = decodeApprovalIdSegment(rawIdSegment);
+  const body = await readOptionalObjectBody(req);
+  if (body.autoResumeTrain !== undefined && typeof body.autoResumeTrain !== "boolean") {
+    throw new HttpError(400, "VALIDATION", "autoResumeTrain must be a boolean");
+  }
+  const locks = parseOptionalLockFields(body);
+  const actor = `admin:${String(auditCtx.adminId)}`;
+  const approval = await service.autoAuditApproval(
+    id,
+    {
+      ...(typeof body.autoResumeTrain === "boolean" ? { autoResumeTrain: body.autoResumeTrain } : {}),
+      ...(locks.expectedVersion !== undefined ? { expectedVersion: locks.expectedVersion } : {}),
+      ...(locks.expectedSha256 !== undefined ? { expectedSha256: locks.expectedSha256 } : {}),
+    },
+    actor,
+  );
+  const auditMeta = approval.agentAudit ?? approval.decision?.agentAudit;
+  await recordGovernanceAudit(auditWriter, auditCtx, GOVERNANCE_AUDIT_ACTIONS.approvalAutoAudit, `approval:${id}`, null, {
+    status: approval.status,
+    verdict: auditMeta?.verdict ?? null,
+    model: auditMeta?.model ?? null,
+    issuedArtifactId: approval.decision?.issuedArtifactId ?? null,
+    resumeStatus: approval.decision?.resumeStatus ?? null,
+  });
+  sendJson(res, 200, { ok: true, approval });
+}
+
 function parseGovernancePath(req: IncomingMessage): { method: string; suffix: string } {
   const rawUrl = req.url ?? "/";
   const pathPart = rawUrl.split("?")[0] ?? "/";
@@ -272,6 +347,10 @@ async function dispatchGovernanceRoute(
     await handlePostBreakerUnlock(req, res, service, auditCtx, auditWriter);
     return;
   }
+  if (method === "POST" && suffix === "/breaker/auto-audit") {
+    await handlePostBreakerAutoAudit(req, res, service, auditCtx, auditWriter);
+    return;
+  }
   if (method === "POST" && suffix.startsWith("/approvals/") && suffix.endsWith("/decide")) {
     const rawId = suffix.slice("/approvals/".length, -"/decide".length);
     await handlePostApprovalDecide(req, res, rawId, service, auditCtx, auditWriter);
@@ -280,6 +359,11 @@ async function dispatchGovernanceRoute(
   if (method === "POST" && suffix.startsWith("/approvals/") && suffix.endsWith("/resume")) {
     const rawId = suffix.slice("/approvals/".length, -"/resume".length);
     await handlePostApprovalResume(res, rawId, service, auditCtx, auditWriter);
+    return;
+  }
+  if (method === "POST" && suffix.startsWith("/approvals/") && suffix.endsWith("/auto-audit")) {
+    const rawId = suffix.slice("/approvals/".length, -"/auto-audit".length);
+    await handlePostApprovalAutoAudit(req, res, rawId, service, auditCtx, auditWriter);
     return;
   }
   throw new HttpError(404, "NOT_FOUND", "unknown governance endpoint");

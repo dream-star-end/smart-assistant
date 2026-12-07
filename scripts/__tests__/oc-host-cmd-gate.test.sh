@@ -92,12 +92,12 @@ check_class() {
 
 check_class heavy 'cd /wt && tsc -b'
 check_class heavy 'npx vitest'
-check_class heavy 'npx vitest run src/foo.test.ts'
+check_class medium 'npx vitest run src/foo.test.ts'
 check_class heavy 'npm run check'
 check_class heavy 'npm run -- check'
 check_class heavy 'npm exec -- tsc -b'
-check_class heavy 'npm run check:governance:fast'
-check_class heavy 'npm run format'
+check_class medium 'npm run check:governance:fast'
+check_class medium 'npm run format'
 check_class heavy 'npm run build'
 check_class heavy 'npm run custom-project-script'
 check_class heavy 'npm test'
@@ -114,9 +114,9 @@ check_class heavy 'playwright test'
 check_class heavy 'npx playwright test --grep smoke'
 check_class heavy 'cd /wt && git status && npx tsc -b'
 check_class heavy './node_modules/.bin/tsc --noEmit'
-check_class heavy 'env FOO=1 timeout 30 nice -n 10 npx tsx scripts/check-architecture.ts'
+check_class medium 'env FOO=1 timeout 30 nice -n 10 npx tsx scripts/check-architecture.ts'
 check_class heavy 'bash -c "cd /wt && npx tsc -b"'
-check_class heavy 'node --test scripts/__tests__/v5TaskHost.node-test.mjs'
+check_class medium 'node --test scripts/__tests__/v5TaskHost.node-test.mjs'
 check_class heavy 'docker compose -f compose.yml build'
 check_class heavy 'go test ./...'
 check_class heavy 'pytest tests/'
@@ -1128,6 +1128,560 @@ e2e_wrap_out="$(env -u OC_HOST_GATE_ACTIVE \
   "$GATE")"
 assert_eq "real rendered host wrapper executes end-to-end through gate with env & args intact" \
   "E2E_NPX:supersecret_999:tsc -b --token=secret_abc" "$e2e_wrap_out"
+
+# ─── 10. OCV5-971: CLI Flags & Re-entrancy Fork-Bomb Prevention ───────────────
+printf '\n=== 10. OCV5-971: CLI Flags & Re-entrancy Fork-Bomb Prevention ===\n'
+
+# 10a. --help inside an active gate session with self-referential SSH_ORIGINAL_COMMAND must NOT recurse
+rc10a=0
+out10a="$(OC_HOST_GATE_ACTIVE=1 \
+  SSH_ORIGINAL_COMMAND="\"$GATE\" --help" \
+  "$GATE" --help 2>&1)" || rc10a=$?
+assert_eq "OCV5-971: --help under OC_HOST_GATE_ACTIVE=1 exits 0 without recursing" "0" "$rc10a"
+assert_contains "OCV5-971: --help prints Usage banner" "Usage: oc-host-cmd-gate" "$out10a"
+
+# 10b. --classify inside an active gate session must still classify rather than exec SSH_ORIGINAL_COMMAND
+rc10b=0
+out10b="$(OC_HOST_GATE_ACTIVE=1 \
+  SSH_ORIGINAL_COMMAND="echo SHOULD_NOT_RUN" \
+  "$GATE" --classify "npx tsc -b" 2>&1)" || rc10b=$?
+assert_eq "OCV5-971: --classify under OC_HOST_GATE_ACTIVE=1 exits 0" "0" "$rc10b"
+assert_eq "OCV5-971: --classify under OC_HOST_GATE_ACTIVE=1 prints heavy" "heavy" "$out10b"
+
+# 10c. Unknown CLI flag inside active gate session fails fast with rc=2 (never execs SSH_ORIGINAL_COMMAND)
+rc10c=0
+out10c="$(OC_HOST_GATE_ACTIVE=1 \
+  SSH_ORIGINAL_COMMAND="echo SHOULD_NOT_RUN" \
+  "$GATE" --bogus-flag 2>&1)" || rc10c=$?
+assert_eq "OCV5-971: unknown CLI flag exits 2" "2" "$rc10c"
+assert_not_contains "OCV5-971: unknown CLI flag never executes SSH_ORIGINAL_COMMAND" "SHOULD_NOT_RUN" "$out10c"
+
+# 10d. Light & heavy paths clear SSH_ORIGINAL_COMMAND before spawning child (and child calling --help succeeds)
+SLOTS_T10="${TMP_ROOT}/slots-t10"
+out10d_light="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_T10" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="printf 'orig=%s|' \"\${SSH_ORIGINAL_COMMAND:-UNSET}\"; \"$GATE\" --help | head -n 1" \
+  "$GATE")"
+assert_eq "OCV5-971: light path unsets SSH_ORIGINAL_COMMAND and child --help does not recurse" \
+  "orig=UNSET|Usage: oc-host-cmd-gate [--help | --classify <command>]" "$out10d_light"
+
+out10d_heavy="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_T10" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy sh -c 'printf \"orig=%s|\" \"\${SSH_ORIGINAL_COMMAND:-UNSET}\"; \"$GATE\" --help | head -n 1'" \
+  "$GATE")"
+assert_eq "OCV5-971: heavy path unsets SSH_ORIGINAL_COMMAND and child --help does not recurse" \
+  "orig=UNSET|Usage: oc-host-cmd-gate [--help | --classify <command>]" "$out10d_heavy"
+
+# 10e. Re-entrancy branch clears SSH_ORIGINAL_COMMAND before exec'ing nested command
+out10e="$(OC_HOST_GATE_ACTIVE=1 \
+  SSH_ORIGINAL_COMMAND='printf "reenter_orig=%s" "${SSH_ORIGINAL_COMMAND:-UNSET}"' \
+  "$GATE")"
+assert_eq "OCV5-971: re-entrancy guard clears SSH_ORIGINAL_COMMAND before exec" \
+  "reenter_orig=UNSET" "$out10e"
+
+# ─── 11. OCV5-972: # Comment Handling in _extract_cmd_substs ──────────────────
+printf '\n=== 11. OCV5-972: # Comment Handling in _extract_cmd_substs ===\n'
+
+assert_classify_clean() {
+  local label="$1"
+  local expected="$2"
+  local cmd="$3"
+  local err_file="${TMP_ROOT}/classify-err.txt"
+  local got rc=0
+  got="$("$GATE" --classify "$cmd" 2>"$err_file")" || rc=$?
+  local err_text
+  err_text="$(cat "$err_file")"
+  assert_eq "$label (rc)" "0" "$rc"
+  assert_eq "$label (class)" "$expected" "$got"
+  assert_eq "$label (stderr empty)" "" "$err_text"
+}
+
+assert_classify_clean "OCV5-972: leading # comment with \$(...) at i=0 stays light" \
+  "light" $'# $(npx tsc -b)\necho ok'
+assert_classify_clean "OCV5-972: space-preceded # comment with \$(...) stays light" \
+  "light" 'echo ok # $(npx tsc -b)'
+assert_classify_clean "OCV5-972: tab-preceded # comment with \$(...) stays light" \
+  "light" $'echo ok\t# $(npx tsc -b)'
+assert_classify_clean "OCV5-972: newline-preceded # comment with \$(...) stays light" \
+  "light" $'echo ok\n# $(npx tsc -b)\necho done'
+assert_classify_clean "OCV5-972: semicolon-preceded # comment with \$(...) stays light" \
+  "light" 'echo ok;# $(npx tsc -b)'
+assert_classify_clean "OCV5-972: non-comment # inside word still extracts \$(...) as heavy" \
+  "heavy" 'echo foo#$(npx tsc -b)'
+
+# ─── 12. OCV5-968: Non-detach Orphan Sweep on Normal Child Exit ───────────────
+printf '\n=== 12. OCV5-968: Non-detach Orphan Sweep on Normal Child Exit ===\n'
+
+T12="${TMP_ROOT}/t12-orphan-sweep"
+mkdir -p "$T12"
+FAKE_CG_12="${T12}/cgroup"
+SLICE_12="oc-host-cmd.slice"
+SC_LOG_12="${T12}/systemctl.log"
+
+# Mock systemd-run that parses --unit=<scope>, creates fake hierarchical dashed-slice cgroup.procs, and runs child
+MOCK_SR_12="${T12}/mock-systemd-run"
+cat > "$MOCK_SR_12" <<EOF
+#!/usr/bin/env bash
+unit=""
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in
+    --unit=*) unit="\${1#--unit=}"; shift ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+cg_dir="${FAKE_CG_12}/oc.slice/oc-host.slice/${SLICE_12}/\${unit}.scope"
+mkdir -p "\$cg_dir"
+: > "\${cg_dir}/cgroup.procs"
+export OC_TEST_CG_PROCS="\${cg_dir}/cgroup.procs"
+exec "\$@"
+EOF
+chmod +x "$MOCK_SR_12"
+
+# Mock systemctl that logs invocations and delivers real TERM/KILL to PIDs listed in fake cgroup.procs
+MOCK_SC_12="${T12}/mock-systemctl"
+cat > "$MOCK_SC_12" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${SC_LOG_12}"
+if [[ "\${1:-}" == "is-active" ]]; then
+  unit="\${3:-}"
+  cg_procs="${FAKE_CG_12}/oc.slice/oc-host.slice/${SLICE_12}/\${unit}/cgroup.procs"
+  if [[ -r "\$cg_procs" ]]; then
+    while IFS= read -r p; do
+      if [[ "\$p" =~ ^[0-9]+\$ ]] && kill -0 "\$p" 2>/dev/null; then
+        exit 0
+      fi
+    done < "\$cg_procs"
+  fi
+  exit 3
+fi
+if [[ "\${1:-}" == "kill" ]]; then
+  sig="TERM"
+  unit=""
+  shift
+  while [[ \$# -gt 0 ]]; do
+    case "\$1" in
+      -s) sig="\${2:-TERM}"; shift 2 ;;
+      --kill-who=*) shift ;;
+      *) unit="\$1"; shift ;;
+    esac
+  done
+  [[ "\$unit" == *.scope ]] || unit="\${unit}.scope"
+  cg_procs="${FAKE_CG_12}/oc.slice/oc-host.slice/${SLICE_12}/\${unit}/cgroup.procs"
+  if [[ -r "\$cg_procs" ]]; then
+    alive_list=""
+    while IFS= read -r p; do
+      [[ "\$p" =~ ^[0-9]+\$ ]] || continue
+      kill -"\${sig#SIG}" "\$p" 2>/dev/null || true
+    done < "\$cg_procs"
+    sleep 0.05
+    while IFS= read -r p; do
+      [[ "\$p" =~ ^[0-9]+\$ ]] || continue
+      if kill -0 "\$p" 2>/dev/null; then
+        alive_list="\${alive_list}\${p}\n"
+      fi
+    done < "\$cg_procs"
+    printf '%b' "\$alive_list" > "\$cg_procs"
+  fi
+  exit 0
+fi
+if [[ "\${1:-}" == "reset-failed" ]]; then
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$MOCK_SC_12"
+
+# 12a. Non-detach normal exit leaving a setsid orphan in scope cgroup -> swept via SIGTERM & slot freed
+SLOTS_12A="${T12}/slots-12a"
+ORPHAN_PID_12A="${T12}/orphan-12a.pid"
+: > "$SC_LOG_12"
+rc12a=0
+out12a="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_12A" \
+  OC_HOST_HEAVY_SLOTS=1 \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SLICE="$SLICE_12" \
+  OC_HOST_CGROUP_ROOT="$FAKE_CG_12" \
+  OC_HOST_SYSTEMD_RUN_BIN="$MOCK_SR_12" \
+  OC_HOST_SYSTEMCTL_BIN="$MOCK_SC_12" \
+  OC_HOST_WAIT_TIMEOUT_SEC=2 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  OC_CALLER_SESSION="orphan-12a" \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy sh -c 'setsid sleep 60 </dev/null >/dev/null 2>&1 & op=\$!; echo \"\$op\" > \"${ORPHAN_PID_12A}\"; echo \"\$op\" >> \"\$OC_TEST_CG_PROCS\"; echo main-done-12a'" \
+  "$GATE")" || rc12a=$?
+
+orphan_12a_pid="$(cat "$ORPHAN_PID_12A")"
+sc_log_12a="$(cat "$SC_LOG_12")"
+assert_eq "OCV5-968 12a: main heavy command exits 0" "0" "$rc12a"
+assert_eq "OCV5-968 12a: main stdout preserved" "main-done-12a" "$out12a"
+assert_contains "OCV5-968 12a: systemctl kill --kill-who=all -s SIGTERM called" "kill --kill-who=all -s SIGTERM" "$sc_log_12a"
+assert_contains "OCV5-968 12a: systemctl reset-failed called" "reset-failed" "$sc_log_12a"
+if ! kill -0 "$orphan_12a_pid" 2>/dev/null; then
+  pass "OCV5-968 12a: setsid orphan process (${orphan_12a_pid}) was swept on normal child exit"
+else
+  kill -KILL "$orphan_12a_pid" 2>/dev/null || true
+  fail "OCV5-968 12a: setsid orphan process (${orphan_12a_pid}) survived normal child exit"
+fi
+if [[ ! -e "${SLOTS_12A}/heavy-1.meta" ]]; then
+  pass "OCV5-968 12a: heavy-1.meta removed after orphan sweep"
+else
+  fail "OCV5-968 12a: heavy-1.meta still present after orphan sweep"
+fi
+
+rc12a_next=0
+out12a_next="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_12A" \
+  OC_HOST_HEAVY_SLOTS=1 \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SLICE="$SLICE_12" \
+  OC_HOST_CGROUP_ROOT="$FAKE_CG_12" \
+  OC_HOST_SYSTEMD_RUN_BIN="$MOCK_SR_12" \
+  OC_HOST_SYSTEMCTL_BIN="$MOCK_SC_12" \
+  OC_HOST_WAIT_TIMEOUT_SEC=1 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy echo next-reused-12a" \
+  "$GATE")" || rc12a_next=$?
+assert_eq "OCV5-968 12a: next heavy task immediately reuses slot 1 (rc=0)" "0" "$rc12a_next"
+assert_eq "OCV5-968 12a: next heavy task output intact" "next-reused-12a" "$out12a_next"
+
+# 12b. SIGTERM-ignoring setsid orphan -> escalates to SIGKILL & frees slot
+SLOTS_12B="${T12}/slots-12b"
+ORPHAN_PID_12B="${T12}/orphan-12b.pid"
+: > "$SC_LOG_12"
+rc12b=0
+out12b="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_12B" \
+  OC_HOST_HEAVY_SLOTS=1 \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SLICE="$SLICE_12" \
+  OC_HOST_CGROUP_ROOT="$FAKE_CG_12" \
+  OC_HOST_SYSTEMD_RUN_BIN="$MOCK_SR_12" \
+  OC_HOST_SYSTEMCTL_BIN="$MOCK_SC_12" \
+  OC_HOST_WAIT_TIMEOUT_SEC=2 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  OC_CALLER_SESSION="orphan-12b" \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy sh -c 'setsid sh -c \"trap \\\"\\\" TERM; exec sleep 60\" </dev/null >/dev/null 2>&1 & op=\$!; sleep 0.1; echo \"\$op\" > \"${ORPHAN_PID_12B}\"; echo \"\$op\" >> \"\$OC_TEST_CG_PROCS\"; echo main-done-12b'" \
+  "$GATE")" || rc12b=$?
+
+orphan_12b_pid="$(cat "$ORPHAN_PID_12B")"
+sc_log_12b="$(cat "$SC_LOG_12")"
+assert_eq "OCV5-968 12b: main heavy command exits 0" "0" "$rc12b"
+assert_contains "OCV5-968 12b: escalated to systemctl kill --kill-who=all -s SIGKILL" "kill --kill-who=all -s SIGKILL" "$sc_log_12b"
+if ! kill -0 "$orphan_12b_pid" 2>/dev/null; then
+  pass "OCV5-968 12b: TERM-ignoring orphan (${orphan_12b_pid}) killed by SIGKILL escalation"
+else
+  kill -KILL "$orphan_12b_pid" 2>/dev/null || true
+  fail "OCV5-968 12b: TERM-ignoring orphan (${orphan_12b_pid}) survived SIGKILL escalation"
+fi
+if [[ ! -e "${SLOTS_12B}/heavy-1.meta" ]]; then
+  pass "OCV5-968 12b: heavy-1.meta removed after SIGKILL sweep"
+else
+  fail "OCV5-968 12b: heavy-1.meta still present after SIGKILL sweep"
+fi
+
+# 12c. OC_HOST_DETACH=1 MUST NOT kill scope children and MUST keep slot accounted
+SLOTS_12C="${T12}/slots-12c"
+ORPHAN_PID_12C="${T12}/orphan-12c.pid"
+: > "$SC_LOG_12"
+rc12c=0
+out12c="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_12C" \
+  OC_HOST_HEAVY_SLOTS=1 \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SLICE="$SLICE_12" \
+  OC_HOST_CGROUP_ROOT="$FAKE_CG_12" \
+  OC_HOST_SYSTEMD_RUN_BIN="$MOCK_SR_12" \
+  OC_HOST_SYSTEMCTL_BIN="$MOCK_SC_12" \
+  OC_HOST_WAIT_TIMEOUT_SEC=2 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  OC_CALLER_SESSION="detach-12c" \
+  SSH_ORIGINAL_COMMAND="OC_HOST_DETACH=1 OC_HOST_CLASS=heavy sh -c 'setsid sleep 60 </dev/null >/dev/null 2>&1 & op=\$!; echo \"\$op\" > \"${ORPHAN_PID_12C}\"; echo \"\$op\" >> \"\$OC_TEST_CG_PROCS\"; echo detach-done-12c'" \
+  "$GATE")" || rc12c=$?
+
+orphan_12c_pid="$(cat "$ORPHAN_PID_12C")"
+sc_log_12c="$(cat "$SC_LOG_12")"
+assert_eq "OCV5-968 12c: detached command exits 0" "0" "$rc12c"
+assert_not_contains "OCV5-968 12c: detached exit MUST NOT invoke systemctl kill" "kill --kill-who=all" "$sc_log_12c"
+if kill -0 "$orphan_12c_pid" 2>/dev/null; then
+  pass "OCV5-968 12c: detached child (${orphan_12c_pid}) kept alive"
+else
+  fail "OCV5-968 12c: detached child (${orphan_12c_pid}) was unexpectedly killed"
+fi
+
+rc12c_busy=0
+err12c_busy="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_12C" \
+  OC_HOST_HEAVY_SLOTS=1 \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SLICE="$SLICE_12" \
+  OC_HOST_CGROUP_ROOT="$FAKE_CG_12" \
+  OC_HOST_SYSTEMD_RUN_BIN="$MOCK_SR_12" \
+  OC_HOST_SYSTEMCTL_BIN="$MOCK_SC_12" \
+  OC_HOST_WAIT_TIMEOUT_SEC=1 \
+  OC_HOST_POLL_INTERVAL_SEC=0.1 \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy echo blocked-by-detach-12c" \
+  "$GATE" 2>&1 >/dev/null)" || rc12c_busy=$?
+assert_eq "OCV5-968 12c: detached scope still holds heavy quota (rc=75)" "75" "$rc12c_busy"
+assert_contains "OCV5-968 12c: reports state=detached" "state=detached" "$err12c_busy"
+kill -KILL "$orphan_12c_pid" 2>/dev/null || true
+
+# 12d. setsid fallback mode (no systemd-run): background descendant in same PGID swept on normal exit
+SLOTS_12D="${T12}/slots-12d"
+ORPHAN_PID_12D="${T12}/orphan-12d.pid"
+rc12d=0
+out12d="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_12D" \
+  OC_HOST_HEAVY_SLOTS=1 \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  OC_HOST_WAIT_TIMEOUT_SEC=2 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  OC_CALLER_SESSION="fallback-12d" \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy sh -c 'sleep 60 </dev/null >/dev/null 2>&1 & echo \$! > \"${ORPHAN_PID_12D}\"; echo fallback-done-12d'" \
+  "$GATE")" || rc12d=$?
+
+orphan_12d_pid="$(cat "$ORPHAN_PID_12D")"
+assert_eq "OCV5-968 12d: setsid fallback command exits 0" "0" "$rc12d"
+assert_eq "OCV5-968 12d: setsid fallback stdout intact" "fallback-done-12d" "$out12d"
+if ! kill -0 "$orphan_12d_pid" 2>/dev/null; then
+  pass "OCV5-968 12d: same-PGID orphan (${orphan_12d_pid}) swept on normal exit"
+else
+  kill -KILL "$orphan_12d_pid" 2>/dev/null || true
+  fail "OCV5-968 12d: same-PGID orphan (${orphan_12d_pid}) survived normal exit"
+fi
+if [[ ! -e "${SLOTS_12D}/heavy-1.meta" ]]; then
+  pass "OCV5-968 12d: heavy-1.meta removed after setsid PGID sweep"
+else
+  fail "OCV5-968 12d: heavy-1.meta still present after setsid PGID sweep"
+fi
+
+# ─── 13. OCV5-1109: Default 3 Heavy Slots + Independent Medium (Light-Test) Pool ─
+printf '\n=== 13. OCV5-1109: 3 Heavy Slots + Heavy/Medium Pool Separation ===\n'
+
+# 13a. Classification matrix for medium vs heavy and monotonic anti-downgrade
+check_class medium 'npm run test:protocol'
+check_class medium 'npm run test:kernel'
+check_class medium 'npm run test:mcp-memory'
+check_class medium 'npm run lint'
+check_class medium 'npm run lint:migration-order'
+check_class medium 'npm run test:web-react -- src/components/ComposerPlusMenu.test.tsx'
+check_class heavy 'npm run test:web-react'
+check_class heavy 'npm run test:commercial'
+check_class heavy 'npm run test:commercial:unit'
+check_class heavy 'npm run test:gateway'
+check_class heavy 'npm run test:browser'
+check_class heavy 'npm run check:v5'
+check_class heavy 'npm run check:v5:fast'
+check_class heavy 'npm run typecheck'
+check_class medium 'npx tsx --test packages/mcp-memory/src/__tests__/foo.test.ts'
+check_class heavy 'npx tsx --test'
+check_class medium 'npx tsx scripts/check-v5-route-sync.ts'
+check_class heavy 'npx tsx scripts/run-v5-fast.ts'
+check_class medium 'npx biome check packages/web-react/src/App.tsx'
+check_class medium 'bash scripts/check-biome-changed.sh'
+check_class medium 'bash scripts/__tests__/oc-host-cmd-gate.test.sh'
+check_class heavy 'bash scripts/check-v5-box-gate.sh'
+check_class medium 'pytest tests/test_gate.py'
+check_class heavy 'pytest tests/'
+check_class heavy 'npm run check:governance:fast && npx tsc -b' 'compound(medium + heavy => heavy)'
+check_class medium 'echo "$(npx vitest run src/foo.test.ts)"' 'cmd-subst(medium)'
+check_class heavy 'OC_HOST_CLASS=medium npx tsc -b' 'no-downgrade(medium on heavy)'
+check_class medium 'OC_HOST_CLASS=light npx vitest run src/foo.test.ts' 'no-downgrade(light on medium)'
+check_class heavy 'OC_HOST_CLASS=heavy npx vitest run src/foo.test.ts' 'upgrade(medium -> heavy)'
+check_class medium 'OC_HOST_CLASS=medium echo hi' 'upgrade(light -> medium)'
+
+# 13b. Default HEAVY_SLOTS=3 admits 3 concurrent heavy jobs; 4th is blocked, while medium runs unblocked!
+SLOTS_13="${TMP_ROOT}/slots-13"
+FAKE_BIN_13="${TMP_ROOT}/fake-bin-13"
+mkdir -p "$FAKE_BIN_13"
+cat > "${FAKE_BIN_13}/npx" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "tsc" ]]; then
+  sleep 6
+else
+  printf 'MEDIUM_NPX:%s' "$*"
+fi
+EOF
+chmod +x "${FAKE_BIN_13}/npx"
+
+heavy13_pids=()
+for i in 1 2 3; do
+  env -u OC_HOST_GATE_ACTIVE -u OC_HOST_HEAVY_SLOTS -u OC_HOST_MEDIUM_SLOTS \
+    PATH="${FAKE_BIN_13}:$PATH" \
+    OC_HOST_GATE_SLOTS_DIR="$SLOTS_13" \
+    OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+    OC_HOST_WAIT_TIMEOUT_SEC=10 \
+    OC_HOST_POLL_INTERVAL_SEC=0.05 \
+    OC_HOST_SYSTEMD_RUN_BIN=none \
+    OC_CALLER_SESSION="heavy13-${i}" \
+    SSH_ORIGINAL_COMMAND="npx tsc -b" \
+    "$GATE" &
+  heavy13_pids+=($!)
+done
+
+for _ in $(seq 1 50); do
+  [[ -f "${SLOTS_13}/heavy-1.meta" && -f "${SLOTS_13}/heavy-2.meta" && -f "${SLOTS_13}/heavy-3.meta" ]] && break
+  sleep 0.05
+done
+
+if [[ -f "${SLOTS_13}/heavy-1.meta" && -f "${SLOTS_13}/heavy-2.meta" && -f "${SLOTS_13}/heavy-3.meta" ]]; then
+  pass "OCV5-1109: default HEAVY_SLOTS=3 admits 3 concurrent heavy jobs"
+else
+  fail "OCV5-1109: expected heavy-1..3.meta under default HEAVY_SLOTS=3"
+fi
+
+# 4th heavy job must time out with rc=75
+rc13_h4=0
+err13_h4="$(env -u OC_HOST_GATE_ACTIVE -u OC_HOST_HEAVY_SLOTS -u OC_HOST_MEDIUM_SLOTS \
+  PATH="${FAKE_BIN_13}:$PATH" \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_13" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_WAIT_TIMEOUT_SEC=1 \
+  OC_HOST_POLL_INTERVAL_SEC=0.1 \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="npx tsc -b" \
+  "$GATE" 2>&1 >/dev/null)" || rc13_h4=$?
+assert_eq "OCV5-1109: 4th heavy job blocked under default 3 heavy slots (rc=75)" "75" "$rc13_h4"
+assert_contains "OCV5-1109: 4th heavy stderr reports Pool: heavy (slots: 3" "Pool: heavy (slots: 3" "$err13_h4"
+
+# While all 3 heavy slots are saturated, a medium targeted test MUST execute immediately!
+t13_0="$(date +%s%3N)"
+rc13_med=0
+out13_med="$(env -u OC_HOST_GATE_ACTIVE -u OC_HOST_HEAVY_SLOTS -u OC_HOST_MEDIUM_SLOTS \
+  PATH="${FAKE_BIN_13}:$PATH" \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_13" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_WAIT_TIMEOUT_SEC=2 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="npx vitest run src/foo.test.ts" \
+  "$GATE")" || rc13_med=$?
+t13_1="$(date +%s%3N)"
+med_elapsed_ms=$(( t13_1 - t13_0 ))
+assert_eq "OCV5-1109: medium targeted test succeeds during 3/3 heavy saturation (rc=0)" "0" "$rc13_med"
+assert_eq "OCV5-1109: medium targeted test output intact" "MEDIUM_NPX:vitest run src/foo.test.ts" "$out13_med"
+if (( med_elapsed_ms < 800 )); then
+  pass "OCV5-1109: medium task unblocked during heavy saturation (${med_elapsed_ms}ms < 800ms)"
+else
+  fail "OCV5-1109: medium task was delayed during heavy saturation (${med_elapsed_ms}ms)"
+fi
+
+for pid in "${heavy13_pids[@]}"; do
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+done
+
+# 13c. Medium pool saturation (2/2) blocks 3rd medium (even with inline OC_HOST_MEDIUM_SLOTS=16),
+# while heavy still succeeds unblocked!
+SLOTS_13C="${TMP_ROOT}/slots-13c"
+med13_pids=()
+for i in 1 2; do
+  env -u OC_HOST_GATE_ACTIVE -u OC_HOST_MEDIUM_SLOTS \
+    OC_HOST_GATE_SLOTS_DIR="$SLOTS_13C" \
+    OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+    OC_HOST_WAIT_TIMEOUT_SEC=10 \
+    OC_HOST_POLL_INTERVAL_SEC=0.05 \
+    OC_HOST_SYSTEMD_RUN_BIN=none \
+    OC_CALLER_SESSION="med13-${i}" \
+    SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=medium sleep 6" \
+    "$GATE" &
+  med13_pids+=($!)
+done
+
+for _ in $(seq 1 50); do
+  [[ -f "${SLOTS_13C}/medium-1.meta" && -f "${SLOTS_13C}/medium-2.meta" ]] && break
+  sleep 0.05
+done
+
+rc13_m3=0
+err13_m3="$(env -u OC_HOST_GATE_ACTIVE -u OC_HOST_MEDIUM_SLOTS \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_13C" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_WAIT_TIMEOUT_SEC=1 \
+  OC_HOST_POLL_INTERVAL_SEC=0.1 \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="OC_HOST_MEDIUM_SLOTS=16 OC_HOST_CLASS=medium echo blocked-m3" \
+  "$GATE" 2>&1 >/dev/null)" || rc13_m3=$?
+assert_eq "OCV5-1109: 3rd medium blocked under default 2 medium slots & inline override rejected (rc=75)" "75" "$rc13_m3"
+assert_contains "OCV5-1109: 3rd medium stderr reports Pool: medium (slots: 2" "Pool: medium (slots: 2" "$err13_m3"
+assert_contains "OCV5-1109: 3rd medium stderr lists medium holder session" "med13-1" "$err13_m3"
+
+rc13_h_during_med=0
+out13_h_during_med="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_13C" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_WAIT_TIMEOUT_SEC=2 \
+  OC_HOST_POLL_INTERVAL_SEC=0.05 \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=heavy echo heavy-ok-during-med" \
+  "$GATE")" || rc13_h_during_med=$?
+assert_eq "OCV5-1109: heavy task succeeds while medium pool is 2/2 full (rc=0)" "0" "$rc13_h_during_med"
+assert_eq "OCV5-1109: heavy task output intact during medium saturation" "heavy-ok-during-med" "$out13_h_during_med"
+
+for pid in "${med13_pids[@]}"; do
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+done
+
+# 13d. Low memory still blocks medium pool (never bypasses MemAvailable watermark)
+rc13_med_lowmem=0
+err13_med_lowmem="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="${TMP_ROOT}/slots-13d" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_LOW" \
+  OC_HOST_MIN_AVAIL_MB=2500 \
+  OC_HOST_WAIT_TIMEOUT_SEC=1 \
+  OC_HOST_POLL_INTERVAL_SEC=0.1 \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=medium echo blocked-lowmem" \
+  "$GATE" 2>&1 >/dev/null)" || rc13_med_lowmem=$?
+assert_eq "OCV5-1109: medium pool still enforces MemAvailable guardrail (rc=75)" "75" "$rc13_med_lowmem"
+assert_contains "OCV5-1109: medium low-memory stderr reports low_memory" "low_memory" "$err13_med_lowmem"
+
+# 13e. Medium pool injects default --max-old-space-size=1536 and uses oc-host-cmd-medium-* scope in oc-host-cmd.slice
+SLOTS_13E="${TMP_ROOT}/slots-13e"
+med_node_opt="$(env -u OC_HOST_GATE_ACTIVE -u NODE_OPTIONS -u OC_HOST_MEDIUM_NODE_MAX_OLD_SPACE_MB \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_13E" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SYSTEMD_RUN_BIN=none \
+  SSH_ORIGINAL_COMMAND='OC_HOST_CLASS=medium printf "%s" "$NODE_OPTIONS"' \
+  "$GATE")"
+assert_eq "OCV5-1109: medium pool injects default --max-old-space-size=1536" "--max-old-space-size=1536" "$med_node_opt"
+
+SR_LOG_13E="${TMP_ROOT}/systemd-run-13e.args"
+MOCK_SR_13E="${TMP_ROOT}/mock-systemd-run-13e"
+cat > "$MOCK_SR_13E" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" > "${SR_LOG_13E}"
+while [[ \$# -gt 0 ]]; do
+  if [[ "\$1" == "--" ]]; then
+    shift
+    break
+  fi
+  shift
+done
+exec "\$@"
+EOF
+chmod +x "$MOCK_SR_13E"
+rc13_sr=0
+out13_sr="$(env -u OC_HOST_GATE_ACTIVE \
+  OC_HOST_GATE_SLOTS_DIR="$SLOTS_13E" \
+  OC_HOST_MEMINFO_FILE="$MEMINFO_OK" \
+  OC_HOST_SLICE="oc-host-cmd.slice" \
+  OC_HOST_SYSTEMD_RUN_BIN="$MOCK_SR_13E" \
+  OC_HOST_OOM_SCORE_ADJ_FILE="${TMP_ROOT}/oom_score_adj.13e" \
+  OC_CALLER_SESSION="med-sr-sess" \
+  SSH_ORIGINAL_COMMAND="OC_HOST_CLASS=medium echo via-med-sr" \
+  "$GATE")" || rc13_sr=$?
+sr13_args="$(cat "$SR_LOG_13E")"
+assert_eq "OCV5-1109: medium mock systemd-run succeeds" "0" "$rc13_sr"
+assert_eq "OCV5-1109: medium mock systemd-run stdout intact" "via-med-sr" "$out13_sr"
+assert_contains "OCV5-1109: medium scope uses --slice=oc-host-cmd.slice" "--slice=oc-host-cmd.slice" "$sr13_args"
+assert_contains "OCV5-1109: medium scope uses --unit=oc-host-cmd-medium-" "--unit=oc-host-cmd-medium-" "$sr13_args"
 
 # ─── Summary ──────────────────────────────────────────────────────────────────
 printf '\n=== Summary: %d passed, %d failed ===\n' "$PASS" "$FAIL"

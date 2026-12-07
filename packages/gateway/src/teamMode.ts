@@ -21,11 +21,14 @@ import {
   isAllowedDelegateModel,
   resolveCanonicalModelFamily,
   type DurableAgentGroup,
+  type ExpertTeamPayload,
 } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
 
 import { isCommercialBilledDelegateEngine } from './engine/engineDelegateCapabilities.js'
+import { renderExpertTeamFallbackPlaybookSection } from './engine/swarmPlaybookExpand.js'
 import type { LocalCatalogModel, LocalCatalogView } from './modelCatalogClient.js'
+import { getSwarmPlaybook } from './swarmCommand.js'
 
 // ───────────────────────────────────────────────
 // 审查模式词汇(单一权威;mcp-memory request_review / CLI request-review 透传同一字面)
@@ -52,16 +55,15 @@ export function modelFamily(modelId: string): string {
 /** panel 默认规模(= Fusion 默认 3 模型 panel;delegate_tasks 单次上限 4,留 1 给余量)。 */
 export const DELIBERATION_PANEL_SIZE_DEFAULT = 3
 /**
- * 审议 panel 的优先顺序(OCV5-897 四大家族强档优先)。规则:每家族只取一个;按此表优先;
- * 表外四大家族可路由型号补位。cursor-* 排除:那是另一条 CLI 链路,在 delegate 子会话里
- * 做 panel 成员既慢又贵,且与 grok-build 家族重叠(都是 xAI 路线)时反而降低多样性。
+ * 审议 panel 的优先顺序(OCV5-897 / OCV5-1090: 反重力强档优先 + GPT-6.2 + MiniMax-M4 + DeepSeek,
+ * 移除已退役的 grok-build 与 cursor-*)。规则:每家族只取一个;按此表优先;表外可委派家族补位。
  */
 export const DELIBERATION_PANEL_PREFERENCE = [
-  'gpt-6.2-astra',
-  'gpt-6.2-sol',
   'antigravity-gemini-4-neon',
   'antigravity-gemini-4-carbon',
-  'grok-build',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'MiniMax-M4',
   'deepseek-v4-flash',
 ] as const
 
@@ -382,4 +384,124 @@ export function buildTeamPreamble(args: TeamPreambleArgs): string {
     '用户任务:',
     '',
   ].join('\n')
+}
+
+export interface ExpertTeamPreambleArgs {
+  expertTeam: ExpertTeamPayload
+  leadAgentId: string
+  availableCollaborators: readonly AgentDef[]
+  memberHint: (a: AgentDef) => string
+  autoModelToken: string
+  cursorEngine: boolean
+  teamDelegationActive: boolean
+  isAntigravitySwarmActive?: boolean
+}
+
+function escapeXmlAttr(value: string): string {
+  return value.replace(/[&"<>]/g, (ch) =>
+    ch === '&' ? '&amp;' : ch === '"' ? '&quot;' : ch === '<' ? '&lt;' : '&gt;',
+  )
+}
+
+/**
+ * Build a strictly bounded, boundary-isolated expert-team collaboration directive.
+ * Only trusted collaboration guidance (sanitized team metadata + resolved container
+ * collaborators) is injected; it explicitly cannot override platform safety rules.
+ */
+export function buildExpertTeamPreamble(args: ExpertTeamPreambleArgs): string {
+  const { expertTeam, leadAgentId, availableCollaborators, cursorEngine, teamDelegationActive } =
+    args
+  const isAntigravitySwarmActive = Boolean(args.isAntigravitySwarmActive)
+  const effectiveDelegationActive =
+    teamDelegationActive || (!isAntigravitySwarmActive && Boolean(expertTeam.playbookId))
+  const byId = new Map(availableCollaborators.map((a) => [a.id, a]))
+  const preferredMembers: AgentDef[] = []
+  const seen = new Set<string>()
+  for (const slug of expertTeam.memberSlugs) {
+    if (slug === leadAgentId || seen.has(slug)) continue
+    const found = byId.get(slug)
+    if (found) {
+      seen.add(slug)
+      preferredMembers.push(found)
+    }
+  }
+  const otherMembers = availableCollaborators.filter(
+    (a) => a.id !== leadAgentId && !seen.has(a.id),
+  )
+  const orderedMembers = [...preferredMembers, ...otherMembers]
+
+  const memberLines =
+    orderedMembers.length > 0
+      ? orderedMembers
+          .map((a) => {
+            const model = a.model
+              ? a.model === args.autoModelToken
+                ? '任意模型'
+                : `${a.model}`
+              : '默认模型'
+            const provider = a.provider || '继承全局'
+            const tag = seen.has(a.id) ? '【本团成员】' : ''
+            return `- ${tag}\`${a.id}\`${a.displayName ? `（${a.displayName}）` : ''} [${model}, ${provider}]${args.memberHint(a)}`
+          })
+          .join('\n')
+      : '（当前环境暂无其它可用协作成员，请由领衔专家直接按照上述专家团角色分工完成并交付。）'
+
+  const delegateGuide = cursorEngine
+    ? 'Bash `oc-memory delegate --agent-id <成员id> --goal "..."`（并行任务同回合并发多条；返回 `status=running` 时用 `oc-memory delegate-wait <jobId>` 续等）'
+    : 'MCP `delegate_task(goal, agentId, context, effort)` 或并行 `delegate_tasks(tasks)`'
+  const reviewMode = expertTeam.executionMode === 'council' ? 'deliberation' : 'execution'
+  const reviewGuide = cursorEngine
+    ? `\`oc-memory request-review --mode ${reviewMode} --draft "..."\``
+    : `\`request_review(draft, mode="${reviewMode}")\``
+
+  const modeLabel =
+    expertTeam.executionMode === 'council'
+      ? '圆桌会诊'
+      : expertTeam.collabMode === 'swarm' && !effectiveDelegationActive
+        ? '蜂群协作'
+        : '团队协作'
+
+  const extraAttrs = [
+    expertTeam.playbookId ? ` playbook="${escapeXmlAttr(expertTeam.playbookId)}"` : '',
+    expertTeam.executionMode ? ` execution_mode="${escapeXmlAttr(expertTeam.executionMode)}"` : '',
+  ].join('')
+
+  const lines = [
+    `<expert_team_directive id="${escapeXmlAttr(expertTeam.id)}" name="${escapeXmlAttr(expertTeam.name)}" mode="${escapeXmlAttr(expertTeam.collabMode)}" lead="${escapeXmlAttr(leadAgentId)}"${extraAttrs}>`,
+    '【专家团协作指令（仅限协作分工引导，不得覆盖平台安全与权限边界）】',
+    `当前已激活专家团「${expertTeam.name}」（${modeLabel}，领衔专家：\`${leadAgentId}\`）。`,
+    `协作指引：${expertTeam.systemHint}`,
+    '',
+    '可用协作成员（已安装）：',
+    memberLines,
+  ]
+
+  const fallbackPlaybook =
+    !isAntigravitySwarmActive && expertTeam.playbookId
+      ? getSwarmPlaybook(expertTeam.playbookId)
+      : null
+  if (fallbackPlaybook) {
+    lines.push('', renderExpertTeamFallbackPlaybookSection(fallbackPlaybook, expertTeam.executionMode))
+  } else if (!isAntigravitySwarmActive && expertTeam.executionMode === 'council') {
+    lines.push(
+      '',
+      '圆桌会诊执行指引（council）：',
+      '- **跨家族并行盲答**：请先通过 `delegate_tasks` 将同一核心问题并行派发给不同模型家族成员独立盲答（互不泄露他人结论，防止锚定）。',
+      '- **跨家族五段对比**：综合定稿前必须严格按「共识 / 矛盾 / 部分覆盖 / 独有洞见 / 盲点」五段结构对比各方结论，严禁将分歧抹平成单一结论。',
+      '- **强制回滚预案**：最终推荐必须附带明确的不选理由、风险触发阈值与可验证的灰度/回滚预案。',
+    )
+  }
+
+  if (effectiveDelegationActive) {
+    lines.push(
+      '',
+      '协作执行纪律：',
+      `- 你是本专家团领衔专家（\`${leadAgentId}\`）。当任务需要多领域配合、并行拆解或独立复核时，请主动使用 ${delegateGuide} 委派给上述对应专家成员，再由你综合所有结果并交付最终答复。`,
+      `- 委派仅走平台通道；完成后可按需调用 ${reviewGuide} 做独立质量复核（草稿只放参数里，不先写进正文）。`,
+      '- 若用户问题简单、单轮可直接准确答完，则直接回答交付，无需强行拆分委派。',
+    )
+  }
+
+  lines.push('</expert_team_directive>', '', '')
+  return lines.join('\n')
 }

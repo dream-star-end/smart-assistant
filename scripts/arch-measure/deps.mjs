@@ -12,7 +12,7 @@ const R = args.root;
 const rows = [];
 const add = (id, value, what) => rows.push({ id, value, what });
 
-const PKG_DIRS = ["protocol", "storage", "gateway", "commercial", "cli", "mcp-memory", "plugin-sdk", "web-react",
+const PKG_DIRS = ["protocol", "kernel", "storage", "gateway", "commercial", "cli", "mcp-memory", "plugin-sdk", "web-react",
   "channels/wechat", "channels/feishu", "channels/telegram", "channels/webchat"];
 const filesOf = new Map(PKG_DIRS.map((p) => [p, prodFiles(R, `packages/${p}`)]));
 const refsCache = new Map();

@@ -8,6 +8,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { Code2, Download, Eye, Maximize2, RotateCcw, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { fetchResource, fetchSignedResource } from "../lib/api/resourceFetch";
 import { SignedFileCard, useMediaSigner, useSignedSrc } from "./chat/media";
 import {
   EMBED_FILE_MAX_BYTES,
@@ -174,14 +175,13 @@ export function HtmlPreview({ code, live, fileSrc }: { code: string; live?: bool
         const reply = (msg: Record<string, unknown>, transfer?: Transferable[]) =>
           from.postMessage({ oc: "host", type: "file", id: m.id, ...msg }, "*", transfer ?? []);
         if (!isBridgeablePath(m.path)) return reply({ ok: false, error: "只能读取生成目录里的文件" });
+        const filePath = m.path;
         try {
-          let url = await resolve(m.path);
-          let res = url ? await fetch(url) : null;
-          if (res && (res.status === 403 || res.status === 410)) {
-            invalidate(m.path);
-            url = await resolve(m.path);
-            res = url ? await fetch(url) : null;
-          }
+          const fetched = await fetchSignedResource(async (opts) => {
+            if (opts?.forceResign) invalidate(filePath);
+            return resolve(filePath);
+          });
+          const res = fetched?.response ?? null;
           if (!res?.ok) return reply({ ok: false, error: "文件不可用" });
           const len = Number(res.headers.get("content-length") || 0);
           if (len > EMBED_FILE_MAX_BYTES) return reply({ ok: false, error: "文件太大,请下载后查看" });
@@ -359,7 +359,7 @@ export function HtmlFileEmbed({ src, filename }: { src: string; filename?: strin
     const ac = new AbortController();
     void (async () => {
       try {
-        const res = await fetch(url, { signal: ac.signal });
+        const res = await fetchResource(url, { signal: ac.signal });
         if (!res.ok) return;
         if (Number(res.headers.get("content-length") || 0) > HTML_FILE_MAX_BYTES) return;
         const text = await res.text();

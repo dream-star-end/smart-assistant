@@ -4,7 +4,9 @@ import {
   DURABLE_TURN_DISPATCH_CAPABILITY,
   INFERENCE_SERVICE_TIERS,
   isCc5TestModel,
+  isCollaborationMode,
   MODEL_AUTHORITY_CAPABILITY,
+  normalizeCollabMode,
   PLATFORM_REASONING_EFFORTS,
   projectContextWindowForCursorTier,
   SYSTEM_HELP_CAPABILITY,
@@ -13,6 +15,8 @@ import {
   type ModelAuthorityBundle,
   type RemoteExecutionBackend,
 } from "@openclaude/protocol";
+import { getLogicalModelResolutionDiagnostics } from "../../account-pool/remotePool/logicalModelBindingsSync.js";
+import type { ModelCatalogSnapshot } from "../../billing/modelCatalog.js";
 import { projectContextWindowForRole } from "../../billing/modelRolePolicy.js";
 import { releaseRecoveryForTransportWait } from "../../dispatch/turnRecoveryStore.js";
 import type { Logger } from "../../logging/logger.js";
@@ -317,11 +321,24 @@ function deriveServerTrustedTurnRequirements(
   if (caps.reasoningEffort === undefined && effort !== undefined) caps.reasoningEffort = effort;
   const tier = pickServiceTierFromFrame(inboundFrame);
   if (caps.serviceTier === undefined && tier !== undefined) caps.serviceTier = tier;
+  const normalizedCollab = inboundFrame
+    ? normalizeCollabMode({
+        collabMode: inboundFrame.collabMode,
+        teamMode: inboundFrame.teamMode,
+        swarmMode: inboundFrame.swarmMode,
+      })
+    : "solo";
   const rawSwarm = inboundFrame?.swarmMode;
-  if (rawSwarm === true || (typeof rawSwarm === "string" && rawSwarm !== "" && rawSwarm !== "off")) {
+  if (
+    normalizedCollab === "swarm" ||
+    (!isCollaborationMode(inboundFrame?.collabMode) &&
+      typeof rawSwarm === "string" &&
+      rawSwarm !== "" &&
+      rawSwarm !== "off")
+  ) {
     caps.needsSwarm = true;
   }
-  if (inboundFrame?.collabMode === "advisor") caps.consultTurn = true;
+  if (normalizedCollab === "advisor") caps.consultTurn = true;
   for (const flag of ["readOnly", "consultTurn", "hermeticNoTools"] as const) {
     if (inboundFrame?.[flag] === true) caps[flag] = true;
   }
@@ -442,14 +459,66 @@ export async function sealAuthorityFieldsOrReject(
   });
 }
 
+function inspectCatalogEntryForDiagnostic(
+  snapshot: ModelCatalogSnapshot | null,
+  rawModel: string,
+): {
+  readonly canonicalModel: string;
+  readonly catalogState: string;
+  readonly poolKind: "remote_pool" | "local_pool" | null;
+  readonly hasPricing: boolean;
+} {
+  if (!snapshot) {
+    return {
+      canonicalModel: rawModel,
+      catalogState: "unknown",
+      poolKind: rawModel.endsWith("-remote") ? "remote_pool" : null,
+      hasPricing: false,
+    };
+  }
+  const canonicalModel = snapshot.aliasToCanonical(rawModel);
+  const matching = snapshot.entries.filter((e) => e.modelId === canonicalModel);
+  const preferred =
+    matching.find((e) => e.state === "active") ??
+    matching.find((e) => e.state === "disabled") ??
+    matching.find((e) => e.state === "staged") ??
+    matching[matching.length - 1];
+  return {
+    canonicalModel,
+    catalogState: preferred ? preferred.state : "missing",
+    poolKind: preferred
+      ? preferred.placement === "remote_pool"
+        ? "remote_pool"
+        : "local_pool"
+      : rawModel.endsWith("-remote")
+        ? "remote_pool"
+        : null,
+    hasPricing: snapshot.pricing.has(canonicalModel),
+  };
+}
+
+function deriveModelNotAvailableReason(catDiag: {
+  readonly catalogState: string;
+  readonly hasPricing: boolean;
+}): string {
+  if (catDiag.catalogState === "missing") return "model_not_in_catalog";
+  if (catDiag.catalogState !== "active" && catDiag.catalogState !== "unknown") {
+    return "catalog_state_not_active";
+  }
+  if (!catDiag.hasPricing && catDiag.catalogState === "active") return "pricing_missing";
+  return "model_not_available";
+}
+
 async function resolveModelThroughPool(
   ctx: BridgeConnectionCtx,
   rawModel: string,
-  sessionKey: string | null,
+  turn: InboundTurnIdentity | undefined,
+  log: Logger | null,
   reject: (code: string, message: string) => null,
 ): Promise<ResolvedTurnExecution | null> {
   const authorityDeps = ctx.authorityDeps!;
   const deps = ctx.shared.deps;
+  const sessionKey = turn?.sessionKey ?? null;
   let modelToResolve = rawModel;
   if (deps.resolveLogicalModelPoolTarget) {
     const snap = await authorityDeps.catalog.assertFresh();
@@ -466,6 +535,27 @@ async function resolveModelThroughPool(
       sessionKey,
     });
     if (!poolRes.ok) {
+      const diag = getLogicalModelResolutionDiagnostics(poolRes);
+      const catDiag = inspectCatalogEntryForDiagnostic(snap, rawModel);
+      const logger = log ?? ctx.bridgeLog;
+      const fields = {
+        modelId: rawModel,
+        canonicalModel: catDiag.canonicalModel,
+        catalogState: diag?.catalogState ?? catDiag.catalogState,
+        bindingEnabled: diag?.bindingEnabled ?? null,
+        adminDisabled: diag?.adminDisabled ?? null,
+        poolKind: diag?.poolKind ?? catDiag.poolKind,
+        reason: diag?.reason ?? poolRes.code,
+        poolCode: poolRes.code,
+        requestId: turn?.clientMessageId ?? null,
+        sessionKey,
+        userId: ctx.uid.toString(),
+      };
+      if (poolRes.code === "MODEL_POOL_BINDING_READ_FAILED") {
+        logger?.error("user-chat-bridge: model pool binding read failed", fields);
+      } else {
+        logger?.warn("user-chat-bridge: model pool binding rejected", fields);
+      }
       const code =
         poolRes.code === "MODEL_POOL_BINDING_READ_FAILED"
           ? "MODEL_AUTHORITY_UNAVAILABLE"
@@ -544,14 +634,34 @@ export const resolveAuthorityExecOrReject = async (
   }
   let exec: ResolvedTurnExecution | null;
   try {
-    exec = await resolveModelThroughPool(ctx, args.model, args.turn?.sessionKey ?? null, reject);
+    exec = await resolveModelThroughPool(ctx, args.model, args.turn, args.log, reject);
     if (exec === null) return null;
   } catch (err) {
+    const logger = args.log ?? ctx.bridgeLog;
     if (err instanceof ModelNotAvailableError) {
-      args.log?.info("user-chat-bridge: model not available", { model: args.model });
+      const catDiag = inspectCatalogEntryForDiagnostic(ctx.authorityDeps.catalog.peek(), args.model);
+      logger?.warn("user-chat-bridge: model not available", {
+        model: args.model,
+        modelId: args.model,
+        canonicalModel: catDiag.canonicalModel,
+        catalogState: catDiag.catalogState,
+        bindingEnabled: null,
+        adminDisabled: null,
+        poolKind: catDiag.poolKind,
+        reason: deriveModelNotAvailableReason(catDiag),
+        requestId: args.turn?.clientMessageId ?? null,
+        sessionKey: args.turn?.sessionKey ?? null,
+        userId: ctx.uid.toString(),
+      });
       return reject("MODEL_NOT_AVAILABLE", `model not available: ${args.model}`);
     }
-    args.log?.error("user-chat-bridge: model authority fence failed", { err });
+    logger?.error("user-chat-bridge: model authority fence failed", {
+      modelId: args.model,
+      requestId: args.turn?.clientMessageId ?? null,
+      sessionKey: args.turn?.sessionKey ?? null,
+      userId: ctx.uid.toString(),
+      err,
+    });
     return reject("MODEL_AUTHORITY_UNAVAILABLE", "model catalog unavailable, retry shortly");
   }
   if (ctx.cleaned) return null;

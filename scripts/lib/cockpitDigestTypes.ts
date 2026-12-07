@@ -17,6 +17,7 @@ export interface CockpitCliOptions {
   harnessResultsDir: string | null
   governorRoot: string | null
   selfevolveReportDir: string | null
+  deadCodeJson: string | null
   archTelemetryJson: string | null
   costReportJson: string | null
   stewardReceiptDir: string | null
@@ -46,6 +47,14 @@ export interface StructureAndReworkGauge {
     grownCount: number | 'N/A'
   }
   expiredDebtTtlCount: number | 'N/A'
+  deadCodeWeekly: {
+    generatedAt: string | 'N/A'
+    scannedFiles: number | 'N/A'
+    totalExports: number | 'N/A'
+    unusedExportCount: number | 'N/A'
+    orphanFileCount: number | 'N/A'
+    unusedExportRatio: number | 'N/A'
+  }
   notes: string[]
 }
 

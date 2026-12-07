@@ -51,6 +51,7 @@ function presentOwnerId(message: ChatMessage, userIds: Set<string>): string | un
 function isTurnTerminalCandidate(message: ChatMessage): boolean {
   if (
     message.role !== "assistant" ||
+    message.cronPush ||
     (message as unknown as { _historyProjection?: unknown })._historyProjection
   ) return false;
   const body =
@@ -466,7 +467,7 @@ export function returnStrayRowsToOwnerTurn(messages: ChatMessage[]): ChatMessage
   const moved = new Set<ChatMessage>();
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
-    if (!message || message.role === "user") continue;
+    if (!message || message.role === "user" || message.cronPush) continue;
     const current = turnOf[index] ?? -1;
     if (current < 0) continue;
     if (message.role === "permission" && message._resolved !== true) continue;

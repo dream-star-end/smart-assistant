@@ -18,6 +18,7 @@ import {
   createProcProtectionGuard,
   hasUnverifiedTrackedMember,
   isTrackedGroupVerifiedAlive,
+  invokeLinuxProcFilesAsync,
   LIFECYCLE_CLASS_ENV,
   matchesTurnReapEnviron,
   mergeGroupMemberTicks,
@@ -324,7 +325,7 @@ export async function killProcessTreeAsync(
   const needEnviron = Boolean(expectedTag)
   const trackedPgids = collectTrackedPgids(pid, opts?.snapshot)
   const { entries, statTexts, cmdlineTexts, environTexts, unreadablePids, scanDegraded } =
-    await readLinuxProcFilesAsync(needEnviron, trackedPgids)
+    await invokeLinuxProcFilesAsync(opts?.readLinuxProcAsync, needEnviron, trackedPgids)
   const selfPid = opts?.selfPid ?? process.pid
   const selfPpid = opts?.selfPpid ?? process.ppid
   const { statsByPid, childrenByPpid, verifiedStatsByPid } = buildProcGraphFromEntries(

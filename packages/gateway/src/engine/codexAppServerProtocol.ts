@@ -6,7 +6,10 @@
  */
 import type { ToolTerminationReason, TurnTokenUsageSnapshot } from '@openclaude/protocol'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
+import { createLogger } from '../logger.js'
 import type { CollabAgentPolicy } from './engineAdapter.js'
+
+export const log = createLogger({ module: 'codexAppServerRunner' })
 
 export interface PendingRequest {
   resolve: (value: unknown) => void
@@ -220,6 +223,21 @@ export function isGoalAlreadyClearedError(err: unknown): err is JsonRpcCallError
     e.rpcCode === -32600 &&
     typeof e.rpcMessage === 'string' &&
     /no goal exists/i.test(e.rpcMessage)
+  )
+}
+
+/** Detect codex's "goals feature is disabled" rejection on `thread/goal/set`
+ *  (e.g. advisor read-only processes spawned with `-c features.goals=false`).
+ *  Uses the same strict three guards (method + code + message) so protocol
+ *  or schema drift on -32600 still surfaces as a hard error. */
+export function isGoalsFeatureDisabledError(err: unknown): err is JsonRpcCallError {
+  if (!(err instanceof Error)) return false
+  const e = err as Partial<JsonRpcCallError>
+  return (
+    e.rpcMethod === 'thread/goal/set' &&
+    e.rpcCode === -32600 &&
+    typeof e.rpcMessage === 'string' &&
+    /goals feature is disabled/i.test(e.rpcMessage)
   )
 }
 

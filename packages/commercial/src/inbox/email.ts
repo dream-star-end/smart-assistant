@@ -24,6 +24,7 @@
  *   / 'interrupted' 主表标记) ;email_sent_at 在 status 进入终态时写一次.
  */
 
+import { sleep } from "@openclaude/kernel";
 import { getPool } from "../db/index.js";
 import { query, tx } from "../db/queries.js";
 import type { Mailer } from "../auth/mail.js";
@@ -46,10 +47,6 @@ const LOCK_KEY_HI = 0x49_4e_42_58;
 const LOCK_KEY_LO = 0x45_4d_41_4c;
 
 // ─── helpers ─────────────────────────────────────────────────────────
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}
 
 function clipError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);

@@ -404,7 +404,7 @@ describe("其余 oc-* 卡片", () => {
     render(<div>{researchToolCard("oc-market search 科研", tool({ output: out }))}</div>);
     expect(screen.getByText("AI 市场")).toBeInTheDocument();
     expect(screen.getByText("科研助手")).toBeInTheDocument();
-    expect(screen.getByText("智能体")).toBeInTheDocument();
+    expect(screen.getByText("专家")).toBeInTheDocument();
   });
 
   test("oc-market install(非 list 输出)→ 动作化市场反馈(不泄漏命令)", () => {

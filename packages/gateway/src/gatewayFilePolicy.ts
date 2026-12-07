@@ -14,7 +14,8 @@ import {
   trustedContainerHome,
 } from './pathAcl.js'
 import { paths } from '@openclaude/storage'
-import { SAFE_UPLOAD_EXTENSION_RE } from './httpUploadStatic.js'
+
+export const SAFE_UPLOAD_EXTENSION_RE = /^[a-z0-9]{1,32}$/
 
 /**
  * Sensitive-file blocklist. Authoritative inventory for both:

@@ -25,6 +25,7 @@ import {
   runShutdownDispatchHandoff,
 } from '../dispatch/turnDispatchReconciler.js'
 import { markOpenDispatchShutdownEvidence } from '../dispatch/turnDispatchStore.js'
+import { emitClosedVisibleOrphanSideEffects } from '../dispatch/visibleFallbackProjection.js'
 import { createLogger } from '../logging/logger.js'
 
 /** OCV5-567: capture the reconciler's transition log lines. */
@@ -90,6 +91,10 @@ interface Canned {
   orphanFrameReverify?: Date | null
   /** 锁内 first_visible 重验返回的 turn_traces 行(扫描时没有的存活证据)。 */
   orphanFirstVisibleReverify?: Raw[]
+  /** OCV5-1019: Branch ② remote-native-v4 活回合查询结果。 */
+  remoteV4Alive?: boolean
+  /** OCV5-1019: finalize 锁内 remote-native-v4 重验结果。 */
+  orphanRemoteV4Reverify?: boolean
   /** Tapeless visible-fallback live frames (`client_session_live_frames` payload). */
   liveStreamFrames?: Array<Record<string, unknown> | string>
   /** Tapeless visible-fallback target `client_sessions.messages` JSON rows. */
@@ -151,6 +156,12 @@ function makeFakePool(canned: Canned) {
     if (s.includes('-- orphanFinalizeFirstVisibleReverify')) {
       const traces = canned.orphanFirstVisibleReverify ?? []
       return { rows: traces, rowCount: traces.length }
+    }
+    if (s.includes('-- orphanFinalizeRemoteV4Reverify')) {
+      return { rows: [{ alive: canned.orphanRemoteV4Reverify === true }], rowCount: 1 }
+    }
+    if (s.includes('-- reconcileRemoteV4Alive')) {
+      return { rows: [{ alive: canned.remoteV4Alive === true }], rowCount: 1 }
     }
     if (s.includes('SELECT f.payload FROM client_session_live_streams')) {
       const rows = (canned.liveStreamFrames ?? []).map((frame) => ({
@@ -454,6 +465,9 @@ describe('B-R1-1: not_accepted → abort pre-forward journal → durable visible
       // assess:usage_records 计数。
       if (s.includes('FROM usage_records')) {
         return { rows: [{ n: opts.hasUsage ? '1' : '0' }], rowCount: 1 }
+      }
+      if (s.includes('-- closeVisibleOrphans')) {
+        return { rows: [], rowCount: 0 }
       }
       // assess:journal 现态 —— abort 后返回永久 waiver aborted,否则 inflight(never-executed)。
       if (s.includes('FROM request_finalize_journal')) {
@@ -2641,4 +2655,347 @@ describe('OCV5-121 R4 exact-attempt liveness integration', () => {
       )
     })
   }
+})
+
+describe('OCV5-1019: remote-native-v4 delegate liveness protection in turnDispatchReconciler', () => {
+  test('16min tapeless remote-v4 delegate with fresh remote_v4_alive_at is NOT killed even if container_running=false', async () => {
+    _resetVisibleOrphanScanOffset()
+    const now = Date.now()
+    const pool = makeFakePool({
+      visibleOrphans: [
+        {
+          dispatch_id: 'd-v4-live-1',
+          trace_id: null,
+          user_id: '3',
+          session_id: 'agent:main:swarm:dm:coord_author_r1',
+          client_message_id: 'drl-live-1',
+          status: 'accepted',
+          admitted_at: new Date(now - 16 * 60_000),
+          accepted_at: new Date(now - 16 * 60_000),
+          attempt_no: 1,
+          agent_container_id: 7453,
+          runtime_kind: 'v5',
+          tape_visible_at: null,
+          tape_part_count: null,
+          tape_id: null,
+          tape_parts_rows: '0',
+          last_frame_at: null,
+          remote_v4_alive_at: new Date(now - 30_000),
+          container_running: false,
+        },
+      ],
+    })
+    let probes = 0
+    const counts = await runReconcileTick({
+      pool: pool as unknown as Pool,
+      now: () => now,
+      listCarrierDeadDispatchIds: async () => [],
+      container: {
+        ...noContainer,
+        getDispatchState: async () => {
+          probes++
+          return { kind: 'ok', state: 'absent' }
+        },
+      },
+    })
+    assert.equal(counts.visibleOrphans, 0)
+    assert.equal(counts.visibleOrphansSkippedLive, 1)
+    assert.equal(probes, 0, 'fresh remote_v4_alive_at skips before probing container inbox')
+    assert.equal(
+      pool.writes.some((sql) => sql.includes("status = 'terminal'")),
+      false,
+    )
+    const scanSql = pool.queries.find((q) => q.includes('-- closeVisibleOrphans') && !q.includes('lock'))
+    assert.ok(scanSql?.includes('remote_v4_alive_at'), 'scan SQL must select remote_v4_alive_at')
+  })
+
+  test('16min tapeless remote-v4 delegate whose remote_v4_alive_at is stale (>15min) and container_running=false still converges', async () => {
+    _resetVisibleOrphanScanOffset()
+    const now = Date.now()
+    const pool = makeFakePool({
+      visibleOrphans: [
+        {
+          dispatch_id: 'd-v4-dead-1',
+          trace_id: null,
+          user_id: '3',
+          session_id: 'agent:main:swarm:dm:coord_dead_r1',
+          client_message_id: 'drl-dead-1',
+          status: 'accepted',
+          admitted_at: new Date(now - 20 * 60_000),
+          accepted_at: new Date(now - 20 * 60_000),
+          attempt_no: 1,
+          agent_container_id: 7453,
+          runtime_kind: 'docker',
+          tape_visible_at: null,
+          tape_part_count: null,
+          tape_id: null,
+          tape_parts_rows: '0',
+          last_frame_at: null,
+          remote_v4_alive_at: new Date(now - 16 * 60_000),
+          container_running: false,
+        },
+      ],
+    })
+    const counts = await runReconcileTick({
+      pool: pool as unknown as Pool,
+      now: () => now,
+      listCarrierDeadDispatchIds: async () => [],
+      container: {
+        ...noContainer,
+        getDispatchState: async () => ({ kind: 'ok', state: 'absent' }),
+      },
+    })
+    assert.equal(counts.visibleOrphans, 1)
+    assert.ok(pool.writes.some((sql) => sql.includes("status = 'terminal'")))
+  })
+
+  test('finalizeOrphanDispatch rolls back when remote-v4 liveness appears under FOR UPDATE lock', async () => {
+    _resetVisibleOrphanScanOffset()
+    const now = Date.now()
+    const pool = makeFakePool({
+      orphanRemoteV4Reverify: true,
+      visibleOrphans: [
+        {
+          dispatch_id: 'd-v4-race-1',
+          trace_id: null,
+          user_id: '3',
+          session_id: 'agent:main:swarm:dm:coord_race_r1',
+          client_message_id: 'drl-race-1',
+          status: 'accepted',
+          admitted_at: new Date(now - 16 * 60_000),
+          accepted_at: new Date(now - 16 * 60_000),
+          attempt_no: 1,
+          agent_container_id: 7453,
+          runtime_kind: 'docker',
+          tape_visible_at: null,
+          tape_part_count: null,
+          tape_id: null,
+          tape_parts_rows: '0',
+          last_frame_at: null,
+          remote_v4_alive_at: null,
+          container_running: false,
+        },
+      ],
+    })
+    const counts = await runReconcileTick({
+      pool: pool as unknown as Pool,
+      now: () => now,
+      listCarrierDeadDispatchIds: async () => [],
+      container: {
+        ...noContainer,
+        getDispatchState: async () => ({ kind: 'ok', state: 'absent' }),
+      },
+    })
+    assert.equal(counts.visibleOrphans, 0)
+    assert.equal(counts.visibleOrphansEvidenceStale, 1)
+    assert.equal(
+      pool.writes.some((sql) => sql.includes("status = 'terminal'")),
+      false,
+    )
+  })
+
+  test('Branch ② treats container absent as proven live when remote-v4 journal+binding is alive (even with age>90m and deadEvidence)', async () => {
+    _resetVisibleOrphanScanOffset()
+    const now = Date.now()
+    const oldRow = rawRow({
+      dispatch_id: 'd-v4-stuck-1',
+      status: 'accepted',
+      admitted_at: new Date(now - 120 * 60_000),
+      accepted_at: new Date(now - 120 * 60_000),
+      agent_container_id: '7453',
+      runtime_kind: 'docker',
+      session_id: 'agent:main:swarm:dm:coord_long_r1',
+      client_message_id: 'drl-long-1',
+    })
+    const pool = makeFakePool({
+      acceptedStuck: [oldRow],
+      remoteV4Alive: true,
+    })
+    const counts = await runReconcileTick({
+      pool: pool as unknown as Pool,
+      now: () => now,
+      listCarrierDeadDispatchIds: async () => ['d-v4-stuck-1'],
+      container: {
+        ...noContainer,
+        getDispatchState: async () => ({ kind: 'ok', state: 'absent' }),
+      },
+    })
+    assert.equal(counts.visibleFailures, 0)
+    assert.equal(counts.manualReconcile, 0)
+    assert.equal(
+      pool.writes.some((sql) => sql.includes("status = 'terminal'") || sql.includes("status = 'manual_reconcile'")),
+      false,
+    )
+  })
+})
+
+describe('OCV5-1016 headless internal sessions skip visible_fallback & friction', () => {
+  const nowMs = 1_700_000_000_000
+
+  function tapelessDeadRow(sessionId: string, dispatchId: string): Raw {
+    return {
+      trace_id: '60500000000000000000000000001016',
+      dispatch_id: dispatchId,
+      attempt_no: 1,
+      user_id: '3',
+      session_id: sessionId,
+      client_message_id: `cm-${dispatchId}`,
+      status: 'accepted',
+      admitted_at: new Date(nowMs - 16 * 60_000),
+      accepted_at: new Date(nowMs - 16 * 60_000),
+      tape_visible_at: null,
+      tape_part_count: null,
+      tape_id: null,
+      tape_parts_rows: '0',
+      last_frame_at: null,
+      first_visible_at: null,
+      container_running: false,
+      agent_container_id: null,
+      runtime_kind: null,
+    }
+  }
+
+  for (const [label, sessionId] of [
+    ['swarm dm', 'agent:main:swarm:dm:0f147057c340_worker-zombie-tickets_g1_rw_w1_17ab9f41'],
+    ['delegate', 'agent:coding-assistant:delegate:main:1763719200000-a1b2c3d4'],
+    ['cron dm', 'agent:main:cron:dm:hourly-audit:deliv1'],
+  ] as const) {
+    test(`${label}: converges to terminal + fences producer without visible_fallback, friction, or nudge`, async () => {
+      resetProducerFenceForTests()
+      _resetVisibleOrphanScanOffset()
+      const friction: unknown[] = []
+      const nudges: unknown[] = []
+      const dispatchId = `d-headless-${label.replace(/\s+/g, '-')}`
+      const pool = makeFakePool({
+        visibleOrphans: [tapelessDeadRow(sessionId, dispatchId)],
+        clientSessionMessages: [{ id: `cm-${dispatchId}`, role: 'user', text: 'internal' }],
+      })
+      const counts = await runReconcileTick({
+        pool: pool as unknown as Pool,
+        container: noContainer,
+        now: () => nowMs,
+        listCarrierDeadDispatchIds: async () => [],
+        recordFriction: (event) => {
+          friction.push(event)
+        },
+        nudgeClient: (uid, sid, cmid, reconcile) => {
+          nudges.push({ uid, sid, cmid, reconcile })
+        },
+      })
+      assert.equal(counts.visibleOrphans, 1)
+      assert.ok(pool.writes.includes('COMMIT'))
+      assert.ok(
+        pool.writes.some((sql) => sql.includes('producer_fenced_at')),
+        'headless orphan must still fence dead producer',
+      )
+      assert.ok(
+        pool.writes.some((sql) => sql.includes("status = 'terminal'")),
+        'headless orphan must still converge to terminal',
+      )
+      assert.equal(
+        isProducerFenced({
+          dispatchId,
+          sessionId,
+          clientMessageId: `cm-${dispatchId}`,
+        }),
+        true,
+        'in-memory producer fence must be registered',
+      )
+      assert.equal(
+        pool.writes.some(
+          (sql) =>
+            sql.includes('SET visible_head=') ||
+            sql.includes('visible-fallback') ||
+            sql.includes('UPDATE client_sessions'),
+        ),
+        false,
+        'headless orphan must not write visible_fallback projection',
+      )
+      assert.equal(
+        pool.queries.some(
+          (sql) =>
+            sql.includes('SELECT f.payload') && sql.includes('FROM client_session_live_streams'),
+        ),
+        false,
+        'headless orphan skips live text aggregation for fallback',
+      )
+      assert.equal(friction.length, 0, 'headless orphan must not emit visible_fallback friction')
+      assert.equal(nudges.length, 0, 'headless orphan must not nudge webchat client')
+    })
+  }
+
+  for (const sessionId of ['sess-vis', 'agent:main:webchat:dm:webchat-peer-01']) {
+    test(`control (${sessionId}): normal webchat still writes projectFallback, visible_fallback friction, and nudge`, async () => {
+      resetProducerFenceForTests()
+      _resetVisibleOrphanScanOffset()
+      const friction: unknown[] = []
+      const nudges: unknown[] = []
+      const dispatchId = 'd-webchat-ctrl'
+      const pool = makeFakePool({
+        visibleOrphans: [tapelessDeadRow(sessionId, dispatchId)],
+        clientSessionMessages: [{ id: `cm-${dispatchId}`, role: 'user', text: 'hello' }],
+      })
+      const counts = await runReconcileTick({
+        pool: pool as unknown as Pool,
+        container: noContainer,
+        now: () => nowMs,
+        listCarrierDeadDispatchIds: async () => [],
+        recordFriction: (event) => {
+          friction.push(event)
+        },
+        nudgeClient: (uid, sid, cmid, reconcile) => {
+          nudges.push({ uid, sid, cmid, reconcile })
+        },
+      })
+      assert.equal(counts.visibleOrphans, 1)
+      assert.ok(pool.writes.includes('COMMIT'))
+      assert.ok(pool.writes.some((sql) => sql.includes('producer_fenced_at')))
+      assert.ok(pool.writes.some((sql) => sql.includes("status = 'terminal'")))
+      assert.ok(pool.writes.some((sql) => sql.includes('SET visible_head=$2::jsonb')))
+      assert.ok(pool.writes.some((sql) => sql.includes('UPDATE client_sessions SET messages=$3')))
+      assert.deepEqual(friction, [
+        {
+          correlation: dispatchId,
+          userId: 3n,
+          surface: 'chat',
+          stage: 'visible_fallback',
+          code: 'interrupted',
+          outcome: 'failed',
+          path: 'reconciler',
+          reason: 'interrupt_tapeless',
+          sessionId,
+        },
+      ])
+      assert.deepEqual(nudges, [
+        {
+          uid: 3n,
+          sid: sessionId,
+          cmid: `cm-${dispatchId}`,
+          reconcile: 'interrupted',
+        },
+      ])
+    })
+  }
+
+  test('emitClosedVisibleOrphanSideEffects defense-in-depth skips friction/nudge for swarm session even if projectFallback=true', () => {
+    const friction: unknown[] = []
+    const nudges: unknown[] = []
+    emitClosedVisibleOrphanSideEffects({
+      dispatchId: 'd-swarm-direct',
+      userId: '3',
+      sessionId: 'agent:main:swarm:dm:0f147057c340_worker-zombie-tickets_g1_rw_w1_17ab9f41',
+      clientMessageId: 'cm-swarm-direct',
+      outcome: 'interrupted',
+      action: 'interrupt_tapeless',
+      projectFallback: true,
+      writeFriction: (event) => {
+        friction.push(event)
+      },
+      nudgeClient: (uid, sid, cmid, reason) => {
+        nudges.push({ uid, sid, cmid, reason })
+      },
+    })
+    assert.equal(friction.length, 0)
+    assert.equal(nudges.length, 0)
+  })
 })

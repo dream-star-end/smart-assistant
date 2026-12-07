@@ -196,9 +196,121 @@ describe('ccb-baseline skills ↔ manifest', () => {
   it('ships site-publishing skill calling oc-site and covering Supabase RLS safety', () => {
     assert.ok((V3_CCB_BASELINE_SKILL_NAMES as readonly string[]).includes('site-publishing'))
     const body = readFileSync(join(skillsDir, 'site-publishing', 'SKILL.md'), 'utf8')
+    assert.ok(body.split('\n').length < 350, 'site-publishing/SKILL.md should stay under 350 lines')
     assert.match(body, /oc-site publish/)
+    assert.match(body, /oc-site audit/)
+    assert.match(body, /site_visual_qa\.py/)
     assert.match(body, /service_role/)
     assert.match(body, /ROW LEVEL SECURITY/i)
+    assert.match(body, /site-design-craft/)
+  })
+
+  it('ships site-design-craft with DESIGN.md contract, 6 archetypes, China zero-Google-Fonts rule, QA rubric, evals, and dual-viewport QA (OCV5-960 / OCV5-973)', () => {
+    assert.ok((V3_CCB_BASELINE_SKILL_NAMES as readonly string[]).includes('site-design-craft'))
+    const craftDir = join(skillsDir, 'site-design-craft')
+    assert.equal(existsSync(join(craftDir, 'assets')), false, 'top-level assets/ dir is forbidden in baseline skills')
+    const body = readFileSync(join(craftDir, 'SKILL.md'), 'utf8')
+    assert.ok(body.split('\n').length < 260, 'site-design-craft/SKILL.md should stay a concise navigation page (<260 lines)')
+    assert.match(body, /name:\s*site-design-craft/)
+    assert.match(body, /DESIGN\.md/)
+    assert.match(body, /oc-browser/)
+    assert.match(body, /1440×900/)
+    assert.match(body, /390×844/)
+    assert.match(body, /严禁外链\s*`fonts\.googleapis\.com`/)
+    assert.match(body, /不依赖、不硬绑 Google Stitch/)
+    assert.match(body, /oc-site audit/)
+    assert.match(body, /site_visual_qa\.py/)
+    assert.match(body, /qa-rubric\.md/)
+    assert.doesNotMatch(body, /<link[^>]+fonts\.googleapis\.com/i)
+
+    for (const scriptName of [
+      'site_visual_qa.py',
+      '_qa_dom_probes.py',
+      '_qa_playwright_runners.py',
+      'design_recommend.py',
+      'optimize_images.py',
+      'scaffold_site.py',
+      '_scaffold_blocks.py',
+      'subset_cn_font.py',
+    ]) {
+      assert.ok(
+        existsSync(join(craftDir, 'scripts', scriptName)),
+        `site-design-craft missing scripts/${scriptName}`,
+      )
+    }
+
+    for (const refName of [
+      'archetypes.md',
+      'design-md-template.md',
+      'anti-slop-checklist.md',
+      'cn-fonts-and-stitch.md',
+      'golden-scaffold-and-retrofit.md',
+      'qa-rubric.md',
+      'domain-blueprints.md',
+      'visual-assets-pipeline.md',
+      'industries.json',
+      'blueprints.json',
+      'cn-font-presets.json',
+      'palettes.csv',
+    ]) {
+      const refPath = join(craftDir, 'references', refName)
+      assert.ok(existsSync(refPath), `site-design-craft missing references/${refName}`)
+      const refBody = readFileSync(refPath, 'utf8')
+      assert.doesNotMatch(refBody, /<link[^>]+fonts\.googleapis\.com/i)
+    }
+
+    assert.match(body, /oc-site scaffold new/)
+    assert.match(body, /oc-site scaffold inspect/)
+    assert.match(body, /oc-site scaffold retrofit/)
+    assert.match(body, /oc-site font-subset/)
+    assert.match(body, /--strategy in-place/)
+    assert.match(body, /--strategy migrate/)
+    assert.match(body, /SIL OFL 1\.1/)
+
+    const checklist = readFileSync(join(craftDir, 'references', 'anti-slop-checklist.md'), 'utf8')
+    assert.match(checklist, /oc-browser resize/)
+    assert.match(checklist, /--filename=/)
+    assert.doesNotMatch(checklist, /oc-browser viewport/)
+
+    const evalsPath = join(craftDir, 'evals', 'evals.json')
+    assert.ok(existsSync(evalsPath), 'site-design-craft missing evals/evals.json')
+    const evalsRaw = readFileSync(evalsPath, 'utf8')
+    assert.doesNotMatch(evalsRaw, /<link[^>]+fonts\.googleapis\.com/i)
+    const parsedEvals = parseSkillEvalsJson(evalsRaw)
+    assert.ok(
+      parsedEvals.ok,
+      `site-design-craft evals.json invalid: ${parsedEvals.ok ? '' : parsedEvals.errors.join('; ')}`,
+    )
+    if (parsedEvals.ok) {
+      assert.deepEqual(
+        parsedEvals.file.cases.map((c) => c.id),
+        [
+          'podcast-tool-landing',
+          'llm-kv-cache-calculator',
+          'team-topic-voting-board',
+          'c1-personal-homepage',
+          'c2-community-cafe',
+          'c3-mac-screenshot-tool',
+          'c4-hutong-photo-workshop',
+          'c5-film-street-portfolio',
+        ],
+      )
+      for (const c of parsedEvals.file.cases) {
+        assert.equal(c.assertions.length, 5, `case ${c.id} should have 5 assertions`)
+      }
+    }
+
+    const archetypes = readFileSync(join(craftDir, 'references', 'archetypes.md'), 'utf8')
+    for (const title of [
+      'Warm Editorial Atelier',
+      'Swiss Precision Grid',
+      'Obsidian Instrument Panel',
+      'Museum Monograph',
+      'Tactile Paper Utility',
+      'Botanical / Craft Commerce',
+    ]) {
+      assert.ok(archetypes.includes(title), `archetypes.md missing ${title}`)
+    }
   })
 
   it('locks OCV5-878 research paper QA loop contracts across baseline and codex skills', () => {

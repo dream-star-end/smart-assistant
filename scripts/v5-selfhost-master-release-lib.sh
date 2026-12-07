@@ -16,6 +16,9 @@ MASTER_STAGING_INO=""
 MASTER_GATE_TMPDIR=""
 MASTER_GATE_TMP_PREFIX="${MASTER_GATE_TMP_PREFIX:-/tmp/oc-selfhost-gate-tmp}"
 BUILT_MASTER_RELEASE="${BUILT_MASTER_RELEASE:-}"
+# Internal same-process seal provenance; never inherit from external env.
+BUILT_MASTER_RELEASE_DIR=""
+BUILT_MASTER_RELEASE_ARTIFACT_SHA256=""
 MASTER_DEPS_MODE="${MASTER_DEPS_MODE:-}"
 MASTER_DEPS_ELAPSED_S="${MASTER_DEPS_ELAPSED_S:-}"
 MASTER_FRONTEND_ELAPSED_S="${MASTER_FRONTEND_ELAPSED_S:-}"
@@ -260,7 +263,7 @@ master_gate_busy_reason() {
     pid="${pid##*/}"
     [[ "$pid" != "$$" && "$pid" != "${BASHPID:-}" ]] || continue
     args=()
-    mapfile -d '' -t args <"$f" 2>/dev/null || continue
+    { mapfile -d '' -t args <"$f"; } 2>/dev/null || continue
     (( ${#args[@]} > 0 )) || continue
     cmd=" ${args[*]} "
     if [[ "$cmd" =~ [[:space:]/]npm(-cli\.js)?[[:space:]]+(test|run[[:space:]]+(test|check:v5)[^[:space:]]*)[[:space:]] ]]; then
@@ -740,6 +743,8 @@ write_strong_release_marker_local() { # <release-root> <full-sha> <short-sha> <b
     echo "FATAL: strong release tree changed while publishing marker:$root" >&2
     return 1
   }
+  BUILT_MASTER_RELEASE_DIR="$root"
+  BUILT_MASTER_RELEASE_ARTIFACT_SHA256="$artifact_sha"
 }
 
 release_dir_is_poisoned() { # <dir>
@@ -1337,6 +1342,8 @@ build_master_release() {
   MASTER_LOCAL_GATE_PLAN_FILE=""
   MASTER_LOCAL_GATE_SHA=""
   BUILT_MASTER_RELEASE=""
+  BUILT_MASTER_RELEASE_DIR=""
+  BUILT_MASTER_RELEASE_ARTIFACT_SHA256=""
   MASTER_DEPS_MODE=""
   MASTER_DEPS_ELAPSED_S=""
   MASTER_FRONTEND_ELAPSED_S=""
@@ -1438,6 +1445,10 @@ build_master_release() {
   fi
   mlog "  发布门 TMPDIR=$MASTER_GATE_TMPDIR(tsx 缓存只属于本次构建,门跑完即删)"
   master_gate_receipt_prepare "$staging" "$full_sha"
+  # OCV5-955 / OCV5-957: 个人版无论 Fast 还是 Full Lane，默认遵循 P0 脱重甲精简保命门
+  # （仅阻断密钥 SAST + 破坏性 DDL / 迁移零缺口 + 核心构建；不因 Full Lane 复活已废除的 A0/Arch Steward/Debt-TTL/棘轮）。
+  # Full Lane 的增厚保障体现在前置 GH Actions 全量 CI 绿门 + 完整外部金丝雀 C1-C3/G1/S1 验收；
+  # 仅显式设 V5_SELFHOST_FULL_GOVERNANCE_GATES=1 时启用全量历史静态治理门。
   master_run_governance_fast_gates "$staging" "$full_sha" || { cleanup_master_staging; die "pinned Wave 1/2 governance fast gates 失败(live 未改)"; }
   # P3: C/D share up to three load-budgeted slots; Box/ccb-mcp stay isolated.
   # Keep literal commands in these nested functions: parity/incident gates inspect this body.
@@ -1602,22 +1613,65 @@ build_master_release() {
     else
       [[ -n "$web_key" ]] || mlog "  web dist key 取不到 → 照常构建"
       master_seed_frontend_buildinfo "${donor:-}" "$staging" 1 || return 1
-      mlog "  web-react official build @ staging(不碰工作树 dist)"
-      if ! ( umask 022 && cd "$staging" && TMPDIR="$MASTER_GATE_TMPDIR" \
-          OC_V5_SELFHOST_TSC_TIMER_FILE="$MASTER_GATE_TMPDIR/frontend-tsc-sec" \
-          NODE_OPTIONS="--max-old-space-size=4096 --require=\"$SCRIPT_DIR/lib/v5-selfhost-tsc-timer.cjs\"" \
-          npm run build --workspace packages/web-react ); then
-        mlog "staging web-react 构建失败"
-        return 1
+      local _web_skip_local_tsc=0
+      if [[ "${SELFHOST_EFFECTIVE_LANE:-}" == "full" \
+         && -n "${OC_V5_CI_GREEN_SHA:-}" \
+         && "$OC_V5_CI_GREEN_SHA" == "$full_sha" \
+         && "${OC_V5_FORCE_LOCAL_WEB_TSC:-0}" != "1" ]]; then
+        _web_skip_local_tsc=1
       fi
-      if declare -F master_save_frontend_buildinfo >/dev/null; then
-        master_save_frontend_buildinfo "$staging"
-      fi
-      MASTER_FRONTEND_TSC_S=unknown
-      if [[ -f "$MASTER_GATE_TMPDIR/frontend-tsc-sec" ]] \
-        && read -r tsc_sec <"$MASTER_GATE_TMPDIR/frontend-tsc-sec" \
-        && [[ "$tsc_sec" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-        MASTER_FRONTEND_TSC_S="$tsc_sec"
+      if [[ "$_web_skip_local_tsc" == 1 && -x "$staging/node_modules/.bin/vite" && "${OC_V5_SERIAL_WEB_BUILD:-0}" != 1 ]]; then
+        mlog "  web-react: Full Lane CI 已通过同 SHA (${full_sha:0:12}) 完整 web-react build/typecheck，跳过本地重复 tsc -b，仅执行 vite build"
+        if ! ( umask 022 && cd "$staging/packages/web-react" && TMPDIR="$MASTER_GATE_TMPDIR" \
+            NODE_OPTIONS="--max-old-space-size=4096" \
+            "$staging/node_modules/.bin/vite" build ); then
+          mlog "staging web-react vite build 失败"
+          return 1
+        fi
+        MASTER_FRONTEND_TSC_S=0
+      elif [[ "${OC_V5_SERIAL_WEB_BUILD:-0}" != 1 && -x "$staging/node_modules/.bin/tsc" && -x "$staging/node_modules/.bin/vite" ]]; then
+        mlog "  web-react official build @ staging(tsc -b ∥ vite build 并行, 不碰工作树 dist)"
+        local _tsc_rc=0 _vite_rc=0 _tsc_pid=""
+        ( umask 022 && cd "$staging/packages/web-react" && TMPDIR="$MASTER_GATE_TMPDIR" \
+            OC_V5_SELFHOST_TSC_TIMER_FILE="$MASTER_GATE_TMPDIR/frontend-tsc-sec" \
+            NODE_OPTIONS="--max-old-space-size=4096 --require=\"$SCRIPT_DIR/lib/v5-selfhost-tsc-timer.cjs\"" \
+            "$staging/node_modules/.bin/tsc" -b ) &
+        _tsc_pid=$!
+        ( umask 022 && cd "$staging/packages/web-react" && TMPDIR="$MASTER_GATE_TMPDIR" \
+            NODE_OPTIONS="--max-old-space-size=4096" \
+            "$staging/node_modules/.bin/vite" build ) || _vite_rc=$?
+        wait "$_tsc_pid" || _tsc_rc=$?
+        if [[ "$_tsc_rc" == 0 ]] && declare -F master_save_frontend_buildinfo >/dev/null; then
+          master_save_frontend_buildinfo "$staging"
+        fi
+        if [[ "$_tsc_rc" != 0 || "$_vite_rc" != 0 ]]; then
+          mlog "staging web-react 并行构建失败 (tsc=$_tsc_rc vite=$_vite_rc)"
+          return 1
+        fi
+        MASTER_FRONTEND_TSC_S=unknown
+        if [[ -f "$MASTER_GATE_TMPDIR/frontend-tsc-sec" ]] \
+          && read -r tsc_sec <"$MASTER_GATE_TMPDIR/frontend-tsc-sec" \
+          && [[ "$tsc_sec" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+          MASTER_FRONTEND_TSC_S="$tsc_sec"
+        fi
+      else
+        mlog "  web-react official build @ staging(不碰工作树 dist)"
+        if ! ( umask 022 && cd "$staging" && TMPDIR="$MASTER_GATE_TMPDIR" \
+            OC_V5_SELFHOST_TSC_TIMER_FILE="$MASTER_GATE_TMPDIR/frontend-tsc-sec" \
+            NODE_OPTIONS="--max-old-space-size=4096 --require=\"$SCRIPT_DIR/lib/v5-selfhost-tsc-timer.cjs\"" \
+            npm run build --workspace packages/web-react ); then
+          mlog "staging web-react 构建失败"
+          return 1
+        fi
+        if declare -F master_save_frontend_buildinfo >/dev/null; then
+          master_save_frontend_buildinfo "$staging"
+        fi
+        MASTER_FRONTEND_TSC_S=unknown
+        if [[ -f "$MASTER_GATE_TMPDIR/frontend-tsc-sec" ]] \
+          && read -r tsc_sec <"$MASTER_GATE_TMPDIR/frontend-tsc-sec" \
+          && [[ "$tsc_sec" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+          MASTER_FRONTEND_TSC_S="$tsc_sec"
+        fi
       fi
       MASTER_FRONTEND_MODE="built"
     fi
@@ -1643,7 +1697,12 @@ build_master_release() {
     printf '%s %s %s\n' "$MASTER_FRONTEND_MODE" "$MASTER_FRONTEND_ELAPSED_S" "$MASTER_FRONTEND_TSC_S" >"$MASTER_GATE_TMPDIR/frontend.result"
   }
 
-  local job job_id job_fn gate_id
+  local job job_id job_fn gate_id full_gates="${V5_SELFHOST_FULL_GOVERNANCE_GATES:-0}"
+  if [[ "$full_gates" != 1 ]]; then
+    mlog "  · [release-slim] lane=${OC_V5_SELFHOST_LANE:-fast}：保持 P0 精简保命门（密钥 SAST + 破坏性 DDL / 迁移零缺口 + 前端/核心构建与 donor 制品复用），跳过 17 项历史 proof/架构并行门与 7 项 Box/Incident 串行门（设 V5_SELFHOST_FULL_GOVERNANCE_GATES=1 启用全量历史门）"
+  else
+    mlog "  · [full-gates] lane=${OC_V5_SELFHOST_LANE:-full}：显式启用全量历史并行/串行门（V5_SELFHOST_FULL_GOVERNANCE_GATES=1）"
+  fi
   for job in \
     D:master_job_frontend \
     C.session-rootfix:master_job_session_rootfix:session-unavailable-rootfix \
@@ -1664,6 +1723,7 @@ build_master_release() {
     C.upload-retention:master_job_upload_retention \
     C.architecture:master_job_architecture \
   ; do
+    [[ "$full_gates" == 1 || "$job" == D:* ]] || continue
     IFS=: read -r job_id job_fn gate_id <<<"$job"
     # Receipt decisions write summary evidence only in the parent. A hit never
     # bypasses a prior worker failure; all local jobs still meet the final barrier.
@@ -1692,7 +1752,9 @@ build_master_release() {
   [[ "$MASTER_FRONTEND_TSC_S" =~ ^[0-9]+([.][0-9]+)?$ ]] || MASTER_FRONTEND_TSC_S=unknown
   tsum_note frontendElapsedSec "$MASTER_FRONTEND_ELAPSED_S" 2>/dev/null || :
   tsum_note frontendTscSec "$MASTER_FRONTEND_TSC_S" 2>/dev/null || :
-  master_note_architecture "$MASTER_GATE_TMPDIR/C.architecture/architecture.json"
+  if [[ "$full_gates" == 1 ]]; then
+    master_note_architecture "$MASTER_GATE_TMPDIR/C.architecture/architecture.json"
+  fi
   tsum_mark C.box-success-recovery 2>/dev/null || :
   # OCV5-557:Box 门不与后台 runtime 构建并行,也不在主机繁忙时发车(见上方「Box 门假失败治理」)。
   if declare -F await_runtime_release_bg >/dev/null; then
@@ -1717,6 +1779,7 @@ build_master_release() {
     fi
     gate_db_created=1
   }
+  if [[ "$full_gates" == 1 ]]; then
   if ! master_local_gate_has box-success-recovery "$full_sha"; then
     master_ensure_box_host_idle
     master_ensure_gate_db
@@ -1826,6 +1889,7 @@ build_master_release() {
     fi
     master_local_gate_record codex-late-stop-closure "$full_sha"
   fi
+  fi
   cleanup_master_gate_tmpdir
 
   tsum_mark P.mcp-bundle 2>/dev/null || :
@@ -1841,6 +1905,31 @@ build_master_release() {
       cleanup_master_staging
       die "构建后缺 staging packages/mcp-memory/dist/oc-memory-mcp.cjs"
     }
+  fi
+  if [[ -f "$staging/packages/mcp-memory/scripts/build-oc-memory-cli.sh" ]]; then
+    mlog "  build oc-memory CLI bundle @ staging"
+    if ! ( cd "$staging" && bash packages/mcp-memory/scripts/build-oc-memory-cli.sh ); then
+      cleanup_master_staging
+      die "staging oc-memory CLI bundle 构建失败"
+    fi
+    [[ -s "$staging/packages/mcp-memory/dist/oc-memory.cjs" ]] || {
+      cleanup_master_staging
+      die "构建后缺 staging packages/mcp-memory/dist/oc-memory.cjs"
+    }
+  fi
+
+  tsum_mark P.host-bundles 2>/dev/null || :
+  if [[ -f "$staging/scripts/build-v5-selfhost-bundles.mjs" ]]; then
+    local _hb_t0 _hb_t1
+    _hb_t0="$(date +%s)"
+    mlog "  build host runtime bundles @ staging"
+    if ! ( cd "$staging" && node "$staging/scripts/build-v5-selfhost-bundles.mjs" "$staging" ); then
+      cleanup_master_staging
+      die "staging host runtime bundles 构建失败"
+    fi
+    _hb_t1="$(date +%s)"
+    tsum_note hostBundlesElapsedSec "$((_hb_t1 - _hb_t0))" 2>/dev/null || :
+    mlog "  ✓ P.host-bundles elapsed=$((_hb_t1 - _hb_t0))s"
   fi
 
   tsum_mark P.seal 2>/dev/null || :
@@ -1874,30 +1963,19 @@ build_master_release() {
   MASTER_STAGING_DEV=""
   MASTER_STAGING_INO=""
   BUILT_MASTER_RELEASE="$reldir"
+  BUILT_MASTER_RELEASE_DIR="$reldir"
   mlog "  ✓ master release 就绪: $reldir deps=${MASTER_DEPS_MODE}/${MASTER_DEPS_ELAPSED_S}s frontend=${MASTER_FRONTEND_ELAPSED_S}s/${MASTER_FRONTEND_MODE}"
 }
 
 cmd_build_master_only() {
   log "══ v5 selfhost --build-master-only(只建不切) ══"
-  [[ "$REPO_ROOT" == /opt/openclaude/openclaude-v5-selfhost ]] \
-    || die "必须在 /opt/openclaude/openclaude-v5-selfhost 内执行"
-  require_cmd git
-  require_cmd npm
-  require_cmd jq
-  require_cmd python3
-  require_cmd tar
-  require_cmd find
-  require_cmd sha256sum
+  [[ "$REPO_ROOT" == /opt/openclaude/openclaude-v5-selfhost ]] || die "必须在 /opt/openclaude/openclaude-v5-selfhost 内执行"
+  local cmd; for cmd in git npm jq python3 tar find sha256sum; do require_cmd "$cmd"; done
   build_master_release
   [[ -n "$BUILT_MASTER_RELEASE" ]] || die "build_master_release 未设置 BUILT_MASTER_RELEASE"
-  if [[ "${DRY:-0}" == 1 ]]; then
-    log "✓ dry-run 结束(未落盘): $BUILT_MASTER_RELEASE"
-    return 0
-  fi
+  if [[ "${DRY:-0}" == 1 ]]; then log "✓ dry-run 结束(未落盘): $BUILT_MASTER_RELEASE"; return 0; fi
   [[ -f "$BUILT_MASTER_RELEASE/.complete" ]] || die "缺 .complete: $BUILT_MASTER_RELEASE"
-  log "  path=$BUILT_MASTER_RELEASE"
-  log "  sourceCommit=$(jq -er '.sourceCommit' "$BUILT_MASTER_RELEASE/.complete")"
-  log "  depsMode=$MASTER_DEPS_MODE elapsed=${MASTER_DEPS_ELAPSED_S}s frontend=${MASTER_FRONTEND_ELAPSED_S}s"
+  log "  path=$BUILT_MASTER_RELEASE sourceCommit=$(jq -er '.sourceCommit' "$BUILT_MASTER_RELEASE/.complete") depsMode=$MASTER_DEPS_MODE elapsed=${MASTER_DEPS_ELAPSED_S}s frontend=${MASTER_FRONTEND_ELAPSED_S}s"
   log "✓ build-master-only 完成(未改 unit / 未切 symlink / 未重启)"
 }
 
@@ -1926,10 +2004,19 @@ assert_unit_templates_live_wd() { # <dir-with-unit-files>
     wd="$(unit_template_working_directory "$f")"
     [[ "$wd" == "$MASTER_LIVE_LINK" ]] \
       || die "双槽 egress 模板 $f WorkingDirectory='$wd' 必须等于 $MASTER_LIVE_LINK"
-    grep -Eq '^ExecStart=/usr/bin/node --import tsx ' "$f" \
-      || die "双槽 egress 模板 $f ExecStart 必须是 /usr/bin/node --import tsx …(不可经 npx)"
+    grep -Eq '^ExecStart=/usr/bin/node (dist/egress\.mjs|--import tsx )' "$f" \
+      || die "双槽 egress 模板 $f ExecStart 必须是 /usr/bin/node dist/egress.mjs 或 /usr/bin/node --import tsx …(不可经 npx)"
     [[ -f "${dir}/${V5_EGRESS_SLOT_SOCKET_TPL:-openclaude-v5-selfhost-egress@.socket}" ]] \
       || die "有双槽 service 模板却缺 .socket 模板: $dir"
+  fi
+  f="${dir}/${V5_REMOTE_RELAY_SLOT_SERVICE_TPL:-openclaude-v5-selfhost-remote-relay@.service}"
+  if [[ -f "$f" ]]; then
+    [[ ! -L "$f" ]] || die "双槽 remote-relay 模板不能是 symlink: $f"
+    wd="$(unit_template_working_directory "$f")"
+    [[ "$wd" == "$MASTER_LIVE_LINK" ]] \
+      || die "双槽 remote-relay 模板 $f WorkingDirectory='$wd' 必须等于 $MASTER_LIVE_LINK"
+    grep -Eq '^ExecStart=/usr/bin/node (dist/remote-relay\.mjs|--import tsx )' "$f" \
+      || die "双槽 remote-relay 模板 $f ExecStart 必须是 /usr/bin/node dist/remote-relay.mjs 或 /usr/bin/node --import tsx …"
   fi
 }
 
@@ -1971,8 +2058,17 @@ assert_master_release_static_gate() { # <rel> [expected-full-sha]
   read -r root_uid root_gid root_mode < <(stat -Lc '%u %g %a' -- "$rel")
   [[ "$root_uid" == 0 && "$root_gid" == 0 && $((8#$root_mode & 8#22)) -eq 0 ]] \
     || die "静态门: release 根 ownership/mode 不可信 uid=$root_uid gid=$root_gid mode=$root_mode"
-  got="$(release_artifact_digest "$rel")"
-  [[ "$got" == "$art" ]] || die "静态门: artifactSha256 复算不匹配 expected=$art got=$got"
+  if [[ -n "$rel" \
+     && "$rel" == "${DEPLOY_BUILT_RELEASE:-}" \
+     && "$rel" == "${BUILT_MASTER_RELEASE_DIR:-}" \
+     && -n "${BUILT_MASTER_RELEASE_ARTIFACT_SHA256:-}" \
+     && "$art" == "$BUILT_MASTER_RELEASE_ARTIFACT_SHA256" \
+     && "${OC_V5_FORCE_E1_DIGEST:-0}" != "1" ]]; then
+    mlog "  · E1: same-process freshly-sealed release verified, skipping redundant full-tree digest ($rel digest=${art:0:12}…)"
+  else
+    got="$(release_artifact_digest "$rel")"
+    [[ "$got" == "$art" ]] || die "静态门: artifactSha256 复算不匹配 expected=$art got=$got"
+  fi
   host_log_policy_generation "$rel" >/dev/null || die "静态门: host log policy generation/bundle 不合法"
   model_policy_generation "$rel" >/dev/null || die "静态门: model policy generation/bundle 不合法"
   mlog "  ✓ 静态门通过 $rel sourceCommit=${commit:0:9} digest=${art:0:12}…"
@@ -1981,7 +2077,16 @@ assert_master_release_static_gate() { # <rel> [expected-full-sha]
 # 不起 HTTP、不 import gateway/registerCommercial。只证明该树自带的 tsx 能跑,
 # 并对入口文件做 --check(语法/transform,不执行 top-level)。
 assert_master_release_tsx_selfcheck() { # <rel>
-  local rel="$1" out
+  local rel="$1" out _bundle
+  if [[ -f "$rel/dist/master.mjs" && ! -L "$rel/dist/master.mjs" \
+     && -f "$rel/dist/egress.mjs" && ! -L "$rel/dist/egress.mjs" \
+     && -f "$rel/dist/remote-relay.mjs" && ! -L "$rel/dist/remote-relay.mjs" ]]; then
+    for _bundle in "$rel/dist/master.mjs" "$rel/dist/egress.mjs" "$rel/dist/remote-relay.mjs"; do
+      node --check "$_bundle" || die "预编译 bundle 语法自检失败: $_bundle"
+    done
+    mlog "  ✓ 预编译 bundle 语法自检通过(node --check dist/{master,egress,remote-relay}.mjs)"
+    return 0
+  fi
   [[ -d "$rel/node_modules/tsx" ]] || die "tsx 自检: 缺 $rel/node_modules/tsx"
   out="$(cd "$rel" && npx --no-install tsx -e 'console.log("tsx-ok")')"
   [[ "$out" == "tsx-ok" ]] || die "tsx 自检失败(期望 tsx-ok): $out"

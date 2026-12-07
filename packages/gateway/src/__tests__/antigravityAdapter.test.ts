@@ -2105,6 +2105,98 @@ process.stdin.on('end', () => process.exit(Number(process.env.FAKE_AGY_EXIT_CODE
       await h.restore()
     }
   })
+
+  test('elides repeated platform context on resumable readOnly turns, isolates readOnly vs rw inputsKey, and skips hermeticNoTools (OCV5-1125)', async () => {
+    const personaFile = `RO_PERSONA_SENTINEL_${'R'.repeat(4096)}`
+    const h = await harness()
+    try {
+      const personaPath = path.join(h.dir, 'persona-ro.md')
+      await writeFile(personaPath, personaFile, 'utf8')
+      await installStatefulCli(h)
+
+      const sessionKey = 'agent:main:delegate:rt-ocv5-1125-architect'
+      const agyRoot = path.join(h.dir, 'openclaude-home', 'antigravity-cli')
+
+      const makeAdapter = (opts?: { resumeSessionId?: string; hermeticNoTools?: boolean; sessionKey?: string }) => {
+        const a = new AntigravityAdapter({
+          sessionKey: opts?.sessionKey ?? sessionKey,
+          agentId: 'main',
+          agentBaseDir: h.dir,
+          persona: personaPath,
+          config: config(),
+          model: 'antigravity-gemini-4-neon',
+          effortLevel: 'medium',
+          ...(opts?.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
+          ...(opts?.hermeticNoTools ? { hermeticNoTools: true } : {}),
+        } as EngineCreateOpts)
+        a.on('error', () => {})
+        a.setAntigravityRoute(ROUTE)
+        return a
+      }
+
+      const submit = async (adapter: AntigravityAdapter, text: string, readOnly: boolean) => {
+        const run = adapter.submitTurn({
+          input: text,
+          requestId: 'd'.repeat(32),
+          readOnly,
+          onEvent: () => {},
+          sessionTotals: { totalCostUSD: 0, turns: 0 },
+          toolUseIdToName: new Map(),
+        })
+        const detached = run.summary.then(() => { run.end() })
+        await run.submitted.catch(() => {})
+        const summary = await run.summary
+        await detached
+        await adapter.waitForOutputDrain()
+        const cap = JSON.parse(await readFile(h.capture, 'utf8')) as { argv: string[]; stdin: string }
+        return { summary, argv: cap.argv, content: JSON.parse(cap.stdin.trim()).message.content as string }
+      }
+
+      // 1. Round 1 (readOnly: true, fresh): full platform context injected and prompt state persisted.
+      const roAdapter = makeAdapter()
+      const r1 = await submit(roAdapter, 'roundtable round 1', true)
+      assert.equal(r1.summary?.isError, false)
+      assert.match(r1.content, /^# OpenClaude Platform Context \(Antigravity adapter\)/)
+      assert.ok(r1.content.includes(personaFile))
+      const roState = readAntigravityPromptState(agyRoot, sessionKey)
+      assert.ok(roState, 'clean readOnly turn must persist prompt state for subsequent resumed rounds')
+
+      // 2. Round 2 (readOnly: true, resumed): hits elision and skips ~4KB+ persona/platform envelope.
+      const r2 = await submit(roAdapter, 'roundtable round 2', true)
+      assert.equal(r2.summary?.isError, false)
+      assert.ok(r2.argv.includes('--conversation'))
+      assert.ok(r2.content.startsWith(ANTIGRAVITY_RESUMED_PREAMBLE), 'resumed readOnly turn must elide repeated platform context')
+      assert.equal(r2.content.includes(personaFile), false)
+      assert.match(r2.content, /roundtable round 2$/)
+
+      // 3. Switching same session to readOnly: false MUST produce a different inputsKey and re-inject full context.
+      const rwTurn = await submit(roAdapter, 'switch to rw turn', false)
+      assert.equal(rwTurn.summary?.isError, false)
+      assert.match(rwTurn.content, /^# OpenClaude Platform Context \(Antigravity adapter\)/)
+      assert.ok(rwTurn.content.includes(personaFile), 'rw turn must not reuse readOnly prompt state')
+      const rwState = readAntigravityPromptState(agyRoot, sessionKey)
+      assert.ok(rwState)
+      assert.notEqual(rwState.inputsKey, roState.inputsKey, 'readOnly and rw inputsKey must be distinct')
+
+      // 4. Subsequent rw turn elides cleanly under the rw inputsKey.
+      const rwTurn2 = await submit(roAdapter, 'second rw turn', false)
+      assert.equal(rwTurn2.summary?.isError, false)
+      assert.ok(rwTurn2.content.startsWith(ANTIGRAVITY_RESUMED_PREAMBLE))
+
+      // 5. hermeticNoTools turns must NEVER persist prompt state or elide.
+      const hermeticKey = 'agent:main:delegate:rt-ocv5-1125-hermetic'
+      const hermeticAdapter = makeAdapter({ sessionKey: hermeticKey, hermeticNoTools: true })
+      const h1 = await submit(hermeticAdapter, 'hermetic 1', true)
+      assert.equal(h1.summary?.isError, false)
+      assert.equal(readAntigravityPromptState(agyRoot, hermeticKey), null)
+      const h2 = await submit(hermeticAdapter, 'hermetic 2', true)
+      assert.equal(h2.summary?.isError, false)
+      assert.match(h2.content, /^# OpenClaude Platform Context \(Antigravity adapter\)/)
+      assert.equal(readAntigravityPromptState(agyRoot, hermeticKey), null)
+    } finally {
+      await h.restore()
+    }
+  })
 })
 
 describe('Antigravity prompt state hardening (OCV5-781 audit)', () => {

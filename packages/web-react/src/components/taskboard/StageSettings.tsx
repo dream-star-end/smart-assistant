@@ -178,7 +178,7 @@ function buildStagePatch(draft: StageDraft): { patch: StagePatchInput; error: st
   }
   const kind = draft.kind
   if (kind === 'ai') {
-    if (!draft.agentId) return { patch: {}, error: 'AI 阶段必须绑定智能体' }
+    if (!draft.agentId) return { patch: {}, error: 'AI 阶段必须绑定专家' }
     if (!draft.promptTemplate.trim()) return { patch: {}, error: 'AI 阶段必须填写提示词模板' }
   }
   const human = kind === 'human'
@@ -315,7 +315,7 @@ function StageEditor({
 
   const agentOptions = useMemo(() => {
     const opts = [
-      { value: '', label: ai ? '请选择智能体' : '无需绑定' },
+      { value: '', label: ai ? '请选择专家' : '无需绑定' },
       ...agents.map((a) => ({ value: a.id, label: a.name || a.id })),
     ]
     if (draft.agentId && !opts.some((o) => o.value === draft.agentId)) {
@@ -327,7 +327,7 @@ function StageEditor({
   const modelOptions = useMemo(() => {
     const available = models.filter((m) => m.degraded !== true)
     const opts = [
-      { value: '', label: '留空=用智能体默认' },
+      { value: '', label: '留空=用专家默认' },
       ...available.map((m) => ({ value: m.id, label: modelLabel(m) })),
     ]
     if (draft.model && !opts.some((o) => o.value === draft.model)) {
@@ -413,7 +413,7 @@ function StageEditor({
             />
           </div>
         </Field>
-        <Field label="产出要求" hint="这一站做完要交出什么，智能体会据此自检。">
+        <Field label="产出要求" hint="这一站做完要交出什么，专家会据此自检。">
           <Textarea
             aria-label="产出要求"
             rows={3}
@@ -424,11 +424,11 @@ function StageEditor({
       </EditorSection>
       <EditorSection title="执行" hint={ai ? undefined : '仅 AI 阶段需要'} defaultOpen={ai}>
         <Field
-          label="绑定智能体"
-          hint={ai ? '只列出可绑定的智能体，隐藏智能体不在其中。' : '仅 AI 阶段需要绑定智能体'}
+          label="绑定专家"
+          hint={ai ? '只列出可绑定的专家，隐藏专家不在其中。' : '仅 AI 阶段需要绑定专家'}
         >
           <Select
-            aria-label="绑定智能体"
+            aria-label="绑定专家"
             inputSize="sm"
             value={draft.agentId}
             disabled={!ai}
@@ -436,7 +436,7 @@ function StageEditor({
             options={agentOptions}
           />
         </Field>
-        <Field label="模型" hint={ai ? '留空则沿用该智能体的默认模型。' : '仅 AI 阶段可覆盖模型'}>
+        <Field label="模型" hint={ai ? '留空则沿用该专家的默认模型。' : '仅 AI 阶段可覆盖模型'}>
           <Select
             aria-label="模型覆盖"
             inputSize="sm"
@@ -458,7 +458,7 @@ function StageEditor({
             onChange={(e) => setDraft((d) => ({ ...d, promptTemplate: e.target.value }))}
           />
         </Field>
-        <Field label="工具集" hint="逗号分隔；留空则用智能体默认">
+        <Field label="工具集" hint="逗号分隔；留空则用专家默认">
           <Input
             aria-label="工具集"
             inputSize="sm"
@@ -473,7 +473,7 @@ function StageEditor({
             value={draft.effort}
             onValueChange={(v) => setDraft((d) => ({ ...d, effort: v }))}
             options={[
-              { value: '', label: '跟随智能体默认' },
+              { value: '', label: '跟随专家默认' },
               ...STAGE_EFFORTS.map((k) => ({ value: k, label: STAGE_EFFORT_LABEL[k] })),
             ]}
           />
@@ -1156,7 +1156,7 @@ export function StageSettings({
                 </Button>
               </div>
               <p className="text-caption text-muted">
-                要加 AI 阶段：先建成人工或闸门，建好会自动展开编辑，把类型改成 AI 并绑定智能体即可。
+                要加 AI 阶段：先建成人工或闸门，建好会自动展开编辑，把类型改成 AI 并绑定专家即可。
               </p>
             </div>
           </div>

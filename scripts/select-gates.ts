@@ -141,8 +141,15 @@ export const TYPECHECK_DEPENDENTS: Record<CompositeProject, CompositeProject[]> 
     "packages/commercial",
     "packages/cli",
   ],
-  // OCV5-546/550:gateway 起 import kernel(logger 薄包装);commercial/cli 经 gateway 依赖它。
-  "packages/kernel": ["packages/gateway", "packages/commercial", "packages/cli"],
+  // OCV5-546/550/1107:storage/gateway/commercial 依赖 kernel；其余经 storage/gateway 传递依赖。
+  "packages/kernel": [
+    "packages/storage",
+    "packages/mcp-memory",
+    "packages/gateway",
+    "packages/channels/wechat",
+    "packages/commercial",
+    "packages/cli",
+  ],
   "packages/storage": [
     "packages/mcp-memory",
     "packages/gateway",
@@ -534,11 +541,11 @@ export const GATE_RULES: GateRule[] = [
   {
     id: "kernel",
     comment:
-      "OCV5-546/550:@openclaude/kernel(L1 core)。gateway 的 logger 是它的薄包装,所以改 kernel " +
-      "要跑 gateway 单测,并建 kernel 及其 dependents(gateway/commercial/cli)。",
+      "OCV5-546/550/1107:@openclaude/kernel(L1 core)。storage/gateway/commercial 依赖 kernel," +
+      "改 kernel 要跑 kernel/gateway 单测,并建 kernel 及其全部传递 dependents。",
     match: (f) => f.startsWith("packages/kernel/"),
     gates: ["test:kernel", "test:gateway", "typecheck"],
-    typecheckProjects: ["packages/kernel", "packages/gateway", "packages/commercial", "packages/cli"],
+    typecheckProjects: ["packages/kernel", ...TYPECHECK_DEPENDENTS["packages/kernel"]],
   },
   {
     id: "plugin-sdk",

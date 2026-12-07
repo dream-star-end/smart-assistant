@@ -1,7 +1,11 @@
 import { Archive, ChevronRight, RotateCcw, Sparkles } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
-import { type AutoDreamFeatureView, extractAutoDreamFeature } from "../../lib/modelPreferences";
+import {
+  type AutoDreamFeatureView,
+  extractAutoDreamFeature,
+  extractPrefs,
+} from "../../lib/modelPreferences";
 import { taskboardApi, type ProjectMemoryItem } from "../../lib/taskboard";
 import type {
   AuthSession,
@@ -49,6 +53,39 @@ function getAutoDreamRunningSnapshot(): boolean | null {
 /** 仅单测隔离用：重置共享自动整理运行态。 */
 export function _resetAutoDreamRunningForTest(): void {
   publishAutoDreamRunning(null);
+}
+
+/**
+ * 订阅并主动初始化自动学习开关运行态，供顶栏状态胶囊与自动整理弹窗共享实时状态。
+ */
+export function useAutoDreamRunning(auth: AuthSession | null): boolean | null {
+  const shared = useSyncExternalStore(
+    subscribeAutoDreamRunning,
+    getAutoDreamRunningSnapshot,
+    getAutoDreamRunningSnapshot,
+  );
+  useEffect(() => {
+    if (!auth) return;
+    let alive = true;
+    api
+      .getPreferences(auth)
+      .then((snap) => {
+        if (!alive) return;
+        const parsed = extractAutoDreamFeature(snap);
+        const rawEnabled = extractPrefs(snap).auto_dream_enabled === true;
+        publishAutoDreamRunning(
+          parsed ? (parsed.legacy_enabled ?? parsed.enabled) === true && parsed.effective !== false : rawEnabled,
+        );
+      })
+      .catch(() => {
+        if (!alive) return;
+        publishAutoDreamRunning(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [auth]);
+  return shared;
 }
 
 export type RestoreOutcomePayload = {
@@ -155,7 +192,11 @@ function projectMemoryTitle(slug: string): string {
   return slug.replace(/\.md$/i, "");
 }
 
-function summarizeRecentAutoCare(report: ContextHealthReport, autoRunning: boolean | null): string {
+function summarizeRecentAutoCare(
+  report: ContextHealthReport,
+  autoRunning: boolean | null,
+  scope: "memory" | "all" = "all",
+): string {
   const runs = report.recentRuns ?? [];
   const latestSemantic = runs.find((r) => typeof r.semanticSummary === "string" && r.semanticSummary.trim());
   if (latestSemantic?.semanticSummary) {
@@ -163,7 +204,8 @@ function summarizeRecentAutoCare(report: ContextHealthReport, autoRunning: boole
   }
   const mergedGroups = runs.reduce((sum, r) => sum + (r.mergedMemoryGroups ?? 0), 0);
   const archivedMemories = runs.reduce((sum, r) => sum + (r.expiredMemoriesArchived ?? 0), 0);
-  const archivedSkills = runs.reduce((sum, r) => sum + (r.coldSkillsArchived ?? 0), 0);
+  const archivedSkills =
+    scope === "memory" ? 0 : runs.reduce((sum, r) => sum + (r.coldSkillsArchived ?? 0), 0);
   const parts: string[] = [];
   if (mergedGroups > 0) parts.push(`合并了 ${mergedGroups} 组相似记忆`);
   if (archivedMemories > 0) parts.push(`收纳了 ${archivedMemories} 条过期记忆`);
@@ -174,10 +216,12 @@ function summarizeRecentAutoCare(report: ContextHealthReport, autoRunning: boole
   if (autoRunning === false) {
     return "自动整理当前已暂停，可在下方重新开启，或随时查看已收纳记录。";
   }
-  return "过期记忆、重复内容与久未使用的技能会自动收纳，你无需手动管理。";
+  return scope === "memory"
+    ? "过期记忆与重复内容会自动收纳到记忆回收站，随时可恢复原样。"
+    : "过期记忆、重复内容与久未使用的技能会自动收纳，你无需手动管理。";
 }
 
-function describeHygieneRun(run: ContextHygieneRunRecord): string {
+function describeHygieneRun(run: ContextHygieneRunRecord, scope: "memory" | "all" = "all"): string {
   if (typeof run.semanticSummary === "string" && run.semanticSummary.trim()) {
     return run.semanticSummary.trim();
   }
@@ -188,7 +232,7 @@ function describeHygieneRun(run: ContextHygieneRunRecord): string {
   if (run.expiredMemoriesArchived > 0) {
     parts.push(`收纳 ${run.expiredMemoriesArchived} 条过期记忆`);
   }
-  if (run.coldSkillsArchived > 0) {
+  if (scope !== "memory" && run.coldSkillsArchived > 0) {
     parts.push(`收纳 ${run.coldSkillsArchived} 个久未使用技能`);
   }
   return parts.length > 0 ? parts.join(" · ") : "已自动检查，当前保持干净";
@@ -201,12 +245,15 @@ function describeHygieneRun(run: ContextHygieneRunRecord): string {
 export function ContextHealthSummaryCard({
   report,
   autoEnabled,
+  scope = "all",
   onOpenSlim,
   onOpenArchive,
 }: {
   report: ContextHealthReport;
   /** 可选显式开关态；缺省时自动同步同页 AutoDreamToggleRow 的真实开关态。 */
   autoEnabled?: boolean | null;
+  /** `memory` 时仅展示记忆指标，不混入技能计数。 */
+  scope?: "memory" | "all";
   onOpenSlim: () => void;
   onOpenArchive: () => void;
 }) {
@@ -218,15 +265,54 @@ export function ContextHealthSummaryCard({
   const effectiveRunning = autoEnabled !== undefined ? autoEnabled : sharedRunning;
 
   const s = report.summary;
-  const archiveTotal = (s.archivedMemoryCount ?? 0) + (s.archivedSkillCount ?? 0);
-  const summaryLine = summarizeRecentAutoCare(report, effectiveRunning);
+  const memoryOnly = scope === "memory";
+  const archiveTotal = memoryOnly
+    ? (s.archivedMemoryCount ?? 0)
+    : (s.archivedMemoryCount ?? 0) + (s.archivedSkillCount ?? 0);
+  const summaryLine = summarizeRecentAutoCare(report, effectiveRunning, scope);
 
   const isRunning = effectiveRunning === true;
   const isPaused = effectiveRunning === false;
 
+  const metrics = memoryOnly
+    ? [
+        {
+          label: "长期记忆",
+          value: `${s.coreMemoryCount} 条`,
+          sub: "对话中自动参考",
+        },
+        {
+          label: "待整理记忆",
+          value: `${(s.expiredMemoryCount ?? 0) + (s.oversizedMemoryCount ?? 0)} 条`,
+          sub: "已过期或篇幅较长",
+        },
+        {
+          label: "已收纳记忆",
+          value: `${s.archivedMemoryCount ?? 0} 条`,
+          sub: "随时可恢复原样",
+        },
+      ]
+    : [
+        {
+          label: "长期记忆",
+          value: `${s.coreMemoryCount} 条`,
+          sub: "对话中自动参考",
+        },
+        {
+          label: "已启用技能",
+          value: `${s.activeSkillCount} 个`,
+          sub: "按需自动调用",
+        },
+        {
+          label: "已收纳记录",
+          value: `${archiveTotal} 项`,
+          sub: "随时可恢复原样",
+        },
+      ];
+
   return (
     <section
-      aria-label="上下文自动整理状态"
+      aria-label={memoryOnly ? "记忆自动整理状态" : "上下文自动整理状态"}
       data-testid="context-health-summary-card"
       className="oc-surface-card overflow-hidden rounded-xl"
     >
@@ -244,7 +330,15 @@ export function ContextHealthSummaryCard({
           <div className="min-w-0">
             <h4 className="flex flex-wrap items-center gap-2 text-section font-semibold leading-5 tracking-tight text-fg">
               <StatusDot tone={isRunning ? "success" : "neutral"} className="shrink-0" />
-              <span>{isRunning ? "上下文自动保持干净" : "上下文自动整理"}</span>
+              <span>
+                {memoryOnly
+                  ? isRunning
+                    ? "记忆自动保持干净"
+                    : "记忆自动整理"
+                  : isRunning
+                    ? "上下文自动保持干净"
+                    : "上下文自动整理"}
+              </span>
               {isRunning ? (
                 <Badge tone="success" size="sm" className="oc-badge-craft">
                   运行中
@@ -268,7 +362,8 @@ export function ContextHealthSummaryCard({
             onClick={onOpenArchive}
           >
             <Archive size={13} strokeWidth={1.8} aria-hidden="true" />
-            查看已收纳记录{archiveTotal > 0 ? `（${archiveTotal}）` : ""}
+            {memoryOnly ? "已收纳记忆" : "查看已收纳记录"}
+            {archiveTotal > 0 ? `（${archiveTotal}）` : ""}
           </Button>
           <Button
             size="sm"
@@ -282,23 +377,7 @@ export function ContextHealthSummaryCard({
       </div>
 
       <dl className="grid grid-cols-3 gap-px border-t border-border/80 bg-border/80">
-        {[
-          {
-            label: "长期记忆",
-            value: `${s.coreMemoryCount} 条`,
-            sub: "对话中自动参考",
-          },
-          {
-            label: "已启用技能",
-            value: `${s.activeSkillCount} 个`,
-            sub: "按需自动调用",
-          },
-          {
-            label: "已收纳记录",
-            value: `${archiveTotal} 项`,
-            sub: "随时可恢复原样",
-          },
-        ].map((item) => (
+        {metrics.map((item) => (
           <div key={item.label} className="flex flex-col gap-0.5 bg-surface px-3.5 py-2.5">
             <dt className="text-caption text-faint">{item.label}</dt>
             <dd className="text-section font-semibold tabular-nums tracking-tight text-fg">
@@ -321,14 +400,19 @@ export function AutoDreamToggleRow({
   auth,
   agentId,
   recentHygieneRuns,
+  scope = "all",
   onChanged,
 }: {
   auth: AuthSession;
   agentId: string;
   recentHygieneRuns?: ContextHygieneRunRecord[];
+  scope?: "memory" | "all";
   onChanged: () => void;
 }) {
   const [feature, setFeature] = useState<AutoDreamFeatureView | null>(null);
+  const [prefsEnabled, setPrefsEnabled] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runningHygiene, setRunningHygiene] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -338,17 +422,27 @@ export function AutoDreamToggleRow({
 
   useEffect(() => {
     let alive = true;
+    setLoadFailed(false);
     api
       .getPreferences(auth)
       .then((snap) => {
         if (!alive) return;
         const parsed = extractAutoDreamFeature(snap);
+        const rawEnabled = extractPrefs(snap).auto_dream_enabled === true;
         setFeature(parsed);
-        publishAutoDreamRunning(parsed ? parsed.legacy_enabled === true && parsed.effective !== false : false);
+        setPrefsEnabled(rawEnabled);
+        setLoaded(true);
+        publishAutoDreamRunning(
+          parsed
+            ? (parsed.legacy_enabled ?? parsed.enabled) === true && parsed.effective !== false
+            : rawEnabled,
+        );
       })
       .catch(() => {
         if (!alive) return;
         setFeature(null);
+        setLoaded(true);
+        setLoadFailed(true);
         publishAutoDreamRunning(null);
       });
     return () => {
@@ -407,7 +501,7 @@ export function AutoDreamToggleRow({
       if (typeof api.restoreArchivedMemories === "function") {
         tasks.push(api.restoreArchivedMemories(auth, agentId, { batchId }));
       }
-      if (typeof api.restoreArchivedSkills === "function") {
+      if (scope !== "memory" && typeof api.restoreArchivedSkills === "function") {
         tasks.push(api.restoreArchivedSkills(auth, { batchId }));
       }
       if (tasks.length === 0) {
@@ -423,14 +517,32 @@ export function AutoDreamToggleRow({
     }
   };
 
-  if (!feature) return null;
-  const on = feature.legacy_enabled === true;
-  if (!on && !(feature.eligible && feature.available)) return null;
+  if (!loaded) {
+    return (
+      <section
+        aria-label="自动整理记忆"
+        className="oc-surface-card overflow-hidden rounded-xl px-4 py-3.5"
+      >
+        <ListSkeleton rows={1} />
+      </section>
+    );
+  }
+  const on = feature ? (feature.legacy_enabled ?? feature.enabled) === true : prefsEnabled;
+  const unavailable = Boolean(feature && !on && !(feature.eligible && feature.available));
+  const unavailableReason =
+    feature && !on && !feature.eligible
+      ? "当前套餐暂未包含此功能，升级后即可开启。"
+      : feature && !on && !feature.available
+        ? "当前环境暂未开放自动学习记忆，你仍可使用下方手动整理与回收站。"
+        : loadFailed
+          ? "读取自动学习状态失败，请稍后重试。"
+          : null;
   const displayedRuns = runs ?? recentHygieneRuns ?? [];
 
   return (
     <section
       aria-label="自动整理记忆"
+      data-testid="auto-dream-toggle-card"
       className="oc-surface-card overflow-hidden rounded-xl"
     >
       <div className="flex items-start justify-between gap-4 px-4 py-3.5">
@@ -445,16 +557,45 @@ export function AutoDreamToggleRow({
             <Sparkles size={15} strokeWidth={1.75} />
           </span>
           <div className="min-w-0">
-            <h4 className="text-section font-semibold leading-5 tracking-tight text-fg">自动整理记忆</h4>
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-section font-semibold leading-5 tracking-tight text-fg">
+                自动整理记忆
+              </h4>
+              <Badge
+                tone={on ? "success" : "neutral"}
+                size="sm"
+                className="oc-badge-craft"
+              >
+                {on ? "已开启" : "已关闭"}
+              </Badge>
+            </div>
             <p className="mt-1 max-w-[68ch] text-body tabular-nums text-muted">
-              自动新增提炼：每 {feature.min_interval_hours} 小时最多一次，累计 {feature.min_new_sessions}{" "}
-              个新会话后从近期对话提炼长期信息（只新增，不改、不删已有记忆，保留 {AUTO_MEMORY_TTL_DAYS} 天，按实际用量扣积分）。
-              过期记忆、重复内容与久未使用的技能会自动收纳到已收纳记录，随时可恢复原样。
+              {feature ? (
+                <>
+                  自动新增提炼：每 {feature.min_interval_hours} 小时最多一次，累计{" "}
+                  {feature.min_new_sessions} 个新会话后从近期对话提炼长期信息（只新增，不改、不删已有记忆，保留{" "}
+                  {AUTO_MEMORY_TTL_DAYS} 天，按实际用量扣积分）。
+                </>
+              ) : (
+                <>
+                  开启后系统会定期从近期对话提炼长期信息（只新增，不改、不删已有记忆，保留{" "}
+                  {AUTO_MEMORY_TTL_DAYS} 天）。
+                </>
+              )}
+              {scope === "memory"
+                ? "过期记忆与重复内容会自动收纳到记忆回收站，随时可恢复原样。"
+                : "过期记忆、重复内容与久未使用的技能会自动收纳到已收纳记录，随时可恢复原样。"}
             </p>
-            {on && !feature.effective && (
+            {on && feature && !feature.effective && (
               <p className="mt-1.5 flex items-center gap-1.5 text-meta text-warning">
                 <StatusDot tone="warning" />
                 <span>当前暂不可用，整理已安全暂停。</span>
+              </p>
+            )}
+            {unavailableReason && (
+              <p className="mt-1.5 flex items-center gap-1.5 text-meta text-muted">
+                <StatusDot tone="neutral" />
+                <span>{unavailableReason}</span>
               </p>
             )}
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -491,14 +632,20 @@ export function AutoDreamToggleRow({
           aria-label="自动整理记忆"
           className="mt-0.5 shrink-0"
           checked={on}
-          disabled={saving}
+          disabled={saving || unavailable || loadFailed}
           onCheckedChange={async (checked) => {
             setSaving(true);
             try {
               const snap = await api.patchPreferences(auth, { auto_dream_enabled: checked });
               const parsed = extractAutoDreamFeature(snap);
+              const rawEnabled = extractPrefs(snap).auto_dream_enabled === true;
               setFeature(parsed);
-              publishAutoDreamRunning(parsed ? parsed.legacy_enabled === true && parsed.effective !== false : false);
+              setPrefsEnabled(rawEnabled);
+              publishAutoDreamRunning(
+                parsed
+                  ? (parsed.legacy_enabled ?? parsed.enabled) === true && parsed.effective !== false
+                  : rawEnabled,
+              );
               toast(checked ? "已开启自动整理记忆" : "已关闭自动整理记忆", "success");
               onChanged();
             } catch (e) {
@@ -519,7 +666,7 @@ export function AutoDreamToggleRow({
                 const canUndo = Boolean(
                   run.batchId &&
                     (run.expiredMemoriesArchived > 0 ||
-                      run.coldSkillsArchived > 0 ||
+                      (scope !== "memory" && run.coldSkillsArchived > 0) ||
                       (run.mergedMemoryGroups ?? 0) > 0),
                 );
                 return (
@@ -534,7 +681,7 @@ export function AutoDreamToggleRow({
                       {" · "}
                       <TimeAgo value={run.finishedAt} className="text-faint" />
                       {" · "}
-                      <span>{describeHygieneRun(run)}</span>
+                      <span>{describeHygieneRun(run, scope)}</span>
                     </div>
                     {canUndo && (
                       <Button

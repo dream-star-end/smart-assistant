@@ -8,9 +8,9 @@
  */
 import { PROMPT_QUEUE_DISPATCH_CANCEL_TYPE, type PromptQueueDispatchRequest, type PromptQueueDispatchCancel, type PromptQueueSessionContext } from './promptQueueCoordinator.js'
 import { WebSocket } from 'ws'
-import { makePeerKey } from './server.js'
+import { makePeerKey } from './gatewayTypes.js'
 import { notifyPeerBrowserPresence } from './askUserDisconnectedDetach.js'
-import type { Gateway } from './server.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface PromptQueueDispatchHost {
   _bridgeConnections: Gateway['_bridgeConnections']

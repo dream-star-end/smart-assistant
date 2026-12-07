@@ -128,9 +128,15 @@ test("[静态辅门] 源码正则扫 routes/prefixes 亦满足 routes ⊆ prefix
     "export function buildCommercialRoutes",
     "return [",
   );
-  const routePaths = [
-    ...routesBlock.matchAll(/\bpath(?:Prefix)?:\s*'([^']+)'/g),
-  ].map((m) => m[1]);
+  const routeSources: string[] = [routesBlock];
+  for (const m of source.matchAll(/from\s+['"](\.\/routes\/tables\/[^'"]+)['"]/g)) {
+    const tableRel = m[1]!.replace(/\.js$/, ".ts");
+    const tableAbs = join(here, "..", tableRel);
+    routeSources.push(await readFile(tableAbs, "utf8"));
+  }
+  const routePaths = routeSources.flatMap((src) =>
+    [...src.matchAll(/\bpath(?:Prefix)?:\s*'([^']+)'/g)].map((m) => m[1]),
+  );
   assert.ok(routePaths.length > 20, "routes 数组解析失败(数量异常)");
 
   // 注:静态扫抓不到 `pathPrefix: SELFHEAL_REPAIRS_PREFIX` 这类常量间接引用(那正是

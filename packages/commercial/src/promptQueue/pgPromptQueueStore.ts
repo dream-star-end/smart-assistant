@@ -2,8 +2,10 @@ import { createHash, randomBytes } from 'node:crypto'
 import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   PROMPT_QUEUE_MAX_TOTAL_CONTENT_BYTES,
+  isCollaborationMode,
   isCursorContextTier,
-  isServiceTier,
+  isServiceTier, sanitizeExpertTeamPayload, sanitizeRoundtableHandoffPayload,
+  type CollaborationMode,
   type CursorContextTier,
   type ServiceTier,
   type PromptQueueAttachmentRef,
@@ -1155,6 +1157,9 @@ async function readSnapshot(
         effortLevel?: string | null
         teamMode?: boolean
         swarmMode?: boolean
+        collabMode?: CollaborationMode
+        advisorModel?: string
+        collabConfigVersion?: string
         contextTier?: CursorContextTier
         serviceTier?: ServiceTier | null
       },
@@ -1390,20 +1395,27 @@ function validateRequestedExecution(value: Record<string, unknown>): void {
   if (value.agentId !== undefined) assertBoundedId('requestedExecution.agentId', value.agentId, 64)
   assertOptionalString('requestedExecution.model', value.model, 256)
   assertOptionalString('requestedExecution.modelSwitchConsent',value.modelSwitchConsent,4096)
-  if (value.effortLevel !== null) {
-    assertOptionalString('requestedExecution.effortLevel', value.effortLevel, 64)
-  }
-  if (value.teamMode !== undefined && typeof value.teamMode !== 'boolean') {
-    throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.teamMode is invalid')
-  }
-  if (value.swarmMode !== undefined && typeof value.swarmMode !== 'boolean') {
-    throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.swarmMode is invalid')
-  }
+  if (value.effortLevel !== null) assertOptionalString('requestedExecution.effortLevel', value.effortLevel, 64)
+  if (value.teamMode !== undefined && typeof value.teamMode !== 'boolean') throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.teamMode is invalid')
+  if (value.swarmMode !== undefined && typeof value.swarmMode !== 'boolean') throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.swarmMode is invalid')
+  if (value.collabMode !== undefined && !isCollaborationMode(value.collabMode)) throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.collabMode is invalid')
+  assertOptionalString('requestedExecution.advisorModel', value.advisorModel, 128)
+  assertOptionalString('requestedExecution.collabConfigVersion', value.collabConfigVersion, 128)
   if (value.contextTier !== undefined && !isCursorContextTier(value.contextTier)) {
     throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.contextTier is invalid')
   }
   if (value.serviceTier !== undefined && value.serviceTier !== null && !isServiceTier(value.serviceTier)) {
     throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.serviceTier is invalid')
+  }
+  if (value.expertTeam !== undefined) {
+    const safeExpertTeam = sanitizeExpertTeamPayload(value.expertTeam)
+    if (!safeExpertTeam) throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.expertTeam is invalid')
+    value.expertTeam = safeExpertTeam
+  }
+  if (value.roundtableHandoff !== undefined) {
+    const safeHandoff = sanitizeRoundtableHandoffPayload(value.roundtableHandoff)
+    if (!safeHandoff) throw new PromptQueueStoreError('INVALID_REQUEST', 'requestedExecution.roundtableHandoff is invalid')
+    value.roundtableHandoff = safeHandoff
   }
 }
 

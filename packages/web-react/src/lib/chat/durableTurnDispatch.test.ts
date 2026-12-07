@@ -775,6 +775,19 @@ describe("durable failure status 渲染 (RFC §5)", () => {
     expect(isErrorCardSupersededByTurnStatus(redCard, ids)).toBe(true);
     expect(isErrorCardSupersededByTurnStatus(status, ids)).toBe(false);
   });
+  test("live bridge 错误帧自带兜底/按码文案(非模型部分回答) → 仍被同轮状态卡收起,避免一黄一红双卡 (OCV5-1031)", () => {
+    const status = srvRow({ id: "turn-status:d1", role: "system", _turnStatusRecord: true,
+      _dispatchTerminal: true, _errorCode: "ANTIGRAVITY_UNAVAILABLE", _clientMessageId: "cm1" });
+    const liveRedCard = srvRow({
+      id: "local-err-1",
+      role: "assistant",
+      text: "系统暂时不可用，请稍后重试。",
+      _errorCode: "antigravity_unavailable",
+      _clientMessageId: "cm1",
+    });
+    const ids = collectTurnStatusRecordTurnIds([status, liveRedCard]);
+    expect(isErrorCardSupersededByTurnStatus(liveRedCard, ids)).toBe(true);
+  });
   test("状态卡已被同轮真实 tape 抑制 → 不再收起同轮红卡(部分回答 + 红卡不能一起消失)", () => {
     const status = srvRow({ id: "turn-status:d1", role: "system", _turnStatusRecord: true,
       _dispatchTerminal: true, _errorCode: "dispatch_lost", _clientMessageId: "cm1" });

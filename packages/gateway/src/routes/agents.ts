@@ -19,6 +19,7 @@ import {
   handleAgentContextHygieneRun,
   handleAgentMemoryArchive,
   handleAgentMemoryArchiveRestore,
+  handleAgentMemoryFilesBatchDelete,
   handleSkillArchiveItem,
   handleSkillsArchiveList,
   handleSkillsArchiveRestore,
@@ -297,6 +298,18 @@ export const AGENT_ROUTES: readonly HttpRoute<AgentRoutesIo>[] = [
         optimizerProposalMatch[2],
         optimizerProposalMatch[3] as 'apply' | 'dismiss',
       ).catch((err) => io.sendInternalError(res, err))
+      return true
+    },
+  ),
+  // 批量删除核心记忆文件（OCV5-1007）：必须排在 files/:2 之前，避免被 [^/]+ 吞掉。
+  regexRoute(
+    '/api/agents/:1/memory/files/batch-delete',
+    (_req, url) =>
+      url.pathname.match(/^\/api\/agents\/([a-zA-Z0-9_-]+)\/memory\/files\/batch-delete$/),
+    (io, req, res, _url, m) => {
+      handleAgentMemoryFilesBatchDelete(req, res, m[1]).catch((err) =>
+        io.sendInternalError(res, err),
+      )
       return true
     },
   ),

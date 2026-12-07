@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  ChevronUp,
   CircleAlert,
   ExternalLink,
   Globe2,
@@ -26,10 +27,10 @@ import {
   X,
 } from "lucide-react";
 import {
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
-  type RefObject,
+  type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
+  type RefObject,
   useCallback,
   useEffect,
   useMemo,
@@ -46,6 +47,7 @@ import {
   type AccessProfile,
   type PreviewDevice,
   buildSiteLiveEditPrompt,
+  describeElementTarget,
   isRecord,
   parseElementTarget,
   readAccessProfile,
@@ -57,10 +59,8 @@ export { buildSiteLiveEditPrompt } from "./siteLiveEditPrompt";
 const SITE_PREVIEW_MESSAGE_SOURCE = "oc-site-preview-v1";
 const MAX_ANNOTATIONS = 20;
 const READY_TIMEOUT_MS = 12_000;
-const CONTROLS_AUTO_HIDE_MS = 3_000;
 const TOUCH_DRAG_SLOP = 8;
 const TOUCH_SCROLL_GAIN = 2;
-const MOUSE_REVEAL_THROTTLE_MS = 250;
 const HOVER_THROTTLE_MS = 60;
 
 type ToolMode = "interact" | "comment";
@@ -95,13 +95,13 @@ export function SiteLiveEditModal({
   site: SiteItem;
   auth: AuthSession;
   onClose: () => void;
-  onApplyPrompt: (prompt: string) => void;
+  onApplyPrompt: (prompt: string, opts?: { autoSend?: boolean }) => void;
 }) {
   const [accessProfile, setAccessProfile] = useState<AccessProfile>(() =>
     readAccessProfile(site.slug),
   );
   const [device, setDevice] = useState<PreviewDevice>(accessProfile.device);
-  const [mode, setMode] = useState<ToolMode>("interact");
+  const [mode, setMode] = useState<ToolMode>("comment");
   const [surface, setSurface] = useState<PreviewSurface>("none");
   const [phase, setPhase] = useState<PreviewPhase>("ticket");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -122,15 +122,11 @@ export function SiteLiveEditModal({
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
-  const topControlsRef = useRef<HTMLElement>(null);
-  const bottomControlsRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const textInputRef = useRef<HTMLInputElement>(null);
-  const controlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerStartRef = useRef<PointerGesture | null>(null);
   const lastPointerMoveAtRef = useRef(0);
   const lastHoverAtRef = useRef(0);
-  const lastMouseRevealAtRef = useRef(0);
   const closeConfirmPendingRef = useRef(false);
   const textComposingRef = useRef(false);
 
@@ -194,7 +190,7 @@ export function SiteLiveEditModal({
           setPhase((cur) => {
             if (cur === "ready") return cur;
             setErrorMsg(
-              "实时预览通道连接超时。请确认站点可访问，或检查浏览器是否拦截了跨站 iframe Cookie（可尝试允许第三方 Cookie 或关闭隐私拦截后重试）。",
+              "实时预览连接超时。请确认网站可以正常打开；如果使用了无痕模式或隐私拦截插件，请允许当前页面的 Cookie 后重试。",
             );
             return "error";
           });
@@ -202,7 +198,7 @@ export function SiteLiveEditModal({
       })
       .catch((e) => {
         if (!alive) return;
-        setErrorMsg(apiErrorMessage(e, "无法启动站点实时编辑会话"));
+        setErrorMsg(apiErrorMessage(e, "暂时无法打开实时编辑，请稍后重试"));
         setPhase("error");
       });
 
@@ -259,7 +255,7 @@ export function SiteLiveEditModal({
           if (modeRef.current !== "comment" || surfaceRef.current === "commentsDrawer") return;
           const target = parseElementTarget(data.target);
           if (!target) {
-            setSelectionHint("这里没有可标注的网页元素，请换个位置再点一次");
+            setSelectionHint("这里没有可选中的页面内容，请换个位置再点一次");
             return;
           }
           const curDraft = draftRef.current;
@@ -325,47 +321,17 @@ export function SiteLiveEditModal({
   }, [viewport.height, viewport.width]);
 
   const ready = phase === "ready";
-  const controlsAutoHideEligible =
-    open && fillsClientViewport && ready && mode === "interact" && surface === "none";
-
-  const clearControlsTimer = useCallback(() => {
-    if (!controlsTimerRef.current) return;
-    clearTimeout(controlsTimerRef.current);
-    controlsTimerRef.current = null;
-  }, []);
-
-  const controlsContainFocus = useCallback(() => {
-    const active = document.activeElement;
-    return (
-      active instanceof HTMLElement &&
-      (topControlsRef.current?.contains(active) || bottomControlsRef.current?.contains(active))
-    );
-  }, []);
-
-  const scheduleControlsHide = useCallback(() => {
-    clearControlsTimer();
-    if (!controlsAutoHideEligible) return;
-    controlsTimerRef.current = setTimeout(() => {
-      controlsTimerRef.current = null;
-      if (controlsContainFocus()) return;
-      setControlsVisible(false);
-    }, CONTROLS_AUTO_HIDE_MS);
-  }, [clearControlsTimer, controlsAutoHideEligible, controlsContainFocus]);
-
-  const keepControlsVisible = useCallback(() => {
-    setControlsVisible(true);
-    scheduleControlsHide();
-  }, [scheduleControlsHide]);
+  const siteVisitUrl =
+    site.customDomain && site.customDomainStatus === "verified"
+      ? `https://${site.customDomain}`
+      : site.url;
 
   useEffect(() => {
-    clearControlsTimer();
-    if (!controlsAutoHideEligible) {
-      setControlsVisible(true);
-      return;
-    }
-    if (controlsVisible) scheduleControlsHide();
-    return clearControlsTimer;
-  }, [clearControlsTimer, controlsAutoHideEligible, controlsVisible, scheduleControlsHide]);
+    if (!open) return;
+    setMode("comment");
+    setControlsVisible(true);
+    setSurface("none");
+  }, [open]);
 
   useEffect(() => {
     if (surface !== "textComposer") return;
@@ -388,7 +354,7 @@ export function SiteLiveEditModal({
 
   const selectAt = (point: { x: number; y: number }) => {
     sendToIframe({ type: "preview.select", ...point });
-    setSelectionHint("正在识别网页元素…");
+    setSelectionHint("正在定位选中的内容…");
   };
 
   const onOverlayPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
@@ -532,7 +498,7 @@ export function SiteLiveEditModal({
     }
   };
 
-  const submitReview = () => {
+  const submitReview = (autoSend: boolean) => {
     if (annotations.length === 0) return;
     const prompt = buildSiteLiveEditPrompt({
       site,
@@ -541,7 +507,7 @@ export function SiteLiveEditModal({
       viewport,
       annotations,
     });
-    onApplyPrompt(prompt);
+    onApplyPrompt(prompt, { autoSend });
     onClose();
   };
 
@@ -557,8 +523,8 @@ export function SiteLiveEditModal({
     const what =
       count > 0 ? `已写的 ${count} 条修改意见${hasDraft ? "和未保存的草稿" : ""}` : "未保存的草稿";
     void confirm({
-      title: "关闭站点实时编辑？",
-      body: `${what}不会保留。想交给 AI 修改，请先点「加入输入框」。`,
+      title: "关闭实时编辑？",
+      body: `${what}不会保留。想交给 AI 修改，请先点「直接发送给 AI 修改」或「放入输入框微调」。`,
       confirmText: "仍然关闭",
       cancelText: "继续标注",
       danger: true,
@@ -569,7 +535,6 @@ export function SiteLiveEditModal({
   };
 
   const switchDevice = (next: PreviewDevice) => {
-    keepControlsVisible();
     if (next === device) return;
     setAccessProfile(readAccessProfile(site.slug));
     setDevice(next);
@@ -621,11 +586,6 @@ export function SiteLiveEditModal({
           setSurface("none");
           return;
         }
-        if (modeRef.current === "comment") {
-          event.preventDefault();
-          leaveCommentMode();
-          return;
-        }
       }}
       srTitle={`站点实时编辑：${site.title}`}
       hideClose
@@ -636,24 +596,13 @@ export function SiteLiveEditModal({
       <div
         className="preview-shell relative flex h-full min-h-0 flex-col overflow-hidden"
         data-testid="site-live-edit-modal"
+        data-mode={mode}
         data-controls-visible={controlsVisible}
-        onPointerMove={(event) => {
-          if (event.pointerType !== "mouse" || !controlsAutoHideEligible) return;
-          const now = performance.now();
-          if (now - lastMouseRevealAtRef.current < MOUSE_REVEAL_THROTTLE_MS) return;
-          lastMouseRevealAtRef.current = now;
-          keepControlsVisible();
-        }}
       >
         <div className="preview-ambient pointer-events-none absolute inset-0" />
 
         {mode === "interact" && controlsVisible && (
-          <header
-            ref={topControlsRef}
-            className="preview-floating-header preview-controls-enter"
-            onPointerDownCapture={keepControlsVisible}
-            onKeyDownCapture={keepControlsVisible}
-          >
+          <header className="preview-floating-header preview-controls-enter">
             <div className="preview-header-row mx-auto flex w-full max-w-[1600px] items-center gap-2 px-2 sm:px-4">
               <button
                 ref={closeButtonRef}
@@ -710,7 +659,7 @@ export function SiteLiveEditModal({
                 </span>
               </div>
               <a
-                href={site.url}
+                href={siteVisitUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label="在新标签页打开站点"
@@ -727,52 +676,111 @@ export function SiteLiveEditModal({
                   <Smartphone size={17} />
                 </DeviceBtn>
               </div>
+              <button
+                type="button"
+                onClick={() => setControlsVisible(false)}
+                aria-label="收起工具栏"
+                title="收起工具栏"
+                className="preview-icon-button"
+              >
+                <ChevronUp size={18} />
+              </button>
             </div>
           </header>
         )}
 
-        {mode === "comment" && (
-          <header className="preview-floating-header">
-            <div className="preview-header-row mx-auto grid w-full max-w-[1100px] grid-cols-[auto_1fr_auto] items-center gap-2 px-2 sm:px-4">
-              <button
-                type="button"
-                onClick={leaveCommentMode}
-                aria-label="返回操作网页"
-                className="preview-icon-button"
-              >
-                <ArrowLeft size={19} />
-              </button>
+        {mode === "comment" && controlsVisible && (
+          <header className="preview-floating-header preview-controls-enter">
+            <div className="preview-header-row mx-auto flex w-full max-w-[1200px] items-center justify-between gap-2 px-2 sm:px-4">
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  ref={closeButtonRef}
+                  type="button"
+                  onClick={requestClose}
+                  aria-label="关闭站点实时编辑"
+                  title="关闭 (Esc)"
+                  className="preview-icon-button"
+                >
+                  <X size={19} />
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setSurface("commentsDrawer")}
                 aria-haspopup="dialog"
                 aria-expanded={surface === "commentsDrawer"}
-                className="preview-comment-count"
+                className="preview-comment-count min-w-0 truncate"
               >
-                <ListChecks size={16} />
-                <span>{annotations.length} 条评论</span>
+                <ListChecks size={16} className="shrink-0" />
+                <span className="truncate">{annotations.length} 条修改意见</span>
               </button>
-              <button
-                type="button"
-                disabled={annotations.length === 0}
-                onClick={submitReview}
-                title="把标注加入对话输入框，交给 AI 修改并重新发布"
-                className="preview-primary-button"
-              >
-                <span className="hidden min-[430px]:inline">加入输入框</span>
-                <span className="min-[430px]:hidden">加入</span>
-                <Send size={15} />
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <div className="preview-device-switch hidden md:flex" aria-label="预览设备">
+                  <DeviceBtn active={device === "desktop"} label="桌面" onClick={() => switchDevice("desktop")}>
+                    <Monitor size={17} />
+                  </DeviceBtn>
+                  <DeviceBtn active={device === "mobile"} label="移动" onClick={() => switchDevice("mobile")}>
+                    <Smartphone size={17} />
+                  </DeviceBtn>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setControlsVisible(false)}
+                  aria-label="收起工具栏"
+                  title="收起工具栏"
+                  className="preview-icon-button"
+                >
+                  <ChevronUp size={18} />
+                </button>
+                <button
+                  type="button"
+                  disabled={annotations.length === 0}
+                  onClick={() => submitReview(false)}
+                  data-testid="live-edit-prefill-btn"
+                  aria-label="放入输入框微调"
+                  title="把修改意见放入对话输入框，发送前可继续补充细节"
+                  className="preview-secondary-button shrink-0 border border-white/15 bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <span className="hidden sm:inline">放入输入框微调</span>
+                  <span className="sm:hidden">微调</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={annotations.length === 0}
+                  onClick={() => submitReview(true)}
+                  data-testid="live-edit-autosend-btn"
+                  aria-label="直接发送给 AI 修改"
+                  title="立即发送修改意见给 AI 自动修改并重新发布"
+                  className="preview-primary-button shrink-0"
+                >
+                  <span className="hidden min-[430px]:inline">直接发送给 AI 修改</span>
+                  <span className="min-[430px]:hidden">发给 AI</span>
+                  <Send size={15} />
+                </button>
+              </div>
             </div>
           </header>
         )}
 
-        {mode === "interact" && surface === "none" && !controlsVisible && (
-          <div className="preview-controls-reveal">
+        {surface === "none" && !controlsVisible && (
+          <div className="preview-controls-reveal flex items-center gap-2">
+            {annotations.length > 0 && (
+              <button
+                type="button"
+                data-testid="live-edit-floating-submit"
+                onClick={() => submitReview(true)}
+                className="preview-primary-button pointer-events-auto"
+              >
+                <span>{annotations.length} 条待发送 · 直接发送给 AI 修改</span>
+                <Send size={14} />
+              </button>
+            )}
             <button
               type="button"
-              aria-label="显示预览控制"
-              onClick={keepControlsVisible}
+              aria-label="显示工具栏"
+              title="显示工具栏"
+              data-testid="site-live-edit-reveal-controls"
+              onClick={() => setControlsVisible(true)}
               className="preview-icon-button"
             >
               <MoreHorizontal size={20} />
@@ -887,10 +895,10 @@ export function SiteLiveEditModal({
                   <Loader2 className="animate-spin" size={21} />
                 </span>
                 <span className="preview-state-title">
-                  {phase === "ticket" ? "正在建立站点实时编辑授权" : "正在加载站点页面"}
+                  {phase === "ticket" ? "正在准备实时编辑环境" : "正在加载网站页面"}
                 </span>
                 <span className="preview-state-copy">
-                  加载完成后即可直接点选任意页面元素写修改意见
+                  加载完成后，直接点按页面任意位置即可写下修改想法，交给 AI 处理
                 </span>
               </output>
             )}
@@ -901,8 +909,8 @@ export function SiteLiveEditModal({
                   <span className="preview-error-icon">
                     <CircleAlert size={21} />
                   </span>
-                  <h2 className="preview-error-title">无法连接站点实时编辑</h2>
-                  <p className="preview-error-copy">{errorMsg || "站点加载失败，请重试。"}</p>
+                  <h2 className="preview-error-title">暂时无法连接实时预览</h2>
+                  <p className="preview-error-copy">{errorMsg || "网站加载失败，请重试。"}</p>
                   <button
                     type="button"
                     onClick={() => setReconnectKey((v) => v + 1)}
@@ -926,25 +934,69 @@ export function SiteLiveEditModal({
           )}
         </main>
 
-        {mode === "interact" && surface === "none" && controlsVisible && (
-          <div
-            ref={bottomControlsRef}
-            className="preview-bottom-layer preview-controls-enter"
-            onPointerDownCapture={keepControlsVisible}
-          >
+        {surface === "none" && controlsVisible && (
+          <div className="preview-bottom-layer preview-controls-enter flex-col items-center gap-2">
+            {mode === "comment" && (
+              <div className="preview-comment-hint">
+                {draft ? (
+                  <>
+                    <span>有一条未保存的修改意见</span>
+                    <button type="button" onClick={() => setSurface("draftEditor")}>
+                      继续编辑
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <MessageSquarePlus size={15} className="shrink-0" />
+                    <span>点按页面任意位置即可写下修改想法，完成后点右上角「直接发送给 AI 修改」</span>
+                  </>
+                )}
+              </div>
+            )}
+            {mode === "interact" && annotations.length > 0 && (
+              <div
+                data-testid="live-edit-interact-pending-bar"
+                className="preview-comment-hint flex-wrap"
+              >
+                <ListChecks size={15} className="shrink-0 text-[var(--preview-accent)]" />
+                <span>已标注 {annotations.length} 条待提交修改意见</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode("comment");
+                    setSurface("commentsDrawer");
+                  }}
+                >
+                  查看列表
+                </button>
+                <button type="button" onClick={() => submitReview(true)}>
+                  直接发送给 AI
+                </button>
+              </div>
+            )}
             <div className="preview-action-dock" aria-label="站点实时编辑工具">
-              <ActionBtn active label="操作" icon={<Hand size={20} />} onClick={keepControlsVisible} />
               <ActionBtn
-                disabled={!ready}
-                label="评论"
+                active={mode === "comment"}
+                disabled={mode !== "comment" && !ready}
+                label="标注"
+                badge={annotations.length}
                 icon={<MessageSquarePlus size={20} />}
                 onClick={enterCommentMode}
+              />
+              <ActionBtn
+                active={mode === "interact"}
+                label="操作"
+                icon={<Hand size={20} />}
+                onClick={leaveCommentMode}
               />
               <ActionBtn
                 disabled={!ready}
                 label="输入"
                 icon={<Keyboard size={20} />}
-                onClick={() => setSurface("textComposer")}
+                onClick={() => {
+                  if (mode !== "interact") leaveCommentMode();
+                  setSurface("textComposer");
+                }}
               />
             </div>
           </div>
@@ -1016,26 +1068,6 @@ export function SiteLiveEditModal({
           />
         )}
 
-        {mode === "comment" && surface === "none" && (
-          <div className="preview-bottom-layer pointer-events-none">
-            <div className="preview-comment-hint pointer-events-auto">
-              {draft ? (
-                <>
-                  <span>有一条未保存的修改意见</span>
-                  <button type="button" onClick={() => setSurface("draftEditor")}>
-                    继续编辑
-                  </button>
-                </>
-              ) : (
-                <>
-                  <MessageSquarePlus size={16} />
-                  <span>点按任意页面元素添加修改意见，完成后点右上角「加入输入框」</span>
-                </>
-              )}
-            </div>
-          </div>
-        )}
-
         {mode === "comment" && surface === "commentsDrawer" && (
           <Modal
             open
@@ -1051,6 +1083,7 @@ export function SiteLiveEditModal({
               onClose={() => setSurface("none")}
               onEdit={editAnnotation}
               onDelete={deleteAnnotation}
+              onSubmitReview={submitReview}
             />
           </Modal>
         )}
@@ -1064,12 +1097,14 @@ function ActionBtn({
   active = false,
   disabled = false,
   label,
+  badge,
   icon,
   onClick,
 }: {
   active?: boolean;
   disabled?: boolean;
   label: string;
+  badge?: number;
   icon: ReactNode;
   onClick: () => void;
 }) {
@@ -1077,11 +1112,22 @@ function ActionBtn({
     <button
       type="button"
       disabled={disabled}
-      aria-pressed={label === "操作" || label === "评论" ? active : undefined}
+      aria-pressed={label === "操作" || label === "标注" ? active : undefined}
       onClick={onClick}
       className={cn("preview-action-button", active && "preview-action-button-active")}
     >
-      <span className="preview-action-icon">{icon}</span>
+      <span className="preview-action-icon relative">
+        {icon}
+        {badge !== undefined && badge > 0 && (
+          <span
+            data-testid="live-edit-comment-badge"
+            aria-label={`${badge} 条待提交评论`}
+            className="absolute -right-1 -top-1 flex min-w-5 items-center justify-center rounded-full bg-[var(--preview-accent)] px-1 text-[10px] font-bold leading-4 text-[var(--preview-accent-fg)] tabular-nums"
+          >
+            {badge}
+          </span>
+        )}
+      </span>
       <span>{label}</span>
     </button>
   );
@@ -1138,7 +1184,7 @@ function SiteCommentEditor({
     return () => cancelAnimationFrame(frame);
   }, []);
 
-  const label = draft.target.ariaLabel || draft.target.text;
+  const { kindLabel, readableText, primaryLabel } = describeElementTarget(draft.target);
   return (
     <div className="preview-bottom-layer">
       <section className="preview-comment-editor" aria-label="编辑站点修改意见">
@@ -1147,19 +1193,20 @@ function SiteCommentEditor({
             {annotationIndex + 1}
           </span>
           <div className="min-w-0 flex-1">
-            <div className="preview-accent-text truncate text-xs font-semibold">
-              {draft.target.selector}
+            <div className="truncate text-meta font-semibold text-white/95">
+              {primaryLabel}
             </div>
-            <div className="mt-1 flex flex-wrap gap-1 text-micro text-white/75">
-              <span className="rounded-md bg-white/[0.1] px-1.5 py-0.5">
-                &lt;{draft.target.tag}&gt;
-              </span>
-              {draft.target.role && (
-                <span className="rounded-md bg-white/[0.1] px-1.5 py-0.5">
-                  role={draft.target.role}
+            <div className="mt-1 flex min-w-0 items-center gap-1.5 text-micro">
+              {readableText && (
+                <span className="shrink-0 rounded-md bg-white/[0.1] px-1.5 py-0.5 text-white/80">
+                  {kindLabel}
                 </span>
               )}
-              {label && <span className="line-clamp-1">{label}</span>}
+              {draft.target.selector && (
+                <span className="hidden min-w-0 truncate font-mono text-white/40 sm:inline">
+                  {draft.target.selector}
+                </span>
+              )}
             </div>
           </div>
           <button
@@ -1203,38 +1250,40 @@ function SiteCommentEditor({
               {draft.editingId ? "取消修改" : "取消草稿"}
             </button>
           </div>
-            <button
-              type="button"
-              disabled={!canSave}
-              onClick={onSave}
-              title="⌘/Ctrl + Enter"
-              className="preview-primary-button oc-btn-tactile"
-            >
-              <Check size={15} />
-              {draft.editingId ? "保存" : "添加评论"}
-            </button>
-          </div>
-        </section>
-      </div>
-    );
-  }
+          <button
+            type="button"
+            disabled={!canSave}
+            onClick={onSave}
+            title="⌘/Ctrl + Enter"
+            className="preview-primary-button oc-btn-tactile"
+          >
+            <Check size={15} />
+            {draft.editingId ? "保存" : "添加评论"}
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
 
 function SiteCommentsDrawer({
   annotations,
   onClose,
   onEdit,
   onDelete,
+  onSubmitReview,
 }: {
   annotations: ContainerWebAnnotation[];
   onClose: () => void;
   onEdit: (annotation: ContainerWebAnnotation) => void;
   onDelete: (id: string) => void;
+  onSubmitReview: (autoSend: boolean) => void;
 }) {
   return (
     <section className="preview-comments-drawer">
       <header className="flex items-center justify-between border-b border-white/10 px-4 py-3.5">
         <div>
-          <h2 className="text-sm font-semibold tracking-tight text-white/95">站点修改意见</h2>
+          <h2 className="text-sm font-semibold tracking-tight text-white/95">修改意见</h2>
           <p className="mt-0.5 text-xs tabular-nums text-white/75">
             {annotations.length}/{MAX_ANNOTATIONS} 条
           </p>
@@ -1254,53 +1303,90 @@ function SiteCommentsDrawer({
             <span className="flex size-11 items-center justify-center rounded-2xl border border-white/15 bg-white/[0.06]">
               <MessageSquarePlus size={20} />
             </span>
-            <p className="text-sm leading-6">还没有修改意见，关闭列表后点按页面元素即可添加。</p>
+            <p className="text-sm leading-6">还没有修改意见，关闭列表后点按页面内容即可添加。</p>
           </div>
         ) : (
           <div className="space-y-2">
-            {annotations.map((annotation, index) => (
-              <div
-                key={annotation.id}
-                className="flex items-start gap-1 rounded-2xl border border-white/15 bg-white/[0.06] p-2 transition-colors hover:border-white/25 hover:bg-white/[0.08]"
-              >
-                <button
-                  type="button"
-                  onClick={() => onEdit(annotation)}
-                  className="preview-comment-item flex min-h-11 min-w-0 flex-1 items-start gap-3 rounded-xl p-2 text-left hover:bg-white/[0.05]"
+            {annotations.map((annotation, index) => {
+              const { kindLabel, readableText, primaryLabel } = describeElementTarget(
+                annotation.target,
+              );
+              return (
+                <div
+                  key={annotation.id}
+                  className="flex items-start gap-1 rounded-2xl border border-white/15 bg-white/[0.06] p-2 transition-colors hover:border-white/25 hover:bg-white/[0.08]"
                 >
-                  <span
-                    className={cn(
-                      "preview-anchor-dot static shrink-0 translate-x-0 translate-y-0 tabular-nums",
-                      annotation.missing && "preview-anchor-dot-missing",
-                    )}
+                  <button
+                    type="button"
+                    onClick={() => onEdit(annotation)}
+                    className="preview-comment-item flex min-h-11 min-w-0 flex-1 items-start gap-3 rounded-xl p-2 text-left hover:bg-white/[0.05]"
                   >
-                    {index + 1}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="preview-accent-text block truncate font-mono text-xs font-medium">
-                      {annotation.target.selector}
+                    <span
+                      className={cn(
+                        "preview-anchor-dot static shrink-0 translate-x-0 translate-y-0 tabular-nums",
+                        annotation.missing && "preview-anchor-dot-missing",
+                      )}
+                    >
+                      {index + 1}
                     </span>
-                    <span className="mt-1 line-clamp-3 block text-sm leading-5 text-white/85">
-                      {annotation.comment}
+                    <span className="min-w-0 flex-1">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {readableText && (
+                          <span className="shrink-0 rounded-md bg-white/[0.1] px-1.5 py-0.5 text-micro text-white/80">
+                            {kindLabel}
+                          </span>
+                        )}
+                        <span className="truncate text-meta font-semibold text-white/95">
+                          {primaryLabel}
+                        </span>
+                      </span>
+                      <span className="mt-1 line-clamp-3 block text-sm leading-5 text-white/85">
+                        {annotation.comment}
+                      </span>
+                      {annotation.target.selector && (
+                        <span className="mt-1 block truncate font-mono text-micro text-white/40">
+                          {annotation.target.selector}
+                        </span>
+                      )}
                     </span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  aria-label={`删除评论 ${index + 1}`}
-                  onClick={() => onDelete(annotation.id)}
-                  className="preview-icon-button preview-delete-button oc-icon-btn-tactile"
-                >
-                  <Trash2 size={15} />
-                </button>
-              </div>
-            ))}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`删除评论 ${index + 1}`}
+                    onClick={() => onDelete(annotation.id)}
+                    className="preview-icon-button preview-delete-button oc-icon-btn-tactile"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
-      <p className="border-t border-white/15 px-4 py-3 text-xs leading-5 text-white/70">
-        点击条目可修改内容；点击右上角「加入输入框」即可带回对话让 AI 改码并重新发布。
-      </p>
+      {annotations.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-white/15 px-4 py-3">
+          <button
+            type="button"
+            onClick={() => onSubmitReview(false)}
+            className="preview-secondary-button border border-white/15 bg-white/[0.06]"
+          >
+            放入输入框微调
+          </button>
+          <button
+            type="button"
+            onClick={() => onSubmitReview(true)}
+            className="preview-primary-button"
+          >
+            <span>直接发送给 AI 修改</span>
+            <Send size={14} />
+          </button>
+        </div>
+      ) : (
+        <p className="border-t border-white/15 px-4 py-3 text-xs leading-5 text-white/70">
+          点击任意条目可重新编辑；完成后点右上角「直接发送给 AI 修改」或「放入输入框微调」。
+        </p>
+      )}
     </section>
   );
 }

@@ -898,6 +898,7 @@ export function createRemoteDriverTurnFinance(
           dispatch_id: string
           attempt_no: number
           session_id: string
+          owner_id?: string | null
           turn_key: string | null
           authority_turn_key: string | null
         }
@@ -932,7 +933,7 @@ export function createRemoteDriverTurnFinance(
           const selected = (
             await client.query<typeof dispatch>(
               `/* remote-driver-v4:dispatch */
-               SELECT d.dispatch_id::text, d.attempt_no, d.session_id,
+               SELECT d.dispatch_id::text, d.attempt_no, d.session_id, d.owner_id,
                       d.turn_key, atd.turn_key AS authority_turn_key
                  FROM authority_turn_dispatches atd
                  JOIN turn_dispatches d ON d.dispatch_id = atd.dispatch_id
@@ -961,6 +962,18 @@ export function createRemoteDriverTurnFinance(
               (selected.authority_turn_key === null || selected.authority_turn_key === input.turnKey),
             'REMOTE_DISPATCH_BINDING_INVALID',
           )
+          // Headless remote-v4 turns (delegate/swarm, verification, commissioning) never pass through
+          // webchat turnDispatchReceipt; promote admitted -> accepted atomically once remote-v4 billing
+          // binds the turn so dual-slot cutover classifies them as survivable instead of non_acc/strict-blocking
+          // (OCV5-1019). Normal webchat turns keep status untouched so turnDispatchReceipt broadcasts acceptedFrame.
+          const promoteHeadlessToAccepted =
+            a.billingAttribution?.mode === 'delegate' ||
+            selected.session_id.startsWith('agent:main:v4v:') ||
+            selected.session_id.startsWith('remote-driver-verify:') ||
+            selected.session_id.startsWith('agent:main:webchat:dm:commission_') ||
+            (typeof selected.owner_id === 'string' &&
+              (selected.owner_id.startsWith('delegate-remote:') ||
+                selected.owner_id.startsWith('commission-')))
           const bound = await client.query(
             `/* remote-driver-v4:bind-turn */
              WITH authority_bound AS (
@@ -975,7 +988,15 @@ export function createRemoteDriverTurnFinance(
                 RETURNING dispatch_id
              )
              UPDATE turn_dispatches
-                SET turn_key = $6
+                SET turn_key = $6,
+                    status = CASE
+                      WHEN $7::boolean AND status = 'admitted' THEN 'accepted'
+                      ELSE status
+                    END,
+                    accepted_at = CASE
+                      WHEN $7::boolean AND status = 'admitted' THEN COALESCE(accepted_at, NOW())
+                      ELSE accepted_at
+                    END
               WHERE dispatch_id = $3
                 AND user_id = $2
                 AND attempt_no = $4
@@ -989,6 +1010,7 @@ export function createRemoteDriverTurnFinance(
               selected.attempt_no,
               selected.session_id,
               input.turnKey,
+              promoteHeadlessToAccepted,
             ],
           )
           need(bound.rowCount === 1, 'REMOTE_DISPATCH_TURN_KEY_CONFLICT')
@@ -1459,32 +1481,65 @@ async function abortDeadNullReceiptDriverV4Turn(
            WHEN NOT $5::boolean AND NOT $6::boolean
              AND (d.dispatch_id IS NULL OR d.outcome IS DISTINCT FROM 'completed')
              AND (
-               b.state = 'released' OR b.expires_at <= NOW()
+               b.state = 'released' OR b.state = 'unknown' OR b.expires_at <= NOW()
                OR ac.state = 'vanished'
                OR (d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
                OR d.producer_fenced_at IS NOT NULL
              ) THEN 'remote_driver_v4_prehost_stopped'
            WHEN NOT $6::boolean
              AND (d.dispatch_id IS NULL OR d.outcome IS DISTINCT FROM 'completed')
-             AND (b.state = 'released' OR b.expires_at <= NOW() OR b.operation_id IS NULL)
              AND (
-               $7::boolean
-               OR ac.state = 'vanished'
-               OR (d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
-               OR d.producer_fenced_at IS NOT NULL
-               OR COALESCE(b.updated_at, j0.created_at) <= NOW() - ($13::bigint * INTERVAL '1 millisecond')
+               (
+                 (b.state = 'released' OR b.expires_at <= NOW() OR b.operation_id IS NULL)
+                 AND (
+                   $7::boolean
+                   OR ac.state = 'vanished'
+                   OR (d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
+                   OR d.producer_fenced_at IS NOT NULL
+                   OR COALESCE(b.updated_at, j0.created_at) <= NOW() - ($13::bigint * INTERVAL '1 millisecond')
+                 )
+               )
+               OR (
+                 b.state = 'unknown'
+                 AND COALESCE(b.updated_at, j0.created_at) <= NOW() - ($13::bigint * INTERVAL '1 millisecond')
+                 AND (
+                   $7::boolean
+                   OR ac.state = 'vanished'
+                   OR ac.id IS NULL
+                   OR (d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
+                   OR d.producer_fenced_at IS NOT NULL
+                 )
+               )
+               OR (
+                 ac.state = 'vanished'
+                 AND COALESCE(ac.updated_at, j0.created_at) <= NOW() - ($14::bigint * INTERVAL '1 millisecond')
+               )
              ) THEN 'remote_driver_v4_pre_dispatch_stopped'
            WHEN $6::boolean
              AND (d.dispatch_id IS NULL OR d.outcome IS DISTINCT FROM 'completed')
              AND (
-               b.state = 'released' OR b.expires_at <= NOW() OR b.operation_id IS NULL
-               OR ($7::boolean AND d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
-             )
-             AND (
-               $7::boolean
-               OR (d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
-               OR (d.producer_fenced_at IS NOT NULL AND d.producer_fenced_at <= NOW() - ($13::bigint * INTERVAL '1 millisecond'))
-               OR (ac.state = 'vanished' AND COALESCE(ac.updated_at, j0.created_at) <= NOW() - ($14::bigint * INTERVAL '1 millisecond'))
+               (
+                 (
+                   b.state = 'released' OR b.expires_at <= NOW() OR b.operation_id IS NULL
+                   OR ($7::boolean AND d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
+                 )
+                 AND (
+                   $7::boolean
+                   OR (d.status = 'terminal' AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[]))
+                   OR (d.producer_fenced_at IS NOT NULL AND d.producer_fenced_at <= NOW() - ($13::bigint * INTERVAL '1 millisecond'))
+                   OR (ac.state = 'vanished' AND COALESCE(ac.updated_at, j0.created_at) <= NOW() - ($14::bigint * INTERVAL '1 millisecond'))
+                 )
+               )
+               OR (
+                 d.status = 'terminal'
+                 AND d.outcome = ANY('{crashed,not_accepted,executed_error,interrupted}'::text[])
+                 AND (ac.state = 'vanished' OR ac.id IS NULL OR b.state = 'unknown')
+                 AND COALESCE(d.terminal_at, b.updated_at, ac.updated_at, j0.created_at) <= NOW() - ($13::bigint * INTERVAL '1 millisecond')
+               )
+               OR (
+                 ac.state = 'vanished'
+                 AND COALESCE(ac.updated_at, j0.created_at) <= NOW() - ($14::bigint * INTERVAL '1 millisecond')
+               )
              ) THEN 'remote_driver_v4_terminal_null_receipt'
            ELSE NULL
          END AS reason

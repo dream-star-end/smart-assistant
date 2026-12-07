@@ -27,7 +27,7 @@ export type AppChatLiveTimelineProps = {
   retryHistory: (id: string) => void;
   wsMessages: ChatMessage[];
   wsSending: boolean;
-  transientNotice: { text: string; ts: number } | null;
+  transientNotice: import("../../lib/chat/recoveryNotices").TransientNotice | null;
   messageListArchive: MessageListArchive | undefined;
   cardCallbacks: CardCallbacks;
   onRespondPermission: ComponentProps<typeof MessageList>["onRespondPermission"];
@@ -53,7 +53,7 @@ function deriveTurnActivity(input: {
   if (!activeSess._sendingInFlight && !dispatch) return null;
   const activeClientId = activeSess._activeClientMessageId;
   const hasPlated = wsMessages.some(
-    (m) => isPlatedAssistantMessage(m) && (!activeClientId || m._clientMessageId === activeClientId),
+    (m) => !m.cronPush && isPlatedAssistantMessage(m) && (!activeClientId || m._clientMessageId === activeClientId),
   );
   const hasVisibleProcess =
     activeSess._liveUnitsPackApplied === true ||

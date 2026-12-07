@@ -2,7 +2,8 @@
 import type { Pool } from 'pg'
 import type { AntigravityRelayRoute } from './antigravityRouteContext.js'
 
-export type AntigravityRouteAuthority = 'active' | 'legacy' | 'denied'
+import type { AntigravityRouteAuthority } from './billingContracts.js'
+export type { AntigravityRouteAuthority }
 
 /** Stale settlement must not race an execution or its terminal delivery.
  * Routing is stricter: a stopped/finalizing owner cannot start new model calls. */

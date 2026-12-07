@@ -21,20 +21,28 @@ export function recOf(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
 }
 export function strOf(v: unknown): string { return typeof v === 'string' ? v.trim() : '' }
-export function normTool(raw: string): string {
+const SWARM_MCP_PREFIX_RE = /^(?:mcp__?ocbridge__?)?mcp__?openclaude-memory__?/i
+const EXECUTE_EXTRA_TOOL_RE = /^(?:mcp__?ocbridge__?)?executeextratool$/i
+export function normTool(raw: string, args?: Record<string, unknown> | null): string {
   const t = raw.trim().toLowerCase()
-  return t.startsWith('mcp_openclaude-memory_') ? t.slice('mcp_openclaude-memory_'.length) : t
+  if (EXECUTE_EXTRA_TOOL_RE.test(t) && args) {
+    const inner = strOf(args.tool_name || args.toolName)
+    if (inner) return normTool(inner)
+  }
+  return t.replace(SWARM_MCP_PREFIX_RE, '')
 }
 export function firstNonBoardToolCall(calls: readonly unknown[]): Record<string, unknown> | null {
   for (const c of calls) {
     const obj = recOf(c)
-    const name = normTool(strOf(obj?.name))
+    const name = normTool(strOf(obj?.name || obj?.tool_name), recOf(obj?.arguments ?? obj?.args))
     if (name && !BOARD_COORD_TOOLS.has(name)) return obj
   }
   return null
 }
 export function stepCallId(obj: Record<string, unknown> | null): string { return obj ? strOf(obj.tool_call_id || obj.call_id || obj.id) : '' }
-export function stepToolName(obj: Record<string, unknown> | null): string { return obj ? normTool(strOf(obj.tool_name || obj.name)) : '' }
+export function stepToolName(obj: Record<string, unknown> | null): string {
+  return obj ? normTool(strOf(obj.tool_name || obj.name), recOf(obj.arguments ?? obj.args)) : ''
+}
 
 export function canonicalJson(v: unknown): string {
   if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null'
@@ -376,7 +384,7 @@ function registerTrackedCallStart(
   state: CallReductionState, rawName: string, id: string, args: Record<string, unknown> | null,
   fromPlanner: boolean, hasPlannerRoot: boolean, epoch: number,
 ): void {
-  const norm = normTool(rawName)
+  const norm = normTool(rawName, args)
   if (!norm) return
   const argsKey = args !== null ? canonicalJson(args) : null
   if (bindExistingOrPlannerCall(state, norm, id, args, argsKey, fromPlanner, hasPlannerRoot, epoch)) return
@@ -402,7 +410,7 @@ export function registerCallList(
     let validPlannerCount = 0
     for (const raw of rawCalls) {
       const obj = recOf(raw)
-      const norm = obj ? normTool(strOf(obj.name || obj.tool_name)) : ''
+      const norm = obj ? normTool(strOf(obj.name || obj.tool_name), recOf(obj.arguments ?? obj.args)) : ''
       if (norm) {
         validPlannerCount += 1
         const key = `${epoch}:${norm}`

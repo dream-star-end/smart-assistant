@@ -1,5 +1,6 @@
 import { WebSocket } from "ws";
-import { isAntigravityEngineModel, parseSwarmSlashCommand } from "@openclaude/protocol";
+import { isAntigravityEngineModel, type CollaborationMode } from "@openclaude/protocol";
+import { describeAntigravityAdmissionError } from "../../account-pool/antigravityAdmission.js";
 import { resolveLocalSwarmAllowedAntigravityModels } from "../../billing/antigravityRouteContext.js";
 import {
   abandonAntigravityTurn,
@@ -9,7 +10,10 @@ import {
 import { readTotalSpendableBalance } from "../../billing/preCheck.js";
 import { publishZcodeCatalogSettle } from "../../billing/zcodeCatalogSettle.js";
 import type { ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
+import { resolveAntigravitySwarmTurnPolicy } from "../userChatBridgeTypes.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
+
+export { resolveAntigravitySwarmTurnPolicy };
 import {
   resolveAuthorityExecOrReject,
   sealAuthorityFieldsOrReject,
@@ -91,28 +95,11 @@ function resolveAntigravitySwarmConfig(
 ): {
   allowSwarmMemberModels: boolean;
   forwardedSwarmMode: boolean | undefined;
+  forwardedCollabMode: CollaborationMode | undefined;
   swarmAllowedModelIds: readonly string[] | undefined;
 } {
-  const rawSwarmText =
-    parsedCapture.content &&
-    typeof parsedCapture.content === "object" &&
-    typeof (parsedCapture.content as { text?: unknown }).text === "string"
-      ? (parsedCapture.content as { text: string }).text
-      : "";
-  const explicitSlashSwarm = Boolean(parseSwarmSlashCommand(rawSwarmText)?.matched);
-  const isExplicitSwarmTurn = parsedCapture.swarmMode === true || explicitSlashSwarm;
-  const isLegacyUnknownCheckpointRecovery =
-    typeof parsedCapture.swarmMode !== "boolean" &&
-    !explicitSlashSwarm &&
-    recoveryJob?.recoveryMode === "checkpoint";
-  const allowSwarmMemberModels = isExplicitSwarmTurn || isLegacyUnknownCheckpointRecovery;
-  const forwardedSwarmMode: boolean | undefined = isExplicitSwarmTurn
-    ? true
-    : parsedCapture.swarmMode === false
-      ? false
-      : recoveryJob
-        ? undefined
-        : false;
+  const { allowSwarmMemberModels, forwardedSwarmMode, forwardedCollabMode } =
+    resolveAntigravitySwarmTurnPolicy(parsedCapture, recoveryJob);
   const catalogSnapshot = ctx.authorityDeps?.catalog.peek() ?? null;
   const { deps } = ctx.shared;
   const swarmAllowedModelIds = allowSwarmMemberModels
@@ -133,7 +120,7 @@ function resolveAntigravitySwarmConfig(
         hasPricing: deps.pricing ? (id) => deps.pricing!.get(id) !== null : null,
       })
     : undefined;
-  return { allowSwarmMemberModels, forwardedSwarmMode, swarmAllowedModelIds };
+  return { allowSwarmMemberModels, forwardedSwarmMode, forwardedCollabMode, swarmAllowedModelIds };
 }
 
 async function resolveAntigravitySpendable(
@@ -196,12 +183,18 @@ async function mintAndForwardAntigravityTurn(args: {
       ...(swarmCfg.swarmAllowedModelIds ? { allowedModelIds: swarmCfg.swarmAllowedModelIds } : {}),
     });
   } catch (err) {
+    const isCooling = err instanceof Error && err.message === "ANTIGRAVITY_MODEL_COOLING_DOWN";
     logCapture?.error("user-chat-bridge: Antigravity admission failed", {
-      code: err instanceof Error ? err.message : "unknown",
+      ...describeAntigravityAdmissionError(err),
+      modelId: activeAgyModel,
     });
-    failDispatchPreForward(ctx, dispatchRecord, "antigravity_admission_failed");
+    failDispatchPreForward(
+      ctx,
+      dispatchRecord,
+      isCooling ? "MODEL_CAPACITY" : "ANTIGRAVITY_UNAVAILABLE",
+    );
     args.unavailable(
-      err instanceof Error && err.message === "ANTIGRAVITY_MODEL_COOLING_DOWN"
+      isCooling
         ? "This Antigravity model has no upstream capacity right now; retry in a few minutes or pick another model"
         : "Antigravity is temporarily unavailable",
     );
@@ -261,8 +254,13 @@ async function sealAndForwardAntigravityFrame(args: {
     authorityFields = sealed;
     trackSealedMigration(ctx, dispatchRecord, antigravityTurnIdentity.sessionKey, sealed);
   }
-  const { swarmMode: _droppedSwarmMode, ...enrichedForAntigravity } = enriched;
+  const {
+    swarmMode: _droppedSwarmMode,
+    collabMode: _droppedCollabMode,
+    ...enrichedForAntigravity
+  } = enriched;
   void _droppedSwarmMode;
+  void _droppedCollabMode;
   const forwarded = {
     ...enrichedForAntigravity,
     requestId,
@@ -276,6 +274,7 @@ async function sealAndForwardAntigravityFrame(args: {
       ...(minted.idToken ? { idToken: minted.idToken } : {}),
     },
     ...(swarmCfg.forwardedSwarmMode !== undefined ? { swarmMode: swarmCfg.forwardedSwarmMode } : {}),
+    ...(swarmCfg.forwardedCollabMode !== undefined ? { collabMode: swarmCfg.forwardedCollabMode } : {}),
     ...(swarmCfg.allowSwarmMemberModels
       ? { _antigravitySwarmAllowedModels: minted.allowedModelIds ?? [args.antigravityModelId] }
       : {}),
@@ -383,8 +382,11 @@ export async function executeAntigravityTurnLane(args: AntigravityLaneArgs): Pro
       unavailable,
     });
   } catch (err) {
-    logCapture?.error("user-chat-bridge: Antigravity admission threw", { err });
-    failDispatchPreForward(ctx, dispatchRecord, "antigravity_admission_failed");
+    logCapture?.error("user-chat-bridge: Antigravity admission threw", {
+      ...describeAntigravityAdmissionError(err),
+      err,
+    });
+    failDispatchPreForward(ctx, dispatchRecord, "ANTIGRAVITY_UNAVAILABLE");
     dropMinted();
     unavailable("Antigravity is temporarily unavailable");
   }

@@ -6,8 +6,8 @@ import {
   correctedScrollTop,
   correctToVisibleVirtualRowAnchor,
   type VisibleVirtualRowAnchor,
-} from "../archivePaging";
-import { snapScrollToBottomOnce } from "../stickToBottom";
+} from "../../../lib/chat/archivePaging";
+import { snapScrollToBottomOnce } from "../../../lib/chat/stickToBottom";
 import type {
   FindPinState,
   FollowBottomControllerRef,

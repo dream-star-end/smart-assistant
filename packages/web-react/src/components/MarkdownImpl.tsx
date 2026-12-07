@@ -218,12 +218,12 @@ function rehypeEmbedMedia() {
   }
 }
 
-/** 表格排版(OCV5-817)：表头保持不折行(keep-all + nowrap)保住列语义；普通数据单元格采用
- *  word-break:normal + overflow-wrap:break-word，避免无标点中文说明被 keep-all 当成单个超长词
- *  撑爆列宽；长 URL/行内代码保持 anywhere 折行防止单列挤飞全表。 */
+/** 表格排版(OCV5-817 / OCV5-1076)：表头保持不折行(keep-all + nowrap)保住列语义；正文与行内代码采用
+ *  word-break:normal + overflow-wrap:break-word，避免 anywhere/break-all 把列 min-content 压成单字符
+ *  导致多列表格在窄屏下被挤成逐字竖排；放不下时交由外层 .markdown-table-region 横向滚动承载。 */
 const TABLE_CELL_CLASS =
   "[&_td]:[word-break:normal] [&_td]:[overflow-wrap:break-word] [&_th]:[word-break:keep-all] [&_th]:whitespace-nowrap " +
-  "[&_td_a]:[overflow-wrap:anywhere] [&_td_code]:[overflow-wrap:anywhere] [&_td_code]:[word-break:break-all]";
+  "[&_td_a]:[overflow-wrap:break-word] [&_td_code]:[word-break:normal] [&_td_code]:[overflow-wrap:break-word]";
 
 function MarkdownTable({ children, className, ...props }: ComponentPropsWithoutRef<"table">) {
   const regionRef = useRef<HTMLElement>(null);

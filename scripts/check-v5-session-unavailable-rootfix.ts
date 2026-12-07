@@ -108,11 +108,12 @@ for (const marker of ['class MemoryBarrierTimeoutError', 'while (quiesceAttempts
   }
 }
 
-// INC-20260906-COMMERCIAL-UNIT-HANG-DEFAULT-CODEX-MODEL: the bridge rewrites teamMode:true
-// turns to DEFAULT_CODEX_ENGINE_MODEL. The model-authorization test must assert that constant
-// (never a model literal) and must bound its container-frame wait, otherwise a stub assertion
-// failure becomes SESSION_PERSIST_UNAVAILABLE + an unbounded await that hangs commercial-unit
-// until the 30 min CI timeout (PR #557, 2026-09-06, twice).
+// INC-20260906-COMMERCIAL-UNIT-HANG-DEFAULT-CODEX-MODEL (updated by OCV5-1053):
+// teamMode:true preserves an explicit user model, and falls back to DEFAULT_CODEX_ENGINE_MODEL
+// via resolveBridgeTeamLeaderModel when no model is specified. The model-authorization test must
+// assert DEFAULT_CODEX_ENGINE_MODEL (never a model literal) for the fallback path and must bound
+// its container-frame wait, otherwise a stub assertion failure becomes SESSION_PERSIST_UNAVAILABLE
+// + an unbounded await that hangs commercial-unit until the 30 min CI timeout (PR #557, 2026-09-06).
 const bridgeTests = readFileSync(
   join(root, 'packages/commercial/src/__tests__/userChatBridge.test.ts'),
   'utf8',
@@ -121,13 +122,13 @@ if (!/import \{[^}]*DEFAULT_CODEX_ENGINE_MODEL[^}]*\} from "@openclaude\/protoco
   throw new Error('[session-unavailable-rootfix] userChatBridge.test.ts must import DEFAULT_CODEX_ENGINE_MODEL')
 }
 if (!/model: DEFAULT_CODEX_ENGINE_MODEL,\s*teamMode: true,/.test(bridgeTests)) {
-  throw new Error('[session-unavailable-rootfix] teamMode:true routing assertion must use DEFAULT_CODEX_ENGINE_MODEL, not a literal')
+  throw new Error('[session-unavailable-rootfix] teamMode:true fallback routing assertion must use DEFAULT_CODEX_ENGINE_MODEL, not a literal')
 }
 if (!bridgeTests.includes('container never received the forwarded turn within 5s')) {
   throw new Error('[session-unavailable-rootfix] persisted-before-history test lost its bounded container wait')
 }
-if (!bridge.includes('effectiveModel = DEFAULT_CODEX_ENGINE_MODEL;')) {
-  throw new Error('[session-unavailable-rootfix] bridge no longer pins teamMode main to DEFAULT_CODEX_ENGINE_MODEL')
+if (!bridge.includes('resolveBridgeTeamLeaderModel(pricing, checker)')) {
+  throw new Error('[session-unavailable-rootfix] bridge no longer resolves teamMode fallback leader via resolveBridgeTeamLeaderModel')
 }
 
 console.log(
@@ -408,7 +409,7 @@ console.log('[ccb-foreground-bash] PASS — INC-20260923-CCB-FOREGROUND-BASH-CAL
 const delegateDurableSrc = readFileSync(join(root, 'packages/gateway/src/delegateDurable.ts'), 'utf8')
 const delegateJobsSrc = readFileSync(join(root, 'packages/gateway/src/delegateJobs.ts'), 'utf8')
 const delegateServerSrc = gatewaySource
-const delegateCronSrc = readFileSync(join(root, 'packages/gateway/src/cron.ts'), 'utf8')
+const delegateCronSrc = `${readFileSync(join(root, 'packages/gateway/src/cron.ts'), 'utf8')}\n${readFileSync(join(root, 'packages/gateway/src/cronScheduler.ts'), 'utf8')}\n${readFileSync(join(root, 'packages/gateway/src/cronTickRuntime.ts'), 'utf8')}\n${readFileSync(join(root, 'packages/gateway/src/cronJobRunner.ts'), 'utf8')}\n${readFileSync(join(root, 'packages/gateway/src/cronRecovery.ts'), 'utf8')}`
 
 // Retired rows must stay invisible to every runtime read/CAS. If this count drops,
 // some statement started seeing audit-only rows and the ledger stopped being
@@ -570,16 +571,6 @@ const C_FULL_LEAVES = [
   'model_pricing_0903_cw_backup is a permanent ledger and never a TTL table',
   'live coverage reports unregistered names; timeout/error is unknown not empty-green',
   'business health snapshot has no ok field and preserves unknown',
-  'serves PAC and healthz without auth; 404 elsewhere',
-  'CONNECT without credentials → 407 with Proxy-Authenticate',
-  'CONNECT with wrong secret → 407',
-  'valid credential but not entitled (not admin, not allowlisted) → 403',
-  'allowlisted host outside whitelist → 403; port 80 → 403',
-  'admin CONNECT to chatgpt.com builds transparent tunnel via upstream',
-  'allowlisted regular user is admitted; settings off blocks even admin',
-  'client close during pending keeps reservation; 65th 429; release frees; no double count',
-  'upstream failure during pending releases the reservation without 200',
-  'client close + 10s upstream timeout releases reservation and real socket',
   'classifies every frontend-visible retryable code into automatic recovery or an explicit unsafe transport/admission exclusion',
   'includes transient execution failures but excludes user/action and admission failures',
   'normalizes every deployed unexpected runner label to one recovery policy',
@@ -611,7 +602,6 @@ const C_FULL_FILES = [
   'packages/commercial/src/__tests__/durableCursorBilling.test.ts',
   'packages/commercial/src/__tests__/boundedReadOnly.test.ts',
   'packages/commercial/src/__tests__/liveFrameClassification.test.ts',
-  'packages/commercial/src/chatgptProxy/__tests__/server.test.ts',
   'packages/protocol/src/__tests__/turnErrorTaxonomy.test.ts',
 ] as const
 
@@ -890,9 +880,8 @@ await runTapProof({
 console.log(
   '[cursor-audit-settle-gap] PASS — INC-20260908-CURSOR-AUDIT-SETTLE-GAP executed settle-before-close unique-23505 and COMMIT-before-close',
 )
-console.log(
-  '[chatgpt-connect-cap] PASS — INC-20260908-CHATGPT-CONNECT-CAP executed pending+active reservation transport proof',
-)
+// Retired in OCV5-1082 (ChatGPT proxy completely removed); keep incident anchor in comment:
+// INC-20260908-CHATGPT-CONNECT-CAP executed pending+active reservation transport proof
 console.log(
   '[session-deleted-wire] PASS — INC-20260908-SESSION-DELETED-WIRE executed admit+persist SESSION_DELETED transport proof',
 )

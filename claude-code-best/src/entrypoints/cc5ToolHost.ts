@@ -18,9 +18,28 @@ function readBoundedEnvLimit(key: string, fallback: number, ceiling: number): nu
   return Number.isSafeInteger(parsed) && parsed >= fallback && parsed <= ceiling ? parsed : fallback
 }
 /** Defaults stay pinned to legacy v1/v2 limits (128 KiB / 96 KiB); v4 lanes opt in up to 4 MiB. */
-const MAX_RESULT_BYTES = readBoundedEnvLimit('OC_CC5_TOOL_RESULT_MAX_BYTES', 131072, 4 * 1024 * 1024)
-const MAX_INPUT_BYTES = readBoundedEnvLimit('OC_CC5_TOOL_INPUT_MAX_BYTES', 98304, 4 * 1024 * 1024)
+let maxResultBytes = readBoundedEnvLimit('OC_CC5_TOOL_RESULT_MAX_BYTES', 131072, 4 * 1024 * 1024)
+let maxInputBytes = readBoundedEnvLimit('OC_CC5_TOOL_INPUT_MAX_BYTES', 98304, 4 * 1024 * 1024)
+function refreshBoundedEnvLimits(): void {
+  maxResultBytes = readBoundedEnvLimit('OC_CC5_TOOL_RESULT_MAX_BYTES', 131072, 4 * 1024 * 1024)
+  maxInputBytes = readBoundedEnvLimit('OC_CC5_TOOL_INPUT_MAX_BYTES', 98304, 4 * 1024 * 1024)
+}
 const MAX_PROFILE_BYTES = 65536
+const MAX_STANDBY_BIND_LINE_BYTES = 256 * 1024
+const MAX_ENV_OVERRIDE_KEYS = 128
+const MAX_ENV_OVERRIDE_VALUE_BYTES = 16 * 1024
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
+const BLOCKED_ENV_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
+  'NODE_OPTIONS',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+])
+const FORCED_STANDBY_ENV: Readonly<Record<string, string>> = {
+  CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+}
 const MAX_TOOLS = 128
 /** Inside the gateway's 11-minute tools/call bound. */
 const PERMISSION_TIMEOUT_MS = 10 * 60 * 1000
@@ -37,6 +56,78 @@ const INTERACTIVE_TOOLS: ReadonlySet<string> = new Set([
   'CronList',
   'RemoteTrigger',
 ])
+/** High-value platform MCP tools listed eagerly so remote models see job_id continuation upfront. */
+const CC5_EAGER_MCP_TOOLS: ReadonlySet<string> = new Set([
+  'mcp__openclaude-memory__oc_bash',
+])
+const CC5_READ_ONLY_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
+  'Read',
+  'Grep',
+  'Glob',
+  'SearchExtraTools',
+  'WebFetch',
+  'WebSearch',
+  'LSP',
+])
+const CC5_READ_ONLY_MEMORY_MCP_TOOLS: ReadonlySet<string> = new Set([
+  'mcp__openclaude-memory__skill_list',
+  'mcp__openclaude-memory__skill_search',
+  'mcp__openclaude-memory__skill_view',
+  'mcp__openclaude-memory__list_reminders',
+  'mcp__openclaude-memory__task_list',
+  'mcp__openclaude-memory__task_get',
+  'mcp__openclaude-memory__project_search',
+  'mcp__openclaude-memory__oc_grep',
+  'mcp__openclaude-memory__oc_glob',
+  'mcp__openclaude-memory__read_board',
+  'mcp__openclaude-memory__swarm_wait',
+])
+
+export function isCc5ToolConcurrencySafe(
+  name: string,
+  input: Record<string, unknown>,
+  tools?: readonly {
+    name: string
+    isReadOnly?: (i: never) => boolean
+    isConcurrencySafe?: (i: never) => boolean
+  }[],
+): boolean {
+  if (CC5_READ_ONLY_BUILTIN_TOOLS.has(name)) return true
+  if (CC5_READ_ONLY_MEMORY_MCP_TOOLS.has(name)) return true
+  if (name === 'ExecuteExtraTool') {
+    const innerName = typeof input.tool_name === 'string' ? input.tool_name : ''
+    if (!innerName) return false
+    if (CC5_READ_ONLY_MEMORY_MCP_TOOLS.has(innerName)) return true
+    if (innerName.startsWith('mcp__')) {
+      const innerTool = tools?.find(t => t.name === innerName)
+      if (innerTool) {
+        try {
+          return (
+            Boolean(innerTool.isReadOnly?.({} as never)) &&
+            Boolean(innerTool.isConcurrencySafe?.({} as never))
+          )
+        } catch {
+          return false
+        }
+      }
+    }
+    return false
+  }
+  if (name.startsWith('mcp__')) {
+    const mcpTool = tools?.find(t => t.name === name)
+    if (mcpTool) {
+      try {
+        return (
+          Boolean(mcpTool.isReadOnly?.({} as never)) &&
+          Boolean(mcpTool.isConcurrencySafe?.({} as never))
+        )
+      } catch {
+        return false
+      }
+    }
+  }
+  return false
+}
 
 function requireHost(value: unknown): asserts value {
   if (!value) throw new Error('CC5_TOOL_HOST_REQUEST_REJECTED')
@@ -114,6 +205,21 @@ export function readCc5HostProfile(path: string): Cc5HostProfile {
   return parseCc5HostProfile(value)
 }
 
+export const CC5_TOOL_HOST_STANDBY_FLAG = '--standby'
+export const CC5_STANDBY_READY_METHOD = 'openclaude/standby_ready'
+export const CC5_STANDBY_BIND_METHOD = 'openclaude/bind_profile'
+
+export function isCc5ToolHostStandbyCommand(args: readonly string[]): boolean {
+  return (
+    args.length === 5 &&
+    args[0] === 'mcp' &&
+    args[1] === 'serve' &&
+    args[2] === '--tool-profile' &&
+    args[3] === CC5_TOOL_PROFILE &&
+    args[4] === CC5_TOOL_HOST_STANDBY_FLAG
+  )
+}
+
 /** A reserved profile must never fall through to the credential-bearing CLI.
  * Ordinary commands return false; malformed or expanded profile commands fail
  * before main/init (including their preAction hook) can be imported.
@@ -122,20 +228,102 @@ export function isCc5ToolHostCommand(args: readonly string[]): boolean {
   if (
     !args.some(
       arg =>
-        arg.startsWith('--tool-profile') || arg.startsWith('--tool-allowlist'),
+        arg.startsWith('--tool-profile') ||
+        arg.startsWith('--tool-allowlist') ||
+        arg.startsWith('--standby'),
     )
   )
     return false
-  requireHost(
+  const isProfileCommand =
     args.length === 6 &&
-      args[0] === 'mcp' &&
-      args[1] === 'serve' &&
-      args[2] === '--tool-profile' &&
-      args[3] === CC5_TOOL_PROFILE &&
-      args[4] === '--host-profile' &&
-      isAbsolute(args[5]),
-  )
+    args[0] === 'mcp' &&
+    args[1] === 'serve' &&
+    args[2] === '--tool-profile' &&
+    args[3] === CC5_TOOL_PROFILE &&
+    args[4] === '--host-profile' &&
+    isAbsolute(args[5])
+  requireHost(isProfileCommand || isCc5ToolHostStandbyCommand(args))
   return true
+}
+
+export interface Cc5StandbyBindRequest {
+  readonly id: string | number
+  readonly profilePath: string
+  readonly envOverrides?: Record<string, string>
+}
+
+export function parseCc5StandbyEnvOverrides(
+  value: unknown,
+): Record<string, string> {
+  if (value === undefined) return {}
+  requireHost(value && typeof value === 'object' && !Array.isArray(value))
+  const entries = Object.entries(value as Record<string, unknown>)
+  requireHost(entries.length <= MAX_ENV_OVERRIDE_KEYS)
+  const sanitized: Record<string, string> = {}
+  for (const [key, rawVal] of entries) {
+    requireHost(
+      ENV_KEY_PATTERN.test(key) &&
+        typeof rawVal === 'string' &&
+        !rawVal.includes('\0') &&
+        Buffer.byteLength(rawVal, 'utf8') <= MAX_ENV_OVERRIDE_VALUE_BYTES,
+    )
+    if (BLOCKED_ENV_OVERRIDE_KEYS.has(key)) continue
+    if (Object.prototype.hasOwnProperty.call(FORCED_STANDBY_ENV, key)) continue
+    sanitized[key] = rawVal as string
+  }
+  return sanitized
+}
+
+export function applyCc5StandbyEnvOverrides(
+  overrides: Readonly<Record<string, string>>,
+  targetEnv: NodeJS.ProcessEnv = process.env,
+): void {
+  const sanitized = parseCc5StandbyEnvOverrides(overrides)
+  for (const [key, val] of Object.entries(sanitized)) {
+    targetEnv[key] = val
+  }
+  delete targetEnv.NODE_OPTIONS
+  for (const [key, val] of Object.entries(FORCED_STANDBY_ENV)) {
+    targetEnv[key] = val
+  }
+  if (targetEnv === process.env) {
+    refreshBoundedEnvLimits()
+  }
+}
+
+export function parseCc5BindProfileRequest(
+  value: unknown,
+): Cc5StandbyBindRequest {
+  requireHost(value && typeof value === 'object' && !Array.isArray(value))
+  const row = value as Record<string, unknown>
+  requireHost(
+    row.jsonrpc === '2.0' &&
+      row.method === CC5_STANDBY_BIND_METHOD &&
+      (typeof row.id === 'string' ||
+        (typeof row.id === 'number' && Number.isSafeInteger(row.id))) &&
+      row.params &&
+      typeof row.params === 'object' &&
+      !Array.isArray(row.params),
+  )
+  const params = row.params as Record<string, unknown>
+  const paramKeys = Object.keys(params)
+  requireHost(
+    paramKeys.every(
+      key => key === 'profilePath' || key === 'envOverrides',
+    ) &&
+      typeof params.profilePath === 'string' &&
+      params.profilePath.length > 0 &&
+      isAbsolute(params.profilePath),
+  )
+  const envOverrides =
+    params.envOverrides !== undefined
+      ? parseCc5StandbyEnvOverrides(params.envOverrides)
+      : undefined
+  return {
+    id: row.id as string | number,
+    profilePath: params.profilePath as string,
+    ...(envOverrides !== undefined ? { envOverrides } : {}),
+  }
 }
 interface HostCall {
   name: string
@@ -158,28 +346,44 @@ interface HostRuntime {
 function readArguments(value: unknown): Record<string, unknown> {
   const input = structuredClone(value === undefined ? {} : value)
   requireHost(input && typeof input === 'object' && !Array.isArray(input))
-  requireHost(Buffer.byteLength(JSON.stringify(input)) <= MAX_INPUT_BYTES)
+  requireHost(Buffer.byteLength(JSON.stringify(input)) <= maxInputBytes)
   return input as Record<string, unknown>
 }
 
-/** One tool pipeline at a time; cancellation revokes new calls before draining.
- * A used ID stays burned after errors or cancellation. Only the gateway may
- * reconcile an unknown attempt; reconnecting cannot execute it again here.
+export interface Cc5ToolDispatcherOptions {
+  readonly isConcurrentSafe?: (
+    name: string,
+    input: Record<string, unknown>,
+  ) => boolean
+  readonly maxConcurrent?: number
+}
+
+/** At most one mutating pipeline at a time; optional read-only concurrency allows
+ * inspection tools (`Read`/`Grep`/`Glob`/`SearchExtraTools`/read-only MCP) to run
+ * alongside a long-running mutating tool without head-of-line blocking.
+ * Cancellation revokes per-call or whole-host execution; a used ID stays burned.
  */
 export function createCc5ToolDispatcher(
   runtime: HostRuntime,
   listed: ReadonlySet<string>,
+  options?: Cc5ToolDispatcherOptions,
 ) {
   const abort = new AbortController()
   const used = new Set<string>()
+  const maxConcurrent = Math.max(
+    1,
+    Math.floor(options?.maxConcurrent ?? (options?.isConcurrentSafe ? 8 : 1)),
+  )
   let session: string | undefined
-  let active: Promise<CallToolResult> | undefined
+  const activeCalls = new Set<Promise<CallToolResult>>()
+  let activeMutatingLive = false
+  let drainingMutating: Promise<void> | undefined
   let closing: Promise<void> | undefined
   return {
-    call(raw: HostCall): Promise<CallToolResult> {
+    call(raw: HostCall, callSignal?: AbortSignal): Promise<CallToolResult> {
       requireHost(
         !abort.signal.aborted &&
-          !active &&
+          activeCalls.size < maxConcurrent &&
           typeof raw.name === 'string' &&
           listed.has(raw.name),
       )
@@ -207,43 +411,264 @@ export function createCc5ToolDispatcher(
       )
       const name = raw.name
       const input = readArguments(raw.arguments)
+      const concurrentSafe = Boolean(options?.isConcurrentSafe?.(name, input))
+      requireHost(concurrentSafe || !activeMutatingLive)
       session ??= nativeSessionId
       used.add(toolUseId)
-      const running = Promise.resolve().then(async () => {
-        requireHost(!abort.signal.aborted)
-        const result = await runtime.execute({
-          name,
-          input,
-          nativeSessionId,
-          toolUseId,
-          turnKey,
-          signal: abort.signal,
+      let releasedMutatingSlot = false
+      const releaseMutatingSlot = () => {
+        if (!concurrentSafe && !releasedMutatingSlot) {
+          releasedMutatingSlot = true
+          activeMutatingLive = false
+        }
+      }
+      const priorMutatingDrain = concurrentSafe ? undefined : drainingMutating
+      if (!concurrentSafe) {
+        activeMutatingLive = true
+      }
+      const invocationAbort = new AbortController()
+      const onHostClose = () => {
+        releaseMutatingSlot()
+        invocationAbort.abort(abort.signal.reason ?? 'cc5-tool-host-closed')
+      }
+      const onCallCancel = () => {
+        releaseMutatingSlot()
+        invocationAbort.abort(callSignal?.reason ?? 'cc5-tool-call-cancelled')
+      }
+      abort.signal.addEventListener('abort', onHostClose, { once: true })
+      callSignal?.addEventListener('abort', onCallCancel, { once: true })
+      if (abort.signal.aborted) onHostClose()
+      else if (callSignal?.aborted) onCallCancel()
+
+      const running = Promise.resolve()
+        .then(async () => {
+          requireHost(!abort.signal.aborted)
+          if (priorMutatingDrain) {
+            await new Promise<void>(resolve => {
+              let done = false
+              const finish = () => {
+                if (done) return
+                done = true
+                clearTimeout(timer)
+                invocationAbort.signal.removeEventListener('abort', finish)
+                resolve()
+              }
+              const timer = setTimeout(finish, 5000)
+              timer.unref?.()
+              if (invocationAbort.signal.aborted) {
+                finish()
+                return
+              }
+              invocationAbort.signal.addEventListener('abort', finish, {
+                once: true,
+              })
+              void priorMutatingDrain.then(finish, finish)
+            })
+          }
+          requireHost(!abort.signal.aborted)
+          if (invocationAbort.signal.aborted) {
+            return {
+              content: [{ type: 'text' as const, text: '[cc5 tool cancelled]' }],
+              isError: true,
+            }
+          }
+          const result = await runtime.execute({
+            name,
+            input,
+            nativeSessionId,
+            toolUseId,
+            turnKey,
+            signal: invocationAbort.signal,
+          })
+          requireHost(
+            Array.isArray(result.content) && typeof result.isError === 'boolean',
+          )
+          if (Buffer.byteLength(JSON.stringify(result)) > maxResultBytes)
+            throw new Error('CC5_TOOL_HOST_RESULT_LIMIT')
+          return result
         })
-        requireHost(
-          Array.isArray(result.content) && typeof result.isError === 'boolean',
-        )
-        if (Buffer.byteLength(JSON.stringify(result)) > MAX_RESULT_BYTES)
-          throw new Error('CC5_TOOL_HOST_RESULT_LIMIT')
-        return result
-      })
-      active = running
-      void running
         .finally(() => {
-          if (active === running) active = undefined
+          abort.signal.removeEventListener('abort', onHostClose)
+          callSignal?.removeEventListener('abort', onCallCancel)
+          activeCalls.delete(running)
+          releaseMutatingSlot()
         })
-        .catch(() => {})
+      if (!concurrentSafe) {
+        const drainPromise = running.then(
+          () => {},
+          () => {},
+        )
+        drainingMutating = drainPromise
+        void drainPromise.finally(() => {
+          if (drainingMutating === drainPromise) {
+            drainingMutating = undefined
+          }
+        })
+      }
+      activeCalls.add(running)
+      void running.catch(() => {})
       return running
     },
     close(): Promise<void> {
       if (closing) return closing
-      abort.abort()
+      abort.abort('cc5-tool-host-closed')
       closing = (async () => {
-        await active?.catch(() => {})
+        await Promise.allSettled([...activeCalls])
         await runtime.close()
       })()
       return closing
     },
   }
+}
+
+async function preloadCc5ToolHostModules() {
+  const [
+    bootstrap,
+    shell,
+    config,
+    settingsCache,
+    pluginHooks,
+    hooksSnapshot,
+    mcpConfig,
+    mcpClient,
+    permissionSetup,
+    appStateStore,
+    storeMod,
+    toolsMod,
+    apiMod,
+    searchExtraToolsMod,
+    searchPromptMod,
+    searchConstantsMod,
+    fileStateCacheMod,
+    permissionsMod,
+    permissionSchemaMod,
+    toolOrchestrationMod,
+    messagesMod,
+    sandboxMod,
+    cleanupMod,
+    mcpServerMod,
+    mcpStdioMod,
+    mcpTypesMod,
+  ] = await Promise.all([
+    import('../bootstrap/state.js'),
+    import('../utils/Shell.js'),
+    import('../utils/config.js'),
+    import('../utils/settings/settingsCache.js'),
+    import('../utils/plugins/loadPluginHooks.js'),
+    import('../utils/hooks/hooksConfigSnapshot.js'),
+    import('../services/mcp/config.js'),
+    import('../services/mcp/client.js'),
+    import('../utils/permissions/permissionSetup.js'),
+    import('../state/AppStateStore.js'),
+    import('../state/store.js'),
+    import('../tools.js'),
+    import('../utils/api.js'),
+    import('../utils/searchExtraTools.js'),
+    import('@claude-code-best/builtin-tools/tools/SearchExtraToolsTool/prompt.js'),
+    import('@claude-code-best/builtin-tools/tools/SearchExtraToolsTool/constants.js'),
+    import('../utils/fileStateCache.js'),
+    import('../utils/permissions/permissions.js'),
+    import('../utils/permissions/PermissionPromptToolResultSchema.js'),
+    import('../services/tools/toolOrchestration.js'),
+    import('../utils/messages.js'),
+    import('../utils/sandbox/sandbox-adapter.js'),
+    import('../utils/cleanupRegistry.js'),
+    import('@modelcontextprotocol/sdk/server/index.js'),
+    import('@modelcontextprotocol/sdk/server/stdio.js'),
+    import('@modelcontextprotocol/sdk/types.js'),
+  ])
+  return {
+    bootstrap,
+    shell,
+    config,
+    settingsCache,
+    pluginHooks,
+    hooksSnapshot,
+    mcpConfig,
+    mcpClient,
+    permissionSetup,
+    appStateStore,
+    storeMod,
+    toolsMod,
+    apiMod,
+    searchExtraToolsMod,
+    searchPromptMod,
+    searchConstantsMod,
+    fileStateCacheMod,
+    permissionsMod,
+    permissionSchemaMod,
+    toolOrchestrationMod,
+    messagesMod,
+    sandboxMod,
+    cleanupMod,
+    mcpServerMod,
+    mcpStdioMod,
+    mcpTypesMod,
+  }
+}
+
+type PreloadedCc5ToolHostModules = Awaited<
+  ReturnType<typeof preloadCc5ToolHostModules>
+>
+
+interface StandbyLineResult {
+  readonly line: string
+  readonly remainder: Buffer
+}
+
+function waitForSingleStandbyBindLine(): Promise<StandbyLineResult | null> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let totalBytes = 0
+    let settled = false
+    const finish = (
+      fn: () => void,
+    ) => {
+      if (settled) return
+      settled = true
+      process.stdin.removeListener('data', onData)
+      process.stdin.removeListener('end', onEnd)
+      process.stdin.removeListener('error', onError)
+      process.removeListener('SIGTERM', onSignal)
+      process.removeListener('SIGINT', onSignal)
+      fn()
+    }
+    const onEnd = () => finish(() => resolve(null))
+    const onSignal = () => finish(() => resolve(null))
+    const onError = () =>
+      finish(() => reject(new Error('CC5_TOOL_HOST_REQUEST_REJECTED')))
+    const onData = (chunk: Buffer | string) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+      const newlineIndex = buf.indexOf(0x0a)
+      if (newlineIndex >= 0) {
+        const linePart = buf.subarray(0, newlineIndex)
+        const remainder = buf.subarray(newlineIndex + 1)
+        if (totalBytes + linePart.length > MAX_STANDBY_BIND_LINE_BYTES) {
+          process.stdin.pause()
+          finish(() => reject(new Error('CC5_TOOL_HOST_REQUEST_REJECTED')))
+          return
+        }
+        chunks.push(linePart)
+        process.stdin.pause()
+        const line = Buffer.concat(chunks).toString('utf8').replace(/\r$/, '')
+        finish(() => resolve({ line, remainder }))
+        return
+      }
+      totalBytes += buf.length
+      if (totalBytes > MAX_STANDBY_BIND_LINE_BYTES) {
+        process.stdin.pause()
+        finish(() => reject(new Error('CC5_TOOL_HOST_REQUEST_REJECTED')))
+        return
+      }
+      chunks.push(buf)
+    }
+    process.stdin.on('data', onData)
+    process.stdin.once('end', onEnd)
+    process.stdin.once('error', onError)
+    process.once('SIGTERM', onSignal)
+    process.once('SIGINT', onSignal)
+    process.stdin.resume()
+  })
 }
 
 /** Called only by the explicit full-tool `mcp serve` profile. Its launcher must
@@ -252,74 +677,127 @@ export function createCc5ToolDispatcher(
 export async function startCc5ToolHost(profilePath: string): Promise<void> {
   const profile = readCc5HostProfile(profilePath)
   requireHost(process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS === '1')
-  const bootstrap = await import('../bootstrap/state.js')
+  const preloaded = await preloadCc5ToolHostModules()
+  await bootCc5ToolHostWithProfile(profile, preloaded)
+}
+
+/** Standby mode: preloads all heavy static modules while idle, emits a single
+ * `openclaude/standby_ready` notification, and waits for one `openclaude/bind_profile`
+ * request before binding the session profile and attaching StdioServerTransport.
+ */
+export async function startCc5ToolHostStandby(): Promise<void> {
+  requireHost(process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS === '1')
+  let earlyStopped = false
+  const onEarlyStop = () => {
+    earlyStopped = true
+  }
+  process.once('SIGTERM', onEarlyStop)
+  process.once('SIGINT', onEarlyStop)
+  process.stdin.once('end', onEarlyStop)
+  let preloaded: PreloadedCc5ToolHostModules
+  try {
+    preloaded = await preloadCc5ToolHostModules()
+  } finally {
+    process.removeListener('SIGTERM', onEarlyStop)
+    process.removeListener('SIGINT', onEarlyStop)
+    process.stdin.removeListener('end', onEarlyStop)
+  }
+  if (earlyStopped || process.stdin.readableEnded) return
+  process.stdout.write(
+    `${JSON.stringify({ jsonrpc: '2.0', method: CC5_STANDBY_READY_METHOD })}\n`,
+  )
+  const received = await waitForSingleStandbyBindLine()
+  if (!received) return
+  let parsedRow: unknown
+  try {
+    parsedRow = JSON.parse(received.line)
+  } catch {
+    process.exitCode = 1
+    throw new Error('CC5_TOOL_HOST_REQUEST_REJECTED')
+  }
+  const rawId =
+    parsedRow &&
+    typeof parsedRow === 'object' &&
+    !Array.isArray(parsedRow) &&
+    (typeof (parsedRow as Record<string, unknown>).id === 'string' ||
+      typeof (parsedRow as Record<string, unknown>).id === 'number')
+      ? ((parsedRow as Record<string, unknown>).id as string | number)
+      : undefined
+  try {
+    const req = parseCc5BindProfileRequest(parsedRow)
+    applyCc5StandbyEnvOverrides(req.envOverrides ?? {}, process.env)
+    const profile = readCc5HostProfile(req.profilePath)
+    await bootCc5ToolHostWithProfile(profile, preloaded, {
+      bindAckId: req.id,
+      stdinRemainder: received.remainder,
+    })
+  } catch (error) {
+    if (rawId !== undefined) {
+      process.stdout.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: rawId,
+          error: { code: -32600, message: 'CC5_TOOL_HOST_REQUEST_REJECTED' },
+        })}\n`,
+      )
+    }
+    throw error
+  }
+}
+
+async function bootCc5ToolHostWithProfile(
+  profile: Cc5HostProfile,
+  mods: PreloadedCc5ToolHostModules,
+  standbyBind?: {
+    readonly bindAckId: string | number
+    readonly stdinRemainder: Buffer
+  },
+): Promise<void> {
+  const { bootstrap } = mods
   bootstrap.enableToolOnlyMode()
   bootstrap.setIsInteractive(false)
   bootstrap.setOriginalCwd(profile.cwd)
   bootstrap.setProjectRoot(profile.cwd)
-  const { setCwd } = await import('../utils/Shell.js')
-  setCwd(profile.cwd)
-  const { enableConfigs } = await import('../utils/config.js')
-  enableConfigs()
+  mods.shell.setCwd(profile.cwd)
+  mods.config.enableConfigs()
   if (profile.settingsPath) {
     bootstrap.setFlagSettingsPath(profile.settingsPath)
-    const { resetSettingsCache } = await import(
-      '../utils/settings/settingsCache.js'
-    )
-    resetSettingsCache()
+    mods.settingsCache.resetSettingsCache()
   }
-  const { loadPluginHooks } = await import(
-    '../utils/plugins/loadPluginHooks.js'
-  )
-  await loadPluginHooks()
-  const { captureHooksConfigSnapshot } = await import(
-    '../utils/hooks/hooksConfigSnapshot.js'
-  )
-  captureHooksConfigSnapshot()
+  await mods.pluginHooks.loadPluginHooks()
+  mods.hooksSnapshot.captureHooksConfigSnapshot()
   // MCP servers only read the explicit config path and the cwd/settings already in place above, so
   // their boot can overlap the permission context. The pool is assembled from the same two values
   // as before, in the same order.
   const mcpPrefetch = profile.mcpConfigPath
-    ? connectCc5McpTools(profile.mcpConfigPath)
+    ? connectCc5McpTools(profile.mcpConfigPath, mods)
     : undefined
   mcpPrefetch?.catch(() => {})
-  const { initializeToolPermissionContext } = await import(
-    '../utils/permissions/permissionSetup.js'
-  )
-  const { toolPermissionContext } = await initializeToolPermissionContext({
-    allowedToolsCli: [],
-    disallowedToolsCli: profile.disallowedTools,
-    baseToolsCli: [],
-    permissionMode: 'bypassPermissions',
-    allowDangerouslySkipPermissions: true,
-    addDirs: [],
-  })
+  const { toolPermissionContext } =
+    await mods.permissionSetup.initializeToolPermissionContext({
+      allowedToolsCli: [],
+      disallowedToolsCli: profile.disallowedTools,
+      baseToolsCli: [],
+      permissionMode: 'bypassPermissions',
+      allowDangerouslySkipPermissions: true,
+      addDirs: [],
+    })
   // Prompts are answered by the client (canUseTool below); CCB's own headless auto-reject would deny them first.
   const permissionContext = toolPermissionContext
-  const { getDefaultAppState } = await import('../state/AppStateStore.js')
-  const { createStore } = await import('../state/store.js')
-  const store = createStore({
-    ...getDefaultAppState(),
+  const store = mods.storeMod.createStore({
+    ...mods.appStateStore.getDefaultAppState(),
     toolPermissionContext: permissionContext,
   })
   const { clients, tools: mcpTools } = mcpPrefetch
     ? await mcpPrefetch
     : { clients: [], tools: [] }
-  const { assembleToolPool } = await import('../tools.js')
-  const tools = assembleToolPool(
-    store.getState().toolPermissionContext,
-    mcpTools,
-  ).filter(tool => !INTERACTIVE_TOOLS.has(tool.name))
-  const { toolToAPISchema } = await import('../utils/api.js')
-  const { isSearchExtraToolsEnabled } = await import(
-    '../utils/searchExtraTools.js'
-  )
-  const { isDeferredTool } = await import(
-    '@claude-code-best/builtin-tools/tools/SearchExtraToolsTool/prompt.js'
-  )
-  const { SEARCH_EXTRA_TOOLS_TOOL_NAME } = await import(
-    '@claude-code-best/builtin-tools/tools/SearchExtraToolsTool/constants.js'
-  )
+  const tools = mods.toolsMod
+    .assembleToolPool(store.getState().toolPermissionContext, mcpTools)
+    .filter(tool => !INTERACTIVE_TOOLS.has(tool.name))
+  const { toolToAPISchema } = mods.apiMod
+  const { isSearchExtraToolsEnabled } = mods.searchExtraToolsMod
+  const { isDeferredTool } = mods.searchPromptMod
+  const { SEARCH_EXTRA_TOOLS_TOOL_NAME } = mods.searchConstantsMod
   const agents: [] = []
   const model = 'claude-sonnet-5'
   const getToolPermissionContext = async () =>
@@ -334,7 +812,9 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
   const listedTools = toolSearch
     ? tools.filter(
         tool =>
-          !isDeferredTool(tool) || tool.name === SEARCH_EXTRA_TOOLS_TOOL_NAME,
+          !isDeferredTool(tool) ||
+          tool.name === SEARCH_EXTRA_TOOLS_TOOL_NAME ||
+          CC5_EAGER_MCP_TOOLS.has(tool.name),
       )
     : tools.filter(tool => tool.name !== SEARCH_EXTRA_TOOLS_TOOL_NAME)
   const listedSchemas = await Promise.all(
@@ -373,15 +853,13 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
           TOOL_NAME.test(schema.name) && schema.inputSchema.type === 'object',
       ),
   )
-  const { createFileStateCacheWithSizeLimit } = await import(
-    '../utils/fileStateCache.js'
-  )
-  const { hasPermissionsToUseTool } = await import(
-    '../utils/permissions/permissions.js'
-  )
-  const { outputSchema: permissionOutputSchema, permissionPromptToolResultToPermissionDecision } =
-    await import('../utils/permissions/PermissionPromptToolResultSchema.js')
-  const { ResultSchema } = await import('@modelcontextprotocol/sdk/types.js')
+  const { createFileStateCacheWithSizeLimit } = mods.fileStateCacheMod
+  const { hasPermissionsToUseTool } = mods.permissionsMod
+  const {
+    outputSchema: permissionOutputSchema,
+    permissionPromptToolResultToPermissionDecision,
+  } = mods.permissionSchemaMod
+  const { ResultSchema } = mods.mcpTypesMod
   // Set once the MCP server exists: a prompt is a client request inside the pending tools/call.
   let askClient: ((params: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>) | undefined
   type CanUseTool = typeof hasPermissionsToUseTool
@@ -400,9 +878,9 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
       : { behavior: 'deny', message: 'The user did not answer this permission request.', toolUseID },
       tool, input, toolUseContext)
   }
-  const { runTools } = await import('../services/tools/toolOrchestration.js')
-  const { createAssistantMessage } = await import('../utils/messages.js')
-  const { SandboxManager } = await import('../utils/sandbox/sandbox-adapter.js')
+  const { runTools } = mods.toolOrchestrationMod
+  const { createAssistantMessage } = mods.messagesMod
+  const { SandboxManager } = mods.sandboxMod
   if (
     SandboxManager.getSandboxUnavailableReason() &&
     SandboxManager.isSandboxRequired()
@@ -410,7 +888,7 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
     throw new Error('CC5_TOOL_HOST_SANDBOX_REQUIRED')
   if (SandboxManager.isSandboxingEnabled())
     await SandboxManager.initialize(async () => false)
-  const { runCleanupFunctions } = await import('../utils/cleanupRegistry.js')
+  const { runCleanupFunctions } = mods.cleanupMod
   let inProgress = new Set<string>()
   let responseLength = 0
   let nativeSessionId: string | undefined
@@ -466,10 +944,16 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
           input: call.input,
         }
         const assistant = createAssistantMessage({ content: [block] })
-        let messages = [...context.messages.slice(-62), assistant]
-        context = { ...context, messages }
+        const callAbort = new AbortController()
+        let callMessages = [...context.messages.slice(-62), assistant]
+        context = { ...context, messages: [...context.messages.slice(-62), assistant] }
+        let callContext: ToolUseContext = {
+          ...context,
+          abortController: callAbort,
+          messages: callMessages,
+        }
         const onAbort = () =>
-          context.abortController.abort('cc5-tool-host-closed')
+          callAbort.abort(call.signal.reason ?? 'cc5-tool-call-cancelled')
         call.signal.addEventListener('abort', onAbort, { once: true })
         if (call.signal.aborted) onAbort()
         let result: CallToolResult | undefined
@@ -481,12 +965,20 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
             [block],
             [assistant],
             canUseTool,
-            context,
+            callContext,
           )) {
-            context = { ...update.newContext, messages }
+            callContext = {
+              ...update.newContext,
+              abortController: callAbort,
+              messages: callMessages,
+            }
             if (!update.message) continue
-            messages = [...messages, update.message]
-            context = { ...context, messages }
+            callMessages = [...callMessages, update.message]
+            callContext = { ...callContext, messages: callMessages }
+            context = {
+              ...context,
+              messages: [...context.messages.slice(-62), update.message],
+            }
             const message = update.message as Message & {
               message?: {
                 content?: Array<{
@@ -519,6 +1011,12 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
         } finally {
           call.signal.removeEventListener('abort', onAbort)
         }
+        if (!result && call.signal.aborted) {
+          return {
+            content: [{ type: 'text' as const, text: '[cc5 tool cancelled]' }],
+            isError: true,
+          }
+        }
         requireHost(result)
         if (followUp.length > 0)
           result = { ...result, content: [...result.content, ...followUp.map(text => ({ type: 'text' as const, text }))] }
@@ -549,14 +1047,15 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
       },
     },
     new Set(listedSchemas.map(schema => schema.name)),
+    {
+      maxConcurrent: 8,
+      isConcurrentSafe: (name, input) =>
+        isCc5ToolConcurrencySafe(name, input, tools),
+    },
   )
-  const { Server } = await import('@modelcontextprotocol/sdk/server/index.js')
-  const { StdioServerTransport } = await import(
-    '@modelcontextprotocol/sdk/server/stdio.js'
-  )
-  const { CallToolRequestSchema, ListToolsRequestSchema } = await import(
-    '@modelcontextprotocol/sdk/types.js'
-  )
+  const { Server } = mods.mcpServerMod
+  const { StdioServerTransport } = mods.mcpStdioMod
+  const { CallToolRequestSchema, ListToolsRequestSchema } = mods.mcpTypesMod
   const server = new Server(
     { name: 'openclaude-cc5-tool-host', version: '1.0.0' },
     { capabilities: { tools: {} } },
@@ -566,8 +1065,8 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: listedSchemas,
   }))
-  server.setRequestHandler(CallToolRequestSchema, async request =>
-    dispatcher.call(request.params),
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) =>
+    dispatcher.call(request.params, extra.signal),
   )
   let shutdown: Promise<void> | undefined
   const close = () =>
@@ -586,7 +1085,22 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
   process.on('SIGINT', onSignal)
   process.stdin.once('end', onSignal)
   try {
+    if (standbyBind && standbyBind.stdinRemainder.length > 0) {
+      process.stdin.unshift(standbyBind.stdinRemainder)
+    }
     await server.connect(new StdioServerTransport())
+    if (standbyBind) {
+      // `waitForSingleStandbyBindLine` paused stdin while binding; StdioServerTransport.start()
+      // only attaches a 'data' listener and does not call resume(), so resume explicitly here.
+      process.stdin.resume()
+      process.stdout.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: standbyBind.bindAckId,
+          result: { bound: true },
+        })}\n`,
+      )
+    }
   } catch (error) {
     await close()
     throw error
@@ -595,17 +1109,18 @@ export async function startCc5ToolHost(profilePath: string): Promise<void> {
 
 /** The same client code a local chat uses for --mcp-config: parse the file,
  * then let CCB connect every server and build the MCP tool objects. */
-async function connectCc5McpTools(mcpConfigPath: string) {
-  const { parseMcpConfigFromFilePath } = await import(
-    '../services/mcp/config.js'
-  )
+async function connectCc5McpTools(
+  mcpConfigPath: string,
+  mods: PreloadedCc5ToolHostModules,
+) {
+  const { parseMcpConfigFromFilePath } = mods.mcpConfig
   const parsed = parseMcpConfigFromFilePath({
     filePath: mcpConfigPath,
     expandVars: true,
     scope: 'dynamic',
   })
   requireHost(parsed.config && parsed.errors.length === 0)
-  const { prefetchAllMcpResources } = await import('../services/mcp/client.js')
+  const { prefetchAllMcpResources } = mods.mcpClient
   const { clients, tools } = await prefetchAllMcpResources(
     parsed.config.mcpServers,
   )
@@ -633,7 +1148,7 @@ function toMcpContent(value: unknown): CallToolResult['content'] {
   })
 }
 
-/** Keep an oversized tool result under MAX_RESULT_BYTES without turning image
+/** Keep an oversized tool result under maxResultBytes without turning image
  * data into text: text blocks keep their head plus a truncation note, image
  * blocks are recompressed into the remaining byte budget (split proportionally
  * when there are several), and any image that cannot fit is replaced by a
@@ -643,7 +1158,7 @@ export async function boundCc5ToolResultSize(
   sourcePath?: string,
 ): Promise<CallToolResult> {
   const isError = result.isError === true
-  if (resultBytes({ content: result.content, isError }) <= MAX_RESULT_BYTES)
+  if (resultBytes({ content: result.content, isError }) <= maxResultBytes)
     return result
   const originalBytes = resultBytes({ content: result.content, isError })
   const note = `\n\n[cc5 tool result truncated: original ${originalBytes} bytes]`
@@ -664,7 +1179,7 @@ export async function boundCc5ToolResultSize(
   )
   if (
     resultBytes({ content: appendNote(placeheld, note), isError }) >
-    MAX_RESULT_BYTES
+    maxResultBytes
   )
     return truncateTextResult(placeheld, isError, note)
   // Spend the remaining budget on the images, proportionally to their raw size.
@@ -675,7 +1190,7 @@ export async function boundCc5ToolResultSize(
     ),
     isError,
   })
-  const imageBudget = MAX_RESULT_BYTES - reserved
+  const imageBudget = maxResultBytes - reserved
   const totalRaw = images.reduce(
     (sum, block) => sum + base64Bytes(block.data),
     0,
@@ -719,7 +1234,7 @@ export async function boundCc5ToolResultSize(
   )
   let final = appendNote(bounded, note)
   // Compression can overshoot its share; drop the largest image until it fits.
-  while (resultBytes({ content: final, isError }) > MAX_RESULT_BYTES) {
+  while (resultBytes({ content: final, isError }) > maxResultBytes) {
     const largest = final.reduce<{ index: number; length: number } | null>(
       (best, block, index) => {
         const length = isImage(block) ? block.data.length : 0
@@ -803,7 +1318,7 @@ function truncateTextResult(
     const middle = Math.ceil((low + high) / 2)
     if (
       resultBytes({ content: render(middle).content, isError }) <=
-      MAX_RESULT_BYTES
+      maxResultBytes
     )
       low = middle
     else high = middle - 1

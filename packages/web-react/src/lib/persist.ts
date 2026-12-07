@@ -1062,6 +1062,7 @@ export function mergeFullServerWins(
   const preserved = new Set<ChatMessage>([...preservedMid, ...tail]);
   const serverMergedById = new Map<string, ChatMessage>();
   for (const m of serverMerged) if (m?.id) serverMergedById.set(m.id, m);
+  const durableBounds = buildDurableSlotBounds([...serverMerged, ...safePreservedMid, ...safeTail]);
   const anchorOverrides = new Map<ChatMessage, number>();
   let localCarry = 0;
   for (let localIndex = 0; localIndex < i; localIndex++) {
@@ -1075,7 +1076,11 @@ export function mergeFullServerWins(
         : null;
     if (ownOrPeer !== null) localCarry = ownOrPeer;
     if (preservedMidSet.has(original) && !validHistoryOrder(safe._orderSeq) && localCarry > 0) {
-      anchorOverrides.set(safe, localCarry);
+      const resolvedCarry =
+        safe.role === "user" && validPositiveTs(safe.ts)
+          ? healPoisonedUserAnchor(localCarry, safe.ts, durableBounds)
+          : localCarry;
+      anchorOverrides.set(safe, resolvedCarry);
     }
   }
   const emittedServerIds = new Set<string>();
@@ -1789,12 +1794,85 @@ function mergeLocalClientFields(
   return (out as ChatMessage | null) ?? serverMsg;
 }
 
+function validPositiveTs(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+interface DurableSlotBound {
+  seq: number;
+  prefixMaxTs: number;
+}
+
+function buildDurableSlotBounds(messages: readonly ChatMessage[]): {
+  slots: DurableSlotBound[];
+  prefixMaxTsBySeq: Map<number, number>;
+} {
+  const maxTsBySeq = new Map<number, number>();
+  for (const m of messages) {
+    if (!m || !validHistoryOrder(m._orderSeq)) continue;
+    const seq = m._orderSeq;
+    const ts = validPositiveTs(m.ts) ? m.ts : 0;
+    const prev = maxTsBySeq.get(seq);
+    if (prev === undefined || ts > prev) maxTsBySeq.set(seq, ts);
+  }
+  if (maxTsBySeq.size === 0) {
+    return { slots: [], prefixMaxTsBySeq: new Map() };
+  }
+  const orderedSeqs = [...maxTsBySeq.keys()].sort((a, b) => a - b);
+  const slots: DurableSlotBound[] = [];
+  const prefixMaxTsBySeq = new Map<number, number>();
+  let runningMaxTs = 0;
+  for (const seq of orderedSeqs) {
+    const slotTs = maxTsBySeq.get(seq) ?? 0;
+    if (slotTs > runningMaxTs) runningMaxTs = slotTs;
+    slots.push({ seq, prefixMaxTs: runningMaxTs });
+    prefixMaxTsBySeq.set(seq, runningMaxTs);
+  }
+  return { slots, prefixMaxTsBySeq };
+}
+
+/**
+ * 自愈被旧版本倒挂/焊死在更晚耐久行之后的无序本地 user 锚点（OCV5-969）：
+ * 若无序 user 行的 `ts` 严格早于其 carry-forward 锚点对应的耐久前缀最大时间戳，
+ * 则回退到满足 `prefixMaxTs <= user.ts` 的最大耐久 `_orderSeq`（无则回退到 `0`）。
+ * 因 `prefixMaxTs` 随 `_orderSeq` 单调不减，回退后二次排序必然到达不动点（幂等）。
+ */
+function healPoisonedUserAnchor(
+  candidateAnchor: number,
+  userTs: number,
+  bounds: { slots: DurableSlotBound[]; prefixMaxTsBySeq: Map<number, number> },
+): number {
+  if (candidateAnchor <= 0 || bounds.slots.length === 0) return candidateAnchor;
+  let anchorMaxTs = bounds.prefixMaxTsBySeq.get(candidateAnchor);
+  if (anchorMaxTs === undefined) {
+    for (const slot of bounds.slots) {
+      if (slot.seq > candidateAnchor) break;
+      anchorMaxTs = slot.prefixMaxTs;
+    }
+  }
+  if (anchorMaxTs === undefined || anchorMaxTs <= 0 || userTs >= anchorMaxTs) {
+    return candidateAnchor;
+  }
+  let healed = 0;
+  for (const slot of bounds.slots) {
+    if (slot.seq >= candidateAnchor) break;
+    if (slot.prefixMaxTs <= userTs) {
+      healed = slot.seq;
+    } else {
+      break;
+    }
+  }
+  return healed;
+}
+
 /**
  * 历史全序稳定排序。展示主轴 = 冻结的 `_orderSeq`(首次持久化即定、任何 patch 不改);缺自身
  * `_orderSeq` 的本地乐观行**锚定到插入序里最近一条带 `_orderSeq` 的耐久行**(anchorOrderSeq
  * carry-forward),锚内再按 `(ts, 插入序 idx)` 定序 —— 这样耐久行位置绝对冻结,乐观窗只在锚点内
  * 浮动,server echo 后自然收敛。同一 tape 的展开行共享一个 `_orderSeq`，其内部再按持久的
  * `_turnTapeOrdinal` 排序，不能让各 record 的 wall clock 回拨把终答移到 thinking/tool 前。
+ * 若无 `_orderSeq` 的本地 user 行因历史污染落在更晚耐久行之后（`ts < anchorPrefixMaxTs`），
+ * `healPoisonedUserAnchor` 将其锚点回退到对应更早耐久槽（含 `0`），使权威同步具备自愈能力。
  * 比较器是**单一字典序元组**
  * `(anchorOrderSeq, durableRank, intraRank, tapeOrdinal, ts, idx)`，末键全局唯一，保持全序。
  * `anchorOverrides` 只修复 full merge 重排出来的 preservedMid；override 不写回消息也不更新 carry。
@@ -1804,14 +1882,35 @@ export function stableSortByTs(
   anchorOverrides?: ReadonlyMap<ChatMessage, number>,
 ): ChatMessage[] {
   if (messages.length <= 1) return messages;
+  const durableBounds = buildDurableSlotBounds(messages);
+  const healedUserAnchors = new Map<string, number>();
   let anchorOrderSeq = 0;
   const sorted = messages
     .map((m, idx) => {
       const ownOrderSeq = validHistoryOrder(m._orderSeq) ? m._orderSeq : null;
       if (ownOrderSeq !== null) anchorOrderSeq = ownOrderSeq;
-      const override = validHistoryOrder(anchorOverrides?.get(m))
-        ? anchorOverrides!.get(m)!
-        : null;
+      const rawOverride = anchorOverrides?.get(m);
+      const override =
+        typeof rawOverride === "number" && Number.isSafeInteger(rawOverride) && rawOverride >= 0
+          ? rawOverride
+          : null;
+      let resolvedAnchor = ownOrderSeq ?? override ?? anchorOrderSeq;
+      if (ownOrderSeq === null) {
+        if (m.role === "user" && validPositiveTs(m.ts) && resolvedAnchor > 0) {
+          const healed = healPoisonedUserAnchor(resolvedAnchor, m.ts, durableBounds);
+          if (healed !== resolvedAnchor) {
+            resolvedAnchor = healed;
+            if (typeof m.id === "string" && m.id.length > 0) {
+              healedUserAnchors.set(m.id, healed);
+            }
+          }
+        } else if (m.role !== "user" && override === null && healedUserAnchors.size > 0) {
+          const owner = turnOwnerId(m);
+          if (owner && healedUserAnchors.has(owner)) {
+            resolvedAnchor = healedUserAnchors.get(owner)!;
+          }
+        }
+      }
       const tapeOrdinal =
         typeof m._turnTapeId === "string" && m._turnTapeId.length > 0 &&
         typeof m._turnTapeOrdinal === "number" &&
@@ -1827,7 +1926,7 @@ export function stableSortByTs(
         m,
         idx,
         // override 刻意不写回 carry：tail 仍锚到合并载荷最后一条耐久行。
-        anchorOrderSeq: ownOrderSeq ?? override ?? anchorOrderSeq,
+        anchorOrderSeq: resolvedAnchor,
         // 同一 _orderSeq 槽内**耐久行恒先于**锚定其上的本地乐观行:锚点语义是「该乐观行按
         // 插入序紧跟这条耐久行之后」,故即便时钟偏移让乐观行 ts 更小,也绝不得排到锚点耐久行
         // 之前。这条 tiebreak 还消除 anchor carry-forward 的**非幂等**——否则乐观行被更小的

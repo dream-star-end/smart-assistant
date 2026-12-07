@@ -253,6 +253,7 @@ async function issueSignedTurn(
   uid: string,
   binding: RemotePoolBinding,
   requestId: string,
+  opts?: { billingAttribution?: ModelAuthorityPayload['billingAttribution'] },
 ) {
   const dispatchId = randomUUID()
   const authorityTurnId = randomUUID().replaceAll('-', '')
@@ -300,6 +301,7 @@ async function issueSignedTurn(
     executionRevision: catalog.executionRevision,
     securityEpoch: 7,
     billingRequestId: requestId,
+    ...(opts?.billingAttribution ? { billingAttribution: opts.billingAttribution } : {}),
     issuedAt: now,
     expiresAt: now + 60_000,
   }
@@ -2141,4 +2143,94 @@ test('W2/C2 production entry: createMasterCc5Runtime + selectMasterCc5Backend ro
     await sockHandle.close()
     rmSync(tmpRuntimeDir, { recursive: true, force: true })
   }
+})
+
+test('OCV5-1019: remote-driver-v4:bind-turn promotes headless delegate dispatch from admitted to accepted while leaving webchat admitted untouched', async () => {
+  const redis = { eval: async () => 0 } as any
+  const port = createRemoteDriverTurnFinance(
+    {
+      pool,
+      preCheckRedis: redis,
+      catalog: { assertFresh: async () => catalog } as unknown as ModelCatalogCache,
+      keyring: keys,
+      loadUserModelAuthz: async (userId) => ({
+        uid: userId,
+        role: 'user',
+        grantedModelIds: new Set<string>(),
+        deniedModelIds: new Set<string>(),
+        userPlanTier: null,
+        orgPlanCode: null,
+      }),
+      log: createLogger({ out: () => {} }),
+    },
+    { reserve: async () => ({ maxCost: 100n }) as any, release: async () => true },
+  )
+
+  // 1) Headless delegate/swarm turn: admitted -> accepted atomically on bind-turn
+  const delLane = await placeRemoteDriverLane(
+    {
+      uid,
+      containerDbId: '7',
+      dockerId: 'a'.repeat(64),
+      sessionKey: `agent:main:swarm:dm:oc1019_${randomUUID().slice(0, 8)}`,
+      canonicalModel: CC_CANONICAL,
+      driverId: 'cc',
+    },
+    { pool },
+  )
+  const delReqId = `oc1019_del_${randomUUID().slice(0, 8)}`
+  const delSigned = await issueSignedTurn(uid, delLane.binding, delReqId, {
+    billingAttribution: { mode: 'delegate', delegateAgentId: 'author-reconciler' },
+  })
+  const delTurn = await port.admit({
+    binding: delLane.binding,
+    usagePolicy: CC_USAGE_POLICY,
+    authorityEnvelope: delSigned.authorityEnvelope,
+    leaseEnvelope: delSigned.leaseEnvelope,
+    sessionKey: delLane.binding.sessionKey,
+    turnKey: delSigned.turnKey,
+  })
+  const delRow = (
+    await pool.query<{ status: string; accepted_at: Date | null }>(
+      'SELECT status, accepted_at FROM turn_dispatches WHERE billing_request_id = $1',
+      [delSigned.requestId],
+    )
+  ).rows[0]
+  assert.equal(delRow?.status, 'accepted', 'headless delegate dispatch must promote to accepted')
+  assert.ok(delRow?.accepted_at instanceof Date, 'headless delegate dispatch must stamp accepted_at')
+  await delTurn.abandonUndispatched()
+  await recordRemoteDriverLaneState(delLane.binding.operationId, delLane.generation, 'released', pool)
+
+  // 2) Normal webchat turn (no delegate billingAttribution): remains admitted for turnDispatchReceipt
+  const webLane = await placeRemoteDriverLane(
+    {
+      uid,
+      containerDbId: '7',
+      dockerId: 'a'.repeat(64),
+      sessionKey: `agent:main:webchat:dm:oc1019_${randomUUID().slice(0, 8)}`,
+      canonicalModel: CC_CANONICAL,
+      driverId: 'cc',
+    },
+    { pool },
+  )
+  const webReqId = `oc1019_web_${randomUUID().slice(0, 8)}`
+  const webSigned = await issueSignedTurn(uid, webLane.binding, webReqId)
+  const webTurn = await port.admit({
+    binding: webLane.binding,
+    usagePolicy: CC_USAGE_POLICY,
+    authorityEnvelope: webSigned.authorityEnvelope,
+    leaseEnvelope: webSigned.leaseEnvelope,
+    sessionKey: webLane.binding.sessionKey,
+    turnKey: webSigned.turnKey,
+  })
+  const webRow = (
+    await pool.query<{ status: string; accepted_at: Date | null }>(
+      'SELECT status, accepted_at FROM turn_dispatches WHERE billing_request_id = $1',
+      [webSigned.requestId],
+    )
+  ).rows[0]
+  assert.equal(webRow?.status, 'admitted', 'normal webchat dispatch must stay admitted for turnDispatchReceipt')
+  assert.equal(webRow?.accepted_at, null)
+  await webTurn.abandonUndispatched()
+  await recordRemoteDriverLaneState(webLane.binding.operationId, webLane.generation, 'released', pool)
 })

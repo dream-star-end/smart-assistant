@@ -63,6 +63,7 @@ export {
   resolveCcbBaselineMounts,
   resolveV5CursorAuthMount,
   readPlatformBundleOptionalFromEnv,
+  readRuntimeSymlinkMountFromEnv,
   type V3SupervisorDeps,
   type V3RuntimeTuple,
   type ProvisionedV3Container,
@@ -103,6 +104,16 @@ export {
   type PlatformBundleManifest,
   type ResolvedPlatformBundle,
 } from "./platformBundle.js";
+export {
+  assertRuntimeCurrentMatches,
+  resolveV5ReleaseSymlinkMount,
+  RUNTIME_RELEASES_MOUNT_TARGET,
+  RUNTIME_CURRENT_LINK_NAME,
+  OPENCLAUDE_RUNTIME_CURRENT_DIR_VALUE,
+  RUNTIME_MOUNT_MODE_LABEL_KEY,
+  RUNTIME_MOUNT_MODE_SYMLINK,
+  type AsyncRuntimeSymlinkFsPort,
+} from "./runtimeSymlinkMount.js";
 
 // V3 Phase 3D — bridge(/ws/user-chat-bridge)resolveContainerEndpoint 实现
 export {

@@ -148,19 +148,21 @@ export function resolveSessionCollab(
 ): { mode: CollaborationMode; advisorModel: string | null; configVersion: string; source: 'session' | 'default' } {
   if (sessionId && doc.sessions[sessionId]) {
     const row = doc.sessions[sessionId]
+    const advisorModel = row.mode === 'advisor' ? row.advisorModel : null
     return {
       mode: row.mode,
-      advisorModel: row.advisorModel,
-      configVersion: collabConfigVersionOf({ mode: row.mode, advisorModel: row.advisorModel }),
+      advisorModel,
+      configVersion: collabConfigVersionOf({ mode: row.mode, advisorModel }),
       source: 'session',
     }
   }
+  const defaultAdvisorModel = doc.defaultMode === 'advisor' ? doc.defaultAdvisorModel : null
   return {
     mode: doc.defaultMode,
-    advisorModel: doc.defaultAdvisorModel,
+    advisorModel: defaultAdvisorModel,
     configVersion: collabConfigVersionOf({
       mode: doc.defaultMode,
-      advisorModel: doc.defaultAdvisorModel,
+      advisorModel: defaultAdvisorModel,
     }),
     source: 'default',
   }
@@ -224,6 +226,9 @@ export class AdvisorConfigStore {
     if (!isSessionId(sessionId)) {
       throw new CollaborationConfigError('VALIDATION', 'session id invalid')
     }
+    if (!isCollaborationMode(value.mode)) {
+      throw new CollaborationConfigError('VALIDATION', 'mode invalid')
+    }
     return this.mutate(expectedRev, (doc) => {
       doc.sessions[sessionId] = {
         mode: value.mode,
@@ -245,6 +250,9 @@ export class AdvisorConfigStore {
     value: { mode: CollaborationMode; advisorModel: string | null },
     expectedRev?: number,
   ): Promise<CollaborationConfigDoc> {
+    if (!isCollaborationMode(value.mode)) {
+      throw new CollaborationConfigError('VALIDATION', 'mode invalid')
+    }
     return this.mutate(expectedRev, (doc) => {
       doc.defaultMode = value.mode
       doc.defaultAdvisorModel = value.mode === 'advisor' ? value.advisorModel : null
@@ -265,6 +273,9 @@ export class AdvisorConfigStore {
   }): Promise<CollaborationConfigDoc> {
     if (input.sessionId && !isSessionId(input.sessionId)) {
       throw new CollaborationConfigError('VALIDATION', 'session id invalid')
+    }
+    if (!isCollaborationMode(input.mode)) {
+      throw new CollaborationConfigError('VALIDATION', 'mode invalid')
     }
     if (!input.sessionId && input.asDefault !== true) {
       throw new CollaborationConfigError(

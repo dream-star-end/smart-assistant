@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ProductFeatureId } from "../../lib/productCapabilities";
+import type { ProductFeatureId } from "../../lib/ui/productFeatureId";
 import { cn } from "../../lib/utils";
 
 export interface TabItem {
@@ -17,10 +17,18 @@ export interface TabItem {
   label: ReactNode;
   /** 顶层用户能力入口；教程契约 checker 会验证它与 catalog/action/target 的对应关系。 */
   featureId?: ProductFeatureId;
+  /** 可选测试钩子，便于全站各工作区统一迁移到底线 Tabs 时保留既有 data-testid。 */
+  testId?: string;
 }
 
 /** 分段容器的排布方式。scroll = 单行横滚(默认,旧行为);grid = 窄屏三列换行。 */
 export type TabsLayout = "scroll" | "grid";
+
+/** 视觉形态：pill = 药丸分段器（默认，向后兼容）；underline = 全站统一 2px 极简底线页签。 */
+export type TabsVariant = "pill" | "underline";
+
+/** underline 变体字号与高度档位：md = 内容区标准(默认)；sm = 紧凑工具条/抽屉；header = 52px 顶栏满高。 */
+export type TabsSize = "sm" | "md" | "header";
 
 /**
  * 容器排布轴。
@@ -35,7 +43,7 @@ export type TabsLayout = "scroll" | "grid";
  * 工具类整体排在全部无变体工具类之后(已核对 dist 产物,首个 `.md\:` 规则位于基础段尾部之后),
  * 因此断点变体恒胜出,不依赖两个 display 工具类在基础段内的相对顺序。
  */
-const tabListVariants = cva("oc-surface-recessed relative no-scrollbar gap-1 overscroll-x-contain p-1", {
+const tabListVariants = cva("oc-surface-recessed relative isolate no-scrollbar gap-1 overscroll-x-contain p-1", {
   variants: {
     layout: {
       scroll: "inline-flex max-w-full overflow-x-auto rounded-full",
@@ -51,7 +59,7 @@ const tabListVariants = cva("oc-surface-recessed relative no-scrollbar gap-1 ove
  * 调用方不必再逐处手写 `[@media(hover:none)]:min-h-11`(桌面端 hover 可用,渲染零变化)。
  */
 const tabVariants = cva(
-  "relative z-[1] inline-flex items-center justify-center rounded-full text-body font-medium outline-none transition-[background-color,color,box-shadow] duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11",
+  "relative z-10 inline-flex items-center justify-center rounded-full text-body font-medium outline-none transition-[background-color,color,box-shadow] duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11",
   {
     variants: {
       layout: {
@@ -72,6 +80,46 @@ const tabVariants = cva(
       { active: true, sliding: false, class: "oc-segmented-thumb" },
     ],
     defaultVariants: { layout: "scroll", active: false, sliding: false },
+  },
+);
+
+const underlineListVariants = cva(
+  "relative isolate no-scrollbar flex min-w-0 max-w-full items-stretch overflow-x-auto overscroll-x-contain",
+  {
+    variants: {
+      size: {
+        sm: "gap-4",
+        md: "gap-5",
+        header: "h-12 shrink-0 gap-5 sm:h-[52px]",
+      },
+      layout: {
+        scroll: "",
+        grid: "flex-wrap gap-x-4 gap-y-1 overflow-x-visible md:flex-nowrap md:overflow-x-auto",
+      },
+      bordered: {
+        true: "border-b border-border/75",
+        false: "",
+      },
+    },
+    defaultVariants: { size: "md", layout: "scroll", bordered: true },
+  },
+);
+
+const underlineTabVariants = cva(
+  "relative z-10 inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap px-0.5 outline-none transition-colors duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11",
+  {
+    variants: {
+      size: {
+        sm: "pb-2 text-meta",
+        md: "pb-2.5 text-body",
+        header: "h-full text-title",
+      },
+      active: {
+        true: "font-semibold text-fg",
+        false: "font-medium text-muted hover:text-fg",
+      },
+    },
+    defaultVariants: { size: "md", active: false },
   },
 );
 
@@ -106,6 +154,9 @@ export function Tabs({
   value,
   onValueChange,
   items,
+  variant = "pill",
+  size = "md",
+  bordered,
   layout = "scroll",
   idBase,
   mountedPanels,
@@ -115,6 +166,12 @@ export function Tabs({
   value: string;
   onValueChange: (v: string) => void;
   items: TabItem[];
+  /** 视觉形态：pill = 药丸分段器（默认）；underline = 2px 极简底线页签（全站一级切换统一标准）。 */
+  variant?: TabsVariant;
+  /** underline 变体的字号/高度档位：md(内容区标准) / sm(紧凑) / header(52px 顶栏满高)。 */
+  size?: TabsSize;
+  /** underline 变体是否绘制底部发丝分隔线（默认 header 档为 false、其余为 true）。 */
+  bordered?: boolean;
   /** 排布方式。默认 scroll = 改造前行为;主导航(≥4 个中文 tab)应改用 grid。 */
   layout?: TabsLayout;
   /**
@@ -201,15 +258,15 @@ export function Tabs({
   }, [activeIndex]);
 
   // 切换选中项或列表结构变化时，在首帧绘制前同步滑块几何位置，消除闪烁。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: itemsKey/layout 是重新测量的触发器
+  // biome-ignore lint/correctness/useExhaustiveDependencies: itemsKey/layout/variant/size 是重新测量的触发器
   useLayoutEffect(() => {
     syncIndicator();
-  }, [syncIndicator, itemsKey, layout]);
+  }, [syncIndicator, itemsKey, layout, variant, size]);
 
   // "能不能滚"与滑动高亮底板宽度同时取决于容器宽度和 tab 集合，所以用 ResizeObserver 观测容器与各按钮。
   // ResizeObserver 只报被观测元素**自身**的尺寸变化 —— tab 增删导致的内容宽度变化不会触发,
   // 故 itemsKey / layout 必须进依赖重新测量(Biome 眼里是"多余依赖",实际是本 effect 的触发源)。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: itemsKey/layout 是重新测量的触发器,ResizeObserver 覆盖不到内容宽度变化
+  // biome-ignore lint/correctness/useExhaustiveDependencies: itemsKey/layout/variant/size 是重新测量的触发器,ResizeObserver 覆盖不到内容宽度变化
   useEffect(() => {
     const syncAll = () => {
       syncEdge();
@@ -224,7 +281,7 @@ export function Tabs({
       if (btn) ro.observe(btn);
     }
     return () => ro.disconnect();
-  }, [syncEdge, syncIndicator, itemsKey, layout]);
+  }, [syncEdge, syncIndicator, itemsKey, layout, variant, size]);
 
   // 受控 value 变化 → 把选中项滚进视口中央。容器不可滚时直接跳过:既省事,也避免
   // scrollIntoView 顺带滚动祖先滚动容器(整页跳动的经典来源)。
@@ -252,6 +309,8 @@ export function Tabs({
     refs.current[next]?.focus();
   };
 
+  const isUnderline = variant === "underline";
+  const showBorder = bordered ?? size !== "header";
   const mask = EDGE_MASK[edge];
   // 遮罩是随滚动位置变化的动态值,走行内 style(而非动态拼类名 —— Tailwind 扫不到拼接出来的
   // 类);同时带 -webkit- 前缀:unprefixed mask-image 到 Chrome 120 才支持,现役鸿蒙/Quark
@@ -266,28 +325,47 @@ export function Tabs({
       role="tablist"
       aria-label={ariaLabel}
       aria-orientation="horizontal"
+      data-tabs-variant={variant}
       onScroll={syncEdge}
       style={maskStyle}
       className={cn(
-        tabListVariants({ layout }),
+        isUnderline
+          ? underlineListVariants({ size, layout, bordered: showBorder })
+          : tabListVariants({ layout }),
         className,
       )}
     >
-      {indicator && (
-        <span
-          aria-hidden="true"
-          data-tab-indicator
-          className="oc-segmented-thumb pointer-events-none absolute left-0 top-0 z-0 rounded-full"
-          style={{
-            transform: `translate3d(${indicator.left}px, ${indicator.top}px, 0)`,
-            width: `${indicator.width}px`,
-            height: `${indicator.height}px`,
-            transition: indicator.animate
-              ? "transform 220ms var(--ease-spring), width 220ms var(--ease-spring)"
-              : "none",
-          }}
-        />
-      )}
+      {indicator &&
+        (isUnderline ? (
+          <span
+            aria-hidden="true"
+            data-tab-indicator
+            className="pointer-events-none absolute bottom-0 left-0 z-10 h-[2px] rounded-full bg-fg"
+            style={{
+              transform: `translate(${indicator.left}px, 0px)`,
+              width: `${indicator.width}px`,
+              transition: indicator.animate
+                ? "transform 200ms var(--ease-spring), width 200ms var(--ease-spring)"
+                : "none",
+            }}
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            data-tab-indicator
+            className="oc-segmented-thumb pointer-events-none absolute left-0 top-0 z-0 rounded-full"
+            style={{
+              // 用 2D translate(x, y) 而非 translate3d：iOS Safari / WebKit 在 overflow-x-auto
+              // 容器内对 translate3d 提升独立合成层，会遮盖兄弟 tab 按钮文字（白底吞字）。
+              transform: `translate(${indicator.left}px, ${indicator.top}px)`,
+              width: `${indicator.width}px`,
+              height: `${indicator.height}px`,
+              transition: indicator.animate
+                ? "transform 220ms var(--ease-spring), width 220ms var(--ease-spring)"
+                : "none",
+            }}
+          />
+        ))}
       {items.map((it, i) => {
         const active = it.value === value;
         // 面板真的挂载了才落 aria-controls(默认只有选中项挂载)。见组件头注释第 4 条。
@@ -303,17 +381,30 @@ export function Tabs({
             id={idBase ? `${idBase}-tab-${it.value}` : undefined}
             aria-controls={idBase && panelMounted ? `${idBase}-panel-${it.value}` : undefined}
             data-product-feature={it.featureId}
+            data-testid={it.testId}
+            data-active={active ? "true" : undefined}
             aria-selected={active}
             tabIndex={active ? 0 : -1}
             onClick={() => onValueChange(it.value)}
             onKeyDown={(e) => onKeyDown(e, i)}
             className={cn(
-              tabVariants({ layout, active, sliding: indicator !== null }),
+              isUnderline
+                ? underlineTabVariants({ size, active })
+                : tabVariants({ layout, active, sliding: indicator !== null }),
             )}
           >
-            {/* 宫格模式下列宽固定,需要一个可截断的块级容器承载省略号;
-                scroll 模式保持原样直接渲染 label,DOM 与改造前一致。 */}
-            {layout === "grid" ? <span className="min-w-0 truncate">{it.label}</span> : it.label}
+            {/* 显式包一层 relative z-10 span 确保标签文字在 WebKit 合成层下恒位于滑块之上；
+                宫格模式附加 min-w-0 truncate 承接省略号截断。 */}
+            <span className={cn("relative z-10 inline-flex items-center gap-1.5", !isUnderline && layout === "grid" && "min-w-0 truncate")}>
+              {it.label}
+            </span>
+            {isUnderline && active && indicator === null && (
+              <span
+                aria-hidden="true"
+                data-tab-static-underline
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-fg"
+              />
+            )}
           </button>
         );
       })}

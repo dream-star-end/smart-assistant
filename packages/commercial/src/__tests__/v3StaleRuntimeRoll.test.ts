@@ -1828,8 +1828,9 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     }
   });
 
-  test("Steward 回归 #4:cc5.release 先拒绝 + 延迟 docker remove 零 unhandledRejection;容器已 retire 但 200 响应体截断/缺 retired:true 保留 update_required=true 并经残留恢复收敛", async () => {
-    // 1) cc5.release 立即拒绝、docker remove 延迟 35ms:不得触发 unhandledRejection,且最终传播 PartialV3Cleanup
+  test("Steward 回归 #4:cc5.release 先拒绝 + 延迟 docker remove 零 unhandledRejection 且异步收尾不阻断 sweep;容器已 retire 但 200 响应体截断/缺 retired:true 保留 update_required=true 并经残留恢复收敛", async () => {
+    // 1) cc5.release 立即拒绝、docker remove 延迟 35ms:不得触发 unhandledRejection,
+    //    OCV5-1050:Docker 已成功删完后 cc5 释放转后台重试,不再抛 PartialV3Cleanup 阻断替换
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
     process.on("unhandledRejection", onUnhandled);
@@ -1861,9 +1862,8 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       );
       await new Promise<void>((r) => setTimeout(r, 20));
       assert.equal(unhandled.length, 0, "cc5.release 立即拒绝不得产生 unhandledRejection");
-      assert.equal(summaryCc5.swept, 0);
-      assert.equal(summaryCc5.errors.length, 1);
-      assert.match(summaryCc5.errors[0]!.error, /cc5 remote exit remains unproved/);
+      assert.equal(summaryCc5.swept, 1);
+      assert.equal(summaryCc5.errors.length, 0);
       assert.equal(poolCc5.rows[0]!.state, "vanished");
       assert.equal(isContainerStopFenced(96), false);
     } finally {

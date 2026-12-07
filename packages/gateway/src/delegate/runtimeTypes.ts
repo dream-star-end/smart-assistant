@@ -17,7 +17,8 @@ import {
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http'
 import { offloadPayloadIfOversized } from '../payloadOffloadGate.js'
 import type { LocalExecutionRejectCode } from '../modelCatalogClient.js'
-import type { Gateway, LocalExecutionDecision } from '../server.js'
+import type { LocalExecutionDecision } from '../localExecution.js'
+import type { GatewayHostPort as Gateway } from '../contracts/gatewayHostPort.js'
 import type { DelegateJobHttpResult } from '../delegateJobs.js'
 import type { DelegateGrokRouteLease } from '../delegateGrokRoute.js'
 import type { DelegateAntigravityRouteLease } from '../delegateAntigravityRoute.js'
@@ -40,9 +41,10 @@ import type {
   DelegateResumeRegistry,
 } from '../delegateResume.js'
 import type { PerTurnDelegationGuard } from '../delegatePolicy.js'
-import type { AgentSession } from '../sessionManager.js'
+import type { AgentSession } from '../sessionTypes.js'
 
 export interface DelegateRuntimeHost {
+  _buildTurnStatusFrame: typeof import('../turnFrames.js')._buildTurnStatusFrame
   _acquireDelegateGrokRoute: Gateway['_acquireDelegateGrokRoute']
   _acquireDelegateAntigravityRoute: Gateway['_acquireDelegateAntigravityRoute']
   _activeDelegations: Gateway['_activeDelegations']
@@ -222,10 +224,9 @@ export interface DelegateRuntimeDeps {
   isTaskboardCancelledError: (err: unknown) => err is Error & { code: string }
   createTaskboardCancelledError: () => Error
   parseAdvisorAdmitRoute: typeof import('../advisorCodexRoute.js').parseAdvisorAdmitRoute
-  parseVerificationVerdict: typeof import('../sessionManager.js').parseVerificationVerdict
-  resolveLocalExecutionIfEnforced: typeof import('../server.js').resolveLocalExecutionIfEnforced
-  localExecutionOverride: typeof import('../server.js').localExecutionOverride
-  _buildTurnStatusFrame: typeof import('../server.js')._buildTurnStatusFrame
+  parseVerificationVerdict: typeof import('../session/sessionUtils.js').parseVerificationVerdict
+  resolveLocalExecutionIfEnforced: typeof import('../localExecution.js').resolveLocalExecutionIfEnforced
+  localExecutionOverride: typeof import('../localExecution.js').localExecutionOverride
   toOutboundProgressBlock: (block: DelegateProgressBlock) => OutboundMessage['blocks'][number]
   resolveMemberDelegationsPerTurn: () => number
   resolveHiddenDelegationsPerTurn: () => number

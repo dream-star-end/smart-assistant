@@ -15,9 +15,14 @@ import type { EngineCreateOpts } from '../engine/registry.js'
 class FakeCcbRunner extends EventEmitter {
   lastActivityAt = Date.now()
   submitted: Array<{ input: unknown; requestId?: string }> = []
+  revokeBrokerCalls = 0
   consultTurnBinding:
     | { turnKey: string; turnIndex: number; configVersion: string }
     | undefined
+
+  revokeTurnBrokerHook(): void {
+    this.revokeBrokerCalls += 1
+  }
 
   setConsultTurn(
     binding: { turnKey: string; turnIndex: number; configVersion: string } | undefined,
@@ -183,5 +188,53 @@ describe('CcbAdapter consult-turn binding on injected runner', () => {
     assert.equal(runner.consultTurnBinding, undefined)
     runner.msg(resultRow())
     ordinary.end()
+  })
+})
+
+describe('CcbAdapter synthetic empty task-notification result guard (OCV5-1074)', () => {
+  test('keeps active turn and tool broker alive across startup orphan-cleanup empty result', async () => {
+    const { adapter, runner } = makeAdapter()
+    const events: EngineEvent[] = []
+    const run = beginTurn(adapter, events, { turnKey: 'turn-ocv5-1074' })
+    await run.submitted
+
+    // Startup synthetic orphan-task cleanup result emitted before stdin user message is read.
+    runner.msg({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      origin: { kind: 'task-notification' },
+      num_turns: 0,
+      duration_api_ms: 0,
+      result: '',
+      result_index: 0,
+      stop_reason: null,
+      total_cost_usd: 0.7961464,
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+      },
+    })
+
+    assert.equal(run.finalized, false)
+    assert.equal(runner.revokeBrokerCalls, 0)
+    assert.equal(events.some((e) => e.kind === 'final'), false)
+
+    // Real model response + real result complete the turn and only then revoke the broker hook.
+    runner.msg({
+      type: 'stream_event',
+      event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'completed ok' } },
+    })
+    runner.msg(resultRow())
+
+    const summary = await run.summary
+    assert.equal(run.finalized, true)
+    assert.equal(runner.revokeBrokerCalls, 1)
+    assert.ok(summary)
+    assert.equal(summary.assistantText, 'completed ok')
+    assert.equal(summary.isError, false)
+    assert.equal(summary.stopReason, 'end_turn')
   })
 })

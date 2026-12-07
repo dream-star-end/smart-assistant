@@ -45,7 +45,9 @@ import type { DelegateCancelHost } from '../delegateCancel.js'
 import type { DelegateInflightSurfaceStore } from '../delegateInflightSurface.js'
 import type { DelegateJobStore } from '../delegateJobs.js'
 import { REMOTE_SWARM_LOCAL_PREFIX } from '../remoteSwarmLocal.js'
-import type { Gateway, GatewayDeps } from '../server.js'
+import type { GatewayDeps } from '../gatewayTypes.js'
+import type { Logger } from '../logger.js'
+import type { RateLimiter } from '../rateLimit.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
 import {
   SESSION_BACKGROUND_INTERNAL_ROUTES,
@@ -74,13 +76,13 @@ export interface PreAuthRoutesIo {
     skillName: string,
   ): Promise<void>
   extractToken(req: IncomingMessage): string
-  readBody: Gateway['readBody']
+  readBody(req: IncomingMessage, maxBytes?: number): Promise<string>
   sendInternalError(res: ServerResponse, err: unknown): void
   sendJson(res: ServerResponse, code: number, body: unknown): void
   readonly deps: GatewayDeps
-  readonly log: Gateway['log']
-  readonly rateLimiter: Gateway['rateLimiter']
-  readonly JWT_TTL_SECONDS: (typeof Gateway)['JWT_TTL_SECONDS']
+  readonly log: Logger
+  readonly rateLimiter: RateLimiter
+  readonly JWT_TTL_SECONDS: number
 }
 
 export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [

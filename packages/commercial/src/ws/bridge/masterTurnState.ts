@@ -13,7 +13,10 @@ import { projectContextWindowForRole } from "../../billing/modelRolePolicy.js";
 import type { AdmitUserTurnInput } from "../../db/pgSessionsBackend.js";
 import { backfillDispatchTraceId } from "../../dispatch/turnDispatchStore.js";
 import type { ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
-import { defaultCutoverInFlightTracker } from "../../logging/cutoverInFlight.js";
+import {
+  CUTOVER_FENCING_ERROR_CODE,
+  defaultCutoverInFlightTracker,
+} from "../../logging/cutoverInFlight.js";
 import type { Logger } from "../../logging/logger.js";
 import { checkModelSwitchFrame } from "../modelSwitchCostGuard.js";
 import { admittedTraceIdentity, updateTurnTraceDispatch } from "../turnTraces.js";
@@ -433,9 +436,10 @@ async function verifyTurnAdmissionGuards(args: {
   if (args.persistUserRow && defaultCutoverInFlightTracker.isFencing()) {
     onReject?.("SERVER_RESTART");
     if (!args.recoveryJob && pretrackedEnrichment === undefined) {
-      sendErrorFrame(ctx.userWs, "SESSION_PERSIST_UNAVAILABLE", "master cutover fencing; retry on new slot", {
+      sendErrorFrame(ctx.userWs, CUTOVER_FENCING_ERROR_CODE, "master cutover fencing; retry on new slot", {
         peerId,
         ...(clientMessageId !== null ? { clientMessageId } : {}),
+        retryable: true,
       });
       closeWsSafely(ctx.userWs, CLOSE_BRIDGE.SERVER_RESTART, "server_restart");
     }

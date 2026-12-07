@@ -7,7 +7,7 @@ import {
   captureVisibleVirtualRowAnchor,
   restoreVisibleVirtualRowAnchor,
   type VisibleVirtualRowAnchor,
-} from '../../../components/chat/archivePaging'
+} from '../../../lib/chat/archivePaging'
 import type { CardCallbacks } from '../../../components/chat/cards'
 import { MediaSignProvider } from '../../../components/chat/media'
 import { Alert, Badge, Button, EmptyState, Modal } from '../../../components/ui'

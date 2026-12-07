@@ -711,51 +711,28 @@ describe("OCV5-927: account-scoped & server-synced swarmMode default persistence
       );
     };
 
-    // 1. Solo first send on materialized draft writes "0", so enabling account default later won't flip it to swarm
+    // 1. Solo first send on materialized draft sends authoritative collabMode:"solo" without writing legacy localStorage
     const soloHook = makeMaterializedSend("s-mat-solo", false);
     await act(async () => {
       await soloHook.result.current.send("first solo message");
     });
-    expect(readSessionSwarmMode("s-mat-solo")).toBe(false);
+    expect(sockRef.current.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessId: "s-mat-solo", collabMode: "solo", teamMode: false }),
+    );
+    expect((sockRef.current.send.mock.calls.at(-1) as [{ swarmMode?: boolean }] | undefined)?.[0]?.swarmMode).toBeUndefined();
+    expect(readSessionSwarmMode("s-mat-solo")).toBeUndefined();
     soloHook.unmount();
 
-    writeDefaultSwarmMode("u3", true);
-    const revisitedSolo = renderHook(() =>
-      useSwarmMode({
-        demo: false,
-        sessionKey: "s-mat-solo",
-        activeSessionId: "s-mat-solo",
-        userId: "u3",
-        defaultSwarmMode: true,
-        modelId: "antigravity-gemini-4-neon",
-        models: [...MODELS],
-      }),
-    );
-    expect(revisitedSolo.result.current.swarmMode).toBe(false);
-    revisitedSolo.unmount();
-
-    // 2. Swarm first send on materialized draft writes "1", so disabling account default later won't flip it to solo
+    // 2. Swarm first send on materialized draft sends authoritative collabMode:"swarm" + swarmMode:true without dual-track localStorage write
     const swarmHook = makeMaterializedSend("s-mat-swarm", true);
     await act(async () => {
       await swarmHook.result.current.send("first swarm message");
     });
-    expect(readSessionSwarmMode("s-mat-swarm")).toBe(true);
-    swarmHook.unmount();
-
-    writeDefaultSwarmMode("u3", false);
-    const revisitedSwarm = renderHook(() =>
-      useSwarmMode({
-        demo: false,
-        sessionKey: "s-mat-swarm",
-        activeSessionId: "s-mat-swarm",
-        userId: "u3",
-        defaultSwarmMode: false,
-        modelId: "antigravity-gemini-4-neon",
-        models: [...MODELS],
-      }),
+    expect(sockRef.current.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessId: "s-mat-swarm", collabMode: "swarm", swarmMode: true, teamMode: false }),
     );
-    expect(revisitedSwarm.result.current.swarmMode).toBe(true);
-    revisitedSwarm.unmount();
+    expect(readSessionSwarmMode("s-mat-swarm")).toBeUndefined();
+    swarmHook.unmount();
   });
 
   test("Blocker 4: toggleSwarmMode({ persistDefault: false }) for playbook templates does not alter account default", () => {

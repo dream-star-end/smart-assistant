@@ -20,26 +20,40 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.canonical import filter_args_by_schema, remote_canonical_sha256, strict_json
-from core.contract import IDENT_RE, TOOL_ALIAS_RE, need
+from core.contract import (
+    IDENT_RE,
+    MAX_TOOLS_PER_CATALOG,
+    TOOL_ALIAS_RE,
+    get_driver_contract_entry,
+    load_driver_contract,
+    need,
+    normalize_effort as contract_normalize_effort,
+)
 
-DRIVER_ID = "antigravity"
-ENGINE_ID = "antigravity"
-AUTHORITY_ENGINE = "antigravity"
-DRIVER_VERSION = "1.0.0"
-SEMANTICS_ID = "antigravity-stream-json-v1"
-VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_CONTRACT = load_driver_contract()
+_DRIVER_CONTRACT = get_driver_contract_entry("antigravity", _CONTRACT)
+_MEDIA_CONTRACT = _CONTRACT["media"]
+_LOCKDOWN_CONTRACT = _DRIVER_CONTRACT["nativeToolLockdown"]
+
+DRIVER_ID = str(_DRIVER_CONTRACT["driverId"])
+ENGINE_ID = str(_DRIVER_CONTRACT["engineId"])
+AUTHORITY_ENGINE = str(_DRIVER_CONTRACT["authorityEngine"])
+DRIVER_VERSION = str(_DRIVER_CONTRACT["driverVersion"])
+SEMANTICS_ID = str(_DRIVER_CONTRACT["usagePolicy"]["semanticsId"])
+BRIDGE_SERVER = str(_CONTRACT["toolBridge"]["serverName"])
+BRIDGE_TOOL_PREFIX = str(_DRIVER_CONTRACT["bridgeToolPrefix"])
+VALID_EFFORTS = tuple(_CONTRACT["efforts"]["canonical"])
+ALLOWED_NATIVE_TOOLS = tuple(_LOCKDOWN_CONTRACT.get("allowedNativeTools") or ())
+BYPASS_NATIVE_TOOLS = frozenset(_LOCKDOWN_CONTRACT.get("bypassNativeTools") or ())
+DISABLED_AUX_SKILL_NAMES = tuple(_LOCKDOWN_CONTRACT.get("disabledAuxSkills") or ())
 STICKY_HOME_KEY_RE = re.compile(r"^s-[a-f0-9]{16}\Z")
-ALLOWED_IMAGE_MIME_EXT: Dict[str, str] = {
-    "image/png": "png",
-    "image/jpeg": "jpg",
-    "image/webp": "webp",
-    "image/gif": "gif",
-}
-MAX_IMAGES_PER_TURN = 8
-MAX_IMAGE_BYTES = 9 * 1024 * 1024
-MAX_TOTAL_IMAGE_BYTES = 9 * 1024 * 1024
-MAX_SINGLE_IMAGE_B64_CHARS = ((MAX_IMAGE_BYTES + 2) // 3) * 4
-MEDIA_RETAIN_TURNS = 3
+ALLOWED_IMAGE_MIME_EXT: Dict[str, str] = dict(_MEDIA_CONTRACT["mimeToExt"])
+IMAGE_MIME_ALIASES: Dict[str, str] = dict(_MEDIA_CONTRACT["mimeAliases"])
+MAX_IMAGES_PER_TURN = int(_MEDIA_CONTRACT["maxImagesPerTurn"])
+MAX_IMAGE_BYTES = int(_MEDIA_CONTRACT["maxRawImageBytes"])
+MAX_TOTAL_IMAGE_BYTES = MAX_IMAGE_BYTES
+MAX_SINGLE_IMAGE_B64_CHARS = int(_MEDIA_CONTRACT["maxBase64ImageBytes"])
+MEDIA_RETAIN_TURNS = int(_MEDIA_CONTRACT["mediaRetainTurns"])
 DEFAULT_IMAGE_ONLY_PROMPT = "Please inspect the attached image(s)."
 STAGED_MEDIA_PATH_RE = re.compile(
     r"^/(?:[^/\x00\\]+/)*media/turn-[1-9][0-9]*-img-[0-7]\.(?:png|jpg|jpeg|webp|gif)\Z"
@@ -55,7 +69,14 @@ MODEL_SPECS: Dict[str, Dict[str, Any]] = {
     "gemini-4-hydrogen-medium": {"display": "Gemini 4 Hydrogen Medium", "efforts": ["low", "medium", "high", "xhigh"], "default": "medium"},
     "gemini-4-hydrogen-high": {"display": "Gemini 4 Hydrogen High", "efforts": ["low", "medium", "high", "xhigh"], "default": "high"},
     "gemini-4-hydrogen-xhigh": {"display": "Gemini 4 Hydrogen XHigh", "efforts": ["low", "medium", "high", "xhigh"], "default": "xhigh"},
+    "gemini-4-neon": {"display": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"], "default": "high"},
+    "gemini-4-neon-low": {"display": "Gemini 4 Neon Low", "efforts": ["low", "medium", "high", "xhigh"], "default": "low"},
+    "gemini-4-neon-medium": {"display": "Gemini 4 Neon Medium", "efforts": ["low", "medium", "high", "xhigh"], "default": "medium"},
+    "gemini-4-neon-high": {"display": "Gemini 4 Neon High", "efforts": ["low", "medium", "high", "xhigh"], "default": "high"},
+    "gemini-4-neon-xhigh": {"display": "Gemini 4 Neon XHigh", "efforts": ["low", "medium", "high", "xhigh"], "default": "xhigh"},
     "gemini-pro-orchestrator": {"display": "Orchestrator Carbon", "efforts": ["low", "medium", "high"], "default": "medium"},
+    "gemini-pro-orchestrator-neon": {"display": "Orchestrator Neon", "efforts": ["low", "medium", "high"], "default": "medium"},
+    "gemini-pro-orchestrator-argon": {"display": "Orchestrator Argon", "efforts": ["low", "medium", "high"], "default": "medium"},
     "gemini-4-argon": {"display": "Gemini 4 Argon", "efforts": ["low", "medium", "high"], "default": "medium"},
     "gemini-4-argon-low": {"display": "Gemini 4 Argon Low", "efforts": ["low", "medium", "high"], "default": "low"},
     "gemini-4-argon-medium": {"display": "Gemini 4 Argon Medium", "efforts": ["low", "medium", "high"], "default": "medium"},
@@ -81,7 +102,10 @@ MODEL_SPECS: Dict[str, Dict[str, Any]] = {
 BASE_TO_VARIANTS: Dict[str, List[str]] = {
     "gemini-4-carbon": ["gemini-4-carbon", "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high"],
     "gemini-4-hydrogen": ["gemini-4-hydrogen", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"],
+    "gemini-4-neon": ["gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh"],
     "gemini-pro-orchestrator": ["gemini-pro-orchestrator"],
+    "gemini-pro-orchestrator-neon": ["gemini-pro-orchestrator-neon"],
+    "gemini-pro-orchestrator-argon": ["gemini-pro-orchestrator-argon"],
     "gemini-4-argon": ["gemini-4-argon", "gemini-4-argon-low", "gemini-4-argon-medium", "gemini-4-argon-high"],
     "gemini-3.8-flash": ["gemini-3.8-flash", "gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high"],
     "claude-opus-5-5": ["claude-opus-5-5", "claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high"],
@@ -117,16 +141,7 @@ def _mask_email(email: str) -> str:
 
 
 def usage_policy() -> Dict[str, Any]:
-    return {
-        "semanticsId": SEMANTICS_ID,
-        "mode": "per_turn",
-        "inputField": "input_tokens",
-        "outputField": "output_tokens",
-        "cacheReadField": "cache_read_tokens",
-        "inputIncludesCacheRead": False,
-        "outputIncludesReasoning": True,
-        "allowCacheWrite": False,
-    }
+    return dict(_DRIVER_CONTRACT["usagePolicy"])
 
 
 _LOCKDOWN_RULE_BODY = (
@@ -165,7 +180,7 @@ def _static_policy_files(native_tools_flag: str = "") -> Dict[str, Dict[str, Any
 def _policy_hash(native_tools_flag: str = "") -> str:
     return remote_canonical_sha256({
         "driverId": DRIVER_ID, "driverVersion": DRIVER_VERSION, "agentMode": "default_1x_no_custom_agent",
-        "nativeTools": native_tools_flag, "allowedNativeTools": ["read_file"],
+        "nativeTools": native_tools_flag, "allowedNativeTools": list(ALLOWED_NATIVE_TOOLS),
         "ocbridgeOnly": native_tools_flag == "",
         "staticRulesSha256": remote_canonical_sha256(_static_policy_files(native_tools_flag)),
         "hostSha256": remote_canonical_sha256(_AGY_HOST_PY), "denyHookSha256": remote_canonical_sha256(_DENY_NATIVE_PY),
@@ -173,14 +188,7 @@ def _policy_hash(native_tools_flag: str = "") -> str:
 
 
 def _normalize_effort(raw_effort: Any) -> str:
-    if raw_effort is None or raw_effort == "":
-        return ""
-    need(isinstance(raw_effort, str), "AGY_EFFORT_INVALID")
-    eff = raw_effort.strip().lower()
-    if not eff:
-        return ""
-    need(eff in VALID_EFFORTS, "AGY_EFFORT_INVALID")
-    return eff
+    return contract_normalize_effort(raw_effort, error_code="AGY_EFFORT_INVALID", contract=_CONTRACT)
 
 
 def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict[str, Any]:
@@ -205,7 +213,7 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
     need(
         isinstance(tools_obj, dict)
         and isinstance(tools_obj.get("tools"), list)
-        and 1 <= len(tools_obj["tools"]) <= 128,
+        and 1 <= len(tools_obj["tools"]) <= MAX_TOOLS_PER_CATALOG,
         "AGY_TOOLS_CATALOG_INVALID",
     )
     tool_names: List[str] = []
@@ -251,7 +259,7 @@ def launch_spec(context: Dict[str, Any], verified_probe: Dict[str, Any]) -> Dict
         initial_session_id = existing_session
 
     eager_tools = {name: {"eager": True} for name in tool_names}
-    mcp_config = {"mcpServers": {"ocbridge": {"command": "/usr/bin/python3", "args": ["-I", "-B", mcp_client_path, str(root)], "timeout": 3600, "tools": eager_tools}}}
+    mcp_config = {"mcpServers": {"ocbridge": {"command": "/usr/bin/python3", "args": ["-I", "-B", mcp_client_path, str(root)], "timeoutSeconds": 3600, "tools": eager_tools}}}
 
     hooks_obj: Dict[str, Any] = {}
     if not native_tools_flag:
@@ -353,7 +361,8 @@ def _normalize_turn_content(raw_content: Any) -> Tuple[List[str], List[Dict[str,
 
         need(len(images) < MAX_IMAGES_PER_TURN, "AGY_IMAGE_LIMIT_EXCEEDED")
         need(isinstance(mime_raw, str), "AGY_IMAGE_INVALID")
-        mime = mime_raw.strip().lower()
+        mime_clean = mime_raw.strip().lower()
+        mime = IMAGE_MIME_ALIASES.get(mime_clean, mime_clean)
         need(mime in ALLOWED_IMAGE_MIME_EXT, "AGY_IMAGE_INVALID")
 
         need(
@@ -569,11 +578,13 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
         inst = command.get("instructions")
         wire_prompt = prompt
         has_instructions = False
+        injected_inst_hash: Optional[str] = None
         if isinstance(inst, str) and inst:
             has_instructions = True
             inst_hash = remote_canonical_sha256(inst)
             if state.get("loadedInstructionsHash") != inst_hash:
                 wire_prompt = f"<openclaude_platform_context>\n{inst}\n</openclaude_platform_context>\n\n{prompt}"
+                injected_inst_hash = inst_hash
                 state["loadedInstructionsHash"] = inst_hash
             state.pop("pendingInstructionsHash", None)
         elif isinstance(state.get("pendingInstructionsHash"), str) and state.get("loadedInstructionsHash") != state.get("pendingInstructionsHash"):
@@ -586,6 +597,9 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
             "turnSeq": turn_seq,
             "hasInstructions": has_instructions,
         }
+        if injected_inst_hash is not None:
+            turn_payload["userPrompt"] = prompt
+            turn_payload["instructionsHash"] = injected_inst_hash
         if images:
             turn_payload["images"] = images
         if eff:
@@ -708,7 +722,7 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
                 "rpcId": rpc_id,
                 "callId": call_id,
                 "nativeSessionId": sess_id,
-                "server": "ocbridge",
+                "server": BRIDGE_SERVER,
                 "name": name,
                 "arguments": args,
                 "argsHash": remote_canonical_sha256(args),
@@ -884,20 +898,20 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
             state["trailingError"] = None
             tinfo = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
             tname = str(tinfo.get("name") or step.get("tool_name") or "")
-            if tname == "exit_plan_mode":
+            if tname in BYPASS_NATIVE_TOOLS:
                 pass
-            elif tname == "read_file" and _is_allowed_staged_media_read(
+            elif tname in ALLOWED_NATIVE_TOOLS and _is_allowed_staged_media_read(
                 tinfo.get("parameters") if isinstance(tinfo.get("parameters"), dict) else {},
                 state,
                 frame,
             ):
                 pass
-            elif not tname.startswith("mcp_ocbridge_"):
+            elif not tname.startswith(BRIDGE_TOOL_PREFIX):
                 security_events.append(
                     {"kind": "disallowedItem", "reason": "non_ocbridge_tool_call", "itemType": tname[:120] or "native_tool"}
                 )
             else:
-                alias = tname[len("mcp_ocbridge_") :]
+                alias = tname[len(BRIDGE_TOOL_PREFIX) :]
                 params = tinfo.get("parameters") if isinstance(tinfo.get("parameters"), dict) else {}
                 tool_schemas = state.get("toolSchemas")
                 if isinstance(tool_schemas, dict) and isinstance(tool_schemas.get(alias), dict):
@@ -992,12 +1006,26 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
     }
 
 
+def _extract_effort_suffix(model_id: str) -> Optional[str]:
+    m = re.match(r"^.+-(low|medium|high|xhigh|max)$", model_id.strip().lower())
+    return m.group(1) if m else None
+
+
 def _normalize_probed_models(raw_models: Any) -> List[Dict[str, Any]]:
+    raw_items = [item for item in raw_models if isinstance(item, dict)] if isinstance(raw_models, list) else []
+    observed_family_efforts: Dict[str, set[str]] = {}
+    for item in raw_items:
+        mid = str(item.get("id") or item.get("upstreamModelId") or "").strip().lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", mid):
+            continue
+        for vid in BASE_TO_VARIANTS.get(mid, [mid]):
+            eff_suffix = _extract_effort_suffix(vid)
+            if eff_suffix:
+                observed_family_efforts.setdefault(_strip_effort_suffix(vid), set()).add(eff_suffix)
+
     models: List[Dict[str, Any]] = []
     seen: set[str] = set()
-    for item in raw_models if isinstance(raw_models, list) else []:
-        if not isinstance(item, dict):
-            continue
+    for item in raw_items:
         mid = str(item.get("id") or item.get("upstreamModelId") or "").strip().lower()
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", mid):
             continue
@@ -1007,8 +1035,16 @@ def _normalize_probed_models(raw_models: Any) -> List[Dict[str, Any]]:
                 continue
             seen.add(vid)
             spec = MODEL_SPECS.get(vid, {})
-            efforts = [str(e) for e in (item.get("efforts") or spec.get("efforts") or ["low", "medium", "high"])]
-            default_eff = str(spec.get("default") or ("medium" if "medium" in efforts else efforts[0]))
+            raw_effs = item.get("efforts")
+            if isinstance(raw_effs, list) and len(raw_effs) > 0:
+                efforts = [str(e) for e in raw_effs]
+            else:
+                base_effs = list(spec.get("efforts") or ["low", "medium", "high"])
+                sibling_effs = observed_family_efforts.get(_strip_effort_suffix(vid), set())
+                merged = set(base_effs) | sibling_effs
+                efforts = [e for e in VALID_EFFORTS if e in merged] or ["low", "medium", "high"]
+            inferred_default = _extract_effort_suffix(vid)
+            default_eff = str(spec.get("default") or inferred_default or ("medium" if "medium" in efforts else efforts[0]))
             models.append(
                 {
                     "upstreamModelId": vid,

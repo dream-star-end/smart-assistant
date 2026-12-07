@@ -177,56 +177,69 @@ const searchHits: SessionSearchHit[] = [
 
 /** 侧栏公共 props：镜像 App.tsx 的 sidebarProps，回调全部空实现。 */
 const baseSidebarProps: SidebarProps = {
-  sessions,
-  activeId: 's-web-2',
-  user,
-  credits: user.credits,
-  onSelect: noop,
-  onNew: noop,
-  onNewWithAgent: noop,
-  onNewInProject: noop,
-  onRename: noop,
-  onDelete: noop,
-  onTogglePin: noop,
-  onMoveToProject: noop,
-  onArchive: noop,
-  onBatch: noop,
-  projects,
-  collapsedProjectIds,
-  onToggleProjectCollapsed: noop,
-  onCreateProject: noop,
-  onRenameProject: noop,
-  onDeleteProject: noop,
-  onOpenProjectSettings: noop,
-  onOpenProjectAssets: noop,
-  onReorderProjects: noop,
-  isSending: () => false,
-  onCollapse: noop,
-  onLogout: noop,
-  onOpenAccount: noop,
-  onOpenFeedback: noop,
-  onOpenManage: noop,
-  onOpenMarketplace: noop,
-  onOpenTutorial: noop,
-  onOpenOrg: noop,
-  onOpenBoard: noop,
-  onOpenMediaTasks: noop,
-  onOpenApiAccess: noop,
-  boardActive: false,
-  showAdmin: true,
-  theme: 'light',
-  onCycleTheme: noop,
-  unreadIds,
-  onMarkRead: noop,
-  width: 268,
-  onResizeStart: noop,
-  resizing: false,
-  onLoadMore: noop,
-  hasMore: true,
-  loadingMore: false,
-  onLoadArchived: noop,
-  loadingArchived: false,
-  onSearchMessages: async () => searchHits,
+  sessionData: {
+    sessions,
+    activeId: 's-web-2',
+    hasMore: true,
+    loadingMore: false,
+    loadingArchived: false,
+  },
+  sessionActions: {
+    onSelect: noop,
+    onNew: noop,
+    onRename: noop,
+    onDelete: noop,
+    onTogglePin: noop,
+    onMoveToProject: noop,
+    onArchive: noop,
+    onBatch: noop,
+    onLoadMore: noop,
+    onLoadArchived: noop,
+    onSearchMessages: async () => searchHits,
+    onMarkRead: noop,
+  },
+  liveStatus: {
+    isSending: () => false,
+    unreadIds,
+  },
+  projectData: {
+    projects,
+    collapsedProjectIds,
+  },
+  projectActions: {
+    onToggleProjectCollapsed: noop,
+    onCreateProject: noop,
+    onRenameProject: noop,
+    onDeleteProject: noop,
+    onNewInProject: noop,
+    onOpenProjectSettings: noop,
+    onOpenProjectAssets: noop,
+    onReorderProjects: noop,
+  },
+  workspaceNav: {
+    onOpenManage: noop,
+    onOpenBoard: noop,
+    boardActive: false,
+  },
+  account: {
+    user,
+    credits: user.credits,
+    onLogout: noop,
+    onOpenAccount: noop,
+    onOpenFeedback: noop,
+    onOpenTutorial: noop,
+    onOpenOrg: noop,
+    onOpenMediaTasks: noop,
+    showAdmin: true,
+    theme: 'light',
+    onCycleTheme: noop,
+  },
+  layout: {
+    onCollapse: noop,
+    width: 268,
+    onResizeStart: noop,
+    resizing: false,
+  },
 }
 
 /** 「已归档」展开态按用户维度落 localStorage；每个场景显式写死，避免跨场景串态。 */
@@ -516,9 +529,7 @@ export const sidebarScenes: Scene[] = [
         >
           <Sidebar
             {...baseSidebarProps}
-            width={undefined}
-            onResizeStart={undefined}
-            resizing={false}
+            layout={{ ...baseSidebarProps.layout, width: undefined, onResizeStart: undefined, resizing: false }}
           />
         </Sheet>
       )
@@ -536,12 +547,10 @@ export const sidebarScenes: Scene[] = [
         <Frame>
           <Sidebar
             {...baseSidebarProps}
-            sessions={[]}
-            projects={[]}
-            activeId={undefined}
-            unreadIds={new Set()}
-            hasMore={false}
-            credits={null}
+            sessionData={{ ...baseSidebarProps.sessionData, sessions: [], activeId: undefined, hasMore: false }}
+            projectData={{ ...baseSidebarProps.projectData, projects: [] }}
+            liveStatus={{ ...baseSidebarProps.liveStatus, unreadIds: new Set() }}
+            account={{ ...baseSidebarProps.account, credits: null }}
           />
         </Frame>
       )
@@ -610,7 +619,7 @@ export const sidebarScenes: Scene[] = [
       return (
         <AutoDrive steps={[() => clickByText('多选')]}>
           <Frame>
-            <Sidebar {...baseSidebarProps} width={220} />
+            <Sidebar {...baseSidebarProps} layout={{ ...baseSidebarProps.layout, width: 220 }} />
           </Frame>
         </AutoDrive>
       )

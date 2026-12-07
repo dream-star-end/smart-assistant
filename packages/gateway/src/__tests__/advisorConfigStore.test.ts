@@ -132,4 +132,33 @@ describe('advisorConfigStore', () => {
       /defaultMode/,
     )
   })
+
+  it('persists and resolves four-state swarm mode for both session and default, clearing advisorModel', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'oc-collab-'))
+    const store = new AdvisorConfigStore(join(dir, 'collaboration-config.json'))
+    const s1 = await store.putSession('web-swarm', { mode: 'swarm', advisorModel: 'gpt-6-astra' }, 0)
+    assert.equal(s1.rev, 1)
+    assert.equal(s1.sessions['web-swarm']?.mode, 'swarm')
+    assert.equal(s1.sessions['web-swarm']?.advisorModel, null)
+    const resolvedSession = resolveSessionCollab(s1, 'web-swarm')
+    assert.equal(resolvedSession.mode, 'swarm')
+    assert.equal(resolvedSession.advisorModel, null)
+    assert.equal(resolvedSession.configVersion, 'v1:swarm:')
+    assert.equal(resolvedSession.source, 'session')
+
+    const s2 = await store.putIntent({
+      asDefault: true,
+      mode: 'swarm',
+      advisorModel: 'gpt-6-astra',
+      expectedRev: 1,
+    })
+    assert.equal(s2.rev, 2)
+    assert.equal(s2.defaultMode, 'swarm')
+    assert.equal(s2.defaultAdvisorModel, null)
+    const resolvedDefault = resolveSessionCollab(s2, 'web-other')
+    assert.equal(resolvedDefault.mode, 'swarm')
+    assert.equal(resolvedDefault.advisorModel, null)
+    assert.equal(resolvedDefault.configVersion, 'v1:swarm:')
+    assert.equal(resolvedDefault.source, 'default')
+  })
 })

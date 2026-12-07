@@ -656,14 +656,16 @@ cc5_activation_finalize() { event FORBIDDEN-CC5-FINALIZE; return 99; }
 class RestoreCLISelectionTests(OwnerFixture):
     def parse_cli(self, *args):
         source = (PROJECT / "scripts/deploy-v5-selfhost.sh").read_text()
-        start = source.index('for arg in "$@"; do\n')
+        start = source.index('while [[ $# -gt 0 ]]; do\n')
         end = source.index('[[ "$FORCE_ENV"', start)
         prelude = r'''
 set -u
 MODE=""; DRY=0; FORCE_ENV=0; ALLOW_INFLIGHT=0; ALLOW_DIRTY=0
 PLATFORM_FROM_HEAD=0; FORCE_NPM_CI=0; CUTOVER_RELEASE=""
+SELFHOST_LANE_ARG=""
 RELEASE_POLICY_RESUME=0; RELEASE_POLICY_SAMPLER_RESTORE=0
 LEASE_TRAIN_ID=""; LEASE_TARGET_SHA=""
+selfhost_lane_normalize() { printf '%s\n' "$1"; }
 usage() { :; }
 die() { printf '%s\n' "$*" >&2; exit 2; }
 '''

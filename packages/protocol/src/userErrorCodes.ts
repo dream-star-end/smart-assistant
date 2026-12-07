@@ -50,7 +50,7 @@ export const HTTP_ERROR_GROUPS = {
     "version_conflict", "wechat_account_already_bound",
   ],
   connection: [
-    "antigravity_relay_failed", "box_context_transport_unavailable", "chatgpt_proxy_unavailable",
+    "antigravity_relay_failed", "box_context_transport_unavailable",
     "codex_egress_unavailable", "codex_relay_failed", "codex_relay_upstream_failed", "connection_error",
     "dispatch_enrichment_timeout", "egress_secret_unset", "egress_unavailable", "egress_upstream_down",
     "err_container_timeout", "external_proxy_unavailable", "gateway_timeout", "github_network",
@@ -156,7 +156,7 @@ export const HTTP_ERROR_GROUPS = {
     "setup_not_found", "target_not_found", "user_not_found", "wechat_live_expired",
   ],
   permission: [
-    "admin_only", "box_exec_not_entitled", "chatgpt_proxy_forbidden", "connector_batch_approve_forbidden",
+    "admin_only", "box_exec_not_entitled", "connector_batch_approve_forbidden",
     "desktop_not_entitled", "forbidden", "github_upstream_forbidden", "hidden_system_agent",
     "minimax_voice_forbidden", "not_authorized", "not_org_member", "owner_must_transfer",
     "parent_trace_not_owned", "path_not_allowed", "permission_not_found", "scan_blocked",

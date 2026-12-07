@@ -22,6 +22,7 @@ import {
 import { classifyBackgroundSend } from "../lib/chat/continuationNudge";
 import { type ChatSession, isTurnDetached } from "../lib/chat/model";
 import type { UseChatSocket } from "./useChatSocket";
+import { type RunningSendBehavior, useLocalComposerPrefs } from "./useLocalComposerPrefs";
 
 export type UseBackgroundTurnInput = {
   chat: Pick<UseChatSocket, "status" | "dispatchStatus">;
@@ -33,9 +34,21 @@ export type UseBackgroundTurnInput = {
   /** 窄屏(<md):短文案,进 Composer 的 banner 插槽。 */
   compact: boolean;
   confirm: (opts: ConfirmOpts) => Promise<ConfirmChoice>;
+  /** 可选覆盖运行中默认发送策略；缺省实时读取 useLocalComposerPrefs()。 */
+  runningSendBehavior?: RunningSendBehavior;
 };
 
-export function useBackgroundTurn({ chat, sess, enabled, queuedCount, compact, confirm }: UseBackgroundTurnInput) {
+export function useBackgroundTurn({
+  chat,
+  sess,
+  enabled,
+  queuedCount,
+  compact,
+  confirm,
+  runningSendBehavior: runningSendBehaviorOverride,
+}: UseBackgroundTurnInput) {
+  const localPrefs = useLocalComposerPrefs();
+  const runningSendBehavior = runningSendBehaviorOverride ?? localPrefs.runningSendBehavior;
   const transport = chat.status.cls;
   const turnOpen = enabled && !!sess && isBackgroundTurnOpen(sess, chat.dispatchStatus(sess.id));
   // 保持期只对同一轮有效:换会话、换轮都从零算。
@@ -86,13 +99,19 @@ export function useBackgroundTurn({ chat, sess, enabled, queuedCount, compact, c
       }
     : null;
 
-  /** 本轮在跑时,「继续」类或重复的消息先软确认;选「先不发」返回 false,Composer 保留草稿。 */
+  /** 本轮在跑时,若策略为排队(queue),「继续」类或重复的消息先软确认;选「先不发」返回 false,Composer 保留草稿。
+   *  用户已明确选定「发送不中断(steer)」或「打断立即发送(interrupt)」时尊重所选策略,不再弹多余软确认。 */
   const guardSend = async <T>(
     text: string,
     media: readonly unknown[] | undefined,
     run: () => T | Promise<T>,
   ): Promise<T | false> => {
-    if (enabled && sess && isBackgroundTurnOpen(sess, chat.dispatchStatus(sess.id))) {
+    if (
+      runningSendBehavior === "queue" &&
+      enabled &&
+      sess &&
+      isBackgroundTurnOpen(sess, chat.dispatchStatus(sess.id))
+    ) {
       const kind = classifyBackgroundSend({ text, hasMedia: !!media?.length, runningText: runningUserText(sess) });
       if (kind && (await confirm(backgroundSendConfirm(kind, text, chat.status.cls === "connected"))) !== true) {
         return false;

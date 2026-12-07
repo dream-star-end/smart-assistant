@@ -1,6 +1,7 @@
 import { Archive, CheckCircle2, RefreshCw, Sparkles, Users, UserX, WandSparkles } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, Badge, Button, Input, Modal } from '../../../components/ui'
+import { Select } from '../../../components/ui/Select'
 import { cn } from '../../../lib/utils'
 import { type Column, DataTable, PageHeader, StatCard, StatCardRow, TimeAgo } from '../../components'
 import { adminGet, adminSend, apiErrorMessage } from '../../lib/adminApi'
@@ -239,9 +240,6 @@ export default function AutoDreamFindingsPage() {
     .filter((row) => Date.now() - new Date(row.last_seen_at).getTime() > 30 * 24 * 60 * 60 * 1000)
     .map((row) => row.id)
 
-  const selectClass =
-    'oc-field-control h-9 rounded-lg border border-border-control bg-surface px-3 text-base md:text-sm text-fg outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-ring'
-
   return (
     <div className="flex flex-col gap-5">
       <PageHeader
@@ -250,49 +248,58 @@ export default function AutoDreamFindingsPage() {
         desc={`${meta.desc} · 共 ${total} 项`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <select
+            <Select
               aria-label="流量来源筛选"
+              variant="subtle"
+              inputSize="sm"
+              className="w-auto min-w-[7.25rem]"
               value={traffic}
-              onChange={(event) => {
-                setTraffic(event.target.value)
+              onValueChange={(next) => {
+                setTraffic(next)
                 setPage(0)
               }}
-              className={selectClass}
-            >
-              <option value="production_user">真实用户</option>
-              <option value="all">全部流量</option>
-              <option value="internal_admin">内部管理员</option>
-              <option value="synthetic_canary">合成灰度</option>
-              <option value="e2e">E2E</option>
-            </select>
-            <select
+              options={[
+                { value: 'production_user', label: '真实用户' },
+                { value: 'all', label: '全部流量' },
+                { value: 'internal_admin', label: '内部管理员' },
+                { value: 'synthetic_canary', label: '合成灰度' },
+                { value: 'e2e', label: 'E2E' },
+              ]}
+            />
+            <Select
               aria-label="发现时间范围"
+              variant="subtle"
+              inputSize="sm"
+              className="w-auto min-w-[7.5rem]"
               value={seenWithin}
-              onChange={(event) => {
-                setSeenWithin(event.target.value as SeenWithin)
+              onValueChange={(next) => {
+                setSeenWithin(next as SeenWithin)
                 setPage(0)
               }}
-              className={selectClass}
-            >
-              <option value="1h">最近 1 小时</option>
-              <option value="24h">最近 24 小时</option>
-              <option value="7d">最近 7 天</option>
-              <option value="30d">最近 30 天</option>
-              <option value="all">展开全部历史</option>
-            </select>
-            <select
+              options={[
+                { value: '1h', label: '最近 1 小时' },
+                { value: '24h', label: '最近 24 小时' },
+                { value: '7d', label: '最近 7 天' },
+                { value: '30d', label: '最近 30 天' },
+                { value: 'all', label: '展开全部历史' },
+              ]}
+            />
+            <Select
               aria-label="最低影响用户数"
+              variant="subtle"
+              inputSize="sm"
+              className="w-auto min-w-[7.5rem]"
               value={minAffectedUsers}
-              onChange={(event) => {
-                setMinAffectedUsers(event.target.value)
+              onValueChange={(next) => {
+                setMinAffectedUsers(next)
                 setPage(0)
               }}
-              className={selectClass}
-            >
-              <option value="1">至少 1 位用户</option>
-              <option value="2">至少 2 位用户</option>
-              <option value="5">至少 5 位用户</option>
-            </select>
+              options={[
+                { value: '1', label: '至少 1 位用户' },
+                { value: '2', label: '至少 2 位用户' },
+                { value: '5', label: '至少 5 位用户' },
+              ]}
+            />
             <Input
               aria-label="按负责人筛选"
               value={ownerFilter}
@@ -300,34 +307,42 @@ export default function AutoDreamFindingsPage() {
               placeholder="负责人筛选"
               className="oc-field-control h-9 w-36"
             />
-            <select
+            <Select
               aria-label="模型范围筛选"
+              variant="subtle"
+              inputSize="sm"
+              className="w-auto min-w-[8.5rem]"
               value={model}
-              onChange={(event) => {
-                setModel(event.target.value)
+              onValueChange={(next) => {
+                setModel(next)
                 setPage(0)
               }}
-              className={selectClass}
-            >
-              <option value="current">当前模型{resolvedModel ? ` · ${resolvedModel}` : ''}</option>
-              <option value="all">全部模型（含历史）</option>
-            </select>
-            <select
+              options={[
+                {
+                  value: 'current',
+                  label: `当前模型${resolvedModel ? ` · ${resolvedModel}` : ''}`,
+                },
+                { value: 'all', label: '全部模型（含历史）' },
+              ]}
+            />
+            <Select
               aria-label="处理状态筛选"
+              variant="subtle"
+              inputSize="sm"
+              className="w-auto min-w-[6.75rem]"
               value={status}
-              onChange={(event) => {
-                setStatus(event.target.value)
+              onValueChange={(next) => {
+                setStatus(next)
                 setPage(0)
               }}
-              className={selectClass}
-            >
-              <option value="all">全部状态</option>
-              {Object.entries(STATUS_LABEL).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: 'all', label: '全部状态' },
+                ...Object.entries(STATUS_LABEL).map(([value, label]) => ({
+                  value,
+                  label,
+                })),
+              ]}
+            />
             <span className="text-xs tabular-nums text-faint">
               {total === 0 ? '0' : `${page * 100 + 1}–${Math.min(total, (page + 1) * 100)}`} /{' '}
               {total}

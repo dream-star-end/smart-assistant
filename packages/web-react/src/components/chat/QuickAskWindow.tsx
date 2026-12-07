@@ -7,6 +7,7 @@ import {
   Loader2,
   MessageCircleQuestion,
   Minimize2,
+  MoreHorizontal,
   Quote,
   RotateCcw,
   Square,
@@ -33,12 +34,13 @@ import {
   genQuickAskSessionId,
   QUICK_ASK_TITLE_PREFIX,
 } from "../../lib/quickAskSession";
+import { retryQuickAskModelSwitchConfirmation } from "../../hooks/retryModelSwitchConfirmationAction";
 import type { AuthSession, PublicModel, Session, User } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { altKeyLabel, modKeyLabel } from "../ChatHeader";
 import { MessageList } from "../MessageRenderer";
 import { modelLabel } from "../ModelSelector";
-import { parseModelDisplayMeta } from "../ModelSelectorExtras";
+import { parseModelDisplayMeta } from "../../lib/modelDisplayMeta";
 import { ChatInteractionContext, type ChatInteraction } from "../tool/context";
 import {
   DropdownMenu,
@@ -53,7 +55,7 @@ import {
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import type { CardCallbacks } from "./cards";
 import type { PermissionRespond } from "./permissionPromptState";
-import { snapScrollToBottomOnce } from "./stickToBottom";
+import { snapScrollToBottomOnce } from "../../lib/chat/stickToBottom";
 
 const QUICK_ASK_MODEL_STORAGE_KEY = "oc.quickAsk.model";
 const QUICK_ASK_LANES_STORAGE_PREFIX = "oc.quickAsk.lanes.";
@@ -752,12 +754,13 @@ export function QuickAskWindow({
   const followingMainline = !selectedModel && Boolean(mainlineModelId && activeModelId === mainlineModelId);
 
   const latestAssistantReply = useMemo(() => {
+    void chat.version;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const m = messages[i];
       if (m && m.role === "assistant" && m.text?.trim() && !m._errorCode) return m;
     }
     return null;
-  }, [messages]);
+  }, [messages, chat.version]);
 
   const quoteTextToMainline = useCallback(
     (rawText: string) => {
@@ -801,6 +804,12 @@ export function QuickAskWindow({
         : (msg) => {
             chat.retryMessage({ sessId: qaSessId, msgId: msg.id, agentId: effectiveAgentId });
           },
+      onRetryModelSwitchConfirmation: demo ? undefined : (target) =>
+        retryQuickAskModelSwitchConfirmation({
+          rows: chat.getMessages(qaSessId), target,
+          onRetryMessage: (msgId) => chat.retryMessage({ sessId: qaSessId, msgId, agentId: effectiveAgentId }),
+          onFallbackContinue: () => { void sendQuestion(CONTINUE_PROMPT); },
+        }),
       resolveRetryTarget: demo
         ? undefined
         : (cmid) => {
@@ -903,8 +912,8 @@ export function QuickAskWindow({
       )}
     >
       {/* Header */}
-      <header className="oc-surface-glass flex shrink-0 items-center gap-2 rounded-none border-0 border-b border-border/80 px-3 py-2.5 shadow-none">
-        <div className="flex min-w-0 items-center gap-2">
+      <header className="oc-surface-glass flex min-w-0 shrink-0 items-center gap-1.5 rounded-none border-0 border-b border-border/80 px-3 py-2.5 shadow-none sm:gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <span aria-hidden className="oc-icon-badge oc-icon-badge-accent size-7 rounded-sm">
             <Zap size={14} />
           </span>
@@ -920,7 +929,7 @@ export function QuickAskWindow({
               aria-label="选择快问模型"
               title={followingMainline ? `跟随主会话模型：${activeModelLabel}` : `当前快问模型：${activeModelLabel}`}
               className={cn(
-                "oc-btn-tactile oc-spring-press inline-flex max-w-[195px] items-center gap-1.5 rounded-full px-2.5 py-1 text-caption font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+                "oc-btn-tactile oc-spring-press inline-flex min-w-0 max-w-[130px] shrink items-center gap-1 overflow-hidden rounded-full px-2 py-1 text-caption font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:max-w-[195px] sm:gap-1.5 sm:px-2.5 [@media(hover:none)]:min-h-11",
                 modelHighlight
                   ? "border border-accent bg-accent-soft text-accent shadow-soft"
                   : "oc-btn-secondary-craft text-muted hover:text-fg",
@@ -931,9 +940,9 @@ export function QuickAskWindow({
                 size={13}
                 className="shrink-0 text-accent"
               />
-              <span className="truncate">{activeModelMeta.cleanName}</span>
+              <span className="min-w-0 truncate">{activeModelMeta.cleanName}</span>
               {activeCostLabel && (
-                <span className="shrink-0 tabular-nums text-faint">{activeCostLabel}</span>
+                <span className="hidden shrink-0 tabular-nums text-faint sm:inline">{activeCostLabel}</span>
               )}
               <ChevronDown size={12} className="shrink-0 text-faint" />
             </button>
@@ -1039,7 +1048,7 @@ export function QuickAskWindow({
             <IconButton
               size="sm"
               shape="square"
-              className="oc-btn-tactile"
+              className="oc-btn-tactile hidden sm:inline-flex"
               aria-label="引用最新回答到主线"
               title="将最新快问回答引用到主输入框"
               data-testid="quick-ask-quote-mainline"
@@ -1051,7 +1060,7 @@ export function QuickAskWindow({
           <IconButton
             size="sm"
             shape="square"
-            className="oc-btn-tactile"
+            className="oc-btn-tactile hidden sm:inline-flex"
             aria-label="转为正式对话"
             title="转为正式对话并显示在左侧列表"
             disabled={messages.length === 0 || sending}
@@ -1062,13 +1071,53 @@ export function QuickAskWindow({
           <IconButton
             size="sm"
             shape="square"
-            className="oc-btn-tactile"
+            className="oc-btn-tactile hidden sm:inline-flex"
             aria-label="清空重问"
             title="清空当前快问，重新开始"
             onClick={handleClear}
           >
             <RotateCcw size={15} />
           </IconButton>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <IconButton
+                size="sm"
+                shape="square"
+                className="oc-btn-tactile sm:hidden"
+                aria-label="更多快问操作"
+                title="更多操作"
+                data-testid="quick-ask-more-menu"
+              >
+                <MoreHorizontal size={15} />
+              </IconButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-[11rem]">
+              {onQuoteToComposer && latestAssistantReply && !sending && (
+                <DropdownMenuItem
+                  data-testid="quick-ask-menu-quote"
+                  onSelect={() => quoteTextToMainline(latestAssistantReply.text ?? "")}
+                >
+                  <Quote size={14} className="shrink-0" />
+                  <span>引用最新回答到主线</span>
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem
+                data-testid="quick-ask-menu-promote"
+                disabled={messages.length === 0 || sending}
+                onSelect={handlePromote}
+              >
+                <ArrowUpRight size={14} className="shrink-0" />
+                <span>转为正式对话</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-testid="quick-ask-menu-clear"
+                onSelect={handleClear}
+              >
+                <RotateCcw size={14} className="shrink-0" />
+                <span>清空重问</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <IconButton
             size="sm"
             shape="square"
@@ -1089,7 +1138,7 @@ export function QuickAskWindow({
           const el = e.currentTarget;
           pinnedToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 36;
         }}
-        className="min-h-0 flex-1 overflow-y-auto [&_[data-testid=timeline-short-list]]:space-y-3 [&_[data-testid=timeline-short-list]]:px-3 [&_[data-testid=timeline-short-list]]:py-3 [&_[data-testid=timeline-footer]]:pb-2 [&_[data-testid=timeline-footer]]:pt-2 [&_[data-testid=pending-permission-dock]]:px-3"
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto [&_[data-testid=timeline-short-list]]:space-y-3 [&_[data-testid=timeline-short-list]]:px-3 [&_[data-testid=timeline-short-list]]:py-3 [&_[data-testid=timeline-footer]]:pb-2 [&_[data-testid=timeline-footer]]:pt-2 [&_[data-testid=pending-permission-dock]]:px-3"
       >
         {open &&
           (messages.length === 0 && !sending ? (

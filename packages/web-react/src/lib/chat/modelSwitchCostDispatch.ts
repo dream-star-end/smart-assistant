@@ -4,14 +4,49 @@ import type { OfflineItem } from './socket'
 import type { ChatSession } from './model'
 import { ApiError, apiErrorMessage } from '../api'
 interface QueueCostDeps {
-  queue: OfflineItem[]
-  slots: Map<string, string>
-  sessions: Map<string, ChatSession>
-  clear: (sid: string, id: string) => unknown
-  notice: (sid: string, text: string) => void
-  persist?: (sid: string) => void
-  notify: () => void
+  queue: OfflineItem[];
+  slots: Map<string, string>;
+  sessions: Map<string, ChatSession>;
+  clear: (sid: string, id: string) => unknown;
+  notice: (
+    sid: string,
+    text: string,
+    meta?: { reason?: string; sourceClientMessageId?: string },
+  ) => void;
+  persist?: (sid: string) => void;
+  notify: () => void;
 }
+function applyQueuedSwitchRefusal(
+  item: OfflineItem,
+  refusalCode: string,
+  refusalMessage: string,
+  deps: QueueCostDeps,
+): void {
+  const sess = deps.sessions.get(item.sessId);
+  deps.clear(item.sessId, item.msgId);
+  if (deps.slots.get(item.sessId) === item.msgId) deps.slots.delete(item.sessId);
+  if (!sess) return;
+  if (sess._activeClientMessageId === item.msgId) {
+    sess._sendingInFlight = false;
+    sess._activeClientMessageId = undefined;
+  }
+  sess._dispatchPaused = true;
+  sess._dispatchPauseEpoch = (sess._dispatchPauseEpoch ?? 0) + 1;
+  const user = sess.messages.find((m) => m.id === item.msgId && m.role === "user");
+  if (user) {
+    user.status = "error";
+    user._errorCode = refusalCode;
+    user._errorDetail = refusalMessage;
+  }
+  const sourceClientMessageId =
+    typeof user?._recoveryOfClientMessageId === "string" && user._recoveryOfClientMessageId
+      ? user._recoveryOfClientMessageId
+      : item.msgId;
+  deps.notice(sess.id, refusalMessage, { reason: refusalCode, sourceClientMessageId });
+  deps.persist?.(sess.id);
+  deps.notify();
+}
+
 /** Reconnection must never open a modal, lose the queued payload, or strand its slot. */
 export async function authorizeQueuedModelSwitch(
   item: OfflineItem,
@@ -67,25 +102,7 @@ export async function authorizeQueuedModelSwitch(
     p.modelSwitchConsent = permit.consent
     return true
   }
-  const sess = deps.sessions.get(item.sessId)
-  deps.clear(item.sessId, item.msgId)
-  if (deps.slots.get(item.sessId) === item.msgId) deps.slots.delete(item.sessId)
-  if (sess) {
-    if (sess._activeClientMessageId === item.msgId) {
-      sess._sendingInFlight = false
-      sess._activeClientMessageId = undefined
-    }
-    sess._dispatchPaused = true
-    const user = sess.messages.find((m) => m.id === item.msgId && m.role === 'user')
-    if (user) {
-      user.status = 'error'
-      user._errorCode = refusalCode
-      user._errorDetail = refusalMessage
-    }
-    deps.notice(sess.id, refusalMessage)
-    deps.persist?.(sess.id)
-    deps.notify()
-  }
+  applyQueuedSwitchRefusal(item, refusalCode, refusalMessage, deps)
   return false
 }
 

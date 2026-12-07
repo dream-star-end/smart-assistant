@@ -33,6 +33,13 @@ import { isAutoDreamSuccessfulTurn } from './autoDream.js'
 import { noteForegroundBashToolResult } from './ccbLocalAgentCallback.js'
 import { listCollaboratorAgents } from './collaboratorAgents.js'
 import { ALLOWED_INBOUND_MODELS } from './delegatePolicy.js'
+import {
+  formatAntigravityFailoverNotice,
+  getGatewayAntigravityFailover,
+  isAntigravityFailoverEnabled,
+  isRecoverableFailoverError,
+} from './antigravityFailoverRuntime.js'
+import { getLocalCatalogView } from './modelCatalogClient.js'
 import { EMPTY_COMPLETED_TURN_NOTICE, hasPlatedAssistantOutput } from './emptyCompletedTurn.js'
 import {
   MAX_INLINE_TEXT_BYTES,
@@ -58,33 +65,40 @@ import { contextRebuildsTotal } from './metrics.js'
 import { getTurnAuthority, isEngineLocalTurnExempt, stripModelAuthorityField } from './modelAuthority.js'
 import { _isBlockingUserInputTool, _permissionRequestExpiresAt } from './pendingPermissionSnapshot.js'
 import { resolveChatRunWorkspace } from './projectWorkspace.js'
+import {
+  executeRoundtableInboundTurn,
+  shouldInterceptRoundtableTurn,
+} from './roundtable/inboundBridge.js'
 import { createRunContextDescriptor, webchatRunId } from './runContextPersist.js'
+import { isUploadMimeAllowed, uploadExtForMime } from './gatewayFilePolicy.js'
 import {
   V3_QQBOT_OUTBOUND_ADAPTER_ID,
   V3_WECHAT_OUTBOUND_ADAPTER_ID,
-  _buildContextRebuiltFrame,
-  _buildEngineErrorFrame,
+  makePeerKey,
+} from './gatewayTypes.js'
+import {
+  liveSessionReuseSkipReason,
+  localExecutionOverride,
+  readLiveRunnerModel,
+  resolveLocalExecutionIfEnforced,
+} from './localExecution.js'
+import {
   _buildSafeAntigravityRouteOverride,
   _buildSafeCodexRouteOverride,
   _buildSafeGrokRouteOverride,
   _buildSafeZcodeRouteOverride,
-  _buildTurnStatusFrame,
-  _buildTurnTraceContext,
-  _earlyRejectErrorFrames,
-  _inheritOutboundRouting,
-  isUploadMimeAllowed,
-  liveSessionReuseSkipReason,
-  localExecutionOverride,
-  makePeerKey,
-  readLiveRunnerModel,
-  resolveLocalExecutionIfEnforced,
-  uploadExtForMime,
-} from './server.js'
+} from './routeOverrides.js'
 import { markSelfClientTurnForAutoCompact } from './sessionAutoCompact.js'
 import { savePendingCheckpointWithGeneration } from './sessionCheckpointStore.js'
 import { bindAdmittedClientTurnSessionKey } from './turnDispatch.js'
 import { forwardDispatchReceiptSender, getDispatchContext } from './turnDispatchInbox.js'
 import {
+  _buildContextRebuiltFrame,
+  _buildEngineErrorFrame,
+  _buildTurnStatusFrame,
+  _buildTurnTraceContext,
+  _earlyRejectErrorFrames,
+  _inheritOutboundRouting,
   sessionStartFailureCode,
   sessionStartFailureMessage,
   userSentTurnFrames,
@@ -206,6 +220,10 @@ export async function dispatchInbound(
     }
 
     const turnAuthority = getTurnAuthority(frame as object)
+    const earlyRejectClientMessageId =
+      typeof frame.clientMessageId === 'string' && frame.clientMessageId.trim().length > 0
+        ? frame.clientMessageId.trim()
+        : undefined
     const deliverEarlyReject = (args: {
       sessionKey: string
       userId: string
@@ -218,6 +236,7 @@ export async function dispatchInbound(
         channel: frame.channel,
         peer: frame.peer,
         traceId: turnTraceId,
+        ...(earlyRejectClientMessageId ? { clientMessageId: earlyRejectClientMessageId } : {}),
       })
       for (const f of rejectFrames) this.deliver(f, adapter)
     }
@@ -398,25 +417,61 @@ export async function dispatchInbound(
         isAntigravityAuthority: turnAuthority?.engine === 'antigravity',
         inboundCollabMode: turnOpts.inboundCollabMode, swarmMode: turnOpts.swarmMode, rawUserText,
       })
+      if (
+        shouldInterceptRoundtableTurn({
+          swarmCtx,
+          safeExpertTeam: turnOpts.safeExpertTeam,
+          adapter,
+        })
+      ) {
+        if (promptQueueLifecycle?.signal.aborted) {
+          extFrame.__oc_prompt_queue_preflight_rejection = { disposition: 'retryable', reasonCode: 'LEASE_LOST' }
+          return
+        }
+        await executeRoundtableInboundTurn({
+          host: this,
+          frame: extFrame,
+          agent,
+          session,
+          sessionKey,
+          finalText,
+          turnOpts,
+          turnExecutionModel,
+          chatProjectId: chatWorkspace.chatProjectId,
+          out,
+          promptQueueLifecycle,
+          promptQueueExecutionFence,
+        })
+        return
+      }
       const advisorRes = await preambleStage.applyAdvisorPreambleIfActive({
         host: this, frame: extFrame, adapter, agent, sessionKey, safeModelForRouting, turnAuthority,
-        inboundCollabMode: turnOpts.inboundCollabMode, isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
+        inboundCollabMode: swarmCtx.effectiveCollabMode, isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
         finalText, advisorPreamble, advisorConsultParentReason: ADVISOR_CONSULT_PARENT_REASON,
         isAdvisorConsultParentEngine, deliverEarlyReject,
       })
       if (!advisorRes.ok) return
       finalText = await preambleStage.applyTeamModePreambleIfActive({
-        host: this, agent, sessionKey, safeModelForRouting, teamMode: swarmCtx.teamMode,
+        host: this, adapter, agent, sessionKey, safeModelForRouting, teamMode: swarmCtx.teamMode,
+        expertTeam: turnOpts.safeExpertTeam, isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
         finalText: advisorRes.finalText, requireLocalEngines: !isEngineLocalTurnExempt(process.env),
         listCollaboratorAgents,
+      })
+      finalText = preambleStage.appendRoundtableHandoffTailIfActive({
+        finalText,
+        roundtableHandoff: turnOpts.safeRoundtableHandoff,
+        workspaceDir: session.workspaceCwd || agent.cwd || process.cwd(),
+        log: this.log,
       })
       const swarmPayload = await preambleStage.prepareSwarmAndTurnPayload({
         host: this, frame: extFrame, agent, session, sessionKey, finalText, rawUserText,
         safeEffortLevel: turnOpts.safeEffortLevel, savedMedia: mediaPrep.savedMedia, turnAuthority, swarmCtx,
+        expertTeam: turnOpts.safeExpertTeam,
       })
       const taskType = preambleStage.stashSessionTurnState({
         host: this, session, sessionKey, agent, effectiveAgent: turnOpts.effectiveAgent, adapter,
-        teamMode: swarmCtx.teamMode, inboundCollabMode: turnOpts.inboundCollabMode,
+        teamMode: swarmCtx.teamMode, inboundCollabMode: swarmCtx.effectiveCollabMode,
+        expertTeam: turnOpts.safeExpertTeam,
         isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
         advisorTurnAllowed: advisorRes.advisorTurnAllowed, frozenAdvisorModel: advisorRes.frozenAdvisorModel,
         rawUserText, text, finalText: swarmPayload.finalText, turnTraceId, stripAdvisorPreambleFromInjected,
@@ -467,8 +522,10 @@ export async function dispatchInbound(
             )
           : undefined
       const leaderSubmitOpts = finalizeStage.buildLeaderSubmitOptions({
-        host: this, frame: extFrame, agent, session, sessionKey, turnOpts, teamMode: swarmCtx.teamMode,
-        turnReadOnly: advisorRes.advisorTurnAllowed && detectAdvisorNoWrite(rawUserText),
+        host: this, frame: extFrame, adapter, agent, session, sessionKey, turnOpts, teamMode: swarmCtx.teamMode,
+        turnReadOnly:
+          (advisorRes.advisorTurnAllowed && detectAdvisorNoWrite(rawUserText)) ||
+          swarmPayload.remoteCoordinatorReadOnly === true,
         masterHistoricalMessages, antigravitySwarmCompactionCtx: swarmPayload.antigravitySwarmCompactionCtx,
         chatProjectId: chatWorkspace.chatProjectId, turnAuthority, grokExecutionDescriptor,
         dispatchContext, promptQueueLifecycle, promptQueueExecutionFence,
@@ -494,17 +551,112 @@ export async function dispatchInbound(
       const clientTurnStartedAt = Date.now()
       let clientTurnThrew = false
       let clientTurnError: unknown | undefined
+      let activeSubmitModel = turnExecutionModel
+      let activeSession = session
+      let runtimeFailoverAttempted = false
       try {
         this.log.info('turn_pipeline_timing', {
           traceId: turnTraceId, stage: 'gateway_to_submit', elapsedMs: performance.now() - gatewayReceivedAt,
         })
-        const submitPromise = this.sessions.submit(
-          session, swarmPayload.payload, stream.onLeaderEvent, turnOpts.safeEffortLevel,
-          turnExecutionModel, turnOpts.safeRequestId, turnTraceId, turnOpts.safeConversationMode, leaderSubmitOpts,
-        )
-        try { if (typeof extFrame._onSyntheticQueued === 'function') extFrame._onSyntheticQueued() } catch (err) { void err }
-        await submitPromise
-        stream.deliverPendingApiErrorTerminal()
+        while (true) {
+          try {
+            const submitPromise = this.sessions.submit(
+              activeSession, swarmPayload.payload, stream.onLeaderEvent, turnOpts.safeEffortLevel,
+              activeSubmitModel, turnOpts.safeRequestId, turnTraceId, turnOpts.safeConversationMode, leaderSubmitOpts,
+            )
+            try { if (typeof extFrame._onSyntheticQueued === 'function') extFrame._onSyntheticQueued() } catch (err) { void err }
+            await submitPromise
+            stream.deliverPendingApiErrorTerminal()
+            if (isAntigravityFailoverEnabled(process.env) && activeSubmitModel) {
+              getGatewayAntigravityFailover().recordSuccess(activeSubmitModel)
+            }
+            break
+          } catch (submitErr) {
+            const preOutcome = stream.getTurnOutcome()
+            const zeroOutput = preOutcome.leaderFinalCount === 0 && !preOutcome.autoDreamAssistantText
+            const cls = isRecoverableFailoverError(submitErr)
+            if (
+              !runtimeFailoverAttempted &&
+              zeroOutput &&
+              cls.recoverable &&
+              activeSubmitModel &&
+              isAntigravityFailoverEnabled(process.env)
+            ) {
+              runtimeFailoverAttempted = true
+              let backupModel: string | null = null
+              let backupReason = cls.reason
+              try {
+                const view = await getLocalCatalogView()
+                const sel = getGatewayAntigravityFailover().selectRuntimeFailover({
+                  sessionKey,
+                  failedModel: activeSubmitModel,
+                  reason: cls.reason,
+                  immediateTrip: cls.immediateTrip,
+                  isRoutable: (c) => view.isRoutable(view.canonicalize(c)),
+                })
+                if (sel) {
+                  const backupCanonical = view.canonicalize(sel.toModel)
+                  const backupDesc = view.resolve(backupCanonical)
+                  if (backupDesc) {
+                    backupModel = backupCanonical
+                    backupReason = sel.reason
+                    const failoverExec = {
+                      canonicalModel: backupCanonical,
+                      engine: backupDesc.engine,
+                      supportsVision: backupDesc.supportsVision,
+                      failover: sel,
+                    }
+                    activeSession = await this.sessions.getOrCreate({
+                      sessionKey,
+                      agent: turnOpts.effectiveAgent,
+                      channel: frame.channel,
+                      peerId: frame.peer.id,
+                      userId: turnOpts.activeUserId,
+                      workspaceMode: turnOpts.safeWorkspaceMode ?? undefined,
+                      ...(chatWorkspace.workspaceCwd ? { workspaceCwd: chatWorkspace.workspaceCwd } : {}),
+                      projectId: chatWorkspace.projectId,
+                      contextFingerprint: chatWorkspace.contextFingerprint,
+                      assetsRevision: chatWorkspace.assetsRevision,
+                      effortLevel: turnOpts.safeEffortLevel,
+                      ...localExecutionOverride(failoverExec),
+                    })
+                  }
+                }
+              } catch (failoverPrepErr) {
+                this.log.warn('antigravity_runtime_failover_prep_failed', {
+                  sessionKey,
+                  fromModel: activeSubmitModel,
+                  error: failoverPrepErr instanceof Error ? failoverPrepErr.message : String(failoverPrepErr),
+                })
+              }
+              if (backupModel) {
+                const notice = formatAntigravityFailoverNotice({
+                  fromModel: activeSubmitModel,
+                  toModel: backupModel,
+                  reason: backupReason,
+                  isAudit: agent.id === 'auditor',
+                })
+                this.log.warn('antigravity_runtime_failover', {
+                  sessionKey,
+                  fromModel: activeSubmitModel,
+                  toModel: backupModel,
+                  reason: backupReason,
+                  sticky: true,
+                })
+                this.deliver(
+                  _buildTurnStatusFrame(_inheritOutboundRouting(out), {
+                    status: 'working',
+                    detail: notice,
+                  }),
+                  adapter,
+                )
+                activeSubmitModel = backupModel
+                continue
+              }
+            }
+            throw submitErr
+          }
+        }
       } catch (err) {
         clientTurnThrew = true
         clientTurnError = err

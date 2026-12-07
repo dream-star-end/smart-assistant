@@ -6,7 +6,9 @@ import {
   allowUnsafeAutomaticCheckpoint,
   automaticRetryStatus,
   emptyRecoveryRepeatsModelPlaneFailure,
+  hasMeaningfulAutomaticRecoveryProgress,
   isClientMessageId,
+  isCollaborationMode,
   maxAutomaticTurnRetryAttempt,
   modelPlaneFailureAfterSettledTools,
   normalizeTurnErrorCode,
@@ -17,10 +19,14 @@ import {
   shouldResetNativeSessionForRecovery,
   supportsAutomaticTurnRecovery,
   turnRecoveryAttemptIdentity,
+  type CollaborationMode,
 } from "@openclaude/protocol";
 import type { MessageLike } from "@openclaude/storage";
-import type { AdmissionRestartStorageDeps } from "../../dispatch/admissionRestartRecovery.js";
-import type { RecoveryJobTerminalRow } from "../../dispatch/turnRecoveryStore.js";
+import type { AdmissionRestartStorageDeps } from "../../dispatch/admissionRestartRecoveryTypes.js";
+import {
+  fenceCrashedDockerContainerForTurn,
+  type RecoveryJobTerminalRow,
+} from "../../dispatch/turnRecoveryStore.js";
 import type { LosslessTurnPayload } from "../../http/losslessTurnTape.js";
 import {
   isLeftoverRecoveryRecordsTruncated,
@@ -159,6 +165,7 @@ export type ScheduleAutoRecoveryInput = {
       | "clientMessageId"
       | "status"
       | "errorCode"
+      | "errorDetail"
       | "waiveReason"
       | "agentId"
       | "turnKey"
@@ -169,7 +176,63 @@ export type ScheduleAutoRecoveryInput = {
   clientMessageId: string | null;
   tapeSha256: string;
   currentMessages: MessageLike[];
+  /** Selfhost-only opt-in: allow auto-resume after confirmed docker container rebuild. */
+  allowConfirmedContainerRebuildAutoResume?: boolean;
 };
+
+/**
+ * Authoritative PG check proving the docker container that ran `clientMessageId`
+ * is genuinely gone/replaced (`vanished`/`stopped`/`removed`, or superseded by a
+ * newer active docker container in the same channel). Never matches a master-only
+ * restart while the old container stays `active` (preserving OCV5-241 protection).
+ */
+async function hasConfirmedDockerContainerRebuildEvidence(
+  client: PoolClient,
+  uid: bigint,
+  sessionId: string,
+  clientMessageId: string,
+): Promise<boolean> {
+  const row = (
+    await client.query<{
+      agent_container_id: string | number | null;
+      runtime_kind: string | null;
+      container_state: string | null;
+      container_status: string | null;
+      has_replacement_docker_container: boolean;
+    }>(
+      `SELECT d.agent_container_id,
+              d.runtime_kind,
+              ac.state AS container_state,
+              ac.status AS container_status,
+              EXISTS (
+                SELECT 1
+                  FROM agent_containers newer
+                 WHERE newer.user_id = d.user_id
+                   AND newer.runtime_kind = 'docker'
+                   AND newer.state = 'active'
+                   AND d.agent_container_id IS NOT NULL
+                   AND newer.id <> d.agent_container_id
+                   AND (ac.runtime_channel IS NULL OR newer.runtime_channel = ac.runtime_channel)
+              ) AS has_replacement_docker_container
+         FROM turn_dispatches d
+         -- lint-agent-containers-sql: allow — 必须读取原 docker 容器 vanished/active 状态以证明容器重建完成
+         LEFT JOIN agent_containers ac
+           ON ac.id = d.agent_container_id AND ac.runtime_kind = 'docker'
+        WHERE d.user_id = $1
+          AND d.session_id = $2
+          AND d.client_message_id = $3
+        ORDER BY d.admitted_at DESC, d.attempt_no DESC, d.dispatch_id DESC
+        LIMIT 1`,
+      [uid.toString(), sessionId, clientMessageId],
+    )
+  ).rows[0];
+  if (!row) return false;
+  if (row.runtime_kind !== "docker") return false;
+  if (row.agent_container_id === null || row.agent_container_id === undefined) return false;
+  if (row.container_state === "vanished") return true;
+  if (row.container_status === "stopped" || row.container_status === "removed") return true;
+  return row.has_replacement_docker_container === true;
+}
 
 type DeclineReason = Extract<AutomaticRecoveryDecision, { scheduled: false }>["reason"];
 
@@ -251,7 +314,17 @@ async function evaluateRecoveryEligibility(
   if (status === "completed" && assessment.mode !== "checkpoint") {
     return { ok: false, reason: "completed_without_checkpoint" };
   }
+  const confirmedContainerRebuildServiceRestart =
+    input.allowConfirmedContainerRebuildAutoResume === true &&
+    normalizeTurnErrorCode(errorCode) === "service_restart" &&
+    (await hasConfirmedDockerContainerRebuildEvidence(
+      client,
+      input.uid,
+      input.sessionId,
+      clientMessageId,
+    ));
   if (
+    !confirmedContainerRebuildServiceRestart &&
     shouldDeclineLiveServiceRestartRecovery({
       errorCode,
       records: recoveryRecords,
@@ -263,6 +336,7 @@ async function evaluateRecoveryEligibility(
   }
   const replayOverSyntheticCheckpoint = emptyOriginalReplay && assessment.mode === "checkpoint";
   const checkpointUnsafe =
+    !confirmedContainerRebuildServiceRestart &&
     assessment.mode === "checkpoint" &&
     !assessment.checkpointSafe &&
     !replayOverSyntheticCheckpoint &&
@@ -276,15 +350,26 @@ async function evaluateRecoveryEligibility(
   if (checkpointUnsafe) return { ok: false, reason: "checkpoint_unsafe" };
 
   const replayUnproven =
+    !confirmedContainerRebuildServiceRestart &&
     assessment.mode === "replay" &&
     !emptyOriginalReplay &&
     (!assessment.checkpointSafe || !recoveryWithoutCheckpointIsProven(errorCode));
   if (replayUnproven) return { ok: false, reason: "replay_not_proven" };
 
+  const resolvedMode: "checkpoint" | "replay" = confirmedContainerRebuildServiceRestart
+    ? assessment.mode === "checkpoint" ||
+      hasSuccessfulUpstreamUsage ||
+      hasMeaningfulAutomaticRecoveryProgress(combinedRecords)
+      ? "checkpoint"
+      : "replay"
+    : replayOverSyntheticCheckpoint
+      ? "replay"
+      : assessment.mode;
+
   return {
     ok: true,
     eligibility: {
-      mode: replayOverSyntheticCheckpoint ? "replay" : assessment.mode,
+      mode: resolvedMode,
       assessment,
       recoveryRecords,
       combinedRecords,
@@ -336,6 +421,10 @@ function resolveSwarmModeForRecovery(
   exactText: string,
   tools: LosslessTurnPayload["tools"],
 ): boolean | undefined {
+  if (isCollaborationMode(route.collabMode)) {
+    if (route.collabMode === "swarm") return true;
+    return Boolean(parseSwarmSlashCommand(exactText)?.matched);
+  }
   if (typeof route.swarmMode === "boolean") return route.swarmMode;
   if (parseSwarmSlashCommand(exactText)?.matched) return true;
   const usedSwarmTool = (tools ?? []).some((t) => {
@@ -447,8 +536,21 @@ function buildAutomaticRecoveryRequest(params: {
     request.effortLevel = route.effortLevel;
   }
   if (typeof route.model === "string" && route.model.length > 0) request.model = route.model;
-  if (route.teamMode === true) request.teamMode = true;
   const resolvedSwarmMode = resolveSwarmModeForRecovery(route, exactText, input.turn.payload.tools);
+  if (isCollaborationMode(route.collabMode)) {
+    const effectiveCollabMode: CollaborationMode =
+      resolvedSwarmMode === true ? "swarm" : route.collabMode;
+    request.collabMode = effectiveCollabMode;
+    if (effectiveCollabMode === "team") request.teamMode = true;
+  } else if (route.teamMode === true) {
+    request.teamMode = true;
+  }
+  if (typeof route.advisorModel === "string" && route.advisorModel.length > 0) {
+    request.advisorModel = route.advisorModel;
+  }
+  if (typeof route.collabConfigVersion === "string" && route.collabConfigVersion.length > 0) {
+    request.collabConfigVersion = route.collabConfigVersion;
+  }
   if (resolvedSwarmMode !== undefined) request.swarmMode = resolvedSwarmMode;
   return { displayText, request };
 }
@@ -619,6 +721,20 @@ async function enqueueAndFinalizeRecovery(
   };
 }
 
+function collectTurnErrorSignals(input: ScheduleAutoRecoveryInput): string[] {
+  const details: string[] = [];
+  if (typeof input.turn.payload.errorDetail === "string" && input.turn.payload.errorDetail.trim()) {
+    details.push(input.turn.payload.errorDetail);
+  }
+  for (const record of input.turn.records) {
+    const p = record.payload as Record<string, unknown>;
+    if (typeof p._errorCode === "string" && p._errorCode.trim()) details.push(p._errorCode);
+    if (typeof p._errorDetail === "string" && p._errorDetail.trim()) details.push(p._errorDetail);
+    if (p._isError === true && typeof p.text === "string" && p.text.trim()) details.push(p.text);
+  }
+  return details;
+}
+
 export async function scheduleAutomaticRecoveryForFinalizedTurn(
   client: PoolClient,
   input: ScheduleAutoRecoveryInput,
@@ -649,6 +765,14 @@ export async function scheduleAutomaticRecoveryForFinalizedTurn(
   }
   const errorCode =
     terminalRecordErrorCode || input.turn.payload.errorCode || input.turn.payload.waiveReason || "";
+  await fenceCrashedDockerContainerForTurn(client, {
+    uid: input.uid,
+    sessionId: input.sessionId,
+    clientMessageId,
+    errorCode,
+    errorDetail: input.turn.payload.errorDetail,
+    errorDetails: collectTurnErrorSignals(input),
+  });
   if (!supportsAutomaticTurnRecovery(errorCode)) {
     return {
       decision: makeDeclinedDecision(clientMessageId, "not_recoverable", errorCode),

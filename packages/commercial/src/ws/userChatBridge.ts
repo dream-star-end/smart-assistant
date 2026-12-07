@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import { DEFAULT_CODEX_ENGINE_MODEL, type DurableCodexBilling } from "@openclaude/protocol";
+import type { DurableCodexBilling } from "@openclaude/protocol";
 import { inboundSessionKey, observeUserContentReview } from '@openclaude/gateway';
 import { OutboundRingBuffer, DEFAULT_RING_CONFIG } from "@openclaude/gateway";
 import {
@@ -172,9 +172,7 @@ function resolveTeamLeaderModel(
   pricing: PricingCache | undefined,
   checker: ModelCheckerHandle | null,
 ): string {
-  let effectiveModel = DEFAULT_CODEX_ENGINE_MODEL;
-  effectiveModel = resolveBridgeTeamLeaderModel(pricing, checker);
-  return effectiveModel;
+  return resolveBridgeTeamLeaderModel(pricing, checker);
 }
 
 function handleTurnDispatchReceiptFromBridge(
@@ -208,16 +206,35 @@ function handleTurnDispatchReceiptFromBridge(
       agentContainerId: containerId,
       runtimeKind: endpoint.desktop ? "desktop" : "docker",
     } : {}),
+    isRemoteExecution: (ref) => ctx.remoteUpstreamPerformanceTracker.isTrackedRemoteTurn(ref),
     claimEnrichmentTerminalization, acceptEnrichmentReceipt, dropAdmittedDispatch,
     settleCronOriginClaim, noteDispatchStreamFrame,
-    onDispatchAccepted: (rec, state) => tryMarkLegacyColdInstallFromReceipt(
-      { ...rec, state },
-      { uid, pendingMigrationInstalls, markPlacementMigrationInstalled: deps.markPlacementMigrationInstalled, warn: (m, meta) => bridgeLog?.warn(m, meta) },
-    ),
-    onFollowupActiveReceipt: (r) => tryMarkLegacyColdInstallFromReceipt(
-      r,
-      { uid, pendingMigrationInstalls, markPlacementMigrationInstalled: deps.markPlacementMigrationInstalled, warn: (m, meta) => bridgeLog?.warn(m, meta) },
-    ),
+    onDispatchAccepted: (rec, state, outcome) => {
+      tryMarkLegacyColdInstallFromReceipt(
+        { ...rec, state },
+        { uid, pendingMigrationInstalls, markPlacementMigrationInstalled: deps.markPlacementMigrationInstalled, warn: (m, meta) => bridgeLog?.warn(m, meta) },
+      );
+      if (state === "terminal") {
+        ctx.remoteUpstreamPerformanceTracker.observeTerminalReceipt(
+          { clientMessageId: rec.clientMessageId, dispatchId: rec.dispatchId, sessionId: rec.sessionId, outcome },
+          deps.pgPool,
+          (message, fields) => bridgeLog?.warn(message, fields),
+        );
+      }
+    },
+    onFollowupActiveReceipt: (r) => {
+      tryMarkLegacyColdInstallFromReceipt(
+        r,
+        { uid, pendingMigrationInstalls, markPlacementMigrationInstalled: deps.markPlacementMigrationInstalled, warn: (m, meta) => bridgeLog?.warn(m, meta) },
+      );
+      if (r.state === "terminal") {
+        ctx.remoteUpstreamPerformanceTracker.observeTerminalReceipt(
+          r,
+          deps.pgPool,
+          (message, fields) => bridgeLog?.warn(message, fields),
+        );
+      }
+    },
     hasCronOriginClaim: (dispatchId) => cronOriginClaimWaiters.has(dispatchId),
     broadcast: (frame) => { broadcastToUser(uid, frame); },
     warn: (message, meta) => bridgeLog?.warn(message, meta),

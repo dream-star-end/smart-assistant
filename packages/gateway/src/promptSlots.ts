@@ -97,7 +97,7 @@ const PLATFORM_CAPABILITIES_FALLBACK = `# Platform capabilities
 
 你是 OpenClaude 平台容器内的 AI 助手(Web 交互),可直接执行 Bash 命令(无需 SSH)。
 
-系统操作与设置帮助：用 Bash 加载 \`/run/oc/platform/current/bin/oc-system skill\`，再按主题读取；具体操作和界面协议按需提供。
+系统操作与平台指南：用户问平台功能/入口/能做什么或需查改设置时，优先读 \`skill_view("platform-guide")\` 或用 Bash 加载 \`/run/oc/platform/current/bin/oc-system skill\` 按主题读取；低风险代办走 \`oc-system apply\`，中/高风险走 \`oc-system prepare\` 确认卡。
 
 ## 多媒体与文件
 
@@ -145,7 +145,7 @@ const PLATFORM_CAPABILITIES_FALLBACK = `# Platform capabilities
 - **给推荐**:能判断就把推荐项放第一位并标「(推荐)」,附一句理由;确实拿不准就说明缺哪条信息,不要把问题原样甩回去。
 - 只问真正需要用户拍板的事;可逆、低风险的琐碎选择自己定,在回复里说明即可。
 <!-- oc-engine:cursor,other:end -->
-- 任务验收默认由用户确认;用户明确授权且接口支持时,Agent 可用 \`oc-task ticket done\`(带 \`expectedVersion\`/\`reason\`/\`evidence\`)关单:先读任务及评论并核真实交付证据,写后回读状态与审计;盘点标签不算授权,不得冒充 human,取消与重开由人操作。
+- 任务验收默认由用户确认;用户明确授权且接口支持时,Agent 可用 \`oc-task ticket done\`(带 \`expectedVersion\`/\`reason\`/\`evidence\`)关单;个人版在用户明确授权时亦可用 \`oc-task ticket cancel\`(带 \`expectedVersion\`/\`reason\`/\`evidence\`)带审计取消:先读任务及评论并核真实证据,写后回读状态与审计;盘点标签不算授权,不得冒充 human,商业版取消与全环境重开仍由人操作。
 - 任务单仍需用户本人批准(backlog)或验收(waiting_human)时,调用 MCP \`present_task_approval\`(id 用面板 identifier)贴审批卡并立刻结束本回合,不要让用户去打开任务面板;审批卡与权限细则按需读 \`/run/oc/platform/current/bin/oc-system skill tasks\`。
 
 ## 子 Agent 与并行处理
@@ -225,6 +225,22 @@ export function resolvePromptUserRole(ctx?: { userRole?: string }): 'user' | 'ad
   return process.env.OC_USER_ROLE === 'admin' ? 'admin' : 'user'
 }
 
+function stripTrailingHorizontalWhitespacePerLine(text: string): string {
+  // Linear O(n) replacement for `/[^\S\n]+$/gm` (eliminates quadratic V8 backtracking on wide space-padded lines).
+  const parts = text.split(/([\n\r\u2028\u2029])/)
+  for (let i = 0; i < parts.length; i += 2) {
+    const seg = parts[i]!
+    let end = seg.length
+    while (end > 0) {
+      const ch = seg[end - 1]!
+      if (ch === '\n' || !/\s/.test(ch)) break
+      end -= 1
+    }
+    if (end !== seg.length) parts[i] = seg.slice(0, end)
+  }
+  return parts.join('')
+}
+
 export function stripBaselineRestrictions(text: string): string {
   if (!text.includes(BASELINE_RESTRICT_START) && !text.includes(BASELINE_RESTRICT_END)) {
     return text
@@ -236,7 +252,10 @@ export function stripBaselineRestrictions(text: string): string {
     /<!-- oc-baseline-restrict:start -->[\s\S]*?<!-- oc-baseline-restrict:end -->/g,
     '',
   )
-  return stripped.replace(/\n{3,}/g, '\n\n').replace(/[^\S\n]+$/gm, '').trimEnd() + (text.endsWith('\n') ? '\n' : '')
+  return (
+    stripTrailingHorizontalWhitespacePerLine(stripped.replace(/\n{3,}/g, '\n\n')).trimEnd() +
+    (text.endsWith('\n') ? '\n' : '')
+  )
 }
 
 export interface PromptSlotContext {
@@ -254,8 +273,7 @@ export interface PromptSlotContext {
   /** catalog/签名 descriptor 的视觉能力；存在时覆盖 baked 静态表。 */
   modelSupportsVision?: boolean
   /** CCB effort level — 'xhigh' / 'max' 触发科研守则 slot,其它值(含 undefined)不触发。
-   *  仅在 Opus 4.7 + 用户在"思考深度"菜单里选到 xhigh/max 档位时才会是这两个值
-   *  (UI 入口见 packages/web/public/modules/effortMode.js)。 */
+   *  仅在 Opus 4.7 + 用户在"思考深度"菜单里选到 xhigh/max 档位时才会是这两个值。 */
   effortLevel?: string
   /** Phase 5 — 当前会话的 GitHub repo 绑定快照(来自 SessionRepoWorkspaceManager.getRepoSnapshot(sessionId))。
    *  null = 没绑定;否则按 status 三态生成 repo slot。 */
@@ -1671,6 +1689,18 @@ export async function fetchPlatformSlotsFromMaster(
   return r === null ? null : r.slots
 }
 
+type PlatformSlotsDetailedResult = {
+  ok: boolean
+  slots: RemotePlatformSlot[]
+  promptPolicy?: PromptPrivacyPolicy
+}
+
+/**
+ * In-flight request coalescing for identical `(url, bearer)` fetches.
+ * Never caches after settlement — preserves fresh privacy consent on every sequential turn.
+ */
+const inFlightPlatformSlotFetches = new Map<string, Promise<PlatformSlotsDetailedResult>>()
+
 /**
  * 同 {@link fetchPlatformSlotsFromMaster},但区分「master 正常返回(可能为空)」与「拉取失败」:
  * Intelligent UI 开关比对(intelligentUiDesired.ts)要知道失败,失败时不能当成「已关闭」。
@@ -1678,7 +1708,7 @@ export async function fetchPlatformSlotsFromMaster(
 export async function fetchPlatformSlotsFromMasterDetailed(
   ctx: PromptSlotContext,
   deps: FetchPlatformSlotsDeps = {},
-): Promise<{ ok: boolean; slots: RemotePlatformSlot[]; promptPolicy?: PromptPrivacyPolicy } | null> {
+): Promise<PlatformSlotsDetailedResult | null> {
   const env = deps.env ?? process.env
   const baseUrl = env[ENV_MASTER_URL]
   const bearer = env[ENV_CONTAINER_TOKEN]
@@ -1695,73 +1725,96 @@ export async function fetchPlatformSlotsFromMasterDetailed(
   if (isWebRenderedIuiSessionKey(ctx.sessionKey) && !isWebchatSessionKey(ctx.sessionKey)) query.set('surface', 'taskboard')
   if (query.size) url += `?${query}`
 
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  let status: number
-  let bodyText: string
-  try {
-    const res = await fetcher(url, {
-      method: 'GET',
-      headers: { authorization: `Bearer ${bearer}` },
-      signal: controller.signal,
-    })
-    status = res.statusCode
-    bodyText = await readBoundedText(res.body, 256 * 1024)
-  } catch (err) {
-    // 网络 / DNS / abort —— 容器 spawn 期间 master 出问题,fail-soft 返 [],
-    // 主流程照常推进。warn 不 error:slot 缺席不影响功能正确性。
-    slotsLog.warn('platform slot fetch failed, returning empty', undefined, err)
-    return { ok: false, slots: [] }
-  } finally {
-    clearTimeout(timer)
-  }
-
-  if (status !== 200) {
-    // 401/403 = 容器 token 不对或 bound_ip 不匹配(env 注错 / 容器迁移),
-    // 5xx = master 本身出问题。两种都不在 spawn 路径上做花式重试。
-    slotsLog.warn('platform slot fetch non-200', { status })
-    return { ok: false, slots: [] }
-  }
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(bodyText)
-  } catch {
-    slotsLog.warn('platform slot response JSON parse failed')
-    return { ok: false, slots: [] }
-  }
-
-  // 防御性 shape 校验:必须是 `{ slots: [...] }`。
-  if (
-    parsed === null ||
-    typeof parsed !== 'object' ||
-    !Array.isArray((parsed as { slots: unknown }).slots)
-  ) {
-    return { ok: false, slots: [] }
-  }
-
-  const out: RemotePlatformSlot[] = []
-  for (const raw of (parsed as { slots: unknown[] }).slots) {
-    if (raw === null || typeof raw !== 'object') continue
-    const r = raw as Record<string, unknown>
-    const name = typeof r.name === 'string' ? r.name : null
-    const content = typeof r.content === 'string' ? r.content : null
-    if (!name || !PLATFORM_SLOT_WHITELIST.has(name)) continue
-    if (content === null) continue
-    const trimmed = content.trim()
-    if (!trimmed) continue
-    // MODEL_HINT 必须带 canonicalModelId(provider 已 canonicalize 的 model id),
-    // 否则容器侧 metric label 防线会失效 —— 直接丢弃这条 slot 比注入但缺 meta 安全。
-    if (name === 'MODEL_HINT') {
-      const cid = typeof r.canonicalModelId === 'string' ? r.canonicalModelId : null
-      if (!cid || cid.length === 0) continue
-      out.push({ name, content: trimmed, canonicalModelId: cid })
-    } else {
-      out.push({ name, content: trimmed })
+  const coalesceKey = deps.fetcher === undefined ? `${url}\0${bearer}` : undefined
+  if (coalesceKey !== undefined) {
+    const existing = inFlightPlatformSlotFetches.get(coalesceKey)
+    if (existing) {
+      return structuredClone(await existing)
     }
   }
-  const promptPolicy = parsePromptPrivacyPolicy((parsed as Record<string, unknown>).promptPolicy)
-  return { ok: true, slots: out, ...(promptPolicy ? { promptPolicy } : {}) }
+
+  const runFetch = async (): Promise<PlatformSlotsDetailedResult> => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    let status: number
+    let bodyText: string
+    try {
+      const res = await fetcher(url, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${bearer}` },
+        signal: controller.signal,
+      })
+      status = res.statusCode
+      bodyText = await readBoundedText(res.body, 256 * 1024)
+    } catch (err) {
+      // 网络 / DNS / abort —— 容器 spawn 期间 master 出问题,fail-soft 返 [],
+      // 主流程照常推进。warn 不 error:slot 缺席不影响功能正确性。
+      slotsLog.warn('platform slot fetch failed, returning empty', undefined, err)
+      return { ok: false, slots: [] }
+    } finally {
+      clearTimeout(timer)
+    }
+
+    if (status !== 200) {
+      // 401/403 = 容器 token 不对或 bound_ip 不匹配(env 注错 / 容器迁移),
+      // 5xx = master 本身出问题。两种都不在 spawn 路径上做花式重试。
+      slotsLog.warn('platform slot fetch non-200', { status })
+      return { ok: false, slots: [] }
+    }
+
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(bodyText)
+    } catch {
+      slotsLog.warn('platform slot response JSON parse failed')
+      return { ok: false, slots: [] }
+    }
+
+    // 防御性 shape 校验:必须是 `{ slots: [...] }`。
+    if (
+      parsed === null ||
+      typeof parsed !== 'object' ||
+      !Array.isArray((parsed as { slots: unknown }).slots)
+    ) {
+      return { ok: false, slots: [] }
+    }
+
+    const out: RemotePlatformSlot[] = []
+    for (const raw of (parsed as { slots: unknown[] }).slots) {
+      if (raw === null || typeof raw !== 'object') continue
+      const r = raw as Record<string, unknown>
+      const name = typeof r.name === 'string' ? r.name : null
+      const content = typeof r.content === 'string' ? r.content : null
+      if (!name || !PLATFORM_SLOT_WHITELIST.has(name)) continue
+      if (content === null) continue
+      const trimmed = content.trim()
+      if (!trimmed) continue
+      // MODEL_HINT 必须带 canonicalModelId(provider 已 canonicalize 的 model id),
+      // 否则容器侧 metric label 防线会失效 —— 直接丢弃这条 slot 比注入但缺 meta 安全。
+      if (name === 'MODEL_HINT') {
+        const cid = typeof r.canonicalModelId === 'string' ? r.canonicalModelId : null
+        if (!cid || cid.length === 0) continue
+        out.push({ name, content: trimmed, canonicalModelId: cid })
+      } else {
+        out.push({ name, content: trimmed })
+      }
+    }
+    const promptPolicy = parsePromptPrivacyPolicy((parsed as Record<string, unknown>).promptPolicy)
+    return { ok: true, slots: out, ...(promptPolicy ? { promptPolicy } : {}) }
+  }
+
+  if (coalesceKey === undefined) {
+    return runFetch()
+  }
+  const promise = runFetch()
+  inFlightPlatformSlotFetches.set(coalesceKey, promise)
+  try {
+    return structuredClone(await promise)
+  } finally {
+    if (inFlightPlatformSlotFetches.get(coalesceKey) === promise) {
+      inFlightPlatformSlotFetches.delete(coalesceKey)
+    }
+  }
 }
 
 async function readBoundedText(

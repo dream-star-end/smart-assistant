@@ -1,3 +1,5 @@
+import { isRemoteDriverChildSessionKey, parseSessionKey } from "@openclaude/protocol";
+
 /**
  * Visible-orphan classification for turnDispatchReconciler (design rev2 §方向2).
  * Pure so unit tests do not need a fake PG for the three branches.
@@ -45,6 +47,36 @@ export interface VisibleOrphanEvidence {
    * that registry in this patch.
    */
   persistBacklogUndetermined?: boolean;
+}
+
+const HEADLESS_INTERNAL_CHANNELS = new Set([
+  "swarm",
+  "delegate",
+  "cron",
+  "task",
+  "taskboard",
+]);
+
+/**
+ * Returns true when `sessionId` belongs to a headless internal session
+ * (swarm worker, delegate, cron, task, taskboard) that has no user-visible
+ * chat bubble/timeline. Reuses `@openclaude/protocol` sessionKey conventions.
+ */
+export function isHeadlessInternalSession(sessionId: string): boolean {
+  if (!sessionId) return false;
+  if (isRemoteDriverChildSessionKey(sessionId)) return true;
+  if (!sessionId.startsWith("agent:")) return false;
+  try {
+    const parsed = parseSessionKey(sessionId);
+    if (parsed.channel && HEADLESS_INTERNAL_CHANNELS.has(parsed.channel)) {
+      return true;
+    }
+    return false;
+  } catch {
+    // Non-dm/group keys such as `agent:<id>:delegate:...` or `agent:<id>:taskboard:...`
+    const kind = sessionId.split(":")[2] ?? "";
+    return HEADLESS_INTERNAL_CHANNELS.has(kind);
+  }
 }
 
 /** Interrupt and 6h hard-cap must fence the producer so leftover frames/settlement are rejected. */

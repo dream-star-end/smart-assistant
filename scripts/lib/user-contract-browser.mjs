@@ -3,6 +3,18 @@ import { join } from "node:path";
 import { selectJourneyModel } from "./journey-browser.mjs";
 import { assertOutbound, parseFrame, turnEvidence, turnPolicy, continuationCode, continuationPrompts, assertSameSession, assertContinuationAnswer } from "./user-contract.mjs";
 
+export function newSessionButton(page) {
+  // OCV5-992 renamed the persistent sidebar primary button to "新建任务" (with sr-only "（新建会话）"),
+  // while sidebar-empty-all still briefly renders a "新建会话" button before sessions hydrate.
+  // Match the persistent [data-sidebar-new] primary button first, falling back to exact role/text
+  // for older releases and synthetic test fixtures.
+  return page
+    .locator('[data-sidebar-new] button[data-product-feature="chat-basics"]')
+    .or(page.getByRole("button", { name: /^(新建任务|新建会话)$/ }))
+    .or(page.getByText(/^(新建任务|新建会话)$/))
+    .first();
+}
+
 export async function coldUiLogin(page, options, password) {
   // A fresh context has no cookies, IndexedDB or service workers. Clear web storage
   // once on the landing page, never add an init script that would erase UI login.
@@ -10,12 +22,32 @@ export async function coldUiLogin(page, options, password) {
   // OCV5-437:只记计数查不出是哪一块、为什么。按路径(不带 query,防带出令牌)记网络错误/HTTP 状态;
   // Chromium 对 404 脚本既给 response 又给 requestfailed(ERR_ABORTED),同一路径合并成一条。
   const scriptReasons = new Map();
+  let networkChangedTimer = null;
+  let triggerNetworkChanged = null;
+  const isPureNetworkChanged = () =>
+    pageErrors.length === 0 &&
+    scriptReasons.size > 0 &&
+    [...scriptReasons.values()].every((reasons) => reasons.every((r) => r === "net::ERR_NETWORK_CHANGED"));
+  const scheduleNetworkChangedCheck = () => {
+    if (!triggerNetworkChanged || networkChangedTimer) return;
+    networkChangedTimer = setTimeout(() => {
+      networkChangedTimer = null;
+      if (isPureNetworkChanged()) triggerNetworkChanged?.();
+    }, 400);
+  };
+  const clearNetworkChangedTimer = () => {
+    if (networkChangedTimer) {
+      clearTimeout(networkChangedTimer);
+      networkChangedTimer = null;
+    }
+  };
   const noteScript = (url, reason) => {
     let path = url;
     try { path = new URL(url).pathname; } catch {}
     const reasons = scriptReasons.get(path) ?? [];
     if (!reasons.includes(reason)) reasons.push(reason);
     scriptReasons.set(path, reasons);
+    if (reason === "net::ERR_NETWORK_CHANGED") scheduleNetworkChangedCheck();
   };
   const onPageError = (error) => { if (pageErrors.length < 3) pageErrors.push(error.name); };
   const onRequestFailed = (request) => {
@@ -29,17 +61,65 @@ export async function coldUiLogin(page, options, password) {
   page.on("pageerror", onPageError);
   page.on("requestfailed", onRequestFailed);
   page.on("response", onResponse);
-  const landing = await page.goto(options.base, { waitUntil: "domcontentloaded" });
-  if (!landing?.ok()) throw new Error(`Cold landing HTTP ${landing?.status() ?? "no response"}`);
-  await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
-  if (await page.evaluate(() => localStorage.getItem("oc_auth_hint")) !== null) throw new Error("Cold context contains auth hint");
+  const totalTimeoutMs = options.renderTimeoutMs ?? 60_000;
+  const maxNetworkChangedRetries = options.networkChangedRetries ?? 2;
+  const networkChangedRetryDelayMs = options.networkChangedRetryDelayMs ?? 750;
+  const deadline = Date.now() + totalTimeoutMs;
+  const gotoColdLanding = async () => {
+    const landing = await page.goto(options.base, { waitUntil: "domcontentloaded" });
+    if (!landing?.ok()) throw new Error(`Cold landing HTTP ${landing?.status() ?? "no response"}`);
+    await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+    if (await page.evaluate(() => localStorage.getItem("oc_auth_hint")) !== null) throw new Error("Cold context contains auth hint");
+  };
   try {
-    // A cold master can be healthy before its browser has fetched and executed
-    // the UI bundle. Keep the real login requirement; only extend that bounded
-    // render wait, never substitute an API login or reuse an authenticated page.
-    await page.getByRole("button", { name: "登录", exact: true }).first()
-      .waitFor({ state: "visible", timeout: options.renderTimeoutMs ?? 60_000 });
-  } catch {
+    for (let attempt = 0; ; attempt++) {
+      pageErrors.length = 0;
+      scriptReasons.clear();
+      clearNetworkChangedTimer();
+      const networkChangedPromise = attempt < maxNetworkChangedRetries
+        ? new Promise((resolve) => { triggerNetworkChanged = () => resolve("network_changed"); })
+        : null;
+      try {
+        await gotoColdLanding();
+      } catch (navErr) {
+        if (
+          attempt < maxNetworkChangedRetries &&
+          String(navErr?.message ?? "").includes("ERR_NETWORK_CHANGED") &&
+          deadline - Date.now() > networkChangedRetryDelayMs + 1_000
+        ) {
+          triggerNetworkChanged = null;
+          clearNetworkChangedTimer();
+          await new Promise((resolve) => setTimeout(resolve, networkChangedRetryDelayMs));
+          continue;
+        }
+        throw navErr;
+      }
+      const remainingMs = Math.max(1_000, deadline - Date.now());
+      // A cold master can be healthy before its browser has fetched and executed
+      // the UI bundle. Keep the real login requirement; only extend that bounded
+      // render wait, never substitute an API login or reuse an authenticated page.
+      // Transient host netlink churn (e.g. Docker veth/bridge events right after
+      // cutover) can abort in-flight ES module fetches with net::ERR_NETWORK_CHANGED;
+      // reload at most maxNetworkChangedRetries times when that is the sole script error.
+      const loginReady = page.getByRole("button", { name: "登录", exact: true }).first()
+        .waitFor({ state: "visible", timeout: remainingMs })
+        .then(() => "ready");
+      const outcome = networkChangedPromise
+        ? await Promise.race([loginReady, networkChangedPromise])
+        : await loginReady;
+      triggerNetworkChanged = null;
+      clearNetworkChangedTimer();
+      if (outcome === "ready") break;
+      loginReady.catch(() => {});
+      if (deadline - Date.now() <= networkChangedRetryDelayMs + 1_000) {
+        throw new Error("Cold login timeout after ERR_NETWORK_CHANGED");
+      }
+      await new Promise((resolve) => setTimeout(resolve, networkChangedRetryDelayMs));
+    }
+  } catch (err) {
+    if (err instanceof Error && /^Cold landing HTTP |^Cold context contains auth hint/.test(err.message)) {
+      throw err;
+    }
     const state = await page.evaluate(() => ({ readyState: document.readyState,
       rootChildren: document.getElementById("root")?.childElementCount ?? -1,
       rootText: (document.getElementById("root")?.innerText ?? "").replace(/\s+/g, " ").trim().slice(0, 80) }))
@@ -48,6 +128,8 @@ export async function coldUiLogin(page, options, password) {
     throw new Error(`Cold login not rendered: ${JSON.stringify({
       ...state, pageErrors, failedScripts: scriptReasons.size, scriptFailures })}`);
   } finally {
+    triggerNetworkChanged = null;
+    clearNetworkChangedTimer();
     page.off("pageerror", onPageError);
     page.off("requestfailed", onRequestFailed);
     page.off("response", onResponse);
@@ -59,13 +141,13 @@ export async function coldUiLogin(page, options, password) {
   // Observe the actual UI submission, never call auth API or supply a token.
   const submitted = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/auth/login" && r.request().method() === "POST");
   await Promise.all([submitted.then((r) => { if (!r.ok()) throw new Error(`UI login HTTP ${r.status()}`); }), form.getByRole("button", { name: "登录", exact: true }).click()]);
-  await page.getByText("新建会话", { exact: true }).first().waitFor({ state: "visible" });
+  await newSessionButton(page).waitFor({ state: "visible" });
   const url = new URL(page.url());
   if (url.origin !== options.base || /login|register|reset/i.test(url.pathname + url.hash)) throw new Error("Login did not reach the application URL");
   await newSession(page);
 }
 export async function newSession(page) {
-  await page.getByText("新建会话", { exact: true }).first().click();
+  await newSessionButton(page).click();
   await page.locator("textarea").first().waitFor({ state: "visible" });
   // Visibility alone can still match the previous session while React commits
   // the navigation. Establish a genuinely empty session before capturing rows.

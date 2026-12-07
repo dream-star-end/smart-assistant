@@ -11,11 +11,9 @@ import {
   MessageSquare,
   Minimize2,
   Moon,
-  Plug,
   Plus,
   Search,
   Share2,
-  Target,
 } from "lucide-react";
 import {
   type CSSProperties,
@@ -59,9 +57,9 @@ import {
 import "./palette/paletteUpgrade.css";
 import { HighlightedText } from "./sidebar/highlight";
 import { Badge, StatusPill, useToast } from "./ui";
-import { AtelierIcon } from "./ui/AtelierIcons";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
 import { ModelFamilyIcon } from "./ui/ModelFamilyIcons";
+import { SolarIcon, type SolarIconName } from "./ui/SolarIcons";
 
 export const PALETTE_SEARCH_DEBOUNCE_MS = 200;
 const ASSET_SEARCH_LIMIT = 20;
@@ -88,8 +86,10 @@ export type CommandPaletteProps = {
   onNewSessionInProject?: (projectId: string) => void;
   onCreateProject: (name?: string) => void;
   onMoveSession?: (session: Session, projectId: string | null) => void;
+  onOpenLibrary?: () => void;
   onOpenBoard?: () => void;
   onOpenSites?: () => void;
+  onOpenExperts?: () => void;
   /** 可选：活态会话状态（与 Sidebar LiveActivityStrip 同源）。 */
   isSending?: (id: string) => boolean;
   liveTerminal?: (
@@ -117,6 +117,8 @@ export type CommandPaletteProps = {
   onToggleTheme?: () => void;
   onTogglePane?: () => void;
   onToggleSwarm?: () => void;
+  swarmModeActive?: boolean;
+  onOpenSwarmBoard?: () => void;
   onOpenGoal?: () => void;
   onSwitchAgent?: () => void;
   onFindInSession?: () => void;
@@ -241,14 +243,18 @@ export function CommandPalette(props: CommandPaletteProps) {
         canNewInProject: !!props.onNewSessionInProject,
         canMoveSession: !!movable,
         canOpenHome: !props.onProjectHome,
+        canOpenLibrary: !!props.onOpenLibrary,
         canOpenBoard: !!props.onOpenBoard,
         canOpenSites: !!props.onOpenSites,
+        canOpenExperts: !!props.onOpenExperts,
         canOpenManage: !!props.onOpenManage,
         canOpenQuickAsk: !!props.onOpenQuickAsk,
         canOpenSettings: !!props.onOpenSettings,
         canToggleTheme: !!props.onToggleTheme,
         canTogglePane: !!props.onTogglePane,
         canToggleSwarm: !!props.onToggleSwarm,
+        swarmModeActive: props.swarmModeActive,
+        canOpenSwarmBoard: !!props.onOpenSwarmBoard,
         canOpenGoal: !!props.onOpenGoal,
         canSwitchAgent: Boolean(props.onSwitchAgent || (props.agents?.length && props.onSelectAgent)),
         canFindInSession: !!props.onFindInSession,
@@ -284,19 +290,16 @@ export function CommandPalette(props: CommandPaletteProps) {
     props.onSelectAgent,
     props.onNewSessionInProject,
     props.onProjectHome,
+    props.onOpenLibrary,
     props.onOpenBoard,
     props.onOpenSites,
+    props.onOpenExperts,
     props.onOpenManage,
     props.onOpenQuickAsk,
     props.onOpenSettings,
-    props.onToggleTheme,
-    props.onTogglePane,
-    props.onToggleSwarm,
-    props.onOpenGoal,
-    props.onSwitchAgent,
-    props.onFindInSession,
-    props.onShareSession,
-    props.onOpenInbox,
+    props.onToggleTheme, props.onTogglePane, props.onToggleSwarm, props.swarmModeActive, props.onOpenSwarmBoard,
+    props.onOpenGoal, props.onSwitchAgent, props.onFindInSession, props.onShareSession, props.onOpenInbox,
+    props.onCompactSession, props.onOpenContextHealth,
   ]);
   const flat = useMemo(() => flattenPalette(groups), [groups]);
 
@@ -333,105 +336,45 @@ export function CommandPalette(props: CommandPaletteProps) {
   };
 
   const runAction = (id: PaletteActionId) => {
-    switch (id) {
-      case "move-session":
-        setMode("move");
-        setQuery("");
-        inputRef.current?.focus();
-        return;
-      case "new-in-project":
+    if (id === "move-session") {
+      setMode("move");
+      setQuery("");
+      inputRef.current?.focus();
+      return;
+    }
+    const manageTab = MANAGE_TAB_BY_ACTION[id];
+    if (manageTab) {
+      close();
+      props.onOpenManage?.(manageTab);
+      return;
+    }
+    if (id === "switch-agent") {
+      if (props.onSwitchAgent) {
         close();
+        props.onSwitchAgent();
+      } else {
+        setQuery("@");
+        inputRef.current?.focus();
+      }
+      return;
+    }
+    close();
+    if (runSimplePaletteCallback(id, props)) return;
+    switch (id) {
+      case "new-in-project":
         if (currentProject) props.onNewSessionInProject?.(currentProject.id);
         return;
-      case "new-session":
-        close();
-        props.onNewSession();
-        return;
       case "new-project":
-        close();
         props.onCreateProject(q || undefined);
         return;
       case "open-home":
-        close();
         if (currentProject) props.onOpenProject(currentProject.id);
         return;
-      case "open-board":
-        close();
-        props.onOpenBoard?.();
-        return;
-      case "open-sites":
-        close();
-        props.onOpenSites?.();
-        return;
-      case "open-memory":
-        close();
-        props.onOpenManage?.("memory");
-        return;
-      case "open-skills":
-        close();
-        props.onOpenManage?.("skills");
-        return;
-      case "open-cron":
-        close();
-        props.onOpenManage?.("cron");
-        return;
-      case "open-connectors":
-        close();
-        props.onOpenManage?.("connectors");
-        return;
-      case "open-quick-ask":
-        close();
-        props.onOpenQuickAsk?.();
-        return;
-      case "open-settings":
-        close();
-        props.onOpenSettings?.();
-        return;
-      case "toggle-theme":
-        close();
-        props.onToggleTheme?.();
-        return;
-      case "toggle-pane":
-        close();
-        props.onTogglePane?.();
-        return;
-      case "toggle-swarm":
-        close();
-        props.onToggleSwarm?.();
-        return;
-      case "open-goal":
-        close();
-        props.onOpenGoal?.();
-        return;
-      case "switch-agent":
-        if (props.onSwitchAgent) {
-          close();
-          props.onSwitchAgent();
-        } else {
-          setQuery("@");
-          inputRef.current?.focus();
-        }
-        return;
-      case "find-in-session":
-        close();
-        props.onFindInSession?.();
-        return;
-      case "share-session":
-        close();
-        props.onShareSession?.();
-        return;
-      case "open-inbox":
-        close();
-        props.onOpenInbox?.();
-        return;
-      case "compact-session":
-        close();
-        props.onCompactSession?.();
-        return;
-      case "context-health":
-        close();
-        props.onOpenContextHealth?.();
-        return;
+      case "find-in-session": props.onFindInSession?.(); return;
+      case "share-session": props.onShareSession?.(); return;
+      case "open-inbox": props.onOpenInbox?.(); return;
+      case "compact-session": props.onCompactSession?.(); return;
+      case "context-health": props.onOpenContextHealth?.(); return;
     }
   };
 
@@ -704,7 +647,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                 <kbd className="oc-kbd">&gt;</kbd> 命令
               </span>
               <span className="hidden items-center gap-1 lg:inline-flex">
-                <kbd className="oc-kbd">@</kbd> 模型/智能体
+                <kbd className="oc-kbd">@</kbd> 模型/专家
               </span>
             </span>
             <span className="inline-flex items-center gap-1">
@@ -721,61 +664,74 @@ function paletteOptionId(listId: string, key: string): string {
   return `${listId}-${key.replace(/[^A-Za-z0-9_-]/g, "_")}`;
 }
 
+const MANAGE_TAB_BY_ACTION: Partial<Record<PaletteActionId, "memory" | "skills" | "cron" | "connectors">> = {
+  "open-memory": "memory",
+  "open-skills": "skills",
+  "open-cron": "cron",
+  "open-connectors": "connectors",
+};
+
+function runSimplePaletteCallback(id: PaletteActionId, props: CommandPaletteProps): boolean {
+  switch (id) {
+    case "new-session": props.onNewSession(); return true;
+    case "open-library": props.onOpenLibrary?.(); return true;
+    case "open-board": props.onOpenBoard?.(); return true;
+    case "open-sites": props.onOpenSites?.(); return true;
+    case "open-experts": props.onOpenExperts?.(); return true;
+    case "open-quick-ask": props.onOpenQuickAsk?.(); return true;
+    case "open-settings": props.onOpenSettings?.(); return true;
+    case "toggle-theme": props.onToggleTheme?.(); return true;
+    case "toggle-pane": props.onTogglePane?.(); return true;
+    case "toggle-swarm": props.onToggleSwarm?.(); return true;
+    case "open-swarm-board": props.onOpenSwarmBoard?.(); return true;
+    case "open-goal": props.onOpenGoal?.(); return true;
+    default: return false;
+  }
+}
+
 function ProjectDot({ color }: { color?: string | null }) {
   const cls = PROJECT_COLORS.find((c) => c.key === color)?.dotClass ?? "bg-muted";
   return <span aria-hidden className={cn("inline-block size-2 shrink-0 rounded-full", cls)} />;
 }
+
+const SOLAR_ICON_BY_ACTION: Partial<Record<PaletteActionId, SolarIconName>> = {
+  "new-session": "newChat",
+  "new-in-project": "newChat",
+  "open-library": "library",
+  "open-board": "tasks",
+  "open-connectors": "plugins",
+  "open-skills": "skills",
+  "open-sites": "sites",
+  "open-experts": "experts",
+  "switch-agent": "experts",
+  "open-quick-ask": "quickAsk",
+  "toggle-pane": "workbench",
+  "toggle-swarm": "swarm",
+  "open-swarm-board": "swarm",
+  "open-goal": "goal",
+};
 
 function when(at: number | undefined): string {
   return typeof at === "number" && Number.isFinite(at) && at > 0 ? relativeTime(new Date(at).toISOString()) : "";
 }
 
 function renderActionIcon(id: PaletteActionId): ReactNode {
+  const solar = SOLAR_ICON_BY_ACTION[id];
+  if (solar) return <SolarIcon name={solar} size={16} />;
   switch (id) {
-    case "new-project":
-      return <Plus size={14} strokeWidth={1.75} />;
-    case "move-session":
-      return <FolderInput size={14} strokeWidth={1.75} />;
-    case "open-home":
-      return <House size={14} strokeWidth={1.75} />;
-    case "open-board":
-      return <AtelierIcon name="tasks" size={15} />;
-    case "open-sites":
-      return <AtelierIcon name="sites" size={15} />;
-    case "open-memory":
-      return <AtelierLazyIcon name="memory" size={15} />;
-    case "open-skills":
-      return <AtelierIcon name="skills" size={15} />;
-    case "open-cron":
-      return <AtelierLazyIcon name="cron" size={15} />;
-    case "open-connectors":
-      return <Plug size={14} strokeWidth={1.75} />;
-    case "open-quick-ask":
-      return <AtelierIcon name="sparkles" size={15} />;
-    case "open-settings":
-      return <AtelierLazyIcon name="settings" size={15} />;
-    case "toggle-theme":
-      return <Moon size={14} strokeWidth={1.75} />;
-    case "toggle-pane":
-      return <AtelierIcon name="workbench" size={15} />;
-    case "toggle-swarm":
-      return <AtelierIcon name="swarm" size={15} />;
-    case "open-goal":
-      return <Target size={14} strokeWidth={1.75} />;
-    case "switch-agent":
-      return <AtelierIcon name="agent" size={15} />;
-    case "find-in-session":
-      return <Search size={14} strokeWidth={1.75} />;
-    case "share-session":
-      return <Share2 size={14} strokeWidth={1.75} />;
-    case "open-inbox":
-      return <Bell size={14} strokeWidth={1.75} />;
-    case "compact-session":
-      return <Minimize2 size={14} strokeWidth={1.75} />;
-    case "context-health":
-      return <Gauge size={14} strokeWidth={1.75} />;
-    default:
-      return <AtelierIcon name="newChat" size={15} />;
+    case "new-project": return <Plus size={14} strokeWidth={1.75} />;
+    case "move-session": return <FolderInput size={14} strokeWidth={1.75} />;
+    case "open-home": return <House size={14} strokeWidth={1.75} />;
+    case "open-memory": return <AtelierLazyIcon name="memory" size={15} />;
+    case "open-cron": return <AtelierLazyIcon name="cron" size={15} />;
+    case "open-settings": return <AtelierLazyIcon name="settings" size={15} />;
+    case "toggle-theme": return <Moon size={14} strokeWidth={1.75} />;
+    case "find-in-session": return <Search size={14} strokeWidth={1.75} />;
+    case "share-session": return <Share2 size={14} strokeWidth={1.75} />;
+    case "open-inbox": return <Bell size={14} strokeWidth={1.75} />;
+    case "compact-session": return <Minimize2 size={14} strokeWidth={1.75} />;
+    case "context-health": return <Gauge size={14} strokeWidth={1.75} />;
+    default: return <SolarIcon name="newChat" size={16} />;
   }
 }
 
@@ -792,12 +748,15 @@ function liveIndicator(bucket: "needs_you" | "running" | "unread_done") {
 function actionBadgeTone(id: PaletteActionId): string {
   switch (id) {
     case "open-quick-ask":
+    case "open-experts":
     case "toggle-swarm":
+    case "open-swarm-board":
     case "new-session":
     case "new-in-project":
       return "oc-icon-badge-accent";
     case "open-goal":
       return "oc-icon-badge-warning";
+    case "open-library":
     case "open-sites":
     case "open-board":
       return "oc-icon-badge-info";
@@ -923,7 +882,7 @@ function PaletteRow({
     case "site":
       lead = (
         <span aria-hidden className="oc-icon-badge oc-icon-badge-info size-7 rounded-sm">
-          <AtelierIcon name="sites" size={15} />
+          <SolarIcon name="sites" size={16} />
         </span>
       );
       body = (
@@ -995,7 +954,7 @@ function PaletteRow({
             item.isCurrent ? "oc-icon-badge-success" : "oc-icon-badge-accent",
           )}
         >
-          <AtelierIcon name="agent" size={15} />
+          <SolarIcon name="experts" size={16} />
         </span>
       );
       body = (
@@ -1014,7 +973,7 @@ function PaletteRow({
       if (item.agent.description) {
         sub = <span className="block truncate text-caption text-faint">{item.agent.description}</span>;
       }
-      trail = "智能体";
+      trail = "专家";
       break;
     case "action": {
       lead = (

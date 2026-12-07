@@ -1,4 +1,10 @@
-import type { CronOriginFireResult } from './cronOriginSession.js'
+import { sleep as kernelSleep } from '@openclaude/kernel'
+
+export type CronOriginFireResult =
+  | { kind: 'fallback' }
+  | { kind: 'injected' }
+  | { kind: 'retryable_failure'; code: string }
+  | { kind: 'terminal_failure'; code: string }
 
 /**
  * Master `/internal/v3/cron-origin-inject` reported proven-unexecuted
@@ -13,11 +19,7 @@ export const ORIGIN_INJECT_INITIAL_DELAY_MS = 500
 export const ORIGIN_INJECT_MAX_DELAY_MS = 5_000
 
 export function createUnrefSleep(): (ms: number) => Promise<void> {
-  return (ms: number) =>
-    new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, ms)
-      timer.unref?.()
-    })
+  return (ms: number) => kernelSleep(ms, { unref: true })
 }
 
 /**

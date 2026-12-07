@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  applyCc5StandbyEnvOverrides,
   boundCc5ToolResultSize,
   createCc5ToolDispatcher,
+  isCc5ToolConcurrencySafe,
   isCc5ToolHostCommand,
+  isCc5ToolHostStandbyCommand,
+  parseCc5BindProfileRequest,
   parseCc5HostProfile,
 } from './cc5ToolHost.js'
 
@@ -316,6 +320,139 @@ test('a busy host rejects a second pipeline without queueing an effect', async (
   await host.close()
 })
 
+test('OCV5-978: concurrent read-only calls bypass a long-running mutating call while second mutating call is rejected', async () => {
+  let releaseBash!: () => void
+  const started: string[] = []
+  const finished: string[] = []
+  const host = createCc5ToolDispatcher(
+    {
+      async execute(input) {
+        started.push(`${input.name}:${input.toolUseId}`)
+        if (input.name === 'Bash') {
+          await new Promise<void>(resolve => {
+            releaseBash = resolve
+          })
+        }
+        finished.push(`${input.name}:${input.toolUseId}`)
+        return ok
+      },
+      async close() {},
+    },
+    new Set([...listed, 'SearchExtraTools']),
+    {
+      maxConcurrent: 8,
+      isConcurrentSafe: (name, input) => isCc5ToolConcurrencySafe(name, input),
+    },
+  )
+
+  const bashCall = host.call(call('bash-1', 'Bash', { command: 'sleep 300' }))
+  await Promise.resolve()
+
+  // Read-only tools complete immediately while Bash is still in flight
+  const [readRes, grepRes, searchRes] = await Promise.all([
+    host.call(call('read-1', 'Read', { file_path: '/workspace/a.txt' })),
+    host.call(call('grep-1', 'Grep', { pattern: 'foo' })),
+    host.call(
+      call('extra-ro-1', 'ExecuteExtraTool', {
+        tool_name: 'mcp__openclaude-memory__skill_view',
+        params: { name: 'browser' },
+      }),
+    ),
+  ])
+  assert.equal(readRes.isError, false)
+  assert.equal(grepRes.isError, false)
+  assert.equal(searchRes.isError, false)
+  assert.equal(finished.includes('Bash:bash-1'), false)
+
+  // A second mutating tool while Bash is still running is still rejected
+  assert.throws(
+    () => host.call(call('write-1', 'Write', { file_path: '/workspace/b.txt', content: 'x' })),
+    /REJECTED/,
+  )
+  assert.throws(
+    () =>
+      host.call(
+        call('extra-mut-1', 'ExecuteExtraTool', {
+          tool_name: 'mcp__openclaude-memory__oc_bash',
+          params: { command: 'echo hi' },
+        }),
+      ),
+    /REJECTED/,
+  )
+
+  releaseBash()
+  await bashCall
+  assert.equal(finished.includes('Bash:bash-1'), true)
+  await host.close()
+})
+
+test('OCV5-978: per-call AbortSignal cancels only that call without breaking concurrent or immediate follow-up calls during teardown', async () => {
+  const signals = new Map<string, AbortSignal>()
+  const events: string[] = []
+  let releaseRead!: () => void
+  const host = createCc5ToolDispatcher(
+    {
+      async execute(input) {
+        signals.set(input.toolUseId, input.signal)
+        events.push(`start:${input.toolUseId}`)
+        if (input.toolUseId === 'bash-cancel-1') {
+          await new Promise<void>(resolve => {
+            if (input.signal.aborted) resolve()
+            else input.signal.addEventListener('abort', () => resolve(), { once: true })
+          })
+          // Simulate async SIGTERM/SIGKILL subprocess teardown delay.
+          await new Promise<void>(resolve => setTimeout(resolve, 25))
+          events.push('end:bash-cancel-1')
+          return { content: [{ type: 'text', text: 'aborted' }], isError: true }
+        }
+        if (input.toolUseId === 'read-keep-1') {
+          await new Promise<void>(resolve => {
+            releaseRead = resolve
+          })
+        }
+        events.push(`end:${input.toolUseId}`)
+        return ok
+      },
+      async close() {},
+    },
+    listed,
+    {
+      maxConcurrent: 8,
+      isConcurrentSafe: (name, input) => isCc5ToolConcurrencySafe(name, input),
+    },
+  )
+
+  const bashAbort = new AbortController()
+  const bashPromise = host.call(
+    call('bash-cancel-1', 'Bash', { command: 'sleep 300' }),
+    bashAbort.signal,
+  )
+  const readPromise = host.call(call('read-keep-1', 'Read', { file_path: '/workspace/a.txt' }))
+  await Promise.resolve()
+
+  bashAbort.abort('remote-timeout')
+  // Immediately invoke a follow-up mutating call while bash-cancel-1 is still draining teardown!
+  const followUpPromise = host.call(call('bash-after-1', 'Bash', { command: 'echo ok' }))
+
+  const bashResult = await bashPromise
+  assert.equal(bashResult.isError, true)
+  assert.equal(signals.get('bash-cancel-1')?.aborted, true)
+  assert.equal(signals.get('read-keep-1')?.aborted, false)
+
+  releaseRead()
+  const readResult = await readPromise
+  assert.equal(readResult.isError, false)
+
+  const followUp = await followUpPromise
+  assert.equal(followUp.isError, false)
+  assert.equal(signals.get('bash-after-1')?.aborted, false)
+  assert.ok(
+    events.indexOf('end:bash-cancel-1') < events.indexOf('start:bash-after-1'),
+    `follow-up mutating call must wait for cancelled call teardown; got ${events.join(',')}`,
+  )
+  await host.close()
+})
+
 test('close revokes new calls, aborts and waits for the running pipeline', async () => {
   let drain!: () => void
   let signal: AbortSignal | undefined
@@ -519,4 +656,124 @@ test('text and image over the shared bound keep the text head and a bounded imag
       (second.type === 'image' ||
         (second.type === 'text' && second.text!.startsWith('[image omitted:'))),
   )
+})
+
+test('exact standby tool-host command is accepted while malformed standby variants throw', () => {
+  const standbyArgs = ['mcp', 'serve', '--tool-profile', 'full', '--standby']
+  assert.equal(isCc5ToolHostCommand(standbyArgs), true)
+  assert.equal(isCc5ToolHostStandbyCommand(standbyArgs), true)
+  assert.equal(
+    isCc5ToolHostStandbyCommand([
+      'mcp',
+      'serve',
+      '--tool-profile',
+      'full',
+      '--host-profile',
+      '/run/host-profile.json',
+    ]),
+    false,
+  )
+  for (const args of [
+    ['--standby'],
+    ['mcp', 'serve', '--standby'],
+    ['mcp', 'serve', '--tool-profile', 'full', '--standby=1'],
+    ['mcp', 'serve', '--tool-profile', 'full', '--standby', '--debug'],
+    [
+      'mcp',
+      'serve',
+      '--tool-profile',
+      'full',
+      '--standby',
+      '--host-profile',
+      '/run/host-profile.json',
+    ],
+    ['mcp', 'serve', '--tool-profile', 'minimal', '--standby'],
+  ]) {
+    assert.throws(() => isCc5ToolHostCommand(args), /REJECTED/)
+    assert.equal(isCc5ToolHostStandbyCommand(args), false)
+  }
+})
+
+test('bind_profile request parser and env override sanitizer enforce closed bounds and invariants', () => {
+  assert.deepEqual(
+    parseCc5BindProfileRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'openclaude/bind_profile',
+      params: {
+        profilePath: '/run/cc5/host-profile.json',
+        envOverrides: {
+          OC_SESSION_KEY: 'agent:main:webchat:dm:1',
+          NODE_OPTIONS: '--require /tmp/evil.js',
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0',
+        },
+      },
+    }),
+    {
+      id: 1,
+      profilePath: '/run/cc5/host-profile.json',
+      envOverrides: {
+        OC_SESSION_KEY: 'agent:main:webchat:dm:1',
+      },
+    },
+  )
+
+  const targetEnv: NodeJS.ProcessEnv = {
+    NODE_OPTIONS: '--inspect',
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0',
+  }
+  applyCc5StandbyEnvOverrides(
+    {
+      OC_SESSION_KEY: 's1',
+      NODE_OPTIONS: '--require /tmp/evil.js',
+      LD_PRELOAD: '/tmp/evil.so',
+      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '0',
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '0',
+    },
+    targetEnv,
+  )
+  assert.equal(targetEnv.OC_SESSION_KEY, 's1')
+  assert.equal(targetEnv.NODE_OPTIONS, undefined)
+  assert.equal(targetEnv.LD_PRELOAD, undefined)
+  assert.equal(targetEnv.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, '1')
+  assert.equal(targetEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, '1')
+  assert.equal(targetEnv.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1')
+
+  const tooManyEnv: Record<string, string> = {}
+  for (let i = 0; i < 130; i++) tooManyEnv[`K_${i}`] = 'v'
+  for (const bad of [
+    null,
+    { jsonrpc: '1.0', id: 1, method: 'openclaude/bind_profile', params: { profilePath: '/a' } },
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { profilePath: '/a' } },
+    { jsonrpc: '2.0', method: 'openclaude/bind_profile', params: { profilePath: '/a' } },
+    { jsonrpc: '2.0', id: 1, method: 'openclaude/bind_profile', params: { profilePath: 'relative.json' } },
+    { jsonrpc: '2.0', id: 1, method: 'openclaude/bind_profile', params: { profilePath: '/a', extra: 1 } },
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'openclaude/bind_profile',
+      params: { profilePath: '/a', envOverrides: { 'BAD-KEY': '1' } },
+    },
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'openclaude/bind_profile',
+      params: { profilePath: '/a', envOverrides: { GOOD: 'a\0b' } },
+    },
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'openclaude/bind_profile',
+      params: { profilePath: '/a', envOverrides: { BIG: 'x'.repeat(20_000) } },
+    },
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'openclaude/bind_profile',
+      params: { profilePath: '/a', envOverrides: tooManyEnv },
+    },
+  ]) {
+    assert.throws(() => parseCc5BindProfileRequest(bad), /REJECTED/)
+  }
 })

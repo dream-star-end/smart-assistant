@@ -184,7 +184,20 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
         match: (_req: { method?: string }, url: URL) => /^\/api\/agents\/([a-zA-Z0-9_-]+)\/context-hygiene\/history$/.test(url.pathname) },
     ]
     const withAgentGov = [...withBrowser.slice(0, at), memoryContext, ...agentContextGovRoutes, ...withBrowser.slice(at)]
-    const afterSkills = withAgentGov.findIndex((r) => r.id === '/api/skills') + 1
+    const beforeMemoryFile = withAgentGov.findIndex((r) => r.id === '/api/agents/:1/memory/files/:2')
+    const batchDeleteRoute = {
+      id: '/api/agents/:1/memory/files/batch-delete',
+      line: 0,
+      calls: ['handleAgentMemoryFilesBatchDelete'],
+      match: (_req: { method?: string }, url: URL) =>
+        /^\/api\/agents\/([a-zA-Z0-9_-]+)\/memory\/files\/batch-delete$/.test(url.pathname),
+    }
+    const withBatchDelete = [
+      ...withAgentGov.slice(0, beforeMemoryFile),
+      batchDeleteRoute,
+      ...withAgentGov.slice(beforeMemoryFile),
+    ]
+    const afterSkills = withBatchDelete.findIndex((r) => r.id === '/api/skills') + 1
     const skillArchiveRoutes = [
       { id: '/api/skills/archive', line: 0, calls: ['handleSkillsArchiveList'],
         match: (_req: { method?: string }, url: URL) => url.pathname === '/api/skills/archive' },
@@ -195,7 +208,7 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
     ]
     return {
       ...agents,
-      routes: [...withAgentGov.slice(0, afterSkills), ...skillArchiveRoutes, ...withAgentGov.slice(afterSkills)],
+      routes: [...withBatchDelete.slice(0, afterSkills), ...skillArchiveRoutes, ...withBatchDelete.slice(afterSkills)],
       samples: [
         ...agents.samples,
         '/api/agents/a/browser/live',
@@ -206,6 +219,7 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
         '/api/agents/aaa/memory/context',
         '/api/agents/a/memory/archive/restore',
         '/api/agents/a/memory/archive',
+        '/api/agents/a/memory/files/batch-delete',
         '/api/agents/a/context-health',
         '/api/agents/a/context-hygiene/run',
         '/api/agents/a/context-hygiene/history',
@@ -217,7 +231,58 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
   })(),
   WORKSPACE_API_ROUTES: (() => {
     const group = LEGACY_HTTP_DISPATCH.WORKSPACE_API_ROUTES
-    const at = group.routes.findIndex((r) => r.id === 'POST /api/uploads')
+    const afterCronItem = group.routes.findIndex((r) => r.id === '/api/cron/:1') + 1
+    const cronExtraRoutes = [
+      {
+        id: '/api/cron/:1/run',
+        line: 0,
+        calls: ['handleCronRun', 'sendInternalError'],
+        match: (_req: { method?: string }, url: URL) =>
+          /^\/api\/cron\/([a-zA-Z0-9_-]+)\/run$/.test(url.pathname),
+      },
+      {
+        id: '/api/cron/:1/runs',
+        line: 0,
+        calls: ['handleCronRuns', 'sendInternalError'],
+        match: (_req: { method?: string }, url: URL) =>
+          /^\/api\/cron\/([a-zA-Z0-9_-]+)\/runs$/.test(url.pathname),
+      },
+    ]
+    const withCronExtras = [
+      ...group.routes.slice(0, afterCronItem),
+      ...cronExtraRoutes,
+      ...group.routes.slice(afterCronItem),
+    ]
+    const afterWebhooksGet = withCronExtras.findIndex((r) => r.id === 'GET /api/webhooks') + 1
+    const webhookRoutes = [
+      {
+        id: 'POST /api/webhooks',
+        line: 0,
+        calls: ['_handleWebhooksApi', 'sendInternalError'],
+        match: (req: { method?: string }, url: URL) =>
+          url.pathname === '/api/webhooks' && req.method === 'POST',
+      },
+      {
+        id: '/api/webhooks/:1/test',
+        line: 0,
+        calls: ['_handleWebhookTest', 'sendInternalError'],
+        match: (_req: { method?: string }, url: URL) =>
+          /^\/api\/webhooks\/([a-zA-Z0-9_-]+)\/test$/.test(url.pathname),
+      },
+      {
+        id: 'GET /api/webhooks/:1/logs',
+        line: 0,
+        calls: ['webhookRouter', 'sendJson'],
+        match: (req: { method?: string }, url: URL) =>
+          req.method === 'GET' && /^\/api\/webhooks\/([a-zA-Z0-9_-]+)\/logs$/.test(url.pathname),
+      },
+    ]
+    const withWebhooks = [
+      ...withCronExtras.slice(0, afterWebhooksGet),
+      ...webhookRoutes,
+      ...withCronExtras.slice(afterWebhooksGet),
+    ]
+    const at = withWebhooks.findIndex((r) => r.id === 'POST /api/uploads')
     const hex = 'a'.repeat(32)
     const chunkRoutes = [
       { id: 'POST /api/uploads/init', line: 0, calls: ['handleChunkedUpload', 'sendInternalError'],
@@ -231,8 +296,12 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
     ]
     return {
       ...group,
-      routes: [...group.routes.slice(0, at), ...chunkRoutes, ...group.routes.slice(at)],
+      routes: [...withWebhooks.slice(0, at), ...chunkRoutes, ...withWebhooks.slice(at)],
       samples: [
+        '/api/cron/remind-1/run',
+        '/api/cron/remind-1/runs',
+        '/api/webhooks/gh-push/test',
+        '/api/webhooks/gh-push/logs',
         '/api/uploads/init',
         `/api/uploads/${hex}/chunks/0`,
         `/api/uploads/${'b'.repeat(32)}`,

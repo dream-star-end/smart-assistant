@@ -1439,4 +1439,188 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     )
     assert.equal(invokeCount, 1)
   })
+
+  test('Bug 1A: OWN_UNSETTLED_JOURNALS_SQL excludes provably-dead null-receipt zombies while protecting live/receipt-bearing turns', async () => {
+    // Contract assertions on OWN_UNSETTLED_JOURNALS_SQL:
+    assert.ok(OWN_UNSETTLED_JOURNALS_SQL.includes('LEFT JOIN agent_containers ac'))
+    assert.ok(OWN_UNSETTLED_JOURNALS_SQL.includes("ac.runtime_kind IN ('docker', 'desktop')"))
+    assert.ok(OWN_UNSETTLED_JOURNALS_SQL.includes('LEFT JOIN turn_dispatches d'))
+    assert.ok(OWN_UNSETTLED_JOURNALS_SQL.includes('LEFT JOIN remote_agent_bindings b'))
+    assert.ok(OWN_UNSETTLED_JOURNALS_SQL.includes("d.outcome IS DISTINCT FROM 'completed'"))
+    assert.ok(OWN_UNSETTLED_JOURNALS_SQL.includes("b.state IN ('released', 'unknown')"))
+    assert.ok(OWN_UNSETTLED_JOURNALS_SQL.includes("INTERVAL '60 seconds'"))
+    assert.ok(OWN_UNSETTLED_JOURNALS_SQL.includes("INTERVAL '300 seconds'"))
+
+    // Verify OwnLaneGenerationTracker + executeGracefulShutdownDrain unblocks cleanly once dead rows are excluded.
+    const dir = makeTempDir()
+    const sock = join(dir, 'relay-bug1a.sock')
+    const drainGate = new RemoteReleaseDrainCoordinator()
+    const { runtime } = createFakeRuntime()
+    const srv = await createRemoteRelayRpcServer({
+      socketPath: sock,
+      secret: TEST_SECRET,
+      slot: 'B',
+      instanceId: 'inst-bug1a-drain',
+      runtime,
+      drainGate,
+      pool: () => makeFakePool(),
+    })
+    servers.push(srv)
+
+    const tracker = new OwnLaneGenerationTracker()
+    tracker.record(OP_A, '1')
+    tracker.release(OP_A, '1') // e.g., onState('unknown') or onState('released')
+    // Simulated PG query returning empty after OWN_UNSETTLED_JOURNALS_SQL filters dead zombie row:
+    const deadFilteredPool = {
+      async query<R = Record<string, unknown>>() {
+        return { rows: [] as R[] }
+      },
+    }
+    const outcome = await executeGracefulShutdownDrain({
+      slot: 'B',
+      instanceId: 'inst-bug1a-drain',
+      drainMs: 500,
+      pollIntervalMs: 10,
+      drainTimeoutFilePath: join(dir, 'bug1a-unused-marker.json'),
+      keepAliveOnTimeout: true,
+      rpcServer: srv,
+      drainGate,
+      runtime,
+      countOwnUnsettled: () => countOwnUnsettledJournals(deadFilteredPool, tracker),
+    })
+    assert.equal(outcome.drained, true)
+    assert.equal(outcome.exitCode, 0)
+    assert.equal(outcome.ownUnsettled, 0)
+    assert.equal(tracker.size, 0, 'pruned dead key once OWN_UNSETTLED_JOURNALS_SQL returns empty')
+
+    // Real isolated PG execution when TEST_DATABASE_URL is available:
+    const pgUrl = process.env.NATIVE_FINANCE_TEST_DATABASE_URL || process.env.TEST_DATABASE_URL
+    if (pgUrl && decodeURIComponent(new URL(pgUrl).pathname.slice(1)).endsWith('_test')) {
+      const { Pool } = await import('pg')
+      const { randomBytes } = await import('node:crypto')
+      const schema = `relay_unsettled_${process.pid}_${randomBytes(6).toString('hex')}`
+      const real = new Pool({ connectionString: pgUrl, max: 2 })
+      let created = false
+      try {
+        await real.query(`CREATE SCHEMA ${schema}`)
+        created = true
+        await real.query(`
+          CREATE TABLE ${schema}.request_finalize_journal (
+            request_id TEXT PRIMARY KEY,
+            user_id BIGINT NOT NULL,
+            state TEXT NOT NULL,
+            ctx JSONB NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          );
+          CREATE TABLE ${schema}.turn_dispatches (
+            dispatch_id UUID PRIMARY KEY,
+            user_id BIGINT NOT NULL,
+            attempt_no INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            outcome TEXT,
+            terminal_at TIMESTAMPTZ
+          );
+          CREATE TABLE ${schema}.agent_containers (
+            id BIGINT PRIMARY KEY,
+            user_id BIGINT NOT NULL,
+            state TEXT NOT NULL,
+            runtime_kind TEXT NOT NULL DEFAULT 'docker',
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          );
+          CREATE TABLE ${schema}.remote_agent_bindings (
+            operation_id UUID NOT NULL,
+            generation BIGINT NOT NULL,
+            remote_protocol_version INTEGER NOT NULL,
+            state TEXT NOT NULL,
+            expires_at TIMESTAMPTZ NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (operation_id, generation)
+          );
+        `)
+
+        const opLive = '11111111-1111-4111-8111-111111111111'
+        const opZombie = '22222222-2222-4222-8222-222222222222'
+        const opReceipt = '33333333-3333-4333-8333-333333333333'
+        const opFinalizing = '44444444-4444-4444-8444-444444444444'
+        const dispLive = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        const dispZombie = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+        const dispReceipt = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+        const dispFinalizing = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+
+        await real.query(`
+          INSERT INTO ${schema}.agent_containers (id, user_id, state, updated_at) VALUES
+            (7453, 3, 'vanished', NOW() - INTERVAL '10 minutes'),
+            (7455, 3, 'active', NOW());
+          INSERT INTO ${schema}.turn_dispatches (dispatch_id, user_id, attempt_no, status, outcome, terminal_at) VALUES
+            ('${dispLive}', 3, 1, 'accepted', NULL, NULL),
+            ('${dispZombie}', 3, 1, 'terminal', 'crashed', NOW() - INTERVAL '2 minutes'),
+            ('${dispReceipt}', 3, 1, 'terminal', 'crashed', NOW() - INTERVAL '2 minutes'),
+            ('${dispFinalizing}', 3, 1, 'terminal', 'crashed', NOW() - INTERVAL '2 minutes');
+          INSERT INTO ${schema}.remote_agent_bindings (operation_id, generation, remote_protocol_version, state, expires_at, updated_at) VALUES
+            ('${opLive}', 1, 4, 'running', NOW() + INTERVAL '24 hours', NOW()),
+            ('${opZombie}', 1, 4, 'unknown', NOW() + INTERVAL '24 hours', NOW() - INTERVAL '2 minutes'),
+            ('${opReceipt}', 1, 4, 'unknown', NOW() + INTERVAL '24 hours', NOW() - INTERVAL '2 minutes'),
+            ('${opFinalizing}', 1, 4, 'unknown', NOW() + INTERVAL '24 hours', NOW() - INTERVAL '2 minutes');
+        `)
+
+        const mkCtx = (op: string, cid: string, disp: string, receipt: unknown) =>
+          JSON.stringify({
+            remoteNativeBillingRecovery: 'remote-driver-v4',
+            remoteDriverV4: {
+              scope: { operationId: op, generation: '1', containerDbId: cid },
+              dispatchId: disp,
+              attemptNo: 1,
+              receipt,
+            },
+          })
+
+        await real.query(
+          `INSERT INTO ${schema}.request_finalize_journal (request_id, user_id, state, ctx) VALUES
+            ('req_live', 3, 'inflight', $1::jsonb),
+            ('req_zombie', 3, 'inflight', $2::jsonb),
+            ('req_receipt', 3, 'inflight', $3::jsonb),
+            ('req_finalizing', 3, 'finalizing', $4::jsonb)`,
+          [
+            mkCtx(opLive, '7455', dispLive, null),
+            mkCtx(opZombie, '7453', dispZombie, null),
+            mkCtx(opReceipt, '7453', dispReceipt, { receiptDigest: 'abc' }),
+            mkCtx(opFinalizing, '7453', dispFinalizing, null),
+          ],
+        )
+
+        const scopedPool = {
+          async query<R = Record<string, unknown>>(sql: string, params?: readonly unknown[]) {
+            const client = await real.connect()
+            try {
+              await client.query(`SET search_path TO ${schema}`)
+              const r = await client.query(sql, params as unknown[])
+              return { rows: r.rows as R[] }
+            } finally {
+              client.release()
+            }
+          },
+        }
+
+        const pgTracker = new OwnLaneGenerationTracker()
+        for (const op of [opLive, opZombie, opReceipt, opFinalizing]) {
+          pgTracker.record(op, '1')
+          pgTracker.release(op, '1')
+        }
+        // opZombie is excluded; opLive, opReceipt (non-null receipt), and opFinalizing (state='finalizing') MUST remain unsettled!
+        const unsettledCount = await countOwnUnsettledJournals(scopedPool, pgTracker)
+        assert.equal(unsettledCount, 3)
+        assert.deepEqual(
+          pgTracker.scopedKeys().sort(),
+          [`${opFinalizing}:1`, `${opLive}:1`, `${opReceipt}:1`].sort(),
+        )
+      } finally {
+        try {
+          if (created) await real.query(`DROP SCHEMA ${schema} CASCADE`)
+        } finally {
+          await real.end()
+        }
+      }
+    }
+  })
 })

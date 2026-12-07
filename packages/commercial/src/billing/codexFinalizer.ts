@@ -66,41 +66,38 @@ import type { Pool } from "pg";
 import type { TokenUsage } from "./calculator.js";
 import { computeCost } from "./calculator.js";
 import type { ModelPricing } from "./pricing.js";
-import type { BillingAuthorityStamp, JournalFailureCode } from "./proxyBilling.js";
+import type {
+  BillingAuthorityStamp,
+  JournalFailureCode,
+  SettleResult,
+} from "./billingContracts.js";
 import {
-  type PreCheckRedis,
-  type ReservationHandle,
-  releasePreCheck,
-} from "./preCheck.js";
+  DURABLE_CODEX_RECOVERY_VERSION,
+  PERMANENT_CODEX_WAIVER_PREFIX,
+  SettlementCommitOutcomeUnknownError,
+  isPermanentCodexWaiver,
+  permanentCodexWaiverReason,
+} from "./billingContracts.js";
 import {
   abortInflightJournal,
   claimInflightJournalForSettlement,
   finalizeInflightJournal,
   settleUsageAndLedger,
-  SettlementCommitOutcomeUnknownError,
-  type SettleResult,
-} from "./proxyBilling.js";
+} from "./ledgerWriter.js";
+import {
+  type PreCheckRedis,
+  type ReservationHandle,
+  releasePreCheck,
+} from "./preCheck.js";
 import type { VerificationSponsorshipSnapshot } from "./verificationSponsorship.js";
 
-/** Journal marker written for Codex turns whose exact final billing evidence
- * is carried by the immutable v2 turn tape. The reconciler excludes these
- * rows from the legacy timeout, then may permanently waive only an `inflight`
- * row that still has no usage evidence after the separate 24h+ recovery SLA.
- * GC never deletes the resulting durable recovery decision. */
-export const DURABLE_CODEX_RECOVERY_VERSION = "lossless_turn_tape_v2";
-
-/** `aborted` is ACK-safe only when the reason carries this explicit marker.
- * Unmarked aborted rows may come from an older transient commit failure and
- * are recoverable from the immutable billing frame. */
-export const PERMANENT_CODEX_WAIVER_PREFIX = "permanent_codex_waiver:";
-
-export function permanentCodexWaiverReason(reason: string): string {
-  return `${PERMANENT_CODEX_WAIVER_PREFIX}${reason}`.slice(0, 500);
-}
-
-export function isPermanentCodexWaiver(reason: unknown): reason is string {
-  return typeof reason === "string" && reason.startsWith(PERMANENT_CODEX_WAIVER_PREFIX);
-}
+/** Re-exported from `./billingContracts.ts` for backward compatibility. */
+export {
+  DURABLE_CODEX_RECOVERY_VERSION,
+  PERMANENT_CODEX_WAIVER_PREFIX,
+  isPermanentCodexWaiver,
+  permanentCodexWaiverReason,
+};
 
 /**
  * v5 计费口径(M1b):codex turn 的 usage_records.session_id 单一口径 ——

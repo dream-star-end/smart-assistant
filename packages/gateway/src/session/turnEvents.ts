@@ -197,6 +197,8 @@ function handleToolResultDetected(
       turnIndex: session.turns + 1,
       toolName: tr.toolName,
       durationMs: tr.durationMs,
+      ...(tr.queueDurationMs !== undefined ? { queueDurationMs: tr.queueDurationMs } : {}),
+      ...(tr.execDurationMs !== undefined ? { execDurationMs: tr.execDurationMs } : {}),
       isError: tr.isError,
       ...(session._currentTurnTraceId ? { traceId: session._currentTurnTraceId } : {}),
       inputPreview: tr.inputPreview,

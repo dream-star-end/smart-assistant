@@ -376,7 +376,7 @@ function sourceIdentity(tree: string, testFile: string): string {
   } catch {
     // archive without .git
   }
-  const cron = readFileSync(join(tree, 'packages/gateway/src/cron.ts'))
+  const cron = readFileSync(join(tree, 'packages/gateway/src/cronScheduler.ts'))
   const test = readFileSync(testFile)
   return `ungitted-${createHash('sha256').update(cron).update(test).digest('hex')}`
 }
@@ -557,7 +557,7 @@ async function runOfficialBehavior(tree: string): Promise<void> {
   const timeoutMs = Number(
     process.env.OC_CRON_SUBMIT_BOUNDARY_BEHAVIOR_TIMEOUT_MS || DEFAULT_TIMEOUT_MS,
   )
-  const cronPath = join(tree, 'packages/gateway/src/cron.ts')
+  const cronPath = join(tree, 'packages/gateway/src/cronScheduler.ts')
   const home = mkdtempSync(join(tmpdir(), 'oc-cron-boundary-home-'))
   const tmp = mkdtempSync(join(tmpdir(), 'oc-cron-boundary-tmp-'))
   let pgid: number | undefined
@@ -670,7 +670,7 @@ async function runOfficialBehavior(tree: string): Promise<void> {
 
 export async function runOfficialCli(tree = process.cwd()): Promise<void> {
   const sourcePath =
-    process.env.OC_CRON_SUBMIT_BOUNDARY_SOURCE || join(tree, 'packages/gateway/src/cron.ts')
+    process.env.OC_CRON_SUBMIT_BOUNDARY_SOURCE || join(tree, 'packages/gateway/src/cronScheduler.ts')
   assertCronSubmitBoundarySource(readFileSync(sourcePath, 'utf8'))
   await runOfficialBehavior(tree)
 }

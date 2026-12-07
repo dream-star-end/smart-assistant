@@ -4,6 +4,8 @@
  */
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import type {
+  CollaborationMode,
+  ExpertTeamPayload,
   InboundFrame,
   OutboundCallUsage,
   OutboundCodexBilling,
@@ -12,14 +14,16 @@ import type {
   OutboundMessage,
   OutboundTurnStatus,
   OutboundTurnUsage,
+  RoundtableHandoffPayload,
   ServiceTier,
 } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
 import type { GatewayStreamEvent } from '../ccbMessageParser.js'
 import type { CodexProviderConfigOverride } from '../engine/codexShared.js'
 import type { TurnExecutionDescriptor } from '../modelAuthority.js'
-import type { Gateway } from '../server.js'
-import type { AgentSession, PromptQueueExternalTurnReservation } from '../sessionManager.js'
+import type { GatewayHostPort as Gateway } from '../contracts/gatewayHostPort.js'
+import type { PromptQueueExternalTurnReservation } from '../session/types.js'
+import type { AgentSession } from '../sessionTypes.js'
 
 export interface InboundDispatchHost {
   _adoptOrphanedStdoutWaitDelegates: Gateway['_adoptOrphanedStdoutWaitDelegates']
@@ -37,6 +41,7 @@ export interface InboundDispatchHost {
   _promptQueueExecutionFenceByFrame: Gateway['_promptQueueExecutionFenceByFrame']
   _promptQueueLifecycleByFrame: Gateway['_promptQueueLifecycleByFrame']
   _recordRingEvictions: Gateway['_recordRingEvictions']
+  _runDelegateTask: Gateway['_runDelegateTask']
   _runLog: Gateway['_runLog']
   _runtimeRecycleDrainUntil: Gateway['_runtimeRecycleDrainUntil']
   _runtimeRecycleIngressActive: Gateway['_runtimeRecycleIngressActive']
@@ -104,6 +109,8 @@ export interface InboundFrameInternals {
   swarmMode?: unknown
   collabMode?: unknown
   advisorModel?: unknown
+  expertTeam?: unknown
+  roundtableHandoff?: unknown
 }
 
 export type ExtendedInboundMessage = InboundMessageFrame & InboundFrameInternals
@@ -127,8 +134,10 @@ export interface ExtractedTurnOptions {
   safeRequestId: string | undefined
   safeClientMessageId: string | undefined
   safeWorkspaceMode: ReturnType<typeof import('@openclaude/protocol').parseSessionWorkspaceMode> | undefined
-  inboundCollabMode: ReturnType<typeof import('@openclaude/protocol').normalizeCollabMode>
+  inboundCollabMode: CollaborationMode
   swarmMode: boolean
+  safeExpertTeam: ExpertTeamPayload | undefined
+  safeRoundtableHandoff: RoundtableHandoffPayload | undefined
   safeCodexRoute: CodexProviderConfigOverride | null
   safeGrokRoute: ReturnType<typeof import('../routeOverrides.js')._buildSafeGrokRouteOverride>
   safeZcodeRoute: ReturnType<typeof import('../routeOverrides.js')._buildSafeZcodeRouteOverride>

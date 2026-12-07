@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import type { TicketActivity, TicketComment, TicketRun } from './taskboard'
+import { type TicketActivity, type TicketComment, type TicketRun, formatActivityLine } from './taskboard'
 import {
   COMMENT_GROUP_WINDOW_MS,
   buildTicketTimeline,
@@ -352,5 +352,88 @@ describe('buildTicketTimeline', () => {
     expect(timelineAuthorLabel('user:alice', 'human')).toBe('alice')
     expect(timelineAuthorLabel('user:alice', 'human', true)).toBe('我')
     expect(timelineAuthorLabel('', 'system')).toBe('未识别来源')
+  })
+})
+
+describe('formatActivityLine', () => {
+  test('审计活动格式化 close_audit / block_audit / cancel_audit 为可读中文', () => {
+    expect(
+      formatActivityLine(
+        activity({
+          actor: 'agent',
+          actorId: 'agent:main',
+          action: 'close_audit',
+          field: 'audit',
+          fromValue: null,
+          toValue: JSON.stringify({
+            from: 'waiting_human',
+            to: 'done',
+            reason: '逐项验收通过',
+          }),
+        }),
+      ),
+    ).toBe('main 记录了关单审计：待确认 → 已完成（理由：逐项验收通过）')
+
+    expect(
+      formatActivityLine(
+        activity({
+          actor: 'agent',
+          actorId: 'agent:main',
+          action: 'block_audit',
+          field: 'audit',
+          fromValue: null,
+          toValue: JSON.stringify({
+            from: 'running',
+            to: 'blocked',
+            reason: '缺少测试环境凭证',
+          }),
+        }),
+      ),
+    ).toBe('main 记录了受阻审计：执行中 → 受阻（理由：缺少测试环境凭证）')
+
+    expect(
+      formatActivityLine(
+        activity({
+          actor: 'agent',
+          actorId: 'agent:main',
+          action: 'cancel_audit',
+          field: 'audit',
+          fromValue: null,
+          toValue: JSON.stringify({
+            from: 'ready',
+            to: 'canceled',
+            reason: '需求已合并',
+          }),
+        }),
+      ),
+    ).toBe('main 记录了取消审计：待执行 → 已取消（理由：需求已合并）')
+  })
+
+  test('审计活动 JSON 解析失败或非对象时安全降级不抛异常', () => {
+    expect(
+      formatActivityLine(
+        activity({
+          actor: 'agent',
+          actorId: 'agent:main',
+          action: 'cancel_audit',
+          field: 'audit',
+          fromValue: null,
+          toValue: '{not-valid-json',
+        }),
+      ),
+    ).toBe('main 记录了取消审计')
+
+    expect(
+      formatActivityLine(
+        activity({
+          actor: 'agent',
+          actorId: 'agent:main',
+          action: 'close_audit',
+          field: 'audit',
+          fromValue: null,
+          toValue: JSON.stringify(['unexpected-array']),
+        }),
+      ),
+    ).toBe('main 记录了关单审计')
   })
 })

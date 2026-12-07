@@ -22,7 +22,7 @@ import {
 } from './delegateCutover.js'
 import { resolveDelegateLedgerRetentionMs } from './delegateDurable.js'
 import { nextDelegateReconcileAt, reconcileDelegateJobsOnBoot } from './delegateReconciler.js'
-import type { Gateway } from './server.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import type { RunDelegateInput } from './delegatePolicy.js'
 
 export interface DelegateSupervisionHost {

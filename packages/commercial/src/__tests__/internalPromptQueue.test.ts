@@ -274,4 +274,49 @@ describe('internalPromptQueue mutation and claim parsing', () => {
     assert.equal((await call(handler, PROMPT_QUEUE_CLAIM_PATH, { owner, claim: complete })).status, 200)
     assert.deepEqual(fake.calls.at(-1)?.args[2], complete)
   })
+
+  test('enqueue accepts four-state collabMode including swarm and rejects invalid collabMode', async () => {
+    const fake = fakeStore()
+    const handler = makePromptQueueHandler({ identityRepo, store: fake.store })
+    for (const mode of ['solo', 'advisor', 'team', 'swarm'] as const) {
+      const res = await call(handler, PROMPT_QUEUE_MUTATION_PATH, {
+        owner,
+        mutation: {
+          type: 'inbound.prompt_queue.enqueue',
+          peer: owner.peer,
+          channel: 'webchat',
+          agentId: 'main',
+          itemId: `item-${mode}`,
+          clientMessageId: `cmid-${mode}`,
+          idempotencyKey: `idem-${mode}`,
+          content: { text: `hello ${mode}` },
+          requestedExecution: {
+            model: 'antigravity-gemini-4-neon',
+            collabMode: mode,
+            teamMode: mode === 'team',
+            swarmMode: mode === 'swarm',
+          },
+        },
+      })
+      assert.equal(res.status, 200, `collabMode=${mode}`)
+    }
+    const invalid = await call(handler, PROMPT_QUEUE_MUTATION_PATH, {
+      owner,
+      mutation: {
+        type: 'inbound.prompt_queue.enqueue',
+        peer: owner.peer,
+        channel: 'webchat',
+        agentId: 'main',
+        itemId: 'item-bad',
+        clientMessageId: 'cmid-bad',
+        idempotencyKey: 'idem-bad',
+        content: { text: 'hello bad' },
+        requestedExecution: {
+          model: 'antigravity-gemini-4-neon',
+          collabMode: 'panel',
+        },
+      },
+    })
+    assert.equal(invalid.status, 400)
+  })
 })

@@ -18,6 +18,7 @@ import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { dirname } from 'node:path'
 import type { Pool } from 'pg'
+import { isRecord, readBoundedJson, sendJson as kernelSendJson } from '@openclaude/kernel'
 import type {
   Cc5PreparedContainer,
   RemoteLaneRequest,
@@ -118,12 +119,7 @@ class RequestBodyError extends Error {
 }
 
 function sendJson(res: ServerResponse, status: number, body: Record<string, unknown>): void {
-  if (res.headersSent || res.destroyed) return
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-  })
-  res.end(JSON.stringify(body))
+  kernelSendJson(res, status, body, { 'cache-control': 'no-store' })
 }
 
 async function readJsonObject(
@@ -134,31 +130,23 @@ async function readJsonObject(
   if (Number.isFinite(declared) && declared > REMOTE_RELAY_MAX_BODY_BYTES) {
     throw new RequestBodyError(413, 'PAYLOAD_TOO_LARGE')
   }
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8')
-    total += buf.length
-    if (total > REMOTE_RELAY_MAX_BODY_BYTES) {
-      throw new RequestBodyError(413, 'PAYLOAD_TOO_LARGE')
-    }
-    chunks.push(buf)
-  }
-  const text = total === 0 ? '' : Buffer.concat(chunks, total).toString('utf8').trim()
-  if (text.length === 0) {
-    if (allowEmpty) return {}
-    throw new RequestBodyError(400, 'INVALID_JSON')
-  }
   let parsed: unknown
   try {
-    parsed = JSON.parse(text)
-  } catch {
+    parsed = await readBoundedJson(
+      req,
+      REMOTE_RELAY_MAX_BODY_BYTES,
+      allowEmpty ? { emptyValue: {} } : undefined,
+    )
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
+      throw new RequestBodyError(413, 'PAYLOAD_TOO_LARGE')
+    }
     throw new RequestBodyError(400, 'INVALID_JSON')
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     throw new RequestBodyError(400, 'INVALID_REQUEST')
   }
-  return parsed as Record<string, unknown>
+  return parsed
 }
 
 function isPositiveInt(v: unknown): v is number {

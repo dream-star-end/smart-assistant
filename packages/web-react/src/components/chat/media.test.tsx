@@ -17,8 +17,9 @@ import {
   byteCacheKey,
   imageByteCache,
 } from "../../lib/chat/imageBytes";
+import { createMemoryImageDiskBackend, imageDiskCache } from "../../lib/chat/imageDiskCache";
 import { ImageEditActionsContext } from "./imageEditActions";
-import { Media, MediaSignProvider, SignedFileCard, SignedVideo, ZoomableImage } from "./media";
+import { Media, MediaSignProvider, SignedFileCard, SignedImg, SignedVideo, useSignedSrc, ZoomableImage } from "./media";
 import { loadBeforeAll } from "../../test/moduleLoad";
 
 // 点开图片/视频后断言查看器与活跃播放器内容:懒加载 chunk 先在用例窗口外取好(src/test/moduleLoad.ts)。
@@ -76,7 +77,8 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 }
 
 beforeEach(() => {
-  imageByteCache.clear();
+  imageDiskCache.setBackendForTest(null);
+  imageByteCache.clear({ clearPersistent: true });
   __objUrlSeq = 0;
   // 渐进加载完成后 blob→objectURL:jsdom 未实现 createObjectURL,桩成可辨识值(见 stubObjectUrl)。
   stubObjectUrl(() => `blob:obj-${++__objUrlSeq}`);
@@ -636,5 +638,169 @@ describe("ImageViewer 开启/下载时刷新签名(点击时签名不回归)", (
     } finally {
       window.removeEventListener("oc:open-workbench", onOpen);
     }
+  });
+
+  test("MediaSignProvider 同轮超过 32 条路径自动拆批签名（不触发 /api/media-sign 400 上限）", async () => {
+    const batchSizes: number[] = [];
+    const sign = vi.fn(async (paths: string[]) => {
+      batchSizes.push(paths.length);
+      return Object.fromEntries(paths.map((p, idx) => [p, `/api/media-signed?t=ok-${paths.length}-${idx}`]));
+    });
+
+    function Probe({ path }: { path: string }) {
+      const { url } = useSignedSrc(path);
+      return <span data-testid={`probe-${path}`}>{url ?? "pending"}</span>;
+    }
+
+    const paths = Array.from({ length: 40 }, (_, i) => `/api/media/img-${i}.png`);
+    render(
+      <MediaSignProvider sign={sign}>
+        {paths.map((p) => (
+          <Probe key={p} path={p} />
+        ))}
+      </MediaSignProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("probe-/api/media/img-39.png").textContent).toContain("/api/media-signed?t=ok-");
+    });
+    expect(batchSizes).toEqual([32, 8]);
+    expect(screen.getByTestId("probe-/api/media/img-0.png").textContent).toContain("/api/media-signed?t=ok-");
+  });
+});
+
+describe("切换会话图片不重加载与无灰骨架闪烁", () => {
+  test("Media 卸载重挂(即使超过 4min 签名 TTL)→ 零重签、零 fetch、首帧直出同一 blob URL", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const sign = makeSignMock();
+    const media: MediaRef[] = [{ kind: "image", url: "/api/media/session-pic.png", filename: "截图.png" }];
+
+    // 首次进入会话 A:签名 1 次 + 拉缩略 1 次
+    const first = render(
+      <MediaSignProvider sign={sign} authKey="u-1">
+        <Media media={media} />
+      </MediaSignProvider>,
+    );
+    const firstImg = (await screen.findByAltText("截图.png")) as HTMLImageElement;
+    await waitFor(() => expect(firstImg.getAttribute("src")?.startsWith("blob:")).toBe(true));
+    const initialBlobUrl = firstImg.getAttribute("src");
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+
+    // 切换离开会话 A(整树卸载)并经过 6 分钟(旧签名 URL 已过 4min 本地 TTL)
+    first.unmount();
+    vi.advanceTimersByTime(6 * 60_000);
+
+    // 切回会话 A(整树重挂):零重签、零 fetch、首帧即见同一张图且无「加载中…」骨架
+    render(
+      <MediaSignProvider sign={sign} authKey="u-1">
+        <Media media={media} />
+      </MediaSignProvider>,
+    );
+    const secondImg = screen.getByAltText("截图.png") as HTMLImageElement;
+    expect(secondImg.getAttribute("src")).toBe(initialBlobUrl);
+    expect(screen.queryByText("加载中…")).not.toBeInTheDocument();
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+  });
+
+  test("刚上传原图写入缓存后(切换会话剥离 localSrc)→ 气泡与查看器零网络直出", async () => {
+    const sign = makeSignMock();
+    const path = "/api/media/fresh-upload.png";
+    const key = byteCacheKey(authScopedImageIdentity("u-1", path), null);
+    imageByteCache.set(key, new Blob(["fresh-png-bytes"], { type: "image/png" }));
+    const cachedUrl = imageByteCache.getWithObjectUrl(key)!.objectUrl;
+
+    // 切换会话后服务端历史不再带 localSrc,仅剩 url=/api/media/...
+    render(
+      <MediaSignProvider sign={sign} authKey="u-1">
+        <Media media={[{ kind: "image", url: path, filename: "刚发的图.png" }]} />
+      </MediaSignProvider>,
+    );
+    const img = screen.getByAltText("刚发的图.png") as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe(cachedUrl);
+    expect(screen.queryByText("加载中…")).not.toBeInTheDocument();
+    expect(sign).not.toHaveBeenCalled();
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+  });
+
+  test("SignedImg(Markdown 行内图)切换会话回访且签名过期 → 零重签、零 fetch、复用同 blob URL", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const sign = makeSignMock();
+    const path = "/home/agent/.openclaude/generated/plot.png";
+
+    const first = render(
+      <MediaSignProvider sign={sign} authKey="u-1">
+        <SignedImg src={path} alt="结果图" />
+      </MediaSignProvider>,
+    );
+    const firstImg = (await screen.findByAltText("结果图")) as HTMLImageElement;
+    await waitFor(() => expect(firstImg.getAttribute("src")?.startsWith("blob:")).toBe(true));
+    const initialBlobUrl = firstImg.getAttribute("src");
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+
+    first.unmount();
+    vi.advanceTimersByTime(6 * 60_000);
+
+    render(
+      <MediaSignProvider sign={sign} authKey="u-1">
+        <SignedImg src={path} alt="结果图" />
+      </MediaSignProvider>,
+    );
+    const secondImg = screen.getByAltText("结果图") as HTMLImageElement;
+    expect(secondImg.getAttribute("src")).toBe(initialBlobUrl);
+    expect(screen.queryByText("加载中…")).not.toBeInTheDocument();
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+  });
+
+  test("iOS 坏缓存自愈：<img> onError 驱逐坏 orig 缓存并自动重签回源恢复；二次失败切至「加载失败 · 点击继续」绝不裸露裂图", async () => {
+    const disk = createMemoryImageDiskBackend();
+    imageDiskCache.setBackendForTest(disk);
+
+    const sign = makeSignMock();
+    const path = "/api/media/ios-stale-upload.png";
+    const origKey = byteCacheKey(authScopedImageIdentity("u-1", path), null)!;
+    // 模拟刚上传后写入 orig 缓存（含内存+磁盘），随后句柄在 iOS Safari 失效
+    imageByteCache.set(origKey, new Blob(["stale-ios-file"], { type: "image/png" }));
+    await imageDiskCache.flush();
+    const staleUrl = imageByteCache.getWithObjectUrl(origKey)!.objectUrl;
+
+    render(
+      <MediaSignProvider sign={sign} authKey="u-1">
+        <Media media={[{ kind: "image", url: path, filename: "手机截图.png" }]} />
+      </MediaSignProvider>,
+    );
+
+    const img = screen.getByAltText("手机截图.png") as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe(staleUrl);
+    expect(sign).not.toHaveBeenCalled();
+
+    // 1. 首次 <img> 解码失败：自动驱逐坏 orig 键，重签并回源拉取新缩略图
+    fireEvent.error(img);
+    await waitFor(() => {
+      const recovered = screen.getByAltText("手机截图.png") as HTMLImageElement;
+      expect(recovered.getAttribute("src")).not.toBe(staleUrl);
+      expect(recovered.getAttribute("src")?.startsWith("blob:")).toBe(true);
+    });
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(sign).toHaveBeenCalledWith([path]);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+    expect(imageByteCache.get(origKey)).toBeNull();
+    expect(await imageDiskCache.get(origKey)).toBeNull();
+
+    // 2. 若回源结果仍解码失败：卸载坏 <img> 并切到「加载失败 · 点击继续」重试态
+    fireEvent.error(screen.getByAltText("手机截图.png"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("加载失败 · 点击继续");
+    expect(screen.queryByAltText("手机截图.png")).not.toBeInTheDocument();
+
+    // 3. 点击重试按钮可重新拉取恢复图片
+    fireEvent.click(screen.getByRole("button", { name: /继续加载 手机截图\.png/ }));
+    await waitFor(() => {
+      const retried = screen.getByAltText("手机截图.png") as HTMLImageElement;
+      expect(retried.getAttribute("src")?.startsWith("blob:")).toBe(true);
+    });
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
   });
 });

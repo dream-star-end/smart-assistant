@@ -142,6 +142,29 @@ describe('check-feature-flags-ttl', () => {
     assert.match(r.stderr, /OC_FLAG_GHOST/)
   })
 
+  test('RED: unregistered process.env.OC_*_(ENABLED|SHADOW|FLAG) fails with FEATURE-FLAG-UNREGISTERED', (t) => {
+    const root = makeRepo(
+      t,
+      { schema: 1, flags: [] },
+      {
+        'packages/commercial/src/flags.ts': [
+          `export const a = process.env.OC_NEW_FEATURE_ENABLED === '1'`,
+          `export const b = process.env.OC_TRAFFIC_SHADOW === '1'`,
+          `export const c = process.env.OC_EXP_FLAG === 'true'`,
+        ].join('\n'),
+      },
+    )
+    const r = spawnSync(
+      process.execPath,
+      ['--import', 'tsx', SCRIPT, '--root', root, '--today', '2026-12-06'],
+      { encoding: 'utf8' },
+    )
+    assert.equal(r.status, 1)
+    assert.match(r.stderr, /OC_NEW_FEATURE_ENABLED/)
+    assert.match(r.stderr, /OC_TRAFFIC_SHADOW/)
+    assert.match(r.stderr, /OC_EXP_FLAG/)
+  })
+
   test('real repository registry passes with zero schema/unregistered/expired errors (no arbitrary minimum count)', () => {
     const res = checkFeatureFlagsTtl({ root: REPO_ROOT, today: '2026-11-22' })
     assert.ok(Array.isArray(res.entries))

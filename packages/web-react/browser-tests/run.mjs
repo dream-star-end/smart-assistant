@@ -41,12 +41,12 @@ import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { build as viteBuild } from "vite";
 import { resolveBrowserExecutable } from "../../../scripts/lib/resolve-browser.mjs";
-import { assertCodexDensityTheme, waitForAnimationsSettled } from "./densityHelpers.mjs";
+import { assertCodexDensityTheme, assertMobileNavSectionsCollapsed, waitForAnimationsSettled } from "./densityHelpers.mjs";
 
 // 与 src/components/chat/stickToBottom.ts WHEEL_FENCE_QUIET_MS 同值(run.mjs 不 import TS)。
 const WHEEL_QUIET_MS = 200;
@@ -302,7 +302,17 @@ const harnessUrl = "http://127.0.0.1/__openclaude_browser_tests__";
 // 不服务它们就会打到 127.0.0.1:80 → ERR_CONNECTION_REFUSED → 被上面的 console.error
 // 门判红,而那是 harness 缺资源不是产品缺陷。按 basename 回源到构建目录;**未登记的
 // 外部请求一律 404**(不 abort、不放行),让真正的意外外联仍然以 console.error 变红。
-const ASSET_MIME = { ".woff2": "font/woff2", ".woff": "font/woff", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" };
+const ASSET_MIME = {
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+};
+const PUBLIC_ASSET_DIR = resolve(HERE, "..", "public");
 // 组件真实发出的遥测信标(succeeded 级 UX 事件也走这个出口)。harness 没有后端,
 // 显式 204 挡掉;不 stub 就会 404 → console.error → 用例被自己的埋点判红。
 const STUBBED_ENDPOINTS = new Set(["/api/client-errors"]);
@@ -326,6 +336,12 @@ const serveBuiltAsset = (route, request) => {
   if (name && ASSET_MIME[ext] && existsSync(file)) {
     return route.fulfill({ status: 200, contentType: ASSET_MIME[ext], body: readFileSync(file) });
   }
+  if (url.pathname.startsWith("/assets/") && ASSET_MIME[ext]) {
+    const publicFile = resolve(PUBLIC_ASSET_DIR, `.${url.pathname}`);
+    if (publicFile.startsWith(`${PUBLIC_ASSET_DIR}/`) && existsSync(publicFile)) {
+      return route.fulfill({ status: 200, contentType: ASSET_MIME[ext], body: readFileSync(publicFile) });
+    }
+  }
   console.error(`[browser-tests] 未登记的外部请求(已 404): ${request.url()}`);
   return route.fulfill({ status: 404, contentType: "text/plain", body: "not a browser-tests asset" });
 };
@@ -340,6 +356,7 @@ await page.route("**/api/agents", (route, request) => {
     body: JSON.stringify({ agents: [{ id: "main", name: "全能助手" }], default: "main" }),
   });
 });
+let autoDreamReportRequests = 0;
 await page.route("**/api/agents/main/**", (route, request) => {
   const url = new URL(request.url());
   if (url.pathname === "/api/agents/main/memory/memory" && request.method() === "GET") {
@@ -349,7 +366,15 @@ await page.route("**/api/agents/main/**", (route, request) => {
       body: JSON.stringify({ kind: "index", text: "", files: [], version: "browser-memory-v1" }),
     });
   }
+  if (url.pathname === "/api/agents/main/memory/archive" && request.method() === "GET") {
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ items: [] }),
+    });
+  }
   if (url.pathname === "/api/agents/main/auto-dream-report" && request.method() === "GET") {
+    autoDreamReportRequests += 1;
     return route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -429,6 +454,12 @@ await page.route("**/api/connectors**", (route, request) => {
   }
   if (url.pathname === "/api/connectors/declarative/management") {
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ connectors: [], connections: [] }) });
+  }
+  return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: { code: "NOT_FOUND" } }) });
+});
+await page.route("**/api/mcp/servers", (route, request) => {
+  if (request.method() === "GET") {
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ servers: [] }) });
   }
   return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: { code: "NOT_FOUND" } }) });
 });
@@ -560,8 +591,8 @@ await page.route("**/api/plugins/**", (route, request) => {
 // 插件启用开关读偏好（OCV5-383）：全部启用。
 await page.route("**/api/me/preferences", (route) =>
   route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ prefs: {} }) }));
-// OCV5-840: MemoryPanel 挂载后拉取常驻上下文健康体检报告，harness 返回空健康态防 404 console.error。
-await page.route("**/api/agents/*/context-health", (route) =>
+// OCV5-840 / OCV5-1007: MemoryAutomationModal 拉取上下文健康体检报告（含 ?scope=memory），harness 返回空健康态防 404 console.error。
+await page.route("**/api/agents/*/context-health**", (route) =>
   route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ agentId: "main", generatedAt: "2026-11-22T00:00:00.000Z", status: "healthy", totalBytes: 0, reclaimableBytes: 0, slots: [], summary: { coreMemoryCount: 0, coreMemoryBytes: 0, coreMemoryIndexBytes: 0, expiredMemoryCount: 0, oversizedMemoryCount: 0, activeSkillCount: 0, activeSkillBytes: 0, coldSkillCount: 0, oversizedSkillCount: 0, skillHistoryCount: 0, skillHistoryBytes: 0, claudeMdBytes: 0, userMdBytes: 0, archivalCount: 0, archivalBytes: 0, staleArchivalCount: 0, archivedMemoryCount: 0, archivedSkillCount: 0 }, slimCandidates: [] }) }));
 await page.route(harnessUrl, (route) => route.fulfill({
   status: 200,
@@ -650,15 +681,39 @@ const attachLabel = primaryComposer.locator('label[aria-label="添加附件"]');
 
 await check("T34 全面优化模式隐藏不会再更新的旧版梦境失败回执", async () => {
   const memoryRoot = page.locator("#memory-report-root");
-  await memoryRoot.getByText("还没有核心记忆", { exact: true }).waitFor({
+  await memoryRoot.getByText("还没有长期记忆", { exact: true }).waitFor({
     state: "visible",
     timeout: 8000,
   });
-  if (await memoryRoot.getByRole("region", { name: "Auto-Dream 梦境报告" }).count() !== 0) {
-    throw new Error("全面优化模式仍展示旧版梦境报告卡");
-  }
-  if (await memoryRoot.getByText("本次整理未完成，没有改动记忆。", { exact: true }).count() !== 0) {
-    throw new Error("全面优化模式仍展示永远不会更新的旧版失败回执");
+  const pill = memoryRoot.getByTestId("memory-automation-pill");
+  await pill.waitFor({ state: "visible", timeout: 3000 });
+  const modal = page.getByTestId("memory-automation-modal");
+  try {
+    await pill.click();
+    await modal.waitFor({ state: "visible", timeout: 5000 });
+    await modal.getByText("记忆回收站为空", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
+    for (let i = 0; i < 40 && autoDreamReportRequests === 0; i += 1) {
+      await page.waitForTimeout(50);
+    }
+    if (autoDreamReportRequests < 1) {
+      throw new Error("打开自动学习弹窗后未请求 /api/agents/main/auto-dream-report");
+    }
+    // 给 React 一个微任务+渲染周期消化 auto-dream-report 响应，再断言失败回执被彻底隐藏。
+    await page.waitForTimeout(100);
+    if (await modal.getByRole("region", { name: "最近自动学习回执" }).count() !== 0 ||
+        await modal.getByRole("region", { name: "Auto-Dream 梦境报告" }).count() !== 0 ||
+        await modal.getByText("最近一次自动学习回执", { exact: true }).count() !== 0) {
+      throw new Error("全面优化模式仍展示旧版梦境/自动学习报告卡");
+    }
+    if (await modal.getByText(/本次整理未完成/).count() !== 0 ||
+        await memoryRoot.getByText(/本次整理未完成/).count() !== 0) {
+      throw new Error("全面优化模式仍展示永远不会更新的旧版失败回执");
+    }
+  } finally {
+    if (await modal.isVisible().catch(() => false)) {
+      await page.keyboard.press("Escape").catch(() => {});
+      await modal.waitFor({ state: "hidden", timeout: 3000 }).catch(() => {});
+    }
   }
 });
 
@@ -1380,12 +1435,12 @@ await check("T12 Agent 卡按钮名单恰好为白名单(无冗余原始记录�
   await assertVisibleButtonSet("#single-agent-card-root", ["SINGLE_AGENT_CARD完成"], "单 Agent 卡");
 
   const team = page.locator("#team-agent-card-root");
-  await team.getByText("团队协作 · 1 个智能体").click();
+  await team.getByText("团队协作 · 1 个专家").click();
   await team.getByText("TEAM_AGENT_CARD").click();
   await team.getByText("TEAM_AGENT_PROCESS_MARKER").waitFor({ state: "visible", timeout: 3000 });
   await assertVisibleButtonSet(
     "#team-agent-card-root",
-    ["团队协作 · 1 个智能体✓ 1 完成", "TEAM_AGENT_CARDTEAM_AGENT_GOAL完成"],
+    ["团队协作 · 1 个专家✓ 1 完成", "TEAM_AGENT_CARDTEAM_AGENT_GOAL完成"],
     "团队队员卡",
   );
 
@@ -1849,6 +1904,47 @@ await check("T24 mermaid 有效语法真出 SVG、半截语法回退可读源码
   }
   if (brokenState.svgs !== 0) throw new Error("无效 mermaid 仍渲染了图(应只回退源码)");
 
+  // ②·5 OCV5-976: 宽横向流程图点全屏放大预览时，SVG 必须按真实几何尺寸铺开（不得塌缩成 300px），
+  //      且放大/缩小/适应窗口控制真实改变渲染尺寸，全屏副本 id 与行内隔离。
+  const wide = page.getByTestId("mermaid-wide");
+  await wide.getByTestId("mermaid-diagram").locator("svg").waitFor({ state: "attached", timeout: 20000 });
+  const inlineWideId = await wide.getByTestId("mermaid-diagram").locator("svg").getAttribute("id");
+  await wide.getByRole("button", { name: "全屏放大预览" }).click();
+  const fsDialog = page.getByRole("dialog", { name: "流程图预览" });
+  await fsDialog.waitFor({ state: "visible", timeout: 5000 });
+  const fsMetrics = await fsDialog.evaluate((el) => {
+    const vp = el.querySelector('[data-testid="mermaid-fullscreen-viewport"]');
+    const svgEl = el.querySelector('[data-testid="mermaid-fullscreen-stage"] svg');
+    const vpRect = vp?.getBoundingClientRect();
+    const svgRect = svgEl?.getBoundingClientRect();
+    return {
+      vpWidth: vpRect?.width ?? 0,
+      svgWidth: svgRect?.width ?? 0,
+      svgHeight: svgRect?.height ?? 0,
+      svgId: svgEl?.getAttribute("id") ?? "",
+    };
+  });
+  if (fsMetrics.svgId === inlineWideId) {
+    throw new Error(`全屏流程图与行内 SVG 共用 id=${fsMetrics.svgId}（会导致 marker/style 冲突）`);
+  }
+  if (fsMetrics.svgWidth < fsMetrics.vpWidth * 0.7 || fsMetrics.svgWidth < 600) {
+    throw new Error(
+      `宽流程图全屏预览塌缩过小: svgWidth=${fsMetrics.svgWidth.toFixed(1)}, vpWidth=${fsMetrics.vpWidth.toFixed(1)}`,
+    );
+  }
+  // 点击「放大」真实增大 SVG 渲染宽度
+  await fsDialog.getByRole("button", { name: "放大" }).click();
+  const zoomedWidth = await fsDialog.evaluate(() => {
+    const svgEl = document.querySelector('[data-testid="mermaid-fullscreen-stage"] svg');
+    return svgEl?.getBoundingClientRect().width ?? 0;
+  });
+  if (zoomedWidth <= fsMetrics.svgWidth + 20) {
+    throw new Error(`点击放大后流程图未变大: before=${fsMetrics.svgWidth.toFixed(1)}, after=${zoomedWidth.toFixed(1)}`);
+  }
+  // 关闭弹窗以便后续 body 顶层残留检查
+  await fsDialog.getByRole("button", { name: "关闭全屏预览" }).click();
+  await fsDialog.waitFor({ state: "hidden", timeout: 5000 });
+
   // ③ 富块不许往 <body> 顶层塞节点。mermaid 对坏输入调 render 会把 "Syntax error"
   //    图挂到 body 上并残留(用户看到一个飘在页面上的红叉图),生产代码靠先 parse 挡住。
   //    这里不认 mermaid 的内部命名(实现细节,换版本就漂),只认"body 顶层多出了不属于
@@ -2099,17 +2195,47 @@ await check("T25 390×844 整页:顶栏入口不被挤出、宽正文不被裁�
   if (attachBox.x < 0 || attachBox.x + attachBox.width > 390 + 1) {
     throw new Error(`移动端添加附件被挤出视口: x=${Math.round(attachBox.x)} w=${Math.round(attachBox.width)}`);
   }
-  // 本夹具未接目标/仓库/蜂群剧本，「+」按产品契约退化为禁用锚点（OCV5-861）；不得再出现附件菜单项。
+  // OCV5-992 / OCV5-998：「+」已升级为统一上下文与工作区增强菜单（内置技能/最近会话/资料库/网站构建模式），
+  // 在移动端同样可用且不超出 390px 视口；同时严格不残留重复的「添加附件」「本地文件」菜单项（附件唯一入口是一级回形针）。
   const mobilePlus = mobilePage.getByRole("button", { name: "更多选项" });
-  if ((await mobilePlus.getAttribute("title")) !== "更多选项暂不可用") {
-    throw new Error("移动端无可用扩展入口时「+」应是禁用锚点(title=更多选项暂不可用;附件早已迁到一级回形针,不再说附件不可用)");
+  const plusBox = await mobilePlus.boundingBox();
+  if (!plusBox) throw new Error("移动端「+」更多选项入口不可见");
+  if (plusBox.x < 0 || plusBox.x + plusBox.width > 390 + 1) {
+    throw new Error(`移动端「+」被挤出视口: x=${Math.round(plusBox.x)} w=${Math.round(plusBox.width)}`);
   }
-  if (await mobilePlus.isEnabled()) {
-    throw new Error("移动端无目标时「+」不应可点");
+  if ((await mobilePlus.getAttribute("title")) !== "更多选项") {
+    throw new Error(`移动端「+」title 漂移: ${await mobilePlus.getAttribute("title")}`);
   }
-  if (await mobilePage.getByRole("menuitem", { name: "添加附件" }).count() !== 0) {
-    throw new Error("移动端仍出现「添加附件」菜单项");
+  if (!(await mobilePlus.isEnabled())) {
+    throw new Error("移动端「+」应可打开内置能力与资源菜单");
   }
+  await mobilePlus.click();
+  const plusMenu = mobilePage.getByTestId("composer-plus-menu-content");
+  await plusMenu.waitFor({ state: "visible", timeout: 3000 });
+  const plusMenuBox = await plusMenu.boundingBox();
+  if (!plusMenuBox || plusMenuBox.x < -1 || plusMenuBox.x + plusMenuBox.width > 390 + 1) {
+    throw new Error(`移动端「+」弹层超出 390px 视口: ${JSON.stringify(plusMenuBox)}`);
+  }
+  for (const tid of [
+    "composer-menu-skills",
+    "composer-menu-plugins",
+    "composer-menu-recent-tasks",
+    "composer-menu-library",
+    "composer-menu-website-mode",
+  ]) {
+    if ((await plusMenu.getByTestId(tid).count()) !== 1) {
+      throw new Error(`移动端「+」菜单缺少内置项 ${tid}`);
+    }
+  }
+  if (
+    (await plusMenu.getByRole("menuitem", { name: "添加附件" }).count()) !== 0 ||
+    (await plusMenu.getByTestId("composer-menu-local-files").count()) !== 0 ||
+    (await plusMenu.getByText("本地文件", { exact: true }).count()) !== 0
+  ) {
+    throw new Error("移动端「+」菜单仍残留重复的附件/本地文件项");
+  }
+  await mobilePage.keyboard.press("Escape");
+  await plusMenu.waitFor({ state: "hidden", timeout: 3000 });
 
   const box = await mobilePage.getByRole("textbox").boundingBox();
   if (!box) throw new Error("输入框不可见");
@@ -3310,7 +3436,8 @@ await check("T38 社区教程真浏览器：公开阅读只读，用户投稿进
   await root.getByRole("button", { name: "手写教程" }).click();
   await root.getByLabel("标题").fill("BROWSER_SUBMITTED_TITLE");
   await root.getByLabel("摘要").fill("这是一份覆盖真实投稿流程和审核状态的完整摘要。");
-  await root.getByLabel("分类").selectOption("research");
+  await root.getByLabel("分类").click();
+  await page.locator('[role="option"][data-value="research"]').click();
   await root.getByLabel("教程正文").fill(
     "# BROWSER_SUBMITTED_BODY\n\n这是足够长的正文，用于验证所有登录用户都可以提交社区教程并进入管理员审核。",
   );
@@ -3377,16 +3504,18 @@ await check("T40 390px 失败轮只有一个保留原任务上下文的继续出
 await check("T41 Codex 密度 token：Composer/ToolCard/Sidebar 在 1440 与 390 明暗主题成立", async () => {
   try {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await assertCodexDensityTheme(page, "light");
+    await assertCodexDensityTheme(page, "light", { mobile: false });
     const asideWidth = await page.locator("#codex-density-root aside").evaluate((el) => el.getBoundingClientRect().width);
     if (Math.abs(asideWidth - 268) > 1) {
       throw new Error(`1440 下侧栏宽度应为 268px,实际 ${asideWidth}`);
     }
-    await assertCodexDensityTheme(page, "dark");
+    await assertCodexDensityTheme(page, "dark", { mobile: false });
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await assertCodexDensityTheme(page, "light");
-    await assertCodexDensityTheme(page, "dark");
+    // OCV5-998 / OCV5-1040：视口 <768px 时「我的工作台」分组默认折叠以省出移动会话空间，随后展开核验专家/技能/插件入口。
+    await assertMobileNavSectionsCollapsed(page);
+    await assertCodexDensityTheme(page, "light", { mobile: true });
+    await assertCodexDensityTheme(page, "dark", { mobile: true });
     const composerOverflow = await page.locator("#root").evaluate((el) => el.scrollWidth > el.clientWidth + 1);
     if (composerOverflow) throw new Error("Composer 在 390px 发生横向溢出");
   } finally {
@@ -3394,12 +3523,16 @@ await check("T41 Codex 密度 token：Composer/ToolCard/Sidebar 在 1440 与 390
       await page.keyboard.press("Escape").catch(() => {});
       await page.getByRole("menu").waitFor({ state: "hidden", timeout: 2000 }).catch(() => {});
     }
+    await page.evaluate(() => {
+      localStorage.removeItem("oc_v5_sidebar_nav_sections_mobile_v1");
+      localStorage.removeItem("oc_v5_sidebar_nav_sections_v1");
+      document.documentElement.classList.remove("dark");
+    });
     if (DEFAULT_VIEWPORT) await page.setViewportSize(DEFAULT_VIEWPORT);
-    await page.evaluate(() => document.documentElement.classList.remove("dark"));
   }
 });
 
-await check("T42 设置壳 390 单列可切五分区、1440 竖导航 168px、默认关闭不盖 harness", async () => {
+await check("T42 设置壳 390 单列可切各分区（含内嵌记忆）、1440 竖导航 228px、默认关闭不盖 harness", async () => {
   const emptyUsage = {
     summary: {
       input_tokens: "0",
@@ -3525,11 +3658,13 @@ await check("T42 设置壳 390 单列可切五分区、1440 竖导航 168px、�
     throw new Error("设置壳探针默认就把 Dialog 打开了，会盖住其余 harness");
   }
 
-  // settings-B SET-12:390 三列宫格用 narrowLabel 短名,「账户与计费」在窄屏读作「账户」(1440 竖导航仍是全名)。
+  // OCV5-992 / OCV5-1025：390 三列宫格用 narrowLabel 短名，覆盖账户/用量/偏好/记忆(内嵌)/快捷键/反馈/关于。
   const SECTIONS = [
-    ["账户", "当前套餐"],
+    ["账户", "积分余额"],
     ["用量", "会话用量明细"],
-    ["偏好", "外观主题"],
+    ["偏好", "外观"],
+    ["记忆", "还没有长期记忆"],
+    ["快捷键", "重置为默认值"],
     ["反馈", "反馈内容"],
     ["关于", "Clarvy · 让复杂，从简。"],
   ];
@@ -3564,9 +3699,16 @@ await check("T42 设置壳 390 单列可切五分区、1440 竖导航 168px、�
       if (orientation !== "vertical") {
         throw new Error(`1440 没有竖导航(${theme}): ${orientation}`);
       }
-      const width = await tablist.evaluate((el) => el.getBoundingClientRect().width);
-      if (Math.abs(width - 168) > 1) {
-        throw new Error(`1440 竖导航应为 168px,实际 ${width}(${theme})`);
+      const width = await tablist.evaluate(
+        (el) => (el.closest(".border-r") ?? el).getBoundingClientRect().width,
+      );
+      if (Math.abs(width - 228) > 1) {
+        throw new Error(`1440 竖导航应为 228px,实际 ${width}(${theme})`);
+      }
+      if ((await dialog.getByTestId("settings-account-card").count()) !== 1 ||
+          (await dialog.getByRole("searchbox", { name: "搜索" }).count()) !== 1 ||
+          (await dialog.getByRole("tab", { name: "记忆", exact: true }).count()) !== 1) {
+        throw new Error(`1440 设置左导缺少账号卡、搜索框或内嵌「记忆」分区(${theme})`);
       }
     }
   }
@@ -3582,13 +3724,20 @@ await check("T42 设置壳 390 单列可切五分区、1440 竖导航 168px、�
       if ((await tab.getAttribute("aria-selected")) !== "true") {
         throw new Error(`390 切到「${name}」后未选中`);
       }
-      await dialog.getByText(marker, { exact: true }).waitFor({ state: "visible", timeout: 3000 });
+      await dialog.getByText(marker, { exact: true }).waitFor({ state: "visible", timeout: 5000 });
       if (name === "账户") {
+        await dialog.getByTestId("account-quota-card").waitFor({ state: "visible", timeout: 3000 });
         await dialog.getByText("订单生效，旧额度结清", { exact: false }).waitFor({ state: "visible" });
         const ledger = await dialog.getByRole("list").filter({ hasText: "旧额度结清" }).innerText();
         if (!ledger.includes("订阅额度到账") || !ledger.includes("新周期额度另行到账") || /订阅扣费|expire 300/.test(ledger)) {
           throw new Error(`订单替换免费额度仍误报到期/扣费: ${ledger}`);
         }
+      }
+      if (name === "偏好") {
+        await dialog.getByTestId("theme-selector-grid").waitFor({ state: "visible", timeout: 3000 });
+      }
+      if (name === "记忆") {
+        await dialog.getByTestId("memory-workspace").waitFor({ state: "visible", timeout: 3000 });
       }
       await assertNoOverflow(dialog, `390 分区 ${name}`);
     }

@@ -4,13 +4,19 @@ import type { Pool } from 'pg'
 
 import {
   claimDueRecoveryJobs,
+  fenceCrashedDockerContainerForTurn,
   forwardRecoveryUnderRootFence,
+  isRemoteCarrierDispatch,
   markRecoveryContainerReceipt,
   pauseRecoveryForRefusal,
   pauseSilentRecoveryLineage,
   releaseRecoveryForTransportWait,
   settleRecoveryJobForTape,
 } from '../dispatch/turnRecoveryStore.js'
+import {
+  _resetContainerStopFenceForTest,
+  isContainerCrashFenced,
+} from '../dispatch/containerStopFence.js'
 import { _recoveryRefusalAction } from '../ws/userChatBridge.js'
 
 function fakePool(
@@ -329,5 +335,119 @@ describe('Master automatic recovery scheduler store', () => {
     // The PG integration test exercises compensation/takeover and proves the
     // same dispatch id + attempt are reused. Gateway inbox tests prove that a
     // duplicate of that pair returns a receipt without dispatching.
+  })
+
+  test('OCV5-1050: fenceCrashedDockerContainerForTurn skips remote channel faults and remote carrier dispatches while fencing genuine local crashes', async () => {
+    _resetContainerStopFenceForTest()
+    try {
+      // Remote errorDetail short-circuits without fencing
+      let queried = false
+      const skipPool = fakePool(() => {
+        queried = true
+        return { rows: [{ agent_container_id: '7501', runtime_kind: 'docker', model: 'claude-sonnet-4-6' }] }
+      })
+      assert.equal(
+        await fenceCrashedDockerContainerForTurn(skipPool, {
+          uid: 3n,
+          sessionId: 's-1',
+          clientMessageId: 'cm-1',
+          errorCode: 'RUNNER_CRASHED',
+          errorDetail: 'REMOTE_HOST_CONTROL_FAILED',
+        }),
+        null,
+      )
+      assert.equal(queried, false)
+      assert.equal(isContainerCrashFenced(7501), false)
+
+      // Remote-pool model without local fallback journal skips fencing
+      const remotePreJournalPool = fakePool(() => ({
+        rows: [{
+          agent_container_id: '7502',
+          runtime_kind: 'docker',
+          model: 'antigravity-gemini-4-neon-remote',
+          is_remote_carrier: false,
+          has_local_journal: false,
+        }],
+      }))
+      assert.equal(
+        await fenceCrashedDockerContainerForTurn(remotePreJournalPool, {
+          uid: 3n,
+          sessionId: 's-2',
+          clientMessageId: 'cm-2',
+          errorCode: 'RUNNER_CRASHED',
+        }),
+        null,
+      )
+      assert.equal(isContainerCrashFenced(7502), false)
+
+      // Remote carrier journal (is_remote_carrier=true) skips fencing
+      const remoteJournalPool = fakePool(() => ({
+        rows: [{
+          agent_container_id: '7503',
+          runtime_kind: 'docker',
+          model: 'claude-opus-5-5-remote',
+          is_remote_carrier: true,
+          has_local_journal: false,
+        }],
+      }))
+      assert.equal(
+        await fenceCrashedDockerContainerForTurn(remoteJournalPool, {
+          uid: 3n,
+          sessionId: 's-3',
+          clientMessageId: 'cm-3',
+          errorCode: 'RUNNER_CRASHED',
+        }),
+        null,
+      )
+      assert.equal(isContainerCrashFenced(7503), false)
+
+      // Local crash on docker container STILL immediately fences
+      const localPool = fakePool(() => ({
+        rows: [{
+          agent_container_id: '7504',
+          runtime_kind: 'docker',
+          model: 'claude-sonnet-4-6',
+          is_remote_carrier: false,
+          has_local_journal: true,
+        }],
+      }))
+      assert.equal(
+        await fenceCrashedDockerContainerForTurn(localPool, {
+          uid: 3n,
+          sessionId: 's-4',
+          clientMessageId: 'cm-4',
+          errorCode: 'RUNNER_CRASHED',
+          errorDetail: '子进程异常退出 (code 1)',
+        }),
+        7504,
+      )
+      assert.equal(isContainerCrashFenced(7504), true)
+
+      // Direct isRemoteCarrierDispatch checks
+      assert.equal(
+        await isRemoteCarrierDispatch(
+          fakePool(() => ({ rows: [{ model: 'antigravity-gemini-4-neon-remote', is_remote_carrier: true, has_local_journal: false }] })),
+          '11111111-1111-4111-8111-111111111111',
+        ),
+        true,
+      )
+      assert.equal(
+        await isRemoteCarrierDispatch(
+          fakePool(() => ({ rows: [{ model: 'antigravity-gemini-4-neon-remote', is_remote_carrier: false, has_local_journal: true }] })),
+          '22222222-2222-4222-8222-222222222222',
+        ),
+        false,
+      )
+      assert.equal(
+        await isRemoteCarrierDispatch(
+          fakePool(() => ({ rows: [] })),
+          '33333333-3333-4333-8333-333333333333',
+          'claude-sonnet-4-6',
+        ),
+        false,
+      )
+    } finally {
+      _resetContainerStopFenceForTest()
+    }
   })
 })

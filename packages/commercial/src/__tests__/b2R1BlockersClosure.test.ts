@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import {
   REMOTE_DRIVER_BACKEND,
@@ -209,6 +209,10 @@ describe('B2-R1-02: deterministic 4-file Antigravity driver digest (TS === Pytho
     try {
       cpSync(join(srcRoot, 'core'), join(sandboxRoot, 'core'), { recursive: true })
       cpSync(join(srcRoot, 'drivers'), join(sandboxRoot, 'drivers'), { recursive: true })
+      cpSync(
+        resolve(srcRoot, '..', '..', 'packages', 'gateway', 'src', 'remotePool', 'driverContract.json'),
+        join(sandboxRoot, 'core', 'driver_contract.json'),
+      )
       const regPath = join(sandboxRoot, 'drivers', 'registry.json')
 
       const baseReg = loadRemoteDriverRegistry(regPath).get('antigravity')!
@@ -410,6 +414,8 @@ describe('B2-R1-04: pure-v4 install-v4-node.py packages core + 3 drivers + split
         const repoEntry = repoReg.get(drvId)!
         assert.equal(installedEntry.driverDigest, repoEntry.driverDigest)
         assert.equal(installed.driverDigests[drvId], repoEntry.driverDigest)
+        assert.equal(installedEntry.coreDigest, repoEntry.coreDigest)
+        assert.equal(installed.coreDigest, repoEntry.coreDigest)
         const pyDigest = execFileSync(
           '/usr/bin/python3',
           [

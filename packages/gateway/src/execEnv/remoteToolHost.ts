@@ -21,6 +21,17 @@ const INIT_TIMEOUT_MS = 90000
 /** tools/list and large image/file tool results can exceed 2 MiB; match v4 line bound. */
 const MAX_LINE_BYTES = 24 * 1024 * 1024
 const CALL_TIMEOUT_MS = 11 * 60 * 1000
+const MAX_INFLIGHT_REQUESTS = 16
+const MAX_CANCELLED_IDS = 512
+
+interface PendingRpcRequest {
+  readonly id: number
+  readonly method: string
+  readonly toolUseId?: string
+  readonly resolve: (value: Record<string, unknown>) => void
+  readonly reject: (error: Error) => void
+  readonly cleanup: () => void
+}
 
 /**
  * Builds the child tool-host environment from an explicit caller-supplied `source`.
@@ -42,10 +53,45 @@ export function buildToolHostChildEnv(source: NodeJS.ProcessEnv = {}): NodeJS.Pr
   }
 }
 
+export const DEFAULT_TOOLHOST_SUPERVISOR_PATH = fileURLToPath(
+  new URL('../../../../scripts/agent-remote/cc5-toolhost-supervisor.py', import.meta.url),
+)
+
+const BLOCKED_ENV_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
+  'NODE_OPTIONS',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+])
+
+export interface PreboundStandbyToolHost {
+  readonly root: string
+  readonly lifecycleId: string
+  readonly child: ChildProcessWithoutNullStreams
+  readonly exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
+  readonly standbyEnv: NodeJS.ProcessEnv
+  readonly leftoverStdout?: string
+}
+
 export interface RemoteToolHostOptions {
   readonly maxInputBytes?: number
   readonly maxResultBytes?: number
   readonly supervisorPath?: string
+  readonly standby?: PreboundStandbyToolHost
+}
+
+export function computeStandbyEnvOverrides(
+  standbyEnv: NodeJS.ProcessEnv,
+  targetEnv: NodeJS.ProcessEnv,
+): Record<string, string> {
+  const overrides: Record<string, string> = {}
+  for (const [key, value] of Object.entries(targetEnv)) {
+    if (value === undefined || BLOCKED_ENV_OVERRIDE_KEYS.has(key)) continue
+    if (standbyEnv[key] !== value) {
+      overrides[key] = value
+    }
+  }
+  return overrides
 }
 
 async function writeHostProfileAsync(profilePath: string, profile: Cc5HostProfile): Promise<void> {
@@ -118,7 +164,7 @@ function parseValidatedHostTools(tools: unknown): Cc5HostTool[] {
   })
 }
 
-async function verifyStoppedProofFileAsync(
+export async function verifyStoppedProofFileAsync(
   root: string,
   lifecycleId: string,
   supervisorPid: number | undefined,
@@ -151,11 +197,9 @@ async function verifyStoppedProofFileAsync(
 export class RemoteToolHost {
   private child?: ChildProcessWithoutNullStreams
   private exited?: Promise<{ code: number | null; signal: NodeJS.Signals | null }>
-  private pending?: {
-    id: number
-    resolve: (value: Record<string, unknown>) => void
-    reject: (error: Error) => void
-  }
+  private readonly pending = new Map<number, PendingRpcRequest>()
+  private readonly rpcIdByToolUseId = new Map<string, number>()
+  private readonly cancelledIds = new Set<number>()
   private sequence = 0
   private closing = false
   private closePromise?: Promise<void>
@@ -183,14 +227,31 @@ export class RemoteToolHost {
     environment: NodeJS.ProcessEnv | undefined,
     options: RemoteToolHostOptions | undefined,
   ): Promise<void> {
-    const supervisor =
-      options?.supervisorPath ??
-      fileURLToPath(
-        new URL('../../../../scripts/agent-remote/cc5-toolhost-supervisor.py', import.meta.url),
-      )
     const profilePath = join(this.root, 'host-profile.json')
     await writeHostProfileAsync(profilePath, profile)
     if (this.closing) throw new Error('CC5_TOOLHOST_STOPPED_DURING_EXECUTION')
+    const effectiveEnv = buildEffectiveEnv(environment, options)
+    if (options?.standby) {
+      const standby = options.standby
+      this.child = standby.child
+      this.exited = standby.exited
+      this.attachChildStreams(standby.child, standby.leftoverStdout ?? '')
+      if (standby.child.exitCode !== null || standby.child.signalCode !== null) {
+        throw new Error('CC5_TOOLHOST_STANDBY_EXITED')
+      }
+      const envOverrides = computeStandbyEnvOverrides(standby.standbyEnv, effectiveEnv)
+      const bindResult = await this.request(
+        'openclaude/bind_profile',
+        { profilePath, envOverrides },
+        INIT_TIMEOUT_MS,
+      )
+      if (bindResult.bound !== true) {
+        throw new Error('CC5_TOOLHOST_STANDBY_BIND_INVALID')
+      }
+      await this.load(standby.child)
+      return
+    }
+    const supervisor = options?.supervisorPath ?? DEFAULT_TOOLHOST_SUPERVISOR_PATH
     const child = spawn(
       '/usr/bin/python3',
       [
@@ -203,7 +264,7 @@ export class RemoteToolHost {
         profilePath,
       ],
       {
-        env: buildEffectiveEnv(environment, options),
+        env: effectiveEnv,
         detached: true,
         stdio: ['pipe', 'pipe', 'pipe'],
       },
@@ -216,24 +277,39 @@ export class RemoteToolHost {
     await this.load(child)
   }
 
-  private attachChildStreams(child: ChildProcessWithoutNullStreams): void {
+  private attachChildStreams(child: ChildProcessWithoutNullStreams, initialBuffer = ''): void {
     child.stderr.resume()
     const decoder = new StringDecoder('utf8')
-    let buffer = ''
+    let buffer = initialBuffer
+    const drainLines = (): void => {
+      if (Buffer.byteLength(buffer) > MAX_LINE_BYTES) throw new Error('limit')
+      let index: number
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, index)
+        buffer = buffer.slice(index + 1)
+        this.handleStdoutRow(JSON.parse(line) as Record<string, unknown>)
+      }
+    }
+    if (buffer.length > 0) {
+      try {
+        drainLines()
+      } catch (err) {
+        void err
+        this.fail()
+        return
+      }
+    }
     child.stdout.on('data', (chunk: Buffer) => {
       try {
         buffer += decoder.write(chunk)
-        if (Buffer.byteLength(buffer) > MAX_LINE_BYTES) throw new Error('limit')
-        let index: number
-        while ((index = buffer.indexOf('\n')) >= 0) {
-          const line = buffer.slice(0, index)
-          buffer = buffer.slice(index + 1)
-          this.handleStdoutRow(JSON.parse(line) as Record<string, unknown>)
-        }
-      } catch {
+        drainLines()
+      } catch (err) {
+        void err
         this.fail()
       }
     })
+    // Standby slots pause stdout after `openclaude/standby_ready`; explicitly resume flowing mode.
+    child.stdout.resume()
     child.once('error', () => this.fail())
     child.once('exit', () => {
       if (!this.closing) this.fail()
@@ -247,9 +323,20 @@ export class RemoteToolHost {
       this.answer(row)
       return
     }
-    if (row.jsonrpc !== '2.0' || row.id !== this.pending?.id) throw new Error('correlation')
-    const pending = this.pending!
-    this.pending = undefined
+    if (row.jsonrpc !== '2.0' || typeof row.id !== 'number') {
+      throw new Error('correlation')
+    }
+    if (this.cancelledIds.has(row.id)) {
+      this.cancelledIds.delete(row.id)
+      return
+    }
+    const pending = this.pending.get(row.id)
+    if (!pending) throw new Error('correlation')
+    this.pending.delete(row.id)
+    if (pending.toolUseId !== undefined && this.rpcIdByToolUseId.get(pending.toolUseId) === row.id) {
+      this.rpcIdByToolUseId.delete(pending.toolUseId)
+    }
+    pending.cleanup()
     if (row.error !== undefined) {
       pending.reject(new Error('CC5_TOOLHOST_REQUEST_REJECTED'))
     } else if (!row.result || typeof row.result !== 'object' || Array.isArray(row.result)) {
@@ -283,7 +370,7 @@ export class RemoteToolHost {
       Boolean(child) &&
       row.jsonrpc === '2.0' &&
       row.method === 'openclaude/can_use_tool' &&
-      Boolean(this.pending) &&
+      this.pending.size > 0 &&
       this.toolList !== undefined &&
       (typeof id === 'string' || typeof id === 'number') &&
       Boolean(row.params) &&
@@ -301,37 +388,114 @@ export class RemoteToolHost {
     )
   }
 
+  private rejectAllPending(error: Error): void {
+    const entries = [...this.pending.values()]
+    this.pending.clear()
+    this.rpcIdByToolUseId.clear()
+    this.cancelledIds.clear()
+    for (const entry of entries) {
+      entry.cleanup()
+      entry.reject(error)
+    }
+  }
+
   private fail(): void {
-    this.pending?.reject(new Error('CC5_TOOLHOST_EXECUTION_UNKNOWN'))
-    this.pending = undefined
+    this.rejectAllPending(new Error('CC5_TOOLHOST_EXECUTION_UNKNOWN'))
     if (!this.closing) void this.close().catch((err) => void err)
+  }
+
+  private rememberCancelledId(id: number): void {
+    this.cancelledIds.add(id)
+    if (this.cancelledIds.size > MAX_CANCELLED_IDS) {
+      const oldest = this.cancelledIds.values().next().value
+      if (oldest !== undefined) this.cancelledIds.delete(oldest)
+    }
+  }
+
+  private cancelPendingById(id: number, reason: string, errorCode = 'CC5_TOOLHOST_CALL_CANCELLED'): boolean {
+    const pending = this.pending.get(id)
+    if (!pending) return false
+    this.pending.delete(id)
+    if (pending.toolUseId !== undefined && this.rpcIdByToolUseId.get(pending.toolUseId) === id) {
+      this.rpcIdByToolUseId.delete(pending.toolUseId)
+    }
+    pending.cleanup()
+    this.rememberCancelledId(id)
+    const child = this.child
+    if (child && !this.closing) {
+      const safeReason = reason.trim().slice(0, 256) || 'cancelled'
+      child.stdin.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'notifications/cancelled',
+          params: { requestId: id, reason: safeReason },
+        })}\n`,
+      )
+    }
+    pending.reject(new Error(errorCode))
+    return true
+  }
+
+  cancel(toolUseId: string, reason = 'cancelled'): boolean {
+    const id = this.rpcIdByToolUseId.get(toolUseId)
+    if (id === undefined) return false
+    return this.cancelPendingById(id, reason)
   }
 
   private request(
     method: string,
     params: Record<string, unknown>,
     timeoutMs: number,
+    opts?: { readonly toolUseId?: string; readonly signal?: AbortSignal },
   ): Promise<Record<string, unknown>> {
     const child = this.child
-    if (this.closing || this.pending || !child) {
+    if (this.closing || !child || this.pending.size >= MAX_INFLIGHT_REQUESTS) {
       return Promise.reject(new Error('CC5_TOOLHOST_CLOSED_OR_BUSY'))
+    }
+    if (opts?.signal?.aborted) {
+      return Promise.reject(new Error('CC5_TOOLHOST_CALL_CANCELLED'))
     }
     return new Promise((resolve, reject) => {
       const id = ++this.sequence
-      const timer = setTimeout(() => this.fail(), timeoutMs)
-      this.pending = {
+      const onAbort = () => {
+        const rawReason = opts?.signal?.reason
+        const reason =
+          rawReason instanceof Error
+            ? rawReason.message
+            : typeof rawReason === 'string' && rawReason.length > 0
+              ? rawReason
+              : 'cancelled'
+        this.cancelPendingById(id, reason)
+      }
+      const timer = setTimeout(() => {
+        if (method === 'tools/call') {
+          this.cancelPendingById(id, 'tool_call_timeout', 'CC5_TOOLHOST_CALL_TIMEOUT')
+        } else {
+          this.fail()
+        }
+      }, timeoutMs)
+      const cleanup = () => {
+        clearTimeout(timer)
+        opts?.signal?.removeEventListener('abort', onAbort)
+      }
+      opts?.signal?.addEventListener('abort', onAbort, { once: true })
+      this.pending.set(id, {
         id,
-        resolve: (value) => {
-          clearTimeout(timer)
-          resolve(value)
-        },
-        reject: (error) => {
-          clearTimeout(timer)
-          reject(error)
-        },
+        method,
+        ...(opts?.toolUseId !== undefined ? { toolUseId: opts.toolUseId } : {}),
+        resolve,
+        reject,
+        cleanup,
+      })
+      if (opts?.toolUseId !== undefined) {
+        this.rpcIdByToolUseId.set(opts.toolUseId, id)
       }
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
     })
+  }
+
+  waitReady(): Promise<void> {
+    return this.ready
   }
 
   async tools(): Promise<Cc5HostTool[]> {
@@ -343,6 +507,7 @@ export class RemoteToolHost {
     name: string,
     args: unknown,
     identity: { nativeSessionId: string; turnKey: string; toolUseId: string },
+    options?: { readonly signal?: AbortSignal },
   ): Promise<Cc5ToolResult> {
     await this.ready
     const value = await this.request(
@@ -357,6 +522,7 @@ export class RemoteToolHost {
         },
       },
       CALL_TIMEOUT_MS,
+      { toolUseId: identity.toolUseId, signal: options?.signal },
     )
     const result = boundCc5ToolResult(
       { content: value.content, isError: value.isError === true },
@@ -369,8 +535,7 @@ export class RemoteToolHost {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise
     this.closing = true
-    this.pending?.reject(new Error('CC5_TOOLHOST_STOPPED_DURING_EXECUTION'))
-    this.pending = undefined
+    this.rejectAllPending(new Error('CC5_TOOLHOST_STOPPED_DURING_EXECUTION'))
     this.closePromise = (async () => {
       if (!this.child) {
         await this.ready.catch((err) => void err)

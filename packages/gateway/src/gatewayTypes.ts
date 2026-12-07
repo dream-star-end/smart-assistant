@@ -5,7 +5,39 @@
  * these names, so importers are unchanged.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { ChannelAdapter } from '@openclaude/plugin-sdk'
+import type { AgentsConfig, OpenClaudeConfig } from '@openclaude/storage'
 import type { UserMediaLocationLike } from './gatewayFilePolicy.js'
+
+export const V3_WECHAT_OUTBOUND_ADAPTER_ID = 'v3-wechat-outbound'
+export const V3_QQBOT_OUTBOUND_ADAPTER_ID = 'v3-qqbot-outbound'
+
+export type LiveRunnerSessionView = {
+  runner?: { model?: string }
+  model?: string
+  _replacing?: boolean
+}
+
+export interface GatewayDeps {
+  config: OpenClaudeConfig
+  agentsConfig: AgentsConfig
+  webRoot?: string
+  staticMode?: 'vanilla' | 'spa'
+  webAssetsPool?: string
+  channelFactories?: Array<(deps: { config: OpenClaudeConfig }) => ChannelAdapter>
+  commercial?: CommercialHook
+  toolBrokerSelfhostEnabled?: boolean
+}
+
+export function makePeerKey(userId: string, channel: string, peerId: string): string {
+  return `${userId}:${channel}:${peerId}`
+}
+
+export const PENDING_PERMISSION_SWEEP_MS = 60_000
+export const REPO_BIND_HELLO_GRACE_MS = 5_000
+export const REPO_BIND_PENDING_TIMEOUT_MS = 5_000
+export const JWT_TTL_SECONDS = 30 * 86400
+export const SESSION_OPEN_PREHEAT_DEBOUNCE_MS = 30_000
 
 export interface CommercialHook {
   handle: (req: IncomingMessage, res: ServerResponse) => boolean | Promise<boolean>
@@ -210,4 +242,26 @@ export interface CommercialHook {
    * PG/Redis,或 commercial 尚未接线)= 该维度不探,healthz 行为退回仅 sessions.db。
    */
   probeDeps?: () => Promise<Record<string, { ok: true } | { ok: false; error: string }>>
+}
+
+const gatewayRuntimePorts = new Map<string, unknown>()
+
+/**
+ * Composition-root runtime port registration (`server.ts` / `sessionManager.ts`).
+ * Allows extracted handlers to fall back cleanly even when unit tests invoke
+ * `Gateway.prototype.<method>.call(plainStub)` without inheriting `Gateway.prototype`.
+ */
+export function registerGatewayPort<T>(key: string, port: T): void {
+  gatewayRuntimePorts.set(key, port)
+}
+
+export function resolveGatewayPort<T>(key: string): T {
+  if (!gatewayRuntimePorts.has(key)) {
+    throw new Error(`Gateway runtime port "${key}" is not registered`)
+  }
+  return gatewayRuntimePorts.get(key) as T
+}
+
+export function resolveOptionalGatewayPort<T>(key: string): T | undefined {
+  return gatewayRuntimePorts.get(key) as T | undefined
 }

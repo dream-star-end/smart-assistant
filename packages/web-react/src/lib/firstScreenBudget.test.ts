@@ -28,7 +28,7 @@ describe("isFirstScreenEntryChunk", () => {
     ).toBe(false);
     expect(
       isFirstScreenEntryChunk(
-        chunk("assets/MarketplaceCenter-1.js", "", { facadeModuleId: "/x/src/components/MarketplaceCenter.tsx" }),
+        chunk("assets/ExpertsWorkspaceView-1.js", "", { facadeModuleId: "/x/src/components/manage/ExpertsWorkspaceView.tsx" }),
       ),
     ).toBe(false);
     // 非入口 chunk 即便路径巧合也不是首屏入口。

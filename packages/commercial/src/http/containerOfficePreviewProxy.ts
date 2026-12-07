@@ -31,7 +31,8 @@ import {
   requestUserContainerInternal,
   type ContainerInternalClientDeps,
 } from './containerInternalClient.js'
-import type { CommercialHttpDeps, RequestContext } from './handlers.js'
+import type { CommercialOfficePreviewDeps } from './routes/routeContext.js'
+import type { CommercialHttpDeps, RequestContext } from './routes/shared.js'
 import {
   handleOfficePreview,
   handleOfficePreviewPageImage,
@@ -43,11 +44,7 @@ import { HttpError } from './util.js'
 const CONTAINER_PAGE_TOKEN_RE = /^cph:([A-Za-z0-9_-]{16,96}):(\d+)$/
 
 export { authenticateCommercialUser }
-
-export interface CommercialOfficePreviewDeps extends Omit<OfficePreviewRouteDeps, 'jwtSecret'> {
-  skipDbActiveCheck?: boolean
-  containerClientOverrides?: Partial<ContainerInternalClientDeps>
-}
+export type { CommercialOfficePreviewDeps }
 
 /**
  * N2 (OCV5-832): Sanitize container-returned office preview error messages so raw

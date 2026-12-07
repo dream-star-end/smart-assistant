@@ -25,7 +25,7 @@ import {
   parseCc5ExecutionBackend,
   parseAuthorityKeyring,
 } from '@openclaude/protocol'
-import type { TurnModelAuthority } from './subprocessSpawnConfig.js'
+import type { TurnModelAuthority } from './contracts/turnAuthorityTypes.js'
 import type { SpawnOpts } from './terminalBackend.js'
 
 const LANE_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/

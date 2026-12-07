@@ -6,10 +6,24 @@ import { OrgCenter, orgErrText, orgRoleLabel } from "./OrgCenter";
 
 afterEach(cleanup);
 
-test("组织中心关闭按钮仅在粗指针扩大到 44px", () => {
+test("组织中心关闭按钮仅在粗指针扩大到 44px，五分区顶栏采用 underline + 窄屏换行", () => {
   render(<OrgCenter open auth={null} user={null} onClose={() => {}} />);
   expect(screen.getByRole("button", { name: "关闭" })).toHaveClass("[@media(hover:none)]:size-11");
   expect(screen.getByRole("dialog")).toHaveClass("oc-center-dialog", "h-[min(85dvh,46rem)]");
+  const tablist = screen.getByRole("tablist", { name: "组织分区" });
+  expect(tablist).toHaveAttribute("data-tabs-variant", "underline");
+  expect(tablist).toHaveClass("flex-wrap", "md:flex-nowrap");
+  expect(screen.getAllByRole("tab").map((t) => t.textContent?.trim())).toEqual([
+    "概览",
+    "成员",
+    "技能",
+    "报表",
+    "发票",
+  ]);
+  expect(screen.getByRole("tab", { name: "概览" })).toHaveAttribute(
+    "aria-controls",
+    "org-panel-overview",
+  );
 });
 
 describe("orgRoleLabel", () => {

@@ -1,10 +1,33 @@
 import { useEffect, useRef } from 'react'
 import { isStudioPath } from '../lib/studio/path'
-import { type ProductFeatureId, isProductFeatureId } from '../lib/productCapabilities'
+import {
+  type ProductFeatureId,
+  type SettingsDestinationSection,
+  isProductFeatureId,
+} from '../lib/productCapabilities'
 import { TICKET_TYPES, type TicketType } from "../lib/taskboardFeature"
 import { type TutorialCaseId, parseTutorialCaseId } from '../lib/tutorialCaseId'
-import { SIGNATURE_WORK_IDS, type SignatureWorkId } from '../lib/tutorialSignatureWorkIds'
+import {
+  type PanelParam,
+  SETTINGS_SECTIONS,
+  TUTORIAL_STEP_MAX,
+  TUTORIAL_WORK_IDS,
+  type TutorialPanelExtras,
+  type TutorialTab,
+  type TutorialWorkId,
+  tutorialHref,
+  withPanelParams,
+} from '../lib/tutorialHref'
 import type { Session } from '../lib/types'
+
+export {
+  type PanelParam,
+  type TutorialPanelExtras,
+  type TutorialTab,
+  type TutorialWorkId,
+  tutorialHref,
+  withPanelParams,
+}
 
 /**
  * P7 —— 最小路由（无路由库，自写）：URL 是 App 状态的单向镜像 + popstate 反灌。
@@ -38,16 +61,94 @@ import type { Session } from '../lib/types'
  *   popstate 到不存在的项目 → 回空态并 replace 成 `/`。
  * - demo / reset-password 特判不启用（enabled=false，URL 原样保留）。
  */
-export type PanelParam = 'settings' | 'market' | 'manage' | 'org' | 'help'
-
 /** `/s/<id>` → 会话 id（形态对齐后端 peer.id 约束 `[A-Za-z0-9_-]`；不匹配返回 null）。 */
 export function parseSessionPath(pathname: string): string | null {
   const m = /^\/s\/([A-Za-z0-9_-]{1,64})$/.exec(pathname)
   return m ? m[1] : null
 }
 
-/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区。 */
-export type WorkspaceView = 'chat' | 'board' | 'project' | 'sites'
+/** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 专家 vs 插件/技能 vs 自动化 vs 记忆。 */
+export type WorkspaceView =
+  | 'chat'
+  | 'board'
+  | 'project'
+  | 'sites'
+  | 'library'
+  | 'experts'
+  | 'plugins'
+  | 'automations'
+  | 'memory'
+
+export type MarketRouteKind = 'skill' | 'agent' | 'connector'
+
+/** 旧 `?panel=market&kind=` 或 `/market?kind=` 类目参数解析。 */
+export function parseLegacyMarketKind(raw: string | null): MarketRouteKind | null {
+  if (raw === 'skill' || raw === 'agent' || raw === 'connector') return raw
+  return null
+}
+
+/** `/experts` → true。只认精确路径，不吃 `/experts/` 或子路径。 */
+export function parseExpertsPath(pathname: string): boolean {
+  return pathname === '/experts'
+}
+
+export type LegacyMarketRedirectTarget = 'experts' | 'skills' | 'plugins'
+
+function isLegacyMarketPath(pathname: string): boolean {
+  return pathname === '/market' || pathname.startsWith('/market/')
+}
+
+/**
+ * 旧 `/market`、`/market/*`（含 `/market/installed`、`/market/publish`、`/market/review`）与 `?panel=market*` 兼容重定向映射：
+ * - `?kind=skill` → `/skills`
+ * - `?kind=connector` → `/plugins`
+ * - 其余（含裸 `/market`、`/market/installed`、`/market/publish`、`/market/review`、`?kind=agent`）→ `/experts`
+ */
+export function resolveLegacyMarketRedirect(
+  pathname: string,
+  params: URLSearchParams,
+): LegacyMarketRedirectTarget | null {
+  if (!isLegacyMarketPath(pathname) && parsePanelParam(params) !== 'market') return null
+  const kind = parseLegacyMarketKind(params.get('kind'))
+  if (kind === 'skill') return 'skills'
+  if (kind === 'connector') return 'plugins'
+  return 'experts'
+}
+
+export function legacyMarketRedirectPath(target: LegacyMarketRedirectTarget): string {
+  if (target === 'skills') return '/skills'
+  if (target === 'plugins') return '/plugins'
+  return '/experts'
+}
+
+/** `/library` → true。只认精确路径，不吃 `/library/` 或子路径。 */
+export function parseLibraryPath(pathname: string): boolean {
+  return pathname === '/library'
+}
+
+export type PluginsSkillsRouteTab = 'plugins' | 'skills'
+
+/** `/plugins` → 'plugins'，`/skills` → 'skills'；其余返回 null。 */
+export function parsePluginsSkillsPath(pathname: string): PluginsSkillsRouteTab | null {
+  if (pathname === '/plugins') return 'plugins'
+  if (pathname === '/skills') return 'skills'
+  return null
+}
+
+/** 插件与技能工作区路径。 */
+export function pluginsSkillsPath(tab?: PluginsSkillsRouteTab | null): string {
+  return tab === 'skills' ? '/skills' : '/plugins'
+}
+
+/** `/automations` → true。只认精确路径，不吃 `/automations/` 或子路径。 */
+export function parseAutomationsPath(pathname: string): boolean {
+  return pathname === '/automations'
+}
+
+/** `/memory` → true。只认精确路径，不吃 `/memory/` 或子路径。 */
+export function parseMemoryPath(pathname: string): boolean {
+  return pathname === '/memory'
+}
 
 /** 站点工作区位置：null = 列表主页 `/sites`；非空 = 站点详情 `/sites/<slug>`。 */
 export type SitesRoute = { slug: string | null }
@@ -87,7 +188,15 @@ export function projectPath(route: ProjectRoute): string {
 }
 
 /** `/board` 视图。`inbox/backlog` 仅保留旧调用兼容，URL 读取会归一到任务列表。 */
-export type BoardViewParam = 'board' | 'list' | 'inbox' | 'backlog' | 'cost' | 'weekly'
+export type BoardViewParam =
+  | 'board'
+  | 'list'
+  | 'scheduled'
+  | 'events'
+  | 'inbox'
+  | 'backlog'
+  | 'cost'
+  | 'weekly'
 
 /** `/board` → true。只认精确路径，不吃 `/board/` 或子路径。 */
 export function parseBoardPath(pathname: string): boolean {
@@ -104,9 +213,15 @@ export function workspaceWantPath(
   isEmptyDraft: boolean,
   project?: ProjectRoute | null,
   siteSlug?: string | null,
+  pluginsTab?: PluginsSkillsRouteTab | null,
 ): string {
   if (workspace === 'board') return '/board'
   if (workspace === 'sites') return sitesPath(siteSlug)
+  if (workspace === 'library') return '/library'
+  if (workspace === 'experts') return '/experts'
+  if (workspace === 'plugins') return pluginsSkillsPath(pluginsTab)
+  if (workspace === 'automations') return '/automations'
+  if (workspace === 'memory') return '/memory'
   // project 工作区缺位置（不应发生）时按对话处理，不产出无效的 `/p/`。
   if (workspace === 'project' && project) return projectPath(project)
   return activeId && !isEmptyDraft ? `/s/${activeId}` : '/'
@@ -115,6 +230,8 @@ export function workspaceWantPath(
 const BOARD_VIEWS: ReadonlySet<string> = new Set([
   'board',
   'list',
+  'scheduled',
+  'events',
   'inbox',
   'backlog',
   'cost',
@@ -190,6 +307,13 @@ export function parsePanelParam(sp: URLSearchParams): PanelParam | null {
     : null
 }
 
+/** `?panel=settings&section=` → 设置中心分区；非 settings 或未知分区返回 null。 */
+export function parseSettingsSection(sp: URLSearchParams): SettingsDestinationSection | null {
+  if (parsePanelParam(sp) !== 'settings') return null
+  const v = sp.get('section')
+  return v && SETTINGS_SECTIONS.has(v) ? (v as SettingsDestinationSection) : null
+}
+
 const COMMUNITY_TUTORIAL_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 
 /** `?panel=help&community=` → 公开教程 id；非 help / 非法 id 返回 null。 */
@@ -214,21 +338,6 @@ export function parseTutorialCase(sp: URLSearchParams): TutorialCaseId | null {
   if (parseTutorialCommunity(sp)) return null
   return parseTutorialCaseId(sp.get('case'))
 }
-
-/**
- * 教程中心一级页签里需要进 URL 的：案例展厅是默认态，不写参数。`blog` = 经验分享（OCV5-577），
- * 它的文章详情复用 `community=<id>`（与 tab=blog 同在才算经验分享，否则仍是教程工作室）。
- */
-export type TutorialTab = 'start' | 'cases' | 'blog'
-/**
- * 精选作品 id（`planet` / `gravity`）。只取轻量的 `tutorialSignatureWorkIds`，**不要**改回 import
- * `tutorialSignatureWorks`：它会把 tutorialCaseCatalog 拖进入口静态闭包，撞 first-screen-budget 门
- * （集成⑤预演实测 useAppRoute chunk 1.7KB → 30.7KB gzip）。
- */
-export type TutorialWorkId = SignatureWorkId
-/** 功能教程「跟着做」里的目标步骤（1 起算）；上限只是防御，越界由教程中心回退到顶部。 */
-const TUTORIAL_STEP_MAX = 99
-const TUTORIAL_WORK_IDS: ReadonlySet<string> = new Set<string>(SIGNATURE_WORK_IDS)
 
 /** `?panel=help&tab=` → 一级页签；非 help / 与 community·case·topic·work 同在 / 未知值返回 null。 */
 export function parseTutorialTab(sp: URLSearchParams): TutorialTab | null {
@@ -277,6 +386,7 @@ export type LocationRoute = {
   studio: boolean
   routingEnabled: boolean
   panel: PanelParam | null
+  settingsSection: SettingsDestinationSection | null
   tutorialCommunity: string | null
   tutorialCase: TutorialCaseId | null
   tutorialTopic: ProductFeatureId | null
@@ -303,6 +413,7 @@ export function readLocationRoute(loc: { pathname: string; search: string }): Lo
     studio,
     routingEnabled,
     panel: routingEnabled ? parsePanelParam(params) : null,
+    settingsSection: routingEnabled ? parseSettingsSection(params) : null,
     tutorialCommunity,
     tutorialCase,
     tutorialTopic:
@@ -341,83 +452,6 @@ export function replaceSearchParams(sp: URLSearchParams): void {
   )
 }
 
-export type TutorialPanelExtras = {
-  tab?: TutorialTab | null
-  work?: TutorialWorkId | null
-  step?: number | null
-}
-
-/**
- * 保留其他 query；community/case/topic 互斥；无选择即案例总览；离开 help 时全部清理。
- * `extras`：`work` 只在没有 community/case/topic 时写（作品详情本身就是案例展厅页签，故不再写 tab）；
- * `tab` 只在没有 work 时写；`step` 只跟着 topic 走。
- */
-export function withPanelParams(
-  input: URLSearchParams,
-  panel: PanelParam | null,
-  topic?: ProductFeatureId | null,
-  caseId?: TutorialCaseId | null,
-  communityId?: string | null,
-  extras?: TutorialPanelExtras,
-): URLSearchParams {
-  const next = new URLSearchParams(input)
-  if (panel) next.set('panel', panel)
-  else next.delete('panel')
-  next.delete('tab')
-  next.delete('work')
-  next.delete('step')
-  if (panel === 'help' && communityId) {
-    next.set('community', communityId)
-    next.delete('case')
-    next.delete('topic')
-    if (extras?.tab === 'blog') next.set('tab', 'blog')
-  } else if (panel === 'help' && caseId) {
-    next.set('case', caseId)
-    next.delete('topic')
-    next.delete('community')
-  } else if (panel === 'help' && topic) {
-    next.set('topic', topic)
-    next.delete('case')
-    next.delete('community')
-    const step = extras?.step
-    if (step && Number.isInteger(step) && step >= 1 && step <= TUTORIAL_STEP_MAX) {
-      next.set('step', String(step))
-    }
-  } else {
-    next.delete('case')
-    next.delete('topic')
-    next.delete('community')
-    if (panel === 'help') {
-      if (extras?.work && TUTORIAL_WORK_IDS.has(extras.work)) next.set('work', extras.work)
-      else if (extras?.tab === 'start' || extras?.tab === 'cases' || extras?.tab === 'blog')
-        next.set('tab', extras.tab)
-    }
-  }
-  return next
-}
-
-/**
- * 生成可复制/新标签打开的教程深链。与状态镜像共用 withPanelParams，确保 campaign、
- * 邀请码等无关 query 以及当前 pathname/hash 都不会被卡片链接静默丢掉。
- */
-export function tutorialHref(
-  locationLike: { pathname: string; search: string; hash: string },
-  topic?: ProductFeatureId | null,
-  caseId?: TutorialCaseId | null,
-  communityId?: string | null,
-  extras?: TutorialPanelExtras,
-): string {
-  const query = withPanelParams(
-    new URLSearchParams(locationLike.search),
-    'help',
-    topic,
-    caseId,
-    communityId,
-    extras,
-  ).toString()
-  return `${locationLike.pathname}${query ? `?${query}` : ''}${locationLike.hash}`
-}
-
 export type UseAppRouteOptions = {
   /** 非 demo 且非 reset-password 时启用。 */
   enabled: boolean
@@ -435,6 +469,8 @@ export type UseAppRouteOptions = {
   onPopToRoot: () => void
   /** 当前打开的面板（App 派生；顶层中心互斥并按单一优先级镜像）。 */
   activePanel: PanelParam | null
+  /** settings 打开时的当前分区（非默认 account 时镜像到 `?panel=settings&section=`）。 */
+  activeSettingsSection?: SettingsDestinationSection | null
   /** help 打开时的旧版功能教程；案例总览/案例详情为 null。 */
   activeTopic?: ProductFeatureId | null
   /** help 打开时的案例；功能教程/案例总览为 null。 */
@@ -447,13 +483,18 @@ export type UseAppRouteOptions = {
   activeTutorialWork?: TutorialWorkId | null
   /** help 打开某篇功能教程时的目标步骤（深链 `step=`，1 起）；无则 null。 */
   activeTutorialStep?: number | null
-  /** popstate 反灌面板/query（外部 help 深链恢复时使用）。 */
+  /** popstate 反灌面板/query（外部 help / settings 深链恢复时使用）。 */
   onPopPanel?: (
     panel: PanelParam | null,
     topic: ProductFeatureId | null,
     caseId: TutorialCaseId | null,
     communityId: string | null,
-    extras: { tab: TutorialTab | null; work: TutorialWorkId | null; step: number | null },
+    extras: {
+      tab: TutorialTab | null
+      work: TutorialWorkId | null
+      step: number | null
+      settingsSection?: SettingsDestinationSection | null
+    },
   ) => void
   /** 当前工作区。缺省 chat，保持旧调用方零改动。 */
   workspace?: WorkspaceView
@@ -483,6 +524,10 @@ export type UseAppRouteOptions = {
   siteSlug?: string | null
   /** 打开/切换站点工作区（popstate 反灌）。 */
   onOpenSites?: (slug: string | null) => void
+  /** plugins 工作区当前页签（`/plugins` vs `/skills`）。 */
+  pluginsTab?: PluginsSkillsRouteTab | null
+  /** 打开/切换插件与技能工作区（popstate 反灌）。 */
+  onOpenPluginsSkills?: (tab: PluginsSkillsRouteTab) => void
   /** popstate 反灌 board 的 view/ticket/ticketType。 */
   onPopBoardParams?: (
     view: BoardViewParam,
@@ -493,7 +538,7 @@ export type UseAppRouteOptions = {
 
 export function useAppRoute(opts: UseAppRouteOptions): void {
   const { enabled, inWorkspace, activeId, sessions, serverListSettled, pendingSessionId } = opts
-  const { activePanel, activeTopic, activeCase, activeCommunity } = opts
+  const { activePanel, activeSettingsSection, activeTopic, activeCase, activeCommunity } = opts
   const { activeTutorialTab, activeTutorialWork, activeTutorialStep } = opts
   // 回调/最新值经 ref 镜像（App 每渲染传新闭包；popstate 监听只挂一次仍读最新）。
   const cbRef = useRef(opts)
@@ -508,8 +553,11 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
       // 用户前进/后退即放弃未决的 /p/<id> 启动恢复：列表迟到后不能再把人拽回项目主页。
       if (cbRef.current.pendingProject) cbRef.current.clearPendingProject?.()
       const query = new URLSearchParams(location.search)
+      const poppedPanel = parsePanelParam(query)
+      const legacyMarketRedirect = resolveLegacyMarketRedirect(location.pathname, query)
+      const poppedSettingsSection = parseSettingsSection(query)
       cbRef.current.onPopPanel?.(
-        parsePanelParam(query),
+        legacyMarketRedirect || poppedPanel === 'market' ? null : poppedPanel,
         parseTutorialTopic(query),
         parseTutorialCase(query),
         parseTutorialCommunity(query),
@@ -517,12 +565,31 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
           tab: parseTutorialTab(query),
           work: parseTutorialWork(query),
           step: parseTutorialStep(query),
+          ...(poppedSettingsSection ? { settingsSection: poppedSettingsSection } : {}),
         },
       )
       const id = parseSessionPath(location.pathname)
       const poppedProject = parseProjectPath(location.pathname)
       const poppedSites = parseSitesPath(location.pathname)
-      if (id) {
+      const poppedPluginsTab = parsePluginsSkillsPath(location.pathname)
+      if (legacyMarketRedirect) {
+        if (legacyMarketRedirect === 'experts') {
+          cbRef.current.onPopWorkspace?.('experts')
+        } else {
+          cbRef.current.onPopWorkspace?.('plugins')
+          cbRef.current.onOpenPluginsSkills?.(legacyMarketRedirect)
+        }
+        const cleaned = new URLSearchParams(query)
+        cleaned.delete('panel')
+        cleaned.delete('tab')
+        cleaned.delete('kind')
+        const q = cleaned.toString()
+        history.replaceState(
+          {},
+          '',
+          legacyMarketRedirectPath(legacyMarketRedirect) + (q ? `?${q}` : '') + location.hash,
+        )
+      } else if (id) {
         cbRef.current.onPopWorkspace?.('chat')
         if (cbRef.current.sessions.some((s) => s.id === id)) {
           cbRef.current.selectSession(id)
@@ -542,6 +609,27 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
           parseBoardTicket(query),
           parseBoardTicketType(query),
         )
+      } else if (parseLibraryPath(location.pathname)) {
+        cbRef.current.onPopWorkspace?.('library')
+      } else if (parseExpertsPath(location.pathname)) {
+        cbRef.current.onPopWorkspace?.('experts')
+      } else if (poppedPluginsTab) {
+        cbRef.current.onPopWorkspace?.('plugins')
+        cbRef.current.onOpenPluginsSkills?.(poppedPluginsTab)
+      } else if (parseAutomationsPath(location.pathname)) {
+        cbRef.current.onPopWorkspace?.('automations')
+      } else if (parseMemoryPath(location.pathname)) {
+        cbRef.current.onPopWorkspace?.('memory')
+        const normalized = withPanelParams(query, 'settings', null, null, null, {
+          settingsSection: 'memory',
+        })
+        const q = normalized.toString()
+        history.replaceState({}, '', `/${q ? `?${q}` : ''}${location.hash}`)
+      } else if (location.pathname === '/computer' || location.pathname.startsWith('/computer/')) {
+        // 已下线的旧书签 `/computer` 安全回落至 `/`，不白屏不报错。
+        cbRef.current.onPopWorkspace?.('chat')
+        cbRef.current.onPopToRoot()
+        history.replaceState({}, '', `/${location.search}${location.hash}`)
       } else if (poppedProject) {
         if ((cbRef.current.projectIds ?? []).includes(poppedProject.projectId)) {
           cbRef.current.onPopWorkspace?.('project')
@@ -595,12 +683,21 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
   const workspace: WorkspaceView = opts.workspace ?? 'chat'
   const projectRoute = workspace === 'project' ? (opts.projectRoute ?? null) : null
   const siteSlug = workspace === 'sites' ? (opts.siteSlug ?? null) : null
-  const wantPath = workspaceWantPath(workspace, activeId, isEmptyDraft, projectRoute, siteSlug)
+  const pluginsTab = workspace === 'plugins' ? (opts.pluginsTab ?? 'plugins') : null
+  const wantPath = workspaceWantPath(
+    workspace,
+    activeId,
+    isEmptyDraft,
+    projectRoute,
+    siteSlug,
+    pluginsTab,
+  )
   const routeProjectId = projectRoute?.projectId
   const prevIdRef = useRef<string | undefined>(undefined)
   const prevWorkspaceRef = useRef<WorkspaceView | undefined>(undefined)
   const prevProjectIdRef = useRef<string | undefined>(undefined)
   const prevSiteSlugRef = useRef<string | null | undefined>(undefined)
+  const prevPluginsTabRef = useRef<PluginsSkillsRouteTab | null | undefined>(undefined)
   useEffect(() => {
     if (!enabled) return
     // 深链恢复未决：不回写（否则把 URL 里的 /s/<id> 或 /p/<id> 冲成当前空态的 /）。
@@ -609,12 +706,35 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     const prevWorkspace = prevWorkspaceRef.current
     const prevProjectId = prevProjectIdRef.current
     const prevSiteSlug = prevSiteSlugRef.current
+    const prevPluginsTab = prevPluginsTabRef.current
     prevIdRef.current = activeId
     prevWorkspaceRef.current = workspace
     prevProjectIdRef.current = routeProjectId
     prevSiteSlugRef.current = siteSlug
+    prevPluginsTabRef.current = pluginsTab
     if (location.pathname === wantPath) return // popstate 反灌/深链恢复:URL 已是权威
-    const suffix = location.search + location.hash
+    let suffix = location.search + location.hash
+    const currentSearch = new URLSearchParams(location.search)
+    if (isLegacyMarketPath(location.pathname) || currentSearch.get('panel') === 'market') {
+      currentSearch.delete('panel')
+      currentSearch.delete('tab')
+      currentSearch.delete('kind')
+      const q = currentSearch.toString()
+      suffix = (q ? `?${q}` : '') + location.hash
+    }
+    // A-P1-4：/skills 与 /plugins 已是一级并列工作区，互切走 pushState，确保「专家 → 技能 → 插件」后退完全一致。
+    if (
+      workspace === 'plugins' &&
+      prevWorkspace === 'plugins' &&
+      prevPluginsTab !== pluginsTab
+    ) {
+      history.pushState({}, '', wantPath + suffix)
+      return
+    }
+    if (workspace === 'plugins' && prevWorkspace === 'plugins') {
+      history.replaceState({}, '', wantPath + suffix)
+      return
+    }
     // 站点工作区内从 `/sites` 点进 `/sites/<slug>` 或切换站点：push，浏览器后退回列表。
     if (
       workspace === 'sites' &&
@@ -660,7 +780,7 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
     }
     // 用户会话导航(切会话/新建):pushState —— 后退=上一个会话。
     history.pushState({}, '', wantPath + suffix)
-  }, [enabled, pendingSessionId, pendingProject, wantPath, activeId, workspace, routeProjectId, siteSlug])
+  }, [enabled, pendingSessionId, pendingProject, wantPath, activeId, workspace, routeProjectId, siteSlug, pluginsTab])
 
   // 面板 → ?panel= query（replaceState；关闭时清参数）。不限工作区：未登录携带
   // ?panel= 深链时面板 state 已在 App 初始化为打开（进工作区即呈现），此 effect 恰好
@@ -668,17 +788,21 @@ export function useAppRoute(opts: UseAppRouteOptions): void {
   useEffect(() => {
     if (!enabled) return
     const current = new URLSearchParams(location.search)
+    const hadLegacyMarket = current.get('panel') === 'market' && activePanel !== 'market'
     const next = withPanelParams(current, activePanel, activeTopic, activeCase, activeCommunity, {
       tab: activeTutorialTab,
       work: activeTutorialWork,
       step: activeTutorialStep,
+      settingsSection: activeSettingsSection,
     })
+    if (hadLegacyMarket) next.delete('kind')
     const q = next.toString()
     if (q === current.toString()) return
     history.replaceState({}, '', location.pathname + (q ? `?${q}` : '') + location.hash)
   }, [
     enabled,
     activePanel,
+    activeSettingsSection,
     activeTopic,
     activeCase,
     activeCommunity,

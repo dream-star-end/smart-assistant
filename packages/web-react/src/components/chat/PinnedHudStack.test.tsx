@@ -12,10 +12,12 @@ import type {
 } from "../../lib/chat/sessionBackgroundTasks";
 import { PinnedHudStack } from "./PinnedHudStack";
 import { AUTO_DISMISS_SUCCEEDED_MS } from "./PinnedBackgroundTasksPanel";
+import { SwarmInlineCard } from "./SwarmInlineCard";
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function makeSwarm(over: Partial<SwarmSnapshot> = {}): SwarmSnapshot {
@@ -587,5 +589,190 @@ describe("PinnedHudStack — unified Live Agent capsule", () => {
     expect(onDismissMuseJob).toHaveBeenCalledWith("muse-done");
     expect(view2.container.querySelector('[data-testid="live-agent-capsule"]')).toBeNull();
     void container;
+  });
+
+  test("内联蜂群卡在视口内可见时隐藏底部重复蜂群胶囊，仅保留其他并发信号；滚出视口后恢复（OCV5-1018）", async () => {
+    const swarm = makeSwarm();
+
+    // 1. 仅存在活跃蜂群且 inlineSwarmVisible=true 时，整个 PinnedHudStack 返回 null
+    const view = render(
+      <PinnedHudStack
+        timelineMessages={[]}
+        chatVersion={1}
+        wsSending
+        delegateItems={[]}
+        onDismissDelegate={vi.fn()}
+        latestSwarm={swarm}
+        latestSwarmKey="sw-1"
+        dismissedSwarmKey={null}
+        inlineSwarmVisible
+        onOpenSwarmBoard={vi.fn()}
+        onDismissSwarm={vi.fn()}
+      />,
+    );
+    expect(view.container.firstChild).toBeNull();
+
+    // 2. 滚出视口（inlineSwarmVisible=false）时立即恢复蜂群胶囊
+    view.rerender(
+      <PinnedHudStack
+        timelineMessages={[]}
+        chatVersion={1}
+        wsSending
+        delegateItems={[]}
+        onDismissDelegate={vi.fn()}
+        latestSwarm={swarm}
+        latestSwarmKey="sw-1"
+        dismissedSwarmKey={null}
+        inlineSwarmVisible={false}
+        onOpenSwarmBoard={vi.fn()}
+        onDismissSwarm={vi.fn()}
+      />,
+    );
+    const restored = await screen.findByTestId("live-agent-capsule");
+    expect(restored).toHaveAttribute("data-primary-kind", "swarm");
+
+    // 3. 并发有 delegate 信号且 inlineSwarmVisible=true 时，仅隐藏蜂群信号，delegate 正常展示
+    view.rerender(
+      <PinnedHudStack
+        timelineMessages={[]}
+        chatVersion={1}
+        wsSending
+        delegateItems={[makeDelegate()]}
+        onDismissDelegate={vi.fn()}
+        latestSwarm={swarm}
+        latestSwarmKey="sw-1"
+        dismissedSwarmKey={null}
+        inlineSwarmVisible
+        onOpenSwarmBoard={vi.fn()}
+        onDismissSwarm={vi.fn()}
+      />,
+    );
+    const delegateCapsule = await screen.findByTestId("live-agent-capsule");
+    expect(delegateCapsule).toHaveAttribute("data-primary-kind", "delegate");
+    expect(delegateCapsule).toHaveTextContent("后台 1 进行中");
+    expect(within(delegateCapsule).queryByTestId("live-agent-capsule-action")).toBeNull();
+    expect(within(delegateCapsule).queryByTestId("live-agent-capsule-more")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("live-agent-capsule-toggle"));
+    const expanded = screen.getByTestId("live-agent-expanded");
+    expect(within(expanded).queryByTestId("pinned-swarm-dock")).toBeNull();
+    expect(within(expanded).getByText("核验单测与构建")).toBeInTheDocument();
+  });
+
+  test("通过 IntersectionObserver 观察 SwarmInlineCard 自动切换底部蜂群胶囊显隐（OCV5-1018）", async () => {
+    let ioCallback: IntersectionObserverCallback | null = null;
+    let ioOptions: IntersectionObserverInit | undefined;
+    const observedTargets: Element[] = [];
+    const disconnectSpy = vi.fn();
+
+    class MockIntersectionObserver implements IntersectionObserver {
+      readonly root: Element | Document | null;
+      readonly rootMargin: string;
+      readonly thresholds: readonly number[];
+      constructor(cb: IntersectionObserverCallback, opts?: IntersectionObserverInit) {
+        ioCallback = cb;
+        ioOptions = opts;
+        this.root = opts?.root ?? null;
+        this.rootMargin = opts?.rootMargin ?? "0px";
+        this.thresholds = Array.isArray(opts?.threshold) ? opts.threshold : [opts?.threshold ?? 0];
+      }
+      observe(target: Element) {
+        observedTargets.push(target);
+      }
+      unobserve() {}
+      disconnect() {
+        disconnectSpy();
+      }
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+    }
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+
+    const scroller = document.createElement("div");
+    document.body.appendChild(scroller);
+    const swarm = makeSwarm({
+      channels: [{ name: "main", memberCount: 2, postCount: 1 }],
+      members: [
+        { name: "timeline-composer", role: "worker", status: "working", activity: "重构中", stepCount: 3, unreadCount: 0 },
+        { name: "verifier", role: "worker", status: "waiting", stepCount: 1, unreadCount: 0 },
+      ],
+      posts: [
+        { seq: 8, agent: "timeline-composer", channel: "main", text: "完成步骤时间线去双高亮", time: "05:55:00", mentions: [] },
+      ],
+    });
+
+    const { rerender, unmount } = render(
+      <div>
+        <SwarmInlineCard snapshot={swarm} cardId="c-io" blockId="b-io" onOpenBoard={vi.fn()} />
+        <PinnedHudStack
+          timelineMessages={[]}
+          chatVersion={1}
+          wsSending
+          delegateItems={[]}
+          onDismissDelegate={vi.fn()}
+          latestSwarm={swarm}
+          latestSwarmKey="b-io:sw-1"
+          dismissedSwarmKey={null}
+          chatScrollParent={scroller}
+          onOpenSwarmBoard={vi.fn()}
+          onDismissSwarm={vi.fn()}
+        />
+      </div>,
+      { container: scroller },
+    );
+
+    const inlineCard = screen.getByTestId("swarm-inline-card");
+    expect(inlineCard).toHaveAttribute("data-swarm-inline-active", "true");
+    expect(inlineCard).toHaveAttribute("data-swarm-id", "sw-1");
+    expect(ioOptions?.root).toBe(scroller);
+    expect(ioOptions?.threshold).toBe(0.15);
+    expect(observedTargets).toContain(inlineCard);
+
+    // 初始回调尚未触发时默认不隐藏
+    expect(await screen.findByTestId("live-agent-capsule")).toHaveAttribute("data-primary-kind", "swarm");
+
+    // 模拟内联卡进入视口 -> 隐藏重复胶囊
+    act(() => {
+      ioCallback?.(
+        [{ target: inlineCard, isIntersecting: true } as unknown as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      );
+    });
+    expect(screen.queryByTestId("live-agent-capsule")).toBeNull();
+
+    // 流式 chatVersion 递增不应重连 IO 或闪烁恢复胶囊
+    rerender(
+      <div>
+        <SwarmInlineCard snapshot={swarm} cardId="c-io" blockId="b-io" onOpenBoard={vi.fn()} />
+        <PinnedHudStack
+          timelineMessages={[]}
+          chatVersion={2}
+          wsSending
+          delegateItems={[]}
+          onDismissDelegate={vi.fn()}
+          latestSwarm={swarm}
+          latestSwarmKey="b-io:sw-1"
+          dismissedSwarmKey={null}
+          chatScrollParent={scroller}
+          onOpenSwarmBoard={vi.fn()}
+          onDismissSwarm={vi.fn()}
+        />
+      </div>,
+    );
+    expect(screen.queryByTestId("live-agent-capsule")).toBeNull();
+
+    // 模拟用户上滑把内联卡滚出视口 -> 立即恢复胶囊
+    act(() => {
+      ioCallback?.(
+        [{ target: inlineCard, isIntersecting: false } as unknown as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      );
+    });
+    expect(await screen.findByTestId("live-agent-capsule")).toHaveAttribute("data-primary-kind", "swarm");
+
+    unmount();
+    expect(disconnectSpy).toHaveBeenCalled();
+    scroller.remove();
   });
 });

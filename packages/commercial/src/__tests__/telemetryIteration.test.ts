@@ -13,6 +13,8 @@ import {
 import {
   extractFirstVisibleAttribution,
   extractResponseVisibilityMilestones,
+  recordUpstreamPerformance,
+  RemoteUpstreamPerformanceTracker,
   TurnResponseMilestoneTracker,
 } from "../ws/turnPerformance.js";
 
@@ -157,5 +159,171 @@ describe("telemetry iteration primitives", () => {
     assert.match(calls[0]!.sql, /UPDATE turn_traces/);
     assert.match(calls[0]!.sql, /EXISTS \(SELECT 1 FROM inserted\)/);
     assert.equal(calls[0]!.params?.[3], body.traceId);
+  });
+
+  test("remote upstream performance tracker records TTFT and stream_ms on remote_pool turns", async () => {
+    const calls: Array<{ sql: string; params: readonly unknown[] }> = [];
+    const pool = {
+      query: async (sql: string, params: readonly unknown[]) => {
+        calls.push({ sql, params });
+        return { rows: [], rowCount: 1 };
+      },
+    } as never;
+    const tracker = new RemoteUpstreamPerformanceTracker();
+    const traceId = "1".repeat(32);
+    const dispatchId = "11111111-1111-4111-8111-111111111111";
+    tracker.begin({
+      traceId,
+      clientMessageId: "cm-remote-1",
+      sessionId: "sess-remote-1",
+      requestId: "req-remote-1",
+      dispatchId,
+      userId: 42n,
+      model: "antigravity-gemini-4-neon-remote",
+      startedAtMs: 1_000,
+    });
+    // Status frames do not count as first visible.
+    tracker.observeOutboundFrame({ type: "outbound.turn_status", traceId }, pool, undefined, 1_100);
+    // First visible thinking block sets TTFT = 450ms.
+    tracker.observeOutboundFrame({
+      type: "outbound.message",
+      traceId,
+      peer: { id: "sess-remote-1" },
+      blocks: [{ kind: "thinking", text: "planning" }],
+      isFinal: false,
+    }, pool, undefined, 1_450);
+    // Terminal text block records ttft=450ms, stream=1300ms, outcome=success.
+    tracker.observeOutboundFrame({
+      type: "outbound.message",
+      traceId,
+      peer: { id: "sess-remote-1" },
+      blocks: [{ kind: "text", text: "done" }],
+      isFinal: true,
+    }, pool, undefined, 2_300);
+    // Duplicate terminal frame or late receipt after settlement is ignored.
+    tracker.observeOutboundFrame({
+      type: "outbound.message",
+      traceId,
+      peer: { id: "sess-remote-1" },
+      blocks: [{ kind: "text", text: "duplicate" }],
+      isFinal: true,
+    }, pool, undefined, 2_900);
+    tracker.observeTerminalReceipt({
+      clientMessageId: "cm-remote-1",
+      dispatchId,
+      sessionId: "sess-remote-1",
+      outcome: "completed",
+    }, pool, undefined, 3_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls.length, 1);
+    assert.match(calls[0]!.sql, /INSERT INTO turn_upstream_performance/);
+    assert.deepEqual(calls[0]!.params.slice(0, 7), [
+      "req-remote-1",
+      "42",
+      dispatchId,
+      "antigravity-gemini-4-neon-remote",
+      450,
+      1_300,
+      "success",
+    ]);
+  });
+
+  test("remote upstream performance tracker handles outbound.error, terminal receipts, and PG failures safely", async () => {
+    const calls: Array<{ sql: string; params: readonly unknown[] }> = [];
+    const warns: Array<{ msg: string; fields?: Record<string, unknown> }> = [];
+    const pool = {
+      query: async (sql: string, params: readonly unknown[]) => {
+        calls.push({ sql, params });
+        return { rows: [], rowCount: 1 };
+      },
+    } as never;
+    const tracker = new RemoteUpstreamPerformanceTracker();
+    const dispatchA = "22222222-2222-4222-8222-222222222222";
+    const dispatchB = "33333333-3333-4333-8333-333333333333";
+    tracker.begin({
+      traceId: "2".repeat(32),
+      clientMessageId: "cm-err",
+      sessionId: "sess-err",
+      requestId: "req-err",
+      dispatchId: dispatchA,
+      userId: 7n,
+      model: "claude-opus-4-7-remote",
+      startedAtMs: 5_000,
+    });
+    tracker.observeOutboundFrame({
+      type: "outbound.error",
+      clientMessageId: "cm-err",
+      peer: { id: "sess-err" },
+      code: "UPSTREAM_TIMEOUT",
+    }, pool, undefined, 5_800);
+
+    tracker.begin({
+      traceId: "3".repeat(32),
+      clientMessageId: "cm-int",
+      sessionId: "sess-int",
+      requestId: "req-int",
+      dispatchId: dispatchB,
+      userId: 7n,
+      model: "gpt-6.2-astra-remote",
+      startedAtMs: 6_000,
+    });
+    tracker.observeTerminalReceipt({
+      clientMessageId: "cm-int",
+      dispatchId: dispatchB,
+      sessionId: "sess-int",
+      outcome: "interrupted",
+    }, pool, undefined, 6_650);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0]!.params.slice(0, 7), [
+      "req-err", "7", dispatchA, "claude-opus-4-7-remote", null, 800, "error",
+    ]);
+    assert.deepEqual(calls[1]!.params.slice(0, 7), [
+      "req-int", "7", dispatchB, "gpt-6.2-astra-remote", null, 650, "aborted",
+    ]);
+
+    // Sync throw + async reject must never throw out of recordUpstreamPerformance.
+    const syncThrowPool = {
+      query: () => {
+        throw new Error("sync pg failure");
+      },
+    } as never;
+    const asyncRejectPool = {
+      query: () => Promise.reject(new Error("async pg failure")),
+    } as never;
+    assert.doesNotThrow(() =>
+      recordUpstreamPerformance(
+        syncThrowPool,
+        (msg, fields) => warns.push({ msg, fields }),
+        {
+          requestId: "req-sync-fail",
+          userId: 7n,
+          dispatchId: dispatchA,
+          model: "antigravity-gemini-4-neon-remote",
+          ttftMs: 100,
+          streamMs: 500,
+          outcome: "success",
+        },
+      ),
+    );
+    assert.doesNotThrow(() =>
+      recordUpstreamPerformance(
+        asyncRejectPool,
+        (msg, fields) => warns.push({ msg, fields }),
+        {
+          requestId: "req-async-fail",
+          userId: 7n,
+          dispatchId: dispatchA,
+          model: "antigravity-gemini-4-neon-remote",
+          ttftMs: 100,
+          streamMs: 500,
+          outcome: "success",
+        },
+      ),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(warns.length, 2);
+    assert.equal(warns[0]!.msg, "turn upstream performance record failed");
+    assert.equal(warns[1]!.msg, "turn upstream performance record failed");
   });
 });

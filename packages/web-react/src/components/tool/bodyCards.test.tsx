@@ -258,3 +258,21 @@ describe("OCV5-838 Edit Diff 词级高亮 / sticky +/- / 折行与复制新代�
     await waitFor(() => expect(copyBtn.querySelector("svg")).toHaveClass("oc-check-pop"));
   });
 });
+
+describe("OCV5-1023 oc_bash 技术详情终端视图（不再暴露 timeout ms 与裸 exit=0）", () => {
+  test("以终端块展示命令与分色输出，并将 timeout_ms 转为中文「超时上限」", () => {
+    render(
+      <ToolBody
+        name="mcp__openclaude-memory__oc_bash"
+        input={{ command: "git status -sb", timeout_ms: 60000 }}
+        tool={tool({ output: "exit=0\n## feat/v5-selfhost\n--- stderr ---\nwarning line" })}
+      />,
+    );
+    expect(screen.getByText(/超时上限 1 分/)).toBeInTheDocument();
+    expect(screen.queryByText(/timeout ms/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/git status -sb/)).toBeInTheDocument();
+    expect(screen.getByText(/## feat\/v5-selfhost/)).toBeInTheDocument();
+    expect(screen.getByText(/warning line/)).toBeInTheDocument();
+    expect(screen.queryByText(/^exit=0$/m)).not.toBeInTheDocument();
+  });
+});

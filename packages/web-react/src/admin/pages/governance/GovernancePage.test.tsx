@@ -12,7 +12,9 @@ import GovernancePage from "./index";
 const getGovernanceOverview = vi.fn();
 const setGovernanceMode = vi.fn();
 const unlockGovernanceBreaker = vi.fn();
+const autoAuditGovernanceBreaker = vi.fn();
 const decideGovernanceApproval = vi.fn();
+const autoAuditGovernanceApproval = vi.fn();
 const resumeGovernanceApproval = vi.fn();
 
 vi.mock("../../../lib/api/governanceApi", async () => {
@@ -24,7 +26,9 @@ vi.mock("../../../lib/api/governanceApi", async () => {
     getGovernanceOverview: (...args: unknown[]) => getGovernanceOverview(...args),
     setGovernanceMode: (...args: unknown[]) => setGovernanceMode(...args),
     unlockGovernanceBreaker: (...args: unknown[]) => unlockGovernanceBreaker(...args),
+    autoAuditGovernanceBreaker: (...args: unknown[]) => autoAuditGovernanceBreaker(...args),
     decideGovernanceApproval: (...args: unknown[]) => decideGovernanceApproval(...args),
+    autoAuditGovernanceApproval: (...args: unknown[]) => autoAuditGovernanceApproval(...args),
     resumeGovernanceApproval: (...args: unknown[]) => resumeGovernanceApproval(...args),
   };
 });
@@ -206,10 +210,11 @@ describe("GovernancePage", () => {
     expect(screen.getByText("放行计费辅助适配层改动")).toBeInTheDocument();
     expect(screen.getByText("宿主记录的近期治理操作流水")).toBeInTheDocument();
     expect(screen.queryByText(/不可篡改/)).not.toBeInTheDocument();
-    // Policy copy communicates the minimal human-approval boundary clearly
+    // Policy copy communicates strict auto-audit & commercial hard-lock clearly
     expect(
-      screen.getAllByText(/仅在可能影响用户体验或改变计费方式时拦下待你拍板/).length,
+      screen.getAllByText(/不转人工兜底队列/).length,
     ).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(/商业分支物理硬锁永久禁止/).length).toBeGreaterThanOrEqual(2);
     // Card safety light uses compact "待核验", cockpit gauge uses "未采集 / 待核验"
     expect(screen.getByText("待核验")).toBeInTheDocument();
     expect(screen.getAllByText("未采集 / 待核验").length).toBeGreaterThanOrEqual(1);
@@ -375,7 +380,7 @@ describe("GovernancePage", () => {
     });
 
     expect(
-      await screen.findByText("当前没有需要你拍板的拦截项，代码自治流水线正常运转中"),
+      await screen.findByText("当前无阻塞审批单：个人版拦截已交由独立审计 Agent 全自动裁决，不会堆积到人工队列"),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /近期已裁决记录/ }));
@@ -422,9 +427,9 @@ describe("GovernancePage", () => {
     );
 
     renderPage();
-    await screen.findByText("当前没有需要你拍板的拦截项，代码自治流水线正常运转中");
-    fireEvent.click(screen.getByRole("button", { name: /近期已裁决记录/ }));
+    await screen.findByText("当前无阻塞审批单：个人版拦截已交由独立审计 Agent 全自动裁决，不会堆积到人工队列");
 
+    // Recent decisions expand by default when pendingApprovals is empty.
     expect(screen.getByText(/代码已有更新，本次未自动发版/)).toBeInTheDocument();
     expect(screen.getByText("需核对状态，请勿重复提交")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /重试自动发版/ })).not.toBeInTheDocument();
@@ -530,9 +535,9 @@ describe("GovernancePage", () => {
     resumeGovernanceApproval.mockResolvedValueOnce({ ok: true, approval: retriedApproval });
 
     renderPage();
-    await screen.findByText("当前没有需要你拍板的拦截项，代码自治流水线正常运转中");
-    fireEvent.click(screen.getByRole("button", { name: /近期已裁决记录/ }));
+    await screen.findByText("当前无阻塞审批单：个人版拦截已交由独立审计 Agent 全自动裁决，不会堆积到人工队列");
 
+    // Recent decisions expand by default when pendingApprovals is empty.
     expect(screen.getByText("已由你批准生效，正在自动续跑发版")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /正在自动发版/ })).toBeDisabled();
     expect(
@@ -553,5 +558,223 @@ describe("GovernancePage", () => {
     await waitFor(() => {
       expect(resumeGovernanceApproval).toHaveBeenCalledWith(expect.anything(), "gov-failed-001");
     });
+  });
+
+  test("renders agent_auto_strict policy badges and expands agent approved/rejected/error cards by default when pending is empty", async () => {
+    getGovernanceOverview.mockResolvedValueOnce(
+      makeOverview({
+        approvalPolicy: {
+          mode: "agent_auto_strict",
+          strictFailClosed: true,
+          commercialBranchHardLock: true,
+          auditModel: "gpt-6.2-astra",
+        },
+        pendingApprovals: [],
+        recentDecisions: [
+          makeApproval({
+            id: "gov-agent-ok-001",
+            status: "approved",
+            title: "自动放行日志适配改动",
+            decision: {
+              action: "approve",
+              decidedBy: "agent-auditor:gpt-6.2-astra",
+              decidedByKind: "agent_auditor",
+              decidedAt: "2026-11-27T02:00:00Z",
+              issuedArtifactId: "voucher-agent-001",
+              resumeStatus: "started",
+              agentAudit: {
+                verdict: "approve",
+                model: "gpt-6.2-astra",
+                summary: "仅调整日志格式与超时重试，不涉及计费公式",
+                reason: "核验 diff 仅影响错误处理路径",
+                riskLevel: "low",
+                checkedAt: "2026-11-27T02:00:00Z",
+                durationMs: 1840,
+              },
+            },
+          }),
+          makeApproval({
+            id: "gov-agent-rej-002",
+            status: "rejected",
+            title: "拦截危险账本迁移脚本",
+            decision: {
+              action: "reject",
+              decidedBy: "agent-auditor:gpt-6.2-astra",
+              decidedByKind: "agent_auditor",
+              decidedAt: "2026-11-27T02:05:00Z",
+              agentAudit: {
+                verdict: "reject",
+                model: "gpt-6.2-astra",
+                summary: "检测到破坏性 DDL 字段删除，已自动驳回",
+                reason: "migrations/009.sql 包含 DROP COLUMN balance_cents",
+                riskLevel: "high",
+                checkedAt: "2026-11-27T02:05:00Z",
+                durationMs: 2150,
+              },
+            },
+          }),
+          makeApproval({
+            id: "gov-agent-err-003",
+            status: "rejected",
+            title: "审计超时自动拦截单",
+            decision: {
+              action: "reject",
+              decidedBy: "agent-auditor:gpt-6.2-astra",
+              decidedByKind: "agent_auditor",
+              decidedAt: "2026-11-27T02:10:00Z",
+              agentAudit: {
+                verdict: "error",
+                model: "gpt-6.2-astra",
+                summary: "审计进程超时未返回有效 JSON",
+                error: "codex exec timeout after 120s",
+                checkedAt: "2026-11-27T02:10:00Z",
+                durationMs: 120000,
+              },
+            },
+          }),
+        ],
+      }),
+    );
+
+    renderPage();
+
+    const policyBar = await screen.findByTestId("governance-approval-policy-bar");
+    expect(policyBar).toHaveTextContent("独立审计模型：gpt-6.2-astra");
+    expect(policyBar).toHaveTextContent("严格 fail-closed 拦截");
+    expect(policyBar).toHaveTextContent("商业分支硬锁");
+
+    // Recent decisions are expanded by default when pendingApprovals is empty.
+    expect(screen.getByText("已由独立审计 Agent 自动批准生效，正在自动续跑发版")).toBeInTheDocument();
+    expect(screen.getByText("已由独立审计 Agent 自动驳回，线上版本保持不变")).toBeInTheDocument();
+    expect(screen.getByText("独立审计 Agent 调用异常，已按 fail-closed 自动拦截")).toBeInTheDocument();
+
+    // Must never misattribute Agent decisions to human admin.
+    expect(screen.queryByText(/已由你批准/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/已由你驳回/)).not.toBeInTheDocument();
+
+    // Model badge, plain summaries, reason and error details are visible.
+    expect(screen.getAllByText("gpt-6.2-astra").length).toBeGreaterThanOrEqual(3);
+    expect(screen.getByText("仅调整日志格式与超时重试，不涉及计费公式")).toBeInTheDocument();
+    expect(screen.getByText(/核验 diff 仅影响错误处理路径/)).toBeInTheDocument();
+    expect(screen.getByText("检测到破坏性 DDL 字段删除，已自动驳回")).toBeInTheDocument();
+    expect(screen.getByText(/migrations\/009\.sql 包含 DROP COLUMN balance_cents/)).toBeInTheDocument();
+    expect(screen.getByText("审计进程超时未返回有效 JSON")).toBeInTheDocument();
+    expect(screen.getByText(/codex exec timeout after 120s/)).toBeInTheDocument();
+
+    // Technical details drawer also renders agentAudit duration & model metadata.
+    const detailButtons = screen.getAllByRole("button", { name: /查看技术详情/ });
+    fireEvent.click(detailButtons[0]!);
+    expect(screen.getByText(/耗时 1840 ms/)).toBeInTheDocument();
+  });
+
+  test("triggers autoAuditGovernanceBreaker when clicking agent breaker unlock button", async () => {
+    const tripped = makeOverview({
+      breaker: {
+        tripped: true,
+        reason: "健康探针超时触发熔断",
+        train: "train-20261127-88",
+        triggeredAt: "2026-11-27T01:15:00Z",
+        cardLines: ["1. /healthz 连续两次超时", "2. 已自动回滚到上一稳定版本"],
+        costTripped: false,
+        recentRollbacks: 1,
+      },
+    });
+    const unlockedBreaker = {
+      tripped: false,
+      cardLines: [],
+      costTripped: false,
+      recentRollbacks: 1,
+    };
+    const breakerApproval = makeApproval({
+      id: "gov-breaker-001",
+      kind: "breaker_unlock",
+      status: "approved",
+      title: "熔断自动审计解锁",
+      decision: {
+        action: "approve",
+        decidedBy: "agent-auditor:gpt-6.2-astra",
+        decidedByKind: "agent_auditor",
+        decidedAt: "2026-11-27T02:20:00Z",
+        agentAudit: {
+          verdict: "approve",
+          model: "gpt-6.2-astra",
+          summary: "根因已修复且健康检查恢复正常，允许自动解锁熔断",
+          checkedAt: "2026-11-27T02:20:00Z",
+        },
+      },
+    });
+
+    getGovernanceOverview
+      .mockResolvedValueOnce(tripped)
+      .mockResolvedValueOnce(makeOverview({ breaker: unlockedBreaker, pendingApprovals: [], recentDecisions: [breakerApproval] }));
+    autoAuditGovernanceBreaker.mockResolvedValueOnce({
+      ok: true,
+      breaker: unlockedBreaker,
+      approval: breakerApproval,
+    });
+
+    renderPage();
+    expect(await screen.findByText("发版熔断器已触发")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /交给独立 Agent 审计解锁/ }));
+
+    await waitFor(() => {
+      expect(autoAuditGovernanceBreaker).toHaveBeenCalledWith(expect.anything(), {});
+    });
+    expect(await screen.findByText("运行健康 · 近 7 天回滚 1 次")).toBeInTheDocument();
+    const notice = screen.getByTestId("breaker-auto-audit-notice");
+    expect(notice).toHaveTextContent("独立审计 Agent 已核验通过并自动解锁熔断");
+    expect(notice).toHaveTextContent("gpt-6.2-astra");
+    expect(notice).toHaveTextContent("根因已修复且健康检查恢复正常，允许自动解锁熔断");
+  });
+
+  test("triggers autoAuditGovernanceApproval from pending card and migrates result into recent decisions", async () => {
+    const auditedApproval = makeApproval({
+      status: "approved",
+      version: 2,
+      decision: {
+        action: "approve",
+        decidedBy: "agent-auditor:gpt-6.2-astra",
+        decidedByKind: "agent_auditor",
+        decidedAt: "2026-11-27T02:30:00Z",
+        issuedArtifactId: "voucher-auto-777",
+        resumeStatus: "started",
+        agentAudit: {
+          verdict: "approve",
+          model: "gpt-6.2-astra",
+          summary: "独立审计确认未改扣费公式，自动放行并续跑发版",
+          reason: "diff 仅包含重试超时日志",
+          riskLevel: "low",
+          checkedAt: "2026-11-27T02:30:00Z",
+          durationMs: 920,
+        },
+      },
+    });
+
+    getGovernanceOverview
+      .mockResolvedValueOnce(makeOverview())
+      .mockResolvedValueOnce(makeOverview({ pendingApprovals: [], recentDecisions: [auditedApproval] }));
+    autoAuditGovernanceApproval.mockResolvedValueOnce({ ok: true, approval: auditedApproval });
+
+    renderPage();
+    await screen.findByText("放行计费辅助适配层改动");
+
+    fireEvent.click(screen.getByRole("button", { name: /交给独立 Agent 自动审计/ }));
+
+    await waitFor(() => {
+      expect(autoAuditGovernanceApproval).toHaveBeenCalledWith(expect.anything(), "gov-blast-001", {
+        autoResumeTrain: true,
+        expectedVersion: 1,
+        expectedSha256: "e3b0c44298fc1c149afbf4c8996fb924",
+      });
+    });
+
+    expect(
+      await screen.findByText("当前无阻塞审批单：个人版拦截已交由独立审计 Agent 全自动裁决，不会堆积到人工队列"),
+    ).toBeInTheDocument();
+    // Auto-audit automatically reveals the migrated decision in recent decisions.
+    expect(await screen.findByText("已由独立审计 Agent 自动批准生效，正在自动续跑发版")).toBeInTheDocument();
+    expect(screen.getByText("独立审计确认未改扣费公式，自动放行并续跑发版")).toBeInTheDocument();
+    expect(screen.queryByText(/已由你批准/)).not.toBeInTheDocument();
   });
 });

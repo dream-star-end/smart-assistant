@@ -49,6 +49,10 @@ export interface InboxMessageArgs {
   bodyMd: string
   /** Stable occurrence id for durable cron delivery. */
   deliveryKey?: string
+  /** Optional inbox category routing (e.g. 'automation' for Auto-Dream receipts). */
+  category?: 'user' | 'automation'
+  /** Optional thread key for grouping related messages in the inbox. */
+  threadKey?: string
 }
 
 export interface PostInboxOpts {
@@ -98,13 +102,15 @@ export async function postInboxMessage(
   if (!config) return
   const fetcher = opts.fetcher ?? undiciRequest
   const timeoutMs = opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS
-  // master 的 BodySchema 是 .strict():只认 { title, bodyMd, level? }。uid 由 master 从
-  // bearer 权威解析,故这里**不能**捎带 agentId(会被 strict 拒成 400);level 省略 →
-  // master 缺省按 'info'。
+  // master 的 BodySchema 是 .strict():只认 { title, bodyMd, level?, deliveryKey?, category?, threadKey? }。
+  // uid 由 master 从 bearer 权威解析,故这里**不能**捎带 agentId(会被 strict 拒成 400);
+  // level 省略 → master 缺省按 'info'。
   const body = JSON.stringify({
     title: cap(args.title, MAX_TITLE_CHARS),
     bodyMd: cap(args.bodyMd, MAX_BODY_CHARS),
     ...(args.deliveryKey ? { deliveryKey: args.deliveryKey } : {}),
+    ...(args.category ? { category: args.category } : {}),
+    ...(args.threadKey ? { threadKey: args.threadKey } : {}),
   })
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -150,6 +156,8 @@ export async function postInboxMessageDurable(
     title: cap(args.title, MAX_TITLE_CHARS),
     bodyMd: cap(args.bodyMd, MAX_BODY_CHARS),
     deliveryKey: args.deliveryKey,
+    ...(args.category ? { category: args.category } : {}),
+    ...(args.threadKey ? { threadKey: args.threadKey } : {}),
   })
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)

@@ -10,7 +10,7 @@ import { Alert, Badge, Button, ListSkeleton } from '../ui'
 
 /**
  * 注入槽的用户可读名。后端槽名是实现词（instructions / memories / skills），
- * 这块面板是用户理解「智能体到底看到了我项目的什么」的唯一窗口，不能念代码。未知槽名原样。
+ * 这块面板是用户理解「专家到底看到了我项目的什么」的唯一窗口，不能念代码。未知槽名原样。
  */
 const SLOT_LABELS: Record<string, string> = {
   instructions: '项目说明',
@@ -24,7 +24,7 @@ export function slotLabel(name: string): string {
 }
 
 /**
- * 工作项目作用域下「智能体会带着哪些项目信息开始对话」的只读预览。
+ * 工作项目作用域下「专家会带着哪些项目信息开始对话」的只读预览。
  *
  * 读失败与空态互斥（M-03）：改造前失败只闪一条 toast，随后列表落成「暂无注入槽」——
  * toast 消失后用户看到的是一个自信的"空"。现在失败渲染带重试的 Alert，不渲染空态。
@@ -81,7 +81,7 @@ export function AgentProjectPreview({ auth, agentId }: { auth: AuthSession; agen
         </span>
         <div className="min-w-0 flex-1">
           <h4 className="text-section font-semibold leading-5 tracking-tight text-fg">
-            智能体会带着这些项目信息开始对话
+            专家会带着这些项目信息开始对话
           </h4>
           <p className="mt-0.5 text-meta text-muted">只展示注入了哪些内容和大小，不展示原文。</p>
         </div>

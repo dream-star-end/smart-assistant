@@ -13,6 +13,7 @@ import { type SystemActor, type SystemOperation, SystemOperationRejected } from 
 
 const LABELS: Readonly<Record<string, string>> = Object.freeze({
   theme: '界面主题', default_model: '默认模型', default_effort: '默认思考强度',
+  default_swarm_mode: '默认蜂群模式', running_send_behavior: '运行中发送行为',
   notify_email: '邮件通知', notify_telegram: 'Telegram 通知', qq_proactive_push: 'QQ 主动通知',
   wechat_show_tool_calls: '微信工具过程', wechat_proactive_push: '微信主动通知',
   auto_dream_enabled: '后台记忆整理', auto_optimizer_enabled: '自进化与匿名平台发现上报',
@@ -20,6 +21,18 @@ const LABELS: Readonly<Record<string, string>> = Object.freeze({
   disabled_plugins: '停用的插件', enabled_plugins: '启用的默认关闭插件',
   system_assistant_profile: '会话称呼授权', system_assistant_recommendations: '主动推荐',
 })
+/** Explicit low-risk allowlist: any other or future preference field defaults fail-closed to 'medium'. */
+export const LOW_RISK_PREFERENCE_KEYS: ReadonlySet<string> = new Set([
+  'theme', 'intelligent_ui', 'input_prediction', 'hotkeys',
+  'notify_email', 'notify_telegram', 'qq_proactive_push',
+  'wechat_show_tool_calls', 'wechat_proactive_push', 'system_assistant_recommendations',
+])
+export function resolvePreferencesRiskTier(raw: unknown): 'low' | 'medium' {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'medium'
+  const keys = Object.keys(raw as Record<string, unknown>)
+  if (keys.length === 0) return 'medium'
+  return keys.every(key => LOW_RISK_PREFERENCE_KEYS.has(key)) ? 'low' : 'medium'
+}
 const patchSchema = PreferencesPatchSchema.refine(p => Object.keys(p).length > 0, 'empty patch')
 const readSchema = z.object({ keys: z.array(PreferencesSchema.keyof()).min(1).max(32).optional() }).strict()
 const DEFAULT_KEYS = ['theme', 'default_model', 'default_effort', 'intelligent_ui', 'input_prediction', 'system_assistant_recommendations']
@@ -82,8 +95,11 @@ export function preferenceOperations(deps: PreferenceOperationDeps): SystemOpera
       return { prefs: Object.fromEntries(wanted.filter(k => k in snapshot.prefs).map(k => [k, readablePreference(actor, k, snapshot.prefs[k as keyof Preferences])])), version: snapshot.version }
     },
   }, {
-    ...common, id: 'preferences.update', title: '更改偏好设置', effect: 'write', schema: patchSchema, frozenSchema: patchSchema,
-    input: { type: 'object', patch: Object.keys(PreferencesPatchSchema.shape), null: '恢复默认值' },
+    ...common, id: 'preferences.update', title: '更改偏好设置', effect: 'write', riskTier: 'low',
+    resolveRiskTier: (_actor, raw) => resolvePreferencesRiskTier(raw),
+    schema: patchSchema, frozenSchema: patchSchema,
+    input: { type: 'object', patch: Object.keys(PreferencesPatchSchema.shape), null: '恢复默认值',
+      lowRiskFields: [...LOW_RISK_PREFERENCE_KEYS], note: '仅改 UI/通知类字段可低风险直通；涉及模型/自动化/插件/称呼/协作字段需走 prepare 确认' },
     prepare: async (actor, raw) => {
       const args = await validate(actor, raw)
       const snapshot = await read(actor.userId)

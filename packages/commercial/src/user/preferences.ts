@@ -43,6 +43,7 @@ import { query, type QueryRunner } from "../db/queries.js";
 
 const themeSchema = z.enum(["light", "dark", "auto"]);
 const effortSchema = z.enum(PLATFORM_REASONING_EFFORTS);
+const runningSendBehaviorSchema = z.enum(["steer", "queue", "interrupt"]);
 const modelSchema = z.string().min(1).max(64);
 const hotkeysSchema = z
   .record(z.string().min(1).max(64), z.string().min(1).max(64))
@@ -74,6 +75,7 @@ export const PreferencesSchema = z
     default_model: modelSchema.optional(),
     default_effort: effortSchema.optional(),
     default_swarm_mode: z.boolean().optional(),
+    running_send_behavior: runningSendBehaviorSchema.optional(),
     notify_email: z.boolean().optional(),
     notify_telegram: z.boolean().optional(),
     qq_proactive_push: z.boolean().optional(),
@@ -102,6 +104,7 @@ export const PreferencesPatchSchema = z
     default_model: modelSchema.nullable().optional(),
     default_effort: effortSchema.nullable().optional(),
     default_swarm_mode: z.boolean().nullable().optional(),
+    running_send_behavior: runningSendBehaviorSchema.nullable().optional(),
     notify_email: z.boolean().nullable().optional(),
     notify_telegram: z.boolean().nullable().optional(),
     qq_proactive_push: z.boolean().nullable().optional(),

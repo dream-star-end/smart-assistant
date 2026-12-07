@@ -6,14 +6,14 @@
  * `this.x` reads/writes are unchanged. GatewayHttpHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
-import { PRE_AUTH_ROUTES } from './routes/preAuth.js'
-import { PLATFORM_ROUTES } from './routes/platform.js'
-import { SYSTEM_ROUTES } from './routes/system.js'
-import { APP_CONFIG_ROUTES } from './routes/appConfig.js'
-import { AGENT_ROUTES } from './routes/agents.js'
-import { WORKSPACE_API_ROUTES } from './routes/workspaceApi.js'
+import { PRE_AUTH_ROUTES, type PreAuthRoutesIo } from './routes/preAuth.js'
+import { PLATFORM_ROUTES, type PlatformRoutesIo } from './routes/platform.js'
+import { SYSTEM_ROUTES, type SystemRoutesIo } from './routes/system.js'
+import { APP_CONFIG_ROUTES, type AppConfigRoutesIo } from './routes/appConfig.js'
+import { AGENT_ROUTES, type AgentRoutesIo } from './routes/agents.js'
+import { WORKSPACE_API_ROUTES, type WorkspaceApiRoutesIo } from './routes/workspaceApi.js'
 import { dispatchRoutes } from './routes/routeTable.js'
-import { handleClientSessionsHttp } from './routes/clientSessions.js'
+import { handleClientSessionsHttp, type ClientSessionsHttpIo } from './routes/clientSessions.js'
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import {
   constants as fsConstants,
@@ -31,11 +31,13 @@ import { updateConfig } from '@openclaude/storage'
 import { checkToken, verifyJwt } from './auth.js'
 import { httpRequestsTotal, httpRequestDuration } from './metrics.js'
 import { isFileAllowed, isFileBlocked } from './gatewayFilePolicy.js'
-import { CLAUDE_OAUTH_USER_AGENT, JWT_TTL_SECONDS } from './server.js'
+import { JWT_TTL_SECONDS, resolveOptionalGatewayPort } from './gatewayTypes.js'
 import { shouldLogHttpAccess, mimeFor, staticCacheControl, staticFileCandidates } from './httpUploadStatic.js'
-import type { Gateway } from './server.js'
+import { parseByteRange } from './httpRange.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface GatewayHttpHost {
+  _claudeOauthUserAgent?: string
   OAUTH_PROVIDERS: Gateway['OAUTH_PROVIDERS']
   _containerPreview: Gateway['_containerPreview']
   _handleHttpAfterCommercial: Gateway['_handleHttpAfterCommercial']
@@ -45,22 +47,22 @@ export interface GatewayHttpHost {
   _shuttingDown: Gateway['_shuttingDown']
   _staticCacheFreshOnDisk: Gateway['_staticCacheFreshOnDisk']
   _staticFileCache: Gateway['_staticFileCache']
-  agentRoutesIo: Gateway['agentRoutesIo']
-  appConfigRoutesIo: Gateway['appConfigRoutesIo']
+  agentRoutesIo: AgentRoutesIo
+  appConfigRoutesIo: AppConfigRoutesIo
   checkBridgeBypass: Gateway['checkBridgeBypass']
   checkHttpAuth: Gateway['checkHttpAuth']
-  clientSessionsIo: Gateway['clientSessionsIo']
+  clientSessionsIo: ClientSessionsHttpIo
   deps: Gateway['deps']
   extractToken: Gateway['extractToken']
   isHttps: Gateway['isHttps']
   log: Gateway['log']
-  platformRoutesIo: Gateway['platformRoutesIo']
-  preAuthRoutesIo: Gateway['preAuthRoutesIo']
+  platformRoutesIo: PlatformRoutesIo
+  preAuthRoutesIo: PreAuthRoutesIo
   sendJson: Gateway['sendJson']
   sessions: Gateway['sessions']
-  systemRoutesIo: Gateway['systemRoutesIo']
+  systemRoutesIo: SystemRoutesIo
   verifyCommercialJwt: Gateway['verifyCommercialJwt']
-  workspaceApiRoutesIo: Gateway['workspaceApiRoutesIo']
+  workspaceApiRoutesIo: WorkspaceApiRoutesIo
 }
 
 /** Known route prefixes for metrics normalization (avoids high-cardinality labels). */
@@ -147,6 +149,8 @@ function normalizePath(p: string): string {
     .replace(/\/api\/skills\/[a-z0-9-]+/, '/api/skills/:name')
     .replace(/\/api\/agents\/[a-zA-Z0-9_-]+\/([a-z]+)/, '/api/agents/:id/$1')
     .replace(/\/api\/agents\/[a-zA-Z0-9_-]+/, '/api/agents/:id')
+    .replace(/\/api\/cron\/[a-zA-Z0-9_-]+\/runs$/, '/api/cron/:id/runs')
+    .replace(/\/api\/cron\/[a-zA-Z0-9_-]+\/run$/, '/api/cron/:id/run')
     .replace(/\/api\/cron\/[a-zA-Z0-9_-]+/, '/api/cron/:id')
     .replace(/\/api\/chat-projects\/[a-zA-Z0-9_-]+\/restore/, '/api/chat-projects/:id/restore')
     .replace(/\/api\/chat-projects\/[a-zA-Z0-9_-]+/, '/api/chat-projects/:id')
@@ -183,7 +187,8 @@ function normalizePath(p: string): string {
     .replace(/\/api\/board\/templates\/[^/]+\/apply/, '/api/board/templates/:id/apply')
     .replace(/\/api\/board\/templates\/[^/]+/, '/api/board/templates/:id')
     .replace(/\/api\/tasks\/[a-zA-Z0-9_-]+/, '/api/tasks/:id')
-    .replace(/\/api\/webhooks\/[a-zA-Z0-9_-]+/, '/api/webhooks/:id')
+    .replace(/\/api\/webhooks\/[a-zA-Z0-9_-]+\/test$/, '/api/webhooks/:id/test')
+    .replace(/\/api\/webhooks\/[a-zA-Z0-9_-]+$/, '/api/webhooks/:id')
     .replace(/\/api\/media\/.+/, '/api/media/:file')
   if (normalized !== p) return normalized
   // OpenAI compat
@@ -459,6 +464,44 @@ export function serveWebStatic(
  * 前端 update banner 陷入刷新死循环)。
  * 返回 true = 已响应(200/304);false = 磁盘无此文件,由调用方走兜底/404。
  */
+function writeCachedStaticResponse(
+  req: IncomingMessage,
+  res: ServerResponse,
+  content: Buffer,
+  mime: string,
+  etag: string,
+  cacheHeader: string,
+): void {
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304)
+    res.end()
+    return
+  }
+  const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined
+  const range = rangeHeader ? parseByteRange(rangeHeader, content.length) : null
+  if (range) {
+    const slice = content.subarray(range.start, range.end + 1)
+    res.writeHead(206, {
+      'Content-Type': mime,
+      ETag: etag,
+      'Cache-Control': cacheHeader,
+      'Accept-Ranges': 'bytes',
+      'Content-Range': `bytes ${range.start}-${range.end}/${content.length}`,
+      'Content-Length': String(slice.length),
+    })
+    res.end(req.method === 'HEAD' ? undefined : slice)
+    return
+  }
+  res.writeHead(200, {
+    'Content-Type': mime,
+    ETag: etag,
+    'Cache-Control': cacheHeader,
+    'Accept-Ranges': 'bytes',
+    'Content-Length': String(content.length),
+  })
+  res.end(req.method === 'HEAD' ? undefined : content)
+}
+
 export function _serveStaticCached(
   this: GatewayHttpHost,
   filePath: string,
@@ -469,17 +512,7 @@ export function _serveStaticCached(
 ): boolean {
   const cached = this._staticFileCache.get(filePath)
   if (cached && this._staticCacheFreshOnDisk(filePath, cached)) {
-    if (req.headers['if-none-match'] === cached.etag) {
-      res.writeHead(304)
-      res.end()
-      return true
-    }
-    res.writeHead(200, {
-      'Content-Type': cached.mime,
-      ETag: cached.etag,
-      'Cache-Control': cacheHeader,
-    })
-    res.end(cached.content)
+    writeCachedStaticResponse(req, res, cached.content, cached.mime, cached.etag, cacheHeader)
     return true
   }
   try {
@@ -499,13 +532,7 @@ export function _serveStaticCached(
       ino: s.ino,
       size: s.size,
     })
-    if (req.headers['if-none-match'] === etag) {
-      res.writeHead(304)
-      res.end()
-      return true
-    }
-    res.writeHead(200, { 'Content-Type': mime, ETag: etag, 'Cache-Control': cacheHeader })
-    res.end(content)
+    writeCachedStaticResponse(req, res, content, mime, etag, cacheHeader)
     return true
   } catch {
     return false
@@ -677,7 +704,14 @@ export async function _refreshToken(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(providerKey === 'claude' ? { 'User-Agent': CLAUDE_OAUTH_USER_AGENT } : {}),
+        ...(providerKey === 'claude'
+          ? {
+              'User-Agent':
+                this._claudeOauthUserAgent ??
+                resolveOptionalGatewayPort<string>('claudeOauthUserAgent') ??
+                'claude-cli/2.1.888 (external, cli)',
+            }
+          : {}),
       },
       // 出站硬超时:refresh 挂起会卡住定时续期链路(与 commercial refresh.ts 同款收口)。
       signal: AbortSignal.timeout(30_000),

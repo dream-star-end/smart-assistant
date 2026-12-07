@@ -29,6 +29,42 @@ export const EPHEMERAL_IDLE_TTL_MS = 10 * 60_000
 export const EPHEMERAL_MAX_LIFETIME_MS = 30 * 60_000
 const MAX_BASH_OUTPUT_BYTES = 1024 * 1024
 const KILL_GRACE_MS = 1500
+const LOGIN_SHELL_PATH_RESTORE_SCRIPT = [
+  '__oc_p="${__OC_BROKER_INIT_PATH:-}"; unset __OC_BROKER_INIT_PATH;',
+  'if [ -n "$__oc_p" ]; then',
+  '  set -f; __oc_merged=""; __oc_ifs="$IFS"; IFS=":"; __oc_all="${__oc_p}:${PATH:-}";',
+  '  for __oc_d in $__oc_all; do',
+  '    [ -n "$__oc_d" ] || continue;',
+  '    case ":${__oc_merged}:" in *":${__oc_d}:"*) ;; *) __oc_merged="${__oc_merged:+${__oc_merged}:}${__oc_d}" ;; esac;',
+  '  done;',
+  '  IFS="$__oc_ifs"; unset __oc_ifs __oc_d __oc_all;',
+  '  [ -n "$__oc_merged" ] && export PATH="$__oc_merged";',
+  '  unset __oc_merged;',
+  'fi;',
+  'unset __oc_p;',
+  'exec /bin/bash -c "$1" /bin/bash',
+].join(' ')
+
+/**
+ * OCV5-974: Debian `/etc/profile` unconditionally resets `PATH` on `/bin/bash -lc`,
+ * wiping caller-injected dirs (selfhost `host-bin`, `/run/oc/platform/current/bin`).
+ * Keep login-shell profile loading, merge caller `PATH` entries ahead of `/etc/profile`
+ * entries without leaking helper env vars, and `exec /bin/bash -c "$1" /bin/bash` so
+ * PID/PGID, line numbers, heredocs, exit codes, and nested `bash -c` / `sh -c` stay intact.
+ */
+export function buildBrokerLoginShellSpec(
+  command: string,
+  scrubbedEnv: Record<string, string>,
+): { readonly argv: readonly string[]; readonly env: Record<string, string> } {
+  const initPath = scrubbedEnv.PATH?.trim()
+  if (!initPath) {
+    return { argv: ['/bin/bash', '-lc', command], env: scrubbedEnv }
+  }
+  return {
+    argv: ['/bin/bash', '-lc', LOGIN_SHELL_PATH_RESTORE_SCRIPT, '/bin/bash', command],
+    env: { ...scrubbedEnv, __OC_BROKER_INIT_PATH: initPath },
+  }
+}
 
 export interface BrokerBashJobManagerOptions {
   readonly ephemeralIdleTtlMs?: number
@@ -119,8 +155,8 @@ export function killJobGroup(child: ChildProcess, sig: NodeJS.Signals): void {
 }
 
 function formatSections(header: string, stdout: string, stderr: string, footer?: string): string {
-  const out = stdout.replace(/\s+$/, '')
-  const err = stderr.replace(/\s+$/, '')
+  const out = stdout.trimEnd()
+  const err = stderr.trimEnd()
   return `${header}${out ? `\n${out}` : ''}${err ? `\n--- stderr ---\n${err}` : ''}${footer ? `\n---\n${footer}` : ''}`
 }
 
@@ -334,6 +370,7 @@ export class BrokerBashJobManager {
     }
 
     const command = input.command ?? ''
+    const shellSpec = buildBrokerLoginShellSpec(command, scrubToolBrokerEnv(input.env))
     let started: ExecEnvJobStartResult
     try {
       started = await this.registry.startJob({
@@ -342,9 +379,9 @@ export class BrokerBashJobManager {
         sessionKey: input.sessionKey,
         lifecycleClass: input.lifecycleClass,
         label: command.slice(0, 120),
-        command: ['/bin/bash', '-lc', command],
+        command: [...shellSpec.argv],
         cwd: input.cwd,
-        env: scrubToolBrokerEnv(input.env),
+        env: shellSpec.env,
         maxLifetimeMs: input.lifecycleClass === 'ephemeral_turn' ? this.ephemeralMaxLifetimeMs : undefined,
       })
     } catch (err) {

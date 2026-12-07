@@ -12,12 +12,16 @@ import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 import { readAntigravitySwarmSnapshot } from "../engine/antigravitySwarmWatcher.js";
 import {
+  discoverLatestSwarmDirectory,
   expandSwarmPlaybook,
   getSwarmPlaybook,
   handleSwarmCommandRoute,
   injectSwarmDirective,
+  isForkedWorkerGhostSwarm,
   listSwarmPlaybooks,
+  listValidSwarmDirectories,
   parseSwarmControlCommand,
+  resolveCoordinatorSwarmIdInBrain,
   terminateSwarmMember,
   type SwarmWakeTargetContext,
 } from "../swarmCommand.js";
@@ -490,20 +494,77 @@ describe("B5: handleSwarmCommandRoute (POST /api/sessions/:id/swarm/command)", (
 });
 
 describe("Swarm playbook templates & command parser", () => {
-  it("ships 7 built-in research/engineering templates and expands them cleanly by ID or Chinese title", () => {
+  it("ships 8 built-in engineering/research/decision/product templates and expands them cleanly by ID or Chinese title", async () => {
+    const {
+      CANONICAL_TRUSTED_PLAYBOOK_POLICIES,
+      buildTrustedSwarmPlaybookPolicy,
+      resolvePlaybookPolicyById,
+      resolveTurnPlaybookPolicy,
+    } = await import("../engine/swarmPlaybookExpand.js");
+    const { SWARM_PLAYBOOK_IDS } = await import("@openclaude/protocol");
+
     const all = listSwarmPlaybooks();
-    assert.equal(all.length, 7);
+    assert.equal(all.length, 8);
+    assert.deepEqual(
+      all.map((t) => t.id),
+      [...SWARM_PLAYBOOK_IDS],
+    );
     assert.deepEqual(
       all.map((t) => t.title),
       [
         "并行实现+验收",
         "多源文献深研+核验",
         "架构深度体检",
-        "多方案评审",
+        "多方案对抗与圆桌评审",
         "论文写作+盲审+批判修订",
         "受控实验循环（防刷分）",
         "零硬伤科研深审（四层正交+反例法庭）",
+        "新产品调研与 PRD 策划",
       ],
+    );
+
+    const councilTpl = getSwarmPlaybook("multi-option-review");
+    assert.ok(councilTpl);
+    assert.equal(councilTpl.category, "decision");
+    for (const alias of ["方案评审", "多方案评审", "council", "圆桌评审", "option-review"]) {
+      assert.equal(getSwarmPlaybook(alias)?.id, "multi-option-review");
+    }
+    const expandedCouncil = expandSwarmPlaybook("council", "微服务拆分 vs 模块化单体选型");
+    assert.ok(expandedCouncil);
+    assert.ok(expandedCouncil.prompt.includes("双提案独立盲答防锚定"));
+    assert.ok(expandedCouncil.prompt.includes("跨家族五段对比（共识/矛盾/部分覆盖/独有洞见/盲点）"));
+    assert.ok(expandedCouncil.prompt.includes("强制回滚预案"));
+
+    const productPrd = getSwarmPlaybook("product-discovery-prd");
+    assert.ok(productPrd);
+    assert.equal(productPrd.category, "product");
+    assert.equal(productPrd.title, "新产品调研与 PRD 策划");
+    for (const alias of ["产品调研", "product-discovery", "prd-discovery", "需求策划", "竞品PRD"]) {
+      assert.equal(getSwarmPlaybook(alias)?.id, "product-discovery-prd");
+    }
+    assert.deepEqual(
+      productPrd.roles.map((r) => r.name),
+      ["coordinator", "market-scout", "feasibility-analyst", "prd-architect"],
+    );
+    assert.ok(productPrd.roles.some((r) => r.name === "market-scout" && r.readOnly === true));
+    assert.ok(productPrd.roles.some((r) => r.name === "feasibility-analyst" && r.readOnly === true));
+    assert.ok(productPrd.roles.some((r) => r.name === "prd-architect" && !r.readOnly));
+    assert.deepEqual(
+      CANONICAL_TRUSTED_PLAYBOOK_POLICIES["product-discovery-prd"],
+      buildTrustedSwarmPlaybookPolicy(productPrd),
+    );
+    assert.deepEqual(resolvePlaybookPolicyById("product-discovery-prd", getSwarmPlaybook), {
+      playbookId: "product-discovery-prd",
+      allWorkersReadOnly: false,
+      readOnlyRoles: ["market-scout", "feasibility-analyst"],
+    });
+    assert.equal(
+      resolveTurnPlaybookPolicy("/swarm-playbook arch-deep-audit 审查鉴权", "product-discovery-prd", getSwarmPlaybook)?.playbookId,
+      "arch-deep-audit",
+    );
+    assert.equal(
+      resolveTurnPlaybookPolicy("帮我规划新产品 PRD", "product-discovery-prd", getSwarmPlaybook)?.playbookId,
+      "product-discovery-prd",
     );
 
     const writeReview = getSwarmPlaybook("research-write-review-revise");
@@ -554,7 +615,8 @@ describe("Swarm playbook templates & command parser", () => {
     assert.ok(expandedSci.prompt.includes("gpt-6.2-sol"));
     assert.ok(expandedSci.prompt.includes("antigravity-gemini-4-neon"));
     assert.ok(expandedSci.prompt.includes("antigravity-gemini-4-carbon"));
-    assert.ok(expandedSci.prompt.includes("grok-build"));
+    assert.ok(expandedSci.prompt.includes("MiniMax-M4"));
+    assert.ok(!expandedSci.prompt.includes("grok-build"));
     assert.ok(expandedSci.prompt.includes("deepseek-v4-flash"));
     assert.ok(expandedSci.prompt.includes("非四大家族与弱档/轻量档"));
     assert.ok(!expandedSci.prompt.includes("DeepSeek-MiniMax-Qwen"));
@@ -927,6 +989,108 @@ describe("OCV5-932 honest wakeTarget contract across steer, terminate, and playb
       await rt.shutdownAll();
       rmSync(agyRoot, { recursive: true, force: true });
       rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("OCV5-945: fork:\"coordinator\" ghost swarm directory filtering & discovery", () => {
+  it("skips newer forked worker ghost directories and coordinator-less stubs, returning the real parent coordinator swarm", async () => {
+    const brainDir = mkdtempSync(path.join(tmpdir(), "oc-swarm-ghost-disc-"));
+    const WORKER_GHOST_CONV = "22222222-2222-4222-8222-222222222222";
+    const HELPER_GHOST_CONV = "33333333-3333-4333-8333-333333333333";
+    const ORPHAN_STUB_CONV = "44444444-4444-4444-8444-444444444444";
+    try {
+      const parentSwarmDir = setupSwarmFixture(brainDir);
+
+      // Simulate AGY CLI `fork:"coordinator"` cloning swarm state into worker-1 with newer mtime & rewritten swarm_id
+      const workerGhostDir = path.join(brainDir, WORKER_GHOST_CONV, ".system_generated", "swarm");
+      mkdirSync(workerGhostDir, { recursive: true });
+      await new Promise((r) => setTimeout(r, 25));
+      writeFileSync(
+        path.join(workerGhostDir, "members.json"),
+        JSON.stringify({
+          swarm_id: WORKER_GHOST_CONV,
+          title: "Cloned Ghost",
+          members: {
+            coordinator: { conversation_id: COORD_CONV, role: "coordinator", killed: false },
+            "helper-1": { conversation_id: HELPER_GHOST_CONV, role: "worker", killed: false },
+          },
+        }),
+      );
+      writeFileSync(
+        path.join(workerGhostDir, "board.jsonl"),
+        `${JSON.stringify({ seq: 1, agent: "coordinator", channel: "main", text: "cloned" })}\n`,
+      );
+
+      // Even if a forked worker ghost lacked coordinator.conversation_id mismatch, parent's members.json still marks it as child worker
+      const helperGhostDir = path.join(brainDir, HELPER_GHOST_CONV, ".system_generated", "swarm");
+      mkdirSync(helperGhostDir, { recursive: true });
+      await new Promise((r) => setTimeout(r, 25));
+      writeFileSync(
+        path.join(helperGhostDir, "members.json"),
+        JSON.stringify({
+          swarm_id: HELPER_GHOST_CONV,
+          title: "Helper Ghost",
+          members: {
+            coordinator: { role: "coordinator", killed: false },
+          },
+        }),
+      );
+      // Register helper-1 in parent roster as well to test multi-worker child filtering
+      const parentRoster = JSON.parse(readFileSync(path.join(parentSwarmDir, "members.json"), "utf8")) as {
+        title: string;
+        members: Record<string, unknown>;
+      };
+      parentRoster.members["helper-1"] = { conversation_id: HELPER_GHOST_CONV, role: "worker", killed: false };
+      writeFileSync(path.join(parentSwarmDir, "members.json"), JSON.stringify(parentRoster, null, 2));
+
+      // Orphan stub without coordinator structure (even newer mtime)
+      const orphanDir = path.join(brainDir, ORPHAN_STUB_CONV, ".system_generated", "swarm");
+      mkdirSync(orphanDir, { recursive: true });
+      await new Promise((r) => setTimeout(r, 25));
+      writeFileSync(path.join(orphanDir, "members.json"), JSON.stringify({ swarm_id: ORPHAN_STUB_CONV, members: {} }));
+
+      assert.equal(await isForkedWorkerGhostSwarm(brainDir, WORKER_GHOST_CONV), true);
+      assert.equal(await isForkedWorkerGhostSwarm(brainDir, HELPER_GHOST_CONV), true);
+      assert.equal(await isForkedWorkerGhostSwarm(brainDir, COORD_CONV), false);
+
+      const validList = await listValidSwarmDirectories(brainDir);
+      assert.deepEqual(validList.map((d) => d.conversationId), [COORD_CONV]);
+
+      const latest = await discoverLatestSwarmDirectory(brainDir);
+      assert.ok(latest);
+      assert.equal(latest.conversationId, COORD_CONV);
+      assert.equal(await resolveCoordinatorSwarmIdInBrain(brainDir, WORKER_GHOST_CONV), COORD_CONV);
+
+      // Direct injectSwarmDirective onto ghost dir fails closed with SWARM_NOT_FOUND
+      const ghostSteer = await injectSwarmDirective({
+        brainDir,
+        conversationId: WORKER_GHOST_CONV,
+        target: "coordinator",
+        message: "do not write to ghost",
+      });
+      assert.equal(ghostSteer.ok, false);
+      if (!ghostSteer.ok) assert.equal(ghostSteer.code, "SWARM_NOT_FOUND");
+
+      // handleSwarmCommandRoute redirects a hijacked forked worker conversationId back to parent COORD_CONV!
+      const rRoute = makeRes();
+      await handleSwarmCommandRoute(
+        makeReq({
+          method: "POST",
+          url: "/api/sessions/sess-ghost/swarm/command",
+          userId: "user-a",
+          body: { action: "steer", target: "worker-1", message: "routed to real parent board" },
+        }),
+        rRoute.res,
+        {
+          authenticate: async () => ({ id: "user-a" }),
+          resolveSessionSwarm: async () => ({ brainDir, conversationId: WORKER_GHOST_CONV }),
+        },
+      );
+      assert.equal(rRoute.status(), 200);
+      assert.ok(readFileSync(path.join(parentSwarmDir, "board.jsonl"), "utf8").includes("routed to real parent board"));
+    } finally {
+      rmSync(brainDir, { recursive: true, force: true });
     }
   });
 });

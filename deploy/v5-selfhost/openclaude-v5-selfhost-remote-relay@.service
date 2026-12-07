@@ -18,7 +18,7 @@ Environment="OC_REMOTE_RELAY_SLOT_SOCK_PREFIX=/run/openclaude-v5-selfhost/remote
 Environment="OC_REMOTE_RELAY_SOCKET=/run/openclaude-v5-selfhost/remote-relay-active.sock"
 Environment="OC_REMOTE_RELAY_STATE_FILE=/var/lib/openclaude-v5-selfhost/remote-relay-state.json"
 ExecStartPre=/usr/bin/bash /opt/openclaude/openclaude-v5-selfhost-live/scripts/lib/assert-flavor.sh identity --effector /opt/openclaude/openclaude-v5-selfhost-live/scripts/lib
-ExecStart=/usr/bin/node --import tsx packages/commercial/src/remoteRelay/main.ts
+ExecStart=/usr/bin/node dist/remote-relay.mjs
 Restart=on-failure
 RestartSec=5
 # B3: KillMode=mixed 仅向主 Node 进程发送 SIGTERM，绝不同时向在飞 SSH 子进程发 SIGTERM。

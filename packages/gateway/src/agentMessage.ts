@@ -19,11 +19,12 @@ import { matchBridgeApiAllowlist } from './bridgeApiAllowlist.js'
 import { resolveLocalExecutionIfEnforced, localExecutionOverride, resolveSyntheticTurnModel } from './localExecution.js'
 import type { LocalExecutionDecision } from './localExecution.js'
 import { _stripPrivateRoutingFields } from './turnFrames.js'
-import { SESSION_OPEN_PREHEAT_DEBOUNCE_MS, hasContainerCatalogEnv } from './server.js'
-import type { Gateway } from './server.js'
+import { SESSION_OPEN_PREHEAT_DEBOUNCE_MS, resolveGatewayPort } from './gatewayTypes.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface AgentMessageHost {
   _getAgentsConfig: Gateway['_getAgentsConfig']
+  _hasContainerCatalogEnv?: Gateway['_hasContainerCatalogEnv']
   _mapLocalExecutionError: Gateway['_mapLocalExecutionError']
   _sessionOpenPreheatAt: Gateway['_sessionOpenPreheatAt']
   deliver: Gateway['deliver']
@@ -200,7 +201,12 @@ export function _preheatSessionOnOpen(this: AgentMessageHost, sessId: string, us
     }
   }
   void (async () => {
-    if (hasContainerCatalogEnv()) {
+    const hasContainerCatalog =
+      this._hasContainerCatalogEnv ??
+      resolveGatewayPort<NonNullable<AgentMessageHost['_hasContainerCatalogEnv']>>(
+        'hasContainerCatalogEnv',
+      )
+    if (hasContainerCatalog()) {
       await runSessionPreheat(this as unknown as SessionPreheatHost, sessId, userId, row)
       return
     }

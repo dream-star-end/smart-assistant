@@ -9,7 +9,7 @@ runtime_caps_from_metadata() {
 }
 
 build_runtime_release() {
-  local sha="$1" caps nonce raw staging prev image_id warm
+  local sha="$1" caps nonce raw staging prev image_id warm reused="" can_try_reuse=0
   log "── build runtime release(git archive + prune + finalize) ──"
   caps="$(runtime_caps_from_metadata "$sha")" \
     || die "读 release-metadata.json runtimeCapabilities 失败"
@@ -21,7 +21,18 @@ build_runtime_release() {
     BUILT_RUNTIME_RELEASE="$OC_HOTCFG_RELEASES_ROOT/rel-dryrunrelease"
     return 0
   fi
-  if [[ "${PREWARM_RUNTIME_BUILD:-0}" != 1 ]]; then
+  prev="$(oc_hotcfg_env_get "$V5_ENV" OC_RUNTIME_RELEASE || true)"
+  # Check input-fingerprint reuse against existing official releases BEFORE adopting
+  # speculative prewarm output so pure frontend/master/docs trains keep OC_RUNTIME_RELEASE
+  # unchanged instead of churning user containers via a new flavor.manifest.json sourceCommit.
+  if [[ "${PREWARM_RUNTIME_BUILD:-0}" != 1 ]] \
+     && [[ "${OC_RUNTIME_DISABLE_INPUT_REUSE:-0}" != 1 ]] \
+     && [[ "${OC_V5_FORCE_RUNTIME_REBUILD:-0}" != 1 ]] \
+     && [[ "${FORCE_NPM_CI:-0}" != 1 ]] \
+     && oc_hotcfg_has_reusable_runtime_candidate "$OC_HOTCFG_RELEASES_ROOT" "${prev:-}"; then
+    can_try_reuse=1
+  fi
+  if [[ "${PREWARM_RUNTIME_BUILD:-0}" != 1 && "$can_try_reuse" != 1 ]]; then
     warm="$(prewarm_runtime_donor "$sha" "$image_id" "$caps" 2>/dev/null || true)"
     if [[ -n "$warm" ]]; then
       BUILT_RUNTIME_RELEASE="$warm"
@@ -29,7 +40,6 @@ build_runtime_release() {
       return 0
     fi
   fi
-  prev="$(oc_hotcfg_env_get "$V5_ENV" OC_RUNTIME_RELEASE || true)"
   nonce="$(openssl rand -hex 8)"
   raw="$OC_HOTCFG_RELEASES_ROOT/.raw-$nonce"
   staging="$OC_HOTCFG_RELEASES_ROOT/.staging-$nonce"
@@ -43,6 +53,24 @@ build_runtime_release() {
   rm -rf "$raw"
   write_flavor_manifest "$staging" selfhost "$sha" \
     || { rm -rf "$staging"; die "写 runtime flavor.manifest.json 失败"; }
+  if [[ "$can_try_reuse" == 1 ]]; then
+    if reused="$(OC_HOTCFG_ONNXRUNTIME_INSTALL_CUDA=skip oc_hotcfg_try_reuse_runtime_release "$staging" "$image_id" "$sha" "${prev:-}" "$caps")"; then
+      reused="$(printf '%s' "$reused" | tr -d '[:space:]')"
+      if [[ "$reused" == "$OC_HOTCFG_RELEASES_ROOT"/rel-* ]]; then
+        rm -rf "$staging"
+        BUILT_RUNTIME_RELEASE="$reused"
+        log "  ✓ runtime release reused (runtimeInputDigest unchanged): $reused"
+        return 0
+      fi
+    fi
+    warm="$(prewarm_runtime_donor "$sha" "$image_id" "$caps" 2>/dev/null || true)"
+    if [[ -n "$warm" ]]; then
+      rm -rf "$staging"
+      BUILT_RUNTIME_RELEASE="$warm"
+      log "  ✓ runtime prewarm hit (full digest reverified): $warm"
+      return 0
+    fi
+  fi
   BUILT_RUNTIME_RELEASE="$(OC_HOTCFG_ONNXRUNTIME_INSTALL_CUDA=skip oc_hotcfg_finalize_release "$staging" "$image_id" "$sha" "${prev:-}" "$caps")" \
     || { rm -rf "$staging"; die "release finalize 失败(npm ci / ccb bun build / MANIFEST)"; }
   BUILT_RUNTIME_RELEASE="$(printf '%s' "$BUILT_RUNTIME_RELEASE" | tr -d '[:space:]')"

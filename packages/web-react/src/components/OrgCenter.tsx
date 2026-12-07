@@ -146,26 +146,28 @@ export function OrgCenter({
       }
       toolbar={
         !showWizard ? (
-          <div className="overflow-x-auto">
-            <Tabs
-              aria-label="组织分区"
-              idBase="org"
-              value={section}
-              onValueChange={(v) => setSection(v as OrgSection)}
-              items={SECTIONS.map((s) => ({
-                value: s.id,
-                label: s.label,
-                featureId: PRODUCT_CAPABILITIES.organization.id,
-              }))}
-              className="oc-surface-recessed"
-            />
-          </div>
+          <Tabs
+            aria-label="组织分区"
+            idBase="org"
+            variant="underline"
+            size="md"
+            layout="grid"
+            bordered={false}
+            value={section}
+            onValueChange={(v) => setSection(v as OrgSection)}
+            items={SECTIONS.map((s) => ({
+              value: s.id,
+              label: s.label,
+              featureId: PRODUCT_CAPABILITIES.organization.id,
+            }))}
+            className="-mb-3 px-1"
+          />
         ) : undefined
       }
       className={
         showWizard
-          ? "max-h-[min(85dvh,46rem)] rounded-2xl"
-          : "h-[min(85dvh,46rem)] rounded-2xl"
+          ? "max-h-[min(85dvh,46rem)] rounded-2xl bg-surface"
+          : "h-[min(85dvh,46rem)] rounded-2xl bg-surface"
       }
       bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
     >

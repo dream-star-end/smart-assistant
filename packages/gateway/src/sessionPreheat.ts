@@ -1,5 +1,6 @@
 import { isHiddenSystemAgentId, parseSessionWorkspaceMode, type SessionWorkspaceMode } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
+import { isRemoteChatModel } from './cc5SessionBackend.js'
 import { resolveLocalExecutionIfEnforced, localExecutionOverride } from './localExecution.js'
 import { resolveEngine } from './engine/registry.js'
 import { _buildSafeCodexRouteOverride } from './routeOverrides.js'
@@ -72,6 +73,7 @@ export type SessionPreheatHost = {
     getByKey: (key: string) => unknown
     getOrCreate: (opts: Record<string, unknown>) => Promise<unknown>
     preheatRunner: (session: unknown, preparation?: PreheatPreparation) => Promise<string>
+    hasRemoteBoundResume?: (key: string) => boolean
   }
   _getAgentsConfig: () => Promise<{ agents: AgentDef[] }>
   deps: { config: { defaults: { model: string }; gateway?: { port: number } } }
@@ -87,6 +89,13 @@ export async function runSessionPreheat(
   const aid = row.agentId || 'main'
   if (isHiddenSystemAgentId(aid)) return
   const sessionKey = `agent:${aid}:webchat:dm:${sessId}`
+  if (
+    (row.modelId && isRemoteChatModel(row.modelId)) ||
+    host.sessions.hasRemoteBoundResume?.(sessionKey)
+  ) {
+    host.log.info('engine_preheat_skipped', { sessionKey, outcome: 'skipped_remote_lane' })
+    return
+  }
   const cfg = await host._getAgentsConfig()
   const agent = cfg.agents.find((a) => a.id === aid) ?? ({ id: aid } as AgentDef)
   const preExec = await resolveLocalExecutionIfEnforced({

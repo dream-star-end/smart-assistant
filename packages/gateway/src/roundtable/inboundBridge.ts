@@ -1,0 +1,308 @@
+/**
+ * Gateway inbound dispatch bridge for Roundtable Phase 1.
+ * Intercepts eligible `team` / `expertTeam.executionMode === 'council'` turns
+ * after `resolveSwarmTurnContext` and before `this.sessions.submit`.
+ */
+import type { ChannelAdapter } from '@openclaude/plugin-sdk'
+import {
+  isHiddenSystemAgentId,
+  type ExpertTeamPayload,
+  type OutboundMessage,
+  type SwarmSnapshot,
+} from '@openclaude/protocol'
+import type { AgentDef } from '@openclaude/storage'
+import type { SwarmTurnContext } from '../inbound/turnPreamble.js'
+import type { ExtendedInboundMessage, ExtractedTurnOptions, InboundDispatchHost } from '../inbound/types.js'
+import { isEngineLocalTurnExempt } from '../modelAuthority.js'
+import type { PromptQueueTurnLifecycle } from '../promptQueueCoordinator.js'
+import type { PromptQueueExecutionFence } from '../session/types.js'
+import type { AgentSession } from '../sessionTypes.js'
+import { createGatewayRoundtableExecutors } from './gatewayExecutors.js'
+import { collectPlannerCandidates } from './planner.js'
+import { buildRoundtableRoster } from './rosterBuilder.js'
+import {
+  getOrCreateDefaultRoundtableManager,
+  RoundtableManager,
+} from './roundtableManager.js'
+import {
+  resolveRoundtableJudgeEffort,
+  resolveRoundtableMemberEffort,
+  RoundtableSession,
+} from './roundtableRuntime.js'
+import type { RoundtableCallbacks, RoundtableTurnOutcome } from './types.js'
+
+export function isRoundtableRuntimeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.OPENCLAUDE_ROUNDTABLE_RUNTIME !== '0'
+}
+
+export function shouldInterceptRoundtableTurn(opts: {
+  swarmCtx: SwarmTurnContext
+  safeExpertTeam?: ExpertTeamPayload
+  adapter?: ChannelAdapter
+  env?: NodeJS.ProcessEnv
+}): boolean {
+  if (!isRoundtableRuntimeEnabled(opts.env)) return false
+  if (opts.adapter) return false
+  if (!opts.swarmCtx.topLevelCollabEligible) return false
+  return (
+    opts.swarmCtx.effectiveCollabMode === 'team' ||
+    opts.safeExpertTeam?.executionMode === 'council'
+  )
+}
+
+export interface ExecuteRoundtableInboundTurnOpts {
+  host: InboundDispatchHost
+  frame: ExtendedInboundMessage
+  agent: AgentDef
+  session: AgentSession
+  sessionKey: string
+  finalText: string
+  turnOpts: ExtractedTurnOptions
+  turnExecutionModel?: string
+  chatProjectId?: string | null
+  out: OutboundMessage & { _userId?: string }
+  promptQueueLifecycle?: PromptQueueTurnLifecycle
+  promptQueueExecutionFence?: PromptQueueExecutionFence
+  manager?: RoundtableManager
+}
+
+export async function executeRoundtableInboundTurn(
+  opts: ExecuteRoundtableInboundTurnOpts,
+): Promise<RoundtableTurnOutcome> {
+  const {
+    host,
+    frame,
+    agent,
+    session,
+    sessionKey,
+    finalText,
+    turnOpts,
+    turnExecutionModel,
+    chatProjectId,
+    out,
+    promptQueueLifecycle,
+    promptQueueExecutionFence,
+  } = opts
+
+  if (promptQueueLifecycle) {
+    host._promptQueueLifecycleByFrame.delete(frame as object)
+    host._promptQueueExecutionFenceByFrame.delete(frame as object)
+  }
+
+  const manager = opts.manager ?? getOrCreateDefaultRoundtableManager()
+  const safeClientMessageId = turnOpts.safeClientMessageId
+  const currentRun = host._runLog.start({
+    agentId: session.agentId,
+    sessionKey,
+    taskType: 'chat',
+  })
+
+  host.sessions.beginClientTurn(session)
+  if (safeClientMessageId) {
+    host._outboundRing.beginActiveTurn(sessionKey, safeClientMessageId)
+  }
+
+  let activeTurnOut: (OutboundMessage & { _userId?: string }) | null = out
+  const baseSidebandOut: OutboundMessage & { _userId?: string } = {
+    type: 'outbound.message',
+    sessionKey,
+    channel: frame.channel,
+    peer: frame.peer,
+    blocks: [],
+    isFinal: false,
+    ...(out.traceId ? { traceId: out.traceId } : {}),
+    _userId: turnOpts.activeUserId,
+  }
+
+  let turnError: unknown
+  try {
+    if (typeof frame._onSyntheticQueued === 'function') {
+      try {
+        frame._onSyntheticQueued()
+      } catch {
+        // ignore synthetic queue callback errors
+      }
+    }
+
+    const callbacks: RoundtableCallbacks = {
+      onSnapshot(snapshot: SwarmSnapshot) {
+        const targetOut = activeTurnOut ?? baseSidebandOut
+        host.deliver(
+          {
+            ...targetOut,
+            blocks: [
+              {
+                kind: 'swarm_snapshot',
+                blockId: `rt-${snapshot.swarmId}`,
+                snapshot,
+              },
+            ],
+            isFinal: false,
+          },
+          undefined,
+        )
+      },
+      onControlConcluded(outcome: RoundtableTurnOutcome, snapshot: SwarmSnapshot) {
+        if (activeTurnOut) return
+        host.deliver(
+          {
+            ...baseSidebandOut,
+            blocks: [
+              {
+                kind: 'swarm_snapshot',
+                blockId: `rt-${snapshot.swarmId}`,
+                snapshot,
+              },
+              {
+                kind: 'text',
+                text: outcome.summaryText,
+              },
+            ],
+            isFinal: true,
+          },
+          undefined,
+        )
+      },
+    }
+
+    const paused = manager.getPausedBySessionKey(sessionKey)
+    let outcome: RoundtableTurnOutcome
+
+    if (paused) {
+      host.log.info('roundtable_resume_from_user_message', {
+        sessionKey,
+        roundtableId: paused.roundtableId,
+        round: paused.getRound(),
+        cycle: paused.getCycle(),
+      })
+      outcome = await paused.resumeFromUserMessage(finalText, callbacks)
+    } else {
+      const agentsConfig = await host._getAgentsConfig()
+      const workspaceDir = session.workspaceCwd || agent.cwd || process.cwd()
+      const leaderModel =
+        turnExecutionModel ?? turnOpts.safeModel ?? agent.model ?? host.deps.config.defaults.model
+      const requireLocalEngines = !isEngineLocalTurnExempt(process.env)
+      const fallbackMembers = await buildRoundtableRoster({
+        expertTeam: turnOpts.safeExpertTeam,
+        agentsConfig,
+        parentAgentId: agent.id,
+        leaderModel,
+        requireLocalEngines,
+      })
+      const requestedSlugs = new Set(
+        (turnOpts.safeExpertTeam?.memberSlugs ?? []).filter((slug) => !isHiddenSystemAgentId(slug)),
+      )
+      const hasLockedExpertTeam =
+        requestedSlugs.size > 0 &&
+        agentsConfig.agents.some((a) => requestedSlugs.has(a.id))
+      const lockedMembers = hasLockedExpertTeam ? fallbackMembers : undefined
+      const plannerContext = await collectPlannerCandidates({
+        agentsConfig,
+        requireLocalEngines,
+        lockedMembers,
+      })
+
+      const roundtableId = RoundtableManager.newRoundtableId()
+      const executors = createGatewayRoundtableExecutors({
+        host: {
+          _runDelegateTask: (input) => host._runDelegateTask(input),
+          sessions: host.sessions,
+        },
+        roundtableId,
+        parentAgentId: agent.id,
+        projectId: chatProjectId ?? undefined,
+      })
+
+      const rtSession = new RoundtableSession({
+        roundtableId,
+        sessionKey,
+        sessionId: frame.peer.id,
+        topic: finalText,
+        workspaceDir,
+        leaderModel,
+        parentAgentId: agent.id,
+        traceId: typeof out.traceId === 'string' ? out.traceId : undefined,
+        effort: turnOpts.safeEffortLevel ?? undefined,
+        expertTeam: turnOpts.safeExpertTeam,
+        members: lockedMembers ?? [],
+        fallbackMembers,
+        plannerContext,
+        callbacks,
+        runPlannerTurn: executors.runPlannerTurn,
+        runMemberTurn: executors.runMemberTurn,
+        runJudgeTurn: executors.runJudgeTurn,
+        resolveAgentDef: async (id) => {
+          const cfg = await host._getAgentsConfig()
+          return cfg.agents.find((a) => a.id === id)
+        },
+        log: host.log,
+      })
+      manager.register(rtSession)
+      host.log.info('roundtable_started', {
+        sessionKey,
+        roundtableId,
+        parentEffort: turnOpts.safeEffortLevel ?? undefined,
+        memberDefaultEffort: resolveRoundtableMemberEffort(turnOpts.safeEffortLevel ?? undefined),
+        judgeEffort: resolveRoundtableJudgeEffort(turnOpts.safeEffortLevel ?? undefined),
+        lockedExpertTeam: hasLockedExpertTeam,
+        members: (lockedMembers ?? fallbackMembers).map((m) => ({
+          name: m.name,
+          model: m.model,
+          family: m.family,
+        })),
+      })
+      outcome = await rtSession.runInitial()
+    }
+
+    host.deliver(
+      {
+        ...out,
+        blocks: [{ kind: 'text', text: outcome.summaryText }],
+        isFinal: false,
+      },
+      undefined,
+    )
+    host.deliver({ ...out, blocks: [], isFinal: true }, undefined)
+
+    host._runLog.complete(currentRun, {
+      status: 'completed',
+      cost: outcome.totalCostUsd,
+    })
+    if (frame.idempotencyKey && frame._idempotencyPreReserved === true) {
+      host._updateWechatIdempotency(frame.idempotencyKey, { completed: true })
+    }
+    return outcome
+  } catch (err) {
+    turnError = err
+    const msg = err instanceof Error ? err.message : String(err)
+    host._runLog.complete(currentRun, { status: 'failed', error: msg })
+    host.deliver(
+      {
+        ...out,
+        blocks: [{ kind: 'text', text: `[error] 圆桌运行异常：${msg}` }],
+        isFinal: true,
+      },
+      undefined,
+    )
+    throw err
+  } finally {
+    activeTurnOut = null
+    if (safeClientMessageId) {
+      host._recordRingEvictions(host._outboundRing.endActiveTurn(sessionKey, safeClientMessageId))
+    }
+    host.sessions.endClientTurn(
+      session,
+      turnError ? 'errored' : 'completed',
+      turnOpts.safeClientMessageId,
+    )
+    if (promptQueueLifecycle) {
+      try {
+        await promptQueueLifecycle.onSettled(turnError)
+      } catch (err) {
+        host.log.error('prompt queue settlement failed after roundtable turn', { sessionKey }, err as Error)
+      } finally {
+        promptQueueExecutionFence?.release()
+      }
+    }
+  }
+}

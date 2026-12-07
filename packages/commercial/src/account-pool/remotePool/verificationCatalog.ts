@@ -7,7 +7,7 @@
  * (`state = 'disabled' AND pool_auto_disabled = FALSE`).
  */
 import type { RemoteProbeSnapshot } from '@openclaude/protocol'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import type { UserModelAuthzLoader } from '../../auth/userModelAuthz.js'
 import {
   type ModelCapabilityProfile,
@@ -22,9 +22,11 @@ import type { CatalogSource } from '../../http/proxy/modelAuthorityGate.js'
 import {
   computeAggregatedRemoteCatalogState,
   countEligibleEnabledRemoteOffers,
+  isPureRemoteAutoRecoveryTransition,
 } from '../remoteBrainPool.js'
 import { resolveProbedUpstreamModel } from './modelResolution.js'
 import { loadRemoteDriverRegistry } from './registry.js'
+import { syncPoolBindingEnabledForCanonicalModel } from './logicalModelBindingsSync.js'
 
 function need(condition: unknown, code = 'REMOTE_VERIFICATION_CATALOG_INVALID'): asserts condition {
   if (!condition) throw new Error(code)
@@ -204,6 +206,14 @@ export function createDriverVerificationCatalog(
   }
 }
 
+interface PlannedCatalogOfferSync {
+  readonly canonicalModelId: string
+  readonly entryId: number
+  readonly prevState: 'staged' | 'active' | 'disabled'
+  readonly nextState: 'staged' | 'active' | 'disabled'
+  readonly isPureRemoteAutoRecovery: boolean
+}
+
 export async function syncProfileOffersCatalogState(
   pool: Pool,
   profileId: string,
@@ -212,61 +222,135 @@ export async function syncProfileOffersCatalogState(
     await pool.query<{ canonical_model_id: string }>(
       `SELECT DISTINCT canonical_model_id
          FROM remote_model_offers
-        WHERE profile_id = $1`,
+        WHERE profile_id = $1
+        ORDER BY canonical_model_id ASC`,
       [profileId],
     )
   ).rows
+  if (offers.length === 0) return []
 
   const results: Array<{ canonicalModelId: string; catalogState: string }> = []
-  for (const row of offers) {
-    const canonicalModelId = String(row.canonical_model_id)
-    const nextActive = await countEligibleEnabledRemoteOffers(canonicalModelId, pool)
-    const catRes = await pool.query<{
-      entry_id: string
-      state: 'staged' | 'active' | 'disabled'
-      pool_auto_disabled: boolean
-    }>(
-      `SELECT entry_id::text AS entry_id, state, pool_auto_disabled
-         FROM model_catalog
-        WHERE model_id = $1
-          AND placement = 'remote_pool'
-          AND state IN ('active', 'disabled', 'staged')
-        ORDER BY entry_id DESC
-        LIMIT 1`,
-      [canonicalModelId],
-    )
-    if (catRes.rows.length === 0) continue
-    const cat = catRes.rows[0]!
-    const agg = computeAggregatedRemoteCatalogState({
-      prevActiveOfferCount: cat.state === 'active' ? 1 : 0,
-      nextActiveOfferCount: nextActive,
-      existingCatalogState: cat.state,
-      executionEnabled: nextActive > 0,
-      poolAutoDisabled: Boolean(cat.pool_auto_disabled),
-    })
-    if (agg.globalAdminDisabled) {
-      results.push({ canonicalModelId, catalogState: 'disabled' })
-      continue
+  const runSync = async (runner: Pool | PoolClient, inTransaction: boolean): Promise<void> => {
+    const planned: PlannedCatalogOfferSync[] = []
+    for (const row of offers) {
+      const canonicalModelId = String(row.canonical_model_id)
+      const nextActive = await countEligibleEnabledRemoteOffers(canonicalModelId, runner)
+      const catRes = await runner.query<{
+        entry_id: string
+        state: 'staged' | 'active' | 'disabled'
+        pool_auto_disabled: boolean
+      }>(
+        `SELECT entry_id::text AS entry_id, state, pool_auto_disabled
+           FROM model_catalog
+          WHERE model_id = $1
+            AND placement = 'remote_pool'
+            AND state IN ('active', 'disabled', 'staged')
+          ORDER BY entry_id DESC
+          LIMIT 1
+          FOR UPDATE`,
+        [canonicalModelId],
+      )
+      if (catRes.rows.length === 0) continue
+      const cat = catRes.rows[0]!
+      const agg = computeAggregatedRemoteCatalogState({
+        prevActiveOfferCount: cat.state === 'active' ? 1 : 0,
+        nextActiveOfferCount: nextActive,
+        existingCatalogState: cat.state,
+        executionEnabled: nextActive > 0,
+        poolAutoDisabled: Boolean(cat.pool_auto_disabled),
+      })
+      if (agg.globalAdminDisabled) {
+        results.push({ canonicalModelId, catalogState: 'disabled' })
+        continue
+      }
+      if (cat.state !== agg.catalogState) {
+        planned.push({
+          canonicalModelId,
+          entryId: Number(cat.entry_id),
+          prevState: cat.state,
+          nextState: agg.catalogState,
+          isPureRemoteAutoRecovery: isPureRemoteAutoRecoveryTransition({
+            prevState: cat.state,
+            nextState: agg.catalogState,
+            poolAutoDisabled: Boolean(cat.pool_auto_disabled),
+          }),
+        })
+      }
+      results.push({ canonicalModelId, catalogState: agg.catalogState })
     }
-    const entryId = Number(cat.entry_id)
-    if (cat.state !== agg.catalogState) {
-      if (cat.state === 'staged' && agg.catalogState === 'disabled') {
-        await pool.query(`UPDATE model_catalog SET state = 'active' WHERE entry_id = $1`, [entryId])
-        await pool.query(
-          `UPDATE model_catalog SET state = 'disabled', pool_auto_disabled = TRUE WHERE entry_id = $1`,
-          [entryId],
+
+    if (planned.length === 0) return
+
+    // OCV5-961: Pure remote-pool auto-recovery (`disabled` with `pool_auto_disabled=TRUE` ->
+    // `active`) is an availability widening that must NOT bump global `model_security_epoch`
+    // and 409-evict unrelated in-flight turns (e.g. `deepseek-v4-flash`). Any tightening
+    // (`active -> disabled`, `staged -> disabled`) or first-time activation (`staged -> active`)
+    // still bumps `model_security_epoch` via `fn_model_catalog_after()`.
+    const suppressGlobalEpochBump =
+      inTransaction && planned.every((item) => item.isPureRemoteAutoRecovery)
+    if (suppressGlobalEpochBump) {
+      await runner.query("SELECT set_config('openclaude.epoch_bumped', '1', true)")
+    }
+
+    for (const item of planned) {
+      if (item.prevState === 'staged' && item.nextState === 'disabled') {
+        await runner.query(
+          `UPDATE model_catalog
+              SET state = 'active'
+            WHERE entry_id = $1
+              AND state = 'staged'`,
+          [item.entryId],
+        )
+        await runner.query(
+          `UPDATE model_catalog
+              SET state = 'disabled',
+                  pool_auto_disabled = TRUE
+            WHERE entry_id = $1
+              AND state = 'active'`,
+          [item.entryId],
         )
       } else {
-        await pool.query(
+        await runner.query(
           `UPDATE model_catalog
               SET state = $2,
                   pool_auto_disabled = CASE WHEN $2 = 'disabled' THEN TRUE ELSE FALSE END
-            WHERE entry_id = $1`,
-          [entryId, agg.catalogState],
+            WHERE entry_id = $1
+              AND state IS DISTINCT FROM $2`,
+          [item.entryId, item.nextState],
+        )
+      }
+      if (item.nextState === 'active' || item.nextState === 'disabled') {
+        await syncPoolBindingEnabledForCanonicalModel(
+          runner,
+          item.canonicalModelId,
+          item.nextState === 'active',
         )
       }
     }
-    results.push({ canonicalModelId, catalogState: agg.catalogState })
+
+    if (suppressGlobalEpochBump) {
+      await runner.query("SELECT pg_notify('model_catalog_changed', ''), pg_notify('pricing_changed', '')")
+    }
   }
+
+  // Run all offer updates in a single PG transaction so `fn_model_security_epoch_bump()`'s
+  // transaction-local `openclaude.epoch_bumped` guard collapses N tightening transitions into
+  // at most ONE `model_security_epoch` bump (and zero for pure remote auto-recovery).
+  if (typeof pool.connect === 'function') {
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      await runSync(client, true)
+      await client.query('COMMIT')
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {})
+      throw err
+    } finally {
+      client.release()
+    }
+  } else {
+    await runSync(pool, false)
+  }
+
   return results
 }

@@ -16,8 +16,8 @@ import { TaskboardCancelledError, taskboardRunControls } from './taskboard/runCo
 import { readTaskboardDelegateBody, TaskboardBodyTimeoutError } from './taskboard/delegateBody.js'
 import { DELEGATE_CONTEXT_HEADER, verifyDelegateContextToken } from './delegateContext.js'
 import { handoffDelegateWait } from './delegateWaitHandoff.js'
-import type { AgentSession } from './sessionManager.js'
-import { parseVerificationVerdict } from './sessionManager.js'
+import type { AgentSession } from './sessionTypes.js'
+import { parseVerificationVerdict } from './session/sessionUtils.js'
 import { backfillCronOccurrenceDelegateJobs } from './cron.js'
 import { isSendToAgentCallbackComplete } from './sendToAgentCallback.js'
 import {
@@ -54,7 +54,7 @@ import {
 } from './delegateEngineBilling.js'
 import { resolveDelegateToolsets } from './toolsetIntent.js'
 import { isEngineLocalTurnExempt } from './modelAuthority.js'
-import { resolveLocalExecutionIfEnforced, localExecutionOverride, _buildTurnStatusFrame } from './server.js'
+import { resolveLocalExecutionIfEnforced, localExecutionOverride } from './localExecution.js'
 import {
   DELEGATE_DEFAULT_PREFERRED_MODELS, DELEGATE_GROK_FALLBACK_MODEL, DELEGATE_QUEUE_MAX_WAITERS,
   MAX_HIDDEN_DELEGATIONS_PER_TURN, MEMBER_DELEGATIONS_PER_TURN_DEFAULT,
@@ -163,7 +163,6 @@ const DELEGATE_RUNTIME_DEPS: DelegateRuntimeDeps = {
   parseVerificationVerdict: (...args) => parseVerificationVerdict(...args),
   resolveLocalExecutionIfEnforced: (...args) => resolveLocalExecutionIfEnforced(...args),
   localExecutionOverride: (...args) => localExecutionOverride(...args),
-  _buildTurnStatusFrame: (...args) => _buildTurnStatusFrame(...args),
   toOutboundProgressBlock: (block: DelegateProgressBlock) => block as any as OutboundMessage['blocks'][number],
   resolveMemberDelegationsPerTurn, resolveHiddenDelegationsPerTurn, parseNonNegativeMs,
   isReviewRequireLocalEngines: () => !isEngineLocalTurnExempt(process.env),

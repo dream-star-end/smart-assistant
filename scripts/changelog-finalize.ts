@@ -31,7 +31,7 @@ function die(msg: string, code = 3): never {
   process.exit(code);
 }
 
-function load(): { currentVersion: unknown; releases: unknown[] } {
+function load(): { rawObj: Record<string, unknown>; currentVersion: unknown; releases: unknown[] } {
   let raw: string;
   try {
     raw = readFileSync(CHANGELOG, "utf-8");
@@ -44,10 +44,10 @@ function load(): { currentVersion: unknown; releases: unknown[] } {
   } catch (e) {
     die(`malformed JSON: ${(e as Error).message}`);
   }
-  if (!data || typeof data !== "object") die("top-level not an object");
+  if (!data || typeof data !== "object" || Array.isArray(data)) die("top-level not an object");
   const d = data as Record<string, unknown>;
   if (!Array.isArray(d.releases)) die("missing releases[]");
-  return { currentVersion: d.currentVersion, releases: d.releases };
+  return { rawObj: d, currentVersion: d.currentVersion, releases: d.releases };
 }
 
 const arg = process.argv[2];
@@ -56,7 +56,7 @@ if (!arg) {
   process.exit(2);
 }
 
-const { currentVersion, releases } = load();
+const { rawObj, currentVersion, releases } = load();
 
 if (arg === "--count") {
   const pending = releases.filter(
@@ -77,15 +77,18 @@ if (process.env.BOSS_APPROVED_CHANGELOG !== "1") {
 }
 
 // Replace mode — arg is the TAG.
-// Accepts both legacy `v3-YYYYMMDDTHHMMZ-<hash>` and new semver `vX.Y.Z`
-// (post-2026-04-26 semver workflow; old tag format kept for any in-flight
-// rollback scripts that still pass the legacy shape).
+// Accepts canonical 4-part `v?A.B.C.D`, legacy 3-part `vX.Y.Z`, and
+// legacy `v3-YYYYMMDDTHHMMZ-<hash>`.
 const TAG = arg;
 if (
-  !/^v3-\d{8}T\d{4}Z-[0-9a-f]+$/.test(TAG) &&
-  !/^v\d+\.\d+\.\d+$/.test(TAG)
+  !/^v?\d+\.\d+\.\d+\.\d+$/.test(TAG) &&
+  !/^v\d+\.\d+\.\d+$/.test(TAG) &&
+  !/^v3-\d{8}T\d{4}Z-[0-9a-f]+$/.test(TAG)
 ) {
-  die(`tag does not match expected format vX.Y.Z or v3-YYYYMMDDTHHMMZ-<hash>: ${TAG}`, 2);
+  die(
+    `tag does not match expected format vA.B.C.D, vX.Y.Z, or v3-YYYYMMDDTHHMMZ-<hash>: ${TAG}`,
+    2,
+  );
 }
 
 const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD (UTC)
@@ -105,7 +108,7 @@ const out = releases.map((r) => {
 const finalCurrent = currentVersion === "PENDING" || replaced > 0 ? TAG : currentVersion;
 
 const next = JSON.stringify(
-  { currentVersion: finalCurrent, releases: out },
+  { ...rawObj, currentVersion: finalCurrent, releases: out },
   null,
   2,
 );

@@ -2,14 +2,21 @@ import type { SwarmSnapshot } from "@openclaude/protocol/browser";
 import { ChevronDown, Pencil } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { type ChatMessage, isRetryingTurnStatus } from "../../lib/chat/model";
+import {
+  TRAILING_PATH_JUNK,
+  artifactEvidenceKeys,
+  assistantCarriesDeliverable,
+  generatedFileKey,
+  isFoldableWorkRole,
+} from "../../lib/chat/deliverableEvidence";
 import { isErrorCardHeldWithAnswer } from "../../lib/chat/render";
 import { isSyntheticEmptyTurnNotice } from "../../lib/chat/sanitizeChatMessages";
 import { agentDisplayName } from "./agentNames";
 import { STATUS } from "../../lib/ui/statusTone";
-import { StatusPill } from "../ui";
 import { ProgressiveMarkdown, RecoveredStepContext, type CardCallbacks } from "./cards";
 import { detectShellFileWrites, normalizeToolForDisplay, parseCodexTypeName, stripShellWrapperForDisplay, type ToolInput } from "../tool/format";
 import { detectOcCli, humanStepTitle, resolveToolMeta } from "../tool/meta";
+import { extractShellStepIntent, looksLikeRawShellNoise } from "../tool/shellSummary";
 import { resolveToolStatus } from "../tool/status";
 import { FirstTextPaintCommitProbe } from "./FirstTextPaintCommitProbe";
 import { timelineMessageKey } from "./findInSession";
@@ -25,6 +32,7 @@ import { toolChangedFileCount } from "./workPane";
 import { ProcessStages } from "./lazyProcessStages";
 import { QUIET_TAIL_MS, RUNNING_META_MS, formatElapsed, swarmGapStatus, isSwarmWaitTool, type ProcessLiveStatus } from "./processWaitStatus";
 import type { PhaseKind } from "./phaseTimeline";
+import { ProcessShellSolarIcon } from "./ProcessShellSolarIcon";
 
 // 展开时间轴与阶段时间线懒块只从外壳拿这些符号。懒块若直接 import cards / meta / status,
 // rolldown 会把它们和 api+protocol 重新并进首屏 styles 块。
@@ -38,8 +46,10 @@ export {
   combineStepTimings,
   detectOcCli,
   detectShellFileWrites,
+  extractShellStepIntent,
   formatStepDuration,
   humanStepTitle,
+  looksLikeRawShellNoise,
   normalizeToolForDisplay,
   parseCodexTypeName,
   resolveToolMeta,
@@ -52,53 +62,9 @@ export {
   type ToolInput,
 };
 
-type PhaseSummaryModule = typeof import("./PhaseTimelineSummary");
-let loadedPhaseSummary: PhaseSummaryModule | null = null;
-let pendingPhaseSummary: Promise<PhaseSummaryModule> | null = null;
-
-/** 按需预取阶段时间线懒块（不进首屏 modulepreload 闭包，测试可用 loadBeforeAll 同步就绪）。 */
-export function preloadPhaseTimelineSummary(): Promise<PhaseSummaryModule> {
-  if (loadedPhaseSummary) return Promise.resolve(loadedPhaseSummary);
-  if (!pendingPhaseSummary) {
-    pendingPhaseSummary = import("./PhaseTimelineSummary").then(
-      (module) => {
-        loadedPhaseSummary = module;
-        return module;
-      },
-      (error: unknown) => {
-        pendingPhaseSummary = null;
-        throw error;
-      },
-    );
-  }
-  return pendingPhaseSummary;
-}
-
-function LazyPhaseTimelineStrip(props: {
-  messages: readonly ChatMessage[];
-  stepTimings: ReadonlyMap<string, StepTiming>;
-  active: boolean;
-  selectedPhase: PhaseKind | null;
-  hideFileMetric?: boolean;
-  onSelectPhase: (kind: PhaseKind) => void;
-}) {
-  const [Comp, setComp] = useState<PhaseSummaryModule["PhaseTimelineStripFromMessages"] | null>(
-    () => loadedPhaseSummary?.PhaseTimelineStripFromMessages ?? null,
-  );
-  useEffect(() => {
-    if (Comp) return;
-    let alive = true;
-    preloadPhaseTimelineSummary()
-      .then((module) => {
-        if (alive) setComp(() => module.PhaseTimelineStripFromMessages);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [Comp]);
-  if (!Comp) return null;
-  return <Comp {...props} />;
+/** 兼容历史测试预加载入口（OCV5-1076 移除展开态阶段筛选条与收起态阶段胶囊后为空操作）。 */
+export function preloadPhaseTimelineSummary(): Promise<void> {
+  return Promise.resolve();
 }
 /**
  * View-only fold for the main chat. Message ids, tape bytes, and scroll
@@ -109,14 +75,10 @@ function LazyPhaseTimelineStrip(props: {
  * has no trustworthy elapsed time.
  */
 
-const WORK_ROLES = new Set<ChatMessage["role"]>(["tool", "thinking", "plan", "agent-group", "delegate-progress"]);
-
 const INTERACTIVE_TOOL_RE =
   /ask_user|request_user_input|present_options|present_task_approval|exit_plan_mode|exitplanmode|^swarmboard$/i;
 
-export function isFoldableWorkRole(message: ChatMessage): boolean {
-  return WORK_ROLES.has(message.role);
-}
+export { artifactEvidenceKeys, assistantCarriesDeliverable, isFoldableWorkRole };
 
 function goalStatusValue(message: ChatMessage): string {
   return (message.goalStatus ?? "").trim().toLowerCase();
@@ -165,147 +127,10 @@ const SHELL_TOOLS = new Set(["bash", "shell", "run_terminal_command", "run_termi
 /** `cat > f <<'EOF'`、`cat a >> b`:首词是 cat,其实是写文件(`2>`、`>&2` 不算)。 */
 const CAT_WRITE_RE = /(?:^|[^0-9&<>])>>?\s*[^\s&|>]/;
 
-const MD_IMAGE_RE = /!\[[^\]]*\]\(([^)\s]+)\)/g;
-const GENERATED_PREFIX = "/home/agent/.openclaude/generated/";
-const GENERATED_PREFIX_RE = /^\/(?:home\/agent|root)\/\.openclaude\/generated\//;
-const GENERATED_PATH_RE = /\/(?:home\/agent|root)\/\.openclaude\/generated\/\S+/g;
-const FENCED_CODE_BLOCK_RE = /(^|\r?\n)[ \t]*(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:\r?\n[ \t]*\2[ \t]*(?=\r?\n|$)|$)/g;
-const INLINE_CODE_SPAN_RE = /`([^`\r\n]+)`/g;
-/** Prose/markdown closers only. `+`, `=`, `@`, and interior dots stay — they occur in real names. */
-const TRAILING_PATH_JUNK = /[),.;:，。；"'`\]}>]+$/u;
-const VALID_ARTIFACT_EXT_RE = /^.+?\.[A-Za-z][A-Za-z0-9]{0,9}$/;
-const ARTIFACT_SHELL_RE = /[\r\n;&|<>`$]|\s--?[A-Za-z]/;
 const ARTIFACT_CLIS = new Set(["oc-report", "oc-slides", "oc-poster"]);
 
 function dedupe(keys: string[]): string[] {
   return [...new Set(keys)];
-}
-
-function stableTextId(value: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < value.length; i++) {
-    hash ^= value.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(16);
-}
-
-/** Query/hash and trailing punctuation come off generated paths; directories & commands are rejected. */
-function normalizeGeneratedPath(raw: string): string {
-  const match = GENERATED_PREFIX_RE.exec(raw.trim().replace(/^file:\/\//i, ""));
-  let value: string;
-  if (match) {
-    value = raw.trim().replace(/^file:\/\//i, "");
-  } else {
-    const start = raw.indexOf(GENERATED_PREFIX);
-    if (start < 0) return "";
-    value = raw.slice(start);
-  }
-  value = value.replace(TRAILING_PATH_JUNK, "");
-  const cut = value.search(/[?#]/);
-  if (cut >= 0) value = value.slice(0, cut);
-  value = value.replace(TRAILING_PATH_JUNK, "").trim();
-  if (!GENERATED_PREFIX_RE.test(value)) return "";
-  if (value.endsWith("/") || ARTIFACT_SHELL_RE.test(value)) return "";
-  const parts = value.split("/");
-  if (parts.some((seg) => seg === "." || seg === "..")) return "";
-  const basename = parts[parts.length - 1] ?? "";
-  if (!VALID_ARTIFACT_EXT_RE.test(basename)) return "";
-  return value;
-}
-
-function generatedFileKey(raw: string): string | null {
-  const normalized = normalizeGeneratedPath(raw);
-  return normalized ? `file:${normalized}` : null;
-}
-
-function htmlStableId(info: string, code: string): string | null {
-  const idMatch = /(?:^|[\s,])id=(?:"([^"]+)"|'([^']+)'|([^\s]+))/i.exec(info);
-  const explicit = (idMatch?.[1] ?? idMatch?.[2] ?? idMatch?.[3] ?? "").trim();
-  if (explicit) return `id:${explicit}`;
-  const body = code.trim();
-  if (!body) return null;
-  return `b:${stableTextId(body)}`;
-}
-
-/** One key per real preview. Same body or same explicit id collapses; different previews do not. */
-function htmlEvidenceKeys(text: string): string[] {
-  const keys: string[] = [];
-  const openRe = /```(?:htmlpreview|html)\b([^\n]*)/gi;
-  let match: RegExpExecArray | null;
-  while ((match = openRe.exec(text))) {
-    const info = match[1] ?? "";
-    let codeStart = match.index + match[0].length;
-    if (text[codeStart] === "\r") codeStart += 1;
-    if (text[codeStart] === "\n") codeStart += 1;
-    const rest = text.slice(codeStart);
-    const close = /\r?\n```[ \t]*(?:\r?\n|$)/.exec(rest);
-    const code = close ? rest.slice(0, close.index) : rest;
-    const id = htmlStableId(info, code);
-    if (id) keys.push(`html:${id}`);
-    if (!close) break;
-    openRe.lastIndex = codeStart + close.index + close[0].length;
-  }
-  return keys;
-}
-
-function evidenceKeyForLocator(raw: string): string | null {
-  const generated = generatedFileKey(raw);
-  if (generated) return generated;
-  const cleaned = raw.trim().replace(TRAILING_PATH_JUNK, "");
-  return cleaned ? `img:${cleaned}` : null;
-}
-
-/**
- * OCV5-422: the timeline asks for every assistant row's keys on each streamed notify (fold decisions,
- * deliverable rows). The result only depends on the text, so it is cached by text; finished rows hit.
- * A streaming row's text is new on every delta, so the cache is simply dropped when it grows past the cap.
- */
-const ARTIFACT_KEYS_CACHE_MAX = 2000;
-const artifactKeysCache = new Map<string, readonly string[]>();
-
-/** Stable keys for a real preview, image, or generated file. Tool names are not keys. */
-export function artifactEvidenceKeys(text: string): readonly string[] {
-  const cached = artifactKeysCache.get(text);
-  if (cached) return cached;
-  const keys = computeArtifactEvidenceKeys(text);
-  if (artifactKeysCache.size >= ARTIFACT_KEYS_CACHE_MAX) artifactKeysCache.clear();
-  artifactKeysCache.set(text, keys);
-  return keys;
-}
-
-function computeArtifactEvidenceKeys(text: string): readonly string[] {
-  MD_IMAGE_RE.lastIndex = 0;
-  GENERATED_PATH_RE.lastIndex = 0;
-  const keys = htmlEvidenceKeys(text);
-  // Strip fenced code blocks so shell commands or example paths inside ```...``` do not false-trigger.
-  const withoutFences = text.replace(FENCED_CODE_BLOCK_RE, "\n");
-  for (const match of withoutFences.matchAll(MD_IMAGE_RE)) {
-    const key = evidenceKeyForLocator(match[1] ?? "");
-    if (key) keys.push(key);
-  }
-  // Extract inline backtick-wrapped generated file paths (supporting spaces & CJK filenames).
-  const withoutInlineCode = withoutFences.replace(INLINE_CODE_SPAN_RE, (_full, inner: string) => {
-    const trimmed = inner.trim();
-    if (GENERATED_PREFIX_RE.test(trimmed.replace(/^file:\/\//i, ""))) {
-      const key = generatedFileKey(trimmed);
-      if (key) keys.push(key);
-    }
-    return " ";
-  });
-  for (const match of withoutInlineCode.matchAll(GENERATED_PATH_RE)) {
-    const key = generatedFileKey(match[0]);
-    if (key) keys.push(key);
-  }
-  return Object.freeze(dedupe(keys));
-}
-
-/** Preview, image, or generated-file assistant rows stay beside the answer. */
-export function assistantCarriesDeliverable(message: ChatMessage): boolean {
-  if (message.role !== "assistant" || message._hideUnpublishedFallback === true) return false;
-  const text = message.text ?? "";
-  if (!text.trim()) return false;
-  return artifactEvidenceKeys(text).length > 0;
 }
 
 function toolSucceeded(message: ChatMessage): boolean {
@@ -346,41 +171,6 @@ function isInspectionTool(name: string): boolean {
   return head === "read" || head === "view" || head.endsWith(":read") || head.endsWith(":view");
 }
 
-function imageGenerationKeys(name: string, input: ToolInput, output: string): string[] {
-  const type = typeof input?.type === "string" ? input.type : "";
-  if (parseCodexTypeName(name) !== "imageGeneration" && type !== "imageGeneration") return [];
-  const keys: string[] = [];
-  const arrow = /imageGeneration\s*→\s*(\S+)/.exec(output);
-  if (arrow?.[1]) {
-    const key = renderedLocatorKey(arrow[1]);
-    if (key) keys.push(key);
-  }
-  const imagePath = /((?:\/[\w. -]+)+\.(?:png|jpe?g|webp|gif))/i.exec(output);
-  if (imagePath?.[1]) {
-    const key = renderedLocatorKey(imagePath[1]);
-    if (key) keys.push(key);
-  }
-  return keys;
-}
-
-function minimaxOutputKeys(command: string, output: string): string[] {
-  const cli = detectOcCli(command);
-  if (cli !== "oc-minimax" && cli !== "mmx") return [];
-  const subMatch = /(?:oc-minimax|mmx)\s+([a-z]+)/i.exec(command);
-  const sub = (subMatch?.[1] ?? "").toLowerCase();
-  const kind = sub === "lyric" ? "lyrics" : sub;
-  if (kind !== "image" && kind !== "speech" && kind !== "music" && kind !== "video") return [];
-  const keys: string[] = [];
-  for (const line of output.split(/\r?\n/)) {
-    const token = line.trim();
-    if (!token || /^(?:billing|status):/i.test(token) || /^task_id:/i.test(token)) continue;
-    if (!/\.(?:png|jpe?g|webp|gif|mp3|wav|m4a|flac|mp4|mov|webm)$/i.test(token)) continue;
-    const key = renderedLocatorKey(token);
-    if (key) keys.push(key);
-  }
-  return keys;
-}
-
 function artifactRecord(output: string, outputJson: unknown): Record<string, unknown> | null {
   const fromJson = asRecord(outputJson);
   if (typeof fromJson?.output === "string" || typeof fromJson?.qmd === "string") return fromJson;
@@ -402,30 +192,16 @@ function artifactOutputKeys(command: string, output: string, outputJson: unknown
   return keys;
 }
 
-function outputEvidence(message: ChatMessage, displayOutput: string, outputJson: unknown): string {
-  const parts = [displayOutput];
-  const tail = message.bashTail?.tail;
-  if (typeof tail === "string" && tail.trim() && !displayOutput.includes(tail)) parts.push(tail);
-  if (typeof outputJson === "string") parts.push(outputJson);
-  else if (outputJson !== undefined && outputJson !== null) {
-    try {
-      parts.push(JSON.stringify(outputJson));
-    } catch {
-      /* non-json output is not media evidence */
-    }
-  }
-  return parts.join("\n");
-}
-
 /**
  * Media the existing tool card renders from a successful output/outputJson.
  * Request paths are ignored. Office CLI cards guess a download from the
  * command, and Read/imageView only inspect a file — neither is a deliverable.
- * Image generation, minimax/mmx, and oc-report/slides/poster stay up only
- * when that card has a returned file it can actually show. Browser steps
- * (oc-browser / MCP browser_*) never do (OCV5-374): a screenshot is the agent
- * checking its own work even when it lands in generated/ — the step folds, the
- * shot shows on its card inside 处理过程 and in the detail pane (产出 / 浏览器).
+ * Only oc-report/slides/poster stay up when that card has a returned file it
+ * can actually show. Browser steps (oc-browser / MCP browser_*, OCV5-374) and
+ * media generation steps (codex:imageGeneration / oc-minimax / mmx, OCV5-1081)
+ * never stay outside 处理过程: intermediate or multi-draft media belong in the
+ * process disclosure (and remain viewable in the expanded step and detail pane)
+ * instead of piling up blank collapsed cards mid-turn.
  * An html/htmlpreview fence in tool output is not media: no tool body mounts
  * HtmlPreview. Bash shows that fence as terminal text. Assistant fences still
  * use artifactEvidenceKeys.
@@ -447,12 +223,7 @@ function renderedToolMediaKeys(message: ChatMessage): string[] {
   }
   if (isInspectionTool(name)) return [];
   const command = commandOf(input);
-  const evidence = outputEvidence(message, output, outputJson);
-  return dedupe([
-    ...imageGenerationKeys(name, input, evidence),
-    ...minimaxOutputKeys(command, evidence),
-    ...artifactOutputKeys(command, output, outputJson),
-  ]);
+  return dedupe(artifactOutputKeys(command, output, outputJson));
 }
 
 /**
@@ -631,6 +402,7 @@ export function isProcessMessage(
   if (toolShowsUniqueArtifact(message, assistantArtifactKeys)) return false;
   if (isHistoricalGoalRecord(message)) return true;
   if (message.role === "assistant") {
+    if (message.cronPush) return false;
     if (assistantCarriesDeliverable(message)) return false;
     return !final;
   }
@@ -766,14 +538,37 @@ export function keepDistinctActivity(info: TurnActivityInfo | null | undefined):
   return !!info.leaderStep;
 }
 
+function messageTurnId(message: ChatMessage): string | undefined {
+  if (typeof message._turnOwnerId === "string" && message._turnOwnerId) return message._turnOwnerId;
+  if (typeof message._clientMessageId === "string" && message._clientMessageId) return message._clientMessageId;
+  return undefined;
+}
+
 /**
- * 本轮怎么收的尾。过程外壳之后、下一条用户消息之前,以最后一条助手消息为终态行:
- * 它是停止 / 错误时外壳不能写「完成」。只看外壳正后方第一行会让普通回答盖住同轮稍后的终态错误。
+ * 本轮怎么收的尾。过程外壳之后、下一条用户消息或独立后台回调回合之前,以最后一条同轮助手消息为终态行:
+ * 它是停止 / 错误时外壳不能写「完成」。只看外壳正后方第一行会让普通回答盖住同轮稍后的终态错误;
+ * 但连续的 `ccb-tn-*` 后台回调中间没有 `user` 行,不能让后一轮报错连坐把前轮已完成的折叠头标成「没完成」。
  */
-export function turnOutcome(following: readonly ChatMessage[] | undefined): "done" | "stopped" | "failed" {
+export function turnOutcome(
+  following: readonly ChatMessage[] | undefined,
+  ownerId?: string,
+): "done" | "stopped" | "failed" {
   let terminal: ChatMessage | undefined;
+  let trackedTurnId = ownerId;
   for (const message of following ?? []) {
     if (message.role === "user") break;
+    const msgTurnId = messageTurnId(message);
+    if (ownerId && msgTurnId && msgTurnId !== ownerId) break;
+    if (
+      !ownerId &&
+      trackedTurnId &&
+      msgTurnId &&
+      msgTurnId !== trackedTurnId &&
+      (msgTurnId.startsWith("ccb-tn-") || trackedTurnId.startsWith("ccb-tn-"))
+    ) {
+      break;
+    }
+    if (!trackedTurnId && msgTurnId) trackedTurnId = msgTurnId;
     if (message.role === "assistant") terminal = message;
   }
   if (!terminal || !hasErrorMark(terminal) || isErrorCardHeldWithAnswer(terminal)) return "done";
@@ -932,6 +727,14 @@ function runningToolPhrase(message: ChatMessage): string {
     if (head.op === "core-search" || head.op === "session-search" || head.op === "archival-search") return "正在搜索资料";
   }
   if (head?.bin === "oc-browser" && head.op === "screenshot") return "工具执行中";
+  if (head?.bin === "oc-minimax" || head?.bin === "mmx") {
+    if (head.op === "image") return "正在生成图片";
+    if (head.op === "video") return "正在生成视频";
+    if (head.op === "music") return "正在生成音乐";
+    if (head.op === "speech") return "正在语音合成";
+    if (head.op === "lyrics" || head.op === "lyric") return "正在生成歌词";
+    return "正在生成媒体";
+  }
   if (/browser_take_screenshot/i.test(name)) return "工具执行中";
 
   const codex = parseCodexTypeName(name);
@@ -1031,24 +834,23 @@ function stepLiveStatus(messages: readonly ChatMessage[]): ProcessLiveStatus {
 // 点开才看输出。「正在做什么」由外壳标题(动作 + 计时)和当前段节点的运行光晕表达。
 // 状态色只给运行中 / 未成功 / 受阻。
 
-/** 运行中的外壳标志:一圈慢转的弧光 + 呼吸的中心点;结束后是状态表里这一结局的安静图标(勾 / 停止块 / 叹号)。 */
+/** 运行中的外壳标志:Solar 柔彩双色运行态图标(带柔和呼吸动效);结束后是对应结局的 Solar 柔彩双色状态图标(完成 / 已停止 / 失败)。 */
 function ShellGlyph({ active, outcome }: { active: boolean; outcome: "done" | "stopped" | "failed" }) {
   if (active) {
     return (
-      <span aria-hidden data-testid="process-glyph-live" className="oc-orbit relative flex size-5 shrink-0 items-center justify-center">
-        <StatusPill status="running" variant="dot" size="sm" decorative className="oc-orbit-core" />
+      <span aria-hidden data-testid="process-glyph-live" className="flex size-5 shrink-0 items-center justify-center">
+        <ProcessShellSolarIcon name="running" size={18} />
       </span>
     );
   }
-  const { icon: Icon, filled } = STATUS[outcome];
   return (
     <span
       aria-hidden
       data-testid="process-glyph-done"
       data-outcome={outcome}
-      className="flex size-5 shrink-0 items-center justify-center text-faint"
+      className="flex size-5 shrink-0 items-center justify-center"
     >
-      {Icon ? <Icon size={13.5} strokeWidth={2} fill={filled ? "currentColor" : "none"} /> : null}
+      <ProcessShellSolarIcon name={outcome} size={16} />
     </span>
   );
 }
@@ -1115,7 +917,7 @@ function shellLivePhrase<T>(
 
 
 const shellToggleClass =
-  "group/shell -mx-1.5 flex min-h-8 w-[calc(100%+0.75rem)] items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors duration-150 hover:bg-hover/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [@media(hover:none)]:min-h-11";
+  "group/shell inline-flex min-h-7 max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-left transition-colors duration-150 hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [@media(hover:none)]:min-h-11";
 
 
 /** Sum of assistant cost labels. Zero and non-digits are skipped. */
@@ -1271,8 +1073,6 @@ export function ProcessDisclosure<T>({
   const lastSection = sections.at(-1);
   const lastItem = lastSection?.items.at(-1);
   const lastItemKey = lastItem === undefined ? "" : keyOf(lastItem);
-  const [phaseFilter, setPhaseFilter] = useState<PhaseKind | null>(null);
-  const maybeMultiStep = messages.length >= 2;
 
   return (
     <StepTimingContext.Provider value={stepTimings}>
@@ -1281,43 +1081,66 @@ export function ProcessDisclosure<T>({
       data-process-active={active ? "true" : "false"}
       className="min-w-0"
     >
-      <div className="group/shellrow -mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center gap-1">
+      <div
+        data-testid="process-summary-row"
+        className="group/shellrow -ml-2 flex min-w-0 flex-nowrap items-center gap-2"
+      >
       <button
         type="button"
-        className={cn(shellToggleClass, "mx-0 w-auto min-w-0 flex-1")}
+        className={shellToggleClass}
         aria-expanded={open}
         data-testid="process-toggle"
-        onClick={() => {
-          if (open) setPhaseFilter(null);
-          setOpen(!open);
-        }}
+        onClick={() => setOpen(!open)}
       >
         <ShellGlyph active={active} outcome={outcome} />
-        <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+        <span className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden">
           <span className="sr-only">{title}</span>
           {live && !liveInRail ? (
-            <span
-              key={live.text}
-              data-testid="process-step-live"
-              data-live-pending={live.pending ? "true" : "false"}
-              className={`oc-swap-in min-w-0 truncate text-body font-medium ${!open ? `text-muted ${live.pending ? "oc-live-status-shine" : ""}` : "text-faint"}`}
-            >
-              {live.text}
-            </span>
-          ) : (
-            // UI-3 TurnSummary:「完成 · 读了 6 个文件、派出 1 个子任务、写了 1 个文件」+ 用时;进行中只写「处理中」。
-            <span className="min-w-0 truncate text-body font-medium text-faint" data-testid="process-title">
-              {active ? "处理中" : said ? `${STATUS[outcome].label} · ${said}` : STATUS[outcome].label}
-            </span>
-          )}
-          {meta ? (
             <>
+              <span
+                key={live.text}
+                data-testid="process-step-live"
+                data-live-pending={live.pending ? "true" : "false"}
+                className={`oc-swap-in min-w-0 truncate text-meta font-medium ${!open ? `text-muted ${live.pending ? "oc-live-status-shine" : ""}` : "text-faint"}`}
+              >
+                {live.text}
+              </span>
+              {meta ? (
+                <>
+                  <span aria-hidden className="shrink-0 text-meta text-faint/55">·</span>
+                  <span className="shrink-0 whitespace-nowrap text-meta tabular-nums text-faint" data-testid="process-meta">
+                    {meta}
+                  </span>
+                </>
+              ) : null}
+            </>
+          ) : !active && meta ? (
+            <>
+              {/* Manus 2.0 极简完成态摘要：优先清晰呈现「已工作 X 分 Y 秒」，次要人话明细优雅截断不打架。 */}
+              <span className="shrink-0 whitespace-nowrap text-meta font-medium tabular-nums text-muted" data-testid="process-meta">
+                已工作 {meta}
+              </span>
               <span aria-hidden className="shrink-0 text-meta text-faint/55">·</span>
-              <span className="shrink-0 whitespace-nowrap text-meta tabular-nums text-faint" data-testid="process-meta">
-                {meta}
+              <span className="min-w-0 truncate text-meta font-medium text-faint" data-testid="process-title">
+                {said ? `${STATUS[outcome].label} · ${said}` : STATUS[outcome].label}
               </span>
             </>
-          ) : null}
+          ) : (
+            <>
+              {/* UI-3 TurnSummary:「完成 · 读了 6 个文件、派出 1 个子任务、写了 1 个文件」+ 用时;进行中只写「处理中」。 */}
+              <span className="min-w-0 truncate text-meta font-medium text-faint" data-testid="process-title">
+                {active ? "处理中" : said ? `${STATUS[outcome].label} · ${said}` : STATUS[outcome].label}
+              </span>
+              {meta ? (
+                <>
+                  <span aria-hidden className="shrink-0 text-meta text-faint/55">·</span>
+                  <span className="shrink-0 whitespace-nowrap text-meta tabular-nums text-faint" data-testid="process-meta">
+                    {meta}
+                  </span>
+                </>
+              ) : null}
+            </>
+          )}
           {roundCredits ? (
             <span className="shrink-0 whitespace-nowrap text-meta tabular-nums text-faint" data-testid="process-round-credits">
               <span className="hidden sm:inline">本轮 </span>
@@ -1326,21 +1149,22 @@ export function ProcessDisclosure<T>({
           ) : null}
         </span>
         <ChevronDown
-          size={14}
+          size={13.5}
+          strokeWidth={1.65}
           aria-hidden
-          className={`shrink-0 text-faint/75 transition-transform duration-200 group-hover/shell:text-muted ${open ? "rotate-180" : ""}`}
+          className={`shrink-0 text-faint/70 transition-transform duration-200 group-hover/shell:text-muted ${open ? "rotate-180" : ""}`}
         />
       </button>
       {openPane && changedFiles > 0 ? (
         <button
           type="button"
           data-testid="process-pane-changes"
-          className="group/changes oc-btn-tactile inline-flex shrink-0 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+          className="group/changes oc-btn-tactile ml-auto inline-flex shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
           title="在工作台查看这一轮的产出"
           onClick={() => openPane("outputs", processRows[0])}
         >
-          <span className="inline-flex h-6 items-center gap-1 rounded-md border border-border/65 px-2 text-caption font-medium text-muted transition-colors group-hover/changes:border-border-strong group-hover/changes:bg-hover/65 group-hover/changes:text-fg">
-            <Pencil size={11} strokeWidth={1.75} aria-hidden className="text-accent" />
+          <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-border/80 bg-surface/90 px-2.5 text-caption font-medium text-muted transition-colors group-hover/changes:border-border-strong group-hover/changes:bg-hover group-hover/changes:text-fg">
+            <Pencil size={11} strokeWidth={1.65} aria-hidden className="text-accent" />
             {/* 手机上省掉「改动」二字,给左边的步骤统计留位置;读屏仍念全句。 */}
             <span className="sr-only sm:not-sr-only">改动 </span>
             {changedFiles} 个文件
@@ -1348,25 +1172,12 @@ export function ProcessDisclosure<T>({
         </button>
       ) : null}
       </div>
-      {active && !open && maybeMultiStep ? (
-        <LazyPhaseTimelineStrip
-          messages={messages}
-          stepTimings={stepTimings}
-          active={active}
-          selectedPhase={phaseFilter}
-          hideFileMetric={Boolean(openPane && changedFiles > 0)}
-          onSelectPhase={(kind) => {
-            setPhaseFilter(kind);
-            setOpen(true);
-          }}
-        />
-      ) : null}
       {/* 收起时不挂任何隐藏水合节点:>1 MiB 定位桩的正文只在展开(本层或阶段详情)后按原规则
           取——尾部直接取,其余进视口 600px 再取。此前收起态也会把首屏尾部的定位桩塞进 1px
           隐藏容器立即下载并整段渲染,看不见却付全部流量与解析成本。 */}
       {(olderSteps || open) ? (
           <div
-            className={open ? "oc-codex-rail oc-reveal relative ml-2.5 mt-1 pb-1 pl-3.5" : "oc-rail relative mt-1 space-y-0.5 pb-1"}
+            className={open ? "oc-codex-rail oc-reveal relative mt-1.5 pb-1" : "oc-rail relative mt-1 space-y-0.5 pb-1"}
             data-testid={open ? "process-stages" : "process-older-steps"}
           >
             {olderSteps ? <div className={open ? "pb-1" : "pb-1 pl-9"}>{olderSteps}</div> : null}
@@ -1389,8 +1200,6 @@ export function ProcessDisclosure<T>({
                 messagesOf={messagesOf}
                 onFirstTextPaint={onFirstTextPaint}
                 tokenUsageOf={tokenUsageOf}
-                phaseFilter={phaseFilter}
-                onPhaseFilterChange={setPhaseFilter}
               />
             ) : null}
           </div>

@@ -100,7 +100,7 @@ export interface PoolsResponse {
 
 const SERVICE_LABELS: Record<string, string> = {
   claude: "Claude",
-  codex: "Codex / ChatGPT",
+  codex: "Codex",
   grok: "Grok",
   box: "Box(Cursor)",
   gemini: "Gemini",

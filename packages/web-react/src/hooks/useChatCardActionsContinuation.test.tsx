@@ -1,8 +1,10 @@
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { createMemoryAuthSession } from "../lib/authSession";
+import { reconstructDispatchOnlySession } from "../lib/chat/dispatchClaimPolicy";
 import type { ChatMessage } from "../lib/chat/model";
-import { splitStoppedNarration } from "../components/chat/turnSegment";
+import { clearSessionSwarmMode, writeSessionSwarmMode } from "../lib/sessionSwarmMode";
+import { splitStoppedNarration } from "../lib/chat/turnSegment";
 import { captureIdentityAttempt, resolveIdentity } from "../lib/resolvedIdentity";
 import { useChatCardActions, type ChatCardActionsInput } from "./useChatCardActions";
 
@@ -19,7 +21,10 @@ function setup(rows = [user, error]) {
   } as unknown as ChatCardActionsInput;
   return { auth, input, sock };
 }
-afterEach(cleanup);
+afterEach(() => {
+  clearSessionSwarmMode("s1");
+  cleanup();
+});
 
 test("manual Continue retains original goal and media in the same session, without replay", async () => {
   const original = { ...user, _media: [{ kind: "image", url: "https://example.test/original.png" }] } as ChatMessage;
@@ -132,4 +137,113 @@ test("OCV5-718: switching model in session picker before clicking Continue uses 
     model: "deepseek-v4-flash",
     text: expect.stringContaining(original.text),
   }));
+});
+
+test("OCV5-988: zero-output Continue preserves swarmMode from original routing (even when localStorage has no session override)", async () => {
+  const original = {
+    ...user,
+    _routing: {
+      model: "antigravity-gemini-4-neon-remote",
+      teamMode: false,
+      swarmMode: true,
+      effortLevel: "high" as const,
+    },
+  } as ChatMessage;
+  const sealError = { ...error, _errorCode: "authority_seal_rejected" } as ChatMessage;
+  const { input, sock } = setup([original, sealError]);
+  input.swarmMode = false;
+  const { result } = renderHook(() => useChatCardActions(input));
+  await result.current.cardCallbacks.onContinueInterrupted!(sealError);
+  expect(sock.send).toHaveBeenCalledWith(expect.objectContaining({
+    sessId: "s1",
+    agentId: "main",
+    displayText: "继续",
+    model: "antigravity-gemini-4-neon-remote",
+    swarmMode: true,
+    text: expect.stringContaining(original.text),
+  }));
+});
+
+test("OCV5-988: zero-output Continue honors explicit session swarmMode toggle before clicking Continue", async () => {
+  const originalOff = {
+    ...user,
+    _routing: {
+      model: "antigravity-gemini-4-neon-remote",
+      teamMode: false,
+      swarmMode: false,
+      effortLevel: "high" as const,
+    },
+  } as ChatMessage;
+  writeSessionSwarmMode("s1", true);
+  const enabledSetup = setup([originalOff, error]);
+  enabledSetup.input.swarmMode = true;
+  const enabledHook = renderHook(() => useChatCardActions(enabledSetup.input));
+  await enabledHook.result.current.cardCallbacks.onContinueInterrupted!(error);
+  expect(enabledSetup.sock.send).toHaveBeenCalledWith(expect.objectContaining({
+    model: "antigravity-gemini-4-neon-remote",
+    swarmMode: true,
+  }));
+  enabledHook.unmount();
+
+  const originalOn = {
+    ...user,
+    _routing: {
+      model: "antigravity-gemini-4-neon-remote",
+      teamMode: false,
+      swarmMode: true,
+      effortLevel: "high" as const,
+    },
+  } as ChatMessage;
+  writeSessionSwarmMode("s1", false);
+  const disabledSetup = setup([originalOn, error]);
+  disabledSetup.input.swarmMode = false;
+  const disabledHook = renderHook(() => useChatCardActions(disabledSetup.input));
+  await disabledHook.result.current.cardCallbacks.onContinueInterrupted!(error);
+  const sent = (vi.mocked(disabledSetup.sock.send).mock.calls[0] as unknown[] | undefined)?.[0] as Record<string, unknown>;
+  expect(sent.swarmMode).toBeUndefined();
+});
+
+test("OCV5-988: switching to a non-Antigravity model before Continue clears swarmMode", async () => {
+  const original = {
+    ...user,
+    _routing: {
+      model: "antigravity-gemini-4-neon-remote",
+      teamMode: false,
+      swarmMode: true,
+      effortLevel: "high" as const,
+    },
+  } as ChatMessage;
+  const { input, sock } = setup([original, error]);
+  input.swarmMode = false;
+  (sock as unknown as { getSession: (id: string) => { _selectedModelId?: string } }).getSession =
+    vi.fn(() => ({ _selectedModelId: "deepseek-v4-flash" }));
+  const { result } = renderHook(() => useChatCardActions(input));
+  await result.current.cardCallbacks.onContinueInterrupted!(error);
+  const sent = (vi.mocked(sock.send).mock.calls[0] as unknown[] | undefined)?.[0] as Record<string, unknown>;
+  expect(sent.model).toBe("deepseek-v4-flash");
+  expect(sent.swarmMode).toBeUndefined();
+});
+
+test("OCV5-988: journal session reconstruction preserves swarmMode in _routing and _lastRouting", () => {
+  const rebuilt = reconstructDispatchOnlySession("s-swarm-journal", [
+    {
+      msgId: "u-swarm-1",
+      enqueuedAt: 1000,
+      payload: {
+        type: "inbound.message",
+        idempotencyKey: "web:u-swarm-1:0",
+        channel: "webchat",
+        peer: { id: "s-swarm-journal", kind: "dm" },
+        agentId: "main",
+        content: { text: "启动蜂群分析" },
+        model: "antigravity-gemini-4-neon-remote",
+        teamMode: false,
+        swarmMode: true,
+        effortLevel: "high",
+        ts: 1000,
+      },
+    },
+  ]);
+  expect(rebuilt.messages[0]?._routing?.swarmMode).toBe(true);
+  expect(rebuilt._lastRouting?.swarmMode).toBe(true);
 });

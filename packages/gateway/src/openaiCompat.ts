@@ -15,16 +15,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AgentsConfig, OpenClaudeConfig } from '@openclaude/storage'
 import { isHiddenSystemAgentId, userVisibleDefaultAgentId } from './agentVisibility.js'
 import type { RunLog } from './runLog.js'
-import type { SessionManager } from './sessionManager.js'
-// 合成首帧执行模型解析:openai-compat 首帧绕过 master bridge 计费编排,落 codex 会被
-// CODEX_BILLING_GUARD 拒 → 解析为非 codex 执行模型。server.ts 已 import 本文件,live
-// binding 在运行期调用安全(同 cron.ts 沿用的既有循环容忍模式)。
-import {
-  localExecutionOverride,
-  resolveLocalExecutionIfEnforced,
-  resolveSyntheticTurnModel,
-  type LocalExecutionDecision,
-} from './server.js'
+import type { LocalExecutionDecision, LocalExecutionPort } from './contracts/gatewayPorts.js'
+import type { SessionRegistryPort } from './contracts/sessionRegistryPort.js'
 import { localExecutionRejectCode } from './modelCatalogClient.js'
 
 export interface OpenAICompatDeps {
@@ -33,11 +25,15 @@ export interface OpenAICompatDeps {
   agentsConfig: AgentsConfig
   /** 用户可见投影(隐藏系统 agent 已剔除)—— /v1/models 枚举面消费。 */
   agentsConfigUserView: AgentsConfig
-  sessions: SessionManager
+  sessions: SessionRegistryPort
   runLog: RunLog
   readBody: (req: IncomingMessage) => Promise<string>
   sendJson: (res: ServerResponse, code: number, body: unknown) => void
   sendError: (res: ServerResponse, code: number, msg: string) => void
+  localExecution?: Pick<
+    LocalExecutionPort,
+    'resolveSyntheticTurnModel' | 'resolveLocalExecutionIfEnforced' | 'localExecutionOverride'
+  >
 }
 
 /**
@@ -139,13 +135,13 @@ async function handleChatCompletions(
       : lastUser.content
 
   const sessionKey = `agent:${agentId}:openai:dm:${Date.now()}`
-  const _oaiRoute = resolveSyntheticTurnModel(agent, deps.config.defaults?.model)
+  const _oaiRoute = deps.localExecution?.resolveSyntheticTurnModel(agent, deps.config.defaults?.model)
   // 模型权威 §3(无 envelope 的本地路径):flag 开 → 判定源换成 master catalog 投影
   // (归一/可用性/engine 全取投影;codex 意图仍按真值表降级)。拒 → 结构化 4xx/503,不 spawn。
   // flag 未开 → undefined → 沿用 baked 合成降级,零变化。
   let _oaiExec: LocalExecutionDecision | undefined
   try {
-    _oaiExec = await resolveLocalExecutionIfEnforced({
+    _oaiExec = await deps.localExecution?.resolveLocalExecutionIfEnforced({
       agent,
       kind: 'synthetic',
       model: _oaiRoute?.model,
@@ -162,7 +158,7 @@ async function handleChatCompletions(
     sessionKey,
     agent,
     ...(_oaiModel ? { model: _oaiModel } : {}),
-    ...localExecutionOverride(_oaiExec),
+    ...(deps.localExecution ? deps.localExecution.localExecutionOverride(_oaiExec) : {}),
     channel: 'openai-compat',
     peerId: 'openai-client',
     title: lastUser.content.slice(0, 40),

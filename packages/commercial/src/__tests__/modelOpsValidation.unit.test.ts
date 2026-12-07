@@ -23,10 +23,8 @@ import {
 import { applyModelDefaultEffort, type ProxyBody } from "../http/proxy/shared.js";
 
 describe("effortMetaForModel — protocol 推导适用性", () => {
-  it("ark glm-5.2 / zai glm-5.3-zai:白名单 high/max", () => {
-    for (const model of ["glm-5.2", "glm-5.3-zai"]) {
-      assert.deepEqual(effortMetaForModel(model), { applicable: true, allowed: ["high", "max"] });
-    }
+  it("ark glm-5.2:白名单 high/max", () => {
+    assert.deepEqual(effortMetaForModel("glm-5.2"), { applicable: true, allowed: ["high", "max"] });
   });
   it("moonshot kimi-k3/k3-256k:白名单 low/high/max", () => {
     for (const model of ["kimi-k3", "k3-256k"]) {
@@ -61,7 +59,6 @@ describe("provider ops 派生枚举", () => {
     assert.ok(opsProviderIds().includes("ark-k3"));
     assert.ok(opsProviderIds().includes("moonshot"));
     assert.ok(opsProviderIds().includes("bailian"));
-    assert.ok(opsProviderIds().includes("zai"));
     assert.ok(opsProviderIds().includes("scnet"));
   });
 });

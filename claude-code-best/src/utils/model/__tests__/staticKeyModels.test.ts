@@ -142,7 +142,9 @@ describe("isBailianQwen38MaxModel", () => {
 });
 
 describe("isCapabilityZeroStaticModel — minimax + ark + opencodego qwen(不含 deepseek)", () => {
-  test("MiniMax-M3 / glm-5.x / OpenCode Go models → true", () => {
+  test("MiniMax-M4 / MiniMax-M3 / glm-5.x / OpenCode Go models → true", () => {
+    expect(isCapabilityZeroStaticModel("MiniMax-M4")).toBe(true);
+    expect(isCapabilityZeroStaticModel("minimax-m4")).toBe(true);
     expect(isCapabilityZeroStaticModel("MiniMax-M3")).toBe(true);
     expect(isCapabilityZeroStaticModel("minimax-m3")).toBe(true);
     expect(isCapabilityZeroStaticModel("glm-5.1")).toBe(true);
@@ -172,7 +174,10 @@ describe("isCapabilityZeroStaticModel — minimax + ark + opencodego qwen(不含
 });
 
 describe("getStaticModelContextWindow", () => {
-  test("minimax=512k, ark glm-5.1=200k / glm-5.2+5.3=1M, OpenCode Go=1M", () => {
+  test("minimax m4=1M / m3=512k, ark glm-5.1=200k / glm-5.2+5.3=1M, OpenCode Go=1M", () => {
+    expect(getStaticModelContextWindow("MiniMax-M4")).toBe(1_000_000);
+    expect(getStaticModelContextWindow(" MINIMAX-M4 ")).toBe(1_000_000);
+    expect(modelSupportsThinking("MiniMax-M4")).toBe(true);
     expect(getStaticModelContextWindow("MiniMax-M3")).toBe(512_000);
     expect(getStaticModelContextWindow("glm-5.1")).toBe(200_000);
     expect(getStaticModelContextWindow("GLM-5.1")).toBe(200_000);

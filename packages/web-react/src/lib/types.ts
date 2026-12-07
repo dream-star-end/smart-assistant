@@ -43,6 +43,11 @@ export type User = {
    * 状态/观测持有——**字段缺失=后端未部署 lane=向后兼容视为已就绪**（laneReady 不依赖本值）。
    */
   lane?: string | null;
+  /**
+   * 媒体工作室是否对当前用户开放（由后端 `/api/me` / `/api/auth/login` 按 D13 判定下发）。
+   * 明确为 `false` 时前端跳过 `/api/studio/providers` 探测以消除首屏 404；缺省时保持旧后端兼容探测。
+   */
+  studioAvailable?: boolean;
 };
 
 /** /api/me 注入的 org 归属摘要(handleMe LEFT JOIN)。org suspended 仍返回(带 status)。 */
@@ -121,7 +126,12 @@ export type ChatProject = {
 };
 
 /** GET /api/chat-projects?deleted=1 — restorable for 30 days. */
-export type DeletedChatProject = { id: string; name: string; deletedAt: number; sessionCount: number };
+export type DeletedChatProject = {
+  id: string;
+  name: string;
+  deletedAt: number;
+  sessionCount: number;
+};
 
 /**
  * 聊天项目资产（用户上传的参考资料 + 会话产出物）。
@@ -295,7 +305,13 @@ export type RefreshOutcome =
   // 证据,消费方不得计入重试次数,只补睡 retryAfterMs(两层时钟亚毫秒错位的收口语义)。
   // superseded=true 表示整段 REFRESH_RACE 阶梯都没等到新 cookie:跨 tab 锁内仍撞 race,说明本浏览器
   // 带的 refresh cookie 已被更早一次续期换掉、新 cookie 没落地,不会自愈(OCV5-638)。
-  | { kind: "transient"; epoch: number; retryAfterMs: number; throttled?: boolean; superseded?: boolean }
+  | {
+      kind: "transient";
+      epoch: number;
+      retryAfterMs: number;
+      throttled?: boolean;
+      superseded?: boolean;
+    }
   | { kind: "stale"; epoch: number };
 
 /** 注册（POST /api/auth/register，201）。 */
@@ -327,6 +343,8 @@ export type PublicConfig = {
   featureCommunityBlogAiReview?: boolean;
   /** 会话级 inflight 委派条。缺省或 false = 不探测（商业 flag 关时不打 404）。 */
   featureDelegateInflight?: boolean;
+  /** 开发者 API 是否对全体已登录用户开放（个人版默认 true；商业版默认 false）。 */
+  featureDeveloperApiPublic?: boolean;
 };
 
 /**
@@ -364,6 +382,37 @@ export type LockedPublicModel = {
   min_plan_name?: string;
   cost_x?: number;
   promo_label?: string;
+};
+
+/** 运行中发送策略（与后端 `user_preferences.running_send_behavior` 对齐）。 */
+export type RunningSendBehavior = "steer" | "queue" | "interrupt";
+
+/** 结构化用户偏好视图（后端 strict allowlist；字段均为可选）。 */
+export type UserPreferences = {
+  theme?: "light" | "dark" | "auto";
+  default_model?: string;
+  default_effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  default_swarm_mode?: boolean;
+  running_send_behavior?: RunningSendBehavior | null;
+  notify_email?: boolean;
+  notify_telegram?: boolean;
+  qq_proactive_push?: boolean;
+  wechat_show_tool_calls?: boolean;
+  wechat_proactive_push?: boolean;
+  auto_dream_enabled?: boolean;
+  auto_optimizer_enabled?: boolean;
+  hotkeys?: Record<string, string>;
+  intelligent_ui?: boolean;
+  input_prediction?: boolean;
+  disabled_plugins?: string[];
+  enabled_plugins?: string[];
+  system_assistant_profile?: { enabled: boolean; nickname: string; sessionId: string };
+  system_assistant_recommendations?: boolean;
+};
+
+/** PATCH /api/me/preferences 补丁形态（null 表示删除该 key）。 */
+export type PreferencesPatch = {
+  [K in keyof UserPreferences]?: UserPreferences[K] | null;
 };
 
 /** 用户偏好快照（GET/PATCH /api/me/preferences）。strict allowlist 在后端，前端宽松透传。 */
@@ -766,6 +815,8 @@ export type UsageReportSummary = {
 /** 用量趋势单桶。bucket 形如「YYYY-MM-DD」或「MM-DD HH:00」。 */
 export type UsageReportTrendPoint = {
   bucket: string;
+  /** 自然日口径下的 YYYY-MM-DD（7d/30d 等于 bucket；24h 缺省）。 */
+  date?: string;
   requests: string;
   credits: string;
 };
@@ -823,6 +874,12 @@ export type ApiKeySummary = {
   creditLimit: string | null;
   /** 0277：经该 key 已结算的名义积分累计（字符串大数）。 */
   spentCredits: string;
+  /** 过期时间（ISO datetime）；null/缺省 = 永不过期。 */
+  expiresAt?: string | null;
+  /** 允许调用的模型白名单；null/缺省 = 全部模型。 */
+  allowedModels?: string[] | null;
+  /** 每分钟请求上限（RPM）；null/缺省 = 使用默认限流。 */
+  rpmLimit?: number | null;
 };
 
 /** 新建 API key（201）。`plaintext` 完整明文仅此一次返回，之后无法再取。 */
@@ -830,9 +887,24 @@ export type CreatedApiKey = {
   id: string;
   label: string;
   keyPrefix: string;
-  /** `oc-cc.<prefix>.<secret>` —— 仅创建时返回一次，必须立即引导用户保存。 */
+  /** `sk-oc.<prefix>.<secret>` —— 仅创建时返回一次，必须立即引导用户保存。 */
   plaintext: string;
   createdAt: string;
+  creditLimit?: string | null;
+  spentCredits?: string;
+  disabledAt?: string | null;
+  lastUsedAt?: string | null;
+  expiresAt?: string | null;
+  allowedModels?: string[] | null;
+  rpmLimit?: number | null;
+};
+
+/** POST /api/me/api-keys 可选限制参数。 */
+export type CreateApiKeyInput = {
+  creditLimit?: string | number | null;
+  expiresAt?: string | null;
+  allowedModels?: string[] | null;
+  rpmLimit?: number | null;
 };
 
 /** PATCH /api/me/api-keys/:id 可改字段；缺省不动。 */
@@ -841,6 +913,51 @@ export type ApiKeyPatch = {
   disabled?: boolean;
   /** null 清除上限；字符串为正整数。 */
   creditLimit?: string | null;
+  /** ISO datetime 或 null 清除过期时间。 */
+  expiresAt?: string | null;
+  /** 非空模型 ID 数组或 null 清除限制。 */
+  allowedModels?: string[] | null;
+  /** 正整数 1..10000 或 null 清除自定义限流。 */
+  rpmLimit?: number | null;
+};
+
+/** 开发者 API 支持的协议类型。 */
+export type DeveloperApiProtocol = "openai_chat" | "openai_responses" | "anthropic" | "gemini";
+
+/** 开发者 API 模型家族分组。 */
+export type DeveloperApiModelFamily = "gpt" | "gemini" | "claude" | "other";
+
+/** GET /api/me/api-keys/models 单条模型元数据（与后端契约同形）。 */
+export type DeveloperApiModel = {
+  id: string;
+  canonical_id: string;
+  aliases: string[];
+  display_name: string;
+  family: DeveloperApiModelFamily;
+  native_protocol: DeveloperApiProtocol;
+  context_window: number | null;
+  supports_vision: boolean;
+  supports_thinking: boolean;
+  supports_tools: boolean;
+  reasoning_levels: string[];
+  pricing: {
+    input_per_mtok: number;
+    output_per_mtok: number;
+    cache_read_per_mtok: number;
+    cache_write_per_mtok: number;
+    multiplier: string;
+  };
+};
+
+/** GET /api/me/api-keys/models 响应体。 */
+export type DeveloperApiModelsResponse = {
+  models: DeveloperApiModel[];
+  endpoints: {
+    openai_base_url: string;
+    anthropic_base_url: string;
+    anthropic_legacy_base_url: string;
+    gemini_base_url: string;
+  };
 };
 
 /** GET /api/me/api-keys/usage：按 key 拆分单行（含已撤销 key 的历史消耗）。 */
@@ -870,6 +987,7 @@ export type ApiKeyUsageRecent = {
   cache_write_tokens: string;
   cost_credits: string;
   status: string;
+  protocol?: string | null;
 };
 
 export type ApiKeyUsageReport = {
@@ -985,6 +1103,25 @@ export type ResearchLibraryUploadResult = {
 
 // ─── 容器内管理（记忆 / 定时任务 / 技能；经 commercial router 代理进用户容器） ──
 
+export type CronRunStatus = "succeeded" | "silent" | "failed";
+export type CronRunTrigger = "scheduled" | "manual";
+
+/** 定时任务单次执行记录（GET /api/cron/:id/runs 与 POST /api/cron/:id/run）。 */
+export type CronRunRecord = {
+  id: string;
+  jobId: string;
+  trigger: CronRunTrigger;
+  status: CronRunStatus;
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+  summary?: string | null;
+  error?: string | null;
+  code?: string | null;
+  delivered?: boolean;
+  outputFile?: string | null;
+};
+
 /** 定时任务（GET /api/cron 的 jobs 项；字段宽松，按容器 gateway 实际返回。 */
 export type CronJob = {
   id: string;
@@ -997,6 +1134,12 @@ export type CronJob = {
   label?: string;
   nextRunAt?: string | number | null;
   lastRunAt?: string | number | null;
+  lastRunStatus?: CronRunStatus;
+  lastRunDurationMs?: number;
+  lastRunSummary?: string | null;
+  lastRunError?: string | null;
+  lastRunTrigger?: CronRunTrigger;
+  lastRunFinishedAt?: string | number | null;
   heartbeat?: boolean;
   resume?: "isolated" | "origin-session";
   projectMode?: "follow_session" | "fixed";
@@ -1016,6 +1159,57 @@ export type CronCreateInput = {
   resume?: "isolated" | "origin-session";
   originSessionKey?: string;
 };
+
+/** Webhook 触发器（GET /api/webhooks 返回项）。 */
+export interface WebhookItem {
+  id: string;
+  label?: string;
+  description?: string;
+  agent: string;
+  prompt: string;
+  deliver?: "local" | "webchat" | "telegram";
+  enabled?: boolean;
+  requireSignature?: boolean;
+  /** 仅在创建或重置密钥（rotateSecret）响应中一次性返回明文，列表接口不返回。 */
+  secret?: string;
+  /** 服务端是否已配置签名密钥。 */
+  hasSecret?: boolean;
+  /** 脱敏密钥前缀预览（如 whsec_a1b2••••）。 */
+  secretPreview?: string;
+  endpoint: string;
+  ingressPath?: string;
+  createdAt?: number;
+  updatedAt?: number;
+  lastFiredAt?: number;
+  lastStatus?: "ok" | "error";
+  lastError?: string;
+  fireCount?: number;
+}
+
+/** 新建 Webhook 触发器入参（POST /api/webhooks）。 */
+export interface WebhookCreateInput {
+  id?: string;
+  label?: string;
+  description?: string;
+  agent?: string;
+  prompt: string;
+  deliver?: "local" | "webchat" | "telegram";
+  enabled?: boolean;
+  requireSignature?: boolean;
+  secret?: string;
+}
+
+/** 更新 Webhook 触发器入参（PUT /api/webhooks/:id）。 */
+export interface WebhookUpdateInput {
+  label?: string;
+  description?: string;
+  agent?: string;
+  prompt?: string;
+  deliver?: "local" | "webchat" | "telegram";
+  enabled?: boolean;
+  requireSignature?: boolean;
+  rotateSecret?: boolean;
+}
 
 // ── 用户画像文档（GET/PUT /api/agents/:id/memory/user） ─────────────────────
 //
@@ -1482,6 +1676,18 @@ export type SkillDetail = SkillSummary & {
   files?: string[];
 };
 
+/** 技能目录单文件读取响应（GET /api/skills/:name?file=<rel>）。 */
+export type SkillFileResponse = {
+  path: string;
+  content: string;
+  /** 二进制文件保护：检测到二进制扩展名或前 8KB 含 NUL 字节时为 true，content 为空串。 */
+  isBinary?: boolean;
+  /** 超大文本文件保护：超过读取上限（默认 512KB）安全截断时为 true。 */
+  truncated?: boolean;
+  /** 磁盘文件真实字节数。 */
+  size?: number;
+};
+
 // ── 教程工作室（公开目录仍走 /api/tutorials；快照/评测字段集中于此便于对齐） ─
 
 export type CommunityTutorialCategory = "research" | "coding" | "general";
@@ -1699,9 +1905,17 @@ export type BlogModeration = {
   mode: "shadow" | "on";
   applied: boolean;
   categories: Partial<
-    Record<BlogModerationDimension, { choice: string | null; confidence: number | null; yes: number | null }>
+    Record<
+      BlogModerationDimension,
+      { choice: string | null; confidence: number | null; yes: number | null }
+    >
   >;
-  images?: Array<{ sha256: string; violation: string | null; ad: string | null; confidence: number | null }>;
+  images?: Array<{
+    sha256: string;
+    violation: string | null;
+    ad: string | null;
+    confidence: number | null;
+  }>;
   reason: string | null;
   adminNote: string | null;
   injection?: boolean;
@@ -2117,6 +2331,14 @@ export type MarketplacePublishResult = {
 // ── 站内信（inbox） ──────────────────────────────────────────────────
 export type InboxLevel = "info" | "notice" | "promo" | "warning";
 
+export type InboxCategory = "user" | "automation" | "billing" | "operations" | "marketing";
+export type InboxCategoryFilter = "all" | InboxCategory;
+export type InboxUnreadByCategory = Partial<Record<InboxCategory, number>>;
+export type InboxUnreadSnapshot = {
+  unreadCount: number;
+  unreadByCategory?: InboxUnreadByCategory;
+};
+
 /** 站内信一条消息（GET /api/me/messages，后端 InboxMessageView 原样 wire）。 */
 export type InboxMessage = {
   id: string;
@@ -2130,6 +2352,12 @@ export type InboxMessage = {
   created_at: string;
   expires_at: string | null;
   read: boolean;
+  category?: InboxCategory | string;
+  thread_key?: string | null;
+  thread_count?: number;
+  source_type?: string | null;
+  source_id?: string | null;
+  source_phase?: string | null;
 };
 
 // ── GitHub 仓库绑定 ──────────────────────────────────────────────────
@@ -2403,6 +2631,8 @@ export type UserSiteItem = {
   sizeBytes: number;
   contentSha256: string;
   edgeRevision: number;
+  hasThumbnail?: boolean;
+  thumbnailUpdatedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   lastPublishedAt: string;

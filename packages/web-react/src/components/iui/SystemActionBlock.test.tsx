@@ -134,3 +134,87 @@ it('a receipt arriving after an identity change cannot update the replacement ca
   await act(async () => { release({ ...detail(), state: 'succeeded', result: { summary: '旧身份回执不应显示', completion: 'done' } }); await pending })
   expect(screen.queryByText('旧身份回执不应显示')).not.toBeInTheDocument()
 })
+
+describe("risk tier visual presentation and direct-applied receipt cards", () => {
+  it("highlights high-risk / destructive actions with warning badge, secondary reminder, and danger confirm label", async () => {
+    const a = actions();
+    const highDetail: SystemActionDetail = {
+      ...detail(),
+      operationId: "sessions.delete",
+      title: "删除会话",
+      preview: {
+        ...detail().preview!,
+        title: "删除会话",
+        description: "将永久删除该会话及其记录",
+        consequences: ["删除后无法恢复历史消息"],
+        destructive: true,
+        riskTier: "high",
+      },
+    };
+    a.getDetail = vi.fn(async () => highDetail);
+    a.getConfirmation = vi.fn(async () => ({
+      detail: highDetail,
+      nonce: "browser-only-confirmation-nonce",
+    }));
+    a.confirm = vi.fn(async (): Promise<SystemActionSummary> => ({
+      ...highDetail,
+      state: "succeeded",
+      result: { summary: "已删除会话", completion: "done", effectReference: "session:s1" },
+    }));
+
+    render(view(a));
+    await screen.findByText("高风险操作");
+    expect(screen.getByText("高风险操作提醒")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "查看并确认" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("高风险操作")).toBeVisible();
+    expect(within(dialog).getByText(/再次确认/)).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认执行高风险操作" }));
+    await screen.findByText("已删除会话");
+    expect(screen.getByText("已生效")).toBeVisible();
+    expect(a.confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats destructive=true without explicit riskTier as high risk", async () => {
+    const a = actions();
+    const legacyDestructive: SystemActionDetail = {
+      ...detail(),
+      preview: { ...detail().preview!, destructive: true },
+    };
+    a.getDetail = vi.fn(async () => legacyDestructive);
+    render(view(a));
+    await screen.findByText("高风险操作");
+  });
+
+  it("shows medium confirmation badge by default and low badge when riskTier=low", async () => {
+    const a = actions();
+    const r = render(view(a));
+    await screen.findByText("需确认");
+
+    const b = actions();
+    b.identityKey = "low-tier-identity";
+    b.getDetail = vi.fn(async (): Promise<SystemActionDetail> => ({
+      ...detail(),
+      preview: { ...detail().preview!, riskTier: "low", destructive: false },
+    }));
+    r.rerender(view(b));
+    await screen.findByText("低风险");
+  });
+
+  it("renders direct-applied low-risk receipt cleanly without confirmation controls", async () => {
+    const a = actions();
+    a.getDetail = vi.fn(async (): Promise<SystemActionDetail> => ({
+      ...detail(),
+      operationId: "sessions.archive.update",
+      title: "归档会话",
+      state: "succeeded",
+      preview: null,
+      result: { summary: "已归档会话「需求梳理」", completion: "done", effectReference: "session:s1" },
+    }));
+    render(view(a));
+    await screen.findByText("已归档会话「需求梳理」");
+    expect(screen.getByText("已完成")).toBeVisible();
+    expect(screen.getByText("已生效")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "查看并确认" })).not.toBeInTheDocument();
+  });
+});

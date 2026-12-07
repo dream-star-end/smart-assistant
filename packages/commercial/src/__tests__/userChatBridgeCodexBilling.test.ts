@@ -144,6 +144,7 @@ interface FakeJournalRow {
   ctx: Record<string, unknown>;
   precheck_credits: string;
   error_msg: string | null;
+  failure_code?: string | null;
 }
 
 interface FakePoolControl {
@@ -156,6 +157,12 @@ interface FakePoolControl {
   ledgerAmounts: string[];
   /** Existing pending/component attribution visible after a committed settle. */
   attributionCredits: Map<string, string>;
+  /** Recorded product_friction_events upserts (stage/code/outcome/attempts). */
+  frictionEvents: Array<{ stage: string; code: string; outcome: string; attempts: number }>;
+  /** Simulated terminal zero-billing dispatches for OCV5-926 drain reconciliation tests. */
+  drainedTerminalDispatches: Map<string, { failureCode: "USER_CANCELLED" | "RUNNER_CRASHED" }>;
+  /** Simulated usage_records presence for OCV5-926 CAS guard tests. */
+  usageByRequestId: Set<string>;
 }
 
 function makeFakePool(opts: { userBalance?: bigint; periodCredits?: bigint | null; cursorEligible?: boolean } = {}): FakePoolControl {
@@ -165,6 +172,9 @@ function makeFakePool(opts: { userBalance?: bigint; periodCredits?: bigint | nul
   const journalRows = new Map<string, FakeJournalRow>();
   const attributionCredits = new Map<string, string>();
   const ledgerAmounts: string[] = [];
+  const frictionEvents: Array<{ stage: string; code: string; outcome: string; attempts: number }> = [];
+  const drainedTerminalDispatches = new Map<string, { failureCode: "USER_CANCELLED" | "RUNNER_CRASHED" }>();
+  const usageByRequestId = new Set<string>();
 
   function record(sql: string, params: unknown[] | undefined): void {
     queries.push({ sql, params });
@@ -335,7 +345,57 @@ function makeFakePool(opts: { userBalance?: bigint; periodCredits?: bigint | nul
           rowCount: 1,
         };
       }
+      if (trimmed.startsWith("INSERT INTO product_friction_events")) {
+        const values = params as unknown[];
+        frictionEvents.push({
+          stage: String(values[3] ?? ""),
+          code: String(values[4] ?? ""),
+          outcome: String(values[5] ?? ""),
+          attempts: Number(values[6] ?? 1),
+        });
+        return { rows: [], rowCount: 1 };
+      }
       if (trimmed.includes("UPDATE product_friction_events")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (trimmed.startsWith("SELECT rfj.state,") && trimmed.includes("AS has_usage")) {
+        const values = params as unknown[];
+        const reqId = String(values[0] ?? "");
+        const uid = String(values[1] ?? "");
+        const row = journalRows.get(reqId);
+        if (!row || row.user_id !== uid) return { rows: [], rowCount: 0 };
+        return {
+          rows: [{ state: row.state, has_usage: usageByRequestId.has(reqId) }],
+          rowCount: 1,
+        };
+      }
+      if (
+        trimmed.startsWith("UPDATE request_finalize_journal rfj") &&
+        trimmed.includes("FROM turn_dispatches td")
+      ) {
+        const values = params as unknown[];
+        const reqId = String(values[0] ?? "");
+        const uid = String(values[1] ?? "");
+        const dispatchId = String(values[2] ?? "");
+        const userCancelledMsg = String(values[3] ?? "");
+        const terminalMsg = String(values[4] ?? "");
+        const row = journalRows.get(reqId);
+        const term = drainedTerminalDispatches.get(dispatchId);
+        if (
+          row !== undefined &&
+          row.user_id === uid &&
+          row.dispatch_id === dispatchId &&
+          row.state === "inflight" &&
+          !usageByRequestId.has(reqId) &&
+          term !== undefined
+        ) {
+          const fc = term.failureCode === "USER_CANCELLED" ? "USER_CANCELLED" : "INTERNAL_ERROR";
+          row.state = "aborted";
+          row.failure_code = fc;
+          row.error_msg = fc === "USER_CANCELLED" ? userCancelledMsg : terminalMsg;
+          delete row.ctx.settlementClaimId;
+          return { rows: [{ failure_code: fc }], rowCount: 1 };
+        }
         return { rows: [], rowCount: 0 };
       }
       if (trimmed.startsWith("SELECT state, user_id, dispatch_id, attempt_no, ctx")) {
@@ -453,7 +513,16 @@ function makeFakePool(opts: { userBalance?: bigint; periodCredits?: bigint | nul
     async end(): Promise<void> { /* noop for tests */ },
   };
 
-  return { pool: fakePool as Pool, queries, journalRows, attributionCredits, ledgerAmounts };
+  return {
+    pool: fakePool as Pool,
+    queries,
+    journalRows,
+    attributionCredits,
+    ledgerAmounts,
+    frictionEvents,
+    drainedTerminalDispatches,
+    usageByRequestId,
+  };
 }
 
 // ---------- 模型执行权威夹具(签发边界 epoch 重读 / journal 补偿用) ----------
@@ -2779,7 +2848,7 @@ describe("userChatBridge / codex relay — route expiry", () => {
     });
   });
   after(async () => {
-    delete process.env.DRAIN_BILLING_MS;
+    Reflect.deleteProperty(process.env, "DRAIN_BILLING_MS");
     await stopRig(rig);
   });
   beforeEach(() => {
@@ -3219,87 +3288,46 @@ describe("userChatBridge / codex billing — agent 权威模型推导(P0 封堵)
     }
   });
 
-  test("teamMode main 强制 GPT 队长:即使客户端传 glm 也按 gpt 计费并转发 gpt model", async () => {
-    const rig = await startRig({
-      userBalance: 1_000_000n,
-      loadAllowedModelChecker: async () => (modelId: string) => modelId === DEFAULT_CODEX_ENGINE_MODEL,
-      loadAgentModelResolver: async () => (agentId: string) =>
-        agentId === "main" ? "glm-5.2" : null,
-    });
-    rig.pricing._setForTests([PRICING, TEAM_LEADER_PRICING]);
-    try {
-      const containerOpenP = waitNextContainerSocket(rig);
-      const ws = openClient(rig.gatewayPort, await makeJwt("25"));
-      await waitOpen(ws);
-      const containerWs = await containerOpenP;
-
-      ws.send(JSON.stringify({
-        type: "inbound.message",
-        agentId: "main",
-        model: "glm-5.2",
-        teamMode: true,
-        effortLevel: "xhigh",
-        content: "hi",
-      }));
-
-      const frameToContainer = await waitContainerNextFrame(containerWs);
-      const parsed = JSON.parse(frameToContainer.data) as Record<string, unknown>;
-      assert.equal(parsed.type, "inbound.message");
-      assert.equal(parsed.agentId, "main");
-      assert.equal(parsed.teamMode, true);
-      assert.equal(parsed.model, DEFAULT_CODEX_ENGINE_MODEL, "teamMode main must be forwarded as GPT");
-      assert.equal(parsed.effortLevel, "high", "team leader must override client xhigh effort");
-      assert.match(parsed.requestId as string, /^[0-9a-f]{32}$/);
-      assert.equal(rig.binding.acquireCalls, 1, "forced GPT must acquire codex slot");
-      const journal = rig.poolCtrl.journalRows.get(parsed.requestId as string);
-      assert.ok(journal, "forced GPT must open inflight journal");
-      assert.equal(journal.ctx.model, DEFAULT_CODEX_ENGINE_MODEL, "journal model must match forced GPT");
-      assert.equal(journal.ctx.agentId, "main", "team-mode GPT leader should charge main agent multiplier");
-      ws.close();
-    } finally {
-      await stopRig(rig);
-    }
-  });
-
-  test("teamMode 省略 agentId 也按 main GPT 队长处理,避免 master/container 谓词漂移", async () => {
-    const variants: Array<{ name: string; extra: Record<string, unknown> }> = [
-      { name: "no model", extra: {} },
-      { name: "client glm model", extra: { model: "glm-5.2", effortLevel: null } },
+  test("teamMode / collabMode=team 保留用户已选主模型与 effortLevel，不再强制覆写为 GPT 队长", async () => {
+    const variants: Array<{ name: string; collabFields: Record<string, unknown> }> = [
+      { name: "legacy teamMode", collabFields: { teamMode: true } },
+      { name: "unified collabMode=team", collabFields: { collabMode: "team", teamMode: true } },
     ];
     for (const [idx, variant] of variants.entries()) {
       const rig = await startRig({
         userBalance: 1_000_000n,
-        loadAllowedModelChecker: async () => (modelId: string) => modelId === DEFAULT_CODEX_ENGINE_MODEL,
+        loadAllowedModelChecker: async () => (modelId: string) =>
+          modelId === "glm-5.2" || modelId === DEFAULT_CODEX_ENGINE_MODEL,
         loadAgentModelResolver: async () => (agentId: string) =>
           agentId === "main" ? "glm-5.2" : null,
       });
       rig.pricing._setForTests([PRICING, TEAM_LEADER_PRICING]);
       try {
         const containerOpenP = waitNextContainerSocket(rig);
-        const ws = openClient(rig.gatewayPort, await makeJwt(`27${idx}`));
+        const ws = openClient(rig.gatewayPort, await makeJwt(`25${idx}`));
         await waitOpen(ws);
         const containerWs = await containerOpenP;
 
         ws.send(JSON.stringify({
           type: "inbound.message",
-          teamMode: true,
+          agentId: "main",
+          model: "glm-5.2",
+          effortLevel: "xhigh",
           content: `hi ${variant.name}`,
-          ...variant.extra,
+          ...variant.collabFields,
         }));
 
         const frameToContainer = await waitContainerNextFrame(containerWs);
         const parsed = JSON.parse(frameToContainer.data) as Record<string, unknown>;
         assert.equal(parsed.type, "inbound.message");
-        assert.equal(parsed.agentId, "main", "missing agentId must be normalized to main");
+        assert.equal(parsed.agentId, "main");
         assert.equal(parsed.teamMode, true);
-        assert.equal(parsed.model, DEFAULT_CODEX_ENGINE_MODEL, "teamMode main must be forwarded as GPT");
-        assert.equal(parsed.effortLevel, "high", "team leader must set high even for missing/null effort");
-        assert.match(parsed.requestId as string, /^[0-9a-f]{32}$/);
-        assert.equal(rig.binding.acquireCalls, 1, "forced GPT must acquire codex slot");
-        const journal = rig.poolCtrl.journalRows.get(parsed.requestId as string);
-        assert.ok(journal, "forced GPT must open inflight journal");
-        assert.equal(journal.ctx.model, DEFAULT_CODEX_ENGINE_MODEL, "journal model must match forced GPT");
-        assert.equal(journal.ctx.agentId, "main", "missing agentId team-mode turn should charge main");
+        if (variant.collabFields.collabMode) {
+          assert.equal(parsed.collabMode, "team");
+        }
+        assert.equal(parsed.model, "glm-5.2", `${variant.name}: must preserve user-selected main model`);
+        assert.equal(parsed.effortLevel, "xhigh", `${variant.name}: must preserve client effortLevel`);
+        assert.equal(rig.binding.acquireCalls, 0, `${variant.name}: non-codex model must not acquire codex slot`);
         ws.close();
       } finally {
         await stopRig(rig);
@@ -3307,100 +3335,240 @@ describe("userChatBridge / codex billing — agent 权威模型推导(P0 封堵)
     }
   });
 
-  test("teamMode 显式未知 agentId 也按 main GPT 队长处理,避免 gateway 降级漂移", async () => {
-    const rig = await startRig({
-      userBalance: 1_000_000n,
-      loadAllowedModelChecker: async () => (modelId: string) =>
-        modelId === DEFAULT_CODEX_ENGINE_MODEL || modelId === "glm-5.2",
-      loadAgentModelResolver: async () => (agentId: string) =>
-        agentId === "main" ? "glm-5.2" : null,
-    });
-    rig.pricing._setForTests([PRICING, TEAM_LEADER_PRICING]);
-    try {
-      const containerOpenP = waitNextContainerSocket(rig);
-      const ws = openClient(rig.gatewayPort, await makeJwt("28"));
-      await waitOpen(ws);
-      const containerWs = await containerOpenP;
+  test("teamMode 省略 agentId 时优先保留显式/专家模型，仅在完全缺失模型时回退默认队长模型", async () => {
+    // 1. Explicit model + omitted agentId: preserve user's model and effortLevel
+    {
+      const rig = await startRig({
+        userBalance: 1_000_000n,
+        loadAllowedModelChecker: async () => (modelId: string) => modelId === "glm-5.2",
+        loadAgentModelResolver: async () => (agentId: string) =>
+          agentId === "main" ? "glm-5.2" : null,
+      });
+      rig.pricing._setForTests([PRICING, TEAM_LEADER_PRICING]);
+      try {
+        const containerOpenP = waitNextContainerSocket(rig);
+        const ws = openClient(rig.gatewayPort, await makeJwt("270"));
+        await waitOpen(ws);
+        const containerWs = await containerOpenP;
 
-      ws.send(JSON.stringify({
-        type: "inbound.message",
-        agentId: "not-installed-agent",
-        model: "glm-5.2",
-        teamMode: true,
-        effortLevel: "low",
-        content: "hi",
-      }));
+        ws.send(JSON.stringify({
+          type: "inbound.message",
+          teamMode: true,
+          model: "glm-5.2",
+          effortLevel: null,
+          content: "hi explicit",
+        }));
 
-      const frameToContainer = await waitContainerNextFrame(containerWs);
-      const parsed = JSON.parse(frameToContainer.data) as Record<string, unknown>;
-      assert.equal(parsed.type, "inbound.message");
-      assert.equal(parsed.agentId, "main", "unknown teamMode agentId must be normalized to main");
-      assert.equal(parsed.teamMode, true);
-      assert.equal(parsed.model, DEFAULT_CODEX_ENGINE_MODEL, "unknown teamMode agentId must still force GPT leader");
-      assert.equal(parsed.effortLevel, "high", "demoted team leader must use the same high effort");
-      assert.match(parsed.requestId as string, /^[0-9a-f]{32}$/);
-      assert.equal(rig.binding.acquireCalls, 1, "forced GPT must acquire codex slot");
-      const journal = rig.poolCtrl.journalRows.get(parsed.requestId as string);
-      assert.ok(journal, "forced GPT must open inflight journal");
-      assert.equal(journal.ctx.model, DEFAULT_CODEX_ENGINE_MODEL, "journal model must match forced GPT");
-      assert.equal(journal.ctx.agentId, "main", "unknown teamMode agent should charge main");
-      ws.close();
-    } finally {
-      await stopRig(rig);
+        const frameToContainer = await waitContainerNextFrame(containerWs);
+        const parsed = JSON.parse(frameToContainer.data) as Record<string, unknown>;
+        assert.equal(parsed.teamMode, true);
+        assert.equal(parsed.model, "glm-5.2", "must preserve explicit model when agentId omitted");
+        assert.equal(parsed.effortLevel, null, "must preserve explicit null effortLevel");
+        assert.equal(rig.binding.acquireCalls, 0);
+        ws.close();
+      } finally {
+        await stopRig(rig);
+      }
+    }
+
+    // 2. Omitted agentId + omitted model + no main authority model: fallback to authorized GPT team leader
+    {
+      const rig = await startRig({
+        userBalance: 1_000_000n,
+        loadAllowedModelChecker: async () => (modelId: string) => modelId === DEFAULT_CODEX_ENGINE_MODEL,
+        loadAgentModelResolver: async () => () => null,
+      });
+      rig.pricing._setForTests([PRICING, TEAM_LEADER_PRICING]);
+      try {
+        const containerOpenP = waitNextContainerSocket(rig);
+        const ws = openClient(rig.gatewayPort, await makeJwt("271"));
+        await waitOpen(ws);
+        const containerWs = await containerOpenP;
+
+        ws.send(JSON.stringify({
+          type: "inbound.message",
+          collabMode: "team",
+          content: "hi fallback",
+        }));
+
+        const frameToContainer = await waitContainerNextFrame(containerWs);
+        const parsed = JSON.parse(frameToContainer.data) as Record<string, unknown>;
+        assert.equal(parsed.agentId, "main", "missing agentId fallback sets main");
+        assert.equal(parsed.collabMode, "team");
+        assert.equal(parsed.model, DEFAULT_CODEX_ENGINE_MODEL, "missing model must fall back to team leader");
+        assert.match(parsed.requestId as string, /^[0-9a-f]{32}$/);
+        assert.equal(rig.binding.acquireCalls, 1, "fallback GPT leader must acquire codex slot");
+        const journal = rig.poolCtrl.journalRows.get(parsed.requestId as string);
+        assert.ok(journal, "fallback GPT leader must open inflight journal");
+        assert.equal(journal.ctx.model, DEFAULT_CODEX_ENGINE_MODEL);
+        assert.equal(journal.ctx.agentId, "main");
+        ws.close();
+      } finally {
+        await stopRig(rig);
+      }
     }
   });
 
-  test("teamMode 无 agent 权威快照时,显式 non-main agentId 也 fail-safe 按 main GPT 队长处理", async () => {
-    const rig = await startRig({
-      userBalance: 1_000_000n,
-      loadAllowedModelChecker: async () => (modelId: string) => modelId === DEFAULT_CODEX_ENGINE_MODEL,
-    });
-    rig.pricing._setForTests([PRICING, TEAM_LEADER_PRICING]);
-    try {
-      const containerOpenP = waitNextContainerSocket(rig);
-      const ws = openClient(rig.gatewayPort, await makeJwt("29"));
-      await waitOpen(ws);
-      const containerWs = await containerOpenP;
+  test("teamMode 非 main 专家保留自身 agentId/model/effort；未知专家无 model 时 fail-closed 拒帧", async () => {
+    // 1. Registered non-main expert in collabMode=team keeps its own agentId, model, and effortLevel
+    {
+      const rig = await startRig({
+        userBalance: 1_000_000n,
+        loadAllowedModelChecker: async () => (modelId: string) =>
+          modelId === DEFAULT_CODEX_ENGINE_MODEL || modelId === "glm-5.2",
+        loadAgentModelResolver: async () => (agentId: string) =>
+          agentId === "coding-assistant" ? DEFAULT_CODEX_ENGINE_MODEL : agentId === "main" ? "glm-5.2" : null,
+      });
+      rig.pricing._setForTests([PRICING, TEAM_LEADER_PRICING]);
+      try {
+        const containerOpenP = waitNextContainerSocket(rig);
+        const ws = openClient(rig.gatewayPort, await makeJwt("28"));
+        await waitOpen(ws);
+        const containerWs = await containerOpenP;
 
-      ws.send(JSON.stringify({
-        type: "inbound.message",
-        agentId: "possibly-real-agent",
-        model: "glm-5.2",
-        teamMode: true,
-        content: "hi",
-      }));
+        ws.send(JSON.stringify({
+          type: "inbound.message",
+          agentId: "coding-assistant",
+          collabMode: "team",
+          teamMode: true,
+          effortLevel: "low",
+          content: "hi",
+        }));
 
-      const frameToContainer = await waitContainerNextFrame(containerWs);
-      const parsed = JSON.parse(frameToContainer.data) as Record<string, unknown>;
-      assert.equal(parsed.type, "inbound.message");
-      assert.equal(parsed.agentId, "main", "teamMode without authority must normalize to main");
-      assert.equal(parsed.model, DEFAULT_CODEX_ENGINE_MODEL, "teamMode without authority must force GPT leader");
-      assert.equal(parsed.effortLevel, "high", "authority-less team leader must use high effort");
-      assert.match(parsed.requestId as string, /^[0-9a-f]{32}$/);
-      assert.equal(rig.binding.acquireCalls, 1, "forced GPT must acquire codex slot");
-      const journal = rig.poolCtrl.journalRows.get(parsed.requestId as string);
-      assert.ok(journal, "forced GPT must open inflight journal");
-      assert.equal(journal.ctx.model, DEFAULT_CODEX_ENGINE_MODEL, "journal model must match forced GPT");
-      assert.equal(journal.ctx.agentId, "main", "authority-less teamMode turn should charge main");
-      ws.close();
-    } finally {
-      await stopRig(rig);
+        const frameToContainer = await waitContainerNextFrame(containerWs);
+        const parsed = JSON.parse(frameToContainer.data) as Record<string, unknown>;
+        assert.equal(parsed.agentId, "coding-assistant", "non-main expert agentId must be preserved");
+        assert.equal(parsed.collabMode, "team");
+        assert.equal(parsed.effortLevel, "low", "non-main expert effortLevel must be preserved");
+        assert.match(parsed.requestId as string, /^[0-9a-f]{32}$/);
+        assert.equal(rig.binding.acquireCalls, 1);
+        const journal = rig.poolCtrl.journalRows.get(parsed.requestId as string);
+        assert.equal(journal?.ctx.model, DEFAULT_CODEX_ENGINE_MODEL);
+        assert.equal(journal?.ctx.agentId, "coding-assistant", "billing must charge coding-assistant");
+        ws.close();
+      } finally {
+        await stopRig(rig);
+      }
+    }
+
+    // 2. Unregistered non-main agent without explicit model fails closed with UNRESOLVED_AGENT_MODEL
+    {
+      const rig = await startRig({
+        userBalance: 1_000_000n,
+        loadAllowedModelChecker: async () => () => true,
+        loadAgentModelResolver: async () => (agentId: string) =>
+          agentId === "main" ? "glm-5.2" : null,
+      });
+      rig.pricing._setForTests([PRICING, TEAM_LEADER_PRICING]);
+      try {
+        const containerOpenP = waitNextContainerSocket(rig);
+        const ws = openClient(rig.gatewayPort, await makeJwt("281"));
+        await waitOpen(ws);
+        const containerWs = await containerOpenP;
+        let containerGotFrame = false;
+        containerWs.on("message", () => { containerGotFrame = true; });
+        const errP = waitJsonFrameOfType(ws, "error");
+
+        ws.send(JSON.stringify({
+          type: "inbound.message",
+          peer: { id: "unknown-agent-team", kind: "dm" },
+          clientMessageId: "unknown-agent-team-msg",
+          agentId: "not-installed-agent",
+          collabMode: "team",
+          content: "hi",
+        }));
+
+        const err = await errP;
+        assert.equal(err.code, "UNRESOLVED_AGENT_MODEL");
+        await new Promise((r) => setTimeout(r, 50));
+        assert.equal(containerGotFrame, false);
+        ws.close();
+      } finally {
+        await stopRig(rig);
+      }
     }
   });
 
-  test("Phase A rollout: ungranted user teamMode/main falls back to gpt-6-astra while admin uses 6.2 and ungranted-both rejects", async () => {
+  test("teamMode 无 agent 权威快照时: 有显式 model 保留非 main agentId 与 model，缺 model 时回退默认队长但保留 agentId", async () => {
+    // 1. Explicit authorized model without resolver: preserve non-main agentId and model
+    {
+      const rig = await startRig({
+        userBalance: 1_000_000n,
+        loadAllowedModelChecker: async () => (modelId: string) => modelId === "glm-5.2",
+      });
+      rig.pricing._setForTests([PRICING, TEAM_LEADER_PRICING]);
+      try {
+        const containerOpenP = waitNextContainerSocket(rig);
+        const ws = openClient(rig.gatewayPort, await makeJwt("29"));
+        await waitOpen(ws);
+        const containerWs = await containerOpenP;
+
+        ws.send(JSON.stringify({
+          type: "inbound.message",
+          agentId: "possibly-real-agent",
+          model: "glm-5.2",
+          teamMode: true,
+          content: "hi",
+        }));
+
+        const frameToContainer = await waitContainerNextFrame(containerWs);
+        const parsed = JSON.parse(frameToContainer.data) as Record<string, unknown>;
+        assert.equal(parsed.agentId, "possibly-real-agent");
+        assert.equal(parsed.model, "glm-5.2");
+        assert.equal(rig.binding.acquireCalls, 0);
+        ws.close();
+      } finally {
+        await stopRig(rig);
+      }
+    }
+
+    // 2. Missing model without resolver: fall back to team leader model while preserving non-main agentId
+    {
+      const rig = await startRig({
+        userBalance: 1_000_000n,
+        loadAllowedModelChecker: async () => (modelId: string) => modelId === DEFAULT_CODEX_ENGINE_MODEL,
+      });
+      rig.pricing._setForTests([PRICING, TEAM_LEADER_PRICING]);
+      try {
+        const containerOpenP = waitNextContainerSocket(rig);
+        const ws = openClient(rig.gatewayPort, await makeJwt("291"));
+        await waitOpen(ws);
+        const containerWs = await containerOpenP;
+
+        ws.send(JSON.stringify({
+          type: "inbound.message",
+          agentId: "possibly-real-agent",
+          collabMode: "team",
+          content: "hi",
+        }));
+
+        const frameToContainer = await waitContainerNextFrame(containerWs);
+        const parsed = JSON.parse(frameToContainer.data) as Record<string, unknown>;
+        assert.equal(parsed.agentId, "possibly-real-agent");
+        assert.equal(parsed.model, DEFAULT_CODEX_ENGINE_MODEL);
+        const journal = rig.poolCtrl.journalRows.get(parsed.requestId as string);
+        assert.equal(journal?.ctx.model, DEFAULT_CODEX_ENGINE_MODEL);
+        assert.equal(journal?.ctx.agentId, "possibly-real-agent");
+        ws.close();
+      } finally {
+        await stopRig(rig);
+      }
+    }
+  });
+
+  test("Phase A rollout: ungranted user teamMode fallback uses gpt-6-astra while admin uses 6.2 and ungranted-both rejects", async () => {
     const LEGACY_ASTRA_PRICING: ModelPricing = {
       ...PRICING,
       model_id: "gpt-6-astra",
       display_name: "GPT-6-Astra",
       visibility: "public",
     };
-    // 1. Ordinary ungranted user: gpt-6-astra public+enabled, gpt-6.2-astra admin+enabled -> falls back to gpt-6-astra
+    // 1. Ordinary ungranted user with no explicit/agent model: falls back to gpt-6-astra
     const rigUser = await startRig({
       userBalance: 1_000_000n,
       loadAllowedModelChecker: async () => (modelId: string) => modelId === "gpt-6-astra",
       loadAgentModelResolver: async () => (agentId: string) =>
-        agentId === "main" ? "deepseek-v4-flash" : agentId === "codex" ? DEFAULT_CODEX_ENGINE_MODEL : null,
+        agentId === "codex" ? DEFAULT_CODEX_ENGINE_MODEL : null,
     });
     rigUser.pricing._setForTests([PRICING, LEGACY_ASTRA_PRICING, { ...TEAM_LEADER_PRICING, visibility: "admin" }]);
     try {
@@ -3414,7 +3582,7 @@ describe("userChatBridge / codex billing — agent 权威模型推导(P0 封堵)
         peer: { id: "phase-a-user-team", kind: "dm" },
         clientMessageId: "phase-a-user-msg",
         agentId: "main",
-        model: "glm-5.2",
+        collabMode: "team",
         teamMode: true,
         content: "hi",
       }));
@@ -3423,7 +3591,6 @@ describe("userChatBridge / codex billing — agent 权威模型推导(P0 封堵)
       const parsed = JSON.parse(frame.data) as Record<string, unknown>;
       assert.equal(parsed.agentId, "main");
       assert.equal(parsed.model, "gpt-6-astra");
-      assert.equal(parsed.effortLevel, "high");
       const journal = rigUser.poolCtrl.journalRows.get(parsed.requestId as string);
       assert.ok(journal, "fallback GPT leader must open inflight journal");
       assert.equal(journal.ctx.model, "gpt-6-astra");
@@ -3432,13 +3599,13 @@ describe("userChatBridge / codex billing — agent 权威模型推导(P0 封堵)
       await stopRig(rigUser);
     }
 
-    // 2. Admin / Phase B user allowed for both -> prefers DEFAULT_CODEX_ENGINE_MODEL (gpt-6.2-astra)
+    // 2. Admin / Phase B user allowed for both with no explicit/agent model -> prefers DEFAULT_CODEX_ENGINE_MODEL (gpt-6.2-astra)
     const rigAdmin = await startRig({
       userBalance: 1_000_000n,
       loadAllowedModelChecker: async () => (modelId: string) =>
         modelId === "gpt-6-astra" || modelId === DEFAULT_CODEX_ENGINE_MODEL,
       loadAgentModelResolver: async () => (agentId: string) =>
-        agentId === "main" ? "deepseek-v4-flash" : agentId === "codex" ? DEFAULT_CODEX_ENGINE_MODEL : null,
+        agentId === "codex" ? DEFAULT_CODEX_ENGINE_MODEL : null,
     });
     rigAdmin.pricing._setForTests([PRICING, LEGACY_ASTRA_PRICING, { ...TEAM_LEADER_PRICING, visibility: "admin" }]);
     try {
@@ -3452,7 +3619,7 @@ describe("userChatBridge / codex billing — agent 权威模型推导(P0 封堵)
         peer: { id: "phase-a-admin-team", kind: "dm" },
         clientMessageId: "phase-a-admin-msg",
         agentId: "main",
-        model: "glm-5.2",
+        collabMode: "team",
         teamMode: true,
         content: "hi",
       }));
@@ -3468,12 +3635,11 @@ describe("userChatBridge / codex billing — agent 权威模型推导(P0 封堵)
       await stopRig(rigAdmin);
     }
 
-    // 3. Denied both gpt-6.2-astra and gpt-6-astra -> fail-closed UNAUTHORIZED_MODEL
+    // 3. Denied both gpt-6.2-astra and gpt-6-astra when falling back -> fail-closed UNAUTHORIZED_MODEL
     const rigDenied = await startRig({
       userBalance: 1_000_000n,
       loadAllowedModelChecker: async () => (modelId: string) => modelId === "glm-5.2",
-      loadAgentModelResolver: async () => (agentId: string) =>
-        agentId === "main" ? "glm-5.2" : null,
+      loadAgentModelResolver: async () => () => null,
     });
     rigDenied.pricing._setForTests([PRICING, LEGACY_ASTRA_PRICING, { ...TEAM_LEADER_PRICING, visibility: "admin" }]);
     try {
@@ -3502,7 +3668,7 @@ describe("userChatBridge / codex billing — agent 权威模型推导(P0 封堵)
     }
   });
 
-  test("teamMode effort override leaves ordinary and registered non-main frames unchanged", async () => {
+  test("teamMode leaves effort unchanged for ordinary, main, and registered non-main frames", async () => {
     const variants: Array<{
       name: string;
       teamMode: boolean;
@@ -3512,6 +3678,7 @@ describe("userChatBridge / codex billing — agent 权威模型推导(P0 封堵)
       { name: "ordinary xhigh", teamMode: false, agentId: "main", extra: { effortLevel: "xhigh" } },
       { name: "ordinary missing", teamMode: false, agentId: "main", extra: {} },
       { name: "ordinary null", teamMode: false, agentId: "main", extra: { effortLevel: null } },
+      { name: "main team xhigh", teamMode: true, agentId: "main", extra: { effortLevel: "xhigh" } },
       { name: "registered non-main", teamMode: true, agentId: "codex", extra: { effortLevel: "xhigh" } },
     ];
     for (const [idx, variant] of variants.entries()) {
@@ -3554,44 +3721,58 @@ describe("userChatBridge / codex billing — agent 权威模型推导(P0 封堵)
     }
   });
 
-  test("teamMode main 未授权默认 GPT 队长 → 拒帧且不转发容器", async () => {
-    const rig = await startRig({
-      userBalance: 1_000_000n,
-      loadAllowedModelChecker: async () => (modelId: string) => modelId !== DEFAULT_CODEX_ENGINE_MODEL,
-      loadAgentModelResolver: async () => (agentId: string) =>
-        agentId === "main" ? "glm-5.2" : null,
-    });
-    rig.pricing._setForTests([PRICING, TEAM_LEADER_PRICING]);
-    try {
-      const containerOpenP = waitNextContainerSocket(rig);
-      const ws = openClient(rig.gatewayPort, await makeJwt("26"));
-      await waitOpen(ws);
-      const containerWs = await containerOpenP;
-      let containerGotFrame = false;
-      containerWs.on("message", () => { containerGotFrame = true; });
+  test("teamMode main 未授权显式模型或未授权默认回退队长 → 严格 fail-closed 拒帧且不转发容器", async () => {
+    const scenarios = [
+      {
+        name: "unauthorized explicit model",
+        allowed: (m: string) => m === DEFAULT_CODEX_ENGINE_MODEL,
+        resolver: () => "glm-5.2",
+        frame: { agentId: "main", model: "glm-5.2", collabMode: "team", teamMode: true },
+      },
+      {
+        name: "unauthorized fallback leader",
+        allowed: (m: string) => m !== DEFAULT_CODEX_ENGINE_MODEL,
+        resolver: () => null,
+        frame: { agentId: "main", teamMode: true },
+      },
+    ];
+    for (const [idx, s] of scenarios.entries()) {
+      const rig = await startRig({
+        userBalance: 1_000_000n,
+        loadAllowedModelChecker: async () => s.allowed,
+        loadAgentModelResolver: async () => s.resolver,
+      });
+      rig.pricing._setForTests([PRICING, TEAM_LEADER_PRICING]);
+      try {
+        const containerOpenP = waitNextContainerSocket(rig);
+        const ws = openClient(rig.gatewayPort, await makeJwt(`26${idx}`));
+        await waitOpen(ws);
+        const containerWs = await containerOpenP;
+        let containerGotFrame = false;
+        containerWs.on("message", () => { containerGotFrame = true; });
 
-      const errP = waitJsonFrameOfType(ws, "error");
-      ws.send(JSON.stringify({
-        type: "inbound.message",
-        peer: { id: "team-policy-peer", kind: "dm" },
-        clientMessageId: "team-policy-message",
-        agentId: "main",
-        teamMode: true,
-        content: "hi",
-      }));
+        const errP = waitJsonFrameOfType(ws, "error");
+        ws.send(JSON.stringify({
+          type: "inbound.message",
+          peer: { id: "team-policy-peer", kind: "dm" },
+          clientMessageId: "team-policy-message",
+          content: "hi",
+          ...s.frame,
+        }));
 
-      const err = await errP;
-      assert.equal(err.code, "UNAUTHORIZED_MODEL");
-      assert.deepEqual(err.peer, { id: "team-policy-peer", kind: "dm" });
-      assert.equal(err.clientMessageId, "team-policy-message");
-      await new Promise((r) => setTimeout(r, 50));
-      assert.equal(ws.readyState, WebSocket.OPEN, "turn policy rejection must not reconnect the whole bridge");
-      assert.equal(containerGotFrame, false, "unauthorized forced GPT must not reach container");
-      assert.equal(rig.binding.acquireCalls, 0);
-      assert.equal(rig.poolCtrl.journalRows.size, 0);
-      ws.close();
-    } finally {
-      await stopRig(rig);
+        const err = await errP;
+        assert.equal(err.code, "UNAUTHORIZED_MODEL", s.name);
+        assert.deepEqual(err.peer, { id: "team-policy-peer", kind: "dm" });
+        assert.equal(err.clientMessageId, "team-policy-message");
+        await new Promise((r) => setTimeout(r, 50));
+        assert.equal(ws.readyState, WebSocket.OPEN, "turn policy rejection must not reconnect the whole bridge");
+        assert.equal(containerGotFrame, false, `${s.name}: unauthorized model must not reach container`);
+        assert.equal(rig.binding.acquireCalls, 0);
+        assert.equal(rig.poolCtrl.journalRows.size, 0);
+        ws.close();
+      } finally {
+        await stopRig(rig);
+      }
     }
   });
 
@@ -4524,6 +4705,204 @@ describe("OCV5-798 userChatBridge Codex speed tiers (readOnly / alias / capabili
       if (prevMax === undefined) Reflect.deleteProperty(process.env, "CODEX_SESSION_MAX_MS");
       else process.env.CODEX_SESSION_MAX_MS = prevMax;
       await stopRig(rigOauth);
+    }
+  });
+});
+
+describe("OCV5-926: expireDrain reconciles terminal zero-billing Codex journals without harming active or billed turns", () => {
+  const makeAdmit = (reqId: string, dispatchId: string): NonNullable<UserChatBridgeDeps["admitUserTurn"]> =>
+    async (input) => {
+      const now = new Date();
+      return {
+        kind: "admitted",
+        workspaceMode: "legacy",
+        takeover: false,
+        dispatch: {
+          traceId: input.traceId ?? null,
+          dispatchId,
+          userId: input.uid,
+          sessionId: input.sessionId,
+          clientMessageId: input.clientMessageId,
+          agentId: input.agentId,
+          model: input.model,
+          requestHash: input.requestHash,
+          billingRequestId: reqId,
+          attemptNo: 1,
+          status: "admitted",
+          outcome: null,
+          failureCode: null,
+          conflictReason: null,
+          resolution: null,
+          resolvedAt: null,
+          clientNotified: false,
+          ownerId: input.ownerId,
+          leaseEpoch: 1,
+          leaseUntil: new Date(now.getTime() + 90_000),
+          anchorSeq: 1n,
+          admittedAt: now,
+          acceptedAt: null,
+          terminalAt: null,
+          lastAttemptAt: now,
+        },
+      };
+    };
+
+  test("USER_CANCELLED + WS close expireDrain aborts terminal zero-billing journal, releases preCheck, and records abandoned", async () => {
+    const prevDrain = process.env.DRAIN_BILLING_MS;
+    const prevDispatchDrain = process.env.OC_DISPATCH_DRAIN_MS;
+    process.env.DRAIN_BILLING_MS = "120";
+    process.env.OC_DISPATCH_DRAIN_MS = "120";
+    const reqId = "926a".repeat(8);
+    const dispatchId = "92600000-0000-4000-8000-000000000001";
+    const poolCtrl = makeFakePool({ userBalance: 1_000_000n });
+    const rig = await startRig({
+      poolCtrl,
+      modelAuthority: true,
+      admitUserTurn: makeAdmit(reqId, dispatchId),
+    });
+    try {
+      const containerOpenP = waitNextContainerSocket(rig);
+      const ws = openClient(rig.gatewayPort, await makeJwt("15"));
+      await waitOpen(ws);
+      const containerWs = await containerOpenP;
+
+      ws.send(JSON.stringify({
+        type: "inbound.message",
+        channel: "webchat",
+        peer: { id: "p-ocv5-926-cancel", kind: "dm" },
+        clientMessageId: "cmid-ocv5-926-cancel",
+        agentId: "codex",
+        model: "gpt-5.6-sol",
+        content: { text: "hello" },
+        ts: Date.now(),
+      }));
+      const fwd = JSON.parse((await waitContainerNextFrame(containerWs)).data) as Record<string, unknown>;
+      assert.equal(fwd.requestId, reqId);
+      assert.equal(poolCtrl.journalRows.get(reqId)?.state, "inflight");
+
+      // Simulate container completing early USER_CANCELLED with finalized empty-billing tape.
+      poolCtrl.drainedTerminalDispatches.set(dispatchId, { failureCode: "USER_CANCELLED" });
+      ws.close();
+
+      assert.equal(await waitContainerClose(containerWs, 2_000), true);
+      await waitUntil(() => poolCtrl.journalRows.get(reqId)?.state === "aborted", 2_000);
+      const row = poolCtrl.journalRows.get(reqId);
+      assert.equal(row?.state, "aborted");
+      assert.equal(row?.failure_code, "USER_CANCELLED");
+      assert.equal(row?.error_msg, permanentCodexWaiverReason("user_cancelled_ws_detached"));
+
+      await waitUntil(
+        () => poolCtrl.frictionEvents.some((e) => e.stage === "billing_recovery" && e.outcome === "abandoned"),
+        2_000,
+      );
+      const outcomes = poolCtrl.frictionEvents
+        .filter((e) => e.stage === "billing_recovery")
+        .map((e) => e.outcome);
+      assert.ok(outcomes.includes("abandoned"), `expected abandoned billing_recovery, got ${JSON.stringify(outcomes)}`);
+      assert.ok(!outcomes.includes("failed"), `must not record failed for proven cancelled zero-billing drain, got ${JSON.stringify(outcomes)}`);
+    } finally {
+      if (prevDrain === undefined) Reflect.deleteProperty(process.env, "DRAIN_BILLING_MS");
+      else process.env.DRAIN_BILLING_MS = prevDrain;
+      if (prevDispatchDrain === undefined) Reflect.deleteProperty(process.env, "OC_DISPATCH_DRAIN_MS");
+      else process.env.OC_DISPATCH_DRAIN_MS = prevDispatchDrain;
+      await stopRig(rig);
+    }
+  });
+
+  test("active non-terminal turn + WS close expireDrain leaves journal inflight and records failed", async () => {
+    const prevDrain = process.env.DRAIN_BILLING_MS;
+    const prevDispatchDrain = process.env.OC_DISPATCH_DRAIN_MS;
+    process.env.DRAIN_BILLING_MS = "120";
+    process.env.OC_DISPATCH_DRAIN_MS = "120";
+    const reqId = "926b".repeat(8);
+    const dispatchId = "92600000-0000-4000-8000-000000000002";
+    const poolCtrl = makeFakePool({ userBalance: 1_000_000n });
+    const rig = await startRig({
+      poolCtrl,
+      modelAuthority: true,
+      admitUserTurn: makeAdmit(reqId, dispatchId),
+    });
+    try {
+      const containerOpenP = waitNextContainerSocket(rig);
+      const ws = openClient(rig.gatewayPort, await makeJwt("15"));
+      await waitOpen(ws);
+      const containerWs = await containerOpenP;
+
+      ws.send(JSON.stringify({
+        type: "inbound.message",
+        channel: "webchat",
+        peer: { id: "p-ocv5-926-live", kind: "dm" },
+        clientMessageId: "cmid-ocv5-926-live",
+        agentId: "codex",
+        model: "gpt-5.6-sol",
+        content: { text: "still running" },
+        ts: Date.now(),
+      }));
+      await waitContainerNextFrame(containerWs);
+      ws.close();
+
+      assert.equal(await waitContainerClose(containerWs, 2_000), true);
+      await waitUntil(
+        () => poolCtrl.frictionEvents.some((e) => e.stage === "billing_recovery" && e.outcome === "failed"),
+        2_000,
+      );
+      assert.equal(poolCtrl.journalRows.get(reqId)?.state, "inflight");
+    } finally {
+      if (prevDrain === undefined) Reflect.deleteProperty(process.env, "DRAIN_BILLING_MS");
+      else process.env.DRAIN_BILLING_MS = prevDrain;
+      if (prevDispatchDrain === undefined) Reflect.deleteProperty(process.env, "OC_DISPATCH_DRAIN_MS");
+      else process.env.OC_DISPATCH_DRAIN_MS = prevDispatchDrain;
+      await stopRig(rig);
+    }
+  });
+
+  test("already-billed (usage present) turn + WS close expireDrain never aborts and records recovered", async () => {
+    const prevDrain = process.env.DRAIN_BILLING_MS;
+    const prevDispatchDrain = process.env.OC_DISPATCH_DRAIN_MS;
+    process.env.DRAIN_BILLING_MS = "120";
+    process.env.OC_DISPATCH_DRAIN_MS = "120";
+    const reqId = "926c".repeat(8);
+    const dispatchId = "92600000-0000-4000-8000-000000000003";
+    const poolCtrl = makeFakePool({ userBalance: 1_000_000n });
+    const rig = await startRig({
+      poolCtrl,
+      modelAuthority: true,
+      admitUserTurn: makeAdmit(reqId, dispatchId),
+    });
+    try {
+      const containerOpenP = waitNextContainerSocket(rig);
+      const ws = openClient(rig.gatewayPort, await makeJwt("15"));
+      await waitOpen(ws);
+      const containerWs = await containerOpenP;
+
+      ws.send(JSON.stringify({
+        type: "inbound.message",
+        channel: "webchat",
+        peer: { id: "p-ocv5-926-billed", kind: "dm" },
+        clientMessageId: "cmid-ocv5-926-billed",
+        agentId: "codex",
+        model: "gpt-5.6-sol",
+        content: { text: "already billed" },
+        ts: Date.now(),
+      }));
+      await waitContainerNextFrame(containerWs);
+      // Mark usage present (e.g. settled via durable tape before drain expired)
+      poolCtrl.usageByRequestId.add(reqId);
+      poolCtrl.drainedTerminalDispatches.set(dispatchId, { failureCode: "USER_CANCELLED" });
+      ws.close();
+
+      assert.equal(await waitContainerClose(containerWs, 2_000), true);
+      await waitUntil(
+        () => poolCtrl.frictionEvents.some((e) => e.stage === "billing_recovery" && e.outcome === "recovered"),
+        2_000,
+      );
+      assert.equal(poolCtrl.journalRows.get(reqId)?.state, "inflight", "must NEVER abort a journal with usage_records");
+    } finally {
+      if (prevDrain === undefined) Reflect.deleteProperty(process.env, "DRAIN_BILLING_MS");
+      else process.env.DRAIN_BILLING_MS = prevDrain;
+      if (prevDispatchDrain === undefined) Reflect.deleteProperty(process.env, "OC_DISPATCH_DRAIN_MS");
+      else process.env.OC_DISPATCH_DRAIN_MS = prevDispatchDrain;
+      await stopRig(rig);
     }
   });
 });

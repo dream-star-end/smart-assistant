@@ -52,8 +52,8 @@ function catalogView() {
       available: true,
     },
     {
-      modelId: 'gpt-6-astra',
-      displayName: 'GPT-6-Astra',
+      modelId: 'gpt-6.2-astra',
+      displayName: 'GPT-6.2-Astra',
       engine: 'codex' as const,
       providerId: 'codex',
       contextWindow: 200000,
@@ -254,7 +254,7 @@ if (ROLE === 'sidecar' || ROLE === 'master') {
         const cfg = await call('/api/collaboration-config', 'PUT', {
           sessionId: 'm12-fresh-session',
           mode: 'advisor',
-          advisorModel: 'gpt-6-astra',
+          advisorModel: 'gpt-6.2-astra',
           expectedRev: get.body.rev,
           asDefault: false,
         })
@@ -287,12 +287,29 @@ if (ROLE === 'sidecar' || ROLE === 'master') {
           messages: [],
           _baseSyncedAt: 0,
         })
-        const notMain = await call('/api/collaboration-config?sessionId=m12-coder')
-        assert.equal(notMain.status, 400)
+        const coderGet = await call('/api/collaboration-config?sessionId=m12-coder')
+        assert.equal(coderGet.status, 200, JSON.stringify(coderGet.body))
+        const coderSwarm = await call('/api/collaboration-config', 'PUT', {
+          sessionId: 'm12-coder',
+          mode: 'swarm',
+          expectedRev: cfg.body.rev,
+        })
+        assert.equal(coderSwarm.status, 200, JSON.stringify(coderSwarm.body))
+        assert.equal(coderSwarm.body.session.mode, 'swarm')
+
+        await call('/api/sessions/m12-internal', 'PUT', {
+          agentId: 'advisor',
+          modelId: 'glm-5.2',
+          title: 'internal system agent',
+          messages: [],
+          _baseSyncedAt: 0,
+        })
+        const internalAgent = await call('/api/collaboration-config?sessionId=m12-internal')
+        assert.equal(internalAgent.status, 400)
 
         await call('/api/sessions/m12-unknown-parent', 'PUT', {
           agentId: 'main',
-          modelId: 'gpt-6-astra',
+          modelId: 'gpt-6.2-astra',
           title: 'codex parent',
           messages: [],
           _baseSyncedAt: 0,
@@ -300,7 +317,7 @@ if (ROLE === 'sidecar' || ROLE === 'master') {
         const unknownParent = await call('/api/collaboration-config', 'PUT', {
           sessionId: 'm12-unknown-parent',
           mode: 'advisor',
-          advisorModel: 'gpt-6-astra',
+          advisorModel: 'gpt-6.2-astra',
           expectedRev: 0,
         })
         assert.equal(unknownParent.status, 409)
@@ -315,7 +332,7 @@ if (ROLE === 'sidecar' || ROLE === 'master') {
         const global = await call('/api/collaboration-config', 'PUT', {
           mode: 'solo',
           asDefault: true,
-          expectedRev: cfg.body.rev,
+          expectedRev: coderSwarm.body.rev,
         })
         assert.equal(global.status, 200, JSON.stringify(global.body))
         const overlay = await call('/api/collaboration-config?sessionId=m12-fresh-session')

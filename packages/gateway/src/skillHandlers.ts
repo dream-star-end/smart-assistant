@@ -27,6 +27,7 @@ import {
   buildUserSkillStore,
   classifySkillTier,
   getLocalSkillUsageMap,
+  syncMarketplaceHub,
   validateSkillAgentScope,
   paths,
   loadSessionTurns,
@@ -64,10 +65,12 @@ import {
   type FeedbackScenario,
 } from './skillTrain.js'
 import { fetchUserSkillFeedbackRefs, type SkillFeedbackRef } from './skillUsageReporter.js'
-import { resolveLocalExecutionIfEnforced, localExecutionOverride } from './server.js'
-import type { Gateway, LocalExecutionDecision } from './server.js'
+import { resolveGatewayPort } from './gatewayTypes.js'
+import type { LocalExecutionDecision, LocalExecutionPort } from './contracts/gatewayPorts.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface SkillHandlersHost {
+  _localExecution: LocalExecutionPort
   _collectGenSessionExcerpts: Gateway['_collectGenSessionExcerpts']
   _collectSkillFeedbackScenarios: Gateway['_collectSkillFeedbackScenarios']
   _getAgentsConfigUserView: Gateway['_getAgentsConfigUserView']
@@ -200,7 +203,19 @@ export async function handleUserSkillsList(
   res: ServerResponse,
 ): Promise<void> {
   if (req.method !== 'GET') return this.sendError(res, 405, 'method not allowed')
-  await this.syncMarketplaceHubForManagement()
+  const url = new URL(req.url ?? '/', 'http://x')
+  const forceSync =
+    url.searchParams.get('sync') === '1' ||
+    url.searchParams.get('forceSync') === '1'
+  if (forceSync) {
+    try {
+      await syncMarketplaceHub({ timeoutMs: 4000, force: true })
+    } catch {
+      // Fail-soft: management reads must still work if marketplace sync is unavailable.
+    }
+  } else {
+    await this.syncMarketplaceHubForManagement()
+  }
   const store = buildUserSkillStore()
   // User-facing surface: never enumerate platform baseline/seed skills.
   const list = await enrichSkillsWithUsageMeta(await store.list({ includePlatform: false }))
@@ -338,9 +353,15 @@ export async function handleUserSkillItem(
       ) {
         return this.sendError(res, 400, 'invalid file path')
       }
-      const content = await store.view(skillName, fileParam, { includePlatform: false })
-      if (typeof content !== 'string') return this.sendError(res, 404, 'file not found')
-      this.sendJson(res, 200, { path: fileParam, content })
+      const file = await store.viewFile(skillName, fileParam, { includePlatform: false })
+      if (!file) return this.sendError(res, 404, 'file not found')
+      this.sendJson(res, 200, {
+        path: fileParam,
+        content: file.content,
+        size: file.size,
+        ...(file.isBinary ? { isBinary: true } : {}),
+        ...(file.truncated ? { truncated: true } : {}),
+      })
       return
     }
     const v = await store.view(skillName, undefined, { includePlatform: false })
@@ -723,7 +744,8 @@ export async function _skillEvalTurn(
   if (!agent) throw new Error('no agent available for eval')
   // 模型权威 §3:skill-eval 是**真实计费的本地 turn**(无 envelope)→ kind='turn'
   // (codex 意图不降级、直接结构化拒:换个模型跑分等于换了被测对象)。
-  const evalExec = await resolveLocalExecutionIfEnforced({
+  const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
+  const evalExec = await localExec.resolveLocalExecutionIfEnforced({
     agent,
     kind: 'turn',
     model,
@@ -735,7 +757,7 @@ export async function _skillEvalTurn(
     // 一致(spawn 用 agent.model,submit 再按 run.model 覆盖)。零行为变化。
     sessionKey,
     agent,
-    ...localExecutionOverride(evalExec),
+    ...localExec.localExecutionOverride(evalExec),
     channel: 'skill-eval',
     peerId: sessionKey,
     userId,
@@ -976,15 +998,15 @@ export async function _skillAutoRegressionTick(
       (prevWith !== null && withRate !== undefined && withRate < prevWith - 0.05)
     if (!regressed) continue
 
-    // 推送提醒(不自动改技能、不自动开训练 —— 修复动作由用户在管理中心发起)。
+    // 推送提醒(不自动改技能、不自动开训练 —— 修复动作由用户在工作台 → 技能发起)。
     const pct = (x?: number | null) => (x == null ? '?' : `${Math.round(x * 100)}%`)
     const lines = [
       failed
         ? `自动回归运行失败:${run.error ?? '未知错误'}`
         : `断言通过率 ${pct(prevWith)} → ${pct(withRate)}${b?.verdict ? `(${b.verdict})` : ''}`,
       `本次回归消耗:输入 ${run.usage.inputTokens.toLocaleString()} / 输出 ${run.usage.outputTokens.toLocaleString()} tokens(${run.usage.turns} 轮,实际扣费以账单为准)`,
-      '建议:打开 管理中心 → 技能 → 该技能 → 训练优化,让 AI 基于失败结果起草改进(草稿经你确认才会合并)。',
-      '不再需要提醒可在 管理中心 → 技能 → 评测 里关闭「每日自动回归」。',
+      '建议:打开 工作台 → 技能 → 该技能 → 训练优化,让 AI 基于失败结果起草改进(草稿经你确认才会合并)。',
+      '不再需要提醒可在 工作台 → 技能 → 评测 里关闭「每日自动回归」。',
     ]
     await this.cron
       ?.deliverNotice(lines.join('\n'), {
@@ -1057,6 +1079,7 @@ export async function _handleSkillTrainStart(
   const userStore = buildUserSkillStore()
   const current = await userStore.view(skillName, undefined, { includePlatform: false })
   if (!current || typeof current === 'string') return this.sendError(res, 404, 'skill not found')
+  if (current.writable !== true) return this.sendError(res, 403, 'skill is read-only')
 
   const guard = this.skillTrainJobs.canStart(skillName)
   if (!guard.ok) return this.sendError(res, 409, guard.reason ?? 'cannot start training')
@@ -1095,9 +1118,10 @@ export async function _handleSkillTrainStart(
 
   // 模型权威 §3:skill-train 是**真实计费的本地 turn**(无 envelope)→ kind='turn'。
   // 投影不可用 / 模型不可用 / codex 意图 → 结构化拒(HTTP 4xx/503),不 spawn runner。
+  const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
   let trainExec: LocalExecutionDecision | undefined
   try {
-    trainExec = await resolveLocalExecutionIfEnforced({
+    trainExec = await localExec.resolveLocalExecutionIfEnforced({
       agent,
       kind: 'turn',
       model: SKILL_TRAIN_DEFAULT_MODEL,
@@ -1114,7 +1138,7 @@ export async function _handleSkillTrainStart(
   const session = await this.sessions.getOrCreate({
     sessionKey: `skilltrain:${runId}`,
     agent,
-    ...localExecutionOverride(trainExec),
+    ...localExec.localExecutionOverride(trainExec),
     channel: 'skill-train',
     peerId: runId,
     userId,
@@ -1262,9 +1286,10 @@ export async function _handleSkillTrainComment(
   ].join('\n')
 
   // 模型权威 §3:同 skill-train 起训(本地 turn)。
+  const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
   let reviseExec: LocalExecutionDecision | undefined
   try {
-    reviseExec = await resolveLocalExecutionIfEnforced({
+    reviseExec = await localExec.resolveLocalExecutionIfEnforced({
       agent,
       kind: 'turn',
       model: SKILL_TRAIN_DEFAULT_MODEL,
@@ -1279,7 +1304,7 @@ export async function _handleSkillTrainComment(
   const session = await this.sessions.getOrCreate({
     sessionKey: `skilltrain:${runId}`,
     agent,
-    ...localExecutionOverride(reviseExec),
+    ...localExec.localExecutionOverride(reviseExec),
     channel: 'skill-train',
     peerId: runId,
     userId: run.userId,
@@ -1324,6 +1349,12 @@ export async function _handleSkillTrainMerge(
   if (targets.length === 0) return this.sendError(res, 404, 'no drafts to merge')
 
   const store = buildUserSkillStore()
+  for (const t of targets) {
+    const current = await store.view(t.name, undefined, { includePlatform: false })
+    if (current && typeof current !== 'string' && current.writable !== true) {
+      return this.sendError(res, 403, 'skill is read-only')
+    }
+  }
   const results: Array<{ name: string; ok: boolean; error?: string }> = []
   for (const t of targets) {
     const draft = await this.skillDrafts.readDraft(runId, t.name)

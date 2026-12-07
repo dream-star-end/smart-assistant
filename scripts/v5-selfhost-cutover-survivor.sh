@@ -398,6 +398,23 @@ disarm_kept() {
   log "已解除武装(kept-failed,未写 committed marker)"
 }
 
+# 后置保留集失败转入同操作官方 --rollback:绝不写 committed marker(本班未通过),
+# 仅释放父切流持有的 transient watch/timeout 单元,避免子 --rollback 武装同名单元时报
+# "Unit openclaude-v5-selfhost-cutover-watch.service was already loaded or has a fragment file"。
+disarm_for_rollback() {
+  local phase
+  phase="$(parse_state phase || true)"
+  if [[ "$phase" != verifying && "$phase" != rolling-back && "$phase" != compensate-failed ]]; then
+    log "phase=${phase:-none} 不允许 --disarm-for-rollback"
+    return 1
+  fi
+  systemctl stop openclaude-v5-selfhost-cutover-watch.service 2>/dev/null || true
+  systemctl stop openclaude-v5-selfhost-cutover-timeout.timer 2>/dev/null || true
+  systemctl stop openclaude-v5-selfhost-cutover-timeout.service 2>/dev/null || true
+  systemctl reset-failed openclaude-v5-selfhost-cutover-watch.service openclaude-v5-selfhost-cutover-timeout.timer openclaude-v5-selfhost-cutover-timeout.service 2>/dev/null || true
+  log "已释放父切流 survivor 单元以交接官方回滚(phase=${phase},未写 committed marker)"
+}
+
 selftest() {
   local base pid watch_pid i rc
   base="$(mktemp -d /tmp/v5-selfhost-survivor-selftest.XXXXXX)"
@@ -591,6 +608,7 @@ usage() {
   --arm        写 state 并用 systemd-run 武装 watch+timeout(仅 cutover 真窗口)
   --disarm     原子 fsync 写 committed marker;写失败必须非 0
   --disarm-kept  phase=kept-failed(门禁失败留在新版)时停 watch/timeout,不写 committed marker
+  --disarm-for-rollback  phase=verifying/rolling-back/compensate-failed 时释放父 watch/timeout 单元交接子回滚,不写 committed marker
   --set-phase  把已武装 state 的 phase 原子落盘(覆盖第一个 unit 前必须先写 mutated)
   --selftest   假 phase + 故意 kill 模拟 executor,不碰真 unit
 EOF
@@ -605,6 +623,7 @@ case "${1:-}" in
     ;;
   --disarm) disarm ;;
   --disarm-kept) disarm_kept ;;
+  --disarm-for-rollback) disarm_for_rollback ;;
   --set-phase)
     [[ $# -ge 2 ]] || { usage >&2; exit 2; }
     set_phase "$2"

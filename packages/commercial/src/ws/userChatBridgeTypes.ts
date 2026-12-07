@@ -3,9 +3,16 @@
  * UXE-A1 / PR #1199). Behavior-neutral move.
  */
 
-import type { AuthoritySigner } from "./authoritySigner.js";
-import type { AuthorityKeyCensus } from "./authorityKeyCensus.js";
+import {
+  isCollaborationMode,
+  normalizeCollabMode,
+  parseSwarmSlashCommand,
+  type CollaborationMode,
+} from "@openclaude/protocol";
 import type { ModelCatalogCache } from "../billing/modelCatalog.js";
+import type { NodeAgentTarget } from "../compute-pool/nodeAgentClient.js";
+import type { AuthorityKeyCensus } from "./authorityKeyCensus.js";
+import type { AuthoritySigner } from "./authoritySigner.js";
 
 export interface BridgeMetricSink {
   /** 一条用户帧已转发到容器(bytes 是 raw 字节数,含 binary)。 */
@@ -129,3 +136,109 @@ export interface ModelCheckerHandle {
 /** 容器 attestation 帧 type —— 与 gateway `modelAuthority.CONTAINER_ATTEST_FRAME_TYPE` 同值
  *  (两包不互相 import,parity 由 modelAuthorityBridge.test.ts 锁定)。 */
 export const CONTAINER_ATTEST_FRAME_TYPE = "outbound.control.container_attest";
+
+export type ResolveContainerEndpoint = (
+  uid: bigint,
+) => Promise<{
+  host: string;
+  port: number;
+  containerId?: number;
+  coldStart?: boolean;
+  tunnel?: {
+    hostId: string;
+    containerInternalId: string;
+    nodeAgent: NodeAgentTarget;
+  };
+  desktop?: { containerId: number };
+  bundleRev?: string;
+  runtimeRelease?: string;
+}>;
+
+export type CronOriginExecutorClaimResult =
+  | { kind: "claimed" }
+  | { kind: "not_claimed" }
+  | { kind: "rejected" }
+  | { kind: "delivery_unknown" };
+
+export type CronOriginExecutor = ((payload: {
+  encoded: Buffer;
+  admitted: {
+    clientMessageId: string;
+    sessionId: string;
+    agentId: string;
+    dispatchId: string;
+    billingRequestId: string;
+    attemptNo: number;
+    leaseEpoch: number;
+    leaseOwnerId: string;
+    anchorSeq: bigint | null;
+    requestHash: string;
+  };
+}) => CronOriginExecutorClaimResult | Promise<CronOriginExecutorClaimResult>) & {
+  agentContainerId?: number | null;
+  runtimeKind?: "docker" | "desktop" | null;
+  isAvailable?: () => boolean;
+};
+
+export type CronOriginInjectInput = {
+  uid: bigint;
+  sessionId: string;
+  text: string;
+  clientMessageId: string;
+  agentId: string;
+};
+
+export type CronOriginInjectResult =
+  | { kind: "injected" }
+  | { kind: "gone" }
+  | { kind: "in_flight" }
+  | { kind: "no_transport" }
+  | { kind: "failed"; reason: string };
+
+export function resolveAntigravitySwarmTurnPolicy(
+  parsedCapture: Record<string, unknown>,
+  recoveryJob: { readonly recoveryMode?: string | undefined } | undefined,
+): {
+  allowSwarmMemberModels: boolean;
+  forwardedSwarmMode: boolean | undefined;
+  forwardedCollabMode: CollaborationMode | undefined;
+} {
+  const rawSwarmText =
+    parsedCapture.content &&
+    typeof parsedCapture.content === "object" &&
+    typeof (parsedCapture.content as { text?: unknown }).text === "string"
+      ? (parsedCapture.content as { text: string }).text
+      : "";
+  const explicitSlashSwarm = Boolean(parseSwarmSlashCommand(rawSwarmText)?.matched);
+  const hasExplicitCollabMode = isCollaborationMode(parsedCapture.collabMode);
+  const normalizedCollabMode = normalizeCollabMode(parsedCapture);
+  const isExplicitSwarmTurn = normalizedCollabMode === "swarm" || explicitSlashSwarm;
+  const isLegacyUnknownCheckpointRecovery =
+    !hasExplicitCollabMode &&
+    typeof parsedCapture.swarmMode !== "boolean" &&
+    !explicitSlashSwarm &&
+    recoveryJob?.recoveryMode === "checkpoint";
+  const allowSwarmMemberModels = isExplicitSwarmTurn || isLegacyUnknownCheckpointRecovery;
+  const forwardedSwarmMode: boolean | undefined = isExplicitSwarmTurn
+    ? true
+    : hasExplicitCollabMode
+      ? false
+      : parsedCapture.swarmMode === false
+        ? false
+        : recoveryJob
+          ? undefined
+          : false;
+  const forwardedCollabMode: CollaborationMode | undefined = explicitSlashSwarm
+    ? "swarm"
+    : hasExplicitCollabMode
+      ? normalizedCollabMode
+      : isExplicitSwarmTurn
+        ? "swarm"
+        : isLegacyUnknownCheckpointRecovery ||
+            (recoveryJob &&
+              typeof parsedCapture.swarmMode !== "boolean" &&
+              parsedCapture.teamMode !== true)
+          ? undefined
+          : normalizedCollabMode;
+  return { allowSwarmMemberModels, forwardedSwarmMode, forwardedCollabMode };
+}

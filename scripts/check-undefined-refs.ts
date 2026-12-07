@@ -34,7 +34,7 @@
 //   npx tsx scripts/check-undefined-refs.ts        # scan all, exit 1 on issues
 //   npx tsx scripts/check-undefined-refs.ts file.js  # scan one file
 
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -447,6 +447,10 @@ function main() {
   if (args.length > 0) {
     files = args.map((a) => resolve(process.cwd(), a));
   } else {
+    if (!existsSync(MODULES_DIR)) {
+      console.log("OK: skipped (legacy packages/web/public/modules removed).");
+      process.exit(0);
+    }
     files = readdirSync(MODULES_DIR)
       .filter((f) => f.endsWith(".js"))
       .sort()

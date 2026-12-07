@@ -187,5 +187,18 @@ describe("轮次标题人话化与步骤命令噪音清洗(OCV5-834)", () => {
     expect(cleaned).not.toContain("env HOME=");
     expect(cleaned).not.toContain("GIT_CONFIG_COUNT");
     expect(cleaned).not.toContain("set -euo");
+
+    const ocBashHostCmd = [
+      "set -euo pipefail",
+      'env HOME=/home/agent /home/agent/.local/bin/host "',
+      "set -euo pipefail",
+      "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'",
+      "cd /opt/openclaude/openclaude-v5-selfhost",
+      "git status -sb",
+      '"',
+    ].join("\n");
+    expect(
+      formatStepSummary("mcp__openclaude-memory__oc_bash", { command: ocBashHostCmd }, "set -euo pipefail…"),
+    ).toBe("git status -sb");
   });
 });

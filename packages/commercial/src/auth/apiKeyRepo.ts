@@ -36,7 +36,13 @@ const KEY_PREFIX_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
  */
 export class ApiKeyRepoError extends Error {
   constructor(
-    readonly code: "LABEL_INVALID" | "LIMIT_INVALID" | "PREFIX_COLLISION_RETRIES_EXHAUSTED",
+    readonly code:
+      | "LABEL_INVALID"
+      | "LIMIT_INVALID"
+      | "EXPIRES_INVALID"
+      | "ALLOWED_MODELS_INVALID"
+      | "RPM_LIMIT_INVALID"
+      | "PREFIX_COLLISION_RETRIES_EXHAUSTED",
     message: string,
   ) {
     super(message);
@@ -64,6 +70,12 @@ export interface ApiKeyRow {
   creditLimit: bigint | null;
   /** 0277:经该 key 已结算的名义积分累计(预检缓存)。 */
   spentCredits: bigint;
+  /** OCV5-1117: 过期时间; null = 永不过期。 */
+  expiresAt: Date | null;
+  /** OCV5-1117: 允许调用的模型白名单; null = 全部已授权模型。 */
+  allowedModels: string[] | null;
+  /** OCV5-1117: 单 key 每分钟请求上限; null = 使用系统默认上限。 */
+  rpmLimit: number | null;
 }
 
 /**
@@ -80,21 +92,42 @@ export interface ApiKeySummary {
   disabledAt: Date | null;
   creditLimit: bigint | null;
   spentCredits: bigint;
+  expiresAt: Date | null;
+  allowedModels: string[] | null;
+  rpmLimit: number | null;
 }
 
-/** PATCH /api/me/api-keys/:id 允许修改的字段(0277)。缺省字段不动。 */
+/** POST /api/me/api-keys 可选创建参数(OCV5-1117)。 */
+export interface ApiKeyCreateOptions {
+  /** null/undefined → 不限; bigint 必须 > 0。 */
+  creditLimit?: bigint | null;
+  /** null/undefined → 永不过期。 */
+  expiresAt?: Date | null;
+  /** null/undefined → 全部模型; 非空 string[]。 */
+  allowedModels?: string[] | null;
+  /** null/undefined → 默认限流; 正整数 1..10000。 */
+  rpmLimit?: number | null;
+}
+
+/** PATCH /api/me/api-keys/:id 允许修改的字段(0277 + OCV5-1117)。缺省字段不动。 */
 export interface ApiKeyPatch {
   label?: string;
   /** true → disabled_at = now()(已禁用则保持原时间);false → NULL。 */
   disabled?: boolean;
   /** null → 清除上限;bigint 必须 > 0。 */
   creditLimit?: bigint | null;
+  /** null → 永不过期; Date → 更新过期时间。 */
+  expiresAt?: Date | null;
+  /** null → 允许全部模型; 非空 string[] → 限制白名单。 */
+  allowedModels?: string[] | null;
+  /** null → 默认限流; 正整数 1..10000。 */
+  rpmLimit?: number | null;
 }
 
 /**
  * `create` 返回 — 明文 token 仅此一次。
  *
- * `plaintext` 形如 `oc-cc.<8 base36>.<48 hex>`(plan §3.2.2)。
+ * `plaintext` 形如 `sk-oc.<8 base36>.<48 hex>`(OCV5-1117)。
  * 用户必须立即保存,后端永远无法重新构造该字符串。
  */
 export interface CreatedApiKey {
@@ -104,11 +137,15 @@ export interface CreatedApiKey {
   keyPrefix: string;
   label: string;
   createdAt: Date;
+  creditLimit: bigint | null;
+  expiresAt: Date | null;
+  allowedModels: string[] | null;
+  rpmLimit: number | null;
 }
 
 export interface ApiKeyRepo {
   /** 创建新 key。label trim 后 1..80 字符;prefix 碰撞自动重试 ≤ 3 次。 */
-  create(userId: bigint, label: string): Promise<CreatedApiKey>;
+  create(userId: bigint, label: string, opts?: ApiKeyCreateOptions): Promise<CreatedApiKey>;
 
   /**
    * 按 prefix 查 **active**(未撤销)key。
@@ -168,7 +205,7 @@ function generateApiKeySecret(): { prefix: string; secretHex: string; plaintext:
     prefix += KEY_PREFIX_ALPHABET[prefixBytes[i]! % 36];
   }
   const secretHex = randomBytes(24).toString("hex");
-  const plaintext = `oc-cc.${prefix}.${secretHex}`;
+  const plaintext = `sk-oc.${prefix}.${secretHex}`;
   return { prefix, secretHex, plaintext };
 }
 
@@ -196,6 +233,9 @@ interface DbRowSummary {
   /** BIGINT 以十进制字符串返回(pg 默认),可能为 null。 */
   credit_limit: string | null;
   spent_credits: string;
+  expires_at?: Date | string | null;
+  allowed_models?: string[] | null;
+  rpm_limit?: number | string | null;
 }
 
 interface DbRowFull extends DbRowSummary {
@@ -213,6 +253,71 @@ function optBigInt(v: string | number | bigint | null | undefined): bigint | nul
   }
 }
 
+function optDate(v: Date | string | null | undefined): Date | null {
+  if (v === null || v === undefined || v === "") return null;
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function optStringArray(v: unknown): string[] | null {
+  if (v === null || v === undefined) return null;
+  if (!Array.isArray(v)) return null;
+  const out = v.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+  return out.length > 0 ? out : null;
+}
+
+function optInt(v: number | string | null | undefined): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function normalizeAllowedModels(models: string[] | null | undefined): string[] | null {
+  if (models === undefined || models === null) return null;
+  if (!Array.isArray(models) || models.length === 0 || models.length > 100) {
+    throw new ApiKeyRepoError(
+      "ALLOWED_MODELS_INVALID",
+      "allowed_models must be null or a non-empty array of 1..100 model IDs",
+    );
+  }
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const m of models) {
+    if (typeof m !== "string") {
+      throw new ApiKeyRepoError("ALLOWED_MODELS_INVALID", "allowed_models entries must be strings");
+    }
+    const trimmed = m.trim();
+    if (trimmed.length === 0 || trimmed.length > 120) {
+      throw new ApiKeyRepoError(
+        "ALLOWED_MODELS_INVALID",
+        "allowed_models entries must be 1..120 chars",
+      );
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      normalized.push(trimmed);
+    }
+  }
+  return normalized;
+}
+
+function validateRpmLimit(rpm: number | null | undefined): number | null {
+  if (rpm === undefined || rpm === null) return null;
+  if (typeof rpm !== "number" || !Number.isInteger(rpm) || rpm < 1 || rpm > 10_000) {
+    throw new ApiKeyRepoError("RPM_LIMIT_INVALID", "rpm_limit must be an integer between 1 and 10000");
+  }
+  return rpm;
+}
+
+function validateExpiresAt(d: Date | null | undefined): Date | null {
+  if (d === undefined || d === null) return null;
+  if (!(d instanceof Date) || Number.isNaN(d.getTime())) {
+    throw new ApiKeyRepoError("EXPIRES_INVALID", "expires_at must be a valid Date or null");
+  }
+  return d;
+}
+
 function mapSummaryRow(r: DbRowSummary): ApiKeySummary {
   return {
     id: BigInt(r.id),
@@ -223,6 +328,9 @@ function mapSummaryRow(r: DbRowSummary): ApiKeySummary {
     disabledAt: r.disabled_at ?? null,
     creditLimit: optBigInt(r.credit_limit),
     spentCredits: optBigInt(r.spent_credits) ?? 0n,
+    expiresAt: optDate(r.expires_at),
+    allowedModels: optStringArray(r.allowed_models),
+    rpmLimit: optInt(r.rpm_limit),
   };
 }
 
@@ -236,14 +344,14 @@ function mapFullRow(r: DbRowFull): ApiKeyRow {
 
 /** SELECT 列白名单(**不含 key_hash**),list / update RETURNING 共用。 */
 const SUMMARY_COLUMNS =
-  "id, label, key_prefix, created_at, last_used_at, disabled_at, credit_limit, spent_credits";
+  "id, label, key_prefix, created_at, last_used_at, disabled_at, credit_limit, spent_credits, expires_at, allowed_models, rpm_limit";
 
 /**
  * Postgres 实现。注入 Pool 让单测能用 mock pool(同 Phase 0 baseline 风格)。
  */
 export function makePgApiKeyRepo(pool: Pool): ApiKeyRepo {
   return {
-    async create(userId, label) {
+    async create(userId, label, opts) {
       const trimmed = typeof label === "string" ? label.trim() : "";
       if (trimmed.length < 1 || trimmed.length > 80) {
         throw new ApiKeyRepoError(
@@ -252,15 +360,35 @@ export function makePgApiKeyRepo(pool: Pool): ApiKeyRepo {
         );
       }
 
+      let creditLimit: bigint | null = null;
+      if (opts?.creditLimit !== undefined && opts.creditLimit !== null) {
+        if (opts.creditLimit <= 0n) {
+          throw new ApiKeyRepoError("LIMIT_INVALID", "credit_limit must be a positive integer");
+        }
+        creditLimit = opts.creditLimit;
+      }
+      const expiresAt = validateExpiresAt(opts?.expiresAt);
+      const allowedModels = normalizeAllowedModels(opts?.allowedModels);
+      const rpmLimit = validateRpmLimit(opts?.rpmLimit);
+
       for (let attempt = 0; attempt < 3; attempt++) {
         const { prefix, secretHex, plaintext } = generateApiKeySecret();
         const keyHash = hashApiKeySecret(secretHex);
         try {
           const r = await pool.query<{ id: string; created_at: Date }>(
-            `INSERT INTO user_api_keys(user_id, label, key_prefix, key_hash)
-             VALUES ($1, $2, $3, $4)
+            `INSERT INTO user_api_keys(user_id, label, key_prefix, key_hash, credit_limit, expires_at, allowed_models, rpm_limit)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
              RETURNING id, created_at`,
-            [userId.toString(), trimmed, prefix, keyHash],
+            [
+              userId.toString(),
+              trimmed,
+              prefix,
+              keyHash,
+              creditLimit === null ? null : creditLimit.toString(),
+              expiresAt,
+              allowedModels,
+              rpmLimit,
+            ],
           );
           const row = r.rows[0]!;
           return {
@@ -269,6 +397,10 @@ export function makePgApiKeyRepo(pool: Pool): ApiKeyRepo {
             keyPrefix: prefix,
             label: trimmed,
             createdAt: row.created_at,
+            creditLimit,
+            expiresAt,
+            allowedModels,
+            rpmLimit,
           };
         } catch (err) {
           // 仅 PG unique_violation(23505)且约束名匹配 key_prefix 才重试。
@@ -338,6 +470,33 @@ export function makePgApiKeyRepo(pool: Pool): ApiKeyRepo {
           }
           params.push(patch.creditLimit.toString());
           sets.push(`credit_limit = $${params.length}`);
+        }
+      }
+      if (patch.expiresAt !== undefined) {
+        const exp = validateExpiresAt(patch.expiresAt);
+        if (exp === null) {
+          sets.push("expires_at = NULL");
+        } else {
+          params.push(exp);
+          sets.push(`expires_at = $${params.length}`);
+        }
+      }
+      if (patch.allowedModels !== undefined) {
+        const allowed = normalizeAllowedModels(patch.allowedModels);
+        if (allowed === null) {
+          sets.push("allowed_models = NULL");
+        } else {
+          params.push(allowed);
+          sets.push(`allowed_models = $${params.length}`);
+        }
+      }
+      if (patch.rpmLimit !== undefined) {
+        const rpm = validateRpmLimit(patch.rpmLimit);
+        if (rpm === null) {
+          sets.push("rpm_limit = NULL");
+        } else {
+          params.push(rpm);
+          sets.push(`rpm_limit = $${params.length}`);
         }
       }
       if (sets.length === 0) {

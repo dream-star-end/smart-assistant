@@ -1,22 +1,15 @@
 /**
- * 「管理中心」视觉预览场景集（UI/UX 改造前后的视觉基线）。
- *
- * 每个场景直接渲染整壳 <ManageCenter open tab=… />，因此截图里同时包含 Dialog 外框 +
- * Tab 条 + 目标面板，能一并暴露壳与面板的密度/对齐问题。
- *
- * mock 数据刻意贴近真实用户数据：中文名称、长短不一的描述、混合状态（启用/停用/
- * 冲突/失效/只读/待更新），目的是暴露真实布局问题（文本溢出、行高、徽章换行），
- * 而不是验证功能。
- *
- * 时间字段的确定性约定：
- *   - 走 relativeTime() 的字段（记忆 mtimeMs / 梦境 finishedAt）
- *     一律用「相对 now 的固定偏移」，这样每次跑出来的文案恒定（"3 天前"）。
- *   - 走 toLocaleString() 的绝对时间（cron nextRunAt）用固定 ISO，
- *     渲染结果本身就是稳定的绝对日期。
+ * 「管理中心」视觉预览场景集（OCV5-1001 / OCV5-1025 / OCV5-1040 拆分后对应各独立工作区：
+ * MemoryWorkspaceView / AutomationsWorkspaceView / PluginsWorkspaceView / SkillsWorkspaceView）。
+ * mock 数据贴近真实中文场景；相对时间用固定偏移，绝对时间用固定 ISO。
  */
 import type { ReactNode } from "react";
 
-import { ManageCenter, type ManageTab } from "../../src/components/ManageCenter";
+import { AutomationsWorkspaceView } from "../../src/components/manage/AutomationsWorkspaceView";
+import { MemoryWorkspaceView } from "../../src/components/manage/MemoryWorkspaceView";
+import { PluginsWorkspaceView } from "../../src/components/manage/PluginsWorkspaceView";
+import { SkillsWorkspaceView } from "../../src/components/manage/SkillsWorkspaceView";
+import { ConnectorsTab } from "../../src/components/settings/ConnectorsTab";
 import { ApiError } from "../../src/lib/api";
 import { createMemoryAuthSession } from "../../src/lib/authSession";
 import type {
@@ -26,6 +19,7 @@ import type {
   KnowledgePlanetAutomationView,
   PluginManagementResponse,
 } from "../../src/lib/connectors";
+import type { ManageTab } from "../../src/lib/manageTabs";
 import type {
   AutoDreamReportResponse,
   CronJob,
@@ -65,7 +59,7 @@ const fail = (status: number, message: string, code?: string) => () =>
 
 // ── 共享基础数据 ────────────────────────────────────────────────────────────
 
-/** ManageCenter 的 agents prop（全能助手 + 已安装市场智能体）。 */
+/** MemoryWorkspaceView 的 agents prop（全能助手 + 已安装市场智能体）。 */
 const AGENTS: { id: string; name: string }[] = [
   { id: "main", name: "全能助手" },
   { id: "agent_research_9f21", name: "科研助理 · 文献综述" },
@@ -138,18 +132,10 @@ const BASE: ApiMockTable = {
 };
 
 function shell(tab: ManageTab): ReactNode {
-  return (
-    <ManageCenter
-      open
-      tab={tab}
-      auth={auth}
-      agentId="main"
-      agents={AGENTS}
-      onTabChange={() => {}}
-      onClose={() => {}}
-      onOpenMarketplace={() => {}}
-    />
-  );
+  if (tab === "memory") return <MemoryWorkspaceView auth={auth} agentId="main" agents={AGENTS} />;
+  if (tab === "cron") return <AutomationsWorkspaceView auth={auth} />;
+  if (tab === "skills") return <SkillsWorkspaceView auth={auth} />;
+  return <PluginsWorkspaceView auth={auth} ConnectorsComponent={ConnectorsTab} />;
 }
 
 // ── 记忆（memdir 文件列表 + 用户画像） ───────────────────────────────────────

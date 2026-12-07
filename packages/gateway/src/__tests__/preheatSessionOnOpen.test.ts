@@ -39,7 +39,7 @@ function makeFake(overrides: Partial<Record<string, unknown>> = {}) {
       },
     },
     _getAgentsConfig: async () => ({ agents: [{ id: 'main' }] }),
-    deps: { config: { defaults: { model: 'glm-5.3-zai' } } },
+    deps: { config: { defaults: { model: 'glm-5.3' } } },
     _sessionOpenPreheatAt: new Map<string, number>(),
     ...overrides,
   }
@@ -110,11 +110,11 @@ describe('validateEnginePreheatBody', () => {
     const r = validateEnginePreheatBody({
       sessionId: 'webtest1234',
       agentId: 'main',
-      modelId: 'glm-5.3-zai',
+      modelId: 'glm-5.3',
     })
     assert.equal(r.ok, true)
     if (!r.ok) return
-    assert.equal(r.payload.modelId, 'glm-5.3-zai')
+    assert.equal(r.payload.modelId, 'glm-5.3')
   })
   test('拒绝缺 sessionId / 非法 agentId', () => {
     assert.equal(validateEnginePreheatBody({ agentId: 'main' }).ok, false)
@@ -131,7 +131,7 @@ describe('_preheatSessionOnOpen', () => {
     Reflect.deleteProperty(process.env, 'OC_ENGINE_PREHEAT')
     setContainerEnv()
     const { fake, calls } = makeFake()
-    invoke(fake, { agentId: 'main', modelId: 'glm-5.3-zai' })
+    invoke(fake, { agentId: 'main', modelId: 'glm-5.3' })
     await settle()
     assert.deepEqual(calls, [])
   })
@@ -187,7 +187,7 @@ describe('_preheatSessionOnOpen', () => {
         throw new Error('catalog projection unavailable')
       },
     })
-    invoke(fake, { agentId: 'main', modelId: 'glm-5.3-zai' })
+    invoke(fake, { agentId: 'main', modelId: 'glm-5.3' })
     await settle()
     assert.equal(calls.some((c) => c.kind === 'getOrCreate'), false)
     assert.equal(calls.some((c) => c.kind === 'preheatRunner'), false)
@@ -200,7 +200,7 @@ describe('_preheatSessionOnOpen', () => {
     const posted: unknown[] = []
     const { fake, calls } = makeFake({
       deps: {
-        config: { defaults: { model: 'glm-5.3-zai' } },
+        config: { defaults: { model: 'glm-5.3' } },
         commercial: {
           preheatUserContainer: async (args: unknown) => {
             posted.push(args)
@@ -208,7 +208,7 @@ describe('_preheatSessionOnOpen', () => {
         },
       },
     })
-    invoke(fake, { agentId: 'main', modelId: 'glm-5.3-zai' }, 'c:3')
+    invoke(fake, { agentId: 'main', modelId: 'glm-5.3' }, 'c:3')
     await settle()
     assert.equal(calls.some((c) => c.kind === 'preheatRunner'), false)
     assert.equal(calls.some((c) => c.kind === 'getOrCreate'), false)
@@ -217,7 +217,7 @@ describe('_preheatSessionOnOpen', () => {
       userId: 'c:3',
       sessionId: 'webtest1234',
       agentId: 'main',
-      modelId: 'glm-5.3-zai',
+      modelId: 'glm-5.3',
     })
   })
 
@@ -226,7 +226,7 @@ describe('_preheatSessionOnOpen', () => {
     clearContainerEnv()
     const { fake, calls } = makeFake({
       deps: {
-        config: { defaults: { model: 'glm-5.3-zai' } },
+        config: { defaults: { model: 'glm-5.3' } },
         commercial: {
           preheatUserContainer: async () => {
             throw new Error('container 503')
@@ -234,7 +234,7 @@ describe('_preheatSessionOnOpen', () => {
         },
       },
     })
-    invoke(fake, { agentId: 'main', modelId: 'glm-5.3-zai' }, 'c:3')
+    invoke(fake, { agentId: 'main', modelId: 'glm-5.3' }, 'c:3')
     await settle()
     assert.equal(calls.some((c) => c.kind === 'preheatRunner'), false)
     assert.ok(calls.some((c) => c.kind.startsWith('warn:')))
@@ -246,7 +246,7 @@ describe('_preheatSessionOnOpen', () => {
     let n = 0
     const { fake } = makeFake({
       deps: {
-        config: { defaults: { model: 'glm-5.3-zai' } },
+        config: { defaults: { model: 'glm-5.3' } },
         commercial: {
           preheatUserContainer: async () => {
             n += 1
@@ -254,8 +254,8 @@ describe('_preheatSessionOnOpen', () => {
         },
       },
     })
-    invoke(fake, { agentId: 'main', modelId: 'glm-5.3-zai' }, 'c:3')
-    invoke(fake, { agentId: 'main', modelId: 'glm-5.3-zai' }, 'c:3')
+    invoke(fake, { agentId: 'main', modelId: 'glm-5.3' }, 'c:3')
+    invoke(fake, { agentId: 'main', modelId: 'glm-5.3' }, 'c:3')
     await settle()
     assert.equal(n, 1)
     assert.ok(SESSION_OPEN_PREHEAT_DEBOUNCE_MS >= 1_000)
@@ -271,7 +271,7 @@ describe('handleEnginePreheat', () => {
       sendJson: (_res: unknown, status: number) => void
     }
     ext.readBody = async () =>
-      JSON.stringify({ sessionId: 'webtest1234', agentId: 'main', modelId: 'glm-5.3-zai' })
+      JSON.stringify({ sessionId: 'webtest1234', agentId: 'main', modelId: 'glm-5.3' })
     ext.sendJson = (_res, status) => {
       statuses.push(status)
     }
@@ -338,7 +338,7 @@ test('draft internal fields survive validation and reach creation without a dura
   const statuses: number[] = []
   const ext = Object.assign(fake, {
     readBody: async () => JSON.stringify({ sessionId: 'webtest1234', agentId: 'main',
-      modelId: 'glm-5.3-zai', effortLevel: 'high', workspaceMode: 'isolated_v1' }),
+      modelId: 'glm-5.3', effortLevel: 'high', workspaceMode: 'isolated_v1' }),
     sendJson: (_res: unknown, status: number) => { statuses.push(status) },
   })
   await (Gateway.prototype as unknown as { handleEnginePreheat: (req: unknown, res: unknown) => Promise<void> })

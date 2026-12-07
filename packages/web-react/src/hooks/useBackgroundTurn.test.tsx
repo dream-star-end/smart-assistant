@@ -140,7 +140,7 @@ function GuardHarness({
 async function queueText(text: string) {
   fireEvent.change(screen.getByRole("textbox"), { target: { value: text } });
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "排队发送" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
   });
 }
 
@@ -239,5 +239,19 @@ describe("「继续」软确认(B4-SPEC §3.5):只提示,不拦截", () => {
     expect(confirm).not.toHaveBeenCalled();
     await expect(result.current.guardSend("继续", [], run)).resolves.toBe("sent");
     expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  test("runningSendBehavior 为 steer 或 interrupt 时尊重用户所选策略，不弹多余软确认", async () => {
+    for (const behavior of ["steer", "interrupt"] as const) {
+      const { result, confirm, unmount } = renderTurn({
+        sess: makeSess(),
+        runningSendBehavior: behavior,
+      });
+      const run = vi.fn(() => "sent-fast");
+      await expect(result.current.guardSend("继续", undefined, run)).resolves.toBe("sent-fast");
+      expect(confirm).not.toHaveBeenCalled();
+      expect(run).toHaveBeenCalledTimes(1);
+      unmount();
+    }
   });
 });

@@ -21,8 +21,10 @@ const {
   searchSkillMetadata,
   buildAgentSkillStore,
   buildUserSkillStore,
+  normalizeSkillAgentScope,
   normalizeSkillPriority,
   parseFrontmatter,
+  validateSkillAgentScope,
 } = await import('../skillStore.js')
 const { paths } = await import('../paths.js')
 
@@ -667,5 +669,139 @@ describe('SkillStore — project overlay vs main-only shared', () => {
     const viewed = await stage.view('proj-skill')
     assert.ok(viewed && typeof viewed !== 'string')
     assert.equal((viewed as { layer: string }).layer, 'project')
+  })
+})
+
+describe('SkillStore.viewFile binary & large-file protection (OCV5-997)', () => {
+  it('detects binary by extension and NUL-byte sniffing, and truncates oversized text cleanly on UTF-8 boundary', async () => {
+    const { mkdir: mkd, writeFile: wf } = await import('node:fs/promises')
+    const { MAX_SKILL_FILE_READ_BYTES, SkillStore } = await import('../skillStore.js')
+    const shared = paths.sharedSkillsDir
+    const skillDir = join(shared, 'binary-guard')
+    await writeSkillMd(shared, 'binary-guard', fm('binary-guard', 'binary & truncation guard'))
+    await mkd(join(skillDir, 'assets'), { recursive: true })
+    await mkd(join(skillDir, 'references'), { recursive: true })
+
+    // 1) Binary by extension (.png)
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01])
+    await wf(join(skillDir, 'assets', 'preview.png'), pngBytes)
+
+    // 2) Binary by NUL-byte sniff (no binary extension)
+    const rawBin = Buffer.from([0x48, 0x65, 0x6c, 0x00, 0x6c, 0x6f])
+    await wf(join(skillDir, 'assets', 'payload.dat'), rawBin)
+
+    // 3) Normal UTF-8 text
+    await wf(join(skillDir, 'references', 'guide.md'), '# 指南\nhello world\n', 'utf-8')
+
+    // 4) Oversized UTF-8 text with multi-byte CJK chars crossing truncation boundary
+    const cjk = '测'.repeat(300) // 900 bytes (3 bytes each)
+    await wf(join(skillDir, 'references', 'large.txt'), cjk, 'utf-8')
+
+    const store = new SkillStore('main', { sharedDir: shared, scopeMode: 'management' })
+
+    const pngRes = await store.viewFile('binary-guard', 'assets/preview.png', { includePlatform: false })
+    assert.deepEqual(pngRes, { content: '', size: pngBytes.length, isBinary: true, truncated: false })
+
+    const nulRes = await store.viewFile('binary-guard', 'assets/payload.dat', { includePlatform: false })
+    assert.deepEqual(nulRes, { content: '', size: rawBin.length, isBinary: true, truncated: false })
+
+    const okRes = await store.viewFile('binary-guard', 'references/guide.md', { includePlatform: false })
+    assert.ok(okRes)
+    assert.equal(okRes.isBinary, false)
+    assert.equal(okRes.truncated, false)
+    assert.equal(okRes.content, '# 指南\nhello world\n')
+
+    // Truncate at 10 bytes: '测' is 3 bytes so 10 bytes splits the 4th char -> should trim cleanly to 3 chars (9 bytes), no U+FFFD!
+    const truncRes = await store.viewFile('binary-guard', 'references/large.txt', {
+      includePlatform: false,
+      maxBytes: 10,
+    })
+    assert.ok(truncRes)
+    assert.equal(truncRes.isBinary, false)
+    assert.equal(truncRes.truncated, true)
+    assert.equal(truncRes.size, 900)
+    assert.equal(truncRes.content, '测测测')
+    assert.equal(truncRes.content.includes('\uFFFD'), false)
+    assert.equal(MAX_SKILL_FILE_READ_BYTES, 512 * 1024)
+
+    // Path traversal blocked
+    assert.equal(await store.viewFile('binary-guard', '../other/SKILL.md', { includePlatform: false }), null)
+  })
+})
+
+describe('SkillStore — explicit empty agentIds [] disables skill cleanly (P0-1)', () => {
+  it('validateSkillAgentScope and normalizeSkillAgentScope preserve explicit [] while rejecting bad entries', () => {
+    assert.deepEqual(validateSkillAgentScope([]), { ok: true, agentIds: [] })
+    assert.deepEqual(validateSkillAgentScope(['main', 'main', ' office ']), {
+      ok: true,
+      agentIds: ['main', 'office'],
+    })
+    assert.equal(validateSkillAgentScope('main').ok, false)
+    assert.equal(validateSkillAgentScope(['']).ok, false)
+    assert.equal(validateSkillAgentScope(['bad/id']).ok, false)
+    assert.equal(validateSkillAgentScope([123]).ok, false)
+
+    // Explicit empty array stays [] (never falls back to ['main'])
+    assert.deepEqual(normalizeSkillAgentScope([]), [])
+    assert.deepEqual(normalizeSkillAgentScope([], ['office']), [])
+    // Missing/non-array still defaults to ['main'] or fallback
+    assert.deepEqual(normalizeSkillAgentScope(undefined), ['main'])
+    assert.deepEqual(normalizeSkillAgentScope(undefined, ['office']), ['office'])
+    // Non-empty array of only invalid ids falls back
+    assert.deepEqual(normalizeSkillAgentScope(['', 'bad/id']), ['main'])
+  })
+
+  it('persists agentIds: [] on disk, hides from runtime, preserves [] across body edits, and re-enables cleanly', async () => {
+    const shared = join(testHome, 'shared-disable-test')
+    await mkdir(shared, { recursive: true })
+
+    const mgmt = new SkillStore('main', { sharedDir: shared, scopeMode: 'management' })
+    const runtimeMain = new SkillStore('main', { sharedDir: shared, scopeMode: 'runtime' })
+
+    const saved = await mgmt.save(
+      { name: 'disable-demo', description: 'self-authored skill' },
+      '# Demo\nInitial body',
+    )
+    assert.equal(saved.ok, true)
+    assert.ok((await runtimeMain.list({ includePlatform: false })).some((s) => s.name === 'disable-demo'))
+
+    // Disable via setAgentScope([])
+    const disabled = await mgmt.setAgentScope('disable-demo', [])
+    assert.equal(disabled.ok, true)
+
+    // Read back from disk in management mode: must stay [], never revert to ["main"]
+    const mgmtList = await mgmt.list({ includePlatform: false })
+    const listed = mgmtList.find((s) => s.name === 'disable-demo')
+    assert.ok(listed)
+    assert.deepEqual(listed.agentIds, [])
+
+    const viewed = await mgmt.view('disable-demo', undefined, { includePlatform: false })
+    assert.ok(viewed && typeof viewed !== 'string')
+    assert.deepEqual(viewed.agentIds, [])
+
+    // Hidden from runtime store while disabled
+    assert.equal(
+      (await runtimeMain.list({ includePlatform: false })).some((s) => s.name === 'disable-demo'),
+      false,
+    )
+    assert.equal(await runtimeMain.view('disable-demo', undefined, { includePlatform: false }), null)
+
+    // Editing SKILL.md without specifying agentIds keeps it disabled ([])
+    const edited = await mgmt.save(
+      { name: 'disable-demo', description: 'updated desc' },
+      '# Demo\nUpdated body',
+    )
+    assert.equal(edited.ok, true)
+    const afterEdit = await mgmt.view('disable-demo', undefined, { includePlatform: false })
+    assert.ok(afterEdit && typeof afterEdit !== 'string')
+    assert.deepEqual(afterEdit.agentIds, [])
+
+    // Re-enable via setAgentScope(['main'])
+    const enabled = await mgmt.setAgentScope('disable-demo', ['main'])
+    assert.equal(enabled.ok, true)
+    const afterEnable = await mgmt.view('disable-demo', undefined, { includePlatform: false })
+    assert.ok(afterEnable && typeof afterEnable !== 'string')
+    assert.deepEqual(afterEnable.agentIds, ['main'])
+    assert.ok((await runtimeMain.list({ includePlatform: false })).some((s) => s.name === 'disable-demo'))
   })
 })

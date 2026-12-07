@@ -153,7 +153,20 @@ class AntigravityDriverTests(unittest.TestCase):
         self.assertEqual(entry["driverId"], "antigravity")
         self.assertEqual(entry["engineId"], "antigravity")
         self.assertEqual(entry["authorityEngine"], "antigravity")
-        self.assertEqual(entry["profileMaxLanes"], 5)
+        self.assertEqual(entry["profileMaxLanes"], 8)
+        self.assertEqual(entry["sliceMemoryMiB"], 24576)
+        self.assertEqual(entry["sliceTasksMax"], 2560)
+        self.assertEqual(entry["appMemoryMiB"], 2048)
+        self.assertEqual(entry["probeMemoryMiB"], 1024)
+        per_lane_mib = entry["appMemoryMiB"] + entry["socketMemoryMiB"]
+        self.assertLessEqual(
+            entry["profileMaxLanes"] * per_lane_mib + entry["headroomMiB"] + entry["probeMemoryMiB"],
+            entry["sliceMemoryMiB"],
+        )
+        self.assertLessEqual(
+            entry["profileMaxLanes"] * 256 + 128,
+            entry["sliceTasksMax"],
+        )
 
         mod, meta, _ = load_driver("antigravity")
         self.assertEqual(meta["driverId"], "antigravity")
@@ -265,6 +278,10 @@ class AntigravityDriverTests(unittest.TestCase):
                 json.loads(spec_b["files"]["host_config.json"]["content"])["systemPrompt"],
                 "PERSONA_BETA",
             )
+            mcp_cfg_a = json.loads(spec_a["files"]["home/.gemini/config/mcp_config.json"]["content"])
+            ocbridge_a = mcp_cfg_a["mcpServers"]["ocbridge"]
+            self.assertEqual(ocbridge_a.get("timeoutSeconds"), 3600)
+            self.assertNotIn("timeout", ocbridge_a)
 
             spec_red = mod.launch_spec(
                 {
@@ -1152,6 +1169,334 @@ for ln in sys.stdin:
                     if stream:
                         stream.close()
                 proc.wait(timeout=5)
+
+    def test_12_neon_and_inferred_sibling_efforts(self) -> None:
+        mod, _, _ = load_driver("antigravity")
+
+        # 1) Explicit gemini-4-neon variants must report xhigh support and matching defaultEffort.
+        probed_neon = mod._normalize_probed_models(
+            [
+                {"id": "gemini-4-neon-high"},
+                {"id": "gemini-4-neon-xhigh"},
+                {"id": "gemini-4-neon-medium"},
+                {"id": "gemini-4-neon-low"},
+                {"id": "gemini-pro-orchestrator-neon"},
+            ]
+        )
+        by_id = {m["upstreamModelId"]: m for m in probed_neon}
+        for vid, exp_default in (
+            ("gemini-4-neon-low", "low"),
+            ("gemini-4-neon-medium", "medium"),
+            ("gemini-4-neon-high", "high"),
+            ("gemini-4-neon-xhigh", "xhigh"),
+        ):
+            self.assertEqual(by_id[vid]["supportedEfforts"], ["low", "medium", "high", "xhigh"])
+            self.assertEqual(by_id[vid]["defaultEffort"], exp_default)
+            self.assertTrue(by_id[vid]["supportsVision"])
+        self.assertEqual(by_id["gemini-pro-orchestrator-neon"]["displayName"], "Orchestrator Neon")
+
+        # 2) Base id expansion for gemini-4-neon includes all 5 variants including xhigh.
+        expanded = {m["upstreamModelId"]: m for m in mod._normalize_probed_models([{"id": "gemini-4-neon"}])}
+        self.assertIn("gemini-4-neon-xhigh", expanded)
+        self.assertEqual(expanded["gemini-4-neon-high"]["supportedEfforts"], ["low", "medium", "high", "xhigh"])
+
+        # 3) Future uncatalogued model families with observed -xhigh/-max siblings automatically infer them.
+        probed_future = mod._normalize_probed_models(
+            [
+                {"id": "gemini-5-nova-high"},
+                {"id": "gemini-5-nova-xhigh"},
+                {"id": "gemini-5-nova-max"},
+            ]
+        )
+        future_by_id = {m["upstreamModelId"]: m for m in probed_future}
+        self.assertEqual(
+            future_by_id["gemini-5-nova-high"]["supportedEfforts"],
+            ["low", "medium", "high", "xhigh", "max"],
+        )
+        self.assertEqual(future_by_id["gemini-5-nova-high"]["defaultEffort"], "high")
+        self.assertEqual(future_by_id["gemini-5-nova-xhigh"]["defaultEffort"], "xhigh")
+        self.assertEqual(future_by_id["gemini-5-nova-max"]["defaultEffort"], "max")
+
+    def test_13_resume_prespawn_and_no_30s_init_stall(self) -> None:
+        import time
+
+        mod, _, _ = load_driver("antigravity")
+        with tempfile.TemporaryDirectory(prefix="oc-drvtest-resfast-") as td:
+            base = Path(td)
+            conv_id = str(uuid.uuid4())
+            # Fake CLI mimicking real `agy --conversation` that only emits `init` AFTER receiving stdin user frame.
+            lazy_init_cli = base / "fake-agy-lazy-init"
+            lazy_init_cli.write_text(
+                f"""#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+cid = args[args.index("--conversation") + 1] if "--conversation" in args else {json.dumps(conv_id)}
+model = args[args.index("--model") + 1] if "--model" in args else "gemini-4-neon-xhigh"
+inited = False
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    if not inited:
+        inited = True
+        sys.stdout.write(json.dumps({{"event": "init", "conversation_id": cid, "init": {{"model": model, "tools": []}}}}) + "\\n")
+    sys.stdout.write(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": cid, "step_index": 20, "step_type": "user_input", "state": "DONE"}}}}) + "\\n")
+    sys.stdout.write(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": cid, "step_index": 21, "step_type": "agent_response", "state": "DONE", "text_delta": "FAST_OK", "usage": {{"input_tokens": 12, "output_tokens": 4, "thinking_tokens": 0, "cache_read_tokens": 8}}}}}}) + "\\n")
+    sys.stdout.write(json.dumps({{"event": "result", "result": {{"conversation_id": cid, "status": "SUCCESS"}}}}) + "\\n")
+    sys.stdout.flush()
+""",
+                encoding="utf-8",
+            )
+            lazy_init_cli.chmod(0o755)
+            snap = {
+                "schemaVersion": 4,
+                "engineId": "antigravity",
+                "driverId": "antigravity",
+                "driverVersion": "1.0.0",
+                "source": "test",
+                "freshness": "cli-observed",
+                "authPresent": True,
+                "accountObserved": True,
+                "cliVersion": "1.5.23",
+                "cliSha256": file_sha256(lazy_init_cli),
+                "models": [
+                    {"upstreamModelId": "gemini-4-neon-high", "supportedEfforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "high", "supportsAdaptiveThinking": True, "supportsVision": True},
+                    {"upstreamModelId": "gemini-4-neon-xhigh", "supportedEfforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "xhigh", "supportsAdaptiveThinking": True, "supportsVision": True},
+                ],
+                "rawResponseSha256": "e" * 64,
+                "observedAt": "2026-12-03T00:00:00Z",
+            }
+
+            def run_case(name: str, use_resume_cmd: bool) -> float:
+                root = base / name
+                (root / "cwd").mkdir(parents=True)
+                spec = validate_launch_spec(
+                    mod.launch_spec(
+                        {
+                            "root": str(root),
+                            "model": "gemini-4-neon-high",
+                            "cliPath": str(lazy_init_cli),
+                            "nativeSessionId": conv_id,
+                            "mcpClientPath": str(SCRIPT_DIR / "core" / "mcp_client.py"),
+                            "tools": SAMPLE_TOOLS,
+                        },
+                        snap,
+                    ),
+                    root,
+                )
+                for rel, meta in spec["files"].items():
+                    p = root / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(meta["content"], encoding="utf-8")
+                    os.chmod(p, meta["mode"])
+                for d in spec["dirs"]:
+                    (root / d).mkdir(parents=True, exist_ok=True)
+                proc = subprocess.Popen(spec["argv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=spec["cwd"], env=spec["environment"])
+                try:
+                    st: dict = {}
+                    t0 = time.monotonic()
+                    if use_resume_cmd:
+                        e_res = mod.encode({"kind": "resume", "commandId": f"res-{name}", "model": "gemini-4-neon-high", "nativeSessionId": conv_id, "effort": "xhigh"}, st)
+                        st = e_res["nextNativeState"]
+                        for ln in e_res["lines"]:
+                            proc.stdin.write(ln + "\n")
+                        proc.stdin.flush()
+                        st = mod.decode("native", proc.stdout.readline().encode(), st)["nextNativeState"]
+                    else:
+                        e_init = mod.encode({"kind": "initialize", "commandId": f"init-{name}", "model": "gemini-4-neon-high", "effort": "xhigh"}, st)
+                        st = e_init["nextNativeState"]
+                        for ln in e_init["lines"]:
+                            proc.stdin.write(ln + "\n")
+                        proc.stdin.flush()
+                        st = mod.decode("native", proc.stdout.readline().encode(), st)["nextNativeState"]
+
+                    e_turn = mod.encode({"kind": "newTurn", "commandId": f"turn-{name}", "prompt": "ping", "effort": "xhigh"}, st)
+                    st = e_turn["nextNativeState"]
+                    for ln in e_turn["lines"]:
+                        proc.stdin.write(ln + "\n")
+                    proc.stdin.flush()
+
+                    texts = []
+                    terminals = []
+                    while not terminals:
+                        out_ln = proc.stdout.readline()
+                        self.assertTrue(out_ln, f"{name}: unexpected EOF")
+                        dec = mod.decode("native", out_ln.encode(), st)
+                        st = dec["nextNativeState"]
+                        for sev in dec["securityEvents"]:
+                            if sev["kind"] == "textDelta":
+                                texts.append(sev["delta"])
+                            elif sev["kind"] == "turnTerminal":
+                                terminals.append(sev)
+                    elapsed = time.monotonic() - t0
+                    self.assertEqual(terminals[0]["status"], "success")
+                    self.assertEqual("".join(texts), "FAST_OK")
+                    return elapsed
+                finally:
+                    for stream in (proc.stdin, proc.stdout, proc.stderr):
+                        if stream:
+                            stream.close()
+                    proc.wait(timeout=5)
+
+            elapsed_prespawn = run_case("prespawn", use_resume_cmd=True)
+            self.assertLess(elapsed_prespawn, 2.5, f"resume pre-spawn should finish immediately, took {elapsed_prespawn:.2f}s")
+
+            elapsed_cold_turn = run_case("coldturn", use_resume_cmd=False)
+            self.assertLess(elapsed_cold_turn, 4.0, f"cold turn resume must cap init wait at ~1.5s (never 30s), took {elapsed_cold_turn:.2f}s")
+
+    def test_14_cross_generation_durable_prompt_dedup_and_compaction_self_heal(self) -> None:
+        import sqlite3
+
+        mod, _, _ = load_driver("antigravity")
+        with tempfile.TemporaryDirectory(prefix="oc-agy-dedup-") as td:
+            base = Path(td)
+            acct_home = base / "acct-home"
+            conv_dir = acct_home / ".gemini" / "antigravity-cli" / "conversations"
+            conv_dir.mkdir(parents=True)
+            conv_id = str(uuid.uuid4())
+            sticky_key = "s-" + "a1b2c3d4e5f60718"
+            db_path = conv_dir / f"{conv_id}.db"
+            received_log = base / "prompts.jsonl"
+
+            fake_cli = base / "fake-agy-dedup"
+            fake_cli.write_text(
+                f"""#!/usr/bin/env python3
+import json, pathlib, sqlite3, sys
+args = sys.argv[1:]
+cid = args[args.index("--conversation") + 1] if "--conversation" in args else {json.dumps(conv_id)}
+db_file = pathlib.Path({json.dumps(str(db_path))})
+sys.stdout.write(json.dumps({{"event": "init", "conversation_id": cid, "init": {{"model": "gemini-4-neon-high", "tools": []}}}}) + "\\n")
+sys.stdout.flush()
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    content = str((msg.get("message") or {{}}).get("content") or "")
+    with open({json.dumps(str(received_log))}, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({{"content": content}}) + "\\n")
+    conn = sqlite3.connect(str(db_file))
+    conn.execute("CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER)")
+    cur_max = conn.execute("SELECT COALESCE(MAX(idx), -1) FROM steps").fetchone()[0]
+    u_idx = cur_max + 1
+    a_idx = cur_max + 2
+    conn.execute("INSERT INTO steps (idx, step_type) VALUES (?, 1)", (u_idx,))
+    conn.execute("INSERT INTO steps (idx, step_type) VALUES (?, 2)", (a_idx,))
+    conn.commit()
+    conn.close()
+    sys.stdout.write(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": cid, "step_index": u_idx, "step_type": "user_input", "state": "DONE"}}}}) + "\\n")
+    sys.stdout.write(json.dumps({{"event": "step_update", "step_update": {{"conversation_id": cid, "step_index": a_idx, "step_type": "agent_response", "state": "DONE", "text_delta": "OK", "usage": {{"input_tokens": 10, "output_tokens": 2, "thinking_tokens": 0, "cache_read_tokens": 0}}}}}}) + "\\n")
+    sys.stdout.write(json.dumps({{"event": "result", "result": {{"conversation_id": cid, "status": "SUCCESS"}}}}) + "\\n")
+    sys.stdout.flush()
+""",
+                encoding="utf-8",
+            )
+            fake_cli.chmod(0o755)
+            snap = {
+                "schemaVersion": 4,
+                "engineId": "antigravity",
+                "driverId": "antigravity",
+                "driverVersion": "1.0.0",
+                "source": "test",
+                "freshness": "cli-observed",
+                "authPresent": True,
+                "accountObserved": True,
+                "cliVersion": "1.5.23",
+                "cliSha256": file_sha256(fake_cli),
+                "models": [
+                    {"upstreamModelId": "gemini-4-neon-high", "supportedEfforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "high", "supportsAdaptiveThinking": True, "supportsVision": True},
+                ],
+                "rawResponseSha256": "d" * 64,
+                "observedAt": "2026-12-03T00:00:00Z",
+            }
+
+            def run_generation(gen_name: str, user_msg: str, instructions: str, is_resume: bool) -> str:
+                root = base / gen_name
+                (root / "cwd").mkdir(parents=True)
+                spec = validate_launch_spec(
+                    mod.launch_spec(
+                        {
+                            "root": str(root),
+                            "model": "gemini-4-neon-high",
+                            "cliPath": str(fake_cli),
+                            "accountHome": str(acct_home),
+                            "stickyHomeKey": sticky_key,
+                            "nativeSessionId": conv_id if is_resume else None,
+                            "mcpClientPath": str(SCRIPT_DIR / "core" / "mcp_client.py"),
+                            "tools": SAMPLE_TOOLS,
+                        },
+                        snap,
+                    ),
+                    root,
+                )
+                for rel, meta in spec["files"].items():
+                    p = root / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text(meta["content"], encoding="utf-8")
+                    os.chmod(p, meta["mode"])
+                for d in spec["dirs"]:
+                    (root / d).mkdir(parents=True, exist_ok=True)
+                proc = subprocess.Popen(spec["argv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=spec["cwd"], env=spec["environment"])
+                try:
+                    st: dict = {}
+                    if is_resume:
+                        e_cmd = mod.encode({"kind": "resume", "commandId": f"r-{gen_name}", "model": "gemini-4-neon-high", "nativeSessionId": conv_id, "instructions": instructions}, st)
+                    else:
+                        e_cmd = mod.encode({"kind": "initialize", "commandId": f"i-{gen_name}", "model": "gemini-4-neon-high", "instructions": instructions}, st)
+                    st = e_cmd["nextNativeState"]
+                    for ln in e_cmd["lines"]:
+                        proc.stdin.write(ln + "\n")
+                    proc.stdin.flush()
+                    st = mod.decode("native", proc.stdout.readline().encode(), st)["nextNativeState"]
+
+                    e_turn = mod.encode({"kind": "newTurn", "commandId": f"t-{gen_name}", "prompt": user_msg, "instructions": instructions}, st)
+                    st = e_turn["nextNativeState"]
+                    for ln in e_turn["lines"]:
+                        proc.stdin.write(ln + "\n")
+                    proc.stdin.flush()
+
+                    terminals = []
+                    while not terminals:
+                        out_ln = proc.stdout.readline()
+                        self.assertTrue(out_ln, f"{gen_name}: unexpected EOF")
+                        dec = mod.decode("native", out_ln.encode(), st)
+                        st = dec["nextNativeState"]
+                        for sev in dec["securityEvents"]:
+                            if sev["kind"] == "turnTerminal":
+                                terminals.append(sev)
+                    self.assertEqual(terminals[0]["status"], "success")
+                finally:
+                    for stream in (proc.stdin, proc.stdout, proc.stderr):
+                        if stream:
+                            stream.close()
+                    proc.wait(timeout=5)
+                lines = [json.loads(x)["content"] for x in received_log.read_text(encoding="utf-8").splitlines() if x.strip()]
+                return lines[-1]
+
+            # Gen 1 (fresh): must inject PLAT_V1 and persist prompt-state in sticky home.
+            p1 = run_generation("g1", "hello-1", "PLAT_V1_CONTEXT", is_resume=False)
+            self.assertIn("<openclaude_platform_context>\nPLAT_V1_CONTEXT\n</openclaude_platform_context>", p1)
+            self.assertIn("hello-1", p1)
+
+            # Gen 2 (fresh host process + fresh relay native_state, same PLAT_V1): MUST elide platform context!
+            p2 = run_generation("g2", "hello-2", "PLAT_V1_CONTEXT", is_resume=True)
+            self.assertEqual(p2, "hello-2", "resumed cross-generation turn with identical instructions must elide platform context")
+
+            # Gen 3 (changed instructions e.g. privacy/memory update): MUST re-inject PLAT_V2!
+            p3 = run_generation("g3", "hello-3", "PLAT_V2_UPDATED", is_resume=True)
+            self.assertIn("PLAT_V2_UPDATED", p3)
+            self.assertIn("hello-3", p3)
+
+            # Gen 4 (same PLAT_V2, but CLI compacted history with step_type=23): MUST self-heal and re-inject PLAT_V2!
+            conn = sqlite3.connect(str(db_path))
+            cur_max = conn.execute("SELECT COALESCE(MAX(idx), -1) FROM steps").fetchone()[0]
+            conn.execute("INSERT INTO steps (idx, step_type) VALUES (?, 23)", (cur_max + 1,))
+            conn.commit()
+            conn.close()
+            p4 = run_generation("g4", "hello-4", "PLAT_V2_UPDATED", is_resume=True)
+            self.assertIn("PLAT_V2_UPDATED", p4, "compaction step_type=23 must trigger automatic full context re-injection")
+            self.assertIn("hello-4", p4)
 
 
 if __name__ == "__main__":

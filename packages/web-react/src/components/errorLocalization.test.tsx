@@ -6,7 +6,7 @@ import { createMemoryAuthSession } from "../lib/authSession";
 import type { AuthSession } from "../lib/types";
 import { CronPanel } from "./manage/CronPanel";
 import { UsageTab } from "./settings/UsageTab";
-import { InstalledPanel } from "./marketplace/InstalledPanel";
+import { ReviewPanel } from "../admin/pages/marketplace/ReviewPanel";
 
 const auth: AuthSession = createMemoryAuthSession(() => {}, "tok");
 
@@ -55,12 +55,11 @@ describe("展示层错误收口：后端英文 message 不外露，渲染中文 
     expect(screen.queryByText(/sync failed/)).not.toBeInTheDocument();
   });
 
-  test("marketplace/InstalledPanel · 渲染「加载已安装失败」而非英文原文", async () => {
-    vi.spyOn(api, "listMarketplaceInstalled").mockRejectedValue(englishApiError());
-    vi.spyOn(api, "listMyAgents").mockResolvedValue([]);
-    render(<InstalledPanel auth={auth} onGoBrowse={() => {}} />);
+  test("marketplace/ReviewPanel · 渲染「加载待审失败」而非英文原文", async () => {
+    vi.spyOn(api, "adminMarketplacePending").mockRejectedValue(englishApiError());
+    render(<ReviewPanel auth={auth} />);
     expect(
-      await screen.findByText("加载已安装失败（追踪号 req-behav）"),
+      await screen.findByText("加载待审失败（追踪号 req-behav）"),
     ).toBeInTheDocument();
     expect(screen.queryByText(/sync failed/)).not.toBeInTheDocument();
   });

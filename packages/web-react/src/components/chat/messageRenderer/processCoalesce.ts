@@ -19,7 +19,7 @@ import {
   turnFinalAssistantFlags,
   turnLineageRoot,
   turnRatingFlags,
-} from "../turnSegment";
+} from "../../../lib/chat/turnSegment";
 import { coalesceTeam } from "./teamCoalesce";
 import {
   itemMessages,
@@ -69,6 +69,7 @@ function isLiveTurnMessageAt(
 ): boolean {
   if (!sending || index < activeStart) return false;
   const message = messages[index];
+  if (message?.cronPush) return false;
   // OCV5-868: 跨 tab 尚缺新轮 user 行或分页截断场景，已完整落盘的前轮 tape 终答
   // 若后方已出现另一轮的活跃行，绝不视为当前活跃轮的中间叙述。
   if (message?._turnTapeComplete === true) {
@@ -103,7 +104,7 @@ function disclosureAnswerIds(
       segment = message.id;
       continue;
     }
-    if (message.role === "assistant") {
+    if (message.role === "assistant" && !message.cronPush) {
       lastAssistant.set(message._clientMessageId || segment, i);
     }
   }
@@ -135,28 +136,82 @@ function isNonSubstantiveContinuationRow(message: ChatMessage): boolean {
 }
 
 /**
- * OCV5-307: errored assistant rows followed by a later non-empty assistant reply
- * in the same user turn fold into the process instead of staying top-level.
+ * OCV5-307 / OCV5-1015: errored assistant rows followed by a later substantive
+ * continuation in the same user turn fold into the process instead of staying
+ * top-level:
+ * - Non-held errored rows fold once a later non-empty assistant reply arrives,
+ *   or once a later recovery attempt (different `_clientMessageId`) starts
+ *   foldable work steps (while keeping same-attempt trailing tools on a
+ *   terminal error uncontinued, preserving OCV5-307 webmuqjhduqb0ifd9).
+ * - Held-for-recovery errored rows (`isErrorCardHeldWithAnswer`) fold when
+ *   their own attempt (`_clientMessageId`) already ran foldable work steps
+ *   after that text — proving it was mid-turn narration before tool execution,
+ *   not a final partial answer saved before manual continuation.
  */
 function continuedErrorIds(messages: ChatMessage[]): Set<string> {
   const ids = new Set<string>();
-  let pending: string[] = [];
+  let pending: Array<{ id: string; clientMessageId?: string }> = [];
+  let pendingHeld: Array<{ id: string; clientMessageId?: string }> = [];
   for (const message of messages) {
     if (message.role === "user") {
       pending = [];
+      pendingHeld = [];
       continue;
     }
     if (isNonSubstantiveContinuationRow(message)) continue;
-    const isWork =
+    const isAssistantReply =
       message.role === "assistant" &&
+      !message.cronPush &&
       !isErroredAssistant(message) &&
       (message.text ?? "").trim().length > 0;
-    if (isWork && pending.length > 0) {
-      for (const id of pending) ids.add(id);
+    if (isAssistantReply && pending.length > 0) {
+      for (const entry of pending) ids.add(entry.id);
       pending = [];
     }
-    if (isErroredAssistant(message) && !isErrorCardHeldWithAnswer(message) && message.id) {
-      pending.push(message.id);
+    if (isFoldableWorkRole(message)) {
+      const workCmid =
+        typeof message._clientMessageId === "string" && message._clientMessageId
+          ? message._clientMessageId
+          : undefined;
+      if (workCmid && pending.length > 0) {
+        const remaining: typeof pending = [];
+        for (const entry of pending) {
+          if (entry.clientMessageId && entry.clientMessageId !== workCmid) {
+            ids.add(entry.id);
+          } else {
+            remaining.push(entry);
+          }
+        }
+        pending = remaining;
+      }
+      if (pendingHeld.length > 0) {
+        const remainingHeld: typeof pendingHeld = [];
+        for (const entry of pendingHeld) {
+          const sameAttempt =
+            (entry.clientMessageId && workCmid && entry.clientMessageId === workCmid) ||
+            (!entry.clientMessageId && !workCmid);
+          if (sameAttempt) {
+            ids.add(entry.id);
+          } else {
+            remainingHeld.push(entry);
+          }
+        }
+        pendingHeld = remainingHeld;
+      }
+    }
+    if (isErroredAssistant(message) && message.id) {
+      const entry = {
+        id: message.id,
+        clientMessageId:
+          typeof message._clientMessageId === "string" && message._clientMessageId
+            ? message._clientMessageId
+            : undefined,
+      };
+      if (isErrorCardHeldWithAnswer(message)) {
+        pendingHeld.push(entry);
+      } else {
+        pending.push(entry);
+      }
     }
   }
   return ids;
@@ -298,12 +353,18 @@ function handleUnfoldedDisclosureItem(
 ): void {
   sealProcessGroup(acc, acc.group, acc.boundary);
   const crossedAnswer = rows.some((message) => answerIds.has(message.id));
+  const heldPartialAnswer = rows.some(isErrorCardHeldWithAnswer);
   if (crossedAnswer) {
     acc.beforeAnswer.delete(acc.boundary);
     const answerRow = rows.find((message) => answerIds.has(message.id));
     const answerOwner = explicitRowTurnRoot(answerRow, rootOf);
     const kept = acc.group ?? (acc.carry?.boundary === nextBoundary ? acc.carry.group : undefined);
     acc.carry = { boundary: nextBoundary, answerOwner, group: kept, answerIndex: acc.out.length };
+  } else if (heldPartialAnswer) {
+    // OCV5-1015: a held partial answer kept outside the fold must not pull
+    // subsequent recovery tools back above it and invert the timeline.
+    acc.beforeAnswer.delete(acc.boundary);
+    acc.carry = undefined;
   } else if (acc.group && acc.out.includes(acc.group)) {
     acc.beforeAnswer.set(acc.boundary, acc.group);
     acc.carry = undefined;
@@ -409,34 +470,72 @@ export function discloseProcess(
   }
 
   flushAllBoundaryQueues(acc);
+  // At most one ProcessDisclosure shell can be live at once: when an unfolded
+  // item (e.g. a held partial answer) separates earlier work from a newer
+  // active recovery shell, only the latest shell remains active.
+  let seenActiveProcess = false;
+  for (let i = acc.out.length - 1; i >= 0; i -= 1) {
+    const item = acc.out[i];
+    if (!item || item.kind !== "process" || !item.active) continue;
+    if (seenActiveProcess) {
+      item.active = false;
+    } else {
+      seenActiveProcess = true;
+    }
+  }
   return withActiveSwarm(acc.out, messages, activeStart, sending);
+}
+
+function processTurnRoot(
+  process: RenderItem,
+  rootOf: (id: string) => string,
+): string | undefined {
+  const rows = itemRows(process);
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const owner = explicitRowTurnRoot(rows[i], rootOf);
+    if (owner) return owner;
+  }
+  return undefined;
 }
 
 /**
  * OCV5-367: where a process shell's step timings start and end.
+ * Consecutive background callback turns (`ccb-tn-*`, etc.) share no intervening
+ * `user` row, so `following` and `endedAt` must also stop when an explicit turn
+ * lineage root changes.
  */
 export function processTimeBounds(
   items: readonly RenderItem[],
   process: RenderItem,
   knownIndex?: number,
+  turnLineageParents?: ReadonlyMap<string, string>,
 ): { startedAt: number | null; endedAt: number | null; next?: ChatMessage; following: ChatMessage[] } {
   const index = typeof knownIndex === "number" && items[knownIndex] === process ? knownIndex : items.indexOf(process);
   const time = (value: unknown) =>
     typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+  const rootOf = turnLineageRoot([], turnLineageParents);
+  const ownerRoot = processTurnRoot(process, rootOf);
   const before = index > 0 ? itemRows(items[index - 1]!).at(-1) : undefined;
-  const after = index >= 0 && index + 1 < items.length ? itemRows(items[index + 1]!)[0] : undefined;
+  const rawAfter = index >= 0 && index + 1 < items.length ? itemRows(items[index + 1]!)[0] : undefined;
+  const afterRoot = explicitRowTurnRoot(rawAfter, rootOf);
+  const after = ownerRoot && afterRoot && afterRoot !== ownerRoot ? undefined : rawAfter;
   const following: ChatMessage[] = [];
   if (index >= 0) {
     for (let cursor = index + 1; cursor < items.length; cursor += 1) {
-      let reachedUser = false;
+      let stopped = false;
       for (const message of itemRows(items[cursor]!)) {
         if (message.role === "user") {
-          reachedUser = true;
+          stopped = true;
+          break;
+        }
+        const messageRoot = explicitRowTurnRoot(message, rootOf);
+        if (ownerRoot && messageRoot && messageRoot !== ownerRoot) {
+          stopped = true;
           break;
         }
         following.push(message);
       }
-      if (reachedUser) break;
+      if (stopped) break;
     }
   }
   return {
@@ -456,7 +555,7 @@ export function turnHasVisibleWork(
   if (processDisclosure && items.some((item) => item.kind === "process" && item.active)) return true;
   for (let i = Math.max(0, turnStart); i < messages.length; i += 1) {
     const message = messages[i];
-    if (message && isPlatedAssistantMessage(message)) return true;
+    if (message && !message.cronPush && isPlatedAssistantMessage(message)) return true;
   }
   return false;
 }

@@ -11,7 +11,7 @@ import type { Cc5PreparedContainer } from "@openclaude/gateway/cc5-container-run
 import { canUseCc5TestModel, canUseRemotePoolV4, serverFeatureContainerEnv } from "@openclaude/protocol";
 import { computeInboundNonce } from "../bridgeSecret.js";
 import { DEFAULT_V3_CODEX_CONTAINER_DIR } from "../codex-auth/constants.js";
-import { clearContainerStopTaint } from "../dispatch/containerStopFence.js";
+import { clearContainerCrashFence, clearContainerStopTaint } from "../dispatch/containerStopFence.js";
 import { boxGptWebContainerEnv, isCursorCredentialMember } from "../cursor/access.js";
 import {
   buildCodexRelayLocalBaseUrl,
@@ -171,7 +171,8 @@ export const V3_CCB_BASELINE_SKILL_NAMES = [
   "cursor-cli", "code-review", "debugging",
   "testing", "skill-authoring", "app-connectors",
   "connector-authoring", "manage-taskboard", "ssh",
-  "ths", "blog-writer", "site-publishing", "scientific-deep-audit",
+  "ths", "blog-writer", "site-publishing", "site-design-craft", "scientific-deep-audit",
+  "platform-guide",
 ] as const;
 
 const HOST_SYNC_FS: SyncHostFsPort = {
@@ -235,6 +236,16 @@ function resolveV3ResourceLimits(opts?: { unlimited?: boolean }): {
 
 export function readPlatformBundleOptionalFromEnv(): boolean {
   return process.env.OC_PLATFORM_BUNDLE_OPTIONAL?.trim() === "1";
+}
+
+export function readRuntimeSymlinkMountFromEnv(
+  sourceEnv: NodeJS.ProcessEnv,
+): boolean | undefined {
+  const raw = sourceEnv.OC_RUNTIME_SYMLINK_MOUNT?.trim().toLowerCase();
+  if (!raw) return undefined;
+  if (raw === "1" || raw === "true" || raw === "yes" || raw === "on") return true;
+  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") return false;
+  return undefined;
 }
 
 function readV3ImageGuardMode(): V3ImageGuardMode {
@@ -500,6 +511,30 @@ async function allocateBoundIpAndInsertRow(
   );
 }
 
+async function resolveAndApplyRuntimeTupleForProvision(
+  tuple: V3SupervisorDeps["runtimeTuple"],
+  uid: number,
+  hasSyntheticEvalOverlay: boolean,
+  env: string[],
+  sourceEnv: NodeJS.ProcessEnv,
+) {
+  const tupleState = await resolveV5RuntimeTupleMountsAndLabels(
+    HOST_SYNC_FS,
+    tuple,
+    uid,
+    readPlatformBundleOptionalFromEnv(),
+    readRuntimeSymlinkMountFromEnv(sourceEnv),
+  );
+  appendPlatformTupleAndOverlayEnv(env, {
+    injectPlatformEnv: tupleState.injectPlatformEnv,
+    injectedBundleRev: tupleState.injectedBundleRev,
+    hasSyntheticEvalOverlay,
+    injectReleaseEnv: tupleState.injectReleaseEnv,
+    injectRuntimeSymlinkEnv: tupleState.injectRuntimeSymlinkEnv,
+  });
+  return tupleState;
+}
+
 export async function provisionV3Container(
   deps: V3SupervisorDeps,
   uid: number,
@@ -536,6 +571,7 @@ export async function provisionV3Container(
   let createdDockerId = "";
   let boundCodexAccountId: bigint | null = null;
   let appliedBundleRev: string | undefined;
+  let appliedRuntimeRelease: string | undefined;
   let cc5Prepared: Cc5PreparedContainer | null = null;
   const syntheticEvalOverlay =
     getRuntimeChannel() === "v5" && !useRemote
@@ -543,13 +579,14 @@ export async function provisionV3Container(
       : null;
 
   try {
+    const procEnv = process.env;
     const volumeNames = await ensureProvisionVolumes(deps, uid, useRemote, hostId);
     const cc5Bind = await prepareCc5ContainerBinding(
       deps,
       uid,
       row.id,
       useRemote,
-      canUseRemotePoolV4(uid, process.env),
+      canUseRemotePoolV4(uid, procEnv),
     );
     cc5Prepared = cc5Bind.cc5Prepared;
 
@@ -582,19 +619,15 @@ export async function provisionV3Container(
         overlayBaselineHostPath: syntheticEvalOverlay?.baselineHostPath,
       },
     );
-    const tupleState = resolveV5RuntimeTupleMountsAndLabels(
-      HOST_SYNC_FS,
+    const tupleState = await resolveAndApplyRuntimeTupleForProvision(
       deps.runtimeTuple,
       uid,
-      readPlatformBundleOptionalFromEnv(),
+      Boolean(syntheticEvalOverlay),
+      env,
+      procEnv,
     );
     appliedBundleRev = tupleState.appliedBundleRev;
-    appendPlatformTupleAndOverlayEnv(env, {
-      injectPlatformEnv: tupleState.injectPlatformEnv,
-      injectedBundleRev: tupleState.injectedBundleRev,
-      hasSyntheticEvalOverlay: Boolean(syntheticEvalOverlay),
-      injectReleaseEnv: tupleState.injectReleaseEnv,
-    });
+    appliedRuntimeRelease = tupleState.appliedRuntimeRelease;
 
     const sshUserRunDir = useRemote ? null : await ensureSshUserRunDir(uid);
     const cursorAuthMount = resolveCursorMountFromEnv(uid, useRemote);
@@ -665,6 +698,7 @@ export async function provisionV3Container(
     token,
     hostId: effectiveHostUuid,
     ...(appliedBundleRev ? { bundleRev: appliedBundleRev } : {}),
+    ...(appliedRuntimeRelease ? { runtimeRelease: appliedRuntimeRelease } : {}),
   };
 }
 
@@ -743,5 +777,6 @@ export async function stopAndRemoveV3Container(
   }
   await cleanupV3ContainerDocker(deps, containerRow, timeoutSec, vanished.hostUuid);
   clearContainerStopTaint(containerRow.id);
+  clearContainerCrashFence(containerRow.id);
   return true;
 }

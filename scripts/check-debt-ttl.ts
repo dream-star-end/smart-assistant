@@ -21,6 +21,7 @@
  *   npx tsx scripts/check-debt-ttl.ts [--status] [--enforce] [--json]
  *     [--check-commit-prefix "<msg>"] [--base <ref>] [--head <ref>]
  *     [--today YYYY-MM-DD] [--root <dir>] [--policy <rel>] [--mode-file <path>]
+ *     [--live-violations <N>] [--live-r2 <N>] [--live-red-files <N>]
  *
  * Exit: 0 ok, 1 policy violation / freeze block, 2 usage/IO error.
  */
@@ -31,7 +32,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   DEFAULT_POLICY_PATH,
   type DebtExemptionEntry,
-  type DebtTtlPolicy,
+  type DebtTtlPolicy as BaseDebtTtlPolicy,
   type GovernorMode,
   checkCommitPrefixAllowed,
   checkCommitSubjectsAllowed,
@@ -42,10 +43,22 @@ import {
   readExternalModeFile,
 } from './lib/debtTtlCommitGuard.js'
 
+export type DebtTtlPolicy = BaseDebtTtlPolicy & {
+  autoFreeze?: boolean
+  debtFirstPolicy: BaseDebtTtlPolicy['debtFirstPolicy'] & {
+    enabled?: boolean
+  }
+}
+
+export function isAutoFreezeEnabled(policy: DebtTtlPolicy): boolean {
+  if (policy.autoFreeze === false) return false
+  if (policy.debtFirstPolicy?.enabled === false) return false
+  return true
+}
+
 export {
   DEFAULT_POLICY_PATH,
   type DebtExemptionEntry,
-  type DebtTtlPolicy,
   type GovernorMode,
   checkCommitPrefixAllowed,
   checkCommitSubjectsAllowed,
@@ -92,7 +105,15 @@ export interface TtlScanSummary {
   expiredItems: ExpiredTtlItem[]
 }
 
+export interface LiveDecayMetrics {
+  violationsTotal?: number
+  r2Total?: number
+  redFilesCount?: number
+  totalTrackedLines?: number
+}
+
 export interface BaselineDecayStatus {
+  source: 'baseline-only' | 'live'
   monthsElapsed: number
   violationsTotal: number
   violationsAllowedMax: number
@@ -106,6 +127,8 @@ export interface BaselineDecayStatus {
   totalTrackedLines: number
   totalTrackedLinesAllowedMax: number
   totalTrackedLinesOnTrack: boolean
+  baselineOnTrack: boolean
+  reworkOnTrack: boolean
   allOnTrack: boolean
 }
 
@@ -114,6 +137,7 @@ export interface DebtTtlEvaluation {
   today: string
   anchorDate: string
   effectiveFrom: string
+  autoFreezeEnabled: boolean
   inGraceWindow: boolean
   externalMode: GovernorMode | null
   recommendedMode: GovernorMode
@@ -331,6 +355,7 @@ export function computeBaselineDecayStatus(
   root: string,
   today: string,
   policy: DebtTtlPolicy,
+  liveMetrics?: LiveDecayMetrics,
 ): BaselineDecayStatus {
   const todayMs = parseIsoDateMs(today)
   const effectiveMs = parseIsoDateMs(policy.effectiveFrom)
@@ -378,6 +403,24 @@ export function computeBaselineDecayStatus(
     totalTrackedLines = sumMap(raw.files) + sumMap(raw.cssFiles) + sumMap(raw.yellowZoneFiles)
   }
 
+  let hasLive = false
+  if (typeof liveMetrics?.violationsTotal === 'number' && Number.isFinite(liveMetrics.violationsTotal)) {
+    violationsTotal = liveMetrics.violationsTotal
+    hasLive = true
+  }
+  if (typeof liveMetrics?.r2Total === 'number' && Number.isFinite(liveMetrics.r2Total)) {
+    r2Total = liveMetrics.r2Total
+    hasLive = true
+  }
+  if (typeof liveMetrics?.redFilesCount === 'number' && Number.isFinite(liveMetrics.redFilesCount)) {
+    redFilesCount = liveMetrics.redFilesCount
+    hasLive = true
+  }
+  if (typeof liveMetrics?.totalTrackedLines === 'number' && Number.isFinite(liveMetrics.totalTrackedLines)) {
+    totalTrackedLines = liveMetrics.totalTrackedLines
+    hasLive = true
+  }
+
   const redFilesAllowedMax = Math.max(
     0,
     fSpec.anchorRedFiles - fSpec.monthlyRedFileReduction * monthsElapsed,
@@ -390,8 +433,11 @@ export function computeBaselineDecayStatus(
   const r2OnTrack = r2Total <= r2AllowedMax
   const redFilesOnTrack = redFilesCount <= redFilesAllowedMax
   const totalTrackedLinesOnTrack = totalTrackedLines <= totalTrackedLinesAllowedMax
+  const baselineOnTrack =
+    violationsOnTrack && r2OnTrack && redFilesOnTrack && totalTrackedLinesOnTrack
 
   return {
+    source: hasLive ? 'live' : 'baseline-only',
     monthsElapsed,
     violationsTotal,
     violationsAllowedMax,
@@ -405,8 +451,9 @@ export function computeBaselineDecayStatus(
     totalTrackedLines,
     totalTrackedLinesAllowedMax,
     totalTrackedLinesOnTrack,
-    allOnTrack:
-      violationsOnTrack && r2OnTrack && redFilesOnTrack && totalTrackedLinesOnTrack,
+    baselineOnTrack,
+    reworkOnTrack: true,
+    allOnTrack: baselineOnTrack,
   }
 }
 
@@ -418,6 +465,7 @@ export function evaluateDebtTtlPolicy(opts: {
   externalMode?: GovernorMode | null
   commitMessage?: string
   commitMessages?: readonly string[]
+  liveMetrics?: LiveDecayMetrics
 }): DebtTtlEvaluation {
   const todayMs = parseIsoDateMs(opts.today)
   if (!Number.isFinite(todayMs)) {
@@ -434,7 +482,16 @@ export function evaluateDebtTtlPolicy(opts: {
     opts.policy.debtFirstPolicy.triggerReworkRatio,
   )
   const ttl = scanExpiredDebtTtls(opts.root, opts.today, opts.policy)
-  const decay = computeBaselineDecayStatus(opts.root, opts.today, opts.policy)
+  const decay = computeBaselineDecayStatus(opts.root, opts.today, opts.policy, opts.liveMetrics)
+  const reworkOnTrack =
+    !rework.consecutiveTwoWeeksOverTrigger &&
+    !(
+      rework.week1.total > 0 &&
+      rework.twoWeekTotal > 0 &&
+      rework.twoWeekRatio > opts.policy.debtFirstPolicy.triggerReworkRatio
+    )
+  decay.reworkOnTrack = reworkOnTrack
+  decay.allOnTrack = decay.baselineOnTrack && reworkOnTrack
 
   const triggerReasons: string[] = []
   if (rework.consecutiveTwoWeeksOverTrigger) {
@@ -460,30 +517,37 @@ export function evaluateDebtTtlPolicy(opts: {
   }
 
   const externalMode = opts.externalMode ?? null
+  const autoFreezeEnabled = isAutoFreezeEnabled(opts.policy)
   let recommendedMode: GovernorMode = 'autonomous'
 
   if (externalMode === 'emergency_stop') {
     recommendedMode = 'emergency_stop'
-  } else if (externalMode === 'debt_first') {
-    // Hysteresis: remain in debt_first until BOTH release criteria are satisfied.
-    recommendedMode = releaseBlockedReasons.length === 0 ? 'autonomous' : 'debt_first'
-  } else if (triggerReasons.length > 0) {
-    recommendedMode = 'debt_first'
+  } else if (autoFreezeEnabled) {
+    if (externalMode === 'debt_first') {
+      // Hysteresis: remain in debt_first until BOTH release criteria are satisfied.
+      recommendedMode = releaseBlockedReasons.length === 0 ? 'autonomous' : 'debt_first'
+    } else if (triggerReasons.length > 0) {
+      recommendedMode = 'debt_first'
+    }
   }
 
   // Effective enforcement mode:
-  //   - Explicit external `emergency_stop` or `debt_first` from host control plane always stays enforced
-  //     until unlocked (while `recommendedMode` signals when release criteria are met).
+  //   - Explicit external `emergency_stop` from host control plane always stays enforced.
+  //   - When policy explicitly disables autoFreeze (`autoFreeze: false` or `debtFirstPolicy.enabled: false`),
+  //     stay in `autonomous` (advisory report only — never freeze `feat(v5):` or switch to `debt_first`).
+  //   - Explicit external `debt_first` stays enforced when autoFreeze is enabled.
   //   - During initial grace window (today < effectiveFrom), autonomous mode is not auto-locked.
   //   - On/after effectiveFrom, auto-trigger escalates autonomous -> debt_first immediately.
   const effectiveMode: GovernorMode =
     externalMode === 'emergency_stop'
       ? 'emergency_stop'
-      : externalMode === 'debt_first'
-        ? 'debt_first'
-        : inGraceWindow
-          ? 'autonomous'
-          : recommendedMode
+      : !autoFreezeEnabled
+        ? 'autonomous'
+        : externalMode === 'debt_first'
+          ? 'debt_first'
+          : inGraceWindow
+            ? 'autonomous'
+            : recommendedMode
 
   const commitCheck =
     opts.commitMessages !== undefined
@@ -497,6 +561,7 @@ export function evaluateDebtTtlPolicy(opts: {
     today: opts.today,
     anchorDate: opts.policy.anchorDate,
     effectiveFrom: opts.policy.effectiveFrom,
+    autoFreezeEnabled,
     inGraceWindow,
     externalMode,
     recommendedMode,
@@ -513,12 +578,20 @@ export function evaluateDebtTtlPolicy(opts: {
 function formatHumanReport(ev: DebtTtlEvaluation): string {
   const pct = (n: number) => `${(n * 100).toFixed(1)}%`
   const lines = [
-    `[debt-ttl] today=${ev.today} anchor=${ev.anchorDate} effectiveFrom=${ev.effectiveFrom} graceWindow=${ev.inGraceWindow}`,
+    `[debt-ttl] today=${ev.today} anchor=${ev.anchorDate} effectiveFrom=${ev.effectiveFrom} graceWindow=${ev.inGraceWindow} autoFreeze=${ev.autoFreezeEnabled}`,
     `[debt-ttl] mode: external=${ev.externalMode ?? 'none'} recommended=${ev.recommendedMode} effective=${ev.effectiveMode}`,
     `[debt-ttl] rework(14d): week1=${ev.rework.week1.rework}/${ev.rework.week1.total} (${pct(ev.rework.week1.ratio)}) week2=${ev.rework.week2.rework}/${ev.rework.week2.total} (${pct(ev.rework.week2.ratio)}) total=${ev.rework.twoWeekRework}/${ev.rework.twoWeekTotal} (${pct(ev.rework.twoWeekRatio)})`,
     `[debt-ttl] ttl: tracked=${ev.ttl.totalTracked} expired=${ev.ttl.expiredCount}`,
-    `[debt-ttl] decay(months=${ev.decay.monthsElapsed}): violations=${ev.decay.violationsTotal}/${ev.decay.violationsAllowedMax} r2=${ev.decay.r2Total}/${ev.decay.r2AllowedMax} redFiles=${ev.decay.redFilesCount}/${ev.decay.redFilesAllowedMax} trackedLines=${ev.decay.totalTrackedLines}/${ev.decay.totalTrackedLinesAllowedMax} onTrack=${ev.decay.allOnTrack}`,
+    `[debt-ttl] decay(months=${ev.decay.monthsElapsed}, source=${ev.decay.source}): violations=${ev.decay.violationsTotal}/${ev.decay.violationsAllowedMax} r2=${ev.decay.r2Total}/${ev.decay.r2AllowedMax} redFiles=${ev.decay.redFilesCount}/${ev.decay.redFilesAllowedMax} trackedLines=${ev.decay.totalTrackedLines}/${ev.decay.totalTrackedLinesAllowedMax} baselineOnTrack=${ev.decay.baselineOnTrack} reworkOnTrack=${ev.decay.reworkOnTrack} onTrack=${ev.decay.allOnTrack}`,
   ]
+  if (ev.decay.source === 'baseline-only') {
+    lines.push(
+      '[debt-ttl] note: decay metrics read frozen baseline JSON (baseline-only); pass --live-violations/--live-r2/--live-red-files for live scan values',
+    )
+  }
+  if (!ev.autoFreezeEnabled) {
+    lines.push('[debt-ttl] autoFreeze disabled by policy — advisory report only (non-blocking)')
+  }
   if (ev.triggerReasons.length > 0) {
     lines.push(`[debt-ttl] triggerSignals: ${ev.triggerReasons.join('; ')}`)
   }
@@ -541,6 +614,14 @@ export function main(argv: string[]): number {
   let baseRef: string | undefined
   let headRef = 'HEAD'
   let sawHeadOrBase = false
+  const liveMetrics: LiveDecayMetrics = {}
+  const parseNonNegInt = (flag: string, rawVal: string | undefined): number | null => {
+    if (!rawVal || !/^\d+$/.test(rawVal)) {
+      console.error(`[debt-ttl] ${flag} requires a non-negative integer, got ${JSON.stringify(rawVal)}`)
+      return null
+    }
+    return Number.parseInt(rawVal, 10)
+  }
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!
@@ -566,6 +647,18 @@ export function main(argv: string[]): number {
     } else if (arg === '--head') {
       headRef = argv[++i] ?? 'HEAD'
       sawHeadOrBase = true
+    } else if (arg === '--live-violations') {
+      const n = parseNonNegInt(arg, argv[++i])
+      if (n === null) return 2
+      liveMetrics.violationsTotal = n
+    } else if (arg === '--live-r2') {
+      const n = parseNonNegInt(arg, argv[++i])
+      if (n === null) return 2
+      liveMetrics.r2Total = n
+    } else if (arg === '--live-red-files') {
+      const n = parseNonNegInt(arg, argv[++i])
+      if (n === null) return 2
+      liveMetrics.redFilesCount = n
     } else {
       console.error(`[debt-ttl] unknown argument: ${arg}`)
       return 2
@@ -595,6 +688,7 @@ export function main(argv: string[]): number {
       externalMode,
       commitMessage,
       commitMessages,
+      liveMetrics: Object.keys(liveMetrics).length > 0 ? liveMetrics : undefined,
     })
   } catch (err) {
     console.error(`[debt-ttl] ${(err as Error).message}`)
@@ -638,7 +732,7 @@ export function main(argv: string[]): number {
     return 1
   }
 
-  if (enforce && !evaluation.inGraceWindow && !debtPaydownAllowed) {
+  if (enforce && evaluation.autoFreezeEnabled && !evaluation.inGraceWindow && !debtPaydownAllowed) {
     const errors: string[] = []
     if (!evaluation.decay.allOnTrack) {
       errors.push(

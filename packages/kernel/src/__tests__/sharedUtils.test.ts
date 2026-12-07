@@ -99,6 +99,25 @@ describe('sharedUtils: sleep', () => {
     const pending = sleep(5000, midAbort.signal)
     setTimeout(() => midAbort.abort('stop-now'), 5)
     await assert.rejects(pending, /stop-now/)
+
+    const resolvePreAbort = new AbortController()
+    resolvePreAbort.abort()
+    await sleep(5000, { signal: resolvePreAbort.signal, resolveOnAbort: true })
+
+    const resolveMidAbort = new AbortController()
+    const pendingResolve = sleep(5000, {
+      signal: resolveMidAbort.signal,
+      resolveOnAbort: true,
+      unref: true,
+    })
+    setTimeout(() => resolveMidAbort.abort(), 5)
+    await pendingResolve
+    const keepAlive = setTimeout(() => {}, 200)
+    try {
+      await sleep(5, { unref: true })
+    } finally {
+      clearTimeout(keepAlive)
+    }
   })
 })
 
@@ -146,6 +165,22 @@ describe('sharedUtils: atomicWriteJson', () => {
     )
     assert.equal(unlinked.length, 1)
     assert.match(unlinked[0]!, /^\/virtual\/dir\/out\.json\.tmp-/)
+
+    let mkdirOpts: { recursive?: boolean; mode?: number } | undefined
+    const modeFs: AtomicWriteFsDeps = {
+      mkdir: async (_p, opts) => {
+        mkdirOpts = opts
+      },
+      open: async () => ({
+        writeFile: async () => undefined,
+        sync: async () => undefined,
+        close: async () => undefined,
+      }),
+      rename: async () => undefined,
+      unlink: async () => undefined,
+    }
+    await atomicWriteJson('/virtual/dir/out.json', { ok: 1 }, { fs: modeFs, dirMode: 0o700, syncDir: false })
+    assert.deepEqual(mkdirOpts, { recursive: true, mode: 0o700 })
   })
 })
 
@@ -164,11 +199,19 @@ describe('sharedUtils: readBoundedJson & sendJson', () => {
       (err: unknown) =>
         err instanceof RangeError &&
         (err as { code?: string }).code === 'PAYLOAD_TOO_LARGE' &&
+        (err as { statusCode?: number }).statusCode === 413 &&
         /exceeds 32 bytes/.test(err.message),
+    )
+
+    assert.deepEqual(await readBoundedJson(chunkStream([]), 64, { emptyValue: {} }), {})
+    assert.equal(await readBoundedJson(chunkStream(['   \n\t ']), 64, { emptyValue: null }), null)
+    await assert.rejects(
+      () => readBoundedJson(chunkStream([new Uint8Array([0xff, 0xfe])]), 64, { fatalUtf8: true }),
+      TypeError,
     )
   })
 
-  test('sendJson writes status, Content-Type, extra headers, and skips when headersSent', () => {
+  test('sendJson writes status, Content-Type, extra headers, and skips when headersSent or destroyed', () => {
     const headers: Record<string, string | number> = {}
     let endedBody = ''
     const res: JsonResponseLike = {
@@ -181,16 +224,51 @@ describe('sharedUtils: readBoundedJson & sendJson', () => {
         endedBody = chunk ?? ''
       },
     }
-    sendJson(res, 201, { created: true }, { 'X-Request-Id': 'req-1' })
+    sendJson(res, 201, { created: true }, { 'X-Request-Id': 'req-1', 'Content-Length': 16 })
     assert.equal(res.statusCode, 201)
     assert.equal(headers['Content-Type'], 'application/json; charset=utf-8')
     assert.equal(headers['X-Request-Id'], 'req-1')
+    assert.equal(headers['Content-Length'], 16)
     assert.deepEqual(JSON.parse(endedBody), { created: true })
+
+    let writeHeadStatus = 0
+    const writeHeadHeaders: Record<string, string | number> = {}
+    let writeHeadBody = ''
+    sendJson(
+      {
+        headersSent: false,
+        setHeader(name, value) {
+          writeHeadHeaders[name] = value
+        },
+        writeHead(statusCode, hdrs) {
+          writeHeadStatus = statusCode
+          if (hdrs) Object.assign(writeHeadHeaders, hdrs)
+        },
+        end(chunk) {
+          writeHeadBody = chunk ?? ''
+        },
+      },
+      405,
+      { error: 'method_not_allowed' },
+    )
+    assert.equal(writeHeadStatus, 405)
+    assert.equal(writeHeadHeaders['Content-Type'], 'application/json; charset=utf-8')
+    assert.deepEqual(JSON.parse(writeHeadBody), { error: 'method_not_allowed' })
 
     let calledAfterSent = false
     sendJson(
       {
         headersSent: true,
+        end() {
+          calledAfterSent = true
+        },
+      },
+      500,
+      { error: 'ignored' },
+    )
+    sendJson(
+      {
+        destroyed: true,
         end() {
           calledAfterSent = true
         },

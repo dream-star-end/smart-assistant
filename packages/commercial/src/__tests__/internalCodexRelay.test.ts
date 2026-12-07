@@ -1040,4 +1040,42 @@ describe('OCV5-496 relay timing integration', () => {
       assert.doesNotMatch(JSON.stringify(events), /PRIVATE_SECRET_URL/)
     } finally { await close(server) }
   })
+
+  test('OCV5-1123: resolveDispatcher acceptLanguage overrides inbound accept-language in upstream request', async () => {
+    let seenAcceptLanguage: string | null = null
+    const handler = makeCodexRelayHandler({
+      identityRepo: makeRepo(),
+      db: makeDb(),
+      upstreamBaseUrl: 'https://example.invalid/v1',
+      resolveDispatcher: async (accountId) => ({
+        accountId,
+        proxyId: 4n,
+        dispatcher: DISPATCHER,
+        acceptLanguage: 'ja-JP,ja;q=0.9,en;q=0.8',
+      }),
+      fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+        seenAcceptLanguage = new Headers(init?.headers).get('accept-language')
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }) as typeof fetch,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/v1/models`, {
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          [CODEX_UPSTREAM_AUTH_HEADER]: 'Bearer fixture-only',
+          'accept-language': 'zh-CN,zh;q=0.9',
+        },
+      })
+      assert.equal(response.status, 200)
+      await response.text()
+      assert.equal(seenAcceptLanguage, 'ja-JP,ja;q=0.9,en;q=0.8')
+    } finally {
+      await close(server)
+    }
+  })
 })

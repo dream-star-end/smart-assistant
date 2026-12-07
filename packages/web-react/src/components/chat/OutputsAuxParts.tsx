@@ -2,21 +2,24 @@
  * OutputsView 辅助子组件（QuickAnnotateDrawer / DownloadButton / WorkbenchEvidenceCard）。
  */
 import { Download, Send, X } from "lucide-react";
-import { Suspense, lazy, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { EvidenceManifest } from "@openclaude/protocol/research";
+import { fetchWithExecutionGuard } from "../../lib/api/http";
 import { cn } from "../../lib/utils";
+import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Button, IconButton, Skeleton, Spinner, useToast } from "../ui";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import { buildAnnotationPrompt } from "./deliverablePreview";
 import { useSignedDownload, useSignedSrc } from "./media";
 import type { DeliverableCategory } from "./workbench";
 
-const ResearchEvidenceModule = lazy(() =>
+const ResearchEvidenceModule = createRetryableLazy(() =>
   import("./researchEvidence").then((m) => ({
     default: function WorkbenchResearchEvidenceInner({ manifest }: { manifest: EvidenceManifest }) {
       const [evTab, setEvTab] = useState<"evidence" | "library">("evidence");
       return (
         <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-gradient-to-b from-hover/30 to-transparent px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center gap-2 border-b border-border bg-surface px-3.5 py-2.5">
             <span className="text-meta font-semibold text-fg">引用接地与文献核验</span>
             <m.CoverageBadge coverage={manifest.coverage} />
             <div className="oc-surface-recessed ml-auto flex items-center gap-0.5 rounded-lg p-0.5">
@@ -24,7 +27,7 @@ const ResearchEvidenceModule = lazy(() =>
                 type="button"
                 onClick={() => setEvTab("evidence")}
                 className={cn(
-                  "oc-btn-tactile rounded-sm px-2.5 py-1 text-caption font-medium transition-all",
+                  "oc-btn-tactile rounded-sm px-2.5 py-1 text-caption font-medium transition-[background-color,border-color,color,opacity]",
                   evTab === "evidence" ? "oc-segmented-thumb text-accent" : "text-muted hover:text-fg",
                 )}
               >
@@ -34,7 +37,7 @@ const ResearchEvidenceModule = lazy(() =>
                 type="button"
                 onClick={() => setEvTab("library")}
                 className={cn(
-                  "oc-btn-tactile rounded-sm px-2.5 py-1 text-caption font-medium transition-all",
+                  "oc-btn-tactile rounded-sm px-2.5 py-1 text-caption font-medium transition-[background-color,border-color,color,opacity]",
                   evTab === "library" ? "oc-segmented-thumb text-accent" : "text-muted hover:text-fg",
                 )}
               >
@@ -77,7 +80,7 @@ export function DownloadButton({ path, name }: { path: string; name: string }) {
       disabled={busy}
       className="oc-btn-tactile inline-flex size-7 items-center justify-center rounded-md text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
     >
-      {busy ? <Spinner size={13} /> : <Download size={15} />}
+      {busy ? <Spinner size={13} /> : <Download size={15} strokeWidth={1.65} />}
     </button>
   );
 }
@@ -132,7 +135,7 @@ export function QuickAnnotateDrawer({
   };
 
   return (
-    <div className="space-y-2.5 border-t border-border/75 bg-accent-soft/45 px-3.5 py-3" data-testid="hero-quick-annotate-box">
+    <div className="space-y-2.5 border-t border-border bg-bg/60 px-3.5 py-3" data-testid="hero-quick-annotate-box">
       <div className="flex items-center gap-2">
         <span className="oc-badge-craft rounded-full bg-accent-soft px-2 py-0.5 text-caption font-semibold text-accent">
           批注精修 · {fileName}
@@ -150,7 +153,7 @@ export function QuickAnnotateDrawer({
         )}
         <span className="flex-1" />
         <IconButton size="sm" shape="square" aria-label="关闭批注" onClick={onClose}>
-          <X size={13} />
+          <X size={13} strokeWidth={1.65} />
         </IconButton>
       </div>
       <textarea
@@ -164,8 +167,8 @@ export function QuickAnnotateDrawer({
         <Button type="button" size="sm" variant="ghost" onClick={onClose}>
           取消
         </Button>
-        <Button type="button" size="sm" variant="accent" disabled={!comment.trim()} onClick={() => void submit()}>
-          <Send size={12} aria-hidden />
+        <Button type="button" size="sm" variant="primary" disabled={!comment.trim()} onClick={() => void submit()}>
+          <Send size={12} strokeWidth={1.65} aria-hidden />
           {onAnnotateToComposer ? "回填到输入框" : "复制批注指令"}
         </Button>
       </div>
@@ -182,11 +185,11 @@ export function WorkbenchEvidenceCard({ manifestSrc }: { manifestSrc: string }) 
     setManifest(null);
     setFailed(false);
     if (!signed) return;
-    let alive = true;
-    fetch(signed)
+    const controller = new AbortController();
+    fetchWithExecutionGuard(signed, { signal: controller.signal })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((raw: unknown) => {
-        if (!alive) return;
+        if (controller.signal.aborted) return;
         const m = raw as Record<string, unknown> | null;
         if (
           m &&
@@ -203,17 +206,17 @@ export function WorkbenchEvidenceCard({ manifestSrc }: { manifestSrc: string }) 
         }
       })
       .catch(() => {
-        if (alive) setFailed(true);
+        if (!controller.signal.aborted) setFailed(true);
       });
     return () => {
-      alive = false;
+      controller.abort();
     };
   }, [signed]);
 
   return (
     <section
       data-testid="outputs-evidence-panel"
-      className="oc-surface-card mx-4 mt-4 overflow-hidden rounded-xl"
+      className="mx-4 mt-4 overflow-hidden rounded-2xl border border-border bg-surface shadow-soft"
     >
       {failed ? (
         <div className="px-4 py-3 text-meta text-muted">证据清单暂不可用（可能已过期或被清理）。</div>
@@ -223,9 +226,9 @@ export function WorkbenchEvidenceCard({ manifestSrc }: { manifestSrc: string }) 
           正在加载科研引用证据清单…
         </div>
       ) : (
-        <Suspense fallback={<EvidenceFallback />}>
+        <LazyBoundary fallback={<EvidenceFallback />}>
           <ResearchEvidenceModule manifest={manifest} />
-        </Suspense>
+        </LazyBoundary>
       )}
     </section>
   );

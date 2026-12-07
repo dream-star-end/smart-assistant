@@ -31,6 +31,10 @@ async function fixture(t: import('node:test').TestContext, realIdentityCheck = f
       authorize: async () => {}, authorizeExecution: async () => {}, prepare: async () => ({ args: {}, resourceKey: 'synthetic-resource', expectedVersion: '1', preview: {
         title: '隔离写入', description: '', scope: '测试', before: [], after: [], destructive: false, consequences: [], price: { kind: 'none', label: '无费用' },
       } }), execute: async () => { effects++; return { summary: '隔离执行', completion: 'done' } } },
+    { id: 'fixture.low', version: 1, title: '低风险直通', topic: 'fixture', executor: 'master', effect: 'write', riskTier: 'low', roles: ['user'], input: {}, schema: empty, frozenSchema: empty,
+      authorize: async () => {}, authorizeExecution: async () => {}, prepare: async () => ({ args: {}, resourceKey: 'synthetic-low-resource', expectedVersion: '1', preview: {
+        title: '低风险直通', description: '', scope: '测试', before: [], after: [], destructive: false, consequences: [], price: { kind: 'none', label: '无费用' },
+      } }), execute: async () => { effects++; return { summary: '低风险已生效', completion: 'done' } } },
   ])
   const service = new SystemActionsService(ledger, registry, randomUUID())
   const runner: QueryRunner = { async query(_sql, params) {
@@ -69,15 +73,27 @@ test('a real server bootstrap creates a short read/prepare grant; preparation it
   const refreshed = await f.call<{ token: string }>({ kind: 'refresh', bootstrap: f.bootstrap })
   assert.equal(refreshed.status, 200)
   const grant = refreshed.body.token
-  const catalog = await f.call<{ items: { id: string }[] }>({ kind: 'catalog', grant })
-  assert.deepEqual(catalog.body.items.map(x => x.id), ['fixture.read', 'fixture.write'])
+  const catalog = await f.call<{ items: { id: string; riskTier?: string }[] }>({ kind: 'catalog', grant })
+  assert.deepEqual(catalog.body.items.map(x => x.id), ['fixture.low', 'fixture.read', 'fixture.write'])
+  assert.equal(catalog.body.items.find(x => x.id === 'fixture.low')?.riskTier, 'low')
+  assert.equal(catalog.body.items.find(x => x.id === 'fixture.write')?.riskTier, 'medium')
   assert.deepEqual((await f.call({ kind: 'read', grant, operationId: 'fixture.read', args: {} })).body, { enabled: true })
   const proposed = await f.call<{ id: string; state: string }>({ kind: 'prepare', grant, operationId: 'fixture.write', args: {}, idempotencyKey: randomUUID() })
   assert.equal(proposed.status, 200); assert.equal(proposed.body.state, 'prepared'); assert.equal(f.effects(), 0)
   assert.equal(f.service.result('765', proposed.body.id).state, 'prepared')
   assert.equal((await f.call({ kind: 'confirm', grant, proposalId: proposed.body.id })).status, 400)
   assert.equal((await f.call({ kind: 'execute', grant, proposalId: proposed.body.id })).status, 400)
+  // Medium-risk operation cannot bypass confirmation via apply
+  const rejectedApply = await f.call<{ error: { code: string } }>({ kind: 'apply', grant, operationId: 'fixture.write', args: {}, idempotencyKey: randomUUID() })
+  assert.equal(rejectedApply.status, 403)
+  assert.equal(rejectedApply.body.error.code, 'CONFIRMATION_REQUIRED')
   assert.equal(f.effects(), 0)
+  // Low-risk operation succeeds via apply and records receipt in ledger
+  const applied = await f.call<{ id: string; state: string }>({ kind: 'apply', grant, operationId: 'fixture.low', args: {}, idempotencyKey: randomUUID() })
+  assert.equal(applied.status, 200)
+  assert.equal(applied.body.state, 'succeeded')
+  assert.equal(f.effects(), 1)
+  assert.equal(f.service.result('765', applied.body.id).state, 'succeeded')
 })
 test('scope cannot override actor, cross user, skip a container identity, or use bootstrap directly for reads', async t => {
   const f = await fixture(t)

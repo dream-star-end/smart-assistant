@@ -30,6 +30,7 @@ export type SitesErrorCode =
   | 'FORBIDDEN' | 'INVITE_INVALID' | 'USER_NOT_FOUND' | 'QUOTA_EXCEEDED' | 'INVALID_BUNDLE'
   | 'PASSWORD_REQUIRED' | 'INVALID_INPUT' | 'EDGE_UNAVAILABLE' | 'STALE_REVISION'
   | 'SLUG_BUSY' | 'DOMAIN_TAKEN' | 'API_TIMEOUT' | 'SITE_DB_NOT_FOUND'
+  | 'SITE_DISABLED' | 'THUMBNAIL_BROWSER_UNAVAILABLE' | 'THUMBNAIL_CAPTURE_FAILED' | 'THUMBNAIL_TIMEOUT'
   | 'RATE_LIMITED' | 'VISITOR_AI_UPSTREAM_UNAVAILABLE' | 'INTERNAL'
 
 export class SitesError extends Error {
@@ -575,19 +576,10 @@ export function hashSiteInviteToken(token: string): string {
 }
 
 export interface EdgeMetaEnvelope {
-  siteId?: string
-  title: string
-  visibility: SiteVisibility
-  passwordSalt: string | null
-  passwordHash: string | null
-  spaMode: boolean
-  allowIndexing?: boolean
-  customDomain?: string | null
-  hasServerApi?: boolean
-  envDigest?: string
-  contentSha256?: string
-  previewAclVersion?: number
-  expectedBaseRevision?: number
+  siteId?: string; title: string; visibility: SiteVisibility; passwordSalt: string | null; passwordHash: string | null
+  spaMode: boolean; allowIndexing?: boolean; customDomain?: string | null; hasServerApi?: boolean; envDigest?: string
+  contentSha256?: string; previewAclVersion?: number; expectedBaseRevision?: number
+  deployActorId?: number; deployActorLabel?: string; deployNote?: string; rollbackFromRevision?: number
 }
 
 export interface SignedEdgeHeaders {
@@ -633,9 +625,7 @@ function parseSafeIntMin(val: unknown, min: number): number | undefined {
 function assignEdgeMetaOptionals(meta: EdgeMetaEnvelope, parsed: Record<string, unknown>): void {
   if (typeof parsed.siteId === 'string' && parsed.siteId) meta.siteId = parsed.siteId
   if (typeof parsed.allowIndexing === 'boolean') meta.allowIndexing = parsed.allowIndexing
-  if (parsed.customDomain === null || typeof parsed.customDomain === 'string') {
-    meta.customDomain = parsed.customDomain
-  }
+  if (parsed.customDomain === null || typeof parsed.customDomain === 'string') meta.customDomain = parsed.customDomain
   if (typeof parsed.hasServerApi === 'boolean') meta.hasServerApi = parsed.hasServerApi
   if (typeof parsed.envDigest === 'string') meta.envDigest = parsed.envDigest
   if (typeof parsed.contentSha256 === 'string') meta.contentSha256 = parsed.contentSha256
@@ -643,6 +633,16 @@ function assignEdgeMetaOptionals(meta: EdgeMetaEnvelope, parsed: Record<string, 
   if (previewAclVersion !== undefined) meta.previewAclVersion = previewAclVersion
   const expectedBaseRevision = parseSafeIntMin(parsed.expectedBaseRevision, 0)
   if (expectedBaseRevision !== undefined) meta.expectedBaseRevision = expectedBaseRevision
+  const deployActorId = parseSafeIntMin(parsed.deployActorId, 1)
+  if (deployActorId !== undefined) meta.deployActorId = deployActorId
+  if (typeof parsed.deployActorLabel === 'string' && parsed.deployActorLabel.trim()) {
+    meta.deployActorLabel = parsed.deployActorLabel.trim().slice(0, 120)
+  }
+  if (typeof parsed.deployNote === 'string' && parsed.deployNote.trim()) {
+    meta.deployNote = parsed.deployNote.trim().slice(0, 200)
+  }
+  const rollbackFromRevision = parseSafeIntMin(parsed.rollbackFromRevision, 1)
+  if (rollbackFromRevision !== undefined) meta.rollbackFromRevision = rollbackFromRevision
 }
 
 function parseEdgeMetaEnvelope(metaB64: string): EdgeMetaEnvelope {
@@ -776,9 +776,42 @@ export interface UserSiteDto {
   sizeBytes: number
   contentSha256: string
   edgeRevision: number
+  hasThumbnail?: boolean
+  thumbnailUpdatedAt?: string | null
   createdAt: string
   updatedAt: string
   lastPublishedAt: string
+}
+
+export interface SiteThumbnailMetaDto {
+  revision: number
+  capturedAt: string
+  sha256: string
+  contentType: 'image/webp'
+  sizeBytes: number
+}
+
+export type SiteThumbnailLookupResult =
+  | {
+      status: 'ready'
+      buffer: Buffer
+      contentType: 'image/webp'
+      etag: string
+      meta: SiteThumbnailMetaDto
+    }
+  | {
+      status: 'pending'
+      revision: number
+    }
+  | {
+      status: 'unavailable'
+    }
+
+export interface SiteThumbnailRefreshDto {
+  ok: true
+  capturedAt: string
+  revision: number
+  sha256: string
 }
 
 export interface SiteCollaboratorDto {

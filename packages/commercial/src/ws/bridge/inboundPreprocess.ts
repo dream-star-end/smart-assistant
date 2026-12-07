@@ -9,13 +9,15 @@ import {
   isZcodeEngineModel,
   newTraceId,
   parseTraceIdCandidate,
+  sanitizeExpertTeamPayload,
+  sanitizeRoundtableHandoffPayload,
   type TraceIdIssue,
 } from "@openclaude/protocol";
 import { backfillDispatchTraceId } from "../../dispatch/turnDispatchStore.js";
 import type { Logger } from "../../logging/logger.js";
 import type { AgentModelResolver } from "../agentModelAuthority.js";
 import { appendScanSciPaperIntentHintToFrame } from "../paperIntentHint.js";
-import { applyTeamLeaderForwarding } from "../teamModeForwarding.js";
+import { applyTeamLeaderForwarding, isTeamCollabTurn } from "../teamModeForwarding.js";
 import { admittedTraceIdentity, recordTurnTrace, updateTurnTraceDispatch } from "../turnTraces.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
 import { terminalizeEnrichmentDispatch } from "./connectionDispatch.js";
@@ -84,18 +86,36 @@ function sanitizeInboundMessageObject(
   parsed: Record<string, unknown>,
   rawClientTrace: unknown,
   clientHintOk: boolean,
-  teamModeMain: boolean,
+  usedTeamLeaderFallback: boolean,
   effectiveModelForFrame: string | null,
   isCronOriginDispatch: boolean,
 ): Record<string, unknown> {
   const dropClientTrace = rawClientTrace !== undefined && !clientHintOk;
+  const hasExpertTeam = Object.prototype.hasOwnProperty.call(parsed, "expertTeam");
+  const hasRoundtableHandoff = Object.prototype.hasOwnProperty.call(parsed, "roundtableHandoff");
   const hasStripKey =
     Object.prototype.hasOwnProperty.call(parsed, "_creditBudget") ||
     CLIENT_STRIP_INBOUND_KEYS.some((k) => Object.prototype.hasOwnProperty.call(parsed, k));
   let sanitizedParsed = parsed;
-  if (dropClientTrace || hasStripKey || teamModeMain) {
+  if (dropClientTrace || hasStripKey || usedTeamLeaderFallback || hasExpertTeam || hasRoundtableHandoff) {
     sanitizedParsed = { ...parsed };
     if (dropClientTrace) Reflect.deleteProperty(sanitizedParsed, "clientTraceId");
+    if (hasExpertTeam) {
+      const safeExpertTeam = sanitizeExpertTeamPayload(sanitizedParsed.expertTeam);
+      if (safeExpertTeam) {
+        sanitizedParsed.expertTeam = safeExpertTeam;
+      } else {
+        Reflect.deleteProperty(sanitizedParsed, "expertTeam");
+      }
+    }
+    if (hasRoundtableHandoff) {
+      const safeHandoff = sanitizeRoundtableHandoffPayload(sanitizedParsed.roundtableHandoff);
+      if (safeHandoff) {
+        sanitizedParsed.roundtableHandoff = safeHandoff;
+      } else {
+        Reflect.deleteProperty(sanitizedParsed, "roundtableHandoff");
+      }
+    }
     ctx.shared.adapters.stripClientCreditBudget(sanitizedParsed);
     if (Object.prototype.hasOwnProperty.call(sanitizedParsed, "__oc_antigravity_route")) {
       const { __oc_antigravity_route: _discard, ...withoutAntigravityRoute } = sanitizedParsed;
@@ -107,7 +127,7 @@ function sanitizeInboundMessageObject(
         Reflect.deleteProperty(sanitizedParsed, k);
       }
     }
-    if (teamModeMain) {
+    if (usedTeamLeaderFallback) {
       applyTeamLeaderForwarding(
         sanitizedParsed,
         effectiveModelForFrame ?? DEFAULT_CODEX_ENGINE_MODEL,
@@ -146,6 +166,7 @@ function recordInboundTurnTelemetry(args: {
       sessionKey: traceSessionKey,
       agentId: effectiveFrameAgentId,
       model: args.effectiveModelForFrame,
+      runtimeRelease: ctx.endpoint.runtimeRelease ?? null,
       bundleRev: ctx.endpoint.bundleRev ?? null,
       clientBuild: ctx.clientBuildForConnection,
     },
@@ -212,7 +233,7 @@ function rejectInboundAgentPolicy(
 
 function resolveEffectiveInboundModel(args: {
   ctx: BridgeConnectionCtx;
-  teamModeMain: boolean;
+  isTeamTurn: boolean;
   frameModelId: string | null;
   effectiveFrameAgentId: string | null;
   frameAgentId: string | null;
@@ -221,8 +242,22 @@ function resolveEffectiveInboundModel(args: {
   effectiveModel: string | null;
   source: "frame.model" | "agentId.implied" | "agentAuthority" | "teamMode.main" | "lastSeen" | null;
   unresolvedAgent: boolean;
+  usedTeamLeaderFallback: boolean;
 } {
-  const { ctx, teamModeMain, frameModelId, effectiveFrameAgentId } = args;
+  const { ctx, isTeamTurn, frameModelId, effectiveFrameAgentId } = args;
+  const pick = (
+    effectiveModel: string | null,
+    source: "frame.model" | "agentId.implied" | "agentAuthority" | "teamMode.main" | "lastSeen" | null,
+    unresolvedAgent = false,
+    usedTeamLeaderFallback = false,
+  ) => ({ effectiveModel, source, unresolvedAgent, usedTeamLeaderFallback });
+  const fallbackTeamLeader = () =>
+    pick(
+      ctx.shared.adapters.resolveTeamLeaderModel(ctx.shared.deps.pricing, ctx.modelCheckerHandle),
+      "teamMode.main",
+      false,
+      true,
+    );
   const agentImpliedModel =
     effectiveFrameAgentId !== null ? AGENT_AUTHZ_IMPLIED_MODEL[effectiveFrameAgentId] : undefined;
   const agentAuthorityModel =
@@ -231,24 +266,21 @@ function resolveEffectiveInboundModel(args: {
         ? args.frameAgentAuthorityModel
         : ctx.agentModelResolverHandle.resolve(effectiveFrameAgentId)
       : null;
-  if (teamModeMain) {
-    return {
-      effectiveModel: ctx.shared.adapters.resolveTeamLeaderModel(
-        ctx.shared.deps.pricing,
-        ctx.modelCheckerHandle,
-      ),
-      source: "teamMode.main",
-      unresolvedAgent: false,
-    };
+  if (frameModelId !== null) return pick(frameModelId, "frame.model");
+  if (agentImpliedModel !== undefined) return pick(agentImpliedModel, "agentId.implied");
+  if (agentAuthorityModel !== null) return pick(agentAuthorityModel, "agentAuthority");
+  if (isTeamTurn && effectiveFrameAgentId === null && ctx.agentModelResolverHandle !== null) {
+    const mainAuthorityModel = ctx.agentModelResolverHandle.resolve("main");
+    if (mainAuthorityModel !== null) return pick(mainAuthorityModel, "agentAuthority");
   }
-  if (frameModelId !== null) return { effectiveModel: frameModelId, source: "frame.model", unresolvedAgent: false };
-  if (agentImpliedModel !== undefined) return { effectiveModel: agentImpliedModel, source: "agentId.implied", unresolvedAgent: false };
-  if (agentAuthorityModel !== null) return { effectiveModel: agentAuthorityModel, source: "agentAuthority", unresolvedAgent: false };
   if (effectiveFrameAgentId !== null && ctx.agentModelResolverHandle !== null) {
-    return { effectiveModel: null, source: null, unresolvedAgent: true };
+    if (isTeamTurn && effectiveFrameAgentId === "main") {
+      return ctx.lastSeenModelId !== null ? pick(ctx.lastSeenModelId, "lastSeen") : fallbackTeamLeader();
+    }
+    return pick(null, null, true);
   }
-  if (ctx.lastSeenModelId !== null) return { effectiveModel: ctx.lastSeenModelId, source: "lastSeen", unresolvedAgent: false };
-  return { effectiveModel: null, source: null, unresolvedAgent: false };
+  if (ctx.lastSeenModelId !== null) return pick(ctx.lastSeenModelId, "lastSeen");
+  return isTeamTurn ? fallbackTeamLeader() : pick(null, null);
 }
 
 function observeInboundContentReview(
@@ -274,21 +306,17 @@ function resolveInboundTeamModeAndSession(
   ctx: BridgeConnectionCtx,
   parsed: Record<string, unknown>,
   frameAgentId: string | null,
-  frameAgentAuthorityModel: string | null,
-): { teamModeMain: boolean; effectiveFrameAgentId: string | null; sessionKey: string } {
-  const nonMainDemotes =
-    parsed.teamMode === true &&
-    frameAgentId !== null &&
-    frameAgentId !== "main" &&
-    (ctx.agentModelResolverHandle === null || frameAgentAuthorityModel === null);
-  const teamModeMain =
-    parsed.teamMode === true && (frameAgentId === "main" || frameAgentId === null || nonMainDemotes);
-  const effectiveFrameAgentId = teamModeMain ? "main" : frameAgentId;
+): { isTeamTurn: boolean; effectiveFrameAgentId: string | null; sessionKey: string } {
+  const hasValidExpertTeam = sanitizeExpertTeamPayload(parsed.expertTeam) !== undefined;
+  const isTeamTurn =
+    isTeamCollabTurn(parsed) ||
+    (hasValidExpertTeam && parsed.collabMode === undefined && parsed.swarmMode !== true);
+  const effectiveFrameAgentId = frameAgentId;
   const sessionKey = ctx.shared.adapters.inboundSessionKey({
     ...parsed,
     agentId: effectiveFrameAgentId ?? "main",
   });
-  return { teamModeMain, effectiveFrameAgentId, sessionKey };
+  return { isTeamTurn, effectiveFrameAgentId, sessionKey };
 }
 
 function resolveInboundAgentAndTeamMode(args: {
@@ -304,7 +332,7 @@ function resolveInboundAgentAndTeamMode(args: {
   frameModelId: string | null;
   frameAgentId: string | null;
   frameAgentAuthorityModel: string | null;
-  teamModeMain: boolean;
+  isTeamTurn: boolean;
   effectiveFrameAgentId: string | null;
 } | null {
   const { ctx, parsed, executionAuthority, isCronOriginDispatch, pretrackedEnrichment, rejectPromptQueueDispatch } = args;
@@ -313,8 +341,8 @@ function resolveInboundAgentAndTeamMode(args: {
   if (peerId && !ctx.userDetached && ctx.userWs.readyState === WebSocket.OPEN) {
     ctx.shared.registerUserWsSession(ctx.userWs, ctx.uid.toString(), peerId);
   }
-  const frameModelId = typeof parsed.model === "string" ? parsed.model : null;
-  const frameAgentId = typeof parsed.agentId === "string" ? parsed.agentId : null;
+  const frameModelId = typeof parsed.model === "string" && parsed.model.trim() !== "" ? parsed.model : null;
+  const frameAgentId = typeof parsed.agentId === "string" && parsed.agentId.trim() !== "" ? parsed.agentId : null;
   if (frameAgentId === HIDDEN_REVIEWER_AGENT_ID) {
     ctx.bridgeLog?.info("user-chat-bridge: hidden system agent direct frame rejected", { agentId: frameAgentId });
     return rejectInboundAgentPolicy(
@@ -343,11 +371,10 @@ function resolveInboundAgentAndTeamMode(args: {
       inboundTurnIdentityForFrame,
     );
   }
-  const { teamModeMain, effectiveFrameAgentId, sessionKey } = resolveInboundTeamModeAndSession(
+  const { isTeamTurn, effectiveFrameAgentId, sessionKey } = resolveInboundTeamModeAndSession(
     ctx,
     parsed,
     frameAgentId,
-    frameAgentAuthorityModel,
   );
   observeInboundContentReview(ctx, parsed, sessionKey);
   return {
@@ -356,7 +383,7 @@ function resolveInboundAgentAndTeamMode(args: {
     frameModelId,
     frameAgentId,
     frameAgentAuthorityModel,
-    teamModeMain,
+    isTeamTurn,
     effectiveFrameAgentId,
   };
 }
@@ -471,7 +498,7 @@ function classifyInboundMessage(args: {
   if (agentInfo === null) return null;
   const resolved = resolveEffectiveInboundModel({
     ctx,
-    teamModeMain: agentInfo.teamModeMain,
+    isTeamTurn: agentInfo.isTeamTurn,
     frameModelId: agentInfo.frameModelId,
     effectiveFrameAgentId: agentInfo.effectiveFrameAgentId,
     frameAgentId: agentInfo.frameAgentId,
@@ -513,16 +540,20 @@ function classifyInboundMessage(args: {
     parsed,
     rawClientTrace,
     clientHint.ok,
-    agentInfo.teamModeMain,
+    resolved.usedTeamLeaderFallback,
     authz.peekedEffectiveModel,
     isCronOriginDispatch,
   );
+  const effectiveAgentIdForFrame =
+    resolved.usedTeamLeaderFallback && agentInfo.effectiveFrameAgentId === null
+      ? "main"
+      : agentInfo.effectiveFrameAgentId;
   const turnLog = ctx.bridgeLog?.child({ traceId }) ?? null;
   turnLog?.info("user-chat-bridge: inbound turn start", clientTraceFields);
   recordInboundTurnTelemetry({
     ctx,
     parsed,
-    effectiveFrameAgentId: agentInfo.effectiveFrameAgentId,
+    effectiveFrameAgentId: effectiveAgentIdForFrame,
     effectiveModelForFrame: authz.peekedEffectiveModel,
     turnTraceIdForFrame: traceId,
     turnLogForFrame: turnLog,
@@ -544,7 +575,7 @@ function classifyInboundMessage(args: {
     peerId: agentInfo.peerId,
     turnIdentity: agentInfo.turnIdentity,
     parsedFrame,
-    agentId: needsAgentId ? agentInfo.effectiveFrameAgentId : null,
+    agentId: needsAgentId ? effectiveAgentIdForFrame : null,
     traceId,
     turnLog,
   };

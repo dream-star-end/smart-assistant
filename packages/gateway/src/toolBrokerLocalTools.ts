@@ -7,14 +7,18 @@
  * Zero syncIo / process.env / emptyCatch / typeEscape.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { lstat, readdir, readFile } from 'node:fs/promises'
-import { join, relative, resolve } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { constants as fsConstants } from 'node:fs'
+import { access, lstat, mkdir, readdir, readFile, readlink, rename, symlink, unlink } from 'node:fs/promises'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { JobLifecycleClass } from '@openclaude/protocol'
 import { scrubToolBrokerEnv } from '@openclaude/protocol/exec-env'
 import type { RegisteredToolDefinition, ToolExecutionContext } from './execEnv/index.js'
 import { killJobGroup, type BrokerBashJobManager } from './toolBrokerBashJobs.js'
 
 const MAX_LOCAL_TOOL_OUTPUT_BYTES = 1024 * 1024
+const PLATFORM_CURRENT_BIN = '/run/oc/platform/current/bin'
+const SAFE_HOST_PATH_DIR_RE = /^\/[A-Za-z0-9._/-]+$/
 export const DEFAULT_TURN_KEEPALIVE_INTERVAL_MS = 5 * 60_000
 export const DEFAULT_BROKER_TOOL_PATH =
   '/run/oc/platform/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
@@ -241,7 +245,65 @@ export interface BrokerLocalToolsDeps {
   readonly registerTool: (def: RegisteredToolDefinition) => void
   readonly bashJobs: BrokerBashJobManager
   readonly baseToolEnv: Readonly<Record<string, string | undefined>>
+  readonly homeDir?: string
+  readonly hostBin?: string | null
   readonly resolveWorkspaceCwd: (ctx: ToolExecutionContext) => string | undefined
+}
+
+/**
+ * OCV5-974: Expose ONLY the probed selfhost `host` wrapper via a private `0700`
+ * single-symlink directory (never adding `~/.local/bin` where user shims could
+ * shadow system binaries). Returns null on commercial / non-admin containers.
+ */
+export async function ensureBrokerHostPathDir(
+  homeDir: string | undefined,
+  hostBin: string | null | undefined,
+): Promise<string | null> {
+  const trimmedHome = homeDir?.trim()
+  const trimmedBin = hostBin?.trim()
+  if (!trimmedHome || !trimmedBin || !isAbsolute(trimmedHome) || !isAbsolute(trimmedBin)) return null
+  const dir = join(trimmedHome, 'tool-broker-runtime', 'host-bin')
+  if (!SAFE_HOST_PATH_DIR_RE.test(dir) || !SAFE_HOST_PATH_DIR_RE.test(trimmedBin)) return null
+  try {
+    await access(trimmedBin, fsConstants.X_OK)
+  } catch (err) {
+    void err
+    return null
+  }
+  try {
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    const linkPath = join(dir, 'host')
+    try {
+      if ((await readlink(linkPath)) === trimmedBin) return dir
+    } catch (err) {
+      void err
+    }
+    const tmpLink = join(dir, `.host.tmp.${randomBytes(6).toString('hex')}`)
+    await symlink(trimmedBin, tmpLink)
+    try {
+      await rename(tmpLink, linkPath)
+    } catch (err) {
+      await unlink(tmpLink).catch((cleanupErr) => { void cleanupErr })
+      throw err
+    }
+    return dir
+  } catch (err) {
+    void err
+    return null
+  }
+}
+
+export function injectHostPathDir(
+  pathValue: string | undefined,
+  hostPathDir: string | null,
+): string | undefined {
+  if (!hostPathDir) return pathValue
+  const parts = (pathValue ?? '').split(':').filter((part) => part.length > 0)
+  if (parts.includes(hostPathDir)) return pathValue
+  if (parts[0] === PLATFORM_CURRENT_BIN) {
+    return [parts[0], hostPathDir, ...parts.slice(1)].join(':')
+  }
+  return [hostPathDir, ...parts].join(':')
 }
 
 function clampBrokerInt(val: unknown, fallback: number, min: number, max: number): number {
@@ -268,6 +330,12 @@ function buildOcBashTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {
       const lifecycleClass: JobLifecycleClass = VALID_LIFECYCLE_CLASSES.has(rawLc)
         ? (rawLc as JobLifecycleClass)
         : 'ephemeral_turn'
+      const env = buildScrubbedSessionToolEnv(deps.baseToolEnv, ctx.sessionKey)
+      if (command && deps.hostBin) {
+        const hostPathDir = await ensureBrokerHostPathDir(deps.homeDir, deps.hostBin)
+        const nextPath = injectHostPathDir(env.PATH, hostPathDir)
+        if (nextPath) env.PATH = nextPath
+      }
       return await deps.bashJobs.execute({
         sessionKey: ctx.sessionKey,
         turnId: ctx.turnId,
@@ -279,7 +347,7 @@ function buildOcBashTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {
         timeoutMs,
         killOnTimeout: args.kill_on_timeout === true,
         lifecycleClass,
-        env: buildScrubbedSessionToolEnv(deps.baseToolEnv, ctx.sessionKey),
+        env,
         signal: ctx.signal,
         onStdout: ctx.emitStdout,
         onStderr: ctx.emitStderr,
@@ -319,7 +387,7 @@ async function runBrokerRg(
   if (res.exitCode !== 0) {
     throw new Error((res.stderr || res.stdout || `rg exit=${res.exitCode ?? 'none'}`).trim())
   }
-  return res.stdout.replace(/\s+$/, '')
+  return res.stdout.trimEnd()
 }
 
 function buildOcGrepTool(deps: BrokerLocalToolsDeps): RegisteredToolDefinition {

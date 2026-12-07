@@ -27,6 +27,8 @@
 : "${OC_HOTCFG_KEEP_TUPLES:=5}"       # GC 保护:history 最近 N 条 committed tuple 引用
 : "${OC_DOCKER_BIN:=docker}"          # 自测 stub 注入点
 : "${OC_BUN_BIN:=}"                   # 空 → 运行期解析(~/.bun/bin/bun 或 PATH)
+: "${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME:=runtime-current}"
+: "${OC_HOTCFG_RUNTIME_PREV_LINK_NAME:=runtime-previous}"
 
 # tuple 四键(激活原子单元;emergency 是第 5 个独立键,不随普通激活写)。顺序即写入/快照顺序。
 OC_HOTCFG_TUPLE_KEYS=(OC_RUNTIME_IMAGE OC_RUNTIME_IMAGE_ID OC_RUNTIME_RELEASE OC_PLATFORM_BUNDLE)
@@ -256,6 +258,8 @@ oc_hotcfg__patch_manifest_flavor_generation() {
   tmp="$root/MANIFEST.json.tmp"
   jq --argjson g 1 '.flavorGuardGeneration = $g' "$root/MANIFEST.json" > "$tmp" \
     || { rm -f "$tmp"; return 1; }
+  chmod 0644 "$tmp" 2>/dev/null || true
+  chown 0:0 "$tmp" 2>/dev/null || true
   mv -f "$tmp" "$root/MANIFEST.json" || return 1
 }
 
@@ -268,8 +272,296 @@ oc_hotcfg__patch_manifest_capabilities() {
   tmp="$root/MANIFEST.json.tmp"
   jq --argjson capabilities "$(printf '%s' "$caps" | tr ' ' '\n' | jq -R -s -c 'split("\n") | map(select(length > 0))')" \
      '.capabilities = $capabilities' "$root/MANIFEST.json" > "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 0644 "$tmp" 2>/dev/null || true
+  chown 0:0 "$tmp" 2>/dev/null || true
   mv -f "$tmp" "$root/MANIFEST.json" || return 1
   oc_hotcfg__log "MANIFEST.capabilities 补写 @ $root: $have → $want"
+}
+
+# MANIFEST.runtimeInputDigest 就地写入(不进 digest):记录"排除 flavor.manifest.json.sourceCommit
+# 后的容器运行面输入指纹",供后续仅改前端/master/docs 的发版复用既有 rel-<digest> 避免容器重建。
+oc_hotcfg__patch_manifest_runtime_input_digest() {
+  local root="$1" input_digest="${2:-}" have tmp
+  [ -f "$root/MANIFEST.json" ] || { oc_hotcfg__die "patch_runtime_input_digest: 缺 MANIFEST.json @ $root"; return 1; }
+  [[ "$input_digest" =~ ^[0-9a-f]{64}$ ]] || { oc_hotcfg__die "patch_runtime_input_digest: 非法 digest '$input_digest'"; return 1; }
+  have="$(jq -r '.runtimeInputDigest // empty' "$root/MANIFEST.json")" || return 1
+  [ "$have" = "$input_digest" ] && return 0
+  tmp="$root/MANIFEST.json.tmp"
+  jq --arg d "$input_digest" '.runtimeInputDigest = $d' "$root/MANIFEST.json" > "$tmp" \
+    || { rm -f "$tmp"; return 1; }
+  chmod 0644 "$tmp" 2>/dev/null || true
+  chown 0:0 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$root/MANIFEST.json" || return 1
+}
+
+# 复用既有 rel-<digest> 时仅更新 MANIFEST.json.sourceCommit(并保留 createdSourceCommit 审计血缘)。
+# MANIFEST.json 不进 file_rows/digest,故不破坏 v5-selfhost-digest.py / verify_manifest_sampled /
+# resolveRuntimeReleaseMount;同时满足 prepared receipt 与 model_authority marker 对 sourceCommit 对齐的校验。
+oc_hotcfg__patch_manifest_source_commit() {
+  local root="$1" commit="${2:-}" have created tmp
+  [ -f "$root/MANIFEST.json" ] || { oc_hotcfg__die "patch_source_commit: 缺 MANIFEST.json @ $root"; return 1; }
+  [ -n "$commit" ] || return 0
+  have="$(jq -r '.sourceCommit // empty' "$root/MANIFEST.json")" || return 1
+  created="$(jq -r '.createdSourceCommit // empty' "$root/MANIFEST.json")" || return 1
+  [ "$have" = "$commit" ] && [ -n "$created" ] && return 0
+  tmp="$root/MANIFEST.json.tmp"
+  jq --arg commit "$commit" \
+     '.createdSourceCommit = (.createdSourceCommit // .sourceCommit) | .sourceCommit = $commit' \
+     "$root/MANIFEST.json" > "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 0644 "$tmp" 2>/dev/null || true
+  chown 0:0 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$root/MANIFEST.json" || return 1
+  oc_hotcfg__log "MANIFEST.sourceCommit 对齐 @ $root: ${have:0:12} → ${commit:0:12}"
+}
+
+# 计算 pruned runtime staging 树的规范输入指纹(64-hex sha256):
+#   - 纳入:image_id、arch、ort_cuda、host bun 版本、排序后的 capabilities、staging 内全部文件与软链
+#     (排除 MANIFEST.json / node_modules,并对顶层 flavor.manifest.json 剥离 sourceCommit 后规范化哈希)。
+#   - 语义:商业版/自托管 flavor、预期主机/根/库、guardGeneration 仍进指纹(跨 flavor 绝不碰撞),
+#     仅 sourceCommit(随每次 commit 必变)不再使纯前端/master/docs 发版触发无意义的 rel-* 重建。
+oc_hotcfg_runtime_input_digest() {
+  local staging="$1" image_id="$2" caps="${3:-}"
+  local ort_cuda="${OC_HOTCFG_ONNXRUNTIME_INSTALL_CUDA:-}" arch bun bunver=""
+  [ -d "$staging" ] || { oc_hotcfg__die "runtime_input_digest: staging 不存在 $staging"; return 1; }
+  [ -n "$image_id" ] || { oc_hotcfg__die "runtime_input_digest: image_id 为空"; return 1; }
+  case "$ort_cuda" in
+    ''|skip) ;;
+    *) oc_hotcfg__die "runtime_input_digest: invalid OC_HOTCFG_ONNXRUNTIME_INSTALL_CUDA='$ort_cuda'"; return 1 ;;
+  esac
+  arch="$(uname -m)"
+  bun="$OC_BUN_BIN"
+  [ -n "$bun" ] || { if [ -x "$HOME/.bun/bin/bun" ]; then bun="$HOME/.bun/bin/bun"; else bun="$(command -v bun || true)"; fi; }
+  if [ -n "$bun" ] && [ -x "$bun" ]; then
+    bunver="$("$bun" --version 2>/dev/null || true)"
+  fi
+  python3 - "$staging" "$image_id" "$arch" "$ort_cuda" "$bunver" "$caps" <<'OC_RUNTIME_INPUT_DIGEST'
+import concurrent.futures
+import hashlib
+import json
+import os
+import stat
+import sys
+
+root = os.fsencode(os.path.abspath(sys.argv[1]))
+image_id = sys.argv[2].encode("utf-8")
+arch = sys.argv[3].encode("utf-8")
+ort_cuda = sys.argv[4].encode("utf-8")
+bunver = sys.argv[5].encode("utf-8")
+caps_list = sorted(tok for tok in sys.argv[6].split() if tok)
+caps_json = json.dumps(caps_list, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+if not os.path.isdir(root):
+    sys.stderr.write(f"FATAL[hotcfg]: runtime_input_digest: 目录不存在 {sys.argv[1]}\n")
+    raise SystemExit(1)
+
+O_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+EXCLUDED_ROOT_FILES = (b"MANIFEST.json", b"MANIFEST.json.tmp")
+
+reg_items = []
+link_lines = []
+flavor_line = b"flavor.manifest.json\0absent\00\n"
+
+def walk(directory, prefix=b""):
+    global flavor_line
+    with os.scandir(directory) as scan:
+        for entry in scan:
+            name = entry.name
+            rel = name if not prefix else prefix + b"/" + name
+            st = entry.stat(follow_symlinks=False)
+            mode = st.st_mode
+            if stat.S_ISDIR(mode):
+                if rel in (b"node_modules", b"claude-code-best/node_modules"):
+                    continue
+                walk(entry.path, rel)
+            elif stat.S_ISLNK(mode):
+                target = os.readlink(entry.path).rstrip(b"\n")
+                link_lines.append(b"\t".join((rel, b"link:" + target, b"777")) + b"\n")
+            elif stat.S_ISREG(mode):
+                if not prefix and name in EXCLUDED_ROOT_FILES:
+                    continue
+                norm_mode = format(stat.S_IMODE(mode) & ~0o022, "o").encode("ascii")
+                if rel == b"flavor.manifest.json":
+                    with open(entry.path, "rb") as fh:
+                        obj = json.loads(fh.read().decode("utf-8"))
+                    if not isinstance(obj, dict):
+                        raise ValueError("flavor.manifest.json must be a JSON object")
+                    canonical = {k: v for k, v in obj.items() if k != "sourceCommit"}
+                    canon_bytes = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                    fhash = hashlib.sha256(canon_bytes).hexdigest().encode("ascii")
+                    flavor_line = b"flavor.manifest.json\0" + fhash + b"\0" + norm_mode + b"\n"
+                    continue
+                reg_items.append((rel, entry.path, norm_mode))
+
+try:
+    walk(root)
+except Exception as exc:
+    sys.stderr.write(f"FATAL[hotcfg]: runtime_input_digest failed: {exc}\n")
+    raise SystemExit(1)
+
+def hash_file(item):
+    rel, path, mode_b = item
+    h = hashlib.sha256()
+    fd = os.open(path, O_FLAGS)
+    try:
+        while chunk := os.read(fd, 1048576):
+            h.update(chunk)
+    finally:
+        os.close(fd)
+    return b"\t".join((rel, h.hexdigest().encode("ascii"), mode_b)) + b"\n"
+
+workers = min(16, max(2, (os.cpu_count() or 4) * 2))
+if len(reg_items) >= 32:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        reg_lines = list(pool.map(hash_file, reg_items, chunksize=16))
+else:
+    reg_lines = [hash_file(item) for item in reg_items]
+
+lines = reg_lines + link_lines
+lines.sort(key=lambda line: (line.split(b"\t", 1)[0], line))
+
+digest = hashlib.sha256()
+digest.update(b"oc-runtime-input-v1\0")
+digest.update(image_id + b"\0" + arch + b"\0" + ort_cuda + b"\0" + bunver + b"\0" + caps_json + b"\n")
+digest.update(flavor_line)
+for line in lines:
+    p, val, mode_b = line.rstrip(b"\n").split(b"\t", 2)
+    digest.update(p + b"\0" + val + b"\0" + mode_b + b"\n")
+sys.stdout.write(digest.hexdigest() + "\n")
+OC_RUNTIME_INPUT_DIGEST
+}
+
+# 校验 candidate 与 staging 的 flavor.manifest.json 身份一致(剥离 sourceCommit),防跨 flavor 误复用。
+oc_hotcfg__flavor_manifest_matches() {
+  local staging="$1" candidate="$2"
+  if [ -e "$staging/flavor.manifest.json" ] || [ -L "$staging/flavor.manifest.json" ]; then
+    [ -f "$staging/flavor.manifest.json" ] && [ ! -L "$staging/flavor.manifest.json" ] || return 1
+    [ -f "$candidate/flavor.manifest.json" ] && [ ! -L "$candidate/flavor.manifest.json" ] || return 1
+    [ -f "$candidate/MANIFEST.json" ] && [ ! -L "$candidate/MANIFEST.json" ] || return 1
+    jq -e '(.flavorGuardGeneration // 0) >= 1' "$candidate/MANIFEST.json" >/dev/null 2>&1 || return 1
+    python3 - "$staging/flavor.manifest.json" "$candidate/flavor.manifest.json" <<'OC_FLAVOR_MATCH'
+import json, sys
+def load_norm(p):
+    with open(p, "r", encoding="utf-8") as fh:
+        obj = json.load(fh)
+    if not isinstance(obj, dict):
+        raise ValueError("not object")
+    return {k: v for k, v in obj.items() if k != "sourceCommit"}
+try:
+    a = load_norm(sys.argv[1])
+    b = load_norm(sys.argv[2])
+except Exception:
+    raise SystemExit(1)
+raise SystemExit(0 if a == b else 1)
+OC_FLAVOR_MATCH
+    return $?
+  fi
+  [ ! -e "$candidate/flavor.manifest.json" ] && [ ! -L "$candidate/flavor.manifest.json" ]
+}
+
+# O(1) 快速探测:releases_root 下是否存在带 runtimeInputDigest 的合法候选目录(优先 prev)。
+oc_hotcfg_has_reusable_runtime_candidate() {
+  local releases_root="${1:-${OC_HOTCFG_RELEASES_ROOT:-}}" prev="${2:-}"
+  local root_real cand cand_real base
+  [ -n "$releases_root" ] && [ -d "$releases_root" ] || return 1
+  root_real="$(readlink -f -- "$releases_root" 2>/dev/null || true)"
+  [ -n "$root_real" ] && [ -d "$root_real" ] || return 1
+  if [ -n "$prev" ] && [ -d "$prev" ] && [ ! -L "$prev" ] && [ -f "$prev/MANIFEST.json" ] && [ ! -L "$prev/MANIFEST.json" ]; then
+    cand_real="$(readlink -f -- "$prev" 2>/dev/null || true)"
+    base="$(basename -- "$cand_real")"
+    if [ "$(dirname -- "$cand_real")" = "$root_real" ] && [[ "$base" =~ ^rel-[0-9a-f]{12}$ ]]; then
+      if jq -e '(.runtimeInputDigest // "") | test("^[0-9a-f]{64}$")' "$cand_real/MANIFEST.json" >/dev/null 2>&1; then
+        return 0
+      fi
+    fi
+  fi
+  for cand in "$root_real"/rel-*; do
+    [ -d "$cand" ] && [ ! -L "$cand" ] || continue
+    base="$(basename -- "$cand")"
+    [[ "$base" =~ ^rel-[0-9a-f]{12}$ ]] || continue
+    [ -f "$cand/MANIFEST.json" ] && [ ! -L "$cand/MANIFEST.json" ] || continue
+    if jq -e '(.runtimeInputDigest // "") | test("^[0-9a-f]{64}$")' "$cand/MANIFEST.json" >/dev/null 2>&1; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 基于 runtimeInputDigest 复用既有 rel-<digest>(fail-closed;不匹配或任一校验失败返回 1 落回全量构建)。
+# 成功时将复用目录的绝对路径打印到 stdout 并返回 0;日志全部走 stderr。
+# 回退逃生口:OC_RUNTIME_DISABLE_INPUT_REUSE=1 / OC_V5_FORCE_RUNTIME_REBUILD=1 / FORCE_NPM_CI=1。
+oc_hotcfg_try_reuse_runtime_release() {
+  local staging="$1" image_id="$2" commit="$3" prev="${4:-}" caps="${5:-}" input_digest="${6:-}"
+  if [ "${OC_RUNTIME_DISABLE_INPUT_REUSE:-0}" = 1 ] \
+     || [ "${OC_V5_FORCE_RUNTIME_REBUILD:-0}" = 1 ] \
+     || [ "${FORCE_NPM_CI:-0}" = 1 ] \
+     || [ "${PREWARM_RUNTIME_BUILD:-0}" = 1 ]; then
+    return 1
+  fi
+  [ -d "$staging" ] || return 1
+  [ -n "${OC_HOTCFG_RELEASES_ROOT:-}" ] && [ -d "$OC_HOTCFG_RELEASES_ROOT" ] || return 1
+  local root_real cache
+  root_real="$(readlink -f -- "$OC_HOTCFG_RELEASES_ROOT" 2>/dev/null || true)"
+  [ -n "$root_real" ] && [ -d "$root_real" ] || return 1
+  if [ -z "$input_digest" ]; then
+    input_digest="$(oc_hotcfg_runtime_input_digest "$staging" "$image_id" "$caps")" || return 1
+  fi
+  [[ "$input_digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  cache="$(oc_hotcfg_deps_cache_key "$staging" "$image_id")" || return 1
+
+  local -a candidates=()
+  local prev_real="" cand cand_real base mf_digest mf_input mf_cache
+  if [ -n "$prev" ] && [ -d "$prev" ] && [ ! -L "$prev" ]; then
+    prev_real="$(readlink -f -- "$prev" 2>/dev/null || true)"
+    base="$(basename -- "$prev_real")"
+    if [ "$(dirname -- "$prev_real")" = "$root_real" ] && [[ "$base" =~ ^rel-[0-9a-f]{12}$ ]]; then
+      candidates+=("$prev_real")
+    fi
+  fi
+  for cand in "$root_real"/rel-*; do
+    [ -d "$cand" ] && [ ! -L "$cand" ] || continue
+    cand_real="$(readlink -f -- "$cand" 2>/dev/null || true)"
+    [ -n "$cand_real" ] && [ "$cand_real" != "$prev_real" ] || continue
+    base="$(basename -- "$cand_real")"
+    [[ "$base" =~ ^rel-[0-9a-f]{12}$ ]] || continue
+    candidates+=("$cand_real")
+  done
+
+  for cand in "${candidates[@]}"; do
+    [ -f "$cand/MANIFEST.json" ] && [ ! -L "$cand/MANIFEST.json" ] || continue
+    base="$(basename -- "$cand")"
+    mf_input="$(jq -r '.runtimeInputDigest // empty' "$cand/MANIFEST.json" 2>/dev/null || true)"
+    [ "$mf_input" = "$input_digest" ] || continue
+    mf_digest="$(jq -r '.digest // empty' "$cand/MANIFEST.json" 2>/dev/null || true)"
+    [ "$mf_digest" = "${base#rel-}" ] || continue
+    mf_cache="$(jq -r '.depsCacheKey // empty' "$cand/MANIFEST.json" 2>/dev/null || true)"
+    [ "$mf_cache" = "$cache" ] || continue
+    if ! oc_hotcfg__flavor_manifest_matches "$staging" "$cand"; then
+      oc_hotcfg__log "runtimeInputDigest 候选 $cand flavor 校验不符 → 跳过复用"
+      continue
+    fi
+    if ! oc_hotcfg_verify_manifest_sampled "$cand" 64; then
+      oc_hotcfg__log "runtimeInputDigest 候选 $cand 抽样 MANIFEST 校验失败 → 跳过复用"
+      continue
+    fi
+    if ! oc_hotcfg_assert_runtime_mcp_cjs "$cand"; then
+      oc_hotcfg__log "runtimeInputDigest 候选 $cand 缺预编译 MCP/CLI CJS → 跳过复用"
+      continue
+    fi
+    if ! oc_hotcfg_assert_runtime_cc5_bridge "$cand"; then
+      oc_hotcfg__log "runtimeInputDigest 候选 $cand cc5 bridge 校验失败 → 跳过复用"
+      continue
+    fi
+    if [ ! -s "$cand/packages/cli/dist/index.js" ] || [ ! -f "$cand/packages/cli/dist/.precompiled-ok" ]; then
+      oc_hotcfg__log "runtimeInputDigest 候选 $cand 缺预编译 gateway dist → 跳过复用"
+      continue
+    fi
+    oc_hotcfg__patch_manifest_capabilities "$cand" "$caps" || return 1
+    oc_hotcfg__patch_manifest_source_commit "$cand" "$commit" || return 1
+    oc_hotcfg__log "runtimeInputDigest 命中既有 release → 零重建复用 $cand (commit=${commit:0:12} input=${input_digest:0:12})"
+    printf '%s\n' "$cand"
+    return 0
+  done
+  return 1
 }
 
 # 全量重校验:重算 digest 并与 MANIFEST.json.digest 比对(用于同 rev 目录已存在时的幂等信任前置,
@@ -472,6 +764,122 @@ oc_hotcfg_flip_current() {
   ln -s "bundles/$rev" "$tmp" || return 1 # 相对目标
   mv -T "$tmp" "$root/current" || return 1 # 原子替换
   oc_hotcfg_fsync_path "$root" || return 1
+}
+
+# P1 (OCV5-957): Runtime release 父目录 + runtime-current 相对软链 POSIX 原子切换。
+# 用法: v5_runtime_atomic_switch_symlink <releases_root> <target_rel_dir>
+#   - <target_rel_dir> 可传目录名(如 rel-abc123def456)或位于 <releases_root> 下的绝对路径。
+#   - 严格 fail-closed: 拒绝缺失目录、非 rel-* 名、symlink 目标、路径逃逸(../ 或外部目录)。
+#   - 同目录临时软链 + mv -Tf 实现 POSIX 原子切换，并同步更新 runtime-previous 以支持快速回滚。
+v5_runtime_atomic_switch_symlink() {
+  local releases_root="${1:-}" target_arg="${2:-}"
+  [ -n "$releases_root" ] && [ -n "$target_arg" ] \
+    || { oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 缺少 releases_root 或 target_rel_dir"; return 1; }
+  [ -d "$releases_root" ] \
+    || { oc_hotcfg__die "v5_runtime_atomic_switch_symlink: releases_root 不存在: $releases_root"; return 1; }
+
+  # Reject traversal tokens before resolving so '../rel-foo' never sneaks past normalization.
+  case "$target_arg" in
+    *"/.."|*"/../"*|".."|"../"*|*"/"|*[[:space:]]*)
+      oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 非法目标路径(含逃逸/尾部斜杠/空白): $target_arg"
+      return 1 ;;
+  esac
+
+  local root_real candidate target_real target_parent target_base
+  root_real="$(readlink -f -- "$releases_root")" \
+    || { oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 无法解析 releases_root: $releases_root"; return 1; }
+  case "$target_arg" in
+    /*) candidate="$target_arg" ;;
+    *)  candidate="$root_real/$target_arg" ;;
+  esac
+
+  if [ -L "$candidate" ]; then
+    oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 目标不得为软链(必须指向真实 release 目录): $candidate"
+    return 1
+  fi
+  if [ ! -d "$candidate" ]; then
+    oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 目标 release 目录不存在: $candidate"
+    return 1
+  fi
+
+  target_real="$(readlink -f -- "$candidate")" \
+    || { oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 无法解析目标路径: $candidate"; return 1; }
+  target_parent="$(dirname -- "$target_real")"
+  target_base="$(basename -- "$target_real")"
+  if [ "$target_parent" != "$root_real" ] || [ "$target_real" = "$root_real" ]; then
+    oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 目标路径逃逸 releases_root ($target_real 不直接位于 $root_real 下)"
+    return 1
+  fi
+  if [[ ! "$target_base" =~ ^rel-[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$target_base" == *".."* ]]; then
+    oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 非法 release 目录名(必须匹配 rel-*): $target_base"
+    return 1
+  fi
+  if [ -L "$root_real/$target_base" ] || [ ! -d "$root_real/$target_base" ]; then
+    oc_hotcfg__die "v5_runtime_atomic_switch_symlink: 规范路径非真实目录: $root_real/$target_base"
+    return 1
+  fi
+
+  local link_path="$root_real/${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME:-runtime-current}"
+  local prev_link_path="$root_real/${OC_HOTCFG_RUNTIME_PREV_LINK_NAME:-runtime-previous}"
+  local old_target="" tmp_prev tmp_cur
+  if [ -L "$link_path" ]; then
+    old_target="$(readlink -- "$link_path" 2>/dev/null || true)"
+  fi
+
+  # Atomically record previous valid target before flipping runtime-current (skip self-flip).
+  if [ -n "$old_target" ] && [ "$old_target" != "$target_base" ] \
+     && [[ "$old_target" =~ ^rel-[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "$old_target" != *".."* ]] \
+     && [ -d "$root_real/$old_target" ] && [ ! -L "$root_real/$old_target" ]; then
+    tmp_prev="$root_real/.${OC_HOTCFG_RUNTIME_PREV_LINK_NAME:-runtime-previous}.$$.$RANDOM"
+    rm -f -- "$tmp_prev"
+    ln -s -- "$old_target" "$tmp_prev" || { rm -f -- "$tmp_prev"; return 1; }
+    mv -Tf -- "$tmp_prev" "$prev_link_path" || { rm -f -- "$tmp_prev"; return 1; }
+  fi
+
+  tmp_cur="$root_real/.${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME:-runtime-current}.$$.$RANDOM"
+  rm -f -- "$tmp_cur"
+  ln -s -- "$target_base" "$tmp_cur" || { rm -f -- "$tmp_cur"; return 1; }
+  mv -Tf -- "$tmp_cur" "$link_path" || { rm -f -- "$tmp_cur"; return 1; }
+  oc_hotcfg_fsync_path "$root_real" || return 1
+  oc_hotcfg__log "runtime-current 原子切换: ${old_target:-<none>} -> ${target_base} (@ $root_real)"
+  return 0
+}
+
+# P1 (OCV5-957): 快速回滚 runtime-current 到上一版本(或显式指定目标)。
+# 用法: v5_runtime_rollback_symlink <releases_root> [target_rel_dir]
+v5_runtime_rollback_symlink() {
+  local releases_root="${1:-}" explicit_target="${2:-}"
+  [ -n "$releases_root" ] && [ -d "$releases_root" ] \
+    || { oc_hotcfg__die "v5_runtime_rollback_symlink: releases_root 不存在: ${releases_root:-<empty>}"; return 1; }
+  if [ -n "$explicit_target" ]; then
+    v5_runtime_atomic_switch_symlink "$releases_root" "$explicit_target"
+    return $?
+  fi
+  local root_real prev_link prev_target
+  root_real="$(readlink -f -- "$releases_root")" || return 1
+  prev_link="$root_real/${OC_HOTCFG_RUNTIME_PREV_LINK_NAME:-runtime-previous}"
+  [ -L "$prev_link" ] \
+    || { oc_hotcfg__die "v5_runtime_rollback_symlink: 无上一版本记录($prev_link 不存在)"; return 1; }
+  prev_target="$(readlink -- "$prev_link" 2>/dev/null || true)"
+  if [[ ! "$prev_target" =~ ^rel-[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$prev_target" == *".."* ]]; then
+    oc_hotcfg__die "v5_runtime_rollback_symlink: 非法 runtime-previous 目标: ${prev_target:-<empty>}"
+    return 1
+  fi
+  v5_runtime_atomic_switch_symlink "$root_real" "$prev_target"
+}
+
+# P1 (OCV5-957): 读取并校验 runtime-current 指向的规范绝对路径。
+v5_runtime_read_current_symlink() {
+  local releases_root="${1:-${OC_HOTCFG_RELEASES_ROOT:-}}"
+  [ -n "$releases_root" ] && [ -d "$releases_root" ] || return 1
+  local root_real cur_link cur_target
+  root_real="$(readlink -f -- "$releases_root")" || return 1
+  cur_link="$root_real/${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME:-runtime-current}"
+  [ -L "$cur_link" ] || return 1
+  cur_target="$(readlink -- "$cur_link" 2>/dev/null || true)"
+  [[ "$cur_target" =~ ^rel-[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [[ "$cur_target" != *".."* ]] || return 1
+  [ -d "$root_real/$cur_target" ] && [ ! -L "$root_real/$cur_target" ] || return 1
+  printf '%s\n' "$root_real/$cur_target"
 }
 
 # ─────────────────────────── release 依赖缓存键(§3.1)───────────────────────────
@@ -698,6 +1106,13 @@ CC5_NODE
 oc_hotcfg_finalize_release() {
   local staging="$1" image_id="$2" commit="$3" prev="${4:-}" caps="${5:-}"
   [ -d "$staging" ] || { oc_hotcfg__die "finalize_release: staging 不存在 $staging"; return 1; }
+  local input_digest="" reused=""
+  input_digest="$(oc_hotcfg_runtime_input_digest "$staging" "$image_id" "$caps")" || return 1
+  if reused="$(oc_hotcfg_try_reuse_runtime_release "$staging" "$image_id" "$commit" "$prev" "$caps" "$input_digest")"; then
+    rm -rf "$staging"
+    printf '%s\n' "$reused"
+    return 0
+  fi
   local cache reuse=0 bunver
   cache="$(oc_hotcfg_deps_cache_key "$staging" "$image_id")" || return 1
   # 依赖复用判定:上一 release 的 depsCacheKey 相同且 root node_modules 在 → cp -al。
@@ -774,6 +1189,7 @@ oc_hotcfg_finalize_release() {
   local digest target
   digest="$(oc_hotcfg_build_manifest "$staging" 1 "$commit" "$bunver" "$cache" "$ccb_key" "$caps")" || return 1
   oc_hotcfg__patch_manifest_flavor_generation "$staging" || return 1
+  oc_hotcfg__patch_manifest_runtime_input_digest "$staging" "$input_digest" || return 1
   target="$OC_HOTCFG_RELEASES_ROOT/rel-$digest"
   mkdir -p "$OC_HOTCFG_RELEASES_ROOT"
   if [ -d "$target" ]; then
@@ -790,6 +1206,8 @@ oc_hotcfg_finalize_release() {
       # 那是**假阴性**(树里明明有代码)。此处按当前 caps 就地补写(MANIFEST 不进 digest,
       # 文件内容与校验语义均不受影响)。声明不同 → 同样以本次为准并记日志。
       oc_hotcfg__patch_manifest_capabilities "$target" "$caps" || return 1
+      oc_hotcfg__patch_manifest_runtime_input_digest "$target" "$input_digest" || return 1
+      oc_hotcfg__patch_manifest_source_commit "$target" "$commit" || return 1
       rm -rf "$staging"; printf '%s\n' "$target"; return 0
     fi
     local quarantine="${target}.corrupt.$(date -u +%Y%m%d%H%M%S).$$"
@@ -1416,9 +1834,14 @@ oc_hotcfg_activate_saga() {
   oc_hotcfg_env_snapshot_tuple "$env_file" > "$snap"
   local old_current=""
   [ -L "$platform_root/current" ] && old_current="$(readlink "$platform_root/current" || true)"
+  local old_runtime_current=""
+  local _rt_cur_name="${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME:-runtime-current}"
+  if [ -n "${OC_HOTCFG_RELEASES_ROOT:-}" ] && [ -L "$OC_HOTCFG_RELEASES_ROOT/$_rt_cur_name" ]; then
+    old_runtime_current="$(readlink "$OC_HOTCFG_RELEASES_ROOT/$_rt_cur_name" || true)"
+  fi
 
   # 已完成阶段的进度旗标,回滚只逆做已生效者。这些是本函数的局部状态,rollback 闭包内引用。
-  local extra_done=0 env_done=0 current_done=0 commit_state=none
+  local extra_done=0 env_done=0 current_done=0 runtime_current_done=0 commit_state=none
   local lossless_writer_candidate=0 lossless_writer_may_have_served=0 lossless_writer_probe_rc=0
   # A capable master can accept v2 tapes. Arm conservatively even if the actual
   # runtime tuple later proves incapable; that only makes rollback stricter.
@@ -1490,6 +1913,14 @@ oc_hotcfg_activate_saga() {
       fi
       oc_hotcfg_fsync_path "$platform_root" || rb_failed=1
     fi
+    if [ "$runtime_current_done" = 1 ]; then
+      if [ -n "$old_runtime_current" ]; then
+        v5_runtime_atomic_switch_symlink "$OC_HOTCFG_RELEASES_ROOT" "$old_runtime_current" || rb_failed=1
+      else
+        rm -f "${OC_HOTCFG_RELEASES_ROOT:-}/$_rt_cur_name" 2>/dev/null || rb_failed=1
+        oc_hotcfg_fsync_path "$OC_HOTCFG_RELEASES_ROOT" || rb_failed=1
+      fi
+    fi
     _hotcfg_policy_owner || return 86
     if [ "$env_done" = 1 ]; then oc_hotcfg_env_restore_tuple "$env_file" "$snap" || rb_failed=1; fi
     _hotcfg_policy_owner || return 86
@@ -1559,6 +1990,17 @@ oc_hotcfg_activate_saga() {
     _hotcfg_policy_owner || return 86
     current_done=1 # Attempted, including rename-then-error.
     if ! oc_hotcfg_flip_current "$flip_rev" "$platform_root"; then _hotcfg_saga_failed current; return $?; fi
+  fi
+  # 4.5) 可选: 原子翻转 runtime-current 软链(shell 或 env 文件启用 OC_RUNTIME_SYMLINK_MOUNT=1 时生效)
+  local runtime_symlink_mount="${OC_RUNTIME_SYMLINK_MOUNT:-}"
+  if [ -z "$runtime_symlink_mount" ] && [ -f "$env_file" ]; then
+    runtime_symlink_mount="$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_SYMLINK_MOUNT 2>/dev/null || true)"
+  fi
+  if [ "${runtime_symlink_mount:-0}" = "1" ] && [ -n "$release" ]; then
+    _hotcfg_policy_owner || return 86
+    runtime_current_done=1
+    if ! v5_runtime_atomic_switch_symlink "$OC_HOTCFG_RELEASES_ROOT" "$release"; then
+      _hotcfg_saga_failed current; return $?; fi
   fi
   # 5) restart 新 master
   _hotcfg_policy_owner || return 86
@@ -1650,6 +2092,18 @@ oc_hotcfg_gc() {
     fi
     # (c) 当前 env tuple
     _hotcfg_protect "$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_RELEASE)" "$(oc_hotcfg_env_get "$env_file" OC_PLATFORM_BUNDLE)"
+  fi
+  # (c2) runtime-current / runtime-previous 软链指向的 release 也纳入保护集
+  if [ -n "${OC_HOTCFG_RELEASES_ROOT:-}" ] && [ -d "$OC_HOTCFG_RELEASES_ROOT" ]; then
+    local _rt_link _rt_target
+    for _rt_link in "${OC_HOTCFG_RUNTIME_CURRENT_LINK_NAME:-runtime-current}" "${OC_HOTCFG_RUNTIME_PREV_LINK_NAME:-runtime-previous}"; do
+      if [ -L "$OC_HOTCFG_RELEASES_ROOT/$_rt_link" ]; then
+        _rt_target="$(readlink -- "$OC_HOTCFG_RELEASES_ROOT/$_rt_link" 2>/dev/null || true)"
+        if [ -n "$_rt_target" ] && [ -d "$OC_HOTCFG_RELEASES_ROOT/$_rt_target" ]; then
+          _hotcfg_protect "$OC_HOTCFG_RELEASES_ROOT/$_rt_target" ""
+        fi
+      fi
+    done
   fi
 
   # (d) docker managed 容器 label —— 失败即放弃 GC。

@@ -45,7 +45,7 @@ assert.match(v3sup, /\.\.\.taskboardContainerEnv\(\),/)
 assert.match(sup, /env\.push\(\.\.\.taskboardContainerEnv\(\)\)/)
 
 // 3. 空面板守卫
-assert.match(notify, /if \(!boardHasTickets\(db\)\) return\n    const stats = collectDigestStats\(db, date, this\.timezone\)/)
+assert.match(notify, /if \(!boardHasTickets\(db\)\) return\n    const stats = collectDigestStats\(db, date, this\.timezone(?:, this\.nowFn\(\))?\)/)
 assert.match(notify, /export function boardHasTickets\(db: TaskboardDb\): boolean/)
 
 console.log('[taskboard-commercial-gate] PASS — commercial containers get OC_TASKBOARD_ENABLED=0, gateway gates patrol/digest on it, empty boards never emit a digest')

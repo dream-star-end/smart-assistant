@@ -167,4 +167,23 @@ describe('BoardPage (OCV5-593 FE-2a)', () => {
     )
     expect(screen.getByLabelText('告诉导演哪里不对')).toBeDisabled()
   })
+
+  test('list layout uses responsive semantic classes without fixed inline widths (OCV5-1095)', () => {
+    const { container } = render(
+      <BoardPage
+        auth={auth}
+        view={view()}
+        providers={providers('unconfigured')}
+        onOpenShot={() => {}}
+        onOpenBrief={() => {}}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '列表' }))
+    const row = container.querySelector('.st-shot-row')
+    expect(row).not.toBeNull()
+    expect(row?.querySelector('.st-shot-row-thumb')).not.toHaveAttribute('style')
+    expect(row?.querySelector('.st-shot-row-title')).not.toHaveAttribute('style')
+    expect(row?.querySelector('.st-shot-row-desc')).not.toBeNull()
+    expect(row?.querySelector('.st-shot-row-meta')).not.toBeNull()
+  })
 })

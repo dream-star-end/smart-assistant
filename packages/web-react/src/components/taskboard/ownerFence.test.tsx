@@ -280,7 +280,7 @@ describe('FQ-01 TicketDrawer owner fence', () => {
     )
     expect(await screen.findByText('Ticket A')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('ticket-drawer-edit'))
-    const title = screen.getByLabelText('单据标题')
+    const title = screen.getByLabelText('任务名称')
     fireEvent.change(title, { target: { value: 'user edit' } })
     const polled = sampleTicket({ ...A, version: 4, title: 'server title' })
     vi.spyOn(taskboardApi, 'getTicketDetail').mockResolvedValue({
@@ -309,7 +309,7 @@ describe('FQ-01 TicketDrawer owner fence', () => {
         </ToastProvider>,
       )
     })
-    expect(screen.getByLabelText('单据标题')).toHaveValue('user edit')
+    expect(screen.getByLabelText('任务名称')).toHaveValue('user edit')
   })
 })
 

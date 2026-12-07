@@ -1,4 +1,4 @@
-import { isContainerStopInFlight, isContainerStopTainted } from '../dispatch/containerStopFence.js'
+import { isContainerCrashFenced, isContainerStopInFlight, isContainerStopTainted } from '../dispatch/containerStopFence.js'
 import type { Queryable } from '../dispatch/turnDispatchStore.js'
 import { getHostById } from '../compute-pool/queries.js'
 import { hostRowToTarget } from '../compute-pool/nodeAgentClient.js'
@@ -22,7 +22,7 @@ export async function resolveContainerLinkEndpoint(pool: Queryable, channel: str
     return getDesktopTunnelRegistry().get(containerId) ? { host: 'desktop-reverse', port: 0, containerId, desktop: { containerId } } : 'pending'
   }
   if (isContainerStopInFlight(containerId)) return 'pending'
-  if (row.update_required === true || isContainerStopTainted(containerId)) return null
+  if (row.update_required === true || isContainerStopTainted(containerId) || isContainerCrashFenced(containerId)) return null
   if (!row.bound_ip || row.port === null) return null
   if (row.host_uuid && row.host_name !== 'self') {
     if (!row.container_internal_id) return null

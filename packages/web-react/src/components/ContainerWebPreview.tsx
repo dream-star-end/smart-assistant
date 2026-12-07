@@ -17,7 +17,9 @@ import {
   Keyboard,
   ListChecks,
   Loader2,
+  Maximize2,
   MessageSquarePlus,
+  Minimize2,
   Monitor,
   MoreHorizontal,
   RefreshCw,
@@ -143,13 +145,33 @@ export function ContainerWebPreview({
   auth,
   onClose,
   onUseComments,
+  docked = false,
+  width,
+  resizing = false,
+  widthMin,
+  widthMax,
+  onResizeStart,
+  onResizeKeyDown,
 }: {
   open: boolean
   sourceUrl: string
   auth: AuthSession | null
   onClose: () => void
   onUseComments: (prompt: string) => void
+  /** B-P1-4: 桌面宽屏下停靠在右侧会话工作区分栏，与左侧对话并排对照；支持顶栏一键展开全屏。 */
+  docked?: boolean
+  width?: number
+  resizing?: boolean
+  widthMin?: number
+  widthMax?: number
+  onResizeStart?: (e: ReactPointerEvent) => void
+  onResizeKeyDown?: (e: ReactKeyboardEvent) => void
 }) {
+  const [expandedFullscreen, setExpandedFullscreen] = useState(false)
+  const isDockedLayout = Boolean(docked)
+  const isDockedAside = isDockedLayout && !expandedFullscreen
+  const dockedAsideRef = useRef<HTMLElement>(null)
+  const dockedDialogRef = useRef<HTMLDivElement>(null)
   const [accessProfile, setAccessProfile] = useState<AccessProfile>(() =>
     readAccessProfile(sourceUrl),
   )
@@ -285,7 +307,7 @@ export function ContainerWebPreview({
   })
   const ready = session.phase === 'ready'
   const controlsAutoHideEligible =
-    open && fillsClientViewport && ready && mode === 'interact' && surface === 'none'
+    !isDockedAside && open && fillsClientViewport && ready && mode === 'interact' && surface === 'none'
 
   const clearControlsTimer = useCallback(() => {
     if (!controlsTimerRef.current) return
@@ -364,6 +386,7 @@ export function ContainerWebPreview({
     if (accessProfile.sourceUrl === sourceUrl) return
     clearControlsTimer()
     setControlsVisible(true)
+    setExpandedFullscreen(false)
     const nextProfile = readAccessProfile(sourceUrl)
     setAccessProfile(nextProfile)
     setDevice(nextProfile.device)
@@ -785,6 +808,16 @@ export function ContainerWebPreview({
         annotations,
       }),
     )
+    if (isDockedLayout) {
+      setAnnotations([])
+      setDraft(null)
+      setSurface('none')
+      setMode('interact')
+      setSelectionHint(null)
+      if (expandedFullscreen) setExpandedFullscreen(false)
+      setAnnouncement('已将评论加入左侧对话输入框')
+      return
+    }
     onClose()
   }
 
@@ -821,10 +854,10 @@ export function ContainerWebPreview({
   }
 
   /** 焦点在远端画面上:键盘事件属于被预览的网页,不该同时当成本弹层的快捷键。 */
-  const previewSurfaceHasFocus = () => {
+  const previewSurfaceHasFocus = useCallback(() => {
     const active = document.activeElement
     return Boolean(active && (active === canvasRef.current || active === iframeRef.current))
-  }
+  }, [])
 
   const visibleTargets = useMemo(() => {
     if (mode !== 'comment') return []
@@ -865,53 +898,54 @@ export function ContainerWebPreview({
   const displayUrl = session.navigation?.url || sourceUrl
   const hasError = Boolean(session.error || (session.phase === 'closed' && !session.error))
 
-  return (
-    <Modal
-      open={open}
-      onOpenChange={(next) => !next && requestClose()}
-      onEscapeKeyDown={(event) => {
-        const activeSurface = surfaceRef.current
-        if (activeSurface !== 'none') {
-          event.preventDefault()
-          if (activeSurface === 'commentsDrawer') closeCommentsDrawer()
-          else if (activeSurface === 'draftEditor') hideDraftEditor()
-          else {
-            setSurface('none')
-            focusSoon(previewFocusTarget)
-          }
-          return
-        }
-        if (modeRef.current === 'comment') {
-          event.preventDefault()
-          leaveCommentMode()
-          return
-        }
-        // 操作模式、焦点在画面上:Esc 是给被预览网页的(关它的下拉 / 弹层),不关整个预览
-        // (审计 M-07)。画布自己的 onKeyDown 会把它转发出去;想关预览先 Tab 到控件或点 X。
-        if (previewSurfaceHasFocus()) {
-          event.preventDefault()
-          return
-        }
-        // 其余情况交给 Radix 走 onOpenChange(false) → requestClose(),有评论时会先确认。
-      }}
-      onOpenAutoFocus={(event) => {
-        event.preventDefault()
-        requestAnimationFrame(() => previewFocusTarget()?.focus())
-      }}
-      srTitle="容器网页预览与元素评论"
-      hideClose
-      // mobile="none":本弹层在**所有断点**都要铺满可视视口,且靠 visualViewport 变量
-      // 精确控位(iOS 地址栏/键盘显隐时 dvh 会抖)。既不能用默认的 center —— 未分层的
-      // .oc-center-dialog 会顶掉下面的 top/max-h;也不能用 fullscreen —— 那条带 md:
-      // 桌面回落会把它拉回居中。定位权威留在这里。
-      mobile="none"
-      className="preview-modal-root left-0 top-[var(--oc-visual-offset-top,0px)] h-[var(--oc-visual-height,100dvh)] max-h-[var(--oc-visual-height,100dvh)] w-screen max-w-none translate-x-0 translate-y-0 rounded-none border-0"
-      bodyClassName="overflow-hidden p-0"
-    >
+  const dockedEscapeRef = useRef<() => void>(() => {})
+  dockedEscapeRef.current = () => {
+    const activeSurface = surfaceRef.current
+    if (activeSurface !== 'none') {
+      if (activeSurface === 'commentsDrawer') closeCommentsDrawer()
+      else if (activeSurface === 'draftEditor') hideDraftEditor()
+      else {
+        setSurface('none')
+        focusSoon(previewFocusTarget)
+      }
+      return
+    }
+    if (modeRef.current === 'comment') {
+      leaveCommentMode()
+      return
+    }
+    if (expandedFullscreen) {
+      setExpandedFullscreen(false)
+      return
+    }
+    requestClose()
+  }
+
+  useEffect(() => {
+    if (!isDockedLayout || !open) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.altKey || event.ctrlKey || event.metaKey) return
+      const inside =
+        event.target instanceof Node &&
+        Boolean(dockedAsideRef.current?.contains(event.target))
+      if (!expandedFullscreen && !inside) return
+      if (surfaceRef.current === 'none' && modeRef.current === 'interact' && previewSurfaceHasFocus()) {
+        return
+      }
+      event.preventDefault()
+      dockedEscapeRef.current()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isDockedLayout, open, expandedFullscreen, previewSurfaceHasFocus])
+
+  const previewShellContent = (
       <div
         className="preview-shell relative flex h-full min-h-0 flex-col overflow-hidden"
         data-product-feature={PRODUCT_CAPABILITIES.containerPreview.id}
         data-controls-visible={controlsVisible}
+        data-docked={isDockedAside ? 'true' : undefined}
         onPointerMove={(event) => {
           // 沉浸态下鼠标一动控件就回来(桌面通用预期,审计 M-22);触屏不走这条,避免和被预览网页的手势打架。
           if (event.pointerType !== 'mouse' || !controlsAutoHideEligible) return
@@ -1012,6 +1046,21 @@ export function ContainerWebPreview({
                   <Smartphone size={17} />
                 </DeviceButton>
               </div>
+              {isDockedLayout && (
+                <button
+                  type="button"
+                  data-testid="container-preview-fullscreen-toggle"
+                  onClick={() => {
+                    keepControlsVisible()
+                    setExpandedFullscreen((v) => !v)
+                  }}
+                  aria-label={expandedFullscreen ? '收起到右侧' : '展开全屏'}
+                  title={expandedFullscreen ? '收起到右侧会话工作区 (Esc)' : '展开全屏'}
+                  className="preview-icon-button oc-spring-press"
+                >
+                  {expandedFullscreen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+                </button>
+              )}
               {session.transport === 'direct' && (
                 <button
                   type="button"
@@ -1443,6 +1492,129 @@ export function ContainerWebPreview({
           {announcement.nonce % 2 === 1 ? '\u200b' : ''}
         </output>
       </div>
+  )
+
+  if (isDockedLayout) {
+    if (!open) return null
+    return (
+      <aside
+        ref={dockedAsideRef}
+        data-testid="container-preview-docked"
+        aria-label="容器网页预览"
+        style={width !== undefined ? { width } : undefined}
+        className={cn(
+          'relative flex min-h-0 max-w-[62vw] shrink-0 flex-col border-l border-border bg-surface',
+          width === undefined && 'w-[clamp(22rem,42vw,44rem)]',
+          resizing && 'select-none',
+        )}
+      >
+        {onResizeStart && !expandedFullscreen && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整会话工作区宽度"
+            aria-valuenow={width}
+            aria-valuemin={widthMin}
+            aria-valuemax={widthMax}
+            title="拖动调整宽度，双击复位默认宽度"
+            tabIndex={onResizeKeyDown ? 0 : undefined}
+            onKeyDown={onResizeKeyDown}
+            onPointerDown={onResizeStart}
+            data-testid="container-preview-resize-handle"
+            className={cn(
+              'absolute inset-y-0 left-0 z-10 w-1 -translate-x-1/2 cursor-col-resize touch-none outline-none hover:bg-accent/40 focus-visible:bg-accent/60',
+              resizing && 'bg-accent/40',
+            )}
+          />
+        )}
+        {expandedFullscreen && (
+          <div
+            className="flex flex-1 flex-col items-center justify-center bg-bg/40 px-6 text-center"
+            data-testid="container-preview-fullscreen-docked"
+          >
+            <div className="oc-surface-card flex max-w-xs flex-col items-center gap-3 rounded-2xl px-6 py-7">
+              <span className="oc-icon-badge oc-icon-badge-accent size-11 rounded-xl">
+                <Maximize2 size={18} strokeWidth={1.75} aria-hidden />
+              </span>
+              <p className="text-meta leading-relaxed text-muted">正在全屏预览网页</p>
+              <button
+                type="button"
+                onClick={() => setExpandedFullscreen(false)}
+                className="oc-btn-tactile oc-btn-secondary-craft inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3.5 text-meta font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+              >
+                <Minimize2 size={13} aria-hidden />
+                收起到右侧
+              </button>
+            </div>
+          </div>
+        )}
+        <div
+          ref={dockedDialogRef}
+          role={expandedFullscreen ? 'dialog' : undefined}
+          aria-modal={expandedFullscreen ? true : undefined}
+          aria-label={expandedFullscreen ? '容器网页预览与元素评论' : undefined}
+          data-testid={
+            expandedFullscreen
+              ? 'container-preview-fullscreen'
+              : 'container-preview-docked-body'
+          }
+          className={
+            expandedFullscreen
+              ? 'preview-modal-root fixed left-0 top-[var(--oc-visual-offset-top,0px)] z-[var(--z-viewer)] flex h-[var(--oc-visual-height,100dvh)] w-screen flex-col overflow-hidden'
+              : 'flex min-h-0 flex-1 flex-col overflow-hidden'
+          }
+        >
+          {previewShellContent}
+        </div>
+        {confirmEl}
+      </aside>
+    )
+  }
+
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(next) => !next && requestClose()}
+      onEscapeKeyDown={(event) => {
+        const activeSurface = surfaceRef.current
+        if (activeSurface !== 'none') {
+          event.preventDefault()
+          if (activeSurface === 'commentsDrawer') closeCommentsDrawer()
+          else if (activeSurface === 'draftEditor') hideDraftEditor()
+          else {
+            setSurface('none')
+            focusSoon(previewFocusTarget)
+          }
+          return
+        }
+        if (modeRef.current === 'comment') {
+          event.preventDefault()
+          leaveCommentMode()
+          return
+        }
+        // 操作模式、焦点在画面上:Esc 是给被预览网页的(关它的下拉 / 弹层),不关整个预览
+        // (审计 M-07)。画布自己的 onKeyDown 会把它转发出去;想关预览先 Tab 到控件或点 X。
+        if (previewSurfaceHasFocus()) {
+          event.preventDefault()
+          return
+        }
+        // 其余情况交给 Radix 走 onOpenChange(false) → requestClose(),有评论时会先确认。
+      }}
+      onOpenAutoFocus={(event) => {
+        event.preventDefault()
+        requestAnimationFrame(() => previewFocusTarget()?.focus())
+      }}
+      srTitle="容器网页预览与元素评论"
+      hideClose
+      // mobile="none":本弹层在**所有断点**都要铺满可视视口,且靠 visualViewport 变量
+      // 精确控位(iOS 地址栏/键盘显隐时 dvh 会抖)。既不能用默认的 center —— 未分层的
+      // .oc-center-dialog 会顶掉下面的 top/max-h;也不能用 fullscreen —— 那条带 md:
+      // 桌面回落会把它拉回居中。定位权威留在这里。
+      mobile="none"
+      className="preview-modal-root left-0 top-[var(--oc-visual-offset-top,0px)] h-[var(--oc-visual-height,100dvh)] max-h-[var(--oc-visual-height,100dvh)] w-screen max-w-none translate-x-0 translate-y-0 rounded-none border-0"
+      bodyClassName="overflow-hidden p-0"
+    >
+      {previewShellContent}
       {confirmEl}
     </Modal>
   )

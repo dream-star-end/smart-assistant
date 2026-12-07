@@ -57,6 +57,12 @@ const DEFAULT_DEDUPE_WINDOW_MS = 6 * 3600_000;
 /** 去重表条目上限:超过即整表剪枝过期项(条目≈活跃容器数×消息种类,正常两位数)。 */
 const DEDUPE_MAX_ENTRIES = 4096;
 
+const CATEGORY_SCHEMA = z.enum(["user", "automation"]).optional();
+const THREAD_KEY_SCHEMA = z
+  .string()
+  .regex(/^[a-z0-9:_-]{1,120}$/)
+  .optional();
+
 const INFO_BODY_SCHEMA = z
   .object({
     title: z.string().min(1),
@@ -67,6 +73,8 @@ const INFO_BODY_SCHEMA = z
       .string()
       .regex(/^[A-Za-z0-9._:-]{8,128}$/)
       .optional(),
+    category: CATEGORY_SCHEMA,
+    threadKey: THREAD_KEY_SCHEMA,
   })
   .strict();
 
@@ -79,6 +87,8 @@ const ALERT_BODY_SCHEMA = z
       .string()
       .regex(/^[A-Za-z0-9._:-]{8,128}$/)
       .optional(),
+    category: CATEGORY_SCHEMA,
+    threadKey: THREAD_KEY_SCHEMA,
   })
   .strict();
 
@@ -89,6 +99,8 @@ export interface InboxPostMessage {
   bodyMd: string;
   level: "info" | "warning";
   deliveryKey?: string;
+  category?: "user" | "automation";
+  threadKey?: string;
 }
 
 export interface InboxPostHandlerDeps {
@@ -210,7 +222,14 @@ export function makeInboxPostHandler(deps: InboxPostHandlerDeps): InboxPostHandl
     const uid = identity.userId;
 
     // 2) body 校验。
-    let body: { title: string; bodyMd: string; level?: "info" | "warning"; deliveryKey?: string };
+    let body: {
+      title: string;
+      bodyMd: string;
+      level?: "info" | "warning";
+      deliveryKey?: string;
+      category?: "user" | "automation";
+      threadKey?: string;
+    };
     try {
       const parsed = bodySchema.safeParse(await readJsonBody(req));
       if (!parsed.success) {
@@ -250,6 +269,8 @@ export function makeInboxPostHandler(deps: InboxPostHandlerDeps): InboxPostHandl
         bodyMd,
         level: body.level ?? "info",
         ...(body.deliveryKey ? { deliveryKey: body.deliveryKey } : {}),
+        ...(body.category ? { category: body.category } : {}),
+        ...(body.threadKey ? { threadKey: body.threadKey } : {}),
       });
     } catch (err) {
       // 同 deliveryKey 已送达过(内容不同):幂等收口为 duplicate,网关据此标记已送达、停止重试。

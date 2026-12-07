@@ -227,7 +227,9 @@ describe('arch/append-magnets.json real repository manifest', () => {
 
     for (const m of data.magnets) {
       assert.ok(existsSync(path.join(ROOT, m.path)), `magnet path must exist in repo: ${m.path}`)
-      assert.ok(m.lines > 500, `expected >500 LOC for magnet ${m.path}, got ${m.lines}`)
+      // Core hub facades (e.g., reducer.ts, sessionsDb.ts, pgSessionsBackend.ts, index.ts) were refactored below 500 LOC
+      // yet stay tracked as append magnets to prevent re-growth.
+      assert.ok(m.lines >= 100, `expected >=100 LOC for magnet ${m.path}, got ${m.lines}`)
       assert.ok(m.magnetScore > 0)
       assert.ok(m.module && m.layer)
     }

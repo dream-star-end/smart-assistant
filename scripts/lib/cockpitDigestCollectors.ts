@@ -80,6 +80,36 @@ export function collectStructureAndRework(opts: CockpitCliOptions): StructureAnd
   let top10Delta: number | 'N/A' = 'N/A'
   let top10Grown: number | 'N/A' = 'N/A'
   let expiredTtls: number | 'N/A' = 'N/A'
+  const deadCodeWeekly: StructureAndReworkGauge['deadCodeWeekly'] = {
+    generatedAt: 'N/A',
+    scannedFiles: 'N/A',
+    totalExports: 'N/A',
+    unusedExportCount: 'N/A',
+    orphanFileCount: 'N/A',
+    unusedExportRatio: 'N/A',
+  }
+
+  const deadCodeSnap = safeReadJson<{
+    generatedAt?: string
+    summary?: {
+      scannedFiles?: number
+      totalExports?: number
+      unusedExportCount?: number
+      orphanFileCount?: number
+    }
+  }>(opts.deadCodeJson)
+  if (deadCodeSnap?.summary) {
+    const s = deadCodeSnap.summary
+    if (typeof deadCodeSnap.generatedAt === 'string') deadCodeWeekly.generatedAt = deadCodeSnap.generatedAt
+    if (typeof s.scannedFiles === 'number') deadCodeWeekly.scannedFiles = s.scannedFiles
+    if (typeof s.totalExports === 'number') deadCodeWeekly.totalExports = s.totalExports
+    if (typeof s.unusedExportCount === 'number') deadCodeWeekly.unusedExportCount = s.unusedExportCount
+    if (typeof s.orphanFileCount === 'number') deadCodeWeekly.orphanFileCount = s.orphanFileCount
+    if (typeof s.totalExports === 'number' && typeof s.unusedExportCount === 'number') {
+      deadCodeWeekly.unusedExportRatio =
+        s.totalExports > 0 ? round4(s.unusedExportCount / s.totalExports) : 0
+    }
+  }
 
   if (repo && existsSync(repo)) {
     const w14 = windowBoundsIso(opts.date, 14)
@@ -219,6 +249,7 @@ export function collectStructureAndRework(opts: CockpitCliOptions): StructureAnd
     archViolations: { total: archTotal, r2Total: archR2, netDelta7d: archDelta, r2NetDelta7d: archR2Delta },
     top10GodFiles: { trackedCount: top10Count, totalLines: top10Total, netDelta7d: top10Delta, grownCount: top10Grown },
     expiredDebtTtlCount: expiredTtls,
+    deadCodeWeekly,
     notes,
   }
 }

@@ -182,7 +182,7 @@ describe("PracticalGuideView", () => {
       />,
     );
     expect(scope.queryByRole("button", { name: "任务面板" })).not.toBeInTheDocument();
-    expect(scope.getByRole("button", { name: "团队模式" })).toBeInTheDocument();
+    expect(scope.getByRole("button", { name: "圆桌模式" })).toBeInTheDocument();
     expect(scope.getByRole("button", { name: "模型与思考" })).toBeInTheDocument();
   });
 });

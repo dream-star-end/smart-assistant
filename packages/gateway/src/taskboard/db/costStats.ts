@@ -9,7 +9,7 @@
 // skipped run 不进统计。美元合计只加 priced,unpriced 的 token 单独列出。
 
 import { classifyRecordedRunCost, type RecordedCostAmounts } from '@openclaude/protocol'
-import { zonedDayRangeMs, zonedYmd } from '../notify.js'
+import { zonedDayRangeMs, zonedYmd } from '../patrolWindow.js'
 import type { TaskboardDb } from './schema.js'
 
 export const COST_GROUP_BY = ['day', 'project', 'ticket', 'stage'] as const

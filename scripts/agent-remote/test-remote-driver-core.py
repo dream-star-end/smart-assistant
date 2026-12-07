@@ -20,7 +20,9 @@ import tempfile
 import threading
 import time
 import unittest
-from typing import Any, Dict, List
+import unittest.mock
+import uuid
+from typing import Any, Dict, List, Optional
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -32,6 +34,7 @@ from core.canonical import (  # noqa: E402
     GOLDEN_VECTORS,
     advance_raw_evidence_digest,
     compute_raw_evidence_digest,
+    remote_canonical_bytes,
     remote_canonical_json,
     remote_canonical_sha256,
     strict_json,
@@ -633,6 +636,45 @@ class RemoteDriverCoreTests(unittest.TestCase):
             finally:
                 os.environ.clear()
                 os.environ.update(old_env)
+
+    def test_04b_resources_settings_ignores_untraversable_dir_but_fails_closed_on_unreadable_file(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-perm-") as tmp:
+            locked_dir = Path(tmp) / "etc-openclaude"
+            locked_dir.mkdir(mode=0o700)
+            target = locked_dir / "remote-engine-resources.json"
+
+            # 1) Untraversable parent directory (e.g. 0700 root:root /etc/openclaude on shared hosts)
+            # raises PermissionError on lstat() -> must treat as no override (`{}`).
+            class _LockedPath:
+                def lstat(self) -> Any:
+                    raise PermissionError(13, "Permission denied", str(target))
+
+                def read_text(self) -> str:
+                    raise AssertionError("read_text must not be called when lstat fails")
+
+            with unittest.mock.patch.object(resources, "SETTINGS_PATH", _LockedPath()):
+                self.assertEqual(resources.settings(), {})
+
+            # Also verify real kernel EACCES when running unprivileged.
+            if os.geteuid() != 0:
+                locked_dir.chmod(0o000)
+                try:
+                    with unittest.mock.patch.object(resources, "SETTINGS_PATH", target):
+                        self.assertEqual(resources.settings(), {})
+                finally:
+                    locked_dir.chmod(0o700)
+
+            # 2) Visible root-owned regular file that cannot be read must still fail closed.
+            class _UnreadableFilePath:
+                def lstat(self) -> Any:
+                    return os.stat_result((stat.S_IFREG | 0o600, 1, 1, 1, 0, 0, 2, 0, 0, 0))
+
+                def read_text(self) -> str:
+                    raise PermissionError(13, "Permission denied", str(target))
+
+            with unittest.mock.patch.object(resources, "SETTINGS_PATH", _UnreadableFilePath()):
+                with self.assertRaises(PermissionError):
+                    resources.settings()
 
     def test_05_mcp_socket_wal_disconnect_replay_and_unknown_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-sock-") as tmp:
@@ -2468,6 +2510,507 @@ class RemoteDriverCoreTests(unittest.TestCase):
                     120 * 1024,
                     f"mcp_socket.py peak RSS {rusage.ru_maxrss} KiB exceeded 120 MiB budget",
                 )
+
+    def test_14_codex_and_cc_mcp_tool_timeout_config(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="oc-drvtest-timeouts-") as td:
+            td_path = Path(td)
+            fake_cli = td_path / "fake-cli"
+            fake_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_cli.chmod(0o755)
+            cli_sha = file_sha256(fake_cli)
+
+            codex_home = td_path / "codex-home"
+            codex_home.mkdir(mode=0o700)
+            (codex_home / "auth.json").write_text('{"tokens":{"access_token":"tok"}}\n', encoding="utf-8")
+
+            codex_mod, _, _ = load_driver("codex")
+            codex_root = td_path / "run-codex-timeout"
+            codex_root.mkdir(mode=0o700)
+            codex_probe = {
+                "schemaVersion": 4,
+                "engineId": "codex",
+                "driverId": "codex",
+                "driverVersion": "1.0.0",
+                "source": "codex-app-server:model/list",
+                "freshness": "cli-observed",
+                "authPresent": True,
+                "accountObserved": True,
+                "cliVersion": "0.167.0",
+                "cliSha256": cli_sha,
+                "models": [
+                    {
+                        "upstreamModelId": "gpt-5.4",
+                        "displayName": "GPT 5.4",
+                        "supportedEfforts": ["medium", "high"],
+                        "defaultEffort": "medium",
+                        "supportsAdaptiveThinking": True,
+                        "supportsVision": True,
+                    }
+                ],
+                "rawResponseSha256": "a" * 64,
+                "observedAt": "2026-12-02T00:00:00Z",
+            }
+            codex_spec = validate_launch_spec(
+                codex_mod.launch_spec(
+                    {
+                        "root": str(codex_root),
+                        "codexHome": str(codex_home),
+                        "systemCodexRoot": str(td_path / "no-etc-codex"),
+                        "model": "gpt-5.4",
+                        "cliPath": str(fake_cli),
+                        "mcpClientPath": str(SCRIPT_DIR / "core" / "mcp_client.py"),
+                    },
+                    codex_probe,
+                ),
+                codex_root,
+            )
+            self.assertIn("mcp_servers.ocbridge.tool_timeout_sec=3600", codex_spec["argv"])
+
+            cc_mod, _, _ = load_driver("cc")
+            cc_root = td_path / "run-cc-timeout"
+            cc_root.mkdir(mode=0o700)
+            cc_probe = {
+                "schemaVersion": 4,
+                "engineId": "cc",
+                "driverId": "cc",
+                "driverVersion": "1.0.0",
+                "source": "claude:version",
+                "freshness": "cli-observed",
+                "authPresent": True,
+                "accountObserved": True,
+                "cliVersion": "2.1.0",
+                "cliSha256": cli_sha,
+                "models": [
+                    {
+                        "upstreamModelId": "claude-opus-4-6",
+                        "displayName": "Claude Opus 4.6",
+                        "supportedEfforts": ["low", "medium", "high"],
+                        "defaultEffort": "medium",
+                        "supportsAdaptiveThinking": True,
+                        "supportsVision": True,
+                    }
+                ],
+                "rawResponseSha256": "b" * 64,
+                "observedAt": "2026-12-02T00:00:00Z",
+            }
+            cc_spec = validate_launch_spec(
+                cc_mod.launch_spec(
+                    {
+                        "root": str(cc_root),
+                        "operationId": str(uuid.uuid4()),
+                        "model": "claude-opus-4-6",
+                        "cliPath": str(fake_cli),
+                        "mcpClientPath": str(SCRIPT_DIR / "core" / "mcp_client.py"),
+                        "tools": SAMPLE_TOOLS,
+                        "bridgeMode": "stdio-fixture",
+                    },
+                    cc_probe,
+                ),
+                cc_root,
+            )
+            self.assertEqual(cc_spec["environment"].get("MCP_TOOL_TIMEOUT"), "3600000")
+
+    def test_15_mcp_concurrent_roundtrip_and_cancel_propagation(self) -> None:
+        import http.client as hc
+        import socket as sk
+
+        with tempfile.TemporaryDirectory(prefix="oc-drvtest-conc-") as td:
+            root = Path(td) / "run-conc-1"
+            root.mkdir(mode=0o700)
+            (root / "observations").mkdir(mode=0o700)
+            (root / "tool-attempts").mkdir(mode=0o700)
+
+            tools_bytes = remote_canonical_bytes(SAMPLE_TOOLS)
+            (root / "tools.json").write_bytes(tools_bytes)
+            (root / "tools.json").chmod(0o400)
+            _, _, codex_digest = load_driver("codex")
+            client_cfg = {
+                "version": 4,
+                "driverId": "codex",
+                "engineId": "codex",
+                "operationId": "op-conc-1",
+                "runId": "run-conc-1",
+                "generation": "1",
+                "profileId": "default",
+                "authEpoch": "epoch-conc-1",
+                "driverDigest": codex_digest,
+                "catalogSha256": hashlib.sha256(tools_bytes).hexdigest(),
+                "requireNodeObservation": True,
+                "nativeSessionId": "thr_conc_1",
+            }
+            (root / "client.json").write_bytes(remote_canonical_bytes(client_cfg))
+            (root / "client.json").chmod(0o400)
+
+            def write_obs(call_id: str, token: str) -> str:
+                args = {"token": token}
+                ahash = remote_canonical_sha256(args)
+                obs_path = root / "observations" / (hashlib.sha256(call_id.encode()).hexdigest() + ".json")
+                obs_path.write_text(
+                    json.dumps(
+                        {
+                            "operationId": "op-conc-1",
+                            "runId": "run-conc-1",
+                            "generation": "1",
+                            "nativeSessionId": "thr_conc_1",
+                            "nativeTurnId": "turn_conc_1",
+                            "callId": call_id,
+                            "name": "t0",
+                            "argsHash": ahash,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                obs_path.chmod(0o600)
+                return ahash
+
+            def make_mcp_call(rpc_id: int, call_id: str, token: str) -> bytes:
+                return (
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": rpc_id,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "t0",
+                                "arguments": {"token": token},
+                                "_meta": {
+                                    "callId": call_id,
+                                    "threadId": "thr_conc_1",
+                                    "x-codex-turn-metadata": {"turn_id": "turn_conc_1"},
+                                },
+                            },
+                        },
+                        separators=(",", ":"),
+                    )
+                    + "\n"
+                ).encode("utf-8")
+
+            r_in, w_in = os.pipe()
+            r_out, w_out = os.pipe()
+            src = os.fdopen(r_in, "rb", buffering=0)
+            snk = os.fdopen(w_out, "wb", buffering=0)
+            master_out = os.fdopen(r_out, "rb", buffering=0)
+            master_in = os.fdopen(w_in, "wb", buffering=0)
+            bridge_rc: List[int] = []
+            bridge_thread = threading.Thread(
+                target=lambda: bridge_rc.append(run_socket_bridge(root, src, snk)),
+                daemon=True,
+            )
+            bridge_thread.start()
+
+            def send_master_response(req_frame: dict, text: str, *, is_error: bool = False) -> None:
+                req_body = strict_json(base64.b64decode(req_frame["body"]))
+                wire_reply = {
+                    **{k: req_body[k] for k in req_body if k != "arguments"},
+                    "ok": True,
+                    "result": {"content": [{"type": "text", "text": text}], "isError": is_error},
+                }
+                resp_frame = {
+                    "version": 4,
+                    "driverId": "codex",
+                    "engineId": "codex",
+                    "kind": "tool-response",
+                    "seq": req_frame["seq"],
+                    "status": 200,
+                    "body": base64.b64encode(remote_canonical_bytes(wire_reply)).decode("ascii"),
+                }
+                master_in.write((json.dumps(resp_frame, separators=(",", ":")) + "\n").encode("utf-8"))
+                master_in.flush()
+
+            def post_unix(path_str: str, body_obj: dict) -> tuple[int, dict]:
+                conn = hc.HTTPConnection("localhost", timeout=10)
+                conn.sock = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)
+                conn.sock.settimeout(10)
+                try:
+                    conn.sock.connect(str(root / "tool.sock"))
+                    conn.request(
+                        "POST",
+                        path_str,
+                        body=remote_canonical_bytes(body_obj),
+                        headers={"Content-Type": "application/json", "Connection": "close"},
+                    )
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    return resp.status, strict_json(raw)
+                finally:
+                    conn.close()
+
+            mcp_proc: Optional[subprocess.Popen[bytes]] = None
+            try:
+                ready = strict_json(master_out.readline())
+                self.assertEqual(ready["kind"], "socket-ready")
+
+                for cid, tok in (
+                    ("call_slow_1", "slow"),
+                    ("call_fast_2", "fast"),
+                    ("call_coal_1", "coal"),
+                    ("call_early_1", "early"),
+                    ("call_eof_1", "eof"),
+                ):
+                    write_obs(cid, tok)
+
+                mcp_script = SCRIPT_DIR / "core" / "mcp_client.py"
+                mcp_proc = subprocess.Popen(
+                    ["/usr/bin/python3", "-I", "-B", str(mcp_script), str(root)],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                assert mcp_proc.stdin is not None and mcp_proc.stdout is not None
+
+                # 0) Initialize persistent MCP session.
+                mcp_proc.stdin.write(
+                    (json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}) + "\n").encode("utf-8")
+                )
+                mcp_proc.stdin.flush()
+                init_reply = strict_json(mcp_proc.stdout.readline())
+                self.assertEqual(init_reply["id"], 1)
+
+                # 1) Send two concurrent tools/call requests; BOTH must arrive at master without HOL blocking.
+                mcp_proc.stdin.write(make_mcp_call(10, "call_slow_1", "slow"))
+                mcp_proc.stdin.write(make_mcp_call(11, "call_fast_2", "fast"))
+                mcp_proc.stdin.flush()
+
+                f1 = strict_json(master_out.readline())
+                f2 = strict_json(master_out.readline())
+                self.assertEqual(f1["kind"], "tool-request")
+                self.assertEqual(f2["kind"], "tool-request")
+                self.assertEqual((f1["seq"], f2["seq"]), (1, 2))
+                req_by_cid = {
+                    strict_json(base64.b64decode(f["body"]))["callId"]: f
+                    for f in (f1, f2)
+                }
+                self.assertEqual(set(req_by_cid.keys()), {"call_slow_1", "call_fast_2"})
+
+                # 2) Reply to call_fast_2 OUT OF ORDER while call_slow_1 stays in flight.
+                send_master_response(req_by_cid["call_fast_2"], "fast-ok")
+                fast_reply = strict_json(mcp_proc.stdout.readline())
+                self.assertEqual(fast_reply["id"], 11)
+                self.assertEqual(fast_reply["result"]["content"][0]["text"], "fast-ok")
+
+                # 3) Send MCP notifications/cancelled for call_slow_1 -> master immediately gets tool-cancel.
+                mcp_proc.stdin.write(
+                    (
+                        json.dumps(
+                            {
+                                "jsonrpc": "2.0",
+                                "method": "notifications/cancelled",
+                                "params": {"requestId": 10, "reason": "cli_timeout_180s"},
+                            },
+                            separators=(",", ":"),
+                        )
+                        + "\n"
+                    ).encode("utf-8")
+                )
+                mcp_proc.stdin.flush()
+
+                cancel_frame = strict_json(master_out.readline())
+                self.assertEqual(cancel_frame["kind"], "tool-cancel")
+                self.assertEqual(cancel_frame["callId"], "call_slow_1")
+                self.assertEqual(cancel_frame["targetSeq"], req_by_cid["call_slow_1"]["seq"])
+                self.assertEqual(cancel_frame["reason"], "cli_timeout_180s")
+
+                # Complete cancelled call on gateway -> WAL closes, mcp_client suppresses reply for id=10.
+                send_master_response(req_by_cid["call_slow_1"], "cancelled", is_error=True)
+                slow_result_wal = root / "tool-attempts" / (hashlib.sha256(b"call_slow_1").hexdigest() + ".result.json")
+                deadline = time.monotonic() + 3.0
+                while not slow_result_wal.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(slow_result_wal.exists())
+
+                mcp_proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": 12, "method": "ping"}) + "\n").encode("utf-8"))
+                mcp_proc.stdin.flush()
+                ping_reply = strict_json(mcp_proc.stdout.readline())
+                self.assertEqual(ping_reply["id"], 12)
+
+                # 4) Coalesce concurrent duplicate /roundtrip on in-flight call_coal_1 (single SSH dispatch).
+                mcp_proc.stdin.write(make_mcp_call(20, "call_coal_1", "coal"))
+                mcp_proc.stdin.flush()
+                f3 = strict_json(master_out.readline())
+                self.assertEqual(f3["kind"], "tool-request")
+                self.assertEqual(f3["seq"], 3)
+                coal_body = strict_json(base64.b64decode(f3["body"]))
+
+                dup_res: List[tuple[int, dict]] = []
+                dup_thread = threading.Thread(
+                    target=lambda: dup_res.append(post_unix("/roundtrip", coal_body)),
+                    daemon=True,
+                )
+                dup_thread.start()
+                time.sleep(0.05)
+                send_master_response(f3, "coal-ok")
+                coal_reply = strict_json(mcp_proc.stdout.readline())
+                self.assertEqual(coal_reply["id"], 20)
+                self.assertEqual(coal_reply["result"]["content"][0]["text"], "coal-ok")
+                dup_thread.join(timeout=3)
+                self.assertEqual(len(dup_res), 1)
+                self.assertEqual(dup_res[0][0], 200)
+                self.assertEqual(dup_res[0][1]["result"]["content"][0]["text"], "coal-ok")
+
+                # 5) Early /cancel racing before /roundtrip must still emit tool-cancel right after tool-request.
+                c_status, c_resp = post_unix(
+                    "/cancel",
+                    {
+                        "version": 4,
+                        "driverId": "codex",
+                        "engineId": "codex",
+                        "operationId": "op-conc-1",
+                        "runId": "run-conc-1",
+                        "generation": "1",
+                        "profileId": "default",
+                        "authEpoch": "epoch-conc-1",
+                        "callId": "call_early_1",
+                        "reason": "preemptive_abort",
+                    },
+                )
+                self.assertEqual(c_status, 200)
+                self.assertEqual(c_resp, {"ok": True, "matched": False, "callId": "call_early_1"})
+
+                mcp_proc.stdin.write(make_mcp_call(21, "call_early_1", "early"))
+                mcp_proc.stdin.flush()
+                f4 = strict_json(master_out.readline())
+                f4_cancel = strict_json(master_out.readline())
+                self.assertEqual(f4["kind"], "tool-request")
+                self.assertEqual(f4["seq"], 4)
+                self.assertEqual(f4_cancel["kind"], "tool-cancel")
+                self.assertEqual(f4_cancel["targetSeq"], 4)
+                self.assertEqual(f4_cancel["callId"], "call_early_1")
+                self.assertEqual(f4_cancel["reason"], "preemptive_abort")
+                send_master_response(f4, "early-cancelled", is_error=True)
+                early_reply = strict_json(mcp_proc.stdout.readline())
+                self.assertEqual(early_reply["id"], 21)
+
+                # 6) stdin EOF on initialized session cancels in-flight call_eof_1; delayed response after disconnect
+                #    still closes WAL cleanly without failing mcp_socket.py!
+                mcp_proc.stdin.write(make_mcp_call(22, "call_eof_1", "eof"))
+                mcp_proc.stdin.flush()
+                f5 = strict_json(master_out.readline())
+                self.assertEqual(f5["kind"], "tool-request")
+                self.assertEqual(f5["seq"], 5)
+
+                mcp_proc.stdin.close()
+                eof_cancel = strict_json(master_out.readline())
+                self.assertEqual(eof_cancel["kind"], "tool-cancel")
+                self.assertEqual(eof_cancel["targetSeq"], 5)
+                self.assertEqual(eof_cancel["callId"], "call_eof_1")
+                self.assertEqual(eof_cancel["reason"], "stdin_eof")
+                self.assertEqual(mcp_proc.wait(timeout=5), 0)
+
+                # Now deliver delayed response AFTER mcp_client disconnected its Unix socket.
+                send_master_response(f5, "eof-cancelled", is_error=True)
+                eof_result_wal = root / "tool-attempts" / (hashlib.sha256(b"call_eof_1").hexdigest() + ".result.json")
+                deadline = time.monotonic() + 3.0
+                while not eof_result_wal.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(eof_result_wal.exists())
+
+                # Close master stdin -> bridge exits cleanly with rc=0 (zero socket-error!).
+                master_in.close()
+                bridge_thread.join(timeout=3)
+                self.assertEqual(bridge_rc, [0])
+                snk.close()
+                self.assertEqual(master_out.readline(), b"")
+            finally:
+                if mcp_proc is not None:
+                    if mcp_proc.poll() is None:
+                        mcp_proc.kill()
+                        mcp_proc.wait(timeout=3)
+                    for stream in (mcp_proc.stdin, mcp_proc.stdout, mcp_proc.stderr):
+                        if stream is not None:
+                            try:
+                                stream.close()
+                            except Exception:
+                                pass
+                try:
+                    master_in.close()
+                except Exception:
+                    pass
+                bridge_thread.join(timeout=3)
+                for fobj in (src, snk, master_out):
+                    try:
+                        fobj.close()
+                    except Exception:
+                        pass
+
+
+    def test_17_ensure_slice_reconciles_managed_unit_and_fails_closed_on_external(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="oc-drvtest-slicereconcile-") as td:
+            xdg = Path(td) / "xdg"
+            slice_dir = xdg / "systemd" / "user"
+            slice_dir.mkdir(parents=True, mode=0o700)
+            slice_path = slice_dir / "oc-antigravity.slice"
+            slice_path.write_text(
+                "[Unit]\nDescription=OpenClaude remote antigravity\n[Slice]\nMemoryMax=4294967296\nTasksMax=768\n",
+                encoding="utf-8",
+            )
+            expected = resources.config("antigravity")
+            calls = []
+            state_box = {
+                "MemoryMax": "4294967296",
+                "TasksMax": "768",
+                "FragmentPath": str(slice_path),
+            }
+
+            def fake_state(_unit: str) -> dict:
+                return {
+                    "LoadState": "loaded",
+                    "ActiveState": "active",
+                    "FragmentPath": state_box["FragmentPath"],
+                    "ControlGroup": "/user.slice/oc-antigravity.slice",
+                    "MemoryMax": state_box["MemoryMax"],
+                    "MemoryCurrent": "0",
+                    "TasksMax": state_box["TasksMax"],
+                }
+
+            def fake_systemctl(*args: str):
+                calls.append(args)
+                if args == ("daemon-reload",):
+                    text = slice_path.read_text(encoding="utf-8")
+                    for line in text.splitlines():
+                        if line.startswith("MemoryMax="):
+                            state_box["MemoryMax"] = line.split("=", 1)[1]
+                        elif line.startswith("TasksMax="):
+                            state_box["TasksMax"] = line.split("=", 1)[1]
+                return subprocess.CompletedProcess(["systemctl", "--user", *args], 0, "", "")
+
+            old_xdg = os.environ.get("XDG_CONFIG_HOME")
+            old_fake = os.environ.pop("OC_REMOTE_TEST_FAKE_SYSTEMD_DIR", None)
+            os.environ["XDG_CONFIG_HOME"] = str(xdg)
+            try:
+                from unittest import mock
+                with mock.patch.object(resources, "state", side_effect=fake_state), mock.patch.object(
+                    resources, "systemctl", side_effect=fake_systemctl
+                ):
+                    cfg = resources.ensure_slice("antigravity")
+                    self.assertEqual(cfg["max"], expected["max"])
+                    self.assertEqual(cfg["tasks"], expected["tasks"])
+                    self.assertIn(("daemon-reload",), calls)
+                    self.assertIn(("start", "oc-antigravity.slice"), calls)
+                    updated_text = slice_path.read_text(encoding="utf-8")
+                    self.assertIn(f"MemoryMax={expected["max"]}", updated_text)
+                    self.assertIn(f"TasksMax={expected["tasks"]}", updated_text)
+
+                    # External/unmanaged unit with mismatched MemoryMax must fail closed.
+                    state_box["MemoryMax"] = "1"
+                    state_box["FragmentPath"] = "/etc/systemd/user/oc-antigravity.slice"
+                    with self.assertRaises(RuntimeError):
+                        resources.ensure_slice("antigravity")
+
+                    # Managed path whose Description is not ours must also fail closed.
+                    slice_path.write_text(
+                        "[Unit]\nDescription=Custom admin unit\n[Slice]\nMemoryMax=1\nTasksMax=768\n",
+                        encoding="utf-8",
+                    )
+                    state_box["FragmentPath"] = str(slice_path)
+                    with self.assertRaises(RuntimeError):
+                        resources.ensure_slice("antigravity")
+            finally:
+                if old_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = old_xdg
+                if old_fake is not None:
+                    os.environ["OC_REMOTE_TEST_FAKE_SYSTEMD_DIR"] = old_fake
 
 
 if __name__ == "__main__":

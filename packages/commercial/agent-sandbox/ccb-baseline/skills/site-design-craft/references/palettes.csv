@@ -1,0 +1,25 @@
+id,name_zh,site_kind,mode,diversity_group,bg,surface,elevated,fg,muted,faint,accent,on_accent,border,fg_bg_cr,accent_bg_cr
+cafe-roastery,精品手冲咖啡馆 / 社区烘焙店,place,light,botanical-green-light,#F5F2EB,#FFFDF9,#EAE4D7,#1B211C,#4C544D,#646C65,#2E5238,#FFFFFF,"rgba(27, 33, 28, 0.12)",14.66,7.89
+film-photography,胶片街拍 / 摄影作品集,portfolio,dark,darkroom-monochrome,#0D0E10,#15171A,#1F2227,#F3F2EE,#A3A6AD,#858992,#E85D4A,#0D0E10,"rgba(243, 242, 238, 0.12)",17.24,5.61
+bakery-pastry,手工烘焙 / 面包甜品坊,place,light,wheat-caramel-light,#F8F4EC,#FFFFFF,#EFE8DA,#241A14,#5C4D43,#75655A,#9A4B26,#FFFFFF,"rgba(36, 26, 20, 0.12)",15.53,5.62
+restaurant-bistro,独立餐厅 / 小酒馆 / 餐饮品牌,place,light,chalk-burgundy-light,#F6F4EF,#FFFFFF,#ECE8DF,#181715,#524E47,#6E6960,#7F1D1D,#FFFFFF,"rgba(24, 23, 21, 0.12)",16.3,9.12
+personal-creator,个人主页 / 独立创作者 / 播客与文案自由职业,service,light,stone-spruce-light,#F7F6F2,#FFFFFF,#ECEAE2,#18191B,#4B4E52,#686C71,#1D5C4B,#FFFFFF,"rgba(24, 25, 27, 0.10)",16.27,7.23
+desktop-software,桌面效率软件 / Mac 工具 / 消费级应用官网,software,light,studio-orange-light,#F7F7F5,#FFFFFF,#ECECE8,#111113,#505058,#6D6D76,#C2410C,#FFFFFF,"rgba(17, 17, 19, 0.11)",17.58,4.83
+podcast-audio,播客剪辑 / 音频与内容创作工具,software,light,stone-vermilion-light,#F6F5F1,#FFFFFF,#EBE9E2,#161618,#4F4E4A,#6E6C66,#B9381E,#FFFFFF,"rgba(22, 22, 24, 0.11)",16.57,5.28
+offline-workshop,线下工作坊 / 沙龙 / 摄影与兴趣活动报名,event,light,gallery-cobalt-light,#F5F4F0,#FFFFFF,#E9E7E0,#151618,#4D4F54,#6A6D73,#1E40AF,#FFFFFF,"rgba(21, 22, 24, 0.12)",16.45,7.93
+everyday-calculator,房贷 / 理财 / 日常轻交互计算器工具,utility,light,paper-trustblue-light,#F5F7FA,#FFFFFF,#E9EEF5,#111827,#4B5563,#5B6678,#1D4ED8,#FFFFFF,"rgba(17, 24, 39, 0.14)",16.53,6.24
+developer-tool,开发者工具 / 开源项目 / API 文档主页,software,dark,obsidian-cyan-dark,#101114,#17191E,#21242C,#F3F4F6,#A1A6B2,#7D8391,#38BDF8,#0B1116,"rgba(243, 244, 246, 0.11)",17.16,8.81
+data-dashboard,实时数据看板 / 金融量化 / 算力监控工作台,utility,dark,obsidian-emerald-dark,#121418,#191C22,#232730,#F2F4F7,#A4AAB6,#808794,#34D399,#071A12,"rgba(242, 244, 247, 0.10)",16.73,9.59
+team-utility,团队协作 / 选题投票板 / 表单预约系统,utility,light,paper-teal-light,#F6F7F9,#FFFFFF,#EAECEF,#181A1F,#515663,#636977,#0F766E,#FFFFFF,"rgba(24, 26, 31, 0.12)",16.24,5.11
+b2b-saas,企业级 B2B SaaS / 云服务平台,software,light,coolpaper-cobalt-light,#F8FAFC,#FFFFFF,#EEF2F7,#0F172A,#475569,#5B6678,#1D4ED8,#FFFFFF,"rgba(15, 23, 42, 0.10)",17.06,6.41
+architecture-studio,建筑 / 室内空间 / 工业设计工作室,portfolio,light,concrete-bronze-light,#F5F5F3,#FFFFFF,#EAEAE5,#141414,#52524E,#70706B,#8C5A2B,#FFFFFF,"rgba(20, 20, 20, 0.11)",16.88,5.33
+boutique-hotel,精品民宿 / 山野酒店 / 旅居空间,place,light,limestone-moss-light,#F4F3EF,#FFFFFF,#E7E5DD,#1B201E,#4E5552,#626966,#3B5946,#FFFFFF,"rgba(27, 32, 30, 0.11)",14.87,7.0
+florist-plant,花店 / 绿植买手店 / 自然手作,place,light,sage-pine-light,#F3F6F2,#FFFFFF,#E4EBE2,#16241B,#47594D,#637569,#25603B,#FFFFFF,"rgba(22, 36, 27, 0.11)",14.8,6.85
+medical-clinic,诊所 / 齿科 / 健康医疗服务,service,light,clinical-teal-light,#F4F8F8,#FFFFFF,#E4EFEF,#10282C,#435D61,#536C70,#0E7490,#FFFFFF,"rgba(16, 40, 44, 0.12)",14.41,5.01
+legal-consulting,律师事务所 / 财税与管理咨询,service,light,parchment-navy-light,#F6F7F9,#FFFFFF,#E8ECF2,#111C33,#465169,#636E85,#1E3A8A,#FFFFFF,"rgba(17, 28, 51, 0.12)",15.83,9.66
+online-course,线上课程 / 实战训练营 / 知识付费专栏,event,light,ivory-teal-light,#F7F8FA,#FFFFFF,#E9EEF2,#151922,#4C5361,#676F7F,#0F766E,#FFFFFF,"rgba(21, 25, 34, 0.11)",16.55,5.15
+physical-brand,独立消费品 / 器物 / 硬件产品官网,product,light,canvas-indigo-light,#F7F5F0,#FFFFFF,#ECE8DF,#1A1917,#52504A,#6E6B64,#2B4570,#FFFFFF,"rgba(26, 25, 23, 0.11)",16.12,8.81
+wellness-studio,瑜伽 / 普拉提 / 冥想与身心工作室,place,light,sand-eucalyptus-light,#F6F5F0,#FFFFFF,#EAE8DF,#1E241E,#505A50,#5F695F,#2F6B57,#FFFFFF,"rgba(30, 36, 30, 0.11)",14.5,5.72
+ai-knowledge-tool,AI 产品 / 知识库 / 研究报告发布站,software,light,chalk-spruce-light,#F9F8F5,#FFFFFF,#EFECE4,#18181B,#4B4A46,#6B6963,#1B5E4A,#FFFFFF,"rgba(24, 24, 27, 0.10)",16.68,7.2
+tech-conference,技术峰会 / 行业大会 / 论坛发布页,event,light,swiss-vermilion-light,#F6F7F8,#FFFFFF,#EAECEF,#0F172A,#475569,#5A6576,#C83219,#FFFFFF,"rgba(15, 23, 42, 0.12)",16.64,4.99
+indie-game,独立游戏 / 互动娱乐发布页,software,dark,stage-amber-dark,#0D0F14,#161922,#202432,#F4F5F7,#A6ABB8,#808696,#F59E0B,#111318,"rgba(244, 245, 247, 0.12)",17.57,8.93

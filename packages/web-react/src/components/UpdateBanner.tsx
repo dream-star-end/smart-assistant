@@ -1,7 +1,7 @@
-import { RefreshCw } from 'lucide-react'
-import { useSyncExternalStore } from 'react'
-import { appUpdate } from '../lib/appUpdate'
-import { Alert, Button } from './ui'
+import { RefreshCw } from "lucide-react";
+import { useSyncExternalStore } from "react";
+import { appUpdate } from "../lib/appUpdate";
+import { Button } from "./ui";
 
 /**
  * 版本更新横幅(版本握手的**非自动**出口)。只在 reload governor 判定"不能/不宜
@@ -11,38 +11,49 @@ import { Alert, Button } from './ui'
  * 用户永远看不到它。
  */
 export function UpdateBanner() {
-  const visible = useSyncExternalStore(appUpdate.subscribe, appUpdate.getBannerVisible)
-  if (!visible) return null
-  // 两个动作放进 Alert 的 action 槽(原语负责窄屏换行与右对齐)并走 Button 原语
-  // (触控靶 / 焦点环),不再手写裸 <button>;文案标点用全角(shell 审计 S-13)。
+  const visible = useSyncExternalStore(appUpdate.subscribe, appUpdate.getBannerVisible);
+  if (!visible) return null;
   return (
     <div className="mx-auto mb-2 max-w-3xl px-4">
-      <Alert
-        tone="info"
-        className="oc-callout shadow-soft"
-        icon={
-          <span className="oc-icon-badge oc-icon-badge-info flex size-6 items-center justify-center rounded-md">
-            <RefreshCw size={13} strokeWidth={1.75} />
-          </span>
-        }
-        action={
-          <>
-            <Button size="sm" variant="ghost" className="oc-btn-tactile" onClick={() => appUpdate.dismissBanner()}>
-              稍后
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="oc-btn-tactile oc-btn-secondary-craft text-accent"
-              onClick={() => appUpdate.reloadNow()}
-            >
-              立即刷新
-            </Button>
-          </>
-        }
+      <div
+        role="status"
+        aria-live="polite"
+        data-testid="update-banner"
+        className="oc-status-banner oc-status-banner-info flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-2xl px-3.5 py-2.5 animate-in sm:flex-nowrap"
       >
-        新版本已就绪，刷新页面即可更新。
-      </Alert>
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span
+            aria-hidden="true"
+            className="oc-icon-badge oc-icon-badge-info size-7 rounded-full"
+          >
+            <RefreshCw size={13.5} strokeWidth={1.9} />
+          </span>
+          <span className="min-w-0 text-body font-medium leading-snug text-fg">
+            新版本已就绪，刷新页面即可更新。
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5 max-sm:ml-auto">
+          <Button
+            size="sm"
+            shape="pill"
+            variant="ghost"
+            className="px-3 text-meta text-muted hover:text-fg"
+            onClick={() => appUpdate.dismissBanner()}
+          >
+            稍后
+          </Button>
+          <Button
+            size="sm"
+            shape="pill"
+            variant="accent"
+            className="gap-1.5 px-3.5 text-meta font-medium"
+            onClick={() => appUpdate.reloadNow()}
+          >
+            <RefreshCw size={12.5} strokeWidth={2} aria-hidden="true" />
+            立即刷新
+          </Button>
+        </div>
+      </div>
     </div>
-  )
+  );
 }

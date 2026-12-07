@@ -100,7 +100,7 @@ export const SessionRow = memo(function SessionRow({
   allowDrag: boolean;
   /** 搜索态：标题里的命中词与消息命中一样用 <mark> 标出（S-11）。 */
   highlightQuery?: string;
-  /** 搜索结果里显示会话所在项目(平时由分组表达,搜索结果是平铺的)。 */
+  /** 「最近」视图与搜索结果中显示会话所在项目微胶囊。 */
   projectHint?: string;
 }) {
   const title = s.title || "新对话";
@@ -174,15 +174,15 @@ export const SessionRow = memo(function SessionRow({
         }}
         data-active={active ? "true" : undefined}
         className={cn(
-          "group relative flex h-full items-center rounded-sm pr-1 text-section transition-colors duration-150 ease-standard",
-          indent ? "gap-1.5 pl-2" : "gap-2.5 pl-2.5",
+          "group relative flex h-full items-center rounded-sm pr-1.5 text-section transition-colors duration-150 ease-standard",
+          indent ? "gap-2 pl-2.5" : "gap-2.5 pl-2.5",
           "[-webkit-touch-callout:none] [@media(hover:none)]:select-none",
           active
-            ? "bg-sidebar-active text-fg shadow-sidebar-active"
+            ? "bg-sidebar-active font-medium text-fg shadow-sidebar-active"
             : selected
               ? "bg-accent-soft text-fg ring-1 ring-inset ring-accent/20"
-              : "text-muted hover:bg-hover/80 hover:text-fg",
-          menuOpen && !active && "bg-hover/80 text-fg",
+              : "text-muted hover:bg-hover/75 hover:text-fg",
+          menuOpen && !active && "bg-hover/75 text-fg",
         )}
       >
         {/* 多选态复选框放在状态点左侧而不是替换它：勾选时仍能看到运行 / 出错 / 未读（SR-04）。 */}
@@ -219,7 +219,7 @@ export const SessionRow = memo(function SessionRow({
               swallowClickRef.current = false;
               return;
             }
-            onMarkRead?.(s.id);
+            if (!running) onMarkRead?.(s.id);
             onSelect(s.id);
           }}
           aria-current={active ? "true" : undefined}
@@ -236,7 +236,11 @@ export const SessionRow = memo(function SessionRow({
             )}
           </span>
           {projectHint && (
-            <span data-testid="session-row-project" className="ml-1.5 max-w-[45%] shrink-0 truncate text-caption text-faint">
+            <span
+              data-testid="session-row-project"
+              title={projectHint}
+              className="ml-1.5 max-w-[74px] shrink-0 truncate rounded bg-fg/[0.055] px-1.5 py-px text-micro text-faint"
+            >
               {projectHint}
             </span>
           )}
@@ -272,19 +276,19 @@ export const SessionRow = memo(function SessionRow({
                 size="xs"
                 shape="square"
                 className={cn(
-                  "oc-btn-tactile absolute right-0 top-1/2 -translate-y-1/2 rounded-xs opacity-0 transition-[opacity,background-color,color] duration-150 data-[state=open]:opacity-100",
+                  "oc-btn-tactile absolute right-0 top-1/2 -translate-y-1/2 rounded-md opacity-0 transition-[opacity,background-color,color] duration-150 data-[state=open]:opacity-100",
                   "[@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100",
                   active
                     ? "[@media(hover:none)]:static [@media(hover:none)]:translate-y-0 [@media(hover:none)]:opacity-100"
                     : "[@media(hover:none)]:invisible",
                 )}
               >
-                <MoreHorizontal size={14} strokeWidth={1.75} />
+                <MoreHorizontal size={14} strokeWidth={1.65} />
               </IconButton>
             </DropdownMenuTrigger>
             <DropdownMenuContent
               align="end"
-              className="w-44"
+              className="w-44 rounded-xl"
               onKeyDown={() => {
                 menuViaKeyboardRef.current = true;
               }}
@@ -310,28 +314,28 @@ export const SessionRow = memo(function SessionRow({
                 </>
               )}
               <DropdownMenuItem onSelect={() => onRename(s)}>
-                <Pencil size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                <Pencil size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                 重命名
               </DropdownMenuItem>
               {onTogglePin && (
                 <DropdownMenuItem onSelect={() => onTogglePin(s)}>
-                  <Pin size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                  <Pin size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                   {s.pinned ? "取消置顶" : "置顶"}
                 </DropdownMenuItem>
               )}
               {onArchive && (
                 <DropdownMenuItem onSelect={() => onArchive(s)}>
-                  <Archive size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                  <Archive size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                   {s.archived ? "取消归档" : "归档"}
                 </DropdownMenuItem>
               )}
               {onMoveToProject && (
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger>
-                    <FolderInput size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                    <FolderInput size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                     移动到项目
                   </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="w-44">
+                  <DropdownMenuSubContent className="w-44 rounded-xl">
                     {projects.length === 0 && !onCreateProjectFromSession && (
                       <DropdownMenuItem disabled>还没有项目</DropdownMenuItem>
                     )}
@@ -364,12 +368,12 @@ export const SessionRow = memo(function SessionRow({
                 </DropdownMenuSub>
               )}
               <DropdownMenuItem onSelect={() => onEnterMultiSelect(s.id)}>
-                <SquareCheck size={14} strokeWidth={1.75} className="shrink-0 text-muted" />
+                <SquareCheck size={14} strokeWidth={1.65} className="shrink-0 text-muted" />
                 多选
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem destructive onSelect={() => onDelete(s)}>
-                <Trash2 size={14} strokeWidth={1.75} className="shrink-0" />
+                <Trash2 size={14} strokeWidth={1.65} className="shrink-0" />
                 删除
               </DropdownMenuItem>
             </DropdownMenuContent>

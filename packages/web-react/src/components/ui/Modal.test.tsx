@@ -54,7 +54,7 @@ describe("F4 Modal 最大高度 dvh 收口", () => {
     const dialog = screen.getByRole("dialog", { name: "动效弹层" });
     expect(dialog.className).toContain("data-[state=open]:oc-dialog-in");
     expect(dialog.className).toContain("data-[state=closed]:oc-dialog-out");
-    const overlay = document.querySelector(".bg-black\\/40");
+    const overlay = document.querySelector(".bg-black\\/25");
     expect(overlay?.className).toContain("data-[state=open]:oc-backdrop-in");
     expect(overlay?.className).toContain("data-[state=closed]:oc-backdrop-out");
   });
@@ -131,7 +131,7 @@ describe("多层叠开 Modal 关闭顶层不级联关闭底层（OCV5-845）", (
     render(<StackedModalsHarness />);
     await openStackedTop();
 
-    const overlays = document.querySelectorAll(".bg-black\\/40");
+    const overlays = document.querySelectorAll(".bg-black\\/25");
     expect(overlays.length).toBe(2);
     const topOverlay = overlays[overlays.length - 1];
 
@@ -141,7 +141,7 @@ describe("多层叠开 Modal 关闭顶层不级联关闭底层（OCV5-845）", (
     expect(screen.queryByRole("dialog", { name: "套餐订阅" })).toBeNull();
     expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
 
-    const baseOverlay = document.querySelector(".bg-black\\/40");
+    const baseOverlay = document.querySelector(".bg-black\\/25");
     expect(baseOverlay).toBeTruthy();
     if (baseOverlay) realClick(baseOverlay);
     await flushRadixTimers();

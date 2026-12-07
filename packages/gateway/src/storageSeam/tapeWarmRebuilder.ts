@@ -715,7 +715,10 @@ function truncateUtf8ToMaxBytes(text: string, maxBytes: number): string {
   const encoder = new TextEncoder()
   const decoder = new TextDecoder('utf-8', { fatal: false })
   const encoded = encoder.encode(text)
-  return decoder.decode(encoded.subarray(0, maxBytes)).replace(/\uFFFD+$/, '')
+  const decoded = decoder.decode(encoded.subarray(0, maxBytes))
+  let end = decoded.length
+  while (end > 0 && decoded.charCodeAt(end - 1) === 0xfffd) end--
+  return end === decoded.length ? decoded : decoded.slice(0, end)
 }
 
 /**

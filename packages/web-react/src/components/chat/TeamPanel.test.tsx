@@ -55,7 +55,7 @@ describe("TeamPanel 团队协作面板", () => {
       member("c", { _delegateAgentId: "测试工程师", _delegateGoal: "写e2e", _completed: true, _isError: true }),
     ];
     render(<TeamPanel members={members} sig="x" />);
-    expect(screen.getByText("团队协作 · 3 个智能体")).toBeInTheDocument();
+    expect(screen.getByText("团队协作 · 3 个专家")).toBeInTheDocument();
     expect(screen.getByText(/1 运行中/)).toBeInTheDocument();
     expect(screen.getByText(/1 完成/)).toBeInTheDocument();
     expect(screen.getByText(/1 失败/)).toBeInTheDocument();
@@ -74,7 +74,7 @@ describe("TeamPanel 团队协作面板", () => {
     ];
     render(<TeamPanel members={members} sig="y" />);
     expect(screen.queryByText("队员甲")).not.toBeInTheDocument(); // 收起
-    fireEvent.click(screen.getByText("团队协作 · 2 个智能体"));
+    fireEvent.click(screen.getByText("团队协作 · 2 个专家"));
     expect(screen.getByText("队员甲")).toBeInTheDocument();
     expect(screen.getByText("队员乙")).toBeInTheDocument();
   });
@@ -178,7 +178,7 @@ describe("TeamPanel 团队协作面板", () => {
       />,
     );
 
-    fireEvent.click(screen.getByText("团队协作 · 1 个智能体"));
+    fireEvent.click(screen.getByText("团队协作 · 1 个专家"));
     fireEvent.click(screen.getByText("长任务队员"));
     expect(screen.getByText("真实队员过程")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "查看原始完整记录" })).not.toBeInTheDocument();
@@ -209,7 +209,7 @@ describe("TeamPanel 团队协作面板", () => {
       />,
     );
 
-    fireEvent.click(screen.getByText("团队协作 · 1 个智能体"));
+    fireEvent.click(screen.getByText("团队协作 · 1 个专家"));
     fireEvent.click(screen.getByText("完整过程队员"));
     expect(screen.queryByRole("button", { name: /原始结果/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /子智能体计划事件/ })).not.toBeInTheDocument();
@@ -222,7 +222,7 @@ describe("TeamPanel 审查裁决徽记 + per-delegate 成本(债C/债D)", () => 
   // 全完成默认收起 → 先点头部展开才能看到队员行徽记。
   function renderExpanded(members: ChatMessage[], props: Partial<{ delegateCosts: Record<string, string> }> = {}) {
     render(<TeamPanel members={members} sig="v" delegateCosts={props.delegateCosts} />);
-    const header = screen.getByText(/团队协作 · \d+ 个智能体/);
+    const header = screen.getByText(/团队协作 · \d+ 个专家/);
     fireEvent.click(header);
   }
 

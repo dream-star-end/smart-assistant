@@ -9,7 +9,6 @@ import { parseCcbContextObservation } from './ccbContextObservation.js'
 import { performance } from 'node:perf_hooks'
 import {
   type CallTokenUsageSnapshot,
-  type UpstreamRetryHint,
   decodeUpstreamRetryHint,
   stripUpstreamRetryHint,
   type OutboundContentBlock,
@@ -21,14 +20,12 @@ import type {
   DetectedToolResult,
   DetectedToolUse,
   DurableRuntimeEvent,
-  EngineTurnPhase,
   SegmentRecord,
   SessionStreamEvent,
-  TurnRetryMeta,
   TurnToolEntry,
 } from './engine/engineEvents.js'
 import type { ClassifiedErrorCode } from './errorClassify.js'
-import type { SdkMessage } from './subprocessRunner.js'
+import type { SdkMessage } from './subprocessSpawnConfig.js'
 import { extractCcbNativeCompactionSummary } from './ccbNativeCompaction.js'
 
 function taskNotificationDeliveredEvent(raw: Record<string, any>): SessionStreamEvent | null {
@@ -93,183 +90,28 @@ export type {
   TurnToolEntry,
 } from './engine/engineEvents.js'
 
-/**
- * Gateway 权威终态码(wire OutboundError.code 的预分类子集)。engine 底座只发射
- * user_cancelled;其余由 gateway 编排层(sessionManager handleExit / tape 终态 /
- * 持久化降级)在 engine 边界之外盖章,server.ts `_buildEngineErrorFrame` 原样
- * 透传上 wire,不再压成 upstream_failed(E4)。
- *
- * 类型边界说明:engine 权威事件类型(engineEvents.ts,engine/ 所有权边界内不改)
- * 的 error 事件 `errorCode` 只声明 'user_cancelled'。gateway 编排层发射其余码时
- * 经 sessionManager 的 `_asEngineErrorEvent` 单点受控 cast 进同一事件通道;
- * 消费端 `_buildEngineErrorFrame` 以下方 GatewayEngineErrorEvent 形状接收。
- */
-export type GatewayTerminalErrorCode =
-  | 'user_cancelled'
-  | 'runner_crashed'
-  | 'service_restart'
-  | 'engine_error'
-  | 'auth_error'
-  | 'session_persist_unavailable'
+import {
+  type GatewayEngineErrorEvent,
+  type GatewayStreamEvent,
+  type GatewayTerminalErrorCode,
+  type GatewayTurnPhase,
+  type ModelProgressPhase,
+  TOKEN_USAGE_KEYS,
+  type TurnResult,
+  isSyntheticTaskNotificationEmptyResult,
+  mergeTokenUsage,
+  normalizeTurnRetry,
+  tokenUsagePatch,
+} from './ccbParserTypes.js'
 
-/** error 事件的 gateway 侧加宽形状(errorCode 扩到 GatewayTerminalErrorCode)。
- *  engine 原生 error 事件 ⊆ 本类型('user_cancelled' ⊆ 加宽联合),server 侧
- *  消费统一按此形状,零精度损失。 */
-export type GatewayEngineErrorEvent = Omit<
-  Extract<SessionStreamEvent, { kind: 'error' }>,
-  'errorCode'
-> & {
-  errorCode?: GatewayTerminalErrorCode
-}
-
-/**
- * 审计 R3 前的本地加宽类型收敛为**权威类型的兼容别名**。
- *
- * retrying turn_status 形态与 error 事件的 errorClass 已正式上提进 engine 权威
- * 事件类型(engineEvents.ts 的 EngineTurnPhase / EngineContentEvent):
- *   - `GatewayTurnPhase` === engine 权威 `EngineTurnPhase`;
- *   - `GatewayStreamEvent` === engine 中立 `SessionStreamEvent`(error/turn_status
- *     已含 errorClass/retrying,二者此刻完全等价)。
- * 两个导出名保留仅为不惊动 server.ts 的既有 import(server.ts 不在本批所有权内);
- * 新代码应直接用权威名。gateway 侧不再有任何跨 engine/ 边界的受控 cast。
- */
-export type GatewayTurnPhase = EngineTurnPhase
-
-/** Main-agent model progress observed on the stream before any visible block:
- *  `call_start` = message_start (the engine is up and the model is answering),
- *  `thinking_start` / `thinking_stop` = a thinking block opened / closed. Fired
- *  even when the thinking text is empty (Box Opus max-effort returns empty
- *  thinking), so the gateway can end its cold-start phase and show that the
- *  model is thinking instead of "starting the engine". Side channel only:
- *  never a content event, never persisted. */
-export type ModelProgressPhase = 'call_start' | 'thinking_start' | 'thinking_stop'
-export type GatewayStreamEvent = SessionStreamEvent
-
-/** 校验底座 fake-SDK retrying 状态携带的 retry 载荷;形状非法返回 null(调用方
- *  据此降级为 status:null,不把畸形侧信道透给前端)。 */
-function normalizeTurnRetry(raw: unknown): TurnRetryMeta | null {
-  if (!raw || typeof raw !== 'object') return null
-  const r = raw as Record<string, unknown>
-  const { attempt, max, delayMs, retryAt } = r
-  if (
-    typeof attempt !== 'number' || !Number.isFinite(attempt) || attempt < 1 ||
-    typeof max !== 'number' || !Number.isFinite(max) || max < 1 ||
-    typeof delayMs !== 'number' || !Number.isFinite(delayMs) || delayMs < 0 ||
-    typeof retryAt !== 'number' || !Number.isFinite(retryAt) || retryAt < 0
-  ) {
-    return null
-  }
-  return {
-    attempt: Math.floor(attempt),
-    max: Math.floor(max),
-    delayMs: Math.floor(delayMs),
-    retryAt: Math.floor(retryAt),
-  }
-}
-
-/** Accumulated turn result stats */
-export interface TurnResult {
-  /** Safe metadata from an API-error terminal only; never from message content. */
-  retryHint?: Readonly<UpstreamRetryHint>
-  cost: number
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheCreationTokens: number
-  totalTokens: number
-  assistantText: string
-  /** Main-agent thinking text accumulated this turn from thinking_delta
-   *  events without semantic truncation. Empty string when the
-   *  model didn't emit any thinking blocks (most non-Sonnet/non-extended-
-   *  thinking turns). Subagent thinking is excluded — same rule as
-   *  assistantText. Used by sessionManager.persistServerAuthoredTurn to
-   *  pass thinking through the v3 sink so it survives mobile-bg recovery
-   *  and server-wins overwrites. */
-  thinkingText: string
-  /** True if CCB marked the result as an error (e.g. API failure) */
-  isError: boolean
-  /** 审计 R3 — 底座在 result 帧上现场预分类的结构化错误码(codex runner 的
-   *  classifyRunError 产物;CCB result 帧不带 → 恒 undefined)。此前 _handleResult
-   *  丢弃了这个字段,导致 codex 的 errorClass 到 TurnSummary 就断链。现逐字段透传,
-   *  adapter 的 buildTurnSummary 复制到 TurnSummary。 */
-  errorClass?: ClassifiedErrorCode
-  errorDetail?: string
-  /** Anthropic API stop_reason from CCB's result row; null if CCB didn't
-   *  populate it (older CCB or pre-termination crash). Used for three-state
-   *  phantom judgment and for precise empty-turn UI notices. */
-  stopReason: string | null
-  /** Stock Claude Code's result-level terminal_reason. CCB normally omits it. */
-  terminalReason?: string
-  /** num_turns from CCB result row, for diagnostics. null when absent. */
-  numTurns: number | null
-  /** True when CCB's result row contains an error indicating the --resume
-   *  session id no longer exists on disk (e.g. "No conversation found with
-   *  session ID: ..."). SessionManager uses this as a signal to strip the
-   *  stale entry from resume-map so the next submit() starts a fresh session
-   *  instead of perpetually re-requesting the same non-existent conversation. */
-  staleResumeId: boolean
-  /** Top-level (parentToolUseId-empty) tool calls that completed within this
-   *  turn, in order of tool_result arrival. Subagent-issued tools are NOT
-   *  included; their durability is the Agent card's responsibility. Empty
-   *  array when the turn made no tool calls. SessionManager passes this to
-   *  v3MasterSink so the sink can write each as a server-authored 'tool'
-   *  message — the durable record that survives refresh. */
-  tools: TurnToolEntry[]
-  /** Fix B — per-segment row id support. One entry per
-   *  text content-block group between tool_use boundaries. Empty array if
-   *  the turn produced no main-agent text. The web row id for segment N is
-   *  `${assistantMessageId}-s${index}`; segments[N].ts is the wall-clock
-   *  first-token arrival time of that segment, used by master to write each
-   *  segment as a distinct server-authored row with its own ts so ts-sort
-   *  interleaves correctly with tool rows. See docs/wip/fixb-per-segment-row-id-PLAN.md. */
-  assistantSegments: SegmentRecord[]
-  /** Same as `assistantSegments` for thinking. */
-  thinkingSegments: SegmentRecord[]
-  /** Exact ordered engine/protocol messages observed during this turn. */
-  runtimeEvents: DurableRuntimeEvent[]
-}
-
-const TOKEN_USAGE_KEYS = {
-  inputTokens: 'input_tokens',
-  outputTokens: 'output_tokens',
-  cacheReadTokens: 'cache_read_input_tokens',
-  cacheCreationTokens: 'cache_creation_input_tokens',
-} as const
-
-function safeTokenCount(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-    ? value
-    : undefined
-}
-
-function tokenUsagePatch(raw: unknown): Partial<TurnTokenUsageSnapshot> | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const obj = raw as Record<string, unknown>
-  const patch: Partial<TurnTokenUsageSnapshot> = {}
-  for (const [field, key] of Object.entries(TOKEN_USAGE_KEYS) as Array<
-    [keyof typeof TOKEN_USAGE_KEYS, (typeof TOKEN_USAGE_KEYS)[keyof typeof TOKEN_USAGE_KEYS]]
-  >) {
-    const value = safeTokenCount(obj[key])
-    if (value !== undefined) patch[field] = value
-  }
-  const total = safeTokenCount(obj.total_tokens)
-  if (total !== undefined) patch.totalTokens = total
-  return Object.keys(patch).length > 0 ? patch : null
-}
-
-function mergeTokenUsage(
-  base: TurnTokenUsageSnapshot,
-  patch: Partial<TurnTokenUsageSnapshot>,
-): TurnTokenUsageSnapshot {
-  const merged = { ...base, ...patch }
-  if (patch.totalTokens === undefined) {
-    merged.totalTokens =
-      (merged.inputTokens ?? 0) +
-      (merged.outputTokens ?? 0) +
-      (merged.cacheReadTokens ?? 0) +
-      (merged.cacheCreationTokens ?? 0)
-  }
-  return merged
+export {
+  type GatewayEngineErrorEvent,
+  type GatewayStreamEvent,
+  type GatewayTerminalErrorCode,
+  type GatewayTurnPhase,
+  type ModelProgressPhase,
+  type TurnResult,
+  isSyntheticTaskNotificationEmptyResult,
 }
 
 function addTokenUsage(
@@ -1517,6 +1359,13 @@ export class CcbMessageParser {
   }
 
   private _handleResult(msg: SdkMessage): void {
+    // OCV5-1074: official-cc `--resume` can emit a zero-turn synthetic
+    // `origin.kind === 'task-notification'` result while cleaning up an
+    // orphaned background task before consuming the stdin user turn. Ignore it
+    // so the active turn stays open for the real model reply and result.
+    if (isSyntheticTaskNotificationEmptyResult(msg)) {
+      return
+    }
     if (!this.capturedNativeCompaction) {
       const resultSummary = extractCcbNativeCompactionSummary({
         compact_summary: (msg as any).compact_summary,

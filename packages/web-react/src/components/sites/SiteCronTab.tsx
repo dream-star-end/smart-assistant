@@ -1,4 +1,4 @@
-import { Clock, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Clock, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import {
   type Dispatch,
   type FormEvent,
@@ -13,6 +13,7 @@ import { apiErrorMessage } from "../../lib/api";
 import {
   type SiteCronJobItem,
   type SiteCronRunResult,
+  type SiteItem,
   sitesApi,
 } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
@@ -31,13 +32,113 @@ import {
   useConfirm,
   useToast,
 } from "../ui";
+import { type SitePromptTarget, buildSiteAgentPrompt } from "./siteAgentPrompts";
 
-const CRON_PRESETS = [
-  { label: "每 15 分钟", expr: "*/15 * * * *" },
-  { label: "每小时整点", expr: "0 * * * *" },
-  { label: "每天 03:00", expr: "0 3 * * *" },
-  { label: "每周一 09:00", expr: "0 9 * * 1" },
+function fallbackPromptTarget(slug: string, site?: SiteItem): SitePromptTarget {
+  return (
+    site ?? {
+      title: slug,
+      slug,
+      url: "",
+      customDomain: null,
+      customDomainStatus: "none",
+      sourceDir: null,
+    }
+  );
+}
+
+const CRON_PRESET_EXPRS = [
+  "*/15 * * * *",
+  "0 * * * *",
+  "0 3 * * *",
+  "0 9 * * 1",
 ] as const;
+
+const WEEKDAY_LABELS: Record<string, string> = {
+  "0": "周日",
+  "1": "周一",
+  "2": "周二",
+  "3": "周三",
+  "4": "周四",
+  "5": "周五",
+  "6": "周六",
+  "7": "周日",
+};
+
+function formatUtcAndLocalTime(
+  hour: number,
+  minute: number,
+  offsetMinutes: number,
+): { utcHhmm: string; localHhmm: string; dayShift: number } {
+  const utcHhmm = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  const rawLocalMin = hour * 60 + minute + offsetMinutes;
+  const dayShift = Math.floor(rawLocalMin / 1440);
+  const localMinMod = ((rawLocalMin % 1440) + 1440) % 1440;
+  const localH = Math.floor(localMinMod / 60);
+  const localM = localMinMod % 60;
+  const localHhmm = `${String(localH).padStart(2, "0")}:${String(localM).padStart(2, "0")}`;
+  return { utcHhmm, localHhmm, dayShift };
+}
+
+export function humanizeCronExpr(
+  expr: string,
+  offsetMinutes = -new Date().getTimezoneOffset(),
+): string {
+  const trimmed = expr.trim();
+  const parts = trimmed.split(/\s+/);
+  if (parts.length !== 5) return expr;
+  const [min, hour, dom, mon, dow] = parts;
+
+  if (trimmed === "* * * * *") return "每分钟";
+
+  const everyMin = /^\*\/(\d+)$/.exec(min);
+  if (everyMin && hour === "*" && dom === "*" && mon === "*" && dow === "*") {
+    const n = Number.parseInt(everyMin[1], 10);
+    if (n === 1) return "每分钟";
+    if (n > 1 && n < 60) return `每 ${n} 分钟`;
+  }
+
+  if (min === "0" && hour === "*" && dom === "*" && mon === "*" && dow === "*") {
+    return "每小时整点";
+  }
+
+  const everyHour = /^\*\/(\d+)$/.exec(hour);
+  if (min === "0" && everyHour && dom === "*" && mon === "*" && dow === "*") {
+    const n = Number.parseInt(everyHour[1], 10);
+    if (n === 1) return "每小时整点";
+    if (n > 1 && n < 24) return `每 ${n} 小时`;
+  }
+
+  if (/^\d{1,2}$/.test(min) && hour === "*" && dom === "*" && mon === "*" && dow === "*") {
+    const m = Number.parseInt(min, 10);
+    if (m >= 0 && m <= 59) return `每小时第 ${m} 分`;
+  }
+
+  if (/^\d{1,2}$/.test(min) && /^\d{1,2}$/.test(hour) && mon === "*") {
+    const m = Number.parseInt(min, 10);
+    const h = Number.parseInt(hour, 10);
+    if (m >= 0 && m <= 59 && h >= 0 && h <= 23) {
+      const { utcHhmm, localHhmm, dayShift } = formatUtcAndLocalTime(h, m, offsetMinutes);
+      if (dom === "*" && dow === "*") {
+        return `每天 UTC ${utcHhmm}（本地 ${localHhmm}）`;
+      }
+      if (dom === "*" && WEEKDAY_LABELS[dow]) {
+        const localDow = ((Number.parseInt(dow, 10) % 7) + dayShift + 7) % 7;
+        const localDayPrefix = dayShift !== 0 ? `${WEEKDAY_LABELS[String(localDow)]} ` : "";
+        return `每${WEEKDAY_LABELS[dow]} UTC ${utcHhmm}（本地 ${localDayPrefix}${localHhmm}）`;
+      }
+      if (/^\d{1,2}$/.test(dom) && dow === "*") {
+        const d = Number.parseInt(dom, 10);
+        if (d >= 1 && d <= 31) {
+          const localDayPrefix = dayShift > 0 ? "次日 " : dayShift < 0 ? "前一日 " : "";
+          return `每月 ${d} 日 UTC ${utcHhmm}（本地 ${localDayPrefix}${localHhmm}）`;
+        }
+      }
+    }
+  }
+
+  return expr;
+}
 
 function formatDateTime(iso: string | null): string {
   if (!iso) return "尚未执行";
@@ -53,7 +154,8 @@ function isStatusSuccess(status: number | string | null): boolean {
   return norm === "ok" || norm === "success" || norm === "200" || norm === "204";
 }
 
-type NewCronJobDraft = {
+type CronJobUpsertDraft = {
+  id?: string;
   name: string;
   cronExpr: string;
   path: string;
@@ -77,9 +179,17 @@ function SiteCronDraftFields({
   onCronChange,
   onPathChange,
 }: SiteCronDraftFieldsProps) {
+  const friendlySchedule = humanizeCronExpr(cronDraft);
+  const cronHint =
+    cronDraft.trim() && friendlySchedule !== cronDraft.trim()
+      ? friendlySchedule.includes("UTC")
+        ? `将按「${friendlySchedule}」自动执行`
+        : `将按「${friendlySchedule}」自动执行（Cron 按 UTC 调度）`
+      : "支持标准 5 段 Cron 表达式（按 UTC 调度），也可直接点选上方常用频率";
+
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-      <Field label="任务名称">
+      <Field label="任务名称" hint="起个容易识别的名字，方便日后管理">
         <Input
           aria-label="任务名称"
           value={nameDraft}
@@ -87,7 +197,7 @@ function SiteCronDraftFields({
           onChange={(e) => onNameChange(e.target.value)}
         />
       </Field>
-      <Field label="Cron 表达式（5 段标准格式）">
+      <Field label="执行频率（Cron 表达式 · 按 UTC 调度）" hint={cronHint}>
         <Input
           aria-label="Cron 表达式"
           value={cronDraft}
@@ -96,11 +206,11 @@ function SiteCronDraftFields({
           onChange={(e) => onCronChange(e.target.value)}
         />
       </Field>
-      <Field label="触发服务端路径">
+      <Field label="触发路径" hint="到期后自动调用的网站接口路径">
         <Input
           aria-label="触发路径"
           value={pathDraft}
-          placeholder="/api/__cron/refresh"
+          placeholder="/api/refresh"
           className="font-mono"
           onChange={(e) => onPathChange(e.target.value)}
         />
@@ -110,16 +220,23 @@ function SiteCronDraftFields({
 }
 
 type SiteCronCreateFormProps = {
+  initialJob?: SiteCronJobItem | null;
   submitting: boolean;
   onCancel: () => void;
-  onSubmit: (draft: NewCronJobDraft) => Promise<void>;
+  onSubmit: (draft: CronJobUpsertDraft) => Promise<void>;
 };
 
-function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFormProps) {
-  const [nameDraft, setNameDraft] = useState("");
-  const [cronDraft, setCronDraft] = useState("0 * * * *");
-  const [pathDraft, setPathDraft] = useState("/api/__cron/refresh");
-  const [enabledDraft, setEnabledDraft] = useState(true);
+function SiteCronCreateForm({
+  initialJob = null,
+  submitting,
+  onCancel,
+  onSubmit,
+}: SiteCronCreateFormProps) {
+  const isEditing = Boolean(initialJob);
+  const [nameDraft, setNameDraft] = useState(initialJob?.name ?? "");
+  const [cronDraft, setCronDraft] = useState(initialJob?.cronExpr ?? "0 * * * *");
+  const [pathDraft, setPathDraft] = useState(initialJob?.path ?? "/api/__cron/refresh");
+  const [enabledDraft, setEnabledDraft] = useState(initialJob?.enabled ?? true);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -130,6 +247,7 @@ function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFo
     if (!trimmedName || !trimmedCron || !rawPath) return;
     const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
     void onSubmit({
+      ...(initialJob ? { id: initialJob.id } : {}),
       name: trimmedName,
       cronExpr: trimmedCron,
       path: normalizedPath,
@@ -143,21 +261,33 @@ function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFo
     <form
       onSubmit={handleSubmit}
       className="oc-surface-card space-y-4 rounded-2xl p-5"
-      aria-label="新建站点定时任务"
+      aria-label={isEditing ? "编辑站点定时任务" : "新建站点定时任务"}
     >
-      <div className="flex items-center justify-between gap-2">
-        <h4 className="text-section font-semibold text-fg">新建定时任务</h4>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-section font-semibold text-fg">
+          {isEditing ? "编辑定时任务" : "新建定时任务"}
+        </h4>
         <div className="flex flex-wrap items-center gap-1.5">
-          {CRON_PRESETS.map((preset) => (
-            <button
-              key={preset.expr}
-              type="button"
-              onClick={() => setCronDraft(preset.expr)}
-              className="oc-btn-tactile rounded-full border border-border bg-bg px-2.5 py-1 text-caption text-muted transition-colors hover:border-border-strong hover:text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {preset.label}
-            </button>
-          ))}
+          {CRON_PRESET_EXPRS.map((expr) => {
+            const active = cronDraft.trim() === expr;
+            const label = humanizeCronExpr(expr);
+            return (
+              <button
+                key={expr}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setCronDraft(expr)}
+                className={cn(
+                  "oc-btn-tactile rounded-full border px-2.5 py-1 text-caption transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  active
+                    ? "border-accent bg-accent-soft font-medium text-accent"
+                    : "border-border bg-bg text-muted hover:border-border-strong hover:text-fg",
+                )}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -174,10 +304,10 @@ function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFo
         <div className="inline-flex items-center gap-2 text-body text-fg">
           <Switch
             checked={enabledDraft}
-            aria-label="创建后立即启用"
+            aria-label={isEditing ? "启用该定时任务" : "创建后立即启用"}
             onCheckedChange={setEnabledDraft}
           />
-          <span>创建后立即启用调度</span>
+          <span>{isEditing ? "启用该定时任务" : "创建后立即启用"}</span>
         </div>
         <div className="flex items-center gap-2">
           <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
@@ -190,7 +320,7 @@ function SiteCronCreateForm({ submitting, onCancel, onSubmit }: SiteCronCreateFo
             className="rounded-full"
             disabled={!canSave}
           >
-            {submitting ? "保存中…" : "保存任务"}
+            {submitting ? "保存中…" : isEditing ? "保存修改" : "保存任务"}
           </Button>
         </div>
       </div>
@@ -209,12 +339,15 @@ function SiteCronLatestRunCard({
 }) {
   const ok = latestRun.result.status >= 200 && latestRun.result.status < 400;
   return (
-    <section className="oc-code-shell" aria-label="最近试跑结果">
-      <div className="oc-code-shell-header flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          <span className="text-body font-medium text-fg">试跑响应：{latestRun.jobName}</span>
-          <Badge tone={ok ? "success" : "danger"} size="sm" className="font-mono">
-            HTTP {latestRun.result.status}
+    <section
+      className="oc-surface-card overflow-hidden rounded-2xl"
+      aria-label="最近试跑结果"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-bg/50 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-body font-medium text-fg">试跑结果：{latestRun.jobName}</span>
+          <Badge tone={ok ? "success" : "danger"} size="sm">
+            {ok ? "正常" : `异常 (${latestRun.result.status})`}
           </Badge>
           <Badge tone="neutral" size="sm" className="font-mono">
             {latestRun.result.durationMs} ms
@@ -225,7 +358,7 @@ function SiteCronLatestRunCard({
         </Button>
       </div>
       <pre className="max-h-40 overflow-auto bg-surface p-4 font-mono text-caption text-fg">
-        {latestRun.result.bodyPreview || "（响应体为空）"}
+        {latestRun.result.bodyPreview || "（返回内容为空）"}
       </pre>
     </section>
   );
@@ -236,8 +369,10 @@ type SiteCronJobRowProps = {
   busy: boolean;
   readOnly: boolean;
   onToggleEnabled: (job: SiteCronJobItem, next: boolean) => void;
+  onEditJob: (job: SiteCronJobItem) => void;
   onRunNow: (job: SiteCronJobItem) => void;
   onDeleteJob: (job: SiteCronJobItem) => void;
+  onFixWithAi?: (job: SiteCronJobItem) => void;
 };
 
 function SiteCronJobRow({
@@ -245,20 +380,25 @@ function SiteCronJobRow({
   busy,
   readOnly,
   onToggleEnabled,
+  onEditJob,
   onRunNow,
   onDeleteJob,
+  onFixWithAi,
 }: SiteCronJobRowProps) {
   const okStatus = isStatusSuccess(job.lastStatus);
   const hasLastStatus = job.lastStatus !== null && job.lastStatus !== undefined;
   const hasDuration = job.lastDurationMs !== null && job.lastDurationMs !== undefined;
+  const hasError = Boolean(job.lastError) || (hasLastStatus && !okStatus);
+  const friendlyExpr = humanizeCronExpr(job.cronExpr);
+  const badgeExpr = friendlyExpr === job.cronExpr ? `${job.cronExpr} (UTC)` : friendlyExpr;
 
   return (
     <div className="oc-surface-card flex flex-col gap-3 rounded-2xl p-4 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <p className="text-section font-semibold text-fg">{job.name}</p>
-          <Badge tone="accent" size="sm" className="font-mono">
-            {job.cronExpr}
+          <Badge tone="accent" size="sm" title={`Cron 表达式（UTC）：${job.cronExpr}`}>
+            {badgeExpr}
           </Badge>
           <StatusPill
             variant="pill"
@@ -268,12 +408,12 @@ function SiteCronJobRow({
         </div>
         <div className="flex flex-wrap items-center gap-2 text-caption text-muted">
           <span className="oc-surface-recessed rounded-md px-2 py-0.5 font-mono text-fg">
-            POST {job.path}
+            {job.path}
           </span>
           <span>· 上次执行：{formatDateTime(job.lastRunAt)}</span>
           {hasLastStatus && (
-            <Badge tone={okStatus ? "success" : "danger"} size="sm" className="font-mono">
-              状态 {job.lastStatus}
+            <Badge tone={okStatus ? "success" : "danger"} size="sm">
+              {okStatus ? "正常" : `异常 (${job.lastStatus})`}
             </Badge>
           )}
           {hasDuration && (
@@ -284,6 +424,18 @@ function SiteCronJobRow({
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+        {hasError && onFixWithAi && !readOnly && (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="rounded-full"
+            disabled={busy}
+            onClick={() => onFixWithAi(job)}
+          >
+            <Sparkles size={13} aria-hidden="true" />
+            让 AI 排查
+          </Button>
+        )}
         <Switch
           checked={job.enabled}
           disabled={readOnly || busy}
@@ -300,6 +452,19 @@ function SiteCronJobRow({
           <Play size={13} aria-hidden="true" />
           立即试跑
         </Button>
+        {!readOnly && (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="rounded-full"
+            disabled={busy}
+            aria-label={`编辑定时任务 ${job.name}`}
+            onClick={() => onEditJob(job)}
+          >
+            <Pencil size={13} aria-hidden="true" />
+            编辑
+          </Button>
+        )}
         {!readOnly && (
           <IconButton
             variant="ghost"
@@ -321,10 +486,13 @@ type SiteCronJobListProps = {
   jobs: SiteCronJobItem[];
   busyJobId: string | null;
   readOnly: boolean;
+  onAskAiCreate?: () => void;
   onStartCreate: () => void;
   onToggleEnabled: (job: SiteCronJobItem, next: boolean) => void;
+  onEditJob: (job: SiteCronJobItem) => void;
   onRunNow: (job: SiteCronJobItem) => void;
   onDeleteJob: (job: SiteCronJobItem) => void;
+  onFixWithAi?: (job: SiteCronJobItem) => void;
 };
 
 function SiteCronJobList({
@@ -332,10 +500,13 @@ function SiteCronJobList({
   jobs,
   busyJobId,
   readOnly,
+  onAskAiCreate,
   onStartCreate,
   onToggleEnabled,
+  onEditJob,
   onRunNow,
   onDeleteJob,
+  onFixWithAi,
 }: SiteCronJobListProps) {
   if (loading && jobs.length === 0) {
     return (
@@ -351,18 +522,45 @@ function SiteCronJobList({
         <EmptyState
           icon={Clock}
           title="暂未配置定时任务"
-          hint="为站点添加定时触发器（如 /api/__cron/refresh），无需常驻后台即可定期抓取数据、清理缓存或汇总日报。"
+          hint={
+            onAskAiCreate
+              ? "直接告诉 AI 想定时做什么，AI 会自动写好服务端逻辑并开启调度，无需手填 Cron 表达式。"
+              : "按固定频率自动刷新网站数据、清理过期内容或生成汇总，无需手动操作。"
+          }
           action={
             !readOnly ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                className="rounded-full"
-                onClick={onStartCreate}
-              >
-                <Plus size={14} aria-hidden="true" />
-                创建第一个定时任务
-              </Button>
+              onAskAiCreate ? (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="rounded-full"
+                    onClick={onAskAiCreate}
+                  >
+                    <Sparkles size={14} aria-hidden="true" />
+                    让 AI 帮我配置定时任务
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="rounded-full"
+                    onClick={onStartCreate}
+                  >
+                    <Plus size={14} aria-hidden="true" />
+                    手动新增
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="rounded-full"
+                  onClick={onStartCreate}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  创建第一个定时任务
+                </Button>
+              )
             ) : undefined
           }
         />
@@ -378,8 +576,10 @@ function SiteCronJobList({
           busy={busyJobId === job.id}
           readOnly={readOnly}
           onToggleEnabled={onToggleEnabled}
+          onEditJob={onEditJob}
           onRunNow={onRunNow}
           onDeleteJob={onDeleteJob}
+          onFixWithAi={onFixWithAi}
         />
       ))}
     </div>
@@ -392,16 +592,16 @@ type CronActionCtx = {
   readOnly: boolean;
   slugRef: MutableRefObject<string>;
   setJobs: Dispatch<SetStateAction<SiteCronJobItem[]>>;
-  setCreating: (v: boolean) => void;
+  onSaved: () => void;
 };
 
-function useSiteCronCreate({
+function useSiteCronSave({
   auth,
   slug,
   readOnly,
   slugRef,
   setJobs,
-  setCreating,
+  onSaved,
 }: CronActionCtx) {
   const toast = useToast();
   const [submitting, setSubmitting] = useState(false);
@@ -411,24 +611,32 @@ function useSiteCronCreate({
     setSubmitting(false);
   }, [slug, slugRef]);
 
-  const createJob = async (draft: NewCronJobDraft) => {
+  const saveJob = async (draft: CronJobUpsertDraft) => {
     if (readOnly || submitting) return;
     const reqSlug = slug;
     setSubmitting(true);
     try {
       const res = await sitesApi.upsertSiteCronJob(auth, reqSlug, draft);
       if (slugRef.current !== reqSlug) return;
-      setJobs(res.jobs ?? [res.job]);
-      setCreating(false);
-      toast(`已保存定时任务「${res.job.name}」`, "success");
+      setJobs((prev) =>
+        res.jobs ??
+        (draft.id ? prev.map((j) => (j.id === res.job.id ? res.job : j)) : [...prev, res.job]),
+      );
+      onSaved();
+      toast(
+        draft.id ? `已更新定时任务「${res.job.name}」` : `已保存定时任务「${res.job.name}」`,
+        "success",
+      );
     } catch (err) {
-      if (slugRef.current === reqSlug) toast(apiErrorMessage(err, "创建定时任务失败"), "error");
+      if (slugRef.current === reqSlug) {
+        toast(apiErrorMessage(err, draft.id ? "更新定时任务失败" : "创建定时任务失败"), "error");
+      }
     } finally {
       if (slugRef.current === reqSlug) setSubmitting(false);
     }
   };
 
-  return { submitting, createJob };
+  return { submitting, saveJob };
 }
 
 function useSiteCronRowActions({
@@ -437,7 +645,7 @@ function useSiteCronRowActions({
   readOnly,
   slugRef,
   setJobs,
-}: Omit<CronActionCtx, "setCreating">) {
+}: Omit<CronActionCtx, "onSaved">) {
   const toast = useToast();
   const [confirmDialog, confirmDialogEl] = useConfirm();
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
@@ -489,8 +697,8 @@ function useSiteCronRowActions({
         const ok = res.run.status >= 200 && res.run.status < 400;
         toast(
           ok
-            ? `「${job.name}」试跑成功（HTTP ${res.run.status} · ${res.run.durationMs}ms）`
-            : `「${job.name}」返回 HTTP ${res.run.status}`,
+            ? `「${job.name}」试跑正常（耗时 ${res.run.durationMs}ms）`
+            : `「${job.name}」执行异常（状态码 ${res.run.status}）`,
           ok ? "success" : "error",
         );
       } catch (err) {
@@ -502,9 +710,10 @@ function useSiteCronRowActions({
   const deleteJob = (job: SiteCronJobItem) => {
     if (readOnly || busyJobId) return;
     const reqSlug = slug;
+    const friendlySchedule = humanizeCronExpr(job.cronExpr);
     void confirmDialog({
       title: `删除定时任务「${job.name}」？`,
-      body: `删除后平台将不再按 ${job.cronExpr} 自动请求 ${job.path}。`,
+      body: `删除后将不再按「${friendlySchedule}」自动执行 ${job.path}。`,
       confirmText: "确认删除",
       danger: true,
     }).then((ok) => {
@@ -525,9 +734,9 @@ function useSiteCronRowActions({
   return { busyJobId, latestRun, setLatestRun, toggleEnabled, runNow, deleteJob, confirmDialogEl };
 }
 
-function useSiteCronLoader(auth: AuthSession, slug: string) {
+function useSiteCronLoader(auth: AuthSession, slug: string, enabled: boolean) {
   const [jobs, setJobs] = useState<SiteCronJobItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   const [err, setErr] = useState<string | null>(null);
   const slugRef = useRef(slug);
   slugRef.current = slug;
@@ -540,6 +749,10 @@ function useSiteCronLoader(auth: AuthSession, slug: string) {
   }, [slug]);
 
   const loadJobs = useCallback(async () => {
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
     const reqSlug = slug;
     const reqId = ++reqIdRef.current;
     setLoading(true);
@@ -554,11 +767,15 @@ function useSiteCronLoader(auth: AuthSession, slug: string) {
     } finally {
       if (slugRef.current === reqSlug && reqIdRef.current === reqId) setLoading(false);
     }
-  }, [auth, slug]);
+  }, [auth, enabled, slug]);
 
   useEffect(() => {
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
     void loadJobs();
-  }, [loadJobs]);
+  }, [enabled, loadJobs]);
 
   return { jobs, setJobs, loading, err, loadJobs, slugRef };
 }
@@ -566,11 +783,13 @@ function useSiteCronLoader(auth: AuthSession, slug: string) {
 function SiteCronHeader({
   readOnly,
   loading,
+  onAskAiCreate,
   onToggleCreate,
   onRefresh,
 }: {
   readOnly: boolean;
   loading: boolean;
+  onAskAiCreate?: () => void;
   onToggleCreate: () => void;
   onRefresh: () => void;
 }) {
@@ -579,14 +798,25 @@ function SiteCronHeader({
       <div>
         <h3 className="text-section font-semibold text-fg">定时任务</h3>
         <p className="text-caption text-muted">
-          可视化调度站点服务端接口（自动发送 POST 请求与 x-oc-site-cron: 1 标识头，最长 60s 超时）
+          按设定时间自动刷新网站内容或执行维护任务（定时表达式按 UTC 调度，已自动换算本地时间）
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
+        {!readOnly && onAskAiCreate && (
+          <Button variant="primary" size="sm" className="rounded-full" onClick={onAskAiCreate}>
+            <Sparkles size={14} aria-hidden="true" />
+            让 AI 帮我配置定时任务
+          </Button>
+        )}
         {!readOnly && (
-          <Button variant="primary" size="sm" className="rounded-full" onClick={onToggleCreate}>
+          <Button
+            variant={onAskAiCreate ? "secondary" : "primary"}
+            size="sm"
+            className="rounded-full"
+            onClick={onToggleCreate}
+          >
             <Plus size={14} aria-hidden="true" />
-            新增定时任务
+            {onAskAiCreate ? "手动新增定时任务" : "新增定时任务"}
           </Button>
         )}
         <Button
@@ -604,30 +834,44 @@ function SiteCronHeader({
   );
 }
 
+export type SiteCronTabProps = {
+  auth: AuthSession;
+  slug: string;
+  site?: SiteItem;
+  readOnly?: boolean;
+  onAskAgent?: (prompt: string) => void;
+  onEditSite?: (site: SiteItem) => void;
+};
+
 export function SiteCronTab({
   auth,
   slug,
+  site,
   readOnly = false,
-}: {
-  auth: AuthSession;
-  slug: string;
-  readOnly?: boolean;
-}) {
+  onAskAgent,
+  onEditSite,
+}: SiteCronTabProps) {
+  const isStaticSite = site !== undefined && site.hasServerApi === false;
   const [creating, setCreating] = useState(false);
-  const loader = useSiteCronLoader(auth, slug);
+  const [editingJob, setEditingJob] = useState<SiteCronJobItem | null>(null);
+  const loader = useSiteCronLoader(auth, slug, !isStaticSite);
 
   useEffect(() => {
     if (!slug) return;
     setCreating(false);
+    setEditingJob(null);
   }, [slug]);
 
-  const creator = useSiteCronCreate({
+  const saver = useSiteCronSave({
     auth,
     slug,
     readOnly,
     slugRef: loader.slugRef,
     setJobs: loader.setJobs,
-    setCreating,
+    onSaved: () => {
+      setCreating(false);
+      setEditingJob(null);
+    },
   });
   const actions = useSiteCronRowActions({
     auth,
@@ -637,23 +881,102 @@ export function SiteCronTab({
     setJobs: loader.setJobs,
   });
 
+  const handleUpgradeToInteractive =
+    !readOnly && (onAskAgent || (site && onEditSite))
+      ? () => {
+          if (onAskAgent) {
+            onAskAgent(buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "upgrade_interactive"));
+          } else if (site && onEditSite) {
+            onEditSite(site);
+          }
+        }
+      : undefined;
+
+  if (isStaticSite) {
+    return (
+      <div className="space-y-4" data-testid="site-cron-static-guide">
+        <div>
+          <h3 className="text-section font-semibold text-fg">定时任务</h3>
+          <p className="text-caption text-muted">
+            自动刷新数据、清理过期记录或定时同步内容需要网站启用服务端接口
+          </p>
+        </div>
+        <div className="oc-surface-card rounded-2xl py-10">
+          <EmptyState
+            icon={Clock}
+            title="当前为静态展示站，暂未启用服务端接口"
+            hint="静态展示站由边缘节点直接托管页面，暂不支持配置后端定时调度任务。如需定时刷新榜单、同步内容或处理表单数据，可以让 AI 帮你一键升级为互动应用。"
+            action={
+              handleUpgradeToInteractive ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="rounded-full"
+                  onClick={handleUpgradeToInteractive}
+                >
+                  <Sparkles size={14} aria-hidden="true" />
+                  让 AI 帮你升级为互动应用
+                </Button>
+              ) : undefined
+            }
+          />
+        </div>
+      </div>
+    );
+  }
+
+  const handleAskAiCreate = onAskAgent
+    ? () => {
+        onAskAgent(buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "add_cron"));
+      }
+    : undefined;
+
+  const handleFixWithAi = onAskAgent
+    ? (job: SiteCronJobItem) => {
+        const errDetail = [
+          `定时任务「${job.name}」（${humanizeCronExpr(job.cronExpr)}）最近执行异常`,
+          job.lastStatus !== null && job.lastStatus !== undefined
+            ? `状态码：${job.lastStatus}`
+            : null,
+          job.lastError ? `错误信息：${job.lastError}` : null,
+        ]
+          .filter(Boolean)
+          .join("；");
+        onAskAgent(
+          buildSiteAgentPrompt(fallbackPromptTarget(slug, site), "fix_errors", {
+            errorSummary: errDetail,
+          }),
+        );
+      }
+    : undefined;
+
+  const formOpen = !readOnly && (creating || editingJob !== null);
+
   return (
     <div className="space-y-4">
       <SiteCronHeader
         readOnly={readOnly}
         loading={loader.loading}
-        onToggleCreate={() => setCreating((v) => !v)}
+        onAskAiCreate={handleAskAiCreate}
+        onToggleCreate={() => {
+          setEditingJob(null);
+          setCreating((v) => !v);
+        }}
         onRefresh={() => void loader.loadJobs()}
       />
 
       {loader.err && <Alert tone="danger">{loader.err}</Alert>}
 
-      {creating && !readOnly && (
+      {formOpen && (
         <SiteCronCreateForm
-          key={slug}
-          submitting={creator.submitting}
-          onCancel={() => setCreating(false)}
-          onSubmit={creator.createJob}
+          key={editingJob ? `edit-${editingJob.id}` : `create-${slug}`}
+          initialJob={editingJob}
+          submitting={saver.submitting}
+          onCancel={() => {
+            setCreating(false);
+            setEditingJob(null);
+          }}
+          onSubmit={saver.saveJob}
         />
       )}
 
@@ -669,10 +992,19 @@ export function SiteCronTab({
         jobs={loader.jobs}
         busyJobId={actions.busyJobId}
         readOnly={readOnly}
-        onStartCreate={() => setCreating(true)}
+        onAskAiCreate={handleAskAiCreate}
+        onStartCreate={() => {
+          setEditingJob(null);
+          setCreating(true);
+        }}
         onToggleEnabled={actions.toggleEnabled}
+        onEditJob={(job) => {
+          setCreating(false);
+          setEditingJob(job);
+        }}
         onRunNow={actions.runNow}
         onDeleteJob={actions.deleteJob}
+        onFixWithAi={handleFixWithAi}
       />
 
       {actions.confirmDialogEl}

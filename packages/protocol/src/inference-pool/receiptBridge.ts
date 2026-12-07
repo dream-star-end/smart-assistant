@@ -31,7 +31,7 @@ export const DEFAULT_TURN_RECEIPT_V5_USAGE_SEMANTICS = 'unified_pool_v5' as cons
 export const DEFAULT_RECEIPT_V5_DRIVER_VERSION = '5.0.0' as const
 
 const SHA256_RE = /^[a-f0-9]{64}$/
-const MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const DRIVER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const TENANT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/

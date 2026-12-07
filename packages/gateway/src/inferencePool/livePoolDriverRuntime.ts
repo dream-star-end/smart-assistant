@@ -483,14 +483,41 @@ function createUnifiedDriverSetup(args: {
     ? validateDriverCapabilityManifest(options.manifest)
     : null
   let registeredManifest: DriverCapabilityManifest | null = null
+  let lastAuthoritativeRemoteVision: boolean | undefined
 
   const currentRawModel = (): string => sanitizeModelId(baseAdapter.model ?? ctx.opts.model, 'default-model')
-  const ensureManifest = (rawModel: string): DriverCapabilityManifest => {
+  const ensureManifest = (
+    rawModel: string,
+    supportsVisionOverride?: boolean,
+  ): DriverCapabilityManifest => {
     if (options.manifest) return currentManifest!
     const sanitized = sanitizeModelId(rawModel, 'default-model')
     const logical = resolveLogicalModelId(sanitized).logicalModel
-    if (currentManifest?.models.some((m) => m.logicalModel === logical)) return currentManifest
-    currentManifest = buildAutoManifest(baseAdapter, ctx, logical, sanitized)
+    if (poolKind === 'remote_pool' && typeof supportsVisionOverride === 'boolean') {
+      lastAuthoritativeRemoteVision = supportsVisionOverride
+    }
+    const effectiveVisionOverride =
+      poolKind === 'remote_pool'
+        ? (supportsVisionOverride ?? lastAuthoritativeRemoteVision)
+        : undefined
+    const expectedVision =
+      typeof effectiveVisionOverride === 'boolean'
+        ? effectiveVisionOverride
+        : baseAdapter.capabilities.multimodalInput === 'native'
+    if (
+      currentManifest?.models.some(
+        (m) => m.logicalModel === logical && m.supportsVision === expectedVision,
+      )
+    ) {
+      return currentManifest
+    }
+    currentManifest = buildAutoManifest(
+      baseAdapter,
+      ctx,
+      logical,
+      sanitized,
+      effectiveVisionOverride,
+    )
     return currentManifest
   }
 
@@ -530,7 +557,8 @@ function createUnifiedDriverSetup(args: {
     initialManifest,
     remoteLaneBridge,
     currentRawModel,
-    ensureReady: (rawModel: string) => ensureDriver(ensureManifest(rawModel)),
+    ensureReady: (rawModel: string, supportsVisionOverride?: boolean) =>
+      ensureDriver(ensureManifest(rawModel, supportsVisionOverride)),
   }
 }
 

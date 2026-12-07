@@ -5,10 +5,10 @@
  * exact position the statements had, so React hook order and every value are unchanged.
  */
 import { useRef, useMemo, useCallback, useEffect, useLayoutEffect } from "react";
-import { createStickToBottomController } from "../components/chat/stickToBottom";
-import { attachWheelFence, isScrollNavigationKey, type ScrollKeyEventLike } from "../components/chat/wheelFence";
-import { captureVisibleVirtualRowAnchor, restoreVisibleVirtualRowAnchor } from "../components/chat/archivePaging";
-import type { VisibleVirtualRowAnchor } from "../components/chat/archivePaging";
+import { createStickToBottomController } from "../lib/chat/stickToBottom";
+import { attachWheelFence, isScrollNavigationKey, type ScrollKeyEventLike } from "../lib/chat/wheelFence";
+import { captureVisibleVirtualRowAnchor, restoreVisibleVirtualRowAnchor } from "../lib/chat/archivePaging";
+import type { VisibleVirtualRowAnchor } from "../lib/chat/archivePaging";
 import type { UseChatSocket } from "./useChatSocket";
 import type { Message } from "../lib/types";
 
@@ -299,14 +299,24 @@ export function useChatScroll({
     ).finally(() => settleArchiveAnchor(anchor.token));
   }, [activeId, archiveLoading, chat.version, settleArchiveAnchor, stick]);
 
-  // iOS Safari 的地址栏/底栏/截图/输入键盘会触发 visualViewport 高度与 offset 抖动。
-  // CSS dvh 仍可能短暂大于真实可视区；键盘弹起时 Safari 还会 pan visual viewport,
-  // 让 fixed root 的 top:0 看起来被顶到屏幕上方。这里把实测 height + offsetTop
-  // 写入 CSS var；若用户本就在底部或本轮正在生成，下一帧重新贴底。
+  // iOS Safari / Chrome (WKWebView) 的地址栏/底栏/输入键盘会触发 visualViewport 高度与 offset 抖动。
+  // 仅当软键盘确实弹起（输入控件聚焦且可视高度相对布局视口收缩 ≥100px，非双指缩放）时才跟踪
+  // visualViewport.offsetTop；非键盘态强制归零并复位残留 window.scrollY，避免下拉回弹或键盘收起后
+  // fixed #root 被整体往下推、导致顶栏上方出现灰白空白并裁切底部输入框（OCV5-1063）。
   // biome-ignore lint/correctness/useExhaustiveDependencies: stickToBottomRef.current 是稳定对象上的 getter,事件发生时现读,不是依赖。
   useEffect(() => {
     if (!inWorkspace) return;
     let raf: number | null = null;
+    let blurTimer: ReturnType<typeof setTimeout> | null = null;
+    const isEditableElement = (el: Element | null): boolean => {
+      if (!el || !(el instanceof HTMLElement)) return false;
+      if (el.tagName === "TEXTAREA") return true;
+      if (el.tagName === "INPUT") {
+        const type = (el as HTMLInputElement).type;
+        return !["button", "checkbox", "radio", "submit", "reset", "file", "range", "color"].includes(type);
+      }
+      return el.isContentEditable;
+    };
     const setVisualViewportVars = () => {
       const vv = window.visualViewport;
       const h = vv?.height || window.innerHeight;
@@ -314,9 +324,16 @@ export function useChatScroll({
         document.documentElement.style.setProperty("--oc-visual-height", `${Math.round(h)}px`);
         document.documentElement.style.setProperty("--oc-visual-height-85", `${Math.round(h * 0.85)}px`);
       }
-      const top = vv?.offsetTop || 0;
-      if (Number.isFinite(top)) {
-        document.documentElement.style.setProperty("--oc-visual-offset-top", `${Math.max(0, Math.round(top))}px`);
+      const scale = vv?.scale ?? 1;
+      const rawTop = vv?.offsetTop ?? 0;
+      const keyboardInset = vv ? window.innerHeight - vv.height : 0;
+      const trackVisualOffset =
+        scale <= 1.01 && isEditableElement(document.activeElement) && keyboardInset >= 100;
+      const top =
+        trackVisualOffset && Number.isFinite(rawTop) ? Math.max(0, Math.round(rawTop)) : 0;
+      document.documentElement.style.setProperty("--oc-visual-offset-top", `${top}px`);
+      if (!trackVisualOffset && scale <= 1.01 && (window.scrollY !== 0 || window.scrollX !== 0)) {
+        window.scrollTo(0, 0);
       }
     };
     const realign = () => {
@@ -332,6 +349,14 @@ export function useChatScroll({
         scrollToChatBottom();
       }
     };
+    const onFocusOut = () => {
+      realign();
+      if (blurTimer !== null) clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => {
+        blurTimer = null;
+        realign();
+      }, 150);
+    };
     const onVisible = () => {
       if (document.visibilityState === "visible") realign();
     };
@@ -339,20 +364,23 @@ export function useChatScroll({
     window.visualViewport?.addEventListener("resize", realign);
     window.visualViewport?.addEventListener("scroll", realign);
     window.addEventListener("resize", realign);
+    window.addEventListener("scroll", realign, { passive: true });
     window.addEventListener("pageshow", realign);
     window.addEventListener("focus", realign);
     document.addEventListener("focusin", realign);
-    document.addEventListener("focusout", realign);
+    document.addEventListener("focusout", onFocusOut);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       if (raf !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      if (blurTimer !== null) clearTimeout(blurTimer);
       window.visualViewport?.removeEventListener("resize", realign);
       window.visualViewport?.removeEventListener("scroll", realign);
       window.removeEventListener("resize", realign);
+      window.removeEventListener("scroll", realign);
       window.removeEventListener("pageshow", realign);
       window.removeEventListener("focus", realign);
       document.removeEventListener("focusin", realign);
-      document.removeEventListener("focusout", realign);
+      document.removeEventListener("focusout", onFocusOut);
       document.removeEventListener("visibilitychange", onVisible);
       document.documentElement.style.removeProperty("--oc-visual-height");
       document.documentElement.style.removeProperty("--oc-visual-height-85");

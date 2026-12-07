@@ -483,6 +483,103 @@ test('OCV5-763 due recovery carrier selection excludes deleted, foreign and othe
   assert.deepEqual(await listDueRecoveryCarrierContainers(getPool(), uid, 'v5'), [])
 })
 
+test('OCV5-1004 due recovery wakes replacement active docker carrier after original docker carrier vanishes', async t => {
+  if (fixture.skipIfUnavailable(t)) return
+  await seed({ journal: 'inflight' })
+  assert.equal(await backend.reconcileAutomaticRecoveryJobs(uid), 1)
+  const pool = getPool()
+  await pool.query("UPDATE agent_containers SET state='vanished' WHERE id=511")
+  assert.deepEqual(await listDueRecoveryCarrierContainers(pool, uid, 'v5'), [],
+    'no active docker replacement yet')
+  await pool.query(`INSERT INTO agent_containers(id,user_id,secret_hash,state,runtime_channel,runtime_kind)
+    VALUES (514,$1,$2,'active','v5','desktop')`, [uid.toString(), Buffer.alloc(32)])
+  t.after(async () => { await pool.query('DELETE FROM agent_containers WHERE id IN (513,514) AND user_id=$1', [uid.toString()]) })
+  assert.deepEqual(await listDueRecoveryCarrierContainers(pool, uid, 'v5'), [],
+    'a vanished docker dispatch must never fall back to an active desktop carrier')
+  await pool.query(`INSERT INTO agent_containers(id,user_id,secret_hash,state,runtime_channel,runtime_kind)
+    VALUES (513,$1,$2,'active','v5','docker')`, [uid.toString(), Buffer.alloc(32)])
+  assert.deepEqual(await listDueRecoveryCarrierContainers(pool, uid, 'v5'), [{ container_id: 513 }],
+    'a vanished docker dispatch wakes the replacement active docker carrier in the same channel')
+})
+
+test('OCV5-1004 real PG finalize + reconcile auto-resumes progressed SERVICE_RESTART only after docker container vanishes (selfhost ON)', async t => {
+  if (fixture.skipIfUnavailable(t)) return
+  const pool = getPool()
+  const decisions: Array<{ scheduled: boolean; reason?: string; mode?: string }> = []
+  const selfhostBackend = createPgSessionsBackend(pool, {
+    expectedGeneration: 1,
+    allowConfirmedContainerRebuildAutoResume: true,
+    onAutomaticRecoveryDecision: (_u, _s, verdict) => {
+      decisions.push(verdict.scheduled
+        ? { scheduled: true, mode: verdict.mode }
+        : { scheduled: false, reason: verdict.reason })
+    },
+  })
+  const { d: dispatch } = await seed({ terminal: false })
+  await pool.query("UPDATE turn_dispatches SET status='accepted', accepted_at=NOW() WHERE dispatch_id=$1", [dispatch.dispatchId])
+  const turnKey = 'd'.repeat(64)
+  const payload = {
+    agentId: 'main',
+    sessionId,
+    turnIndex: 1,
+    clientMessageId: sourceId,
+    status: 'interrupted' as const,
+    turnKey,
+    createdAt: Date.now(),
+    thinkingText: '正在排查容器重建',
+    text: '已生成一半输出',
+    errorCode: 'SERVICE_RESTART',
+    errorDetail: 'container planned shutdown',
+    dispatchId: dispatch.dispatchId,
+    attemptNo: 1,
+  }
+  const bytes = Buffer.from(JSON.stringify(payload))
+  const sha = (input: Buffer | string) => createHash('sha256').update(input).digest('hex')
+  const base = {
+    protocolVersion: LOSSLESS_TURN_TAPE_VERSION,
+    sessionId,
+    agentId: 'main',
+    turnIndex: 1,
+    status: 'interrupted' as const,
+    turnKey,
+    tapeId: sha('ocv5-1004-graceful-tape'),
+    tapeSha256: sha(bytes),
+    totalBytes: bytes.length,
+    partCount: 1,
+    createdAt: payload.createdAt,
+  }
+  await selfhostBackend.stageLosslessTurnTapePart(`c:${uid}`, {
+    ...base, action: 'part', partIndex: 0, partSha256: sha(bytes), data: bytes.toString('base64'),
+  }, bytes, { dispatchId: dispatch.dispatchId, attemptNo: 1 })
+  const fin = await selfhostBackend.finalizeLosslessTurnTape(`c:${uid}`, {
+    ...base, action: 'finalize', dispatchId: dispatch.dispatchId, attemptNo: 1,
+  })
+  assert.equal(fin.applied, 'finalized')
+  // Step 1: container 511 is STILL active (master restart / pre-vanish graceful stop) -> MUST decline (OCV5-241)!
+  assert.equal(decisions.at(-1)?.scheduled, false)
+  assert.equal(decisions.at(-1)?.reason, 'checkpoint_unsafe')
+  assert.equal((await jobs()).length, 0)
+
+  // Step 2: container 511 vanishes and replacement active docker container 515 appears -> reconcile enqueues checkpoint job!
+  await pool.query("UPDATE agent_containers SET state='vanished' WHERE id=511")
+  await pool.query(`INSERT INTO agent_containers(id,user_id,secret_hash,state,runtime_channel,runtime_kind)
+    VALUES (515,$1,$2,'active','v5','docker')`, [uid.toString(), Buffer.alloc(32)])
+  t.after(async () => { await pool.query('DELETE FROM agent_containers WHERE id=515 AND user_id=$1', [uid.toString()]) })
+
+  // Commercial default backend (flag OFF) MUST still refuse to enqueue!
+  assert.equal(await backend.reconcileAutomaticRecoveryJobs(uid), 0)
+  assert.equal((await jobs()).length, 0)
+
+  // Clear negative reconcile cache (simulating post-TTL / selfhost instance) and reconcile with selfhostBackend (flag ON)
+  const { _resetAutomaticRecoveryReconcileSkipsForTest } = await import('../db/sessions/pgAutoRecoveryStore.js')
+  _resetAutomaticRecoveryReconcileSkipsForTest()
+  assert.equal(await selfhostBackend.reconcileAutomaticRecoveryJobs(uid), 1)
+  const queued = await jobs()
+  assert.equal(queued.length, 1)
+  assert.equal(queued[0]!.recovery_mode, 'checkpoint')
+  assert.deepEqual(await listDueRecoveryCarrierContainers(pool, uid, 'v5'), [{ container_id: 515 }])
+})
+
 test('OCV5-887 swarmMode survives both _admissionRestartRequest and deferred oversized payload recovery', async t => {
   if (fixture.skipIfUnavailable(t)) return
   const request: Record<string, unknown> = { ...wire(`${'s'.repeat(300_000)}\u0000swarm-tail`), swarmMode: true }

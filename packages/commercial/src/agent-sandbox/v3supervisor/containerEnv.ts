@@ -10,6 +10,11 @@ import {
   OPENCLAUDE_PLATFORM_PROMPTS_DIR_VALUE,
   OPENCLAUDE_WEB_CONTEXT_BIN_VALUE,
 } from "../platformBundle.js";
+import {
+  OPENCLAUDE_RUNTIME_CURRENT_DIR_VALUE,
+  RUNTIME_MOUNT_MODE_SYMLINK,
+  RUNTIME_RELEASES_MOUNT_TARGET,
+} from "../runtimeSymlinkMount.js";
 import { SYNTHETIC_EVAL_PROMPTS_BIND_TARGET } from "../syntheticEvalOverlayRuntime.js";
 import { SupervisorError } from "../types.js";
 import {
@@ -138,11 +143,11 @@ export function buildDelegateKnobContainerEnvFromEnv(sourceEnv: NodeJS.ProcessEn
   return out;
 }
 
-/** `OC_ADVISOR_OPEN_ENGINES=<list>` for the container, or null. Only `codex` is a known advisor engine. */
+/** `OC_ADVISOR_OPEN_ENGINES=<list>` for the container, or null. Only `codex` and `antigravity` are known advisor engines. */
 export function advisorOpenEnginesEnv(raw: string | undefined): string | null {
   if (typeof raw !== "string") return null;
   const engines = raw.split(",").map((s) => s.trim()).filter(Boolean);
-  if (engines.length === 0 || engines.some((e) => e !== "codex")) return null;
+  if (engines.length === 0 || engines.some((e) => e !== "codex" && e !== "antigravity")) return null;
   return `OC_ADVISOR_OPEN_ENGINES=${[...new Set(engines)].join(",")}`;
 }
 
@@ -213,6 +218,7 @@ export function appendPlatformTupleAndOverlayEnv(
     injectedBundleRev: string;
     hasSyntheticEvalOverlay: boolean;
     injectReleaseEnv: boolean;
+    injectRuntimeSymlinkEnv?: boolean;
   },
 ): void {
   if (opts.injectPlatformEnv) {
@@ -230,5 +236,12 @@ export function appendPlatformTupleAndOverlayEnv(
   }
   if (opts.injectReleaseEnv) {
     env.push(`OPENCLAUDE_DEFAULT_WORKSPACE=${OPENCLAUDE_DEFAULT_WORKSPACE_VALUE}`);
+  }
+  if (opts.injectRuntimeSymlinkEnv) {
+    env.push(
+      `OC_RUNTIME_RELEASES_DIR=${RUNTIME_RELEASES_MOUNT_TARGET}`,
+      `OC_RUNTIME_CURRENT_DIR=${OPENCLAUDE_RUNTIME_CURRENT_DIR_VALUE}`,
+      `OC_RUNTIME_MOUNT_MODE=${RUNTIME_MOUNT_MODE_SYMLINK}`,
+    );
   }
 }

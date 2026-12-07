@@ -365,10 +365,9 @@ export function PermissionCard({
       data-testid={showCard ? "permission-card" : "permission-modal-host"}
       data-permission-request={msg.requestId}
       className={cn(
-        // OCV5-307:已处理的卡与工具卡同一套中性外框(结果由状态图标的绿/红表达),
-        // 不再用整圈绿/红边框跳出过程流;只有仍需用户操作的卡保留强调色边框与 Clarvy Atelier 审阅质感。
-        showCard && "oc-surface-card overflow-hidden rounded-xl animate-in",
-        showCard && (resolved ? "border-border/80" : "border-accent/45 ring-1 ring-accent/15"),
+        // OCV5-307 / Manus 2.0: 干净纯白单层卡片，克制系统级审批层次，去重套盒与多余脉冲光晕。
+        showCard && "overflow-hidden rounded-2xl border bg-surface shadow-soft animate-in",
+        showCard && (resolved ? "border-border/80" : "border-accent/45"),
       )}
     >
       {showCard ? <>
@@ -377,19 +376,19 @@ export function PermissionCard({
       <div className="flex min-h-11 flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3.5 py-2.5">
         <span
           className={cn(
-            "oc-icon-badge flex size-6 shrink-0 items-center justify-center rounded-sm",
-            resolved ? "text-muted" : "oc-icon-badge-accent oc-breathe-aura",
+            "oc-icon-badge flex size-6 shrink-0 items-center justify-center rounded-md",
+            resolved ? "text-muted" : "oc-icon-badge-accent",
           )}
         >
-          {questions ? <HelpCircle size={13} strokeWidth={1.75} /> : <AtelierIcon name="shield" size={14} />}
+          {questions ? <HelpCircle size={13} strokeWidth={1.65} /> : <AtelierIcon name="shield" size={14} />}
         </span>
         <span className="whitespace-nowrap text-body font-semibold text-fg">
           {questions ? "用户问答" : isExitPlan ? "退出计划模式" : "权限请求"}
         </span>
         {/* ExitPlanMode 的工具标签与卡标题是同一句「退出计划模式」(PC-17):一行里连写两遍,窄屏还要为它折行,去掉工具片。 */}
         {!questions && !isExitPlan && (
-          <span className="oc-surface-recessed inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-border/70 px-2 py-0.5 text-caption font-medium text-muted">
-            {ToolIcon && <ToolIcon size={12} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />}
+          <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-border/70 bg-bg/70 px-2 py-0.5 text-caption font-medium text-muted">
+            {ToolIcon && <ToolIcon size={12} strokeWidth={1.65} aria-hidden="true" className="shrink-0" />}
             <span className="truncate">{toolLabel}</span>
           </span>
         )}
@@ -429,14 +428,14 @@ export function PermissionCard({
           )}
         </div>
       ) : pendingSummary ? (
-        <div data-testid="permission-pending-summary" className="border-t border-border/70 bg-bg/45 px-3.5 py-2.5">
+        <div data-testid="permission-pending-summary" className="border-t border-border/60 px-3.5 py-2.5">
           {pendingSummary.kind === "command" ? (
-            <pre className="oc-surface-recessed line-clamp-2 whitespace-pre-wrap break-all rounded-lg border border-border/70 px-3 py-2 font-mono text-meta text-fg">
+            <pre className="line-clamp-2 whitespace-pre-wrap break-all rounded-xl border border-border/70 bg-bg/70 px-3 py-2 font-mono text-meta text-fg">
               <span className="select-none text-success">$ </span>
               {pendingSummary.value.slice(0, 400)}
             </pre>
           ) : (
-            <div className="oc-surface-recessed flex gap-2 rounded-lg border border-border/70 px-3 py-1.5 text-meta">
+            <div className="flex gap-2 rounded-xl border border-border/70 bg-bg/70 px-3 py-1.5 text-meta">
               <span className="shrink-0 font-medium text-faint">{pendingSummary.label}</span>
               <span className="min-w-0 truncate font-mono text-fg/90">{pendingSummary.value}</span>
             </div>
@@ -444,14 +443,14 @@ export function PermissionCard({
         </div>
       ) : null)}
 
-      {/* 待审批：主按钮打开回答/审阅/审批框；问答卡跳过提问降级为次要 ghost 按钮。 */}
+      {/* 待审批：普通审批/计划确认主按钮采用 Manus 纯墨黑 primary；问答卡保留 accent 主按钮与次要跳过按钮语义。 */}
       {canAnswer && (
-        <div className="flex flex-wrap items-center gap-2 border-t border-border/70 bg-surface/60 px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2 border-t border-border/60 bg-surface px-3.5 py-2.5">
           <Button
             size="sm"
-            variant="accent"
+            variant={questions ? "accent" : "primary"}
             shape="pill"
-            className="oc-btn-tactile oc-btn-accent-craft oc-spring-press"
+            className={cn("oc-spring-press", questions && "oc-btn-accent-craft")}
             onClick={() => {
               if (msg.requestId) reopenPermissionUi(msg.requestId);
               setOpen(true);
@@ -621,7 +620,7 @@ function PendingApprovalBar({
       data-request-id={requestId} className="cursor-pointer" onClick={onReopen}
       action={<Button size="sm" variant="secondary">打开</Button>}>
       {/* 正文不再重复按钮字样「· 打开」(PC-11)。 */}
-      {count > 1 ? `智能体在等你确认 · 共 ${count} 项待处理` : "智能体在等你确认"}
+      {count > 1 ? `专家在等你确认 · 共 ${count} 项待处理` : "专家在等你确认"}
     </Alert>
   );
   const slot = typeof document !== "undefined" ? document.getElementById("pending-approval-bar-slot") : null;
@@ -786,7 +785,7 @@ function GenericPermissionModal({
       onOpenChange={onOpenChange}
       mobile="sheet"
       title="工具权限请求"
-      description="智能体请求执行以下工具，请确认是否允许。"
+      description="专家请求执行以下工具，请确认是否允许。"
       footer={
         <>
           <Button
@@ -800,8 +799,8 @@ function GenericPermissionModal({
             拒绝
           </Button>
           <Button
-            variant="accent"
-            className="oc-btn-tactile oc-btn-accent-craft oc-spring-press"
+            variant="primary"
+            className="oc-spring-press"
             onClick={() => {
               onRespond({ requestId, behavior: "allow" });
               onOpenChange(false);
@@ -866,8 +865,8 @@ function ExitPlanModeModal({
             继续规划
           </Button>
           <Button
-            variant="accent"
-            className="oc-btn-tactile oc-btn-accent-craft oc-spring-press"
+            variant="primary"
+            className="oc-spring-press"
             onClick={() => decide("allow")}
           >
             按此计划执行
@@ -1042,8 +1041,8 @@ function AskUserQuestionModal({
             暂不回答，让它继续
           </Button>
           <Button
-            variant="accent"
-            className="oc-btn-tactile oc-btn-accent-craft oc-spring-press"
+            variant="primary"
+            className="oc-spring-press"
             onClick={submit}
           >
             提交
@@ -1099,10 +1098,10 @@ function AskUserQuestionModal({
                       tabIndex={optionTabIndex(q, qs, opt.label, optIdx === 0)}
                       onClick={() => toggle(q, opt.label)}
                       className={cn(
-                        "oc-btn-tactile flex min-h-11 items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-all duration-150",
+                        "oc-btn-tactile flex min-h-11 items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-[background-color,border-color,color,opacity] duration-150",
                         sel
-                          ? "border-accent bg-accent-soft shadow-soft ring-1 ring-accent/20"
-                          : "oc-surface-card-hover border-border bg-surface hover:border-accent/40 hover:bg-hover/60",
+                          ? "border-accent bg-accent-soft/75"
+                          : "border-border bg-surface hover:border-border-strong hover:bg-hover",
                       )}
                     >
                       <span
@@ -1132,10 +1131,10 @@ function AskUserQuestionModal({
                     tabIndex={optionTabIndex(q, qs, OTHER, safeOptions.length === 0)}
                     onClick={() => toggle(q, OTHER)}
                     className={cn(
-                      "oc-btn-tactile flex min-h-11 items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-all duration-150",
+                      "oc-btn-tactile flex min-h-11 items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition-[background-color,border-color,color,opacity] duration-150",
                       qs.selected.includes(OTHER)
-                        ? "border-accent bg-accent-soft shadow-soft ring-1 ring-accent/20"
-                        : "oc-surface-card-hover border-border bg-surface hover:border-accent/40 hover:bg-hover/60",
+                        ? "border-accent bg-accent-soft/75"
+                        : "border-border bg-surface hover:border-border-strong hover:bg-hover",
                     )}
                   >
                     <span
@@ -1165,7 +1164,7 @@ function AskUserQuestionModal({
                   // placeholder 不构成可访问名(探针 label=null),读屏需要显式名字。
                   aria-label="其他答案"
                   placeholder="输入你的答案…"
-                  className="oc-field-control w-full rounded-lg border border-border-control/70 bg-bg px-3 py-2 text-base text-fg outline-none transition-[border-color,box-shadow] focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-ring md:text-section"
+                  className="oc-field-control w-full rounded-lg border border-border-control/30 px-3 py-2 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-section"
                 />
               )}
               {hasPreview && preview && (

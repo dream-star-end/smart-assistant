@@ -9,7 +9,8 @@
  *  - 源码 / 代码 / 文本:高亮渲染，走只读 Markdown,不执行内嵌 HTML、不自动探测语言。
  */
 import { AlertCircle, ChevronLeft, RotateCw } from "lucide-react";
-import { Suspense, lazy, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Markdown } from "../Markdown";
 import { wrapWithCspOnly } from "../embedCsp";
 import {
@@ -21,11 +22,12 @@ import {
   fetchSignedCapped,
 } from "../project/outputPreview";
 import { Skeleton } from "../ui";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import { classifyDeliverable } from "./deliverablePreview";
 import { SignedAudio, SignedImg, SignedVideo, useFreshSignedUrl } from "./media";
 import type { OutputKind } from "./workbench";
 
-const DeliverableRichPreview = lazy(() =>
+const DeliverableRichPreview = createRetryableLazy(() =>
   import("./DeliverableRichPreview").then((m) => ({ default: m.DeliverableRichPreview })),
 );
 
@@ -194,7 +196,7 @@ function TextBody({
       meta.format === "markdown-slides")
   ) {
     return (
-      <Suspense fallback={<PreviewSkeleton />}>
+      <LazyBoundary fallback={<PreviewSkeleton />}>
         <DeliverableRichPreview
           path={path}
           name={name}
@@ -202,7 +204,7 @@ function TextBody({
           meta={meta}
           onAnnotateToComposer={onAnnotateToComposer}
         />
-      </Suspense>
+      </LazyBoundary>
     );
   }
   if (text.length > CODE_HIGHLIGHT_MAX_CHARS) {
@@ -251,7 +253,7 @@ export function FilePreview({
 
   if (directRich) {
     return (
-      <Suspense fallback={<PreviewSkeleton />}>
+      <LazyBoundary fallback={<PreviewSkeleton />}>
         <DeliverableRichPreview
           path={path}
           name={name}
@@ -260,7 +262,7 @@ export function FilePreview({
           onBackToList={onBackToList}
           onPreviewError={onStatusChange ? (failed) => onStatusChange(failed ? "error" : "ready") : undefined}
         />
-      </Suspense>
+      </LazyBoundary>
     );
   }
 

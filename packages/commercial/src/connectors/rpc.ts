@@ -25,6 +25,7 @@ import { assertPluginAvailable, isPluginAvailable } from '../plugins/catalogPoli
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
+import { readBoundedJson, sendJson } from '@openclaude/kernel'
 import {
   ContainerIdentityError,
   type ContainerIdentityRepo,
@@ -327,27 +328,18 @@ export type ConnectorsRpcHandler = (
 ) => Promise<void>
 
 async function readBoundedJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    total += chunk.length
-    if (total > maxBytes) throw new ConnectorError('BAD_REQUEST', 'body too large')
-    chunks.push(chunk)
-  }
-  if (total === 0) return {}
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
+    return await readBoundedJson(req, maxBytes, { emptyValue: {} })
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
+      throw new ConnectorError('BAD_REQUEST', 'body too large')
+    }
     throw new ConnectorError('BAD_REQUEST', 'body must be JSON')
   }
 }
 
 function sendEnvelope(res: ServerResponse, body: unknown, status = 200): void {
-  if (res.headersSent) return
-  res.statusCode = status
-  res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Cache-Control', 'no-store')
-  res.end(JSON.stringify(body))
+  sendJson(res, status, body, { 'Cache-Control': 'no-store' })
 }
 
 function sendReplay(
@@ -512,7 +504,7 @@ async function handleList(
       provider: c.slug,
       displayName: c.displayName || c.slug,
       accountHint: typeof c.meta.account_hint === 'string' ? c.meta.account_hint : '',
-      status: 'active',
+      status: c.status,
       descriptionsByAuthor: true,
       actions,
     })

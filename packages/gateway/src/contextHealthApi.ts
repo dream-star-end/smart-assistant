@@ -13,16 +13,21 @@
  *  - POST /api/skills/archive/restore
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { basename } from 'node:path'
+import { isRecord, readBoundedJson, sendJson as kernelSendJson } from '@openclaude/kernel'
 import { withUserError } from '@openclaude/protocol'
 import {
   archiveMemoryFiles,
   archiveUserSkill,
   buildContextHealthReport,
+  createMemoryDirForAgentDir,
   getSessionsDb,
   listArchivedMemories,
   listArchivedSkills,
   listContextHygieneHistory,
+  MEMORY_FILE_RE,
   paths,
+  recordMemoryUsageEvent,
   restoreArchivedMemories,
   restoreArchivedSkills,
   runContextJanitor,
@@ -40,8 +45,7 @@ export interface ContextHealthApiDeps {
 }
 
 function sendJson(res: ServerResponse, code: number, body: unknown): void {
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
-  res.end(JSON.stringify(withUserError(body, code)))
+  kernelSendJson(res, code, withUserError(body, code))
 }
 
 function sendError(res: ServerResponse, code: number, error: string): void {
@@ -49,28 +53,19 @@ function sendError(res: ServerResponse, code: number, error: string): void {
 }
 
 async function readJsonObject(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    total += buf.byteLength
-    if (total > MAX_JSON_BODY_BYTES) {
-      throw new Error('PAYLOAD_TOO_LARGE')
-    }
-    chunks.push(buf)
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim()
-  if (!raw) return {}
   let parsed: unknown
   try {
-    parsed = JSON.parse(raw)
-  } catch {
+    parsed = await readBoundedJson(req, MAX_JSON_BODY_BYTES, { emptyValue: {} })
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
+      throw new Error('PAYLOAD_TOO_LARGE')
+    }
     throw new Error('INVALID_JSON')
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     throw new Error('INVALID_JSON')
   }
-  return parsed as Record<string, unknown>
+  return parsed
 }
 
 async function resolveOptionalDb(deps?: ContextHealthApiDeps): Promise<SkillUsageDbLike | undefined> {
@@ -100,7 +95,7 @@ function clampInt(val: unknown, fallback: number, min: number, max: number): num
   return Math.max(min, Math.min(max, Math.floor(n)))
 }
 
-// GET /api/agents/:id/context-health
+// GET /api/agents/:id/context-health[?scope=memory]
 export async function handleAgentContextHealth(
   req: IncomingMessage,
   res: ServerResponse,
@@ -111,16 +106,114 @@ export async function handleAgentContextHealth(
   if (isHiddenSystemAgentId(agentId)) return sendError(res, 404, 'agent not found')
   if (req.method !== 'GET') return sendError(res, 405, 'method not allowed')
   const coldSkillDays = clampInt(url.searchParams.get('coldSkillDays'), 60, 7, 365)
+  const scope = url.searchParams.get('scope') === 'memory' ? 'memory' : 'all'
   const sessionsDb = await resolveOptionalDb(deps)
   const report = await buildContextHealthReport({
     agentId,
     agentDir: resolveAgentDir(agentId, deps),
     userProfilePath: resolveUserProfilePath(deps),
-    skillsDir: resolveSkillsDir(deps),
+    skillsDir: scope === 'memory' ? undefined : resolveSkillsDir(deps),
     sessionsDb,
     coldSkillDays,
   })
+  if (scope === 'memory') {
+    const slots = report.slots.filter((slot) => slot.id !== 'skills')
+    const slimCandidates = report.slimCandidates.filter(
+      (c) => c.kind !== 'cold_skill' && c.kind !== 'oversized_skill' && c.kind !== 'skill_history',
+    )
+    const totalBytes = slots.reduce((sum, slot) => sum + slot.bytes, 0)
+    const reclaimableBytes = slimCandidates
+      .filter((c) => c.actionable)
+      .reduce((sum, c) => sum + c.bytes, 0)
+    const status = slots.some((slot) => slot.status === 'critical')
+      ? 'critical'
+      : slots.some((slot) => slot.status === 'warning')
+        ? 'warning'
+        : 'healthy'
+    sendJson(res, 200, {
+      ...report,
+      scope: 'memory',
+      status,
+      totalBytes,
+      reclaimableBytes,
+      slots,
+      slimCandidates,
+      summary: {
+        ...report.summary,
+        activeSkillCount: 0,
+        activeSkillBytes: 0,
+        coldSkillCount: 0,
+        oversizedSkillCount: 0,
+        skillHistoryCount: 0,
+        skillHistoryBytes: 0,
+        archivedSkillCount: 0,
+      },
+    })
+    return
+  }
   sendJson(res, 200, report)
+}
+
+// POST /api/agents/:id/memory/files/batch-delete
+export async function handleAgentMemoryFilesBatchDelete(
+  req: IncomingMessage,
+  res: ServerResponse,
+  agentId: string,
+  deps?: ContextHealthApiDeps,
+): Promise<void> {
+  if (isHiddenSystemAgentId(agentId)) return sendError(res, 404, 'agent not found')
+  if (req.method !== 'POST') return sendError(res, 405, 'method not allowed')
+  let body: Record<string, unknown>
+  try {
+    body = await readJsonObject(req)
+  } catch (err) {
+    const code = err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400
+    return sendError(res, code, 'invalid JSON body')
+  }
+  if (!Array.isArray(body.files) || body.files.length === 0) {
+    return sendError(res, 400, 'files array is required')
+  }
+  const md = createMemoryDirForAgentDir(resolveAgentDir(agentId, deps), agentId)
+  const deleted: string[] = []
+  const failed: Array<{ file: string; error: string }> = []
+  const seen = new Set<string>()
+  for (const raw of body.files) {
+    if (typeof raw !== 'string' || !raw.trim()) {
+      failed.push({ file: String(raw ?? ''), error: 'invalid memory file name' })
+      continue
+    }
+    const safe = basename(raw)
+    if (safe !== raw || !MEMORY_FILE_RE.test(safe)) {
+      failed.push({ file: raw, error: 'invalid memory file name' })
+      continue
+    }
+    if (seen.has(safe)) continue
+    seen.add(safe)
+    try {
+      const removed = await md.remove(safe)
+      if (!removed) {
+        failed.push({ file: safe, error: 'memory file not found' })
+        continue
+      }
+      deleted.push(safe)
+      if (!deps) {
+        await recordMemoryUsageEvent({
+          agentId,
+          operation: 'core_delete',
+          memoryType: 'core',
+          outcome: 'success',
+          topMatchKey: safe,
+          metadata: { source: 'ui', batch: true },
+        }).catch(() => {})
+      }
+    } catch (err) {
+      failed.push({
+        file: safe,
+        error: err instanceof Error ? err.message : 'delete failed',
+      })
+    }
+  }
+  sendJson(res, 200, { ok: true, deleted, failed })
 }
 
 // POST /api/agents/:id/context-hygiene/run

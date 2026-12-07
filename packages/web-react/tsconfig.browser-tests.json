@@ -12,7 +12,8 @@
     // (onResolve /scenes-(manage|market)$/ 劫持无后缀路径)要求的写法,不能去;这里放行带后缀 import
     // 的类型检查(TS5097)。仅类型检查、noEmit,不影响构建。见 docs/audit/INTEGRATION.md 集成② §3。
     "allowImportingTsExtensions": true,
-    "incremental": false,
+    "incremental": true,
+    "tsBuildInfoFile": "./tsconfig.browser-tests.tsbuildinfo",
     "composite": false
   },
   "include": ["src/vite-env.d.ts", "browser-tests/ui-preview/**/*.ts", "browser-tests/ui-preview/**/*.tsx"]

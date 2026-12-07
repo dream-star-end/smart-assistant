@@ -1320,6 +1320,51 @@ describe('classifySilentCronOutput — HEARTBEAT_OK 静默判定(OCV5-11)', () =
     assert.deepEqual(classifySilentCronOutput('HEARTBEAT_OKAY'), { silent: false })
     assert.deepEqual(classifySilentCronOutput('prefixHEARTBEAT_OK'), { silent: false })
   })
+
+  it('OCV5-1012: finalSegment 为 [SILENT] 或 heartbeat HEARTBEAT_OK 时判 silent', () => {
+    assert.deepEqual(
+      classifySilentCronOutput('我先检查一下最新状态。[SILENT]', { finalSegment: '[SILENT]' }),
+      { silent: true, reason: 'silent' },
+    )
+    assert.deepEqual(
+      classifySilentCronOutput('我先检查一下最新状态。\n[SILENT] 无需汇报', {
+        finalSegment: '  [SILENT] 无需汇报  ',
+      }),
+      { silent: true, reason: 'silent' },
+    )
+    const longPrefix = '过程检查中，'.repeat(45)
+    assert.ok(longPrefix.length > HEARTBEAT_OK_SILENT_MAX_CHARS)
+    assert.deepEqual(
+      classifySilentCronOutput(`${longPrefix}HEARTBEAT_OK`, {
+        heartbeat: true,
+        finalSegment: 'HEARTBEAT_OK',
+      }),
+      { silent: true, reason: 'heartbeat_ok' },
+    )
+    // 非 heartbeat 任务即使 finalSegment 为 HEARTBEAT_OK 也不得静默（守住 OCV5-11 契约）
+    assert.deepEqual(
+      classifySilentCronOutput('检查已完成。HEARTBEAT_OK', { finalSegment: 'HEARTBEAT_OK' }),
+      { silent: false },
+    )
+  })
+
+  it('OCV5-1012: 末行独立 [SILENT] 判 silent，正文句中提及 [SILENT] 不误吞', () => {
+    assert.deepEqual(classifySilentCronOutput('先查询数据库。\n[SILENT]'), {
+      silent: true,
+      reason: 'silent',
+    })
+    assert.deepEqual(classifySilentCronOutput('先查询数据库。\n  [SILENT] 无异常  \n'), {
+      silent: true,
+      reason: 'silent',
+    })
+    assert.deepEqual(classifySilentCronOutput('检查报告：若无异常请返回 [SILENT] 即可。'), {
+      silent: false,
+    })
+    assert.deepEqual(classifySilentCronOutput('日志：\n[SILENT]token'), { silent: false })
+    assert.deepEqual(classifySilentCronOutput('检测到 [SILENT]\n还有 1 项真实告警'), {
+      silent: false,
+    })
+  })
 })
 
 describe('CronScheduler.runJob — HEARTBEAT_OK 静默不送达', () => {
@@ -1403,6 +1448,124 @@ describe('CronScheduler.runJob — HEARTBEAT_OK 静默不送达', () => {
     )
     assert.deepEqual(silenced.deliveries, [])
   })
+
+  it('OCV5-1012: 工具调用前输出过渡语 + 工具调用后末段 [SILENT] 判静默不推送', async () => {
+    const remindJob = {
+      id: 'remind-silent-after-tool',
+      schedule: '*/10 * * * *',
+      agent: 'x',
+      prompt: 'check inbox',
+      deliver: 'webchat',
+      enabled: true,
+    } as any
+    const deliveries: string[] = []
+    const sched = new CronScheduler(
+      { defaults: { model: 'glm-5.2' } } as any,
+      {
+        getOrCreate: async (opts: any) => ({ sessionKey: opts.sessionKey }),
+        submit: async (_session: any, _prompt: any, cb: any) => {
+          cb({ kind: 'block', block: { kind: 'text', text: '我先查一下最新状态。', messageId: 'srv-1-s0' } })
+          cb({ kind: 'block', block: { kind: 'tool_use', blockId: 'tu-1', toolName: 'Bash' } })
+          cb({ kind: 'block', block: { kind: 'tool_result', toolUseBlockId: 'tu-1', toolName: 'Bash', isError: false } })
+          cb({ kind: 'block', block: { kind: 'text', text: '[', messageId: 'srv-1-s1' } })
+          cb({ kind: 'block', block: { kind: 'text', text: 'SILENT]', messageId: 'srv-1-s1' } })
+        },
+        destroySession: async () => {},
+      } as any,
+      (delivered: string) => { deliveries.push(delivered) },
+    )
+    assert.deepEqual(
+      await (sched as any).runJob(remindJob, agent, NOOP_CRON_DURABILITY),
+      { kind: 'silent' },
+    )
+    assert.deepEqual(deliveries, [])
+  })
+
+  it('OCV5-1012: messageId 切换或无 messageId 的工具边界末段 [SILENT] 均判静默；正常报告提及 [SILENT] 仍送达', async () => {
+    const remindJob = {
+      id: 'remind-silent-seg-switch',
+      schedule: '*/10 * * * *',
+      agent: 'x',
+      prompt: 'check inbox',
+      deliver: 'webchat',
+      enabled: true,
+    } as any
+
+    // Case 1: messageId switches s0 -> s1 without explicit tool event
+    const d1: string[] = []
+    const s1 = new CronScheduler(
+      { defaults: { model: 'glm-5.2' } } as any,
+      {
+        getOrCreate: async (opts: any) => ({ sessionKey: opts.sessionKey }),
+        submit: async (_session: any, _prompt: any, cb: any) => {
+          cb({ kind: 'block', block: { kind: 'text', text: '正在检查中…', messageId: 'srv-2-s0' } })
+          cb({ kind: 'block', block: { kind: 'text', text: '[SILENT]', messageId: 'srv-2-s1' } })
+        },
+        destroySession: async () => {},
+      } as any,
+      (delivered: string) => { d1.push(delivered) },
+    )
+    assert.deepEqual(await (s1 as any).runJob(remindJob, agent, NOOP_CRON_DURABILITY), { kind: 'silent' })
+    assert.deepEqual(d1, [])
+
+    // Case 2: tool boundary without messageId + trailing whitespace chunk
+    const d2: string[] = []
+    const s2 = new CronScheduler(
+      { defaults: { model: 'glm-5.2' } } as any,
+      {
+        getOrCreate: async (opts: any) => ({ sessionKey: opts.sessionKey }),
+        submit: async (_session: any, _prompt: any, cb: any) => {
+          cb({ kind: 'block', block: { kind: 'text', text: '正在查询…' } })
+          cb({ kind: 'block', block: { kind: 'tool_use', blockId: 'tu-2', toolName: 'Read' } })
+          cb({ kind: 'block', block: { kind: 'tool_result', toolUseBlockId: 'tu-2', toolName: 'Read', isError: false } })
+          cb({ kind: 'block', block: { kind: 'text', text: '[SILENT]' } })
+          cb({ kind: 'block', block: { kind: 'text', text: '   \n' } })
+        },
+        destroySession: async () => {},
+      } as any,
+      (delivered: string) => { d2.push(delivered) },
+    )
+    assert.deepEqual(await (s2 as any).runJob(remindJob, agent, NOOP_CRON_DURABILITY), { kind: 'silent' })
+    assert.deepEqual(d2, [])
+
+    // Case 3: normal non-silent multi-segment report mentioning [SILENT] mid-sentence is still delivered
+    const d3: string[] = []
+    const s3 = new CronScheduler(
+      { defaults: { model: 'glm-5.2' } } as any,
+      {
+        getOrCreate: async (opts: any) => ({ sessionKey: opts.sessionKey }),
+        submit: async (_session: any, _prompt: any, cb: any) => {
+          cb({ kind: 'block', block: { kind: 'text', text: '开始检查。\n', messageId: 'srv-3-s0' } })
+          cb({ kind: 'block', block: { kind: 'tool_use', blockId: 'tu-3', toolName: 'Read' } })
+          cb({ kind: 'block', block: { kind: 'tool_result', toolUseBlockId: 'tu-3', toolName: 'Read', isError: false } })
+          cb({ kind: 'block', block: { kind: 'text', text: '发现 1 条待办，未返回 [SILENT] 标记。', messageId: 'srv-3-s1' } })
+        },
+        destroySession: async () => {},
+      } as any,
+      (delivered: string) => { d3.push(delivered) },
+    )
+    assert.deepEqual(await (s3 as any).runJob(remindJob, agent, NOOP_CRON_DURABILITY), { kind: 'completed' })
+    assert.deepEqual(d3, ['开始检查。\n发现 1 条待办，未返回 [SILENT] 标记。'])
+
+    // Case 4: heartbeat job with >200-char pre-tool transition + tool + HEARTBEAT_OK finalSegment -> silent
+    const d4: string[] = []
+    const s4 = new CronScheduler(
+      { defaults: { model: 'glm-5.2' } } as any,
+      {
+        getOrCreate: async (opts: any) => ({ sessionKey: opts.sessionKey }),
+        submit: async (_session: any, _prompt: any, cb: any) => {
+          cb({ kind: 'block', block: { kind: 'text', text: '检查待办项，'.repeat(45), messageId: 'srv-4-s0' } })
+          cb({ kind: 'block', block: { kind: 'tool_use', blockId: 'tu-4', toolName: 'Read' } })
+          cb({ kind: 'block', block: { kind: 'tool_result', toolUseBlockId: 'tu-4', toolName: 'Read', isError: false } })
+          cb({ kind: 'block', block: { kind: 'text', text: 'HEARTBEAT_OK', messageId: 'srv-4-s1' } })
+        },
+        destroySession: async () => {},
+      } as any,
+      (delivered: string) => { d4.push(delivered) },
+    )
+    assert.deepEqual(await (s4 as any).runJob(heartbeatJob, agent, NOOP_CRON_DURABILITY), { kind: 'silent' })
+    assert.deepEqual(d4, [])
+  })
 })
 
 describe('OCV5-858 oneshot lastRun immediate flush & paused unexecuted guard', () => {
@@ -1458,5 +1621,178 @@ describe('OCV5-858 oneshot lastRun immediate flush & paused unexecuted guard', (
       ['oneshot-paused-unexecuted'],
       'manually paused unexecuted oneshot must NOT be deleted during cleanup',
     )
+  })
+})
+
+describe('CronScheduler.runJob — project fail-closed 用户可见通知与防刷屏 (OCV5-1032)', () => {
+  const ARCHIVED_BOARD = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+  const MISSING_BOARD = 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee'
+
+  function makeProjectFailScheduler(opts: { throwOnDeliver?: boolean } = {}) {
+    const delivered: Array<{ text: string; deliver?: string; jobId: string }> = []
+    let originFired = 0
+    let sessionCreates = 0
+    const sessions = {
+      getOrCreate: async () => {
+        sessionCreates++
+        return { sessionKey: 'unexpected' } as any
+      },
+      submit: async () => {},
+      destroySession: async () => {},
+    }
+    const sched = new CronScheduler(
+      { defaults: { model: 'glm-5.2' } } as any,
+      sessions as any,
+      async (text: string, job: any) => {
+        if (opts.throwOnDeliver) throw new Error('delivery failed')
+        delivered.push({ text, deliver: job.deliver, jobId: job.id })
+      },
+      async () => {
+        originFired++
+        return { kind: 'injected' }
+      },
+      {
+        async getBoardProject(id: string) {
+          if (id === ARCHIVED_BOARD) return { id, archivedAt: 1700000000000 }
+          return null
+        },
+        async getSessionBoardProject(sessionId: string) {
+          if (sessionId === 'webmx8vqvrlexm4up') return ARCHIVED_BOARD
+          if (sessionId === 'web-missing-board') return MISSING_BOARD
+          return null
+        },
+      },
+    )
+    return {
+      sched,
+      delivered,
+      getOriginFired: () => originFired,
+      getSessionCreates: () => sessionCreates,
+    }
+  }
+
+  beforeEach(() => {
+    process.env.OC_SEED_DEFAULT_CRON = '0'
+    if (existsSync(paths.cronYaml)) unlinkSync(paths.cronYaml)
+  })
+
+  afterEach(() => {
+    Reflect.deleteProperty(process.env, 'OC_SEED_DEFAULT_CRON')
+  })
+
+  it('oneshot origin-session follow_project_archived 不再静默吞掉：推送白话提示并凌驾 deliver=local', async () => {
+    const { sched, delivered, getOriginFired, getSessionCreates } = makeProjectFailScheduler()
+    let consumed = 0
+    const job = {
+      id: 'remind-mx90tqce-3vxp',
+      schedule: '40 21 * * *',
+      agent: 'main',
+      prompt: '回到原对话继续检查进度',
+      deliver: 'local',
+      enabled: true,
+      oneshot: true,
+      label: '10分钟后继续检查',
+      resume: 'origin-session',
+      sourceSessionKey: 'agent:main:webchat:dm:webmx8vqvrlexm4up',
+      projectMode: 'follow_session',
+    } as any
+
+    const outcome = await (sched as any).runJob(job, { id: 'main', model: 'glm-5.2' }, {
+      ...NOOP_CRON_DURABILITY,
+      consumeOccurrence: async () => {
+        consumed++
+      },
+    })
+
+    assert.deepEqual(outcome, { kind: 'terminal_failure', code: 'FOLLOW_PROJECT_ARCHIVED' })
+    assert.equal(getOriginFired(), 0, 'fail-closed 时不得注入原对话')
+    assert.equal(getSessionCreates(), 0, 'fail-closed 时不得创建隔离会话')
+    assert.equal(consumed, 0, 'fail-closed 必须在消费 occurrence 之前拦下')
+    assert.equal(delivered.length, 1, '必须向用户推送一条可见失败提示，绝不静默')
+    assert.equal(delivered[0]?.deliver, 'webchat', '状态变更通知须凌驾 deliver=local 落 webchat')
+    assert.match(delivered[0]?.text ?? '', /10分钟后继续检查/)
+    assert.match(delivered[0]?.text ?? '', /已归档/)
+  })
+
+  it('重复任务命中 fixed_project_archived / follow_project_missing → 持久化自动停用 + 发一次清晰提示防刷屏', async () => {
+    const fixedJob = {
+      id: 'remind-fixed-arch',
+      schedule: '*/10 * * * *',
+      agent: 'main',
+      prompt: '日报',
+      deliver: 'webchat',
+      enabled: true,
+      oneshot: false,
+      label: '固定项目日报',
+      projectMode: 'fixed',
+      boardProjectId: ARCHIVED_BOARD,
+    } as any
+    const followMissingJob = {
+      id: 'remind-follow-miss',
+      schedule: '*/15 * * * *',
+      agent: 'main',
+      prompt: '巡检',
+      deliver: 'webchat',
+      enabled: true,
+      oneshot: false,
+      label: '随会话巡检',
+      resume: 'origin-session',
+      sourceSessionKey: 'agent:main:webchat:dm:web-missing-board',
+      projectMode: 'follow_session',
+    } as any
+    writeFileSync(paths.cronYaml, JSON.stringify({ jobs: [fixedJob, followMissingJob] }))
+
+    const { sched, delivered } = makeProjectFailScheduler()
+
+    const out1 = await (sched as any).runJob(fixedJob, { id: 'main', model: 'glm-5.2' }, NOOP_CRON_DURABILITY)
+    assert.deepEqual(out1, { kind: 'terminal_failure', code: 'FIXED_PROJECT_ARCHIVED' })
+    assert.equal(fixedJob.enabled, false, '重复任务 fail-closed 须自动停用防止每周期刷屏')
+
+    const out2 = await (sched as any).runJob(followMissingJob, { id: 'main', model: 'glm-5.2' }, NOOP_CRON_DURABILITY)
+    assert.deepEqual(out2, { kind: 'terminal_failure', code: 'FOLLOW_PROJECT_MISSING' })
+    assert.equal(followMissingJob.enabled, false)
+
+    const onDisk = parseYaml(readFileSync(paths.cronYaml, 'utf8')) as { jobs: Array<{ id: string; enabled: boolean }> }
+    assert.equal(onDisk.jobs.find((j) => j.id === 'remind-fixed-arch')?.enabled, false)
+    assert.equal(onDisk.jobs.find((j) => j.id === 'remind-follow-miss')?.enabled, false)
+
+    assert.equal(delivered.length, 2)
+    assert.match(delivered[0]?.text ?? '', /固定项目日报.*已归档.*已自动停用/)
+    assert.match(delivered[1]?.text ?? '', /随会话巡检.*不存在.*已自动停用/)
+  })
+
+  it('系统内部任务（非用户发起）不推送用户告警；通知发送异常不覆盖 terminal_failure', async () => {
+    const { sched, delivered } = makeProjectFailScheduler()
+    const sysJob = {
+      id: 'daily-reflection',
+      schedule: '0 4 * * *',
+      agent: 'main',
+      prompt: 'reflect',
+      deliver: 'local',
+      enabled: true,
+      oneshot: false,
+      projectMode: 'fixed',
+      boardProjectId: MISSING_BOARD,
+    } as any
+
+    const sysOut = await (sched as any).runJob(sysJob, { id: 'main', model: 'glm-5.2' }, NOOP_CRON_DURABILITY)
+    assert.deepEqual(sysOut, { kind: 'terminal_failure', code: 'FIXED_PROJECT_MISSING' })
+    assert.equal(delivered.length, 0, '非用户任务不应向用户推送通知')
+
+    const { sched: throwingSched } = makeProjectFailScheduler({ throwOnDeliver: true })
+    const userJob = {
+      id: 'remind-deliver-err',
+      schedule: '40 21 * * *',
+      agent: 'main',
+      prompt: 'check',
+      deliver: 'webchat',
+      enabled: true,
+      oneshot: true,
+      resume: 'origin-session',
+      sourceSessionKey: 'agent:main:webchat:dm:webmx8vqvrlexm4up',
+      projectMode: 'follow_session',
+    } as any
+    const errOut = await (throwingSched as any).runJob(userJob, { id: 'main', model: 'glm-5.2' }, NOOP_CRON_DURABILITY)
+    assert.deepEqual(errOut, { kind: 'terminal_failure', code: 'FOLLOW_PROJECT_ARCHIVED' })
   })
 })

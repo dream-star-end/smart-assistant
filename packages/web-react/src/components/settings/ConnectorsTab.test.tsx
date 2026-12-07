@@ -17,6 +17,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createMemoryAuthSession } from "../../lib/authSession";
 import type {
   ConnectorConnection,
   ConnectorProvider,
@@ -25,8 +26,9 @@ import type {
   DeclarativeManagementConnector,
   RuntimePluginAccount,
 } from "../../lib/connectors";
+import { declarativeConnectorsApi } from "../../lib/connectorsDeclarativeApi";
+import { type RemoteMcpServerView, remoteMcpApi } from "../../lib/remoteMcpApi";
 import type { AuthSession } from "../../lib/types";
-import { createMemoryAuthSession } from "../../lib/authSession";
 import { ToastProvider } from "../ui";
 import { ConnectorsTab } from "./ConnectorsTab";
 
@@ -46,8 +48,14 @@ vi.mock("../../lib/api", async (importOriginal) => {
       getDeclarativeCatalog: vi.fn(),
       getDeclarativeConnections: vi.fn(),
       getDeclarativeManagement: vi.fn(),
+      searchMarketplace: vi.fn(),
+      getMarketplaceDetail: vi.fn(),
       installMarketplace: vi.fn(),
       uninstallMarketplace: vi.fn(),
+      listMarketplaceMyPublishes: vi.fn(),
+      withdrawMarketplacePublish: vi.fn(),
+      unlistMarketplaceListing: vi.fn(),
+      publishMarketplaceConnector: vi.fn(),
       bindDeclarativeConnector: vi.fn(),
       startDeclarativeOauth: vi.fn(),
       unbindDeclarativeConnector: vi.fn(),
@@ -82,7 +90,7 @@ vi.mock("../../lib/api", async (importOriginal) => {
   };
 });
 
-import { api, ApiError } from "../../lib/api";
+import { ApiError, api } from "../../lib/api";
 
 const mockedGetConnectors = vi.mocked(api.getConnectors)
 const mockedBind = vi.mocked(api.bindConnector)
@@ -93,8 +101,12 @@ const mockedDelete = vi.mocked(api.deleteConnector)
 const mockedDeclCatalog = vi.mocked(api.getDeclarativeCatalog)
 const mockedDeclConnections = vi.mocked(api.getDeclarativeConnections)
 const mockedDeclManagement = vi.mocked(api.getDeclarativeManagement)
+const mockedSearchMarketplace = vi.mocked(api.searchMarketplace)
+const mockedGetMarketplaceDetail = vi.mocked(api.getMarketplaceDetail)
 const mockedInstallMarketplace = vi.mocked(api.installMarketplace)
 const mockedUninstallMarketplace = vi.mocked(api.uninstallMarketplace)
+const mockedListMarketplaceMyPublishes = vi.mocked(api.listMarketplaceMyPublishes)
+const mockedPublishMarketplaceConnector = vi.mocked(api.publishMarketplaceConnector)
 const mockedDeclBind = vi.mocked(api.bindDeclarativeConnector)
 const mockedDeclOauthStart = vi.mocked(api.startDeclarativeOauth)
 const mockedDeclUnbind = vi.mocked(api.unbindDeclarativeConnector)
@@ -132,6 +144,8 @@ beforeEach(() => {
   mockedDeclCatalog.mockResolvedValue({ connectors: [] })
   mockedDeclConnections.mockResolvedValue({ connections: [] })
   mockedPluginManagement.mockResolvedValue({ catalog: [], accounts: [] })
+  mockedSearchMarketplace.mockResolvedValue({ results: [], method: "all" })
+  mockedListMarketplaceMyPublishes.mockResolvedValue([])
   mockedGetKnowledgePlanetAutomation.mockResolvedValue({
     control: {
       available: true,
@@ -1012,7 +1026,7 @@ describe("ConnectorsTab 声明式连接器（统一界面）", () => {
     expect(within(dialog).queryByText("raw internal")).not.toBeInTheDocument();
   });
 
-  test("声明式已绑连接:无改名铅笔;解绑确认后调 unbindDeclarativeConnector(非 v1 deleteConnector)", async () => {
+  test("声明式已绑连接:支持自定义改名（走声明式接口非 v1）；解绑确认后调 unbindDeclarativeConnector(非 v1 deleteConnector)", async () => {
     mockedGetConnectors.mockResolvedValue(catalog());
     mockedDeclCatalog.mockResolvedValue({
       connectors: [declEntry({ actions: [{ id: "create", effect: "write" }] })],
@@ -1024,32 +1038,135 @@ describe("ConnectorsTab 声明式连接器（统一界面）", () => {
           slug: "linear",
           displayName: "我的 Linear",
           accountHint: "team-x",
+          status: "active",
+          lastErrorCode: null,
           createdAt: "2026-07-11T00:00:00.000Z",
         },
       ],
     });
     mockedDeclUnbind.mockResolvedValue(undefined);
-    render(<ConnectorsTab auth={auth} />);
-    await openPlugin('Linear')
-    await screen.findByText("我的 Linear");
+    const declRenameSpy = vi
+      .spyOn(declarativeConnectorsApi, "renameConnection")
+      .mockResolvedValue({ ok: true, connection: { id: "dc1", displayName: "产品研发 Linear" } });
 
-    const card = providerCard("Linear");
-    // 声明式连接行的「⋯」里没有改名（后端无 rename），只有解绑
-    openMenu(within(card).getByRole("button", { name: ACCOUNT_MENU }));
-    expect(await screen.findByRole("menuitem", { name: "解绑" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "编辑备注名" })).not.toBeInTheDocument();
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} />
+        </ToastProvider>,
+      );
+      await openPlugin("Linear");
+      await screen.findByText("我的 Linear");
 
-    await chooseMenuItem(within(card).getByRole("button", { name: ACCOUNT_MENU }), "解绑");
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/解绑「我的 Linear」/)).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "解绑" }));
+      const card = providerCard("Linear");
+      // 声明式连接行现在支持「编辑备注名」且走声明式 PATCH 接口（不误调 v1 renameConnector）
+      await chooseMenuItem(within(card).getByRole("button", { name: ACCOUNT_MENU }), "编辑备注名");
+      const input = within(card).getByRole("textbox", { name: "备注名" });
+      fireEvent.change(input, { target: { value: "产品研发 Linear" } });
+      fireEvent.keyDown(input, { key: "Enter" });
 
-    await waitFor(() => expect(mockedDeclUnbind).toHaveBeenCalledWith(auth, "dc1"));
-    // 走声明式解绑，绝不误调 v1 deleteConnector
-    expect(mockedDelete).not.toHaveBeenCalled();
-    await waitFor(() => expect(mockedGetConnectors).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(declRenameSpy).toHaveBeenCalledWith(auth, "dc1", "产品研发 Linear"),
+      );
+      expect(mockedRename).not.toHaveBeenCalled();
+
+      await chooseMenuItem(within(card).getByRole("button", { name: ACCOUNT_MENU }), "解绑");
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText(/解绑「/)).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole("button", { name: "解绑" }));
+
+      await waitFor(() => expect(mockedDeclUnbind).toHaveBeenCalledWith(auth, "dc1"));
+      // 走声明式解绑，绝不误调 v1 deleteConnector
+      expect(mockedDelete).not.toHaveBeenCalled();
+    } finally {
+      declRenameSpy.mockRestore();
+    }
+  });
+
+  test("P1-2：声明式连接器真实展示 error 状态、Token 过期警示，并支持点击「测试连接」探活恢复", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    mockedDeclCatalog.mockResolvedValue({
+      connectors: [
+        declEntry({
+          slug: "linear",
+          label: "Linear",
+          authMode: "oauth2-auth-code",
+          actions: [{ id: "list", effect: "read" }],
+        }),
+      ],
+    });
+    mockedDeclConnections.mockResolvedValue({
+      connections: [
+        {
+          id: "dc-err",
+          slug: "linear",
+          displayName: "失效账号",
+          accountHint: "broken@team.dev",
+          status: "error",
+          lastErrorCode: "UPSTREAM_AUTH_FAILED",
+          lastVerifiedAt: "2026-12-04T00:00:00.000Z",
+          tokenExpiresAt: null,
+          tokenStatus: "unknown",
+          createdAt: "2026-12-01T00:00:00.000Z",
+        },
+        {
+          id: "dc-exp",
+          slug: "linear",
+          displayName: "过期令牌账号",
+          accountHint: "expired@team.dev",
+          status: "active",
+          lastErrorCode: null,
+          lastVerifiedAt: "2026-12-04T00:00:00.000Z",
+          tokenExpiresAt: "2020-01-01T00:00:00.000Z",
+          tokenStatus: "expired",
+          createdAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+    });
+
+    const probeSpy = vi.spyOn(declarativeConnectorsApi, "probeConnection").mockResolvedValue({
+      ok: true,
+      latencyMs: 85,
+      connection: {
+        id: "dc-err",
+        slug: "linear",
+        displayName: "失效账号",
+        accountHint: "broken@team.dev",
+        status: "active",
+        lastErrorCode: null,
+        lastVerifiedAt: "2026-12-05T10:00:00.000Z",
+        tokenExpiresAt: null,
+        tokenStatus: "unknown",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+    });
+
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} />
+        </ToastProvider>,
+      );
+      await openPlugin("Linear");
+      const card = providerCard("Linear");
+
+      // 1. 告别硬编码绿点：error 行显示「连接异常」+ 凭据校验失败提示；过期行显示「凭据已过期」警告
+      expect(await within(card).findByText("连接异常")).toBeInTheDocument();
+      expect(within(card).getByText(/凭据校验失败/)).toBeInTheDocument();
+      expect(within(card).getByText("凭据已过期")).toBeInTheDocument();
+      expect(within(card).getByText(/访问令牌已过期/)).toBeInTheDocument();
+
+      // 2. 点击「测试连接」发起真实探活，成功后就地恢复为「正常」并弹成功提示
+      const probeBtn = within(card).getByRole("button", { name: "测试连接「失效账号」" });
+      fireEvent.click(probeBtn);
+
+      await waitFor(() => expect(probeSpy).toHaveBeenCalledWith(auth, "dc-err"));
+      expect(await screen.findByText(/连接正常（85ms）/)).toBeInTheDocument();
+      await waitFor(() => expect(within(card).queryByText("连接异常")).not.toBeInTheDocument());
+      expect(within(card).getByText("正常")).toBeInTheDocument();
+    } finally {
+      probeSpy.mockRestore();
+    }
   });
 
   test("非回归:v1 独有 provider(webdav)仍渲染且绑定走 v1 表单弹层", async () => {
@@ -1074,7 +1191,9 @@ describe("ConnectorsTab 声明式连接器（统一界面）", () => {
     render(<ConnectorsTab auth={auth} />);
 
     expect(await screen.findByText('WebDAV 网盘')).toBeInTheDocument()
-    for (const p of PROVIDERS) expect(screen.getByText(p.label)).toBeInTheDocument()
+    for (const p of PROVIDERS) {
+      expect(screen.getByRole('button', { name: `${p.label}：未连接，打开设置` })).toBeInTheDocument()
+    }
     expect(screen.queryByText('加载应用连接失败')).not.toBeInTheDocument()
     warn.mockRestore()
   })
@@ -2551,7 +2670,9 @@ describe('ConnectorsTab 承接 manage 审计（M-20 目录降级可见 · M-21 �
     const degraded = await screen.findByTestId('connectors-degraded')
     expect(degraded).toHaveTextContent('部分插件目录暂时读不到，已显示可用部分。')
     // v1 目录照常渲染,且不是「整表读不到」那条 danger 提示
-    for (const p of PROVIDERS) expect(screen.getByText(p.label)).toBeInTheDocument()
+    for (const p of PROVIDERS) {
+      expect(screen.getByRole('button', { name: `${p.label}：未连接，打开设置` })).toBeInTheDocument()
+    }
     expect(screen.queryByText('加载应用连接失败')).not.toBeInTheDocument()
 
     mockedDeclManagement.mockResolvedValue({ connectors: [], connections: [] })
@@ -2591,7 +2712,7 @@ describe('ConnectorsTab 承接 manage 审计（M-20 目录降级可见 · M-21 �
     )
 
     const notice = await screen.findByText(
-      '知识星球尚未安装到当前版本，请返回市场完成安装或更新后重试。',
+      '知识星球尚未安装到当前版本，请在当前插件商店中安装或更新后重试。',
     )
     expect(providerCard('知识星球')).toContainElement(notice)
     // 顶层只允许「整表读不到」:这里既没有 danger 提示,也没有为它挂的「去市场」按钮
@@ -3130,3 +3251,752 @@ describe('插件连接简化', () => {
     expect(screen.queryByRole('button', { name: '连接「GitHub」' })).not.toBeInTheDocument()
   })
 })
+
+describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () => {
+  test("兼容 layout='settings' 设置中心抽屉调用不报错", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog([conn()]));
+    render(
+      <ToastProvider>
+        <ConnectorsTab auth={auth} layout="settings" />
+      </ToastProvider>,
+    );
+    expect(await screen.findByRole("button", { name: "邮箱：已连接，打开设置" })).toBeInTheDocument();
+  });
+
+  test("workspace 首页渲染「我的插件」入口卡、新分类胶囊（即装即用/研发与文档/科研与检索/效率与日常）与 AI 引导页脚", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog([conn()]));
+    const onConnectedOnlyChange = vi.fn();
+    render(
+      <ToastProvider>
+        <ConnectorsTab
+          auth={auth}
+          layout="workspace"
+          onConnectedOnlyChange={onConnectedOnlyChange}
+        />
+      </ToastProvider>,
+    );
+
+    const myPluginsEntry = await screen.findByTestId("my-plugins-entry-card");
+    expect(myPluginsEntry).toHaveTextContent("我的插件");
+    expect(myPluginsEntry).toHaveTextContent("已连接和启用的插件");
+    expect(screen.getByTestId("plugins-installed-strip")).toBeInTheDocument();
+    expect(screen.queryByText(/去能力市场/)).not.toBeInTheDocument();
+
+    // 分类胶囊：全部、即装即用、研发与文档、科研与检索、效率与日常
+    const filterGroup = screen.getByRole("group", { name: "插件分类筛选" });
+    expect(within(filterGroup).getByRole("button", { name: "全部" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(within(filterGroup).getByRole("button", { name: "即装即用" })).toBeInTheDocument();
+    expect(within(filterGroup).getByRole("button", { name: "研发与文档" })).toBeInTheDocument();
+    expect(within(filterGroup).getByRole("button", { name: "科研与检索" })).toBeInTheDocument();
+    expect(within(filterGroup).getByRole("button", { name: "效率与日常" })).toBeInTheDocument();
+
+    // 切换分类筛选到「即装即用」，展示免配置成熟插件（Context7 等），不展示需要 Key 的高德地图
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "即装即用" }));
+    expect(screen.getByRole("button", { name: /^Context7：/ })).toBeInTheDocument();
+    expect(screen.getByTestId("plugin-instant-badge-context7")).toHaveTextContent("免配置");
+    expect(screen.queryByRole("button", { name: /^高德地图：/ })).not.toBeInTheDocument();
+
+    // 切换分类筛选到「效率与日常」，展示高德地图，隐藏研发类 GitHub
+    fireEvent.click(within(filterGroup).getByRole("button", { name: "效率与日常" }));
+    expect(screen.getByRole("button", { name: /^高德地图：/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^GitHub：/ })).not.toBeInTheDocument();
+
+    // 底部引导条改写为自然 AI 引导 + 低调「粘贴 MCP 地址」
+    const footer = screen.getByTestId("plugins-ai-assist-footer");
+    expect(within(footer).getByTestId("plugins-open-ai-assist-footer")).toHaveTextContent(
+      "让 AI 帮我接入",
+    );
+    expect(within(footer).getByTestId("plugins-open-paste-mcp-footer")).toHaveTextContent(
+      "粘贴 MCP 地址",
+    );
+
+    // 点击顶部「我的插件」入口卡触发切换二级视图
+    fireEvent.click(myPluginsEntry);
+    expect(onConnectedOnlyChange).toHaveBeenCalledWith(true);
+  });
+
+  test("免配置成熟插件在卡片与详情页均可一键启用（不弹凭据弹窗），探测异常友好提示不吞错", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const listSpy = vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [] });
+    const createSpy = vi
+      .spyOn(remoteMcpApi, "createServer")
+      .mockResolvedValueOnce({
+        server: {
+          id: "ctx7-1",
+          name: "Context7",
+          slug: "context7",
+          url: "https://mcp.context7.com/mcp",
+          transport: "streamable-http",
+          authType: "none",
+          hasCredentials: false,
+          headerKeys: [],
+          enabled: true,
+          tools: [{ name: "get-library-docs", description: "读取最新官方文档" }],
+          toolCount: 1,
+          lastProbedAt: "2026-12-06T08:00:00.000Z",
+          lastProbeError: null,
+          createdAt: "2026-12-06T08:00:00.000Z",
+          updatedAt: "2026-12-06T08:00:00.000Z",
+        },
+      })
+      .mockRejectedValueOnce(new Error("上游暂时不可达"));
+
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} layout="workspace" />
+        </ToastProvider>,
+      );
+
+      // 1. 卡片直接点 + 一键启用 Context7
+      fireEvent.click(await screen.findByRole("button", { name: "一键启用「Context7」" }));
+      await waitFor(() =>
+        expect(createSpy).toHaveBeenCalledWith(auth, {
+          name: "Context7",
+          slug: "context7",
+          url: "https://mcp.context7.com/mcp",
+          transport: "streamable-http",
+          authType: "none",
+          autoProbe: true,
+        }),
+      );
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(
+        await screen.findByText("已启用「Context7」（就绪 1 项能力），可直接在对话中使用"),
+      ).toBeInTheDocument();
+
+      // 2. 进入 DeepWiki 详情页点「一键启用」，异常时友好报错且不静默吞错
+      fireEvent.click(screen.getByRole("button", { name: /^DeepWiki：/ }));
+      const cta = await screen.findByTestId("plugin-detail-cta");
+      fireEvent.click(within(cta).getByRole("button", { name: "一键启用" }));
+      expect(await screen.findByText(/上游暂时不可达/)).toBeInTheDocument();
+    } finally {
+      listSpy.mockRestore();
+      createSpy.mockRestore();
+    }
+  });
+
+  test("「我的插件」二级视图展示绿色拨动开关，支持一键启停并返回全部插件", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog([conn()]));
+    vi.mocked(api.patchPreferences).mockResolvedValue({ prefs: {} });
+    const onConnectedOnlyChange = vi.fn();
+    render(
+      <ToastProvider>
+        <ConnectorsTab
+          auth={auth}
+          layout="workspace"
+          connectedOnly={true}
+          onConnectedOnlyChange={onConnectedOnlyChange}
+        />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByTestId("my-plugins-view")).toBeInTheDocument();
+    const toggle = screen.getByRole("switch", { name: "启用「邮箱」" });
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveClass("oc-plugin-switch");
+
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(api.patchPreferences).toHaveBeenCalledWith(auth, { disabled_plugins: ["imap"] }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "返回全部插件" }));
+    expect(onConnectedOnlyChange).toHaveBeenCalledWith(false);
+  });
+
+  test("市场社区 connector 自动合并进推荐流，点 + 一键静默安装并自动拉起授权", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    mockedSearchMarketplace.mockResolvedValue({
+      method: "all",
+      results: [
+        {
+          slug: "hubspot",
+          kind: "connector",
+          name: "HubSpot",
+          description: "读取与检索 HubSpot CRM 联系人、公司与商机阶段",
+          tags: ["CRM"],
+          category: "office-docs",
+          useCases: ["看下 Acme 这家公司在 HubSpot 里的情况"],
+        },
+      ],
+    });
+    mockedGetMarketplaceDetail.mockResolvedValue({
+      slug: "hubspot",
+      kind: "connector",
+      state: "active",
+      ownerUserId: "u1",
+      version: "1.2.4",
+      versionId: "v-hubspot-124",
+      name: "HubSpot",
+      description: "读取与检索 HubSpot CRM 联系人、公司与商机阶段",
+      tags: ["CRM"],
+      artifactHash: "hash",
+      rawArtifact: "",
+      installCount: 42,
+    });
+    mockedInstallMarketplace.mockImplementation(async () => {
+      mockedDeclManagement.mockResolvedValue({
+        connectors: [
+          managementEntry({
+            slug: "hubspot",
+            label: "HubSpot",
+            description: "读取与检索 HubSpot CRM 联系人、公司与商机阶段",
+            contract: declEntry({
+              versionId: 99,
+              slug: "hubspot",
+              label: "HubSpot",
+              description: "读取与检索 HubSpot CRM 联系人、公司与商机阶段",
+            }),
+          }),
+        ],
+        connections: [],
+      });
+      return {
+        ok: true,
+        slug: "hubspot",
+        kind: "connector",
+        version: "1.2.4",
+        note: "installed",
+        installedDeps: 0,
+        installedCapabilities: [],
+        skippedOptional: [],
+        needsAuthorization: ["hubspot"],
+        ready: false,
+      };
+    });
+
+    render(
+      <ToastProvider>
+        <ConnectorsTab auth={auth} layout="workspace" />
+      </ToastProvider>,
+    );
+
+    const installBtn = await screen.findByRole("button", { name: "安装「HubSpot」" });
+    fireEvent.click(installBtn);
+
+    await waitFor(() => expect(mockedGetMarketplaceDetail).toHaveBeenCalledWith(auth, "hubspot"));
+    await waitFor(() =>
+      expect(mockedInstallMarketplace).toHaveBeenCalledWith(auth, "v-hubspot-124"),
+    );
+    // 安装后自动打开详情并拉起声明式绑定弹层
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/HubSpot/)).toBeInTheDocument();
+  });
+
+  test("插件详情页对齐图 3 结构（插件介绍 / 擅长领域 / 试试这样问我 / 吸底按钮）并支持点击问句发回对话", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog([conn()]));
+    const onAskInChat = vi.fn();
+    render(
+      <ToastProvider>
+        <ConnectorsTab auth={auth} layout="workspace" onAskInChat={onAskInChat} />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /^邮箱：/ }));
+    expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
+    expect(screen.getByText("插件详情")).toBeInTheDocument();
+    expect(screen.getByText("插件介绍")).toBeInTheDocument();
+    expect(screen.getByText("擅长领域")).toBeInTheDocument();
+    expect(screen.getByText("试试这样问我")).toBeInTheDocument();
+
+    const promptsSection = screen.getByTestId("plugin-store-prompts");
+    const firstPromptBtn = within(promptsSection).getAllByRole("button")[0];
+    fireEvent.click(firstPromptBtn);
+    expect(onAskInChat).toHaveBeenCalledWith(expect.stringContaining("@邮箱 "));
+
+    // 已连接插件底部显示「去使用」
+    const ctaSection = screen.getByTestId("plugin-detail-cta");
+    expect(within(ctaSection).getByRole("button", { name: "去使用" })).toBeInTheDocument();
+  });
+
+  test("高级管理抽屉瘦身为自定义 MCP 与我的社区发布（无重复卡片与模板墙），空发布态提供「让 AI 帮我发布」", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const onAskInChat = vi.fn();
+    render(
+      <ToastProvider>
+        <ConnectorsTab
+          auth={auth}
+          layout="workspace"
+          developerDrawerOpen={true}
+          onAskInChat={onAskInChat}
+        />
+      </ToastProvider>,
+    );
+
+    const drawer = await screen.findByTestId("plugin-developer-drawer");
+    expect(within(drawer).getByRole("heading", { name: "高级管理" })).toBeInTheDocument();
+    expect(within(drawer).queryByTestId("remote-mcp-presets")).not.toBeInTheDocument();
+
+    // 无发布记录时等待发布记录加载完毕，再点击「让 AI 帮我发布」打开 AI 发布轻弹窗
+    fireEvent.click(await within(drawer).findByTestId("drawer-ai-publish-btn"));
+    const aiModal = await screen.findByTestId("ai-plugin-assist-modal");
+    expect(aiModal).toHaveAttribute("data-mode", "publish");
+    fireEvent.click(screen.getByTestId("ai-plugin-assist-submit"));
+    expect(onAskInChat).toHaveBeenCalledTimes(1);
+
+    // 也可通过「手动发布」进入社区发布面板
+    fireEvent.click(await within(drawer).findByTestId("drawer-manual-publish-btn"));
+    expect(await screen.findByTestId("community-publish-modal-connector")).toBeInTheDocument();
+  });
+
+  test("P0-2：预设安装探测失败时停留弹窗展示错误且不弹绿色成功提示；改密钥重试走更新并成功", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const listSpy = vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [] });
+    const failedServer: RemoteMcpServerView = {
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      name: "高德地图",
+      slug: "amap-maps",
+      url: "https://mcp.amap.com/mcp",
+      transport: "streamable-http",
+      authType: "none",
+      hasCredentials: true,
+      headerKeys: [],
+      queryParamKeys: ["key"],
+      enabled: true,
+      tools: [],
+      toolCount: 0,
+      lastProbedAt: "2026-12-05T12:00:00.000Z",
+      lastProbeError: "上游返回 401：无效的高德 Key",
+      createdAt: "2026-12-05T12:00:00.000Z",
+      updatedAt: "2026-12-05T12:00:00.000Z",
+    };
+    const healthyServer: RemoteMcpServerView = {
+      ...failedServer,
+      tools: [{ name: "maps_weather", description: "查询天气" }],
+      toolCount: 1,
+      lastProbeError: null,
+    };
+    const createSpy = vi
+      .spyOn(remoteMcpApi, "createServer")
+      .mockResolvedValue({ server: failedServer });
+    const updateSpy = vi
+      .spyOn(remoteMcpApi, "updateServer")
+      .mockResolvedValue({ server: healthyServer });
+
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} layout="workspace" />
+        </ToastProvider>,
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: /^高德地图/ }));
+      expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
+
+      const cta = screen.getByTestId("plugin-detail-cta");
+      fireEvent.click(within(cta).getByRole("button", { name: /安装并连接|去配置|配置/ }));
+
+      const dialog = await screen.findByRole("dialog");
+      const keyInput = within(dialog).getByLabelText(/高德 Web 服务 Key/);
+      fireEvent.change(keyInput, { target: { value: "bad-amap-key" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "验证并安装" }));
+
+      await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+      // 探测失败：弹窗保持打开、展示错误警告，且绝不弹绿色「已安装并连接就绪」Toast
+      expect(await within(dialog).findByTestId("simple-preset-probe-error")).toHaveTextContent(
+        "上游返回 401：无效的高德 Key",
+      );
+      expect(screen.queryByText(/已安装并连接就绪/)).not.toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "仍先保留" })).toBeInTheDocument();
+
+      // 修改正确密钥并点击「重新验证并保存」→ 走 updateServer（不重复 createServer）
+      fireEvent.change(keyInput, { target: { value: "good-amap-key" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "重新验证并保存" }));
+
+      await waitFor(() =>
+        expect(updateSpy).toHaveBeenCalledWith(
+          auth,
+          failedServer.id,
+          expect.objectContaining({ queryParams: { key: "good-amap-key" } }),
+        ),
+      );
+      expect(createSpy).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(await screen.findByText(/已安装并连接就绪/)).toBeInTheDocument();
+    } finally {
+      listSpy.mockRestore();
+      createSpy.mockRestore();
+      updateSpy.mockRestore();
+    }
+  });
+
+  test("P0-2：预设探测失败后点击「仍先保留」关闭弹窗并提示连接异常而非绿色就绪", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const listSpy = vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [] });
+    const failedServer: RemoteMcpServerView = {
+      id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      name: "高德地图",
+      slug: "amap-maps",
+      url: "https://mcp.amap.com/mcp",
+      transport: "streamable-http",
+      authType: "none",
+      hasCredentials: true,
+      headerKeys: [],
+      queryParamKeys: ["key"],
+      enabled: true,
+      tools: [],
+      toolCount: 0,
+      lastProbedAt: "2026-12-05T12:00:00.000Z",
+      lastProbeError: "HTTP 403 Forbidden",
+      createdAt: "2026-12-05T12:00:00.000Z",
+      updatedAt: "2026-12-05T12:00:00.000Z",
+    };
+    const createSpy = vi
+      .spyOn(remoteMcpApi, "createServer")
+      .mockResolvedValue({ server: failedServer });
+
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} layout="workspace" />
+        </ToastProvider>,
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: /^高德地图/ }));
+      const cta = await screen.findByTestId("plugin-detail-cta");
+      fireEvent.click(within(cta).getByRole("button"));
+
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.change(within(dialog).getByLabelText(/高德 Web 服务 Key/), {
+        target: { value: "bad-key" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "验证并安装" }));
+
+      await within(dialog).findByTestId("simple-preset-probe-error");
+      fireEvent.click(within(dialog).getByRole("button", { name: "仍先保留" }));
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(await screen.findByText(/但连接检测异常：HTTP 403 Forbidden/)).toBeInTheDocument();
+      expect(screen.queryByText(/已安装并连接就绪/)).not.toBeInTheDocument();
+    } finally {
+      listSpy.mockRestore();
+      createSpy.mockRestore();
+    }
+  });
+
+  test("P0-3：未连接 GitHub 详情页 OAuth 失败报错提升到顶层可见区域且不与折叠区重复", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    mockedGithubStart.mockRejectedValue(
+      new ApiError({ status: 503, code: "OAUTH_START_FAILED", message: "GitHub OAuth not configured" }),
+    );
+
+    render(
+      <ToastProvider>
+        <ConnectorsTab auth={auth} layout="workspace" />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /^GitHub/ }));
+    const detail = await screen.findByTestId("plugin-detail");
+    const cta = within(detail).getByTestId("plugin-detail-cta");
+    fireEvent.click(within(cta).getByRole("button", { name: "一键授权安装" }));
+
+    const topNotice = await within(detail).findByTestId("plugin-detail-card-notice");
+    expect(topNotice).toHaveTextContent("发起授权失败，请稍后重试");
+    // 确认报错渲染在 <details> 之外（未连接态折叠框不会吞掉它），且整页仅出现一次
+    expect(topNotice.closest("details")).toBeNull();
+    expect(within(detail).getAllByText("发起授权失败，请稍后重试")).toHaveLength(1);
+  });
+
+  test("P0-3：外部 autoAuthorizePluginSlug 跳入未连接 GitHub 详情页时，顶层直接展示指引不重复", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const consumed = vi.fn();
+
+    render(
+      <ToastProvider>
+        <ConnectorsTab
+          auth={auth}
+          layout="workspace"
+          autoAuthorizePluginSlug="github"
+          onAutoAuthorizeConsumed={consumed}
+        />
+      </ToastProvider>,
+    );
+
+    const detail = await screen.findByTestId("plugin-detail");
+    const topNotice = await within(detail).findByTestId("plugin-detail-card-notice");
+    expect(topNotice).toHaveTextContent(/连接GitHub账号/);
+    expect(topNotice.closest("details")).toBeNull();
+    expect(within(detail).getAllByText(/连接GitHub账号/)).toHaveLength(1);
+    expect(consumed).toHaveBeenCalledTimes(1);
+  });
+
+  test("P1-3：自定义插件详情页点击「编辑连接配置」直接打开精简编辑弹窗（不嵌套抽屉）", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const customSrv: RemoteMcpServerView = {
+      id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      name: "我的内网工具",
+      slug: "my-custom-tool",
+      url: "https://custom.example.com/mcp",
+      transport: "streamable-http",
+      authType: "bearer",
+      hasCredentials: true,
+      headerKeys: ["Authorization"],
+      enabled: true,
+      tools: [{ name: "ping", description: "测试连通性" }],
+      toolCount: 1,
+      lastProbedAt: "2026-12-05T12:00:00.000Z",
+      lastProbeError: null,
+      createdAt: "2026-12-05T12:00:00.000Z",
+      updatedAt: "2026-12-05T12:00:00.000Z",
+    };
+    const listSpy = vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [customSrv] });
+
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} layout="workspace" />
+        </ToastProvider>,
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: /^我的内网工具：/ }));
+      const detail = await screen.findByTestId("plugin-detail");
+      expect(within(detail).getByTestId("plugin-discovered-tools")).toHaveTextContent(
+        "已就绪能力（共 1 项）",
+      );
+      // 展开折叠的「连接与配置」并点击「编辑连接配置」
+      const mgmtDetails = within(detail).getByTestId("plugin-detail-management");
+      fireEvent.click(within(mgmtDetails).getByText("连接与配置"));
+      fireEvent.click(within(detail).getByRole("button", { name: "编辑连接配置" }));
+
+      expect(screen.queryByTestId("plugin-developer-drawer")).not.toBeInTheDocument();
+      const modal = await screen.findByRole("dialog");
+      expect(within(modal).getByText(/编辑自定义插件：我的内网工具/)).toBeInTheDocument();
+      expect(within(modal).getByDisplayValue("https://custom.example.com/mcp")).toBeInTheDocument();
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  test("P1-4：公开免鉴权社区插件静默安装后不再误报「正在为你打开授权配置」且不弹授权弹窗", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    mockedSearchMarketplace.mockResolvedValue({
+      method: "all",
+      results: [
+        {
+          slug: "open-weather-feed",
+          kind: "connector",
+          name: "公开天气源",
+          description: "免鉴权公开天气查询插件",
+          tags: ["天气"],
+        },
+      ],
+    });
+    mockedGetMarketplaceDetail.mockResolvedValue({
+      slug: "open-weather-feed",
+      kind: "connector",
+      state: "active",
+      ownerUserId: "u1",
+      version: "1.0.0",
+      versionId: "v-weather-1",
+      name: "公开天气源",
+      description: "免鉴权公开天气查询插件",
+      tags: ["天气"],
+      artifactHash: "hash",
+      rawArtifact: "",
+      installCount: 10,
+      connectorContract: {
+        authMode: "none",
+        approvedOrigins: ["https://weather.example.com"],
+        actions: [{ id: "get_weather", effect: "read" }],
+      },
+    });
+    mockedInstallMarketplace.mockImplementation(async () => {
+      mockedDeclManagement.mockResolvedValue({
+        connectors: [
+          managementEntry({
+            slug: "open-weather-feed",
+            label: "公开天气源",
+            description: "免鉴权公开天气查询插件",
+            contract: declEntry({
+              versionId: 88,
+              slug: "open-weather-feed",
+              label: "公开天气源",
+              description: "免鉴权公开天气查询插件",
+              authMode: "none",
+              requiredBindSources: [],
+            }),
+          }),
+        ],
+        connections: [],
+      });
+      return {
+        ok: true,
+        slug: "open-weather-feed",
+        kind: "connector",
+        version: "1.0.0",
+        note: "installed",
+        installedDeps: 0,
+        installedCapabilities: [],
+        skippedOptional: [],
+        needsAuthorization: [],
+        ready: true,
+      };
+    });
+
+    render(
+      <ToastProvider>
+        <ConnectorsTab auth={auth} layout="workspace" />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "安装「公开天气源」" }));
+    expect(await screen.findByText("已安装「公开天气源」，可直接使用")).toBeInTheDocument();
+    expect(screen.queryByText(/正在为你打开授权配置/)).not.toBeInTheDocument();
+    expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  test("P1-4：autoAuthorizePluginSlug 覆盖预设 MCP（拉起 SimplePresetConnectModal）与社区插件（直接打开详情页）", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const listSpy = vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [] });
+    mockedSearchMarketplace.mockResolvedValue({
+      method: "all",
+      results: [
+        {
+          slug: "hubspot",
+          kind: "connector",
+          name: "HubSpot",
+          description: "CRM 联系人与商机查询",
+          tags: ["CRM"],
+        },
+      ],
+    });
+
+    try {
+      const consumed1 = vi.fn();
+      const view = render(
+        <ToastProvider>
+          <ConnectorsTab
+            auth={auth}
+            layout="workspace"
+            autoAuthorizePluginSlug="amap-maps"
+            onAutoAuthorizeConsumed={consumed1}
+          />
+        </ToastProvider>,
+      );
+
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText(/安装 高德地图/)).toBeInTheDocument();
+      expect(consumed1).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(/尚未安装到当前版本/)).not.toBeInTheDocument();
+      view.unmount();
+
+      const consumed2 = vi.fn();
+      render(
+        <ToastProvider>
+          <ConnectorsTab
+            auth={auth}
+            layout="workspace"
+            autoAuthorizePluginSlug="hubspot"
+            onAutoAuthorizeConsumed={consumed2}
+          />
+        </ToastProvider>,
+      );
+
+      const detail = await screen.findByTestId("plugin-detail");
+      expect(within(detail).getByRole("heading", { name: "HubSpot" })).toBeInTheDocument();
+      expect(consumed2).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(/尚未安装到当前版本/)).not.toBeInTheDocument();
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  test("内嵌发布面板切回 OpenAPI 导入并发布草稿后，自动刷新「我的社区发布」列表", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    const listServersSpy = vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [] });
+    const previewOpenApiSpy = vi.spyOn(remoteMcpApi, "previewOpenApi").mockResolvedValue({
+      blueprint: {
+        format: "plugin-blueprint-v1",
+        slug: "acme-sync",
+        name: "Acme Sync",
+        category: "coding-dev",
+        useCases: ["自动同步 Acme 业务数据"],
+      },
+      compiledPublishBody: {
+        kind: "connector",
+        version: "1.0.0",
+        spec: { id: "acme-sync" },
+        securityDecision: {},
+      },
+      summary: {
+        title: "Acme Sync",
+        description: "Acme Sync API",
+        specVersion: "OpenAPI 3.0.3",
+        apiOrigin: "https://api.acme.example.com",
+        basePath: "/v1",
+        detectedAuth: "bearer",
+        blueprintAuthMode: "static-token",
+        totalOperationsFound: 1,
+        importedActions: 1,
+        skippedOperations: 0,
+        readActions: 1,
+        writeActions: 0,
+        highRiskActions: 0,
+        validForPublish: true,
+      },
+      warnings: [],
+      validationErrors: [],
+      actionsPreview: [
+        {
+          id: "get_me",
+          method: "GET",
+          path: "/v1/me",
+          description: "获取当前用户",
+          effect: "read",
+          riskLevel: "low",
+          paramCount: 0,
+          hasBody: false,
+        },
+      ],
+    });
+    mockedPublishMarketplaceConnector.mockResolvedValue({
+      ok: true,
+      versionId: "v-openapi-sync-1",
+      status: "pending",
+      riskFlags: [],
+      note: "submitted",
+    });
+
+    try {
+      render(
+        <ToastProvider>
+          <ConnectorsTab auth={auth} layout="workspace" developerDrawerOpen={true} />
+        </ToastProvider>,
+      );
+
+      // 1. 高级管理抽屉点击「手动发布」打开内嵌发布面板
+      fireEvent.click(await screen.findByTestId("drawer-manual-publish-btn"));
+      const publishModal = await screen.findByTestId("community-publish-modal-connector");
+
+      // 2. 点击「导入 OpenAPI 3.x 自动生成」无缝切回 OpenApiImportModal
+      fireEvent.click(
+        within(publishModal).getByTestId("connector-publish-openapi-import"),
+      );
+      const textarea = await screen.findByPlaceholderText(/openapi: "3\.0\.3"/);
+      fireEvent.change(textarea, {
+        target: { value: 'openapi: "3.0.3"\ninfo:\n  title: Acme Sync\npaths: {}' },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /解析并预览/ }));
+
+      const beforePublishCount = mockedListMarketplaceMyPublishes.mock.calls.length;
+      const publishBtn = await screen.findByRole("button", { name: /发布插件草稿/ });
+      fireEvent.click(publishBtn);
+
+      await waitFor(() => expect(mockedPublishMarketplaceConnector).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(mockedListMarketplaceMyPublishes.mock.calls.length).toBeGreaterThan(
+          beforePublishCount,
+        ),
+      );
+    } finally {
+      listServersSpy.mockRestore();
+      previewOpenApiSpy.mockRestore();
+    }
+  });
+});

@@ -26,9 +26,9 @@ import { SitesError } from '../sites/types.js'
 import { makeAnthropicProxyHandler } from './proxy/index.js'
 import { OPENAI_CHAT_GO_MAX_TOKENS } from './proxy/openAiChatGoBridge.js'
 import { OPENAI_RESPONSES_GO_MAX_TOKENS } from './proxy/openAiResponsesGoBridge.js'
+import type { AnthropicProxyDeps } from './proxy/proxyDepsTypes.js'
 import {
   ANTHROPIC_VERSION,
-  type AnthropicProxyDeps,
   PROXY_MAX_OUTPUT_TOKENS,
   estimateInputTokens,
 } from './proxy/shared.js'

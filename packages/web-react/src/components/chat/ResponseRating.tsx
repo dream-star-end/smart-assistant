@@ -242,7 +242,7 @@ export function ResponseRatingCard({
               aria-label="补充评价"
               placeholder="补充说说哪里不好（可选）"
               // text-base（≥16px）防 iOS 聚焦整页放大，md+ 回落紧凑字号（与 Input 原语同策略）。
-              className="oc-surface-recessed h-8 min-w-0 flex-1 rounded-lg border border-border-control/70 bg-surface px-2.5 text-base text-fg outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-faint focus:border-accent focus:ring-2 focus:ring-ring md:text-body"
+              className="oc-field-control h-8 min-w-0 flex-1 rounded-lg border border-border-control/30 px-2.5 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-body"
             />
             <Button size="sm" variant="secondary" shape="pill" className="oc-btn-tactile oc-btn-secondary-craft" onClick={submitDetail}>
               保存补充

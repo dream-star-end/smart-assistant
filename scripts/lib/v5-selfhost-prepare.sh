@@ -86,6 +86,7 @@ selfhost_prepare_identity() { # must run with artifact mutex held
   bun_version="$("$OC_BUN_BIN" --version)" || die "cannot bind bun version"
   SELFHOST_PREPARED_OPTIONS="$(printf '%s\n' "$key" "${FORCE_NPM_CI:-0}" \
     "${OC_V5_FORCE_WEB_BUILD:-0}" "${OC_V5_ALLOW_WORKTREE_DONOR:-0}" \
+    "${OC_RUNTIME_DISABLE_INPUT_REUSE:-0}" "${OC_V5_FORCE_RUNTIME_REBUILD:-0}" \
     "$bun_version" | sha256sum | cut -d' ' -f1)"
 }
 

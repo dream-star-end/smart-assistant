@@ -6,7 +6,12 @@
 import * as assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { cronDeliveryId, type CronJob } from '../cron.js'
-import { deliverCronOutput, type CronDeliverDeps, type CronLastActive } from '../cronDeliver.js'
+import {
+  deliverCronOutput,
+  type CronDeliverDeps,
+  type CronLastActive,
+  type CronOutboundMessage,
+} from '../cronDeliver.js'
 import type { ProactiveDeliveryResult } from '../v3WechatProactive.js'
 import type { V3WechatOutboundConfig } from '../v3WechatOutbound.js'
 
@@ -46,6 +51,7 @@ function makeDeps(opts: {
     qq: number
     wechat: number
     deliver: number
+    deliveredMsgs: CronOutboundMessage[]
     adapter: string[]
     inbox: Array<{ deliveryKey: string; title: string; bodyMd: string }>
     broadcast: string[]
@@ -55,6 +61,7 @@ function makeDeps(opts: {
     qq: 0,
     wechat: 0,
     deliver: 0,
+    deliveredMsgs: [] as CronOutboundMessage[],
     adapter: [] as string[],
     inbox: [] as Array<{ deliveryKey: string; title: string; bodyMd: string }>,
     broadcast: [] as string[],
@@ -78,7 +85,10 @@ function makeDeps(opts: {
     lastActiveChannel,
     clientsByPeer,
     channels: opts.channels ?? new Map(),
-    deliver: () => { calls.deliver++ },
+    deliver: (msg) => {
+      calls.deliver++
+      calls.deliveredMsgs.push(msg)
+    },
     makePeerKey: (userId, channel, peerId) => `${userId}:${channel}:${peerId}`,
     now: () => NOW,
     qqProactiveCfg: opts.qq ? CFG : null,
@@ -294,5 +304,42 @@ describe('deliverCronOutput — heartbeat 永不注入 webchat', () => {
     assert.equal(calls.qq, 0)
     assert.equal(calls.wechat, 0)
     assert.equal(calls.inbox.length, 0)
+  })
+})
+
+describe('deliverCronOutput — OCV5-1012 确定性 block.messageId', () => {
+  it('tryLastActiveWebchat 路径附带确定性 cron:<stableDeliveryId> messageId', async () => {
+    const { deps, calls } = makeDeps({
+      lastActive: lastActiveWebchat(),
+      onlinePeer: true,
+    })
+    await deliverCronOutput('hello', { ...JOB, deliver: 'webchat' }, { dueMinuteKey: 1, deliveryId: 'cron.det-1' }, deps)
+    assert.equal(calls.deliveredMsgs.length, 1)
+    assert.equal(calls.deliveredMsgs[0]!.blocks[0]!.messageId, 'cron:cron.det-1')
+    assert.equal(calls.deliveredMsgs[0]!.cronJob.id, JOB.id)
+  })
+
+  it('broadcastWebchat 路径附带确定性 cron:<stableDeliveryId> messageId', async () => {
+    const { deps, calls } = makeDeps({
+      extraClients: [{ send: () => {} }],
+    })
+    await deliverCronOutput('hello', { ...JOB, deliver: 'webchat' }, { dueMinuteKey: 2, deliveryId: 'cron.det-bc' }, deps)
+    assert.equal(calls.broadcast.length, 1)
+    const parsed = JSON.parse(calls.broadcast[0]!) as CronOutboundMessage
+    assert.equal(parsed.blocks[0]!.messageId, 'cron:cron.det-bc')
+    assert.equal(parsed.cronJob.id, JOB.id)
+  })
+
+  it('缺省 delivery 时基于 job/text/minute 生成同一确定性 messageId', async () => {
+    const { deps, calls } = makeDeps({
+      lastActive: lastActiveWebchat(),
+      onlinePeer: true,
+    })
+    await deliverCronOutput('same-body', { ...JOB, deliver: 'webchat' }, undefined, deps)
+    await deliverCronOutput('same-body', { ...JOB, deliver: 'webchat' }, undefined, deps)
+    assert.equal(calls.deliveredMsgs.length, 2)
+    const expected = `cron:${cronDeliveryId(`${JOB.id}:same-body`, Math.floor(NOW / 60_000))}`
+    assert.equal(calls.deliveredMsgs[0]!.blocks[0]!.messageId, expected)
+    assert.equal(calls.deliveredMsgs[1]!.blocks[0]!.messageId, expected)
   })
 })

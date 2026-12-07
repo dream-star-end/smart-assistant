@@ -29,8 +29,7 @@ export const PAGE_SIZE = 50;
 export const SEARCH_DEBOUNCE_MS = 250;
 
 /** 前端虚拟分组：无 projectId 的会话归入此组。不写入数据库。项目默认收起，这一组默认展开。 */
-export const DEFAULT_PROJECT_ID = "__oc_virtual_default__";
-export const DEFAULT_PROJECT_NAME = "未分类";
+export { DEFAULT_PROJECT_ID, DEFAULT_PROJECT_NAME } from "../../lib/projectConstants";
 
 /** 运行中会话的累计用时刷新间隔。不要每秒重渲整个列表。 */
 export const SIDEBAR_DURATION_TICK_MS = 30_000;

@@ -9,10 +9,19 @@
  */
 
 import type { Dispatcher } from 'undici'
-import { query } from '../db/queries.js'
 import { decryptToBuffer } from '../crypto/aead.js'
 import { loadKmsKey, zeroBuffer } from '../crypto/keys.js'
+import { query } from '../db/queries.js'
+import { type Logger, rootLogger } from '../logging/logger.js'
 import { getDispatcherForAccount } from './egressDispatcher.js'
+import {
+  type Persona,
+  acceptLanguageForRegion,
+  isPersonaAlignedWithRegion,
+  timezoneForRegion,
+} from './persona.js'
+
+const defaultLog = rootLogger.child({ subsys: 'codexEgress' })
 
 export type CodexEgressErrorCode =
   | 'account_not_found'
@@ -40,7 +49,9 @@ interface RawCodexEgressRow {
   provider: string
   status: string
   egress_proxy_id: string | null
+  persona?: Partial<Persona> | null
   proxy_status: string | null
+  proxy_region?: string | null
   proxy_url_enc: Buffer | null
   proxy_url_nonce: Buffer | null
 }
@@ -49,12 +60,17 @@ export interface CodexEgressDispatcher {
   accountId: bigint
   proxyId: bigint
   dispatcher: Dispatcher
+  proxyRegion?: string | null
+  personaTimezone?: string | null
+  acceptLanguage?: string
+  personaDrifted?: boolean
 }
 
 export interface CodexEgressResolverDeps {
   queryFn?: typeof query
   keyFn?: () => Buffer
   dispatcherFactory?: typeof getDispatcherForAccount
+  logger?: Pick<Logger, 'warn'>
 }
 
 export async function resolveCodexAccountEgressDispatcher(
@@ -73,13 +89,16 @@ export async function resolveOfficialOAuthAccountEgressDispatcher(
   const queryFn = deps.queryFn ?? query
   const keyFn = deps.keyFn ?? loadKmsKey
   const dispatcherFactory = deps.dispatcherFactory ?? getDispatcherForAccount
+  const log = deps.logger ?? defaultLog
 
   const res = await queryFn<RawCodexEgressRow>(
     `SELECT a.id::text AS id,
             a.provider,
             a.status,
             a.egress_proxy_id::text AS egress_proxy_id,
+            a.persona,
             ep.status AS proxy_status,
+            ep.region AS proxy_region,
             ep.url_enc AS proxy_url_enc,
             ep.url_nonce AS proxy_url_nonce
        FROM claude_accounts a
@@ -89,7 +108,9 @@ export async function resolveOfficialOAuthAccountEgressDispatcher(
   )
   const row = res.rows[0]
   if (!row) {
-    throw new CodexEgressError('account_not_found', `codex account ${id} not found`, { accountId: id })
+    throw new CodexEgressError('account_not_found', `codex account ${id} not found`, {
+      accountId: id,
+    })
   }
   if (row.provider !== provider) {
     throw new CodexEgressError(
@@ -99,11 +120,10 @@ export async function resolveOfficialOAuthAccountEgressDispatcher(
     )
   }
   if (row.status !== 'active') {
-    throw new CodexEgressError(
-      'account_not_active',
-      `codex account ${id} is ${row.status}`,
-      { accountId: id, proxyId: row.egress_proxy_id },
-    )
+    throw new CodexEgressError('account_not_active', `codex account ${id} is ${row.status}`, {
+      accountId: id,
+      proxyId: row.egress_proxy_id,
+    })
   }
   if (row.egress_proxy_id === null) {
     throw new CodexEgressError('proxy_missing', `codex account ${id} has no egress proxy`, {
@@ -120,7 +140,7 @@ export async function resolveOfficialOAuthAccountEgressDispatcher(
   }
 
   let proxyUrl = ''
-  const key = keyFn()
+  const key = Buffer.from(keyFn())
   try {
     const proxyUrlBuf = decryptToBuffer(row.proxy_url_enc, row.proxy_url_nonce, key)
     try {
@@ -148,9 +168,55 @@ export async function resolveOfficialOAuthAccountEgressDispatcher(
     )
   }
 
+  const proxyRegion =
+    typeof row.proxy_region === 'string' && row.proxy_region.trim().length > 0
+      ? row.proxy_region.trim().toUpperCase()
+      : null
+  const rawPersona = row.persona && typeof row.persona === 'object' ? row.persona : null
+  const personaTz =
+    typeof rawPersona?.timezone === 'string' && rawPersona.timezone.trim().length > 0
+      ? rawPersona.timezone.trim()
+      : null
+  const personaLang =
+    typeof rawPersona?.accept_language === 'string' && rawPersona.accept_language.trim().length > 0
+      ? rawPersona.accept_language.trim()
+      : null
+
+  let personaTimezone: string | null
+  let acceptLanguage: string
+  let personaDrifted = false
+
+  if (proxyRegion !== null) {
+    if (isPersonaAlignedWithRegion(rawPersona, proxyRegion)) {
+      personaTimezone = personaTz ?? timezoneForRegion(proxyRegion)
+      acceptLanguage = personaLang ?? acceptLanguageForRegion(proxyRegion)
+    } else {
+      personaTimezone = timezoneForRegion(proxyRegion)
+      acceptLanguage = acceptLanguageForRegion(proxyRegion)
+      personaDrifted = true
+      log.warn('codex_egress_persona_region_drift', {
+        accountId: id,
+        provider,
+        proxyId: row.egress_proxy_id,
+        proxyRegion,
+        personaTimezone: personaTz,
+        personaAcceptLanguage: personaLang,
+        alignedTimezone: personaTimezone,
+        alignedAcceptLanguage: acceptLanguage,
+      })
+    }
+  } else {
+    personaTimezone = personaTz
+    acceptLanguage = personaLang ?? acceptLanguageForRegion(null)
+  }
+
   return {
     accountId: BigInt(row.id),
     proxyId: BigInt(row.egress_proxy_id),
     dispatcher: dispatcher as Dispatcher,
+    proxyRegion,
+    personaTimezone,
+    acceptLanguage,
+    personaDrifted,
   }
 }

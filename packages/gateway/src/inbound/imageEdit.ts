@@ -16,7 +16,8 @@ import {
   type OutpaintAspect,
 } from '../imageEdit.js'
 import { V3_CODEX_RELAY_PREFIX } from '../v3CodexRelay.js'
-import type { AgentSession, ExternalTurnGuard } from '../sessionManager.js'
+import type { ExternalTurnGuard } from '../session/types.js'
+import type { AgentSession } from '../sessionTypes.js'
 import type { PromptQueueTurnLifecycle } from '../promptQueueCoordinator.js'
 import type {
   ExtendedInboundMessage,

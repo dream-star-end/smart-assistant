@@ -138,8 +138,19 @@ function sanitizeSummaryMarkdown(raw: string, bqPrefix: string): string {
   return cleaned.replace(/^#{1,6}\s+/, "").replace(/^(\d+)([.)])\s+/, "$1\\$2 ").replace(/^([-*+])\s+/, "\\$1 ").replace(/^>\s?/, "\\> ") || "展开详情";
 }
 
+function stripTrailingQuoteBlankLines(rawBody: string): string {
+  let end = rawBody.length;
+  while (end > 0) {
+    const nl = rawBody.lastIndexOf("\n", end - 1);
+    if (nl < 0) break;
+    if (!/^[ \t]*(?:>[ \t]?)*$/.test(rawBody.slice(nl + 1, end))) break;
+    end = nl > 0 && rawBody.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+  }
+  return end === rawBody.length ? rawBody : rawBody.slice(0, end);
+}
+
 function normalizeBodySegment(rawBody: string, linePrefix: string): string {
-  const trimmedEnd = rawBody.replace(/(?:\r?\n[ \t]*(?:>[ \t]?)*)+$/, "");
+  const trimmedEnd = stripTrailingQuoteBlankLines(rawBody);
   if (!trimmedEnd.trim()) return "";
   return /^[ \t]*\r?\n/.test(trimmedEnd) ? trimmedEnd.replace(/^(?:[ \t]*\r?\n)+/, "") : `${linePrefix}${trimmedEnd.trimStart()}`;
 }

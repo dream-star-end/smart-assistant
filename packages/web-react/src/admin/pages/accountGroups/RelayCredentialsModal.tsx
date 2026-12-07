@@ -239,7 +239,6 @@ function CreateCredentialForm({ groupId, onCreated }: { groupId: string; onCreat
         <Field label="preferred_auth_method">
           <Select value={authMethod} onChange={(e) => setAuthMethod(e.target.value)}>
             <option value="apikey">apikey</option>
-            <option value="chatgpt">chatgpt</option>
           </Select>
         </Field>
       </div>

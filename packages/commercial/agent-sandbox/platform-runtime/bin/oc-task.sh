@@ -20,11 +20,14 @@ ticket   list [--project-id ID] [--status S] [--type T] [--priority P] [--assign
                 [--body MD] [--priority P0-P3] [--severity S] [--labels a,b] [--assignee A]
          update <idOrIdent> --expected-version N [--title T] [--body MD] [--priority P]
                 [--severity S] [--labels a,b] [--assignee A] [--blocked-reason R]
+         approve <idOrIdent> --expected-version N [--owner agent:<id>]
          claim <idOrIdent> --expected-version N [--owner agent:<id>]
          advance <idOrIdent> --expected-version N [--summary TEXT] [--output-md MD] [--run-id ID]
          block <idOrIdent> --expected-version N --reason TEXT [--evidence LINK]
          done <idOrIdent> --expected-version N --reason TEXT --evidence LINK
               agent 关单必须给理由与证据链接(PR、提交、日志路径等),写入审计;重开只能由人
+         cancel <idOrIdent> --expected-version N --reason TEXT --evidence LINK [--owner agent:<id>]
+              个人版 agent 取消单据必须给理由与证据链接,写入 cancel_audit 审计;商业版拒绝 403,重开只能由人
          comment <idOrIdent> --body MD [--run-id ID]
 relation add <fromIdOrIdent> --to <toIdOrIdent> --kind parent|blocks|related
          remove <relationId>

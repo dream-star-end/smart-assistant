@@ -21,6 +21,9 @@ export * from './staticKeyProviders.js'
 export * from './research.js'
 export * from './agentVisibility.js'
 export * from './collaboration.js'
+export * from './expertTeam.js'
+export * from './roundtable.js'
+export * from './swarmPlaybookCatalog.js'
 export * from './marketplaceTaxonomy.js'
 export * from './pluginManifest.js'
 export * from './pluginUi.js'
@@ -29,7 +32,7 @@ export * from './modelAuthority.js'
 export * from './dispatchAuthority.js'
 export * from './losslessTurnTape.js'
 export * from './containerPreview.js'
-export * from './chatgptProxy.js'
+export * from './changelog.js'
 export * from './internalRoutes.js'
 export * from './toolFailureAudit.js'
 export * from './turnErrorTaxonomy.js'
@@ -51,6 +54,10 @@ export * from './serverFeatures.js'
 
 export { measureLogWrite, takeLogWriteTimingSnapshot } from './logWriteTiming.js'
 export {
+  extractSwarmSteerIdempotencyKey,
+  normalizeSwarmIdempotencyKey,
+} from './swarmIdempotency.js'
+export {
   DELEGATE_ALLOWED_MODEL_FAMILIES,
   SCIENTIFIC_AUDIT_STRONG_POOL_LABEL,
   resolveCanonicalModelFamily,
@@ -63,6 +70,8 @@ export type {
   ScientificAuditRejectReason,
   ScientificAuditEligibility,
 } from './delegateModelPolicy.js'
+
+export * from './antigravityFailover.js'
 
 export * from './upstreamRetryHint.js'
 
@@ -405,4 +414,4 @@ export type {
 } from './exec-env/index.js'
 
 export { GOVERNANCE_APPROVAL_ID_RE } from './selfhostGovernance.js'
-export type { GovernanceMode, GovernanceEffectiveMode, SafetyLightLevel, GovernanceApprovalKind, GovernanceApprovalClassification, GovernanceRiskCategory, GovernanceApprovalRecommendation, GovernanceApprovalStatus, GovernanceSafetyLightKey, GovernanceResumeStatus, GovernanceSafetyLight, GovernanceStewardVerdict, GovernanceApprovalDecision, PendingGovernanceApproval, DecideGovernanceApprovalRequest, GovernanceCockpitGauge, GovernanceAuditItem, GovernanceModeState, GovernanceBreakerState, GovernanceCockpitSummary, GovernanceOverviewResponse } from './selfhostGovernance.js'
+export type { GovernanceMode, GovernanceEffectiveMode, SafetyLightLevel, GovernanceApprovalKind, GovernanceApprovalMode, GovernanceAgentAuditVerdict, GovernanceAgentAuditResult, GovernanceApprovalPolicy, GovernanceApprovalClassification, GovernanceRiskCategory, GovernanceApprovalRecommendation, GovernanceApprovalStatus, GovernanceSafetyLightKey, GovernanceResumeStatus, GovernanceSafetyLight, GovernanceStewardVerdict, GovernanceApprovalDecision, PendingGovernanceApproval, DecideGovernanceApprovalRequest, AutoAuditGovernanceApprovalRequest, GovernanceCockpitGauge, GovernanceAuditItem, GovernanceModeState, GovernanceBreakerState, GovernanceCockpitSummary, GovernanceOverviewResponse } from './selfhostGovernance.js'

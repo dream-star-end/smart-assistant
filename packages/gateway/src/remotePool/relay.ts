@@ -10,6 +10,7 @@ import { closeSync, constants, fsyncSync, mkdirSync, openSync, writeFileSync } f
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { isRecord, readBoundedJson } from '@openclaude/kernel'
 import {
   GENESIS_RAW_EVIDENCE_DIGEST,
   advanceRawEvidenceDigest,
@@ -19,7 +20,6 @@ import {
   remoteCanonicalJson,
   remoteCanonicalSha256,
   sameRemoteExecutionBackend,
-  validatePendingToolRequest,
   verifyAuthority,
   verifyTurnLease,
   type AuthorityKeyring,
@@ -33,9 +33,21 @@ import {
 } from '@openclaude/protocol'
 import { REMOTE_V4_TOOL_RESULT_MAX_BYTES, assertCc5ToolResult, type Cc5ToolResult } from './toolCatalog.js'
 import { isRemoteResourceCode, memoryRejection, nodeMemoryError } from '../execEnv/remoteNodeMemory.js'
+import {
+  REMOTE_DRIVER_CONTRACT,
+  isVisionTransportSupportedForDriver,
+  normalizeRemoteEffort,
+  normalizeRemoteServiceTierFromContract,
+} from './driverContract.js'
 import { DriverWorkerClient, type DriverWorkerInfo } from './driverWorkerClient.js'
 import { RemoteObservationGate } from './observationGate.js'
 import { readJsonLines } from './sshTransport.js'
+import {
+  applyRelayToolCancel, assertToolInflightCapacity, decodeValidatedToolRequestWireBody,
+  formatToolNextReply, parseToolCancelFrame, reconcilePendingToolCancel, verifyObservedToolCompleted,
+  verifyObservedToolsAtTerminal, waitRelayToolAcknowledgements,
+  type PendingToolCancel, type PendingToolState,
+} from './relayToolCancel.js'
 import {
   assertRemotePoolBinding,
   remotePoolBackendOf,
@@ -51,12 +63,17 @@ import {
 const MAX_BODY_BYTES = 16 * 1024 * 1024
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 const MAX_TOOL_BODY_BYTES = 6 * 1024 * 1024
+const INITIAL_PREFLIGHT_REUSE_TTL_MS = 60_000
 const CONTENT_BLOB_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const CONTENT_MIME_RE = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i
-const TEXT_ONLY_REMOTE_DRIVERS = new Set<string>()
 
 export function validateRemoteTurnContentBlocks(raw: unknown): RemoteDriverTurnContentBlock[] {
-  remotePoolNeed(Array.isArray(raw) && raw.length > 0 && raw.length <= 64, 'REMOTE_CONTENT_BLOCK_INVALID')
+  remotePoolNeed(
+    Array.isArray(raw) &&
+      raw.length > 0 &&
+      raw.length <= REMOTE_DRIVER_CONTRACT.wire.maxContentBlocksPerTurn,
+    'REMOTE_CONTENT_BLOCK_INVALID',
+  )
   const out: RemoteDriverTurnContentBlock[] = []
   for (const item of raw) {
     remotePoolNeed(item !== null && typeof item === 'object' && !Array.isArray(item), 'REMOTE_CONTENT_BLOCK_INVALID')
@@ -116,25 +133,17 @@ export function validateRemoteTurnContentBlocks(raw: unknown): RemoteDriverTurnC
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   remotePoolNeed(req.method === 'POST' && !req.headers['transfer-encoding'], 'REMOTE_HTTP_INVALID')
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const part of req) {
-    size += part.length
-    remotePoolNeed(size <= MAX_BODY_BYTES, 'REMOTE_HTTP_BODY_OVERFLOW')
-    chunks.push(part)
+  let parsed: unknown
+  try {
+    parsed = await readBoundedJson(req, MAX_BODY_BYTES, { fatalUtf8: true })
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === 'PAYLOAD_TOO_LARGE') {
+      remotePoolNeed(false, 'REMOTE_HTTP_BODY_OVERFLOW')
+    }
+    throw err
   }
-  const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
-  remotePoolNeed(parsed && typeof parsed === 'object' && !Array.isArray(parsed), 'REMOTE_HTTP_BODY_INVALID')
+  remotePoolNeed(isRecord(parsed), 'REMOTE_HTTP_BODY_INVALID')
   return parsed as Record<string, unknown>
-}
-
-interface PendingToolState {
-  readonly seq: number
-  readonly wireBody: Record<string, unknown>
-  readonly request: RemotePendingToolRequest
-  delivered: boolean
-  result?: Cc5ToolResult
-  acknowledged: boolean
 }
 
 interface PendingControlWaiter {
@@ -156,9 +165,12 @@ export interface RemotePoolRelayOptions {
   readonly journalDir: string
   readonly finance: RemotePoolFinancePort
   readonly worker?: DriverWorkerClient
+  /** Epoch ms when `host.preflight()` already passed during lane creation; avoids duplicate cold SSH RTT. */
+  readonly initialPreflightPassedAt?: number
   readonly onNativeSession?: (nativeSessionId: string) => Promise<void>
   readonly onRemoteStart?: () => Promise<void>
   readonly observeFrame?: (channel: 'app' | 'tool', frame: unknown) => void
+  readonly toolAckTimeoutMs?: number
   readonly observationOptions?: {
     readonly testFaultBypassObservation?: boolean
     readonly testFaultAllowDuplicateClaim?: boolean
@@ -198,6 +210,7 @@ export class RemotePoolRelay {
   private readonly onNativeSession: (nativeSessionId: string) => Promise<void>
   private readonly onRemoteStart: () => Promise<void>
   private readonly observeFrame?: (channel: 'app' | 'tool', frame: unknown) => void
+  private readonly toolAckTimeoutMs?: number
   private readonly observationOptions?: RemotePoolRelayOptions['observationOptions']
   private readonly sandboxDuplicateFaultMode: boolean
 
@@ -240,7 +253,9 @@ export class RemotePoolRelay {
   private readonly usedAuthorities = new Set<string>()
   private readonly usedCommandIds = new Set<string>()
   private readonly tools = new Map<string, PendingToolState>()
+  private readonly pendingCancels = new Map<string, PendingToolCancel>()
   private readonly observedTurnCallIds = new Set<string>()
+  private pendingToolSocketRequests = 0
   private readonly pendingControlReplies = new Map<string, PendingControlWaiter>()
   private readonly settledTerminals = new Map<string, SettledTerminalRecord>()
 
@@ -257,6 +272,7 @@ export class RemotePoolRelay {
 
   private observation?: RemoteObservationGate
   private catalogHash?: string
+  private initialPreflightPassedAt?: number
   private admitted?: { authority: string; lease: string; payload: ModelAuthorityPayload; turnKey: string }
   private financeTurn?: RemotePoolFinanceTurn
   private expiry?: ReturnType<typeof setTimeout>
@@ -269,11 +285,13 @@ export class RemotePoolRelay {
     this.spec = options.spec
     this.journalDir = options.journalDir
     this.finance = options.finance
+    this.initialPreflightPassedAt = options.initialPreflightPassedAt
     this.ownsWorker = !options.worker
     this.worker = options.worker ?? new DriverWorkerClient({ registryPath: options.spec.registryPath })
     this.onNativeSession = options.onNativeSession ?? (async () => {})
     this.onRemoteStart = options.onRemoteStart ?? (async () => {})
     this.observeFrame = options.observeFrame
+    this.toolAckTimeoutMs = options.toolAckTimeoutMs
     this.observationOptions = options.observationOptions
     this.sandboxDuplicateFaultMode =
       options.observationOptions?.testFaultAllowDuplicateClaim === true &&
@@ -470,12 +488,35 @@ export class RemotePoolRelay {
     const socket = (this.socket = this.host.open('tool-socket'))
     return new Promise((resolve, reject) => {
       let ready = false
+      let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.stateEvents.removeListener('change', onRevoked)
+      }
+      const fail = (err: Error) => {
+        cleanup()
+        if (!settled) {
+          settled = true
+          reject(err)
+        }
+        try {
+          socket.kill('SIGKILL')
+        } catch (killErr) {
+          void killErr
+        }
+        this.fence(err.message)
+      }
+      const onRevoked = () => {
+        if (!ready && this.revoked) {
+          fail(new Error(this.firstCause ?? 'REMOTE_RELAY_FENCED'))
+        }
+      }
       const timer = setTimeout(() => fail(new Error('REMOTE_TOOL_SOCKET_TIMEOUT')), 30_000)
       timer.unref()
-      const fail = (err: Error) => {
-        clearTimeout(timer)
-        reject(err)
-        this.fence(err.message)
+      this.stateEvents.on('change', onRevoked)
+      if (this.revoked) {
+        onRevoked()
+        return
       }
       readJsonLines(
         socket,
@@ -502,7 +543,8 @@ export class RemotePoolRelay {
               'REMOTE_SOCKET_READY_INVALID',
             )
             ready = true
-            clearTimeout(timer)
+            settled = true
+            cleanup()
             resolve()
             return
           }
@@ -512,6 +554,10 @@ export class RemotePoolRelay {
             /^REMOTE_SOCKET_[A-Z0-9_]+$/.test(row.code)
           ) {
             throw new Error(row.code)
+          }
+          if (row.kind === 'tool-cancel') {
+            this.handleToolSocketCancel(row)
+            return
           }
           remotePoolNeed(
             row.kind === 'tool-request' && row.seq === ++this.socketSeq && typeof row.body === 'string',
@@ -539,12 +585,35 @@ export class RemotePoolRelay {
     const app = (this.app = this.host.open('launch'))
     return new Promise((resolve, reject) => {
       let ready = false
+      let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.stateEvents.removeListener('change', onRevoked)
+      }
+      const fail = (err: Error) => {
+        cleanup()
+        if (!settled) {
+          settled = true
+          reject(err)
+        }
+        try {
+          app.kill('SIGKILL')
+        } catch (killErr) {
+          void killErr
+        }
+        this.fence(err.message)
+      }
+      const onRevoked = () => {
+        if (!ready && this.revoked) {
+          fail(new Error(this.firstCause ?? 'REMOTE_RELAY_FENCED'))
+        }
+      }
       const timer = setTimeout(() => fail(new Error('REMOTE_APP_READY_TIMEOUT')), 30_000)
       timer.unref()
-      const fail = (err: Error) => {
-        clearTimeout(timer)
-        reject(err)
-        this.fence(err.message)
+      this.stateEvents.on('change', onRevoked)
+      if (this.revoked) {
+        onRevoked()
+        return
       }
       readJsonLines(
         app,
@@ -561,7 +630,8 @@ export class RemotePoolRelay {
             }
             remotePoolNeed(row.kind === 'ready', row.kind === 'error' ? String(row.code) : 'REMOTE_APP_READY_INVALID')
             ready = true
-            clearTimeout(timer)
+            settled = true
+            cleanup()
             this.record('ready', row)
             resolve()
             return
@@ -675,58 +745,47 @@ export class RemotePoolRelay {
     }
   }
 
+  private handleToolSocketCancel(row: Record<string, unknown>): void {
+    applyRelayToolCancel({
+      parsed: parseToolCancelFrame(row), active: this.active, localStopped: this.localStopped,
+      tools: this.tools, pendingCancels: this.pendingCancels,
+      record: (kind, val) => this.record(kind, val), publish: (frame) => this.publish(frame),
+      emitStateChange: () => { this.stateEvents.emit('change') },
+    })
+  }
+
   private async handleToolSocketRequest(rawBytes: Buffer, seq: number): Promise<void> {
     remotePoolNeed(!this.localStopped && this.active && this.dispatching, 'REMOTE_TOOL_OUTSIDE_ACTIVE_TURN')
+    assertToolInflightCapacity(this.tools)
     this.appendEvidence('fixed_mcp', rawBytes)
-    const wireBody = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawBytes)) as Record<string, unknown>
-    remotePoolNeed(
-      wireBody &&
-        typeof wireBody === 'object' &&
-        wireBody.version === 4 &&
-        wireBody.driverId === this.binding.driverId &&
-        wireBody.engineId === this.binding.engineId &&
-        wireBody.operationId === this.binding.operationId &&
-        wireBody.runId === this.binding.runId &&
-        wireBody.generation === this.binding.generation &&
-        wireBody.profileId === this.binding.profileId &&
-        wireBody.authEpoch === this.binding.authEpoch &&
-        typeof wireBody.callId === 'string' &&
-        (!this.tools.has(wireBody.callId) || this.sandboxDuplicateFaultMode),
-      'REMOTE_TOOL_WIRE_BODY_INVALID',
-    )
-    const pendingReq = validatePendingToolRequest({
-      rpcId: wireBody.rpcId,
-      callId: wireBody.callId,
-      nativeSessionId: wireBody.nativeSessionId,
-      ...(wireBody.nativeTurnId !== undefined ? { nativeTurnId: wireBody.nativeTurnId } : {}),
-      server: wireBody.server,
-      name: wireBody.name,
-      arguments: wireBody.arguments,
-      argsHash: wireBody.argsHash,
+    const { wireBody, pendingReq } = decodeValidatedToolRequestWireBody({
+      rawBytes, binding: this.binding, tools: this.tools, sandboxDuplicateFaultMode: this.sandboxDuplicateFaultMode,
     })
     this.record('tool-attempt', wireBody)
-
-    await this.observation!.authorize({
-      ...pendingReq,
-      operationId: String(wireBody.operationId),
-      generation: String(wireBody.generation),
-      profileId: String(wireBody.profileId),
-      authEpoch: String(wireBody.authEpoch),
-    })
-
-    remotePoolNeed(!this.revoked && !this.localStopped && this.admitted !== undefined, 'REMOTE_TOOL_REVOKED')
-    this.verifyAuthorityAndLease(this.admitted.authority, this.admitted.lease, true)
-    const toolMapKey =
-      this.sandboxDuplicateFaultMode && this.tools.has(pendingReq.callId)
-        ? `${pendingReq.callId}#dup${seq}`
-        : pendingReq.callId
-    this.tools.set(toolMapKey, {
-      seq,
-      wireBody,
-      request: pendingReq,
-      delivered: false,
-      acknowledged: false,
-    })
+    this.pendingToolSocketRequests += 1
+    try {
+      await this.observation!.authorize({
+        ...pendingReq,
+        operationId: String(wireBody.operationId), generation: String(wireBody.generation),
+        profileId: String(wireBody.profileId), authEpoch: String(wireBody.authEpoch),
+      })
+      remotePoolNeed(!this.revoked && !this.localStopped && this.admitted !== undefined, 'REMOTE_TOOL_REVOKED')
+      this.verifyAuthorityAndLease(this.admitted.authority, this.admitted.lease, true)
+      const toolMapKey =
+        this.sandboxDuplicateFaultMode && this.tools.has(pendingReq.callId)
+          ? `${pendingReq.callId}#dup${seq}`
+          : pendingReq.callId
+      const entry: PendingToolState = { seq, wireBody, request: pendingReq, delivered: false, acknowledged: false }
+      this.tools.set(toolMapKey, entry)
+      reconcilePendingToolCancel({
+        entry, pendingCancels: this.pendingCancels,
+        record: (kind, val) => this.record(kind, val), publish: (frame) => this.publish(frame),
+        emitStateChange: () => { this.stateEvents.emit('change') },
+      })
+    } finally {
+      this.pendingToolSocketRequests -= 1
+      this.acknowledgements.emit('change')
+    }
   }
 
   private async dispatchCommand(
@@ -851,12 +910,8 @@ export class RemotePoolRelay {
       }
 
       if (p.kind === 'toolCallObserved') {
-        if (p.phase === 'started') {
-          this.observedTurnCallIds.add(p.callId)
-        } else {
-          const tool = this.tools.get(p.callId)
-          remotePoolNeed(tool?.result !== undefined, 'REMOTE_TOOL_COMPLETED_BEFORE_RESULT')
-        }
+        if (p.phase === 'started') this.observedTurnCallIds.add(p.callId)
+        else await verifyObservedToolCompleted({ callId: p.callId, tools: this.tools, stateEvents: this.stateEvents, isRevoked: () => this.revoked })
       } else if (p.kind === 'usage') {
         remotePoolNeed(this.usagePolicy !== undefined && p.semanticsId === this.usagePolicy.semanticsId, 'REMOTE_USAGE_SEMANTICS_MISMATCH')
         if (!this.dispatching || p.scopeId === 'resume_replay') {
@@ -897,25 +952,6 @@ export class RemotePoolRelay {
     return Object.freeze(out)
   }
 
-  private waitToolAcknowledgements(): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const finish = (err?: Error) => {
-        clearTimeout(timer)
-        this.acknowledgements.removeListener('change', check)
-        if (err) reject(err)
-        else resolve()
-      }
-      const check = () => {
-        if (this.revoked) finish(new Error('REMOTE_TOOL_RECEIPT_UNPROVEN'))
-        else if ([...this.tools.values()].every((t) => t.result !== undefined && t.acknowledged)) finish()
-      }
-      const timer = setTimeout(() => finish(new Error('REMOTE_TOOL_RECEIPT_UNPROVEN')), 10_000)
-      timer.unref()
-      this.acknowledgements.on('change', check)
-      check()
-    })
-  }
-
   private async settleTerminal(
     terminalId: string,
     nativeStatus: 'success' | 'error' | 'interrupted',
@@ -932,12 +968,17 @@ export class RemotePoolRelay {
     )
     if (nativeStatus === 'success') {
       remotePoolNeed(this.usageSampleCount > 0 && this.latestUsageCounters !== undefined, 'REMOTE_MISSING_USAGE_SAMPLE')
-      remotePoolNeed(
-        [...this.observedTurnCallIds].every((id) => this.tools.get(id)?.result !== undefined),
-        'REMOTE_TOOL_RECEIPT_UNPROVEN',
-      )
     }
-    await this.waitToolAcknowledgements()
+    await waitRelayToolAcknowledgements({
+      tools: this.tools, acknowledgements: this.acknowledgements, isRevoked: () => this.revoked,
+      getPendingToolSocketRequests: () => this.pendingToolSocketRequests, timeoutMs: this.toolAckTimeoutMs,
+    })
+    if (nativeStatus === 'success') {
+      verifyObservedToolsAtTerminal({
+        terminalId, observedTurnCallIds: this.observedTurnCallIds, tools: this.tools,
+        pendingToolSocketRequests: this.pendingToolSocketRequests, record: (kind, val) => this.record(kind, val),
+      })
+    }
 
     const countersFinal =
       this.latestUsageCounters ??
@@ -1079,7 +1120,7 @@ export class RemotePoolRelay {
         Object.keys(catalog).join(',') === 'tools' &&
         Array.isArray(catalog.tools) &&
         catalog.tools.length > 0 &&
-        catalog.tools.length <= 128 &&
+        catalog.tools.length <= REMOTE_DRIVER_CONTRACT.wire.maxToolsPerCatalog &&
         catalog.tools.every(
           (t) =>
             typeof t?.name === 'string' &&
@@ -1100,12 +1141,19 @@ export class RemotePoolRelay {
       instructions === undefined || (!instructions.includes('\u0000') && Buffer.byteLength(instructions, 'utf8') <= 1024 * 1024),
       'REMOTE_INSTRUCTIONS_INVALID',
     )
+    remotePoolNeed(
+      v.effort === undefined || (typeof v.effort === 'string' && v.effort.trim().length > 0),
+      'REMOTE_ADMIT_EFFORT_INVALID',
+    )
+    const effort = normalizeRemoteEffort(v.effort)
 
     const info = await this.ensureDriverInfo()
     this.epoch += 1
     this.usedCommandIds.clear()
     this.tools.clear()
+    this.pendingCancels.clear()
     this.observedTurnCallIds.clear()
+    this.pendingToolSocketRequests = 0
     this.turnHostAttempted = false
     this.dispatching = false
     this.newTurnAcked = false
@@ -1141,14 +1189,21 @@ export class RemotePoolRelay {
     this.armLeaseTimer(v.lease)
     try {
     if (!this.launched) {
-      const pre = await this.host.preflight()
-      if (!pre.memoryOk) {
-        const reason =
-          pre.code === 'REMOTE_NODE_TASKS_EXHAUSTED'
-            ? 'REMOTE_NODE_TASKS_EXHAUSTED'
-            : 'REMOTE_NODE_MEMORY_EXHAUSTED'
-        this.memoryRefused = reason
-        throw nodeMemoryError(pre.activeSessions, reason)
+      const preflightAgeMs =
+        typeof this.initialPreflightPassedAt === 'number'
+          ? Date.now() - this.initialPreflightPassedAt
+          : Number.POSITIVE_INFINITY
+      this.initialPreflightPassedAt = undefined
+      if (!(preflightAgeMs >= 0 && preflightAgeMs < INITIAL_PREFLIGHT_REUSE_TTL_MS)) {
+        const pre = await this.host.preflight()
+        if (!pre.memoryOk) {
+          const reason =
+            pre.code === 'REMOTE_NODE_TASKS_EXHAUSTED'
+              ? 'REMOTE_NODE_TASKS_EXHAUSTED'
+              : 'REMOTE_NODE_MEMORY_EXHAUSTED'
+          this.memoryRefused = reason
+          throw nodeMemoryError(pre.activeSessions, reason)
+        }
       }
       this.launched = true
       this.turnHostAttempted = true
@@ -1163,9 +1218,12 @@ export class RemotePoolRelay {
         throw err
       }
       remotePoolNeed(!this.revoked, 'REMOTE_REVOKED_AFTER_PROVISION')
-      await this.openSocket()
-      remotePoolNeed(!this.revoked, 'REMOTE_REVOKED_AFTER_SOCKET')
-      await this.openApp()
+      const [socketOutcome, appOutcome] = await Promise.allSettled([
+        this.openSocket(),
+        this.openApp(),
+      ])
+      if (socketOutcome.status === 'rejected') throw socketOutcome.reason
+      if (appOutcome.status === 'rejected') throw appOutcome.reason
       remotePoolNeed(!this.revoked, 'REMOTE_REVOKED_AFTER_APP')
 
       const initReply = await this.dispatchCommand(
@@ -1174,6 +1232,7 @@ export class RemotePoolRelay {
           commandId: `init-${this.epoch}`,
           model: this.spec.manifest.model,
           ...(instructions !== undefined ? { instructions } : {}),
+          ...(effort !== undefined ? { effort } : {}),
         },
         { publishReplies: false, waitReply: true },
       )
@@ -1190,6 +1249,7 @@ export class RemotePoolRelay {
           kind: 'resume', commandId: `resume-${this.epoch}`, model: this.spec.manifest.model,
           nativeSessionId: preboundSessionId ?? 'new',
           ...(instructions !== undefined ? { instructions } : {}),
+          ...(effort !== undefined ? { effort } : {}),
         },
         { publishReplies: false, waitReply: true },
       )
@@ -1233,6 +1293,7 @@ export class RemotePoolRelay {
             commandId: `init-${this.epoch}`,
             model: this.spec.manifest.model,
             ...(instructions !== undefined ? { instructions } : {}),
+            ...(effort !== undefined ? { effort } : {}),
           },
           { publishReplies: false, waitReply: true },
         )
@@ -1245,6 +1306,7 @@ export class RemotePoolRelay {
           model: this.spec.manifest.model,
           nativeSessionId: this.nativeSessionId,
           ...(instructions !== undefined ? { instructions } : {}),
+          ...(effort !== undefined ? { effort } : {}),
         },
         { publishReplies: false, waitReply: true },
       )
@@ -1331,21 +1393,18 @@ export class RemotePoolRelay {
       }
       const tierPatch: { serviceTier?: 'standard' | 'fast' | 'ultrafast' } = {}
       if (cmd.serviceTier !== undefined) {
-        remotePoolNeed(
-          cmd.serviceTier === 'standard' ||
-            cmd.serviceTier === 'fast' ||
-            cmd.serviceTier === 'ultrafast',
-          'REMOTE_SERVICE_TIER_INVALID',
-        )
-        tierPatch.serviceTier = cmd.serviceTier
+        const normalizedTier = normalizeRemoteServiceTierFromContract(cmd.serviceTier)
+        remotePoolNeed(normalizedTier !== undefined, 'REMOTE_SERVICE_TIER_INVALID')
+        tierPatch.serviceTier = normalizedTier
       }
+      const normalizedEffort =
+        cmd.effort !== undefined ? normalizeRemoteEffort(cmd.effort) : undefined
       const validatedContent =
         cmd.content !== undefined ? validateRemoteTurnContentBlocks(cmd.content) : undefined
       if (validatedContent?.some((b) => b.type === 'image')) {
         remotePoolNeed(
           this.admitted.payload.executionDescriptor.supportsVision === true &&
-            !TEXT_ONLY_REMOTE_DRIVERS.has(this.binding.authorityEngine) &&
-            !TEXT_ONLY_REMOTE_DRIVERS.has(this.binding.driverId),
+            isVisionTransportSupportedForDriver(this.binding.driverId, this.binding.authorityEngine),
           'REMOTE_VISION_CONTENT_UNSUPPORTED',
         )
       }
@@ -1355,7 +1414,7 @@ export class RemotePoolRelay {
         model: this.spec.manifest.model,
         prompt: cmd.prompt,
         nativeSessionId: this.nativeSessionId,
-        ...(typeof cmd.effort === 'string' ? { effort: cmd.effort } : {}),
+        ...(normalizedEffort !== undefined ? { effort: normalizedEffort } : {}),
         ...tierPatch,
         ...(validatedContent !== undefined ? { content: validatedContent } : {}),
         ...(typeof cmd.instructions === 'string' ? { instructions: cmd.instructions } : {}),
@@ -1475,13 +1534,7 @@ export class RemotePoolRelay {
       if (!tool) return { ok: true }
       tool.delivered = true
       this.record('tool-delivered', { callId: tool.request.callId })
-      return {
-        ok: true,
-        request: tool.request,
-        authority: this.admitted!.authority,
-        lease: this.admitted!.lease,
-        turnKey: this.admitted!.turnKey,
-      }
+      return formatToolNextReply(tool, this.admitted!)
     }
     if (path === '/tool/result') {
       const callId = typeof v.callId === 'string' ? v.callId : ''
@@ -1498,6 +1551,7 @@ export class RemotePoolRelay {
         isError: (v.result as Cc5ToolResult).isError,
       }
       tool.result = cleanResult
+      this.stateEvents.emit('change')
       this.record('tool-receipt', { callId, result: cleanResult })
       const { arguments: _args, ...identity } = tool.wireBody
       const receiptPayload = { ...identity, version: 4, ok: true, result: cleanResult }

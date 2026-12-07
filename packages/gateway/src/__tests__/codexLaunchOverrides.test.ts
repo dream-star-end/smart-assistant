@@ -414,6 +414,11 @@ describe('buildCodexLaunchOverrides', () => {
         envKey.includes('OPENCLAUDE_DELEGATE_CONTEXT_FILE'),
         `async delegate calls must carry a signed caller binding; got: ${envKey}`,
       )
+      assert.match(
+        envKey,
+        /"OPENCLAUDE_ENGINE"="codex"/,
+        `mcp env must identify codex engine; got: ${envKey}`,
+      )
       // Hard invariant: NO override value may contain the token literal.
       assert.ok(
         !envKey.includes(TOKEN),

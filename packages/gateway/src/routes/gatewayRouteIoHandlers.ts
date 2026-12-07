@@ -2,7 +2,7 @@
  * Narrow Gateway HTTP route IO builders extracted from server.ts (OCV5-376 P2, OCV5-928).
  * Pure `gateway-interface` module: type-only imports so zero runtime cycles or scope violations occur.
  */
-import type { Gateway } from '../server.js'
+import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHostPort.js'
 import type { AppConfigRoutesIo } from './appConfig.js'
 import type { ClientSessionsHttpIo } from './clientSessions.js'
 import type { PlatformRoutesIo } from './platform.js'
@@ -103,6 +103,9 @@ export function buildPlatformRoutesIo(gw: Gateway): PlatformRoutesIo {
     get _runtimeRecycleIngressActive() {
       return gw._runtimeRecycleIngressActive
     },
+    get _localExecution() {
+      return gw._localExecution
+    },
     get deps() {
       return gw.deps
     },
@@ -163,7 +166,9 @@ export function buildWorkspaceApiRoutesIo(
     _getAgentsConfigUserView: (...args) => gw._getAgentsConfigUserView(...args),
     _handleTaskItem: (...args) => gw._handleTaskItem(...args),
     _handleTasksApi: (...args) => gw._handleTasksApi(...args),
+    _handleWebhooksApi: (...args) => gw._handleWebhooksApi(...args),
     _handleWebhook: (...args) => gw._handleWebhook(...args),
+    _handleWebhookTest: (...args) => gw._handleWebhookTest(...args),
     _handleWechat: (...args) => gw._handleWechat(...args),
     checkBridgeBypass: (...args) => gw.checkBridgeBypass(...args),
     getUserId: (...args) => gw.getUserId(...args),
@@ -171,6 +176,8 @@ export function buildWorkspaceApiRoutesIo(
     handleCronApi: (...args) => gw.handleCronApi(...args),
     handleCronChannels: (...args) => gw.handleCronChannels(...args),
     handleCronItem: (...args) => gw.handleCronItem(...args),
+    handleCronRun: (...args) => gw.handleCronRun(...args),
+    handleCronRuns: (...args) => gw.handleCronRuns(...args),
     handleMediaGet: (...args) => gw.handleMediaGet(...args),
     handleOAuthCallback: (...args) => gw.handleOAuthCallback(...args),
     handleOAuthStart: (...args) => gw.handleOAuthStart(...args),

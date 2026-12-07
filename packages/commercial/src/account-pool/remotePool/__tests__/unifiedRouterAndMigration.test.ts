@@ -2555,7 +2555,7 @@ describe('OCV5-893: SelfhostCrossPoolFallbackSelector supports Codex & Antigravi
     assert.equal(codexRes.resolvedCanonicalModel, 'gpt-6.2-astra')
     assert.equal(codexRes.migrationGrant?.placementEpoch, 2)
 
-    // Antigravity fallback succeeds INCLUDING readOnly / consultTurn / hermeticNoTools!
+    // Antigravity fallback succeeds INCLUDING readOnly / consultTurn / hermeticNoTools / needsSwarm!
     const agySelector = createSelfhostCrossPoolFallbackSelector({
       selfhost: true,
       catalogCache: { assertFresh: async () => snapshot },
@@ -2573,6 +2573,7 @@ describe('OCV5-893: SelfhostCrossPoolFallbackSelector supports Codex & Antigravi
         readOnly: true,
         consultTurn: true,
         hermeticNoTools: true,
+        needsSwarm: true,
       },
     })
     assert.ok(agyRes !== null)

@@ -12,6 +12,7 @@
 import { lstatSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { lstat, readdir, realpath, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { sleep as defaultSleep } from '@openclaude/kernel'
 import { JOB_LIFECYCLE_CLASSES, type JobLifecycleClass } from '@openclaude/protocol'
 import { parseProcStatFull } from '@openclaude/storage'
 
@@ -175,12 +176,6 @@ function isStatAlive(stat: ProcStatInfo | null): stat is ProcStatInfo {
 
 function defaultSendSignal(target: number, signal: NodeJS.Signals): void {
   process.kill(target, signal)
-}
-
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms)
-  })
 }
 
 function unlinkSafe(filePath: string | undefined): void {

@@ -1,7 +1,7 @@
 import type { SystemActionDetail } from '@openclaude/protocol/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryAuthSession } from '../authSession'
-import { createSystemActionsApi } from './systemActionsApi'
+import { createSystemActionsApi, createSystemReceiptObserver } from './systemActionsApi'
 const id = 'b5be0795-e604-45ee-bd8b-a519324b5cf4'
 const deviceId = 'a5be0795-e604-45ee-bd8b-a519324b5cf4'
 const nonce = 'n'.repeat(43)
@@ -94,3 +94,187 @@ it.each(['401', 'lost-response'])('reconcile is one captured request on %s and n
   expect(fetcher.mock.calls[0]?.[1]?.method).toBe('POST')
   expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({})
 })
+
+it('preferences.update receipt uses syncThemeFromServer with pre-fetch timestamp instead of overwriting via setTheme (OCV5-997)', async () => {
+  const applyPreferences = vi.fn()
+  const setTheme = vi.fn()
+  const syncThemeFromServer = vi.fn().mockReturnValue(false)
+  const preferencesChanged = vi.fn()
+  let resolveSnap!: (v: { theme: 'light' }) => void
+  const snapPromise = new Promise<{ theme: 'light' }>((resolve) => { resolveSnap = resolve })
+  const observer = createSystemReceiptObserver({
+    getClient: async () => ({
+      getInboxUnreadCountSnapshot: async () => 0,
+      getPreferencesSnapshot: () => snapPromise,
+      getSessionMetadataSnapshot: async () => ({ id: 's1', title: 't', pinned: false, archived: false, updatedAt: 0 }),
+    }),
+    currentUi: () => ({ applyPreferences, setTheme, syncThemeFromServer }),
+    preferencesChanged,
+    inboxChanged: vi.fn(),
+  })
+  const before = Date.now()
+  const pending = observer(
+    { ...prepared(), state: 'succeeded', result: { summary: 'ok', completion: 'done' } },
+    { assertCurrent: () => {} },
+  )
+  resolveSnap({ theme: 'light' })
+  await pending
+  expect(applyPreferences).toHaveBeenCalledTimes(1)
+  expect(setTheme).not.toHaveBeenCalled()
+  expect(syncThemeFromServer).toHaveBeenCalledTimes(1)
+  expect(syncThemeFromServer.mock.calls[0]?.[0]).toBe('light')
+  expect(syncThemeFromServer.mock.calls[0]?.[1]).toBeGreaterThanOrEqual(before)
+  expect(preferencesChanged).toHaveBeenCalledTimes(1)
+})
+
+describe("riskTier fail-closed decoding and extended receipt observer", () => {
+  it.each(["low", "medium", "high"] as const)(
+    "accepts valid preview.riskTier=%s",
+    async (riskTier) => {
+      const { client, fetcher } = setup();
+      const d = { ...prepared(), preview: { ...prepared().preview!, riskTier } };
+      fetcher.mockResolvedValueOnce(reply(d));
+      const actual = await client.getDetail(id);
+      expect(actual.preview?.riskTier).toBe(riskTier);
+    },
+  );
+
+  it.each(["critical", "", 123, null])(
+    "rejects invalid preview.riskTier=%j fail-closed",
+    async (badTier) => {
+      const { client, fetcher } = setup();
+      fetcher.mockResolvedValueOnce(
+        reply({ ...prepared(), preview: { ...prepared().preview!, riskTier: badTier } }),
+      );
+      await expect(client.getDetail(id)).rejects.toThrow("无法核验");
+    },
+  );
+
+  it("rejects non-string result.effectReference fail-closed", async () => {
+    const { client, fetcher } = setup();
+    fetcher.mockResolvedValueOnce(
+      reply({
+        ...prepared(),
+        state: "succeeded",
+        preview: null,
+        result: { summary: "ok", completion: "done", effectReference: 42 },
+      }),
+    );
+    await expect(client.getDetail(id)).rejects.toThrow("无法核验");
+  });
+
+  it("routes sessions, projects, plugins and remote-mcp receipts to the right refresh bindings", async () => {
+    const applyPreferences = vi.fn();
+    const setTheme = vi.fn();
+    const refreshSessions = vi.fn();
+    const refreshProjects = vi.fn();
+    const notifyPluginsChanged = vi.fn();
+    const preferencesChanged = vi.fn();
+    const sessionsChanged = vi.fn();
+    const projectsChanged = vi.fn();
+    const pluginsChanged = vi.fn();
+    const observer = createSystemReceiptObserver({
+      getClient: async () => ({
+        getInboxUnreadCountSnapshot: async () => 0,
+        getPreferencesSnapshot: async () => ({ prefs: { disabled_plugins: ["demo"] } }),
+        getSessionMetadataSnapshot: async () => ({
+          id: "s1",
+          title: "t",
+          pinned: false,
+          updatedAt: 0,
+        }),
+      }),
+      currentUi: () => ({
+        applyPreferences,
+        setTheme,
+        refreshSessions,
+        refreshProjects,
+        notifyPluginsChanged,
+      }),
+      preferencesChanged,
+      inboxChanged: vi.fn(),
+      sessionsChanged,
+      projectsChanged,
+      pluginsChanged,
+    });
+
+    const ctx = { assertCurrent: () => {} };
+    await observer(
+      {
+        ...prepared(),
+        id: "11111111-1111-4111-8111-111111111111",
+        operationId: "sessions.archive.update",
+        state: "succeeded",
+        result: { summary: "已归档", completion: "done", effectReference: "session:sess-1" },
+      },
+      ctx,
+    );
+    expect(refreshSessions).toHaveBeenCalledWith({
+      operationId: "sessions.archive.update",
+      sessionId: "sess-1",
+    });
+    expect(sessionsChanged).toHaveBeenCalledTimes(1);
+
+    await observer(
+      {
+        ...prepared(),
+        id: "22222222-2222-4222-8222-222222222222",
+        operationId: "projects.delete",
+        state: "succeeded",
+        result: { summary: "已删除项目", completion: "done", effectReference: "project:proj-1" },
+      },
+      ctx,
+    );
+    expect(refreshProjects).toHaveBeenCalledWith({
+      operationId: "projects.delete",
+      projectId: "proj-1",
+    });
+    expect(refreshSessions).toHaveBeenCalledWith({
+      operationId: "projects.delete",
+      projectId: "proj-1",
+    });
+    expect(projectsChanged).toHaveBeenCalledTimes(1);
+    expect(sessionsChanged).toHaveBeenCalledTimes(2);
+
+    await observer(
+      {
+        ...prepared(),
+        id: "33333333-3333-4333-8333-333333333333",
+        operationId: "plugins.toggle",
+        state: "succeeded",
+        result: { summary: "已停用插件", completion: "done", effectReference: "plugin:demo" },
+      },
+      ctx,
+    );
+    expect(applyPreferences).toHaveBeenCalledTimes(1);
+    expect(notifyPluginsChanged).toHaveBeenCalledTimes(1);
+    expect(preferencesChanged).toHaveBeenCalledTimes(1);
+    expect(pluginsChanged).toHaveBeenCalledTimes(1);
+
+    await observer(
+      {
+        ...prepared(),
+        id: "44444444-4444-4444-8444-444444444444",
+        operationId: "mcp.remote.toggle",
+        state: "succeeded",
+        result: { summary: "已切换 MCP", completion: "done", effectReference: "remote-mcp:srv-1" },
+      },
+      ctx,
+    );
+    expect(notifyPluginsChanged).toHaveBeenCalledTimes(2);
+    expect(pluginsChanged).toHaveBeenCalledTimes(2);
+
+    await expect(
+      observer(
+        {
+          ...prepared(),
+          id: "55555555-5555-4555-8555-555555555555",
+          operationId: "sessions.delete",
+          state: "succeeded",
+          result: { summary: "bad", completion: "done", effectReference: "project:wrong-prefix" },
+        },
+        ctx,
+      ),
+    ).rejects.toThrow("无法核验");
+  });
+});

@@ -150,6 +150,9 @@ export function createCodexTurnSnapshot(args: {
     accountId: args.accountIdForQuota,
     traceId: args.traceId,
     codexRouteToken: args.codexRouteToken,
+    dispatchId: args.dispatchRecordB?.dispatchId ?? null,
+    attemptNo: args.dispatchRecordB?.attemptNo ?? null,
+    reservation,
     releaseBridgeTurnState(reason: string): boolean {
       if (!isCurrentCodexTurnState(ctx, codexTurnState)) {
         if (isGrokEngineKind(codexTurnState.engine)) retryPendingGrokLeaseRelease(ctx, requestId);

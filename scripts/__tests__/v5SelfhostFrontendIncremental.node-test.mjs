@@ -182,7 +182,35 @@ master_job_frontend
   });
 }
 
-test('the original npm build seeds B donor and records only tsc time with spaces in controller and staging paths', (t) => {
+test('parallel tsc -b || vite build seeds B donor and records only tsc time with spaces in controller and staging paths', (t) => {
+  const f = fixture(t);
+  const donor = project(f, 'donor');
+  const staging = project(f, 'staging');
+  assertPass(compile(f, donor));
+  const before = donorState(donor);
+  change(staging, 'export const answer: number = 43;\n');
+  const vite = join(staging.dir, 'node_modules/.bin/vite');
+  writeFileSync(vite, `#!/usr/bin/env node
+const fs = require('node:fs');
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200);
+fs.mkdirSync('dist', { recursive: true });
+fs.writeFileSync('dist/index.html', '<meta name="oc-build" content="0123456789abcdef">');
+`);
+  chmodSync(vite, 0o755);
+  const start = process.hrtime.bigint();
+  assertPass(runFrontend(f, staging, {}, donor.dir));
+  const wall = Number(process.hrtime.bigint() - start) / 1e9;
+  const recorded = readFileSync(join(f.dir, 'D/frontend-tsc-sec'), 'utf8');
+  const seconds = Number(recorded);
+  assert.ok(Number.isFinite(seconds) && seconds > 0, recorded);
+  assert.ok(wall >= 1.1, `wall=${wall}: vite ran`);
+  assert.ok(seconds < wall, `wall=${wall}, tsc=${seconds}: Vite delay must be excluded from tsc timing`);
+  assert.equal(readFileSync(join(f.dir, 'D/frontend.result'), 'utf8').trim().split(' ')[2], recorded.trim());
+  assert.notEqual(statSync(staging.info).ino, before.ino);
+  assert.deepEqual(donorState(donor), before);
+});
+
+test('OC_V5_SERIAL_WEB_BUILD=1 fallback runs npm build and records only tsc time', (t) => {
   const f = fixture(t);
   const donor = project(f, 'donor');
   const staging = project(f, 'staging');
@@ -200,7 +228,7 @@ fs.writeFileSync('dist/index.html', '<meta name="oc-build" content="0123456789ab
   chmodSync(vite, 0o755);
   const snapshot = join(f.dir, 'tsc-at-vite-start');
   const start = process.hrtime.bigint();
-  assertPass(runFrontend(f, staging, { TIMER_SNAPSHOT: snapshot }, donor.dir));
+  assertPass(runFrontend(f, staging, { TIMER_SNAPSHOT: snapshot, OC_V5_SERIAL_WEB_BUILD: '1' }, donor.dir));
   const wall = Number(process.hrtime.bigint() - start) / 1e9;
   const recorded = readFileSync(join(f.dir, 'D/frontend-tsc-sec'), 'utf8');
   assert.equal(recorded, readFileSync(snapshot, 'utf8'), 'npm and Vite must not overwrite the compiler measurement');

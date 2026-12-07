@@ -1,34 +1,38 @@
 import {
+  BarChart3,
+  Bot,
   Check,
+  ChevronDown,
   Code2,
   Copy,
+  Download,
   FolderGit2,
+  KeyRound,
+  Route,
   Search,
   Sparkles,
+  Terminal,
 } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import { type SiteItem, sitesApi } from "../../lib/sitesApi";
-import type { AuthSession, UserSiteVisibility } from "../../lib/types";
+import type { AuthSession } from "../../lib/types";
+import { cn } from "../../lib/utils";
 import {
   Alert,
   Badge,
   Button,
   CopyChip,
   Field,
+  IconButton,
   Input,
   Modal,
-  Select,
   Sheet,
   Switch,
   useToast,
 } from "../ui";
-
-const VISIBILITY_OPTIONS: { value: UserSiteVisibility; label: string }[] = [
-  { value: "public", label: "所有人可访问" },
-  { value: "password", label: "仅口令保护访问" },
-  { value: "disabled", label: "暂停访问（下线）" },
-];
+import { triggerBrowserDownload } from "./SiteDatabaseConsoleSection";
+import { buildSiteAgentPrompt } from "./siteAgentPrompts";
 
 const SITE_VISITOR_AI_SNIPPET_CODE = `// 浏览器端同源调用（stream: true 时返回 text/event-stream 流）
 export async function askSiteVisitorAi(visitorToken, prompt) {
@@ -143,7 +147,7 @@ function buildIntegrationSnippets(slug: string, baseDomain: string) {
       badge: "/__oc_event",
       copyLabel: "复制事件埋点代码",
       description:
-        "上报自定义转化动作与广告槽位（slot），自动汇总至「分析」页的事件排行与引流转化漏斗。",
+        "上报自定义转化动作与入口标识（slot），自动汇总至「访问数据」页的事件统计与引流转化漏斗。",
       code: buildEventSnippetCode(baseDomain, slug),
     },
   ] as const;
@@ -206,13 +210,21 @@ function SiteIntegrationSnippetsDrawer({
 }: SiteIntegrationSnippetsDrawerProps) {
   const toast = useToast();
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const snippets = buildIntegrationSnippets(slug, baseDomain);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const handleCopySnippet = async (id: string, code: string) => {
     try {
       await navigator.clipboard.writeText(code);
       setCopiedId(id);
-      setTimeout(() => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
         setCopiedId((cur) => (cur === id ? null : cur));
       }, 1600);
       toast("已复制接入代码片段", "success");
@@ -236,7 +248,7 @@ function SiteIntegrationSnippetsDrawer({
         <div>
           <h2 className="text-title font-semibold text-fg">平台能力一键接入指南</h2>
           <p className="mt-1 text-caption text-muted">
-            当前站点 <span className="font-mono text-fg">{slug}.{baseDomain}</span>{" "}
+            当前网站 <span className="font-mono text-fg">{slug}.{baseDomain}</span>{" "}
             已原生挂载以下同源边缘端点，复制代码即可直接使用。
           </p>
         </div>
@@ -254,153 +266,352 @@ function SiteIntegrationSnippetsDrawer({
   );
 }
 
-type SiteSeoIndexingRowProps = {
-  isPublic: boolean;
-  effectiveAllowIndexing: boolean;
-  disabled: boolean;
-  onToggle: (checked: boolean) => void;
+export type SiteSeoIndexingRowProps = {
+  auth: AuthSession;
+  site: SiteItem;
+  readOnly?: boolean;
+  isOwner: boolean;
+  onSiteUpdated: (site: SiteItem) => void;
 };
 
-function SiteSeoIndexingRow({
-  isPublic,
-  effectiveAllowIndexing,
-  disabled,
-  onToggle,
+export function SiteSeoIndexingRow({
+  auth,
+  site,
+  readOnly = false,
+  isOwner,
+  onSiteUpdated,
 }: SiteSeoIndexingRowProps) {
+  const toast = useToast();
+  const mountedRef = useRef(true);
+  const siteGenRef = useRef(0);
+  const [savingIndexing, setSavingIndexing] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset pending state when switching sites
+  useEffect(() => {
+    siteGenRef.current += 1;
+    setSavingIndexing(false);
+  }, [site.id, site.slug]);
+
+  const isPublic = site.visibility === "public";
+  const effectiveAllowIndexing = isPublic ? site.allowIndexing !== false : false;
+
+  const handleToggleIndexing = async (nextChecked: boolean) => {
+    if (readOnly || !isOwner || !isPublic || savingIndexing) return;
+    const gen = siteGenRef.current;
+    setSavingIndexing(true);
+    try {
+      const res = await sitesApi.updateSite(auth, site.slug, { allowIndexing: nextChecked });
+      if (!mountedRef.current || gen !== siteGenRef.current) return;
+      onSiteUpdated(res.site);
+      toast(nextChecked ? "已开启搜索引擎收录" : "已关闭搜索引擎收录", "success");
+    } catch (e) {
+      if (!mountedRef.current || gen !== siteGenRef.current) return;
+      toast(apiErrorMessage(e, "更新搜索引擎收录设置失败"), "error");
+    } finally {
+      if (mountedRef.current && gen === siteGenRef.current) {
+        setSavingIndexing(false);
+      }
+    }
+  };
+
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 py-4">
       <div className="space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <Search size={14} className="text-muted" aria-hidden="true" />
-          <p className="text-body font-medium text-fg">搜索引擎收录（robots.txt）</p>
+          <p className="text-body font-medium text-fg">允许搜索引擎收录</p>
           <Badge tone={effectiveAllowIndexing ? "success" : "neutral"} size="sm">
-            {effectiveAllowIndexing ? "允许索引" : "禁止索引 (noindex)"}
+            {effectiveAllowIndexing ? "允许收录" : "不收录"}
           </Badge>
         </div>
         <p className="text-caption text-muted">
-          {isPublic
-            ? "未内置自定义 robots.txt 时自动生成收录规则，关闭后附加 X-Robots-Tag: noindex, nofollow"
-            : "当前站点非公开访问，平台已强制关闭搜索引擎索引以保护私密内容"}
+          {!isOwner
+            ? isPublic
+              ? "仅网站所有者可调整搜索引擎收录设置"
+              : "网站未公开，已自动禁止搜索引擎收录 · 仅网站所有者可调整搜索引擎收录设置"
+            : isPublic
+              ? "开启后，其他人可以通过 Google、百度等搜索引擎找到你的网站"
+              : "网站未公开，已自动禁止搜索引擎收录"}
         </p>
       </div>
       <Switch
         checked={effectiveAllowIndexing}
-        disabled={disabled}
-        aria-label="搜索引擎收录（robots.txt）开关"
-        onCheckedChange={onToggle}
+        disabled={readOnly || !isOwner || !isPublic || savingIndexing}
+        aria-label="允许搜索引擎收录开关"
+        onCheckedChange={(checked) => void handleToggleIndexing(checked)}
       />
     </div>
   );
 }
 
-function SiteSourceDirAndCapabilitiesRows({
-  sourceDir,
-  onOpenDrawer,
-}: {
-  sourceDir: string;
-  onOpenDrawer: () => void;
-}) {
-  return (
-    <>
-      <div className="flex flex-col gap-2.5 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <FolderGit2 size={14} className="text-muted" aria-hidden="true" />
-            <p className="text-body font-medium text-fg">关联工程源码目录</p>
-          </div>
-          <p className="text-caption text-muted">
-            {sourceDir
-              ? "「实时编辑」回跳对话时将直接进入该源码目录改码并重新构建，防止混淆产物覆盖源码"
-              : "尚未记录关联源码路径 — 在容器项目目录执行 oc-site publish 后将自动记录"}
-          </p>
-        </div>
-        <div className="shrink-0">
-          {sourceDir ? <CopyChip value={sourceDir} /> : <Badge tone="neutral" size="sm">未绑定源码目录</Badge>}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <Sparkles size={14} className="text-accent" aria-hidden="true" />
-            <p className="text-body font-medium text-fg">轻 SSO 登录 · 站内访客 AI · 事件埋点接入</p>
-          </div>
-          <p className="text-caption text-muted">
-            一键复制同源 OAuth 登录、免密钥访客 AI 对话与 /__oc_event 埋点代码片段
-          </p>
-        </div>
-        <Button type="button" variant="secondary" size="sm" className="rounded-full" onClick={onOpenDrawer}>
-          <Code2 size={14} aria-hidden="true" />
-          接入代码片段
-        </Button>
-      </div>
-    </>
-  );
-}
-
-type SiteSsoAndSeoSectionProps = {
+export type SiteDeveloperIntegrationSectionProps = {
   auth: AuthSession;
   site: SiteItem;
   baseDomain: string;
   readOnly?: boolean;
-  canEditBasic: boolean;
+  canEdit: boolean;
   onSiteUpdated: (site: SiteItem) => void;
+  onAskAgent?: (prompt: string) => void;
 };
 
-export function SiteSsoAndSeoSection({
+export function SiteDeveloperIntegrationSection({
   auth,
   site,
   baseDomain,
   readOnly = false,
-  canEditBasic,
+  canEdit,
   onSiteUpdated,
-}: SiteSsoAndSeoSectionProps) {
+  onAskAgent,
+}: SiteDeveloperIntegrationSectionProps) {
   const toast = useToast();
-  const [savingIndexing, setSavingIndexing] = useState(false);
+  const mountedRef = useRef(true);
+  const siteGenRef = useRef(0);
+  const [savingSpa, setSavingSpa] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [cliOpen, setCliOpen] = useState(false);
 
-  const isPublic = site.visibility === "public";
-  const effectiveAllowIndexing = isPublic ? site.allowIndexing !== false : false;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset drawer and pending state when switching sites
+  useEffect(() => {
+    siteGenRef.current += 1;
+    setSavingSpa(false);
+    setDrawerOpen(false);
+    setCliOpen(false);
+  }, [site.id, site.slug]);
+
   const sourceDir = typeof site.sourceDir === "string" ? site.sourceDir.trim() : "";
+  const spaDisabled = readOnly || !canEdit || savingSpa;
+  const pullCmd = `oc-site pull ${site.slug} ./${site.slug}`;
+  const pushCmd = `oc-site publish ./${site.slug} --slug ${site.slug}`;
 
-  const handleToggleIndexing = async (nextChecked: boolean) => {
-    if (readOnly || !canEditBasic || !isPublic || savingIndexing) return;
-    setSavingIndexing(true);
+  async function toggleSpaMode(nextSpa: boolean) {
+    if (spaDisabled || nextSpa === site.spaMode) return;
+    const gen = siteGenRef.current;
+    setSavingSpa(true);
     try {
-      const res = await sitesApi.updateSite(auth, site.slug, { allowIndexing: nextChecked });
+      const res = await sitesApi.updateSite(auth, site.slug, { spaMode: nextSpa });
+      if (!mountedRef.current || gen !== siteGenRef.current) return;
       onSiteUpdated(res.site);
-      toast(
-        nextChecked
-          ? "已允许搜索引擎收录（robots.txt Allow: /）"
-          : "已禁止搜索引擎收录（noindex, nofollow）",
-        "success",
-      );
+      toast(nextSpa ? "已开启 SPA 单页路由回退" : "已关闭 SPA 单页路由回退", "success");
     } catch (e) {
-      toast(apiErrorMessage(e, "更新搜索引擎收录设置失败"), "error");
+      if (!mountedRef.current || gen !== siteGenRef.current) return;
+      toast(apiErrorMessage(e, "更新 SPA 路由设置失败"), "error");
     } finally {
-      setSavingIndexing(false);
+      if (mountedRef.current && gen === siteGenRef.current) {
+        setSavingSpa(false);
+      }
     }
-  };
+  }
+
+  async function copyCliCommand(cmd: string) {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      toast("已复制终端命令", "success");
+    } catch {
+      toast("复制失败，请手动选中复制", "error");
+    }
+  }
 
   return (
     <>
-      <section className="oc-surface-card overflow-hidden rounded-2xl">
-        <div className="border-b border-border/70 bg-bg/50 px-5 py-3">
-          <h3 className="text-section font-semibold text-fg">SEO、源码目录与平台能力</h3>
-        </div>
-        <div className="divide-y divide-border/60 px-5">
-          <SiteSeoIndexingRow
-            isPublic={isPublic}
-            effectiveAllowIndexing={effectiveAllowIndexing}
-            disabled={readOnly || !canEditBasic || !isPublic || savingIndexing}
-            onToggle={(checked) => void handleToggleIndexing(checked)}
-          />
-          <SiteSourceDirAndCapabilitiesRows
-            sourceDir={sourceDir}
-            onOpenDrawer={() => setDrawerOpen(true)}
-          />
-        </div>
-      </section>
+      <div className="space-y-4">
+        <section className="oc-surface-card overflow-hidden rounded-2xl">
+          <div className="border-b border-border/70 bg-bg/50 px-5 py-3">
+            <h3 className="text-section font-semibold text-fg">开发与接入</h3>
+          </div>
+          <div className="divide-y divide-border/60 px-5">
+            {onAskAgent && canEdit && !readOnly && (
+              <div className="space-y-3 py-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Sparkles size={14} className="text-accent" aria-hidden="true" />
+                    <p className="text-body font-medium text-fg">一键交给 AI 接入平台能力</p>
+                  </div>
+                  <p className="text-caption text-muted">
+                    无需手动复制调试代码，直接让 AI 帮你完成接入并发布上线
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="rounded-full"
+                    onClick={() =>
+                      onAskAgent(buildSiteAgentPrompt(site, "add_visitor_sso", { baseDomain }))
+                    }
+                  >
+                    <KeyRound size={13} aria-hidden="true" />
+                    接入访客登录
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="rounded-full"
+                    onClick={() =>
+                      onAskAgent(buildSiteAgentPrompt(site, "add_visitor_ai", { baseDomain }))
+                    }
+                  >
+                    <Bot size={13} aria-hidden="true" />
+                    接入内置 AI
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="rounded-full"
+                    onClick={() =>
+                      onAskAgent(buildSiteAgentPrompt(site, "add_analytics", { baseDomain }))
+                    }
+                  >
+                    <BarChart3 size={13} aria-hidden="true" />
+                    接入事件统计
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Route size={14} className="text-muted" aria-hidden="true" />
+                  <p className="text-body font-medium text-fg">单页应用路由 (SPA)</p>
+                </div>
+                <p className="text-caption text-muted">
+                  未匹配静态文件时回退到 index.html
+                  {!canEdit ? "（仅所有者或可编辑成员可修改）" : ""}
+                </p>
+              </div>
+              <Switch
+                checked={site.spaMode}
+                disabled={spaDisabled}
+                aria-label="SPA 单页应用路由开关"
+                onCheckedChange={(checked) => void toggleSpaMode(checked)}
+              />
+            </div>
+
+            <div className="flex flex-col gap-2.5 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <FolderGit2 size={14} className="text-muted" aria-hidden="true" />
+                  <p className="text-body font-medium text-fg">关联工程源码目录</p>
+                </div>
+                <p className="text-caption text-muted">
+                  {sourceDir
+                    ? "「点选修改」回跳对话时将直接进入该源码目录改码并重新构建，防止混淆产物覆盖源码"
+                    : "尚未记录关联源码路径 — 由 AI 创建或发布项目后将自动记录"}
+                </p>
+              </div>
+              <div className="shrink-0">
+                {sourceDir ? (
+                  <CopyChip value={sourceDir} />
+                ) : (
+                  <Badge tone="neutral" size="sm">
+                    未绑定源码目录
+                  </Badge>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Code2 size={14} className="text-muted" aria-hidden="true" />
+                  <p className="text-body font-medium text-fg">手动接入代码片段</p>
+                </div>
+                <p className="text-caption text-muted">
+                  查看并复制轻 SSO 登录、免密钥访客 AI 对话与站内事件埋点代码
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="rounded-full"
+                onClick={() => setDrawerOpen(true)}
+              >
+                <Code2 size={14} aria-hidden="true" />
+                接入代码片段
+              </Button>
+            </div>
+          </div>
+        </section>
+
+        {canEdit && (
+          <section className="oc-surface-card overflow-hidden rounded-2xl">
+            <button
+              type="button"
+              aria-expanded={cliOpen}
+              onClick={() => setCliOpen((cur) => !cur)}
+              className="flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition-colors hover:bg-hover/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Terminal size={15} className="shrink-0 text-muted" aria-hidden="true" />
+                <div className="min-w-0">
+                  <span className="text-body font-medium text-fg">开发者终端命令</span>
+                  <span className="ml-2 hidden text-caption text-faint sm:inline">
+                    拉取或发布网站源码（CLI）
+                  </span>
+                </div>
+              </div>
+              <ChevronDown
+                size={15}
+                aria-hidden="true"
+                className={cn(
+                  "shrink-0 text-muted transition-transform duration-150",
+                  cliOpen && "rotate-180",
+                )}
+              />
+            </button>
+
+            {cliOpen && (
+              <div className="space-y-2.5 border-t border-border/60 bg-bg/40 px-5 py-4">
+                <p className="text-caption text-muted">
+                  如需在本地或容器终端手动拉取与发布网站，可使用以下命令：
+                </p>
+                <div className="space-y-2 font-mono text-caption text-fg">
+                  <div className="oc-surface-recessed flex items-center justify-between gap-2 rounded-lg px-3 py-2">
+                    <span className="truncate">{pullCmd}</span>
+                    <IconButton
+                      variant="ghost"
+                      size="sm"
+                      aria-label="复制拉取命令"
+                      onClick={() => void copyCliCommand(pullCmd)}
+                    >
+                      <Copy size={14} aria-hidden="true" />
+                    </IconButton>
+                  </div>
+                  <div className="oc-surface-recessed flex items-center justify-between gap-2 rounded-lg px-3 py-2">
+                    <span className="truncate">{pushCmd}</span>
+                    <IconButton
+                      variant="ghost"
+                      size="sm"
+                      aria-label="复制发布命令"
+                      onClick={() => void copyCliCommand(pushCmd)}
+                    >
+                      <Copy size={14} aria-hidden="true" />
+                    </IconButton>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
 
       <SiteIntegrationSnippetsDrawer
         open={drawerOpen}
@@ -440,14 +651,14 @@ function SiteRenameModal({
     <Modal
       open={open}
       onOpenChange={(next) => !next && onClose()}
-      title="更改站点 URL"
+      title="修改专属网址"
       size="sm"
     >
       <form onSubmit={onSubmit} className="space-y-4">
         {renameErr && <Alert tone="danger">{renameErr}</Alert>}
         <Field
           label="新的子域名前缀"
-          hint={`完整访问地址：https://${previewSlug}.${baseDomain}。重命名会同步保留 SQLite 数据和环境变量。`}
+          hint={`完整访问地址：https://${previewSlug}.${baseDomain}。修改后原数据与配置都会自动保留。`}
         >
           <Input
             value={slugDraft}
@@ -461,7 +672,7 @@ function SiteRenameModal({
             取消
           </Button>
           <Button type="submit" variant="primary" disabled={renaming || !slugDraft.trim()}>
-            {renaming ? "更改中…" : "确认更改"}
+            {renaming ? "修改中…" : "确认修改"}
           </Button>
         </div>
       </form>
@@ -496,7 +707,7 @@ function SiteCustomDomainModal({
     <Modal
       open={open}
       onOpenChange={(next) => !next && onClose()}
-      title="自定义域名"
+      title="独立域名"
       size="sm"
     >
       <form
@@ -509,7 +720,7 @@ function SiteCustomDomainModal({
         {domainErr && <Alert tone="danger">{domainErr}</Alert>}
         <Field
           label="域名"
-          hint={`请在你的域名 DNS 服务商中添加一条 CNAME 记录指向 ${primaryHost}。`}
+          hint={`保存后请按页面引导添加验证记录，并将 CNAME 指向 ${primaryHost}。`}
         >
           <Input
             value={domainDraft}
@@ -546,82 +757,117 @@ function SiteCustomDomainModal({
   );
 }
 
-type SiteSharingModalProps = {
-  currentVisibility: UserSiteVisibility;
+type SiteDeleteConfirmModalProps = {
+  auth: AuthSession;
+  site: SiteItem;
+  primaryHost: string;
   open: boolean;
   onClose: () => void;
-  shareVisibility: UserSiteVisibility;
-  onShareVisibilityChange: (v: UserSiteVisibility) => void;
-  sharePassword: string;
-  onSharePasswordChange: (v: string) => void;
-  shareSpaMode: boolean;
-  onShareSpaModeChange: (v: boolean) => void;
-  savingShare: boolean;
-  shareErr: string | null;
-  onSubmitShare: (e: FormEvent) => void;
+  confirmSlug: string;
+  onConfirmSlugChange: (v: string) => void;
+  deleting: boolean;
+  deleteErr: string | null;
+  onSubmitDelete: (e: FormEvent) => void;
 };
 
-function SiteSharingModal({
-  currentVisibility,
+function SiteDeleteConfirmModal({
+  auth,
+  site,
+  primaryHost,
   open,
   onClose,
-  shareVisibility,
-  onShareVisibilityChange,
-  sharePassword,
-  onSharePasswordChange,
-  shareSpaMode,
-  onShareSpaModeChange,
-  savingShare,
-  shareErr,
-  onSubmitShare,
-}: SiteSharingModalProps) {
-  const hadPassword = currentVisibility === "password";
+  confirmSlug,
+  onConfirmSlugChange,
+  deleting,
+  deleteErr,
+  onSubmitDelete,
+}: SiteDeleteConfirmModalProps) {
+  const toast = useToast();
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const slugRef = useRef(site.slug);
+  slugRef.current = site.slug;
+
+  useEffect(() => {
+    if (!open) setDownloadingBackup(false);
+  }, [open]);
+
+  const slugMatched = confirmSlug.trim() === site.slug;
+
+  const handleDownloadBackup = async () => {
+    if (deleting || downloadingBackup) return;
+    const reqSlug = site.slug;
+    setDownloadingBackup(true);
+    try {
+      const blob = await sitesApi.downloadSiteDbBackup(auth, reqSlug);
+      if (slugRef.current !== reqSlug) return;
+      const filename = `${reqSlug}-backup.sqlite`;
+      triggerBrowserDownload(blob, filename);
+      toast(`已下载数据备份 ${filename}`, "success");
+    } catch (e) {
+      if (slugRef.current === reqSlug) {
+        toast(apiErrorMessage(e, "下载数据备份失败"), "error");
+      }
+    } finally {
+      if (slugRef.current === reqSlug) setDownloadingBackup(false);
+    }
+  };
+
   return (
     <Modal
       open={open}
-      onOpenChange={(next) => !next && onClose()}
-      title="共享设置"
+      onOpenChange={(next) => !next && !deleting && onClose()}
+      title={`永久删除网站「${site.title}」`}
       size="sm"
     >
-      <form onSubmit={onSubmitShare} className="space-y-4">
-        {shareErr && <Alert tone="danger">{shareErr}</Alert>}
-        <Field label="访问权限">
-          <Select
-            value={shareVisibility}
-            onValueChange={(v) => onShareVisibilityChange(v as UserSiteVisibility)}
-            options={VISIBILITY_OPTIONS}
+      <form onSubmit={onSubmitDelete} className="space-y-4">
+        {deleteErr && <Alert tone="danger">{deleteErr}</Alert>}
+
+        <Alert tone="danger">
+          删除后网址 <span className="font-mono font-medium">{primaryHost}</span>{" "}
+          将立即失效，网站内容、独立域名、定时任务与已保存数据将一并永久清空且无法恢复。
+        </Alert>
+
+        {site.hasServerApi && (
+          <div className="oc-callout oc-callout-warning space-y-2.5 rounded-xl p-3.5 text-caption">
+            <p className="font-medium text-fg">业务数据清空提醒</p>
+            <p className="text-muted">
+              该网站启用了服务端接口与业务数据库，永久删除将不可逆清空所有访客表单、预约与业务记录。建议删除前先下载备份。
+            </p>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="rounded-full"
+              disabled={deleting || downloadingBackup}
+              onClick={() => void handleDownloadBackup()}
+            >
+              <Download size={14} aria-hidden="true" />
+              {downloadingBackup ? "正在打包备份…" : "先下载数据备份（.sqlite）"}
+            </Button>
+          </div>
+        )}
+
+        <Field
+          label={`请输入网站标识「${site.slug}」以确认永久删除`}
+          hint="输入完全一致后方可激活红色永久删除按钮。"
+        >
+          <Input
+            aria-label="确认网站标识"
+            value={confirmSlug}
+            onChange={(e) => onConfirmSlugChange(e.target.value)}
+            placeholder={site.slug}
+            autoComplete="off"
+            disabled={deleting}
+            className="font-mono"
           />
         </Field>
-        {shareVisibility === "password" && (
-          <Field
-            label="访问口令（4–128 位）"
-            hint={hadPassword ? "留空则保留当前访问口令" : undefined}
-          >
-            <Input
-              type="password"
-              value={sharePassword}
-              onChange={(e) => onSharePasswordChange(e.target.value)}
-              placeholder={hadPassword ? "留空保持原口令不变" : "输入 4–128 位访问口令"}
-            />
-          </Field>
-        )}
-        <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
-          <div>
-            <p className="text-body font-medium text-fg">SPA 单页应用路由</p>
-            <p className="text-caption text-muted">未匹配静态文件时回退到 index.html</p>
-          </div>
-          <Switch
-            checked={shareSpaMode}
-            onCheckedChange={onShareSpaModeChange}
-            aria-label="启用 SPA 单页应用路由"
-          />
-        </div>
+
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" disabled={deleting} onClick={onClose}>
             取消
           </Button>
-          <Button type="submit" variant="primary" disabled={savingShare}>
-            {savingShare ? "保存中…" : "保存"}
+          <Button type="submit" variant="danger" disabled={deleting || !slugMatched}>
+            {deleting ? "删除中…" : "确认永久删除"}
           </Button>
         </div>
       </form>
@@ -630,6 +876,7 @@ function SiteSharingModal({
 }
 
 type SiteSettingsDialogsProps = {
+  auth: AuthSession;
   site: SiteItem;
   primaryHost: string;
   baseDomain: string;
@@ -647,17 +894,13 @@ type SiteSettingsDialogsProps = {
   savingDomain: boolean;
   domainErr: string | null;
   onSaveCustomDomain: (val: string | null) => void;
-  shareOpen: boolean;
-  onCloseShare: () => void;
-  shareVisibility: UserSiteVisibility;
-  onShareVisibilityChange: (v: UserSiteVisibility) => void;
-  sharePassword: string;
-  onSharePasswordChange: (v: string) => void;
-  shareSpaMode: boolean;
-  onShareSpaModeChange: (v: boolean) => void;
-  savingShare: boolean;
-  shareErr: string | null;
-  onSubmitShare: (e: FormEvent) => void;
+  deleteOpen: boolean;
+  onCloseDelete: () => void;
+  deleteConfirmSlug: string;
+  onDeleteConfirmSlugChange: (v: string) => void;
+  deletingSite: boolean;
+  deleteErr: string | null;
+  onSubmitDelete: (e: FormEvent) => void;
 };
 
 export function SiteSettingsDialogs(props: SiteSettingsDialogsProps) {
@@ -685,19 +928,17 @@ export function SiteSettingsDialogs(props: SiteSettingsDialogsProps) {
         domainErr={props.domainErr}
         onSaveCustomDomain={props.onSaveCustomDomain}
       />
-      <SiteSharingModal
-        currentVisibility={props.site.visibility}
-        open={props.shareOpen}
-        onClose={props.onCloseShare}
-        shareVisibility={props.shareVisibility}
-        onShareVisibilityChange={props.onShareVisibilityChange}
-        sharePassword={props.sharePassword}
-        onSharePasswordChange={props.onSharePasswordChange}
-        shareSpaMode={props.shareSpaMode}
-        onShareSpaModeChange={props.onShareSpaModeChange}
-        savingShare={props.savingShare}
-        shareErr={props.shareErr}
-        onSubmitShare={props.onSubmitShare}
+      <SiteDeleteConfirmModal
+        auth={props.auth}
+        site={props.site}
+        primaryHost={props.primaryHost}
+        open={props.deleteOpen}
+        onClose={props.onCloseDelete}
+        confirmSlug={props.deleteConfirmSlug}
+        onConfirmSlugChange={props.onDeleteConfirmSlugChange}
+        deleting={props.deletingSite}
+        deleteErr={props.deleteErr}
+        onSubmitDelete={props.onSubmitDelete}
       />
     </>
   );

@@ -133,7 +133,6 @@ const STATIC_PROVIDER_IDS: ReadonlySet<string> = new Set<StaticProviderId>([
   "deepseek",
   "minimax",
   "ark",
-  "zai",
   "scnet",
   "opencodego",
   "kimi",

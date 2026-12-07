@@ -80,8 +80,14 @@ function normalizeClauseKey(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').trim()
 }
 
+const TRAILING_ANCHOR_PUNCT_CHARS = new Set([
+  '.', ',', ';', ':', '!', '?', ')', "'", '"', '`', ']', '】', '》', '。', '，', '；', '：', '、',
+])
+
 function stripTrailingAnchorPunctuation(raw: string): string {
-  return raw.replace(/[.,;:!?)'"`\]】》。，；：、]+$/g, '')
+  let end = raw.length
+  while (end > 0 && TRAILING_ANCHOR_PUNCT_CHARS.has(raw[end - 1]!)) end -= 1
+  return end === raw.length ? raw : raw.slice(0, end)
 }
 
 /**

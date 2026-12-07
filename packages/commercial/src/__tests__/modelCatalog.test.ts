@@ -25,6 +25,10 @@ import {
   type ModelCatalogEntry,
   type ModelCatalogPricing,
 } from "../billing/modelCatalog.js";
+import {
+  peekModelCatalogCache,
+  shutdownModelCatalogRuntime,
+} from "../billing/modelCatalogRuntime.js";
 
 /**
  * 模型权威批次 · 切片 1 — modelCatalog 纯函数单测(不碰 DB)。
@@ -734,6 +738,23 @@ describe("ModelCatalogCache", () => {
     assert.equal(c.current().isRoutable("glm-5.2"), true);
     c._setForTests(null);
     assert.throws(() => c.current(), CatalogUnknownError);
+  });
+
+  test("stopListener / shutdown 未启动时幂等，shutdown 清空快照", async () => {
+    const c = new ModelCatalogCache();
+    c._setForTests(snap({ entries: [GLM] }));
+    await c.stopListener();
+    assert.equal(c.current().isRoutable("glm-5.2"), true);
+    await c.shutdown();
+    await c.shutdown();
+    assert.equal(c.peek(), null);
+    assert.throws(() => c.current(), CatalogUnknownError);
+  });
+
+  test("shutdownModelCatalogRuntime 未初始化时幂等且保持单例为空", async () => {
+    await shutdownModelCatalogRuntime();
+    await shutdownModelCatalogRuntime();
+    assert.equal(peekModelCatalogCache(), null);
   });
 });
 

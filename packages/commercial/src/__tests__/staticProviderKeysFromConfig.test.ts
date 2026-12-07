@@ -34,11 +34,11 @@ test('missing, empty and whitespace-only keys are left out', () => {
   const keys = staticProviderKeysFromConfig({
     DEEPSEEK_API_KEY: '',
     MINIMAX_TOKEN_PLAN_KEY: '   ',
-    ZAI_CODING_PLAN_KEY: 'z',
+    SCNET_TOKEN_PLAN_KEY: 's',
   })
   assert.equal('deepseek' in keys, false)
   assert.equal('minimax' in keys, false)
-  assert.equal(keys.zai, 'z')
+  assert.equal(keys.scnet, 's')
   assert.equal('moonshot' in keys, false)
 })
 

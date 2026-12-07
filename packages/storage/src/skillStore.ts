@@ -41,6 +41,7 @@ import {
 import {
   lstat,
   mkdir,
+  open,
   opendir,
   readFile,
   readdir,
@@ -50,7 +51,7 @@ import {
   stat,
   writeFile,
 } from 'node:fs/promises'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { IdentityCompatProfile } from '@openclaude/protocol'
 import { hashSkillTree, loadProjectSkillFileMap } from './projectSkillLedger.js'
 import { copyPreservedSkillAssets, withSkillSaveLock } from './skillAssetPreservation.js'
@@ -60,6 +61,49 @@ import { IdentityAssetsError, isIdentityAssetsError } from './identityCompatAsse
 export const MAX_SKILL_NAME_LENGTH = 64
 export const MAX_SKILL_DESCRIPTION_LENGTH = 1024
 export const MAX_SKILL_HISTORY_VERSIONS = 5
+export const MAX_SKILL_FILE_READ_BYTES = 512 * 1024
+export const SKILL_BINARY_SNIFF_BYTES = 8 * 1024
+export const SKILL_BINARY_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.pdf',
+  '.zip',
+  '.woff2',
+  '.ttf',
+  '.ico',
+  '.bin',
+  '.mp3',
+  '.mp4',
+])
+
+export interface SkillFileReadResult {
+  content: string
+  size: number
+  isBinary: boolean
+  truncated: boolean
+}
+
+function trimIncompleteUtf8End(buf: Buffer): Buffer {
+  if (buf.length === 0) return buf
+  let i = buf.length - 1
+  let cont = 0
+  while (i >= 0 && cont < 3 && (buf[i]! & 0xc0) === 0x80) {
+    i -= 1
+    cont += 1
+  }
+  if (i < 0) return buf
+  const lead = buf[i]!
+  let expectedLen = 1
+  if ((lead & 0x80) === 0) expectedLen = 1
+  else if ((lead & 0xe0) === 0xc0) expectedLen = 2
+  else if ((lead & 0xf0) === 0xe0) expectedLen = 3
+  else if ((lead & 0xf8) === 0xf0) expectedLen = 4
+  else return buf
+  return buf.length - i < expectedLen ? buf.subarray(0, i) : buf
+}
 
 export const SKILL_PRIORITY_MIN = -100
 export const SKILL_PRIORITY_MAX = 100
@@ -280,7 +324,11 @@ export function normalizeSkillAgentScope(
   input: unknown,
   fallback: readonly string[] = defaultAgentScope(),
 ): string[] {
+  // Explicit empty array [] is authoritative: it represents a disabled/dormant
+  // skill assigned to no agents, and must never silently fall back to ["main"].
+  if (Array.isArray(input) && input.length === 0) return []
   const raw = Array.isArray(input) ? input : fallback
+  if (Array.isArray(raw) && raw.length === 0) return []
   const out: string[] = []
   const seen = new Set<string>()
   for (const item of raw) {
@@ -311,7 +359,6 @@ export function validateSkillAgentScope(input: unknown): {
     seen.add(id)
     out.push(id)
   }
-  if (out.length === 0) return { ok: false, error: 'agentIds must not be empty' }
   return { ok: true, agentIds: out }
 }
 
@@ -901,6 +948,61 @@ export class SkillStore {
     return await readFile(realFile, 'utf-8')
   }
 
+  /**
+   * Bounded, binary-safe file read for UI/HTTP inspection (`/api/skills/:name?file=`).
+   * Rejects binary files by extension or NUL byte in the first 8KB without decoding garbage,
+   * and caps text reads at `maxBytes` (default 512KB) cleanly at a UTF-8 boundary.
+   */
+  private async safeReadFileWithMeta(
+    filePath: string,
+    rootDir: string,
+    maxBytes = MAX_SKILL_FILE_READ_BYTES,
+  ): Promise<SkillFileReadResult | null> {
+    if (!existsSync(filePath)) return null
+    const fileStat = await lstat(filePath)
+    if (!fileStat.isFile()) return null
+    const realFile = await realpath(filePath)
+    const realRoot = await realpath(rootDir)
+    if (!realFile.startsWith(realRoot + sep)) return null
+    const size = fileStat.size
+    const ext = extname(realFile).toLowerCase()
+    if (SKILL_BINARY_EXTENSIONS.has(ext)) {
+      return { content: '', size, isBinary: true, truncated: false }
+    }
+    const cap = Math.max(1, Math.floor(maxBytes))
+    const toRead = Math.min(size, cap)
+    if (toRead === 0) {
+      return { content: '', size: 0, isBinary: false, truncated: false }
+    }
+    const fh = await open(realFile, 'r')
+    try {
+      const buf = Buffer.allocUnsafe(toRead)
+      let offset = 0
+      while (offset < toRead) {
+        const { bytesRead } = await fh.read(buf, offset, toRead - offset, offset)
+        if (bytesRead === 0) break
+        offset += bytesRead
+      }
+      const slice = buf.subarray(0, offset)
+      const sniffEnd = Math.min(slice.length, SKILL_BINARY_SNIFF_BYTES)
+      for (let i = 0; i < sniffEnd; i += 1) {
+        if (slice[i] === 0x00) {
+          return { content: '', size, isBinary: true, truncated: false }
+        }
+      }
+      const truncated = size > cap
+      const textBuf = truncated ? trimIncompleteUtf8End(slice) : slice
+      return {
+        content: textBuf.toString('utf-8'),
+        size,
+        isBinary: false,
+        truncated,
+      }
+    } finally {
+      await fh.close()
+    }
+  }
+
   /** True iff `rootDir` has a readable SKILL.md for `name` (via realpath containment). */
   private async rootHas(rootDir: string | null, name: string): Promise<boolean> {
     if (!rootDir) return false
@@ -1025,6 +1127,56 @@ export class SkillStore {
     // hub (marketplace-installed, ro) — lowest read priority
     if (await this.scopedRootHas(this.hubRoot, name, 'hub')) {
       return this.viewFromRoot(name, subfile, this.hubRoot as string, 'user', 'hub', false)
+    }
+    return null
+  }
+
+  /**
+   * Read a single file inside a skill directory with binary detection & byte cap protection.
+   * Follows the exact same overlay resolution and visibility scope as `view()`.
+   */
+  async viewFile(
+    name: string,
+    subfile: string,
+    opts: SkillViewOptions & { maxBytes?: number } = {},
+  ): Promise<SkillFileReadResult | null> {
+    const includePlatform = opts.includePlatform !== false
+    const v = validateSkillName(name)
+    if (!v.ok || !subfile) return null
+    this.assertNoCompatSkillConflict(name)
+    const readFromRoot = async (rootDir: string): Promise<SkillFileReadResult | null> => {
+      const base = resolve(join(rootDir, name))
+      const lexicalPath = resolve(base, subfile)
+      if (!lexicalPath.startsWith(base + sep)) return null
+      return this.safeReadFileWithMeta(lexicalPath, rootDir, opts.maxBytes)
+    }
+    if (includePlatform && (await this.rootHas(this.baselineRoot, name))) {
+      return readFromRoot(this.baselineRoot as string)
+    }
+    if (includePlatform && (await this.rootHas(this.agentSeedRoot, name))) {
+      return readFromRoot(this.agentSeedRoot as string)
+    }
+    if (await this.scopedRootHas(this.projectRoot, name, 'project')) {
+      if (this.projectOverlayTreeOk(name)) {
+        const rel = subfile.split('\\').join('/').replace(/^\.\//, '')
+        if (rel.includes('..') || !this.projectSkillFiles?.get(name)?.has(rel)) return null
+        return this.safeReadFileWithMeta(
+          join(this.projectRoot as string, name, rel),
+          this.projectRoot as string,
+          opts.maxBytes,
+        )
+      }
+    }
+    if (await this.scopedRootHas(this.sharedRoot, name, 'shared')) {
+      return readFromRoot(this.sharedRoot as string)
+    }
+    for (const legacyRoot of await this.legacyRoots()) {
+      if (await this.scopedRootHas(legacyRoot.root, name, 'legacy', legacyRoot.agentId)) {
+        return readFromRoot(legacyRoot.root)
+      }
+    }
+    if (await this.scopedRootHas(this.hubRoot, name, 'hub')) {
+      return readFromRoot(this.hubRoot as string)
     }
     return null
   }

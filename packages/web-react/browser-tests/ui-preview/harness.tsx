@@ -13,7 +13,6 @@ import { createRoot, type Root } from 'react-dom/client'
 import { ToastProvider, TooltipProvider } from '../../src/components/ui'
 import type { ApiMockTable, Scene } from './types'
 import * as manageSceneModule from './scenes-manage'
-import * as marketSceneModule from './scenes-market'
 
 type SceneMeta = Pick<Scene, 'id' | 'label' | 'group' | 'viewports'>
 
@@ -61,7 +60,6 @@ function collectScenes(value: unknown, out: Scene[], depth = 0): void {
 
 const collected: Scene[] = []
 collectScenes(manageSceneModule, collected)
-collectScenes(marketSceneModule, collected)
 
 const scenes: Scene[] = []
 const byId = new Map<string, Scene>()
@@ -143,7 +141,7 @@ window.__ocScenes = scenes.map(({ id, label, group, viewports }) => ({ id, label
 window.__ocSceneError = null
 window.__ocSceneModules = {
   manage: Object.keys(manageSceneModule as Record<string, unknown>),
-  market: Object.keys(marketSceneModule as Record<string, unknown>),
+  market: [],
 }
 
 window.__mountScene = (id: string) => {

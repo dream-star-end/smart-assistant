@@ -1,3 +1,5 @@
+import { sleep as kernelSleep } from "@openclaude/kernel";
+
 /** OCV5-301: wait out a briefly held Box capacity instead of rejecting.
  *
  * The usual holder is the same session's previous turn, still settling (a
@@ -39,9 +41,5 @@ export async function waitingForBoxCapacity<T>(attempt: () => T | Promise<T>,
 }
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(done, ms);
-    function done() { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); }
-    signal.addEventListener("abort", done, { once: true });
-  });
+  return kernelSleep(ms, { signal, resolveOnAbort: true });
 }

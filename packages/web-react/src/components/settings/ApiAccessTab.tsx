@@ -1,27 +1,28 @@
-import { publicCursorModelId } from "@openclaude/protocol/browser";
-import { Activity, FileSearch, Terminal } from "lucide-react";
+import { Lock } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ApiError,
-  api,
-  apiErrorMessage,
-  bearerHeaders,
-  callWithRefresh,
-  jsonOrThrow,
-} from "../../lib/api";
+import { ApiError, api, apiErrorMessage, fetchAuthenticatedJson } from "../../lib/api";
 import type {
   ApiKeySummary,
   ApiKeyUsageByKey,
   ApiKeyUsageRecent,
   ApiKeyUsageReport,
   AuthSession,
+  DeveloperApiModel,
+  DeveloperApiModelsResponse,
+  DeveloperApiProtocol,
   UsageReportModel,
   UsageReportWindow,
 } from "../../lib/types";
 import { formatCompactCount, formatCredits, groupDigits } from "../../lib/utils";
 import { ChartCard, chartNum, lineConfig, useChart } from "../charts";
-import { Alert, Badge, Button, Select, Skeleton, Switch, Tabs } from "../ui";
+import { Alert, Badge, Button, SegmentedControl, Select, Skeleton, Switch, Tabs } from "../ui";
 import { ApiKeysSection } from "./ApiKeysSection";
+import { DeveloperModelsPanel } from "./developer/DeveloperModelsPanel";
+import {
+  DeveloperPlaygroundPanel,
+  type PlaygroundPreset,
+} from "./developer/DeveloperPlaygroundPanel";
+import { formatKeyPrefix, protocolMeta } from "./developer/protocolUtils";
 import { apiRequestStatusLabel, formatReportBucket, REPORT_WINDOW_NOUN, shortTime } from "./labels";
 import { StatTile } from "./StatTile";
 import { TablePager, useTablePage } from "./TablePager";
@@ -33,31 +34,28 @@ const WINDOWS: { value: UsageReportWindow; label: string }[] = [
 ];
 
 const ALL_KEYS = "";
+const ALL_PROTOCOLS = "";
 
-/**
- * `GET /api/me/api-keys/usage` 的 `recent` 段在服务端固定取前 50 条
- * (`API_KEY_USAGE_RECENT_LIMIT`)，它就是最近明细的第一页；后续页走
- * `GET /api/me/api-keys/usage/recent?before=<最后一行 id>`。
- *
- * 第一页**不满** 50 条 ⇒ 服务端已把该窗口内所有行给完了，直接判"已到底"，不再多打一次
- * 必然空的请求；满 50 条才可能还有下一页。
- */
+const PROTOCOL_FILTER_OPTIONS = [
+  { value: ALL_PROTOCOLS, label: "全部协议" },
+  { value: "openai_chat", label: "OpenAI Chat" },
+  { value: "openai_responses", label: "OpenAI Responses" },
+  { value: "anthropic", label: "Anthropic" },
+  { value: "gemini", label: "Gemini" },
+];
+
 const RECENT_FIRST_PAGE_SIZE = 50;
-/** 「加载更多」每次追加的行数(服务端上限 200)。 */
 const RECENT_PAGE_SIZE = 50;
-/** 请求审计每页行数(服务端上限 200)。 */
 const AUDIT_PAGE_SIZE = 20;
 
-/** `GET /api/me/api-keys/usage/recent` 返回体(与 billing/apiKeyUsageReport.ts 的 ApiKeyUsageRecentPage 同形)。 */
 type ApiKeyUsageRecentPage = {
   window: UsageReportWindow;
   key_id: string | null;
   entries: ApiKeyUsageRecent[];
-  /** 下一页游标；null = 已到底。 */
   next_before: string | null;
 };
 
-/** `GET /api/me/api-keys/messages` 单行(与 billing/apiKeyMessageAudit.ts 的 ApiKeyMessageAuditEntry 同形)。 */
+/** `GET /api/me/api-keys/messages` 单行(与后端 ApiKeyMessageAuditEntry 同形)。 */
 export type ApiKeyMessageAuditEntry = {
   id: string;
   created_at: string;
@@ -65,6 +63,8 @@ export type ApiKeyMessageAuditEntry = {
   api_key_id: string | null;
   requested_model: string;
   model: string;
+  protocol?: string | null;
+  ttft_ms?: number | null;
   effort: string | null;
   effort_source: string | null;
   account_id: string | null;
@@ -91,20 +91,10 @@ type ApiKeyMessageAuditPage = {
   next_before: string | null;
 };
 
-/**
- * 这两个端点没有走 `lib/api` 的 `api.*` 门面 —— 它们是本页独有的 admin 只读分页，
- * 复用统一的透明刷新 / 身份围栏 / JSON 解包三件套即可(与 MediaTaskCenter 同一先例),
- * 不必为一次性的查询在全局 api 对象上再挂两个方法。
- */
 async function getJson<T>(auth: AuthSession, path: string, signal?: AbortSignal): Promise<T> {
-  return jsonOrThrow<T>(
-    callWithRefresh(auth, (token) =>
-      fetch(path, { credentials: "include", headers: bearerHeaders(token), signal }),
-    ),
-  );
+  return fetchAuthenticatedJson<T>(auth, path, { signal });
 }
 
-/** 档位来源 → 中文(protocol 的 CursorEffortSource，含 0280 的 classifier)。 */
 const EFFORT_SOURCE_LABEL: Record<string, string> = {
   pinned: "固定",
   request: "按请求",
@@ -113,7 +103,6 @@ const EFFORT_SOURCE_LABEL: Record<string, string> = {
   classifier: "自动判定",
 };
 
-/** 思考深度英文档位 → 中文展示名。 */
 const EFFORT_LEVEL_LABEL: Record<string, string> = {
   low: "轻度",
   medium: "标准",
@@ -122,7 +111,7 @@ const EFFORT_LEVEL_LABEL: Record<string, string> = {
   max: "极致",
 };
 
-/** 审计行的档位展示：`深度 · 按请求`；无档位家族(单档)显示「—」。 */
+/** 审计行的档位展示：`深度 · 按请求`；无档位时显示「—」。 */
 export function effortLabel(effort: string | null, source: string | null): string {
   const e = effort ? (EFFORT_LEVEL_LABEL[effort.toLowerCase()] ?? effort) : null;
   const s = source ? (EFFORT_SOURCE_LABEL[source] ?? source) : null;
@@ -131,78 +120,229 @@ export function effortLabel(effort: string | null, source: string | null): strin
 }
 
 /** 毫秒 → 人读耗时(`820ms` / `3.4s`);null 显示「—」。 */
-export function durationLabel(ms: number | null): string {
-  if (ms === null || !Number.isFinite(ms) || ms < 0) return "—";
+export function durationLabel(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return "—";
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
 /** 用户消息折叠展示的字符上限(超出点「展开」看全文)。 */
 export const AUDIT_MESSAGE_PREVIEW_CHARS = 120;
 
-/** 稳定的空数组引用：喂给 useTablePage 时避免每次渲染都产生新引用触发 memo 失效。 */
 const EMPTY_ROWS: never[] = [];
 
-/**
- * 设置 → API 接入(admin-only，由 SettingsCenter 按角色控制挂载)。
- *
- * 上半：API Key 自管(创建 / 重命名 / 禁用 / 上限 / 撤销 + 本地 Claude Code 接入片段)。
- * 下半：API Key 流量消耗统计(GET /api/me/api-keys/usage)，与容器/网页聊天用量分离 ——
- * 只统计 usage_records.api_key_id 非空的记录。窗口 24h/7d/30d + 单 key 过滤。
- * 大数全程字符串(formatCredits / formatCompactCount / groupDigits)，仅图表 dataset 经 chartNum。
- */
-export function ApiAccessTab({ auth }: { auth: AuthSession }) {
-  const [keys, setKeys] = useState<ApiKeySummary[]>([]);
+type DeveloperTab = "keys" | "models" | "playground" | "analytics";
+type AnalyticsView = "usage" | "audit";
 
+const ANALYTICS_VIEW_OPTIONS: { value: AnalyticsView; label: string }[] = [
+  { value: "usage", label: "调用统计" },
+  { value: "audit", label: "请求审计" },
+];
+
+/** 无访问权限或 403 权限竞态时的统一空态提示卡（零 403 报错、无大片空白）。 */
+function AdminOnlyNoticeCard() {
   return (
-    <div className="flex min-w-0 flex-col">
-      <div className="flex items-start gap-3 px-5 pt-5">
-        <span className="oc-icon-badge oc-icon-badge-accent h-9 w-9 rounded-md" aria-hidden>
-          <Terminal size={17} strokeWidth={1.75} />
+    <div className="px-5 py-8 md:px-7" data-testid="api-access-admin-only">
+      <div className="oc-surface-card mx-auto flex max-w-md flex-col items-center gap-3 rounded-2xl px-6 py-8 text-center">
+        <span className="oc-icon-badge size-10 rounded-xl" aria-hidden="true">
+          <Lock size={17} strokeWidth={1.8} />
         </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="text-xl font-semibold tracking-tight text-fg">把模型接到你的工具</h2>
-          <p className="mt-1 text-caption text-muted">
-            通过 API Key 连接 Claude Code 或 CC Switch，沿用本站模型与积分。
+        <div className="space-y-1.5">
+          <h3 className="text-section font-semibold text-fg">开发者 API 暂未开放</h3>
+          <p className="text-meta leading-relaxed text-muted">
+            当前环境策略仅允许管理员账号使用开发者 API 工作台。如需接入 OpenAI、Anthropic 或 Gemini
+            兼容接口，请联系管理员开通权限。
           </p>
         </div>
       </div>
+    </div>
+  );
+}
 
-      {/* 区块顺序 = 用户动线：快速接入 → 密钥管理(以上在 ApiKeysSection 内)→ 用量概览 →
-          最近明细(以上在 ApiKeyUsagePanel 内)→ 请求审计。 */}
-      <ApiKeysSection auth={auth} onKeysChange={setKeys} />
+/**
+ * 设置 → 开发者 API 工作台（4-Tab：密钥与快速接入 | 可用模型 | 在线调试 | 统计与审计）。
+ *
+ * Props 保持向后兼容（`canAccess` 缺省时回落 `isAdmin`）。
+ */
+export function ApiAccessTab({
+  auth,
+  isAdmin = false,
+  canAccess,
+}: {
+  auth: AuthSession;
+  isAdmin?: boolean;
+  canAccess?: boolean;
+}) {
+  const hasAccess = canAccess ?? isAdmin;
+  const [keys, setKeys] = useState<ApiKeySummary[]>([]);
+  const [activeTab, setActiveTab] = useState<DeveloperTab>("keys");
+  const [analyticsView, setAnalyticsView] = useState<AnalyticsView>("usage");
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [sessionKey, setSessionKey] = useState("");
+  const [playgroundPreset, setPlaygroundPreset] = useState<PlaygroundPreset | null>(null);
+  const [modelsData, setModelsData] = useState<DeveloperApiModelsResponse | null>(null);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsErr, setModelsErr] = useState<string | null>(null);
+  const [modelsReloadTick, setModelsReloadTick] = useState(0);
 
-      <ApiKeyUsagePanel auth={auth} keys={keys} />
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 身份或权限放开变化时重置 403 竞态拒绝标记。
+  useEffect(() => {
+    setAccessDenied(false);
+  }, [auth, hasAccess]);
 
-      <ApiKeyAuditPanel auth={auth} keys={keys} />
+  // biome-ignore lint/correctness/useExhaustiveDependencies: modelsReloadTick 是显式重试触发器。
+  useEffect(() => {
+    if (!hasAccess || accessDenied) return;
+    if (typeof api.listDeveloperApiModels !== "function") return;
+    let alive = true;
+    setModelsLoading(true);
+    setModelsErr(null);
+    api
+      .listDeveloperApiModels(auth)
+      .then((res) => {
+        if (alive) setModelsData(res);
+      })
+      .catch((e) => {
+        if (!alive) return;
+        if (e instanceof ApiError && e.status === 403) {
+          setAccessDenied(true);
+          return;
+        }
+        setModelsErr(apiErrorMessage(e, "加载可用模型列表失败"));
+      })
+      .finally(() => {
+        if (alive) setModelsLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [auth, hasAccess, accessDenied, modelsReloadTick]);
+
+  const handleForbidden = useCallback(() => {
+    setAccessDenied(true);
+  }, []);
+
+  const handleTryInPlayground = useCallback((model: DeveloperApiModel) => {
+    setPlaygroundPreset({
+      protocol: model.native_protocol as DeveloperApiProtocol,
+      model: model.id,
+      nonce: Date.now(),
+    });
+    setActiveTab("playground");
+  }, []);
+
+  const tabs = useMemo<{ value: DeveloperTab; label: string }[]>(
+    () => [
+      { value: "keys", label: "密钥与快速接入" },
+      { value: "models", label: "可用模型" },
+      { value: "playground", label: "在线调试" },
+      { value: "analytics", label: "统计与审计" },
+    ],
+    [],
+  );
+
+  if (!hasAccess || accessDenied) {
+    return <AdminOnlyNoticeCard />;
+  }
+
+  const models = modelsData?.models ?? [];
+  const endpoints = modelsData?.endpoints ?? null;
+
+  return (
+    <div className="flex min-w-0 flex-col">
+      <div className="px-5 pt-2 md:px-7">
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border">
+          <Tabs
+            variant="underline"
+            size="md"
+            bordered={false}
+            aria-label="开发者视图"
+            value={activeTab}
+            onValueChange={(v) => setActiveTab(v as DeveloperTab)}
+            items={tabs}
+            className="-mb-px"
+          />
+        </div>
+      </div>
+
+      {activeTab === "keys" && (
+        <ApiKeysSection
+          auth={auth}
+          models={models}
+          endpoints={endpoints}
+          sessionKey={sessionKey}
+          onSessionKeyChange={setSessionKey}
+          onKeysChange={setKeys}
+          onForbidden={handleForbidden}
+        />
+      )}
+
+      {activeTab === "models" && (
+        <DeveloperModelsPanel
+          models={models}
+          loading={modelsLoading}
+          error={modelsErr}
+          onRetry={() => setModelsReloadTick((t) => t + 1)}
+          onTryInPlayground={handleTryInPlayground}
+        />
+      )}
+
+      {activeTab === "playground" && (
+        <DeveloperPlaygroundPanel
+          models={models}
+          endpoints={endpoints}
+          sessionKey={sessionKey}
+          onSessionKeyChange={setSessionKey}
+          preset={playgroundPreset}
+        />
+      )}
+
+      {activeTab === "analytics" && (
+        <div className="flex min-w-0 flex-col">
+          <div className="flex items-center justify-between gap-3 px-5 pt-4 md:px-7">
+            <SegmentedControl<AnalyticsView>
+              aria-label="统计与审计视图"
+              size="sm"
+              value={analyticsView}
+              onValueChange={setAnalyticsView}
+              options={ANALYTICS_VIEW_OPTIONS}
+            />
+          </div>
+
+          {analyticsView === "usage" ? (
+            <ApiKeyUsagePanel auth={auth} keys={keys} onForbidden={handleForbidden} />
+          ) : (
+            <ApiKeyAuditPanel auth={auth} keys={keys} forbiddenNotice />
+          )}
+        </div>
+      )}
     </div>
   );
 }
 
 /** 消耗统计面板。导出供单测直接挂载(免走 ApiKeysSection 的列表请求)。 */
-export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiKeySummary[] }) {
+export function ApiKeyUsagePanel({
+  auth,
+  keys,
+  onForbidden,
+}: {
+  auth: AuthSession;
+  keys: ApiKeySummary[];
+  onForbidden?: () => void;
+}) {
   const [window, setWindow] = useState<UsageReportWindow>("7d");
   const [keyId, setKeyId] = useState<string>(ALL_KEYS);
   const [report, setReport] = useState<ApiKeyUsageReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  const [forbidden, setForbidden] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
-  /** 「加载更多」追加的行(第一页永远来自 report.recent，不重复存)。 */
   const [moreRecent, setMoreRecent] = useState<ApiKeyUsageRecent[]>([]);
-  /**
-   * 下一页游标。`undefined` = 还没翻过页(是否有下一页由第一页是否满页推断);
-   * `string` = 有下一页；`null` = 已到底。
-   */
   const [recentBefore, setRecentBefore] = useState<string | null | undefined>(undefined);
   const [recentLoading, setRecentLoading] = useState(false);
   const [recentErr, setRecentErr] = useState<string | null>(null);
-  /**
-   * 筛选代数（window / keyId / auth / reloadTick 变更或卸载时递增）：
-   * 隔离进行中的 loadMoreRecent 竞态，避免切换筛选条件后旧请求晚到追加旧行或覆盖游标。
-   */
   const filterGenRef = useRef(0);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
 
-  // 被撤销的 key 会从列表消失；若当前正按它过滤则回到「全部」。
   useEffect(() => {
     if (keyId !== ALL_KEYS && !keys.some((k) => k.id === keyId)) setKeyId(ALL_KEYS);
   }, [keys, keyId]);
@@ -214,8 +354,8 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
     loadMoreAbortRef.current = null;
     setLoading(true);
     setErr(null);
+    setForbidden(false);
     setReport(null);
-    // 窗口 / key 过滤变了，之前翻出来的分页结果与新条件无关，必须整体重置。
     setMoreRecent([]);
     setRecentBefore(undefined);
     setRecentLoading(false);
@@ -226,7 +366,13 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
         if (filterGenRef.current === gen) setReport(r);
       })
       .catch((e) => {
-        if (filterGenRef.current === gen) setErr(apiErrorMessage(e, "加载 API Key 消耗统计失败"));
+        if (filterGenRef.current !== gen) return;
+        if (e instanceof ApiError && e.status === 403) {
+          setForbidden(true);
+          onForbidden?.();
+          return;
+        }
+        setErr(apiErrorMessage(e, "加载 API Key 消耗统计失败"));
       })
       .finally(() => {
         if (filterGenRef.current === gen) setLoading(false);
@@ -236,16 +382,13 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
       loadMoreAbortRef.current?.abort();
       loadMoreAbortRef.current = null;
     };
-  }, [auth, window, keyId, reloadTick]);
+  }, [auth, window, keyId, reloadTick, onForbidden]);
 
   const recentRows = useMemo(
     () => (report ? [...report.recent, ...moreRecent] : []),
     [report, moreRecent],
   );
-  /**
-   * 还能不能再翻：翻过页就以服务端 `next_before` 为准；没翻过页时看第一页是否满
-   * (不满 ⇒ 该窗口内已无更多行，不做一次注定为空的请求)。
-   */
+
   const recentHasMore =
     recentBefore === undefined
       ? (report?.recent.length ?? 0) >= RECENT_FIRST_PAGE_SIZE
@@ -279,15 +422,18 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
       setRecentBefore(page.next_before);
     } catch (e) {
       if (filterGenRef.current !== gen || ac.signal.aborted) return;
+      if (e instanceof ApiError && e.status === 403) {
+        setForbidden(true);
+        onForbidden?.();
+        return;
+      }
       setRecentErr(apiErrorMessage(e, "加载更多明细失败"));
     } finally {
       if (loadMoreAbortRef.current === ac) loadMoreAbortRef.current = null;
       if (filterGenRef.current === gen) setRecentLoading(false);
     }
-  }, [auth, window, keyId, recentRows, recentBefore, recentLoading]);
+  }, [auth, window, keyId, recentRows, recentBefore, recentLoading, onForbidden]);
 
-  // 客户端分页(整份 by_key / by_model 已在内存里，每页 10 行；≤10 行时 TablePager 不渲染)。
-  // Hook 必须无条件调用，故放在早退分支之前 —— report 为 null 时喂空数组。
   const byKeyPage = useTablePage<ApiKeyUsageByKey>(report?.by_key ?? EMPTY_ROWS);
   const byModelPage = useTablePage<UsageReportModel>(report?.by_model ?? EMPTY_ROWS);
 
@@ -315,23 +461,23 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
     })),
   ];
 
+  const hasProtocolInRecent = useMemo(
+    () => recentRows.some((r) => Boolean(r.protocol)),
+    [recentRows],
+  );
+
+  if (forbidden) return <AdminOnlyNoticeCard />;
+
   return (
-    <div className="min-w-0 border-t border-border px-5 py-5" data-api-key-usage>
-      <div className="flex flex-wrap items-center gap-2.5 pb-3">
-        <div className="flex items-center gap-2">
-          <span className="oc-icon-badge oc-icon-badge-accent h-7 w-7 rounded-sm" aria-hidden>
-            <Activity size={14} strokeWidth={1.75} />
-          </span>
-          <div className="text-section font-semibold text-fg">
-            消耗统计 · 近 {REPORT_WINDOW_NOUN[window]}
-          </div>
-        </div>
-        <div className="flex w-full flex-wrap items-center gap-2">
-          <Tabs
+    <div className="min-w-0 px-5 py-4 md:px-7" data-api-key-usage>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl<UsageReportWindow>
             aria-label="统计窗口"
+            size="sm"
             value={window}
-            onValueChange={(v) => setWindow(v as UsageReportWindow)}
-            items={WINDOWS}
+            onValueChange={setWindow}
+            options={WINDOWS}
           />
           <Select
             aria-label="按密钥过滤"
@@ -342,17 +488,16 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
             className="w-40"
           />
         </div>
+        <span className="text-caption text-faint">
+          仅统计外部 API 请求 · 近 {REPORT_WINDOW_NOUN[window]}
+        </span>
       </div>
-
-      <p className="mb-3 text-caption text-muted">
-        仅统计外部 API 请求，不含网页对话。可按时间与密钥筛选。
-      </p>
 
       {loading ? (
         <div>
           <div className="grid grid-cols-2 gap-2">
-            {[0, 1, 2, 3].map((i) => (
-              <Skeleton key={i} className="h-[58px] rounded-xl" />
+            {["s1", "s2", "s3", "s4"].map((id) => (
+              <Skeleton key={id} className="h-[58px] rounded-xl" />
             ))}
           </div>
           <Skeleton className="mt-3 h-[220px] rounded-xl" />
@@ -403,8 +548,8 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
             <SubHeading>按密钥</SubHeading>
             {report.by_key.length === 0 ? (
               <EmptyRow>
-                该时段暂无 API Key 用量。用密钥跑一次 <code className="font-mono">claude</code>
-                ，几秒后回来刷新即可看到。
+                该时段暂无 API Key 用量。经任意协议（OpenAI / Anthropic /
+                Gemini）发起请求后即可在此查看统计。
               </EmptyRow>
             ) : (
               <TableShell caption={`按密钥用量，近 ${REPORT_WINDOW_NOUN[window]}`} minWidth="32rem">
@@ -423,11 +568,10 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
                   {byKeyPage.pageRows.map((row) => (
                     <tr key={row.api_key_id} className="border-t border-border">
                       <td className="max-w-[12rem] truncate px-3 py-2 text-fg">
-                        {/* 已撤销的 key 服务端不再回 label；与「最近明细」同一口径(审计 SET-26)。 */}
                         {row.label ?? (row.revoked ? "(已撤销)" : "(未知)")}
                       </td>
                       <td className="px-3 py-2 font-mono text-faint">
-                        {row.key_prefix ? `${row.key_prefix}···` : "—"}
+                        {row.key_prefix ? formatKeyPrefix(row.key_prefix) : "—"}
                       </td>
                       <td className="px-3 py-2">
                         <KeyStatus revoked={row.revoked} disabled={row.disabled} />
@@ -476,7 +620,7 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
                   {byModelPage.pageRows.map((model) => (
                     <tr key={model.model} className="border-t border-border">
                       <td className="whitespace-nowrap px-3 py-2 font-mono text-fg">
-                        {publicCursorModelId(model.model)}
+                        {model.model}
                       </td>
                       <td className="px-3 py-2 text-right tabular-nums">
                         {groupDigits(model.requests)}
@@ -512,19 +656,19 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
             <SubHeading>最近明细</SubHeading>
             {recentRows.length === 0 ? (
               <EmptyRow>
-                该时段暂无请求记录。换更长的时间窗口，或确认本机 Claude Code
-                确实在用本站密钥（教程里的排查一节）。
+                该时段暂无请求记录。可尝试换更长的时间窗口，或在「在线调试」中发送测试请求验证链路。
               </EmptyRow>
             ) : (
               <TableShell
                 caption={`最近 API Key 请求，近 ${REPORT_WINDOW_NOUN[window]}`}
-                minWidth="36rem"
+                minWidth="38rem"
                 maxHeight="28rem"
               >
                 <thead className={THEAD_CLS}>
                   <tr>
                     <th className="px-3 py-2">时间</th>
                     <th className="px-3 py-2">密钥</th>
+                    {hasProtocolInRecent && <th className="px-3 py-2">协议</th>}
                     <th className="px-3 py-2">模型</th>
                     <th className="px-3 py-2 text-right">输入</th>
                     <th className="px-3 py-2 text-right">输出</th>
@@ -541,9 +685,12 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
                       <td className="max-w-[10rem] truncate px-3 py-2 text-fg">
                         {row.label ?? "(已撤销)"}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-fg">
-                        {publicCursorModelId(row.model)}
-                      </td>
+                      {hasProtocolInRecent && (
+                        <td className="whitespace-nowrap px-3 py-2">
+                          <ProtocolBadge protocol={row.protocol} />
+                        </td>
+                      )}
+                      <td className="whitespace-nowrap px-3 py-2 font-mono text-fg">{row.model}</td>
                       <td className="px-3 py-2 text-right tabular-nums">
                         {formatCompactCount(row.input_tokens)}
                       </td>
@@ -582,8 +729,6 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
                 <span className="text-caption text-faint tabular-nums">
                   已显示 {recentRows.length} 条
                 </span>
-                {/* <output> 天然是 role=status 的活动区域：翻页失败时读屏会播报，
-                    且不必手写 role(biome a11y/useSemanticElements 也要求用语义元素)。 */}
                 {recentErr && <output className="text-caption text-danger">{recentErr}</output>}
               </div>
             )}
@@ -595,18 +740,25 @@ export function ApiKeyUsagePanel({ auth, keys }: { auth: AuthSession; keys: ApiK
 }
 
 /**
- * 请求审计面板(admin-only)。数据源 `GET /api/me/api-keys/messages`(0279)：外接请求的
- * 最后一条用户输入(服务端已截到 ≤4KB)+ 请求指纹 + 模型/档位 + 结果。
+ * 请求审计面板。数据源 `GET /api/me/api-keys/messages`：
+ * 支持按密钥、协议、仅失败筛选，展示协议徽标、模型、思考档位、状态、总耗时 / TTFT 首字延迟及最后一条用户输入。
  *
- * 后端本来就是 `requireAdmin`，非 admin 会 403；这里除了不给非 admin 渲染入口(父组件
- * SettingsCenter 已按角色过滤整个分区)，还把 403 当作"整段隐藏"处理 —— 与
- * ApiKeysSection 的 403 兜底同一策略，角色变更竞态下不会留一条红色报错吓人。
- *
- * **安全**：用户消息是不可信输入，只能作为文本节点渲染(React 默认转义),
- * 绝不允许 dangerouslySetInnerHTML;`<pre>` 只负责保留换行/空白。
+ * **安全**：用户消息是不可信输入，只能作为文本节点渲染(React 默认转义)，绝不使用 dangerouslySetInnerHTML。
  */
-export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiKeySummary[] }) {
+export function ApiKeyAuditPanel({
+  auth,
+  keys,
+  onForbidden,
+  forbiddenNotice = false,
+}: {
+  auth: AuthSession;
+  keys: ApiKeySummary[];
+  onForbidden?: () => void;
+  /** 收到 403 时展示温和权限提示而非直接返回 null（嵌入工作台时避免空白）。 */
+  forbiddenNotice?: boolean;
+}) {
   const [keyId, setKeyId] = useState<string>(ALL_KEYS);
+  const [protocol, setProtocol] = useState<string>(ALL_PROTOCOLS);
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [entries, setEntries] = useState<ApiKeyMessageAuditEntry[]>([]);
   const [nextBefore, setNextBefore] = useState<string | null>(null);
@@ -615,14 +767,9 @@ export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiK
   const [err, setErr] = useState<string | null>(null);
   const [hidden, setHidden] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
-  /**
-   * 筛选代数（keyId / errorsOnly / auth / reloadTick 变更或卸载时递增）：
-   * 隔离进行中的 loadMore 竞态，避免切换筛选条件后旧请求晚到追加旧行或覆盖游标。
-   */
   const filterGenRef = useRef(0);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
 
-  // 撤销后的 key 会从下拉里消失，同 usage 面板：回到「全部」。
   useEffect(() => {
     if (keyId !== ALL_KEYS && !keys.some((k) => k.id === keyId)) setKeyId(ALL_KEYS);
   }, [keys, keyId]);
@@ -640,6 +787,7 @@ export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiK
     setNextBefore(null);
     const qs = new URLSearchParams({ limit: String(AUDIT_PAGE_SIZE) });
     if (keyId !== ALL_KEYS) qs.set("key_id", keyId);
+    if (protocol !== ALL_PROTOCOLS) qs.set("protocol", protocol);
     if (errorsOnly) qs.set("errors_only", "1");
     getJson<ApiKeyMessageAuditPage>(auth, `/api/me/api-keys/messages?${qs.toString()}`, ac.signal)
       .then((page) => {
@@ -651,6 +799,7 @@ export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiK
         if (filterGenRef.current !== gen || ac.signal.aborted) return;
         if (e instanceof ApiError && e.status === 403) {
           setHidden(true);
+          onForbidden?.();
           return;
         }
         setErr(apiErrorMessage(e, "加载请求审计失败"));
@@ -664,7 +813,7 @@ export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiK
       loadMoreAbortRef.current?.abort();
       loadMoreAbortRef.current = null;
     };
-  }, [auth, keyId, errorsOnly, reloadTick]);
+  }, [auth, keyId, protocol, errorsOnly, reloadTick, onForbidden]);
 
   const loadMore = useCallback(async () => {
     if (nextBefore === null || more) return;
@@ -680,6 +829,7 @@ export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiK
         before: nextBefore,
       });
       if (keyId !== ALL_KEYS) qs.set("key_id", keyId);
+      if (protocol !== ALL_PROTOCOLS) qs.set("protocol", protocol);
       if (errorsOnly) qs.set("errors_only", "1");
       const page = await getJson<ApiKeyMessageAuditPage>(
         auth,
@@ -696,7 +846,7 @@ export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiK
       if (loadMoreAbortRef.current === ac) loadMoreAbortRef.current = null;
       if (filterGenRef.current === gen) setMore(false);
     }
-  }, [auth, keyId, errorsOnly, nextBefore, more]);
+  }, [auth, keyId, protocol, errorsOnly, nextBefore, more]);
 
   const keyOptions = useMemo(
     () => [
@@ -709,18 +859,19 @@ export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiK
     [keys],
   );
 
-  if (hidden) return null;
+  if (hidden) {
+    if (!forbiddenNotice) return null;
+    return (
+      <div className="min-w-0 px-5 py-4 md:px-7">
+        <EmptyRow>当前账号权限暂不支持查看请求审计明细。</EmptyRow>
+      </div>
+    );
+  }
 
   return (
-    <div className="min-w-0 border-t border-border px-5 py-5" data-api-key-audit>
-      <div className="flex flex-wrap items-center gap-2.5 pb-1.5">
-        <div className="flex items-center gap-2">
-          <span className="oc-icon-badge h-7 w-7 rounded-sm" aria-hidden>
-            <FileSearch size={14} strokeWidth={1.75} />
-          </span>
-          <div className="text-section font-semibold text-fg">请求审计</div>
-        </div>
-        <div className="flex w-full flex-wrap items-center gap-3">
+    <div className="min-w-0 px-5 py-4 md:px-7" data-api-key-audit>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <Select
             aria-label="审计按密钥过滤"
             value={keyId}
@@ -729,8 +880,14 @@ export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiK
             inputSize="sm"
             className="w-40"
           />
-          {/* Radix Switch 渲染的是 <button role="switch">，不是原生 input，包 <label> 关联不上
-              (biome a11y/noLabelWithoutControl)；文案单独用 <span> + aria-label 承担可访问名。 */}
+          <Select
+            aria-label="审计按协议过滤"
+            value={protocol}
+            onValueChange={setProtocol}
+            options={PROTOCOL_FILTER_OPTIONS}
+            inputSize="sm"
+            className="w-40"
+          />
           <span className="flex items-center gap-2 text-caption text-muted">
             <Switch
               aria-label="只看失败"
@@ -740,16 +897,15 @@ export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiK
             只看失败
           </span>
         </div>
+        <span className="text-caption text-faint">
+          展示每条外部 API 请求的协议、延迟与最后一条用户输入
+        </span>
       </div>
-
-      <p className="mb-3 text-caption text-muted">
-        每条外接请求的最后一条用户输入（服务端已截断）与结果。仅管理员可见，用于排查失败与滥用。
-      </p>
 
       {loading ? (
         <div className="space-y-2">
-          {[0, 1, 2].map((i) => (
-            <Skeleton key={i} className="h-[52px] rounded-xl" />
+          {["a1", "a2", "a3"].map((id) => (
+            <Skeleton key={id} className="h-[52px] rounded-xl" />
           ))}
         </div>
       ) : err ? (
@@ -770,19 +926,20 @@ export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiK
         <EmptyRow>
           {errorsOnly
             ? "该筛选下没有失败请求 —— 这是好事。关掉「只看失败」可查看全部请求。"
-            : "暂无审计记录。经 API Key 发起一次请求后，这里会出现它的输入与结果。"}
+            : "暂无审计记录。经 API Key 发起一次请求后，这里会出现它的协议、延迟、输入与结果。"}
         </EmptyRow>
       ) : (
         <>
-          <TableShell caption="外接请求审计" minWidth="44rem" maxHeight="32rem">
+          <TableShell caption="外接请求审计" minWidth="48rem" maxHeight="32rem">
             <thead className={THEAD_CLS}>
               <tr>
                 <th className="px-3 py-2">时间</th>
                 <th className="px-3 py-2">密钥</th>
+                <th className="px-3 py-2">协议</th>
                 <th className="px-3 py-2">模型</th>
                 <th className="px-3 py-2">档位</th>
                 <th className="px-3 py-2">状态</th>
-                <th className="px-3 py-2 text-right">耗时</th>
+                <th className="px-3 py-2 text-right">耗时 / TTFT</th>
                 <th className="px-3 py-2">用户消息</th>
               </tr>
             </thead>
@@ -814,7 +971,6 @@ export function ApiKeyAuditPanel({ auth, keys }: { auth: AuthSession; keys: ApiK
   );
 }
 
-/** 审计单行。用户消息默认截断到 120 字，点「展开」看全文(纯文本节点，不解释 HTML)。 */
 function AuditRow({ entry, keys }: { entry: ApiKeyMessageAuditEntry; keys: ApiKeySummary[] }) {
   const [open, setOpen] = useState(false);
   const msg = entry.last_user_message ?? "";
@@ -827,7 +983,10 @@ function AuditRow({ entry, keys }: { entry: ApiKeyMessageAuditEntry; keys: ApiKe
         {shortTime(entry.created_at)}
       </td>
       <td className="max-w-[8rem] truncate px-3 py-2 text-fg">{label}</td>
-      <td className="whitespace-nowrap px-3 py-2 font-mono text-fg">{publicCursorModelId(entry.model)}</td>
+      <td className="whitespace-nowrap px-3 py-2">
+        <ProtocolBadge protocol={entry.protocol} />
+      </td>
+      <td className="whitespace-nowrap px-3 py-2 font-mono text-fg">{entry.model}</td>
       <td className="whitespace-nowrap px-3 py-2 text-muted">
         {effortLabel(entry.effort, entry.effort_source)}
       </td>
@@ -837,14 +996,17 @@ function AuditRow({ entry, keys }: { entry: ApiKeyMessageAuditEntry; keys: ApiKe
         </StatusChip>
       </td>
       <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-muted">
-        {durationLabel(entry.duration_ms)}
+        <div>{durationLabel(entry.duration_ms)}</div>
+        {entry.ttft_ms !== null && entry.ttft_ms !== undefined && (
+          <div className="text-caption text-faint" data-testid="audit-ttft">
+            TTFT {durationLabel(entry.ttft_ms)}
+          </div>
+        )}
       </td>
       <td className="px-3 py-2">
         {msg === "" ? (
           <span className="text-faint">—</span>
         ) : (
-          // React 把字符串当文本节点渲染并自动转义：<script> 等内容只会显示成字面量。
-          // 这里刻意**不**用 dangerouslySetInnerHTML —— 用户消息是不可信输入。
           <pre
             className="max-w-[22rem] whitespace-pre-wrap break-words font-sans text-meta text-fg"
             data-testid="audit-message"
@@ -874,11 +1036,16 @@ function AuditRow({ entry, keys }: { entry: ApiKeyMessageAuditEntry; keys: ApiKe
   );
 }
 
-/**
- * 结果徽章。`whitespace-nowrap`：移动端表格列被压窄时，「余额不足」会被逐字竖排成四行
- * (审计 SET-07)，徽章必须整体不换行，靠 TableShell 的横向滚动承接宽度。
- * `title` 保留后端原始码，中文映射不到时读屏 / 排障仍能拿到原值。
- */
+function ProtocolBadge({ protocol }: { protocol?: string | null }) {
+  if (!protocol) return <span className="text-faint">—</span>;
+  const meta = protocolMeta(protocol);
+  return (
+    <Badge tone={meta.tone} size="sm" className="whitespace-nowrap">
+      {meta.shortLabel}
+    </Badge>
+  );
+}
+
 function StatusChip({
   ok,
   title,
@@ -938,20 +1105,9 @@ function EmptyRow({ children }: { children: React.ReactNode }) {
   );
 }
 
-/**
- * 表头样式(所有表共用一处)。`sticky top-0` 让长表纵向滚动时表头留在视口内 ——
- * 生效前提是滚动容器有高度上限，见 TableShell 的 maxHeight。
- * `[&_th]:whitespace-nowrap`：表头是短标签，压窄时不许「状态」竖排成「状 / 态」(审计 SET-07)。
- */
 const THEAD_CLS =
   "sticky top-0 z-10 bg-bg/95 text-caption font-medium uppercase tracking-wide text-faint [&_th]:whitespace-nowrap";
 
-/**
- * 表格外壳。
- *  - 横向：`overflow-x-auto` + `minWidth` —— 移动端(390px)表自身可以更宽，但溢出被这个
- *    容器吃掉、内部横向滚动，**页面本身不产生横向滚动条**(外层各级都有 min-w-0)。
- *  - 纵向：`maxHeight` 给长表封顶并让 sticky 表头有意义；短表不传就不封顶。
- */
 function TableShell({
   caption,
   minWidth,
@@ -960,7 +1116,6 @@ function TableShell({
 }: {
   caption: string;
   minWidth: string;
-  /** 传了才封顶(长表)；不传则随内容高度。 */
   maxHeight?: string;
   children: React.ReactNode;
 }) {
@@ -969,11 +1124,13 @@ function TableShell({
       className="oc-surface-card overflow-auto rounded-xl"
       style={maxHeight ? { maxHeight } : undefined}
     >
-      <table className="w-full text-left text-meta [&_tbody_tr]:transition-colors [&_tbody_tr:hover]:bg-hover/60" style={{ minWidth }}>
+      <table
+        className="w-full text-left text-meta [&_tbody_tr]:transition-colors [&_tbody_tr:hover]:bg-hover/60"
+        style={{ minWidth }}
+      >
         <caption className="sr-only">{caption}</caption>
         {children}
       </table>
     </div>
   );
 }
-

@@ -1,22 +1,7 @@
 /**
- * `GET /api/anthropic/v1/models` — unit tests for the pure projection and the
- * HTTP handler wrapper (http/proxy/externalModels.ts).
+ * Unit tests for unified external Developer API model discovery & resolution (http/proxy/externalModels.ts).
  *
- * 跑法: npx tsx --test src/__tests__/externalModels.unit.test.ts
- *
- * 锁住的不变量:
- *   1. 只列 cursor-engine 目录行,且必须 enabled + canUseModel 通过(role / grants /
- *      visibility / denials)。其它引擎(gpt-*、kimi-*)即使 enabled 也不出现。
- *   2. 公开 id 是**家族级**(`fable-5.1`、`grok-4.6-fast`):去掉 `cursor-` 前缀,也
- *      不带思考档位后缀(思考深度由客户端 output_config.effort 决定,见
- *      resolveCursorPublicModel);同一家族多个变体折叠成一行,只要有一个变体
- *      enabled + 授权通过就列出;display_name 用家族标签(`Fable 5.1`)。整个响应体
- *      不出现 "cursor" 字样 —— 这是产品要求,不是巧合。
- *   3. 同时满足 Anthropic(type:"model", created_at, has_more, first_id/last_id)
- *      与 OpenAI(object:"model", owned_by, created)两种 list 形状。
- *   4. 排序 = 家族内最小 sort_order 升序,同 sort_order 按公开 id 字典序。
- *   5. handler:非 GET → 405;身份失败 → 与 /v1/messages 相同的 401 泛化文案;
- *      成功 → 200 + cache-control: no-store。
+ * Run: npx tsx --test src/__tests__/externalModels.unit.test.ts
  */
 
 import { describe, test } from "node:test";
@@ -25,14 +10,15 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {
   makeExternalModelsHandler,
+  projectDeveloperApiModels,
   projectExternalModels,
+  resolveExternalModel,
   type ExternalModelsResponse,
+  type GeminiModelsResponse,
 } from "../http/proxy/externalModels.js";
 import { IdentityError, type ProxyIdentity } from "../auth/proxyIdentity.js";
 import type { UserModelAuthz } from "../auth/userModelAuthz.js";
 import type { ModelPricing, PricingCache } from "../billing/pricing.js";
-
-// ─── fixtures ────────────────────────────────────────────────────────────────
 
 function pricingRow(model_id: string, over: Partial<ModelPricing> = {}): ModelPricing {
   return {
@@ -55,133 +41,140 @@ function pricingRow(model_id: string, over: Partial<ModelPricing> = {}): ModelPr
 
 function fakePricing(rows: ModelPricing[]): PricingCache {
   const m = new Map(rows.map((r) => [r.model_id, r]));
-  return { get: (id: string) => m.get(id) ?? null } as unknown as PricingCache;
+  return {
+    get: (id: string) => m.get(id) ?? null,
+    listAll: () => [...m.values()],
+  } as unknown as PricingCache;
 }
 
 const ADMIN_AUTHZ: UserModelAuthz = { role: "admin", grantedModelIds: new Set() };
 const USER_AUTHZ: UserModelAuthz = { role: "user", grantedModelIds: new Set() };
-
 const OWNED_BY = "clarvy";
 
-// ─── projection ──────────────────────────────────────────────────────────────
-
-describe("projectExternalModels — scope + shape", () => {
-  test("only cursor-engine rows that are enabled and authorised; public ids are family-level", () => {
+describe("projectDeveloperApiModels & projectExternalModels — multi-provider dynamic projection", () => {
+  test("projects GPT/Codex, Gemini/Antigravity, Static providers, and folds internal prefixes/suffixes", () => {
     const pricing = fakePricing([
-      pricingRow("cursor-fable-5.1-high", { display_name: "Fable 5.1 High", sort_order: 10 }),
-      pricingRow("cursor-sonnet-5-high", { display_name: "Sonnet 5 High", sort_order: 20 }),
-      // disabled → excluded even though public
-      pricingRow("cursor-opus-5-high", { enabled: false, sort_order: 5 }),
-      // non-cursor engine → excluded even though enabled + public
-      pricingRow("gpt-6-astra", { sort_order: 1 }),
-      pricingRow("kimi-k3", { sort_order: 2 }),
+      pricingRow("antigravity-gemini-4-neon", { display_name: "Gemini 4 Neon (Antigravity)", sort_order: 1 }),
+      pricingRow("antigravity-gemini-4-neon-remote", { display_name: "Gemini 4 Neon (Antigravity) (Remote)", sort_order: 1 }),
+      pricingRow("gpt-6.2-astra", { display_name: "GPT 6.2 Astra", sort_order: 2 }),
+      pricingRow("gpt-6.2-astra-remote", { display_name: "GPT 6.2 Astra (Remote)", sort_order: 3 }),
+      pricingRow("MiniMax-M4", { display_name: "MiniMax M4", sort_order: 4 }),
+      pricingRow("deepseek-v4-flash", { display_name: "DeepSeek V4 Flash", sort_order: 5 }),
+      pricingRow("kimi-k3", { display_name: "Kimi K3", sort_order: 6 }),
+      // Excluded: disabled, box-*, orchestrator, and Claude OAuth without official API key pool
+      pricingRow("gpt-5.4", { enabled: false, sort_order: 0 }),
+      pricingRow("box-claude-opus-4-7", { sort_order: 7 }),
+      pricingRow("antigravity-orchestrator-neon", { sort_order: 8 }),
+      pricingRow("claude-opus-4-7", { sort_order: 9 }),
     ]);
-    const rows = projectExternalModels(pricing, ADMIN_AUTHZ, OWNED_BY);
-    assert.deepEqual(rows.map((r) => r.id), ["fable-5.1", "sonnet-5"]);
-    for (const r of rows) {
-      assert.equal(r.type, "model");
-      assert.equal(r.object, "model");
-      assert.equal(r.owned_by, OWNED_BY);
-      assert.equal(typeof r.created, "number");
-      assert.equal(r.created_at, "2026-09-01T00:00:00Z");
-      assert.equal(r.created, Math.floor(Date.parse(r.created_at) / 1000));
-    }
-    // display_name 是家族标签,不是某个变体的 "Fable 5.1 High"
-    assert.equal(rows[0]!.display_name, "Fable 5.1");
-    assert.equal(rows[1]!.display_name, "Sonnet 5");
-    // 产品硬要求:这条 surface 任何字段都不能出现 cursor 字样,也不能出现思考档位
-    assert.doesNotMatch(JSON.stringify(rows), /cursor/i);
-    assert.doesNotMatch(JSON.stringify(rows.map((r) => r.id)), /-(low|medium|high|xhigh|max)\b/);
+
+    const models = projectDeveloperApiModels({ pricing, authz: ADMIN_AUTHZ });
+    assert.deepEqual(
+      models.map((m) => m.info.id),
+      ["gemini-4-neon", "gpt-6.2-astra", "MiniMax-M4", "deepseek-v4-flash", "kimi-k3"],
+    );
+
+    const gem = models[0]!;
+    assert.equal(gem.info.canonical_id, "antigravity-gemini-4-neon");
+    assert.deepEqual(gem.info.aliases, [
+      "antigravity-gemini-4-neon",
+      "antigravity-gemini-4-neon-remote",
+      "gemini-4-neon-remote",
+    ]);
+    assert.equal(gem.info.display_name, "Gemini 4 Neon");
+    assert.equal(gem.info.family, "gemini");
+    assert.equal(gem.info.native_protocol, "gemini");
+
+    const gpt = models[1]!;
+    assert.equal(gpt.info.canonical_id, "gpt-6.2-astra");
+    assert.deepEqual(gpt.info.aliases, ["gpt-6.2-astra-remote"]);
+    assert.equal(gpt.info.family, "gpt");
+    assert.equal(gpt.info.native_protocol, "openai_responses");
+
+    // Claude OAuth model appears ONLY when official Anthropic API key pool is configured
+    const withAnthropicKey = projectDeveloperApiModels({
+      pricing,
+      authz: ADMIN_AUTHZ,
+      anthropicApiKeyConfigured: true,
+    });
+    assert.ok(withAnthropicKey.some((m) => m.info.id === "claude-opus-4-7"));
   });
 
-  test("collapses every enabled variant of a family into one row; fast is a separate family id", () => {
+  test("collapses cursor variants into clean family rows when includeCursor=true", () => {
     const pricing = fakePricing([
       pricingRow("cursor-fable-5.1-low", { sort_order: 13 }),
-      pricingRow("cursor-fable-5.1-medium", { sort_order: 12 }),
       pricingRow("cursor-fable-5.1-high", { sort_order: 11 }),
-      pricingRow("cursor-fable-5.1-xhigh", { sort_order: 10 }),
-      pricingRow("cursor-fable-5.1-max", { enabled: false, sort_order: 1 }),
-      pricingRow("cursor-grok-4.6-high", { sort_order: 30 }),
-      pricingRow("cursor-grok-4.6-high-fast", { display_name: "Grok 4.6 High Fast", sort_order: 31 }),
-      pricingRow("cursor-auto", { display_name: "Auto", sort_order: 40 }),
-      pricingRow("cursor-composer-2.5-fast", { display_name: "Composer 2.5 Fast", sort_order: 41 }),
+      pricingRow("cursor-grok-4.6-high-fast", { display_name: "Grok 4.6 High Fast", sort_order: 20 }),
     ]);
     const rows = projectExternalModels(pricing, ADMIN_AUTHZ, OWNED_BY);
-    assert.deepEqual(
-      rows.map((r) => r.id),
-      ["fable-5.1", "grok-4.6", "grok-4.6-fast", "auto", "composer-2.5-fast"],
-    );
-    // 家族排序键 = 已列出变体中最小的 sort_order(禁用的 max 行 sort_order=1 不参与)
+    assert.deepEqual(rows.map((r) => r.id), ["fable-5.1", "grok-4.6-fast"]);
     assert.equal(rows[0]!.display_name, "Fable 5.1");
-    assert.equal(rows[2]!.display_name, "Grok 4.6 Fast");
-    // 无 effort 轴的家族沿用目录 display_name
-    assert.equal(rows[3]!.display_name, "Auto");
-    assert.equal(rows[4]!.display_name, "Composer 2.5 Fast");
+    assert.doesNotMatch(JSON.stringify(rows), /cursor/i);
   });
 
-  test("honours canUseModel: visibility=admin needs admin role or grant; denials win", () => {
+  test("honours canUseModel visibility, grants, and denials", () => {
     const pricing = fakePricing([
-      pricingRow("cursor-fable-5.1-high", { visibility: "admin", sort_order: 1 }),
-      pricingRow("cursor-sonnet-5-high", { visibility: "public", sort_order: 2 }),
-      pricingRow("cursor-grok-4.6-high", { visibility: "hidden", sort_order: 3 }),
+      pricingRow("gpt-6.2-astra", { visibility: "admin", sort_order: 1 }),
+      pricingRow("MiniMax-M4", { visibility: "public", sort_order: 2 }),
+      pricingRow("kimi-k3", { visibility: "hidden", sort_order: 3 }),
     ]);
-    // plain user: only the public row
     assert.deepEqual(
       projectExternalModels(pricing, USER_AUTHZ, OWNED_BY).map((r) => r.id),
-      ["sonnet-5"],
+      ["MiniMax-M4"],
     );
-    // user with grants on admin+hidden rows sees them
     assert.deepEqual(
       projectExternalModels(
         pricing,
-        { role: "user", grantedModelIds: new Set(["cursor-fable-5.1-high", "cursor-grok-4.6-high"]) },
+        { role: "user", grantedModelIds: new Set(["gpt-6.2-astra", "kimi-k3"]) },
         OWNED_BY,
       ).map((r) => r.id),
-      ["fable-5.1", "sonnet-5", "grok-4.6"],
+      ["gpt-6.2-astra", "MiniMax-M4", "kimi-k3"],
     );
-    // admin sees admin-visibility but not hidden without a grant
-    assert.deepEqual(
-      projectExternalModels(pricing, ADMIN_AUTHZ, OWNED_BY).map((r) => r.id),
-      ["fable-5.1", "sonnet-5"],
-    );
-    // account-scoped denial removes an otherwise-public row
     assert.deepEqual(
       projectExternalModels(
         pricing,
-        { role: "admin", grantedModelIds: new Set(), deniedModelIds: new Set(["cursor-sonnet-5-high"]) },
+        { role: "admin", grantedModelIds: new Set(), deniedModelIds: new Set(["MiniMax-M4"]) },
         OWNED_BY,
       ).map((r) => r.id),
-      ["fable-5.1"],
-    );
-    // a family stays listed while any one variant is still allowed
-    assert.deepEqual(
-      projectExternalModels(
-        fakePricing([
-          pricingRow("cursor-sonnet-5-high", { sort_order: 1 }),
-          pricingRow("cursor-sonnet-5-low", { sort_order: 2 }),
-        ]),
-        { role: "admin", grantedModelIds: new Set(), deniedModelIds: new Set(["cursor-sonnet-5-high"]) },
-        OWNED_BY,
-      ).map((r) => r.id),
-      ["sonnet-5"],
+      ["gpt-6.2-astra"],
     );
   });
 
-  test("sorts by sort_order then public id; empty catalog → empty list", () => {
+  test("resolveExternalModel matches short ID, canonical ID, alias, models/<id> prefix, and enforces allowedModels", () => {
     const pricing = fakePricing([
-      pricingRow("cursor-sonnet-5-high", { sort_order: 50 }),
-      pricingRow("cursor-fable-5.1-high", { sort_order: 50 }),
-      pricingRow("cursor-auto", { sort_order: 1 }),
+      pricingRow("antigravity-gemini-4-neon", { sort_order: 1 }),
+      pricingRow("gpt-6.2-astra", { sort_order: 2 }),
     ]);
-    assert.deepEqual(
-      projectExternalModels(pricing, ADMIN_AUTHZ, OWNED_BY).map((r) => r.id),
-      ["auto", "fable-5.1", "sonnet-5"],
-    );
-    assert.deepEqual(projectExternalModels(fakePricing([]), ADMIN_AUTHZ, OWNED_BY), []);
+    const models = projectDeveloperApiModels({ pricing, authz: ADMIN_AUTHZ });
+
+    const r1 = resolveExternalModel({ requestedModel: "gemini-4-neon", models });
+    assert.equal(r1.ok, true);
+    if (r1.ok) assert.equal(r1.model.info.canonical_id, "antigravity-gemini-4-neon");
+
+    const r2 = resolveExternalModel({ requestedModel: "models/antigravity-gemini-4-neon", models });
+    assert.equal(r2.ok, true);
+    if (r2.ok) assert.equal(r2.model.info.id, "gemini-4-neon");
+
+    const r3 = resolveExternalModel({
+      requestedModel: "gpt-6.2-astra",
+      models,
+      allowedModels: ["gemini-4-neon"],
+    });
+    assert.equal(r3.ok, false);
+    if (!r3.ok) assert.equal(r3.reason, "MODEL_NOT_ALLOWED_FOR_KEY");
+
+    const r4 = resolveExternalModel({
+      requestedModel: "models/gemini-4-neon",
+      models,
+      allowedModels: ["gemini-4-neon"],
+    });
+    assert.equal(r4.ok, true);
+
+    const r5 = resolveExternalModel({ requestedModel: "nonexistent-model", models });
+    assert.equal(r5.ok, false);
+    if (!r5.ok) assert.equal(r5.reason, "MODEL_NOT_FOUND");
   });
 });
-
-// ─── handler ─────────────────────────────────────────────────────────────────
 
 class MockRes {
   statusCode = 0;
@@ -202,101 +195,82 @@ class MockRes {
   json(): unknown { return JSON.parse(this.body); }
 }
 
-function mockReq(method = "GET", headers: Record<string, string> = {}): IncomingMessage {
-  return { method, url: "/api/anthropic/v1/models", headers: { host: "x.invalid", ...headers } } as unknown as IncomingMessage;
+function mockReq(url = "/api/v1/models", method = "GET"): IncomingMessage {
+  return { method, url, headers: { host: "x.invalid" } } as unknown as IncomingMessage;
 }
 
 const IDENTITY: ProxyIdentity = {
   uid: 7n,
-  role: "admin",
   containerId: null,
-  hostUuid: "external-api-key",
-  boundIp: "external-api-key",
-  apiKeyId: 42n,
-} as unknown as ProxyIdentity;
+  apiKey: { id: 42n, keyPrefix: "abcd1234", creditLimit: null, spentCredits: 0n },
+};
 
-function buildHandler(over: {
-  resolve?: (req: IncomingMessage) => Promise<ProxyIdentity>;
-  authz?: UserModelAuthz;
-  pricing?: PricingCache;
-} = {}) {
-  const loads: bigint[] = [];
+describe("makeExternalModelsHandler — OpenAI/Anthropic + Gemini shapes", () => {
+  const pricing = fakePricing([
+    pricingRow("antigravity-gemini-4-neon", { display_name: "Gemini 4 Neon (Antigravity)", sort_order: 1 }),
+    pricingRow("gpt-6.2-astra", { display_name: "GPT 6.2 Astra", sort_order: 2 }),
+  ]);
+
   const handler = makeExternalModelsHandler({
-    resolveIdentity: over.resolve ?? (async () => IDENTITY),
-    pricing: over.pricing ?? fakePricing([
-      pricingRow("cursor-fable-5.1-high", { display_name: "Fable 5.1 High", sort_order: 1 }),
-      pricingRow("cursor-gemini-3.8-flash-low", { display_name: "Gemini 3.8 Flash Low", sort_order: 2 }),
-    ]),
-    loadUserModelAuthz: async (uid) => { loads.push(uid); return over.authz ?? ADMIN_AUTHZ; },
+    resolveIdentity: async () => IDENTITY,
+    pricing,
+    loadUserModelAuthz: async () => ADMIN_AUTHZ,
     ownedBy: OWNED_BY,
   });
-  return { handler, loads };
-}
 
-describe("makeExternalModelsHandler — HTTP envelope", () => {
-  test("GET → 200 dual-shape list, no-store, request id echoed, authz loaded for the key owner", async () => {
-    const { handler, loads } = buildHandler();
+  test("GET /api/v1/models returns OpenAI/Anthropic dual shape", async () => {
     const res = new MockRes();
-    await handler(mockReq(), res as unknown as ServerResponse);
+    await handler(mockReq("/api/v1/models"), res as unknown as ServerResponse);
     assert.equal(res.statusCode, 200);
-    assert.equal(res.headers["content-type"], "application/json");
-    assert.equal(res.headers["cache-control"], "no-store");
-    assert.equal(typeof res.headers["x-request-id"], "string");
-    assert.deepEqual(loads, [7n]);
     const body = res.json() as ExternalModelsResponse;
     assert.equal(body.object, "list");
-    assert.equal(body.has_more, false);
-    assert.deepEqual(body.data.map((d) => d.id), ["fable-5.1", "gemini-3.8-flash"]);
-    assert.equal(body.first_id, "fable-5.1");
-    assert.equal(body.last_id, "gemini-3.8-flash");
-    assert.doesNotMatch(res.body, /cursor/i);
+    assert.deepEqual(body.data.map((d) => d.id), ["gemini-4-neon", "gpt-6.2-astra"]);
   });
 
-  test("empty result → first_id/last_id null", async () => {
-    const { handler } = buildHandler({ pricing: fakePricing([]) });
+  test("GET /api/v1/models/:id returns single model or 404", async () => {
     const res = new MockRes();
-    await handler(mockReq(), res as unknown as ServerResponse);
+    await handler(mockReq("/api/v1/models/gemini-4-neon"), res as unknown as ServerResponse);
     assert.equal(res.statusCode, 200);
-    const body = res.json() as ExternalModelsResponse;
-    assert.deepEqual(body.data, []);
-    assert.equal(body.first_id, null);
-    assert.equal(body.last_id, null);
+    assert.equal((res.json() as { id: string }).id, "gemini-4-neon");
+
+    const res404 = new MockRes();
+    await handler(mockReq("/api/v1/models/unknown"), res404 as unknown as ServerResponse);
+    assert.equal(res404.statusCode, 404);
   });
 
-  test("non-GET → 405 with Allow: GET, identity not resolved", async () => {
-    let resolved = 0;
-    const { handler } = buildHandler({ resolve: async () => { resolved++; return IDENTITY; } });
+  test("GET /api/v1beta/models and /api/v1beta/models/:id return Gemini shape", async () => {
     const res = new MockRes();
-    await handler(mockReq("POST"), res as unknown as ServerResponse);
-    assert.equal(res.statusCode, 405);
-    assert.equal(resolved, 0);
-    const body = res.json() as { error: { code: string; allow?: string } };
-    assert.equal(body.error.code, "METHOD_NOT_ALLOWED");
+    await handler(mockReq("/api/v1beta/models"), res as unknown as ServerResponse);
+    assert.equal(res.statusCode, 200);
+    const body = res.json() as GeminiModelsResponse;
+    assert.equal(body.models.length, 2);
+    assert.equal(body.models[0]!.name, "models/gemini-4-neon");
+    assert.deepEqual(body.models[0]!.supportedGenerationMethods, [
+      "generateContent",
+      "streamGenerateContent",
+      "countTokens",
+    ]);
+
+    const resSingle = new MockRes();
+    await handler(mockReq("/api/v1beta/models/gemini-4-neon"), resSingle as unknown as ServerResponse);
+    assert.equal(resSingle.statusCode, 200);
+    assert.equal((resSingle.json() as { name: string }).name, "models/gemini-4-neon");
   });
 
-  test("IdentityError → generic 401 identical to /v1/messages (anti-enumeration), authz not loaded", async () => {
-    for (const code of ["MISSING_API_KEY", "BAD_API_KEY_FORMAT", "INVALID_API_KEY", "API_KEY_DISABLED"]) {
-      const { handler, loads } = buildHandler({
-        resolve: async () => { throw new IdentityError(code, `internal reason for ${code}`); },
-      });
-      const res = new MockRes();
-      await handler(mockReq(), res as unknown as ServerResponse);
-      assert.equal(res.statusCode, 401, code);
-      const body = res.json() as { error: { code: string; message: string } };
-      assert.equal(body.error.code, "UNAUTHORIZED");
-      assert.equal(body.error.message, "container identity verification failed");
-      assert.doesNotMatch(res.body, new RegExp(code));
-      assert.deepEqual(loads, []);
-    }
-  });
+  test("IdentityError → 401 on OpenAI & Gemini paths", async () => {
+    const failing = makeExternalModelsHandler({
+      resolveIdentity: async () => { throw new IdentityError("API_KEY_INVALID", "bad"); },
+      pricing,
+      loadUserModelAuthz: async () => ADMIN_AUTHZ,
+      ownedBy: OWNED_BY,
+    });
+    const res1 = new MockRes();
+    await failing(mockReq("/api/v1/models"), res1 as unknown as ServerResponse);
+    assert.equal(res1.statusCode, 401);
 
-  test("non-IdentityError from resolveIdentity propagates (router maps to 500)", async () => {
-    const { handler } = buildHandler({ resolve: async () => { throw new Error("db down"); } });
-    const res = new MockRes();
-    await assert.rejects(
-      () => handler(mockReq(), res as unknown as ServerResponse),
-      /db down/,
-    );
-    assert.equal(res.ended, false);
+    const res2 = new MockRes();
+    await failing(mockReq("/api/v1beta/models"), res2 as unknown as ServerResponse);
+    assert.equal(res2.statusCode, 401);
+    assert.equal((res2.json() as { error: { status: string } }).error.status, "UNAUTHENTICATED");
   });
 });

@@ -24,6 +24,7 @@ import {
   type SessionMuseJobItem,
 } from "../../lib/chat/sessionBackgroundTasks";
 import { AtelierIcon } from "../ui/AtelierIcons";
+import { SolarIcon } from "../ui/SolarIcons";
 import {
   PinnedDelegateTrackerLazy,
   PinnedSwarmDock,
@@ -35,8 +36,13 @@ import {
   summarizeBgCommand,
 } from "./PinnedBackgroundTasksPanel";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
-import type { SwarmOpenRequest } from "./swarmDetect";
-import { detectSwarmAlerts, formatSwarmCapsuleDetail, isSwarmActive } from "./swarmUtils";
+import type { SwarmOpenRequest } from "../../lib/chat/swarmDetect";
+import {
+  detectSwarmAlerts,
+  formatSwarmCapsuleDetail,
+  isSwarmActive,
+  summarizeSwarmCounts,
+} from "./swarmUtils";
 import type { TodoItem } from "./todoExtract";
 import "./liveActivity.css";
 
@@ -65,6 +71,7 @@ export type LiveAgentCapsuleProps = {
   dismissedSwarmKey?: string | null;
   onOpenSwarmBoard: (req: SwarmOpenRequest) => void;
   onDismissSwarm?: (key: string) => void;
+  inlineSwarmVisible?: boolean;
   museJobs?: SessionMuseJobItem[];
   mediaJobs?: MediaGenerationJob[];
   bgCommands?: SessionBgCommandItem[];
@@ -76,6 +83,73 @@ export type LiveAgentCapsuleProps = {
   onToggleSessionCron?: (cronId: string, enabled: boolean) => Promise<boolean>;
   onDeleteSessionCron?: (cronId: string) => Promise<boolean>;
 };
+
+function formatSwarmMobileCount(snapshot: SwarmSnapshot): string {
+  const c = summarizeSwarmCounts(snapshot.members);
+  if (c.working > 0) return `${c.working}/${c.live} 运行`;
+  if (c.live > 0) return `${c.live} 成员`;
+  return "";
+}
+
+function LiveCapsuleSwarmActions({
+  latestSwarm,
+  latestSwarmCardId,
+  latestSwarmBlockId,
+  swarmAlerts,
+  onOpenSwarmBoard,
+}: {
+  latestSwarm: SwarmSnapshot;
+  latestSwarmCardId?: string;
+  latestSwarmBlockId?: string;
+  swarmAlerts: ReturnType<typeof detectSwarmAlerts> | null;
+  onOpenSwarmBoard: LiveAgentCapsuleProps["onOpenSwarmBoard"];
+}) {
+  return (
+    <>
+      {swarmAlerts?.hasAlert && (
+        <button
+          type="button"
+          data-testid="live-agent-capsule-swarm-alert"
+          title={swarmAlerts.summary}
+          onClick={() =>
+            onOpenSwarmBoard({
+              snapshot: latestSwarm,
+              cardId: latestSwarmCardId,
+              blockId: latestSwarmBlockId,
+              focusMember: swarmAlerts.primaryFocusMember,
+              focusSeq: swarmAlerts.primaryFocusSeq,
+            })
+          }
+          className={
+            swarmAlerts.failedMembers.length > 0
+              ? "oc-spring-press inline-flex shrink-0 items-center gap-1 rounded-full bg-danger-soft px-2 py-1 text-caption font-semibold text-danger transition-colors hover:bg-danger/20 [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
+              : "oc-spring-press inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 py-1 text-caption font-semibold text-warning transition-colors hover:bg-warning/20 [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
+          }
+        >
+          <AlertTriangle size={11} aria-hidden className="shrink-0" />
+          <span className="max-w-28 truncate">
+            {swarmAlerts.failedMembers.length > 0 ? `${swarmAlerts.failedMembers.length} 异常` : "停滞预警"}
+          </span>
+        </button>
+      )}
+      <button
+        type="button"
+        data-testid="live-agent-capsule-action"
+        onClick={() =>
+          onOpenSwarmBoard({
+            snapshot: latestSwarm,
+            cardId: latestSwarmCardId,
+            blockId: latestSwarmBlockId,
+          })
+        }
+        className="oc-live-capsule-action oc-spring-press shrink-0"
+      >
+        <span>看板</span>
+        <ArrowUpRight size={11} aria-hidden className="shrink-0" />
+      </button>
+    </>
+  );
+}
 
 export default function LiveAgentCapsule({
   timelineMessages,
@@ -94,6 +168,7 @@ export default function LiveAgentCapsule({
   dismissedSwarmKey,
   onOpenSwarmBoard,
   onDismissSwarm,
+  inlineSwarmVisible = false,
   museJobs = [],
   mediaJobs = [],
   bgCommands = [],
@@ -221,7 +296,7 @@ export default function LiveAgentCapsule({
   );
 
   const swarmActive = latestSwarm ? isSwarmActive(latestSwarm.phase) : false;
-  const hasSwarm = swarmActive;
+  const hasSwarm = swarmActive && !inlineSwarmVisible;
   const hasDelegate = visibleDelegates.length > 0;
   const hasMedia = visibleMuseJobs.length > 0 || visibleMediaJobs.length > 0;
   const hasBgCmd = visibleBgCommands.length > 0;
@@ -327,6 +402,7 @@ export default function LiveAgentCapsule({
   let primaryMediaIsImage = false;
 
   const swarmAlerts = primaryKind === "swarm" && latestSwarm ? detectSwarmAlerts(latestSwarm) : null;
+  const swarmMobileCount = primaryKind === "swarm" && latestSwarm ? formatSwarmMobileCount(latestSwarm) : "";
 
   if (primaryKind === "swarm" && latestSwarm) {
     isRunning = swarmActive;
@@ -423,7 +499,7 @@ export default function LiveAgentCapsule({
   const renderPrimaryIcon = () => {
     switch (primaryKind) {
       case "swarm":
-        return <AtelierIcon name="swarm" size={12} className="oc-live-capsule-icon" />;
+        return <SolarIcon name="swarm" size={12} tone="inherit" className="oc-live-capsule-icon" />;
       case "delegate":
         return <AtelierIcon name="agent" size={12} className="oc-live-capsule-icon" />;
       case "bg_cmd":
@@ -518,6 +594,14 @@ export default function LiveAgentCapsule({
             >
               {label}
             </span>
+            {swarmMobileCount && (
+              <span
+                data-testid="live-agent-capsule-swarm-count"
+                className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-semibold text-accent tabular-nums sm:hidden"
+              >
+                {swarmMobileCount}
+              </span>
+            )}
             {detail && (
               <span
                 title={detail}
@@ -554,51 +638,14 @@ export default function LiveAgentCapsule({
             )}
           </button>
 
-          {primaryKind === "swarm" && latestSwarm && swarmAlerts?.hasAlert && (
-            <button
-              type="button"
-              data-testid="live-agent-capsule-swarm-alert"
-              title={swarmAlerts.summary}
-              onClick={() =>
-                onOpenSwarmBoard({
-                  snapshot: latestSwarm,
-                  cardId: latestSwarmCardId,
-                  blockId: latestSwarmBlockId,
-                  focusMember: swarmAlerts.primaryFocusMember,
-                  focusSeq: swarmAlerts.primaryFocusSeq,
-                })
-              }
-              className={
-                swarmAlerts.failedMembers.length > 0
-                  ? "oc-spring-press inline-flex shrink-0 items-center gap-1 rounded-full bg-danger-soft px-2 py-1 text-caption font-semibold text-danger transition-colors hover:bg-danger/20 [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
-                  : "oc-spring-press inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 py-1 text-caption font-semibold text-warning transition-colors hover:bg-warning/20 [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
-              }
-            >
-              <AlertTriangle size={11} aria-hidden className="shrink-0" />
-              <span className="max-w-28 truncate">
-                {swarmAlerts.failedMembers.length > 0
-                  ? `${swarmAlerts.failedMembers.length} 异常`
-                  : "停滞预警"}
-              </span>
-            </button>
-          )}
-
           {primaryKind === "swarm" && latestSwarm && (
-            <button
-              type="button"
-              data-testid="live-agent-capsule-action"
-              onClick={() =>
-                onOpenSwarmBoard({
-                  snapshot: latestSwarm,
-                  cardId: latestSwarmCardId,
-                  blockId: latestSwarmBlockId,
-                })
-              }
-              className="oc-live-capsule-action oc-spring-press shrink-0"
-            >
-              <span>看板</span>
-              <ArrowUpRight size={11} aria-hidden className="shrink-0" />
-            </button>
+            <LiveCapsuleSwarmActions
+              latestSwarm={latestSwarm}
+              latestSwarmCardId={latestSwarmCardId}
+              latestSwarmBlockId={latestSwarmBlockId}
+              swarmAlerts={swarmAlerts}
+              onOpenSwarmBoard={onOpenSwarmBoard}
+            />
           )}
         </div>
       </div>

@@ -7,43 +7,79 @@
 #   - Empty SSH_ORIGINAL_COMMAND (interactive shell): exec login shell directly.
 #   - Protocol channels (scp / sftp-server / rsync --server): zero-overhead passthrough.
 #   - Authoritative classification: inspects BOTH raw SSH_ORIGINAL_COMMAND and decoded
-#     _OC_B64_CMD payload; caller OC_HOST_CLASS=light can NEVER downgrade a heavy command.
+#     _OC_B64_CMD payload; caller OC_HOST_CLASS can only upgrade, NEVER downgrade.
 #   - Light commands (git/gh/rg/cat/leases/deploy wrappers): sanitized syslog + direct exec.
-#   - Heavy commands (tsc/vitest/playwright/npm build|test|check:*/etc.):
-#       1) Bounded kernel flock slots (default 2) + live scope/pgid quota accounting
+#   - Medium commands (targeted unit tests, fast lint/governance static checks):
+#       independent bounded flock pool (default 2 slots, medium-1..M, NODE_OPTIONS 1536 MiB)
+#       sharing the same MemAvailable admission guard & oc-host-cmd.slice cgroup protection
+#       so fast verification is never starved by concurrent cold tsc/vite builds.
+#   - Heavy commands (tsc/vite/playwright/docker build/npm ci|build|check/full suites/unknown scripts):
+#       1) Bounded kernel flock slots (default 3, heavy-1..N) + live scope/pgid quota accounting
 #          (surviving SIGKILL / OC_HOST_DETACH=1 tasks stay accounted until exit)
 #          + MemAvailable admission guard (default 2500 MiB).
 #       2) Private slot dir (0700) & files (0600); sanitized cmd_kind only (no raw secrets/args).
 #       3) Fail-fast exit 75 (EX_TEMPFAIL) on timeout with active/detached/orphaned holder info.
-#       4) Default NODE_OPTIONS="--max-old-space-size=3072" when not already specified.
+#       4) Default NODE_OPTIONS="--max-old-space-size=3072" (heavy) / 1536 (medium) when unset.
 #       5) systemd-run --scope --expand-environment=no --slice=oc-host-cmd.slice
 #          --property=OOMPolicy=kill (fallback: setsid nice -n 15), plus /proc/self/oom_score_adj=500.
 #       6) Preserves SSH stdin across background launch (FD 3 dup), signal traps + watchdog
 #          covering both sshd disconnect and gate SIGKILL.
 set -uo pipefail
 
-# ─── Re-entrancy guard (prevent deadlock on nested invocations) ───────────────
-if [[ "${OC_HOST_GATE_ACTIVE:-0}" == "1" ]]; then
-  if [[ -z "${SSH_ORIGINAL_COMMAND:-}" ]]; then
-    exec "${SHELL:-/bin/bash}" -l
-  fi
-  exec /bin/bash -c "$SSH_ORIGINAL_COMMAND"
+# ─── Optional debug/classification CLI mode (never triggered by sshd) ─────────
+# Must be parsed BEFORE the re-entrancy guard: sshd forced-command always invokes
+# this script with 0 arguments, whereas manual CLI calls (e.g. --help / --classify)
+# inside an active SSH session have OC_HOST_GATE_ACTIVE=1 and must NEVER re-exec
+# an outer SSH_ORIGINAL_COMMAND (OCV5-971).
+_CLI_CLASSIFY_ONLY=0
+if (( $# > 0 )); then
+  case "${1:-}" in
+    --help|-h)
+      cat <<'EOF'
+Usage: oc-host-cmd-gate [--help | --classify <command>]
+
+Host-side SSH forced-command concurrency, memory & cgroup gate (OCV5-931).
+Normally invoked with no arguments by sshd via authorized_keys:
+  command="/usr/local/bin/oc-host-cmd-gate" ssh-ed25519 ...
+
+CLI options:
+  --classify <command>   Print authoritative class ("light", "medium", or "heavy") and exit.
+  --help, -h             Show this help message and exit.
+EOF
+      exit 0
+      ;;
+    --classify)
+      _CLI_CLASSIFY_ONLY=1
+      SSH_ORIGINAL_COMMAND="${2:-}"
+      ;;
+    *)
+      printf 'oc-host-cmd-gate: unknown argument: %s (try --help)\n' "$1" >&2
+      exit 2
+      ;;
+  esac
 fi
 
-# ─── Optional debug/classification CLI mode (never triggered by sshd) ─────────
-_CLI_CLASSIFY_ONLY=0
-if [[ "${1:-}" == "--classify" ]]; then
-  _CLI_CLASSIFY_ONLY=1
-  SSH_ORIGINAL_COMMAND="${2:-}"
+# ─── Re-entrancy guard (prevent deadlock on nested invocations) ───────────────
+if (( _CLI_CLASSIFY_ONLY == 0 )) && [[ "${OC_HOST_GATE_ACTIVE:-0}" == "1" ]]; then
+  _REENTER_CMD="${SSH_ORIGINAL_COMMAND:-}"
+  unset SSH_ORIGINAL_COMMAND
+  if [[ -z "$_REENTER_CMD" ]]; then
+    exec "${SHELL:-/bin/bash}" -l
+  fi
+  exec /bin/bash -c "$_REENTER_CMD"
 fi
 
 # ─── Case A: Interactive shell (no SSH_ORIGINAL_COMMAND) ──────────────────────
 if [[ $_CLI_CLASSIFY_ONLY -eq 0 && -z "${SSH_ORIGINAL_COMMAND:-}" ]]; then
+  unset SSH_ORIGINAL_COMMAND
   export OC_HOST_GATE_ACTIVE=1
   exec "${SHELL:-/bin/bash}" -l
 fi
 
 _RAW_CMD="${SSH_ORIGINAL_COMMAND:-}"
+# Clear SSH_ORIGINAL_COMMAND before spawning any child process so nested invocations
+# cannot inherit and replay the outer SSH command (OCV5-971).
+unset SSH_ORIGINAL_COMMAND
 _GATE_PID=$$
 _GATE_PARENT_PID=$PPID
 
@@ -432,19 +468,84 @@ _is_protocol_channel() {
   return 1
 }
 
-# ─── Heavy script name matcher ────────────────────────────────────────────────
+# ─── Tier helpers: 0=light (passthrough), 1=medium (light-test/fast-check), 2=heavy ──
+_TIER_LIGHT=0
+_TIER_MEDIUM=1
+_TIER_HEAVY=2
+
+_tier_to_class() {
+  case "${1:-0}" in
+    2) printf 'heavy' ;;
+    1) printf 'medium' ;;
+    *) printf 'light' ;;
+  esac
+}
+
+_class_to_tier() {
+  case "${1:-}" in
+    heavy|HEAVY) printf '%s' '2' ;;
+    medium|MEDIUM|light-test|LIGHT-TEST) printf '%s' '1' ;;
+    light|LIGHT) printf '%s' '0' ;;
+    *) printf '%s' '-1' ;;
+  esac
+}
+
+_is_targeted_test_file_token() {
+  local tok="$1"
+  [[ -n "$tok" && "$tok" != -* && "$tok" != *'*'* && "$tok" != *'?'* && "$tok" != *'['* && "$tok" != *'$('* && "$tok" != *'`'* ]] || return 1
+  local base="${tok##*/}"
+  case "$base" in
+    *.test.ts|*.test.tsx|*.test.js|*.test.jsx|*.test.mjs|*.test.cjs|*.test.sh|*.test.py|\
+    *.spec.ts|*.spec.tsx|*.spec.js|*.spec.jsx|*.spec.mjs|*.spec.cjs|\
+    *.node-test.mjs|*_test.py|test_*.py|*_test.go)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+# True (0) iff args explicitly target 1..8 concrete test files without watch/wildcard/subshell expansion.
+_has_targeted_test_args() {
+  local tok count=0
+  for tok in "$@"; do
+    case "$tok" in
+      --watch|--watch=*|-w|--ui|--coverage|./...|...) return 1 ;;
+      *'$('*|*'`'*) return 1 ;;
+    esac
+    if _is_targeted_test_file_token "$tok"; then
+      (( count += 1 ))
+    fi
+  done
+  (( count >= 1 && count <= 8 ))
+}
+
+# ─── Heavy vs Medium script name matchers ─────────────────────────────────────
 _is_heavy_script_name() {
   local base="${1##*/}"
   case "$base" in
-    check-v5-*.sh|check-v5-*.ts|check-v5-*.mjs|check-v5-*.py|\
+    check-v5-*.sh|check-v5-incident*|check-v5-regression*|check-v5-tutorial*|\
+    check-dead-code*|check-mutation*|check-cross-family*|check-vlm*|\
+    run-v5-fast*|*build-container-gateway*|*layout-invariants*|*playwright*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+_is_medium_script_name() {
+  local base="${1##*/}"
+  case "$base" in
+    check-v5-*.ts|check-v5-*.mjs|check-v5-*.py|\
     check-governance|check-governance.*|check-governance-*|\
+    run-governance-fast|run-governance-fast.*|\
     check-architecture|check-architecture.*|check-architecture-*|\
     check-file-size|check-file-size.*|check-file-size-*|\
     check-ai-smells|check-ai-smells.*|check-ai-smells-*|\
     check-complexity|check-complexity.*|check-complexity-*|\
     check-clones|check-clones.*|check-clones-*|\
     check-security-sast|check-security-sast.*|check-security-sast-*|\
-    *.test.sh|*.test.ts|*.test.py|*.test.mjs|*.node-test.mjs|*_test.py)
+    check-biome-changed.sh|check-no-silent-model-downgrade.*|\
+    *.test.sh|*.test.ts|*.test.py|*.test.mjs|*.node-test.mjs|*_test.py|test_*.py)
       return 0
       ;;
   esac
@@ -466,24 +567,79 @@ _is_safe_subcmd_token() {
   [[ "$t" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,47}$ ]] && [[ "$t" != *"="* && "$t" != *"/"* ]]
 }
 
-_is_heavy_npx_tool() {
-  local raw="$1"
-  local base="${raw##*/}"
-  if [[ "$base" == *@* ]]; then
-    base="${base%%@*}"
-  fi
-  case "$base" in
-    tsc|tsx|vitest|jest|playwright|vite|esbuild|webpack)
+# Allowlist of fast, low-memory npm/bun/pnpm/yarn scripts routed to the medium pool.
+# Anything outside this explicit allowlist stays fail-closed in the heavy pool.
+_is_medium_npm_script() {
+  local script_name="$1"
+  shift
+  case "$script_name" in
+    lint|lint:*|format|\
+    check:governance:fast|\
+    check:route-sync|check:no-weak-downgrade|check:ui-gates|check:docs-links|\
+    check:security-sast|check:pg-migration-safety|check:rest-contract|check:context:static|\
+    check:monotonic-baselines|check:a0-monotonic|check:ai-smells|check:file-size|\
+    check:complexity|check:clones|check:debt-ttl|check:cron-liveness|\
+    check:changelog-guard|check:feature-flags-ttl|check:ci-parity|check:test-retries|\
+    check:v5:e2e-selectors|check:cockpit-digest|\
+    test:protocol|test:kernel|test:mcp-memory|test:channels|test:web|test:storage)
       return 0
+      ;;
+    test:web-react)
+      _has_targeted_test_args "$@" && return 0
+      return 1
       ;;
   esac
   return 1
 }
 
+# Classify tsx / npx tsx arguments into medium (1) vs heavy (2).
+_classify_tsx_args() {
+  local words=("$@") len=${#words[@]} j=0 tok saw_test=0 first_script=""
+  while (( j < len )); do
+    tok="${words[j]}"
+    case "$tok" in
+      --test|--test=*) saw_test=1; (( j += 1 )); continue ;;
+      -e|--eval|-p|--print|-r|--require|--import|--loader|--conditions|--tsconfig) (( j += 2 )); continue ;;
+      -*) (( j += 1 )); continue ;;
+      *)
+        if [[ -z "$first_script" ]]; then
+          first_script="$tok"
+        fi
+        (( j += 1 ))
+        ;;
+    esac
+  done
+  if (( saw_test )); then
+    if _has_targeted_test_args "${words[@]}"; then
+      _SEG_TIER=1
+    else
+      _SEG_TIER=2
+    fi
+    return 0
+  fi
+  if [[ -z "$first_script" ]]; then
+    _SEG_TIER=2
+    return 0
+  fi
+  if _is_heavy_script_name "$first_script"; then
+    _SEG_TIER=2
+    return 0
+  fi
+  case "${first_script##*/}" in
+    migrate*|*e2e*|*smoke*)
+      _SEG_TIER=2
+      return 0
+      ;;
+  esac
+  _SEG_TIER=1
+  return 0
+}
+
 # ─── Classify a single parsed command segment & produce sanitized _SEG_KIND ──
-# Sets _SEG_KIND (sanitized command/subcommand tag with NO raw args/secrets).
-# Returns 0 if HEAVY, 1 if LIGHT.
+# Sets _SEG_KIND (sanitized command/subcommand tag with NO raw args/secrets)
+# and _SEG_TIER (0=light, 1=medium, 2=heavy).
 _SEG_KIND=""
+_SEG_TIER=0
 _SKIP_POS=0
 _PKG_SUB=""
 _PKG_SUB2=""
@@ -577,6 +733,7 @@ _classify_shell_wrapper() { # <depth> <safe_cmd_base> <args...>
   local depth="$1" safe_cmd_base="$2"
   shift 2
   local words=("$@") len=${#words[@]} j=0 saw_c=0 tok
+  _SEG_TIER=0
   while (( j < len )); do
     tok="${words[j]}"
     case "$tok" in
@@ -593,27 +750,37 @@ _classify_shell_wrapper() { # <depth> <safe_cmd_base> <args...>
   done
   if (( saw_c )) && (( j < len )) && (( depth < 4 )); then
     local _prev_match_kind="$_LAST_MATCH_KIND"
-    if _classify_cmd_is_heavy "${words[j]}" $(( depth + 1 )); then
-      [[ -n "$_LAST_MATCH_KIND" ]] && _SEG_KIND="$_LAST_MATCH_KIND"
-      return 0
+    local _prev_cmd_tier="$_CMD_TIER"
+    _classify_cmd_tier "${words[j]}" $(( depth + 1 ))
+    _SEG_TIER="$_CMD_TIER"
+    if (( _SEG_TIER > 0 )) && [[ -n "$_LAST_MATCH_KIND" ]]; then
+      _SEG_KIND="$_LAST_MATCH_KIND"
     fi
     _LAST_MATCH_KIND="$_prev_match_kind"
-    return 1
+    _CMD_TIER="$_prev_cmd_tier"
+    return 0
   elif (( !saw_c )) && (( j < len )); then
     _is_script_filename "${words[j]}" && _SEG_KIND="${safe_cmd_base}:$(_sanitize_label "${words[j]##*/}")"
-    _is_heavy_script_name "${words[j]}" && return 0
+    if _is_heavy_script_name "${words[j]}"; then
+      _SEG_TIER=2
+    elif _is_medium_script_name "${words[j]}"; then
+      _SEG_TIER=1
+    fi
   fi
-  return 1
+  return 0
 }
 
 # Classify package/script runners (npm/npx/bun/bunx/pnpm/yarn).
+# Sets _SEG_TIER (0=light, 1=medium, 2=heavy).
 # Fail-closed policy for project scripts: any `npm run <script>` / `bun run <script>`
-# (including root `npm run check`) is heavy by default; only explicitly proven
-# read-only metadata/inspection subcommands pass through as light.
+# (including root `npm run check`) is heavy by default; fast static checks & small
+# unit test scripts in _is_medium_npm_script route to the medium pool; only explicitly
+# proven read-only metadata/inspection subcommands pass through as light.
 _classify_pkg_runner() { # <cmd_base> <args...>
   local cmd_base="$1"
   shift
   local words=("$@") len=${#words[@]}
+  _SEG_TIER=0
   case "$cmd_base" in
     npm)
       _scan_pkg_subcommands ":--prefix:-C:--workspace:-w:--userconfig:--cache:" "${words[@]}"
@@ -625,24 +792,28 @@ _classify_pkg_runner() { # <cmd_base> <args...>
         fi
       fi
       # No subcommand (e.g. `npm --version` / `npm -v` / `npm -h`) -> light
-      [[ -n "$sub" ]] || return 1
+      [[ -n "$sub" ]] || return 0
       case "$sub" in
         help|root|prefix|bin|version|ls|list|ll|la|view|info|show|v|search|s|se|find|\
         whoami|ping|config|c|outdated|explain|why|pkg|query|bugs|docs|home|repo|completion|doctor)
-          return 1
+          _SEG_TIER=0
           ;;
         run|run-script)
-          # Bare `npm run` lists available scripts (light); any named project script is heavy (fail-closed)
-          [[ -n "$sub2" ]] && return 0
-          return 1
+          # Bare `npm run` lists available scripts (light); named scripts route to medium (allowlist) or heavy (fail-closed)
+          if [[ -n "$sub2" ]]; then
+            if _is_medium_npm_script "$sub2" "${words[@]}"; then
+              _SEG_TIER=1
+            else
+              _SEG_TIER=2
+            fi
+          fi
           ;;
         exec|x)
-          [[ -n "$sub2" ]] && return 0
-          return 1
+          [[ -n "$sub2" ]] && _SEG_TIER=2
           ;;
         *)
           # test/ci/install/build/rebuild/pack/publish/audit/update/start/etc. -> heavy
-          return 0
+          _SEG_TIER=2
           ;;
       esac
       ;;
@@ -657,22 +828,37 @@ _classify_pkg_runner() { # <cmd_base> <args...>
       elif _is_script_filename "$sub"; then
         _SEG_KIND="bun:$(_sanitize_label "${sub##*/}")"
       fi
-      [[ -n "$sub" ]] || return 1
+      [[ -n "$sub" ]] || return 0
       case "$sub" in
         help|pm)
-          return 1
+          _SEG_TIER=0
           ;;
         run)
-          [[ -n "$sub2" ]] && return 0
-          return 1
+          if [[ -n "$sub2" ]]; then
+            if _is_medium_npm_script "$sub2" "${words[@]}"; then
+              _SEG_TIER=1
+            else
+              _SEG_TIER=2
+            fi
+          fi
           ;;
-        test|build|install|i|add|remove|rm|update|upgrade|ci|link|x)
-          return 0
+        test)
+          if _has_targeted_test_args "${words[@]}"; then
+            _SEG_TIER=1
+          else
+            _SEG_TIER=2
+          fi
+          ;;
+        build|install|i|add|remove|rm|update|upgrade|ci|link|x)
+          _SEG_TIER=2
           ;;
         *)
-          # Direct script invocation (`bun scripts/...` or `bun <pkg-script>`) -> heavy if script or non-flag
-          _is_heavy_script_name "$sub" && return 0
-          return 1
+          # Direct script invocation (`bun scripts/...` or `bun <pkg-script>`)
+          if _is_heavy_script_name "$sub"; then
+            _SEG_TIER=2
+          elif _is_medium_script_name "$sub"; then
+            _SEG_TIER=1
+          fi
           ;;
       esac
       ;;
@@ -688,56 +874,99 @@ _classify_pkg_runner() { # <cmd_base> <args...>
         esac
       done
       if [[ -n "$tool" ]]; then
+        local tool_args=("${words[@]:j+1}")
         local tool_base="${tool##*/}"
         [[ "$tool_base" == *@* ]] && tool_base="${tool_base%%@*}"
         _is_safe_subcmd_token "$tool_base" && _SEG_KIND="${cmd_base}:${tool_base}"
-        if _is_heavy_npx_tool "$tool" || _is_heavy_script_name "$tool"; then
-          return 0
-        fi
+        case "$tool_base" in
+          tsc|playwright|vite|esbuild|webpack)
+            _SEG_TIER=2
+            ;;
+          biome)
+            _SEG_TIER=1
+            ;;
+          vitest|jest)
+            if _has_targeted_test_args "${tool_args[@]}"; then
+              _SEG_TIER=1
+            else
+              _SEG_TIER=2
+            fi
+            ;;
+          tsx)
+            _classify_tsx_args "${tool_args[@]}"
+            ;;
+          *)
+            if _is_heavy_script_name "$tool"; then
+              _SEG_TIER=2
+            elif _is_medium_script_name "$tool"; then
+              _SEG_TIER=1
+            fi
+            ;;
+        esac
       fi
-      return 1
       ;;
     pnpm|yarn)
       _scan_pkg_subcommands ":-C:--dir:--cwd:--filter:-F:" "${words[@]}"
       local sub="$_PKG_SUB" sub2="$_PKG_SUB2"
       _is_safe_subcmd_token "$sub" && _SEG_KIND="${cmd_base}:${sub}"
-      [[ -n "$sub" ]] || return 1
+      [[ -n "$sub" ]] || return 0
       case "$sub" in
-        help|root|bin|ls|list|why|info|config|whoami|version) return 1 ;;
-        run) [[ -n "$sub2" ]] && return 0; return 1 ;;
-        *) return 0 ;;
+        help|root|bin|ls|list|why|info|config|whoami|version) _SEG_TIER=0 ;;
+        run)
+          if [[ -n "$sub2" ]]; then
+            if _is_medium_npm_script "$sub2" "${words[@]}"; then
+              _SEG_TIER=1
+            else
+              _SEG_TIER=2
+            fi
+          fi
+          ;;
+        *) _SEG_TIER=2 ;;
       esac
       ;;
   esac
-  return 1
+  return 0
 }
 
 _classify_runtime_tool() { # <cmd_base> <args...>
   local cmd_base="$1"
   shift
   local words=("$@") len=${#words[@]} j=0 tok sub="" sub2="" first_script=""
+  _SEG_TIER=0
   case "$cmd_base" in
     node)
       while (( j < len )); do
         tok="${words[j]}"
         case "$tok" in
-          --test|--test=*) _SEG_KIND="node:test"; return 0 ;;
-          *build-container-gateway*) _SEG_KIND="node:build-container-gateway"; return 0 ;;
-          *layout-invariants*) _SEG_KIND="node:layout-invariants"; return 0 ;;
-          *playwright*) _SEG_KIND="node:playwright"; return 0 ;;
+          --test|--test=*)
+            _SEG_KIND="node:test"
+            if _has_targeted_test_args "${words[@]}"; then
+              _SEG_TIER=1
+            else
+              _SEG_TIER=2
+            fi
+            return 0
+            ;;
+          *build-container-gateway*) _SEG_KIND="node:build-container-gateway"; _SEG_TIER=2; return 0 ;;
+          *layout-invariants*) _SEG_KIND="node:layout-invariants"; _SEG_TIER=2; return 0 ;;
+          *playwright*) _SEG_KIND="node:playwright"; _SEG_TIER=2; return 0 ;;
           -e|--eval|-p|--print|-r|--require|--import|--loader|--conditions) (( j += 2 )); continue ;;
           -*) (( j += 1 )); continue ;;
           *)
             if [[ -z "$first_script" ]]; then
               first_script="$tok"
               _is_script_filename "$first_script" && _SEG_KIND="node:$(_sanitize_label "${first_script##*/}")"
-              _is_heavy_script_name "$first_script" && return 0
+              if _is_heavy_script_name "$first_script"; then
+                _SEG_TIER=2; return 0
+              elif _is_medium_script_name "$first_script"; then
+                _SEG_TIER=1; return 0
+              fi
             fi
             (( j += 1 ))
             ;;
         esac
       done
-      return 1
+      return 0
       ;;
     docker)
       while (( j < len )); do
@@ -750,7 +979,7 @@ _classify_runtime_tool() { # <cmd_base> <args...>
       done
       _is_safe_subcmd_token "$sub" && _SEG_KIND="docker:${sub}"
       case "$sub" in
-        build) return 0 ;;
+        build) _SEG_TIER=2; return 0 ;;
         buildx|compose)
           while (( j < len )); do
             tok="${words[j]}"
@@ -761,10 +990,10 @@ _classify_runtime_tool() { # <cmd_base> <args...>
             esac
           done
           _is_safe_subcmd_token "$sub2" && _SEG_KIND="docker:${sub}:${sub2}"
-          [[ "$sub2" == "build" ]] && return 0
+          [[ "$sub2" == "build" ]] && _SEG_TIER=2
           ;;
       esac
-      return 1
+      return 0
       ;;
     go|cargo)
       while (( j < len )); do
@@ -778,10 +1007,10 @@ _classify_runtime_tool() { # <cmd_base> <args...>
       if (( j < len )); then
         _is_safe_subcmd_token "${words[j]}" && _SEG_KIND="${cmd_base}:${words[j]}"
         case "${words[j]}" in
-          build|test) return 0 ;;
+          build|test) _SEG_TIER=2 ;;
         esac
       fi
-      return 1
+      return 0
       ;;
     python|python3)
       while (( j < len )); do
@@ -790,22 +1019,33 @@ _classify_runtime_tool() { # <cmd_base> <args...>
           -m)
             if (( j + 1 < len )); then
               _is_safe_subcmd_token "${words[j+1]}" && _SEG_KIND="${cmd_base}:${words[j+1]}"
-              [[ "${words[j+1]}" == "pytest" ]] && return 0
+              if [[ "${words[j+1]}" == "pytest" ]]; then
+                if _has_targeted_test_args "${words[@]:j+2}"; then
+                  _SEG_TIER=1
+                else
+                  _SEG_TIER=2
+                fi
+                return 0
+              fi
             fi
             (( j += 2 )); continue ;;
-          -c) _SEG_KIND="${cmd_base}:inline"; return 1 ;;
+          -c) _SEG_KIND="${cmd_base}:inline"; _SEG_TIER=0; return 0 ;;
           -*) (( j += 1 )); continue ;;
           *)
             _is_script_filename "$tok" && _SEG_KIND="${cmd_base}:$(_sanitize_label "${tok##*/}")"
-            _is_heavy_script_name "$tok" && return 0
+            if _is_heavy_script_name "$tok"; then
+              _SEG_TIER=2
+            elif _is_medium_script_name "$tok"; then
+              _SEG_TIER=1
+            fi
             break
             ;;
         esac
       done
-      return 1
+      return 0
       ;;
   esac
-  return 1
+  return 0
 }
 
 _classify_segment() {
@@ -813,10 +1053,11 @@ _classify_segment() {
   shift
   local words=("$@") len=${#words[@]}
   _SEG_KIND=""
+  _SEG_TIER=0
 
   _skip_command_wrappers "${words[@]}"
   local pos="$_SKIP_POS"
-  (( pos < len )) || return 1
+  (( pos < len )) || return 0
 
   local cmd="${words[pos]}"
   local cmd_base="${cmd##*/}"
@@ -828,10 +1069,30 @@ _classify_segment() {
   case "$cmd_base" in
     bash|sh|dash|zsh)
       _classify_shell_wrapper "$depth" "$safe_cmd_base" "${rest[@]}"
-      return $?
+      return 0
       ;;
-    tsc|vitest|jest|playwright|chromium|chromium-headless-shell|chrome|google-chrome|vite|esbuild|webpack|tsx|pytest)
+    tsc|playwright|chromium|chromium-headless-shell|chrome|google-chrome|vite|esbuild|webpack)
       _SEG_KIND="$cmd_base"
+      _SEG_TIER=2
+      return 0
+      ;;
+    biome)
+      _SEG_KIND="biome"
+      _SEG_TIER=1
+      return 0
+      ;;
+    vitest|jest|pytest)
+      _SEG_KIND="$cmd_base"
+      if _has_targeted_test_args "${rest[@]}"; then
+        _SEG_TIER=1
+      else
+        _SEG_TIER=2
+      fi
+      return 0
+      ;;
+    tsx)
+      _SEG_KIND="tsx"
+      _classify_tsx_args "${rest[@]}"
       return 0
       ;;
     git|gh|systemctl)
@@ -844,23 +1105,30 @@ _classify_segment() {
           *) _is_safe_subcmd_token "$tok" && _SEG_KIND="${cmd_base}:${tok}"; break ;;
         esac
       done
-      return 1
+      _SEG_TIER=0
+      return 0
       ;;
     npm|npx|bun|bunx|pnpm|yarn)
       _classify_pkg_runner "$cmd_base" "${rest[@]}"
-      return $?
+      return 0
       ;;
     node|docker|go|cargo|python|python3)
       _classify_runtime_tool "$cmd_base" "${rest[@]}"
-      return $?
+      return 0
       ;;
   esac
 
   if _is_heavy_script_name "$cmd_base"; then
     _SEG_KIND="$safe_cmd_base"
+    _SEG_TIER=2
     return 0
   fi
-  return 1
+  if _is_medium_script_name "$cmd_base"; then
+    _SEG_KIND="$safe_cmd_base"
+    _SEG_TIER=1
+    return 0
+  fi
+  return 0
 }
 
 # ─── Extract command substitutions $(...) and `...` outside single quotes ─────
@@ -907,7 +1175,7 @@ _extract_cmd_substs() {
         in_dq=1
         (( i += 1 ))
         continue
-      elif [[ "$ch" == '#' ]] && (( i == 0 || "${src:i-1:1}" == ' ' || "${src:i-1:1}" == $'\t' || "${src:i-1:1}" == $'\n' || "${src:i-1:1}" == ';' )); then
+      elif [[ "$ch" == '#' ]] && { (( i == 0 )) || [[ "${src:i-1:1}" == ' ' || "${src:i-1:1}" == $'\t' || "${src:i-1:1}" == $'\n' || "${src:i-1:1}" == ';' ]]; }; then
         while (( i < len )) && [[ "${src:i:1}" != $'\n' ]]; do
           (( i += 1 ))
         done
@@ -994,30 +1262,41 @@ _extract_cmd_substs() {
   done
 }
 
-# Returns 0 if ANY command segment in $1 is HEAVY, 1 if all segments are LIGHT.
-# Sets _LAST_MATCH_KIND to the sanitized kind of the triggering heavy segment
-# (or first meaningful non-cd/export segment when light).
+# Classifies $1 across all segments and command substitutions.
+# Sets _CMD_TIER to max tier (0=light, 1=medium, 2=heavy) and _LAST_MATCH_KIND to
+# the sanitized kind of the highest-tier triggering segment (or first meaningful
+# non-cd/export segment when light).
 _LAST_MATCH_KIND=""
+_CMD_TIER=0
 
-_classify_cmd_is_heavy() {
+_classify_cmd_tier() {
   local cmd_str="$1"
   local depth="${2:-0}"
+  local max_tier=0
+  local match_kind=""
+  local first_light_kind=""
+
   _tokenize_shell_cmd "$cmd_str"
   if (( ${#_TOKENS[@]} > 0 )); then
     local local_tokens=("${_TOKENS[@]}")
     local tok_count=${#local_tokens[@]}
     local seg=() idx=0 tok
-    local first_light_kind=""
 
     while (( idx < tok_count )); do
       tok="${local_tokens[idx]}"
       if [[ "$tok" == "$_TOK_SEP" ]]; then
         if (( ${#seg[@]} > 0 )); then
-          if _classify_segment "$depth" "${seg[@]}"; then
-            _LAST_MATCH_KIND="${_SEG_KIND:-heavy}"
-            return 0
+          _classify_segment "$depth" "${seg[@]}"
+          if (( _SEG_TIER > max_tier )); then
+            max_tier="$_SEG_TIER"
+            match_kind="${_SEG_KIND:-}"
+            if (( max_tier >= 2 )); then
+              _CMD_TIER=2
+              _LAST_MATCH_KIND="${match_kind:-heavy}"
+              return 0
+            fi
           fi
-          if [[ -z "$first_light_kind" && -n "$_SEG_KIND" && "$_SEG_KIND" != "cd" && "$_SEG_KIND" != "export" && "$_SEG_KIND" != "true" && "$_SEG_KIND" != "logger" ]]; then
+          if (( _SEG_TIER == 0 )) && [[ -z "$first_light_kind" && -n "$_SEG_KIND" && "$_SEG_KIND" != "cd" && "$_SEG_KIND" != "export" && "$_SEG_KIND" != "true" && "$_SEG_KIND" != "logger" ]]; then
             first_light_kind="$_SEG_KIND"
           fi
           seg=()
@@ -1029,17 +1308,19 @@ _classify_cmd_is_heavy() {
     done
 
     if (( ${#seg[@]} > 0 )); then
-      if _classify_segment "$depth" "${seg[@]}"; then
-        _LAST_MATCH_KIND="${_SEG_KIND:-heavy}"
-        return 0
+      _classify_segment "$depth" "${seg[@]}"
+      if (( _SEG_TIER > max_tier )); then
+        max_tier="$_SEG_TIER"
+        match_kind="${_SEG_KIND:-}"
+        if (( max_tier >= 2 )); then
+          _CMD_TIER=2
+          _LAST_MATCH_KIND="${match_kind:-heavy}"
+          return 0
+        fi
       fi
-      if [[ -z "$first_light_kind" && -n "$_SEG_KIND" && "$_SEG_KIND" != "cd" && "$_SEG_KIND" != "export" && "$_SEG_KIND" != "true" && "$_SEG_KIND" != "logger" ]]; then
+      if (( _SEG_TIER == 0 )) && [[ -z "$first_light_kind" && -n "$_SEG_KIND" && "$_SEG_KIND" != "cd" && "$_SEG_KIND" != "export" && "$_SEG_KIND" != "true" && "$_SEG_KIND" != "logger" ]]; then
         first_light_kind="$_SEG_KIND"
       fi
-    fi
-
-    if (( depth == 0 )) && [[ -n "$first_light_kind" ]]; then
-      _LAST_MATCH_KIND="$first_light_kind"
     fi
   fi
 
@@ -1050,14 +1331,27 @@ _classify_cmd_is_heavy() {
       local local_substs=("${_CMD_SUBSTS[@]}")
       local sub
       for sub in "${local_substs[@]}"; do
-        if _classify_cmd_is_heavy "$sub" $(( depth + 1 )); then
-          return 0
+        _classify_cmd_tier "$sub" $(( depth + 1 ))
+        if (( _CMD_TIER > max_tier )); then
+          max_tier="$_CMD_TIER"
+          match_kind="${_LAST_MATCH_KIND:-}"
+          if (( max_tier >= 2 )); then
+            _CMD_TIER=2
+            _LAST_MATCH_KIND="${match_kind:-heavy}"
+            return 0
+          fi
         fi
       done
     fi
   fi
 
-  return 1
+  _CMD_TIER="$max_tier"
+  if (( max_tier > 0 )); then
+    _LAST_MATCH_KIND="${match_kind:-$(_tier_to_class "$max_tier")}"
+  elif (( depth == 0 )) && [[ -n "$first_light_kind" ]]; then
+    _LAST_MATCH_KIND="$first_light_kind"
+  fi
+  return 0
 }
 
 # ─── Case B: Protocol channels (scp / sftp-server / rsync --server) ───────────
@@ -1088,9 +1382,14 @@ fi
 
 # Host-authoritative gate tunables (NEVER overridable from SSH_ORIGINAL_COMMAND)
 SLOTS_DIR="${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}"
-HEAVY_SLOTS="${OC_HOST_HEAVY_SLOTS:-2}"
+HEAVY_SLOTS="${OC_HOST_HEAVY_SLOTS:-3}"
 if ! [[ "$HEAVY_SLOTS" =~ ^[0-9]+$ ]] || (( HEAVY_SLOTS < 1 || HEAVY_SLOTS > 16 )); then
-  HEAVY_SLOTS=2
+  HEAVY_SLOTS=3
+fi
+
+MEDIUM_SLOTS="${OC_HOST_MEDIUM_SLOTS:-2}"
+if ! [[ "$MEDIUM_SLOTS" =~ ^[0-9]+$ ]] || (( MEDIUM_SLOTS < 1 || MEDIUM_SLOTS > 16 )); then
+  MEDIUM_SLOTS=2
 fi
 
 MIN_AVAIL_MB="${OC_HOST_MIN_AVAIL_MB:-2500}"
@@ -1115,13 +1414,18 @@ if ! [[ "$DEFAULT_NODE_MAX_OLD_SPACE_MB" =~ ^[0-9]+$ ]] || (( DEFAULT_NODE_MAX_O
   DEFAULT_NODE_MAX_OLD_SPACE_MB=3072
 fi
 
+MEDIUM_NODE_MAX_OLD_SPACE_MB="${OC_HOST_MEDIUM_NODE_MAX_OLD_SPACE_MB:-1536}"
+if ! [[ "$MEDIUM_NODE_MAX_OLD_SPACE_MB" =~ ^[0-9]+$ ]] || (( MEDIUM_NODE_MAX_OLD_SPACE_MB < 128 )); then
+  MEDIUM_NODE_MAX_OLD_SPACE_MB=1536
+fi
+
 HEAVY_OOM_SCORE_ADJ="${OC_HOST_HEAVY_OOM_SCORE_ADJ:-500}"
 if ! [[ "$HEAVY_OOM_SCORE_ADJ" =~ ^-?[0-9]+$ ]] || (( HEAVY_OOM_SCORE_ADJ < -1000 || HEAVY_OOM_SCORE_ADJ > 1000 )); then
   HEAVY_OOM_SCORE_ADJ=500
 fi
 OOM_SCORE_ADJ_FILE="${OC_HOST_OOM_SCORE_ADJ_FILE:-/proc/self/oom_score_adj}"
 
-# ─── Authoritative Classification (RAW + INNER; never allow light downgrade) ──
+# ─── Authoritative Classification (RAW + INNER; monotonic: never downgrade) ──
 _EXPLICIT_CLASS=""
 if [[ -n "$_INLINE_HOST_CLASS" ]]; then
   _EXPLICIT_CLASS="$_INLINE_HOST_CLASS"
@@ -1131,52 +1435,47 @@ elif [[ -n "${OC_HOST_CLASS:-}" ]]; then
   _EXPLICIT_CLASS="$OC_HOST_CLASS"
 fi
 
-_AUTO_HEAVY=0
+_AUTO_TIER=0
 _CMD_KIND=""
 
 if (( _MULTI_B64_SMUGGLE )); then
-  _AUTO_HEAVY=1
+  _AUTO_TIER=2
   _CMD_KIND="multi-b64-payload"
 else
   _LAST_MATCH_KIND=""
-  if _classify_cmd_is_heavy "$_RAW_CMD" 0; then
-    _AUTO_HEAVY=1
-    _CMD_KIND="${_LAST_MATCH_KIND:-heavy}"
-  else
-    _raw_light_kind="$_LAST_MATCH_KIND"
-    if (( _IS_WRAPPER_PAYLOAD )); then
-      _LAST_MATCH_KIND=""
-      if _classify_cmd_is_heavy "$_INNER_CMD" 0; then
-        _AUTO_HEAVY=1
-        _CMD_KIND="${_LAST_MATCH_KIND:-heavy}"
-      else
-        _CMD_KIND="${_LAST_MATCH_KIND:-${_raw_light_kind:-cmd}}"
-      fi
-    else
-      _CMD_KIND="${_raw_light_kind:-cmd}"
+  _CMD_TIER=0
+  _classify_cmd_tier "$_RAW_CMD" 0
+  _raw_tier="$_CMD_TIER"
+  _raw_kind="$_LAST_MATCH_KIND"
+
+  _AUTO_TIER="$_raw_tier"
+  _CMD_KIND="${_raw_kind:-cmd}"
+
+  if (( _IS_WRAPPER_PAYLOAD && _AUTO_TIER < 2 )); then
+    _LAST_MATCH_KIND=""
+    _CMD_TIER=0
+    _classify_cmd_tier "$_INNER_CMD" 0
+    if (( _CMD_TIER > _AUTO_TIER )); then
+      _AUTO_TIER="$_CMD_TIER"
+      _CMD_KIND="${_LAST_MATCH_KIND:-$(_tier_to_class "$_AUTO_TIER")}"
+    elif (( _AUTO_TIER == 0 )) && [[ -n "$_LAST_MATCH_KIND" ]]; then
+      _CMD_KIND="$_LAST_MATCH_KIND"
     fi
   fi
 fi
 _CMD_KIND="$(_sanitize_label "${_CMD_KIND:-cmd}")"
 
-_CMD_CLASS="light"
-if (( _AUTO_HEAVY )); then
-  _CMD_CLASS="heavy"
-  case "$_EXPLICIT_CLASS" in
-    light|LIGHT)
-      _log_syslog "action=warn reason=ignored_light_downgrade session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
-      ;;
-  esac
-else
-  case "$_EXPLICIT_CLASS" in
-    heavy|HEAVY)
-      _CMD_CLASS="heavy"
-      ;;
-    *)
-      _CMD_CLASS="light"
-      ;;
-  esac
+_FINAL_TIER="$_AUTO_TIER"
+_EXPLICIT_TIER="$(_class_to_tier "$_EXPLICIT_CLASS")"
+if (( _EXPLICIT_TIER >= 0 )); then
+  if (( _EXPLICIT_TIER < _AUTO_TIER )); then
+    _log_syslog "action=warn reason=ignored_downgrade requested=${_EXPLICIT_CLASS} enforced=$(_tier_to_class "$_AUTO_TIER") session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+  elif (( _EXPLICIT_TIER > _AUTO_TIER )); then
+    _FINAL_TIER="$_EXPLICIT_TIER"
+  fi
 fi
+
+_CMD_CLASS="$(_tier_to_class "$_FINAL_TIER")"
 
 if (( _CLI_CLASSIFY_ONLY )); then
   printf '%s\n' "$_CMD_CLASS"
@@ -1190,7 +1489,16 @@ if [[ "$_CMD_CLASS" == "light" ]]; then
   exec /bin/bash -c "$_RAW_CMD"
 fi
 
-# ─── Heavy Path: private slots (0700/0600) + live quota + MemAvailable ────────
+# ─── Gated Path (heavy or medium pool): private slots + live quota + MemAvail ─
+_POOL="$_CMD_CLASS"
+if [[ "$_POOL" == "medium" ]]; then
+  _POOL_SLOTS="$MEDIUM_SLOTS"
+  _POOL_NODE_MAX_OLD_SPACE_MB="$MEDIUM_NODE_MAX_OLD_SPACE_MB"
+else
+  _POOL="heavy"
+  _POOL_SLOTS="$HEAVY_SLOTS"
+  _POOL_NODE_MAX_OLD_SPACE_MB="$DEFAULT_NODE_MAX_OLD_SPACE_MB"
+fi
 _ORIG_UMASK="$(umask)"
 umask 077
 mkdir -p "$SLOTS_DIR"
@@ -1215,6 +1523,46 @@ _CLEANED_UP=0
 _STARTED_AT=""
 _STARTED_EPOCH=""
 
+_SYSTEMCTL_BIN=""
+if [[ "${OC_HOST_SYSTEMCTL_BIN+x}" == "x" ]]; then
+  if [[ "$OC_HOST_SYSTEMCTL_BIN" != "none" && -n "$OC_HOST_SYSTEMCTL_BIN" && -x "$OC_HOST_SYSTEMCTL_BIN" ]]; then
+    _SYSTEMCTL_BIN="$OC_HOST_SYSTEMCTL_BIN"
+  fi
+elif [[ -d /run/systemd/system ]]; then
+  _SYSTEMCTL_BIN="$(command -v systemctl 2>/dev/null || true)"
+fi
+
+# Resolve cgroup.procs for a systemd scope unit, handling BOTH flat paths and
+# systemd hierarchical dashed slices (e.g. oc-host-cmd.slice ->
+# /sys/fs/cgroup/oc.slice/oc-host.slice/oc-host-cmd.slice/<scope>.scope/cgroup.procs).
+_scope_cgroup_procs_path() {
+  local scope="$1"
+  [[ -n "$scope" ]] || return 1
+  local flat="${CGROUP_ROOT}/${HOST_SLICE}/${scope}.scope/cgroup.procs"
+  if [[ -r "$flat" ]]; then
+    printf '%s\n' "$flat"
+    return 0
+  fi
+  if [[ "$HOST_SLICE" == *-* && "$HOST_SLICE" == *.slice ]]; then
+    local base="${HOST_SLICE%.slice}"
+    local hier="" acc="" seg=""
+    local _old_ifs="$IFS"
+    IFS='-'
+    for seg in $base; do
+      [[ -n "$seg" ]] || continue
+      acc="${acc:+${acc}-}${seg}"
+      hier="${hier}/${acc}.slice"
+    done
+    IFS="$_old_ifs"
+    local nested="${CGROUP_ROOT}${hier}/${scope}.scope/cgroup.procs"
+    if [[ -r "$nested" ]]; then
+      printf '%s\n' "$nested"
+      return 0
+    fi
+  fi
+  return 1
+}
+
 # Check whether the task recorded in a slot .meta file is STILL alive
 # (protects quota across gate SIGKILL and OC_HOST_DETACH=1).
 _slot_task_is_alive() {
@@ -1233,16 +1581,16 @@ _slot_task_is_alive() {
 
   # 1. Check systemd scope unit (cgroup.procs non-empty OR systemctl is-active)
   if [[ -n "$m_scope" ]]; then
-    local cg_procs="${CGROUP_ROOT}/${HOST_SLICE}/${m_scope}.scope/cgroup.procs"
-    if [[ -r "$cg_procs" ]]; then
+    local cg_procs=""
+    if cg_procs="$(_scope_cgroup_procs_path "$m_scope")"; then
       local first_pid=""
       IFS= read -r first_pid < "$cg_procs" || true
       if [[ "$first_pid" =~ ^[0-9]+$ ]]; then
         return 0
       fi
     fi
-    if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-      if systemctl is-active --quiet "${m_scope}.scope" 2>/dev/null; then
+    if [[ -n "$_SYSTEMCTL_BIN" ]]; then
+      if "$_SYSTEMCTL_BIN" is-active --quiet "${m_scope}.scope" 2>/dev/null; then
         return 0
       fi
     fi
@@ -1287,6 +1635,7 @@ _write_slot_meta() {
   {
     printf 'job_id=%s\n' "$_JOB_ID"
     printf 'gate_pid=%s\n' "$_GATE_PID"
+    printf 'pool=%s\n' "$_POOL"
     printf 'slot=%s\n' "$_ACQUIRED_SLOT"
     printf 'scope_unit=%s\n' "$_SCOPE_UNIT"
     printf 'child_pid=%s\n' "$_CHILD_PID"
@@ -1303,11 +1652,30 @@ _write_slot_meta() {
   umask "$_prev_umask"
 }
 
+_scope_has_live_procs() {
+  (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" ]] || return 1
+  local cg_procs=""
+  if cg_procs="$(_scope_cgroup_procs_path "$_SCOPE_UNIT")"; then
+    local first_pid=""
+    IFS= read -r first_pid < "$cg_procs" || true
+    if [[ "$first_pid" =~ ^[0-9]+$ ]]; then
+      return 0
+    fi
+  fi
+  if [[ -n "$_SYSTEMCTL_BIN" ]]; then
+    if "$_SYSTEMCTL_BIN" is-active --quiet "${_SCOPE_UNIT}.scope" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 _child_or_pg_alive() {
   [[ -n "$_CHILD_PID" ]] && kill -0 "$_CHILD_PID" 2>/dev/null && return 0
   if (( _USED_SETSID_FALLBACK )) && [[ -n "$_CHILD_PGID" ]]; then
     kill -0 -- "-${_CHILD_PGID}" 2>/dev/null && return 0
   fi
+  _scope_has_live_procs && return 0
   return 1
 }
 
@@ -1325,18 +1693,25 @@ _cleanup() {
     wait "$_WD_PID" 2>/dev/null || true
   fi
 
-  if [[ -n "$_CHILD_PID" && "${OC_HOST_DETACH:-0}" != "1" ]]; then
+  # OCV5-968: For non-detach heavy tasks, sweep any surviving orphan descendants
+  # in the process group or systemd scope cgroup EVEN AFTER _CHILD_PID has exited
+  # normally, so leaked PPID=1 grandchildren cannot hold the heavy slot forever.
+  if [[ "${OC_HOST_DETACH:-0}" != "1" ]] && \
+     { [[ -n "$_CHILD_PID" ]] || { (( _USED_SETSID_FALLBACK )) && [[ -n "$_CHILD_PGID" ]]; } || { (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" ]]; }; }; then
     if _child_or_pg_alive; then
+      if (( _CHILD_EXITED )); then
+        _log_syslog "action=orphan_sweep job_id=${_JOB_ID} slot=${_ACQUIRED_SLOT:-none} scope=${_SCOPE_UNIT:-none} pgid=${_CHILD_PGID:-none} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+      fi
       if (( _USED_SETSID_FALLBACK )) && [[ -n "$_CHILD_PGID" ]]; then
         kill -TERM -- "-${_CHILD_PGID}" 2>/dev/null || true
       fi
-      kill -TERM "$_CHILD_PID" 2>/dev/null || true
-      if (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-        systemctl kill --kill-who=all -s SIGTERM "${_SCOPE_UNIT}.scope" 2>/dev/null || \
-          systemctl kill --kill-who=all -s SIGTERM "${_SCOPE_UNIT}" 2>/dev/null || true
+      [[ -n "$_CHILD_PID" ]] && kill -TERM "$_CHILD_PID" 2>/dev/null || true
+      if (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" && -n "$_SYSTEMCTL_BIN" ]]; then
+        "$_SYSTEMCTL_BIN" kill --kill-who=all -s SIGTERM "${_SCOPE_UNIT}.scope" 2>/dev/null || \
+          "$_SYSTEMCTL_BIN" kill --kill-who=all -s SIGTERM "${_SCOPE_UNIT}" 2>/dev/null || true
       fi
       local _i
-      for (( _i = 0; _i < 10; _i++ )); do
+      for (( _i = 0; _i < 15; _i++ )); do
         _child_or_pg_alive || break
         sleep 0.1
       done
@@ -1344,13 +1719,21 @@ _cleanup() {
         if (( _USED_SETSID_FALLBACK )) && [[ -n "$_CHILD_PGID" ]]; then
           kill -KILL -- "-${_CHILD_PGID}" 2>/dev/null || true
         fi
-        kill -KILL "$_CHILD_PID" 2>/dev/null || true
-        if (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-          systemctl kill --kill-who=all -s SIGKILL "${_SCOPE_UNIT}.scope" 2>/dev/null || \
-            systemctl kill --kill-who=all -s SIGKILL "${_SCOPE_UNIT}" 2>/dev/null || true
+        [[ -n "$_CHILD_PID" ]] && kill -KILL "$_CHILD_PID" 2>/dev/null || true
+        if (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" && -n "$_SYSTEMCTL_BIN" ]]; then
+          "$_SYSTEMCTL_BIN" kill --kill-who=all -s SIGKILL "${_SCOPE_UNIT}.scope" 2>/dev/null || \
+            "$_SYSTEMCTL_BIN" kill --kill-who=all -s SIGKILL "${_SCOPE_UNIT}" 2>/dev/null || true
         fi
+        # Wait briefly for kernel/systemd to drain cgroup.procs before _slot_task_is_alive
+        for (( _i = 0; _i < 20; _i++ )); do
+          _child_or_pg_alive || break
+          sleep 0.05
+        done
       fi
-      wait "$_CHILD_PID" 2>/dev/null || true
+      if (( _USED_SYSTEMD_SCOPE )) && [[ -n "$_SCOPE_UNIT" && -n "$_SYSTEMCTL_BIN" ]]; then
+        "$_SYSTEMCTL_BIN" reset-failed "${_SCOPE_UNIT}.scope" 2>/dev/null || true
+      fi
+      [[ -n "$_CHILD_PID" ]] && wait "$_CHILD_PID" 2>/dev/null || true
     fi
   fi
 
@@ -1395,12 +1778,13 @@ trap '_on_signal INT' INT
 trap '_on_signal TERM' TERM
 trap '_on_signal HUP' HUP
 
-_dump_active_holders() {
-  local s lock_f meta_f any=0 now_ep
+_dump_pool_holders() {
+  local pool="$1" max_slots="$2"
+  local s lock_f meta_f found=0 now_ep
   now_ep="$(_now_epoch)"
-  for (( s = 1; s <= HEAVY_SLOTS; s++ )); do
-    lock_f="${SLOTS_DIR}/heavy-${s}.lock"
-    meta_f="${SLOTS_DIR}/heavy-${s}.meta"
+  for (( s = 1; s <= max_slots; s++ )); do
+    lock_f="${SLOTS_DIR}/${pool}-${s}.lock"
+    meta_f="${SLOTS_DIR}/${pool}-${s}.meta"
     local is_locked=0 task_alive=0
     if [[ -e "$lock_f" ]]; then
       if ( exec 8>>"$lock_f" && ! flock -n 8 ) 2>/dev/null; then
@@ -1411,14 +1795,15 @@ _dump_active_holders() {
       task_alive=1
     fi
     if (( is_locked || task_alive )) && [[ -r "$meta_f" ]]; then
-      any=1
-      local m_job="" m_pid="" m_child="" m_slot="$s" m_session="" m_started="" m_started_ep="" m_cmd_kind="" m_detach="0"
+      found=1
+      local m_job="" m_pid="" m_child="" m_slot="$s" m_pool="$pool" m_session="" m_started="" m_started_ep="" m_cmd_kind="" m_detach="0"
       local k v
       while IFS='=' read -r k v; do
         case "$k" in
           job_id) m_job="$v" ;;
           gate_pid) m_pid="$v" ;;
           child_pid) m_child="$v" ;;
+          pool) m_pool="$v" ;;
           slot) m_slot="$v" ;;
           session) m_session="$v" ;;
           started_at) m_started="$v" ;;
@@ -1438,14 +1823,25 @@ _dump_active_holders() {
       if [[ "$m_started_ep" =~ ^[0-9]+$ ]] && (( now_ep >= m_started_ep )); then
         elapsed="$(( now_ep - m_started_ep ))s"
       fi
-      printf '  slot=%s state=%s job_id=%s pid=%s child_pid=%s session=%s started_at=%s elapsed=%s cmd_kind=%s\n' \
-        "$m_slot" "$state" "${m_job:-unknown}" "${m_pid:-unknown}" "${m_child:-unknown}" \
+      printf '  pool=%s slot=%s state=%s job_id=%s pid=%s child_pid=%s session=%s started_at=%s elapsed=%s cmd_kind=%s\n' \
+        "$m_pool" "$m_slot" "$state" "${m_job:-unknown}" "${m_pid:-unknown}" "${m_child:-unknown}" \
         "${m_session:-unknown}" "${m_started:-unknown}" "$elapsed" "${m_cmd_kind:-unknown}" >&2
     elif (( is_locked )); then
-      any=1
-      printf '  slot=%s state=active job_id=unknown pid=unknown child_pid=unknown session=unknown started_at=unknown elapsed=unknown cmd_kind=pending\n' "$s" >&2
+      found=1
+      printf '  pool=%s slot=%s state=active job_id=unknown pid=unknown child_pid=unknown session=unknown started_at=unknown elapsed=unknown cmd_kind=pending\n' "$pool" "$s" >&2
     fi
   done
+  return $(( found ? 0 : 1 ))
+}
+
+_dump_active_holders() {
+  local any=0
+  if [[ "$_wait_reason" == "low_memory" ]]; then
+    _dump_pool_holders "heavy" "$HEAVY_SLOTS" && any=1
+    _dump_pool_holders "medium" "$MEDIUM_SLOTS" && any=1
+  else
+    _dump_pool_holders "$_POOL" "$_POOL_SLOTS" && any=1
+  fi
   if (( !any )); then
     printf '  (none)\n' >&2
   fi
@@ -1463,9 +1859,9 @@ while true; do
     _wait_reason="low_memory"
   else
     _slot_found=0
-    for (( _s = 1; _s <= HEAVY_SLOTS; _s++ )); do
-      _lock_path="${SLOTS_DIR}/heavy-${_s}.lock"
-      _cand_meta="${SLOTS_DIR}/heavy-${_s}.meta"
+    for (( _s = 1; _s <= _POOL_SLOTS; _s++ )); do
+      _lock_path="${SLOTS_DIR}/${_POOL}-${_s}.lock"
+      _cand_meta="${SLOTS_DIR}/${_POOL}-${_s}.meta"
       exec 9>>"$_lock_path"
       _FD9_OPEN=1
       if flock -n 9; then
@@ -1506,17 +1902,17 @@ while true; do
   _now="$(_now_ms)"
   if (( _now >= _deadline_ms )); then
     _waited_sec=$(( (_now - _start_ms) / 1000 ))
-    _log_syslog "action=reject rc=75 reason=${_wait_reason} job_id=${_JOB_ID} wait_sec=${_waited_sec} avail_mb=${_avail_mb} min_avail_mb=${MIN_AVAIL_MB} slots=${HEAVY_SLOTS} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
+    _log_syslog "action=reject rc=75 class=${_POOL} reason=${_wait_reason} job_id=${_JOB_ID} wait_sec=${_waited_sec} avail_mb=${_avail_mb} min_avail_mb=${MIN_AVAIL_MB} pool=${_POOL} slots=${_POOL_SLOTS} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
     {
-      printf '[oc-host-cmd-gate] EX_TEMPFAIL (75): heavy command admission timed out after %ss (reason=%s)\n' \
-        "$_waited_sec" "$_wait_reason"
+      printf '[oc-host-cmd-gate] EX_TEMPFAIL (75): %s command admission timed out after %ss (reason=%s)\n' \
+        "$_POOL" "$_waited_sec" "$_wait_reason"
       printf '  MemAvailable: %s MiB (threshold: %s MiB)\n' "$_avail_mb" "$MIN_AVAIL_MB"
-      printf '  Heavy slots: %s\n' "$HEAVY_SLOTS"
+      printf '  Pool: %s (slots: %s; heavy=%s, medium=%s)\n' "$_POOL" "$_POOL_SLOTS" "$HEAVY_SLOTS" "$MEDIUM_SLOTS"
       printf '  Caller: job_id=%s session=%s cmd_kind=%s\n' "$_JOB_ID" "$CALLER_SESSION" "$_CMD_KIND"
       printf '  Active slot holders:\n'
     } >&2
     _dump_active_holders
-    printf '  Hint: retry after active heavy tasks finish.\n' >&2
+    printf '  Hint: retry after active %s tasks finish.\n' "$_POOL" >&2
     exit 75
   fi
 
@@ -1536,23 +1932,23 @@ else
 fi
 
 if [[ -n "$_systemd_run_bin" ]]; then
-  _SCOPE_UNIT="oc-host-cmd-heavy-${_GATE_PID}-${RANDOM}"
+  _SCOPE_UNIT="oc-host-cmd-${_POOL}-${_GATE_PID}-${RANDOM}"
   _USED_SYSTEMD_SCOPE=1
 fi
 
 # Pre-write slot metadata atomically (0600) before spawning child
-_META_FILE="${SLOTS_DIR}/heavy-${_ACQUIRED_SLOT}.meta"
+_META_FILE="${SLOTS_DIR}/${_POOL}-${_ACQUIRED_SLOT}.meta"
 _STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 _STARTED_EPOCH="$(_now_epoch)"
 _write_slot_meta
 
 _admit_ms="$(_now_ms)"
 _wait_sec=$(( (_admit_ms - _start_ms) / 1000 ))
-_log_syslog "action=admit class=heavy job_id=${_JOB_ID} slot=${_ACQUIRED_SLOT}/${HEAVY_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND}"
+_log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND}"
 
 # ─── Default NODE_OPTIONS memory guardrail ────────────────────────────────────
 if [[ "${NODE_OPTIONS:-}" != *"--max-old-space-size"* ]] && [[ "$_INNER_CMD" != *"--max-old-space-size"* ]]; then
-  export NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--max-old-space-size=${DEFAULT_NODE_MAX_OLD_SPACE_MB}"
+  export NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--max-old-space-size=${_POOL_NODE_MAX_OLD_SPACE_MB}"
 fi
 
 # ─── Execute under systemd-run cgroup scope (or setsid nice -n 15 fallback) ───
@@ -1587,7 +1983,7 @@ if [[ -n "$_systemd_run_bin" ]]; then
     --slice="$HOST_SLICE" \
     --unit="$_SCOPE_UNIT" \
     --property=OOMPolicy=kill \
-    --description="oc-host-cmd heavy (${CALLER_SESSION})" \
+    --description="oc-host-cmd ${_POOL} (${CALLER_SESSION})" \
     -- /bin/bash -c "$_OOM_EXEC_SH" _ "$HEAVY_OOM_SCORE_ADJ" "$OOM_SCORE_ADJ_FILE" "$_RAW_CMD" "$_READY_FILE" "$_GATE_PID" \
     <&3 3<&- 9>&- &
   _CHILD_PID=$!
@@ -1623,6 +2019,7 @@ if [[ "${OC_HOST_DETACH:-0}" != "1" ]]; then
     _wd_scope="$_SCOPE_UNIT"
     _wd_used_scope="$_USED_SYSTEMD_SCOPE"
     _wd_used_setsid="$_USED_SETSID_FALLBACK"
+    _wd_systemctl="$_SYSTEMCTL_BIN"
     _wd_done="$_DONE_FILE"
     _wd_interval="${OC_HOST_WATCHDOG_INTERVAL_SEC:-1}"
 
@@ -1641,18 +2038,21 @@ if [[ "${OC_HOST_DETACH:-0}" != "1" ]]; then
             kill -TERM -- "-${_wd_pgid}" 2>/dev/null || true
           fi
           [[ -n "$_wd_child" ]] && kill -TERM "$_wd_child" 2>/dev/null || true
-          if (( _wd_used_scope )) && [[ -n "$_wd_scope" && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-            systemctl kill --kill-who=all -s SIGTERM "${_wd_scope}.scope" 2>/dev/null || \
-              systemctl kill --kill-who=all -s SIGTERM "${_wd_scope}" 2>/dev/null || true
+          if (( _wd_used_scope )) && [[ -n "$_wd_scope" && -n "$_wd_systemctl" ]]; then
+            "$_wd_systemctl" kill --kill-who=all -s SIGTERM "${_wd_scope}.scope" 2>/dev/null || \
+              "$_wd_systemctl" kill --kill-who=all -s SIGTERM "${_wd_scope}" 2>/dev/null || true
           fi
           sleep 1
           if (( _wd_used_setsid )) && [[ -n "$_wd_pgid" ]]; then
             kill -KILL -- "-${_wd_pgid}" 2>/dev/null || true
           fi
           [[ -n "$_wd_child" ]] && kill -KILL "$_wd_child" 2>/dev/null || true
-          if (( _wd_used_scope )) && [[ -n "$_wd_scope" && -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
-            systemctl kill --kill-who=all -s SIGKILL "${_wd_scope}.scope" 2>/dev/null || \
-              systemctl kill --kill-who=all -s SIGKILL "${_wd_scope}" 2>/dev/null || true
+          if (( _wd_used_scope )) && [[ -n "$_wd_scope" && -n "$_wd_systemctl" ]]; then
+            "$_wd_systemctl" kill --kill-who=all -s SIGKILL "${_wd_scope}.scope" 2>/dev/null || \
+              "$_wd_systemctl" kill --kill-who=all -s SIGKILL "${_wd_scope}" 2>/dev/null || true
+          fi
+          if (( _wd_used_scope )) && [[ -n "$_wd_scope" && -n "$_wd_systemctl" ]]; then
+            "$_wd_systemctl" reset-failed "${_wd_scope}.scope" 2>/dev/null || true
           fi
         fi
         exit 0

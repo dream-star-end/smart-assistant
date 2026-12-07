@@ -374,7 +374,7 @@ describe("startComputeHostDiskMonitor — integration", () => {
     assert.equal(deps.enqueued[0].severity, "warning");
   });
 
-  test("dedupe_key includes host_id + severity + hour bucket", async () => {
+  test("dedupe_key includes host_id + severity + day bucket and sets dedupe_all_statuses", async () => {
     const deps = makeDeps();
     deps.hosts = [makeRow({ id: "h-1", name: "host-1", host: "1.1.1.1" })];
     const handle = startComputeHostDiskMonitor(
@@ -389,7 +389,9 @@ describe("startComputeHostDiskMonitor — integration", () => {
     await handle.stop();
 
     const dedupe = deps.enqueued[0].dedupe_key as string;
-    assert.match(dedupe, /^health\.compute_host_disk_high:h-1:critical:\d{4}-\d{2}-\d{2}T\d{2}$/);
+    assert.match(dedupe, /^health\.compute_host_disk_high:h-1:critical:\d{4}-\d{2}-\d{2}$/);
+    assert.equal(deps.enqueued[0].dedupe_all_statuses, true);
+    assert.equal((deps.enqueued[0].payload as Record<string, unknown>).host_id, "h-1");
   });
 
   test("update throw is caught (alert still fires)", async () => {

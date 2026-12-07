@@ -9,12 +9,16 @@
  */
 
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { describe, test } from 'node:test'
+import type { Pool } from 'pg'
 import { ConnectorError } from '../connectors/errors.js'
 import { dispatchConnectorsRoute } from '../connectors/handlers.js'
 import { classifyForExecute, writeFinalizeStatus } from '../connectors/ledger.js'
+import { oauthCookieName, startOauthPending } from '../connectors/oauthPending.js'
+import { resetPool, setPoolOverride } from '../db/index.js'
 import {
   type ConnectorRedis,
   checkFeishuScopes,
@@ -1317,5 +1321,260 @@ describe('用户路由 401(handler 内自调 requireAuth)', () => {
       ),
       (e: unknown) => e instanceof HttpError && (e.status === 405 || e.status === 401),
     )
+  })
+})
+
+describe('GET /api/connectors/oauth/callback 错误区分与 slug 透传(无 DB)', () => {
+  const ctx = {
+    requestId: 'r-oauth',
+    clientIp: '1.1.1.1',
+    authBoundIp: '127.0.0.1',
+    userAgent: null,
+    log: { info() {}, warn() {}, error() {} },
+  } as never
+  const deps = {
+    jwtSecret: 'test-secret-not-used',
+    redis: {},
+    refreshCookieSecure: false,
+  } as never
+
+  interface PendingMemRow {
+    state_hash: Buffer
+    user_id: number
+    provider: string
+    cookie_nonce_hash: Buffer
+    draft_enc: Buffer | null
+    draft_nonce: Buffer | null
+    aad_seed: string
+    expires_at: Date
+    consumed_at: Date | null
+    connector_version_id: string | null
+    spec_hash: Buffer | null
+    exec_contract_hash: Buffer | null
+    auth_contract_version: number | null
+  }
+
+  function makeOauthPendingPool(): Pool {
+    const rows = new Map<string, PendingMemRow>()
+    const queryImpl = async (sql: string, params: unknown[] = []) => {
+      const s = sql.replace(/\s+/g, ' ').trim()
+      if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK') {
+        return { rows: [], rowCount: 0 }
+      }
+      if (s.startsWith('INSERT INTO connector_oauth_pending')) {
+        const [
+          stateHash,
+          userId,
+          provider,
+          cookieNonceHash,
+          draftEnc,
+          draftNonce,
+          aadSeed,
+          connectorVersionId,
+          specHash,
+          execContractHash,
+          authContractVersion,
+        ] = params as [
+          Buffer,
+          number,
+          string,
+          Buffer,
+          Buffer,
+          Buffer,
+          string,
+          number | null,
+          Buffer | null,
+          Buffer | null,
+          number | null,
+        ]
+        rows.set(stateHash.toString('hex'), {
+          state_hash: stateHash,
+          user_id: userId,
+          provider,
+          cookie_nonce_hash: cookieNonceHash,
+          draft_enc: draftEnc,
+          draft_nonce: draftNonce,
+          aad_seed: aadSeed,
+          expires_at: new Date(Date.now() + 600_000),
+          consumed_at: null,
+          connector_version_id: connectorVersionId === null ? null : String(connectorVersionId),
+          spec_hash: specHash,
+          exec_contract_hash: execContractHash,
+          auth_contract_version: authContractVersion,
+        })
+        return { rows: [], rowCount: 1 }
+      }
+      if (s.startsWith('SELECT provider FROM connector_oauth_pending')) {
+        const [stateHash] = params as [Buffer]
+        const found = rows.get(stateHash.toString('hex'))
+        return { rows: found ? [{ provider: found.provider }] : [], rowCount: found ? 1 : 0 }
+      }
+      if (s.startsWith('SELECT user_id::int AS user_id')) {
+        const [stateHash] = params as [Buffer]
+        const found = rows.get(stateHash.toString('hex'))
+        return { rows: found ? [{ ...found }] : [], rowCount: found ? 1 : 0 }
+      }
+      if (s.startsWith('UPDATE connector_oauth_pending SET consumed_at = now()')) {
+        const [stateHash] = params as [Buffer]
+        const found = rows.get(stateHash.toString('hex'))
+        if (found) {
+          found.consumed_at = new Date()
+          found.draft_enc = null
+          found.draft_nonce = null
+        }
+        return { rows: [], rowCount: found ? 1 : 0 }
+      }
+      throw new Error(`Unhandled SQL in oauth callback test fake: ${s}`)
+    }
+    return {
+      query: queryImpl,
+      connect: async () => ({
+        query: queryImpl,
+        release() {},
+      }),
+      end: async () => {},
+    } as unknown as Pool
+  }
+
+  function makeOauthRes(): {
+    res: ServerResponse
+    statusCode: () => number
+    headers: Record<string, string | string[]>
+  } {
+    let status = 200
+    const headers: Record<string, string | string[]> = {}
+    const res = {
+      get statusCode() {
+        return status
+      },
+      set statusCode(v: number) {
+        status = v
+      },
+      setHeader(name: string, value: string | string[]) {
+        headers[name.toLowerCase()] = value
+      },
+      getHeader(name: string) {
+        return headers[name.toLowerCase()]
+      },
+      end() {},
+    } as unknown as ServerResponse
+    return { res, statusCode: () => status, headers }
+  }
+
+  test('?error=access_denied 302 到 OAUTH_CANCELLED 并透传 connector_slug', async () => {
+    const prevKms = process.env.OPENCLAUDE_KMS_KEY
+    process.env.OPENCLAUDE_KMS_KEY = randomBytes(32).toString('base64')
+    const pool = makeOauthPendingPool()
+    await resetPool()
+    setPoolOverride(pool)
+    try {
+      const started = await startOauthPending(
+        {
+          userId: 11,
+          provider: 'feishu',
+          draft: { clientId: 'cid', clientSecret: 'csec', pkceVerifier: 'v'.repeat(48) },
+        },
+        pool,
+      )
+      const out = makeOauthRes()
+      await dispatchConnectorsRoute(
+        makeFakeReq({
+          method: 'GET',
+          url: `/api/connectors/oauth/callback?state=${encodeURIComponent(started.state)}&error=access_denied`,
+          headers: {
+            host: 'app.test',
+            cookie: `${oauthCookieName('feishu')}=${encodeURIComponent(started.cookieNonce)}`,
+          },
+        }),
+        out.res,
+        ctx,
+        deps,
+      )
+      assert.equal(out.statusCode(), 302)
+      assert.equal(
+        out.headers.location,
+        '/?connector_error=OAUTH_CANCELLED&connector_slug=feishu',
+      )
+    } finally {
+      await resetPool()
+      if (prevKms === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_KMS_KEY')
+      else process.env.OPENCLAUDE_KMS_KEY = prevKms
+    }
+  })
+
+  test('非 access_denied 上游报错 302 到 TOKEN_EXCHANGE_FAILED 并透传 connector_slug', async () => {
+    const prevKms = process.env.OPENCLAUDE_KMS_KEY
+    process.env.OPENCLAUDE_KMS_KEY = randomBytes(32).toString('base64')
+    const pool = makeOauthPendingPool()
+    await resetPool()
+    setPoolOverride(pool)
+    try {
+      const started = await startOauthPending(
+        {
+          userId: 12,
+          provider: 'feishu',
+          draft: { clientId: 'cid', clientSecret: 'csec', pkceVerifier: 'v'.repeat(48) },
+        },
+        pool,
+      )
+      const out = makeOauthRes()
+      await dispatchConnectorsRoute(
+        makeFakeReq({
+          method: 'GET',
+          url: `/api/connectors/oauth/callback?state=${encodeURIComponent(started.state)}&error=server_error`,
+          headers: {
+            host: 'app.test',
+            cookie: `${oauthCookieName('feishu')}=${encodeURIComponent(started.cookieNonce)}`,
+          },
+        }),
+        out.res,
+        ctx,
+        deps,
+      )
+      assert.equal(out.statusCode(), 302)
+      assert.equal(
+        out.headers.location,
+        '/?connector_error=TOKEN_EXCHANGE_FAILED&connector_slug=feishu',
+      )
+    } finally {
+      await resetPool()
+      if (prevKms === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_KMS_KEY')
+      else process.env.OPENCLAUDE_KMS_KEY = prevKms
+    }
+  })
+
+  test('缺 cookie 仍仅返回 STATE_MISMATCH 不泄露 slug', async () => {
+    const prevKms = process.env.OPENCLAUDE_KMS_KEY
+    process.env.OPENCLAUDE_KMS_KEY = randomBytes(32).toString('base64')
+    const pool = makeOauthPendingPool()
+    await resetPool()
+    setPoolOverride(pool)
+    try {
+      const started = await startOauthPending(
+        {
+          userId: 13,
+          provider: 'feishu',
+          draft: { clientId: 'cid', clientSecret: 'csec', pkceVerifier: 'v'.repeat(48) },
+        },
+        pool,
+      )
+      const out = makeOauthRes()
+      await dispatchConnectorsRoute(
+        makeFakeReq({
+          method: 'GET',
+          url: `/api/connectors/oauth/callback?state=${encodeURIComponent(started.state)}&error=access_denied`,
+          headers: { host: 'app.test' },
+        }),
+        out.res,
+        ctx,
+        deps,
+      )
+      assert.equal(out.statusCode(), 302)
+      assert.equal(out.headers.location, '/?connector_error=STATE_MISMATCH')
+    } finally {
+      await resetPool()
+      if (prevKms === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_KMS_KEY')
+      else process.env.OPENCLAUDE_KMS_KEY = prevKms
+    }
   })
 })

@@ -12,11 +12,31 @@ export type GovernanceMode = "autonomous" | "debt_first" | "emergency_stop";
 export type GovernanceEffectiveMode = GovernanceMode | "unknown";
 export type SafetyLightLevel = "green" | "yellow" | "red" | "unknown";
 export type GovernanceApprovalKind = "blast_voucher" | "a0_approval" | "breaker_unlock";
+export type GovernanceApprovalMode = "agent_auto_strict" | "human_review";
+export type GovernanceAgentAuditVerdict = "approve" | "reject" | "error";
 export type GovernanceApprovalClassification =
   | "absolute_reject"
   | "human_review_required"
   | "auto_pass";
 export type GovernanceRiskCategory = "ux_degradation" | "billing_change";
+
+export interface GovernanceAgentAuditResult {
+  verdict: GovernanceAgentAuditVerdict;
+  model: string;
+  summary: string;
+  reason?: string;
+  riskLevel?: "low" | "medium" | "high";
+  error?: string;
+  checkedAt: string;
+  durationMs?: number;
+}
+
+export interface GovernanceApprovalPolicy {
+  mode: GovernanceApprovalMode;
+  strictFailClosed: boolean;
+  commercialBranchHardLock: boolean;
+  auditModel?: string;
+}
 
 export interface GovernanceApprovalRecommendation {
   action: "approve" | "reject" | "caution";
@@ -68,9 +88,11 @@ export interface GovernanceStewardVerdict {
 export interface GovernanceApprovalDecision {
   action: "approve" | "reject";
   decidedBy: string;
+  decidedByKind?: "agent_auditor" | "human_admin" | "system";
   decidedAt: string;
   note?: string;
   issuedArtifactId?: string;
+  agentAudit?: GovernanceAgentAuditResult;
   resumeStatus?: GovernanceResumeStatus;
   resumeUnit?: string;
   resumeDetail?: string;
@@ -106,6 +128,7 @@ export interface PendingGovernanceApproval {
   classification?: GovernanceApprovalClassification;
   allowWholeCommit?: boolean;
   lastError?: string;
+  agentAudit?: GovernanceAgentAuditResult;
   decision?: GovernanceApprovalDecision;
 }
 
@@ -116,6 +139,12 @@ export interface DecideGovernanceApprovalRequest {
   expectedVersion?: number;
   expectedSha256?: string;
   allowWholeCommit?: boolean;
+}
+
+export interface AutoAuditGovernanceApprovalRequest {
+  autoResumeTrain?: boolean;
+  expectedVersion?: number;
+  expectedSha256?: string;
 }
 
 export interface GovernanceCockpitGauge {
@@ -168,6 +197,7 @@ export interface GovernanceCockpitSummary {
 
 export interface GovernanceOverviewResponse {
   enabled: true;
+  approvalPolicy?: GovernanceApprovalPolicy;
   mode: GovernanceModeState;
   breaker: GovernanceBreakerState;
   pendingApprovals: PendingGovernanceApproval[];

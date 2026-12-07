@@ -74,11 +74,14 @@ protect_unit_cwd() { # unit
 protect_unit_cwd "$unit_a"
 protect_unit_cwd "$unit_b"
 protect_unit_cwd "$egress_unit"
-# 2026-09-05 蓝绿双槽:无论调用方传的是哪几个 unit,legacy 单 unit 与 egress@A/@B
-# 只要有 MainPID(含 deactivating 中仍在 drain 的旧槽)其 cwd 一律保护。
+# 2026-09-05 蓝绿双槽:无论调用方传的是哪几个 unit,legacy 单 unit 与 egress@A/@B、
+# remote-relay@A/@B 只要有 MainPID(含 deactivating 中仍在 drain 或连续跳过切槽的旧槽)
+# 其 cwd 一律保护,防止被 GC 误删。
 for _u in openclaude-v5-selfhost-egress.service \
           openclaude-v5-selfhost-egress@A.service \
           openclaude-v5-selfhost-egress@B.service \
+          openclaude-v5-selfhost-remote-relay@A.service \
+          openclaude-v5-selfhost-remote-relay@B.service \
           openclaude-v5-egress.service \
           openclaude-v5-egress@A.service \
           openclaude-v5-egress@B.service; do

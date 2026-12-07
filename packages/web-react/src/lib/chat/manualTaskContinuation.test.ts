@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { getUserError } from "@openclaude/protocol/browser";
-import { splitStoppedNarration } from "../../components/chat/turnSegment";
+import { splitStoppedNarration } from "./turnSegment";
 import type { ChatMessage } from "./model";
 import { canonicalTaskContinuationError, collectRecoveredTurnStatusRecordIds, manualTaskContinuationSource, taskContinuationPrompt } from "./manualTaskContinuation";
 
@@ -132,6 +132,12 @@ describe("dispatch status owns its hidden duplicate error", () => {
   test("the visible canonical status can continue before its renderer-suppressed empty error", () => {
     expect(manualTaskContinuationSource([user, status, duplicate], status)).toBe(user);
     expect(manualTaskContinuationSource([user, status, { ...duplicate, text: "  " }], status)).toBe(user);
+    expect(
+      manualTaskContinuationSource(
+        [user, status, { ...duplicate, _errorCode: "antigravity_unavailable", text: "系统暂时不可用，请稍后重试。" }],
+        status,
+      ),
+    ).toBe(user);
     expect(canonicalTaskContinuationError([user, status, duplicate], status)).toBe(status);
   });
   test("new tasks, other owners, real answers and newer statuses still revoke the old status", () => {

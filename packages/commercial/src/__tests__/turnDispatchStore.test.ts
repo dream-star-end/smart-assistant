@@ -321,4 +321,34 @@ describe('turn_dispatches.trace_id (OCV5-599)', () => {
     assert.equal(acceptCalls[0]!.params[3], 7143)
     assert.equal(acceptCalls[0]!.params[4], 'docker')
   })
+
+  test('OCV5-1019: rejects runtime_channel values such as v5 in admitDispatch and casAdmittedToAccepted', async () => {
+    const q = makeFakeQ({})
+    await assert.rejects(
+      () =>
+        admitDispatch(asQ(q), {
+          ...baseInput,
+          agentContainerId: 7143,
+          runtimeKind: 'v5',
+        }),
+      /invalid runtimeKind "v5"/,
+    )
+    assert.equal(q.calls.length, 0, 'must reject invalid runtimeKind before querying PG')
+
+    const acceptQ = {
+      async query() {
+        throw new Error('should not query')
+      },
+    }
+    await assert.rejects(
+      () =>
+        casAdmittedToAccepted(asQ(acceptQ), {
+          dispatchId: 'd-1',
+          expectedEpoch: 1,
+          agentContainerId: 7143,
+          runtimeKind: 'v5',
+        }),
+      /invalid runtimeKind "v5"/,
+    )
+  })
 })

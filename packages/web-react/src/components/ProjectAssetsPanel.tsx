@@ -1,17 +1,13 @@
 import {
   Download,
   File,
-  FileArchive,
-  FileText,
-  Film,
-  Image as ImageIcon,
   MoreHorizontal,
-  Music,
   Pin,
   Upload,
 } from "lucide-react";
 import { useMemo, useRef, useState, type DragEvent, type ReactElement } from "react";
 import { useSignedDownload } from "./chat/media";
+import { LibraryFileTile } from "./library/LibraryFileVisual";
 import { formatBytes } from "../lib/chat/download";
 import type { AuthSession, ProjectAsset, Session } from "../lib/types";
 import { cn } from "../lib/utils";
@@ -259,15 +255,7 @@ function AssetRow({
       )}
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
-        <span
-          aria-hidden
-          className={cn(
-            "oc-icon-badge mt-0.5 size-8 shrink-0 rounded-lg",
-            asset.pinned && "oc-icon-badge-accent",
-          )}
-        >
-          <FileKindIcon mime={asset.mime} name={asset.name} />
-        </span>
+        <LibraryFileTile asset={asset} size="sm" showImageThumb className="mt-0.5" />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-body font-medium text-fg">{asset.name}</span>
@@ -398,25 +386,4 @@ function DownloadControl({
       <Download size={15} />
     </IconButton>
   );
-}
-
-function FileKindIcon({ mime, name }: { mime: string | null; name: string }) {
-  const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  const m = mime ?? "";
-  if (m.startsWith("image/") || ["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) {
-    return <ImageIcon size={16} />;
-  }
-  if (m.startsWith("video/") || ["mp4", "webm", "mov"].includes(ext)) {
-    return <Film size={16} />;
-  }
-  if (m.startsWith("audio/") || ["mp3", "wav", "ogg", "m4a"].includes(ext)) {
-    return <Music size={16} />;
-  }
-  if (m === "application/pdf" || ext === "pdf") {
-    return <FileText size={16} />;
-  }
-  if (m.includes("zip") || ["zip", "tar", "gz", "tgz", "7z"].includes(ext)) {
-    return <FileArchive size={16} />;
-  }
-  return <File size={16} />;
 }

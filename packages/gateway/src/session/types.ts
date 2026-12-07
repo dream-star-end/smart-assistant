@@ -22,8 +22,15 @@ import type { DurableRuntimeEvent, SessionStreamEvent } from '../engine/engineEv
 import type { GrokRouteOverride } from '../engine/grokAdapter.js'
 import type { ZcodeRouteOverride } from '../engine/zcodeAdapter.js'
 import type { RunContextDescriptor } from '../runContextPersist.js'
-import type { AgentSession } from '../sessionTypes.js'
 import type { TurnModelAuthority, UsageAttributionTag } from '../subprocessRunner.js'
+
+export interface SessionDispatchContext {
+  userId: string
+  sessionId: string
+  clientMessageId: string
+  dispatchId: string
+  attemptNo: number
+}
 
 export interface PromptQueueExternalTurnReservation {
   turnIndex: number
@@ -146,6 +153,7 @@ export interface SessionExecutionAuthority {
   executionBackend?: RemoteExecutionBackend
   canonicalModel: string
   engine: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity'
+  supportsVision?: boolean
   source?: 'bridge_signed' | 'local_catalog'
 }
 
@@ -207,7 +215,7 @@ export interface SubmitOpts {
     reason?: 'engine-switch' | 'native-resume-loss'
   }) => void
   replayLifecycle?: SubmitReplayLifecycle
-  dispatchContext?: AgentSession['_currentDispatch']
+  dispatchContext?: SessionDispatchContext
   queueLifecycle?: TurnQueueLifecycle
   queueExecutionFence?: PromptQueueExecutionFence
   automaticRetryState?: AutomaticRetryState

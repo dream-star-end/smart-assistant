@@ -188,12 +188,31 @@ function checkAllowlistContract(
   }
 }
 
-test('every trackScheduler() in commercial index.ts + bootstrap/*.ts is statically resolved and matches deploy-v5.sh smoke() allowlist (OCV5-962)', () => {
+function listTsFilesRecursive(dir: string, relPrefix: string): { name: string; content: string }[] {
+  const out: { name: string; content: string }[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  )) {
+    if (entry.name === '__tests__') continue
+    const full = join(dir, entry.name)
+    const rel = `${relPrefix}/${entry.name}`
+    if (entry.isDirectory()) {
+      out.push(...listTsFilesRecursive(full, rel))
+    } else if (
+      entry.isFile() &&
+      entry.name.endsWith('.ts') &&
+      !entry.name.endsWith('.test.ts') &&
+      !entry.name.endsWith('.integ.test.ts')
+    ) {
+      out.push({ name: rel, content: readFileSync(full, 'utf8') })
+    }
+  }
+  return out
+}
+
+test('every trackScheduler() in commercial index.ts + bootstrap/**/*.ts is statically resolved and matches deploy-v5.sh smoke() allowlist (OCV5-962)', () => {
   const bootstrapDir = join(COMMERCIAL_SRC, 'bootstrap')
-  const bootstrapFiles = readdirSync(bootstrapDir)
-    .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.endsWith('.integ.test.ts'))
-    .sort()
-    .map((f) => ({ name: `bootstrap/${f}`, content: readFileSync(join(bootstrapDir, f), 'utf8') }))
+  const bootstrapFiles = listTsFilesRecursive(bootstrapDir, 'bootstrap')
   const sources = [
     { name: 'index.ts', content: readFileSync(join(COMMERCIAL_SRC, 'index.ts'), 'utf8') },
     ...bootstrapFiles,

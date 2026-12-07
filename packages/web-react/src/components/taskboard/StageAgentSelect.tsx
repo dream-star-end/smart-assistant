@@ -13,11 +13,19 @@ export function StageAgentSelect({
   agents = EMPTY_AGENTS,
   value,
   onValueChange,
+  label = "新增 AI 阶段的执行助手",
+  required = true,
+  placeholder = "请选择执行助手",
+  hint,
 }: {
-  auth: AuthSession
-  agents?: readonly BoardAgent[]
-  value: string
-  onValueChange: (value: string) => void
+  auth: AuthSession;
+  agents?: readonly BoardAgent[];
+  value: string;
+  onValueChange: (value: string) => void;
+  label?: string;
+  required?: boolean;
+  placeholder?: string;
+  hint?: string;
 }) {
   const [refreshed, setRefreshed] = useState<BoardAgent[] | null>(null)
   const [loading, setLoading] = useState(false)
@@ -58,30 +66,32 @@ export function StageAgentSelect({
             <span className="oc-icon-badge oc-icon-badge-info size-5 rounded-md" aria-hidden>
               <Bot size={11} />
             </span>
-            <span>新增 AI 阶段的执行助手</span>
+            <span>{label}</span>
           </span>
         }
-        required
+        required={required}
         error={error || undefined}
         hint={
           loading
-            ? '正在加载已安装助手…'
+            ? "正在加载已安装助手…"
             : error
-              ? '可以刷新助手列表后重试。'
-              : available.length
-                ? '用于新建的内置 AI 阶段，模型跟随助手默认。已有阶段和自定义模板保持原配置。'
-                : '请先安装助手，再刷新列表并选择。未配置的 AI 阶段不会自动运行。'
+              ? "可以刷新助手列表后重试。"
+              : hint
+                ? hint
+                : available.length
+                  ? "用于新建的内置 AI 阶段，模型跟随助手默认。已有阶段和自定义模板保持原配置。"
+                  : "请先安装助手，再刷新列表并选择。未配置的 AI 阶段不会自动运行。"
         }
       >
         <div className="flex items-center gap-2">
           <Select
-            aria-label="新增 AI 阶段的执行助手"
+            aria-label={label}
             data-testid="builtin-execution-agent"
             className="min-w-0 flex-1"
             selectClassName="min-h-11"
             value={value}
             onValueChange={onValueChange}
-            placeholder="请选择执行助手"
+            placeholder={placeholder}
             options={[
               ...(value && !available.some((a) => a.id === value)
                 ? [{ value, label: `${value}（当前不可用，请重新选择）`, disabled: true }]

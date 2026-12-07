@@ -28,6 +28,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Pool, PoolClient } from "pg";
+import { sleep as kernelSleep } from "@openclaude/kernel";
 import type { DesiredWatch, Slot } from "./deployState.js";
 import { LeaderBundleRollbackIncompleteError } from "./leaderBundle.js";
 
@@ -755,10 +756,7 @@ export function createLeaderLeaseController(opts: LeaderLeaseOptions): LeaderLea
   }
 
   function sleep(ms: number): Promise<void> {
-    return new Promise((res) => {
-      const t = setTimeout(res, ms);
-      if (t && typeof t === "object" && "unref" in t) (t as { unref: () => void }).unref();
-    });
+    return kernelSleep(ms, { unref: true });
   }
 
   return {

@@ -176,10 +176,12 @@ describe("CronPanel 空态与表单", () => {
     const title = await screen.findByPlaceholderText("周报提醒");
     expect(title.className).toContain("text-base");
     expect(title.className).toContain("md:text-sm");
-    const prompt = screen.getByPlaceholderText(/到点要智能体做什么/);
+    const prompt = screen.getByPlaceholderText(/到点要专家做什么/);
     expect(prompt.className).toContain("text-base");
-    // 裸 <select> 已被 Select 原语取代,同样继承该字号。
-    for (const el of document.querySelectorAll("select")) {
+    // 裸 <select> 已被自定义 Select 原语取代,同样继承该字号。
+    const selectTriggers = document.querySelectorAll("[data-oc-select-trigger]");
+    expect(selectTriggers.length).toBeGreaterThan(0);
+    for (const el of selectTriggers) {
       expect(el.className).toContain("text-base");
     }
   });
@@ -360,9 +362,10 @@ describe("CronPanel 行内信息可达性", () => {
     vi.spyOn(api, "listCron").mockResolvedValue([]);
     mountPanel();
     fireEvent.click(await screen.findByRole("button", { name: "创建第一个定时任务" }));
-    // 切到「某时一次」：Select 原语渲染为原生 <select>。
-    const modeSelect = document.querySelector("select") as HTMLSelectElement;
-    fireEvent.change(modeSelect, { target: { value: "once" } });
+    // 切到「某时一次」：自定义 Select 触发器打开后点选选项。
+    const modeSelect = document.querySelector("[data-oc-select-trigger]") as HTMLButtonElement;
+    fireEvent.click(modeSelect);
+    fireEvent.click(screen.getByRole("option", { name: "某时一次" }));
     const input = await screen.findByLabelText("日期时间");
     expect(input).toHaveAttribute("type", "datetime-local");
     expect(input.getAttribute("min")).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
@@ -379,9 +382,13 @@ describe("CronPanel 送达通道由后端下发", () => {
     ]);
     mountPanel();
     fireEvent.click(await screen.findByRole("button", { name: "创建第一个定时任务" }));
+    const deliverSelect = await screen.findByLabelText("送达方式");
     await waitFor(() => {
-      const values = [...document.querySelectorAll("select option")].map(
-        (o) => (o as HTMLOptionElement).value,
+      if (deliverSelect.getAttribute("aria-expanded") !== "true") {
+        fireEvent.click(deliverSelect);
+      }
+      const values = [...document.querySelectorAll('[role="option"]')].map((o) =>
+        o.getAttribute("data-value"),
       );
       expect(values).toContain("webchat");
       expect(values).toContain("local");
@@ -395,6 +402,7 @@ describe("CronPanel 送达通道由后端下发", () => {
     vi.spyOn(api, "listCronChannels").mockRejectedValue(new Error("offline"));
     mountPanel();
     fireEvent.click(await screen.findByRole("button", { name: "创建第一个定时任务" }));
+    fireEvent.click(await screen.findByLabelText("送达方式"));
     expect(await screen.findByRole("option", { name: "网页对话" })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "仅记录" })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: "Telegram" })).not.toBeInTheDocument();
@@ -408,10 +416,14 @@ describe("CronPanel 送达通道由后端下发", () => {
     ]);
     mountPanel();
     fireEvent.click(await screen.findByRole("button", { name: "创建第一个定时任务" }));
-    const option = await screen.findByRole("option", { name: "Telegram" });
-    fireEvent.change(option.closest("select") as HTMLSelectElement, {
-      target: { value: "telegram" },
+    const deliverSelect = await screen.findByLabelText("送达方式");
+    await waitFor(() => {
+      if (deliverSelect.getAttribute("aria-expanded") !== "true") {
+        fireEvent.click(deliverSelect);
+      }
+      expect(screen.getByRole("option", { name: "Telegram" })).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByRole("option", { name: "Telegram" }));
     expect(await screen.findByText("结果推送到 Telegram。")).toBeInTheDocument();
     expect(screen.queryByText(/设置 → 偏好|Telegram 通知/)).not.toBeInTheDocument();
   });
@@ -425,8 +437,9 @@ describe("CronPanel 送达通道由后端下发", () => {
     mountPanel();
     expect(await screen.findByText("Telegram")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: `编辑「${ACTIVE.label}」` }));
-    const option = await screen.findByRole("option", { name: "Telegram" });
-    expect((option.closest("select") as HTMLSelectElement).value).toBe("telegram");
+    const deliverSelect = await screen.findByLabelText("送达方式");
+    expect(deliverSelect).toHaveAttribute("data-value", "telegram");
+    expect(deliverSelect).toHaveTextContent("Telegram");
   });
 
   test("deliverLabel 对未知值原样回显", async () => {
@@ -504,5 +517,117 @@ describe("CronPanel 行(OCV5-360:整行一个点按目标,开关是唯一行内�
     expect(grid).toHaveClass("grid", "grid-cols-2", "sm:flex");
     const bar = document.querySelector("[data-cron-form-actions]") as HTMLElement;
     expect(bar).toHaveClass("max-md:sticky", "max-md:bottom-0");
+  });
+
+  test("支持立即试跑并自动展开执行历史记录，点击记录按钮懒加载历史列表", async () => {
+    vi.spyOn(api, "listCron").mockResolvedValue([ACTIVE]);
+    const now = Date.now();
+    const runNow = vi.spyOn(api, "runCronNow").mockResolvedValue({
+      ok: true,
+      run: {
+        id: "manual-cp-1",
+        jobId: "j1",
+        trigger: "manual",
+        status: "succeeded",
+        startedAt: now - 800,
+        finishedAt: now,
+        durationMs: 800,
+        summary: "今日早报已生成并推送",
+        error: null,
+        delivered: true,
+      },
+    });
+    const listRuns = vi.spyOn(api, "listCronRuns").mockResolvedValue([
+      {
+        id: "sched-cp-1",
+        jobId: "j1",
+        trigger: "scheduled",
+        status: "failed",
+        startedAt: now - 5000,
+        finishedAt: now - 4500,
+        durationMs: 500,
+        summary: null,
+        error: "积分余额不足，执行中止",
+      },
+    ]);
+    mountPanel();
+
+    fireEvent.click(await screen.findByRole("button", { name: "立即试跑「每日早报」" }));
+    await waitFor(() => expect(runNow).toHaveBeenCalledWith(auth, "j1"));
+    expect(await screen.findByText("试跑「每日早报」完成")).toBeInTheDocument();
+    const panel = await screen.findByTestId("cron-history-panel-j1");
+    expect(within(panel).getByText("今日早报已生成并推送")).toBeInTheDocument();
+    expect(within(panel).getByText(/800ms/)).toBeInTheDocument();
+
+    // 刷新执行记录拉取后端完整列表
+    fireEvent.click(within(panel).getByRole("button", { name: "刷新执行记录" }));
+    await waitFor(() => expect(listRuns).toHaveBeenCalledWith(auth, "j1"));
+    expect(await within(panel).findByText("积分余额不足，执行中止")).toBeInTheDocument();
+  });
+
+  test("P1-9: 新增工作日/每月/每 N 小时友好周期，高级 Cron 默认折叠，非上海时区展示本地时间换算预览", async () => {
+    const origDateTimeFormat = Intl.DateTimeFormat;
+    vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (
+      this: unknown,
+      locales?: Intl.LocalesArgument,
+      options?: Intl.DateTimeFormatOptions,
+    ) {
+      const real = new origDateTimeFormat(locales, options);
+      if (!options?.timeZone) {
+        return {
+          ...real,
+          resolvedOptions: () => ({ ...real.resolvedOptions(), timeZone: "UTC" }),
+          formatToParts: real.formatToParts.bind(real),
+          format: real.format.bind(real),
+        } as unknown as Intl.DateTimeFormat;
+      }
+      return real;
+    } as unknown as typeof Intl.DateTimeFormat);
+
+    vi.spyOn(api, "listCron").mockResolvedValue([]);
+    const createCron = vi.spyOn(api, "createCron").mockResolvedValue({ ok: true, job: ACTIVE });
+    mountPanel();
+
+    fireEvent.click(await screen.findByRole("button", { name: "创建第一个定时任务" }));
+
+    // 高级 Cron 收在折叠项中，默认关闭
+    const advDetails = (await screen.findByTestId("cron-advanced-details")) as HTMLDetailsElement;
+    expect(advDetails.open).toBe(false);
+
+    // 非 Asia/Shanghai 时区（UTC）下，默认 09:00 北京时间并排展示「约合你本地时间 01:00」
+    const localPreview = await screen.findByTestId("cron-local-time-preview");
+    expect(localPreview).toHaveTextContent("约合你本地时间 01:00");
+
+    // 切到「工作日（周一至周五）」
+    const modeSelect = document.querySelector("[data-oc-select-trigger]") as HTMLButtonElement;
+    fireEvent.click(modeSelect);
+    fireEvent.click(document.querySelector('[role="option"][data-value="weekdays"]')!);
+    expect(await screen.findByText("每周一至五 09:00")).toBeInTheDocument();
+
+    // 切到「每月」并选 15 号
+    fireEvent.click(modeSelect);
+    fireEvent.click(document.querySelector('[role="option"][data-value="monthly"]')!);
+    const monthdaySelect = await screen.findByTestId("cron-monthday-select");
+    fireEvent.click(monthdaySelect);
+    fireEvent.click(document.querySelector('[role="option"][data-value="15"]')!);
+    expect(await screen.findByText("每月15日 09:00")).toBeInTheDocument();
+
+    // 切到「每 N 小时」并填每 4 小时第 15 分，创建任务
+    fireEvent.click(modeSelect);
+    fireEvent.click(document.querySelector('[role="option"][data-value="hourly"]')!);
+    fireEvent.change(await screen.findByTestId("cron-every-hours-input"), { target: { value: "4" } });
+    fireEvent.change(screen.getByTestId("cron-hourly-minute-input"), { target: { value: "15" } });
+    expect(await screen.findByText("每 4 小时的第 15 分")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/到点要专家做什么/), {
+      target: { value: "每 4 小时检查一次服务健康状态" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "创建任务" }));
+    await waitFor(() =>
+      expect(createCron).toHaveBeenCalledWith(
+        auth,
+        expect.objectContaining({ schedule: "15 */4 * * *", oneshot: false }),
+      ),
+    );
   });
 });

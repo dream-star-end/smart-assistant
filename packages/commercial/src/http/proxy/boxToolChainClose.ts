@@ -24,7 +24,7 @@ import {
   type BoxExpiredCloseResult,
   type BoxJournalAdmission,
   type BoxUsageEvidence,
-} from "./boxDurableJournal.js";
+} from "./boxJournalPrimitives.js";
 import {
   BOX_ABSENCE_CONFIRM_MS,
   BOX_EXPIRED_UNPROVEN_STATE,

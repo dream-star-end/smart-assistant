@@ -53,6 +53,10 @@ const PATTERN_RULES: ReadonlyArray<{ readonly re: RegExp; readonly code: string 
   { re: /\bANTIGRAVITY_EMPTY_RUN\b/i, code: 'ANTIGRAVITY_EMPTY_RUN' },
   { re: /\bANTIGRAVITY_SWARM_DEADLOCKED\b/i, code: 'ANTIGRAVITY_SWARM_DEADLOCKED' },
   {
+    re: /\bMODEL_CONFIG_CHANGED_RETRY_TURN\b|\b409\b[^\n]{0,120}model configuration changed,\s*please (?:retry in a new turn|resend)\b/i,
+    code: 'MODEL_CONFIG_CHANGED_RETRY_TURN',
+  },
+  {
     re: /\bAUTOMATIC_RETRY_EXHAUSTED\b|automat(?:ic)?\s+retr(?:y|ies)\s+exhausted|max(?:imum)?\s+retries\s+(?:exceeded|exhausted)|transient[_\s-]circuit[_\s-]open|重试耗尽|自动重试已达上限/i,
     code: 'AUTOMATIC_RETRY_EXHAUSTED',
   },

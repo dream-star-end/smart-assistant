@@ -335,7 +335,19 @@ describe("AccountTab 积分收支卡", () => {
     expect(screen.queryByText("—")).not.toBeInTheDocument();
     mockedGetSub.mockResolvedValueOnce(makeSub("4000", "3000"));
     fireEvent.click(screen.getByRole("button", { name: "套餐信息加载失败 · 重试" }));
-    expect(await screen.findByText("Lite")).toBeInTheDocument();
+    const plan = await screen.findByText("Lite");
+    expect(plan).toBeInTheDocument();
+    expect(plan).not.toHaveClass("font-serif");
+    expect(plan).toHaveClass("font-semibold", "tracking-tight");
+  });
+
+  test("积分收支窗口采用紧凑分段单选，切换 7 天重拉报表", async () => {
+    mockedGetSub.mockResolvedValue(makeSub("4000", "3000"));
+    renderTab();
+    await waitFor(() => expect(mockedGetReport).toHaveBeenCalledWith(auth, "30d"));
+    mockedGetReport.mockResolvedValueOnce(makeReport("7d"));
+    fireEvent.click(screen.getByRole("radio", { name: "7 天" }));
+    await waitFor(() => expect(mockedGetReport).toHaveBeenCalledWith(auth, "7d"));
   });
 
   test("账单流水行同时渲染金额与「积分」单位", async () => {

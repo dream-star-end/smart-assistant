@@ -151,7 +151,7 @@ async function withV5<T>(run: () => Promise<T>): Promise<T> {
 function assertOriginalArtifacts(): void {
   assert.equal(office.model, 'deepseek-v4-flash', 'office preset no longer depends on grok-build')
   assert.equal(office.version, '1.0.4')
-  assert.equal(office.hash, '751e69f2727a7c0111da562b041eed2a5d80723b77c1a7d0b3a59c85290be12a')
+  assert.equal(office.hash, 'e27a8fd46b28cb6d4c368ab3340d86dc1384f8a668fa6392f17ef2a19a0759a6')
   assert.deepEqual(seedArtifacts(), originalArtifacts, 'pause/restore does not rewrite seed manifests, versions or hashes')
 }
 

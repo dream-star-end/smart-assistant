@@ -418,6 +418,7 @@ export function LiteratureSetupDialog({
                 inputMode="text"
                 enterKeyHint="done"
                 maxLength={8}
+                className="bg-surface"
                 value={answer}
                 disabled={answered}
                 onChange={(e) => setAnswer(e.target.value)}

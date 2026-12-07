@@ -151,6 +151,7 @@ function handleModelAuthorityRejectedFrame(
   if (rejectedRecord !== undefined && rejectedSessionId !== null) {
     cleanupRejectedAdmittedTurn(ctx, rejectedRecord, rejectedSessionId, rejectedCmid);
   }
+  ctx.remoteUpstreamPerformanceTracker.cancel({ clientMessageId: rejectedCmid });
   sendErrorFrame(
     ctx.userWs,
     "MODEL_AUTHORITY_REJECTED",
@@ -183,6 +184,10 @@ function buildPromptQueueInboundFrame(request: PromptQueueDispatchRequest): Reco
     ...(execution.advisorModel !== undefined ? { advisorModel: execution.advisorModel } : {}),
     ...(execution.collabConfigVersion !== undefined
       ? { collabConfigVersion: execution.collabConfigVersion }
+      : {}),
+    ...(execution.expertTeam !== undefined ? { expertTeam: execution.expertTeam } : {}),
+    ...(execution.roundtableHandoff !== undefined
+      ? { roundtableHandoff: execution.roundtableHandoff }
       : {}),
     ...(execution.contextTier !== undefined ? { contextTier: execution.contextTier } : {}),
     [PROMPT_QUEUE_GRANT_FIELD]: {

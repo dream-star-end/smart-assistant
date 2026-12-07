@@ -4,10 +4,13 @@ import { isAbsolute } from 'node:path'
 import {
   ADVISOR_AGENT_ID,
   ADVISOR_NO_WRITE_CONSTRAINT,
+  ALLOWED_ADVISOR_MODEL_IDS,
+  type AllowedAdvisorModelId,
   type CollaborationMode,
   DEFAULT_ADVISOR_MODEL,
   contextFamilyByModelId,
   detectAdvisorNoWrite,
+  isAllowedAdvisorModelId,
   isCodexLongContextModel,
 } from '@openclaude/protocol'
 
@@ -110,14 +113,23 @@ export const ADVISOR_PREAMBLE = [
   '',
 ].join('\n')
 
+/**
+ * Engines with built-in hermetic no-tools enforcement (MCP disabled +
+ * broker hook `hermetic_no_tools` blocking every tool call).
+ * Setting `OC_ADVISOR_OPEN_ENGINES=''` explicitly closes all env/default engines.
+ */
+export const PROVEN_HERMETIC_ADVISOR_ENGINES = ['antigravity'] as const
+
 export function openAdvisorEngines(env: NodeJS.ProcessEnv = process.env): Set<string> {
   const raw = env.OC_ADVISOR_OPEN_ENGINES
   if (raw === '') return new Set()
+  const engines = new Set<string>(PROVEN_HERMETIC_ADVISOR_ENGINES)
   if (typeof raw === 'string' && raw.trim()) {
-    return new Set(raw.split(',').map((s) => s.trim()).filter(Boolean))
+    for (const item of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+      if (item !== 'ccb') engines.add(item)
+    }
   }
-  // Empty until an authenticated hermetic honey-pot PASS. Set OC_ADVISOR_OPEN_ENGINES=codex to open.
-  return new Set()
+  return engines
 }
 
 export function isAdvisorEngineOpen(
@@ -145,7 +157,7 @@ export type ProvenCcbAdvisorModel = {
 
 export type AdvisorConsultExecution = {
   modelId: string
-  engine: 'ccb' | 'codex'
+  engine: 'ccb' | 'codex' | 'antigravity'
   providerId: string
   profileVersion?: typeof CCB_ADVISOR_PROFILE_VERSION
 }
@@ -172,11 +184,17 @@ export function assertAdvisorModelAllowed(input: {
   advisorModels: readonly AdvisorModelOption[]
   unavailableReason?: string
 }): { ok: true; model: string } | { ok: false; error: string } {
-  const requested = advisorCanonicalModelId(input.requested)
+  const requested = input.requested.trim()
+  if (!requested) return { ok: false, error: 'advisorModel required' }
+  if (!isAllowedAdvisorModelId(requested)) {
+    return {
+      ok: false,
+      error: `advisorModel ${requested} 不在顾问允许模型白名单中（仅支持 ${ALLOWED_ADVISOR_MODEL_IDS.join('、')}）`,
+    }
+  }
   if (input.advisorModels.length === 0) {
     return { ok: false, error: input.unavailableReason || '顾问型号目录不可用或尚未证明' }
   }
-  if (!requested) return { ok: false, error: 'advisorModel required' }
   if (!input.advisorModels.some((row) => row.id === requested)) {
     return { ok: false, error: `advisorModel ${requested} 不在已证明 catalog 中` }
   }
@@ -243,33 +261,47 @@ export function listProvenAdvisorModels(input: {
   const seen = new Set<string>()
   for (const row of input.catalog) {
     if (row.available === false) continue
+    const modelId = row.modelId.trim()
+    if (!isAllowedAdvisorModelId(modelId)) continue
     if (row.engine === 'codex' && proven.has('codex')) {
-      if (isCodexLongContextModel(row.modelId)) continue
-      const key = `${row.engine}:${row.modelId}`
+      const key = `${row.engine}:${modelId}`
       if (seen.has(key)) continue
       seen.add(key)
-      advisorModels.push({ id: row.modelId, label: row.displayName, engine: 'codex' })
+      advisorModels.push({ id: modelId, label: row.displayName, engine: 'codex' })
+      continue
+    }
+    if (row.engine === 'antigravity' && proven.has('antigravity')) {
+      const key = `${row.engine}:${modelId}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      advisorModels.push({ id: modelId, label: row.displayName, engine: 'antigravity' })
       continue
     }
     if (
       row.engine === 'ccb' &&
       isCcbAdvisorModelProven({
-        modelId: row.modelId,
+        modelId,
         providerId: row.providerId,
         provenCcbModels: provenCcb,
       })
     ) {
-      const key = `${row.engine}:${row.modelId}:${row.providerId ?? ''}`
+      const key = `${row.engine}:${modelId}:${row.providerId ?? ''}`
       if (seen.has(key)) continue
       seen.add(key)
       advisorModels.push({
-        id: row.modelId,
+        id: modelId,
         label: row.displayName,
         engine: 'ccb',
         providerId: row.providerId ?? undefined,
       })
     }
   }
+  const order = new Map<string, number>(
+    ALLOWED_ADVISOR_MODEL_IDS.map((id: AllowedAdvisorModelId, index: number) => [id, index]),
+  )
+  advisorModels.sort(
+    (a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+  )
   if (advisorModels.length === 0) {
     return {
       advisorModels: [],
@@ -289,7 +321,7 @@ export function advisorExecutionFromSnapshotJson(snapshotJson: string | null | u
     const exec = parsed?.execution
     if (!exec || typeof exec !== 'object' || Array.isArray(exec)) return null
     const rec = exec as Record<string, unknown>
-    if (rec.engine !== 'ccb' && rec.engine !== 'codex') return null
+    if (rec.engine !== 'ccb' && rec.engine !== 'codex' && rec.engine !== 'antigravity') return null
     if (typeof rec.modelId !== 'string' || !rec.modelId.trim()) return null
     if (typeof rec.providerId !== 'string' || !rec.providerId.trim()) return null
     return {

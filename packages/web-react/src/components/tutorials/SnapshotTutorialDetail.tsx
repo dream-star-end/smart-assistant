@@ -1,5 +1,6 @@
 import { ArrowLeft, Copy, ExternalLink } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { fetchResourceText } from "../../lib/api/resourceFetch";
 import { formatBytes } from "../../lib/chat/download";
 import type { ChatMessage } from "../../lib/chat/model";
 import {
@@ -240,11 +241,8 @@ function ReadonlyTextArtifact({ url }: { url: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    void fetch(url)
-      .then((res) => {
-        if (!res.ok) throw new Error("load failed");
-        return res.text();
-      })
+    const ac = new AbortController();
+    void fetchResourceText(url, { signal: ac.signal })
       .then((value) => {
         if (!cancelled) setText(value);
       })
@@ -253,6 +251,7 @@ function ReadonlyTextArtifact({ url }: { url: string }) {
       });
     return () => {
       cancelled = true;
+      ac.abort();
     };
   }, [url]);
 

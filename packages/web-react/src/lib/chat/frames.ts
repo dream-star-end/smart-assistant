@@ -78,6 +78,7 @@ export type WireRuntimeFields = {
 
 /** cron/task 后台推送标记（无 peer 或落当前会话时带）。*/
 export type CronPushMeta = {
+  id?: string;
   heartbeat?: boolean;
   label?: string;
 };

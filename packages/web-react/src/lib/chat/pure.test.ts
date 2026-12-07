@@ -78,6 +78,86 @@ describe("pure friendly copy helpers (P1-5 / P0-1)", () => {
       .toEqual({ tone: "info", text: "正在同步最新进展…" });
   });
 
+  test("deriveConnBanner scopes restore and offline-replay banners to owning sessions while keeping global transport banners visible", () => {
+    const owners = new Set(["s-bg"]);
+    expect(
+      deriveConnBanner({
+        cls: "connecting",
+        label: "正在恢复上一轮…",
+        browserOnline: true,
+        provisioning: false,
+        activeSessionId: "s-bg",
+        restoreBannerSessionIds: owners,
+      }),
+    ).toEqual({ tone: "info", text: "正在同步最新进展…" });
+    expect(
+      deriveConnBanner({
+        cls: "connecting",
+        label: "正在恢复上一轮…",
+        browserOnline: true,
+        provisioning: false,
+        activeSessionId: null,
+        restoreBannerSessionIds: owners,
+      }),
+    ).toBeNull();
+    expect(
+      deriveConnBanner({
+        cls: "connecting",
+        label: "正在恢复上一轮…",
+        browserOnline: true,
+        provisioning: false,
+        activeSessionId: "s-new-empty",
+        restoreBannerSessionIds: owners,
+      }),
+    ).toBeNull();
+
+    const replayOwners = new Set(["s-queued"]);
+    expect(
+      deriveConnBanner({
+        cls: "connecting",
+        label: "补发离线消息… (1)",
+        browserOnline: true,
+        provisioning: false,
+        activeSessionId: "s-queued",
+        transportPendingSessionIds: replayOwners,
+      }),
+    ).toEqual({ tone: "info", text: "补发离线消息… (1)" });
+    expect(
+      deriveConnBanner({
+        cls: "connecting",
+        label: "补发离线消息… (1)",
+        browserOnline: true,
+        provisioning: false,
+        activeSessionId: "s-new-empty",
+        transportPendingSessionIds: replayOwners,
+      }),
+    ).toBeNull();
+
+    // Global transport states still render on an empty/unrelated session.
+    expect(
+      deriveConnBanner({
+        cls: "disconnected",
+        label: "已断线",
+        browserOnline: true,
+        provisioning: false,
+        activeSessionId: null,
+        restoreBannerSessionIds: owners,
+        transportPendingSessionIds: replayOwners,
+      }),
+    ).toEqual({ tone: "warning", text: "已断线" });
+    expect(
+      deriveConnBanner({
+        cls: "connecting",
+        label: "会话续期中…",
+        browserOnline: true,
+        provisioning: false,
+        activeSessionId: null,
+        restoreBannerSessionIds: owners,
+        transportPendingSessionIds: replayOwners,
+      }),
+    ).toEqual({ tone: "info", text: "正在重新连接…" });
+  });
+
   test("isPermanentJournalError identifies 4xx permanent statuses and ignores 5xx/timeouts", () => {
     expect(isPermanentJournalError({ status: 401 })).toBe(true);
     expect(isPermanentJournalError({ status: 403 })).toBe(true);

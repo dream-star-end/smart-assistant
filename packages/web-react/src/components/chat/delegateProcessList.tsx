@@ -6,7 +6,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type UIEvent, 
 import type { ChildBlock } from "../../lib/chat/model";
 import { childSignature } from "../../lib/chat/render";
 import { ChildBlockView } from "./AgentGroupCard";
-import { scrollContainerTo, snapScrollToBottomOnce } from "./stickToBottom";
+import { scrollContainerTo, snapScrollToBottomOnce } from "../../lib/chat/stickToBottom";
 
 export const DELEGATE_PROCESS_TAIL_SIZE = 30;
 export const DELEGATE_PROCESS_EXPAND_STEP = 10;

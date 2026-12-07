@@ -64,8 +64,10 @@ export type PaletteActionId =
   | "new-project"
   | "move-session"
   | "open-home"
+  | "open-library"
   | "open-board"
   | "open-sites"
+  | "open-experts"
   | "open-memory"
   | "open-skills"
   | "open-cron"
@@ -75,6 +77,7 @@ export type PaletteActionId =
   | "toggle-theme"
   | "toggle-pane"
   | "toggle-swarm"
+  | "open-swarm-board"
   | "open-goal"
   | "switch-agent"
   | "find-in-session"
@@ -84,8 +87,10 @@ export type PaletteActionId =
   | "context-health";
 
 const WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
+  "open-library",
   "open-board",
   "open-sites",
+  "open-experts",
   "open-memory",
   "open-skills",
   "open-cron",
@@ -95,6 +100,7 @@ const WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
   "toggle-theme",
   "toggle-pane",
   "toggle-swarm",
+  "open-swarm-board",
   "open-goal",
   "switch-agent",
   "find-in-session",
@@ -105,6 +111,8 @@ const WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
 ]);
 
 const UPGRADED_WORKSPACE_ACTION_IDS: ReadonlySet<PaletteActionId> = new Set([
+  "open-library",
+  "open-experts",
   "open-memory",
   "open-skills",
   "open-cron",
@@ -481,7 +489,7 @@ function buildAgentItems(
     agent,
     idx,
     isCurrent: Boolean(activeAgentId && agent.id === activeAgentId),
-    score: q ? fuzzyMatchScore(`${agent.name} ${agent.id} ${agent.description ?? ""} 智能体 agent`, q) : 1,
+    score: q ? fuzzyMatchScore(`${agent.name} ${agent.id} ${agent.description ?? ""} 专家 智能体 agent`, q) : 1,
   }));
   return list
     .filter((entry) => entry.score > 0)
@@ -569,7 +577,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
       q,
     );
     if (agentItems.length) {
-      groups.push({ id: "agents", label: "智能体", items: agentItems });
+      groups.push({ id: "agents", label: "专家", items: agentItems });
     }
     const switchAgentAction = input.actions.find(
       (a) =>
@@ -579,7 +587,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
     if (switchAgentAction && agentItems.length === 0) {
       groups.push({
         id: "agents",
-        label: "智能体",
+        label: "专家",
         items: [{ kind: "action", key: `action:${switchAgentAction.id}`, action: switchAgentAction }],
       });
     }
@@ -750,7 +758,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
     if (q) {
       const agentItems = buildAgentItems(input.agents, input.activeAgentId, input.canSelectAgent, q);
       if (agentItems.length) {
-        groups.push({ id: "agents", label: "智能体", items: agentItems });
+        groups.push({ id: "agents", label: "专家", items: agentItems });
       }
     }
 
@@ -791,21 +799,52 @@ export function paletteLiveLabel(item: Extract<PaletteItem, { kind: "session" }>
   });
 }
 
-/** Actions available right now, before query filtering (new-project label carries the query). */
+function appendSwarmAndContextActions(
+  out: PaletteAction[],
+  opts: Parameters<typeof paletteActions>[0],
+): void {
+  if (opts.canCompactSession) {
+    out.push({ id: "compact-session", label: "压缩当前会话上下文", keywords: "compact /compact 压缩 瘦身 上下文 清理 减负", hint: "/compact" });
+  }
+  if (opts.canOpenContextHealth) {
+    out.push({ id: "context-health", label: "查看上下文健康", keywords: "context /context health 上下文 体检 水位 成分", hint: "/context" });
+  }
+  if (opts.canTogglePane) {
+    out.push({ id: "toggle-pane", label: "切换工作台面板", keywords: "workbench pane panel 工作台 面板 文件 预览 产出", hint: "工作台" });
+  }
+  if (opts.canToggleSwarm) {
+    out.push({
+      id: "toggle-swarm",
+      label: opts.swarmModeActive ? "关闭蜂群协作模式（切回单兵）" : "开启蜂群协作模式",
+      keywords: "swarm mode toggle 蜂群 多代理 协作 单兵 模式 开关",
+      hint: opts.swarmModeActive ? "当前：蜂群" : "当前：单兵",
+    });
+  }
+  if (opts.canOpenSwarmBoard) {
+    out.push({ id: "open-swarm-board", label: "打开蜂群协作看板", keywords: "swarm board 蜂群 看板 讨论板 抽屉", hint: "蜂群看板" });
+  }
+  if (opts.canOpenGoal) {
+    out.push({ id: "open-goal", label: "创建长期目标", keywords: "goal 目标 长期任务 自动推进 规划", hint: "长期目标" });
+  }
+}
 export function paletteActions(opts: {
   query: string;
   currentProject: Pick<ChatProject, "id" | "name"> | null;
   canNewInProject: boolean;
   canMoveSession: boolean;
   canOpenHome: boolean;
+  canOpenLibrary?: boolean;
   canOpenBoard: boolean;
   canOpenSites?: boolean;
+  canOpenExperts?: boolean;
   canOpenManage?: boolean;
   canOpenQuickAsk?: boolean;
   canOpenSettings?: boolean;
   canToggleTheme?: boolean;
   canTogglePane?: boolean;
   canToggleSwarm?: boolean;
+  swarmModeActive?: boolean;
+  canOpenSwarmBoard?: boolean;
   canOpenGoal?: boolean;
   canSwitchAgent?: boolean;
   canFindInSession?: boolean;
@@ -831,12 +870,20 @@ export function paletteActions(opts: {
   if (opts.currentProject && opts.canOpenHome) {
     out.push({ id: "open-home", label: "打开项目主页", keywords: `home ${opts.currentProject.name}` });
   }
+  if (opts.canOpenLibrary) {
+    out.push({
+      id: "open-library",
+      label: "打开资料库",
+      keywords: "library files outputs 资料库 文件 产出 文档",
+      hint: "资料库",
+    });
+  }
   if (opts.canOpenBoard) {
     out.push({
       id: "open-board",
       label: "打开看板",
-      keywords: "board kanban 任务看板 任务",
-      hint: "任务看板",
+      keywords: "board kanban 我的任务 任务看板 任务 定时任务 事件触发",
+      hint: "我的任务",
     });
   }
   if (opts.canOpenSites) {
@@ -847,129 +894,63 @@ export function paletteActions(opts: {
       hint: "站点工作区",
     });
   }
+  if (opts.canOpenExperts) {
+    out.push({
+      id: "open-experts",
+      label: "专家",
+      keywords: "experts agents 专家 专家团 助手 智能体 发现 召唤",
+      hint: "专家",
+    });
+  }
   if (opts.canOpenManage) {
     out.push(
       {
         id: "open-memory",
         label: "记忆管理",
-        keywords: "memory 记忆 管理中心 长期记忆",
-        hint: "管理中心",
+        keywords: "memory 记忆 设置 长期记忆 关于我",
+        hint: "设置 · 记忆",
       },
       {
         id: "open-skills",
-        label: "技能库",
-        keywords: "skills 技能 管理中心 工作流",
-        hint: "管理中心",
+        label: "技能",
+        keywords: "skills 技能 技能库 工作流",
+        hint: "技能",
       },
       {
         id: "open-cron",
         label: "定时任务",
-        keywords: "cron schedule 定时 计划任务 自动运行",
-        hint: "管理中心",
+        keywords: "cron schedule 定时 计划任务 自动运行 自动化 我的任务",
+        hint: "我的任务",
       },
       {
         id: "open-connectors",
-        label: "插件与连接器",
+        label: "插件",
         keywords: "connectors plugins 插件 连接器 mcp",
-        hint: "管理中心",
+        hint: "插件",
       },
     );
   }
   if (opts.canOpenQuickAsk) {
-    out.push({
-      id: "open-quick-ask",
-      label: "打开快问小窗",
-      keywords: "quick ask 快问 支线 小窗 速问",
-      hint: "支线快问",
-    });
+    out.push({ id: "open-quick-ask", label: "打开快问小窗", keywords: "quick ask 快问 支线 小窗 速问", hint: "支线快问" });
   }
-  if (opts.canCompactSession) {
-    out.push({
-      id: "compact-session",
-      label: "压缩当前会话上下文",
-      keywords: "compact /compact 压缩 瘦身 上下文 清理 减负",
-      hint: "/compact",
-    });
-  }
-  if (opts.canOpenContextHealth) {
-    out.push({
-      id: "context-health",
-      label: "查看上下文健康",
-      keywords: "context /context health 上下文 体检 水位 成分",
-      hint: "/context",
-    });
-  }
-  if (opts.canTogglePane) {
-    out.push({
-      id: "toggle-pane",
-      label: "切换工作台面板",
-      keywords: "workbench pane panel 工作台 面板 文件 预览 产出",
-      hint: "工作台",
-    });
-  }
-  if (opts.canToggleSwarm) {
-    out.push({
-      id: "toggle-swarm",
-      label: "打开蜂群协作看板",
-      keywords: "swarm board 蜂群 多代理 协作 看板",
-      hint: "蜂群协作",
-    });
-  }
-  if (opts.canOpenGoal) {
-    out.push({
-      id: "open-goal",
-      label: "创建长期目标",
-      keywords: "goal 目标 长期任务 自动推进 规划",
-      hint: "长期目标",
-    });
-  }
+  appendSwarmAndContextActions(out, opts);
   if (opts.canSwitchAgent) {
-    out.push({
-      id: "switch-agent",
-      label: "切换智能体",
-      keywords: "agent switch 智能体 助手 角色",
-      hint: "@",
-    });
+    out.push({ id: "switch-agent", label: "切换专家", keywords: "agent expert switch 专家 智能体 助手 角色", hint: "@" });
   }
   if (opts.canFindInSession) {
-    out.push({
-      id: "find-in-session",
-      label: "会话内查找",
-      keywords: "find search ctrl+f cmd+f 查找 搜索 消息",
-      hint: "⌘F",
-    });
+    out.push({ id: "find-in-session", label: "会话内查找", keywords: "find search ctrl+f cmd+f 查找 搜索 消息", hint: "⌘F" });
   }
   if (opts.canShareSession) {
-    out.push({
-      id: "share-session",
-      label: "分享会话",
-      keywords: "share session link 分享 链接 公开",
-      hint: "分享",
-    });
+    out.push({ id: "share-session", label: "分享会话", keywords: "share session link 分享 链接 公开", hint: "分享" });
   }
   if (opts.canOpenInbox) {
-    out.push({
-      id: "open-inbox",
-      label: "打开站内信",
-      keywords: "inbox notification message 站内信 通知 消息",
-      hint: "通知",
-    });
+    out.push({ id: "open-inbox", label: "打开站内信", keywords: "inbox notification message 站内信 通知 消息", hint: "通知" });
   }
   if (opts.canToggleTheme) {
-    out.push({
-      id: "toggle-theme",
-      label: "切换明暗主题",
-      keywords: "theme dark light 主题 深色 浅色 夜间 外观",
-      hint: "外观",
-    });
+    out.push({ id: "toggle-theme", label: "切换明暗主题", keywords: "theme dark light 主题 深色 浅色 夜间 外观", hint: "外观" });
   }
   if (opts.canOpenSettings) {
-    out.push({
-      id: "open-settings",
-      label: "打开设置",
-      keywords: "settings preferences 设置 偏好 账号 快捷键 模型",
-      hint: "偏好设置",
-    });
+    out.push({ id: "open-settings", label: "打开设置", keywords: "settings preferences 设置 偏好 账号 快捷键 模型", hint: "偏好设置" });
   }
   out.push({ id: "new-project", label: q ? `新建项目「${q}」` : "新建项目…", keywords: "new project" });
   return out;

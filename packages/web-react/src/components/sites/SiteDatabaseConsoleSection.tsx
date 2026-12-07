@@ -1,8 +1,9 @@
-import { Download, FileSpreadsheet, Play, Terminal } from "lucide-react";
+import { ChevronDown, Download, FileSpreadsheet, Play, Terminal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import { type SiteDbQueryResult, sitesApi } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
+import { cn } from "../../lib/utils";
 import { Alert, Badge, Button, Textarea, useToast } from "../ui";
 
 export function formatDbCell(val: unknown): string {
@@ -32,7 +33,7 @@ export function buildQueryResultCsv(result: SiteDbQueryResult): string {
   return `\uFEFF${[header, ...lines].join("\r\n")}`;
 }
 
-function triggerBrowserDownload(blob: Blob, filename: string): void {
+export function triggerBrowserDownload(blob: Blob, filename: string): void {
   if (typeof document === "undefined" || typeof URL.createObjectURL !== "function") {
     return;
   }
@@ -53,29 +54,29 @@ function buildSqlTemplates(activeTable: string | null) {
   const safeTbl = activeTable ? `"${activeTable.replace(/"/g, '""')}"` : null;
   const base = [
     {
-      label: "所有数据表",
+      label: "查看全部表",
       sql: "SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name;",
     },
   ];
   if (safeTbl && activeTable) {
     base.push(
       {
-        label: `前 50 行 (${activeTable})`,
+        label: "预览前 50 条",
         sql: `SELECT * FROM ${safeTbl} LIMIT 50;`,
       },
       {
-        label: `统计行数 (${activeTable})`,
+        label: "统计总条数",
         sql: `SELECT COUNT(*) AS total_rows FROM ${safeTbl};`,
       },
       {
-        label: "查询计划 (EXPLAIN)",
+        label: "查看执行计划",
         sql: `EXPLAIN QUERY PLAN SELECT * FROM ${safeTbl} LIMIT 20;`,
       },
     );
   } else {
     base.push(
       {
-        label: "CTE 示例 (WITH)",
+        label: "CTE 示例",
         sql: "WITH seq(n) AS (VALUES (1), (2), (3)) SELECT n, n * 10 AS score FROM seq;",
       },
       {
@@ -92,6 +93,7 @@ type SiteDatabaseBackupButtonProps = {
   slug: string;
   hasDbFile: boolean;
   loading: boolean;
+  canEdit?: boolean;
 };
 
 export function SiteDatabaseBackupButton({
@@ -99,6 +101,7 @@ export function SiteDatabaseBackupButton({
   slug,
   hasDbFile,
   loading,
+  canEdit = true,
 }: SiteDatabaseBackupButtonProps) {
   const toast = useToast();
   const [downloadingBackup, setDownloadingBackup] = useState(false);
@@ -111,7 +114,7 @@ export function SiteDatabaseBackupButton({
   }, [slug]);
 
   const handleDownloadBackup = async () => {
-    if (!hasDbFile || downloadingBackup) return;
+    if (!canEdit || !hasDbFile || downloadingBackup) return;
     const reqSlug = slug;
     setDownloadingBackup(true);
     try {
@@ -119,10 +122,10 @@ export function SiteDatabaseBackupButton({
       if (slugRef.current !== reqSlug) return;
       const filename = `${reqSlug}-backup.sqlite`;
       triggerBrowserDownload(blob, filename);
-      toast(`已导出数据库快照 ${filename}`, "success");
+      toast(`已下载数据备份 ${filename}`, "success");
     } catch (e) {
       if (slugRef.current === reqSlug) {
-        toast(apiErrorMessage(e, "下载数据库备份失败"), "error");
+        toast(apiErrorMessage(e, "下载数据备份失败"), "error");
       }
     } finally {
       if (slugRef.current === reqSlug) setDownloadingBackup(false);
@@ -134,16 +137,18 @@ export function SiteDatabaseBackupButton({
       variant="primary"
       size="sm"
       className="rounded-full"
-      disabled={!hasDbFile || loading || downloadingBackup}
+      disabled={!canEdit || !hasDbFile || loading || downloadingBackup}
       title={
-        hasDbFile
-          ? `下载 ${slug}-backup.sqlite 在线备份`
-          : "站点尚未生成数据库文件，首次写入数据后可下载备份"
+        !canEdit
+          ? "仅所有者或可编辑成员可下载数据库备份"
+          : hasDbFile
+            ? `下载 ${slug} 的数据备份文件`
+            : "还没有可备份的数据，当网站开始保存记录后即可一键下载备份"
       }
       onClick={() => void handleDownloadBackup()}
     >
       <Download size={14} aria-hidden="true" />
-      {downloadingBackup ? "正在打包备份…" : "一键备份下载 (.sqlite)"}
+      {downloadingBackup ? "正在打包备份…" : "下载备份"}
     </Button>
   );
 }
@@ -214,40 +219,6 @@ function SiteDatabaseQueryResultView({ result }: { result: SiteDbQueryResult }) 
   );
 }
 
-function SiteDatabaseConsoleHeader({
-  templates,
-  onSelectSql,
-}: {
-  templates: ReadonlyArray<{ label: string; sql: string }>;
-  onSelectSql: (sql: string) => void;
-}) {
-  return (
-    <div className="oc-code-shell-header flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
-      <div className="flex items-center gap-2">
-        <span className="oc-icon-badge oc-icon-badge-accent size-6 rounded-md" aria-hidden="true">
-          <Terminal size={13} strokeWidth={1.75} />
-        </span>
-        <h4 className="text-body font-semibold text-fg">只读 SQL 查询</h4>
-        <Badge tone="neutral" size="sm" className="font-mono">
-          SELECT · WITH · EXPLAIN
-        </Badge>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {templates.map((tpl) => (
-          <button
-            key={tpl.label}
-            type="button"
-            onClick={() => onSelectSql(tpl.sql)}
-            className="oc-btn-tactile rounded-full border border-border bg-surface px-2.5 py-1 text-caption text-muted transition-colors hover:border-border-strong hover:text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {tpl.label}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function useSiteSqlQueryRunner(auth: AuthSession, slug: string) {
   const [queryLoading, setQueryLoading] = useState(false);
   const [queryErr, setQueryErr] = useState<string | null>(null);
@@ -292,6 +263,7 @@ export function SiteDatabaseConsoleSection({
   activeTable,
 }: SiteDatabaseConsoleSectionProps) {
   const toast = useToast();
+  const [expanded, setExpanded] = useState(false);
   const [sqlInput, setSqlInput] = useState(
     "SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name;",
   );
@@ -308,58 +280,108 @@ export function SiteDatabaseConsoleSection({
   };
 
   return (
-    <section className="oc-code-shell" aria-label="只读 SQL 查询控制台">
-      <SiteDatabaseConsoleHeader templates={sqlTemplates} onSelectSql={setSqlInput} />
-      <div className="space-y-3 bg-surface p-4">
-        <Textarea
-          aria-label="只读 SQL 查询语句"
-          rows={4}
-          value={sqlInput}
-          placeholder="输入单条 SELECT / WITH / EXPLAIN 查询语句，按 Ctrl/Cmd + Enter 执行…"
-          className="w-full font-mono"
-          onChange={(e) => setSqlInput(e.target.value)}
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-              e.preventDefault();
-              void runSqlQuery(sqlInput);
-            }
-          }}
-        />
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-caption text-muted">
-            安全沙箱强制只读连接，自动拦截写操作与多语句执行 · 快捷键 Ctrl/Cmd + Enter
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {queryResult && queryResult.columns.length > 0 && (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                className="rounded-full"
-                onClick={handleExportCsv}
-              >
-                <FileSpreadsheet size={14} aria-hidden="true" />
-                导出 CSV
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              className="rounded-full"
-              disabled={queryLoading || !sqlInput.trim()}
-              onClick={() => void runSqlQuery(sqlInput)}
-            >
-              <Play size={14} aria-hidden="true" />
-              {queryLoading ? "正在查询…" : "执行查询"}
-            </Button>
+    <section
+      className="oc-surface-card overflow-hidden rounded-2xl"
+      aria-label="高级 SQL 查询"
+    >
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((prev) => !prev)}
+        className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-4 text-left transition-colors hover:bg-hover/40 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          <span
+            className="oc-icon-badge oc-icon-badge-accent size-8 rounded-lg"
+            aria-hidden="true"
+          >
+            <Terminal size={15} strokeWidth={1.75} />
+          </span>
+          <div className="min-w-0">
+            <h4 className="text-section font-semibold text-fg">高级 SQL 查询</h4>
+            <p className="mt-0.5 text-caption text-muted">只读查询数据并支持导出 CSV</p>
           </div>
         </div>
+        <span className="inline-flex shrink-0 items-center gap-1 text-caption font-medium text-muted">
+          {expanded ? "收起" : "展开查询"}
+          <ChevronDown
+            size={15}
+            aria-hidden="true"
+            className={cn("transition-transform duration-150", expanded && "rotate-180")}
+          />
+        </span>
+      </button>
 
-        {queryErr && <Alert tone="danger">{queryErr}</Alert>}
-        {queryResult && <SiteDatabaseQueryResultView result={queryResult} />}
-      </div>
+      {expanded && (
+        <div className="space-y-3 border-t border-border/70 bg-surface p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Badge tone="neutral" size="sm" className="font-mono">
+              SELECT · WITH · EXPLAIN
+            </Badge>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {sqlTemplates.map((tpl) => (
+                <button
+                  key={tpl.label}
+                  type="button"
+                  onClick={() => setSqlInput(tpl.sql)}
+                  className="oc-btn-tactile rounded-full border border-border bg-bg px-2.5 py-1 text-caption text-muted transition-colors hover:border-border-strong hover:text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {tpl.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <Textarea
+            aria-label="只读 SQL 查询语句"
+            rows={4}
+            value={sqlInput}
+            placeholder="输入单条只读 SQL 查询语句，按 Ctrl/Cmd + Enter 执行…"
+            className="w-full font-mono"
+            onChange={(e) => setSqlInput(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                void runSqlQuery(sqlInput);
+              }
+            }}
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-caption text-muted">
+              仅支持只读查询，不会修改数据 · 快捷键 Ctrl/Cmd + Enter
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {queryResult && queryResult.columns.length > 0 && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="rounded-full"
+                  onClick={handleExportCsv}
+                >
+                  <FileSpreadsheet size={14} aria-hidden="true" />
+                  导出 CSV
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                className="rounded-full"
+                disabled={queryLoading || !sqlInput.trim()}
+                onClick={() => void runSqlQuery(sqlInput)}
+              >
+                <Play size={14} aria-hidden="true" />
+                {queryLoading ? "正在查询…" : "执行查询"}
+              </Button>
+            </div>
+          </div>
+
+          {queryErr && <Alert tone="danger">{queryErr}</Alert>}
+          {queryResult && <SiteDatabaseQueryResultView result={queryResult} />}
+        </div>
+      )}
     </section>
   );
 }

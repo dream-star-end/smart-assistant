@@ -62,18 +62,30 @@ import {
   LOSSLESS_TURN_TAPE_VISIBLE_TEXT_BYTES,
   LOSSLESS_TURN_TAPE_VERSION,
   losslessBillingAnchorId,
-  type DurableAgentGroup,
   type DurableCodexBilling,
   type LosslessTurnTapeFinalizeRequest,
   type LosslessTurnTapePartRequest,
   type LosslessTurnTapeVisibleRequest,
-  type TurnWaiveReason,
 } from '@openclaude/protocol'
 
 import { createLogger } from './logger.js'
-import type { SegmentRecord, TurnToolEntry } from './ccbMessageParser.js'
-import type { DurableRuntimeEvent } from './engine/engineEvents.js'
-import type { V3MasterRetryQueue, V3MasterRetryEntry } from './v3MasterRetryQueue.js'
+import {
+  V3SinkError,
+  type V3MasterRetryEntry,
+  type V3MasterRetryQueue,
+  type V3MasterSinkConfig,
+  type V3MasterSinkPayload,
+  type V3MasterSinkWirePayload,
+  type V3SinkErrorClass,
+} from './v3MasterSinkTypes.js'
+
+export {
+  V3SinkError,
+  type V3MasterSinkConfig,
+  type V3MasterSinkPayload,
+  type V3MasterSinkWirePayload,
+  type V3SinkErrorClass,
+}
 
 const log = createLogger({ module: 'v3MasterSink' })
 
@@ -99,231 +111,23 @@ const ATTEMPT_TIMEOUT_MS = 10_000
  * (gpt-6 recurring-incident audit case 3). Override via env for ops tuning. */
 const FINALIZE_TIMEOUT_MS = 300_000
 
-function readFinalizeTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+const currentEnv = (): NodeJS.ProcessEnv => process.env
+
+/** Whether running in commercial managed runtime (v3/v5 container or master). */
+export function isCommercialManagedRuntime(env: NodeJS.ProcessEnv = currentEnv()): boolean {
+  if (env.OC_RUNTIME_CHANNEL !== undefined && env.OC_RUNTIME_CHANNEL.trim() !== '') return true
+  return Boolean(env.OPENCLAUDE_V3_MASTER_BASE_URL && env.OPENCLAUDE_V3_CONTAINER_TOKEN)
+}
+
+function readFinalizeTimeoutMs(env: NodeJS.ProcessEnv = currentEnv()): number {
   const raw = (env.OC_V5_SINK_FINALIZE_TIMEOUT_MS ?? '').trim()
   if (raw === '') return FINALIZE_TIMEOUT_MS
   const parsed = Number(raw)
   return Number.isFinite(parsed) && parsed > 0 ? parsed : FINALIZE_TIMEOUT_MS
 }
 
-/**
- * Wire-shape payload. Mirrors what attemptSend serializes to the master.
- *
- * `agentId` is the disambiguator that joins (peerId, agentId, turnIndex)
- * into a globally unique messageId: a single chat (peerId) can rotate
- * across multiple AgentSessions (e.g. user switches model mid-chat,
- * codex → main), each tracking its own `session.turns` counter starting
- * at 0. Without `agentId` the resulting `srv-${peerId}-t1` collides and
- * the client merges two distinct answers into one row (root cause of the
- * 2026-05-13 "switched to deepseek, only thinking visible" bug). Master
- * folds it into the persisted message id (`srv-${peerId}-${agentId}-t${n}`)
- * so refresh-recovery from SQLite recovers the disambiguated row too.
- *
- * Wire optional vs live required: the on-disk retry queue may carry
- * entries written by a pre-Fix-A gateway image (no `agentId` field) —
- * the drainer must be able to deserialize them. So this wire shape
- * marks `agentId?: string`. Live callers in sessionManager use the
- * stricter {@link V3MasterSinkPayload} that requires `agentId`.
- */
-export interface V3MasterSinkWirePayload {
-  /** Agent that produced this turn. Optional on the wire ONLY to allow
-   *  the retry queue to deserialize legacy on-disk entries. New live
-   *  callers always set this; absence implies "old queue entry, fall
-   *  back to peerId-only messageId on the master side". */
-  agentId?: string
-  sessionId: string
-  turnIndex: number
-  /** Browser-authored persisted user-row id for this webchat turn. Optional
-   * for legacy retry-queue entries and non-webchat producers. */
-  clientMessageId?: string
-  /** RFC-v5-durable-turn-dispatch §2.4/§3 — durable dispatch identity. Present
-   * only on webchat-DM turns admitted through the durable inbox. Rides the
-   * canonical tape payload (enters the tape hash) so the master ACK can drive
-   * the container inbox row to terminal keyed by (dispatchId, attemptNo). */
-  dispatchId?: string
-  attemptNo?: number
-  status: 'completed' | 'interrupted' | 'crashed'
-  /** Stable logical turn identity used by lossless persistence and exact billing. */
-  turnKey?: string
-  /** Platform-owned reason for waiving this exact logical turn. It travels
-   * with every fsynced tape envelope so retries cannot lose the billing fence. */
-  waiveReason?: TurnWaiveReason
-  /** This tape is an immutable post-terminal continuation of an already
-   * finalized paid turn (currently CCB background Bash tail events). It is
-   * content-only and must never consume or redirect billing patches. */
-  continuationOfTurnKey?: string
-  /** Delegate usage is attributed to this leader turn when present. */
-  parentTurnKey?: string
-  /** Assistant text — the user-visible content. Always written if non-empty.
-   *  Empty string is allowed when this is a thinking-only turn (Sonnet 4.6
-   *  adaptive thinking that ran out of tokens before producing text). */
-  text: string
-  /** Optional full reasoning/thinking text accumulated by ccbMessageParser.
-   *  Current v2 persists it without semantic truncation. Master materializes a
-   *  separate `_source: 'server'` message with `role: 'thinking'` and
-   *  ts = assistantTs - 1 so it sorts immediately before the assistant
-   *  message of the same turn. */
-  thinkingText?: string
-  /** Optional client-supplied wall-clock ms; master uses this for the
-   *  message ts so all clients see the same timestamp regardless of
-   *  retry timing. Defaults to Date.now() at master if omitted. */
-  createdAt?: number
-  /** Plan §4.4 改动 7 — required when text is non-empty. Joins this
-   *  assistant message with the eventual `appendCostCredits` patch via
-   *  master's `server_authored_request_map` table. Caller propagates this
-   *  from the upstream proxy `x-openclaude-request-id` header captured at
-   *  stream begin, so master and gateway agree on a single key. */
-  requestId?: string
-  /** CCB agent session id(= runner.sessionId / ccb getSessionId）。透传给 master,
-   *  使 ccb 助手落库时按 session 精确排空 pending costCredits(anthropicProxy 异步算费
-   *  park 时以 LLM metadata.session_id 为 key,与此一致)。缺省 → master 退回 by-user。 */
-  agentSessionId?: string
-  /** Platform goal captured before this turn started. Both fields must be
-   * present together; master validates ownership against sessionId. */
-  goalId?: string
-  goalStateRevision?: number
-  /** Plan §4.4 改动 7 — token usage gathered by the gateway-side stream
-   *  finalizer at `message_stop`. Persisted into `messages[i].usage`;
-   *  costCredits joins later via `appendCostCredits`. Snake-case JSON
-   *  field names (matching master schema in `internalServerAuthored.ts`)
-   *  are camelCased here for TS hygiene. */
-  usage?: {
-    inputTokens?: number
-    outputTokens?: number
-    cacheReadTokens?: number
-    cacheCreationTokens?: number
-    totalTokens?: number
-    model?: string
-    turn?: number
-    /** Master-owned per-turn canonical traceId (generated at inbound.message
-     *  entry, stamped onto the outbound.message frame). Folded into
-     *  `messages[i].usage.traceId` so the web UI can surface a copyable
-     *  "请求ID" that ops greps verbatim against master turn logs — and so it
-     *  survives refresh via the same server-authoritative usage sync channel
-     *  as inputTokens/costCredits. Nested under usage (not a sibling) because
-     *  usage is already the sync overlay key carrying turn metadata (model/
-     *  turn), so traceId rides existing rails with no new overlay-key wiring. */
-    traceId?: string
-  }
-  /** Plan §4.4 改动 7 — turn was truncated (max_tokens / stop_reason
-   *  diverged from `end_turn`). Renders the red "已截断" pill on the
-   *  assistant message after a refresh. */
-  truncated?: boolean
-  truncatedReason?: 'max_tokens' | 'pause_turn'
-  /** Plan §4.4 改动 7 — short error code for refresh-stable error pill
-   *  (e.g. 'overloaded_error'). Joins `errorDetail` for the long form. */
-  errorCode?: string
-  errorDetail?: string
-  /** Top-level tool calls completed in this turn. Canonical input/output fields
-   *  are complete; only the explicitly named UI preview is short.
-   *  Master persists each as a separate `_source: 'server'` message with
-   *  `role: 'tool'` between thinking and assistant of the same turn — that
-   *  durable copy is what survives a refresh, replacing the ephemeral
-   *  client-authored tool rows whose details are stripped on persist.
-   *  Current v2 never drops this array. `attemptSend` policies are legacy-v1.
-   *
-   *  Fix B (2026-05-25): each `TurnToolEntry.arrivedAt` is the tool CARD
-   *  APPEARANCE time (parser-stamped at first tool_use observation, NEW
-   *  field). Master priority chain `arrivedAt ?? (baseTs - toolsCount + i)`
-   *  prefers it for the persisted row ts so parallel-tool refresh order
-   *  matches the live emit order. The legacy `ts` field retains the
-   *  tool_result completion semantic and is ignored by master (preserves
-   *  pre-Fix-B behavior for old gateways). */
-  tools?: TurnToolEntry[]
-  /** Fix B (2026-05-25) — per-text-segment payload. When present, master
-   *  writes ONE assistant row per segment (`srv-...-tN-s${idx}`) with the
-   *  segment's own ts so ts-sort interleaves correctly with tool rows.
-   *  When absent (old gateway, legacy callers), master falls back to the
-   *  single-row `text` field above.
-   *  Plan: docs/wip/fixb-per-segment-row-id-PLAN.md §3.5.1. */
-  assistantSegments?: SegmentRecord[]
-  /** Fix B (2026-05-25) — same per-segment treatment for thinking rows
-   *  (`srv-...-tN-thinking-s${idx}`). */
-  thinkingSegments?: SegmentRecord[]
-  /** P2 债A — completed delegations (team cards) for this leader turn. Buffered
-   *  on the parent session as delegates finish and drained with the turn-end
-   *  persist. Master writes each as a server-authored `role: 'agent-group'`
-   *  row so team structure survives cross-device / cleared cache / a missed
-   *  client PUT (the durability gap: server-authored channel previously only
-   *  carried assistant/thinking/tool). Current v2 keeps every group and its
-   *  full descendant transcript; any `attemptSend` cascade is legacy-v1. */
-  agentGroups?: DurableAgentGroup[]
-  /** Main-agent structured response blocks that are not represented by the
-   * text/thinking/tool/group aggregates (currently plan + goal). Every update
-   * is retained so refresh recovery does not depend on a browser PUT. */
-  structuredBlocks?: Array<Record<string, unknown>>
-  /** Exact opaque CCB/Codex protocol stream, globally ordered and uncapped. */
-  runtimeEvents?: DurableRuntimeEvent[]
-  /** Final engine-reported usage, durably co-located with the paid turn. */
-  engineBilling?: DurableCodexBilling
-  /**
-   * Detached Cursor ask_user cards. Optional and ignored by old masters
-   * on the lossless-tape path (unknown keys are dropped at parse).
-   * A permission-only sidecar is POSTed as the legacy v1 JSON body so
-   * master can `appendServerAuthoredMessage` a `role:'permission'` row
-   * into the hot tail — not a billed turn tape.
-   */
-  permissionCards?: Array<{
-    requestId: string
-    questions: Array<Record<string, unknown>>
-    sessionKey: string
-    expiresAt: number
-    ts?: number
-    channel?: string
-    peer?: { id: string; kind: 'dm' | 'group' }
-  }>
-  /**
-   * Optional resolved-state patches for previously persisted ask_user cards.
-   * Same v1 sidecar as permissionCards — not a billed turn tape.
-   */
-  permissionPatches?: Array<{
-    requestId: string
-    behavior: 'allow' | 'deny'
-    settledReason: 'remote' | 'already_settled' | 'disconnect' | 'timeout' | 'crashed' | 'user_stop'
-    answers?: Record<string, string>
-  }>
-  /** Optional user-answer rows that accompany an allow settlement. */
-  userAnswerMessages?: Array<{
-    id: string
-    text: string
-    ts?: number
-  }>
-}
-
-/**
- * Live caller payload — required by sessionManager.persistServerAuthoredTurn
- * and the V3MasterSink interface. Tightens {@link V3MasterSinkWirePayload}
- * by making `agentId` non-optional, matching the in-process invariant that
- * any live turn-end has a known agentId (AgentSession.agentId is set at
- * getOrCreate time). The wire variant exists ONLY so the retry queue can
- * deserialize pre-Fix-A disk entries.
- */
-export interface V3MasterSinkPayload extends V3MasterSinkWirePayload {
-  agentId: string
-}
-
-export type V3SinkErrorClass = 'transient' | 'session_missing' | 'fatal'
-
-/** Base class so callers can `instanceof V3SinkError` to gate fallback. */
-export class V3SinkError extends Error {
-  constructor(
-    message: string,
-    public readonly errorClass: V3SinkErrorClass,
-    public readonly httpStatus?: number,
-  ) {
-    super(message)
-    this.name = 'V3SinkError'
-  }
-}
-
-export interface V3MasterSinkConfig {
-  baseUrl: string
-  bearer: string
-  capsuleRuntimeDisabled?: boolean
-}
-
 /** Read env-driven config. Returns null when either env is missing. */
-export function readV3MasterSinkConfig(env: NodeJS.ProcessEnv = process.env): V3MasterSinkConfig | null {
+export function readV3MasterSinkConfig(env: NodeJS.ProcessEnv = currentEnv()): V3MasterSinkConfig | null {
   const baseUrl = env.OPENCLAUDE_V3_MASTER_BASE_URL
   const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN
   if (!baseUrl || !bearer) return null
@@ -432,7 +236,7 @@ export function buildLosslessTurnTapeRequests(
     structuredBlocks: anchorPayload.structuredBlocks,
     runtimeEvents: anchorPayload.runtimeEvents,
     runtimeBatching: ['1', 'true', 'on'].includes(
-      (process.env.LOSSLESS_TURN_TAPE_RUNTIME_BATCHING ?? '').trim().toLowerCase(),
+      (currentEnv().LOSSLESS_TURN_TAPE_RUNTIME_BATCHING ?? '').trim().toLowerCase(),
     ),
   })
   const visibleText = clipVisibleSettlementText(payload.text)
@@ -474,6 +278,39 @@ export function* iterateLosslessTurnTapeParts(
       data: bytes.toString('base64'),
     }
   }
+}
+
+/** HTTP 400 error codes returned by master that represent deterministic client
+ *  protocol-body rejection (retrying identical immutable local bytes can never
+ *  succeed). Narrowly scoped so proxy/LB 400s and 404/409/429/5xx are never
+ *  misclassified. */
+const DETERMINISTIC_INVALID_BODY_CODES = new Set([
+  'INVALID_BODY',
+  'BAD_REQUEST',
+  'VALIDATION_ERROR',
+])
+
+function extractMasterErrorCode(bodyText: string): string | null {
+  if (!bodyText) return null
+  try {
+    const parsed = JSON.parse(bodyText) as { error?: { code?: unknown }; code?: unknown }
+    if (!parsed || typeof parsed !== 'object') return null
+    const nested = parsed.error && typeof parsed.error === 'object' ? parsed.error.code : undefined
+    const code = typeof nested === 'string'
+      ? nested
+      : typeof parsed.code === 'string'
+        ? parsed.code
+        : null
+    return code ? code.trim().toUpperCase() : null
+  } catch {
+    return null
+  }
+}
+
+export function isDeterministicInvalidBody400(status: number, bodyText: string): boolean {
+  if (status !== 400) return false
+  const code = extractMasterErrorCode(bodyText)
+  return code !== null && DETERMINISTIC_INVALID_BODY_CODES.has(code)
 }
 
 async function postLosslessTurnTapeEnvelope(
@@ -552,9 +389,13 @@ async function postLosslessTurnTapeEnvelope(
     // (2026-08-31 settlement conflict 后台风暴实锤;永久失败不重试红线)。
     throw new V3SinkError(`immutable_conflict: ${truncateForLog(bodyText)}`, 'fatal', status)
   }
-  // Auth errors, body errors and server errors are all operationally
+  if (isDeterministicInvalidBody400(status, bodyText)) {
+    throw new V3SinkError(`invalid_body: ${truncateForLog(bodyText)}`, 'invalid_body', status)
+  }
+  // Auth errors, generic body errors and server errors are all operationally
   // repairable. Keep retrying the immutable local tape; 410 is the sole
-  // deletion acknowledgement and 409 the sole quarantine acknowledgement.
+  // deletion acknowledgement, while 409 and deterministic 400 invalid_body
+  // quarantine locally without deleting bytes.
   throw new V3SinkError(`master ${status}: ${truncateForLog(bodyText)}`, 'transient', status)
 }
 
@@ -687,6 +528,11 @@ async function postServerAuthoredJson(body: unknown, deps: AttemptSendDeps): Pro
   if (status === 409) {
     // 与 postLosslessTurnTapeEnvelope 一致:不可变冲突重试恒失败,交 drainer quarantine。
     throw new V3SinkError(`immutable_conflict: ${truncateForLog(bodyText)}`, 'fatal', status)
+  }
+  if (isDeterministicInvalidBody400(status, bodyText)) {
+    // 确定性协议体拒绝(如 permissionCards/permissionPatches schema 校验失败 400 INVALID_BODY):
+    // 交 drainer 原子重命名隔离留证,终止死循环。
+    throw new V3SinkError(`invalid_body: ${truncateForLog(bodyText)}`, 'invalid_body', status)
   }
   throw new V3SinkError(`master ${status}: ${truncateForLog(bodyText)}`, 'transient', status)
 }
@@ -951,11 +797,12 @@ export function makeV3MasterSink(deps: MakeV3MasterSinkDeps): V3MasterSink {
         if (
           err.errorClass === 'transient' ||
           err.errorClass === 'session_missing' ||
+          err.errorClass === 'invalid_body' ||
           err.errorClass === 'fatal'
         ) {
           // Keep the already-staged immutable entry. The drainer retries
-          // operational errors and quarantines non-410 contract conflicts;
-          // neither path deletes user content.
+          // operational errors and quarantines non-410 contract conflicts /
+          // deterministic 400 invalid_body payloads; neither path deletes user content.
           deps.retryQueue.kick()
           const errorClass = err.errorClass === 'session_missing'
             ? 'session_missing'
@@ -964,6 +811,7 @@ export function makeV3MasterSink(deps: MakeV3MasterSinkDeps): V3MasterSink {
             sessionId: payload.sessionId,
             turnIndex: payload.turnIndex,
             errorClass,
+            sinkErrorClass: err.errorClass,
             httpStatus: err.httpStatus,
           })
           return { ok: false, queued: true, errorClass }

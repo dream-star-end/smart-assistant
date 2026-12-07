@@ -62,6 +62,9 @@ function summary(over: Partial<ApiKeySummary> = {}): ApiKeySummary {
     disabledAt: null,
     creditLimit: null,
     spentCredits: 200n,
+    expiresAt: null,
+    allowedModels: null,
+    rpmLimit: null,
     ...over,
   };
 }
@@ -90,7 +93,7 @@ describe("projectExternalUsage — 纯投影", () => {
     assert.equal(r.balance.spendable, "12345");
     assert.equal(r.key.id, "8");
     assert.equal(r.key.label, "test1");
-    assert.equal(r.key.key_prefix, "oc-cc.6491shtk");
+    assert.equal(r.key.key_prefix, "sk-oc.6491shtk");
     assert.equal(r.key.spent_credits, "200");
     assert.equal(r.key.credit_limit, null);
     assert.equal(r.key.remaining_limit, null);

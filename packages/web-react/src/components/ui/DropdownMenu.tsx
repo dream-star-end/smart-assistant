@@ -2,6 +2,7 @@ import * as RD from "@radix-ui/react-dropdown-menu";
 import { ChevronRight } from "lucide-react";
 import { type ComponentPropsWithoutRef, type ComponentRef, forwardRef } from "react";
 import { cn } from "../../lib/utils";
+import { guardSelectPortalOutside } from "./selectPortal";
 
 export const DropdownMenu = RD.Root;
 export const DropdownMenuTrigger = RD.Trigger;
@@ -15,25 +16,41 @@ const hasUnprefixedMaxH = (className?: string) =>
 export const DropdownMenuContent = forwardRef<
   ComponentRef<typeof RD.Content>,
   ComponentPropsWithoutRef<typeof RD.Content>
->(({ className, sideOffset = 6, collisionPadding = 8, ...props }, ref) => (
-  <RD.Portal>
-    <RD.Content
-      ref={ref}
-      sideOffset={sideOffset}
-      collisionPadding={collisionPadding}
-      className={cn(
-        // 矮视口（如手机横屏）下按 min(80dvh, Radix 可用高) 封顶并开启纵向滚动（OCV5-778 / OCV5-820）；
-        // oc-dropdown-max-h 提供老 WebView 的 80vh 回退，调用方传自定义 max-h-* 时自动让位不冲突。
-        !hasUnprefixedMaxH(className) && "oc-dropdown-max-h",
-        "oc-surface-popover z-[var(--z-popover-portal)] min-w-[11.5rem] overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl p-1.5 text-fg outline-none",
-        DEFAULT_DROPDOWN_MAX_H,
-        "origin-[var(--radix-popper-transform-origin)] data-[state=open]:animate-pop data-[state=closed]:oc-pop-out",
-        className,
-      )}
-      {...props}
-    />
-  </RD.Portal>
-));
+>(
+  (
+    {
+      className,
+      sideOffset = 6,
+      collisionPadding = 8,
+      onPointerDownOutside,
+      onFocusOutside,
+      onInteractOutside,
+      ...props
+    },
+    ref,
+  ) => (
+    <RD.Portal>
+      <RD.Content
+        ref={ref}
+        sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
+        onPointerDownOutside={guardSelectPortalOutside(onPointerDownOutside)}
+        onFocusOutside={guardSelectPortalOutside(onFocusOutside)}
+        onInteractOutside={guardSelectPortalOutside(onInteractOutside)}
+        className={cn(
+          // 矮视口（如手机横屏）下按 min(80dvh, Radix 可用高) 封顶并开启纵向滚动（OCV5-778 / OCV5-820）；
+          // oc-dropdown-max-h 提供老 WebView 的 80vh 回退，调用方传自定义 max-h-* 时自动让位不冲突。
+          !hasUnprefixedMaxH(className) && "oc-dropdown-max-h",
+          "oc-surface-popover z-[var(--z-popover-portal)] min-w-[11.5rem] overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl p-1.5 text-fg outline-none",
+          DEFAULT_DROPDOWN_MAX_H,
+          "origin-[var(--radix-popper-transform-origin)] data-[state=open]:animate-pop data-[state=closed]:oc-pop-out",
+          className,
+        )}
+        {...props}
+      />
+    </RD.Portal>
+  ),
+);
 DropdownMenuContent.displayName = "DropdownMenuContent";
 
 export const DropdownMenuItem = forwardRef<
@@ -89,21 +106,37 @@ DropdownMenuSubTrigger.displayName = "DropdownMenuSubTrigger";
 export const DropdownMenuSubContent = forwardRef<
   ComponentRef<typeof RD.SubContent>,
   ComponentPropsWithoutRef<typeof RD.SubContent>
->(({ className, sideOffset = 4, collisionPadding = 8, ...props }, ref) => (
-  <RD.Portal>
-    <RD.SubContent
-      ref={ref}
-      sideOffset={sideOffset}
-      collisionPadding={collisionPadding}
-      className={cn(
-        !hasUnprefixedMaxH(className) && "oc-dropdown-max-h",
-        "oc-surface-popover z-[var(--z-popover-portal)] min-w-[11.5rem] overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl p-1.5 text-fg outline-none",
-        DEFAULT_DROPDOWN_MAX_H,
-        "origin-[var(--radix-popper-transform-origin)] data-[state=open]:animate-pop data-[state=closed]:oc-pop-out",
-        className,
-      )}
-      {...props}
-    />
-  </RD.Portal>
-));
+>(
+  (
+    {
+      className,
+      sideOffset = 4,
+      collisionPadding = 8,
+      onPointerDownOutside,
+      onFocusOutside,
+      onInteractOutside,
+      ...props
+    },
+    ref,
+  ) => (
+    <RD.Portal>
+      <RD.SubContent
+        ref={ref}
+        sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
+        onPointerDownOutside={guardSelectPortalOutside(onPointerDownOutside)}
+        onFocusOutside={guardSelectPortalOutside(onFocusOutside)}
+        onInteractOutside={guardSelectPortalOutside(onInteractOutside)}
+        className={cn(
+          !hasUnprefixedMaxH(className) && "oc-dropdown-max-h",
+          "oc-surface-popover z-[var(--z-popover-portal)] min-w-[11.5rem] overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl p-1.5 text-fg outline-none",
+          DEFAULT_DROPDOWN_MAX_H,
+          "origin-[var(--radix-popper-transform-origin)] data-[state=open]:animate-pop data-[state=closed]:oc-pop-out",
+          className,
+        )}
+        {...props}
+      />
+    </RD.Portal>
+  ),
+);
 DropdownMenuSubContent.displayName = "DropdownMenuSubContent";

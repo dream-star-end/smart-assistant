@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { THEME_COLOR, THEME_STORAGE_KEY, parseTheme, themeColorFor, useTheme } from './useTheme'
+import { THEME_COLOR, THEME_STORAGE_KEY, parseTheme, serverToUiTheme, themeColorFor, useTheme } from './useTheme'
 
 function locateIndexHtml(): string {
   let dir = process.cwd()
@@ -101,5 +101,44 @@ describe('useTheme', () => {
     expect(result.current.theme).toBe('system')
     act(() => result.current.cycle())
     expect(result.current.theme).toBe('light')
+  })
+
+  it('syncThemeFromServer 防止过期后端偏好水合覆盖用户刚切换的主题(OCV5-997)', () => {
+    expect(serverToUiTheme('auto')).toBe('system')
+    expect(serverToUiTheme('dark')).toBe('dark')
+    expect(serverToUiTheme('light')).toBe('light')
+    expect(serverToUiTheme('bogus')).toBeNull()
+
+    const { result } = renderHook(() => useTheme())
+    const startedAt = Date.now()
+
+    // 初始未手动切换：允许后端水合
+    let applied = false
+    act(() => {
+      applied = result.current.syncThemeFromServer('dark', startedAt)
+    })
+    expect(applied).toBe(true)
+    expect(result.current.theme).toBe('dark')
+
+    // 用户手动切换到 light 后，迟到的旧偏好（fetchedAtMs 早于本次切换）不得回退覆盖
+    act(() => result.current.setTheme('light'))
+    expect(result.current.theme).toBe('light')
+    expect(result.current.getLastLocalChangeAt()).toBeGreaterThan(0)
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('light')
+
+    let staleApplied = true
+    act(() => {
+      staleApplied = result.current.syncThemeFromServer('dark', startedAt)
+    })
+    expect(staleApplied).toBe(false)
+    expect(result.current.theme).toBe('light')
+
+    // 明确晚于用户本地切换的新快照（如系统助手动作完成后拉取）允许同步
+    let newerApplied = false
+    act(() => {
+      newerApplied = result.current.syncThemeFromServer('auto', result.current.getLastLocalChangeAt() + 10)
+    })
+    expect(newerApplied).toBe(true)
+    expect(result.current.theme).toBe('system')
   })
 })

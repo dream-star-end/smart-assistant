@@ -1,7 +1,7 @@
-import { tutorialHref } from "../hooks/useAppRoute";
 import { ApiError, apiErrorMessage } from "./api";
 import type { ChatMessage } from "./chat/model";
-import { isRenderableChatMessage } from "./chat/sanitizeChatMessages";
+import { isRenderableChatMessage } from "./chatMessageShape";
+import { tutorialHref } from "./tutorialHref";
 import type {
   CommunityTutorialCategory,
   CommunityTutorialDetail,

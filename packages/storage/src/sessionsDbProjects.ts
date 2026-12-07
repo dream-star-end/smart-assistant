@@ -212,7 +212,13 @@ export type ProjectAssetUpdateResult =
 export type ProjectAssetDeleteResult = { ok: true } | { ok: false; error: ProjectAssetDeleteError }
 
 export type ListProjectAssetsOpts = {
-  projectId: string | null
+  /**
+   * `string`: assets in that chat project;
+   * `null`: only ungrouped assets (`project_id IS NULL`);
+   * `undefined`: across all projects and ungrouped assets.
+   */
+  projectId?: string | null
+  source?: ProjectAssetSource
   limit?: number
 }
 
@@ -1301,12 +1307,28 @@ function _sqliteResolveAssetProjectId(
 
 export async function _sqliteListProjectAssets(
   userId: string,
-  opts: ListProjectAssetsOpts,
+  opts: ListProjectAssetsOpts = {},
 ): Promise<ProjectAsset[]> {
   const limit =
     typeof opts.limit === 'number' && Number.isFinite(opts.limit) && opts.limit > 0
       ? Math.min(PROJECT_ASSET_LIST_LIMIT_MAX, Math.floor(opts.limit))
       : PROJECT_ASSET_LIST_LIMIT_DEFAULT
+  const hasProjectFilter = opts.projectId !== undefined
+  const hasSourceFilter = opts.source === 'upload' || opts.source === 'output'
+  const whereParts = ['user_id = ?', 'deleted_at IS NULL']
+  const params: unknown[] = [userId]
+  if (hasProjectFilter) {
+    whereParts.push('project_id IS ?')
+    params.push(opts.projectId)
+  }
+  if (hasSourceFilter) {
+    whereParts.push('source = ?')
+    params.push(opts.source)
+  }
+  params.push(limit)
+  const partitionBy = hasProjectFilter
+    ? PROJECT_ASSET_VERSION_GROUP_SQL
+    : `project_id, ${PROJECT_ASSET_VERSION_GROUP_SQL}`
   const db = await getSessionsDb()
   // 产出物按源路径折叠成一条(最新版本)并带版本数;上传与无源路径的行各自成组。
   const rows = db
@@ -1315,17 +1337,17 @@ export async function _sqliteListProjectAssets(
             size_bytes, digest, excerpt, pinned, created_at, updated_at, version_count
        FROM (
          SELECT *,
-                ROW_NUMBER() OVER (PARTITION BY ${PROJECT_ASSET_VERSION_GROUP_SQL}
+                ROW_NUMBER() OVER (PARTITION BY ${partitionBy}
                                    ORDER BY created_at DESC, id DESC) AS version_rank,
-                COUNT(*) OVER (PARTITION BY ${PROJECT_ASSET_VERSION_GROUP_SQL}) AS version_count
+                COUNT(*) OVER (PARTITION BY ${partitionBy}) AS version_count
            FROM project_assets
-          WHERE user_id = ? AND deleted_at IS NULL AND project_id IS ?
+          WHERE ${whereParts.join(' AND ')}
        ) AS versioned
       WHERE version_rank = 1
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, id DESC
       LIMIT ?`,
     )
-    .all(userId, opts.projectId, limit) as Array<ProjectAssetDbRow & { version_count: number }>
+    .all(...params) as Array<ProjectAssetDbRow & { version_count: number }>
   return rows.map((r) => withVersionCount(_mapProjectAssetRow(r), Number(r.version_count)))
 }
 

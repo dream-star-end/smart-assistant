@@ -38,6 +38,7 @@ import {
 } from './policy/registry.js'
 import { healthWeight, rankWRH } from './policy/select.js'
 import { DEFAULT_MAX_PROBE_AGE_MS, verifyProfileReadyForV4 } from './remotePool/driftCoordinator.js'
+import { syncPoolBindingEnabledForCanonicalModel } from './remotePool/logicalModelBindingsSync.js'
 import { resolveProbedUpstreamModel } from './remotePool/modelResolution.js'
 import { loadRemoteDriverRegistry } from './remotePool/registry.js'
 
@@ -1594,8 +1595,11 @@ export async function applyRemoteNodeProbeResult(
     JOIN remote_agent_profiles p ON p.id=o.profile_id WHERE p.node_id=$1 AND p.engine='codex' AND p.driver_id IS NULL`, [nodeId], runner)
   for (const offer of affected.rows) {
     if (await countEligibleEnabledRemoteOffers(offer.canonical_model_id,runner) !== 0) continue
-    await query(`UPDATE model_catalog SET state='disabled',pool_auto_disabled=TRUE
+    const upd = await query(`UPDATE model_catalog SET state='disabled',pool_auto_disabled=TRUE
       WHERE model_id=$1 AND engine='codex' AND placement='remote_pool' AND state='active'`, [offer.canonical_model_id], runner)
+    if ((upd.rowCount ?? 0) > 0) {
+      await syncPoolBindingEnabledForCanonicalModel(runner ?? getPool(), String(offer.canonical_model_id), false)
+    }
   }
 
   return { node: mapNodeRow(nodeRes.rows[0]!), profiles: upserted }
@@ -1726,6 +1730,149 @@ export function computeAggregatedRemoteCatalogState(input: {
 }
 
 /**
+ * OCV5-961: Pure remote-pool auto-recovery (`disabled` with `pool_auto_disabled = true`
+ * transitioning back to `active` without execution-field drift) is a non-tightening
+ * availability restoration that must NOT bump global `model_security_epoch`.
+ */
+export function isPureRemoteAutoRecoveryTransition(input: {
+  readonly prevState: 'staged' | 'active' | 'disabled' | null
+  readonly nextState: 'staged' | 'active' | 'disabled'
+  readonly poolAutoDisabled: boolean
+  readonly executionDrift?: boolean
+  readonly needsFreshCatalogEntry?: boolean
+}): boolean {
+  return (
+    input.prevState === 'disabled' &&
+    input.poolAutoDisabled === true &&
+    input.nextState === 'active' &&
+    input.executionDrift !== true &&
+    input.needsFreshCatalogEntry !== true
+  )
+}
+
+interface PlannedPublishCatalogMutation {
+  readonly canonicalModelId: string
+  readonly catalogEngine: 'ccb' | 'codex' | 'antigravity' | 'grok'
+  readonly providerId: string
+  readonly upstreamModelId: string
+  readonly capabilityProfile: Record<string, unknown>
+  readonly contextWindow: number
+  readonly enabled: boolean
+  readonly aggregatedCatalogState: 'staged' | 'active' | 'disabled'
+  readonly nextPoolAutoDisabled: boolean
+  readonly existingEntryId: unknown
+  readonly existingState: 'staged' | 'active' | 'disabled' | null
+  readonly executionDrift: boolean
+  readonly needsFreshCatalogEntry: boolean
+  readonly hasCatalogWrite: boolean
+  readonly isPureRecovery: boolean
+}
+
+async function applyPublishedOfferCatalogMutations(
+  client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> },
+  mutations: readonly PlannedPublishCatalogMutation[],
+): Promise<void> {
+  const mutating = mutations.filter((m) => m.hasCatalogWrite)
+  const suppressGlobalEpochBump =
+    mutating.length > 0 && mutating.every((m) => m.isPureRecovery)
+  if (suppressGlobalEpochBump) {
+    await client.query("SELECT set_config('openclaude.epoch_bumped', '1', true)")
+  }
+  for (const m of mutations) {
+    let needsFresh = m.needsFreshCatalogEntry
+    if (m.existingState !== null) {
+      if (m.executionDrift) {
+        if (m.existingState === 'active') {
+          await client.query(`UPDATE model_catalog SET state = 'disabled' WHERE entry_id = $1`, [m.existingEntryId])
+        }
+        await client.query(`UPDATE model_catalog SET state = 'retired' WHERE entry_id = $1`, [m.existingEntryId])
+        needsFresh = true
+      } else if (m.existingState === 'staged') {
+        await client.query(
+          `UPDATE model_catalog
+              SET engine = $2,
+                  provider_id = $3,
+                  upstream_model_id = $4,
+                  capability_profile = $5::jsonb,
+                  context_window = $6,
+                  placement = 'remote_pool'
+            WHERE entry_id = $1`,
+          [
+            m.existingEntryId,
+            m.catalogEngine,
+            m.providerId,
+            m.upstreamModelId,
+            JSON.stringify(m.capabilityProfile),
+            m.contextWindow,
+          ],
+        )
+        if (m.aggregatedCatalogState === 'active') {
+          await client.query(
+            `UPDATE model_catalog SET state = 'active', pool_auto_disabled = FALSE WHERE entry_id = $1`,
+            [m.existingEntryId],
+          )
+        } else if (m.aggregatedCatalogState === 'disabled') {
+          await client.query(`UPDATE model_catalog SET state = 'active' WHERE entry_id = $1`, [m.existingEntryId])
+          await client.query(
+            `UPDATE model_catalog SET state = 'disabled', pool_auto_disabled = $2 WHERE entry_id = $1`,
+            [m.existingEntryId, m.nextPoolAutoDisabled],
+          )
+        }
+      } else if (m.existingState !== m.aggregatedCatalogState && m.aggregatedCatalogState !== 'staged') {
+        await client.query(
+          `UPDATE model_catalog
+              SET state = $2,
+                  placement = 'remote_pool',
+                  pool_auto_disabled = $3
+            WHERE entry_id = $1`,
+          [m.existingEntryId, m.aggregatedCatalogState, m.nextPoolAutoDisabled],
+        )
+      }
+    }
+    if (needsFresh && (m.enabled || m.aggregatedCatalogState !== 'staged')) {
+      const insCat = await client.query(
+        `INSERT INTO model_catalog
+           (model_id, engine, provider_id, upstream_model_id, context_window,
+            capability_profile, capability_schema_version, state, placement, pool_auto_disabled)
+         VALUES ($1, $2, $3, $4, $6, $5::jsonb, 1, 'staged', 'remote_pool', FALSE)
+         RETURNING entry_id`,
+        [
+          m.canonicalModelId,
+          m.catalogEngine,
+          m.providerId,
+          m.upstreamModelId,
+          JSON.stringify(m.capabilityProfile),
+          m.contextWindow,
+        ],
+      )
+      const entryId = insCat.rows[0]!.entry_id
+      if (m.aggregatedCatalogState === 'active') {
+        await client.query(
+          `UPDATE model_catalog SET state = 'active', pool_auto_disabled = FALSE WHERE entry_id = $1`,
+          [entryId],
+        )
+      } else if (m.aggregatedCatalogState === 'disabled') {
+        await client.query(`UPDATE model_catalog SET state = 'active' WHERE entry_id = $1`, [entryId])
+        await client.query(
+          `UPDATE model_catalog SET state = 'disabled', pool_auto_disabled = $2 WHERE entry_id = $1`,
+          [entryId, m.nextPoolAutoDisabled],
+        )
+      }
+    }
+    if (m.aggregatedCatalogState === 'active' || m.aggregatedCatalogState === 'disabled') {
+      await syncPoolBindingEnabledForCanonicalModel(
+        client as unknown as QueryRunner,
+        m.canonicalModelId,
+        m.aggregatedCatalogState === 'active',
+      )
+    }
+  }
+  if (suppressGlobalEpochBump) {
+    await client.query("SELECT pg_notify('model_catalog_changed', ''), pg_notify('pricing_changed', '')")
+  }
+}
+
+/**
  * Publish one or more checked remote models into `remote_model_offers`, `model_catalog`
  * (`placement = 'remote_pool'`, `<slug>-remote`), and `model_pricing` (with " 远端" display name)
  * inside a SINGLE database transaction, aggregating availability across all eligible nodes/profiles.
@@ -1779,6 +1926,7 @@ export async function publishRemoteModelOffers(
             : 'grok'
 
     const published: RemoteModelOfferView[] = []
+    const plannedCatalogMutations: PlannedPublishCatalogMutation[] = []
     for (const item of input.offers) {
       const upstreamModelId = item.upstream_model_id.trim()
       const baseDisplayName = item.base_display_name.trim() || upstreamModelId
@@ -1927,88 +2075,51 @@ export async function publishRemoteModelOffers(
       )
       await client.query(`SELECT set_config('openclaude.catalog_sync', '0', true)`)
 
-      let needsFreshCatalogEntry = existingCat.rows.length === 0
-      if (existingCat.rows.length > 0) {
-        const prevRow = existingCat.rows[0]!
-        const entryId = prevRow.entry_id
-        const curState = String(prevRow.state)
-        const executionDrift =
-          curState !== 'staged' &&
-          (String(prevRow.engine ?? '') !== catalogEngine ||
-            String(prevRow.provider_id ?? '') !== providerId ||
-            String(prevRow.upstream_model_id ?? '') !== upstreamModelId ||
-            JSON.stringify(prevRow.capability_profile ?? {}) !== JSON.stringify(capabilityProfile))
-        if (executionDrift) {
-          if (curState === 'active') {
-            await client.query(`UPDATE model_catalog SET state = 'disabled' WHERE entry_id = $1`, [entryId])
-          }
-          await client.query(`UPDATE model_catalog SET state = 'retired' WHERE entry_id = $1`, [entryId])
-          needsFreshCatalogEntry = true
-        } else if (curState === 'staged') {
-          await client.query(
-            `UPDATE model_catalog
-                SET engine = $2,
-                    provider_id = $3,
-                    upstream_model_id = $4,
-                    capability_profile = $5::jsonb,
-                    context_window = $6,
-                    placement = 'remote_pool'
-              WHERE entry_id = $1`,
-            [entryId, catalogEngine, providerId, upstreamModelId, JSON.stringify(capabilityProfile), contextWindow],
-          )
-          if (aggregated.catalogState === 'active') {
-            await client.query(
-              `UPDATE model_catalog SET state = 'active', pool_auto_disabled = FALSE WHERE entry_id = $1`,
-              [entryId],
-            )
-          } else if (aggregated.catalogState === 'disabled') {
-            await client.query(`UPDATE model_catalog SET state = 'active' WHERE entry_id = $1`, [entryId])
-            await client.query(
-              `UPDATE model_catalog SET state = 'disabled', pool_auto_disabled = $2 WHERE entry_id = $1`,
-              [entryId, nextPoolAutoDisabled],
-            )
-          }
-        } else if (curState !== aggregated.catalogState && aggregated.catalogState !== 'staged') {
-          await client.query(
-            `UPDATE model_catalog
-                SET state = $2,
-                    placement = 'remote_pool',
-                    pool_auto_disabled = $3
-              WHERE entry_id = $1`,
-            [entryId, aggregated.catalogState, nextPoolAutoDisabled],
-          )
-        }
-      }
-      if (needsFreshCatalogEntry && (enabled || aggregated.catalogState !== 'staged')) {
-        const insCat = await client.query(
-          `INSERT INTO model_catalog
-             (model_id, engine, provider_id, upstream_model_id, context_window,
-              capability_profile, capability_schema_version, state, placement, pool_auto_disabled)
-           VALUES ($1, $2, $3, $4, $6, $5::jsonb, 1, 'staged', 'remote_pool', FALSE)
-           RETURNING entry_id`,
-          [
-            canonicalModelId,
-            catalogEngine,
-            providerId,
-            upstreamModelId,
-            JSON.stringify(capabilityProfile),
-            contextWindow,
-          ],
-        )
-        const entryId = insCat.rows[0]!.entry_id
-        if (aggregated.catalogState === 'active') {
-          await client.query(
-            `UPDATE model_catalog SET state = 'active', pool_auto_disabled = FALSE WHERE entry_id = $1`,
-            [entryId],
-          )
-        } else if (aggregated.catalogState === 'disabled') {
-          await client.query(`UPDATE model_catalog SET state = 'active' WHERE entry_id = $1`, [entryId])
-          await client.query(
-            `UPDATE model_catalog SET state = 'disabled', pool_auto_disabled = $2 WHERE entry_id = $1`,
-            [entryId, nextPoolAutoDisabled],
-          )
-        }
-      }
+      const prevRow = existingCat.rows[0]
+      const curState = prevRow
+        ? (String(prevRow.state) as 'staged' | 'active' | 'disabled')
+        : null
+      const executionDrift =
+        prevRow !== undefined &&
+        curState !== 'staged' &&
+        (String(prevRow.engine ?? '') !== catalogEngine ||
+          String(prevRow.provider_id ?? '') !== providerId ||
+          String(prevRow.upstream_model_id ?? '') !== upstreamModelId ||
+          JSON.stringify(prevRow.capability_profile ?? {}) !== JSON.stringify(capabilityProfile))
+      const needsFreshCatalogEntry = prevRow === undefined
+      const willInsertFresh =
+        (needsFreshCatalogEntry || executionDrift) &&
+        (enabled || aggregated.catalogState !== 'staged')
+      const hasCatalogWrite =
+        willInsertFresh ||
+        executionDrift ||
+        curState === 'staged' ||
+        (curState !== null &&
+          curState !== aggregated.catalogState &&
+          aggregated.catalogState !== 'staged')
+      plannedCatalogMutations.push({
+        canonicalModelId,
+        catalogEngine,
+        providerId,
+        upstreamModelId,
+        capabilityProfile,
+        contextWindow,
+        enabled,
+        aggregatedCatalogState: aggregated.catalogState,
+        nextPoolAutoDisabled,
+        existingEntryId: prevRow?.entry_id ?? null,
+        existingState: curState,
+        executionDrift,
+        needsFreshCatalogEntry,
+        hasCatalogWrite,
+        isPureRecovery: isPureRemoteAutoRecoveryTransition({
+          prevState: curState,
+          nextState: aggregated.catalogState,
+          poolAutoDisabled: existingPoolAutoDisabled,
+          executionDrift,
+          needsFreshCatalogEntry,
+        }),
+      })
 
       const r = offerRes.rows[0]!
       published.push({
@@ -2029,6 +2140,8 @@ export async function publishRemoteModelOffers(
         updated_at: new Date(r.updated_at ?? Date.now()).toISOString(),
       })
     }
+
+    await applyPublishedOfferCatalogMutations(client, plannedCatalogMutations)
 
     await client.query('COMMIT')
     return published

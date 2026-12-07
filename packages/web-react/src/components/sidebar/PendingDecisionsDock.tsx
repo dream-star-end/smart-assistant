@@ -34,9 +34,9 @@ import {
   resolvePendingDecision,
 } from "../../lib/api/wave4Api";
 import type { AuthSession } from "../../lib/types";
-import { cn } from "../../lib/utils";
 import { Alert, Badge, Button, IconButton, Spinner, useToast } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
+import { SolarIcon } from "../ui/SolarIcons";
 import type { LiveActivityItem } from "./liveActivity";
 import "./pendingDecisions.css";
 
@@ -106,16 +106,16 @@ function sourceIcon(source: PendingDecisionSource) {
     case "connector_write":
       return <Plug size={11} aria-hidden />;
     case "taskboard":
-      return <AtelierIcon name="tasks" size={12} />;
+      return <SolarIcon name="tasks" size={12} />;
     case "browser_handoff":
-      return <AtelierIcon name="sites" size={12} />;
+      return <SolarIcon name="sites" size={12} />;
   }
 }
 
 function riskBadge(risk: PendingDecisionItem["riskLevel"]) {
   if (risk === "critical") {
     return (
-      <Badge tone="danger" size="sm" className="oc-breathe-aura">
+      <Badge tone="danger" size="sm">
         极高风险
       </Badge>
     );
@@ -475,7 +475,7 @@ export function PendingDecisionsDock({
                   data-decision-id={item.id}
                   data-decision-source={item.source}
                   data-risk={item.riskLevel}
-                  className={cn("oc-pd-card", item.riskLevel === "critical" && "oc-breathe-aura")}
+                  className="oc-pd-card"
                 >
                   <div className="flex flex-wrap items-center gap-1">
                     <Badge tone="neutral" size="sm" className="gap-1">

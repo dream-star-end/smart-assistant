@@ -8,7 +8,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import type { Pool } from 'pg'
-import type { AntigravityRouteAuthority } from './antigravityRouteAuthority.js'
+import type { AntigravityRouteAuthority } from './billingContracts.js'
 
 import {
   ANTIGRAVITY_ENGINE_MODEL_IDS,

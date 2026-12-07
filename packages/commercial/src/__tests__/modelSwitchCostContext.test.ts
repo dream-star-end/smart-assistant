@@ -292,3 +292,252 @@ test('a changed failed-attempt identity changes the fingerprint a quote was sign
   )
   assert.notEqual(first.fingerprint, second.fingerprint)
 })
+
+test('consecutive zero-token failed starts on the same model continue without triggering model switch confirmation (OCV5-970)', async () => {
+  let capturedSql = ''
+  const db = {
+    query: async (sql: string) => {
+      if (sql.includes('model-switch-failed-start')) {
+        capturedSql = sql
+        return {
+          rows: [
+            {
+              dispatch_id: 'd-2',
+              tape_sha256: '9',
+              model: 'antigravity-gemini-4-neon-remote',
+              agent_id: 'main',
+              prior_failed_client_message_ids: ['msg-0-seal-rejected'],
+              prior_zero_crashed_tapes: [{ tapeId: '8', tapeSha256: '8' }],
+              messages: JSON.stringify([
+                { role: 'user', id: 'msg-0-seal-rejected' },
+                { id: 'anchor-0', role: 'assistant', _source: 'server', _turnTapeId: '8', _turnTapeSha256: '8', _turnTapeComplete: true },
+                { role: 'user', id: 'msg-1' },
+                { id: 'anchor', role: 'assistant', _source: 'server', _turnTapeId: '9', _turnTapeSha256: '9', _turnTapeComplete: true },
+              ]),
+            },
+          ],
+        }
+      }
+      if (sql.includes('FROM client_sessions cs')) {
+        return {
+          rows: [
+            {
+              history_revision: '5',
+              timeline_generation: '1',
+              has_content: true,
+              deleted_at: null,
+              archived: false,
+            },
+          ],
+        }
+      }
+      if (sql.includes('FROM client_session_turn_tapes')) {
+        return {
+          rows: [
+            {
+              ...crashedFirstTurn,
+              usage: { ...crashedFirstTurn.usage, model: 'antigravity-gemini-4-neon-remote' },
+            },
+          ],
+        }
+      }
+      return { rows: [] }
+    },
+  } as unknown as Pool
+
+  const ctx = await readSwitchContext(db, '3', 'webmx4oqx0aahh4pa', 'm-recover-1', {
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    targetAgent: 'main',
+  })
+  assert.equal(ctx.source, 'unchanged')
+  assert.equal(ctx.sourceModel, 'antigravity-gemini-4-neon-remote')
+  assert.equal(ctx.sourceAgent, 'main')
+  assert.match(capturedSql, /d2\.outcome IN \('crashed','interrupted','executed_error','not_accepted'\)/)
+  assert.match(capturedSql, /d2\.model=f\.model AND d2\.agent_id=f\.agent_id/)
+
+  // Switching to a different model still requires confirmation (fail-closed)
+  const diffModelCtx = await readSwitchContext(db, '3', 'webmx4oqx0aahh4pa', 'm-recover-1', {
+    targetModel: 'gpt-6.2-astra',
+    targetAgent: 'main',
+  })
+  assert.equal(diffModelCtx.source, 'unknown')
+  assert.equal(diffModelCtx.sourceModel, null)
+})
+
+test('unknown hot user row not backed by a same-model failed dispatch still fails closed (OCV5-970)', async () => {
+  const ctx = await readSwitchContext(
+    failedDb([
+      {
+        ...failedRow,
+        prior_failed_client_message_ids: ['msg-0-known'],
+        messages: JSON.stringify([
+          { role: 'user', id: 'msg-unproven-stranger' },
+          { role: 'user', id: 'msg-1' },
+          { id: 'anchor', role: 'assistant', _source: 'server', _turnTapeId: '9', _turnTapeSha256: '9', _turnTapeComplete: true },
+        ]),
+      },
+    ]),
+    '765',
+    'own',
+    'req-next',
+    { targetModel: 'cheap', targetAgent: 'main' },
+  )
+  assert.equal(ctx.source, 'unknown')
+  assert.equal(ctx.sourceModel, null)
+})
+
+test('cross-pool automatic fallback to local same-logical model stays unchanged on next turn (OCV5-1010)', async () => {
+  const localTape = {
+    ...tape('2', 'antigravity-gemini-4-neon'),
+    dispatch_id: '73d43d47-52e8-4564-b08b-73a2c5eb4f2a',
+    client_message_id: 'm-1',
+  }
+  const makePool = (dispatchModel: string, dispatchAgent = 'main') => {
+    let fallbackQueries = 0
+    const base = db([localTape])
+    const pool = {
+      query: async (sql: string, params: unknown[]) => {
+        if (sql.includes('model-switch-fallback-dispatch')) {
+          fallbackQueries++
+          return {
+            rows: [
+              {
+                model: dispatchModel,
+                agent_id: dispatchAgent,
+                dispatch_id: localTape.dispatch_id,
+              },
+            ],
+          }
+        }
+        return base.query(sql, params)
+      },
+    } as unknown as Pool
+    return { pool, getFallbackQueries: () => fallbackQueries }
+  }
+
+  // Turn 1 requested -remote, automatically fell back to local; Turn 2 still sends -remote -> unchanged.
+  const autoFallback = makePool('antigravity-gemini-4-neon-remote')
+  const unchanged = await readSwitchContext(autoFallback.pool, '3', 'own', 'm-2', {
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    targetAgent: 'main',
+  })
+  assert.equal(unchanged.source, 'unchanged')
+  assert.equal(unchanged.sourceModel, 'antigravity-gemini-4-neon')
+  assert.equal(unchanged.sourceRequestedModel, 'antigravity-gemini-4-neon-remote')
+  assert.equal(autoFallback.getFallbackQueries(), 1)
+
+  // Manual switch from local -> remote (Turn 1 dispatch was actually local) MUST NOT be exempt.
+  const manualSwitch = makePool('antigravity-gemini-4-neon')
+  const manual = await readSwitchContext(manualSwitch.pool, '3', 'own', 'm-2', {
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    targetAgent: 'main',
+  })
+  assert.equal(manual.source, 'last-call')
+  assert.equal(manual.sourceRequestedModel, 'antigravity-gemini-4-neon')
+
+  // Agent change after cross-pool fallback MUST NOT be exempt.
+  const agentChange = await readSwitchContext(autoFallback.pool, '3', 'own', 'm-2', {
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    targetAgent: 'research-assistant',
+  })
+  assert.equal(agentChange.source, 'last-call')
+
+  // Switching to a different logical model skips fallback lookup and stays chargeable.
+  const otherModel = makePool('antigravity-gemini-4-neon-remote')
+  const switched = await readSwitchContext(otherModel.pool, '3', 'own', 'm-2', {
+    targetModel: 'antigravity-gemini-4-carbon-remote',
+    targetAgent: 'main',
+  })
+  assert.equal(switched.source, 'last-call')
+  assert.equal(otherModel.getFallbackQueries(), 0)
+})
+
+test('empty-usage crashed first turn (SERVICE_RESTART) continues on the same model without confirmation while blocking cross-model switch', async () => {
+  let capturedSql = ''
+  const emptyUsageCrashedTape = {
+    tape_id: 'ec9b3e6844e5218b10cce0a91a0955eac27a2c7d8b6997cc9bbc14c135b817cc',
+    tape_sha256: 'dfe165bb22f45d7e11fc50ceff5be8de9856e08331074e116c24ebebcb42ef23',
+    agent_id: 'main',
+    status: 'crashed',
+    usage: {},
+    finalized_at: '1796355584348',
+    created_at: '1796352718408',
+    client_message_id: 'm-mx8e0w8u-9-5na4',
+    dispatch_id: 'a31ca792-42cc-4503-a669-001283648abc',
+  }
+  const pool = {
+    query: async (sql: string) => {
+      if (sql.includes('model-switch-failed-start')) {
+        capturedSql = sql
+        return {
+          rows: [
+            {
+              dispatch_id: emptyUsageCrashedTape.dispatch_id,
+              tape_sha256: emptyUsageCrashedTape.tape_sha256,
+              model: 'antigravity-gemini-4-neon-remote',
+              agent_id: 'main',
+              messages: JSON.stringify([
+                { id: 'm-mx8e0w8u-9-5na4', role: 'user', text: '这是啥问题修一下' },
+                {
+                  id: 'srv-webmx8e0maxqkcbov-main-t1',
+                  role: 'assistant',
+                  ts: 1796352718408,
+                  _source: 'server',
+                  _turnTapeId: emptyUsageCrashedTape.tape_id,
+                  _turnTapeSha256: emptyUsageCrashedTape.tape_sha256,
+                  _turnTapeComplete: true,
+                  _turnTapeRecordCount: 114,
+                  _turnTapePhysicalRecordCount: 114,
+                  _turnTapeLogicalRecordCount: 114,
+                  _seq: 3,
+                  _orderSeq: 2,
+                },
+              ]),
+            },
+          ],
+        }
+      }
+      if (sql.includes('FROM client_sessions cs')) {
+        return {
+          rows: [
+            {
+              history_revision: '3',
+              timeline_generation: '4',
+              has_content: true,
+              deleted_at: null,
+              archived: false,
+            },
+          ],
+        }
+      }
+      if (sql.includes('FROM client_session_turn_tapes')) return { rows: [emptyUsageCrashedTape] }
+      return { rows: [] }
+    },
+  } as unknown as Pool
+
+  const sameModel = await readSwitchContext(pool, '3', 'webmx8e0maxqkcbov', 'm-next', {
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    targetAgent: 'main',
+  })
+  assert.equal(sameModel.source, 'unchanged')
+  assert.equal(sameModel.sourceModel, 'antigravity-gemini-4-neon-remote')
+  assert.equal(sameModel.sourceAgent, 'main')
+  assert.equal(sameModel.tokens, null)
+  assert.match(capturedSql, /root\.usage='\{\}'::jsonb/)
+  assert.match(capturedSql, /d\.model IS NOT NULL AND d\.model<>'gpt-image-2'/)
+
+  const diffModel = await readSwitchContext(pool, '3', 'webmx8e0maxqkcbov', 'm-next', {
+    targetModel: 'box-claude-opus-5-5',
+    targetAgent: 'main',
+  })
+  assert.equal(diffModel.source, 'unknown')
+  assert.equal(diffModel.sourceModel, null)
+  assert.equal(diffModel.tokens, null)
+
+  const diffAgent = await readSwitchContext(pool, '3', 'webmx8e0maxqkcbov', 'm-next', {
+    targetModel: 'antigravity-gemini-4-neon-remote',
+    targetAgent: 'other-agent',
+  })
+  assert.equal(diffAgent.source, 'unknown')
+  assert.equal(diffAgent.sourceModel, null)
+})

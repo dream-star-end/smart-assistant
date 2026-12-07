@@ -33,7 +33,8 @@ import {
   type AskUserWaiterAnswer,
 } from './askUserWaiter.js'
 import { fetchAskUserPermissionCard, getV3MasterSinkOrNull, readV3MasterSinkConfig } from './v3MasterSink.js'
-import { makePeerKey, sanitizeEngineAskUserQuestions, sanitizeAskUserQuestionUpdatedInput } from './server.js'
+import { makePeerKey } from './gatewayTypes.js'
+import { sanitizeAskUserQuestionUpdatedInput, sanitizeEngineAskUserQuestions } from './askUserSanitize.js'
 import {
   _patchDetachedAskUserResolved,
   _persistDetachedAskUserCard,
@@ -48,6 +49,7 @@ import {
   notifyPeerBrowserPresence,
   scheduleDisconnectedAskUserForPeer,
 } from './askUserDisconnectedDetach.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 export {
   DISCONNECTED_ASK_USER_DETACH_MS,
   __setDisconnectedAskUserDetachMsForTests,
@@ -57,7 +59,6 @@ export {
   type PatchDetachedAskUserResolvedPending,
   type PersistDetachedAskUserCardArgs,
 }
-import type { Gateway } from './server.js'
 
 export interface AskUserPermissionsHost {
   _askUserWaiters: Gateway['_askUserWaiters']

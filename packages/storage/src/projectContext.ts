@@ -19,6 +19,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { atomicWriteJson } from '@openclaude/kernel'
 import { acquireFileLock } from './memoryShared.js'
 import { paths } from './paths.js'
 import type { ProjectFileLocations } from './authorityPaths.js'
@@ -320,7 +321,7 @@ async function writeFileAtomic(target: string, body: string, mode = 0o600): Prom
 }
 
 async function persistMetaUnlocked(meta: ProjectContextMeta): Promise<void> {
-  await writeFileAtomic(paths.projectMeta(meta.boardProjectId), `${JSON.stringify(meta, null, 2)}\n`)
+  await atomicWriteJson(paths.projectMeta(meta.boardProjectId), meta, { dirMode: 0o700 })
 }
 
 /** Monotonic bump for official instruction/memory/skill/workspace changes. */

@@ -131,11 +131,20 @@ describe("tape job alerts (OCV5-663)", () => {
           assert.equal(f.scans(), 2, "terminal transition bypasses scan cooldown");
           assert.equal(f.events.length, 1);
           assert.equal(f.events[0]!.event_type, "ops.tape_job_stuck");
+          assert.equal(f.events[0]!.dedupe_key, "ops.tape_job_stuck:summary:2026-10-30");
           assert.equal(f.events[0]!.dedupe_all_statuses, true);
-          assert.equal(f.events[0]!.body, `session=session-1 tape=aaaaaaaaaaaa attempt=${kind === "materialization" ? 8 : 30} error_class=${kind}_failed`);
+          assert.equal(f.events[0]!.title, "turn_tape 作业需要检查（1 个异常）");
+          assert.equal(
+            f.events[0]!.body,
+            `异常分布: ${kind}_failed=1\nsession=session-1 tape=aaaaaaaaaaaa attempt=${kind === "materialization" ? 8 : 30} error_class=${kind}_failed`,
+          );
           assert.equal(JSON.stringify(f.events).includes("SECRET"), false);
           assert.equal(JSON.stringify(f.events).includes("PRIVATE"), false);
-          assert.equal(f.events[0]!.payload, undefined);
+          assert.deepEqual(f.events[0]!.payload, {
+            count: 1,
+            by_error_class: { [`${kind}_failed`]: 1 },
+            sample_job_ids: ["10000000-0000-0000-0000-000000000001"],
+          });
         } finally { await h.stop(); }
       });
     }
@@ -154,14 +163,74 @@ describe("tape job alerts (OCV5-663)", () => {
       await h.runNow();
       assert.equal(f.events.length, 2);
       assert.equal(f.events[0]!.dedupe_key, f.events[1]!.dedupe_key);
-      assert.equal(f.events[0]!.dedupe_key, "ops.tape_job_stuck:10000000-0000-0000-0000-000000000001:2026-10-30");
+      assert.equal(f.events[0]!.dedupe_key, "ops.tape_job_stuck:summary:2026-10-30");
       const restarted = startTapeJobScheduler(f.deps);
       try { await restarted.runNow(); } finally { await restarted.stop(); }
       assert.equal(f.events[2]!.dedupe_key, f.events[0]!.dedupe_key);
       f.advance(24 * 60 * 60_000);
       await h.runNow();
-      assert.equal(f.events[3]!.dedupe_key, "ops.tape_job_stuck:10000000-0000-0000-0000-000000000001:2026-10-31");
+      assert.equal(f.events[3]!.dedupe_key, "ops.tape_job_stuck:summary:2026-10-31");
     } finally { await h.stop(); }
+  });
+
+  test("aggregates multiple stuck jobs into one daily summary alert with truncation", async () => {
+    const clock = Date.parse("2026-10-30T08:00:00Z");
+    const events: import("../admin/alertOutbox.js").AlertEventInput[] = [];
+    const candidates = Array.from({ length: 12 }, (_, idx) => ({
+      job_id: `job-${idx + 1}`,
+      session_id: `sess-${idx + 1}`,
+      tape_id: `${String(idx + 1).padStart(2, "0")}${"b".repeat(62)}`,
+      attempt: idx + 1,
+      error_class: idx < 7 ? "materialization_failed" : "settlement_failed",
+    }));
+    const pool = {
+      async query(sql: string) {
+        if (sql.includes("AS error_class")) return { rows: candidates };
+        return { rows: [] };
+      },
+    };
+    const h = startTapeJobScheduler({
+      pool: pool as unknown as Pool,
+      intervalMs: 60_000,
+      _deps: {
+        now: () => clock,
+        enqueueAlert: (async (event) => {
+          events.push(event);
+          return {
+            enqueued: 1,
+            suppressed: 0,
+            deduped: 0,
+            skipped_no_channels: false,
+            silenceReason: null,
+            inbox_fallback: false,
+            inbox_mirror: false,
+          };
+        }) as typeof import("../admin/alertOutbox.js").enqueueAlert,
+      },
+    });
+    try {
+      await h.runNow();
+      assert.equal(events.length, 1, "multiple stuck jobs must produce one summary alert");
+      const ev = events[0]!;
+      assert.equal(ev.event_type, "ops.tape_job_stuck");
+      assert.equal(ev.severity, "warning");
+      assert.equal(ev.dedupe_key, "ops.tape_job_stuck:summary:2026-10-30");
+      assert.equal(ev.dedupe_all_statuses, true);
+      assert.equal(ev.title, "turn_tape 作业需要检查（12 个异常）");
+      const lines = ev.body.split("\n");
+      assert.equal(lines[0], "异常分布: materialization_failed=7, settlement_failed=5");
+      assert.equal(lines.length, 12, "1 header + 10 sample lines + 1 omission line");
+      assert.equal(lines[1], "session=sess-1 tape=01bbbbbbbbbb attempt=1 error_class=materialization_failed");
+      assert.equal(lines[10], "session=sess-10 tape=10bbbbbbbbbb attempt=10 error_class=settlement_failed");
+      assert.equal(lines[11], "(另略 2 条)");
+      assert.deepEqual(ev.payload, {
+        count: 12,
+        by_error_class: { materialization_failed: 7, settlement_failed: 5 },
+        sample_job_ids: candidates.slice(0, 10).map((c) => c.job_id),
+      });
+    } finally {
+      await h.stop();
+    }
   });
 
   test("alert errors do not block normal settlement or disable future scans", async () => {

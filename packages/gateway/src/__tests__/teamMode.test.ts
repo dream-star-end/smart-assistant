@@ -50,6 +50,7 @@ const FULL = view([
   row('antigravity-gemini-4-neon', 'antigravity'),
   row('antigravity-gemini-4-carbon', 'antigravity'),
   row('grok-build', 'grok'),
+  row('MiniMax-M4', 'ccb'),
   row('deepseek-v4-pro', 'ccb'),
   row('deepseek-v4-flash', 'ccb'),
   row('kimi-k3', 'ccb'),
@@ -73,20 +74,21 @@ describe('modelFamily', () => {
 })
 
 describe('pickDeliberationPanel', () => {
-  it('默认 3 个不同四大家族强档,排除队长型号所在家族,排除 cursor 与非四大家族', () => {
+  it('默认 3 个不同四大家族强档(反重力优先 + GPT + MiniMax-M4),排除队长型号所在家族,排除 cursor 与退役 Grok', () => {
     const panel = pickDeliberationPanel(FULL, { excludeModel: 'glm-5.3-zai' })
     assert.equal(panel.length, 3)
     const fams = new Set(panel.map((p) => p.family))
     assert.equal(fams.size, 3)
     assert.ok(!fams.has('zhipu'), '非四大家族不进 panel')
+    assert.ok(!fams.has('xai'), '退役 Grok 不进 panel')
     assert.ok(!panel.some((p) => p.engine === 'cursor'))
     assert.deepEqual(
       panel.map((p) => p.modelId),
-      ['gpt-6.2-astra', 'antigravity-gemini-4-neon', 'grok-build'],
+      ['antigravity-gemini-4-neon', 'gpt-6.2-astra', 'MiniMax-M4'],
     )
   })
 
-  it('requireLocalEngines(商业生产非豁免)可选用全部商业可委派四大家族引擎(codex/antigravity/grok/ccb)并排除 cursor 与非四大家族', () => {
+  it('requireLocalEngines(商业生产非豁免)可选用全部商业可委派四大家族引擎(codex/antigravity/ccb)并排除 cursor 与退役 Grok', () => {
     const panel = pickDeliberationPanel(FULL, {
       excludeModel: 'gpt-6.2-astra',
       requireLocalEngines: true,
@@ -94,7 +96,7 @@ describe('pickDeliberationPanel', () => {
     assert.ok(!panel.some((p) => p.engine === 'cursor'))
     assert.deepEqual(
       panel.map((p) => p.modelId),
-      ['antigravity-gemini-4-neon', 'grok-build', 'deepseek-v4-flash'],
+      ['antigravity-gemini-4-neon', 'MiniMax-M4', 'deepseek-v4-flash'],
     )
   })
 
@@ -102,7 +104,6 @@ describe('pickDeliberationPanel', () => {
     const small = view([
       row('glm-5.3-zai', 'ccb'),
       row('kimi-k3', 'ccb'),
-      row('MiniMax-M3', 'ccb'),
       row('deepseek-v4-flash', 'ccb'),
     ])
     const panel = pickDeliberationPanel(small, { excludeModel: 'glm-5.3-zai' })
@@ -113,13 +114,13 @@ describe('pickDeliberationPanel', () => {
     assert.deepEqual(pickDeliberationPanel(view([]), {}), [])
   })
 
-  it('DELIBERATION_PANEL_PREFERENCE 收紧为四大家族强档优先池 (OCV5-897)', () => {
+  it('DELIBERATION_PANEL_PREFERENCE 收紧为反重力优先的四大家族强档优先池 (OCV5-1090)', () => {
     assert.deepEqual([...DELIBERATION_PANEL_PREFERENCE], [
-      'gpt-6.2-astra',
-      'gpt-6.2-sol',
       'antigravity-gemini-4-neon',
       'antigravity-gemini-4-carbon',
-      'grok-build',
+      'gpt-6.2-astra',
+      'gpt-6.2-sol',
+      'MiniMax-M4',
       'deepseek-v4-flash',
     ])
   })
@@ -127,15 +128,15 @@ describe('pickDeliberationPanel', () => {
 
 describe('pickReviewerModel', () => {
   it('审查员 ≠ 队长家族且限定四大家族;审议时还避开 panel 成员', () => {
-    assert.equal(pickReviewerModel(FULL, { leaderModel: 'glm-5.3-zai' }), 'gpt-6.2-astra')
+    assert.equal(pickReviewerModel(FULL, { leaderModel: 'glm-5.3-zai' }), 'antigravity-gemini-4-neon')
     assert.equal(
       pickReviewerModel(FULL, {
         leaderModel: 'glm-5.3-zai',
-        avoidModels: ['gpt-6.2-astra', 'antigravity-gemini-4-neon', 'grok-build'],
+        avoidModels: ['antigravity-gemini-4-neon', 'gpt-6.2-astra', 'MiniMax-M4'],
       }),
       'deepseek-v4-flash',
     )
-    // 商业模式 requireLocalEngines 同样能跨 codex/antigravity/grok/ccb 选审查员
+    // 商业模式 requireLocalEngines 同样能跨 codex/antigravity/ccb 选审查员
     assert.equal(
       pickReviewerModel(FULL, {
         leaderModel: 'gpt-6.2-astra',
@@ -291,8 +292,9 @@ describe('buildTeamPreamble', () => {
     assert.match(p, /## 第一步:分类/)
     assert.match(p, /审议类/)
     assert.match(p, /执行类/)
+    assert.match(p, /`antigravity-gemini-4-neon`（google）/)
     assert.match(p, /`gpt-6\.2-astra`（openai）/)
-    assert.match(p, /delegate_tasks\(\{ tasks: \[\{ model: "gpt-6\.2-astra", goal: "<同一个问题>" \}/)
+    assert.match(p, /delegate_tasks\(\{ tasks: \[\{ model: "antigravity-gemini-4-neon", goal: "<同一个问题>" \}/)
     assert.match(p, /request_review\(draft, mode="deliberation"\)/)
     assert.match(p, /request_review\(draft, mode="execution"\)/)
     assert.match(p, /约为单模型直答的 5 倍/)
@@ -362,7 +364,7 @@ describe('OCV5-882 Antigravity & Box family grouping', () => {
     }
   })
 
-  it('pickDeliberationPanel 绝不把两款 Gemini 4 当跨家族,且只选中四大家族强档代表(排除 Claude)', () => {
+  it('pickDeliberationPanel 绝不把两款 Gemini 4 当跨家族,且只选中四大家族强档代表(排除 Claude 与退役 Grok)', () => {
     const modern = view([
       row('antigravity-gemini-4-neon', 'antigravity'),
       row('antigravity-gemini-4-carbon', 'antigravity'),
@@ -370,13 +372,14 @@ describe('OCV5-882 Antigravity & Box family grouping', () => {
       row('antigravity-orchestrator-neon', 'antigravity'),
       row('box-claude-opus-5-5', 'ccb'),
       row('gpt-6.2-astra', 'codex'),
+      row('MiniMax-M4', 'ccb'),
       row('grok-build', 'grok'),
       row('deepseek-v4-flash', 'ccb'),
     ])
     const panelForGpt = pickDeliberationPanel(modern, { excludeModel: 'gpt-6.2-astra' })
     assert.deepEqual(
       panelForGpt.map((p) => p.modelId),
-      ['antigravity-gemini-4-neon', 'grok-build', 'deepseek-v4-flash'],
+      ['antigravity-gemini-4-neon', 'MiniMax-M4', 'deepseek-v4-flash'],
     )
     assert.equal(panelForGpt.filter((p) => p.family === 'google').length, 1)
 
@@ -385,12 +388,12 @@ describe('OCV5-882 Antigravity & Box family grouping', () => {
     })
     assert.deepEqual(
       panelForGemini.map((p) => p.modelId),
-      ['gpt-6.2-astra', 'grok-build', 'deepseek-v4-flash'],
+      ['gpt-6.2-astra', 'MiniMax-M4', 'deepseek-v4-flash'],
     )
     assert.equal(
-      panelForGemini.some((p) => p.family === 'google' || p.family === 'anthropic'),
+      panelForGemini.some((p) => p.family === 'google' || p.family === 'anthropic' || p.family === 'xai'),
       false,
-      'Gemini 队长时 panel 不得塞入 google 或非四大家族成员',
+      'Gemini 队长时 panel 不得塞入 google、anthropic 或已退役 xai 成员',
     )
   })
 

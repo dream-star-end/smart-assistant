@@ -12,15 +12,13 @@ import {
   type JobTerminal,
 } from '@openclaude/protocol'
 
+import {
+  ORIGIN_MESSAGE_PREVIOUSLY_FAILED_CODE,
+  type CronOriginFireResult,
+} from './originInjectBackoff.js'
+
 export type CronResumeMode = 'isolated' | 'origin-session'
-
-export type CronOriginFireResult =
-  | { kind: 'fallback' }
-  | { kind: 'injected' }
-  | { kind: 'retryable_failure'; code: string }
-  | { kind: 'terminal_failure'; code: string }
-
-import { ORIGIN_MESSAGE_PREVIOUSLY_FAILED_CODE } from './originInjectBackoff.js'
+export type { CronOriginFireResult }
 export { ORIGIN_MESSAGE_PREVIOUSLY_FAILED_CODE }
 
 export type OriginWebchatSession = {

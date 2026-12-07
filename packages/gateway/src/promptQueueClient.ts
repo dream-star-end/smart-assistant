@@ -6,9 +6,15 @@ import {
   PROMPT_QUEUE_MAX_TOTAL_CONTENT_BYTES,
   PROMPT_QUEUE_MUTATION_PATH,
   PROMPT_QUEUE_SNAPSHOT_PATH,
+  isCollaborationMode,
   isCursorContextTier,
   isServiceTier,
+  sanitizeExpertTeamPayload,
+  sanitizeRoundtableHandoffPayload,
+  type CollaborationMode,
   type CursorContextTier,
+  type ExpertTeamPayload,
+  type RoundtableHandoffPayload,
   type ServiceTier,
   type PromptQueueMutationFrame,
   type PromptQueueSnapshot,
@@ -67,9 +73,11 @@ export interface PromptQueueDetail {
     effortLevel?: string | null
     teamMode?: boolean
     swarmMode?: boolean
-    collabMode?: 'solo' | 'advisor' | 'team'
+    collabMode?: CollaborationMode
     advisorModel?: string
     collabConfigVersion?: string
+    expertTeam?: ExpertTeamPayload
+    roundtableHandoff?: RoundtableHandoffPayload
     contextTier?: CursorContextTier
     serviceTier?: ServiceTier | null
   }
@@ -490,7 +498,7 @@ function assertOwner(value: unknown, expected: PromptQueueWireOwner, userId: str
 
 function assertRequestedExecution(value: unknown, agentId: string): void {
   const execution = record(value, 'requestedExecution')
-  assertOnlyKeys(execution, ['agentId', 'model', 'modelSwitchId', 'modelSwitchConsent', 'effortLevel', 'teamMode', 'swarmMode', 'collabMode', 'advisorModel', 'collabConfigVersion', 'contextTier', 'serviceTier'], 'requestedExecution')
+  assertOnlyKeys(execution, ['agentId', 'model', 'modelSwitchId', 'modelSwitchConsent', 'effortLevel', 'teamMode', 'swarmMode', 'collabMode', 'advisorModel', 'collabConfigVersion', 'expertTeam', 'roundtableHandoff', 'contextTier', 'serviceTier'], 'requestedExecution')
   if (execution.agentId !== agentId) invalidResponse('requestedExecution.agentId mismatch')
   if (execution.model !== undefined && typeof execution.model !== 'string')
     invalidResponse('requestedExecution.model invalid')
@@ -512,12 +520,7 @@ function assertRequestedExecution(value: unknown, agentId: string): void {
   if (execution.swarmMode !== undefined && typeof execution.swarmMode !== 'boolean') {
     invalidResponse('requestedExecution.swarmMode invalid')
   }
-  if (
-    execution.collabMode !== undefined &&
-    execution.collabMode !== 'solo' &&
-    execution.collabMode !== 'advisor' &&
-    execution.collabMode !== 'team'
-  ) {
+  if (execution.collabMode !== undefined && !isCollaborationMode(execution.collabMode)) {
     invalidResponse('requestedExecution.collabMode invalid')
   }
   if (execution.advisorModel !== undefined && typeof execution.advisorModel !== 'string') {
@@ -525,6 +528,15 @@ function assertRequestedExecution(value: unknown, agentId: string): void {
   }
   if (execution.collabConfigVersion !== undefined && typeof execution.collabConfigVersion !== 'string') {
     invalidResponse('requestedExecution.collabConfigVersion invalid')
+  }
+  if (execution.expertTeam !== undefined && sanitizeExpertTeamPayload(execution.expertTeam) === undefined) {
+    invalidResponse('requestedExecution.expertTeam invalid')
+  }
+  if (
+    execution.roundtableHandoff !== undefined &&
+    sanitizeRoundtableHandoffPayload(execution.roundtableHandoff) === undefined
+  ) {
+    invalidResponse('requestedExecution.roundtableHandoff invalid')
   }
   if (execution.contextTier !== undefined && !isCursorContextTier(execution.contextTier)) {
     invalidResponse('requestedExecution.contextTier invalid')

@@ -60,24 +60,27 @@ import {
   formatTransientCircuitOpenError,
   resolveTransientBreakerThreshold,
 } from './transientRetryCircuit.js'
-import {
-  _tapeErrorCodeForGenericFailure,
-  _wireTerminalCodeForTape,
-  BOX_ACTIVE_TURN_IDLE_MS,
-  BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS,
-  pickTurnSilentBackstopMs,
-  applyTurnIdleTimeoutTick,
-  takeDurableEventOrdinal,
-  persistServerAuthoredTurnOutcome,
-} from './sessionManager.js'
+import { pickTurnSilentBackstopMs } from './engine/engineIdleTimeouts.js'
+import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import { log } from './sessionManagerLog.js'
-import type { SessionManager, AgentSession } from './sessionManager.js'
+import type { SessionHostPort as SessionManager } from './contracts/sessionHostPort.js'
+import type { AgentSession } from './sessionTypes.js'
 import type { TurnQueueLifecycle, TurnUserInput } from './session/types.js'
 import {
+  BOX_ACTIVE_TURN_IDLE_MS,
+  BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS,
   SESSION_PERSIST_QUEUED_NOTICE,
+  _wireTerminalCodeForTape,
   activeGoalAttribution,
+  applyTurnIdleTimeoutTick,
   scheduleSessionOutputAssetCollection,
+  takeDurableEventOrdinal,
 } from './session/sessionUtils.js'
+
+function _tapeErrorCodeForGenericFailure(detail: string | undefined): string {
+  const cls = classifyRunError(detail)
+  return cls.code === 'unknown' ? 'ENGINE_ERROR' : cls.code
+}
 import {
   createTurnAttemptState,
   type TurnAttemptParams,

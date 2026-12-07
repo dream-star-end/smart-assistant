@@ -11,9 +11,24 @@
 
 import { RUNTIME_RECYCLE_DRAIN_PATH } from "@openclaude/protocol";
 import {
+  acquireContainerStopInFlight,
+  clearContainerCrashFence,
+  isContainerCrashFenced,
   isContainerStopInFlight,
   isContainerStopTainted,
+  markContainerCrashFenced,
 } from "../dispatch/containerStopFence.js";
+import {
+  DEFAULT_HEALTHZ_SELF_HEAL_COLD_START_GRACE_MS,
+  DEFAULT_HEALTHZ_SELF_HEAL_COOLDOWN_MS,
+  DEFAULT_HEALTHZ_SELF_HEAL_MIN_FAILURES,
+  DEFAULT_HEALTHZ_SELF_HEAL_RESET_GAP_MS,
+  DEFAULT_HEALTHZ_SELF_HEAL_UNREADY_DURATION_MS,
+  V3HealthzSelfHealTracker,
+  type V3HealthzSelfHealConfig,
+  type V3HealthzSelfHealEvent,
+} from "./v3HealthzSelfHeal.js";
+export type { V3HealthzSelfHealConfig, V3HealthzSelfHealEvent };
 import { ContainerUnreadyError } from "../ws/userChatBridge.js";
 import { SupervisorError, type SupervisorErrorCode } from "./types.js";
 import {
@@ -71,6 +86,10 @@ import {
   RUNTIME_BOOT_HASH_LABEL_KEY,
   RUNTIME_BUNDLE_REV_LABEL_KEY,
 } from "./platformBundle.js";
+import {
+  RUNTIME_MOUNT_MODE_LABEL_KEY,
+  RUNTIME_MOUNT_MODE_SYMLINK,
+} from "./runtimeSymlinkMount.js";
 
 /** 前端 retry-after 提示秒数(provision 中)。冷启平均 5-8s,5s 比较合理。 */
 const RETRY_AFTER_PROVISIONING_SEC = 5;
@@ -283,6 +302,13 @@ export interface EnsureRunningOptions {
    * (waitContainerReady 在 finally 段 fill(0))。所以这里每次都现 hydrate 新 target。
    */
   resolveBridgeTunnelTarget?: (hostId: string) => Promise<NodeAgentTarget>;
+  /**
+   * OCV5-1050 P1-3: running-container `/healthz` continuous-unready self-heal thresholds
+   * (cold-start grace, unready duration, consecutive failure count, cooldown, stale-gap reset).
+   */
+  healthzSelfHeal?: V3HealthzSelfHealConfig;
+  /** Optional observability hook invoked whenever `/healthz` self-heal triggers teardown + rebuild. */
+  onHealthzSelfHeal?: (event: V3HealthzSelfHealEvent) => void;
 }
 
 /**
@@ -446,7 +472,12 @@ export function computeRuntimeStale(
   }
 
   // (b) release label staleness(desired 非空才评估)
-  if (desired.release) {
+  // P1 (OCV5-957): 软链挂载容器(`mount_mode=symlink`)挂只读父目录并经 `runtime-current` 原子解析新版本,
+  // 仅 release 变更无需杀掉运行中容器(imageId / bootHash 变更仍正常触发滚动升级);
+  // 传统直接 bind-mount 容器(无此 label)100% 保持原 releaseStale 回收语义。
+  const isSymlinkReleaseMount =
+    status.labels?.[RUNTIME_MOUNT_MODE_LABEL_KEY] === RUNTIME_MOUNT_MODE_SYMLINK;
+  if (desired.release && !isSymlinkReleaseMount) {
     const cur = status.labels?.[RUNTIME_RELEASE_LABEL_KEY];
     if (cur !== desired.release) {
       reasons.push(`release ${cur ?? "<missing>"} != ${desired.release}`);
@@ -477,6 +508,11 @@ export function computeRuntimeStale(
 function bundleRevOfStatus(status: V3ContainerStatus): string | undefined {
   const rev = status.labels?.[RUNTIME_BUNDLE_REV_LABEL_KEY];
   return typeof rev === "string" && rev !== "" ? rev : undefined;
+}
+
+function runtimeReleaseOfStatus(status: V3ContainerStatus): string | undefined {
+  const release = status.labels?.[RUNTIME_RELEASE_LABEL_KEY];
+  return typeof release === "string" && release !== "" ? release : undefined;
 }
 
 /**
@@ -595,6 +631,126 @@ async function convergeRetiringStatusOrThrow(
   }
 }
 
+function emitHealthzSelfHealAlert(
+  healEvent: V3HealthzSelfHealEvent,
+  onHealthzSelfHeal?: (event: V3HealthzSelfHealEvent) => void,
+): void {
+  console.warn(
+    "[v3ensureRunning] healthz unready self-heal triggered — tearing down frozen container",
+    healEvent,
+  );
+  safeEnqueueAlert({
+    event_type: EVENTS.CONTAINER_PROVISION_FAILED,
+    severity: "warning",
+    title: `容器 /healthz 连续超时触发自动强拆重建 [uid=${healEvent.uid}]`,
+    body:
+      `uid=${healEvent.uid} 容器 containerId=${healEvent.containerId}(docker=${healEvent.dockerContainerId}) ` +
+      `处于 running 但 /healthz 连续失败 ${healEvent.consecutiveFailures} 次、持续 ${Math.round(healEvent.unreadyElapsedMs / 1000)}s` +
+      `(everReady=${healEvent.everReady})，已触发自动强拆重建。`,
+    payload: {
+      uid: healEvent.uid,
+      reason: "healthz_unready_self_heal",
+      container_id: healEvent.containerId,
+      docker_container_id: healEvent.dockerContainerId,
+      host_id: healEvent.hostId,
+      consecutive_failures: healEvent.consecutiveFailures,
+      unready_elapsed_ms: healEvent.unreadyElapsedMs,
+      ever_ready: healEvent.everReady,
+    },
+    dedupe_key: `container.healthz_self_heal:${healEvent.uid}:${healEvent.containerId}`,
+  });
+  onHealthzSelfHeal?.(healEvent);
+}
+
+async function handleRunningContainerHealthzUnready(args: {
+  readonly deps: V3SupervisorDeps;
+  readonly uidBig: bigint;
+  readonly uid: number;
+  readonly status: V3ContainerStatus;
+  readonly probeStartedAt: number;
+  readonly probeFinishedAt: number;
+  readonly healthzSelfHeal: V3HealthzSelfHealTracker;
+  readonly onHealthzSelfHeal?: (event: V3HealthzSelfHealEvent) => void;
+}): Promise<void> {
+  const { deps, uidBig, uid, status, probeStartedAt, probeFinishedAt, healthzSelfHeal } = args;
+  const decision = healthzSelfHeal.recordUnready({
+    containerId: status.containerId,
+    dockerContainerId: status.dockerContainerId,
+    probeStartedAtMs: probeStartedAt,
+    nowMs: probeFinishedAt,
+  });
+  if (decision.action !== "self_heal") {
+    if (decision.consecutiveFailures >= 2) {
+      console.warn("[v3ensureRunning] running container healthz unready (waiting before self-heal)", {
+        uid,
+        containerId: status.containerId,
+        dockerContainerId: status.dockerContainerId,
+        reason: decision.reason,
+        consecutiveFailures: decision.consecutiveFailures,
+        unreadyElapsedMs: decision.unreadyElapsedMs,
+        coldStartRemainingMs: decision.coldStartRemainingMs,
+        everReady: decision.everReady,
+      });
+    }
+    throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "starting");
+  }
+  if (
+    status.retiring === true
+    || isContainerStopInFlight(status.containerId)
+    || isContainerStopTainted(status.containerId)
+  ) {
+    throw new ContainerUnreadyError(2, "starting");
+  }
+  await assertNoOpenMigrationForUser(uidBig, deps.pool);
+  const healGate = healthzSelfHeal.tryBeginSelfHeal(uid, status.containerId, probeFinishedAt);
+  if (!healGate.ok) {
+    if (healGate.reason === "cooldown") {
+      console.warn("[v3ensureRunning] healthz unready self-heal suppressed by cooldown", {
+        uid,
+        containerId: status.containerId,
+        dockerContainerId: status.dockerContainerId,
+        consecutiveFailures: decision.consecutiveFailures,
+        unreadyElapsedMs: decision.unreadyElapsedMs,
+        cooldownRemainingMs: healGate.cooldownRemainingMs,
+      });
+      throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "starting");
+    }
+    throw new ContainerUnreadyError(2, "starting");
+  }
+
+  emitHealthzSelfHealAlert(
+    {
+      uid,
+      containerId: status.containerId,
+      dockerContainerId: status.dockerContainerId,
+      hostId: status.hostId,
+      consecutiveFailures: decision.consecutiveFailures,
+      unreadyElapsedMs: decision.unreadyElapsedMs,
+      sinceStartedMs: decision.sinceStartedMs,
+      everReady: decision.everReady,
+    },
+    args.onHealthzSelfHeal,
+  );
+  const releaseStopFence = acquireContainerStopInFlight(
+    status.containerId,
+    `healthz-self-heal:${randomUUID()}`,
+  );
+  markContainerCrashFenced(status.containerId, "healthz_unready_self_heal", probeFinishedAt);
+  try {
+    await stopAndRemoveV3Container(deps, {
+      id: status.containerId,
+      container_internal_id: status.dockerContainerId || null,
+    });
+    clearContainerCrashFence(status.containerId);
+    healthzSelfHeal.clearContainer(status.containerId);
+  } catch {
+    throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "supervisor_error");
+  } finally {
+    releaseStopFence();
+    healGate.release();
+  }
+}
+
 export function makeV3EnsureRunning(
   deps: V3SupervisorDeps,
   options: EnsureRunningOptions = {},
@@ -606,6 +762,8 @@ export function makeV3EnsureRunning(
   coldStart: boolean;
   /** 容器实际运行的 platform bundle rev(label `bundle_rev`);阶段 B 用于推导计费模型。 */
   bundleRev?: string;
+  /** 容器实际运行的 runtime release label (`com.openclaude.runtime.release`)。 */
+  runtimeRelease?: string;
   tunnel?: { hostId: string; containerInternalId: string; nodeAgent: NodeAgentTarget };
 }> {
   const readinessOpts = buildReadinessOpts(options);
@@ -617,6 +775,8 @@ export function makeV3EnsureRunning(
     : isV5Channel();
   // desired runtime 三元组:闭包 setup 时一次性算出(纯字符串派生,无 IO)。
   const desiredRuntime = deriveDesiredRuntime(deps);
+  const clock = options.now ?? Date.now;
+  const healthzSelfHeal = new V3HealthzSelfHealTracker(options.healthzSelfHeal);
 
   return async function ensureRunning(uidBig: bigint): Promise<{
     host: string;
@@ -624,6 +784,7 @@ export function makeV3EnsureRunning(
     containerId: number;
     coldStart: boolean;
     bundleRev?: string;
+    runtimeRelease?: string;
     tunnel?: { hostId: string; containerInternalId: string; nodeAgent: NodeAgentTarget };
   }> {
     const ensureStartedAt = Date.now();
@@ -631,6 +792,9 @@ export function makeV3EnsureRunning(
       throw new ContainerUnreadyError(60, "invalid_uid");
     }
     const uid = Number(uidBig);
+    if (healthzSelfHeal.isUidSelfHealInFlight(uid)) {
+      throw new ContainerUnreadyError(2, "starting");
+    }
     await assertNoOpenMigrationForUser(uidBig, deps.pool);
 
     // 1) 当前态(若在途后台滚动正在停止该容器,短重试等待其收敛 vanished 后重建)
@@ -646,9 +810,30 @@ export function makeV3EnsureRunning(
     if (
       status
       && status.state !== "provisioning"
+      && isContainerCrashFenced(status.containerId)
+    ) {
+      // OCV5-995: crash-fenced container (RUNNER_CRASHED / dead carrier) must be
+      // torn down and replaced immediately instead of blocking on a graceful drain
+      // handshake to an unresponsive gateway.
+      try {
+        await stopAndRemoveV3Container(deps, {
+          id: status.containerId,
+          container_internal_id: status.dockerContainerId || null,
+        });
+      } catch {
+        throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "supervisor_error");
+      }
+      clearContainerCrashFence(status.containerId);
+      healthzSelfHeal.clearContainer(status.containerId);
+      status = null;
+    }
+    if (
+      status
+      && status.state !== "provisioning"
       && (status.retiring === true || isContainerStopTainted(status.containerId))
     ) {
       await convergeRetiringStatusOrThrow(deps, status, options.requestRuntimeRecycleDrain);
+      healthzSelfHeal.clearContainer(status.containerId);
       status = null;
     }
 
@@ -720,28 +905,48 @@ export function makeV3EnsureRunning(
         status.port,
         status.dockerContainerId,
       );
+      const probeStartedAt = clock();
       const ready = await waitContainerReady(endpoint, readinessOpts);
-      if (!ready) throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "starting");
-      // 3F: 用户重连即视作活跃 — 刷新 last_ws_activity,推迟 idle sweep。
-      // 不 await 失败、也不阻塞 caller(markV3ContainerActivity 自吞错)。
-      void markV3ContainerActivity(deps, status.containerId);
-      // 跨 host 容器:为 bridge hydrate 一份 NodeAgentTarget(readiness 那份 psk 已被 fill(0))。
-      const tunnel = await buildBridgeTunnelIfRemote(
-        status.hostId,
-        deps.selfHostId,
-        status.dockerContainerId,
-        resolveBridgeTunnelTarget,
-      );
-      observeContainerEnsureDuration("warm", (Date.now() - ensureStartedAt) / 1000);
-      const warmBundleRev = bundleRevOfStatus(status);
-      return {
-        host: status.boundIp,
-        port: status.port,
-        containerId: status.containerId,
-        coldStart: false,
-        ...(warmBundleRev ? { bundleRev: warmBundleRev } : {}),
-        ...(tunnel ? { tunnel } : {}),
-      };
+      const probeFinishedAt = clock();
+      if (ready) {
+        healthzSelfHeal.recordHealthy(status.containerId, status.dockerContainerId, probeFinishedAt);
+        // 3F: 用户重连即视作活跃 — 刷新 last_ws_activity,推迟 idle sweep。
+        // 不 await 失败、也不阻塞 caller(markV3ContainerActivity 自吞错)。
+        void markV3ContainerActivity(deps, status.containerId);
+        // 跨 host 容器:为 bridge hydrate 一份 NodeAgentTarget(readiness 那份 psk 已被 fill(0))。
+        const tunnel = await buildBridgeTunnelIfRemote(
+          status.hostId,
+          deps.selfHostId,
+          status.dockerContainerId,
+          resolveBridgeTunnelTarget,
+        );
+        observeContainerEnsureDuration("warm", (Date.now() - ensureStartedAt) / 1000);
+        const warmBundleRev = bundleRevOfStatus(status);
+        const warmRuntimeRelease = runtimeReleaseOfStatus(status);
+        return {
+          host: status.boundIp,
+          port: status.port,
+          containerId: status.containerId,
+          coldStart: false,
+          ...(warmBundleRev ? { bundleRev: warmBundleRev } : {}),
+          ...(warmRuntimeRelease ? { runtimeRelease: warmRuntimeRelease } : {}),
+          ...(tunnel ? { tunnel } : {}),
+        };
+      }
+
+      // OCV5-1050 P1-3: running 容器 `/healthz` 连续超时自愈护栏。
+      // 冷启宽限期内或未达连续失败+时长阈值时保持短重试；超阈值后受控强拆重建并落入 step 3 provision。
+      await handleRunningContainerHealthzUnready({
+        deps,
+        uidBig,
+        uid,
+        status,
+        probeStartedAt,
+        probeFinishedAt,
+        healthzSelfHeal,
+        onHealthzSelfHeal: options.onHealthzSelfHeal,
+      });
+      status = null;
     }
 
     // 2a-bis) provisioning(active + cid=NULL 且 age<grace):短重试等待,有界自愈缓冲不误销毁。
@@ -759,6 +964,7 @@ export function makeV3EnsureRunning(
       } catch {
         throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "supervisor_error");
       }
+      healthzSelfHeal.clearContainer(status.containerId);
     }
 
     // 3) provision 新容器(v5 单机本地实例跳过多机 schedulePlacement,避免落入 v3 172.30/24 网段)
@@ -950,6 +1156,7 @@ export function makeV3EnsureRunning(
     }
 
     // 4) waitContainerReady —— 容器冷启可达十几秒;默认连续轮询 30s(remote 45s),HTTP+WS 双过才算 ready
+    healthzSelfHeal.recordProvisioned(provisioned.containerId, provisioned.dockerContainerId, clock());
     const endpoint = chooseReadinessEndpoint(
       provisioned.hostId,
       deps.selfHostId,
@@ -963,6 +1170,7 @@ export function makeV3EnsureRunning(
       // 那时 status='running',probe 可能已经 ok)
       throw new ContainerUnreadyError(RETRY_AFTER_PROVISIONING_SEC, "starting");
     }
+    healthzSelfHeal.recordHealthy(provisioned.containerId, provisioned.dockerContainerId, clock());
 
     // 跨 host 容器:为 bridge hydrate 一份 NodeAgentTarget(同 running 路径)。
     const tunnel = await buildBridgeTunnelIfRemote(
@@ -980,6 +1188,7 @@ export function makeV3EnsureRunning(
       // 冷启:provision 回传的是它**实际打在 label 上**的值(与 warm 路径的 docker inspect
       // 同一权威源),不是 desired tuple 的镜像 —— 两条路径不可能漂移。
       ...(provisioned.bundleRev ? { bundleRev: provisioned.bundleRev } : {}),
+      ...(provisioned.runtimeRelease ? { runtimeRelease: provisioned.runtimeRelease } : {}),
       ...(tunnel ? { tunnel } : {}),
     };
   };
@@ -999,4 +1208,9 @@ export const ENSURE_RUNNING_DEFAULTS = Object.freeze({
   RETRY_AFTER_IMAGE_MISSING_SEC,
   RETRY_AFTER_BASELINE_MISSING_SEC,
   CONTAINER_PORT: V3_CONTAINER_PORT,
+  HEALTHZ_SELF_HEAL_COLD_START_GRACE_MS: DEFAULT_HEALTHZ_SELF_HEAL_COLD_START_GRACE_MS,
+  HEALTHZ_SELF_HEAL_UNREADY_DURATION_MS: DEFAULT_HEALTHZ_SELF_HEAL_UNREADY_DURATION_MS,
+  HEALTHZ_SELF_HEAL_MIN_FAILURES: DEFAULT_HEALTHZ_SELF_HEAL_MIN_FAILURES,
+  HEALTHZ_SELF_HEAL_COOLDOWN_MS: DEFAULT_HEALTHZ_SELF_HEAL_COOLDOWN_MS,
+  HEALTHZ_SELF_HEAL_RESET_GAP_MS: DEFAULT_HEALTHZ_SELF_HEAL_RESET_GAP_MS,
 });

@@ -31,7 +31,10 @@ import {
   savePendingCheckpoint,
   unmarkSessionCompacting,
 } from './sessionCheckpointStore.js'
-import { canRunLocalCcbNativeSlashCompact, clearSessionAutoCompactState } from './sessionAutoCompact.js'
+import {
+  canRunLocalCcbNativeSlashCompact,
+  clearSessionAutoCompactState,
+} from './session/autoCompactState.js'
 import { runPeriodicBgCommandSweep } from './sessionBgCommands.js'
 import {
   abandonAllIdle,
@@ -57,12 +60,22 @@ import {
   resolveMemoryPressureThreshold,
   type CgroupMemoryReading,
 } from './cgroupMemoryGuard.js'
-import { isTempSessionKey, resolveEnginePreheatDeadlineMs } from './sessionManager.js'
-import type { SessionManager, AgentSession, PreheatOutcome, PromptQueueExecutionFence } from './sessionManager.js'
+import type { SessionHostPort as SessionManager } from './contracts/sessionHostPort.js'
+import type { AgentSession } from './sessionTypes.js'
+import type { PreheatOutcome, PromptQueueExecutionFence } from './session/types.js'
+import { ENGINE_PREHEAT_DEADLINE_DEFAULT_MS } from './session/sessionUtils.js'
 import { exportSessionCapsuleOnSafeBoundary } from './sessionAuthorityHook.js'
+import { resolveOptionalGatewayPort } from './gatewayTypes.js'
 import { armHostRuntimeRecycleDrain, retireHostRuntimeRecycleDrain } from './session/managerHelpers.js'
 
+const fallbackIsTempSessionKey = (sessionKey: string): boolean =>
+  sessionKey.includes(':cron:') ||
+  sessionKey.includes(':task:') ||
+  /^agent:[^:]+:taskboard:/.test(sessionKey)
+
 export interface SessionLifecycleHost {
+  _isTempSessionKey?: (sessionKey: string) => boolean
+  _resolveEnginePreheatDeadlineMs?: () => number
   authorityStateRuntime?: SessionManager['authorityStateRuntime']
   capsuleRuntime?: SessionManager['capsuleRuntime']
   _enterSessionCreateGate?: SessionManager['_enterSessionCreateGate']
@@ -199,7 +212,12 @@ export async function preheatRunner(
           typeof configurable.setCodexRoute !== 'function') return 'skipped_busy'
         configurable.setCodexRoute(preparation.codexRoute)
       }
-      const deadlineMs = resolveEnginePreheatDeadlineMs()
+      const resolveDeadline =
+        this._resolveEnginePreheatDeadlineMs ??
+        resolveOptionalGatewayPort<SessionManager['_resolveEnginePreheatDeadlineMs']>(
+          'resolveEnginePreheatDeadlineMs',
+        )
+      const deadlineMs = resolveDeadline?.() ?? ENGINE_PREHEAT_DEADLINE_DEFAULT_MS
       try {
         await withFreshPromptPrivacy(runner, session.peerId, () => withPreheatDeadline(runner.preheat!(), deadlineMs), {
           assertCurrent: () => {
@@ -455,6 +473,10 @@ export interface EvictionPassResult {
 export async function runEvictionPass(this: SessionLifecycleHost): Promise<EvictionPassResult> {
   const now = Date.now()
   const toEvict: string[] = []
+  const isTempSessionKey =
+    this._isTempSessionKey ??
+    resolveOptionalGatewayPort<SessionManager['_isTempSessionKey']>('isTempSessionKey') ??
+    fallbackIsTempSessionKey
   for (const [key, s] of this.sessions) {
     if (isSessionInFlightOrBusy(this, s)) continue
     const isTempSession = isTempSessionKey(key)

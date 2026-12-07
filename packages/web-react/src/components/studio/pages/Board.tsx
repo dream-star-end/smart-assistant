@@ -135,31 +135,24 @@ export function BoardPage(props: {
                 <li key={c.shot.id}>
                   <button
                     type="button"
-                    className="st-shot-row"
+                    className="st-shot-row min-w-0"
                     onClick={() => props.onOpenShot(c.shot.id)}
                   >
                     <MediaThumb
                       auth={auth}
                       take={c.shown}
-                      style={{ width: 96, aspectRatio: '16 / 9', borderRadius: 8, flex: 'none' }}
+                      className="st-shot-row-thumb w-24 aspect-video rounded-lg shrink-0"
                     />
-                    <span className="st-h3" style={{ fontSize: 13.5, flex: 'none', width: 140 }}>
+                    <span className="st-h3 st-shot-row-title min-w-0 truncate text-[13.5px]">
                       #{c.shot.ordinal + 1} {c.spec.title ?? ''}
                     </span>
-                    <span
-                      className="st-cap"
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
+                    <span className="st-cap st-shot-row-desc min-w-0 flex-1 truncate">
                       {[c.spec.framing, c.spec.action].filter(Boolean).join(' · ')}
                     </span>
-                    <span className="st-chip">{c.chip}</span>
-                    <span className="st-cap tnum">{c.seconds}s</span>
+                    <span className="st-shot-row-meta inline-flex shrink-0 items-center gap-2.5">
+                      <span className="st-chip">{c.chip}</span>
+                      <span className="st-cap tnum">{c.seconds}s</span>
+                    </span>
                   </button>
                 </li>
               ))}

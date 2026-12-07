@@ -18,6 +18,8 @@ test('a stable context path refreshes per attempt; all model commands stay read/
   const first = binding(relay, session)
   assert.deepEqual(await first.request({ kind: 'read', operationId: 'fixture.read' }), { enabled: true })
   assert.equal(calls[0]?.kind, 'refresh'); assert.equal(calls[1]?.grant, 'synthetic-short')
+  assert.deepEqual(await first.request({ kind: 'apply', operationId: 'fixture.low', args: { theme: 'dark' }, idempotencyKey: 'req-low-1' }), { enabled: true })
+  assert.equal(calls[2]?.kind, 'apply'); assert.equal(calls[2]?.idempotencyKey, 'req-low-1')
   for (const kind of ['confirm', 'execute', 'deny', 'refresh']) await assert.rejects(first.request({ kind }), failure('INVALID_INPUT'))
   const second = binding(relay, session)
   assert.equal(relay.contextFile('synthetic-session'), path)

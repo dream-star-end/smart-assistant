@@ -5,16 +5,22 @@ import {
   isCc5ExecutionBackend,
   isRemoteDriverChildSessionKey,
   isRemoteDriverExecutionBackend,
+  isRemoteExecutionGenerationAdvance,
   parseCodexExecutionBackend,
   parseRemoteDriverExecutionBackend,
 } from '@openclaude/protocol'
 
 /** Remote-pool catalog ids always end in `-remote` (remoteBrainPool toRemotePoolModelId). */
-function isRemoteChatModel(model: string): boolean {
+export function isRemoteChatModel(model: string): boolean {
   return model.endsWith('-remote') || boxClaudeRunner(model) === 'interactive'
 }
 import { isCc5ResumeId, parseCc5ResumeId } from './engine/cc5ResumeId.js'
 import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './execEnv/remoteResumeId.js'
+
+/** True when a stored resume id is explicitly bound to a remote CC5 or remote-driver-v4 lane. */
+export function isRemoteBoundResumeId(resumeId: string | null | undefined): boolean {
+  return isCc5ResumeId(resumeId) || isRemoteV4ResumeId(resumeId)
+}
 
 const VALID_CONTINUITY_TIERS = new Set([
   'hot_native',
@@ -126,7 +132,13 @@ export function cc5SessionBackend(input: {
 
 /** Call again after the final canonical session lock, immediately before any replacement. */
 export async function assertFreshCc5Session(input: {
-  current?: { turns: number; runner: { nativeSessionId: string | null } }
+  current?: {
+    turns: number
+    runner: {
+      nativeSessionId: string | null
+      executionBackend?: RemoteExecutionBackend
+    }
+  }
   storedResumeId?: string
   storedResumeProvider?: string
   executionBackend?: RemoteExecutionBackend
@@ -138,7 +150,19 @@ export async function assertFreshCc5Session(input: {
     return
   }
   if (
-    !input.current &&
+    isRemoteExecutionGenerationAdvance(input.current?.runner.executionBackend, input.executionBackend) &&
+    input.executionBackend &&
+    (!input.storedResumeId ||
+      parseRemoteV4ResumeId(input.storedResumeId)?.bindingId === input.executionBackend.operationId)
+  ) {
+    return
+  }
+  // An empty local runner pre-warmed after a restart has run nothing, holds no native session,
+  // and owns no remote backend; it must not block resuming the matching bound remote lane.
+  if (
+    !input.current?.turns &&
+    !input.current?.runner.nativeSessionId &&
+    !input.current?.runner.executionBackend &&
     input.executionBackend &&
     ((isCc5ExecutionBackend(input.executionBackend) &&
       parseCc5ResumeId(input.storedResumeId)?.bindingId === input.executionBackend.operationId) ||

@@ -2205,4 +2205,134 @@ describe("userChatBridgeRemotePoolSeal — Codex & Antigravity local fallback + 
     });
     assert.equal(postInstallGrant, null, "B3: re-delivery must stop once container receipt confirms install");
   });
+
+  it("OCV5-1022: retries transient REMOTE_POOL_DRAINING_RETRY_LATER with bounded backoff and maps exhausted draining to clear user error", async () => {
+    const snapshot = makeCatalog();
+    const { makeExec, signExec } = makeHarness(snapshot);
+    const exec = makeExec("gpt-6.2-astra-remote");
+    const backend: RemoteExecutionBackend = {
+      kind: REMOTE_DRIVER_BACKEND,
+      version: 4 as const,
+      driverId: "codex",
+      driverVersion: "5.0.0",
+      engineId: "codex",
+      authorityEngine: "codex" as const,
+      sessionKey: "agent:main:webchat:dm:webmx8djk4znbo26k",
+      operationId: "11111111-1111-4111-8111-111111111111",
+      generation: "2",
+      profileId: "prof-codex-1",
+      authEpoch: "epoch-1",
+    };
+
+    // 1) Transient REMOTE_POOL_DRAINING_RETRY_LATER (direct + wrapped cause) recovers on 3rd attempt
+    let transientCalls = 0;
+    const sleepCalls: number[] = [];
+    const transientRejects: Array<{ code: string; message: string; reason: string }> = [];
+    const recovered = await resolveRemotePoolBackendAndSeal({
+      uid: 3,
+      containerId: 7453,
+      sessionKey: backend.sessionKey,
+      exec,
+      billingRequestId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      authorityTurnId: "turn-1022-ok",
+      log: null,
+      drainingRetryDelaysMs: [100, 200, 400],
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      cc5BackendSelector: async () => {
+        transientCalls += 1;
+        if (transientCalls === 1) {
+          throw new Error("REMOTE_POOL_DRAINING_RETRY_LATER");
+        }
+        if (transientCalls === 2) {
+          throw new Error("REMOTE_LANE_UNAVAILABLE", {
+            cause: Object.assign(new Error("draining"), { code: "REMOTE_POOL_DRAINING_RETRY_LATER" }),
+          });
+        }
+        return backend;
+      },
+      readEpochAtSign: async () => snapshot.securityEpoch,
+      signAuthorityBundle: signExec,
+      reject: async (code, message, reason) => {
+        transientRejects.push({ code, message, reason });
+        return null;
+      },
+    });
+    assert.ok(recovered !== null, "transient draining error must recover after bounded retry");
+    assert.equal(transientCalls, 3);
+    assert.deepEqual(sleepCalls, [100, 200]);
+    assert.deepEqual(transientRejects, []);
+    assert.ok(recovered[MODEL_AUTHORITY_FIELD]);
+
+    // 2) Persistent REMOTE_POOL_DRAINING_RETRY_LATER exhausts retries and emits clear Chinese draining message
+    let persistentCalls = 0;
+    const persistentSleeps: number[] = [];
+    const persistentRejects: Array<{ code: string; message: string; reason: string }> = [];
+    const exhausted = await resolveRemotePoolBackendAndSeal({
+      uid: 3,
+      containerId: 7453,
+      sessionKey: backend.sessionKey,
+      exec,
+      billingRequestId: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      authorityTurnId: "turn-1022-fail",
+      log: null,
+      drainingRetryDelaysMs: [50, 100, 150],
+      sleep: async (ms) => {
+        persistentSleeps.push(ms);
+      },
+      cc5BackendSelector: async () => {
+        persistentCalls += 1;
+        throw new Error("REMOTE_POOL_DRAINING_RETRY_LATER");
+      },
+      readEpochAtSign: async () => snapshot.securityEpoch,
+      signAuthorityBundle: signExec,
+      reject: async (code, message, reason) => {
+        persistentRejects.push({ code, message, reason });
+        return null;
+      },
+    });
+    assert.equal(exhausted, null);
+    assert.equal(persistentCalls, 4, "1 initial attempt + 3 bounded retries");
+    assert.deepEqual(persistentSleeps, [50, 100, 150]);
+    assert.deepEqual(persistentRejects, [
+      {
+        code: "REMOTE_POOL_DRAINING_RETRY_LATER",
+        message: "切流排水中，请稍后重试",
+        reason: "remote_pool_draining_retry_later",
+      },
+    ]);
+
+    // 3) Non-draining error (REMOTE_LANE_UNAVAILABLE) is NOT retried and keeps REMOTE_NATIVE_UNAVAILABLE
+    let nonDrainingCalls = 0;
+    const nonDrainingSleeps: number[] = [];
+    const nonDrainingRejects: Array<{ code: string; message: string; reason: string }> = [];
+    const rejectedOther = await resolveRemotePoolBackendAndSeal({
+      uid: 3,
+      containerId: 7453,
+      sessionKey: backend.sessionKey,
+      exec,
+      billingRequestId: "cccccccccccccccccccccccccccccccc",
+      authorityTurnId: "turn-1022-other",
+      log: null,
+      drainingRetryDelaysMs: [50, 100],
+      sleep: async (ms) => {
+        nonDrainingSleeps.push(ms);
+      },
+      cc5BackendSelector: async () => {
+        nonDrainingCalls += 1;
+        throw new Error("REMOTE_LANE_UNAVAILABLE");
+      },
+      readEpochAtSign: async () => snapshot.securityEpoch,
+      signAuthorityBundle: signExec,
+      reject: async (code, message, reason) => {
+        nonDrainingRejects.push({ code, message, reason });
+        return null;
+      },
+    });
+    assert.equal(rejectedOther, null);
+    assert.equal(nonDrainingCalls, 1, "non-draining errors must not trigger draining retry loop");
+    assert.deepEqual(nonDrainingSleeps, []);
+    assert.equal(nonDrainingRejects[0]?.code, "REMOTE_NATIVE_UNAVAILABLE");
+  });
 });

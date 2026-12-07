@@ -4,6 +4,8 @@
  * 状态卡只认服务端数据、旧版本只读、只读上下文不调接口。
  */
 import "@testing-library/jest-dom/vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -342,3 +344,9 @@ test('a signed-in navigation-only blog capability opens a text editor without an
   expect(navigation.uploadImage).toBeUndefined()
   expect(navigation.submit).toBeUndefined()
 })
+
+test("OCV5-1095: 发布确认弹窗定义列表使用 minmax(0, 1fr) 且 dd 允许任意折行防超长无空格标题撑破", () => {
+  const css = readFileSync(resolve(__dirname, "iui.css"), "utf8");
+  expect(css).toMatch(/\.oc-blog-chat-confirm\s*\{[^}]*grid-template-columns:\s*64px\s+minmax\(0,\s*1fr\)/);
+  expect(css).toMatch(/\.oc-blog-chat-confirm\s+dd\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/);
+});

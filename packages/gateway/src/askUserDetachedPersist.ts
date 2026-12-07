@@ -5,7 +5,7 @@ import {
   buildDetachedAskUserResolvedSinkPayload,
   buildDetachedAskUserSinkPayload,
 } from './detachedAskUser.js'
-import type { Gateway } from './server.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import { getV3MasterSinkOrNull } from './v3MasterSink.js'
 
 export interface DetachedAskUserPersistLogHost {

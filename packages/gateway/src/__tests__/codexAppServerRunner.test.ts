@@ -28,6 +28,7 @@ import {
   stripShellWrapper,
   _codexMemoryTurnEnv,
   readLatestCodexNativeHandoff,
+  isGoalsFeatureDisabledError,
 } from '../engine/codexAppServerRunner.js'
 
 it('injects non-scrubbed Codex memory turn identity', () => {
@@ -2878,6 +2879,74 @@ describe('handleNotification — goals', () => {
     assert.equal(calls.length, 1)
     // 同样的错误出现在非清除同步(真实 goal set)上仍然必须硬抛
     await assert.rejects(h.runner.setGoalState(goal()), /no goal exists/)
+    await h.cleanup()
+  })
+
+  it('skips thread/goal/set entirely on advisorReadOnly and spawnedAdvisorReadOnly turns (OCV5-1125)', async () => {
+    const h = await makeHarness({ withFakeProc: true })
+    const runner = h.runner as any
+    runner.attached = true
+    runner.threadId = 'thread-goal-ro'
+    const calls: Array<{ method: string; params: unknown }> = []
+    runner.sendRequest = async (method: string, params: unknown) => {
+      calls.push({ method, params })
+      return {}
+    }
+
+    runner.advisorReadOnly = true
+    await h.runner.setGoalState(null)
+    await h.runner.setGoalState(goal())
+    assert.equal(calls.length, 0, 'advisorReadOnly turn must not send thread/goal/set')
+
+    runner.advisorReadOnly = false
+    runner.spawnedAdvisorReadOnly = true
+    await h.runner.setGoalState(null)
+    await h.runner.setGoalState(goal())
+    assert.equal(calls.length, 0, 'spawnedAdvisorReadOnly proc must not send thread/goal/set')
+
+    await h.cleanup()
+  })
+
+  it('treats -32600 "goals feature is disabled" on clearing sync as idempotent no-op and enforces strict 3-guard contract', async () => {
+    const makeErr = (overrides: { rpcMethod?: string; rpcCode?: number; rpcMessage?: string } = {}) =>
+      Object.assign(new Error(overrides.rpcMessage ?? 'goals feature is disabled'), {
+        rpcMethod: overrides.rpcMethod ?? 'thread/goal/set',
+        rpcCode: overrides.rpcCode ?? -32600,
+        rpcMessage: overrides.rpcMessage ?? 'goals feature is disabled',
+      })
+
+    // Positive contract
+    assert.equal(isGoalsFeatureDisabledError(makeErr()), true)
+    assert.equal(
+      isGoalsFeatureDisabledError(
+        makeErr({ rpcMessage: 'cannot update goal: Goals Feature Is Disabled on this thread' }),
+      ),
+      true,
+    )
+    // Negative contracts (strict 3 guards)
+    assert.equal(isGoalsFeatureDisabledError(makeErr({ rpcMethod: 'thread/goal/get' })), false)
+    assert.equal(isGoalsFeatureDisabledError(makeErr({ rpcCode: -32000 })), false)
+    assert.equal(isGoalsFeatureDisabledError(makeErr({ rpcMessage: 'no goal exists' })), false)
+    assert.equal(isGoalsFeatureDisabledError(makeErr({ rpcMessage: 'invalid params' })), false)
+    assert.equal(isGoalsFeatureDisabledError(new Error('goals feature is disabled')), false)
+    assert.equal(isGoalsFeatureDisabledError('goals feature is disabled'), false)
+    assert.equal(isGoalsFeatureDisabledError(null), false)
+
+    // Runtime catch path: clearing sync swallows goals-disabled, active goal set still rejects
+    const h = await makeHarness({ withFakeProc: true })
+    const runner = h.runner as any
+    runner.attached = true
+    runner.threadId = 'thread-goal-disabled'
+    const calls: Array<{ method: string; params: unknown }> = []
+    runner.sendRequest = async (method: string, params: unknown) => {
+      calls.push({ method, params })
+      throw makeErr()
+    }
+    await h.runner.setGoalState(null)
+    assert.equal(calls.length, 1)
+    await h.runner.setGoalState(null)
+    assert.equal(calls.length, 1, 'stamped cleared signature must short-circuit repeat clear')
+    await assert.rejects(h.runner.setGoalState(goal()), /goals feature is disabled/)
     await h.cleanup()
   })
 

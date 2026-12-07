@@ -309,7 +309,7 @@ export function createSubLaneOperations(ctx: {
       ownerId: lane.operationId,
       anchorSeq: null,
       agentContainerId: Number(lane.binding.containerDbId),
-      runtimeKind: 'v5',
+      runtimeKind: 'docker',
     })
     need(admit.kind === 'admitted', `REMOTE_VERIFICATION_DISPATCH_CONFLICT:${admit.kind}`)
 
@@ -364,7 +364,7 @@ export function createSubLaneOperations(ctx: {
       ownerId: admit.dispatch.ownerId ?? lane.operationId,
       leaseEpoch: admit.dispatch.leaseEpoch,
       agentContainerId: Number(lane.binding.containerDbId),
-      runtimeKind: 'v5',
+      runtimeKind: 'docker',
     })
 
     const hb = setInterval(() => {

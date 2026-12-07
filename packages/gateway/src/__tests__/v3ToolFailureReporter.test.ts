@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, test } from 'node:test'
@@ -267,7 +267,33 @@ describe('v3ToolFailureReporter', () => {
     assert.equal(payload.failureKind, 'process_exit')
     assert.equal(payload.exitCode, 127)
     assert.equal(payload.terminationReason, 'exit_code')
+    assert.equal(payload.errorMsg, 'tool_failed:bash_exit_code:127')
+    assert.equal(payload.redactedReason, undefined)
     assert.equal(JSON.stringify(payload).includes('secret-token'), false)
+
+    // Secret in outputPreview must stay redacted even when exitCode is present
+    const secretWithExit = buildToolFailureReportPayload(
+      toolEvent({
+        exitCode: 1,
+        terminationReason: 'exit_code',
+        outputPreview: 'Authorization: Bearer leaked-secret-value',
+      }),
+    )!
+    assert.equal(secretWithExit.errorMsg, 'tool_failed:redacted_output')
+    assert.equal(secretWithExit.redactedReason, 'secret_pattern')
+    assert.equal(secretWithExit.errorMsg.includes('leaked-secret-value'), false)
+
+    // Bash exit code in text without structured ev.exitCode is classified and normalized
+    const textExit = buildToolFailureReportPayload(
+      toolEvent({
+        outputPreview: 'Encountered error in tool execution: Exit code 2\nprivate stack line',
+      }),
+    )!
+    assert.equal(textExit.errorMsg, 'tool_failed:bash_exit_code:2')
+    assert.equal(textExit.redactedReason, undefined)
+    assert.equal(textExit.errorClass, 'process_exit')
+    assert.equal(textExit.failureKind, 'process_exit')
+    assert.equal(textExit.errorMsg.includes('private stack'), false)
   })
 
   test('sender posts to master endpoint with container bearer and classifies failures', async () => {
@@ -1041,5 +1067,50 @@ describe('v3ToolFailureReporter', () => {
       )
     }
     assert.equal(chunks.reduce((n, c) => n + c.length, 0), 12)
+  })
+
+  test('drainOnce cleans stale >1h orphan .tmp-* files across root, turn-observation, and diagnostics while keeping fresh ones', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'oc-tool-fail-tmp-gc-'))
+    try {
+      const turnDir = join(dir, 'turn-observation')
+      const diagDir = join(dir, 'diagnostics')
+      await mkdir(turnDir, { recursive: true })
+      await mkdir(diagDir, { recursive: true })
+
+      const staleRoot = join(dir, 'rollup-1790738404390-abc.json.tmp-86-bb360cc8')
+      const freshRoot = join(dir, 'rollup-1790738404391-def.json.tmp-86-11223344')
+      const staleTurn = join(turnDir, 'turn-1790738191961-xyz.json.tmp-86-fa04cbf3')
+      const staleDiag = join(diagDir, 'diag-1790738191961-aaa.json.tmp-86-deadbeef')
+      const keepDiag = join(diagDir, 'diag-1790738191962-bbb.json')
+
+      await writeFile(staleRoot, '')
+      await writeFile(freshRoot, '')
+      await writeFile(staleTurn, '')
+      await writeFile(staleDiag, '')
+      await writeFile(keepDiag, '{}')
+
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000)
+      await utimes(staleRoot, twoHoursAgo, twoHoursAgo)
+      await utimes(staleTurn, twoHoursAgo, twoHoursAgo)
+      await utimes(staleDiag, twoHoursAgo, twoHoursAgo)
+
+      const reporter = makeToolFailureReporter({
+        config: { masterBaseUrl: 'http://master', containerToken: 'tok' },
+        queueDir: dir,
+        eventBus: { on() {}, off() {} } as any,
+        fetchImpl: async () => new Response('{}', { status: 200 }),
+      })
+      await reporter.drainOnce()
+
+      const rootNames = await readdir(dir)
+      const turnNames = await readdir(turnDir)
+      const diagNames = await readdir(diagDir)
+      assert.ok(!rootNames.includes('rollup-1790738404390-abc.json.tmp-86-bb360cc8'))
+      assert.ok(rootNames.includes('rollup-1790738404391-def.json.tmp-86-11223344'))
+      assert.deepEqual(turnNames, [])
+      assert.deepEqual(diagNames, ['diag-1790738191962-bbb.json'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

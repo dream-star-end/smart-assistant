@@ -44,18 +44,20 @@ function WorkspaceChat() {
   return (
     <div className="flex h-screen bg-bg text-fg">
       <Sidebar
-        sessions={sessions}
-        activeId="s-active"
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onOpenManage={() => {}}
-        onOpenMarketplace={() => {}}
-        onOpenTutorial={() => {}}
-        onOpenOrg={() => {}}
-        showAdmin
+        sessionData={{ sessions, activeId: "s-active" }}
+        sessionActions={{
+          onSelect: () => {},
+          onNew: () => {},
+          onRename: () => {},
+          onDelete: () => {},
+        }}
+        workspaceNav={{ onOpenManage: () => {} }}
+        account={{
+          user,
+          onOpenTutorial: () => {},
+          onOpenOrg: () => {},
+          showAdmin: true,
+        }}
       />
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="min-h-0 flex-1 overflow-auto p-4">

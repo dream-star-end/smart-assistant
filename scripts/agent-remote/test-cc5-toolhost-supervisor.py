@@ -30,6 +30,41 @@ class ToolHostCommand(unittest.TestCase):
             module.command_for(node, entry, profile),
             [node, str(entry), 'mcp', 'serve', '--tool-profile', 'full',
              '--host-profile', profile])
+        self.assertEqual(
+            module.command_for(node, entry, '--standby'),
+            [node, str(entry), 'mcp', 'serve', '--tool-profile', 'full',
+             '--standby'])
+
+    def test_main_accepts_exact_standby_target_and_rejects_variants(self):
+        module = load_supervisor()
+        with tempfile.TemporaryDirectory(prefix='cc5-standby-') as temporary:
+            root = Path(temporary)
+            proof = root / 'stopped.json'
+            lifecycle = str(uuid.uuid4())
+            node = str(Path(sys.executable).resolve())
+            captured = []
+
+            def fake_supervise(command, proof_path, lifecycle_id):
+                captured.append((command, proof_path, lifecycle_id))
+                return 0
+
+            previous_argv = sys.argv
+            previous_supervise = module.supervise
+            module.supervise = fake_supervise
+            try:
+                sys.argv = ['cc5-toolhost-supervisor.py', node, str(proof), lifecycle, '--standby']
+                self.assertEqual(module.main(), 0)
+                self.assertEqual(len(captured), 1)
+                self.assertEqual(captured[0][0][-4:], ['serve', '--tool-profile', 'full', '--standby'])
+                self.assertEqual(captured[0][1], str(proof))
+                self.assertEqual(captured[0][2], lifecycle)
+
+                for bad_target in ['--standby=1', 'standby', '--host-profile']:
+                    sys.argv = ['cc5-toolhost-supervisor.py', node, str(proof), lifecycle, bad_target]
+                    self.assertEqual(module.main(), 126)
+            finally:
+                sys.argv = previous_argv
+                module.supervise = previous_supervise
 
     def test_main_rejects_incomplete_or_relative_arguments_before_spawning(self):
         module = load_supervisor()

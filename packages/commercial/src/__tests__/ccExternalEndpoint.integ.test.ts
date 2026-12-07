@@ -391,6 +391,9 @@ function makeDefaultRow(): ApiKeyRow {
     disabledAt: null,
     creditLimit: null,
     spentCredits: 0n,
+    expiresAt: null,
+    allowedModels: null,
+    rpmLimit: null,
   };
 }
 
@@ -652,6 +655,9 @@ function buildHarness(opts: HarnessOpts = {}) {
               disabledAt: null,
               creditLimit: null,
               spentCredits: 0n,
+              expiresAt: null,
+              allowedModels: null,
+              rpmLimit: null,
             },
           ],
         },

@@ -398,13 +398,28 @@ export function parseEntryCondition(expr: string | null | undefined): ParseEntry
 
 // ── 求值 ────────────────────────────────────────────────────────────────────
 
-const HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*\s*$/gm
+const HEADING_RE = /^(#{1,6})[ \t]+([^\r\n]+)$/gm
+
+function stripTrailingHeadingHashes(raw: string): string {
+  // Linear O(n) CommonMark ATX closing-hash + whitespace trim (eliminates O(n^2) backtracking on wide lines).
+  let end = raw.length
+  while (end > 0 && /\s/.test(raw[end - 1]!)) end -= 1
+  let beforeHashes = end
+  while (beforeHashes > 0 && raw.charCodeAt(beforeHashes - 1) === 0x23 /* '#' */) {
+    beforeHashes -= 1
+  }
+  if (beforeHashes < end && beforeHashes > 0 && /\s/.test(raw[beforeHashes - 1]!)) {
+    end = beforeHashes
+    while (end > 0 && /\s/.test(raw[end - 1]!)) end -= 1
+  }
+  return raw.slice(0, end).trim()
+}
 
 function hasBodySection(body: string, name: string): boolean {
   HEADING_RE.lastIndex = 0
   let m: RegExpExecArray | null = HEADING_RE.exec(body)
   while (m) {
-    const title = m[2].replace(/\s+#*$/, '').trim()
+    const title = stripTrailingHeadingHashes(m[2])
     if (title === name) return true
     m = HEADING_RE.exec(body)
   }

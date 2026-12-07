@@ -1,77 +1,101 @@
 /**
- * App-level dialogs and lazy panels (settings, feedback, palette, projects, inbox, media, share, repo, manage, marketplace, org, tutorial)
+ * App-level dialogs and lazy panels (settings, feedback, palette, projects, inbox, media, share, repo, org).
  *
- * Moved verbatim out of App() (App.tsx) — FINDINGS §10, OCV5-472. App calls this hook at the
- * exact position the statements had, so React hook order and every value are unchanged.
+ * Consumes 12 domain-grouped props and subscribes directly to CentersOverlayController & ProjectOverlayController
+ * stores so App.tsx no longer flattens 135 discrete overlay/dialog props across every render.
  */
-import { LazyAgentPicker } from "./LazyAgentPicker";
-import { PendingPaymentRecovery } from "./payment/PendingPaymentRecovery";
+import type { MediaGenerationJob } from "@openclaude/protocol/mediaGeneration";
+import { useSyncExternalStore } from "react";
+import type { AppDialogsPropsInput } from "../hooks/useAppDialogsProps";
+import { buildAppDialogsProps } from "../hooks/useAppDialogsProps";
+import type { ProjectRoute } from "../hooks/useAppRoute";
+import type {
+  CentersOverlayActions,
+  CentersOverlayController,
+  CentersOverlayState,
+  ProjectOverlayController,
+  ProjectOverlayState,
+} from "../hooks/useCentersOverlayState";
+import type { CreateProjectInput } from "../hooks/useChatProjects";
+import type { UseChatSocket } from "../hooks/useChatSocket";
+import type { Theme } from "../hooks/useTheme";
+import type { Agent } from "../lib/agents";
+import type { ChangelogResponse } from "../lib/api";
+import type { RepoBindErrorWire, RepoStatusWire } from "../lib/chat/frames";
+import { taskContinuationPrompt } from "../lib/chat/manualTaskContinuation";
+import type { ChatMessage, ChatSession } from "../lib/chat/model";
+import type { ManageTab } from "../lib/manageTabs";
+import type { PrefsView } from "../lib/modelPreferences";
+import type { ProductFeatureId, SettingsDestinationSection } from "../lib/productCapabilities";
+import type { SessionNeedsYouKind } from "../lib/sessionStatus";
+import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
+import type {
+  AuthSession,
+  ChatProject,
+  DeletedChatProject,
+  InboxUnreadByCategory,
+  ProjectAsset,
+  PublicModel,
+  RepoSelection,
+  Session,
+  SessionSearchHit,
+  User,
+} from "../lib/types";
+import type { AuthMode } from "./AuthGate";
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import { DialogFallback } from "./DialogFallback";
-import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
-import { normalizeManageTab } from "../lib/manageTabs";
-import { taskContinuationPrompt } from "../lib/chat/manualTaskContinuation";
-import { DEFAULT_AGENT } from "../lib/agents";
-import { createRetryableLazy } from "./ui/retryableLazy";
-import type { ChatMessage, ChatSession } from "../lib/chat/model";
-import type { Agent } from "../lib/agents";
-import type { PrefsView } from "../lib/modelPreferences";
-import type { AuthSession, ChatProject, DeletedChatProject, ProjectAsset, PublicModel, RepoSelection, Session, SessionSearchHit, User } from "../lib/types";
-import type { SessionNeedsYouKind } from "../lib/sessionStatus";
-import type { UseChatSocket } from "../hooks/useChatSocket";
-import type { CollabMode, CollabUiState } from "../lib/collaborationConfig";
-import type { CreateProjectInput } from "../hooks/useChatProjects";
-import type { ManageTab } from "../lib/manageTabs";
-import type { MarketplaceKind, MarketplaceTab } from "./MarketplaceCenter";
-import type { FeedbackContext } from "./chat/cards";
-import type { OrgSection } from "./OrgCenter";
-import type { RepoBindErrorWire, RepoStatusWire } from "../lib/chat/frames";
-import type { SaveToProjectRequest } from "./project/SaveToProjectDialog";
-import type { AuthMode } from "./AuthGate";
 import type { ChatError } from "./ErrorBanner";
-import type { ProjectRoute } from "../hooks/useAppRoute";
-import type { Theme } from "../hooks/useTheme";
-import type { SettingsDestinationSection } from "../lib/productCapabilities";
+import type { PaletteSiteItem } from "./palette/paletteModel";
 import type { ToastFn } from "./ui/Toast";
+import { createRetryableLazy } from "./ui/retryableLazy";
 
+const PendingPaymentRecovery = createRetryableLazy(() =>
+  import("./payment/PendingPaymentRecovery").then((m) => ({ default: m.PendingPaymentRecovery })),
+);
 const SettingsCenter = createRetryableLazy(() =>
   import("./SettingsCenter").then((m) => ({ default: m.SettingsCenter })),
 );
-
 const MessageFeedbackDialog = createRetryableLazy(() =>
   import("./chat/MessageFeedbackDialog").then((m) => ({ default: m.MessageFeedbackDialog })),
 );
-
 const ProjectArchiveDialog = createRetryableLazy(() =>
   import("./ProjectArchiveDialog").then((m) => ({ default: m.ProjectArchiveDialog })),
 );
-
-// Ctrl/⌘K palette: lazy, mounted on first open (first-screen budget).
 const CommandPalette = createRetryableLazy(() =>
   import("./CommandPalette").then((m) => ({ default: m.CommandPalette })),
 );
-// OCV5-840: 上下文健康与一键瘦身弹层，按需懒加载（零首屏开销）。
 const ContextHealthPopover = createRetryableLazy(() =>
   import("./chat/ContextHealthPopover").then((m) => ({ default: m.ContextHealthPopover })),
 );
-
-// P5b「记住这条 / 存为项目技能」弹窗：点了才下载（带 lib/taskboard）。
 const SaveToProjectDialog = createRetryableLazy(() =>
   import("./project/SaveToProjectDialog").then((m) => ({ default: m.SaveToProjectDialog })),
 );
-
 const CreateProjectDialog = createRetryableLazy(() =>
   import("./CreateProjectDialog").then((m) => ({ default: m.CreateProjectDialog })),
 );
-
 const ProjectSettingsDialog = createRetryableLazy(() =>
   import("./ProjectSettingsDialog").then((m) => ({ default: m.ProjectSettingsDialog })),
 );
-
-const InboxDialog = createRetryableLazy(() => import("./InboxDialog").then((m) => ({ default: m.InboxDialog })));
-
+const InboxDialog = createRetryableLazy(() =>
+  import("./InboxDialog").then((m) => ({ default: m.InboxDialog })),
+);
 const MediaTaskCenter = createRetryableLazy(() =>
   import("./MediaTaskCenter").then((m) => ({ default: m.MediaTaskCenter })),
+);
+const ShareDialog = createRetryableLazy(() =>
+  import("./ShareDialog").then((m) => ({ default: m.ShareDialog })),
+);
+const ChangelogDialog = createRetryableLazy(() =>
+  import("./ChangelogDialog").then((m) => ({ default: m.ChangelogDialog })),
+);
+const GithubRepoModal = createRetryableLazy(() =>
+  import("./github/GithubRepoModal").then((m) => ({ default: m.GithubRepoModal })),
+);
+const OrgCenter = createRetryableLazy(() =>
+  import("./OrgCenter").then((m) => ({ default: m.OrgCenter })),
+);
+const FeatureHelpModal = createRetryableLazy(() =>
+  import("./tutorials/FeatureHelpModal").then((m) => ({ default: m.FeatureHelpModal })),
 );
 
 /** No active-session fallback: an old media job belongs only to its original session. */
@@ -84,807 +108,673 @@ export function mediaTaskContinuationDraft(
   return { sessionId, text: taskContinuationPrompt(job.prompt) };
 }
 
-const ShareDialog = createRetryableLazy(() => import("./ShareDialog").then((m) => ({ default: m.ShareDialog })));
-
-const ChatGptProxyDialog = createRetryableLazy(() =>
-  import("./ChatGptProxyDialog").then((m) => ({ default: m.ChatGptProxyDialog })),
-);
-
-const GithubRepoModal = createRetryableLazy(() =>
-  import("./github/GithubRepoModal").then((m) => ({ default: m.GithubRepoModal })),
-);
-
-const ManageCenter = createRetryableLazy(() => import("./ManageCenter").then((m) => ({ default: m.ManageCenter })));
-
-const MarketplaceCenter = createRetryableLazy(() =>
-  import("./MarketplaceCenter").then((m) => ({ default: m.MarketplaceCenter })),
-);
-
-// 企业版(P3.1)第四中心。仅 org owner/admin 有入口(成员在设置·账户页只读展示)。
-const OrgCenter = createRetryableLazy(() => import("./OrgCenter").then((m) => ({ default: m.OrgCenter })));
-
-export type AppDialogsProps = {
-  preferencesRevision?: number;
-  inboxRevision?: number;
-  activeId: string | undefined;
-  activeSess: ChatSession | undefined;
-  agent: Agent;
-  applyConversationPreferences: (prefs: PrefsView, _patch?: Record<string, unknown> | undefined) => void;
+export type AppDialogsAccountProps = {
+  demo: boolean;
+  authed: boolean;
   auth: AuthSession | null;
   authRef: React.RefObject<AuthSession>;
-  authed: boolean;
-  boardOpen: boolean;
-  chat: UseChatSocket;
-  chatGptProxyEnabled: boolean;
-  chatGptProxyOpen: boolean;
+  user: User | null;
+  refreshMe: () => Promise<void>;
+  setAuthMode: React.Dispatch<React.SetStateAction<AuthMode>>;
+  setView: React.Dispatch<React.SetStateAction<"home" | "app">>;
+};
+
+export type AppDialogsUiProps = {
+  theme: Theme;
+  setTheme: React.Dispatch<React.SetStateAction<Theme>>;
+  onToggleTheme?: () => void;
+  toast: ToastFn;
+  preferencesRevision?: number;
+};
+
+export type AppDialogsSessionProps = {
+  activeId: string | undefined;
+  activeSess: ChatSession | undefined;
   chatViewActiveId: string | undefined;
-  collabAsDefault: boolean;
-  collabMode: CollabMode;
-  collabSaveError: string | null;
-  collabUi: CollabUiState;
-  createProject: (input: CreateProjectInput) => Promise<ChatProject | null>;
-  createProjectFrom: { sessionId?: string | undefined; title?: string | undefined; } | null;
-  createProjectMounted: boolean;
-  demo: boolean;
-  draftProjectId: string | null;
-  handleNew: () => void;
-  homeProject: ChatProject | undefined;
-  inbox: { unreadCount: number; refreshUnread: () => Promise<void>; setUnreadCount: React.Dispatch<React.SetStateAction<number>>; };
-  inboxMounted: boolean;
-  inboxOpen: boolean;
-  listDeletedProjects: () => Promise<DeletedChatProject[]>;
-  liveMediaJob: { prompt?: string | undefined; sessionId?: string | null | undefined; projectId?: string | null | undefined; projectShotId?: string | null | undefined; durationSeconds?: number | undefined; aspect?: string | undefined; currentStep?: number | null | undefined; totalSteps?: number | null | undefined; queuePosition?: number | null | undefined; resultUrl?: string | null | undefined; resultSha256?: string | null | undefined; resultSize?: number | null | undefined; errorCode?: string | null | undefined; errorMessage?: string | null | undefined; id: string; requestId: string; kind: "h3_generate" | "video_compose"; resourceClass: "gpu-h3" | "cpu-compose"; status: "queued" | "dispatching" | "running" | "reconnecting" | "completed" | "failed" | "canceled"; phase: string; createdAt: string; updatedAt: string; } | null;
-  manageAutoAuthorizePluginSlug: string | null;
-  manageOpen: boolean;
-  manageTab: ManageTab;
-  marketplaceBrowseKind: MarketplaceKind;
-  marketplaceOpen: boolean;
-  marketplaceTab: MarketplaceTab;
-  mediaTasksOpen: boolean;
-  messageFeedback: FeedbackContext | null;
-  messageFeedbackMounted: boolean;
-  messageFeedbackTriggerRef: React.RefObject<HTMLElement | null>;
+  chat: UseChatSocket;
+  sessions: Session[];
+  wsMessages: ChatMessage[];
+  sending: boolean;
+  agent: Agent;
+  myAgents: Agent[];
+  setAgent: React.Dispatch<React.SetStateAction<Agent>>;
+  setChatError: React.Dispatch<React.SetStateAction<ChatError | null>>;
   modelId: string | undefined;
   models: PublicModel[];
-  moveSessionToProject: (s: Session, projectId: string | null) => Promise<void>;
-  myAgents: Agent[];
+  selectModel?: (modelId: string) => void;
+  selectSession: (id: string) => void;
+  handleNew: () => void;
   newSession: () => void;
   newSessionInProject: (projectId: string) => void;
-  openManage: (tab: ManageTab) => void;
-  openMarketplace: (tab: MarketplaceTab, kind?: MarketplaceKind) => void;
-  openRepo: () => void;
-  openSites?: (slug?: string | null) => void;
-  openTutorial: (id?: "preferences" | "connectors" | "chat-basics" | "inbox" | "taskboard" | "session-goal" | "sessions-history" | "models-reasoning" | "files-media" | "voice-input" | "web-research" | "artifacts-download" | "container-web-preview" | "image-create-edit" | "github-repository" | "agents" | "team-mode" | "advisor-mode" | "memory-auto-dream" | "schedules-reminders" | "skills-training" | "marketplace-discovery" | "marketplace-publishing" | "billing-usage" | "organization" | "feedback-support" | undefined) => void;
-  orgOpen: boolean;
-  orgSection: OrgSection;
-  paletteMounted: boolean;
-  paletteOpen: boolean;
-  paletteSearchAssets: ((q: string, signal: AbortSignal, limit: number) => Promise<ProjectAsset[]>) | undefined;
-  paletteSearchMessages: ((q: string, signal: AbortSignal) => Promise<SessionSearchHit[]>) | undefined;
-  paletteUserId: string | null;
-  persistCollab: (mode: CollabMode, opts?: { advisorModel?: string | null | undefined; asDefault?: boolean | undefined; } | undefined) => Promise<void>;
-  pickerOpen: boolean;
-  prepareProjectBoard: (boardProjectId: string) => Promise<boolean>;
-  projectArchiveMounted: boolean;
-  projectArchiveOpen: boolean;
-  projectSettings: ChatProject | null;
-  projectSettingsMounted: boolean;
-  projectSettingsOpen: boolean;
-  projects: ChatProject[];
-  refreshMe: () => Promise<void>;
-  refreshMyAgents: () => Promise<Agent[]>;
-  repo: { selection: RepoSelection | null; progressPct: number; showBanner: boolean; confirm: (owner: string, repo: string, branch: string) => Promise<void>; unbind: () => Promise<void>; refresh: () => void; dismissBanner: () => void; onRepoStatus: (frame: RepoStatusWire) => void; onRepoBindError: (frame: RepoBindErrorWire) => void; };
-  repoModalMounted: boolean;
-  repoModalOpen: boolean;
-  restoreProject: (projectId: string) => Promise<boolean>;
-  saveToProject: SaveToProjectRequest | null;
-  saveToProjectMounted: boolean;
-  selectSession: (id: string) => void;
-  sending: boolean;
-  sessions: Session[];
-  setAgent: React.Dispatch<React.SetStateAction<Agent>>;
-  setAuthMode: React.Dispatch<React.SetStateAction<AuthMode>>;
-  setBoardOpen: (open: boolean) => void;
-  setBoardOpenState: React.Dispatch<React.SetStateAction<boolean>>;
-  setChatError: React.Dispatch<React.SetStateAction<ChatError | null>>;
-  setChatGptProxyOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setCollabAsDefault: React.Dispatch<React.SetStateAction<boolean>>;
-  setCollabMode: (mode: CollabMode) => void;
-  setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; } | null>>;
-  setCreateProjectFrom: React.Dispatch<React.SetStateAction<{ sessionId?: string | undefined; title?: string | undefined; } | null>>;
-  setDraftProject: (projectId: string | null) => void;
-  setInboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setManageAutoAuthorizePluginSlug: React.Dispatch<React.SetStateAction<string | null>>;
-  setManageOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setManageTab: React.Dispatch<React.SetStateAction<ManageTab>>;
-  setMarketplaceOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setMarketplaceTab: React.Dispatch<React.SetStateAction<MarketplaceTab>>;
-  setMediaTasksOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setMessageFeedback: React.Dispatch<React.SetStateAction<FeedbackContext | null>>;
-  setMyAgents: React.Dispatch<React.SetStateAction<Agent[]>>;
-  setOrgOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setPendingRouteProject: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
-  setPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setProjectArchiveOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setProjectArchived: (p: ChatProject, archived: boolean) => Promise<void>;
-  setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
-  setProjectSettings: React.Dispatch<React.SetStateAction<ChatProject | null>>;
-  setRepoModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setSaveToProject: React.Dispatch<React.SetStateAction<SaveToProjectRequest | null>>;
-  setSettingsOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setShareOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setSubscribeOpenSignal?: React.Dispatch<React.SetStateAction<number>>;
-  setTeamMode: (enabled: boolean) => void;
-  setTheme: React.Dispatch<React.SetStateAction<Theme>>;
-  setUngroupedAssetsOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setView: React.Dispatch<React.SetStateAction<"home" | "app">>;
-  settingsFeedbackContext: { sessionId: string | null; requestId: string; } | { sessionId: string | null; requestId: null; };
-  settingsOpen: boolean;
-  settingsSection: SettingsDestinationSection;
-  shareOpen: boolean;
-  sitesOpen?: boolean;
-  subscribeOpenSignal: number;
-  teamMode: boolean;
-  theme: Theme;
-  toast: ToastFn;
-  ungroupedAssetsOpen: boolean;
-  updateProject: (id: string, patch: { name?: string | undefined; color?: string | null | undefined; instructions?: string | null | undefined; }) => Promise<void>;
-  user: User | null;
-  wsMessages: ChatMessage[];
-  selectModel?: (modelId: string) => void;
   liveTerminal?: (id: string) => { lastOutcome?: string | null; lastErrorCode?: string | null } | undefined;
   sessionNeedsYou?: (id: string) => SessionNeedsYouKind | null | undefined;
   unreadIds?: ReadonlySet<string>;
   swarmSessionIds?: ReadonlySet<string>;
   onMarkRead?: (id: string) => void;
-  onOpenQuickAsk?: () => void;
-  onToggleSwarm?: () => void;
+  onClearExpertTeam?: () => void;
+  onCompactSession?: () => void;
   contextHealthOpen?: boolean;
   onContextHealthOpenChange?: (open: boolean) => void;
-  onCompactSession?: () => void;
 };
 
-export function AppDialogs({
-  activeId,
-  activeSess,
-  agent,
-  applyConversationPreferences,
-  auth,
-  authRef,
-  authed,
-  boardOpen,
-  chat,
-  chatGptProxyEnabled,
-  chatGptProxyOpen,
-  chatViewActiveId,
-  collabAsDefault,
-  collabMode,
-  collabSaveError,
-  collabUi,
-  createProject,
-  createProjectFrom,
-  createProjectMounted,
-  demo,
-  draftProjectId,
-  handleNew,
-  homeProject,
-  inbox,
-  inboxMounted,
-  inboxOpen,
-  listDeletedProjects,
-  liveMediaJob,
-  manageAutoAuthorizePluginSlug,
-  manageOpen,
-  manageTab,
-  marketplaceBrowseKind,
-  marketplaceOpen,
-  marketplaceTab,
-  mediaTasksOpen,
-  messageFeedback,
-  messageFeedbackMounted,
-  messageFeedbackTriggerRef,
-  modelId,
-  models,
-  moveSessionToProject,
-  myAgents,
-  newSession,
-  newSessionInProject,
-  openManage,
-  openMarketplace,
-  openRepo,
-  openSites,
-  openTutorial,
-  orgOpen,
-  orgSection,
-  paletteMounted,
-  paletteOpen,
-  paletteSearchAssets,
-  paletteSearchMessages,
-  paletteUserId,
-  persistCollab,
-  pickerOpen,
-  prepareProjectBoard,
-  projectArchiveMounted,
-  projectArchiveOpen,
-  projectSettings,
-  projectSettingsMounted,
-  projectSettingsOpen,
-  projects,
-  refreshMe,
-  refreshMyAgents,
-  repo,
-  repoModalMounted,
-  repoModalOpen,
-  restoreProject,
-  saveToProject,
-  saveToProjectMounted,
-  selectSession,
-  sending,
-  sessions,
-  setAgent,
-  setAuthMode,
-  setBoardOpen,
-  setBoardOpenState,
-  setChatError,
-  setChatGptProxyOpen,
-  setCollabAsDefault,
-  setCollabMode,
-  setComposerPrefill,
-  setCreateProjectFrom,
-  setDraftProject,
-  setInboxOpen,
-  setManageAutoAuthorizePluginSlug,
-  setManageOpen,
-  setManageTab,
-  setMarketplaceOpen,
-  setMarketplaceTab,
-  setMediaTasksOpen,
-  setMessageFeedback,
-  setMyAgents,
-  setOrgOpen,
-  setPaletteOpen,
-  setPendingRouteProject,
-  setPickerOpen,
-  setProjectArchiveOpen,
-  setProjectArchived,
-  setProjectHome,
-  setProjectSettings,
-  setRepoModalOpen,
-  setSaveToProject,
-  setSettingsOpen,
-  setShareOpen,
-  setSubscribeOpenSignal,
-  setTeamMode,
-  setTheme,
-  setUngroupedAssetsOpen,
-  setView,
-  settingsFeedbackContext,
-  settingsOpen,
-  settingsSection,
-  shareOpen,
-  sitesOpen = false,
-  subscribeOpenSignal,
-  preferencesRevision,
-  inboxRevision,
-  teamMode,
-  theme,
-  toast,
-  ungroupedAssetsOpen,
-  updateProject,
-  user,
-  wsMessages,
-  selectModel,
-  liveTerminal,
-  sessionNeedsYou,
-  unreadIds,
-  swarmSessionIds,
-  onMarkRead,
-  onOpenQuickAsk,
-  onToggleSwarm,
-  contextHealthOpen,
-  onContextHealthOpenChange,
-  onCompactSession,
-}: AppDialogsProps) {
+export type AppDialogsProjectsProps = {
+  projects: ChatProject[];
+  homeProject: ChatProject | undefined;
+  draftProjectId: string | null;
+  setDraftProject: (projectId: string | null) => void;
+  setProjectHome: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
+  setPendingRouteProject: React.Dispatch<React.SetStateAction<ProjectRoute | null>>;
+  createProject: (input: CreateProjectInput) => Promise<ChatProject | null>;
+  listDeletedProjects: () => Promise<DeletedChatProject[]>;
+  restoreProject: (projectId: string) => Promise<boolean>;
+  setProjectArchived: (p: ChatProject, archived: boolean) => Promise<void>;
+  updateProject: (
+    id: string,
+    patch: { name?: string | undefined; color?: string | null | undefined; instructions?: string | null | undefined },
+  ) => Promise<void>;
+  moveSessionToProject: (s: Session, projectId: string | null) => Promise<void>;
+  prepareProjectBoard: (boardProjectId: string) => Promise<boolean>;
+};
+
+export type AppDialogsNavigationProps = {
+  boardOpen: boolean;
+  setBoardOpen: (open: boolean) => void;
+  setBoardOpenState: React.Dispatch<React.SetStateAction<boolean>>;
+  sitesOpen?: boolean;
+  libraryOpen?: boolean;
+  expertsOpen?: boolean;
+  pluginsSkillsOpen?: boolean;
+  automationsOpen?: boolean;
+  memoryOpen?: boolean;
+  sites?: readonly PaletteSiteItem[];
+  openManage: (tab: ManageTab) => void;
+  openRepo: () => void;
+  openLibrary?: () => void;
+  openSites?: (slug?: string | null) => void;
+  openExperts?: () => void;
+  openSettings?: (section?: SettingsDestinationSection) => void;
+  openTutorial: (id?: ProductFeatureId) => void;
+  openFeatureHelp: (id: ProductFeatureId) => void;
+  applyConversationPreferences: (prefs: PrefsView, _patch?: Record<string, unknown> | undefined) => void;
+  settingsFeedbackContext:
+    | { sessionId: string | null; requestId: string }
+    | { sessionId: string | null; requestId: null };
+  onTogglePane?: () => void;
+  onFindInSession?: () => void;
+  onOpenQuickAsk?: () => void;
+  onOpenGoal?: () => void;
+  onToggleSwarm?: () => void;
+  swarmModeActive?: boolean;
+  onOpenSwarmBoard?: () => void;
+};
+
+export type AppDialogsPaletteProps = {
+  userId: string | null;
+  searchAssets: ((q: string, signal: AbortSignal, limit: number) => Promise<ProjectAsset[]>) | undefined;
+  searchMessages: ((q: string, signal: AbortSignal) => Promise<SessionSearchHit[]>) | undefined;
+};
+
+export type AppDialogsInboxProps = {
+  unreadCount: number;
+  unreadByCategory?: InboxUnreadByCategory;
+  refreshUnread: () => Promise<void>;
+  setUnreadCount: React.Dispatch<React.SetStateAction<number>>;
+  revision?: number;
+};
+
+export type AppDialogsChangelogProps = {
+  data: ChangelogResponse | null;
+  loading: boolean;
+  error: string | null;
+  version: string | null;
+  reload: () => void;
+};
+
+export type AppDialogsRepoProps = {
+  selection: RepoSelection | null;
+  progressPct: number;
+  showBanner: boolean;
+  confirm: (owner: string, repo: string, branch: string) => Promise<void>;
+  unbind: () => Promise<void>;
+  refresh: () => void;
+  dismissBanner: () => void;
+  onRepoStatus: (frame: RepoStatusWire) => void;
+  onRepoBindError: (frame: RepoBindErrorWire) => void;
+};
+
+export type AppDialogsLiveMediaJob = MediaGenerationJob | null;
+
+export type AppDialogsProps = {
+  overlays: CentersOverlayController;
+  projectOverlays: ProjectOverlayController;
+  account: AppDialogsAccountProps;
+  ui: AppDialogsUiProps;
+  session: AppDialogsSessionProps;
+  projects: AppDialogsProjectsProps;
+  navigation: AppDialogsNavigationProps;
+  palette: AppDialogsPaletteProps;
+  inbox: AppDialogsInboxProps;
+  changelog: AppDialogsChangelogProps;
+  repo: AppDialogsRepoProps;
+  liveMediaJob: AppDialogsLiveMediaJob;
+};
+
+type DialogHostProps = AppDialogsProps & {
+  ov: CentersOverlayState;
+  pov: ProjectOverlayState;
+};
+
+function isInNonChatWorkspace(nav: AppDialogsNavigationProps): boolean {
+  return Boolean(
+    nav.boardOpen || nav.sitesOpen || nav.libraryOpen || nav.expertsOpen ||
+      nav.pluginsSkillsOpen || nav.automationsOpen || nav.memoryOpen,
+  );
+}
+
+function resolvePaletteCurrentProjectId(
+  projects: AppDialogsProjectsProps,
+  session: AppDialogsSessionProps,
+  navigation: AppDialogsNavigationProps,
+): string | null {
+  if (projects.homeProject?.id) return projects.homeProject.id;
+  if (isInNonChatWorkspace(navigation)) return null;
+  const activeProjectId = session.chatViewActiveId
+    ? session.sessions.find((x) => x.id === session.chatViewActiveId)?.projectId
+    : null;
+  return activeProjectId ?? projects.draftProjectId;
+}
+
+async function submitCreateProjectDialog(
+  input: { name: string; instructions: string; color?: string | null; files: File[] },
+  from: ProjectOverlayState["createProjectFrom"],
+  props: AppDialogsProps,
+): Promise<boolean> {
+  const { account, ui, session, projects, navigation } = props;
+  // 上传与之后的落位都绑定发起创建时的身份:中途换号/登出则停,不把文件传进另一个账号。
+  const createAuth = account.authRef.current;
+  const createEpoch = createAuth.snapshot().epoch;
+  const identityChanged = () =>
+    account.authRef.current !== createAuth || createAuth.snapshot().epoch !== createEpoch;
+  const created = await projects.createProject({
+    name: input.name,
+    instructions: input.instructions,
+    ...(input.color ? { color: input.color } : {}),
+  });
+  if (!created) return false;
+  if (identityChanged()) return true;
+  if (input.files.length > 0 && !account.demo && account.auth) {
+    const result = await (await import("../lib/projectFileUpload")).uploadFilesToProject({
+      auth: createAuth,
+      projectId: created.id,
+      files: input.files,
+      identityChanged,
+    });
+    if (result.aborted) return true;
+    if (result.failed > 0) {
+      ui.toast(`有 ${result.failed} 个文件没有上传成功，可以在项目设置的「文件」里重新上传`, "error");
+    }
+  }
+  const moving = from?.sessionId ? session.sessions.find((x) => x.id === from.sessionId) : undefined;
+  if (moving) void projects.moveSessionToProject(moving, created.id);
+  else {
+    // 新建项目后进项目主页（体验官 10-27：以前开一个项目内空白会话，看起来像回到了空首页）。
+    navigation.setBoardOpen(false);
+    projects.setProjectHome({ projectId: created.id, tab: "overview" });
+  }
+  return true;
+}
+
+async function reuseMediaTaskPrompt(
+  job: { prompt?: string; sessionId?: string | null },
+  mediaAuthEpoch: number | undefined,
+  props: AppDialogsProps,
+  actions: CentersOverlayActions,
+): Promise<void> {
+  const { account, ui, session } = props;
+  const { authed, auth, authRef } = account;
+  if (!authed || !auth || authRef.current !== auth || auth.snapshot().epoch !== mediaAuthEpoch) return;
+  const draft = mediaTaskContinuationDraft(job, session.sessions);
+  if (!draft) {
+    try {
+      await navigator.clipboard.writeText(job.prompt ?? "");
+      if (authRef.current === auth && auth.snapshot().epoch === mediaAuthEpoch) {
+        ui.toast("原会话暂不可用，已复制提示词；没有发送新任务。", "info");
+      }
+    } catch {
+      if (authRef.current === auth && auth.snapshot().epoch === mediaAuthEpoch) {
+        ui.toast("原会话暂不可用，请手动复制提示词。", "info");
+      }
+    }
+    return;
+  }
+  session.selectSession(draft.sessionId);
+  actions.setMediaTasksOpen(false);
+  actions.setComposerPrefill({ text: draft.text, nonce: Date.now() });
+}
+
+function AppAccountDialogsHost(props: DialogHostProps) {
+  const { ov, overlays, projectOverlays, account, ui, session, projects, navigation, changelog } = props;
+  const { demo, authed, auth, user, refreshMe } = account;
+  const { actions } = overlays;
+  const openCurrentProjectSettings = () => {
+    const pid = session.sessions.find((s) => s.id === session.activeId)?.projectId;
+    const p = pid ? projects.projects.find((x) => x.id === pid) : null;
+    if (!p) return;
+    projectOverlays.actions.setUngroupedAssetsOpen(false);
+    projectOverlays.actions.setProjectSettings(p);
+  };
+  return (
+    <>
+      {!demo && authed && auth && (
+        <LazyBoundary fallback={null}>
+          <PendingPaymentRecovery auth={auth} onPaid={refreshMe} />
+        </LazyBoundary>
+      )}
+      {ov.settingsOpen && (
+        <LazyBoundary fallback={<DialogFallback />}>
+          <SettingsCenter
+            preferencesRevision={ui.preferencesRevision}
+            activeSessionId={session.activeId}
+            agentId={session.agent.id}
+            agents={session.myAgents}
+            open={ov.settingsOpen}
+            initialSection={ov.settingsSection}
+            mobileInitialView={ov.settingsMobileLanding}
+            auth={auth}
+            user={user}
+            theme={ui.theme}
+            demo={demo}
+            onClose={() => {
+              actions.setSubscribeOpenSignal(0);
+              actions.setSettingsOpen(false);
+            }}
+            onSetTheme={ui.setTheme}
+            onRefreshMe={refreshMe}
+            onPreferencesChange={navigation.applyConversationPreferences}
+            feedbackContext={navigation.settingsFeedbackContext}
+            onSwitchToManage={
+              demo
+                ? undefined
+                : (tab) => {
+                    actions.setSubscribeOpenSignal(0);
+                    actions.setSettingsOpen(false);
+                    navigation.openManage(tab);
+                  }
+            }
+            onOpenHelp={demo ? undefined : navigation.openFeatureHelp}
+            changelogVersion={changelog.version}
+            onOpenChangelog={() => actions.setChangelogOpen(true)}
+            onOpenRepo={demo ? undefined : navigation.openRepo}
+            onOpenProjectSettings={openCurrentProjectSettings}
+            subscribeOpenSignal={ov.subscribeOpenSignal}
+            onSubscribeSignalConsumed={() => actions.setSubscribeOpenSignal(0)}
+          />
+        </LazyBoundary>
+      )}
+      {!demo && auth && ov.messageFeedbackMounted && (
+        <LazyBoundary fallback={<DialogFallback />}>
+          <MessageFeedbackDialog
+            open={ov.messageFeedback !== null}
+            auth={auth}
+            sessionId={session.activeId ?? null}
+            context={ov.messageFeedback}
+            returnFocus={overlays.messageFeedbackTriggerRef.current}
+            onOpenChange={(open) => {
+              if (!open) actions.setMessageFeedback(null);
+            }}
+          />
+        </LazyBoundary>
+      )}
+      {ov.changelogOpen && (
+        <LazyBoundary fallback={<DialogFallback />}>
+          <ChangelogDialog
+            open={ov.changelogOpen}
+            onOpenChange={actions.setChangelogOpen}
+            data={changelog.data}
+            loading={changelog.loading}
+            error={changelog.error}
+            onRetry={changelog.reload}
+          />
+        </LazyBoundary>
+      )}
+      {ov.orgOpen && (
+        <LazyBoundary fallback={<DialogFallback />}>
+          <OrgCenter
+            open={ov.orgOpen}
+            initialSection={ov.orgSection}
+            auth={auth}
+            user={user}
+            onClose={() => actions.setOrgOpen(false)}
+            onRefreshMe={refreshMe}
+          />
+        </LazyBoundary>
+      )}
+    </>
+  );
+}
+
+function buildPaletteAgentCallbacks(
+  demo: boolean,
+  session: AppDialogsSessionProps,
+  navigation: AppDialogsNavigationProps,
+) {
+  if (demo) return { agents: undefined, activeAgentId: undefined, onSelectAgent: undefined };
+  return {
+    agents: session.myAgents
+      .filter((a) => a.ready !== false)
+      .map((a) => ({ id: a.id, name: a.name, description: a.description })),
+    activeAgentId: session.agent.id,
+    onSelectAgent: (id: string) => {
+      const target = session.myAgents.find((x) => x.id === id && x.ready !== false);
+      if (!target) return;
+      if (session.activeId && target.id !== session.agent.id) session.chat.switchAgent(session.activeId, target.id);
+      session.onClearExpertTeam?.();
+      session.setAgent(target);
+      session.setChatError(null);
+      navigation.setBoardOpen(false);
+    },
+  };
+}
+
+function buildPaletteActionCallbacks(props: DialogHostProps) {
+  const { overlays, projectOverlays, account, ui, session, navigation } = props;
+  const { actions } = overlays;
+  const base = {
+    onOpenSettings: navigation.openSettings
+      ? () => navigation.openSettings?.("preferences")
+      : () => actions.setSettingsOpen(true),
+    onToggleTheme: ui.onToggleTheme ?? (() => ui.setTheme((t) => (t === "dark" ? "light" : "dark"))),
+    onCreateProject: (name?: string) =>
+      projectOverlays.actions.setCreateProjectFrom(name ? { title: name } : {}),
+  };
+  if (account.demo) return base;
+  return {
+    ...base,
+    onOpenLibrary: navigation.openLibrary ? () => navigation.openLibrary?.() : undefined,
+    onOpenBoard: TASKBOARD_ENABLED ? () => navigation.setBoardOpen(true) : undefined,
+    onOpenSites: navigation.openSites ? () => navigation.openSites?.(null) : undefined,
+    onOpenExperts: navigation.openExperts ? () => navigation.openExperts?.() : undefined,
+    sites: navigation.sites,
+    onOpenSite: navigation.openSites ? (slug: string) => navigation.openSites?.(slug) : undefined,
+    onOpenManage: (tab: ManageTab) => navigation.openManage(tab),
+    onOpenGoal: navigation.onOpenGoal,
+    onFindInSession: session.wsMessages.length > 0 ? navigation.onFindInSession : undefined,
+    onShareSession: session.chatViewActiveId ? () => actions.setShareOpen(true) : undefined,
+    onOpenInbox: () => actions.setInboxOpen(true),
+    onCompactSession: session.onCompactSession,
+    onOpenContextHealth: session.onContextHealthOpenChange
+      ? () => session.onContextHealthOpenChange?.(true)
+      : undefined,
+  };
+}
+
+function AppCommandPaletteHost(props: DialogHostProps) {
+  const { ov, overlays, projectOverlays, account, session, projects, navigation, palette } = props;
+  if (!ov.paletteMounted) return null;
+  const { actions } = overlays;
+  const { demo } = account;
+  const agentSelection = buildPaletteAgentCallbacks(demo, session, navigation);
+  const actionCallbacks = buildPaletteActionCallbacks(props);
+  const activeSession = session.chatViewActiveId
+    ? (session.sessions.find((x) => x.id === session.chatViewActiveId) ?? null)
+    : null;
+  return (
+    <LazyBoundary fallback={null}>
+      <CommandPalette
+        open={ov.paletteOpen}
+        onOpenChange={actions.setPaletteOpen}
+        userId={palette.userId}
+        projects={projects.projects}
+        sessions={session.sessions}
+        currentProjectId={resolvePaletteCurrentProjectId(projects, session, navigation)}
+        onProjectHome={Boolean(projects.homeProject)}
+        activeSession={activeSession}
+        searchMessages={palette.searchMessages}
+        searchAssets={palette.searchAssets}
+        onOpenProject={(projectId, tab) => {
+          if (!projects.projects.some((x) => x.id === projectId)) return;
+          projects.setPendingRouteProject(null);
+          navigation.setBoardOpen(false);
+          projects.setProjectHome({ projectId, tab: tab ?? "overview" });
+        }}
+        onOpenSession={(id) => {
+          projects.setDraftProject(null);
+          navigation.setBoardOpen(false);
+          session.selectSession(id);
+        }}
+        onOpenUngroupedAssets={() => {
+          projectOverlays.actions.setProjectSettings(null);
+          projectOverlays.actions.setUngroupedAssetsOpen(true);
+        }}
+        onNewSession={() => {
+          navigation.setBoardOpen(false);
+          session.handleNew();
+        }}
+        onNewSessionInProject={(projectId) => {
+          navigation.setBoardOpen(false);
+          session.newSessionInProject(projectId);
+        }}
+        onMoveSession={(sess, projectId) => void projects.moveSessionToProject(sess, projectId)}
+        isSending={(id) => !demo && session.chat.isSending(id)}
+        liveTerminal={session.liveTerminal}
+        sessionNeedsYou={session.sessionNeedsYou}
+        unreadIds={session.unreadIds}
+        swarmSessionIds={session.swarmSessionIds}
+        onMarkRead={session.onMarkRead}
+        models={session.models}
+        activeModelId={session.modelId}
+        onSelectModel={session.selectModel}
+        onOpenQuickAsk={navigation.onOpenQuickAsk}
+        onTogglePane={navigation.onTogglePane}
+        onToggleSwarm={navigation.onToggleSwarm}
+        swarmModeActive={navigation.swarmModeActive}
+        onOpenSwarmBoard={navigation.onOpenSwarmBoard}
+        {...agentSelection}
+        {...actionCallbacks}
+      />
+    </LazyBoundary>
+  );
+}
+
+function AppProjectDialogsHost(props: DialogHostProps) {
+  const { pov, projectOverlays, account, session, projects, navigation } = props;
+  const { actions } = projectOverlays;
+  const projectSettingsOpen = pov.projectSettings !== null || pov.ungroupedAssetsOpen;
+  return (
+    <>
+      {pov.projectArchiveMounted && (
+        <LazyBoundary fallback={<DialogFallback />}>
+          <ProjectArchiveDialog
+            open={pov.projectArchiveOpen}
+            onOpenChange={actions.setProjectArchiveOpen}
+            archived={projects.projects.filter((p) => p.archivedAt)}
+            loadDeleted={projects.listDeletedProjects}
+            onUnarchive={(p) => projects.setProjectArchived(p, false)}
+            onRestore={projects.restoreProject}
+          />
+        </LazyBoundary>
+      )}
+      {pov.saveToProjectMounted && (
+        <LazyBoundary fallback={<DialogFallback />}>
+          <SaveToProjectDialog
+            request={pov.saveToProject}
+            onClose={() => actions.setSaveToProject(null)}
+            currentAuth={() => account.authRef.current}
+            prepareBoard={projects.prepareProjectBoard}
+            onShowSurface={(surface) => {
+              projects.setProjectHome(null);
+              navigation.setBoardOpen(false);
+              navigation.openManage(surface);
+            }}
+          />
+        </LazyBoundary>
+      )}
+      {pov.createProjectMounted && (
+        <LazyBoundary fallback={<DialogFallback />}>
+          <CreateProjectDialog
+            open={pov.createProjectFrom !== null}
+            onOpenChange={(o) => {
+              if (!o) actions.setCreateProjectFrom(null);
+            }}
+            fromSessionTitle={pov.createProjectFrom?.sessionId ? (pov.createProjectFrom.title ?? "") : null}
+            initialName={
+              pov.createProjectFrom && !pov.createProjectFrom.sessionId
+                ? (pov.createProjectFrom.title ?? null)
+                : null
+            }
+            onSubmit={(input) => submitCreateProjectDialog(input, pov.createProjectFrom, props)}
+          />
+        </LazyBoundary>
+      )}
+      {pov.projectSettingsMounted && (
+        <LazyBoundary fallback={<DialogFallback />}>
+          <ProjectSettingsDialog
+            project={pov.projectSettings}
+            assetsOnly={pov.ungroupedAssetsOpen}
+            open={projectSettingsOpen}
+            onClose={() => {
+              actions.setProjectSettings(null);
+              actions.setUngroupedAssetsOpen(false);
+            }}
+            onSave={async (patch) => {
+              if (!pov.projectSettings) return;
+              await projects.updateProject(pov.projectSettings.id, patch);
+            }}
+            demo={account.demo}
+            auth={account.auth}
+            authSession={account.authRef.current}
+            sessions={session.sessions}
+            onOpenSession={(sessionId) => {
+              actions.setProjectSettings(null);
+              actions.setUngroupedAssetsOpen(false);
+              navigation.setBoardOpen(false);
+              session.selectSession(sessionId);
+            }}
+          />
+        </LazyBoundary>
+      )}
+    </>
+  );
+}
+
+function AppSessionDialogsHost(props: DialogHostProps) {
+  const { ov, overlays, account, ui, session, projects, navigation, inbox, repo, liveMediaJob } = props;
+  const { actions } = overlays;
+  const { demo, auth, user } = account;
   const mediaAuthEpoch = auth?.snapshot().epoch;
   return (
     <>
-      <LazyAgentPicker
-        open={pickerOpen}
-        current={agent}
-        auth={demo ? null : auth}
-        knownAgents={myAgents}
-        teamMode={teamMode}
-        collabMode={collabMode}
-        advisorModels={collabUi.advisorModels}
-        advisorModel={collabUi.advisorModel}
-        advisorUnavailableReason={collabUi.advisorUnavailableReason}
-        advisorConsultParents={collabUi.advisorConsultParents}
-        advisorConsultParentReason={collabUi.advisorConsultParentReason}
-        advisorConsultAllowed={collabUi.advisorConsultAllowed}
-        parentEngine={models.find((row) => row.id === modelId)?.engine ?? collabUi.parentEngine}
-        collabSaveError={collabSaveError}
-        asDefault={collabAsDefault}
-        onAsDefaultChange={demo ? undefined : setCollabAsDefault}
-        onToggleTeamMode={demo ? undefined : setTeamMode}
-        onCollabModeChange={demo ? undefined : setCollabMode}
-        onAdvisorModelChange={
-          demo
-            ? undefined
-            : (id) => {
-                void persistCollab("advisor", { advisorModel: id, asDefault: collabAsDefault });
-              }
-        }
-        onAddFromMarket={
-          demo
-            ? undefined
-            : () => {
-                setPickerOpen(false);
-                openMarketplace("browse", "agent");
-              }
-        }
-        onOpenPluginAuth={
-          demo
-            ? undefined
-            : (a) => {
-                // composer C-06:未就绪智能体「去授权」→ 管理中心「插件」页;带上第一枚待授权的
-                // Plugin slug 让 ConnectorsTab 直接进入授权(与市场 onOpenConnectors 同一条路)。
-                setPickerOpen(false);
-                setManageAutoAuthorizePluginSlug(a.needsAuthorization?.[0] ?? null);
-                openManage("connectors");
-              }
-        }
-        onClose={() => setPickerOpen(false)}
-        onPick={(a) => {
-          // 切 agent：若当前会话已在 WS service 注册，打跨-agent 污染守卫戳（§11），
-          // 让旧 agent 的 late frames 被 drop、stop/hello 默认 agent 跟新选一致。
-          // Picker 自己刚拉过最新 readiness；先把这条写回 App 目录，避免旧的 ready=false
-          // 在同一轮 render 后触发会话归属 effect，把用户刚选中的 Agent 立刻切回 main。
-          setMyAgents((current) =>
-            current.some((item) => item.id === a.id)
-              ? current.map((item) => (item.id === a.id ? a : item))
-              : [...current, a],
-          );
-          if (!demo && activeId && a.id !== agent.id) chat.switchAgent(activeId, a.id);
-          setAgent(a);
-          setPickerOpen(false);
-          setChatError(null);
-        }}
-      />
-
-      {!demo && authed && auth && <PendingPaymentRecovery auth={auth} onPaid={refreshMe} />}
-
-      {/* 仅在打开时挂载 → 懒块首屏零下载;Dialog 无 exit 动画(仅 data-[state=open]),
-          即时卸载无视觉回退。tab 等状态由 App 持有或组件 open 时自 resync,卸载安全。*/}
-      {settingsOpen && (
-        <LazyBoundary fallback={<DialogFallback />}>
-          <SettingsCenter
-            preferencesRevision={preferencesRevision}
-            activeSessionId={activeId}
-            open={settingsOpen}
-            initialSection={settingsSection}
-            auth={auth}
-            user={user}
-            theme={theme}
-            demo={demo}
-            onClose={() => {
-              setSubscribeOpenSignal?.(0);
-              setSettingsOpen(false);
-            }}
-            onSetTheme={setTheme}
-            onRefreshMe={refreshMe}
-            onPreferencesChange={applyConversationPreferences}
-            feedbackContext={settingsFeedbackContext}
-            onOpenManage={() => openManage("connectors")}
-            onOpenRepo={demo ? undefined : openRepo}
-            onOpenProjectSettings={() => {
-              const pid = sessions.find((s) => s.id === activeId)?.projectId;
-              const p = pid ? projects.find((x) => x.id === pid) : null;
-              if (!p) return;
-              setUngroupedAssetsOpen(false);
-              setProjectSettings(p);
-            }}
-            subscribeOpenSignal={subscribeOpenSignal}
-            onSubscribeSignalConsumed={() => setSubscribeOpenSignal?.(0)}
-          />
-        </LazyBoundary>
-      )}
-
-      {/* 下列对话框是懒块(见顶部 lazy 声明):首次打开前不挂载;打开过后常驻,open 显隐语义同前。
-          DialogFallback 只在首次拉块的空窗出现。 */}
-      {!demo && auth && messageFeedbackMounted && (
-        <LazyBoundary fallback={<DialogFallback />}>
-          <MessageFeedbackDialog
-            open={messageFeedback !== null}
-            auth={auth}
-            sessionId={activeId ?? null}
-            context={messageFeedback}
-            returnFocus={messageFeedbackTriggerRef.current}
-            onOpenChange={(open) => {
-              if (!open) setMessageFeedback(null);
-            }}
-          />
-        </LazyBoundary>
-      )}
-
-      {projectArchiveMounted && (
-        <LazyBoundary fallback={<DialogFallback />}>
-          <ProjectArchiveDialog
-            open={projectArchiveOpen}
-            onOpenChange={setProjectArchiveOpen}
-            archived={projects.filter((p) => p.archivedAt)}
-            loadDeleted={listDeletedProjects}
-            onUnarchive={(p) => setProjectArchived(p, false)}
-            onRestore={restoreProject}
-          />
-        </LazyBoundary>
-      )}
-      {paletteMounted && (
-        <LazyBoundary fallback={null}>
-          <CommandPalette
-            open={paletteOpen}
-            onOpenChange={setPaletteOpen}
-            userId={paletteUserId}
-            projects={projects}
-            sessions={sessions}
-            currentProjectId={
-              homeProject?.id ??
-              (boardOpen || sitesOpen
-                ? null
-                : ((chatViewActiveId ? sessions.find((x) => x.id === chatViewActiveId)?.projectId : null) ??
-                  draftProjectId))
-            }
-            onProjectHome={!!homeProject}
-            activeSession={chatViewActiveId ? (sessions.find((x) => x.id === chatViewActiveId) ?? null) : null}
-            searchMessages={paletteSearchMessages}
-            searchAssets={paletteSearchAssets}
-            onOpenProject={(projectId, tab) => {
-              if (!projects.some((x) => x.id === projectId)) return;
-              setPendingRouteProject(null);
-              setBoardOpen(false);
-              setProjectHome({ projectId, tab: tab ?? "overview" });
-            }}
-            onOpenSession={(id) => {
-              setDraftProject(null);
-              setBoardOpen(false);
-              selectSession(id);
-            }}
-            onOpenUngroupedAssets={() => {
-              setProjectSettings(null);
-              setUngroupedAssetsOpen(true);
-            }}
-            onNewSession={() => {
-              setBoardOpen(false);
-              handleNew();
-            }}
-            onNewSessionInProject={(projectId) => {
-              setBoardOpen(false);
-              newSessionInProject(projectId);
-            }}
-            onCreateProject={(name) => setCreateProjectFrom(name ? { title: name } : {})}
-            onMoveSession={(sess, projectId) => void moveSessionToProject(sess, projectId)}
-            onOpenBoard={demo || !TASKBOARD_ENABLED ? undefined : () => setBoardOpen(true)}
-            onOpenSites={demo || !openSites ? undefined : () => openSites(null)}
-            isSending={(id) => !demo && chat.isSending(id)}
-            liveTerminal={liveTerminal}
-            sessionNeedsYou={sessionNeedsYou}
-            unreadIds={unreadIds}
-            swarmSessionIds={swarmSessionIds}
-            onMarkRead={onMarkRead}
-            onOpenSite={demo || !openSites ? undefined : (slug) => openSites(slug)}
-            models={models}
-            activeModelId={modelId}
-            onSelectModel={selectModel}
-            onOpenManage={demo ? undefined : (tab) => openManage(tab)}
-            onOpenQuickAsk={onOpenQuickAsk}
-            onToggleSwarm={onToggleSwarm}
-            onCompactSession={demo ? undefined : onCompactSession}
-            onOpenContextHealth={demo || !onContextHealthOpenChange ? undefined : () => onContextHealthOpenChange(true)}
-          />
-        </LazyBoundary>
-      )}
-      {contextHealthOpen && onContextHealthOpenChange && (
+      {session.contextHealthOpen && session.onContextHealthOpenChange && (
         <LazyBoundary fallback={null}>
           <ContextHealthPopover
-            open={contextHealthOpen}
-            onOpenChange={onContextHealthOpenChange}
-            pressure={activeSess?._contextPressure ?? null}
-            compacting={Boolean(activeSess?._compactingManual || activeSess?._turnStatus === "compacting")}
-            canCompact={Boolean(activeId && !demo && onCompactSession)}
-            onCompact={onCompactSession}
-            onStartNewSession={demo ? undefined : handleNew}
-            onOpenManageMemory={demo ? undefined : () => openManage("memory")}
+            open={session.contextHealthOpen}
+            onOpenChange={session.onContextHealthOpenChange}
+            pressure={session.activeSess?._contextPressure ?? null}
+            compacting={Boolean(
+              session.activeSess?._compactingManual || session.activeSess?._turnStatus === "compacting",
+            )}
+            canCompact={Boolean(session.activeId && !demo && session.onCompactSession)}
+            onCompact={session.onCompactSession}
+            onStartNewSession={demo ? undefined : session.handleNew}
+            onOpenManageMemory={demo ? undefined : () => navigation.openManage("memory")}
           />
         </LazyBoundary>
       )}
-      {saveToProjectMounted && (
-        <LazyBoundary fallback={<DialogFallback />}>
-          <SaveToProjectDialog
-            request={saveToProject}
-            onClose={() => setSaveToProject(null)}
-            currentAuth={() => authRef.current}
-            prepareBoard={prepareProjectBoard}
-            onShowSurface={(surface) => {
-              setProjectHome(null);
-              setBoardOpen(false);
-              openManage(surface);
-            }}
-          />
-        </LazyBoundary>
-      )}
-      {createProjectMounted && (
-        <LazyBoundary fallback={<DialogFallback />}>
-          <CreateProjectDialog
-            open={createProjectFrom !== null}
-            onOpenChange={(o) => {
-              if (!o) setCreateProjectFrom(null);
-            }}
-            fromSessionTitle={createProjectFrom?.sessionId ? (createProjectFrom.title ?? "") : null}
-            initialName={createProjectFrom && !createProjectFrom.sessionId ? (createProjectFrom.title ?? null) : null}
-            onSubmit={async (input) => {
-              const from = createProjectFrom;
-              // 上传与之后的落位都绑定发起创建时的身份:中途换号/登出则停,不把文件传进另一个账号。
-              const createAuth = authRef.current;
-              const createEpoch = createAuth.snapshot().epoch;
-              const identityChanged = () =>
-                authRef.current !== createAuth || createAuth.snapshot().epoch !== createEpoch;
-              const created = await createProject({
-                name: input.name,
-                instructions: input.instructions,
-                ...(input.color ? { color: input.color } : {}),
-              });
-              if (!created) return false;
-              if (identityChanged()) return true;
-              if (input.files.length > 0 && !demo && auth) {
-                const result = await (await import("../lib/projectFileUpload")).uploadFilesToProject({
-                  auth: createAuth,
-                  projectId: created.id,
-                  files: input.files,
-                  identityChanged,
-                });
-                if (result.aborted) return true;
-                if (result.failed > 0) {
-                  toast(`有 ${result.failed} 个文件没有上传成功，可以在项目设置的「文件」里重新上传`, "error");
-                }
-              }
-              const moving = from?.sessionId ? sessions.find((x) => x.id === from.sessionId) : undefined;
-              if (moving) moveSessionToProject(moving, created.id);
-              else {
-                // 新建项目后进项目主页（体验官 10-27：以前开一个项目内空白会话，看起来像回到了空首页）。
-                setBoardOpen(false);
-                setProjectHome({ projectId: created.id, tab: "overview" });
-              }
-              return true;
-            }}
-          />
-        </LazyBoundary>
-      )}
-      {projectSettingsMounted && (
-        <LazyBoundary fallback={<DialogFallback />}>
-          <ProjectSettingsDialog
-            project={projectSettings}
-            assetsOnly={ungroupedAssetsOpen}
-            open={projectSettingsOpen}
-            onClose={() => {
-              setProjectSettings(null);
-              setUngroupedAssetsOpen(false);
-            }}
-            onSave={async (patch) => {
-              if (!projectSettings) return;
-              await updateProject(projectSettings.id, patch);
-            }}
-            demo={demo}
-            auth={auth}
-            authSession={authRef.current}
-            sessions={sessions}
-            onOpenSession={(sessionId) => {
-              setProjectSettings(null);
-              setUngroupedAssetsOpen(false);
-              setBoardOpen(false);
-              selectSession(sessionId);
-            }}
-          />
-        </LazyBoundary>
-      )}
-
-      {inboxMounted && (
+      {ov.inboxMounted && (
         <LazyBoundary fallback={<DialogFallback />}>
           <InboxDialog
-            key={`inbox:${user?.id ?? 'none'}:${auth?.snapshot().epoch ?? -1}`}
-            refreshRevision={inboxRevision}
-            open={inboxOpen}
+            key={`inbox:${user?.id ?? "none"}:${mediaAuthEpoch ?? -1}`}
+            refreshRevision={inbox.revision}
+            open={ov.inboxOpen}
             auth={auth}
-            onClose={() => setInboxOpen(false)}
+            unreadByCategory={inbox.unreadByCategory}
+            onClose={() => actions.setInboxOpen(false)}
             onUnreadChange={inbox.refreshUnread}
-          />
-        </LazyBoundary>
-      )}
-
-      {!demo && mediaTasksOpen && (
-        <LazyBoundary fallback={<DialogFallback />}>
-          <MediaTaskCenter
-            open={mediaTasksOpen}
-            auth={auth}
-            liveJob={liveMediaJob}
-            onOpenChange={setMediaTasksOpen}
-            onReusePrompt={async (job) => {
-              if (!authed || !auth || authRef.current !== auth || auth.snapshot().epoch !== mediaAuthEpoch) return;
-              const draft = mediaTaskContinuationDraft(job, sessions);
-              if (!draft) {
-                try {
-                  await navigator.clipboard.writeText(job.prompt ?? "");
-                  if (authRef.current === auth && auth.snapshot().epoch === mediaAuthEpoch)
-                    toast("原会话暂不可用，已复制提示词；没有发送新任务。", "info");
-                } catch {
-                  if (authRef.current === auth && auth.snapshot().epoch === mediaAuthEpoch)
-                    toast("原会话暂不可用，请手动复制提示词。", "info");
-                }
-                return;
-              }
-              selectSession(draft.sessionId);
-              setMediaTasksOpen(false);
-              setComposerPrefill({ text: draft.text, nonce: Date.now() });
+            onAskAssistant={(prompt) => {
+              actions.setInboxOpen(false);
+              navigation.setBoardOpen(false);
+              projects.setProjectHome(null);
+              actions.setComposerPrefill({ text: prompt, nonce: Date.now() });
             }}
           />
         </LazyBoundary>
       )}
-
-      {/* OCV5-369:右上角「分享会话」。原 Markdown 导出收进对话框的次要入口。 */}
-      {!demo && shareOpen && (
+      {!demo && ov.mediaTasksOpen && (
         <LazyBoundary fallback={<DialogFallback />}>
-          <ShareDialog
-            open={shareOpen}
-            onOpenChange={setShareOpen}
-            messages={wsMessages}
-            sending={sending}
-            title={activeSess?.title}
-            agentName={agent.name || "助手"}
+          <MediaTaskCenter
+            open={ov.mediaTasksOpen}
+            auth={auth}
+            liveJob={liveMediaJob}
+            onOpenChange={actions.setMediaTasksOpen}
+            onReusePrompt={(job) => reuseMediaTaskPrompt(job, mediaAuthEpoch, props, actions)}
           />
         </LazyBoundary>
       )}
-
-      {!demo && auth && chatGptProxyEnabled && chatGptProxyOpen && (
+      {!demo && ov.shareOpen && (
         <LazyBoundary fallback={<DialogFallback />}>
-          <ChatGptProxyDialog open={chatGptProxyOpen} auth={auth} onOpenChange={setChatGptProxyOpen} />
+          <ShareDialog
+            open={ov.shareOpen}
+            onOpenChange={actions.setShareOpen}
+            messages={session.wsMessages}
+            sending={session.sending}
+            title={session.activeSess?.title}
+            agentName={session.agent.name || "助手"}
+          />
         </LazyBoundary>
       )}
-
-      {repoModalMounted && (
+      {ov.repoModalMounted && (
         <LazyBoundary fallback={<DialogFallback />}>
           <GithubRepoModal
-            open={repoModalOpen}
+            open={ov.repoModalOpen}
             auth={auth}
-            sessionId={activeId}
+            sessionId={session.activeId}
             selection={repo.selection}
-            onClose={() => setRepoModalOpen(false)}
+            onClose={() => actions.setRepoModalOpen(false)}
             onConfirm={repo.confirm}
             onUnbind={repo.unbind}
             onAccountUnlinked={repo.refresh}
-            toast={toast}
+            toast={ui.toast}
           />
         </LazyBoundary>
       )}
-
-      {manageOpen && (
-        <LazyBoundary fallback={<DialogFallback />}>
-          <ManageCenter
-            open={manageOpen}
-            tab={manageTab}
-            auth={auth}
-            agentId={agent.id}
-            agents={myAgents}
-            autoAuthorizePluginSlug={manageAutoAuthorizePluginSlug}
-            onAutoAuthorizeConsumed={() => setManageAutoAuthorizePluginSlug(null)}
-            onTabChange={(next) => setManageTab(normalizeManageTab(next))}
-            onOpenMarketplace={(kind) => {
-              setManageOpen(false);
-              openMarketplace("browse", kind);
-            }}
-            onAskInChat={(text) => {
-              // 与市场「在对话中试用」同构：关管理中心 → 新会话 → 预填输入框；不自动发送。
-              setManageOpen(false);
-              newSession();
-              setComposerPrefill({ text, nonce: Date.now() });
-            }}
-            // 「怎么用」：openTutorial 自己会先收起管理中心，避免两层弹层叠加。
-            onOpenHelp={(featureId) => openTutorial(featureId)}
-            onRequireLogin={() => {
-              // 未登录深链兜底（正常路径进不来：未登录时工作区根本不渲染）。
-              setManageOpen(false);
-              if (demo) {
-                window.location.href = "/";
-                return;
-              }
-              setAuthMode("login");
-              setView("app");
-            }}
-            onClose={() => {
-              setManageOpen(false);
-              setManageAutoAuthorizePluginSlug(null);
-              // Plugin 绑定/解绑会改变 Agent readiness；关闭管理中心时立即刷新目录。
-              void refreshMyAgents().catch(() => {});
-            }}
-          />
-        </LazyBoundary>
-      )}
-
-      {marketplaceOpen && (
-        <LazyBoundary fallback={<DialogFallback />}>
-          <MarketplaceCenter
-            open={marketplaceOpen}
-            tab={marketplaceTab}
-            auth={auth}
-            isAdmin={user?.role === "admin"}
-            initialBrowseKind={marketplaceBrowseKind}
-            onCreateInChat={(kind) => {
-              void import("../lib/chatCreateTemplates")
-                .then(({ CHAT_CREATE_TEMPLATES }) => {
-                  setMarketplaceOpen(false);
-                  newSession();
-                  setComposerPrefill({ text: CHAT_CREATE_TEMPLATES[kind], nonce: Date.now() });
-                })
-                .catch(() => {
-                  toast("创建模板加载失败，请重试", "error");
-                });
-            }}
-            onAskAiInChat={(text) => {
-              // AI 导购入口(批3):与 onCreateInChat 同构——关市场 → 新会话 → 预填输入框。
-              // text 已由 lib/marketplace 纯函数拼好(找并装好 / 在对话中试用);不 autoSend。
-              setMarketplaceOpen(false);
-              newSession();
-              setComposerPrefill({ text, nonce: Date.now() });
-            }}
-            onOpenConnectors={(pluginSlug) => {
-              setMarketplaceOpen(false);
-              setManageAutoAuthorizePluginSlug(pluginSlug ?? null);
-              openManage("connectors");
-            }}
-            onRequireLogin={() => {
-              // market K-24 / X-01:未登录空态「去登录」真的去登录,与 ManageCenter 同款契约
-              //(回调自己负责关市场 + 切登录;正常路径进不来,属深链兜底)。
-              setMarketplaceOpen(false);
-              if (demo) {
-                window.location.href = "/";
-                return;
-              }
-              setAuthMode("login");
-              setView("app");
-            }}
-            onTabChange={setMarketplaceTab}
-            onClose={() => {
-              setMarketplaceOpen(false);
-              // 市场关闭后刷新已装目录(装/卸都会变);若当前选中的市场 agent 刚被卸载,
-              // 回落全能助手,header/composer 不显示 stale agent。
-              if (!demo && auth) {
-                refreshMyAgents()
-                  .then((rows) => {
-                    if (
-                      agent.id !== "main" &&
-                      !rows.some((r) => r.id === agent.id && r.ready !== false)
-                    ) {
-                      setAgent(DEFAULT_AGENT);
-                    }
-                  })
-                  .catch(() => {});
-              }
-            }}
-          />
-        </LazyBoundary>
-      )}
-
-      {orgOpen && (
-        <LazyBoundary fallback={<DialogFallback />}>
-          <OrgCenter
-            open={orgOpen}
-            initialSection={orgSection}
-            auth={auth}
-            user={user}
-            onClose={() => setOrgOpen(false)}
-            onRefreshMe={refreshMe}
-          />
-        </LazyBoundary>
-      )}
-      
     </>
   );
+}
+
+export function AppDialogs(props: AppDialogsProps) {
+  const ov = useSyncExternalStore(
+    props.overlays.store.subscribe,
+    props.overlays.store.getSnapshot,
+    props.overlays.store.getSnapshot,
+  );
+  const pov = useSyncExternalStore(
+    props.projectOverlays.store.subscribe,
+    props.projectOverlays.store.getSnapshot,
+    props.projectOverlays.store.getSnapshot,
+  );
+  const hostProps: DialogHostProps = { ...props, ov, pov };
+  return (
+    <>
+      <AppAccountDialogsHost {...hostProps} />
+      <AppCommandPaletteHost {...hostProps} />
+      <AppProjectDialogsHost {...hostProps} />
+      <AppSessionDialogsHost {...hostProps} />
+      {ov.featureHelpTopic !== null && (
+        <LazyBoundary fallback={<DialogFallback />}>
+          <FeatureHelpModal
+            open={ov.featureHelpTopic !== null}
+            topicId={ov.featureHelpTopic}
+            onOpenChange={(open) => {
+              if (!open) props.overlays.actions.setFeatureHelpTopic(null);
+            }}
+          />
+        </LazyBoundary>
+      )}
+    </>
+  );
+}
+
+/** Lazy-chunk entry adapter so `useAppDialogsProps` stays out of the first-screen entry bundle. */
+export function AppDialogsAdapter(input: AppDialogsPropsInput) {
+  return <AppDialogs {...buildAppDialogsProps(input)} />;
 }

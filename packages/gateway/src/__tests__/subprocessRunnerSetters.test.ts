@@ -109,7 +109,8 @@ describe('SubprocessRunner.model getter / setModel', () => {
     // direct DeepSeek anthropic-compatible 上游(在 anthropicProxy
     // isDeepseekModel 命中后切 DEEPSEEK_UPSTREAM_ENDPOINT):
     assert.ok(ALLOWED_INBOUND_MODELS.has('deepseek-v4-pro'))
-    // MiniMax-M3 Token Plan anthropic-compatible 上游:
+    // MiniMax-M4 / MiniMax-M3 Token Plan anthropic-compatible 上游:
+    assert.ok(ALLOWED_INBOUND_MODELS.has('MiniMax-M4'))
     assert.ok(ALLOWED_INBOUND_MODELS.has('MiniMax-M3'))
     // glm-5.1/5.2/5.3 火山方舟 Ark Coding Plan anthropic-compatible 上游:
     assert.ok(ALLOWED_INBOUND_MODELS.has('glm-5.1'))
@@ -248,6 +249,44 @@ describe('SubprocessRunner bounded shutdown', () => {
     assert.equal(forwarded, false)
     assert.deepEqual(exits, [])
     assert.equal((runner as any).proc, newProc)
+  })
+
+  it('suppresses drained exit emission when shutdown({ suppressExit: true }) recycles a pre-turn process via SIGKILL', async () => {
+    const runner = createRunner()
+    const proc = new EventEmitter() as EventEmitter & {
+      pid: number
+      stdin: { end: () => void }
+      kill: (sig?: string) => boolean
+    }
+    proc.pid = 999998
+    proc.stdin = { end: () => undefined }
+    proc.kill = () => {
+      queueMicrotask(() => proc.emit('close'))
+      return true
+    }
+    ;(runner as any).proc = proc
+    const exits: unknown[] = []
+    runner.on('exit', (info) => exits.push(info))
+
+    const oldGrace = process.env.OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS
+    const oldFinal = process.env.OPENCLAUDE_RUNNER_SHUTDOWN_FINAL_DRAIN_MS
+    process.env.OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS = '5'
+    process.env.OPENCLAUDE_RUNNER_SHUTDOWN_FINAL_DRAIN_MS = '50'
+    try {
+      await runner.shutdown({ suppressExit: true })
+      const forwarded = (runner as any)._forwardDrainedExitForProcess(proc, {
+        code: null,
+        signal: 'SIGKILL',
+        crashed: false,
+      })
+      assert.equal(forwarded, false)
+      assert.deepEqual(exits, [])
+    } finally {
+      if (oldGrace === undefined) delete process.env.OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS
+      else process.env.OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS = oldGrace
+      if (oldFinal === undefined) delete process.env.OPENCLAUDE_RUNNER_SHUTDOWN_FINAL_DRAIN_MS
+      else process.env.OPENCLAUDE_RUNNER_SHUTDOWN_FINAL_DRAIN_MS = oldFinal
+    }
   })
 })
 

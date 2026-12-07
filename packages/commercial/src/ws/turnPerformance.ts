@@ -406,47 +406,379 @@ export function recordTurnFirstVisible(
   attempt(0);
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TRACE_ID_RE = /^[0-9a-f]{32}$/;
+
+export type UpstreamPerformanceOutcome = "success" | "error" | "aborted";
+
 export function recordUpstreamPerformance(
   pool: Pool | undefined,
   warn: ((message: string, fields?: Record<string, unknown>) => void) | undefined,
   input: {
     requestId: string;
     userId: bigint;
+    dispatchId?: string | null;
     model: string;
     ttftMs: number | null;
     streamMs: number | null;
-    outcome: "success" | "error" | "aborted";
+    outcome: UpstreamPerformanceOutcome;
   },
 ): void {
   if (!pool) return;
+  const requestId = typeof input.requestId === "string" ? input.requestId.trim().slice(0, 128) : "";
+  const model = typeof input.model === "string" ? input.model.trim().slice(0, 128) : "";
+  if (requestId.length === 0 || model.length === 0) return;
+  const dispatchId =
+    typeof input.dispatchId === "string" && UUID_RE.test(input.dispatchId)
+      ? input.dispatchId
+      : null;
   const version = controlPlaneIdentity();
-  const ttftMs = input.ttftMs === null ? null : Math.max(0, Math.trunc(input.ttftMs));
-  const streamMs = input.streamMs === null ? null : Math.max(0, Math.trunc(input.streamMs));
-  void pool.query(
-    `INSERT INTO turn_upstream_performance
-       (request_id,user_id,dispatch_id,model,ttft_ms,stream_ms,outcome,
-        control_plane_release,control_plane_commit,observed_at)
-     SELECT $1,$2,j.dispatch_id,$3,$4,$5,$6,$7,$8,NOW()
-       FROM request_finalize_journal j
-      WHERE j.request_id=$1 AND j.user_id=$2
-     ON CONFLICT (request_id) DO UPDATE SET
-       dispatch_id=COALESCE(turn_upstream_performance.dispatch_id,EXCLUDED.dispatch_id),
-       model=EXCLUDED.model,
-       ttft_ms=EXCLUDED.ttft_ms,
-       stream_ms=EXCLUDED.stream_ms,
-       outcome=EXCLUDED.outcome,
-       control_plane_release=EXCLUDED.control_plane_release,
-       control_plane_commit=EXCLUDED.control_plane_commit,
-       observed_at=EXCLUDED.observed_at`,
-    [
-      input.requestId,
-      input.userId.toString(),
-      input.model.slice(0, 128),
+  const ttftMs =
+    input.ttftMs === null || !Number.isFinite(input.ttftMs)
+      ? null
+      : Math.max(0, Math.trunc(input.ttftMs));
+  const streamMs =
+    input.streamMs === null || !Number.isFinite(input.streamMs)
+      ? null
+      : Math.max(0, Math.trunc(input.streamMs));
+  const sql = dispatchId !== null
+    ? `INSERT INTO turn_upstream_performance
+         (request_id,user_id,dispatch_id,model,ttft_ms,stream_ms,outcome,
+          control_plane_release,control_plane_commit,observed_at)
+       VALUES ($1,$2,$3::uuid,$4,$5,$6,$7,$8,$9,NOW())
+       ON CONFLICT (request_id) DO UPDATE SET
+         dispatch_id=COALESCE(turn_upstream_performance.dispatch_id,EXCLUDED.dispatch_id),
+         model=EXCLUDED.model,
+         ttft_ms=COALESCE(EXCLUDED.ttft_ms,turn_upstream_performance.ttft_ms),
+         stream_ms=COALESCE(EXCLUDED.stream_ms,turn_upstream_performance.stream_ms),
+         outcome=EXCLUDED.outcome,
+         control_plane_release=EXCLUDED.control_plane_release,
+         control_plane_commit=EXCLUDED.control_plane_commit,
+         observed_at=EXCLUDED.observed_at`
+    : `INSERT INTO turn_upstream_performance
+         (request_id,user_id,dispatch_id,model,ttft_ms,stream_ms,outcome,
+          control_plane_release,control_plane_commit,observed_at)
+       SELECT $1,$2,j.dispatch_id,$3,$4,$5,$6,$7,$8,NOW()
+         FROM request_finalize_journal j
+        WHERE j.request_id=$1 AND j.user_id=$2
+       ON CONFLICT (request_id) DO UPDATE SET
+         dispatch_id=COALESCE(turn_upstream_performance.dispatch_id,EXCLUDED.dispatch_id),
+         model=EXCLUDED.model,
+         ttft_ms=COALESCE(EXCLUDED.ttft_ms,turn_upstream_performance.ttft_ms),
+         stream_ms=COALESCE(EXCLUDED.stream_ms,turn_upstream_performance.stream_ms),
+         outcome=EXCLUDED.outcome,
+         control_plane_release=EXCLUDED.control_plane_release,
+         control_plane_commit=EXCLUDED.control_plane_commit,
+         observed_at=EXCLUDED.observed_at`;
+  const params = dispatchId !== null
+    ? [
+        requestId,
+        input.userId.toString(),
+        dispatchId,
+        model,
+        ttftMs,
+        streamMs,
+        input.outcome,
+        version.release,
+        version.commit,
+      ]
+    : [
+        requestId,
+        input.userId.toString(),
+        model,
+        ttftMs,
+        streamMs,
+        input.outcome,
+        version.release,
+        version.commit,
+      ];
+  try {
+    void Promise.resolve(pool.query(sql, params)).catch((err) =>
+      warn?.("turn upstream performance record failed", { err: String(err) }),
+    );
+  } catch (err) {
+    warn?.("turn upstream performance record failed", { err: String(err) });
+  }
+}
+
+type RemoteUpstreamTurnEntry = {
+  traceId: string;
+  clientMessageId: string | null;
+  sessionId: string | null;
+  requestId: string;
+  dispatchId: string | null;
+  userId: bigint;
+  model: string;
+  startedAtMs: number;
+  firstVisibleAtMs: number | null;
+};
+
+function classifyErrorCodeOutcome(code: unknown): "error" | "aborted" {
+  return typeof code === "string" && /CANCEL|ABORT/i.test(code) ? "aborted" : "error";
+}
+
+/**
+ * Connection-local bounded tracker for `remote_pool` turns forwarded over the WS
+ * bridge. Remote-pool turns bypass `http/proxy/core.ts`, so this tracker captures
+ * first-visible TTFT and terminal stream duration on outbound frames/receipts and
+ * persists into `turn_upstream_performance` via `recordUpstreamPerformance`.
+ */
+export class RemoteUpstreamPerformanceTracker {
+  private readonly entries = new Map<string, RemoteUpstreamTurnEntry>();
+  private readonly byClientMessageId = new Map<string, string>();
+  private readonly knownRemoteClientMessageIds = new Set<string>();
+  private readonly knownRemoteDispatchIds = new Set<string>();
+
+  constructor(private readonly maxEntries = 512) {}
+
+  private rememberRemoteId(target: Set<string>, id: string | null): void {
+    if (id === null) return;
+    if (target.has(id)) {
+      target.delete(id);
+    } else if (target.size >= this.maxEntries) {
+      const oldest = target.values().next().value as string | undefined;
+      if (oldest !== undefined) target.delete(oldest);
+    }
+    target.add(id);
+  }
+
+  isTrackedRemoteTurn(ref: {
+    clientMessageId?: string | null;
+    dispatchId?: string | null;
+  }): boolean {
+    if (
+      typeof ref.dispatchId === "string" &&
+      ref.dispatchId.length > 0 &&
+      this.knownRemoteDispatchIds.has(ref.dispatchId)
+    ) {
+      return true;
+    }
+    if (
+      typeof ref.clientMessageId === "string" &&
+      ref.clientMessageId.length > 0 &&
+      this.knownRemoteClientMessageIds.has(ref.clientMessageId)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  begin(input: {
+    traceId: string;
+    clientMessageId?: string | null;
+    sessionId?: string | null;
+    requestId: string;
+    dispatchId?: string | null;
+    userId: bigint;
+    model: string;
+    startedAtMs: number;
+  }): void {
+    const requestId = typeof input.requestId === "string" ? input.requestId.trim() : "";
+    const model = typeof input.model === "string" ? input.model.trim() : "";
+    if (
+      !TRACE_ID_RE.test(input.traceId) ||
+      requestId.length === 0 ||
+      model.length === 0 ||
+      !Number.isFinite(input.startedAtMs)
+    ) {
+      return;
+    }
+    const existing = this.entries.get(input.traceId);
+    if (existing?.clientMessageId) {
+      this.byClientMessageId.delete(existing.clientMessageId);
+    } else if (!existing && this.entries.size >= this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value as string | undefined;
+      if (oldestKey) {
+        const oldest = this.entries.get(oldestKey);
+        this.entries.delete(oldestKey);
+        if (oldest?.clientMessageId && this.byClientMessageId.get(oldest.clientMessageId) === oldestKey) {
+          this.byClientMessageId.delete(oldest.clientMessageId);
+        }
+      }
+    }
+    const clientMessageId =
+      typeof input.clientMessageId === "string" && input.clientMessageId.length > 0
+        ? input.clientMessageId
+        : null;
+    const sessionId =
+      typeof input.sessionId === "string" && input.sessionId.length > 0
+        ? input.sessionId
+        : null;
+    const dispatchId =
+      typeof input.dispatchId === "string" && UUID_RE.test(input.dispatchId)
+        ? input.dispatchId
+        : null;
+    this.entries.set(input.traceId, {
+      traceId: input.traceId,
+      clientMessageId,
+      sessionId,
+      requestId,
+      dispatchId,
+      userId: input.userId,
+      model,
+      startedAtMs: input.startedAtMs,
+      firstVisibleAtMs: null,
+    });
+    if (clientMessageId !== null) {
+      this.byClientMessageId.set(clientMessageId, input.traceId);
+    }
+    this.rememberRemoteId(this.knownRemoteClientMessageIds, clientMessageId);
+    this.rememberRemoteId(this.knownRemoteDispatchIds, dispatchId);
+  }
+
+  private lookup(
+    traceId: string | null,
+    clientMessageId: string | null,
+  ): RemoteUpstreamTurnEntry | undefined {
+    if (traceId !== null) {
+      const byTrace = this.entries.get(traceId);
+      if (byTrace) return byTrace;
+    }
+    if (clientMessageId !== null) {
+      const mappedTraceId = this.byClientMessageId.get(clientMessageId);
+      if (mappedTraceId) return this.entries.get(mappedTraceId);
+    }
+    return undefined;
+  }
+
+  private remove(entry: RemoteUpstreamTurnEntry): void {
+    this.entries.delete(entry.traceId);
+    if (
+      entry.clientMessageId !== null &&
+      this.byClientMessageId.get(entry.clientMessageId) === entry.traceId
+    ) {
+      this.byClientMessageId.delete(entry.clientMessageId);
+    }
+  }
+
+  private settle(
+    entry: RemoteUpstreamTurnEntry,
+    outcome: UpstreamPerformanceOutcome,
+    observedAtMs: number,
+    pool: Pool | undefined,
+    warn?: (message: string, fields?: Record<string, unknown>) => void,
+  ): void {
+    this.remove(entry);
+    const ttftMs =
+      entry.firstVisibleAtMs === null ? null : Math.max(0, entry.firstVisibleAtMs - entry.startedAtMs);
+    const streamMs = Math.max(0, observedAtMs - entry.startedAtMs);
+    recordUpstreamPerformance(pool, warn, {
+      requestId: entry.requestId,
+      userId: entry.userId,
+      dispatchId: entry.dispatchId,
+      model: entry.model,
       ttftMs,
       streamMs,
-      input.outcome,
-      version.release,
-      version.commit,
-    ],
-  ).catch((err) => warn?.("turn upstream performance record failed", { err: String(err) }));
+      outcome,
+    });
+  }
+
+  cancel(key: { traceId?: string | null; clientMessageId?: string | null }): void {
+    const traceId = typeof key.traceId === "string" && TRACE_ID_RE.test(key.traceId) ? key.traceId : null;
+    const clientMessageId =
+      typeof key.clientMessageId === "string" && key.clientMessageId.length > 0
+        ? key.clientMessageId
+        : null;
+    const entry = this.lookup(traceId, clientMessageId);
+    if (entry) {
+      if (entry.clientMessageId !== null) {
+        this.knownRemoteClientMessageIds.delete(entry.clientMessageId);
+      }
+      if (entry.dispatchId !== null) {
+        this.knownRemoteDispatchIds.delete(entry.dispatchId);
+      }
+      this.remove(entry);
+    }
+  }
+
+  observeOutboundFrame(
+    raw: unknown,
+    pool: Pool | undefined,
+    warn?: (message: string, fields?: Record<string, unknown>) => void,
+    observedAtMs = Date.now(),
+  ): void {
+    if (this.entries.size === 0 || !raw || typeof raw !== "object" || Array.isArray(raw)) return;
+    const frame = raw as {
+      type?: unknown;
+      traceId?: unknown;
+      clientMessageId?: unknown;
+      peer?: unknown;
+      isFinal?: unknown;
+      isError?: unknown;
+      errorCode?: unknown;
+      code?: unknown;
+    };
+    if (frame.type !== "outbound.message" && frame.type !== "outbound.error") return;
+    const traceId =
+      typeof frame.traceId === "string" && TRACE_ID_RE.test(frame.traceId) ? frame.traceId : null;
+    const clientMessageId =
+      typeof frame.clientMessageId === "string" && frame.clientMessageId.length > 0
+        ? frame.clientMessageId
+        : null;
+    const entry = this.lookup(traceId, clientMessageId);
+    if (!entry) return;
+    const peer =
+      frame.peer && typeof frame.peer === "object" && !Array.isArray(frame.peer)
+        ? (frame.peer as { id?: unknown })
+        : null;
+    const frameSessionId = typeof peer?.id === "string" && peer.id.length > 0 ? peer.id : null;
+    if (entry.sessionId !== null && frameSessionId !== null && frameSessionId !== entry.sessionId) {
+      return;
+    }
+    if (frame.type === "outbound.message") {
+      if (entry.firstVisibleAtMs === null && extractFirstVisibleAttribution(raw) !== null) {
+        entry.firstVisibleAtMs = observedAtMs;
+      }
+      if (frame.isFinal === true) {
+        const hasError =
+          frame.isError === true ||
+          (typeof frame.errorCode === "string" && frame.errorCode.length > 0);
+        const outcome: UpstreamPerformanceOutcome = hasError
+          ? classifyErrorCodeOutcome(frame.errorCode)
+          : "success";
+        this.settle(entry, outcome, observedAtMs, pool, warn);
+      }
+      return;
+    }
+    this.settle(entry, classifyErrorCodeOutcome(frame.code), observedAtMs, pool, warn);
+  }
+
+  observeTerminalReceipt(
+    receipt: {
+      clientMessageId: string;
+      dispatchId?: string | null;
+      sessionId?: string | null;
+      outcome?: unknown;
+    },
+    pool: Pool | undefined,
+    warn?: (message: string, fields?: Record<string, unknown>) => void,
+    observedAtMs = Date.now(),
+  ): void {
+    if (this.entries.size === 0) return;
+    const entry = this.lookup(null, receipt.clientMessageId);
+    if (!entry) return;
+    if (
+      entry.sessionId !== null &&
+      typeof receipt.sessionId === "string" &&
+      receipt.sessionId.length > 0 &&
+      receipt.sessionId !== entry.sessionId
+    ) {
+      return;
+    }
+    if (
+      entry.dispatchId !== null &&
+      typeof receipt.dispatchId === "string" &&
+      receipt.dispatchId.length > 0 &&
+      receipt.dispatchId !== entry.dispatchId
+    ) {
+      return;
+    }
+    const outcome: UpstreamPerformanceOutcome =
+      receipt.outcome === "completed"
+        ? "success"
+        : receipt.outcome === "interrupted"
+          ? "aborted"
+          : "error";
+    this.settle(entry, outcome, observedAtMs, pool, warn);
+  }
 }

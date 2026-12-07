@@ -3,6 +3,11 @@ import type { AutomaticTurnRecoverySnapshot } from "@openclaude/protocol/browser
 import type { LiveUnit } from "@openclaude/protocol";
 import type { StoredPendingControl, StoredPendingDispatch, StoredSession } from "../../persist";
 import type {
+  DeletePendingDispatchOptions,
+  DispatchClaimChannel,
+  DispatchClaimResult,
+} from "../sessionIdbStore";
+import type {
   DurableLiveFrame,
   DurableLiveFramePage,
   PermissionPromptSnapshotPayload,
@@ -18,6 +23,7 @@ import type {
 } from "../frames";
 import type { ChatMessage, ChatSession } from "../model";
 import type { ChatStatusClass, EmptyTurnDecision } from "../pure";
+import type { TransientNotice } from "../recoveryNotices";
 import type {
   DeferredTerminalErrorPaint,
   FrameEffects,
@@ -97,8 +103,8 @@ export type ChatSocketDeps = {
   ) => Promise<boolean> | boolean;
   /** Best-effort session model convergence PATCH after row creation. */
   persistSessionModel?: (sessId: string, modelId: string) => Promise<void> | void;
-  /** Persist session snapshot to IndexedDB immediately. */
-  persistSession?: (sessId: string) => void;
+  /** Persist session snapshot to IndexedDB immediately (returns Promise when async store is bound). */
+  persistSession?: (sessId: string) => unknown;
   /** HTTP face of the session snapshot (`live-frames` snapshot). */
   readSessionSnapshot?: (sessId: string, query: SnapshotQuery) => Promise<SessionSnapshot | null | undefined>;
   /** Bounded `view=units` tail pack for degraded snapshot-rebuild fallback (OCV5-837). */
@@ -107,9 +113,24 @@ export type ChatSocketDeps = {
   readLiveFramePayload?: (sessId: string, ref: { recordId: string; sha256?: string }) => Promise<{ payload: unknown }>;
   /** Bounded requestId lookup when a permission snapshot page is truncated. */
   lookupPermissionPrompts?: (sessId: string, requestIds: string[]) => void;
-  /** Exact outbound journal commit/delete hooks. */
+  /** Exact outbound journal commit/delete/claim hooks. */
   persistPendingDispatch?: (sessId: string, item: StoredPendingDispatch) => Promise<void>;
-  deletePendingDispatch?: (sessId: string, msgId: string) => Promise<void>;
+  claimPendingDispatch?: (
+    sessId: string,
+    item: StoredPendingDispatch,
+    opts: {
+      channel: DispatchClaimChannel;
+      claimToken: string;
+      action?: "claim" | "release";
+      clearSteerPendingKey?: boolean;
+      overrideAmbiguousSteer?: boolean;
+    },
+  ) => Promise<DispatchClaimResult>;
+  deletePendingDispatch?: (
+    sessId: string,
+    msgId: string,
+    opts?: DeletePendingDispatchOptions,
+  ) => Promise<void>;
   /** Exact Stop/permission control journal commit/delete hooks. */
   persistPendingControl?: (item: StoredPendingControl) => Promise<void>;
   deletePendingControl?: (sessId: string, controlId: string) => Promise<void>;
@@ -132,6 +153,37 @@ export type OfflineItem = {
   msgId: string;
   enqueuedAt: number;
   state: "queued" | "persisting" | "awaiting_admission";
+  localTabOrigin?: boolean;
+  _steerPendingKey?: string;
+  _dispatchClaimToken?: string;
+  _overrideSteerHold?: boolean;
+};
+
+export type ClaimedQueuedSteer = {
+  readonly sessId: string;
+  readonly msgId: string;
+  readonly text: string;
+  idempotencyKey: string;
+  readonly claimToken: string;
+  hadPriorAmbiguousAttempt: boolean;
+  readonly authEpoch: number;
+  readonly wasDispatchPaused: boolean;
+  readonly pauseEpochAtClaim: number;
+  readonly session: ChatSession;
+  readonly offlineItem: OfflineItem;
+};
+
+export type ReleaseQueuedSteerOptions = {
+  /** True ONLY when an HTTP 4xx error proves the server rejected the steer before writing a board post. */
+  definitelyNotDelivered?: boolean;
+};
+
+export type QueuedSteerClaimHandle = {
+  readonly text: string;
+  readonly idempotencyKey: string;
+  ensureDurable: () => Promise<boolean>;
+  commit: () => boolean;
+  release: (opts?: ReleaseQueuedSteerOptions) => boolean;
 };
 
 export type InterruptedContinuationTarget = {
@@ -149,6 +201,8 @@ export type ChatSnapshot = {
   version: number;
   metaVersion: number;
   status: { label: string; cls: ChatStatusClass };
+  restoreBannerSessionIds: ReadonlySet<string> | null;
+  transportPendingSessionIds: ReadonlySet<string>;
   provisioning: boolean;
   browserOnline: boolean;
   sessions: Map<string, ChatSession>;
@@ -233,7 +287,7 @@ export interface SocketCtx {
   readonly serverSessionEnsured: Set<string>;
   readonly serverSessionInflight: Map<string, Promise<boolean>>;
   readonly automaticRecoveryPending: Set<string>;
-  readonly transientNotices: Map<string, { text: string; ts: number }>;
+  readonly transientNotices: Map<string, TransientNotice>;
   readonly firstTextPaintTraceIds: Set<string>;
   readonly lastSyncAt: Map<string, number>;
   readonly tapeCommitFinalTimers: Map<string, ReturnType<typeof setTimeout>>;
@@ -251,6 +305,7 @@ export interface SocketCtx {
   readonly snapshotHttpInFlight: Set<string>;
   readonly swarmResyncInFlight: Set<string>;
   readonly dispatchSlots: Map<string, string>;
+  readonly claimedSteerDispatches: Map<string, ClaimedQueuedSteer>;
   readonly pendingRecoveryErrors: Map<string, PendingRecoveryErrorEntry>;
   readonly reportedProblemCards: Set<string>;
   readonly problemCardSourceCodes: Map<string, string>;
@@ -307,17 +362,31 @@ export interface SocketCtx {
   effects: () => FrameEffects;
   ensureSession: (sessId: string, agentId: string, title?: string) => ChatSession;
   setGoalState: (sessId: string, goal: ChatSession["goalState"]) => void;
-  setTransientNotice: (sessId: string, text: string) => void;
+  setTransientNotice: (
+    sessId: string,
+    text: string,
+    meta?: { reason?: string; sourceClientMessageId?: string },
+  ) => void;
   clearTransientNotice: (sessId: string) => void;
   reconcileSession: (sessId: string) => void;
   syncHistory: (sessId: string, context?: { clientMessageId?: string }, retry?: boolean) => void;
   syncSessionAndSettleStop: (sessId: string, context?: { clientMessageId?: string }) => void;
+  countTransportPendingOfflineItems: () => number;
   maybePromoteToConnected: () => void;
   dismissStaleRestoreBanner: () => void;
-  clearPendingDispatch: (sessId: string, clientMessageId: string) => boolean;
+  clearPendingDispatch: (
+    sessId: string,
+    clientMessageId: string,
+    opts?: DeletePendingDispatchOptions,
+  ) => boolean;
   beginTurn: (sess: ChatSession, clientMessageId: string, agentId?: string, startedAt?: number) => void;
-  confirmDispatchAdmission: (sessId: string, clientMessageId: string, accepted?: boolean) => boolean;
-  finishDispatch: (sessId: string, clientMessageId: string | undefined) => void;
+  confirmDispatchAdmission: (
+    sessId: string,
+    clientMessageId: string,
+    accepted?: boolean,
+    ackIdempotencyKey?: string,
+  ) => boolean;
+  finishDispatch: (sessId: string, clientMessageId: string | undefined, ackIdempotencyKey?: string) => void;
   clearLiveJournalDegraded: (sess: ChatSession) => void;
   scheduleDegradedJournalRetry: (sessId: string) => void;
   clearSendingState: (sess: ChatSession, opts?: ClearSendingOptions) => void;

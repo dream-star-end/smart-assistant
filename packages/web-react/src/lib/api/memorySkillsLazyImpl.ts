@@ -7,7 +7,12 @@ import type {
   AuthSession,
   CronCreateInput,
   CronJob,
+  CronRunRecord,
+  WebhookCreateInput,
+  WebhookItem,
+  WebhookUpdateInput,
   SkillDetail,
+  SkillFileResponse,
   ResearchLibraryDoc,
   ResearchLibraryUploadResult,
   SkillSummary,
@@ -278,18 +283,68 @@ export const memorySkillsLazyImpl = {
     return out.deleted ?? out.ok ?? true;
   },
 
+  /**
+   * 批量永久删除核心记忆文件（POST /api/agents/:id/memory/files/batch-delete）。
+   * 滚动升级或旧网关/代理未开放 batch-delete 时（403/404/405）自动回落逐条 DELETE。
+   */
+  batchDeleteMemoryFiles: async (
+    a: AuthSession,
+    agentId: string,
+    files: string[],
+  ): Promise<{ deleted: string[]; failed: Array<{ file: string; error: string }> }> => {
+    const res = await callWithRefresh(a, (t) =>
+      fetchWithExecutionGuard(
+        `/api/agents/${encodeURIComponent(agentId)}/memory/files/batch-delete`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify({ files }),
+        },
+      ),
+    );
+    if (res.status === 403 || res.status === 404 || res.status === 405) {
+      assertAuthResponseCurrent(res);
+      const deleted: string[] = [];
+      const failed: Array<{ file: string; error: string }> = [];
+      for (const file of files) {
+        try {
+          await memorySkillsLazyImpl.deleteMemoryFile(a, agentId, file);
+          deleted.push(file);
+        } catch (err) {
+          failed.push({
+            file,
+            error: err instanceof Error ? err.message : "delete failed",
+          });
+        }
+      }
+      return { deleted, failed };
+    }
+    const out = await jsonOrThrow<{
+      ok?: boolean;
+      deleted?: string[];
+      failed?: Array<{ file: string; error: string }>;
+    }>(res);
+    return {
+      deleted: Array.isArray(out.deleted) ? out.deleted : [],
+      failed: Array.isArray(out.failed) ? out.failed : [],
+    };
+  },
+
   // ── OCV5-840: 上下文健康体检、确定性清理与可逆归档箱 ────────────────────────
 
-  /** 常驻上下文健康体检报告（GET /api/agents/:id/context-health）。 */
-  getContextHealth: (a: AuthSession, agentId: string) =>
-    jsonOrThrow<ContextHealthReport>(
+  /** 常驻上下文健康体检报告（GET /api/agents/:id/context-health[?scope=memory]）。 */
+  getContextHealth: (a: AuthSession, agentId: string, opts?: { scope?: "memory" | "all" }) => {
+    const qs = opts?.scope === "memory" ? "?scope=memory" : "";
+    return jsonOrThrow<ContextHealthReport>(
       callWithRefresh(a, (t) =>
-        fetchWithExecutionGuard(`/api/agents/${encodeURIComponent(agentId)}/context-health`, {
+        fetchWithExecutionGuard(`/api/agents/${encodeURIComponent(agentId)}/context-health${qs}`, {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
       ),
-    ),
+    );
+  },
 
   /**
    * 立即执行一次确定性上下文体检/安全归档清理（POST /api/agents/:id/context-hygiene/run）。
@@ -465,6 +520,98 @@ export const memorySkillsLazyImpl = {
       ),
     ),
 
+  /** 立即试跑定时任务（POST /api/cron/:id/run）。 */
+  runCronNow: (a: AuthSession, id: string) =>
+    jsonOrThrow<{ ok: boolean; run: CronRunRecord }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/cron/${encodeURIComponent(id)}/run`, {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: "{}",
+        }),
+      ),
+    ),
+
+  /** 查询定时任务历史执行记录（GET /api/cron/:id/runs）。 */
+  listCronRuns: (a: AuthSession, id: string, limit = 20): Promise<CronRunRecord[]> => {
+    const qs = `?limit=${encodeURIComponent(String(limit))}`;
+    return jsonOrThrow<{ runs?: CronRunRecord[] }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/cron/${encodeURIComponent(id)}/runs${qs}`, {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ).then((b) => b.runs ?? []);
+  },
+
+  /** Webhook 触发器列表（GET /api/webhooks）。 */
+  listWebhooks: (a: AuthSession): Promise<WebhookItem[]> =>
+    jsonOrThrow<{ webhooks?: WebhookItem[] }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/webhooks", {
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ).then((b) => b.webhooks ?? []),
+
+  /** 新建 Webhook 触发器（POST /api/webhooks）。 */
+  createWebhook: (a: AuthSession, body: WebhookCreateInput): Promise<WebhookItem> =>
+    jsonOrThrow<{ ok?: boolean; webhook: WebhookItem }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/webhooks", {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(body),
+        }),
+      ),
+    ).then((b) => b.webhook),
+
+  /** 更新 Webhook 触发器（PUT /api/webhooks/:id）。 */
+  updateWebhook: (a: AuthSession, id: string, body: WebhookUpdateInput): Promise<WebhookItem> =>
+    jsonOrThrow<{ ok?: boolean; webhook: WebhookItem }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/webhooks/${encodeURIComponent(id)}`, {
+          method: "PUT",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(body),
+        }),
+      ),
+    ).then((b) => b.webhook),
+
+  /** 删除 Webhook 触发器（DELETE /api/webhooks/:id）。 */
+  deleteWebhook: (a: AuthSession, id: string): Promise<void> =>
+    jsonOrThrow<{ ok?: boolean }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/webhooks/${encodeURIComponent(id)}`, {
+          method: "DELETE",
+          credentials: "include",
+          headers: bearerHeaders(t),
+        }),
+      ),
+    ).then(() => undefined),
+
+  /** 发送测试事件到指定 Webhook 触发器（POST /api/webhooks/:id/test）。 */
+  testWebhook: (
+    a: AuthSession,
+    id: string,
+    payload?: unknown,
+  ): Promise<{ ok: boolean; webhook?: WebhookItem }> =>
+    jsonOrThrow<{ ok: boolean; webhook?: WebhookItem }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/webhooks/${encodeURIComponent(id)}/test`, {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify(payload !== undefined ? { payload } : {}),
+        }),
+      ),
+    ),
+
   /** 文献库列表(GET /api/me/research/library,master 直存,非容器代理)。
    *  前端调用方(管理中心「文献」分区)已下线(OCV5-360);方法保留以便回滚恢复。 */
   listResearchLibrary: (a: AuthSession) =>
@@ -565,7 +712,7 @@ export const memorySkillsLazyImpl = {
 
   /** 读技能目录内单个文件（GET /api/skills/:name?file=<rel>）。 */
   getSkillFile: (a: AuthSession, name: string, path: string) =>
-    jsonOrThrow<{ path: string; content: string }>(
+    jsonOrThrow<SkillFileResponse>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/skills/${encodeURIComponent(name)}?file=${encodeURIComponent(path)}`, {
           credentials: "include",

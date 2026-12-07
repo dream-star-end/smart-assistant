@@ -346,6 +346,15 @@ function factsAreEmpty(facts: EnvFacts): boolean {
   )
 }
 
+function formatEnvSourceLine(facts: EnvFacts): string | null {
+  if (facts.sourceCommit) {
+    const shortSha = facts.sourceCommit.slice(0, 8)
+    const snap = `snap=${shortSha}(/opt/openclaude ro,无web-react/src,勿读MANIFEST)`
+    return facts.tree ? `${snap} host:${facts.tree}` : snap
+  }
+  return facts.tree ? `tree=${facts.tree}` : null
+}
+
 export function renderEnvSlot(
   facts: EnvFacts,
   agentId: string,
@@ -372,13 +381,8 @@ export function renderEnvSlot(
   } else {
     lines.push('host=no')
   }
-  if (facts.sourceCommit && facts.tree) {
-    lines.push(`snap=${facts.sourceCommit} -> ${facts.tree}`)
-  } else if (facts.sourceCommit) {
-    lines.push(`snap=${facts.sourceCommit}`)
-  } else if (facts.tree) {
-    lines.push(`tree=${facts.tree}`)
-  }
+  const sourceLine = formatEnvSourceLine(facts)
+  if (sourceLine) lines.push(sourceLine)
   if (facts.runtimeDir && facts.generatedDir && facts.uploadsDir) {
     lines.push(`rt=${facts.runtimeDir} gen=${facts.generatedDir} up=${facts.uploadsDir}`)
   } else if (facts.runtimeDir) {

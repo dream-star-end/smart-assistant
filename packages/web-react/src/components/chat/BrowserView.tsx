@@ -14,7 +14,7 @@ import { ActionTrail, AddressBar, PlainSignedImg, ShotThumb } from "../tool/Brow
 import { type BrowserTurnStep, collectBrowserSteps, displayAddress } from "../tool/browserSteps";
 import type { ToolLike } from "../tool/format";
 import { Spinner } from "../ui";
-import type { LiveBrowserHandoffRequest } from "./inspectorState";
+import type { LiveBrowserHandoffRequest } from "../../lib/chat/inspectorState";
 import { SignedImg } from "./media";
 import { TurnBar } from "./OutputsView";
 import type { WorkTurn } from "./workTurns";
@@ -188,18 +188,14 @@ function LogRow({
 
 function TurnBrowser({
   turn,
-  index,
-  total,
-  running,
   focusId,
+  latestTurnWithSteps,
   onSelectTurn,
   onOpenStep,
 }: {
   turn: WorkTurn;
-  index: number;
-  total: number;
-  running: boolean;
   focusId: string | null;
+  latestTurnWithSteps: number;
   onSelectTurn: (index: number) => void;
   onOpenStep: (message: ToolLike) => void;
 }) {
@@ -214,15 +210,6 @@ function TurnBrowser({
 
   return (
     <>
-      <TurnBar
-        turn={turn}
-        index={index}
-        total={total}
-        running={running}
-        fileCount={0}
-        onPrev={() => onSelectTurn(index - 1)}
-        onNext={() => onSelectTurn(index + 1)}
-      />
       {item ? (
         <>
           {viewingHistory && (
@@ -274,6 +261,16 @@ function TurnBrowser({
             <Globe size={18} />
           </span>
           <p className="text-meta text-muted">这一轮没有用到浏览器。</p>
+          {latestTurnWithSteps >= 0 && (
+            <button
+              type="button"
+              onClick={() => onSelectTurn(latestTurnWithSteps)}
+              data-testid="browser-jump-latest-steps"
+              className="oc-btn-tactile oc-btn-secondary-craft mt-1 inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3 text-caption font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+            >
+              查看第 {latestTurnWithSteps + 1} 轮的浏览器记录
+            </button>
+          )}
         </div>
       )}
     </>
@@ -313,7 +310,21 @@ export function BrowserView({
   onAnnotateToComposer?: (draft: string) => void;
 }) {
   const turn = turns[index];
-  const stepCount = turn ? collectBrowserSteps(turn.steps).length : 0;
+  const turnStepCounts = turns.map((t) => collectBrowserSteps(t.steps).length);
+  const stepCount = turnStepCounts[index] ?? 0;
+  const totalSessionSteps = turnStepCounts.reduce((acc, n) => acc + n, 0);
+  const hasAnySteps = totalSessionSteps > 0;
+  let latestTurnWithSteps = -1;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    if ((turnStepCounts[i] ?? 0) > 0) {
+      latestTurnWithSteps = i;
+      break;
+    }
+  }
+  const hasDeferredEarlierTurn = turns.some(
+    (t, i) => i !== index && t.steps.some((m) => m._payloadDeferred === true),
+  );
+  const canBrowseTurns = hasAnySteps || hasDeferredEarlierTurn;
   const liveEnabled = Boolean(liveBrowserAgentId && liveBrowserAuth);
   const [mode, setMode] = useState<"live" | "steps">(() =>
     liveEnabled && (Boolean(liveHandoff) || !focusId || stepCount === 0) ? "live" : "steps",
@@ -330,7 +341,8 @@ export function BrowserView({
     if (liveEnabled && liveHandoff) setMode("live");
   }, [liveEnabled, liveHandoff?.nonce]);
 
-  const effectiveMode: "live" | "steps" = !liveEnabled ? "steps" : stepCount === 0 ? "live" : mode;
+  // B-P1-2: 只要会话任意历史轮次存在浏览器步骤（或待水合的历史大记录），不再因当前轮 0 步而强制锁死 live 模式。
+  const effectiveMode: "live" | "steps" = !liveEnabled ? "steps" : !canBrowseTurns ? "live" : mode;
   // 隐藏保活：一旦挂载过「实时视口」，切到「步骤记录」时仅隐藏而不卸载，避免 WS 断连丢失接管状态。
   const [liveMounted, setLiveMounted] = useState(() => liveEnabled && effectiveMode === "live");
   useEffect(() => {
@@ -339,9 +351,27 @@ export function BrowserView({
 
   if (!turn && !liveEnabled) return null;
 
+  // B-P1-2: 最新轮无浏览器步骤但历史轮有记录（或多轮对话）时，保留翻轮条以便随时翻回前几轮截图与轨迹。
+  const showTurnBar = Boolean(
+    turn && (effectiveMode === "steps" || (turns.length > 1 && canBrowseTurns)),
+  );
+  const handleSelectTurn = (targetIndex: number) => {
+    onSelectTurn(targetIndex);
+    if (effectiveMode === "live") {
+      setMode("steps");
+    }
+  };
+  const handleSwitchToSteps = () => {
+    setMode("steps");
+    if (stepCount === 0 && latestTurnWithSteps >= 0 && latestTurnWithSteps !== index) {
+      onSelectTurn(latestTurnWithSteps);
+    }
+  };
+  const badgeStepCount = stepCount > 0 ? stepCount : totalSessionSteps;
+
   return (
     <div className="min-h-0 flex-1 overflow-y-auto" data-testid="browser-view">
-      {liveEnabled && stepCount > 0 && (
+      {liveEnabled && canBrowseTurns && (
         <div className="lb-mode-bar" data-testid="browser-mode-switcher">
           <div className="lb-segmented oc-surface-recessed" role="tablist" aria-label="浏览器视图模式">
             <button
@@ -363,13 +393,31 @@ export function BrowserView({
               data-active={effectiveMode === "steps" ? "true" : "false"}
               className="lb-seg-btn oc-btn-tactile"
               data-testid="browser-mode-steps"
-              onClick={() => setMode("steps")}
+              title={
+                stepCount === 0 && totalSessionSteps > 0
+                  ? `历史轮次共 ${totalSessionSteps} 步浏览器记录`
+                  : undefined
+              }
+              onClick={handleSwitchToSteps}
             >
               步骤记录
-              <span className="lb-seg-count">{stepCount}</span>
+              {badgeStepCount > 0 && <span className="lb-seg-count">{badgeStepCount}</span>}
             </button>
           </div>
         </div>
+      )}
+
+      {showTurnBar && turn && (
+        <TurnBar
+          turn={turn}
+          index={index}
+          total={turns.length}
+          running={running}
+          fileCount={0}
+          condensed={effectiveMode === "live"}
+          onPrev={() => handleSelectTurn(index - 1)}
+          onNext={() => handleSelectTurn(index + 1)}
+        />
       )}
 
       {liveMounted && liveBrowserAgentId && liveBrowserAuth && (
@@ -409,10 +457,8 @@ export function BrowserView({
         <TurnBrowser
           key={`${turn.key}:${focusId ?? ""}`}
           turn={turn}
-          index={index}
-          total={turns.length}
-          running={running}
           focusId={focusId}
+          latestTurnWithSteps={latestTurnWithSteps}
           onSelectTurn={onSelectTurn}
           onOpenStep={onOpenStep}
         />

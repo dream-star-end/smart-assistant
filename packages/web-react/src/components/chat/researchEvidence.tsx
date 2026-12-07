@@ -10,7 +10,7 @@
  * 该角色帧,死代码已删;现改为工具产物驱动,这才是真实会话里走得到的路径。
  */
 import { BookOpen, Check, Copy, Download, FileSearch, TriangleAlert } from 'lucide-react'
-import { Component, type ReactNode, Suspense, lazy, useState } from 'react'
+import { Component, type ReactNode, Suspense, useState } from 'react'
 import type {
   Claim,
   EvidenceManifest,
@@ -20,16 +20,11 @@ import type {
 import { exportLibrary } from '../../lib/research/cite'
 import { cn } from '../../lib/utils'
 import { Badge, Button } from '../ui'
+import { createRetryableLazy } from '../ui/retryableLazy'
 
-function createLazyCitationSpanDrawer() {
-  return lazy(() =>
-    import('../research/CitationSpanDrawer').catch((err) => {
-      LazyCitationSpanDrawer = createLazyCitationSpanDrawer()
-      throw err
-    }),
-  )
-}
-let LazyCitationSpanDrawer = createLazyCitationSpanDrawer()
+const LazyCitationSpanDrawer = createRetryableLazy(
+  () => import('../research/CitationSpanDrawer'),
+)
 
 class CitationDrawerBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false }
