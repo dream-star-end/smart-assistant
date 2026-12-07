@@ -1371,12 +1371,92 @@ describe('Roundtable OCV5-1128 Phase 0 pre-briefing & dynamic planning', () => {
     const pausedOutcome = await runPromise
     assert.equal(plannerAborted, true)
     assert.equal(pausedOutcome.stage, 'paused_for_user')
+    assert.equal(pausedOutcome.round, 0)
+    assert.equal(pausedOutcome.cycle, 1)
+    assert.equal(pausedOutcome.pausedByUserStop, true)
+    assert.match(pausedOutcome.summaryText, /\*\*圆桌讨论已暂停\*\*（会前摸排阶段）/)
+    assert.doesNotMatch(pausedOutcome.summaryText, /等待你的拍板/)
+    assert.doesNotMatch(pausedOutcome.summaryText, /第 0 轮/)
     assert.equal(session.getMembers().length, 2, 'must populate fallback members so user can resume')
 
     const resumed = await session.resumeFromUserMessage('直接按冷热分层继续讨论', {
       onSnapshot: () => {},
     })
     assert.equal(resumed.stage, 'concluded')
+    assert.equal(resumed.cycle, 1, 'resuming from round 0 must stay in cycle 1 instead of jumping to cycle 2')
+    assert.equal(resumed.round, 1)
+  })
+
+  it('reveals already-submitted Round 1 blind posts when paused mid-opening and keeps judge pause headline for NEED_USER_DECISION', async () => {
+    const workspaceDir = makeTempDir('rt-blind-pause-')
+    const snapshots: SwarmSnapshot[] = []
+    let slowStartedResolve!: () => void
+    const slowStarted = new Promise<void>((r) => {
+      slowStartedResolve = r
+    })
+    let fastDoneResolve!: () => void
+    const fastDone = new Promise<void>((r) => {
+      fastDoneResolve = r
+    })
+    let turnNum = 0
+
+    const session = new RoundtableSession({
+      roundtableId: 'rt_blind_pause',
+      sessionKey: 'agent:main:webchat:dm:bp1',
+      sessionId: 's-bp1',
+      topic: '分布式锁选型',
+      workspaceDir,
+      parentAgentId: 'main',
+      roundsPerCycle: 1,
+      members: makeMembers().slice(0, 2),
+      callbacks: { onSnapshot: (snap) => snapshots.push(structuredClone(snap)) },
+      runMemberTurn: async (input) => {
+        turnNum += 1
+        if (turnNum === 1) {
+          setTimeout(() => fastDoneResolve(), 5)
+          return { ok: true, output: '[tag: position] 首席盲投观点：优先 etcd 租约' }
+        }
+        if (turnNum === 2) {
+          slowStartedResolve()
+          await new Promise<void>((resolve) => {
+            input.signal.addEventListener('abort', () => resolve(), { once: true })
+          })
+          return { ok: false, output: '', cancelled: true }
+        }
+        return { ok: true, output: `[tag: position] ${input.member.name} 续跑发言` }
+      },
+      runJudgeTurn: async () => ({
+        ok: true,
+        output: makeJudgeJson('NEED_USER_DECISION'),
+      }),
+    })
+
+    const initialPromise = session.runInitial()
+    await Promise.all([fastDone, slowStarted])
+    await new Promise((r) => setTimeout(r, 15))
+
+    await session.interrupt('user_stop')
+    const userPaused = await initialPromise
+    assert.equal(userPaused.stage, 'paused_for_user')
+    assert.equal(userPaused.pausedByUserStop, true)
+    assert.match(userPaused.summaryText, /\*\*圆桌讨论已暂停\*\*（第 1 周期 · 第 1 轮）/)
+    assert.doesNotMatch(userPaused.summaryText, /等待你的拍板/)
+
+    const snapAfterPause = snapshots[snapshots.length - 1]!
+    assert.equal(snapAfterPause.roundtable?.blindOpeningRevealed, true)
+    const revealedPost = snapAfterPause.posts.find((p) => p.round === 1)
+    assert.ok(revealedPost)
+    assert.equal(revealedPost.blindHidden, false)
+    assert.match(revealedPost.text, /优先 etcd 租约/)
+
+    // Resuming clears pausedByUserStop, so subsequent judge NEED_USER_DECISION keeps 等待你的拍板 headline
+    const judgePaused = await session.resumeFromUserMessage('继续对比 Redis Redlock', {
+      onSnapshot: (snap) => snapshots.push(structuredClone(snap)),
+    })
+    assert.equal(judgePaused.stage, 'paused_for_user')
+    assert.equal(judgePaused.pausedByUserStop, undefined)
+    assert.equal(judgePaused.cycle, 2)
+    assert.match(judgePaused.summaryText, /\*\*圆桌讨论已暂停，等待你的拍板\*\*（第 2 周期 · 第 2 轮）/)
   })
 
   it('wires gateway runPlannerTurn executor with readOnly, allowSelf, planner owner key, and abort propagation', async () => {

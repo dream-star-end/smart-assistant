@@ -530,7 +530,7 @@ export function RoundtableCommandBar({
   };
 
   const handleNextRound = async () => {
-    if (!canDispatch || !auth || !sessionId || nextRounding || concluding) return;
+    if (!paused || !canDispatch || !auth || !sessionId || nextRounding || concluding) return;
     setNextRounding(true);
     try {
       const focus = message.trim() || undefined;
@@ -551,7 +551,7 @@ export function RoundtableCommandBar({
       const note = message.trim() || undefined;
       await concludeRoundtable(auth, sessionId, note ? { note } : {});
       if (note) setMessage("");
-      toast("已拍板结案，正在生成决议纪要", "success");
+      toast("已拍板结案，决议纪要已生成", "success");
     } catch (err: unknown) {
       toast(apiErrorMessage(err, "拍板结案失败，请稍后重试"), "error");
     } finally {
@@ -640,7 +640,8 @@ export function RoundtableCommandBar({
             type="button"
             size="sm"
             variant="secondary"
-            disabled={!canDispatch || nextRounding || concluding}
+            disabled={!canDispatch || !paused || nextRounding || concluding}
+            title={!paused ? "当前轮次运行中，暂停后可开启下一轮" : undefined}
             data-testid="roundtable-next-round-btn"
             onClick={() => void handleNextRound()}
             className="oc-spring-press min-h-10 sm:min-h-8"
@@ -658,7 +659,7 @@ export function RoundtableCommandBar({
             className="oc-spring-press min-h-10 sm:min-h-8"
           >
             {concluding ? <Spinner size={12} /> : <CheckCircle2 size={12} aria-hidden />}
-            <span>拍板结案</span>
+            <span>{concluding ? "结案中…" : "拍板结案"}</span>
           </Button>
         </div>
       </div>

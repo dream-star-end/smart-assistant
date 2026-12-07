@@ -300,7 +300,7 @@ function buildExternalTurnDeps(host: SessionSubmitHost): ExternalTurnDeps {
     isRuntimeRecycleDraining: () => host.isRuntimeRecycleDraining(),
     ownsPromptQueueExecutionFence: (key, fence) => host._ownsPromptQueueExecutionFence(key, fence),
     beginClientTurn: (s) => host.beginClientTurn(s),
-    endClientTurn: (s, outcome) => host.endClientTurn(s, outcome),
+    endClientTurn: (s, outcome, clientMessageId) => host.endClientTurn(s, outcome, clientMessageId),
     hasQueueExecutionSession: (s) => host._promptQueueExecutions.has(s),
     hasQueueExecutionKey: (key) => host._promptQueueExecutionKeys.has(key),
     hasDispatchFenceKey: (key) => host._promptQueueDispatchFences.has(key),

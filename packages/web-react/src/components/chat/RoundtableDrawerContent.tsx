@@ -4,12 +4,13 @@
 import * as RD from "@radix-ui/react-dialog";
 import type { RoundtableHandoffPayload, SwarmBoardPost, SwarmSnapshot } from "@openclaude/protocol/browser";
 import { ArrowDown, MessageSquare, OctagonX, Scale, Search, ShieldAlert, X } from "lucide-react";
-import type { RefObject } from "react";
+import { type RefObject, useState } from "react";
 import type { Agent } from "../../lib/agents";
-import type { SwarmWakeDelivery } from "../../lib/api/wave4Api";
+import { apiErrorMessage } from "../../lib/api";
+import { type SwarmWakeDelivery, pauseRoundtable } from "../../lib/api/wave4Api";
 import type { AuthSession, PublicModel } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { Button, useToast } from "../ui";
+import { Button, Spinner, useToast } from "../ui";
 import { RoundtableFeed } from "./RoundtableFeed";
 import { RoundtableHandoffBar } from "./RoundtableHandoffBar";
 import { RoundtableHeaderBar } from "./RoundtableHeaderBar";
@@ -100,8 +101,38 @@ export function RoundtableDrawerContent({
   onSaveRoundtableTicket,
 }: RoundtableDrawerContentProps) {
   const toast = useToast();
+  const [pausing, setPausing] = useState(false);
   const rtStageInfo = roundtableStageMeta(snapshot.roundtable?.stage);
   const canControlRoundtable = active || rtStageInfo.isPaused;
+  const canSidebandPause = Boolean(
+    active && !rtStageInfo.isPaused && !rtStageInfo.isConcluded && auth && sessionId,
+  );
+  const handleConfirmPause = async () => {
+    if (onStopSwarm) {
+      onCancelConfirmAbort();
+      onStopSwarm();
+      toast("已请求暂停圆桌讨论", "info");
+      return;
+    }
+    if (!auth || !sessionId || pausing) return;
+    setPausing(true);
+    try {
+      await pauseRoundtable(auth, sessionId, "user_stop");
+      onCancelConfirmAbort();
+      toast("已暂停圆桌讨论", "info");
+    } catch (err: unknown) {
+      toast(apiErrorMessage(err, "暂停圆桌讨论失败，请稍后重试"), "error");
+    } finally {
+      setPausing(false);
+    }
+  };
+  const effectiveStopRoundtable =
+    onStopSwarm ??
+    (canSidebandPause
+      ? () => {
+          void handleConfirmPause();
+        }
+      : undefined);
   const trimmedSearch = search.trim();
   const wb = snapshot.roundtable?.whiteboard;
   const wbBadgeCount =
@@ -150,11 +181,11 @@ export function RoundtableDrawerContent({
             onToggleMobileSearch={onToggleMobileSearch}
             confirmAbort={confirmAbort}
             onToggleConfirmAbort={onToggleConfirmAbort}
-            onStopSwarm={onStopSwarm}
+            onStopSwarm={effectiveStopRoundtable}
             onClose={() => onOpenChange(false)}
           />
 
-          {active && confirmAbort && onStopSwarm && (
+          {active && confirmAbort && effectiveStopRoundtable && (
             <div
               data-testid="swarm-abort-confirm"
               className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-danger-soft/50 px-3.5 py-2 sm:px-4"
@@ -168,6 +199,7 @@ export function RoundtableDrawerContent({
                   type="button"
                   size="sm"
                   variant="ghost"
+                  disabled={pausing}
                   onClick={onCancelConfirmAbort}
                   className="min-h-10 sm:min-h-8"
                 >
@@ -177,16 +209,13 @@ export function RoundtableDrawerContent({
                   type="button"
                   size="sm"
                   variant="danger"
+                  disabled={pausing}
                   data-testid="swarm-abort-confirm-btn"
-                  onClick={() => {
-                    onCancelConfirmAbort();
-                    onStopSwarm();
-                    toast("已请求暂停圆桌讨论", "info");
-                  }}
+                  onClick={() => void handleConfirmPause()}
                   className="min-h-10 sm:min-h-8"
                 >
-                  <OctagonX size={12} aria-hidden />
-                  确认暂停
+                  {pausing ? <Spinner size={12} /> : <OctagonX size={12} aria-hidden />}
+                  {pausing ? "暂停中…" : "确认暂停"}
                 </Button>
               </div>
             </div>

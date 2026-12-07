@@ -154,6 +154,7 @@ export interface SessionRegistryPort {
     sendAttempt?: number,
   ): void
   clearPreStartStop(peerId: string, clientMessageId: string): void
+  consumePreStartStop?(peerId: string, clientMessageId: string): boolean
   getByKey(sessionKey: string): AgentSession | undefined
   bufferPendingAgentGroup(
     parentSessionKey: string,

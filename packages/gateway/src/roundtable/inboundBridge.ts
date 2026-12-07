@@ -29,6 +29,12 @@ import {
   resolveRoundtableMemberEffort,
   RoundtableSession,
 } from './roundtableRuntime.js'
+import {
+  activateRoundtableTurnDispatch,
+  persistRoundtableTurn,
+  persistSidebandRoundtableConclusion,
+  type RoundtableTurnReservation,
+} from './turnPersistence.js'
 import type { RoundtableCallbacks, RoundtableTurnOutcome } from './types.js'
 
 export function isRoundtableRuntimeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -84,22 +90,93 @@ export async function executeRoundtableInboundTurn(
     promptQueueExecutionFence,
   } = opts
 
+  const manager = opts.manager ?? getOrCreateDefaultRoundtableManager()
+  const safeClientMessageId = turnOpts.safeClientMessageId
+  const externalTurnGuard = await host.sessions.beginExternalTurn(session, {
+    queueTurn: Boolean(promptQueueLifecycle),
+    ...(promptQueueExecutionFence ? { queueExecutionFence: promptQueueExecutionFence } : {}),
+    ...(safeClientMessageId ? { clientMessageId: safeClientMessageId } : {}),
+  })
+
   if (promptQueueLifecycle) {
     host._promptQueueLifecycleByFrame.delete(frame as object)
     host._promptQueueExecutionFenceByFrame.delete(frame as object)
   }
 
-  const manager = opts.manager ?? getOrCreateDefaultRoundtableManager()
-  const safeClientMessageId = turnOpts.safeClientMessageId
+  const turnStartedAt = Date.now()
+  const safeTraceId = typeof out.traceId === 'string' ? out.traceId : undefined
+  const persistModel =
+    turnExecutionModel ?? turnOpts.safeModel ?? agent.model ?? host.deps.config.defaults.model
+
   const currentRun = host._runLog.start({
     agentId: session.agentId,
     sessionKey,
     taskType: 'chat',
   })
 
-  host.sessions.beginClientTurn(session)
   if (safeClientMessageId) {
     host._outboundRing.beginActiveTurn(sessionKey, safeClientMessageId)
+  }
+
+  let wasAborted = externalTurnGuard.signal.aborted
+  const onExternalAbort = () => {
+    wasAborted = true
+    void manager.interruptSession(sessionKey, 'user_stop')
+  }
+  if (!externalTurnGuard.signal.aborted) {
+    externalTurnGuard.signal.addEventListener('abort', onExternalAbort, { once: true })
+  }
+
+  const consumeStopBeforeStart = (): boolean => {
+    const preStartStopped = Boolean(
+      safeClientMessageId && host.sessions.consumePreStartStop?.(session.peerId, safeClientMessageId),
+    )
+    if (externalTurnGuard.signal.aborted || preStartStopped) {
+      wasAborted = true
+      return true
+    }
+    return false
+  }
+
+  let reservation: RoundtableTurnReservation | null = null
+  let latestSnapshot: SwarmSnapshot | null = null
+  let activeRtSession: RoundtableSession | null = null
+
+  const completeStoppedBeforeStart = async (
+    paused?: RoundtableSession,
+  ): Promise<RoundtableTurnOutcome> => {
+    const pausedSnapshot = latestSnapshot ?? paused?.buildSnapshot() ?? null
+    if (reservation && !reservation.cancelledBeforeStart) {
+      await persistRoundtableTurn({
+        host,
+        session,
+        sessionKey,
+        reservation,
+        userText: finalText,
+        assistantText: '',
+        status: 'interrupted',
+        snapshot: pausedSnapshot,
+        turnStartedAt,
+        clientMessageId: safeClientMessageId,
+        requestId: turnOpts.safeRequestId,
+        model: persistModel,
+        traceId: safeTraceId,
+      })
+    }
+    host.deliver({ ...out, blocks: [], isFinal: true }, undefined)
+    host._runLog.complete(currentRun, { status: 'completed', cost: 0 })
+    if (frame.idempotencyKey && frame._idempotencyPreReserved === true) {
+      host._updateWechatIdempotency(frame.idempotencyKey, { completed: true })
+    }
+    return {
+      roundtableId: paused?.roundtableId ?? '',
+      stage: 'paused_for_user',
+      round: paused?.getRound() ?? 0,
+      cycle: paused?.getCycle() ?? 1,
+      summaryText: '',
+      totalCostUsd: 0,
+      pausedByUserStop: true,
+    }
   }
 
   let activeTurnOut: (OutboundMessage & { _userId?: string }) | null = out
@@ -124,8 +201,22 @@ export async function executeRoundtableInboundTurn(
       }
     }
 
+    reservation = await activateRoundtableTurnDispatch({
+      host,
+      frame: frame as object,
+      session,
+      sessionKey,
+      requestId: turnOpts.safeRequestId,
+    })
+
+    const paused = manager.getPausedBySessionKey(sessionKey)
+    if (reservation.cancelledBeforeStart || consumeStopBeforeStart()) {
+      return await completeStoppedBeforeStart(paused)
+    }
+
     const callbacks: RoundtableCallbacks = {
       onSnapshot(snapshot: SwarmSnapshot) {
+        latestSnapshot = snapshot
         const targetOut = activeTurnOut ?? baseSidebandOut
         host.deliver(
           {
@@ -142,8 +233,17 @@ export async function executeRoundtableInboundTurn(
           undefined,
         )
       },
-      onControlConcluded(outcome: RoundtableTurnOutcome, snapshot: SwarmSnapshot) {
+      async onControlConcluded(outcome: RoundtableTurnOutcome, snapshot: SwarmSnapshot) {
         if (activeTurnOut) return
+        const persisted = await persistSidebandRoundtableConclusion({
+          host,
+          session,
+          sessionKey,
+          snapshot,
+          summaryText: outcome.summaryText,
+          model: persistModel,
+          traceId: safeTraceId,
+        })
         host.deliver(
           {
             ...baseSidebandOut,
@@ -156,6 +256,7 @@ export async function executeRoundtableInboundTurn(
               {
                 kind: 'text',
                 text: outcome.summaryText,
+                ...(persisted.messageId ? { messageId: persisted.messageId } : {}),
               },
             ],
             isFinal: true,
@@ -165,10 +266,10 @@ export async function executeRoundtableInboundTurn(
       },
     }
 
-    const paused = manager.getPausedBySessionKey(sessionKey)
     let outcome: RoundtableTurnOutcome
 
     if (paused) {
+      activeRtSession = paused
       host.log.info('roundtable_resume_from_user_message', {
         sessionKey,
         roundtableId: paused.roundtableId,
@@ -179,8 +280,7 @@ export async function executeRoundtableInboundTurn(
     } else {
       const agentsConfig = await host._getAgentsConfig()
       const workspaceDir = session.workspaceCwd || agent.cwd || process.cwd()
-      const leaderModel =
-        turnExecutionModel ?? turnOpts.safeModel ?? agent.model ?? host.deps.config.defaults.model
+      const leaderModel = persistModel
       const requireLocalEngines = !isEngineLocalTurnExempt(process.env)
       const fallbackMembers = await buildRoundtableRoster({
         expertTeam: turnOpts.safeExpertTeam,
@@ -201,11 +301,23 @@ export async function executeRoundtableInboundTurn(
         requireLocalEngines,
         lockedMembers,
       })
+      if (consumeStopBeforeStart()) {
+        return await completeStoppedBeforeStart()
+      }
 
       const roundtableId = RoundtableManager.newRoundtableId()
       const executors = createGatewayRoundtableExecutors({
         host: {
           _runDelegateTask: (input) => host._runDelegateTask(input),
+          get _delegateQueueWaiters() {
+            return host._delegateQueueWaiters
+          },
+          ...(host._interruptDelegationsForParent
+            ? {
+                _interruptDelegationsForParent: (key: string) =>
+                  host._interruptDelegationsForParent!(key),
+              }
+            : {}),
           sessions: host.sessions,
         },
         roundtableId,
@@ -221,7 +333,7 @@ export async function executeRoundtableInboundTurn(
         workspaceDir,
         leaderModel,
         parentAgentId: agent.id,
-        traceId: typeof out.traceId === 'string' ? out.traceId : undefined,
+        traceId: safeTraceId,
         effort: turnOpts.safeEffortLevel ?? undefined,
         expertTeam: turnOpts.safeExpertTeam,
         members: lockedMembers ?? [],
@@ -237,6 +349,7 @@ export async function executeRoundtableInboundTurn(
         },
         log: host.log,
       })
+      activeRtSession = rtSession
       manager.register(rtSession)
       host.log.info('roundtable_started', {
         sessionKey,
@@ -254,10 +367,39 @@ export async function executeRoundtableInboundTurn(
       outcome = await rtSession.runInitial()
     }
 
+    const finalSnapshot = latestSnapshot ?? activeRtSession?.buildSnapshot() ?? null
+    const persistStatus = wasAborted || outcome.pausedByUserStop ? 'interrupted' : 'completed'
+    await persistRoundtableTurn({
+      host,
+      session,
+      sessionKey,
+      reservation,
+      userText: finalText,
+      assistantText: outcome.summaryText,
+      status: persistStatus,
+      snapshot: finalSnapshot,
+      turnStartedAt,
+      clientMessageId: safeClientMessageId,
+      requestId: turnOpts.safeRequestId,
+      model: persistModel,
+      traceId: safeTraceId,
+    })
+
     host.deliver(
       {
         ...out,
-        blocks: [{ kind: 'text', text: outcome.summaryText }],
+        blocks: [
+          ...(finalSnapshot
+            ? [
+                {
+                  kind: 'swarm_snapshot' as const,
+                  blockId: `rt-${finalSnapshot.swarmId}`,
+                  snapshot: finalSnapshot,
+                },
+              ]
+            : []),
+          { kind: 'text', text: outcome.summaryText, messageId: reservation.messageId },
+        ],
         isFinal: false,
       },
       undefined,
@@ -275,26 +417,52 @@ export async function executeRoundtableInboundTurn(
   } catch (err) {
     turnError = err
     const msg = err instanceof Error ? err.message : String(err)
+    const errorText = `[error] 圆桌运行异常：${msg}`
+    if (reservation && !reservation.cancelledBeforeStart) {
+      await persistRoundtableTurn({
+        host,
+        session,
+        sessionKey,
+        reservation,
+        userText: finalText,
+        assistantText: errorText,
+        status: 'crashed',
+        snapshot: latestSnapshot ?? activeRtSession?.buildSnapshot() ?? null,
+        turnStartedAt,
+        clientMessageId: safeClientMessageId,
+        requestId: turnOpts.safeRequestId,
+        model: persistModel,
+        traceId: safeTraceId,
+        errorCode: 'ROUNDTABLE_EXECUTION_ERROR',
+        errorDetail: msg,
+      }).catch((persistErr) =>
+        host.log.warn('roundtable_error_persist_failed', { sessionKey }, persistErr as Error),
+      )
+    }
     host._runLog.complete(currentRun, { status: 'failed', error: msg })
     host.deliver(
       {
         ...out,
-        blocks: [{ kind: 'text', text: `[error] 圆桌运行异常：${msg}` }],
+        blocks: [
+          {
+            kind: 'text',
+            text: errorText,
+            ...(reservation ? { messageId: reservation.messageId } : {}),
+          },
+        ],
         isFinal: true,
       },
       undefined,
     )
     throw err
   } finally {
+    externalTurnGuard.signal.removeEventListener('abort', onExternalAbort)
     activeTurnOut = null
+    session._currentDispatch = undefined
     if (safeClientMessageId) {
       host._recordRingEvictions(host._outboundRing.endActiveTurn(sessionKey, safeClientMessageId))
     }
-    host.sessions.endClientTurn(
-      session,
-      turnError ? 'errored' : 'completed',
-      turnOpts.safeClientMessageId,
-    )
+    externalTurnGuard.finish(turnError || wasAborted ? 'errored' : 'completed')
     if (promptQueueLifecycle) {
       try {
         await promptQueueLifecycle.onSettled(turnError)

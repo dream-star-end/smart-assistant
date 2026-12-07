@@ -73,6 +73,7 @@ export class RoundtableSession {
   private transcriptPath?: string
   private resolutionTitle?: string
   private resolutionSummary?: string
+  private pausedByUserStop = false
 
   private members: RoundtableMember[]
   private readonly fallbackMembers: RoundtableMember[]
@@ -147,6 +148,7 @@ export class RoundtableSession {
       transcriptPath: this.transcriptPath,
       resolutionTitle: this.resolutionTitle,
       resolutionSummary: this.resolutionSummary,
+      pausedByUserStop: this.pausedByUserStop,
       members: this.members,
       posts: this.posts,
       seqCounter: this.seqCounter,
@@ -393,6 +395,9 @@ export class RoundtableSession {
   }
 
   private transitionPausedForUser(): RoundtableTurnOutcome {
+    if (!this.blindOpeningRevealed && this.posts.some((p) => p.round === 1 && p.blindHidden)) {
+      this.revealBlindOpeningPosts()
+    }
     for (const m of this.members) {
       if (m.status === 'working') m.status = 'waiting'
     }
@@ -479,6 +484,7 @@ export class RoundtableSession {
 
   runInitial(): Promise<RoundtableTurnOutcome> {
     if (this.activeRunPromise) return this.activeRunPromise
+    this.pausedByUserStop = false
     const ctrl = new AbortController()
     this.activeAbortController = ctrl
 
@@ -624,6 +630,8 @@ export class RoundtableSession {
 
   private startAdditionalCycle(opts: { focus?: string; rounds?: number }): Promise<RoundtableTurnOutcome> {
     if (this.activeRunPromise) return this.activeRunPromise
+    this.pausedByUserStop = false
+    this.ensureMembersPopulated()
     const ctrl = new AbortController()
     this.activeAbortController = ctrl
 
@@ -645,7 +653,14 @@ export class RoundtableSession {
       })
     }
 
-    this.cycle += 1
+    if (this.round === 0) {
+      this.cycle = 1
+      // Phase 0 was paused before blind Round 1; resuming enters open cross-exam
+      // where posts are immediately visible, so Round 1 must not stay marked blind.
+      this.blindOpeningRevealed = true
+    } else {
+      this.cycle += 1
+    }
     this.maxCycles = Math.max(this.maxCycles, this.cycle)
     const roundsToRun = Math.max(1, Math.min(6, Math.floor(opts.rounds ?? this.roundsPerCycle)))
 
@@ -668,6 +683,9 @@ export class RoundtableSession {
 
   async interrupt(reason = 'user_stop'): Promise<boolean> {
     const hadActive = this.activeAbortController !== null || this.memberAbortControllers.size > 0
+    if (hadActive || (this.stage !== 'concluded' && this.stage !== 'paused_for_user')) {
+      this.pausedByUserStop = true
+    }
     this.activeAbortController?.abort(reason)
     for (const ctrl of this.memberAbortControllers.values()) ctrl.abort(reason)
     if (this.activeRunPromise) await this.activeRunPromise.catch(() => undefined)
@@ -772,7 +790,7 @@ export class RoundtableSession {
       concludingNote: note ?? '',
     })
     const outcome = await this.finalizeConcluded(judgeRes.verdict, note)
-    this.callbacks.onControlConcluded?.(outcome, this.buildSnapshot())
+    await this.callbacks.onControlConcluded?.(outcome, this.buildSnapshot())
     return {
       ok: true,
       action: 'conclude',

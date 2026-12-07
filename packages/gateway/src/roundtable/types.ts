@@ -182,7 +182,7 @@ export interface RoundtableCallbacks {
    * outside an active inbound WS turn, so the gateway can deliver the final
    * resolution text to the chat timeline alongside the concluded snapshot.
    */
-  onControlConcluded?(outcome: RoundtableTurnOutcome, snapshot: SwarmSnapshot): void
+  onControlConcluded?(outcome: RoundtableTurnOutcome, snapshot: SwarmSnapshot): void | Promise<void>
 }
 
 export interface AddRoundtableMemberInput {
@@ -297,6 +297,7 @@ export interface RoundtableTurnOutcome {
   resolutionPath?: string
   transcriptPath?: string
   totalCostUsd: number
+  pausedByUserStop?: boolean
 }
 
 export interface RoundtableLogger {

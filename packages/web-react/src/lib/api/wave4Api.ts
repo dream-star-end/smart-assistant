@@ -611,6 +611,14 @@ export interface RoundtableConcludeSuccess {
   resolutionPath?: string;
 }
 
+export interface RoundtablePauseSuccess {
+  ok: true;
+  action: "pause";
+  roundtableId: string;
+  interrupted: boolean;
+  stage?: string;
+}
+
 export async function addRoundtableMember(
   auth: AuthSession,
   sessionId: string,
@@ -682,6 +690,29 @@ export async function concludeRoundtable(
         body: JSON.stringify({
           action: "conclude",
           ...(input.note?.trim() ? { note: input.note.trim() } : {}),
+        }),
+      }),
+    ),
+  );
+}
+
+export async function pauseRoundtable(
+  auth: AuthSession,
+  sessionId: string,
+  reason?: string,
+): Promise<RoundtablePauseSuccess> {
+  return jsonOrThrow<RoundtablePauseSuccess>(
+    callWithRefresh(auth, (t) =>
+      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          ...bearerHeaders(t),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "pause",
+          ...(reason?.trim() ? { reason: reason.trim() } : {}),
         }),
       }),
     ),
