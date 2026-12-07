@@ -173,7 +173,7 @@ function useOutputSnippet(asset: ProjectAsset, enabled: boolean): string | null 
 function ImageThumb({ src }: { src: string }) {
   const { url } = useSignedSrc(src);
   const { get, cacheIdentity } = useFreshSignedUrl(src);
-  const { objectUrl, status } = useProgressiveImage({
+  const { objectUrl, status, onImageError } = useProgressiveImage({
     src: url,
     width: 640,
     cacheIdentity,
@@ -181,7 +181,7 @@ function ImageThumb({ src }: { src: string }) {
     lazy: false,
   });
   if (!objectUrl || status !== "loaded") return null;
-  return <img src={objectUrl} alt="" decoding="async" className="absolute inset-0 size-full object-cover" />;
+  return <img src={objectUrl} alt="" decoding="async" onError={onImageError} className="absolute inset-0 size-full object-cover" />;
 }
 
 function OutputThumb({ asset, visible, compact }: { asset: ProjectAsset; visible: boolean; compact: boolean }) {
@@ -526,7 +526,7 @@ function LoadedImagePreview({ asset, onDownload }: { asset: ProjectAsset; onDown
   const src = outputSrc(asset);
   const { url } = useSignedSrc(src);
   const { get, peek, cacheIdentity } = useFreshSignedUrl(src);
-  const { objectUrl, status, percent, reload } = useProgressiveImage({
+  const { objectUrl, status, percent, reload, onImageError } = useProgressiveImage({
     src: url,
     width: 1280,
     cacheIdentity,
@@ -558,6 +558,7 @@ function LoadedImagePreview({ asset, onDownload }: { asset: ProjectAsset; onDown
             data-testid="output-preview-image"
             src={objectUrl}
             alt={asset.name}
+            onError={onImageError}
             className="max-h-[calc(100dvh-14rem)] max-w-full rounded-xl object-contain shadow-pop md:max-h-[min(60dvh,32rem)]"
           />
         </button>

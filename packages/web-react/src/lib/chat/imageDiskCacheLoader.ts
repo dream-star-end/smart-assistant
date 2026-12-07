@@ -15,6 +15,7 @@ export interface ImageDiskCacheApi {
     blob: Blob,
     epoch: number,
   ): Promise<boolean>;
+  delete(key: string | null | undefined): Promise<void>;
   clear(): Promise<void>;
 }
 
@@ -80,6 +81,17 @@ export function putToImageDiskCache(key: string | null | undefined, blob: Blob):
       return cache.putIfCurrentEpoch(key, blob, cache.captureDiskEpoch());
     })
     .catch(() => {});
+}
+
+/** 异步删除持久化缓存中的单个坏条目（如 <img> 解码失败自愈驱逐）。 */
+export async function deleteFromImageDiskCache(key: string | null | undefined): Promise<void> {
+  if (!key || !isImageDiskCacheAvailable()) return;
+  try {
+    const cache = await loadImageDiskCache();
+    await cache.delete(key);
+  } catch {
+    /* graceful degradation */
+  }
 }
 
 /** 同步推进桥接代次并清空持久化存储（登出/换号时调用）。 */

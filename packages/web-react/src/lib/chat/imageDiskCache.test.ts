@@ -207,6 +207,16 @@ function createFakeIdbFactory(opts: FakeIdbOptions = {}): {
                   });
                   return {};
                 };
+                const origDelete = handle.delete;
+                handle.delete = (k: string) => {
+                  origDelete(k);
+                  queueMicrotask(() => {
+                    if (tx._settled) return;
+                    tx._settled = true;
+                    if (typeof tx.oncomplete === "function") (tx.oncomplete as () => void)();
+                  });
+                  return {};
+                };
                 const origGet = handle.get;
                 handle.get = (k: string) => {
                   const r = origGet(k);
@@ -374,7 +384,9 @@ describe("ImageDiskCache — IndexedDB 后端", () => {
     const oldEpoch = cache.captureDiskEpoch();
     // 发起一条在途慢写盘
     const slowPutPromise = cache.putIfCurrentEpoch("inflight-old", blobOf(6), oldEpoch);
-    await Promise.resolve();
+    for (let i = 0; i < 8 && !putEntered; i++) {
+      await Promise.resolve();
+    }
     expect(putEntered).toBe(true);
 
     // 登出触发 clear()：同步推进 diskEpoch，并将清空动作排在在途写入之后
@@ -425,5 +437,70 @@ describe("ImageDiskCache — IndexedDB 后端", () => {
     });
     expect(await quotaCache.put("k", blobOf(4))).toBe(false);
     expect(await quotaCache.get("k")).toBeNull();
+  });
+
+  test("落盘持久化纯字节 ArrayBuffer + mimeType（不存 File/Blob 句柄），并支持单键 delete", async () => {
+    const fake = createFakeIdbFactory();
+    const cache = new ImageDiskCache({ idbFactory: fake.factory });
+
+    const file = new File(["png-binary-payload"], "IMG_5707.png", { type: "image/png" });
+    expect(await cache.put("u1\0/api/media/ios.png\0orig", file)).toBe(true);
+    expect(await cache.put("u1\0/api/media/keep.png\0w640", blobOf(8))).toBe(true);
+
+    const raw = fake.stores.get(IMAGE_DISK_CACHE_STORE_NAME)?.get("u1\0/api/media/ios.png\0orig");
+    expect(raw).toBeDefined();
+    expect(raw?.blob).toBeUndefined();
+    expect(raw?.buffer).toBeInstanceOf(ArrayBuffer);
+    expect(raw?.buffer?.byteLength).toBe("png-binary-payload".length);
+    expect(raw?.mimeType).toBe("image/png");
+
+    const restored = await cache.get("u1\0/api/media/ios.png\0orig");
+    expect(restored).not.toBeNull();
+    expect(restored?.type).toBe("image/png");
+    expect(restored?.size).toBe("png-binary-payload".length);
+
+    // 单键 delete 仅删除指定键
+    await cache.delete("u1\0/api/media/ios.png\0orig");
+    expect(await cache.get("u1\0/api/media/ios.png\0orig")).toBeNull();
+    expect((await cache.get("u1\0/api/media/keep.png\0w640"))?.size).toBe(8);
+  });
+
+  test("兼容旧版 Blob 记录：有效旧记录自动物化返回，iOS 失效临时 File 句柄自动返回 null 并从 IDB 自愈删除", async () => {
+    const fake = createFakeIdbFactory();
+    const cache = new ImageDiskCache({ idbFactory: fake.factory });
+
+    // 先触发建表
+    expect(await cache.put("seed", blobOf(4))).toBe(true);
+    const imgStore = fake.stores.get(IMAGE_DISK_CACHE_STORE_NAME)!;
+
+    // 1. 有效旧版 Blob 记录（无 buffer 字段）
+    imgStore.set("legacy-good", {
+      key: "legacy-good",
+      blob: new Blob(["legacy-ok"], { type: "image/webp" }),
+      size: 9,
+      lastAccessAt: Date.now(),
+    });
+    const good = await cache.get("legacy-good");
+    expect(good).not.toBeNull();
+    expect(good?.size).toBe(9);
+    expect(good?.type).toBe("image/webp");
+
+    // 2. 模拟 iOS Safari 后台回收后的失效 File 句柄（size>0，但 arrayBuffer() 抛 NotReadableError）
+    const deadIosFile = {
+      size: 827000,
+      type: "image/png",
+      arrayBuffer: async () => {
+        throw new DOMException("The requested file could not be read", "NotReadableError");
+      },
+    } as unknown as Blob;
+    imgStore.set("legacy-dead-ios", {
+      key: "legacy-dead-ios",
+      blob: deadIosFile,
+      size: 827000,
+      lastAccessAt: Date.now(),
+    });
+    expect(await cache.get("legacy-dead-ios")).toBeNull();
+    await cache.flush();
+    expect(imgStore.has("legacy-dead-ios")).toBe(false);
   });
 });

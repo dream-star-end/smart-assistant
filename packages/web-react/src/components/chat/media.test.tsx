@@ -17,6 +17,7 @@ import {
   byteCacheKey,
   imageByteCache,
 } from "../../lib/chat/imageBytes";
+import { createMemoryImageDiskBackend, imageDiskCache } from "../../lib/chat/imageDiskCache";
 import { ImageEditActionsContext } from "./imageEditActions";
 import { Media, MediaSignProvider, SignedFileCard, SignedImg, SignedVideo, useSignedSrc, ZoomableImage } from "./media";
 import { loadBeforeAll } from "../../test/moduleLoad";
@@ -76,7 +77,8 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 }
 
 beforeEach(() => {
-  imageByteCache.clear();
+  imageDiskCache.setBackendForTest(null);
+  imageByteCache.clear({ clearPersistent: true });
   __objUrlSeq = 0;
   // 渐进加载完成后 blob→objectURL:jsdom 未实现 createObjectURL,桩成可辨识值(见 stubObjectUrl)。
   stubObjectUrl(() => `blob:obj-${++__objUrlSeq}`);
@@ -751,5 +753,54 @@ describe("切换会话图片不重加载与无灰骨架闪烁", () => {
     expect(screen.queryByText("加载中…")).not.toBeInTheDocument();
     expect(sign).toHaveBeenCalledTimes(1);
     expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+  });
+
+  test("iOS 坏缓存自愈：<img> onError 驱逐坏 orig 缓存并自动重签回源恢复；二次失败切至「加载失败 · 点击继续」绝不裸露裂图", async () => {
+    const disk = createMemoryImageDiskBackend();
+    imageDiskCache.setBackendForTest(disk);
+
+    const sign = makeSignMock();
+    const path = "/api/media/ios-stale-upload.png";
+    const origKey = byteCacheKey(authScopedImageIdentity("u-1", path), null)!;
+    // 模拟刚上传后写入 orig 缓存（含内存+磁盘），随后句柄在 iOS Safari 失效
+    imageByteCache.set(origKey, new Blob(["stale-ios-file"], { type: "image/png" }));
+    await imageDiskCache.flush();
+    const staleUrl = imageByteCache.getWithObjectUrl(origKey)!.objectUrl;
+
+    render(
+      <MediaSignProvider sign={sign} authKey="u-1">
+        <Media media={[{ kind: "image", url: path, filename: "手机截图.png" }]} />
+      </MediaSignProvider>,
+    );
+
+    const img = screen.getByAltText("手机截图.png") as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe(staleUrl);
+    expect(sign).not.toHaveBeenCalled();
+
+    // 1. 首次 <img> 解码失败：自动驱逐坏 orig 键，重签并回源拉取新缩略图
+    fireEvent.error(img);
+    await waitFor(() => {
+      const recovered = screen.getByAltText("手机截图.png") as HTMLImageElement;
+      expect(recovered.getAttribute("src")).not.toBe(staleUrl);
+      expect(recovered.getAttribute("src")?.startsWith("blob:")).toBe(true);
+    });
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(sign).toHaveBeenCalledWith([path]);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+    expect(imageByteCache.get(origKey)).toBeNull();
+    expect(await imageDiskCache.get(origKey)).toBeNull();
+
+    // 2. 若回源结果仍解码失败：卸载坏 <img> 并切到「加载失败 · 点击继续」重试态
+    fireEvent.error(screen.getByAltText("手机截图.png"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("加载失败 · 点击继续");
+    expect(screen.queryByAltText("手机截图.png")).not.toBeInTheDocument();
+
+    // 3. 点击重试按钮可重新拉取恢复图片
+    fireEvent.click(screen.getByRole("button", { name: /继续加载 手机截图\.png/ }));
+    await waitFor(() => {
+      const retried = screen.getByAltText("手机截图.png") as HTMLImageElement;
+      expect(retried.getAttribute("src")?.startsWith("blob:")).toBe(true);
+    });
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
   });
 });

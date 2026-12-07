@@ -341,7 +341,7 @@ export function ZoomableImage({
   // 已命中共享字节缓存时直接首帧出图,不受懒加载和旧签名 TTL 阻塞。
   const eagerMedia = useTimelineEagerMedia();
   const width = thumbWidth === undefined ? defaultThumbWidth() : thumbWidth;
-  const { containerRef, objectUrl, percent, status, reload } = useProgressiveImage({
+  const { containerRef, objectUrl, percent, status, reload, onImageError } = useProgressiveImage({
     src,
     width,
     cacheIdentity,
@@ -394,7 +394,10 @@ export function ZoomableImage({
               decoding="async"
               referrerPolicy={referrerPolicy}
               loading={loading}
-              onError={(e) => onError?.(e)}
+              onError={(e) => {
+                const handled = onImageError();
+                if (!handled) onError?.(e);
+              }}
               className={cn(imgClassName, status !== "loaded" && "absolute inset-0 h-full w-full opacity-0")}
             />
           )}

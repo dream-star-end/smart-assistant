@@ -435,6 +435,9 @@ describe("useProgressiveImage", () => {
       touch: async () => {
         throw new Error("touch failed");
       },
+      delete: async () => {
+        throw new Error("delete failed");
+      },
       clear: async () => {
         throw new Error("clear failed");
       },
@@ -456,5 +459,89 @@ describe("useProgressiveImage", () => {
     await waitFor(() => expect(result.current.status).toBe("loaded"));
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(result.current.blob?.size).toBe(40);
+  });
+
+  test("坏缓存触发 onImageError：驱逐内存与磁盘坏键 → 重签回源恢复 → 二次仍败切至 error 态且 reload 可重拉", async () => {
+    const disk = createMemoryImageDiskBackend();
+    imageDiskCache.setBackendForTest(disk);
+
+    const id = "u1\u0000/api/media/ios-broken.png";
+    const origKey = byteCacheKey(id, null)!;
+    // 预置失效的 orig 缓存（模拟 iOS Safari 临时 File 句柄失效，且因命中缓存 src=null）
+    imageByteCache.set(origKey, new Blob(["dead-ios-handle"], { type: "image/png" }));
+    await imageDiskCache.flush();
+
+    const resolveSrc = vi.fn(async () => "/api/media-signed?t=recovered-v1");
+    const fetchMock = vi.fn(async () => streamResponse([120], { total: 120, contentType: "image/webp" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result } = renderHook(() =>
+      useProgressiveImage({
+        src: null,
+        width: 1280,
+        cacheIdentity: id,
+        resolveSrc,
+        lazy: true,
+        allowCachedWithoutSrc: true,
+      }),
+    );
+
+    // 首帧命中失效缓存
+    expect(result.current.status).toBe("loaded");
+    const brokenUrl = result.current.objectUrl;
+    expect(brokenUrl).toBe("blob:mock-1");
+
+    // <img> 解码失败触发 onImageError → 自动驱逐内存+磁盘 orig 键并强制重签回源拉取新缩略图
+    act(() => {
+      expect(result.current.onImageError()).toBe(true);
+    });
+
+    await waitFor(() => {
+      expect(result.current.status).toBe("loaded");
+      expect(result.current.objectUrl).not.toBe(brokenUrl);
+    });
+    expect(resolveSrc).toHaveBeenCalledWith({ forceResign: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((fetchMock.mock.calls[0] as unknown[])[0]).toBe("/api/media-signed?t=recovered-v1&w=1280");
+    // 旧坏 orig 键已从内存与磁盘彻底清除，新缩略图已落盘
+    expect(imageByteCache.get(origKey)).toBeNull();
+    expect(await imageDiskCache.get(origKey)).toBeNull();
+    expect(imageByteCache.get(byteCacheKey(id, 1280))?.size).toBe(120);
+
+    // 若新拉回的字节仍无法解码（二次 onImageError）→ 停止自动循环并切至 error 态、清空 objectUrl
+    act(() => {
+      expect(result.current.onImageError()).toBe(true);
+    });
+    expect(result.current.status).toBe("error");
+    expect(result.current.objectUrl).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // 用户手动点击 reload() → 重新拉取并恢复 loaded
+    act(() => {
+      result.current.reload();
+    });
+    await waitFor(() => expect(result.current.status).toBe("loaded"));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.current.objectUrl?.startsWith("blob:")).toBe(true);
+  });
+
+  test("directSrc 触发 onImageError 切至 error 态不留坏 URL，reload 可重试", () => {
+    const { result } = renderHook(() =>
+      useProgressiveImage({ src: "https://example.test/broken.png", width: 640, lazy: false }),
+    );
+    expect(result.current.status).toBe("loaded");
+    expect(result.current.objectUrl).toBe("https://example.test/broken.png");
+
+    act(() => {
+      result.current.onImageError();
+    });
+    expect(result.current.status).toBe("error");
+    expect(result.current.objectUrl).toBeNull();
+
+    act(() => {
+      result.current.reload();
+    });
+    expect(result.current.status).toBe("loaded");
+    expect(result.current.objectUrl).toBe("https://example.test/broken.png");
   });
 });

@@ -27,7 +27,11 @@ export const IMAGE_DISK_CACHE_TOUCH_THROTTLE_MS = 60 * 1000;
 
 export interface ImageDiskRecord {
   key: string;
-  blob: Blob;
+  /** 纯字节落盘（脱离 iOS Safari/WebKit 临时 File/Blob 句柄）。 */
+  buffer?: ArrayBuffer;
+  mimeType?: string;
+  /** 兼容旧版（OCV5-1084 初版）写入的 Blob 记录；读取时自动物化为纯字节，坏句柄自动驱逐。 */
+  blob?: Blob;
   size: number;
   lastAccessAt: number;
 }
@@ -48,6 +52,7 @@ export interface ImageDiskBackend {
   get(key: string): Promise<ImageDiskRecord | null>;
   put(record: ImageDiskRecord, limits: ImageDiskEvictionLimits): Promise<boolean>;
   touch(key: string, lastAccessAt: number): Promise<void>;
+  delete(key: string): Promise<void>;
   clear(): Promise<void>;
   close?(): void;
 }
@@ -86,6 +91,63 @@ function isValidBlobLike(value: unknown): value is Blob {
   if (!value || typeof value !== "object") return false;
   if (typeof Blob !== "undefined" && value instanceof Blob) return true;
   return typeof (value as Blob).size === "number" && typeof (value as Blob).type === "string";
+}
+
+function extractStoredBuffer(value: unknown): ArrayBuffer | null {
+  if (!value || typeof value !== "object") return null;
+  if (value instanceof ArrayBuffer || Object.prototype.toString.call(value) === "[object ArrayBuffer]") {
+    return value as ArrayBuffer;
+  }
+  if (ArrayBuffer.isView(value)) {
+    const view = value as ArrayBufferView;
+    return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer;
+  }
+  return null;
+}
+
+/**
+ * 在 IDB 事务外将 Blob/File 物化为独立纯字节 ArrayBuffer。
+ * 遇到 iOS Safari 失效临时 File 句柄（抛错或 size>0 却读出 0 字节）时返回 null。
+ */
+async function readBlobBytes(blob: Blob): Promise<ArrayBuffer | null> {
+  if (typeof blob.arrayBuffer === "function") {
+    try {
+      const ab = await blob.arrayBuffer();
+      const buf = extractStoredBuffer(ab);
+      if (!buf) return null;
+      if (blob.size > 0 && buf.byteLength === 0) return null;
+      return buf;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof Response !== "undefined") {
+    try {
+      const ab = await new Response(blob).arrayBuffer();
+      const buf = extractStoredBuffer(ab);
+      if (!buf) return null;
+      if (blob.size > 0 && buf.byteLength === 0) return null;
+      return buf;
+    } catch {
+      /* fall through to FileReader */
+    }
+  }
+  if (typeof FileReader !== "undefined") {
+    try {
+      const buf = await new Promise<ArrayBuffer | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(extractStoredBuffer(reader.result));
+        reader.onerror = () => resolve(null);
+        reader.readAsArrayBuffer(blob);
+      });
+      if (!buf) return null;
+      if (blob.size > 0 && buf.byteLength === 0) return null;
+      return buf;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function txDone(tx: IDBTransaction): Promise<void> {
@@ -190,21 +252,32 @@ export function createIndexedDbImageDiskBackend(opts?: {
           const req = store.get(key);
           req.onsuccess = () => {
             const raw = req.result as Partial<ImageDiskRecord> | undefined;
-            if (
-              raw &&
-              typeof raw.key === "string" &&
-              isValidBlobLike(raw.blob) &&
-              typeof raw.lastAccessAt === "number"
-            ) {
+            if (!raw || typeof raw.key !== "string" || typeof raw.lastAccessAt !== "number") {
+              resolve(null);
+              return;
+            }
+            const buffer = extractStoredBuffer(raw.buffer);
+            if (buffer) {
+              resolve({
+                key: raw.key,
+                buffer,
+                mimeType: typeof raw.mimeType === "string" ? raw.mimeType : "",
+                size: typeof raw.size === "number" ? raw.size : buffer.byteLength,
+                lastAccessAt: raw.lastAccessAt,
+              });
+              return;
+            }
+            if (isValidBlobLike(raw.blob)) {
               resolve({
                 key: raw.key,
                 blob: raw.blob,
+                mimeType: typeof raw.mimeType === "string" ? raw.mimeType : raw.blob.type || "",
                 size: typeof raw.size === "number" ? raw.size : raw.blob.size,
                 lastAccessAt: raw.lastAccessAt,
               });
-            } else {
-              resolve(null);
+              return;
             }
+            resolve(null);
           };
           req.onerror = () => resolve(null);
           tx.onabort = () => resolve(null);
@@ -234,9 +307,13 @@ export function createIndexedDbImageDiskBackend(opts?: {
             if (cursor) {
               const val = cursor.value as Partial<ImageDiskRecord> | undefined;
               if (val && typeof val.key === "string") {
+                const storedBuf = extractStoredBuffer(val.buffer);
                 entriesAsc.push({
                   key: val.key,
-                  size: typeof val.size === "number" ? val.size : (val.blob?.size ?? 0),
+                  size:
+                    typeof val.size === "number"
+                      ? val.size
+                      : (storedBuf?.byteLength ?? val.blob?.size ?? 0),
                   lastAccessAt: typeof val.lastAccessAt === "number" ? val.lastAccessAt : 0,
                 });
               }
@@ -274,15 +351,25 @@ export function createIndexedDbImageDiskBackend(opts?: {
             if (
               raw &&
               typeof raw.key === "string" &&
-              isValidBlobLike(raw.blob) &&
               (typeof raw.lastAccessAt !== "number" || raw.lastAccessAt < lastAccessAt)
             ) {
-              store.put({
-                key: raw.key,
-                blob: raw.blob,
-                size: typeof raw.size === "number" ? raw.size : raw.blob.size,
-                lastAccessAt,
-              });
+              const buffer = extractStoredBuffer(raw.buffer);
+              if (buffer) {
+                store.put({
+                  key: raw.key,
+                  buffer,
+                  mimeType: typeof raw.mimeType === "string" ? raw.mimeType : "",
+                  size: typeof raw.size === "number" ? raw.size : buffer.byteLength,
+                  lastAccessAt,
+                });
+              } else if (isValidBlobLike(raw.blob)) {
+                store.put({
+                  key: raw.key,
+                  blob: raw.blob,
+                  size: typeof raw.size === "number" ? raw.size : raw.blob.size,
+                  lastAccessAt,
+                });
+              }
             }
             resolve();
           };
@@ -291,6 +378,15 @@ export function createIndexedDbImageDiskBackend(opts?: {
           reject(err);
         }
       });
+      await done;
+    },
+
+    async delete(key: string): Promise<void> {
+      const db = await openDb();
+      if (!db) return;
+      const tx = db.transaction(IMAGE_DISK_CACHE_STORE_NAME, "readwrite");
+      const done = txDone(tx);
+      tx.objectStore(IMAGE_DISK_CACHE_STORE_NAME).delete(key);
       await done;
     },
 
@@ -333,6 +429,7 @@ export function createMemoryImageDiskBackend(hooks?: {
   onGet?: (key: string) => Promise<void> | void;
   onPut?: (record: ImageDiskRecord) => Promise<void> | void;
   onTouch?: (key: string, lastAccessAt: number) => Promise<void> | void;
+  onDelete?: (key: string) => Promise<void> | void;
   onClear?: () => Promise<void> | void;
 }): MemoryImageDiskBackend {
   const store = new Map<string, ImageDiskRecord>();
@@ -371,6 +468,11 @@ export function createMemoryImageDiskBackend(hooks?: {
         touchCount += 1;
         store.set(key, { ...existing, lastAccessAt });
       }
+    },
+
+    async delete(key: string): Promise<void> {
+      await hooks?.onDelete?.(key);
+      store.delete(key);
     },
 
     async clear(): Promise<void> {
@@ -479,6 +581,29 @@ export class ImageDiskCache {
       const record = await this.activeBackend().get(key);
       if (!record || this.diskEpoch !== readEpoch) return null;
 
+      let resultBlob: Blob | null = null;
+      const storedBuffer = extractStoredBuffer(record.buffer);
+      if (storedBuffer) {
+        if (record.size > 0 && storedBuffer.byteLength === 0) {
+          void this.delete(key);
+          return null;
+        }
+        resultBlob = new Blob([storedBuffer], { type: record.mimeType || "" });
+      } else if (isValidBlobLike(record.blob)) {
+        // 兼容 OCV5-1084 旧版写入的 Blob/File 记录：在事务外物化为纯字节，
+        // 若 iOS Safari 临时文件句柄已失效（抛错或读出 0 字节），自动清除坏记录并返回 miss。
+        const materialized = await readBlobBytes(record.blob);
+        if (this.diskEpoch !== readEpoch) return null;
+        if (!materialized || (record.size > 0 && materialized.byteLength === 0)) {
+          void this.delete(key);
+          return null;
+        }
+        resultBlob = new Blob([materialized], {
+          type: record.mimeType || record.blob.type || "",
+        });
+      }
+      if (!resultBlob) return null;
+
       const currentNow = this.now();
       if (currentNow - record.lastAccessAt > this.touchThrottleMs) {
         void this.enqueueMutation(async () => {
@@ -490,7 +615,7 @@ export class ImageDiskCache {
           }
         });
       }
-      return record.blob;
+      return resultBlob;
     } catch {
       return null;
     }
@@ -498,6 +623,7 @@ export class ImageDiskCache {
 
   /**
    * 仅当 `epoch` 仍为当前 `diskEpoch` 且大小满足单条/总预算时写入磁盘，超限时按 LRU 淘汰最旧条目。
+   * 落盘前将 Blob/File 转为独立 ArrayBuffer + mimeType，彻底避免 WebKit 临时文件句柄失效。
    * 任何 IDB / QuotaExceededError 均静默降级返回 false。
    */
   putIfCurrentEpoch(
@@ -509,17 +635,24 @@ export class ImageDiskCache {
       return Promise.resolve(false);
     }
     const size = blob.size;
-    if (size > this.maxEntryBytes || size > this.maxTotalBytes) {
+    if (size <= 0 || size > this.maxEntryBytes || size > this.maxTotalBytes) {
       return Promise.resolve(false);
     }
     return this.enqueueMutation(async () => {
       if (epoch !== this.diskEpoch) return false;
       try {
+        const buffer = await readBlobBytes(blob);
+        if (epoch !== this.diskEpoch) return false;
+        if (!buffer || buffer.byteLength <= 0) return false;
+        if (buffer.byteLength > this.maxEntryBytes || buffer.byteLength > this.maxTotalBytes) {
+          return false;
+        }
         const wrote = await this.activeBackend().put(
           {
             key,
-            blob,
-            size,
+            buffer,
+            mimeType: blob.type || "",
+            size: buffer.byteLength,
             lastAccessAt: this.now(),
           },
           {
@@ -537,6 +670,18 @@ export class ImageDiskCache {
   /** 使用当前代次写入磁盘缓存。 */
   put(key: string | null | undefined, blob: Blob): Promise<boolean> {
     return this.putIfCurrentEpoch(key, blob, this.diskEpoch);
+  }
+
+  /** 删除单个缓存键（串行排在在途写盘之后，用于 <img> 裂图自愈驱逐坏条目）。 */
+  delete(key: string | null | undefined): Promise<void> {
+    if (!key || !this.isAvailable()) return Promise.resolve();
+    return this.enqueueMutation(async () => {
+      try {
+        await this.activeBackend().delete(key);
+      } catch {
+        /* graceful degradation */
+      }
+    });
   }
 
   /** 同步推进 `diskEpoch` 并异步清空磁盘存储（串行排在所有在途写入之后，杜绝旧账号残留）。 */

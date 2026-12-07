@@ -8,6 +8,8 @@ import {
   authScopedImageIdentity,
   byteCacheKey,
   byteCacheVariant,
+  detachBlobToMemory,
+  evictCachedImageKeys,
   findReusableCachedImage,
   findReusableCachedImageAsync,
   findReusableCachedImageWithUrl,
@@ -315,5 +317,52 @@ describe("ImageByteCache + imageDiskCache 持久化联动与异步查找", () =>
     const thumb = await getCachedThumbnailWithUrlAsync(id);
     expect(thumb?.key).toBe(k1280);
     expect(thumb?.objectUrl).toBe("blob:disk-2");
+  });
+
+  test("detachBlobToMemory 脱离 File 句柄为独立纯字节 Blob；不可读 File 返回 null", async () => {
+    const f = new File(["hello-img"], "photo.png", { type: "image/png" });
+    const detached = await detachBlobToMemory(f, "image/png");
+    expect(detached).not.toBeNull();
+    expect(detached).not.toBe(f);
+    expect(detached?.size).toBe("hello-img".length);
+    expect(detached?.type).toBe("image/png");
+
+    const unreadable = {
+      size: 128,
+      type: "image/png",
+      arrayBuffer: async () => {
+        throw new Error("NotReadableError");
+      },
+    } as unknown as Blob;
+    expect(await detachBlobToMemory(unreadable, "image/png")).toBeNull();
+  });
+
+  test("evictCachedImageKeys 同步清内存并删除磁盘坏条目，且释放未固定 objectURL", async () => {
+    const revokeMock = vi.fn();
+    vi.stubGlobal(
+      "URL",
+      Object.assign(class extends RealURL {}, {
+        createObjectURL: vi.fn(() => "blob:evict-1"),
+        revokeObjectURL: revokeMock,
+      }),
+    );
+    const backend = createMemoryImageDiskBackend();
+    imageDiskCache.setBackendForTest(backend);
+
+    const k1 = byteCacheKey("u1\0/api/media/bad.png", null)!;
+    const k2 = byteCacheKey("u1\0/api/media/good.png", 640)!;
+    imageByteCache.set(k1, blobOf(16));
+    imageByteCache.set(k2, blobOf(12));
+    expect(imageByteCache.getWithObjectUrl(k1)?.objectUrl).toBe("blob:evict-1");
+    await imageDiskCache.flush();
+    expect(backend.size()).toBe(2);
+
+    await evictCachedImageKeys([k1]);
+    expect(imageByteCache.get(k1)).toBeNull();
+    expect(await imageDiskCache.get(k1)).toBeNull();
+    expect(revokeMock).toHaveBeenCalledWith("blob:evict-1");
+    // 不影响其他缓存键
+    expect(imageByteCache.get(k2)?.size).toBe(12);
+    expect((await imageDiskCache.get(k2))?.size).toBe(12);
   });
 });
