@@ -12,15 +12,15 @@ import type { DurableRuntimeEvent, SessionStreamEvent } from './engine/engineEve
 import { getV3MasterSinkOrNull } from './v3MasterSink.js'
 import type { OutboundContentBlock } from '@openclaude/protocol'
 import { log } from './sessionManagerLog.js'
-import { persistServerAuthoredTurnOutcome } from './sessionManager.js'
+import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
+import type { SessionHostPort as SessionManager } from './contracts/sessionHostPort.js'
+import type { AgentSession } from './sessionTypes.js'
 import type {
-  SessionManager,
-  AgentSession,
-  TapePersistResult,
   TailFoldItem,
   TailFoldStreamState,
   TailPersistQueueItem,
-} from './sessionManager.js'
+  TapePersistResult,
+} from './session/types.js'
 
 export interface SessionTailHost {
   _buildTailCapMarker: SessionManager['_buildTailCapMarker']

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { sanitizeEngineAskUserQuestions } from './askUserSanitize.js'
 import { DETACHED_ASK_USER_TTL_MS, agentIdFromAskUserSessionKey } from './detachedAskUser.js'
-import type { Gateway } from './server.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export const DISCONNECTED_ASK_USER_DETACH_MS = 15_000
 

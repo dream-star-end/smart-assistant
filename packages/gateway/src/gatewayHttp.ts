@@ -6,14 +6,14 @@
  * `this.x` reads/writes are unchanged. GatewayHttpHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
-import { PRE_AUTH_ROUTES } from './routes/preAuth.js'
-import { PLATFORM_ROUTES } from './routes/platform.js'
-import { SYSTEM_ROUTES } from './routes/system.js'
-import { APP_CONFIG_ROUTES } from './routes/appConfig.js'
-import { AGENT_ROUTES } from './routes/agents.js'
-import { WORKSPACE_API_ROUTES } from './routes/workspaceApi.js'
+import { PRE_AUTH_ROUTES, type PreAuthRoutesIo } from './routes/preAuth.js'
+import { PLATFORM_ROUTES, type PlatformRoutesIo } from './routes/platform.js'
+import { SYSTEM_ROUTES, type SystemRoutesIo } from './routes/system.js'
+import { APP_CONFIG_ROUTES, type AppConfigRoutesIo } from './routes/appConfig.js'
+import { AGENT_ROUTES, type AgentRoutesIo } from './routes/agents.js'
+import { WORKSPACE_API_ROUTES, type WorkspaceApiRoutesIo } from './routes/workspaceApi.js'
 import { dispatchRoutes } from './routes/routeTable.js'
-import { handleClientSessionsHttp } from './routes/clientSessions.js'
+import { handleClientSessionsHttp, type ClientSessionsHttpIo } from './routes/clientSessions.js'
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import {
   constants as fsConstants,
@@ -31,11 +31,12 @@ import { updateConfig } from '@openclaude/storage'
 import { checkToken, verifyJwt } from './auth.js'
 import { httpRequestsTotal, httpRequestDuration } from './metrics.js'
 import { isFileAllowed, isFileBlocked } from './gatewayFilePolicy.js'
-import { CLAUDE_OAUTH_USER_AGENT, JWT_TTL_SECONDS } from './server.js'
+import { JWT_TTL_SECONDS, resolveOptionalGatewayPort } from './gatewayTypes.js'
 import { shouldLogHttpAccess, mimeFor, staticCacheControl, staticFileCandidates } from './httpUploadStatic.js'
-import type { Gateway } from './server.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface GatewayHttpHost {
+  _claudeOauthUserAgent?: string
   OAUTH_PROVIDERS: Gateway['OAUTH_PROVIDERS']
   _containerPreview: Gateway['_containerPreview']
   _handleHttpAfterCommercial: Gateway['_handleHttpAfterCommercial']
@@ -45,22 +46,22 @@ export interface GatewayHttpHost {
   _shuttingDown: Gateway['_shuttingDown']
   _staticCacheFreshOnDisk: Gateway['_staticCacheFreshOnDisk']
   _staticFileCache: Gateway['_staticFileCache']
-  agentRoutesIo: Gateway['agentRoutesIo']
-  appConfigRoutesIo: Gateway['appConfigRoutesIo']
+  agentRoutesIo: AgentRoutesIo
+  appConfigRoutesIo: AppConfigRoutesIo
   checkBridgeBypass: Gateway['checkBridgeBypass']
   checkHttpAuth: Gateway['checkHttpAuth']
-  clientSessionsIo: Gateway['clientSessionsIo']
+  clientSessionsIo: ClientSessionsHttpIo
   deps: Gateway['deps']
   extractToken: Gateway['extractToken']
   isHttps: Gateway['isHttps']
   log: Gateway['log']
-  platformRoutesIo: Gateway['platformRoutesIo']
-  preAuthRoutesIo: Gateway['preAuthRoutesIo']
+  platformRoutesIo: PlatformRoutesIo
+  preAuthRoutesIo: PreAuthRoutesIo
   sendJson: Gateway['sendJson']
   sessions: Gateway['sessions']
-  systemRoutesIo: Gateway['systemRoutesIo']
+  systemRoutesIo: SystemRoutesIo
   verifyCommercialJwt: Gateway['verifyCommercialJwt']
-  workspaceApiRoutesIo: Gateway['workspaceApiRoutesIo']
+  workspaceApiRoutesIo: WorkspaceApiRoutesIo
 }
 
 /** Known route prefixes for metrics normalization (avoids high-cardinality labels). */
@@ -680,7 +681,14 @@ export async function _refreshToken(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(providerKey === 'claude' ? { 'User-Agent': CLAUDE_OAUTH_USER_AGENT } : {}),
+        ...(providerKey === 'claude'
+          ? {
+              'User-Agent':
+                this._claudeOauthUserAgent ??
+                resolveOptionalGatewayPort<string>('claudeOauthUserAgent') ??
+                'claude-cli/2.1.888 (external, cli)',
+            }
+          : {}),
       },
       // 出站硬超时:refresh 挂起会卡住定时续期链路(与 commercial refresh.ts 同款收口)。
       signal: AbortSignal.timeout(30_000),

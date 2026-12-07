@@ -15,11 +15,12 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
-import { type AgentsConfig, paths } from '@openclaude/storage'
+import { type AgentsConfig, type TaskStore, paths } from '@openclaude/storage'
 import { filterUserVisibleByAgentField, isHiddenSystemAgentId } from '../agentVisibility.js'
+import type { GatewayDeps } from '../gatewayTypes.js'
+import type { Logger } from '../logger.js'
 import { handleTaskboardApi, resolveTaskboardActor, type TaskboardHttpContext } from '../taskboard/http.js'
 import { type WebhookRouter, redactWebhookSecret } from '../webhooks.js'
-import type { Gateway, GatewayDeps } from '../server.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
 
 export interface WorkspaceApiRoutesIo {
@@ -46,13 +47,13 @@ export interface WorkspaceApiRoutesIo {
   handleSearch(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void>
   handleUpload(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleChunkedUpload(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void>
-  readBody: Gateway['readBody']
+  readBody(req: IncomingMessage, maxBytes?: number): Promise<string>
   sendInternalError(res: ServerResponse, err: unknown): void
   sendJson(res: ServerResponse, code: number, body: unknown): void
   verifyCommercialJwt(token: string): { sub: string; role: 'user' | 'admin'; exp: number } | null
-  readonly _taskStore: Gateway['_taskStore']
+  readonly _taskStore: TaskStore
   readonly deps: GatewayDeps
-  readonly log: Gateway['log']
+  readonly log: Logger
   readonly webhookRouter: WebhookRouter | null
 }
 

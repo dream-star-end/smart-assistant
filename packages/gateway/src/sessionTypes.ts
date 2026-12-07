@@ -19,19 +19,20 @@ import type { GatewayTurnPhase } from './ccbMessageParser.js'
 import type { ExecutionTarget } from './remoteTarget.js'
 import type { UsageAttributionTag } from './subprocessRunner.js'
 import type {
-  PendingExternalExchange,
+  GetOrCreateOpts,
   PendingAgentGroupEntry,
+  PendingExternalExchange,
+  SessionDispatchContext,
   TailFoldStreamState,
   TailPersistQueueItem,
-  SessionManager,
-} from './sessionManager.js'
+} from './session/types.js'
 
 // 一个 sessionKey 对应一个 EngineAdapter(CCB = CcbAdapter 组合 SubprocessRunner)
 // + 一把 Mutex(同 session 串行)。跨 session 完全并行。
 export interface AgentSession {
   /** In-memory execution identity only. Durable session/owner fields are untouched. */
   _identityCreationOpts?: Omit<
-    Parameters<SessionManager['getOrCreate']>[0],
+    GetOrCreateOpts,
     'promptQueueExecutionFence' | 'modelSwitchId'
   >
   _identityAgentFingerprint?: string
@@ -443,11 +444,5 @@ export interface AgentSession {
    * runOneTurnWithRetry 用它在**模型调用前**落 inbox running;turn-end 持久化
    * 用它把 dispatchId/attemptNo 带进 tape payload,ACK 回调据此驱动 terminal。
    * 仅 webchat-DM durable turn 有;legacy/本地路径恒 undefined。 */
-  _currentDispatch?: {
-    userId: string
-    sessionId: string
-    clientMessageId: string
-    dispatchId: string
-    attemptNo: number
-  }
+  _currentDispatch?: SessionDispatchContext
 }

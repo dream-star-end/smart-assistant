@@ -10,14 +10,15 @@ import type { SwarmTurnContext } from '../inbound/turnPreamble.js'
 import type { ExtendedInboundMessage, ExtractedTurnOptions, InboundDispatchHost } from '../inbound/types.js'
 import { isEngineLocalTurnExempt } from '../modelAuthority.js'
 import type { PromptQueueTurnLifecycle } from '../promptQueueCoordinator.js'
-import type { AgentSession, PromptQueueExecutionFence } from '../sessionManager.js'
-import { createGatewayRoundtableExecutors } from './index.js'
+import type { PromptQueueExecutionFence } from '../session/types.js'
+import type { AgentSession } from '../sessionTypes.js'
+import { createGatewayRoundtableExecutors } from './gatewayExecutors.js'
 import { buildRoundtableRoster } from './rosterBuilder.js'
 import {
   getOrCreateDefaultRoundtableManager,
   RoundtableManager,
-  RoundtableSession,
-} from './roundtableRuntime.js'
+} from './roundtableManager.js'
+import { RoundtableSession } from './roundtableRuntime.js'
 import type { RoundtableCallbacks, RoundtableTurnOutcome } from './types.js'
 
 export function isRoundtableRuntimeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

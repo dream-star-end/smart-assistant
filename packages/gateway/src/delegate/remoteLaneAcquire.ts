@@ -15,7 +15,7 @@ import {
   _buildCodexAdmitRouteOverride,
   _buildSafeAntigravityRouteOverride,
 } from '../routeOverrides.js'
-import type { LocalExecutionDecision } from '../server.js'
+import type { LocalExecutionDecision } from '../localExecution.js'
 import type { RunDelegateInput } from '../delegatePolicy.js'
 import type { ReleaseDelegateSlotOpts } from '../delegateCapacityRuntime.js'
 import type { DelegateGrokRouteLease } from '../delegateGrokRoute.js'

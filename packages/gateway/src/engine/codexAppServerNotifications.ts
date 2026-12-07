@@ -54,10 +54,10 @@ import {
   codexReverseRpcKey,
   normalizeCodexUserInput,
   buildMcpElicitationContent,
+  log,
   summarizeCommandForDescription,
   stripShellWrapper,
 } from './codexAppServerProtocol.js'
-import { log } from './codexAppServerRunner.js'
 import {
   formatImageGenerationFailure,
   imageFailureDetail,

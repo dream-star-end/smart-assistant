@@ -49,7 +49,7 @@ import {
   reconcileRemoteSwarmOnBoot,
   setDefaultRemoteSwarmRuntimeFactory,
 } from './remoteSwarmRuntime.js'
-import type { SessionManager } from './sessionManager.js'
+import type { SessionRegistryPort as SessionManager } from './contracts/sessionRegistryPort.js'
 import { getSwarmPlaybook } from './swarmCommand.js'
 import { isEngineLocalTurnExempt } from './modelAuthority.js'
 import { resolveGuardMode } from './agentEfficiencyGuard.js'

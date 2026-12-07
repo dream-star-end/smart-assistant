@@ -65,10 +65,12 @@ import {
   type FeedbackScenario,
 } from './skillTrain.js'
 import { fetchUserSkillFeedbackRefs, type SkillFeedbackRef } from './skillUsageReporter.js'
-import { resolveLocalExecutionIfEnforced, localExecutionOverride } from './server.js'
-import type { Gateway, LocalExecutionDecision } from './server.js'
+import { resolveGatewayPort } from './gatewayTypes.js'
+import type { LocalExecutionDecision, LocalExecutionPort } from './contracts/gatewayPorts.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface SkillHandlersHost {
+  _localExecution: LocalExecutionPort
   _collectGenSessionExcerpts: Gateway['_collectGenSessionExcerpts']
   _collectSkillFeedbackScenarios: Gateway['_collectSkillFeedbackScenarios']
   _getAgentsConfigUserView: Gateway['_getAgentsConfigUserView']
@@ -742,7 +744,8 @@ export async function _skillEvalTurn(
   if (!agent) throw new Error('no agent available for eval')
   // 模型权威 §3:skill-eval 是**真实计费的本地 turn**(无 envelope)→ kind='turn'
   // (codex 意图不降级、直接结构化拒:换个模型跑分等于换了被测对象)。
-  const evalExec = await resolveLocalExecutionIfEnforced({
+  const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
+  const evalExec = await localExec.resolveLocalExecutionIfEnforced({
     agent,
     kind: 'turn',
     model,
@@ -754,7 +757,7 @@ export async function _skillEvalTurn(
     // 一致(spawn 用 agent.model,submit 再按 run.model 覆盖)。零行为变化。
     sessionKey,
     agent,
-    ...localExecutionOverride(evalExec),
+    ...localExec.localExecutionOverride(evalExec),
     channel: 'skill-eval',
     peerId: sessionKey,
     userId,
@@ -1115,9 +1118,10 @@ export async function _handleSkillTrainStart(
 
   // 模型权威 §3:skill-train 是**真实计费的本地 turn**(无 envelope)→ kind='turn'。
   // 投影不可用 / 模型不可用 / codex 意图 → 结构化拒(HTTP 4xx/503),不 spawn runner。
+  const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
   let trainExec: LocalExecutionDecision | undefined
   try {
-    trainExec = await resolveLocalExecutionIfEnforced({
+    trainExec = await localExec.resolveLocalExecutionIfEnforced({
       agent,
       kind: 'turn',
       model: SKILL_TRAIN_DEFAULT_MODEL,
@@ -1134,7 +1138,7 @@ export async function _handleSkillTrainStart(
   const session = await this.sessions.getOrCreate({
     sessionKey: `skilltrain:${runId}`,
     agent,
-    ...localExecutionOverride(trainExec),
+    ...localExec.localExecutionOverride(trainExec),
     channel: 'skill-train',
     peerId: runId,
     userId,
@@ -1282,9 +1286,10 @@ export async function _handleSkillTrainComment(
   ].join('\n')
 
   // 模型权威 §3:同 skill-train 起训(本地 turn)。
+  const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
   let reviseExec: LocalExecutionDecision | undefined
   try {
-    reviseExec = await resolveLocalExecutionIfEnforced({
+    reviseExec = await localExec.resolveLocalExecutionIfEnforced({
       agent,
       kind: 'turn',
       model: SKILL_TRAIN_DEFAULT_MODEL,
@@ -1299,7 +1304,7 @@ export async function _handleSkillTrainComment(
   const session = await this.sessions.getOrCreate({
     sessionKey: `skilltrain:${runId}`,
     agent,
-    ...localExecutionOverride(reviseExec),
+    ...localExec.localExecutionOverride(reviseExec),
     channel: 'skill-train',
     peerId: runId,
     userId: run.userId,

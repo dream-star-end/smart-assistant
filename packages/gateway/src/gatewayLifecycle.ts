@@ -78,8 +78,8 @@ import {
   localExecutionOverride,
   resolveSyntheticTurnModel,
 } from './localExecution.js'
-import { makePeerKey, PENDING_PERMISSION_SWEEP_MS } from './server.js'
-import type { Gateway } from './server.js'
+import { makePeerKey, PENDING_PERMISSION_SWEEP_MS } from './gatewayTypes.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import { handedOffDelegateRetryDelay, retryHandedOffDelegateNotifies } from './delegateWaitHandoff.js'
 
 export interface GatewayLifecycleHost {

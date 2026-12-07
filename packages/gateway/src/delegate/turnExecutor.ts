@@ -11,7 +11,8 @@ import {
 } from '@openclaude/protocol'
 import { classifyDelegateOutputError } from '../errorClassify.js'
 import { triggerLocalCatalogRefreshOnConfigChanged } from '../modelCatalogClient.js'
-import type { AgentSession, SessionStreamEvent as StreamEvent } from '../sessionManager.js'
+import type { SessionStreamEvent as StreamEvent } from '../ccbMessageParser.js'
+import type { AgentSession } from '../sessionTypes.js'
 import type { RunDelegateInput } from '../delegatePolicy.js'
 import {
   waitForDelegateSettlement,

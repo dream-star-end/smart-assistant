@@ -9,14 +9,14 @@ import { cancelDelegateTraceWait } from './delegateTrace.js'
  */
 import type { IncomingMessage } from 'node:http'
 import { delegateConcurrencyCap, formatDelegateConcurrencyReject, getDelegateMaxPerParent } from './delegateCapacity.js'
-import type { AgentSession } from './sessionManager.js'
+import type { AgentSession } from './sessionTypes.js'
 import { getClientSession } from '@openclaude/storage'
 import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from './agentVisibility.js'
 import { ADVISOR_CONSULT_PARENT_ENGINES, ADVISOR_CONSULT_PARENT_REASON, advisorConsultParentGate } from './advisorMode.js'
 import { parseTrustedCollabParentHeaders } from './bridgeApiAllowlist.js'
 import { getLocalCatalogView } from './modelCatalogClient.js'
 import { DELEGATE_QUEUE_MAX_WAITERS } from './delegatePolicy.js'
-import type { Gateway } from './server.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import type { DelegateGateBlock } from './delegatePolicy.js'
 
 export interface DelegateGuardHost {

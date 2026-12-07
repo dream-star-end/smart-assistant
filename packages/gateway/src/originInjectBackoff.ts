@@ -1,5 +1,10 @@
 import { sleep as kernelSleep } from '@openclaude/kernel'
-import type { CronOriginFireResult } from './cronOriginSession.js'
+
+export type CronOriginFireResult =
+  | { kind: 'fallback' }
+  | { kind: 'injected' }
+  | { kind: 'retryable_failure'; code: string }
+  | { kind: 'terminal_failure'; code: string }
 
 /**
  * Master `/internal/v3/cron-origin-inject` reported proven-unexecuted

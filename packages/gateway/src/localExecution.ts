@@ -6,6 +6,12 @@
  */
 import { join, resolve } from 'node:path'
 import {
+  ANTIGRAVITY_ENGINE_MODEL_IDS,
+  CODEX_ENGINE_MODEL_IDS,
+  CURSOR_ENGINE_MODEL_IDS,
+  GROK_ENGINE_MODEL_IDS,
+  STATIC_KEY_INBOUND_MODEL_IDS,
+  ZCODE_ENGINE_MODEL_IDS,
   isAllowedDelegateModel,
   isCodexEngineModel,
   isGrokEngineModel,
@@ -27,14 +33,27 @@ import {
   isBilledDelegateMasterAdmittedEngine,
   isCommercialBilledDelegateEngine,
 } from './engine/engineDelegateCapabilities.js'
-import { ALLOWED_INBOUND_MODELS, assertKnownExplicitDelegateModel } from './delegatePolicy.js'
 import {
   getGatewayAntigravityFailover,
   isAntigravityFailoverEnabled,
   type AntigravityFailoverController,
   type FailoverSelectionResult,
 } from './antigravityFailoverRuntime.js'
-import type { LiveRunnerSessionView } from './server.js'
+import type { LiveRunnerSessionView } from './gatewayTypes.js'
+
+export const ALLOWED_INBOUND_MODELS = new Set<string>([
+  ...CODEX_ENGINE_MODEL_IDS,
+  ...GROK_ENGINE_MODEL_IDS,
+  ...CURSOR_ENGINE_MODEL_IDS,
+  ...ZCODE_ENGINE_MODEL_IDS,
+  ...ANTIGRAVITY_ENGINE_MODEL_IDS,
+  ...STATIC_KEY_INBOUND_MODEL_IDS,
+])
+
+export function assertKnownExplicitDelegateModel(model: string | undefined | null): void {
+  if (typeof model !== 'string' || model === '') return
+  resolveExecutionModel(model, undefined, undefined, { explicit: true })
+}
 
 function delegateSuggestionPool(
   models: readonly Pick<LocalCatalogModel, 'modelId' | 'engine' | 'available'>[],

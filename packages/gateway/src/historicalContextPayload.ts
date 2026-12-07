@@ -1,6 +1,24 @@
-import { buildHistoricalContextPrompt } from './sessionManager.js'
+import { renderHistoricalContextJsonPrompt } from './historicalContextPrompt.js'
+import { buildHistoricalContextPromptWithRenderer } from './session/historyContext.js'
 
 export type HistoricalTurnInput = string | Array<{ type: string; [key: string]: unknown }>
+
+export function buildHistoricalContextPrompt(
+  messages: unknown[],
+  currentUserText: string,
+  maxHistoryChars?: number,
+  maxPromptBytes?: number,
+  includeCurrentUserText = true,
+): string | null {
+  return buildHistoricalContextPromptWithRenderer(
+    messages,
+    currentUserText,
+    renderHistoricalContextJsonPrompt,
+    maxHistoryChars,
+    maxPromptBytes,
+    includeCurrentUserText,
+  )
+}
 
 /** Preserve multimodal blocks exactly. History is semantic text, never another engine's tool protocol. */
 export function buildHistoricalContextPayload(

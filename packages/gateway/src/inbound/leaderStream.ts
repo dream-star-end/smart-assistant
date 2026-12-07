@@ -18,7 +18,7 @@ import {
   type RemoteSwarmRuntime,
 } from '../remoteSwarmLocal.js'
 import type { RunLog } from '../runLog.js'
-import type { AgentSession } from '../sessionManager.js'
+import type { AgentSession } from '../sessionTypes.js'
 import { readFrameUserId } from './precheck.js'
 import type {
   ExtendedInboundMessage,

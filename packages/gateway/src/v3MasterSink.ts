@@ -111,7 +111,15 @@ const ATTEMPT_TIMEOUT_MS = 10_000
  * (gpt-6 recurring-incident audit case 3). Override via env for ops tuning. */
 const FINALIZE_TIMEOUT_MS = 300_000
 
-function readFinalizeTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+const currentEnv = (): NodeJS.ProcessEnv => process.env
+
+/** Whether running in commercial managed runtime (v3/v5 container or master). */
+export function isCommercialManagedRuntime(env: NodeJS.ProcessEnv = currentEnv()): boolean {
+  if (env.OC_RUNTIME_CHANNEL !== undefined && env.OC_RUNTIME_CHANNEL.trim() !== '') return true
+  return Boolean(env.OPENCLAUDE_V3_MASTER_BASE_URL && env.OPENCLAUDE_V3_CONTAINER_TOKEN)
+}
+
+function readFinalizeTimeoutMs(env: NodeJS.ProcessEnv = currentEnv()): number {
   const raw = (env.OC_V5_SINK_FINALIZE_TIMEOUT_MS ?? '').trim()
   if (raw === '') return FINALIZE_TIMEOUT_MS
   const parsed = Number(raw)
@@ -119,7 +127,7 @@ function readFinalizeTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 /** Read env-driven config. Returns null when either env is missing. */
-export function readV3MasterSinkConfig(env: NodeJS.ProcessEnv = process.env): V3MasterSinkConfig | null {
+export function readV3MasterSinkConfig(env: NodeJS.ProcessEnv = currentEnv()): V3MasterSinkConfig | null {
   const baseUrl = env.OPENCLAUDE_V3_MASTER_BASE_URL
   const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN
   if (!baseUrl || !bearer) return null
@@ -228,7 +236,7 @@ export function buildLosslessTurnTapeRequests(
     structuredBlocks: anchorPayload.structuredBlocks,
     runtimeEvents: anchorPayload.runtimeEvents,
     runtimeBatching: ['1', 'true', 'on'].includes(
-      (process.env.LOSSLESS_TURN_TAPE_RUNTIME_BATCHING ?? '').trim().toLowerCase(),
+      (currentEnv().LOSSLESS_TURN_TAPE_RUNTIME_BATCHING ?? '').trim().toLowerCase(),
     ),
   })
   const visibleText = clipVisibleSettlementText(payload.text)

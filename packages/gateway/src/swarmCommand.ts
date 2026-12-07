@@ -49,8 +49,12 @@ import {
 } from "./swarmDirDiscovery.js";
 import { SWARM_FILE_LOCK_STALE_MS, withVerifiedSwarmFileMutex } from "./swarmFileMutex.js";
 import {
+  type InjectSwarmDirectiveResult,
+  type InjectSwarmDirectiveSuccess,
   type SteerSessionIdempotencyScope,
   type StoredSteerBoardPost,
+  type SwarmCommandErrorCode,
+  type SwarmCommandFailure,
   extractSwarmSteerIdempotencyKey,
   finalizeSteerDirectiveDelivery,
   findExistingSteerPostByRequestId,
@@ -92,24 +96,12 @@ const BOARD_LOCK_TIMEOUT_MS = 5_000;
 
 export const SWARM_COMMAND_ROUTE_RE = /^\/api\/sessions\/([^/]+)\/swarm\/command\/?$/;
 
-export type SwarmCommandErrorCode =
-  | "INVALID_CONVERSATION_ID"
-  | "SWARM_NOT_FOUND"
-  | "SYMLINK_REJECTED"
-  | "INVALID_TARGET"
-  | "INVALID_MESSAGE"
-  | "MEMBER_NOT_FOUND"
-  | "MEMBER_ALREADY_KILLED"
-  | "CANNOT_KILL_COORDINATOR"
-  | "LOCK_CONTENTION"
-  | "ABORTED"
-  | "IO_FAILED";
-
-export interface SwarmCommandFailure {
-  ok: false;
-  code: SwarmCommandErrorCode;
-  error: string;
-}
+export type {
+  InjectSwarmDirectiveResult,
+  InjectSwarmDirectiveSuccess,
+  SwarmCommandErrorCode,
+  SwarmCommandFailure,
+};
 
 export interface InjectSwarmDirectiveOptions {
   brainDir: string;
@@ -138,23 +130,6 @@ export interface InjectSwarmDirectiveOptions {
   /** 可选实时唤醒回调:讨论板追加成功后触发,异常会被安全捕获为 `board_only_unwoken` 而不破坏已落盘消息。 */
   wakeTarget?: SwarmWakeTargetHandler;
 }
-
-export interface InjectSwarmDirectiveSuccess {
-  ok: true;
-  seq: number;
-  target: string;
-  channel: string;
-  agent: string;
-  text: string;
-  mentions: string[];
-  time: string;
-  requestId?: string;
-  deduplicated?: boolean;
-  wakeDelivery?: SwarmWakeDeliveryStatus;
-  wakeDetail?: string;
-}
-
-export type InjectSwarmDirectiveResult = InjectSwarmDirectiveSuccess | SwarmCommandFailure;
 
 export interface TerminateSwarmMemberOptions {
   brainDir: string;

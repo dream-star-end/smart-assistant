@@ -27,11 +27,6 @@ import type {
   SteerRoundtableResult, TerminateRoundtableMemberInput, TerminateRoundtableMemberResult,
 } from './types.js'
 
-export {
-  RoundtableManager, getDefaultRoundtableManager, getOrCreateDefaultRoundtableManager,
-  setDefaultRoundtableManager,
-} from './roundtableManager.js'
-
 const DEFAULT_ROUNDS_PER_CYCLE = 3
 const DEFAULT_MAX_CYCLES = 3
 

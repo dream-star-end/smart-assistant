@@ -10,7 +10,7 @@ import {
 } from '@openclaude/protocol'
 import { createEvent, eventBus } from '../eventBus.js'
 import { resolveDelegateCostUsd } from '../usageCost.js'
-import type { AgentSession } from '../sessionManager.js'
+import type { AgentSession } from '../sessionTypes.js'
 import type { ReleaseDelegateSlotOpts } from '../delegateCapacityRuntime.js'
 import type { RunDelegateInput } from '../delegatePolicy.js'
 import type { DelegateProgressRouting } from '../delegateProgress.js'

@@ -70,32 +70,35 @@ import {
   shouldInterceptRoundtableTurn,
 } from './roundtable/inboundBridge.js'
 import { createRunContextDescriptor, webchatRunId } from './runContextPersist.js'
+import { isUploadMimeAllowed, uploadExtForMime } from './gatewayFilePolicy.js'
 import {
   V3_QQBOT_OUTBOUND_ADAPTER_ID,
   V3_WECHAT_OUTBOUND_ADAPTER_ID,
-  _buildContextRebuiltFrame,
-  _buildEngineErrorFrame,
+  makePeerKey,
+} from './gatewayTypes.js'
+import {
+  liveSessionReuseSkipReason,
+  localExecutionOverride,
+  readLiveRunnerModel,
+  resolveLocalExecutionIfEnforced,
+} from './localExecution.js'
+import {
   _buildSafeAntigravityRouteOverride,
   _buildSafeCodexRouteOverride,
   _buildSafeGrokRouteOverride,
   _buildSafeZcodeRouteOverride,
-  _buildTurnStatusFrame,
-  _buildTurnTraceContext,
-  _earlyRejectErrorFrames,
-  _inheritOutboundRouting,
-  isUploadMimeAllowed,
-  liveSessionReuseSkipReason,
-  localExecutionOverride,
-  makePeerKey,
-  readLiveRunnerModel,
-  resolveLocalExecutionIfEnforced,
-  uploadExtForMime,
-} from './server.js'
+} from './routeOverrides.js'
 import { markSelfClientTurnForAutoCompact } from './sessionAutoCompact.js'
 import { savePendingCheckpointWithGeneration } from './sessionCheckpointStore.js'
 import { bindAdmittedClientTurnSessionKey } from './turnDispatch.js'
 import { forwardDispatchReceiptSender, getDispatchContext } from './turnDispatchInbox.js'
 import {
+  _buildContextRebuiltFrame,
+  _buildEngineErrorFrame,
+  _buildTurnStatusFrame,
+  _buildTurnTraceContext,
+  _earlyRejectErrorFrames,
+  _inheritOutboundRouting,
   sessionStartFailureCode,
   sessionStartFailureMessage,
   userSentTurnFrames,

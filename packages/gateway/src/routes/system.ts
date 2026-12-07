@@ -22,21 +22,26 @@ import {
   turnDispatchInboxStats,
 } from '@openclaude/storage'
 import { serializeMetrics, sessionsActive } from '../metrics.js'
-import type { SessionManager } from '../sessionManager.js'
+import type { SessionRegistryPort as SessionManager } from '../contracts/sessionRegistryPort.js'
+import type { GatewayDeps } from '../gatewayTypes.js'
+import type { Logger } from '../logger.js'
+import type { RunLog } from '../runLog.js'
 import type { WebhookRouter } from '../webhooks.js'
-import { durableTurnDispatchCapabilities } from '../turnDispatchInbox.js'
-import type { Gateway, GatewayDeps } from '../server.js'
+import {
+  durableTurnDispatchCapabilities,
+  type DispatchAuthorityConsumer,
+} from '../turnDispatchInbox.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
 
 export interface SystemRoutesIo {
   getUserId(req: IncomingMessage): string
-  readBody: Gateway['readBody']
+  readBody(req: IncomingMessage, maxBytes?: number): Promise<string>
   sendJson(res: ServerResponse, code: number, body: unknown): void
-  readonly _dispatchAuthority: Gateway['_dispatchAuthority']
-  readonly _durableTurnDispatchReady: Gateway['_durableTurnDispatchReady']
-  readonly _runLog: Gateway['_runLog']
+  readonly _dispatchAuthority: DispatchAuthorityConsumer
+  readonly _durableTurnDispatchReady: boolean
+  readonly _runLog: RunLog
   readonly deps: GatewayDeps
-  readonly log: Gateway['log']
+  readonly log: Logger
   readonly sessions: SessionManager
   readonly webhookRouter: WebhookRouter | null
 }

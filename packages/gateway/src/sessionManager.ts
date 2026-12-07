@@ -1,176 +1,61 @@
 import type { PreheatPreparation } from './speculativePreheat.js'
-import { renderHistoricalContextJsonPrompt } from './historicalContextPrompt.js'
-import { type RemoteExecutionBackend, type GrokExecutionDescriptor, isBoxApiModel } from '@openclaude/protocol'
-import { getDesiredIntelligentUi, intelligentUiNeedsRestart, isIntelligentUiApplied } from './intelligentUiDesired.js'
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
-import { createHash, randomUUID } from 'node:crypto'
-import { join, resolve as resolvePath } from 'node:path'
+import type { GrokExecutionDescriptor } from '@openclaude/protocol'
+import { mkdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import {
-  resolveRuntimeExecutionAgent,
-  IdentityAssetsError,
-  type IdentityCompatRuntimeContext,
-  type AgentDef,
   type OpenClaudeConfig,
-  appendServerAuthoredMessageDurable,
-  getClientSession,
-  getEngineContextMessages,
-  getMaxTurnIdx,
-  hasPersistedTurnActivity,
-  indexTurn,
-  MemoryDir,
-  type MemoryTurnPolicyDecision,
-  classifyMemoryTurnPolicy,
-  inheritMemoryTurnPolicy,
-  readMemoryTurnPolicy,
-  recordTurnDispatchRunning,
-  getTurnDispatchByDispatchId,
-  reserveTurnIndex,
-  recordMemoryUsageEvent,
   paths,
-  projectSessionFingerprint,
-  loadProjectContext,
-  skillOverlayManifestSha256,
-  type KernelFileLock,
-  upsertSessionMeta,
+  reserveTurnIndex,
 } from '@openclaude/storage'
-import {
-  abandonAllIdle,
-  advanceIdleOp,
-  boxTurnMayIdle,
-  consumeIdleReset,
-  currentIdleSource,
-  idleAbandonReason,
-  idleOpSettled,
-  idleProofWaitMs,
-  pruneIdleOps,
-  readIdleReset,
-  sourceNeedsIdleOp,
-  type IdleOp,
-  IDLE_COMPACT_PROMPT,
-  IdleCompactRejected,
-  idleHistoryStillBlocked,
-  idleSummaryAccepted,
-  nativeShortForOp,
-  clearIdleCandidate,
-  readIdleCandidate,
-  readIdleNative,
-  readIdleOp,
-  readPendingIdle,
-  startIdleOp,
-  withIncarnationShutdown,
-  writeIdleCandidate,
-  writeIdleNative,
-  writeIdleOp,
-} from './boxIdleCompact.js'
-import { fetchBoxIdleProof, type IdleProofResponse } from './engine/boxIdleProofClient.js'
-import { notifyBoxUserStop } from './engine/boxUserStopClient.js'
-import { IdleTurnTimeoutError, runBoxIdleTurn } from './boxIdleTurn.js'
-import { isCcbUserCancellationDiagnostic } from './engine/ccbAdapter.js'
 import './engine/ccbFactory.js'
-import { isBoxGptWebCatalogModel } from './engine/cursorBoxCcExec.js'
 import './engine/codexAdapter.js'
 import './engine/grokAdapter.js'
-import { decideEngineCwd } from './engineCwd.js'
 import './engine/zcodeAdapter.js'
 import './engine/antigravityAdapter.js'
 import './remotePool/registerRemoteDriver.js'
 import { isRemoteBoundResumeId } from './cc5SessionBackend.js'
-import { RESUME_HISTORY_MAX, pickResumableId, probeResumeArtifact } from './engine/resumeArtifacts.js'
+import {
+  BOX_ACTIVE_TURN_IDLE_MS,
+  BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS,
+  IDLE_TIMEOUT_DEFAULT_MS,
+  IDLE_TIMEOUT_TOOL_MS,
+  pickIdleTimeoutMs,
+  pickTurnSilentBackstopMs,
+} from './engine/engineIdleTimeouts.js'
 import type {
   AutomaticRetryState,
   CollabAgentPolicy,
   EngineAdapter,
-  EngineTurnRun,
 } from './engine/engineAdapter.js'
 import type {
   DurableRuntimeEvent,
-  EngineBillingEvent,
-  EngineExternalBillingEvent,
-  EngineEvent,
-  EngineFinalMeta,
   SegmentRecord,
   SessionStreamEvent,
-  TurnSummary,
   TurnToolEntry,
 } from './engine/engineEvents.js'
-import { createEngine, EngineNotEnabledError, isEngineEnabled, resolveEngine } from './engine/registry.js'
-import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './modelAuthority.js'
-import type { CodexProviderConfigOverride } from './engine/codexShared.js'
-import type { GrokRouteOverride } from './engine/grokAdapter.js'
-import type { ZcodeRouteOverride } from './engine/zcodeAdapter.js'
-import type { AntigravityRouteOverride } from './engine/antigravityAdapter.js'
-import { eventBus, createEvent } from './eventBus.js'
-import { beginMemoryTurnTracking } from './memoryTurnObserver.js'
-import {
-  createTurnUsageRecorder,
-  mapTurnTerminalStatus,
-  type TurnTerminalStatus,
-} from './turnUsage.js'
-import { emptyCompletedTurnAssistantText, shouldFailClosedEmptyModelTurn } from './emptyCompletedTurn.js'
-import { applyPlatformCostIfMissing } from './usageCost.js'
 import { CCB_PROVIDER_TAG, CCB_RESUME_HISTORY_CONTEXT_VERSION, normalizeEngineTag, ResumeStore } from './resumeStore.js'
 import { collectResumeSyncSnapshots, type SessionAuthorityRuntimePort, type SessionCapsuleRuntimePort } from './sessionAuthorityHook.js'
-import { collectSessionOutputAssets } from './projectAssetCollector.js'
-import { adoptRunContext } from './runContextPersist.js'
 import {
   deriveLosslessTurnKey,
-  getV3MasterSinkOrNull,
-  type V3MasterSinkPayload,
+  isCommercialManagedRuntime,
 } from './v3MasterSink.js'
-import { failClosedOnRunningCasMiss } from './turnDispatchInbox.js'
-import {
-  AUTOMATIC_TURN_RETRY_MAX,
-  assessTurnRecoveryTape,
-  type CallTokenUsageSnapshot,
-  AUTHORITY_TURN_MAX_LIFETIME_MS,
-  collectModelHistoryMediaPathHints,
-  modelHistoryRoleLabel,
-  modelHistorySemanticRole,
-  modelHistorySemanticText,
-  projectModelHistoryForReplay,
-  type ModelHistorySemanticRole,
-  type TurnWaiveReason,
-  type DurableAgentGroup,
-  type DurableGoalUsageRecord,
-  type GoalStateSnapshot,
-  type OutboundContentBlock,
-  type ServiceTier,
-  type SessionWorkspaceMode,
+import type {
+  DurableAgentGroup,
+  GoalStateSnapshot,
+  OutboundContentBlock,
+  SessionWorkspaceMode,
 } from '@openclaude/protocol'
-import { resolveExecutionModel } from './server.js'
+import { registerGatewayPort } from './gatewayTypes.js'
+import { resolveExecutionModel } from './localExecution.js'
 import {
-  buildLateDelegateContinuationArgs,
-  isValidDelegateOwnerLocator,
   lateDelegateGroupIdentity,
   type DelegateOwnerTurnLocator,
 } from './delegateLateCompletion.js'
 import { classifyRunError } from './errorClassify.js'
-import type {
-  GatewayEngineErrorEvent,
-  GatewayTerminalErrorCode,
-  GatewayTurnPhase,
-  ModelProgressPhase,
-} from './ccbMessageParser.js'
-import { isCcbSlashCommandPrompt } from './ccbNativeCompaction.js'
-import {
-  type ExecutionTarget,
-  type RemoteTargetController,
-  RemoteTargetUnavailableError,
-} from './remoteTarget.js'
+import type { RemoteTargetController } from './remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
-import type { TurnModelAuthority, UsageAttributionTag } from './subprocessRunner.js'
+import type { TurnModelAuthority } from './subprocessRunner.js'
 import { isPatrolSessionKey } from './taskboard/domain.js'
-import { startMemoryTurnPolicyLease } from './memoryTurnPolicyLease.js'
-import {
-  applyEfficiencyToolObservation,
-  finalizeEfficiencyTurn,
-  prepareEfficiencyTurnNote,
-} from './agentEfficiencyGuard.js'
-import {
-  advanceTransientBreaker,
-  formatTransientCircuitOpenError,
-  resolveTransientBreakerThreshold,
-} from './transientRetryCircuit.js'
 import { log } from './sessionManagerLog.js'
 import { type TurnRunnerHost, LogicalTurnInterruptError, _runOneTurn as _runOneTurnImpl, runOneTurnWithRetry as runOneTurnWithRetryImpl } from './sessionTurnRunner.js'
 export { isNativeEngineTransientContinuationSafe } from './sessionTurnRunner.js'
@@ -180,15 +65,11 @@ import { type SessionAgentGroupsHost, deliverLateDelegateAgentGroup as deliverLa
 import { type SessionLifecycleHost, type EvictionPassResult, preheatRunner as preheatRunnerImpl, recyclePeerForRepoChange as recyclePeerForRepoChangeImpl, recyclePeerForRepoUnbind as recyclePeerForRepoUnbindImpl, runEvictionPass as runEvictionPassImpl, startEvictionLoop as startEvictionLoopImpl, shutdownAll as shutdownAllImpl, destroySession as destroySessionImpl, retireKeepResume as retireKeepResumeImpl, scheduleIdleDrain as scheduleIdleDrainImpl, applyIdleResetIfRequested as applyIdleResetIfRequestedImpl, _ccbJsonlExists as _ccbJsonlExistsImpl, _cursorWorkspacePath as _cursorWorkspacePathImpl, setExecutionTarget as setExecutionTargetImpl, prepareModelSwitch as prepareModelSwitchImpl } from './sessionLifecycle.js'
 import type { AgentSession } from './sessionTypes.js'
 import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
-import { buildHistoricalContextPromptWithRenderer } from './session/historyContext.js'
 import {
-  BOX_ACTIVE_TURN_IDLE_MS,
-  BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS,
   ENGINE_PREHEAT_DEADLINE_DEFAULT_MS,
-  IDLE_TIMEOUT_DEFAULT_MS,
-  IDLE_TIMEOUT_TOOL_MS,
   PRE_START_STOP_TTL_MS,
   RESUME_MAP_INACTIVE_TTL_MS,
+  _wireTerminalCodeForTape,
   recordRecentTerminal,
 } from './session/sessionUtils.js'
 import {
@@ -219,6 +100,17 @@ import type {
 
 export type { AgentSession } from './sessionTypes.js'
 export { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
+export { buildHistoricalContextPrompt } from './historicalContextPayload.js'
+export {
+  BOX_ACTIVE_TURN_IDLE_MS,
+  BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS,
+  IDLE_TIMEOUT_DEFAULT_MS,
+  IDLE_TIMEOUT_TOOL_MS,
+  isCommercialManagedRuntime,
+  pickIdleTimeoutMs,
+  pickTurnSilentBackstopMs,
+  _wireTerminalCodeForTape,
+}
 export type { SessionStreamEvent } from './ccbMessageParser.js'
 export {
   TRANSIENT_SAME_CLASS_BREAKER,
@@ -248,11 +140,7 @@ export {
   shouldTreatMasterHistoryAsProviderGap,
 } from './session/historyContext.js'
 export {
-  BOX_ACTIVE_TURN_IDLE_MS,
-  BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS,
   ENGINE_PREHEAT_DEADLINE_DEFAULT_MS,
-  IDLE_TIMEOUT_DEFAULT_MS,
-  IDLE_TIMEOUT_TOOL_MS,
   MODEL_THINKING_KEEPALIVE_MS,
   MODEL_THINKING_WORKING_DETAIL,
   PRE_ADMISSION_STOP_TTL_MS,
@@ -283,26 +171,6 @@ export function _tapeErrorCodeForGenericFailure(detail: string | undefined): str
   return cls.code === 'unknown' ? 'ENGINE_ERROR' : cls.code
 }
 
-/** E4.2 — map uppercase tape terminal control codes onto wire OutboundError codes. */
-export function _wireTerminalCodeForTape(
-  code: string | undefined,
-): GatewayTerminalErrorCode | undefined {
-  switch (code) {
-    case 'USER_CANCELLED':
-      return 'user_cancelled'
-    case 'RUNNER_CRASHED':
-      return 'runner_crashed'
-    case 'SERVICE_RESTART':
-      return 'service_restart'
-    case 'AUTH_ERROR':
-      return 'auth_error'
-    case 'ENGINE_ERROR':
-      return 'engine_error'
-    default:
-      return undefined
-  }
-}
-
 /** Default agent working directory when agent cwd is not pinned. */
 export function resolveDefaultWorkspaceCwd(
   workspaceMode: SessionWorkspaceMode = 'legacy',
@@ -328,71 +196,6 @@ export function resolveDefaultWorkspaceCwd(
   const sessionDir = join(baseDir, 'sessions', sessionId)
   mkdirSync(sessionDir, { recursive: true })
   return sessionDir
-}
-
-/** Whether running in commercial managed runtime (v3/v5 container or master). */
-export function isCommercialManagedRuntime(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.OC_RUNTIME_CHANNEL !== undefined && env.OC_RUNTIME_CHANNEL.trim() !== '') return true
-  return Boolean(env.OPENCLAUDE_V3_MASTER_BASE_URL && env.OPENCLAUDE_V3_CONTAINER_TOKEN)
-}
-
-export function buildHistoricalContextPrompt(
-  messages: unknown[],
-  currentUserText: string,
-  maxHistoryChars?: number,
-  maxPromptBytes?: number,
-  includeCurrentUserText = true,
-): string | null {
-  return buildHistoricalContextPromptWithRenderer(
-    messages,
-    currentUserText,
-    renderHistoricalContextJsonPrompt,
-    maxHistoryChars,
-    maxPromptBytes,
-    includeCurrentUserText,
-  )
-}
-
-function isBoxActiveTurn(engineId?: string, modelId?: string): boolean {
-  return engineId === 'ccb' && isBoxApiModel(modelId)
-}
-
-function isBoxGptWebActiveTurn(engineId?: string, modelId?: string): boolean {
-  return (
-    (engineId === 'cursor' || engineId === 'ccb' || engineId === undefined) &&
-    isBoxGptWebCatalogModel(modelId)
-  )
-}
-
-export function pickTurnSilentBackstopMs(engineId?: string, modelId?: string): number {
-  if (isBoxGptWebActiveTurn(engineId, modelId)) return BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS
-  return isBoxActiveTurn(engineId, modelId) ? BOX_ACTIVE_TURN_IDLE_MS : 30 * 60_000
-}
-
-export function pickIdleTimeoutMs(
-  currentTurnStatus: GatewayTurnPhase | undefined,
-  pendingToolCalls: number,
-  engineId?: string,
-  modelId?: string,
-): number {
-  if (isBoxGptWebActiveTurn(engineId, modelId)) return BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS
-  if (isBoxActiveTurn(engineId, modelId)) return BOX_ACTIVE_TURN_IDLE_MS
-  const inNonStreamingPhase =
-    currentTurnStatus === 'compacting' ||
-    (typeof currentTurnStatus === 'object' && currentTurnStatus !== null)
-  if (
-    pendingToolCalls > 0 ||
-    inNonStreamingPhase ||
-    engineId === 'ccb' ||
-    engineId === 'codex' ||
-    engineId === 'grok' ||
-    engineId === 'cursor' ||
-    engineId === 'zcode' ||
-    engineId === 'antigravity'
-  ) {
-    return IDLE_TIMEOUT_TOOL_MS
-  }
-  return IDLE_TIMEOUT_DEFAULT_MS
 }
 
 export function isTempSessionKey(sessionKey: string): boolean {
@@ -435,6 +238,11 @@ export async function persistInterruptedPromptQueueTurn(args: {
     throw new Error(`prompt queue restart tape was not retained (${outcome})`)
   }
 }
+
+registerGatewayPort('resolveDefaultWorkspaceCwd', resolveDefaultWorkspaceCwd)
+registerGatewayPort('resolveExecutionModel', resolveExecutionModel)
+registerGatewayPort('isTempSessionKey', isTempSessionKey)
+registerGatewayPort('resolveEnginePreheatDeadlineMs', resolveEnginePreheatDeadlineMs)
 
 export class SessionManager {
   sessions = new Map<string, AgentSession>()
@@ -487,6 +295,10 @@ export class SessionManager {
   private _pendingPersistence = new Set<Promise<unknown>>()
   private readonly _preheatInFlight = new Map<string, Promise<PreheatOutcome>>()
   private _preheatActive = 0
+  private get _resolveDefaultWorkspaceCwd() { return resolveDefaultWorkspaceCwd }
+  private get _resolveExecutionModel() { return resolveExecutionModel }
+  private get _isTempSessionKey() { return isTempSessionKey }
+  private get _resolveEnginePreheatDeadlineMs() { return resolveEnginePreheatDeadlineMs }
 
   private static CCB_PROVIDER_TAG = CCB_PROVIDER_TAG
   private static CCB_RESUME_HISTORY_CONTEXT_VERSION = CCB_RESUME_HISTORY_CONTEXT_VERSION

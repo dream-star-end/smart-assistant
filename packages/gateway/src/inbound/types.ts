@@ -21,8 +21,9 @@ import type { AgentDef } from '@openclaude/storage'
 import type { GatewayStreamEvent } from '../ccbMessageParser.js'
 import type { CodexProviderConfigOverride } from '../engine/codexShared.js'
 import type { TurnExecutionDescriptor } from '../modelAuthority.js'
-import type { Gateway } from '../server.js'
-import type { AgentSession, PromptQueueExternalTurnReservation } from '../sessionManager.js'
+import type { GatewayHostPort as Gateway } from '../contracts/gatewayHostPort.js'
+import type { PromptQueueExternalTurnReservation } from '../session/types.js'
+import type { AgentSession } from '../sessionTypes.js'
 
 export interface InboundDispatchHost {
   _adoptOrphanedStdoutWaitDelegates: Gateway['_adoptOrphanedStdoutWaitDelegates']

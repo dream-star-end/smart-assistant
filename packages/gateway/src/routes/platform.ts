@@ -22,9 +22,12 @@ import {
   resolveDelegateCutoverFreezeMs,
 } from '../delegateCutover.js'
 import { handleOpenAIRequest } from '../openaiCompat.js'
-import type { SessionManager } from '../sessionManager.js'
+import type { LocalExecutionPort } from '../contracts/gatewayPorts.js'
+import type { SessionRegistryPort } from '../contracts/sessionRegistryPort.js'
+import type { GatewayDeps } from '../gatewayTypes.js'
+import type { Logger } from '../logger.js'
+import type { RunLog } from '../runLog.js'
 import { RuntimeRecycleDrainCoordinator } from '../runtimeRecycleDrain.js'
-import type { Gateway, GatewayDeps } from '../server.js'
 import { OFFICE_PREVIEW_INTERNAL_ROUTES } from './officePreviewRoute.js'
 import { SWARM_COMMAND_INTERNAL_ROUTES } from './swarmCommandRoute.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
@@ -39,22 +42,27 @@ export interface PlatformRoutesIo {
   handleTurnCancelIfQueued(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleTurnDispatchState(url: URL, res: ServerResponse): Promise<void>
   handleTurnRejectIfAbsent(req: IncomingMessage, res: ServerResponse): Promise<void>
-  handleWechatInbound: Gateway['handleWechatInbound']
+  handleWechatInbound(
+    req: IncomingMessage,
+    res: ServerResponse,
+    source?: 'wechat' | 'qqbot',
+  ): Promise<void>
   handleWechatInboundCompensate(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleWechatStop(req: IncomingMessage, res: ServerResponse): Promise<void>
   isHttps(req: IncomingMessage): boolean
-  readBody: Gateway['readBody']
+  readBody(req: IncomingMessage, maxBytes?: number): Promise<string>
   sendError(res: ServerResponse, code: number, message: string): void
   sendInternalError(res: ServerResponse, err: unknown): void
   sendJson(res: ServerResponse, code: number, body: unknown): void
   setSessionCookie(res: ServerResponse, req: IncomingMessage): boolean
-  readonly _runLog: Gateway['_runLog']
+  readonly _runLog: RunLog
   _runtimeRecycleDrainCoordinator: RuntimeRecycleDrainCoordinator | null
-  _runtimeRecycleDrainUntil: Gateway['_runtimeRecycleDrainUntil']
-  readonly _runtimeRecycleIngressActive: Gateway['_runtimeRecycleIngressActive']
+  _runtimeRecycleDrainUntil: number
+  readonly _runtimeRecycleIngressActive: number
+  readonly _localExecution?: LocalExecutionPort
   readonly deps: GatewayDeps
-  readonly log: Gateway['log']
-  readonly sessions: SessionManager
+  readonly log: Logger
+  readonly sessions: SessionRegistryPort
 }
 
 export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
@@ -73,6 +81,7 @@ export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
             agentsConfigUserView,
             sessions: io.sessions,
             runLog: io._runLog,
+            ...(io._localExecution ? { localExecution: io._localExecution } : {}),
             readBody: (r) => io.readBody(r),
             sendJson: (r, c, b) => io.sendJson(r, c, b),
             sendError: (r, c, m) => io.sendError(r, c, m),

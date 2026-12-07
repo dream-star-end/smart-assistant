@@ -30,7 +30,7 @@ import { getLocalCatalogView } from '../modelCatalogClient.js'
 import { buildRemoteInboundTurnPayload } from '../remotePool/remoteInboundMultimodal.js'
 import { prepareRemoteSwarmInboundTurn } from '../remoteSwarmLocal.js'
 import { resolveSafeWorkspaceArtifactPath } from '../roundtable/artifactWriter.js'
-import type { AgentSession } from '../sessionManager.js'
+import type { AgentSession } from '../sessionTypes.js'
 import {
   buildExpertTeamPreamble,
   buildTeamPreamble,

@@ -28,7 +28,7 @@ import {
   PROMPT_QUEUE_GRANT_FIELD,
   type PromptQueueDispatchControl,
 } from './promptQueueCoordinator.js'
-import type { PromptQueueExecutionFence } from './sessionManager.js'
+import type { PromptQueueExecutionFence } from './session/types.js'
 import type { SessionRepoBindFrame } from './sessionRepoWorkspace.js'
 import { captureSystemHelpFrame } from './systemHelpFrames.js'
 import { getSystemHelpRelay } from './systemHelpRelay.js'

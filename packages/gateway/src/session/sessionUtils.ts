@@ -5,18 +5,47 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { GoalStateSnapshot } from '@openclaude/protocol'
+import type { GatewayTerminalErrorCode } from '../ccbMessageParser.js'
+import {
+  BOX_ACTIVE_TURN_IDLE_MS,
+  BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS,
+  IDLE_TIMEOUT_DEFAULT_MS,
+  IDLE_TIMEOUT_TOOL_MS,
+} from '../engine/engineIdleTimeouts.js'
 import { collectSessionOutputAssets } from '../projectAssetCollector.js'
 import { log } from '../sessionManagerLog.js'
 import type { AgentSession } from '../sessionTypes.js'
 import type { ParsedVerdict } from './types.js'
 
+export {
+  BOX_ACTIVE_TURN_IDLE_MS,
+  BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS,
+  IDLE_TIMEOUT_DEFAULT_MS,
+  IDLE_TIMEOUT_TOOL_MS,
+}
+
 export const SESSION_PERSIST_QUEUED_NOTICE =
   '回复已生成，但会话存储暂时不可用，内容已安全排队待写入。稍后刷新即可看到完整记录。'
 
-export const IDLE_TIMEOUT_TOOL_MS = 15 * 60_000
-export const IDLE_TIMEOUT_DEFAULT_MS = 5 * 60_000
-export const BOX_ACTIVE_TURN_IDLE_MS = 4 * 60 * 60_000 + 5 * 60_000
-export const BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS = 6 * 60 * 60_000 + 15 * 60_000
+/** E4.2 — map uppercase tape terminal control codes onto wire OutboundError codes. */
+export function _wireTerminalCodeForTape(
+  code: string | undefined,
+): GatewayTerminalErrorCode | undefined {
+  switch (code) {
+    case 'USER_CANCELLED':
+      return 'user_cancelled'
+    case 'RUNNER_CRASHED':
+      return 'runner_crashed'
+    case 'SERVICE_RESTART':
+      return 'service_restart'
+    case 'AUTH_ERROR':
+      return 'auth_error'
+    case 'ENGINE_ERROR':
+      return 'engine_error'
+    default:
+      return undefined
+  }
+}
 export const RESUME_MAP_INACTIVE_TTL_MS = 90 * 24 * 60 * 60 * 1000
 
 export const PRE_START_STOP_TTL_MS = 10 * 60_000

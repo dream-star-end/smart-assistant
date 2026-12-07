@@ -16,6 +16,7 @@ import {
   isTopLevelCollabAgent,
   isTopLevelInteractiveSessionKey,
 } from '../agentVisibility.js'
+import { resolveGatewayPort } from '../gatewayTypes.js'
 import { resolveDelegateFlagOffModel } from '../localExecution.js'
 import { isModelAuthorityRequired } from '../modelAuthority.js'
 import { getLocalCatalogView } from '../modelCatalogClient.js'
@@ -27,7 +28,7 @@ import {
   type TeamReviewMode,
 } from '../teamMode.js'
 import { resolveDelegateProgressBinding } from '../terminalStreamFence.js'
-import type { LocalExecutionDecision } from '../server.js'
+import type { LocalExecutionDecision } from '../localExecution.js'
 import type { DelegateOwnerTurnLocator } from '../delegateLateCompletion.js'
 import type { RunDelegateInput } from '../delegatePolicy.js'
 import type {
@@ -398,7 +399,7 @@ function deliverProgressBlockToTarget(
 ): void {
   const { input, targetAgent, progressTarget, nestedProgress, emitProgressRunId, nestLabel } = ctx
   const { targetAgentId, goal } = input
-  const { formatDelegateParentWorkingDetail, _buildTurnStatusFrame } = deps
+  const { formatDelegateParentWorkingDetail } = deps
   const outBlock = nestedProgress
     ? deps.toNestedDelegateProgressLine(block, {
         runId: emitProgressRunId,
@@ -438,6 +439,9 @@ function deliverProgressBlockToTarget(
   })
   if (liveDetail) {
     if (sameOwnerTurn && !ctx.isBackgroundOriginInject) {
+      const _buildTurnStatusFrame =
+        host._buildTurnStatusFrame ??
+        resolveGatewayPort<DelegateRuntimeHost['_buildTurnStatusFrame']>('buildTurnStatusFrame')
       host.deliver(
         _buildTurnStatusFrame(
           {

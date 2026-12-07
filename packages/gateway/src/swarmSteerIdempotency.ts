@@ -32,9 +32,44 @@ import {
 } from './engine/nativeSwarmWake.js'
 import { listValidSwarmDirectories } from './swarmDirDiscovery.js'
 import { withVerifiedSwarmFileMutex } from './swarmFileMutex.js'
-import type { InjectSwarmDirectiveResult, InjectSwarmDirectiveSuccess } from './swarmCommand.js'
 
 export { extractSwarmSteerIdempotencyKey, normalizeSwarmIdempotencyKey }
+
+export type SwarmCommandErrorCode =
+  | 'INVALID_CONVERSATION_ID'
+  | 'SWARM_NOT_FOUND'
+  | 'SYMLINK_REJECTED'
+  | 'INVALID_TARGET'
+  | 'INVALID_MESSAGE'
+  | 'MEMBER_NOT_FOUND'
+  | 'MEMBER_ALREADY_KILLED'
+  | 'CANNOT_KILL_COORDINATOR'
+  | 'LOCK_CONTENTION'
+  | 'ABORTED'
+  | 'IO_FAILED'
+
+export interface SwarmCommandFailure {
+  ok: false
+  code: SwarmCommandErrorCode
+  error: string
+}
+
+export interface InjectSwarmDirectiveSuccess {
+  ok: true
+  seq: number
+  target: string
+  channel: string
+  agent: string
+  text: string
+  mentions: string[]
+  time: string
+  requestId?: string
+  deduplicated?: boolean
+  wakeDelivery?: SwarmWakeDeliveryStatus
+  wakeDetail?: string
+}
+
+export type InjectSwarmDirectiveResult = InjectSwarmDirectiveSuccess | SwarmCommandFailure
 
 const STREAM_CHUNK_BYTES = 64 * 1024
 const MAX_SINGLE_LINE_BYTES = 4 * 1024 * 1024

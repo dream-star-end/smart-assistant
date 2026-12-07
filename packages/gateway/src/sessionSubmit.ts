@@ -1,6 +1,7 @@
 /**
  * Session submit path: submit, getOrCreate / exclusive create, idle finish, external turns, resume-id resolution.
  */
+import { resolveGatewayPort } from './gatewayTypes.js'
 import { beginIdleWait, endIdleWait } from './boxIdleWait.js'
 import { recoverUnconfirmedIdle } from './boxIdleRecovery.js'
 import {
@@ -12,7 +13,7 @@ import {
 import { restartRunnerForConfigChange } from './runnerConfigRestart.js'
 import { BOX_IDLE_PRE_EXPIRY_MIN_TOKENS, boxIdlePreExpiryMs, cancelIdlePreExpiry } from './boxContextBudget.js'
 import { cc5SessionBackend, assertFreshCc5Session } from './cc5SessionBackend.js'
-import { buildHistoricalContextPayload } from './historicalContextPayload.js'
+import { buildHistoricalContextPayload, buildHistoricalContextPrompt } from './historicalContextPayload.js'
 import { getSystemHelpRelay, systemHelpContextFile } from './systemHelpRelay.js'
 import {
   prepareRunnerPromptPrivacy,
@@ -85,21 +86,16 @@ import {
 import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './modelAuthority.js'
 import { normalizeEngineTag } from './resumeStore.js'
 import { adoptRunContext } from './runContextPersist.js'
-import { resolveExecutionModel } from './server.js'
+import { pickIdleTimeoutMs } from './engine/engineIdleTimeouts.js'
+import { isCommercialManagedRuntime } from './v3MasterSink.js'
+import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
+import { RuntimeRecycleDrainingError } from './session/sessionUtils.js'
 import { startMemoryTurnPolicyLease } from './memoryTurnPolicyLease.js'
 import { contextAuthorities, type ContextTurnHandle } from './contextAuthority.js'
 import { finalizeEfficiencyTurn, prepareEfficiencyTurnNote } from './agentEfficiencyGuard.js'
 import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './remotePool/resumeId.js'
 import { log } from './sessionManagerLog.js'
 import type { PreInjectHistoryGuard } from './sessionTurnCancel.js'
-import {
-  resolveDefaultWorkspaceCwd,
-  isCommercialManagedRuntime,
-  buildHistoricalContextPrompt,
-  pickIdleTimeoutMs,
-  persistServerAuthoredTurnOutcome,
-  RuntimeRecycleDrainingError,
-} from './sessionManager.js'
 import {
   isSessionCompacting,
   type PersistedCheckpointRecord,
@@ -111,15 +107,15 @@ import {
   getTurnActiveCheckpointGeneration,
   maybeAutoCompactBeforeTurn,
 } from './sessionAutoCompact.js'
+import type { SessionHostPort as SessionManager } from './contracts/sessionHostPort.js'
+import type { AgentSession } from './sessionTypes.js'
 import type {
-  SessionManager,
-  PromptQueueExternalTurnReservation,
-  AgentSession,
-  PromptQueueExecutionFence,
   GetOrCreateOpts,
+  PromptQueueExecutionFence,
+  PromptQueueExternalTurnReservation,
   SubmitOpts,
-} from './sessionManager.js'
-import type { TurnUserInput } from './session/types.js'
+  TurnUserInput,
+} from './session/types.js'
 import {
   applySubmitTurnFlags,
   buildIdentityRefreshOpts,
@@ -165,6 +161,8 @@ import {
 } from './session/externalTurn.js'
 
 export interface SessionSubmitHost {
+  _resolveDefaultWorkspaceCwd: SessionManager['_resolveDefaultWorkspaceCwd']
+  _resolveExecutionModel: SessionManager['_resolveExecutionModel']
   _ccbJsonlExists: SessionManager['_ccbJsonlExists']
   _costImpreciseFor: SessionManager['_costImpreciseFor']
   _cursorWorkspacePath: SessionManager['_cursorWorkspacePath']
@@ -731,11 +729,14 @@ async function executeExistingSessionReplacement(args: {
     if (executionBackend && !sameRemoteExecutionBackend(existing.runner.executionBackend, executionBackend)) {
       await args.assertFreshBackendTarget(existing)
     }
+    const resolveWorkspaceCwd =
+      host._resolveDefaultWorkspaceCwd ??
+      resolveGatewayPort<SessionSubmitHost['_resolveDefaultWorkspaceCwd']>('resolveDefaultWorkspaceCwd')
     const canRefresh = computeCanIdentityRefresh({
       existing, identityContext: identity.context, opts, identityAgentFingerprint, targetEngine: engineId, executionModel,
       cursorTransportChanged: diff.cursorTransportChanged, backendChanged: diff.backendChanged,
       workspaceModeChanged: diff.workspaceModeChanged, workspaceCwdChanged: diff.workspaceCwdChanged,
-      projectIdChanged: diff.projectIdChanged, workspaceMode, resolveDefaultWorkspaceCwd,
+      projectIdChanged: diff.projectIdChanged, workspaceMode, resolveDefaultWorkspaceCwd: resolveWorkspaceCwd,
     })
     identityRefreshSession = canRefresh ? existing : undefined
     contextRebuildNotice = await resolveReplacementRebuildNotice({
@@ -913,7 +914,10 @@ async function createAndRegisterSession(args: {
   contextRebuildNotice: AgentSession['_contextRebuildNotice']
 }): Promise<AgentSession> {
   const { host, opts, existing, identityRefreshSession, identity, identityAgentFingerprint, identityCreationOpts, engineId, executionModel, executionBackend, hasAuthorizedMigration, workspaceMode, repoSessionId } = args
-  const cwd = opts.workspaceCwd ?? opts.agent.cwd ?? resolveDefaultWorkspaceCwd(workspaceMode, repoSessionId)
+  const resolveWorkspaceCwd =
+    host._resolveDefaultWorkspaceCwd ??
+    resolveGatewayPort<SessionSubmitHost['_resolveDefaultWorkspaceCwd']>('resolveDefaultWorkspaceCwd')
+  const cwd = opts.workspaceCwd ?? opts.agent.cwd ?? resolveWorkspaceCwd(workspaceMode, repoSessionId)
   const persona = opts.hermeticNoTools ? undefined : (opts.agent.persona ?? paths.agentClaudeMd(opts.agent.id))
   const { mappedResumeId, hadSameProviderResume } = resolveMappedResumeForCreate({
     opts, targetEngine: engineId, cwd, repoSessionId, executionBackend, hasAuthorizedMigration,
@@ -986,7 +990,10 @@ export async function _getOrCreateExclusive(
   const identity = opts.hermeticNoTools ? { agent: opts.agent, context: {} } : await resolveRuntimeExecutionAgent(opts.agent)
   opts = { ...opts, agent: identity.agent }
   const identityAgentFingerprint = identity.context.assets ? JSON.stringify(opts.agent) : undefined
-  const executionModel = resolveExecutionModel(
+  const resolveExecModel =
+    this._resolveExecutionModel ??
+    resolveGatewayPort<SessionSubmitHost['_resolveExecutionModel']>('resolveExecutionModel')
+  const executionModel = resolveExecModel(
     opts.model ?? opts.agent.model,
     this.config.defaults.model,
     opts.executionAuthority,

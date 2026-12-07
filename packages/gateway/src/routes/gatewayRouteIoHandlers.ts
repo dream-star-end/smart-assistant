@@ -2,7 +2,7 @@
  * Narrow Gateway HTTP route IO builders extracted from server.ts (OCV5-376 P2, OCV5-928).
  * Pure `gateway-interface` module: type-only imports so zero runtime cycles or scope violations occur.
  */
-import type { Gateway } from '../server.js'
+import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHostPort.js'
 import type { AppConfigRoutesIo } from './appConfig.js'
 import type { ClientSessionsHttpIo } from './clientSessions.js'
 import type { PlatformRoutesIo } from './platform.js'
@@ -102,6 +102,9 @@ export function buildPlatformRoutesIo(gw: Gateway): PlatformRoutesIo {
     },
     get _runtimeRecycleIngressActive() {
       return gw._runtimeRecycleIngressActive
+    },
+    get _localExecution() {
+      return gw._localExecution
     },
     get deps() {
       return gw.deps

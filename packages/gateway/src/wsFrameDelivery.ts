@@ -28,7 +28,7 @@ import {
   MODEL_AUTHORITY_FIELD,
   attachTurnAuthority,
 } from './modelAuthority.js'
-import type { Gateway } from './server.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import {
   PRE_ADMISSION_STOP_TTL_MS,
   preStartStopKey,

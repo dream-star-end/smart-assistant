@@ -13,10 +13,10 @@ import { removeSendToAgentIntent } from './sendToAgentIntentStore.js'
 import type { DelegateJobSnapshot } from './delegateJobs.js'
 import { parseParentEngine } from './jobTerminal.js'
 import type { SessionRepoStatusOut } from './sessionRepoWorkspace.js'
-import { messageSendAttempt, preStartStopKey } from './sessionManager.js'
+import { messageSendAttempt, preStartStopKey } from './session/sessionUtils.js'
 import { getTurnAuthority } from './modelAuthority.js'
 import { DISPATCH_AUTHORITY_FIELD, DispatchRejected, type DispatchTurnContext, type admitTurnDispatch, attachDispatchContext, buildTurnDispatchReceiptFrame } from './turnDispatchInbox.js'
-import type { Gateway } from './server.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import { userSentTurnFrames } from './turnFrames.js'
 
 /** Bounds of Gateway._recentSettlements (FIFO evict + TTL); formerly Gateway statics. */

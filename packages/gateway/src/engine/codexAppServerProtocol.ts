@@ -6,7 +6,10 @@
  */
 import type { ToolTerminationReason, TurnTokenUsageSnapshot } from '@openclaude/protocol'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
+import { createLogger } from '../logger.js'
 import type { CollabAgentPolicy } from './engineAdapter.js'
+
+export const log = createLogger({ module: 'codexAppServerRunner' })
 
 export interface PendingRequest {
   resolve: (value: unknown) => void

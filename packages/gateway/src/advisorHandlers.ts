@@ -22,7 +22,7 @@ import {
   inspectConsultTurnToken,
   matchesStoredConsultReceipt,
 } from './delegateContext.js'
-import type { AgentSession } from './sessionManager.js'
+import type { AgentSession } from './sessionTypes.js'
 import { type AgentDef, paths, listTurnTapeRecords } from '@openclaude/storage'
 import {
   advisorExecutionFromSnapshotJson,
@@ -66,13 +66,12 @@ import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './modelAuthor
 import { getLocalCatalogView } from './modelCatalogClient.js'
 import type { CodexProviderConfigOverride } from './engine/codexShared.js'
 import type { AntigravityRouteOverride } from './engine/antigravityAdapter.js'
-import {
-  resolveLocalExecutionIfEnforced,
-  localExecutionOverride,
-} from './server.js'
-import type { Gateway } from './server.js'
+import { resolveGatewayPort } from './gatewayTypes.js'
+import type { LocalExecutionPort } from './contracts/gatewayPorts.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface AdvisorHandlersHost {
+  _localExecution: LocalExecutionPort
   _acquireDelegateAntigravityRoute: Gateway['_acquireDelegateAntigravityRoute']
   _adviceFromConsult: Gateway['_adviceFromConsult']
   _advisorConfig: Gateway['_advisorConfig']
@@ -1179,7 +1178,8 @@ export async function _spawnCcbAdvisorConsult(
       mcpServers: [],
       toolsets: [],
     }
-    const execution = await resolveLocalExecutionIfEnforced({
+    const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
+    const execution = await localExec.resolveLocalExecutionIfEnforced({
       agent,
       kind: 'turn',
       model: input.execution.modelId,
@@ -1225,7 +1225,7 @@ export async function _spawnCcbAdvisorConsult(
     const session = await this.sessions.getOrCreate({
       sessionKey: advisorSessionKey,
       agent,
-      ...localExecutionOverride(execution),
+      ...localExec.localExecutionOverride(execution),
       channel: 'advisor',
       peerId: input.parent.peerId,
       userId: input.parent.userId,
@@ -1484,7 +1484,8 @@ export async function _spawnAdvisorConsult(
       mcpServers: [],
       toolsets: [],
     }
-    const execution = await resolveLocalExecutionIfEnforced({
+    const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
+    const execution = await localExec.resolveLocalExecutionIfEnforced({
       agent,
       kind: 'billed_advisor',
       model: input.snapshot.advisorModel,
@@ -1544,7 +1545,7 @@ export async function _spawnAdvisorConsult(
     const session = await this.sessions.getOrCreate({
       sessionKey: advisorSessionKey,
       agent,
-      ...localExecutionOverride(execution),
+      ...localExec.localExecutionOverride(execution),
       channel: 'advisor',
       peerId: input.parent.peerId,
       userId: input.parent.userId,

@@ -29,13 +29,19 @@ import {
   rejectTurnDispatchIfAbsent,
   cancelQueuedTurnDispatchExact,
 } from './turnDispatchInbox.js'
-import { V3_WECHAT_OUTBOUND_ADAPTER_ID, V3_QQBOT_OUTBOUND_ADAPTER_ID, validateEnginePreheatBody, runSessionPreheat } from './server.js'
+import {
+  V3_QQBOT_OUTBOUND_ADAPTER_ID,
+  V3_WECHAT_OUTBOUND_ADAPTER_ID,
+  resolveGatewayPort,
+} from './gatewayTypes.js'
 import { ALLOWED_INBOUND_MODELS } from './delegatePolicy.js'
 import { validateWechatInboundCompensateBody } from './wechatInboundCompensate.js'
-import type { Gateway, SessionPreheatHost } from './server.js'
+import type { SessionPreheatHost, SessionPreheatPort } from './contracts/gatewayPorts.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import type { WechatStartOutcome } from './wechatInboundCompensate.js'
 
 export interface ChannelHandlersHost {
+  _preheatPort: SessionPreheatPort
   _getIdempotencyEntry: Gateway['_getIdempotencyEntry']
   _markIdempotencyKey: Gateway['_markIdempotencyKey']
   _seenIdempotencyKeys: Gateway['_seenIdempotencyKeys']
@@ -1081,7 +1087,8 @@ export async function handleEnginePreheat(
     this.sendJson(res, 400, { error: 'invalid json' })
     return
   }
-  const validated = validateEnginePreheatBody(parsed)
+  const preheat = this._preheatPort ?? resolveGatewayPort<SessionPreheatPort>('preheat')
+  const validated = preheat.validateEnginePreheatBody(parsed)
   if (!validated.ok) {
     this.sendJson(res, 400, { error: validated.error })
     return
@@ -1089,7 +1096,7 @@ export async function handleEnginePreheat(
   this.sendJson(res, 200, { ok: true })
   const ocUid = (process.env.OC_USER_ID ?? '').trim()
   const userId = /^[1-9][0-9]{0,18}$/.test(ocUid) ? `c:${ocUid}` : 'default'
-  void runSessionPreheat(
+  void preheat.runSessionPreheat(
     this as unknown as SessionPreheatHost,
     validated.payload.sessionId,
     userId,

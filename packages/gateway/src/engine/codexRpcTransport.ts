@@ -22,6 +22,7 @@ import {
   asRecord,
   isGoalAlreadyClearedError,
   jsonRpcResult,
+  log,
   type PendingCodexUserInput,
 } from './codexAppServerProtocol.js'
 import {
@@ -40,7 +41,7 @@ import {
   codexReasoningEffortConfig,
 } from './codexShared.js'
 import type { NativeModelHandoffArtifact } from './engineAdapter.js'
-import { log, type CodexAppServerRunner } from './codexAppServerRunner.js'
+import type { CodexAppServerRunner } from './codexAppServerRunner.js'
 
 const RUNNER_SHUTDOWN_GRACE_DEFAULT_MS = 3_000
 const RUNNER_SHUTDOWN_FINAL_DRAIN_DEFAULT_MS = 3_000

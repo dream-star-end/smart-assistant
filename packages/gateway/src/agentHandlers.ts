@@ -41,7 +41,7 @@ import { ALLOWED_INBOUND_MODELS } from './delegatePolicy.js'
 import type { CronJob } from './cron.js'
 import { USER_PROFILE_INJECT_MAX_CHARS } from './promptSlots.js'
 import { buildMemoryContextView } from './contextFacade.js'
-import type { SessionManager } from './sessionManager.js'
+import type { SessionRegistryPort as SessionManager } from './contracts/sessionRegistryPort.js'
 import {
   AUTO_DREAM_PROPOSAL_JSON_SCHEMA,
   AutoDreamStructuredOutputCollector,
@@ -55,11 +55,13 @@ import {
 } from './autoDreamOptimizer.js'
 import type { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
 import { AutoDreamPolicyClient, type AutoDreamOptimizerPolicy } from './autoDreamPolicy.js'
-import { resolveLocalExecutionIfEnforced, localExecutionOverride } from './server.js'
 import { normalizeAutoDreamSchedule } from './autoDreamSchedule.js'
-import type { Gateway } from './server.js'
+import { resolveGatewayPort } from './gatewayTypes.js'
+import type { LocalExecutionPort } from './contracts/gatewayPorts.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface AgentHandlersHost {
+  _localExecution: LocalExecutionPort
   _getAgentsConfig: Gateway['_getAgentsConfig']
   _getAgentsConfigUserView: Gateway['_getAgentsConfigUserView']
   autoDream: Gateway['autoDream']
@@ -1009,7 +1011,8 @@ export async function _runAutoDreamOptimizerModel(
     mcpServers: [],
     toolsets: [],
   }
-  const execution = await resolveLocalExecutionIfEnforced({
+  const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
+  const execution = await localExec.resolveLocalExecutionIfEnforced({
     agent,
     kind: 'auto_dream',
     model: input.model,
@@ -1039,7 +1042,7 @@ export async function _runAutoDreamOptimizerModel(
     session = await this.sessions.getOrCreate({
       sessionKey,
       agent,
-      ...localExecutionOverride(execution),
+      ...localExec.localExecutionOverride(execution),
       channel: 'auto-dream',
       peerId: sessionKey,
       ...(engine === 'ccb' ? { userId: input.userId } : {}),
@@ -1381,7 +1384,8 @@ export async function _runAutoDreamModel(
     mcpServers: [],
     toolsets: [],
   }
-  const execution = await resolveLocalExecutionIfEnforced({
+  const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
+  const execution = await localExec.resolveLocalExecutionIfEnforced({
     agent,
     kind: 'turn',
     model: input.model,
@@ -1394,7 +1398,7 @@ export async function _runAutoDreamModel(
   const session = await this.sessions.getOrCreate({
     sessionKey,
     agent,
-    ...localExecutionOverride(execution),
+    ...localExec.localExecutionOverride(execution),
     channel: 'auto-dream',
     peerId: sessionKey,
     userId: input.userId,

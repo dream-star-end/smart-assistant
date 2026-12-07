@@ -22,10 +22,11 @@ import {
   _codexUsageToAnthropicShape,
   _subtractTokenBreakdown,
   isMissingRolloutError,
+  log,
   type CodexTokenBreakdown,
   type JsonRpcCallError,
 } from './codexAppServerProtocol.js'
-import { log, type CodexAppServerRunner } from './codexAppServerRunner.js'
+import type { CodexAppServerRunner } from './codexAppServerRunner.js'
 import type { AutomaticRetryState, CollabAgentPolicy } from './engineAdapter.js'
 import { rememberImageStderr } from './imageGenerationFailure.js'
 

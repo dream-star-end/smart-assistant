@@ -8,7 +8,8 @@ import { parseRemoteV4ResumeId } from './execEnv/remoteResumeId.js'
 import type { acquireDelegateRemoteLane } from './delegateRemoteLane.js'
 import type { RemoteSwarmWarmSessionProof } from './remoteSwarm/types.js'
 import type { RemoteSwarmWorkerTurnInput } from './remoteSwarmRuntime.js'
-import type { AgentSession, SessionManager } from './sessionManager.js'
+import type { SessionRegistryPort as SessionManager } from './contracts/sessionRegistryPort.js'
+import type { AgentSession } from './sessionTypes.js'
 
 const UNSAFE_WRITE_TOOLSET_IDS = new Set([
   'write',

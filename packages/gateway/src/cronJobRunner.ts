@@ -57,7 +57,7 @@ import { classifyDelegateOutputError } from './errorClassify.js'
 import { localExecutionOverride } from './localExecution.js'
 import { createLogger } from './logger.js'
 import { createRunContextDescriptor } from './runContextPersist.js'
-import type { SessionManager } from './sessionManager.js'
+import type { SessionRegistryPort as SessionManager } from './contracts/sessionRegistryPort.js'
 
 const logger = createLogger({ module: 'cron' })
 

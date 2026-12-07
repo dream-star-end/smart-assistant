@@ -77,7 +77,7 @@ import {
 import { isCronDelegateClaimDenied } from './delegateCronIdempotency.js'
 import { DELEGATE_LEASE_HEARTBEAT_MS, type DelegateJobStore } from './delegateJobs.js'
 import { createLogger } from './logger.js'
-import type { SessionManager } from './sessionManager.js'
+import type { SessionRegistryPort as SessionManager } from './contracts/sessionRegistryPort.js'
 import { postCronIndex, readV3CronIndexConfig, type CronIndexPayload } from './v3CronIndexPush.js'
 import type { V3WechatOutboundConfig } from './v3WechatOutbound.js'
 

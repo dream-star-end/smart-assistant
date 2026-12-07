@@ -47,8 +47,8 @@ import {
   resolveSyntheticTurnModel,
   resolveLocalExecutionIfEnforced,
   localExecutionOverride,
-} from './server.js'
-import type { Gateway } from './server.js'
+} from './localExecution.js'
+import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import { WebhookValidationError, redactWebhookSecret } from './webhooks.js'
 
 export interface CronTaskWebhookHost {

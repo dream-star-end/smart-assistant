@@ -14,11 +14,8 @@ import type { GatewayStreamEvent } from '../ccbMessageParser.js'
 import { parseCreditBudgetFen } from '../creditExhaustion.js'
 import type { TurnExecutionDescriptor } from '../modelAuthority.js'
 import type { PromptQueueTurnLifecycle } from '../promptQueueCoordinator.js'
-import type {
-  AgentSession,
-  ExternalTurnGuard,
-  PromptQueueExecutionFence,
-} from '../sessionManager.js'
+import type { ExternalTurnGuard, PromptQueueExecutionFence } from '../session/types.js'
+import type { AgentSession } from '../sessionTypes.js'
 import { projectCcbExecutionDescriptor } from '../subprocessRunner.js'
 import { getSystemHelpBootstrap } from '../systemHelpFrames.js'
 import type {
