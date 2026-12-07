@@ -408,21 +408,34 @@ async function runBilledCodexTurn(args: {
 
 const masterCodexFailover = new AntigravityFailoverController();
 
+export function isMasterEngineLocalTurnExempt(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env.OC_SELFHOST_ENGINE_LOCAL_TURNS === "1";
+}
+
 function isMasterAntigravityFailoverEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = (env.OC_ANTIGRAVITY_FAILOVER ?? "").trim().toLowerCase();
   if (raw === "0" || raw === "off" || raw === "false") return false;
   if (raw === "1" || raw === "on" || raw === "true") return true;
-  return env.OC_SELFHOST_ENGINE_LOCAL_TURNS === "1";
+  return isMasterEngineLocalTurnExempt(env);
 }
 
 async function resolveMasterCatalogRoutableSet(
-  ctx: BridgeConnectionCtx,
+  ctx: Pick<BridgeConnectionCtx, "authorityDeps">,
+  rejectRemoteModels = false,
 ): Promise<((candidate: string) => boolean) | null> {
   if (!ctx.authorityDeps) return null;
   try {
     const snap = await ctx.authorityDeps.catalog.assertFresh();
     return (candidate: string) => {
+      if (rejectRemoteModels && candidate.trim().toLowerCase().endsWith("-remote")) {
+        return false;
+      }
       const canonical = snap.aliasToCanonical(candidate);
+      if (rejectRemoteModels && canonical.trim().toLowerCase().endsWith("-remote")) {
+        return false;
+      }
       try {
         return Boolean(snap.resolve(canonical));
       } catch {
@@ -432,6 +445,15 @@ async function resolveMasterCatalogRoutableSet(
   } catch {
     return null;
   }
+}
+
+export async function resolveMasterFailoverRoutable(
+  ctx: Pick<BridgeConnectionCtx, "authorityDeps">,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<(candidate: string) => boolean> {
+  const rejectRemoteModels = !isMasterEngineLocalTurnExempt(env);
+  const catalogRoutable = await resolveMasterCatalogRoutableSet(ctx, rejectRemoteModels);
+  return catalogRoutable ?? (() => false);
 }
 
 async function handoffCodexToAntigravityLane(args: {
@@ -511,7 +533,7 @@ export async function executeCodexTurnLane(
 
   // OCV5-1090 Pre-flight sticky/breaker check: 0ms Antigravity failover to preserve KV cache & avoid timeout waits
   if (canFailoverToAgy && args.effectiveModelCapture) {
-    const isRoutable = (await resolveMasterCatalogRoutableSet(ctx)) ?? (() => true);
+    const isRoutable = await resolveMasterFailoverRoutable(ctx);
     const preflight = masterCodexFailover.selectPreflightFailover({
       sessionKey: failoverSessionKey,
       requestedModel: args.effectiveModelCapture,
@@ -576,7 +598,7 @@ export async function executeCodexTurnLane(
   } catch (err) {
     const cls = isRecoverableFailoverError(err);
     if (!turnForwarded && canFailoverToAgy && args.effectiveModelCapture && cls.recoverable) {
-      const isRoutable = (await resolveMasterCatalogRoutableSet(ctx)) ?? (() => true);
+      const isRoutable = await resolveMasterFailoverRoutable(ctx);
       const sel = masterCodexFailover.selectRuntimeFailover({
         sessionKey: failoverSessionKey,
         failedModel: args.effectiveModelCapture,

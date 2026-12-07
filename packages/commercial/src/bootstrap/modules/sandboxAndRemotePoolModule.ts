@@ -26,6 +26,7 @@ import { initComputePool } from "../../compute-pool/poolInit.js";
 import { createRemoteHostChunkHooks } from "../../compute-pool/remoteHostChunkHooks.js";
 import { getPool } from "../../db/index.js";
 import { readPgChatProject } from "../../db/pgSessionsBackend.js";
+import type { FlavorIdentity } from "../../flavor/assertFlavor.js";
 import { rootLogger } from "../../logging/logger.js";
 import { assembleSystemActions } from "../../system-assistant/assemble.js";
 import { makeSystemRuntimeStatusRead } from "../../system-assistant/runtimeStatusRead.js";
@@ -68,6 +69,28 @@ export async function startV3BaselineServer(
     });
     return undefined;
   }
+}
+
+export function resolveSystemActionsStateParent(args: {
+  runtimeChannel: string;
+  flavorIdentity: FlavorIdentity;
+  hasV3Deps: boolean;
+  env: NodeJS.ProcessEnv;
+}): string {
+  if (
+    args.runtimeChannel !== "v5" ||
+    args.flavorIdentity.status !== "ok" ||
+    (args.flavorIdentity.flavor !== "selfhost" && args.flavorIdentity.flavor !== "commercial") ||
+    !args.hasV3Deps
+  ) {
+    throw new Error("System actions require a verified V5 Docker deployment");
+  }
+  return (
+    args.env.OC_SYSTEM_ACTIONS_STATE_PARENT?.trim() ||
+    (args.flavorIdentity.flavor === "selfhost"
+      ? "/var/lib/openclaude-v5-selfhost"
+      : "/var/lib/openclaude-v5")
+  );
 }
 
 export function createSandboxAndRemotePoolModule(args: {
@@ -239,16 +262,14 @@ export function createSandboxAndRemotePoolModule(args: {
       );
 
       if (env.OC_SYSTEM_ACTIONS_ENABLED === "1") {
-        if (
-          runtimeChannel !== "v5" ||
-          flavorIdentity.status !== "ok" ||
-          flavorIdentity.flavor !== "selfhost" ||
-          !ctx.v3Deps
-        ) {
-          throw new Error("System actions require the verified personal Docker deployment");
-        }
+        const stateParent = resolveSystemActionsStateParent({
+          runtimeChannel,
+          flavorIdentity,
+          hasV3Deps: Boolean(ctx.v3Deps),
+          env,
+        });
         ctx.systemActions = assembleSystemActions({
-          stateParent: "/var/lib/openclaude-v5-selfhost",
+          stateParent,
           jwtSecret: ctx.jwtSecret!,
           firstPartyOrigin: env.COMMERCIAL_BASE_URL ?? "",
           runner: getPool(),
