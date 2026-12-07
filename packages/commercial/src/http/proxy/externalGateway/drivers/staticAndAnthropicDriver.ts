@@ -116,7 +116,7 @@ function applyStaticProviderAnthropicSanitization(
   spec: StaticKeyProviderSpec,
   upstreamModel: string,
 ): Record<string, unknown> {
-  const out = { ...body, model: upstreamModel }
+  const out: Record<string, unknown> = { ...body, model: upstreamModel }
 
   // Strip provider-disallowed fields
   const allowedEfforts = staticProviderOutputConfigEfforts(spec, upstreamModel)

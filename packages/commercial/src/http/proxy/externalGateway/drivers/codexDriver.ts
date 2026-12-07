@@ -347,6 +347,7 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
         }
       }
 
+      const resolvedAccountId = accountId
       const inner = parseOpenAiResponsesStream(res.body, ctx.publicModel)
       async function* wrappedStream(): AsyncGenerator<CanonicalStreamEvent> {
         let succeeded = false
@@ -358,10 +359,10 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
         } finally {
           if (deps.healthTracker) {
             if (succeeded) {
-              void deps.healthTracker.onSuccess(accountId).catch(() => {})
+              void deps.healthTracker.onSuccess(resolvedAccountId).catch(() => {})
             } else {
               void deps.healthTracker
-                .applyOutcome(accountId, { kind: 'network', detail: 'stream_interrupted' })
+                .applyOutcome(resolvedAccountId, { kind: 'network', detail: 'stream_interrupted' })
                 .catch(() => {})
             }
           }

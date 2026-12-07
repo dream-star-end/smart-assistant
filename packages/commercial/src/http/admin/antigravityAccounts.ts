@@ -250,31 +250,7 @@ export async function handleAdminAntigravityAccountPatch(
     nextTimezone = parseOptionalTimezone(body.persona_timezone)
   }
 
-  const sets: string[] = []
-  const params: unknown[] = [id]
-  if (hasStatus) {
-    if (body.status === 'disabled') {
-      sets.push("status = 'disabled'", "disabled_by = 'admin'")
-    } else {
-      sets.push(
-        "status = 'active'",
-        'disabled_by = NULL',
-        'cooldown_until = NULL',
-        'cooldown_reason = NULL',
-        'backoff_level = 0',
-        'next_probe_at = NULL',
-      )
-    }
-  }
-  if (hasEgressProxyId) {
-    params.push(nextProxyId)
-    sets.push(`egress_proxy_id = $${params.length}`)
-  }
-  if (hasPersonaTimezone) {
-    params.push(nextTimezone)
-    sets.push(`persona_timezone = $${params.length}`)
-  }
-  sets.push('updated_at = NOW()')
+  const nextStatus = hasStatus ? (body.status as 'active' | 'disabled') : null
 
   const updated = await db.query<{
     id: string
@@ -283,13 +259,23 @@ export async function handleAdminAntigravityAccountPatch(
     persona_timezone: string | null
   }>(
     `UPDATE gemini_oauth_accounts
-        SET ${sets.join(', ')}
+        SET status           = CASE WHEN $2::text IS NOT NULL THEN $2::text ELSE status END,
+            disabled_by      = CASE WHEN $2::text = 'disabled' THEN 'admin'
+                                    WHEN $2::text = 'active'   THEN NULL
+                                    ELSE disabled_by END,
+            cooldown_until   = CASE WHEN $2::text = 'active' THEN NULL ELSE cooldown_until END,
+            cooldown_reason  = CASE WHEN $2::text = 'active' THEN NULL ELSE cooldown_reason END,
+            backoff_level    = CASE WHEN $2::text = 'active' THEN 0    ELSE backoff_level END,
+            next_probe_at    = CASE WHEN $2::text = 'active' THEN NULL ELSE next_probe_at END,
+            egress_proxy_id  = CASE WHEN $3::boolean THEN $4::bigint ELSE egress_proxy_id END,
+            persona_timezone = CASE WHEN $5::boolean THEN $6::text   ELSE persona_timezone END,
+            updated_at       = NOW()
       WHERE id = $1
       RETURNING id::text AS id,
                 status,
                 egress_proxy_id::text AS egress_proxy_id,
                 persona_timezone`,
-    params,
+    [id, nextStatus, hasEgressProxyId, nextProxyId, hasPersonaTimezone, nextTimezone],
   )
   if (updated.rowCount === 0) throw new HttpError(404, 'NOT_FOUND', 'account not found')
 

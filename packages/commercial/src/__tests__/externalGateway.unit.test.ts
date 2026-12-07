@@ -10,13 +10,32 @@
  */
 
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { Readable } from 'node:stream'
 import { describe, test } from 'node:test'
+import type { Pool } from 'pg'
+import type { Dispatcher, request } from 'undici'
 
+import { ANTIGRAVITY_QUOTA_USER_AGENT } from '../account-pool/antigravityQuota.js'
+import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
+import { acceptLanguageForRegion } from '../account-pool/persona.js'
+import { makeApiKeyIdentityStrategy } from '../auth/apiKeyIdentity.js'
+import type { ApiKeyRepo, ApiKeyRow } from '../auth/apiKeyRepo.js'
 import {
   _resetRuntimeDeveloperApiFlavorForTests,
   isDeveloperApiPublic,
   setRuntimeDeveloperApiFlavor,
 } from '../auth/developerApiPolicy.js'
+import type { ModelPricing, PricingCache } from '../billing/pricing.js'
+import {
+  CODEX_EXTERNAL_DEFAULT_ORIGINATOR,
+  CODEX_EXTERNAL_DEFAULT_USER_AGENT,
+} from '../http/codexUpstreamHeaders.js'
+import { makeAntigravityDriver } from '../http/proxy/externalGateway/drivers/antigravityDriver.js'
+import { makeCodexDriver } from '../http/proxy/externalGateway/drivers/codexDriver.js'
+import { makeExternalDeveloperApiHandler } from '../http/proxy/externalGateway/handler.js'
 import {
   isBlockedInboundHeader,
   redactApiKeyFromUrl,
@@ -286,5 +305,473 @@ describe('matchExternalDeveloperRoute — all Section 3.5 endpoints', () => {
       kind: 'not_found',
       protocol: 'openai_chat',
     })
+  })
+})
+
+function makePricingRow(model_id: string, display_name: string): ModelPricing {
+  return {
+    model_id,
+    display_name,
+    input_per_mtok: 300n,
+    output_per_mtok: 1500n,
+    cache_read_per_mtok: 30n,
+    cache_write_per_mtok: 375n,
+    multiplier: '1.000',
+    enabled: true,
+    sort_order: 10,
+    visibility: 'public',
+    extra_system_prompt: null,
+    default_effort: null,
+    updated_at: new Date('2026-12-01T00:00:00Z'),
+  }
+}
+
+function makeFakeCodexJwt(accountId: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')
+  const payload = Buffer.from(
+    JSON.stringify({
+      'https://api.openai.com/auth': { chatgpt_account_id: accountId },
+    }),
+  ).toString('base64url')
+  return `${header}.${payload}.sig`
+}
+
+function makeUndiciJsonResponse(statusCode: number, json: unknown) {
+  const text = JSON.stringify(json)
+  return {
+    statusCode,
+    headers: { 'content-type': 'application/json' },
+    body: Object.assign(Readable.from([Buffer.from(text, 'utf8')]), {
+      json: async () => json,
+      text: async () => text,
+    }),
+  } as unknown as Awaited<ReturnType<typeof request>>
+}
+
+function makeUndiciSseResponse(statusCode: number, chunks: string[]) {
+  return {
+    statusCode,
+    headers: { 'content-type': 'text/event-stream' },
+    body: Readable.from(chunks.map((c) => Buffer.from(c, 'utf8'))),
+  } as unknown as Awaited<ReturnType<typeof request>>
+}
+
+describe('Cross-slice end-to-end in-process pipeline (OCV5-1117)', () => {
+  test('OpenAI->Antigravity, Anthropic(+legacy)->Codex(JP persona), Gemini(?key=)->Antigravity stream+non-stream', async () => {
+    const secretHex = 'a'.repeat(48)
+    const testApiKey = `sk-oc.e2ekey01.${secretHex}`
+    const keyRow: ApiKeyRow = {
+      id: 901n,
+      userId: 777n,
+      label: 'e2e-key',
+      keyPrefix: 'e2ekey01',
+      keyHash: createHash('sha256').update(Buffer.from(secretHex, 'hex')).digest(),
+      createdAt: new Date('2026-12-01T00:00:00Z'),
+      lastUsedAt: null,
+      disabledAt: null,
+      creditLimit: null,
+      spentCredits: 0n,
+      expiresAt: null,
+      allowedModels: null,
+      rpmLimit: 120,
+    }
+
+    const fakeRepo = {
+      findByPrefix: async (prefix: string) => (prefix === 'e2ekey01' ? keyRow : null),
+      touchLastUsed: async () => {},
+    } as unknown as ApiKeyRepo
+
+    const pricingRows = [
+      makePricingRow('antigravity-gemini-4-neon', 'Gemini 4 Neon (Antigravity)'),
+      makePricingRow('gpt-6.2-astra', 'GPT 6.2 Astra'),
+    ]
+    const pricingMap = new Map(pricingRows.map((r) => [r.model_id, r]))
+    const pricing = {
+      get: (id: string) => pricingMap.get(id) ?? null,
+      listAll: () => [...pricingMap.values()],
+    } as unknown as PricingCache
+
+    const loadUserModelAuthz = async () => ({
+      role: 'user' as const,
+      grantedModelIds: new Set<string>(),
+    })
+
+    _resetRuntimeDeveloperApiFlavorForTests()
+    setRuntimeDeveloperApiFlavor(true)
+
+    const identityStrategy = makeApiKeyIdentityStrategy({
+      repo: fakeRepo,
+      loadUserModelAuthz,
+      pricing,
+    })
+
+    const capturedAgCalls: Array<{
+      url: string
+      headers: Record<string, string>
+      body: Record<string, unknown>
+      dispatcher: Dispatcher | undefined
+    }> = []
+    const capturedCodexCalls: Array<{
+      url: string
+      headers: Record<string, string>
+      body: Record<string, unknown>
+      dispatcher: Dispatcher | undefined
+    }> = []
+    const settledCalls: Array<{ model: string; inputTokens: number; outputTokens: number }> = []
+    const auditCalls: Array<{ protocol?: string; ttftMs?: number | null; statusCode: number }> = []
+    const loggedPaths: string[] = []
+
+    const agDispatcher = directEgressDispatcher()
+    const codexDispatcher = directEgressDispatcher()
+    const jpAcceptLanguage = acceptLanguageForRegion('JP')
+
+    const agDriver = makeAntigravityDriver({
+      clientSecret: () => 'test-ag-secret',
+      selectGeminiApiKey: async () => null,
+      pickAccount: async () => ({
+        accountId: 301n,
+        email: 'e2e@example.com',
+        projectId: null,
+      }),
+      modelCoolingUntil: async () => null,
+      releaseInflightFn: () => {},
+      reportOutcome: async () => {},
+      reportModelOutcome: async () => {},
+      resolveEgress: async () => ({
+        accountId: 301n,
+        proxyId: 12n,
+        dispatcher: agDispatcher,
+        proxyRegion: 'US',
+        personaTimezone: 'America/Los_Angeles',
+        acceptLanguage: acceptLanguageForRegion('US'),
+        isDirect: false,
+      }),
+      freshToken: async () => Buffer.from('ag-access-token-fixture', 'utf8'),
+      requestFn: (async (url: string | URL, opts?: Record<string, unknown>) => {
+        const urlStr = String(url)
+        const headers = (opts?.headers ?? {}) as Record<string, string>
+        const body = JSON.parse(String(opts?.body ?? '{}')) as Record<string, unknown>
+        if (urlStr.includes(':loadCodeAssist')) {
+          return makeUndiciJsonResponse(200, { cloudaicompanionProject: 'proj-e2e-1' })
+        }
+        capturedAgCalls.push({
+          url: urlStr,
+          headers,
+          body,
+          dispatcher: opts?.dispatcher as Dispatcher | undefined,
+        })
+        if (urlStr.includes(':streamGenerateContent')) {
+          return makeUndiciSseResponse(200, [
+            `data: ${JSON.stringify({
+              response: {
+                candidates: [
+                  {
+                    content: { role: 'model', parts: [{ text: 'Hello ' }] },
+                  },
+                ],
+              },
+            })}\n\n`,
+            `data: ${JSON.stringify({
+              response: {
+                candidates: [
+                  {
+                    content: { role: 'model', parts: [{ text: 'from Gemini!' }] },
+                    finishReason: 'STOP',
+                  },
+                ],
+                usageMetadata: {
+                  promptTokenCount: 14,
+                  candidatesTokenCount: 6,
+                  cachedContentTokenCount: 2,
+                },
+              },
+            })}\n\n`,
+          ])
+        }
+        return makeUndiciJsonResponse(200, {
+          response: {
+            candidates: [
+              {
+                content: { role: 'model', parts: [{ text: 'Non-stream Gemini reply' }] },
+                finishReason: 'STOP',
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount: 11,
+              candidatesTokenCount: 5,
+            },
+          },
+        })
+      }) as unknown as typeof request,
+    })
+
+    const codexDriver = makeCodexDriver({
+      selectOpenAiApiKey: async () => null,
+      pickAccount: async () => 401n,
+      getTokenSnapshot: async () => ({
+        id: 401n,
+        token: Buffer.from(makeFakeCodexJwt('chatgpt-acct-e2e'), 'utf8'),
+        refresh: null,
+        expires_at: null,
+      }),
+      resolveEgress: async () => ({
+        accountId: 401n,
+        proxyId: 88n,
+        dispatcher: codexDispatcher,
+        proxyRegion: 'JP',
+        personaTimezone: 'Asia/Tokyo',
+        acceptLanguage: jpAcceptLanguage,
+        personaDrifted: false,
+      }),
+      requestFn: (async (url: string | URL, opts?: Record<string, unknown>) => {
+        const urlStr = String(url)
+        const headers = (opts?.headers ?? {}) as Record<string, string>
+        const body = JSON.parse(String(opts?.body ?? '{}')) as Record<string, unknown>
+        capturedCodexCalls.push({
+          url: urlStr,
+          headers,
+          body,
+          dispatcher: opts?.dispatcher as Dispatcher | undefined,
+        })
+        return makeUndiciSseResponse(200, [
+          `event: response.created\ndata: ${JSON.stringify({ type: 'response.created', response: { id: 'resp_e2e_1' } })}\n\n`,
+          `event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'Konnichiwa ' })}\n\n`,
+          `event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'from Codex!' })}\n\n`,
+          `event: response.completed\ndata: ${JSON.stringify({
+            type: 'response.completed',
+            response: {
+              id: 'resp_e2e_1',
+              status: 'completed',
+              usage: {
+                input_tokens: 20,
+                output_tokens: 8,
+                input_tokens_details: { cached_tokens: 4 },
+              },
+            },
+          })}\n\n`,
+        ])
+      }) as unknown as typeof request,
+    })
+
+    const fakeLogger = {
+      child: (meta: Record<string, unknown>) => {
+        if (typeof meta.path === 'string') loggedPaths.push(meta.path)
+        return fakeLogger
+      },
+      debug: () => {},
+      info: () => {},
+      warn: () => {},
+      error: () => {},
+    }
+
+    const handler = makeExternalDeveloperApiHandler({
+      pgPool: {} as Pool,
+      pricing,
+      loadUserModelAuthz,
+      resolveIdentity: (req) =>
+        identityStrategy.resolve(req, { hostUuid: 'e2e-host', boundIp: '127.0.0.1' }),
+      staticProviderKeys: {},
+      antigravityClientSecret: () => 'test-ag-secret',
+      isAnthropicApiKeyConfigured: () => false,
+      readBalance: async () => 1_000_000n,
+      settleUsage: (async (
+        _pool: Pool,
+        input: { model: string; usage: { inputTokens: number; outputTokens: number } },
+      ) => {
+        settledCalls.push({
+          model: input.model,
+          inputTokens: input.usage.inputTokens,
+          outputTokens: input.usage.outputTokens,
+        })
+        return { costCredits: 10n, newBalance: 999_990n, overageCredits: 0n }
+      }) as unknown as NonNullable<
+        Parameters<typeof makeExternalDeveloperApiHandler>[0]['settleUsage']
+      >,
+      recordAudit: (async (
+        _pool: Pool,
+        row: { protocol?: string; ttftMs?: number | null; statusCode: number },
+      ) => {
+        auditCalls.push({
+          protocol: row.protocol,
+          ttftMs: row.ttftMs,
+          statusCode: row.statusCode,
+        })
+      }) as unknown as NonNullable<
+        Parameters<typeof makeExternalDeveloperApiHandler>[0]['recordAudit']
+      >,
+      executeAntigravity: agDriver,
+      executeCodex: codexDriver,
+      logger: fakeLogger as unknown as Parameters<
+        typeof makeExternalDeveloperApiHandler
+      >[0]['logger'],
+    })
+
+    const server = createServer((req, res) => {
+      void handler(req, res)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    const baseUrl = `http://127.0.0.1:${port}`
+
+    try {
+      // 1. OpenAI /api/v1/chat/completions -> Antigravity Gemini v1internal (cross-protocol IR + egress)
+      const r1 = await fetch(`${baseUrl}/api/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${testApiKey}`,
+          'content-type': 'application/json',
+          'user-agent': 'EvilBrowser/9.9',
+          'accept-language': 'zh-CN,zh;q=0.9',
+          'x-forwarded-for': '203.0.113.42',
+          'x-stainless-os': 'macOS',
+        },
+        body: JSON.stringify({
+          model: 'gemini-4-neon',
+          stream: true,
+          messages: [{ role: 'user', content: 'Say hi' }],
+        }),
+      })
+      assert.equal(r1.status, 200)
+      const r1Text = await r1.text()
+      assert.match(r1Text, /"object":"chat\.completion\.chunk"/)
+      assert.match(r1Text, /Hello /)
+      assert.match(r1Text, /from Gemini!/)
+      assert.match(r1Text, /data: \[DONE\]/)
+
+      assert.equal(capturedAgCalls.length, 1)
+      assert.match(capturedAgCalls[0]!.url, /v1internal:streamGenerateContent\?alt=sse$/)
+      assert.equal(capturedAgCalls[0]!.dispatcher, agDispatcher)
+      assert.equal(capturedAgCalls[0]!.headers['user-agent'], ANTIGRAVITY_QUOTA_USER_AGENT)
+      assert.equal(capturedAgCalls[0]!.headers['accept-language'], acceptLanguageForRegion('US'))
+      assert.equal(capturedAgCalls[0]!.headers['x-forwarded-for'], undefined)
+      assert.equal(capturedAgCalls[0]!.headers['x-stainless-os'], undefined)
+      assert.equal(capturedAgCalls[0]!.body.project, 'proj-e2e-1')
+
+      // 2a. Anthropic /api/v1/messages (streaming) -> Codex Responses (JP proxy-region Accept-Language)
+      const r2 = await fetch(`${baseUrl}/api/v1/messages`, {
+        method: 'POST',
+        headers: {
+          'x-api-key': testApiKey,
+          'anthropic-version': '2023-06-01',
+          'content-type': 'application/json',
+          'user-agent': 'AnthropicSDK-Leak/1.0',
+          'accept-language': 'zh-CN,zh;q=0.9',
+          'x-forwarded-for': '198.51.100.7',
+          cookie: 'oc_session=should_never_leak',
+        },
+        body: JSON.stringify({
+          model: 'gpt-6.2-astra',
+          max_tokens: 128,
+          stream: true,
+          messages: [{ role: 'user', content: 'Greet me' }],
+        }),
+      })
+      assert.equal(r2.status, 200)
+      const r2Text = await r2.text()
+      assert.match(r2Text, /event: message_start/)
+      assert.match(r2Text, /Konnichiwa /)
+      assert.match(r2Text, /from Codex!/)
+      assert.match(r2Text, /event: message_stop/)
+
+      // 2b. Legacy alias /api/anthropic/v1/messages (non-stream aggregation over Codex SSE!)
+      const r2b = await fetch(`${baseUrl}/api/anthropic/v1/messages`, {
+        method: 'POST',
+        headers: {
+          'x-api-key': testApiKey,
+          'anthropic-version': '2023-06-01',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'gpt-6.2-astra',
+          max_tokens: 128,
+          stream: false,
+          messages: [{ role: 'user', content: 'Greet non-stream' }],
+        }),
+      })
+      assert.equal(r2b.status, 200)
+      const r2bJson = (await r2b.json()) as {
+        type: string
+        role: string
+        content: Array<{ type: string; text: string }>
+      }
+      assert.equal(r2bJson.type, 'message')
+      assert.equal(r2bJson.role, 'assistant')
+      assert.equal(r2bJson.content[0]?.text, 'Konnichiwa from Codex!')
+
+      assert.equal(capturedCodexCalls.length, 2)
+      for (const call of capturedCodexCalls) {
+        assert.equal(call.url, 'https://chatgpt.com/backend-api/codex/responses')
+        assert.equal(call.dispatcher, codexDispatcher)
+        assert.equal(call.headers['user-agent'], CODEX_EXTERNAL_DEFAULT_USER_AGENT)
+        assert.equal(call.headers.originator, CODEX_EXTERNAL_DEFAULT_ORIGINATOR)
+        assert.equal(call.headers['accept-language'], jpAcceptLanguage)
+        assert.equal(call.headers['chatgpt-account-id'], 'chatgpt-acct-e2e')
+        assert.equal(call.headers['x-forwarded-for'], undefined)
+        assert.equal(call.headers.cookie, undefined)
+        assert.equal(call.body.store, false)
+        assert.equal(call.body.stream, true)
+      }
+
+      // 3a. Gemini :streamGenerateContent?alt=sse with ?key=sk-oc...
+      const r3a = await fetch(
+        `${baseUrl}/api/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse&key=${encodeURIComponent(testApiKey)}`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'user-agent': 'GoogleGenAI-Leak/1.0',
+            'x-forwarded-for': '192.0.2.99',
+          },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: 'Stream gemini' }] }],
+          }),
+        },
+      )
+      assert.equal(r3a.status, 200)
+      const r3aText = await r3a.text()
+      assert.match(r3aText, /Hello /)
+      assert.match(r3aText, /from Gemini!/)
+
+      // 3b. Gemini :generateContent (non-stream) with ?key=sk-oc...
+      const r3b = await fetch(
+        `${baseUrl}/api/v1beta/models/gemini-4-neon:generateContent?key=${encodeURIComponent(testApiKey)}`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'user-agent': 'GoogleGenAI-Leak/1.0',
+          },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: 'Non-stream gemini' }] }],
+          }),
+        },
+      )
+      assert.equal(r3b.status, 200)
+      const r3bJson = (await r3b.json()) as {
+        candidates: Array<{ content: { parts: Array<{ text: string }> } }>
+      }
+      assert.equal(r3bJson.candidates[0]?.content.parts[0]?.text, 'Non-stream Gemini reply')
+
+      // Verify zero caller header leak & zero raw API key leak in logged paths or upstream calls
+      assert.equal(capturedAgCalls.length, 3)
+      for (const call of capturedAgCalls) {
+        assert.equal(call.headers['user-agent'], ANTIGRAVITY_QUOTA_USER_AGENT)
+        assert.equal(call.headers['x-forwarded-for'], undefined)
+        assert.equal(call.headers['x-goog-api-key'], undefined)
+        assert.ok(!call.url.includes(testApiKey), 'upstream URL must never contain caller key')
+      }
+      for (const p of loggedPaths) {
+        assert.ok(!p.includes(testApiKey), 'logged path must never contain raw API key')
+      }
+      // Verify billing + audit recorded all 5 requests with correct protocols
+      assert.equal(settledCalls.length, 5)
+      assert.deepEqual(
+        auditCalls.map((a) => a.protocol),
+        ['openai_chat', 'anthropic', 'anthropic', 'gemini', 'gemini'],
+      )
+    } finally {
+      _resetRuntimeDeveloperApiFlavorForTests()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })
