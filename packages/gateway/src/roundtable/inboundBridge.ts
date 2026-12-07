@@ -84,22 +84,64 @@ export async function executeRoundtableInboundTurn(
     promptQueueExecutionFence,
   } = opts
 
+  const manager = opts.manager ?? getOrCreateDefaultRoundtableManager()
+  const safeClientMessageId = turnOpts.safeClientMessageId
+  const externalTurnGuard = await host.sessions.beginExternalTurn(session, {
+    queueTurn: Boolean(promptQueueLifecycle),
+    ...(promptQueueExecutionFence ? { queueExecutionFence: promptQueueExecutionFence } : {}),
+    ...(safeClientMessageId ? { clientMessageId: safeClientMessageId } : {}),
+  })
+
   if (promptQueueLifecycle) {
     host._promptQueueLifecycleByFrame.delete(frame as object)
     host._promptQueueExecutionFenceByFrame.delete(frame as object)
   }
 
-  const manager = opts.manager ?? getOrCreateDefaultRoundtableManager()
-  const safeClientMessageId = turnOpts.safeClientMessageId
   const currentRun = host._runLog.start({
     agentId: session.agentId,
     sessionKey,
     taskType: 'chat',
   })
 
-  host.sessions.beginClientTurn(session)
   if (safeClientMessageId) {
     host._outboundRing.beginActiveTurn(sessionKey, safeClientMessageId)
+  }
+
+  let wasAborted = externalTurnGuard.signal.aborted
+  const onExternalAbort = () => {
+    wasAborted = true
+    void manager.interruptSession(sessionKey, 'user_stop')
+  }
+  if (!externalTurnGuard.signal.aborted) {
+    externalTurnGuard.signal.addEventListener('abort', onExternalAbort, { once: true })
+  }
+
+  const consumeStopBeforeStart = (): boolean => {
+    const preStartStopped = Boolean(
+      safeClientMessageId && host.sessions.consumePreStartStop?.(session.peerId, safeClientMessageId),
+    )
+    if (externalTurnGuard.signal.aborted || preStartStopped) {
+      wasAborted = true
+      return true
+    }
+    return false
+  }
+
+  const completeStoppedBeforeStart = (paused?: RoundtableSession): RoundtableTurnOutcome => {
+    host.deliver({ ...out, blocks: [], isFinal: true }, undefined)
+    host._runLog.complete(currentRun, { status: 'completed', cost: 0 })
+    if (frame.idempotencyKey && frame._idempotencyPreReserved === true) {
+      host._updateWechatIdempotency(frame.idempotencyKey, { completed: true })
+    }
+    return {
+      roundtableId: paused?.roundtableId ?? '',
+      stage: 'paused_for_user',
+      round: paused?.getRound() ?? 0,
+      cycle: paused?.getCycle() ?? 1,
+      summaryText: '',
+      totalCostUsd: 0,
+      pausedByUserStop: true,
+    }
   }
 
   let activeTurnOut: (OutboundMessage & { _userId?: string }) | null = out
@@ -166,6 +208,10 @@ export async function executeRoundtableInboundTurn(
     }
 
     const paused = manager.getPausedBySessionKey(sessionKey)
+    if (consumeStopBeforeStart()) {
+      return completeStoppedBeforeStart(paused)
+    }
+
     let outcome: RoundtableTurnOutcome
 
     if (paused) {
@@ -201,11 +247,23 @@ export async function executeRoundtableInboundTurn(
         requireLocalEngines,
         lockedMembers,
       })
+      if (consumeStopBeforeStart()) {
+        return completeStoppedBeforeStart()
+      }
 
       const roundtableId = RoundtableManager.newRoundtableId()
       const executors = createGatewayRoundtableExecutors({
         host: {
           _runDelegateTask: (input) => host._runDelegateTask(input),
+          get _delegateQueueWaiters() {
+            return host._delegateQueueWaiters
+          },
+          ...(host._interruptDelegationsForParent
+            ? {
+                _interruptDelegationsForParent: (key: string) =>
+                  host._interruptDelegationsForParent!(key),
+              }
+            : {}),
           sessions: host.sessions,
         },
         roundtableId,
@@ -286,15 +344,12 @@ export async function executeRoundtableInboundTurn(
     )
     throw err
   } finally {
+    externalTurnGuard.signal.removeEventListener('abort', onExternalAbort)
     activeTurnOut = null
     if (safeClientMessageId) {
       host._recordRingEvictions(host._outboundRing.endActiveTurn(sessionKey, safeClientMessageId))
     }
-    host.sessions.endClientTurn(
-      session,
-      turnError ? 'errored' : 'completed',
-      turnOpts.safeClientMessageId,
-    )
+    externalTurnGuard.finish(turnError || wasAborted ? 'errored' : 'completed')
     if (promptQueueLifecycle) {
       try {
         await promptQueueLifecycle.onSettled(turnError)

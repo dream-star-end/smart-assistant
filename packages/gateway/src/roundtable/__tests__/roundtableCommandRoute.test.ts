@@ -235,6 +235,114 @@ describe('swarmCommandRoute roundtable control plane', () => {
     assert.equal(concludedDeliveries, 1, 'paused conclude must emit final summary text delivery')
     assert.match(lastConcludedSummary, /圆桌讨论已达成决议/)
   })
+
+  it('handles pause and stop actions during active sideband next_round and when already paused', async () => {
+    const workspaceDir = makeTempDir()
+    const manager = new RoundtableManager()
+    let secondCycleStartedResolve!: () => void
+    const secondCycleStarted = new Promise<void>((r) => {
+      secondCycleStartedResolve = r
+    })
+    let callCount = 0
+    let abortedCount = 0
+
+    const members: RoundtableMember[] = [
+      {
+        name: 'architect',
+        displayName: '方案架构',
+        model: 'antigravity-gemini-4-neon',
+        family: 'google',
+        agentId: 'main',
+        status: 'waiting',
+        joinedAtRound: 1,
+        turnsCompleted: 0,
+        costUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+      },
+    ]
+    const session = new RoundtableSession({
+      roundtableId: 'rt_ctrl_pause',
+      sessionKey: 'agent:main:webchat:dm:sess-rt-pause',
+      sessionId: 'sess-rt-pause',
+      topic: '测试侧栏暂停指令',
+      workspaceDir,
+      parentAgentId: 'main',
+      roundsPerCycle: 1,
+      members,
+      callbacks: { onSnapshot: () => {} },
+      runMemberTurn: async (input) => {
+        callCount += 1
+        if (callCount === 1) {
+          return { ok: true, output: '[tag: position] 首轮发言' }
+        }
+        secondCycleStartedResolve()
+        await new Promise<void>((resolve) => {
+          input.signal.addEventListener(
+            'abort',
+            () => {
+              abortedCount += 1
+              resolve()
+            },
+            { once: true },
+          )
+        })
+        return { ok: false, output: '', cancelled: true }
+      },
+      runJudgeTurn: async () => ({
+        ok: true,
+        output: JSON.stringify({
+          verdict: 'NEED_USER_DECISION',
+          reason: '等待主席决策',
+          whiteboard: {
+            consensus: [],
+            conflicts: [],
+            decisionsNeeded: ['是否继续'],
+            nextFocus: [],
+            summary: '待拍板',
+          },
+        }),
+      }),
+    })
+    manager.register(session)
+    await session.runInitial()
+    assert.equal(session.getStage(), 'paused_for_user')
+
+    const url = new URL('http://127.0.0.1/internal/swarm/command/sess-rt-pause')
+    const invoke = async (body: unknown) => {
+      const mock = makeMockRes()
+      await handleInternalSwarmCommand(makeMockReq(body), mock.res, url, {
+        verifyAuth: () => true,
+        getRoundtableManager: () => manager,
+      })
+      return { status: mock.status(), body: mock.json() }
+    }
+
+    // Start sideband next_round
+    const next = await invoke({ action: 'next_round', rounds: 1 })
+    assert.equal(next.status, 200)
+    await secondCycleStarted
+    assert.equal(session.isRunning(), true)
+
+    // Pause active sideband next_round
+    const paused = await invoke({ action: 'pause', reason: 'user_stop' })
+    assert.equal(paused.status, 200)
+    assert.equal(paused.body.ok, true)
+    assert.equal(paused.body.action, 'pause')
+    assert.equal(paused.body.roundtableId, 'rt_ctrl_pause')
+    assert.equal(paused.body.interrupted, true)
+    assert.equal(paused.body.stage, 'paused_for_user')
+    assert.equal(abortedCount, 1)
+    assert.equal(session.isRunning(), false)
+
+    // Idempotent stop alias when already paused
+    const stopAgain = await invoke({ action: 'stop' })
+    assert.equal(stopAgain.status, 200)
+    assert.equal(stopAgain.body.ok, true)
+    assert.equal(stopAgain.body.action, 'pause')
+    assert.equal(stopAgain.body.interrupted, false)
+    assert.equal(stopAgain.body.stage, 'paused_for_user')
+  })
 })
 
 describe('shouldInterceptRoundtableTurn gating', () => {

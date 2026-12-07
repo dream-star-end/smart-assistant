@@ -126,7 +126,9 @@ export function RoundtableInlineCard({
                 data-testid="roundtable-inline-cycle-round"
                 className="font-mono tabular-nums text-muted"
               >
-                {isPlanning ? "会前摸排" : `周期 ${rtMeta.cycle} · 第 ${rtMeta.round}/${maxRounds} 轮`}
+                {isPlanning || rtMeta.round === 0
+                  ? "会前摸排"
+                  : `周期 ${rtMeta.cycle} · 第 ${rtMeta.round}/${maxRounds} 轮`}
               </span>
             )}
             <span className="inline-flex items-center gap-1 tabular-nums">

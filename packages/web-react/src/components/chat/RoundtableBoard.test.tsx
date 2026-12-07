@@ -30,6 +30,7 @@ const wave4Mocks = vi.hoisted(() => ({
   addRoundtableMember: vi.fn(),
   triggerRoundtableNextRound: vi.fn(),
   concludeRoundtable: vi.fn(),
+  pauseRoundtable: vi.fn(),
 }));
 
 vi.mock("../../lib/api/wave4Api", async (importOriginal) => {
@@ -41,6 +42,7 @@ vi.mock("../../lib/api/wave4Api", async (importOriginal) => {
     addRoundtableMember: wave4Mocks.addRoundtableMember,
     triggerRoundtableNextRound: wave4Mocks.triggerRoundtableNextRound,
     concludeRoundtable: wave4Mocks.concludeRoundtable,
+    pauseRoundtable: wave4Mocks.pauseRoundtable,
   };
 });
 
@@ -1436,5 +1438,252 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     const inlineCard = screen.getByTestId("swarm-inline-card");
     expect(inlineCard).toHaveTextContent("主模型组局");
     expect(inlineCard).toHaveTextContent("摸排简报");
+  });
+
+  it("supports sideband pause fallback when active roundtable has no onStopSwarm, prevents double-click, and preserves onStopSwarm / classic swarm behavior (OCV5-1130)", async () => {
+    let resolvePause!: (value: {
+      ok: true;
+      action: "pause";
+      roundtableId: string;
+      interrupted: boolean;
+      stage?: string;
+    }) => void;
+    wave4Mocks.pauseRoundtable.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePause = resolve;
+        }),
+    );
+
+    const runningSnap = makeRoundtableSnapshot({
+      phase: "running",
+      roundtable: {
+        ...makeRoundtableSnapshot().roundtable!,
+        stage: "cross_exam",
+        round: 4,
+        cycle: 2,
+      },
+    });
+
+    const { rerender } = render(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={runningSnap}
+          sessionId="sess-rt-sideband"
+          auth={MOCK_AUTH}
+        />
+      </ToastProvider>,
+    );
+
+    // Sideband running roundtable without onStopSwarm still shows "暂停圆桌"
+    const pauseTrigger = screen.getByTestId("swarm-abort-trigger");
+    expect(pauseTrigger).toHaveTextContent("暂停圆桌");
+    fireEvent.click(pauseTrigger);
+
+    const confirmBar = screen.getByTestId("swarm-abort-confirm");
+    expect(confirmBar).toBeInTheDocument();
+    const confirmBtn = screen.getByTestId("swarm-abort-confirm-btn");
+    fireEvent.click(confirmBtn);
+
+    // Anti-reentry while pausing is in-flight
+    expect(confirmBtn).toBeDisabled();
+    expect(confirmBtn).toHaveTextContent("暂停中…");
+    fireEvent.click(confirmBtn);
+    expect(wave4Mocks.pauseRoundtable).toHaveBeenCalledTimes(1);
+    expect(wave4Mocks.pauseRoundtable).toHaveBeenCalledWith(
+      MOCK_AUTH,
+      "sess-rt-sideband",
+      "user_stop",
+    );
+
+    resolvePause({
+      ok: true,
+      action: "pause",
+      roundtableId: "rt-1113-demo",
+      interrupted: true,
+      stage: "paused_for_user",
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("swarm-abort-confirm")).toBeNull();
+    });
+    expect(screen.getByText("已暂停圆桌讨论")).toBeInTheDocument();
+
+    // Error toast when sideband pause fails
+    wave4Mocks.pauseRoundtable.mockRejectedValueOnce(new Error("网络波动导致暂停失败"));
+    fireEvent.click(screen.getByTestId("swarm-abort-trigger"));
+    fireEvent.click(screen.getByTestId("swarm-abort-confirm-btn"));
+    await waitFor(() => {
+      expect(screen.getByText("网络波动导致暂停失败")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("swarm-abort-confirm-btn")).toBeEnabled();
+
+    // When onStopSwarm IS provided (main WS turn active), call onStopSwarm instead of pauseRoundtable
+    wave4Mocks.pauseRoundtable.mockClear();
+    const onStopSwarm = vi.fn();
+    rerender(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={runningSnap}
+          sessionId="sess-rt-sideband"
+          auth={MOCK_AUTH}
+          onStopSwarm={onStopSwarm}
+        />
+      </ToastProvider>,
+    );
+    fireEvent.click(screen.getByTestId("swarm-abort-confirm-btn"));
+    expect(onStopSwarm).toHaveBeenCalledTimes(1);
+    expect(wave4Mocks.pauseRoundtable).not.toHaveBeenCalled();
+
+    // Classic swarm without onStopSwarm keeps existing contract (no abort button)
+    cleanup();
+    render(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={makeClassicSwarmSnapshot()}
+          sessionId="sess-classic"
+          auth={MOCK_AUTH}
+        />
+      </ToastProvider>,
+    );
+    expect(screen.queryByTestId("swarm-abort-trigger")).toBeNull();
+  });
+
+  it("disables '再辩一轮' while running, enables it when paused, and shows concluding state & updated toast (OCV5-1130)", async () => {
+    const runningSnap = makeRoundtableSnapshot({
+      phase: "running",
+      roundtable: {
+        ...makeRoundtableSnapshot().roundtable!,
+        stage: "cross_exam",
+        round: 2,
+      },
+    });
+    const pausedSnap = makeRoundtableSnapshot({
+      phase: "interrupted",
+      roundtable: {
+        ...makeRoundtableSnapshot().roundtable!,
+        stage: "paused_for_user",
+        round: 2,
+      },
+    });
+
+    const { rerender } = render(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={runningSnap}
+          sessionId="sess-rt-cmd"
+          auth={MOCK_AUTH}
+        />
+      </ToastProvider>,
+    );
+
+    const nextRoundBtn = screen.getByTestId("roundtable-next-round-btn");
+    expect(nextRoundBtn).toBeDisabled();
+    expect(nextRoundBtn).toHaveAttribute("title", "当前轮次运行中，暂停后可开启下一轮");
+    fireEvent.click(nextRoundBtn);
+    expect(wave4Mocks.triggerRoundtableNextRound).not.toHaveBeenCalled();
+
+    // Transition to paused_for_user -> '再辩一轮' enabled
+    rerender(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={pausedSnap}
+          sessionId="sess-rt-cmd"
+          auth={MOCK_AUTH}
+        />
+      </ToastProvider>,
+    );
+    const enabledNextRoundBtn = screen.getByTestId("roundtable-next-round-btn");
+    expect(enabledNextRoundBtn).toBeEnabled();
+    expect(enabledNextRoundBtn).not.toHaveAttribute("title");
+
+    // Conclude button shows '结案中…' while pending and updated toast upon completion
+    let resolveConclude!: (value: {
+      ok: true;
+      action: "conclude";
+      roundtableId: string;
+      resolutionPath?: string;
+    }) => void;
+    wave4Mocks.concludeRoundtable.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveConclude = resolve;
+        }),
+    );
+
+    const concludeBtn = screen.getByTestId("roundtable-conclude-btn");
+    expect(concludeBtn).toHaveTextContent("拍板结案");
+    fireEvent.click(concludeBtn);
+    expect(concludeBtn).toBeDisabled();
+    expect(concludeBtn).toHaveTextContent("结案中…");
+
+    resolveConclude({
+      ok: true,
+      action: "conclude",
+      roundtableId: "rt-1113-demo",
+      resolutionPath: "roundtable/resolution-rt-1113-demo.md",
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("已拍板结案，决议纪要已生成")).toBeInTheDocument();
+    });
+    expect(concludeBtn).toHaveTextContent("拍板结案");
+  });
+
+  it("displays '会前摸排' instead of '第 0/9 轮' when paused during Phase 0 (round === 0) (OCV5-1130)", () => {
+    const phase0PausedSnap = makeRoundtableSnapshot({
+      phase: "interrupted",
+      members: [],
+      posts: [],
+      totalPosts: 0,
+      roundtable: {
+        roundtableId: "rt-phase0-paused",
+        stage: "paused_for_user",
+        round: 0,
+        cycle: 1,
+        roundsPerCycle: 3,
+        maxCycles: 3,
+        blindOpeningRevealed: false,
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={phase0PausedSnap}
+          sessionId="sess-rt-p0-paused"
+          auth={MOCK_AUTH}
+        />
+      </ToastProvider>,
+    );
+
+    expect(screen.getByTestId("roundtable-stage-badge")).toHaveTextContent("待你拍板");
+    const headerBadge = screen.getByTestId("roundtable-cycle-round-badge");
+    expect(headerBadge).toHaveTextContent("会前摸排");
+    expect(headerBadge).not.toHaveTextContent("第 0/9 轮");
+
+    cleanup();
+
+    render(
+      <ToastProvider>
+        <SwarmInlineCard snapshot={phase0PausedSnap} onOpenBoard={() => {}} />
+      </ToastProvider>,
+    );
+    expect(screen.getByTestId("roundtable-inline-stage-badge")).toHaveTextContent("待你拍板");
+    const inlineBadge = screen.getByTestId("roundtable-inline-cycle-round");
+    expect(inlineBadge).toHaveTextContent("会前摸排");
+    expect(inlineBadge).not.toHaveTextContent("第 0/9 轮");
   });
 });

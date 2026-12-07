@@ -104,7 +104,9 @@ export function RoundtableHeaderBar({
               data-testid="roundtable-cycle-round-badge"
               className="inline-flex shrink-0 items-center rounded-full border border-border bg-bg px-2 py-0.5 font-mono text-micro font-medium text-muted tabular-nums"
             >
-              {isPlanning ? "会前摸排" : `周期 ${currentCycle} · 第 ${currentRound}/${maxRounds} 轮`}
+              {isPlanning || currentRound === 0
+                ? "会前摸排"
+                : `周期 ${currentCycle} · 第 ${currentRound}/${maxRounds} 轮`}
             </span>
             {active && isPlanning ? (
               <span

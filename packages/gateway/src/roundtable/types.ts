@@ -297,6 +297,7 @@ export interface RoundtableTurnOutcome {
   resolutionPath?: string
   transcriptPath?: string
   totalCostUsd: number
+  pausedByUserStop?: boolean
 }
 
 export interface RoundtableLogger {

@@ -37,6 +37,8 @@ export interface InboundDispatchHost {
   _memberDelegateGuard: Gateway['_memberDelegateGuard']
   _outboundRing: Gateway['_outboundRing']
   _admittedClientTurnMeta?: Gateway['_admittedClientTurnMeta']
+  _delegateQueueWaiters?: Gateway['_delegateQueueWaiters']
+  _interruptDelegationsForParent?: Gateway['_interruptDelegationsForParent']
   _pendingPermissions: Gateway['_pendingPermissions']
   _promptQueueExecutionFenceByFrame: Gateway['_promptQueueExecutionFenceByFrame']
   _promptQueueLifecycleByFrame: Gateway['_promptQueueLifecycleByFrame']

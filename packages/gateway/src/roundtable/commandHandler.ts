@@ -119,6 +119,18 @@ export async function tryHandleRoundtableSwarmCommand(opts: {
     return true
   }
 
+  if (action === 'pause' || action === 'stop') {
+    const interrupted = await session.interrupt(reason || 'user_stop')
+    sendJson(opts.res, 200, {
+      ok: true,
+      action: 'pause',
+      roundtableId: session.roundtableId,
+      interrupted,
+      stage: session.getStage(),
+    })
+    return true
+  }
+
   if (action === 'conclude') {
     const result = await session.conclude({
       note: typeof parsed.note === 'string' ? parsed.note : undefined,

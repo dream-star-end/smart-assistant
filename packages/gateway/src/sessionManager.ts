@@ -921,6 +921,10 @@ export class SessionManager {
     this._preStartStops.delete(`${peerId.replace(/[^a-zA-Z0-9_-]/g, '_')}\u0000${clientMessageId}`)
   }
 
+  consumePreStartStop(peerId: string, clientMessageId: string): boolean {
+    return this._takePreStartStop(peerId, clientMessageId)
+  }
+
   private _takePreStartStop(peerId: string, clientMessageId: string): boolean {
     return consumePreStartStopFence(this._preStartStops, peerId, clientMessageId)
   }

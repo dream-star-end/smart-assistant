@@ -649,6 +649,7 @@ export function AppDynamicOverlaysContent(props: AppWorkspaceOverlaysProps) {
           onOpenChange={swarmUi.setBoardOpen}
           snapshot={swarmUi.activeDrawerSwarm}
           sessionId={activeId}
+          auth={props.auth}
           initialFocusMember={swarmUi.boardFocus.member}
           initialFocusChannel={swarmUi.boardFocus.channel}
           initialFocusSeq={swarmUi.boardFocus.seq}

@@ -76,6 +76,7 @@ export interface SnapshotStateView {
   transcriptPath?: string
   resolutionTitle?: string
   resolutionSummary?: string
+  pausedByUserStop?: boolean
   members: readonly RoundtableMember[]
   posts: readonly RoundtablePost[]
   seqCounter: number
@@ -170,7 +171,14 @@ export function buildRoundtableTurnOutcome(state: SnapshotStateView): Roundtable
       lines.push('', `决议书已保存至 \`${state.resolutionPath}\`，可在圆桌面板一键转蜂群或单兵执行。`)
     }
   } else {
-    lines.push(`**圆桌讨论已暂停，等待你的拍板**（第 ${state.cycle} 周期 · 第 ${state.round} 轮）`)
+    const stageLabel =
+      state.round === 0
+        ? '会前摸排阶段'
+        : `第 ${state.cycle} 周期 · 第 ${state.round} 轮`
+    const headline = state.pausedByUserStop
+      ? `**圆桌讨论已暂停**（${stageLabel}）`
+      : `**圆桌讨论已暂停，等待你的拍板**（${stageLabel}）`
+    lines.push(headline)
     if (state.lastJudgeReason) lines.push('', state.lastJudgeReason)
     if (state.whiteboard.summary) lines.push('', `**当前摘要**：${state.whiteboard.summary}`)
     if (state.whiteboard.decisionsNeeded.length > 0) {
@@ -203,5 +211,6 @@ export function buildRoundtableTurnOutcome(state: SnapshotStateView): Roundtable
     ...(state.resolutionPath ? { resolutionPath: state.resolutionPath } : {}),
     ...(state.transcriptPath ? { transcriptPath: state.transcriptPath } : {}),
     totalCostUsd: Number(state.totalCostUsd.toFixed(6)),
+    ...(state.stage === 'paused_for_user' && state.pausedByUserStop ? { pausedByUserStop: true } : {}),
   }
 }

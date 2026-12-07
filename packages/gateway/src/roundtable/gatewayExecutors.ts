@@ -18,6 +18,8 @@ import type {
 
 export interface GatewayRoundtableExecutorHost {
   _runDelegateTask(input: RunDelegateInput): Promise<DelegateTaskResult>
+  _delegateQueueWaiters?: Map<string, () => void>
+  _interruptDelegationsForParent?(parentSessionKey: string): boolean
   sessions: {
     interrupt(sessionKey: string, reason?: string): boolean
   }
@@ -49,11 +51,52 @@ export function createGatewayRoundtableExecutors(opts: {
         cancelled: true,
       }
     }
-    const onAbort = () => {
+    let settled = false
+    let retryTimer: ReturnType<typeof setInterval> | null = null
+    const cancelDelegateOnce = (): boolean => {
+      let interrupted = false
+      const wakeQueued = host._delegateQueueWaiters?.get(sessionKey)
+      if (wakeQueued) {
+        host._delegateQueueWaiters?.delete(sessionKey)
+        try {
+          wakeQueued()
+          interrupted = true
+        } catch {
+          // ignore queue waiter abort errors
+        }
+      }
       try {
-        host.sessions.interrupt(sessionKey, 'user')
+        if (host._interruptDelegationsForParent?.(sessionKey)) {
+          interrupted = true
+        }
+      } catch {
+        // ignore descendant interrupt errors
+      }
+      try {
+        if (host.sessions.interrupt(sessionKey, 'user')) {
+          interrupted = true
+        }
       } catch {
         // ignore interrupt errors
+      }
+      return interrupted
+    }
+    const stopRetryTimer = () => {
+      if (retryTimer !== null) {
+        clearInterval(retryTimer)
+        retryTimer = null
+      }
+    }
+    const onAbort = () => {
+      if (cancelDelegateOnce()) return
+      if (!settled && retryTimer === null) {
+        let attempts = 0
+        retryTimer = setInterval(() => {
+          attempts += 1
+          if (settled || cancelDelegateOnce() || attempts >= 100) {
+            stopRetryTimer()
+          }
+        }, 50)
       }
     }
     signal.addEventListener('abort', onAbort, { once: true })
@@ -63,6 +106,8 @@ export function createGatewayRoundtableExecutors(opts: {
         sessionKey,
       })
     } finally {
+      settled = true
+      stopRetryTimer()
       signal.removeEventListener('abort', onAbort)
     }
   }
@@ -111,7 +156,8 @@ export function createGatewayRoundtableExecutors(opts: {
       ok: false,
       output: '',
       error: res.message,
-      cancelled: res.kind === 'rejected' ? res.cancelled : res.failureClass === 'cancelled',
+      cancelled:
+        (res.kind === 'rejected' && res.cancelled === true) || res.failureClass === 'cancelled',
     }
   }
 
@@ -163,7 +209,8 @@ export function createGatewayRoundtableExecutors(opts: {
         ok: false,
         output: '',
         error: res.message,
-        cancelled: res.kind === 'rejected' ? res.cancelled : res.failureClass === 'cancelled',
+        cancelled:
+        (res.kind === 'rejected' && res.cancelled === true) || res.failureClass === 'cancelled',
       }
     },
 
