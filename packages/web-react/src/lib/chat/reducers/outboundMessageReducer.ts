@@ -228,6 +228,7 @@ function shouldDropStoppedOrStaleFrame(
 ): boolean {
   if (isStoppedTurnStreamSuppressed(sess, frame)) return true;
   if (
+    !frame.cronJob &&
     typeof frame.ts === "number" &&
     isStaleVsTrackerReset(sess, frame.ts) &&
     !suppressLegacyErrorText

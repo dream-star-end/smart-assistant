@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { beforeEach, test } from 'node:test'
+import { afterEach, beforeEach, test } from 'node:test'
 import { createHash, randomUUID } from 'node:crypto'
 import { computeDispatchRequestHash, LOSSLESS_TURN_TAPE_VERSION, type DispatchRequestContent } from '@openclaude/protocol'
 import type { MessageLike } from '@openclaude/storage'
@@ -7,6 +7,7 @@ import { getPool } from '../db/index.js'
 import { createPgSessionsBackend, type PgSessionsBackend } from '../db/pgSessionsBackend.js'
 import { snapshotAdmissionRequest, ADMISSION_RESTART_UNEXECUTED } from '../dispatch/admissionRestartRecovery.js'
 import type { ContainerCallResult } from '../dispatch/containerDispatchClient.js'
+import { _resetContainerStopFenceForTest, isContainerCrashFenced } from '../dispatch/containerStopFence.js'
 import { casAdmittedToRejecting, casToTerminal, getDispatch } from '../dispatch/turnDispatchStore.js'
 import { claimDueRecoveryJobs, releaseRecoveryPreReceipt, listDueRecoveryCarrierContainers } from '../dispatch/turnRecoveryStore.js'
 import { admitDurableControl } from '../dispatch/turnControlStore.js'
@@ -22,6 +23,7 @@ const sessionId = 's-admission-restart'
 const sourceId = 'cm-admission-restart-source'
 
 beforeEach(async () => {
+  _resetContainerStopFenceForTest()
   if (!fixture.available) return
   await truncateAllForTest(['turn_recovery_jobs', 'turn_control_requests', 'turn_dispatches',
     'client_session_turn_tapes', 'client_sessions', 'request_finalize_journal',
@@ -32,7 +34,7 @@ beforeEach(async () => {
   // TRUNCATE users CASCADE resets hundreds of unrelated tables/sequences on
   // every case. Delete this fixture's actual rows instead; keep real FK rules
   // and monotonically fresh uid ownership. The container FK is RESTRICT.
-  await pool.query("DELETE FROM agent_containers WHERE id=511 AND user_id IN (SELECT id FROM users WHERE email='admission-restart@test.local')")
+  await pool.query("DELETE FROM agent_containers WHERE user_id IN (SELECT id FROM users WHERE email='admission-restart@test.local')")
   await pool.query("DELETE FROM users WHERE email='admission-restart@test.local'")
   uid = BigInt((await pool.query<{ id: string }>(
     "INSERT INTO users(email,password_hash,credits,role) VALUES ('admission-restart@test.local','stub',1000,'user') RETURNING id::text",
@@ -50,6 +52,10 @@ beforeEach(async () => {
       releaseReservation: async (ref) => { releases.push(ref) },
     },
   })
+})
+
+afterEach(() => {
+  _resetContainerStopFenceForTest()
 })
 
 function wire(text = 'complete input\u0000including exact NUL'): Record<string, unknown> {
@@ -115,7 +121,7 @@ async function completeTask(dispatchId: string, clientMessageId: string) {
 }
 
 type Job = Awaited<ReturnType<typeof claimDueRecoveryJobs>>[number]
-async function admitJob(job: Job, ownerId = 'recovery-bridge') {
+async function admitJob(job: Job, ownerId = 'recovery-bridge', agentContainerId = 511) {
   const r = job.request
   const content = r.content as Record<string, unknown>
   const cmid = String(r.clientMessageId)
@@ -124,7 +130,7 @@ async function admitJob(job: Job, ownerId = 'recovery-bridge') {
     clientMessageId: cmid, agentId: 'main', model: 'gpt-6-sol', ownerId,
     requestHash: computeDispatchRequestHash(r.content as DispatchRequestContent),
     billingRequestId: randomUUID().replaceAll('-', ''), dispatchId: randomUUID(),
-    agentContainerId: 511, runtimeKind: 'docker', recovery,
+    agentContainerId, runtimeKind: 'docker', recovery,
     recoveryJob: { jobId: job.jobId, leaseOwner: job.leaseOwner, leaseEpoch: job.leaseEpoch },
     message: { id: cmid, role: 'user', text: String(content.displayText ?? content.text),
       _modelText: String(content.text), ts: Date.now(), _admissionRestartRequest: snapshotAdmissionRequest(r) } })
@@ -443,7 +449,14 @@ test('OCV5-511 a permanently rejected automatic identity hands off once and its 
   const [next] = await claimDueRecoveryJobs(getPool(), { userId: uid, ownerId: 'next', leaseMs: 60_000 })
   assert.notEqual(next.request.clientMessageId, first.request.clientMessageId)
   assert.equal(next.semanticRecoveryAttempt, 2)
-  const successor = await admitJob(next, 'next-bridge')
+  // OCV5-995 fences container 511 after repeated not_accepted in the same recovery chain;
+  // once the dead carrier vanishes and a replacement active docker carrier is provisioned,
+  // the successor recovery attempt runs on the replacement carrier.
+  assert.equal(isContainerCrashFenced(511), true)
+  await getPool().query("UPDATE agent_containers SET state='vanished' WHERE id=511")
+  await getPool().query(`INSERT INTO agent_containers(id,user_id,secret_hash,state,runtime_channel,runtime_kind)
+    VALUES (516,$1,$2,'active','v5','docker')`, [uid.toString(), Buffer.alloc(32)])
+  const successor = await admitJob(next, 'next-bridge', 516)
   await casAdmittedToRejecting(getPool(), { dispatchId: successor.dispatchId, expectedEpoch: successor.leaseEpoch, ownerId: 'probe' })
   await runReconcileTick({ pool: getPool(), container: {
     rejectIfAbsent: async () => ({ kind: 'ok', state: 'running' }), getDispatchState: async () => ({ kind: 'ok', state: 'running' }) } })

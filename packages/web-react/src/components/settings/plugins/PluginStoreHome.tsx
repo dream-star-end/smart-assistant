@@ -201,7 +201,7 @@ export function PluginStoreHome({
   if (loading) {
     return (
       <div className="flex flex-col gap-5" data-testid="plugins-store-skeleton">
-        <div className="h-[72px] w-full animate-pulse rounded-[18px] border border-border bg-surface" />
+        <div className="h-[72px] w-full animate-pulse rounded-2xl border border-border bg-surface" />
         <div className="flex items-center gap-2">
           {[0, 1, 2, 3, 4].map((i) => (
             <div key={i} className="h-8 w-16 animate-pulse rounded-full bg-skeleton" />
@@ -211,7 +211,7 @@ export function PluginStoreHome({
           {[0, 1, 2, 3, 4, 5].map((i) => (
             <div
               key={i}
-              className="flex items-center gap-3.5 rounded-[18px] border border-border bg-surface p-4"
+              className="flex items-center gap-3.5 rounded-2xl border border-border bg-surface p-4"
             >
               <div className="size-12 shrink-0 animate-pulse rounded-xl bg-skeleton" />
               <div className="flex flex-1 flex-col gap-2">
@@ -295,7 +295,7 @@ export function PluginStoreHome({
             </button>
 
             <div className="flex min-w-0 items-center gap-2">
-              <h2 className="truncate text-[16px] font-semibold tracking-tight text-fg">
+              <h2 className="truncate text-base font-semibold tracking-tight text-fg">
                 我的插件
               </h2>
               {installedItems.length > 0 && (
@@ -346,7 +346,7 @@ export function PluginStoreHome({
               />
             </div>
           ) : (
-            <div className="rounded-[18px] border border-border bg-surface py-10">
+            <div className="rounded-2xl border border-border bg-surface py-10">
               <EmptyState
                 icon={Plug}
                 title="还没有社区发布记录"
@@ -418,7 +418,7 @@ export function PluginStoreHome({
 
   if (items.length === 0) {
     return (
-      <div className="rounded-[18px] border border-border bg-surface py-10">
+      <div className="rounded-2xl border border-border bg-surface py-10">
         <EmptyState
           icon={Plug}
           title="还没有可用插件"
@@ -454,7 +454,7 @@ export function PluginStoreHome({
           data-testid="my-plugins-entry-card"
           aria-label="打开我的插件"
           onClick={() => onToggleInstalledOnly(true)}
-          className="oc-plugin-entry-card group flex w-full items-center justify-between gap-3 rounded-[18px] px-4 py-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="oc-plugin-entry-card group flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span className="flex min-w-0 items-center gap-3.5">
             <span
@@ -465,7 +465,7 @@ export function PluginStoreHome({
             </span>
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="flex items-center gap-2">
-                <span className="truncate text-[15px] font-semibold text-fg">我的插件</span>
+                <span className="truncate text-title font-semibold text-fg">我的插件</span>
                 {installedItems.length > 0 && (
                   <span className="rounded-full bg-hover px-2 py-0.5 text-caption font-medium tabular-nums text-muted">
                     {installedItems.length}
@@ -525,7 +525,7 @@ export function PluginStoreHome({
         {!needle ? (
           <WorkspaceFilterBar
             leading={
-              <h2 className="px-0.5 text-[16px] font-semibold tracking-tight text-fg">推荐</h2>
+              <h2 className="px-0.5 text-base font-semibold tracking-tight text-fg">推荐</h2>
             }
             pills={
               filterPills.length > 2
@@ -543,7 +543,7 @@ export function PluginStoreHome({
           <WorkspaceFilterBar
             headerClassName="px-0.5"
             leading={
-              <h2 className="text-[15px] font-semibold text-fg">
+              <h2 className="text-title font-semibold text-fg">
                 搜索结果（{filteredItems.length}）
               </h2>
             }

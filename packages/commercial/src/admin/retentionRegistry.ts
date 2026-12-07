@@ -327,6 +327,9 @@ export const DURABLE_TABLES: readonly string[] = [
   // for `migrationCoordinator.ts` pending credential/ExecEnv reconciliation until durable ack proof exists;
   // terminal `artifact_blob_uploads` uses 30d TTL in auditRetention.ts).
   "session_engine_pointers", "session_rolling_checkpoints", "session_placement_migrations", "artifact_blobs", "model_logical_pool_bindings",
+  // OCV5-1008 (20261207095946): user-owned Remote MCP server registry; lifetime follows
+  // explicit user deletion or users(id) ON DELETE CASCADE, no time-based sweep.
+  "user_remote_mcp_servers",
 ] as const;
 
 /**

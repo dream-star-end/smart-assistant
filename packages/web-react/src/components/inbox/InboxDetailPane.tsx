@@ -22,10 +22,10 @@ import {
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Markdown } from "../Markdown";
-import { Button } from "../ui";
+import { badgeVariants, Button } from "../ui";
 
 const SEVERITY_TAG_CLASS: Record<InboxSeverityKind, string> = {
-  critical: "bg-danger-soft text-danger",
+  critical: badgeVariants({ tone: "danger", size: "sm" }),
   warning: "bg-warning-soft text-warning",
   change: "bg-info-soft text-info",
   success: "bg-success-soft text-success",

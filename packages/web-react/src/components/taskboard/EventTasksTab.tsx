@@ -1001,7 +1001,7 @@ export function EventTasksTab({
                         {wh.lastStatus === "error" && (
                           <span
                             title={wh.lastError || "上次执行异常"}
-                            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-danger-soft px-2 py-0.5 font-medium text-danger"
+                            className="oc-callout-danger inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-2 py-0.5 font-medium text-danger"
                           >
                             <AlertTriangle size={11} className="shrink-0" aria-hidden="true" />
                             <span className="truncate">

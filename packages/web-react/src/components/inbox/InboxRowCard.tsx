@@ -21,6 +21,7 @@ import {
   type InboxSeverityKind,
 } from "../../lib/inboxIntelligence";
 import { cn } from "../../lib/utils";
+import { badgeVariants } from "../ui";
 
 const SWIPE_MAX = 76;
 const SWIPE_OPEN_THRESHOLD = 38;
@@ -36,7 +37,7 @@ const SEVERITY_BADGE_CLASS: Record<InboxSeverityKind, string> = {
 };
 
 const SEVERITY_TAG_CLASS: Record<InboxSeverityKind, string> = {
-  critical: "bg-danger-soft text-danger",
+  critical: badgeVariants({ tone: "danger", size: "sm" }),
   warning: "bg-warning-soft text-warning",
   change: "bg-info-soft text-info",
   success: "bg-success-soft text-success",

@@ -40,6 +40,7 @@ import {
   IconButton,
   Modal,
   Skeleton,
+  StatusPill,
   WorkspacePageShell,
   useToast,
 } from "../ui";
@@ -204,7 +205,7 @@ function CardStatusIndicator({ visibility }: { visibility: UserSiteVisibility })
         aria-label="已暂停"
         className="inline-flex size-5 shrink-0 items-center justify-center"
       >
-        <span className="size-2 rounded-full bg-faint/60" />
+        <StatusPill tone="idle" size="md" decorative />
       </span>
     );
   }
@@ -214,7 +215,7 @@ function CardStatusIndicator({ visibility }: { visibility: UserSiteVisibility })
       aria-label="公开访问"
       className="inline-flex size-5 shrink-0 items-center justify-center"
     >
-      <span className="size-2 rounded-full bg-success" />
+      <StatusPill tone="done" size="md" decorative />
     </span>
   );
 }
@@ -268,7 +269,7 @@ function SiteCreateComposer({
       <form
         onSubmit={onSubmit}
         className={cn(
-          "group/composer flex w-full items-center gap-2 rounded-[22px] border border-border-strong/80 bg-surface shadow-soft transition-all duration-200 ease-standard hover:border-border-strong focus-within:border-fg/25 focus-within:shadow-pop",
+          "group/composer flex w-full items-center gap-2 rounded-xl2 border border-border-strong/80 bg-surface shadow-soft transition-all duration-200 ease-standard hover:border-border-strong focus-within:border-fg/25 focus-within:shadow-pop",
           isHero ? "px-4 py-2 sm:px-5 sm:py-2.5" : "px-3.5 py-1.5 sm:px-4",
         )}
       >
@@ -394,7 +395,7 @@ function TemplateThumb({ kind }: { kind: TemplateVisualKind }) {
 
         {kind === "event" && (
           <div className="flex h-full flex-col items-center justify-center gap-2 rounded-lg border border-border/60 bg-surface p-3 text-center shadow-2xs">
-            <span className="h-1.5 w-11 rounded-full bg-warning/70" />
+            <span className="h-1.5 w-11 rounded-xs bg-warning/70" />
             <span className="h-2.5 w-28 rounded-xs bg-fg/60" />
             <div className="flex items-center gap-1.5">
               <span className="h-5 w-6 rounded-sm border border-border/65 bg-bg/90" />

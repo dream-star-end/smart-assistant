@@ -53,7 +53,7 @@ function itemLeadIndicator(bucket: LiveActivityBucket) {
     return <span className="oc-live-spin-ring" aria-hidden />;
   }
   return (
-    <span className="inline-flex size-[15px] items-center justify-center rounded-full bg-success text-success-fg" aria-hidden>
+    <span className="inline-flex size-4 items-center justify-center rounded-full bg-success text-success-fg" aria-hidden>
       <Check size={10} strokeWidth={3} />
     </span>
   );
@@ -173,10 +173,10 @@ export function LiveActivityStrip({
             aria-label={`显示全部动态（${summary.counts.all}）`}
             title="显示全部动态"
             onClick={selectAll}
-            className="oc-live-strip-pill inline-flex h-[22px] shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-transparent px-1.5 text-[10.5px] font-semibold leading-none text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-[26px] max-sm:px-[5.5px] [@media(hover:none)]:min-h-[26px]"
+            className="oc-live-strip-pill inline-flex h-[22px] shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-transparent px-1.5 text-micro font-semibold leading-none text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-[26px] max-sm:px-[5.5px] [@media(hover:none)]:min-h-[26px]"
           >
             <span>全部</span>
-            <span className="font-mono text-[10.5px] font-bold tabular-nums opacity-90">{summary.counts.all}</span>
+            <span className="font-mono text-micro font-bold tabular-nums opacity-90">{summary.counts.all}</span>
           </button>
           {nonEmptyBuckets.map((bucket) => {
             const meta = LIVE_BUCKET_META[bucket];
@@ -191,11 +191,11 @@ export function LiveActivityStrip({
                 aria-label={`${meta.filterAriaLabel}（${summary.counts[bucket]}）`}
                 title={pressed ? "再次点击显示全部动态" : meta.label}
                 onClick={() => toggleBucket(bucket)}
-                className="oc-live-strip-pill inline-flex h-[22px] shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-transparent px-1.5 text-[10.5px] font-semibold leading-none text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-[26px] max-sm:px-[5.5px] [@media(hover:none)]:min-h-[26px]"
+                className="oc-live-strip-pill inline-flex h-[22px] shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-transparent px-1.5 text-micro font-semibold leading-none text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-[26px] max-sm:px-[5.5px] [@media(hover:none)]:min-h-[26px]"
               >
                 <span className="oc-live-strip-pill-dot size-1.5 shrink-0 rounded-full" data-bucket={bucket} aria-hidden />
                 <span>{meta.shortLabel}</span>
-                <span className="font-mono text-[10.5px] font-bold tabular-nums opacity-90">{summary.counts[bucket]}</span>
+                <span className="font-mono text-micro font-bold tabular-nums opacity-90">{summary.counts[bucket]}</span>
               </button>
             );
           })}
@@ -209,7 +209,7 @@ export function LiveActivityStrip({
               aria-label={`将 ${summary.counts.unread_done} 条刚完成会话标为已读`}
               title="全部标为已读"
               onClick={handleClearAllUnread}
-              className={`inline-flex h-[22px] shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-sm px-1 text-[10.5px] leading-none outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-[26px] [@media(hover:none)]:min-h-[26px] ${
+              className={`inline-flex h-[22px] shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-sm px-1 text-micro leading-none outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-[26px] [@media(hover:none)]:min-h-[26px] ${
                 activeFilter === "unread_done"
                   ? "font-semibold text-success hover:bg-success-soft"
                   : "font-medium text-faint hover:bg-hover hover:text-fg"
@@ -281,15 +281,15 @@ export function LiveActivityStrip({
                   if (item.bucket === "unread_done") onMarkRead?.(item.session.id);
                   onSelect(item.session.id);
                 }}
-                className="oc-live-strip-item flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-[9px] border border-transparent px-2 py-[7px] text-left text-muted outline-none transition-colors hover:bg-hover/90 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11 [@media(hover:none)]:min-h-11"
+                className="oc-live-strip-item flex w-full min-w-0 cursor-pointer items-start gap-2 rounded-md border border-transparent px-2 py-[7px] text-left text-muted outline-none transition-colors hover:bg-hover/90 hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11 [@media(hover:none)]:min-h-11"
               >
                 <span className="mt-px inline-flex size-4 shrink-0 items-center justify-center" aria-hidden>
                   {itemLeadIndicator(item.bucket)}
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="flex min-w-0 items-center justify-between gap-1.5">
-                    <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold leading-snug text-fg">{title}</span>
-                    <span data-bucket={item.bucket} className="oc-live-strip-item-tag shrink-0 whitespace-nowrap font-mono text-[10.5px] font-semibold tabular-nums leading-tight text-faint">
+                    <span className="min-w-0 flex-1 truncate text-meta font-semibold leading-snug text-fg">{title}</span>
+                    <span data-bucket={item.bucket} className="oc-live-strip-item-tag shrink-0 whitespace-nowrap font-mono text-micro font-semibold tabular-nums leading-tight text-faint">
                       {rightTag}
                     </span>
                   </span>

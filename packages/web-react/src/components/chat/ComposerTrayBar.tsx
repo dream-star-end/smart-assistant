@@ -13,7 +13,7 @@ const TONE_ICON_BADGE_CLASS: Record<ComposerTrayTone, string> = {
     "bg-surface text-fg ring-fg/[0.09] shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:bg-elevated dark:text-fg dark:ring-fg/[0.14]",
   info: "bg-surface text-muted ring-fg/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.03)] dark:bg-elevated dark:text-fg/85 dark:ring-fg/[0.12]",
   warning: "bg-warning/10 text-warning ring-warning/18 dark:bg-warning/16 dark:ring-warning/25",
-  danger: "bg-danger/10 text-danger ring-danger/18 dark:bg-danger/16 dark:ring-danger/25",
+  danger: "bg-status-failed/10 text-danger ring-danger/18 dark:bg-status-failed/16 dark:ring-danger/25",
 };
 
 const TONE_ACTION_CLASS: Record<ComposerTrayTone, string> = {
@@ -25,7 +25,7 @@ const TONE_ACTION_CLASS: Record<ComposerTrayTone, string> = {
   warning:
     "border-warning/25 bg-surface/95 text-warning shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:border-warning/40 hover:bg-surface dark:bg-elevated/90 dark:hover:bg-elevated",
   danger:
-    "border-danger/25 bg-surface/95 text-danger shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:border-danger/40 hover:bg-surface dark:bg-elevated/90 dark:hover:bg-elevated",
+    "border-status-failed/25 bg-surface/95 text-danger shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:border-status-failed/40 hover:bg-surface dark:bg-elevated/90 dark:hover:bg-elevated",
 };
 
 const STACK_ICON_Z_CLASS = ["z-[3]", "z-[2]", "z-[1]"] as const;
@@ -151,7 +151,7 @@ export function ComposerTrayBar({
         const previewChipBadge = showInlinePreviewChip ? (
           <span
             data-testid="composer-tray-stacked-preview"
-            className="hidden h-[21px] max-w-[196px] shrink-0 items-center gap-1 rounded-full border border-fg/[0.08] bg-surface/85 px-2 text-[11px] font-medium leading-none text-muted shadow-[0_1px_1px_rgba(0,0,0,0.02)] dark:border-fg/[0.12] dark:bg-elevated/85 dark:text-fg/80 sm:inline-flex"
+            className="hidden h-[21px] max-w-[196px] shrink-0 items-center gap-1 rounded-full border border-fg/[0.08] bg-surface/85 px-2 text-caption font-medium leading-none text-muted shadow-[0_1px_1px_rgba(0,0,0,0.02)] dark:border-fg/[0.12] dark:bg-elevated/85 dark:text-fg/80 sm:inline-flex"
           >
             <span aria-hidden="true" className="shrink-0 font-semibold text-faint">
               +
@@ -164,7 +164,7 @@ export function ComposerTrayBar({
           <>
             {leadingIconNode}
             <span className="flex min-w-0 flex-1 items-center gap-1.5">
-              <span className="max-w-[58%] shrink-0 truncate text-[12px] font-semibold tracking-[-0.01em] text-fg">
+              <span className="max-w-[58%] shrink-0 truncate text-meta font-semibold tracking-[-0.01em] text-fg">
                 {item.label}
               </span>
               {item.detail && (
@@ -172,7 +172,7 @@ export function ComposerTrayBar({
                   <span aria-hidden="true" className="shrink-0 text-fg/25">
                     ·
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-[11.5px] font-normal text-muted/75">
+                  <span className="min-w-0 flex-1 truncate text-caption font-normal text-muted/75">
                     {item.detail}
                   </span>
                 </>
@@ -252,7 +252,7 @@ export function ComposerTrayBar({
                     disabled={item.action.disabled}
                     onClick={item.action.onClick}
                     className={cn(
-                      "oc-btn-tactile inline-flex h-6 shrink-0 items-center rounded-full border px-2.5 text-[11px] font-medium leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+                      "oc-btn-tactile inline-flex h-6 shrink-0 items-center rounded-full border px-2.5 text-caption font-medium leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
                       TOUCH_HIT_SLOP_CLASS,
                       TONE_ACTION_CLASS[tone],
                     )}
@@ -288,7 +288,7 @@ export function ComposerTrayBar({
                     }
                     onClick={toggleExpanded}
                     className={cn(
-                      "oc-btn-tactile inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-border bg-surface/95 px-2 text-[11px] font-medium leading-none text-fg/80 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-border-strong hover:bg-surface hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-fg/[0.12] dark:bg-elevated/95 dark:text-fg/85 dark:hover:border-fg/[0.2] dark:hover:bg-elevated",
+                      "oc-btn-tactile inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-border bg-surface/95 px-2 text-caption font-medium leading-none text-fg/80 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-border-strong hover:bg-surface hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-fg/[0.12] dark:bg-elevated/95 dark:text-fg/85 dark:hover:border-fg/[0.2] dark:hover:bg-elevated",
                       TOUCH_HIT_SLOP_CLASS,
                     )}
                   >
@@ -302,7 +302,7 @@ export function ComposerTrayBar({
                         <span className="hidden sm:inline">展开</span>
                         <span
                           data-testid="composer-tray-stack-count"
-                          className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-fg px-1 font-mono text-[10px] font-semibold tabular-nums leading-none text-surface"
+                          className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-fg px-1 font-mono text-micro font-semibold tabular-nums leading-none text-surface"
                         >
                           {ordered.length}
                         </span>

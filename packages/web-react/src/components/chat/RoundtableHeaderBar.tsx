@@ -8,7 +8,7 @@ import * as RD from "@radix-ui/react-dialog";
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
 import { AlertTriangle, OctagonX, Scale, Search, X } from "lucide-react";
 import { cn } from "../../lib/utils";
-import { Badge, Button, IconButton, Spinner } from "../ui";
+import { Badge, Button, IconButton, Spinner, StatusPill } from "../ui";
 import { SolarIcon } from "../ui/SolarIcons";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
@@ -113,7 +113,7 @@ export function RoundtableHeaderBar({
                 data-testid="roundtable-header-progress-badge"
                 className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-accent-soft/75 px-2 py-0.5 text-micro font-medium text-accent"
               >
-                <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-accent" />
+                <StatusPill tone="running" decorative className="animate-pulse" />
                 <span>
                   {plannerModelLabel ? `主模型摸排中 · ${plannerModelLabel}` : "主模型摸排组局中"}
                 </span>
@@ -125,7 +125,7 @@ export function RoundtableHeaderBar({
               >
                 {workingCount > 0 ? (
                   <>
-                    <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-accent" />
+                    <StatusPill tone="running" decorative className="animate-pulse" />
                     <span>思考中 {workingCount}/{liveMembers.length}</span>
                   </>
                 ) : (
@@ -134,16 +134,18 @@ export function RoundtableHeaderBar({
               </span>
             ) : null}
             {failedMembers.length > 0 && (
-              <span
+              <Badge
+                tone="danger"
+                size="sm"
                 data-testid="roundtable-header-failed-badge"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-danger/35 bg-danger-soft px-2 py-0.5 text-micro font-medium text-danger tabular-nums"
+                className="text-micro"
                 title={failedMembers
                   .map((m) => `${roundtableMemberDisplayName(m)}：${m.lastError?.trim() || "本轮执行异常"}`)
                   .join("\n")}
               >
                 <AlertTriangle size={11} aria-hidden />
                 <span>{failedMembers.length} 席异常</span>
-              </span>
+              </Badge>
             )}
             {costLabel && (
               <span

@@ -616,7 +616,7 @@ export function PublishRiskFlagsPanel({ flags }: { flags: readonly FriendlyFlag[
   return (
     <div
       data-testid="publish-risk-flags"
-      className="space-y-2 rounded-xl border border-danger/30 bg-danger-soft/40 p-3"
+      className="oc-callout oc-callout-danger space-y-2 rounded-xl p-3"
     >
       <div className="text-meta font-semibold text-danger">
         命中安全扫描规则，请按以下指引修正后重试：

@@ -122,7 +122,7 @@ function LiveCapsuleSwarmActions({
           }
           className={
             swarmAlerts.failedMembers.length > 0
-              ? "oc-spring-press inline-flex shrink-0 items-center gap-1 rounded-full bg-danger-soft px-2 py-1 text-caption font-semibold text-danger transition-colors hover:bg-danger/20 [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
+              ? "oc-spring-press oc-callout-danger inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-caption font-semibold text-danger transition-colors hover:bg-status-failed/20 [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
               : "oc-spring-press inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 py-1 text-caption font-semibold text-warning transition-colors hover:bg-warning/20 [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
           }
         >

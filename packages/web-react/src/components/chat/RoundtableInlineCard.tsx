@@ -13,7 +13,7 @@ import {
   Zap,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
-import { Badge, Button } from "../ui";
+import { Badge, Button, StatusPill } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import { SolarIcon } from "../ui/SolarIcons";
@@ -219,7 +219,7 @@ export function RoundtableInlineCard({
               data-testid="roundtable-inline-planning"
               className="flex items-center gap-2 rounded-xl border border-accent/25 bg-accent-soft/40 px-3 py-2 text-caption text-fg/90"
             >
-              <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-accent" />
+              <StatusPill tone="running" size="md" decorative className="animate-pulse" />
               <span className="leading-relaxed">
                 {plannerModelLabel
                   ? `主模型（${plannerModelLabel}）正在摸排议题背景，动态挑选专家席位、模型与思考强度…`
@@ -272,7 +272,7 @@ export function RoundtableInlineCard({
                     className={cn(
                       "oc-spring-press flex flex-col gap-1 rounded-xl border p-2.5 text-left transition-colors",
                       isFailed
-                        ? "border-danger/45 bg-danger-soft/35 hover:border-danger/60 hover:bg-danger-soft/50"
+                        ? "oc-callout oc-callout-danger hover:border-status-failed/60"
                         : "border-border/70 bg-bg/70 hover:border-border-strong hover:bg-hover",
                     )}
                   >
@@ -297,22 +297,21 @@ export function RoundtableInlineCard({
                             {displayName}
                           </div>
                           {isFailed ? (
-                            <span
+                            <Badge
+                              tone="danger"
+                              size="sm"
                               data-testid={`roundtable-inline-seat-failed-${member.name}`}
-                              className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-danger/30 bg-danger-soft px-1.5 py-0 text-micro font-medium text-danger"
+                              className="gap-0.5 px-1.5 py-0 text-micro"
                             >
                               <AlertTriangle size={9} aria-hidden />
                               异常
-                            </span>
+                            </Badge>
                           ) : isWorking ? (
                             <span
                               data-testid={`roundtable-inline-seat-working-${member.name}`}
                               className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-accent-soft/75 px-1.5 py-0 text-micro font-medium text-accent"
                             >
-                              <span
-                                aria-hidden
-                                className="size-1.5 animate-pulse rounded-full bg-accent"
-                              />
+                              <StatusPill tone="running" decorative className="animate-pulse" />
                               思考中
                             </span>
                           ) : null}

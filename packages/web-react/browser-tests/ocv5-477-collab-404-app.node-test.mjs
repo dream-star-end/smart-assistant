@@ -32,7 +32,7 @@ test("commercial 404 collaboration-config: solo/team stay selectable and team st
   });
   const server = createServer((_req, res) => {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.end('<!doctype html><meta charset="utf-8"><div id="root"></div>');
+    res.end('<!doctype html><meta charset="utf-8"><style>svg{width:16px;height:16px}</style><div id="root"></div>');
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   let browser;
@@ -93,43 +93,44 @@ test("commercial 404 collaboration-config: solo/team stay selectable and team st
     });
     const putDone = () =>
       page.waitForResponse((res) => res.url().includes("/api/collaboration-config") && res.request().method() === "PUT");
-    const pressed = (name) => page.getByRole("button", { name }).getAttribute("aria-pressed");
+    const collabBtn = (mode) => page.locator(`[data-testid="model-picker-collab-section"] [data-collab-mode="${mode}"]`);
+    const pressed = (mode) => collabBtn(mode).getAttribute("aria-pressed");
     try {
       await page.goto(`http://127.0.0.1:${server.address().port}`);
       await page.addScriptTag({ content: bundle.outputFiles[0].text });
-      await page.getByRole("button", { name: /切换智能体/ }).waitFor();
-      await page.getByRole("button", { name: /切换智能体/ }).click();
-      await page.getByRole("button", { name: /队长切换为/ }).click();
+      await page.getByRole("button", { name: "选择对话模型" }).waitFor();
+      await page.getByRole("button", { name: "选择对话模型" }).click();
+      await collabBtn("team").click();
       await page.keyboard.press("Escape");
-      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      await page.getByTestId("model-picker-collab-section").waitFor({ state: "hidden" });
       const firstPut = putDone();
       await page.getByPlaceholder(/和「全能助手」对话/).fill("团队首发在 404 下也要发出");
       await page.getByRole("button", { name: "发送" }).click();
       await firstPut;
       await page.getByTestId("queued-send-row").filter({ hasText: "团队首发在 404 下也要发出" }).waitFor();
 
-      await page.getByRole("button", { name: /切换智能体/ }).click();
+      await page.getByRole("button", { name: "选择对话模型" }).click();
       // No advisor model (config GET 404): 顾问 is disabled with the reason, no doomed save is sent.
-      const advisorBtn = page.locator('[data-product-feature="advisor-mode"]');
+      const advisorBtn = collabBtn("advisor");
       assert.equal(await advisorBtn.isDisabled(), true, "advisor must be disabled without a model");
-      assert.match(await advisorBtn.innerText(), /暂时没有可用的顾问型号/);
+      assert.match((await advisorBtn.getAttribute("title")) ?? "", /暂时没有可用的顾问型号/);
       const putsBefore = calls.filter((row) => row.kind === "collab" && row.method === "PUT").length;
       await advisorBtn.click({ force: true });
       await page.waitForTimeout(300);
       assert.equal(calls.filter((row) => row.kind === "collab" && row.method === "PUT").length, putsBefore);
       const soloPut = putDone();
-      await page.getByRole("button", { name: /主模型独立完成/ }).click();
+      await collabBtn("solo").click();
       await soloPut;
       await page.waitForTimeout(200);
-      assert.equal(await pressed(/主模型独立完成/), "true", "solo must stick after a 404 save");
-      await page.getByRole("dialog").getByText(/协作配置保存失败/).waitFor();
-      assert.equal(await page.getByRole("dialog").getByText(/协作配置保存失败/).count(), 1, "persistence failure stays visible while the solo choice remains selected");
+      assert.equal(await pressed("solo"), "true", "solo must stick after a 404 save");
+      await page.getByTestId("model-picker-collab-section").getByText(/协作配置保存失败/).waitFor();
+      assert.equal(await page.getByTestId("model-picker-collab-section").getByText(/协作配置保存失败/).count(), 1, "persistence failure stays visible while the solo choice remains selected");
 
       const teamPut = putDone();
-      await page.getByRole("button", { name: /队长切换为/ }).click();
+      await collabBtn("team").click();
       await teamPut;
       await page.waitForTimeout(200);
-      assert.equal(await pressed(/队长切换为/), "true", "team must stick after a 404 save");
+      assert.equal(await pressed("team"), "true", "team must stick after a 404 save");
       assert.ok(calls.filter((row) => row.kind === "collab" && row.method === "PUT").length >= 3);
       assert.deepEqual(errors, []);
     } catch (error) {

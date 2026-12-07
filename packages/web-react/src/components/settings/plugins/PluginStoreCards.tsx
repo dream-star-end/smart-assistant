@@ -69,7 +69,7 @@ export function MyPluginCard({
   return (
     <li
       data-plugin-card={item.key}
-      className="oc-plugin-card flex items-center gap-3.5 rounded-[18px] p-3.5 sm:p-4"
+      className="oc-plugin-card flex items-center gap-3.5 rounded-2xl p-3.5 sm:p-4"
     >
       <button
         type="button"
@@ -86,7 +86,7 @@ export function MyPluginCard({
         />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className="truncate text-[15px] font-semibold text-fg">{item.label}</span>
+            <span className="truncate text-title font-semibold text-fg">{item.label}</span>
             <span
               data-testid={`my-plugin-source-${item.key}`}
               className="inline-flex shrink-0 items-center rounded-md bg-hover px-1.5 py-0.5 text-micro font-medium text-muted"
@@ -153,7 +153,7 @@ export function StorePluginCard({
   return (
     <li
       data-plugin-card={item.key}
-      className="oc-plugin-card group relative flex items-center gap-3.5 rounded-[18px] p-3.5 sm:p-4"
+      className="oc-plugin-card group relative flex items-center gap-3.5 rounded-2xl p-3.5 sm:p-4"
     >
       <button
         type="button"
@@ -170,7 +170,7 @@ export function StorePluginCard({
         />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-[15px] font-semibold text-fg">{item.label}</span>
+            <span className="truncate text-title font-semibold text-fg">{item.label}</span>
             {item.connected && !item.broken && item.enabled && (
               <StatusDot tone="success" className="size-2" />
             )}

@@ -510,7 +510,7 @@ export function SkillsWorkspaceView({
               {!data.loading && data.mineWarningCount > 0 && (
                 <span
                   data-testid="my-skills-warning-count"
-                  className="inline-flex items-center gap-0.5 rounded-full bg-danger-soft px-2 py-0.5 text-caption font-medium tabular-nums text-danger"
+                  className="oc-callout-danger inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-caption font-medium tabular-nums text-danger"
                 >
                   <AlertTriangle size={11} aria-hidden="true" />
                   <span>{data.mineWarningCount} 需关注</span>

@@ -9,6 +9,16 @@ vi.mock('../../lib/api', () => ({
   bearerHeaders: () => ({ Authorization: 'Bearer token' }),
   assertAuthResponseCurrent: () => {},
   AuthEpochStaleError: class AuthEpochStaleError extends Error {},
+  fetchAuthenticated: async (_auth: unknown, path: string, init?: RequestInit) =>
+    fetch(path, {
+      ...init,
+      credentials: 'include',
+      headers: {
+        Authorization: 'Bearer token',
+        ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...init?.headers,
+      },
+    }),
   api: {
     getPublicModels: async () => ({ models: [], lockedModels: [] }),
   },

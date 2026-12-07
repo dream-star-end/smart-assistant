@@ -24,20 +24,19 @@ export async function waitForAnimationsSettled(locator) {
 }
 
 /**
- * OCV5-998 / OCV5-1040：390 视口下等待 matchMedia("(max-width: 767.98px)") change 事件与 React 提交完成，
- * 断言「我的工作台」分组默认折叠（避免 setViewportSize 后首拍竞态，不放松断言）。
+ * OCV5-998 / OCV5-1040 / 方案 C：390 视口下等待 matchMedia("(max-width: 767.98px)") change 事件与 React 提交完成，
+ * 断言「更多工具」轻分组默认折叠（避免 setViewportSize 后首拍竞态，不放松断言）。
  */
 export async function assertMobileNavSectionsCollapsed(page) {
   try {
     await page.waitForFunction(() => {
       const root = document.querySelector("#codex-density-root");
       if (!root) return false;
-      const buttons = Array.from(root.querySelectorAll("button"));
-      const ws = buttons.find((b) => b.textContent?.trim() === "我的工作台");
+      const ws = root.querySelector('[data-testid="workspace-section-toggle"]');
       return ws?.getAttribute("aria-expanded") === "false";
     }, null, { timeout: 3000 });
   } catch {
-    throw new Error("390 视口下侧栏主导航分组默认应折叠(OCV5-998)");
+    throw new Error("390 视口下侧栏「更多工具」轻分组默认应折叠(OCV5-998)");
   }
 }
 
@@ -137,25 +136,20 @@ export async function assertCodexDensityTheme(page, theme, { mobile = false } = 
     .evaluate((btn) => btn.closest("div")?.getAttribute("data-active") === "true");
   if (idleCard) throw new Error(`空闲会话不应是选中卡片(${theme})`);
 
-  // SIDEBAR-R1：描边 + 实底画在外层卡片 [data-sidebar-new] 上，按钮本身透明铺满。
+  // Manus 无框扁平契约：[data-sidebar-new] 保持 text-section，无 border-border 描边与 bg-surface 实底。
   const createClass = await sidebar
     .getByRole("button", { name: "新建会话" })
     .evaluate((btn) => btn.closest("[data-sidebar-new]")?.getAttribute("class") ?? "");
-  if (!createClass.includes("text-section") || !createClass.includes("border-border") || !createClass.includes("bg-surface")) {
-    throw new Error(`新建会话未保持 secondary(${theme}): ${createClass}`);
+  if (!createClass.includes("text-section") || createClass.includes("border-border") || createClass.includes("bg-surface")) {
+    throw new Error(`新建会话未保持 Manus 无框扁平契约(${theme}): ${createClass}`);
   }
-  // SIDEBAR-R1 / OCV5-998 / OCV5-1025 / OCV5-1040：一级主导航收敛为「我的工作台」分组，
-  // 桌面默认展开，移动端（<768px）默认折叠可展开；平铺「专家」「技能」「插件」，移除独立「探索 / 能力市场」「插件与技能」「自动化」「记忆」。
-  const workspaceToggle = sidebar.getByRole("button", { name: "我的工作台", exact: true });
-  if (mobile) {
-    if ((await workspaceToggle.getAttribute("aria-expanded")) === "false") {
-      await workspaceToggle.click();
-    }
-  } else {
-    if ((await workspaceToggle.getAttribute("aria-expanded")) !== "true") {
-      throw new Error(`桌面侧栏「我的工作台」默认应展开(${theme})`);
-    }
+  // 方案 C / A-P1-5：低频入口「专家」「技能」「插件」收进默认折叠的「更多工具」轻分组，点击展开后核验入口。
+  const workspaceToggle = sidebar.getByTestId("workspace-section-toggle");
+  await workspaceToggle.waitFor({ state: "visible", timeout: 3000 });
+  if ((await workspaceToggle.getAttribute("aria-expanded")) === "false") {
+    await workspaceToggle.click();
   }
+  void mobile;
   if ((await sidebar.getByRole("button", { name: "探索", exact: true }).count()) !== 0) {
     throw new Error(`侧栏仍残留已取消的「探索」分组(${theme})`);
   }

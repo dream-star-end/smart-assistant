@@ -161,7 +161,7 @@ export function MySkillsView({
                   data-interactive="true"
                   className={cn(
                     "oc-skill-store-card flex flex-col gap-2.5 px-4 py-3.5",
-                    item.isRevoked && "border-danger/35",
+                    item.isRevoked && "border-status-failed/35",
                     item.isUnlisted && "border-warning/35",
                   )}
                 >
@@ -202,7 +202,7 @@ export function MySkillsView({
                               className={cn(
                                 "inline-flex shrink-0 items-center gap-0.5 rounded-full border px-2 py-0.5 text-micro font-medium",
                                 item.isRevoked
-                                  ? "border-danger/30 bg-danger-soft text-danger"
+                                  ? "oc-callout-danger text-danger"
                                   : "border-warning/30 bg-warning-soft text-warning",
                               )}
                             >
@@ -258,7 +258,7 @@ export function MySkillsView({
                             className={cn(
                               "h-7 gap-1 rounded-full px-2.5 text-caption",
                               item.isRemovedFromStore
-                                ? "border-danger/35 text-danger hover:bg-danger-soft/70 hover:text-danger"
+                                ? "border-status-failed/35 text-danger hover:bg-status-failed/10 hover:text-danger"
                                 : "text-muted hover:text-danger",
                             )}
                           >
@@ -287,7 +287,7 @@ export function MySkillsView({
                       className={cn(
                         "flex items-center gap-2 rounded-xl border px-3 py-1.5 text-caption",
                         item.isRevoked
-                          ? "border-danger/25 bg-danger-soft/60 text-danger"
+                          ? "oc-callout oc-callout-danger text-danger"
                           : "border-warning/25 bg-warning-soft/60 text-warning",
                       )}
                     >

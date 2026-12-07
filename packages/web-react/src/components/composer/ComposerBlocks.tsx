@@ -315,7 +315,7 @@ export function renderExpertGoalRow(
               shape="circle"
               className="shrink-0 ring-1 ring-black/5 dark:ring-white/10"
             />
-            <span className="max-w-[12rem] truncate text-[13px] font-medium leading-tight text-fg">
+            <span className="max-w-[12rem] truncate text-body font-medium leading-tight text-fg">
               {activeExpert.name}
             </span>
           </button>
@@ -341,7 +341,7 @@ export function renderExpertGoalRow(
       {goalDraftActive && (
         <span
           data-testid="composer-goal-draft-chip"
-          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-accent/25 bg-accent-soft/80 py-0.5 pl-2.5 pr-1 text-[13px] font-medium text-accent"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-accent/25 bg-accent-soft/80 py-0.5 pl-2.5 pr-1 text-body font-medium text-accent"
         >
           <SolarIcon name="goal" size={14} tone="inherit" />
           <span className="truncate leading-tight">会话目标</span>
@@ -361,7 +361,7 @@ export function renderExpertGoalRow(
       {roundtableHandoff && (
         <span
           data-testid="composer-roundtable-handoff-chip"
-          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border-strong bg-surface py-0.5 pl-2.5 pr-1 text-[13px] font-medium text-fg shadow-xs"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border-strong bg-surface py-0.5 pl-2.5 pr-1 text-body font-medium text-fg shadow-xs"
         >
           <SolarIcon name="team" size={14} tone="semantic" />
           <span className="max-w-[16rem] truncate leading-tight">
@@ -396,7 +396,7 @@ function renderTrayPeeks(depth: number) {
           data-testid="composer-tray-peek-2"
           className={cn(
             TRAY_PEEK_BASE,
-            "top-[1px] z-0 h-[22px] w-[calc(100%-68px)] rounded-t-[15px] border-fg/[0.09] bg-[color-mix(in_srgb,var(--fg)_8.8%,var(--bg))] shadow-[inset_0_1px_0_rgba(255,255,255,0.55)] dark:border-fg/[0.105] dark:bg-[color-mix(in_srgb,var(--fg)_10.5%,var(--sidebar))] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] [@media(hover:hover)]:group-has-[[data-testid=composer-tray-header]:hover]/tray-stack:-translate-y-[4px]",
+            "top-[1px] z-0 h-[22px] w-[calc(100%-68px)] rounded-t-2xl border-fg/[0.09] bg-[color-mix(in_srgb,var(--fg)_8.8%,var(--bg))] shadow-[inset_0_1px_0_rgba(255,255,255,0.55)] dark:border-fg/[0.105] dark:bg-[color-mix(in_srgb,var(--fg)_10.5%,var(--sidebar))] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] [@media(hover:hover)]:group-has-[[data-testid=composer-tray-header]:hover]/tray-stack:-translate-y-[4px]",
           )}
         />
       )}
@@ -406,7 +406,7 @@ function renderTrayPeeks(depth: number) {
           data-testid="composer-tray-peek-1"
           className={cn(
             TRAY_PEEK_BASE,
-            "z-[1] h-[26px] w-[calc(100%-34px)] rounded-t-[17px] border-fg/[0.105] bg-[color-mix(in_srgb,var(--fg)_6%,var(--bg))] shadow-[0_-1px_4px_rgba(0,0,0,0.025),inset_0_1px_0_rgba(255,255,255,0.72)] dark:border-fg/[0.13] dark:bg-[color-mix(in_srgb,var(--fg)_7.5%,var(--sidebar))] dark:shadow-[0_-1px_6px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.08)] [@media(hover:hover)]:group-has-[[data-testid=composer-tray-header]:hover]/tray-stack:-translate-y-[2.5px]",
+            "z-[1] h-[26px] w-[calc(100%-34px)] rounded-t-2xl border-fg/[0.105] bg-[color-mix(in_srgb,var(--fg)_6%,var(--bg))] shadow-[0_-1px_4px_rgba(0,0,0,0.025),inset_0_1px_0_rgba(255,255,255,0.72)] dark:border-fg/[0.13] dark:bg-[color-mix(in_srgb,var(--fg)_7.5%,var(--sidebar))] dark:shadow-[0_-1px_6px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.08)] [@media(hover:hover)]:group-has-[[data-testid=composer-tray-header]:hover]/tray-stack:-translate-y-[2.5px]",
             depth >= 2 ? "top-[7px]" : "top-[1px]",
           )}
         />
@@ -455,7 +455,7 @@ export function renderTrayShell(
         data-testid="composer-shell"
         data-swarm={swarmAttr}
         className={cn(
-          "oc-composer-tray relative z-[2] rounded-[22px] p-1",
+          "oc-composer-tray relative z-[2] rounded-xl2 p-1",
           !hasGuaranteedTray &&
             "has-[[data-testid=composer-project-slot]:empty]:border-transparent has-[[data-testid=composer-project-slot]:empty]:bg-transparent has-[[data-testid=composer-project-slot]:empty]:p-0 has-[[data-testid=composer-project-slot]:empty]:shadow-none",
           dragActive && "ring-2 ring-ring",
@@ -500,7 +500,7 @@ export function renderTrayShell(
             />
           </LazyBoundary>
         )}
-        <div data-swarm={swarmAttr} className="oc-composer-dock rounded-[18px] bg-surface">
+        <div data-swarm={swarmAttr} className="oc-composer-dock rounded-2xl bg-surface">
           {dockBody}
         </div>
       </div>

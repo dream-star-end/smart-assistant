@@ -1,25 +1,45 @@
 import { describe, expect, it } from "vitest";
-import { CHAT_CREATE_TEMPLATES, buildPluginAiPrompt } from "./chatCreateTemplates";
+import {
+  CHAT_CREATE_TEMPLATES,
+  buildAgentAiPrompt,
+  buildPluginAiPrompt,
+  buildSkillAiPrompt,
+} from "./chatCreateTemplates";
 
-describe("chat creation templates use engine-specific ask channels", () => {
-  it("skill 按引擎选择提问通道", () => {
+describe("skill chat creation template (OCV5-1096 consumer-friendly)", () => {
+  it("使用面向普通用户的自然语言引导创建与发布技能，不含内部工程黑话", () => {
     const template = CHAT_CREATE_TEMPLATES.skill;
-    expect(template).toContain("AskUserQuestion");
-    expect(template).toContain("request_user_input");
-    expect(template).toContain("专用问答 UI");
-    expect(template).toContain("```options");
-    expect(template).toContain("一条回复最多 4 个 options 块");
-    expect(template).toContain("同一条回复里的多块会聚合成一次提交");
+    expect(template).toContain("创建确认单");
+    expect(template).toContain("skill_save");
+    expect(template).toContain("SKILL.md");
+    expect(template).toContain("evals/evals.json");
+    expect(template).toContain("技能 → 我的技能");
+    for (const jargon of [
+      "CCB",
+      "AskUserQuestion",
+      "Codex",
+      "request_user_input",
+      "Cursor",
+      "```options",
+      "插件与技能 → 技能",
+    ]) {
+      expect(template).not.toContain(jargon);
+    }
+
+    const publishPrompt = buildSkillAiPrompt("publish", "周报自动汇总");
+    expect(publishPrompt).toContain("我想发布的技能：周报自动汇总");
+    expect(publishPrompt).toContain("白话发布确认单");
+    expect(publishPrompt).toContain("技能 → 我的技能 → 我发布的");
   });
 });
 
-describe("agent chat creation template (P1-2 consumer-friendly)", () => {
-  it("使用面向普通用户的自然语言引导创建专家，不含内部工程黑话", () => {
+describe("agent chat creation template (P1-2 / OCV5-1096 consumer-friendly)", () => {
+  it("使用面向普通用户的自然语言引导创建与发布专家，不含内部工程黑话", () => {
     const template = CHAT_CREATE_TEMPLATES.agent;
     expect(template).toContain("专属专家");
     expect(template).toContain("专家方案确认单");
-    expect(template).toContain("新建私用专家");
-    expect(template).toContain("发布专家到社区");
+    expect(template).toContain("专家 → 添加专家 → 手动新建私用专家");
+    expect(template).toContain("AI 帮我发布到社区");
     for (const jargon of [
       "CCB",
       "AskUserQuestion",
@@ -34,6 +54,11 @@ describe("agent chat creation template (P1-2 consumer-friendly)", () => {
     ]) {
       expect(template).not.toContain(jargon);
     }
+
+    const publishPrompt = buildAgentAiPrompt("publish", "代码架构评审专家");
+    expect(publishPrompt).toContain("我想发布的专家：代码架构评审专家");
+    expect(publishPrompt).toContain("白话发布确认单");
+    expect(publishPrompt).toContain("专家 → 我的专家");
   });
 });
 

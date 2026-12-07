@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../../lib/utils";
-import { Badge } from "../ui";
+import { Badge, StatusPill } from "../ui";
 import { humanizeSwarmModel } from "./swarmUtils";
 
 const BRIEFING_COLLAPSE_THRESHOLD = 260;
@@ -117,7 +117,7 @@ export function RoundtableWhiteboard({ meta, className }: RoundtableWhiteboardPr
               <ul className="space-y-1.5 text-caption leading-relaxed text-fg">
                 {keyedStrings(wb.decisionsNeeded).map(({ key, text }) => (
                   <li key={key} className="flex items-start gap-1.5">
-                    <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
+                    <StatusPill tone="attention" decorative className="mt-1.5" />
                     <span>{text}</span>
                   </li>
                 ))}
@@ -213,7 +213,7 @@ export function RoundtableWhiteboard({ meta, className }: RoundtableWhiteboardPr
               <ul className="space-y-1.5 text-caption leading-relaxed text-fg/90">
                 {keyedStrings(wb.consensus).map(({ key, text }) => (
                   <li key={key} className="flex items-start gap-1.5">
-                    <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-success" aria-hidden />
+                    <StatusPill tone="done" decorative className="mt-1.5" />
                     <span>{text}</span>
                   </li>
                 ))}

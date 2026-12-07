@@ -108,7 +108,7 @@ function VideoCardPreview({
       type="button"
       onClick={() => onPreview(asset)}
       className={cn(
-        "group/preview relative flex w-full items-center justify-center overflow-hidden bg-gradient-to-b from-[#1a2434] via-[#131b27] to-[#0d131d] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        "group/preview relative flex w-full items-center justify-center overflow-hidden bg-gradient-to-b from-[var(--brand-obsidian-top)] to-[var(--brand-obsidian-bottom)] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         aspectClass,
       )}
       aria-label={`打开 ${asset.name}`}
@@ -158,15 +158,15 @@ function LibraryCardPreview({
         type="button"
         onClick={() => onPreview(asset)}
         className={cn(
-          "group/preview relative flex w-full flex-col justify-start overflow-hidden bg-white px-3.5 py-3 text-left transition-colors hover:bg-neutral-50/70 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:bg-surface dark:hover:bg-hover/35",
+          "group/preview relative flex w-full flex-col justify-start overflow-hidden bg-surface px-3.5 py-3 text-left transition-colors hover:bg-hover/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-hover/35",
           aspectClass,
         )}
         aria-label={`打开 ${asset.name}`}
       >
-        <p className="line-clamp-6 whitespace-pre-wrap break-words text-[11px] leading-[1.55] text-neutral-700 dark:text-neutral-300">
+        <p className="line-clamp-6 whitespace-pre-wrap break-words text-caption leading-[1.55] text-muted">
           {excerptText}
         </p>
-        <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-white to-transparent dark:from-surface" />
+        <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-surface to-transparent" />
       </button>
     );
   }
@@ -176,7 +176,7 @@ function LibraryCardPreview({
       type="button"
       onClick={() => onPreview(asset)}
       className={cn(
-        "group/preview relative flex w-full items-center justify-center overflow-hidden bg-white transition-colors hover:bg-neutral-50/70 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:bg-surface dark:hover:bg-hover/35",
+        "group/preview relative flex w-full items-center justify-center overflow-hidden bg-surface transition-colors hover:bg-hover/60 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-hover/35",
         aspectClass,
       )}
       aria-label={`打开 ${asset.name}`}
@@ -497,7 +497,7 @@ export function LibraryListRow(props: AssetActionProps) {
         <button
           type="button"
           onClick={() => onPreview(asset)}
-          className="shrink-0 rounded-[11px] outline-none transition-transform duration-150 hover:scale-[1.03] focus-visible:ring-2 focus-visible:ring-ring"
+          className="shrink-0 rounded-lg outline-none transition-transform duration-150 hover:scale-[1.03] focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={`预览 ${asset.name}`}
         >
           <LibraryFileTile asset={asset} category={category} size="md" showImageThumb />
@@ -670,7 +670,7 @@ function GridCardMetaBody({
         <button
           type="button"
           onClick={() => onPreview(asset)}
-          className="truncate rounded text-left text-[13px] font-medium text-fg hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-body"
+          className="truncate rounded text-left text-body font-medium text-fg hover:underline outline-none focus-visible:ring-2 focus-visible:ring-ring"
           title={asset.name}
         >
           {asset.name}

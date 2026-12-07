@@ -32,7 +32,7 @@ test("actual App new-session advisor/team send materializes session before colla
   });
   const server = createServer((_req, res) => {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.end('<!doctype html><meta charset="utf-8"><div id="root"></div>');
+    res.end('<!doctype html><meta charset="utf-8"><style>svg{width:16px;height:16px}</style><div id="root"></div>');
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   let browser;
@@ -127,11 +127,11 @@ test("actual App new-session advisor/team send materializes session before colla
     try {
       await page.goto(`http://127.0.0.1:${server.address().port}`);
       await page.addScriptTag({ content: bundle.outputFiles[0].text });
-      await page.getByRole("button", { name: /切换智能体/ }).waitFor();
-      await page.getByRole("button", { name: /切换智能体/ }).click();
-      await page.getByRole("button", { name: /主模型不变/ }).click();
+      await page.getByRole("button", { name: "选择对话模型" }).waitFor();
+      await page.getByRole("button", { name: "选择对话模型" }).click();
+      await page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="advisor"]').click();
       await page.keyboard.press("Escape");
-      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      await page.getByTestId("model-picker-collab-section").waitFor({ state: "hidden" });
       await page.getByPlaceholder(/和「全能助手」对话/).fill("顾问首发不要 404");
       await page.getByRole("button", { name: "发送" }).click();
       await page.getByTestId("queued-send-row").waitFor();
@@ -148,10 +148,10 @@ test("actual App new-session advisor/team send materializes session before colla
       assert.deepEqual(errors, []);
 
       await page.getByRole("button", { name: "新建会话" }).click();
-      await page.getByRole("button", { name: /切换智能体/ }).click();
-      await page.getByRole("button", { name: /队长切换为/ }).click();
+      await page.getByRole("button", { name: "选择对话模型" }).click();
+      await page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="team"]').click();
       await page.keyboard.press("Escape");
-      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      await page.getByTestId("model-picker-collab-section").waitFor({ state: "hidden" });
       await page.getByPlaceholder(/和「全能助手」对话/).fill("团队首发不要 404");
       await page.getByRole("button", { name: "发送" }).click();
       await page.getByTestId("queued-send-row").filter({ hasText: "团队首发不要 404" }).waitFor();

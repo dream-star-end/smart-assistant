@@ -279,7 +279,7 @@ export function PluginStoreDetail({
             <ChevronLeft size={18} strokeWidth={1.85} aria-hidden="true" />
           </button>
 
-          <span className="min-w-0 flex-1 truncate text-center text-[15px] font-semibold text-fg">
+          <span className="min-w-0 flex-1 truncate text-center text-title font-semibold text-fg">
             插件详情
           </span>
 
@@ -298,7 +298,7 @@ export function PluginStoreDetail({
           size="xl"
         />
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-[22px] font-semibold tracking-tight text-fg">
+          <h2 className="truncate text-2xl font-semibold tracking-tight text-fg">
             {meta.displayName}
           </h2>
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
@@ -323,11 +323,11 @@ export function PluginStoreDetail({
       {/* ⚡ 插件介绍 */}
       {fullDescription && (
         <section className="mt-7" aria-label="插件介绍">
-          <h3 className="flex items-center gap-1.5 text-[15px] font-semibold text-fg">
+          <h3 className="flex items-center gap-1.5 text-title font-semibold text-fg">
             <Zap size={16} strokeWidth={1.9} aria-hidden="true" className="text-fg" />
             <span>插件介绍</span>
           </h3>
-          <p className="mt-2.5 text-[14px] leading-[1.7] text-muted">
+          <p className="mt-2.5 text-sm leading-[1.7] text-muted">
             {displayedDescription}
             {isLongDescription && (
               <button
@@ -345,7 +345,7 @@ export function PluginStoreDetail({
       {/* ✨ 擅长领域 */}
       {domainTags.length > 0 && (
         <section className="mt-7" aria-label="擅长领域">
-          <h3 className="flex items-center gap-1.5 text-[15px] font-semibold text-fg">
+          <h3 className="flex items-center gap-1.5 text-title font-semibold text-fg">
             <Sparkles size={16} strokeWidth={1.9} aria-hidden="true" className="text-fg" />
             <span>擅长领域</span>
           </h3>
@@ -401,7 +401,7 @@ export function PluginStoreDetail({
           className="mt-7"
         >
           <div className="flex items-center justify-between gap-2">
-            <h3 className="flex items-center gap-1.5 text-[15px] font-semibold text-fg">
+            <h3 className="flex items-center gap-1.5 text-title font-semibold text-fg">
               <ShieldCheck size={16} strokeWidth={1.9} aria-hidden="true" className="text-fg" />
               <span>安全与能力披露</span>
             </h3>
@@ -616,7 +616,7 @@ export function PluginStoreDetail({
       {/* 💡 试试这样问我 */}
       {meta.samplePrompts.length > 0 && (
         <section data-testid="plugin-store-prompts" aria-label="试试这样问我" className="mt-7">
-          <h3 className="flex items-center gap-1.5 text-[15px] font-semibold text-fg">
+          <h3 className="flex items-center gap-1.5 text-title font-semibold text-fg">
             <Lightbulb size={16} strokeWidth={1.9} aria-hidden="true" className="text-fg" />
             <span>试试这样问我</span>
           </h3>
@@ -626,7 +626,7 @@ export function PluginStoreDetail({
               const promptKey = `${item.mention}:${item.prompt}`;
               const cardContent = (
                 <>
-                  <span className="min-w-0 flex-1 text-left text-[14px] leading-snug text-fg/85">
+                  <span className="min-w-0 flex-1 text-left text-sm leading-snug text-fg/85">
                     {item.prompt}
                   </span>
                   <ArrowDownRight
@@ -710,7 +710,7 @@ export function PluginStoreDetail({
               type="button"
               disabled={toggling || installing}
               onClick={onPrimaryAction}
-              className="oc-btn-tactile pointer-events-auto inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-primary text-[15px] font-semibold text-primary-fg shadow-float transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:opacity-55"
+              className="oc-btn-tactile pointer-events-auto inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-primary text-title font-semibold text-primary-fg shadow-float transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:opacity-55"
             >
               {installing && <Loader2 size={16} className="animate-spin" aria-hidden="true" />}
               <span>
@@ -723,7 +723,7 @@ export function PluginStoreDetail({
             <button
               type="button"
               onClick={() => onAskInChat(formatPluginPromptText(firstPrompt))}
-              className="oc-btn-tactile pointer-events-auto inline-flex h-12 w-full items-center justify-center rounded-full bg-primary text-[15px] font-semibold text-primary-fg shadow-float transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:opacity-55"
+              className="oc-btn-tactile pointer-events-auto inline-flex h-12 w-full items-center justify-center rounded-full bg-primary text-title font-semibold text-primary-fg shadow-float transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:opacity-55"
             >
               去使用
             </button>

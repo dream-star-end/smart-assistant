@@ -100,6 +100,7 @@ test("#1240 rename while a session-list refresh is in flight: the first rename s
     });
     await input.press("Enter");
     await patchSeen;
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
     const refresh = async () => {
       const listed = page.waitForResponse((r) => r.url().includes("/api/sessions/list"));
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));

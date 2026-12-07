@@ -195,7 +195,7 @@ function PdfOutlineGlyph({ size }: { size: number }): ReactElement {
       viewBox="0 0 24 24"
       fill="none"
       aria-hidden="true"
-      className="text-red-500 dark:text-red-400"
+      className="text-danger"
     >
       <path
         d="M6.5 3.5h7.1a2 2 0 0 1 1.42.59l3.39 3.39a2 2 0 0 1 .59 1.42v1.6M6.5 3.5A2 2 0 0 0 4.5 5.5v5m2-7v0"
@@ -230,7 +230,7 @@ function PdfOutlineGlyph({ size }: { size: number }): ReactElement {
 /** 蓝色折角文档图标（对应参考图白底内蓝色简洁折角文件）。 */
 function FoldedDocGlyph({
   size,
-  className = "text-blue-500 dark:text-blue-400",
+  className = "text-info",
 }: {
   size: number;
   className?: string;
@@ -270,7 +270,7 @@ function RichPageGlyph({ size }: { size: number }): ReactElement {
       viewBox="0 0 24 24"
       fill="none"
       aria-hidden="true"
-      className="text-blue-500 dark:text-blue-400"
+      className="text-accent"
     >
       <rect
         x="4.5"
@@ -312,7 +312,7 @@ export function LibraryFileGlyph({
       <Clapperboard
         size={size}
         strokeWidth={1.85}
-        className="text-neutral-800 dark:text-neutral-100"
+        className="text-fg"
       />
     );
   }
@@ -321,7 +321,7 @@ export function LibraryFileGlyph({
       <Music
         size={size}
         strokeWidth={1.85}
-        className="text-violet-600 dark:text-violet-400"
+        className="text-accent"
       />
     );
   }
@@ -330,7 +330,7 @@ export function LibraryFileGlyph({
       <ImageIcon
         size={size}
         strokeWidth={1.8}
-        className="text-blue-500 dark:text-blue-400"
+        className="text-info"
       />
     );
   }
@@ -345,7 +345,7 @@ export function LibraryFileGlyph({
       <FileSpreadsheet
         size={size}
         strokeWidth={1.8}
-        className="text-emerald-600 dark:text-emerald-400"
+        className="text-success"
       />
     );
   }
@@ -358,7 +358,7 @@ export function LibraryFileGlyph({
       <Presentation
         size={size}
         strokeWidth={1.8}
-        className="text-orange-500 dark:text-orange-400"
+        className="text-warning"
       />
     );
   }
@@ -367,7 +367,7 @@ export function LibraryFileGlyph({
       <FileArchive
         size={size}
         strokeWidth={1.8}
-        className="text-amber-600 dark:text-amber-400"
+        className="text-warning"
       />
     );
   }
@@ -388,17 +388,17 @@ export function LibraryFileGlyph({
       <FileCode2
         size={size}
         strokeWidth={1.8}
-        className="text-blue-600 dark:text-blue-400"
+        className="text-accent"
       />
     );
   }
-  return <FoldedDocGlyph size={size} className="text-neutral-500 dark:text-neutral-400" />;
+  return <FoldedDocGlyph size={size} className="text-faint" />;
 }
 
 const TILE_SIZE_MAP = {
   xs: { box: "size-7 rounded-lg", glyph: 15 },
-  sm: { box: "size-9 rounded-[10px]", glyph: 18 },
-  md: { box: "size-10 rounded-[11px]", glyph: 20 },
+  sm: { box: "size-9 rounded-lg", glyph: 18 },
+  md: { box: "size-10 rounded-lg", glyph: 20 },
   lg: { box: "size-11 rounded-xl", glyph: 22 },
 } as const;
 

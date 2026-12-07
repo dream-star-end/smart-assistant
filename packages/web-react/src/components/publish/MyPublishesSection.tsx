@@ -50,7 +50,7 @@ type StatusFilterId = "all" | "active" | "pending" | "rejected" | "other";
 const STATUS_PILL_STYLES: Record<PublishStatusTone, { pill: string; dot: string }> = {
   success: { pill: "bg-success-soft text-success", dot: "bg-success" },
   warning: { pill: "bg-warning-soft text-warning", dot: "bg-warning" },
-  danger: { pill: "bg-danger-soft text-danger", dot: "bg-danger" },
+  danger: { pill: "oc-callout-danger text-danger", dot: "bg-danger" },
   info: { pill: "bg-info-soft text-info", dot: "bg-info" },
   neutral: { pill: "bg-hover text-muted", dot: "bg-muted/60" },
 };
@@ -235,7 +235,7 @@ function UrgentReviewCallout({
   return (
     <div
       data-testid={`my-publish-urgent-note-${row.versionId}`}
-      className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger-soft/45 px-3.5 py-2.5 text-caption leading-relaxed text-danger"
+      className="oc-callout oc-callout-danger mt-3 flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-caption leading-relaxed text-danger"
     >
       <AlertCircle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
       <span className="min-w-0 break-words">

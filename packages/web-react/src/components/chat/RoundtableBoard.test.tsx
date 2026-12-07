@@ -998,7 +998,7 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
 
     const failedCard = screen.getByTestId("roundtable-inline-seat-pragmatist");
     expect(failedCard).toHaveAttribute("data-failed", "true");
-    expect(failedCard.className).toContain("border-danger/45");
+    expect(failedCard.className).toContain("oc-callout-danger");
     expect(screen.getByTestId("roundtable-inline-seat-failed-pragmatist")).toHaveTextContent("异常");
     const errEl = screen.getByTestId("roundtable-inline-seat-error-pragmatist");
     expect(errEl).toHaveTextContent(failedError);
@@ -1091,7 +1091,7 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     // Failed seat pill styling, tag, title & banner
     const failedPill = screen.getByTestId("roundtable-seat-pragmatist");
     expect(failedPill).toHaveAttribute("data-failed", "true");
-    expect(failedPill.className).toContain("border-danger/45");
+    expect(failedPill.className).toContain("oc-callout-danger");
     expect(failedPill.getAttribute("title")).toContain(`异常：${failedError}`);
     expect(screen.getByTestId("roundtable-seat-failed-tag-pragmatist")).toHaveTextContent("异常");
 

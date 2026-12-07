@@ -815,20 +815,20 @@ describe('RemoteMcpService & Internal Proxy', () => {
       autoProbe: false,
     })
 
-    // 1. Reuse bearer credentials when probing a modified URL without re-entering token
+    // 1. Reuse bearer credentials when probing a same-origin modified path without re-entering token
     seenHeaders.length = 0
     seenUrls.length = 0
     const bearerProbe = await svc.probePreview(
       {
         serverId: bearerSrv.server.id,
-        url: 'https://bearer-v2.example.com/mcp',
+        url: 'https://bearer.example.com/mcp-v2',
         transport: 'streamable-http',
         authType: 'bearer',
       },
       606,
     )
     assert.equal(bearerProbe.ok, true)
-    assert.equal(seenUrls[0], 'https://bearer-v2.example.com/mcp')
+    assert.equal(seenUrls[0], 'https://bearer.example.com/mcp-v2')
     assert.equal(seenHeaders[0]?.Authorization, 'Bearer saved-secret-bearer-token')
 
     // 2. Reuse encrypted queryParams when probing without re-entering query key
@@ -883,7 +883,7 @@ describe('RemoteMcpService & Internal Proxy', () => {
       Buffer.from(
         JSON.stringify({
           serverId: bearerSrv.server.id,
-          url: 'https://bearer-http-route.example.com/mcp',
+          url: 'https://bearer.example.com/mcp-http-route',
           transport: 'streamable-http',
           authType: 'bearer',
         }),

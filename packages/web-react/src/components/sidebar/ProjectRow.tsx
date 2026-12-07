@@ -27,6 +27,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   IconButton,
+  StatusPill,
 } from "../ui";
 import { PROJECT_DRAG_TYPE, SESSION_DRAG_TYPE } from "./constants";
 
@@ -164,7 +165,7 @@ export function ProjectRow({
           aria-label={`${unreadDoneCount} 个刚完成未查看`}
           className="flex shrink-0 items-center gap-1 rounded-full bg-success-soft px-1.5 py-px text-success"
         >
-          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-success" />
+          <StatusPill tone="done" decorative />
           <span className="tabular-nums text-caption font-medium">{unreadDoneCount}</span>
         </span>
       )}

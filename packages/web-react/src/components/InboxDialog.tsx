@@ -43,6 +43,7 @@ import {
   Sheet,
   Skeleton,
   Spinner,
+  StatusPill,
 } from "./ui";
 
 export { stripHtmlComments, stripMarkdownSummary } from "../lib/inboxIntelligence";
@@ -815,10 +816,7 @@ export function InboxDialog({
                   {key === "unread" && unreadTabLabel}
                   {key === "critical" && (
                     <>
-                      <span
-                        aria-hidden
-                        className="size-1.5 rounded-full bg-danger"
-                      />
+                      <StatusPill tone="failed" decorative />
                       <span>严重</span>
                       {criticalCount > 0 && (
                         <span className="text-caption tabular-nums opacity-75">
@@ -829,10 +827,7 @@ export function InboxDialog({
                   )}
                   {key === "warning" && (
                     <>
-                      <span
-                        aria-hidden
-                        className="size-1.5 rounded-full bg-warning"
-                      />
+                      <StatusPill tone="attention" decorative />
                       <span>提醒</span>
                       {warningCount > 0 && (
                         <span className="text-caption tabular-nums opacity-75">

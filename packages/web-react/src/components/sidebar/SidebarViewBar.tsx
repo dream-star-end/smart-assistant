@@ -121,7 +121,7 @@ export function SidebarViewBar(props: {
           aria-selected={effectiveViewMode === "recent"}
           onClick={() => onSelectViewMode("recent")}
           className={cn(
-            "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-[11.5px] font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-2.5",
+            "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-caption font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-2.5",
             effectiveViewMode === "recent" && "is-active",
           )}
         >
@@ -134,7 +134,7 @@ export function SidebarViewBar(props: {
           aria-selected={effectiveViewMode === "projects"}
           onClick={() => onSelectViewMode("projects")}
           className={cn(
-            "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-[11.5px] font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-2.5",
+            "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-caption font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-2.5",
             effectiveViewMode === "projects" && "is-active",
           )}
         >

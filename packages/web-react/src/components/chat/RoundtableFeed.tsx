@@ -12,6 +12,7 @@ import { AlertTriangle, ChevronDown, Compass, Eye, EyeOff, Lock, Scale, User } f
 import { memo, useEffect, useMemo, useState } from "react";
 import { cn } from "../../lib/utils";
 import { Markdown } from "../Markdown";
+import { Badge, StatusPill } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import { SolarIcon } from "../ui/SolarIcons";
 import { hasRichMarkdown, linkifySwarmMarkdownTokens } from "./SwarmBoardRows";
@@ -323,18 +324,18 @@ export function RoundtableFeed({
       return (
         <div
           data-testid="roundtable-feed-member-error"
-          className="mx-auto my-6 max-w-xl rounded-2xl border border-danger/35 bg-danger-soft/30 p-4 text-left"
+          className="oc-callout oc-callout-danger mx-auto my-6 max-w-xl rounded-2xl p-4 text-left"
         >
           <div className="flex items-start gap-2.5">
-            <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-danger/30 bg-danger-soft text-danger">
+            <span className="oc-icon-badge oc-icon-badge-danger mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl">
               <AlertTriangle size={16} aria-hidden />
             </span>
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-body font-semibold text-fg">{displayName}</span>
-                <span className="inline-flex items-center rounded-full border border-danger/30 bg-danger-soft px-2 py-0 text-micro font-medium text-danger">
+                <Badge tone="danger" size="sm" className="py-0 text-micro">
                   席位执行异常
-                </span>
+                </Badge>
               </div>
               {modelText && (
                 <div className="flex items-center gap-1 text-caption text-muted">
@@ -346,7 +347,7 @@ export function RoundtableFeed({
               )}
             </div>
           </div>
-          <div className="mt-3 rounded-xl border border-danger/25 bg-surface/90 px-3 py-2.5">
+          <div className="oc-surface-recessed mt-3 rounded-xl px-3 py-2.5">
             <div className="mb-1 text-micro font-medium text-muted">错误详情</div>
             <pre className="select-text whitespace-pre-wrap break-words font-mono text-caption leading-relaxed text-danger">
               {errorDetail}
@@ -363,9 +364,9 @@ export function RoundtableFeed({
       return (
         <div
           data-testid="roundtable-feed-all-failed"
-          className="mx-auto my-6 flex max-w-xl flex-col items-center gap-2.5 rounded-2xl border border-danger/35 bg-danger-soft/30 p-5 text-center"
+          className="oc-callout oc-callout-danger mx-auto my-6 flex max-w-xl flex-col items-center gap-2.5 rounded-2xl p-5 text-center"
         >
-          <span className="flex size-10 items-center justify-center rounded-2xl border border-danger/30 bg-danger-soft text-danger">
+          <span className="oc-icon-badge oc-icon-badge-danger flex size-10 items-center justify-center rounded-2xl">
             <AlertTriangle size={20} aria-hidden />
           </span>
           <p className="text-body font-semibold text-fg">本轮圆桌席位均执行异常</p>
@@ -387,7 +388,7 @@ export function RoundtableFeed({
             <Compass size={20} aria-hidden />
           </span>
           <div className="inline-flex items-center gap-1.5 text-body font-semibold text-fg">
-            <span aria-hidden className="size-2 animate-pulse rounded-full bg-accent" />
+            <StatusPill tone="running" size="md" decorative className="animate-pulse" />
             <span>主模型正在摸排与动态组局</span>
           </div>
           {plannerModelLabel && (

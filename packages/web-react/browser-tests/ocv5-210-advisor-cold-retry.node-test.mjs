@@ -196,7 +196,7 @@ function startFixture(opts = {}) {
     if (path === "/" || path === "/index.html") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(
-        '<!doctype html><html><head><meta charset="utf-8"><meta name="oc-build" content="ocv5-210-m9"></head><body><div id="root"></div></body></html>',
+        '<!doctype html><html><head><meta charset="utf-8"><meta name="oc-build" content="ocv5-210-m9"><style>svg{width:16px;height:16px}</style></head><body><div id="root"></div></body></html>',
       );
       return;
     }
@@ -555,7 +555,7 @@ async function bootPage(context, origin, js) {
   });
   await page.goto(origin);
   await page.addScriptTag({ content: js });
-  await page.getByRole("button", { name: /切换智能体/ }).waitFor();
+  await page.getByRole("button", { name: "选择对话模型" }).waitFor();
   return { page, errors };
 }
 
@@ -565,10 +565,10 @@ async function dumpPage(page, inbounds, httpLog, label) {
 }
 
 async function chooseAdvisor(page) {
-  await page.getByRole("button", { name: /切换智能体/ }).click();
-  await page.getByRole("button", { name: /主模型不变/ }).click();
+  await page.getByRole("button", { name: "选择对话模型" }).click();
+  await page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="advisor"]').click();
   await page.keyboard.press("Escape");
-  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await page.getByTestId("model-picker-collab-section").waitFor({ state: "hidden" });
 }
 
 function continueOnFailedCard(page) {
@@ -614,10 +614,10 @@ test("cold App loads failed task and Continue keeps its original advisor snapsho
     const sessionBtn = b.page.getByRole("button", { name: new RegExp(RETRY_TEXT) });
     await sessionBtn.waitFor({ timeout: 15_000 });
     await sessionBtn.click();
-    await b.page.getByRole("button", { name: /切换智能体/ }).click();
-    await b.page.getByRole("button", { name: /队长切换为/ }).click();
+    await b.page.getByRole("button", { name: "选择对话模型" }).click();
+    await b.page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="team"]').click();
     await b.page.keyboard.press("Escape");
-    await b.page.getByRole("dialog").waitFor({ state: "hidden" });
+    await b.page.getByTestId("model-picker-collab-section").waitFor({ state: "hidden" });
     let collabJson;
     for (let i = 0; i < 20; i += 1) {
       const collabRes = await a.page.request.get(
@@ -648,7 +648,7 @@ test("cold App loads failed task and Continue keeps its original advisor snapsho
     assert.doesNotMatch(body, /会话加载失败/);
     assert.doesNotMatch(body, /版本切换中/);
     assert.doesNotMatch(body, /正在生成内容/);
-    assert.match(body, /团队/);
+    assert.match(body, /圆桌/);
     await a2.page.getByText("派发未能接入执行通道", { exact: true }).waitFor();
     assert.equal(
       inbounds.filter((row) => row.content?.recovery?.automatic === true).length,

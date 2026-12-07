@@ -1122,7 +1122,7 @@ function ActionBtn({
           <span
             data-testid="live-edit-comment-badge"
             aria-label={`${badge} 条待提交评论`}
-            className="absolute -right-1 -top-1 flex min-w-5 items-center justify-center rounded-full bg-[var(--preview-accent)] px-1 text-[10px] font-bold leading-4 text-[var(--preview-accent-fg)] tabular-nums"
+            className="absolute -right-1 -top-1 flex min-w-5 items-center justify-center rounded-full bg-[var(--preview-accent)] px-1 text-micro font-bold leading-4 text-[var(--preview-accent-fg)] tabular-nums"
           >
             {badge}
           </span>

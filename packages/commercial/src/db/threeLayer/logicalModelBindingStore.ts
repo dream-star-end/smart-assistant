@@ -78,9 +78,11 @@ export interface InspectedModelPoolBindingsWithDiagnostics extends InspectedMode
 /**
  * Single-source-of-truth effective availability for a logical-model pool binding:
  * 1. Explicit admin disable (`admin_disabled === true`) ALWAYS blocks.
- * 2. When a matching `model_catalog` row exists (`catalog_state != null`), availability is
+ * 2. On pre-migration rows lacking `admin_disabled` (`admin_disabled === undefined`),
+ *    conservatively honor `enabled === false` so legacy manual disables stay disabled.
+ * 3. When a matching `model_catalog` row exists (`catalog_state != null`), availability is
  *    governed solely by `catalog_state === 'active'`, ignoring stale `enabled` cache values.
- * 3. For unmanaged / non-catalog bindings (`catalog_state == null`), safely falls back to
+ * 4. For unmanaged / non-catalog bindings (`catalog_state == null`), safely falls back to
  *    `Boolean(row.enabled)`.
  */
 export function computeEffectiveBindingEnabled(row: {
@@ -91,6 +93,9 @@ export function computeEffectiveBindingEnabled(row: {
   if (row.admin_disabled === true) {
     return false
   }
+  if (row.admin_disabled === undefined && row.enabled === false) {
+    return false
+  }
   if (typeof row.catalog_state === 'string' && row.catalog_state.length > 0) {
     return row.catalog_state === 'active'
   }
@@ -98,7 +103,9 @@ export function computeEffectiveBindingEnabled(row: {
 }
 
 const ADMIN_DISABLED_EXPR =
-  "COALESCE((to_jsonb(model_logical_pool_bindings)->>'admin_disabled')::boolean, FALSE)"
+  "CASE WHEN (to_jsonb(model_logical_pool_bindings) ? 'admin_disabled') " +
+  "THEN COALESCE((to_jsonb(model_logical_pool_bindings)->>'admin_disabled')::boolean, FALSE) " +
+  'ELSE NOT model_logical_pool_bindings.enabled END'
 
 const EFFECTIVE_ENABLED_EXPR = [
   'CASE',

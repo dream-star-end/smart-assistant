@@ -2,8 +2,7 @@
 .oc-codex-rail [data-testid="process-step-node"] svg{width:15px;height:15px}
 .oc-step-solar-icon{color:color-mix(in srgb,var(--fg) 48%,transparent);opacity:1;transition:color 140ms var(--ease-standard),opacity 140ms var(--ease-standard)}
 .oc-codex-rail button:hover .oc-step-solar-icon:not(.oc-step-solar-warning),.oc-codex-icon-live .oc-step-solar-icon:not(.oc-step-solar-warning){color:var(--fg)}
-.oc-step-solar-warning{color:#b45309}
-.dark .oc-step-solar-warning{color:#fbbf24}
+.oc-step-solar-warning{color:var(--warning)}
 .oc-codex-commentary{padding:.375rem 0;color:var(--muted)}
 .oc-codex-icon-live{animation:oc-phase-dot-pulse 2s ease-in-out infinite}
 @keyframes oc-phase-dot-pulse{0%,100%{opacity:1}50%{opacity:.48}}

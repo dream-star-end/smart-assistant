@@ -79,7 +79,7 @@ export function SkillDetailStatusBadges({
           className={cn(
             "inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-caption font-medium",
             lifecycle.isRevoked
-              ? "border-danger/30 bg-danger-soft text-danger"
+              ? "oc-callout-danger text-danger"
               : "border-warning/30 bg-warning-soft text-warning",
           )}
         >
@@ -104,7 +104,7 @@ export function SkillDetailStatusBadges({
           className={cn(
             "inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-caption font-medium",
             installSafety.riskLevel === "high"
-              ? "border-danger/30 bg-danger-soft text-danger"
+              ? "oc-callout-danger text-danger"
               : "border-warning/30 bg-warning-soft text-warning",
           )}
         >

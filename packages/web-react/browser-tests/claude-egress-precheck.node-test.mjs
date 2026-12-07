@@ -114,7 +114,7 @@ if (process.env.OC_EGRESS_BROWSER_MUTEX_CHILD !== "1") {
             const errors = [];
             page.on("pageerror", (e) => errors.push(e.message));
             await page.goto(`${base}/fixture`);
-            const modal = page.getByRole("dialog");
+            const modal = page.getByRole("dialog", { name: "新建账号" });
             await modal.getByLabel("label(账号标签,必填)", { exact: true }).fill(`new-${kind}`);
             await modal.getByPlaceholder("粘贴 OAuth access token").fill("synthetic-ui-never-outbound");
             await modal.getByLabel(/egress 代理池条目/).click();

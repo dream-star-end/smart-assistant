@@ -120,7 +120,7 @@ export function localPrivateAgentToAgent(row: LocalAgentRecord): Agent {
     name: displayName,
     avatarEmoji: row.avatarEmoji?.trim() || null,
     avatarUrl: null,
-    grad: "from-violet-500 to-fuchsia-600",
+    grad: "from-accent to-accent-strong",
     description,
     installed: true,
     preset: false,

@@ -474,13 +474,16 @@ describe("OCV5-1012: cron sideband push isolation & idempotent replay", () => {
     syncSession.mockClear();
     persistSession.mockClear();
 
-    // Idle state cron push: clears transientNotice & reconnectInFlightSet, persists, still no syncSession
+    // Idle state cron push (even when arriving in the same ms as the preceding turn's isFinal):
+    // clears transientNotice & reconnectInFlightSet, persists, still no syncSession
+    const sameMsTs = s._trackerResetServerTs ?? Date.now();
     internals.transientNotices.set("s1", { text: "旧提示", ts: Date.now() });
     internals.reconnectInFlightSet = new Set(["s1"]);
     ws.onmessage?.({
       data: JSON.stringify(
         msgFrame({
           frameSeq: 4,
+          ts: sameMsTs,
           isFinal: true,
           cronJob: { id: "daily-2", heartbeat: false, label: "晚报" },
           blocks: [{ kind: "text", text: "晚报已生成", messageId: "cron:sock-2" }],

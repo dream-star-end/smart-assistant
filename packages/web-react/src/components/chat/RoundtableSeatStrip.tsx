@@ -11,7 +11,7 @@ import { apiErrorMessage } from "../../lib/api";
 import { addRoundtableMember, requestSwarmTerminate } from "../../lib/api/wave4Api";
 import type { AuthSession, PublicModel } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { Button, Popover, PopoverContent, PopoverTrigger, Spinner, useToast } from "../ui";
+import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Spinner, StatusPill, useToast } from "../ui";
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import {
   formatRoundtableCostUsd,
@@ -166,7 +166,7 @@ export function RoundtableSeatStrip({
             data-testid="roundtable-seat-strip-planning"
             className="inline-flex shrink-0 items-center gap-1.5 pr-1 text-caption font-medium text-muted"
           >
-            <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-accent" />
+            <StatusPill tone="running" decorative className="animate-pulse" />
             <span>主模型正在动态组建席位…</span>
           </span>
         ) : (
@@ -199,8 +199,8 @@ export function RoundtableSeatStrip({
                 "group inline-flex max-w-full items-center gap-1 rounded-full border py-0.5 pl-1.5 pr-1 text-caption transition-colors",
                 isFailed
                   ? isSelected
-                    ? "border-danger/70 bg-danger-soft/75 text-fg ring-1 ring-danger/30"
-                    : "border-danger/45 bg-danger-soft/50 text-fg hover:border-danger/65 hover:bg-danger-soft/70"
+                    ? "oc-callout oc-callout-danger text-fg ring-1 ring-danger/30"
+                    : "oc-callout oc-callout-danger text-fg hover:border-status-failed/65"
                   : isSelected
                     ? "border-accent/45 bg-accent-soft/80 text-fg"
                     : "border-border bg-bg/85 text-fg hover:border-border-strong hover:bg-hover/70",
@@ -240,13 +240,15 @@ export function RoundtableSeatStrip({
                 </span>
                 <span className="max-w-[8rem] truncate font-medium text-fg">{displayName}</span>
                 {isFailed && (
-                  <span
+                  <Badge
+                    tone="danger"
+                    size="sm"
                     data-testid={`roundtable-seat-failed-tag-${member.name}`}
-                    className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-danger-soft px-1.5 py-0 text-micro font-medium text-danger"
+                    className="gap-0.5 px-1.5 py-0 text-micro"
                   >
                     <AlertTriangle size={10} aria-hidden />
                     <span>异常</span>
-                  </span>
+                  </Badge>
                 )}
                 {member.model && (
                   <span className="hidden items-center gap-0.5 text-micro text-faint sm:inline-flex">
@@ -275,8 +277,8 @@ export function RoundtableSeatStrip({
                     setConfirmRemove(isConfirmingThis ? null : member.name);
                   }}
                   className={cn(
-                    "inline-flex size-5 shrink-0 items-center justify-center rounded-full text-faint transition-colors hover:bg-danger-soft hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    isConfirmingThis && "bg-danger-soft text-danger",
+                    "inline-flex size-5 shrink-0 items-center justify-center rounded-full text-faint transition-colors hover:bg-status-failed/15 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    isConfirmingThis && "bg-status-failed/15 text-danger",
                   )}
                 >
                   <X size={11} strokeWidth={2.2} aria-hidden />
@@ -491,7 +493,7 @@ export function RoundtableSeatStrip({
         <div
           data-testid="roundtable-failed-seats-banner"
           role="alert"
-          className="mt-2 rounded-xl border border-danger/30 bg-danger-soft/40 px-3 py-2 text-caption"
+          className="oc-callout oc-callout-danger mt-2 rounded-xl px-3 py-2 text-caption"
         >
           <div className="mb-1 flex items-center gap-1.5 font-medium text-danger">
             <AlertTriangle size={13} aria-hidden className="shrink-0" />

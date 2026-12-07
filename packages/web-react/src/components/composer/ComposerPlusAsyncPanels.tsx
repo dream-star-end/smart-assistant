@@ -662,7 +662,7 @@ export default function ComposerPlusAsyncPanels({
                 <div
                   role="alert"
                   data-testid="composer-expert-team-error"
-                  className="mb-1 rounded-lg bg-danger-soft px-2.5 py-1.5 text-caption text-danger"
+                  className="oc-callout oc-callout-danger mb-1 rounded-lg px-2.5 py-1.5 text-caption text-danger"
                 >
                   {teamInstallError}
                 </div>

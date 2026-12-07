@@ -160,8 +160,9 @@ export function ForkSkillModal({
                 if (error) setError(null);
               }}
               placeholder="简述技能用途与触发场景"
+              aria-invalid={descValidation.isTooLong || undefined}
               className={cn(
-                descValidation.isTooLong && "border-danger focus-visible:ring-danger",
+                descValidation.isTooLong && "border-status-failed focus-visible:ring-status-failed",
               )}
             />
           </Field>

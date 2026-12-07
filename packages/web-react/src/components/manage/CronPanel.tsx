@@ -289,7 +289,7 @@ export function CronRunHistoryPanel({
                     >
                       {stMeta.label}
                     </span>
-                    <span className="rounded bg-hover px-1.5 py-0.5 text-[11px] text-muted">
+                    <span className="rounded bg-hover px-1.5 py-0.5 text-caption text-muted">
                       {run.trigger === "manual" ? "试跑" : "定时"}
                     </span>
                     <span className="tabular-nums text-faint">

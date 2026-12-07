@@ -195,7 +195,7 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       await desktop.page.getByText("先按北仓和南仓核对可售口径").waitFor();
       assert.equal(await desktop.page.getByText("summarize-stock.mjs").count(), 0, "level 2 is narrative and counts only");
       await desktop.page.getByTestId("process-detail-toggle").click();
-      assert.equal(await desktop.page.getByText("summarize-stock.mjs").count(), 0, "level 3 shows human step titles before tech details");
+      assert.equal(await desktop.page.getByTestId("process-step-tech").count(), 0, "level 3 shows human step titles before tech details");
       await desktop.page.getByTestId("process-step-row").filter({ hasText: "运行命令" }).getByRole("button").first().click();
       await desktop.page.getByTestId("process-step-tech").locator("pre").getByText("summarize-stock.mjs").waitFor();
       await desktop.page.screenshot({ path: join(shots, "ocv5-265-manus-desktop-expanded.png") });
@@ -237,7 +237,7 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       });
       console.log("MOBILE_GROUP_STABLE", JSON.stringify(stableGeometry));
       await stableGroup.tap();
-      assert.equal(await mobile.page.getByText("summarize-stock.mjs").count(), 0);
+      assert.equal(await mobile.page.getByTestId("process-step-tech").count(), 0);
           await mobile.page.getByTestId("process-step-row").filter({ hasText: "运行命令" }).getByRole("button").first().tap();
       await mobile.page.getByTestId("process-step-tech").locator("pre").getByText("summarize-stock.mjs").waitFor();
       const userAfter = await mobile.page.getByText("做一版库存看板").boundingBox();
@@ -505,13 +505,13 @@ test("completed goal diagnostics stay folded, exact raw survives and current doc
   const out = join(tmpdir(), "oc-goal-diagnostic-" + process.pid);
   const negative = process.env.OC_GOAL_DIAGNOSTIC_NEGATIVE === "1";
   const rendererFamily = MODULE_FAMILIES.messageRenderer();
-  const currentSource = readModuleFamilySource(rendererFamily.entryFile, rendererFamily.extraDirsOrFiles);
+  const currentSource = readFileSync(rendererFamily.entryFile, "utf8");
   const historicalSource = execFileSync("git", [
     "show", "1935342a5bb212e26fbc9a7d13c36292ea39f2bd:packages/web-react/src/components/MessageRenderer.tsx",
   ], { cwd: join(here, "../../.."), encoding: "utf8" });
   const goalBranch = /^[ \t]*case "goal":\n[\s\S]*?(?=^[ \t]*case "permission":)/m;
   const currentMatches = currentSource.match(new RegExp(goalBranch.source, "gm")) ?? [];
-  assert.equal(currentMatches.length, 1, "expected exactly one goal branch in MessageRenderer module family");
+  assert.equal(currentMatches.length, 1, "expected exactly one goal branch in MessageRenderer.tsx");
   const currentBranch = currentMatches[0];
   const historicalBranch = historicalSource.match(goalBranch)?.[0];
   assert.ok(currentBranch && historicalBranch, "exact goal branches must exist");

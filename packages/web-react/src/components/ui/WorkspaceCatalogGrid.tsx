@@ -82,7 +82,7 @@ export function WorkspaceCatalogGrid<T>({
   ) : items.length === 0 && empty ? (
     <div
       data-testid={empty.testId}
-      className={empty.wrapperClassName ?? "rounded-[18px] border border-border bg-surface py-10"}
+      className={empty.wrapperClassName ?? "rounded-2xl border border-border bg-surface py-10"}
     >
       <EmptyState icon={empty.icon} title={empty.title} hint={empty.hint} action={empty.action} />
     </div>

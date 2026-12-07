@@ -57,7 +57,6 @@ let markdownImplModule: MarkdownImplModule | null = null;
 let markdownImplPending: Promise<MarkdownImplModule> | null = null;
 
 function loadMarkdownImpl(): Promise<MarkdownImplModule> {
-  if (markdownImplModule) return Promise.resolve(markdownImplModule);
   if (!markdownImplPending) {
     markdownImplPending = import("./MarkdownImpl").then(
       (mod) => {
@@ -74,13 +73,19 @@ function loadMarkdownImpl(): Promise<MarkdownImplModule> {
 }
 
 const RetryableMarkdownImpl = createRetryableLazy(() => loadMarkdownImpl());
+let markdownImplPrefetch: Promise<MarkdownImplModule> | null = null;
 
 /** Kick the lazy chunk as soon as a session mounts, before the first Suspense. */
 export function prefetchMarkdownImpl(): Promise<MarkdownImplModule> {
-  return loadMarkdownImpl().then(async (mod) => {
-    await RetryableMarkdownImpl.preload();
-    return mod;
-  });
+  if (!markdownImplPrefetch) {
+    markdownImplPrefetch = (
+      RetryableMarkdownImpl.preload() as Promise<MarkdownImplModule>
+    ).catch((err: unknown) => {
+      markdownImplPrefetch = null;
+      throw err;
+    });
+  }
+  return markdownImplPrefetch;
 }
 
 type HtmlFenceFallback = {

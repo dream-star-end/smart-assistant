@@ -143,7 +143,7 @@ export function BoardPage(props: {
                       take={c.shown}
                       className="st-shot-row-thumb w-24 aspect-video rounded-lg shrink-0"
                     />
-                    <span className="st-h3 st-shot-row-title min-w-0 truncate text-[13.5px]">
+                    <span className="st-h3 st-shot-row-title min-w-0 truncate text-section">
                       #{c.shot.ordinal + 1} {c.spec.title ?? ''}
                     </span>
                     <span className="st-cap st-shot-row-desc min-w-0 flex-1 truncate">

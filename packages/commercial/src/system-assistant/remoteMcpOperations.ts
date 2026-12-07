@@ -5,7 +5,12 @@ import type { SystemActionExecution } from '@openclaude/storage'
 import type { SystemActionResult } from '@openclaude/protocol'
 import { query, type QueryRunner } from '../db/queries.js'
 import { RemoteMcpError, validateRemoteMcpUrl } from '../mcp/remoteMcpClient.js'
-import { normalizeRemoteMcpSlug, RemoteMcpService, type RemoteMcpServerView } from '../mcp/remoteMcpService.js'
+import {
+  isSameRemoteMcpOrigin,
+  normalizeRemoteMcpSlug,
+  RemoteMcpService,
+  type RemoteMcpServerView,
+} from '../mcp/remoteMcpService.js'
 import { withPgActionReceipt } from './pgReceipts.js'
 import { SystemOperationRejected, type SystemActor, type SystemOperation } from './operations.js'
 
@@ -45,7 +50,12 @@ const updatePatchSchema = z.object({
 }).strict().refine(v => Object.keys(v).length > 0, 'empty patch')
 
 const updateInput = z.object({ serverId: uuidSchema, patch: updatePatchSchema }).strict()
-const updateFrozen = z.object({ serverId: uuidSchema, patch: updatePatchSchema, version: versionSchema }).strict()
+const updateFrozen = z.object({
+  serverId: uuidSchema,
+  patch: updatePatchSchema,
+  version: versionSchema,
+  clearCredentials: z.boolean().optional(),
+}).strict()
 
 const toggleInput = z.object({ serverId: uuidSchema, enabled: z.boolean() }).strict()
 const toggleFrozen = z.object({ serverId: uuidSchema, enabled: z.boolean(), version: versionSchema }).strict()
@@ -221,58 +231,108 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
         if (!current) throw new SystemOperationRejected('NOT_FOUND')
         const patch: z.infer<typeof updatePatchSchema> = { ...parsed.patch }
         if (patch.url !== undefined) patch.url = validateUrlOrReject(patch.url, env)
+        const originChanged =
+          patch.url !== undefined && !isSameRemoteMcpOrigin(current.url, patch.url)
         const before: { label: string; value: string }[] = []
         const after: { label: string; value: string }[] = []
         if (patch.name !== undefined) { before.push({ label: '名称', value: safeLabel(current.name, current.slug) }); after.push({ label: '名称', value: safeLabel(patch.name, current.slug) }) }
         if (patch.url !== undefined) { before.push({ label: '服务地址', value: current.url }); after.push({ label: '服务地址', value: patch.url }) }
         if (patch.transport !== undefined) { before.push({ label: '传输协议', value: current.transport }); after.push({ label: '传输协议', value: patch.transport }) }
         if (patch.enabled !== undefined) { before.push({ label: '启用状态', value: current.enabled ? '启用' : '停用' }); after.push({ label: '启用状态', value: patch.enabled ? '启用' : '停用' }) }
+        if (originChanged) {
+          before.push({ label: '鉴权凭证', value: '绑定于原服务源' })
+          after.push({ label: '鉴权凭证', value: '跨源修改将清空旧凭证并重置为无鉴权（需重新录入）' })
+        }
         return {
-          args: { serverId: parsed.serverId, patch, version: current.version },
+          args: {
+            serverId: parsed.serverId,
+            patch,
+            version: current.version,
+            clearCredentials: originChanged,
+          },
           expectedVersion: current.version,
           resourceKey: `remote-mcp:${actor.userId}:${parsed.serverId}`,
           preview: {
             title: '修改远程 MCP 配置',
-            description: `更新远程 MCP 服务「${safeLabel(current.name, current.slug)}」的基础配置（不改动已保存的加密凭证）。`,
+            description: originChanged
+              ? `更新远程 MCP 服务「${safeLabel(current.name, current.slug)}」的基础配置（跨源更改服务地址将清空已保存的加密凭证，防止旧密钥转发到新目标）。`
+              : `更新远程 MCP 服务「${safeLabel(current.name, current.slug)}」的基础配置（同源修改，不改动已保存的加密凭证）。`,
             scope: parsed.serverId,
             before, after,
-            consequences: [
-              '若更改地址或协议，旧的工具列表快照将被清空，需重新探测。',
-              '不会暴露或修改已加密存储的鉴权凭证。',
-            ],
+            consequences: originChanged
+              ? [
+                  '服务源（协议/主机/端口）发生变更，已保存的 Token、鉴权 Header 和秘密查询参数将被强制清空并重置为无鉴权，保存后请在设置页重新录入凭证。',
+                  '旧的工具列表快照将被清空，需重新探测。',
+                ]
+              : [
+                  '若更改地址或协议，旧的工具列表快照将被清空，需重新探测。',
+                  '同源修改不会暴露或修改已加密存储的鉴权凭证。',
+                ],
             price: { kind: 'none', label: '修改远程 MCP 不收费' },
-            destructive: false,
+            destructive: originChanged,
           },
         }
       },
       authorizeExecution: async (actor, execution) => {
         await deps.authorize(actor)
         const args = updateFrozen.parse(execution.args)
-        if (args.patch.url !== undefined) validateUrlOrReject(args.patch.url, env)
+        if (args.patch.url !== undefined) {
+          validateUrlOrReject(args.patch.url, env)
+          const current = await readServer(actor.userId, args.serverId)
+          if (
+            current &&
+            !isSameRemoteMcpOrigin(current.url, args.patch.url) &&
+            args.clearCredentials !== true
+          ) {
+            throw new SystemOperationRejected('CONFLICT')
+          }
+        }
         if (execution.expectedVersion !== args.version) throw new SystemOperationRejected('CONFLICT')
       },
       execute: async (actor, execution) => effect(actor, execution, async runner => {
         const args = updateFrozen.parse(execution.args)
         const connChanged = args.patch.url !== undefined || args.patch.transport !== undefined
+        const clearCredentials = args.clearCredentials === true
         const res = await query(
           `UPDATE user_remote_mcp_servers
               SET name = COALESCE($3, name),
                   url = COALESCE($4, url),
                   transport = COALESCE($5, transport),
                   enabled = COALESCE($6, enabled),
+                  auth_type = CASE WHEN $8::boolean THEN 'none' ELSE auth_type END,
+                  encrypted_credentials = CASE WHEN $8::boolean THEN NULL ELSE encrypted_credentials END,
+                  credentials_nonce = CASE WHEN $8::boolean THEN NULL ELSE credentials_nonce END,
+                  credentials_aad_seed = CASE WHEN $8::boolean THEN NULL ELSE credentials_aad_seed END,
+                  credential_header_keys = CASE WHEN $8::boolean THEN '[]'::jsonb ELSE credential_header_keys END,
                   tools_snapshot_json = CASE WHEN $7::boolean THEN '[]'::jsonb ELSE tools_snapshot_json END,
                   last_probed_at = CASE WHEN $7::boolean THEN NULL ELSE last_probed_at END,
                   last_probe_error = CASE WHEN $7::boolean THEN NULL ELSE last_probe_error END,
                   updated_at = NOW()
-            WHERE id = $1 AND user_id = $2::bigint AND xmin::text = $8`,
-          [args.serverId, actor.userId, args.patch.name ?? null, args.patch.url ?? null, args.patch.transport ?? null, args.patch.enabled ?? null, connChanged, args.version],
+            WHERE id = $1 AND user_id = $2::bigint AND xmin::text = $9`,
+          [
+            args.serverId,
+            actor.userId,
+            args.patch.name ?? null,
+            args.patch.url ?? null,
+            args.patch.transport ?? null,
+            args.patch.enabled ?? null,
+            connChanged,
+            clearCredentials,
+            args.version,
+          ],
           runner,
         )
         if ((res.rowCount ?? 0) === 0) {
           const exists = await query('SELECT 1 FROM user_remote_mcp_servers WHERE id = $1 AND user_id = $2::bigint', [args.serverId, actor.userId], runner)
           throw new SystemOperationRejected((exists.rowCount ?? 0) > 0 ? 'CONFLICT' : 'NOT_FOUND')
         }
-        return { completion: 'done', summary: '已更新远程 MCP 配置。', effectReference: `remote-mcp:${args.serverId}` }
+        return {
+          completion: 'done',
+          summary: clearCredentials
+            ? '已更新远程 MCP 配置；因目标源变更已清空旧凭证，请重新录入。'
+            : '已更新远程 MCP 配置。',
+          effectReference: `remote-mcp:${args.serverId}`,
+        }
       }),
     },
     {

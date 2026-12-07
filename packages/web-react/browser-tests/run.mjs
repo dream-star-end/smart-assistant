@@ -336,7 +336,7 @@ const serveBuiltAsset = (route, request) => {
   if (name && ASSET_MIME[ext] && existsSync(file)) {
     return route.fulfill({ status: 200, contentType: ASSET_MIME[ext], body: readFileSync(file) });
   }
-  if (url.pathname.startsWith("/assets/") && ASSET_MIME[ext]) {
+  if ((url.pathname.startsWith("/assets/") || url.pathname.startsWith("/icons/")) && ASSET_MIME[ext]) {
     const publicFile = resolve(PUBLIC_ASSET_DIR, `.${url.pathname}`);
     if (publicFile.startsWith(`${PUBLIC_ASSET_DIR}/`) && existsSync(publicFile)) {
       return route.fulfill({ status: 200, contentType: ASSET_MIME[ext], body: readFileSync(publicFile) });
@@ -347,6 +347,14 @@ const serveBuiltAsset = (route, request) => {
 };
 // 先注册 catch-all,再注册 harness 页:playwright 后注册者优先,harness URL 命中专用处理。
 await page.route("**/*", serveBuiltAsset);
+await page.route("**/api/marketplace/my-publishes", (route, request) => {
+  if (request.method() !== "GET") return route.fallback();
+  return route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ publishes: [] }),
+  });
+});
 await page.route("**/api/agents", (route, request) => {
   if (request.method() !== "GET") return route.fallback();
   return route.fulfill({
@@ -735,7 +743,7 @@ await check("T2 「+」菜单不再含「添加附件」且不常驻挡住输入
   if (await menuAttach.count() !== 0) {
     throw new Error("「+」菜单仍残留「添加附件」项");
   }
-  const goalItem = page.getByRole("menuitem", { name: "设定目标" });
+  const goalItem = page.getByRole("menuitem", { name: "会话目标" });
   await goalItem.waitFor({ state: "visible", timeout: 3000 });
   await page.keyboard.press("Escape");
   await goalItem.waitFor({ state: "hidden", timeout: 3000 });
@@ -854,15 +862,15 @@ await check("T6 惰性 Agent tape record 水合为真实 ToolCard", async () => 
   }
 });
 
-await check("T7 点「+」→「设定目标」→ 目标对话框弹出", async () => {
+await check("T7 点「+」→「会话目标」→ 激活目标草稿标签且可取消", async () => {
   await plusButton.click();
-  const goalItem = page.getByText("设定目标");
+  const goalItem = page.getByRole("menuitem", { name: "会话目标" });
   await goalItem.waitFor({ state: "visible", timeout: 3000 });
   await goalItem.click();
-  const dialog = page.getByRole("dialog");
-  await dialog.waitFor({ state: "visible", timeout: 3000 });
-  await page.keyboard.press("Escape");
-  await dialog.waitFor({ state: "hidden", timeout: 3000 });
+  const chip = primaryComposer.getByTestId("composer-goal-draft-chip");
+  await chip.waitFor({ state: "visible", timeout: 3000 });
+  await primaryComposer.getByTestId("composer-goal-draft-dismiss").click();
+  await chip.waitFor({ state: "hidden", timeout: 3000 });
 });
 
 async function scrollTimelineDiagnostic(stage) {
@@ -2158,12 +2166,15 @@ await check("T25 390×844 整页:顶栏入口不被挤出、宽正文不被裁�
     );
   }
 
-  // ③ 顶栏与输入坞底栏入口全在 390px 视口内（OCV5-843/844/862/872：余额/站内信迁侧栏底，
-  //    智能体常驻顶栏主位，会话内查找收敛在顶栏「更多操作」菜单，模型选择迁输入坞底栏）。
+  // ③ 顶栏与输入坞底栏入口全在 390px 视口内（OCV5-843/844/862/872/1068：余额/站内信迁侧栏底，
+  //    顶栏移除专家选择胶囊后扶正会话标题，会话内查找收敛在顶栏「更多操作」菜单，模型选择迁输入坞底栏）。
   const mobileHeader = mobilePage.locator('[data-product-entry-scope="chat-header"]');
+  if ((await mobileHeader.getByTestId("chat-agent-chip").count()) !== 0) {
+    throw new Error("移动端顶栏仍残留已移除的 chat-agent-chip (OCV5-1068)");
+  }
   const headerEntries = [
     [mobileHeader.getByRole("button", { name: "打开菜单" }), "汉堡(唯一的移动侧栏入口)"],
-    [mobileHeader.getByTestId("chat-agent-chip"), "智能体切换胶囊"],
+    [mobileHeader.getByTestId("chat-session-title"), "顶栏会话标题"],
     [mobileHeader.getByTestId("header-overflow-trigger"), "顶栏更多操作(含会话内查找)"],
     [mobilePage.getByRole("button", { name: "选择对话模型" }), "底栏模型选择器"],
   ];
@@ -3068,13 +3079,13 @@ await check("T48 引擎冷启动阶段显示准备中文案，首内容清除且
   }
   try {
     await page.evaluate(() => window.__replayDrive.pushEngineStartupStatus("engine_starting"));
-    // OCV5-846: engine_starting/engine_resuming 统一使用温和文案「正在准备中…」，不暴露底层引擎术语也不误标思考中。
-    await replayRoot.getByText(/正在准备中/).waitFor({ state: "visible", timeout: 3000 });
+    // OCV5-846 / TurnActivity: engine_starting/engine_resuming 统一使用精简温和文案「正在准备」，不暴露底层引擎术语也不误标思考中。
+    await replayRoot.getByText(/正在准备/).waitFor({ state: "visible", timeout: 3000 });
     if (await replayRoot.getByLabel("生成中").getByText(/思考中|无新数据|深度思考|启动引擎/).count()) {
       throw new Error("引擎启动期活动行被误标成思考中/卡住或泄漏引擎术语");
     }
     await page.evaluate(() => window.__replayDrive.pushEngineStartupStatus("engine_resuming"));
-    await replayRoot.getByText(/正在准备中/).waitFor({ state: "visible", timeout: 3000 });
+    await replayRoot.getByText(/正在准备/).waitFor({ state: "visible", timeout: 3000 });
     if (await replayRoot.getByLabel("生成中").getByText(/恢复会话|思考中|深度思考/).count()) {
       throw new Error("会话恢复期活动行被误标成思考中或泄漏恢复会话术语");
     }
@@ -3082,7 +3093,7 @@ await check("T48 引擎冷启动阶段显示准备中文案，首内容清除且
     await page.evaluate(() => window.__replayDrive.pushRetrySuccess());
     await waitForReplay((state) => !state.sending, "引擎启动证明轮没有被 final 正常收尾");
   }
-  if (await replayRoot.getByText(/正在准备中|正在启动引擎|正在恢复会话/).count()) {
+  if (await replayRoot.getByText(/正在准备|正在启动引擎|正在恢复会话/).count()) {
     throw new Error("终态后引擎启动文案仍粘在时间线上");
   }
 });
@@ -3096,20 +3107,20 @@ await check("T74 stale engine starting after resume shows an honest label; detac
   const activity = replayRoot.getByLabel("生成中");
   try {
     await page.evaluate(() => window.__replayDrive.pushEngineStartupStatus("engine_starting"));
-    await activity.getByText(/正在准备中/).waitFor({ state: "visible", timeout: 3000 });
+    await activity.getByText(/正在准备/).waitFor({ state: "visible", timeout: 3000 });
     await page.evaluate(() => window.__replayDrive.ageTurnClock(1_163_000));
     await activity.getByText(/处理时间较长，仍在思考中/).waitFor({ state: "visible", timeout: 3000 });
-    if (await activity.getByText(/正在准备中|启动引擎|无新数据/).count()) {
+    if (await activity.getByText(/正在准备|启动引擎|无新数据/).count()) {
       throw new Error("切回时启动态已过期,活动行仍显示启动文案或焦虑文案");
     }
     await page.evaluate(() => window.__replayDrive.pushDetachedSnapshot(null));
     await activity.getByText(/正在后台处理中/).waitFor({ state: "visible", timeout: 3000 });
-    if (await activity.getByText(/正在准备中|启动引擎/).count()) {
+    if (await activity.getByText(/正在准备|启动引擎/).count()) {
       throw new Error("hello detached 快照后仍显示启动文案");
     }
     await page.evaluate(() => window.__replayDrive.pushModelThinking(true));
     await activity.getByText(/深度思考中/).waitFor({ state: "visible", timeout: 3000 });
-    if (await activity.getByText(/正在后台处理中|后台运行中|正在准备中|启动引擎/).count()) {
+    if (await activity.getByText(/正在后台处理中|后台运行中|正在准备|启动引擎/).count()) {
       throw new Error("新帧到达后 detached / 启动文案仍粘着");
     }
     await page.evaluate(() => window.__replayDrive.pushModelThinking(false));
@@ -3117,7 +3128,7 @@ await check("T74 stale engine starting after resume shows an honest label; detac
     await page.evaluate(() => window.__replayDrive.pushRetrySuccess());
     await waitForReplay((state) => !state.sending, "切回证明轮没有被 final 正常收尾");
   }
-  if (await replayRoot.getByText(/正在准备中|正在启动引擎|正在后台处理中|后台运行中|深度思考中/).count()) {
+  if (await replayRoot.getByText(/正在准备|正在启动引擎|正在后台处理中|后台运行中|深度思考中/).count()) {
     throw new Error("终态后启动/后台/思考文案仍粘在时间线上");
   }
 });
@@ -3130,11 +3141,11 @@ await check("T70 empty thinking clears engine starting and shows deep thinking",
   }
   try {
     await page.evaluate(() => window.__replayDrive.pushEngineStartupStatus("engine_starting"));
-    await replayRoot.getByText(/正在准备中/).waitFor({ state: "visible", timeout: 3000 });
+    await replayRoot.getByText(/正在准备/).waitFor({ state: "visible", timeout: 3000 });
     await page.evaluate(() => window.__replayDrive.pushModelThinking(true));
     const activity = replayRoot.getByLabel("生成中");
     await activity.getByText(/深度思考中/).waitFor({ state: "visible", timeout: 3000 });
-    if (await replayRoot.getByText(/正在准备中|正在启动引擎/).count()) {
+    if (await replayRoot.getByText(/正在准备|正在启动引擎/).count()) {
       throw new Error("模型已开始思考,活动行仍挂着启动文案");
     }
     if (await activity.getByText(/无新数据|执行操作/).count()) {
@@ -3150,7 +3161,7 @@ await check("T70 empty thinking clears engine starting and shows deep thinking",
     await page.evaluate(() => window.__replayDrive.pushRetrySuccess());
     await waitForReplay((state) => !state.sending, "模型思考证明轮没有被 final 正常收尾");
   }
-  if (await replayRoot.getByText(/正在准备中|正在启动引擎|深度思考中/).count()) {
+  if (await replayRoot.getByText(/正在准备|正在启动引擎|深度思考中/).count()) {
     throw new Error("终态后启动/思考文案仍粘在时间线上");
   }
 });
@@ -3526,6 +3537,8 @@ await check("T41 Codex 密度 token：Composer/ToolCard/Sidebar 在 1440 与 390
     await page.evaluate(() => {
       localStorage.removeItem("oc_v5_sidebar_nav_sections_mobile_v1");
       localStorage.removeItem("oc_v5_sidebar_nav_sections_v1");
+      localStorage.removeItem("oc_v5_sidebar_more_tools_collapsed_v2");
+      localStorage.removeItem("oc_v5_sidebar_more_tools_collapsed_mobile_v2");
       document.documentElement.classList.remove("dark");
     });
     if (DEFAULT_VIEWPORT) await page.setViewportSize(DEFAULT_VIEWPORT);
@@ -3658,15 +3671,14 @@ await check("T42 设置壳 390 单列可切各分区（含内嵌记忆）、1440
     throw new Error("设置壳探针默认就把 Dialog 打开了，会盖住其余 harness");
   }
 
-  // OCV5-992 / OCV5-1025：390 三列宫格用 narrowLabel 短名，覆盖账户/用量/偏好/记忆(内嵌)/快捷键/反馈/关于。
-  const SECTIONS = [
-    ["账户", "积分余额"],
-    ["用量", "会话用量明细"],
-    ["偏好", "外观"],
-    ["记忆", "还没有长期记忆"],
-    ["快捷键", "重置为默认值"],
-    ["反馈", "反馈内容"],
-    ["关于", "Clarvy · 让复杂，从简。"],
+  // 390 移动端采用原生全屏分组首页 + 二级钻入（无 tablist，不展示快捷键），覆盖账户/用量与计费/通用/记忆(内嵌)/反馈/关于。
+  const MOBILE_SECTIONS = [
+    ["account", "账户", "积分余额"],
+    ["usage", "用量与计费", "会话用量明细"],
+    ["preferences", "通用", "外观"],
+    ["memory", "记忆", "还没有长期记忆"],
+    ["feedback", "反馈", "反馈内容"],
+    ["about", "关于", "Clarvy · 让复杂，从简。"],
   ];
 
   async function assertNoOverflow(dialog, label) {
@@ -3683,19 +3695,17 @@ await check("T42 设置壳 390 单列可切各分区（含内嵌记忆）、1440
     await dialog.waitFor({ state: "visible", timeout: 6000 });
     await assertNoOverflow(dialog, `${viewport} ${theme}`);
 
-    const tablist = dialog.getByRole("tablist", { name: "设置分区" });
-    const orientation = await tablist.getAttribute("aria-orientation");
     if (viewport === "390") {
-      if (orientation === "vertical") {
-        throw new Error(`390 仍渲染了竖导航(${theme})`);
+      if ((await dialog.getByRole("tablist").count()) !== 0) {
+        throw new Error(`390 移动端不应渲染 tablist(${theme})`);
       }
-      const navBox = await tablist.boundingBox();
-      const panel = dialog.getByRole("tabpanel");
-      const panelBox = await panel.boundingBox();
-      if (navBox && panelBox && Math.abs(navBox.y - panelBox.y) < 8 && navBox.x + navBox.width <= panelBox.x + 8) {
-        throw new Error(`390 出现 master-detail 并排(${theme})`);
+      await dialog.getByTestId("settings-mobile-home").waitFor({ state: "visible", timeout: 3000 });
+      if ((await dialog.getByRole("button", { name: /快捷键/ }).count()) !== 0) {
+        throw new Error(`390 移动端首页不应展示快捷键入口(${theme})`);
       }
     } else {
+      const tablist = dialog.getByRole("tablist", { name: "设置分区" });
+      const orientation = await tablist.getAttribute("aria-orientation");
       if (orientation !== "vertical") {
         throw new Error(`1440 没有竖导航(${theme}): ${orientation}`);
       }
@@ -3716,16 +3726,21 @@ await check("T42 设置壳 390 单列可切各分区（含内嵌记忆）、1440
   try {
     await page.setViewportSize({ width: 390, height: 844 });
     await probe.getByRole("button", { name: "打开设置壳" }).click();
-    await assertTheme("light", "390");
     const dialog = page.getByRole("dialog", { name: "设置" });
-    for (const [name, marker] of SECTIONS) {
-      const tab = dialog.getByRole("tab", { name, exact: true });
-      await tab.click();
-      if ((await tab.getAttribute("aria-selected")) !== "true") {
-        throw new Error(`390 切到「${name}」后未选中`);
+    await dialog.waitFor({ state: "visible", timeout: 6000 });
+    // SettingsShellProbe 传入 initialSection="about"，390 移动端直达二级详情页，点击「返回设置」回到原生分组首页。
+    await dialog.getByTestId("settings-mobile-detail-title").waitFor({ state: "visible", timeout: 3000 });
+    await dialog.getByRole("button", { name: "返回设置" }).click();
+    await assertTheme("light", "390");
+    for (const [id, title, marker] of MOBILE_SECTIONS) {
+      await dialog.locator(`[data-mobile-section="${id}"]`).click();
+      const detailTitle = dialog.getByTestId("settings-mobile-detail-title");
+      await detailTitle.waitFor({ state: "visible", timeout: 3000 });
+      if (((await detailTitle.textContent()) ?? "").trim() !== title) {
+        throw new Error(`390 钻入「${id}」后标题不匹配: ${await detailTitle.textContent()}`);
       }
       await dialog.getByText(marker, { exact: true }).waitFor({ state: "visible", timeout: 5000 });
-      if (name === "账户") {
+      if (id === "account") {
         await dialog.getByTestId("account-quota-card").waitFor({ state: "visible", timeout: 3000 });
         await dialog.getByText("订单生效，旧额度结清", { exact: false }).waitFor({ state: "visible" });
         const ledger = await dialog.getByRole("list").filter({ hasText: "旧额度结清" }).innerText();
@@ -3733,13 +3748,15 @@ await check("T42 设置壳 390 单列可切各分区（含内嵌记忆）、1440
           throw new Error(`订单替换免费额度仍误报到期/扣费: ${ledger}`);
         }
       }
-      if (name === "偏好") {
+      if (id === "preferences") {
         await dialog.getByTestId("theme-selector-grid").waitFor({ state: "visible", timeout: 3000 });
       }
-      if (name === "记忆") {
+      if (id === "memory") {
         await dialog.getByTestId("memory-workspace").waitFor({ state: "visible", timeout: 3000 });
       }
-      await assertNoOverflow(dialog, `390 分区 ${name}`);
+      await assertNoOverflow(dialog, `390 分区 ${title}`);
+      await dialog.getByRole("button", { name: "返回设置" }).click();
+      await dialog.getByTestId("settings-mobile-home").waitFor({ state: "visible", timeout: 3000 });
     }
     await assertTheme("dark", "390");
 

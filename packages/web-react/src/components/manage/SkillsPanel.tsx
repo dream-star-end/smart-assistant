@@ -1233,7 +1233,8 @@ export function CreateSkillModal({
                 if (error) setError(null);
               }}
               placeholder="整理本周工作进展并输出结构化周报时使用。"
-              className={cn(descValidation.isTooLong && "border-danger focus-visible:ring-danger")}
+              aria-invalid={descValidation.isTooLong || undefined}
+              className={cn(descValidation.isTooLong && "border-status-failed focus-visible:ring-status-failed")}
             />
           </Field>
           <Field label="标签（可选）" hint="用逗号或空格分隔，例如：办公, 周报">

@@ -227,11 +227,37 @@ function headerKeysOf(creds: RemoteMcpCredentials): string[] {
   return [...headerKeys, ...queryKeys]
 }
 
+/**
+ * Canonical origin (`protocol + hostname + effective port`) for binding stored
+ * Remote MCP credentials strictly to their intended destination origin (P1-5).
+ */
+export function canonicalRemoteMcpOrigin(rawUrl: string | URL): string {
+  const u = rawUrl instanceof URL ? rawUrl : new URL(rawUrl)
+  const protocol = u.protocol.toLowerCase()
+  const hostname = u.hostname.toLowerCase()
+  const effectivePort =
+    u.port !== '' ? u.port : protocol === 'https:' ? '443' : protocol === 'http:' ? '80' : ''
+  return `${protocol}//${hostname}:${effectivePort}`
+}
+
+export function isSameRemoteMcpOrigin(a: string | URL, b: string | URL): boolean {
+  try {
+    return canonicalRemoteMcpOrigin(a) === canonicalRemoteMcpOrigin(b)
+  } catch {
+    return false
+  }
+}
+
+type StoredCredentialsEnvelope = RemoteMcpCredentials & {
+  boundOrigin?: string
+}
+
 function encryptCredentialsForRow(
   creds: RemoteMcpCredentials,
   userId: number,
   serverId: string,
   env: NodeJS.ProcessEnv,
+  boundOrigin: string,
 ): {
   encrypted: Buffer | null
   nonce: Buffer | null
@@ -243,7 +269,8 @@ function encryptCredentialsForRow(
   }
   const aadSeed = randomBytes(16).toString('hex')
   const key = loadKmsKey(env)
-  const plaintext = Buffer.from(JSON.stringify(creds), 'utf8')
+  const envelope: StoredCredentialsEnvelope = { ...creds, boundOrigin }
+  const plaintext = Buffer.from(JSON.stringify(envelope), 'utf8')
   try {
     const { ciphertext, nonce } = encrypt(plaintext, key, remoteMcpAad(aadSeed, userId, serverId))
     return {
@@ -261,6 +288,7 @@ function encryptCredentialsForRow(
 function decryptCredentialsFromRow(
   row: RemoteMcpServerRow,
   env: NodeJS.ProcessEnv,
+  targetUrl?: string | URL,
 ): RemoteMcpCredentials {
   if (!row.encrypted_credentials || !row.credentials_nonce) {
     return { authType: 'none' }
@@ -281,11 +309,31 @@ function decryptCredentialsFromRow(
       key,
       remoteMcpAad(row.credentials_aad_seed, row.user_id, row.id),
     )
-    const parsed = JSON.parse(plainBuf.toString('utf8')) as RemoteMcpCredentials
+    const parsed = JSON.parse(plainBuf.toString('utf8')) as StoredCredentialsEnvelope
     if (!parsed || typeof parsed !== 'object') {
       throw new RemoteMcpError('UPSTREAM_AUTH_FAILED', 'Corrupted credential payload', 500)
     }
-    return parsed
+    if (typeof parsed.boundOrigin === 'string' && parsed.boundOrigin.length > 0) {
+      let targetOrigin: string
+      try {
+        targetOrigin = canonicalRemoteMcpOrigin(targetUrl ?? row.url)
+      } catch {
+        throw new RemoteMcpError(
+          'UPSTREAM_AUTH_FAILED',
+          'Stored credentials origin could not be verified against target URL',
+          400,
+        )
+      }
+      if (parsed.boundOrigin !== targetOrigin) {
+        throw new RemoteMcpError(
+          'UPSTREAM_AUTH_FAILED',
+          'Stored credentials are bound to a different origin and cannot be forwarded',
+          400,
+        )
+      }
+    }
+    const { boundOrigin: _ignoredOrigin, ...cleanCreds } = parsed
+    return cleanCreds as RemoteMcpCredentials
   } finally {
     if (plainBuf) zeroBuffer(plainBuf)
     zeroBuffer(key)
@@ -446,7 +494,13 @@ export class RemoteMcpService {
 
     const slug = normalizeRemoteMcpSlug(input.slug, name)
     const serverId = randomUUID()
-    const enc = encryptCredentialsForRow(creds, userId, serverId, this.env)
+    const enc = encryptCredentialsForRow(
+      creds,
+      userId,
+      serverId,
+      this.env,
+      canonicalRemoteMcpOrigin(url),
+    )
     const enabled = input.enabled !== false
 
     let row: RemoteMcpServerRow
@@ -518,10 +572,12 @@ export class RemoteMcpService {
         : existing.url
     const nextTransport =
       patch.transport !== undefined ? validateTransport(patch.transport) : existing.transport
-    const nextAuthType =
+    let nextAuthType =
       patch.authType !== undefined ? validateAuthType(patch.authType) : existing.auth_type
     const nextEnabled =
       patch.enabled !== undefined ? Boolean(patch.enabled) : existing.enabled
+    const originChanged = !isSameRemoteMcpOrigin(existing.url, nextUrl)
+    const nextOrigin = canonicalRemoteMcpOrigin(nextUrl)
 
     let encPayload: {
       encrypted: Buffer | null
@@ -536,6 +592,35 @@ export class RemoteMcpService {
 
     if (patch.clearCredentials) {
       encPayload = { encrypted: null, nonce: null, aadSeed: null, headerKeys: [] }
+      if (originChanged && patch.authType === undefined) {
+        nextAuthType = 'none'
+      }
+    } else if (originChanged) {
+      // P1-5: Cross-origin URL updates must NEVER inherit or forward prior credentials
+      // (bearer token, auth headers, or secret query params). Caller must either re-enter
+      // credentials for the new origin, clear them, or switch to authType='none'.
+      if (nextAuthType === 'none') {
+        if (hasNewQueryInput) {
+          const creds = buildCredentialsFromInput('none', undefined, undefined, patch.queryParams)
+          encPayload = encryptCredentialsForRow(creds, userId, existing.id, this.env, nextOrigin)
+        } else {
+          encPayload = { encrypted: null, nonce: null, aadSeed: null, headerKeys: [] }
+        }
+      } else {
+        if (!hasNewHeaderAuthInput) {
+          throw new RemoteMcpError(
+            'BAD_REQUEST',
+            'Credentials must be re-entered or cleared when changing URL to a different origin',
+          )
+        }
+        const creds = buildCredentialsFromInput(
+          nextAuthType,
+          patch.bearerToken,
+          patch.headers,
+          patch.queryParams,
+        )
+        encPayload = encryptCredentialsForRow(creds, userId, existing.id, this.env, nextOrigin)
+      }
     } else if (
       patch.authType === 'none' &&
       existing.auth_type !== 'none' &&
@@ -546,14 +631,14 @@ export class RemoteMcpService {
       if (nextAuthType === 'none') {
         if (hasNewQueryInput) {
           const creds = buildCredentialsFromInput('none', undefined, undefined, patch.queryParams)
-          encPayload = encryptCredentialsForRow(creds, userId, existing.id, this.env)
+          encPayload = encryptCredentialsForRow(creds, userId, existing.id, this.env, nextOrigin)
         }
       } else if (nextAuthType === existing.auth_type) {
         let nextBearerToken = patch.bearerToken
         let nextHeaders = patch.headers
         let nextQueryParams = patch.queryParams
         if (!hasNewHeaderAuthInput || !hasNewQueryInput) {
-          const existingCreds = decryptCredentialsFromRow(existing, this.env)
+          const existingCreds = decryptCredentialsFromRow(existing, this.env, nextUrl)
           if (!hasNewHeaderAuthInput) {
             if (existingCreds.authType === 'bearer') {
               nextBearerToken = existingCreds.token
@@ -571,7 +656,7 @@ export class RemoteMcpService {
           nextHeaders,
           nextQueryParams,
         )
-        encPayload = encryptCredentialsForRow(creds, userId, existing.id, this.env)
+        encPayload = encryptCredentialsForRow(creds, userId, existing.id, this.env, nextOrigin)
       } else {
         if (!hasNewHeaderAuthInput) {
           throw new RemoteMcpError(
@@ -585,7 +670,7 @@ export class RemoteMcpService {
           patch.headers,
           patch.queryParams,
         )
-        encPayload = encryptCredentialsForRow(creds, userId, existing.id, this.env)
+        encPayload = encryptCredentialsForRow(creds, userId, existing.id, this.env, nextOrigin)
       }
     } else if (nextAuthType !== existing.auth_type) {
       // Switching authType to bearer/headers requires providing credentials for that mode.
@@ -682,17 +767,33 @@ export class RemoteMcpService {
       }
       this.assertUuid(cleanServerId)
       const existing = await this.getRowForUser(userId, cleanServerId)
+      const sameOrigin = isSameRemoteMcpOrigin(existing.url, url)
 
       const hasNewHeaderAuthInput =
         (typeof input.bearerToken === 'string' && input.bearerToken.length > 0) ||
         input.headers !== undefined
       const hasNewQueryInput = input.queryParams !== undefined
 
-      if (authType === 'none') {
+      if (!sameOrigin) {
+        // P1-5: Cross-origin preview must NEVER inherit or forward stored credentials
+        // (bearer token, auth headers, or secret query params) from the existing server.
+        if (authType !== 'none' && !hasNewHeaderAuthInput) {
+          throw new RemoteMcpError(
+            'BAD_REQUEST',
+            'Cross-origin preview cannot reuse stored credentials; provide credentials explicitly',
+          )
+        }
+        credentials = buildCredentialsFromInput(
+          authType,
+          input.bearerToken,
+          input.headers,
+          input.queryParams,
+        )
+      } else if (authType === 'none') {
         if (hasNewQueryInput) {
           credentials = buildCredentialsFromInput('none', undefined, undefined, input.queryParams)
         } else if (existing.auth_type === 'none' && existing.encrypted_credentials) {
-          credentials = decryptCredentialsFromRow(existing, this.env)
+          credentials = decryptCredentialsFromRow(existing, this.env, url)
         } else {
           credentials = { authType: 'none' }
         }
@@ -701,7 +802,7 @@ export class RemoteMcpService {
         let nextHeaders = input.headers
         let nextQueryParams = input.queryParams
         if (!hasNewHeaderAuthInput || !hasNewQueryInput) {
-          const existingCreds = decryptCredentialsFromRow(existing, this.env)
+          const existingCreds = decryptCredentialsFromRow(existing, this.env, url)
           if (!hasNewHeaderAuthInput) {
             if (existingCreds.authType === 'bearer') {
               nextBearerToken = existingCreds.token
@@ -745,7 +846,7 @@ export class RemoteMcpService {
   ): Promise<{ server: RemoteMcpServerView; probe: RemoteMcpProbeResult }> {
     this.assertUuid(id)
     const row = await this.getRowForUser(userId, id)
-    const credentials = decryptCredentialsFromRow(row, this.env)
+    const credentials = decryptCredentialsFromRow(row, this.env, row.url)
 
     try {
       const probe = await probeRemoteMcpServer(
@@ -809,7 +910,7 @@ export class RemoteMcpService {
     if (!row.enabled) {
       throw new RemoteMcpError('DISABLED', `Remote MCP server '${cleanSlug}' is disabled`)
     }
-    const credentials = decryptCredentialsFromRow(row, this.env)
+    const credentials = decryptCredentialsFromRow(row, this.env, row.url)
     return callRemoteMcpTool(
       { url: row.url, transport: row.transport, credentials },
       toolName,

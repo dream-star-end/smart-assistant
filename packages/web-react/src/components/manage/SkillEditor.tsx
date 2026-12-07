@@ -1053,7 +1053,8 @@ export function SkillEditor({
                       if (saveErr) setSaveErr(null);
                     }}
                     rows={5}
-                    className={cn(descError && "border-danger focus-visible:ring-danger")}
+                    aria-invalid={Boolean(descError) || undefined}
+                    className={cn(descError && "border-status-failed focus-visible:ring-status-failed")}
                   />
                 </Field>
               ) : (

@@ -262,6 +262,7 @@ function MobileChatPage() {
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         <ChatHeader
           agent={MOBILE_AGENT}
+          sessionTitle="移动端布局回归会话"
           onAgentClick={() => {}}
           models={MOBILE_MODELS}
           selectedModelId={modelId}

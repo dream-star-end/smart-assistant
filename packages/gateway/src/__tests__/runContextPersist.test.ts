@@ -215,8 +215,18 @@ describe('webchat run ids', () => {
 })
 
 describe('four engines hook persistRunContextSnapshot', () => {
+  it('packages/gateway/src/subprocessRunner.ts -> learningContextBuilder.ts', () => {
+    const runnerSrc = readFileSync(join(process.cwd(), 'packages/gateway/src/subprocessRunner.ts'), 'utf8')
+    assert.match(runnerSrc, /from '\.\/learningContextBuilder\.js'/)
+    assert.match(runnerSrc, /finalizeExtraPromptArtifact\s*\(/)
+    const builderSrc = readFileSync(
+      join(process.cwd(), 'packages/gateway/src/learningContextBuilder.ts'),
+      'utf8',
+    )
+    assert.match(builderSrc, /persistRunContextSnapshot/)
+  })
+
   const files = [
-    'packages/gateway/src/subprocessRunner.ts',
     'packages/gateway/src/codexLaunchOverrides.ts',
     'packages/gateway/src/engine/grokAdapter.ts',
     'packages/gateway/src/engine/zcodeAdapter.ts',

@@ -272,8 +272,13 @@ export function makeExternalDeveloperApiHandler(
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> {
-    const requestId = ensureRequestId(req)
-    res.setHeader(REQUEST_ID_HEADER, requestId)
+    const traceRequestId = ensureRequestId(req)
+    // Server-generated execution ID used uniformly for admission, upstream driver,
+    // audit, and ledgerWriter idempotency. Client-supplied x-request-id is kept
+    // strictly for HTTP/log trace correlation so repeating it cannot deduplicate
+    // separate paid executions into a single billing record.
+    const executionId = randomBytes(16).toString('hex')
+    res.setHeader(REQUEST_ID_HEADER, traceRequestId)
 
     const parsedUrl = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
     const route = matchExternalDeveloperRoute(
@@ -283,7 +288,8 @@ export function makeExternalDeveloperApiHandler(
     )
 
     const log = deps.logger?.child({
-      requestId,
+      requestId: traceRequestId,
+      executionId,
       route: '__external_devapi__',
       protocol: route.protocol,
       path: redactApiKeyFromUrl(parsedUrl.pathname),
@@ -302,7 +308,7 @@ export function makeExternalDeveloperApiHandler(
           503,
           'EXTERNAL_PROXY_UNAVAILABLE',
           'Usage endpoint is not available',
-          requestId,
+          traceRequestId,
         )
         return
       }
@@ -317,7 +323,7 @@ export function makeExternalDeveloperApiHandler(
         405,
         'METHOD_NOT_ALLOWED',
         `Use ${route.allow}`,
-        requestId,
+        traceRequestId,
         { allow: route.allow },
       )
       return
@@ -330,7 +336,7 @@ export function makeExternalDeveloperApiHandler(
         404,
         'NOT_FOUND',
         'Unknown Developer API endpoint',
-        requestId,
+        traceRequestId,
       )
       return
     }
@@ -351,7 +357,7 @@ export function makeExternalDeveloperApiHandler(
           401,
           'UNAUTHORIZED',
           'API key verification failed',
-          requestId,
+          traceRequestId,
         )
         return
       }
@@ -366,7 +372,7 @@ export function makeExternalDeveloperApiHandler(
         503,
         'EXTERNAL_PROXY_UNAVAILABLE',
         'External API key identity unavailable',
-        requestId,
+        traceRequestId,
       )
       return
     }
@@ -397,7 +403,7 @@ export function makeExternalDeveloperApiHandler(
         acquired.reason === 'concurrency_exceeded'
           ? `Too many concurrent requests (max ${acquired.limit})`
           : `Rate limit exceeded (${acquired.limit} requests/min)`,
-        requestId,
+        traceRequestId,
         { 'Retry-After': acquired.retryAfterSec },
       )
       return
@@ -421,11 +427,11 @@ export function makeExternalDeveloperApiHandler(
         rawBody = await readLimitedJsonBody(req, MAX_REQUEST_BODY_BYTES)
       } catch (err) {
         if (err instanceof BodyTooLargeError) {
-          sendProtocolError(res, route.protocol, 413, 'BODY_TOO_LARGE', err.message, requestId)
+          sendProtocolError(res, route.protocol, 413, 'BODY_TOO_LARGE', err.message, traceRequestId)
           return
         }
         if (err instanceof CanonicalProtocolError) {
-          sendProtocolError(res, route.protocol, err.status, err.code, err.message, requestId)
+          sendProtocolError(res, route.protocol, err.status, err.code, err.message, traceRequestId)
           return
         }
         sendProtocolError(
@@ -434,7 +440,7 @@ export function makeExternalDeveloperApiHandler(
           400,
           'INVALID_BODY',
           'Failed to read request body',
-          requestId,
+          traceRequestId,
         )
         return
       }
@@ -457,7 +463,7 @@ export function makeExternalDeveloperApiHandler(
         }
       } catch (err) {
         if (err instanceof CanonicalProtocolError) {
-          sendProtocolError(res, route.protocol, err.status, err.code, err.message, requestId)
+          sendProtocolError(res, route.protocol, err.status, err.code, err.message, traceRequestId)
           return
         }
         sendProtocolError(
@@ -466,7 +472,7 @@ export function makeExternalDeveloperApiHandler(
           400,
           'INVALID_REQUEST',
           err instanceof Error ? err.message : 'Invalid request payload',
-          requestId,
+          traceRequestId,
         )
         return
       }
@@ -509,7 +515,7 @@ export function makeExternalDeveloperApiHandler(
             403,
             'MODEL_NOT_ALLOWED',
             `API key is not permitted to use model '${canonicalReq.model}'`,
-            requestId,
+            traceRequestId,
           )
           return
         }
@@ -519,7 +525,7 @@ export function makeExternalDeveloperApiHandler(
           404,
           'MODEL_NOT_FOUND',
           `Model '${canonicalReq.model}' is not available`,
-          requestId,
+          traceRequestId,
         )
         return
       }
@@ -548,7 +554,7 @@ export function makeExternalDeveloperApiHandler(
           402,
           'API_KEY_LIMIT_EXCEEDED',
           'API key credit limit reached',
-          requestId,
+          traceRequestId,
         )
         return
       }
@@ -560,16 +566,15 @@ export function makeExternalDeveloperApiHandler(
           402,
           'INSUFFICIENT_BALANCE',
           'Insufficient credit balance',
-          requestId,
+          traceRequestId,
         )
         return
       }
 
       // 8. Dispatch to appropriate stateless upstream driver
       const startedAt = Date.now()
-      const upstreamRequestId = randomBytes(16).toString('hex')
       const driverCtx: DriverExecutionContext = {
-        requestId: upstreamRequestId,
+        requestId: executionId,
         userId: identity.uid,
         apiKeyId: apiKey.id,
         canonicalModel: targetModel.info.canonical_id,
@@ -606,7 +611,7 @@ export function makeExternalDeveloperApiHandler(
         usage: CanonicalUsage
       }) => {
         const auditRow: ApiKeyMessageAuditRow = {
-          requestId,
+          requestId: executionId,
           userId: identity.uid,
           apiKeyId: apiKey.id,
           requestedModel: canonicalReq.model,
@@ -656,7 +661,7 @@ export function makeExternalDeveloperApiHandler(
           driverResult.status,
           driverResult.code,
           driverResult.message,
-          requestId,
+          traceRequestId,
           driverResult.retryAfterSec !== undefined
             ? { 'Retry-After': driverResult.retryAfterSec }
             : undefined,
@@ -683,7 +688,7 @@ export function makeExternalDeveloperApiHandler(
         if (canonicalReq.stream) {
           const encoder = createClientSseEncoder(route.protocol, {
             model: targetModel.info.id,
-            requestId,
+            requestId: executionId,
             includeUsage: canonicalReq.streamIncludeUsage,
             geminiAltSse: route.geminiAltSse,
           })
@@ -723,7 +728,7 @@ export function makeExternalDeveloperApiHandler(
                     ev.status ?? 502,
                     ev.code,
                     ev.message,
-                    requestId,
+                    traceRequestId,
                   )
                   break
                 }
@@ -843,7 +848,7 @@ export function makeExternalDeveloperApiHandler(
           model: targetModel.info.canonical_id,
         })
         if (!res.headersSent) {
-          sendProtocolError(res, route.protocol, 502, 'STREAM_FAILED', errorMessage, requestId)
+          sendProtocolError(res, route.protocol, 502, 'STREAM_FAILED', errorMessage, traceRequestId)
         } else if (!res.writableEnded) {
           try {
             res.end()
@@ -875,6 +880,7 @@ export function makeExternalDeveloperApiHandler(
       const snapshotJson = JSON.stringify({
         ...snapshot,
         external_protocol: route.protocol,
+        client_request_id: traceRequestId,
         ...(waivedNoOutput
           ? { waived: 'no_output', wouldHaveCharged: cost_credits.toString() }
           : {}),
@@ -884,7 +890,7 @@ export function makeExternalDeveloperApiHandler(
         const settled = await settleUsage(deps.pgPool, {
           userId: identity.uid,
           accountId: driverResult.accountId,
-          requestId,
+          requestId: executionId,
           model: targetModel.info.canonical_id,
           usage: tokenUsage,
           snapshotJson,

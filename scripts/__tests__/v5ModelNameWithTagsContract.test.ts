@@ -1,18 +1,33 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { register } from 'node:module'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import {
-  ModelNameWithTags,
-  parseModelDisplayMeta,
-} from '../../packages/web-react/src/components/ModelSelectorExtras.tsx'
 
 // tsx uses root tsconfig classic JSX transform when executing scripts/__tests__;
-// expose React on globalThis so packages/web-react automatic-JSX TSX modules render cleanly.
+// expose React on globalThis before loading packages/web-react automatic-JSX TSX modules.
 ;(globalThis as { React?: typeof React }).React = React
+
+// ModelSelectorExtras imports UI primitives (e.g. SteppedLevelSlider -> ./steppedLevelSlider.css)
+// that rely on Vite CSS asset handling. Stub .css side-effect imports under Node/tsx so this
+// contract test remains decoupled from CSS bundling.
+register(
+  `data:text/javascript,${encodeURIComponent(
+    `export async function load(url, context, nextLoad) {
+      if (url.endsWith('.css')) {
+        return { format: 'module', shortCircuit: true, source: 'export default {}' };
+      }
+      return nextLoad(url, context);
+    }`,
+  )}`,
+)
+
+const { ModelNameWithTags, parseModelDisplayMeta } = await import(
+  '../../packages/web-react/src/components/ModelSelectorExtras.tsx'
+)
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..')
 const PANEL_PATH = join(ROOT, 'packages/web-react/src/components/ModelSelectorPanel.tsx')
