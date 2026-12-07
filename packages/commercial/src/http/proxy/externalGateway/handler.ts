@@ -17,7 +17,7 @@
  *       POST /api/v1beta/models/{model}:countTokens
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { StaticProviderKeys } from '@openclaude/protocol'
 import type { Pool } from 'pg'
@@ -68,7 +68,7 @@ import { makeAntigravityDriver } from './drivers/antigravityDriver.js'
 import { makeCodexDriver } from './drivers/codexDriver.js'
 import { makeStaticAndAnthropicDriver } from './drivers/staticAndAnthropicDriver.js'
 import type { DriverExecutionContext, DriverResult } from './drivers/types.js'
-import { redactApiKeyFromUrl } from './headerSanitizer.js'
+import { redactApiKeyFromUrl, sanitizeInboundHeaders } from './headerSanitizer.js'
 import { ExternalGatewayRateLimiter } from './rateLimiter.js'
 import { type MatchedExternalRoute, matchExternalDeveloperRoute } from './routeMatch.js'
 
@@ -371,6 +371,13 @@ export function makeExternalDeveloperApiHandler(
       return
     }
 
+    // Capture caller UA strictly for local audit before enforcing the zero-trust header boundary.
+    const clientUa =
+      typeof req.headers['user-agent'] === 'string'
+        ? req.headers['user-agent'].slice(0, 200)
+        : null
+    req.headers = sanitizeInboundHeaders(req.headers)
+
     // 2. Per-key RPM & concurrency guard
     const acquired = rateLimiter.tryAcquire(apiKey.id, {
       rpmLimit: apiKey.rpmLimit ?? null,
@@ -560,8 +567,9 @@ export function makeExternalDeveloperApiHandler(
 
       // 8. Dispatch to appropriate stateless upstream driver
       const startedAt = Date.now()
+      const upstreamRequestId = randomBytes(16).toString('hex')
       const driverCtx: DriverExecutionContext = {
-        requestId,
+        requestId: upstreamRequestId,
         userId: identity.uid,
         apiKeyId: apiKey.id,
         canonicalModel: targetModel.info.canonical_id,
@@ -588,10 +596,6 @@ export function makeExternalDeveloperApiHandler(
 
       const auditSummary = extractAuditSummary(route.protocol, rawBody)
       const auditShape = buildAuditShape(rawBody, auditSummary)
-      const clientUa =
-        typeof req.headers['user-agent'] === 'string'
-          ? req.headers['user-agent'].slice(0, 200)
-          : null
 
       const fireAudit = (args: {
         status: 'success' | 'error'

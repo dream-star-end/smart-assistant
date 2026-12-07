@@ -29,6 +29,9 @@ export const ANTIGRAVITY_OAUTH_CLIENT_ID =
 export const ANTIGRAVITY_OAUTH_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token'
 export const ANTIGRAVITY_OAUTH_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/auth'
 export const ANTIGRAVITY_OAUTH_REDIRECT_URI = 'https://antigravity.google/oauth-callback'
+/** Keep in sync with ANTIGRAVITY_QUOTA_USER_AGENT in antigravityQuota.ts (avoid circular import). */
+export const ANTIGRAVITY_OAUTH_USER_AGENT =
+  'antigravity/cli/1.5.18 (aidev_client; os_type=linux; arch=amd64; cl=1030252320; auth_method=consumer)'
 export const ANTIGRAVITY_OAUTH_SCOPES = [
   'https://www.googleapis.com/auth/cloud-platform',
   'https://www.googleapis.com/auth/userinfo.email',
@@ -82,7 +85,12 @@ export interface AntigravityOAuthDeps {
   accountId?: bigint | string
   resolveDispatcher?: (
     accountId: bigint | string,
-  ) => Promise<Pick<AntigravityEgressDispatcher, 'dispatcher'>>
+  ) => Promise<
+    Pick<AntigravityEgressDispatcher, 'dispatcher'> &
+      Partial<Pick<AntigravityEgressDispatcher, 'acceptLanguage'>>
+  >
+  acceptLanguage?: string
+  userAgent?: string
   now?: () => number
   /** Max attempts for idempotent refresh_token grants (default 3). */
   maxAttempts?: number
@@ -134,7 +142,12 @@ async function postToken(
     response = await (deps.requestFn ?? request)(ANTIGRAVITY_OAUTH_TOKEN_ENDPOINT, {
       method: 'POST',
       dispatcher: deps.dispatcher ?? directEgressDispatcher(),
-      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        accept: 'application/json',
+        'user-agent': deps.userAgent ?? ANTIGRAVITY_OAUTH_USER_AGENT,
+        'accept-language': deps.acceptLanguage ?? 'en-US,en;q=0.9',
+      },
       body: new URLSearchParams({
         ...form,
         client_id: ANTIGRAVITY_OAUTH_CLIENT_ID,
@@ -203,17 +216,17 @@ export async function refreshAntigravityGrant(
   refreshToken: string,
   scopes?: readonly string[],
 ): Promise<AntigravityTokenGrant> {
-  const effectiveDeps: AntigravityOAuthDeps =
-    deps.dispatcher || deps.accountId === undefined
-      ? deps
-      : {
-          ...deps,
-          dispatcher: (
-            await (deps.resolveDispatcher ?? resolveAntigravityAccountEgressDispatcher)(
-              deps.accountId,
-            )
-          ).dispatcher,
-        }
+  let effectiveDeps: AntigravityOAuthDeps = deps
+  if (!deps.dispatcher && deps.accountId !== undefined) {
+    const resolved = await (deps.resolveDispatcher ?? resolveAntigravityAccountEgressDispatcher)(
+      deps.accountId,
+    )
+    effectiveDeps = {
+      ...deps,
+      dispatcher: resolved.dispatcher,
+      acceptLanguage: deps.acceptLanguage ?? resolved.acceptLanguage,
+    }
+  }
   const maxAttempts = Math.max(
     1,
     Math.floor(effectiveDeps.maxAttempts ?? DEFAULT_REFRESH_MAX_ATTEMPTS),
@@ -250,7 +263,7 @@ export async function refreshAntigravityToken(
 
 /** Google account email for an access token (userinfo scope). */
 export async function fetchAntigravityAccountEmail(
-  deps: Pick<AntigravityOAuthDeps, 'requestFn' | 'dispatcher'>,
+  deps: Pick<AntigravityOAuthDeps, 'requestFn' | 'dispatcher' | 'acceptLanguage' | 'userAgent'>,
   accessToken: string,
 ): Promise<string> {
   const response = await (deps.requestFn ?? request)(
@@ -258,7 +271,12 @@ export async function fetchAntigravityAccountEmail(
     {
       method: 'GET',
       dispatcher: deps.dispatcher ?? directEgressDispatcher(),
-      headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' },
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        accept: 'application/json',
+        'user-agent': deps.userAgent ?? ANTIGRAVITY_OAUTH_USER_AGENT,
+        'accept-language': deps.acceptLanguage ?? 'en-US,en;q=0.9',
+      },
     },
   )
   const raw = await response.body.text()
@@ -381,20 +399,26 @@ export async function getFreshAntigravityAccessToken(
     refresh = decryptToBuffer(row.refresh_token_enc, row.refresh_token_nonce, key)
     let grant: AntigravityTokenGrant
     try {
-      const resolvedDispatcher =
-        deps.dispatcher ??
-        (
-          await (
-            deps.resolveDispatcher ??
-            ((id: bigint | string) =>
-              resolveAntigravityAccountEgressDispatcher(id, {
-                queryFn: (text, params) => client.query(text, params as unknown[]),
-                keyFn: () => Buffer.from(key),
-              }))
-          )(accountId)
-        ).dispatcher
+      let resolvedDispatcher = deps.dispatcher
+      let resolvedAcceptLanguage: string | undefined
+      if (!resolvedDispatcher) {
+        const resolved = await (
+          deps.resolveDispatcher ??
+          ((id: bigint | string) =>
+            resolveAntigravityAccountEgressDispatcher(id, {
+              queryFn: (text, params) => client.query(text, params as unknown[]),
+              keyFn: () => Buffer.from(key),
+            }))
+        )(accountId)
+        resolvedDispatcher = resolved.dispatcher
+        resolvedAcceptLanguage = resolved.acceptLanguage
+      }
       grant = await refreshAntigravityGrant(
-        { ...deps, dispatcher: resolvedDispatcher },
+        {
+          ...deps,
+          dispatcher: resolvedDispatcher,
+          acceptLanguage: deps.acceptLanguage ?? resolvedAcceptLanguage,
+        },
         refresh.toString('utf8'),
       )
     } catch (err) {
@@ -473,21 +497,27 @@ export async function mintAntigravityLimitedToken(
     refresh = decryptToBuffer(row.refresh_token_enc, row.refresh_token_nonce, key)
     let grant: AntigravityTokenGrant
     try {
-      const resolvedDispatcher =
-        deps.dispatcher ??
-        (
-          await (
-            deps.resolveDispatcher ??
-            ((id: bigint | string) =>
-              resolveAntigravityAccountEgressDispatcher(id, {
-                queryFn: (text, params) =>
-                  (deps.pool ?? getPool()).query(text, params as unknown[]),
-                keyFn: () => Buffer.from(key),
-              }))
-          )(accountId)
-        ).dispatcher
+      let resolvedDispatcher = deps.dispatcher
+      let resolvedAcceptLanguage: string | undefined
+      if (!resolvedDispatcher) {
+        const resolved = await (
+          deps.resolveDispatcher ??
+          ((id: bigint | string) =>
+            resolveAntigravityAccountEgressDispatcher(id, {
+              queryFn: (text, params) =>
+                (deps.pool ?? getPool()).query(text, params as unknown[]),
+              keyFn: () => Buffer.from(key),
+            }))
+        )(accountId)
+        resolvedDispatcher = resolved.dispatcher
+        resolvedAcceptLanguage = resolved.acceptLanguage
+      }
       grant = await refreshAntigravityGrant(
-        { ...deps, dispatcher: resolvedDispatcher },
+        {
+          ...deps,
+          dispatcher: resolvedDispatcher,
+          acceptLanguage: deps.acceptLanguage ?? resolvedAcceptLanguage,
+        },
         refresh.toString('utf8'),
         ANTIGRAVITY_LIMITED_SCOPES,
       )

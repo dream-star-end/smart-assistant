@@ -181,6 +181,9 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
             authorization: `Bearer ${officialKey.apiKey}`,
             'content-type': 'application/json',
             accept: ctx.stream ? 'text/event-stream' : 'application/json',
+            'accept-encoding': 'identity',
+            'accept-language': 'en-US,en;q=0.9',
+            'user-agent': 'OpenClaude/5',
           },
           body: JSON.stringify(bodyPayload),
           headersTimeout: UPSTREAM_HEADERS_TIMEOUT_MS,
@@ -359,6 +362,9 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
       stream: true,
       instructionsFallback: 'You are a helpful assistant.',
     })
+    codexBody.parallel_tool_calls = true
+    codexBody.prompt_cache_key = sessionId
+    codexBody.include = ['reasoning.encrypted_content']
 
     try {
       const res = await requestFn(CODEX_BACKEND_RESPONSES_URL, {

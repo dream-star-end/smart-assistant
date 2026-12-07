@@ -2285,4 +2285,21 @@ describe('Antigravity aux/monitoring billing attribution & concurrency slot deco
       await close(server)
     }
   })
+
+  test('OCV5-1123: resolveDispatcher acceptLanguage injects accept-language into upstream headers', async () => {
+    const token = await mintRoute()
+    const res = await relay(
+      `${ANTIGRAVITY_RELAY_PREFIX}/route/${token}/v1internal:streamGenerateContent?alt=sse`,
+      { body: generateBody('gemini-3.8-flash-high') },
+      { status: 200, body: SSE },
+      {
+        resolveDispatcher: async () => ({
+          dispatcher: {} as never,
+          acceptLanguage: 'de-DE,de;q=0.9,en;q=0.8',
+        }),
+      },
+    )
+    assert.equal(res.status, 200)
+    assert.equal(res.captured.headers?.['accept-language'], 'de-DE,de;q=0.9,en;q=0.8')
+  })
 })

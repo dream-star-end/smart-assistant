@@ -158,7 +158,10 @@ export interface AntigravityRelayDeps {
   dispatcher?: Dispatcher
   resolveDispatcher?: (
     accountId: bigint | string,
-  ) => Promise<Pick<AntigravityEgressDispatcher, 'dispatcher'>>
+  ) => Promise<
+    Pick<AntigravityEgressDispatcher, 'dispatcher'> &
+      Partial<Pick<AntigravityEgressDispatcher, 'acceptLanguage'>>
+  >
   resolveRoute?: typeof resolveAntigravityRelayRoute
   renewInflightFn?: typeof renewInflight
   freshToken?: (accountId: bigint) => Promise<Buffer>
@@ -870,14 +873,18 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
     try {
       if (generate) stage('precheck_complete')
       let upstreamDispatcher: Dispatcher
+      let upstreamAcceptLanguage: string | undefined
       try {
         if (deps.dispatcher) {
           upstreamDispatcher = deps.dispatcher
         } else if (deps.resolveDispatcher) {
-          upstreamDispatcher = (await deps.resolveDispatcher(route.accountId)).dispatcher
+          const resolved = await deps.resolveDispatcher(route.accountId)
+          upstreamDispatcher = resolved.dispatcher
+          upstreamAcceptLanguage = resolved.acceptLanguage
         } else if (!deps.requestFn || !deps.freshToken) {
-          upstreamDispatcher = (await resolveAntigravityAccountEgressDispatcher(route.accountId))
-            .dispatcher
+          const resolved = await resolveAntigravityAccountEgressDispatcher(route.accountId)
+          upstreamDispatcher = resolved.dispatcher
+          upstreamAcceptLanguage = resolved.acceptLanguage
         } else {
           upstreamDispatcher = directEgressDispatcher()
         }
@@ -899,6 +906,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
           : await getFreshAntigravityAccessToken(route.accountId, {
               clientSecret: deps.clientSecret,
               dispatcher: upstreamDispatcher,
+              ...(upstreamAcceptLanguage ? { acceptLanguage: upstreamAcceptLanguage } : {}),
               onAuthFailure: async (id, err) => {
                 await (deps.reportOutcome ?? reportAntigravityOutcome)(
                   id,
@@ -927,6 +935,9 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       for (const name of FORWARD_REQUEST_HEADERS) {
         const value = req.headers[name]
         if (typeof value === 'string' && value.length <= 512) headers[name] = value
+      }
+      if (upstreamAcceptLanguage) {
+        headers['accept-language'] = upstreamAcceptLanguage
       }
       stage('fetch_started')
       const upstream = await (deps.requestFn ?? request)(

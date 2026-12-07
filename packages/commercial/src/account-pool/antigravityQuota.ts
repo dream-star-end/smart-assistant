@@ -110,7 +110,10 @@ export interface AntigravityQuotaDeps {
   dispatcher?: Dispatcher
   resolveDispatcher?: (
     accountId: bigint | string,
-  ) => Promise<Pick<AntigravityEgressDispatcher, 'dispatcher'>>
+  ) => Promise<
+    Pick<AntigravityEgressDispatcher, 'dispatcher'> &
+      Partial<Pick<AntigravityEgressDispatcher, 'acceptLanguage'>>
+  >
   requestFn?: typeof request
   now?: () => number
   saveMetadata?: typeof saveAntigravityMetadata
@@ -129,6 +132,7 @@ async function defaultPost(
   body: unknown,
   dispatcher: Dispatcher,
   requestFn: typeof request = request,
+  acceptLanguage?: string,
 ): Promise<{ status: number; json: unknown }> {
   const res = await requestFn(`${ANTIGRAVITY_QUOTA_BASE_URL}${path}`, {
     method: 'POST',
@@ -136,7 +140,9 @@ async function defaultPost(
     headers: {
       authorization: `Bearer ${token}`,
       'content-type': 'application/json',
+      accept: 'application/json',
       'user-agent': ANTIGRAVITY_QUOTA_USER_AGENT,
+      'accept-language': acceptLanguage ?? 'en-US,en;q=0.9',
     },
     body: JSON.stringify(body),
     headersTimeout: TIMEOUT_MS,
@@ -178,6 +184,26 @@ async function fetchQuota(
   const secret = deps.clientSecret()
   if (!secret)
     return { windows: [], updatedAt: null, note: '未配置 Antigravity OAuth，无法读取额度' }
+  let dispatcher: Dispatcher | undefined = deps.dispatcher
+  let acceptLanguage: string | undefined
+  const resolveEgress = async (): Promise<MemberQuota | null> => {
+    if (dispatcher) return null
+    try {
+      const resolved = await (deps.resolveDispatcher ?? resolveAntigravityAccountEgressDispatcher)(
+        BigInt(accountId),
+      )
+      dispatcher = resolved.dispatcher
+      acceptLanguage = resolved.acceptLanguage
+      return null
+    } catch (err) {
+      const detail = err instanceof AntigravityEgressError ? err.code : 'egress_unavailable'
+      return { windows: [], updatedAt: null, note: `出口代理不可用（${detail}），读不到额度` }
+    }
+  }
+  if (!deps.freshToken && !deps.post && !dispatcher) {
+    const egressErr = await resolveEgress()
+    if (egressErr) return egressErr
+  }
   let token: string
   try {
     const buf = await (
@@ -185,7 +211,8 @@ async function fetchQuota(
       ((id) =>
         getFreshAntigravityAccessToken(id, {
           clientSecret: secret,
-          ...(deps.dispatcher ? { dispatcher: deps.dispatcher } : {}),
+          ...(dispatcher ? { dispatcher } : {}),
+          ...(acceptLanguage ? { acceptLanguage } : {}),
           ...(deps.resolveDispatcher ? { resolveDispatcher: deps.resolveDispatcher } : {}),
         }))
     )(BigInt(accountId))
@@ -201,24 +228,17 @@ async function fetchQuota(
       note: '登录凭证无法刷新，读不到额度（账号处于认证冷却时由恢复探测处理）',
     }
   }
-  let dispatcher: Dispatcher | undefined = deps.dispatcher
   if (!deps.post && !dispatcher) {
-    try {
-      dispatcher = (
-        await (deps.resolveDispatcher ?? resolveAntigravityAccountEgressDispatcher)(
-          BigInt(accountId),
-        )
-      ).dispatcher
-    } catch (err) {
+    const egressErr = await resolveEgress()
+    if (egressErr) {
       token = ''
-      const detail = err instanceof AntigravityEgressError ? err.code : 'egress_unavailable'
-      return { windows: [], updatedAt: null, note: `出口代理不可用（${detail}），读不到额度` }
+      return egressErr
     }
   }
   const post =
     deps.post ??
     ((path: string, tok: string, body: unknown) =>
-      defaultPost(path, tok, body, dispatcher!, deps.requestFn))
+      defaultPost(path, tok, body, dispatcher!, deps.requestFn, acceptLanguage))
   try {
     // A tier upgrade must be visible without restarting the process. Reload on
     // the existing ten-minute quota TTL, even when the project is unchanged.

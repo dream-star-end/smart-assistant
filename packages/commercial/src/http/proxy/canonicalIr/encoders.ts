@@ -417,7 +417,7 @@ function encodeAnthropicContentParts(parts: CanonicalContentPart[]): Obj[] {
 export function encodeToAnthropicRequest(
   req: CanonicalRequest,
   upstreamModel: string,
-  opts?: { stream?: boolean; defaultMaxTokens?: number },
+  opts?: { stream?: boolean; defaultMaxTokens?: number; allowXhighEffort?: boolean },
 ): Record<string, unknown> {
   const defaultMaxTokens = opts?.defaultMaxTokens ?? 8192
   const messages: Array<{ role: 'user' | 'assistant'; content: Obj[] }> = []
@@ -482,7 +482,10 @@ export function encodeToAnthropicRequest(
         out.thinking = { type: 'enabled', budget_tokens: req.thinking.budgetTokens }
       }
       if (req.thinking.effort) {
-        const effort = req.thinking.effort === 'xhigh' ? 'high' : req.thinking.effort
+        const effort =
+          req.thinking.effort === 'xhigh' && opts?.allowXhighEffort !== true
+            ? 'high'
+            : req.thinking.effort
         out.output_config = { effort }
       }
     }

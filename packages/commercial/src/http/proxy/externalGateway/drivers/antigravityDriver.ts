@@ -9,7 +9,7 @@
  *      - `getFreshAntigravityAccessToken` (using the same account egress dispatcher)
  *      - `loadCodeAssist` project cache (per account, 10m TTL)
  *      - `POST https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse`
- *        (or `:generateContent` for non-stream) with fixed Antigravity CLI UA & zero caller headers!
+ *        (always SSE, matching real Antigravity CLI) with fixed Antigravity CLI UA & zero caller headers!
  *      - Reports outcomes via `reportAntigravityOutcome` + `reportAntigravityModelOutcome`.
  */
 
@@ -66,7 +66,7 @@ export interface AntigravityDriverDeps {
   resolveEgress?: typeof resolveAntigravityAccountEgressDispatcher
   freshToken?: (
     accountId: bigint,
-    opts: { clientSecret: string; dispatcher?: Dispatcher },
+    opts: { clientSecret: string; dispatcher?: Dispatcher; acceptLanguage?: string },
   ) => Promise<Buffer>
   reportOutcome?: typeof reportAntigravityOutcome
   reportModelOutcome?: typeof reportAntigravityModelOutcome
@@ -77,31 +77,6 @@ export interface AntigravityDriverDeps {
     userId: bigint,
   ) => Promise<{ memberId: string; apiKey: string } | null>
   now?: () => number
-}
-
-const SAFE_NATIVE_GEMINI_BODY_KEYS = new Set([
-  'contents',
-  'systemInstruction',
-  'system_instruction',
-  'tools',
-  'toolConfig',
-  'tool_config',
-  'generationConfig',
-  'generation_config',
-  'safetySettings',
-  'safety_settings',
-  'cachedContent',
-  'cached_content',
-])
-
-function sanitizeNativeGeminiBody(raw: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(raw)) {
-    if (SAFE_NATIVE_GEMINI_BODY_KEYS.has(k) && v !== undefined) {
-      out[k] = v
-    }
-  }
-  return out
 }
 
 function deriveAntigravitySessionId(
@@ -158,8 +133,10 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
   const resolveEgress = deps.resolveEgress ?? resolveAntigravityAccountEgressDispatcher
   const freshToken =
     deps.freshToken ??
-    ((accountId: bigint, opts: { clientSecret: string; dispatcher?: Dispatcher }) =>
-      getFreshAntigravityAccessToken(accountId, opts))
+    ((
+      accountId: bigint,
+      opts: { clientSecret: string; dispatcher?: Dispatcher; acceptLanguage?: string },
+    ) => getFreshAntigravityAccessToken(accountId, opts))
   const reportOutcome = deps.reportOutcome ?? reportAntigravityOutcome
   const reportModelOutcome = deps.reportModelOutcome ?? reportAntigravityModelOutcome
   const modelCoolingUntil = deps.modelCoolingUntil ?? antigravityModelCoolingUntil
@@ -229,10 +206,7 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
       ctx.userId,
     ).catch(() => null)
 
-    const geminiBody =
-      ctx.inboundProtocol === 'gemini'
-        ? sanitizeNativeGeminiBody(ctx.rawBody)
-        : encodeToGeminiRequest(ctx.canonicalRequest, { includeThinkingConfig: true })
+    const geminiBody = encodeToGeminiRequest(ctx.canonicalRequest, { includeThinkingConfig: true })
 
     if (officialKey) {
       const officialModel = ctx.publicModel
@@ -246,6 +220,8 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
             'x-goog-api-key': officialKey.apiKey,
             'content-type': 'application/json',
             accept: ctx.stream ? 'text/event-stream' : 'application/json',
+            'user-agent': 'OpenClaude/5',
+            'accept-language': 'en-US,en;q=0.9',
           },
           body: JSON.stringify(geminiBody),
           headersTimeout: UPSTREAM_HEADERS_TIMEOUT_MS,
@@ -377,6 +353,7 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
         const tokenBuf = await freshToken(accountId, {
           clientSecret,
           dispatcher: egress.dispatcher,
+          acceptLanguage: egress.acceptLanguage,
         })
         accessToken = tokenBuf.toString('utf8')
         tokenBuf.fill(0)
@@ -415,13 +392,11 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
       const envelope = wrapGeminiV1InternalEnvelope(geminiBody, {
         upstreamModel,
         ...(project ? { project } : {}),
-        requestId: ctx.requestId,
         sessionId,
         requestType: 'agent',
       })
 
-      const rpc = ctx.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'
-      const url = `${ANTIGRAVITY_QUOTA_BASE_URL}/v1internal:${rpc}`
+      const url = `${ANTIGRAVITY_QUOTA_BASE_URL}/v1internal:streamGenerateContent?alt=sse`
 
       const res = await requestFn(url, {
         method: 'POST',
@@ -429,7 +404,7 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
         headers: {
           authorization: `Bearer ${accessToken}`,
           'content-type': 'application/json',
-          accept: ctx.stream ? 'text/event-stream' : 'application/json',
+          accept: 'text/event-stream',
           'user-agent': ANTIGRAVITY_QUOTA_USER_AGENT,
           'accept-language': egress.acceptLanguage,
         },
@@ -467,47 +442,31 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
         }
       }
 
-      if (ctx.stream) {
-        const inner = parseGeminiStream(res.body, ctx.publicModel, { unwrapV1Internal: true })
-        async function* wrappedStream(): AsyncGenerator<CanonicalStreamEvent> {
-          let succeeded = false
-          try {
-            for await (const ev of inner) {
-              yield ev
-            }
-            succeeded = true
-          } finally {
-            releaseSlot()
-            if (succeeded) {
-              void reportOutcome(accountId, { kind: 'success' }, null).catch(() => {})
-              void reportModelOutcome(accountId, ctx.canonicalModel, true).catch(() => {})
-            } else {
-              void reportOutcome(accountId, { kind: 'network' }, 'stream_interrupted').catch(
-                () => {},
-              )
-            }
+      const inner = parseGeminiStream(res.body, ctx.publicModel, { unwrapV1Internal: true })
+      async function* wrappedStream(): AsyncGenerator<CanonicalStreamEvent> {
+        let succeeded = false
+        try {
+          for await (const ev of inner) {
+            yield ev
+          }
+          succeeded = true
+        } finally {
+          releaseSlot()
+          if (succeeded) {
+            void reportOutcome(accountId, { kind: 'success' }, null).catch(() => {})
+            void reportModelOutcome(accountId, ctx.canonicalModel, true).catch(() => {})
+          } else {
+            void reportOutcome(accountId, { kind: 'network' }, 'stream_interrupted').catch(() => {})
           }
         }
-        return {
-          ok: true,
-          mode: 'canonical_stream',
-          events: wrappedStream(),
-          accountId,
-          upstreamProtocol: 'gemini',
-          cleanup: releaseSlot,
-        }
       }
-
-      const json = (await res.body.json()) as Record<string, unknown>
-      releaseSlot()
-      void reportOutcome(accountId, { kind: 'success' }, null).catch(() => {})
-      void reportModelOutcome(accountId, ctx.canonicalModel, true).catch(() => {})
       return {
         ok: true,
-        mode: 'canonical_response',
-        response: parseGeminiJson(json, ctx.publicModel, { unwrapV1Internal: true }),
+        mode: 'canonical_stream',
+        events: wrappedStream(),
         accountId,
         upstreamProtocol: 'gemini',
+        cleanup: releaseSlot,
       }
     } catch (err) {
       releaseSlot()

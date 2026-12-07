@@ -19,6 +19,7 @@ import {
   timezoneForRegion,
 } from '../account-pool/persona.js'
 import { encrypt } from '../crypto/aead.js'
+import { CODEX_REFRESH_USER_AGENT } from '../account-pool/refresh.js'
 import {
   CODEX_EXTERNAL_DEFAULT_ORIGINATOR,
   CODEX_EXTERNAL_DEFAULT_USER_AGENT,
@@ -233,6 +234,8 @@ describe('codexUpstreamHeaders — buildExternalCodexHeaders & acceptLanguageOve
     assert.equal(h.get('session_id'), 'sess-uuid-42')
     assert.equal(h.get('session-id'), 'sess-uuid-42')
     assert.equal(h.get('user-agent'), CODEX_EXTERNAL_DEFAULT_USER_AGENT)
+    assert.equal(CODEX_EXTERNAL_DEFAULT_USER_AGENT, 'codex_cli_rs/0.172.0 (Linux; x86_64)')
+    assert.equal(CODEX_REFRESH_USER_AGENT, CODEX_EXTERNAL_DEFAULT_USER_AGENT)
     assert.equal(h.get('originator'), CODEX_EXTERNAL_DEFAULT_ORIGINATOR)
     assert.equal(h.get('content-type'), 'application/json')
     assert.equal(h.get('accept'), 'text/event-stream')

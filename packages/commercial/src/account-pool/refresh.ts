@@ -94,6 +94,10 @@ export const DEFAULT_CODEX_OAUTH_ENDPOINT = 'https://auth.openai.com/oauth/token
 /** Codex CLI 的 OAuth client_id(personal-version OAUTH_PROVIDERS 同步)。 */
 export const DEFAULT_CODEX_OAUTH_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
 
+/** Codex CLI 风格 User-Agent（与 http/codexUpstreamHeaders.ts 的 CODEX_EXTERNAL_DEFAULT_USER_AGENT 对齐，
+ *  避免 account-pool -> http 跨层导入，并与 pinned OC_CODEX_VERSION=0.172.0 保持一致）。 */
+export const CODEX_REFRESH_USER_AGENT = 'codex_cli_rs/0.172.0 (Linux; x86_64)'
+
 /** Claude Code CLI 风格 User-Agent。Node fetch 默认 `undici/...` 是非 CC 指纹。
  *  与 gateway/server.ts 的 CLAUDE_OAUTH_USER_AGENT 同源同语义,共用 env 覆盖名。 */
 export const CLAUDE_OAUTH_USER_AGENT = `claude-cli/${process.env.OPENCLAUDE_CC_VERSION_FOR_OAUTH || '2.1.888'} (external, cli)`
@@ -642,9 +646,12 @@ async function refreshCodexAccountTokenInnerLocked(
   snap.refresh.fill(0)
 
   let dispatcher = deps.dispatcher
+  let acceptLanguage: string | undefined
   if (dispatcher === undefined) {
     try {
-      dispatcher = (await resolveCodexAccountEgressDispatcher(accountId)).dispatcher
+      const egress = await resolveCodexAccountEgressDispatcher(accountId)
+      dispatcher = egress.dispatcher
+      acceptLanguage = egress.acceptLanguage
     } catch (err) {
       // Egress configuration/proxy failures are operational/transient from the
       // account-token perspective. Do not disable the account and, critically,
@@ -663,6 +670,8 @@ async function refreshCodexAccountTokenInnerLocked(
       {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        'User-Agent': CODEX_REFRESH_USER_AGENT,
+        'Accept-Language': acceptLanguage ?? 'en-US,en;q=0.9',
       },
       JSON.stringify({
         grant_type: 'refresh_token',

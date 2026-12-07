@@ -10,7 +10,7 @@
  * fails closed with 503 `ANTHROPIC_API_KEY_POOL_REQUIRED`.
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import {
   type StaticKeyProviderSpec,
   type StaticProviderId,
@@ -30,6 +30,7 @@ import {
 } from '../../../../account-pool/apiKeyPool.js'
 import { directEgressDispatcher } from '../../../../account-pool/egressDispatcher.js'
 import {
+  type CanonicalRequest,
   type CanonicalStreamEvent,
   encodeToAnthropicRequest,
   encodeToGeminiRequest,
@@ -55,6 +56,11 @@ import type { DriverExecutionContext, DriverResult } from './types.js'
 
 const ANTHROPIC_OFFICIAL_ENDPOINT = 'https://api.anthropic.com/v1/messages'
 const OPENCODE_GO_GEMINI_BASE = 'https://opencode.ai/inference/go/v1/models'
+const STATIC_DEFAULT_USER_AGENT = 'OpenClaude/5'
+const STATIC_DEFAULT_ACCEPT_LANGUAGE = 'en-US,en;q=0.9'
+const OPENCODE_GO_GEMINI_USER_AGENT = 'OpenClaude/5 GeminiGo'
+const OPENCODE_GO_CHAT_USER_AGENT = 'OpenClaude/5 OpenCodeGoChat'
+const OPENCODE_GO_RESPONSES_USER_AGENT = 'OpenClaude/5 OpenCodeGoResponses'
 const UPSTREAM_HEADERS_TIMEOUT_MS = 120_000
 const UPSTREAM_BODY_TIMEOUT_MS = 300_000
 
@@ -111,6 +117,50 @@ async function readErrorBodyShort(
   return text.slice(0, 400) || 'upstream error'
 }
 
+function deriveStaticSessionId(
+  userId: bigint,
+  apiKeyId: bigint | null,
+  providerId: string,
+  publicModel: string,
+): string {
+  const hex = createHash('sha256')
+    .update(
+      `ext-static:${userId.toString()}:${(apiKeyId ?? 0n).toString()}:${providerId}:${publicModel}`,
+    )
+    .digest('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
+
+function filterCanonicalThinkingForStaticProvider(
+  req: CanonicalRequest,
+  spec: StaticKeyProviderSpec,
+  upstreamModel: string,
+): CanonicalRequest {
+  const allowedEfforts = staticProviderOutputConfigEfforts(spec, upstreamModel)
+  if (allowedEfforts === null || !req.thinking) return req
+
+  if (allowedEfforts.length === 0) {
+    return { ...req, thinking: undefined }
+  }
+
+  if (!req.thinking.enabled) return req
+
+  if (req.thinking.effort !== undefined) {
+    if (allowedEfforts.includes(req.thinking.effort)) {
+      return req
+    }
+    if (req.thinking.budgetTokens !== undefined) {
+      return {
+        ...req,
+        thinking: { enabled: req.thinking.enabled, budgetTokens: req.thinking.budgetTokens },
+      }
+    }
+    return { ...req, thinking: undefined }
+  }
+
+  return req
+}
+
 function applyStaticProviderAnthropicSanitization(
   body: Record<string, unknown>,
   spec: StaticKeyProviderSpec,
@@ -159,41 +209,6 @@ function applyStaticProviderAnthropicSanitization(
     out.thinking = undefined
   }
 
-  return out
-}
-
-const SAFE_NATIVE_ANTHROPIC_KEYS = new Set([
-  'model',
-  'messages',
-  'system',
-  'max_tokens',
-  'stream',
-  'temperature',
-  'top_p',
-  'top_k',
-  'stop_sequences',
-  'tools',
-  'tool_choice',
-  'thinking',
-  'output_config',
-])
-
-function sanitizeNativeAnthropicBody(
-  raw: Record<string, unknown>,
-  upstreamModel: string,
-  stream: boolean,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(raw)) {
-    if (SAFE_NATIVE_ANTHROPIC_KEYS.has(k) && v !== undefined) {
-      out[k] = v
-    }
-  }
-  out.model = upstreamModel
-  out.stream = stream
-  if (typeof out.max_tokens !== 'number' || out.max_tokens <= 0) {
-    out.max_tokens = 8192
-  }
   return out
 }
 
@@ -260,13 +275,11 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
         }
       }
 
-      const bodyPayload =
-        ctx.inboundProtocol === 'anthropic'
-          ? sanitizeNativeAnthropicBody(ctx.rawBody, ctx.upstreamModel, ctx.stream)
-          : encodeToAnthropicRequest(ctx.canonicalRequest, ctx.upstreamModel, {
-              stream: ctx.stream,
-              defaultMaxTokens: 8192,
-            })
+      const bodyPayload = encodeToAnthropicRequest(ctx.canonicalRequest, ctx.upstreamModel, {
+        stream: ctx.stream,
+        defaultMaxTokens: 8192,
+        allowXhighEffort: false,
+      })
 
       return dispatchUpstream({
         requestFn,
@@ -276,6 +289,8 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
           'anthropic-version': '2023-06-01',
           'content-type': 'application/json',
           accept: ctx.stream ? 'text/event-stream' : 'application/json',
+          'user-agent': STATIC_DEFAULT_USER_AGENT,
+          'accept-language': STATIC_DEFAULT_ACCEPT_LANGUAGE,
         },
         body: bodyPayload,
         dispatcher: undefined,
@@ -303,25 +318,38 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
     const upstreamModel =
       ctx.upstreamModel || spec.upstreamModelForRequest?.(ctx.canonicalModel) || ctx.canonicalModel
 
-    // OpenCode Go multi-wire dispatch (always injects x-opencode-session UUID!)
+    // OpenCode Go multi-wire dispatch (always injects deterministic x-opencode-session UUID!)
     if (spec.id === 'opencodego') {
       const sessionHeaderName = spec.sessionIdHeader ?? 'x-opencode-session'
-      const opencodeSessionId = randomUUID()
+      const opencodeSessionId = deriveStaticSessionId(
+        ctx.userId,
+        ctx.apiKeyId,
+        spec.id,
+        ctx.publicModel,
+      )
+      const allowedEfforts = staticProviderOutputConfigEfforts(spec, upstreamModel)
 
       if (upstreamModel.toLowerCase() === GEMINI_GO_MODEL) {
         const rpc = ctx.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'
         const url = `${OPENCODE_GO_GEMINI_BASE}/${encodeURIComponent(upstreamModel)}:${rpc}`
-        const bodyPayload = encodeToGeminiRequest(ctx.canonicalRequest, {
+        const effectiveCanonicalReq = filterCanonicalThinkingForStaticProvider(
+          ctx.canonicalRequest,
+          spec,
+          upstreamModel,
+        )
+        const bodyPayload = encodeToGeminiRequest(effectiveCanonicalReq, {
           includeThinkingConfig: true,
         })
         return dispatchUpstream({
           requestFn,
           url,
           headers: {
-            'x-goog-api-key': resolvedKey.apiKey,
+            authorization: `Bearer ${resolvedKey.apiKey}`,
             [sessionHeaderName]: opencodeSessionId,
             'content-type': 'application/json',
             accept: ctx.stream ? 'text/event-stream' : 'application/json',
+            'user-agent': OPENCODE_GO_GEMINI_USER_AGENT,
+            'accept-language': STATIC_DEFAULT_ACCEPT_LANGUAGE,
           },
           body: bodyPayload,
           dispatcher,
@@ -334,10 +362,22 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
       }
 
       if (isOpenCodeGoChatUpstream(upstreamModel)) {
-        const bodyPayload = encodeToOpenAiChatRequest(ctx.canonicalRequest, upstreamModel, {
+        const effectiveCanonicalReq = filterCanonicalThinkingForStaticProvider(
+          ctx.canonicalRequest,
+          spec,
+          upstreamModel,
+        )
+        const bodyPayload = encodeToOpenAiChatRequest(effectiveCanonicalReq, upstreamModel, {
           stream: ctx.stream,
           maxTokensCap: OPENAI_CHAT_GO_MAX_TOKENS,
         })
+        if (
+          allowedEfforts !== null &&
+          typeof bodyPayload.reasoning_effort === 'string' &&
+          !allowedEfforts.includes(bodyPayload.reasoning_effort)
+        ) {
+          bodyPayload.reasoning_effort = undefined
+        }
         return dispatchUpstream({
           requestFn,
           url: OPENAI_CHAT_GO_ENDPOINT,
@@ -346,6 +386,8 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
             [sessionHeaderName]: opencodeSessionId,
             'content-type': 'application/json',
             accept: ctx.stream ? 'text/event-stream' : 'application/json',
+            'user-agent': OPENCODE_GO_CHAT_USER_AGENT,
+            'accept-language': STATIC_DEFAULT_ACCEPT_LANGUAGE,
           },
           body: bodyPayload,
           dispatcher,
@@ -358,10 +400,25 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
       }
 
       if (isOpenCodeGoResponsesUpstream(upstreamModel)) {
-        const bodyPayload = encodeToOpenAiResponsesRequest(ctx.canonicalRequest, upstreamModel, {
+        const effectiveCanonicalReq = filterCanonicalThinkingForStaticProvider(
+          ctx.canonicalRequest,
+          spec,
+          upstreamModel,
+        )
+        const bodyPayload = encodeToOpenAiResponsesRequest(effectiveCanonicalReq, upstreamModel, {
           codexBackend: false,
           stream: ctx.stream,
         })
+        if (
+          allowedEfforts !== null &&
+          bodyPayload.reasoning &&
+          typeof bodyPayload.reasoning === 'object' &&
+          !Array.isArray(bodyPayload.reasoning) &&
+          typeof (bodyPayload.reasoning as { effort?: unknown }).effort === 'string' &&
+          !allowedEfforts.includes((bodyPayload.reasoning as { effort: string }).effort)
+        ) {
+          bodyPayload.reasoning = undefined
+        }
         if (
           typeof bodyPayload.max_output_tokens === 'number' &&
           bodyPayload.max_output_tokens > OPENAI_RESPONSES_GO_MAX_TOKENS
@@ -376,6 +433,8 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
             [sessionHeaderName]: opencodeSessionId,
             'content-type': 'application/json',
             accept: ctx.stream ? 'text/event-stream' : 'application/json',
+            'user-agent': OPENCODE_GO_RESPONSES_USER_AGENT,
+            'accept-language': STATIC_DEFAULT_ACCEPT_LANGUAGE,
           },
           body: bodyPayload,
           dispatcher,
@@ -388,13 +447,11 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
       }
 
       // OpenCode Go Anthropic /v1/messages endpoint
-      const rawAnthropic =
-        ctx.inboundProtocol === 'anthropic'
-          ? sanitizeNativeAnthropicBody(ctx.rawBody, upstreamModel, ctx.stream)
-          : encodeToAnthropicRequest(ctx.canonicalRequest, upstreamModel, {
-              stream: ctx.stream,
-              defaultMaxTokens: 8192,
-            })
+      const rawAnthropic = encodeToAnthropicRequest(ctx.canonicalRequest, upstreamModel, {
+        stream: ctx.stream,
+        defaultMaxTokens: 8192,
+        allowXhighEffort: Boolean(spec),
+      })
       const bodyPayload = applyStaticProviderAnthropicSanitization(
         rawAnthropic,
         spec,
@@ -409,6 +466,8 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
           [sessionHeaderName]: opencodeSessionId,
           'content-type': 'application/json',
           accept: ctx.stream ? 'text/event-stream' : 'application/json',
+          'user-agent': STATIC_DEFAULT_USER_AGENT,
+          'accept-language': STATIC_DEFAULT_ACCEPT_LANGUAGE,
         },
         body: bodyPayload,
         dispatcher,
@@ -421,19 +480,19 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
     }
 
     // Standard Anthropic-compatible static providers (minimax, moonshot, deepseek, scnet, ark, kimi, ark-k3, bailian)
-    const rawAnthropic =
-      ctx.inboundProtocol === 'anthropic'
-        ? sanitizeNativeAnthropicBody(ctx.rawBody, upstreamModel, ctx.stream)
-        : encodeToAnthropicRequest(ctx.canonicalRequest, upstreamModel, {
-            stream: ctx.stream,
-            defaultMaxTokens: 8192,
-          })
+    const rawAnthropic = encodeToAnthropicRequest(ctx.canonicalRequest, upstreamModel, {
+      stream: ctx.stream,
+      defaultMaxTokens: 8192,
+      allowXhighEffort: Boolean(spec),
+    })
     const bodyPayload = applyStaticProviderAnthropicSanitization(rawAnthropic, spec, upstreamModel)
 
     const headers: Record<string, string> = {
       'anthropic-version': '2023-06-01',
       'content-type': 'application/json',
       accept: ctx.stream ? 'text/event-stream' : 'application/json',
+      'user-agent': STATIC_DEFAULT_USER_AGENT,
+      'accept-language': STATIC_DEFAULT_ACCEPT_LANGUAGE,
     }
     if (spec.authScheme === 'x-api-key') {
       headers['x-api-key'] = resolvedKey.apiKey
@@ -441,7 +500,12 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
       headers.authorization = `Bearer ${resolvedKey.apiKey}`
     }
     if (spec.sessionIdHeader) {
-      headers[spec.sessionIdHeader] = randomUUID()
+      headers[spec.sessionIdHeader] = deriveStaticSessionId(
+        ctx.userId,
+        ctx.apiKeyId,
+        spec.id,
+        ctx.publicModel,
+      )
     }
 
     return dispatchUpstream({
