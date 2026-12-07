@@ -1,6 +1,5 @@
 import { sameRemoteExecutionBackend } from '@openclaude/protocol'
 import { promptPrivacyFingerprint } from './promptPrivacyPolicy.js'
-import { ccbDelegateMcpBudgetEnvironment } from './delegateMcpBudget.js'
 import { createCcbTranscriptRestoreSocket, type CcbTranscriptRestoreSocket } from './ccbTranscriptRestore.js'
 import { systemHelpEnvironment } from './systemHelpEnvironment.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
@@ -8,46 +7,47 @@ import { PassiveStageTiming } from './passiveStageTiming.js'
 import { fastServiceTierRoute } from '@openclaude/protocol'
 import { identityCompatEnvironment, isProjectSearchEnabled, paths as storagePaths } from '@openclaude/storage'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import { createLogger } from './logger.js'
 import { ccbStdinUserContent } from './ccbNativeCompaction.js'
-import { atomicWriteJsonFile, buildCcbEfficiencySettings, isEfficiencyBrokerHookRequired, resolveActiveEfficiencyBrokerHook } from './efficiencyHookConfig.js'
 import { isV3ContainerRuntime } from './hostStaticProviders.js'
 import type { GoalStateSnapshot, ServiceTier } from '@openclaude/protocol'
 import { renderCcbGoalPrompt } from './goalPrompt.js'
-import { modelHintAppliedTotal } from './metrics.js'
 import {
   killProcessGroup as killRunnerProcessGroup,
   shutdownTimeoutMs as runnerShutdownTimeoutMs,
   waitForCloseWithin,
 } from './processGroupShutdown.js'
-import { decideEngineCwd, resolveDesktopWorkspaceDir } from './engineCwd.js'
 import { relocateCcbJsonlToCwd, relocateCcbJsonlToCwdManaged } from './engine/ccbTranscriptRelocate.js'
-import { persistRunContextSnapshot } from './runContextPersist.js'
 import { projectCcbMcpAvailability } from './ccbMcpAvailability.js'
 import { buildPromptContext, type IntelligentUiApplied } from './promptSlots.js'
-import { applyPromptFreeze, type FrozenPromptBuild, PROMPT_FREEZE_TOUCH_MS, type PromptFreezeInputs, promptFreezeInputsKey, recordContextEvalEvent, recordPromptFreezeEvalEvent, resolvePromptFreezeMode, touchFrozenPrompt } from './promptFreeze.js'
+import { PROMPT_FREEZE_TOUCH_MS, recordContextEvalEvent, touchFrozenPrompt } from './promptFreeze.js'
 export { recordContextEvalEvent }
 import { boxAutoCompactWindowEnv } from './boxContextBudget.js'
 import { resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
-import {
-  OPENCLAUDE_REMOTE_MCP_SERVER_ID,
-  buildRemoteMcpBridgeEnv,
-  hasRemoteMcpBridgeEndpoint,
-  resolveMcpRemoteBridgeLaunch,
-} from './mcpRemoteBridgeEntry.js'
 import type { ExecutionTarget } from './remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { type SpawnOpts, type TerminalBackend, createBackend } from './terminalBackend.js'
-import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken } from './delegateContext.js'
 import {
   CCB_ADVISOR_HERMETIC_ENV,
 } from './advisorMode.js'
+import {
+  type LearningContextPaths,
+  buildHermeticNoToolsContext,
+  buildRemoteToolLaneEnv,
+  collectConfiguredMcpTools,
+  finalizeExtraPromptArtifact,
+  readSessionRepoSnapshot,
+  refreshCcbBrokerHookSettings,
+  resolveHarnessBinaryLaunch,
+  setupCcbBrokerHookAndSettings,
+  writeDelegateContextTokenFile,
+  writeLearningMcpConfig,
+} from './learningContextBuilder.js'
 import {
   _officialCcProxyLane,
   buildRemoteTargetEnv,
@@ -78,10 +78,8 @@ import {
   resolveCcbHarness,
   BoxNativeHarnessError,
   applyBoxNativeHarness,
-  assertOfficialCcSpawnPreconditions,
   buildOfficialCcProxySpawnEnv,
   officialCcProxySpawnFingerprint,
-  resolveClaudeCodeLaunch,
   buildCcbCliArgs,
   buildOfficialClaudeCliArgs,
   MAX_STDERR_BUF_BYTES,
@@ -258,9 +256,6 @@ export function _boxCcOneShotExitSkipsCrashLoop(args: {
 }): boolean {
   return args.boxResidentCc && args.code === 0 && args.signal == null
 }
-
-/** Never handed to a remote lane's container tool host: it makes no model calls. */
-const CC5_LANE_CREDENTIAL_ENV = /^(?:ANTHROPIC_|CLAUDE_CODE_OAUTH|OPENAI_|GEMINI_|GOOGLE_API|NODE_OPTIONS$)|(?:_API_KEY|_AUTH_TOKEN|_SECRET)$/
 
 export class SubprocessRunner extends EventEmitter {
   private proc: ChildProcessWithoutNullStreams | null = null
@@ -616,90 +611,29 @@ export class SubprocessRunner extends EventEmitter {
       }
       this.boxCcControlPath = await this.opts.prepareBoxCc()
     }
-    const { config } = this.opts
     const harness = resolveCcbHarness(this.opts.harness)
-    let binaryDir: string
-    let command: string
-    let ccbEntry: string | undefined
-    let ccbRuntime: string | undefined
     if (this.opts.boxResidentCc) {
       this.starting = false
       throw new Error('CURSOR_BOX_CC_BRIDGE_RETIRED: box-resident cursor bridge is retired')
     }
-    if (harness === 'official-cc') {
-      try {
-        assertOfficialCcSpawnPreconditions(this.opts)
-      } catch (err) {
-        this.starting = false
-        throw err
-      }
-      command = process.env.OPENCLAUDE_OFFICIAL_CLAUDE_PATH?.trim() || '/usr/local/bin/claude'
-      if (!isAbsolute(command)) {
-        this.starting = false
-        throw new Error('Official Claude Code binary path must be absolute')
-      }
-      if (!existsSync(command)) {
-        this.starting = false
-        throw new Error(`Official Claude Code binary not found: ${command}`)
-      }
-      binaryDir = dirname(command)
-    } else {
-      try {
-        const launch = resolveClaudeCodeLaunch(config)
-        binaryDir = launch.binaryDir
-        ccbEntry = launch.entry
-        ccbRuntime = launch.runtime
-        command = ccbRuntime
-      } catch (err) {
-        this.starting = false
-        throw err
-      }
-      if (!existsSync(binaryDir)) {
-        this.starting = false
-        throw new Error(
-          `Claude Code path not found: ${binaryDir}. Set auth.claudeCodePath in ~/.openclaude/openclaude.json or OPENCLAUDE_CLAUDE_CODE_PATH`,
-        )
-      }
+    let launchBinary: ReturnType<typeof resolveHarnessBinaryLaunch>
+    try {
+      launchBinary = resolveHarnessBinaryLaunch({ harness, opts: this.opts })
+    } catch (err) {
+      this.starting = false
+      throw err
     }
+    const { command, binaryDir, ccbEntry, ccbRuntime } = launchBinary
 
     // ─── Phase 5: read repo snapshot ONCE before learning context + spawn args ──
-    // ready 时切到 repo workspaceDir,其它情况(null / cloning / failed)fall-back agentBaseDir。
-    // _boundRepoBinding 只在 ready 时记录,recycle 决策(sessionManager.recyclePeerForRepoChange)
-    // 据此判断是否 cwd-version 错位。
-    let repoSnapshot: RepoSnapshot | null = null
-    if (!this.opts.hermeticNoTools && this.opts.sessionId && this.opts.getRepoSnapshot) {
-      try {
-        repoSnapshot = this.opts.getRepoSnapshot(this.opts.sessionId)
-      } catch (err) {
-        runnerLog.warn(
-          'getRepoSnapshot threw; treating as no-bind',
-          { sessionKey: this.opts.sessionKey },
-          err,
-        )
-        repoSnapshot = null
-      }
-    }
-    const desktopWorkspaceDir = resolveDesktopWorkspaceDir()
-    const effectiveAddDir =
-      repoSnapshot?.status === 'ready' && repoSnapshot.workspaceDir
-        ? repoSnapshot.workspaceDir
-        : desktopWorkspaceDir || this.opts.agentBaseDir
-    if (repoSnapshot?.status === 'ready' && repoSnapshot.workspaceDir) {
-      this._boundRepoBinding = {
-        selectionVersion: repoSnapshot.selectionVersion,
-        workspaceDir: repoSnapshot.workspaceDir,
-      }
-    } else {
-      this._boundRepoBinding = null
-    }
+    const { repoSnapshot, effectiveAddDir, boundRepoBinding } = readSessionRepoSnapshot({
+      opts: this.opts,
+      log: runnerLog,
+    })
+    this._boundRepoBinding = boundRepoBinding
 
     // ─── L1/L2/L3: prepare learning-loop context for the subprocess ───
-    let learningContext: {
-      extraPromptFile?: string
-      mcpConfigFile?: string
-      settingsFile?: string
-      workingDir?: string
-    }
+    let learningContext: LearningContextPaths
     try {
       learningContext = await this.buildLearningContext(repoSnapshot)
     } catch (err) {
@@ -1627,9 +1561,6 @@ export class SubprocessRunner extends EventEmitter {
   }
 
   // ─── Build per-session learning-loop context files ───
-  // Writes temp files under /tmp/openclaude-<sessionKey>-XXXXXX/:
-  //   extra-prompt.md   — USER.md content + skill metadata digest
-  //   mcp-config.json   — MCP server pointing at @openclaude/mcp-memory
   /** Shared container-only tool context. This does not spawn a model or contact the remote node.
    * Keep it alive until the host's process group has a verified stop proof. */
   async prepareRemoteToolContext(remoteOpts?: { supportsVision?: boolean }) {
@@ -1640,7 +1571,7 @@ export class SubprocessRunner extends EventEmitter {
         supportsVision: remoteOpts.supportsVision,
       }
     }
-    let learning: Awaited<ReturnType<SubprocessRunner['buildLearningContext']>>
+    let learning: LearningContextPaths
     try {
       learning = await this.buildLearningContext(null, true)
     } finally {
@@ -1652,87 +1583,26 @@ export class SubprocessRunner extends EventEmitter {
       this.cleanupSessionDir()
       throw new Error('CC5_TOOL_CONTEXT_UNAVAILABLE')
     }
-    // The container tool host runs tools with a local chat's environment, minus model credentials.
-    const laneEnv: Record<string, string> = {}
-    for (const [key, value] of Object.entries(process.env)) {
-      if (value !== undefined && !CC5_LANE_CREDENTIAL_ENV.test(key) && !key.startsWith('OPENCLAUDE_TOOL_BROKER_') && !key.startsWith('OC_TOOL_BROKER_')) laneEnv[key] = value
-    }
-    Object.assign(laneEnv, {
-      OC_SESSION_KEY: this.opts.sessionKey,
-      OPENCLAUDE_SESSION_KEY: this.opts.sessionKey,
-      OPENCLAUDE_AGENT_ID: this.opts.agentId,
-      OC_AGENT_ID: this.opts.agentId,
-      OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE: this.opts.systemHelpContextFile ?? '',
-      ...systemHelpEnvironment(this.opts.systemHelpContextFile, this.opts.config.gateway?.port),
-      ...identityCompatEnvironment(this.opts.identityCompat),
-      IS_SANDBOX: '1',
-      CLAUDE_CODE_DISABLE_CRON: '1',
-      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    const { env: laneEnv, profile } = buildRemoteToolLaneEnv({
+      opts: this.opts,
+      workingDir: learning.workingDir ?? this.opts.agentBaseDir,
+      mcpConfigFile: learning.mcpConfigFile,
+      settingsFile: learning.settingsFile,
+      disallowedTools: CCB_LANE_DISALLOWED_TOOLS,
     })
     return {
       learning,
-      profile: { cwd: learning.workingDir ?? this.opts.agentBaseDir,
-        mcpConfigPath: learning.mcpConfigFile, settingsPath: learning.settingsFile,
-        disallowedTools: [...CCB_LANE_DISALLOWED_TOOLS] },
+      profile,
       env: laneEnv,
       cleanup: () => this.cleanupSessionDir(),
     }
   }
 
-  /** OCV5-755: the platform prompt this spawn runs with (see promptFreeze.ts).
-   *  Freezing is an optimization: any failure runs the fresh build. */
-  private applySessionPromptFreeze(fresh: FrozenPromptBuild, inputs: PromptFreezeInputs): FrozenPromptBuild {
-    this._ccbContextFreezeFile = ''
-    this._promptFreezeActive = false
-    try {
-      const home = storagePaths.home
-      const mode = resolvePromptFreezeMode(home)
-      if (mode === 'off') return fresh
-      const outcome = applyPromptFreeze({
-        home,
-        sessionKey: this.opts.sessionKey,
-        mode,
-        inputsKey: promptFreezeInputsKey(inputs),
-        fresh,
-      })
-      this._ccbContextFreezeFile = outcome.ccbContextFile
-      this._promptFreezeActive = true
-      this._promptFreezeTouchedAt = Date.now()
-      runnerLog.info('prompt_freeze', {
-        sessionKey: this.opts.sessionKey,
-        mode,
-        decision: outcome.decision,
-        reused: outcome.reused,
-        same_content: outcome.sameContent,
-        changed_slots: outcome.changedSlots,
-        age_min: outcome.ageMs === null ? null : Math.round(outcome.ageMs / 60_000),
-      })
-      recordPromptFreezeEvalEvent({ sessionKey: this.opts.sessionKey, agentId: this.opts.agentId, inputs, outcome })
-      return outcome.chosen
-    } catch (err) {
-      this._ccbContextFreezeFile = ''
-      this._promptFreezeActive = false
-      runnerLog.warn('prompt_freeze failed; using fresh prompt', { sessionKey: this.opts.sessionKey }, err)
-      return fresh
-    }
-  }
-
-  private async buildLearningContext(repoSnapshot: RepoSnapshot | null = null, toolOnly = false): Promise<{
-    extraPromptFile?: string
-    mcpConfigFile?: string
-    settingsFile?: string
-    workingDir?: string
-  }> {
-    const out: {
-      extraPromptFile?: string
-      mcpConfigFile?: string
-      settingsFile?: string
-      workingDir?: string
-    } = {}
-    // Use mkdtempSync for a unique per-run directory: prevents a restarted runner
-    // for the same sessionKey from racing with the old runner's shutdown cleanup.
-    // Clean up any previous session directory before creating a new one
-    // (guards against crash/retry scenarios where start() is called again).
+  private async buildLearningContext(
+    repoSnapshot: RepoSnapshot | null = null,
+    toolOnly = false,
+  ): Promise<LearningContextPaths> {
+    const out: LearningContextPaths = {}
     this.cleanupSessionDir()
     const safeDirName = this.opts.sessionKey.replace(/[^a-zA-Z0-9_-]/g, '_')
     const sessionDir = mkdtempSync(resolve(tmpdir(), `openclaude-${safeDirName}-`))
@@ -1741,76 +1611,25 @@ export class SubprocessRunner extends EventEmitter {
     this._promptFreezeActive = false
 
     if (this.opts.hermeticNoTools) {
-      const mcpPath = resolve(sessionDir, 'mcp-config.json')
-      const settingsPath = resolve(sessionDir, 'settings.json')
-      writeFileSync(mcpPath, JSON.stringify({ mcpServers: {} }), { mode: 0o600 })
-      // --bare deliberately ignores ANTHROPIC_AUTH_TOKEN as an auth source.
-      // Restore the existing commercial bearer through an explicit flag
-      // setting without copying its value into argv or onto disk.
-      writeFileSync(
-        settingsPath,
-        JSON.stringify({ apiKeyHelper: `printf '%s' "$ANTHROPIC_AUTH_TOKEN"` }),
-        { mode: 0o600 },
-      )
-      if (isCcbAdvisorHermeticProfile(this.opts)) {
-        const homeDir = resolve(sessionDir, 'home')
-        const configDir = resolve(sessionDir, 'claude-config')
-        mkdirSync(homeDir, { recursive: true, mode: 0o700 })
-        mkdirSync(configDir, { recursive: true, mode: 0o700 })
-        mkdirSync(resolve(homeDir, '.config'), { recursive: true, mode: 0o700 })
-        mkdirSync(resolve(homeDir, '.cache'), { recursive: true, mode: 0o700 })
-        this.advisorHomeDir = homeDir
-        this.advisorConfigDir = configDir
-      } else {
-        this.advisorHomeDir = null
-        this.advisorConfigDir = null
-      }
-      return {
-        mcpConfigFile: mcpPath,
-        settingsFile: settingsPath,
-        workingDir: sessionDir,
-      }
+      const hermetic = buildHermeticNoToolsContext({
+        sessionDir,
+        isAdvisorHermetic: isCcbAdvisorHermeticProfile(this.opts),
+      })
+      this.advisorHomeDir = hermetic.advisorHomeDir
+      this.advisorConfigDir = hermetic.advisorConfigDir
+      return hermetic.result
     }
 
-    // Resolve provider/toolset-scoped MCP availability before building the
-    // prompt, so provider hints only mention tools that will really exist.
     const effectiveProvider = this.opts.agentProvider ?? this.opts.config.provider
-    const toolsetDefs = this.opts.config.toolsets
-    const agentToolsets = this.opts.agentToolsets
-    let allowedMcpIds: Set<string> | null = null // null = no filtering (all allowed)
-    if (agentToolsets && agentToolsets.length > 0 && toolsetDefs) {
-      allowedMcpIds = new Set<string>()
-      for (const ts of agentToolsets) {
-        const ids = toolsetDefs[ts]
-        if (ids) for (const id of ids) allowedMcpIds.add(id)
-      }
-      // Built-in 平台 MCP **总是豁免 toolset 过滤**(各自有独立 gating):
-      //   - openclaude-memory:总开。
-      //   - openclaude-remote-mcp:仅在商业版容器配置了 Master 通道且非只读/eval 回合时注入。
-      // (vision MCP 与 oc-vision CLI 均已在 OCV5-547 下线,不再作为内置 MCP 注入。)
-      allowedMcpIds.add('openclaude-memory')
-      allowedMcpIds.add(OPENCLAUDE_REMOTE_MCP_SERVER_ID)
-    }
-    const availableMcpTools = new Set<string>()
-    const addAvailableTools = (tools?: readonly string[]) => {
-      for (const tool of tools ?? []) availableMcpTools.add(tool)
-    }
-    for (const srv of this.opts.config.mcpServers ?? []) {
-      if (this.readOnlyTurn || srv.enabled === false) continue
-      if (srv.provider && srv.provider !== effectiveProvider) continue
-      if (allowedMcpIds && !allowedMcpIds.has(srv.id)) continue
-      addAvailableTools(srv.tools)
-    }
-    for (const srv of this.opts.agentMcpServers ?? []) {
-      if (this.readOnlyTurn || srv.enabled === false) continue
-      addAvailableTools(srv.tools)
-    }
+    const { allowedMcpIds, configuredTools } = collectConfiguredMcpTools({
+      config: this.opts.config,
+      effectiveProvider,
+      agentToolsets: this.opts.agentToolsets,
+      agentMcpServers: this.opts.agentMcpServers,
+      readOnly: this.readOnlyTurn,
+    })
 
-    // Built-in openclaude-memory is registered later into mcp-config.json, not
-    // via config.mcpServers. Resolve the launch once here so the prompt
-    // advertises its tools, then reuse the same result when writing mcp-config.
-    // Fail-soft: resolveMcpMemoryLaunch calls process.cwd() and can throw
-    // ENOENT: uv_cwd when the working directory has been deleted.
+    // Built-in openclaude-memory launch resolved once before prompt projection.
     let mcpLaunch: ReturnType<typeof resolveMcpMemoryLaunch> = null
     try {
       mcpLaunch = resolveMcpMemoryLaunch(this.opts.config.auth.claudeCodePath, {
@@ -1825,23 +1644,18 @@ export class SubprocessRunner extends EventEmitter {
     }
     const projectedMcpTools = projectCcbMcpAvailability({
       readOnly: this.readOnlyTurn,
-      configuredTools: [...availableMcpTools],
+      configuredTools,
       mcpLaunch,
       skillEvalMode: this.opts.skillEvalMode,
       skillTrainRunId: this.opts.skillTrainRunId,
       projectSearchEnabled: isProjectSearchEnabled(process.env),
     })
 
-    // (Marketplace skills/agents are reconciled deterministically in
-    //  dispatchInbound BEFORE agent resolution — earlier in the same turn than
-    //  this spawn — so the hub overlay is already fresh here. mcp-memory also kicks
-    //  a background sync on startup. All call the same idempotent reconcile.)
-
-    // Build merged extra system prompt via structured prompt slots
     const privacyEpoch = this._startEpoch
     this._promptIntelligentUi = undefined
     this._promptPolicyFingerprint = undefined
     let resolvedWorkspaceCwd = this.opts.agentBaseDir
+    const harness = resolveCcbHarness(this.opts.harness)
     try {
       const promptResult = await buildPromptContext({
         promptPolicy: this.promptPolicy,
@@ -1849,108 +1663,43 @@ export class SubprocessRunner extends EventEmitter {
         sessionKey: this.opts.sessionKey,
         persona: this.opts.persona,
         identityCompat: this.opts.identityCompat?.assets,
-        // Provider hint passed to ENV slot rendering; all engines unify on OC_USER_TZ.
         provider: effectiveProvider === 'claude-subscription' ? 'claude-subscription' : 'ccb',
         model: this.opts.model,
         modelSupportsVision: this.currentExecutionDescriptor?.supportsVision,
         availableMcpTools: projectedMcpTools,
-        // 把当前 effort 传进 slot builder 决定是否注入"科研模式守则"。
-        // effort 切换本就会 recycle subprocess,新 runner 启动时会重建 extra-prompt.md。
         effortLevel: this.opts.effortLevel,
-        // Phase 5:GitHub repo 当前快照(none / cloning / ready / failed) — 决定是否注入 REPO slot。
         repoSnapshot,
         skillEvalExclude: this.opts.skillEvalExclude,
         skillEvalDraft: this.opts.skillEvalDraft,
         sessionId: this.opts.sessionId,
         projectId: this.opts.projectId,
-        cacheLayout: usesStaticFirstPromptLayout(resolveCcbHarness(this.opts.harness), this.opts.boxResidentCc)
+        cacheLayout: usesStaticFirstPromptLayout(harness, this.opts.boxResidentCc)
           ? 'static-first'
           : 'legacy',
       })
-      const cwdDecision = decideEngineCwd({
-        agentBaseDir: this.opts.agentBaseDir,
+      const finalized = await finalizeExtraPromptArtifact({
+        sessionDir,
+        opts: this.opts,
+        effectiveProvider,
+        harness,
+        projectedMcpTools,
         repoSnapshot,
-        projectBound: Boolean(this.opts.projectId),
-        desktopWorkspaceDir: resolveDesktopWorkspaceDir(),
-      })
-      resolvedWorkspaceCwd = cwdDecision.cwd
-      this.lastWorkspaceCwd = cwdDecision.cwd
-      const freshPrompt: FrozenPromptBuild = {
-        content: promptResult.content,
-        contentSha256: promptResult.contentSha256,
-        applied: promptResult.applied,
-        ...(promptResult.frozenProjectContext
-          ? { frozenProjectContext: promptResult.frozenProjectContext }
-          : {}),
-      }
-      const chosenPrompt = this.applySessionPromptFreeze(freshPrompt, {
-        agentId: this.opts.agentId,
-        model: this.opts.model,
-        effortLevel: this.opts.effortLevel,
-        provider: effectiveProvider === 'claude-subscription' ? 'claude-subscription' : 'ccb',
-        cacheLayout: usesStaticFirstPromptLayout(resolveCcbHarness(this.opts.harness), this.opts.boxResidentCc)
-          ? 'static-first'
-          : 'legacy',
         modelSupportsVision: this.currentExecutionDescriptor?.supportsVision,
-        availableMcpTools: [...projectedMcpTools],
-        projectId: this.opts.projectId ?? null,
-        sessionId: this.opts.sessionId,
-        cwd: cwdDecision.cwd,
-        persona: this.opts.persona,
-        // The fingerprint covers profile + persona/manual digests (sessionSubmit restarts on it).
-        identityProfile: this.opts.identityCompat?.fingerprint ?? this.opts.identityCompat?.assets?.profile,
-        repoSnapshot,
-        skillEval: [this.opts.skillEvalExclude ?? null, this.opts.skillEvalDraft ?? null],
-        intelligentUi: promptResult.intelligentUi ?? false,
-        promptPolicyFingerprint: promptResult.promptPolicyFingerprint,
+        platformGoal: this.platformGoal,
+        promptResult,
+        log: runnerLog,
       })
-      await persistRunContextSnapshot({
-        descriptor: this.opts.runContext,
-        applied: chosenPrompt.applied,
-        promptContentSha256: chosenPrompt.contentSha256,
-        frozen: chosenPrompt.frozenProjectContext,
-        cwd: cwdDecision.cwd,
-        cwdSource: cwdDecision.source,
-        sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
-      })
-      const goalPrompt = renderCcbGoalPrompt(this.platformGoal)
-      const mergedPrompt = [chosenPrompt.content, goalPrompt].filter(Boolean).join('\n\n')
-      if (mergedPrompt) {
-        const path = resolve(sessionDir, 'extra-prompt.md')
-        writeFileSync(path, mergedPrompt)
-        out.extraPromptFile = path
+      resolvedWorkspaceCwd = finalized.workingDir
+      this.lastWorkspaceCwd = finalized.workingDir
+      this._ccbContextFreezeFile = finalized.freeze.ccbContextFreezeFile
+      this._promptFreezeActive = finalized.freeze.promptFreezeActive
+      this._promptFreezeTouchedAt = finalized.freeze.promptFreezeTouchedAt
+      if (finalized.extraPromptFile) out.extraPromptFile = finalized.extraPromptFile
+      if (this.promptPolicy && privacyEpoch !== this._startEpoch) {
+        throw new Error('PROMPT_PRIVACY_SPAWN_STALE')
       }
-      if (this.promptPolicy && privacyEpoch !== this._startEpoch) throw new Error("PROMPT_PRIVACY_SPAWN_STALE")
       this._promptIntelligentUi = promptResult.intelligentUi ?? false
       this._promptPolicyFingerprint = promptResult.promptPolicyFingerprint
-      const mergedPromptSha256 = createHash('sha256').update(mergedPrompt).digest('hex')
-      runnerLog.info('prompt_context_built', {
-        sessionKey: this.opts.sessionKey,
-        agentId: this.opts.agentId,
-        backend: 'ccb',
-        prompt_bytes: Buffer.byteLength(mergedPrompt, 'utf8'),
-        prompt_sha256: mergedPromptSha256.slice(0, 12),
-        board_project_id: this.opts.runContext?.boardProjectId ?? this.opts.projectId ?? null,
-      })
-      // observability:MODEL_HINT 命中(per-model 行为补丁注入)→ structured log + prom counter。
-      // 不打 prompt 原文(可能含敏感引导),只记 sha256[:8] + bytes。
-      // 关键安全约束:label 与 log 字段都只用 hint.meta.model_id(provider 已 canonicalize),
-      // 不携带 spawn 入参的 raw model — 后者外部可控,用作 label 会撑爆 Prom counter
-      // cardinality(观测面 DoS),作为日志字段同样会污染按字段建索引的日志后端。
-      // 需要 raw → canonical 的对应关系时,用 sessionKey/agentId 与上下文 launch log 关联。
-      const hint = chosenPrompt.applied.find((s) => s.name === 'MODEL_HINT')
-      const canonicalModelId = hint?.meta?.model_id
-      if (hint && canonicalModelId) {
-        runnerLog.info('model_hint_applied', {
-          sessionKey: this.opts.sessionKey,
-          agentId: this.opts.agentId,
-          model_id: canonicalModelId,
-          backend: 'ccb',
-          hint_bytes: hint.bytes,
-          hint_sha256: hint.sha256.slice(0, 8),
-        })
-        modelHintAppliedTotal.inc({ model_id: canonicalModelId, backend: 'ccb' })
-      }
     } catch (err) {
       if (this.opts.identityCompat?.assets || this.promptPolicy) throw err
       runnerLog.warn(
@@ -1960,202 +1709,78 @@ export class SubprocessRunner extends EventEmitter {
       )
     }
 
-    // Write MCP config pointing at the mcp-memory stdio server
-    // and any user-configured MCP servers (vision / search / image-gen / …).
     try {
-      const mcpServers: Record<string, any> = {}
-
-      // ── Built-in: openclaude-memory (L1/L2/L3 learning loop) ──
-      // Path resolution shared with codexLaunchOverrides so ccb / codex / app-server
-      // all launch the same bundled server (prebuilt CJS when the release built
-      // it, historical npx+tsx otherwise). Note: env construction below
-      // is intentionally NOT shared (v3 subprocessRunner has tighter
-      // OPENCLAUDE_HOME semantics — only forward when host process actually
-      // set it; codex side passes empty-string default).
-      // mcpLaunch was resolved above so availableMcpTools matches this config.
-      if (mcpLaunch) {
-        const delegateContextFile = resolve(sessionDir, 'delegate-context')
-        writeFileSync(
-          delegateContextFile,
-          `${issueDelegateContextToken({
-            agentId: this.opts.agentId,
-            sessionKey: this.opts.sessionKey,
-            depth: this.opts.delegationDepth ?? 0,
-          })}\n`,
-          { mode: 0o600 },
-        )
-        this.delegateContextFile = delegateContextFile
-        mcpServers['openclaude-memory'] = {
-          type: 'stdio',
-          command: mcpLaunch.command,
-          args: mcpLaunch.args,
-          env: {
-            ...ccbDelegateMcpBudgetEnvironment(process.env, { toolOnly }),
-            OPENCLAUDE_AGENT_ID: this.opts.agentId,
-            OPENCLAUDE_ADVISOR_READ_ONLY: this.readOnlyTurn ? '1' : '0',
-          OC_AGENT_ID: this.opts.agentId,
-          ...identityCompatEnvironment(this.opts.identityCompat),
-            ...(this.opts.projectId ? { OPENCLAUDE_PROJECT_ID: this.opts.projectId } : {}),
-            // P5a: project_search is listed only when both flags are on; pass them
-            // explicitly so the MCP list matches the prompt's tool projection.
-            ...(isProjectSearchEnabled(process.env)
-              ? { OC_PROJECT_CONTEXT: '1', OC_P5_PROJECT_SEARCH: '1' }
-              : {}),
-            // 2026-04-22: 只在 host 进程里确实 set 了 OPENCLAUDE_HOME 时才向下传 —— 空串
-            // 会被 mcp-memory 的 paths.ts 当成"有值",与 `??` 语义冲突,让所有 memory/skill
-            // 路径退化为相对 cwd 的路径,跨容器串。v3 容器由 entrypoint.ts 显式注入
-            // `/home/agent/.openclaude`,个人版本机通常用默认 `~/.openclaude` 就行,
-            // 传 undefined 让下游 `??` 正确兜底到 homedir。
-            ...(process.env.OPENCLAUDE_HOME
-              ? { OPENCLAUDE_HOME: process.env.OPENCLAUDE_HOME }
-              : {}),
-            OPENCLAUDE_SESSION_KEY: this.opts.sessionKey,
-            ...(this.opts.systemHelpContextFile ? { OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE: this.opts.systemHelpContextFile } : {}),
-            OPENCLAUDE_GATEWAY_PORT: String(this.opts.config.gateway.port),
-            OPENCLAUDE_GATEWAY_TOKEN: this.opts.config.gateway.accessToken,
-            OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
-            OPENCLAUDE_DELEGATION_DEPTH: String(this.opts.delegationDepth ?? 0),
-            OPENCLAUDE_ENGINE: 'ccb',
-            ...(process.env.OPENCLAUDE_BASELINE_SKILLS_DIR
-              ? {
-                  OPENCLAUDE_BASELINE_SKILLS_DIR:
-                    process.env.OPENCLAUDE_BASELINE_SKILLS_DIR,
-                }
-              : {}),
-            // SkillOpt training: expose the draft-only skill_propose tool bound to
-            // this run. Only set for training sessions, so normal sessions never see it.
-            ...(this.opts.skillEvalMode ? { OPENCLAUDE_SKILL_EVAL_MODE: '1' } : {}),
-            ...(this.opts.skillEvalExclude
-              ? { OPENCLAUDE_SKILL_EVAL_EXCLUDE: this.opts.skillEvalExclude }
-              : {}),
-            ...(this.opts.skillEvalDraft
-              ? {
-                  OPENCLAUDE_SKILL_EVAL_DRAFT_NAME: this.opts.skillEvalDraft.name,
-                  OPENCLAUDE_SKILL_EVAL_DRAFT_DIR: this.opts.skillEvalDraft.dir,
-                }
-              : {}),
-            ...(this.opts.skillTrainRunId
-              ? { OPENCLAUDE_SKILL_TRAIN_RUN_ID: this.opts.skillTrainRunId }
-              : {}),
-          },
-        }
-      } else {
-        runnerLog.warn('mcp-memory entry not found, skipping built-in MCP', {
-          sessionKey: this.opts.sessionKey,
-        })
-      }
-
-      // ── Built-in: openclaude-remote-mcp (credential-isolated Remote MCP bridge) ──
-      // Exposes the user's enabled Remote MCP servers (presets + custom) via Master `/v3/mcp/*`.
-      // Credentials never enter the container; omitted in readOnly/skillEval or non-commercial envs.
-      if (
-        !this.readOnlyTurn &&
-        !this.opts.skillEvalMode &&
-        hasRemoteMcpBridgeEndpoint(process.env)
-      ) {
-        try {
-          const remoteMcpLaunch = resolveMcpRemoteBridgeLaunch(
-            this.opts.config.auth.claudeCodePath,
-            { fallback: toolOnly ? 'node-tsx' : 'npx-tsx' },
-          )
-          if (remoteMcpLaunch) {
-            mcpServers[OPENCLAUDE_REMOTE_MCP_SERVER_ID] = {
-              type: 'stdio',
-              command: remoteMcpLaunch.command,
-              args: remoteMcpLaunch.args,
-              env: buildRemoteMcpBridgeEnv({ openclaudeHome: process.env.OPENCLAUDE_HOME }),
-            }
-          }
-        } catch (err) {
-          runnerLog.warn(
-            'failed to resolve remote MCP bridge launch, skipping',
-            { sessionKey: this.opts.sessionKey, agentId: this.opts.agentId },
-            err,
-          )
-        }
-      }
-
-      // ── MCP servers: three-layer merge + toolset filtering ──
-      // Layer 1: System shared tools (no provider field) — always included
-      // Layer 2: Global provider-scoped MCPs (filtered by effectiveProvider)
-      // Layer 3: Agent-specific MCPs (override same-id globals)
-      // Toolset filter: if agent has toolsets configured, only include MCPs
-      // whose id appears in at least one of the agent's toolset definitions.
-
-      const toMcpConfigEntry = (srv: NonNullable<typeof this.opts.config.mcpServers>[number]) => {
-        if ((srv.type === 'http' || srv.type === 'sse') && srv.url) {
-          return {
-            type: srv.type,
-            url: srv.url,
-            ...(srv.headers && Object.keys(srv.headers).length > 0 ? { headers: srv.headers } : {}),
-          }
-        }
-        return {
-          type: 'stdio',
-          command: srv.command ?? '',
-          args: srv.args ?? [],
-          env: srv.env ?? {},
-        }
-      }
-
-      // Layer 1 + 2: Global MCPs
-      for (const srv of this.opts.config.mcpServers ?? []) {
-        if (this.readOnlyTurn || srv.enabled === false) continue
-        if (srv.provider && srv.provider !== effectiveProvider) continue
-        if (allowedMcpIds && !allowedMcpIds.has(srv.id)) continue
-        mcpServers[srv.id] = toMcpConfigEntry(srv)
-      }
-
-      // Layer 3: Agent-specific MCPs (override same id, bypass toolset filter)
-      for (const srv of this.opts.agentMcpServers ?? []) {
-        if (this.readOnlyTurn || srv.enabled === false) continue
-        mcpServers[srv.id] = toMcpConfigEntry(srv)
-      }
-
-      // Browser is no longer an MCP. The oc-browser launcher isolates the
-      // official Playwright CLI registry/profile per Agent.
-
-      if (Object.keys(mcpServers).length > 0) {
-        const mcpPath = resolve(sessionDir, 'mcp-config.json')
-        writeFileSync(mcpPath, JSON.stringify({ mcpServers }, null, 2))
-        out.mcpConfigFile = mcpPath
-      }
+      const mcpWritten = writeLearningMcpConfig({
+        sessionDir,
+        opts: this.opts,
+        effectiveProvider,
+        allowedMcpIds,
+        mcpLaunch,
+        readOnly: this.readOnlyTurn,
+        toolOnly,
+        engineEnv: { OPENCLAUDE_ENGINE: 'ccb' },
+        log: runnerLog,
+      })
+      if (mcpWritten.delegateContextFile) this.delegateContextFile = mcpWritten.delegateContextFile
+      if (mcpWritten.mcpConfigFile) out.mcpConfigFile = mcpWritten.mcpConfigFile
     } catch (err) {
       if (this.readOnlyTurn) throw err
-      runnerLog.warn('failed to write mcp config', { sessionKey: this.opts.sessionKey, agentId: this.opts.agentId }, err)
+      runnerLog.warn(
+        'failed to write mcp config',
+        { sessionKey: this.opts.sessionKey, agentId: this.opts.agentId },
+        err,
+      )
     }
     const settingsFile = await this.setupInitialBrokerHookAndSettings(sessionDir, resolvedWorkspaceCwd)
     if (settingsFile) out.settingsFile = settingsFile
     return out
   }
-  private async setupInitialBrokerHookAndSettings(sessionDir: string, workspaceCwd: string): Promise<string | undefined> {
-    const brokerRequired = isEfficiencyBrokerHookRequired()
-    let brokerHook: Awaited<ReturnType<typeof resolveActiveEfficiencyBrokerHook>> = null
-    try {
-      brokerHook = await resolveActiveEfficiencyBrokerHook({ protocol: 'ccb', sessionKey: this.opts.sessionKey, gatewayPort: this.opts.config.gateway.port, readOnly: this.readOnlyTurn, hermeticNoTools: Boolean(this.opts.hermeticNoTools), workspaceCwd, ...(this.brokerHookSlotPath ? { tokenFilePath: this.brokerHookSlotPath } : {}) })
-      if (brokerRequired && !brokerHook) throw new Error('missing selfhost broker hook binding')
-      this.revokeTurnBrokerHook(); this.revokeBrokerHook = brokerHook?.revoke ?? null; this.brokerHookSlotPath = brokerHook?.hookTokenFile ?? null; this.brokerHookTurnFresh = Boolean(brokerHook)
-      const settingsPath = resolve(sessionDir, 'settings.json')
-      atomicWriteJsonFile(settingsPath, buildCcbSessionSettings(buildCcbEfficiencySettings(undefined, undefined, brokerHook ? { brokerApprovalActive: true, brokerHook } : undefined)), 0o600)
-      return settingsPath
-    } catch (err) {
-      brokerHook?.revoke(); this.revokeTurnBrokerHook()
-      if (brokerRequired) throw new Error(`TOOL_BROKER_HOOK_SETUP_FAILED: ${err instanceof Error ? err.message : String(err)}`)
-      runnerLog.warn('failed to write CCB session settings', { sessionKey: this.opts.sessionKey, agentId: this.opts.agentId }, err)
-      return undefined
-    }
+
+  private async setupInitialBrokerHookAndSettings(
+    sessionDir: string,
+    workspaceCwd: string,
+  ): Promise<string | undefined> {
+    const res = await setupCcbBrokerHookAndSettings({
+      sessionDir,
+      sessionKey: this.opts.sessionKey,
+      agentId: this.opts.agentId,
+      getGatewayPort: () => this.opts.config.gateway.port,
+      readOnly: this.readOnlyTurn,
+      hermeticNoTools: Boolean(this.opts.hermeticNoTools),
+      workspaceCwd,
+      prevSlotPath: this.brokerHookSlotPath,
+      revokePrev: () => this.revokeTurnBrokerHook(),
+      buildSessionSettings: buildCcbSessionSettings,
+      log: runnerLog,
+    })
+    this.revokeBrokerHook = res.revoke
+    this.brokerHookSlotPath = res.slotPath
+    this.brokerHookTurnFresh = res.fresh
+    return res.settingsFile
   }
+
   private async refreshTurnBrokerHook(): Promise<void> {
-    if (this.brokerHookTurnFresh) { this.brokerHookTurnFresh = false; return }
-    const brokerRequired = isEfficiencyBrokerHookRequired(); if (!brokerRequired && !this.brokerHookSlotPath) return
-    const prevRevoke = this.revokeBrokerHook; this.revokeBrokerHook = null; this.brokerHookTurnFresh = false
-    let next: Awaited<ReturnType<typeof resolveActiveEfficiencyBrokerHook>> = null
-    try {
-      next = await resolveActiveEfficiencyBrokerHook({ protocol: 'ccb', sessionKey: this.opts.sessionKey, gatewayPort: this.opts.config.gateway.port, readOnly: this.readOnlyTurn, hermeticNoTools: Boolean(this.opts.hermeticNoTools), workspaceCwd: this.lastWorkspaceCwd ?? this.opts.agentBaseDir, ...(this.brokerHookSlotPath ? { tokenFilePath: this.brokerHookSlotPath } : {}) })
-      if (brokerRequired && !next) throw new Error('missing selfhost broker hook binding')
-      prevRevoke?.(); this.revokeBrokerHook = next?.revoke ?? null
-      if (next && this.sessionDir && next.hookTokenFile !== this.brokerHookSlotPath) { this.brokerHookSlotPath = next.hookTokenFile; atomicWriteJsonFile(resolve(this.sessionDir, 'settings.json'), buildCcbSessionSettings(buildCcbEfficiencySettings(undefined, undefined, { brokerApprovalActive: true, brokerHook: next })), 0o600) }
-    } catch (err) { next?.revoke(); prevRevoke?.(); this.revokeTurnBrokerHook(); if (brokerRequired) throw new Error(`TOOL_BROKER_HOOK_SETUP_FAILED: ${err instanceof Error ? err.message : String(err)}`) }
+    if (this.brokerHookTurnFresh) {
+      this.brokerHookTurnFresh = false
+      return
+    }
+    const prevRevoke = this.revokeBrokerHook
+    this.revokeBrokerHook = null
+    this.brokerHookTurnFresh = false
+    const res = await refreshCcbBrokerHookSettings({
+      sessionDir: this.sessionDir,
+      sessionKey: this.opts.sessionKey,
+      getGatewayPort: () => this.opts.config.gateway.port,
+      readOnly: this.readOnlyTurn,
+      hermeticNoTools: Boolean(this.opts.hermeticNoTools),
+      workspaceCwd: this.lastWorkspaceCwd ?? this.opts.agentBaseDir,
+      slotPath: this.brokerHookSlotPath,
+      prevRevoke,
+      revokeAll: () => this.revokeTurnBrokerHook(),
+      buildSessionSettings: buildCcbSessionSettings,
+    })
+    this.revokeBrokerHook = res.revoke
+    this.brokerHookSlotPath = res.slotPath
   }
   revokeTurnBrokerHook(): void { this.revokeBrokerHook?.(); this.revokeBrokerHook = null; this.brokerHookTurnFresh = false }
 
@@ -2278,27 +1903,15 @@ export class SubprocessRunner extends EventEmitter {
   private refreshDelegateContext(traceId?: string): void {
     this.delegateContextTraceId = traceId
     if (!this.delegateContextFile) return
-    const consult = this.consultTurnBinding
-    const token = consult
-      ? issueConsultTurnToken({
-          agentId: this.opts.agentId,
-          sessionKey: this.opts.sessionKey,
-          depth: this.opts.delegationDepth ?? 0,
-          traceId,
-          turnKey: consult.turnKey,
-          turnIndex: consult.turnIndex,
-          collabMode: 'advisor',
-          configVersion: consult.configVersion,
-          ...(this.consultTurnReceipt ? { receipt: this.consultTurnReceipt } : {}),
-        })
-      : issueDelegateContextToken({
-          agentId: this.opts.agentId,
-          sessionKey: this.opts.sessionKey,
-          depth: this.opts.delegationDepth ?? 0,
-          traceId,
-        })
-    if (consult && !this.consultTurnReceipt) this.consultTurnReceipt = hashConsultTurnToken(token)
-    writeFileSync(this.delegateContextFile, `${token}\n`, { mode: 0o600 })
+    this.consultTurnReceipt = writeDelegateContextTokenFile({
+      delegateContextFile: this.delegateContextFile,
+      agentId: this.opts.agentId,
+      sessionKey: this.opts.sessionKey,
+      delegationDepth: this.opts.delegationDepth ?? 0,
+      traceId,
+      consult: this.consultTurnBinding,
+      existingReceipt: this.consultTurnReceipt,
+    })
   }
 
   /** Forward a fully-drained child exit only while that exact child still owns

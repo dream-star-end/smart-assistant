@@ -774,4 +774,120 @@ describe('Cross-slice end-to-end in-process pipeline (OCV5-1117)', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   })
+
+  test('codexDriver auto-refreshes expiring token within 5m skew and zeroes all buffers', async () => {
+    const fixedNow = Date.parse('2026-12-07T00:00:00Z')
+    const staleTokenBuf = Buffer.from(makeFakeCodexJwt('stale-acct'), 'utf8')
+    const staleRefreshBuf = Buffer.from('stale-refresh-token', 'utf8')
+    const refreshedTokenBuf = Buffer.from(makeFakeCodexJwt('fresh-acct'), 'utf8')
+    const refreshedRefreshBuf = Buffer.from('fresh-refresh-token', 'utf8')
+    const rereadTokenBuf = Buffer.from(makeFakeCodexJwt('fresh-acct'), 'utf8')
+    const rereadRefreshBuf = Buffer.from('fresh-refresh-token', 'utf8')
+
+    let snapReads = 0
+    let refreshCalls = 0
+    let capturedAuthHeader = ''
+    let capturedChatGptAccountId = ''
+
+    const driver = makeCodexDriver({
+      selectOpenAiApiKey: async () => null,
+      pickAccount: async () => 502n,
+      now: () => fixedNow,
+      getTokenSnapshot: async () => {
+        snapReads += 1
+        if (snapReads === 1) {
+          return {
+            id: 502n,
+            token: staleTokenBuf,
+            refresh: staleRefreshBuf,
+            // 2 minutes left (< 5m skew) -> must trigger refresh
+            expires_at: new Date(fixedNow + 2 * 60 * 1000),
+          }
+        }
+        return {
+          id: 502n,
+          token: rereadTokenBuf,
+          refresh: rereadRefreshBuf,
+          expires_at: new Date(fixedNow + 60 * 60 * 1000),
+        }
+      },
+      refreshAccountToken: async (aid) => {
+        assert.equal(aid, 502n)
+        refreshCalls += 1
+        return {
+          token: refreshedTokenBuf,
+          refresh: refreshedRefreshBuf,
+          expires_at: new Date(fixedNow + 60 * 60 * 1000),
+          plan: 'pro',
+        }
+      },
+      resolveEgress: async () => ({
+        accountId: 502n,
+        proxyId: 1n,
+        dispatcher: directEgressDispatcher(),
+        proxyRegion: 'US',
+        personaTimezone: 'America/Los_Angeles',
+        acceptLanguage: acceptLanguageForRegion('US'),
+        personaDrifted: false,
+      }),
+      requestFn: (async (_url: string | URL, opts?: Record<string, unknown>) => {
+        const headers = (opts?.headers ?? {}) as Record<string, string>
+        capturedAuthHeader = headers.authorization ?? ''
+        capturedChatGptAccountId = headers['chatgpt-account-id'] ?? ''
+        return makeUndiciSseResponse(200, [
+          `event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'ok' })}\n\n`,
+          `event: response.completed\ndata: ${JSON.stringify({
+            type: 'response.completed',
+            response: {
+              id: 'resp_refresh_1',
+              status: 'completed',
+              usage: { input_tokens: 5, output_tokens: 1 },
+            },
+          })}\n\n`,
+        ])
+      }) as unknown as typeof request,
+    })
+
+    const result = await driver({
+      requestId: 'req-refresh-1',
+      userId: 777n,
+      apiKeyId: 901n,
+      inboundProtocol: 'openai_responses',
+      publicModel: 'gpt-6.2-astra',
+      canonicalModel: 'gpt-6.2-astra',
+      upstreamModel: 'gpt-6.2-astra',
+      providerId: 'openai',
+      engine: 'codex',
+      stream: true,
+      rawBody: {},
+      canonicalRequest: {
+        model: 'gpt-6.2-astra',
+        system: [],
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+        tools: [],
+        stream: true,
+      },
+      signal: new AbortController().signal,
+    })
+
+    assert.equal(result.ok, true)
+    assert.equal(refreshCalls, 1)
+    assert.equal(snapReads, 2)
+    assert.equal(capturedAuthHeader, `Bearer ${makeFakeCodexJwt('fresh-acct')}`)
+    assert.equal(capturedChatGptAccountId, 'fresh-acct')
+    // All 6 credential buffers must be zeroed
+    for (const buf of [
+      staleTokenBuf,
+      staleRefreshBuf,
+      refreshedTokenBuf,
+      refreshedRefreshBuf,
+      rereadTokenBuf,
+      rereadRefreshBuf,
+    ]) {
+      assert.ok(
+        buf.every((b) => b === 0),
+        'credential buffer must be zeroed after use',
+      )
+    }
+  })
 })

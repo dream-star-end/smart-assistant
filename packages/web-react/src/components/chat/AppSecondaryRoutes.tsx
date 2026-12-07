@@ -15,7 +15,7 @@ import type {
   AppTutorialStateProps,
   AppWorkspaceMainBranchProps,
   AppWorkspaceOverlaysProps,
-} from "./AppViewportRouter";
+} from "../AppViewportRouter";
 
 export function AppTutorialModalContent(props: AppTutorialStateProps) {
   const isLanding = props.mode === "landing";
@@ -161,63 +161,88 @@ function AppProjectHomeBranch(
   );
 }
 
-export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
-  const { views, demo, auth, sessions, projects, homeProject, projectHome } = props;
-  const backToChatValue = {
-    onBackToChat: () => props.setBoardOpen(false),
-    hasActiveSession: Boolean(props.activeId),
-  };
-  const withBackToChat = (node: ReactNode) => (
-    <WorkspaceBackToChatContext.Provider value={backToChatValue}>
-      {node}
-    </WorkspaceBackToChatContext.Provider>
-  );
-
-  const openSessionWithFallback = async (id: string) => {
-    if (!id || id.includes(":")) return;
-    if (sessions.some((s) => s.id === id)) {
+async function openSecondarySessionWithFallback(
+  props: AppWorkspaceMainBranchProps,
+  id: string,
+): Promise<void> {
+  if (!id || id.includes(":")) return;
+  if (props.sessions.some((s) => s.id === id)) {
+    props.setDraftProject(null);
+    props.setBoardOpen(false);
+    props.selectSession(id);
+    return;
+  }
+  if (props.demo || !props.auth) {
+    props.toast?.("原会话已归档或不存在", "info");
+    return;
+  }
+  try {
+    await props.loadArchivedSessions().catch(() => {});
+    const { api } = await import("../../lib/api");
+    const detail = await api.getSession(props.authRef.current, id);
+    if (detail?.id) {
+      props.setSessions?.((cur) => {
+        if (cur.some((s) => s.id === detail.id)) return cur;
+        const hydrated: Session = {
+          id: detail.id,
+          title: detail.title || "新对话",
+          ownerUserId: detail.userId || props.userId || "",
+          createdAt: detail.createdAt,
+          lastAt: detail.lastAt,
+          updatedAt: new Date(detail.updatedAt ?? detail.lastAt ?? Date.now()).toISOString(),
+          messageCount: detail.totalMessageCount ?? detail.messages?.length ?? 0,
+          pinned: detail.pinned === true,
+          projectId: null,
+          ...(detail.modelId ? { modelId: detail.modelId } : {}),
+          ...(detail.agentId ? { agentId: detail.agentId } : {}),
+        };
+        return [hydrated, ...cur];
+      });
       props.setDraftProject(null);
       props.setBoardOpen(false);
-      props.selectSession(id);
+      props.selectSession(detail.id);
       return;
     }
-    if (demo || !auth) {
-      props.toast?.("原会话已归档或不存在", "info");
-      return;
-    }
-    try {
-      await props.loadArchivedSessions().catch(() => {});
-      const { api } = await import("../../lib/api");
-      const detail = await api.getSession(props.authRef.current, id);
-      if (detail?.id) {
-        props.setSessions?.((cur) => {
-          if (cur.some((s) => s.id === detail.id)) return cur;
-          const hydrated: Session = {
-            id: detail.id,
-            title: detail.title || "新对话",
-            ownerUserId: detail.userId || props.userId || "",
-            createdAt: detail.createdAt,
-            lastAt: detail.lastAt,
-            updatedAt: new Date(detail.updatedAt ?? detail.lastAt ?? Date.now()).toISOString(),
-            messageCount: detail.totalMessageCount ?? detail.messages?.length ?? 0,
-            pinned: detail.pinned === true,
-            projectId: null,
-            ...(detail.modelId ? { modelId: detail.modelId } : {}),
-            ...(detail.agentId ? { agentId: detail.agentId } : {}),
-          };
-          return [hydrated, ...cur];
-        });
-        props.setDraftProject(null);
-        props.setBoardOpen(false);
-        props.selectSession(detail.id);
+  } catch (err) {
+    // 404 或不可访问时走下方明确中文提示
+    void err;
+  }
+  props.toast?.("原会话已归档或不存在", "info");
+}
+
+function openSitesLiveEditTarget(
+  props: AppWorkspaceMainBranchProps,
+  site: Parameters<typeof resolveSiteEditTarget>[0],
+  livePrompt?: string,
+  opts?: { autoSend?: boolean },
+) {
+  const { sessionId, prompt } = resolveSiteEditTarget(site, props.sessions, livePrompt);
+  props.setBoardOpen(false);
+  if (opts?.autoSend && props.onSendLiveEditPrompt) {
+    if (sessionId) {
+      props.selectSession(sessionId);
+      if (props.isSessionBusy?.(sessionId)) {
+        props.setComposerPrefill({ text: prompt, nonce: Date.now() });
+        props.toast?.("目标会话正在运行中，已为你填入输入框", "info");
         return;
       }
-    } catch {
-      // 404 或不可访问时走下方明确中文提示
+      props.onSendLiveEditPrompt(prompt, sessionId);
+      return;
     }
-    props.toast?.("原会话已归档或不存在", "info");
-  };
+    props.handleNew();
+    props.onSendLiveEditPrompt(prompt, null);
+    return;
+  }
+  if (sessionId) props.selectSession(sessionId);
+  else props.handleNew();
+  props.setComposerPrefill({ text: prompt, nonce: Date.now() });
+}
 
+function renderTaskboardOrSitesBranch(
+  props: AppWorkspaceMainBranchProps,
+  withBackToChat: (node: ReactNode) => ReactNode,
+): ReactNode | null {
+  const { views, demo, auth, sessions, projects } = props;
   if (TASKBOARD_ENABLED && props.boardOpen && !demo && auth) {
     return withBackToChat(
       <LazyBoundary fallback={<views.SplashFallback />}>
@@ -234,9 +259,7 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
           onExpandSidebar={() => props.setCollapsed(false)}
           sessionUnreadCount={props.unreadCount}
           sessionIds={sessions.map((s) => s.id)}
-          onOpenSession={(id) => {
-            void openSessionWithFallback(id);
-          }}
+          onOpenSession={(id) => void openSecondarySessionWithFallback(props, id)}
           onOpenProjectSettings={(projectId) => {
             const p = projects.find((x) => x.id === projectId);
             if (!p) return;
@@ -250,41 +273,13 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
           }}
           onOpenHelp={props.onOpenHelp}
           onOpenPlugins={
-            props.onOpenPluginsSkills
-              ? () => props.onOpenPluginsSkills?.("plugins")
-              : undefined
+            props.onOpenPluginsSkills ? () => props.onOpenPluginsSkills?.("plugins") : undefined
           }
         />
       </LazyBoundary>,
     );
   }
   if (props.sitesOpen && !demo && auth) {
-    const openSiteEdit = (
-      site: Parameters<typeof resolveSiteEditTarget>[0],
-      livePrompt?: string,
-      opts?: { autoSend?: boolean },
-    ) => {
-      const { sessionId, prompt } = resolveSiteEditTarget(site, sessions, livePrompt);
-      props.setBoardOpen(false);
-      if (opts?.autoSend && props.onSendLiveEditPrompt) {
-        if (sessionId) {
-          props.selectSession(sessionId);
-          if (props.isSessionBusy?.(sessionId)) {
-            props.setComposerPrefill({ text: prompt, nonce: Date.now() });
-            props.toast?.("目标会话正在运行中，已为你填入输入框", "info");
-            return;
-          }
-          props.onSendLiveEditPrompt(prompt, sessionId);
-          return;
-        }
-        props.handleNew();
-        props.onSendLiveEditPrompt(prompt, null);
-        return;
-      }
-      if (sessionId) props.selectSession(sessionId);
-      else props.handleNew();
-      props.setComposerPrefill({ text: prompt, nonce: Date.now() });
-    };
     return withBackToChat(
       <LazyBoundary fallback={<views.SplashFallback />}>
         <views.SitesWorkspaceView
@@ -300,8 +295,10 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
             props.setBoardOpen(false);
             props.setComposerPrefill({ text: prompt, nonce: Date.now() });
           }}
-          onEditSite={(site) => openSiteEdit(site)}
-          onApplyLiveEdit={(site, livePrompt, opts) => openSiteEdit(site, livePrompt, opts)}
+          onEditSite={(site) => openSitesLiveEditTarget(props, site)}
+          onApplyLiveEdit={(site, livePrompt, opts) =>
+            openSitesLiveEditTarget(props, site, livePrompt, opts)
+          }
           onOpenMobileNav={() => props.setMobileNavOpen(true)}
           sidebarCollapsed={props.collapsed}
           onExpandSidebar={() => props.setCollapsed(false)}
@@ -310,6 +307,19 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
       </LazyBoundary>,
     );
   }
+  return null;
+}
+
+function renderCatalogWorkspacesBranch(
+  props: AppWorkspaceMainBranchProps,
+  withBackToChat: (node: ReactNode) => ReactNode,
+): ReactNode | null {
+  const { views, demo, auth, sessions, projects } = props;
+  const askInChat = (text: string) => {
+    props.setBoardOpen(false);
+    props.handleNew();
+    props.setComposerPrefill({ text, nonce: Date.now() });
+  };
   if (props.libraryOpen && !demo && auth) {
     return withBackToChat(
       <LazyBoundary fallback={<views.SplashFallback />}>
@@ -322,12 +332,8 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
             if (opts?.target === "new") props.handleNew();
             props.setComposerPrefill({ text: "", nonce: Date.now(), mode: "append", libraryFiles: [file] });
           }}
-          onOpenSession={(id) => openSessionWithFallback(id)}
-          onStartChatWithPrompt={(prompt) => {
-            props.setBoardOpen(false);
-            props.handleNew();
-            props.setComposerPrefill({ text: prompt, nonce: Date.now() });
-          }}
+          onOpenSession={(id) => openSecondarySessionWithFallback(props, id)}
+          onStartChatWithPrompt={askInChat}
           onBackToChat={() => props.setBoardOpen(false)}
           onOpenMobileNav={() => props.setMobileNavOpen(true)}
           sidebarCollapsed={props.collapsed}
@@ -347,11 +353,7 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
           onSummonExpert={(payload) => props.onSummonExpert?.(payload)}
           onAgentsChanged={props.onAgentsChanged}
           onOpenPluginAuth={props.onOpenPluginAuth}
-          onAskInChat={(text) => {
-            props.setBoardOpen(false);
-            props.handleNew();
-            props.setComposerPrefill({ text, nonce: Date.now() });
-          }}
+          onAskInChat={askInChat}
           onOpenMobileNav={() => props.setMobileNavOpen(true)}
           sidebarCollapsed={props.collapsed}
           onExpandSidebar={() => props.setCollapsed(false)}
@@ -363,11 +365,6 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
     );
   }
   if (props.pluginsSkillsOpen && !demo) {
-    const askInChat = (text: string) => {
-      props.setBoardOpen(false);
-      props.handleNew();
-      props.setComposerPrefill({ text, nonce: Date.now() });
-    };
     if (props.pluginsSkillsTab === "skills") {
       return withBackToChat(
         <LazyBoundary fallback={<views.SplashFallback />}>
@@ -401,6 +398,26 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
       </LazyBoundary>,
     );
   }
+  return null;
+}
+
+export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
+  const { views, demo, auth, homeProject, projectHome } = props;
+  const backToChatValue = {
+    onBackToChat: () => props.setBoardOpen(false),
+    hasActiveSession: Boolean(props.activeId),
+  };
+  const withBackToChat = (node: ReactNode) => (
+    <WorkspaceBackToChatContext.Provider value={backToChatValue}>
+      {node}
+    </WorkspaceBackToChatContext.Provider>
+  );
+
+  const primary = renderTaskboardOrSitesBranch(props, withBackToChat);
+  if (primary) return primary;
+  const catalog = renderCatalogWorkspacesBranch(props, withBackToChat);
+  if (catalog) return catalog;
+
   if (props.automationsOpen && !demo && auth) {
     return (
       <LazyBoundary fallback={<views.SplashFallback />}>
@@ -442,6 +459,37 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
     return <AppProjectHomeBranch {...props} homeProject={homeProject} projectHome={projectHome} />;
   }
   return <>{props.chatMain}</>;
+}
+
+function DockedContainerPreviewPane(props: AppDetailInspectorPaneProps) {
+  const { views, paneWidth } = props;
+  if (!props.isWideViewport || !props.containerPreviewUrl || !props.setContainerPreviewUrl) return null;
+  return (
+    <LazyBoundary
+      fallback={
+        <aside className="flex shrink-0 flex-col items-center gap-3 border-l border-border p-4" style={{ width: paneWidth.width }}>
+          <output className="flex items-center gap-2 text-muted"><Spinner />正在加载容器网页预览…</output>
+          <Button variant="ghost" onClick={() => props.setContainerPreviewUrl?.(null)}>关闭预览</Button>
+        </aside>
+      }
+    >
+      <views.ContainerWebPreview
+        key={props.containerPreviewUrl}
+        open
+        docked
+        sourceUrl={props.containerPreviewUrl}
+        auth={props.auth}
+        width={paneWidth.width}
+        resizing={paneWidth.resizing}
+        widthMin={paneWidth.min ?? props.widthMin}
+        widthMax={paneWidth.max ?? props.widthMax}
+        onResizeStart={paneWidth.onResizeStart}
+        onResizeKeyDown={paneWidth.onResizeKeyDown}
+        onClose={() => props.setContainerPreviewUrl?.(null)}
+        onUseComments={(text) => props.appendToComposer(text)}
+      />
+    </LazyBoundary>
+  );
 }
 
 export function AppDetailInspectorPaneContent(props: AppDetailInspectorPaneProps) {
@@ -489,34 +537,7 @@ export function AppDetailInspectorPaneContent(props: AppDetailInspectorPaneProps
           </LazyBoundary>
         </div>
       )}
-      {dockedPreviewOpen && props.containerPreviewUrl && props.setContainerPreviewUrl && (
-        <LazyBoundary
-          fallback={
-            <aside className="flex shrink-0 flex-col items-center gap-3 border-l border-border p-4" style={{ width: paneWidth.width }}>
-              <output className="flex items-center gap-2 text-muted"><Spinner />正在加载容器网页预览…</output>
-              <Button variant="ghost" onClick={() => props.setContainerPreviewUrl?.(null)}>关闭预览</Button>
-            </aside>
-          }
-        >
-          <views.ContainerWebPreview
-            key={props.containerPreviewUrl}
-            open
-            docked
-            sourceUrl={props.containerPreviewUrl}
-            auth={props.auth}
-            width={paneWidth.width}
-            resizing={paneWidth.resizing}
-            widthMin={paneWidth.min ?? props.widthMin}
-            widthMax={paneWidth.max ?? props.widthMax}
-            onResizeStart={paneWidth.onResizeStart}
-            onResizeKeyDown={paneWidth.onResizeKeyDown}
-            onClose={() => props.setContainerPreviewUrl?.(null)}
-            onUseComments={(text) => {
-              props.appendToComposer(text);
-            }}
-          />
-        </LazyBoundary>
-      )}
+      <DockedContainerPreviewPane {...props} />
       <Sheet
         open={props.paneAvailable && props.paneSheetOpen && !props.isWideViewport}
         onOpenChange={(o) => {

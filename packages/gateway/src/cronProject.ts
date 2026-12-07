@@ -3,7 +3,7 @@
  * Missing fields on disk = follow_session. Fire fail-closes on missing/archived targets.
  */
 import { BOARD_PROJECT_ID_RE } from '@openclaude/storage'
-import type { CronJob } from './cron.js'
+import type { CronJob } from './cronTypes.js'
 
 export type CronProjectMode = 'follow_session' | 'fixed'
 

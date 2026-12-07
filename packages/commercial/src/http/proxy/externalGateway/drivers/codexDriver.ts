@@ -24,6 +24,10 @@ import {
   resolveCodexAccountEgressDispatcher,
 } from '../../../../account-pool/codexEgress.js'
 import type { AccountHealthTracker } from '../../../../account-pool/health.js'
+import {
+  DEFAULT_REFRESH_SKEW_MS,
+  refreshCodexAccountToken,
+} from '../../../../account-pool/refresh.js'
 import { pickCodexAccountForBinding } from '../../../../account-pool/scheduler.js'
 import { getCodexTokenSnapshot } from '../../../../account-pool/store.js'
 import { extractChatGptAccountId } from '../../../../codex-auth/extractAccountId.js'
@@ -51,6 +55,8 @@ export interface CodexDriverDeps {
   requestFn?: typeof request
   pickAccount?: (userId: bigint) => Promise<bigint | null>
   getTokenSnapshot?: typeof getCodexTokenSnapshot
+  refreshAccountToken?: typeof refreshCodexAccountToken
+  now?: () => number
   resolveEgress?: typeof resolveCodexAccountEgressDispatcher
   selectOpenAiApiKey?: (
     stickyKey: string,
@@ -138,6 +144,8 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
     (async (userId: bigint) =>
       (await pickCodexAccountForBinding(codexBindingAffinityKey(userId)))?.account_id ?? null)
   const getTokenSnapshot = deps.getTokenSnapshot ?? getCodexTokenSnapshot
+  const refreshAccountToken = deps.refreshAccountToken ?? refreshCodexAccountToken
+  const nowFn = deps.now ?? (() => Date.now())
   const resolveEgress = deps.resolveEgress ?? resolveCodexAccountEgressDispatcher
 
   return async function executeCodex(ctx: DriverExecutionContext): Promise<DriverResult> {
@@ -279,7 +287,7 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
       }
     }
 
-    const snap = await getTokenSnapshot(accountId)
+    let snap = await getTokenSnapshot(accountId)
     if (!snap) {
       return {
         ok: false,
@@ -287,6 +295,42 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
         code: 'UPSTREAM_AUTH_UNAVAILABLE',
         message: 'Codex account credentials unavailable',
         accountId,
+      }
+    }
+    const needsRefresh =
+      snap.expires_at !== null &&
+      snap.expires_at.getTime() <= nowFn() + DEFAULT_REFRESH_SKEW_MS &&
+      snap.refresh !== null &&
+      snap.refresh.length > 0
+    if (needsRefresh) {
+      zeroBuffer(snap.token)
+      if (snap.refresh) zeroBuffer(snap.refresh)
+      try {
+        const refreshed = await refreshAccountToken(accountId)
+        zeroBuffer(refreshed.token)
+        if (refreshed.refresh) zeroBuffer(refreshed.refresh)
+      } catch (err) {
+        ctx.logger?.warn('external_codex_token_refresh_failed', {
+          accountId: accountId.toString(),
+          err: err instanceof Error ? err.message : String(err),
+        })
+        return {
+          ok: false,
+          status: 503,
+          code: 'UPSTREAM_AUTH_UNAVAILABLE',
+          message: 'Codex account token refresh failed; please retry',
+          accountId,
+        }
+      }
+      snap = await getTokenSnapshot(accountId)
+      if (!snap) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'UPSTREAM_AUTH_UNAVAILABLE',
+          message: 'Codex account credentials unavailable after refresh',
+          accountId,
+        }
       }
     }
     let accessToken = ''

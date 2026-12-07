@@ -1,0 +1,488 @@
+/**
+ * Cron persistence layer: `cron.yaml`, `last-run.json`, `run-history.json`,
+ * `retry-state.json`, durable fsynced occurrence records/tapes, and archived outputs.
+ *
+ * Reuses `@openclaude/kernel`'s `atomicWriteJson` for JSON state persistence.
+ * Dependency direction: imports only `cronTypes.ts`, `cronDelivery.ts`, `logger.ts`.
+ */
+
+import { createHash } from 'node:crypto'
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs'
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import { atomicWriteJson } from '@openclaude/kernel'
+import { gcCronOccurrenceTapes, paths } from '@openclaude/storage'
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
+import {
+  CRON_MAX_ATTEMPTS,
+  MAX_RUN_HISTORY_PER_JOB,
+  cronDeliveryId,
+  stableCronErrorClass,
+  type CronFile,
+  type CronJob,
+  type CronOccurrenceRecord,
+  type CronRetryEntry,
+  type CronRunRecord,
+} from './cronTypes.js'
+import { createLogger } from './logger.js'
+
+const logger = createLogger({ module: 'cron' })
+
+export const LAST_RUN_FILE = join(paths.home, 'cron', 'last-run.json')
+export const RETRY_STATE_FILE = join(paths.home, 'cron', 'retry-state.json')
+export const RUN_HISTORY_FILE = join(paths.home, 'cron', 'run-history.json')
+export const OCCURRENCE_DIR = join(paths.home, 'cron', 'occurrences')
+export const OCCURRENCE_SETTLED_DIR = join(paths.home, 'cron', 'occurrences-settled')
+export const OCCURRENCE_TAPE_DIR = join(paths.home, 'cron', 'occurrence-tapes')
+
+let _writeCounter = 0
+
+const DEFAULT_JOBS: CronJob[] = [
+  {
+    id: 'daily-reflection',
+    schedule: '17 3 * * *', // 3:17 AM user local time (Asia/Shanghai by default)
+    agent: 'main',
+    enabled: true,
+    deliver: 'local',
+    prompt: `You are doing a DAILY REFLECTION pass. It is currently early morning.
+
+1. Run \`oc-memory session-search "<query>"\` in the shell with query terms that cover yesterday's activity (e.g. the current date, common topics).
+2. Review the last 5-10 turns you find.
+3. Extract durable facts, user preferences, and patterns that should persist across sessions.
+4. Save anything worth keeping as Core memory the memdir way (see the \`# Memory\` section of your system prompt): use Write to create a \`memory/<slug>.md\` file with frontmatter (name / description / type = user|feedback|project|reference), then use Edit to append one index line \`- [标题](memory/<slug>.md) — 钩子\` to \`MEMORY.md\`. Prefer updating an existing file over creating a near-duplicate. Be selective — only things that will actually help next time.
+5. If you notice a pattern of tasks that could be reused, use \`skill_save\` to distill it into a reusable skill.
+6. IMPORTANT: 重点检查今天是否有超过 3 次工具调用的复杂任务。如果有且没有对应 skill,立即用 skill_save 创建。
+7. 如果某条 \`memory/<slug>.md\` 正文过于冗长,先用 \`oc-memory archival-add "..."\` 迁到归档记忆,再删掉该文件并同步移除 \`MEMORY.md\` 里对应那一行。
+8. Write a SHORT summary of what you learned today (max 200 words).
+9. If you learned nothing significant, reply with exactly "[SILENT]" and nothing else.`,
+  },
+  {
+    id: 'weekly-curation',
+    schedule: '31 4 * * 0',
+    agent: 'main',
+    enabled: true,
+    deliver: 'local',
+    prompt: `You are doing a WEEKLY CURATION pass.
+
+1. Read \`MEMORY.md\` (the Core memory index) and open the \`memory/<slug>.md\` files it points at with Read to see everything currently stored; also Read the shared \`user.md\` user profile.
+2. Call \`skill_list()\` to see accumulated skills.
+3. Run \`oc-memory archival-search "*"\` to review archival memory entries.
+4. Look for:
+   - Duplicate or contradictory memory files → Edit one file to consolidate, delete the redundant \`memory/<slug>.md\`, and sync \`MEMORY.md\` (remove its index line).
+   - Obsolete facts (outdated preferences, stale technical details) → delete the stale \`memory/<slug>.md\` and remove its \`MEMORY.md\` index line.
+   - Index lines pointing at files that no longer exist, or files missing from the index → fix \`MEMORY.md\` so index and files agree.
+   - Skills that are too narrow/specific → consider deleting with \`skill_delete\`.
+   - Skills with updated_at 超过 30 天 → 检查是否需要刷新或删除。
+   - Archival 中过时的知识 → \`oc-memory archival-delete <id>\`。
+5. Write a SHORT summary of curation actions taken (max 200 words).
+6. If no curation was needed, reply with exactly "[SILENT]".`,
+  },
+  {
+    id: 'skill-check',
+    schedule: '47 */6 * * *',
+    agent: 'main',
+    enabled: true,
+    deliver: 'local',
+    prompt: `Quick skill extraction pass (every 6 hours). Use the current local time to search.
+
+1. \`oc-memory session-search "<query>"\` with today's date or recent keywords to find conversations from the last 6 hours.
+2. If no results, try broader search terms (e.g. common topics the user discusses).
+3. For any multi-step task found (3+ tool calls), check \`skill_list()\` for existing coverage.
+4. If a useful new skill pattern is found, \`skill_save\` immediately with concrete steps and commands.
+5. Also skim \`MEMORY.md\` and open any relevant \`memory/<slug>.md\` — if an entry is stale or incorrect, Edit the file (or delete it and remove its index line).
+6. If genuinely nothing new to extract or update, reply with exactly "[SILENT]".`,
+  },
+  {
+    id: 'heartbeat',
+    schedule: '13 */4 * * *',
+    agent: 'main',
+    enabled: true,
+    deliver: 'webchat',
+    heartbeat: true, // UI hint only — execution is isolated like other cron jobs
+    prompt: `Periodic heartbeat check (every 4 hours). You are proactively checking on the user's standing items.
+
+1. Read \`MEMORY.md\` and open any \`memory/<slug>.md\` it points at — scan for time-sensitive items, deadlines, or follow-ups.
+2. \`oc-memory archival-search "pending OR reminder OR TODO OR deadline"\` — check for stored reminders/tasks.
+3. \`oc-memory session-search "<query>"\` with the current date or recent keywords — look for conversations where the user said "later", "tomorrow", or "remind me".
+4. If you find something actionable (missed deadline, pending follow-up, stale reminder), compose a SHORT proactive update for the user.
+5. If everything is normal and nothing to report, reply with exactly "HEARTBEAT_OK".
+6. DO NOT report that you checked and found nothing — that's what HEARTBEAT_OK is for.`,
+  },
+]
+
+function canonicalCronSeedValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalCronSeedValue)
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, child]) => [key, canonicalCronSeedValue(child)]),
+    )
+  }
+  return value
+}
+
+function cronSeedFingerprint(job: CronJob): string {
+  return createHash('sha256').update(JSON.stringify(canonicalCronSeedValue(job))).digest('hex')
+}
+
+/** Every exact personal DEFAULT_JOBS semantic fingerprint that existed in
+ * repository history and could have reached a persistent commercial volume.
+ * Generated from the full git history of cron.ts; groups are current/memdir
+ * (147a14e8), oc-memory CLI (80697968), original MCP defaults (948f69ab and
+ * earlier), plus the two older heartbeat prompt revisions. Do not replace this
+ * allowlist with fuzzy id/name matching. */
+const KNOWN_DEFAULT_CRON_SEED_FINGERPRINTS = new Set([
+  // 147a14e8+
+  '1080714f0958de174435357d007ecc2bff95cad6272f8415ff677b37f2b7e81c',
+  '4290bc62d5dac58463c532212843042224d97f91dda84f54d563b3018e3711f7',
+  'ada7d700379a8de7813cd7f1e94ac4087741f7da85da509696e204e1b00fb0b3',
+  '367fb7b20f1a6e56555f52e49ddeb89bef295fd00c633c5c4f1396fcb26dd624',
+  // 80697968
+  'bc694c21d0d73bc7f5eb3e529ebd8582ad8c3f8f0c93cdf8a7efc0dace5ba0ea',
+  '86a297d04726ef85ad3628e84a03eab60ed6f662e1326491df3d190bc1bc76cf',
+  'b9f396f9279c17a57a42fe79bf35602cf94bcef24ad963477a6e0c156e2c8e6d',
+  'f8d1b45da9c29e8c9fa0d8b07917d32200fba468dbf2bc48573e7573ab3c7332',
+  // 948f69ab and earlier production defaults
+  '10645f9c4032d6bd43d54463b51ff5f0cef515fb3aa2c989607130fdb9c2c66f',
+  '33dd9c4010e3ce17e8ea8f4ffe74e4de1e5c980a1a05e1a05c669a9d88914741',
+  '3e732d9b8413b60f618288545674c54fe1678a6f5024a1e7953318c7759099c4',
+  'faffde435d553e2b6b637e4c7c87afb1f8a3263c6eedfd718619ffcd59efd88e',
+  '98192ae8724857e481c1e961d2082fedeac9ef6bb4155c5d97ab8bcd5d5bc311',
+  'f50a77b27538aa330348cf2e88489447abf5249e9a438e4195a3ec342f5bba34',
+])
+
+/** Exact legacy seed fingerprint. Commercial containers may remove only an
+ * untouched known personal default. Any top-level/nested field addition or
+ * edit changes the canonical fingerprint and preserves the user's job. */
+export function isUntouchedDefaultCronJob(job: CronJob): boolean {
+  return KNOWN_DEFAULT_CRON_SEED_FINGERPRINTS.has(cronSeedFingerprint(job))
+}
+
+/** Atomically write a YAML file by writing to a unique .tmp then renaming. */
+export async function atomicWriteYaml(filePath: string, data: unknown): Promise<void> {
+  const tmp = `${filePath}.${process.pid}.${++_writeCounter}.tmp`
+  await writeFile(tmp, stringifyYaml(data))
+  await rename(tmp, filePath)
+}
+
+export async function ensureCronFile(): Promise<CronFile> {
+  const path = paths.cronYaml
+  if (!existsSync(path)) {
+    await mkdir(dirname(path), { recursive: true })
+    // Controls first-time bootstrap. Existing commercial files are also
+    // scrubbed below, but only for exact untouched legacy seed fingerprints.
+    // Set OC_SEED_DEFAULT_CRON=0 in v3 commercial containers to skip seeding
+    // the personal-version self-reflection jobs (they would burn user credits).
+    const seedDefaults = process.env.OC_SEED_DEFAULT_CRON !== '0'
+    const initialJobs = seedDefaults ? DEFAULT_JOBS : []
+    await atomicWriteYaml(path, { jobs: initialJobs })
+    return { jobs: initialJobs }
+  }
+  try {
+    const raw = await readFile(path, 'utf-8')
+    const file = parseYaml(raw) as CronFile
+    // Commercial images historically inherited the personal seed before
+    // OC_SEED_DEFAULT_CRON=0 was introduced. Remove only byte-for-byte semantic
+    // defaults; modified or user-created jobs remain untouched.
+    if (process.env.OC_SEED_DEFAULT_CRON === '0' && Array.isArray(file.jobs)) {
+      const kept = file.jobs.filter((job) => !isUntouchedDefaultCronJob(job))
+      if (kept.length !== file.jobs.length) {
+        file.jobs = kept
+        await atomicWriteYaml(path, file)
+      }
+    }
+    return file
+  } catch {
+    return { jobs: [] }
+  }
+}
+
+/** Helper to update a single job in the cron file (used by oneshot/auto-pause disable). */
+export async function saveCronFile(file: CronFile, updatedJob: CronJob): Promise<void> {
+  const idx = file.jobs.findIndex((j) => j.id === updatedJob.id)
+  if (idx >= 0) file.jobs[idx] = updatedJob
+  await atomicWriteYaml(paths.cronYaml, file)
+}
+
+export async function loadLastRun(): Promise<Record<string, number>> {
+  if (!existsSync(LAST_RUN_FILE)) return {}
+  try {
+    return JSON.parse(await readFile(LAST_RUN_FILE, 'utf-8')) as Record<string, number>
+  } catch {
+    return {}
+  }
+}
+
+export async function saveLastRun(map: Record<string, number>): Promise<void> {
+  await atomicWriteJson(LAST_RUN_FILE, map, { syncDir: false })
+}
+
+export async function loadRunHistory(): Promise<Record<string, CronRunRecord[]>> {
+  if (!existsSync(RUN_HISTORY_FILE)) return {}
+  try {
+    const parsed = JSON.parse(await readFile(RUN_HISTORY_FILE, 'utf-8')) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+    const out: Record<string, CronRunRecord[]> = {}
+    for (const [jobId, rows] of Object.entries(parsed)) {
+      if (!Array.isArray(rows)) continue
+      out[jobId] = rows.filter(
+        (r): r is CronRunRecord =>
+          typeof r === 'object' &&
+          r !== null &&
+          typeof (r as CronRunRecord).id === 'string' &&
+          typeof (r as CronRunRecord).startedAt === 'number' &&
+          typeof (r as CronRunRecord).finishedAt === 'number',
+      )
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export async function saveRunHistory(map: Record<string, CronRunRecord[]>): Promise<void> {
+  await atomicWriteJson(RUN_HISTORY_FILE, map, { syncDir: false })
+}
+
+export async function appendRunHistory(record: CronRunRecord): Promise<void> {
+  try {
+    const history = await loadRunHistory()
+    const prev = history[record.jobId] ?? []
+    history[record.jobId] = [record, ...prev].slice(0, MAX_RUN_HISTORY_PER_JOB)
+    await saveRunHistory(history)
+  } catch (err) {
+    logger.warn(`appendRunHistory failed for ${record.jobId}`, {
+      jobId: record.jobId,
+      errorClass: stableCronErrorClass(err),
+    })
+  }
+}
+
+export async function removeJobRunHistory(id: string): Promise<void> {
+  try {
+    const history = await loadRunHistory()
+    if (history[id]) {
+      delete history[id]
+      await saveRunHistory(history)
+    }
+  } catch {
+    // Best-effort cleanup: removing a job must succeed even if run-history.json is unreadable.
+  }
+}
+
+function isValidRetryOutputFile(phase: 'execution' | 'delivery', outputFile: unknown): boolean {
+  if (phase === 'execution') return true
+  return (
+    typeof outputFile === 'string' &&
+    outputFile === basename(outputFile) &&
+    outputFile.length >= 1 &&
+    outputFile.length <= 240
+  )
+}
+
+function isValidRetryNumericFields(
+  row: Partial<CronRetryEntry>,
+  phase: 'execution' | 'delivery',
+): boolean {
+  if (!Number.isSafeInteger(row.dueMinuteKey)) return false
+  if (!Number.isSafeInteger(row.failures)) return false
+  const failures = Number(row.failures)
+  if (failures < (phase === 'delivery' ? 0 : 1)) return false
+  if (phase !== 'delivery' && failures >= CRON_MAX_ATTEMPTS) return false
+  return Number.isSafeInteger(row.nextAttemptAt) && Number(row.nextAttemptAt) >= 0
+}
+
+function parseCronRetryEntry(jobId: string, value: unknown): CronRetryEntry | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const row = value as Partial<CronRetryEntry>
+  const phase = row.phase === 'delivery' ? 'delivery' : 'execution'
+  if (!isValidRetryOutputFile(phase, row.outputFile)) return null
+  if (!isValidRetryNumericFields(row, phase)) return null
+  if (typeof row.schedule !== 'string' || row.schedule.length > 128) return null
+  if (typeof row.code !== 'string' || !/^[A-Z0-9_]{1,64}$/.test(row.code)) return null
+  const deliveryId =
+    typeof row.deliveryId === 'string' && /^[A-Za-z0-9._:-]{8,128}$/.test(row.deliveryId)
+      ? row.deliveryId
+      : cronDeliveryId(jobId, Number(row.dueMinuteKey))
+  return {
+    dueMinuteKey: row.dueMinuteKey!,
+    schedule: row.schedule,
+    failures: Number(row.failures),
+    nextAttemptAt: row.nextAttemptAt!,
+    code: row.code,
+    phase,
+    ...(phase === 'delivery' ? { outputFile: row.outputFile! } : {}),
+    deliveryId,
+  }
+}
+
+export async function loadRetryState(): Promise<Map<string, CronRetryEntry>> {
+  if (!existsSync(RETRY_STATE_FILE)) return new Map()
+  try {
+    const parsed = JSON.parse(await readFile(RETRY_STATE_FILE, 'utf8')) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return new Map()
+    const out = new Map<string, CronRetryEntry>()
+    for (const [jobId, value] of Object.entries(parsed)) {
+      const entry = parseCronRetryEntry(jobId, value)
+      if (entry) out.set(jobId, entry)
+    }
+    return out
+  } catch {
+    return new Map()
+  }
+}
+
+export async function saveRetryState(map: Map<string, CronRetryEntry>): Promise<void> {
+  await atomicWriteJson(RETRY_STATE_FILE, Object.fromEntries(map), { syncDir: false })
+}
+
+export function occurrencePath(deliveryId: string): string {
+  return join(OCCURRENCE_DIR, `${deliveryId}.json`)
+}
+
+export function durableJsonWrite(filePath: string, value: unknown): void {
+  mkdirSync(dirname(filePath), { recursive: true })
+  const temporary = `${filePath}.${process.pid}.${++_writeCounter}.tmp`
+  const fd = openSync(temporary, 'w', 0o600)
+  try {
+    writeFileSync(fd, JSON.stringify(value, null, 2))
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  renameSync(temporary, filePath)
+  const dir = openSync(dirname(filePath), 'r')
+  try {
+    fsyncSync(dir)
+  } finally {
+    closeSync(dir)
+  }
+}
+
+export function writeOccurrence(record: CronOccurrenceRecord): void {
+  durableJsonWrite(occurrencePath(record.deliveryId), record)
+}
+
+export function settleOccurrence(
+  record: CronOccurrenceRecord,
+  state: 'delivered' | 'delivery_terminal' | 'execution_terminal' | 'needs_confirmation' = 'delivered',
+): void {
+  writeOccurrence({ ...record, state, updatedAt: Date.now() })
+  mkdirSync(OCCURRENCE_SETTLED_DIR, { recursive: true })
+  renameSync(
+    occurrencePath(record.deliveryId),
+    join(OCCURRENCE_SETTLED_DIR, `${record.deliveryId}.json`),
+  )
+  for (const directory of [OCCURRENCE_DIR, OCCURRENCE_SETTLED_DIR]) {
+    const fd = openSync(directory, 'r')
+    try {
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+  }
+}
+
+export function readOccurrence(deliveryId: string): CronOccurrenceRecord | null {
+  try {
+    const raw = JSON.parse(readFileSync(occurrencePath(deliveryId), 'utf8')) as CronOccurrenceRecord
+    return raw?.version === 1 && raw.deliveryId === deliveryId ? raw : null
+  } catch {
+    return null
+  }
+}
+
+export function appendOccurrenceTape(deliveryId: string, event: unknown): number {
+  mkdirSync(OCCURRENCE_TAPE_DIR, { recursive: true })
+  const filePath = join(OCCURRENCE_TAPE_DIR, `${deliveryId}.jsonl`)
+  const fd = openSync(filePath, 'a', 0o600)
+  try {
+    appendFileSync(fd, `${JSON.stringify({ observedAt: Date.now(), event })}\n`)
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  const record = readOccurrence(deliveryId)
+  return (record?.tapeEvents ?? 0) + 1
+}
+
+export function readOccurrenceTape(deliveryId: string): unknown[] {
+  try {
+    return readFileSync(join(OCCURRENCE_TAPE_DIR, `${deliveryId}.jsonl`), 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { event?: unknown })
+      .map((row) => row.event)
+  } catch {
+    return []
+  }
+}
+
+export async function loadOccurrenceRecords(): Promise<CronOccurrenceRecord[]> {
+  if (!existsSync(OCCURRENCE_DIR)) return []
+  const records: CronOccurrenceRecord[] = []
+  for (const name of await readdir(OCCURRENCE_DIR)) {
+    if (!name.endsWith('.json')) continue
+    try {
+      const row = JSON.parse(
+        await readFile(join(OCCURRENCE_DIR, name), 'utf8'),
+      ) as CronOccurrenceRecord
+      if (
+        row?.version === 1 &&
+        typeof row.deliveryId === 'string' &&
+        name === `${row.deliveryId}.json` &&
+        typeof row.jobId === 'string' &&
+        Number.isSafeInteger(row.dueMinuteKey) &&
+        typeof row.schedule === 'string' &&
+        typeof row.sessionKey === 'string'
+      ) {
+        records.push(row)
+      }
+    } catch {
+      // Invalid/torn records are fail-closed and never authorize execution.
+    }
+  }
+  return records
+}
+
+export async function archiveCronOutput(jobId: string, content: string): Promise<string> {
+  const ts = new Date().toISOString().replace(/[:.]/g, '-')
+  const outPath = join(paths.cronOutputsDir, `${jobId}-${ts}.md`)
+  await mkdir(dirname(outPath), { recursive: true })
+  await writeFile(outPath, content)
+  return basename(outPath)
+}
+
+export async function readArchivedCronOutput(outputFile: string): Promise<string> {
+  return readFile(join(paths.cronOutputsDir, outputFile), 'utf8')
+}
+
+/** Delete output files and terminal occurrence tapes older than 7 days. */
+export async function cleanupOldCronOutputs(): Promise<void> {
+  const dir = paths.cronOutputsDir
+  if (existsSync(dir)) {
+    const cutoff = Date.now() - 7 * 24 * 3600_000
+    try {
+      for (const f of await readdir(dir)) {
+        const fp = join(dir, f)
+        if ((await stat(fp)).mtimeMs < cutoff) await unlink(fp)
+      }
+    } catch {
+      // Best-effort cleanup of expired cron output files.
+    }
+  }
+  await gcCronOccurrenceTapes().catch(() => {
+    // Best-effort GC of settled occurrence tapes.
+  })
+}

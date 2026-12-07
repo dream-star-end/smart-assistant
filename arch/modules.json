@@ -1071,6 +1071,9 @@
     "packages/gateway/src/router.ts",
     "packages/gateway/src/gatewayHttp.ts",
     "packages/gateway/src/wsConnection.ts",
+    "packages/gateway/src/wsFrameDelivery.ts",
+    "packages/gateway/src/wsAutoResume.ts",
+    "packages/gateway/src/wsHandshake.ts",
     "packages/gateway/src/*Handlers.ts",
     "packages/gateway/src/http*.ts",
     "packages/gateway/src/openaiCompat.ts",
@@ -1190,6 +1193,7 @@
     "packages/web-react/src/main.tsx",
     "packages/web-react/src/registerSW.ts",
     "packages/web-react/src/components/AppDialogs.tsx",
+    "packages/web-react/src/components/AppViewportRouter.tsx",
     "packages/web-react/src/admin/main.tsx",
     "packages/web-react/src/admin/AdminApp.tsx",
     "packages/web-react/src/admin/AdminShell.tsx"

@@ -32,7 +32,7 @@ const PinnedHudStackLazy = createRetryableLazy(() =>
   import("./components/chat/PinnedHudStack").then((m) => ({ default: m.PinnedHudStack })),
 );
 const AppDialogsLazy = createRetryableLazy(() =>
-  import("./components/AppDialogs").then((m) => ({ default: m.AppDialogs })),
+  import("./components/AppDialogs").then((m) => ({ default: m.AppDialogsAdapter })),
 );
 export function RepoStatusBanner(props: ComponentProps<typeof RepoStatusBannerLazy>) {
   return <LazyBoundary fallback={null}><RepoStatusBannerLazy {...props} /></LazyBoundary>;

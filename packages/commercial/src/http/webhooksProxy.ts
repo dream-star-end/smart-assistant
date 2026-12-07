@@ -21,7 +21,8 @@ import {
   requestUserContainerInternal,
   type ContainerInternalClientDeps,
 } from './containerInternalClient.js'
-import type { CommercialHttpDeps, RequestContext } from './handlers.js'
+import type { CommercialWebhookIngressDeps } from './routes/routeContext.js'
+import type { CommercialHttpDeps, RequestContext } from './routes/shared.js'
 import { requireActiveAccountVerifyDb } from './requireUser.js'
 import { sendError } from './util.js'
 
@@ -45,10 +46,7 @@ const FORWARD_INGRESS_HEADERS = new Set([
 
 class WebhookIngressBodyTooLargeError extends Error {}
 
-export interface CommercialWebhookIngressDeps {
-  /** Test seam: override container internal client (e.g. fake container HTTP / tunnel). */
-  containerClientOverrides?: Partial<ContainerInternalClientDeps>
-}
+export type { CommercialWebhookIngressDeps }
 
 export function isPublicWebhookIngressPath(pathname: string): boolean {
   return pathname.startsWith(WEBHOOK_INGRESS_PREFIX)

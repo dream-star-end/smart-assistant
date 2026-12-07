@@ -47,7 +47,7 @@ import {
   AppWorkspaceOverlays,
   renderPreWorkspaceView,
   type AppRouterViews,
-} from "./components/chat/AppViewportRouter";
+} from "./components/AppViewportRouter";
 import { ImageEditActionsContext } from "./components/chat/imageEditActions";
 import {
   DETAIL_PANE_WIDTH,
@@ -83,7 +83,6 @@ import {
   useSessionGoalController,
   useSessionNeedsYou,
 } from "./hooks/useAppSessionEffects";
-import { buildAppDialogsProps } from "./hooks/useAppDialogsProps";
 import { buildAppSidebarProps } from "./hooks/useAppSidebarProps";
 import { useAppWorkspaceState } from "./hooks/useAppWorkspaceState";
 import { useArchiveScrollPagination } from "./hooks/useArchiveScrollPagination";
@@ -1027,35 +1026,15 @@ export function App() {
   if (preWorkspace) return preWorkspace;
 
   const sidebarProps = buildAppSidebarProps({
-    demo, user, sessions, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, projects,
-    collapsedProjectIds: chatProjects.collapsedIds, models, theme, setTheme, cycle, chat,
-    inboxUnreadCount: inbox.unreadCount, inboxUnreadByCategory: inbox.unreadByCategory, pluginsAlertCount, mediaTasksAvailable: featureProbes.mediaTasksAvailable,
-    studioAvailable: featureProbes.studioAvailable,
-    changelogVersion: changelog.latestVersion,
-    changelogHasUnread: changelog.hasUnread,
-    liveTerminal, sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
-    onMarkRead: unreadSessions.markRead, sidebarWidth, hasMoreSessions: sessionList.hasMoreSessions,
-    loadingMoreSessions: sessionList.loadingMoreSessions, loadMoreError: sessionList.loadMoreError,
-    loadingArchived: sessionList.loadingArchived, setMobileNavOpen: overlays.setMobileNavOpen,
-    openProject, setDraftProject, setBoardOpen, setBoardTicketId, setBoardView, openSites, openLibrary, openExperts, openPluginsSkills, openAutomations, openMemory,
-    selectSession, handleNew, newSessionInProject,
-    openSettings: navActions.openSettings, setInboxOpen: overlays.setInboxOpen, logout,
-    openManage: navActions.openManage,
-    openTutorial: navActions.openTutorial, setMediaTasksOpen: overlays.setMediaTasksOpen,
-    setChangelogOpen: overlays.setChangelogOpen, openOrg: navActions.openOrg,
-    setCreateProjectFrom: projectOverlays.setCreateProjectFrom,
-    setProjectArchiveOpen: projectOverlays.setProjectArchiveOpen,
-    setProjectSettings: projectOverlays.setProjectSettings,
-    setUngroupedAssetsOpen: projectOverlays.setUngroupedAssetsOpen,
-    setPaletteOpen: overlays.setPaletteOpen, renameSessionPrompt: sessionList.renameSessionPrompt,
-    deleteSessionConfirm: sessionList.deleteSessionConfirm, togglePinSession: sessionList.togglePinSession,
-    moveSessionToProject: sessionList.moveSessionToProject, toggleProjectCollapsed: chatProjects.toggleCollapsed,
-    renameProjectPrompt: chatProjects.renameProjectPrompt, deleteProjectConfirm: chatProjects.deleteProjectConfirm,
-    setProjectPinned: chatProjects.setProjectPinned, setProjectArchived: chatProjects.setProjectArchived,
-    reorderProjects: chatProjects.reorderProjects, toggleArchiveSession: sessionList.toggleArchiveSession,
-    batchUpdateSessions: sessionList.batchUpdateSessions, loadMoreSessions: sessionList.loadMoreSessions,
-    loadArchivedSessions: sessionList.loadArchivedSessions, searchSessionMessages: sessionList.searchSessionMessages,
-    openPane: pane.openPane,
+    demo, user, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, expertsOpen,
+    pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen,
+    theme, setTheme, cycle, chat, inbox, pluginsAlertCount,
+    mediaTasksAvailable: featureProbes.mediaTasksAvailable, studioAvailable: featureProbes.studioAvailable,
+    changelog, liveTerminal, sessionNeedsYou, unreadSessions, swarmSessionIds, sidebarWidth,
+    overlays, projectOverlays, navActions, sessionList, chatProjects,
+    openProject, setDraftProject, setBoardOpen, setBoardTicketId, setBoardView,
+    openSites, openLibrary, openExperts, openPluginsSkills,
+    selectSession, handleNew, newSessionInProject, logout, openPane: pane.openPane,
   });
 
   const chatMain = (
@@ -1138,11 +1117,11 @@ export function App() {
     <div className="flex h-full min-h-0 overflow-hidden bg-bg text-fg safe-px">
       {!overlays.collapsed && (
         <div className="hidden md:contents">
-          <Sidebar {...sidebarProps} onCollapse={() => overlays.setCollapsed(true)} />
+          <Sidebar {...sidebarProps} layout={{ ...sidebarProps.layout, onCollapse: () => overlays.setCollapsed(true) }} />
         </div>
       )}
       <Sheet open={overlays.mobileNavOpen && !isMdViewport} onOpenChange={overlays.setMobileNavOpen} side="left" srTitle="会话导航" className="w-[268px] max-w-[82vw] md:hidden" overlayClassName="md:hidden">
-        <Sidebar {...sidebarProps} mobile onCollapse={() => overlays.setMobileNavOpen(false)} collapseLabel="关闭导航" width={undefined} onResizeStart={undefined} resizing={false} />
+        <Sidebar {...sidebarProps} layout={{ mobile: true, onCollapse: () => overlays.setMobileNavOpen(false), collapseLabel: "关闭导航" }} />
       </Sheet>
       <main className="@container flex min-h-0 min-w-0 flex-1 flex-col">
         <AppWorkspaceMainBranch
@@ -1215,35 +1194,41 @@ export function App() {
         setContainerPreviewUrl={overlays.setContainerPreviewUrl}
       />
       <AppDialogs
-        {...buildAppDialogsProps({
-          preferencesRevision, inboxRevision, activeId, activeSess, agent, auth, authRef, authed,
-          boardOpen, chat, chatViewActiveId, demo, draftProjectId, handleNew, homeProject, inbox,
-          liveMediaJob, modelId: catalog.modelId, models, myAgents, newSession, newSessionInProject,
-          prepareProjectBoard, projects, refreshMe: refreshMeWithSub, repo,
-          selectSession, sending, sessions, setAgent, setAuthMode, setBoardOpen, setBoardOpenState,
-          setChatError, setDraftProject, setPendingRouteProject, setProjectHome,
-          setTheme, setView, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, theme, toast, user, wsMessages, liveTerminal,
-          sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
-          onMarkRead: unreadSessions.markRead, contextHealthOpen,
-          onContextHealthOpenChange: setContextHealthOpen,
-          onClearExpertTeam: () => setActiveExpertTeam(null),
-          overlays, projectOverlays, modelCollab,
-          chatProjects, sessionList, navActions, palette,
-          changelog, gated, openSites, openExperts, swarmUi,
-          swarmSupported, swarmMode, toggleSwarmMode: () => toggleSwarmMode(), handleCompactSession,
-        })}
-        openLibrary={demo ? undefined : openLibrary}
-        openSettings={navActions.openSettings}
-        onToggleTheme={cycle}
-        onTogglePane={paneSync.paneAvailable && !demo ? paneSync.togglePane : undefined}
-        onFindInSession={
-          demo || wsMessages.length === 0
-            ? undefined
-            : () => {
-                setBoardOpen(false);
-                overlays.setFindOpen(true);
-              }
-        }
+        account={{ demo, authed, auth, authRef, user, refreshMe: refreshMeWithSub, setAuthMode, setView }}
+        ui={{ theme, setTheme, onToggleTheme: cycle, toast, preferencesRevision }}
+        session={{
+          activeId, activeSess, chatViewActiveId, chat, sessions, wsMessages, sending, agent, myAgents,
+          setAgent, setChatError, modelId: catalog.modelId, models, selectSession, handleNew, newSession,
+          newSessionInProject, liveTerminal, sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
+          onMarkRead: unreadSessions.markRead, onClearExpertTeam: () => setActiveExpertTeam(null),
+          contextHealthOpen, onContextHealthOpenChange: setContextHealthOpen,
+        }}
+        projects={{ projects, homeProject, draftProjectId, setDraftProject, setProjectHome, setPendingRouteProject, prepareProjectBoard }}
+        workspace={{
+          boardOpen, setBoardOpen, setBoardOpenState, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen,
+          openLibrary: demo ? undefined : openLibrary, openSettings: navActions.openSettings,
+          onTogglePane: paneSync.paneAvailable && !demo ? paneSync.togglePane : undefined,
+          onFindInSession: demo || wsMessages.length === 0 ? undefined : () => { setBoardOpen(false); overlays.setFindOpen(true); },
+        }}
+        inbox={{ ...inbox, revision: inboxRevision }}
+        repo={repo}
+        liveMediaJob={liveMediaJob}
+        overlays={overlays}
+        projectOverlays={projectOverlays}
+        modelCollab={modelCollab}
+        chatProjects={chatProjects}
+        sessionList={sessionList}
+        navActions={navActions}
+        palette={palette}
+        changelog={changelog}
+        gated={gated}
+        openSites={openSites}
+        openExperts={openExperts}
+        swarmUi={swarmUi}
+        swarmSupported={swarmSupported}
+        swarmMode={swarmMode}
+        toggleSwarmMode={() => toggleSwarmMode()}
+        handleCompactSession={handleCompactSession}
       />
       <AppWorkspaceOverlays
         views={ROUTER_VIEWS} tutorialProps={tutorialProps} confirmDialogEl={confirmDialogEl}

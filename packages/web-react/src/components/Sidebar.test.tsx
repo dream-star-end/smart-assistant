@@ -4,7 +4,19 @@ import "@testing-library/jest-dom/vitest";
 import type { ChatProject, Session, User } from "../lib/types";
 import { ProjectScopeProvider } from "../hooks/useProjectScope";
 import { loadBeforeAll } from "../test/moduleLoad";
-import { Sidebar, type SidebarProps, preloadAccountMenu } from "./Sidebar";
+import {
+  Sidebar,
+  type SidebarAccountProps,
+  type SidebarLayoutProps,
+  type SidebarLiveStatus,
+  type SidebarProjectActions,
+  type SidebarProjectData,
+  type SidebarProps,
+  type SidebarSessionActions,
+  type SidebarSessionData,
+  type SidebarWorkspaceNav,
+  preloadAccountMenu,
+} from "./Sidebar";
 import { SESSION_ROW_HEIGHT, DEFAULT_PROJECT_ID, PROJECT_ROW_HEIGHT } from "./sidebar/constants";
 import { flattenSidebarItems } from "./sidebar/flattenItems";
 import { HighlightedText } from "./sidebar/highlight";
@@ -25,18 +37,141 @@ const user: User = {
 
 const sessions: Session[] = [];
 
-function renderSidebar(extra: Partial<SidebarProps> = {}) {
-  return render(
-    <Sidebar
-      sessions={sessions}
-      user={user}
-      onSelect={() => {}}
-      onNew={() => {}}
-      onRename={() => {}}
-      onDelete={() => {}}
-      {...extra}
-    />,
-  );
+type FlatSidebarTestProps = Partial<
+  SidebarSessionData &
+    SidebarSessionActions &
+    SidebarLiveStatus &
+    SidebarProjectData &
+    SidebarProjectActions &
+    SidebarWorkspaceNav &
+    SidebarAccountProps &
+    SidebarLayoutProps & {
+      onNewWithAgent?: () => void;
+      onOpenAutomation?: () => void;
+      isAutomationsActive?: boolean;
+      onOpenMemory?: () => void;
+      isMemoryActive?: boolean;
+      onOpenBlog?: () => void;
+      onOpenApiAccess?: () => void;
+    }
+>;
+
+function makeTestSidebarProps(extra: FlatSidebarTestProps = {}): SidebarProps {
+  return {
+    sessionData: {
+      sessions: extra.sessions ?? sessions,
+      activeId: extra.activeId,
+      hasMore: extra.hasMore,
+      loadingMore: extra.loadingMore,
+      loadMoreError: extra.loadMoreError,
+      loadingArchived: extra.loadingArchived,
+      searchProjectId: extra.searchProjectId,
+      virtualizeThreshold: extra.virtualizeThreshold,
+    },
+    sessionActions: {
+      onSelect: extra.onSelect ?? (() => {}),
+      onNew: extra.onNew ?? (() => {}),
+      onRename: extra.onRename ?? (() => {}),
+      onDelete: extra.onDelete ?? (() => {}),
+      onTogglePin: extra.onTogglePin,
+      onMoveToProject: extra.onMoveToProject,
+      onCreateProjectFromSession: extra.onCreateProjectFromSession,
+      onArchive: extra.onArchive,
+      onBatch: extra.onBatch,
+      onLoadMore: extra.onLoadMore,
+      onLoadArchived: extra.onLoadArchived,
+      onSearchMessages: extra.onSearchMessages,
+      onMarkRead: extra.onMarkRead,
+    },
+    liveStatus: {
+      isSending: extra.isSending,
+      liveTerminal: extra.liveTerminal,
+      sessionNeedsYou: extra.sessionNeedsYou,
+      socketVersion: extra.socketVersion,
+      unreadIds: extra.unreadIds,
+      swarmSessionIds: extra.swarmSessionIds,
+      showLiveActivityStrip: extra.showLiveActivityStrip,
+      onOpenLiveBrowser: extra.onOpenLiveBrowser,
+    },
+    projectData: {
+      projects: extra.projects,
+      collapsedProjectIds: extra.collapsedProjectIds,
+      activeProjectId: extra.activeProjectId,
+      defaultViewMode: extra.defaultViewMode,
+    },
+    projectActions: {
+      onToggleProjectCollapsed: extra.onToggleProjectCollapsed,
+      onCreateProject: extra.onCreateProject,
+      onRenameProject: extra.onRenameProject,
+      onDeleteProject: extra.onDeleteProject,
+      onNewInProject: extra.onNewInProject,
+      onToggleProjectPin: extra.onToggleProjectPin,
+      onArchiveProject: extra.onArchiveProject,
+      onOpenProjectArchive: extra.onOpenProjectArchive,
+      onOpenProjectSettings: extra.onOpenProjectSettings,
+      onOpenProject: extra.onOpenProject,
+      onOpenProjectAssets: extra.onOpenProjectAssets,
+      onReorderProjects: extra.onReorderProjects,
+    },
+    workspaceNav: {
+      onOpenManage: extra.onOpenManage,
+      onOpenExperts: extra.onOpenExperts,
+      isExpertsActive: extra.isExpertsActive,
+      onOpenSkills: extra.onOpenSkills,
+      isSkillsActive: extra.isSkillsActive,
+      onOpenPlugins: extra.onOpenPlugins,
+      isPluginsActive: extra.isPluginsActive,
+      isPluginsSkillsActive: extra.isPluginsSkillsActive,
+      onOpenLibrary: extra.onOpenLibrary,
+      isLibraryActive: extra.isLibraryActive,
+      onOpenBoard: extra.onOpenBoard,
+      boardActive: extra.boardActive,
+      tasksBadgeCount: extra.tasksBadgeCount,
+      pluginsBadgeCount: extra.pluginsBadgeCount,
+      onOpenSites: extra.onOpenSites,
+      sitesActive: extra.sitesActive,
+      onOpenPalette: extra.onOpenPalette,
+    },
+    account: {
+      user: "user" in extra ? (extra.user ?? null) : user,
+      credits: extra.credits,
+      theme: extra.theme,
+      onSetTheme: extra.onSetTheme,
+      onCycleTheme: extra.onCycleTheme,
+      showAdmin: extra.showAdmin,
+      unreadCount: extra.unreadCount,
+      inboxUnreadByCategory: extra.inboxUnreadByCategory,
+      onOpenInbox: extra.onOpenInbox,
+      onLogout: extra.onLogout,
+      onOpenAccount: extra.onOpenAccount,
+      onOpenPreferences: extra.onOpenPreferences,
+      onOpenFeedback: extra.onOpenFeedback,
+      onOpenTutorial: extra.onOpenTutorial,
+      onOpenOrg: extra.onOpenOrg,
+      onOpenMediaTasks: extra.onOpenMediaTasks,
+      onOpenStudio: extra.onOpenStudio,
+      onOpenChangelog: extra.onOpenChangelog,
+      changelogVersion: extra.changelogVersion,
+      changelogHasUnread: extra.changelogHasUnread,
+    },
+    layout: {
+      mobile: extra.mobile,
+      onCollapse: extra.onCollapse,
+      collapseLabel: extra.collapseLabel,
+      width: extra.width,
+      onResizeStart: extra.onResizeStart,
+      onResizeKeyDown: extra.onResizeKeyDown,
+      resizing: extra.resizing,
+    },
+  };
+}
+
+function sidebarEl(extra: FlatSidebarTestProps = {}) {
+  return <Sidebar {...makeTestSidebarProps(extra)} />;
+}
+
+function renderSidebar(extra: FlatSidebarTestProps = {}) {
+  return render(sidebarEl(extra));
 }
 
 /** 点击顶栏放大镜展开内联搜索框并返回输入框元素（OCV5-1052 Manus 极简顶栏）。 */
@@ -327,16 +462,11 @@ describe("Sidebar 会话列表", () => {
     expect(screen.getByTestId("sidebar-inbox-btn")).toHaveAttribute("aria-label", "站内信");
     expect(screen.queryByTestId("sidebar-inbox-badge")).toBeNull();
     rerender(
-      <Sidebar
-        sessions={sessions}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onOpenInbox={() => {}}
-        unreadCount={3}
-      />,
+      sidebarEl({
+        sessions,
+        onOpenInbox: () => {},
+        unreadCount: 3,
+      }),
     );
     expect(screen.getByTestId("sidebar-inbox-badge")).toHaveAttribute("data-unread-count", "3");
     expect(screen.getByTestId("sidebar-inbox-btn")).toHaveAttribute("aria-label", "站内信（3 条未读）");
@@ -356,17 +486,12 @@ describe("Sidebar 会话列表", () => {
     expect(badge).toHaveAttribute("data-unread-scope", "operations");
 
     rerender(
-      <Sidebar
-        sessions={sessions}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onOpenInbox={() => {}}
-        unreadCount={14}
-        inboxUnreadByCategory={{ operations: 12, user: 2 }}
-      />,
+      sidebarEl({
+        sessions,
+        onOpenInbox: () => {},
+        unreadCount: 14,
+        inboxUnreadByCategory: { operations: 12, user: 2 },
+      }),
     );
     const updatedBtn = screen.getByTestId("sidebar-inbox-btn");
     const updatedBadge = screen.getByTestId("sidebar-inbox-badge");
@@ -533,7 +658,7 @@ describe("Sidebar 我的任务入口", () => {
     expect(btn).toHaveAttribute("data-testid", "taskboard-nav");
     expect(btn).toHaveAttribute("data-product-feature", "taskboard");
     expect(btn).not.toHaveAttribute("data-product-control");
-    expect(btn).toHaveAttribute("aria-current", "true");
+    expect(btn).toHaveAttribute("aria-current", "page");
     expect(btn).not.toHaveTextContent("看板");
     fireEvent.click(btn);
     expect(onOpenBoard).toHaveBeenCalled();
@@ -615,19 +740,14 @@ describe("Sidebar 项目分组", () => {
     expect(onToggle).toHaveBeenCalledWith("p-work");
 
     rerender(
-      <Sidebar
-        sessions={projectSessions}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        projects={projects}
-        collapsedProjectIds={new Set(["p-work"])}
-        onToggleProjectCollapsed={onToggle}
-        onCreateProject={() => {}}
-        defaultViewMode="projects"
-      />,
+      sidebarEl({
+        sessions: projectSessions,
+        projects,
+        collapsedProjectIds: new Set(["p-work"]),
+        onToggleProjectCollapsed: onToggle,
+        onCreateProject: () => {},
+        defaultViewMode: "projects",
+      }),
     );
     expect(screen.queryByRole("button", { name: "项目里的会话" })).toBeNull();
     expect(screen.getByRole("button", { name: /工作/ })).toHaveAttribute("aria-expanded", "false");
@@ -974,15 +1094,10 @@ describe("Sidebar 会话状态点", () => {
     expect(screen.getByRole("img", { name: "未读" })).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "出错" })).toBeInTheDocument();
     rerender(
-      <Sidebar
-        sessions={sessions}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        unreadIds={new Set()}
-      />,
+      sidebarEl({
+        sessions,
+        unreadIds: new Set(),
+      }),
     );
     expect(screen.queryByRole("img", { name: "未读" })).toBeNull();
     expect(screen.getByRole("img", { name: "出错" })).toBeInTheDocument();
@@ -1511,18 +1626,13 @@ describe("Sidebar 运行中置顶", () => {
     expect(sessionTitlesInList()).toEqual(["钉住的跑", "钉住的新"]);
 
     rerender(
-      <Sidebar
-        sessions={[
+      sidebarEl({
+        sessions: [
           session({ id: "pin-idle", title: "钉住的新", pinned: true, updatedAt: iso(12) }),
           session({ id: "pin-run", title: "钉住的跑", pinned: true, updatedAt: iso(10), runState: "idle" }),
-        ]}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onTogglePin={() => {}}
-      />,
+        ],
+        onTogglePin: () => {},
+      }),
     );
     expect(sessionTitlesInList()).toEqual(["钉住的新", "钉住的跑"]);
   });
@@ -1572,19 +1682,14 @@ describe("Sidebar 运行中置顶", () => {
     expect(collapsedDot).toHaveClass("border-status-running", "oc-session-running");
 
     rerender(
-      <Sidebar
-        sessions={sessions}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        projects={projects}
-        collapsedProjectIds={new Set()}
-        onToggleProjectCollapsed={() => {}}
-        onCreateProject={() => {}}
-        defaultViewMode="projects"
-      />,
+      sidebarEl({
+        sessions,
+        projects,
+        collapsedProjectIds: new Set(),
+        onToggleProjectCollapsed: () => {},
+        onCreateProject: () => {},
+        defaultViewMode: "projects",
+      }),
     );
     const expandedBtn = screen.getByRole("button", { name: /工作/ });
     expect(expandedBtn.querySelector("[data-project-running]")).toBeNull();
@@ -1623,34 +1728,24 @@ describe("Sidebar 运行中置顶", () => {
     expect(sessionTitlesInList()).toEqual(["较早那条", "较新空闲"]);
 
     rerender(
-      <Sidebar
-        sessions={[
+      sidebarEl({
+        sessions: [
           { ...olderRunning, runState: "idle", lastOutcome: "completed" },
           newerIdle,
-        ]}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-      />,
+        ],
+      }),
     );
     expect(sessionTitlesInList()).toEqual(["较新空闲", "较早那条"]);
 
     rerender(
-      <Sidebar
-        sessions={[
+      sidebarEl({
+        sessions: [
           { ...olderRunning, runState: "idle", lastOutcome: "completed" },
           newerIdle,
-        ]}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        isSending={(id) => id === "s-old"}
-        socketVersion={2}
-      />,
+        ],
+        isSending: (id) => id === "s-old",
+        socketVersion: 2,
+      }),
     );
     expect(sessionTitlesInList()).toEqual(["较早那条", "较新空闲"]);
   });
@@ -1924,27 +2019,19 @@ describe("Sidebar S-02 归档展开态晚到恢复", () => {
     localStorage.setItem("oc_v5_sidebar_archived_expanded:u1", "1");
     const onLoadArchived = vi.fn();
     const { rerender } = render(
-      <Sidebar
-        sessions={[]}
-        user={null}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onLoadArchived={onLoadArchived}
-      />,
+      sidebarEl({
+        sessions: [],
+        user: null,
+        onLoadArchived,
+      }),
     );
     expect(onLoadArchived).not.toHaveBeenCalled();
     rerender(
-      <Sidebar
-        sessions={[]}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onLoadArchived={onLoadArchived}
-      />,
+      sidebarEl({
+        sessions: [],
+        user,
+        onLoadArchived,
+      }),
     );
     expect(screen.getByRole("button", { name: /已归档/ })).toHaveAttribute("aria-expanded", "true");
     expect(onLoadArchived).toHaveBeenCalledTimes(1);
@@ -2073,28 +2160,18 @@ describe("Sidebar S-05 拖宽把手可访问性", () => {
 describe("Sidebar S-06 折叠按钮可访问名称", () => {
   it("默认「折叠侧栏」，App 在移动端抽屉可传 collapseLabel 改成「关闭导航」", () => {
     const { rerender } = render(
-      <Sidebar
-        sessions={[]}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onCollapse={() => {}}
-      />,
+      sidebarEl({
+        sessions: [],
+        onCollapse: () => {},
+      }),
     );
     expect(screen.getByRole("button", { name: "折叠侧栏" })).toBeInTheDocument();
     rerender(
-      <Sidebar
-        sessions={[]}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onCollapse={() => {}}
-        collapseLabel="关闭导航"
-      />,
+      sidebarEl({
+        sessions: [],
+        onCollapse: () => {},
+        collapseLabel: "关闭导航",
+      }),
     );
     expect(screen.getByRole("button", { name: "关闭导航" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "折叠侧栏" })).toBeNull();
@@ -2241,19 +2318,14 @@ describe("Sidebar 全局搜索不锁项目范围（OCV5-1001）", () => {
     window.history.replaceState({}, "", "/?project=p-work-0001");
     const utils = render(
       <ProjectScopeProvider auth={null} chatProjects={scoped} userId="u1">
-        <Sidebar
-          sessions={scopedSessions}
-          user={user}
-          projects={scoped}
-          collapsedProjectIds={new Set()}
-          onToggleProjectCollapsed={() => {}}
-          onCreateProject={() => {}}
-          onSearchMessages={onSearchMessages}
-          onSelect={() => {}}
-          onNew={() => {}}
-          onRename={() => {}}
-          onDelete={() => {}}
-        />
+        {sidebarEl({
+          sessions: scopedSessions,
+          projects: scoped,
+          collapsedProjectIds: new Set(),
+          onToggleProjectCollapsed: () => {},
+          onCreateProject: () => {},
+          onSearchMessages,
+        })}
       </ProjectScopeProvider>,
     );
     return { ...utils, onSearchMessages };
@@ -2386,7 +2458,7 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     // 非 Mac（Linux/Windows）使用完整 Shift 文本，避免 Linux 缺字方块 Ctrl+▯+O
     expect(screen.getByTestId("sidebar-new-shortcut")).toHaveTextContent("Ctrl+Shift+O");
     const libBtn = screen.getByTestId("library-nav");
-    expect(libBtn).toHaveAttribute("aria-current", "true");
+    expect(libBtn).toHaveAttribute("aria-current", "page");
     fireEvent.click(libBtn);
     expect(onOpenLibrary).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("taskboard-nav")).toHaveTextContent("我的任务");
@@ -2430,56 +2502,41 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
 
     // 验证「专家」「技能」「插件」各自独立的激活态
     rerender(
-      <Sidebar
-        sessions={sessions}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onOpenExperts={onOpenExperts}
-        isExpertsActive
-        onOpenSkills={onOpenSkills}
-        onOpenPlugins={onOpenPlugins}
-        onOpenPreferences={onOpenPreferences}
-      />,
+      sidebarEl({
+        sessions,
+        onOpenExperts,
+        isExpertsActive: true,
+        onOpenSkills,
+        onOpenPlugins,
+        onOpenPreferences,
+      }),
     );
     const activeExperts = screen.getByTestId("experts-nav");
     expect(activeExperts).toHaveAttribute("aria-current", "page");
     expect(activeExperts).toHaveClass("bg-sidebar-active", "shadow-sidebar-active");
 
     rerender(
-      <Sidebar
-        sessions={sessions}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onOpenExperts={onOpenExperts}
-        onOpenSkills={onOpenSkills}
-        isSkillsActive
-        onOpenPlugins={onOpenPlugins}
-        onOpenPreferences={onOpenPreferences}
-      />,
+      sidebarEl({
+        sessions,
+        onOpenExperts,
+        onOpenSkills,
+        isSkillsActive: true,
+        onOpenPlugins,
+        onOpenPreferences,
+      }),
     );
     expect(screen.getByTestId("skills-nav")).toHaveAttribute("aria-current", "page");
     expect(screen.getByTestId("plugins-nav")).not.toHaveAttribute("aria-current");
 
     rerender(
-      <Sidebar
-        sessions={sessions}
-        user={user}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onOpenExperts={onOpenExperts}
-        onOpenSkills={onOpenSkills}
-        onOpenPlugins={onOpenPlugins}
-        isPluginsActive
-        onOpenPreferences={onOpenPreferences}
-      />,
+      sidebarEl({
+        sessions,
+        onOpenExperts,
+        onOpenSkills,
+        onOpenPlugins,
+        isPluginsActive: true,
+        onOpenPreferences,
+      }),
     );
     expect(screen.getByTestId("plugins-nav")).toHaveAttribute("aria-current", "page");
     expect(screen.getByTestId("skills-nav")).not.toHaveAttribute("aria-current");
@@ -2564,12 +2621,12 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     ).toMatchObject({ projects: true });
   });
 
-  it("视口宽度 <768px（matchMedia 命中）时未传 mobile prop 也自动读取移动端「更多工具」折叠态（OCV5-1052）", () => {
+  it("视口进入 compact（useViewportClass <640px）时未传 mobile prop 也自动读取移动端「更多工具」折叠态（OCV5-1052）", () => {
     const originalMatchMedia = window.matchMedia;
     localStorage.setItem("oc_v5_sidebar_more_tools_collapsed_v2", "1");
     localStorage.setItem("oc_v5_sidebar_more_tools_collapsed_mobile_v2", "0");
     window.matchMedia = vi.fn((query: string) => ({
-      matches: query === "(max-width: 767.98px)",
+      matches: query === "(max-width: 639px)",
       media: query,
       onchange: null,
       addListener: () => {},
@@ -2592,22 +2649,22 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     }
   });
 
-  it("桌面视口动态缩窄至 <768px 时（matchMedia change）同步切换为移动端「更多工具」折叠态，回到桌面恢复桌面态（OCV5-1052）", () => {
+  it("桌面视口动态缩窄至 compact（useViewportClass change）同步切换为移动端「更多工具」折叠态，回到桌面恢复桌面态（OCV5-1052）", () => {
     const originalMatchMedia = window.matchMedia;
     localStorage.setItem("oc_v5_sidebar_more_tools_collapsed_v2", "0");
     localStorage.setItem("oc_v5_sidebar_more_tools_collapsed_mobile_v2", "1");
-    let isBelowMd = false;
+    let isCompact = false;
     const listeners = new Set<() => void>();
     window.matchMedia = vi.fn((query: string) => ({
       get matches() {
-        return query === "(max-width: 767.98px)" ? isBelowMd : false;
+        return query === "(max-width: 639px)" ? isCompact : false;
       },
       media: query,
       onchange: null,
       addListener: () => {},
       removeListener: () => {},
       addEventListener: (_type: string, cb: () => void) => {
-        if (query === "(max-width: 767.98px)") listeners.add(cb);
+        if (query === "(max-width: 639px)") listeners.add(cb);
       },
       removeEventListener: (_type: string, cb: () => void) => {
         listeners.delete(cb);
@@ -2624,7 +2681,7 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
       expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
 
       act(() => {
-        isBelowMd = true;
+        isCompact = true;
         for (const cb of listeners) cb();
       });
       expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "true");
@@ -2632,7 +2689,7 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
       expect(screen.queryByRole("button", { name: "探索" })).toBeNull();
 
       act(() => {
-        isBelowMd = false;
+        isCompact = false;
         for (const cb of listeners) cb();
       });
       expect(screen.getByTestId("sidebar-group-workspace")).toHaveAttribute("data-workspace-collapsed", "false");
@@ -2710,16 +2767,16 @@ it("OD-P1 sidebar filters foreign titles, previews and archived sessions across 
   ];
   localStorage.setItem("oc_v5_sidebar_archived_expanded:u1", "1");
   localStorage.setItem("oc_v5_sidebar_archived_expanded:u2", "1");
-  const props = { sessions: mixed, user, onSelect: () => {}, onNew: () => {}, onRename: () => {}, onDelete: () => {} };
-  const view = render(<Sidebar {...props} />);
+  const props: FlatSidebarTestProps = { sessions: mixed, user };
+  const view = render(sidebarEl(props));
   expect(screen.getByRole("button", { name: "Alice private title" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Alice private archive" })).toBeInTheDocument();
   expect(screen.queryByText(/Bob private|Bob secret/)).toBeNull();
-  view.rerender(<Sidebar {...props} user={{ ...user, id: "u2" }} />);
+  view.rerender(sidebarEl({ ...props, user: { ...user, id: "u2" } }));
   expect(screen.getByRole("button", { name: "Bob private title" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Bob private archive" })).toBeInTheDocument();
   expect(screen.queryByText(/Alice private|Alice secret/)).toBeNull();
-  view.rerender(<Sidebar {...props} user={null} />);
+  view.rerender(sidebarEl({ ...props, user: null }));
   expect(screen.queryByText(/Alice private|Alice secret|Bob private|Bob secret/)).toBeNull();
 });
 

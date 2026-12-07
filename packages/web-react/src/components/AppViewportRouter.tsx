@@ -1,62 +1,62 @@
 import type { ComponentProps, ComponentType, ReactNode } from "react";
 import type { RoundtableHandoffPayload, SwarmSnapshot } from "@openclaude/protocol/browser";
-import type { AccountSwitchNotice } from "../AccountSwitchNotice";
-import type { AuthGate, AuthMode } from "../AuthGate";
-import type { BootSplash } from "../BootSplash";
-import type { ContainerWebPreview } from "../ContainerWebPreview";
-import type { DesktopEnrollPage } from "../DesktopEnrollPage";
-import type { ImageAnnotationEditor, ImageAnnotationSource } from "../ImageAnnotationEditor";
-import type { InspectorPanel, InspectorPanelContent } from "../InspectorPanel";
-import type { Landing } from "../Landing";
-import type { LibraryWorkspaceView } from "../library/LibraryWorkspaceView";
-import type { AutomationsWorkspaceView } from "../manage/AutomationsWorkspaceView";
-import type { ExpertsWorkspaceView, SummonExpertPayload } from "../manage/ExpertsWorkspaceView";
-import type { MemoryWorkspaceView } from "../manage/MemoryWorkspaceView";
-import type { PluginsWorkspaceView } from "../manage/PluginsWorkspaceView";
-import type { SkillsWorkspaceView } from "../manage/SkillsWorkspaceView";
-import type { ProjectHome } from "../project/ProjectHome";
-import type { SitesWorkspaceView } from "../sites/SitesWorkspaceView";
-import type { StudioApp } from "../studio/StudioApp";
-import type { TaskboardView } from "../taskboard/TaskboardView";
-import type { TutorialCenter } from "../TutorialCenter";
-import type { BlogViewRequest } from "../tutorials/blog/CommunityBlog";
-import { LazyBoundary } from "../ChunkErrorBoundary";
-import { DialogFallback } from "../DialogFallback";
-import { createRetryableLazy } from "../ui/retryableLazy";
-import type { DeferredPayloadLoader, PaneRequest } from "./inspectorState";
-import type { ImageEditSubmit } from "./imageEditActions";
-import type { QuickAskWindow } from "./QuickAskWindow";
-import type { ToolLike } from "../tool/format";
-import type { ComposerPrefillState } from "../../hooks/useCentersOverlayState";
-import type { BoardViewParam, PluginsSkillsRouteTab, ProjectRoute, TutorialTab, TutorialWorkId } from "../../hooks/useAppRoute";
-import type { ToastFn } from "../ui/Toast";
-import type { resolveSiteEditTarget, useAppWorkspaceState } from "../../hooks/useAppWorkspaceState";
-import type { QuickAskState } from "../../hooks/useCentersOverlayState";
-import type { UseChatSocket } from "../../hooks/useChatSocket";
-import type { useModelSwitchCost } from "../../hooks/useModelSwitchCost";
-import type { useResizableWidth } from "../../hooks/useResizableWidth";
-import type { useSwarmBoard } from "../../hooks/useSwarmUi";
-import type { Theme } from "../../hooks/useTheme";
-import type { Agent } from "../../lib/agents";
-import type { ChatMessage, ChatSession } from "../../lib/chat/model";
-import type { ManageTab } from "../../lib/manageTabs";
-import type { ProductCapability, ProductFeatureId } from "../../lib/productCapabilities";
-import { TASKBOARD_ENABLED } from "../../lib/taskboardFeature";
-import type { TutorialActionContext } from "../../lib/tutorialActions";
-import type { TutorialCase, TutorialCaseId } from "../../lib/tutorialCaseCatalog";
-import type { AuthSession, ChatProject, Message, PublicConfig, PublicModel, Session, User } from "../../lib/types";
+import type { BoardViewParam, PluginsSkillsRouteTab, ProjectRoute, TutorialTab, TutorialWorkId } from "../hooks/useAppRoute";
+import type { resolveSiteEditTarget, useAppWorkspaceState } from "../hooks/useAppWorkspaceState";
+import type { ComposerPrefillState, QuickAskState } from "../hooks/useCentersOverlayState";
+import type { UseChatSocket } from "../hooks/useChatSocket";
+import type { useLocalComposerPrefs } from "../hooks/useLocalComposerPrefs";
+import type { useModelSwitchCost } from "../hooks/useModelSwitchCost";
+import type { useResizableWidth } from "../hooks/useResizableWidth";
+import type { useSwarmBoard } from "../hooks/useSwarmUi";
+import type { Theme } from "../hooks/useTheme";
+import type { Agent } from "../lib/agents";
+import type { ChatMessage, ChatSession } from "../lib/chat/model";
+import type { ManageTab } from "../lib/manageTabs";
+import type { ProductCapability, ProductFeatureId } from "../lib/productCapabilities";
+import { TASKBOARD_ENABLED } from "../lib/taskboardFeature";
+import type { TutorialActionContext } from "../lib/tutorialActions";
+import type { TutorialCase, TutorialCaseId } from "../lib/tutorialCaseCatalog";
+import type { AuthSession, ChatProject, Message, PublicConfig, PublicModel, Session, User } from "../lib/types";
+import type { AccountSwitchNotice } from "./AccountSwitchNotice";
+import type { AuthGate, AuthMode } from "./AuthGate";
+import type { BootSplash } from "./BootSplash";
+import { LazyBoundary } from "./ChunkErrorBoundary";
+import type { ContainerWebPreview } from "./ContainerWebPreview";
+import type { DesktopEnrollPage } from "./DesktopEnrollPage";
+import { DialogFallback } from "./DialogFallback";
+import type { ImageAnnotationEditor, ImageAnnotationSource } from "./ImageAnnotationEditor";
+import type { InspectorPanel, InspectorPanelContent } from "./InspectorPanel";
+import type { Landing } from "./Landing";
+import type { TutorialCenter } from "./TutorialCenter";
+import type { QuickAskWindow } from "./chat/QuickAskWindow";
+import type { ImageEditSubmit } from "./chat/imageEditActions";
+import type { DeferredPayloadLoader, PaneRequest } from "./chat/inspectorState";
+import type { LibraryWorkspaceView } from "./library/LibraryWorkspaceView";
+import type { AutomationsWorkspaceView } from "./manage/AutomationsWorkspaceView";
+import type { ExpertsWorkspaceView, SummonExpertPayload } from "./manage/ExpertsWorkspaceView";
+import type { MemoryWorkspaceView } from "./manage/MemoryWorkspaceView";
+import type { PluginsWorkspaceView } from "./manage/PluginsWorkspaceView";
+import type { SkillsWorkspaceView } from "./manage/SkillsWorkspaceView";
+import type { ProjectHome } from "./project/ProjectHome";
+import type { SitesWorkspaceView } from "./sites/SitesWorkspaceView";
+import type { StudioApp } from "./studio/StudioApp";
+import type { TaskboardView } from "./taskboard/TaskboardView";
+import type { ToolLike } from "./tool/format";
+import type { BlogViewRequest } from "./tutorials/blog/CommunityBlog";
+import type { ToastFn } from "./ui/Toast";
+import { createRetryableLazy } from "./ui/retryableLazy";
 
 const AppTutorialModalContentLazy = createRetryableLazy(() =>
-  import("./AppSecondaryRoutes").then((m) => ({ default: m.AppTutorialModalContent })),
+  import("./chat/AppSecondaryRoutes").then((m) => ({ default: m.AppTutorialModalContent })),
 );
 const AppNonChatWorkspaceBranchLazy = createRetryableLazy(() =>
-  import("./AppSecondaryRoutes").then((m) => ({ default: m.AppNonChatWorkspaceBranch })),
+  import("./chat/AppSecondaryRoutes").then((m) => ({ default: m.AppNonChatWorkspaceBranch })),
 );
 const AppDetailInspectorPaneContentLazy = createRetryableLazy(() =>
-  import("./AppSecondaryRoutes").then((m) => ({ default: m.AppDetailInspectorPaneContent })),
+  import("./chat/AppSecondaryRoutes").then((m) => ({ default: m.AppDetailInspectorPaneContent })),
 );
 const AppDynamicOverlaysContentLazy = createRetryableLazy(() =>
-  import("./AppSecondaryRoutes").then((m) => ({ default: m.AppDynamicOverlaysContent })),
+  import("./chat/AppSecondaryRoutes").then((m) => ({ default: m.AppDynamicOverlaysContent })),
 );
 
 export type AppRouterViews = {
@@ -186,6 +186,74 @@ function saveLandingStarterPrompt(prompt: string | undefined) {
   }
 }
 
+function renderLandingPreWorkspace(input: PreWorkspaceGateInput): ReactNode {
+  const { views } = input;
+  return (
+    <>
+      <LazyBoundary fallback={<views.SplashFallback />}>
+        <views.Landing
+          onStart={(prompt) => {
+            saveLandingStarterPrompt(prompt);
+            input.setAuthMode("register");
+            input.setView("app");
+          }}
+          onLogin={() => {
+            input.setAuthMode("login");
+            input.setView("app");
+          }}
+          onCreateOrg={() => {
+            input.setAuthMode("login");
+            input.setOrgOpen(true);
+            input.setView("app");
+          }}
+          theme={input.theme}
+          onCycleTheme={input.cycle}
+        />
+      </LazyBoundary>
+      <AppTutorialModal {...input.tutorialProps} TutorialCenter={views.TutorialCenter} mode="landing" />
+    </>
+  );
+}
+
+function renderAuthGatePreWorkspace(input: PreWorkspaceGateInput): ReactNode {
+  const { views } = input;
+  return (
+    <div className="h-full animate-in">
+      <LazyBoundary fallback={<views.SplashFallback />}>
+        <views.AuthGate
+          onLogin={input.login}
+          onRegister={input.register}
+          onVerifyEmail={input.verifyEmail}
+          onResendVerification={input.resendVerification}
+          onRequestReset={input.requestReset}
+          onConfirmReset={input.confirmReset}
+          loading={input.authLoading}
+          error={input.authError}
+          onRetrySession={input.authRecoveryAvailable ? input.retryBoot : undefined}
+          onBack={() => {
+            if (input.desktopEnroll) {
+              window.location.assign("/");
+              return;
+            }
+            if (input.authRecoveryAvailable) input.dismissAuthRecovery();
+            input.setAuthMode("login");
+            input.setView("home");
+          }}
+          theme={input.theme}
+          onCycleTheme={input.cycle}
+          turnstileBypass={input.publicCfg?.turnstileBypass}
+          turnstileSiteKey={input.publicCfg?.turnstileSiteKey}
+          onRetryPublicConfig={() => input.setPublicCfgRetryNonce((n) => n + 1)}
+          allowRegistration={input.publicCfg?.allowRegistration ?? true}
+          requireEmailVerified={input.publicCfg?.requireEmailVerified ?? false}
+          initialMode={input.authMode}
+          resetToken={input.resetToken}
+        />
+      </LazyBoundary>
+    </div>
+  );
+}
+
 export function renderPreWorkspaceView(input: PreWorkspaceGateInput): ReactNode | null {
   const { views, demo } = input;
   if (!demo && input.booting) return <views.BootSplash slowHint="正在恢复登录…" />;
@@ -202,68 +270,10 @@ export function renderPreWorkspaceView(input: PreWorkspaceGateInput): ReactNode 
     );
   }
   if (!demo && input.view === "home" && !input.authRecoveryAvailable && !input.desktopEnroll) {
-    return (
-      <>
-        <LazyBoundary fallback={<views.SplashFallback />}>
-          <views.Landing
-            onStart={(prompt) => {
-              saveLandingStarterPrompt(prompt);
-              input.setAuthMode("register");
-              input.setView("app");
-            }}
-            onLogin={() => {
-              input.setAuthMode("login");
-              input.setView("app");
-            }}
-            onCreateOrg={() => {
-              input.setAuthMode("login");
-              input.setOrgOpen(true);
-              input.setView("app");
-            }}
-            theme={input.theme}
-            onCycleTheme={input.cycle}
-          />
-        </LazyBoundary>
-        <AppTutorialModal {...input.tutorialProps} TutorialCenter={views.TutorialCenter} mode="landing" />
-      </>
-    );
+    return renderLandingPreWorkspace(input);
   }
   if (!demo && (!input.auth || !input.user)) {
-    return (
-      <div className="h-full animate-in">
-        <LazyBoundary fallback={<views.SplashFallback />}>
-          <views.AuthGate
-            onLogin={input.login}
-            onRegister={input.register}
-            onVerifyEmail={input.verifyEmail}
-            onResendVerification={input.resendVerification}
-            onRequestReset={input.requestReset}
-            onConfirmReset={input.confirmReset}
-            loading={input.authLoading}
-            error={input.authError}
-            onRetrySession={input.authRecoveryAvailable ? input.retryBoot : undefined}
-            onBack={() => {
-              if (input.desktopEnroll) {
-                window.location.assign("/");
-                return;
-              }
-              if (input.authRecoveryAvailable) input.dismissAuthRecovery();
-              input.setAuthMode("login");
-              input.setView("home");
-            }}
-            theme={input.theme}
-            onCycleTheme={input.cycle}
-            turnstileBypass={input.publicCfg?.turnstileBypass}
-            turnstileSiteKey={input.publicCfg?.turnstileSiteKey}
-            onRetryPublicConfig={() => input.setPublicCfgRetryNonce((n) => n + 1)}
-            allowRegistration={input.publicCfg?.allowRegistration ?? true}
-            requireEmailVerified={input.publicCfg?.requireEmailVerified ?? false}
-            initialMode={input.authMode}
-            resetToken={input.resetToken}
-          />
-        </LazyBoundary>
-      </div>
-    );
+    return renderAuthGatePreWorkspace(input);
   }
   if (input.desktopEnroll && input.auth) {
     return (
@@ -351,23 +361,27 @@ export type AppWorkspaceMainBranchProps = {
   chatMain: ReactNode;
 };
 
-export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
-  const { views, demo, auth, homeProject, projectHome } = props;
-  const hasSecondaryView =
-    (TASKBOARD_ENABLED && props.boardOpen && !demo && Boolean(auth)) ||
-    (props.sitesOpen && !demo && Boolean(auth)) ||
-    (Boolean(props.libraryOpen) && !demo && Boolean(auth)) ||
-    (Boolean(props.expertsOpen) && !demo) ||
-    (Boolean(props.pluginsSkillsOpen) && !demo) ||
-    (Boolean(props.automationsOpen) && !demo && Boolean(auth)) ||
-    (Boolean(props.memoryOpen) && !demo && Boolean(auth)) ||
-    Boolean(homeProject && projectHome);
+function hasSecondaryWorkspaceView(props: AppWorkspaceMainBranchProps): boolean {
+  const { demo, auth, homeProject, projectHome } = props;
+  if (homeProject && projectHome) return true;
+  if (demo) return false;
+  if (props.expertsOpen || props.pluginsSkillsOpen) return true;
+  if (!auth) return false;
+  return Boolean(
+    (TASKBOARD_ENABLED && props.boardOpen) ||
+      props.sitesOpen ||
+      props.libraryOpen ||
+      props.automationsOpen ||
+      props.memoryOpen,
+  );
+}
 
-  if (!hasSecondaryView) {
+export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
+  if (!hasSecondaryWorkspaceView(props)) {
     return <>{props.chatMain}</>;
   }
   return (
-    <LazyBoundary fallback={<views.SplashFallback />}>
+    <LazyBoundary fallback={<props.views.SplashFallback />}>
       <AppNonChatWorkspaceBranchLazy {...props} />
     </LazyBoundary>
   );
@@ -425,7 +439,7 @@ export type AppWorkspaceOverlaysProps = {
   closeQuickAsk: () => void;
   onQuickAskSending: (v: boolean) => void;
   appendToComposer: (text: string) => void;
-  sendKey: ReturnType<typeof import("../../hooks/useLocalComposerPrefs").useLocalComposerPrefs>["sendKey"];
+  sendKey: ReturnType<typeof useLocalComposerPrefs>["sendKey"];
   chat: UseChatSocket;
   auth: AuthSession | null;
   authRef: React.RefObject<AuthSession>;

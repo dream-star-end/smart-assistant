@@ -1,66 +1,27 @@
-import {
-  ChevronLeft,
-  ChevronRight,
-  Loader2,
-  MoreHorizontal,
-  Plug,
-  Plus,
-  Puzzle,
-  SearchX,
-  Sparkles,
-} from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import {
-  PLUGIN_STORE_SECTIONS,
-  type PluginStoreMeta,
-  type PluginStoreSectionId,
-} from "../../../lib/pluginStoreCatalog";
+import { ChevronLeft, ChevronRight, Plug, Puzzle, SearchX, Sparkles } from "lucide-react";
+import { useMemo } from "react";
+import { PLUGIN_STORE_SECTIONS, type PluginStoreSectionId } from "../../../lib/pluginStoreCatalog";
 import type { MarketplaceMyPublish } from "../../../lib/types";
 import { cn } from "../../../lib/utils";
 import { MyPublishesSection, type ScopedPublishesState } from "../../publish";
+import { Button, EmptyState, StatusDot } from "../../ui";
+import { WorkspaceCatalogGrid } from "../../ui/WorkspaceCatalogGrid";
 import {
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-  EmptyState,
-  StatusDot,
-  type StatusTone,
-  Switch,
-} from "../../ui";
+  WorkspaceCategoryPills,
+  WorkspaceFilterBar,
+  type WorkspaceFilterPill,
+} from "../../ui/WorkspaceFilterBar";
+import { useWorkspaceSearchAndTabs } from "../../ui/useWorkspaceSearchAndTabs";
 import { PluginBrandIcon } from "./PluginBrandIcon";
+import {
+  MyPluginCard,
+  type MyPluginsFilterId,
+  type PluginSourceKind,
+  type StoreHomeItem,
+  StorePluginCard,
+} from "./PluginStoreCards";
 
-export type PluginSourceKind = "custom" | "store" | "builtin";
-export type MyPluginsFilterId = "all" | "custom" | "store" | "disabled" | "published";
-
-export interface StoreHomeItem {
-  key: string;
-  meta: PluginStoreMeta;
-  /** Consumer-facing display name (from catalog or sanitized server label). */
-  label: string;
-  /** Concise plain-language summary (1–2 lines). */
-  tagline: string;
-  /** Richer description shown in 2-line cards when available. */
-  description?: string;
-  /** Full description used for search matching. */
-  searchHaystack: string;
-  connected: boolean;
-  enabled: boolean;
-  enablementKnown: boolean;
-  canConnect: boolean;
-  broken: boolean;
-  statusLabel: string;
-  statusTone: StatusTone;
-  /** 来源分组：自定义（MCP 等）/ 商店（精选、社区与授权插件）/ 内置（平台预置本机插件）。 */
-  sourceKind?: PluginSourceKind;
-  /** Can be toggled via switch / overflow menu (enabled/disabled). */
-  canToggle?: boolean;
-  /** True for community marketplace connectors not yet installed locally. */
-  isCommunity?: boolean;
-  /** True while silent install / instant preset enable is in flight for this item. */
-  installing?: boolean;
-}
+export type { MyPluginsFilterId, PluginSourceKind, StoreHomeItem };
 
 export interface PluginStoreHomeProps {
   items: readonly StoreHomeItem[];
@@ -97,12 +58,6 @@ const MY_PLUGIN_FILTERS: ReadonlyArray<{ id: MyPluginsFilterId; label: string }>
   { id: "published", label: "我发布的" },
 ];
 
-const SOURCE_KIND_LABEL: Record<PluginSourceKind, string> = {
-  custom: "自定义",
-  store: "商店",
-  builtin: "内置",
-};
-
 const SOURCE_KIND_RANK: Record<PluginSourceKind, number> = {
   custom: 0,
   store: 1,
@@ -130,14 +85,38 @@ export function PluginStoreHome({
   onPublishNew,
   onEditAndResubmit,
 }: PluginStoreHomeProps) {
-  const [mineFilter, setMineFilter] = useState<MyPluginsFilterId>("all");
-  const needle = searchQuery.trim().toLowerCase();
-
-  useEffect(() => {
-    if (!installedOnly) {
-      setMineFilter("all");
+  const sectionCounts = useMemo(() => {
+    const counts = new Map<PluginStoreSectionId, number>();
+    for (const sec of PLUGIN_STORE_SECTIONS) counts.set(sec.id, 0);
+    for (const it of items) {
+      if (it.meta.instantInstall) {
+        counts.set("instant", (counts.get("instant") ?? 0) + 1);
+      }
+      if (it.meta.section !== "instant") {
+        counts.set(it.meta.section, (counts.get(it.meta.section) ?? 0) + 1);
+      }
     }
-  }, [installedOnly]);
+    return counts;
+  }, [items]);
+
+  const availableSectionIds = useMemo(
+    () => PLUGIN_STORE_SECTIONS.filter((sec) => (sectionCounts.get(sec.id) ?? 0) > 0).map((s) => s.id),
+    [sectionCounts],
+  );
+
+  const ws = useWorkspaceSearchAndTabs<PluginStoreSectionId, MyPluginsFilterId>({
+    controlledSearch: searchQuery,
+    controlledCategory: activeSection,
+    onControlledCategoryChange: onSectionChange,
+    controlledSubView: installedOnly ? "mine" : "home",
+    initialMineFilter: "all",
+    availableCategoryIds: availableSectionIds,
+    debounceMs: 0,
+  });
+
+  const needle = ws.normalizedQuery;
+  const mineFilter = ws.mineFilter;
+  const effectiveSection = ws.effectiveCategory;
 
   const installedItems = useMemo(
     () =>
@@ -167,22 +146,8 @@ export function PluginStoreHome({
     });
   }, [installedItems, installedOnly, mineFilter, needle]);
 
-  const sectionCounts = useMemo(() => {
-    const counts = new Map<PluginStoreSectionId, number>();
-    for (const sec of PLUGIN_STORE_SECTIONS) counts.set(sec.id, 0);
-    for (const it of items) {
-      if (it.meta.instantInstall) {
-        counts.set("instant", (counts.get("instant") ?? 0) + 1);
-      }
-      if (it.meta.section !== "instant") {
-        counts.set(it.meta.section, (counts.get(it.meta.section) ?? 0) + 1);
-      }
-    }
-    return counts;
-  }, [items]);
-
-  const filterPills = useMemo(() => {
-    const pills: Array<{ id: PluginStoreSectionId | "all"; label: string }> = [
+  const filterPills = useMemo<WorkspaceFilterPill<PluginStoreSectionId | "all">[]>(() => {
+    const pills: WorkspaceFilterPill<PluginStoreSectionId | "all">[] = [
       { id: "all", label: "全部" },
     ];
     for (const sec of PLUGIN_STORE_SECTIONS) {
@@ -193,11 +158,17 @@ export function PluginStoreHome({
     return pills;
   }, [sectionCounts]);
 
-  const effectiveSection: PluginStoreSectionId | "all" = filterPills.some(
-    (p) => p.id === activeSection,
-  )
-    ? activeSection
-    : "all";
+  const mineFilterPills = useMemo<WorkspaceFilterPill<MyPluginsFilterId>[]>(
+    () =>
+      MY_PLUGIN_FILTERS.map((pill) => ({
+        id: pill.id,
+        label: pill.label,
+        count: pill.id === "published" ? (publishes?.publishedCount ?? 0) : undefined,
+        countTestId: pill.id === "published" ? "my-plugins-published-count" : undefined,
+        testId: pill.id === "published" ? "my-plugins-published-filter-pill" : undefined,
+      })),
+    [publishes?.publishedCount],
+  );
 
   const filteredItems = useMemo(() => {
     if (installedOnly) return [];
@@ -266,6 +237,50 @@ export function PluginStoreHome({
       else onResetFilters();
     };
 
+    const mineEmptyAction = needle ? (
+      <Button size="sm" variant="secondary" onClick={handleClearMineSearch}>
+        清除搜索
+      </Button>
+    ) : mineFilter === "custom" ? (
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        {onOpenAiAssist ? (
+          <Button size="sm" variant="primary" onClick={onOpenAiAssist}>
+            <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
+            <span>让 AI 帮我接入</span>
+          </Button>
+        ) : (
+          <Button size="sm" variant="secondary" onClick={() => ws.setMineFilter("all")}>
+            查看全部插件
+          </Button>
+        )}
+        {onOpenQuickMcp && (
+          <Button size="sm" variant="secondary" onClick={onOpenQuickMcp}>
+            粘贴 MCP 地址
+          </Button>
+        )}
+      </div>
+    ) : mineFilter === "store" ? (
+      <Button size="sm" variant="primary" onClick={() => onToggleInstalledOnly(false)}>
+        去商店看看
+      </Button>
+    ) : mineFilter === "disabled" ? (
+      <Button size="sm" variant="secondary" onClick={() => ws.setMineFilter("all")}>
+        查看全部插件
+      </Button>
+    ) : (
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <Button size="sm" variant="primary" onClick={() => onToggleInstalledOnly(false)}>
+          去挑选插件
+        </Button>
+        {onOpenAiAssist && (
+          <Button size="sm" variant="secondary" onClick={onOpenAiAssist}>
+            <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
+            <span>让 AI 帮我接入</span>
+          </Button>
+        )}
+      </div>
+    );
+
     return (
       <div className="flex flex-col gap-4 pb-6" data-testid="my-plugins-view">
         {!hideMyPluginsHeader && (
@@ -304,39 +319,14 @@ export function PluginStoreHome({
           </header>
         )}
 
-        <fieldset
-          aria-label="我的插件筛选"
-          data-testid="my-plugins-filter-pills"
-          className="no-scrollbar m-0 flex min-w-0 items-center gap-1.5 overflow-x-auto border-0 p-0 pb-0.5"
-        >
-          {MY_PLUGIN_FILTERS.map((pill) => {
-            const active = mineFilter === pill.id;
-            const publishCount = pill.id === "published" ? (publishes?.publishedCount ?? 0) : 0;
-            return (
-              <button
-                key={pill.id}
-                type="button"
-                data-active={active ? "true" : undefined}
-                data-testid={
-                  pill.id === "published" ? "my-plugins-published-filter-pill" : undefined
-                }
-                aria-pressed={active}
-                onClick={() => setMineFilter(pill.id)}
-                className="oc-skill-cat-pill inline-flex items-center gap-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10"
-              >
-                <span>{pill.label}</span>
-                {publishCount > 0 && (
-                  <span
-                    data-testid="my-plugins-published-count"
-                    className="inline-flex min-w-4 items-center justify-center rounded-full bg-hover px-1.5 text-micro font-medium tabular-nums text-muted"
-                  >
-                    {publishCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </fieldset>
+        <WorkspaceCategoryPills
+          ariaLabel="我的插件筛选"
+          testId="my-plugins-filter-pills"
+          variant="skill"
+          items={mineFilterPills}
+          value={mineFilter}
+          onChange={ws.setMineFilter}
+        />
 
         {mineFilter === "published" ? (
           publishes ? (
@@ -385,181 +375,41 @@ export function PluginStoreHome({
               </div>
             )}
 
-            {visibleMyItems.length === 0 ? (
-              <div className="rounded-[18px] border border-border bg-surface py-10">
-                <EmptyState
-                  icon={needle || mineFilter !== "all" ? SearchX : Plug}
-                  title={
-                    needle
-                      ? "没有找到匹配的插件"
-                      : mineFilter === "custom"
-                        ? "还没有自定义插件"
-                        : mineFilter === "store"
-                          ? "还没有从商店安装的插件"
-                          : mineFilter === "disabled"
-                            ? "当前没有已停用的插件"
-                            : "还没有已连接的插件"
-                  }
-                  hint={
-                    needle
-                      ? `在我的插件中没有找到包含「${searchQuery.trim()}」的项目。`
-                      : mineFilter === "custom"
-                        ? "通过 AI 帮我接入、粘贴 MCP 地址或导入 OpenAPI 添加的插件会显示在这里。"
-                        : mineFilter === "store"
-                          ? "去插件商店挑选常用工具，点一下 + 即可一键启用。"
-                          : mineFilter === "disabled"
-                            ? "关闭某个插件的开关后，它会收纳到这里，随时可以重新启用。"
-                            : "返回推荐列表挑选常用插件，点一下 + 即可一键启用，或让 AI 帮你接入自定义工具。"
-                  }
-                  action={
-                    needle ? (
-                      <Button size="sm" variant="secondary" onClick={handleClearMineSearch}>
-                        清除搜索
-                      </Button>
-                    ) : mineFilter === "custom" ? (
-                      <div className="flex flex-wrap items-center justify-center gap-2">
-                        {onOpenAiAssist ? (
-                          <Button size="sm" variant="primary" onClick={onOpenAiAssist}>
-                            <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
-                            <span>让 AI 帮我接入</span>
-                          </Button>
-                        ) : (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => setMineFilter("all")}
-                          >
-                            查看全部插件
-                          </Button>
-                        )}
-                        {onOpenQuickMcp && (
-                          <Button size="sm" variant="secondary" onClick={onOpenQuickMcp}>
-                            粘贴 MCP 地址
-                          </Button>
-                        )}
-                      </div>
-                    ) : mineFilter === "store" ? (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => onToggleInstalledOnly(false)}
-                      >
-                        去商店看看
-                      </Button>
-                    ) : mineFilter === "disabled" ? (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => setMineFilter("all")}
-                      >
-                        查看全部插件
-                      </Button>
-                    ) : (
-                      <div className="flex flex-wrap items-center justify-center gap-2">
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          onClick={() => onToggleInstalledOnly(false)}
-                        >
-                          去挑选插件
-                        </Button>
-                        {onOpenAiAssist && (
-                          <Button size="sm" variant="secondary" onClick={onOpenAiAssist}>
-                            <Sparkles size={14} strokeWidth={1.8} aria-hidden="true" />
-                            <span>让 AI 帮我接入</span>
-                          </Button>
-                        )}
-                      </div>
-                    )
-                  }
+            <WorkspaceCatalogGrid
+              items={visibleMyItems}
+              getKey={(item) => item.key}
+              gridTestId="plugins-workspace-grid"
+              columns="two"
+              empty={{
+                icon: needle || mineFilter !== "all" ? SearchX : Plug,
+                title: needle
+                  ? "没有找到匹配的插件"
+                  : mineFilter === "custom"
+                    ? "还没有自定义插件"
+                    : mineFilter === "store"
+                      ? "还没有从商店安装的插件"
+                      : mineFilter === "disabled"
+                        ? "当前没有已停用的插件"
+                        : "还没有已连接的插件",
+                hint: needle
+                  ? `在我的插件中没有找到包含「${ws.trimmedQuery}」的项目。`
+                  : mineFilter === "custom"
+                    ? "通过 AI 帮我接入、粘贴 MCP 地址或导入 OpenAPI 添加的插件会显示在这里。"
+                    : mineFilter === "store"
+                      ? "去插件商店挑选常用工具，点一下 + 即可一键启用。"
+                      : mineFilter === "disabled"
+                        ? "关闭某个插件的开关后，它会收纳到这里，随时可以重新启用。"
+                        : "返回推荐列表挑选常用插件，点一下 + 即可一键启用，或让 AI 帮你接入自定义工具。",
+                action: mineEmptyAction,
+              }}
+              renderItem={(item) => (
+                <MyPluginCard
+                  item={item}
+                  onOpenDetail={onOpenDetail}
+                  onToggleEnabled={onToggleEnabled}
                 />
-              </div>
-            ) : (
-              <ul
-                data-testid="plugins-workspace-grid"
-                className="grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-3.5"
-              >
-                {visibleMyItems.map((item) => {
-                  const cardDesc = item.description?.trim() || item.tagline;
-                  const sourceKind = item.sourceKind ?? "store";
-                  const sourceLabel = SOURCE_KIND_LABEL[sourceKind];
-                  const brokenBadgeText =
-                    item.statusLabel === "连接异常" || item.statusLabel === "凭据需关注"
-                      ? item.statusLabel
-                      : "需重新授权";
-                  return (
-                    <li
-                      key={item.key}
-                      data-plugin-card={item.key}
-                      className="oc-plugin-card flex items-center gap-3.5 rounded-[18px] p-3.5 sm:p-4"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onOpenDetail(item.key)}
-                        aria-label={`${item.label}：${item.statusLabel}，打开详情`}
-                        className="flex min-w-0 flex-1 items-center gap-3.5 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <PluginBrandIcon
-                          slug={item.key}
-                          name={item.label}
-                          brandKey={item.meta.brandKey}
-                          size="md"
-                          className={cn(!item.enabled && "opacity-55")}
-                        />
-                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                            <span className="truncate text-[15px] font-semibold text-fg">
-                              {item.label}
-                            </span>
-                            <span
-                              data-testid={`my-plugin-source-${item.key}`}
-                              className="inline-flex shrink-0 items-center rounded-md bg-hover px-1.5 py-0.5 text-micro font-medium text-muted"
-                            >
-                              {sourceLabel}
-                            </span>
-                            {item.broken && (
-                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-caption font-medium text-warning">
-                                <StatusDot tone="warning" />
-                                <span>{brokenBadgeText}</span>
-                              </span>
-                            )}
-                            {!item.broken && !item.enabled && (
-                              <span className="inline-flex shrink-0 items-center rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-faint">
-                                已停用
-                              </span>
-                            )}
-                          </span>
-                          <span className="line-clamp-2 text-meta leading-[1.5] text-muted">
-                            {cardDesc}
-                          </span>
-                        </span>
-                      </button>
-
-                      <div className="flex shrink-0 items-center gap-2">
-                        {item.canToggle && onToggleEnabled ? (
-                          <Switch
-                            checked={item.enabled}
-                            disabled={!item.enablementKnown}
-                            aria-label={`启用「${item.label}」`}
-                            className="oc-plugin-switch"
-                            onCheckedChange={(checked) => onToggleEnabled(item, checked)}
-                          />
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onOpenDetail(item.key)}
-                            aria-label={`管理「${item.label}」`}
-                            className="oc-plugin-plus-btn flex size-9 items-center justify-center rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          >
-                            <ChevronRight size={17} strokeWidth={1.85} aria-hidden="true" />
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
+              )}
+            />
           </>
         )}
       </div>
@@ -670,203 +520,75 @@ export function PluginStoreHome({
         </button>
       )}
 
-      {/* 「推荐」区块头 + 分类胶囊 */}
+      {/* 「推荐」区块头 + 分类胶囊 + 双列卡片流 */}
       <section aria-label={needle ? "搜索结果" : "推荐插件"} className="flex flex-col gap-3.5">
         {!needle ? (
-          <div className="flex flex-col gap-3">
-            <h2 className="px-0.5 text-[16px] font-semibold tracking-tight text-fg">推荐</h2>
-            {filterPills.length > 2 && (
-              <fieldset
-                className="no-scrollbar -mx-1 m-0 flex items-center gap-1.5 overflow-x-auto border-0 p-0 px-1"
-                aria-label="插件分类筛选"
-              >
-                {filterPills.map((pill) => {
-                  const active = effectiveSection === pill.id;
-                  return (
-                    <button
-                      key={pill.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => onSectionChange(pill.id)}
-                      className={cn(
-                        "oc-btn-tactile min-h-8 shrink-0 rounded-full px-3.5 py-1 text-body outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10",
-                        active
-                          ? "bg-hover font-semibold text-fg ring-1 ring-inset ring-border"
-                          : "text-muted hover:bg-hover/60 hover:text-fg",
-                      )}
-                    >
-                      {pill.label}
-                    </button>
-                  );
-                })}
-              </fieldset>
-            )}
-          </div>
+          <WorkspaceFilterBar
+            leading={
+              <h2 className="px-0.5 text-[16px] font-semibold tracking-tight text-fg">推荐</h2>
+            }
+            pills={
+              filterPills.length > 2
+                ? {
+                    ariaLabel: "插件分类筛选",
+                    variant: "plugin",
+                    items: filterPills,
+                    value: effectiveSection,
+                    onChange: onSectionChange,
+                  }
+                : undefined
+            }
+          />
         ) : (
-          <div className="flex items-center justify-between gap-2 px-0.5">
-            <h2 className="text-[15px] font-semibold text-fg">
-              搜索结果（{filteredItems.length}）
-            </h2>
-            <Button size="sm" variant="ghost" onClick={onResetFilters}>
-              清除搜索
-            </Button>
-          </div>
+          <WorkspaceFilterBar
+            headerClassName="px-0.5"
+            leading={
+              <h2 className="text-[15px] font-semibold text-fg">
+                搜索结果（{filteredItems.length}）
+              </h2>
+            }
+            trailing={
+              <Button size="sm" variant="ghost" onClick={onResetFilters}>
+                清除搜索
+              </Button>
+            }
+          />
         )}
 
-        {/* 纯白圆角卡片流：移动端单列 / 桌面端双列 */}
-        {filteredItems.length === 0 ? (
-          <div className="rounded-[18px] border border-border bg-surface py-10">
-            <EmptyState
-              icon={SearchX}
-              title="没有找到匹配的插件"
-              hint={
-                needle
-                  ? `没有名称或功能包含「${searchQuery.trim()}」的插件，也可以直接让 AI 帮你查找接入。`
-                  : "当前分类下暂时没有插件。"
-              }
-              action={
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  <Button size="sm" variant="secondary" onClick={onResetFilters}>
-                    清除筛选
+        <WorkspaceCatalogGrid
+          items={filteredItems}
+          getKey={(item) => item.key}
+          gridTestId="plugins-workspace-grid"
+          columns="two"
+          empty={{
+            icon: SearchX,
+            title: "没有找到匹配的插件",
+            hint: needle
+              ? `没有名称或功能包含「${ws.trimmedQuery}」的插件，也可以直接让 AI 帮你查找接入。`
+              : "当前分类下暂时没有插件。",
+            action: (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button size="sm" variant="secondary" onClick={onResetFilters}>
+                  清除筛选
+                </Button>
+                {onOpenAiAssist && needle && (
+                  <Button size="sm" variant="primary" onClick={onOpenAiAssist}>
+                    <Sparkles size={14} aria-hidden="true" />
+                    <span>让 AI 帮我找</span>
                   </Button>
-                  {onOpenAiAssist && needle && (
-                    <Button size="sm" variant="primary" onClick={onOpenAiAssist}>
-                      <Sparkles size={14} aria-hidden="true" />
-                      <span>让 AI 帮我找</span>
-                    </Button>
-                  )}
-                </div>
-              }
+                )}
+              </div>
+            ),
+          }}
+          renderItem={(item) => (
+            <StorePluginCard
+              item={item}
+              onOpenDetail={onOpenDetail}
+              onQuickConnect={onQuickConnect}
+              onToggleEnabled={onToggleEnabled}
             />
-          </div>
-        ) : (
-          <ul
-            data-testid="plugins-workspace-grid"
-            className="grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-3.5"
-          >
-            {filteredItems.map((item) => {
-              const cardDesc = item.description?.trim() || item.tagline;
-              const instantBadgeText =
-                !item.connected && !item.isCommunity && (item.meta.instantInstall || item.meta.badgeText)
-                  ? (item.meta.badgeText ?? "免配置")
-                  : null;
-              return (
-                <li
-                  key={item.key}
-                  data-plugin-card={item.key}
-                  className="oc-plugin-card group relative flex items-center gap-3.5 rounded-[18px] p-3.5 sm:p-4"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onOpenDetail(item.key)}
-                    aria-label={`${item.label}：${item.statusLabel}，打开详情`}
-                    className="flex min-w-0 flex-1 items-center gap-3.5 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <PluginBrandIcon
-                      slug={item.key}
-                      name={item.label}
-                      brandKey={item.meta.brandKey}
-                      size="md"
-                      className={cn(item.connected && !item.enabled && "opacity-60")}
-                    />
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate text-[15px] font-semibold text-fg">
-                          {item.label}
-                        </span>
-                        {item.connected && !item.broken && item.enabled && (
-                          <StatusDot tone="success" className="size-2" />
-                        )}
-                        {item.broken && (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-soft px-2 py-0.5 text-caption font-medium text-warning">
-                            <StatusDot tone="warning" />
-                            <span>需重新授权</span>
-                          </span>
-                        )}
-                        {!item.broken && item.connected && !item.enabled && (
-                          <span className="inline-flex shrink-0 items-center rounded-full bg-hover px-2 py-0.5 text-caption font-medium text-faint">
-                            已停用
-                          </span>
-                        )}
-                        {instantBadgeText && (
-                          <span
-                            data-testid={`plugin-instant-badge-${item.key}`}
-                            className="inline-flex shrink-0 items-center rounded-md bg-success-soft/80 px-1.5 py-0.5 text-micro font-medium text-success"
-                          >
-                            {instantBadgeText}
-                          </span>
-                        )}
-                        {item.isCommunity && !item.connected && (
-                          <span className="inline-flex shrink-0 items-center rounded-md bg-hover px-1.5 py-0.5 text-micro font-medium text-muted">
-                            社区
-                          </span>
-                        )}
-                      </span>
-                      <span className="line-clamp-2 text-meta leading-[1.5] text-muted">
-                        {cardDesc}
-                      </span>
-                    </span>
-                  </button>
-
-                  {/* 右侧圆角方钮：未连接显示 + 一键启用/安装，已连接显示 ··· 快捷管理 */}
-                  {item.connected ? (
-                    <DropdownMenu modal={false}>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label={`管理「${item.label}」`}
-                          title={`管理「${item.label}」`}
-                          className="oc-plugin-plus-btn flex size-10 shrink-0 items-center justify-center rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:size-9"
-                        >
-                          <MoreHorizontal size={18} strokeWidth={1.85} aria-hidden="true" />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="min-w-[10rem]">
-                        <DropdownMenuItem onSelect={() => onOpenDetail(item.key)}>
-                          <span>打开详情与设置</span>
-                        </DropdownMenuItem>
-                        {item.canToggle && onToggleEnabled && item.enablementKnown && (
-                          <DropdownMenuItem
-                            onSelect={() => onToggleEnabled(item, !item.enabled)}
-                          >
-                            <span>{item.enabled ? "暂时停用" : "重新启用"}</span>
-                          </DropdownMenuItem>
-                        )}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={Boolean(item.installing)}
-                      onClick={() =>
-                        item.canConnect ? onQuickConnect(item) : onOpenDetail(item.key)
-                      }
-                      aria-label={
-                        item.meta.instantInstall
-                          ? `一键启用「${item.label}」`
-                          : `安装「${item.label}」`
-                      }
-                      title={
-                        item.installing
-                          ? "正在启用…"
-                          : item.meta.instantInstall
-                            ? "一键启用（免配置）"
-                            : `安装「${item.label}」`
-                      }
-                      className="oc-plugin-plus-btn flex size-10 shrink-0 items-center justify-center rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 sm:size-9"
-                    >
-                      {item.installing ? (
-                        <Loader2 size={17} className="animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Plus size={18} strokeWidth={2} aria-hidden="true" />
-                      )}
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
+          )}
+        />
       </section>
 
       {/* 底部温暖自然的 AI 协作引导条 */}

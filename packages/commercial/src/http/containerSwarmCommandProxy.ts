@@ -29,24 +29,15 @@ import {
   type ContainerInternalClientDeps,
 } from './containerInternalClient.js'
 import { authenticateActiveCommercialUser } from './activeUserAuth.js'
-import type { CommercialHttpDeps, RequestContext } from './handlers.js'
+import type { CommercialSwarmCommandDeps } from './routes/routeContext.js'
+import type { CommercialHttpDeps, RequestContext } from './routes/shared.js'
 import { HttpError, readJsonBody, sendJson } from './util.js'
 
 const MAX_SWARM_COMMAND_BODY_BYTES = 32 * 1024
 /** Safe printable ASCII subset for HTTP header values (RFC 7230; avoids Node ERR_INVALID_CHAR on Unicode). */
 const SAFE_ASCII_HTTP_HEADER_VALUE_RE = /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/
 
-export interface CommercialSwarmCommandDeps {
-  /** Test seam: override session ownership lookup ('owner' | 'forbidden' | 'not_found'). */
-  verifySessionOwnership?: (
-    userId: string,
-    sessionId: string,
-  ) => Promise<'owner' | 'forbidden' | 'not_found'>
-  /** Test seam: override container internal client (e.g., loopback test container). */
-  containerClientOverrides?: Partial<ContainerInternalClientDeps>
-  /** Test seam: skip DB active account check in unit tests without PG. */
-  skipDbActiveCheck?: boolean
-}
+export type { CommercialSwarmCommandDeps }
 
 function resolveSwarmCommandIdempotencyKey(
   req: IncomingMessage,

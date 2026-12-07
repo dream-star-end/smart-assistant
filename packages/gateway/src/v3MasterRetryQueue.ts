@@ -58,9 +58,14 @@ import { paths } from '@openclaude/storage'
 import { createLogger } from './logger.js'
 import {
   V3SinkError,
+  type DrainStats,
+  type V3MasterRetryEntry,
+  type V3MasterRetryQueue,
   type V3MasterSinkWirePayload,
   type V3SinkErrorClass,
-} from './v3MasterSink.js'
+} from './v3MasterSinkTypes.js'
+
+export type { DrainStats, V3MasterRetryEntry, V3MasterRetryQueue }
 
 const log = createLogger({ module: 'v3MasterRetryQueue' })
 
@@ -153,63 +158,8 @@ export function defaultQueueDir(): string {
   return join(paths.home, 'v3-master-retry.d')
 }
 
-export interface V3MasterRetryEntry {
-  schemaVersion: 1
-  /** Wire payload shape — agentId optional so legacy on-disk entries
-   *  (pre-2026-05-13, before the agentId disambiguator was added) can
-   *  still be drained after a gateway upgrade. New entries always carry
-   *  agentId because live callers in sessionManager use the strict
-   *  V3MasterSinkPayload variant that requires it. */
-  payload: V3MasterSinkWirePayload & { createdAt: number }
-  firstSeenAt: number
-  attempts: number
-  lastErrorClass?: V3SinkErrorClass
-  lastErrorAt?: number
-  /** Truncated error message; never the bearer / payload body. */
-  lastErrorMessage?: string
-  /** Set after master 200 with settlementHandoff (rev2 B1). Retry cap applies
-   *  only then, and never to TURN_TAPE_BILLING_PENDING / TURN_WAIVER_PENDING. */
-  settlementHandoff?: boolean
-}
-
 export const FINALIZE_RETRY_CAP_AFTER_HANDOFF = 30
 const BILLING_OR_WAIVER_PENDING_RE = /TURN_TAPE_BILLING_PENDING|TURN_WAIVER_PENDING/
-
-export interface DrainStats {
-  considered: number
-  drained: number
-  retried: number
-  ttlDropped: number
-  fatalDropped: number
-  errors: number
-  /** Entry remained queued (transient/session_missing, attempts bumped). */
-  pending: number
-  /** Entries skipped in backoff window via in-memory (ino, mtimeMs, size) index without readFile/JSON.parse. */
-  backoffCacheHits?: number
-  /** Crash-orphaned *.json.tmp-<pid>-<hex> files older than STALE_TMP_TTL_MS unlinked in this pass. */
-  staleTmpCleaned?: number
-}
-
-export interface V3MasterRetryQueue {
-  /** Persist before the first network attempt. Returns an opaque receipt. */
-  stageDurable(entry: V3MasterRetryEntry): Promise<string>
-  /** Remove only after master success or an explicit 410 deletion ACK. */
-  ackDurable(receipt: string): Promise<void>
-  enqueueDurable(entry: V3MasterRetryEntry): Promise<void>
-  drainOnce(): Promise<DrainStats>
-  /** Fire-and-forget kick. Used by enqueue+post-attempt callers and the
-   *  periodic timer. Always single-flight. */
-  kick(): void
-  startPeriodic(): void
-  stopPeriodic(): void
-  /** Inspect-only — used by tests + metrics. */
-  pendingCount(): Promise<number>
-  /** RFC-v5-durable-turn-dispatch §3 boot recovery ① — is there a staged entry
-   *  for this (dispatchId, attemptNo)? True = tape was already fsynced before
-   *  the crash → the inbox row can safely go sink_staged (the drainer will
-   *  deliver it). Scans on-disk entries; ENOENT-tolerant. */
-  hasEntryForDispatch(dispatchId: string, attemptNo: number): Promise<boolean>
-}
 
 export interface MakeV3MasterRetryQueueDeps {
   /** Where to put files. Defaults to defaultQueueDir(). */

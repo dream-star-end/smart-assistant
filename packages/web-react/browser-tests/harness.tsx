@@ -3677,45 +3677,53 @@ createRoot(document.getElementById("codex-density-root")!).render(
   <StrictMode>
     <div style={{ height: 640 }}>
       <Sidebar
-        sessions={[
-          {
-            id: "density-active",
-            title: "密度验收活跃会话",
-            ownerUserId: DENSITY_USER.id,
-            createdAt: Date.now() - 8 * 60_000,
-            lastAt: Date.now(),
-            updatedAt: new Date().toISOString(),
-            messageCount: 3,
-            lastMessagePreview: "浏览器契约：摘要不应显示",
-          },
-          {
-            id: "density-idle",
-            title: "密度验收空闲会话",
-            ownerUserId: DENSITY_USER.id,
-            createdAt: Date.now() - 8 * 60_000,
-            lastAt: Date.now(),
-            updatedAt: new Date().toISOString(),
-            messageCount: 1,
-          },
-        ]}
-        activeId="density-active"
-        user={DENSITY_USER}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onRename={() => {}}
-        onDelete={() => {}}
-        onOpenExperts={() => {}}
-        onOpenSkills={() => {}}
-        onOpenPlugins={() => {}}
-        onOpenTutorial={() => {
-          (window as unknown as { __densityGalleryOpens: number }).__densityGalleryOpens += 1;
+        sessionData={{
+          sessions: [
+            {
+              id: "density-active",
+              title: "密度验收活跃会话",
+              ownerUserId: DENSITY_USER.id,
+              createdAt: Date.now() - 8 * 60_000,
+              lastAt: Date.now(),
+              updatedAt: new Date().toISOString(),
+              messageCount: 3,
+              lastMessagePreview: "浏览器契约：摘要不应显示",
+            },
+            {
+              id: "density-idle",
+              title: "密度验收空闲会话",
+              ownerUserId: DENSITY_USER.id,
+              createdAt: Date.now() - 8 * 60_000,
+              lastAt: Date.now(),
+              updatedAt: new Date().toISOString(),
+              messageCount: 1,
+            },
+          ],
+          activeId: "density-active",
         }}
-        onOpenOrg={() => {}}
-        onOpenAccount={() => {}}
-        onOpenMediaTasks={() => {}}
-        showAdmin
-        theme="light"
-        onCycleTheme={() => {}}
+        sessionActions={{
+          onSelect: () => {},
+          onNew: () => {},
+          onRename: () => {},
+          onDelete: () => {},
+        }}
+        workspaceNav={{
+          onOpenExperts: () => {},
+          onOpenSkills: () => {},
+          onOpenPlugins: () => {},
+        }}
+        account={{
+          user: DENSITY_USER,
+          onOpenTutorial: () => {
+            (window as unknown as { __densityGalleryOpens: number }).__densityGalleryOpens += 1;
+          },
+          onOpenOrg: () => {},
+          onOpenAccount: () => {},
+          onOpenMediaTasks: () => {},
+          showAdmin: true,
+          theme: "light",
+          onCycleTheme: () => {},
+        }}
       />
     </div>
   </StrictMode>,

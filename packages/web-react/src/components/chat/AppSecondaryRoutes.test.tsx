@@ -14,7 +14,7 @@ import type {
   AppRouterViews,
   AppWorkspaceMainBranchProps,
   AppWorkspaceOverlaysProps,
-} from "./AppViewportRouter";
+} from "../AppViewportRouter";
 
 const mockGetSession = vi.fn();
 
