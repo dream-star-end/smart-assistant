@@ -10686,7 +10686,7 @@ describe('v5 release speedup (B1-B5, C4)', () => {
       source.indexOf('\nsmoke_turn_matrix() {'),
       source.indexOf('\nsmoke_e2e_journey() {'),
     )
-    assert.match(matrix, /for model in \$models/)
+    assert.match(matrix, /for model in "\$\{model_list\[@\]\}"/)
     assert.doesNotMatch(matrix, /smoke_turn_canary .*&/)
   })
 
