@@ -346,14 +346,17 @@ function matchPlannedLockedItem(
     return undefined
   }
 
-  return (
+  const matched =
     findBy((r) => typeof r.agentId === 'string' && r.agentId.trim() === locked.agentId) ??
     findBy((r) => typeof r.name === 'string' && r.name.trim().toLowerCase() === locked.name.toLowerCase()) ??
-    findBy((r) => typeof r.displayName === 'string' && r.displayName.trim() === locked.displayName) ??
-    (idx < rawMembers.length && !usedIndices.has(idx)
-      ? (usedIndices.add(idx), rawMembers[idx])
-      : undefined)
-  )
+    findBy((r) => typeof r.displayName === 'string' && r.displayName.trim() === locked.displayName)
+  if (matched) return matched
+
+  if (idx < rawMembers.length && !usedIndices.has(idx)) {
+    usedIndices.add(idx)
+    return rawMembers[idx]
+  }
+  return undefined
 }
 
 function resolveLockedMembersPlan(
