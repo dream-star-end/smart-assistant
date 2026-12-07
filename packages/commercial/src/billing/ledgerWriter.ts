@@ -330,7 +330,7 @@ export async function settleUsageAndLedger(
     // 打戳 usage_records.org_id(**与扣费桶解耦**:只看成员是否在 org,无论钱从哪个桶扣);
     // billing_enabled=true 才让 org 钱包参与扣费(下面 spendTwoBucket 传 orgId)。
     const orgCtx = await resolveOrgBillingContext(client, args.userId);
-    const spendOrgId = orgCtx && orgCtx.billingEnabled ? orgCtx.orgId : undefined;
+    const spendOrgId = orgCtx?.billingEnabled ? orgCtx.orgId : undefined;
     const spends = args.status === "success" && settledCostCredits > 0n;
     // P2b F8: take the wallet row locks before INSERT usage_records. That INSERT's user_id foreign
     // key share-locks the users row; taking FOR UPDATE only afterwards (in spendTwoBucket) let two
@@ -463,7 +463,7 @@ export async function settleUsageAndLedger(
         // spendTwoBucket 内 FOR UPDATE 会再兜底 fail-open 降级个人桶。
         orgId: spendOrgId,
         // 成员月度 org 预算(§17.4):随 orgId 一并传入,org 桶超限静默落个人桶。
-        monthlyOrgBudget: orgCtx && orgCtx.billingEnabled ? orgCtx.monthlyOrgBudget : undefined,
+        monthlyOrgBudget: orgCtx?.billingEnabled ? orgCtx.monthlyOrgBudget : undefined,
       });
       clamped = spend.clamped;
       // balance_after 对外广播取"总可用"(期内桶+钱包)，对齐前端余额气泡语义。
@@ -481,7 +481,7 @@ export async function settleUsageAndLedger(
       // 同事务:usage 行与 spent 快照要么一起提交要么一起回滚。
       if (args.apiKeyId !== null && args.apiKeyId !== undefined) {
         await client.query(
-          `UPDATE user_api_keys SET spent_credits = spent_credits + $2 WHERE id = $1`,
+          "UPDATE user_api_keys SET spent_credits = spent_credits + $2 WHERE id = $1",
           [args.apiKeyId.toString(), settledCostCredits.toString()],
         );
       }

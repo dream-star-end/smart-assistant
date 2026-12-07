@@ -115,7 +115,7 @@
   - 计划内重启/SIGTERM、容器回收、用户点 Stop、旧 leftover 重放、恢复宽限期**一律不出红卡**。
   - 真故障终态一次性提交不可变 `_errorCardSnapshot`（禁闪烁、消失、红变黄或覆盖）；严禁把 `AUTH_ERROR` 伪装成「模型服务暂时中断」；限流卡必须附带「换模型继续」逃生入口。
   - 工具非预期错误前台默认折叠、使用中性表头（「已结束」）、无红框，原始 `error`/`isError` 保留供展开审计（需人决策的权限/确认/安全阻断保持展开）。
-- **单 Writer 滚动铁律**：聊天主视口 `scrollTop` 仅由 `packages/web-react/src/components/chat/stickToBottom.ts` 与 `packages/web-react/src/hooks/useChatScroll.ts` 唯一写入，`.chat-scroll-area { overflow-anchor: none }`；程序化跳转唯一路径 `followBottomRef.current = false → stick.correctTo(scroller, targetTop)`；严禁新增 `.scrollTop =` / `.scrollTo(` / `.scrollIntoView(` 或 `400ms` 计时器替代惯性围栏。
+- **单 Writer 滚动铁律**：聊天主视口 `scrollTop` 仅由 `packages/web-react/src/lib/chat/stickToBottom.ts` 与 `packages/web-react/src/hooks/useChatScroll.ts` 唯一写入，`.chat-scroll-area { overflow-anchor: none }`；程序化跳转唯一路径 `followBottomRef.current = false → stick.correctTo(scroller, targetTop)`；严禁新增 `.scrollTop =` / `.scrollTo(` / `.scrollIntoView(` 或 `400ms` 计时器替代惯性围栏。
 - **多视口、44px 触控热区与弹窗隔离**：
   - 响应式统一使用 `useViewportClass()`（`packages/web-react/src/hooks/useMdViewport.ts`：`compact <640` / `medium 640-1023` / `expanded 1024-1199` / `wide ≥1200`），覆盖 `1440`/`1280`/`768`/`390`/`375`/`360`/`320px`、鸿蒙 ArkWeb（视频签名防 410 + `playsInline` + `preload`）与 Windows 桌面端。
   - `<640px` 主操作触控热区 ≥ `44×44px`；遵守 PWA `safe-area` 与 `visualViewport`（不覆写 `.oc-center-dialog`）；用 `min-width: 0` 防横向溢出（**严禁**给 `html`/`body` 加 `overflow-x: hidden` 遮丑）。

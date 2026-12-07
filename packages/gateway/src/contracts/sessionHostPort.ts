@@ -145,7 +145,7 @@ export interface SessionHostPort extends SessionRegistryPort {
     source: { sessionId: string; turnKey: string },
     recoveryDir?: string,
     mode?: 'after_turn' | 'pre_expiry',
-  ): Promise<'deferred' | void>
+  ): Promise<'deferred' | undefined>
   scheduleIdleDrain(session: AgentSession, attempt?: number): void
   applyIdleResetIfRequested(session: AgentSession): Promise<void>
   _promptQueueHolds(session: AgentSession): boolean

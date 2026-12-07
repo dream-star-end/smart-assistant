@@ -74,6 +74,7 @@
   "gateway-core": {
    "layer": "L1",
    "match": [
+    "packages/gateway/src/contracts/**",
     "packages/gateway/src/logger.ts",
     "packages/gateway/src/metrics.ts",
     "packages/gateway/src/eventBus.ts",
@@ -92,6 +93,7 @@
     "core-types": {
      "rank": 0,
      "match": [
+      "packages/gateway/src/contracts/**",
       "packages/gateway/src/gatewayTypes.ts",
       "packages/gateway/src/sessionTypes.ts"
      ],
@@ -1279,7 +1281,6 @@
     "packages/web-react/src/components/chat/workbench.ts",
     "packages/web-react/src/components/chat/workPane.ts",
     "packages/web-react/src/components/chat/workTurns.ts",
-    "packages/web-react/src/components/chat/inspectorState.ts",
     "packages/web-react/src/components/chat/paneParts.tsx",
     "packages/web-react/src/components/chat/BrowserView.tsx",
     "packages/web-react/src/components/chat/LiveBrowserCanvas.tsx",
