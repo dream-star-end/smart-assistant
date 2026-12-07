@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "vitest";
 import type { ChatMessage } from "../../lib/chat/model";
-import { currentTurnSettled, currentTurnStartIndex, deduplicateUserStopRows, projectVisibleAssistantRows, splitStoppedNarration, turnFinalAssistantFlags } from "./turnSegment";
+import { currentTurnSettled, currentTurnStartIndex, deduplicateUserStopRows, projectVisibleAssistantRows, splitStoppedNarration, turnFinalAssistantFlags } from "../../lib/chat/turnSegment";
 
 function mk(role: ChatMessage["role"], extra: Partial<ChatMessage> = {}): ChatMessage {
   return { id: Math.random().toString(36), role, text: "", ts: 1000, ...extra };

@@ -1,54 +1,11 @@
+import { shouldShowHistorySkeleton } from "../../lib/chat/historyLoadState";
 import { Skeleton } from "../ui";
 
 /**
  * 冷会话加载骨架屏。
- *
- * 现状痛点：切换 / 深链打开一个本地无缓存的会话时，getSession 拉取期间消息区先空白
- * （旧逻辑此时 wsMessages 为空 → 命中 showEmpty → 渲染 EmptyState），历史到达后又突然
- * 整屏填充，视觉上是「空 → 闪 → 满」。这里在「确知有历史待加载 / 深链未落定」的窗口内
- * 渲染消息形骨架，把突变换成平滑过渡。
- *
- * 判定信号（shouldShowHistorySkeleton）刻意不新造状态机 / 不改 reducer：
- *  - 有缓存消息（wsMessages 非空）→ 绝不显示骨架（避免与真内容打架 / 闪烁）；
- *  - 有 in-flight turn（sending）→ 走既有 typing 指示，不是历史加载；
- *  - canonical history 请求仍在途 → 骨架跟随真实请求，不受固定 cap 误伤；
- *  - 侧栏 meta 已知 messageCount>0 → 确知有历史 → 骨架直到内容到达（capExpired 安全兜底）；
- *  - meta 未知（深链 / listSessions 未落定）→ 800ms 兜底窗（graceExpired）后放行 EmptyState。
+ * 判定函数 `shouldShowHistorySkeleton` 下沉至 F2 `lib/chat/historyLoadState.ts`，此处原样再导出。
  */
-export function shouldShowHistorySkeleton(p: {
-  /** 已选中会话且非 demo。 */
-  selected: boolean;
-  /** 前置门（容器未就绪/未订阅）激活时不显示骨架（AgentGate 占位）。 */
-  gated: boolean;
-  /** 本地缓存/流式消息条数（wsMessages.length）。>0 即绝不骨架。 */
-  cachedCount: number;
-  /** 本轮进行中（wsSending）。 */
-  sending: boolean;
-  /** 当前活动会话的 canonical history 请求是否仍在途。 */
-  loading: boolean;
-  /** 侧栏 meta 已知的历史消息数；0=未知或确为空。 */
-  knownMessageCount: number;
-  /** 是否权威已知该会话 meta（listSessions 已落定且命中列表）。 */
-  metaKnown: boolean;
-  /** 800ms 兜底窗已过（meta 未知分支用）。 */
-  graceExpired: boolean;
-  /** 安全兜底超时已过（有历史分支的封顶，防历史拉取失败时骨架永停）。 */
-  capExpired: boolean;
-  /** 当前会话 canonical history 请求已失败：不再用骨架遮蔽错误重试面（OCV5-786）。 */
-  historyError?: boolean;
-  /** 当前会话 canonical history 已落定为空（成功返回 0 条实质消息或 404）：不再空等 capExpired。 */
-  settledEmpty?: boolean;
-}): boolean {
-  if (!p.selected || p.gated) return false;
-  if (p.cachedCount > 0) return false; // 有缓存消息 → 绝不骨架
-  if (p.sending) return false; // 有 in-flight turn → 走 typing 指示
-  if (p.loading) return true; // 真请求仍在途时固定 cap 不得伪装成 EmptyState
-  if (p.historyError) return false; // 失败立即让位给错误态 + 重试按钮，不白卡 8s 骨架
-  if (p.settledEmpty) return false; // 已落定为空，不再白等 8s cap
-  if (p.knownMessageCount > 0) return !p.capExpired; // 确知有历史 → 骨架至到达/兜底
-  if (p.metaKnown) return false; // 权威已知为空会话 → 直接 EmptyState
-  return !p.graceExpired; // meta 未知（深链/列表未落定）→ 800ms 兜底窗
-}
+export { shouldShowHistorySkeleton };
 
 /** 单条骨架气泡：左（助手正文）/右（用户）交替形态，不再留头像列。 */
 function SkeletonBubble({ side }: { side: "left" | "right" }) {

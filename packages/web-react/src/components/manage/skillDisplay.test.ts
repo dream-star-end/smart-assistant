@@ -7,7 +7,7 @@ import {
   skillDisplayTitle,
   skillHeading,
   validateSkillDescription,
-} from "./skillDisplay";
+} from "../../lib/skillDisplay";
 
 describe("isSecretSkill", () => {
   test("改造前写死的三个 slug 都按规则命中", () => {

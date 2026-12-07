@@ -117,7 +117,7 @@ export function apiRequestStatusLabel(status: string | null | undefined): string
   return API_REQUEST_STATUS_LABEL[status] || status;
 }
 
-export { EFFORT_OPTIONS } from "./effortOptions";
+export { EFFORT_OPTIONS } from "../../lib/effortOptions";
 
 /** 订单状态 → 中文（虎皮椒：pending|paid|expired|canceled）。 */
 export function orderStatusLabel(status: string): string {

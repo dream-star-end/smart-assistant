@@ -1,6 +1,6 @@
 import { renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PaneRequest } from "../components/chat/inspectorState";
+import type { PaneRequest } from "../lib/chat/inspectorState";
 import { dispatchOpenInWorkbench } from "../lib/workbenchOpen";
 import { useWorkbenchBridge } from "./useWorkbenchBridge";
 

@@ -79,7 +79,7 @@ import {
   notifyLiveBrowserHandoffPhase,
   registerLiveBrowserHandbackHandler,
   useInspectorStopTurn,
-} from "./inspectorState";
+} from "../../lib/chat/inspectorState";
 import "./liveBrowser.css";
 
 const MAX_POLL_BACKOFF_MS = 30_000;

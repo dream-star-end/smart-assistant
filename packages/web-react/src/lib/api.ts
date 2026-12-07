@@ -47,7 +47,7 @@ import {
 } from "./api/http";
 import { createLazyApiDomain } from "./api/lazyDomain";
 import { projectsApi } from "./api/projectsApi";
-import { knownUserError } from "./chat/userErrorView";
+import { knownUserError } from "./userErrorView";
 import { memorySkillsApi } from "./api/memorySkillsApi";
 import { integrationsApi } from "./api/integrationsApi";
 export {

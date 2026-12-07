@@ -1,4 +1,4 @@
-import { uiPlainText } from "../../components/iui/plainText";
+import { uiPlainText } from "../iuiPlainText";
 import type { ChatMessage } from "./model";
 
 import { selectExportMessages } from "./shareSelection";

@@ -1,6 +1,6 @@
 import type { SwarmBoardPost, SwarmMemberSnapshot, SwarmPhase, SwarmSnapshot } from "@openclaude/protocol/browser";
 import { formatInterruptedActivity } from "../../lib/chat/swarmReducer";
-import { isSwarmActive } from "./swarmDetect";
+import { isSwarmActive } from "../../lib/chat/swarmDetect";
 
 export type SwarmPostSemantic = {
   kind: "done" | "stall" | "control_kill" | "steer";

@@ -1,6 +1,6 @@
 import type { ServiceTier } from "@openclaude/protocol/browser";
 import { useEffect, useRef } from "react";
-import type { PaneRequest, PaneTab } from "../components/chat/inspectorState";
+import type { PaneRequest, PaneTab } from "../lib/chat/inspectorState";
 import { subscribeSessionServiceTier } from "../lib/sessionServiceTier";
 import { subscribeOpenInWorkbench, type WorkbenchOpenRequest } from "../lib/workbenchOpen";
 

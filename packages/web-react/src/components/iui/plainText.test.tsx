@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { hasUiFence, uiPlainText, uiPlainTextNow, useUiPlainText } from "./plainText";
+import { hasUiFence, uiPlainText, uiPlainTextNow, useUiPlainText } from "../../lib/iuiPlainText";
 
 const doc = ["对比如下:", "```ui", '{"type":"kv","items":[{"label":"重量","value":"1.2 kg"}]}', "```"].join("\n");
 

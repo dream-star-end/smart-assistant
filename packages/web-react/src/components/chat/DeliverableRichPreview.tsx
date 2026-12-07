@@ -67,7 +67,7 @@ import {
   serializeCsvSlice,
 } from "./deliverablePreview";
 import { useFreshSignedUrl, useSignedDownload } from "./media";
-import { scrollContainerTo } from "./stickToBottom";
+import { scrollContainerTo } from "../../lib/chat/stickToBottom";
 import { AnnotationComposer, FileOverflowMenu, WorkbenchBottomBar, useWorkbenchSheet } from "./WorkbenchBottomBar";
 import { baseName, displayDir } from "./workbench";
 import "./workbenchPreview.css";

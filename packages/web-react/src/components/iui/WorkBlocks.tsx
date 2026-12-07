@@ -12,7 +12,7 @@ import {
   notifyLiveBrowserHandoffPhase,
   requestLiveBrowserHandback,
   subscribeLiveBrowserHandback,
-} from "../chat/inspectorState";
+} from "../../lib/chat/inspectorState";
 import { useMediaSigner } from "../chat/media";
 import { chatInteractionUnavailableText, useArtifactInspect, useChatInteraction } from "../tool/context";
 import { useToast } from "../ui";

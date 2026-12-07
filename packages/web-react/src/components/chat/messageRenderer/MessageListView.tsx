@@ -1,7 +1,7 @@
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
 import { createBlankDetector } from "../../../lib/chat/timelineBlankProbe";
-import type { VisibleVirtualRowAnchor } from "../archivePaging";
+import type { VisibleVirtualRowAnchor } from "../../../lib/chat/archivePaging";
 import { PermissionPromptHost } from "../lazyTimelineCards";
 import {
   ScrollToBottomButton,

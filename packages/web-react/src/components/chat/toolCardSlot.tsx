@@ -15,7 +15,7 @@ import { ToolCard } from "../ToolCard";
 import { useToolCardActions } from "../tool/context";
 import type { DisplayTokenUsage } from "./tokenUsage";
 import { SwarmInlineCard } from "./lazyTimelineCards";
-import { extractSwarmSnapshotFromMessage } from "./swarmDetect";
+import { extractSwarmSnapshotFromMessage } from "../../lib/chat/swarmDetect";
 
 /** tool 卡入参：一条 role==='tool' 的 ChatMessage，或 agent-group 的同形子块。 */
 export type ToolCardProps = {

@@ -12,7 +12,7 @@ import { createContext, type ReactNode, useContext } from "react";
 import type { CommunityTutorialCategory, CommunityTutorialMine, CommunityBlogPrecheck } from "../../lib/types";
 import type { ConnectorConfirmationDetail, ConnectorDecisionResult } from "../../lib/connectors";
 import type { Ticket } from "../../lib/taskboard";
-import type { LiveBrowserHandoffRequest } from "../chat/inspectorState";
+import type { LiveBrowserHandoffRequest } from "../../lib/chat/inspectorState";
 import type { ToolLike } from "./format";
 
 import type { RoundtableHandoffPayload, SwarmSnapshot, SystemActionDetail, SystemActionSummary } from '@openclaude/protocol/browser';
@@ -67,7 +67,7 @@ export type ToolCardActions = {
   /** 打开任务面板(可选定位到 identifier)。 */
   onOpenTaskboard?: (identifier?: string) => void;
   /** 打开 Antigravity 原生蜂群看板抽屉（OCV5-809）。 */
-  onOpenSwarmBoard?: (req: import("../chat/swarmDetect").SwarmOpenRequest) => void;
+  onOpenSwarmBoard?: (req: import("../../lib/chat/swarmDetect").SwarmOpenRequest) => void;
   /** 当前会话蜂群模式状态与一键切回单兵回调（供完工后的 SwarmInlineCard 提供快捷切回单兵入口）。 */
   swarmMode?: boolean;
   onExitSwarmMode?: () => void;

@@ -10,7 +10,7 @@ import { PinnedSwarmDock } from "./PinnedSwarmDock";
 import { SwarmBoardDrawer } from "./SwarmBoardDrawer";
 import { hasRichMarkdown, linkifySwarmMarkdownTokens } from "./SwarmBoardRows";
 import { SwarmInlineCard } from "./SwarmInlineCard";
-import { isAntigravityModelForUi } from "./swarmDetect";
+import { isAntigravityModelForUi } from "../../lib/chat/swarmDetect";
 import {
   classifySwarmPost,
   detectSwarmAlerts,

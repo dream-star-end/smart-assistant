@@ -5,7 +5,7 @@ import {
   isAntigravityModelForUi,
   latestSwarmCard,
   type SwarmOpenRequest,
-} from "../components/chat/swarmDetect";
+} from "../lib/chat/swarmDetect";
 import type { ChatMessage } from "../lib/chat/model";
 import { isDialogLayerOpen } from "../lib/hotkeys";
 import {

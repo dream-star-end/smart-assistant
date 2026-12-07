@@ -1,4 +1,4 @@
-import { uiPlainText } from "../../components/iui/plainText";
+import { uiPlainText } from "../iuiPlainText";
 import { publicArtifactText } from "./publicArtifactText";
 import { BRAND } from "../brand";
 import { sessionExportFilename } from "./exportFilename";

@@ -7,7 +7,7 @@ import {
   loadedArchivedMetrics,
   planLoadMore,
   restoreVisibleVirtualRowAnchor,
-} from "./archivePaging";
+} from "../../lib/chat/archivePaging";
 
 function writeTop(el: HTMLElement, top: number) {
   el.scrollTop = top;

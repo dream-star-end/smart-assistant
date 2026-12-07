@@ -12,7 +12,7 @@ import type { AuthSession, MarketplaceMyAgent, SkillSummary } from "../../lib/ty
 import { cn } from "../../lib/utils";
 import { agentScopeLabels, normalizeAgentScope } from "../AgentScopePicker";
 import { LazyBoundary } from "../ChunkErrorBoundary";
-import { notifySkillsCatalogChanged } from "../composer/composerSkillsHelper";
+import { notifySkillsCatalogChanged } from "../../lib/composerSkillsHelper";
 import {
   Alert,
   Button,
@@ -44,7 +44,7 @@ import {
   skillDisplayTitle,
   skillHeading,
   validateSkillDescription,
-} from "./skillDisplay";
+} from "../../lib/skillDisplay";
 
 const ContextArchiveDrawer = lazy(() =>
   import("./ContextArchiveDrawer").then((m) => ({ default: m.ContextArchiveDrawer })),

@@ -218,7 +218,7 @@ describe("自动刷新生命周期", () => {
 
 describe("iLink QR 编码(vendored qrcode-generator)", () => {
   test("qrDataUrl 把短链字符串编码成 data:image gif", async () => {
-    const { qrDataUrl } = await import("../qr/qr");
+    const { qrDataUrl } = await import("../../../../lib/qr");
     const url = qrDataUrl("https://liteapp.weixin.qq.com/x/abc123");
     expect(url.startsWith("data:image/gif")).toBe(true);
     expect(url.length).toBeGreaterThan(64);

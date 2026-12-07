@@ -3,8 +3,13 @@ import { useCallback, useEffect } from "react";
 import { MediaSignProvider } from "../components/chat/media";
 import { Button, Spinner } from "../components/ui";
 import { api } from "../lib/api";
+import { registerUiToMarkdownLoader } from "../lib/iuiPlainText";
 import { AdminShell } from "./AdminShell";
 import { adminSession, useAdminAuth } from "./auth";
+
+registerUiToMarkdownLoader(() =>
+  import("../components/iui/toMarkdown").then((m) => (text) => m.uiFencesToMarkdown(text)),
+);
 
 /**
  * 鉴权引导壳：

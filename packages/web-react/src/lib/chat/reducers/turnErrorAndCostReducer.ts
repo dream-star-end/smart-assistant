@@ -30,7 +30,7 @@ import {
   safeBridgeErrorDetail,
 } from "../pure";
 import { commitErrorCardSnapshot, errorLabel } from "../render";
-import { readUserError } from "../userErrorView";
+import { readUserError } from "../../userErrorView";
 import {
   acceptFrameSeq,
   advanceFrameSeqCursorTo,

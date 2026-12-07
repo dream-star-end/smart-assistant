@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ProductFeatureId } from "../../lib/productCapabilities";
+import type { ProductFeatureId } from "../../lib/ui/productFeatureId";
 import { cn } from "../../lib/utils";
 
 export interface TabItem {

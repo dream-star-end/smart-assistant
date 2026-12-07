@@ -16,7 +16,7 @@ import {
   buildRoundtableHandoffPayload,
   pickPreferredAntigravityModel,
 } from "./roundtableUtils";
-import { latestSwarmSnapshot } from "./swarmDetect";
+import { latestSwarmSnapshot } from "../../lib/chat/swarmDetect";
 
 const wave4Mocks = vi.hoisted(() => ({
   sendSwarmSteer: vi.fn(),

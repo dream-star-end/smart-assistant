@@ -30,7 +30,7 @@ import type { Landing } from "./Landing";
 import type { TutorialCenter } from "./TutorialCenter";
 import type { QuickAskWindow } from "./chat/QuickAskWindow";
 import type { ImageEditSubmit } from "./chat/imageEditActions";
-import type { DeferredPayloadLoader, PaneRequest } from "./chat/inspectorState";
+import type { DeferredPayloadLoader, PaneRequest } from "../lib/chat/inspectorState";
 import type { LibraryWorkspaceView } from "./library/LibraryWorkspaceView";
 import type { AutomationsWorkspaceView } from "./manage/AutomationsWorkspaceView";
 import type { ExpertsWorkspaceView, SummonExpertPayload } from "./manage/ExpertsWorkspaceView";

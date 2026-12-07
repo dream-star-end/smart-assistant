@@ -8,7 +8,7 @@ import {
   type SwarmPhase,
   type SwarmSnapshot,
 } from "@openclaude/protocol/browser";
-import { isSwarmActive } from "./swarmDetect";
+import { isSwarmActive } from "../../lib/chat/swarmDetect";
 import {
   type SwarmPostSemantic,
   classifySwarmPost,
@@ -36,7 +36,7 @@ export {
   isSwarmActive,
   latestSwarmSnapshot,
   type SwarmOpenRequest,
-} from "./swarmDetect";
+} from "../../lib/chat/swarmDetect";
 
 export function swarmPhaseMeta(phase: SwarmPhase): {
   label: string;

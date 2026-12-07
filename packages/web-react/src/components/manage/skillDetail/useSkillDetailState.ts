@@ -18,10 +18,10 @@ import { agentScopeLabels, normalizeAgentScope } from "../../AgentScopePicker";
 import {
   notifySkillsCatalogChanged,
   syncContainerHubSkills,
-} from "../../composer/composerSkillsHelper";
+} from "../../../lib/composerSkillsHelper";
 import { useConfirm, useToast } from "../../ui";
 import type { WorkbenchTab } from "../SkillEditor";
-import { skillDisplayTitle, skillHeading } from "../skillDisplay";
+import { skillDisplayTitle, skillHeading } from "../../../lib/skillDisplay";
 import {
   SKILL_MD,
   type SkillFileEntry,

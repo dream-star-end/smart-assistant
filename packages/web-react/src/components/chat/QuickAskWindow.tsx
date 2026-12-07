@@ -55,7 +55,7 @@ import {
 import { ModelFamilyIcon } from "../ui/ModelFamilyIcons";
 import type { CardCallbacks } from "./cards";
 import type { PermissionRespond } from "./permissionPromptState";
-import { snapScrollToBottomOnce } from "./stickToBottom";
+import { snapScrollToBottomOnce } from "../../lib/chat/stickToBottom";
 
 const QUICK_ASK_MODEL_STORAGE_KEY = "oc.quickAsk.model";
 const QUICK_ASK_LANES_STORAGE_PREFIX = "oc.quickAsk.lanes.";

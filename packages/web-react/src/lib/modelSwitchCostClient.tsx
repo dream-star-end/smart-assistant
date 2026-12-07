@@ -6,7 +6,7 @@ export { resolveEffectiveTurnServiceTier }
 import type { ModelSwitchCostQuote } from '@openclaude/protocol/browser'
 import type { ConfirmChoice } from '../components/ui/ConfirmDialog'
 import { api, apiErrorMessage, ApiError } from './api'
-import { mintMsgId } from './chat/model'
+import { mintMsgId } from './msgId'
 import {
   SWITCH_COST_WARNING,
   type AuthorizeSwitch,

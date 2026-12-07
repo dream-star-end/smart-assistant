@@ -1,4 +1,4 @@
-import type { StickToBottomController } from "../src/components/chat/stickToBottom";
+import type { StickToBottomController } from "../src/lib/chat/stickToBottom";
 
 /** Fixture-only hold for a pending find. Native gesture timing stays authoritative. */
 export function createFindPendingFence(

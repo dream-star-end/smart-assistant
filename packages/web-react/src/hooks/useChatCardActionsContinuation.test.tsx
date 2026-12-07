@@ -4,7 +4,7 @@ import { createMemoryAuthSession } from "../lib/authSession";
 import { reconstructDispatchOnlySession } from "../lib/chat/dispatchClaimPolicy";
 import type { ChatMessage } from "../lib/chat/model";
 import { clearSessionSwarmMode, writeSessionSwarmMode } from "../lib/sessionSwarmMode";
-import { splitStoppedNarration } from "../components/chat/turnSegment";
+import { splitStoppedNarration } from "../lib/chat/turnSegment";
 import { captureIdentityAttempt, resolveIdentity } from "../lib/resolvedIdentity";
 import { useChatCardActions, type ChatCardActionsInput } from "./useChatCardActions";
 

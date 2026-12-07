@@ -1,7 +1,7 @@
 import type { BrowserHandoffResumeWhen } from "@openclaude/protocol/browser";
 import { createContext, useContext } from "react";
-import type { ChatMessage } from "../../lib/chat/model";
-import type { ToolLike } from "../tool/format";
+import type { ToolLike } from "../../components/tool/format";
+import type { ChatMessage } from "./model";
 
 /** 右栏顶栏主分区（OCV5-844:「过程」降级为按需下钻的单步全文视图，不再作为顶栏常驻 Tab）。 */
 export type PrimaryPaneTab = "outputs" | "plan" | "browser";

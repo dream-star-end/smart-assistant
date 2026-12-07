@@ -1,6 +1,6 @@
 import { parsePlatformReasoningEffort } from "@openclaude/protocol/browser";
 import type { RefObject } from "react";
-import { isAntigravityModelForUi } from "../components/chat/swarmDetect";
+import { isAntigravityModelForUi } from "../lib/chat/swarmDetect";
 import type { ChatMessage } from "../lib/chat/model";
 import { canonicalTaskContinuationError, manualTaskContinuationSource, taskContinuationPrompt } from "../lib/chat/manualTaskContinuation";
 import { exactUserReplayPayload, interruptedContinuationTarget } from "../lib/chat/socket";

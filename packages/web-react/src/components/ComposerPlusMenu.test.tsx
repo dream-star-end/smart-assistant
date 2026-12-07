@@ -14,7 +14,7 @@ import {
   type ComposerAuthInput,
   type ComposerRecentSession,
 } from "./ComposerPlusMenu";
-import { notifySkillsCatalogChanged } from "./composer/composerSkillsHelper";
+import { notifySkillsCatalogChanged } from "../lib/composerSkillsHelper";
 
 loadBeforeAll(() => preloadComposerPlusMenuContent());
 

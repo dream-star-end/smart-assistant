@@ -1,6 +1,7 @@
 import { type SetStateAction, useCallback, useEffect, useRef, useState } from "react";
+import type { Theme } from "../lib/ui/theme";
 
-export type Theme = "light" | "dark" | "system";
+export type { Theme };
 
 export const THEME_STORAGE_KEY = "oc_theme";
 const THEMES: readonly Theme[] = ["light", "dark", "system"];

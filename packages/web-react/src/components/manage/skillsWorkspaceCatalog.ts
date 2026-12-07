@@ -8,7 +8,7 @@ import {
 import type { MarketplaceCard, MarketplaceInstalled, SkillSummary } from "../../lib/types";
 import { normalizeAgentScope } from "../AgentScopePicker";
 import { resolveMarketplaceSkillLifecycle } from "./SkillDetailModal";
-import { skillDisplayTitle } from "./skillDisplay";
+import { skillDisplayTitle } from "../../lib/skillDisplay";
 
 export type MineSkillFilter = "all" | "created" | "hub" | "disabled" | "published";
 

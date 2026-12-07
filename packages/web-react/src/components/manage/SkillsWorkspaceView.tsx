@@ -35,7 +35,7 @@ import {
   SkillsWorkspaceDialogs,
 } from "./SkillsWorkspaceDialogs";
 import type { WorkspaceAiAssistMode } from "./WorkspaceAiAssistModal";
-import { skillDisplayTitle } from "./skillDisplay";
+import { skillDisplayTitle } from "../../lib/skillDisplay";
 import type { MineSkillFilter, StoreSkillItem } from "./skillsWorkspaceCatalog";
 import { type SkillReadyGuidance, useSkillsWorkspaceData } from "./useSkillsWorkspaceData";
 

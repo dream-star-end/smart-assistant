@@ -18,7 +18,7 @@ import {
   rowHeightEstimatePx,
   selectPaintRange,
 } from "../../../lib/chat/timelinePaint";
-import { loadedArchivedMetrics } from "../archivePaging";
+import { loadedArchivedMetrics } from "../../../lib/chat/archivePaging";
 import { findPaintNeighborhood } from "./SessionFindBar";
 import {
   defaultTailStart,

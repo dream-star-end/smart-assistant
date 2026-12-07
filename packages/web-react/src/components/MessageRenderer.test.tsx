@@ -12,7 +12,7 @@ import { AgentGroupCard } from "./chat/AgentGroupCard";
 import * as AgentGroupMod from "./chat/AgentGroupCard";
 import * as MarkdownMod from "./Markdown";
 import { PAINT_MIN_ITEMS } from "../lib/chat/timelinePaint";
-import { createStickToBottomController } from "./chat/stickToBottom";
+import { createStickToBottomController } from "../lib/chat/stickToBottom";
 import { resetPermissionAutoOpenMemory, type PermissionRespond } from "./chat/PermissionCard";
 import { ResponseRatingProvider } from "./chat/ResponseRating";
 import type { CardCallbacks } from "./chat/cards";

@@ -14,7 +14,7 @@ import {
   MODEL_SWITCH_CONFIRMATION_CTA_LABEL,
 } from "../../lib/chat/recoveryNotices";
 import { errorPresentation } from "../../lib/chat/render";
-import { readUserError, type ErrorNoticeAction, type UserError } from "../../lib/chat/userErrorView";
+import { readUserError, type ErrorNoticeAction, type UserError } from "../../lib/userErrorView";
 import type { CardCallbacks } from "./cards";
 import { errorTechnicalDetails, standaloneErrorTitle } from "../../lib/chat/userErrorNotice";
 import { resolveUserError } from "../../lib/chat/userErrorLookup";

@@ -480,7 +480,7 @@ describe("LiveBrowserStage", () => {
   });
 
   test("re-queues idle handoff on transient 409 AGENT_RUNNING, reports blocked phase, and does not settle early", async () => {
-    const { getLiveBrowserHandoffPhaseFor } = await import("./inspectorState");
+    const { getLiveBrowserHandoffPhaseFor } = await import("../../lib/chat/inspectorState");
     fetchLiveMock.mockResolvedValue({ available: true, active: false, agentBusy: false });
     const conflictErr = Object.assign(new Error("助手正在操作浏览器，请等待当前浏览器操作完成后再接管"), { status: 409 });
     sendActionMock.mockRejectedValueOnce(conflictErr).mockResolvedValueOnce(ACTIVE_STATE);
@@ -513,7 +513,7 @@ describe("LiveBrowserStage", () => {
   });
 
   test("preserves pending handoff across temporary assistant lock and transitions phase blocked -> active once unlocked", async () => {
-    const { getLiveBrowserHandoffPhaseFor } = await import("./inspectorState");
+    const { getLiveBrowserHandoffPhaseFor } = await import("../../lib/chat/inspectorState");
     fetchLiveMock.mockResolvedValue(ACTIVE_STATE);
     const onSettled = vi.fn();
     const handoff = {
@@ -1196,7 +1196,7 @@ describe("LiveBrowserStage", () => {
   });
 
   test("HTTP 409 TAKEOVER_ALREADY_HELD revokes takeover immediately and cold-start 409 retry preserves handoffId (R2 #5 & #12)", async () => {
-    const { getLiveBrowserHandbackFor } = await import("./inspectorState");
+    const { getLiveBrowserHandbackFor } = await import("../../lib/chat/inspectorState");
 
     // Part A (R2 #5): 409 TAKEOVER_ALREADY_HELD immediately exits takeover and surfaces exclusive notice
     fetchLiveMock.mockResolvedValue(ACTIVE_STATE);
@@ -1242,7 +1242,7 @@ describe("LiveBrowserStage", () => {
     );
 
     // 1st open hits 409 -> enters blocked phase with agentBusy=true (no stacked waiting banner)
-    const { getLiveBrowserHandoffPhaseFor } = await import("./inspectorState");
+    const { getLiveBrowserHandoffPhaseFor } = await import("../../lib/chat/inspectorState");
     await waitFor(() =>
       expect(getLiveBrowserHandoffPhaseFor("sess-409", "hid-409-retry")?.phase).toBe("blocked"),
     );
@@ -1266,7 +1266,7 @@ describe("LiveBrowserStage", () => {
 
   test("manual takeover without resumeWhen never auto-resumes on WS handoff_ready; user clicks 「完成并继续」 to hand back", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const { getLiveBrowserHandbackFor } = await import("./inspectorState");
+    const { getLiveBrowserHandbackFor } = await import("../../lib/chat/inspectorState");
     class MockManualOnlyWS {
       static instances: MockManualOnlyWS[] = [];
       public binaryType = "blob";
@@ -1495,7 +1495,7 @@ describe("LiveBrowserStage", () => {
   });
 
   test("initial fetch failure renders dedicated connect-error recovery view instead of idle launcher and clears on session switch", async () => {
-    const { getLiveBrowserHandoffPhaseFor } = await import("./inspectorState");
+    const { getLiveBrowserHandoffPhaseFor } = await import("../../lib/chat/inspectorState");
     fetchLiveMock
       .mockRejectedValueOnce(new Error("502 Bad Gateway"))
       .mockResolvedValueOnce({ available: true, active: false });
@@ -1657,7 +1657,7 @@ describe("LiveBrowserStage", () => {
       getLiveBrowserHandbackFor,
       getLiveBrowserHandoffPhaseFor,
       requestLiveBrowserHandback,
-    } = await import("./inspectorState");
+    } = await import("../../lib/chat/inspectorState");
     fetchLiveMock.mockResolvedValue(ACTIVE_STATE);
     let resolveRelease!: () => void;
     const releasePromise = new Promise<LiveBrowserState>((r) => {
@@ -1744,7 +1744,7 @@ describe("LiveBrowserStage", () => {
   });
 
   test("lease loss reports error phase to active handoff card and TAKEOVER_REQUIRED is classified as non-retryable business error", async () => {
-    const { getLiveBrowserHandoffPhaseFor } = await import("./inspectorState");
+    const { getLiveBrowserHandoffPhaseFor } = await import("../../lib/chat/inspectorState");
     fetchLiveMock.mockResolvedValue(ACTIVE_STATE);
     const heldErr = Object.assign(new Error("TAKEOVER_ALREADY_HELD"), {
       status: 409,
@@ -1807,7 +1807,7 @@ describe("LiveBrowserStage", () => {
 
   test("B-P0-3: WS resumeWhen triggers cancellable countdown on handoff_ready, cancels on wait/veto, and auto-hands-back with customPrompt", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const { getLiveBrowserHandbackFor } = await import("./inspectorState");
+    const { getLiveBrowserHandbackFor } = await import("../../lib/chat/inspectorState");
     class MockAutoResumeWS {
       static instances: MockAutoResumeWS[] = [];
       public binaryType = "blob";
