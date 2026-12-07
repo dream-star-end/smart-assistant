@@ -16,12 +16,14 @@ import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { RemoteCcTarget } from './laneRuntimeTypes.js'
 
-export type RemotePoolSshMuxTarget = Pick<
-  RemoteCcTarget,
-  'host' | 'port' | 'user' | 'keyPath' | 'knownHostsPath'
->
+export interface RemotePoolSshMuxTarget {
+  host: string
+  port: number
+  user: string
+  keyPath: string
+  knownHostsPath: string
+}
 
 export interface SshMuxLease {
   readonly socketPath: string
