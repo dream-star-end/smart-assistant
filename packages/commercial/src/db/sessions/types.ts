@@ -13,7 +13,7 @@ import type {
   MessageLike,
   UsageAggregationGcStats,
 } from "@openclaude/storage";
-import type { AdmissionRestartRecoveryDeps } from "../../dispatch/admissionRestartRecovery.js";
+import type { AdmissionRestartRecoveryDeps } from "../../dispatch/admissionRestartRecoveryTypes.js";
 import type { AdmitDispatchResult } from "../../dispatch/turnDispatchStore.js";
 import type { materializeLosslessTurn } from "../../http/losslessTurnTape.js";
 import type { TapeDisplayDegradeReason, VisibleHead } from "../visibleFinalize.js";

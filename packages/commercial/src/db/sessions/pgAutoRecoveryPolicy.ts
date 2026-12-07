@@ -22,7 +22,7 @@ import {
   type CollaborationMode,
 } from "@openclaude/protocol";
 import type { MessageLike } from "@openclaude/storage";
-import type { AdmissionRestartStorageDeps } from "../../dispatch/admissionRestartRecovery.js";
+import type { AdmissionRestartStorageDeps } from "../../dispatch/admissionRestartRecoveryTypes.js";
 import {
   fenceCrashedDockerContainerForTurn,
   type RecoveryJobTerminalRow,

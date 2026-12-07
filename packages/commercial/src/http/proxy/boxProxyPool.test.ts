@@ -21,10 +21,10 @@ import {
 
 import { makeAnthropicProxyHandler } from "./index.js";
 import { TURN_LEASE_HEADER } from "./modelAuthorityGate.js";
+import type { AnthropicProxyDeps } from "./proxyDepsTypes.js";
 import {
   ConcurrencyLimiter,
   DEFAULT_PROXY_RATE_LIMIT,
-  type AnthropicProxyDeps,
 } from "./shared.js";
 
 const MODEL = "box-api-claude-opus-5-5";

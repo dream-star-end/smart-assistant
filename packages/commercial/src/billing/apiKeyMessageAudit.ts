@@ -12,7 +12,13 @@
 
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
-import type { ProxyBody } from "../http/proxy/shared.js";
+
+/** Structural request-body subset needed for canonical shape auditing (decouples billing from http/proxy/shared). */
+export type AuditRequestBody = {
+  readonly messages?: unknown;
+  readonly tools?: unknown;
+  readonly stream?: unknown;
+} & object;
 
 /** `last_user_message` 的 UTF-8 字节上限(与迁移注释一致)。 */
 export const LAST_USER_MESSAGE_MAX_BYTES = 4096;
@@ -82,7 +88,7 @@ export interface RequestShape {
  * 原始字节 parse 掉,重新序列化后键序可能与客户端不同,排序后同一逻辑请求得到同一指纹,
  * 便于与客户端侧日志对账(客户端可用同样的 canonical 规则复算)。
  */
-export function describeRequestShape(body: ProxyBody): RequestShape {
+export function describeRequestShape(body: AuditRequestBody): RequestShape {
   const canonical = canonicalJson(body);
   return {
     bodySha256: createHash("sha256").update(canonical).digest("hex"),

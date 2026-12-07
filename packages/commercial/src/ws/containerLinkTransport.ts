@@ -1,6 +1,6 @@
 import { WebSocket } from "ws";
 import { getContainerLinkHandle, type ContainerLinkRegistry } from "./containerLink.js";
-import type { ResolveContainerEndpoint, UserChatBridgeDeps } from "./userChatBridge.js";
+import type { ResolveContainerEndpoint, UserChatBridgeDeps } from "./bridge/publicTypes.js";
 
 /** Browser admission supplies authorization; only the registry dials shared transports. */
 export async function attachContainerTransport(input: {

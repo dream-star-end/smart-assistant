@@ -11,7 +11,8 @@ import {
 } from "@openclaude/protocol";
 import { makeAnthropicProxyHandler } from "../index.js";
 import { AUTHORITY_HEADER, TURN_LEASE_HEADER, LOCAL_CATALOG_HEADER, encodeLocalCatalogToken } from "../modelAuthorityGate.js";
-import type { AnthropicProxyDeps, ProxyBody } from "../shared.js";
+import type { AnthropicProxyDeps } from "../proxyDepsTypes.js";
+import type { ProxyBody } from "../shared.js";
 import type { BoxContextBinding, BoxContextTransport } from "../boxContextTransport.js";
 
 export const CONTEXT_PROBE_MODEL = "box-api-claude-opus-5-5";

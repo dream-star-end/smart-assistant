@@ -82,9 +82,9 @@ import type {
   numericCommercialUserId,
 } from "../../billing/turnLock.js";
 import type {
-  recoverAdmissionAfterRestart,
-  reconcileAdmissionRestarts,
-} from "../../dispatch/admissionRestartRecovery.js";
+  ReconcileAdmissionRestartsFn,
+  RecoverAdmissionAfterRestartFn,
+} from "../../dispatch/admissionRestartRecoveryTypes.js";
 import type {
   admitDispatch,
   casToManualReconcile,
@@ -203,8 +203,8 @@ export interface PgSessionsDeps {
     numericCommercialUserId: typeof numericCommercialUserId;
   };
   dispatch: {
-    recoverAdmissionAfterRestart: typeof recoverAdmissionAfterRestart;
-    reconcileAdmissionRestarts: typeof reconcileAdmissionRestarts;
+    recoverAdmissionAfterRestart: RecoverAdmissionAfterRestartFn;
+    reconcileAdmissionRestarts: ReconcileAdmissionRestartsFn;
     admitDispatch: typeof admitDispatch;
     casToManualReconcile: typeof casToManualReconcile;
     casToTerminal: typeof casToTerminal;

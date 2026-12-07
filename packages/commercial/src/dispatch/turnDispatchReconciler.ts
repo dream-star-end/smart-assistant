@@ -18,17 +18,17 @@ import type { Pool } from 'pg'
 
 import { EVENTS } from '../admin/alertEvents.js'
 import { safeEnqueueAlert } from '../admin/alertOutbox.js'
-import { isPermanentCodexWaiver, permanentCodexWaiverReason } from '../billing/codexFinalizer.js'
+import { isPermanentCodexWaiver, permanentCodexWaiverReason } from '../billing/billingContracts.js'
 import {
   GATEWAY_EXITED_AT_CTX_KEY,
   clearGatewayShutdownEvidenceByDispatchIds,
   markGatewayShutdownEvidence,
 } from '../billing/finalizeJournalReconciler.js'
 import { registerProducerFence } from '../db/liveTurnFrames.js'
-import { advanceClientTimelineIdentityInTransaction } from '../db/pgSessionsBackend.js'
-import { closeRefusedRecoveryChains } from '../db/refusedRecoveryCards.js'
+import { advanceClientTimelineIdentityInTransaction } from '../db/sessions/sqlHelpers.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import { type ProductFrictionEvent, recordProductFrictionEvent } from '../productFriction/events.js'
+import type { AbortedJournalRef } from './admissionRestartRecoveryTypes.js'
 import { rejectedDispatchFailureCode } from './attachmentTotalFailure.js'
 import type { ContainerCallResult, DispatchIdentity } from './containerDispatchClient.js'
 import {
@@ -225,11 +225,8 @@ export async function assessDispatchBilling(
   return 'not_billed'
 }
 
-/** abort 掉的 pre-forward journal 引用(供释放对应 preCheck reservation)。 */
-export interface AbortedJournalRef {
-  userId: string
-  requestId: string
-}
+/** Re-exported from `./admissionRestartRecoveryTypes.ts` for backward compatibility. */
+export type { AbortedJournalRef }
 
 /**
  * B-R1-1(钱安全):容器 durable **not_accepted** proof(= 从未执行)收敛后,把该 dispatch 的
@@ -1829,8 +1826,9 @@ export function startTurnDispatchReconciler(
         .catch(onError)
       // OCV5-509: a paused recovery that never ran still ends the session in
       // its unanswered recovery row; close the chain with a visible card.
-      await (opts.closeRefusedRecoveryChains ?? closeRefusedRecoveryChains)(opts.pool)
-        .catch(onError)
+      if (opts.closeRefusedRecoveryChains) {
+        await opts.closeRefusedRecoveryChains(opts.pool).catch(onError)
+      }
       return result
     } catch (err) {
       onError(err)

@@ -10,9 +10,23 @@ import {
 import type { MessageLike } from '@openclaude/storage'
 import { getDispatch, getDispatchForUpdate, type TurnDispatchRow } from './turnDispatchStore.js'
 import { isRemoteCarrierFault, markContainerCrashFenced } from './containerStopFence.js'
-import { abortNeverExecutedJournalForDispatch, assessDispatchBilling,
-  type AbortedJournalRef } from './turnDispatchReconciler.js'
+import {
+  abortNeverExecutedJournalForDispatch,
+  assessDispatchBilling,
+} from './turnDispatchReconciler.js'
+import type {
+  AbortedJournalRef,
+  AdmissionRestartRecoveryDeps,
+  AdmissionRestartSnapshot,
+  AdmissionRestartStorageDeps,
+} from './admissionRestartRecoveryTypes.js'
 import { enqueueAutomaticRecoveryJob, lockRecoveryRoot } from './turnRecoveryStore.js'
+
+export type {
+  AdmissionRestartRecoveryDeps,
+  AdmissionRestartSnapshot,
+  AdmissionRestartStorageDeps,
+}
 
 export const ADMISSION_RESTART_UNEXECUTED = 'admission_restart_unexecuted'
 const REQUEST_FIELDS = [
@@ -23,11 +37,6 @@ const REQUEST_FIELDS = [
 const CONTENT_FIELDS = ['text', 'displayText', 'media', 'replyTo', 'imageEdit'] as const
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
-
-export interface AdmissionRestartSnapshot {
-  version: 1
-  wireBase64: string
-}
 
 /** Only user input is saved: never persist/replay master authority, billing,
  * route tokens, trace ids or injected history. JSON cloning freezes nested
@@ -56,14 +65,6 @@ export function snapshotAdmissionRequest(frame: Record<string, unknown>): Admiss
   }
   request.content = content
   return { version: 1, wireBase64: Buffer.from(JSON.stringify(request)).toString('base64') }
-}
-
-export interface AdmissionRestartRecoveryDeps {
-  releaseReservation(ref: AbortedJournalRef): Promise<void>
-}
-export interface AdmissionRestartStorageDeps extends AdmissionRestartRecoveryDeps {
-  loadLatestSource(q: Pool | PoolClient, row: TurnDispatchRow, lock: boolean): Promise<MessageLike | null>
-  advanceTimeline(q: PoolClient, sessionId: string, userId: string): Promise<void>
 }
 
 function lineage(source: MessageLike): { root: string; attempt: number } | null {

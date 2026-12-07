@@ -50,7 +50,8 @@ import { sleep } from "@openclaude/kernel"
 import { computeInboundNonce } from "../bridgeSecret.js"
 import type { WechatImageAttachment, WechatMediaAttachment } from "@openclaude/channel-wechat"
 import { rootLogger, type Logger } from "../logging/logger.js"
-import type { ContainerUnreadyError, ResolveContainerEndpoint } from "../ws/userChatBridge.js"
+import type { ContainerUnreadyError } from "../ws/bridge/constants.js"
+import type { ResolveContainerEndpoint } from "../ws/userChatBridgeTypes.js"
 import {
   getCurrentSessionId,
   getCurrentSessionPointer,
@@ -60,7 +61,8 @@ import {
   setCurrentSessionId,
   type PgConn,
 } from "./sessionPointer.js"
-import { isWechatSessionId, type WechatSessionId } from "./types.js"
+import { isWechatSessionId, type ContainerTransport, type WechatSessionId } from "./types.js"
+export type { ContainerTransport }
 import { MASTER_USER_PREFIX } from "./userIds.js"
 
 /** 容器侧 inbound handler 路径(master POST → 容器 18789 内 gateway 接)。 */
@@ -218,30 +220,7 @@ export type StopOutcome = { kind: "command_echo"; reply: string; interrupted: bo
  * Codex r2 WARN:返回值带 `headers` 让 dispatcher 解析 `retry-after` 头(容器侧 202
  * cold-start 用 header 通知重试节奏);body 优先,header fallback。
  */
-export interface ContainerTransport {
-  post(
-    endpoint: { host: string; port: number; tunnel?: unknown; containerId?: number },
-    path: string,
-    headers: Record<string, string>,
-    bodyJson: string,
-    timeoutMs: number,
-  ): Promise<{ status: number; bodyText: string; headers?: Record<string, string> }>
-  /**
-   * 通用方法(GET/POST 共用同一 SSRF/deadline/HMAC-header 基建)。durable turn dispatch
-   * reconciler 的容器求证走它(reject-if-absent=POST,dispatch-state=GET)。GET 传 bodyJson=null。
-   * 可选:老 mock 只实现 post 仍满足接口;需要 GET 的调用方注入实装 transport。
-   */
-  request?(
-    method: "GET" | "POST",
-    endpoint: { host: string; port: number; tunnel?: unknown; containerId?: number },
-    path: string,
-    headers: Record<string, string>,
-    bodyJson: string | null,
-    timeoutMs: number,
-  ): Promise<{ status: number; bodyText: string; headers?: Record<string, string> }>
-  /** true → 接受 endpoint.tunnel;false / undefined → 默认 self-host only。 */
-  supportsTunnel?: boolean
-}
+/** Re-exported from `./types.ts` above for backward compatibility. */
 
 export interface WechatCodexRouteFrame {
   baseUrl: string

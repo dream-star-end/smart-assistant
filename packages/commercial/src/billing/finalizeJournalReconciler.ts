@@ -38,7 +38,7 @@ import { query } from '../db/queries.js'
 import {
   DURABLE_CODEX_RECOVERY_VERSION,
   permanentCodexWaiverReason,
-} from './codexFinalizer.js'
+} from './billingContracts.js'
 import {
   DEFAULT_TERMINAL_NO_BILLING_GRACE_MS,
   waiveTerminalNoBillingDurableJournals,

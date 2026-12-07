@@ -73,7 +73,7 @@ import { rootLogger } from "../logging/logger.js";
 import {
   seedPlatformGeneralAgents,
   seedPlatformResearchAgents,
-} from "../marketplace/seedPlatformAgents.js";
+} from "../marketplace/seedPlatformAgentsRunner.js";
 import { seedPlatformSkills } from "../marketplace/seedPlatformSkills.js";
 import { startStudioOrchestrator } from "../media-studio/orchestrator/assemble.js";
 import { INTERNAL_SYSTEM_ACTIONS_PATH } from "../system-assistant/internalHttp.js";

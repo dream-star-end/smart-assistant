@@ -1,11 +1,5 @@
 import { WebSocket } from "ws";
-import {
-  isAntigravityEngineModel,
-  isCollaborationMode,
-  normalizeCollabMode,
-  parseSwarmSlashCommand,
-  type CollaborationMode,
-} from "@openclaude/protocol";
+import { isAntigravityEngineModel, type CollaborationMode } from "@openclaude/protocol";
 import { describeAntigravityAdmissionError } from "../../account-pool/antigravityAdmission.js";
 import { resolveLocalSwarmAllowedAntigravityModels } from "../../billing/antigravityRouteContext.js";
 import {
@@ -16,7 +10,10 @@ import {
 import { readTotalSpendableBalance } from "../../billing/preCheck.js";
 import { publishZcodeCatalogSettle } from "../../billing/zcodeCatalogSettle.js";
 import type { ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
+import { resolveAntigravitySwarmTurnPolicy } from "../userChatBridgeTypes.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
+
+export { resolveAntigravitySwarmTurnPolicy };
 import {
   resolveAuthorityExecOrReject,
   sealAuthorityFieldsOrReject,
@@ -88,54 +85,6 @@ function triggerBestEffortAntigravityReconcile(ctx: BridgeConnectionCtx): void {
     .catch((err) => {
       ctx.bridgeLog?.warn("user-chat-bridge: antigravity reconcile failed", { err });
     });
-}
-
-export function resolveAntigravitySwarmTurnPolicy(
-  parsedCapture: Record<string, unknown>,
-  recoveryJob: { readonly recoveryMode?: string | undefined } | undefined,
-): {
-  allowSwarmMemberModels: boolean;
-  forwardedSwarmMode: boolean | undefined;
-  forwardedCollabMode: CollaborationMode | undefined;
-} {
-  const rawSwarmText =
-    parsedCapture.content &&
-    typeof parsedCapture.content === "object" &&
-    typeof (parsedCapture.content as { text?: unknown }).text === "string"
-      ? (parsedCapture.content as { text: string }).text
-      : "";
-  const explicitSlashSwarm = Boolean(parseSwarmSlashCommand(rawSwarmText)?.matched);
-  const hasExplicitCollabMode = isCollaborationMode(parsedCapture.collabMode);
-  const normalizedCollabMode = normalizeCollabMode(parsedCapture);
-  const isExplicitSwarmTurn = normalizedCollabMode === "swarm" || explicitSlashSwarm;
-  const isLegacyUnknownCheckpointRecovery =
-    !hasExplicitCollabMode &&
-    typeof parsedCapture.swarmMode !== "boolean" &&
-    !explicitSlashSwarm &&
-    recoveryJob?.recoveryMode === "checkpoint";
-  const allowSwarmMemberModels = isExplicitSwarmTurn || isLegacyUnknownCheckpointRecovery;
-  const forwardedSwarmMode: boolean | undefined = isExplicitSwarmTurn
-    ? true
-    : hasExplicitCollabMode
-      ? false
-      : parsedCapture.swarmMode === false
-        ? false
-        : recoveryJob
-          ? undefined
-          : false;
-  const forwardedCollabMode: CollaborationMode | undefined = explicitSlashSwarm
-    ? "swarm"
-    : hasExplicitCollabMode
-      ? normalizedCollabMode
-      : isExplicitSwarmTurn
-        ? "swarm"
-        : isLegacyUnknownCheckpointRecovery ||
-            (recoveryJob &&
-              typeof parsedCapture.swarmMode !== "boolean" &&
-              parsedCapture.teamMode !== true)
-          ? undefined
-          : normalizedCollabMode;
-  return { allowSwarmMemberModels, forwardedSwarmMode, forwardedCollabMode };
 }
 
 function resolveAntigravitySwarmConfig(

@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Pool, PoolClient } from "pg";
-import { BoxDurableJournalError, lock } from "./boxDurableJournal.js";
+import { BoxDurableJournalError, lock } from "./boxJournalPrimitives.js";
 import { parseBoxBillingContext } from "./boxBillingContext.js";
 import { parseBoxStoredToolHandoff, type BoxStoredToolHandoff } from "./boxStoredToolHandoff.js";
 import { parseBoxTerminalProof } from "./boxTerminalProof.js";
