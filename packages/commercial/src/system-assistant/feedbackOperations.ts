@@ -4,7 +4,7 @@ import type { SystemActionExecution } from '@openclaude/storage'
 import type { SystemActionResult } from '@openclaude/protocol'
 import { query, type QueryRunner } from '../db/queries.js'
 import { withPgActionReceipt } from './pgReceipts.js'
-import { type SystemActor, type SystemOperation } from './operations.js'
+import type { SystemActor, SystemOperation } from './operations.js'
 
 const noControl = (value: string) => ![...value].some(ch => {
   const n = ch.charCodeAt(0)

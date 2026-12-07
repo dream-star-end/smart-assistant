@@ -7,6 +7,7 @@ import { makePgApiKeyRepo, type ApiKeySummary } from '../auth/apiKeyRepo.js'
 import { isDeveloperApiPublic } from '../auth/developerApiPolicy.js'
 import { getPool } from '../db/index.js'
 import { query, type QueryRunner } from '../db/queries.js'
+import { readWechatBindingStatus } from '../db/sessions/pgSystemAssistantStore.js'
 import { withPgActionReceipt } from './pgReceipts.js'
 import { SystemOperationRejected, type SystemActor, type SystemOperation } from './operations.js'
 
@@ -63,7 +64,7 @@ function isoOrStr(v: Date | string): string {
 }
 
 async function defaultReadAccountProfile(userId: string, runner?: QueryRunner): Promise<AccountProfileView | null> {
-  const [userRes, oauthRes, githubRes, wechatRes, qqRes] = await Promise.all([
+  const [userRes, oauthRes, githubRes, wx, qqRes] = await Promise.all([
     query<{
       id: string; email: string; email_verified: boolean; role: 'user' | 'admin'
       display_name: string | null; created_at: Date | string
@@ -88,11 +89,7 @@ async function defaultReadAccountProfile(userId: string, runner?: QueryRunner): 
       [userId],
       runner,
     ),
-    query<{ status: string }>(
-      'SELECT status FROM wechat_bindings WHERE user_id = $1 LIMIT 1',
-      [`c:${userId}`],
-      runner,
-    ).catch(() => ({ rows: [] as { status: string }[] })),
+    readWechatBindingStatus(`c:${userId}`, runner),
     query<{ bound_at: string }>(
       'SELECT bound_at::text AS bound_at FROM qq_bot_bindings WHERE user_id = $1::bigint LIMIT 1',
       [userId],
@@ -102,9 +99,8 @@ async function defaultReadAccountProfile(userId: string, runner?: QueryRunner): 
   const u = userRes.rows[0]
   if (!u) return null
   const gh = githubRes.rows[0]
-  const wx = wechatRes.rows[0]
   const qq = qqRes.rows[0]
-  const qqBoundMs = qq ? Number(qq.bound_at) : NaN
+  const qqBoundMs = qq ? Number(qq.bound_at) : Number.NaN
   return {
     id: u.id,
     email: u.email,

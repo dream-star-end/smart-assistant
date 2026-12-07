@@ -6,7 +6,7 @@ import {
 } from '../marketplace/marketplaceDb.js'
 import { platformPresetAgentSlugs } from '../marketplace/platformPresets.js'
 import { isPlatformPresetPaused } from '../marketplace/seedPlatformAgents.js'
-import { type SystemActor, type SystemOperation } from './operations.js'
+import type { SystemActor, SystemOperation } from './operations.js'
 
 const emptySchema = z.object({}).strict()
 const installedInput = z.object({ kind: z.enum(['skill', 'agent', 'connector']).optional() }).strict()

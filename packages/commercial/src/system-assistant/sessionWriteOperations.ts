@@ -4,6 +4,7 @@ import type { SystemActionExecution } from '@openclaude/storage'
 import type { SystemActionResult } from '@openclaude/protocol'
 import { query, type QueryRunner } from '../db/queries.js'
 import { patchSessionMetadataInTx, SessionMetadataConflict } from '../db/sessionMetadataApproval.js'
+import { readSessionWriteSnapshot, softDeleteSessionInTx } from '../db/sessions/pgSystemAssistantStore.js'
 import { scopeFromAuthz } from '../auth/userModelAuthz.js'
 import { projectPublicModels } from '../billing/modelPublicProjection.js'
 import type { SystemModelReadSources } from './modelReadOperations.js'
@@ -56,28 +57,7 @@ function safeLabel(raw: string | null | undefined, fallback: string, max = 160):
 }
 
 async function defaultReadSession(owner: string, sessionId: string, runner?: QueryRunner): Promise<SessionWriteSnapshot | null> {
-  const res = await query<{
-    id: string; title: string; archived: boolean; project_id: string | null
-    model_id: string | null; message_count: number; version: string
-  }>(
-    `SELECT id, title, (archived_at IS NOT NULL) AS archived, project_id, model_id,
-            COALESCE(message_count, 0)::int AS message_count, xmin::text AS version
-       FROM client_sessions
-      WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
-    [sessionId, owner],
-    runner,
-  )
-  const row = res.rows[0]
-  if (!row) return null
-  return {
-    id: row.id,
-    title: row.title,
-    archived: Boolean(row.archived),
-    projectId: row.project_id ?? null,
-    modelId: row.model_id ?? null,
-    messageCount: Number(row.message_count) || 0,
-    version: row.version,
-  }
+  return readSessionWriteSnapshot(owner, sessionId, runner)
 }
 
 async function defaultReadProjectName(owner: string, projectId: string, runner?: QueryRunner): Promise<string | null> {
@@ -90,28 +70,7 @@ async function defaultReadProjectName(owner: string, projectId: string, runner?:
 }
 
 async function defaultDeleteSessionInTx(runner: QueryRunner, sessionId: string, owner: string, expectedVersion: string): Promise<boolean> {
-  const now = Date.now()
-  const deleted = await query(
-    `UPDATE client_sessions
-        SET deleted_at = $1,
-            updated_at = GREATEST(updated_at + 1, (floor(EXTRACT(EPOCH FROM clock_timestamp())*1000))::BIGINT),
-            messages = '[]', message_count = 0, last_preview = ''
-      WHERE id = $2 AND user_id = $3 AND deleted_at IS NULL AND xmin::text = $4`,
-    [now, sessionId, owner, expectedVersion],
-    runner,
-  )
-  if ((deleted.rowCount ?? 0) === 0) {
-    const exists = await query('SELECT 1 FROM client_sessions WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL', [sessionId, owner], runner)
-    if ((exists.rowCount ?? 0) > 0) throw new SessionMetadataConflict()
-    return false
-  }
-  await query('DELETE FROM client_session_user_payloads WHERE session_id = $1 AND user_id = $2', [sessionId, owner], runner)
-  await query('DELETE FROM client_session_archive_chunks WHERE session_id = $1', [sessionId], runner)
-  await query('DELETE FROM client_session_archived_ids WHERE session_id = $1', [sessionId], runner)
-  await query('DELETE FROM turn_tape_recovery_links WHERE session_id = $1', [sessionId], runner)
-  await query('DELETE FROM client_session_turn_tapes WHERE session_id = $1', [sessionId], runner)
-  await query('DELETE FROM pending_usage_patches WHERE user_id = $2 AND parent_session_id = $1 AND parent_session_id IS NOT NULL', [sessionId, owner], runner)
-  return true
+  return softDeleteSessionInTx(runner, sessionId, owner, expectedVersion)
 }
 
 export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemOperation[] {

@@ -8,6 +8,11 @@ import {
 } from '@openclaude/storage'
 import type { SystemActionResult } from '@openclaude/protocol'
 import { query, type QueryRunner } from '../db/queries.js'
+import {
+  readLiveProjectSnapshotWithSessionCount,
+  relinkSessionsToProjectInTx,
+  unlinkProjectSessionsInTx,
+} from '../db/sessions/pgSystemAssistantStore.js'
 import { withPgActionReceipt } from './pgReceipts.js'
 import { SystemOperationRejected, type SystemActor, type SystemOperation } from './operations.js'
 
@@ -82,27 +87,7 @@ function safeLabel(raw: string | null | undefined, fallback: string, max = 160):
 }
 
 async function defaultReadLiveProject(owner: string, projectId: string, runner?: QueryRunner): Promise<LiveProjectSnapshot | null> {
-  const res = await query<{
-    id: string; name: string; color: string | null; instructions: string | null
-    pinned_at: string | null; archived_at: string | null; board_project_id: string | null
-    is_research_default: boolean | null; session_count: string; version: string
-  }>(
-    `SELECT p.id, p.name, p.color, p.instructions, p.pinned_at, p.archived_at, p.board_project_id,
-            p.is_research_default, p.xmin::text AS version,
-            COALESCE((SELECT COUNT(*) FROM client_sessions cs WHERE cs.user_id = $1 AND cs.project_id = p.id AND cs.deleted_at IS NULL), 0)::text AS session_count
-       FROM chat_projects p
-      WHERE p.id = $2 AND p.user_id = $1 AND p.deleted_at IS NULL`,
-    [owner, projectId],
-    runner,
-  )
-  const r = res.rows[0]
-  if (!r) return null
-  return {
-    id: r.id, name: r.name, color: r.color, instructions: r.instructions,
-    pinned: r.pinned_at !== null, archived: r.archived_at !== null,
-    boardProjectId: r.board_project_id ?? null, isResearchDefault: r.is_research_default === true,
-    sessionCount: Number(r.session_count) || 0, version: r.version,
-  }
+  return readLiveProjectSnapshotWithSessionCount(owner, projectId, runner)
 }
 
 async function defaultReadDeletedProject(owner: string, projectId: string, runner?: QueryRunner): Promise<DeletedProjectSnapshot | null> {
@@ -361,16 +346,7 @@ export function projectWriteOperations(deps: ProjectWriteOperationDeps): SystemO
             [args.projectId, own],
             runner,
           )
-          let relinked = 0
-          if (manifest.sessionIds.length > 0) {
-            const res = await query<{ id: string }>(
-              `UPDATE client_sessions SET project_id = $1, updated_at = GREATEST(updated_at + 1, ${CLOCK_MS_SQL})
-                WHERE user_id = $2 AND id = ANY($3::text[]) AND project_id IS NULL AND deleted_at IS NULL RETURNING id`,
-              [args.projectId, own, manifest.sessionIds],
-              runner,
-            )
-            relinked = res.rows.length
-          }
+          const relinked = await relinkSessionsToProjectInTx(runner, args.projectId, own, manifest.sessionIds)
           if (manifest.assetIds.length > 0) {
             await query(
               `UPDATE project_assets SET project_id = $1, updated_at = GREATEST(updated_at + 1, ${CLOCK_MS_SQL})
@@ -446,12 +422,7 @@ export function projectWriteOperations(deps: ProjectWriteOperationDeps): SystemO
             [args.projectId, own],
             runner,
           )
-          const sessionIds = (await query<{ id: string }>(
-            `UPDATE client_sessions SET project_id = NULL, updated_at = GREATEST(updated_at + 1, ${CLOCK_MS_SQL})
-              WHERE user_id = $1 AND project_id = $2 AND deleted_at IS NULL RETURNING id`,
-            [own, args.projectId],
-            runner,
-          )).rows.map(r => r.id)
+          const sessionIds = await unlinkProjectSessionsInTx(runner, args.projectId, own)
           const assetIds = (await query<{ id: string }>(
             `UPDATE project_assets SET project_id = NULL, updated_at = GREATEST(updated_at + 1, ${CLOCK_MS_SQL})
               WHERE user_id = $1 AND project_id = $2 AND deleted_at IS NULL RETURNING id`,
