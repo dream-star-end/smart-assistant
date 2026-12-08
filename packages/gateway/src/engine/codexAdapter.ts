@@ -792,7 +792,9 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
   needsRestartForConfigChange(
     changes: Parameters<CodexAppServerRunner['needsRestartForConfigChange']>[0],
   ): boolean {
-    return this.kernel.needsRestartForConfigChange(changes)
+    return typeof this.kernel.needsRestartForConfigChange === 'function'
+      ? this.kernel.needsRestartForConfigChange(changes)
+      : changes.effortChanged || changes.modelChanged || changes.toolsetsChanged
   }
 
   get serviceTier(): ServiceTier | null {

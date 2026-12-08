@@ -1580,11 +1580,17 @@ describe("userChatBridgeRemotePoolSeal — Codex & Antigravity local fallback + 
     assert.equal(verifiedFb1.poolMigration?.placementEpoch, 2);
     const localMigId = verifiedFb1.poolMigration!.migrationId;
     const ptrAfterFb1 = await authorityStore.getEnginePointer(uid, sessionKey);
-    assert.equal(ptrAfterFb1?.nativeSessionId, "native-codex-history-1");
+    assert.equal(
+      ptrAfterFb1?.nativeSessionId,
+      null,
+      "OCV5-1156: cross-pool cold_degraded migration clears stale old-pool nativeSessionId",
+    );
     assert.equal(ptrAfterFb1?.promptCacheMeta?.existingCacheKey, "keep-me");
     assert.equal(extractPendingInstallMigration(ptrAfterFb1?.promptCacheMeta)?.migrationId, localMigId);
 
-    // Simulate first frame dropped -> retry same session -> MUST re-deliver exact grant without bumping epoch
+    // Simulate non-null nativeSessionId present while pendingInstallMigration is still pending + first frame dropped -> retry MUST re-deliver exact grant without bumping epoch
+    const fb1Row = pgPool.state.pointers.get(`${uid}:${sessionKey}`);
+    if (fb1Row) fb1Row.native_session_id = "native-codex-history-1";
     const fbRetry = await resolveRemotePoolBackendAndSeal({
       uid,
       containerId,

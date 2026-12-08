@@ -354,6 +354,7 @@ test('OCV5-893 B1 E2E: inbound savedMedia PNG -> RemoteContainerLane materializa
           return { ok: true, frames: frames.filter((f) => f.seq > afterSeq) }
         }
         if (reqPath === '/tool/next') return { ok: true }
+        if (reqPath === '/recycle') return { ok: true, appStopped: true }
         if (reqPath === '/stop') return { ok: true, stopped: true }
         return { ok: true }
       },
@@ -909,6 +910,7 @@ test('OCV5-1017: prepareSubmitRunnerPayload + RemoteContainerLane carry over his
           return { ok: true, frames: frames.filter((f) => f.seq > afterSeq) }
         }
         if (reqPath === '/tool/next') return { ok: true }
+        if (reqPath === '/recycle') return { ok: true, appStopped: true }
         if (reqPath === '/stop') return { ok: true, stopped: true }
         return { ok: true }
       },
