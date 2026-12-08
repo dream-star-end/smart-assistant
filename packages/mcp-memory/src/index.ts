@@ -31,7 +31,7 @@
  */
 
 // 必须第一个 import:stdout 只留给 JSON-RPC + 未捕获异常不退出(见 mcpStdioGuard 注释)。
-import './mcpStdioGuard.js'
+import { registerMcpStdioShutdownHook, writeErr } from './mcpStdioGuard.js'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
@@ -1151,19 +1151,31 @@ const cleanupLocalCliOnClose = () => {
   localCliCleanedUp = true
   shutdownLocalCliTools()
 }
-transport.onclose = cleanupLocalCliOnClose
-process.stdin.once('end', cleanupLocalCliOnClose)
-process.stdin.once('close', cleanupLocalCliOnClose)
+registerMcpStdioShutdownHook(cleanupLocalCliOnClose)
+
+let orphanExitScheduled = false
+const onTransportDisconnect = () => {
+  cleanupLocalCliOnClose()
+  if (orphanExitScheduled) return
+  orphanExitScheduled = true
+  process.exitCode = 0
+  // 自然排空事件循环时立即退出;若仍有残留 ref 句柄,250ms 后强制退出防孤儿驻留。
+  const forceExit = setTimeout(() => process.exit(0), 250)
+  forceExit.unref()
+}
+transport.onclose = onTransportDisconnect
+process.stdin.once('end', onTransportDisconnect)
+process.stdin.once('close', onTransportDisconnect)
 
 // No top-level await: the CJS bundle (dist/oc-memory-mcp.cjs) rejects it, and
 // the promise form behaves identically under tsx/ESM.
 server
   .connect(transport)
   .then(() => {
-    process.stderr.write(`[mcp-memory] started for agent=${AGENT_ID}\n`)
+    writeErr(`[mcp-memory] started for agent=${AGENT_ID}`)
   })
   .catch((err: unknown) => {
     cleanupLocalCliOnClose()
-    process.stderr.write(`[mcp-memory] failed to start: ${String(err)}\n`)
+    writeErr(`[mcp-memory] failed to start: ${String(err)}`)
     process.exit(1)
   })
