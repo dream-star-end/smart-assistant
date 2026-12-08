@@ -440,8 +440,13 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
     emitsCallUsage: true,
     emitsToolInputDeltas: true,
     supportsNativeCompact: true,
+    nativeCompactMode: 'slash_compact',
     multimodalInput: 'native',
     supportsDisconnectedAskUserDetach: true,
+    supportsAdvisor: true,
+    promptSlotProfile: 'ccb',
+    supportsLiteratureSlot: true,
+    advisorConsultKind: 'ccb_proxy',
   }
 
   private readonly runner: SubprocessRunner

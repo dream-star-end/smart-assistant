@@ -121,7 +121,12 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     emitsCallUsage: false,
     emitsToolInputDeltas: false,
     supportsNativeCompact: false,
+    nativeCompactMode: 'none',
     multimodalInput: 'text-only',
+    supportsAdvisor: true,
+    promptSlotProfile: 'antigravity',
+    supportsLiteratureSlot: true,
+    advisorConsultKind: 'antigravity_lease',
   }
 
   private readonly opts: EngineCreateOpts

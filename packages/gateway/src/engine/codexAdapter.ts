@@ -419,7 +419,12 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
     emitsCallUsage: true,
     emitsToolInputDeltas: true,
     supportsNativeCompact: true,
+    nativeCompactMode: 'rpc_handoff',
     multimodalInput: 'native',
+    supportsAdvisor: true,
+    promptSlotProfile: 'codex',
+    supportsLiteratureSlot: false,
+    advisorConsultKind: 'codex_route',
   }
 
   private readonly kernel: CodexAppServerRunner

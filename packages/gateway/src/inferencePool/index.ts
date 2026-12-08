@@ -62,6 +62,22 @@ export type {
   WrapEngineWithUnifiedPoolDriverOptions,
 } from './livePoolDriverRuntime.js'
 
+export {
+  BaseInferencePoolDriver,
+  PoolTurnRunner,
+} from './poolTurnRunner.js'
+export type {
+  BasePoolDriverOptions,
+  PoolAdmissionRecordBase,
+  PoolBudgetRecordResult,
+  PoolDispatchedMeta,
+  PoolTurnContext,
+  PoolTurnEventSink,
+  PoolTurnRunnerConfig,
+  PoolTurnTransport,
+  PoolTurnTransportResult,
+} from './poolTurnRunner.js'
+
 export { runDualPoolParityConformance } from './dualPoolParityConformance.js'
 export type {
   DualPoolParityCheckResult,

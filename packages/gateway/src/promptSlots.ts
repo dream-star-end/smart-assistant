@@ -81,6 +81,14 @@ import {
   type DelegateModelSectionInput,
 } from './delegateModelCatalogPrompt.js'
 import type { FrozenProjectContextDigests } from './runContextPersist.js'
+import {
+  type EngineCapabilities,
+  type PromptSlotProfile,
+  isMinimaxPromptProvider,
+  matchesPromptEngineBlock,
+  resolvePromptSlotProfile,
+  supportsLiteratureSkillSlot,
+} from './engine/engineAdapter.js'
 import { resolveEngineToolsPromptDialect } from './engine/promptDialect.js'
 
 // ── 平台静态 prompt 文案的个人版 fallback 常量(见文件头「文案通道边界」)──
@@ -269,6 +277,8 @@ export interface PromptSlotContext {
   userRole?: 'user' | 'admin'
   persona?: string // path to CLAUDE.md / SOUL.md
   provider?: string
+  /** Resolved engine capabilities (optional; falls back to capability registry by provider). */
+  capabilities?: Partial<EngineCapabilities>
   model?: string
   /** catalog/签名 descriptor 的视觉能力；存在时覆盖 baked 静态表。 */
   modelSupportsVision?: boolean
@@ -827,15 +837,14 @@ function renderDelegateModelSectionForCtx(ctx: PromptSlotContext): string | null
   }
 }
 
-type PromptEngine = 'ccb' | 'codex' | 'cursor' | 'other'
+export type PromptEngine = PromptSlotProfile
 
-/** OCV5-382: the engine whose tool rules apply; null keeps every engine's lines. */
-function promptEngineOf(provider: string | undefined): PromptEngine | null {
-  if (provider === 'cursor') return 'cursor'
-  if (provider === 'codex' || provider === 'codex-native') return 'codex'
-  if (provider === 'ccb' || provider === 'claude-subscription') return 'ccb'
-  if (provider === 'antigravity' || provider === 'grok' || provider === 'zcode') return 'other'
-  return null
+/** OCV5-382 / OCV5-1149: capability-driven prompt slot profile; null keeps every engine's lines. */
+function promptEngineOf(
+  provider: string | undefined,
+  capabilities?: Partial<EngineCapabilities>,
+): PromptEngine | null {
+  return resolvePromptSlotProfile(provider, capabilities)
 }
 
 /** OCV5-382: 'webchat' drops the WeChat-only rules; anything else keeps them. */
@@ -851,14 +860,14 @@ function promptChannelOf(sessionKey: string | undefined): 'webchat' | null {
  */
 export function selectPromptBlocks(
   text: string,
-  engine: PromptEngine | null,
+  engine: PromptEngine | string | null,
   channel: 'webchat' | null,
 ): string {
   return text
     .replace(
       /<!-- oc-engine:([a-z,]+):start -->\n([\s\S]*?)<!-- oc-engine:\1:end -->\n/g,
       (_all, engines: string, body: string) =>
-        engine === null || engines.split(',').includes(engine) ? body : '',
+        matchesPromptEngineBlock(engines.split(','), engine) ? body : '',
     )
     .replace(
       /<!-- oc-channel:wechat:start -->\n([\s\S]*?)<!-- oc-channel:wechat:end -->\n\n?/g,
@@ -926,7 +935,7 @@ async function buildAgentsSlotParts(
     'platform-capabilities',
     PLATFORM_CAPABILITIES_FALLBACK,
   ).replaceAll(WECHAT_VISION_HINT_PLACEHOLDER, WECHAT_VISION_HINT_NATIVE)
-  const lines = [selectPromptBlocks(staticHeader, promptEngineOf(provider), promptChannelOf(ctx.sessionKey))]
+  const lines = [selectPromptBlocks(staticHeader, promptEngineOf(provider, ctx.capabilities), promptChannelOf(ctx.sessionKey))]
   const dynamic: string[] = []
 
   // Dynamically inject available agents list
@@ -970,7 +979,7 @@ async function buildAgentsSlotParts(
   }
 
   // Provider-specific tips
-  if (provider === 'minimax') {
+  if (isMinimaxPromptProvider(provider)) {
     lines.push('')
     lines.push('## MiniMax MCP 参数提示')
     lines.push('')
@@ -1015,9 +1024,6 @@ function truncateSkillDescription(raw: string): string {
 }
 
 export async function buildSkillsSlot(ctx: PromptSlotContext): Promise<PromptSlot | null> {
-  if (ctx.provider === 'cursor') {
-    return { name: 'SKILLS', content: CURSOR_SKILLS_COMPACT }
-  }
   // A4 identity-compat: explicit opt-in only — the store keeps canonical as the
   // authorization identity and reads/writes private skills from the registered
   // legacy namespace. Structural conflicts throw (fail-closed).
@@ -1212,9 +1218,6 @@ async function buildMemorySlotParts(
     memoryMd: paths.agentMemoryMd(ctx.agentId),
     userMd: paths.sharedUserMd,
   })
-  if (ctx.provider === 'cursor') {
-    return { instructions, index: null }
-  }
   let index: string | null = null
   try {
     index = await new MemoryDir(ctx.agentId).renderForInjectionReadonly(
@@ -1239,7 +1242,6 @@ export async function buildProjectMemorySlot(ctx: PromptSlotContext): Promise<Pr
   if (!isProjectContextEnabled()) return null
   if (ctx.frozenProjectContext) {
     const header = PROJECT_MEMORY_HEADER
-    if (ctx.provider === 'cursor') return { name: 'PROJECT_MEMORY', content: header }
     const index = ctx.frozenProjectContext.officialMemoryIndex
     if (!index) return { name: 'PROJECT_MEMORY', content: header }
     const bounded = trimIndexToUtf8Bytes(index, PROJECT_MEMORY_MAX_BYTES, 'oc-memory project-search')
@@ -1267,7 +1269,6 @@ export async function buildProjectMemorySlot(ctx: PromptSlotContext): Promise<Pr
     return null
   }
   const header = PROJECT_MEMORY_HEADER
-  if (ctx.provider === 'cursor') return { name: 'PROJECT_MEMORY', content: header }
   if (!index) return { name: 'PROJECT_MEMORY', content: header }
   const bounded = trimIndexToUtf8Bytes(index, PROJECT_MEMORY_MAX_BYTES, 'oc-memory project-search')
   return {
@@ -1287,7 +1288,7 @@ export const _memoryInternals = {
 }
 
 export function buildToolsSlot(
-  ctx: Pick<PromptSlotContext, 'availableMcpTools' | 'provider'> = {},
+  ctx: Pick<PromptSlotContext, 'availableMcpTools' | 'provider' | 'capabilities'> = {},
 ): PromptSlot {
   const lines = [
     '# 学习系统',
@@ -1328,7 +1329,7 @@ export function buildToolsSlot(
       '仅跨任务重复 ≥2 次的通用方法论才用 `skill_save` 沉淀；单次排障/临时脚本/个案记录请写 Archival 或工单，禁止建 Skill。沉淀前先 `skill_search(query)` 查重，过时用同名 `skill_save(...)` 更新、没有再新建，保持泛化不写隐私/token/短期路径。结构与写法见 `skill_view("skill-authoring")`。',
     )
   }
-  if (promptEngineOf(ctx.provider) !== 'ccb') {
+  if (promptEngineOf(ctx.provider, ctx.capabilities) !== 'ccb') {
     const { webSearchTools, fileRecoveryHint } = resolveEngineToolsPromptDialect(ctx.provider)
     lines.push('', '## 联网检索纪律', '',
       `需要外部/实时事实(新闻、行情、政策、网页、文献、统计数字)时**先真的去检索**(${webSearchTools}),不要凭记忆作答。**中文主题优先中文检索**,结果标注来源 URL 与数据时间;一条路径失败就换路径、关键词或语言再试。`,
@@ -2269,7 +2270,7 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
   // 模型判定后,任意 provider 的 agent 都可能落到 codex 底座),保证本 gate 对
   // codex 恒命中;与 codexShared.buildCodexEnv 的 env scrub 成对(一个断凭证
   // env,一个断"会用但调不通"的提示注入),任何一侧松动都要过安全评审。
-  if (ctx.provider !== 'codex-native') {
+  if (supportsLiteratureSkillSlot(ctx.provider, ctx.capabilities)) {
     if (remotePlatformSlots === null) {
       const literature = await buildLiteratureSkillSlot()
       if (literature) slots.push(literature)

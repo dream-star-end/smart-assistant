@@ -1,5 +1,10 @@
 import * as assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import {
+  getEngineCapabilities,
+  resolveNativeCompactMode,
+  resolvePromptSlotProfile,
+} from '../engine/engineAdapter.js'
 import { buildAgentsSlot, selectPromptBlocks } from '../promptSlots.js'
 
 const text = [
@@ -76,5 +81,39 @@ describe('engine / channel blocks in platform text (OCV5-382)', () => {
       assert.ok(slot.content.includes(needle), needle)
     }
     assert.doesNotMatch(slot.content, /<!-- oc-(engine|channel):/)
+  })
+
+  it('OCV5-1149 P1-1b: resolves dedicated promptSlotProfile for antigravity/grok/zcode without folding to other, and drops cursor engine capabilities', async () => {
+    assert.equal(resolvePromptSlotProfile('ccb'), 'ccb')
+    assert.equal(resolvePromptSlotProfile('codex-native'), 'codex')
+    assert.equal(resolvePromptSlotProfile('antigravity'), 'antigravity')
+    assert.equal(resolvePromptSlotProfile('grok'), 'grok')
+    assert.equal(resolvePromptSlotProfile('zcode'), 'zcode')
+    assert.equal(resolvePromptSlotProfile('cursor'), null)
+    assert.equal(getEngineCapabilities('cursor'), undefined)
+
+    assert.equal(getEngineCapabilities('ccb')?.supportsAdvisor, true)
+    assert.equal(getEngineCapabilities('codex')?.supportsAdvisor, true)
+    assert.equal(getEngineCapabilities('antigravity')?.supportsAdvisor, true)
+    assert.equal(getEngineCapabilities('grok')?.supportsAdvisor, false)
+    assert.equal(getEngineCapabilities('zcode')?.supportsAdvisor, false)
+
+    assert.equal(resolveNativeCompactMode(getEngineCapabilities('ccb'), 'ccb'), 'slash_compact')
+    assert.equal(resolveNativeCompactMode(getEngineCapabilities('codex'), 'codex'), 'rpc_handoff')
+    assert.equal(resolveNativeCompactMode(getEngineCapabilities('grok'), 'grok'), 'slash_compact')
+    assert.equal(resolveNativeCompactMode(getEngineCapabilities('antigravity'), 'antigravity'), 'none')
+    assert.equal(resolveNativeCompactMode(getEngineCapabilities('zcode'), 'zcode'), 'none')
+
+    for (const provider of ['antigravity', 'grok', 'zcode'] as const) {
+      const slot = await buildAgentsSlot({
+        agentId: 'main',
+        provider,
+        sessionKey: 'agent:main:webchat:dm:p11b',
+        delegateModelCatalog: false,
+      })
+      assert.ok(slot.content.includes('Antigravity / Grok / ZCode'), `${provider} keeps shared options guidance`)
+      assert.doesNotMatch(slot.content, /AskUserQuestion|request_user_input|present_options/)
+      assert.doesNotMatch(slot.content, /<!-- oc-(engine|channel):/)
+    }
   })
 })

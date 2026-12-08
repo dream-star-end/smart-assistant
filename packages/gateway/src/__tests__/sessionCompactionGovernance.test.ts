@@ -1532,4 +1532,49 @@ process.stdout.write(JSON.stringify({ ok: true, markdown: sliced, truncated: raw
     assert.equal(peekPendingCheckpoint(key), null)
     assert.equal(existsSync(ckptPath), false)
   })
+
+  it('OCV5-1149 P1-1b: capability-driven compactSession routes local grok slash_compact via readCompactionHandoffSince without silent downgrade', async () => {
+    let submittedPrompt = ''
+    const grokSession = makeFakeSession({
+      sessionKey: 'agent:main:webchat:dm:p11b-grok-compact',
+      providerTag: 'grok',
+      runner: Object.assign(new EventEmitter(), {
+        engineId: 'grok',
+        isRunning: false,
+        nativeSessionId: 'grok-sess-1',
+        capabilities: {
+          billingMode: 'engine-reported',
+          supportsEffort: true,
+          resumeKind: 'grok-session',
+          needsServerRequestId: true,
+          historyMode: 'native-resume',
+          permissionModel: 'forced-unattended',
+          emitsCallUsage: false,
+          emitsToolInputDeltas: false,
+          supportsNativeCompact: true,
+          nativeCompactMode: 'slash_compact',
+          multimodalInput: 'text-only',
+          supportsAdvisor: false,
+          promptSlotProfile: 'grok',
+        },
+        readCompactionHandoffSince: async (startedAt: number) => ({
+          summaryText: 'Grok native compacted handoff summary',
+          source: 'grok' as const,
+          compactStartedAt: startedAt,
+        }),
+        shutdown: async () => {},
+        clearSessionId: () => {},
+      }) as unknown as AgentSession['runner'],
+    })
+    const host = makeFakeHost({
+      submit: async (_s, prompt) => {
+        submittedPrompt = String(prompt)
+      },
+    })
+    const res = await compactSession.call(host, grokSession)
+    assert.equal(res.ok, true)
+    assert.equal(res.strategy, 'native_summary')
+    assert.match(submittedPrompt, /^\/compact/)
+    assert.equal(res.summaryPreview, 'Grok native compacted handoff summary')
+  })
 })

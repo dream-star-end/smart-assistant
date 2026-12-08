@@ -23,7 +23,11 @@ import {
   type RemoteDriverUsagePolicy,
   validateUsagePolicy,
 } from '@openclaude/protocol'
-import type { EngineCapabilities } from '../engine/engineAdapter.js'
+import type {
+  EngineCapabilities,
+  NativeCompactMode,
+  PromptSlotProfile,
+} from '../engine/engineAdapter.js'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
 import { remotePoolNeed } from './types.js'
 
@@ -63,7 +67,10 @@ export interface RemoteAuthorityCapabilityTemplate {
   readonly emitsCallUsage: boolean
   readonly emitsToolInputDeltas: boolean
   readonly supportsNativeCompact: boolean
+  readonly nativeCompactMode: NativeCompactMode
   readonly supportsDisconnectedAskUserDetach: boolean
+  readonly supportsAdvisor: boolean
+  readonly promptSlotProfile: PromptSlotProfile
 }
 
 export interface RemoteDriverNativeToolLockdown {
@@ -203,6 +210,18 @@ const VALID_HISTORY_MODES = new Set<EngineCapabilities['historyMode']>([
 const VALID_PERMISSION_MODES = new Set<EngineCapabilities['permissionModel']>([
   'native',
   'forced-unattended',
+])
+const VALID_NATIVE_COMPACT_MODES = new Set<NativeCompactMode>([
+  'slash_compact',
+  'rpc_handoff',
+  'none',
+])
+const VALID_PROMPT_SLOT_PROFILES = new Set<PromptSlotProfile>([
+  'ccb',
+  'codex',
+  'antigravity',
+  'grok',
+  'zcode',
 ])
 const ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{2,95}$/
 
@@ -514,7 +533,12 @@ function parseAuthorityCapabilities(
         typeof cap.emitsCallUsage === 'boolean' &&
         typeof cap.emitsToolInputDeltas === 'boolean' &&
         typeof cap.supportsNativeCompact === 'boolean' &&
-        typeof cap.supportsDisconnectedAskUserDetach === 'boolean',
+        typeof cap.nativeCompactMode === 'string' &&
+        VALID_NATIVE_COMPACT_MODES.has(cap.nativeCompactMode as NativeCompactMode) &&
+        typeof cap.supportsDisconnectedAskUserDetach === 'boolean' &&
+        typeof cap.supportsAdvisor === 'boolean' &&
+        typeof cap.promptSlotProfile === 'string' &&
+        VALID_PROMPT_SLOT_PROFILES.has(cap.promptSlotProfile as PromptSlotProfile),
       'REMOTE_DRIVER_CONTRACT_CAPABILITIES_INVALID',
     )
     out[engine] = Object.freeze({
@@ -527,7 +551,10 @@ function parseAuthorityCapabilities(
       emitsCallUsage: cap.emitsCallUsage,
       emitsToolInputDeltas: cap.emitsToolInputDeltas,
       supportsNativeCompact: cap.supportsNativeCompact,
+      nativeCompactMode: cap.nativeCompactMode as NativeCompactMode,
       supportsDisconnectedAskUserDetach: cap.supportsDisconnectedAskUserDetach,
+      supportsAdvisor: cap.supportsAdvisor,
+      promptSlotProfile: cap.promptSlotProfile as PromptSlotProfile,
     })
   }
   return Object.freeze(out) as Readonly<
@@ -715,8 +742,11 @@ export function resolveRemoteDriverCapabilities(
     emitsCallUsage: tpl.emitsCallUsage,
     emitsToolInputDeltas: tpl.emitsToolInputDeltas,
     supportsNativeCompact: tpl.supportsNativeCompact,
+    nativeCompactMode: tpl.nativeCompactMode,
     multimodalInput: supportsVision ? 'native' : 'text-only',
     supportsDisconnectedAskUserDetach: tpl.supportsDisconnectedAskUserDetach,
+    supportsAdvisor: tpl.supportsAdvisor,
+    promptSlotProfile: tpl.promptSlotProfile,
   }
 }
 

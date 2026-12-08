@@ -1,3 +1,7 @@
+import {
+  getEngineCapabilities,
+  resolveNativeCompactMode,
+} from './engine/engineAdapter.js'
 import { withFreshPromptPrivacy } from './promptPrivacyRuntime.js'
 import {
   type PreheatPreparation,
@@ -250,7 +254,10 @@ export async function preheatRunner(
           effortLevel?: string
           setCodexRoute?: (route: NonNullable<PreheatPreparation['codexRoute']>) => void
         }
-        if (configurable.engineId !== 'codex' || configurable.model !== preparation.model ||
+        const resumeKind =
+          configurable.capabilities?.resumeKind ??
+          getEngineCapabilities(configurable.engineId)?.resumeKind
+        if (resumeKind !== 'codex-thread' || configurable.model !== preparation.model ||
           ('effortLevel' in preparation && configurable.effortLevel !== preparation.effortLevel) ||
           typeof configurable.setCodexRoute !== 'function') return 'skipped_busy'
         configurable.setCodexRoute(preparation.codexRoute)
@@ -1196,9 +1203,13 @@ export async function prepareModelSwitch(
   try {
     // biome-ignore lint/suspicious/noImplicitAnyLet: moved verbatim from sessionManager.ts (OCV5-480); pre-existing there
     let artifact
+    const compactMode = resolveNativeCompactMode(session.runner.capabilities, session.providerTag)
     if (session.runner.compactForHandoff) {
       artifact = await session.runner.compactForHandoff()
-    } else if (session.providerTag === 'ccb' || session.providerTag === 'grok') {
+    } else if (
+      compactMode === 'slash_compact' ||
+      typeof session.runner.readCompactionHandoffSince === 'function'
+    ) {
       const compactStartedAt = Date.now()
       session._lastNativeCompactionSummary = undefined
       await this.submit(
@@ -1213,8 +1224,8 @@ export async function prepareModelSwitch(
         { modelSwitchInternal: switchId },
       )
       artifact =
-        session.providerTag === 'grok'
-          ? await session.runner.readCompactionHandoffSince?.(compactStartedAt)
+        typeof session.runner.readCompactionHandoffSince === 'function'
+          ? await session.runner.readCompactionHandoffSince(compactStartedAt)
           : session._lastNativeCompactionSummary
             ? {
                 summaryText: session._lastNativeCompactionSummary,
@@ -1341,15 +1352,24 @@ export async function compactSession(
       executionBackend?: { kind?: string }
       restartForConfigChange?: () => Promise<void>
     }
-    const isRemoteCodex =
-      engine === 'codex' &&
-      (runnerAny.executionBackend?.kind === 'codex-app-server-v1' ||
-        typeof runnerAny.restartForConfigChange === 'function')
+    const isNonTerminalRemoteReset =
+      runnerAny.executionBackend?.kind === 'codex-app-server-v1' ||
+      typeof runnerAny.restartForConfigChange === 'function'
     const hasRemoteBackend = Boolean(runnerAny.executionBackend?.kind)
+    const compactMode = resolveNativeCompactMode(session.runner.capabilities, engine)
 
-    // 1. Local CCB native `/compact` only when CCB already holds native conversation history.
-    if (canRunLocalCcbNativeSlashCompact(session, engine === 'ccb', hasRemoteBackend, opts)) {
+    // 1. Local native `/compact` for engines declaring `nativeCompactMode === 'slash_compact'`
+    //    when native conversation history is already held by the engine.
+    if (
+      canRunLocalCcbNativeSlashCompact(
+        session,
+        compactMode === 'slash_compact',
+        hasRemoteBackend,
+        opts,
+      )
+    ) {
       const beforeTokens = session.totalInputTokens > 0 ? session.totalInputTokens : undefined
+      const compactStartedAt = Date.now()
       session._lastNativeCompactionSummary = undefined
       let sawCompactedCompletion = false
       let sawTurnError = false
@@ -1378,7 +1398,21 @@ export async function compactSession(
           ...(opts.queueExecutionFence ? { queueExecutionFence: opts.queueExecutionFence } : {}),
         },
       )
-      const summary = (session._lastNativeCompactionSummary as string | undefined)?.trim() ?? ''
+      let summary = (session._lastNativeCompactionSummary as string | undefined)?.trim() ?? ''
+      if (
+        !sawTurnError &&
+        !sawCompactedCompletion &&
+        !summary &&
+        typeof session.runner.readCompactionHandoffSince === 'function'
+      ) {
+        const handoff = await session.runner
+          .readCompactionHandoffSince(compactStartedAt)
+          .catch(() => undefined)
+        if (handoff?.summaryText?.trim()) {
+          summary = handoff.summaryText.trim()
+          sawCompactedCompletion = true
+        }
+      }
       if (sawTurnError || (!sawCompactedCompletion && !summary)) {
         contextCompactionsTotal.inc({ engine, strategy: 'native_summary', outcome: 'unconfirmed' })
         return {
@@ -1437,12 +1471,12 @@ export async function compactSession(
         return { ok: false, supported: true, engine, error: 'SESSION_BUSY' }
       }
 
-      // 2. Codex Local: native JSON-RPC thread/compact/start
+      // 2. Local RPC handoff compact (e.g. Codex `thread/compact/start`) driven by EngineCapabilities.
       if (
         !opts.forceCheckpointReset &&
-        engine === 'codex' &&
-        !isRemoteCodex &&
-        session.runner.capabilities.supportsNativeCompact === true &&
+        !hasRemoteBackend &&
+        !isNonTerminalRemoteReset &&
+        compactMode === 'rpc_handoff' &&
         typeof session.runner.compactForHandoff === 'function'
       ) {
         const beforeTokens = session.totalInputTokens > 0 ? session.totalInputTokens : undefined
@@ -1547,7 +1581,7 @@ export async function compactSession(
       // B8: Reset native runner handle safely.
       // Remote Codex lanes MUST NOT call terminal `shutdown()` (which triggers `stopLane()`
       // and causes `CODEX_LANE_CLOSED` on the next turn).
-      if (isRemoteCodex) {
+      if (isNonTerminalRemoteReset) {
         if (typeof runnerAny.restartForConfigChange === 'function') {
           await runnerAny.restartForConfigChange().catch(() => {})
         }

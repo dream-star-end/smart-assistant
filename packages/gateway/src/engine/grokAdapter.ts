@@ -455,7 +455,11 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
     emitsCallUsage: false,
     emitsToolInputDeltas: false,
     supportsNativeCompact: true,
+    nativeCompactMode: 'slash_compact',
     multimodalInput: 'text-only',
+    supportsAdvisor: false,
+    promptSlotProfile: 'grok',
+    supportsLiteratureSlot: true,
   }
 
   private readonly opts: EngineCreateOpts

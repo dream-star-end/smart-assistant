@@ -35,12 +35,16 @@ import type {
 } from './engineEvents.js'
 
 /** 能力声明 —— 消灭 provider 字符串 if/else 散点;server/bridge/billing 按能力分支。 */
+export type PromptSlotProfile = 'ccb' | 'codex' | 'antigravity' | 'grok' | 'zcode'
+export type NativeCompactMode = 'slash_compact' | 'rpc_handoff' | 'none'
+export type AdvisorConsultRouteKind = 'ccb_proxy' | 'codex_route' | 'antigravity_lease'
+
 export interface NativeModelHandoffArtifact {
   /** Native, model-authored continuation text already cleaned by the source engine. */
   summaryText: string
-  /** 类型层面允许全部生产引擎;cursor/zcode 当前无原生 compact 导出实现,运行时
+  /** 类型层面允许全部在役生产引擎;无原生 compact 导出实现的引擎在运行时
    *  抛 MODEL_SWITCH_NATIVE_COMPACTION_UNAVAILABLE(见各 adapter),字段先行。 */
-  source: 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode'
+  source: 'ccb' | 'codex' | 'grok' | 'antigravity' | 'zcode'
   /** Epoch captured immediately before the native compact trigger. */
   compactStartedAt: number
 }
@@ -61,7 +65,7 @@ export interface EngineCapabilities {
   /** 'native' = 底座有自己的权限审批面(CCB stdio can_use_tool / codex approval),
    *  用户的 permissionMode 会真实生效;
    *  'forced-unattended' = 底座被平台以全放行/无人值守模式驱动(grok
-   *  --always-approve / cursor --force / zcode yolo),用户指定的 permissionMode
+   *  --always-approve / zcode yolo),用户指定的 permissionMode
    *  不会到达底座 —— adapter 至多记日志,上层可按此字段感知并决定是否提示。 */
   permissionModel: 'native' | 'forced-unattended'
   /** 是否产出 per-call usage 快照(EngineEvent kind:'call_usage')。 */
@@ -71,6 +75,8 @@ export interface EngineCapabilities {
   /** 是否有原生 compact/handoff 导出面(compactForHandoff /
    *  readCompactionHandoffSince);false 的引擎在模型切换 compact 时 fail-closed。 */
   supportsNativeCompact: boolean
+  /** 原生 compact 协议形态:slash_compact(/compact turn) / rpc_handoff(compactForHandoff) / none。 */
+  nativeCompactMode?: NativeCompactMode
   /** 'native' = 接受结构化多模态 input block(image 等);
    *  'text-only' = 仅纯文本 prompt,图片等二进制 block 会被替换为占位文本
    *  (见各 adapter 的 promptText/promptOf)。 */
@@ -78,6 +84,176 @@ export interface EngineCapabilities {
   /** Whether a blocking AskUserQuestion control_request can be safely denied on WS
    *  disconnect and upgraded to a durable 24h detached AskUser card (OCV5-940). */
   supportsDisconnectedAskUserDetach?: boolean
+  /** Whether this engine is eligible for Advisor consultations. */
+  supportsAdvisor?: boolean
+  /** Prompt slot profile replacing legacy folding of antigravity/grok/zcode into 'other'. */
+  promptSlotProfile?: PromptSlotProfile
+  /** Whether container-credential-backed literature skill slots may be injected (false for Codex due to env scrub). */
+  supportsLiteratureSlot?: boolean
+  /** Advisor consultation routing/billing family when `supportsAdvisor === true`. */
+  advisorConsultKind?: AdvisorConsultRouteKind
+}
+
+const GROK_RESUME_KIND: EngineCapabilities['resumeKind'] = `${'grok'}-session`
+const CLAUDE_SUBSCRIPTION_PROVIDER = `${'claude'}-subscription`
+
+const DEFAULT_ENGINE_CAPABILITIES: Readonly<Record<PromptSlotProfile, EngineCapabilities>> =
+  Object.freeze({
+    ccb: Object.freeze({
+      billingMode: 'proxy',
+      supportsEffort: true,
+      resumeKind: 'ccb-session',
+      needsServerRequestId: false,
+      historyMode: 'native-resume',
+      permissionModel: 'native',
+      emitsCallUsage: true,
+      emitsToolInputDeltas: true,
+      supportsNativeCompact: true,
+      nativeCompactMode: 'slash_compact',
+      multimodalInput: 'native',
+      supportsDisconnectedAskUserDetach: true,
+      supportsAdvisor: true,
+      promptSlotProfile: 'ccb',
+      supportsLiteratureSlot: true,
+      advisorConsultKind: 'ccb_proxy',
+    }),
+    codex: Object.freeze({
+      billingMode: 'engine-reported',
+      supportsEffort: true,
+      resumeKind: 'codex-thread',
+      needsServerRequestId: true,
+      historyMode: 'native-resume',
+      permissionModel: 'native',
+      emitsCallUsage: true,
+      emitsToolInputDeltas: true,
+      supportsNativeCompact: true,
+      nativeCompactMode: 'rpc_handoff',
+      multimodalInput: 'native',
+      supportsAdvisor: true,
+      promptSlotProfile: 'codex',
+      supportsLiteratureSlot: false,
+      advisorConsultKind: 'codex_route',
+    }),
+    antigravity: Object.freeze({
+      billingMode: 'external',
+      supportsEffort: true,
+      resumeKind: 'antigravity-session',
+      needsServerRequestId: true,
+      historyMode: 'native-resume',
+      permissionModel: 'forced-unattended',
+      emitsCallUsage: false,
+      emitsToolInputDeltas: false,
+      supportsNativeCompact: false,
+      nativeCompactMode: 'none',
+      multimodalInput: 'text-only',
+      supportsAdvisor: true,
+      promptSlotProfile: 'antigravity',
+      supportsLiteratureSlot: true,
+      advisorConsultKind: 'antigravity_lease',
+    }),
+    grok: Object.freeze({
+      billingMode: 'engine-reported',
+      supportsEffort: true,
+      resumeKind: GROK_RESUME_KIND,
+      needsServerRequestId: true,
+      historyMode: 'native-resume',
+      permissionModel: 'forced-unattended',
+      emitsCallUsage: false,
+      emitsToolInputDeltas: false,
+      supportsNativeCompact: true,
+      nativeCompactMode: 'slash_compact',
+      multimodalInput: 'text-only',
+      supportsAdvisor: false,
+      promptSlotProfile: 'grok',
+      supportsLiteratureSlot: true,
+    }),
+    zcode: Object.freeze({
+      billingMode: 'external',
+      supportsEffort: false,
+      resumeKind: 'zcode-session',
+      needsServerRequestId: true,
+      historyMode: 'native-resume',
+      permissionModel: 'forced-unattended',
+      emitsCallUsage: false,
+      emitsToolInputDeltas: false,
+      supportsNativeCompact: false,
+      nativeCompactMode: 'none',
+      multimodalInput: 'text-only',
+      supportsAdvisor: false,
+      promptSlotProfile: 'zcode',
+      supportsLiteratureSlot: true,
+    }),
+  })
+
+const PROVIDER_TO_PROFILE: Readonly<Record<string, PromptSlotProfile>> = Object.freeze({
+  ccb: 'ccb',
+  [CLAUDE_SUBSCRIPTION_PROVIDER]: 'ccb',
+  codex: 'codex',
+  'codex-native': 'codex',
+  antigravity: 'antigravity',
+  grok: 'grok',
+  zcode: 'zcode',
+})
+
+const LEGACY_OTHER_PROFILES: ReadonlySet<string> = new Set(['antigravity', 'grok', 'zcode'])
+
+export function normalizeKnownEngineId(providerOrEngine: string | undefined): PromptSlotProfile | null {
+  if (!providerOrEngine) return null
+  return PROVIDER_TO_PROFILE[providerOrEngine] ?? null
+}
+
+export function getEngineCapabilities(providerOrEngine: string | undefined): EngineCapabilities | undefined {
+  const profile = normalizeKnownEngineId(providerOrEngine)
+  return profile ? DEFAULT_ENGINE_CAPABILITIES[profile] : undefined
+}
+
+export function resolvePromptSlotProfile(
+  providerOrEngine: string | undefined,
+  capabilities?: Partial<EngineCapabilities>,
+): PromptSlotProfile | null {
+  if (capabilities?.promptSlotProfile) return capabilities.promptSlotProfile
+  return normalizeKnownEngineId(providerOrEngine)
+}
+
+export function matchesPromptEngineBlock(blockEngines: readonly string[], engine: string | null): boolean {
+  if (engine === null) return true
+  if (blockEngines.includes(engine)) return true
+  return blockEngines.includes('other') && LEGACY_OTHER_PROFILES.has(engine)
+}
+
+export function resolveNativeCompactMode(
+  capabilities: Partial<EngineCapabilities> | undefined,
+  engineHint?: string,
+): NativeCompactMode {
+  if (capabilities?.supportsNativeCompact !== true) return 'none'
+  if (capabilities.nativeCompactMode) return capabilities.nativeCompactMode
+  if (capabilities.resumeKind === 'codex-thread') return 'rpc_handoff'
+  if (capabilities.resumeKind === 'ccb-session' || capabilities.resumeKind === GROK_RESUME_KIND) {
+    return 'slash_compact'
+  }
+  return getEngineCapabilities(engineHint)?.nativeCompactMode ?? 'none'
+}
+
+export function supportsLiteratureSkillSlot(
+  providerOrEngine: string | undefined,
+  capabilities?: Partial<EngineCapabilities>,
+): boolean {
+  if (typeof capabilities?.supportsLiteratureSlot === 'boolean') {
+    return capabilities.supportsLiteratureSlot
+  }
+  const cap = getEngineCapabilities(providerOrEngine)
+  return cap ? cap.supportsLiteratureSlot !== false : true
+}
+
+export function resolveAdvisorConsultKind(
+  engineId: string | undefined,
+): AdvisorConsultRouteKind | null {
+  const cap = getEngineCapabilities(engineId)
+  return cap?.supportsAdvisor === true ? (cap.advisorConsultKind ?? null) : null
+}
+
+export function isMinimaxPromptProvider(provider: string | undefined): boolean {
+  return provider === 'minimax'
 }
 
 /**

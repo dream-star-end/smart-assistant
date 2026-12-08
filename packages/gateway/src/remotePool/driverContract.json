@@ -7,12 +7,11 @@
     "maxEncodeLines": 16,
     "maxToolsPerCatalog": 128,
     "maxContentBlocksPerTurn": 64,
-    "authorityEngines": ["ccb", "codex", "grok", "cursor", "zcode", "antigravity"],
+    "authorityEngines": ["ccb", "codex", "grok", "zcode", "antigravity"],
     "builtinEngineAuthorityMap": {
       "cc": "ccb",
       "codex": "codex",
       "grok": "grok",
-      "cursor": "cursor",
       "zcode": "zcode",
       "antigravity": "antigravity"
     },
@@ -104,8 +103,11 @@
       "permissionModel": "native",
       "emitsCallUsage": true,
       "emitsToolInputDeltas": false,
-      "supportsNativeCompact": false,
-      "supportsDisconnectedAskUserDetach": true
+      "supportsNativeCompact": true,
+      "nativeCompactMode": "slash_compact",
+      "supportsDisconnectedAskUserDetach": true,
+      "supportsAdvisor": true,
+      "promptSlotProfile": "ccb"
     },
     "codex": {
       "billingMode": "engine-reported",
@@ -116,8 +118,11 @@
       "permissionModel": "native",
       "emitsCallUsage": true,
       "emitsToolInputDeltas": false,
-      "supportsNativeCompact": false,
-      "supportsDisconnectedAskUserDetach": false
+      "supportsNativeCompact": true,
+      "nativeCompactMode": "rpc_handoff",
+      "supportsDisconnectedAskUserDetach": false,
+      "supportsAdvisor": true,
+      "promptSlotProfile": "codex"
     },
     "antigravity": {
       "billingMode": "proxy",
@@ -129,43 +134,40 @@
       "emitsCallUsage": true,
       "emitsToolInputDeltas": false,
       "supportsNativeCompact": false,
-      "supportsDisconnectedAskUserDetach": false
+      "nativeCompactMode": "none",
+      "supportsDisconnectedAskUserDetach": false,
+      "supportsAdvisor": true,
+      "promptSlotProfile": "antigravity"
     },
     "grok": {
-      "billingMode": "proxy",
+      "billingMode": "engine-reported",
       "supportsEffort": true,
-      "resumeKind": "ccb-session",
+      "resumeKind": "grok-session",
       "needsServerRequestId": true,
       "historyMode": "native-resume",
-      "permissionModel": "native",
+      "permissionModel": "forced-unattended",
       "emitsCallUsage": true,
       "emitsToolInputDeltas": false,
       "supportsNativeCompact": false,
-      "supportsDisconnectedAskUserDetach": false
-    },
-    "cursor": {
-      "billingMode": "proxy",
-      "supportsEffort": true,
-      "resumeKind": "ccb-session",
-      "needsServerRequestId": true,
-      "historyMode": "native-resume",
-      "permissionModel": "native",
-      "emitsCallUsage": true,
-      "emitsToolInputDeltas": false,
-      "supportsNativeCompact": false,
-      "supportsDisconnectedAskUserDetach": false
+      "nativeCompactMode": "none",
+      "supportsDisconnectedAskUserDetach": false,
+      "supportsAdvisor": false,
+      "promptSlotProfile": "grok"
     },
     "zcode": {
       "billingMode": "proxy",
       "supportsEffort": true,
-      "resumeKind": "ccb-session",
+      "resumeKind": "zcode-session",
       "needsServerRequestId": true,
       "historyMode": "native-resume",
-      "permissionModel": "native",
+      "permissionModel": "forced-unattended",
       "emitsCallUsage": true,
       "emitsToolInputDeltas": false,
       "supportsNativeCompact": false,
-      "supportsDisconnectedAskUserDetach": false
+      "nativeCompactMode": "none",
+      "supportsDisconnectedAskUserDetach": false,
+      "supportsAdvisor": false,
+      "promptSlotProfile": "zcode"
     }
   },
   "drivers": {

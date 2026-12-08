@@ -290,7 +290,10 @@ def validate_driver_contract(raw: Any) -> Dict[str, Any]:
             and type(cap.get("emitsCallUsage")) is bool
             and type(cap.get("emitsToolInputDeltas")) is bool
             and type(cap.get("supportsNativeCompact")) is bool
-            and type(cap.get("supportsDisconnectedAskUserDetach")) is bool,
+            and cap.get("nativeCompactMode") in ("slash_compact", "rpc_handoff", "none")
+            and type(cap.get("supportsDisconnectedAskUserDetach")) is bool
+            and type(cap.get("supportsAdvisor")) is bool
+            and cap.get("promptSlotProfile") in ("ccb", "codex", "antigravity", "grok", "zcode"),
             "REMOTE_DRIVER_CONTRACT_CAPABILITIES_INVALID",
         )
         validated_auth_caps[eng] = dict(cap)

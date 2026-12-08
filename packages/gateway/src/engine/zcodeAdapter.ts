@@ -443,7 +443,11 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     emitsCallUsage: false,
     emitsToolInputDeltas: false,
     supportsNativeCompact: false,
+    nativeCompactMode: 'none',
     multimodalInput: 'text-only',
+    supportsAdvisor: false,
+    promptSlotProfile: 'zcode',
+    supportsLiteratureSlot: true,
   }
 
   private readonly opts: EngineCreateOpts
