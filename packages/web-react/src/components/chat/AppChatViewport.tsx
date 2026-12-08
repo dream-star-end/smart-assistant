@@ -1,10 +1,11 @@
-import type { ComponentProps, ComponentType } from "react";
+import { useEffect, type ComponentProps, type ComponentType } from "react";
 import type { CursorContextTier, MessageReplyQuote, RoundtableHandoffPayload, ServiceTier } from "@openclaude/protocol/browser";
 import type { AgentGate } from "../AgentGate";
 import type { IdentityRecoveryNotice } from "../AccountSwitchNotice";
 import { ChatHeader } from "../ChatHeader";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import type { ChatError, ErrorBanner } from "../ErrorBanner";
+import { prefetchMarkdownOnIdle } from "../Markdown";
 import type { MessageList, MessageListArchive } from "../MessageRenderer";
 import type { LockedSelectInfo } from "../ModelSelector";
 import type { UpdateBanner } from "../UpdateBanner";
@@ -232,6 +233,8 @@ export type AppChatViewportProps = {
   setContextHealthOpen: React.Dispatch<React.SetStateAction<boolean>>;
   modelPickerOpen: boolean;
   setModelPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  onComposerFocus?: () => void;
+  onComposerInputStart?: () => void;
 };
 
 function AppChatTimeline(
@@ -364,6 +367,7 @@ function AppChatHeaderBar(props: AppChatViewportProps & { onOpenTopUp: () => voi
 
 export function AppChatViewport(props: AppChatViewportProps) {
   const { views, demo, auth, repo } = props;
+  useEffect(() => prefetchMarkdownOnIdle(), []);
   const onOpenTopUp = () => {
     props.openSettings("account");
     props.setSubscribeOpenSignal((n) => n + 1);

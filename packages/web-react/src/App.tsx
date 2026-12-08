@@ -126,6 +126,7 @@ import {
 import { useSessionEngineOptions } from "./hooks/useSessionEngineOptions";
 import { useSessionList } from "./hooks/useSessionList";
 import { useSessionModelAndCollab } from "./hooks/useSessionModelAndCollab";
+import { useSessionPreheat } from "./hooks/useSessionPreheat";
 import { useSidebarWidth } from "./hooks/useSidebarWidth";
 import { useStopShortcut } from "./hooks/useStopShortcut";
 import { useSubscriptionSummary } from "./hooks/useSubscriptionSummary";
@@ -852,6 +853,30 @@ export function App() {
   });
 
   const gated = !demo && !gate.access;
+  const sessionPreheat = useSessionPreheat({
+    auth: demo ? null : auth,
+    userId: demo ? null : (user?.id ?? null),
+    activeId,
+    draftSessionId,
+    agentId: agent.id,
+    modelId: catalog.modelId,
+    effortLevel: effortActive,
+    sending,
+    enabled:
+      !demo &&
+      authed &&
+      laneReady &&
+      !gated &&
+      navActions.inWorkspace &&
+      !projectHome &&
+      !boardOpen &&
+      !sitesOpen &&
+      !libraryOpen &&
+      !expertsOpen &&
+      !pluginsSkillsOpen &&
+      !automationsOpen &&
+      !memoryOpen,
+  });
   const { loadingHistory, historySurface, slowHistory } = useHistorySkeleton({
     demo, activeId, sessions, gated, wsMessageCount: countSubstantiveHistoryMessages(wsMessages),
     wsSending, demoMessageCount: messages.length, demoBusy: busy,
@@ -1193,6 +1218,8 @@ export function App() {
       consumeGoalIntent={overlays.consumeGoalIntent}
       handleCompactSession={handleCompactSession} setContextHealthOpen={setContextHealthOpen}
       modelPickerOpen={overlays.modelPickerOpen} setModelPickerOpen={overlays.setModelPickerOpen}
+      onComposerFocus={sessionPreheat.onComposerFocus}
+      onComposerInputStart={sessionPreheat.onComposerInputStart}
     />
   );
 

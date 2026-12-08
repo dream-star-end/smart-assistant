@@ -879,6 +879,10 @@ export type ChatSession = {
   // ── 节流渲染 rAF 标记（render 层用）──
   _streamRafPending?: boolean;
   _thinkRafPending?: boolean;
+
+  // ── 首帧 thinking / text 直通上屏标记（纯内存，不持久化）──
+  _firstThinkingFlushedTurnKey?: string;
+  _firstTextFlushedTurnKey?: string;
 };
 
 /** 本地 mint message id（无 server canonical id 时的 fallback，§9）。*/
@@ -972,12 +976,16 @@ export function clearTurnTiming(sess: ChatSession): void {
   sess._turnCostCredits = "0";
   sess._turnCostSeenRequestIds = new Set();
   sess._turnCostReminderCredits = undefined;
+  sess._firstThinkingFlushedTurnKey = undefined;
+  sess._firstTextFlushedTurnKey = undefined;
 }
 
 export function resetReplyTracker(sess: ChatSession): void {
   sess._replyingToMsgId = null;
   sess._currentTurnAnswerCount = 0;
   sess._trackerResetAt = Date.now();
+  sess._firstThinkingFlushedTurnKey = undefined;
+  sess._firstTextFlushedTurnKey = undefined;
   // server 域截止定格:此后凡 frame.ts ≤ 该值的帧都视为 stale(同域比较,见字段注释)。
   if (typeof sess._lastServerTs === "number") sess._trackerResetServerTs = sess._lastServerTs;
 }

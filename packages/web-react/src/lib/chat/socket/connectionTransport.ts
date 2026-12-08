@@ -278,6 +278,7 @@ function handleSocketMessage(ctx: SocketCtx, ws: WebSocket, ev: MessageEvent): v
     f.type === "outbound.message"
       ? createTextReplayProbe(ctx.sessions, () => ctx.offlineQueue.length, f as OutboundMessageWire)
       : null;
+  ctx.pendingImmediateNotify = false;
   let dispatched = false;
   try {
     ctx.dispatch(f);
@@ -285,11 +286,13 @@ function handleSocketMessage(ctx: SocketCtx, ws: WebSocket, ev: MessageEvent): v
   } catch (err) {
     void err;
   }
+  const immediateNotify = dispatched && ctx.pendingImmediateNotify;
+  ctx.pendingImmediateNotify = false;
   if (dispatched && firstTextPaint) {
     attachFirstTextPaintProbe(ctx.sessions, ctx.firstTextPaintTraceIds, firstTextPaint);
   }
   if (dispatched && replayProbe && replayProbe.unchanged()) return;
-  ctx.scheduleNotify();
+  ctx.scheduleNotify(immediateNotify ? { immediate: true } : undefined);
 }
 
 function scheduleStandardReconnectOnClose(

@@ -10,6 +10,7 @@ import {formatMessageReplyPrompt} from '@openclaude/protocol/browser';
 import { useCallback, useState, useRef, useEffect, useMemo } from "react";
 import type { MediaRef, InboundMessage } from "../lib/chat/frames";
 import { type MessageReplyQuote, type RoundtableHandoffPayload, type ServiceTier, cursorModelSupportsContextTier, normalizeServiceTierForModel, isCodexEngineModel, parseSwarmSlashCommand } from "@openclaude/protocol/browser";
+import { canBypassSameModelSwitchAuthorization } from "../lib/chat/socket/pureHelpers";
 import { isAntigravityModelForUi } from "../lib/chat/swarmDetect";
 import { sessionTitleFromText } from "../lib/sessionTitle";
 import type { Message, Session } from "../lib/types";
@@ -403,16 +404,55 @@ export function useComposerSend({
               .catch(() => null)
           : normalizedTurnTier;
       if (!recoveryIdentityIsCurrent()) return false;
-      const authorization=!imageEdit&&modelId&&authorizeSwitch?await authorizeSwitch({
-        sessionId,requestId:mintMsgId(),targetModel:modelId,agentId:agent.id,teamMode:teamLeaderTurn,
-        collabMode:effectiveCollabMode,...(effectiveCollabMode==="advisor"&&sendCollab.advisorModel?{advisorModel:sendCollab.advisorModel}:{}),
-        text:promptForTurn,mediaCount:media?.length??0,
-        ...(cursorModelSupportsContextTier(modelId)?{contextTier}:{}),
-        ...(effectiveTurnTier?{serviceTier:effectiveTurnTier}:{}),
-      },{useCachedRequestId:true,allowOfflineQueue:true,
-        canPrompt:recoveryIsCurrent,
-        isCurrent:()=>recoveryIdentityIsCurrent()&&(!originalSessionId||!!sockRef.current?.getSession(sessionId))}):undefined;
-      if(!imageEdit&&modelId&&authorizeSwitch&&!authorization)return false;
+      const existingSessionForSwitchAuth = originalSessionId
+        ? sockRef.current?.getSession?.(originalSessionId)
+        : undefined;
+      const bypassSwitchAuth =
+        !imageEdit &&
+        Boolean(modelId) &&
+        canBypassSameModelSwitchAuthorization(existingSessionForSwitchAuth, {
+          model: modelId,
+          agentId: agent.id,
+          teamMode: teamLeaderTurn,
+          swarmMode: effectiveSwarmMode,
+          collabMode: effectiveCollabMode,
+          ...(effectiveCollabMode === "advisor" && sendCollab.advisorModel
+            ? { advisorModel: sendCollab.advisorModel }
+            : {}),
+          ...(cursorModelSupportsContextTier(modelId) ? { contextTier } : {}),
+          ...(effectiveTurnTier ? { serviceTier: effectiveTurnTier } : {}),
+        });
+      const authorization =
+        !imageEdit && modelId && authorizeSwitch && !bypassSwitchAuth
+          ? await authorizeSwitch(
+              {
+                sessionId,
+                requestId: mintMsgId(),
+                targetModel: modelId,
+                agentId: agent.id,
+                teamMode: teamLeaderTurn,
+                collabMode: effectiveCollabMode,
+                ...(effectiveCollabMode === "advisor" && sendCollab.advisorModel
+                  ? { advisorModel: sendCollab.advisorModel }
+                  : {}),
+                text: promptForTurn,
+                mediaCount: media?.length ?? 0,
+                ...(cursorModelSupportsContextTier(modelId) ? { contextTier } : {}),
+                ...(effectiveTurnTier ? { serviceTier: effectiveTurnTier } : {}),
+              },
+              {
+                useCachedRequestId: true,
+                allowOfflineQueue: true,
+                canPrompt: recoveryIsCurrent,
+                isCurrent: () =>
+                  recoveryIdentityIsCurrent() &&
+                  (!originalSessionId || !!sockRef.current?.getSession(sessionId)),
+              },
+            )
+          : undefined;
+      if (!imageEdit && modelId && authorizeSwitch && !bypassSwitchAuth && !authorization) {
+        return false;
+      }
       if (!recoveryIdentityIsCurrent()) return false;
       if (sendCollab.swarmFallbackToSolo && !slashSwarm?.matched) {
         toast("当前模型暂不支持蜂群模式，本次已按单人模式发送", "info");

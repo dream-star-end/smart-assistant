@@ -224,6 +224,7 @@ export class ChatSocket implements SocketCtx {
   private notifyRaf: number | null = null;
   private notifyFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private notifyThrottled = false;
+  pendingImmediateNotify = false;
   streamRenderCostMs = 0;
   private snapshot: ChatSnapshot;
 
@@ -393,7 +394,14 @@ export class ChatSocket implements SocketCtx {
     };
   }
 
-  scheduleNotify(): void {
+  scheduleNotify(opts?: { immediate?: boolean }): void {
+    if (opts?.immediate) {
+      this.clearNotifyTimers();
+      this.notifyScheduled = true;
+      this.notifyThrottled = false;
+      this.flushNotify();
+      return;
+    }
     const turnActive = this.anyTurnInFlight();
     if (this.notifyScheduled) {
       if (!turnActive && this.notifyThrottled) {
@@ -593,7 +601,18 @@ export class ChatSocket implements SocketCtx {
   }
 
   setActiveSession(sessId: string | undefined): void {
+    if (this.activeSessionId === sessId) return;
+    const prev = this.activeSessionId ? this.sessions.get(this.activeSessionId) : undefined;
+    if (prev) {
+      prev._firstThinkingFlushedTurnKey = undefined;
+      prev._firstTextFlushedTurnKey = undefined;
+    }
     this.activeSessionId = sessId;
+    const next = sessId ? this.sessions.get(sessId) : undefined;
+    if (next) {
+      next._firstThinkingFlushedTurnKey = undefined;
+      next._firstTextFlushedTurnKey = undefined;
+    }
   }
 
   setGoalState(sessId: string, goal: ChatSession["goalState"]): void {
@@ -739,6 +758,8 @@ export class ChatSocket implements SocketCtx {
     sess._pendingCostCredits = "0";
     sess._lastFinaledAssistantId = null;
     sess._lastFinaledAt = 0;
+    sess._firstThinkingFlushedTurnKey = undefined;
+    sess._firstTextFlushedTurnKey = undefined;
   }
 
   confirmDispatchAdmission(

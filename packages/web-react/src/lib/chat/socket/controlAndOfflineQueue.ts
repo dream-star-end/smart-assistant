@@ -18,7 +18,10 @@ import {
 } from "../modelSwitchCostDispatch";
 import { parseDispatchAttempt } from "../dispatchClaimPolicy";
 import { rememberSettledPermissionRequestId } from "../reducer";
-import { stableControlId } from "./pureHelpers";
+import {
+  canBypassSameModelSwitchAuthorization,
+  stableControlId,
+} from "./pureHelpers";
 import type { OfflineItem, PendingRecoveryErrorEntry, SocketCtx } from "./types";
 
 export function tryEnqueueOfflineItem(ctx: SocketCtx, item: OfflineItem): boolean {
@@ -289,7 +292,31 @@ export function pumpPendingDispatchesFlow(ctx: SocketCtx): void {
     ctx.dispatchSlots.set(item.sessId, item.msgId);
     item.state = "persisting";
     setUserRowStatus(ctx, item, "sending");
-    if (ctx.deps.authorizeSwitch && item.payload.model && !item.payload.content.imageEdit) {
+    const canBypassQueuedAuth =
+      (item.skipSwitchAuth === true &&
+        !sess._dispatchPaused &&
+        !sess._preparedModelSwitch &&
+        !sess._agentSwitchedAt &&
+        (!sess._selectedModelId || sess._selectedModelId === item.payload.model)) ||
+      canBypassSameModelSwitchAuthorization(sess, {
+        model: item.payload.model,
+        agentId: item.payload.agentId,
+        teamMode: item.payload.teamMode,
+        swarmMode: item.payload.swarmMode,
+        collabMode: item.payload.collabMode,
+        advisorModel: item.payload.advisorModel,
+        contextTier: item.payload.contextTier,
+        serviceTier: item.payload.serviceTier,
+        modelSwitchId: item.payload.modelSwitchId,
+        modelSwitchConsent: item.payload.modelSwitchConsent,
+        excludeMsgId: item.msgId,
+      });
+    if (
+      ctx.deps.authorizeSwitch &&
+      item.payload.model &&
+      !item.payload.content.imageEdit &&
+      !canBypassQueuedAuth
+    ) {
       void authorizeQueuedModelSwitch(item, ctx.deps.authorizeSwitch, {
         queue: ctx.offlineQueue,
         slots: ctx.dispatchSlots,
