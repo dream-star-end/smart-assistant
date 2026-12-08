@@ -703,7 +703,7 @@ export function Composer(props: ComposerProps) {
         valueLength={value.length}
       />
       <div
-        className="px-3 pb-2.5 pt-3 sm:px-4 sm:pt-3.5"
+        className="px-2.5 pb-2.5 pt-3 min-[380px]:px-3 sm:px-4 sm:pt-3.5"
         data-product-entry-scope="composer-primary"
         data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
       >
@@ -769,7 +769,7 @@ export function Composer(props: ComposerProps) {
             enterKeyHint={coarsePointer ? "enter" : "send"}
             placeholder={value === "" && predGhostRest ? "" : effectivePlaceholder}
             className={cn(
-              "max-h-[min(140px,28dvh)] min-h-[28px] w-full flex-1 resize-none bg-transparent py-0.5 leading-relaxed text-fg outline-none placeholder:text-faint disabled:opacity-50 sm:max-h-[240px]",
+              "max-h-[min(140px,28dvh,calc(var(--oc-visual-height,100dvh)*0.28))] min-h-[28px] w-full flex-1 resize-none bg-transparent py-0.5 leading-relaxed text-fg outline-none placeholder:text-faint disabled:opacity-50 sm:max-h-[min(240px,34dvh,calc(var(--oc-visual-height,100dvh)*0.34))]",
               fontSize === "large" ? "text-lg" : "text-base md:text-sm",
             )}
           />

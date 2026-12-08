@@ -393,11 +393,14 @@ describe("SkillDetailModal 视图 B（二级文件树 + YAML/Markdown 阅读器�
       expect(editBtn.className).toContain("focus-visible:ring-2");
       expect(editBtn.className).toContain("[@media(hover:none)]:min-h-11");
 
-      // Enter details view -> desktop aside hidden on <640px, mobile file picker visible
+      // Enter details view -> desktop aside hidden on <768px (md), mobile file picker visible
       fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
       const aside = await screen.findByLabelText("技能文件目录");
       expect(aside.className).toContain("hidden");
-      expect(aside.className).toContain("sm:flex");
+      expect(aside.className).toContain("md:flex");
+      expect(aside.className).toContain("md:w-[176px]");
+      expect(aside.className).toContain("lg:w-[200px]");
+      expect(screen.getByTestId("skill-mobile-file-picker").className).toContain("md:hidden");
 
       const mobileTrigger = screen.getByTestId("skill-mobile-file-trigger");
       fireEvent.click(mobileTrigger);

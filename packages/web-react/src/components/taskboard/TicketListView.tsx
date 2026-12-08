@@ -10,7 +10,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { useMdViewport } from "../../hooks/useMdViewport";
+import { useMdViewport, useViewportClass } from "../../hooks/useMdViewport";
 import {
   ACTIVE_LIST_STATUSES,
   type BoardAgent,
@@ -132,6 +132,9 @@ export function TicketListView({
     if (listScrollRef.current) listScrollRef.current.scrollTop = 0;
   };
   const desktop = useMdViewport();
+  const viewportClass = useViewportClass();
+  // 折叠屏展开态（768–1023px medium）改用卡片列表，避免 8~9 列宽表横向挤压，≥1024px 才切入桌面表格。
+  const showTable = desktop && (viewportClass === "expanded" || viewportClass === "wide");
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   // ── 批量多选状态 ──────────────────────────────────────────────────────────
@@ -417,7 +420,7 @@ export function TicketListView({
         renderEmpty()
       ) : (
         <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto">
-          {desktop ? (
+          {showTable ? (
             <div className="oc-surface-card overflow-hidden rounded-xl">
               <div className="overflow-x-auto">
                 <table aria-rowcount={tickets.length + 1} className="w-full border-collapse text-left text-body">

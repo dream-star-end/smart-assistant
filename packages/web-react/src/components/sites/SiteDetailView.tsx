@@ -420,7 +420,7 @@ export function SiteDetailView({
               >
                 {site.title}
               </span>
-              <span className="hidden shrink-0 items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted sm:inline-flex">
+              <span className="hidden shrink-0 items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted md:inline-flex">
                 <StatusPill tone={visibilityTone} variant="dot" decorative />
                 <span>{sharingLabel(site.visibility)}</span>
               </span>
@@ -578,7 +578,7 @@ export function SiteDetailView({
                   href={visitHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex min-w-0 items-center gap-1.5 py-1.5 pl-3 pr-2 font-mono text-meta text-fg transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  className="inline-flex min-w-0 items-center gap-1.5 py-1.5 pl-3 pr-2 font-mono text-meta text-fg transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:min-h-10"
                 >
                   {site.visibility === "public" ? (
                     <Globe size={13} className="shrink-0 text-success" aria-hidden="true" />
@@ -596,7 +596,7 @@ export function SiteDetailView({
                   aria-label={copiedUrl ? "已复制" : "复制链接"}
                   title={copiedUrl ? "已复制网站链接" : "复制网站链接"}
                   className={cn(
-                    "inline-flex shrink-0 items-center gap-1 py-1.5 pl-2 pr-3 text-caption font-medium transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    "inline-flex shrink-0 items-center gap-1 py-1.5 pl-2 pr-3 text-caption font-medium transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:min-h-10",
                     copiedUrl ? "text-success" : "text-muted hover:text-fg",
                   )}
                 >

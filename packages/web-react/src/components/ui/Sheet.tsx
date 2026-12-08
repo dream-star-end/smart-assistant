@@ -2,6 +2,7 @@ import * as RD from "@radix-ui/react-dialog";
 import { cva } from "class-variance-authority";
 import { X } from "lucide-react";
 import {
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type TouchEvent as ReactTouchEvent,
@@ -49,6 +50,11 @@ const DISMISS_DISTANCE_FALLBACK_PX = 88;
 const DISMISS_VELOCITY_PX_PER_MS = 0.5;
 const DISMISS_VELOCITY_MIN_OFFSET_PX = 32;
 const SNAP_BACK_MS = 220;
+
+function hasCustomMaxHeight(className?: string): boolean {
+  if (!className) return false;
+  return /(?:^|\s)max-h-/.test(className) || /\bmodel-picker-sheet\b/.test(className);
+}
 
 function hasScrolledVerticalAncestor(target: EventTarget | null, boundary: HTMLElement | null): boolean {
   let node: Element | null = target instanceof Element ? target : null;
@@ -371,6 +377,17 @@ export function Sheet({
           willChange: "transform" as const,
         }
       : undefined;
+  const bottomVisualMaxHeight =
+    side === "bottom" && !hasCustomMaxHeight(className)
+      ? "min(85dvh, calc(var(--oc-visual-height, 100dvh) - 0.5rem))"
+      : undefined;
+  const contentStyle: CSSProperties | undefined =
+    dragStyle || bottomVisualMaxHeight
+      ? {
+          ...(bottomVisualMaxHeight ? { maxHeight: bottomVisualMaxHeight } : {}),
+          ...dragStyle,
+        }
+      : undefined;
 
   return (
     <RD.Root open={open} onOpenChange={onOpenChange}>
@@ -393,7 +410,7 @@ export function Sheet({
           onFocusCapture={revealFocusedElement}
           onPointerDown={canSwipe ? handlePointerDown : undefined}
           onTouchStart={canSwipe ? handleTouchStart : undefined}
-          style={dragStyle}
+          style={contentStyle}
           data-dragging={dragging ? "true" : undefined}
           className={cn(sheetVariants({ side }), className)}
         >

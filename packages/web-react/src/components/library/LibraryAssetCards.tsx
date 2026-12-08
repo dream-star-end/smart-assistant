@@ -443,7 +443,10 @@ function ListRowQuickActions({
   pinning: boolean;
 }) {
   return (
-    <div className="hidden items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 sm:flex">
+    <div
+      data-testid="library-row-quick-actions"
+      className="hidden items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 sm:flex"
+    >
       {onQuoteInChat && (
         <IconButton aria-label={`在对话中引用 ${asset.name}`} title="在对话中引用" variant="ghost" size="sm" shape="square" onClick={() => onQuoteInChat(asset)}>
           <MessageSquareQuote size={14} />
@@ -597,7 +600,7 @@ function GridCardLeftActions({
 
 function GridCardActionBar(p: MenuProps & { downloadPhase: "idle" | "downloading" | "error"; onCancelDownload: () => void }) {
   return (
-    <div className="flex items-center justify-between gap-0.5 pt-1 text-faint opacity-80 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+    <div className="flex items-center justify-between gap-0.5 pt-1 text-faint opacity-80 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
       <GridCardLeftActions
         asset={p.asset}
         src={p.src}
@@ -721,7 +724,7 @@ export function LibraryGridCard(props: AssetActionProps & { galleryMode?: boolea
         </div>
       )}
       <LibraryCardPreview asset={asset} category={category} galleryMode={galleryMode} onPreview={onPreview} />
-      <div className="flex flex-1 flex-col justify-between gap-2 border-t border-black/[0.06] bg-white px-3 py-2.5 dark:border-white/[0.08] dark:bg-surface sm:px-3.5 sm:py-3">
+      <div className="flex flex-1 flex-col justify-between gap-2 border-t border-black/[0.06] bg-white px-3 py-2.5 dark:border-white/[0.08] dark:bg-surface max-[379px]:gap-1.5 max-[379px]:px-2.5 max-[379px]:py-2 sm:px-3.5 sm:py-3">
         <GridCardMetaBody
           asset={asset}
           category={category}

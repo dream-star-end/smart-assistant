@@ -37,7 +37,7 @@ function SidebarViewBarActions({
           variant="muted"
           size="xs"
           shape="square"
-          className="oc-btn-tactile rounded-md [@media(hover:none)]:h-10 [@media(hover:none)]:w-8"
+          className="oc-btn-tactile rounded-md [@media(hover:none)]:h-11 [@media(hover:none)]:w-8"
           onClick={() => {
             const targets = allCollapsed ? displayProjects : expandedReal;
             for (const p of targets) onToggleProjectCollapsed(p.id);
@@ -55,7 +55,7 @@ function SidebarViewBarActions({
           variant="muted"
           size="xs"
           shape="square"
-          className="oc-btn-tactile rounded-md [@media(hover:none)]:h-10 [@media(hover:none)]:w-8"
+          className="oc-btn-tactile rounded-md"
           onClick={onEnterMultiSelect}
         >
           <ListChecks size={14} strokeWidth={1.65} />
@@ -68,7 +68,7 @@ function SidebarViewBarActions({
           variant="muted"
           size="xs"
           shape="square"
-          className="oc-btn-tactile rounded-md [@media(hover:none)]:h-10 [@media(hover:none)]:w-8"
+          className="oc-btn-tactile rounded-md"
           onClick={onCreateProject}
         >
           <Plus size={14} strokeWidth={1.65} />
@@ -81,7 +81,7 @@ function SidebarViewBarActions({
           variant="muted"
           size="xs"
           shape="square"
-          className="oc-btn-tactile rounded-md [@media(hover:none)]:h-10 [@media(hover:none)]:w-8"
+          className="oc-btn-tactile rounded-md [@media(hover:none)]:h-11 [@media(hover:none)]:w-8"
           onClick={onOpenProjectArchive}
         >
           <Archive size={14} strokeWidth={1.65} />
@@ -106,7 +106,7 @@ export function SidebarViewBar(props: {
   const { effectiveViewMode, onSelectViewMode } = props;
   return (
     <div
-      className="flex min-w-0 shrink-0 items-center justify-between gap-1.5 px-2.5 pb-1 pt-2"
+      className="flex min-w-0 shrink-0 items-center justify-between gap-1.5 px-2.5 pb-1 pt-2 [@media(hover:none)]:gap-1 [@media(hover:none)]:px-2"
       data-testid="sidebar-view-bar"
     >
       <div
@@ -121,7 +121,7 @@ export function SidebarViewBar(props: {
           aria-selected={effectiveViewMode === "recent"}
           onClick={() => onSelectViewMode("recent")}
           className={cn(
-            "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-[11.5px] font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-2.5",
+            "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-[11.5px] font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-12 [@media(hover:none)]:px-3",
             effectiveViewMode === "recent" && "is-active",
           )}
         >
@@ -134,7 +134,7 @@ export function SidebarViewBar(props: {
           aria-selected={effectiveViewMode === "projects"}
           onClick={() => onSelectViewMode("projects")}
           className={cn(
-            "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-[11.5px] font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:h-7 [@media(hover:none)]:px-2.5",
+            "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-[11.5px] font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-12 [@media(hover:none)]:px-3",
             effectiveViewMode === "projects" && "is-active",
           )}
         >

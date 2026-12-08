@@ -185,6 +185,13 @@ describe("NewSessionStarters 桌面端意图胶囊与智能模板抽屉", () => 
     );
     const goalBtn = screen.getByRole("button", { name: "设定长目标" });
     expect(goalBtn.className).toContain("[@media(hover:none)]:min-h-11");
+    expect(goalBtn.className).toContain("border-border/60");
+    expect(goalBtn.className).toContain("lg:border-transparent");
+    const chipRow = screen.getByTestId("new-session-starter-chips");
+    const separator = chipRow.querySelector("span.w-px");
+    expect(separator).not.toBeNull();
+    expect(separator).toHaveClass("hidden", "lg:inline-block");
+    expect(separator).not.toHaveClass("sm:inline-block");
     fireEvent.click(goalBtn);
     expect(onOpenGoal).toHaveBeenCalledTimes(1);
   });

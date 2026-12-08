@@ -409,7 +409,11 @@ export function AppChatViewport(props: AppChatViewportProps) {
       >
         <div
           aria-hidden="true"
-          className={isCenteredEmpty ? "hidden sm:block sm:min-h-6 sm:flex-1" : "hidden"}
+          className={
+            isCenteredEmpty
+              ? "hidden sm:block sm:min-h-6 sm:flex-1 [@media(max-height:740px)]:sm:min-h-3 [@media(max-height:740px)]:sm:flex-[0.85]"
+              : "hidden"
+          }
         />
         <div
           ref={props.bindChatScroll}
@@ -457,7 +461,11 @@ export function AppChatViewport(props: AppChatViewportProps) {
         )}
         <div
           aria-hidden="true"
-          className={isCenteredEmpty ? "hidden sm:block sm:min-h-8 sm:flex-[1.35]" : "hidden"}
+          className={
+            isCenteredEmpty
+              ? "hidden sm:block sm:min-h-8 sm:flex-[1.05] lg:flex-[1.35] [@media(max-height:740px)]:sm:min-h-4 [@media(max-height:740px)]:sm:flex-[0.95] [@media(max-height:740px)]:lg:flex-[1.1]"
+              : "hidden"
+          }
         />
       </div>
     </>

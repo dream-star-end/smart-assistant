@@ -306,7 +306,7 @@ export function LibraryContentBody(p: LibraryContentBodyProps) {
   return (
     <div
       data-testid="library-grid-view"
-      className="grid grid-cols-2 gap-3 sm:gap-3.5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5"
+      className="grid grid-cols-2 gap-3 max-[379px]:gap-2 sm:gap-3.5 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5"
     >
       {p.filteredAssets.map((asset) => (
         <LibraryGridCard key={asset.id} {...sharedItemProps(asset)} galleryMode={p.galleryMode} />

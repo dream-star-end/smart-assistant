@@ -549,8 +549,8 @@ export function AppDetailInspectorPaneContent(props: AppDetailInspectorPaneProps
         hideHandle={props.paneSheetFull}
         className={
           props.paneSheetFull
-            ? "h-[100dvh] max-h-[100dvh] overflow-hidden rounded-none"
-            : "h-[92dvh] max-h-[92dvh] overflow-hidden"
+            ? "h-[min(100dvh,var(--oc-visual-height,100dvh))] max-h-[min(100dvh,var(--oc-visual-height,100dvh))] overflow-hidden rounded-none"
+            : "h-[min(92dvh,calc(var(--oc-visual-height,100dvh)-0.5rem))] max-h-[min(92dvh,calc(var(--oc-visual-height,100dvh)-0.5rem))] overflow-hidden"
         }
       >
         {props.paneSheetOpen && (
