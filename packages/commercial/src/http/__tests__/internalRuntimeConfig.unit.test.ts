@@ -424,4 +424,38 @@ describe("GET /internal/v3/runtime-config", () => {
       "RUNTIME_CONFIG_EGRESS_BLOCKED",
     );
   });
+
+  test("loadUserModelAuthz fallback omits requiredEpoch so live model_security_epoch > 0 succeeds", async () => {
+    const reg = createDefaultConfigRegistry({ envProvider: () => ({}) });
+    const liveEpoch = 563n;
+    const observedArgs: Array<{ uid: bigint; requiredEpoch: bigint | undefined }> = [];
+
+    const handler = makeInternalRuntimeConfigHandler({
+      registry: reg,
+      verify: async () => ({
+        containerId: 765,
+        userId: 765,
+        boundIp: DEFAULT_CTX.boundIp,
+        hostUuid: DEFAULT_CTX.hostUuid,
+      }),
+      loadUserModelAuthz: async (uid, requiredEpoch) => {
+        observedArgs.push({ uid, requiredEpoch });
+        if (requiredEpoch !== undefined && requiredEpoch !== liveEpoch) {
+          throw new Error(
+            `user model authz epoch mismatch: required=${requiredEpoch} loaded=${liveEpoch}`,
+          );
+        }
+        return {
+          role: "user",
+          grantedModelIds: new Set(),
+        };
+      },
+      logger: quietLogger,
+    });
+
+    const out = makeMockRes();
+    await handler(makeMockReq(), out.res, DEFAULT_CTX);
+    assert.equal(out.getStatus(), 200);
+    assert.deepEqual(observedArgs, [{ uid: 765n, requiredEpoch: undefined }]);
+  });
 });

@@ -158,7 +158,8 @@ export function makeInternalRuntimeConfigHandler(
       return await deps.loadUserRole(uid);
     }
     if (deps.loadUserModelAuthz) {
-      const authz = await deps.loadUserModelAuthz(uid, 0n);
+      // Omit requiredEpoch so role lookup uses soft-TTL without failing against live model_security_epoch.
+      const authz = await deps.loadUserModelAuthz(uid);
       return authz.role === "admin" ? "admin" : "user";
     }
     return "user";
