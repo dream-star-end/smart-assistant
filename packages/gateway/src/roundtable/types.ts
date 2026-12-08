@@ -46,6 +46,7 @@ export interface RoundtableMember {
   outputTokens: number
   lastPostSeq?: number
   lastActiveAt?: number
+  lastOutcome?: 'ok' | 'failed' | 'timeout' | 'cancelled'
   lastError?: string
 }
 
@@ -66,6 +67,7 @@ export interface RoundtableMemberCallInput {
   prompt: string
   resumeSessionKey?: string
   readOnly: true
+  maxTurns?: number
   signal: AbortSignal
   workspaceDir: string
   parentSessionKey: string
@@ -89,6 +91,7 @@ export interface RoundtableJudgeCallInput {
   model: string
   prompt: string
   readOnly: true
+  maxTurns?: number
   signal: AbortSignal
   workspaceDir: string
   parentSessionKey: string
@@ -111,6 +114,7 @@ export interface RoundtablePlannerCallInput {
   model: string
   prompt: string
   readOnly: true
+  maxTurns?: number
   signal: AbortSignal
   workspaceDir: string
   parentSessionKey: string
@@ -317,6 +321,7 @@ export interface RoundtableSessionConfig {
   traceId?: string
   effort?: string
   memberTurnTimeoutMs?: number
+  memberMaxTurns?: number
   roundsPerCycle?: number
   maxCycles?: number
   expertTeam?: ExpertTeamPayload

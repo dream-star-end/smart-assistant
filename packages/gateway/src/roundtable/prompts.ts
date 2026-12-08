@@ -74,7 +74,7 @@ export function buildBlindOpeningPrompt(opts: {
     '',
     '### 第 1 轮规则（独立盲投）',
     '1. 本轮为**独立盲投**，你看不到其他成员的观点，请完全独立地提出你的核心判断与方案。',
-    '2. **只读纪律**：严禁修改工作区文件；优先基于上方共享摸排简报展开分析，若涉及关键代码/配置/边界需要核实，可按需做定向只读查证，避免无意义重复全仓扫描。',
+    '2. **只读纪律（最高优先级）**：严禁修改工作区文件，严禁尝试写入任何文件或附件（包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略），全部观点直接以精炼正文回复；优先基于上方共享摸排简报展开分析，只读核查不超过数次关键读取即可收口，避免无意义重复全仓扫描。',
     '3. 请在回复最开头标注 `[tag: position]`，清晰阐述你的方案、关键理由、潜在风险与可落地建议，不做无谓客套；发言保持精炼高密度（建议 400~800 字）。',
   )
   return lines.join('\n')
@@ -90,6 +90,7 @@ export function buildCrossExamPrompt(opts: {
   chairPostsSinceLastTurn: readonly RoundtablePost[]
   memberNameMap: ReadonlyMap<string, string>
   isNewlyJoined: boolean
+  freshSessionContext?: boolean
   planningBriefing?: string
 }): string {
   const lines: string[] = [
@@ -97,11 +98,13 @@ export function buildCrossExamPrompt(opts: {
     `你的身份：${opts.member.displayName}（成员代号：\`${opts.member.name}\`）${opts.member.stance ? ` · 视角：${opts.member.stance}` : ''}`,
   ]
 
-  if (opts.isNewlyJoined) {
-    // Contract §4.2.3: newly added members ONLY receive topic + latest whiteboard + last 1 round!
+  if (opts.isNewlyJoined || opts.freshSessionContext) {
+    // Contract §4.2.3: newly added members (and fresh-session self-heal retries) receive topic + latest whiteboard + last 1 round!
     lines.push(
       '',
-      '你是本轮**新受邀加入**的圆桌成员。为聚焦关键问题，以下是议题目标、最新活体白板与最近 1 轮讨论：',
+      opts.isNewlyJoined
+        ? '你是本轮**新受邀加入**的圆桌成员。为聚焦关键问题，以下是议题目标、最新活体白板与最近 1 轮讨论：'
+        : '本轮以全新精简会话接入，以下是议题目标、最新活体白板与最近 1 轮讨论：',
       '',
       '### 议题目标',
       opts.topic,
@@ -132,7 +135,7 @@ export function buildCrossExamPrompt(opts: {
   lines.push(
     '',
     '### 本轮交锋要求',
-    '1. **只读纪律**：严禁修改工作区文件；优先基于共享摸排简报、活体白板与上轮发言直奔分歧，按需做定向只读核实，避免无意义重复全仓扫描。',
+    '1. **只读纪律（最高优先级）**：严禁修改工作区文件，严禁尝试写入任何文件或附件（包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略），全部观点直接以精炼正文回复；优先基于共享摸排简报、活体白板与上轮发言直奔分歧，只读核查不超过数次关键读取即可收口，避免无意义重复全仓扫描。',
     '2. 请在开头标注最贴切的观点标签：`[tag: challenge]`（质疑/挑刺）、`[tag: support]`（补充/强化）或 `[tag: synthesis]`（综合/收敛）。可用 `@成员代号` 直接回应具体观点。',
     '3. 针对分歧点给出实质性论据或改进方案，避免重复已有共识；发言直奔分歧、保持精炼高密度（建议 250~500 字）。',
     '4. **早停信号**：如果你认为当前方案已足够完整、你认同核心共识且没有实质性新反驳，请在回复末尾附上精确标记 `[已达成共识]`（如仍有质疑则不要加此标记）。',
@@ -149,6 +152,7 @@ export function buildSteerResponsePrompt(opts: {
   steerPost: RoundtablePost
   memberNameMap: ReadonlyMap<string, string>
   isNewlyJoined: boolean
+  freshSessionContext?: boolean
   planningBriefing?: string
 }): string {
   const lines: string[] = [
@@ -158,7 +162,7 @@ export function buildSteerResponsePrompt(opts: {
     '### 议题目标',
     opts.topic,
   ]
-  if (opts.isNewlyJoined) {
+  if (opts.isNewlyJoined || opts.freshSessionContext) {
     const briefingSection = formatPlanningBriefingSection(opts.planningBriefing)
     if (briefingSection) {
       lines.push('', briefingSection)
@@ -166,7 +170,7 @@ export function buildSteerResponsePrompt(opts: {
   }
   lines.push('', formatWhiteboardSection(opts.whiteboard))
 
-  if (opts.isNewlyJoined || opts.recentRoundPosts.length > 0) {
+  if (opts.isNewlyJoined || opts.freshSessionContext || opts.recentRoundPosts.length > 0) {
     lines.push(
       '',
       '### 最近一轮讨论参考',
@@ -179,7 +183,7 @@ export function buildSteerResponsePrompt(opts: {
     '### 主席指示 / 追问',
     opts.steerPost.text,
     '',
-    '请严格遵守只读纪律（严禁修改工作区文件），以只读讨论方式直接回应主席的指示或问题，开头标注 `[tag: challenge]` / `[tag: support]` / `[tag: synthesis]` 或 `[tag: position]`。',
+    '请严格遵守只读纪律（严禁修改工作区文件，严禁尝试写入任何文件或附件，包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略），只读核查不超过数次关键读取即可收口，全部观点直接以精炼正文回应主席的指示或问题，开头标注 `[tag: challenge]` / `[tag: support]` / `[tag: synthesis]` 或 `[tag: position]`。',
   )
   return lines.join('\n')
 }
@@ -214,7 +218,7 @@ export function buildJudgePrompt(opts: {
     '### 本周期完整发言',
     formatPostsList(opts.cyclePosts, opts.memberNameMap),
     '',
-    '### 裁决指令（必须严格输出单个 JSON 对象，不要附加解释性前后缀）',
+    '### 裁决指令（必须严格输出单个 JSON 对象，不要附加解释性前后缀；严禁尝试写入任何文件或 `generated/` 附件）',
     '请选择以下三种 verdict 之一：',
     '- `"CONVERGED"`：核心方案与关键取舍已充分收敛，无必须由用户拍板的根本性路线分歧，可直接结案生成 4 段式可执行决议书。',
     '- `"CONTINUE_FOCUSED"`：仍有高价值技术/方案分歧可通过下一周期进一步辩论收敛；请锁定已达成共识，并在 `whiteboard.nextFocus` 给出 1~2 个聚焦问题。',
@@ -285,7 +289,7 @@ export function buildConcludePrompt(opts: {
   }
   lines.push(
     '',
-    '请严格输出单个 JSON 对象（`"verdict": "CONVERGED"`），包含更新后的 `whiteboard`、`resolutionTitle`、`resolutionSummary` 以及完整 4 段 `resolutionSections`（`conclusion`、`rationaleAndTradeoffs`、`actionPlan`、`risksAndVerification`）。',
+    '请严格输出单个 JSON 对象（`"verdict": "CONVERGED"`，严禁尝试写入任何文件或 `generated/` 附件），包含更新后的 `whiteboard`、`resolutionTitle`、`resolutionSummary` 以及完整 4 段 `resolutionSections`（`conclusion`、`rationaleAndTradeoffs`、`actionPlan`、`risksAndVerification`）。',
   )
   return lines.join('\n')
 }

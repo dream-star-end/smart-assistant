@@ -5,6 +5,7 @@
  */
 import type { RoundtableJudgeVerdict, RoundtableWhiteboard } from '@openclaude/protocol'
 import { parseJudgeVerdictJson } from './parser.js'
+import { DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS } from './planner.js'
 import type { CatalogViewLike } from './rosterBuilder.js'
 import type {
   ParsedJudgeVerdict,
@@ -144,6 +145,7 @@ export async function runJudgeWithFailover(
         model,
         prompt: opts.prompt,
         readOnly: true,
+        maxTurns: DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS,
         signal: opts.signal,
         workspaceDir: opts.workspaceDir,
         parentSessionKey: opts.parentSessionKey,

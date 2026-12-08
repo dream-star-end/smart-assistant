@@ -32,11 +32,16 @@ const DELEGATE_SUBMIT_SETTLE_DEFAULT_MS = 15_000
 const ARTIFACT_DISCIPLINE_PREAMBLE =
   '\n\n【产物纪律】你和委派方在同一台容器、共享文件系统。若本任务会产出大产物(完整代码/长文档/数据文件/报告),请写入 `/home/agent/.openclaude/generated/<描述性文件名>`,回传只给「文件路径 + ≤1500 字的蒸馏摘要」(委派方可用 Read 按路径取回完整内容);小结果(结论/短答案)直接回传即可,不要把超长完整内容整段回传。'
 
-export function buildDelegateTaskPrompt(goal: string, context: string | undefined, isReview: boolean): string {
+export function buildDelegateTaskPrompt(
+  goal: string,
+  context: string | undefined,
+  isReview: boolean,
+  readOnly = false,
+): string {
   const base = context
     ? `[委派任务]\n\n目标: ${goal}\n\n上下文:\n${context}\n\n请完成上述任务并返回结果摘要。`
     : `[委派任务]\n\n目标: ${goal}\n\n请完成上述任务并返回结果摘要。`
-  return isReview ? base : base + ARTIFACT_DISCIPLINE_PREAMBLE
+  return isReview || readOnly ? base : base + ARTIFACT_DISCIPLINE_PREAMBLE
 }
 
 function createTimeoutWatchdog(
@@ -352,7 +357,7 @@ export async function executeDelegateTurn(
     await host.sessions.destroySession(sessionKey)
     return { abortedBeforeSubmit: true }
   }
-  const prompt = buildDelegateTaskPrompt(goal, context, isReview)
+  const prompt = buildDelegateTaskPrompt(goal, context, isReview, input.readOnly === true)
   const dlgRun = host._runLog.start({
     agentId: targetAgentId,
     sessionKey,

@@ -383,17 +383,6 @@ function computeTokenDelta(total: number, baseline?: number): number | null {
   return total >= baseline ? total - baseline || null : null
 }
 
-function computeCostDelta(
-  pricedCost: number | null,
-  baseline?: DelegateOwnBaseline,
-): number | null {
-  if (!baseline) return pricedCost
-  if (pricedCost != null && baseline.cost != null && pricedCost >= baseline.cost) {
-    return pricedCost - baseline.cost
-  }
-  return null
-}
-
 export async function emitAndBuildCompletedDelegateResult(
   host: DelegateRuntimeHost,
   deps: DelegateRuntimeDeps,
@@ -439,10 +428,43 @@ export async function emitAndBuildCompletedDelegateResult(
   })
   foldDelegateInflightSurfaceTerminal(host, deps, { input, progressRouting, progressCtx, durableGroup })
 
+  const baseline = opts.ownBaseline
+  const deltaInputTokens = baseline
+    ? Math.max(0, (session.totalInputTokens ?? 0) - baseline.input)
+    : session.totalInputTokens
+  const deltaOutputTokens = baseline
+    ? Math.max(0, (session.totalOutputTokens ?? 0) - baseline.output)
+    : session.totalOutputTokens
+  const deltaCacheReadTokens = baseline
+    ? Math.max(0, (session.totalCacheReadTokens ?? 0) - (baseline.cacheRead ?? 0))
+    : session.totalCacheReadTokens
+  const deltaCacheCreationTokens = baseline
+    ? Math.max(0, (session.totalCacheCreationTokens ?? 0) - (baseline.cacheCreation ?? 0))
+    : session.totalCacheCreationTokens
+  const vendorCostDelta =
+    baseline && baseline.cost != null && (session.totalCostUSD ?? 0) >= baseline.cost
+      ? (session.totalCostUSD ?? 0) - baseline.cost
+      : baseline
+        ? 0
+        : session.totalCostUSD
+  const counterRegressed =
+    baseline != null &&
+    ((session.totalInputTokens ?? 0) < baseline.input ||
+      (session.totalOutputTokens ?? 0) < baseline.output ||
+      (baseline.cost != null && (session.totalCostUSD ?? 0) < baseline.cost))
+
   const priced = await resolveDelegateCostUsd({
     ...session,
-    engine: session.providerTag,
+    totalCostUSD: vendorCostDelta,
+    totalInputTokens: deltaInputTokens,
+    totalOutputTokens: deltaOutputTokens,
+    totalCacheReadTokens: deltaCacheReadTokens,
+    totalCacheCreationTokens: deltaCacheCreationTokens,
+    model: session.model || session.runner?.model || undefined,
+    engine: session.providerTag || session.runner?.engineId,
     isError: Boolean(outcome.error),
+    terminalBillingStatus:
+      outcome.liveExternalBilling?.status ?? outcome.liveEngineBilling?.status,
   }).catch((err) => {
     if (!input.taskboardControl) throw err
     host.log.warn('taskboard reference price unavailable; preserving paid output', {
@@ -463,7 +485,7 @@ export async function emitAndBuildCompletedDelegateResult(
     verdict: outcome.verdict,
     tokensIn: computeTokenDelta(session.totalInputTokens, opts.ownBaseline?.input),
     tokensOut: computeTokenDelta(session.totalOutputTokens, opts.ownBaseline?.output),
-    costUsd: computeCostDelta(priced.costUsd, opts.ownBaseline),
+    costUsd: counterRegressed ? null : priced.costUsd,
     costImprecise: priced.costImprecise || opts.ownBaseline?.imprecise,
   }
 }

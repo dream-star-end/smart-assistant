@@ -44,6 +44,7 @@ import {
 } from "../billing/verificationSponsorship.js";
 import type { Logger } from "../logging/logger.js";
 import { releaseInflight } from "../account-pool/policy/affinity.js";
+import { isRoundtableInterceptedAntigravityTurn } from "./userChatBridgeTypes.js";
 import type {
   LocalFallbackCommittedHandle,
   PreparedLocalFallbackTransport,
@@ -812,6 +813,26 @@ async function prepareAntigravityLocalFallbackTransport(
 
     const { allowSwarmMemberModels, forwardedSwarmMode, forwardedCollabMode } =
       resolveAntigravitySwarmTurnPolicy(ctx.parsedCapture, ctx.recoveryJob);
+
+    if (
+      isRoundtableInterceptedAntigravityTurn({
+        parsedFrame: ctx.enrichedParsed,
+        agentId: ctx.agentId,
+        recoveryJob: ctx.recoveryJob,
+      })
+    ) {
+      return {
+        extraFrameFields: {
+          requestId,
+          _creditBudget: spendable.toString(),
+          ...(forwardedSwarmMode !== undefined ? { swarmMode: forwardedSwarmMode } : {}),
+          ...(forwardedCollabMode !== undefined ? { collabMode: forwardedCollabMode } : {}),
+        },
+        billingRequestId: requestId,
+        compensate: async () => {},
+      };
+    }
+
     const catalogSnapshot = ctx.catalogSnapshot;
     const swarmAllowedModelIds = allowSwarmMemberModels
       ? resolveLocalSwarmAllowedAntigravityModels({

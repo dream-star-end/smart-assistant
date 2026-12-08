@@ -50,11 +50,47 @@ const CURSOR_GROK: PlatformPricing = {
   multiplier: '1.000',
 }
 
+const DEEPSEEK_V4_FLASH: PlatformPricing = {
+  inputPerMtok: '20',
+  outputPerMtok: '30',
+  cacheReadPerMtok: '2',
+  cacheWritePerMtok: '0',
+  multiplier: '1.000',
+}
+
+const MINIMAX_M4: PlatformPricing = {
+  inputPerMtok: '30',
+  outputPerMtok: '120',
+  cacheReadPerMtok: '3',
+  cacheWritePerMtok: '0',
+  multiplier: '1.000',
+}
+
+const ANTIGRAVITY_CARBON: PlatformPricing = {
+  inputPerMtok: '100',
+  outputPerMtok: '500',
+  cacheReadPerMtok: '5',
+  cacheWritePerMtok: '0',
+  multiplier: '1.000',
+}
+
+const ANTIGRAVITY_NEON: PlatformPricing = {
+  inputPerMtok: '150',
+  outputPerMtok: '750',
+  cacheReadPerMtok: '8',
+  cacheWritePerMtok: '0',
+  multiplier: '1.000',
+}
+
 const PRICES: Record<string, PlatformPricing> = {
   'gpt-5.6-terra': TERRA,
   'gpt-5.6-terra-fast': FAST_TERRA,
   'grok-build': GROK,
   'cursor-grok-4.6-high': CURSOR_GROK,
+  'deepseek-v4-flash': DEEPSEEK_V4_FLASH,
+  'MiniMax-M4': MINIMAX_M4,
+  'antigravity-gemini-4-carbon': ANTIGRAVITY_CARBON,
+  'antigravity-gemini-4-neon': ANTIGRAVITY_NEON,
 }
 
 afterEach(() => {
@@ -156,13 +192,14 @@ describe('resolveDelegateCostUsd — engine-reported delegate 结果', () => {
     assert.equal(cost.costImprecise, true)
   })
 
-  test('CCB 已累计的 vendor USD 不覆盖', async () => {
+  test('CCB 已累计的 Anthropic/Claude vendor USD 不覆盖', async () => {
     _setPlatformPricingLookupForTests(async () => TERRA)
     const cost = await resolveDelegateCostUsd({
       totalCostUSD: 0.3538614,
       totalInputTokens: 58_817,
       totalOutputTokens: 5_924,
-      model: 'glm-5.3-zai',
+      model: 'claude-sonnet-4-6',
+      engine: 'ccb',
     })
     assert.equal(cost.costUsd, 0.3538614)
     assert.equal(cost.costImprecise, false)
@@ -173,7 +210,8 @@ describe('resolveDelegateCostUsd — engine-reported delegate 结果', () => {
       totalCostUSD: 0.3538614,
       totalInputTokens: 58_817,
       totalOutputTokens: 5_924,
-      model: 'glm-5.3-zai',
+      model: 'claude-sonnet-4-6',
+      engine: 'ccb',
       costImprecise: true,
     })
     assert.equal(cost.costUsd, 0.3538614)
@@ -627,5 +665,393 @@ describe('applyPlatformCostIfMissing — 2026-08 关门审查 blocker', () => {
     assert.equal(staleUsage.cost, 0)
     assert.equal(staleUsage.costImprecise, true)
     assert.equal(staleUsage.costImpreciseReason, 'agent_multiplier_unavailable')
+  })
+})
+
+describe('CCB 非 Anthropic 模型不采信虚高 Claude CLI 价格', () => {
+  test('resolveDelegateCostUsd: DeepSeek 2.16 亿 cache_read 虚报 $142.8748 时按平台价重算', async () => {
+    _setPlatformPricingLookupForTests(async (model) => PRICES[model] ?? null)
+    const usage = {
+      inputTokens: 120_000,
+      outputTokens: 35_000,
+      cacheReadTokens: 216_000_000,
+      cacheCreationTokens: 0,
+    }
+    const cost = await resolveDelegateCostUsd({
+      totalCostUSD: 142.8748,
+      totalInputTokens: usage.inputTokens,
+      totalOutputTokens: usage.outputTokens,
+      totalCacheReadTokens: usage.cacheReadTokens,
+      totalCacheCreationTokens: usage.cacheCreationTokens,
+      model: 'deepseek-v4-flash',
+      engine: 'ccb',
+      isError: false,
+    })
+    const expected = estimatePlatformCostUsd(usage, DEEPSEEK_V4_FLASH)
+    assert.equal(cost.costUsd, expected)
+    assert.ok(cost.costUsd != null && cost.costUsd > 0 && cost.costUsd < 5, `expected realistic USD, got ${cost.costUsd}`)
+    assert.equal(cost.costImprecise, true)
+  })
+
+  test('resolveDelegateCostUsd: MiniMax-M4 / glm-* / k3.1-pro 忽略虚高 CLI 费用，优先用平台定价', async () => {
+    _setPlatformPricingLookupForTests(async (model) => {
+      if (model === 'MiniMax-M4') return MINIMAX_M4
+      if (model === 'glm-5.3-zai' || model === 'k3.1-pro') return DEEPSEEK_V4_FLASH
+      return null
+    })
+    for (const [model, pricing] of [
+      ['MiniMax-M4', MINIMAX_M4],
+      ['glm-5.3-zai', DEEPSEEK_V4_FLASH],
+      ['k3.1-pro', DEEPSEEK_V4_FLASH],
+    ] as const) {
+      const usage = {
+        inputTokens: 200_000,
+        outputTokens: 15_000,
+        cacheReadTokens: 10_000_000,
+        cacheCreationTokens: 0,
+      }
+      const cost = await resolveDelegateCostUsd({
+        totalCostUSD: 48.1234,
+        totalInputTokens: usage.inputTokens,
+        totalOutputTokens: usage.outputTokens,
+        totalCacheReadTokens: usage.cacheReadTokens,
+        totalCacheCreationTokens: usage.cacheCreationTokens,
+        model,
+        engine: 'ccb',
+        isError: false,
+      })
+      const expected = estimatePlatformCostUsd(usage, pricing)
+      assert.equal(cost.costUsd, expected, `${model} should use platform pricing`)
+      assert.equal(cost.costImprecise, true)
+    }
+  })
+
+  test('resolveDelegateCostUsd: 非 Anthropic CCB 模型查无平台定价时回退 totalCostUSD 并标 costImprecise=true', async () => {
+    _setPlatformPricingLookupForTests(async () => null)
+    const cost = await resolveDelegateCostUsd({
+      totalCostUSD: 12.3456,
+      totalInputTokens: 50_000,
+      totalOutputTokens: 4_000,
+      model: 'deepseek-v4-flash',
+      engine: 'ccb',
+      isError: false,
+    })
+    assert.equal(cost.costUsd, 12.3456)
+    assert.equal(cost.costImprecise, true)
+  })
+
+  test('resolveDelegateCostUsd: engine 缺省但带 CCB 非 Anthropic totalCostUSD 时同样按平台价回算', async () => {
+    _setPlatformPricingLookupForTests(async (model) => PRICES[model] ?? null)
+    const usage = {
+      inputTokens: 50_000,
+      outputTokens: 5_000,
+      cacheReadTokens: 1_000_000,
+      cacheCreationTokens: 0,
+    }
+    const cost = await resolveDelegateCostUsd({
+      totalCostUSD: 19.99,
+      totalInputTokens: usage.inputTokens,
+      totalOutputTokens: usage.outputTokens,
+      totalCacheReadTokens: usage.cacheReadTokens,
+      model: 'MiniMax-M4',
+    })
+    assert.equal(cost.costUsd, estimatePlatformCostUsd(usage, MINIMAX_M4))
+    assert.equal(cost.costImprecise, true)
+  })
+
+  test('applyPlatformCostIfMissing: CCB 主路径跑 DeepSeek/MiniMax 覆盖虚高 CLI usage.cost，Anthropic 模型保持不变', async () => {
+    _setPlatformPricingLookupForTests(async (model) => PRICES[model] ?? null)
+
+    const dsUsage: UsageCostTokens = {
+      cost: 142.8748,
+      inputTokens: 120_000,
+      outputTokens: 35_000,
+      cacheReadTokens: 216_000_000,
+      cacheCreationTokens: 0,
+    }
+    const dsFilled = await applyPlatformCostIfMissing({
+      model: 'deepseek-v4-flash',
+      usage: dsUsage,
+      sessionCostUsd: 142.8748,
+      prevCostUsd: 0,
+      engine: 'ccb',
+      isError: false,
+    })
+    const expectedDs = estimatePlatformCostUsd(dsUsage, DEEPSEEK_V4_FLASH)
+    assert.equal(dsFilled, expectedDs)
+    assert.equal(dsUsage.cost, expectedDs)
+
+    const claudeUsage: UsageCostTokens = {
+      cost: 0.42,
+      inputTokens: 10_000,
+      outputTokens: 2_000,
+      cacheReadTokens: 50_000,
+      cacheCreationTokens: 0,
+    }
+    const claudeFilled = await applyPlatformCostIfMissing({
+      model: 'claude-opus-4-7',
+      usage: claudeUsage,
+      sessionCostUsd: 0.42,
+      prevCostUsd: 0,
+      engine: 'ccb',
+      isError: false,
+    })
+    assert.equal(claudeFilled, null)
+    assert.equal(claudeUsage.cost, 0.42)
+    assert.equal(claudeUsage.costImprecise, undefined)
+  })
+
+  test('applyPlatformCostIfMissing: CCB 非 Anthropic 模型查无平台定价时保留原值并标 costImprecise=true', async () => {
+    _setPlatformPricingLookupForTests(async () => null)
+    const usage: UsageCostTokens = {
+      cost: 25.0,
+      inputTokens: 100_000,
+      outputTokens: 5_000,
+    }
+    const filled = await applyPlatformCostIfMissing({
+      model: 'MiniMax-M4',
+      usage,
+      sessionCostUsd: 25.0,
+      prevCostUsd: 0,
+      engine: 'ccb',
+      isError: false,
+    })
+    assert.equal(filled, null)
+    assert.equal(usage.cost, 25.0)
+    assert.equal(usage.costImprecise, true)
+    assert.equal(usage.costImpreciseReason, 'pricing_unavailable')
+  })
+})
+
+describe('Antigravity 委派与主路径正确回算非零 USD', () => {
+  test('resolveDelegateCostUsd: antigravity-gemini-4-carbon / neon 成功有 token 时回算非零 USD', async () => {
+    _setPlatformPricingLookupForTests(async (model) => PRICES[model] ?? null)
+    for (const [model, pricing] of [
+      ['antigravity-gemini-4-carbon', ANTIGRAVITY_CARBON],
+      ['antigravity-gemini-4-neon', ANTIGRAVITY_NEON],
+    ] as const) {
+      const usage = {
+        inputTokens: 18_000,
+        outputTokens: 4_200,
+        cacheReadTokens: 120_000,
+        cacheCreationTokens: 0,
+      }
+      const cost = await resolveDelegateCostUsd({
+        totalCostUSD: 0,
+        totalInputTokens: usage.inputTokens,
+        totalOutputTokens: usage.outputTokens,
+        totalCacheReadTokens: usage.cacheReadTokens,
+        totalCacheCreationTokens: usage.cacheCreationTokens,
+        model,
+        engine: 'antigravity',
+        isError: false,
+      })
+      const expected = estimatePlatformCostUsd(usage, pricing)
+      assert.equal(cost.costUsd, expected, `${model} should compute platform USD`)
+      assert.ok(cost.costUsd != null && cost.costUsd > 0, `${model} cost must be > 0, got ${cost.costUsd}`)
+      assert.equal(cost.costImprecise, true)
+    }
+  })
+
+  test('applyPlatformCostIfMissing: Antigravity 成功终态补价、错误/零输出/未证实 fail-closed', async () => {
+    _setPlatformPricingLookupForTests(async (model) => PRICES[model] ?? null)
+
+    const okUsage: UsageCostTokens = {
+      cost: 0,
+      inputTokens: 25_000,
+      outputTokens: 3_000,
+      cacheReadTokens: 80_000,
+      cacheCreationTokens: 0,
+    }
+    const okFilled = await applyPlatformCostIfMissing({
+      model: 'antigravity-gemini-4-carbon',
+      usage: okUsage,
+      sessionCostUsd: 0,
+      prevCostUsd: 0,
+      engine: 'antigravity',
+      isError: false,
+      terminalBillingStatus: 'success',
+    })
+    const expected = estimatePlatformCostUsd(okUsage, ANTIGRAVITY_CARBON)
+    assert.equal(okFilled, expected)
+    assert.equal(okUsage.cost, expected)
+    assert.equal(okUsage.costImprecise, undefined)
+
+    const errUsage: UsageCostTokens = { cost: 0, inputTokens: 12_000, outputTokens: 800 }
+    const errFilled = await applyPlatformCostIfMissing({
+      model: 'antigravity-gemini-4-carbon',
+      usage: errUsage,
+      sessionCostUsd: 0,
+      prevCostUsd: 0,
+      engine: 'antigravity',
+      isError: true,
+      terminalBillingStatus: 'error',
+    })
+    assert.equal(errFilled, null)
+    assert.equal(errUsage.cost, 0)
+    assert.equal(errUsage.costImprecise, true)
+    assert.equal(errUsage.costImpreciseReason, 'terminal_billing_not_success')
+
+    const zeroOutUsage: UsageCostTokens = { cost: 0, inputTokens: 12_000, outputTokens: 0 }
+    const zeroOutFilled = await applyPlatformCostIfMissing({
+      model: 'antigravity-gemini-4-carbon',
+      usage: zeroOutUsage,
+      sessionCostUsd: 0,
+      prevCostUsd: 0,
+      engine: 'antigravity',
+      isError: false,
+    })
+    assert.equal(zeroOutFilled, null)
+    assert.equal(zeroOutUsage.cost, 0)
+    assert.equal(zeroOutUsage.costImprecise, undefined)
+
+    const unprovenUsage: UsageCostTokens = { cost: 0, inputTokens: 12_000, outputTokens: 500 }
+    const unprovenFilled = await applyPlatformCostIfMissing({
+      model: 'antigravity-gemini-4-carbon',
+      usage: unprovenUsage,
+      sessionCostUsd: 0,
+      prevCostUsd: 0,
+      engine: 'antigravity',
+    })
+    assert.equal(unprovenFilled, null)
+    assert.equal(unprovenUsage.cost, 0)
+    assert.equal(unprovenUsage.costImprecise, true)
+    assert.equal(unprovenUsage.costImpreciseReason, 'success_unproven')
+  })
+
+  test('resumable 续轮（圆桌多轮复用同一 session）只返回本轮增量费用，避免重复累加（2 轮各 $1 合计 $2 而非 $3）', async () => {
+    const { extractDelegateSessionBaseline } = await import('../delegate/runtimeTypes.js')
+    const { emitAndBuildCompletedDelegateResult } = await import('../delegate/settlementAndCallback.js')
+
+    const makeHost = () => ({
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      _runLog: { complete: () => {} },
+      _sendEvent: () => {},
+      deliver: () => {},
+      sessions: { get: () => undefined },
+    })
+    const makeDeps = () => ({
+      coalesceDelegateTranscript: () => [],
+      estimateTranscriptBytes: () => 0,
+      isDelegateInflightSurfaceEffective: () => false,
+      persistDurableDelegateGroup: () => {},
+      deliverDurableDelegateGroup: () => {},
+      foldDelegateInflightSurfaceTerminal: () => {},
+    })
+    const makeCommon = (session: Record<string, unknown>, ownBaseline: ReturnType<typeof extractDelegateSessionBaseline>) => ({
+      input: {
+        targetAgentId: 'main',
+        sourceAgent: 'main',
+        goal: 'roundtable turn',
+        depth: 0,
+        resumable: true,
+      },
+      session,
+      sessionKey: 'agent:main:delegate:rt-test-critic',
+      progressRouting: null,
+      delegateParent: { sessionKey: 'agent:main:webchat:dm:rt-test', peerId: 'rt-test', agentId: 'main' },
+      progressCtx: { progressRunId: 'run-1', targetSessionKey: 'agent:main:webchat:dm:rt-test' },
+      buffers: {
+        blocks: [],
+        textBuffer: '',
+        toolCards: [],
+        durableGoalUsageRecords: [],
+        durableTranscript: [],
+        durableRuntimeEvents: [],
+        durableEngineBillings: [],
+        getLastChildActivityAt: () => Date.now(),
+      },
+      outcome: {
+        output: '[tag: position] ok',
+        error: '',
+        timedOut: false,
+        cancelled: false,
+        liveExternalBilling: { status: 'success' as const },
+        liveEngineBilling: null,
+      },
+      hasEngineBillingAdmission: false,
+      ownBaseline,
+    })
+
+    // Case 1: Vendor USD (e.g. Claude / Codex): R1 adds $1, R2 adds $1 on the same cumulative session
+    const vendorSession = {
+      model: 'claude-sonnet-4-6',
+      providerTag: 'ccb',
+      runner: { model: 'claude-sonnet-4-6', engineId: 'ccb' },
+      totalCostUSD: 0,
+      totalInputTokens: 0,
+      totalOutputTokens: 0,
+      totalCacheReadTokens: 0,
+      totalCacheCreationTokens: 0,
+      costImprecise: false,
+    }
+    const base1 = extractDelegateSessionBaseline(vendorSession as never, true)
+    vendorSession.totalCostUSD = 1.0
+    vendorSession.totalInputTokens = 10_000
+    vendorSession.totalOutputTokens = 1_000
+    const r1 = await emitAndBuildCompletedDelegateResult(
+      makeHost() as never,
+      makeDeps() as never,
+      makeCommon(vendorSession, base1) as never,
+    )
+    assert.equal(r1.kind, 'completed')
+    assert.equal(r1.costUsd, 1.0)
+
+    const base2 = extractDelegateSessionBaseline(vendorSession as never, true)
+    vendorSession.totalCostUSD = 2.0
+    vendorSession.totalInputTokens = 20_000
+    vendorSession.totalOutputTokens = 2_000
+    const r2 = await emitAndBuildCompletedDelegateResult(
+      makeHost() as never,
+      makeDeps() as never,
+      makeCommon(vendorSession, base2) as never,
+    )
+    assert.equal(r2.kind, 'completed')
+    assert.equal(r2.costUsd, 1.0, 'R2 must report incremental $1, not cumulative $2')
+    assert.equal((r1.costUsd ?? 0) + (r2.costUsd ?? 0), 2.0, '2-round total must be $2, not $3')
+
+    // Case 2: Antigravity (totalCostUSD stays 0, priced from delta tokens): R1 + R2 must equal combined cost, never double-counted
+    _setPlatformPricingLookupForTests(async (m) =>
+      m === 'antigravity-gemini-4-carbon' ? ANTIGRAVITY_CARBON : null,
+    )
+    const agySession = {
+      model: 'antigravity-gemini-4-carbon',
+      providerTag: 'antigravity',
+      runner: { model: 'antigravity-gemini-4-carbon', engineId: 'antigravity' },
+      totalCostUSD: 0,
+      totalInputTokens: 0,
+      totalOutputTokens: 0,
+      totalCacheReadTokens: 0,
+      totalCacheCreationTokens: 0,
+      costImprecise: false,
+    }
+    const agyBase1 = extractDelegateSessionBaseline(agySession as never, true)
+    agySession.totalInputTokens = 50_000
+    agySession.totalOutputTokens = 2_000
+    const agyR1 = await emitAndBuildCompletedDelegateResult(
+      makeHost() as never,
+      makeDeps() as never,
+      makeCommon(agySession, agyBase1) as never,
+    )
+    const agyBase2 = extractDelegateSessionBaseline(agySession as never, true)
+    agySession.totalInputTokens = 100_000
+    agySession.totalOutputTokens = 4_000
+    const agyR2 = await emitAndBuildCompletedDelegateResult(
+      makeHost() as never,
+      makeDeps() as never,
+      makeCommon(agySession, agyBase2) as never,
+    )
+    const expectedSingle = estimatePlatformCostUsd(
+      { cost: 0, inputTokens: 50_000, outputTokens: 2_000 },
+      ANTIGRAVITY_CARBON,
+    )
+    assert.equal(agyR1.kind, 'completed')
+    assert.equal(agyR2.kind, 'completed')
+    assert.equal(agyR1.costUsd, expectedSingle)
+    assert.equal(agyR2.costUsd, expectedSingle, 'Antigravity R2 must price only delta tokens')
+    assert.ok(
+      Math.abs((agyR1.costUsd ?? 0) + (agyR2.costUsd ?? 0) - expectedSingle * 2) < 1e-9,
+      'Antigravity 2-round sum must not double-count R1 tokens',
+    )
   })
 })

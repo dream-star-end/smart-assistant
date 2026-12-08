@@ -16,6 +16,7 @@ import type {
   RoundtablePost,
   RoundtableTurnOutcome,
 } from './types.js'
+import { ROUNDTABLE_MEMBER_TIMEOUT_ERROR } from './planner.js'
 
 export function formatJudgeVerdictPostText(parsed: ParsedJudgeVerdict, modelUsed: string): string {
   const verdictLines = [
@@ -32,6 +33,19 @@ export function formatJudgeVerdictPostText(parsed: ParsedJudgeVerdict, modelUsed
 }
 
 export function toMemberSnapshot(m: RoundtableMember): SwarmMemberSnapshot {
+  const isTimedOut = m.status !== 'killed' && m.lastOutcome === 'timeout'
+  const isFailed =
+    m.status !== 'killed' &&
+    (m.lastOutcome === 'failed' || m.lastOutcome === 'timeout' || Boolean(m.lastError?.trim()))
+  const activity = isTimedOut
+    ? '本轮超时'
+    : isFailed
+      ? '本轮失败'
+      : m.status === 'working'
+        ? '思考中'
+        : m.turnsCompleted === 0 && m.status !== 'killed'
+          ? '尚未发言'
+          : undefined
   return {
     name: m.name,
     role: 'worker',
@@ -45,12 +59,18 @@ export function toMemberSnapshot(m: RoundtableMember): SwarmMemberSnapshot {
     ...(m.selectionReason ? { selectionReason: m.selectionReason } : {}),
     costUsd: Number(m.costUsd.toFixed(6)),
     stepCount: m.turnsCompleted,
+    ...(activity ? { activity } : {}),
     unreadCount: 0,
     ...(m.lastPostSeq !== undefined ? { lastPostSeq: m.lastPostSeq } : {}),
     ...(m.lastActiveAt !== undefined ? { lastActiveAt: m.lastActiveAt } : {}),
     ...(m.inputTokens > 0 ? { inputTokens: m.inputTokens } : {}),
     ...(m.outputTokens > 0 ? { outputTokens: m.outputTokens } : {}),
-    ...(m.lastError ? { failed: true, lastError: m.lastError } : {}),
+    ...(isFailed
+      ? {
+          failed: true,
+          lastError: m.lastError?.trim() || (isTimedOut ? ROUNDTABLE_MEMBER_TIMEOUT_ERROR : '本轮执行异常'),
+        }
+      : {}),
   }
 }
 

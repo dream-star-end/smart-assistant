@@ -257,6 +257,33 @@ export function _boxCcOneShotExitSkipsCrashLoop(args: {
   return args.boxResidentCc && args.code === 0 && args.signal == null
 }
 
+export function appendMaxTurnsCliArgs(
+  args: readonly string[],
+  maxTurns: number | undefined,
+  harness: 'ccb' | 'official-cc',
+): string[] {
+  const out = [...args]
+  if (typeof maxTurns !== 'number' || !Number.isFinite(maxTurns) || maxTurns <= 0) return out
+  const normalized = String(Math.max(1, Math.floor(maxTurns)))
+  if (harness === 'ccb') {
+    // buildCcbCliArgs appends a trailing empty prompt placeholder `''`.
+    if (out.length > 0 && out[out.length - 1] === '') {
+      out.splice(out.length - 1, 0, '--max-turns', normalized)
+      return out
+    }
+    out.push('--max-turns', normalized)
+    return out
+  }
+  // official-cc declares `--add-dir` as variadic and places it last.
+  const addDirIdx = out.indexOf('--add-dir')
+  if (addDirIdx >= 0) {
+    out.splice(addDirIdx, 0, '--max-turns', normalized)
+    return out
+  }
+  out.push('--max-turns', normalized)
+  return out
+}
+
 export class SubprocessRunner extends EventEmitter {
   private proc: ChildProcessWithoutNullStreams | null = null
   /** 本 turn 解析后的 descriptor；首次 spawn 也必须看到，不能等 stdin 才补。 */
@@ -685,7 +712,7 @@ export class SubprocessRunner extends EventEmitter {
       if (epoch !== this._startEpoch) return
       this.transcriptRestoreSocket = generationRestoreSocket
     }
-    const args = harness === 'official-cc'
+    const baseArgs = harness === 'official-cc'
       ? buildOfficialClaudeCliArgs({
           readOnly: this.readOnlyTurn,
           model: this.opts.model,
@@ -715,6 +742,7 @@ export class SubprocessRunner extends EventEmitter {
           settingsFile: learningContext.settingsFile,
           structuredOutputSchema: this.opts.structuredOutputSchema,
         })
+    const args = appendMaxTurnsCliArgs(baseArgs, this.maxTurns, harness)
 
     // ── Provider-aware auth injection ──
     // CCB auth priority: ANTHROPIC_AUTH_TOKEN > CLAUDE_CODE_OAUTH_TOKEN > settings.json
@@ -1875,11 +1903,26 @@ export class SubprocessRunner extends EventEmitter {
     | undefined
   private pendingConsultRespawn = false
   private readOnlyTurn = false
+  private maxTurns: number | undefined
 
   /** Tool schemas and MCP children are spawn-scoped. Recycle on both edges. */
   setReadOnly(readOnly: boolean): void {
     if (readOnly !== this.readOnlyTurn && this.proc) this.pendingConsultRespawn = true
     this.readOnlyTurn = readOnly
+  }
+
+  /** CLI `--max-turns` is spawn-scoped. Recycle if changed on an active subprocess. */
+  setMaxTurns(maxTurns: number | undefined): void {
+    const normalized =
+      typeof maxTurns === 'number' && Number.isFinite(maxTurns) && maxTurns > 0
+        ? Math.max(1, Math.floor(maxTurns))
+        : undefined
+    if (normalized !== this.maxTurns && this.proc) this.pendingConsultRespawn = true
+    this.maxTurns = normalized
+  }
+
+  get maxTurnsLimit(): number | undefined {
+    return this.maxTurns
   }
 
   private consultTurnReceipt: string | undefined
