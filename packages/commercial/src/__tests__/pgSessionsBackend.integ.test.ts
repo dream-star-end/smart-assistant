@@ -126,6 +126,7 @@ const MIGRATION_0350 = existsSync(
 )
   ? path.resolve(here, "../db/migrations/0346_commercial_perf_timeline_and_live_snapshot.sql")
   : path.resolve(here, "../db/migrations/0350_perf_timeline_and_live_snapshot.sql");
+const MIGRATION_0367 = path.resolve(here, "../db/migrations/0367_tape_payload_compression_and_tier.sql");
 
 let pool: Pool;
 let backend: PgSessionsBackend;
@@ -309,6 +310,9 @@ before(async () => {
   `);
   await pool.query(await readFile(MIGRATION_0323, { encoding: "utf8" }));
   await pool.query(await readFile(MIGRATION_0350, { encoding: "utf8" }));
+  if (existsSync(MIGRATION_0367)) {
+    await pool.query(await readFile(MIGRATION_0367, { encoding: "utf8" }));
+  }
   migration0176EscapedNulBackfill = (
     await pool.query<NonNullable<typeof migration0176EscapedNulBackfill>>(
       `SELECT physical_record_count, logical_record_count, record_payload_bytes::text
