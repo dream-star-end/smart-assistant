@@ -32,7 +32,7 @@ export { promptPrivacyFingerprint } from './promptPrivacyPolicy.js'
  *   同步(有 __tests__/platformPrompts.test.ts 的「文件 === 常量」断言把同步固化成门)。
  */
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import {
   type SkillStore,
   MemoryDir,
@@ -750,10 +750,6 @@ export async function buildProjectSlot(ctx: PromptSlotContext): Promise<PromptSl
   if (raw === undefined && ctx.projectContext) {
     raw = ctx.projectContext.instructions
   }
-  if (raw === undefined && ctx.sessionId) {
-    raw = await lookupSessionProjectInstructions(ctx.sessionId)
-  }
-  const instructionBody = raw ? sanitizeProjectInstructionText(raw).trim() : ''
 
   let assets: ProjectAsset[] | null | undefined = ctx.projectAssets
   if (assets === undefined && ctx.frozenProjectContext) {
@@ -762,9 +758,22 @@ export async function buildProjectSlot(ctx: PromptSlotContext): Promise<PromptSl
   if (assets === undefined && ctx.projectContext) {
     assets = ctx.projectContext.assets
   }
-  if (assets === undefined && ctx.sessionId) {
-    assets = await lookupSessionProjectAssets(ctx.sessionId)
+
+  const needInstructions = raw === undefined && Boolean(ctx.sessionId)
+  const needAssets = assets === undefined && Boolean(ctx.sessionId)
+  if (needInstructions && needAssets) {
+    const [fetchedInstructions, fetchedAssets] = await Promise.all([
+      lookupSessionProjectInstructions(ctx.sessionId!),
+      lookupSessionProjectAssets(ctx.sessionId!),
+    ])
+    raw = fetchedInstructions
+    assets = fetchedAssets
+  } else if (needInstructions) {
+    raw = await lookupSessionProjectInstructions(ctx.sessionId!)
+  } else if (needAssets) {
+    assets = await lookupSessionProjectAssets(ctx.sessionId!)
   }
+  const instructionBody = raw ? sanitizeProjectInstructionText(raw).trim() : ''
   const projectSearch = ctx.projectSearch ?? isProjectSearchEnabled(process.env)
   const assetsSection =
     assets && assets.length > 0
@@ -862,6 +871,47 @@ export async function buildAgentsSlot(ctx: PromptSlotContext): Promise<PromptSlo
   return { name: 'AGENTS', content: [parts.header, ...parts.dynamic, ...parts.tips].join('\n') }
 }
 
+const COLLAB_CAPABILITY_CACHE_MAX = 256
+const collabCapabilityCache = new Map<string, { fingerprint: string; summary: string }>()
+
+/** Test helper: clears the mtime+size cache for collaborator persona capability summaries. */
+export function resetPromptSlotAssetCachesForTests(): void {
+  collabCapabilityCache.clear()
+}
+
+function readCollaboratorCapabilitySummary(personaPath: string): string {
+  let fingerprint: string
+  try {
+    const st = statSync(personaPath, { bigint: true })
+    if (!st.isFile()) return ''
+    fingerprint = `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
+  } catch {
+    collabCapabilityCache.delete(personaPath)
+    return ''
+  }
+  const cached = collabCapabilityCache.get(personaPath)
+  if (cached && cached.fingerprint === fingerprint) {
+    return cached.summary
+  }
+  let summary = ''
+  try {
+    const raw = readFileSync(personaPath, 'utf-8')
+    const capLines = raw
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'))
+    if (capLines[0]) summary = ` — ${capLines[0].slice(0, 80)}`
+  } catch {
+    return ''
+  }
+  if (collabCapabilityCache.size >= COLLAB_CAPABILITY_CACHE_MAX) {
+    const oldest = collabCapabilityCache.keys().next().value
+    if (oldest !== undefined) collabCapabilityCache.delete(oldest)
+  }
+  collabCapabilityCache.set(personaPath, { fingerprint, summary })
+  return summary
+}
+
 /** AGENTS as static text (platform capabilities header, per-model tips) plus
  *  the per-user lines (collaborator roster, delegate models). OCV5-383. */
 async function buildAgentsSlotParts(
@@ -902,18 +952,8 @@ async function buildAgentsSlotParts(
             : `${a.model}`
           : '默认模型'
         const provider = a.provider || '继承全局'
-        let capability = ''
-        try {
-          const personaPath = a.persona || paths.agentClaudeMd(a.id)
-          if (existsSync(personaPath)) {
-            const raw = readFileSync(personaPath, 'utf-8')
-            const capLines = raw
-              .split('\n')
-              .map((l) => l.trim())
-              .filter((l) => l && !l.startsWith('#'))
-            if (capLines[0]) capability = ` — ${capLines[0].slice(0, 80)}`
-          }
-        } catch {}
+        const personaPath = a.persona || paths.agentClaudeMd(a.id)
+        const capability = readCollaboratorCapabilitySummary(personaPath)
         dynamic.push(`- **${name}** (\`${a.id}\`) [${model}, ${provider}]${capability}`)
       }
 
@@ -992,7 +1032,13 @@ export async function buildSkillsSlot(ctx: PromptSlotContext): Promise<PromptSlo
         ctx.projectId ?? ctx.projectContext?.boardProjectId,
         compat,
       )
-  let skillList = await skillStore.list()
+  const [initialSkillList, usageMap] = await Promise.all([
+    skillStore.list(),
+    ctx.skillUsageMap !== undefined
+      ? Promise.resolve(ctx.skillUsageMap)
+      : getLocalSkillUsageMap().catch(() => null),
+  ])
+  let skillList = initialSkillList
   if (frozenSkills) {
     const overlay = new Set(frozenSkills.map((s) => s.name))
     skillList = skillList.filter((s) => !overlay.has(s.name))
@@ -1031,10 +1077,6 @@ export async function buildSkillsSlot(ctx: PromptSlotContext): Promise<PromptSlo
   //   2. 当前绑定项目桶 (<=4): 按 priority + 本地热度 Frecency 降序
   //   3. 用户热技能桶 (<=6): 按 priority + 本地热度 Frecency 降序(skillEvalDraft 优先保留)
   const nowMs = Date.now()
-  const usageMap =
-    ctx.skillUsageMap !== undefined
-      ? ctx.skillUsageMap
-      : await getLocalSkillUsageMap().catch(() => null)
   const draftName = ctx.skillEvalDraft?.name
   const priorityOf = (s: (typeof skillList)[number]) => s.priority ?? 0
   const usageOf = (s: (typeof skillList)[number]) => {
@@ -2155,17 +2197,26 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
     /* 探针异常不能拖垮系统提示构建 */
   }
 
-  // Layer 1: Static identity
+  // Layer 1: Static identity (synchronous; also enforces identityCompat execution guard)
   const soul = buildSoulSlot(ctx)
   if (soul) slots.push(soul)
 
-  const remoteResult = await remotePlatformSlotsPromise
+  // Run independent local slot builders (PROJECT, AGENTS, SKILLS, MEMORY, PROJECT_MEMORY)
+  // concurrently with the master platform-slots HTTP fetch so local disk/SQLite I/O overlaps
+  // network latency. Only USER depends on `remoteResult.promptPolicy`.
+  const [remoteResult, project, agentsParts, skills, memoryParts, projectMemory] = await Promise.all([
+    remotePlatformSlotsPromise,
+    buildProjectSlot(ctx),
+    buildAgentsSlotParts(ctx),
+    buildSkillsSlot(ctx),
+    buildMemorySlotParts(ctx),
+    buildProjectMemorySlot(ctx),
+  ])
   const policy = effectivePromptPrivacy(ctx.promptPolicy ?? remoteResult?.promptPolicy ?? DEFAULT_PROMPT_PRIVACY, ctx.sessionId)
   ctx = { ...ctx, promptPolicy: policy }
   const user = await buildUserSlot(ctx)
   if (user) slots.push(user)
 
-  const project = await buildProjectSlot(ctx)
   if (project) slots.push(project)
 
   // INTELLIGENT_UI 的插入点(OCV5-361):身份 / 项目之后、AGENTS(平台能力,含 htmlpreview 段)之前。
@@ -2174,13 +2225,11 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
   const iuiInsertAt = slots.length
 
   // Layer 2: Semi-static capabilities
-  const agentsParts = await buildAgentsSlotParts(ctx)
   slots.push({
     name: 'AGENTS',
     content: [agentsParts.header, ...agentsParts.dynamic, ...agentsParts.tips].join('\n'),
   })
 
-  const skills = await buildSkillsSlot(ctx)
   if (skills) slots.push(skills)
 
   // 等 remote 决策。null = personal 路径,数组 = v3 路径(可空)。
@@ -2235,7 +2284,6 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
   // Layer 3: Dynamic context
   // MEMORY 段常驻(memdir 范式):指令段不依赖存量,故 buildMemorySlot 恒返 slot;
   // 有效索引行才拼接「当前索引」,空库/全被 scan 剔除时不加空壳。
-  const memoryParts = await buildMemorySlotParts(ctx)
   slots.push({
     name: 'MEMORY',
     content: memoryParts.index
@@ -2243,7 +2291,6 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
       : memoryParts.instructions,
   })
 
-  const projectMemory = await buildProjectMemorySlot(ctx)
   if (projectMemory) slots.push(projectMemory)
 
   const tools = buildToolsSlot(ctx)
@@ -2296,26 +2343,30 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
     typeof ctx.maxTotalBytes === 'number' && Number.isSafeInteger(ctx.maxTotalBytes) && ctx.maxTotalBytes > 0
       ? ctx.maxTotalBytes
       : PROMPT_TOTAL_MAX_BYTES
-  const beforeBudgetBytes = Buffer.byteLength(
+  const initialContent =
     ordered.staticCount < 0
       ? sanitizedSlots.map((s) => s.content).join(SEPARATOR)
       : [
           ...sanitizedSlots.slice(0, ordered.staticCount).map((s) => s.content),
           PROMPT_SESSION_CONTEXT_MARKER,
           ...sanitizedSlots.slice(ordered.staticCount).map((s) => s.content),
-        ].join(SEPARATOR),
-    'utf8',
-  )
-  const budgeted = enforceGlobalPromptBudget(sanitizedSlots, ordered.staticCount, maxTotalBytes)
+        ].join(SEPARATOR)
+  const beforeBudgetBytes = Buffer.byteLength(initialContent, 'utf8')
+  const budgeted =
+    beforeBudgetBytes <= maxTotalBytes
+      ? { slots: sanitizedSlots, staticCount: ordered.staticCount, degradedSteps: [] as string[] }
+      : enforceGlobalPromptBudget(sanitizedSlots, ordered.staticCount, maxTotalBytes)
   const effectiveSlots = budgeted.slots
   let content =
-    budgeted.staticCount < 0
-      ? effectiveSlots.map((s) => s.content).join(SEPARATOR)
-      : [
-          ...effectiveSlots.slice(0, budgeted.staticCount).map((s) => s.content),
-          PROMPT_SESSION_CONTEXT_MARKER,
-          ...effectiveSlots.slice(budgeted.staticCount).map((s) => s.content),
-        ].join(SEPARATOR)
+    budgeted.degradedSteps.length === 0
+      ? initialContent
+      : budgeted.staticCount < 0
+        ? effectiveSlots.map((s) => s.content).join(SEPARATOR)
+        : [
+            ...effectiveSlots.slice(0, budgeted.staticCount).map((s) => s.content),
+            PROMPT_SESSION_CONTEXT_MARKER,
+            ...effectiveSlots.slice(budgeted.staticCount).map((s) => s.content),
+          ].join(SEPARATOR)
   if (budgeted.degradedSteps.length > 0) {
     slotsLog.warn('prompt_total_budget_degraded', {
       agentId: ctx.agentId,

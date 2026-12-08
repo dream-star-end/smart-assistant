@@ -1,10 +1,20 @@
 /**
  * Submit-path admission gates, identity/compat verification, and replay-lifecycle hooks.
  */
-import { isServiceTier, sameRemoteExecutionBackend } from '@openclaude/protocol'
+import { existsSync, realpathSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  assertIdentityCompatReady,
+  isServiceTier,
+  resolveIdentityCompat,
+  sameRemoteExecutionBackend,
+  type IdentityCompatProfile,
+} from '@openclaude/protocol'
 import {
   IdentityAssetsError,
+  fetchIdentityCompatProjection,
   getTurnDispatchByDispatchId,
+  paths,
   resolveRuntimeExecutionAgent,
   type AgentDef,
   type IdentityCompatRuntimeContext,
@@ -163,16 +173,199 @@ export async function isDispatchCancelledBeforeStart(
   )
 }
 
-export async function validateRuntimeIdentityAdmission(
+const IDENTITY_ASSETS_CACHE_MAX = 128
+
+interface CachedIdentityAdmissionEntry {
+  fingerprint: string
+  localManualPath: string
+  canonicalPersonaPath: string
+  resolved: { agent: AgentDef; context: IdentityCompatRuntimeContext }
+}
+
+const identityAdmissionCache = new Map<string, CachedIdentityAdmissionEntry>()
+let identityAdmissionCacheHits = 0
+let identityAdmissionCacheMisses = 0
+
+export function resetRuntimeIdentityAdmissionCache(): void {
+  identityAdmissionCache.clear()
+  identityAdmissionCacheHits = 0
+  identityAdmissionCacheMisses = 0
+}
+
+export function getRuntimeIdentityAdmissionCacheStats(): {
+  size: number
+  hits: number
+  misses: number
+} {
+  return {
+    size: identityAdmissionCache.size,
+    hits: identityAdmissionCacheHits,
+    misses: identityAdmissionCacheMisses,
+  }
+}
+
+function statRegularFileFingerprint(filePath: string): string | null {
+  try {
+    const st = statSync(filePath, { bigint: true })
+    if (!st.isFile()) return null
+    return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
+  } catch {
+    return null
+  }
+}
+
+function realPathOrNull(filePath: string): string | null {
+  try {
+    return realpathSync(filePath)
+  } catch {
+    return null
+  }
+}
+
+function computeIdentityAssetsFsFingerprint(args: {
+  profile: IdentityCompatProfile
+  localManualPath: string
+  canonicalPersonaPath: string
+}): string | null {
+  const { profile, localManualPath, canonicalPersonaPath } = args
+  const agentsYamlStat = statRegularFileFingerprint(paths.agentsYaml)
+  if (!agentsYamlStat) return null
+  const configStat = statRegularFileFingerprint(paths.config)
+  if (!configStat) return null
+  const localManualReal = realPathOrNull(localManualPath)
+  const localManualStat = localManualReal ? statRegularFileFingerprint(localManualReal) : null
+  if (!localManualReal || !localManualStat) return null
+  const canonicalPersonaReal = realPathOrNull(canonicalPersonaPath)
+  const canonicalPersonaStat = canonicalPersonaReal
+    ? statRegularFileFingerprint(canonicalPersonaReal)
+    : null
+  if (!canonicalPersonaReal || !canonicalPersonaStat || canonicalPersonaReal === localManualReal) {
+    return null
+  }
+  if (
+    existsSync(join(paths.agentDir(profile.legacyAgentId), 'SOUL.md')) ||
+    existsSync(join(paths.agentDir(profile.canonicalAgentId), 'SOUL.md'))
+  ) {
+    return null
+  }
+  const legacyMemDir = realPathOrNull(paths.agentMemoryDir(profile.legacyAgentId))
+  const canonicalMemDir = realPathOrNull(paths.agentMemoryDir(profile.canonicalAgentId))
+  if (!legacyMemDir || !canonicalMemDir || legacyMemDir !== canonicalMemDir) return null
+  const legacyMemMd = realPathOrNull(paths.agentMemoryMd(profile.legacyAgentId))
+  const canonicalMemMd = realPathOrNull(paths.agentMemoryMd(profile.canonicalAgentId))
+  if (!legacyMemMd || !canonicalMemMd || legacyMemMd !== canonicalMemMd) return null
+  const legacyDefaultPersonaReal = realPathOrNull(paths.agentClaudeMd(profile.legacyAgentId)) ?? ''
+  return [
+    agentsYamlStat,
+    configStat,
+    localManualReal,
+    localManualStat,
+    canonicalPersonaReal,
+    canonicalPersonaStat,
+    legacyMemDir,
+    legacyMemMd,
+    legacyDefaultPersonaReal,
+  ].join('|')
+}
+
+/**
+ * Resolves runtime identity execution agent while caching local disk asset
+ * validation and persona SHA-256 hashing by live filesystem fingerprint
+ * (`path + realpath + ino + size + mtimeNs + ctimeNs` + SOUL.md absence).
+ *
+ * The master authority projection (`fetchIdentityCompatProjection`) is ALWAYS
+ * fetched fresh so revocations, readiness changes, and HTTP errors remain
+ * strictly fail-closed on every turn.
+ */
+export async function resolveCachedRuntimeExecutionAgent(
+  requested: AgentDef,
+  deps?: {
+    fetchProjection?: typeof fetchIdentityCompatProjection
+    resolveAgent?: typeof resolveRuntimeExecutionAgent
+  },
+): Promise<{ agent: AgentDef; context: IdentityCompatRuntimeContext }> {
+  const fetchProjection = deps?.fetchProjection ?? fetchIdentityCompatProjection
+  const resolveAgent = deps?.resolveAgent ?? resolveRuntimeExecutionAgent
+  const authority = await fetchProjection()
+  if (!authority) return { agent: requested, context: {} }
+  const resolution = resolveIdentityCompat(requested.id, authority)
+  assertIdentityCompatReady(resolution)
+  if (!resolution.profile) return { agent: requested, context: {} }
+
+  const profile = resolution.profile
+  const cacheKey = JSON.stringify([
+    paths.home,
+    profile.profileId,
+    profile.legacyAgentId,
+    profile.canonicalAgentId,
+    profile.localPersonaPath,
+    profile.localSkillStorageId,
+    requested.id,
+    Array.isArray(requested.toolsets) ? requested.toolsets : null,
+  ])
+  const cached = identityAdmissionCache.get(cacheKey)
+  if (cached) {
+    const liveFp = computeIdentityAssetsFsFingerprint({
+      profile,
+      localManualPath: cached.localManualPath,
+      canonicalPersonaPath: cached.canonicalPersonaPath,
+    })
+    if (liveFp !== null && liveFp === cached.fingerprint) {
+      identityAdmissionCacheHits += 1
+      return {
+        agent: { ...cached.resolved.agent },
+        context: { ...cached.resolved.context },
+      }
+    }
+    identityAdmissionCache.delete(cacheKey)
+  }
+
+  identityAdmissionCacheMisses += 1
+  const resolved = await resolveAgent(requested, undefined, authority)
+  if (resolved.context.assets) {
+    const fsFp = computeIdentityAssetsFsFingerprint({
+      profile,
+      localManualPath: resolved.context.assets.localManualPath,
+      canonicalPersonaPath: resolved.context.assets.canonicalPersonaPath,
+    })
+    if (fsFp !== null) {
+      if (identityAdmissionCache.size >= IDENTITY_ASSETS_CACHE_MAX) {
+        const oldestKey = identityAdmissionCache.keys().next().value
+        if (oldestKey !== undefined) identityAdmissionCache.delete(oldestKey)
+      }
+      identityAdmissionCache.set(cacheKey, {
+        fingerprint: fsFp,
+        localManualPath: resolved.context.assets.localManualPath,
+        canonicalPersonaPath: resolved.context.assets.canonicalPersonaPath,
+        resolved: {
+          agent: { ...resolved.agent },
+          context: { ...resolved.context },
+        },
+      })
+    }
+  }
+  return resolved
+}
+
+/** Read-only identity resolution without session mutation or runner restart. */
+export async function resolveRuntimeIdentityAdmissionCandidate(
   session: AgentSession,
-  restartRunnerForConfigChange: (runner: AgentSession['runner']) => Promise<void>,
 ): Promise<{ agent: AgentDef; context: IdentityCompatRuntimeContext }> {
   const hermeticNoTools = session._identityCreationOpts?.hermeticNoTools === true
-  const admission = hermeticNoTools
-    ? { agent: session._identityCreationOpts?.agent ?? { id: session.agentId }, context: {} }
-    : await resolveRuntimeExecutionAgent(
-        session._identityCreationOpts?.agent ?? { id: session.agentId },
-      )
+  if (hermeticNoTools) {
+    return { agent: session._identityCreationOpts?.agent ?? { id: session.agentId }, context: {} }
+  }
+  return resolveCachedRuntimeExecutionAgent(
+    session._identityCreationOpts?.agent ?? { id: session.agentId },
+  )
+}
+
+/** Apply validated admission candidate to session and restart runner if compat fingerprint drifted. */
+export async function applyRuntimeIdentityAdmission(
+  session: AgentSession,
+  admission: { agent: AgentDef; context: IdentityCompatRuntimeContext },
+  restartRunnerForConfigChange: (runner: AgentSession['runner']) => Promise<void>,
+): Promise<{ agent: AgentDef; context: IdentityCompatRuntimeContext }> {
   if (admission.agent.id !== session.agentId) {
     throw new Error('COMPAT_CONFIG_CONFLICT: runner identity changed; reopen this session')
   }
@@ -210,6 +403,14 @@ export async function validateRuntimeIdentityAdmission(
     throw new Error('COMPAT_CONFIG_CONFLICT: runner has no validated identity context')
   }
   return admission
+}
+
+export async function validateRuntimeIdentityAdmission(
+  session: AgentSession,
+  restartRunnerForConfigChange: (runner: AgentSession['runner']) => Promise<void>,
+): Promise<{ agent: AgentDef; context: IdentityCompatRuntimeContext }> {
+  const admission = await resolveRuntimeIdentityAdmissionCandidate(session)
+  return applyRuntimeIdentityAdmission(session, admission, restartRunnerForConfigChange)
 }
 
 export function startReplayLifecycleSafely(

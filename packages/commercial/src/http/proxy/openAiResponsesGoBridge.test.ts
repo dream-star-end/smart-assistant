@@ -582,7 +582,63 @@ describe('fetch wrapper', () => {
     assert.equal(seen!.headers.get('authorization'), 'Bearer GO-KEY')
     assert.equal(seen!.headers.get('x-api-key'), null)
     assert.equal(seen!.headers.get('x-opencode-session'), 's-1')
+    assert.equal(seen!.body.prompt_cache_key, 's-1')
     assert.equal(seen!.body.store, false)
+  })
+
+  test('muse-spark multi-turn keeps stable prompt_cache_key, instructions, and prefix input (OCV5-1133)', async () => {
+    const seenBodies: Obj[] = []
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      seenBodies.push(JSON.parse(String(init.body)) as Obj)
+      return new Response(
+        sse([{ type: 'response.output_text.delta', delta: 'ok' }, completed()]),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+    const bridge = createOpenAIResponsesGoFetch(fetchImpl)
+    const turns = ccbSession(encodeResponsesToolId('call_muse_1')).map((b) => ({
+      ...b,
+      model: 'muse-spark-1.3-contributor',
+    }))
+    for (const turn of turns) {
+      const res = await bridge('x', {
+        method: 'POST',
+        headers: {
+          'x-api-key': 'GO-KEY',
+          'x-opencode-session': 'muse-stable-session-42',
+        },
+        body: JSON.stringify(turn),
+      })
+      assert.equal(res.status, 200)
+      await res.text()
+    }
+    assert.equal(seenBodies.length, 3)
+    for (const b of seenBodies) {
+      assert.equal(b.prompt_cache_key, 'muse-stable-session-42')
+      assert.equal(b.instructions, 'top system\n\n# Environment\nstable')
+    }
+    for (let i = 1; i < seenBodies.length; i++) {
+      const prev = seenBodies[i - 1]!.input as Obj[]
+      assert.deepEqual((seenBodies[i]!.input as Obj[]).slice(0, prev.length), prev)
+    }
+    // Even if a `<total_tokens>` notice appears before the first assistant message, it stays out of instructions
+    const earlyBudget = anthropicToOpenAIResponses(
+      {
+        model: 'muse-spark-1.3-contributor',
+        system: 'top system',
+        messages: [
+          { role: 'user', content: 'hi' },
+          { role: 'system', content: '<total_tokens>999 tokens left</total_tokens>' },
+        ],
+      },
+      { promptCacheKey: 'muse-stable-session-42' },
+    )
+    assert.equal(earlyBudget.instructions, 'top system')
+    assert.equal(earlyBudget.prompt_cache_key, 'muse-stable-session-42')
+    assert.deepEqual(earlyBudget.input, [
+      { role: 'user', content: 'hi' },
+      { role: 'system', content: '<total_tokens>999 tokens left</total_tokens>' },
+    ])
   })
 
   test('upstream errors are redacted; bad requests never reach upstream', async () => {
