@@ -7,36 +7,13 @@ import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
  * `cache/`, and per-launch `launch/s-<hash>/` (or `r-<random>/` / `readonly-turns/ro-<id>/`).
  */
 import { createHash, randomBytes } from 'node:crypto'
-import {
-  chmodSync,
-  closeSync,
-  constants as fsConstants,
-  existsSync,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import Database from 'better-sqlite3'
-import { type IdentityCompatRuntimeContext, identityCompatEnvironment } from '@openclaude/storage'
-
-import { paths } from '@openclaude/storage'
+import { type IdentityCompatRuntimeContext, identityCompatEnvironment, paths } from '@openclaude/storage'
 import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken, issueParentCallerToken } from '../delegateContext.js'
 import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
-import {
-  OPENCLAUDE_REMOTE_MCP_SERVER_ID,
-  OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC,
-  buildRemoteMcpBridgeEnv,
-  hasRemoteMcpBridgeEndpoint,
-  resolveMcpRemoteBridgeLaunch,
-} from '../mcpRemoteBridgeEntry.js'
+import { OPENCLAUDE_REMOTE_MCP_SERVER_ID, OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC, buildRemoteMcpBridgeEnv, hasRemoteMcpBridgeEndpoint, resolveMcpRemoteBridgeLaunch } from '../mcpRemoteBridgeEntry.js'
 import { parseLocalSwarmConcurrencyCap } from './antigravitySwarmConcurrency.js'
 import { PLATFORM_MEMORY_MCP_TOOLS } from './platformMemoryMcpTools.js'
 import {
@@ -59,14 +36,7 @@ export const ANTIGRAVITY_MCP_SERVER = 'openclaude-memory'
 /** MCP per-call timeout in seconds (`mcp_config.json` defaults to 180s without this). */
 export const ANTIGRAVITY_MCP_TOOL_TIMEOUT_SEC = 3600
 /** High-frequency tools pre-registered eagerly so >10 KB outputs return inline head/tail instead of 0-byte file stubs. */
-export const ANTIGRAVITY_EAGER_MCP_TOOLS = [
-  'oc_bash',
-  'oc_grep',
-  'oc_glob',
-  'delegate_task',
-  'skill_search',
-  'skill_view',
-] as const
+export const ANTIGRAVITY_EAGER_MCP_TOOLS = ['oc_bash', 'oc_grep', 'oc_glob', 'delegate_task', 'skill_search', 'skill_view'] as const
 
 const SUMMARY_CACHE_FILES = ['conversation_summaries.db', 'jetbox_summaries_proto.pb'] as const
 const SUMMARY_CACHE_MAX_BYTES = 64 * 1024 * 1024
@@ -179,6 +149,8 @@ export interface AntigravityPlatformProjection {
   revokeTurnTokens?: (() => void) | null
   /** Periodically renews turn-scoped broker tokens, CLI oauth expiry, and delegate-context HMAC token. */
   refreshTurnCredentials?: (nowMs?: number) => Promise<void> | void
+  /** Renews active broker tokens in place when reusing a persistent projection across turns. */
+  renewBrokerTokens?: (() => boolean) | null
 }
 
 /** Limited (openid/userinfo) Google token minted by master for one turn. */
@@ -775,18 +747,10 @@ function projectDisabledAuxiliarySwarmSkills(configDir: string): void {
   const skillsDir = privateDir(join(configDir, 'skills'))
   for (const spec of DISABLED_NATIVE_SWARM_SKILLS) {
     const dir = privateDir(join(skillsDir, spec.name))
-    const content = [
-      '---',
-      `name: ${spec.name}`,
-      'description: >-',
-      `  ${spec.description}`,
-      'disable-slash-command: true',
-      'disable-model-invocation: true',
-      '---',
-      '',
-      spec.body,
-      '',
-    ].join('\n')
+  const content = [
+    '---', `name: ${spec.name}`, 'description: >-', `  ${spec.description}`,
+    'disable-slash-command: true', 'disable-model-invocation: true', '---', '', spec.body, '',
+  ].join('\n')
     writePrivate(join(dir, 'SKILL.md'), content)
   }
 }
@@ -936,6 +900,7 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
       readOnlyGuard: turnHooks.readOnlyGuard,
       ...(turnHooks.brokerHook ? { brokerHook: turnHooks.brokerHook } : {}),
       ...(turnHooks.revokeTurnTokens ? { revokeTurnTokens: turnHooks.revokeTurnTokens } : {}),
+      ...(turnHooks.renewBrokerTokens ? { renewBrokerTokens: turnHooks.renewBrokerTokens } : {}),
     }
     projection.refreshTurnCredentials = createAntigravityTurnCredentialRefresher({
       launchHome, cliDir, credential: input.credential, delegateContextFile,
@@ -953,6 +918,12 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
   }
 }
 
+/** True while this projection still holds the active in-process lease for `launchHome`. */
+export function isAntigravityLaunchLeaseActive(projection: Pick<AntigravityPlatformProjection, 'launchHome'>): boolean {
+  const leaseId = (projection as { [LAUNCH_LEASE]?: string })[LAUNCH_LEASE]
+  return leaseId === undefined ? true : activeLaunchOwners.get(projection.launchHome) === leaseId
+}
+
 /** Remove one launch HOME. Never follows the shared symlinks or clobbers a newer turn's lease. */
 export function cleanupAntigravityLaunch(
   projection: Pick<AntigravityPlatformProjection, 'root' | 'launchHome' | 'revokeTurnTokens'>,
@@ -968,14 +939,7 @@ export function cleanupAntigravityLaunch(
   } else if (activeLaunchOwners.has(projection.launchHome)) {
     return
   }
-  removeOwnedLaunchDir(
-    projection.root,
-    resolved.bucket,
-    resolved.rel,
-    projection.launchHome,
-    leaseId,
-    Boolean(opts?.persistSummaryCache),
-  )
+  removeOwnedLaunchDir(projection.root, resolved.bucket, resolved.rel, projection.launchHome, leaseId, Boolean(opts?.persistSummaryCache))
 }
 
 export const _antigravityPlatformInternals = {
