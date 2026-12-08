@@ -41,6 +41,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       skip: ${{ steps.decide.outputs.skip }}
     steps:
@@ -147,17 +148,19 @@ jobs:
 
   ci-queue-sentinel:
     name: ci-queue-sentinel
-    needs: [same-tree]
+    needs: [same-tree, changes]
     if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: First-wave scheduling gate
-        # Give container-backed first-wave required jobs (commercial-unit, v5-ops) a short
-        # head start to claim runner slots before second-wave commercial-integ shards fan out.
+        # Wait until `changes` finishes so `suite` required jobs (typecheck, lint, gateway,
+        # storage, web-react) enqueue alongside commercial-unit and v5-ops during this 20s
+        # window before second-wave jobs (commercial-integ 9 shards, web-react-browser,
+        # node-agent-go) fan out and saturate the 20 concurrent runners.
         run: |
           echo 'first-wave jobs claiming runners'
-          sleep 15
+          sleep 20
 
   suite:
     name: ${{ matrix.name }}

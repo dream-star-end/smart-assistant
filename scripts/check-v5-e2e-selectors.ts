@@ -15,11 +15,14 @@
 // 判据:凡 e2e 里出现的 data-testid / aria-label 字面量,packages/web-react/src 的
 // **非测试源码**里必须真的写了它。找不到 → 红(要么补产品侧 testid,要么删掉这条
 // 冒充防线的断言)。
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-function parseRoot(argv: string[]): string {
-  let root = resolve(import.meta.dirname, "..");
+const DEFAULT_ROOT = resolve(import.meta.dirname, "..");
+
+function parseRoot(argv: string[]): { root: string; isCustomRoot: boolean } {
+  let root = DEFAULT_ROOT;
+  let isCustomRoot = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--root") {
@@ -29,19 +32,26 @@ function parseRoot(argv: string[]): string {
         process.exit(2);
       }
       root = resolve(val);
+      isCustomRoot = true;
     } else if (arg?.startsWith("--root=")) {
       root = resolve(arg.slice("--root=".length));
+      isCustomRoot = true;
     } else {
       console.error(`[e2e-selectors] unknown argument: ${arg}`);
       process.exit(2);
     }
   }
-  return root;
+  return { root, isCustomRoot };
 }
 
-const ROOT = parseRoot(process.argv.slice(2));
+const { root: ROOT, isCustomRoot } = parseRoot(process.argv.slice(2));
 const E2E_DIR = join(ROOT, "e2e/session-display");
 const SRC_DIR = join(ROOT, "packages/web-react/src");
+const JOURNEY_CANARY_FILES = [
+  "scripts/v5-e2e-journey-canary.mjs",
+  "scripts/lib/journey-browser.mjs",
+  "scripts/lib/journey-j5.mjs",
+];
 
 function walk(dir: string, keep: (path: string) => boolean, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
@@ -53,23 +63,77 @@ function walk(dir: string, keep: (path: string) => boolean, out: string[] = []):
   return out;
 }
 
+/** Strip JS/TS single-line and block comments without corrupting string/template literals. */
+function stripCodeComments(source: string): string {
+  let out = "";
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < source.length) {
+        const c = source[i]!;
+        out += c;
+        if (c === "\\" && i + 1 < source.length) {
+          out += source[i + 1]!;
+          i += 2;
+          continue;
+        }
+        i += 1;
+        if (c === quote) break;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < source.length && source[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+        if (source[i] === "\n") out += "\n";
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 const productionSources = walk(
   SRC_DIR,
   (p) => /\.(ts|tsx)$/.test(p) && !/\.test\.(ts|tsx)$/.test(p) && !/__tests__/.test(p),
 );
 const productionBlob = productionSources.map((p) => readFileSync(p, "utf8")).join("\n");
 
-const e2eFiles = [
-  join(E2E_DIR, "lib/ui.ts"),
-  ...walk(join(E2E_DIR, "tests"), (p) => p.endsWith(".spec.ts")),
-];
+const e2eFiles: string[] = [];
+const uiFile = join(E2E_DIR, "lib/ui.ts");
+const testsDir = join(E2E_DIR, "tests");
+if (!isCustomRoot || existsSync(uiFile)) e2eFiles.push(uiFile);
+if (!isCustomRoot || existsSync(testsDir)) {
+  e2eFiles.push(...walk(testsDir, (p) => p.endsWith(".spec.ts")));
+}
+for (const rel of JOURNEY_CANARY_FILES) {
+  const full = join(ROOT, rel);
+  if (!isCustomRoot && !existsSync(full)) {
+    throw new Error(`[e2e-selectors] 缺少商业部署旅程脚本 ${rel},拒绝漏检`);
+  }
+  if (existsSync(full)) e2eFiles.push(full);
+}
 
 type Finding = { kind: string; value: string; where: string };
 const missing: Finding[] = [];
 const checked: Finding[] = [];
 
 for (const file of e2eFiles) {
-  const text = readFileSync(file, "utf8");
+  const text = stripCodeComments(readFileSync(file, "utf8"));
   const where = file.slice(ROOT.length + 1);
   const testIds = new Set<string>([
     ...[...text.matchAll(/getByTestId\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]),
@@ -81,7 +145,11 @@ for (const file of e2eFiles) {
   for (const value of testIds) {
     const finding = { kind: "data-testid", value, where };
     checked.push(finding);
-    if (!productionBlob.includes(`data-testid="${value}"`) && !productionBlob.includes(`"${value}"`)) {
+    if (
+      !productionBlob.includes(`data-testid="${value}"`)
+      && !productionBlob.includes(`"${value}"`)
+      && !productionBlob.includes(`'${value}'`)
+    ) {
       missing.push(finding);
     }
   }

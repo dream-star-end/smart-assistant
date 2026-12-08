@@ -82,6 +82,78 @@ GATE_BUN_KEY = {
 }
 TOP_DOC_EXCLUDES = frozenset({"docs", "evals", "e2e"})
 EXCLUDED_SCRIPT_PREFIX = "scripts/v5-e2e-"
+EXCLUDED_ORCHESTRATION_SCRIPTS = frozenset({
+    "deploy-v5.sh",
+    "deploy-v5-selfhost.sh",
+    "deploy-v3.sh",
+    "oc-sync-preflight.ts",
+    "check-v5-fix-trailers.sh",
+    "check-v5-incident-regressions.ts",
+    "__tests__",
+})
+EXCLUDED_ORCHESTRATION_PREFIXES = (
+    "v5-deploy-",
+    "v5-release-",
+    "v5-e2e-",
+    "v5-selfhost-",
+)
+EXCLUDED_LIB_EXACT = frozenset({
+    "v5-commercial-release-policy.sh",
+    "v5-host-admission.sh",
+    "v5-commercial-cutover-idle.sh",
+    "v5-commercial-bluegreen-stage.sh",
+    "v5-prebuilt-resume.sh",
+    "v5-prebuilt-resume.mjs",
+    "v5-release-artifacts.sh",
+    "v5-commercial-gate-cache.sh",
+    "v5-commercial-local-gate-cache.py",
+})
+EXCLUDED_LIB_PREFIXES = (
+    "journey-",
+    "user-contract",
+    "v5-validation-journey",
+)
+DEPLOY_LANE_FUNC_NAMES = (
+    "_run_lane_remote_proofs",
+    "_run_lane_local_nodb",
+    "_run_box_prep",
+    "_run_lane_box_nodb",
+    "_run_lane_db_serial",
+)
+DEPLOY_V5_SOURCED_SCRIPTS = (
+    "scripts/deploy-v5.sh",
+    "scripts/v5-runtime-release-lib.sh",
+    "scripts/v5-hot-config-lib.sh",
+    "scripts/v5-host-maint-lib.sh",
+    "scripts/v5-branch-policy.sh",
+    "scripts/v5-deploy-state-lib.sh",
+    "scripts/lib/v5-commercial-release-policy.sh",
+    "scripts/lib/v5-host-admission.sh",
+    "scripts/lib/v5-commercial-cutover-idle.sh",
+    "scripts/lib/v5-commercial-bluegreen-stage.sh",
+    "scripts/lib/assert-flavor.sh",
+    "scripts/lib/flavor-rules.json",
+    "scripts/lib/v5-prebuilt-resume.sh",
+    "scripts/lib/v5-release-artifacts.sh",
+    "scripts/lib/v5-commercial-gate-cache.sh",
+)
+# Gates that explicitly read or source deploy orchestration scripts must bind
+# those exact paths so narrowing base_items never causes a false cache hit.
+GATE_EXTRA_PATHS: dict[str, tuple[str, ...]] = {
+    "grok-cli-compatibility": DEPLOY_V5_SOURCED_SCRIPTS,
+    "cursor-sand-inference": (
+        "scripts/deploy-v5.sh",
+        "scripts/v5-selfhost-master-release-lib.sh",
+    ),
+    "delegate-billing-requestid": (
+        "scripts/deploy-v5.sh",
+        "scripts/v5-selfhost-master-release-lib.sh",
+    ),
+    "ccb-mcp-availability": (
+        "scripts/deploy-v5.sh",
+        "scripts/v5-selfhost-master-release-lib.sh",
+    ),
+}
 REGULAR_MODES = frozenset({"100644", "100755"})
 ALLOWED_TREE_OR_REG_MODES = frozenset({"040000", "100644", "100755"})
 CCB_WEB_EXTRA_PATHS = (
@@ -345,17 +417,64 @@ def compute_scope_digests(
         if name == "packages" or name in TOP_DOC_EXCLUDES:
             continue
         if name == "scripts" and (mode, otype) == ("040000", "tree"):
-            # OCV5-962: Expand scripts/ direct children and exclude live browser canary
-            # scripts/v5-e2e-* so E2E edits do not bust all 21 backend/gateway/storage gates.
+            # Narrow scripts/ in base_items: exclude deployment orchestration, E2E canaries,
+            # and unit test trees so edits to deploy-v5.sh / v5-deploy-* / v5-release-* /
+            # v5-e2e-* / oc-sync-preflight.ts / scripts/__tests__/* do not bust unrelated
+            # gates. Gates that read deploy-v5.sh bind it explicitly via GATE_EXTRA_PATHS.
             script_children = sorted(
                 (path.removeprefix("scripts/"), val)
                 for path, val in all_entries.items()
                 if path.startswith("scripts/")
                 and "/" not in path.removeprefix("scripts/")
-                and not path.startswith(EXCLUDED_SCRIPT_PREFIX)
             )
             for child_name, (cmode, cotype, coid) in script_children:
+                if child_name in EXCLUDED_ORCHESTRATION_SCRIPTS or child_name.startswith(
+                    EXCLUDED_ORCHESTRATION_PREFIXES
+                ):
+                    continue
+                if child_name == "lib" and (cmode, cotype) == ("040000", "tree"):
+                    lib_children = sorted(
+                        (path.removeprefix("scripts/lib/"), val)
+                        for path, val in all_entries.items()
+                        if path.startswith("scripts/lib/")
+                        and "/" not in path.removeprefix("scripts/lib/")
+                    )
+                    for lib_name, (lmode, lotype, loid) in lib_children:
+                        if lib_name in EXCLUDED_LIB_EXACT:
+                            continue
+                        if lib_name.endswith(".test.ts") or lib_name.endswith(".test.mjs"):
+                            continue
+                        if lib_name.startswith(EXCLUDED_LIB_PREFIXES):
+                            continue
+                        base_items.append(f"scripts/lib:{lib_name}={lmode}:{lotype}:{loid}")
+                    continue
                 base_items.append(f"scripts:{child_name}={cmode}:{cotype}:{coid}")
+            # Bind exact gate-invocation lane functions extracted from scripts/deploy-v5.sh
+            # so changing any gate's CLI args, env vars, or wiring in deploy-v5.sh immediately
+            # invalidates cached receipts, while unrelated orchestration edits stay hot.
+            deploy_ent = all_entries.get("scripts/deploy-v5.sh")
+            if deploy_ent is not None:
+                dmode, dotype, doid = deploy_ent
+                if dmode in REGULAR_MODES and dotype == "blob":
+                    deploy_src = git_run(repo, "cat-file", "blob", doid).decode("utf-8", errors="replace")
+                    lane_blocks: list[str] = []
+                    for fn_name in DEPLOY_LANE_FUNC_NAMES:
+                        m_start = re.search(rf"^([ \t]*){re.escape(fn_name)}\(\)\s*\{{", deploy_src, re.M)
+                        if not m_start:
+                            continue
+                        indent = m_start.group(1)
+                        m_end = re.search(rf"^{re.escape(indent)}\}}", deploy_src[m_start.end():], re.M)
+                        if m_end:
+                            body = deploy_src[m_start.start():m_start.end() + m_end.end()]
+                            lane_blocks.append(f"{fn_name}\0{body}")
+                    if len(lane_blocks) == len(DEPLOY_LANE_FUNC_NAMES):
+                        lane_digest = hashlib.sha256("\n".join(lane_blocks).encode("utf-8")).hexdigest()
+                        base_items.append(f"deploy_lanes_sha256={lane_digest}")
+                    else:
+                        # Fail closed to the full deploy-v5.sh blob if lane signatures cannot be extracted.
+                        base_items.append(f"scripts:deploy-v5.sh={dmode}:{dotype}:{doid}")
+                else:
+                    base_items.append(f"scripts:deploy-v5.sh={dmode}:{dotype}:{doid}")
             continue
         base_items.append(f"top:{name}={mode}:{otype}:{oid}")
 
@@ -458,6 +577,23 @@ def compute_scope_digests(
         "full": full_items,
     }
 
+    def collect_regular_extras(paths: tuple[str, ...]) -> tuple[bool, list[str]]:
+        tokens: list[str] = []
+        for extra_path in paths:
+            parts_p = extra_path.split("/")
+            for idx in range(1, len(parts_p)):
+                anc = "/".join(parts_p[:idx])
+                if anc in all_entries and all_entries[anc][:2] != ("040000", "tree"):
+                    return False, []
+            if extra_path not in all_entries:
+                tokens.append(f"extra:{extra_path}=missing")
+            else:
+                emode, eotype, eoid = all_entries[extra_path]
+                if emode not in REGULAR_MODES or eotype != "blob":
+                    return False, []
+                tokens.append(f"extra:{extra_path}={emode}:{eotype}:{eoid}")
+        return True, tokens
+
     bun_ids = {
         "master": master_bun_id.strip(),
         "codex": codex_bun_id.strip(),
@@ -470,6 +606,11 @@ def compute_scope_digests(
         remote_token = (
             f"remote_node={clean_remote_node}" if gate_id in REMOTE_STAGING_GATES else "remote_node=not-used"
         )
+        gate_items = scope_lists[scope_name]
+        extra_paths = GATE_EXTRA_PATHS.get(gate_id)
+        if extra_paths and scope_name != "full":
+            extras_ok, extra_tokens = collect_regular_extras(extra_paths)
+            gate_items = [*gate_items, *extra_tokens] if extras_ok else full_items
         h = hashlib.sha256()
         for token in (
             SCHEMA,
@@ -482,7 +623,7 @@ def compute_scope_digests(
             f"runtime_image={runtime_img.strip()}",
             f"runtime_image_id={runtime_img_id.strip()}",
             bun_token,
-            *scope_lists[scope_name],
+            *gate_items,
         ):
             h.update(token.encode("utf-8") + b"\0")
         gate_digests[gate_id] = h.hexdigest()

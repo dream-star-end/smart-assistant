@@ -39,48 +39,76 @@ emit() { # <true|false> <why>
 commit="$(gh api "repos/$repo/git/commits/$sha" 2>/dev/null)" || emit false "查询 commit 失败"
 tree="$(jq -r '.tree.sha // empty' <<<"$commit" 2>/dev/null)"
 [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || emit false "取不到 tree"
-parents="$(jq -r '.parents[]?.sha // empty' <<<"$commit" 2>/dev/null)"
-[[ -n "$parents" ]] || emit false "没有父提交"
+parents="$(jq -r '.parents[]?.sha // empty' <<<"$commit" 2>/dev/null || true)"
+pr_heads="$(gh api "repos/$repo/commits/$sha/pulls" 2>/dev/null \
+  | jq -r --arg sha "$sha" '.[]? | select(.merged_at != null and (.merge_commit_sha == null or .merge_commit_sha == "" or .merge_commit_sha == $sha)) | .head.sha // empty' 2>/dev/null || true)"
+candidates="$(printf '%s\n%s\n' "$parents" "$pr_heads" | awk '/^[0-9a-f]{40}$/ && !seen[$0]++')"
+[[ -n "$candidates" ]] || emit false "没有父提交或关联已合并 PR"
 
 while IFS= read -r p; do
   [[ "$p" =~ ^[0-9a-f]{40}$ ]] || continue
   ptree="$(gh api "repos/$repo/git/commits/$p" --jq '.tree.sha' 2>/dev/null)" || continue
   if [[ "$ptree" != "$tree" ]]; then
-    echo "  · 父 ${p:0:12}:tree 不同,不复用"
+    echo "  · 候选 ${p:0:12}:tree 不同,不复用"
     continue
   fi
   latest="$(gh api "repos/$repo/actions/workflows/$workflow/runs?head_sha=$p&event=pull_request&per_page=50" \
     --jq '[.workflow_runs[]] | sort_by(.created_at) | last | if . == null then "" else "\(.status) \(.conclusion // "none") \(.id) \(.run_attempt // 1)" end' 2>/dev/null)" || continue
   read -r st concl rid attempt <<<"$latest"
   if [[ "$st" != completed || "$concl" != success || ! "$rid" =~ ^[0-9]+$ || ! "${attempt:-}" =~ ^[1-9][0-9]*$ ]]; then
-    echo "  · 父 ${p:0:12}:tree 相同但最近的 pull_request 运行不是全绿(${latest:-无运行})"
+    echo "  · 候选 ${p:0:12}:tree 相同但最近的 pull_request 运行不是全绿(${latest:-无运行})"
     continue
   fi
   rm -rf "$work/a"
   if ! gh run download "$rid" -R "$repo" -n ci-tested-tree -D "$work/a" >/dev/null 2>&1; then
-    echo "  · 父 ${p:0:12}:运行 $rid 没有 ci-tested-tree 产物(或下载失败),无法证明被测 tree"
+    echo "  · 候选 ${p:0:12}:运行 $rid 没有 ci-tested-tree 产物(或下载失败),无法证明被测 tree"
     continue
   fi
   tested="$(tr -d '[:space:]' <"$work/a/tree" 2>/dev/null)"
   coverage="$(tr -d '[:space:]' <"$work/a/coverage" 2>/dev/null || true)"
   art_rid="$(tr -d '[:space:]' <"$work/a/run_id" 2>/dev/null || true)"
   art_attempt="$(tr -d '[:space:]' <"$work/a/run_attempt" 2>/dev/null || true)"
-  if [[ -n "$art_rid" && "$art_rid" != "$rid" ]]; then
-    echo "  · 父 ${p:0:12}:ci-tested-tree run_id=${art_rid} ≠ 运行 $rid,拒绝复用"
+  if [[ -z "$art_rid" || "$art_rid" != "$rid" ]]; then
+    echo "  · 候选 ${p:0:12}:ci-tested-tree run_id=${art_rid:-missing} ≠ 运行 $rid,拒绝复用"
     continue
   fi
-  if [[ -n "$art_attempt" && "$art_attempt" != "$attempt" ]]; then
-    echo "  · 父 ${p:0:12}:ci-tested-tree run_attempt=${art_attempt} ≠ 运行 attempt=$attempt,拒绝复用"
+  if [[ ! "$art_attempt" =~ ^[1-9][0-9]*$ ]]; then
+    echo "  · 候选 ${p:0:12}:ci-tested-tree run_attempt=${art_attempt:-missing} 非法或缺失,拒绝复用"
     continue
+  fi
+  if [[ "$art_attempt" != "$attempt" ]]; then
+    # gh run rerun --failed 不会重跑上一轮已绿的 tested-tree job,因此产物保留首次绿跑的
+    # art_attempt(< attempt),而同一 run_id 的 checkout tree 不可变。仅当 art_rid == rid、
+    # 1 <= art_attempt < attempt,且分页核验 runs/$rid/jobs 证实 tested-tree 的 run_attempt
+    # 严格等于 art_attempt 且除 same-tree-evidence 外全部 job 均为 completed + success/neutral 时放行。
+    if (( art_attempt > attempt )); then
+      echo "  · 候选 ${p:0:12}:ci-tested-tree run_attempt=${art_attempt} > 运行 attempt=$attempt,拒绝复用"
+      continue
+    fi
+    branch_enc="$(printf '%s' "${CI_PROTECTED_BRANCH:-feat/v5-aurora-rewrite}" | sed 's|/|%2F|g')"
+    req_json="$(gh api "repos/$repo/branches/${branch_enc}/protection/required_status_checks" --jq '.contexts // []' 2>/dev/null || echo '[]')"
+    rerun_jobs_ok="$(gh api --paginate "repos/$repo/actions/runs/$rid/jobs?per_page=100" 2>/dev/null \
+      | jq -s -r --arg art_att "$art_attempt" --argjson req "$req_json" '
+          [.[].jobs[]?] as $jobs
+          | ($jobs | length > 0)
+          and ($req | type == "array" and length > 0)
+          and ([$jobs[] | select(.name == "tested-tree" and .status == "completed" and .conclusion == "success" and (.run_attempt | tostring) == $art_att)] | length > 0)
+          and ([$req[] as $ctx | select([$jobs[] | select(.name == $ctx and .status == "completed" and (.conclusion == "success" or .conclusion == "neutral"))] | length == 0)] | length == 0)
+          and ([$jobs[] | select(.name != "same-tree-evidence") | select(.status != "completed" or (.conclusion != "success" and .conclusion != "neutral"))] | length == 0)
+        ' 2>/dev/null || echo false)"
+    if [[ "$rerun_jobs_ok" != "true" ]]; then
+      echo "  · 候选 ${p:0:12}:ci-tested-tree run_attempt=${art_attempt} < attempt=$attempt 且无法核验 rerun --failed tested-tree 与全部非 skip job 绿态,拒绝复用"
+      continue
+    fi
   fi
   if [[ "$tested" == "$tree" ]]; then
     if [[ "$coverage" != "full" ]]; then
-      echo "  · 父 ${p:0:12}:运行 $rid 为裁剪 PR 运行(coverage=${coverage:-missing}),push 不复用、必须全量执行"
+      echo "  · 候选 ${p:0:12}:运行 $rid 为裁剪 PR 运行(coverage=${coverage:-missing}),push 不复用、必须全量执行"
       continue
     fi
-    emit true "pull_request 运行 $rid(attempt=$attempt head ${p:0:12})全绿(coverage=full),且其被测 tree 与本 commit 的 tree 相同"
+    emit true "pull_request 运行 $rid(attempt=$attempt art_attempt=${art_attempt:-$attempt} head ${p:0:12})全绿(coverage=full),且其被测 tree 与本 commit 的 tree 相同"
   fi
-  echo "  · 父 ${p:0:12}:运行 $rid 被测 tree=${tested:-?} ≠ 本 commit tree=$tree(base 在运行后变过)"
-done <<<"$parents"
+  echo "  · 候选 ${p:0:12}:运行 $rid 被测 tree=${tested:-?} ≠ 本 commit tree=$tree(base 在运行后变过)"
+done <<<"$candidates"
 
 emit false "没有「被测 tree 与本 commit 相同且全绿」的 pull_request 运行"

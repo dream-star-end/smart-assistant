@@ -139,6 +139,11 @@ classify_path() {
       AREA_VAL[gateway]=true
       AREA_VAL[commercial_integ]=true
       ;;
+    e2e/session-display/incident-waivers.json|e2e/session-display/incidents.json)
+      # Consumed by check:v5:incidents (suite web-react fast incidents lane) and v5-ops,
+      # not by web-react runtime/vitest/browser or gateway/storage/commercial_integ.
+      AREA_VAL[incidents]=true
+      ;;
     packages/web-react/*|e2e/*)
       AREA_VAL[web_react]=true
       AREA_VAL[incidents]=true
@@ -196,6 +201,9 @@ classify_path() {
       ;;
     scripts/lib/resolve-browser.mjs)
       AREA_VAL[browser]=true
+      ;;
+    scripts/check-v5-incident-regressions.ts|scripts/oc-sync-preflight.ts)
+      AREA_VAL[incidents]=true
       ;;
     scripts/check-v5-e2e-selectors.ts|scripts/check-v5-tutorials.ts|*tutorial-sync-history.jsonl)
       AREA_VAL[web_react]=true
