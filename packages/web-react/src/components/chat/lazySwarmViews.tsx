@@ -66,13 +66,12 @@ export function SwarmPlaybookPopoverLazy(props: SwarmPlaybookPopoverProps) {
     <LazyBoundary
       fallback={
         props.open ? (
-          <span
-            role="status"
+          <output
             data-testid="swarm-playbook-loading"
             className="ml-1.5 inline-flex items-center rounded-full border border-border bg-surface px-2.5 py-1 text-caption text-muted shadow-soft"
           >
             剧本加载中…
-          </span>
+          </output>
         ) : null
       }
     >
