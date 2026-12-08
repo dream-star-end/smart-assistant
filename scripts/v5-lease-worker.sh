@@ -217,14 +217,14 @@ SQL
   wlog "lease $id $from→$to: $detail"
 }
 
-enqueue_lease_outbox() { # <id> <kind> <body> [db_key]  (不改状态)
-  local tk tt key="${4:-}"
+enqueue_lease_outbox() { # <id> <kind> <body> [db_key] [session_dedupe_like]  (不改状态)
+  local tk tt key="${4:-}" dedupe_like="${5:-}"
   [[ -n "$key" ]] || key="lease:$1:$2:$(lease_sql "SELECT strftime('%Y%m%d%H','now');")"
   IFS=$'\t' read -r tk tt < <(lease_callback_target "$1")
   lease_tx <<SQL || { wlog "enqueue_lease_outbox $1 $2 写失败"; return 0; }
 .bail on
 BEGIN IMMEDIATE;
-$(lease_outbox_sql "$key" "$1" "$2" "$tk" "$tt" "$3")
+$(lease_outbox_deduped_sql "$key" "$1" "$2" "$tk" "$tt" "$3" "$dedupe_like")
 COMMIT;
 SQL
 }
@@ -262,12 +262,13 @@ SQL
         "$(lease_body_satisfied "$id" "$want" "$rel" "$live_sha" "$same")"
     fi
   done <<<"$rows"
+  lease_expire_stale_pending_alerts "" 0
 }
 
 
 # ---------- 5 发车 ----------
 # OCV5-439:发版主工作树落后 origin tip 时只做 fast-forward。检出的不是发版分支 / 有未提交改动 /
-# HEAD 不是 tip 的祖先(分叉)/ ff 本身失败 → 不动工作树、不发车,向等待中的 ride 告警(每小时一次)。
+# HEAD 不是 tip 的祖先(分叉)/ ff 本身失败 → 不动工作树、不发车,定向向当事 ride 告警(每小时一次,按会话去重)。
 canonical_fast_forward() { # <head> <tip>
   local head="$1" tip="$2" branch why=""
   branch="$(git -C "$LEASE_REPO_ROOT" symbolic-ref -q --short HEAD || true)"
@@ -286,18 +287,19 @@ canonical_fast_forward() { # <head> <tip>
     return 0
   fi
   wlog "工作树 HEAD ${head:0:12} 无法快进到 origin tip ${tip:0:12}: $why;不覆盖、不发车"
-  local id hour tk tt body
+  local id hour tk tt body targets
   hour="$(lease_sql "SELECT strftime('%Y%m%d%H','now');")"
   body="$(lease_body_ff_blocked "$LEASE_REPO_ROOT" "$head" "$tip" "$why")"
+  targets="$(lease_select_failure_target_ids "$RESOURCE" "$tip" 2>/dev/null || true)"
   while read -r id; do
     [[ -n "$id" ]] || continue
     IFS=$'\t' read -r tk tt < <(lease_callback_target "$id")
     lease_tx <<SQL || true
 BEGIN IMMEDIATE;
-$(lease_outbox_sql "lease:$id:ff-blocked:$hour" "$id" alert "$tk" "$tt" "$body")
+$(lease_outbox_deduped_sql "lease:$id:ff-blocked:$hour" "$id" alert "$tk" "$tt" "$body" "lease:%:ff-blocked:$hour")
 COMMIT;
 SQL
-  done < <(lease_sql "SELECT id FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")
+  done <<<"$targets"
   return 1
 }
 
@@ -404,8 +406,20 @@ worker_pre_ci_blast_radius_gate() { # <40-hex-tip> [base-sha]
     base_sha="$(git -C "$LEASE_REPO_ROOT" rev-parse --verify --quiet "${tip}^^{commit}" 2>/dev/null || true)"
   fi
 
+  # OCV5-1159: 同 tip 已拒绝且无新登记的当事 ride 时直接阻断，保护保留 registered 的非当事乘客免于 30s 死循环重跑审计。
+  local prev_rej="" fresh_culprit=""
+  prev_rej="$(lease_sql "SELECT MAX(created_at) FROM event WHERE subject_id='$(lease_q "$tip")' AND event='pre-ci-blast-radius-rejected';" 2>/dev/null || true)"
+  if [[ -n "$prev_rej" ]]; then
+    fresh_culprit="$(lease_sql "SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride' AND want_sha='$(lease_q "$tip")' AND created_at > '$(lease_q "$prev_rej")';" 2>/dev/null || echo 0)"
+    if [[ "$fresh_culprit" == "0" ]]; then
+      wlog "✗ [pre-ci-governor] tip ${tip:0:12} 已被前置审计拒绝，同车非当事 rides 保持排队等待新 tip"
+      return 1
+    fi
+  fi
+
   local first_ticket="" blast_out="" blast_rc=0
-  first_ticket="$(lease_sql "SELECT ticket_ref FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride' AND ticket_ref IS NOT NULL AND ticket_ref <> '' ORDER BY seq ASC LIMIT 1;" 2>/dev/null || true)"
+  first_ticket="$(lease_sql "SELECT ticket_ref FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride' AND want_sha='$(lease_q "$tip")' AND ticket_ref IS NOT NULL AND ticket_ref <> '' ORDER BY seq DESC LIMIT 1;" 2>/dev/null || true)"
+  [[ -n "$first_ticket" ]] || first_ticket="$(lease_sql "SELECT ticket_ref FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride' AND ticket_ref IS NOT NULL AND ticket_ref <> '' ORDER BY seq ASC LIMIT 1;" 2>/dev/null || true)"
 
   blast_out="$(
     export REPO_ROOT="$LEASE_REPO_ROOT"
@@ -432,13 +446,20 @@ worker_pre_ci_blast_radius_gate() { # <40-hex-tip> [base-sha]
     evidence="${evidence:0:$max_chars}...(truncated, total=${#evidence} chars)"
   fi
 
-  wlog "✗ [pre-ci-governor] tip ${tip:0:12} 前置 DDL/爆破半径审计拒绝 (rc=${blast_rc}, base=${base_sha:+${base_sha:0:12}}${base_sha:-<root>})，立即将待发 rides 转为 failed 并写入 outbox"
-  local rid=""
+  wlog "✗ [pre-ci-governor] tip ${tip:0:12} 前置 DDL/爆破半径审计拒绝 (rc=${blast_rc}, base=${base_sha:+${base_sha:0:12}}${base_sha:-<root>})，定向将当事 rides 转为 failed 并写入 outbox（同车非当事 rides 保持排队）"
+  local rid="" targets=""
+  targets="$(lease_select_failure_target_ids "$RESOURCE" "$tip" 2>/dev/null || true)"
   while read -r rid; do
     [[ -n "$rid" ]] || continue
     transition_with_outbox "$rid" registered failed "pre-ci-blast-radius-rejected(${tip:0:12})" \
       "$(lease_body_failed "$rid" "前置 DDL/爆破半径审计拒绝 (tip ${tip:0:12})" "$evidence")" || true
-  done < <(lease_sql "SELECT id FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride' ORDER BY seq ASC;")
+  done <<<"$targets"
+  lease_tx <<SQL || true
+BEGIN IMMEDIATE;
+$(lease_event_sql "$tip" "pre-ci-blast-radius-rejected" "$ACTOR" "rc=$blast_rc")
+COMMIT;
+SQL
+  lease_expire_stale_pending_alerts "$tip" 0
   return 1
 }
 
@@ -458,6 +479,8 @@ dispatch_train() {
 
   git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
   tip="$(lease_remote_tip)" || { wlog "读不到 origin tip"; return 0; }
+  # OCV5-1159: 远端 tip 前进后第一时间作废旧 tip 仍 pending 的 CI 告警，防止 in_flight 积压连环重放。
+  lease_expire_stale_pending_alerts "$tip" 0
   # target 必须 ⊇ 所有 pending want_sha
   miss="$(lease_sql "SELECT want_sha FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';" \
           | while read -r w; do lease_sha_contained "$w" "$tip" || echo "$w"; done)"
@@ -487,8 +510,8 @@ dispatch_train() {
   fi
   # 同一 target 上一班由执行器自己上报 failed(门禁/构建拒绝 = 确定性失败)→ 不自动重发
   # (2026-09-05 实测:0274 迁移门拒绝后 worker 每 15min 烧一班)。worker 对账判的 failed(planned 超时、执行器被外力杀)不受此限。
-  # 在那班结束前登记的 ride 置 failed 并回调(design-v2 §2.2:train failed 且无法自动重发 → failed);
-  # 之后新登记的 ride 是人工决定,允许再发一班。
+  # OCV5-1159: 仅把当事 ride(want_sha=tip；无匹配时取最新代表)置 failed 并回调，不连坐同车非当事 rides；
+  # 只有在该班结束之后新登记(created_at > ffin)的 ride 才允许同 target 再发一班。
   local lastf ftid ffin freason flog
   lastf="$(lease_sql -separator $'\t' "SELECT t.id,t.finished_at,COALESCE(t.reason,''),COALESCE(t.log_path,'') FROM train t
              WHERE t.resource='$RESOURCE' AND t.target_sha='$tip' AND t.status='failed'
@@ -496,14 +519,24 @@ dispatch_train() {
              ORDER BY t.seq DESC LIMIT 1;")"
   if [[ -n "$lastf" ]]; then
     IFS=$'\t' read -r ftid ffin freason flog <<<"$lastf"
-    local rid
-    while read -r rid; do
-      [[ -n "$rid" ]] || continue
-      transition_with_outbox "$rid" registered failed "train $ftid(target ${tip:0:12})failed,同 target 不自动重发" \
-        "$(lease_body_failed "$rid" "列车 $ftid 失败: $freason" "${flog:-无日志}(target ${tip:0:12} 仍是分支 tip;修复后 push 新 tip 或人工放行后再 register)")"
-    done < <(lease_sql "SELECT id FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride' AND created_at <= '$(lease_q "$ffin")';")
+    local already_notified="" rid targets new_rides
+    already_notified="$(lease_sql "SELECT 1 FROM event WHERE subject_id='$(lease_q "$ftid")' AND event='train-failed-notified' LIMIT 1;" 2>/dev/null || true)"
+    if [[ -z "$already_notified" ]]; then
+      targets="$(lease_select_failure_target_ids "$RESOURCE" "$tip" "created_at <= '$(lease_q "$ffin")'" 2>/dev/null || true)"
+      while read -r rid; do
+        [[ -n "$rid" ]] || continue
+        transition_with_outbox "$rid" registered failed "train $ftid(target ${tip:0:12})failed,同 target 不自动重发" \
+          "$(lease_body_failed "$rid" "列车 $ftid 失败: $freason" "${flog:-无日志}(target ${tip:0:12} 仍是分支 tip;修复后 push 新 tip 或人工放行后再 register)")"
+      done <<<"$targets"
+      lease_tx <<SQL || true
+BEGIN IMMEDIATE;
+$(lease_event_sql "$ftid" "train-failed-notified" "$ACTOR" "target=$tip")
+COMMIT;
+SQL
+    fi
+    new_rides="$(lease_sql "SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride' AND created_at > '$(lease_q "$ffin")';")"
+    [[ "$new_rides" -gt 0 ]] || { wlog "tip ${tip:0:12} 上一班 $ftid 已 failed 且无新 ride,不发车"; return 0; }
     pending="$(lease_sql "SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")"
-    [[ "$pending" -gt 0 ]] || { wlog "tip ${tip:0:12} 上一班 $ftid 已 failed 且无新 ride,不发车"; return 0; }
   fi
   # 取 deploy.lock(fd 8,与 deploy 脚本同一把;取到就持有并传给执行器继承)
   mkdir -p "$(dirname "$LEASE_DEPLOY_LOCK")" 2>/dev/null || true
@@ -649,6 +682,7 @@ task_cli() {
 }
 
 deliver_outbox() {
+  lease_expire_stale_pending_alerts "" 0
   local rows id tid kind tkind target body attempts
   rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY created_at LIMIT 20;")"
   [[ -n "$rows" ]] || return 0

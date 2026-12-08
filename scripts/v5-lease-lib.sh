@@ -198,6 +198,120 @@ lease_callback_target() { # <lease_id> → 打印 "kind\ttarget"
   else printf 'log\t-\n'; fi
 }
 
+# 同 lease_outbox_sql，但当 target_kind='session' 且指定 session_id_like 时，
+# 若该 session 已存在匹配该模式的 pending/delivered outbox（即使属于同会话另一条旧 lease_id），
+# 则不再重复插入，防止按 (session_key, tip/hour) 维度的重复唤醒。
+lease_outbox_deduped_sql() { # <db-key> <lease_id> <kind> <target_kind> <target> <body> [session_id_like]
+  local key="$1" lid="$2" kind="$3" tkind="$4" target="$5" body="$6" dedupe_like="${7:-}"
+  local tid
+  tid="$(lease_transport_id "$key")"
+  if [[ "$tkind" == "session" && -n "$dedupe_like" ]]; then
+    printf "INSERT OR IGNORE INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,attempts,next_attempt_at,deadline,created_at)
+SELECT '%s','%s','%s','%s','%s','%s','%s','pending',0,strftime('%%Y-%%m-%%dT%%H:%%M:%%SZ','now'),
+       strftime('%%Y-%%m-%%dT%%H:%%M:%%SZ','now','+%d seconds'),'%s'
+ WHERE NOT EXISTS (
+   SELECT 1 FROM outbox
+    WHERE target_kind='session' AND target='%s' AND id LIKE '%s'
+      AND status IN ('pending','delivered')
+ );" \
+      "$(lease_q "$key")" "$tid" "$(lease_q "$lid")" "$(lease_q "$kind")" "$(lease_q "$tkind")" \
+      "$(lease_q "$target")" "$(lease_q "$body")" "$LEASE_NOTIFY_DEADLINE_SECONDS" "$(lease_now)" \
+      "$(lease_q "$target")" "$(lease_q "$dedupe_like")"
+  else
+    lease_outbox_sql "$key" "$lid" "$kind" "$tkind" "$target" "$body"
+  fi
+}
+
+# OCV5-1159: 失败/阻断回调定向归因 + 按会话去重。
+# - 存在 want_sha = tip 的当事 ride 时，仅返回这些当事 rides（同一 callback_session_key 只留最新 1 条），
+#   绝不连坐唤醒车上早先排队的无关会话；
+# - 若队列中没有任何 want_sha = tip 的 ride（车外裸 push 卡住全车），仅唤醒最新 1 条 session ride
+#   （并保留非 session 的 ticket/log 代表），防止全车广播轰炸同时避免静默卡死。
+lease_select_failure_target_ids() { # <resource> <tip_sha> [extra_where_sql]
+  local res="$1" tip="$2" extra="${3:-}"
+  local res_q tip_q where_base
+  res_q="$(lease_q "$res")"
+  tip_q="$(lease_q "$tip")"
+  where_base="resource='$res_q' AND status='registered' AND mode='ride'${extra:+ AND ($extra)}"
+  lease_sql "
+WITH cand AS (
+  SELECT id, seq, want_sha, callback_session_key, ticket_ref, owner
+    FROM lease
+   WHERE $where_base
+),
+culprits AS (
+  SELECT * FROM cand WHERE want_sha = '$tip_q'
+),
+has_culprit AS (
+  SELECT CASE WHEN EXISTS(SELECT 1 FROM culprits) THEN 1 ELSE 0 END AS v
+),
+selected AS (
+  SELECT id, seq FROM (
+    SELECT id, seq,
+           ROW_NUMBER() OVER (
+             PARTITION BY CASE WHEN callback_session_key IS NOT NULL AND callback_session_key <> ''
+                               THEN 's:' || callback_session_key
+                               ELSE 'n:' || id END
+             ORDER BY seq DESC
+           ) AS rn
+      FROM culprits
+  ) WHERE (SELECT v FROM has_culprit) = 1 AND rn = 1
+  UNION ALL
+  SELECT id, seq FROM (
+    SELECT id, seq,
+           ROW_NUMBER() OVER (ORDER BY seq DESC) AS rn
+      FROM cand
+     WHERE callback_session_key IS NOT NULL AND callback_session_key <> ''
+  ) WHERE (SELECT v FROM has_culprit) = 0 AND rn = 1
+  UNION ALL
+  SELECT id, seq FROM (
+    SELECT id, seq,
+           ROW_NUMBER() OVER (
+             PARTITION BY COALESCE(ticket_ref, ''), owner
+             ORDER BY seq DESC
+           ) AS rn
+      FROM cand
+     WHERE callback_session_key IS NULL OR callback_session_key = ''
+  ) WHERE (SELECT v FROM has_culprit) = 0 AND rn = 1
+)
+SELECT id FROM selected ORDER BY seq DESC;
+"
+}
+
+# OCV5-1159: 作废过时的 pending alert outbox（仅动 kind='alert'，绝不碰 satisfied/failed/revoked/granted/train_alert）。
+# - 关联 lease 已不再是 registered 的 pending alert → expired
+# - 远端 tip 前进后，针对旧 tip 的 ci-failed / ci-pending-timeout pending alert → expired
+# - clear_current_tip=1（当前 tip CI 转绿或重跑）时，当前 tip 尚未投递的 ci-failed / ci-pending-timeout 也一并 expired
+lease_expire_stale_pending_alerts() { # [current_tip] [clear_current_tip:0|1]
+  local tip="${1:-}" clear_cur="${2:-0}" tip_q="" cond_tip=""
+  if [[ "$tip" =~ ^[0-9a-f]{40}$ ]]; then
+    tip_q="$(lease_q "$tip")"
+    if [[ "$clear_cur" == "1" ]]; then
+      cond_tip="OR id LIKE 'lease:%:ci-failed:%' OR id LIKE 'lease:%:ci-pending-timeout:%'"
+    else
+      cond_tip="OR (id LIKE 'lease:%:ci-failed:%' AND id NOT LIKE 'lease:%:ci-failed:${tip_q}')
+        OR (id LIKE 'lease:%:ci-pending-timeout:%' AND id NOT LIKE 'lease:%:ci-pending-timeout:${tip_q}:%')"
+    fi
+  fi
+  lease_tx <<SQL || true
+BEGIN IMMEDIATE;
+UPDATE outbox
+   SET status = 'expired',
+       last_error = CASE
+         WHEN lease_id IN (SELECT id FROM lease WHERE status <> 'registered') THEN 'superseded:lease-closed'
+         WHEN '$clear_cur' = '1' THEN 'superseded:ci-recovered-or-rerunning'
+         ELSE 'superseded:tip-advanced'
+       END
+ WHERE status = 'pending'
+   AND kind = 'alert'
+   AND (
+     lease_id IN (SELECT id FROM lease WHERE status <> 'registered')
+     $cond_tip
+   );
+COMMIT;
+SQL
+}
+
 # ---------- 权威事实读取(只读) ----------
 
 # live 当前 sourceCommit;survivor 未 committed 时返回空(不可据以结算)。

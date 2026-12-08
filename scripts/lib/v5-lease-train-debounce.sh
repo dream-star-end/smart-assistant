@@ -393,63 +393,97 @@ worker_sha_ci_green() { # <40-hex-sha>
 }
 
 # 将非终态 CI gate 通知按显式 dedupe_key 写入 outbox（不改变 ride 的 registered 状态；使用白名单 kind=alert）。
-_worker_enqueue_ci_gate_alert() { # <lease_id> <dedupe_key> <body>
-  local rid="$1" key="$2" body="$3" tk="" tt=""
+# 可选 session_dedupe_like 用于按 (session_key, tip) 维度去重，防止同会话多条 ride 重复唤醒。
+_worker_enqueue_ci_gate_alert() { # <lease_id> <dedupe_key> <body> [session_dedupe_like]
+  local rid="$1" key="$2" body="$3" session_like="${4:-}" tk="" tt=""
   if declare -F enqueue_lease_outbox >/dev/null 2>&1; then
-    enqueue_lease_outbox "$rid" alert "$body" "$key" || true
+    enqueue_lease_outbox "$rid" alert "$body" "$key" "$session_like" || true
     return 0
   fi
-  if declare -F lease_outbox_sql >/dev/null 2>&1 && declare -F lease_callback_target >/dev/null 2>&1 && declare -F lease_tx >/dev/null 2>&1; then
+  if declare -F lease_callback_target >/dev/null 2>&1 && declare -F lease_tx >/dev/null 2>&1; then
     IFS=$'\t' read -r tk tt < <(lease_callback_target "$rid")
+    local insert_sql=""
+    if declare -F lease_outbox_deduped_sql >/dev/null 2>&1; then
+      insert_sql="$(lease_outbox_deduped_sql "$key" "$rid" alert "$tk" "$tt" "$body" "$session_like")"
+    elif declare -F lease_outbox_sql >/dev/null 2>&1; then
+      insert_sql="$(lease_outbox_sql "$key" "$rid" alert "$tk" "$tt" "$body")"
+    else
+      return 0
+    fi
     lease_tx <<SQL || { wlog "_worker_enqueue_ci_gate_alert $rid 写失败"; return 0; }
 .bail on
 BEGIN IMMEDIATE;
-$(lease_outbox_sql "$key" "$rid" alert "$tk" "$tt" "$body")
+$insert_sql
 COMMIT;
 SQL
   fi
 }
 
 # 发车前对当前远端 tip 执行三态 CI 分类门：
-# - success         → 返回 0，放行建 train / 发车
-# - pending         → 返回 1，绝不建 train、绝不结算 ride 为 failed，保持 registered 等待下一 30s tick
-# - pending_timeout → 返回 1，发告警（仍明确区分超时与真红），绝不误杀 ride 为 CI 红，等待下一 tick
-# - failed          → 返回 1，清晰记录 CI 终态红并按 lease_id+tip 去重写入 alert outbox，保持 ride=registered，不启动注定失败的 deploy
+# - success         → 返回 0，作废残留 pending CI 告警，放行建 train / 发车
+# - pending         → 返回 1，作废过时 pending CI 告警，绝不建 train、绝不结算 ride 为 failed，保持 registered 等待下一 30s tick
+# - pending_timeout → 返回 1，定向发告警（白名单 kind=alert，按 session+tip+hour 去重），绝不误杀 ride 为 CI 红，等待下一 tick
+# - failed          → 返回 1，作废旧 tip pending 告警并定向归因写入 alert outbox（按 session+tip 去重），保持 ride=registered，不启动注定失败的 deploy
 worker_pre_dispatch_ci_gate() { # <40-hex-tip-sha>
-  local tip="$1" out="" st="" detail=""
+  local tip="$1" out="" st="" detail="" res="${RESOURCE:-deploy:selfhost}"
   worker_ci_precheck_applicable || return 0
   out="$(worker_sha_ci_status "$tip")"
   IFS=$'\t' read -r st detail <<<"$out"
   case "$st" in
     success)
+      if declare -F lease_expire_stale_pending_alerts >/dev/null 2>&1; then
+        lease_expire_stale_pending_alerts "$tip" 1
+      fi
       wlog "✓ [ci-gate] tip ${tip:0:12} 全部必需 CI 已绿灯: $detail"
       return 0
       ;;
     pending)
+      if declare -F lease_expire_stale_pending_alerts >/dev/null 2>&1; then
+        lease_expire_stale_pending_alerts "$tip" 1
+      fi
       wlog "⏳ [ci-gate] tip ${tip:0:12} CI 仍在运行/排队 ($detail)，保持 ride=registered，不建 train、不误判失败，下 30s tick 重查"
       return 1
       ;;
     pending_timeout)
+      if declare -F lease_expire_stale_pending_alerts >/dev/null 2>&1; then
+        lease_expire_stale_pending_alerts "$tip" 0
+      fi
       wlog "⚠ [ci-gate] tip ${tip:0:12} CI pending 超出宽限 ($detail；区别于终态红，保持 ride=registered 暂不发车)"
-      if declare -F enqueue_lease_outbox >/dev/null 2>&1; then
-        local rid=""
+      if declare -F lease_sql >/dev/null 2>&1; then
+        local rid="" hour="" targets=""
+        hour="$(lease_sql "SELECT strftime('%Y%m%d%H','now');" 2>/dev/null || date -u +%Y%m%d%H)"
+        if declare -F lease_select_failure_target_ids >/dev/null 2>&1; then
+          targets="$(lease_select_failure_target_ids "$res" "$tip" 2>/dev/null || true)"
+        else
+          targets="$(lease_sql "SELECT id FROM lease WHERE resource='$(lease_q "$res")' AND status='registered' AND mode='ride';" 2>/dev/null || true)"
+        fi
         while read -r rid; do
           [[ -n "$rid" ]] || continue
-          enqueue_lease_outbox "$rid" ci_pending_timeout \
-            "⏰ [CI pending 超时提醒] tip ${tip:0:12} 必需 CI 仍处于 pending 状态（未报终态失败）：${detail}。你的 ride(${rid}) 仍保持 registered 排队，绿灯后自动发车。"
-        done < <(lease_sql "SELECT id FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';" 2>/dev/null || true)
+          _worker_enqueue_ci_gate_alert "$rid" "lease:${rid}:ci-pending-timeout:${tip}:${hour}" \
+            "⏰ [CI pending 超时提醒] tip ${tip:0:12} 必需 CI 仍处于 pending 状态（未报终态失败）：${detail}。你的 ride(${rid}) 仍保持 registered 排队，绿灯后自动发车。" \
+            "lease:%:ci-pending-timeout:${tip}:${hour}"
+        done <<<"$targets"
       fi
       return 1
       ;;
     failed)
+      if declare -F lease_expire_stale_pending_alerts >/dev/null 2>&1; then
+        lease_expire_stale_pending_alerts "$tip" 0
+      fi
       wlog "✗ [ci-gate] tip ${tip:0:12} 必需 CI 终态失败 ($detail)，拒绝启动注定失败的 deploy（等待修复推送新 tip）"
       if declare -F lease_sql >/dev/null 2>&1; then
-        local rid="" res="${RESOURCE:-deploy:selfhost}" detail_text="${detail:-unknown}"
+        local rid="" detail_text="${detail:-unknown}" targets=""
+        if declare -F lease_select_failure_target_ids >/dev/null 2>&1; then
+          targets="$(lease_select_failure_target_ids "$res" "$tip" 2>/dev/null || true)"
+        else
+          targets="$(lease_sql "SELECT id FROM lease WHERE resource='$(lease_q "$res")' AND status='registered' AND mode='ride';" 2>/dev/null || true)"
+        fi
         while read -r rid; do
           [[ -n "$rid" ]] || continue
           _worker_enqueue_ci_gate_alert "$rid" "lease:${rid}:ci-failed:${tip}" \
-            "❌ [CI 终态失败] 远端 tip ${tip:0:12} 必需 CI 终态失败（${detail_text}），列车已暂缓发车。你的 ride(${rid}) 仍保持 registered 排队，修复并推送新 tip 过绿后自动发车。"
-        done < <(lease_sql "SELECT id FROM lease WHERE resource='$(lease_q "$res")' AND status='registered' AND mode='ride';" 2>/dev/null || true)
+            "❌ [CI 终态失败] 远端 tip ${tip:0:12} 必需 CI 终态失败（${detail_text}），列车已暂缓发车。你的 ride(${rid}) 仍保持 registered 排队，修复并推送新 tip 过绿后自动发车。" \
+            "lease:%:ci-failed:${tip}"
+        done <<<"$targets"
       fi
       return 1
       ;;

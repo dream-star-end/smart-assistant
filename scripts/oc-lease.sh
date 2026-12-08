@@ -124,9 +124,58 @@ cmd_register() {
     cb_note="回调:none(不唤醒会话；${ticket:+面板评论 $ticket}${ticket:-仅 worker 日志/status})"
   fi
 
+  # 4) OCV5-1159: 同会话新 register 自动识别可取代的旧 registered ride（旧 want_sha 已被新 sha 包含，
+  #    且未绑定显式 releasePolicy）。若任一被取代旧 ride 要求 full lane，则新 ride 继承 full 避免降级。
+  local -a supersede_ids=()
+  local supersede_sql=""
+  if [[ -n "$sk" && "$requested_mode" == "legacy" ]]; then
+    local old_id="" old_sha="" old_lane=""
+    while IFS='|' read -r old_id old_sha old_lane; do
+      [[ -n "$old_id" && -n "$old_sha" && "$old_sha" != "$sha" ]] || continue
+      if lease_sha_contained "$old_sha" "$sha"; then
+        supersede_ids+=("$old_id")
+        if [[ "$old_lane" == "full" && "$lane" == "auto" ]]; then
+          lane="full"
+        fi
+      fi
+    done < <(lease_sql "SELECT id||'|'||COALESCE(want_sha,'')||'|'||COALESCE(lane,'auto')
+                          FROM lease
+                         WHERE resource='$(lease_q "$resource")'
+                           AND mode='ride'
+                           AND status='registered'
+                           AND callback_session_key='$(lease_q "$sk")'
+                           AND json_extract(COALESCE(result_json,'{}'),'$.request.releasePolicy') IS NULL
+                           AND json_extract(COALESCE(result_json,'{}'),'$.releasePolicyBinding') IS NULL
+                         ORDER BY seq ASC;" 2>/dev/null || true)
+  fi
+
   # Registration and exact policy idempotency share one SQLite transaction.
 local id now receipt selected_id inserted lp_views
 id="$(lease_new_id ls)"; now="$(lease_now)"
+if (( ${#supersede_ids[@]} > 0 )); then
+  local sid_old=""
+  for sid_old in "${supersede_ids[@]}"; do
+    supersede_sql+="
+UPDATE lease
+   SET status='cancelled',
+       result_json=json_set(COALESCE(result_json,'{}'),'$.supersededBy','$id'),
+       updated_at='$now'
+ WHERE id='$(lease_q "$sid_old")' AND status='registered'
+   AND (SELECT inserted FROM _lp_registration)=1;
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT '$(lease_q "$sid_old")','cancelled','$(lease_q "$owner")',
+        'superseded by $id (sha=$sha)','$now'
+  WHERE (SELECT inserted FROM _lp_registration)=1
+    AND EXISTS (SELECT 1 FROM lease WHERE id='$(lease_q "$sid_old")' AND status='cancelled' AND json_extract(COALESCE(result_json,'{}'),'$.supersededBy')='$id');
+UPDATE outbox
+   SET status='expired',
+       last_error='superseded:by-newer-ride'
+ WHERE lease_id='$(lease_q "$sid_old")'
+   AND status='pending'
+   AND kind='alert'
+   AND (SELECT inserted FROM _lp_registration)=1;"
+  done
+fi
 lp_views="$(lease_policy_views_sql "$resource")" || lease_die 'policy SQL准备失败'
 receipt="$(lease_tx <<SQL
 .bail on
@@ -168,6 +217,7 @@ INSERT INTO event(subject_id,event,actor,detail,created_at)
  SELECT '$id','registered','$(lease_q "$owner")',
  'resource=$(lease_q "$resource") sha=$sha lane=$lane policy=$requested_mode allow_inflight=$allow_inflight ticket=$(lease_q "$ticket")',
  '$now' WHERE (SELECT inserted FROM _lp_registration)=1;
+$supersede_sql
 COMMIT;
 SELECT json_object('id',id,'inserted',inserted) FROM _lp_registration;
 SQL
@@ -181,6 +231,9 @@ if [[ "$inserted" == 0 ]]; then
 fi
 id="$selected_id"
   echo "✓ lease $id 已登记:$resource/$mode want=${sha:0:12} owner=$owner lane=$lane allow_inflight=$allow_inflight"
+  if (( ${#supersede_ids[@]} > 0 )); then
+    echo "  已自动取代同会话旧 ride: ${supersede_ids[*]}"
+  fi
   echo "  $cb_note"
   echo "  当前: origin tip ${tip:0:12};live ${live_sha:-未知/未committed}"
   echo "▶ 请立即收口本回合。worker 每 30s 调度:锁空即发一班列车带上所有已登记 sha;结果将按上方实际回调落点送达；面板评论不等于原会话已唤醒。"
