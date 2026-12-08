@@ -3999,4 +3999,59 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
       previewOpenApiSpy.mockRestore();
     }
   });
+
+  test("插件商店自动分页拉全量市场连接器并支持「社区发布」胶囊筛选", async () => {
+    mockedGetConnectors.mockResolvedValue(catalog());
+    mockedSearchMarketplace.mockImplementation(async (_auth, _q, _kind, _limit, offset = 0) => {
+      if (offset === 0) {
+        return {
+          results: [
+            {
+              slug: "official-connector-1",
+              kind: "connector",
+              artifactKind: "plugin",
+              name: "官方示例插件",
+              description: "平台官方插件",
+              tags: [],
+              official: true,
+            },
+          ],
+          method: "all",
+          hasMore: true,
+        };
+      }
+      return {
+        results: [
+          {
+            slug: "community-crm-page2",
+            kind: "connector",
+            artifactKind: "plugin",
+            name: "社区 CRM 连接器",
+            description: "第 2 页社区发布的插件",
+            tags: ["CRM"],
+            official: false,
+          },
+        ],
+        method: "all",
+        hasMore: false,
+      };
+    });
+
+    render(
+      <ToastProvider>
+        <ConnectorsTab auth={auth} layout="workspace" />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("社区 CRM 连接器")).toBeInTheDocument();
+    expect(mockedSearchMarketplace).toHaveBeenCalledWith(auth, "", "connector", 50, 0);
+    expect(mockedSearchMarketplace).toHaveBeenCalledWith(auth, "", "connector", 50, 1);
+
+    const communityPill = await screen.findByTestId("plugin-category-community");
+    expect(communityPill).toHaveTextContent("社区发布");
+    fireEvent.click(communityPill);
+
+    expect(screen.getByText("社区 CRM 连接器")).toBeInTheDocument();
+    expect(screen.queryByText("官方示例插件")).not.toBeInTheDocument();
+  });
 });

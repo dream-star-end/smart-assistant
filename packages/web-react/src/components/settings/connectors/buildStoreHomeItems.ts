@@ -20,6 +20,7 @@ export interface BuildStoreHomeItemsInput {
   matchedServerByPresetSlug: ReadonlyMap<string, RemoteMcpServerView>;
   customRemoteServers: readonly RemoteMcpServerView[];
   discoverableMarketConnectors: readonly MarketplaceCard[];
+  communityConnectorSlugs?: ReadonlySet<string>;
   directory: ReadonlyMap<string, PluginEntry>;
   data: ConnectorsResponse | null;
   preferencesKnown: boolean;
@@ -37,6 +38,7 @@ export function buildStoreHomeItems({
   matchedServerByPresetSlug,
   customRemoteServers,
   discoverableMarketConnectors,
+  communityConnectorSlugs,
   directory,
   data,
   preferencesKnown,
@@ -70,6 +72,7 @@ export function buildStoreHomeItems({
         statusTone: row.enabled ? row.tone : "neutral",
         sourceKind: "store",
         canToggle: true,
+        isCommunity: communityConnectorSlugs?.has(c.key) || undefined,
       };
     }),
     ...localPlugins.map((p): StoreHomeItem => {
@@ -131,6 +134,7 @@ export function buildStoreHomeItems({
         statusTone: row.enabled ? row.tone : "neutral",
         sourceKind: "store",
         canToggle: true,
+        isCommunity: communityConnectorSlugs?.has(c.key) || undefined,
       };
     }),
     ...consumerStorePresets.map((preset): StoreHomeItem => {

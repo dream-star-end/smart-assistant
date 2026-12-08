@@ -5,7 +5,6 @@ import type {
   DeclarativeCatalogEntry,
   RuntimePluginCatalogEntry,
 } from "../../lib/connectors";
-import type { PluginStoreSectionId } from "../../lib/pluginStoreCatalog";
 import type { RemoteMcpServerView } from "../../lib/remoteMcpApi";
 import type { RemoteMcpPreset } from "../../lib/remoteMcpPresets";
 import type { MarketplaceCard, MarketplaceMyPublish } from "../../lib/types";
@@ -28,7 +27,11 @@ import {
 } from "./connectors/types";
 import { useConnectorAutoAuthEffects } from "./connectors/useConnectorAutoAuthEffects";
 import { useConnectorsData } from "./connectors/useConnectorsData";
-import { PluginStoreHome, type StoreHomeItem } from "./plugins/PluginStoreHome";
+import {
+  type PluginStoreFilterId,
+  PluginStoreHome,
+  type StoreHomeItem,
+} from "./plugins/PluginStoreHome";
 
 export type { ConnectorsTabProps };
 
@@ -60,7 +63,7 @@ export function ConnectorsTab({
   onDetailOpenChange,
 }: ConnectorsTabProps) {
   const isWorkspace = layout === "workspace";
-  const [storeSection, setStoreSection] = useState<PluginStoreSectionId | "all">("all");
+  const [storeSection, setStoreSection] = useState<PluginStoreFilterId | "all">("all");
   const [selected, setSelected] = useState<string | null>(null);
 
   // Dialog & modal UI states
@@ -362,6 +365,7 @@ export function ConnectorsTab({
             matchedServerByPresetSlug: c.matchedServerByPresetSlug,
             customRemoteServers: c.customRemoteServers,
             discoverableMarketConnectors: c.discoverableMarketConnectors,
+            communityConnectorSlugs: c.communityConnectorSlugs,
             directory: c.directory,
             data: c.data,
             preferencesKnown: c.preferencesKnown,
@@ -379,6 +383,7 @@ export function ConnectorsTab({
       c.matchedServerByPresetSlug,
       c.customRemoteServers,
       c.discoverableMarketConnectors,
+      c.communityConnectorSlugs,
       c.directory,
       c.data,
       c.preferencesKnown,

@@ -822,7 +822,7 @@ export const TUTORIAL_TOPICS = {
   },
   "skills-training": {
     featureId: "skills-training",
-    contentVersion: 10,
+    contentVersion: 11,
     intro:
       "技能是一套在合适场景下自动启用的可复用工作流程，包含操作规范、参考资料与脚本。在侧栏「更多工具 → 技能」里，你可以浏览推荐并一键安装，也能让 AI 帮你把常用做法沉淀成个人专属技能。",
     outcome: "把一次成功的复杂做法固化成标准技能，以后一句话就能稳定复现高质量交付。",
@@ -834,7 +834,7 @@ export const TUTORIAL_TOPICS = {
     steps: [
       {
         title: "按分类筛选或搜索所需技能",
-        body: "从左侧栏「更多工具 → 技能」进入，使用「效率工具」「研发编程」「科研学术」「办公文档」等分类胶囊筛选，或直接搜索关键词定位目标技能。",
+        body: "从左侧栏「更多工具 → 技能」进入，使用「全部」「社区发布」「效率工具」「研发编程」「科研学术」「办公文档」等分类胶囊筛选全部公开技能，或直接搜索关键词定位目标技能。",
         image: "/tutorials/steps/skills-training-step-1.webp",
       },
       {

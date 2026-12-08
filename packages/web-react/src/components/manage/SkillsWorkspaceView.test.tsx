@@ -1083,4 +1083,60 @@ describe("SkillsWorkspaceView 内嵌社区发布与我的发布状态闭环", ()
       expect(within(dialog).getAllByDisplayValue("一站式办公文档与汇报生成").length).toBeGreaterThanOrEqual(1);
     });
   });
+
+  test("技能商店首屏自动分页拉全量（突破 50 条截断）并支持「社区发布」标签筛选与社区角标", async () => {
+    const searchSpy = vi.spyOn(api, "searchMarketplace").mockImplementation(async (_auth, q, _kind, _limit, offset = 0) => {
+      if (q) return { results: [], method: "keyword", hasMore: false };
+      if (offset === 0) {
+        return {
+          results: [
+            {
+              slug: "official-office",
+              kind: "skill",
+              name: "官方办公套件",
+              description: "平台官方内置技能",
+              tags: ["办公"],
+              category: "office-docs",
+              featuredRank: 1,
+              official: true,
+            },
+          ],
+          method: "all",
+          hasMore: true,
+        };
+      }
+      return {
+        results: [
+          {
+            slug: "macro-investment-framework",
+            kind: "skill",
+            name: "宏观投资与风险管理框架",
+            description: "第 51 条之后的社区用户发布技能",
+            tags: ["金融", "风控"],
+            category: "finance-business",
+            official: false,
+          },
+        ],
+        method: "all",
+        hasMore: false,
+      };
+    });
+
+    renderWorkspace();
+    const recList = await screen.findByTestId("skills-recommended-list");
+    // 首屏「全部」同时包含第 1 页官方与第 2 页社区技能
+    expect(within(recList).getByText("官方办公套件")).toBeInTheDocument();
+    expect(within(recList).getByText("宏观投资与风险管理框架")).toBeInTheDocument();
+    expect(within(recList).getByTestId("skill-community-badge-macro-investment-framework")).toHaveTextContent("社区");
+    expect(within(recList).queryByTestId("skill-community-badge-official-office")).toBeNull();
+    expect(searchSpy).toHaveBeenCalledWith(auth, "", "skill", 50, 0);
+    expect(searchSpy).toHaveBeenCalledWith(auth, "", "skill", 50, 1);
+
+    // 点击「社区发布」胶囊，仅保留社区技能，过滤掉官方技能
+    const communityPill = screen.getByTestId("skill-category-community");
+    expect(communityPill).toHaveTextContent("社区发布");
+    fireEvent.click(communityPill);
+    expect(within(recList).getByText("宏观投资与风险管理框架")).toBeInTheDocument();
+    expect(within(recList).queryByText("官方办公套件")).not.toBeInTheDocument();
+  });
 });

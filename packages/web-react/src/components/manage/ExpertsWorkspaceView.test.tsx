@@ -934,66 +934,85 @@ describe("ExpertsWorkspaceView", () => {
         preset: false,
       },
     ]);
-    const searchSpy = vi.spyOn(api, "searchMarketplace").mockImplementation(async (_auth, q) => {
-      if (q === "量化投研") {
+    const searchSpy = vi
+      .spyOn(api, "searchMarketplace")
+      .mockImplementation(async (_auth, q, _kind, _limit, offset = 0) => {
+        if (q === "量化投研") {
+          return {
+            results: [
+              {
+                slug: "quant-analyst-51",
+                kind: "agent",
+                name: "量化投研专家",
+                description: "第 51 条之后的社区专家，经后端检索命中",
+                tags: ["金融", "量化"],
+                category: "office-docs",
+                installCount: 42,
+              },
+            ],
+            method: "keyword",
+            hasMore: true,
+          } as Awaited<ReturnType<typeof api.searchMarketplace>>;
+        }
+        if (offset > 0) {
+          return {
+            results: [
+              {
+                slug: "page2-designer",
+                kind: "agent",
+                name: "品牌视觉专家",
+                description: "第二页自动翻页加载出的社区专家",
+                tags: ["视觉", "品牌"],
+                category: "daily-tools",
+                installCount: 88,
+              },
+            ],
+            method: "all",
+            hasMore: false,
+          } as Awaited<ReturnType<typeof api.searchMarketplace>>;
+        }
         return {
-          results: [
-            {
-              slug: "quant-analyst-51",
-              kind: "agent",
-              name: "量化投研专家",
-              description: "第 51 条之后的社区专家，经后端检索命中",
-              tags: ["金融", "量化"],
-              category: "office-docs",
-              installCount: 42,
-            },
-          ],
-          method: "keyword",
-          hasMore: false,
+          results: MARKET_CARDS,
+          method: "all",
+          hasMore: true,
         } as Awaited<ReturnType<typeof api.searchMarketplace>>;
-      }
-      return {
-        results: MARKET_CARDS,
-        method: "all",
-        hasMore: true,
-      } as Awaited<ReturnType<typeof api.searchMarketplace>>;
-    });
+      });
     const pageSpy = vi
       .spyOn(expertLocalApi, "searchMarketplaceAgentsPage")
       .mockResolvedValue({
         results: [
           {
-            slug: "page2-designer",
+            slug: "quant-analyst-52",
             kind: "agent",
-            name: "品牌视觉专家",
-            description: "第二页加载出的社区专家",
-            tags: ["视觉", "品牌"],
-            category: "daily-tools",
-            installCount: 88,
+            name: "宏观量化专家",
+            description: "搜索结果第 2 页加载出的社区专家",
+            tags: ["金融", "宏观"],
+            category: "office-docs",
+            installCount: 30,
           },
         ],
-        method: "all",
+        method: "keyword",
         hasMore: false,
       });
 
     renderView();
 
     await screen.findByTestId("expert-card-job-advisor");
+    // 首屏自动翻页拉全量，第 2 页社区专家直接可见
+    expect(await screen.findByTestId("expert-card-page2-designer")).toBeInTheDocument();
     expect(screen.getByTestId("expert-identity-badge-main")).toHaveTextContent("默认");
     expect(screen.getByTestId("expert-identity-badge-coding-assistant")).toHaveTextContent("官方");
     expect(screen.getByTestId("expert-identity-badge-installed-community")).toHaveTextContent("已安装");
     expect(screen.getByTestId("expert-identity-badge-job-advisor")).toHaveTextContent("社区");
 
-    // 点击「加载更多社区专家」分页加载第 2 页
-    const loadMoreBtn = await screen.findByTestId("experts-load-more");
-    fireEvent.click(loadMoreBtn);
-    await waitFor(() => {
-      expect(pageSpy).toHaveBeenCalledWith(auth, { q: "", limit: 50, offset: MARKET_CARDS.length });
-      expect(screen.getByTestId("expert-card-page2-designer")).toBeInTheDocument();
-    });
-    expect(screen.queryByTestId("experts-load-more")).not.toBeInTheDocument();
+    // 点击「社区发布」胶囊仅展示社区专家，不含官方/默认专家
+    fireEvent.click(screen.getByTestId("expert-category-community"));
+    expect(screen.getByTestId("expert-card-job-advisor")).toBeInTheDocument();
+    expect(screen.getByTestId("expert-card-page2-designer")).toBeInTheDocument();
+    expect(screen.queryByTestId("expert-card-coding-assistant")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("expert-category-all"));
 
-    // 输入关键词后 250ms 防抖触发后端检索，命超过首屏 50 条截断的社区专家
+    // 输入关键词后 250ms 防抖触发后端检索，若搜索结果 hasMore=true 仍支持点「加载更多社区专家」
     fireEvent.change(screen.getByLabelText("搜索专家或专家团"), {
       target: { value: "量化投研" },
     });
@@ -1004,6 +1023,13 @@ describe("ExpertsWorkspaceView", () => {
       },
       { timeout: 1500 },
     );
+    const loadMoreBtn = await screen.findByTestId("experts-load-more");
+    fireEvent.click(loadMoreBtn);
+    await waitFor(() => {
+      expect(pageSpy).toHaveBeenCalledWith(auth, { q: "量化投研", limit: 50, offset: 1 });
+      expect(screen.getByTestId("expert-card-quant-analyst-52")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("experts-load-more")).not.toBeInTheDocument();
   });
 
   test("已安装专家详情页挂载「高级 / 项目上下文」折叠区，未安装社区专家不展示（P1-2）", async () => {
