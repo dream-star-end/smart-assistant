@@ -3033,12 +3033,6 @@ cmd_cutover() {
           esac
         fi
         if [[ "$joint_rc" == 79 ]]; then cutover_clog "  ✗ dual-slot recovery_required(rc=79);禁止外层补偿覆写"; return 79; fi
-        if [[ "${HOTCFG_SAGA_ROLLING_BACK:-0}" == 1 && ! -e "$MASTER_RELEASES_ROOT/.manual-recovery-required" ]] && cutover_smoke_healthz_only; then
-          cutover_clog "  ✓ saga 已完成回滚至旧现场且 /healthz 绿;跳过重复 cutover_rollback_inplace"
-          cutover_persist_phase "rolling-back" || true
-          cutover_disarm_for_rollback || cutover_clog "  ⚠ saga 回滚后 disarm-for-rollback 失败"
-          return 1
-        fi
         local comp_rc=0
         cutover_compensate "joint-activate" || comp_rc=$?
         [[ "${CUTOVER_RECOVERY_REQUIRED:-0}" == 1 ]] && return 79

@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { Pool } from "pg";
 import { LOSSLESS_TURN_TAPE_VERSION } from "@openclaude/protocol";
+import "../packages/commercial/src/bootstrap/pgSessionsRuntimeDeps.ts";
 import { _stagePreparedLosslessTurnRecords } from "../packages/commercial/src/db/pgSessionsBackend.ts";
 
 const TEST_DB_URL =

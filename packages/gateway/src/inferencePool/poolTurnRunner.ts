@@ -700,7 +700,7 @@ export interface BasePoolDriverOptions {
   readonly onSettleReceipt?: (
     receipt: TurnReceiptV5,
     settlement: TurnSettlementInfo,
-  ) => Promise<TurnReceiptV5 | undefined> | TurnReceiptV5 | undefined
+  ) => Promise<TurnReceiptV5 | undefined> | Promise<void> | TurnReceiptV5 | undefined | void
   readonly pendingSettlementOutbox?: PendingSettlementOutbox
   readonly settlementWalDir?: string
   readonly allowEphemeralSettlementOutboxForTests?: boolean

@@ -258,9 +258,19 @@ assert.ok(
 );
 
 const mcpIndex = readFileSync(join(root, "packages/mcp-memory/src/index.ts"), "utf8");
+const mcpServer = readFileSync(join(root, "packages/mcp-memory/src/memoryServer.ts"), "utf8");
+const mcpSkills = readFileSync(join(root, "packages/mcp-memory/src/memoryServerSkills.ts"), "utf8");
 assert.ok(
-  mcpIndex.includes("normalizeSkillSaveArgs"),
-  "mcp-memory index.ts must normalize skill_save args",
+  mcpIndex.includes("createMcpMemoryServer"),
+  "mcp-memory index.ts must wire createMcpMemoryServer",
+);
+assert.ok(
+  mcpServer.includes("handleSkillSave"),
+  "mcp-memory memoryServer.ts must dispatch skill_save via handleSkillSave",
+);
+assert.ok(
+  mcpSkills.includes("normalizeSkillSaveArgs"),
+  "mcp-memory memoryServerSkills.ts must normalize skill_save args",
 );
 
 const commercialDeploy = readFileSync(join(root, "scripts/deploy-v5.sh"), "utf8");

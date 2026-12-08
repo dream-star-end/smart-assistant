@@ -38,17 +38,22 @@ describe("V5 release verification wiring", () => {
 
   test("lease-only renewal accepts an open dispatch binding when the journal has no evidence", () => {
     const source = read("packages/commercial/src/http/internalTurnLeaseRenew.ts");
-    const journal = source.indexOf("FROM request_finalize_journal");
+    const journalHelper = read("packages/commercial/src/billing/requestFinalizeJournal.ts");
     const dispatch = source.indexOf("FROM authority_turn_dispatches atd");
     const legacy = source.indexOf("if (!active || active.turn_key === null)", dispatch);
-    assert.ok(dispatch >= 0 && dispatch < legacy && legacy < journal);
+    const journalCall = source.indexOf("inspectLeaseRenewFinalizeJournalInTx(", legacy);
+    assert.ok(dispatch >= 0 && dispatch < legacy && legacy < journalCall);
     const block = source.slice(dispatch, legacy);
     assert.match(block, /FOR UPDATE OF atd, td/);
     assert.match(block, /!\['admitted', 'accepted'\]\.includes\(active\.status\)/);
     assert.match(block, /active\.terminal_at !== null/);
     assert.match(block, /active\.producer_fenced_at !== null/);
     assert.match(block, /active\.attempt_no !== active\.dispatch_attempt_no/);
-    assert.match(source.slice(legacy, journal + 500), /created_at >= to_timestamp/);
+    const helperStart = journalHelper.indexOf("export async function inspectLeaseRenewFinalizeJournalInTx(");
+    assert.ok(helperStart >= 0);
+    const helperBody = journalHelper.slice(helperStart, helperStart + 1_500);
+    assert.match(helperBody, /FROM request_finalize_journal/);
+    assert.match(helperBody, /created_at >= to_timestamp/);
   });
 
   test("lease-only proxy restores both sponsorship and exact dispatch identity", () => {
