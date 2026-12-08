@@ -439,6 +439,12 @@
       "reason": "OCV5-746 Codex 远端容器侧提交 de3ca8e4c（同一准入只认领一次原生线程边界）以 fix(v5) 前缀推送但漏写 Incident trailer；已推送到共享 feat/v5-selfhost，不可改写。修的是开发中自测发现、从未上线的问题，不对应任何线上事故。仅豁免该完整 SHA。",
       "approvedBy": "user 2026-11-08 webmw4oodqfrsmx3n 选择「登记单提交例外」",
       "expiresAt": "2026-12-08"
+    },
+    {
+      "commit": "5ea7553fe3c47e7be051a4667d09ef9be9362226",
+      "reason": "PR #1487 商业版同步 E2E J3 适配新版内联 ComposerGoalCard UX 并顺带稳定 InboxDialog.test.tsx 午夜单测时间锚点；以 fix(v5) 前缀 squash-merge 到共享 feat/v5-aurora-rewrite 且触及 packages/web-react 单测文件但未写 Incident trailer，不可改写历史。属于 E2E/测试适配而非线上事故修复，仅豁免该完整 SHA。",
+      "approvedBy": "user 2026-12-08 选择「批准为 5ea7553fe 登记单提交例外并继续完成上线」",
+      "expiresAt": "2026-12-31"
     }
   ]
 }

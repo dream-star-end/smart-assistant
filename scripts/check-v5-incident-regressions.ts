@@ -742,13 +742,14 @@ function checkTrailerClosure(): number {
         && waiver?.emergencyMissingTrailer === true
         && incident?.id === "INC-20260804-RETRY-ERROR-REDCARD"
         && incident.rootFixCommit === "aa583b70";
-      // 用户逐条批准（ae3b779 2026-11-06，de3ca8e4 2026-11-08）：已推送、不可改写的缺 trailer
+      // 用户逐条批准（ae3b779 2026-11-06，de3ca8e4 2026-11-08，5ea7553fe 2026-12-08）：已推送、不可改写的缺 trailer
       // 提交。只放行这些完整 SHA，需 commit 完全相等的未过期 waiver；不写入
       // IMPORTED_TRAILER_HISTORY_TIPS。与 check-v5-fix-trailers.sh 的 PUSHED_MISSING_TRAILER_SHAS 保持一致。
       const pushedMissingTrailerException =
         [
           "ae3b77946db724b6b53b717aceeb5506213158c0",
           "de3ca8e4c1a801499aa771172924af06f09d0c8d",
+          "5ea7553fe3c47e7be051a4667d09ef9be9362226",
         ].includes(sha)
         && waiver?.commit === sha;
       if (!exactImmutableEmergency && !pushedMissingTrailerException) {
