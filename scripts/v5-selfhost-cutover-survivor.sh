@@ -298,6 +298,10 @@ maybe_restore() {
     log "phase=kept-failed(门禁失败,按策略留在新版),不恢复"
     return 0
   fi
+  if [[ "$phase" == "compensate-failed" ]]; then
+    log "phase=compensate-failed(人工恢复态),不恢复"
+    return 0
+  fi
   # 2026-08-29 11:21: timeout 在 phase=symlink-flipped + 人工已恢复 live 健康时
   # 仍「无视健康」装 Aug18 工作树 unit。健康且 WD=live rel → 只报警不动手。
   if compound_health_green && master_cwd_is_live_rel; then
@@ -344,8 +348,31 @@ watch_loop() {
   maybe_restore
 }
 
+cleanup_transient_units() {
+  local unit deadline load_state
+  systemctl stop openclaude-v5-selfhost-cutover-watch.service 2>/dev/null || true
+  systemctl stop openclaude-v5-selfhost-cutover-timeout.timer 2>/dev/null || true
+  systemctl stop openclaude-v5-selfhost-cutover-timeout.service 2>/dev/null || true
+  systemctl reset-failed \
+    openclaude-v5-selfhost-cutover-watch.service \
+    openclaude-v5-selfhost-cutover-timeout.timer \
+    openclaude-v5-selfhost-cutover-timeout.service 2>/dev/null || true
+  for unit in \
+    openclaude-v5-selfhost-cutover-watch.service \
+    openclaude-v5-selfhost-cutover-timeout.timer \
+    openclaude-v5-selfhost-cutover-timeout.service; do
+    deadline=$((SECONDS + 3))
+    while (( SECONDS < deadline )); do
+      load_state="$(systemctl show -p LoadState --value "$unit" 2>/dev/null || printf 'not-found')"
+      [[ -z "$load_state" || "$load_state" == "not-found" ]] && break
+      sleep 0.2
+    done
+  done
+}
+
 arm_via_systemd() { # <executor-pid> <backup-dir>
   local pid="$1" backup="$2" timeout_s="${SURVIVOR_TIMEOUT_SEC:-1200}"
+  cleanup_transient_units
   write_state "$pid" "$backup" armed
   rm -f -- "$SURVIVOR_COMMITTED"
   systemd-run --unit=openclaude-v5-selfhost-cutover-watch \
@@ -408,11 +435,20 @@ disarm_for_rollback() {
     log "phase=${phase:-none} 不允许 --disarm-for-rollback"
     return 1
   fi
-  systemctl stop openclaude-v5-selfhost-cutover-watch.service 2>/dev/null || true
-  systemctl stop openclaude-v5-selfhost-cutover-timeout.timer 2>/dev/null || true
-  systemctl stop openclaude-v5-selfhost-cutover-timeout.service 2>/dev/null || true
-  systemctl reset-failed openclaude-v5-selfhost-cutover-watch.service openclaude-v5-selfhost-cutover-timeout.timer openclaude-v5-selfhost-cutover-timeout.service 2>/dev/null || true
+  cleanup_transient_units
   log "已释放父切流 survivor 单元以交接官方回滚(phase=${phase},未写 committed marker)"
+}
+
+# 补偿回滚失败: 绝不写 committed marker,仅停 watch/timeout 单元,保留 phase=compensate-failed 供人工恢复。
+disarm_compensate_failed() {
+  local phase
+  phase="$(parse_state phase || true)"
+  if [[ "$phase" != compensate-failed ]]; then
+    log "phase=${phase:-none} 不是 compensate-failed,拒绝 --disarm-compensate-failed"
+    return 1
+  fi
+  cleanup_transient_units
+  log "已解除武装(compensate-failed,未写 committed marker)"
 }
 
 selftest() {
@@ -597,18 +633,38 @@ selftest() {
   [[ "$(parse_state phase)" == kept-failed ]] || { echo "FAIL --disarm-kept 改写了 phase"; return 1; }
   echo "PASS survivor: --disarm-kept 拒绝非 kept-failed;接受时保留 phase 且不写 marker"
 
+  echo "===== survivor 场景: --disarm-compensate-failed 只认 compensate-failed,且不写 committed marker ====="
+  write_state 999999999 "$base/backup" symlink-flipped
+  rc=0
+  "$0" --disarm-compensate-failed >"$base/disarm-comp-refuse.log" 2>&1 || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    echo "FAIL --disarm-compensate-failed 在 phase=symlink-flipped 时返回 0"
+    return 1
+  fi
+  write_state 999999999 "$base/backup" compensate-failed
+  rc=0
+  "$0" --disarm-compensate-failed >"$base/disarm-comp.log" 2>&1 || rc=$?
+  if [[ "$rc" -ne 0 || -e "$base/committed" ]]; then
+    echo "FAIL --disarm-compensate-failed rc=$rc 或写了 committed marker"
+    cat "$base/disarm-comp.log"
+    return 1
+  fi
+  [[ "$(parse_state phase)" == compensate-failed ]] || { echo "FAIL --disarm-compensate-failed 改写了 phase"; return 1; }
+  echo "PASS survivor: --disarm-compensate-failed 拒绝非 compensate-failed;接受时保留 phase 且不写 marker"
+
   echo "SURVIVOR_SELFTEST_ALL_PASS"
 }
 
 usage() {
   cat <<'EOF'
-用法: cutover-survivor.sh --watch|--recover|--arm PID BACKUP|--disarm|--disarm-kept|--selftest|--set-phase PHASE
+用法: cutover-survivor.sh --watch|--recover|--arm PID BACKUP|--disarm|--disarm-kept|--disarm-for-rollback|--disarm-compensate-failed|--selftest|--set-phase PHASE
   --watch      监视 executor;消失后按 phase 决定是否二级恢复
   --recover    超时/OnFailure 入口:与 --watch 相同的 phase-aware 恢复判定
   --arm        写 state 并用 systemd-run 武装 watch+timeout(仅 cutover 真窗口)
   --disarm     原子 fsync 写 committed marker;写失败必须非 0
   --disarm-kept  phase=kept-failed(门禁失败留在新版)时停 watch/timeout,不写 committed marker
   --disarm-for-rollback  phase=verifying/rolling-back/compensate-failed 时释放父 watch/timeout 单元交接子回滚,不写 committed marker
+  --disarm-compensate-failed  phase=compensate-failed(补偿回滚失败)时停 watch/timeout,绝不写 committed marker
   --set-phase  把已武装 state 的 phase 原子落盘(覆盖第一个 unit 前必须先写 mutated)
   --selftest   假 phase + 故意 kill 模拟 executor,不碰真 unit
 EOF
@@ -624,6 +680,7 @@ case "${1:-}" in
   --disarm) disarm ;;
   --disarm-kept) disarm_kept ;;
   --disarm-for-rollback) disarm_for_rollback ;;
+  --disarm-compensate-failed) disarm_compensate_failed ;;
   --set-phase)
     [[ $# -ge 2 ]] || { usage >&2; exit 2; }
     set_phase "$2"

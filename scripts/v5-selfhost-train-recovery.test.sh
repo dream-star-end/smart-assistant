@@ -127,8 +127,8 @@ setup r9; state symlink-flipped; run "LEASE_TRAIN_ACTIVE=1 LEASE_TRAIN_ID=tr-ok;
 COMP='CUTOVER_SURVIVOR_ARMED=1 CUTOVER_MUTATED=1 CUTOVER_REL=x CUTOVER_BACKUP=y'
 setup c1; state symlink-flipped
 run "$COMP; cutover_rollback_inplace() { return 1; }; cutover_compensate smoke; echo \"rc=\$? flag=\$CUTOVER_RECOVERY_REQUIRED\""
-if [[ "$OUT" == *"rc=1 flag=1"* && "$(sed -n 's/^phase=//p' "$SURVIVOR_STATE")" == compensate-failed && -e "$SURVIVOR_COMMITTED" ]]; then
-  ok "C1 failed rollback → flag set, survivor disarmed, phase=compensate-failed"
+if [[ "$OUT" == *"rc=1 flag=1"* && "$(sed -n 's/^phase=//p' "$SURVIVOR_STATE")" == compensate-failed && ! -e "$SURVIVOR_COMMITTED" ]]; then
+  ok "C1 failed rollback → flag set, survivor disarmed without committed marker, phase=compensate-failed"
 else bad "C1 out=$OUT phase=$(cat "$SURVIVOR_STATE")"; fi
 run 'lease_live_committed_sha'
 [[ "$EC" != 0 && -z "$OUT" ]] && ok "C2 worker does not treat live as committed after a failed rollback (no ride settle)" || bad "C2 ec=$EC out=$OUT"

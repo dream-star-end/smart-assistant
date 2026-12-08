@@ -47,5 +47,10 @@ cc5_activation_extra_revert() { # <previous>
   cc5_activation_revert || return "$?"
   if release_policy_enabled; then
     release_policy_restore_live_before "$1" || return "$?"
+  elif [[ -n "${1:-}" ]] && declare -F atomic_flip_live_symlink >/dev/null 2>&1; then
+    atomic_flip_live_symlink "$1" || return 1
+    if declare -F oc_hotcfg_fsync_path >/dev/null 2>&1 && [[ -n "${MASTER_LIVE_LINK:-}" ]]; then
+      oc_hotcfg_fsync_path "$(dirname "$MASTER_LIVE_LINK")" || return 1
+    fi
   fi
 }

@@ -2273,6 +2273,26 @@ cutover_disarm_survivor() {
   CUTOVER_SURVIVOR_ARMED=0
 }
 
+cutover_disarm_for_rollback() {
+  local script
+  script="$(cutover_survivor_script)"
+  release_policy_guard_owner || return 86
+  if [[ "${CUTOVER_SURVIVOR_ARMED:-0}" == 1 && -x "$script" ]]; then
+    bash "$script" --disarm-for-rollback || return 1
+  fi
+  CUTOVER_SURVIVOR_ARMED=0
+}
+
+cutover_disarm_compensate_failed() {
+  local script
+  script="$(cutover_survivor_script)"
+  release_policy_guard_owner || return 86
+  if [[ "${CUTOVER_SURVIVOR_ARMED:-0}" == 1 && -x "$script" ]]; then
+    bash "$script" --disarm-compensate-failed || return 1
+  fi
+  CUTOVER_SURVIVOR_ARMED=0
+}
+
 cutover_backup_units_are_live_wd() { # <backup-dir>
   local backup="$1" wd_m wd_e
   [[ -d "$backup" && -f "$backup/$V5_UNIT" && -f "$backup/$V5_EGRESS_UNIT" ]] || return 1
@@ -2361,12 +2381,22 @@ cutover_compensate() { # <reason>
   local rb_rc=0
   cutover_rollback_inplace "${CUTOVER_REL:-}" "${CUTOVER_BACKUP:-missing}" || rb_rc=$?
   # 无论补偿成败都必须解除幸存者布防,否则 timeout 会在健康 live 上再装陈旧备份。
-  cutover_disarm_survivor || cutover_clog "补偿后 disarm 失败(不掩盖补偿结果 rc=$rb_rc)"
-  if [[ "$rb_rc" != 0 ]]; then
-    # disarm 已把 phase 写成 committed;改落 compensate-failed,worker 才不会把现网当 committed 去结算搭车。
+  if [[ "$rb_rc" == 0 ]]; then
+    cutover_disarm_survivor || cutover_clog "补偿后 disarm 失败(不掩盖补偿结果 rc=$rb_rc)"
+  else
+    # 禁止先写 committed marker: 先落盘 .manual-recovery-required 与 phase=compensate-failed,
+    # 再调用 --disarm-compensate-failed 停 watch/timeout(绝不写 SURVIVOR_COMMITTED)。
+    if [[ ! -f "$MASTER_RELEASES_ROOT/.manual-recovery-required" ]]; then
+      mkdir -p -- "$MASTER_RELEASES_ROOT" 2>/dev/null || true
+      printf 'reason=cutover-compensate-failed\nwritten=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        >"$MASTER_RELEASES_ROOT/.manual-recovery-required" \
+        || cutover_clog "  ⚠ 无法落盘 $MASTER_RELEASES_ROOT/.manual-recovery-required"
+    fi
     CUTOVER_RECOVERY_REQUIRED=1
     cutover_persist_phase compensate-failed \
       || cutover_clog "  ⚠ 无法落盘 phase=compensate-failed(列车仍记 recovery_required)"
+    cutover_disarm_compensate_failed \
+      || cutover_clog "补偿失败后 disarm-compensate-failed 失败(不掩盖补偿结果 rc=$rb_rc)"
   fi
   if release_policy_enabled; then
     [[ "$rb_rc" == 0 ]] || return 79
@@ -2989,6 +3019,7 @@ cmd_cutover() {
       cutover_clog "  [dry-run] smoke 含 healthz + GET / oc-build == $expected_build + egress-health"
     else
       local joint_rc=0
+      HOTCFG_SAGA_ROLLING_BACK=0
       activate_tuple_joint "$rel" "$prev_val" || joint_rc=$?
       if [[ "$joint_rc" != 0 ]]; then
         if release_policy_enabled; then
@@ -3002,8 +3033,16 @@ cmd_cutover() {
           esac
         fi
         if [[ "$joint_rc" == 79 ]]; then cutover_clog "  ✗ dual-slot recovery_required(rc=79);禁止外层补偿覆写"; return 79; fi
-        cutover_compensate "joint-activate"
-        return $?
+        if [[ "${HOTCFG_SAGA_ROLLING_BACK:-0}" == 1 && ! -e "$MASTER_RELEASES_ROOT/.manual-recovery-required" ]] && cutover_smoke_healthz_only; then
+          cutover_clog "  ✓ saga 已完成回滚至旧现场且 /healthz 绿;跳过重复 cutover_rollback_inplace"
+          cutover_persist_phase "rolling-back" || true
+          cutover_disarm_for_rollback || cutover_clog "  ⚠ saga 回滚后 disarm-for-rollback 失败"
+          return 1
+        fi
+        local comp_rc=0
+        cutover_compensate "joint-activate" || comp_rc=$?
+        [[ "${CUTOVER_RECOVERY_REQUIRED:-0}" == 1 ]] && return 79
+        return "$comp_rc"
       fi
       if [[ -n "$CUTOVER_GATE_FAILED" ]]; then
         cutover_keep_failed "$rel"
