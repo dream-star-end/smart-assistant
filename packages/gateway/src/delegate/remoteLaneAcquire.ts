@@ -21,6 +21,7 @@ import type { ReleaseDelegateSlotOpts } from '../delegateCapacityRuntime.js'
 import type { DelegateGrokRouteLease } from '../delegateGrokRoute.js'
 import type { DelegateAntigravityRouteLease } from '../delegateAntigravityRoute.js'
 import type { DelegateRemoteLaneLease } from '../delegateRemoteLane.js'
+import { lookupRemoteSwarmMcpContext } from '../remoteSwarmRuntime.js'
 import type {
   DelegateEngineBillingAdmission,
   DelegateEngineBillingClient,
@@ -258,6 +259,14 @@ async function acquireRemotePoolLaneStep(
   if (!isRemotePoolDelegate || !candidate) {
     return { ok: true, isRemotePoolDelegate: false, remoteLaneLease: null }
   }
+  const rawParentKey =
+    typeof input.parentSessionKey === 'string' && input.parentSessionKey.trim().length > 0
+      ? input.parentSessionKey.trim()
+      : undefined
+  const swarmRootSessionKey = rawParentKey
+    ? lookupRemoteSwarmMcpContext(rawParentKey)?.coordinatorSessionKey
+    : undefined
+  const slotGroupSessionKey = swarmRootSessionKey ?? rawParentKey
   const acquired = await deps.acquireDelegateRemoteLane({
     sessionKey,
     model: candidate,
@@ -265,6 +274,7 @@ async function acquireRemotePoolLaneStep(
     delegateAgentId: input.targetAgentId,
     ...(parentClientSessionId ? { parentSessionId: parentClientSessionId } : {}),
     ...(delegateParent?.billingParentTurnKey ? { parentTurnKey: delegateParent.billingParentTurnKey } : {}),
+    ...(slotGroupSessionKey ? { slotGroupSessionKey } : {}),
     log: host.log,
   })
   if (input.taskboardControl?.signal.aborted) {

@@ -1,5 +1,6 @@
 /** Error-card presentation helpers; imported only by the lazy notice chunk. */
 import type { ErrorActionHandlers, ErrorNoticeAction, UserError, UserErrorAction } from "../userErrorView";
+import { isRemoteCapacityExhaustedCode, REMOTE_CAPACITY_EXHAUSTED_TITLE } from "./remoteCapacityErrors";
 
 /**
  * 按目录给的顺序取能执行的动作,最多 `max` 个(Notice 只放两个按钮)。没有执行入口的建议
@@ -42,5 +43,6 @@ export function errorTechnicalDetails(input: {
 
 /** 没有错误码、只带 userError 的终态行(服务端「自动重试已停止」卡)用的标题。 */
 export function standaloneErrorTitle(userError: UserError): string {
+  if (isRemoteCapacityExhaustedCode(userError.code)) return REMOTE_CAPACITY_EXHAUSTED_TITLE;
   return userError.code.startsWith("automatic_retry_") ? "自动重试已停止" : "这一轮没有完成";
 }

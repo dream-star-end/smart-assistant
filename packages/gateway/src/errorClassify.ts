@@ -177,6 +177,16 @@ const PATTERNS: Array<{
     message: '模型繁忙，请稍后重试或切换模型',
   },
   {
+    re: /\b(?:REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED|REMOTE_LANE_CAPACITY_EXHAUSTED)\b|远端(?:执行)?节点并发槽位已满/,
+    code: 'model_capacity',
+    message: '当前远端执行节点并发槽位已满，请稍后重试或切换其他模型',
+  },
+  {
+    re: /\b(?:REMOTE_NODE_MEMORY_EXHAUSTED|REMOTE_NODE_TASKS_EXHAUSTED)\b|远端(?:执行)?节点(?:内存不足|进程\/线程额度不足)/,
+    code: 'model_capacity',
+    message: '当前远端执行节点资源紧张，请稍后重试或切换其他模型',
+  },
+  {
     re: /\bCURSOR_SAND_BOX_(?!INFERENCE_TICKET_REJECTED\b)[A-Z0-9_]+\b/,
     code: 'upstream_failed',
     message: '模型服务上游暂时异常，请稍后重试',

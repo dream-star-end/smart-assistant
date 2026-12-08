@@ -1032,6 +1032,8 @@ export async function resolveRemotePoolBackendAndSeal<TExec extends SealExecLike
             : String(err),
       });
       const errCode = (err as (Error & { code?: string }) | null)?.code ?? "";
+      const errCause = err instanceof Error ? (err.cause as (Error & { code?: string }) | undefined) : undefined;
+      const errCauseCode = errCause?.code ?? (errCause instanceof Error ? errCause.message : "");
       if (
         err instanceof Error &&
         (errCode === "REMOTE_NODE_MEMORY_EXHAUSTED" || errCode === "REMOTE_NODE_TASKS_EXHAUSTED")
@@ -1042,6 +1044,25 @@ export async function resolveRemotePoolBackendAndSeal<TExec extends SealExecLike
           errCode,
           `远端节点${errCode === "REMOTE_NODE_TASKS_EXHAUSTED" ? "进程/线程额度不足" : "内存不足"}，当前底座已有 ${count} 个会话在跑`,
           errCode.toLowerCase(),
+        );
+      }
+      const capacityCode =
+        errCode === "REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED" ||
+        errCode === "REMOTE_LANE_CAPACITY_EXHAUSTED"
+          ? errCode
+          : err instanceof Error &&
+              (err.message === "REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED" ||
+                err.message === "REMOTE_LANE_CAPACITY_EXHAUSTED")
+            ? err.message
+            : errCauseCode === "REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED" ||
+                errCauseCode === "REMOTE_LANE_CAPACITY_EXHAUSTED"
+              ? errCauseCode
+              : null;
+      if (capacityCode) {
+        return await input.reject(
+          capacityCode,
+          "当前远端执行节点并发槽位已满，请稍后重试或切换其他模型",
+          capacityCode.toLowerCase(),
         );
       }
       if (isRemotePoolDrainingRetryError(err)) {

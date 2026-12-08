@@ -470,6 +470,20 @@
       "terminal": true,
       "fenceLane": false
     },
+    "REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED": {
+      "category": "capacity",
+      "errorClass": "model_capacity",
+      "retryable": true,
+      "terminal": true,
+      "fenceLane": false
+    },
+    "REMOTE_LANE_CAPACITY_EXHAUSTED": {
+      "category": "capacity",
+      "errorClass": "model_capacity",
+      "retryable": true,
+      "terminal": true,
+      "fenceLane": false
+    },
     "REMOTE_VISION_CONTENT_UNSUPPORTED": {
       "category": "media",
       "errorClass": "bad_request",

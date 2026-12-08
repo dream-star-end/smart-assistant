@@ -23,6 +23,7 @@ import { REVIEW_VERDICT_NEEDS_FIX, REVIEW_VERDICT_PASS } from "@openclaude/proto
 import { isServerAuthoredRow } from "./model";
 import type { BashTail, ChatMessage, ChildBlock } from "./model";
 import { friendlyBridgeErrorMessage, insufficientCreditsCopy, isSilentTurnErrorCode, problemCardPresentation } from "./pure";
+import { isRemoteCapacityExhaustedCode, REMOTE_CAPACITY_EXHAUSTED_TITLE } from "./remoteCapacityErrors";
 import { isModelSwitchConfirmationReason, modelSwitchConfirmationErrorPresentation } from "./recoveryNotices";
 import { readUserError } from "../userErrorView";
 
@@ -407,6 +408,7 @@ export function messageSignature(
           ? `${m._errorCardSnapshot.tone}:${m._errorCardSnapshot.title}:${m._errorCardSnapshot.message}`
           : "",
         m._errorDetail ? m._errorDetail.length : 0,
+        m._mergedFailureCause ? `${m._mergedFailureCause.errorCode ?? ""}:${m._mergedFailureCause.requestId ?? ""}:${m._mergedFailureCause.attemptClientMessageId ?? ""}` : "",
         m._emptyTurn ? 1 : 0,
         m._emptyTurnSoft ? 1 : 0,
         m._emptyTurnTimeout ? 1 : 0,
@@ -679,6 +681,9 @@ const ERROR_LABELS: Record<string, string> = {
   image_server_busy: "图片服务繁忙",
   voice_upstream_error: "语音识别失败",
   voice_timeout: "语音识别超时",
+  // ── 远端节点容量 ──
+  remote_node_profile_capacity_exhausted: REMOTE_CAPACITY_EXHAUSTED_TITLE,
+  remote_lane_capacity_exhausted: REMOTE_CAPACITY_EXHAUSTED_TITLE,
   // ── 遗留兼容 ──
   codex_turn_busy: "上一轮仍在进行",
   codex_pool_busy: "账号池繁忙",
@@ -702,7 +707,7 @@ const BILLING_FACT_CODES = new Set(["model_config_changed_retry_turn", "project_
 /** 免单类错误码集合:**从 protocol 单一权威派生**(TURN_ERROR_TAXONOMY 中 waivable===true)。 */
 const WAIVED_ERROR_CODES = WAIVED_TURN_ERROR_CODES;
 
-function requestReference(...values: Array<string | undefined>): string | undefined {
+export function requestReference(...values: Array<string | undefined>): string | undefined {
   for (const value of values) {
     if (!value) continue;
     const labelled = /(?:请求|request|trace)[ _-]?(?:id)?[：:=\s]+([A-Za-z0-9_-]{8,64})/i.exec(value)?.[1];
@@ -1182,7 +1187,8 @@ export function commitErrorCardSnapshot(
   const body = override ? messageOverride : presented.message;
   // W3:卡片正文用错误目录的人话 —— 帧带的 userError 原样冻结;没有就冻结查目录用的码,由懒加载的
   // 错误卡去查(目录不进首屏)。这一轮特有的事实(覆盖文案、计费 / 白名单说法)仍用 message。
-  const userError = override || presented.fixedMessage ? undefined : readUserError(message._userError);
+  const rawUserError = override || presented.fixedMessage ? undefined : readUserError(message._userError);
+  const userError = rawUserError && !(rawUserError.code === "unexpected_error" && isRemoteCapacityExhaustedCode(presented.code)) ? rawUserError : undefined;
   const catalog = override || presented.fixedMessage
     ? {}
     : userError ? { userError } : { catalogCode: presented.code };

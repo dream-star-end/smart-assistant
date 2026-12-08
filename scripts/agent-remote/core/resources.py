@@ -33,6 +33,8 @@ from core.contract import load_registry  # noqa: E402
 MIB = 1024 * 1024
 MEMORY_ERROR = "REMOTE_NODE_MEMORY_EXHAUSTED"
 CAPACITY_ERROR = "REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED"
+SLOT_GROUP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
+DEFAULT_MAX_LANES_PER_SLOT_GROUP = 16
 
 
 class MemoryExhausted(RuntimeError):
@@ -406,6 +408,7 @@ def admit(
     scopes: Dict[str, int],
     *,
     kind: str = "lane",
+    slot_group_id: Optional[str] = None,
     master_max_lanes: Optional[int] = None,
     master_max_memory_bytes: Optional[int] = None,
     registry_path: Optional[str] = None,
@@ -416,6 +419,11 @@ def admit(
         need(
             allow_sandbox_override is True and str(key).startswith("/tmp/oc-drvtest-"),
             "REMOTE_FAULT_INJECTION_SANDBOX_ONLY",
+        )
+    if slot_group_id is not None:
+        need(
+            isinstance(slot_group_id, str) and bool(SLOT_GROUP_ID_RE.fullmatch(slot_group_id)),
+            "REMOTE_MANIFEST_INVALID",
         )
     need(
         scopes
@@ -435,6 +443,7 @@ def admit(
                 existing["engine"] == engine
                 and existing["profile"] == profile
                 and existing["scopes"] == scopes
+                and existing.get("slotGroupId") == slot_group_id
             )
             return existing
 
@@ -447,11 +456,24 @@ def admit(
                 effective_cap = min(node_cap, master_max_lanes)
             else:
                 effective_cap = node_cap
-            active_in_pool = sum(
-                r["kind"] == "lane" and r["engine"] == engine and r["profile"] == profile
+            pool_rows = [
+                r
                 for r in rows
+                if r["kind"] == "lane" and r["engine"] == engine and r["profile"] == profile
+            ]
+            active_groups = {r.get("slotGroupId") or r["key"] for r in pool_rows}
+            my_group = slot_group_id or key
+            same_group_lanes = sum(
+                1 for r in pool_rows if (r.get("slotGroupId") or r["key"]) == my_group
             )
-            if active_in_pool >= effective_cap and not test_fault_bypass_admit:
+            max_group_lanes = max(
+                effective_cap,
+                int(option("MAX_LANES_PER_SLOT_GROUP", DEFAULT_MAX_LANES_PER_SLOT_GROUP)),
+            )
+            if my_group in active_groups:
+                if same_group_lanes >= max_group_lanes and not test_fault_bypass_admit:
+                    raise ProfileCapacityExhausted(engine, profile, effective_cap, cap_drift=cap_drift)
+            elif len(active_groups) >= effective_cap and not test_fault_bypass_admit:
                 raise ProfileCapacityExhausted(engine, profile, effective_cap, cap_drift=cap_drift)
 
         status = snapshot(
@@ -464,7 +486,7 @@ def admit(
         )
         if not status["memoryOk"] and not test_fault_bypass_admit:
             raise MemoryExhausted(status)
-        row = {
+        row: Dict[str, Any] = {
             "version": 4,
             "key": key,
             "engine": engine,
@@ -474,6 +496,8 @@ def admit(
             "capDrift": cap_drift,
             "boot": boot(),
         }
+        if slot_group_id is not None:
+            row["slotGroupId"] = slot_group_id
         atomic(record_path(key), json.dumps(row, sort_keys=True))
         return row
 

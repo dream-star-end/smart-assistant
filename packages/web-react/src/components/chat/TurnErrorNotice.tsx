@@ -36,6 +36,8 @@ const RATE_LIMIT_OR_MODEL_UNAVAILABLE_CODES = new Set([
   "rate_limited",
   "rate_limit",
   "model_capacity",
+  "remote_node_profile_capacity_exhausted",
+  "remote_lane_capacity_exhausted",
   "model_not_available",
   "model_unavailable",
   "unresolved_agent_model",

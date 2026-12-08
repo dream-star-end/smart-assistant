@@ -905,6 +905,7 @@ export function isBridgeAuthControlError(code: unknown): boolean {
   return normalizeBridgeErrorCode(code) === "unauthorized";
 }
 
+import { isRemoteCapacityExhaustedCode, REMOTE_CAPACITY_EXHAUSTED_MESSAGE } from "./remoteCapacityErrors";
 const CUTOVER_FENCING_BRIDGE_ERROR_CODES: ReadonlySet<string> = new Set([
   "cutover_fencing_retry_later",
   "cutover_fencing",
@@ -1027,6 +1028,7 @@ export function friendlyBridgeErrorMessage(code: unknown, message?: string): str
     }
   }
   if (isKnownTurnErrorCode(n)) return BRIDGE_ERROR_MESSAGES[n];
+  if (isRemoteCapacityExhaustedCode(n)) return REMOTE_CAPACITY_EXHAUSTED_MESSAGE;
   // codex_unavailable 是历史别名(非 taxonomy 码),与 route_unavailable 同义。
   if (n === "codex_unavailable") return BRIDGE_ERROR_MESSAGES.codex_route_unavailable;
   return BRIDGE_ERROR_FALLBACK;
@@ -1068,7 +1070,8 @@ export function problemCardPresentation(code: string, waived: boolean): "red" | 
   if (
     waived ||
     turnErrorSemantics(normalized).expected === true ||
-    CUTOVER_FENCING_BRIDGE_ERROR_CODES.has(normalized)
+    CUTOVER_FENCING_BRIDGE_ERROR_CODES.has(normalized) ||
+    isRemoteCapacityExhaustedCode(normalized)
   ) {
     return "yellow";
   }

@@ -324,6 +324,7 @@ export async function selectMasterCc5Backend(
     allowStickyFailover?: boolean
     requiredCapabilities?: RequiredTurnCapabilities
     systemPromptSha256?: string
+    slotGroupSessionKey?: string
   },
   selfhost: boolean,
   env: Cc5PolicyEnvironment,
@@ -355,6 +356,9 @@ export async function selectMasterCc5Backend(
       : {}),
     ...(input.systemPromptSha256 !== undefined
       ? { systemPromptSha256: input.systemPromptSha256 }
+      : {}),
+    ...(input.slotGroupSessionKey !== undefined
+      ? { slotGroupSessionKey: input.slotGroupSessionKey }
       : {}),
   }
   const backend = await runtime.ensureLane(laneRequest)

@@ -196,16 +196,32 @@ export function serializeRpcError(err: unknown): SerializedRpcError {
       : undefined
   let activeSessions = asNonNegSafeInt(obj?.activeSessions)
 
-  // Preserve memory rejection metadata even if wrapped in `cause`.
-  if (!memoryCode && obj?.cause && typeof obj.cause === 'object') {
-    const c = obj.cause as { code?: unknown; activeSessions?: unknown; memoryCode?: unknown }
-    if (isMemoryErrorCode(c.code)) {
-      memoryCode = c.code
-      code = c.code
-      activeSessions ??= asNonNegSafeInt(c.activeSessions)
-    } else if (isMemoryErrorCode(c.memoryCode)) {
-      memoryCode = c.memoryCode
-      activeSessions ??= asNonNegSafeInt(c.activeSessions)
+  // Preserve memory/capacity rejection metadata even if wrapped in `cause`.
+  if (obj?.cause && typeof obj.cause === 'object') {
+    const c = obj.cause as { code?: unknown; message?: unknown; activeSessions?: unknown; memoryCode?: unknown }
+    if (!memoryCode) {
+      if (isMemoryErrorCode(c.code)) {
+        memoryCode = c.code
+        code = c.code
+        activeSessions ??= asNonNegSafeInt(c.activeSessions)
+      } else if (isMemoryErrorCode(c.memoryCode)) {
+        memoryCode = c.memoryCode
+        activeSessions ??= asNonNegSafeInt(c.activeSessions)
+      }
+    }
+    if (!memoryCode && code === 'REMOTE_LANE_UNAVAILABLE') {
+      const causeCode =
+        typeof c.code === 'string' && c.code.trim().length > 0
+          ? c.code.trim()
+          : typeof c.message === 'string' && UPPER_SNAKE_CODE_RE.test(c.message.trim())
+            ? c.message.trim()
+            : undefined
+      if (
+        causeCode === 'REMOTE_LANE_CAPACITY_EXHAUSTED' ||
+        causeCode === 'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED'
+      ) {
+        code = causeCode
+      }
     }
   }
 
@@ -290,6 +306,7 @@ const HTTP_503_ERROR_CODES: ReadonlySet<string> = new Set([
   'REMOTE_DRIVER_REVERIFY_REQUIRED',
   'REMOTE_NODE_MEMORY_EXHAUSTED',
   'REMOTE_NODE_TASKS_EXHAUSTED',
+  'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED',
   'REMOTE_LANE_CAPACITY_EXHAUSTED',
   'REMOTE_RELAY_UNAVAILABLE',
   'REMOTE_LANE_PROFILE_UNAVAILABLE',

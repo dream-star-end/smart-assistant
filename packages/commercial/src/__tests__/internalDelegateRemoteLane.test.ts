@@ -108,7 +108,12 @@ function makeHarness(overrides: {
     sessionKey: string
     opts?: { operationId?: string; generation?: string }
   }> = []
-  const ensuredCalls: Array<{ uid: number; sessionKey: string; model: string }> = []
+  const ensuredCalls: Array<{
+    uid: number
+    sessionKey: string
+    model: string
+    slotGroupSessionKey?: string
+  }> = []
   const signedInputs: Array<{ payload: Record<string, unknown>; opts?: { leaseTtlMs?: number } }> = []
 
   let storedDispatch: Record<string, unknown> | null = null
@@ -283,11 +288,17 @@ function makeHarness(overrides: {
   }
 
   const cc5Runtime = {
-    async ensureLane(input: { uid: number; sessionKey: string; canonicalModel: string }) {
+    async ensureLane(input: {
+      uid: number
+      sessionKey: string
+      canonicalModel: string
+      slotGroupSessionKey?: string
+    }) {
       ensuredCalls.push({
         uid: input.uid,
         sessionKey: input.sessionKey,
         model: input.canonicalModel,
+        ...(input.slotGroupSessionKey ? { slotGroupSessionKey: input.slotGroupSessionKey } : {}),
       })
       return { ...fakeBackend, sessionKey: input.sessionKey, operationId: currentOp }
     },
@@ -834,6 +845,52 @@ describe('internalDelegateRemoteLane (OCV5-835)', () => {
       assert.ok(insertCall, 'must insert turn_dispatches row')
       assert.equal(insertCall.params[13], 'docker', 'turn_dispatches.runtime_kind must be docker, never v5')
       assert.notEqual(insertCall.params[13], 'v5')
+    } finally {
+      h.restore()
+    }
+  })
+
+  it('OCV5-1132: verifies slotGroupSessionKey ownership before forwarding to ensureLane and rejects forged session keys with 403', async () => {
+    const ctx = { hostUuid: 'host-1', boundIp: '172.18.0.5' }
+    const h = makeHarness()
+    try {
+      // 1) Owned coordinator session key matching verified parentSessionId -> accepted & forwarded.
+      const rOk = makeRes()
+      await h.handler(
+        makeReq('POST', {
+          sessionKey: VALID_SWARM_KEY,
+          model: 'antigravity-gemini-4-neon-remote',
+          delegateAgentId: 'swarm:worker-1',
+          parentTurnKey: OWNED_PARENT_TURN_KEY,
+          slotGroupSessionKey: 'agent:main:webchat:dm:parent-sess-1',
+        }),
+        rOk.res,
+        ctx,
+        DELEGATE_REMOTE_LANE_ENSURE_PATH,
+      )
+      assert.equal(rOk.status, 200, JSON.stringify(rOk.json()))
+      assert.equal(h.ensuredCalls[0]?.slotGroupSessionKey, 'agent:main:webchat:dm:parent-sess-1')
+
+      // 2) Unowned/forged slotGroupSessionKey -> rejected with 403 DELEGATE_REMOTE_LANE_SLOT_GROUP_INVALID.
+      const rForged = makeRes()
+      await h.handler(
+        makeReq('POST', {
+          sessionKey: VALID_SWARM_KEY,
+          model: 'antigravity-gemini-4-neon-remote',
+          delegateAgentId: 'swarm:worker-1',
+          parentTurnKey: OWNED_PARENT_TURN_KEY,
+          slotGroupSessionKey: 'agent:main:webchat:dm:foreign-chat-999',
+        }),
+        rForged.res,
+        ctx,
+        DELEGATE_REMOTE_LANE_ENSURE_PATH,
+      )
+      assert.equal(rForged.status, 403)
+      assert.equal(
+        (rForged.json().error as { code?: string } | undefined)?.code,
+        'DELEGATE_REMOTE_LANE_SLOT_GROUP_INVALID',
+      )
+      assert.equal(h.ensuredCalls.length, 1, 'forged slotGroupSessionKey must not invoke ensureLane')
     } finally {
       h.restore()
     }

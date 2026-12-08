@@ -606,7 +606,15 @@ function dispatchSysContextAndControlFrame(ctx: SocketCtx, f: OutboundWire): voi
       if (!sess) return;
       const row = contextRebuiltRow(sess, frame);
       if (!row) return;
-      addMessage(sess, "system", row.text, { id: row.id, _source: "local" });
+      const clientMessageId =
+        typeof frame.clientMessageId === "string" && frame.clientMessageId.length > 0
+          ? frame.clientMessageId
+          : undefined;
+      addMessage(sess, "system", row.text, {
+        id: row.id,
+        _source: "local",
+        ...(clientMessageId ? { _clientMessageId: clientMessageId } : {}),
+      });
       ctx.deps.persistSession?.(sess.id);
       ctx.scheduleNotify();
       return;

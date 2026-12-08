@@ -10,6 +10,7 @@
  * Module: accounts (L3). Zero `process.env`, zero `@openclaude/gateway/*` imports, zero
  * `syncIo`, zero `emptyCatch`, zero `typeEscape`, zero engine-literal special cases.
  */
+import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
 import {
   INFERENCE_SERVICE_TIERS,
@@ -92,6 +93,7 @@ export interface SelectSelfhostRemoteDriverInput {
   readonly selfhost: boolean
   readonly uid: number | string
   readonly sessionKey: string
+  readonly slotGroupSessionKey?: string
   readonly canonicalModel: string
   readonly engine?: RemoteDriverAuthorityEngine
   readonly requiredCapabilities?: RequiredTurnCapabilities
@@ -235,6 +237,7 @@ function buildRemoteCandidateDescriptor(params: {
   readonly logicalModel: string
   readonly observedAt: string
   readonly cachedAffinityByProfile?: ReadonlyMap<string, ReadonlySet<string>>
+  readonly sameSlotGroupProfileIds?: ReadonlySet<string>
 }): PoolCandidateDescriptor {
   const { row, reg, logicalModel, observedAt } = params
   const profileId =
@@ -269,7 +272,11 @@ function buildRemoteCandidateDescriptor(params: {
 
   const maxConcurrentLanes = toSafeInt(row.max_concurrent_lanes, reg.profileMaxLanes, 1)
   const maxSlots = Math.max(1, Math.min(maxConcurrentLanes, reg.profileMaxLanes))
-  const activeSlots = toSafeInt(row.active_slots, 0, 0)
+  const rawActiveSlots = toSafeInt(row.active_slots, 0, 0)
+  // A profile already hosting this swarm's slotGroupId consumes 0 additional slots on admission.
+  const activeSlots = params.sameSlotGroupProfileIds?.has(profileId)
+    ? Math.min(rawActiveSlots, Math.max(0, maxSlots - 1))
+    : rawActiveSlots
   const baseWeight = toSafeInt(row.weight, 100, 1)
   const executionReady = row.execution_ready !== false
   const effectiveWeight = executionReady ? baseWeight * 2 : baseWeight
@@ -497,6 +504,40 @@ async function filterStickyByConfiguredBindings(
   return stickyMatch
 }
 
+async function queryActiveSlotGroupProfileIds(
+  pool: Pool,
+  uid: number | string,
+  slotGroupSessionKey: string | undefined,
+): Promise<ReadonlySet<string>> {
+  if (!slotGroupSessionKey || slotGroupSessionKey.trim().length === 0) {
+    return new Set()
+  }
+  const slotGroupId = `sg-${createHash('sha256')
+    .update(`remote-slot-group:v1:${String(uid)}:${slotGroupSessionKey}`)
+    .digest('hex')
+    .slice(0, 16)}`
+  try {
+    const res = await pool.query<{ profile_id: string | null }>(
+      `SELECT DISTINCT profile_id::text AS profile_id
+         FROM remote_agent_bindings
+        WHERE uid = $1
+          AND state <> 'released'
+          AND COALESCE(recovery_spec->'spec'->'manifest'->>'slotGroupId', session_key) = $2`,
+      [String(uid), slotGroupId],
+    )
+    const out = new Set<string>()
+    for (const row of res.rows) {
+      if (typeof row.profile_id === 'string' && row.profile_id.length > 0) {
+        out.add(row.profile_id)
+      }
+    }
+    return out
+  } catch (err) {
+    void err
+    return new Set()
+  }
+}
+
 async function routeEligibleOfferCandidates(params: {
   readonly request: SelectSelfhostRemoteDriverInput
   readonly options: SelectSelfhostRemoteDriverOptions
@@ -506,6 +547,7 @@ async function routeEligibleOfferCandidates(params: {
   readonly eligibleRows: readonly OfferCandidateRow[]
   readonly regMap: ReadonlyMap<string, RemoteDriverRegistryEntry>
   readonly stickyMatch: StickyDriverMatch | null
+  readonly sameSlotGroupProfileIds: ReadonlySet<string>
 }): Promise<{ readonly routeResult: RouteTurnResult; readonly bindingMeta: BindingMeta }> {
   const {
     request,
@@ -516,6 +558,7 @@ async function routeEligibleOfferCandidates(params: {
     eligibleRows,
     regMap,
     stickyMatch,
+    sameSlotGroupProfileIds,
   } = params
   const candidates: PoolCandidateDescriptor[] = eligibleRows.map((row) =>
     buildRemoteCandidateDescriptor({
@@ -524,6 +567,7 @@ async function routeEligibleOfferCandidates(params: {
       logicalModel,
       observedAt,
       cachedAffinityByProfile: options.cachedAffinityByProfile,
+      sameSlotGroupProfileIds,
     }),
   )
   const bindingMeta: BindingMeta = {
@@ -535,9 +579,13 @@ async function routeEligibleOfferCandidates(params: {
     ...(bindingResolution.reader === undefined ? {} : { bindingStore: bindingResolution.reader }),
   })
   const keepSticky = stickyMatch !== null && request.allowStickyFailover !== true
+  const sameGroupRow =
+    !keepSticky && sameSlotGroupProfileIds.size > 0
+      ? eligibleRows.find((r) => sameSlotGroupProfileIds.has(String(r.profile_id ?? '')))
+      : undefined
   const routeResult = await router.routeTurn({
     rawModelId: request.canonicalModel,
-    sessionKey: request.sessionKey,
+    sessionKey: request.slotGroupSessionKey ?? request.sessionKey,
     tenantId: String(request.uid),
     poolPreference: 'pin_remote',
     ...(request.requiredCapabilities ? { requiredCapabilities: request.requiredCapabilities } : {}),
@@ -549,7 +597,14 @@ async function routeEligibleOfferCandidates(params: {
           ...(stickyMatch.profileId ? { currentProfileId: stickyMatch.profileId } : {}),
           ...(stickyMatch.nodeId ? { currentNodeId: stickyMatch.nodeId } : {}),
         }
-      : {}),
+      : sameGroupRow
+        ? {
+            currentPoolKind: 'remote_pool' as const,
+            currentDriverId: String(sameGroupRow.driver_id),
+            ...(sameGroupRow.profile_id ? { currentProfileId: String(sameGroupRow.profile_id) } : {}),
+            ...(sameGroupRow.node_id ? { currentNodeId: String(sameGroupRow.node_id) } : {}),
+          }
+        : {}),
   })
   return { routeResult, bindingMeta }
 }
@@ -682,6 +737,11 @@ export async function selectSelfhostRemoteDriverViaUnifiedRouter(
     })
   }
 
+  const sameSlotGroupProfileIds = await queryActiveSlotGroupProfileIds(
+    pool,
+    request.uid,
+    request.slotGroupSessionKey,
+  )
   const { routeResult } = await routeEligibleOfferCandidates({
     request,
     options,
@@ -691,6 +751,7 @@ export async function selectSelfhostRemoteDriverViaUnifiedRouter(
     eligibleRows,
     regMap,
     stickyMatch,
+    sameSlotGroupProfileIds,
   })
   return finalizeSelectionFromRoute({
     routeResult,

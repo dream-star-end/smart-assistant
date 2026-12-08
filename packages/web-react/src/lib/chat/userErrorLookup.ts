@@ -6,8 +6,12 @@
  */
 import { getUserError } from "@openclaude/protocol/browser";
 import { readUserError, type UserError } from "../userErrorView";
+import { remoteCapacityUserError } from "./remoteCapacityErrors";
 
 /** 回包带的 userError 优先;没有时按错误码查目录(未知码得到通用文案)。 */
 export function resolveUserError(userError: unknown, code: unknown): UserError {
-  return readUserError(userError) ?? getUserError(code);
+  const explicit = readUserError(userError);
+  const capacity = remoteCapacityUserError(code);
+  if (capacity && (!explicit || explicit.code === "unexpected_error")) return capacity;
+  return explicit ?? getUserError(code);
 }

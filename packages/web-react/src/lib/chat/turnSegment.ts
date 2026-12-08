@@ -68,12 +68,36 @@ export function currentTurnSettled(messages: ChatMessage[]): boolean {
 export function turnRecoveryParents(messages: readonly ChatMessage[]): Map<string, string> {
   const parentOf = new Map<string, string>();
   for (const m of messages) {
-    if (m?.role !== "user" || typeof m._recoveryOfClientMessageId !== "string" || !m._recoveryOfClientMessageId) {
-      continue;
-    }
+    if (m?.role !== "user") continue;
+    const directParent =
+      typeof m._recoveryOfClientMessageId === "string" && m._recoveryOfClientMessageId
+        ? m._recoveryOfClientMessageId
+        : undefined;
+    const rootParent =
+      typeof m._automaticRecoveryRootClientMessageId === "string" && m._automaticRecoveryRootClientMessageId
+        ? m._automaticRecoveryRootClientMessageId
+        : undefined;
+    const parent = directParent ?? rootParent;
+    if (!parent) continue;
     // A user row's own id is its client message id; rows that carry both get both keys.
     for (const id of [m.id, m._clientMessageId]) {
-      if (typeof id === "string" && id) parentOf.set(id, m._recoveryOfClientMessageId);
+      if (typeof id === "string" && id) parentOf.set(id, parent);
+    }
+  }
+  // If an intermediate automatic-recovery user row is absent from the loaded
+  // window, bridge it to its recorded root so lineage resolution stays intact.
+  for (const m of messages) {
+    if (m?.role !== "user") continue;
+    const directParent =
+      typeof m._recoveryOfClientMessageId === "string" && m._recoveryOfClientMessageId
+        ? m._recoveryOfClientMessageId
+        : undefined;
+    const rootParent =
+      typeof m._automaticRecoveryRootClientMessageId === "string" && m._automaticRecoveryRootClientMessageId
+        ? m._automaticRecoveryRootClientMessageId
+        : undefined;
+    if (directParent && rootParent && directParent !== rootParent && !parentOf.has(directParent)) {
+      parentOf.set(directParent, rootParent);
     }
   }
   return parentOf;
