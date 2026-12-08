@@ -60,6 +60,7 @@ import {
   notifyNetworkOnlineFlow,
   notifyTabVisibleFlow,
   openSocketConnection,
+  probeWsAliveOnSocket,
   retryConnectNowFlow,
   safeWsSendOnSocket,
   setGateReadyOnSocket,
@@ -294,6 +295,8 @@ export class ChatSocket implements SocketCtx {
   controlQueue: PendingControlItem[] = [];
   controlPumpScheduled = false;
   readonly controlPersistRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly dispatchPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly dispatchAdmissionTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly contextCompact: SocketContextCompactManager;
   readonly pendingRepoBind = new Map<string, { agentId: string; version: number }>();
   readonly metaTracker = new SocketMetaTracker();
@@ -556,6 +559,10 @@ export class ChatSocket implements SocketCtx {
 
   safeWsSend(data: string): boolean {
     return safeWsSendOnSocket(this, data);
+  }
+
+  probeWsAlive(ws: WebSocket, timeoutMs: number, label: string): void {
+    probeWsAliveOnSocket(this, ws, timeoutMs, label);
   }
 
   setTransientNotice(

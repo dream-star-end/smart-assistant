@@ -35,6 +35,10 @@ export type { DeletePendingDispatchOptions, DispatchClaimChannel, DispatchClaimR
 export interface SessionStoreOptions {
   readonly leaseTtlMs?: number;
   readonly now?: () => number;
+  /** OCV5-1157: IndexedDB open 总超时（默认 4000ms），防移动端多标签/切后台后 open 静默挂起。 */
+  readonly openTimeoutMs?: number;
+  /** OCV5-1157: IndexedDB 单次事务硬超时（默认 4000ms），防 readwrite/readonly 事务永不回调。 */
+  readonly txTimeoutMs?: number;
 }
 
 /** A browser turn that has not yet received the server's durable-admission
@@ -151,6 +155,8 @@ const SESSION_STORE = "sessions";
 const PENDING_DISPATCH_STORE = "pending_dispatches";
 const SETTLED_DISPATCH_STORE = "settled_dispatches";
 const SETTLED_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
+export const DEFAULT_IDB_OPEN_TIMEOUT_MS = 4_000;
+export const DEFAULT_IDB_TX_TIMEOUT_MS = 4_000;
 
 function pendingDispatchKey(sessId: string, msgId: string): string {
   return `${sessId}\0${msgId}`;
@@ -193,18 +199,38 @@ class IdbKV {
   private readonly factory: IDBFactory | null;
   private readonly version: number | undefined;
   private readonly storesToCreate: readonly string[];
+  private readonly openTimeoutMs: number;
+  private readonly txTimeoutMs: number;
   private dbp: Promise<IDBDatabase | null> | null = null;
+  private currentDb: IDBDatabase | null = null;
 
   constructor(
     dbName: string,
     storesToCreate: readonly string[],
     factory?: IDBFactory,
     version?: number,
+    opts?: { openTimeoutMs?: number; txTimeoutMs?: number },
   ) {
     this.dbName = dbName;
     this.factory = resolveFactory(factory);
     this.version = version;
     this.storesToCreate = storesToCreate;
+    this.openTimeoutMs = Math.max(20, opts?.openTimeoutMs ?? DEFAULT_IDB_OPEN_TIMEOUT_MS);
+    this.txTimeoutMs = Math.max(20, opts?.txTimeoutMs ?? DEFAULT_IDB_TX_TIMEOUT_MS);
+  }
+
+  private invalidateDb(db: IDBDatabase | null): void {
+    if (db && this.currentDb === db) {
+      this.currentDb = null;
+      this.dbp = null;
+    }
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   private openDb(): Promise<IDBDatabase | null> {
@@ -215,18 +241,29 @@ class IdbKV {
     const opening: Promise<IDBDatabase | null> = new Promise<IDBDatabase | null>((resolve) => {
       let settled = false;
       let blockedTimer: ReturnType<typeof setTimeout> | null = null;
+      let openTimer: ReturnType<typeof setTimeout> | null = null;
       const finish = (db: IDBDatabase | null) => {
         if (blockedTimer) {
           clearTimeout(blockedTimer);
           blockedTimer = null;
         }
+        if (openTimer) {
+          clearTimeout(openTimer);
+          openTimer = null;
+        }
         if (settled) {
-          db?.close();
+          try {
+            db?.close();
+          } catch {
+            /* ignore */
+          }
           return;
         }
         settled = true;
+        if (db && this.dbp === opening) this.currentDb = db;
         resolve(db);
       };
+      openTimer = setTimeout(() => finish(null), this.openTimeoutMs);
       let req: IDBOpenDBRequest;
       try {
         req = this.version === undefined ? f.open(this.dbName) : f.open(this.dbName, this.version);
@@ -243,14 +280,19 @@ class IdbKV {
       req.onsuccess = () => {
         const db = req.result;
         db.onversionchange = () => {
-          db.close();
+          this.invalidateDb(db);
+        };
+        db.onclose = () => {
+          if (this.currentDb === db) this.currentDb = null;
           if (this.dbp === opening) this.dbp = null;
         };
         finish(db);
       };
       req.onerror = () => finish(null);
       req.onblocked = () => {
-        if (!blockedTimer) blockedTimer = setTimeout(() => finish(null), 3_000);
+        if (!blockedTimer) {
+          blockedTimer = setTimeout(() => finish(null), Math.min(3_000, this.openTimeoutMs));
+        }
       };
     });
     this.dbp = opening;
@@ -272,16 +314,42 @@ class IdbKV {
             resolve(undefined);
             return;
           }
+          let settled = false;
+          let tx: IDBTransaction | null = null;
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          const finish = (value: T | undefined) => {
+            if (settled) return;
+            settled = true;
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            resolve(value);
+          };
+          timer = setTimeout(() => {
+            try {
+              tx?.abort();
+            } catch {
+              /* ignore */
+            }
+            this.invalidateDb(db);
+            finish(undefined);
+          }, this.txTimeoutMs);
           let req: IDBRequest<T>;
           try {
-            const tx = db.transaction(storeName, mode);
+            tx = db.transaction(storeName, mode);
             req = make(tx.objectStore(storeName));
-          } catch {
-            resolve(undefined);
+          } catch (error) {
+            if ((error as { name?: unknown } | null)?.name === "InvalidStateError") {
+              this.invalidateDb(db);
+            }
+            finish(undefined);
             return;
           }
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => resolve(undefined);
+          req.onsuccess = () => finish(req.result);
+          req.onerror = () => finish(undefined);
+          tx.onerror = () => finish(undefined);
+          tx.onabort = () => finish(undefined);
         }),
     );
   }
@@ -294,23 +362,46 @@ class IdbKV {
       if (!db) throw new Error("indexeddb unavailable");
       return new Promise<void>((resolve, reject) => {
         let settled = false;
+        let tx: IDBTransaction | null = null;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const clearTimer = () => {
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+        };
         const fail = (reason: unknown) => {
           if (settled) return;
           settled = true;
+          clearTimer();
           reject(reason instanceof Error ? reason : new Error("indexeddb transaction failed"));
         };
+        timer = setTimeout(() => {
+          try {
+            tx?.abort();
+          } catch {
+            /* ignore */
+          }
+          this.invalidateDb(db);
+          fail(new Error("indexeddb transaction timeout"));
+        }, this.txTimeoutMs);
         try {
-          const tx = db.transaction(storeNames as string | string[], "readwrite");
-          const req = work(tx);
+          const activeTx = db.transaction(storeNames as string | string[], "readwrite");
+          tx = activeTx;
+          const req = work(activeTx);
           if (req) req.onerror = () => fail(req.error);
-          tx.onerror = () => fail(tx.error);
-          tx.onabort = () => fail(tx.error);
-          tx.oncomplete = () => {
+          activeTx.onerror = () => fail(activeTx.error);
+          activeTx.onabort = () => fail(activeTx.error);
+          activeTx.oncomplete = () => {
             if (settled) return;
             settled = true;
+            clearTimer();
             resolve();
           };
         } catch (error) {
+          if ((error as { name?: unknown } | null)?.name === "InvalidStateError") {
+            this.invalidateDb(db);
+          }
           fail(error);
         }
       });
@@ -433,6 +524,7 @@ class IdbKV {
   close(): void {
     const p = this.dbp;
     this.dbp = null;
+    this.currentDb = null;
     if (p) void p.then((db) => db?.close());
   }
 }
@@ -459,12 +551,17 @@ export class SessionStore {
     this.ownerId = `tab_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
     this.leaseTtlMs = Math.max(50, opts?.leaseTtlMs ?? DEFAULT_DISPATCH_LEASE_TTL_MS);
     this.nowFn = opts?.now ?? Date.now;
-    this.sessionsKv = new IdbKV(dbNameForUser(userId), [SESSION_STORE], factory);
+    const kvOpts = {
+      openTimeoutMs: opts?.openTimeoutMs,
+      txTimeoutMs: opts?.txTimeoutMs,
+    };
+    this.sessionsKv = new IdbKV(dbNameForUser(userId), [SESSION_STORE], factory, undefined, kvOpts);
     this.dispatchKv = new IdbKV(
       dispatchDbNameForUser(userId),
       [PENDING_DISPATCH_STORE, SETTLED_DISPATCH_STORE],
       factory,
       DISPATCH_DB_VERSION,
+      kvOpts,
     );
   }
 

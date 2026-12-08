@@ -15,6 +15,7 @@ import {
   VISIBILITY_RECONNECT_COOLDOWN_MS,
   WS_CLOSE_CODE_STALLED,
 } from "../pure";
+import { clearAllDispatchWatchdogTimers } from "./dispatchWatchdog";
 import { bufferStampedFrameDuringDurableHydration } from "./outboundFramePump";
 import {
   attachFirstTextPaintProbe,
@@ -478,6 +479,7 @@ export function teardownSocketOnStop(ctx: SocketCtx): void {
   ctx.degradedJournalRetries.clearAll();
   for (const t of ctx.controlPersistRetryTimers.values()) clearTimeout(t);
   ctx.controlPersistRetryTimers.clear();
+  clearAllDispatchWatchdogTimers(ctx);
   ctx.metaTracker.clearAllStopTimers();
   ctx.everOpened = false;
   ctx.lastOpenAtMs = 0;

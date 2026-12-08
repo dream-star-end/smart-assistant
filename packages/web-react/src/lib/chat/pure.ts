@@ -38,6 +38,16 @@ export const PROBE_TIMEOUT_KEEPALIVE_MS = 10000;
 export const SYNC_DEBOUNCE_MS = 5000;
 /** keepalive 心跳间隔（websocket.js:2113）。*/
 export const KEEPALIVE_INTERVAL_MS = 30_000;
+/** OCV5-1157: persisting 阶段（费用预估 / 本地 IDB 独占认领）外层防卡死超时；
+ *  须大于 IDB 事务超时（4s）与费用预估接口超时（5s），仅在底层 Promise 静默永不 settle 时兜底解套。 */
+export const DISPATCH_PERSIST_TIMEOUT_MS = 6_000;
+/** OCV5-1157: awaiting_admission 客户端 ACK 看门狗首轮等待时长；超时先发短 ping 探活，
+ *  死链立刻关断重连，活链则幂等重发并触发快照对账，防止弱网半开或丢帧导致永久停在「正在发送…」。 */
+export const DISPATCH_ADMISSION_ACK_TIMEOUT_MS = 10_000;
+/** OCV5-1157: admission ACK 超时后发起短 ping 探活的等待上限。 */
+export const DISPATCH_ADMISSION_PROBE_TIMEOUT_MS = 2_000;
+/** OCV5-1157: 活链幂等重发 + 快照对账后若仍无 ACK，二轮等待上限后强制断连换桥自愈。 */
+export const DISPATCH_ADMISSION_SECOND_WAIT_MS = 15_000;
 /** reconnect 后延迟启动 drain，让 hello/resume isFinal 先到（websocket.js:2104）。*/
 /** drain 单条 isFinal 安全网（不再当失败判定，只提示，websocket.js:1411）。*/
 export const DRAIN_ISFINAL_SAFETY_MS = 120_000;
