@@ -1104,11 +1104,18 @@ env_file="$1"; required_csv="$2"
 dburl="$(grep '^DATABASE_URL=' "$env_file" | tail -n 1 | cut -d= -f2-)"
 [[ -n "$dburl" ]] || { echo "FATAL: DATABASE_URL missing:$env_file" >&2; exit 1; }
 IFS=',' read -ra required <<<"$required_csv"
+(( ${#required[@]} > 0 )) || { echo "FATAL: required_csv empty" >&2; exit 1; }
+sql_values=""
 for migration in "${required[@]}"; do
   [[ "$migration" =~ ^([0-9]{4}|20[0-9]{12})_[a-z0-9][a-z0-9_]*$ ]] || { echo "FATAL: invalid migration id:$migration" >&2; exit 1; }
-  applied="$(psql "$dburl" -X -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM schema_migrations WHERE version='${migration}'" | tr -d '[:space:]')"
-  [[ "$applied" == 1 ]] || { echo "FATAL: required migration not applied:$migration" >&2; exit 1; }
+  [[ -n "$sql_values" ]] && sql_values+=","
+  sql_values+="('${migration}')"
 done
+missing="$(psql "$dburl" -X -v ON_ERROR_STOP=1 -tAc "WITH req(version) AS (VALUES ${sql_values}), counts AS (SELECT r.version, count(s.version) AS cnt FROM req r LEFT JOIN schema_migrations s ON s.version = r.version GROUP BY r.version) SELECT version FROM counts WHERE cnt <> 1 ORDER BY version;")"
+if [[ -n "$missing" ]]; then
+  echo "FATAL: required migration not applied (or duplicate): $(printf '%s' "$missing" | tr '\n' ',')" >&2
+  exit 1
+fi
 REMOTE
   then
     echo "  ✓ requiredMigrations 已应用:$required_csv"
@@ -1216,36 +1223,52 @@ MUTATION_LANE_STATE_DIR=""
 MUTATION_LANE_INFLIGHT_ACTIVE=0
 MUTATION_LANE_INFLIGHT_NONCE=""
 
-process_state_start() { # <pid> -> "state starttime"
-  local raw rest
-  raw="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
+process_state_start() { # <pid> [state start] -> "state starttime"
+  local raw="" rest output_state="${2:-}" output_start="${3:-}"
+  # Only fixed internal caller locals are accepted, in a pair. Clear stale
+  # outputs before any failed read; the single-argument stdout API is unchanged.
+  if (( $# != 1 )); then
+    [[ $# == 3 && "$output_state" == state && "$output_start" == start ]] || return 1
+    printf -v "$output_state" '%s' ""
+    printf -v "$output_start" '%s' ""
+  fi
+  # Kernel comm may contain spaces, parentheses or newlines. Read the whole
+  # /proc/<pid>/stat record with pure Bash builtin (0 fork / 0 execve).
+  if ! IFS= read -r -d '' raw 2>/dev/null <"/proc/$1/stat"; then
+    [[ -n "$raw" ]] || return 1
+  fi
   rest="${raw##*) }"
   set -- $rest
   [[ $# -ge 20 ]] || return 1
-  printf '%s %s\n' "$1" "${20}"
+  if [[ -n "$output_state" ]]; then
+    printf -v "$output_state" '%s' "$1"
+    printf -v "$output_start" '%s' "${20}"
+  else
+    printf '%s %s\n' "$1" "${20}"
+  fi
 }
 
 process_start_time() { # <pid>
   local state start
-  read -r state start < <(process_state_start "$1") || return 1
+  process_state_start "$1" state start || return 1
   printf '%s\n' "$start"
 }
 
 same_live_process() { # <pid> <starttime>
   local state start
-  read -r state start < <(process_state_start "$1") || return 1
+  process_state_start "$1" state start || return 1
   [[ "$state" != Z && "$state" != X && "$state" != x && "$start" == "$2" ]]
 }
 
 same_process_identity() { # <pid> <starttime>; zombies still anchor PID/PGID against reuse
   local state start
-  read -r state start < <(process_state_start "$1") || return 1
+  process_state_start "$1" state start || return 1
   [[ "$start" == "$2" ]]
 }
 
 same_supervised_process() { # <pid> <starttime>; stopped supervisors are not healthy
   local state start
-  read -r state start < <(process_state_start "$1") || return 1
+  process_state_start "$1" state start || return 1
   case "$state" in Z|X|x|T|t) return 1 ;; esac
   [[ "$start" == "$2" ]]
 }
@@ -1254,7 +1277,7 @@ mutation_process_live() { # <role> <live|supervised> <pid> <starttime> [anchor-r
   local role="$1" mode="$2" pid="$3" expected="$4" state="" start="" reason=""
   # Capture the SAME read which makes the fencing decision, before any cleanup
   # can kill a different supervisor and make it appear to be the original loss.
-  if ! read -r state start < <(process_state_start "$pid"); then
+  if ! process_state_start "$pid" state start; then
     reason=proc-read-failed
   elif [[ "$start" != "$expected" ]]; then
     reason=start-mismatch
@@ -3062,6 +3085,132 @@ TRUSTED_LEGACY_EGRESS_ARTIFACT_SHA256=""
 source "$SCRIPT_DIR/lib/v5-release-artifacts.sh"
 source "$SCRIPT_DIR/lib/v5-commercial-gate-cache.sh"
 
+# P1-1: Enhance commercial_verify_same_tree_ci_evidence (without modifying gate-cache.sh):
+# 1) Support Squash-merged PR head SHAs whose commit may not be fetched locally or whose
+#    branch base differed from target_tree before GitHub's pull_request merge commit;
+#    security remains identical because ci-tested-tree/tree MUST equal target_tree byte-for-byte,
+#    coverage MUST equal full, and every required job on the latest run/attempt MUST be green.
+# 2) Support `gh run rerun --failed`: ci-tested-tree artifact may come from an earlier attempt
+#    of the SAME workflow run (art_rid == rid && 1 <= art_attempt <= attempt && tested == target_tree).
+commercial_verify_same_tree_ci_evidence() { # <target_sha> <evidence_sha> <required_contexts>
+  local target_sha="$1" evidence_sha="$2" required_contexts="$3"
+  local workflow="${CI_WORKFLOW_FILE:-v5-ci.yml}"
+  local target_tree latest st concl rid attempt work tested coverage art_rid art_attempt jobs ctx line name jst jconcl dl_rc=0
+  [[ "$target_sha" =~ ^[0-9a-f]{40}$ && "$evidence_sha" =~ ^[0-9a-f]{40}$ && -n "$required_contexts" ]] || return 1
+  target_tree="$(git -C "$REPO_ROOT" rev-parse "${target_sha}^{tree}" 2>/dev/null)" || return 1
+  [[ "$target_tree" =~ ^[0-9a-f]{40}$ ]] || return 1
+
+  latest="$(_ci_gh_api_retry "repos/{owner}/{repo}/actions/workflows/${workflow}/runs?head_sha=${evidence_sha}&event=pull_request&per_page=50" \
+    --jq '[.workflow_runs[]] | sort_by(.created_at) | last | if . == null then "" else [(.status // ""), (.conclusion // "none"), ((.id // 0) | tostring), ((.run_attempt // 1) | tostring)] | @tsv end')" || return 1
+  [[ -n "$latest" ]] || return 1
+  IFS=$'\t' read -r st concl rid attempt <<<"$latest"
+  if [[ "$st" != completed || "$concl" != success || ! "$rid" =~ ^[0-9]+$ || ! "$attempt" =~ ^[1-9][0-9]*$ ]]; then
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:最新 pull_request 运行未全绿(${st:-none}/${concl:-none}),拒绝复用" >&2
+    return 1
+  fi
+
+  work="$(mktemp -d)" || return 1
+  if [[ -n "${GH_REPO:-}" ]]; then
+    gh run download "$rid" -R "$GH_REPO" -n ci-tested-tree -D "$work/a" >/dev/null 2>&1 || dl_rc=$?
+  else
+    (cd "$REPO_ROOT" && gh run download "$rid" -n ci-tested-tree -D "$work/a") >/dev/null 2>&1 || dl_rc=$?
+  fi
+  if [[ "$dl_rc" -ne 0 ]]; then
+    rm -rf "$work"
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid 缺少 ci-tested-tree 产物,拒绝复用" >&2
+    return 1
+  fi
+  tested="$(tr -d '[:space:]' <"$work/a/tree" 2>/dev/null || true)"
+  coverage="$(tr -d '[:space:]' <"$work/a/coverage" 2>/dev/null || true)"
+  art_rid="$(tr -d '[:space:]' <"$work/a/run_id" 2>/dev/null || true)"
+  art_attempt="$(tr -d '[:space:]' <"$work/a/run_attempt" 2>/dev/null || true)"
+  rm -rf "$work"
+
+  if [[ "$tested" != "$target_tree" ]]; then
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid 被测 tree=${tested:-?} ≠ 目标 tree=$target_tree,拒绝复用" >&2
+    return 1
+  fi
+  if [[ "$coverage" != "full" ]]; then
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid 为裁剪运行(coverage=${coverage:-missing}),拒绝复用" >&2
+    return 1
+  fi
+  if [[ -z "$art_rid" || "$art_rid" != "$rid" ]]; then
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_id=${art_rid:-missing} ≠ $rid,拒绝复用" >&2
+    return 1
+  fi
+  if [[ ! "$art_attempt" =~ ^[1-9][0-9]*$ ]]; then
+    echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_attempt=${art_attempt:-missing} 非法或缺失,拒绝复用" >&2
+    return 1
+  fi
+  if [[ "$art_attempt" != "$attempt" ]]; then
+    if (( art_attempt > attempt )); then
+      echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_attempt=$art_attempt > $attempt,拒绝复用" >&2
+      return 1
+    fi
+    local rerun_jobs_ok=""
+    rerun_jobs_ok="$(_ci_gh_api_retry --paginate "repos/{owner}/{repo}/actions/runs/${rid}/jobs?per_page=100" 2>/dev/null \
+      | jq -s -r --arg art_att "$art_attempt" '
+          [.[].jobs[]?] as $jobs
+          | ($jobs | length > 0)
+          and ([$jobs[] | select(.name == "tested-tree" and .status == "completed" and .conclusion == "success" and (.run_attempt | tostring) == $art_att)] | length > 0)
+          and ([$jobs[] | select(.name != "same-tree-evidence" and .name != "tested-tree")] | length > 0)
+          and ([$jobs[] | select(.name != "same-tree-evidence") | select(.status != "completed" or (.conclusion != "success" and .conclusion != "neutral"))] | length == 0)
+        ' 2>/dev/null || echo false)"
+    if [[ "$rerun_jobs_ok" != "true" ]]; then
+      echo "  · same-tree 候选 ${evidence_sha:0:12}:ci-tested-tree run_attempt=$art_attempt < $attempt 且无法核验 rerun --failed tested-tree 与全部非 skip job 绿态,拒绝复用" >&2
+      return 1
+    fi
+  fi
+
+  jobs="$(_ci_gh_api_retry --paginate "repos/{owner}/{repo}/actions/runs/${rid}/attempts/${attempt}/jobs" \
+    --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv')" || return 1
+  [[ -n "$jobs" ]] || return 1
+  while IFS= read -r ctx; do
+    [[ -n "$ctx" ]] || continue
+    line="$(awk -F'\t' -v n="$ctx" '$1==n{print; exit}' <<<"$jobs")"
+    if [[ -z "$line" ]]; then
+      echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid(attempt=$attempt) 缺失必需 job '$ctx',拒绝复用" >&2
+      return 1
+    fi
+    IFS=$'\t' read -r name jst jconcl <<<"$line"
+    if [[ "$jst" != completed || ! "$jconcl" =~ ^(success|neutral)$ ]]; then
+      echo "  · same-tree 候选 ${evidence_sha:0:12}:运行 $rid(attempt=$attempt) 必需 job '$ctx' 状态异常(${jst}/${jconcl}),拒绝复用" >&2
+      return 1
+    fi
+  done <<<"$required_contexts"
+  return 0
+}
+
+ci_same_tree_candidate_shas() { # <target-sha>
+  local sha="$1" tree cand ct seen=""
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 0
+  tree="$(git -C "$REPO_ROOT" rev-parse "${sha}^{tree}" 2>/dev/null)" || return 0
+  [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || return 0
+  while IFS= read -r cand; do
+    [[ "$cand" =~ ^[0-9a-f]{40}$ ]] || continue
+    [[ "$cand" != "$sha" ]] || continue
+    [[ " $seen " == *" $cand "* ]] && continue
+    ct="$(git -C "$REPO_ROOT" rev-parse "${cand}^{tree}" 2>/dev/null)" || continue
+    [[ "$ct" == "$tree" ]] || continue
+    seen+=" $cand"
+    printf '%s\n' "$cand"
+  done < <(
+    git -C "$REPO_ROOT" rev-parse "${sha}^@" 2>/dev/null
+    git -C "$REPO_ROOT" rev-list --max-count=40 HEAD 2>/dev/null
+  )
+  # Squash-merged PRs: pull head.sha via GitHub API; do not require local tree pre-match
+  # because pull_request CI tests the GitHub merge commit whose tree is verified byte-for-byte
+  # against target_tree via the ci-tested-tree artifact in commercial_verify_same_tree_ci_evidence.
+  while IFS= read -r cand; do
+    [[ "$cand" =~ ^[0-9a-f]{40}$ ]] || continue
+    [[ "$cand" != "$sha" ]] || continue
+    [[ " $seen " == *" $cand "* ]] && continue
+    seen+=" $cand"
+    printf '%s\n' "$cand"
+  done < <(_ci_gh_api_retry "repos/{owner}/{repo}/commits/${sha}/pulls" 2>/dev/null \
+    | jq -r --arg sha "$sha" '.[]? | select(.merged_at != null and (.merge_commit_sha == null or .merge_commit_sha == "" or .merge_commit_sha == $sha)) | .head.sha // empty' 2>/dev/null || true)
+}
+
 # ══════════ 部署与 CI 绿的机械绑定(2026-07-26;审计 9)══════════
 # 背景:`grep -n "gh run|gh api|check-runs|conclusion" scripts/deploy-v5.sh` 此前**零命中** ——
 # 分支保护只管「能不能合进 canonical」,完全不管「部署的是哪个 commit」。仓内已有走 hotfix
@@ -3153,21 +3302,7 @@ assert_ci_green_for_source_commit() { # <full sha>
   }
 
   _ci_same_tree_candidate_shas() {
-    local tree cand ct seen=""
-    tree="$(git -C "$REPO_ROOT" rev-parse "${sha}^{tree}" 2>/dev/null)" || return 0
-    [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || return 0
-    {
-      git -C "$REPO_ROOT" rev-parse "${sha}^@" 2>/dev/null
-      git -C "$REPO_ROOT" rev-list --max-count=40 HEAD 2>/dev/null
-    } | while IFS= read -r cand; do
-      [[ "$cand" =~ ^[0-9a-f]{40}$ ]] || continue
-      [[ "$cand" != "$sha" ]] || continue
-      [[ " $seen " == *" $cand "* ]] && continue
-      ct="$(git -C "$REPO_ROOT" rev-parse "${cand}^{tree}" 2>/dev/null)" || continue
-      [[ "$ct" == "$tree" ]] || continue
-      seen+=" $cand"
-      printf '%s\n' "$cand"
-    done
+    ci_same_tree_candidate_shas "$sha"
   }
 
   _ci_accept_green() {
@@ -3630,20 +3765,29 @@ resolve_web_dist_reuse_paths() { # <full-sha>
     }
     dirs+=("$extra")
   done
-  printf '%s\n' "${dirs[@]}" | awk 'NF && !seen[$0]++' | sort
+  # 仅排除已证实不参与 packages/web-react/tsconfig.json("include":["src"]) 与 vite build 的路径。
+  WEB_DIST_REUSE_TEST_EXCLUDES=(
+    ':!packages/web-react/browser-tests/**'
+  )
+  {
+    printf '%s\n' "${dirs[@]}" | awk 'NF && !seen[$0]++' | sort
+    printf '%s\n' "${WEB_DIST_REUSE_TEST_EXCLUDES[@]}"
+  }
 }
 
 try_reuse_web_dist() { # <staging> <current-release> <full-sha>
   local staging="$1" cur="$2" full_sha="$3" old_sha paths cand cand_sha="" matched=""
+  local -a pathspecs=()
   DIST_REUSE_FROM=""; DIST_REUSE_OLD_SHA=""; DIST_REUSE_PATHS=""
   [[ "${OC_V5_DIST_REUSE:-1}" == 1 ]] || { echo "  · OC_V5_DIST_REUSE=0 → 跳过 dist 复用,全量 tsc -b && vite build" >&2; return 1; }
   [[ -n "$cur" ]] || { echo "  · dist 复用拒绝:无当前 release" >&2; return 1; }
   paths="$(resolve_web_dist_reuse_paths "$full_sha")" || return 1
   [[ -n "$paths" ]] || { echo "  · dist 复用拒绝:web 输入面路径为空" >&2; return 1; }
+  mapfile -t pathspecs <<<"$paths"
   if ssh "$KL_HOST" "test -f '$cur/.complete' && test -d '$cur/packages/web-react/dist' && test -f '$cur/packages/web-react/dist/index.html'" \
     && old_sha="$(ssh "$KL_HOST" "jq -er 'select(.schema==\"oc.v5.commercial.web-dist-provenance/1\" and .viteTaskboardEnabled==\"1\") | .webDistSourceCommit | select(type==\"string\" and test(\"^[0-9a-f]{40}$\"))' '$cur/packages/web-react/.web-dist-provenance.json'" 2>/dev/null)" \
     && git -C "$REPO_ROOT" cat-file -e "${old_sha}^{commit}" 2>/dev/null; then
-    if git -C "$REPO_ROOT" diff-tree --quiet -r "$old_sha" "$full_sha" -- $paths; then
+    if git -C "$REPO_ROOT" diff-tree --quiet -r "$old_sha" "$full_sha" -- "${pathspecs[@]}"; then
       if commercial_verify_and_copy_web_dist "$cur" "$staging" "$old_sha"; then
         matched="$cur"; cand_sha="$old_sha"
       else
@@ -3659,7 +3803,7 @@ try_reuse_web_dist() { # <staging> <current-release> <full-sha>
     while IFS=$'\t' read -r cand old_sha; do
       [[ -n "$cand" && "$old_sha" =~ ^[0-9a-f]{40}$ ]] || continue
       git -C "$REPO_ROOT" cat-file -e "${old_sha}^{commit}" 2>/dev/null || continue
-      git -C "$REPO_ROOT" diff-tree --quiet -r "$old_sha" "$full_sha" -- $paths || continue
+      git -C "$REPO_ROOT" diff-tree --quiet -r "$old_sha" "$full_sha" -- "${pathspecs[@]}" || continue
       commercial_verify_and_copy_web_dist "$cand" "$staging" "$old_sha" || continue
       matched="$cand"; cand_sha="$old_sha"; break
     done < <(commercial_list_web_dist_fallback_donors "$RELEASES_ROOT" "$cur" "${RELEASES_KEEP:-6}")
@@ -3752,13 +3896,106 @@ build_release() {
     return 1
   fi
   rm -rf "$flavor_tmpd"
-  # node_modules:lock 未变且当前有 → 硬链复用;否则空目录 npm ci(不碰旧 release 硬链)
-  if ! ssh "$KL_HOST" "set -e
-      if [ -n '$cur' ] && [ -d '$cur/node_modules' ] && cmp -s '$staging/package-lock.json' '$cur/package-lock.json' 2>/dev/null; then
-        cp -al '$cur/node_modules' '$staging/node_modules'; echo '  lock 未变 → 硬链复用 node_modules' >&2
+  # node_modules:lock 未变且当前有(cur 已由 capture_trusted_release_predecessor 全树验签) → 硬链复用;
+  # 否则按 mtime 倒序扫描最近 6 个匹配 package-lock.json 的历史 release，
+  # 必须在硬链前通过真实无缓存 release_marker_probe (strong .complete 全树 artifactSha256 验真)，
+  # 全部未通过则回退空目录 npm ci(不碰旧 release 硬链)。
+  local nm_ready=0 nm_cands="" nm_cand="" nm_probe="" nm_kind=""
+  if ssh "$KL_HOST" bash -s -- "$staging" "$cur" <<'REMOTE'
+set -Eeuo pipefail
+staging="$1"; cur="$2"
+if [[ -n "$cur" && -d "$cur/node_modules" && ! -L "$cur/node_modules" ]] \
+    && cmp -s "$staging/package-lock.json" "$cur/package-lock.json" 2>/dev/null; then
+  cp -al -- "$cur/node_modules" "$staging/node_modules"
+  echo '  lock 未变 → 硬链复用 node_modules' >&2
+  exit 0
+fi
+exit 10
+REMOTE
+  then
+    nm_ready=1
+  else
+    nm_cands="$(ssh "$KL_HOST" bash -s -- "$staging" "$cur" "$RELEASES_ROOT" "${RELEASE_COMPLETE_SCHEMA_VERSION:-2}" "${OC_V5_NM_DONOR_SCAN_LIMIT:-6}" "${OC_V5_NM_DONOR_TRUST_UID:-0}" "${OC_V5_NM_DONOR_TRUST_GID:-0}" <<'REMOTE' || true
+set -Eeuo pipefail
+staging="$1"; cur="$2"; releases_root="$3"; schema="$4"; scan_limit="$5"; trust_uid="$6"; trust_gid="$7"
+[[ "$scan_limit" =~ ^[1-9][0-9]*$ ]] || scan_limit=6
+root_real="$(readlink -f -- "$releases_root" 2>/dev/null || true)"
+[[ -n "$root_real" && -d "$root_real" ]] || exit 0
+checked=0
+while IFS= read -r cand; do
+  [[ -n "$cand" ]] || continue
+  [[ "$cand" != "$cur" ]] || continue
+  [[ -d "$cand" && ! -L "$cand" ]] || continue
+  cand_real="$(readlink -f -- "$cand" 2>/dev/null || true)"
+  [[ -n "$cand_real" && "$cand_real" == "$cand" && "$(dirname -- "$cand_real")" == "$root_real" ]] || continue
+  [[ -d "$cand/node_modules" && ! -L "$cand/node_modules" ]] || continue
+  [[ -f "$cand/package-lock.json" && ! -L "$cand/package-lock.json" ]] || continue
+  [[ -f "$cand/.complete" && ! -L "$cand/.complete" ]] || continue
+  read -r ruid rgid rmode < <(stat -Lc '%u %g %a' -- "$cand" 2>/dev/null || echo "-1 -1 777")
+  [[ "$ruid" == "$trust_uid" && "$rgid" == "$trust_gid" && $((8#$rmode & 8#22)) -eq 0 ]] || continue
+  read -r nuid ngid nmode < <(stat -Lc '%u %g %a' -- "$cand/node_modules" 2>/dev/null || echo "-1 -1 777")
+  [[ "$nuid" == "$trust_uid" && "$ngid" == "$trust_gid" && $((8#$nmode & 8#22)) -eq 0 ]] || continue
+  read -r luid lgid lmode < <(stat -Lc '%u %g %a' -- "$cand/package-lock.json" 2>/dev/null || echo "-1 -1 777")
+  [[ "$luid" == "$trust_uid" && "$lgid" == "$trust_gid" && $((8#$lmode & 8#22)) -eq 0 ]] || continue
+  read -r muid mgid mmode < <(stat -Lc '%u %g %a' -- "$cand/.complete" 2>/dev/null || echo "-1 -1 777")
+  [[ "$muid" == "$trust_uid" && "$mgid" == "$trust_gid" && ( "$mmode" == 644 || "$mmode" == 444 ) ]] || continue
+  jq -e --argjson schema "$schema" '
+    .schemaVersion == $schema
+    and (.sourceCommit | type == "string" and test("^[0-9a-f]{40}$"))
+    and (.artifactSha256 | type == "string" and test("^[0-9a-f]{64}$"))
+    and (.metadataSha256 | type == "string" and test("^[0-9a-f]{64}$"))
+  ' "$cand/.complete" >/dev/null 2>&1 || continue
+  checked=$((checked + 1))
+  if cmp -s "$staging/package-lock.json" "$cand/package-lock.json" 2>/dev/null; then
+    printf '%s\n' "$cand"
+  fi
+  (( checked >= scan_limit )) && break
+done < <(ls -1dt -- "$root_real"/rel-* 2>/dev/null || true)
+REMOTE
+)"
+    while IFS= read -r nm_cand; do
+      [[ -n "$nm_cand" ]] || continue
+      if nm_probe="$(release_marker_probe "$nm_cand" 2>/dev/null)"; then
+        IFS=$'\t' read -r nm_kind _ <<<"$nm_probe"
+        if [[ "$nm_kind" == "strong" ]]; then
+          if ssh "$KL_HOST" bash -s -- "$nm_cand" "$staging" <<'REMOTE'
+set -Eeuo pipefail
+donor="$1"; staging="$2"
+cmp -s "$staging/package-lock.json" "$donor/package-lock.json"
+tmp_nm="$staging/.node_modules.donor.$$"
+rm -rf -- "$tmp_nm" "$staging/node_modules"
+if ! cp -al -- "$donor/node_modules" "$tmp_nm"; then
+  rm -rf -- "$tmp_nm"
+  exit 1
+fi
+if ! mv -T -- "$tmp_nm" "$staging/node_modules"; then
+  rm -rf -- "$tmp_nm" "$staging/node_modules"
+  exit 1
+fi
+echo "  lock 命中已全树验签的历史强封签 release (${donor##*/}) → 硬链复用 node_modules" >&2
+REMOTE
+          then
+            nm_ready=1
+            break
+          fi
+        fi
       else
-        echo '  lock 变化/无基线 → npm ci' >&2; cd '$staging' && npm ci --no-audit --no-fund >/dev/null 2>&1
-      fi"; then echo "✗ node_modules 准备失败" >&2; ssh "$KL_HOST" "rm -rf '$staging'" 2>/dev/null; return 1; fi
+        echo "  ⚠ 历史 donor (${nm_cand##*/}) 全树 artifactSha256 验签失败，拒绝复用" >&2
+      fi
+    done <<<"$nm_cands"
+  fi
+  if [[ "$nm_ready" != 1 ]]; then
+    if ! ssh "$KL_HOST" bash -s -- "$staging" <<'REMOTE'
+set -Eeuo pipefail
+staging="$1"
+rm -rf -- "$staging/node_modules" "$staging"/.node_modules.donor.*
+echo '  lock 变化/无已验签基线 → npm ci' >&2
+cd "$staging" && npm ci --no-audit --no-fund >/dev/null 2>&1
+REMOTE
+    then
+      echo "✗ node_modules 准备失败" >&2; ssh "$KL_HOST" "rm -rf '$staging'" 2>/dev/null; return 1
+    fi
+  fi
   # OCV5-121 / OCV5-380 / OCV5-376 / OCV5-763 / Box / Remote staging gates + Web official build.
   # OCV5-808: keep every single pinned proof intact (fail-closed) while eliminating the 32-min
   # serial bottleneck via:
@@ -3902,7 +4139,7 @@ build_release() {
   fi
 
   local proof_parallel="${OC_V5_BUILD_GATES_PARALLEL:-1}"
-  mkdir -p "$build_tmp/passed"
+  mkdir -p "$build_tmp/passed" "$build_tmp/failed"
 
   # Prepare box_cand path in parent so _build_cleanup always knows its path.
   if [[ "$need_box_cand" == 1 ]]; then
@@ -3917,9 +4154,9 @@ build_release() {
   _run_lane_web_build() {
     if [[ "$web_needs_build" == 1 ]]; then
       if ! ssh "$KL_HOST" "set -e; cd '$staging' && VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages/web-react >/dev/null 2>&1"; then
-        echo "✗ staging web official build 失败" >&2; return 1
+        echo "✗ staging web official build 失败" >&2; : > "$build_tmp/failed/web-build"; return 1
       fi
-      commercial_record_web_dist_provenance "$staging" "$full_sha" built || { echo "✗ staging web dist provenance 记录失败" >&2; return 1; }
+      commercial_record_web_dist_provenance "$staging" "$full_sha" built || { echo "✗ staging web dist provenance 记录失败" >&2; : > "$build_tmp/failed/web-build"; return 1; }
       commercial_save_remote_frontend_buildinfo "$staging"
     fi
   }
@@ -3948,6 +4185,7 @@ build_release() {
           : > "$build_tmp/passed/$gid"
         else
           echo "$err_msg" >&2
+          : > "$build_tmp/failed/$gid"
           exit 1
         fi
       ) >"$lfile" 2>&1 &
@@ -4021,6 +4259,7 @@ build_release() {
           : > "$build_tmp/passed/$gid"
         else
           echo "$err_msg" >&2
+          : > "$build_tmp/failed/$gid"
           exit 1
         fi
       ) >"$lfile" 2>&1 &
@@ -4053,10 +4292,12 @@ build_release() {
     [[ "$need_box_cand" == 1 ]] || return 0
     if ! git -c tar.umask=0022 -C "$REPO_ROOT" archive --format=tar "$full_sha" | ( umask 022 && tar --no-same-permissions --no-same-owner -x -C "$box_cand" ); then
       echo "✗ box success recovery: git archive $full_sha failed" >&2
+      : > "$build_tmp/failed/box-prep"
       return 1
     fi
     if ! timeout 900 npm --prefix "$box_cand" ci --ignore-scripts --no-audit --no-fund; then
       echo "✗ box success recovery: npm ci inside the frozen archive failed; refusing the checkout and donor node_modules" >&2
+      : > "$build_tmp/failed/box-prep"
       return 1
     fi
     : > "$build_tmp/box-prep.ok"
@@ -4099,6 +4340,7 @@ build_release() {
           : > "$build_tmp/passed/$gid"
         else
           echo "$err_msg" >&2
+          : > "$build_tmp/failed/$gid"
           exit 1
         fi
       ) >"$lfile" 2>&1 &
@@ -4130,20 +4372,29 @@ build_release() {
   }
 
   _run_lane_db_serial() {
-    local dtmp
+    local dtmp dlog drc
     if [[ "${gate_hit[queued-consumer]}" == 0 ]]; then
-      dtmp="$build_tmp/tmp.queued-consumer"; mkdir -p "$dtmp"
-      if ! (cd "$REPO_ROOT" && TMPDIR="$dtmp" TEST_DATABASE_URL="${OC_V5_PROOF_TEST_DATABASE_URL:-postgres://test:test@127.0.0.1:55432/openclaude_test}" \
-            npx --no-install tsx scripts/check-v5-queued-consumer.ts); then
+      dtmp="$build_tmp/tmp.queued-consumer"; dlog="$build_tmp/db.queued-consumer.log"; mkdir -p "$dtmp"
+      drc=0
+      (cd "$REPO_ROOT" && TMPDIR="$dtmp" TEST_DATABASE_URL="${OC_V5_PROOF_TEST_DATABASE_URL:-postgres://test:test@127.0.0.1:55432/openclaude_test}" \
+            npx --no-install tsx scripts/check-v5-queued-consumer.ts) >"$dlog" 2>&1 || drc=$?
+      [[ -s "$dlog" ]] && cat -- "$dlog" >&2 || true
+      if [[ "$drc" != 0 ]]; then
         echo "✗ pinned queued-consumer hermetic proof failed" >&2
+        : > "$build_tmp/failed/queued-consumer"
         return 1
       fi
       : > "$build_tmp/passed/queued-consumer"
     fi
     if [[ "${gate_hit[master-incident-proofs]}" == 0 ]]; then
-      if ! (cd "$REPO_ROOT" && TEST_DATABASE_URL="${OC_V5_PROOF_TEST_DATABASE_URL:-postgres://test:test@127.0.0.1:55432/openclaude_test}" \
-            npx --no-install tsx scripts/check-v5-master-incident-proofs.ts); then
+      dlog="$build_tmp/db.master-incident-proofs.log"
+      drc=0
+      (cd "$REPO_ROOT" && TEST_DATABASE_URL="${OC_V5_PROOF_TEST_DATABASE_URL:-postgres://test:test@127.0.0.1:55432/openclaude_test}" \
+            npx --no-install tsx scripts/check-v5-master-incident-proofs.ts) >"$dlog" 2>&1 || drc=$?
+      [[ -s "$dlog" ]] && cat -- "$dlog" >&2 || true
+      if [[ "$drc" != 0 ]]; then
         echo "✗ pinned master incident proofs failed" >&2
+        : > "$build_tmp/failed/master-incident-proofs"
         return 1
       fi
       : > "$build_tmp/passed/master-incident-proofs"
@@ -4155,16 +4406,21 @@ build_release() {
         waited=$((waited + 1))
         if (( waited > 960 )); then
           echo "✗ box_cand preparation wait timed out (DB lane)" >&2
+          : > "$build_tmp/failed/box-prep"
           return 1
         fi
       done
       [[ -f "$build_tmp/box-prep.ok" ]] || return 1
       if [[ "${gate_hit[box-success-recovery]}" == 0 ]]; then
-        dtmp="$build_tmp/tmp.box-success-recovery"; mkdir -p "$dtmp"
-        if ! (cd "$box_cand" && TMPDIR="$dtmp" env -u NODE_OPTIONS -u NODE_PATH \
+        dtmp="$build_tmp/tmp.box-success-recovery"; dlog="$build_tmp/db.box-success-recovery.log"; mkdir -p "$dtmp"
+        drc=0
+        (cd "$box_cand" && TMPDIR="$dtmp" env -u NODE_OPTIONS -u NODE_PATH \
             TEST_DATABASE_URL="$box_dsn" \
-            npx --no-install tsx scripts/check-v5-box-success-recovery.ts --candidate-sha "$full_sha"); then
+            npx --no-install tsx scripts/check-v5-box-success-recovery.ts --candidate-sha "$full_sha") >"$dlog" 2>&1 || drc=$?
+        [[ -s "$dlog" ]] && cat -- "$dlog" >&2 || true
+        if [[ "$drc" != 0 ]]; then
           echo "✗ pinned box success recovery behavioral gate failed" >&2
+          : > "$build_tmp/failed/box-success-recovery"
           return 1
         fi
         : > "$build_tmp/passed/box-success-recovery"
@@ -4173,21 +4429,29 @@ build_release() {
       # still sees it. The runner transpiles that file once before main()'s 120s
       # deadline. Do not switch this back to npx tsx and do not raise LIMIT_MS.
       if [[ "${gate_hit[box-incident-proofs]}" == 0 ]]; then
-        dtmp="$build_tmp/tmp.box-incident-proofs"; mkdir -p "$dtmp"
-        if ! (cd "$box_cand" && TMPDIR="$dtmp" env -u NODE_OPTIONS -u NODE_PATH \
+        dtmp="$build_tmp/tmp.box-incident-proofs"; dlog="$build_tmp/db.box-incident-proofs.log"; mkdir -p "$dtmp"
+        drc=0
+        (cd "$box_cand" && TMPDIR="$dtmp" env -u NODE_OPTIONS -u NODE_PATH \
             TEST_DATABASE_URL="$box_dsn" \
-            node scripts/run-v5-box-incident-proofs.mjs --expect-sha "$full_sha"); then
+            node scripts/run-v5-box-incident-proofs.mjs --expect-sha "$full_sha") >"$dlog" 2>&1 || drc=$?
+        [[ -s "$dlog" ]] && cat -- "$dlog" >&2 || true
+        if [[ "$drc" != 0 ]]; then
           echo "✗ pinned box incident proofs gate failed" >&2
+          : > "$build_tmp/failed/box-incident-proofs"
           return 1
         fi
         : > "$build_tmp/passed/box-incident-proofs"
       fi
       if [[ "${gate_hit[box-longtask]}" == 0 ]]; then
-        dtmp="$build_tmp/tmp.box-longtask"; mkdir -p "$dtmp"
-        if ! (cd "$box_cand" && TMPDIR="$dtmp" env -u NODE_OPTIONS -u NODE_PATH -u OC_V5_PROOF_TEST_DATABASE_URL -u OCV5_289_JOURNAL_TEST_DATABASE_URL \
+        dtmp="$build_tmp/tmp.box-longtask"; dlog="$build_tmp/db.box-longtask.log"; mkdir -p "$dtmp"
+        drc=0
+        (cd "$box_cand" && TMPDIR="$dtmp" env -u NODE_OPTIONS -u NODE_PATH -u OC_V5_PROOF_TEST_DATABASE_URL -u OCV5_289_JOURNAL_TEST_DATABASE_URL \
             TEST_DATABASE_URL="$box_dsn" \
-            npx --no-install tsx scripts/check-v5-box-longtask.ts --expect-sha "$full_sha"); then
+            npx --no-install tsx scripts/check-v5-box-longtask.ts --expect-sha "$full_sha") >"$dlog" 2>&1 || drc=$?
+        [[ -s "$dlog" ]] && cat -- "$dlog" >&2 || true
+        if [[ "$drc" != 0 ]]; then
           echo "✗ pinned box long-task generations gate failed" >&2
+          : > "$build_tmp/failed/box-longtask"
           return 1
         fi
         : > "$build_tmp/passed/box-longtask"
@@ -4243,19 +4507,56 @@ build_release() {
     [[ "$lane_failed" == 0 ]] && { _run_lane_web_build || lane_failed=1; }
   fi
 
-  if [[ "$lane_failed" != 0 ]]; then
-    _build_cleanup 1
-    return 1
-  fi
-
-  # Record receipts in parent shell only after every lane succeeded.
+  # P0-2: Persist receipts for every individually passed gate in parent shell
+  # even when another gate/lane failed (never discarding already-proven gates,
+  # and never recording any gate that failed).
   local passed_file passed_gid recorded_count=0
   for passed_file in "$build_tmp"/passed/*; do
     [[ -f "$passed_file" ]] || continue
     passed_gid="$(basename -- "$passed_file")"
-    commercial_gate_cache_record "$passed_gid" "$full_sha"
+    [[ ! -f "$build_tmp/failed/$passed_gid" ]] || continue
+    commercial_gate_cache_record "$passed_gid" "$full_sha" || true
     recorded_count=$((recorded_count + 1))
   done
+
+  if [[ "$lane_failed" != 0 ]]; then
+    echo "══════════════════════════════════════════════════════════════" >&2
+    echo "✗ 发布门失败汇总 (elapsed=$(( $(date +%s) - build_gates_t0 ))s, cache_hits=$hit_count/$total_gates, newly_recorded=$recorded_count)" >&2
+    local fail_file fail_gid fail_log cand_log fail_tail fail_count=0
+    for fail_file in "$build_tmp"/failed/*; do
+      [[ -f "$fail_file" ]] || continue
+      fail_count=$((fail_count + 1))
+      fail_gid="$(basename -- "$fail_file")"
+      fail_log=""
+      for cand_log in \
+        "$build_tmp/db.${fail_gid}.log" \
+        "$build_tmp/local.${fail_gid}.log" \
+        "$build_tmp/remote.${fail_gid}.log" \
+        "$build_tmp/box.${fail_gid}.log" \
+        "$build_tmp/lane.${fail_gid}.log"; do
+        if [[ -s "$cand_log" ]]; then
+          fail_log="$cand_log"
+          break
+        fi
+      done
+      echo "  [FAILED GATE] $fail_gid" >&2
+      if [[ -n "$fail_log" ]]; then
+        fail_tail="$(grep -Ev '^[[:space:]]*$' "$fail_log" | grep -E 'Error|ERROR|FATAL|✗|FAIL|AssertionError|does not exist|timed out|refused' | tail -n 3 || true)"
+        if [[ -z "$fail_tail" ]]; then
+          fail_tail="$(grep -Ev '^[[:space:]]*$' "$fail_log" | tail -n 3 || true)"
+        fi
+        if [[ -n "$fail_tail" ]]; then
+          sed 's/^/    | /' <<<"$fail_tail" >&2
+        fi
+      fi
+    done
+    if [[ "$fail_count" == 0 ]]; then
+      echo "  [FAILED GATE] unknown-lane (check lane output above)" >&2
+    fi
+    echo "══════════════════════════════════════════════════════════════" >&2
+    _build_cleanup 1
+    return 1
+  fi
   echo "  ✓ 发布门与前端构建完成(elapsed=$(( $(date +%s) - build_gates_t0 ))s, cache_hits=$hit_count/$total_gates, executed=$recorded_count)" >&2
   _build_cleanup 0
   DIST_BUILD_ID="$(ssh "$KL_HOST" "grep -o 'name=\"oc-build\" content=\"[0-9a-f]\\{8,32\\}\"' '$staging/packages/web-react/dist/index.html' 2>/dev/null | grep -o '[0-9a-f]\\{8,32\\}' | head -1" 2>/dev/null || true)"
@@ -6589,10 +6890,33 @@ build_runtime_release() {
 # 激活提交的核心健康门(单一权威,R4-M2):正常激活与 emergency 激活**同强度**,
 # 恒含 sessionsDb=ok(数据库失联时不许提交任何 tuple history)。
 hotcfg_core_smoke_cmd() {
+  local unit="${ACTIVE_UNIT:-}" log_path="${OC_V5_CORE_SMOKE_LOG:-}"
+  if [[ -z "$log_path" ]]; then
+    case "$unit" in
+      openclaude-v5-b.service) log_path="/var/log/openclaude-v5-b.log" ;;
+      openclaude-v5.service) log_path="/var/log/openclaude-v5.log" ;;
+    esac
+  fi
   printf '_oc_core_port=%q\n' "$ACTIVE_PORT"
+  printf '_oc_core_unit=%q\n' "$unit"
+  printf '_oc_core_log=%q\n' "$log_path"
   cat <<'CORE_SMOKE'
 _oc_core_deadline=$(( $(date +%s) + 90 ))
 _oc_core_ready=0; _oc_core_curl_rc=0; _oc_core_http=000; _oc_core_body=''
+_oc_core_unit_loaded=0; _oc_core_base_restarts=''; _oc_core_crash_streak=0; _oc_core_crashed=0; _oc_core_crash_reason=''
+if [ -n "$_oc_core_unit" ] && command -v systemctl >/dev/null 2>&1; then
+  _oc_core_init_load=''; _oc_core_init_nr=''
+  while IFS='=' read -r _k _v; do
+    case "$_k" in
+      LoadState) _oc_core_init_load="$_v" ;;
+      NRestarts) _oc_core_init_nr="$_v" ;;
+    esac
+  done < <(systemctl show "$_oc_core_unit" -p LoadState -p NRestarts 2>/dev/null || true)
+  if [ "$_oc_core_init_load" = "loaded" ] && [[ "$_oc_core_init_nr" =~ ^[0-9]+$ ]]; then
+    _oc_core_unit_loaded=1
+    _oc_core_base_restarts="$_oc_core_init_nr"
+  fi
+fi
 while [ "$(date +%s)" -lt "$_oc_core_deadline" ]; do
   _oc_core_curl_rc=0
   _oc_core_reply="$(curl -fsS --connect-timeout 1 --max-time 2 --write-out $'\n%{http_code}' "http://127.0.0.1:$_oc_core_port/healthz" 2>/dev/null)" || _oc_core_curl_rc=$?
@@ -6601,11 +6925,59 @@ while [ "$(date +%s)" -lt "$_oc_core_deadline" ]; do
   if [ "$_oc_core_curl_rc" -eq 0 ] && printf '%s' "$_oc_core_body" | jq -e '.ok==true and .channel=="v5" and .deps.sessionsDb=="ok"' >/dev/null 2>&1; then
     _oc_core_ready=1; break
   fi
+  if [ "$_oc_core_unit_loaded" -eq 1 ]; then
+    _oc_core_act=''; _oc_core_sub=''; _oc_core_res=''; _oc_core_nr=''
+    while IFS='=' read -r _k _v; do
+      case "$_k" in
+        ActiveState) _oc_core_act="$_v" ;;
+        SubState) _oc_core_sub="$_v" ;;
+        Result) _oc_core_res="$_v" ;;
+        NRestarts) _oc_core_nr="$_v" ;;
+      esac
+    done < <(systemctl show "$_oc_core_unit" -p ActiveState -p SubState -p Result -p NRestarts 2>/dev/null || true)
+    _oc_core_crash_now=0
+    if [[ "$_oc_core_nr" =~ ^[0-9]+$ ]] && [ "$_oc_core_nr" -ge $(( _oc_core_base_restarts + 2 )) ]; then
+      _oc_core_crashed=1
+      _oc_core_crash_reason="NRestarts jumped ${_oc_core_base_restarts}->${_oc_core_nr} (ActiveState=${_oc_core_act} SubState=${_oc_core_sub} Result=${_oc_core_res})"
+      break
+    elif [ "$_oc_core_act" = "failed" ] && { [ "$_oc_core_res" = "exit-code" ] || [ "$_oc_core_res" = "signal" ] || [ "$_oc_core_res" = "core-dump" ]; }; then
+      _oc_core_crash_now=1
+      _oc_core_crash_reason="Result=${_oc_core_res} ActiveState=${_oc_core_act} SubState=${_oc_core_sub} NRestarts=${_oc_core_nr}"
+    fi
+    if [ "$_oc_core_crash_now" -eq 1 ]; then
+      _oc_core_crash_streak=$(( _oc_core_crash_streak + 1 ))
+      if [ "$_oc_core_crash_streak" -ge 2 ]; then
+        _oc_core_crashed=1
+        break
+      fi
+    else
+      _oc_core_crash_streak=0
+    fi
+  fi
   sleep 2
 done
 if [ "$_oc_core_ready" -eq 1 ]; then
   printf 'core health readiness passed: port=%s\n' "$_oc_core_port" >&2
 else
+  if [ "$_oc_core_crashed" -eq 1 ]; then
+    printf 'core health readiness fast-failed (systemd crash confirmed x2): unit=%s %s\n' "$_oc_core_unit" "$_oc_core_crash_reason" >&2
+    _oc_core_redact() {
+      sed -E \
+        -e 's#(postgres(ql)?|redis|mysql|mongodb)://[^[:space:]"'\'']+#\1://[REDACTED]#g' \
+        -e 's/(Bearer[[:space:]]+)[A-Za-z0-9._~+/-]+=*/\1[REDACTED]/gi' \
+        -e 's/\bsk-[A-Za-z0-9_-]{8,}/sk-[REDACTED]/g' \
+        -e 's/\b(ghp|gho|ghu|ghs)_[A-Za-z0-9_]{8,}/\1_[REDACTED]/g' \
+        -e 's/("(password|passwd|secret|token|api[_-]?key|authorization|cookie|dsn|database_url)"[[:space:]]*:[[:space:]]*")[^"]*"/\1[REDACTED]"/gi' \
+        -e 's/((password|passwd|secret|token|api[_-]?key)[[:space:]]*[=:][[:space:]]*)[^[:space:]&"'\'',;]+/\1[REDACTED]/gi'
+    }
+    if [ -n "$_oc_core_log" ] && [ -r "$_oc_core_log" ] && [ ! -L "$_oc_core_log" ]; then
+      printf '── %s tail -n 15 ──\n' "$_oc_core_log" >&2
+      tail -n 15 -- "$_oc_core_log" 2>/dev/null | _oc_core_redact >&2 || true
+    elif command -v journalctl >/dev/null 2>&1 && [ -n "$_oc_core_unit" ]; then
+      printf '── journalctl -u %s -n 15 ──\n' "$_oc_core_unit" >&2
+      journalctl -u "$_oc_core_unit" -n 15 --no-pager 2>/dev/null | _oc_core_redact >&2 || true
+    fi
+  fi
   [[ "$_oc_core_http" =~ ^[0-9]{3}$ ]] || _oc_core_http=unknown
   _oc_core_safe="$(printf '%s' "$_oc_core_body" | jq -c '{ok:(.ok==true),channel:(if .channel=="v5" then "v5" else "unexpected" end),deps:{pg:(if .deps.pg=="ok" then "ok" else "not-ok" end),redis:(if .deps.redis=="ok" then "ok" else "not-ok" end),sessionsDb:(if .deps.sessionsDb=="ok" then "ok" else "not-ok" end)}}' 2>/dev/null)" || _oc_core_safe='{"json":"invalid-or-empty"}'
   printf 'core health readiness failed: port=%s curl_rc=%s http=%s last=%s\n' "$_oc_core_port" "$_oc_core_curl_rc" "$_oc_core_http" "$_oc_core_safe" >&2
@@ -11494,7 +11866,7 @@ mutation_lane_payload_cleanup() {
 
 run_mutation_lane_supervised() { # <function> [args...]
   local lane_fn="$1" outer_pid="$$" outer_start monitor_was_on=0
-  local gate ready done authorize anchor_ready anchor_release anchor_wait completed="" event_rc=0 lane_rc=0 i
+  local gate ready done authorize anchor_ready anchor_release anchor_wait watch_wait parent_wait parent_wait_fd="" completed="" event_rc=0 lane_rc=0 i
   shift
   if [[ "$DRY" == 1 || "$MUTATION_LEASE_BYPASSED" == 1 ]]; then
     "$lane_fn" "$@"
@@ -11512,9 +11884,11 @@ run_mutation_lane_supervised() { # <function> [args...]
   anchor_ready="$MUTATION_LANE_STATE_DIR/anchor-ready"
   anchor_release="$MUTATION_LANE_STATE_DIR/anchor-release"
   anchor_wait="$MUTATION_LANE_STATE_DIR/anchor-wait"
+  watch_wait="$MUTATION_LANE_STATE_DIR/watch-wait"
+  parent_wait="$MUTATION_LANE_STATE_DIR/parent-wait"
   MUTATION_LANE_ANCHOR_PID=""; MUTATION_LANE_ANCHOR_START=""
-  if ! mkfifo -m 600 "$anchor_wait"; then
-    echo "FATAL:无法创建 mutation lane sentinel wait FIFO；保留 in-flight marker" >&2
+  if ! mkfifo -m 600 "$anchor_wait" "$watch_wait" "$parent_wait"; then
+    echo "FATAL:无法创建 mutation lane wait FIFO；保留 in-flight marker" >&2
     reset_mutation_lane_runtime || true
     return 86
   fi
@@ -11540,10 +11914,12 @@ run_mutation_lane_supervised() { # <function> [args...]
         if [[ ! -e "$ready" ]]; then
           same_live_process "$outer_pid" "$outer_start" || exit 137
           mutation_lease_live || exit 86
+          # Bash builtin timed read: unlike external sleep, this creates no
+          # same-PGID child that could pollute the phase1 descendant census.
+          read -r -t 0.02 -u 7 _ || true
+        else
+          read -r -t 0.1 -u 7 _ || true
         fi
-        # Bash builtin timed read: unlike external sleep, this creates no
-        # same-PGID child that could pollute the phase1 descendant census.
-        read -r -t 0.02 -u 7 _ || true
       done
     ) &
     anchor_pid=$!
@@ -11646,6 +12022,7 @@ run_mutation_lane_supervised() { # <function> [args...]
     trap 'exit 0' INT TERM HUP
     set +m
     close_mutation_lane_inherited_locks
+    exec 7<>"$watch_wait" || exit 86
     : >"$ready"
     while mutation_process_live outer supervised "$outer_pid" "$outer_start" \
         && mutation_process_live lease-ssh supervised "$MUTATION_LEASE_PID" "$MUTATION_LEASE_START" \
@@ -11656,8 +12033,10 @@ run_mutation_lane_supervised() { # <function> [args...]
       # the file present is the controlled end. The other order could read "no
       # file", then miss a sentinel that was released and exited in between,
       # and KILL the leader after its marker clear (deploy rc=86 with rc=137).
-      sleep 0.02
+      # Pure Bash builtin timed read on persistent FIFO (0 fork / 0 execve).
+      read -r -t 0.1 -u 7 _ || true
     done
+    exec 7>&- 7<&- || true
     if same_process_identity "$MUTATION_LANE_PID" "$MUTATION_LANE_START" \
         || same_process_identity "$MUTATION_LANE_ANCHOR_PID" "$MUTATION_LANE_ANCHOR_START"; then
       kill -KILL -- "-$MUTATION_LANE_PGID" 2>/dev/null || true
@@ -11704,14 +12083,22 @@ run_mutation_lane_supervised() { # <function> [args...]
   # Parent can now prove there are no live descendants while the durable marker
   # still exists. Any holder/TTL/watchdog/leader loss before authorization is a
   # crash-stop and therefore cannot create a marker-clear gap.
+  exec {parent_wait_fd}<>"$parent_wait" || {
+    echo "FATAL:无法打开 mutation lane parent wait FIFO；fail-closed" >&2
+    hard_stop_mutation_lane_group
+    reset_mutation_lane_runtime || true
+    return 86
+  }
   while [[ ! -e "$done" ]]; do
     if ! mutation_lease_live; then
+      exec {parent_wait_fd}>&- || true
       echo "FATAL:production-mutation lease/本地 TTL 在 payload 期间失活；立即 KILL lane PGID" >&2
       hard_stop_mutation_lane_group
       reset_mutation_lane_runtime || true
       return 86
     fi
     if ! same_live_process "$MUTATION_LANE_WATCH_PID" "$MUTATION_LANE_WATCH_START"; then
+      exec {parent_wait_fd}>&- || true
       echo "FATAL:mutation lane parent watchdog 在 payload 期间退出；fail-closed" >&2
       hard_stop_mutation_lane_group
       reset_mutation_lane_runtime || true
@@ -11719,12 +12106,14 @@ run_mutation_lane_supervised() { # <function> [args...]
     fi
     if [[ -e "$anchor_release" ]] \
         || ! same_live_process "$MUTATION_LANE_ANCHOR_PID" "$MUTATION_LANE_ANCHOR_START"; then
+      exec {parent_wait_fd}>&- || true
       echo "FATAL:mutation lane PGID sentinel 在 payload 期间提前释放/退出；fail-closed" >&2
       hard_stop_mutation_lane_group
       reset_mutation_lane_runtime || true
       return 86
     fi
     if ! same_live_process "$MUTATION_LANE_PID" "$MUTATION_LANE_START"; then
+      exec {parent_wait_fd}>&- || true
       # Keep the recorded PGID occupied until hard_stop signals/reaps it; waiting
       # first would create an avoidable PID/PGID reuse window.
       echo "FATAL:mutation lane leader 在 payload-done 前退出；保留 in-flight marker" >&2
@@ -11732,8 +12121,9 @@ run_mutation_lane_supervised() { # <function> [args...]
       reset_mutation_lane_runtime || true
       return 86
     fi
-    sleep 0.05
+    read -r -t 0.1 -u "$parent_wait_fd" _ || true
   done
+  exec {parent_wait_fd}>&- || true
   lane_rc="$(cat "$done" 2>/dev/null || true)"
   [[ "$lane_rc" =~ ^[0-9]+$ && "$lane_rc" -lt 128 && "$lane_rc" != 86 ]] || {
     echo "FATAL:payload completion rc 非法:$lane_rc" >&2

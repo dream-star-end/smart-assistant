@@ -55,6 +55,10 @@ jobs:
           node-version: '20'
           cache: npm
       - run: npm ci
+      - name: Install ripgrep (mcp-memory oc_grep and advisor read-only policy proof)
+        run: command -v rg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep)
+      - name: Build openclaude-memory MCP bundle
+        run: bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh
       - id: gate_lossless_anchor_contract
         run: npx --no-install tsx scripts/check-v5-lossless-anchor-contract.ts
       - id: gate_visible_orphan_liveness

@@ -25,7 +25,7 @@ function fixture(responses: Record<string, unknown>, artifacts: Record<string, A
   const normalizedArtifacts = Object.fromEntries(
     Object.entries(artifacts).map(([k, v]) => [
       k,
-      typeof v === 'string' ? { tree: v, coverage: 'full' } : v,
+      typeof v === 'string' ? { tree: v, coverage: 'full', run_id: k, run_attempt: '1' } : v,
     ]),
   )
   writeFileSync(path.join(dir, 'responses.json'), JSON.stringify(responses))
@@ -50,8 +50,15 @@ if [[ "$1" == run && "$2" == download ]]; then
   if [[ -n "$art_att" ]]; then printf '%s\\n' "$art_att" > "$dest/run_attempt"; fi
   exit 0
 fi
-url="$2"; jqexpr=""
-[[ "\${3:-}" == "--jq" ]] && jqexpr="$4"
+shift
+url=""; jqexpr=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --paginate) shift ;;
+    --jq) jqexpr="$2"; shift 2 ;;
+    *) url="$1"; shift ;;
+  esac
+done
 body="$(jq -c --arg u "$url" '.[$u] // empty' "${dir}/responses.json")"
 [[ -n "$body" ]] || exit 1
 if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$body"; fi
@@ -186,22 +193,28 @@ test('filtered PR run or missing coverage artifact must NOT skip push CI (OCV5-9
   }
 })
 
-test('mismatched run_id or run_attempt in ci-tested-tree artifact must NOT skip push CI (OCV5-962 B1)', () => {
-  const fx = fixture(
-    {
-      ...mergeOf([P1, P2], { [P1]: OTHER, [P2]: TREE }),
-      ...runs(P2, [
-        { status: 'completed', conclusion: 'success', created_at: '2026-10-08T02:00:00Z', id: 22, run_attempt: 2 },
-      ]),
-    },
-    { '22': { tree: TREE, coverage: 'full', run_id: '22', run_attempt: '1' } },
-  )
-  try {
-    const r = fx.run()
-    assert.equal(r.status, 0, r.stderr)
-    assert.equal(fx.output(), 'skip=false\n', 'stale attempt artifact must not skip push')
-  } finally {
-    fx.cleanup()
+test('mismatched or missing run_id/run_attempt in ci-tested-tree artifact must NOT skip push CI (OCV5-962 B1)', () => {
+  for (const art of [
+    { tree: TREE, coverage: 'full', run_id: '22', run_attempt: '1' },
+    { tree: TREE, coverage: 'full', run_id: null, run_attempt: '2' },
+    { tree: TREE, coverage: 'full', run_id: '22', run_attempt: null },
+  ]) {
+    const fx = fixture(
+      {
+        ...mergeOf([P1, P2], { [P1]: OTHER, [P2]: TREE }),
+        ...runs(P2, [
+          { status: 'completed', conclusion: 'success', created_at: '2026-10-08T02:00:00Z', id: 22, run_attempt: 2 },
+        ]),
+      },
+      { '22': art },
+    )
+    try {
+      const r = fx.run()
+      assert.equal(r.status, 0, r.stderr)
+      assert.equal(fx.output(), 'skip=false\n', `artifact ${JSON.stringify(art)} must not skip push`)
+    } finally {
+      fx.cleanup()
+    }
   }
 })
 

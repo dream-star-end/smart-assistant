@@ -62,6 +62,123 @@ preflight_baseline() {
   fi
 }
 
+# P1-2: 只读校验 kl-mirror system-actions 状态目录安全性（与 registerCommercial/privateState.ts 同口径：
+# real dir + 非 symlink + realpath 一致 + uid=0 + mode=0700），在建 unit 前 1 秒拦截切流后崩溃。
+# 当无远端/假 ssh mock（无 OK:/FAIL: 协议回执）时静默跳过，兼容 dry-run 与单测夹具。
+preflight_system_action_state_dir() {
+  [[ "${OC_V5_PREFLIGHT_STATE_DIR:-1}" == 1 ]] || return 0
+  [[ "${DRY:-0}" != 1 && -n "${KL_HOST:-}" ]] || return 0
+  local out="" env_target="${OC_V5_PREFLIGHT_ENV_FILE:-${V5_ENV:-/etc/openclaude/commercial-v5.env}}"
+  out="$(ssh "$KL_HOST" bash -s -- "$env_target" "${OC_V5_PREFLIGHT_STATE_UID:-0}" <<'REMOTE' 2>/dev/null || true
+set -Eeuo pipefail
+env_file="$1"; want_uid="$2"
+parent=""
+if [[ -r "$env_file" ]]; then
+  parent="$(grep '^OC_SYSTEM_ACTIONS_STATE_PARENT=' "$env_file" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)"
+fi
+[[ -n "$parent" ]] || parent="/var/lib/openclaude-v5"
+parent="${parent%/}"
+[[ -n "$parent" && "$parent" == /* ]] || { printf 'FAIL:stateParent 路径非法:%s\n' "$parent"; exit 0; }
+check_one() {
+  local d="$1" required="$2" real uid mode
+  if [[ ! -e "$d" && ! -L "$d" ]]; then
+    if [[ "$required" == 1 ]]; then
+      printf 'FAIL:%s 不存在\n' "$d"; return 1
+    fi
+    return 0
+  fi
+  if [[ -L "$d" || ! -d "$d" ]]; then
+    printf 'FAIL:%s 非真实目录或为 symlink\n' "$d"; return 1
+  fi
+  real="$(readlink -f -- "$d" 2>/dev/null || true)"
+  if [[ "$real" != "$d" ]]; then
+    printf 'FAIL:%s realpath(%s) != 路径本身\n' "$d" "$real"; return 1
+  fi
+  read -r uid mode < <(stat -Lc '%u %a' -- "$d" 2>/dev/null || echo "-1 777")
+  if [[ "$uid" != "$want_uid" || "$mode" != "700" ]]; then
+    printf 'FAIL:%s 权限/属主不安全(uid=%s mode=%s, 要求 uid=%s mode=700)\n' "$d" "$uid" "$mode" "$want_uid"; return 1
+  fi
+  return 0
+}
+check_one "$parent" 1 || exit 0
+check_one "$parent/system-actions" 0 || exit 0
+printf 'OK:%s (mode=700 uid=%s)\n' "$parent" "$want_uid"
+REMOTE
+  )"
+  case "$out" in
+    OK:*) rpf_add ok system-action-dir "${out#OK:}" ;;
+    FAIL:*) rpf_add fail system-action-dir "${out#FAIL:}（registerCommercial 会在切流重启时因 Unsafe system action state directory 崩溃）" ;;
+    *) rpf_add warn system-action-dir "未核验（远端 state-dir 探测无有效回执，请人工确认 /var/lib/openclaude-v5 权限 0700）" ;;
+  esac
+}
+
+# P1-1: 发车前只读 CI 快检：若 pinned SHA 的 required checks 已明确红灯且无 same-tree 全绿证据，
+# 在创建 systemd unit 前早停拦截并给出失败 job 链接；若仍在运行则给出 advisory 提示。
+preflight_ci_red_check() { # <pinned-sha>
+  local sha="$1"
+  [[ "${ALLOW_UNVERIFIED_CI:-0}" != 1 ]] || return 0
+  if [[ "${OC_V5_PREFLIGHT_CI_CHECK:-}" == 0 ]] \
+    || [[ -z "${OC_V5_PREFLIGHT_CI_CHECK:-}" && "${OC_V5_PREFLIGHT_NIGHTLY:-1}" == 0 ]]; then
+    return 0
+  fi
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 0
+  command -v gh >/dev/null 2>&1 || return 0
+  local tmo="${OC_V5_PREFLIGHT_CI_TIMEOUT:-15}" ka="${OC_V5_PREFLIGHT_CI_KILL_AFTER:-2}"
+  _ci_gh_api_retry() {
+    (
+      cd "$REPO_ROOT" && GH_PROMPT_DISABLED=1 GH_PAGER=cat \
+        python3 "$SCRIPT_DIR/v5-preflight-capture.py" "$tmo" "$ka" gh api "$@"
+    ) 2>/dev/null
+  }
+  local branch_enc required runs ctx line name status concl url bad="" pending="" all_green=1
+  branch_enc="$(printf '%s' "${CI_PROTECTED_BRANCH:-feat/v5-aurora-rewrite}" | sed 's|/|%2F|g')"
+  required="$(_ci_gh_api_retry "repos/{owner}/{repo}/branches/${branch_enc}/protection/required_status_checks" --jq '.contexts[]')" || return 0
+  [[ -n "$required" ]] || return 0
+  runs="$(_ci_gh_api_retry --paginate "repos/{owner}/{repo}/commits/${sha}/check-runs" \
+    --jq '.check_runs[] | [.name, .status, (.conclusion // ""), (.html_url // "")] | @tsv')" || return 0
+  while IFS= read -r ctx; do
+    [[ -n "$ctx" ]] || continue
+    line="$(awk -F'\t' -v n="$ctx" '$1==n{print; exit}' <<<"$runs")"
+    if [[ -z "$line" ]]; then
+      all_green=0
+      continue
+    fi
+    IFS=$'\t' read -r name status concl url <<<"$line"
+    if [[ "$status" != completed ]]; then
+      all_green=0
+      case "$status" in
+        in_progress|queued|waiting) pending+=" ${ctx}(${status})" ;;
+        *) bad+=" ${ctx}(status=${status}${url:+ $url})" ;;
+      esac
+    elif [[ "$concl" =~ ^(failure|cancelled|timed_out|action_required|startup_failure)$ ]]; then
+      all_green=0
+      bad+=" ${ctx}(${concl}${url:+ $url})"
+    elif [[ ! "$concl" =~ ^(success|neutral)$ ]]; then
+      all_green=0
+    fi
+  done <<<"$required"
+
+  if [[ -n "$bad" ]]; then
+    local cand="" matched_ev=""
+    while IFS= read -r cand; do
+      [[ "$cand" =~ ^[0-9a-f]{40}$ ]] || continue
+      if commercial_verify_same_tree_ci_evidence "$sha" "$cand" "$required" >/dev/null 2>&1; then
+        matched_ev="$cand"
+        break
+      fi
+    done < <(ci_same_tree_candidate_shas "$sha" 2>/dev/null || true)
+    if [[ -n "$matched_ev" ]]; then
+      rpf_add ok ci-preflight "commit=${sha:0:12} 命中 same-tree 全绿 CI 证据(${matched_ev:0:12})"
+    else
+      rpf_add fail ci-preflight "commit=${sha:0:12} required checks 明确红灯且无 same-tree 绿证据:${bad}（请先修复/rerun，或使用 --allow-unverified-ci）"
+    fi
+  elif [[ -n "$pending" ]]; then
+    rpf_add warn ci-preflight "commit=${sha:0:12} 仍有 required checks 进行中:${pending}"
+  elif [[ "$all_green" == 1 ]]; then
+    rpf_add ok ci-preflight "commit=${sha:0:12} required checks 已全绿"
+  fi
+}
+
 # 子 shell:deploy-v5.sh 顶层在参数/分支非法时直接 exit,子 shell 隔离后这里仍能给出统一结论。
 if ! (
   # deploy-v5.sh 顶层只做参数解析、常量与函数定义,source-only 在任何锁/trap/远端动作之前返回。
@@ -143,10 +260,14 @@ if ! (
     rpf_check_workspace_links "$REPO_ROOT" 0
     [[ -n "${OC_V5_PROOF_TEST_DATABASE_URL:-}" ]] \
       && rpf_check_proof_db "$REPO_ROOT" shared-db "$OC_V5_PROOF_TEST_DATABASE_URL"
+    [[ -n "$pinned" ]] && preflight_ci_red_check "$pinned"
   fi
   case "$MODE" in
     # prepare_live_baseline_safety 的全部调用方:deploy / deploy_dist / rollback / canary
-    deploy|dist|rollback|canary) preflight_baseline ;;
+    deploy|dist|rollback|canary)
+      preflight_baseline
+      preflight_system_action_state_dir
+      ;;
   esac
   if (( ${#RPF_STATUS[@]} > 0 )); then rpf_report >&2 || fail=1; fi
 

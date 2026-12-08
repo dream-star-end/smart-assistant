@@ -693,7 +693,20 @@ build_release
         self.assertNotEqual(r3.returncode, 0, "single gate failure must fail build_release")
         self.assertIn("visible-orphan liveness gate failed", r3.stderr)
         receipts = list(self.cache.glob("*.json")) if self.cache.exists() else []
-        self.assertEqual(receipts, [], "failed build_release must not record any gate receipts")
+        receipt_names = [p.name for p in receipts]
+        self.assertTrue(
+            len(receipts) > 0,
+            "partial-failure build_release should preserve receipts for independently passed gates",
+        )
+        self.assertFalse(
+            any(name.startswith("visible-orphan-liveness--") for name in receipt_names),
+            f"failed gate must NEVER be recorded in cache: {receipt_names}",
+        )
+        # Fixing the single failed gate must reuse the preserved receipts rather than re-running all 25
+        fail_marker.unlink()
+        r4 = subprocess.run(["bash", str(harness)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+        self.assertEqual(r4.returncode, 0, f"retry after fixing single gate failed:\n{r4.stderr}")
+        self.assertNotIn("cache_hits=0/25", r4.stderr, "retry after partial failure must reuse passed gate receipts")
 
 
 if __name__ == "__main__":
