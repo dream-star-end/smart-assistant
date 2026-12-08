@@ -51,9 +51,9 @@ EMERGENCY_SHA="aa583b702d5e454801e90ff3c6b25df38e808a98"
 # 2026-11-01 管家批准。已上线、不可改写、原 waiver 于 2026-10-31 过期。
 # 不延长 waiver，不冻结祖先。只豁免这一个完整 SHA。
 IMMUTABLE_EXPIRED_WAIVER_SHA="da9cd5484db3b0e5c882f4032ee09685c4e5b5a7"
-# 用户逐条批准（ae3b779 2026-11-06，de3ca8e4 2026-11-08）。已推送到共享分支、不可改写、缺 Incident trailer。
+# 用户逐条批准（ae3b779 2026-11-06，de3ca8e4 2026-11-08，5ea7553fe 2026-12-08）。已推送到共享分支、不可改写、缺 Incident trailer。
 # 只豁免这些完整 SHA，且必须有 commit 完全相等、未过期的 waiver；不冻结祖先。
-PUSHED_MISSING_TRAILER_SHAS=" ae3b77946db724b6b53b717aceeb5506213158c0 de3ca8e4c1a801499aa771172924af06f09d0c8d "
+PUSHED_MISSING_TRAILER_SHAS=" ae3b77946db724b6b53b717aceeb5506213158c0 de3ca8e4c1a801499aa771172924af06f09d0c8d 5ea7553fe3c47e7be051a4667d09ef9be9362226 "
 
 g() { git -C "$REPO" "$@"; }
 say() { [[ "$QUIET" == 1 ]] || echo "$*"; }
