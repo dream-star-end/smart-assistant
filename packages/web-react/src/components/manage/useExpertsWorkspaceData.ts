@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Agent } from "../../lib/agents";
 import { api, apiErrorMessage } from "../../lib/api";
+import { MARKETPLACE_PAGE_SIZE, fetchAllMarketplaceCatalog } from "../../lib/marketplace";
 import {
   EXPERT_CATEGORIES,
   EXPERT_SCENARIOS,
@@ -33,6 +34,8 @@ import {
 
 export type ExpertStoreMode = "experts" | "teams";
 
+export type ExpertStoreFilterId = ExpertCategoryId | "community";
+
 export type SelectedExpertTarget =
   | { kind: "expert"; slug: string }
   | { kind: "team"; id: string }
@@ -52,7 +55,7 @@ export interface SummonExpertPayload {
   teamPreset?: ExpertTeamPreset | null;
 }
 
-const MARKET_PAGE_SIZE = 50;
+const MARKET_PAGE_SIZE = MARKETPLACE_PAGE_SIZE;
 
 function errorMessageOf(err: unknown, fallback: string): string {
   return apiErrorMessage(err, fallback);
@@ -62,7 +65,7 @@ export interface UseExpertsWorkspaceDataParams {
   auth: AuthSession | null;
   currentAgent: Agent;
   knownAgents: readonly Agent[];
-  ws: UseWorkspaceSearchAndTabsResult<ExpertCategoryId, MyExpertsFilterId, ExpertStoreMode>;
+  ws: UseWorkspaceSearchAndTabsResult<ExpertStoreFilterId, MyExpertsFilterId, ExpertStoreMode>;
   onSummonExpert: (payload: SummonExpertPayload) => void;
   onAgentsChanged?: () => void;
 }
@@ -131,7 +134,10 @@ export function useExpertsWorkspaceData({
       api.listMyAgents(auth),
       expertLocalApi.listLocalAgents(auth),
       api.listMarketplaceInstalled(auth),
-      api.searchMarketplace(auth, "", "agent", MARKET_PAGE_SIZE),
+      fetchAllMarketplaceCatalog(
+        (offset, limit) => api.searchMarketplace(auth, "", "agent", limit, offset),
+        { pageSize: MARKET_PAGE_SIZE },
+      ),
     ]);
 
     if (loadEpochRef.current !== epoch) return;
@@ -153,9 +159,9 @@ export function useExpertsWorkspaceData({
     );
     setInstalledRows(installedResult.status === "fulfilled" ? installedResult.value : []);
     if (marketOk) {
-      const res = marketResult.value as { results?: MarketplaceCard[]; hasMore?: boolean };
+      const res = marketResult.value;
       setMarketCards(res.results ?? []);
-      setMarketHasMore(hasMoreFromSearchResponse(res, MARKET_PAGE_SIZE));
+      setMarketHasMore(Boolean(res.hasMore));
     } else {
       setMarketCards([]);
       setMarketHasMore(false);
@@ -361,6 +367,11 @@ export function useExpertsWorkspaceData({
     });
   }, [myExperts, ws.mineFilter, trimmedQuery]);
 
+  const hasCommunityExperts = useMemo(
+    () => ws.mode === "experts" && allExperts.some((item) => item.source === "marketplace"),
+    [ws.mode, allExperts],
+  );
+
   // Scope items for category counts on home storefront
   const availableCategories = useMemo(() => {
     const counts = new Map<ExpertCategoryId, number>();
@@ -376,9 +387,12 @@ export function useExpertsWorkspaceData({
     return EXPERT_CATEGORIES.filter((cat) => (counts.get(cat.id) ?? 0) > 0);
   }, [allExperts, ws.mode, availableTeams]);
 
-  const availableCategoryIds = useMemo(
-    () => availableCategories.map((cat) => cat.id),
-    [availableCategories],
+  const availableCategoryIds = useMemo<ExpertStoreFilterId[]>(
+    () => [
+      ...(hasCommunityExperts ? (["community"] as const) : []),
+      ...availableCategories.map((cat) => cat.id),
+    ],
+    [hasCommunityExperts, availableCategories],
   );
 
   const effectiveCategory = useResetStaleCategory(
@@ -387,21 +401,28 @@ export function useExpertsWorkspaceData({
     ws.setCategory,
   );
 
-  const categoryPills = useMemo<WorkspaceFilterPill<"all" | ExpertCategoryId>[]>(
+  const categoryPills = useMemo<WorkspaceFilterPill<"all" | ExpertStoreFilterId>[]>(
     () => [
       { id: "all", label: "全部", testId: "expert-category-all" },
+      ...(hasCommunityExperts
+        ? [{ id: "community" as const, label: "社区发布", testId: "expert-category-community" }]
+        : []),
       ...availableCategories.map((cat) => ({
         id: cat.id,
         label: cat.label,
         testId: `expert-category-${cat.id}`,
       })),
     ],
-    [availableCategories],
+    [hasCommunityExperts, availableCategories],
   );
 
   const filteredExperts = useMemo(() => {
     return allExperts.filter((item) => {
-      if (effectiveCategory !== "all" && item.category !== effectiveCategory) return false;
+      if (effectiveCategory === "community") {
+        if (item.source !== "marketplace") return false;
+      } else if (effectiveCategory !== "all" && item.category !== effectiveCategory) {
+        return false;
+      }
       if (backendMatchedSlugs?.has(item.slug)) return true;
       return matchesQuery(trimmedQuery, [
         item.name,

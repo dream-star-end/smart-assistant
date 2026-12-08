@@ -112,12 +112,18 @@ export const integrationsLazyImpl = {
 
   // ── AI 市场（marketplace，见 packages/commercial/src/marketplace） ─────────
 
-  /** 市场检索/浏览（GET /api/marketplace/search?q=&limit=&kind=，空 q 返该 kind 全部目录）。 */
-  searchMarketplace: (a: AuthSession, q = "", kind?: "skill" | "agent" | "connector", limit = 50) =>
+  /** 市场检索/浏览（GET /api/marketplace/search?q=&limit=&kind=&offset=，空 q 返该 kind 分页目录）。 */
+  searchMarketplace: (
+    a: AuthSession,
+    q = "",
+    kind?: "skill" | "agent" | "connector",
+    limit = 50,
+    offset?: number,
+  ) =>
     jsonOrThrow<MarketplaceSearchResult>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(
-          `/api/marketplace/search?q=${encodeURIComponent(q)}&limit=${limit}${kind ? `&kind=${kind}` : ""}`,
+          `/api/marketplace/search?q=${encodeURIComponent(q)}&limit=${limit}${kind ? `&kind=${kind}` : ""}${typeof offset === "number" && offset > 0 ? `&offset=${offset}` : ""}`,
           { credentials: "include", headers: bearerHeaders(t) },
         ),
       ),

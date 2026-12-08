@@ -2072,10 +2072,14 @@ export type MarketplaceCard = {
   rating?: { up: number; down: number } | null;
 };
 
-/** 市场检索响应。method=all 为空查询返全部目录。 */
+/** 市场检索响应。method=all 为空查询返全部目录（分页返回）。 */
 export type MarketplaceSearchResult = {
   results: MarketplaceCard[];
   method: "all" | "keyword" | "embed";
+  total?: number;
+  offset?: number;
+  limit?: number;
+  hasMore?: boolean;
 };
 
 /** 市场条目类型（技能 / 智能体）。 */

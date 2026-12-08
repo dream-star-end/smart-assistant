@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
+import { MARKETPLACE_PAGE_SIZE, fetchAllMarketplaceCatalog } from "../../lib/marketplace";
 import { SKILL_STORE_CATEGORIES, type SkillStoreCategory } from "../../lib/skillCatalogMeta";
 import { type ModelRates, ratesFromPublicModel } from "../../lib/skillRunCost";
 import type {
@@ -28,6 +29,7 @@ import {
 import { SKILL_RUN_MODEL } from "./SkillOptPanel";
 import {
   type MineSkillFilter,
+  type SkillStoreFilter,
   type StoreSkillItem,
   buildUnifiedCatalog,
 } from "./skillsWorkspaceCatalog";
@@ -40,7 +42,7 @@ export interface SkillReadyGuidance {
 
 export interface UseSkillsWorkspaceDataParams {
   auth: AuthSession | null;
-  ws: UseWorkspaceSearchAndTabsResult<SkillStoreCategory, MineSkillFilter, string>;
+  ws: UseWorkspaceSearchAndTabsResult<SkillStoreFilter, MineSkillFilter, string>;
   onAskInChat?: (text: string) => void;
   onSelectItemId: (id: string | null) => void;
   onSetReadyGuidance: (guidance: SkillReadyGuidance | null) => void;
@@ -114,10 +116,11 @@ export function useSkillsWorkspaceData({
     const listReq = api.listSkills(auth);
     const marketReq =
       typeof api.searchMarketplace === "function"
-        ? api
-            .searchMarketplace(auth, "", "skill", 60)
-            .catch(() => ({ results: [] as MarketplaceCard[], method: "all" as const }))
-        : Promise.resolve({ results: [] as MarketplaceCard[], method: "all" as const });
+        ? fetchAllMarketplaceCatalog(
+            (offset, limit) => api.searchMarketplace(auth, "", "skill", limit, offset),
+            { pageSize: MARKETPLACE_PAGE_SIZE },
+          ).catch(() => ({ results: [] as MarketplaceCard[], hasMore: false }))
+        : Promise.resolve({ results: [] as MarketplaceCard[], hasMore: false });
     const installedReq =
       typeof api.listMarketplaceInstalled === "function"
         ? api.listMarketplaceInstalled(auth).catch(() => [] as MarketplaceInstalled[])
@@ -273,7 +276,12 @@ export function useSkillsWorkspaceData({
     [allItems],
   );
 
-  // 动态分类胶囊（隐藏空类目）
+  // 动态分类胶囊（隐藏空类目；存在社区发布技能时紧跟「全部」展示「社区发布」）
+  const hasCommunitySkills = useMemo(
+    () => storeItems.some((item) => item.isCommunity),
+    [storeItems],
+  );
+
   const availableCategories = useMemo(() => {
     const counts = new Map<SkillStoreCategory, number>();
     for (const item of storeItems) {
@@ -282,17 +290,28 @@ export function useSkillsWorkspaceData({
     return SKILL_STORE_CATEGORIES.filter((cat) => (counts.get(cat) ?? 0) > 0);
   }, [storeItems]);
 
-  const effectiveCategory = useMemo(
-    () => resolveEffectiveCategory(ws.category, availableCategories),
-    [ws.category, availableCategories],
+  const availableFilterIds = useMemo<SkillStoreFilter[]>(
+    () => [
+      ...(hasCommunitySkills ? (["community"] as const) : []),
+      ...availableCategories,
+    ],
+    [hasCommunitySkills, availableCategories],
   );
 
-  const categoryPills = useMemo<WorkspaceFilterPill<"all" | SkillStoreCategory>[]>(
+  const effectiveCategory = useMemo(
+    () => resolveEffectiveCategory(ws.category, availableFilterIds),
+    [ws.category, availableFilterIds],
+  );
+
+  const categoryPills = useMemo<WorkspaceFilterPill<"all" | SkillStoreFilter>[]>(
     () => [
       { id: "all", label: "全部" },
+      ...(hasCommunitySkills
+        ? [{ id: "community" as const, label: "社区发布", testId: "skill-category-community" }]
+        : []),
       ...availableCategories.map((cat) => ({ id: cat, label: cat })),
     ],
-    [availableCategories],
+    [hasCommunitySkills, availableCategories],
   );
 
   const normalizedQuery = ws.normalizedQuery;
@@ -321,7 +340,11 @@ export function useSkillsWorkspaceData({
   const recommendedItems = useMemo(
     () =>
       storeItems.filter((item) => {
-        if (effectiveCategory !== "all" && item.category !== effectiveCategory) return false;
+        if (effectiveCategory === "community") {
+          if (!item.isCommunity) return false;
+        } else if (effectiveCategory !== "all" && item.category !== effectiveCategory) {
+          return false;
+        }
         return matchesSearch(item);
       }),
     [storeItems, effectiveCategory, matchesSearch],

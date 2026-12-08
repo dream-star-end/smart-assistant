@@ -15,7 +15,6 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
-import type { SkillStoreCategory } from "../../lib/skillCatalogMeta";
 import type { AuthSession, MarketplaceMyPublish, SkillSummary } from "../../lib/types";
 import { type PublishSkillPreset, useScopedPublishes } from "../publish";
 import { Alert, Button, EmptyState, IconButton, Spinner, Tooltip, WorkspacePageShell } from "../ui";
@@ -36,7 +35,7 @@ import {
 } from "./SkillsWorkspaceDialogs";
 import type { WorkspaceAiAssistMode } from "./WorkspaceAiAssistModal";
 import { skillDisplayTitle } from "../../lib/skillDisplay";
-import type { MineSkillFilter, StoreSkillItem } from "./skillsWorkspaceCatalog";
+import type { MineSkillFilter, SkillStoreFilter, StoreSkillItem } from "./skillsWorkspaceCatalog";
 import { type SkillReadyGuidance, useSkillsWorkspaceData } from "./useSkillsWorkspaceData";
 
 export interface SkillsWorkspaceViewProps {
@@ -66,7 +65,7 @@ export function SkillsWorkspaceView({
   onOpenHelp,
   onRequireLogin,
 }: SkillsWorkspaceViewProps) {
-  const ws = useWorkspaceSearchAndTabs<SkillStoreCategory, MineSkillFilter>({
+  const ws = useWorkspaceSearchAndTabs<SkillStoreFilter, MineSkillFilter>({
     initialMineFilter: "all",
     debounceMs: 0,
   });
@@ -750,16 +749,26 @@ export function SkillsWorkspaceView({
                     >
                       <SkillAppIcon skill={item.metaInput} size="md" />
                       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedItemId(item.id);
-                          }}
-                          className="truncate text-left text-title font-semibold leading-snug tracking-tight text-fg outline-none focus-visible:underline"
-                        >
-                          {item.displayName}
-                        </button>
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedItemId(item.id);
+                            }}
+                            className="truncate text-left text-title font-semibold leading-snug tracking-tight text-fg outline-none focus-visible:underline"
+                          >
+                            {item.displayName}
+                          </button>
+                          {item.isCommunity && (
+                            <span
+                              data-testid={`skill-community-badge-${item.slug}`}
+                              className="inline-flex shrink-0 items-center rounded-md bg-hover px-1.5 py-0.5 text-micro font-medium text-muted"
+                            >
+                              社区
+                            </span>
+                          )}
+                        </div>
                         <p className="line-clamp-2 text-meta leading-relaxed text-muted">
                           {item.summary}
                         </p>

@@ -12,6 +12,8 @@ import { skillDisplayTitle } from "../../lib/skillDisplay";
 
 export type MineSkillFilter = "all" | "created" | "hub" | "disabled" | "published";
 
+export type SkillStoreFilter = SkillStoreCategory | "community";
+
 export interface StoreSkillItem {
   id: string;
   slug: string;
@@ -28,6 +30,7 @@ export interface StoreSkillItem {
   enabled: boolean;
   writable: boolean;
   isHub: boolean;
+  isCommunity: boolean;
   isMine: boolean;
   hasUpdate: boolean;
   latestVersion: string | null;
@@ -108,6 +111,7 @@ export function buildUnifiedCatalog(
       enabled: baseEnabled,
       writable: sk.writable === true,
       isHub,
+      isCommunity: Boolean(card && !card.official),
       isMine: true,
       hasUpdate: baseInstalled && lifecycle.hasUpdate,
       latestVersion: lifecycle.latestVersion,
@@ -156,6 +160,7 @@ export function buildUnifiedCatalog(
       enabled,
       writable: false,
       isHub: true,
+      isCommunity: !card.official,
       isMine: installed,
       hasUpdate: installed && lifecycle.hasUpdate,
       latestVersion: lifecycle.latestVersion,
@@ -211,6 +216,7 @@ export function buildUnifiedCatalog(
       enabled,
       writable: false,
       isHub: true,
+      isCommunity: true,
       isMine: installed,
       hasUpdate: installed && lifecycle.hasUpdate,
       latestVersion: lifecycle.latestVersion,

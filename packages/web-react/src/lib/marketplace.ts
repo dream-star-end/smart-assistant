@@ -322,3 +322,60 @@ export function sortFeaturedListings<
     return ub - ua || a.slug.localeCompare(b.slug)
   })
 }
+
+/** 服务端 /api/marketplace/search 单页硬上限（对齐 marketplaceSearch.ts limit<=50）。 */
+export const MARKETPLACE_PAGE_SIZE = 50
+
+/** 目录全量分页拉取安全上限（10 页 × 50 = 500，对齐后端 SEARCH_CATALOG_CAP）。 */
+export const MARKETPLACE_CATALOG_MAX_PAGES = 10
+
+export interface MarketplaceCatalogPage {
+  results?: readonly MarketplaceCard[]
+  hasMore?: boolean
+  total?: number
+}
+
+/**
+ * 按服务端 `hasMore` + `offset` 循环拉取某品类的全部市场目录，解决后端单页 50 条截断问题。
+ * - 首屏出错时向上抛错，保持调用方既有降级/错误提示；
+ * - 后续页出错时保留已拉回结果并标记 `hasMore: true`，避免整页白屏；
+ * - 遇到未返回新 slug 或 mock 未传 `hasMore: true` 时立即停止，防死循环并兼容既有单测。
+ */
+export async function fetchAllMarketplaceCatalog(
+  fetchPage: (offset: number, limit: number) => Promise<MarketplaceCatalogPage | null | undefined>,
+  options?: { pageSize?: number; maxPages?: number },
+): Promise<{ results: MarketplaceCard[]; hasMore: boolean }> {
+  const pageSize = options?.pageSize ?? MARKETPLACE_PAGE_SIZE
+  const maxPages = options?.maxPages ?? MARKETPLACE_CATALOG_MAX_PAGES
+  const merged: MarketplaceCard[] = []
+  const seen = new Set<string>()
+  let offset = 0
+  let hasMore = false
+
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+    let res: MarketplaceCatalogPage | null | undefined
+    try {
+      res = await fetchPage(offset, pageSize)
+    } catch (err) {
+      if (pageIndex === 0) throw err
+      return { results: merged, hasMore: true }
+    }
+    const batch = Array.isArray(res?.results) ? res.results : []
+    let added = 0
+    for (const card of batch) {
+      const key = card.slug.toLowerCase()
+      if (!seen.has(key)) {
+        seen.add(key)
+        merged.push(card)
+        added += 1
+      }
+    }
+    hasMore = res?.hasMore === true
+    if (!hasMore || batch.length === 0 || added === 0) {
+      return { results: merged, hasMore: false }
+    }
+    offset += batch.length
+  }
+
+  return { results: merged, hasMore }
+}
