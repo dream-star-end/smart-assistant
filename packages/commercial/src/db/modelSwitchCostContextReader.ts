@@ -37,15 +37,49 @@ function isSameLogicalModel(a: string, b: string): boolean {
   }
 }
 
+function isUnroutableSameLogicalSource(
+  sourceModel: string | null,
+  targetModel: string,
+  isSourceModelRoutable?: (model: string) => boolean,
+): boolean {
+  return (
+    sourceModel !== null &&
+    sourceModel !== targetModel &&
+    isSameLogicalModel(sourceModel, targetModel) &&
+    isSourceModelRoutable?.(sourceModel) === false
+  )
+}
+
+function findUnroutableSameLogicalPeer(
+  targetModel: string,
+  isSourceModelRoutable?: (model: string) => boolean,
+): string | null {
+  if (!isSourceModelRoutable) return null
+  try {
+    const resolved = resolveLogicalModelId(targetModel)
+    const peer = resolved.isLegacyRemoteAlias
+      ? resolved.logicalModel
+      : `${resolved.logicalModel}-remote`
+    return isSourceModelRoutable(peer) === false ? peer : null
+  } catch {
+    return null
+  }
+}
+
 function isUnchangedModelRoute(
   sourceModel: string | null,
   sourceRequestedModel: string | null,
   sourceAgent: string,
-  options: { targetModel: string; targetAgent?: string },
+  options: {
+    targetModel: string
+    targetAgent?: string
+    isSourceModelRoutable?: (model: string) => boolean
+  },
 ): boolean {
   const modelMatches =
     sourceModel === options.targetModel ||
-    (sourceRequestedModel !== null && sourceRequestedModel === options.targetModel)
+    (sourceRequestedModel !== null && sourceRequestedModel === options.targetModel) ||
+    isUnroutableSameLogicalSource(sourceModel, options.targetModel, options.isSourceModelRoutable)
   return modelMatches && (options.targetAgent === undefined || sourceAgent === options.targetAgent)
 }
 
@@ -96,7 +130,11 @@ export async function readSwitchContext(
   uid: string,
   sessionId: string,
   requestId: string,
-  options: { targetModel: string; targetAgent?: string },
+  options: {
+    targetModel: string
+    targetAgent?: string
+    isSourceModelRoutable?: (model: string) => boolean
+  },
 ): Promise<SwitchContext> {
   const owner = `c:${uid}`
   const row = (
@@ -204,15 +242,28 @@ export async function readSwitchContext(
   // dispatch) name its own route. The proof covers the whole session and never becomes
   // a numeric context, so a real switch still quotes risk and an empty session is never
   // claimed. An executed source keeps its priority over this fallback.
+  const unroutablePeer = findUnroutableSameLogicalPeer(
+    options.targetModel,
+    options.isSourceModelRoutable,
+  )
   const failedStart =
     !sourceTape && !accepted && root
       ? await readFailedStartSource(pool, uid, sessionId, requestId, {
           tapeId: root.tape_id,
           clientMessageId: root.client_message_id,
+          equivalentModels: unroutablePeer ? [options.targetModel, unroutablePeer] : null,
         })
       : null
-  if (failedStart && failedStart.model === options.targetModel &&
-      (options.targetAgent === undefined || failedStart.agent === options.targetAgent)) {
+  if (
+    failedStart &&
+    (options.targetAgent === undefined || failedStart.agent === options.targetAgent) &&
+    (failedStart.model === options.targetModel ||
+      isUnroutableSameLogicalSource(
+        failedStart.model,
+        options.targetModel,
+        options.isSourceModelRoutable,
+      ))
+  ) {
     sourceModel = failedStart.model
     sourceAgent = failedStart.agent
   }
@@ -248,14 +299,20 @@ export async function readSwitchContext(
       }
     }
   }
-  const fallbackDispatch = await readCrossPoolFallbackRequestedModel(
-    pool,
-    uid,
-    sessionId,
-    sourceTape,
+  const fallbackDispatch = isUnroutableSameLogicalSource(
     sourceModel,
     options.targetModel,
+    options.isSourceModelRoutable,
   )
+    ? null
+    : await readCrossPoolFallbackRequestedModel(
+        pool,
+        uid,
+        sessionId,
+        sourceTape,
+        sourceModel,
+        options.targetModel,
+      )
   const sourceRequestedModel = fallbackDispatch?.model ?? null
   const base: SwitchContext = {
     ...empty,

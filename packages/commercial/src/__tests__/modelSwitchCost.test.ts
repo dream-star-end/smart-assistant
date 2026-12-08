@@ -596,3 +596,185 @@ test('teamMode and collabMode=team preserve explicit targetModel and keep unauth
     confirmation,
   )
 })
+
+test('disabled -remote source transitioning to same logical model is exempt, while different model/agent or routable manual switch stays gated (OCV5-1137)', async () => {
+  const snapshot = new ModelCatalogSnapshot({
+    entries: [
+      {
+        entryId: 1,
+        modelId: 'antigravity-gemini-4-neon',
+        engine: 'antigravity',
+        providerId: 'antigravity',
+        upstreamModelId: 'gemini-4-neon-high',
+        contextWindow: 1048576,
+        capabilityProfile: {
+          supportsVision: true,
+          reasoning: { supported: ['low', 'medium', 'high', 'xhigh'], codexModelDefault: null },
+          ccb: { capabilityZero: false, supportsThinking: false },
+        },
+        capabilitySchemaVersion: 1,
+        state: 'active',
+        lockVersion: 0,
+      },
+      {
+        entryId: 2,
+        modelId: 'antigravity-gemini-4-neon-remote',
+        engine: 'antigravity',
+        providerId: 'antigravity',
+        upstreamModelId: 'gemini-4-neon-high',
+        contextWindow: 1048576,
+        capabilityProfile: {
+          supportsVision: true,
+          reasoning: { supported: ['low', 'medium', 'high', 'xhigh'], codexModelDefault: null },
+          ccb: { capabilityZero: false, supportsThinking: false },
+        },
+        capabilitySchemaVersion: 1,
+        state: 'disabled',
+        lockVersion: 0,
+        placement: 'remote_pool',
+      },
+      {
+        entryId: 3,
+        modelId: 'antigravity-gemini-4-carbon',
+        engine: 'antigravity',
+        providerId: 'antigravity',
+        upstreamModelId: 'gemini-4-carbon-high',
+        contextWindow: 1048576,
+        capabilityProfile: {
+          supportsVision: true,
+          reasoning: { supported: ['low', 'medium', 'high'], codexModelDefault: null },
+          ccb: { capabilityZero: false, supportsThinking: false },
+        },
+        capabilitySchemaVersion: 1,
+        state: 'active',
+        lockVersion: 0,
+      },
+    ],
+    aliases: new Map(),
+    pricing: new Map([
+      [
+        'antigravity-gemini-4-neon',
+        {
+          modelId: 'antigravity-gemini-4-neon',
+          displayName: 'Gemini 4 Neon (Antigravity)',
+          inputPerMtok: 600n,
+          outputPerMtok: 3000n,
+          cacheReadPerMtok: 15n,
+          cacheWritePerMtok: 0n,
+          multiplier: '1.000',
+          visibility: 'public',
+          sortOrder: 1,
+          defaultEffort: 'high',
+        },
+      ],
+      [
+        'antigravity-gemini-4-neon-remote',
+        {
+          modelId: 'antigravity-gemini-4-neon-remote',
+          displayName: 'Gemini 4 Neon 远端',
+          inputPerMtok: 600n,
+          outputPerMtok: 3000n,
+          cacheReadPerMtok: 15n,
+          cacheWritePerMtok: 0n,
+          multiplier: '1.000',
+          visibility: 'public',
+          sortOrder: 2,
+          defaultEffort: 'high',
+        },
+      ],
+      [
+        'antigravity-gemini-4-carbon',
+        {
+          modelId: 'antigravity-gemini-4-carbon',
+          displayName: 'Gemini 4 Carbon (Antigravity)',
+          inputPerMtok: 400n,
+          outputPerMtok: 2000n,
+          cacheReadPerMtok: 10n,
+          cacheWritePerMtok: 0n,
+          multiplier: '1.000',
+          visibility: 'public',
+          sortOrder: 3,
+          defaultEffort: 'high',
+        },
+      ],
+    ]),
+    securityEpoch: 9n,
+  })
+  const fakeCache = {
+    assertFresh: async () => snapshot,
+    current: () => snapshot,
+  } as unknown as ModelCatalogCache
+  const resolver = makeModelSwitchCostTargetResolver(
+    async () => ({ role: 'user', grantedModelIds: new Set<string>() }),
+    () => fakeCache,
+  )
+
+  const resolvedNeon = await resolver('3', 'antigravity-gemini-4-neon')
+  assert.equal(resolvedNeon.isSourceModelRoutable?.('antigravity-gemini-4-neon-remote'), false)
+  assert.equal(resolvedNeon.isSourceModelRoutable?.('antigravity-gemini-4-neon'), true)
+
+  const pricing = new PricingCache()
+  pricing._setForTests([
+    price('antigravity-gemini-4-neon', 600, 3000, 15, 0),
+    price('antigravity-gemini-4-carbon', 400, 2000, 10, 0),
+  ])
+  const pool = { query: async () => ({ rows: [{ cost_multiplier: '1.000' }] }) } as unknown as Pool
+  const completedRemoteCtx: SwitchContext = {
+    revision: 4,
+    fingerprint: 'fp-disabled-remote',
+    sourceModel: 'antigravity-gemini-4-neon-remote',
+    sourceRequestedModel: 'antigravity-gemini-4-neon-remote',
+    sourceAgent: 'main',
+    tokens: 250000,
+    source: 'last-call',
+    warmRatio: 0.9,
+    outputs: [4000],
+    calls: 1,
+    lastOutputTokens: 4000,
+  }
+  const service = new ModelSwitchCostService({
+    pool,
+    pricing,
+    secret: 'unit-test-secret-no-credential',
+    policy,
+    balance: async () => 100000n,
+    readContext: async () => ({ ...completedRemoteCtx }),
+    resolveTarget: resolver,
+  })
+
+  // Same logical model after -remote became disabled -> exempt.
+  const sameLogical = await service.quote('3', {
+    sessionId: 'webmxe6tlori5ajqx',
+    requestId: 'm-continue-1',
+    targetModel: 'antigravity-gemini-4-neon',
+    agentId: 'main',
+  })
+  assert.equal(sameLogical.mode, 'exempt')
+  assert.equal(sameLogical.requiresConfirmation, false)
+  await service.assertAuthorized('3', {
+    sessionId: 'webmxe6tlori5ajqx',
+    requestId: 'm-continue-1',
+    targetModel: 'antigravity-gemini-4-neon',
+    agentId: 'main',
+  })
+
+  // Different logical model from disabled -remote -> still gated (fail-closed risk).
+  const diffLogical = await service.quote('3', {
+    sessionId: 'webmxe6tlori5ajqx',
+    requestId: 'm-continue-2',
+    targetModel: 'antigravity-gemini-4-carbon',
+    agentId: 'main',
+  })
+  assert.equal(diffLogical.mode, 'risk')
+  assert.equal(diffLogical.requiresConfirmation, true)
+
+  // Different agent on same logical model -> still gated (fail-closed risk).
+  const diffAgent = await service.quote('3', {
+    sessionId: 'webmxe6tlori5ajqx',
+    requestId: 'm-continue-3',
+    targetModel: 'antigravity-gemini-4-neon',
+    agentId: 'research-assistant',
+  })
+  assert.equal(diffAgent.mode, 'risk')
+  assert.equal(diffAgent.requiresConfirmation, true)
+})
