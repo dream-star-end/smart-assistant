@@ -33,7 +33,7 @@ import {
 } from "../../components";
 import { adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
 import { useAdminPoll } from "../../lib/useAdminPoll";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 import { ApiKeyFormModal, BoxClaudeSection, PolicyNote, PoolSection, QuotaWindowsCell, accountQuota, togglePath } from "../pools";
 import type { PoolMember, PoolView, PoolsResponse } from "../pools/types";
 import { AccountFormModal } from "./AccountFormModal";

@@ -344,4 +344,29 @@ describe("TurnActivity 读屏播报只跟阶段文案(M-04)", () => {
     // 秒数确实在跳,只是跳在 aria-hidden 里。
     expect(row.querySelector("[data-elapsed]")?.textContent).not.toBe(secondsBefore);
   });
+
+  test("显式终态 phase=terminal 时立即停表收敛，不再推进 1s setInterval（OCV5-1150）", () => {
+    vi.useFakeTimers();
+    const startedAt = Date.parse("2026-09-15T00:00:00Z");
+    const settledAt = Date.parse("2026-09-15T00:00:07Z");
+    vi.setSystemTime(new Date(settledAt));
+    renderTA({
+      startedAt,
+      lastFrameAt: settledAt,
+      settledAt,
+      phase: {
+        kind: "terminal",
+        clientMessageId: "u-term",
+        outcome: "completed",
+        settledAt,
+      },
+    });
+    const row = screen.getByLabelText("生成中");
+    expect(row.querySelector("[data-elapsed]")?.textContent).toContain("7s");
+
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(row.querySelector("[data-elapsed]")?.textContent).toContain("7s");
+  });
 });

@@ -11,6 +11,7 @@ import {
   type ChatRoutingSnapshot,
   type ChatSession,
   mintMsgId,
+  replaceMessageSlice,
 } from "../model";
 import { isModelSwitchConfirmationReason } from "../recoveryNotices";
 import { isDispatchLostCode, isDispatchTerminalRow } from "../render";
@@ -119,7 +120,9 @@ export function dispatchInboundPayload(
     ...(opts?.localTabOrigin ? { localTabOrigin: true } : {}),
     ...(opts?.skipSwitchAuth ? { skipSwitchAuth: true } : {}),
   });
-  userMsg.status = "queued";
+  replaceMessageSlice(sess, userMsg, (prev) =>
+    prev.status === "queued" ? prev : { ...prev, status: "queued" },
+  );
   ctx.scheduleNotify();
   ctx.kickDispatchPump();
 }
@@ -187,6 +190,39 @@ function stripLocalSrcFromOutboundMedia(
   });
 }
 
+export type ClientDeviceClass = "desktop" | "tablet" | "mobile";
+
+/**
+ * 协同 OCV5-1154 客户端设备分类口径（与 `useMdViewport` 视口断点严格一致）：
+ * `<640px` mobile、`<1024px` tablet、余 desktop；无 `window` / `matchMedia` 时返回 `undefined` 省略字段。
+ */
+export function detectClientDeviceClass(): ClientDeviceClass | undefined {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return undefined;
+  }
+  try {
+    if (
+      window.matchMedia("(max-width: 639px)").matches ||
+      window.matchMedia("(max-width: 639.98px)").matches
+    ) {
+      return "mobile";
+    }
+    if (
+      window.matchMedia("(max-width: 1023px)").matches ||
+      window.matchMedia("(max-width: 1023.98px)").matches
+    ) {
+      return "tablet";
+    }
+    return "desktop";
+  } catch {
+    return undefined;
+  }
+}
+
+type InboundMessageWithDeviceClass = InboundMessage & {
+  clientDeviceClass?: ClientDeviceClass;
+};
+
 function buildSendInboundPayload(
   sessId: string,
   p: SendMessageParams,
@@ -198,7 +234,8 @@ function buildSendInboundPayload(
   const { effortLevel: _droppedEffort, ...wireWithoutEffort } = rawWire;
   void _droppedEffort;
   const wireFields = p.effortLevel === undefined ? wireWithoutEffort : rawWire;
-  return {
+  const clientDeviceClass = detectClientDeviceClass();
+  const payload: InboundMessageWithDeviceClass = {
     type: "inbound.message",
     idempotencyKey: "web:pending:0",
     channel: "webchat",
@@ -212,9 +249,11 @@ function buildSendInboundPayload(
       ...(p.replyTo ? { replyTo: p.replyTo } : {}),
     },
     ...(p.replyTo ? { replyToId: p.replyTo.messageId } : {}),
+    ...(clientDeviceClass ? { clientDeviceClass } : {}),
     ...wireFields,
     ts: Date.now(),
   };
+  return payload;
 }
 
 export async function sendUserMessageFlow(

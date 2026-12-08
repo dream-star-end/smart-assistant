@@ -20,7 +20,7 @@ import { type ChatMessage, isServerAuthoredRow } from "../../lib/chat/model";
 import { agentTerminalStatus, reviewVerdictBadge } from "../../lib/chat/render";
 import { cn, groupDigits } from "../../lib/utils";
 import { Badge, Spinner } from "../ui";
-import { ProgressivePlainText } from "./AgentGroupCard";
+import { ProgressivePlainText } from "./delegateViews";
 import { DelegateProcessList } from "./delegateProcessList";
 import { agentDisplayName } from "./agentNames";
 import { TokenUsageBadge, addTokenUsage, delegateTokenUsage } from "./tokenUsage";

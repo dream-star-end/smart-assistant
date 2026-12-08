@@ -12,7 +12,7 @@ import { useMemo, useState } from "react";
 import { Alert, Badge, Button, EmptyState, Skeleton, Tabs } from "../../../components/ui";
 import { PageHeader, SectionCard } from "../../components";
 import { apiErrorMessage } from "../../lib/adminApi";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 import { ConfigRegistryTab } from "./ConfigRegistryTab";
 import { SettingRow } from "./SettingRow";
 import { groupSettings } from "./grouping";

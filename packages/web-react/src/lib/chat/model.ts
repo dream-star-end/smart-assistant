@@ -28,6 +28,7 @@ import type {
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import type { MessageUsageDelegate, ReviewVerdict } from "@openclaude/protocol/teamCards";
 import type { InboundMessage, MediaRef } from "./frames";
+import type { TurnLifecyclePhase } from "./turnLifecycle";
 import { isQuickAskSessionId, QUICK_ASK_TITLE_PREFIX } from "../quickAskSession";
 
 /** 用户消息状态机（派生展示，不持久化 'replied'，§9）。*/
@@ -749,6 +750,10 @@ export type ChatSession = {
   _delegateRunGroups?: Map<string, string>;
 
   // ── turn 状态 ──
+  /** 显式回合生命周期状态机（OCV5-1150 单一权威）；`_sendingInFlight` 与之保持同源收敛。 */
+  _turnPhase?: TurnLifecyclePhase;
+  /** 跨标签页 IDB 单调写纪元（OCV5-1150 BroadcastChannel + writeEpoch 守卫）。 */
+  _writeEpoch?: number;
   _sendingInFlight?: boolean;
   _replyingToMsgId?: string | null;
   _currentTurnAnswerCount?: number;
@@ -918,10 +923,85 @@ export function createSession(input: {
     _pendingCostCredits: "0",
     _turnCostCredits: "0",
     _turnCostSeenRequestIds: new Set(),
+    _turnPhase: { kind: "idle" },
   };
 }
 
-/** 现网 addMessage 等价：mint id（或用 extra.id canonical）、push、设标题。*/
+function shouldFreezeMessagesInDev(): boolean {
+  const metaEnv = (import.meta as { env?: { DEV?: boolean; MODE?: string } }).env;
+  if (metaEnv?.DEV || metaEnv?.MODE === "test") return true;
+  return typeof process !== "undefined" && process.env?.NODE_ENV === "test";
+}
+
+/**
+ * DEV / 测试环境冻结已发布会话的 `messages` 数组，捕获任何残留的就地 `.push`/`.splice` 修改。
+ * 生产构建直接返回原数组（零开销）。
+ */
+export function freezeMessagesInDev(messages: ChatMessage[]): ChatMessage[] {
+  if (!shouldFreezeMessagesInDev()) return messages;
+  return Object.isFrozen(messages) ? messages : Object.freeze(messages);
+}
+
+/** 不可变切片追加：浅拷贝 `messages` 数组并附加新行，所有既有消息引用恒等。 */
+export function appendMessageSlice(sess: ChatSession, msg: ChatMessage): ChatMessage[] {
+  const next = [...sess.messages, msg];
+  sess.messages = next;
+  return next;
+}
+
+/** 不可变切片删除：浅拷贝 `messages` 数组并摘除指定下标，其余消息引用恒等。 */
+export function removeMessageAtSlice(sess: ChatSession, idx: number): ChatMessage[] {
+  if (idx < 0 || idx >= sess.messages.length) return sess.messages;
+  const next = [...sess.messages.slice(0, idx), ...sess.messages.slice(idx + 1)];
+  sess.messages = next;
+  return next;
+}
+
+/** 不可变切片移动：浅拷贝 `messages` 数组并将 `fromIdx` 移至 `toIdx`，所有消息引用恒等。 */
+export function moveMessageSlice(sess: ChatSession, fromIdx: number, toIdx: number): ChatMessage[] {
+  if (
+    fromIdx < 0 ||
+    fromIdx >= sess.messages.length ||
+    toIdx < 0 ||
+    toIdx >= sess.messages.length ||
+    fromIdx === toIdx
+  ) {
+    return sess.messages;
+  }
+  const next = sess.messages.slice();
+  const [moved] = next.splice(fromIdx, 1);
+  if (moved !== undefined) next.splice(toIdx, 0, moved);
+  sess.messages = next;
+  return next;
+}
+
+/**
+ * 按 `(sessionId, messageId)` 切片浅拷贝不可变更新（OCV5-1150）：
+ * 仅克隆变更的目标 `ChatMessage` 对象，并对 `sess.messages` 做浅拷贝替换该下标；
+ * 其余未变消息引用 100% 恒等，同时保持 `_streamingAssistant` / `_streamingThinking` 指针同步。
+ */
+export function replaceMessageSlice(
+  sess: ChatSession,
+  targetOrId: ChatMessage | string,
+  updater: (prev: ChatMessage) => ChatMessage,
+): ChatMessage | null {
+  const idx =
+    typeof targetOrId === "string"
+      ? sess.messages.findIndex((m) => m.id === targetOrId)
+      : sess.messages.indexOf(targetOrId);
+  if (idx < 0) return null;
+  const prev = sess.messages[idx]!;
+  const next = updater(prev);
+  if (next === prev) return prev;
+  const nextMessages = sess.messages.slice();
+  nextMessages[idx] = next;
+  sess.messages = nextMessages;
+  if (sess._streamingAssistant === prev) sess._streamingAssistant = next;
+  if (sess._streamingThinking === prev) sess._streamingThinking = next;
+  return next;
+}
+
+/** 现网 addMessage 等价：mint id（或用 extra.id canonical）、切片浅拷贝追加、设标题。*/
 export function addMessage(
   sess: ChatSession,
   role: ChatMessage["role"],
@@ -946,7 +1026,7 @@ export function addMessage(
     // 不给 user/system/agent-group/goal/delegate-progress 等 client-owned 行盖。
     msg._clientMessageId ??= sess._activeClientMessageId;
   }
-  sess.messages.push(msg);
+  appendMessageSlice(sess, msg);
   sess.lastAt = Date.now();
   if (role === "user") {
     const userCount = sess.messages.filter((m) => m.role === "user").length;

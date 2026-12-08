@@ -11,6 +11,7 @@ import { DeferredPayloadQueue } from "../lib/chat/deferredPayloadQueue";
 import type { TapePayloadExpectation } from "../lib/chat/tapePayload";
 import type { InboundMessage, MediaJobWire, RepoBindErrorWire, RepoStatusWire } from "../lib/chat/frames";
 import { SessionStore, type StoredSession } from "../lib/persist";
+import { createSessionTabSync, type SessionTabSync } from "../lib/chat/tabSync";
 import { EMPTY_SESSION_TITLE } from "../lib/sessionTitle";
 import type { AuthSession, DurableLiveFrame, DurableLiveFramePage } from "../lib/types";
 import { setPermissionFullInputFetcher } from "../lib/chat/permissionPopupCoordinator";
@@ -62,12 +63,11 @@ export type UseChatSocket = {
   transportPendingSessionIds?: ChatSnapshot["transportPendingSessionIds"];
   provisioning: boolean;
   browserOnline: boolean;
-  /** 快照单调版本号:消息数组是就地 mutation 的同一引用,version 才是变更的权威信号
-   *  (autoscroll 等 effect 的依赖必须用它;依赖数组引用恒等则流式期间永不触发)。*/
+  /** 快照单调版本号（与切片浅拷贝不可变快照协同；`messages` 仅在变更时浅拷贝并克隆受影响行）。*/
   version: number;
   /** 低频壳层元数据版本号：仅在运行态/待拍板/终态/标题/模型/连接态变化时递增，普通文本流式 delta 不递增。 */
   metaVersion?: number;
-  /** 取某会话当前消息快照（就地 mutation 的数组，随 version 变更触发重渲）。*/
+  /** 取某会话当前不可变消息快照（切片浅拷贝，未变消息引用恒等；DEV/测试冻结防就地 mutate）。*/
   getMessages: (sessId: string | undefined) => ChatMessage[];
   getSession: (sessId: string | undefined) => ChatSession | undefined;
   isSending: (sessId: string | undefined) => boolean;
@@ -339,8 +339,9 @@ export function useChatSocket(opts: {
   const permissionLookupFailRef = useRef(new Map<string, number>());
   const permissionLookupInflightRef = useRef(new Map<string, Promise<void>>());
 
-  // 持久存储（按 user 命名空间）+ 立即落盘句柄 + 写盘签名（防无谓 IDB 写）。
+  // 持久存储（按 user 命名空间）+ 跨标签页同步总线 + 立即落盘句柄 + 写盘签名（防无谓 IDB 写）。
   const storeRef = useRef<SessionStore | null>(null);
+  const tabSyncRef = useRef<SessionTabSync | null>(null);
   const persistRef = useRef<(sessId: string) => unknown>(() => {});
   const sigRef = useRef<Map<string, string>>(new Map());
   // IndexedDB 注水是否完成：持久启用时，connect 须等注水完成，否则首个 hello 不带恢复的
@@ -624,15 +625,39 @@ export function useChatSocket(opts: {
   // 订阅 service 快照。
   const snap = useSyncExternalStore(socket.subscribe, socket.getSnapshot);
 
-  // 立即落盘句柄（isFinal / resume_failed / syncSession 触发）：读当前 store，写盘并更新签名。
+  // 立即落盘句柄（isFinal / resume_failed / syncSession 触发）：推进单调 _writeEpoch、写盘并广播其他标签页。
+  const persistSessionSnapshot = useCallback(
+    (store: SessionStore, sessId: string, stored: StoredSession) => {
+      const live = socket.sessions.get(sessId);
+      const nextEpoch = Math.max(live?._writeEpoch ?? 0, stored._writeEpoch ?? 0) + 1;
+      if (live) live._writeEpoch = nextEpoch;
+      const stamped: StoredSession = { ...stored, _writeEpoch: nextEpoch };
+      sigRef.current.set(sessId, persistSignature(stamped));
+      socket.markPersisted(sessId);
+      return store.putSessionWithResult(stamped).then((res) => {
+        if (storeRef.current !== store) return res;
+        if (res.written) {
+          tabSyncRef.current?.broadcastPersisted(
+            sessId,
+            res.writeEpoch,
+            stamped.updatedAt ?? stamped.lastAt,
+          );
+        } else if (res.newerRemote) {
+          socket.applyRemotePersistedSession(res.newerRemote);
+          sigRef.current.set(sessId, persistSignature(res.newerRemote));
+        }
+        return res;
+      });
+    },
+    [socket],
+  );
+
   persistRef.current = (sessId: string) => {
     const store = storeRef.current;
     if (!store) return;
     const stored = socket.toStored(sessId);
     if (!stored) return;
-    sigRef.current.set(sessId, persistSignature(stored));
-    socket.markPersisted(sessId);
-    return store.putSession(stored);
+    return persistSessionSnapshot(store, sessId, stored);
   };
   // 生命周期：enabled 时 start（绑事件）；卸载/禁用时 stop（解绑 + 关 ws）。
   useEffect(() => {
@@ -672,11 +697,36 @@ export function useChatSocket(opts: {
   // 此 effect 必须声明在下方 debounce 落盘 effect 之前（同 commit 内先建 store 再消费）。
   useEffect(() => {
     if (!enabled || !userId) return;
-    const store = new SessionStore(userId);
+    let cancelled = false;
+    const store = new SessionStore(userId, undefined, {
+      onRemoteNewerSession: (newer) => {
+        if (cancelled || storeRef.current !== store) return;
+        if (socket.applyRemotePersistedSession(newer)) {
+          sigRef.current.set(newer.id, persistSignature(newer));
+        }
+      },
+    });
     storeRef.current = store;
+    const tabSync = createSessionTabSync(userId);
+    tabSyncRef.current = tabSync;
+    const unsubTabSync = tabSync.subscribe((msg) => {
+      if (cancelled || storeRef.current !== store) return;
+      if (msg.type === "session_deleted") {
+        sigRef.current.delete(msg.sessionId);
+        socket.removeSession(msg.sessionId);
+        return;
+      }
+      const localEpoch = socket.sessions.get(msg.sessionId)?._writeEpoch ?? 0;
+      if (localEpoch >= msg.writeEpoch) return;
+      void store.getSession(msg.sessionId).then((remote) => {
+        if (cancelled || storeRef.current !== store || !remote) return;
+        if (socket.applyRemotePersistedSession(remote)) {
+          sigRef.current.set(remote.id, persistSignature(remote));
+        }
+      });
+    });
     sigRef.current = new Map();
     setHydrationDone(false);
-    let cancelled = false;
 
     const flushAll = () => {
       const st = storeRef.current;
@@ -689,9 +739,7 @@ export function useChatSocket(opts: {
         if (!stored) continue;
         const sig = persistSignature(stored);
         if (sigRef.current.get(id) === sig) continue;
-        sigRef.current.set(id, sig);
-        socket.markPersisted(id);
-        void st.putSession(stored);
+        void persistSessionSnapshot(st, id, stored);
       }
     };
 
@@ -750,18 +798,21 @@ export function useChatSocket(opts: {
       document.removeEventListener("visibilitychange", onVis);
       setPermissionFullInputFetcher(null);
       // teardown 仅发生在登出/换号（enabled/userId 变）：先 final flush（wipe 后 dead→no-op），
-      // 再清内存会话（隐私收尾，防换号后旧会话残留单例），最后关 store。
+      // 再清内存会话（隐私收尾，防换号后旧会话残留单例），最后关 tabSync 与 store。
       flushAll();
+      unsubTabSync();
+      tabSync.close();
+      if (tabSyncRef.current === tabSync) tabSyncRef.current = null;
       socket.resetSessions();
       store.close();
       if (storeRef.current === store) storeRef.current = null;
       sigRef.current = new Map();
       setHydrationDone(false);
     };
-  }, [enabled, userId, socket]);
+  }, [enabled, userId, socket, persistSessionSnapshot]);
 
   // 流式期尾沿 debounce 增量落盘：仅对本窗口内变更过的 dirtyPersistIds 执行 toStored + putSession，
-  // 不再全量遍历所有缓存会话；签名二次去重避免无谓 IDB 写。
+  // 不再全量遍历所有缓存会话；签名二次去重 + writeEpoch 守卫避免无谓或过期 IDB 写。
   useEffect(() => {
     const store = storeRef.current;
     if (!store) return;
@@ -772,23 +823,23 @@ export function useChatSocket(opts: {
         if (!stored) continue;
         const sig = persistSignature(stored);
         if (sigRef.current.get(id) === sig) continue;
-        sigRef.current.set(id, sig);
-        void store.putSession(stored);
+        void persistSessionSnapshot(store, id, stored);
       }
     }, PERSIST_DEBOUNCE_MS);
     return () => clearTimeout(t);
-  }, [snap.version, socket]);
+  }, [snap.version, socket, persistSessionSnapshot]);
 
   const getMessages = useCallback(
     (sessId: string | undefined) => {
       if (!sessId) return EMPTY_MESSAGES;
-      return socket.sessions.get(sessId)?.messages ?? EMPTY_MESSAGES;
+      return (snap.sessions.get(sessId) ?? socket.sessions.get(sessId))?.messages ?? EMPTY_MESSAGES;
     },
-    [socket],
+    [snap, socket],
   );
   const getSession = useCallback(
-    (sessId: string | undefined) => (sessId ? socket.sessions.get(sessId) : undefined),
-    [socket],
+    (sessId: string | undefined) =>
+      sessId ? (snap.sessions.get(sessId) ?? socket.sessions.get(sessId)) : undefined,
+    [snap, socket],
   );
   const isSending = useCallback(
     (sessId: string | undefined) => !!(sessId && socket.isSessionBusy(sessId)),
@@ -1151,7 +1202,11 @@ export function useChatSocket(opts: {
   const removePersisted = useCallback((sessId: string) => {
     sigRef.current.delete(sessId);
     const st = storeRef.current;
-    if (st) void st.deleteSession(sessId);
+    if (st) {
+      void st.deleteSession(sessId).then(() => {
+        tabSyncRef.current?.broadcastDeleted(sessId);
+      });
+    }
   }, []);
   const wipePersistence = useCallback(async () => {
     sigRef.current.clear();

@@ -10,8 +10,10 @@ import {
   type ChatSession,
   clearTurnTiming,
   mintMsgId,
+  replaceMessageSlice,
   resetReplyTracker,
 } from "../model";
+import { syncSessionTurnPhase } from "../turnLifecycle";
 import {
   authorizeQueuedModelSwitch,
   commitAuthorizedModelSwitchDispatch,
@@ -57,6 +59,14 @@ export function tryEnqueueOfflineItem(ctx: SocketCtx, item: OfflineItem): boolea
   }
   ctx.offlineQueue.push(item);
   ctx.offlineQueue.sort((a, b) => a.enqueuedAt - b.enqueuedAt);
+  const sess = ctx.sessions.get(item.sessId);
+  if (sess) {
+    syncSessionTurnPhase(sess, {
+      type: "enqueue",
+      clientMessageId: item.msgId,
+      enqueuedAt: item.enqueuedAt,
+    });
+  }
   return true;
 }
 
@@ -93,6 +103,11 @@ export function resetUnadmittedDispatchesForReplayInSocket(ctx: SocketCtx): void
       sess._sendingInFlight = false;
       sess._activeClientMessageId = undefined;
       clearTurnTiming(sess);
+      syncSessionTurnPhase(sess, {
+        type: "enqueue",
+        clientMessageId: item.msgId,
+        enqueuedAt: item.enqueuedAt,
+      });
     }
   }
   if (touched.size === 0) return;
@@ -101,11 +116,10 @@ export function resetUnadmittedDispatchesForReplayInSocket(ctx: SocketCtx): void
 }
 
 function setUserRowStatus(ctx: SocketCtx, item: OfflineItem, status: "queued" | "sending"): void {
-  const user = ctx.sessions
-    .get(item.sessId)
-    ?.messages.find((message) => message.role === "user" && message.id === item.msgId);
-  if (!user || user.status === status) return;
-  user.status = status;
+  const sess = ctx.sessions.get(item.sessId);
+  const user = sess?.messages.find((message) => message.role === "user" && message.id === item.msgId);
+  if (!sess || !user || user.status === status) return;
+  replaceMessageSlice(sess, user, (prev) => ({ ...prev, status }));
   ctx.scheduleNotify();
 }
 
@@ -145,6 +159,11 @@ function sendPersistedDispatchItem(
     sess._streamingAssistant = null;
     sess._streamingThinking = null;
   }
+  syncSessionTurnPhase(sess, {
+    type: "await_admission",
+    clientMessageId: item.msgId,
+    enqueuedAt: item.enqueuedAt,
+  });
   ctx.clearTransientNotice(sess.id);
   ctx.scheduleNotify();
   ctx.deps.persistSession?.(sess.id);

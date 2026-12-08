@@ -308,6 +308,9 @@ function applyStoredCursorsAndInFlight(
 ): void {
   s.lastAt = typeof stored.lastAt === "number" ? stored.lastAt : s.lastAt;
   s.updatedAt = stored.updatedAt;
+  if (typeof stored._writeEpoch === "number" && Number.isFinite(stored._writeEpoch) && stored._writeEpoch > 0) {
+    s._writeEpoch = stored._writeEpoch;
+  }
   s._lastFrameSeqByKey = stored._lastFrameSeqByKey ? { ...stored._lastFrameSeqByKey } : {};
   s._lastFrameSeq = stored._lastFrameSeq;
   if (

@@ -1350,7 +1350,7 @@ export function AuthenticatedWorkspace({
         />
       </main>
       <AppDetailInspectorPane
-        views={ROUTER_VIEWS} activeId={activeId} demo={demo} auth={auth} agentId={agent.id}
+        views={ROUTER_VIEWS} activeId={activeId} activeSess={activeSess} demo={demo} auth={auth} agentId={agent.id}
         wsMessages={wsMessages} chatVersion={chat.version} wsSending={wsSending}
         paneRequestHere={paneSync.paneRequestHere} paneDeferredLoader={paneDeferredLoader}
         setPaneActive={pane.setPaneActive} stopTurn={cardActions.stopTurn}

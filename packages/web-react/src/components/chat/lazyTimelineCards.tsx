@@ -25,11 +25,6 @@ type GeneratingPlaceholderProps = ComponentProps<
 type PermissionCardModule = typeof import('./PermissionCard')
 type PermissionCardProps = ComponentProps<PermissionCardModule['PermissionCard']>
 type PermissionPromptHostProps = ComponentProps<PermissionCardModule['PermissionPromptHost']>
-type SwarmViewsModule = typeof import('./SwarmViews')
-type SwarmInlineCardProps = ComponentProps<SwarmViewsModule['SwarmInlineCard']>
-type PinnedSwarmDockProps = ComponentProps<SwarmViewsModule['PinnedSwarmDock']>
-type SwarmBoardDrawerProps = ComponentProps<SwarmViewsModule['SwarmBoardDrawer']>
-type SwarmPlaybookPopoverProps = ComponentProps<SwarmViewsModule['SwarmPlaybookPopover']>
 type PinnedDelegateModule = typeof import('./PinnedDelegateTracker')
 type PinnedDelegateProps = ComponentProps<PinnedDelegateModule['PinnedDelegateTracker']>
 type PinnedTaskModule = typeof import('./PinnedTaskTracker')
@@ -476,29 +471,15 @@ export function PermissionPromptHost(props: PermissionPromptHostProps) {
   )
 }
 
-// ── Antigravity Native Swarm UI (OCV5-809) & PinnedDelegateTracker: single shared lazy chunks ──
-let loadedSwarm: SwarmViewsModule | null = null
-let pendingSwarm: Promise<SwarmViewsModule> | null = null
-export function preloadSwarmViews(): Promise<SwarmViewsModule> {
-  if (!pendingSwarm) {
-    pendingSwarm = import('./SwarmViews').then(
-      (m) => { loadedSwarm = m; return m },
-      (err: unknown) => { pendingSwarm = null; throw err },
-    )
-  }
-  return pendingSwarm
-}
-function lazySwarm<K extends keyof SwarmViewsModule>(key: K) {
-  return lazy(() =>
-    loadedSwarm
-      ? ({ then(r: (v: { default: SwarmViewsModule[K] }) => void) { r({ default: loadedSwarm![key] }) } } as unknown as Promise<{ default: SwarmViewsModule[K] }>)
-      : preloadSwarmViews().then((m) => ({ default: m[key] })),
-  )
-}
-let LazySwarmInlineCard = lazySwarm('SwarmInlineCard')
-let LazyPinnedSwarmDock = lazySwarm('PinnedSwarmDock')
-let LazySwarmBoardDrawer = lazySwarm('SwarmBoardDrawer')
-let LazySwarmPlaybookPopover = lazySwarm('SwarmPlaybookPopover')
+export {
+  PinnedSwarmDock,
+  preloadSwarmViews,
+  SwarmBoardDrawer,
+  SwarmInlineCard,
+  SwarmPlaybookPopoverLazy,
+} from './lazySwarmViews'
+
+// ── PinnedDelegateTracker & TapeRecordCards: single shared lazy chunks ──
 const LazyPinnedDelegateTracker = createRetryableLazy(() =>
   import('./PinnedDelegateTracker').then((m) => ({ default: m.PinnedDelegateTracker })),
 )
@@ -529,97 +510,6 @@ export function preloadTapeRecordCards(): Promise<unknown> {
     LazyExactTapeRecordDisclosure.preload(),
     LazyRuntimeEventCard.preload(),
   ])
-}
-
-class SwarmLazyErrorBoundary extends Component<
-  { onRebuild: () => void; renderChildren: () => ReactNode },
-  { error: Error | null }
-> {
-  state: { error: Error | null } = { error: null }
-  static getDerivedStateFromError(error: Error) { return { error } }
-  render() {
-    if (this.state.error !== null) {
-      return (
-        <div role="alert" className="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-meta text-muted">
-          <span>蜂群看板加载失败</span>
-          <button
-            type="button"
-            onClick={() => { this.props.onRebuild(); this.setState({ error: null }) }}
-            className="shrink-0 rounded-full bg-hover px-2.5 py-1 text-caption text-fg hover:bg-border/60 [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
-          >
-            重试
-          </button>
-        </div>
-      )
-    }
-    return this.props.renderChildren()
-  }
-}
-
-export function SwarmInlineCard(props: SwarmInlineCardProps) {
-  return (
-    <SwarmLazyErrorBoundary
-      onRebuild={() => { if (!loadedSwarm) LazySwarmInlineCard = lazySwarm('SwarmInlineCard') }}
-      renderChildren={() => (
-        <Suspense fallback={<div className="py-1 text-caption text-faint">蜂群看板加载中…</div>}>
-          <LazySwarmInlineCard {...props} />
-        </Suspense>
-      )}
-    />
-  )
-}
-
-export function PinnedSwarmDock(props: PinnedSwarmDockProps) {
-  if (!props.snapshot) return null
-  return (
-    <SwarmLazyErrorBoundary
-      onRebuild={() => { if (!loadedSwarm) LazyPinnedSwarmDock = lazySwarm('PinnedSwarmDock') }}
-      renderChildren={() => (
-        <Suspense fallback={null}>
-          <LazyPinnedSwarmDock {...props} />
-        </Suspense>
-      )}
-    />
-  )
-}
-
-export function SwarmBoardDrawer(props: SwarmBoardDrawerProps) {
-  if (!props.open || !props.snapshot) return null
-  return (
-    <SwarmLazyErrorBoundary
-      onRebuild={() => { if (!loadedSwarm) LazySwarmBoardDrawer = lazySwarm('SwarmBoardDrawer') }}
-      renderChildren={() => (
-        <Suspense fallback={null}>
-          <LazySwarmBoardDrawer {...props} />
-        </Suspense>
-      )}
-    />
-  )
-}
-
-export function SwarmPlaybookPopoverLazy(props: SwarmPlaybookPopoverProps) {
-  return (
-    <SwarmLazyErrorBoundary
-      onRebuild={() => { if (!loadedSwarm) LazySwarmPlaybookPopover = lazySwarm('SwarmPlaybookPopover') }}
-      renderChildren={() => (
-        <Suspense
-          fallback={
-            props.open ? (
-                <span
-                  role="status"
-                  data-testid="swarm-playbook-loading"
-                  className="ml-1.5 inline-flex items-center rounded-full border border-border bg-surface px-2.5 py-1 text-caption text-muted shadow-soft"
-                >
-                  剧本加载中…
-                </span>
-            ) : null
-          }
-        >
-          <LazySwarmPlaybookPopover {...props} />
-        </Suspense>
-      )}
-    />
-  )
 }
 
 export function PinnedDelegateTrackerLazy(props: PinnedDelegateProps) {

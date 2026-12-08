@@ -16,7 +16,7 @@ import { Alert, Badge, Tabs } from "../../../components/ui";
 import { type Column, DataTable, PageHeader, SelectFilter, StatCard, StatCardRow } from "../../components";
 import { adminSession } from "../../auth";
 import { adminGet, apiErrorMessage } from "../../lib/adminApi";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 
 const TAB_ITEMS = [
   { value: "review", label: "审核" },

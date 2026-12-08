@@ -499,6 +499,7 @@ export function AppDetailInspectorPaneContent(props: AppDetailInspectorPaneProps
   );
   const sharedPaneProps = {
     messages: props.wsMessages,
+    session: props.activeSess,
     version: props.chatVersion,
     running: wsSending,
     request: props.paneRequestHere,

@@ -31,7 +31,7 @@ import {
 } from '../../components'
 import { adminGet } from '../../lib/adminApi'
 import { useAdminPoll } from '../../lib/useAdminPoll'
-import { getAdminPage } from '../../registry'
+import { getAdminPage } from '../../routesMeta'
 import { useAdminRoute } from '../../router'
 import { dayShort, fmtCompact, fmtInt, fmtPct, fmtYuan, hourShort } from './format'
 import { useLoad } from './useLoad'

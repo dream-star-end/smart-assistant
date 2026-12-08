@@ -5,7 +5,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type UIEvent, type WheelEvent } from "react";
 import type { ChildBlock } from "../../lib/chat/model";
 import { childSignature } from "../../lib/chat/render";
-import { ChildBlockView } from "./AgentGroupCard";
+import { ChildBlockView } from "./delegateViews";
 import { scrollContainerTo, snapScrollToBottomOnce } from "../../lib/chat/stickToBottom";
 
 export const DELEGATE_PROCESS_TAIL_SIZE = 30;

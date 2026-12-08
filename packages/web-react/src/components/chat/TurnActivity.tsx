@@ -17,6 +17,7 @@ import {
   type RecoveryStatusState,
   type TurnStatusState,
 } from "../../lib/chat/model";
+import type { TurnLifecyclePhase } from "../../lib/chat/turnLifecycle";
 import { type ChatStatusClass, computeTypingLabel, MODEL_THINKING_WORKING_DETAIL } from "../../lib/chat/pure";
 import { retryActivityLabel } from "../../lib/chat/retryStatus";
 import type { DispatchStatus } from "../../lib/chat/socket";
@@ -62,6 +63,10 @@ export type TurnActivityInfo = {
   agentName: string;
   /** 团队模式：队长当前正在执行的 plan step 文本（非团队模式恒 null，由 App 门控）。 */
   leaderStep?: string | null;
+  /** 显式回合状态机阶段（OCV5-1150）：进入 `terminal` 时立即停表收敛。 */
+  phase?: TurnLifecyclePhase;
+  /** 终态收敛时刻（phase.kind === "terminal"）。 */
+  settledAt?: number;
   /** 进行中这一轮已结算的实扣合计，字符串积分。缺省或 0 不显示。 */
   settledCredits?: string;
 };
@@ -118,16 +123,22 @@ function ActivityGlyph({ waiting }: { waiting: boolean }) {
 }
 
 export function TurnActivity({ info }: { info: TurnActivityInfo }) {
-  // 自带 1s tick 推进秒数/静默时长；组件只在流式态挂载，卸载即清 interval。
-  const [now, setNow] = useState(() => Date.now());
+  const isTerminal = info.phase?.kind === "terminal";
+  // 自带 1s tick 推进秒数/静默时长；终态（phase.kind === "terminal"）立即停表，零滞后。
+  const [now, setNow] = useState(() => info.settledAt ?? Date.now());
   useEffect(() => {
+    if (isTerminal) {
+      if (typeof info.settledAt === "number") setNow(info.settledAt);
+      return;
+    }
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [isTerminal, info.settledAt]);
 
-  const started = info.startedAt ?? info.lastFrameAt ?? now;
-  const secs = Math.max(0, Math.round((now - started) / 1000));
-  const silenceMs = info.lastFrameAt ? Math.max(0, now - info.lastFrameAt) : 0;
+  const effectiveNow = isTerminal ? (info.settledAt ?? info.lastFrameAt ?? now) : now;
+  const started = info.startedAt ?? info.lastFrameAt ?? effectiveNow;
+  const secs = Math.max(0, Math.round((effectiveNow - started) / 1000));
+  const silenceMs = info.lastFrameAt ? Math.max(0, effectiveNow - info.lastFrameAt) : 0;
   const kitchenTurnRef = useRef<number | null>(null);
   const kitchenStickyRef = useRef("");
   if (kitchenTurnRef.current !== info.startedAt) {

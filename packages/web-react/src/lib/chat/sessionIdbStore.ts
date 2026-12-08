@@ -39,7 +39,15 @@ export interface SessionStoreOptions {
   readonly openTimeoutMs?: number;
   /** OCV5-1157: IndexedDB 单次事务硬超时（默认 4000ms），防 readwrite/readonly 事务永不回调。 */
   readonly txTimeoutMs?: number;
+  /** OCV5-1150: IDB `writeEpoch` 守卫拦截到旧写时回调最新远端快照，供当前标签页拉取合并。 */
+  readonly onRemoteNewerSession?: (newer: StoredSession) => void;
 }
+
+export type SessionPutResult = {
+  written: boolean;
+  writeEpoch: number;
+  newerRemote?: StoredSession;
+};
 
 /** A browser turn that has not yet received the server's durable-admission
  * acknowledgement. The exact wire payload is journaled without a count/byte
@@ -97,6 +105,8 @@ export type StoredSession = {
   createdAt: number;
   lastAt: number;
   updatedAt?: number;
+  /** OCV5-1150: 跨标签页 IDB 单调递增写纪元，防止双标签页 debounce 过期写覆盖更新快照。 */
+  _writeEpoch?: number;
   _lastFrameSeqByKey?: Record<string, number>;
   _lastFrameSeq?: number;
   _frameSeqContainerId?: number;
@@ -420,6 +430,51 @@ class IdbKV {
   putDurably(storeName: string, key: string, value: unknown): Promise<void> {
     return this.executeDurableTransaction(storeName, (tx) => tx.objectStore(storeName).put(value, key));
   }
+  putSessionGuarded(
+    storeName: string,
+    key: string,
+    value: StoredSession,
+    durable: boolean,
+  ): Promise<SessionPutResult> {
+    const incomingEpoch =
+      typeof value._writeEpoch === "number" && Number.isFinite(value._writeEpoch)
+        ? value._writeEpoch
+        : 0;
+    let result: SessionPutResult = { written: false, writeEpoch: incomingEpoch };
+    const work = (tx: IDBTransaction) => {
+      const store = tx.objectStore(storeName);
+      const getReq = store.get(key);
+      getReq.onsuccess = () => {
+        const existing = getReq.result as StoredSession | undefined;
+        const existingEpoch =
+          typeof existing?._writeEpoch === "number" && Number.isFinite(existing._writeEpoch)
+            ? existing._writeEpoch
+            : 0;
+        if (existing && existingEpoch > incomingEpoch) {
+          result = {
+            written: false,
+            writeEpoch: existingEpoch,
+            newerRemote: stripSessionJournalFields(existing),
+          };
+          return;
+        }
+        result = { written: true, writeEpoch: incomingEpoch };
+        store.put(value, key);
+      };
+      return getReq;
+    };
+    if (durable) {
+      return this.executeDurableTransaction(storeName, work).then(() => result);
+    }
+    return this.openDb().then((db) => {
+      if (!db || !db.objectStoreNames.contains(storeName)) {
+        return { written: false, writeEpoch: incomingEpoch };
+      }
+      return this.executeDurableTransaction(storeName, work)
+        .then(() => result)
+        .catch(() => ({ written: false, writeEpoch: incomingEpoch }));
+    });
+  }
   delete(storeName: string, key: string): Promise<unknown> {
     return this.run(storeName, "readwrite", (s) => s.delete(key));
   }
@@ -540,6 +595,7 @@ export class SessionStore {
   private readonly dispatchKv: IdbKV;
   private readonly leaseTtlMs: number;
   private readonly nowFn: () => number;
+  private onRemoteNewerSession?: (newer: StoredSession) => void;
   private readonly pendingJournalWrites = new Set<Promise<void>>();
   private leaseHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
   // wipe 后置 dead：让随后到来的 flush/debounce 写（如登出 teardown 的 final flush）变 no-op，
@@ -551,6 +607,7 @@ export class SessionStore {
     this.ownerId = `tab_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
     this.leaseTtlMs = Math.max(50, opts?.leaseTtlMs ?? DEFAULT_DISPATCH_LEASE_TTL_MS);
     this.nowFn = opts?.now ?? Date.now;
+    this.onRemoteNewerSession = opts?.onRemoteNewerSession;
     const kvOpts = {
       openTimeoutMs: opts?.openTimeoutMs,
       txTimeoutMs: opts?.txTimeoutMs,
@@ -588,9 +645,28 @@ export class SessionStore {
     }
   }
 
+  setOnRemoteNewerSession(cb: ((newer: StoredSession) => void) | undefined): void {
+    this.onRemoteNewerSession = cb;
+  }
+
+  async putSessionWithResult(s: StoredSession): Promise<SessionPutResult> {
+    if (this.dead || !s?.id) {
+      return { written: false, writeEpoch: s?._writeEpoch ?? 0 };
+    }
+    const result = await this.sessionsKv.putSessionGuarded(
+      SESSION_STORE,
+      s.id,
+      stripSessionJournalFields(s),
+      false,
+    );
+    if (!result.written && result.newerRemote) {
+      this.onRemoteNewerSession?.(result.newerRemote);
+    }
+    return result;
+  }
+
   async putSession(s: StoredSession): Promise<void> {
-    if (this.dead || !s?.id) return;
-    await this.sessionsKv.put(SESSION_STORE, s.id, stripSessionJournalFields(s));
+    await this.putSessionWithResult(s);
   }
 
   /** Whole-session durable write. It deliberately cannot mutate the exact
@@ -598,7 +674,15 @@ export class SessionStore {
   async putSessionDurably(s: StoredSession): Promise<void> {
     if (this.dead) throw new Error("session store is closed");
     if (!s?.id) throw new Error("session id is required");
-    await this.sessionsKv.putDurably(SESSION_STORE, s.id, stripSessionJournalFields(s));
+    const result = await this.sessionsKv.putSessionGuarded(
+      SESSION_STORE,
+      s.id,
+      stripSessionJournalFields(s),
+      true,
+    );
+    if (!result.written && result.newerRemote) {
+      this.onRemoteNewerSession?.(result.newerRemote);
+    }
   }
 
   /** Exact journal write: success means its own readwrite transaction committed. */

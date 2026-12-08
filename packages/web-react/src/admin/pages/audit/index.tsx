@@ -9,7 +9,7 @@ import {
 import { useState } from "react";
 import { type TabItem, Tabs } from "../../../components/ui";
 import { PageHeader } from "../../components";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 import { AdminAuditTab } from "./AdminAuditTab";
 import { AgentAuditTab } from "./AgentAuditTab";
 import { HostAuditTab } from "./HostAuditTab";

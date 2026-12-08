@@ -29,7 +29,7 @@ import {
   LONG_CONTEXT_CONFIRM_TITLE,
   LongContextCostWarning,
 } from './LongContextCostWarning'
-import { isDegraded, modelLabel, type LockedSelectInfo } from './ModelSelector'
+import { isDegraded, modelLabel, type LockedSelectInfo } from "./modelSelectorMeta"
 import {
   CostMark,
   ModelNameWithTags,

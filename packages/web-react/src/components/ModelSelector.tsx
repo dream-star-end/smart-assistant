@@ -9,9 +9,9 @@ import {
   cursorPickerDef,
   grokBuildFastSelected,
   isGrokBuildCatalogId,
-  isModelDegraded,
   modelCostLabel,
 } from '../lib/cursorModelPicker'
+import { isDegraded, modelLabel, type LockedSelectInfo } from './modelSelectorMeta'
 import type { PreferenceEffort } from '../lib/modelPreferences'
 import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
@@ -22,25 +22,7 @@ import { Badge, DropdownMenu, DropdownMenuTrigger } from './ui'
 import { AtelierIcon } from './ui/AtelierIcons'
 import { SolarIcon } from './ui/SolarIcons'
 
-export { preloadModelSelectorPanel }
-
-/**
- * 模型是否被后端标注为降级(0108 provider 健康度)。判定权威在 cursorModelPicker
- * (picker 排序与此共用),这里保留导出以稳定既有调用方/测试的 import 路径。
- */
-export function isDegraded(m: PublicModel): boolean {
-  return isModelDegraded(m)
-}
-
-/**
- * 模型展示名。后端 PublicModel.display_name 是权威标签（pricing.ts），但前端类型
- * 宽松透传（`{ id: string; [k]: unknown }`），故运行时做一次 string narrowing，
- * 缺失/非串时退回 model id —— 绝不臆造映射，避免与后端两套权威源漂移。
- */
-export function modelLabel(m: PublicModel): string {
-  const dn = (m as { display_name?: unknown }).display_name
-  return typeof dn === 'string' && dn.trim() ? dn : m.id
-}
+export { isDegraded, modelLabel, preloadModelSelectorPanel, type LockedSelectInfo }
 
 /** 手机紧凑模型胶囊去除末尾括号平台/通道后缀（如 ` (Antigravity)`、`（Codex）`），保留核心型号名。 */
 export function compactMobileModelLabel(label: string): string {
@@ -74,13 +56,6 @@ function promoLabelOf(model: { promo_label?: unknown } | undefined): string | un
 function PromoBadge({ label, className }: { label?: string; className?: string }) {
   if (!label) return null
   return <Badge tone="warning" className={className}>{label}</Badge>
-}
-
-export type LockedSelectInfo = {
-  label: string
-  minPlanCode: string
-  minPlanName?: string
-  modelId: string
 }
 
 function lockedPlainLabel(model: LockedPublicModel): string {

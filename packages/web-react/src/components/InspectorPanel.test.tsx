@@ -290,4 +290,65 @@ describe("产物详情列(inspector)", () => {
     input.remove();
     trigger.remove();
   });
+
+  test("共享 selectTurnActivitySnapshot(session) 且响应不可变 messages 切片无需 version 补丁（OCV5-1150）", () => {
+    const runningStep = {
+      id: "tool-step-1",
+      role: "tool" as const,
+      text: "Read",
+      ts: 1000,
+      toolName: "Read",
+      inputJson: { file_path: "/workspace/a.ts" },
+      _completed: false,
+    };
+    const runningSess = {
+      id: "sess-insp",
+      agentId: "main",
+      title: "test",
+      messages: [runningStep],
+      createdAt: 1000,
+      lastAt: 1000,
+      _sendingInFlight: true,
+      _activeClientMessageId: "u-1",
+      _turnPhase: {
+        kind: "streaming" as const,
+        clientMessageId: "u-1",
+        startedAt: 1000,
+        lastFrameAt: 1200,
+        hasPlated: false,
+      },
+    };
+    const { rerender } = render(
+      <InspectorPanelContent
+        messages={runningSess.messages}
+        session={runningSess}
+        request={{ tab: "steps", message: runningStep, nonce: 1 }}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.getByText("跟随中")).toBeInTheDocument();
+
+    // Terminal phase + immutable slice update (no `version` prop bumped) -> immediately drops following state
+    const completedStep = { ...runningStep, _completed: true, output: "done" };
+    const terminalSess = {
+      ...runningSess,
+      messages: [completedStep],
+      _sendingInFlight: false,
+      _turnPhase: {
+        kind: "terminal" as const,
+        clientMessageId: "u-1",
+        outcome: "completed" as const,
+        settledAt: 1500,
+      },
+    };
+    rerender(
+      <InspectorPanelContent
+        messages={terminalSess.messages}
+        session={terminalSess}
+        request={{ tab: "steps", message: runningStep, nonce: 1 }}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.queryByText("跟随中")).not.toBeInTheDocument();
+  });
 });

@@ -15,7 +15,7 @@ import type {
 import { cn } from '../../../lib/utils'
 import { PageHeader } from '../../components'
 import { adminSession } from '../../auth'
-import { getAdminPage } from '../../registry'
+import { getAdminPage } from '../../routesMeta'
 
 type Tab = 'human' | 'approved' | 'rejected' | 'records'
 
