@@ -306,6 +306,7 @@ test("production dispatch cannot insert planned train if prewarm quiescence fail
   ok(run(f, `
     RESOURCE=deploy:selfhost; LEASE_DEPLOY_LOCK="$SELFHOST_DEPLOY_LOCK"; LEASE_REPO_ROOT="$REPO_ROOT"; LEASE_BRANCH=feat/v5-selfhost
     lease_release_policy_held() { return 1; }; lease_deploy_process_running() { return 1; }; lease_in_cutover_grace() { return 1; }
+    lease_expire_stale_pending_alerts() { :; }
     lease_remote_tip() { echo "$SHA"; }; lease_sha_contained() { return 0; }; lease_q() { printf %s "$1"; }
     lease_sql() { case "$*" in *'COUNT(*)'*) echo 1;; *'SELECT want_sha'*) echo "$SHA";; esac; }
     lease_tx() { echo BAD >"$T/planned"; }; prewarm_quiesce() { return 1; }; wlog() { :; }

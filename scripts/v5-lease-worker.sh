@@ -480,7 +480,9 @@ dispatch_train() {
   git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
   tip="$(lease_remote_tip)" || { wlog "读不到 origin tip"; return 0; }
   # OCV5-1159: 远端 tip 前进后第一时间作废旧 tip 仍 pending 的 CI 告警，防止 in_flight 积压连环重放。
-  lease_expire_stale_pending_alerts "$tip" 0
+  if declare -F lease_expire_stale_pending_alerts >/dev/null 2>&1; then
+    lease_expire_stale_pending_alerts "$tip" 0
+  fi
   # target 必须 ⊇ 所有 pending want_sha
   miss="$(lease_sql "SELECT want_sha FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';" \
           | while read -r w; do lease_sha_contained "$w" "$tip" || echo "$w"; done)"

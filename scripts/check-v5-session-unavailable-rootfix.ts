@@ -896,7 +896,8 @@ console.log(
 const lateDelegateHelperSrc = readFileSync(join(root, 'packages/gateway/src/delegateLateCompletion.ts'), 'utf8')
 const lateSessionManagerSrc = sessionManager // sessionManager.ts + split-out modules (OCV5-480)
 const lateServerSrc = gatewaySource
-const lateTapeSrc = readFileSync(join(root, 'packages/commercial/src/http/losslessTurnTape.ts'), 'utf8')
+const lateTapeFacadeSrc = readFileSync(join(root, 'packages/commercial/src/http/losslessTurnTape.ts'), 'utf8')
+const lateTapeSrc = `${lateTapeFacadeSrc}\n${readFileSync(join(root, 'packages/commercial/src/db/sessions/losslessTurnTapeCore.ts'), 'utf8')}\n${readFileSync(join(root, 'packages/commercial/src/db/sessions/losslessTurnTapeParse.ts'), 'utf8')}`
 const latePersistSrc = readFileSync(join(root, 'packages/web-react/src/lib/persist.ts'), 'utf8')
 const lateSocketSrc = readFileSync(join(root, 'packages/web-react/src/lib/chat/socket.ts'), 'utf8')
 const latePgSrc = readFileSync(join(root, 'packages/commercial/src/db/pgSessionsBackend.ts'), 'utf8')
@@ -908,6 +909,7 @@ for (const [name, src, marker] of [
   ['sessionManager.ts', lateSessionManagerSrc, 'private _admitExactOwnerRun('],
   ['sessionManager.ts', lateSessionManagerSrc, "if (rec.state === 'buffered' || rec.state === 'inflight') continue"],
   ['server.ts', lateServerSrc, 'delegate card dropped: missing frozen owner locator'],
+  ['losslessTurnTape.ts', lateTapeFacadeSrc, '../db/sessions/losslessTurnTapeCore.js'],
   ['losslessTurnTape.ts', lateTapeSrc, 'const groupBillingOwnerTurnKey = continuationOfTurnKey ?? turnKey'],
   ['persist.ts', latePersistSrc, 'export function reconcileLateDelegateAgentGroups('],
   ['socket.ts', lateSocketSrc, 's.messages = reconcileLateDelegateAgentGroups(s.messages)'],
