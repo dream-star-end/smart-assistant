@@ -237,6 +237,19 @@ export async function assertNoPendingRemoteBillingForSession(
   await assertNoPendingBillingJournal(client, uidStr, operationId ?? null, sessionKey)
 }
 
+async function syncRemoteProfileSlotCountsInTx(client: PoolClient, profileId: string): Promise<void> {
+  // Keep denormalized `hot_slots` / `active_slots` on `remote_agent_profiles` in sync
+  // inside a savepoint so strict mock pools remain unaffected while real PG stays exact.
+  await client.query('SAVEPOINT oc_slot_sync')
+  try {
+    await reconcileRemoteProfileSlotCounts(client, profileId)
+    await client.query('RELEASE SAVEPOINT oc_slot_sync')
+  } catch {
+    await client.query('ROLLBACK TO SAVEPOINT oc_slot_sync').catch(() => {})
+    await client.query('RELEASE SAVEPOINT oc_slot_sync').catch(() => {})
+  }
+}
+
 export async function placeRemoteDriverLane(
   input: PlaceRemoteDriverLaneInput,
   options: PlaceRemoteDriverLaneOptions = {},
@@ -756,16 +769,7 @@ export async function placeRemoteDriverLane(
       )
       need(upserted.rowCount === 1, 'REMOTE_BINDING_INSERT_CONFLICT')
 
-      // Keep denormalized `hot_slots` / `active_slots` on `remote_agent_profiles` in sync
-      // inside a savepoint so strict mock pools remain unaffected while real PG stays exact.
-      await client.query('SAVEPOINT oc_slot_sync')
-      try {
-        await reconcileRemoteProfileSlotCounts(client, String(selectedRow.profile_id))
-        await client.query('RELEASE SAVEPOINT oc_slot_sync')
-      } catch {
-        await client.query('ROLLBACK TO SAVEPOINT oc_slot_sync').catch(() => {})
-        await client.query('RELEASE SAVEPOINT oc_slot_sync').catch(() => {})
-      }
+      await syncRemoteProfileSlotCountsInTx(client, String(selectedRow.profile_id))
 
       await client.query('COMMIT')
       return {
