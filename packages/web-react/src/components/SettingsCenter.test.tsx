@@ -100,6 +100,7 @@ test("移动端默认进入原生全屏分组首页，可发现反馈分区并�
 
   const home = screen.getByTestId("settings-mobile-home");
   expect(home).toBeVisible();
+  expect(home.firstElementChild).toHaveClass("max-w-lg", "sm:max-w-2xl");
   expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /快捷键/ })).not.toBeInTheDocument();
   expect(screen.getByTestId("settings-mobile-account-card")).toHaveTextContent("用户");
@@ -191,7 +192,7 @@ test.each([
   },
 );
 
-test("md 以上用 228px 统一分组竖导航（含账号卡、搜索框、图标），缩窄到移动端保留当前详情并可退回原生分组首页", () => {
+test("md 以上用响应式分组竖导航（含账号卡、搜索框、图标），缩窄到移动端保留当前详情并可退回原生分组首页", () => {
   stubMd(true);
   const { rerender } = render(<SettingsCenter {...base} />);
   const dialog = screen.getByRole("dialog");
@@ -199,11 +200,14 @@ test("md 以上用 228px 统一分组竖导航（含账号卡、搜索框、图�
     "md:rounded-2xl",
     "md:max-w-[min(1040px,calc(100vw-2rem))]",
     "md:h-[min(88dvh,760px)]",
+    "md:max-h-[min(88dvh,calc(var(--oc-visual-height,100dvh)-24px))]",
   );
 
   const desktopNav = screen.getByRole("tablist", { name: "设置分区" });
   expect(desktopNav).toHaveAttribute("aria-orientation", "vertical");
-  expect(desktopNav.closest(".w-\\[228px\\]")).not.toBeNull();
+  const navAside = desktopNav.closest(".w-\\[184px\\]");
+  expect(navAside).not.toBeNull();
+  expect(navAside).toHaveClass("lg:w-[228px]");
   expect(screen.getByTestId("settings-account-card")).toHaveTextContent("用户");
   expect(screen.getByTestId("settings-account-card")).toHaveTextContent("个人版");
   expect(screen.getByRole("searchbox", { name: "搜索" })).toBeInTheDocument();

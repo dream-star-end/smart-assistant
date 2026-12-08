@@ -308,7 +308,7 @@ export function WorkspaceLauncher({
             data-testid="workspace-section-toggle"
             aria-expanded={!collapsed}
             onClick={handleToggleCollapsed}
-            className="group/sec flex min-h-6 w-fit items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-9"
+            className="group/sec flex min-h-6 w-fit items-center gap-1 rounded-md px-2.5 text-left text-caption font-medium tracking-wide text-faint outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
           >
             <span>更多工具</span>
             {collapsed && collapsedSecondaryBadgeTone && (

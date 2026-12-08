@@ -478,6 +478,7 @@ export function ApiKeyUsagePanel({
             value={window}
             onValueChange={setWindow}
             options={WINDOWS}
+            className="[@media(hover:none)]:[&_button]:min-w-11"
           />
           <Select
             aria-label="按密钥过滤"

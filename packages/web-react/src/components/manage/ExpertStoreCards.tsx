@@ -39,7 +39,7 @@ export function ExpertGuestPreview({ onRequireLogin }: { onRequireLogin?: () => 
           <h2 className="text-section font-semibold text-fg">官方精选专家预览</h2>
           <span className="text-caption text-faint">登录后立即可用</span>
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {EXPERT_CATALOG.map((meta) => (
             <article
               key={meta.slug}

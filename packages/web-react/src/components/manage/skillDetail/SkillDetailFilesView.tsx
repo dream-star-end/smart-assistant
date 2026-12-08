@@ -297,11 +297,11 @@ export function SkillDetailFilesView({
         {toolbarRight}
       </div>
 
-      {/* 二级双栏内容：桌面端左 200px 文件树 + 右阅读器；移动端 <640px 顶部全宽文件选择胶囊 */}
+      {/* 二级双栏内容：桌面端左文件树（md:176px / lg:200px）+ 右阅读器；<768px 顶部全宽文件选择胶囊 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <aside
           aria-label="技能文件目录"
-          className="hidden w-[200px] shrink-0 flex-col border-r border-border bg-bg/50 sm:flex"
+          className="hidden shrink-0 flex-col border-r border-border bg-bg/50 md:flex md:w-[176px] lg:w-[200px]"
         >
           <div className="px-3.5 pb-1.5 pt-3 text-caption font-medium text-faint">文件</div>
           <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
@@ -357,7 +357,7 @@ export function SkillDetailFilesView({
         >
           <div
             data-testid="skill-mobile-file-picker"
-            className="shrink-0 border-b border-border/75 bg-bg/50 px-4 py-2.5 sm:hidden"
+            className="shrink-0 border-b border-border/75 bg-bg/50 px-4 py-2.5 md:hidden"
           >
             <button
               type="button"

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UseChatSocket } from "../../hooks/useChatSocket";
+import { useViewportClass } from "../../hooks/useMdViewport";
 import type { AuthorizeSwitch } from "../../hooks/useModelSwitchCost";
 import type { Agent } from "../../lib/agents";
 import { api } from "../../lib/api";
@@ -288,6 +289,9 @@ export function QuickAskWindow({
   const effectiveAgentId = agent?.id?.trim() || "main";
   const laneKey = mainlineSessionId?.trim() || DEFAULT_LANE_KEY;
   const userId = user?.id ?? null;
+  void isMdViewport;
+  const viewportClass = useViewportClass();
+  const dockRight = viewportClass !== "compact";
 
   const [lanes, setLanes] = useState<Record<string, LaneState>>(() =>
     initLanesForUser(userId, laneKey),
@@ -904,10 +908,10 @@ export function QuickAskWindow({
       data-testid="quick-ask-window"
       data-quick-ask-lane={laneKey}
       data-quick-ask-session={qaSessId}
-      style={isMdViewport ? { right: rightOffsetPx } : undefined}
+      style={dockRight ? { right: rightOffsetPx } : undefined}
       className={cn(
         "oc-surface-popover fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-[var(--z-drawer)] flex h-[min(68dvh,calc(var(--oc-visual-height,100dvh)-1.5rem))] max-h-[min(560px,calc(var(--oc-visual-height,100dvh)-1.5rem))] flex-col overflow-hidden rounded-2xl",
-        "sm:inset-x-auto sm:bottom-4 sm:w-[430px]",
+        "sm:inset-x-auto sm:bottom-4 sm:w-[430px] sm:max-w-[calc(100vw-24px)]",
         open ? "animate-pop" : "hidden",
       )}
     >

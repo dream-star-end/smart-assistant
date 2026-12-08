@@ -1,7 +1,8 @@
-.model-picker-sheet.model-picker-sheet{max-height:85vh;max-height:min(85dvh,calc(100% - env(safe-area-inset-bottom,0px)))}
-.model-picker-sheet-short.model-picker-sheet-short{max-height:92vh;max-height:min(92dvh,calc(100% - env(safe-area-inset-bottom,0px)))}
-.model-picker-extras-dock{max-height:40vh;max-height:min(40dvh,22rem)}
-.model-picker-popover{max-height:min(80vh,var(--radix-dropdown-menu-content-available-height,80vh));max-height:min(80dvh,var(--radix-dropdown-menu-content-available-height,80dvh))}
+.model-picker-sheet.model-picker-sheet{max-height:85vh;max-height:min(85dvh,calc(var(--oc-visual-height,100dvh) - env(safe-area-inset-bottom,0px)),calc(100% - env(safe-area-inset-bottom,0px)))}
+.model-picker-sheet-wide.model-picker-sheet-wide{max-height:82vh;max-height:min(82dvh,calc(var(--oc-visual-height,100dvh) - 24px))}
+.model-picker-sheet-short.model-picker-sheet-short{max-height:92vh;max-height:min(92dvh,calc(var(--oc-visual-height,100dvh) - env(safe-area-inset-bottom,0px)),calc(100% - env(safe-area-inset-bottom,0px)))}
+.model-picker-extras-dock{max-height:40vh;max-height:min(40dvh,calc(var(--oc-visual-height,100dvh) * 0.4),22rem)}
+.model-picker-popover{max-height:min(80vh,var(--radix-dropdown-menu-content-available-height,80vh));max-height:min(80dvh,calc(var(--oc-visual-height,100dvh) - 24px),var(--radix-dropdown-menu-content-available-height,80dvh))}
 .model-picker-sheet-scroll{mask-image:linear-gradient(to bottom,transparent 0,var(--fg) 6px,var(--fg) calc(100% - 10px),transparent 100%)}
 .model-picker-sheet-header{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 4%,var(--surface)) 0%,var(--surface) 100%)}
 .dark .model-picker-sheet-header{background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 7%,var(--surface)) 0%,var(--surface) 100%)}

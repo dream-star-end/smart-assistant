@@ -52,6 +52,9 @@ import { roleLabel } from "./SiteShareTab";
 type SiteFilter = "all" | "shared" | UserSiteVisibility;
 type ViewMode = "list" | "grid";
 
+/** 网站列表桌面 3 列对齐轨道：表头与每一行严格共享同一套固定列宽，避免 auto 列导致表头错位。 */
+const SITES_LIST_DESKTOP_COLS = "xl:grid-cols-[minmax(0,1fr)_136px_360px]";
+
 type TemplateVisualKind = "dashboard" | "kanban" | "event" | "portfolio" | "booking" | "aitool";
 
 export interface SiteTemplateItem {
@@ -927,7 +930,7 @@ export function SitesWorkspaceView({
         contentClassName="gap-6"
         headerRight={
           <>
-            <div className="relative hidden w-44 sm:block md:w-56">
+            <div className="relative hidden md:block md:w-48 lg:w-56">
               <Search
                 size={14}
                 strokeWidth={1.75}
@@ -1022,7 +1025,7 @@ export function SitesWorkspaceView({
         )}
 
         {allSites.length > 0 && (
-          <div className="relative sm:hidden">
+          <div className="relative md:hidden">
             <Search
               size={15}
               strokeWidth={1.75}
@@ -1199,7 +1202,7 @@ export function SitesWorkspaceView({
                                 title="更多操作"
                                 onClick={(e) => e.stopPropagation()}
                                 onKeyDown={(e) => e.stopPropagation()}
-                                className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-10"
                               >
                                 <MoreHorizontal size={15} aria-hidden="true" />
                               </button>
@@ -1283,10 +1286,17 @@ export function SitesWorkspaceView({
               </div>
             ) : (
               <div data-testid="sites-list-view" className="oc-surface-card overflow-hidden rounded-2xl">
-                <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-4 border-b border-border/70 bg-bg/60 px-4 py-2.5 text-caption font-medium text-faint sm:grid-cols-[minmax(0,1fr)_148px_auto]">
+                <div
+                  data-testid="sites-list-header"
+                  className={cn(
+                    "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-b border-border/70 bg-bg/60 px-3.5 py-2.5 text-caption font-medium text-faint sm:px-4",
+                    SITES_LIST_DESKTOP_COLS,
+                  )}
+                >
                   <span>网站</span>
-                  <span className="hidden sm:inline">访问权限</span>
-                  <span className="text-right">操作</span>
+                  <span className="hidden xl:inline">访问权限</span>
+                  <span className="text-right tabular-nums xl:hidden">共 {filtered.length} 个</span>
+                  <span className="hidden text-right xl:inline">操作</span>
                 </div>
                 <div className="divide-y divide-border/60">
                   {filtered.map((site) => {
@@ -1302,52 +1312,59 @@ export function SitesWorkspaceView({
                       <div
                         key={site.id}
                         data-testid="site-list-row"
-                        className="flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-hover/40 sm:grid sm:grid-cols-[minmax(0,1fr)_148px_auto] sm:items-center sm:gap-4"
+                        className={cn(
+                          "flex flex-col gap-3 px-3.5 py-3.5 transition-colors hover:bg-hover/40 sm:px-4 xl:grid xl:items-center xl:gap-4",
+                          SITES_LIST_DESKTOP_COLS,
+                        )}
                       >
-                        <button
-                          type="button"
-                          onClick={() => onSelectSlug(site.slug)}
-                          className="flex min-w-0 flex-1 items-center gap-3.5 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          <div className="w-20 shrink-0 sm:w-24">
-                            <SitePreviewThumb site={site} baseDomain={baseDomain} auth={auth} compact />
-                          </div>
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <p className="truncate text-section font-semibold text-fg">{site.title}</p>
-                              {isShared && (
-                                <span className="oc-badge-craft inline-flex items-center gap-1 rounded-full bg-info-soft px-2 py-0.5 text-micro font-medium text-info">
-                                  <Users size={11} aria-hidden="true" />
-                                  共享 · {roleLabel(site.accessRole ?? "editor")}
-                                </span>
-                              )}
+                        <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4 xl:contents">
+                          <button
+                            type="button"
+                            onClick={() => onSelectSlug(site.slug)}
+                            className="flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-3.5 [@media(hover:none)]:min-h-10"
+                          >
+                            <div className="w-16 shrink-0 sm:w-20 md:w-24">
+                              <SitePreviewThumb site={site} baseDomain={baseDomain} auth={auth} compact />
                             </div>
-                            <p className="truncate text-caption text-muted">
-                              <span className="font-mono">{hostLabel}</span>
-                              {updatedLabel && (
-                                <span className="text-faint"> · {updatedLabel}</span>
-                              )}
-                              {isShared && site.ownerEmail && (
-                                <span className="text-faint"> · 来自 {site.ownerEmail}</span>
-                              )}
-                            </p>
-                          </div>
-                        </button>
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                                <p className="min-w-0 truncate text-section font-semibold text-fg">
+                                  {site.title}
+                                </p>
+                                {isShared && (
+                                  <span className="oc-badge-craft inline-flex shrink-0 items-center gap-1 rounded-full bg-info-soft px-2 py-0.5 text-micro font-medium text-info">
+                                    <Users size={11} aria-hidden="true" />
+                                    共享 · {roleLabel(site.accessRole ?? "editor")}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="truncate text-caption text-muted">
+                                <span className="font-mono">{hostLabel}</span>
+                                {updatedLabel && (
+                                  <span className="text-faint"> · {updatedLabel}</span>
+                                )}
+                                {isShared && site.ownerEmail && (
+                                  <span className="text-faint"> · 来自 {site.ownerEmail}</span>
+                                )}
+                              </p>
+                            </div>
+                          </button>
 
-                        <div className="flex flex-wrap items-center gap-1.5 text-meta text-muted sm:flex-col sm:items-start sm:gap-1">
-                          <span className="oc-badge-craft inline-flex items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
-                            <VisibilityIcon visibility={site.visibility} />
-                            <span>{sharingLabel(site.visibility)}</span>
-                          </span>
-                          {!isShared && (site.collaboratorCount ?? 0) > 0 && (
-                            <span className="inline-flex items-center gap-1 pl-1 text-caption tabular-nums text-faint">
-                              <Users size={12} aria-hidden="true" />
-                              协作 {site.collaboratorCount} 人
+                          <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-[76px] text-meta text-muted sm:flex-col sm:items-end sm:gap-1 sm:pl-0 xl:items-start">
+                            <span className="oc-badge-craft inline-flex items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted">
+                              <VisibilityIcon visibility={site.visibility} />
+                              <span>{sharingLabel(site.visibility)}</span>
                             </span>
-                          )}
+                            {!isShared && (site.collaboratorCount ?? 0) > 0 && (
+                              <span className="inline-flex items-center gap-1 text-caption tabular-nums text-faint xl:pl-1">
+                                <Users size={12} aria-hidden="true" />
+                                协作 {site.collaboratorCount} 人
+                              </span>
+                            )}
+                          </div>
                         </div>
 
-                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 border-t border-border/40 pt-2.5 xl:flex-nowrap xl:border-t-0 xl:pt-0">
                           {canEdit && !isDisabled && (
                             <Button
                               variant="secondary"
@@ -1356,7 +1373,7 @@ export function SitesWorkspaceView({
                               aria-label={`刷新封面：${site.title}`}
                               title={isRefreshingThumb ? "正在刷新封面…" : "刷新封面"}
                               onClick={() => void handleRefreshSiteThumbnail(site)}
-                              className="gap-1 px-2.5 text-caption"
+                              className="gap-1 px-2.5 text-caption [@media(hover:none)]:min-h-10"
                             >
                               <RefreshCw
                                 size={12}
@@ -1371,7 +1388,7 @@ export function SitesWorkspaceView({
                               variant="secondary"
                               size="sm"
                               onClick={() => handleVisitSite(site)}
-                              className="gap-1 px-2.5 text-caption"
+                              className="gap-1 px-2.5 text-caption [@media(hover:none)]:min-h-10"
                             >
                               <ExternalLink size={12} aria-hidden="true" />
                               访问网站
@@ -1381,7 +1398,7 @@ export function SitesWorkspaceView({
                             variant="secondary"
                             size="sm"
                             onClick={() => void handleCopySiteUrl(site)}
-                            className="gap-1 px-2.5 text-caption"
+                            className="gap-1 px-2.5 text-caption [@media(hover:none)]:min-h-10"
                           >
                             {isCopied ? (
                               <Check size={12} className="text-success" aria-hidden="true" />
@@ -1394,7 +1411,7 @@ export function SitesWorkspaceView({
                             variant="primary"
                             size="sm"
                             onClick={() => onSelectSlug(site.slug)}
-                            className="gap-1 px-2.5 text-caption"
+                            className="gap-1 px-2.5 text-caption [@media(hover:none)]:min-h-10"
                           >
                             <Settings2 size={12} aria-hidden="true" />
                             管理

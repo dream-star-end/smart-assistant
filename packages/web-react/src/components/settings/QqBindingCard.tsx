@@ -207,7 +207,7 @@ export function QqBindingCard({
         </div>
       ) : binding ? (
         <div className="border-t border-border px-4 py-4">
-          <div className="grid gap-4 sm:grid-cols-[220px_1fr]">
+          <div className="grid gap-4 lg:grid-cols-[220px_1fr]">
             {qr && (
               <div className="oc-surface-card mx-auto overflow-hidden rounded-xl bg-white p-2">
                 <img src={qr} alt="QQ Bot 入口二维码" className="size-[204px]" />

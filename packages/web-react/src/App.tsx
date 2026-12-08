@@ -244,6 +244,9 @@ export function App() {
   const viewportClass = useViewportClass();
   const isWideViewport = viewportClass === "expanded" || viewportClass === "wide";
   const overlays = useCentersOverlayState(urlRoute, isMdViewport, initialSettingsMemory);
+  useEffect(() => {
+    if (isMdViewport) overlays.setMobileNavOpen(false);
+  }, [isMdViewport, overlays.setMobileNavOpen]);
   const openMemory = useCallback(() => {
     overlays.setSubscribeOpenSignal(0);
     overlays.setSettingsMobileLanding("detail");
@@ -1207,7 +1210,17 @@ export function App() {
     <div className="flex h-full min-h-0 overflow-hidden bg-bg text-fg safe-px">
       {!overlays.collapsed && (
         <div className="hidden md:contents">
-          <Sidebar {...sidebarProps} layout={{ ...sidebarProps.layout, onCollapse: () => overlays.setCollapsed(true) }} />
+          <Sidebar
+            {...sidebarProps}
+            layout={{
+              ...sidebarProps.layout,
+              width:
+                viewportClass === "medium"
+                  ? Math.min(sidebarProps.layout?.width ?? 232, 232)
+                  : sidebarProps.layout?.width,
+              onCollapse: () => overlays.setCollapsed(true),
+            }}
+          />
         </div>
       )}
       <Sheet open={overlays.mobileNavOpen && !isMdViewport} onOpenChange={overlays.setMobileNavOpen} side="left" srTitle="会话导航" className="w-[268px] max-w-[82vw] md:hidden" overlayClassName="md:hidden">
