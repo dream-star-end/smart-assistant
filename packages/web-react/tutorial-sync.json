@@ -48,7 +48,7 @@
       "mediaKey": "chat-basics",
       "mediaVersion": 5,
       "registryHash": "343b05739f30ffb4df16583570adcf768ad03a8f0df19d80097465aec77dc35f",
-      "sourceHash": "8bea822d90071c0f032d2899e147704d8132efe2927ff26f2fd67a63184f5bdb"
+      "sourceHash": "40c6f6309390ae4a81d033f278782b540a3a3e01e485b6806e145d26cc9ea350"
     },
     "connectors": {
       "contentHash": "b786c297e59eeb0ec34ea7b63d0a5fa86122d42efa2963d2a0ca73cdfa345ce4",
@@ -158,7 +158,7 @@
       "mediaKey": "models-reasoning",
       "mediaVersion": 3,
       "registryHash": "05d9024636c1060f19b7670c735a8a5bc39bf7dfdacd83a719260e898df68ee2",
-      "sourceHash": "d965b79149e8ef234b58276644c73aba78431fe415e9db803e8d994ab629d881"
+      "sourceHash": "fc77a1b5c7e95a09a6dc54b7688838d406562358bc2134137ba612aac0e0e746"
     },
     "organization": {
       "contentHash": "6412b6b7ac3a5e488f667d680b7a7f8bf57ff825f392d32d7930cd865b6aa275",
