@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { notifyActivePluginsChanged } from "../../../hooks/useActivePluginsList";
 import { api } from "../../../lib/api";
+import { MARKETPLACE_PAGE_SIZE, fetchAllMarketplaceCatalog } from "../../../lib/marketplace";
 import {
   type ConnectorProvider,
   type ConnectorsResponse,
@@ -159,7 +160,7 @@ export function useConnectorsData({
 
   useEffect(() => reload(), [reload]);
 
-  // workspace 态自动拉取市场社区 connector，并入统一发现流
+  // workspace 态自动分页拉取全部市场社区 connector，并入统一发现流
   useEffect(() => {
     if (!isWorkspace || typeof api.searchMarketplace !== "function") {
       setMarketConnectorsLoaded(true);
@@ -167,7 +168,10 @@ export function useConnectorsData({
     }
     let alive = true;
     setMarketConnectorsLoaded(false);
-    Promise.resolve(api.searchMarketplace(auth, "", "connector", 50))
+    fetchAllMarketplaceCatalog(
+      (offset, limit) => Promise.resolve(api.searchMarketplace(auth, "", "connector", limit, offset)),
+      { pageSize: MARKETPLACE_PAGE_SIZE },
+    )
       .then((res) => {
         if (alive) setMarketConnectors(Array.isArray(res?.results) ? res.results : []);
       })
@@ -689,6 +693,14 @@ export function useConnectorsData({
     [existingPluginSlugSet, marketConnectors, presetSlugSet],
   );
 
+  const communityConnectorSlugs = useMemo(
+    () =>
+      new Set(
+        marketConnectors.filter((card) => !card.official).map((card) => card.slug),
+      ),
+    [marketConnectors],
+  );
+
   const matchedServerByPresetSlug = useMemo(() => {
     const map = new Map<string, RemoteMcpServerView>();
     for (const preset of consumerStorePresets) {
@@ -745,6 +757,7 @@ export function useConnectorsData({
     rowOf,
     consumerStorePresets,
     discoverableMarketConnectors,
+    communityConnectorSlugs,
     matchedServerByPresetSlug,
     customRemoteServers,
     myPluginsCount,

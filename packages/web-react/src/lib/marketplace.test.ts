@@ -7,6 +7,7 @@ import {
   connectorActionEffectLabel,
   connectorActionLabel,
   connectorAuthModeLabel,
+  fetchAllMarketplaceCatalog,
   formatInstallCount,
   groupCardsByCategory,
   marketAskAiPrefill,
@@ -312,5 +313,56 @@ describe('API 插件契约的人向文案 (K-19)', () => {
     expect(connectorActionEffectLabel('send')).toBe('发送')
     expect(connectorActionEffectLabel('write')).toBe('写入')
     expect(connectorActionEffectLabel('delete')).toBe('写入')
+  })
+})
+
+describe('fetchAllMarketplaceCatalog', () => {
+  const mkCard = (slug: string, official = false): MarketplaceCard => ({
+    slug,
+    kind: 'skill',
+    name: slug,
+    description: slug,
+    tags: [],
+    official,
+  })
+
+  it('按 hasMore + offset 翻页拉取全部目录并按 slug 去重保序', async () => {
+    const calls: Array<{ offset: number; limit: number }> = []
+    const res = await fetchAllMarketplaceCatalog(
+      async (offset, limit) => {
+        calls.push({ offset, limit })
+        if (offset === 0) {
+          return { results: [mkCard('official-1', true), mkCard('community-1', false)], hasMore: true }
+        }
+        return { results: [mkCard('community-1', false), mkCard('community-2', false)], hasMore: false }
+      },
+      { pageSize: 50 },
+    )
+    expect(calls).toEqual([
+      { offset: 0, limit: 50 },
+      { offset: 2, limit: 50 },
+    ])
+    expect(res.results.map((c) => c.slug)).toEqual(['official-1', 'community-1', 'community-2'])
+    expect(res.hasMore).toBe(false)
+  })
+
+  it('遇到重复页或未返回 hasMore 时立即停止，防止死循环', async () => {
+    let count = 0
+    const res = await fetchAllMarketplaceCatalog(async () => {
+      count += 1
+      return { results: [mkCard('only-one')], hasMore: true }
+    })
+    expect(count).toBe(2)
+    expect(res.results.map((c) => c.slug)).toEqual(['only-one'])
+    expect(res.hasMore).toBe(false)
+  })
+
+  it('后续页失败时保留已拉回数据并标记 hasMore=true', async () => {
+    const res = await fetchAllMarketplaceCatalog(async (offset) => {
+      if (offset === 0) return { results: [mkCard('page-1')], hasMore: true }
+      throw new Error('network error')
+    })
+    expect(res.results.map((c) => c.slug)).toEqual(['page-1'])
+    expect(res.hasMore).toBe(true)
   })
 })

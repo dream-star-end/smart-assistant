@@ -23,6 +23,8 @@ import {
 
 export type { MyPluginsFilterId, PluginSourceKind, StoreHomeItem };
 
+export type PluginStoreFilterId = PluginStoreSectionId | "community";
+
 export interface PluginStoreHomeProps {
   items: readonly StoreHomeItem[];
   loading: boolean;
@@ -30,8 +32,8 @@ export interface PluginStoreHomeProps {
   installedOnly: boolean;
   /** 由外层 PluginsWorkspaceView 接管单层二级顶栏时隐藏内层重复顶栏。 */
   hideMyPluginsHeader?: boolean;
-  activeSection: PluginStoreSectionId | "all";
-  onSectionChange: (section: PluginStoreSectionId | "all") => void;
+  activeSection: PluginStoreFilterId | "all";
+  onSectionChange: (section: PluginStoreFilterId | "all") => void;
   onToggleInstalledOnly: (next: boolean) => void;
   onResetFilters: () => void;
   /** 仅清空搜索词（停留在当前「我的插件」视图）。 */
@@ -99,18 +101,28 @@ export function PluginStoreHome({
     return counts;
   }, [items]);
 
-  const availableSectionIds = useMemo(
-    () => PLUGIN_STORE_SECTIONS.filter((sec) => (sectionCounts.get(sec.id) ?? 0) > 0).map((s) => s.id),
-    [sectionCounts],
+  const hasCommunityPlugins = useMemo(
+    () => items.some((it) => Boolean(it.isCommunity)),
+    [items],
   );
 
-  const ws = useWorkspaceSearchAndTabs<PluginStoreSectionId, MyPluginsFilterId>({
+  const availableFilterIds = useMemo<PluginStoreFilterId[]>(
+    () => [
+      ...(hasCommunityPlugins ? (["community"] as const) : []),
+      ...PLUGIN_STORE_SECTIONS.filter((sec) => (sectionCounts.get(sec.id) ?? 0) > 0).map(
+        (s) => s.id,
+      ),
+    ],
+    [hasCommunityPlugins, sectionCounts],
+  );
+
+  const ws = useWorkspaceSearchAndTabs<PluginStoreFilterId, MyPluginsFilterId>({
     controlledSearch: searchQuery,
     controlledCategory: activeSection,
     onControlledCategoryChange: onSectionChange,
     controlledSubView: installedOnly ? "mine" : "home",
     initialMineFilter: "all",
-    availableCategoryIds: availableSectionIds,
+    availableCategoryIds: availableFilterIds,
     debounceMs: 0,
   });
 
@@ -146,17 +158,20 @@ export function PluginStoreHome({
     });
   }, [installedItems, installedOnly, mineFilter, needle]);
 
-  const filterPills = useMemo<WorkspaceFilterPill<PluginStoreSectionId | "all">[]>(() => {
-    const pills: WorkspaceFilterPill<PluginStoreSectionId | "all">[] = [
+  const filterPills = useMemo<WorkspaceFilterPill<PluginStoreFilterId | "all">[]>(() => {
+    const pills: WorkspaceFilterPill<PluginStoreFilterId | "all">[] = [
       { id: "all", label: "全部" },
     ];
+    if (hasCommunityPlugins) {
+      pills.push({ id: "community", label: "社区发布", testId: "plugin-category-community" });
+    }
     for (const sec of PLUGIN_STORE_SECTIONS) {
       if ((sectionCounts.get(sec.id) ?? 0) > 0) {
         pills.push({ id: sec.id, label: sec.label });
       }
     }
     return pills;
-  }, [sectionCounts]);
+  }, [hasCommunityPlugins, sectionCounts]);
 
   const mineFilterPills = useMemo<WorkspaceFilterPill<MyPluginsFilterId>[]>(
     () =>
@@ -173,7 +188,9 @@ export function PluginStoreHome({
   const filteredItems = useMemo(() => {
     if (installedOnly) return [];
     const matched = items.filter((it) => {
-      if (effectiveSection === "instant") {
+      if (effectiveSection === "community") {
+        if (!it.isCommunity) return false;
+      } else if (effectiveSection === "instant") {
         if (!it.meta.instantInstall) return false;
       } else if (effectiveSection !== "all" && it.meta.section !== effectiveSection) {
         return false;

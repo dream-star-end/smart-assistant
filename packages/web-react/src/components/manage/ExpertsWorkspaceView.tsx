@@ -1,7 +1,6 @@
 import { ChevronLeft, CircleHelp, Sparkles, Users } from "lucide-react";
 import { useCallback, useState } from "react";
 import type { Agent } from "../../lib/agents";
-import type { ExpertCategoryId } from "../../lib/expertCatalog";
 import type { LocalAgentRecord } from "../../lib/expertLocalApi";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import type { AuthSession, MarketplaceMyPublish } from "../../lib/types";
@@ -36,6 +35,7 @@ import {
   isTeamQuickChatReady,
 } from "./expertsWorkspaceCatalog";
 import {
+  type ExpertStoreFilterId,
   type ExpertStoreMode,
   type SummonExpertPayload,
   useExpertsWorkspaceData,
@@ -84,7 +84,7 @@ export function ExpertsWorkspaceView({
   const toast = useToast();
   const publishes = useScopedPublishes(auth, "agent");
 
-  const ws = useWorkspaceSearchAndTabs<ExpertCategoryId, MyExpertsFilterId, ExpertStoreMode>({
+  const ws = useWorkspaceSearchAndTabs<ExpertStoreFilterId, MyExpertsFilterId, ExpertStoreMode>({
     initialMineFilter: "all",
     initialMode: "experts",
     debounceMs: SEARCH_DEBOUNCE_MS,
