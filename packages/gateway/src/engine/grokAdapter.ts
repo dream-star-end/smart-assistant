@@ -35,6 +35,7 @@ import type {
   TurnToolEntry,
 } from './engineEvents.js'
 import { engineSessionId } from './engineSessionId.js'
+import { ModelProgressEmitter } from './modelProgressEmitter.js'
 import { type EngineCreateOpts, registerEngine } from './registry.js'
 import { BINARY_BLOCK_OMITTED_NOTICE, countBinaryInputBlocks, isBinaryInputBlock } from './promptInput.js'
 import { buildCodexEnv } from './codexShared.js'
@@ -422,6 +423,8 @@ interface GrokTurnContext {
   fullPromptText: string | null
   /** Ends this turn's route-token trace binding for the container relay (OCV5-580). */
   releaseRelayTrace: (() => void) | null
+  /** OCV5-1146 (P0-2c): per-turn edge-triggered model_progress heartbeat state machine. */
+  modelProgress: ModelProgressEmitter
 }
 
 function cleanupPromptDir(ctx: GrokTurnContext): void {
@@ -554,7 +557,12 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
       elidedPlatformContext: false,
       fullPromptText: null,
       releaseRelayTrace: null,
+      modelProgress: null as unknown as ModelProgressEmitter,
     }
+    ctx.modelProgress = new ModelProgressEmitter(
+      (phase) => this.emit('model_progress', phase),
+      { isFinalized: () => ctx.terminal || ctx.abandoned || this.active !== ctx },
+    )
     this.active = ctx
     this.lastActivityAt = Date.now()
     this.drain = new Promise<void>((resolve) => { ctx.resolveDrain = resolve })
@@ -1079,6 +1087,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
     if (type === 'text') {
       const text = asText(event.data)
       if (!text) return
+      ctx.modelProgress.markContentOrTool()
       if (text.trim()) ctx.timing.once('first_text')
       if (ctx.lastContentKind !== 'text') {
         ctx.assistantSegments.push({ index: ctx.assistantSegments.length, text: '', ts: Date.now(), eventOrdinal: ctx.params.nextDurableEventOrdinal?.() })
@@ -1101,6 +1110,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
     if (type === 'thought') {
       const text = asText(event.data)
       if (!text) return
+      ctx.modelProgress.markThinkingStart()
       if (text.trim()) ctx.timing.once('first_thinking')
       if (ctx.lastContentKind !== 'thought') {
         ctx.thinkingSegments.push({ index: ctx.thinkingSegments.length, text: '', ts: Date.now(), eventOrdinal: ctx.params.nextDurableEventOrdinal?.() })
@@ -1122,14 +1132,17 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
     }
     ctx.lastContentKind = null
     if (type === 'tool_call') {
+      ctx.modelProgress.markContentOrTool()
       this.observeToolCall(ctx, event)
       return
     }
     if (type === 'tool_call_update') {
+      ctx.modelProgress.markContentOrTool()
       this.observeToolUpdate(ctx, event)
       return
     }
     if (type === 'plan') {
+      ctx.modelProgress.markContentOrTool()
       const entries = Array.isArray(event.entries) ? event.entries : []
       const steps = entries.map((entry) => {
         const raw = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {}
@@ -1322,6 +1335,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
   private finish(ctx: GrokTurnContext, end: GrokEvent | null): void {
     if (this.active === ctx) this.stopProcessKeepalive()
     if (ctx.terminal) return
+    ctx.modelProgress.finalize()
     const creditExhausted = ctx.creditExhausted
     const upstreamStopReason = typeof end?.stopReason === 'string' ? end.stopReason : null
     if (upstreamStopReason === 'cancelled' && !creditExhausted) ctx.interrupted = true
@@ -1410,6 +1424,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
     if (this.active === ctx) this.stopProcessKeepalive()
     this.clearFirstStdoutTimer(ctx)
     if (ctx.terminal) return
+    ctx.modelProgress.finalize()
     ctx.terminal = true
     ctx.resolveSummary(null)
   }

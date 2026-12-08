@@ -45,7 +45,12 @@ import {
   type LocalFallbackCodexTurnSnapshot,
 } from "../userChatBridgeLocalFallbackTransport.js";
 import {
+  MIGRATION_INSTALL_RECEIPT_TYPE,
+  _clearLegacyColdInstallNegativeCacheForTest,
+  invalidateLegacyColdInstallNegativeCache,
+  parseAndHandleMigrationInstallReceipt,
   resolveRemotePoolBackendAndSeal,
+  tryMarkLegacyColdInstallFromReceipt,
   type LocalFallbackCommittedHandle,
 } from "../userChatBridgeRemotePoolSeal.js";
 
@@ -250,6 +255,9 @@ class InMemorySealPgPool implements PgTransactionPool {
       row.prompt_cache_meta_json = params[2] === null ? null : JSON.parse(String(params[2]));
       row.updated_at = this.nowIso(db);
       return { rows: [{ placement_epoch: row.placement_epoch }], rowCount: 1 };
+    }
+    if (sql.startsWith("UPDATE session_rolling_checkpoints SET acked_by_turn_key = $4")) {
+      return { rows: [{ checkpoint_generation: String(params[2]) }], rowCount: 1 };
     }
     if (sql.startsWith("UPDATE session_engine_pointers SET migration_state = 'active'")) {
       const k = `${params[0]}:${params[1]}`;
@@ -2376,5 +2384,262 @@ describe("userChatBridgeRemotePoolSeal — Codex & Antigravity local fallback + 
       assert.equal(capRejects[0]?.code, expectedCode);
       assert.match(capRejects[0]?.message ?? "", /并发槽位已满/);
     }
+  });
+
+  it("OCV5-1146 P0-2b: cold_degraded pendingInstallMigration converges via PG CAS after WS disconnect/reconnect, respects 5s negative cache, and supports OC_V5_PG_ONLY_MIGRATION_INSTALL=0 rollback", async () => {
+    _clearLegacyColdInstallNegativeCacheForTest();
+    const pgPool = new InMemorySealPgPool();
+    const authorityStore = new PgSessionAuthorityStateStore(pgPool);
+    const uid = 77;
+    const sessionKey = "agent:main:webchat:dm:p02b-disconnect-cold";
+    const sessionId = "p02b-disconnect-cold";
+
+    // Commit a cold_degraded placement migration (epoch 1 -> 2), leaving pendingInstallMigration in PG.
+    const began = await authorityStore.beginPlacementMigration({
+      userId: uid,
+      sessionKey,
+      expectedPlacementEpoch: 1,
+      fromPlacement: {
+        poolKind: "remote_pool",
+        engine: "codex",
+        driverId: "remote-codex-v4",
+        placementEpoch: 1,
+        operationId: "11111111-1111-4111-8111-111111111111",
+      },
+      toPlacement: {
+        poolKind: "local_container",
+        engine: "codex",
+        driverId: "local-codex",
+        placementEpoch: 2,
+      },
+      reason: "test_cold_reconnect",
+    });
+    assert.equal(began.applied, true);
+    const committed = await authorityStore.commitPlacementMigration({
+      migrationId: began.migration.migrationId,
+      userId: uid,
+      sessionKey,
+      continuityTier: "cold_degraded",
+    });
+    assert.equal(committed.applied, true);
+
+    const beforePtr = await authorityStore.getEnginePointer(uid, sessionKey);
+    assert.ok(extractPendingInstallMigration(beforePtr?.promptCacheMeta) !== null);
+
+    // Simulate WS disconnect/reconnect: in-memory pendingMigrationInstalls is EMPTY.
+    let pgCalls = 0;
+    let fakeNow = 1_700_000_000_000;
+    const markCold = async (args: { uid: number; sessionKey: string; clientMessageId: string }) => {
+      pgCalls += 1;
+      return authorityStore.markLegacyColdInstallFromActiveReceiptIfPending(args);
+    };
+
+    tryMarkLegacyColdInstallFromReceipt(
+      {
+        clientMessageId: "cm-cold-reconnect-1",
+        dispatchId: "disp-cold-reconnect-1",
+        attemptNo: 1,
+        sessionId,
+        state: "running",
+      },
+      {
+        uid,
+        pendingMigrationInstalls: new Map(),
+        markLegacyColdInstallFromActiveReceiptIfPending: markCold,
+        nowMs: () => fakeNow,
+      },
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(pgCalls, 1, "first running receipt after reconnect must clear PG pendingInstallMigration");
+
+    const afterPtr = await authorityStore.getEnginePointer(uid, sessionKey);
+    assert.equal(extractPendingInstallMigration(afterPtr?.promptCacheMeta), null);
+
+    // High-frequency running heartbeats within 5s TTL are deduplicated by negative cache (0 extra PG calls).
+    fakeNow += 1_000;
+    tryMarkLegacyColdInstallFromReceipt(
+      {
+        clientMessageId: "cm-cold-reconnect-1",
+        dispatchId: "disp-cold-reconnect-1",
+        attemptNo: 1,
+        sessionId,
+        state: "running",
+      },
+      {
+        uid,
+        pendingMigrationInstalls: new Map(),
+        markLegacyColdInstallFromActiveReceiptIfPending: markCold,
+        nowMs: () => fakeNow,
+      },
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(pgCalls, 1, "running heartbeat inside 5s TTL must hit negative cache");
+
+    // Invalidation (as triggered when a new migration commits) bypasses negative cache immediately.
+    invalidateLegacyColdInstallNegativeCache(uid, sessionKey, sessionId);
+    tryMarkLegacyColdInstallFromReceipt(
+      {
+        clientMessageId: "cm-cold-reconnect-2",
+        dispatchId: "disp-cold-reconnect-2",
+        attemptNo: 1,
+        sessionId,
+        state: "terminal",
+      },
+      {
+        uid,
+        pendingMigrationInstalls: new Map(),
+        markLegacyColdInstallFromActiveReceiptIfPending: markCold,
+        nowMs: () => fakeNow,
+      },
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(pgCalls, 2, "invalidated negative cache re-queries PG and returns idempotent false");
+
+    // Rollback switch OC_V5_PG_ONLY_MIGRATION_INSTALL=0 restores legacy in-memory Map gate.
+    const prevEnv = process.env.OC_V5_PG_ONLY_MIGRATION_INSTALL;
+    process.env.OC_V5_PG_ONLY_MIGRATION_INSTALL = "0";
+    try {
+      invalidateLegacyColdInstallNegativeCache(uid, sessionKey, sessionId);
+      tryMarkLegacyColdInstallFromReceipt(
+        {
+          clientMessageId: "cm-cold-rollback-1",
+          dispatchId: "disp-cold-rollback-1",
+          attemptNo: 1,
+          sessionId,
+          state: "running",
+        },
+        {
+          uid,
+          pendingMigrationInstalls: new Map(),
+          markLegacyColdInstallFromActiveReceiptIfPending: markCold,
+          nowMs: () => fakeNow + 10_000,
+        },
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(pgCalls, 2, "OC_V5_PG_ONLY_MIGRATION_INSTALL=0 skips PG CAS when in-memory map misses");
+    } finally {
+      if (prevEnv === undefined) delete process.env.OC_V5_PG_ONLY_MIGRATION_INSTALL;
+      else process.env.OC_V5_PG_ONLY_MIGRATION_INSTALL = prevEnv;
+      _clearLegacyColdInstallNegativeCacheForTest();
+    }
+  });
+
+  it("OCV5-1146 P0-2b: warm tape_rebuilt pendingInstallMigration is NEVER cleared by cold running receipt after reconnect, and converges idempotently on migration_install_receipt", async () => {
+    _clearLegacyColdInstallNegativeCacheForTest();
+    const pgPool = new InMemorySealPgPool();
+    const authorityStore = new PgSessionAuthorityStateStore(pgPool);
+    const uid = 78;
+    const sessionKey = "agent:main:webchat:dm:p02b-disconnect-warm";
+    const sessionId = "p02b-disconnect-warm";
+    const cpGen = "cp-p02b-warm-gen-1";
+
+    const began = await authorityStore.beginPlacementMigration({
+      userId: uid,
+      sessionKey,
+      expectedPlacementEpoch: 1,
+      fromPlacement: {
+        poolKind: "remote_pool",
+        engine: "codex",
+        driverId: "remote-codex-v4",
+        placementEpoch: 1,
+        operationId: "22222222-2222-4222-8222-222222222222",
+      },
+      toPlacement: {
+        poolKind: "local_container",
+        engine: "codex",
+        driverId: "local-codex",
+        placementEpoch: 2,
+      },
+      reason: "test_warm_reconnect",
+    });
+    assert.equal(began.applied, true);
+    const committed = await authorityStore.commitPlacementMigration({
+      migrationId: began.migration.migrationId,
+      userId: uid,
+      sessionKey,
+      continuityTier: "tape_rebuilt",
+      checkpointGeneration: cpGen,
+    });
+    assert.equal(committed.applied, true);
+
+    // Generic running receipt after WS disconnect MUST NOT clear warm migration in PG.
+    const coldCleared = await authorityStore.markLegacyColdInstallFromActiveReceiptIfPending({
+      uid,
+      sessionKey,
+      clientMessageId: "cm-warm-reconnect-1",
+    });
+    assert.equal(coldCleared, false);
+    assert.ok(
+      extractPendingInstallMigration((await authorityStore.getEnginePointer(uid, sessionKey))?.promptCacheMeta) !== null,
+      "warm pendingInstallMigration must remain until explicit migration_install_receipt",
+    );
+
+    // Explicit migration_install_receipt with EMPTY in-memory maps converges PG via CAS!
+    let installedCount = 0;
+    const receiptFrame = JSON.stringify({
+      type: MIGRATION_INSTALL_RECEIPT_TYPE,
+      clientMessageId: "cm-warm-reconnect-1",
+      dispatchId: "disp-warm-reconnect-1",
+      attemptNo: 1,
+      sessionKey,
+      migrationId: began.migration.migrationId,
+      placementEpoch: 2,
+      continuityTier: "tape_rebuilt",
+      checkpointGeneration: cpGen,
+    });
+    const handled = parseAndHandleMigrationInstallReceipt(receiptFrame, {
+      uid,
+      admittedDispatches: new Map(),
+      pendingMigrationInstalls: new Map(),
+      markPlacementMigrationInstalled: (args) =>
+        authorityStore.markPlacementMigrationInstalled(
+          args.uid,
+          args.sessionKey,
+          args.placementEpoch,
+          args.migrationId,
+          {
+            checkpointGeneration: args.checkpointGeneration,
+            consumedByTurnKey: args.consumedByTurnKey,
+            requireWarmCheckpointMatch: args.requireWarmCheckpointMatch,
+          },
+        ),
+      onInstalled: () => {
+        installedCount += 1;
+      },
+    });
+    assert.equal(handled, true);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(installedCount, 1);
+    assert.equal(
+      extractPendingInstallMigration((await authorityStore.getEnginePointer(uid, sessionKey))?.promptCacheMeta),
+      null,
+      "PG pendingInstallMigration must be cleared after reconnect receipt",
+    );
+
+    // Replay of the exact same receipt is 100% idempotent (no-op).
+    parseAndHandleMigrationInstallReceipt(receiptFrame, {
+      uid,
+      admittedDispatches: new Map(),
+      pendingMigrationInstalls: new Map(),
+      markPlacementMigrationInstalled: (args) =>
+        authorityStore.markPlacementMigrationInstalled(
+          args.uid,
+          args.sessionKey,
+          args.placementEpoch,
+          args.migrationId,
+          {
+            checkpointGeneration: args.checkpointGeneration,
+            consumedByTurnKey: args.consumedByTurnKey,
+            requireWarmCheckpointMatch: args.requireWarmCheckpointMatch,
+          },
+        ),
+      onInstalled: () => {
+        installedCount += 1;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(installedCount, 1, "replayed receipt must be idempotent no-op");
+    void sessionId;
+    _clearLegacyColdInstallNegativeCacheForTest();
   });
 });

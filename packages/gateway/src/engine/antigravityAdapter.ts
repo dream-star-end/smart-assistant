@@ -19,7 +19,8 @@ import { antigravityCliModelId, type GoalStateSnapshot } from '@openclaude/proto
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { ExecutionTarget } from '../remoteTarget.js'
 import type { EngineAdapter, EngineCapabilities, EngineTurnRun, TurnParams } from './engineAdapter.js'
-import type { PartialSnapshot, TurnSummary } from './engineEvents.js'
+import type { EngineEvent, PartialSnapshot, TurnSummary } from './engineEvents.js'
+import { ModelProgressEmitter } from './modelProgressEmitter.js'
 import { SubprocessRunner, recordContextEvalEvent } from '../subprocessRunner.js'
 import { type EngineCreateOpts, registerEngine, registerEngineRemoteContext } from './registry.js'
 import { buildCodexEnv } from './codexShared.js'
@@ -257,12 +258,37 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
   }
 
   private createTurnContext(params: TurnParams, resolveSummary: (summary: TurnSummary | null) => void): TurnContext {
-    return {
+    let ctxRef: TurnContext | null = null
+    const modelProgress = new ModelProgressEmitter(
+      (phase) => this.emit('model_progress', phase),
+      { isFinalized: () => Boolean(ctxRef && (ctxRef.terminal || ctxRef.abandoned || this.active !== ctxRef)) },
+    )
+    const wrappedParams: TurnParams = {
+      ...params,
+      onEvent: (event: EngineEvent) => {
+        if (event.kind === 'block') {
+          if (event.block.kind === 'thinking') {
+            modelProgress.markThinkingStart()
+          } else if (
+            event.block.kind === 'tool_use' ||
+            (event.block.kind === 'text' && Boolean(ctxRef && (ctxRef.sawOutput || ctxRef.stdoutEvents > 0)))
+          ) {
+            modelProgress.markContentOrTool()
+          }
+        } else if (event.kind === 'tool_use_detected') {
+          modelProgress.markContentOrTool()
+        } else if (event.kind === 'final' || event.kind === 'error') {
+          modelProgress.finalize()
+        }
+        params.onEvent(event)
+      },
+    }
+    const ctx: TurnContext = {
       timing: new PassiveStageTiming(
         { engine: 'antigravity', generation: 1, traceId: params.traceId, sessionKey: this.opts.sessionKey, model: this.currentModel },
         (fields) => log.info('engine_turn_timing', { ...fields }),
       ),
-      params, startedAt: Date.now(), proc: null, projection: null,
+      params: wrappedParams, startedAt: Date.now(), proc: null, projection: null,
       assistantText: '', answerText: '', assistantSegments: [], lastWasText: false,
       thinkingText: '', thinkingSegments: [], lastWasThinking: false,
       streamThinkingByStep: new Map(), thinkingWatcher: null, maxObservedStepIndex: null,
@@ -285,7 +311,12 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       workerUsageDelta: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, thinkingTokens: 0 },
       releaseSwarmSlot: null, workspaceCwd: null, toolBackfiller: null, resolveSummary, resolveDrain: null,
     }
+    ctxRef = ctx
+    this.turnProgressByCtx.set(ctx, modelProgress)
+    return ctx
   }
+
+  private readonly turnProgressByCtx = new WeakMap<TurnContext, ModelProgressEmitter>()
 
   submitTurn(params: TurnParams): EngineTurnRun {
     let resolveSummary!: (summary: TurnSummary | null) => void
@@ -298,6 +329,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       void cleanupAntigravityTurnLaunch(ctx, this.opts.sessionKey)
       const alreadySettled = ctx.terminal || ctx.abandoned
       if (!alreadySettled) {
+        this.turnProgressByCtx.get(ctx)?.finalize()
         finishAntigravityError(ctx, String((err as Error)?.message ?? err), this.lifecycleHost)
         if (this.active === ctx) this.active = null
       }
@@ -309,7 +341,10 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     return {
       submitted,
       summary,
-      end: () => forceEndAntigravityTurn(ctx, this.lifecycleHost),
+      end: () => {
+        this.turnProgressByCtx.get(ctx)?.finalize()
+        forceEndAntigravityTurn(ctx, this.lifecycleHost)
+      },
       getPartialSnapshot: () => snapshotOf(ctx),
       getPhantomSignals: () => ({ ...EMPTY_SIGNALS }),
       get finalized() { return ctx.terminal },

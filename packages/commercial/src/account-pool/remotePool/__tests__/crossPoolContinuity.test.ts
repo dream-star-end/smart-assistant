@@ -35,6 +35,7 @@ import {
 import { AuthoritySigner } from '../../../ws/authoritySigner.js'
 import {
   CROSS_POOL_CHECKPOINT_FIELD,
+  _clearLegacyColdInstallNegativeCacheForTest,
   buildCrossPoolCheckpointWirePayload,
   extractCrossPoolCheckpointGeneration,
   parseAndHandleMigrationInstallReceipt,
@@ -2312,5 +2313,180 @@ describe('OCV5-902 P0-1: Cross-Pool Continuity (tape_rebuilt)', () => {
       null,
       'cross-pool tape_rebuilt return-to-remote must clear bare local UUID from PG pointer',
     )
+  })
+
+  it('OCV5-1146 P0-2b: WS disconnect/reconnect clears PG pendingInstallMigration and acks rolling checkpoint idempotently without in-memory maps', async () => {
+    _clearLegacyColdInstallNegativeCacheForTest()
+    const pgPool = new InMemoryContinuityPgPool()
+    const store = new PgSessionAuthorityStateStore(pgPool)
+    const uid = 9101
+    const sessionKey = 'agent:main:webchat:dm:p02b-continuity-reconnect'
+    const sessionId = 'p02b-continuity-reconnect'
+
+    // 1) Save rolling checkpoint at epoch 1 and commit warm tape_rebuilt migration to epoch 2.
+    const saved = await store.saveRollingCheckpoint({
+      userId: uid,
+      sessionKey,
+      sessionId,
+      expectedPlacementEpoch: 1,
+      mode: 'anchored_v2',
+      anchorSeq: 12,
+      sourceEngine: 'codex',
+      summary: 'Reconnect continuity summary',
+    })
+    const beganWarm = await store.beginPlacementMigration({
+      userId: uid,
+      sessionKey,
+      expectedPlacementEpoch: 1,
+      fromPlacement: {
+        poolKind: 'remote_pool',
+        engine: 'codex',
+        driverId: 'remote-codex-v4',
+        placementEpoch: 1,
+        operationId: '33333333-3333-4333-8333-333333333333',
+      },
+      toPlacement: {
+        poolKind: 'local_container',
+        engine: 'codex',
+        driverId: 'local-codex',
+        placementEpoch: 2,
+      },
+      reason: 'p02b_reconnect_warm',
+    })
+    assert.equal(beganWarm.applied, true)
+    const committedWarm = await store.commitPlacementMigration({
+      migrationId: beganWarm.migration.migrationId,
+      userId: uid,
+      sessionKey,
+      continuityTier: 'tape_rebuilt',
+      checkpointGeneration: saved.checkpointGeneration,
+    })
+    assert.equal(committedWarm.applied, true)
+
+    // Simulate WS disconnect right after grant: both maps are empty on the new connection.
+    const emptyAdmitted = new Map<string, MigrationInstallDispatchLookupRecord>()
+    const emptyPending = new Map<string, MigrationInstallDispatchLookupRecord>()
+
+    // Cold running receipt must NOT clear the warm migration or ack the checkpoint.
+    tryMarkLegacyColdInstallFromReceipt(
+      {
+        clientMessageId: 'cm-p02b-warm-1',
+        dispatchId: 'disp-p02b-warm-1',
+        attemptNo: 1,
+        sessionId,
+        state: 'running',
+      },
+      {
+        uid,
+        pendingMigrationInstalls: emptyPending,
+        markLegacyColdInstallFromActiveReceiptIfPending: (args) =>
+          store.markLegacyColdInstallFromActiveReceiptIfPending(args),
+      },
+    )
+    await new Promise((r) => setTimeout(r, 15))
+    assert.ok(extractPendingInstallMigration((await store.getEnginePointer(uid, sessionKey))?.promptCacheMeta) !== null)
+    assert.equal((await store.peekRollingCheckpoint(uid, sessionKey))?.ackedAt, null)
+
+    // Reconnected WS receives migration_install_receipt -> clears PG pendingInstallMigration AND acks checkpoint.
+    const receipt = JSON.stringify({
+      type: MIGRATION_INSTALL_RECEIPT_TYPE,
+      clientMessageId: 'cm-p02b-warm-1',
+      dispatchId: 'disp-p02b-warm-1',
+      attemptNo: 1,
+      sessionKey,
+      migrationId: beganWarm.migration.migrationId,
+      placementEpoch: 2,
+      continuityTier: 'tape_rebuilt',
+      checkpointGeneration: saved.checkpointGeneration,
+    })
+    assert.equal(
+      parseAndHandleMigrationInstallReceipt(receipt, {
+        uid,
+        admittedDispatches: emptyAdmitted,
+        pendingMigrationInstalls: emptyPending,
+        markPlacementMigrationInstalled: (args) =>
+          store.markPlacementMigrationInstalledAndAckCheckpoint(
+            args.uid,
+            args.sessionKey,
+            args.placementEpoch,
+            args.migrationId,
+            {
+              checkpointGeneration: args.checkpointGeneration,
+              consumedByTurnKey: args.consumedByTurnKey,
+              requireWarmCheckpointMatch: args.requireWarmCheckpointMatch,
+            },
+          ),
+      }),
+      true,
+    )
+    await new Promise((r) => setTimeout(r, 15))
+    assert.equal(
+      extractPendingInstallMigration((await store.getEnginePointer(uid, sessionKey))?.promptCacheMeta),
+      null,
+      'pendingInstallMigration must be cleared in PG after reconnect receipt',
+    )
+    assert.equal(
+      await store.peekRollingCheckpoint(uid, sessionKey),
+      null,
+      'rolling checkpoint must be acked in PG after reconnect receipt',
+    )
+    const ackedCp = await store.getRollingCheckpointByGeneration(uid, sessionKey, saved.checkpointGeneration, {
+      includeAcked: true,
+    })
+    assert.ok(ackedCp?.ackedAt !== null)
+    assert.equal(ackedCp?.ackedByTurnKey, 'cm-p02b-warm-1')
+
+    // 2) Next epoch (2 -> 3) cold_degraded migration cleared via running receipt after WS disconnect.
+    _clearLegacyColdInstallNegativeCacheForTest()
+    const beganCold = await store.beginPlacementMigration({
+      userId: uid,
+      sessionKey,
+      expectedPlacementEpoch: 2,
+      fromPlacement: {
+        poolKind: 'local_container',
+        engine: 'codex',
+        driverId: 'local-codex',
+        placementEpoch: 2,
+      },
+      toPlacement: {
+        poolKind: 'remote_pool',
+        engine: 'codex',
+        driverId: 'remote-codex-v4',
+        placementEpoch: 3,
+        operationId: '44444444-4444-4444-8444-444444444444',
+      },
+      reason: 'p02b_reconnect_cold',
+    })
+    assert.equal(beganCold.applied, true)
+    const committedCold = await store.commitPlacementMigration({
+      migrationId: beganCold.migration.migrationId,
+      userId: uid,
+      sessionKey,
+      continuityTier: 'cold_degraded',
+    })
+    assert.equal(committedCold.applied, true)
+
+    tryMarkLegacyColdInstallFromReceipt(
+      {
+        clientMessageId: 'cm-p02b-cold-2',
+        dispatchId: 'disp-p02b-cold-2',
+        attemptNo: 1,
+        sessionId,
+        state: 'running',
+      },
+      {
+        uid,
+        pendingMigrationInstalls: emptyPending,
+        markLegacyColdInstallFromActiveReceiptIfPending: (args) =>
+          store.markLegacyColdInstallFromActiveReceiptIfPending(args),
+      },
+    )
+    await new Promise((r) => setTimeout(r, 15))
+    assert.equal(
+      extractPendingInstallMigration((await store.getEnginePointer(uid, sessionKey))?.promptCacheMeta),
+      null,
+      'cold_degraded pendingInstallMigration must clear via PG CAS on running receipt after WS reconnect',
+    )
+    _clearLegacyColdInstallNegativeCacheForTest()
   })
 })

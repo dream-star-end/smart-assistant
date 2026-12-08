@@ -18,6 +18,95 @@ export const CROSS_POOL_CHECKPOINT_MAX_SUMMARY_CHARS = 16_384;
 export const MIGRATION_INSTALL_RECEIPT_TYPE = "outbound.control.migration_install_receipt" as const;
 const CROSS_POOL_CHECKPOINT_MAX_UTF8_BYTES = 49_152;
 const MIGRATION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
+const LEGACY_COLD_NEGATIVE_CACHE_TTL_MS = 5_000;
+const LEGACY_COLD_NEGATIVE_CACHE_MAX_ENTRIES = 2_048;
+
+const legacyColdInstallNegativeCache = new Map<string, number>();
+const legacyColdInstallInFlight = new Set<string>();
+
+/**
+ * OCV5-1146 (P0-2b): Feature flag controlling PG-only migration install convergence.
+ * Defaults to enabled; set `OC_V5_PG_ONLY_MIGRATION_INSTALL=0` for immediate rollback
+ * to the legacy in-memory `pendingMigrationInstalls` Map gate.
+ */
+export function isPgOnlyMigrationInstallEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.OC_V5_PG_ONLY_MIGRATION_INSTALL !== "0";
+}
+
+function legacyColdCacheKey(uid: number | bigint, scope: string): string {
+  return `${Number(uid)}:${scope}`;
+}
+
+function isLegacyColdNegativelyCached(uid: number | bigint, scope: string, nowMs: number): boolean {
+  const key = legacyColdCacheKey(uid, scope);
+  const expiresAt = legacyColdInstallNegativeCache.get(key);
+  if (expiresAt === undefined) return false;
+  if (expiresAt <= nowMs) {
+    legacyColdInstallNegativeCache.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function setLegacyColdNegativeCache(uid: number | bigint, scope: string, nowMs: number): void {
+  if (legacyColdInstallNegativeCache.size >= LEGACY_COLD_NEGATIVE_CACHE_MAX_ENTRIES) {
+    for (const [k, exp] of legacyColdInstallNegativeCache) {
+      if (exp <= nowMs) legacyColdInstallNegativeCache.delete(k);
+    }
+    if (legacyColdInstallNegativeCache.size >= LEGACY_COLD_NEGATIVE_CACHE_MAX_ENTRIES) {
+      const oldestKey = legacyColdInstallNegativeCache.keys().next().value;
+      if (oldestKey !== undefined) legacyColdInstallNegativeCache.delete(oldestKey);
+    }
+  }
+  legacyColdInstallNegativeCache.set(
+    legacyColdCacheKey(uid, scope),
+    nowMs + LEGACY_COLD_NEGATIVE_CACHE_TTL_MS,
+  );
+}
+
+/**
+ * Invalidates the short-TTL negative cache when a new migration is sealed so the
+ * very next `running`/`terminal` receipt immediately checks PG CAS.
+ */
+export function invalidateLegacyColdInstallNegativeCache(
+  uid: number | bigint,
+  sessionKey: string,
+  sessionId?: string | null,
+): void {
+  if (sessionKey) {
+    legacyColdInstallNegativeCache.delete(legacyColdCacheKey(uid, sessionKey));
+    const dmIdx = sessionKey.lastIndexOf(":dm:");
+    if (dmIdx >= 0) {
+      const peer = sessionKey.slice(dmIdx + 4);
+      if (peer.length > 0) {
+        legacyColdInstallNegativeCache.delete(legacyColdCacheKey(uid, peer));
+      }
+    }
+  }
+  if (typeof sessionId === "string" && sessionId.length > 0) {
+    legacyColdInstallNegativeCache.delete(legacyColdCacheKey(uid, sessionId));
+  }
+}
+
+/** Test-only helper to clear the legacy cold negative cache. */
+export function _clearLegacyColdInstallNegativeCacheForTest(): void {
+  legacyColdInstallNegativeCache.clear();
+  legacyColdInstallInFlight.clear();
+}
+
+export function deriveSessionKeyFromReceiptSessionId(sessionId: string, agentId = "main"): string {
+  const trimmed = sessionId.trim();
+  if (trimmed.startsWith("agent:")) return trimmed;
+  return `agent:${agentId}:webchat:dm:${trimmed.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+}
+
+function isMigrationInstallCommitted(result: unknown): boolean {
+  if (result === true) return true;
+  if (result && typeof result === "object" && "installed" in result) {
+    return (result as { installed?: unknown }).installed === true;
+  }
+  return false;
+}
 
 export interface PendingMigrationInstallRecord {
   readonly sessionKey: string;
@@ -62,28 +151,136 @@ export function shouldMarkInstallFromDispatchReceipt(
   return receiptState === "running" || receiptState === "terminal";
 }
 
-/** OCV5-902 B1: Clears legacy `cold_degraded` pending installs on verified `running`/`terminal` dispatch receipts. */
+/**
+ * OCV5-902 B1 + OCV5-1146 (P0-2b): Clears legacy `cold_degraded` pending installs on verified
+ * `running`/`terminal` dispatch receipts. In PG-only mode (default), routes through PG CAS
+ * `markLegacyColdInstallFromActiveReceiptIfPending` with a 5s negative cache so WS disconnects
+ * and reconnects converge 100% idempotently without hammering PG on heartbeat storms.
+ */
 export function tryMarkLegacyColdInstallFromReceipt(
   receipt: { readonly clientMessageId: string; readonly dispatchId: string; readonly attemptNo: number; readonly sessionId: string; readonly state: unknown },
   ctx: {
     readonly uid: number | bigint;
-    readonly pendingMigrationInstalls: Map<string, MigrationInstallDispatchLookupRecord>;
+    readonly pendingMigrationInstalls?: Map<string, MigrationInstallDispatchLookupRecord>;
     readonly markPlacementMigrationInstalled?: MigrationInstallReceiptContext["markPlacementMigrationInstalled"];
+    readonly markLegacyColdInstallFromActiveReceiptIfPending?: (args: {
+      readonly uid: number;
+      readonly sessionKey: string;
+      readonly clientMessageId: string;
+    }) => Promise<boolean>;
+    readonly resolveSessionKey?: (receipt: {
+      readonly clientMessageId: string;
+      readonly dispatchId: string;
+      readonly sessionId: string;
+    }) => string | null | Promise<string | null>;
+    readonly nowMs?: () => number;
     readonly warn?: (message: string, meta: Record<string, unknown>) => void;
   },
 ): void {
-  const rec = ctx.pendingMigrationInstalls.get(receipt.clientMessageId);
+  if (receipt.state !== "running" && receipt.state !== "terminal") return;
+
+  const pgOnly = isPgOnlyMigrationInstallEnabled();
+  const rec = ctx.pendingMigrationInstalls?.get(receipt.clientMessageId);
   const pending = rec?.pendingMigrationInstall;
+
+  if (rec && pending) {
+    if (
+      rec.dispatchId !== receipt.dispatchId ||
+      rec.attemptNo !== receipt.attemptNo ||
+      (typeof rec.sessionId === "string" && rec.sessionId !== receipt.sessionId)
+    ) {
+      return;
+    }
+    if (!shouldMarkInstallFromDispatchReceipt(pending, receipt.state)) return;
+  }
+
+  if (!pgOnly) {
+    if (!rec || !pending || !ctx.markPlacementMigrationInstalled) return;
+    void ctx
+      .markPlacementMigrationInstalled({
+        uid: Number(ctx.uid), sessionKey: pending.sessionKey, placementEpoch: pending.placementEpoch,
+        migrationId: pending.migrationId, checkpointGeneration: null,
+        consumedByTurnKey: rec.clientMessageId, requireWarmCheckpointMatch: false,
+      })
+      .then((installed) => {
+        if (isMigrationInstallCommitted(installed)) {
+          ctx.pendingMigrationInstalls?.delete(rec.clientMessageId);
+        }
+      })
+      .catch((err) => {
+        ctx.warn?.("user-chat-bridge: legacy cold migration install PG commit failed", {
+          clientMessageId: rec.clientMessageId, dispatchId: rec.dispatchId, migrationId: pending.migrationId, err,
+        });
+      });
+    return;
+  }
+
+  if (ctx.markLegacyColdInstallFromActiveReceiptIfPending) {
+    const nowFn = ctx.nowMs ?? Date.now;
+    const now = nowFn();
+    if (
+      (pending?.sessionKey && isLegacyColdNegativelyCached(ctx.uid, pending.sessionKey, now)) ||
+      isLegacyColdNegativelyCached(ctx.uid, receipt.sessionId, now)
+    ) {
+      return;
+    }
+    const inflightKey = legacyColdCacheKey(ctx.uid, pending?.sessionKey ?? receipt.sessionId);
+    if (legacyColdInstallInFlight.has(inflightKey)) return;
+    legacyColdInstallInFlight.add(inflightKey);
+    const markColdFn = ctx.markLegacyColdInstallFromActiveReceiptIfPending;
+    void (async () => {
+      try {
+        const resolvedKey =
+          pending?.sessionKey ??
+          (ctx.resolveSessionKey
+            ? await ctx.resolveSessionKey({
+                clientMessageId: receipt.clientMessageId,
+                dispatchId: receipt.dispatchId,
+                sessionId: receipt.sessionId,
+              })
+            : null) ??
+          deriveSessionKeyFromReceiptSessionId(receipt.sessionId);
+        if (!resolvedKey) return;
+        const checkNow = nowFn();
+        if (isLegacyColdNegativelyCached(ctx.uid, resolvedKey, checkNow)) return;
+        const installed = await markColdFn({
+          uid: Number(ctx.uid),
+          sessionKey: resolvedKey,
+          clientMessageId: receipt.clientMessageId,
+        });
+        const doneNow = nowFn();
+        setLegacyColdNegativeCache(ctx.uid, resolvedKey, doneNow);
+        setLegacyColdNegativeCache(ctx.uid, receipt.sessionId, doneNow);
+        if (installed) {
+          ctx.pendingMigrationInstalls?.delete(receipt.clientMessageId);
+        }
+      } catch (err) {
+        ctx.warn?.("user-chat-bridge: legacy cold migration install PG CAS commit failed", {
+          clientMessageId: receipt.clientMessageId,
+          dispatchId: receipt.dispatchId,
+          sessionId: receipt.sessionId,
+          err,
+        });
+      } finally {
+        legacyColdInstallInFlight.delete(inflightKey);
+      }
+    })();
+    return;
+  }
+
+  // Compatibility fallback when caller only injected `pendingMigrationInstalls` + `markPlacementMigrationInstalled`.
   if (!rec || !pending || !ctx.markPlacementMigrationInstalled) return;
-  if (rec.dispatchId !== receipt.dispatchId || rec.attemptNo !== receipt.attemptNo || (typeof rec.sessionId === "string" && rec.sessionId !== receipt.sessionId)) return;
-  if (!shouldMarkInstallFromDispatchReceipt(pending, receipt.state)) return;
   void ctx
     .markPlacementMigrationInstalled({
       uid: Number(ctx.uid), sessionKey: pending.sessionKey, placementEpoch: pending.placementEpoch,
       migrationId: pending.migrationId, checkpointGeneration: null,
       consumedByTurnKey: rec.clientMessageId, requireWarmCheckpointMatch: false,
     })
-    .then((installed) => { if (installed) ctx.pendingMigrationInstalls.delete(rec.clientMessageId); })
+    .then((installed) => {
+      if (isMigrationInstallCommitted(installed)) {
+        ctx.pendingMigrationInstalls?.delete(rec.clientMessageId);
+      }
+    })
     .catch((err) => {
       ctx.warn?.("user-chat-bridge: legacy cold migration install PG commit failed", {
         clientMessageId: rec.clientMessageId, dispatchId: rec.dispatchId, migrationId: pending.migrationId, err,
@@ -114,44 +311,70 @@ function evaluateMigrationReceiptGenerationMatch(
 }
 
 /**
- * OCV5-1140: A well-formed install receipt whose in-memory dispatch record is gone (the
- * originating WS connection closed and its maps were cleared) used to be dropped silently,
- * leaving PG `pendingInstallMigration` stuck forever. Fall back to the PG CAS commit, which
- * itself enforces the exact `(placementEpoch, migrationId, checkpointGeneration)` identity.
+ * OCV5-1140 + OCV5-1146 (P0-2b): Unified PG CAS commit path for `outbound.control.migration_install_receipt`.
+ * PG itself enforces exact `(placementEpoch, migrationId, checkpointGeneration)` CAS identity,
+ * guaranteeing 100% idempotent convergence across WS disconnects, reconnects, and replays.
  */
-function commitOrphanMigrationInstallReceipt(
+function commitMigrationInstallReceiptViaPgCas(
   ctx: MigrationInstallReceiptContext,
   r: {
     readonly cmid: string;
     readonly dispatchId: string;
+    readonly attemptNo: number;
     readonly sessionKey: string;
     readonly migrationId: string;
     readonly placementEpoch: number;
     readonly checkpointGeneration: string | null;
+    readonly requireWarmCheckpointMatch: boolean;
+    readonly matchedRecord?: MigrationInstallDispatchLookupRecord;
+    readonly isOrphan: boolean;
   },
 ): void {
   if (!ctx.markPlacementMigrationInstalled) return;
   const meta = { clientMessageId: r.cmid, dispatchId: r.dispatchId, migrationId: r.migrationId };
   void ctx
     .markPlacementMigrationInstalled({
-      uid: Number(ctx.uid), sessionKey: r.sessionKey, placementEpoch: r.placementEpoch,
-      migrationId: r.migrationId, checkpointGeneration: r.checkpointGeneration,
-      consumedByTurnKey: r.cmid, requireWarmCheckpointMatch: r.checkpointGeneration !== null,
+      uid: Number(ctx.uid),
+      sessionKey: r.sessionKey,
+      placementEpoch: r.placementEpoch,
+      migrationId: r.migrationId,
+      checkpointGeneration: r.checkpointGeneration,
+      consumedByTurnKey: r.cmid,
+      requireWarmCheckpointMatch: r.requireWarmCheckpointMatch,
     })
     .then((installed) => {
-      ctx.warn?.(
-        installed
-          ? "user-chat-bridge: orphan migration install receipt committed via PG CAS"
-          : "user-chat-bridge: orphan migration install receipt ignored (no matching PG pending install)",
-        meta,
-      );
+      const committed = isMigrationInstallCommitted(installed);
+      if (committed) {
+        ctx.pendingMigrationInstalls?.delete(r.cmid);
+        setLegacyColdNegativeCache(ctx.uid, r.sessionKey, Date.now());
+        ctx.onInstalled?.(
+          r.matchedRecord ?? {
+            clientMessageId: r.cmid,
+            dispatchId: r.dispatchId,
+            attemptNo: r.attemptNo,
+          },
+        );
+      }
+      if (r.isOrphan) {
+        ctx.warn?.(
+          committed
+            ? "user-chat-bridge: orphan migration install receipt committed via PG CAS"
+            : "user-chat-bridge: orphan migration install receipt ignored (no matching PG pending install)",
+          meta,
+        );
+      }
     })
     .catch((err) => {
-      ctx.warn?.("user-chat-bridge: orphan migration install receipt PG commit failed", { ...meta, err });
+      ctx.warn?.(
+        r.isOrphan
+          ? "user-chat-bridge: orphan migration install receipt PG commit failed"
+          : "user-chat-bridge: migration install receipt PG commit failed",
+        { ...meta, err },
+      );
     });
 }
 
-/** OCV5-902 B1: Master parser/handler for `outbound.control.migration_install_receipt` frames. */
+/** OCV5-902 B1 + OCV5-1146 (P0-2b): Master parser/handler for `outbound.control.migration_install_receipt` frames. */
 export function parseAndHandleMigrationInstallReceipt(frameText: string | null, ctx: MigrationInstallReceiptContext): boolean {
   if (frameText === null || !frameText.includes(`"${MIGRATION_INSTALL_RECEIPT_TYPE}"`)) return false;
   let parsed: unknown;
@@ -180,7 +403,32 @@ export function parseAndHandleMigrationInstallReceipt(frameText: string | null, 
   const rec = ctx.pendingMigrationInstalls?.get(cmid) ?? ctx.admittedDispatches.get(cmid);
   const pending = rec?.pendingMigrationInstall;
   if (!rec || !pending) {
-    commitOrphanMigrationInstallReceipt(ctx, { cmid, dispatchId, sessionKey, migrationId, placementEpoch, checkpointGeneration });
+    if (
+      (continuityTier === "tape_rebuilt" || continuityTier === "warm_capsule") &&
+      checkpointGeneration === null
+    ) {
+      ctx.warn?.("user-chat-bridge: warm migration install receipt generation mismatch ignored", {
+        clientMessageId: cmid, dispatchId, migrationId,
+      });
+      return true;
+    }
+    if (continuityTier === "cold_degraded" && checkpointGeneration !== null) {
+      ctx.warn?.("user-chat-bridge: non-warm migration install receipt unexpected generation ignored", {
+        clientMessageId: cmid, dispatchId, migrationId,
+      });
+      return true;
+    }
+    commitMigrationInstallReceiptViaPgCas(ctx, {
+      cmid,
+      dispatchId,
+      attemptNo,
+      sessionKey,
+      migrationId,
+      placementEpoch,
+      checkpointGeneration,
+      requireWarmCheckpointMatch: checkpointGeneration !== null,
+      isOrphan: true,
+    });
     return true;
   }
 
@@ -195,20 +443,18 @@ export function parseAndHandleMigrationInstallReceipt(frameText: string | null, 
     return true;
   }
 
-  if (ctx.markPlacementMigrationInstalled) {
-    void ctx
-      .markPlacementMigrationInstalled({
-        uid: Number(ctx.uid), sessionKey: pending.sessionKey, placementEpoch: pending.placementEpoch,
-        migrationId: pending.migrationId, checkpointGeneration, consumedByTurnKey: rec.clientMessageId,
-        requireWarmCheckpointMatch: genCheck.requireWarmCheckpointMatch,
-      })
-      .then((installed) => {
-        if (installed) { ctx.pendingMigrationInstalls?.delete(rec.clientMessageId); ctx.onInstalled?.(rec); }
-      })
-      .catch((err) => {
-        ctx.warn?.("user-chat-bridge: migration install receipt PG commit failed", { clientMessageId: cmid, dispatchId, migrationId, err });
-      });
-  }
+  commitMigrationInstallReceiptViaPgCas(ctx, {
+    cmid: rec.clientMessageId,
+    dispatchId,
+    attemptNo,
+    sessionKey: pending.sessionKey,
+    migrationId: pending.migrationId,
+    placementEpoch: pending.placementEpoch,
+    checkpointGeneration,
+    requireWarmCheckpointMatch: genCheck.requireWarmCheckpointMatch,
+    matchedRecord: rec,
+    isOrphan: false,
+  });
   return true;
 }
 
@@ -1183,6 +1429,9 @@ export async function resolveRemotePoolBackendAndSeal<TExec extends SealExecLike
   }
 
   if (poolMigration) {
+    if (input.sessionKey) {
+      invalidateLegacyColdInstallNegativeCache(input.uid, input.sessionKey, input.sessionId);
+    }
     input.onMigrationCommitted?.({
       migrationId: poolMigration.migrationId,
       placementEpoch: poolMigration.placementEpoch,

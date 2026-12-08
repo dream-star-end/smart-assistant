@@ -68,6 +68,7 @@ import type {
   TurnSummary,
 } from './engineEvents.js'
 import { engineSessionId } from './engineSessionId.js'
+import { ModelProgressEmitter, type ModelProgressPhase } from './modelProgressEmitter.js'
 import {
   type EngineCreateOpts,
   registerEngine,
@@ -114,6 +115,52 @@ interface CodexTurnContext {
   usageAttribution?: UsageAttributionTag
   /** OCV5-92: master-admitted spendable budget → hard-stop mid-turn. */
   creditGuard: CreditBudgetGuard
+  /** OCV5-1146 (P0-2c): per-turn edge-triggered model_progress heartbeat state machine. */
+  modelProgress: ModelProgressEmitter
+}
+
+function observeCodexMessageModelProgress(
+  turn: CodexTurnContext,
+  msg: Record<string, unknown>,
+): void {
+  if (!msg || typeof msg !== 'object') return
+  if (msg.type === 'stream_event') {
+    const ev = msg.event
+    if (!ev || typeof ev !== 'object') return
+    const eventObj = ev as Record<string, unknown>
+    if (eventObj.type === 'content_block_delta') {
+      const delta = eventObj.delta
+      if (delta && typeof delta === 'object') {
+        const deltaType = (delta as Record<string, unknown>).type
+        if (deltaType === 'thinking_delta') {
+          turn.modelProgress.markThinkingStart()
+        } else if (deltaType === 'text_delta' || deltaType === 'input_json_delta') {
+          turn.modelProgress.markContentOrTool()
+        }
+      }
+    }
+    return
+  }
+  if (msg.type === 'assistant') {
+    const inner = msg.message
+    const content =
+      inner && typeof inner === 'object' && Array.isArray((inner as Record<string, unknown>).content)
+        ? ((inner as Record<string, unknown>).content as unknown[])
+        : []
+    for (const block of content) {
+      if (!block || typeof block !== 'object') continue
+      const blockType = (block as Record<string, unknown>).type
+      if (blockType === 'thinking') {
+        turn.modelProgress.markThinkingStart()
+      } else if (blockType === 'text' || blockType === 'tool_use') {
+        turn.modelProgress.markContentOrTool()
+      }
+    }
+    return
+  }
+  if (msg.type === 'result') {
+    turn.modelProgress.finalize()
+  }
 }
 
 function resolveCallUsageTargets(
@@ -481,11 +528,21 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
       }
       // fake-SDK RunnerMessage 是 SdkMessage 子集(内核注释明示),cast 内聚在此。
       if (turn) {
+        if (this._activeTurn === turn && !turn.parser.finalized) {
+          observeCodexMessageModelProgress(turn, msg)
+        }
         turn.parser.parse(msg as unknown as SdkMessage)
         // Parser has now chosen the exact segment/block id. Bind the kernel
         // item id to that durable card before the runner emits call_usage.
         observeKernelCardTarget(turn, msg)
       }
+    })
+    this.kernel.on('model_progress', (phase: ModelProgressPhase) => {
+      const turn = this._activeTurn
+      if (!turn || turn.parser.finalized) return
+      if (phase === 'thinking_start') turn.modelProgress.markThinkingStart()
+      else if (phase === 'thinking_stop') turn.modelProgress.markThinkingStop()
+      else if (phase === 'call_start') turn.modelProgress.markContentOrTool()
     })
     this.kernel.on('runtime_event', (payload: unknown) => {
       this.emit('activity')
@@ -556,7 +613,16 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
         ? { usageAttribution: { ...params.usageAttribution } }
         : {}),
       creditGuard: null as unknown as CreditBudgetGuard,
+      modelProgress: null as unknown as ModelProgressEmitter,
     }
+    ctx.modelProgress = new ModelProgressEmitter(
+      (phase) => {
+        if (this._routeTurn === ctx && !ctx.parser?.finalized) {
+          this.emit('model_progress', phase)
+        }
+      },
+      { isFinalized: () => Boolean(ctx.parser?.finalized) || this._routeTurn !== ctx },
+    )
     const turnServiceTier = params.readOnly
       ? null
       : normalizeServiceTierForModel(this.kernel.model, params.serviceTier)
@@ -586,9 +652,18 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
       thinkingMessageId: params.thinkingMessageId,
       toolMessageIdFactory: params.toolMessageIdFactory,
       nextDurableEventOrdinal: params.nextDurableEventOrdinal,
-      onToolUse: (tool) => params.onEvent({ kind: 'tool_use_detected', tool }),
+      onToolUse: (tool) => {
+        ctx.modelProgress.markContentOrTool()
+        params.onEvent({ kind: 'tool_use_detected', tool })
+      },
       onToolResult: (result) => params.onEvent({ kind: 'tool_result_detected', result }),
+      onModelProgress: (phase) => {
+        if (phase === 'thinking_start') ctx.modelProgress.markThinkingStart()
+        else if (phase === 'thinking_stop') ctx.modelProgress.markThinkingStop()
+        else if (phase === 'call_start') ctx.modelProgress.markCallStart()
+      },
       onFinish: (result) => {
+        ctx.modelProgress.finalize()
         if (this._activeTurn === ctx) this._activeTurn = null
         resolveSummary(result ? buildTurnSummary(result, ctx) : null)
       },
@@ -641,6 +716,7 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
       submitted,
       summary,
       end: () => {
+        ctx.modelProgress.finalize()
         parser.finish()
       },
       getPartialSnapshot: () => snapshotOf(parser),

@@ -22,7 +22,11 @@ import {
 import { recordProductFrictionEvent } from "../../productFriction/events.js";
 import { systemHelpDispatchFields } from "../../system-assistant/helpBridge.js";
 import { _recoveryRefusalAction } from "../modelSwitchCostGuard.js";
-import { extractCrossPoolCheckpointGeneration } from "../userChatBridgeRemotePoolSeal.js";
+import {
+  extractCrossPoolCheckpointGeneration,
+  invalidateLegacyColdInstallNegativeCache,
+  isPgOnlyMigrationInstallEnabled,
+} from "../userChatBridgeRemotePoolSeal.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
 import { CRON_ORIGIN_RECEIPT_WAIT_MS } from "./constants.js";
 import type {
@@ -48,6 +52,7 @@ export function trackSealedMigration(
     return;
   }
   const cpGen = extractCrossPoolCheckpointGeneration(sealed);
+  invalidateLegacyColdInstallNegativeCache(ctx.uid, sk, rec.sessionId);
   rec.pendingMigrationInstall = {
     sessionKey: sk,
     placementEpoch: pm.placementEpoch,
@@ -55,7 +60,9 @@ export function trackSealedMigration(
     ...(pm.continuityTier ? { continuityTier: pm.continuityTier } : {}),
     ...(cpGen ? { checkpointGeneration: cpGen } : {}),
   };
-  ctx.pendingMigrationInstalls.set(rec.clientMessageId, rec);
+  if (!isPgOnlyMigrationInstallEnabled()) {
+    ctx.pendingMigrationInstalls.set(rec.clientMessageId, rec);
+  }
 }
 
 export function settleCronOriginClaim(
