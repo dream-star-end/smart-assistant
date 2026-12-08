@@ -10,6 +10,7 @@ import {
 import { getCursorTokenSnapshot } from "../account-pool/store.js";
 import { settleDurableCursorBilling } from "../billing/durableCursorBilling.js";
 import type { PricingCache } from "../billing/pricing.js";
+import { reopenUnprovenAbortedJournal } from "../billing/requestFinalizeJournal.js";
 import type { Logger } from "../logging/logger.js";
 import { isInMaintenance } from "../middleware/maintenanceMode.js";
 import { availableExecutors } from "./bridgeExecutorRegistration.js";
@@ -151,25 +152,6 @@ function readDispatchDrainMs(): number {
     if (Number.isFinite(parsed) && parsed >= 50) n = parsed;
   }
   return Math.min(n, MAX_DISPATCH_DRAIN_MS);
-}
-
-async function reopenUnprovenAbortedJournal(
-  pgPool: Pool,
-  requestId: string,
-  uidStr: string,
-): Promise<boolean> {
-  const reopened = await pgPool.query(
-    `UPDATE request_finalize_journal
-        SET state='inflight', error_msg=NULL, failure_code=NULL,
-            final_credits=NULL, updated_at=NOW()
-      WHERE request_id=$1 AND user_id=$2 AND state='aborted'
-        AND NOT EXISTS (
-          SELECT 1 FROM usage_records ur
-           WHERE ur.user_id=$2 AND ur.request_id=$1
-        )`,
-    [requestId, uidStr],
-  );
-  return reopened.rowCount === 1;
 }
 
 function resolveTeamLeaderModel(

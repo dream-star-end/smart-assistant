@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { computeDispatchRequestHash, LOSSLESS_TURN_TAPE_VERSION } from '@openclaude/protocol'
 import type { MessageLike } from '@openclaude/storage'
 import { getPool } from '../db/index.js'
+import '../bootstrap/pgSessionsRuntimeDeps.js'
 import { createPgSessionsBackend } from '../db/pgSessionsBackend.js'
 import {
   __resetOpenTurnKeyMemory,

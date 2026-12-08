@@ -32,6 +32,7 @@ import {
   turnRecoveryIdentity,
 } from "@openclaude/protocol";
 import { createHash, randomUUID } from "node:crypto";
+import "../bootstrap/pgSessionsRuntimeDeps.js";
 import {
   createPgSessionsBackend,
   startSessionsGcSweeper,

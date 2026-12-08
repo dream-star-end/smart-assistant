@@ -4,8 +4,10 @@
  * sshMux remote deps, container helpers/preview, systemActions, commissioning,
  * remoteDriverV4, and pendingDecisions runtime.
  */
+import { defaultRemoteCcTarget } from "@openclaude/gateway/cc5-container-runtime";
 import { CodexCommissioning } from "../../account-pool/codexCommissioning.js";
 import { makeAdminCommissionContainerSource } from "../../account-pool/codexCommissioningContainer.js";
+import { configureRemoteCcGatewayPort } from "../../account-pool/remoteBrainPool.js";
 import { RemoteDriverV4CommissioningService } from "../../account-pool/remotePool/index.js";
 import { getDegradedProviders } from "../../admin/providerHealthGate.js";
 import { createCasMediaChunkMirrorCallbacks } from "../../agent-sandbox/artifactBlobRuntime.js";
@@ -81,6 +83,12 @@ export function createSandboxAndRemotePoolModule(args: {
     name: "sandboxAndRemotePool",
     async register(ctx) {
       const { env, cfg, runtimeChannel, controlPlaneEnabled, flavorIdentity, trackScheduler } = ctx;
+
+      configureRemoteCcGatewayPort({
+        assertRemoteCcInteractiveRunner: ctx.gatewayHooks.assertRemoteCcInteractiveRunner,
+        loadBoxBridgeMod: ctx.gatewayHooks.loadBoxBridgeMod,
+        defaultRemoteCcTarget,
+      });
 
       const authority = await bootstrapMailerBridgeAndAuthority({ env });
       ctx.mailerBridgeAuthority = authority;

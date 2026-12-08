@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import type { Pool } from "pg";
+import "../bootstrap/pgSessionsRuntimeDeps.js";
 import { createPgSessionsBackend, userVisibleTapeRecord } from "../db/pgSessionsBackend.js";
 
 function completeTapeAnchor(over: Record<string, unknown> = {}) {

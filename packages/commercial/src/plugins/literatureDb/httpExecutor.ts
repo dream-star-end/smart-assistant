@@ -10,7 +10,7 @@ import {
 } from './artifactStore.js'
 import { LiteratureError, abortable } from './errors.js'
 import { JieyouHttpClient } from './jieyouHttpClient.js'
-import { hasJieyouMemberAuthCookies } from './jieyouLoginSession.js'
+import { hasJieyouMemberAuthCookies } from './jieyouCookieUtils.js'
 import type { LiteratureCallTrace, LiteratureEgressHop } from './observability.js'
 import { LiteratureHttpTransport } from './transport.js'
 import {

@@ -17,7 +17,7 @@ import path from 'node:path'
 import { getResearchConfigPublic } from '../admin/researchConfig.js'
 import { query } from '../db/queries.js'
 import { ingestBlob, type IngestOutcome } from './researchHandlers.js'
-import { defaultBlobDir, writeBlobBytesDefault } from './researchProxy.js'
+import { defaultBlobDir, writeBlobBytesDefault } from './blobStore.js'
 import {
   getBlob as storeGetBlob,
   putBlob as storePutBlob,

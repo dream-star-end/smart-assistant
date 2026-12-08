@@ -19,6 +19,7 @@ import { join } from 'node:path'
 import { createMuseDurability, type MuseDurableState } from '../muse/durable.js'
 import { createMuseDelivery } from '../muse/delivery.js'
 import { MuseBridgeHub } from '../muse/hub.js'
+import '../bootstrap/pgSessionsRuntimeDeps.js'
 import { createPgSessionsBackend } from '../db/pgSessionsBackend.js'
 import { after, before, beforeEach, describe, test } from 'node:test'
 

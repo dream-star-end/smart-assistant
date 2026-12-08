@@ -5,6 +5,7 @@
  */
 import { EVENTS as ALERT_EVENTS } from "../../admin/alertEvents.js";
 import { safeEnqueueAlert } from "../../admin/alertOutbox.js";
+import { registerAuditWriteFailureAlerter } from "../../admin/audit.js";
 import { alertContentReview } from "../../admin/contentReviewAlert.js";
 import { isUserVolumeMediaPath } from "../../agent-sandbox/index.js";
 import { secretToKey } from "../../auth/jwt.js";
@@ -25,6 +26,8 @@ import { selectOpenAiPlatformKey } from "../../openai/openAiPlatformKey.js";
 import { startKnowledgePlanetAutomationScheduler } from "../../plugins/knowledgePlanetAutomationScheduler.js";
 import { startSiteCronScheduler } from "../../sites/assemble.js";
 import { startTutorialModerationScheduler } from "../../tutorials/tutorialModeration.js";
+import { getAutoDreamFeature } from "../../user/autoDream.js";
+import { registerAutoDreamFeatureResolver } from "../../user/autoDreamPreferenceCodec.js";
 import { containerLinkEnabled } from "../../ws/containerLinkPolicy.js";
 import { ContainerUnreadyError } from "../../ws/userChatBridge.js";
 import {
@@ -104,6 +107,8 @@ export function createGovernanceAndOpsModule(args: {
     name: "governanceAndOps",
     async register(ctx) {
       const { env, cfg, runtimeChannel, controlPlaneEnabled, flavorIdentity, trackScheduler } = ctx;
+      registerAuditWriteFailureAlerter(safeEnqueueAlert);
+      registerAutoDreamFeatureResolver(getAutoDreamFeature);
       const leaderBundle = ctx.leaderBundle!;
       const containerLinkOn = containerLinkEnabled(
         flavorIdentity.status === "ok" ? flavorIdentity.flavor : undefined,

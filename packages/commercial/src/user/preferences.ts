@@ -38,6 +38,10 @@ import { scanMemoryContent } from "@openclaude/storage";
 import { PLATFORM_REASONING_EFFORTS, hasPromptPrivacyControlCharacters } from "@openclaude/protocol";
 import { z } from "zod";
 import { query, type QueryRunner } from "../db/queries.js";
+import {
+  normalizeAutoDreamPreferencePatch,
+  resolveAutoDreamFeature,
+} from "./autoDreamPreferenceCodec.js";
 
 // ─── zod schema ───────────────────────────────────────────────────────────
 
@@ -317,7 +321,6 @@ export async function resolvePreferencesPatch(userId: string, raw: unknown, deps
   if (!parsed.success) throw new PreferencesError('VALIDATION', parsed.error.issues.map(i => `${i.path.join('.') || '<root>'}: ${i.message}`).join('; '));
   if (parsed.data.enabled_plugins?.some((slug) => !isPluginAvailable(slug)))
     throw new PreferencesError('VALIDATION', '不能启用已下架的插件');
-  const { getAutoDreamFeature, normalizeAutoDreamPreferencePatch } = await import('./autoDream.js');
   const normalized = PreferencesPatchSchema.safeParse(normalizeAutoDreamPreferencePatch(parsed.data));
   if (!normalized.success) throw new PreferencesError('INTERNAL', '规范化后的偏好补丁无效');
   const legacyEnabled = normalized.data.auto_dream_enabled === true;
@@ -325,7 +328,7 @@ export async function resolvePreferencesPatch(userId: string, raw: unknown, deps
   if (legacyEnabled || optimizerEnabled) {
     const feature = await (deps.feature
       ? deps.feature(userId, { legacyEnabled, optimizerEnabled })
-      : getAutoDreamFeature(userId, legacyEnabled, optimizerEnabled));
+      : resolveAutoDreamFeature(userId, legacyEnabled, optimizerEnabled));
     if (!feature.eligible) throw new PreferencesError('FORBIDDEN', 'Auto-Dream 需要 Max 及以上订阅套餐');
     if (!feature.available) throw new PreferencesError('UNAVAILABLE', 'Auto-Dream 模型当前不可用，请稍后重试');
   }

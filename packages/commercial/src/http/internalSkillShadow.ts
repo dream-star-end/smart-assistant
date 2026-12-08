@@ -15,9 +15,15 @@ import {
 } from '../auth/containerIdentity.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import type { QueryRunner } from './internalSkillUsage.js'
+import {
+  isSkillShadowEnabled,
+  skillShadowContainerEnv,
+  skillShadowSampleRate,
+} from '../agent-sandbox/containerRuntimeEnvHelpers.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from './util.js'
 
 export { SKILL_SHADOW_PATH } from '@openclaude/protocol'
+export { isSkillShadowEnabled, skillShadowContainerEnv, skillShadowSampleRate }
 
 const MAX_BODY_BYTES = 16 * 1024
 const TRACE_RE = /^[0-9a-f]{32}$/
@@ -63,27 +69,6 @@ export type SkillShadowHandler = (
   res: ServerResponse,
   ctx: SkillShadowCtx,
 ) => Promise<void>
-
-/** Missing/zero/invalid is disabled; explicit `default`/`true` means 10%. */
-export function skillShadowSampleRate(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.OC_SKILL_SHADOW_SAMPLE_RATE
-  if (raw === undefined) return 0
-  const value = raw.trim().toLocaleLowerCase()
-  if (value === 'default' || value === 'true') return 0.1
-  if (!/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(value)) return 0
-  const parsed = Number(value)
-  return Number.isFinite(parsed) && parsed > 0 && parsed <= 1 ? parsed : 0
-}
-
-export function isSkillShadowEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return skillShadowSampleRate(env) > 0
-}
-
-/** Validated docker env assignments; shared by supervisor and unit tests. */
-export function skillShadowContainerEnv(env: NodeJS.ProcessEnv = process.env): string[] {
-  const rate = skillShadowSampleRate(env)
-  return rate > 0 ? [`OC_SKILL_SHADOW_SAMPLE_RATE=${String(rate)}`] : []
-}
 
 function send(res: ServerResponse, status: number, body: unknown, requestId: string): void {
   kernelSendJson(res, status, { ...(body as object), requestId })

@@ -29,6 +29,10 @@
 import { randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
 import { tx, query } from "../db/queries.js";
+import {
+  debitUserForAgentSubscriptionInTx,
+  lockUserForLegacyAgentSubscriptionInTx,
+} from "../billing/orgLedger.js";
 import { volumeNamesFor } from "../agent-sandbox/volumes.js";
 import { getRuntimeChannel, isV5Channel } from "../runtimeChannel.js";
 
@@ -184,14 +188,11 @@ export async function openAgentSubscription(
 
   return tx(async (client) => {
     // (1) 行锁:串行化同用户的并发 open(以及与 lifecycle 的竞态)
-    const userRow = await client.query<{ credits: string; status: string }>(
-      "SELECT credits::text AS credits, status FROM users WHERE id = $1 FOR UPDATE",
-      [uidStr],
-    );
-    if (userRow.rows.length === 0) {
+    const userRow = await lockUserForLegacyAgentSubscriptionInTx(client, uidStr);
+    if (!userRow) {
       throw new TypeError(`user not found: ${uidStr}`);
     }
-    if (userRow.rows[0].status !== "active") {
+    if (userRow.status !== "active") {
       // 被封禁/删除的用户不允许开通 agent,走 401 由 caller 映射
       throw new AgentNotSubscribedError();
     }
@@ -226,33 +227,18 @@ export async function openAgentSubscription(
     );
     const subId = BigInt(subRow.rows[0].id);
 
-    // (4) 扣费:inline,保持在同一 tx 内。不复用 billing/ledger.ts 的 debit
-    //     因为它自己 tx(),会脱离本事务边界 → 若后续 INSERT 失败无法回滚 debit。
-    const balance = BigInt(userRow.rows[0].credits);
-    if (balance < price) {
-      throw new AgentInsufficientCreditsError(balance, price);
+    // (4)-(5) 扣费 + 流水:在同一外部 tx client 内执行(严禁内部另开 tx())。
+    const debitResult = await debitUserForAgentSubscriptionInTx(client, {
+      uidStr,
+      currentBalance: userRow.credits,
+      price,
+      subId,
+      durationDays: duration,
+    });
+    if (!debitResult.ok) {
+      throw new AgentInsufficientCreditsError(debitResult.balance, price);
     }
-    const newBalance = balance - price;
-    await client.query(
-      "UPDATE users SET credits = $1 WHERE id = $2",
-      [newBalance.toString(), uidStr],
-    );
-
-    // (5) 流水
-    const ledgerRow = await client.query<{ id: string }>(
-      `INSERT INTO credit_ledger
-          (user_id, delta, balance_after, reason, ref_type, ref_id, memo)
-       VALUES ($1, $2, $3, 'agent_subscription', 'agent_sub', $4, $5)
-       RETURNING id::text AS id`,
-      [
-        uidStr,
-        (-price).toString(),
-        newBalance.toString(),
-        subId.toString(),
-        `agent subscription basic ×${duration}d`,
-      ],
-    );
-    const ledgerId = BigInt(ledgerRow.rows[0].id);
+    const { newBalance, ledgerId } = debitResult;
 
     // (6) UPSERT 容器记录。0018 将全表 user_id UNIQUE 改为 partial unique WHERE state='active',
     //     随后 0089/0090 与 0265/0266 演进为 uniq_ac_user_channel_kind_active

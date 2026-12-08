@@ -108,6 +108,8 @@ export type CommercialCodexRouteFn = NonNullable<
 
 export interface GatewayBootstrapHooks {
   readonly allowedInboundModels: ReadonlySet<string>;
+  readonly assertRemoteCcInteractiveRunner: typeof import("@openclaude/gateway").assertRemoteCcInteractiveRunner;
+  readonly loadBoxBridgeMod: typeof import("@openclaude/gateway").loadBoxBridgeMod;
   readonly setModelHintProvider: typeof import("@openclaude/gateway").setModelHintProvider;
   readonly setHostStaticProviderKeys: typeof import("@openclaude/gateway").setHostStaticProviderKeys;
   readonly setLiteratureSkillProvider: typeof import("@openclaude/gateway").setLiteratureSkillProvider;

@@ -20,6 +20,7 @@ import {
 import { type LiteratureCredentials, parseLiteratureCredentials } from './credentials.js'
 import { LiteratureError } from './errors.js'
 import { JieyouHttpClient, type JieyouLoginForm } from './jieyouHttpClient.js'
+import { hasJieyouMemberAuthCookies } from './jieyouCookieUtils.js'
 import type { LiteratureLoginSession, LoginOutcome } from './login.js'
 import { LITERATURE_SITE } from './policy.js'
 import { type LiteratureHttpResponse, LiteratureHttpTransport } from './transport.js'
@@ -39,16 +40,7 @@ function decodeHtmlBody(body: Buffer, contentType?: string): string {
   }
 }
 
-export function hasJieyouMemberAuthCookies(state: JieyouAccountState): boolean {
-  const names = new Set(state.cookies.map((c) => c.name))
-  let hasUserId = false
-  let hasAuth = false
-  for (const name of names) {
-    if (name.endsWith('mluserid')) hasUserId = true
-    if (name.endsWith('mlauth')) hasAuth = true
-  }
-  return hasUserId && hasAuth
-}
+export { hasJieyouMemberAuthCookies } from './jieyouCookieUtils.js'
 
 export function classifyJieyouLoginPost(
   response: LiteratureHttpResponse,

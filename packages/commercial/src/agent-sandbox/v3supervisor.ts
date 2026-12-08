@@ -15,10 +15,10 @@ import { clearContainerCrashFence, clearContainerStopTaint } from "../dispatch/c
 import { boxGptWebContainerEnv, isCursorCredentialMember } from "../cursor/access.js";
 import {
   buildCodexRelayLocalBaseUrl,
+  isPromptQueueV1Enabled,
   readCodexUpstreamBaseUrl,
-} from "../http/internalCodexRelay.js";
-import { isPromptQueueV1Enabled } from "../http/internalPromptQueue.js";
-import { skillShadowContainerEnv } from "../http/internalSkillShadow.js";
+  skillShadowContainerEnv,
+} from "./containerRuntimeEnvHelpers.js";
 import { selectOpenAiPlatformKey } from "../openai/openAiPlatformKey.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import { capsuleRuntimeContainerEnv } from "./artifactCasEnv.js";

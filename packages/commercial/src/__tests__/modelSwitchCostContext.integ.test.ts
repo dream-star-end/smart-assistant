@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { LOSSLESS_TURN_TAPE_VERSION } from '@openclaude/protocol'
+import '../bootstrap/pgSessionsRuntimeDeps.js'
 import { createPgSessionsBackend } from '../db/pgSessionsBackend.js'
 /**
  * readSwitchContext 真 PG 集成测试 —— 首轮零 token 崩溃后的"同模型继续不误弹费用确认"。

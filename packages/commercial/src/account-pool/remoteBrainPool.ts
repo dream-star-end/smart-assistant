@@ -16,14 +16,11 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { assertRemoteCcInteractiveRunner, loadBoxBridgeMod } from '@openclaude/gateway'
-import {
-  defaultRemoteCcTarget,
-  type RemoteCcTarget,
-} from '@openclaude/gateway/cc5-container-runtime'
+import type { RemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
 import { codexExecutionReady, projectCodexRemoteCapabilities, parseCodexExecutionSnapshot, codexManifestHash } from './codexRemoteProfile.js'
 import { assertLegacyTrackNotRetiredTx } from './remotePool/legacyRetirementRuntime.js'
 import type { CodexLaneSpec, RemoteLaneRuntimePort } from '@openclaude/gateway/cc5-container-runtime'
+import type { RemoteCcGatewayPort } from './remotePool/types.js'
 import { configRegistry } from '../configRegistry/index.js'
 import { getPool } from '../db/index.js'
 import { query, type QueryRunner } from '../db/queries.js'
@@ -45,6 +42,24 @@ import { measureNodeTransportRtt } from './remotePool/nodeRttProbe.js'
 import { loadRemoteDriverRegistry } from './remotePool/registry.js'
 
 const execFileAsync = promisify(execFile)
+
+let remoteCcGatewayPort: RemoteCcGatewayPort | null = null
+
+/** Injects `@openclaude/gateway` runtime helpers from `sandboxAndRemotePoolModule` (or test setup). */
+export function configureRemoteCcGatewayPort(port: RemoteCcGatewayPort | null): void {
+  remoteCcGatewayPort = port
+}
+
+function getRemoteCcGatewayPort(): RemoteCcGatewayPort {
+  if (!remoteCcGatewayPort) {
+    throw new Error(
+      'REMOTE_CC_GATEWAY_PORT_UNCONFIGURED: configureRemoteCcGatewayPort must be called during bootstrap or test setup',
+    )
+  }
+  return remoteCcGatewayPort
+}
+
+export type { RemoteCcGatewayPort }
 /** The controller this deployment ships; its digest is what a pool guard was installed for. */
 const CC5_CONTROLLER_PATH = fileURLToPath(
   new URL('../../../../scripts/agent-remote/cc5-host-controller.py', import.meta.url),
@@ -866,7 +881,7 @@ export function remoteCcTargetFromPool(
     throw new Error('REMOTE_POOL_TARGET_MISMATCH')
   if (profile.engine !== 'cc' || profile.runner_mode !== 'interactive')
     throw new Error('REMOTE_POOL_TARGET_ENGINE_UNSUPPORTED')
-  const target = defaultRemoteCcTarget({
+  const target = getRemoteCcGatewayPort().defaultRemoteCcTarget({
     user: node.ssh_user,
     keyPath: join(remoteNodeExecKeyDir(node.key_id), 'id_ed25519'),
     knownHostsPath,
@@ -1324,7 +1339,7 @@ export async function probeRemoteAgentNodeLive(
             knownHostsPath: pinnedKh.knownHostsPath,
           })
           const transportRtt = await transportRttPromise
-          const modSha = loadBoxBridgeMod().sha256
+          const modSha = getRemoteCcGatewayPort().loadBoxBridgeMod().sha256
           const existingCcRes = await query(
             `SELECT * FROM remote_agent_profiles
               WHERE node_id = $1 AND engine = 'cc'
@@ -1403,7 +1418,7 @@ export async function applyRemoteNodeProbeResult(
   if (!Array.isArray(payload.profiles) || payload.profiles.length === 0) {
     throw new Error('REMOTE_PROBE_EMPTY_PROFILES')
   }
-  const expectedModSha256 = loadBoxBridgeMod().sha256
+  const expectedModSha256 = getRemoteCcGatewayPort().loadBoxBridgeMod().sha256
   for (const p of payload.profiles) {
     if (!isRemoteBrainEngine(p.engine)) {
       throw new Error(`REMOTE_ENGINE_UNSUPPORTED:${String(p.engine)}`)
@@ -1425,7 +1440,7 @@ export async function applyRemoteNodeProbeResult(
       if (typeof p.mod_digest !== 'string') {
         throw new Error('REMOTE_CC_BRIDGE_MOD_REQUIRED')
       }
-      assertRemoteCcInteractiveRunner({
+      getRemoteCcGatewayPort().assertRemoteCcInteractiveRunner({
         env: { OC_BOX_CC_RUNNER: p.runner_mode },
         argv: ['--model', p.discovered_models[0]!.upstream_model_id],
         modSha256: p.mod_digest,

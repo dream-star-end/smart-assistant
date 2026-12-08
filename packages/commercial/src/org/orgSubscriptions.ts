@@ -30,6 +30,7 @@
 import type { PoolClient } from "pg";
 import { query, tx, type QueryRunner } from "../db/queries.js";
 import { getPool } from "../db/index.js";
+import { getOrgLedgerPort } from "../db/orgLedgerPort.js";
 import { OrgError } from "./types.js";
 
 // ─── 归一化 ──────────────────────────────────────────────────────────
@@ -176,22 +177,7 @@ async function insertOrgPeriodLedger(
     memo: string;
   },
 ): Promise<bigint> {
-  const r = await client.query<{ id: string }>(
-    `INSERT INTO credit_ledger
-        (user_id, delta, balance_after, reason, bucket, ref_type, ref_id, memo, org_id)
-     VALUES ($1, $2, $3, $4, 'org_period', 'subscription', $5, $6, $7::bigint)
-     RETURNING id::text AS id`,
-    [
-      args.userId,
-      args.delta.toString(),
-      args.balanceAfter.toString(),
-      args.reason,
-      args.refId,
-      args.memo,
-      args.orgId,
-    ],
-  );
-  return BigInt(r.rows[0].id);
+  return getOrgLedgerPort().recordOrgPeriodLedgerInTx(client, args);
 }
 
 /**
@@ -249,15 +235,8 @@ export async function grantOrgSubscriptionTx(
 
   // 锁 orgs(全局锁序最前 + 校验存在)。只清低水位戳(订阅发放抬高可用额,§17.2),
   // 不动 orgs.credits(钱包由 payment/admin 管)。
-  const orgRow = await client.query<{ id: string }>(
-    "SELECT id::text AS id FROM orgs WHERE id = $1::bigint FOR UPDATE",
-    [orgId],
-  );
-  if (orgRow.rows.length === 0) throw new OrgError(404, "NOT_FOUND", `org not found: ${orgId}`);
-  await client.query(
-    "UPDATE orgs SET low_balance_notified_at = NULL WHERE id = $1::bigint AND low_balance_notified_at IS NOT NULL",
-    [orgId],
-  );
+  const orgExists = await getOrgLedgerPort().lockOrgAndClearLowBalanceInTx(client, orgId);
+  if (!orgExists) throw new OrgError(404, "NOT_FOUND", `org not found: ${orgId}`);
 
   const plan = await getOrgPlan(input.planCode, client);
   if (!plan) throw new OrgError(400, "PLAN_NOT_ORG", `plan not found or not an org plan: ${input.planCode}`);
@@ -356,16 +335,9 @@ export async function addOrgSeatsTx(
   const add = normSeats(input.seats);
   const refId = input.orderRef ?? null;
 
-  const orgRow = await client.query<{ id: string }>(
-    "SELECT id::text AS id FROM orgs WHERE id = $1::bigint FOR UPDATE",
-    [orgId],
-  );
-  if (orgRow.rows.length === 0) throw new OrgError(404, "NOT_FOUND", `org not found: ${orgId}`);
-  // 加席抬高期内池(可用额)→ 清低水位戳(§17.2)。
-  await client.query(
-    "UPDATE orgs SET low_balance_notified_at = NULL WHERE id = $1::bigint AND low_balance_notified_at IS NOT NULL",
-    [orgId],
-  );
+  // 锁 orgs + 加席抬高期内池(可用额)→ 清低水位戳(§17.2)。
+  const orgExists = await getOrgLedgerPort().lockOrgAndClearLowBalanceInTx(client, orgId);
+  if (!orgExists) throw new OrgError(404, "NOT_FOUND", `org not found: ${orgId}`);
 
   const sel = await client.query<{
     id: string; plan_code: string; seats: number; period_credits: string; status: string; period_end: Date;

@@ -15,6 +15,7 @@ import type { PoolClient } from "pg";
 import { query, tx } from "../db/queries.js";
 import { writeAdminAudit } from "./audit.js";
 import { createOrg, updateOrg, getOrgById, type OrgRow } from "../org/orgs.js";
+import { getOrgLedgerPort } from "../db/orgLedgerPort.js";
 import { OrgError, type OrgStatus } from "../org/types.js";
 
 export interface OrgWithStatsRow extends OrgRow {
@@ -230,35 +231,23 @@ export async function adjustOrgCredits(input: AdjustOrgCreditsInput): Promise<Ad
   }
   const orgId = String(input.orgId);
   return tx(async (client: PoolClient) => {
-    const before = await client.query<{ credits: string }>(
-      `SELECT credits::text AS credits FROM orgs WHERE id = $1::bigint FOR UPDATE`,
-      [orgId],
-    );
-    if (before.rows.length === 0) throw new OrgError(404, "NOT_FOUND", "org not found");
-    const balance = BigInt(before.rows[0].credits);
-    const newBalance = balance + input.delta;
-    if (newBalance < 0n) {
+    const adjusted = await getOrgLedgerPort().adjustOrgWalletCreditsInTx(client, {
+      orgId,
+      adminId: String(input.adminId),
+      delta: input.delta,
+      memo: input.memo,
+    });
+    if (adjusted.status === "not_found") {
+      throw new OrgError(404, "NOT_FOUND", "org not found");
+    }
+    if (adjusted.status === "insufficient_credits") {
       throw new OrgError(
         400,
         "INSUFFICIENT_ORG_CREDITS",
-        `adjustment would drive org credits below zero (balance=${balance}, delta=${input.delta})`,
+        `adjustment would drive org credits below zero (balance=${adjusted.balance}, delta=${input.delta})`,
       );
     }
-    // 正向调额抬高可用额 → 清低水位预警去重戳(§17.2),允许再次触发;负调不清(可能仍低)。
-    await client.query(
-      input.delta > 0n
-        ? `UPDATE orgs SET credits = $1, low_balance_notified_at = NULL, updated_at = NOW() WHERE id = $2::bigint`
-        : `UPDATE orgs SET credits = $1, updated_at = NOW() WHERE id = $2::bigint`,
-      [newBalance.toString(), orgId],
-    );
-    const ledgerRow = await client.query<{ id: string }>(
-      `INSERT INTO credit_ledger
-          (user_id, org_id, delta, balance_after, reason, bucket, ref_type, ref_id, memo)
-       VALUES ($1, $2::bigint, $3, $4, 'admin_adjust', 'org_wallet', 'org', $5, $6)
-       RETURNING id::text AS id`,
-      [String(input.adminId), orgId, input.delta.toString(), newBalance.toString(), orgId, input.memo],
-    );
-    const ledgerId = BigInt(ledgerRow.rows[0].id);
+    const { balanceBefore: balance, balanceAfter: newBalance, ledgerId } = adjusted;
     const auditId = await writeAdminAudit(client, {
       adminId: input.adminId,
       action: "org.credits.adjust",

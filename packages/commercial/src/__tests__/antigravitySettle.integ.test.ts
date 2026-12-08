@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { Readable } from 'node:stream'
+import '../bootstrap/pgSessionsRuntimeDeps.js'
 import { hashSecret } from '../auth/containerIdentity.js'
 import { makeAntigravityRelayHandler, ANTIGRAVITY_RELAY_PREFIX } from '../http/internalAntigravityRelay.js'
 import { createAntigravityBridgeHooks } from '../http/antigravityRouteRuntime.js'

@@ -5,6 +5,7 @@ import { withPgActionReceipt } from './pgReceipts.js'
 /** Real preference operations reuse the manual setting validators and atomic writer. */
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
+import { getAutoDreamFeature } from '../user/autoDream.js'
 import {
   getVersionedPreferences, patchPreferences, PreferencesError, PreferencesPatchSchema,
   PreferencesSchema, resolvePreferencesPatch, type Preferences, type PreferencesPatch,
@@ -71,7 +72,17 @@ async function translate<T>(work: () => Promise<T>): Promise<T> {
 }
 export function preferenceOperations(deps: PreferenceOperationDeps): SystemOperation[] {
   const read = deps.read ?? getVersionedPreferences
-  const resolve = deps.resolve ?? resolvePreferencesPatch
+  const resolve =
+    deps.resolve ??
+    ((uid: string, raw: unknown) =>
+      resolvePreferencesPatch(uid, raw, {
+        feature: (userId, mode) =>
+          getAutoDreamFeature(
+            userId,
+            mode?.legacyEnabled ?? false,
+            mode?.optimizerEnabled ?? false,
+          ),
+      }))
   const write = deps.write ?? patchPreferences
   const effect = deps.effect ?? withPgActionReceipt
   async function validate(actor: SystemActor, raw: unknown): Promise<PreferencesPatch> {

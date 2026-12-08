@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Pool, PoolClient } from "pg";
+import "../bootstrap/pgSessionsRuntimeDeps.js";
 import { createPgSessionsBackend } from "../db/pgSessionsBackend.js";
 import {
   computeSessionLastPreviewRaw,

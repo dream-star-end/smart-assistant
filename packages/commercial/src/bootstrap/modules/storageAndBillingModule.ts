@@ -18,6 +18,7 @@ import {
   ocInternalProxyPortForChannel,
 } from "../../agent-sandbox/v3supervisor.js";
 import { warmupLoginDummyHash } from "../../auth/login.js";
+import { installOrgLedgerPort } from "../../billing/orgLedger.js";
 import { releasePreCheck, wrapIoredisForPreCheck } from "../../billing/preCheck.js";
 import { createModelHintProvider, PricingCache } from "../../billing/pricing.js";
 import { configureZcodeRelayKv, createIoredisZcodeRelayKv } from "../../billing/zcodeRouteContext.js";
@@ -37,6 +38,7 @@ import {
 } from "../../payment/hupijiao/client.js";
 import { createDualMasterLeadership } from "../leaderBundleBootstrap.js";
 import type { CommercialBootstrapModule } from "../moduleRegistry.js";
+import { installPgSessionsRuntimeDeps } from "../pgSessionsRuntimeDeps.js";
 import {
   recordRecoveryJobTerminalFriction,
   resolveConfirmedContainerRebuildAutoResumeEnabled,
@@ -108,6 +110,8 @@ export function createStorageAndBillingModule(): CommercialBootstrapModule<Comme
     name: "storageAndBilling",
     async register(ctx) {
       const { cfg, env, runtimeChannel, flavorIdentity, trackScheduler } = ctx;
+      installOrgLedgerPort();
+      installPgSessionsRuntimeDeps();
 
       if (runtimeChannel === "v5") {
         const decision = await resolveSessionsStoreAuthority({ pool: getPool() });

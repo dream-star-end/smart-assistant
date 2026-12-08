@@ -18,6 +18,8 @@ import { createServer as createHttpsServer } from "node:https";
 import { isIPv4 } from "node:net";
 import {
   ALLOWED_INBOUND_MODELS,
+  assertRemoteCcInteractiveRunner,
+  loadBoxBridgeMod,
   setContentReviewAlerter,
   setContentReviewPrefilter,
   setHostStaticProviderKeys,
@@ -160,6 +162,8 @@ export async function registerCommercial(
     options,
     gatewayHooks: {
       allowedInboundModels: ALLOWED_INBOUND_MODELS,
+      assertRemoteCcInteractiveRunner,
+      loadBoxBridgeMod,
       setModelHintProvider,
       setHostStaticProviderKeys,
       setLiteratureSkillProvider,

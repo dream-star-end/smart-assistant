@@ -40,6 +40,9 @@ import {
   grantOrgSubscriptionTx,
 } from "../org/orgSubscriptions.js";
 import { DEFAULT_ORG_MAX_MEMBERS, fulfillOrgProvisionTx } from "../org/orgProvision.js";
+import { installOrgLedgerPort } from "../billing/orgLedger.js";
+
+installOrgLedgerPort();
 
 /**
  * 订单种类。topup→钱包；pack→期内桶(加量包)；subscription→订阅/续费(期内桶重置+周期顺延)；
