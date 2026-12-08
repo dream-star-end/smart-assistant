@@ -76,6 +76,7 @@ import { CODEX_RELAY_PREFIX } from '@openclaude/protocol'
 import {
   buildCodexRelayLocalBaseUrl,
   codexRelayBasePathForUpstream,
+  normalizeBasePath,
   readCodexUpstreamBaseUrl,
 } from '../agent-sandbox/containerRuntimeEnvHelpers.js'
 import { buildUpstreamHeaders, CODEX_UPSTREAM_AUTH_HEADER, HOP_BY_HOP_HEADERS } from './codexUpstreamHeaders.js'

@@ -824,6 +824,11 @@ export async function handleConsultAdvisor(
         error: spawned.error,
       })
     }
+    if (resolvedExec.value.engine === 'ccb') {
+      releaseEarly()
+      store.update(inserted.record.consultId, { state: 'failed' })
+      return this.sendError(res, 500, 'unexpected ccb consult engine after ccb_proxy branch')
+    }
     const consultEngine = resolvedExec.value.engine
     const proven = this.advisorConfigStore().read().provenEngines
     if (!isAdvisorEngineOpen(consultEngine, process.env, proven)) {

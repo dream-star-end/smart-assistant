@@ -162,7 +162,8 @@ describe('contractValidator: response side + compile cache', () => {
   it('every registered contract response/request schema compiles under TypeCompiler', () => {
     for (const [key, def] of Object.entries(HTTP_REST_CONTRACTS)) {
       assert.doesNotThrow(() => compileContract(def.response), key)
-      if (def.request) assert.doesNotThrow(() => compileContract(def.request), key)
+      const reqSchema = def.request
+      if (reqSchema) assert.doesNotThrow(() => compileContract(reqSchema), key)
     }
   })
 })

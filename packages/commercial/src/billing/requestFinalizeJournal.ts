@@ -7,7 +7,7 @@
  * `PoolClient` / `Queryable` and NEVER start an inner transaction.
  */
 
-import type { Pool, PoolClient, QueryResult, QueryResultRow } from "pg";
+import type { PoolClient, QueryResult, QueryResultRow } from "pg";
 import { permanentCodexWaiverReason } from "./billingContracts.js";
 
 export interface JournalQueryable {
@@ -48,7 +48,7 @@ export async function abortNeverExecutedJournalForDispatchInTx(
  * exists for `(user_id, request_id)`.
  */
 export async function reopenUnprovenAbortedJournal(
-  pgPool: Pool | JournalQueryable,
+  pgPool: JournalQueryable,
   requestId: string,
   uidStr: string,
 ): Promise<boolean> {

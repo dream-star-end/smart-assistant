@@ -10,7 +10,7 @@
 import { CODEX_RELAY_PREFIX } from '@openclaude/protocol'
 import { configRegistry } from '../configRegistry/index.js'
 
-function normalizeBasePath(upstreamBaseUrl: string): string {
+export function normalizeBasePath(upstreamBaseUrl: string): string {
   const u = new URL(upstreamBaseUrl)
   const p = u.pathname.replace(/\/+$/, '')
   return p === '/' ? '' : p
