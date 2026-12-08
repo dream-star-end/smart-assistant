@@ -7,6 +7,11 @@
 import { randomUUID } from 'node:crypto'
 import type { RunDelegateInput } from '../delegatePolicy.js'
 import type { DelegateTaskResult } from '../delegate/runtimeTypes.js'
+import {
+  DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS,
+  DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS,
+  DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS,
+} from './planner.js'
 import type {
   RoundtableJudgeCallInput,
   RoundtableJudgeCallResult,
@@ -134,6 +139,9 @@ export function createGatewayRoundtableExecutors(opts: {
         streamProgress: false,
         resumable: false,
         readOnly: true,
+        maxTurns:
+          input.maxTurns ??
+          (kind === 'planner' ? DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS : DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS),
         delegationGuardOwnerKey: `roundtable:${roundtableId}:${kind}-${callId}`,
       },
       sessionKey,
@@ -166,10 +174,10 @@ export function createGatewayRoundtableExecutors(opts: {
 
     runMemberTurn: async (input) => {
       const safeMember = input.member.name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 24)
+      const callId = randomUUID().slice(0, 8)
       const sessionKey =
         input.resumeSessionKey ??
-        `agent:${input.member.agentId}:delegate:rt-${roundtableId}-${safeMember}`
-      const callId = randomUUID().slice(0, 8)
+        `agent:${input.member.agentId}:delegate:rt-${roundtableId}-${safeMember}-${callId}`
       const res = await runDelegateWithAbort(
         {
           allowSelf: true,
@@ -186,6 +194,7 @@ export function createGatewayRoundtableExecutors(opts: {
           streamProgress: false,
           resumable: true,
           readOnly: true,
+          maxTurns: input.maxTurns ?? DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS,
           delegationGuardOwnerKey: `roundtable:${roundtableId}:${callId}`,
         },
         sessionKey,

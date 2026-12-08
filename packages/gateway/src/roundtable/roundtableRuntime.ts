@@ -11,10 +11,18 @@ import { runJudgeWithFailover } from './judgeRunner.js'
 import { executeRoundtableMemberTurn } from './memberRunner.js'
 import { createInitialWhiteboard } from './parser.js'
 import {
-  DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS, executeRoundtablePhase0Planning,
-  formatPlanningBriefingPostText, resolveRoundtableJudgeEffort, resolveRoundtableMemberEffort,
-  resolveRoundtableMemberTurnTimeoutMs, ROUNDTABLE_MEMBER_TIMEOUT_ERROR,
-  ROUNDTABLE_PLANNER_AGENT, ROUNDTABLE_PLANNER_FALLBACK_RATIONALE,
+  DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS,
+  DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS,
+  DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS,
+  DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS,
+  executeRoundtablePhase0Planning,
+  formatPlanningBriefingPostText,
+  resolveRoundtableJudgeEffort,
+  resolveRoundtableMemberEffort,
+  resolveRoundtableMemberTurnTimeoutMs,
+  ROUNDTABLE_MEMBER_TIMEOUT_ERROR,
+  ROUNDTABLE_PLANNER_AGENT,
+  ROUNDTABLE_PLANNER_FALLBACK_RATIONALE,
 } from './planner.js'
 import { buildBlindOpeningPrompt, buildConcludePrompt, buildCrossExamPrompt, buildJudgePrompt } from './prompts.js'
 import { ROUNDTABLE_PREFERRED_MODELS } from './rosterBuilder.js'
@@ -30,8 +38,14 @@ import type {
 } from './types.js'
 
 export {
-  DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS, ROUNDTABLE_MEMBER_TIMEOUT_ERROR,
-  resolveRoundtableJudgeEffort, resolveRoundtableMemberEffort, resolveRoundtableMemberTurnTimeoutMs,
+  DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS,
+  DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS,
+  DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS,
+  DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS,
+  ROUNDTABLE_MEMBER_TIMEOUT_ERROR,
+  resolveRoundtableJudgeEffort,
+  resolveRoundtableMemberEffort,
+  resolveRoundtableMemberTurnTimeoutMs,
 }
 
 const DEFAULT_ROUNDS_PER_CYCLE = 3
@@ -52,6 +66,7 @@ export class RoundtableSession {
   readonly traceId?: string
   readonly effort?: string
   readonly memberTurnTimeoutMs?: number
+  readonly memberMaxTurns: number
   roundsPerCycle: number
   maxCycles: number
 
@@ -104,6 +119,10 @@ export class RoundtableSession {
     this.traceId = config.traceId
     this.effort = config.effort
     this.memberTurnTimeoutMs = resolveRoundtableMemberTurnTimeoutMs(config.memberTurnTimeoutMs)
+    this.memberMaxTurns =
+      typeof config.memberMaxTurns === 'number' && Number.isFinite(config.memberMaxTurns) && config.memberMaxTurns > 0
+        ? Math.max(1, Math.floor(config.memberMaxTurns))
+        : DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS
     this.roundsPerCycle = Math.max(1, Math.floor(config.roundsPerCycle ?? DEFAULT_ROUNDS_PER_CYCLE))
     this.maxCycles = Math.max(1, Math.floor(config.maxCycles ?? DEFAULT_MAX_CYCLES))
     this.members = config.members.map((m) => ({ ...m }))
@@ -208,22 +227,30 @@ export class RoundtableSession {
     member: RoundtableMember,
     prompt: string,
     parentSignal: AbortSignal,
-    opts: { blindRound1?: boolean; roundForPost: number; cycleForPost: number },
+    opts: {
+      blindRound1?: boolean
+      roundForPost: number
+      cycleForPost: number
+      buildFreshSessionPrompt?: () => string
+    },
   ): Promise<{ ok: boolean; consensusSignaled: boolean }> {
     if (member.status === 'killed' || parentSignal.aborted) {
       return { ok: false, consensusSignaled: false }
     }
     member.status = 'working'
     member.lastError = undefined
+    member.lastOutcome = undefined
     this.emitSnapshot()
 
-    const outcome = await executeRoundtableMemberTurn({
+    const hadResumeSessionKey = Boolean(member.resumeSessionKey)
+    let outcome = await executeRoundtableMemberTurn({
       roundtableId: this.roundtableId,
       member,
       prompt,
       parentSignal,
       memberAbortControllers: this.memberAbortControllers,
       memberTurnTimeoutMs: this.memberTurnTimeoutMs,
+      memberMaxTurns: this.memberMaxTurns,
       workspaceDir: this.workspaceDir,
       parentSessionKey: this.sessionKey,
       traceId: this.traceId,
@@ -236,9 +263,57 @@ export class RoundtableSession {
     this.totalCostUsd += outcome.costDeltaUsd
 
     if (this.isMemberKilled(member)) return { ok: false, consensusSignaled: false }
+
+    if (
+      hadResumeSessionKey &&
+      outcome.kind === 'failed' &&
+      !parentSignal.aborted &&
+      !this.isMemberKilled(member)
+    ) {
+      this.config.log?.warn('roundtable_member_resume_self_heal', {
+        roundtableId: this.roundtableId,
+        member: member.name,
+        model: member.model,
+        round: opts.roundForPost,
+        error: outcome.error,
+      })
+      member.resumeSessionKey = undefined
+      const freshPrompt = opts.buildFreshSessionPrompt ? opts.buildFreshSessionPrompt() : prompt
+      outcome = await executeRoundtableMemberTurn({
+        roundtableId: this.roundtableId,
+        member,
+        prompt: freshPrompt,
+        parentSignal,
+        memberAbortControllers: this.memberAbortControllers,
+        memberTurnTimeoutMs: this.memberTurnTimeoutMs,
+        memberMaxTurns: this.memberMaxTurns,
+        workspaceDir: this.workspaceDir,
+        parentSessionKey: this.sessionKey,
+        traceId: this.traceId,
+        parentEffort: this.effort,
+        roundForPost: opts.roundForPost,
+        knownMemberNames: this.members.map((m) => m.name),
+        runMemberTurn: this.config.runMemberTurn,
+        log: this.config.log,
+      })
+      this.totalCostUsd += outcome.costDeltaUsd
+      if (this.isMemberKilled(member)) return { ok: false, consensusSignaled: false }
+    }
+
     if (outcome.kind !== 'ok') {
-      member.status = 'waiting'
-      if (outcome.error) member.lastError = outcome.error
+      if (outcome.kind === 'timeout') {
+        member.resumeSessionKey = undefined
+      }
+      if (outcome.kind === 'cancelled') {
+        member.status = 'waiting'
+        member.lastOutcome = 'cancelled'
+      } else {
+        member.status = 'stopped'
+        member.lastOutcome = outcome.kind
+        member.lastError =
+          outcome.error ||
+          (outcome.kind === 'timeout' ? ROUNDTABLE_MEMBER_TIMEOUT_ERROR : '本轮执行异常')
+      }
       this.emitSnapshot()
       return { ok: false, consensusSignaled: false }
     }
@@ -247,6 +322,8 @@ export class RoundtableSession {
     member.turnsCompleted += 1
     member.lastActiveAt = this.now()
     member.status = 'waiting'
+    member.lastOutcome = 'ok'
+    member.lastError = undefined
 
     const isBlind = opts.blindRound1 === true && !this.blindOpeningRevealed
     const post = this.appendPost({
@@ -561,25 +638,39 @@ export class RoundtableSession {
         const recentRoundPosts = this.getRecentRoundPosts(prevRound)
         const nameMap = this.memberNameMap()
         const results = await Promise.all(
-          active.map((member) =>
-            this.runSingleMemberTurn(
+          active.map((member) => {
+            const chairPostsSinceLastTurn = this.getChairPostsSince(member.lastPostSeq ?? 0)
+            const isNewlyJoined = member.turnsCompleted === 0
+            const promptArgs = {
+              topic: this.topic,
+              round: this.round,
+              cycle: this.cycle,
+              member,
+              whiteboard: this.whiteboard,
+              recentRoundPosts,
+              chairPostsSinceLastTurn,
+              memberNameMap: nameMap,
+              isNewlyJoined,
+              planningBriefing: this.planningBriefing,
+            }
+            return this.runSingleMemberTurn(
               member,
               buildCrossExamPrompt({
-                topic: this.topic,
-                round: this.round,
-                cycle: this.cycle,
-                member,
-                whiteboard: this.whiteboard,
-                recentRoundPosts,
-                chairPostsSinceLastTurn: this.getChairPostsSince(member.lastPostSeq ?? 0),
-                memberNameMap: nameMap,
-                isNewlyJoined: member.turnsCompleted === 0,
-                planningBriefing: this.planningBriefing,
+                ...promptArgs,
+                freshSessionContext: !member.resumeSessionKey,
               }),
               signal,
-              { roundForPost: this.round, cycleForPost: this.cycle },
-            ),
-          ),
+              {
+                roundForPost: this.round,
+                cycleForPost: this.cycle,
+                buildFreshSessionPrompt: () =>
+                  buildCrossExamPrompt({
+                    ...promptArgs,
+                    freshSessionContext: true,
+                  }),
+              },
+            )
+          }),
         )
         if (signal.aborted) return this.transitionPausedForUser()
 

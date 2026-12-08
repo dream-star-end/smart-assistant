@@ -1,6 +1,15 @@
 import { WebSocket } from "ws";
-import { isAntigravityEngineModel, type CollaborationMode } from "@openclaude/protocol";
+import {
+  isAntigravityEngineModel,
+  isCollaborationMode,
+  isHiddenSystemAgentId,
+  normalizeCollabMode,
+  parseSwarmSlashCommand,
+  sanitizeExpertTeamPayload,
+  type CollaborationMode,
+} from "@openclaude/protocol";
 import { describeAntigravityAdmissionError } from "../../account-pool/antigravityAdmission.js";
+import { releaseInflight } from "../../account-pool/policy/affinity.js";
 import { resolveLocalSwarmAllowedAntigravityModels } from "../../billing/antigravityRouteContext.js";
 import {
   abandonAntigravityTurn,
@@ -10,10 +19,74 @@ import {
 import { readTotalSpendableBalance } from "../../billing/preCheck.js";
 import { publishZcodeCatalogSettle } from "../../billing/zcodeCatalogSettle.js";
 import type { ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
+import { isPlainRecord } from "../bridgeInputGuards.js";
 import { resolveAntigravitySwarmTurnPolicy } from "../userChatBridgeTypes.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
 
 export { resolveAntigravitySwarmTurnPolicy };
+
+function isTopLevelInteractiveRoundtableSessionKey(sessionKey: string | null | undefined): boolean {
+  if (typeof sessionKey !== "string") return true;
+  const trimmed = sessionKey.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith("advisor:")) return false;
+  return (
+    !trimmed.includes(":delegate:") &&
+    !trimmed.includes(":cron:") &&
+    !trimmed.includes(":inter:")
+  );
+}
+
+/**
+ * Mirrors gateway `shouldInterceptRoundtableTurn` + `resolveSwarmTurnContext` so master
+ * skips parent Antigravity slot/route admission on turns that the container intercepts
+ * into Roundtable (where planner/member/judge each mint their own delegate routes).
+ * Roundtable handoffs (`collabMode: 'solo' | 'swarm'`) return false and keep parent admission.
+ */
+export function isRoundtableInterceptedAntigravityTurn(args: {
+  parsedFrame: Record<string, unknown>;
+  agentId?: string | null;
+  sessionKey?: string | null;
+  recoveryJob?: { readonly recoveryMode?: string | undefined };
+  env?: NodeJS.ProcessEnv;
+}): boolean {
+  const env = args.env ?? process.env;
+  if (env.OPENCLAUDE_ROUNDTABLE_RUNTIME === "0") return false;
+  const { parsedFrame } = args;
+  if (typeof parsedFrame.channel === "string" && parsedFrame.channel !== "webchat") return false;
+  const content = isPlainRecord(parsedFrame.content) ? parsedFrame.content : null;
+  if (content && content.imageEdit !== undefined) return false;
+  const effectiveAgent =
+    typeof args.agentId === "string" && args.agentId.trim() !== ""
+      ? args.agentId.trim()
+      : typeof parsedFrame.agentId === "string" && parsedFrame.agentId.trim() !== ""
+        ? parsedFrame.agentId.trim()
+        : "main";
+  if (isHiddenSystemAgentId(effectiveAgent)) return false;
+  if (!isTopLevelInteractiveRoundtableSessionKey(args.sessionKey)) return false;
+  const safeExpertTeam = sanitizeExpertTeamPayload(parsedFrame.expertTeam);
+  if (safeExpertTeam?.executionMode === "council") return true;
+  const hasExplicitCollabMode = isCollaborationMode(parsedFrame.collabMode);
+  const normalizedCollabMode = normalizeCollabMode({
+    collabMode: parsedFrame.collabMode,
+    teamMode: parsedFrame.teamMode === true,
+    swarmMode: parsedFrame.swarmMode === true,
+  });
+  const inboundCollabMode =
+    safeExpertTeam && normalizedCollabMode === "solo" && parsedFrame.swarmMode !== true
+      ? "team"
+      : normalizedCollabMode;
+  const rawUserText = content && typeof content.text === "string" ? content.text : "";
+  if (Boolean(parseSwarmSlashCommand(rawUserText)?.matched)) return false;
+  const rawRecovery = content && isPlainRecord(content.recovery) ? content.recovery : null;
+  const isLegacyCheckpoint =
+    !hasExplicitCollabMode &&
+    typeof parsedFrame.swarmMode !== "boolean" &&
+    (args.recoveryJob?.recoveryMode === "checkpoint" ||
+      (rawRecovery?.automatic === true && rawRecovery?.mode === "checkpoint"));
+  if (isLegacyCheckpoint) return false;
+  return inboundCollabMode === "team";
+}
 import {
   resolveAuthorityExecOrReject,
   sealAuthorityFieldsOrReject,
@@ -205,7 +278,11 @@ async function mintAndForwardAntigravityTurn(args: {
     requestId, userId: ctx.uid, modelId: activeAgyModel, sessionId: peerCapture, traceId: lane.traceCapture,
   });
   ctx.pendingAntigravityRelays.set(requestId, {
-    token: minted.token, modelId: activeAgyModel, sessionId: peerCapture, traceId: lane.traceCapture,
+    token: minted.token,
+    modelId: activeAgyModel,
+    sessionId: peerCapture,
+    traceId: lane.traceCapture,
+    clientMessageId: lane.antigravityTurnIdentity.clientMessageId,
   });
   await sealAndForwardAntigravityFrame({
     lane, enriched, dispatchRecord, authorityExec,
@@ -222,7 +299,7 @@ async function sealAndForwardAntigravityFrame(args: {
   antigravityModelId: string;
   requestId: string;
   spendable: bigint;
-  minted: Awaited<ReturnType<NonNullable<BridgeConnectionCtx["shared"]["deps"]["admitAntigravityTurn"]>>>;
+  minted: Awaited<ReturnType<NonNullable<BridgeConnectionCtx["shared"]["deps"]["admitAntigravityTurn"]>>> | null;
   swarmCfg: ReturnType<typeof resolveAntigravitySwarmConfig>;
   dropMinted: () => void;
 }): Promise<void> {
@@ -266,16 +343,20 @@ async function sealAndForwardAntigravityFrame(args: {
     requestId,
     traceId: lane.traceCapture,
     _creditBudget: spendable.toString(),
-    __oc_antigravity_route: {
-      baseUrl: minted.baseUrl,
-      routeToken: minted.token,
-      accessToken: minted.accessToken,
-      accessTokenExpiresAt: minted.accessTokenExpiresAt,
-      ...(minted.idToken ? { idToken: minted.idToken } : {}),
-    },
+    ...(minted !== null
+      ? {
+          __oc_antigravity_route: {
+            baseUrl: minted.baseUrl,
+            routeToken: minted.token,
+            accessToken: minted.accessToken,
+            accessTokenExpiresAt: minted.accessTokenExpiresAt,
+            ...(minted.idToken ? { idToken: minted.idToken } : {}),
+          },
+        }
+      : {}),
     ...(swarmCfg.forwardedSwarmMode !== undefined ? { swarmMode: swarmCfg.forwardedSwarmMode } : {}),
     ...(swarmCfg.forwardedCollabMode !== undefined ? { collabMode: swarmCfg.forwardedCollabMode } : {}),
-    ...(swarmCfg.allowSwarmMemberModels
+    ...(minted !== null && swarmCfg.allowSwarmMemberModels
       ? { _antigravitySwarmAllowedModels: minted.allowedModelIds ?? [args.antigravityModelId] }
       : {}),
     ...authorityFields,
@@ -314,6 +395,7 @@ export async function executeAntigravityTurnLane(args: AntigravityLaneArgs): Pro
     }
     if (mintedRequestId !== null) {
       ctx.pendingAntigravityRelays.delete(mintedRequestId);
+      releaseInflight(mintedRequestId);
       if (deps.pgPool) {
         void abandonAntigravityTurn(deps.pgPool, mintedRequestId, ctx.uid).catch((err) => {
           void err;
@@ -366,6 +448,39 @@ export async function executeAntigravityTurnLane(args: AntigravityLaneArgs): Pro
     const activeAgyModel = authorityExec?.canonicalModel ?? antigravityModelId;
     const spendable = await resolveAntigravitySpendable(args, dispatchRecord, unavailable);
     if (spendable === null) return;
+    if (
+      isRoundtableInterceptedAntigravityTurn({
+        parsedFrame: args.parsedCapture,
+        agentId: typeof args.parsedCapture.agentId === "string" ? args.parsedCapture.agentId : null,
+        sessionKey: antigravityTurnIdentity.sessionKey,
+        recoveryJob: args.recoveryJob,
+      })
+    ) {
+      const requestId = dispatchRecord ? dispatchRecord.billingRequestId : ensureRequestIdServerSide();
+      const policy = resolveAntigravitySwarmTurnPolicy(args.parsedCapture, args.recoveryJob);
+      logCapture?.info(
+        "user-chat-bridge: skipping parent Antigravity admission for roundtable turn",
+        { requestId, modelId: activeAgyModel },
+      );
+      await sealAndForwardAntigravityFrame({
+        lane: args,
+        enriched,
+        dispatchRecord,
+        authorityExec,
+        antigravityModelId,
+        requestId,
+        spendable,
+        minted: null,
+        swarmCfg: {
+          allowSwarmMemberModels: false,
+          forwardedSwarmMode: policy.forwardedSwarmMode,
+          forwardedCollabMode: policy.forwardedCollabMode,
+          swarmAllowedModelIds: undefined,
+        },
+        dropMinted,
+      });
+      return;
+    }
     await mintAndForwardAntigravityTurn({
       lane: args,
       enriched,

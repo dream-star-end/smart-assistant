@@ -24,7 +24,10 @@ import { failDispatchPreForward } from "./connectionDispatch.js";
 import { retainOutboundPersistQueueKey } from "./connectionLifecycle.js";
 import { CLOSE_BRIDGE, isControlId } from "./constants.js";
 import { handleCodexBillingFrame } from "./outboundCodexBilling.js";
-import { handleExternalEngineBillingFrame } from "./outboundExternalBilling.js";
+import {
+  handleExternalEngineBillingFrame,
+  releaseUnusedAntigravityRelay,
+} from "./outboundExternalBilling.js";
 import {
   handlePermissionOutboundFrames,
   observeOutboundSideChannels,
@@ -96,6 +99,15 @@ function cleanupRejectedAdmittedTurn(
     rejectedCodexState.clientMessageId === rejectedCmid
   ) {
     releaseCodexTurnState(ctx, rejectedCodexState, "turn_error");
+  }
+  const rejectedAgyRelay = ctx.pendingAntigravityRelays.get(rejectedRecord.billingRequestId);
+  if (rejectedAgyRelay !== undefined) {
+    releaseUnusedAntigravityRelay(
+      ctx,
+      rejectedRecord.billingRequestId,
+      rejectedAgyRelay,
+      "model_authority_rejected",
+    );
   }
   const lanePool = ctx.shared.deps.pgPool;
   const laneKey = rejectedRecord.engineSessionKey ?? null;

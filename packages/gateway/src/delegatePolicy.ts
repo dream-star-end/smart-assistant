@@ -62,6 +62,8 @@ export interface RunDelegateInput {
   sessionKey?: string
   /** Optional read-only guardrail propagated to `sessions.submit` (used by Roundtable). */
   readOnly?: boolean
+  /** Optional per-turn agentic loop cap (`--max-turns` / tool-step ceiling, used by Roundtable). */
+  maxTurns?: number
   projectId?: string
   workspaceCwd?: string
   runContext?: import('./runContextPersist.js').RunContextDescriptor

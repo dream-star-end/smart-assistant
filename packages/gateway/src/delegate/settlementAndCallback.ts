@@ -441,8 +441,11 @@ export async function emitAndBuildCompletedDelegateResult(
 
   const priced = await resolveDelegateCostUsd({
     ...session,
-    engine: session.providerTag,
+    model: session.model || session.runner?.model || undefined,
+    engine: session.providerTag || session.runner?.engineId,
     isError: Boolean(outcome.error),
+    terminalBillingStatus:
+      outcome.liveExternalBilling?.status ?? outcome.liveEngineBilling?.status,
   }).catch((err) => {
     if (!input.taskboardControl) throw err
     host.log.warn('taskboard reference price unavailable; preserving paid output', {

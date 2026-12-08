@@ -34,6 +34,17 @@ export type RoundtableSeatStripProps = {
   onMemberRemoved?: (memberName: string) => void;
 };
 
+function isSeatFailed(member: SwarmMemberSnapshot): boolean {
+  return member.status !== "killed" && Boolean(member.failed || member.lastError?.trim());
+}
+
+function isSeatTimedOut(member: SwarmMemberSnapshot): boolean {
+  return (
+    isSeatFailed(member) &&
+    (member.activity === "本轮超时" || /超时|timeout/i.test(member.lastError ?? ""))
+  );
+}
+
 export function RoundtableSeatStrip({
   snapshot,
   sessionId,
@@ -66,7 +77,7 @@ export function RoundtableSeatStrip({
     [snapshot.members],
   );
   const failedMembers = useMemo(
-    () => liveMembers.filter((m) => Boolean(m.failed)),
+    () => liveMembers.filter((m) => isSeatFailed(m)),
     [liveMembers],
   );
   const removedMembers = useMemo(
@@ -186,8 +197,15 @@ export function RoundtableSeatStrip({
           const selectionReason = member.selectionReason?.trim() || "";
           const memberCost = formatRoundtableCostUsd(member.costUsd);
           const isConfirmingThis = confirmRemove === member.name;
-          const isFailed = Boolean(member.failed);
-          const errorDetail = member.lastError?.trim() || "本轮执行异常";
+          const isFailed = isSeatFailed(member);
+          const isTimedOut = isSeatTimedOut(member);
+          const failedLabel = isTimedOut ? "超时" : "异常";
+          const isSilentConcluded =
+            !isFailed &&
+            member.status !== "working" &&
+            snapshot.roundtable?.stage === "concluded" &&
+            (member.stepCount ?? 0) === 0;
+          const errorDetail = member.lastError?.trim() || (isTimedOut ? "本轮思考或检索超时" : "本轮执行异常");
 
           return (
             <div
@@ -195,6 +213,7 @@ export function RoundtableSeatStrip({
               data-testid={`roundtable-seat-${member.name}`}
               data-selected={isSelected ? "true" : undefined}
               data-failed={isFailed ? "true" : undefined}
+              data-timeout={isTimedOut ? "true" : undefined}
               className={cn(
                 "group inline-flex max-w-full items-center gap-1 rounded-full border py-0.5 pl-1.5 pr-1 text-caption transition-colors",
                 isFailed
@@ -212,7 +231,7 @@ export function RoundtableSeatStrip({
                 member.stance ? `视角：${member.stance}` : "",
                 selectionReason ? `选席理由：${selectionReason}` : "",
                 memberCost ? `费用：${memberCost}` : "",
-                isFailed ? `异常：${errorDetail}` : visual.statusLabel,
+                isFailed ? `${failedLabel}：${errorDetail}` : isSilentConcluded ? "全程未发言" : visual.statusLabel,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -231,23 +250,30 @@ export function RoundtableSeatStrip({
                 >
                   {memberInitial(displayName)}
                   <span
-                    aria-label={visual.statusLabel}
+                    aria-label={isFailed ? failedLabel : visual.statusLabel}
                     className={cn(
                       "absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-2 ring-surface",
-                      visual.dotClass,
+                      isFailed ? "bg-danger" : visual.dotClass,
                     )}
                   />
                 </span>
                 <span className="max-w-[8rem] truncate font-medium text-fg">{displayName}</span>
-                {isFailed && (
+                {isFailed ? (
                   <span
                     data-testid={`roundtable-seat-failed-tag-${member.name}`}
                     className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-danger-soft px-1.5 py-0 text-micro font-medium text-danger"
                   >
                     <AlertTriangle size={10} aria-hidden />
-                    <span>异常</span>
+                    <span>{failedLabel}</span>
                   </span>
-                )}
+                ) : isSilentConcluded ? (
+                  <span
+                    data-testid={`roundtable-seat-absent-tag-${member.name}`}
+                    className="inline-flex shrink-0 items-center rounded-full border border-border/80 bg-surface px-1.5 py-0 text-micro font-medium text-muted"
+                  >
+                    未发言
+                  </span>
+                ) : null}
                 {member.model && (
                   <span className="hidden items-center gap-0.5 text-micro text-faint sm:inline-flex">
                     <ModelFamilyIcon model={member.model} size={11} className="shrink-0" />
@@ -520,6 +546,11 @@ export function RoundtableSeatStrip({
                     {displayName}
                     {modelLabel ? (
                       <span className="ml-1 font-normal text-muted">（{modelLabel}）</span>
+                    ) : null}
+                    {(member.stepCount ?? 0) === 0 ? (
+                      <span className="ml-1 rounded bg-danger-soft/90 px-1 py-0 text-micro font-medium text-danger">
+                        0 发言
+                      </span>
                     ) : null}
                   </span>
                   <span

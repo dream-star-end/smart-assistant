@@ -187,6 +187,11 @@ export function createDelegateTurnBuffers(
   }
 }
 
+export function normalizeDelegateMaxTurns(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return undefined
+  return Math.max(1, Math.floor(raw))
+}
+
 export function attachSpawnedDelegateSession(
   host: DelegateRuntimeHost,
   deps: DelegateRuntimeDeps,
@@ -204,6 +209,8 @@ export function attachSpawnedDelegateSession(
   const { input, session, isReview, progressRouting, delegateParent, progressCtx, buffers, hooks } = opts
   const progressTarget = progressRouting?.target ?? null
   const nestedProgress = progressRouting?.nested === true
+  const maxTurns = normalizeDelegateMaxTurns(input.maxTurns)
+  ;(session.runner as { setMaxTurns?: (n: number | undefined) => void }).setMaxTurns?.(maxTurns)
   hooks?.onSessionSpawned?.()
   if (session.channel === 'taskboard') {
     session._taskboardLastActivityAt = buffers.getLastChildActivityAt()

@@ -4,6 +4,7 @@
  */
 import { parseMemberResponse, type ParsedMemberResponse } from './parser.js'
 import {
+  DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS,
   resolveRoundtableMemberEffort,
   ROUNDTABLE_MEMBER_TIMEOUT_ERROR,
 } from './planner.js'
@@ -21,6 +22,7 @@ export interface ExecuteMemberTurnInput {
   parentSignal: AbortSignal
   memberAbortControllers: Map<string, AbortController>
   memberTurnTimeoutMs?: number
+  memberMaxTurns?: number
   workspaceDir: string
   parentSessionKey: string
   traceId?: string
@@ -110,6 +112,7 @@ export async function executeRoundtableMemberTurn(
       prompt: input.prompt,
       ...(member.resumeSessionKey ? { resumeSessionKey: member.resumeSessionKey } : {}),
       readOnly: true,
+      maxTurns: input.memberMaxTurns ?? DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS,
       signal,
       workspaceDir: input.workspaceDir,
       parentSessionKey: input.parentSessionKey,
