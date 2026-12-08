@@ -217,7 +217,7 @@ function handleTurnDispatchReceiptFromBridge(
     if (deps.pgPool) {
       try {
         const res = await deps.pgPool.query<{ agent_id?: string | null }>(
-          `SELECT agent_id FROM turn_dispatches WHERE dispatch_id = $1 AND user_id = $2 LIMIT 1`,
+          "SELECT agent_id FROM turn_dispatches WHERE dispatch_id = $1 AND user_id = $2 LIMIT 1",
           [receipt.dispatchId, uid.toString()],
         );
         const agentId =

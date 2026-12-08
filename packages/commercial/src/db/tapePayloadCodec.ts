@@ -111,8 +111,7 @@ export function decodeTapePayload(
  * Deduplicates visible_payload when byte-identical to payload.
  */
 export function encodeColdCasEnvelope(input: ColdCasEnvelopeInput): Buffer {
-  const visibleSameAsPayload =
-    input.visiblePayload !== null && input.visiblePayload.equals(input.payload);
+  const visibleSameAsPayload = Boolean(input.visiblePayload?.equals(input.payload));
   const meta: ColdCasEnvelopeMeta = {
     v: 1,
     payloadLen: input.payload.length,
@@ -325,7 +324,7 @@ export async function decodeTapePayloadAsync(
   }
   const sha256 = parseColdCasBlobRef(options?.coldBlobRef);
   if (!sha256) {
-    throw new Error(`[tapePayloadCodec] missing or invalid cold_blob_ref for cold_cas record`);
+    throw new Error("[tapePayloadCodec] missing or invalid cold_blob_ref for cold_cas record");
   }
   const store = options?.coldStore ?? getDefaultTapeColdBlobStore();
   if (!store) {

@@ -3107,7 +3107,7 @@ describe('OCV5-1146 P0-2a: persist backlog watermark probe prevents interrupt_ta
         })
         assert.equal(probed2, 1, 'OC_V5_PERSIST_BACKLOG_PROBE=0 disables persist backlog probe')
       } finally {
-        if (prevEnv === undefined) delete process.env.OC_V5_PERSIST_BACKLOG_PROBE
+        if (prevEnv === undefined) Reflect.deleteProperty(process.env, 'OC_V5_PERSIST_BACKLOG_PROBE')
         else process.env.OC_V5_PERSIST_BACKLOG_PROBE = prevEnv
       }
     } finally {

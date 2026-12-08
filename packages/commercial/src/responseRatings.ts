@@ -622,7 +622,7 @@ export async function listDownRatings(
     }
     if (candidateIds.length > 0) {
       const verified = await query<{ trace_id: string }>(
-        `SELECT trace_id FROM turn_traces WHERE user_id=$1::bigint AND trace_id = ANY($2::text[]) LIMIT 1`,
+        "SELECT trace_id FROM turn_traces WHERE user_id=$1::bigint AND trace_id = ANY($2::text[]) LIMIT 1",
         [row.user_id, candidateIds],
       );
       row.trace_id = verified.rows[0]?.trace_id ?? null;

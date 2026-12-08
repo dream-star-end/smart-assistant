@@ -506,7 +506,7 @@ export function AuthenticatedWorkspace({
       toast(apiErrorMessage(e, "项目看板暂时打不开，请稍后再试"), "error");
       return false;
     }
-  }, [toast]);
+  }, [authRef, toast]);
   useEffect(() => {
     if (projectHome && projectsLoaded && !homeProject) setProjectHome(null);
   }, [projectHome, projectsLoaded, homeProject, setProjectHome]);

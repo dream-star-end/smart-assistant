@@ -2524,7 +2524,7 @@ describe("userChatBridgeRemotePoolSeal — Codex & Antigravity local fallback + 
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(pgCalls, 2, "OC_V5_PG_ONLY_MIGRATION_INSTALL=0 skips PG CAS when in-memory map misses");
     } finally {
-      if (prevEnv === undefined) delete process.env.OC_V5_PG_ONLY_MIGRATION_INSTALL;
+      if (prevEnv === undefined) Reflect.deleteProperty(process.env, "OC_V5_PG_ONLY_MIGRATION_INSTALL");
       else process.env.OC_V5_PG_ONLY_MIGRATION_INSTALL = prevEnv;
       _clearLegacyColdInstallNegativeCacheForTest();
     }
