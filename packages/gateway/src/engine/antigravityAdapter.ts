@@ -774,6 +774,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     return at
   }
   get isRunning(): boolean { return !!this.active?.proc && !this.active.proc.killed && !this.active.terminal }
+  get hasWarmProcess(): boolean { return Boolean(this.persistentProc?.isAlive) }
   getBoundRepoBinding(): { selectionVersion: number; workspaceDir: string } | null { return null }
 }
 

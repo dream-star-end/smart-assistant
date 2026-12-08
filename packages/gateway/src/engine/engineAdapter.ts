@@ -325,6 +325,9 @@ export interface EngineAdapter extends EventEmitter {
    * the logical-turn hard limit remains authoritative. */
   readonly waitingForUserInput?: boolean
   readonly isRunning: boolean
+  /** True when the adapter retains a warm cross-turn process or remote lane even while
+   * `isRunning` is false between turns, so cold-start `engine_starting` is not re-emitted. */
+  readonly hasWarmProcess?: boolean
   /** 底座最近输出活动时间戳(liveness watchdog 读;submit 开始时会重置写入)。 */
   lastActivityAt: number
   /** Optional engine-owned idle clock for bounded work already in progress.

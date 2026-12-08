@@ -554,7 +554,7 @@ function wireAndRunAttempt(
   runner.on('parse_error', events.handleParseError)
   runner.on('spawn', events.handleSpawn)
   runner.on('model_progress', events.handleModelProgress)
-  if (!runner.isRunning) events.emitStartupPhase('engine_starting')
+  if (!runner.isRunning && !runner.hasWarmProcess) events.emitStartupPhase('engine_starting')
   const capturedAbort = session._externalTurnAbort
   try {
     state.closeHelpAttempt = getSystemHelpRelay(host)?.openAttempt(

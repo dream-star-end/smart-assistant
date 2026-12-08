@@ -5116,6 +5116,23 @@ describe("engine cold-start turn_status", () => {
     assert.deepEqual(statusesOf(events), []);
   });
 
+  test("轮间 isRunning=false 但 hasWarmProcess=true（远端热通道/持久化子进程）:续聊不误发 engine_starting", async () => {
+    const sm = new SessionManager(makeConfigStub());
+    const events: SessionStreamEvent[] = [];
+    const runner = new FakeCcbRunner((r) => {
+      setImmediate(() => {
+        r.emit("model_progress", "call_start");
+        r.text("warm remote follow-up");
+        r.result();
+      });
+    });
+    runner.isRunning = false;
+    const session = makeSession(runner);
+    (session.runner as unknown as { hasWarmProcess?: boolean }).hasWarmProcess = true;
+    await runOneTurn(sm, session, events);
+    assert.deepEqual(statusesOf(events), []);
+  });
+
   test("后继 string 阶段态(compacting)自然覆盖启动态,不额外补 null", async () => {
     const sm = new SessionManager(makeConfigStub());
     const events: SessionStreamEvent[] = [];

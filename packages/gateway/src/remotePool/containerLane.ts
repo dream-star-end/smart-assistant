@@ -240,6 +240,17 @@ export class RemoteContainerLane {
   get lastTurnReusedWarmSession(): boolean {
     return this.lastAdmittedWarmSessionReused
   }
+  get hasWarmRemoteSession(): boolean {
+    return (
+      this.remoteAdmissionAttempted &&
+      !this.remoteAppStoppedProven &&
+      !this.laneStopCompleted &&
+      this.stopRun === undefined &&
+      this.failure === undefined &&
+      !this.promptRefreshRequired &&
+      this.boundNativeSessionId !== undefined
+    )
+  }
 
   /**
    * Non-destructive container-side preheat: warms ToolHost + compiled `Cc5ToolCatalog`

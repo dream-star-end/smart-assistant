@@ -416,4 +416,156 @@ describe('OCV5-1146 P0-2c: non-CCB engine adapters emit unified model_progress',
     await run.summary
     assert.deepEqual(phases, ['call_start', 'thinking_start', 'thinking_stop'])
   })
+
+  test('RemoteEngineAdapter forwards presentation thinking_delta, emits call_start on submit, and deduplicates paired security reasoning deltas', async () => {
+    const executionBackend: RemoteDriverExecutionBackend = {
+      kind: REMOTE_DRIVER_BACKEND,
+      version: 4,
+      engineId: 'antigravity',
+      authorityEngine: 'antigravity',
+      driverId: 'antigravity-v4',
+      driverVersion: '4.0.0',
+      generation: '1',
+      profileId: 'prof-1',
+      authEpoch: 'epoch-1',
+      sessionKey: 'agent:main:webchat:dm:remotemp02',
+      operationId: '66666666-6666-4666-8666-666666666666',
+    }
+    let laneWarm = false
+    const phases: ModelProgressPhase[] = []
+    let phasesAfterSubmit: ModelProgressPhase[] = []
+    const emittedBlocks: Array<{ kind: string; text?: string; messageId?: string }> = []
+    let partialThinkingDuringTurn = ''
+
+    const fakeLane = {
+      binding: { canonicalModel: 'antigravity-gemini-4-neon-remote' },
+      stopped: false,
+      get hasWarmRemoteSession() {
+        return laneWarm
+      },
+      validateTurnSubmission: () => ({ input: 'hi' }),
+      resolveClientToolName: (name: string) => name,
+      interrupt: () => true,
+      stopLane: async () => {},
+      recycleForConfigChange: async () => {
+        laneWarm = false
+      },
+      executeTurn: async (
+        _req: unknown,
+        cbs: {
+          onNativeSession: (id: string) => void
+          onSubmitted: () => void
+          onPresentationItem: (item: { kind: string; text?: string }) => void
+          onSecurityEvent: (ev: RemoteSecurityEvent) => void
+        },
+      ) => {
+        laneWarm = true
+        cbs.onNativeSession('conv-agy-1')
+        cbs.onSubmitted()
+        phasesAfterSubmit = [...phases]
+        // Antigravity path: thinking_delta only via presentation
+        cbs.onPresentationItem({ kind: 'thinking_delta', text: 'Analyze ' })
+        cbs.onPresentationItem({ kind: 'thinking_delta', text: '\n' })
+        // CC/Codex paired path: presentation thinking_delta immediately followed by security textDelta(reasoning)
+        cbs.onPresentationItem({ kind: 'thinking_delta', text: '\n' })
+        cbs.onSecurityEvent({
+          seq: 1,
+          tsMs: 1,
+          payload: { kind: 'textDelta', channel: 'reasoning', delta: '\n' },
+        } as unknown as RemoteSecurityEvent)
+        cbs.onPresentationItem({ kind: 'thinking_delta', text: 'paired step.' })
+        cbs.onSecurityEvent({
+          seq: 2,
+          tsMs: 2,
+          payload: { kind: 'textDelta', channel: 'reasoning', delta: 'paired step.' },
+        } as unknown as RemoteSecurityEvent)
+        partialThinkingDuringTurn = adapter.getPartialSnapshot().thinkingText
+        cbs.onSecurityEvent({
+          seq: 3,
+          tsMs: 3,
+          payload: { kind: 'textDelta', channel: 'answer', delta: 'Final answer.' },
+        } as unknown as RemoteSecurityEvent)
+        const receipt = {
+          receiptVersion: 4,
+          status: 'success',
+          nativeStatus: 'completed',
+          usageMode: 'cumulative',
+          countersFinal: {
+            input_tokens: 10,
+            output_tokens: 5,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+            reasoning_output_tokens: 4,
+          },
+          usage: {
+            inputTokens: 10,
+            outputTokens: 5,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            reasoningTokens: 4,
+            costUsd: 0,
+          },
+        } as unknown as RemoteReceiptV4
+        return { kind: 'settled' as const, receipt, outcome: 'completed', nativeSessionId: 'conv-agy-1' }
+      },
+    }
+    const adapter = Object.create(RemoteEngineAdapter.prototype) as RemoteEngineAdapter
+    EventEmitter.call(adapter)
+    Object.assign(adapter, {
+      executionBackend,
+      engineId: executionBackend.authorityEngine,
+      capabilities: resolveRemoteDriverCapabilities('antigravity', false),
+      lane: fakeLane,
+      _agentId: 'main',
+      _engineSessionId: 'agent:main:webchat:dm:remotemp02',
+      _nativeId: null,
+      _spawnEmitted: false,
+      _model: 'antigravity-gemini-4-neon-remote',
+      _effortLevel: undefined,
+      _toolsets: undefined,
+      _executionTarget: { kind: 'local' },
+      _shuttingDown: false,
+      _threadCumulativeBaseline: { ...ZERO_RAW_USAGE },
+      lastActivityAt: Date.now(),
+    })
+    adapter.on('model_progress', (p: ModelProgressPhase) => phases.push(p))
+
+    assert.equal(adapter.hasWarmProcess, false, 'cold adapter must not claim hasWarmProcess')
+    const run = adapter.submitTurn({
+      ...makeTurnParams((ev) => {
+        if (ev.kind === 'block') {
+          emittedBlocks.push({
+            kind: ev.block.kind,
+            ...('text' in ev.block ? { text: ev.block.text } : {}),
+            ...('messageId' in ev.block && ev.block.messageId ? { messageId: ev.block.messageId } : {}),
+          })
+        }
+      }),
+      thinkingMessageId: 'think-msg-1',
+      assistantMessageId: 'asst-msg-1',
+      modelAuthority: {
+        executionDescriptor: { executionBackend },
+      } as TurnParams['modelAuthority'],
+    })
+    const summary = await run.summary
+    assert.deepEqual(phasesAfterSubmit, ['call_start'], 'onSubmitted must clear startup phase immediately via call_start')
+    assert.deepEqual(phases, ['call_start', 'thinking_start', 'thinking_stop'])
+    const thinkingBlocks = emittedBlocks.filter((b) => b.kind === 'thinking')
+    assert.equal(
+      thinkingBlocks.map((b) => b.text).join(''),
+      'Analyze \n\npaired step.',
+      'presentation thinking_delta must be emitted without duplicating paired security reasoning deltas',
+    )
+    assert.equal(thinkingBlocks[0]?.messageId, 'think-msg-1-s0')
+    assert.equal(partialThinkingDuringTurn, 'Analyze \n\npaired step.')
+    assert.equal(summary?.thinkingText, 'Analyze \n\npaired step.')
+    assert.equal(summary?.assistantText, 'Final answer.')
+
+    // Between turns: isRunning is false, but hasWarmProcess is true so Turn 2+ skips false engine_starting
+    assert.equal(adapter.isRunning, false)
+    assert.equal(adapter.hasWarmProcess, true)
+
+    await adapter.restartForConfigChange()
+    assert.equal(adapter.hasWarmProcess, false, 'recycle must clear hasWarmProcess')
+  })
 })

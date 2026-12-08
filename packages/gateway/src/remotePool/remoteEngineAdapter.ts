@@ -423,7 +423,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
               touchActivity()
               if (!this._spawnEmitted) {
                 this._spawnEmitted = true
-                this.emit('spawn', { resumed: Boolean(this._initialResumeNativeId) })
+                this.emit('spawn', { resumed: Boolean(this._initialResumeNativeId || this._nativeId) })
               }
               if (this._nativeId !== nativeId) {
                 this._nativeId = nativeId
@@ -440,6 +440,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
             },
             onSubmitted: () => {
               resolveSubmitted()
+              modelProgress.markCallStart()
             },
             onSecurityEvent: handleSecurityEvent,
             onPermissionRequest: (request: PermissionRequest) => {
@@ -461,6 +462,8 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
                 nativeId: this._nativeId,
                 requestId: params.requestId,
                 state,
+                params: turnParams,
+                nextOrdinal,
                 onEvent: emitEvent,
               })
             },
@@ -617,6 +620,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
 
   clearSessionId(): void {
     this._nativeId = null
+    this._spawnEmitted = false
     this._threadCumulativeBaseline = { ...ZERO_RAW_USAGE }
   }
 
@@ -709,6 +713,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
   }
 
   restartForConfigChange(): Promise<void> {
+    this._spawnEmitted = false
     return this.lane.recycleForConfigChange()
   }
 
@@ -781,6 +786,10 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
 
   get isRunning(): boolean {
     return this._activeRun !== undefined && !this.lane.stopped
+  }
+
+  get hasWarmProcess(): boolean {
+    return !this._shuttingDown && this._spawnEmitted && this.lane.hasWarmRemoteSession === true
   }
 
   getBoundRepoBinding(): { selectionVersion: number; workspaceDir: string } | null {
