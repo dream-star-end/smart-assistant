@@ -715,6 +715,22 @@ const L0_NON_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] = [
   l0AnchorSpec('OC_V5_CURSOR_CREDENTIAL_UIDS', 'Auth/Security/Secrets', 'adapters-providers', 'L0 shared Cursor credential mount UIDs', 'T2'),
   l0AnchorSpec('OC_V5_CURSOR_OWNER_UID', 'Auth/Security/Secrets', 'adapters-providers', 'L0 Cursor credential owner UID', 'T2'),
   l0AnchorSpec('OC_BOX_EXEC_TARGET_UIDS', 'Auth/Security/Secrets', 'adapters-providers', 'L0 explicit UID allowlist for Box exec target', 'T2'),
+
+  // Wave 1 P0 architecture optimization controls (OCV5-1145/1146/1148)
+  l0AnchorSpec('COMMERCIAL_PG_POOL_MAX', 'Infra/Boot', 'platform-pg', 'PostgreSQL main pool max connection cap (5..50)', 'T1'),
+  l0AnchorSpec('COMMERCIAL_PG_LISTEN_HUB_DISABLED', 'Infra/Boot', 'platform-pg', 'Disable shared PG LISTEN hub and fall back to dedicated clients', 'T1'),
+  l0AnchorSpec('COMMERCIAL_LIVE_FRAME_RETIRED_RETENTION_DAYS', 'Infra/Boot', 'platform-pg', 'Retention days before pruning retired dispatch live frames', 'T1'),
+  l0AnchorSpec('COMMERCIAL_LIVE_FRAME_LEGACY_RETENTION_DAYS', 'Infra/Boot', 'platform-pg', 'Retention days before pruning retired legacy live frames', 'T1'),
+  l0AnchorSpec('COMMERCIAL_TAPE_COMPRESS_WRITE', 'Infra/Boot', 'platform-pg', 'Enable gzip compression on new turn tape payload writes (0/false disables)', 'T1'),
+  l0AnchorSpec('COMMERCIAL_TAPE_COLD_CAS_DIR', 'Infra/Boot', 'platform-pg', 'Local CAS directory for cold turn tape blob storage', 'T2'),
+  l0AnchorSpec('COMMERCIAL_TAPE_COLD_ARCHIVE_ENABLED', 'Infra/Boot', 'platform-pg', 'Enable background cold turn tape CAS archiver scheduler', 'T1'),
+  l0AnchorSpec('COMMERCIAL_TAPE_COLD_ARCHIVE_INTERVAL_MS', 'Infra/Boot', 'platform-pg', 'Cold turn tape archiver tick interval (ms)', 'T1'),
+  l0AnchorSpec('COMMERCIAL_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS', 'Infra/Boot', 'platform-pg', 'Age threshold (days) before offloading finalized cold turn tapes to CAS', 'T1'),
+  l0AnchorSpec('COMMERCIAL_TAPE_COLD_ARCHIVE_BATCH_TAPES', 'Infra/Boot', 'platform-pg', 'Max cold turn tapes processed per archiver tick', 'T1'),
+  l0AnchorSpec('OC_V5_PERSIST_BACKLOG_PROBE', 'Infra/Boot', 'dispatch', 'Enable per-dispatch persist backlog probe in turnDispatchReconciler (0 disables)', 'T1'),
+  l0AnchorSpec('OC_V5_PG_ONLY_MIGRATION_INSTALL', 'Infra/Boot', 'dispatch', 'Route migration install receipts strictly through PG CAS state machine (0 disables)', 'T1'),
+  l0AnchorSpec('OC_GATEWAY_UNIFIED_MODEL_PROGRESS', 'Container/Sandbox/RemotePool', 'gateway-engines', 'Emit unified edge-triggered model_progress heartbeats across all engines (0 disables)', 'T1'),
+  l0AnchorSpec('OC_SELFHEAL_MAX_BODY_BYTES', 'Infra/Boot', 'admin-ops', 'Max inbound selfheal webhook raw body size in bytes', 'T1'),
 ]
 
 // ─── 3. All 28 `system_settings` Keys (26 existing + 2 remote-pool) ──────────
