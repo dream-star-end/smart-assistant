@@ -8,6 +8,7 @@ import {
   tryDispatchSitesOverhaulBrowserRoute,
   tryDispatchSitesPublicAndOauthRoute,
 } from '../http/sitesPublicAndOauthRoutes.js'
+import { enforceRequestContract } from '../http/contractValidator.js'
 import { HttpError, readJsonBody, sendJson } from '../http/util.js'
 import type { SitesService } from './service.js'
 import { SitesError } from './types.js'
@@ -522,7 +523,10 @@ export async function dispatchSitesBrowserRoute(
       return
     }
     if (method === 'PATCH') {
-      const patch = parseSitesBrowserPatchBody(await readJsonObject(req))
+      const patchBody = await readJsonObject(req)
+      // OCV5-1151: boundary contract check (observe-only unless OC_CONTRACT_STRICT_REQ=1).
+      enforceRequestContract('PATCH /api/sites/:slug', patchBody)
+      const patch = parseSitesBrowserPatchBody(patchBody)
       const site = await deps.sites.updateSite(userId, slug, patch)
       sendJson(res, 200, { site })
       return

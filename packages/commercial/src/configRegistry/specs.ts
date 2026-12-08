@@ -544,6 +544,7 @@ const L0_NON_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] = [
   // Security floors & fail-closed gates
   l0AnchorSpec('COMMERCIAL_ENABLED', 'Infra/Boot', 'platform-config', 'Commercial control-plane activation flag', 'T2'),
   l0AnchorSpec('OC_MODEL_AUTHORITY', 'Infra/Boot', 'platform-config', 'Model authority mode fail-closed floor', 'T2'),
+  l0AnchorSpec('OC_CONTRACT_STRICT_REQ', 'Auth/Security/Secrets', 'platform-config', 'REST contract request validation mode: unset/observe (log only, default) | 1/enforce (400) | 0/off', 'T1'),
   l0AnchorSpec('OC_MODEL_AUTHORITY_CUTOVER', 'Infra/Boot', 'platform-config', 'Model authority cutover floor', 'T2'),
   l0AnchorSpec('OC_MODEL_AUTHORITY_PROVISION_REQUIRED', 'Infra/Boot', 'platform-config', 'Require model authority provisioning at boot', 'T2'),
   l0AnchorSpec('OC_DESKTOP_VIRTUAL_CONTAINER', 'Auth/Security/Secrets', 'identity', 'L0 fail-closed gate for desktop virtual containers', 'T2'),

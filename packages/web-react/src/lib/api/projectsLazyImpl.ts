@@ -4,6 +4,16 @@
  * endpoints stay out of the first-screen static closure.
  */
 import type {
+  BillingSubscriptionMeResponseContract,
+  BillingSubscriptionPlansResponseContract,
+  ChatProjectResponseContract,
+  CreateChatProjectRequestContract,
+  DeleteChatProjectResponseContract,
+  ListChatProjectsResponseContract,
+  PatchChatProjectRequestContract,
+  RestoreChatProjectResponseContract,
+} from "@openclaude/protocol/httpContractsTypes";
+import type {
   AuthSession,
   ChatProject,
   DeletedChatProject,
@@ -60,11 +70,11 @@ function parseSubscriptionOrder(p: Promise<Response>): Promise<HupiCreateResult>
 
 export const projectsLazyImpl = {
   listChatProjects: (a: AuthSession): Promise<ChatProject[]> =>
-    jsonOrThrow<{ projects: ChatProject[] }>(
+    jsonOrThrow<ListChatProjectsResponseContract>(
       callWithRefresh(a, (t) =>
         fetch("/api/chat-projects", { credentials: "include", headers: bearerHeaders(t) }),
       ),
-    ).then((b) => b.projects || []),
+    ).then((b) => (b.projects || []) as ChatProject[]),
 
   async uploadFile(
     a: AuthSession,
@@ -90,24 +100,7 @@ export const projectsLazyImpl = {
     ),
 
   getMySubscription: (a: AuthSession): Promise<MySubscription> =>
-    jsonOrThrow<{
-      ok: boolean;
-      data: {
-        subscription: {
-          plan_code: string;
-          plan_name: string;
-          status: string;
-          period_start: string;
-          period_end: string;
-          period_credits: string;
-          monthly_credits: string;
-          price_cents: string;
-          tier: number;
-          paid: boolean;
-        };
-        balance: { wallet: string; period: string; total: string };
-      };
-    }>(
+    jsonOrThrow<BillingSubscriptionMeResponseContract>(
       callWithRefresh(a, (t) =>
         fetch("/api/subscription/me", { credentials: "include", headers: bearerHeaders(t) }),
       ),
@@ -131,9 +124,9 @@ export const projectsLazyImpl = {
 
   createChatProject: (
     a: AuthSession,
-    input: { name: string; instructions?: string; color?: string },
+    input: CreateChatProjectRequestContract,
   ): Promise<ChatProject> =>
-    jsonOrThrow<{ project: ChatProject }>(
+    jsonOrThrow<ChatProjectResponseContract>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard("/api/chat-projects", {
           method: "POST",
@@ -147,17 +140,9 @@ export const projectsLazyImpl = {
   patchChatProject: (
     a: AuthSession,
     id: string,
-    patch: {
-      name?: string;
-      instructions?: string | null;
-      color?: string | null;
-      sortOrder?: number;
-      boardProjectId?: string | null;
-      archived?: boolean;
-      pinned?: boolean;
-    },
+    patch: PatchChatProjectRequestContract,
   ): Promise<ChatProject> =>
-    jsonOrThrow<{ project: ChatProject }>(
+    jsonOrThrow<ChatProjectResponseContract>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/chat-projects/${encodeURIComponent(id)}`, {
           method: "PATCH",
@@ -170,7 +155,7 @@ export const projectsLazyImpl = {
 
   /** pausedCronJobIds: jobs the client paused before deleting; kept for a restore. */
   deleteChatProject: (a: AuthSession, id: string, pausedCronJobIds?: string[]): Promise<void> =>
-    jsonOrThrow<{ ok: true }>(
+    jsonOrThrow<DeleteChatProjectResponseContract>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/chat-projects/${encodeURIComponent(id)}`, {
           method: "DELETE",
@@ -182,17 +167,17 @@ export const projectsLazyImpl = {
     ).then(() => undefined),
 
   listDeletedChatProjects: (a: AuthSession): Promise<DeletedChatProject[]> =>
-    jsonOrThrow<{ projects: DeletedChatProject[] }>(
+    jsonOrThrow<ListChatProjectsResponseContract>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard("/api/chat-projects?deleted=1", { credentials: "include", headers: bearerHeaders(t) }),
       ),
-    ).then((b) => b.projects || []),
+    ).then((b) => (b.projects || []) as DeletedChatProject[]),
 
   restoreChatProject: (
     a: AuthSession,
     id: string,
   ): Promise<{ project: ChatProject; pausedCronJobIds: string[]; relinkedSessionIds: string[] }> =>
-    jsonOrThrow<{ project: ChatProject; pausedCronJobIds?: string[]; relinkedSessionIds?: string[] }>(
+    jsonOrThrow<RestoreChatProjectResponseContract>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/chat-projects/${encodeURIComponent(id)}/restore`, {
           method: "POST",
@@ -453,19 +438,9 @@ export const projectsLazyImpl = {
 
   /** 套餐档列表（GET /api/subscription/plans，公开）。金额/积分字符串大数。 */
   async listSubscriptionPlans(): Promise<SubscriptionPlanWire[]> {
-    const b = await jsonOrThrow<{
-      ok: boolean;
-      data: {
-        plans: Array<{
-          code: string;
-          name: string;
-          price_cents: string;
-          monthly_credits: string;
-          period_days: number;
-          tier: number;
-        }>;
-      };
-    }>(fetchWithExecutionGuard("/api/subscription/plans", { headers: { Accept: "application/json" } }));
+    const b = await jsonOrThrow<BillingSubscriptionPlansResponseContract>(
+      fetchWithExecutionGuard("/api/subscription/plans", { headers: { Accept: "application/json" } }),
+    );
     return (b.data?.plans || []).map((p) => ({
       code: p.code,
       name: p.name,

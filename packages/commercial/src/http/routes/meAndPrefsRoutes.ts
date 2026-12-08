@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { DEFAULT_PROMPT_PRIVACY_SUPPORT, type PromptPrivacySupport } from "@openclaude/protocol";
+import { AuthMeResponseSchema } from "@openclaude/protocol";
+import { contractPayload } from "../contractValidator.js";
 import { ensureFreeSubscription } from "../../billing/subscription.js";
 import { query } from "../../db/queries.js";
 import { appendSetCookie } from "../cookies.js";
@@ -72,33 +74,42 @@ export async function serveMe(
   }
   const lane = await resolveLaneAndApply(req, res, user.id, deps.refreshCookieSecure);
   const studioAvailable = deps.studio ? deps.studio.access.allows({ id: u.id, role: u.role }) : false;
-  sendJson(res, 200, {
-    lane,
-    user: {
-      id: u.id,
-      email: u.email,
-      email_verified: u.email_verified,
-      role: u.role,
-      display_name: u.display_name,
-      avatar_url: u.avatar_url,
-      credits: u.total_credits,
-      wallet_credits: u.wallet_credits,
-      period_credits: u.period_credits,
-      created_at: u.created_at instanceof Date ? u.created_at.toISOString() : u.created_at,
-      studio_available: studioAvailable,
-      org:
-        u.org_id !== null
-          ? {
-              id: u.org_id,
-              name: u.org_name,
-              role: u.org_role,
-              status: u.org_status,
-              billing_enabled: u.org_billing_enabled,
-              billing_delegate: u.org_role === "owner" ? true : u.org_billing_delegate,
-            }
-          : null,
-    },
-  });
+  sendJson(
+    res,
+    200,
+    contractPayload(
+      AuthMeResponseSchema,
+      {
+        lane,
+        user: {
+          id: u.id,
+          email: u.email,
+          email_verified: u.email_verified,
+          role: u.role,
+          display_name: u.display_name,
+          avatar_url: u.avatar_url,
+          credits: u.total_credits,
+          wallet_credits: u.wallet_credits,
+          period_credits: u.period_credits,
+          created_at: u.created_at instanceof Date ? u.created_at.toISOString() : u.created_at,
+          studio_available: studioAvailable,
+          org:
+            u.org_id !== null
+              ? {
+                  id: u.org_id,
+                  name: u.org_name,
+                  role: u.org_role,
+                  status: u.org_status,
+                  billing_enabled: u.org_billing_enabled,
+                  billing_delegate: u.org_role === "owner" ? true : u.org_billing_delegate,
+                }
+              : null,
+        },
+      },
+      undefined,
+      "GET /api/me",
+    ),
+  );
 }
 
 function resolvePromptPrivacySafe(

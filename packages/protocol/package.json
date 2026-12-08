@@ -111,6 +111,21 @@
       "openclaude-precompiled": "./dist/framesTypes.js",
       "default": "./src/framesTypes.ts"
     },
+    "./framesSchema": {
+      "types": "./src/framesSchema.ts",
+      "openclaude-precompiled": "./dist/framesSchema.js",
+      "default": "./src/framesSchema.ts"
+    },
+    "./httpContractsTypes": {
+      "types": "./src/httpContractsTypes.ts",
+      "openclaude-precompiled": "./dist/httpContractsTypes.js",
+      "default": "./src/httpContractsTypes.ts"
+    },
+    "./httpContracts": {
+      "types": "./src/httpContracts.ts",
+      "openclaude-precompiled": "./dist/httpContracts.js",
+      "default": "./src/httpContracts.ts"
+    },
     "./turnErrorTaxonomy": {
       "types": "./src/turnErrorTaxonomy.ts",
       "openclaude-precompiled": "./dist/turnErrorTaxonomy.js",

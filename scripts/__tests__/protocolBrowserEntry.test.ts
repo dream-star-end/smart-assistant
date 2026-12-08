@@ -24,6 +24,7 @@ const PURE_BROWSER_ENTRIES = [
   './engineModels',
   './expertTeamTypes',
   './framesTypes',
+  './httpContractsTypes',
   './idleRecoveryError',
   './liveBrowser',
   './liveUnits',
@@ -54,6 +55,7 @@ const PURE_BROWSER_ENTRIES = [
 const BROWSER_ENTRIES = [
   './browser',
   './frames',
+  './httpContracts',
   './mediaGeneration',
   './research',
   ...PURE_BROWSER_ENTRIES,

@@ -12,6 +12,7 @@ import { RoundtableHandoffPayloadSchema } from './roundtable.js'
 import { SwarmSnapshotWireSchema } from './swarmSnapshotSchema.js'
 import {
   CLIENT_MESSAGE_ID_PATTERN,
+  CLIENT_DEVICE_CLASSES,
   CONTROL_ID_PATTERN,
   MAX_ATTACHMENTS_PER_MESSAGE,
   PROMPT_QUEUE_VERSION_PATTERN,
@@ -126,6 +127,10 @@ export type MediaRef = Static<typeof MediaRef>
 // ───────────────────────────────────────────────
 // Inbound (channel → gateway)
 // ───────────────────────────────────────────────
+export const ClientDeviceClassSchema = Type.Union(
+  CLIENT_DEVICE_CLASSES.map((deviceClass) => Type.Literal(deviceClass)),
+)
+
 export const InboundMessage = Type.Object({
   type: Type.Literal('inbound.message'),
   idempotencyKey: Type.String(),
@@ -313,6 +318,10 @@ export const InboundMessage = Type.Object({
   /** Master-only, database-authoritative default workspace policy. Browser
    * input is always stripped before the master injects this field. */
   _workspaceMode: Type.Optional(SessionWorkspaceMode),
+  /** Device class the browser/desktop client authored this turn on (OCV5-1154). Optional and
+   * strictly enumerated; old clients omit it and the commercial bridge falls back to UA
+   * inference. Wire name MUST stay `clientDeviceClass`. */
+  clientDeviceClass: Type.Optional(ClientDeviceClassSchema),
   ts: Type.Number(),
 })
 export type InboundMessage = Static<typeof InboundMessage>
@@ -895,6 +904,14 @@ export const OutboundMessage = Type.Object({
       // frontend to pick a precise empty-turn notice instead of the old
       // generic "模型本轮未输出新内容" fallback.
       stopReason: Type.Optional(Type.String()),
+      // Runtime markers stamped by the gateway on synthesized finals (OCV5-1151: moved here from
+      // web-react's hand-written `OutboundMessageMeta`). All optional → rolling-compatible.
+      /** 'service_restart' = out-of-band cleanup final pushed during reconnect. */
+      interrupted: Type.Optional(Type.String()),
+      /** 'turn_completed' = hello reconcile synthesized an empty-blocks final. */
+      reconcile: Type.Optional(Type.String()),
+      /** 'tape_commit' = master-synthesized turn_completed after lossless tape commit. */
+      reconcileSource: Type.Optional(Type.String()),
     }),
   ),
 })

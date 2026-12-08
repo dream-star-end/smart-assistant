@@ -15,6 +15,11 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, readJsonBody, sendJson } from "./util.js";
+import {
+  BillingSubscriptionMeResponseSchema,
+  BillingSubscriptionPlansResponseSchema,
+} from "@openclaude/protocol";
+import { contractPayload } from "./contractValidator.js";
 import { requireAuth } from "./auth.js";
 import {
   DEFAULT_RATE_LIMITS,
@@ -49,37 +54,55 @@ export async function handleListSubscriptionPlans(
 
   if (scope === "org") {
     const plans = await listOrgSubscriptionPlans();
-    sendJson(res, 200, {
-      ok: true,
-      data: {
-        plans: plans.map((p) => ({
-          code: p.code,
-          name: p.name,
-          price_cents: p.priceCents.toString(),
-          monthly_credits: p.monthlyCredits.toString(),
-          period_days: p.periodDays,
-          tier: p.tier,
-          min_seats: p.minSeats,
-        })),
-      },
-    });
+    sendJson(
+      res,
+      200,
+      contractPayload(
+        BillingSubscriptionPlansResponseSchema,
+        {
+          ok: true,
+          data: {
+            plans: plans.map((p) => ({
+              code: p.code,
+              name: p.name,
+              price_cents: p.priceCents.toString(),
+              monthly_credits: p.monthlyCredits.toString(),
+              period_days: p.periodDays,
+              tier: p.tier,
+              min_seats: p.minSeats,
+            })),
+          },
+        },
+        undefined,
+        "GET /api/subscription/plans",
+      ),
+    );
     return;
   }
 
   const plans = await listSubscriptionPlans();
-  sendJson(res, 200, {
-    ok: true,
-    data: {
-      plans: plans.map((p) => ({
-        code: p.code,
-        name: p.name,
-        price_cents: p.priceCents.toString(),
-        monthly_credits: p.monthlyCredits.toString(),
-        period_days: p.periodDays,
-        tier: p.tier,
-      })),
-    },
-  });
+  sendJson(
+    res,
+    200,
+    contractPayload(
+      BillingSubscriptionPlansResponseSchema,
+      {
+        ok: true,
+        data: {
+          plans: plans.map((p) => ({
+            code: p.code,
+            name: p.name,
+            price_cents: p.priceCents.toString(),
+            monthly_credits: p.monthlyCredits.toString(),
+            period_days: p.periodDays,
+            tier: p.tier,
+          })),
+        },
+      },
+      undefined,
+      "GET /api/subscription/plans",
+    ),
+  );
 }
 
 // ─── GET /api/subscription/me ────────────────────────────────────────────
@@ -92,28 +115,37 @@ export async function handleGetMySubscription(
   const user = await requireAuth(req, deps.jwtSecret);
   const view = await getUserSubscriptionView(user.id);
   const bal = await getBalanceBreakdown(user.id);
-  sendJson(res, 200, {
-    ok: true,
-    data: {
-      subscription: {
-        plan_code: view.planCode,
-        plan_name: view.planName,
-        status: view.status,
-        period_start: view.periodStart,
-        period_end: view.periodEnd,
-        period_credits: view.periodCredits,
-        monthly_credits: view.monthlyCredits,
-        price_cents: view.priceCents,
-        tier: view.tier,
-        paid: view.paid,
+  sendJson(
+    res,
+    200,
+    contractPayload(
+      BillingSubscriptionMeResponseSchema,
+      {
+        ok: true,
+        data: {
+          subscription: {
+            plan_code: view.planCode,
+            plan_name: view.planName,
+            status: view.status,
+            period_start: view.periodStart,
+            period_end: view.periodEnd,
+            period_credits: view.periodCredits,
+            monthly_credits: view.monthlyCredits,
+            price_cents: view.priceCents,
+            tier: view.tier,
+            paid: view.paid,
+          },
+          balance: {
+            wallet: bal.wallet.toString(),
+            period: bal.period.toString(),
+            total: bal.total.toString(),
+          },
+        },
       },
-      balance: {
-        wallet: bal.wallet.toString(),
-        period: bal.period.toString(),
-        total: bal.total.toString(),
-      },
-    },
-  });
+      _ctx.log,
+      "GET /api/subscription/me",
+    ),
+  );
 }
 
 function parsePlanCode(body: unknown): string {

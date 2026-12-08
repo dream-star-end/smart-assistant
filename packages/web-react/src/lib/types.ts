@@ -12,6 +12,19 @@ import type {
   MarketplaceReviewSource,
   SessionSnapshot,
 } from "@openclaude/protocol/browser";
+// OCV5-1151: REST DTOs are derived from the shared contract (pure type subpath → zero TypeBox in the bundle).
+import type {
+  ChatProjectContract,
+  DeletedChatProjectContract,
+  SessionLastOutcomeContract,
+  SessionMetaContract,
+  SessionRunStateContract,
+  SitesSummaryResponseContract,
+  UserSiteAccessRoleContract,
+  UserSiteCustomDomainStatusContract,
+  UserSiteItemContract,
+  UserSiteVisibilityContract,
+} from "@openclaude/protocol/httpContractsTypes";
 
 export type {
   MarketplaceCapabilityReadiness,
@@ -68,15 +81,11 @@ export type OrgMembershipBrief = {
  * REST 列表走 GET /api/sessions/list（SessionMeta → Session）。
  */
 /** 会话最近一轮的运行态（listSessions 兜底；本 tab 发送中以 isSending 为准）。 */
-export type SessionRunState = "running" | "idle";
+export type SessionRunState = SessionRunStateContract;
 
 /** 会话最近一轮终态。null = 从未跑过 turn，侧栏不显示状态点。 */
-export type SessionLastOutcome =
-  | "completed"
-  | "interrupted"
-  | "crashed"
-  | "not_accepted"
-  | "executed_error";
+export type SessionLastOutcome = SessionLastOutcomeContract;
+
 
 export type Session = {
   id: string;
@@ -108,30 +117,10 @@ export type Session = {
 };
 
 /** GET /api/chat-projects → { projects: ChatProject[] } */
-export type ChatProject = {
-  id: string;
-  name: string;
-  instructions?: string | null;
-  color?: string | null;
-  sortOrder: number;
-  createdAt: number;
-  updatedAt: number;
-  sessionCount: number;
-  boardProjectId?: string | null;
-  /** Archived: hidden from the main list, cron fenced via its archived board. */
-  archivedAt?: number | null;
-  /** Pinned projects are listed first. */
-  pinnedAt?: number | null;
-  template?: "blank" | "repo" | "research" | "writing" | null;
-};
+export type ChatProject = ChatProjectContract;
 
 /** GET /api/chat-projects?deleted=1 — restorable for 30 days. */
-export type DeletedChatProject = {
-  id: string;
-  name: string;
-  deletedAt: number;
-  sessionCount: number;
-};
+export type DeletedChatProject = DeletedChatProjectContract;
 
 /**
  * 聊天项目资产（用户上传的参考资料 + 会话产出物）。
@@ -502,25 +491,7 @@ export type StreamHandlers = {
 // 因此仍走 Bearer + callWithRefresh。messages 内层结构是 P4/P5 的渲染契约，这里宽松 unknown[]。
 
 /** GET /api/sessions/list → { sessions: SessionMeta[] }。列表项，无 messages。 */
-export type SessionMeta = {
-  id: string;
-  agentId: string;
-  title: string;
-  pinned: boolean;
-  createdAt: number;
-  lastAt: number;
-  messageCount: number;
-  updatedAt: number;
-  /** 会话级模型选择(服务端 client_sessions.model_id;缺省 = 该会话从未显式选过)。 */
-  modelId?: string;
-  projectId?: string | null;
-  runState?: SessionRunState;
-  lastOutcome?: SessionLastOutcome | null;
-  lastErrorCode?: string | null;
-  archived?: boolean;
-  unread?: boolean;
-  lastMessagePreview?: string;
-};
+export type SessionMeta = SessionMetaContract;
 
 /**
  * GET /api/sessions/:id（全量或增量）。
@@ -2607,45 +2578,19 @@ export type OrgPayResult = {
   amountCents?: string;
 };
 
-export type UserSiteVisibility = "public" | "password" | "disabled";
+export type UserSiteVisibility = UserSiteVisibilityContract;
 
-export type UserSiteCustomDomainStatus = "none" | "pending" | "verified";
+export type UserSiteCustomDomainStatus = UserSiteCustomDomainStatusContract;
 
-export type UserSiteAccessRole = "owner" | "editor" | "viewer";
+export type UserSiteAccessRole = UserSiteAccessRoleContract;
 export type UserSiteCollaboratorRole = "editor" | "viewer";
 
-export type UserSiteItem = {
-  id: string;
-  slug: string;
-  url: string;
-  accessRole?: UserSiteAccessRole;
-  ownerEmail?: string | null;
-  ownerDisplayName?: string | null;
-  collaboratorCount?: number;
-  customDomain: string | null;
-  customDomainStatus?: UserSiteCustomDomainStatus;
-  customDomainTxtName?: string | null;
-  customDomainTxtValue?: string | null;
-  originSessionId: string | null;
-  hasServerApi: boolean;
-  title: string;
-  visibility: UserSiteVisibility;
-  spaMode: boolean;
-  fileCount: number;
-  sizeBytes: number;
-  contentSha256: string;
-  edgeRevision: number;
+/** Contract item + web-only optional thumbnail hints (not part of the shared wire contract yet). */
+export type UserSiteItem = UserSiteItemContract & {
   hasThumbnail?: boolean;
   thumbnailUpdatedAt?: string | null;
-  createdAt: string;
-  updatedAt: string;
-  lastPublishedAt: string;
 };
 
-export type SitesSummaryResponse = {
-  enabled: boolean;
-  baseDomain: string;
-  maxPerUser: number;
-  maxSiteBytes: number;
+export type SitesSummaryResponse = Omit<SitesSummaryResponseContract, "sites"> & {
   sites: UserSiteItem[];
 };
