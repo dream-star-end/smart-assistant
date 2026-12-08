@@ -1,9 +1,47 @@
 /** Composition takes an explicit master-private ledger; importing this module creates no state. */
 import { createHash } from 'node:crypto'
 import { systemActionRequestHash, type SystemActionStore, type SystemActionReceiptBinding } from '@openclaude/storage'
-import type { SystemActionDetail, SystemActionSummary, SystemActionResult } from '@openclaude/protocol'
+import type { SystemActionChange, SystemActionDetail, SystemActionPreview, SystemActionSummary, SystemActionResult } from '@openclaude/protocol'
 import type { BrowserConfirmationPrincipal } from '../auth/browserConfirmation.js'
 import { type SystemOperationRegistry, SystemOperationRejected, type SystemActor } from './operations.js'
+
+function cleanReceiptText(raw: string, max: number): string {
+  return Array.from(raw, ch => {
+    const n = ch.charCodeAt(0)
+    return n === 127 || (n < 32 && n !== 9 && n !== 10 && n !== 13) ? ' ' : ch
+  }).join('').trim().slice(0, max)
+}
+
+/** Derive compact, redacted before/after receipt rows from a server-generated preview. */
+export function extractReceiptChanges(preview: SystemActionPreview | null | undefined): SystemActionChange[] | undefined {
+  if (!preview) return undefined
+  const changes: SystemActionChange[] = []
+  const usedAfter = new Set<number>()
+  for (const b of preview.before) {
+    if (changes.length >= 16) break
+    const label = cleanReceiptText(b.label, 200)
+    if (!label) continue
+    const matchIdx = preview.after.findIndex((a, idx) => !usedAfter.has(idx) && cleanReceiptText(a.label, 200) === label)
+    if (matchIdx >= 0) {
+      usedAfter.add(matchIdx)
+      const beforeVal = cleanReceiptText(b.value, 500)
+      const afterVal = cleanReceiptText(preview.after[matchIdx]!.value, 500)
+      changes.push(beforeVal && beforeVal !== afterVal
+        ? { label, before: beforeVal, after: afterVal }
+        : { label, after: afterVal })
+    } else {
+      changes.push({ label, after: cleanReceiptText(b.value, 500) })
+    }
+  }
+  for (let i = 0; i < preview.after.length; i++) {
+    if (changes.length >= 16) break
+    if (usedAfter.has(i)) continue
+    const label = cleanReceiptText(preview.after[i]!.label, 200)
+    if (!label) continue
+    changes.push({ label, after: cleanReceiptText(preview.after[i]!.value, 500) })
+  }
+  return changes.length > 0 ? changes : undefined
+}
 function boundDevice(principal: BrowserConfirmationPrincipal, deviceId: string): string {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(deviceId)) throw new SystemOperationRejected('INVALID_INPUT')
   return createHash('sha256').update(JSON.stringify([principal.id, principal.refreshFamilyId, principal.accessJti, deviceId])).digest('hex')
@@ -95,7 +133,9 @@ export class SystemActionsService {
   }
   private async executeClaimForActor(actor: SystemActor, claim: import('@openclaude/storage').SystemActionExecution): Promise<SystemActionSummary> {
     try {
-      const result = await this.registry.execute(actor, claim)
+      const rawResult = await this.registry.execute(actor, claim)
+      const changes = rawResult.changes ?? extractReceiptChanges(claim.preview)
+      const result: SystemActionResult = changes?.length ? { ...rawResult, changes } : rawResult
       return this.ledger.finish(claim, 'succeeded', result)
     } catch (error) {
       if (error instanceof SystemOperationRejected) return this.ledger.finish(claim, 'failed', {

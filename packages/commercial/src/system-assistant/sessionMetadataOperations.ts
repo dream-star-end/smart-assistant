@@ -40,7 +40,17 @@ export function sessionMetadataOperations(deps: SessionMetadataOperationDeps): S
       try {
         const result = await write(runner, args.sessionId, `c:${actor.userId}`, args.patch, args.version)
         if (!result.ok) throw new SystemOperationRejected('NOT_FOUND')
-        return { completion: 'done', summary: '已更新会话名称和置顶状态。', effectReference: `session:${args.sessionId}` }
+        const prevTitle = args.before.title.trim().slice(0, 80) || args.sessionId
+        const nextTitle = (args.patch.title ?? args.before.title).trim().slice(0, 80) || args.sessionId
+        let summary: string
+        if (args.patch.title !== undefined && args.patch.pinned !== undefined) {
+          summary = `已将会话「${prevTitle}」更名为「${nextTitle}」并${args.patch.pinned ? '置顶' : '取消置顶'}。`
+        } else if (args.patch.title !== undefined) {
+          summary = `已将会话「${prevTitle}」更名为「${nextTitle}」。`
+        } else {
+          summary = args.patch.pinned ? `已置顶会话「${prevTitle}」。` : `已取消置顶会话「${prevTitle}」。`
+        }
+        return { completion: 'done', summary, effectReference: `session:${args.sessionId}` }
       } catch (error) { if (error instanceof SessionMetadataConflict) throw new SystemOperationRejected('CONFLICT'); throw error }
     }) },
   }]

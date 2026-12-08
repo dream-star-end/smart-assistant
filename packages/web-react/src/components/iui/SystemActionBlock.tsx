@@ -1,10 +1,11 @@
 import type {
+  SystemActionChange,
   SystemActionDetail,
   SystemActionPreview,
   SystemActionRiskTier,
   SystemActionSummary,
 } from "@openclaude/protocol/browser";
-import { AlertTriangle, CheckCircle2, Info, ShieldAlert } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Info, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useToolCardActions } from "../tool/context";
 import { Badge } from "../ui/Badge";
@@ -174,15 +175,79 @@ function Preview({ value, inModal = false }: { value: SystemActionPreview; inMod
   );
 }
 
+function ReceiptChanges({ changes }: { changes?: SystemActionChange[] }) {
+  if (!changes?.length) return null;
+  return (
+    <dl
+      className="mt-2.5 divide-y divide-border/50 rounded-lg border border-border/60 bg-surface-2/50 px-3 py-1"
+      aria-label="变更明细"
+    >
+      {changes.map((c, i) => {
+        const hasTransition = c.before !== undefined && c.before !== "" && c.before !== c.after;
+        return (
+          <div
+            key={`${i}:${c.label}`}
+            className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 py-1.5 text-caption"
+          >
+            <dt className="shrink-0 text-muted">{c.label}</dt>
+            <dd className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 text-right">
+              {hasTransition && (
+                <>
+                  <span className="max-w-full break-words text-faint line-through">{c.before}</span>
+                  <ArrowRight size={11} className="shrink-0 text-faint" aria-hidden />
+                </>
+              )}
+              <span className="max-w-full break-words font-medium text-fg">
+                {c.after || "已清空"}
+              </span>
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
+function CompactReceiptCard({ detail }: { detail: SystemActionDetail }) {
+  const result = detail.result!;
+  return (
+    <section
+      className="oc-iui my-2 rounded-xl border border-border bg-surface px-3.5 py-3 shadow-xs"
+      data-iui="system-action-receipt"
+      aria-label={detail.title}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-success/12 text-success"
+            aria-hidden
+          >
+            <CheckCircle2 size={13} />
+          </span>
+          <span className="truncate text-body font-medium text-fg">{detail.title}</span>
+        </div>
+        <Badge tone="success" size="sm" className="shrink-0">
+          已生效
+        </Badge>
+      </div>
+      <output className="mt-1.5 block text-body leading-relaxed text-muted">
+        {result.summary}
+      </output>
+      <ReceiptChanges changes={result.changes} />
+    </section>
+  );
+}
+
 function ResultBanner({ detail }: { detail: SystemActionDetail }) {
   if (!detail.result) return null;
   if (detail.state === "succeeded" && detail.result.completion === "done") {
     return (
       <div className="oc-callout oc-callout-success flex items-start gap-2 rounded-md px-3.5 py-2.5">
         <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-success" aria-hidden />
-        <div className="min-w-0 space-y-0.5">
+        <div className="min-w-0 flex-1 space-y-0.5">
           <p className="text-caption font-semibold text-success">已生效</p>
           <output className="block text-body text-fg">{detail.result.summary}</output>
+          <ReceiptChanges changes={detail.result.changes} />
         </div>
       </div>
     );
@@ -191,7 +256,10 @@ function ResultBanner({ detail }: { detail: SystemActionDetail }) {
     return (
       <div className="oc-callout oc-callout-info flex items-start gap-2 rounded-md px-3.5 py-2.5">
         <Info size={15} className="mt-0.5 shrink-0 text-info" aria-hidden />
-        <output className="block min-w-0 text-body text-fg">{detail.result.summary}</output>
+        <div className="min-w-0 flex-1">
+          <output className="block text-body text-fg">{detail.result.summary}</output>
+          <ReceiptChanges changes={detail.result.changes} />
+        </div>
       </div>
     );
   }
@@ -416,6 +484,16 @@ export function SystemActionBlock({
         : detail?.state === "unknown"
           ? ("warning" as const)
           : null;
+  const isCompactReceipt =
+    allowed &&
+    !expired &&
+    !error &&
+    detail?.state === "succeeded" &&
+    detail.result?.completion === "done" &&
+    !detail.preview;
+  if (isCompactReceipt && detail) {
+    return <CompactReceiptCard detail={detail} />;
+  }
   return (
     <>
       <Frame

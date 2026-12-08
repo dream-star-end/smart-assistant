@@ -201,20 +201,32 @@ describe("risk tier visual presentation and direct-applied receipt cards", () =>
     await screen.findByText("低风险");
   });
 
-  it("renders direct-applied low-risk receipt cleanly without confirmation controls", async () => {
+  it("renders direct-applied low-risk receipt as a compact card with structured change diff", async () => {
     const a = actions();
     a.getDetail = vi.fn(async (): Promise<SystemActionDetail> => ({
       ...detail(),
-      operationId: "sessions.archive.update",
-      title: "归档会话",
+      operationId: "projects.update",
+      title: "修改项目信息",
       state: "succeeded",
       preview: null,
-      result: { summary: "已归档会话「需求梳理」", completion: "done", effectReference: "session:s1" },
+      result: {
+        summary: "已更新项目「test」：已归档、已取消置顶。",
+        completion: "done",
+        effectReference: "project:p1",
+        changes: [
+          { label: "项目名称", after: "test" },
+          { label: "归档", before: "否", after: "是" },
+          { label: "置顶", before: "是", after: "否" },
+        ],
+      },
     }));
     render(view(a));
-    await screen.findByText("已归档会话「需求梳理」");
-    expect(screen.getByText("已完成")).toBeVisible();
+    await screen.findByText("已更新项目「test」：已归档、已取消置顶。");
+    expect(screen.getByText("修改项目信息")).toBeVisible();
     expect(screen.getByText("已生效")).toBeVisible();
+    expect(screen.getByLabelText("变更明细")).toBeVisible();
+    expect(screen.getByText("test")).toBeVisible();
+    expect(screen.getByText("归档")).toBeVisible();
     expect(screen.queryByRole("button", { name: "查看并确认" })).not.toBeInTheDocument();
   });
 });

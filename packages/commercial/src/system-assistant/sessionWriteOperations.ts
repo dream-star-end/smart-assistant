@@ -135,7 +135,12 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
           try {
             const res = await patchMeta(runner, args.sessionId, owner(actor), { archived: args.archived }, args.version)
             if (!res.ok) throw new SystemOperationRejected('NOT_FOUND')
-            return { completion: 'done', summary: args.archived ? '已归档该会话。' : '已取消归档该会话。', effectReference: `session:${args.sessionId}` }
+            const sessionLabel = safeLabel(execution.preview.before.find(f => f.label === '会话')?.value, args.sessionId, 80)
+            return {
+              completion: 'done',
+              summary: args.archived ? `已归档会话「${sessionLabel}」。` : `已取消归档会话「${sessionLabel}」。`,
+              effectReference: `session:${args.sessionId}`,
+            }
           } catch (error) {
             if (error instanceof SessionMetadataConflict) throw new SystemOperationRejected('CONFLICT')
             throw error
@@ -189,7 +194,15 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
           try {
             const res = await patchMeta(runner, args.sessionId, owner(actor), { projectId: args.projectId }, args.version)
             if (!res.ok) throw new SystemOperationRejected('NOT_FOUND')
-            return { completion: 'done', summary: args.projectId ? '已将会话移入目标项目。' : '已将会话移出项目。', effectReference: `session:${args.sessionId}` }
+            const sessionLabel = safeLabel(execution.preview.before.find(f => f.label === '会话')?.value, args.sessionId, 80)
+            const targetProject = safeLabel(execution.preview.after.find(f => f.label === '所属项目')?.value, args.projectId ?? '未分组', 80)
+            return {
+              completion: 'done',
+              summary: args.projectId
+                ? `已将会话「${sessionLabel}」移入项目「${targetProject}」。`
+                : `已将会话「${sessionLabel}」移出项目。`,
+              effectReference: `session:${args.sessionId}`,
+            }
           } catch (error) {
             if (error instanceof SessionMetadataConflict) throw new SystemOperationRejected('CONFLICT')
             throw error
@@ -239,7 +252,8 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
           try {
             const res = await patchMeta(runner, args.sessionId, owner(actor), { modelId: args.modelId }, args.version)
             if (!res.ok) throw new SystemOperationRejected('NOT_FOUND')
-            return { completion: 'done', summary: `已将该会话的模型切换为 ${args.modelId}。`, effectReference: `session:${args.sessionId}` }
+            const sessionLabel = safeLabel(execution.preview.before.find(f => f.label === '会话')?.value, args.sessionId, 80)
+            return { completion: 'done', summary: `已将会话「${sessionLabel}」的模型切换为 ${args.modelId}。`, effectReference: `session:${args.sessionId}` }
           } catch (error) {
             if (error instanceof SessionMetadataConflict) throw new SystemOperationRejected('CONFLICT')
             throw error
@@ -298,7 +312,8 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
           try {
             const ok = await deleteSessionInTx(runner, args.sessionId, own, args.version)
             if (!ok) throw new SystemOperationRejected('NOT_FOUND')
-            return { completion: 'done', summary: '已永久删除指定会话。', effectReference: `session:${args.sessionId}` }
+            const sessionLabel = safeLabel(execution.preview.before.find(f => f.label === '会话')?.value, args.sessionId, 80)
+            return { completion: 'done', summary: `已永久删除会话「${sessionLabel}」。`, effectReference: `session:${args.sessionId}` }
           } catch (error) {
             if (error instanceof SessionMetadataConflict) throw new SystemOperationRejected('CONFLICT')
             throw error

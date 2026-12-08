@@ -272,7 +272,12 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
           const exists = await query('SELECT 1 FROM user_remote_mcp_servers WHERE id = $1 AND user_id = $2::bigint', [args.serverId, actor.userId], runner)
           throw new SystemOperationRejected((exists.rowCount ?? 0) > 0 ? 'CONFLICT' : 'NOT_FOUND')
         }
-        return { completion: 'done', summary: '已更新远程 MCP 配置。', effectReference: `remote-mcp:${args.serverId}` }
+        const targetLabel = safeLabel(
+          args.patch.name ?? execution.preview.before.find(f => f.label === '名称')?.value,
+          execution.preview.description.match(/「([^」]+)」/)?.[1] ?? args.serverId,
+          80,
+        )
+        return { completion: 'done', summary: `已更新远程 MCP 服务「${targetLabel}」的配置。`, effectReference: `remote-mcp:${args.serverId}` }
       }),
     },
     {
@@ -320,7 +325,12 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
           const exists = await query('SELECT 1 FROM user_remote_mcp_servers WHERE id = $1 AND user_id = $2::bigint', [args.serverId, actor.userId], runner)
           throw new SystemOperationRejected((exists.rowCount ?? 0) > 0 ? 'CONFLICT' : 'NOT_FOUND')
         }
-        return { completion: 'done', summary: args.enabled ? '已启用该远程 MCP 服务。' : '已停用该远程 MCP 服务。', effectReference: `remote-mcp:${args.serverId}` }
+        const targetLabel = safeLabel(execution.preview.before.find(f => f.label === '服务')?.value, args.serverId, 80)
+        return {
+          completion: 'done',
+          summary: args.enabled ? `已启用远程 MCP 服务「${targetLabel}」。` : `已停用远程 MCP 服务「${targetLabel}」。`,
+          effectReference: `remote-mcp:${args.serverId}`,
+        }
       }),
     },
     {
@@ -372,7 +382,8 @@ export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperati
           const exists = await query('SELECT 1 FROM user_remote_mcp_servers WHERE id = $1 AND user_id = $2::bigint', [args.serverId, actor.userId], runner)
           throw new SystemOperationRejected((exists.rowCount ?? 0) > 0 ? 'CONFLICT' : 'NOT_FOUND')
         }
-        return { completion: 'done', summary: '已永久删除该远程 MCP 服务。', effectReference: `remote-mcp:${args.serverId}` }
+        const deletedLabel = safeLabel(execution.preview.before.find(f => f.label === '服务名称')?.value, args.serverId, 80)
+        return { completion: 'done', summary: `已永久删除远程 MCP 服务「${deletedLabel}」。`, effectReference: `remote-mcp:${args.serverId}` }
       }),
     },
   ]

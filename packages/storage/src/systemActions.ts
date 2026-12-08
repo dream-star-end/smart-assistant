@@ -5,7 +5,7 @@ import { dirname, isAbsolute } from 'node:path'
 import Database from 'better-sqlite3'
 import { parseProfileControlVersion } from './profileControlVersion.js'
 import type {
-  SystemActionDetail, SystemActionExecutor, SystemActionPreview,
+  SystemActionChange, SystemActionDetail, SystemActionExecutor, SystemActionPreview,
   SystemActionResult, SystemActionState, SystemActionSummary,
 } from '@openclaude/protocol'
 
@@ -119,6 +119,19 @@ function validatedResult(result: SystemActionResult): SystemActionResult {
   const safeResult: SystemActionResult = { summary: result.summary, completion: result.completion }
   if (result.code !== undefined) { required(result.code, 200); safeResult.code = result.code }
   if (result.effectReference !== undefined) { required(result.effectReference, 512); safeResult.effectReference = result.effectReference }
+  if (result.changes !== undefined) {
+    if (!Array.isArray(result.changes) || result.changes.length === 0 || result.changes.length > 16) throw new SystemActionError('INVALID_INPUT')
+    const safeChanges: SystemActionChange[] = []
+    for (const item of result.changes) {
+      if (!item || typeof item !== 'object') throw new SystemActionError('INVALID_INPUT')
+      required(item.label, 200)
+      content(item.after, 500)
+      const safeItem: SystemActionChange = { label: item.label, after: item.after }
+      if (item.before !== undefined) { content(item.before, 500); safeItem.before = item.before }
+      safeChanges.push(safeItem)
+    }
+    safeResult.changes = safeChanges
+  }
   if (!['done','accepted','awaiting_user'].includes(result.completion)) throw new SystemActionError('INVALID_INPUT')
   return safeResult
 }
