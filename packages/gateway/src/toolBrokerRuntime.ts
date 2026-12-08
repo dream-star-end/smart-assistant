@@ -51,6 +51,12 @@ import {
 
 export interface GatewayToolBrokerRuntimeOptions extends BaseGatewayToolBrokerRuntimeOptions {
   readonly turnKeepaliveIntervalMs?: number
+  /**
+   * OCV5-1153 rollback switch (`OC_TOOL_BROKER_SYNC_WAL=1`): force the legacy synchronous WAL /
+   * DiskSpill path in the embedded ToolBrokerServer. Resolved by the composition root (this module
+   * never reads `process.env`); omitted → async `node:fs/promises` path.
+   */
+  readonly syncWal?: boolean
 }
 
 export {
@@ -174,6 +180,7 @@ export class GatewayToolBrokerRuntime {
       maxInlinePayloadBytes: opts.maxInlinePayloadBytes ?? TOOL_BROKER_DEFAULT_MAX_INLINE_PAYLOAD_BYTES,
       walDir: this.walDir,
       clock: this.clock,
+      ...(opts.syncWal !== undefined ? { syncWal: opts.syncWal } : {}),
       approvalHandler: (req, signal) => this.approvals.requestApproval(req, signal),
       onDetachedApprovalCard: (card) => this.approvals.handleDetachedApprovalCard(card),
     })
@@ -784,5 +791,8 @@ export class GatewayToolBrokerRuntime {
       this.cancelSessionCalls(sessionKey, 'broker_runtime_disposed')
     }
     this.bashJobs.disposeAll()
+    // Drain in-flight async WAL/Spill writes so a graceful exit never leaves a half-written
+    // attempt/result (OCV5-1153). Fire-and-forget: dispose() stays synchronous for callers.
+    void this.server.shutdown().catch(() => undefined)
   }
 }

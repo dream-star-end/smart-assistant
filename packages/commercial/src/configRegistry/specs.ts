@@ -731,7 +731,13 @@ const L0_NON_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] = [
   l0AnchorSpec('OC_V5_PERSIST_BACKLOG_PROBE', 'Infra/Boot', 'dispatch', 'Enable per-dispatch persist backlog probe in turnDispatchReconciler (0 disables)', 'T1'),
   l0AnchorSpec('OC_V5_PG_ONLY_MIGRATION_INSTALL', 'Infra/Boot', 'dispatch', 'Route migration install receipts strictly through PG CAS state machine (0 disables)', 'T1'),
   l0AnchorSpec('OC_GATEWAY_UNIFIED_MODEL_PROGRESS', 'Container/Sandbox/RemotePool', 'gateway-engines', 'Emit unified edge-triggered model_progress heartbeats across all engines (0 disables)', 'T1'),
+  l0AnchorSpec('OC_TOOL_BROKER_SYNC_WAL', 'Container/Sandbox/RemotePool', 'gateway-engines', 'Rollback switch (=1): force legacy synchronous node:fs WAL/DiskSpill in ToolBrokerServer instead of the async node:fs/promises hot path (OCV5-1153 P1-5a)', 'T1'),
   l0AnchorSpec('OC_SELFHEAL_MAX_BODY_BYTES', 'Infra/Boot', 'admin-ops', 'Max inbound selfheal webhook raw body size in bytes', 'T1'),
+  l0AnchorSpec('OC_MCP_MEMORY_DAEMON', 'Container/Sandbox/RemotePool', 'mcp-memory', 'Kill switch (=0|false|off|no): engines launch the legacy per-session oc-memory-mcp.cjs instead of the thin proxy onto the single container-wide oc-memory-daemon (OCV5-1153 P1-5b)', 'T1'),
+  l0AnchorSpec('OC_MCP_MEMORY_DAEMON_SOCKET', 'Container/Sandbox/RemotePool', 'mcp-memory', 'Explicit Unix socket path for oc-memory-daemon (default <OC_MCP_MEMORY_DAEMON_DIR|/tmp>/oc-memory-<uid>/mcp-<env-fingerprint>.sock, dir 0700, socket 0600)', 'T2'),
+  l0AnchorSpec('OC_MCP_MEMORY_DAEMON_DIR', 'Container/Sandbox/RemotePool', 'mcp-memory', 'Base directory for the private oc-memory-<uid> daemon socket dir', 'T2'),
+  l0AnchorSpec('OC_MCP_MEMORY_DAEMON_IDLE_MS', 'Container/Sandbox/RemotePool', 'mcp-memory', 'oc-memory-daemon exits after this many ms with zero connections (default 600000, 0 = never)', 'T2'),
+  l0AnchorSpec('OC_MCP_MEMORY_DAEMON_CMD', 'Container/Sandbox/RemotePool', 'mcp-memory', 'JSON array [bin,...args] the stdio proxy uses to start the full server / daemon (tests and dev trees; default node + sibling oc-memory-mcp.cjs)', 'T2'),
 ]
 
 // ─── 3. All 28 `system_settings` Keys (26 existing + 2 remote-pool) ──────────
