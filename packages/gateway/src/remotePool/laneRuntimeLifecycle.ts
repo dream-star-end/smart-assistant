@@ -236,9 +236,11 @@ function attachControlServerTracker(
 ): void {
   relay.controlServer.on('request', (req, res) => {
     const target = getLane()
-    const isStreamingEndpoint = req.url === '/session/open' || req.url === '/poll'
+    const urlPath = (req.url ?? '').split('?')[0] ?? ''
+    const isStreamingEndpoint =
+      urlPath === '/session/open' || urlPath === '/poll' || urlPath === '/stream'
     if (target) {
-      if (req.url === '/stop' || isStreamingEndpoint) target.admitReservationUntil = 0
+      if (urlPath === '/stop' || isStreamingEndpoint) target.admitReservationUntil = 0
       if (!isStreamingEndpoint) target.activeControlRequests += 1
     }
     let reqFinished = false

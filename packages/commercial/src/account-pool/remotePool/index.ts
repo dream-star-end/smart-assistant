@@ -13,6 +13,7 @@ export * from './verificationCases.js'
 export * from './verificationExecutor.js'
 export * from './commissioningService.js'
 export * from './driftScheduler.js'
+export * from './nodeRttProbe.js'
 export {
   PRE_DISPATCH_RETRYABLE_ERROR_CODES,
   UnifiedPlacementRouter,

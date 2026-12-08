@@ -45,6 +45,7 @@ import {
   materializeRemoteTurnContentBlocks,
   resolveTrustedMediaRoots,
 } from './remoteMediaMaterializer.js'
+import type { RemotePoolStreamOpener } from './remotePoolTransport.js'
 import {
   Cc5ToolHost,
   REMOTE_V4_TOOL_INPUT_MAX_BYTES,
@@ -94,6 +95,8 @@ export interface RemoteContainerLaneOptions {
     path: string,
     body: Readonly<Record<string, unknown>>,
   ) => Promise<Record<string, unknown>>
+  readonly openStream?: RemotePoolStreamOpener
+  readonly streamHeartbeatMs?: number
   readonly keyring?: AuthorityKeyring
   readonly renewLease?: typeof import('../masterTurnLease.js').renewTurnLease
   readonly leaseRenewAfterMs?: number

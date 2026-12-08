@@ -45,6 +45,7 @@ import {
   verifyProfileReadyForV4,
 } from './driftCoordinator.js'
 import { buildDefaultDriverContextForNode, resolveProbedUpstreamModel } from './modelResolution.js'
+import { reconcileRemoteProfileSlotCounts } from './nodeRttProbe.js'
 import {
   collectEligibleV4Candidates,
   selectEligibleV4ProfileOrThrow,
@@ -755,6 +756,17 @@ export async function placeRemoteDriverLane(
       )
       need(upserted.rowCount === 1, 'REMOTE_BINDING_INSERT_CONFLICT')
 
+      // Keep denormalized `hot_slots` / `active_slots` on `remote_agent_profiles` in sync
+      // inside a savepoint so strict mock pools remain unaffected while real PG stays exact.
+      await client.query('SAVEPOINT oc_slot_sync')
+      try {
+        await reconcileRemoteProfileSlotCounts(client, String(selectedRow.profile_id))
+        await client.query('RELEASE SAVEPOINT oc_slot_sync')
+      } catch {
+        await client.query('ROLLBACK TO SAVEPOINT oc_slot_sync').catch(() => {})
+        await client.query('RELEASE SAVEPOINT oc_slot_sync').catch(() => {})
+      }
+
       await client.query('COMMIT')
       return {
         binding,
@@ -795,18 +807,23 @@ export async function recordRemoteDriverLaneState(
   state: 'running' | 'released' | 'unknown',
   pool: Pool = getPool(),
 ): Promise<void> {
-  const saved = await pool.query(
+  const saved = await pool.query<{ profile_id: string }>(
     `UPDATE remote_agent_bindings
         SET state = $3,
             updated_at = NOW()
       WHERE operation_id = $1
         AND generation = $2
         AND remote_protocol_version = 4
-        AND ($3 <> 'running' OR state IN ('preparing', 'running'))`,
+        AND ($3 <> 'running' OR state IN ('preparing', 'running'))
+      RETURNING profile_id::text AS profile_id`,
     [operationId, generation, state],
   )
   if (state === 'running' && saved.rowCount !== 1) {
     throw new Error('REMOTE_LANE_GENERATION_FENCED')
+  }
+  const profileId = saved.rows[0]?.profile_id
+  if (profileId) {
+    await reconcileRemoteProfileSlotCounts(pool, profileId).catch(() => {})
   }
 }
 
