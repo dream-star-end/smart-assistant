@@ -43,7 +43,12 @@ export interface RoundtableControlOpsContext {
     member: RoundtableMember,
     prompt: string,
     signal: AbortSignal,
-    opts: { blindRound1?: boolean; roundForPost: number; cycleForPost: number },
+    opts: {
+      blindRound1?: boolean
+      roundForPost: number
+      cycleForPost: number
+      buildFreshSessionPrompt?: () => string
+    },
   ) => Promise<{ ok: boolean; consensusSignaled: boolean }>
 }
 
@@ -162,24 +167,36 @@ export function executeSteerRoundtable(
     const recentRoundPosts = ctx.getRecentRoundPosts(Math.max(1, ctx.round))
     const nameMap = ctx.memberNameMap()
     void Promise.all(
-      targets.map((member) =>
-        ctx.runSingleMemberTurn(
+      targets.map((member) => {
+        const steerPromptArgs = {
+          topic: ctx.topic,
+          round: Math.max(1, ctx.round),
+          member,
+          whiteboard: ctx.whiteboard,
+          recentRoundPosts,
+          steerPost: post,
+          memberNameMap: nameMap,
+          isNewlyJoined: member.turnsCompleted === 0,
+          planningBriefing: ctx.planningBriefing,
+        }
+        return ctx.runSingleMemberTurn(
           member,
           buildSteerResponsePrompt({
-            topic: ctx.topic,
-            round: Math.max(1, ctx.round),
-            member,
-            whiteboard: ctx.whiteboard,
-            recentRoundPosts,
-            steerPost: post,
-            memberNameMap: nameMap,
-            isNewlyJoined: member.turnsCompleted === 0,
-            planningBriefing: ctx.planningBriefing,
+            ...steerPromptArgs,
+            freshSessionContext: !member.resumeSessionKey,
           }),
           ctrl.signal,
-          { roundForPost: Math.max(1, ctx.round), cycleForPost: ctx.cycle },
-        ),
-      ),
+          {
+            roundForPost: Math.max(1, ctx.round),
+            cycleForPost: ctx.cycle,
+            buildFreshSessionPrompt: () =>
+              buildSteerResponsePrompt({
+                ...steerPromptArgs,
+                freshSessionContext: true,
+              }),
+          },
+        )
+      }),
     ).then(() => {
       ctx.touchWhiteboardIfPaused()
     })

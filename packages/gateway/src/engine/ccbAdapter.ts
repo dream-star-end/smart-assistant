@@ -266,6 +266,12 @@ interface CcbTurnContext {
   /** OCV5-92: master-admitted spendable budget → hard-stop mid-turn. */
   creditGuard: CreditBudgetGuard
   creditErrorEmitted: boolean
+  /** Per-turn read-only anti-loop tool-call guardrail (defense-in-depth alongside CLI --max-turns). */
+  maxTurnsLimit?: number
+  maxToolCalls?: number
+  toolUseCount: number
+  maxToolCallsError?: string
+  maxToolCallsErrorEmitted: boolean
 }
 
 function toPhantomSignals(telemetry: TelemetryChannel): PhantomSignals {
@@ -279,6 +285,7 @@ function buildTurnSummary(
   nativeCompactionSummary?: string,
   creditExhausted = false,
   nativeIdleReceipt?: { opId: string; digest: string },
+  maxToolCallsError?: string,
 ): TurnSummary {
   if (creditExhausted) {
     // Our own interrupt lands as CCB's cooperative-abort diagnostic (an
@@ -309,6 +316,33 @@ function buildTurnSummary(
       errorKind: 'other',
       errorClass: 'insufficient_credits',
       errorDetail: CREDIT_EXHAUSTED_DETAIL,
+      staleResumeId: false,
+      phantomSignals: toPhantomSignals(telemetry),
+    }
+  }
+  if (maxToolCallsError) {
+    return {
+      usage: {
+        cost: result.cost,
+        inputTokens: result.inputTokens,
+        outputTokens: result.outputTokens,
+        cacheReadTokens: result.cacheReadTokens,
+        cacheCreationTokens: result.cacheCreationTokens,
+        totalTokens: result.totalTokens,
+      },
+      assistantText: result.assistantText,
+      thinkingText: result.thinkingText,
+      assistantSegments: result.assistantSegments,
+      thinkingSegments: result.thinkingSegments,
+      tools: result.tools,
+      runtimeEvents: result.runtimeEvents,
+      stopReason: 'error',
+      numTurns: result.numTurns,
+      isError: true,
+      ...(nativeCompactionSummary ? { nativeCompactionSummary } : {}),
+      ...(nativeIdleReceipt ? { nativeIdleReceipt } : {}),
+      errorKind: 'other',
+      errorDetail: maxToolCallsError,
       staleResumeId: false,
       phantomSignals: toPhantomSignals(telemetry),
     }
@@ -433,6 +467,8 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
   private _interrupting = false
   /** True only after resuming a prior CCB session or submitting >=1 non-slash user turn. */
   private _hasNativeHistory = false
+  /** Optional per-turn agentic loop ceiling propagated to CCB CLI `--max-turns` + tool-call backstop. */
+  private _maxTurns: number | undefined
   /**
    * A0/F3 owner attribution:Bash tool_use_id → 发起它的 turn 上下文。CCB bg bash 的
    * bash_output_tail 在后续 turn 期间仍持续 emit,若一律按 _routeTurn(最近一次
@@ -535,6 +571,16 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
             })
           }
         }
+        if (ctx.maxToolCallsError) {
+          if (e.kind === 'error') return
+          if (e.kind === 'final' && !ctx.maxToolCallsErrorEmitted) {
+            ctx.maxToolCallsErrorEmitted = true
+            params.onEvent({
+              kind: 'error',
+              error: ctx.maxToolCallsError,
+            })
+          }
+        }
         params.onEvent(e as EngineEvent)
         if (e.kind === 'usage') {
           // Parser live usage is the per-turn cumulative (completed calls +
@@ -555,7 +601,25 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
       // tool_use_detected 先于 finalized tool_use block,tool_result block 先于
       // tool_result_detected —— 与旧回调触发点逐一对位。
       // 主 agent-only 桥接事件(与登记解耦,见下方 onBashToolObserved)。
-      onToolUse: (tool) => params.onEvent({ kind: 'tool_use_detected', tool }),
+      onToolUse: (tool) => {
+        params.onEvent({ kind: 'tool_use_detected', tool })
+        if (ctx.maxToolCalls !== undefined && !ctx.maxToolCallsError) {
+          ctx.toolUseCount += 1
+          if (ctx.toolUseCount > ctx.maxToolCalls) {
+            ctx.maxToolCallsError = `本轮只读工具调用超过上限（${ctx.maxToolCalls} 次，maxTurns=${ctx.maxTurnsLimit}），已中止以防死循环`
+            log.warn('ccb turn aborted: max tool calls exceeded', {
+              harness: this.harness,
+              maxTurns: ctx.maxTurnsLimit,
+              maxToolCalls: ctx.maxToolCalls,
+              toolUseCount: ctx.toolUseCount,
+              toolName: tool.name,
+            })
+            if (this._activeTurn === ctx && !ctx.parser.finalized) {
+              this.runner.interrupt()
+            }
+          }
+        }
+      },
       // F5:所有 Bash tool_use(含子 agent)的归属登记入口 —— 只登记 tool_use_id → 本
       // turn ctx(fail-closed:非 Bash id 绝不进 origin map),供 tail 归位(活跃 turn /
       // post-terminal 皆然)。不触发 host bridge(那是 onToolUse 的职责)。
@@ -591,6 +655,7 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
                 nativeCompactionSummary,
                 ctx.creditGuard.isExhausted,
                 nativeIdleReceipt,
+                ctx.maxToolCallsError,
               )
             : null,
         )
@@ -602,6 +667,8 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
         ? 'external'
         : 'native',
     })
+    const maxTurnsLimit = this._maxTurns
+    const maxToolCalls = maxTurnsLimit !== undefined ? Math.max(maxTurnsLimit * 4, maxTurnsLimit) : undefined
     const ctx: CcbTurnContext = {
       parser,
       telemetry,
@@ -611,6 +678,10 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
       pendingPermissionRequestIds: new Set(),
       creditGuard: null as unknown as CreditBudgetGuard,
       creditErrorEmitted: false,
+      maxTurnsLimit,
+      maxToolCalls,
+      toolUseCount: 0,
+      maxToolCallsErrorEmitted: false,
     }
     ctx.creditGuard = new CreditBudgetGuard({
       budgetFen: params.creditBudgetFen,
@@ -910,6 +981,16 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
 
   setEffortLevel(level: string | undefined): void {
     this.runner.setEffortLevel(level)
+  }
+
+  /** Optional per-turn agentic loop cap forwarded to CCB `--max-turns` + tool-call ceiling. */
+  setMaxTurns(maxTurns: number | undefined): void {
+    const normalized =
+      typeof maxTurns === 'number' && Number.isFinite(maxTurns) && maxTurns > 0
+        ? Math.max(1, Math.floor(maxTurns))
+        : undefined
+    this._maxTurns = normalized
+    ;(this.runner as { setMaxTurns?: (n: number | undefined) => void }).setMaxTurns?.(normalized)
   }
 
   /** OCV5-434: see SubprocessRunner.setServiceTier. */

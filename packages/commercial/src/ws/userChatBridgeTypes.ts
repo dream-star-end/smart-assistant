@@ -5,10 +5,13 @@
 
 import {
   isCollaborationMode,
+  isHiddenSystemAgentId,
   normalizeCollabMode,
   parseSwarmSlashCommand,
+  sanitizeExpertTeamPayload,
   type CollaborationMode,
 } from "@openclaude/protocol";
+import { isPlainRecord } from "./bridgeInputGuards.js";
 import type { ModelCatalogCache } from "../billing/modelCatalog.js";
 import type { NodeAgentTarget } from "../compute-pool/nodeAgentClient.js";
 import type { AuthorityKeyCensus } from "./authorityKeyCensus.js";
@@ -241,4 +244,67 @@ export function resolveAntigravitySwarmTurnPolicy(
           ? undefined
           : normalizedCollabMode;
   return { allowSwarmMemberModels, forwardedSwarmMode, forwardedCollabMode };
+}
+
+function isTopLevelInteractiveRoundtableSessionKey(sessionKey: string | null | undefined): boolean {
+  if (typeof sessionKey !== "string") return true;
+  const trimmed = sessionKey.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith("advisor:")) return false;
+  return (
+    !trimmed.includes(":delegate:") &&
+    !trimmed.includes(":cron:") &&
+    !trimmed.includes(":inter:")
+  );
+}
+
+/**
+ * Mirrors gateway `shouldInterceptRoundtableTurn` + `resolveSwarmTurnContext` so master
+ * skips parent Antigravity slot/route admission on turns that the container intercepts
+ * into Roundtable (where planner/member/judge each mint their own delegate routes).
+ * Roundtable handoffs (`collabMode: 'solo' | 'swarm'`) return false and keep parent admission.
+ */
+export function isRoundtableInterceptedAntigravityTurn(args: {
+  parsedFrame: Record<string, unknown>;
+  agentId?: string | null;
+  sessionKey?: string | null;
+  recoveryJob?: { readonly recoveryMode?: string | undefined } | null;
+  env?: NodeJS.ProcessEnv;
+}): boolean {
+  const env = args.env ?? process.env;
+  if (env.OPENCLAUDE_ROUNDTABLE_RUNTIME === "0") return false;
+  const { parsedFrame } = args;
+  if (typeof parsedFrame.channel === "string" && parsedFrame.channel !== "webchat") return false;
+  const content = isPlainRecord(parsedFrame.content) ? parsedFrame.content : null;
+  if (content && content.imageEdit !== undefined) return false;
+  const effectiveAgent =
+    typeof args.agentId === "string" && args.agentId.trim() !== ""
+      ? args.agentId.trim()
+      : typeof parsedFrame.agentId === "string" && parsedFrame.agentId.trim() !== ""
+        ? parsedFrame.agentId.trim()
+        : "main";
+  if (isHiddenSystemAgentId(effectiveAgent)) return false;
+  if (!isTopLevelInteractiveRoundtableSessionKey(args.sessionKey)) return false;
+  const safeExpertTeam = sanitizeExpertTeamPayload(parsedFrame.expertTeam);
+  if (safeExpertTeam?.executionMode === "council") return true;
+  const hasExplicitCollabMode = isCollaborationMode(parsedFrame.collabMode);
+  const normalizedCollabMode = normalizeCollabMode({
+    collabMode: parsedFrame.collabMode,
+    teamMode: parsedFrame.teamMode === true,
+    swarmMode: parsedFrame.swarmMode === true,
+  });
+  const inboundCollabMode =
+    safeExpertTeam && normalizedCollabMode === "solo" && parsedFrame.swarmMode !== true
+      ? "team"
+      : normalizedCollabMode;
+  const rawUserText = content && typeof content.text === "string" ? content.text : "";
+  if (Boolean(parseSwarmSlashCommand(rawUserText)?.matched)) return false;
+  const rawRecovery = content && isPlainRecord(content.recovery) ? content.recovery : null;
+  const isLegacyCheckpoint =
+    !hasExplicitCollabMode &&
+    typeof parsedFrame.swarmMode !== "boolean" &&
+    (args.recoveryJob?.recoveryMode === "checkpoint" ||
+      (rawRecovery?.automatic === true && rawRecovery?.mode === "checkpoint"));
+  if (isLegacyCheckpoint) return false;
+  return inboundCollabMode === "team";
 }

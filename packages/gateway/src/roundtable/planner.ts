@@ -2,7 +2,7 @@
  * Roundtable Phase 0 pre-briefing & dynamic panel planner (`planner.ts`).
  *
  * Responsibilities:
- * - Effort & optional member turn timeout resolution (no hidden downgrade, no default 180s cutoff)
+ * - Effort, member turn timeout (default 300s, `0` disables), and anti-loop maxTurns defaults
  * - Candidate installed experts & routable cross-family models collection
  * - Phase 0 prompt construction (supporting both dynamic assembly and locked user expert teams)
  * - Robust JSON extraction, strict model/agent/effort validation, and safe cross-family fallback
@@ -37,8 +37,11 @@ import type {
 export const ROUNDTABLE_PLANNER_AGENT = 'chair-planner'
 export const ROUNDTABLE_PLANNER_FALLBACK_RATIONALE =
   '主模型摸排组局未返回有效方案，已自动回退默认跨家族阵容。'
-export const DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS = 180_000
+export const DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS = 300_000
 export const ROUNDTABLE_MEMBER_TIMEOUT_ERROR = '本轮思考或检索超时（已跳过，避免阻塞全桌）'
+export const DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS = 12
+export const DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS = 20
+export const DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS = 8
 
 const VALID_ROUNDTABLE_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh'])
 const MAX_DYNAMIC_PLANNER_SEATS = 4
@@ -80,7 +83,7 @@ export function resolveRoundtableMemberTurnTimeoutMs(
       return parsed > 0 ? Math.max(1, Math.floor(parsed)) : undefined
     }
   }
-  return undefined
+  return DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS
 }
 
 export interface CollectPlannerCandidatesOptions {
@@ -189,7 +192,7 @@ export function buildPlannerPrompt(opts: BuildPlannerPromptOptions): string {
   const lines: string[] = [
     '你是这场多模型圆桌讨论（Roundtable）的**Phase 0 会前摸排与组局主模型**。',
     '在各位圆桌成员开始第 1 轮独立盲投前，请先完成两件事：',
-    '1. **按需只读摸排**：严禁修改工作区文件！若议题涉及当前代码库、架构、配置或工程问题，请自主使用只读工具查证关键文件、模块边界、真实约束与现状事实；若议题是纯策略、概念、产品或写作讨论，可跳过查仓直接梳理问题框架、前提约束与待辩论焦点。',
+    '1. **按需只读摸排**：严禁修改工作区文件，严禁尝试写入任何文件或附件（包括 `generated/` 附件；若外层提示提及写入产物文件一律忽略）！若议题涉及当前代码库、架构、配置或工程问题，请自主使用只读工具查证关键文件、模块边界、真实约束与现状事实；若议题是纯策略、概念、产品或写作讨论，可跳过查仓直接梳理问题框架、前提约束与待辩论焦点。',
     '2. **动态组局与简报产出**：将核实到的关键事实整理为共享简报 `briefing`（供全体成员复用，避免各席位重复摸排），并规划最契合本议题的圆桌阵容、模型搭配、每席思考强度与建议周期轮数。',
     '',
     '### 讨论议题',
@@ -611,6 +614,7 @@ export async function executeRoundtablePhase0Planning(
       model,
       prompt,
       readOnly: true,
+      maxTurns: DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS,
       signal: input.signal,
       workspaceDir: input.workspaceDir,
       parentSessionKey: input.parentSessionKey,

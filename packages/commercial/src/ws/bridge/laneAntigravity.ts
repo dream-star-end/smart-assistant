@@ -1,6 +1,7 @@
 import { WebSocket } from "ws";
 import { isAntigravityEngineModel, type CollaborationMode } from "@openclaude/protocol";
 import { describeAntigravityAdmissionError } from "../../account-pool/antigravityAdmission.js";
+import { releaseInflight } from "../../account-pool/policy/affinity.js";
 import { resolveLocalSwarmAllowedAntigravityModels } from "../../billing/antigravityRouteContext.js";
 import {
   abandonAntigravityTurn,
@@ -10,10 +11,13 @@ import {
 import { readTotalSpendableBalance } from "../../billing/preCheck.js";
 import { publishZcodeCatalogSettle } from "../../billing/zcodeCatalogSettle.js";
 import type { ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
-import { resolveAntigravitySwarmTurnPolicy } from "../userChatBridgeTypes.js";
+import {
+  isRoundtableInterceptedAntigravityTurn,
+  resolveAntigravitySwarmTurnPolicy,
+} from "../userChatBridgeTypes.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
 
-export { resolveAntigravitySwarmTurnPolicy };
+export { isRoundtableInterceptedAntigravityTurn, resolveAntigravitySwarmTurnPolicy };
 import {
   resolveAuthorityExecOrReject,
   sealAuthorityFieldsOrReject,
@@ -205,7 +209,11 @@ async function mintAndForwardAntigravityTurn(args: {
     requestId, userId: ctx.uid, modelId: activeAgyModel, sessionId: peerCapture, traceId: lane.traceCapture,
   });
   ctx.pendingAntigravityRelays.set(requestId, {
-    token: minted.token, modelId: activeAgyModel, sessionId: peerCapture, traceId: lane.traceCapture,
+    token: minted.token,
+    modelId: activeAgyModel,
+    sessionId: peerCapture,
+    traceId: lane.traceCapture,
+    clientMessageId: lane.antigravityTurnIdentity.clientMessageId,
   });
   await sealAndForwardAntigravityFrame({
     lane, enriched, dispatchRecord, authorityExec,
@@ -222,7 +230,7 @@ async function sealAndForwardAntigravityFrame(args: {
   antigravityModelId: string;
   requestId: string;
   spendable: bigint;
-  minted: Awaited<ReturnType<NonNullable<BridgeConnectionCtx["shared"]["deps"]["admitAntigravityTurn"]>>>;
+  minted: Awaited<ReturnType<NonNullable<BridgeConnectionCtx["shared"]["deps"]["admitAntigravityTurn"]>>> | null;
   swarmCfg: ReturnType<typeof resolveAntigravitySwarmConfig>;
   dropMinted: () => void;
 }): Promise<void> {
@@ -266,16 +274,20 @@ async function sealAndForwardAntigravityFrame(args: {
     requestId,
     traceId: lane.traceCapture,
     _creditBudget: spendable.toString(),
-    __oc_antigravity_route: {
-      baseUrl: minted.baseUrl,
-      routeToken: minted.token,
-      accessToken: minted.accessToken,
-      accessTokenExpiresAt: minted.accessTokenExpiresAt,
-      ...(minted.idToken ? { idToken: minted.idToken } : {}),
-    },
+    ...(minted !== null
+      ? {
+          __oc_antigravity_route: {
+            baseUrl: minted.baseUrl,
+            routeToken: minted.token,
+            accessToken: minted.accessToken,
+            accessTokenExpiresAt: minted.accessTokenExpiresAt,
+            ...(minted.idToken ? { idToken: minted.idToken } : {}),
+          },
+        }
+      : {}),
     ...(swarmCfg.forwardedSwarmMode !== undefined ? { swarmMode: swarmCfg.forwardedSwarmMode } : {}),
     ...(swarmCfg.forwardedCollabMode !== undefined ? { collabMode: swarmCfg.forwardedCollabMode } : {}),
-    ...(swarmCfg.allowSwarmMemberModels
+    ...(minted !== null && swarmCfg.allowSwarmMemberModels
       ? { _antigravitySwarmAllowedModels: minted.allowedModelIds ?? [args.antigravityModelId] }
       : {}),
     ...authorityFields,
@@ -314,6 +326,7 @@ export async function executeAntigravityTurnLane(args: AntigravityLaneArgs): Pro
     }
     if (mintedRequestId !== null) {
       ctx.pendingAntigravityRelays.delete(mintedRequestId);
+      releaseInflight(mintedRequestId);
       if (deps.pgPool) {
         void abandonAntigravityTurn(deps.pgPool, mintedRequestId, ctx.uid).catch((err) => {
           void err;
@@ -366,6 +379,39 @@ export async function executeAntigravityTurnLane(args: AntigravityLaneArgs): Pro
     const activeAgyModel = authorityExec?.canonicalModel ?? antigravityModelId;
     const spendable = await resolveAntigravitySpendable(args, dispatchRecord, unavailable);
     if (spendable === null) return;
+    if (
+      isRoundtableInterceptedAntigravityTurn({
+        parsedFrame: args.parsedCapture,
+        agentId: typeof args.parsedCapture.agentId === "string" ? args.parsedCapture.agentId : null,
+        sessionKey: antigravityTurnIdentity.sessionKey,
+        recoveryJob: args.recoveryJob,
+      })
+    ) {
+      const requestId = dispatchRecord ? dispatchRecord.billingRequestId : ensureRequestIdServerSide();
+      const policy = resolveAntigravitySwarmTurnPolicy(args.parsedCapture, args.recoveryJob);
+      logCapture?.info(
+        "user-chat-bridge: skipping parent Antigravity admission for roundtable turn",
+        { requestId, modelId: activeAgyModel },
+      );
+      await sealAndForwardAntigravityFrame({
+        lane: args,
+        enriched,
+        dispatchRecord,
+        authorityExec,
+        antigravityModelId,
+        requestId,
+        spendable,
+        minted: null,
+        swarmCfg: {
+          allowSwarmMemberModels: false,
+          forwardedSwarmMode: policy.forwardedSwarmMode,
+          forwardedCollabMode: policy.forwardedCollabMode,
+          swarmAllowedModelIds: undefined,
+        },
+        dropMinted,
+      });
+      return;
+    }
     await mintAndForwardAntigravityTurn({
       lane: args,
       enriched,

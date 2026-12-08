@@ -58,10 +58,49 @@ function renderConflictsSection(whiteboard: RoundtableWhiteboard): string {
     .join('\n')
 }
 
+function escapeMarkdownTableCell(raw: string): string {
+  return raw.replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim()
+}
+
+function summarizeMemberError(raw?: string): string {
+  const cleaned = raw?.replace(/\s+/g, ' ').trim() ?? ''
+  if (!cleaned) return ''
+  return cleaned.length > 80 ? `${cleaned.slice(0, 79)}…` : cleaned
+}
+
+function formatParticipantSuffix(m: RoundtableMember): string {
+  if (m.status === 'killed') return ' · 已离席'
+  if (m.lastOutcome === 'timeout') {
+    return m.turnsCompleted === 0 ? ' · 超时缺席' : ' · 部分轮次超时'
+  }
+  if (m.lastOutcome === 'failed' || Boolean(m.lastError?.trim())) {
+    return m.turnsCompleted === 0 ? ' · 失败缺席' : ' · 部分轮次失败'
+  }
+  if (m.turnsCompleted === 0) return ' · 未发言'
+  return ''
+}
+
+function formatTranscriptMemberStatus(m: RoundtableMember): string {
+  if (m.status === 'killed') {
+    return m.turnsCompleted === 0 ? '已离席（0 发言）' : `已离席（${m.turnsCompleted} 发言）`
+  }
+  const err = summarizeMemberError(m.lastError)
+  if (m.lastOutcome === 'timeout') {
+    const detail = err ? `：${err}` : ''
+    return m.turnsCompleted === 0 ? `超时缺席（0 发言${detail}）` : `超时（${m.turnsCompleted} 发言${detail}）`
+  }
+  if (m.lastOutcome === 'failed' || Boolean(m.lastError?.trim())) {
+    const detail = err ? `：${err}` : ''
+    return m.turnsCompleted === 0 ? `失败缺席（0 发言${detail}）` : `失败（${m.turnsCompleted} 发言${detail}）`
+  }
+  if (m.turnsCompleted === 0) return '未发言（0 发言）'
+  return `正常（${m.turnsCompleted} 发言）`
+}
+
 function buildResolutionMarkdown(input: WriteRoundtableArtifactsInput): string {
   const ts = new Date(input.concludedAt ?? Date.now()).toISOString()
   const participants = input.members
-    .map((m) => `${m.displayName} (\`${m.name}\` / ${m.model}${m.status === 'killed' ? ' · 已离席' : ''})`)
+    .map((m) => `${m.displayName} (\`${m.name}\` / ${m.model}${formatParticipantSuffix(m)})`)
     .join('、')
 
   const sec1 =
@@ -141,7 +180,7 @@ function buildTranscriptMarkdown(input: WriteRoundtableArtifactsInput): string {
 
   for (const m of input.members) {
     lines.push(
-      `| \`${m.name}\` | ${m.displayName} | \`${m.model}\` | ${m.family} | ${m.effort ?? '-'} | ${m.stance ?? '-'} | ${m.status} | $${m.costUsd.toFixed(4)} |`,
+      `| \`${m.name}\` | ${escapeMarkdownTableCell(m.displayName)} | \`${m.model}\` | ${escapeMarkdownTableCell(m.family)} | ${m.effort ?? '-'} | ${escapeMarkdownTableCell(m.stance ?? '-')} | ${escapeMarkdownTableCell(formatTranscriptMemberStatus(m))} | $${m.costUsd.toFixed(4)} |`,
     )
   }
 

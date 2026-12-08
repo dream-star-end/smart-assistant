@@ -21,8 +21,13 @@ let projection: any = { schema: 1, userId: '3', profiles: [{ profile, readiness:
 let status = 200
 let fetches = 0
 const server = createServer((req, res) => {
-  assert.equal(req.url, '/internal/v3/marketplace/sync')
   assert.equal(req.headers.authorization, 'Bearer fixture-token')
+  if (req.url === '/internal/v3/model-catalog') {
+    res.writeHead(404, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: 'not_implemented_in_fixture' }))
+    return
+  }
+  assert.equal(req.url, '/internal/v3/marketplace/sync')
   fetches++
   res.writeHead(status, { 'Content-Type': 'application/json' })
   res.end(JSON.stringify({ skills: [], agents: [], identityCompat: projection }))

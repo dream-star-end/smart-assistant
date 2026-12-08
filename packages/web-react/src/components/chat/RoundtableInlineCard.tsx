@@ -60,7 +60,11 @@ export function RoundtableInlineCard({
   const plannerModelLabel = humanizeSwarmModel(rtMeta?.plannerModel);
   const planningRationale = rtMeta?.planningRationale?.trim() || "";
   const liveMembers = snapshot.members.filter((m) => m.status !== "killed");
-  const failedCount = liveMembers.filter((m) => Boolean(m.failed)).length;
+  const isSeatFailed = (m: (typeof liveMembers)[number]) =>
+    m.status !== "killed" && Boolean(m.failed || m.lastError?.trim());
+  const isSeatTimedOut = (m: (typeof liveMembers)[number]) =>
+    isSeatFailed(m) && (m.activity === "本轮超时" || /超时|timeout/i.test(m.lastError ?? ""));
+  const failedCount = liveMembers.filter((m) => isSeatFailed(m)).length;
   const memberByName = new Map(snapshot.members.map((m) => [m.name.toLowerCase(), m]));
   const recentPosts = snapshot.posts.slice(-3);
   const wb = rtMeta?.whiteboard;
@@ -258,15 +262,22 @@ export function RoundtableInlineCard({
                 ]
                   .filter(Boolean)
                   .join(" · ");
-                const isFailed = Boolean(member.failed);
+                const isFailed = isSeatFailed(member);
+                const isTimedOut = isSeatTimedOut(member);
                 const isWorking = active && member.status === "working" && !isFailed;
-                const errorText = member.lastError?.trim() || "本轮执行异常";
+                const isSilentConcluded =
+                  !isFailed &&
+                  !isWorking &&
+                  rtMeta?.stage === "concluded" &&
+                  (member.stepCount ?? 0) === 0;
+                const errorText = member.lastError?.trim() || (isTimedOut ? "本轮思考或检索超时" : "本轮执行异常");
                 return (
                   <button
                     key={member.name}
                     type="button"
                     data-testid={`roundtable-inline-seat-${member.name}`}
                     data-failed={isFailed ? "true" : undefined}
+                    data-timeout={isTimedOut ? "true" : undefined}
                     onClick={() => onOpen({ focusMember: member.name })}
                     disabled={!clickable}
                     className={cn(
@@ -287,7 +298,7 @@ export function RoundtableInlineCard({
                         <span
                           className={cn(
                             "absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-2 ring-surface",
-                            visual.dotClass,
+                            isFailed ? "bg-danger" : visual.dotClass,
                           )}
                         />
                       </span>
@@ -304,7 +315,7 @@ export function RoundtableInlineCard({
                               className="gap-0.5 px-1.5 py-0 text-micro"
                             >
                               <AlertTriangle size={9} aria-hidden />
-                              异常
+                              {isTimedOut ? "超时" : "异常"}
                             </Badge>
                           ) : isWorking ? (
                             <span
@@ -313,6 +324,13 @@ export function RoundtableInlineCard({
                             >
                               <StatusPill tone="running" decorative className="animate-pulse" />
                               思考中
+                            </span>
+                          ) : isSilentConcluded ? (
+                            <span
+                              data-testid={`roundtable-inline-seat-absent-${member.name}`}
+                              className="inline-flex shrink-0 items-center rounded-full border border-border/80 bg-surface px-1.5 py-0 text-micro font-medium text-muted"
+                            >
+                              未发言
                             </span>
                           ) : null}
                         </div>

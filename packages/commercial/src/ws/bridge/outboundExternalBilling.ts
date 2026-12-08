@@ -1,4 +1,7 @@
+import { isClientMessageId } from "@openclaude/protocol";
+import { releaseInflight } from "../../account-pool/policy/affinity.js";
 import {
+  abandonAntigravityTurn,
   settleAntigravityTurnRecord,
   settleLateAntigravityRelayUsage,
 } from "../../billing/antigravitySettle.js";
@@ -12,7 +15,7 @@ import {
 } from "../../billing/zcodeExternalAudit.js";
 import { isPlainRecord } from "../bridgeInputGuards.js";
 import { classifyExternalBillingEngine } from "./enginePolicy.js";
-import type { BridgeConnectionCtx } from "./types.js";
+import type { BridgeConnectionCtx, PendingRelayMeta } from "./types.js";
 
 type ExternalBillingEngineKind = NonNullable<ReturnType<typeof classifyExternalBillingEngine>>;
 
@@ -262,5 +265,88 @@ export function handleExternalEngineBillingFrame(
         external,
       });
       return;
+  }
+}
+
+/**
+ * Release an Antigravity turn's concurrency slot and relay route immediately when
+ * the turn ends without ever emitting `outbound.external_engine_billing`.
+ *
+ * Only callers that prove the turn never started execution (e.g., container-side
+ * `MODEL_AUTHORITY_REJECTED`) may pass `{ abandonTurn: true }` to abandon the PG
+ * `antigravity_turns` row. On ordinary `outbound.message(isFinal:true)`, the
+ * upstream relay may still be finishing its stream and writing `antigravity_relay_usage`,
+ * so we release the concurrency slot and expire the route (blocking new calls)
+ * WITHOUT abandoning the PG ledger row, guaranteeing late billing still settles.
+ */
+export function releaseUnusedAntigravityRelay(
+  ctx: BridgeConnectionCtx,
+  requestId: string,
+  relay: PendingRelayMeta,
+  reason: string,
+  opts?: { readonly abandonTurn?: boolean },
+): void {
+  const abandonTurn = opts?.abandonTurn === true;
+  ctx.pendingAntigravityRelays.delete(requestId);
+  releaseInflight(requestId);
+  const { deps } = ctx.shared;
+  const uid = ctx.uid;
+  ctx.bridgeLog?.info("user-chat-bridge: releasing unused Antigravity turn slot", {
+    requestId,
+    modelId: relay.modelId,
+    sessionId: relay.sessionId,
+    reason,
+    abandonTurn,
+  });
+  void (async () => {
+    await Promise.allSettled([
+      Promise.resolve(deps.expireAntigravityRoute?.(relay.token)),
+      Promise.resolve(deps.expireAntigravityRouteForRequest?.(requestId, uid)),
+    ]);
+    if (!abandonTurn || !deps.pgPool) return;
+    try {
+      await abandonAntigravityTurn(deps.pgPool, requestId, uid, relay.traceId);
+    } catch (err) {
+      ctx.bridgeLog?.warn("user-chat-bridge: unused Antigravity abandon failed", {
+        requestId,
+        reason,
+        err,
+      });
+    }
+  })();
+}
+
+export function releaseUnusedAntigravityTurnOnTerminalOutbound(
+  ctx: BridgeConnectionCtx,
+  parsedOut: Record<string, unknown>,
+): void {
+  if (ctx.pendingAntigravityRelays.size === 0) return;
+  if (parsedOut.type !== "outbound.message" || parsedOut.isFinal !== true) return;
+  const peerObj = isPlainRecord(parsedOut.peer) ? parsedOut.peer : null;
+  const peerId = typeof peerObj?.id === "string" && peerObj.id.length > 0 ? peerObj.id : null;
+  const terminalCmid = isClientMessageId(parsedOut.clientMessageId)
+    ? parsedOut.clientMessageId
+    : null;
+  const terminalTraceId =
+    typeof parsedOut.traceId === "string" && parsedOut.traceId.length > 0
+      ? parsedOut.traceId
+      : null;
+  if (terminalCmid === null && terminalTraceId === null) return;
+  const admittedReqId =
+    terminalCmid !== null
+      ? (ctx.admittedDispatches.get(terminalCmid)?.billingRequestId ?? null)
+      : null;
+  for (const [requestId, relay] of [...ctx.pendingAntigravityRelays.entries()]) {
+    const samePeer =
+      peerId === null || relay.sessionId === null || relay.sessionId === peerId;
+    if (!samePeer) continue;
+    const matched =
+      (admittedReqId !== null && requestId === admittedReqId) ||
+      (terminalCmid !== null && relay.clientMessageId === terminalCmid) ||
+      (terminalTraceId !== null && relay.traceId === terminalTraceId);
+    if (!matched) continue;
+    releaseUnusedAntigravityRelay(ctx, requestId, relay, "terminal_outbound_without_billing", {
+      abandonTurn: false,
+    });
   }
 }

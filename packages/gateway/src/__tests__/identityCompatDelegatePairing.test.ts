@@ -29,6 +29,11 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify({ traceId: randomBytes(16).toString('hex') }))
     return
   }
+  if (req.url === '/internal/v3/model-catalog') {
+    res.writeHead(404, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: 'not_implemented_in_fixture' }))
+    return
+  }
   assert.equal(req.url, '/internal/v3/marketplace/sync')
   fetches++
   res.writeHead(status, { 'Content-Type': 'application/json' })
