@@ -69,7 +69,6 @@ V5_EGRESS_SLOT_A_PORT="18898"
 V5_EGRESS_SLOT_B_PORT="18899"
 V5_HOSTNET_UNIT="openclaude-v5-selfhost-hostnet.service"
 V5_CCB_PROXY_UNIT="openclaude-v5-selfhost-ccb-proxy.service"
-V5_CURSOR_PROXY_UNIT="openclaude-v5-selfhost-cursor-proxy.service"
 V5_SSHGATE_UNIT="openclaude-v5-selfhost-sshgate.service"
 V5_TUNNEL_UNIT="cloudflared-v5-selfhost.service"
 V5_PORT="18790"
@@ -1274,7 +1273,7 @@ sync_boot_scripts_best_effort() {
 assert_aux_execstart_not_worktree() {
   local u line
   [[ "$DRY" == 1 ]] && return 0
-  for u in "$V5_HOSTNET_UNIT" "$V5_CCB_PROXY_UNIT" "$V5_CURSOR_PROXY_UNIT" "$V5_SSHGATE_UNIT"; do
+  for u in "$V5_HOSTNET_UNIT" "$V5_CCB_PROXY_UNIT" "$V5_SSHGATE_UNIT"; do
     line="$(grep -E '^ExecStart=' "/etc/systemd/system/$u" || true)"
     [[ -n "$line" ]] || die "aux unit $u 缺 ExecStart"
     if [[ "$line" == *"/opt/openclaude/openclaude-v5-selfhost/"* && "$line" != *"-live"* ]]; then
@@ -1292,15 +1291,14 @@ install_aux_units() {
   sync_boot_scripts_best_effort
   install_unit "$UNIT_DIR/$V5_HOSTNET_UNIT"
   local u
-  for u in "$V5_CCB_PROXY_UNIT" "$V5_CURSOR_PROXY_UNIT"; do
+  for u in "$V5_CCB_PROXY_UNIT"; do
     cmp -s -- "$UNIT_DIR/$u" "/etc/systemd/system/$u" || AUX_PROXY_UNITS_CHANGED+=("$u")
   done
   install_unit "$UNIT_DIR/$V5_CCB_PROXY_UNIT"
-  install_unit "$UNIT_DIR/$V5_CURSOR_PROXY_UNIT"
   install_unit "$UNIT_DIR/$V5_SSHGATE_UNIT"
   install_unit "$UNIT_DIR/$V5_TUNNEL_UNIT"
   run "systemctl daemon-reload"
-  run "systemctl enable '$V5_HOSTNET_UNIT' '$V5_CCB_PROXY_UNIT' '$V5_CURSOR_PROXY_UNIT' '$V5_SSHGATE_UNIT'"
+  run "systemctl enable '$V5_HOSTNET_UNIT' '$V5_CCB_PROXY_UNIT' '$V5_SSHGATE_UNIT'"
   assert_aux_execstart_not_worktree
 }
 
@@ -1310,7 +1308,6 @@ install_units() {
   sync_boot_scripts_best_effort
   install_unit "$UNIT_DIR/$V5_HOSTNET_UNIT"
   install_unit "$UNIT_DIR/$V5_CCB_PROXY_UNIT"
-  install_unit "$UNIT_DIR/$V5_CURSOR_PROXY_UNIT"
   install_unit "$UNIT_DIR/$V5_SSHGATE_UNIT"
   install_unit "$UNIT_DIR/$V5_EGRESS_UNIT"
   install_egress_slot_units_from "$UNIT_DIR" || [[ $? == 2 ]] || die "安装双槽 egress unit 失败"
@@ -1318,7 +1315,7 @@ install_units() {
   install_unit "$UNIT_DIR/$V5_UNIT"
   install_unit "$UNIT_DIR/$V5_TUNNEL_UNIT"
   run "systemctl daemon-reload"
-  run "systemctl enable '$V5_HOSTNET_UNIT' '$V5_CCB_PROXY_UNIT' '$V5_CURSOR_PROXY_UNIT' '$V5_SSHGATE_UNIT'"
+  run "systemctl enable '$V5_HOSTNET_UNIT' '$V5_CCB_PROXY_UNIT' '$V5_SSHGATE_UNIT'"
   assert_aux_execstart_not_worktree
 }
 
@@ -1338,11 +1335,11 @@ refresh_ccb_proxy_path() {
   # pre-cutover step installs the committed HEAD script so port 18991 exists
   # before any new runtime container can receive the proxy env.
   sync_boot_scripts_from "$REPO_ROOT"
-  # OCV5-306 (#2ee979cd): never `systemctl restart` hostnet here. ccb-proxy,
-  # cursor-proxy (the Box exec egress) and sshgate Require= it, so a restart
-  # also bounces both HTTPS proxies and cuts every in-flight Box/CCB stream
-  # mid-turn ("任务执行失败" right after a tool succeeded). setup-host-net.sh is
-  # idempotent, so re-apply it in place and only start what is not running.
+  # OCV5-306 (#2ee979cd): never `systemctl restart` hostnet here. ccb-proxy
+  # and sshgate Require= it, so a restart also bounces the HTTPS proxy and
+  # cuts every in-flight Box/CCB stream mid-turn ("任务执行失败" right after a
+  # tool succeeded). setup-host-net.sh is idempotent, so re-apply it in place
+  # and only start what is not running.
   bash "$BOOT_SCRIPT_DIR/setup-host-net.sh" v5 \
     || die "setup-host-net.sh v5 failed while enabling CCB proxy path"
   systemctl start "$V5_HOSTNET_UNIT" \
@@ -1361,17 +1358,6 @@ refresh_ccb_proxy_path() {
     || die "V5_EGRESS_IN missing 172.31.0.1:18991 RETURN"
   timeout 10 bash -c 'exec 3<>/dev/tcp/172.31.0.1/18991' \
     || die "CCB HTTPS proxy listener 172.31.0.1:18991 is unreachable"
-  if [[ -f /etc/sing-box/openclaude-cursor-egress-proxy.json ]]; then
-    assert_allows selfhost-unit-install \
-      || die "flavor identity refused $V5_CURSOR_PROXY_UNIT"
-    systemctl enable --now "$V5_CURSOR_PROXY_UNIT" \
-      || die "$V5_CURSOR_PROXY_UNIT failed to start"
-    iptables -C V5_EGRESS_IN -d 172.31.0.1 -p tcp --dport 18992 \
-      -m comment --comment "v5 Cursor -> dedicated HTTPS proxy" -j RETURN \
-      || die "V5_EGRESS_IN missing 172.31.0.1:18992 RETURN"
-    timeout 10 bash -c 'exec 3<>/dev/tcp/172.31.0.1/18992' \
-      || die "Cursor HTTPS proxy listener 172.31.0.1:18992 is unreachable"
-  fi
   log "  ✓ CCB HTTPS proxy listener + firewall ready"
 }
 

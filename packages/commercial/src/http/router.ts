@@ -18,6 +18,13 @@ import { verifyCommercialJwtSync } from '../auth/jwtSync.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import { isActiveAdmin, isInMaintenance } from '../middleware/maintenanceMode.js'
 import { MUSE_BRIDGE_PREFIX } from '../muse/protocol.js'
+import {
+  SELFHEAL_CANCEL_WEBHOOK_PATH,
+  SELFHEAL_FUSE_CLEAR_WEBHOOK_PATH,
+  SELFHEAL_RELEASE_WEBHOOK_PATH,
+  SELFHEAL_WEBHOOK_PATH,
+  isSelfhealWebhookPath,
+} from '../selfheal/webhookReceiver.js'
 import { ContainerUnreadyError } from '../ws/userChatBridge.js'
 import { setVerifiedAdminForRequest } from './admin/modelPoolBindings.js'
 import { getBearerToken, getSessionCookieToken } from './authHelpers.js'
@@ -342,6 +349,10 @@ export const COMMERCIAL_PRE_ROUTE_PATHS: readonly {
   { path: '/api/media/', kind: 'prefix', requiresPrefix: false },
   { path: '/api/sessions/:id/swarm/command', kind: 'exact', requiresPrefix: false },
   { path: '/api/webhooks/in/', kind: 'prefix', requiresPrefix: true },
+  { path: SELFHEAL_WEBHOOK_PATH, kind: 'exact', requiresPrefix: true },
+  { path: SELFHEAL_CANCEL_WEBHOOK_PATH, kind: 'exact', requiresPrefix: true },
+  { path: SELFHEAL_RELEASE_WEBHOOK_PATH, kind: 'exact', requiresPrefix: true },
+  { path: SELFHEAL_FUSE_CLEAR_WEBHOOK_PATH, kind: 'exact', requiresPrefix: true },
 ]
 
 export function sanitizeCommercialLogPath(pathname: string): string {
@@ -390,7 +401,7 @@ export function createCommercialHandler(
       path === '/api/changelog' ||
       path === '/api/auth/logout' ||
       path === '/api/auth/refresh' ||
-      path.startsWith(SELFHEAL_REPAIRS_PREFIX)
+      path.startsWith(SELFHEAL_REPAIRS_PREFIX) || isSelfhealWebhookPath(path)
     if (isOursForMaintenance && !isAllowlistForMaintenance && (await isInMaintenance())) {
       const token = extractTokenFromReq(req)
       const adminOk = await isActiveAdmin(req, token, deps.jwtSecret)

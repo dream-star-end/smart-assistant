@@ -1983,6 +1983,7 @@ if [[ -n "$_systemd_run_bin" ]]; then
     --slice="$HOST_SLICE" \
     --unit="$_SCOPE_UNIT" \
     --property=OOMPolicy=kill \
+    --property=CollectMode=inactive-or-failed \
     --description="oc-host-cmd ${_POOL} (${CALLER_SESSION})" \
     -- /bin/bash -c "$_OOM_EXEC_SH" _ "$HEAVY_OOM_SCORE_ADJ" "$OOM_SCORE_ADJ_FILE" "$_RAW_CMD" "$_READY_FILE" "$_GATE_PID" \
     <&3 3<&- 9>&- &

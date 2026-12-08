@@ -17,6 +17,12 @@ import { verifyCommercialJwtSync } from '../../auth/jwtSync.js'
 import { dialTunnelSocket as defaultTunnelDial } from '../../compute-pool/nodeAgentClient.js'
 import { getHostById as computePoolGetHostById } from '../../compute-pool/queries.js'
 import type { Logger } from '../../logging/logger.js'
+import {
+  dispatchSelfhealWebhook,
+  getSelfhealReceiverConfig,
+  isLoopbackAddress,
+  isSelfhealWebhookPath,
+} from '../../selfheal/webhookReceiver.js'
 import { containerApiProxy, matchContainerApiProxyRoute } from '../containerApiProxy.js'
 import { containerFileProxy } from '../containerFileProxy.js'
 import { handleCommercialSwarmCommand } from '../containerSwarmCommandProxy.js'
@@ -30,7 +36,9 @@ import {
   REQUEST_ID_HEADER,
   clientIpOf,
   ensureRequestId,
+  readBinaryBody,
   sendError,
+  sendJson,
   setSecurityHeaders,
   userAgentOf,
 } from '../util.js'
@@ -231,6 +239,55 @@ export async function tryHandleExternalAnthropicRoute(input: {
   return false
 }
 
+function firstHeaderValue(value: string | string[] | undefined): string | undefined {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value) && typeof value[0] === 'string') return value[0]
+  return undefined
+}
+
+async function handleSelfhealWebhookPreRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: string,
+): Promise<void> {
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: 'method not allowed' })
+    return
+  }
+  if (!isLoopbackAddress(req.socket.remoteAddress)) {
+    sendJson(res, 403, { error: 'forbidden' })
+    return
+  }
+  const cfg = getSelfhealReceiverConfig()
+  if (!cfg) {
+    sendJson(res, 503, { error: 'selfheal receiver not configured' })
+    return
+  }
+  let rawBody: Buffer
+  try {
+    rawBody = await readBinaryBody(req, cfg.maxBodyBytes)
+  } catch (err) {
+    if (err instanceof HttpError && err.status === 413) {
+      sendJson(res, 413, { error: 'payload too large' })
+      return
+    }
+    throw err
+  }
+  const result = await dispatchSelfhealWebhook(
+    {
+      remoteAddress: req.socket.remoteAddress,
+      method: req.method,
+      path,
+      ts: firstHeaderValue(req.headers['x-selfheal-ts']),
+      nonce: firstHeaderValue(req.headers['x-selfheal-nonce']),
+      sig: firstHeaderValue(req.headers['x-selfheal-sig']),
+      rawBody,
+    },
+    { getConfig: () => cfg },
+  )
+  sendJson(res, result.status, result.body)
+}
+
 export async function tryHandleDirectPreRoute(input: {
   req: IncomingMessage
   res: ServerResponse
@@ -257,9 +314,16 @@ export async function tryHandleDirectPreRoute(input: {
   } = input
 
   const isPublicWebhookIngress = isPublicWebhookIngressPath(path)
+  const isSelfhealWebhook = isSelfhealWebhookPath(path)
   const preRoute = isPublicWebhookIngress
     ? { route: '/api/webhooks/in/:uid/:id/:token', handler: handlePublicWebhookIngress }
-    : isSwarmCommandPath
+    : isSelfhealWebhook
+      ? {
+          route: path,
+          handler: (r: IncomingMessage, w: ServerResponse) =>
+            handleSelfhealWebhookPreRoute(r, w, path),
+        }
+      : isSwarmCommandPath
       ? { route: '/api/sessions/:id/swarm/command', handler: handleCommercialSwarmCommand }
       : isSessionBgTasksPath
         ? {
