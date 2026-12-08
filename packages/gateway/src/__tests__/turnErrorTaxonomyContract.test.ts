@@ -181,6 +181,7 @@ describe('turnErrorTaxonomy 契约 — wire OutboundError.code 枚举', () => {
       'platform_credential_expired',
       'box_capacity_held',
       'session_persist_unavailable',
+      'new_session_required',
     ]) {
       assert.ok(wireCodes.includes(code), `wire 枚举缺 ${code}`)
     }

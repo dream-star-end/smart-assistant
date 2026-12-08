@@ -29,6 +29,13 @@ test('display aliases do not modify billing or automatic recovery policy', () =>
   assert.equal(getUserError('ANTIGRAVITY_CREDENTIAL_EXPIRED').code, 'platform_credential_expired')
   assert.equal(getUserError('DISPATCH_NOT_ACCEPTED').code, 'durable_dispatch_unavailable')
   assert.equal(getUserError('RUNNER_ERROR').code, 'runner_crashed')
+  for (const raw of ['new_session_required', 'CC5_BACKEND_REQUIRES_NEW_SESSION', 'CC5_BACKEND_SCOPE_CHANGED_NEW_CHAT_REQUIRED']) {
+    const entry = getUserError(raw)
+    assert.equal(entry.code, 'new_session_required', raw)
+    assert.equal(entry.retryable, false, raw)
+    assert.ok(entry.actions.includes('new_session'), raw)
+    assert.match(entry.message, /新开一个对话/, raw)
+  }
   assert.deepEqual(turnErrorSemantics('PROMPT_TOO_LARGE'), { retryable: false, cta: 'none' })
 })
 

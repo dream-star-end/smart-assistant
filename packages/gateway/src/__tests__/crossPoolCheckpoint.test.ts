@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -29,6 +29,10 @@ import {
   savePendingCheckpointWithGeneration,
 } from '../sessionCheckpointStore.js'
 import { SessionManager } from '../sessionManager.js'
+import { assertFreshCc5Session } from '../cc5SessionBackend.js'
+import { CCB_RESUME_HISTORY_CONTEXT_VERSION } from '../resumeStore.js'
+import { AuthorityStateRuntime } from '../turnAuthorityRuntime.js'
+import { InMemorySessionAuthorityStore } from '../storageSeam/index.js'
 import { setV3MasterSinkSingleton } from '../v3MasterSink.js'
 
 function sha256(text: string): string {
@@ -727,6 +731,355 @@ describe('OCV5-902 P0-1: gateway crossPoolCheckpoint & savePendingCheckpointWith
       setV3MasterSinkSingleton(null)
       clearPendingCheckpoint(sessionKey)
       await sm.shutdownAll().catch(() => {})
+    }
+  })
+
+  it('OCV5-1156 E2E: local_container (epoch 2) -> remote_pool (epoch 3, tape_rebuilt) persists remotev4: without 409 quarantine and resumes cleanly after container restart', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'ocv5-1156-e2e-'))
+    const resumeFile = join(tmpDir, 'resume-map.json')
+    const ckptDir = join(tmpDir, 'checkpoints')
+    const sessionKey = `agent:main:webchat:dm:ocv5-1156-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const localUuid = '5cb83340-1111-4222-8333-444444444444'
+    const operationId = 'b93af97c-1111-4222-8333-444444444444'
+    const remoteV4Id = `remotev4:${operationId}:99999999-aaaa-4bbb-8ccc-dddddddddddd`
+    const remoteV4IdTurn2 = `remotev4:${operationId}:88888888-aaaa-4bbb-8ccc-dddddddddddd`
+    const remoteBackend: RemoteExecutionBackend = Object.freeze({
+      kind: REMOTE_DRIVER_BACKEND,
+      version: 4 as const,
+      driverId: 'cc',
+      driverVersion: '5.0.0',
+      engineId: 'cc',
+      authorityEngine: 'ccb' as const,
+      sessionKey,
+      operationId,
+      generation: '1',
+      profileId: 'prof-ocv5-1156',
+      authEpoch: 'epoch-1',
+    })
+    const poolMigration = {
+      migrationId: 'mig-ocv5-1156-0001',
+      placementEpoch: 3,
+      allowBackendTransition: true as const,
+      continuityTier: 'tape_rebuilt' as const,
+    }
+
+    const authorityStore = new InMemorySessionAuthorityStore()
+    // Master PG after committing cross-pool local_container (epoch 2) -> remote_pool (epoch 3, tape_rebuilt):
+    // Defect A fix ensures nativeSessionId is cleared to NULL at epoch 3.
+    await authorityStore.upsertPointer('c:3', {
+      sessionKey,
+      placementEpoch: 3,
+      poolKind: 'remote_pool',
+      engine: 'ccb',
+      nativeSessionId: null,
+      operationId,
+      profileId: 'prof-ocv5-1156',
+      capsuleId: null,
+      history: [],
+      rejectedIds: [],
+      promptCacheMeta: null,
+      usageBaseline: null,
+      historyContextVersion: null,
+      promotedFromHistory: false,
+      migrationState: 'active',
+      activeMigrationId: null,
+      updatedAt: new Date().toISOString(),
+    })
+
+    const createdOpts: EngineCreateOpts[] = []
+    class FakeMigratedRemoteAdapter extends EventEmitter implements EngineAdapter {
+      readonly executionBackend?: RemoteExecutionBackend
+      readonly engineId = 'ccb'
+      readonly capabilities = {
+        billingMode: 'proxy' as const,
+        supportsEffort: true,
+        resumeKind: 'ccb-session' as const,
+        needsServerRequestId: false,
+        historyMode: 'native-resume' as const,
+        permissionModel: 'native' as const,
+        emitsCallUsage: false,
+        emitsToolInputDeltas: false,
+        supportsNativeCompact: false,
+        multimodalInput: 'native' as const,
+      }
+      nativeSessionId: string | null = null
+      model: string | undefined
+      effortLevel: string | undefined
+      toolsets: string[] | undefined
+      executionTarget: ExecutionTarget = { kind: 'local' }
+      pendingToolCalls = 0
+      isRunning = true
+      lastActivityAt = Date.now()
+      constructor(opts: EngineCreateOpts) {
+        super()
+        createdOpts.push(opts)
+        this.executionBackend = opts.executionBackend
+        this.model = opts.model
+        this.nativeSessionId = opts.resumeSessionId ?? null
+      }
+      async start(): Promise<void> {}
+      submitTurn(): EngineTurnRun {
+        throw new Error('NOT_USED')
+      }
+      interrupt(): boolean {
+        return true
+      }
+      async shutdown(): Promise<void> {
+        this.isRunning = false
+      }
+      async waitForOutputDrain(): Promise<void> {}
+      clearSessionId(): void {
+        this.nativeSessionId = null
+      }
+      setModel(m: string | undefined): void {
+        this.model = m
+      }
+      setEffortLevel(l: string | undefined): void {
+        this.effortLevel = l
+      }
+      setTraceId(): void {}
+      async setGoalState(): Promise<void> {}
+      updateConfig(): void {}
+      setToolsets(t: string[] | undefined): void {
+        this.toolsets = t
+      }
+      setExecutionTarget(target: ExecutionTarget): void {
+        this.executionTarget = target
+      }
+      sendPermissionResponse(): boolean {
+        return false
+      }
+      getPartialSnapshot() {
+        return {
+          assistantText: '',
+          thinkingText: '',
+          completedTools: [],
+          assistantSegments: [],
+          thinkingSegments: [],
+          runtimeEvents: [],
+        }
+      }
+      getBoundRepoBinding() {
+        return null
+      }
+    }
+
+    const cfg = {
+      version: 1,
+      gateway: { bind: '127.0.0.1', port: 0, accessToken: '' },
+      auth: { mode: 'subscription', claudeCodePath: '' },
+      sessions: { dbPath: '' },
+      defaults: { model: 'claude-opus-4-6' },
+    } as unknown as OpenClaudeConfig
+    const agent = { id: 'main', model: 'claude-opus-4-6', cwd: process.cwd() } as AgentDef
+
+    const sm1 = new SessionManager(cfg)
+    sm1.getResumeStore().path = resumeFile
+    sm1.getResumeStore().ids.clear()
+    sm1.getResumeStore().provider.clear()
+    // Pre-migration container state: local_container epoch 2 with bare local UUID
+    sm1.getResumeStore().ids.set(sessionKey, localUuid)
+    sm1.getResumeStore().provider.set(sessionKey, 'ccb')
+    const quarantines1: string[] = []
+    const authRt1 = new AuthorityStateRuntime({
+      tenantId: 'c:3',
+      resumeStore: sm1.getResumeStore(),
+      authorityStore,
+      checkpointBaseDir: ckptDir,
+      onConflictQuarantine: (k) => {
+        quarantines1.push(k)
+        sm1.quarantineSessionResume(k)
+      },
+    })
+    authRt1.recordOwnedEpoch(sessionKey, 2)
+    sm1.authorityStateRuntime = authRt1
+
+    registerRemoteDriverAdapter((opts) => new FakeMigratedRemoteAdapter(opts))
+
+    let sm2: SessionManager | undefined
+    let smDegraded: SessionManager | undefined
+    try {
+      // 1. Authorized cross-pool migration (epoch 2 -> 3) creates remote-driver-v4 runner
+      const session1 = await sm1.getOrCreate({
+        sessionKey,
+        peerId: 'ocv5-1156-peer',
+        userId: '7',
+        channel: 'webchat',
+        agent,
+        model: 'claude-opus-4-6-remote',
+        executionAuthority: {
+          source: 'bridge_signed',
+          engine: 'ccb',
+          canonicalModel: 'claude-opus-4-6-remote',
+          executionBackend: remoteBackend,
+        },
+        poolMigration,
+      })
+      await sm1.awaitResumeMapFlush()
+
+      assert.equal(createdOpts.length, 1)
+      assert.equal(createdOpts[0]!.resumeSessionId, undefined, 'stale local UUID must not be fed to remote runner')
+      assert.deepEqual(quarantines1, [], 'authorized migration must NOT trigger self-409 quarantine')
+      assert.equal(authRt1.getOwnedHeadEpoch(sessionKey), 3, 'ownedHeadEpochs must advance to migration epoch 3')
+      assert.equal(sm1.getResumeStore().ids.has(sessionKey), false, 'stale local UUID must be cleared locally')
+
+      // 2. Remote runner finishes turn and emits valid remotev4:<opId>:<nativeId>
+      ;(session1.runner as unknown as FakeMigratedRemoteAdapter).nativeSessionId = remoteV4Id
+      session1.runner.emit('session_id', remoteV4Id)
+      await sm1.awaitResumeMapFlush()
+
+      assert.deepEqual(quarantines1, [], 'remotev4 session_id write-through must NOT trigger 409 quarantine')
+      assert.equal(session1.ccbSessionId, remoteV4Id)
+      assert.equal(sm1.getResumeStore().ids.get(sessionKey), remoteV4Id)
+      const persistedOnDisk = JSON.parse(readFileSync(resumeFile, 'utf8')) as Record<string, { id?: string }>
+      assert.equal(persistedOnDisk[sessionKey]?.id, remoteV4Id, 'remotev4 credential must persist in resume-map.json')
+      const authPtrAfterTurn1 = await authorityStore.getPointer('c:3', sessionKey)
+      assert.equal(authPtrAfterTurn1?.placementEpoch, 3)
+      assert.equal(authPtrAfterTurn1?.poolKind, 'remote_pool')
+      assert.equal(authPtrAfterTurn1?.operationId, operationId)
+      assert.equal(authPtrAfterTurn1?.nativeSessionId, remoteV4Id)
+
+      // 3. Simulate container restart: new SessionManager + new AuthorityStateRuntime loaded from disk
+      sm2 = new SessionManager(cfg)
+      sm2.getResumeStore().path = resumeFile
+      sm2.getResumeStore().ids.clear()
+      sm2.getResumeStore().provider.clear()
+      sm2.getResumeStore().load()
+      assert.equal(sm2.getResumeStore().ids.get(sessionKey), remoteV4Id)
+      const quarantines2: string[] = []
+      const authRt2 = new AuthorityStateRuntime({
+        tenantId: 'c:3',
+        resumeStore: sm2.getResumeStore(),
+        authorityStore,
+        checkpointBaseDir: ckptDir,
+        onConflictQuarantine: (k) => {
+          quarantines2.push(k)
+          sm2!.quarantineSessionResume(k)
+        },
+      })
+      sm2.authorityStateRuntime = authRt2
+
+      // Post-restart assertFreshCc5Session passes WITHOUT poolMigration (no CC5_BACKEND_REQUIRES_NEW_SESSION)
+      await assert.doesNotReject(() =>
+        assertFreshCc5Session({
+          storedResumeId: sm2!.getResumeStore().ids.get(sessionKey),
+          storedResumeProvider: sm2!.getResumeStore().provider.get(sessionKey),
+          executionBackend: remoteBackend,
+          sessionIds: [sessionKey],
+          hasPersistedTurnActivity: async () => true,
+        }),
+      )
+
+      // Post-restart getOrCreate resumes remotev4: head AND confirms ownedHeadEpochs === 3
+      const session2 = await sm2.getOrCreate({
+        sessionKey,
+        peerId: 'ocv5-1156-peer',
+        userId: '7',
+        channel: 'webchat',
+        agent,
+        model: 'claude-opus-4-6-remote',
+        executionAuthority: {
+          source: 'bridge_signed',
+          engine: 'ccb',
+          canonicalModel: 'claude-opus-4-6-remote',
+          executionBackend: remoteBackend,
+        },
+      })
+      assert.equal(createdOpts.length, 2)
+      assert.equal(createdOpts[1]!.resumeSessionId, remoteV4Id)
+      assert.equal(authRt2.getOwnedHeadEpoch(sessionKey), 3, 'matching head on restart must confirm ownedHeadEpochs')
+
+      // Subsequent save after restart writes through cleanly at epoch 3 (zero 409)
+      ;(session2.runner as unknown as FakeMigratedRemoteAdapter).nativeSessionId = remoteV4IdTurn2
+      session2.runner.emit('session_id', remoteV4IdTurn2)
+      await sm2.awaitResumeMapFlush()
+      assert.deepEqual(quarantines2, [])
+      assert.equal((await authorityStore.getPointer('c:3', sessionKey))?.nativeSessionId, remoteV4IdTurn2)
+
+      // 4. Empty local resume-map (clearStaleResume=false) + transient hydrate degradation on authorized migration
+      const skDegraded = `${sessionKey}-degraded`
+      const degradedBackend: RemoteExecutionBackend = Object.freeze({
+        ...remoteBackend,
+        sessionKey: skDegraded,
+      })
+      const degradedV4Id = `remotev4:${operationId}:77777777-aaaa-4bbb-8ccc-dddddddddddd`
+      await authorityStore.upsertPointer('c:3', {
+        sessionKey: skDegraded,
+        placementEpoch: 3,
+        poolKind: 'remote_pool',
+        engine: 'ccb',
+        nativeSessionId: null,
+        operationId,
+        profileId: 'prof-ocv5-1156',
+        capsuleId: null,
+        history: [],
+        rejectedIds: [],
+        promptCacheMeta: null,
+        usageBaseline: null,
+        historyContextVersion: CCB_RESUME_HISTORY_CONTEXT_VERSION,
+        promotedFromHistory: false,
+        migrationState: 'active',
+        activeMigrationId: null,
+        updatedAt: new Date().toISOString(),
+      })
+      let failGetPointerOnce = true
+      const flakyHydrateStore: typeof authorityStore = Object.assign(Object.create(authorityStore), {
+        async getPointer(tenantId: string, key: string) {
+          if (failGetPointerOnce && key === skDegraded) {
+            failGetPointerOnce = false
+            throw new Error('ECONNRESET')
+          }
+          return authorityStore.getPointer(tenantId, key)
+        },
+        upsertPointer: authorityStore.upsertPointer.bind(authorityStore),
+        getEpoch: authorityStore.getEpoch.bind(authorityStore),
+        getLatestCheckpoint: authorityStore.getLatestCheckpoint.bind(authorityStore),
+        saveCheckpoint: authorityStore.saveCheckpoint.bind(authorityStore),
+        ackCheckpoint: authorityStore.ackCheckpoint.bind(authorityStore),
+      })
+      smDegraded = new SessionManager(cfg)
+      smDegraded.getResumeStore().path = join(tmpDir, 'resume-map-degraded.json')
+      smDegraded.getResumeStore().ids.clear()
+      smDegraded.getResumeStore().provider.clear()
+      const quarantinesDegraded: string[] = []
+      const authRtDegraded = new AuthorityStateRuntime({
+        tenantId: 'c:3',
+        resumeStore: smDegraded.getResumeStore(),
+        authorityStore: flakyHydrateStore,
+        checkpointBaseDir: ckptDir,
+        onConflictQuarantine: (k) => {
+          quarantinesDegraded.push(k)
+          smDegraded!.quarantineSessionResume(k)
+        },
+      })
+      smDegraded.authorityStateRuntime = authRtDegraded
+
+      const sessionDegraded = await smDegraded.getOrCreate({
+        sessionKey: skDegraded,
+        peerId: 'ocv5-1156-degraded',
+        userId: '7',
+        channel: 'webchat',
+        agent,
+        model: 'claude-opus-4-6-remote',
+        executionAuthority: {
+          source: 'bridge_signed',
+          engine: 'ccb',
+          canonicalModel: 'claude-opus-4-6-remote',
+          executionBackend: degradedBackend,
+        },
+        poolMigration,
+      })
+      assert.equal(authRtDegraded.getOwnedHeadEpoch(skDegraded), 3)
+      ;(sessionDegraded.runner as unknown as FakeMigratedRemoteAdapter).nativeSessionId = degradedV4Id
+      sessionDegraded.runner.emit('session_id', degradedV4Id)
+      await smDegraded.awaitResumeMapFlush()
+      assert.deepEqual(quarantinesDegraded, [])
+      assert.equal((await authorityStore.getPointer('c:3', skDegraded))?.nativeSessionId, degradedV4Id)
+    } finally {
+      await sm1.shutdownAll().catch(() => {})
+      await sm2?.shutdownAll().catch(() => {})
+      await smDegraded?.shutdownAll().catch(() => {})
+      rmSync(tmpDir, { recursive: true, force: true })
     }
   })
 })

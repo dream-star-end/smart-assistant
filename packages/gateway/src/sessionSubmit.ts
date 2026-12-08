@@ -1035,6 +1035,21 @@ async function buildInitialOrRefreshedSession(args: {
   }
 }
 
+function forgetLocalResumeForMigration(host: SessionSubmitHost, key: string): void {
+  const store = host.getResumeStore?.()
+  if (store) {
+    store.forget(key)
+    return
+  }
+  host._resumeMap.delete(key)
+  host._resumeMapTimestamps.delete(key)
+  host._resumeMapProvider.delete(key)
+  host._resumeMapLastCost.delete(key)
+  host._resumeMapCostImprecise.delete(key)
+  host._resumeMapHistory.delete(key)
+  host._resumeHeadPromotedFromHistory.delete(key)
+}
+
 async function createAndRegisterSession(args: {
   host: SessionSubmitHost
   opts: GetOrCreateOpts
@@ -1060,7 +1075,12 @@ async function createAndRegisterSession(args: {
   const { mappedResumeId, hadSameProviderResume } = resolveMappedResumeForCreate({
     opts, targetEngine: engineId, cwd, repoSessionId, executionBackend, hasAuthorizedMigration,
     storedResumeId: host._resumeMap.get(opts.sessionKey), storedResumeProvider: host._resumeMapProvider.get(opts.sessionKey),
-    parseRemoteV4ResumeId, forgetResumeEntry: (k) => host._forgetResumeEntry(k), saveResumeMap: () => host._saveResumeMap(),
+    parseRemoteV4ResumeId, forgetResumeEntry: (k) => host._forgetResumeEntry(k),
+    forgetLocalResumeForMigration: (k) => forgetLocalResumeForMigration(host, k),
+    adoptAuthorizedMigrationEpoch: (k, epoch) => {
+      host.authorityStateRuntime?.adoptAuthorizedMigrationEpoch?.(k, epoch)
+    },
+    saveResumeMap: () => host._saveResumeMap(),
     resumeIdFor: (k, p, w) => host._resumeIdFor(k, p, w), cursorWorkspacePath: (b, r, pb) => host._cursorWorkspacePath(b, r, pb),
   })
   if (!isEngineEnabled(engineId)) throw new EngineNotEnabledError(engineId)
@@ -1198,7 +1218,20 @@ export async function _getOrCreateExclusive(
         engineId, executionModel, executionBackend, hasAuthorizedMigration, ownsDispatchFence,
         workspaceMode, assertFreshBackendTarget,
       })
-      if (resolved.reused) return resolved.reused
+      if (resolved.reused) {
+        if (
+          hasAuthorizedMigration &&
+          poolMigration &&
+          !resolved.reused.ccbSessionId &&
+          !this._resumeMap.has(opts.sessionKey)
+        ) {
+          this.authorityStateRuntime?.adoptAuthorizedMigrationEpoch?.(
+            opts.sessionKey,
+            poolMigration.placementEpoch,
+          )
+        }
+        return resolved.reused
+      }
       existing = resolved.existing
       identityRefreshSession = resolved.identityRefreshSession
       contextRebuildNotice = resolved.contextRebuildNotice

@@ -2207,4 +2207,110 @@ describe('OCV5-902 P0-1: Cross-Pool Continuity (tape_rebuilt)', () => {
     await new Promise((r) => setTimeout(r, 10))
     assert.equal(pendingMap.has(coldRec.clientMessageId), false, 'running follow-up MUST clear legacy cold_degraded')
   })
+
+  it('OCV5-1156 Defect A: local_container (epoch 2, bare UUID) -> remote_pool (epoch 3, tape_rebuilt) clears stale local nativeSessionId in PG', async () => {
+    const pgPool = new InMemoryContinuityPgPool()
+    const authorityStore = new PgSessionAuthorityStateStore(pgPool)
+    const uid = 88
+    const containerId = 301
+    const sessionKey = 'agent:main:webchat:dm:webmxeog8l997uvf1'
+    const localUuid = '5cb83340-1111-4222-8333-444444444444'
+    const remoteOpId = 'b93af97c-2222-4333-8444-555555555555'
+
+    // Seed epoch 1 -> migrate to local_container epoch 2 with bare local UUID
+    await authorityStore.upsertEnginePointer({
+      userId: uid,
+      sessionKey,
+      poolKind: 'remote_pool',
+      engine: 'ccb',
+      nativeSessionId: 'remote-init-1',
+    })
+    const toLocalBegun = await authorityStore.beginPlacementMigration({
+      userId: uid,
+      sessionKey,
+      expectedPlacementEpoch: 1,
+      fromPlacement: { poolKind: 'remote_pool', engine: 'ccb', driverId: 'cc', placementEpoch: 1 },
+      toPlacement: {
+        poolKind: 'local_container',
+        engine: 'ccb',
+        driverId: 'local-cc',
+        placementEpoch: 2,
+        containerId: String(containerId),
+      },
+    })
+    assert.equal(toLocalBegun.applied, true)
+    if (!toLocalBegun.applied) return
+    const toLocalCommitted = await authorityStore.commitPlacementMigration({
+      migrationId: toLocalBegun.migration.migrationId,
+      userId: uid,
+      sessionKey,
+      continuityTier: 'cold_degraded',
+    })
+    assert.equal(toLocalCommitted.applied, true)
+    if (!toLocalCommitted.applied) return
+    assert.equal(toLocalCommitted.pointer.nativeSessionId, null)
+
+    // Local container executes turn and writes bare local UUID at epoch 2
+    await authorityStore.upsertEnginePointer({
+      userId: uid,
+      sessionKey,
+      poolKind: 'local_container',
+      engine: 'ccb',
+      nativeSessionId: localUuid,
+      expectedPlacementEpoch: 2,
+    })
+    assert.equal((await authorityStore.getEnginePointer(uid, sessionKey))?.nativeSessionId, localUuid)
+
+    // Return to remote_pool (epoch 2 -> 3) with tape_rebuilt
+    const returnResolver = createSelfhostReturnToRemoteGrantResolver({
+      pool: pgPool,
+      selfhost: true,
+      authorityStore,
+      pendingBillingChecker: async () => false,
+      verifyContinuityApplied: async ({ checkpoint }) => ({
+        applied: true,
+        checkpointId: checkpoint.checkpointGeneration,
+      }),
+    })
+    const remoteBackend: RemoteExecutionBackend = Object.freeze({
+      kind: REMOTE_DRIVER_BACKEND,
+      version: 4 as const,
+      driverId: 'cc',
+      driverVersion: '5.0.0',
+      engineId: 'cc',
+      authorityEngine: 'ccb' as const,
+      sessionKey,
+      operationId: remoteOpId,
+      generation: '1',
+      profileId: 'prof-remote-1',
+      authEpoch: 'epoch-1',
+    })
+
+    const grant = await returnResolver({
+      uid,
+      containerId,
+      sessionKey,
+      sessionId: 'webmxeog8l997uvf1',
+      canonicalModel: 'claude-opus-4-6-remote',
+      engine: 'ccb',
+      executionBackend: remoteBackend,
+      historicalMessages: [
+        { role: 'user', clientMessageId: 'm-1', text: '继续执行跨池任务' },
+        { role: 'assistant', text: '已在本地池完成第一步' },
+      ],
+    })
+    assert.ok(grant !== null)
+    assert.equal(grant.placementEpoch, 3)
+    assert.equal(grant.continuityTier, 'tape_rebuilt')
+
+    const ptrEpoch3 = await authorityStore.getEnginePointer(uid, sessionKey)
+    assert.equal(ptrEpoch3?.placementEpoch, 3)
+    assert.equal(ptrEpoch3?.poolKind, 'remote_pool')
+    assert.equal(ptrEpoch3?.operationId, remoteOpId)
+    assert.equal(
+      ptrEpoch3?.nativeSessionId,
+      null,
+      'cross-pool tape_rebuilt return-to-remote must clear bare local UUID from PG pointer',
+    )
+  })
 })

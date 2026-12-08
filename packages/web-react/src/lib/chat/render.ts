@@ -644,6 +644,7 @@ const ERROR_LABELS: Record<string, string> = {
   admission_restart_unexecuted: "任务尚未开始",
   session_persist_unavailable: "消息暂未安全送达",
   session_deleted: "会话已删除",
+  new_session_required: "需要新开对话",
   durable_dispatch_unavailable: "派发未能接入执行通道",
   project_context_unavailable: "项目信息暂未加载",
   stopped: "已停止本轮生成",
@@ -702,7 +703,11 @@ export function errorLabel(code: string | undefined): string {
  * 卡片正文写着这一轮计费事实的码(W3):错误目录的人话说不出来,沿用按码文案。
  * model_config_changed_retry_turn 2026-10-06 一轮 22 次调用后被拒,卡片曾误写「不计费」。
  */
-const BILLING_FACT_CODES = new Set(["model_config_changed_retry_turn", "project_context_unavailable"]);
+const BILLING_FACT_CODES = new Set([
+  "model_config_changed_retry_turn",
+  "project_context_unavailable",
+  "new_session_required",
+]);
 
 /** 免单类错误码集合:**从 protocol 单一权威派生**(TURN_ERROR_TAXONOMY 中 waivable===true)。 */
 const WAIVED_ERROR_CODES = WAIVED_TURN_ERROR_CODES;

@@ -1125,6 +1125,7 @@ export const OutboundError = Type.Object({
     Type.Literal('box_capacity_held'),
     Type.Literal('session_persist_unavailable'),
     Type.Literal('project_context_unavailable'),
+    Type.Literal('new_session_required'),
   ]),
   /** Explicit server decision for a rejection that never entered a runner
    * and cannot schedule automatic recovery. Manual retry semantics are unchanged. */

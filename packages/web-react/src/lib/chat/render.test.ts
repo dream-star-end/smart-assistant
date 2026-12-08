@@ -919,4 +919,20 @@ describe("引擎/路由内部码不外露(t1049u)", () => {
     expect(p.bodyText).toBe(answer);
     expect(p.detail).toBeUndefined();
   });
+
+  test("new_session_required 展示「需要新开对话」与新开会话文案，不回退为当前会话继续", () => {
+    const serverMsg = "这个对话的历史没法接到当前模型上继续。这一轮还没有开始，也不会计费。请新开一个对话再发送，或换回原来的模型。";
+    for (const [code, text] of [
+      ["new_session_required", serverMsg],
+      ["new_session_required", ""],
+      ["CC5_BACKEND_REQUIRES_NEW_SESSION", serverMsg],
+    ] as const) {
+      const p = errorPresentation(code, text, undefined);
+      expect(p.code).toBe("new_session_required");
+      expect(p.title).toBe("需要新开对话");
+      expect(p.fixedMessage).toBe(true);
+      expect(p.message).toContain("新开一个对话");
+      expect(p.message).not.toContain("可以在当前会话继续");
+    }
+  });
 });

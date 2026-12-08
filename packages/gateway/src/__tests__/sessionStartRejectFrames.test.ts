@@ -61,7 +61,7 @@ it('a chat that needs a new session gets an error card and a final, and nothing 
   assert.equal(submitted(), 0)
   assert.deepEqual(delivered.map((f) => f.type), ['outbound.error', 'outbound.message'])
   const [card, final] = delivered
-  assert.equal(card.code, 'engine_error')
+  assert.equal(card.code, 'new_session_required')
   assert.equal(card.sessionKey, KEY)
   assert.equal(card.peer.id, PEER)
   assert.equal(card.clientMessageId, 'm-start-reject-1')
@@ -76,6 +76,7 @@ it('an unexpected failure shows only its public code, never internal detail', as
   const { delivered, gw } = makeGateway(new Error('spawn /opt/openclaude/bin/codex EACCES at /home/box/x'))
   await send(gw)
   assert.equal(delivered[0].type, 'outbound.error')
+  assert.equal(delivered[0].code, 'engine_error')
   assert.match(delivered[0].message, /这一轮没能开始/)
   assert.doesNotMatch(JSON.stringify(delivered), /\/opt\/openclaude|\/home\/box|EACCES/)
 })

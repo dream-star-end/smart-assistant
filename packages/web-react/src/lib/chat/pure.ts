@@ -959,6 +959,7 @@ export const BRIDGE_ERROR_MESSAGES: Record<TurnErrorCode, string> = {
   admission_restart_unexecuted: "本轮尚未开始，消息已保留。自动恢复未完成时，可以在当前会话继续。",
   session_persist_unavailable: "消息已保留在本机，但暂时未能安全送达。可以在当前会话继续。",
   session_deleted: "这个会话已被删除。请先从回收站恢复，再在原会话继续。",
+  new_session_required: "这个对话的历史没法接到当前模型上继续。这一轮还没有开始，也不会计费。请新开一个对话再发送，或换回原来的模型。",
   durable_dispatch_unavailable: "本轮派发未能接入执行通道，已中断。请点击继续。",
   // 未开始的任务也通过原会话继续，不重放其它任务。
   project_context_unavailable: "这个会话所在项目的指令和文件暂时没有加载出来，本轮还没有开始，也不会计费。请稍后在原会话继续。",

@@ -248,6 +248,15 @@ async function lockMigratingRowForUpdate(
   return { uid, key }
 }
 
+function shouldClearNativeSessionIdOnMigrationCommit(
+  migration: PlacementMigrationRecord,
+  cas: CommitPlacementMigrationCas,
+): boolean {
+  if (cas.nativeSessionId !== undefined) return false
+  if (migration.fromPlacement.poolKind === migration.toPlacement.poolKind) return false
+  return cas.continuityTier === 'tape_rebuilt' || cas.continuityTier === 'cold_degraded'
+}
+
 async function updatePointerOnMigrationCommit(
   client: PgTransactionClient,
   uid: string,
@@ -257,8 +266,9 @@ async function updatePointerOnMigrationCommit(
   checkpointGeneration: string | null,
 ): Promise<PointerRow> {
   const toPlacement = migration.toPlacement
-  const hasNativeSessionId = cas.nativeSessionId !== undefined
-  const targetNativeSessionId = hasNativeSessionId ? cas.nativeSessionId : null
+  const hasNativeSessionId =
+    cas.nativeSessionId !== undefined || shouldClearNativeSessionIdOnMigrationCommit(migration, cas)
+  const targetNativeSessionId = cas.nativeSessionId !== undefined ? cas.nativeSessionId : null
   const targetOperationId =
     cas.operationId !== undefined ? cas.operationId : (toPlacement.operationId ?? null)
   const targetProfileId =

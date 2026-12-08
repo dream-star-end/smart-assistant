@@ -100,6 +100,7 @@ import {
   _earlyRejectErrorFrames,
   _inheritOutboundRouting,
   sessionStartFailureCode,
+  sessionStartFailureErrorCode,
   sessionStartFailureMessage,
   userSentTurnFrames,
 } from './turnFrames.js'
@@ -132,6 +133,7 @@ const SESSION_START_DEPS = {
   localExecutionOverride: (...args: Parameters<typeof localExecutionOverride>) => localExecutionOverride(...args),
   userSentTurnFrames,
   sessionStartFailureCode,
+  sessionStartFailureErrorCode,
   sessionStartFailureMessage,
   getDispatchContext,
   savePendingCheckpointWithGeneration,

@@ -26,6 +26,10 @@ describe("错误目录映射", () => {
     // 旧网关的大写码 / 展示别名走同一张目录。
     expect(resolveUserError(undefined, "MODEL_CAPACITY").code).toBe("model_capacity");
     expect(resolveUserError(undefined, "PROMPT_TOO_LONG").code).toBe("context_too_long");
+    expect(resolveUserError(undefined, "new_session_required")).toEqual(USER_ERROR_CATALOG.new_session_required);
+    expect(resolveUserError(undefined, "CC5_BACKEND_REQUIRES_NEW_SESSION").code).toBe("new_session_required");
+    expect(resolveUserError(undefined, "new_session_required").actions).toContain("new_session");
+    expect(resolveUserError(undefined, "new_session_required").retryable).toBe(false);
   });
 
   test("残缺的 userError 不采信,退回错误码", () => {
