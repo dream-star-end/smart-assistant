@@ -290,6 +290,8 @@ export interface DelegateTurnOutcome {
 export interface DelegateOwnBaseline {
   input: number
   output: number
+  cacheRead?: number
+  cacheCreation?: number
   cost: number | null
   imprecise: boolean
 }
@@ -401,14 +403,16 @@ export function mapDelegateResultToHttp(
 
 export function extractDelegateSessionBaseline(
   session: AgentSession,
-  hasTaskboardControl: boolean,
+  captureBaseline: boolean,
 ): DelegateOwnBaseline | undefined {
-  if (!hasTaskboardControl) return undefined
+  if (!captureBaseline) return undefined
   const hasCostOrEmpty =
     (session.totalCostUSD ?? 0) > 0 || !(session.totalInputTokens || session.totalOutputTokens)
   return {
     input: session.totalInputTokens ?? 0,
     output: session.totalOutputTokens ?? 0,
+    cacheRead: session.totalCacheReadTokens ?? 0,
+    cacheCreation: session.totalCacheCreationTokens ?? 0,
     cost: hasCostOrEmpty ? (session.totalCostUSD ?? 0) : null,
     imprecise: session.costImprecise === true,
   }

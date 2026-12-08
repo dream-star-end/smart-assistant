@@ -9,7 +9,11 @@ import {
   type SwarmSnapshot,
 } from '@openclaude/protocol'
 import type { AgentsConfig } from '@openclaude/storage'
+import { EventEmitter } from 'node:events'
 import { appendRoundtableHandoffTailIfActive } from '../../inbound/turnPreamble.js'
+import { attachSpawnedDelegateSession, normalizeDelegateMaxTurns } from '../../delegate/sessionSpawn.js'
+import { CcbAdapter } from '../../engine/ccbAdapter.js'
+import { appendMaxTurnsCliArgs, type SubprocessRunner } from '../../subprocessRunner.js'
 import {
   buildBlindOpeningPrompt,
   buildConcludePrompt,
@@ -20,6 +24,10 @@ import {
   buildSteerResponsePrompt,
   collectPlannerCandidates,
   createGatewayRoundtableExecutors,
+  DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS,
+  DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS,
+  DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS,
+  DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS,
   parseAndResolveRoundtablePlan,
   resolveRoundtableJudgeEffort,
   resolveRoundtableMemberEffort,
@@ -843,11 +851,13 @@ describe('Roundtable OCV5-1128 effort passthrough, no tool/timeout caps, and opt
     assert.match(concludePrompt, /SHARED_BRIEFING_FACT/)
   })
 
-  it('defaults memberTurnTimeoutMs to undefined (no 180s cutoff) while keeping opt-in timeout safety', async () => {
-    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined), undefined)
-    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, ''), undefined)
+  it('defaults memberTurnTimeoutMs to 300s (with 0 escape hatch) and marks timed-out seat stopped/failed in snapshot & artifacts', async () => {
+    assert.equal(DEFAULT_ROUNDTABLE_MEMBER_TIMEOUT_MS, 300_000)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, undefined), 300_000)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, ''), 300_000)
     assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, '45000'), 45_000)
     assert.equal(resolveRoundtableMemberTurnTimeoutMs(undefined, '0'), undefined)
+    assert.equal(resolveRoundtableMemberTurnTimeoutMs(0, '45000'), undefined)
     assert.equal(resolveRoundtableMemberTurnTimeoutMs(-10, '45000'), undefined)
     assert.equal(resolveRoundtableMemberTurnTimeoutMs(120, '45000'), 120)
 
@@ -912,9 +922,17 @@ describe('Roundtable OCV5-1128 effort passthrough, no tool/timeout caps, and opt
 
     const finalSnap = snapshots[snapshots.length - 1]!
     const criticSnap = finalSnap.members.find((m) => m.name === 'critic')
-    assert.equal(criticSnap?.status, 'waiting')
+    assert.equal(criticSnap?.status, 'stopped')
     assert.equal(criticSnap?.failed, true)
+    assert.equal(criticSnap?.activity, '本轮超时')
     assert.equal(criticSnap?.lastError, ROUNDTABLE_MEMBER_TIMEOUT_ERROR)
+
+    // Transcript & resolution artifacts must reflect timeout absence instead of 'waiting'
+    const trMd = readFileSync(outcome.transcriptPath!, 'utf8')
+    const resMd = readFileSync(outcome.resolutionPath!, 'utf8')
+    assert.match(trMd, /`critic`.*超时缺席（0 发言/)
+    assert.doesNotMatch(trMd, /`critic`.*\| waiting \|/)
+    assert.match(resMd, /风险审查 \(`critic` \/ gpt-6\.2-astra · 超时缺席\)/)
 
     // Summary text must surface the abnormal active seat (displayName, model, error) and omit killed seats
     assert.match(outcome.summaryText, /部分席位异常提示/)
@@ -1510,7 +1528,464 @@ describe('Roundtable OCV5-1128 Phase 0 pre-briefing & dynamic planning', () => {
     assert.equal(call.resumable, false)
     assert.equal(call.streamProgress, false)
     assert.equal(call.effort, 'xhigh')
+    assert.equal(call.maxTurns, DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS)
     assert.match(String(call.delegationGuardOwnerKey), /^roundtable:rt_exec_01:planner-/)
     assert.equal(interruptedKeys.length, 0)
+  })
+})
+
+describe('Roundtable anti-loop guardrails, Round 2 resume self-heal & seat status accuracy', () => {
+  it('explicitly forbids writing files or generated/ attachments across all roundtable prompts', () => {
+    const member = makeMembers()[0]!
+    const wb = {
+      topic: '网关防死循环评审',
+      consensus: [],
+      conflicts: [],
+      decisionsNeeded: [],
+      nextFocus: [],
+      summary: '',
+      updatedByRound: 1,
+      updatedAt: Date.now(),
+    }
+
+    const r1 = buildBlindOpeningPrompt({ topic: wb.topic, member })
+    const r2 = buildCrossExamPrompt({
+      topic: wb.topic,
+      round: 2,
+      cycle: 1,
+      member,
+      whiteboard: wb,
+      recentRoundPosts: [],
+      chairPostsSinceLastTurn: [],
+      memberNameMap: new Map([[member.name, member.displayName]]),
+      isNewlyJoined: false,
+      freshSessionContext: true,
+    })
+    const steer = buildSteerResponsePrompt({
+      topic: wb.topic,
+      round: 2,
+      member,
+      whiteboard: wb,
+      recentRoundPosts: [],
+      steerPost: {
+        seq: 5,
+        agent: 'user',
+        text: '请直接给结论',
+        mentions: [member.name],
+        round: 2,
+        cycle: 1,
+        tag: 'user',
+      },
+      memberNameMap: new Map([[member.name, member.displayName]]),
+      isNewlyJoined: false,
+      freshSessionContext: true,
+    })
+    const planner = buildPlannerPrompt({ topic: wb.topic, workspaceDir: '/tmp/ws' })
+    const judge = buildJudgePrompt({
+      topic: wb.topic,
+      round: 2,
+      cycle: 1,
+      maxCycles: 3,
+      earlyStopTriggered: false,
+      whiteboard: wb,
+      cyclePosts: [],
+      memberNameMap: new Map([[member.name, member.displayName]]),
+    })
+    const conclude = buildConcludePrompt({
+      topic: wb.topic,
+      round: 2,
+      cycle: 1,
+      whiteboard: wb,
+      recentPosts: [],
+      memberNameMap: new Map([[member.name, member.displayName]]),
+    })
+
+    for (const p of [r1, r2, steer]) {
+      assert.match(p, /严禁尝试写入任何文件或附件/)
+      assert.match(p, /generated\//)
+      assert.match(p, /只读核查不超过数次关键读取即可收口/)
+      assert.match(p, /全部观点直接以精炼正文/)
+    }
+    assert.match(r2, /### 议题目标/)
+    assert.match(planner, /严禁尝试写入任何文件或附件/)
+    assert.match(judge, /严禁尝试写入任何文件或 `generated\/` 附件/)
+    assert.match(conclude, /严禁尝试写入任何文件或 `generated\/` 附件/)
+  })
+
+  it('propagates maxTurns through roundtable runtime, gateway executors, sessionSpawn, CLI argv, and CcbAdapter tool-call backstop', async () => {
+    // 1) Pure CLI argv helper
+    assert.deepEqual(
+      appendMaxTurnsCliArgs(['run', 'cli.tsx', '-p', '--tools', 'Read,Glob,Grep', ''], 12, 'ccb'),
+      ['run', 'cli.tsx', '-p', '--tools', 'Read,Glob,Grep', '--max-turns', '12', ''],
+    )
+    assert.deepEqual(
+      appendMaxTurnsCliArgs(['-p', '--tools', 'Read,Glob,Grep', '--add-dir', '/ws'], 12, 'official-cc'),
+      ['-p', '--tools', 'Read,Glob,Grep', '--max-turns', '12', '--add-dir', '/ws'],
+    )
+    assert.deepEqual(
+      appendMaxTurnsCliArgs(['run', 'cli.tsx', '-p', ''], undefined, 'ccb'),
+      ['run', 'cli.tsx', '-p', ''],
+    )
+    assert.equal(normalizeDelegateMaxTurns(12.9), 12)
+    assert.equal(normalizeDelegateMaxTurns(0), undefined)
+    assert.equal(normalizeDelegateMaxTurns(-5), undefined)
+
+    // 2) Gateway executors pass planner=20, member=12, judge=8 and mint fresh sessionKey when resumeSessionKey is cleared
+    const capturedCalls: Array<Record<string, unknown>> = []
+    const executors = createGatewayRoundtableExecutors({
+      host: {
+        _runDelegateTask: async (input) => {
+          capturedCalls.push(input as unknown as Record<string, unknown>)
+          return {
+            kind: 'completed',
+            ok: true,
+            output: 'ok',
+            timedOut: false,
+            runId: `run-${capturedCalls.length}`,
+            sessionKey: input.sessionKey,
+          }
+        },
+        sessions: { interrupt: () => true },
+      },
+      roundtableId: 'rt_maxturns_01',
+      parentAgentId: 'main',
+    })
+    const ctrl = new AbortController()
+    const member = makeMembers()[0]!
+    await executors.runPlannerTurn({
+      model: 'antigravity-gemini-4-neon',
+      prompt: 'plan',
+      readOnly: true,
+      signal: ctrl.signal,
+      workspaceDir: '/tmp/ws',
+      parentSessionKey: 'agent:main:webchat:dm:mt',
+    })
+    const r1Member = await executors.runMemberTurn({
+      member,
+      prompt: 'r1',
+      readOnly: true,
+      signal: ctrl.signal,
+      workspaceDir: '/tmp/ws',
+      parentSessionKey: 'agent:main:webchat:dm:mt',
+    })
+    const freshRetryMember = await executors.runMemberTurn({
+      member,
+      prompt: 'r2-fresh',
+      readOnly: true,
+      signal: ctrl.signal,
+      workspaceDir: '/tmp/ws',
+      parentSessionKey: 'agent:main:webchat:dm:mt',
+    })
+    await executors.runJudgeTurn({
+      model: 'antigravity-gemini-4-carbon',
+      prompt: 'judge',
+      readOnly: true,
+      signal: ctrl.signal,
+      workspaceDir: '/tmp/ws',
+      parentSessionKey: 'agent:main:webchat:dm:mt',
+    })
+    assert.equal(capturedCalls[0]?.maxTurns, DEFAULT_ROUNDTABLE_PLANNER_MAX_TURNS)
+    assert.equal(capturedCalls[1]?.maxTurns, DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS)
+    assert.equal(capturedCalls[3]?.maxTurns, DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS)
+    assert.notEqual(
+      r1Member.sessionKey,
+      freshRetryMember.sessionKey,
+      'fresh member turn without resumeSessionKey must mint a brand-new sessionKey',
+    )
+
+    // 3) attachSpawnedDelegateSession forwards maxTurns to session.runner.setMaxTurns
+    const seenRunnerMaxTurns: Array<number | undefined> = []
+    const fakeSession = {
+      channel: 'delegate',
+      runner: {
+        on: () => {},
+        off: () => {},
+        setMaxTurns: (n: number | undefined) => seenRunnerMaxTurns.push(n),
+      },
+    } as unknown as Parameters<typeof attachSpawnedDelegateSession>[2]['session']
+    const detach = attachSpawnedDelegateSession(
+      { _touchDelegateInflightSurface: () => {}, _markDelegateAncestorActivity: () => {} } as never,
+      { makeDelegateProgressBlock: () => ({}) } as never,
+      {
+        input: {
+          targetAgentId: 'main',
+          goal: 'roundtable',
+          depth: 0,
+          readOnly: true,
+          maxTurns: 12,
+        },
+        session: fakeSession,
+        isReview: false,
+        progressRouting: null,
+        delegateParent: null,
+        progressCtx: {
+          progressRunId: 'run-mt',
+          emitProgressRunId: 'run-mt',
+          streamProgress: false,
+          emitProgress: () => {},
+        },
+        buffers: {
+          durableTranscript: [],
+          durableRuntimeEvents: [],
+          durableEngineBillings: [],
+          durableGoalUsageRecords: [],
+          getLastChildActivityAt: () => Date.now(),
+          markChildActivity: () => {},
+        },
+      },
+    )
+    detach()
+    assert.deepEqual(seenRunnerMaxTurns, [12])
+
+    // 4) CcbAdapter runtime tool-call ceiling backstop aborts runaway Read loop even without real CLI
+    class FakeRunner extends EventEmitter {
+      isRunning = true
+      lastActivityAt = Date.now()
+      maxTurnsSeen: number | undefined
+      interrupted = 0
+      setReadOnly() {}
+      setConsultTurn() {}
+      setMaxTurns(n: number | undefined) {
+        this.maxTurnsSeen = n
+      }
+      async submit() {}
+      interrupt() {
+        this.interrupted += 1
+        this.emit('message', {
+          type: 'result',
+          subtype: 'error_during_execution',
+          is_error: true,
+          result: 'aborted',
+          total_cost_usd: 0.001,
+          num_turns: 9,
+        })
+      }
+    }
+    const fakeRunner = new FakeRunner()
+    const adapter = new CcbAdapter(
+      {
+        sessionKey: 'agent:main:delegate:rt-test',
+        agentId: 'main',
+        agentBaseDir: '/tmp',
+        config: {} as never,
+      },
+      fakeRunner as unknown as SubprocessRunner,
+    )
+    adapter.setMaxTurns(2)
+    assert.equal(fakeRunner.maxTurnsSeen, 2)
+
+    const emittedErrors: string[] = []
+    const run = adapter.submitTurn({
+      input: 'blind opening',
+      readOnly: true,
+      sessionTotals: { totalCostUSD: 0, turns: 0 },
+      toolUseIdToName: new Map(),
+      onEvent: (ev) => {
+        if (ev.kind === 'error') emittedErrors.push(ev.error)
+      },
+    })
+    await run.submitted
+    // maxTurns=2 -> maxToolCalls backstop = 8; emit 9 Read tool_use frames to trigger abort
+    for (let i = 1; i <= 9; i++) {
+      fakeRunner.emit('message', {
+        type: 'assistant',
+        message: {
+          id: `msg-${i}`,
+          content: [{ type: 'tool_use', id: `tu-${i}`, name: 'Read', input: { file_path: `/tmp/f${i}.ts` } }],
+        },
+      })
+    }
+    const summary = await run.summary
+    assert.equal(fakeRunner.interrupted, 1, 'CcbAdapter must interrupt runaway Read loop')
+    assert.equal(summary?.isError, true)
+    assert.match(summary?.errorDetail ?? '', /本轮只读工具调用超过上限/)
+    assert.ok(emittedErrors.some((e) => e.includes('本轮只读工具调用超过上限')))
+  })
+
+  it('self-heals Round 2 resumeSessionKey failure by clearing resume key and retrying once on a fresh session with topic + whiteboard + last round', async () => {
+    const workspaceDir = makeTempDir('rt-resume-heal-')
+    const criticCalls: RoundtableMemberCallInput[] = []
+    let criticRound2Attempts = 0
+
+    const session = new RoundtableSession({
+      roundtableId: 'rt_resume_heal',
+      sessionKey: 'agent:main:webchat:dm:heal',
+      sessionId: 's-heal',
+      topic: '多模型圆桌容错策略',
+      workspaceDir,
+      parentAgentId: 'main',
+      roundsPerCycle: 2,
+      planningBriefing: 'BRIEFING_TOKEN_HEAL_42',
+      members: makeMembers(),
+      callbacks: { onSnapshot: () => {} },
+      runMemberTurn: async (input) => {
+        assert.equal(input.maxTurns, DEFAULT_ROUNDTABLE_MEMBER_MAX_TURNS)
+        if (input.member.name === 'critic') {
+          criticCalls.push(input)
+          if (criticCalls.length === 1) {
+            return {
+              ok: true,
+              output: '[tag: position] critic 第 1 轮观点',
+              sessionKey: 'sess-critic-r1-corrupt',
+              costUsd: 0.004,
+            }
+          }
+          criticRound2Attempts += 1
+          if (criticRound2Attempts === 1) {
+            assert.equal(input.resumeSessionKey, 'sess-critic-r1-corrupt')
+            return {
+              ok: false,
+              output: '',
+              error: 'context_length_exceeded on resumed session',
+              costUsd: 0.001,
+            }
+          }
+          assert.equal(input.resumeSessionKey, undefined, 'retry must use a fresh history-less session')
+          assert.match(input.prompt, /### 议题目标/)
+          assert.match(input.prompt, /多模型圆桌容错策略/)
+          assert.match(input.prompt, /BRIEFING_TOKEN_HEAL_42/)
+          assert.match(input.prompt, /最近一轮成员发言/)
+          return {
+            ok: true,
+            output: '[tag: synthesis] critic 自愈重连后完成第 2 轮 [已达成共识]',
+            sessionKey: 'sess-critic-r2-fresh',
+            costUsd: 0.003,
+          }
+        }
+        return {
+          ok: true,
+          output:
+            input.member.turnsCompleted === 0
+              ? `[tag: position] ${input.member.name} 第 1 轮观点`
+              : `[tag: support] ${input.member.name} 第 2 轮共识 [已达成共识]`,
+          sessionKey: `sess-${input.member.name}-r1`,
+          costUsd: 0.002,
+        }
+      },
+      runJudgeTurn: async (input) => {
+        assert.equal(input.maxTurns, DEFAULT_ROUNDTABLE_JUDGE_MAX_TURNS)
+        return { ok: true, output: makeJudgeJson('CONVERGED'), costUsd: 0.01 }
+      },
+    })
+
+    const outcome = await session.runInitial()
+    assert.equal(outcome.stage, 'concluded')
+    assert.equal(criticCalls.length, 3, 'critic runs R1 + failed R2 resume + 1 fresh-session self-heal retry')
+    const criticState = session.getMembers().find((m) => m.name === 'critic')
+    assert.equal(criticState?.status, 'waiting')
+    assert.equal(criticState?.lastOutcome, 'ok')
+    assert.equal(criticState?.lastError, undefined)
+    assert.equal(criticState?.turnsCompleted, 2)
+    assert.equal(criticState?.resumeSessionKey, 'sess-critic-r2-fresh')
+
+    // Verify user cancel does NOT trigger resume self-heal retry or red error
+    let cancelAttempts = 0
+    const cancelSession = new RoundtableSession({
+      roundtableId: 'rt_resume_no_retry_cancel',
+      sessionKey: 'agent:main:webchat:dm:heal-cancel',
+      sessionId: 's-heal-cancel',
+      topic: '取消不重试验证',
+      workspaceDir: makeTempDir('rt-cancel-noretry-'),
+      parentAgentId: 'main',
+      roundsPerCycle: 2,
+      members: makeMembers().slice(0, 1),
+      callbacks: { onSnapshot: () => {} },
+      runMemberTurn: async (input) => {
+        if (input.member.turnsCompleted === 0) {
+          return {
+            ok: true,
+            output: '[tag: position] R1 done',
+            sessionKey: 'sess-arch-r1',
+          }
+        }
+        cancelAttempts += 1
+        void cancelSession.interrupt('user_stop')
+        return { ok: false, output: '', cancelled: true }
+      },
+      runJudgeTurn: async () => ({ ok: true, output: makeJudgeJson('CONVERGED') }),
+    })
+    const cancelOutcome = await cancelSession.runInitial()
+    assert.equal(cancelOutcome.stage, 'paused_for_user')
+    assert.equal(cancelAttempts, 1, 'cancelled resumed turn must never auto-retry')
+    const archAfterCancel = cancelSession.buildSnapshot().members[0]
+    assert.equal(archAfterCancel?.failed, undefined)
+    assert.equal(archAfterCancel?.lastError, undefined)
+  })
+
+  it('marks failed seats stopped/failed in snapshot & artifacts without locking them out of subsequent rounds or steer recovery', async () => {
+    const workspaceDir = makeTempDir('rt-failed-recover-')
+    const snapshots: SwarmSnapshot[] = []
+    let failBuilder = true
+    let judgeCount = 0
+
+    const session = new RoundtableSession({
+      roundtableId: 'rt_fail_recover',
+      sessionKey: 'agent:main:webchat:dm:failrec',
+      sessionId: 's-failrec',
+      topic: '数据库分片演进方案',
+      workspaceDir,
+      parentAgentId: 'main',
+      roundsPerCycle: 1,
+      maxCycles: 1,
+      members: makeMembers(),
+      callbacks: { onSnapshot: (snap) => snapshots.push(structuredClone(snap)) },
+      runMemberTurn: async (input) => {
+        if (input.member.name === 'builder' && failBuilder) {
+          return { ok: false, output: '', error: 'upstream 503 overloaded', costUsd: 0 }
+        }
+        return {
+          ok: true,
+          output: `[tag: position] ${input.member.name} 正常提出观点`,
+          costUsd: 0.002,
+        }
+      },
+      runJudgeTurn: async () => {
+        judgeCount += 1
+        return {
+          ok: true,
+          output: makeJudgeJson(judgeCount === 1 ? 'NEED_USER_DECISION' : 'CONVERGED'),
+          costUsd: 0.005,
+        }
+      },
+    })
+
+    const pausedOutcome = await session.runInitial()
+    assert.equal(pausedOutcome.stage, 'paused_for_user')
+    const pausedSnap = session.buildSnapshot()
+    const failedSeat = pausedSnap.members.find((m) => m.name === 'builder')
+    assert.equal(failedSeat?.status, 'stopped', 'failed seat must not be mislabeled as waiting')
+    assert.equal(failedSeat?.failed, true)
+    assert.equal(failedSeat?.activity, '本轮失败')
+    assert.equal(failedSeat?.lastError, 'upstream 503 overloaded')
+    assert.equal(failedSeat?.stepCount, 0)
+
+    // User can still steer the failed seat while paused, and next cycle recovers it cleanly
+    failBuilder = false
+    const steerRes = session.steer({ target: 'builder', message: '请补充你的工程落地方案' })
+    assert.equal(steerRes.ok, true)
+    await new Promise((r) => setTimeout(r, 30))
+
+    const recoveredSeat = session.buildSnapshot().members.find((m) => m.name === 'builder')
+    assert.equal(recoveredSeat?.status, 'waiting')
+    assert.equal(recoveredSeat?.failed, undefined)
+    assert.equal(recoveredSeat?.lastError, undefined)
+    assert.equal(recoveredSeat?.stepCount, 1)
+
+    // Conclude after recovery and verify transcript shows normal 1-turn participation
+    const concluded = await session.conclude({ note: '采纳混合方案' })
+    assert.equal(concluded.ok, true)
+    const trMd = readFileSync(session.buildSnapshot().roundtable!.transcriptPath!, 'utf8')
+    assert.match(trMd, /`builder`.*正常（1 发言）/)
+  })
+
+  it('skips ARTIFACT_DISCIPLINE_PREAMBLE for readOnly delegate prompts so roundtable seats never loop trying to write generated files', async () => {
+    const { buildDelegateTaskPrompt } = await import('../../delegate/turnExecutor.js')
+    const writablePrompt = buildDelegateTaskPrompt('评估架构', undefined, false, false)
+    assert.match(writablePrompt, /【产物纪律】/)
+    assert.match(writablePrompt, /\/home\/agent\/\.openclaude\/generated\//)
+
+    const readOnlyPrompt = buildDelegateTaskPrompt('评估架构', undefined, false, true)
+    assert.doesNotMatch(readOnlyPrompt, /【产物纪律】/)
+    assert.doesNotMatch(readOnlyPrompt, /\/home\/agent\/\.openclaude\/generated\//)
   })
 })

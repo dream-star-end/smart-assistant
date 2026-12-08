@@ -1686,4 +1686,93 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     expect(inlineBadge).toHaveTextContent("会前摸排");
     expect(inlineBadge).not.toHaveTextContent("第 0/9 轮");
   });
+
+  it("distinguishes timed-out seats ('超时' + 0 发言) and concluded silent seats ('未发言') in seat strip and inline card", () => {
+    const timeoutErr = "本轮思考或检索超时（已跳过，避免阻塞全桌）";
+    const snap = makeRoundtableSnapshot({
+      phase: "completed",
+      members: [
+        {
+          name: "architect",
+          displayName: "架构视角",
+          family: "Gemini 4 Neon",
+          stance: "方案架构",
+          role: "worker",
+          status: "waiting",
+          model: "antigravity-gemini-4-neon",
+          stepCount: 2,
+          unreadCount: 0,
+          costUsd: 0.03,
+        },
+        {
+          name: "critic",
+          displayName: "风险审查",
+          family: "DeepSeek",
+          stance: "故障边界",
+          role: "worker",
+          status: "stopped",
+          model: "deepseek-v4-flash",
+          stepCount: 0,
+          activity: "本轮超时",
+          failed: true,
+          lastError: timeoutErr,
+          unreadCount: 0,
+          costUsd: 0.01,
+        },
+        {
+          name: "silent-observer",
+          displayName: "旁听专家",
+          family: "GPT-6.2",
+          stance: "合规复核",
+          role: "worker",
+          status: "waiting",
+          model: "gpt-6.2-astra",
+          stepCount: 0,
+          activity: "尚未发言",
+          unreadCount: 0,
+          costUsd: 0,
+        },
+      ],
+      roundtable: {
+        ...makeRoundtableSnapshot().roundtable!,
+        stage: "concluded",
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <SwarmBoardDrawer
+          open
+          onOpenChange={() => {}}
+          snapshot={snap}
+          sessionId="sess-rt-timeout-ui"
+          auth={MOCK_AUTH}
+        />
+      </ToastProvider>,
+    );
+
+    const timeoutPill = screen.getByTestId("roundtable-seat-critic");
+    expect(timeoutPill).toHaveAttribute("data-failed", "true");
+    expect(timeoutPill).toHaveAttribute("data-timeout", "true");
+    expect(timeoutPill.getAttribute("title")).toContain(`超时：${timeoutErr}`);
+    expect(screen.getByTestId("roundtable-seat-failed-tag-critic")).toHaveTextContent("超时");
+
+    const bannerItem = screen.getByTestId("roundtable-failed-banner-item-critic");
+    expect(bannerItem).toHaveTextContent("0 发言");
+    expect(bannerItem).toHaveTextContent(timeoutErr);
+
+    expect(screen.getByTestId("roundtable-seat-absent-tag-silent-observer")).toHaveTextContent("未发言");
+
+    cleanup();
+
+    render(
+      <ToastProvider>
+        <SwarmInlineCard snapshot={snap} onOpenBoard={() => {}} />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("swarm-collapse-toggle"));
+    expect(screen.getByTestId("roundtable-inline-seat-failed-critic")).toHaveTextContent("超时");
+    expect(screen.getByTestId("roundtable-inline-seat-absent-silent-observer")).toHaveTextContent("未发言");
+  });
 });

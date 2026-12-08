@@ -14,6 +14,7 @@ import {
 } from "../turnPerformance.js";
 import { releaseCodexTurnState } from "./connectionCodexState.js";
 import { POST_FINAL_GRACE_MS } from "./constants.js";
+import { releaseUnusedAntigravityTurnOnTerminalOutbound } from "./outboundExternalBilling.js";
 import type { BridgeConnectionCtx, DurableStampedFrame } from "./types.js";
 import { codexPeerKey } from "./wireHelpers.js";
 
@@ -328,6 +329,12 @@ export function observeOutboundSideChannels(
       (frameText.includes('"isFinal":true') || frameText.includes('"outbound.error"'))
     ) {
       releaseCodexTurnOnTerminalOutbound(ctx, frame);
+    }
+    if (ctx.pendingAntigravityRelays.size > 0 && frameText.includes('"isFinal":true')) {
+      const parsedFinal = frame.getParsedTextFrame();
+      if (isPlainRecord(parsedFinal)) {
+        releaseUnusedAntigravityTurnOnTerminalOutbound(ctx, parsedFinal);
+      }
     }
   }
   return extractDurableStampedFrame(ctx, frameText, frame);

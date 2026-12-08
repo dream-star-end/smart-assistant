@@ -201,6 +201,7 @@ export type PendingRelayMeta = {
   modelId: string;
   sessionId: string | null;
   traceId: string;
+  clientMessageId?: string | null;
 };
 
 export type CronOriginClaimWaiter = {

@@ -497,7 +497,10 @@ export async function _runDelegateTaskCore(
   } catch (err) {
     return handleDelegateSessionSpawnError(this, { err, routeBundle, slotOpts, refundMemberQuota: quota.refundMemberQuota, unregister })
   }
-  const ownBaseline = extractDelegateSessionBaseline(session, Boolean(input.taskboardControl))
+  const ownBaseline = extractDelegateSessionBaseline(
+    session,
+    Boolean(input.taskboardControl || input.resumable),
+  )
   const execRes = await executeDelegateTurn(this, DELEGATE_RUNTIME_DEPS, {
     input, session, sessionKey, context, isReview, requestedModel: modelRes.requestedModel,
     routeBundle, progressCtx, buffers, detachAncestorActivity,
