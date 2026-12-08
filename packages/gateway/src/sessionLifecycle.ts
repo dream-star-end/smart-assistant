@@ -1,5 +1,16 @@
 import { withFreshPromptPrivacy } from './promptPrivacyRuntime.js'
-import { type PreheatPreparation, reserveUnusedPreheat, armUnusedPreheat, consumeUnusedPreheat, clearUnusedPreheats } from './speculativePreheat.js'
+import {
+  type PreheatPreparation,
+  reserveUnusedPreheat,
+  armUnusedPreheat,
+  consumeUnusedPreheat,
+  clearUnusedPreheats,
+  resolveMaxUnusedPreheats,
+  resolveUnusedPreheatTtlMs,
+  isRemotePreheatRunner,
+  shouldSkipPreheatDebounce,
+  recordPreheatAttempt,
+} from './speculativePreheat.js'
 /**
  * Session runner lifecycle: preheat, repo-change recycle, eviction loop, shutdown/destroy, idle drain, execution target and model switch
  *
@@ -167,7 +178,21 @@ export async function preheatRunner(
 ): Promise<PreheatOutcome> {
   if (session._plannedTeardown || session._replacing) return 'skipped_teardown'
   const runner = session.runner
-  if (typeof runner.preheat !== 'function') return 'skipped_engine'
+  const preheatable = runner as typeof runner & {
+    preheat?: (opts?: { reason?: string; model?: string; effort?: string }) => Promise<string | void>
+    warmUp?: (opts?: { reason?: string; model?: string; effort?: string }) => Promise<string | void>
+    restartForConfigChange?: () => Promise<void>
+    fenceReason?: string
+  }
+  const preheatFn =
+    typeof preheatable.preheat === 'function'
+      ? (opts?: { reason?: string; model?: string; effort?: string }) => preheatable.preheat!(opts)
+      : typeof preheatable.warmUp === 'function'
+        ? (opts?: { reason?: string; model?: string; effort?: string }) => preheatable.warmUp!(opts)
+        : null
+  if (!preheatFn) return 'skipped_engine'
+  const isRemoteLane = isRemotePreheatRunner(runner)
+  if (isRemoteLane && preheatable.fenceReason) return 'skipped_teardown'
   if (runner.isRunning) return 'already_running'
   if (
     (session._activeTurnCount ?? 0) > 0 ||
@@ -178,8 +203,25 @@ export async function preheatRunner(
   }
   const existing = this._preheatInFlight.get(session.sessionKey)
   if (existing) return existing
-  if (this._preheatActive >= 1) return 'skipped_cap'
-  const reservation = reserveUnusedPreheat(this, session)
+  const debounceModelKey = preparation?.model ?? runner.model ?? ''
+  if (shouldSkipPreheatDebounce(this, session.sessionKey, debounceModelKey)) {
+    return 'already_running'
+  }
+  const maxConcurrent = resolveMaxUnusedPreheats()
+  if (this._preheatActive >= maxConcurrent) return 'skipped_cap'
+  let memoryPressure = false
+  if (typeof this._readCgroupMemory === 'function') {
+    const reading = await this._readCgroupMemory().catch(() => null)
+    const threshold = this._memoryPressureThreshold ?? resolveMemoryPressureThreshold()
+    if (reading && Number.isFinite(reading.ratio) && reading.ratio >= threshold) {
+      memoryPressure = true
+    }
+  }
+  const reservation = reserveUnusedPreheat(this, session, {
+    maxSlots: maxConcurrent,
+    maxResidentRunners: this._maxResidentRunners,
+    memoryPressure,
+  })
   if (reservation !== 'reserved') return reservation
   this._preheatActive += 1
   let preserveUnused = false
@@ -194,6 +236,7 @@ export async function preheatRunner(
       await prev
       // Re-check under the lock: a turn/teardown may have landed meanwhile.
       if (session._plannedTeardown || session._replacing) return 'skipped_teardown'
+      if (isRemoteLane && preheatable.fenceReason) return 'skipped_teardown'
       if (session.runner.isRunning) return 'already_running'
       if (
         (session._activeTurnCount ?? 0) > 0 ||
@@ -202,15 +245,17 @@ export async function preheatRunner(
       ) {
         return 'skipped_busy'
       }
-      if (preparation) {
+      if (preparation?.codexRoute) {
         const configurable = session.runner as typeof session.runner & {
           effortLevel?: string
-          setCodexRoute?: (route: PreheatPreparation['codexRoute']) => void
+          setCodexRoute?: (route: NonNullable<PreheatPreparation['codexRoute']>) => void
         }
         if (configurable.engineId !== 'codex' || configurable.model !== preparation.model ||
           ('effortLevel' in preparation && configurable.effortLevel !== preparation.effortLevel) ||
           typeof configurable.setCodexRoute !== 'function') return 'skipped_busy'
         configurable.setCodexRoute(preparation.codexRoute)
+      } else if (preparation?.model && session.runner.model && session.runner.model !== preparation.model) {
+        return 'skipped_busy'
       }
       const resolveDeadline =
         this._resolveEnginePreheatDeadlineMs ??
@@ -218,12 +263,36 @@ export async function preheatRunner(
           'resolveEnginePreheatDeadlineMs',
         )
       const deadlineMs = resolveDeadline?.() ?? ENGINE_PREHEAT_DEADLINE_DEFAULT_MS
+      const preheatCallOpts = {
+        ...(preparation?.reason ? { reason: preparation.reason } : {}),
+        ...(preparation?.model ?? runner.model ? { model: preparation?.model ?? runner.model } : {}),
+        ...(preparation?.effortLevel ?? runner.effortLevel
+          ? { effort: preparation?.effortLevel ?? runner.effortLevel }
+          : {}),
+      }
+      let rawOutcome: string | void
       try {
-        await withFreshPromptPrivacy(runner, session.peerId, () => withPreheatDeadline(runner.preheat!(), deadlineMs), {
-          assertCurrent: () => {
-            if (session._plannedTeardown || session._replacing || session.runner !== runner || this.sessions.get(session.sessionKey) !== session) throw new Error('SESSION_PREHEAT_PRIVACY_CANCELLED')
+        rawOutcome = await withFreshPromptPrivacy(
+          runner,
+          session.peerId,
+          () => withPreheatDeadline(preheatFn(preheatCallOpts), deadlineMs),
+          {
+            assertCurrent: () => {
+              if (session._plannedTeardown || session._replacing || session.runner !== runner || this.sessions.get(session.sessionKey) !== session) throw new Error('SESSION_PREHEAT_PRIVACY_CANCELLED')
+            },
+            // Remote lanes MUST refresh privacy via non-destructive recycle instead of
+            // calling shutdown(), which permanently stops the lane and unlinks relay.sock.
+            ...(isRemoteLane
+              ? {
+                  shutdown: async () => {
+                    if (typeof preheatable.restartForConfigChange === 'function') {
+                      await preheatable.restartForConfigChange()
+                    }
+                  },
+                }
+              : {}),
           },
-        })
+        )
       } catch (err) {
         if (!isPreheatDeadline(err)) throw err
         log.warn('engine_preheat', {
@@ -234,22 +303,38 @@ export async function preheatRunner(
           deadline_ms: deadlineMs,
           err: String(err),
         })
-        try {
-          await session.runner.shutdown()
-        } catch (shutdownErr) {
-          preserveUnused = true
-          log.warn(
-            'engine_preheat shutdown after deadline failed',
-            {
-              sessionKey: session.sessionKey,
-            },
-            shutdownErr,
-          )
+        if (!isRemoteLane) {
+          try {
+            await session.runner.shutdown()
+          } catch (shutdownErr) {
+            preserveUnused = true
+            log.warn(
+              'engine_preheat shutdown after deadline failed',
+              {
+                sessionKey: session.sessionKey,
+              },
+              shutdownErr,
+            )
+          }
         }
         return 'failed'
       }
+      if (
+        rawOutcome === 'already_running' ||
+        rawOutcome === 'skipped_busy' ||
+        rawOutcome === 'skipped_teardown' ||
+        rawOutcome === 'skipped_engine' ||
+        rawOutcome === 'skipped_cap'
+      ) {
+        return rawOutcome
+      }
       session.lastUsedAt = Date.now()
-      armUnusedPreheat(this, session)
+      recordPreheatAttempt(this, session.sessionKey, debounceModelKey)
+      if (isRemoteLane) {
+        consumeUnusedPreheat(this, session)
+      } else {
+        armUnusedPreheat(this, session, resolveUnusedPreheatTtlMs())
+      }
       log.info('engine_preheat', {
         sessionKey: session.sessionKey,
         engine: runner.engineId,
@@ -265,9 +350,11 @@ export async function preheatRunner(
         spawn_ms: Date.now() - startedAt,
         err: String(err),
       })
-      if ((session._activeTurnCount ?? 0) === 0) {
-        await session.runner.shutdown().catch(() => { preserveUnused = true })
-      } else preserveUnused = true
+      if (!isRemoteLane) {
+        if ((session._activeTurnCount ?? 0) === 0) {
+          await session.runner.shutdown().catch(() => { preserveUnused = true })
+        } else preserveUnused = true
+      }
       return 'failed'
     } finally {
       release()
@@ -277,7 +364,7 @@ export async function preheatRunner(
   try {
     const result = await run
     if (result !== 'started') {
-      if (preserveUnused) armUnusedPreheat(this, session)
+      if (preserveUnused) armUnusedPreheat(this, session, resolveUnusedPreheatTtlMs())
       else consumeUnusedPreheat(this, session)
     }
     return result

@@ -23,7 +23,7 @@ import {
 } from '@openclaude/gateway/cc5-container-runtime'
 import { codexExecutionReady, projectCodexRemoteCapabilities, parseCodexExecutionSnapshot, codexManifestHash } from './codexRemoteProfile.js'
 import { assertLegacyTrackNotRetiredTx } from './remotePool/legacyRetirementRuntime.js'
-import type { CodexLaneSpec } from '@openclaude/gateway/cc5-container-runtime'
+import type { CodexLaneSpec, RemoteLaneRuntimePort } from '@openclaude/gateway/cc5-container-runtime'
 import { getPool } from '../db/index.js'
 import { query, type QueryRunner } from '../db/queries.js'
 import { formatRemoteModelDisplayName } from '../billing/modelPublicProjection.js'
@@ -2228,41 +2228,184 @@ export async function updateRemoteProfileAdminState(
   return mapProfileRow(res.rows[0]!)
 }
 
+export interface RemotePoolPreheatTransportRequest {
+  readonly uid: string
+  readonly sessionKey: string
+  readonly canonicalModelId: string
+  readonly engine: RemoteBrainEngine
+  readonly driverId?: string | null
+  readonly selectedProfileId: string
+  readonly selectedNodeId: string
+  readonly containerId?: string | number
+}
+
+export interface RemotePoolPreheatTransportResult {
+  readonly preheated: boolean
+  readonly reason?: string
+  readonly operationId?: string
+  readonly generation?: string
+}
+
+export type RemotePoolPreheatTransport = (
+  req: RemotePoolPreheatTransportRequest,
+) => Promise<RemotePoolPreheatTransportResult>
+
+export interface PreheatRemotePoolSessionOptions {
+  readonly transport?: RemotePoolPreheatTransport
+  readonly timeoutMs?: number
+}
+
+const DEFAULT_REMOTE_PREHEAT_TIMEOUT_MS = 8_000
+
+let attachedRemotePoolPreheatTransport: RemotePoolPreheatTransport | null = null
+
+export function attachRemotePoolPreheatTransport(
+  transport: RemotePoolPreheatTransport | null,
+): void {
+  attachedRemotePoolPreheatTransport = transport
+}
+
+export function getAttachedRemotePoolPreheatTransport(): RemotePoolPreheatTransport | null {
+  return attachedRemotePoolPreheatTransport
+}
+
+function mapRemoteBrainEngineToLaneEngine(
+  engine: RemoteBrainEngine,
+): 'ccb' | 'codex' | 'antigravity' | undefined {
+  switch (engine) {
+    case 'cc':
+      return 'ccb'
+    case 'codex':
+      return 'codex'
+    case 'antigravity':
+      return 'antigravity'
+    default:
+      return undefined
+  }
+}
+
+async function resolveDefaultRunningContainerDbId(
+  uid: string,
+  runtimeChannel?: string,
+  runner?: QueryRunner,
+): Promise<string | null> {
+  const channel = runtimeChannel?.trim()
+  const res = await query<{ id: string }>(
+    channel
+      ? `SELECT id::text AS id
+           FROM agent_containers
+          WHERE user_id = $1
+            AND state = 'active'
+            AND runtime_channel = $2
+            AND runtime_kind = 'docker'
+            AND update_required = FALSE
+          ORDER BY updated_at DESC
+          LIMIT 1`
+      : `SELECT id::text AS id
+           FROM agent_containers
+          WHERE user_id = $1
+            AND state = 'active'
+            AND runtime_kind = 'docker'
+            AND update_required = FALSE
+          ORDER BY updated_at DESC
+          LIMIT 1`,
+    channel ? [uid, channel] : [uid],
+    runner,
+  )
+  return res.rows[0]?.id ?? null
+}
+
+/**
+ * Builds a real `RemotePoolPreheatTransport` backed by `RemoteLaneRuntimePort.ensureLane`
+ * (standalone `remote-relay` RPC client or in-process lane runtime). Never provisions a
+ * container: if the user has no running container, returns `NO_RUNNING_CONTAINER`.
+ */
+export function createRemoteLanePreheatTransport(deps: {
+  readonly runtime: Pick<RemoteLaneRuntimePort, 'ensureLane'>
+  readonly runtimeChannel?: string
+  readonly resolveRunningContainerId?: (uid: string) => Promise<string | null>
+}): RemotePoolPreheatTransport {
+  return async (req) => {
+    const sessionKey = req.sessionKey.trim()
+    if (!sessionKey) {
+      return { preheated: false, reason: 'SESSION_KEY_REQUIRED' }
+    }
+    const uidNum = Number(req.uid)
+    if (!Number.isSafeInteger(uidNum) || uidNum <= 0) {
+      return { preheated: false, reason: 'INVALID_UID' }
+    }
+    const containerDbId =
+      req.containerId !== undefined && String(req.containerId).trim().length > 0
+        ? String(req.containerId).trim()
+        : await (deps.resolveRunningContainerId
+            ? deps.resolveRunningContainerId(req.uid)
+            : resolveDefaultRunningContainerDbId(req.uid, deps.runtimeChannel))
+    if (!containerDbId) {
+      return { preheated: false, reason: 'NO_RUNNING_CONTAINER' }
+    }
+    const laneEngine = mapRemoteBrainEngineToLaneEngine(req.engine)
+    const backend = await deps.runtime.ensureLane({
+      uid: uidNum,
+      containerDbId,
+      sessionKey,
+      canonicalModel: req.canonicalModelId,
+      ...(laneEngine ? { engine: laneEngine } : {}),
+    })
+    return {
+      preheated: true,
+      operationId: backend.operationId,
+      ...(backend.kind === 'remote-driver-v4' ? { generation: backend.generation } : {}),
+    }
+  }
+}
+
 export async function preheatRemotePoolSession(
   input: {
     uid: string
     sessionKey: string
     canonicalModelId: string
+    containerId?: string | number
   },
   runner?: QueryRunner,
+  options?: PreheatRemotePoolSessionOptions,
 ): Promise<{
   preheated: boolean
   reason?: string
   selectedProfileId?: string
   selectedNodeId?: string
+  operationId?: string
+  generation?: string
 }> {
   if (process.env.OC_REMOTE_POOL_EXECUTION_ENABLED === '0') {
     return { preheated: false, reason: 'REMOTE_POOL_EXECUTION_DISABLED' }
   }
   const candRes = await query(
-    `SELECT p.id AS profile_id, p.node_id, p.engine, p.profile_name, p.weight,
+    `SELECT p.*,
+            p.id AS profile_id, p.node_id, p.engine, p.profile_name, p.weight,
             p.health_score, p.hot_slots, p.active_slots, p.max_hot_slots, p.max_active_slots,
+            p.driver_id, p.engine_id, p.max_concurrent_lanes,
+            o.upstream_model_id,
             n.rtt_ms_p50, n.status AS node_status
        FROM remote_model_offers o
        JOIN remote_agent_profiles p ON p.id = o.profile_id
        JOIN remote_agent_nodes n ON n.id = p.node_id
       WHERE o.canonical_model_id = $1
         AND o.enabled = TRUE
-        AND (p.engine NOT IN ('codex', 'antigravity') OR (p.engine = 'codex' AND p.execution_ready=TRUE AND p.runner_mode='app-server'
-          AND p.execution_manifest->>'backendKind'='codex-app-server-v1'
-          AND p.execution_manifest->>'authEpoch'=p.auth_epoch
-          AND p.execution_manifest->>'snapshotSha256'=p.probe_snapshot->>'snapshot_sha256'
-          AND p.execution_manifest->>'controllerSha256'=p.probe_snapshot#>>'{execution_snapshot,controllerSha256}'
-          AND p.execution_manifest->>'gatewayRevision'='codex-remote-adapter-v1'
-          AND p.execution_manifest->>'installed'='true' AND p.execution_manifest->>'text'='true'
-          AND p.execution_manifest->>'e2eReceiptSha256' ~ '^[a-f0-9]{64}$'
-          AND p.probe_snapshot->>'auth_present'='true' AND p.probe_snapshot->>'account_observed'='true'
-          AND p.probe_snapshot->>'models_observed'='true' AND p.probe_snapshot->>'error_code' IS NULL))
+        AND (
+          p.driver_id IS NOT NULL
+          OR p.engine = 'cc'
+          OR (p.engine = 'antigravity' AND (p.probe_snapshot IS NULL OR p.probe_snapshot->>'error_code' IS NULL))
+          OR (p.engine = 'codex' AND p.execution_ready = TRUE AND p.runner_mode = 'app-server'
+            AND p.execution_manifest->>'backendKind' = 'codex-app-server-v1'
+            AND p.execution_manifest->>'authEpoch' = p.auth_epoch
+            AND p.execution_manifest->>'snapshotSha256' = p.probe_snapshot->>'snapshot_sha256'
+            AND p.execution_manifest->>'controllerSha256' = p.probe_snapshot#>>'{execution_snapshot,controllerSha256}'
+            AND p.execution_manifest->>'gatewayRevision' = 'codex-remote-adapter-v1'
+            AND p.execution_manifest->>'installed' = 'true' AND p.execution_manifest->>'text' = 'true'
+            AND p.execution_manifest->>'e2eReceiptSha256' ~ '^[a-f0-9]{64}$'
+            AND p.probe_snapshot->>'auth_present' = 'true' AND p.probe_snapshot->>'account_observed' = 'true'
+            AND p.probe_snapshot->>'models_observed' = 'true' AND p.probe_snapshot->>'error_code' IS NULL)
+        )
         AND p.status IN ('active', 'degraded')
         AND (p.disabled_by IS NULL OR p.disabled_by <> 'admin')
         AND n.status IN ('active', 'degraded')
@@ -2270,22 +2413,60 @@ export async function preheatRemotePoolSession(
     [input.canonicalModelId],
     runner,
   )
-  const candidates: RemoteCandidateMember[] = candRes.rows.map((r: any) => ({
-    profileId: String(r.profile_id),
-    nodeId: String(r.node_id),
-    engine: r.engine as RemoteBrainEngine,
-    profileName: String(r.profile_name),
-    weight: Number(r.weight ?? 100),
-    healthScore:
-      r.node_status === 'degraded'
-        ? Math.min(Number(r.health_score ?? 100), 60)
-        : Number(r.health_score ?? 100),
-    hotSlots: Number(r.hot_slots ?? 0),
-    activeSlots: Number(r.active_slots ?? 0),
-    maxHotSlots: Number(r.max_hot_slots ?? 4),
-    maxActiveSlots: Number(r.max_active_slots ?? 2),
-    nodeRttMsP50: r.rtt_ms_p50 == null ? null : Number(r.rtt_ms_p50),
-  }))
+  const hasV4Rows = candRes.rows.some((r: any) => r.driver_id != null)
+  const regMap = hasV4Rows ? loadRemoteDriverRegistry() : null
+  const nowMs = Date.now()
+
+  const driverIdByProfileId = new Map<string, string | null>()
+  const candidates: RemoteCandidateMember[] = []
+  for (const r of candRes.rows as Array<Record<string, any>>) {
+    const profileId = String(r.profile_id)
+    const driverId = r.driver_id != null ? String(r.driver_id) : null
+    let maxHotSlots = Number(r.max_hot_slots ?? 4)
+    let maxActiveSlots = Number(r.max_active_slots ?? 2)
+    if (driverId !== null) {
+      const reg = regMap?.get(driverId)
+      if (!reg) continue
+      if (r.engine_id && String(r.engine_id) !== reg.engineId) continue
+      const check = verifyProfileReadyForV4(
+        r,
+        reg.driverDigest,
+        reg.coreDigest,
+        nowMs,
+        DEFAULT_MAX_PROBE_AGE_MS,
+      )
+      if (!check.ready) continue
+      if (
+        r.upstream_model_id &&
+        resolveProbedUpstreamModel(driverId, String(r.upstream_model_id), check.snapshot) === null
+      ) {
+        continue
+      }
+      maxHotSlots = Math.max(Number(r.max_hot_slots ?? 8), reg.profileMaxLanes)
+      maxActiveSlots = Math.min(
+        Number(r.max_concurrent_lanes ?? r.max_active_slots ?? reg.profileMaxLanes),
+        reg.profileMaxLanes,
+      )
+    }
+    driverIdByProfileId.set(profileId, driverId)
+    candidates.push({
+      profileId,
+      nodeId: String(r.node_id),
+      engine: r.engine as RemoteBrainEngine,
+      profileName: String(r.profile_name),
+      weight: Number(r.weight ?? 100),
+      healthScore:
+        r.node_status === 'degraded'
+          ? Math.min(Number(r.health_score ?? 100), 60)
+          : Number(r.health_score ?? 100),
+      hotSlots: Number(r.hot_slots ?? 0),
+      activeSlots: Number(r.active_slots ?? 0),
+      maxHotSlots,
+      maxActiveSlots,
+      nodeRttMsP50: r.rtt_ms_p50 == null ? null : Number(r.rtt_ms_p50),
+    })
+  }
+
   const ranked = rankRemotePoolCandidates(
     candidates,
     `${input.uid}:${input.sessionKey}:${input.canonicalModelId}`,
@@ -2293,11 +2474,59 @@ export async function preheatRemotePoolSession(
   if (ranked.length === 0) {
     return { preheated: false, reason: 'NO_ELIGIBLE_REMOTE_PROFILE' }
   }
-  return {
-    preheated: false,
-    reason: 'REMOTE_TRANSPORT_NOT_ATTACHED',
-    selectedProfileId: ranked[0]!.profileId,
-    selectedNodeId: ranked[0]!.nodeId,
+  const selected = ranked[0]!
+  const transport = options?.transport ?? attachedRemotePoolPreheatTransport
+  if (!transport) {
+    return {
+      preheated: false,
+      reason: 'REMOTE_TRANSPORT_NOT_ATTACHED',
+      selectedProfileId: selected.profileId,
+      selectedNodeId: selected.nodeId,
+    }
+  }
+  const timeoutMs = Math.max(250, options?.timeoutMs ?? DEFAULT_REMOTE_PREHEAT_TIMEOUT_MS)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const transportRes = await Promise.race([
+      transport({
+        uid: input.uid,
+        sessionKey: input.sessionKey,
+        canonicalModelId: input.canonicalModelId,
+        engine: selected.engine,
+        driverId: driverIdByProfileId.get(selected.profileId) ?? null,
+        selectedProfileId: selected.profileId,
+        selectedNodeId: selected.nodeId,
+        ...(input.containerId !== undefined ? { containerId: input.containerId } : {}),
+      }),
+      new Promise<RemotePoolPreheatTransportResult>((resolve) => {
+        timer = setTimeout(
+          () => resolve({ preheated: false, reason: 'REMOTE_PREHEAT_TIMEOUT' }),
+          timeoutMs,
+        )
+        timer.unref?.()
+      }),
+    ])
+    return {
+      preheated: transportRes.preheated,
+      ...(transportRes.reason ? { reason: transportRes.reason } : {}),
+      selectedProfileId: selected.profileId,
+      selectedNodeId: selected.nodeId,
+      ...(transportRes.operationId ? { operationId: transportRes.operationId } : {}),
+      ...(transportRes.generation ? { generation: transportRes.generation } : {}),
+    }
+  } catch (err) {
+    const code =
+      err instanceof Error && /^[A-Z][A-Z0-9_]{2,64}$/.test(err.message)
+        ? err.message
+        : 'REMOTE_PREHEAT_TRANSPORT_FAILED'
+    return {
+      preheated: false,
+      reason: code,
+      selectedProfileId: selected.profileId,
+      selectedNodeId: selected.nodeId,
+    }
+  } finally {
+    if (timer) clearTimeout(timer)
   }
 }
 
