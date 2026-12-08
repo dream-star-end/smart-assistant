@@ -174,16 +174,20 @@ describe("V3 2H — registerCommercial 接入装配", () => {
     });
   });
 
-  test("shutdown 释放 ModelCatalogCache LISTEN 连接（pg_stat_activity 归零且单例清空）", async (t) => {
+  test("shutdown 释放共享控制面 LISTEN 连接（pg_stat_activity 归零且单例清空）", async (t) => {
     if (skipIfNoDb(t)) return;
-    const countCatalogListeners = async (): Promise<number> => {
+    const countControlPlaneListeners = async (): Promise<number> => {
       const probePool = createPool({ connectionString: TEST_DB_URL, max: 1 });
       try {
         const res = await probePool.query<{ cnt: string }>(
           `SELECT count(*)::text AS cnt
              FROM pg_stat_activity
             WHERE datname = current_database()
-              AND application_name = 'openclaude-commercial-model-catalog'`,
+              AND application_name IN (
+                'openclaude-commercial-listen',
+                'openclaude-commercial-model-catalog',
+                'openclaude-commercial-pricing'
+              )`,
         );
         return Number(res.rows[0]?.cnt ?? "0");
       } finally {
@@ -201,10 +205,11 @@ describe("V3 2H — registerCommercial 接入装配", () => {
         null,
         "内部代理启动后应初始化进程级 ModelCatalogCache 单例",
       );
-      const beforeShutdown = await countCatalogListeners();
-      assert.ok(
-        beforeShutdown >= 1,
-        `预期至少有 1 条 openclaude-commercial-model-catalog LISTEN 连接，实际=${beforeShutdown}`,
+      const beforeShutdown = await countControlPlaneListeners();
+      assert.equal(
+        beforeShutdown,
+        1,
+        `预期共享控制面 LISTEN 连接收敛为 1 条，实际=${beforeShutdown}`,
       );
     } finally {
       await r.shutdown();
@@ -217,16 +222,16 @@ describe("V3 2H — registerCommercial 接入装配", () => {
     );
 
     // 等待 PG 后端回收已关闭的 TCP 会话（通常 <50ms）
-    let remaining = await countCatalogListeners();
+    let remaining = await countControlPlaneListeners();
     const deadline = Date.now() + 2000;
     while (remaining > 0 && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 50));
-      remaining = await countCatalogListeners();
+      remaining = await countControlPlaneListeners();
     }
     assert.equal(
       remaining,
       0,
-      `shutdown 后不应残留 openclaude-commercial-model-catalog LISTEN 连接，实际=${remaining}`,
+      `shutdown 后不应残留共享控制面 LISTEN 连接，实际=${remaining}`,
     );
   });
 

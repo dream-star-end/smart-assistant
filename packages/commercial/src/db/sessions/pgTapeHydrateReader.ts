@@ -15,6 +15,7 @@ import {
   parseDelegateCosts,
 } from "./pgTapeUsageAndRecordHydrate.js";
 import { bigIntNum, sha256Bytes } from "./sqlHelpers.js";
+import { decodeTapePayloadAsync, decodeTapeRecordFieldsAsync } from "./tapePayloadCodec.js";
 import type {
   DirectTapeHeader,
   DirectTapePageHead,
@@ -115,8 +116,8 @@ const READ_DIRECT_TAPE_HEADERS_SQL = `SELECT t.tape_id, t.tape_sha256, t.billing
 
 const BACKFILL_LEGACY_DIRECT_TAPE_TOTALS_SQL = `WITH totals AS (
    SELECT r.session_id, r.user_id, r.tape_id, COUNT(*)::integer AS physical_count,
-          COALESCE(SUM(octet_length(r.payload)),0)::bigint AS payload_bytes,
-          COALESCE(SUM(CASE WHEN r.role='runtime-event' AND r.msg_id LIKE '%-runtime-batch-%'
+          COALESCE(SUM(COALESCE(r.payload_bytes, octet_length(r.payload))),0)::bigint AS payload_bytes,
+          COALESCE(SUM(CASE WHEN r.role='runtime-event' AND r.msg_id LIKE '%-runtime-batch-%' AND r.payload_encoding='raw'
             THEN substring(convert_from(r.payload, 'UTF8') FROM '"logicalCount"[[:space:]]*:[[:space:]]*([0-9]+)')::integer
             ELSE 1 END),0)::integer AS logical_count
      FROM client_session_turn_tape_records r
@@ -233,7 +234,7 @@ function buildReadHydratedTapeRowsSql(hasRoles: boolean, hasRecordRefs: boolean)
     ? `AND (r.tape_id, r.msg_id) IN (SELECT selected.tape_id, selected.msg_id FROM unnest($${nextParam++}::text[], $${nextParam++}::text[]) AS selected(tape_id, msg_id))`
     : "";
   return `SELECT r.tape_id, t.tape_sha256, t.waive_reason, ${TAPE_RECORD_WAIVER_SQL},
-        r.msg_id, r.ordinal, r.role, r.content_sha256, r.payload, ${TAPE_RECORD_COST_AND_DELEGATES_SQL}
+        r.msg_id, r.ordinal, r.role, r.content_sha256, r.payload, r.payload_encoding, r.cold_blob_ref, ${TAPE_RECORD_COST_AND_DELEGATES_SQL}
    ${TAPE_RECORD_JOINS_SQL}
   WHERE r.session_id=$1 AND r.user_id=$2 AND r.tape_id=ANY($3::text[]) ${roleClause} ${recordClause}
   ORDER BY r.tape_id, r.ordinal`;
@@ -253,7 +254,15 @@ export async function readHydratedTapeRows(
   const params: unknown[] = [sessionId, userId, tapeIds];
   if (hasRoles) params.push(roles);
   if (hasRecordRefs) params.push(recordRefs.map((ref) => ref.tapeId), recordRefs.map((ref) => ref.msgId));
-  return (await pool.query<HydratedTapeRow>(buildReadHydratedTapeRowsSql(hasRoles, hasRecordRefs), params)).rows;
+  const rows = (await pool.query<HydratedTapeRow>(buildReadHydratedTapeRowsSql(hasRoles, hasRecordRefs), params)).rows;
+  for (const row of rows) {
+    row.payload = await decodeTapePayloadAsync(row.payload, row.payload_encoding, {
+      coldBlobRef: row.cold_blob_ref,
+      field: "payload",
+    });
+    row.payload_encoding = "raw";
+  }
+  return rows;
 }
 
 const READ_DIRECT_TAPE_VISIBLE_HEADS_SQL = `SELECT r.tape_id, r.msg_id, r.ordinal, r.role, r.ts::text,
@@ -637,7 +646,8 @@ export async function hydrateTurnTapeMessages(
 
 // ── Direct tape page hydration ───────────────────────────────────────────────
 
-const READ_DIRECT_TAPE_PAYLOAD_ROWS_SQL = `SELECT msg_id, ordinal, role, content_sha256, payload, visible_payload, visible_content_sha256
+const READ_DIRECT_TAPE_PAYLOAD_ROWS_SQL = `SELECT msg_id, ordinal, role, content_sha256, payload, payload_encoding,
+        visible_payload, visible_payload_encoding, visible_content_sha256, cold_blob_ref
    FROM client_session_turn_tape_records
   WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND ordinal=ANY($4::int[])
   ORDER BY ordinal`;
@@ -708,6 +718,13 @@ export async function hydrateDirectTapePage(
       READ_DIRECT_TAPE_PAYLOAD_ROWS_SQL,
       [sessionId, userId, tapeId, planned.map((head) => head.ordinal)],
     )).rows;
+    for (const row of payloadRows) {
+      const decoded = await decodeTapeRecordFieldsAsync(row);
+      row.payload = decoded.payload;
+      row.payload_encoding = "raw";
+      row.visible_payload = decoded.visiblePayload;
+      row.visible_payload_encoding = "raw";
+    }
     const payloadByOrdinal = new Map(payloadRows.map((row) => [row.ordinal, row]));
     for (const head of planned) {
       const source = payloadByOrdinal.get(head.ordinal);

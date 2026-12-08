@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import type { CcbNativeTranscriptArchive, CcbNativeRestoreTape, CcbTranscriptRestoreBinding } from "@openclaude/protocol";
 import type { MessageLike } from "@openclaude/storage";
 import type { HydratedRuntimeBatchDescriptor } from "./runtimeBatch.js";
+import { decodeTapePayloadAsync } from "./sessions/tapePayloadCodec.js";
 import type { HydratedTapeRow } from "./sessions/types.js";
 const sha256Bytes = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
 
@@ -98,11 +99,18 @@ export async function readCcbNativeRestoreArchiveFromDb(
     if (replaced.has(header.tape_id) || header.materialization_status !== 'complete') continue;
     // Small SELECT per turn bounds the raw expansion to a single tape.
     const rows = await pool.query<HydratedTapeRow>(
-      "SELECT r.tape_id,t.tape_sha256,r.msg_id,r.ordinal,r.role,r.content_sha256,r.payload, "
+      "SELECT r.tape_id,t.tape_sha256,r.msg_id,r.ordinal,r.role,r.content_sha256,r.payload,r.payload_encoding,r.cold_blob_ref, "
       + "NULL::text AS waive_reason,false AS waiver_applied,'0'::text AS cost_credits,NULL::jsonb AS delegate_costs "
       + "FROM client_session_turn_tape_records r JOIN client_session_turn_tapes t "
       + "ON t.tape_id=r.tape_id AND t.session_id=r.session_id AND t.user_id=r.user_id "
       + "WHERE r.session_id=$1 AND r.user_id=$2 AND r.tape_id=$3 ORDER BY r.ordinal", [binding.peerId, owner, header.tape_id]);
+    for (const row of rows.rows) {
+      row.payload = await decodeTapePayloadAsync(row.payload, row.payload_encoding, {
+        coldBlobRef: row.cold_blob_ref,
+        field: "payload",
+      });
+      row.payload_encoding = "raw";
+    }
     if (rows.rows.length !== header.physical_count || header.physical_count < 1
       || rows.rows.reduce((n, row) => n + row.payload.length, 0) !== Number(header.payload_bytes)) return fail();
     const anchor = anchors.get(header.tape_id);

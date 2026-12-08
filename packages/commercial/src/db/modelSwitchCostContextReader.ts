@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
 import { resolveLogicalModelId } from '@openclaude/protocol'
 import { readFailedStartSource } from './modelSwitchCostFailedStart.js'
+import { decodeTapePayloadAsync } from './sessions/tapePayloadCodec.js'
 
 export interface SwitchContext {
   revision: number
@@ -363,14 +364,24 @@ export async function readSwitchContext(
   ).rows
   if (active.some((d) => d.client_message_id !== requestId)) return base
   const records = (
-    await pool.query<{ ordinal: number; payload: Buffer | null }>(
+    await pool.query<{
+      ordinal: number
+      payload: Buffer | null
+      payload_encoding?: string | null
+      cold_blob_ref?: string | null
+    }>(
       `WITH tail AS (
-       SELECT ordinal,payload FROM client_session_turn_tape_records
-       WHERE session_id=$1 AND user_id=$2 AND tape_id=$3
-         AND role IN ('assistant','thinking','tool','plan','goal') ORDER BY ordinal DESC LIMIT 16
-     ), sized AS (SELECT ordinal,payload,octet_length(payload) AS size,
-       sum(octet_length(payload)) OVER(ORDER BY ordinal DESC) AS running FROM tail)
-     SELECT ordinal,CASE WHEN size<=1048576 AND running<=8388608 THEN payload ELSE NULL END AS payload
+       SELECT ordinal,payload,payload_encoding,cold_blob_ref,
+              COALESCE(payload_bytes,octet_length(payload)) AS raw_size
+         FROM client_session_turn_tape_records
+        WHERE session_id=$1 AND user_id=$2 AND tape_id=$3
+          AND role IN ('assistant','thinking','tool','plan','goal') ORDER BY ordinal DESC LIMIT 16
+     ), sized AS (SELECT ordinal,payload,payload_encoding,cold_blob_ref,raw_size AS size,
+       sum(raw_size) OVER(ORDER BY ordinal DESC) AS running FROM tail)
+     SELECT ordinal,
+            CASE WHEN size<=1048576 AND running<=8388608 THEN payload ELSE NULL END AS payload,
+            CASE WHEN size<=1048576 AND running<=8388608 THEN payload_encoding ELSE NULL END AS payload_encoding,
+            CASE WHEN size<=1048576 AND running<=8388608 THEN cold_blob_ref ELSE NULL END AS cold_blob_ref
        FROM sized ORDER BY ordinal DESC`,
       [sessionId, owner, root.tape_id],
     )
@@ -382,13 +393,17 @@ export async function readSwitchContext(
   let latestCallTotal: number | null = null
   const calls = new Set<string>()
   for (const record of records) {
-    if (record.payload === null) {
+    if (record.payload === null && record.payload_encoding !== 'cold_cas') {
       if (tokens === null) return base
       break
     }
     let message: Record<string, unknown>
     try {
-      message = JSON.parse(record.payload.toString('utf8'))
+      const decoded = await decodeTapePayloadAsync(record.payload, record.payload_encoding, {
+        coldBlobRef: record.cold_blob_ref,
+        field: 'payload',
+      })
+      message = JSON.parse(decoded.toString('utf8'))
     } catch {
       return base
     }

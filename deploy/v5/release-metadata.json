@@ -229,7 +229,8 @@
     "0363_developer_api_indexes",
     "0364_gemini_oauth_egress_fk_not_valid",
     "0365_gemini_oauth_egress_fk_validate",
-    "0366_config_sync_bus"
+    "0366_config_sync_bus",
+    "0367_tape_payload_compression_and_tier"
   ],
   "capabilities": [
     "sessions-store-pg-v1",

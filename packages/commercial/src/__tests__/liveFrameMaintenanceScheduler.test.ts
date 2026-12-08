@@ -10,12 +10,15 @@ import { describe, test } from "node:test";
 import type { Pool } from "pg";
 import {
   DEFAULT_INTERVAL_MS,
+  DEFAULT_LEGACY_RETIRED_RETENTION_DAYS,
   DEFAULT_PRUNE_MAX_BATCHES,
   DEFAULT_RETIRE_MIN_AGE_MS,
   DEFAULT_RETIRED_RETENTION_DAYS,
+  MAX_LEGACY_RETIRED_RETENTION_DAYS,
   MAX_PRUNE_MAX_BATCHES,
   MAX_RETIRED_RETENTION_DAYS,
   MIN_INTERVAL_MS,
+  resolveLegacyRetiredRetentionDays,
   resolveLiveFrameMaintenanceDisabled,
   resolveLiveFrameMaintenanceIntervalMs,
   resolvePruneMaxBatches,
@@ -71,14 +74,23 @@ describe("resolvePruneMaxBatches / resolveRetireMinAgeMs", () => {
     assert.equal(resolveRetiredRetentionDays(14), 14);
     assert.equal(resolveRetiredRetentionDays(9999), MAX_RETIRED_RETENTION_DAYS);
   });
+  test("legacyRetiredRetentionDays 缺省/非法 → 14d,封到 365d", () => {
+    assert.equal(resolveLegacyRetiredRetentionDays(undefined), DEFAULT_LEGACY_RETIRED_RETENTION_DAYS);
+    assert.equal(resolveLegacyRetiredRetentionDays(0), DEFAULT_LEGACY_RETIRED_RETENTION_DAYS);
+    assert.equal(resolveLegacyRetiredRetentionDays(-1), DEFAULT_LEGACY_RETIRED_RETENTION_DAYS);
+    assert.equal(resolveLegacyRetiredRetentionDays("abc"), DEFAULT_LEGACY_RETIRED_RETENTION_DAYS);
+    assert.equal(resolveLegacyRetiredRetentionDays(21), 21);
+    assert.equal(resolveLegacyRetiredRetentionDays(9999), MAX_LEGACY_RETIRED_RETENTION_DAYS);
+  });
 });
 
 describe("startLiveFrameMaintenanceScheduler", () => {
-  test("runOnStart 默认 true,boot 立即调用 prune、retire 与 pruneRetired", async () => {
+  test("runOnStart 默认 true,boot 立即调用 prune、retire、pruneRetired 与 pruneLegacyRetired", async () => {
     const calls: string[] = [];
     let pruneOpts: { batchSize?: number; maxBatches?: number } | undefined;
     let retireOpts: { minAgeMs?: number } | undefined;
     let retiredOpts: { olderThanDays?: number; batchSize?: number; maxBatches?: number } | undefined;
+    let legacyOpts: { olderThanDays?: number; batchSize?: number; maxBatches?: number } | undefined;
     const h = startLiveFrameMaintenanceScheduler({
       pool: fakePool,
       intervalMs: 60_000,
@@ -97,25 +109,34 @@ describe("startLiveFrameMaintenanceScheduler", () => {
         retiredOpts = options;
         return { deletedFrames: 10, prunedStreams: 3, deletedStreams: 3 };
       },
+      pruneLegacyRetiredFn: async (_pool, options) => {
+        calls.push("pruneLegacyRetired");
+        legacyOpts = options;
+        return { deletedFrames: 50, prunedStreams: 4, deletedStreams: 4 };
+      },
     });
     await new Promise((r) => setTimeout(r, 20));
-    assert.deepEqual(calls, ["prune", "retire", "pruneRetired"]);
+    assert.deepEqual(calls, ["prune", "retire", "pruneRetired", "pruneLegacyRetired"]);
     assert.equal(pruneOpts?.maxBatches, DEFAULT_PRUNE_MAX_BATCHES);
     assert.equal(pruneOpts?.batchSize, 5000);
     assert.equal(retireOpts?.minAgeMs, DEFAULT_RETIRE_MIN_AGE_MS);
     assert.equal(retiredOpts?.olderThanDays, DEFAULT_RETIRED_RETENTION_DAYS);
     assert.equal(retiredOpts?.maxBatches, DEFAULT_PRUNE_MAX_BATCHES);
     assert.equal(retiredOpts?.batchSize, 5000);
+    assert.equal(legacyOpts?.olderThanDays, DEFAULT_LEGACY_RETIRED_RETENTION_DAYS);
+    assert.equal(legacyOpts?.maxBatches, DEFAULT_PRUNE_MAX_BATCHES);
+    assert.equal(legacyOpts?.batchSize, 5000);
     h.stop();
   });
 
-  test("runNow 调用这三个函数并返回计数", async () => {
+  test("runNow 调用这四个函数并返回计数", async () => {
     const calls: string[] = [];
     const h = startLiveFrameMaintenanceScheduler({
       pool: fakePool,
       runOnStart: false,
       pruneMaxBatches: 11,
       retiredRetentionDays: 14,
+      legacyRetiredRetentionDays: 21,
       pruneFn: async (_pool, options) => {
         calls.push("prune");
         assert.equal(options?.maxBatches, 11);
@@ -131,9 +152,15 @@ describe("startLiveFrameMaintenanceScheduler", () => {
         assert.equal(options?.maxBatches, 11);
         return { deletedFrames: 9, prunedStreams: 2, deletedStreams: 2 };
       },
+      pruneLegacyRetiredFn: async (_pool, options) => {
+        calls.push("pruneLegacyRetired");
+        assert.equal(options?.olderThanDays, 21);
+        assert.equal(options?.maxBatches, 11);
+        return { deletedFrames: 120, prunedStreams: 5, deletedStreams: 4 };
+      },
     });
     const out = await h.runNow();
-    assert.deepEqual(calls, ["prune", "retire", "pruneRetired"]);
+    assert.deepEqual(calls, ["prune", "retire", "pruneRetired", "pruneLegacyRetired"]);
     assert.deepEqual(out, {
       deletedFrames: 3,
       prunedStreams: 1,
@@ -141,6 +168,9 @@ describe("startLiveFrameMaintenanceScheduler", () => {
       deletedRetiredFrames: 9,
       prunedRetiredStreams: 2,
       deletedRetiredStreams: 2,
+      deletedLegacyRetiredFrames: 120,
+      prunedLegacyRetiredStreams: 5,
+      deletedLegacyRetiredStreams: 4,
     });
     h.stop();
   });
@@ -162,6 +192,7 @@ describe("startLiveFrameMaintenanceScheduler", () => {
       },
       retireFn: async () => ({ retired: 0 }),
       pruneRetiredFn: async () => ({ deletedFrames: 0, prunedStreams: 0, deletedStreams: 0 }),
+      pruneLegacyRetiredFn: async () => ({ deletedFrames: 0, prunedStreams: 0, deletedStreams: 0 }),
     });
     const p1 = h.runNow();
     await new Promise((r) => setTimeout(r, 10));
@@ -173,6 +204,9 @@ describe("startLiveFrameMaintenanceScheduler", () => {
       deletedRetiredFrames: 0,
       prunedRetiredStreams: 0,
       deletedRetiredStreams: 0,
+      deletedLegacyRetiredFrames: 0,
+      prunedLegacyRetiredStreams: 0,
+      deletedLegacyRetiredStreams: 0,
     });
     assert.equal(calls, 1, "重叠 tick 不应二次调用 prune");
     release();
@@ -180,11 +214,12 @@ describe("startLiveFrameMaintenanceScheduler", () => {
     h.stop();
   });
 
-  test("prune 抛错走 onError,retire 与 pruneRetired 仍跑,下一轮不停摆", async () => {
+  test("prune 抛错走 onError,retire、pruneRetired 与 pruneLegacyRetired 仍跑,下一轮不停摆", async () => {
     const errs: unknown[] = [];
     let pruneCalls = 0;
     let retireCalls = 0;
     let retiredPruneCalls = 0;
+    let legacyPruneCalls = 0;
     const h = startLiveFrameMaintenanceScheduler({
       pool: fakePool,
       runOnStart: false,
@@ -201,6 +236,10 @@ describe("startLiveFrameMaintenanceScheduler", () => {
         retiredPruneCalls += 1;
         return { deletedFrames: 0, prunedStreams: 0, deletedStreams: 0 };
       },
+      pruneLegacyRetiredFn: async () => {
+        legacyPruneCalls += 1;
+        return { deletedFrames: 0, prunedStreams: 0, deletedStreams: 0 };
+      },
       onError: (e) => errs.push(e),
     });
     await h.runNow();
@@ -208,14 +247,16 @@ describe("startLiveFrameMaintenanceScheduler", () => {
     assert.equal((errs[0] as Error).message, "prune-boom");
     assert.equal(retireCalls, 1, "prune 失败不应阻断 retire");
     assert.equal(retiredPruneCalls, 1, "prune 失败不应阻断 pruneRetired");
+    assert.equal(legacyPruneCalls, 1, "prune 失败不应阻断 pruneLegacyRetired");
     await h.runNow();
     assert.equal(pruneCalls, 2);
     assert.equal(retireCalls, 2, "失败后循环必须继续");
     assert.equal(retiredPruneCalls, 2);
+    assert.equal(legacyPruneCalls, 2);
     h.stop();
   });
 
-  test("retire / pruneRetired 抛错走 onError,循环不挂", async () => {
+  test("retire / pruneRetired / pruneLegacyRetired 抛错走 onError,循环不挂", async () => {
     const errs: unknown[] = [];
     let pruneCalls = 0;
     const h = startLiveFrameMaintenanceScheduler({
@@ -231,21 +272,26 @@ describe("startLiveFrameMaintenanceScheduler", () => {
       pruneRetiredFn: async () => {
         throw new Error("prune-retired-boom");
       },
+      pruneLegacyRetiredFn: async () => {
+        throw new Error("prune-legacy-boom");
+      },
       onError: (e) => errs.push(e),
     });
     const out = await h.runNow();
     assert.equal(out.deletedFrames, 1);
     assert.equal(out.retired, 0);
     assert.equal(out.deletedRetiredFrames, 0);
-    assert.equal(errs.length, 2);
+    assert.equal(out.deletedLegacyRetiredFrames, 0);
+    assert.equal(errs.length, 3);
     assert.equal((errs[0] as Error).message, "retire-boom");
     assert.equal((errs[1] as Error).message, "prune-retired-boom");
+    assert.equal((errs[2] as Error).message, "prune-legacy-boom");
     await h.runNow();
     assert.equal(pruneCalls, 2);
     h.stop();
   });
 
-  test("disabled:true → 不建 timer、不跑 prune/retire/pruneRetired", async () => {
+  test("disabled:true → 不建 timer、不跑 prune/retire/pruneRetired/pruneLegacyRetired", async () => {
     let n = 0;
     const h = startLiveFrameMaintenanceScheduler({
       pool: fakePool,
@@ -263,6 +309,10 @@ describe("startLiveFrameMaintenanceScheduler", () => {
         n += 1;
         return { deletedFrames: 0, prunedStreams: 0, deletedStreams: 0 };
       },
+      pruneLegacyRetiredFn: async () => {
+        n += 1;
+        return { deletedFrames: 0, prunedStreams: 0, deletedStreams: 0 };
+      },
     });
     await new Promise((r) => setTimeout(r, 20));
     const out = await h.runNow();
@@ -274,6 +324,9 @@ describe("startLiveFrameMaintenanceScheduler", () => {
       deletedRetiredFrames: 0,
       prunedRetiredStreams: 0,
       deletedRetiredStreams: 0,
+      deletedLegacyRetiredFrames: 0,
+      prunedLegacyRetiredStreams: 0,
+      deletedLegacyRetiredStreams: 0,
     });
     h.stop();
   });

@@ -24,6 +24,7 @@ import {
   unifiedTimelineTapeFallbackMessages,
 } from "./pgTimelineAuxReader.js";
 import { bigIntNum, sha256Bytes } from "./sqlHelpers.js";
+import { decodeTapeRecordFieldsAsync } from "./tapePayloadCodec.js";
 import type {
   DirectTapeSourceRecord,
   DirectTapeVisibleHead,
@@ -37,8 +38,8 @@ export type SelectedTapeUnit = Extract<UnifiedTimelineSelectedUnit, { kind: "tap
 const READ_UNIFIED_TIMELINE_TAPE_PAYLOADS_SQL = `WITH selected(tape_id,ordinal) AS (
    SELECT * FROM unnest($3::text[],$4::integer[])
  )
- SELECT r.tape_id,r.msg_id,r.ordinal,r.role,r.content_sha256,r.payload,
-        r.visible_payload,r.visible_content_sha256
+ SELECT r.tape_id,r.msg_id,r.ordinal,r.role,r.content_sha256,r.payload,r.payload_encoding,
+        r.visible_payload,r.visible_payload_encoding,r.visible_content_sha256,r.cold_blob_ref
    FROM selected
    JOIN client_session_turn_tape_records r
      ON r.session_id=$1 AND r.user_id=$2
@@ -258,6 +259,13 @@ export async function hydrateUnifiedTimelineTapeUnits(
           ],
         )
       ).rows;
+  for (const row of payloadRows) {
+    const decoded = await decodeTapeRecordFieldsAsync(row);
+    row.payload = decoded.payload;
+    row.payload_encoding = "raw";
+    row.visible_payload = decoded.visiblePayload;
+    row.visible_payload_encoding = "raw";
+  }
   const payloadByKey = new Map(payloadRows.map((row) => [`${row.tape_id}\0${row.ordinal}`, row]));
 
   for (const unit of units) {

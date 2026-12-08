@@ -8,6 +8,7 @@ import { startGrokUsageSweeper } from "../account-pool/grokUsageSweeper.js";
 import { startPoolRecoveryActor } from "../account-pool/policy/registry.js";
 import { startRefreshEventsSweeper } from "../account-pool/refreshEventsSweeper.js";
 import { startRemoteDriverDriftScheduler } from "../account-pool/remotePool/index.js";
+import { LocalCasArtifactBlobStore } from "../agent-sandbox/artifactBlobStore.js";
 import { startCronWakeScheduler } from "../agent-sandbox/cronWake.js";
 import type { Mailer } from "../auth/mail.js";
 import { reconcileBoxBillingBatch } from "../billing/boxBillingRecovery.js";
@@ -27,14 +28,28 @@ import type { CommercialConfig } from "../config.js";
 import { startConnectorSweeper } from "../connectors/sweeper.js";
 import { getPool } from "../db/index.js";
 import {
+  resolveLegacyRetiredRetentionDays,
   resolveLiveFrameMaintenanceDisabled,
   resolveLiveFrameMaintenanceIntervalMs,
   resolvePruneMaxBatches,
   resolveRetireMinAgeMs,
+  resolveRetiredRetentionDays,
   startLiveFrameMaintenanceScheduler,
 } from "../db/liveFrameMaintenanceScheduler.js";
 import type { AutomaticRecoveryDecision, DispatchAdmissionBackend } from "../db/pgSessionsBackend.js";
 import { closeRefusedRecoveryChains } from "../db/refusedRecoveryCards.js";
+import {
+  resolveTapeColdArchiveBatchTapes,
+  resolveTapeColdArchiveEnabled,
+  resolveTapeColdArchiveIntervalMs,
+  resolveTapeColdArchiveOlderThanDays,
+  startTapeColdArchiver,
+} from "../db/sessions/tapeColdArchiver.js";
+import {
+  readLocalCasObjectBySha256,
+  registerDefaultTapeColdBlobStore,
+  type TapeColdBlobStore,
+} from "../db/sessions/tapePayloadCodec.js";
 import { startTapeJobScheduler } from "../db/tapeJobScheduler.js";
 import type { LeaderBundle } from "../deploy/leaderBundle.js";
 import {
@@ -293,7 +308,7 @@ function registerFinalizeAndLiveFrameMembers(deps: CoreOpsLeaderMembersDeps): vo
       },
     });
   }
-  if (runtimeChannel === "v5" && !resolveLiveFrameMaintenanceDisabled()) {
+  if (runtimeChannel === "v5" && !resolveLiveFrameMaintenanceDisabled(env.COMMERCIAL_LIVE_FRAME_MAINTENANCE_DISABLED)) {
     leaderBundle.add({
       name: "liveFrameMaintenance",
       domain: "shared",
@@ -303,9 +318,15 @@ function registerFinalizeAndLiveFrameMembers(deps: CoreOpsLeaderMembersDeps): vo
           "shared",
           startLiveFrameMaintenanceScheduler({
             pool: getPool(),
-            intervalMs: resolveLiveFrameMaintenanceIntervalMs(env.COMMERCIAL_LIVE_FRAME_MAINTENANCE_INTERVAL_MS),
+            intervalMs: resolveLiveFrameMaintenanceIntervalMs(
+              env.COMMERCIAL_LIVE_FRAME_MAINTENANCE_INTERVAL_MS ?? env.COMMERCIAL_LIVE_FRAME_INTERVAL_MS,
+            ),
             pruneMaxBatches: resolvePruneMaxBatches(env.COMMERCIAL_LIVE_FRAME_PRUNE_MAX_BATCHES),
             retireMinAgeMs: resolveRetireMinAgeMs(env.COMMERCIAL_LIVE_FRAME_RETIRE_MIN_AGE_MS),
+            retiredRetentionDays: resolveRetiredRetentionDays(env.COMMERCIAL_LIVE_FRAME_RETIRED_RETENTION_DAYS),
+            legacyRetiredRetentionDays: resolveLegacyRetiredRetentionDays(
+              env.COMMERCIAL_LIVE_FRAME_LEGACY_RETENTION_DAYS,
+            ),
             runOnStart: true,
             onError: (err) =>
               rootLogger.warn("[liveFrameMaintenance] tick failed", {
@@ -400,6 +421,41 @@ function registerTapeDispatchAndEngineReconcilers(deps: CoreOpsLeaderMembersDeps
         };
       },
     });
+  }
+  const coldCasDir = env.COMMERCIAL_TAPE_COLD_CAS_DIR?.trim();
+  if (coldCasDir) {
+    const casStore = new LocalCasArtifactBlobStore({ rootDir: coldCasDir });
+    const coldBlobStore: TapeColdBlobStore = {
+      storePhysicalObject: (bytes) => casStore.storePhysicalObject(bytes),
+      readPhysicalObject: async (sha256) => readLocalCasObjectBySha256(coldCasDir, sha256),
+    };
+    registerDefaultTapeColdBlobStore(coldBlobStore);
+    if (resolveTapeColdArchiveEnabled(env.COMMERCIAL_TAPE_COLD_ARCHIVE_ENABLED)) {
+      leaderBundle.add({
+        name: "tapeColdArchiver",
+        domain: "shared",
+        start: () => {
+          const h = trackScheduler(
+            "tapeColdArchiver",
+            "shared",
+            startTapeColdArchiver({
+              pool: getPool(),
+              store: coldBlobStore,
+              enabled: true,
+              intervalMs: resolveTapeColdArchiveIntervalMs(env.COMMERCIAL_TAPE_COLD_ARCHIVE_INTERVAL_MS),
+              olderThanDays: resolveTapeColdArchiveOlderThanDays(env.COMMERCIAL_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS),
+              batchTapes: resolveTapeColdArchiveBatchTapes(env.COMMERCIAL_TAPE_COLD_ARCHIVE_BATCH_TAPES),
+              runOnStart: false,
+              onError: (err) =>
+                rootLogger.warn("[tapeColdArchiver] tick failed", {
+                  err: (err as Error)?.message ?? String(err),
+                }),
+            }),
+          );
+          return { stop: () => h.stop() };
+        },
+      });
+    }
   }
   if (env.COMMERCIAL_TURN_DISPATCH_RECONCILER_DISABLED !== "1") {
     leaderBundle.add({

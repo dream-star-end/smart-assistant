@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { TurnWaiveReason } from '@openclaude/protocol'
 import { expandHydratedRuntimeBatch } from '../db/runtimeBatch.js'
+import { decodeTapePayloadAsync } from '../db/sessions/tapePayloadCodec.js'
 import { PERMANENT_CODEX_WAIVER_PREFIX } from './billingContracts.js'
 
 export type TurnWaiverPolicyDecision =
@@ -115,9 +116,14 @@ export async function readTurnWaiverPolicy(
   for (const tape of tapes) {
     if (tape.finalized_at === null || tape.materialization_status !== 'complete') { complete = false; continue }
     const rows = (await client.query<{
-      msg_id: string; ordinal: number; payload: Buffer; content_sha256: string
+      msg_id: string
+      ordinal: number
+      payload: Buffer
+      payload_encoding?: string | null
+      cold_blob_ref?: string | null
+      content_sha256: string
     }>(
-      `SELECT msg_id,ordinal,payload,content_sha256 FROM client_session_turn_tape_records
+      `SELECT msg_id,ordinal,payload,payload_encoding,cold_blob_ref,content_sha256 FROM client_session_turn_tape_records
         WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 ORDER BY ordinal`,
       [tape.session_id, `c:${input.userId.toString()}`, tape.tape_id],
     )).rows
@@ -126,11 +132,20 @@ export async function readTurnWaiverPolicy(
     }
     for (let index = 0; index < rows.length; index++) {
       const row = rows[index]!
-      if (row.ordinal !== index || createHash('sha256').update(row.payload).digest('hex') !== row.content_sha256) {
+      let decoded: Buffer
+      try {
+        decoded = await decodeTapePayloadAsync(row.payload, row.payload_encoding, {
+          coldBlobRef: row.cold_blob_ref,
+          field: 'payload',
+        })
+      } catch {
+        complete = false; break
+      }
+      if (row.ordinal !== index || createHash('sha256').update(decoded).digest('hex') !== row.content_sha256) {
         complete = false; break
       }
       try {
-        const parsed: unknown = JSON.parse(row.payload.toString('utf8'))
+        const parsed: unknown = JSON.parse(decoded.toString('utf8'))
         if (!object(parsed)) { complete = false; break }
         records.push(...expandHydratedRuntimeBatch(parsed, {
           tape_id: tape.tape_id, tape_sha256: tape.tape_sha256,

@@ -43,6 +43,12 @@ function isSelfhostRetiredLocalCcEntry(entry: ModelCatalogEntry): boolean {
   );
 }
 import { Client } from "pg";
+import {
+  getSharedPgListenHub,
+  isSharedPgListenHubDisabled,
+  type PgListenHub,
+  type PgListenSubscriptionHandle,
+} from "../db/pgListenHub.js";
 import { DEFAULT_CCB_SUBAGENT_MODEL, DEFAULT_SECONDARY_UTILITY_MODEL } from "@openclaude/gateway";
 import {
   isCc5TestModel,
@@ -1003,6 +1009,7 @@ export class ModelCatalogCache {
   private displayFenceAt: number | null = null;
   private lastError: unknown = null;
   private listener: Client | null = null;
+  private listenSubscriptions: PgListenSubscriptionHandle[] = [];
   private rebuildInFlight: Promise<void> | null = null;
   /** 在已有后台重建期间又收到 NOTIFY 时，完成后必须再跑一轮，不能把通知吞掉。 */
   private rebuildQueued = false;
@@ -1133,30 +1140,70 @@ export class ModelCatalogCache {
     return snap;
   }
 
-  async startListener(connectionString?: string): Promise<void> {
-    if (this.listener) return;
+  private handleEpochNotification(payloadRaw?: string | null): void {
+    // 安全变更:新 epoch 才先失效再重建 —— unknown 窗口内一律拒,零 stale window。
+    // admin 写提交后会同步 rebuild；该提交的 NOTIFY 可能随后才送达。若 payload epoch
+    // 已被当前快照覆盖，不能反过来把已激活的新快照打成 unknown（否则后台旧 rebuild
+    // 又因 generation supersede 不提交时会永久空窗）。仍 schedule 一轮吸收同 tx 的
+    // catalog 通知；真正更大的/畸形 epoch 一律先失效，fail-closed。
+    const payload = payloadRaw ?? "";
+    const payloadEpoch = /^\d+$/.test(payload) ? BigInt(payload) : null;
+    if (
+      this.snapshot === null ||
+      payloadEpoch === null ||
+      this.snapshot.securityEpoch < payloadEpoch
+    ) {
+      this.snapshot = null;
+    }
+    this.scheduleRebuild();
+  }
+
+  async startListener(
+    connectionString?: string,
+    opts?: { useSharedHub?: boolean; hub?: PgListenHub },
+  ): Promise<void> {
+    if (this.listener || this.listenSubscriptions.length > 0) return;
     const cs = connectionString ?? loadConfig().DATABASE_URL;
+    const useSharedHub = opts?.useSharedHub ?? !isSharedPgListenHubDisabled();
+    if (useSharedHub) {
+      const hub = opts?.hub ?? getSharedPgListenHub(cs);
+      const handles: PgListenSubscriptionHandle[] = [];
+      try {
+        handles.push(
+          await hub.subscribeChannel({
+            channel: EPOCH_CHANNEL,
+            onNotification: (payload) => this.handleEpochNotification(payload),
+            onReconnect: () => {
+              // Fail-closed after disconnect: invalidate snapshot and force rebuild
+              // so no missed EPOCH_CHANNEL NOTIFY can leave a stale security window.
+              this.snapshot = null;
+              this.displayFenceAt = null;
+              this.scheduleRebuild();
+            },
+            onError: (err) => this.onError(err),
+          }),
+        );
+        handles.push(
+          await hub.subscribeChannel({
+            channel: CATALOG_CHANNEL,
+            onNotification: () => this.scheduleRebuild(),
+            onError: (err) => this.onError(err),
+          }),
+        );
+      } catch (err) {
+        await Promise.all(handles.map((h) => h.unsubscribe().catch(() => {})));
+        throw err;
+      }
+      this.listenSubscriptions = handles;
+      return;
+    }
     const c = new Client({
       connectionString: cs,
       application_name: "openclaude-commercial-model-catalog",
     });
     c.on("notification", (msg) => {
       if (msg.channel === EPOCH_CHANNEL) {
-        // 安全变更:新 epoch 才先失效再重建 —— unknown 窗口内一律拒,零 stale window。
-        // admin 写提交后会同步 rebuild；该提交的 NOTIFY 可能随后才送达。若 payload epoch
-        // 已被当前快照覆盖，不能反过来把已激活的新快照打成 unknown（否则后台旧 rebuild
-        // 又因 generation supersede 不提交时会永久空窗）。仍 schedule 一轮吸收同 tx 的
-        // catalog 通知；真正更大的/畸形 epoch 一律先失效，fail-closed。
-        const payload = msg.payload ?? "";
-        const payloadEpoch = /^\d+$/.test(payload) ? BigInt(payload) : null;
-        if (
-          this.snapshot === null ||
-          payloadEpoch === null ||
-          this.snapshot.securityEpoch < payloadEpoch
-        ) {
-          this.snapshot = null;
-        }
-        this.scheduleRebuild();
+        this.handleEpochNotification(msg.payload);
       } else if (msg.channel === CATALOG_CHANNEL) {
         this.scheduleRebuild();
       }
@@ -1178,6 +1225,11 @@ export class ModelCatalogCache {
   }
 
   async stopListener(): Promise<void> {
+    if (this.listenSubscriptions.length > 0) {
+      const subs = this.listenSubscriptions;
+      this.listenSubscriptions = [];
+      await Promise.all(subs.map((s) => s.unsubscribe().catch(() => {})));
+    }
     if (!this.listener) return;
     const c = this.listener;
     this.listener = null;

@@ -18,6 +18,7 @@ import {
   terminalTurnRecordErrorCode,
 } from "../sessionRecoveryEvidence.js";
 import { recoveryWithoutCheckpointIsProven } from "./pgAutoRecoveryPolicy.js";
+import { decodeTapePayloadAsync } from "./tapePayloadCodec.js";
 import type { AdmitUserTurnInput, AdmitUserTurnResult } from "./types.js";
 
 export type RecoveryConfig = NonNullable<AdmitUserTurnInput["recovery"]>;
@@ -200,15 +201,29 @@ async function validateFinalizedTapeRecovery(
   automaticSourceAttempt: number,
 ): Promise<{ ok: true; authoritativeRetryAttempt: number } | { ok: false; result: AdmitUserTurnResult }> {
   const recordRows = (
-    await client.query<{ payload: Buffer }>(
-      `SELECT payload
+    await client.query<{ payload: Buffer; payload_encoding?: string | null; cold_blob_ref?: string | null }>(
+      `SELECT payload, payload_encoding, cold_blob_ref
          FROM client_session_turn_tape_records
         WHERE session_id=$1 AND user_id=$2 AND tape_id=$3
         ORDER BY ordinal`,
       [input.sessionId, input.sessionUserId, finalized.tape_id],
     )
   ).rows;
-  const records = parseTapePayloads(recordRows);
+  const decodedRecordRows: Array<{ payload: Buffer }> = [];
+  try {
+    for (const row of recordRows) {
+      decodedRecordRows.push({
+        payload: await decodeTapePayloadAsync(row.payload, row.payload_encoding, {
+          coldBlobRef: row.cold_blob_ref,
+          field: "payload",
+        }),
+      });
+    }
+  } catch (err) {
+    void err;
+    return { ok: false, result: { kind: "recovery_conflict", reason: "source_tape_malformed" } };
+  }
+  const records = parseTapePayloads(decodedRecordRows);
   if (!records) {
     return { ok: false, result: { kind: "recovery_conflict", reason: "source_tape_malformed" } };
   }

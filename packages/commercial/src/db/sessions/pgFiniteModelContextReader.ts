@@ -16,6 +16,7 @@ import type { PgSessionsDeps } from "./deps.js";
 import { hydrateTurnTapeMessages } from "./pgTapeHydrateReader.js";
 import { userVisiblePhysicalPayload } from "./pgTapeSanitizeAndEncode.js";
 import { bigIntNum } from "./sqlHelpers.js";
+import { decodeTapePayloadAsync } from "./tapePayloadCodec.js";
 import type {
   FiniteModelContextState,
   FiniteModelRecord,
@@ -35,6 +36,8 @@ type PredecessorModelSourceRow = {
   role: string;
   content_sha256: string;
   payload: Buffer;
+  payload_encoding?: string | null;
+  cold_blob_ref?: string | null;
 };
 
 type CompleteTapeModelMeta = {
@@ -60,7 +63,7 @@ const READ_STORED_PHYSICAL_MODEL_ROWS_SQL = `SELECT physical_ordinal,logical_ord
   WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND physical_ordinal=ANY($4::integer[])
   ORDER BY physical_ordinal DESC,logical_ordinal DESC`;
 
-const READ_UNBACKFILLED_MODEL_SOURCES_SQL = `SELECT msg_id,ordinal,role,content_sha256,payload
+const READ_UNBACKFILLED_MODEL_SOURCES_SQL = `SELECT msg_id,ordinal,role,content_sha256,payload,payload_encoding,cold_blob_ref
    FROM client_session_turn_tape_records
   WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND ordinal=ANY($4::integer[]) AND model_sidecar_complete=FALSE`;
 
@@ -82,7 +85,7 @@ const MARK_MODEL_SIDECAR_COMPLETE_SQL = `UPDATE client_session_turn_tape_records
 const READ_COMPLETED_RACED_ORDINALS_SQL = `SELECT ordinal FROM client_session_turn_tape_records
   WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND ordinal=ANY($4::integer[]) AND model_sidecar_complete=TRUE`;
 
-const READ_PREDECESSOR_PHYSICAL_HEADS_SQL = `SELECT ordinal,msg_id,role,content_sha256,octet_length(payload)::text AS payload_bytes,model_sidecar_complete
+const READ_PREDECESSOR_PHYSICAL_HEADS_SQL = `SELECT ordinal,msg_id,role,content_sha256,COALESCE(payload_bytes,octet_length(payload))::text AS payload_bytes,model_sidecar_complete
    FROM client_session_turn_tape_records
   WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND ($4::integer IS NULL OR ordinal < $4)
   ORDER BY ordinal DESC LIMIT ${PREDECESSOR_MODEL_PHYSICAL_PAGE_ROWS}`;
@@ -219,6 +222,13 @@ async function readOrBackfillPhysicalModelPage(
   const sources = (await ctx.pool.query<PredecessorModelSourceRow>(
     READ_UNBACKFILLED_MODEL_SOURCES_SQL, [ctx.sessionId, ctx.userId, tapeId, requestedOrdinals],
   )).rows;
+  for (const source of sources) {
+    source.payload = await decodeTapePayloadAsync(source.payload, source.payload_encoding, {
+      coldBlobRef: source.cold_blob_ref,
+      field: "payload",
+    });
+    source.payload_encoding = "raw";
+  }
   const headsByOrdinal = new Map(heads.map((head) => [head.ordinal, head]));
   const derived = deriveModelRowsFromSources(tapeId, meta.tape_sha256, meta.billing_anchor_id!, sources, headsByOrdinal);
   const sourceOrdinals = sources.map((source) => source.ordinal);
