@@ -113,6 +113,44 @@ function evaluateMigrationReceiptGenerationMatch(
   return { ok: true, requireWarmCheckpointMatch: false };
 }
 
+/**
+ * OCV5-1140: A well-formed install receipt whose in-memory dispatch record is gone (the
+ * originating WS connection closed and its maps were cleared) used to be dropped silently,
+ * leaving PG `pendingInstallMigration` stuck forever. Fall back to the PG CAS commit, which
+ * itself enforces the exact `(placementEpoch, migrationId, checkpointGeneration)` identity.
+ */
+function commitOrphanMigrationInstallReceipt(
+  ctx: MigrationInstallReceiptContext,
+  r: {
+    readonly cmid: string;
+    readonly dispatchId: string;
+    readonly sessionKey: string;
+    readonly migrationId: string;
+    readonly placementEpoch: number;
+    readonly checkpointGeneration: string | null;
+  },
+): void {
+  if (!ctx.markPlacementMigrationInstalled) return;
+  const meta = { clientMessageId: r.cmid, dispatchId: r.dispatchId, migrationId: r.migrationId };
+  void ctx
+    .markPlacementMigrationInstalled({
+      uid: Number(ctx.uid), sessionKey: r.sessionKey, placementEpoch: r.placementEpoch,
+      migrationId: r.migrationId, checkpointGeneration: r.checkpointGeneration,
+      consumedByTurnKey: r.cmid, requireWarmCheckpointMatch: r.checkpointGeneration !== null,
+    })
+    .then((installed) => {
+      ctx.warn?.(
+        installed
+          ? "user-chat-bridge: orphan migration install receipt committed via PG CAS"
+          : "user-chat-bridge: orphan migration install receipt ignored (no matching PG pending install)",
+        meta,
+      );
+    })
+    .catch((err) => {
+      ctx.warn?.("user-chat-bridge: orphan migration install receipt PG commit failed", { ...meta, err });
+    });
+}
+
 /** OCV5-902 B1: Master parser/handler for `outbound.control.migration_install_receipt` frames. */
 export function parseAndHandleMigrationInstallReceipt(frameText: string | null, ctx: MigrationInstallReceiptContext): boolean {
   if (frameText === null || !frameText.includes(`"${MIGRATION_INSTALL_RECEIPT_TYPE}"`)) return false;
@@ -141,7 +179,10 @@ export function parseAndHandleMigrationInstallReceipt(frameText: string | null, 
 
   const rec = ctx.pendingMigrationInstalls?.get(cmid) ?? ctx.admittedDispatches.get(cmid);
   const pending = rec?.pendingMigrationInstall;
-  if (!rec || !pending) return true;
+  if (!rec || !pending) {
+    commitOrphanMigrationInstallReceipt(ctx, { cmid, dispatchId, sessionKey, migrationId, placementEpoch, checkpointGeneration });
+    return true;
+  }
 
   if (rec.dispatchId !== dispatchId || rec.attemptNo !== attemptNo || pending.sessionKey !== sessionKey || pending.migrationId !== migrationId || pending.placementEpoch !== placementEpoch) {
     ctx.warn?.("user-chat-bridge: migration install receipt identity mismatch ignored", { clientMessageId: cmid, dispatchId, migrationId });
@@ -480,6 +521,9 @@ export interface RemotePoolSealDeps<TExec extends SealExecLike> {
 }
 
 const REMOTE_POOL_DRAINING_RETRY_LATER_CODE = "REMOTE_POOL_DRAINING_RETRY_LATER" as const;
+/** OCV5-1140: Local-target handoff failures must not masquerade as `REMOTE_NATIVE_UNAVAILABLE`. */
+export const SESSION_HANDOFF_UNAVAILABLE_CODE = "SESSION_HANDOFF_UNAVAILABLE" as const;
+const SESSION_HANDOFF_UNAVAILABLE_MESSAGE = "会话切换到本地引擎时交接失败，请稍后重试；如反复出现请反馈";
 const DEFAULT_DRAINING_RETRY_DELAYS_MS: readonly number[] = Object.freeze([400, 800, 1500]);
 
 export function isRemotePoolDrainingRetryError(err: unknown): boolean {
@@ -767,9 +811,10 @@ export async function resolveRemotePoolBackendAndSeal<TExec extends SealExecLike
         );
       }
       if (forcedBlockedCode) {
+        // OCV5-1140: the user picked a LOCAL model; this is a local handoff failure, not a remote outage.
         return await input.reject(
-          "REMOTE_NATIVE_UNAVAILABLE",
-          "remote node unavailable for this chat, retry shortly",
+          SESSION_HANDOFF_UNAVAILABLE_CODE,
+          SESSION_HANDOFF_UNAVAILABLE_MESSAGE,
           "forced_local_migration_blocked",
         );
       }
@@ -1095,6 +1140,13 @@ export async function resolveRemotePoolBackendAndSeal<TExec extends SealExecLike
   if (poolMigration?.continuityTier === "tape_rebuilt" && wireCheckpoint === null) {
     if (committedCompensateOnce) {
       await committedCompensateOnce("missing_warm_checkpoint_carrier");
+    }
+    if (execToSign.placement === "local") {
+      return await input.reject(
+        SESSION_HANDOFF_UNAVAILABLE_CODE,
+        SESSION_HANDOFF_UNAVAILABLE_MESSAGE,
+        "missing_warm_checkpoint_carrier",
+      );
     }
     return await input.reject(
       "REMOTE_NATIVE_UNAVAILABLE",

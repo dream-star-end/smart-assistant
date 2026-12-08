@@ -1780,6 +1780,182 @@ describe('OCV5-902 P0-1: Cross-Pool Continuity (tape_rebuilt)', () => {
     assert.equal(forcedPtr?.placementEpoch, 2)
   })
 
+  it('OCV5-1140: lost install receipt after the container acked the checkpoint self-heals instead of failing every later local turn; real misses report SESSION_HANDOFF_UNAVAILABLE', async () => {
+    const pgPool = new InMemoryContinuityPgPool()
+    const authorityStore = new PgSessionAuthorityStateStore(pgPool)
+    const snapshot = makeCatalog()
+    const uid = 74
+    const containerId = 204
+    const signer = AuthoritySigner.createEphemeral()
+    const makeExec = (modelId: string) => {
+      const desc = snapshot.resolve(modelId)!
+      return {
+        canonicalModel: desc.canonicalModel,
+        engine: desc.engine,
+        placement: desc.placement === 'remote_pool' ? ('remote_pool' as const) : ('local' as const),
+        securityEpoch: Number(snapshot.securityEpoch),
+        descriptor: {
+          capabilitySchemaVersion: CAPABILITY_SCHEMA_VERSION,
+          contextWindow: desc.contextWindow,
+          supportsVision: desc.capabilityProfile.supportsVision,
+          supportedEfforts: [...desc.capabilityProfile.reasoning.supported],
+          capabilityProfile: JSON.parse(JSON.stringify(desc.capabilityProfile)),
+        },
+      }
+    }
+    const signExec = (
+      exec: ReturnType<typeof makeExec>,
+      billingRequestId?: string,
+      authorityTurnId?: string,
+      executionBackend?: RemoteExecutionBackend,
+      poolMigration?: Parameters<AuthoritySigner['signBundle']>[0]['poolMigration'],
+    ) =>
+      signer.signBundle({
+        uid,
+        containerId,
+        connectionChallenge: 'conn-1140',
+        canonicalModel: exec.canonicalModel,
+        engine: exec.engine,
+        executionDescriptor: exec.descriptor,
+        auxModels: [],
+        ...(executionBackend ? { executionBackend } : {}),
+        ...(poolMigration ? { poolMigration } : {}),
+        ...(authorityTurnId ? { authorityTurnId } : {}),
+        ...(billingRequestId ? { billingRequestId } : {}),
+        executionRevision: 'rev-1140',
+        securityEpoch: exec.securityEpoch,
+      }).bundle
+    const forcedLocalResolver = createSelfhostForcedLocalMigrationResolver({
+      pool: pgPool,
+      selfhost: true,
+      authorityStore,
+      pendingBillingChecker: async () => false,
+    })
+    const sealForcedLocal = (sessionKey: string, rejects: Array<{ code: string; reason: string }>) =>
+      resolveRemotePoolBackendAndSeal({
+        uid,
+        containerId,
+        sessionKey,
+        sessionId: `sess-${sessionKey}`,
+        historicalMessages: [{ role: 'user', text: '远端崩溃后切到本地继续' }],
+        exec: makeExec('claude-opus-4-6'),
+        log: null,
+        forcedLocalMigrationResolver: forcedLocalResolver,
+        readEpochAtSign: async () => snapshot.securityEpoch,
+        signAuthorityBundle: signExec,
+        reject: async (code, _m, reason) => {
+          rejects.push({ code, reason })
+          return null
+        },
+      })
+
+    // 1) remote -> local forced migration commits epoch 2 with a tape_rebuilt pending install.
+    const key = 'agent:main:webchat:dm:ocv5-1140-acked'
+    await authorityStore.upsertEnginePointer({
+      userId: uid,
+      sessionKey: key,
+      poolKind: 'remote_pool',
+      engine: 'ccb',
+      operationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    })
+    const firstRejects: Array<{ code: string; reason: string }> = []
+    const first = await sealForcedLocal(key, firstRejects)
+    assert.ok(first !== null)
+    assert.deepEqual(firstRejects, [])
+    const cpGen = extractCrossPoolCheckpointGeneration(first)!
+    assert.ok(cpGen.length > 0)
+
+    // 2) Container consumes + acks the checkpoint at turn end, but the install receipt is lost.
+    assert.equal(
+      await authorityStore.ackRollingCheckpoint({
+        userId: uid,
+        sessionKey: key,
+        checkpointGeneration: cpGen,
+        consumedByTurnKey: 'container-turn-ack-1140',
+      }),
+      true,
+    )
+    const stuckPtr = await authorityStore.getEnginePointer(uid, key)
+    assert.equal(extractPendingInstallMigration(stuckPtr?.promptCacheMeta)?.checkpointGeneration, cpGen)
+
+    // 3) Next local turn: previously rejected forever (REMOTE_NATIVE_UNAVAILABLE). Now it proceeds as a
+    //    plain local continuation (no re-delivered carrier) and clears the stale PG marker.
+    const nextRejects: Array<{ code: string; reason: string }> = []
+    const next = await sealForcedLocal(key, nextRejects)
+    assert.deepEqual(nextRejects, [])
+    assert.ok(next !== null)
+    assert.equal(extractCrossPoolCheckpointGeneration(next), null)
+    const healedPtr = await authorityStore.getEnginePointer(uid, key)
+    assert.equal(healedPtr?.poolKind, 'local_container')
+    assert.equal(healedPtr?.placementEpoch, 2)
+    assert.equal(extractPendingInstallMigration(healedPtr?.promptCacheMeta), null)
+
+    // 4) A genuinely missing checkpoint row still fails closed, but with an honest local handoff code.
+    const missingKey = 'agent:main:webchat:dm:ocv5-1140-missing'
+    await authorityStore.upsertEnginePointer({
+      userId: uid,
+      sessionKey: missingKey,
+      poolKind: 'remote_pool',
+      engine: 'ccb',
+      operationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    })
+    assert.ok((await sealForcedLocal(missingKey, [])) !== null)
+    const origGetByGen = authorityStore.getRollingCheckpointByGeneration.bind(authorityStore)
+    authorityStore.getRollingCheckpointByGeneration = async () => null
+    try {
+      const missingRejects: Array<{ code: string; reason: string }> = []
+      assert.equal(await sealForcedLocal(missingKey, missingRejects), null)
+      assert.deepEqual(missingRejects, [
+        { code: 'SESSION_HANDOFF_UNAVAILABLE', reason: 'forced_local_migration_blocked' },
+      ])
+      const keptPtr = await authorityStore.getEnginePointer(uid, missingKey)
+      assert.ok(extractPendingInstallMigration(keptPtr?.promptCacheMeta) !== null)
+    } finally {
+      authorityStore.getRollingCheckpointByGeneration = origGetByGen
+    }
+  })
+
+  it('OCV5-1140: orphan install receipt (originating connection gone) commits through the PG CAS instead of being dropped', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const warns: string[] = []
+    const handled = parseAndHandleMigrationInstallReceipt(
+      JSON.stringify({
+        type: MIGRATION_INSTALL_RECEIPT_TYPE,
+        clientMessageId: 'm-orphan-1140',
+        dispatchId: 'disp-orphan-1140',
+        attemptNo: 1,
+        sessionKey: 'agent:main:webchat:dm:orphan-1140',
+        migrationId: 'mig-orphan-1140-0001',
+        placementEpoch: 2,
+        continuityTier: 'tape_rebuilt',
+        checkpointGeneration: 'cp-orphan-1140',
+      }),
+      {
+        uid: 75,
+        admittedDispatches: new Map(),
+        pendingMigrationInstalls: new Map(),
+        markPlacementMigrationInstalled: async (args) => {
+          calls.push({ ...args })
+          return true
+        },
+        warn: (m) => warns.push(m),
+      },
+    )
+    assert.equal(handled, true)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0], {
+      uid: 75,
+      sessionKey: 'agent:main:webchat:dm:orphan-1140',
+      placementEpoch: 2,
+      migrationId: 'mig-orphan-1140-0001',
+      checkpointGeneration: 'cp-orphan-1140',
+      consumedByTurnKey: 'm-orphan-1140',
+      requireWarmCheckpointMatch: true,
+    })
+    assert.ok(warns.some((w) => w.includes('orphan migration install receipt committed')))
+  })
+
   it('B4 R2 + B1 R2: persists initial remote placement pointer, reconstructs unpointed remote_agent_bindings on forced-local migration, and keeps pendingMigrationInstalls intact until PG install succeeds', async () => {
     const pgPool = new InMemoryContinuityPgPool()
     const authorityStore = new PgSessionAuthorityStateStore(pgPool)
