@@ -89,6 +89,8 @@ export const GROK_SEARCH_PATH = '/internal/v3/grok-search'
 export const TURN_LEASE_RENEW_PATH = '/internal/v3/turn-lease/renew'
 export const MODEL_CATALOG_PATH = '/internal/v3/model-catalog'
 export const MODEL_CATALOG_EPOCH_PATH = '/internal/v3/model-catalog-epoch'
+/** OCV5-1155: Container → master L2 runtime config snapshot pull (ETag / since_epoch). */
+export const RUNTIME_CONFIG_PATH = '/internal/v3/runtime-config'
 /** Wire/LKG projection semantics; legacy masters omit this field (= 1). */
 export const MODEL_CATALOG_PROJECTION_FORMAT = 2
 export const SERVER_AUTHORED_PATH = '/internal/v3/server-authored-message'
@@ -151,6 +153,8 @@ export const TURN_CANCEL_IF_QUEUED_PATH = '/internal/v3/turn-cancel-if-queued'
 export const TURN_REJECT_IF_ABSENT_PATH = '/internal/v3/turn-reject-if-absent'
 export const TURN_DISPATCH_STATE_PATH = '/internal/v3/turn-dispatch-state'
 export const RUNTIME_RECYCLE_DRAIN_PATH = '/internal/v3/runtime-recycle-drain'
+/** OCV5-1155: Master → container best-effort L2 runtime config invalidation push (inbound nonce). */
+export const RUNTIME_CONFIG_INVALIDATE_PATH = '/internal/v3/runtime-config-invalidate'
 export const ENGINE_PREHEAT_PATH = '/internal/v3/engine-preheat'
 /** OCV5-22 stage 3:宿主 cutover 冻结/解冻信号(POST,容器 gateway 服务,inbound bypass 鉴权)。 */
 export const DELEGATE_BEGIN_CUTOVER_PATH = '/internal/v3/delegate-begin-cutover'
@@ -366,6 +370,12 @@ export const INTERNAL_ROUTES = [
     match: 'exact',
     plane: 'v3',
     sources: ['gateway/src/modelCatalogClient.ts', 'commercial/src/http/internalModelCatalog.ts'],
+  },
+  {
+    path: RUNTIME_CONFIG_PATH,
+    match: 'exact',
+    plane: 'v3',
+    sources: ['gateway/src/runtimeConfigClient.ts', 'commercial/src/http/internalRuntimeConfig.ts'],
   },
   {
     path: SERVER_AUTHORED_PATH,
@@ -647,6 +657,12 @@ export const INTERNAL_ROUTES = [
     match: 'exact',
     plane: 'v3',
     sources: ['gateway/src/server.ts', 'commercial/src/agent-sandbox/v3ensureRunning.ts'],
+  },
+  {
+    path: RUNTIME_CONFIG_INVALIDATE_PATH,
+    match: 'exact',
+    plane: 'v3',
+    sources: ['gateway/src/server.ts', 'commercial/src/http/internalRuntimeConfig.ts'],
   },
   {
     path: ENGINE_PREHEAT_PATH,

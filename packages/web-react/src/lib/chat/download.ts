@@ -1,3 +1,5 @@
+import { getServerFeaturesSnapshot } from "../serverFeaturesSnapshot";
+
 /**
  * 大文件下载的纯策略与进度计算（无 React / 无 DOM 依赖，便于单测）。
  *
@@ -73,27 +75,40 @@ export function sniffOfficeOrPdfMagic(bytes: Uint8Array, filename: string): Magi
 }
 
 /**
- * VITE_OC_FILECARD_SNIFF bake 默认关。关则 SignedFileCard 走现网 nativeDownload 路径。
- * 测试可设 `globalThis.__OC_FILECARD_SNIFF = "1"`。
+ * 动态读取文件卡魔数嗅探开关：
+ * 1. 测试覆写 `globalThis.__OC_FILECARD_SNIFF`；
+ * 2. 显式传入或 `/api/features` 动态下发的 `filecardSniff`；
+ * 3. 未水合/离线时回退 `VITE_OC_FILECARD_SNIFF`（默认关，走现网 nativeDownload 路径）。
  */
-export function fileCardSniffEnabled(): boolean {
+export function fileCardSniffEnabled(
+  features?: { readonly filecardSniff?: boolean } | null,
+): boolean {
   const g = globalThis as typeof globalThis & {
     __OC_FILECARD_SNIFF?: string;
     process?: { env?: Record<string, string | undefined> };
   };
+  if (typeof g.__OC_FILECARD_SNIFF === "string") {
+    const v = g.__OC_FILECARD_SNIFF.trim().toLowerCase();
+    return v === "1" || v === "true" || v === "on";
+  }
+  if (typeof features?.filecardSniff === "boolean") {
+    return features.filecardSniff;
+  }
+  const dynamic = getServerFeaturesSnapshot()?.filecardSniff;
+  if (typeof dynamic === "boolean") {
+    return dynamic;
+  }
   const raw =
-    typeof g.__OC_FILECARD_SNIFF === "string"
-      ? g.__OC_FILECARD_SNIFF
-      : typeof g.process?.env?.VITE_OC_FILECARD_SNIFF === "string"
-        ? g.process.env.VITE_OC_FILECARD_SNIFF
-        : (() => {
-            try {
-              const vite = (import.meta as { env?: Record<string, string | undefined> }).env;
-              return typeof vite?.VITE_OC_FILECARD_SNIFF === "string" ? vite.VITE_OC_FILECARD_SNIFF : "";
-            } catch {
-              return "";
-            }
-          })();
+    typeof g.process?.env?.VITE_OC_FILECARD_SNIFF === "string"
+      ? g.process.env.VITE_OC_FILECARD_SNIFF
+      : (() => {
+          try {
+            const vite = (import.meta as { env?: Record<string, string | undefined> }).env;
+            return typeof vite?.VITE_OC_FILECARD_SNIFF === "string" ? vite.VITE_OC_FILECARD_SNIFF : "";
+          } catch {
+            return "";
+          }
+        })();
   const v = raw.trim().toLowerCase();
   return v === "1" || v === "true" || v === "on";
 }

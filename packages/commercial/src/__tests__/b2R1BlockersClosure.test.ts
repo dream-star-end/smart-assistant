@@ -149,7 +149,6 @@ describe('B2-R1-01: formal remote-driver-v4 enablement decoupled from retired OC
       promptQueueEnabled: true,
       cc5Prepared: { mountSource: '/tmp/view', containerDbId: '10' },
       cc5KeyringAssignment: 'OC_MODEL_AUTHORITY_KEYRING=k:v',
-      legacyCc5TestEnabled: false,
       selfhostEngineLocalTurns: undefined,
       advisorOpenEnginesRaw: undefined,
     })

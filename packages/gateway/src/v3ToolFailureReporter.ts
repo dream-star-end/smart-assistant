@@ -24,6 +24,7 @@ import {
 
 import { type GatewayEventBus, eventBus } from './eventBus.js'
 import { createLogger } from './logger.js'
+import { runtimeConfigClient } from './runtimeConfigClient.js'
 
 const log = createLogger({ module: 'v3ToolFailureReporter' })
 
@@ -57,6 +58,10 @@ const ORPHAN_TMP_NAME_RE = /\.tmp-[A-Za-z0-9._-]+$/
 export const TOOL_FAILURE_AUDIT_ENV = 'OC_TOOL_FAILURE_AUDIT'
 
 export function isToolFailureAuditEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env === process.env) {
+    const hot = runtimeConfigClient.getRuntimeValue(TOOL_FAILURE_AUDIT_ENV)
+    if (typeof hot === 'boolean') return hot
+  }
   return env[TOOL_FAILURE_AUDIT_ENV] === '1'
 }
 

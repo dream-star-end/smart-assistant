@@ -860,6 +860,12 @@
   {
     "method": "GET",
     "pathKind": "path",
+    "pathValue": "/api/admin/config-registry",
+    "handler": "handleAdminListConfigRegistry"
+  },
+  {
+    "method": "GET",
+    "pathKind": "path",
     "pathValue": "/api/admin/settings",
     "handler": "handleAdminListSettings"
   },
@@ -874,6 +880,12 @@
     "pathKind": "pathPrefix",
     "pathValue": "/api/admin/settings/",
     "handler": "handleAdminPutSetting"
+  },
+  {
+    "method": "POST",
+    "pathKind": "pathPrefix",
+    "pathValue": "/api/admin/settings/",
+    "handler": "handleAdminPostSettingAction"
   },
   {
     "method": "GET",

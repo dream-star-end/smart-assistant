@@ -1,10 +1,11 @@
 /**
  * P1 desktop virtual container feature flags.
  *
- * env 关 → settings 无权打开(fail-closed)。30s TTL cache 热读 system_settings。
+ * env 关 → settings 无权打开(fail-closed, L0 gate `OC_DESKTOP_VIRTUAL_CONTAINER=1`)。
+ * 统一由 ConfigRegistry + ConfigSyncBus 内存热同步驱动（零 30s TTL 漂移）。
  */
 
-import { getSystemSetting } from "../admin/systemSettings.js";
+import { configRegistry } from "../configRegistry/index.js";
 
 export const DESKTOP_APP_ID = "chat.claudeai.clarvy";
 export const DESKTOP_SPIFFE_PREFIX = "spiffe://openclaude/desktop-device/";
@@ -13,8 +14,6 @@ export const DESKTOP_ENROLL_TTL_MS = 10 * 60 * 1000;
 export const DESKTOP_PENDING_GLOBAL_CAP = 10_000;
 export const DESKTOP_PENDING_IP_CAP = 20;
 export const DESKTOP_IDENTITY_PUBLIC_MESSAGE = "container identity verification failed";
-
-const SETTINGS_TTL_MS = 30_000;
 
 export interface DesktopFlagSnapshot {
   /** OC_DESKTOP_VIRTUAL_CONTAINER === "1" */
@@ -30,55 +29,53 @@ export interface DesktopFlagSnapshot {
 
 type SettingsLoader = () => Promise<{ settingsOn: boolean; allowlist: readonly number[] }>;
 
-let cache: { at: number; settingsOn: boolean; allowlist: readonly number[] } | null = null;
 let loader: SettingsLoader | null = null;
 
-export function readDesktopEnvFlags(env: NodeJS.ProcessEnv = process.env): {
+export function readDesktopEnvFlags(env?: NodeJS.ProcessEnv): {
   envEnabled: boolean;
   killSwitch: boolean;
   simEnroll: boolean;
 } {
+  if (env) {
+    return {
+      envEnabled: env.OC_DESKTOP_VIRTUAL_CONTAINER === "1",
+      killSwitch: env.OC_DESKTOP_KIND_KILLSWITCH === "1",
+      simEnroll: env.OC_DESKTOP_SIM_ENROLL === "1" || env.NODE_ENV === "test",
+    };
+  }
   return {
-    envEnabled: env.OC_DESKTOP_VIRTUAL_CONTAINER === "1",
-    killSwitch: env.OC_DESKTOP_KIND_KILLSWITCH === "1",
-    simEnroll: env.OC_DESKTOP_SIM_ENROLL === "1" || env.NODE_ENV === "test",
+    envEnabled: configRegistry.get<string | undefined>("OC_DESKTOP_VIRTUAL_CONTAINER") === "1",
+    killSwitch: configRegistry.get<string | undefined>("OC_DESKTOP_KIND_KILLSWITCH") === "1",
+    simEnroll:
+      configRegistry.get<string | undefined>("OC_DESKTOP_SIM_ENROLL") === "1" ||
+      configRegistry.get<string | undefined>("NODE_ENV") === "test",
   };
 }
 
 export function setDesktopSettingsLoader(fn: SettingsLoader | null): void {
   loader = fn;
-  cache = null;
 }
 
 export function resetDesktopFlagCache(): void {
-  cache = null;
+  // No-op: production reads directly from ConfigRegistry + ConfigSyncBus in-memory snapshot.
 }
 
-async function loadSettings(now: number): Promise<{ settingsOn: boolean; allowlist: readonly number[] }> {
-  if (cache && now - cache.at < SETTINGS_TTL_MS) {
-    return { settingsOn: cache.settingsOn, allowlist: cache.allowlist };
+async function loadSettings(): Promise<{ settingsOn: boolean; allowlist: readonly number[] }> {
+  if (loader) {
+    return await loader();
   }
-  const fn = loader ?? defaultLoadSettings;
-  const snap = await fn();
-  cache = { at: now, settingsOn: snap.settingsOn, allowlist: snap.allowlist };
-  return snap;
-}
-
-async function defaultLoadSettings(): Promise<{ settingsOn: boolean; allowlist: readonly number[] }> {
-  const [flag, list] = await Promise.all([
-    getSystemSetting("desktop_virtual_container"),
-    getSystemSetting("desktop_allowlist"),
-  ]);
-  const allowlist = Array.isArray(list.value)
-    ? list.value.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0)
+  const settingsOn = configRegistry.get<boolean>("desktop_virtual_container") === true;
+  const rawList = configRegistry.get<string[]>("desktop_allowlist");
+  const allowlist = Array.isArray(rawList)
+    ? rawList.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0)
     : [];
-  return { settingsOn: flag.value === true, allowlist };
+  return { settingsOn, allowlist };
 }
 
-export async function getDesktopFlagSnapshot(now = Date.now()): Promise<DesktopFlagSnapshot> {
+export async function getDesktopFlagSnapshot(_now = Date.now()): Promise<DesktopFlagSnapshot> {
   const env = readDesktopEnvFlags();
   const settings = env.envEnabled
-    ? await loadSettings(now)
+    ? await loadSettings()
     : { settingsOn: false, allowlist: [] as const };
   return {
     envEnabled: env.envEnabled,
@@ -89,7 +86,7 @@ export async function getDesktopFlagSnapshot(now = Date.now()): Promise<DesktopF
   };
 }
 
-export function isSimEnrollAllowed(platform: string, env: NodeJS.ProcessEnv = process.env): boolean {
+export function isSimEnrollAllowed(platform: string, env?: NodeJS.ProcessEnv): boolean {
   if (platform !== "sim") return true;
   return readDesktopEnvFlags(env).simEnroll;
 }

@@ -1,3 +1,5 @@
+import { getServerFeaturesSnapshot } from "./serverFeaturesSnapshot";
+
 /** Commercial builds can hide the taskboard while keeping the shared code/API intact. */
 export function taskboardEnabledFromBuildEnv(raw: unknown): boolean {
   return raw !== "0";
@@ -7,6 +9,21 @@ export function taskboardEnabledFromBuildEnv(raw: unknown): boolean {
 export const TASKBOARD_ENABLED = taskboardEnabledFromBuildEnv(
   import.meta.env?.VITE_TASKBOARD_ENABLED,
 );
+
+/**
+ * Runtime taskboard toggle:
+ * 1. Explicit `features.taskboard` (e.g. from `useServerFeatures()` in React components);
+ * 2. Latest hydrated `/api/features` dynamic snapshot (`getServerFeaturesSnapshot()?.taskboard`);
+ * 3. Build-time fallback `import.meta.env.VITE_TASKBOARD_ENABLED` (`TASKBOARD_ENABLED`).
+ */
+export function isTaskboardEnabled(
+  features?: { readonly taskboard?: boolean } | null,
+): boolean {
+  if (typeof features?.taskboard === "boolean") return features.taskboard;
+  const dynamic = getServerFeaturesSnapshot()?.taskboard;
+  if (typeof dynamic === "boolean") return dynamic;
+  return TASKBOARD_ENABLED;
+}
 
 export const TICKET_TYPES = ["bug", "feature", "spike", "chore"] as const;
 export type TicketType = (typeof TICKET_TYPES)[number];

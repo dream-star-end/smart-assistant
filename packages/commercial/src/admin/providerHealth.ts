@@ -18,7 +18,9 @@
 // 归属映射,只做阈值 / 判定数学 / 生效派生。含 gpt→codex/oauth 的全量 chip 归属仍在
 // http/admin/modelOps.ts,那是 admin 展示语义,与健康治理集正交。
 
-// ─── 阈值(env 可调,给缺省)────────────────────────────────────────────
+import { configRegistry } from "../configRegistry/index.js";
+
+// ─── 阈值(ConfigRegistry L1 热配: DB override > env fallback > default) ──
 
 export interface HealthThresholds {
   /** 判定窗口(分钟):近 N min 样本参与降级判定。 */
@@ -39,22 +41,16 @@ export interface HealthThresholds {
   degradeRateAux: number;
 }
 
-function envNum(name: string, def: number, min: number, max: number): number {
-  const raw = Number(process.env[name]);
-  if (!Number.isFinite(raw)) return def;
-  return Math.min(Math.max(raw, min), max);
-}
-
 export function loadHealthThresholds(): HealthThresholds {
   return {
-    windowMin: envNum("OC_PROVIDER_HEALTH_WINDOW_MIN", 10, 1, 120),
-    recoverWindowMin: envNum("OC_PROVIDER_HEALTH_RECOVER_WINDOW_MIN", 5, 1, 120),
-    minSamples: envNum("OC_PROVIDER_HEALTH_MIN_SAMPLES", 5, 1, 10_000),
-    degradeRate: envNum("OC_PROVIDER_HEALTH_DEGRADE_RATE", 0.6, 0, 1),
-    consecutiveFails: envNum("OC_PROVIDER_HEALTH_CONSEC_FAILS", 8, 1, 10_000),
-    recoverRate: envNum("OC_PROVIDER_HEALTH_RECOVER_RATE", 0.2, 0, 1),
-    latencyAuxConsecutive: envNum("OC_PROVIDER_HEALTH_LATENCY_AUX_CONSEC", 3, 1, 10_000),
-    degradeRateAux: envNum("OC_PROVIDER_HEALTH_DEGRADE_RATE_AUX", 0.5, 0, 1),
+    windowMin: configRegistry.get<number>("provider_health_window_min"),
+    recoverWindowMin: configRegistry.get<number>("provider_health_recover_window_min"),
+    minSamples: configRegistry.get<number>("provider_health_min_samples"),
+    degradeRate: configRegistry.get<number>("provider_health_degrade_rate"),
+    consecutiveFails: configRegistry.get<number>("provider_health_consec_fails"),
+    recoverRate: configRegistry.get<number>("provider_health_recover_rate"),
+    latencyAuxConsecutive: configRegistry.get<number>("provider_health_latency_aux_consec"),
+    degradeRateAux: configRegistry.get<number>("provider_health_degrade_rate_aux"),
   };
 }
 

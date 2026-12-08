@@ -10,6 +10,7 @@ import { makeImage2Runner } from '../billing/image2Run.js'
 import { parseImageModelPolicy } from '../billing/imageModels.js'
 import type { PreCheckRedis } from '../billing/preCheck.js'
 import type { CommercialConfig } from '../config.js'
+import { configRegistry } from '../configRegistry/index.js'
 import { rootLogger } from '../logging/logger.js'
 import { resolveMiniMaxMediaKey } from '../minimax/mediaKey.js'
 import type { MuseBridgeHub } from '../muse/hub.js'
@@ -41,7 +42,7 @@ function providerDeps(
   if (services.preCheckRedis) {
     const policy = parseImageModelPolicy(process.env, warn)
     deps.image2 = {
-      enabled: process.env.OC_IMAGE2_ENABLED === 'true',
+      enabled: configRegistry.get<boolean>('image2_enabled'),
       policy,
       run: makeImage2Runner({ pool, preCheckRedis: services.preCheckRedis, policy }),
     }

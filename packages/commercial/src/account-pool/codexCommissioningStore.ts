@@ -9,6 +9,7 @@ import type { CodexLaneSpec, RemoteCcTarget } from '@openclaude/gateway/codex-co
 import { codexManifestHash, parseCodexExecutionSnapshot, projectCodexRemoteCapabilities } from './codexRemoteProfile.js'
 import { remoteNodeExecKeyDir } from './remoteBrainPool.js'
 import type { CommissionContainerSource } from './codexCommissioningContainer.js'
+import { configRegistry } from '../configRegistry/index.js'
 import { admitDispatch } from '../dispatch/turnDispatchStore.js'
 import { assertLegacyTrackNotRetiredTx } from './remotePool/legacyRetirementRuntime.js'
 export const COMMISSION_MODEL = 'gpt-6-luna-remote'
@@ -63,7 +64,7 @@ export async function assertCommissionRun(pool: Pool, run: CommissionRun, contai
     AND state IN ('preparing','running') AND expires_at>NOW()`,[run.binding.operationId])).rows.length===1,'LANE_FENCED')
 }
 export async function admitCommission(pool: Pool, adminId: string, profileId: string, container: CommissionContainerSource): Promise<CommissionRun> {
-  requireCommission(process.env.OC_REMOTE_POOL_EXECUTION_ENABLED!=='0','DISABLED')
+  requireCommission(configRegistry.get<boolean>('remote_pool_execution_enabled'),'DISABLED')
   const q=await pool.connect()
   try {
     await q.query('BEGIN')

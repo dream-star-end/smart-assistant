@@ -17,6 +17,7 @@ import type {
   JobTerminal,
   OutboundMessage,
   PromptQueueSnapshot,
+  ServerFeatures,
 } from '@openclaude/protocol'
 import type { ToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
 import type {
@@ -92,6 +93,7 @@ import type {
   OAuthProviderConfig,
 } from '../routes/autoDreamMountHandlers.js'
 import type { RunLog } from '../runLog.js'
+import type { RuntimeConfigClient } from '../runtimeConfigClient.js'
 import type { RuntimeRecycleDrainCoordinator } from '../runtimeRecycleDrain.js'
 import type { SendToAgentIntent } from '../sendToAgentIntentStore.js'
 import type { PromptQueueExecutionFence } from '../session/types.js'
@@ -240,6 +242,10 @@ export interface GatewayRouteBuilderHost {
   checkHttpAuth(req: IncomingMessage): boolean
   checkBridgeBypass(req: IncomingMessage, url: URL): boolean
   checkInboundBypass(req: IncomingMessage, url: URL): boolean
+  getRuntimeServerFeatures(): ServerFeatures
+  getRuntimeConfigMeta(): { epoch: string; etag: string }
+  refreshRuntimeConfig(): Promise<unknown>
+  getRuntimeConfigHealthz(): { version: number; epoch: string }
   handleTurnCancelIfQueued(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleTurnRejectIfAbsent(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleTurnDispatchState(url: URL, res: ServerResponse): Promise<void>
@@ -453,6 +459,7 @@ export interface GatewayHostPort extends GatewayRouteBuilderHost {
   _turnDispatchRecoveryInFlight: boolean
   _toolFailureReporter: ToolFailureReporter | null
   _skillShadowReporter: SkillShadowReporter | null
+  _runtimeConfigClient: RuntimeConfigClient
   _shuttingDown: boolean
   _shutdownPromise: Promise<void> | null
   _seenIdempotencyKeys: Map<string, GatewayIdempotencyEntry>

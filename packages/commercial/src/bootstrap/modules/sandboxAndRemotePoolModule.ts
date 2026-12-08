@@ -24,6 +24,7 @@ import { getBaselineServer, type BaselineServer } from "../../compute-pool/basel
 import { getImagePromoteScheduler } from "../../compute-pool/imagePromote.js";
 import { initComputePool } from "../../compute-pool/poolInit.js";
 import { createRemoteHostChunkHooks } from "../../compute-pool/remoteHostChunkHooks.js";
+import { configRegistry } from "../../configRegistry/index.js";
 import { getPool } from "../../db/index.js";
 import { readPgChatProject } from "../../db/pgSessionsBackend.js";
 import { rootLogger } from "../../logging/logger.js";
@@ -238,7 +239,11 @@ export function createSandboxAndRemotePoolModule(args: {
         ctx.loadUserModelAuthz!,
       );
 
-      if (env.OC_SYSTEM_ACTIONS_ENABLED === "1") {
+      const systemActionsEnabled =
+        env !== process.env
+          ? env.OC_SYSTEM_ACTIONS_ENABLED === "1"
+          : configRegistry.get<boolean>("system_actions_enabled");
+      if (systemActionsEnabled) {
         if (
           runtimeChannel !== "v5" ||
           flavorIdentity.status !== "ok" ||

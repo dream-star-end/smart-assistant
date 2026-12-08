@@ -12,6 +12,7 @@ import {
   type CgroupMemoryPaths,
 } from './cgroupMemoryGuard.js'
 import { mintDelegateTrace, registerDelegateTraceWait, cancelDelegateTraceWait } from './delegateTrace.js'
+import { runtimeConfigClient } from './runtimeConfigClient.js'
 import { TaskboardCancelledError, taskboardRunControls } from './taskboard/runControl.js'
 import { readTaskboardDelegateBody, TaskboardBodyTimeoutError } from './taskboard/delegateBody.js'
 import { DELEGATE_CONTEXT_HEADER, verifyDelegateContextToken } from './delegateContext.js'
@@ -125,11 +126,23 @@ function parseNonNegativeMs(name: string, fallback: number): number {
 }
 
 function resolveMemberDelegationsPerTurn(): number {
+  const hot = runtimeConfigClient.getRuntimeValue('OPENCLAUDE_TEAM_MEMBER_DELEGATIONS_PER_TURN')
+  if (typeof hot === 'number' && Number.isFinite(hot) && hot >= 1) return Math.floor(hot)
+  if (typeof hot === 'string' && hot.trim() !== '') {
+    const parsedHot = Number(hot.trim())
+    if (Number.isFinite(parsedHot) && parsedHot >= 1) return Math.floor(parsedHot)
+  }
   const raw = Number(process.env.OPENCLAUDE_TEAM_MEMBER_DELEGATIONS_PER_TURN)
   return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : MEMBER_DELEGATIONS_PER_TURN_DEFAULT
 }
 
 function resolveHiddenDelegationsPerTurn(): number {
+  const hot = runtimeConfigClient.getRuntimeValue('OPENCLAUDE_HIDDEN_DELEGATIONS_PER_TURN')
+  if (typeof hot === 'number' && Number.isFinite(hot) && hot >= 1) return Math.floor(hot)
+  if (typeof hot === 'string' && hot.trim() !== '') {
+    const parsedHot = Number(hot.trim())
+    if (Number.isFinite(parsedHot) && parsedHot >= 1) return Math.floor(parsedHot)
+  }
   const raw = Number(process.env.OPENCLAUDE_HIDDEN_DELEGATIONS_PER_TURN)
   return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : MAX_HIDDEN_DELEGATIONS_PER_TURN
 }

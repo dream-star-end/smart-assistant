@@ -85,6 +85,7 @@ export function buildPlatformRoutesIo(gw: Gateway): PlatformRoutesIo {
     sendInternalError: (...args) => gw.sendInternalError(...args),
     sendJson: (...args) => gw.sendJson(...args),
     setSessionCookie: (...args) => gw.setSessionCookie(...args),
+    refreshRuntimeConfig: () => gw.refreshRuntimeConfig(),
     get _runLog() {
       return gw._runLog
     },
@@ -123,6 +124,7 @@ export function buildSystemRoutesIo(gw: Gateway): SystemRoutesIo {
     getUserId: (...args) => gw.getUserId(...args),
     readBody: (...args) => gw.readBody(...args),
     sendJson: (...args) => gw.sendJson(...args),
+    getRuntimeConfigHealthz: () => gw.getRuntimeConfigHealthz(),
     get _dispatchAuthority() {
       return gw._dispatchAuthority
     },
@@ -151,6 +153,8 @@ export function buildAppConfigRoutesIo(gw: Gateway): AppConfigRoutesIo {
   return {
     sendError: (...args) => gw.sendError(...args),
     sendJson: (...args) => gw.sendJson(...args),
+    getServerFeatures: () => gw.getRuntimeServerFeatures(),
+    getRuntimeConfigMeta: () => gw.getRuntimeConfigMeta(),
     get deps() {
       return gw.deps
     },

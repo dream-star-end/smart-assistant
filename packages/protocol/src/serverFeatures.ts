@@ -27,9 +27,13 @@ export const SERVER_FEATURE_ENV = {
 } as const
 
 export type ServerFeatureKey = keyof typeof SERVER_FEATURE_ENV
-export type ServerFeatures = Readonly<Record<ServerFeatureKey, boolean>>
+export type OptionalServerFeatureKey = 'taskboard' | 'filecardSniff'
+export type ServerFeatures = Readonly<
+  Record<ServerFeatureKey, boolean> & Partial<Record<OptionalServerFeatureKey, boolean>>
+>
 
 const KEYS = Object.keys(SERVER_FEATURE_ENV) as ServerFeatureKey[]
+const OPTIONAL_KEYS: readonly OptionalServerFeatureKey[] = ['taskboard', 'filecardSniff']
 
 export const SERVER_FEATURES_OFF: ServerFeatures = Object.freeze(
   Object.fromEntries(KEYS.map((k) => [k, false])) as Record<ServerFeatureKey, boolean>,
@@ -67,8 +71,15 @@ export function parseServerFeatures(body: unknown): ServerFeatures {
     body && typeof body === 'object' ? (body as { features?: unknown }).features : undefined
   if (!raw || typeof raw !== 'object') return SERVER_FEATURES_OFF
   const r = raw as Record<string, unknown>
-  return Object.fromEntries(KEYS.map((k) => [k, r[k] === true])) as Record<
+  const out = Object.fromEntries(KEYS.map((k) => [k, r[k] === true])) as Record<
     ServerFeatureKey,
     boolean
-  >
+  > &
+    Partial<Record<OptionalServerFeatureKey, boolean>>
+  for (const optKey of OPTIONAL_KEYS) {
+    if (typeof r[optKey] === 'boolean') {
+      out[optKey] = r[optKey]
+    }
+  }
+  return out
 }

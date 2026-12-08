@@ -297,6 +297,7 @@ export function buildRegisterCommercialResult(
     codexRefreshActor: eager.codexRefreshActor,
     subscriptionRolloverSweeper: eager.subscriptionRolloverSweeper,
     accountSlotReaper: eager.accountSlotReaper,
+    configSyncBus: ctx.configSyncBus,
     logLevelSync: ctx.logLevelSync!,
     codexDriftReconciler: ctx.codexDriftReconciler,
     researchJobScheduler: eager.researchJobScheduler,

@@ -13,6 +13,8 @@ vi.mock("../../../lib/adminApi", () => ({
   adminGet,
   adminSend,
   ApiError: class ApiError extends Error {},
+  apiErrorMessage: (err: unknown, fallback: string) =>
+    err instanceof Error && err.message ? err.message : fallback,
 }));
 
 // 混合 kind 的设置项，含一个 is_default 项。
@@ -47,8 +49,104 @@ const ROWS = [
   },
 ];
 
+const CATALOG_ITEMS = [
+  {
+    id: "DATABASE_URL",
+    envKey: "DATABASE_URL",
+    tier: "L0",
+    sensitivity: "secret",
+    riskTier: "T2",
+    owner: "platform-pg",
+    domain: "Infra/Boot",
+    description: "主数据库连接串",
+    effectiveValue: null,
+    configured: true,
+    redacted: true,
+    provenance: "l0_env_only",
+    updatedAt: null,
+    updatedBy: null,
+    epoch: "42",
+  },
+  {
+    id: "REDIS_URL",
+    envKey: "REDIS_URL",
+    tier: "L0",
+    sensitivity: "secret",
+    riskTier: "T1",
+    owner: "platform-cache",
+    domain: "Infra/Boot",
+    description: "Redis 连接串",
+    effectiveValue: null,
+    configured: false,
+    redacted: true,
+    provenance: "l0_env_only",
+    updatedAt: null,
+    updatedBy: null,
+    epoch: "42",
+  },
+  {
+    id: "maintenance_mode",
+    envKey: "OC_MAINTENANCE_MODE",
+    settingKey: "maintenance_mode",
+    tier: "L1",
+    sensitivity: "internal",
+    riskTier: "T2",
+    owner: "admin-ops",
+    domain: "Auth/Security/Secrets",
+    description: "全站维护模式开关",
+    effectiveValue: false,
+    configured: true,
+    redacted: false,
+    provenance: "db_override",
+    updatedAt: "2026-12-08T10:00:00Z",
+    updatedBy: "1",
+    epoch: "42",
+  },
+  {
+    id: "desktop_virtual_container",
+    envKey: "OC_DESKTOP_VIRTUAL_CONTAINER",
+    settingKey: "desktop_virtual_container",
+    tier: "L1",
+    sensitivity: "internal",
+    riskTier: "T1",
+    owner: "desktop",
+    domain: "Container/Sandbox/RemotePool",
+    description: "桌面虚拟容器门控",
+    effectiveValue: false,
+    configured: false,
+    redacted: false,
+    provenance: "l0_gate_blocked",
+    updatedAt: null,
+    updatedBy: null,
+    epoch: "42",
+  },
+  {
+    id: "feature_p5_chips",
+    envKey: "OC_P5_CHIPS",
+    settingKey: "feature_p5_chips",
+    tier: "L2",
+    sensitivity: "public",
+    riskTier: "T0",
+    owner: "web-react",
+    domain: "FeatureFlag/UI",
+    description: "消息操作栏记忆 chip 特性开关",
+    effectiveValue: false,
+    configured: true,
+    redacted: false,
+    provenance: "env_fallback",
+    updatedAt: null,
+    updatedBy: null,
+    epoch: "42",
+  },
+];
+
 function renderPage() {
-  adminGet.mockResolvedValue({ rows: ROWS });
+  adminGet.mockImplementation(async (path: string) => {
+    if (path === "/config-registry") {
+      return { items: CATALOG_ITEMS, epoch: "42" };
+    }
+    return { rows: ROWS };
+  });
   adminSend.mockResolvedValue({});
   return render(
     <ToastProvider>
@@ -82,7 +180,7 @@ describe("SettingsPage", () => {
     // 「默认」徽标：顶部说明 1 个 + is_default 行 1 个 ⇒ ≥2
     expect(screen.getAllByText("默认").length).toBeGreaterThanOrEqual(2);
 
-    // GET /settings 只拉一次（配置页无轮询）
+    // GET /settings 只拉一次（配置页无轮询，台账子页签惰性加载）
     expect(adminGet).toHaveBeenCalledTimes(1);
     expect(adminGet).toHaveBeenCalledWith("/settings");
   });
@@ -151,5 +249,90 @@ describe("SettingsPage", () => {
 
     // 空串被客户端拦截，adminSend 不应被调用
     await waitFor(() => expect(adminSend).not.toHaveBeenCalled());
+  });
+
+  test("配置台账子页签：展示 L0 密钥脱敏徽章、来源溯源、T2 高危标签与 Tier 筛选", async () => {
+    renderPage();
+    await screen.findByText("allow_registration");
+
+    fireEvent.click(screen.getByRole("tab", { name: "配置台账（Config Registry）" }));
+
+    const dbItem = await screen.findByTestId("registry-item-DATABASE_URL");
+    expect(adminGet).toHaveBeenCalledWith("/config-registry");
+    expect(within(dbItem).getByText("已配置")).toBeTruthy();
+    expect(within(dbItem).getByText("L0 冷启")).toBeTruthy();
+    expect(within(dbItem).getByText("T2 高危")).toBeTruthy();
+    expect(within(dbItem).getByText("只读（L0 冷启）")).toBeTruthy();
+
+    const redisItem = screen.getByTestId("registry-item-REDIS_URL");
+    expect(within(redisItem).getByText("未配置")).toBeTruthy();
+
+    const gateItem = screen.getByTestId("registry-item-desktop_virtual_container");
+    expect(within(gateItem).getByText("L0 门控拦截")).toBeTruthy();
+
+    const chipsItem = screen.getByTestId("registry-item-feature_p5_chips");
+    expect(within(chipsItem).getByText("Env 回退")).toBeTruthy();
+
+    // 按 Tier 筛选 L2
+    fireEvent.click(screen.getByRole("button", { name: "L2 跨进程" }));
+    expect(screen.queryByTestId("registry-item-DATABASE_URL")).toBeNull();
+    expect(screen.getByTestId("registry-item-feature_p5_chips")).toBeTruthy();
+  });
+
+  test("配置台账 L2 键：支持编辑前 Diff 预览与一键回滚", async () => {
+    renderPage();
+    await screen.findByText("allow_registration");
+
+    fireEvent.click(screen.getByRole("tab", { name: "配置台账（Config Registry）" }));
+    const chipsItem = await screen.findByTestId("registry-item-feature_p5_chips");
+
+    // 1. Diff 预览
+    adminSend.mockResolvedValueOnce({
+      key: "feature_p5_chips",
+      tier: "L2",
+      riskTier: "T0",
+      before: false,
+      after: true,
+      provenanceBefore: "env_fallback",
+      provenanceAfter: "db_override",
+      affectedScopes: ["master", "container", "browser"],
+      warnings: ["该变更将在 30 秒内推送至在线容器与浏览器前端"],
+    });
+
+    fireEvent.click(within(chipsItem).getByRole("button", { name: "编辑 / Diff 预览" }));
+    const editDialog = await screen.findByRole("dialog", { name: "编辑配置与 Diff 预览" });
+    fireEvent.click(within(editDialog).getByRole("switch", { name: "feature_p5_chips 开关" }));
+    fireEvent.click(within(editDialog).getByRole("button", { name: "预览 Diff" }));
+
+    await waitFor(() =>
+      expect(adminSend).toHaveBeenCalledWith("POST", "/settings/feature_p5_chips/preview", {
+        value: true,
+      }),
+    );
+
+    const previewBox = await within(editDialog).findByTestId("config-diff-preview");
+    expect(within(previewBox).getByText("master")).toBeTruthy();
+    expect(within(previewBox).getByText("container")).toBeTruthy();
+    expect(within(previewBox).getByText("browser")).toBeTruthy();
+    expect(within(previewBox).getByText("该变更将在 30 秒内推送至在线容器与浏览器前端")).toBeTruthy();
+
+    fireEvent.click(within(editDialog).getByRole("button", { name: "取消" }));
+
+    // 2. 一键回滚（恢复默认）
+    adminSend.mockResolvedValueOnce({ ok: true });
+    fireEvent.click(within(chipsItem).getByRole("button", { name: "一键回滚" }));
+    const rollbackDialog = await screen.findByRole("dialog", { name: "一键回滚配置" });
+    fireEvent.click(within(rollbackDialog).getByLabelText(/恢复默认/));
+    fireEvent.change(within(rollbackDialog).getByLabelText(/回滚原因/), {
+      target: { value: "回归演练回退" },
+    });
+    fireEvent.click(within(rollbackDialog).getByRole("button", { name: "确认回滚" }));
+
+    await waitFor(() =>
+      expect(adminSend).toHaveBeenCalledWith("POST", "/settings/feature_p5_chips/rollback", {
+        mode: "default",
+        reason: "回归演练回退",
+      }),
+    );
   });
 });

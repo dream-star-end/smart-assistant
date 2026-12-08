@@ -25,6 +25,7 @@ import type { PricingCache } from "../../billing/pricing.js";
 import type { BaselineServer } from "../../compute-pool/baselineServer.js";
 import type { RemoteHostChunkHooks } from "../../compute-pool/remoteHostChunkHooks.js";
 import type { CommercialConfig } from "../../config.js";
+import type { ConfigSyncBus } from "../../admin/configSyncBus.js";
 import type {
   AutomaticRecoveryDecision,
   DispatchAdmissionBackend,
@@ -169,6 +170,8 @@ export interface CommercialBootstrapContext {
   readonly qqBotServiceRef: { current: QqBotService | undefined };
 
   // Prelude / Module 1: storageAndBilling
+  configSyncBus?: ConfigSyncBus;
+  configSyncEpochUnsub?: () => void;
   logLevelSync?: { stop: () => void };
   sessionsGcSweeper: { stop: () => Promise<void> } | null;
   turnDispatchShutdownHandoff?: () => Promise<unknown>;

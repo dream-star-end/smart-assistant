@@ -167,6 +167,7 @@
    "layer": "L2",
    "match": [
     "packages/commercial/src/config.ts",
+    "packages/commercial/src/configRegistry/**",
     "packages/commercial/src/platformDefaults.ts",
     "packages/commercial/src/runtimeCapabilities.ts"
    ],
@@ -373,6 +374,7 @@
     "packages/gateway/src/v3*.ts",
     "packages/gateway/src/v5*Relay.ts",
     "packages/gateway/src/modelCatalogClient.ts",
+    "packages/gateway/src/runtimeConfigClient.ts",
     "packages/gateway/src/oc*Client.ts",
     "packages/gateway/src/promptQueueClient.ts",
     "packages/gateway/src/*Reporter.ts",
@@ -621,8 +623,24 @@
    "note": "cross-domain admin queries move to app-admin (L4)",
    "allow": [
     "identity",
-    "provider-ops"
+    "provider-ops",
+    "config-sync"
    ]
+  },
+  "config-sync": {
+   "layer": "L3",
+   "match": [
+    "packages/commercial/src/admin/configSyncBus.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "allow": [
+    "platform-pg",
+    "platform-config"
+   ],
+   "note": "OCV5-1155 L1/L2 PG LISTEN/NOTIFY ConfigSyncBus shared by master and egress"
   },
   "goal": {
    "layer": "L3",

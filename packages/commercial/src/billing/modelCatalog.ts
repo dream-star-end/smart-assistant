@@ -28,6 +28,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { configRegistry } from "../configRegistry/index.js";
 import { isModelAvailable, isSelfhostLocalCcDisabled } from "./modelAvailability.js";
 
 function isSelfhostRetiredLocalCcEntry(entry: ModelCatalogEntry): boolean {
@@ -546,7 +547,7 @@ export class ModelCatalogSnapshot {
     const e = this.activeByModel.get(canonical);
     if (!e) return false;
     if (e.capabilitySchemaVersion > CAPABILITY_SCHEMA_VERSION) return false;
-    if (e.placement === "remote_pool" && process.env.OC_REMOTE_POOL_EXECUTION_ENABLED === "0") {
+    if (e.placement === "remote_pool" && !configRegistry.get<boolean>("remote_pool_execution_enabled")) {
       return false;
     }
     return this.pricing.has(canonical);
@@ -642,7 +643,7 @@ export class ModelCatalogSnapshot {
     const schemaOk =
       entry !== undefined && entry.capabilitySchemaVersion <= CAPABILITY_SCHEMA_VERSION;
     const remotePoolOk =
-      entry?.placement !== "remote_pool" || process.env.OC_REMOTE_POOL_EXECUTION_ENABLED !== "0";
+      entry?.placement !== "remote_pool" || configRegistry.get<boolean>("remote_pool_execution_enabled");
     const routable = entry !== undefined && schemaOk && remotePoolOk && pricing !== undefined;
     const boxGptWebOwnerOk = !isBoxGptWebModel(canonical) || isBoxGptWebAllowedUser(scope.uid);
     const cc5Ok = !isCc5TestModel(canonical); // retired task model; backend routing uses existing Sonnet

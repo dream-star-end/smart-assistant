@@ -13,11 +13,24 @@
  * Non-integers (including 2.9) fall back; they are not floored.
  */
 
+import { runtimeConfigClient } from './runtimeConfigClient.js'
+
 export const DELEGATE_MAX_CONCURRENT_DELEGATIONS = 6
 export const DELEGATE_REVIEW_RESERVED_SLOTS = 1
 export const DELEGATE_MAX_PER_PARENT_DEFAULT = 4
 
 function parseDelegateEnvInt(name: string, min: number, fallback: number): number {
+  const hot = runtimeConfigClient.getRuntimeValue(name)
+  if (typeof hot === 'number') {
+    return Number.isInteger(hot) && hot >= min ? hot : fallback
+  }
+  if (typeof hot === 'string') {
+    const trimmedHot = hot.trim()
+    if (trimmedHot) {
+      const parsedHot = Number(trimmedHot)
+      return Number.isInteger(parsedHot) && parsedHot >= min ? parsedHot : fallback
+    }
+  }
   const trimmed = process.env[name]?.trim()
   if (!trimmed) return fallback
   const raw = Number(trimmed)
@@ -51,6 +64,16 @@ export function getDelegateReviewReservedSlots(): number {
  * 原 Gateway.MAX_CONCURRENT_DELEGATIONS_PER_PARENT 静态 getter,原样搬来(OCV5-533)。
  */
 export function getDelegateMaxPerParent(): number {
+  const hot = runtimeConfigClient.getRuntimeValue('OPENCLAUDE_DELEGATE_MAX_PER_PARENT')
+  if (typeof hot === 'number') {
+    return Number.isFinite(hot) && hot >= 1 ? Math.floor(hot) : DELEGATE_MAX_PER_PARENT_DEFAULT
+  }
+  if (typeof hot === 'string' && hot.trim() !== '') {
+    const parsedHot = Number(hot.trim())
+    return Number.isFinite(parsedHot) && parsedHot >= 1
+      ? Math.floor(parsedHot)
+      : DELEGATE_MAX_PER_PARENT_DEFAULT
+  }
   const raw = Number(process.env.OPENCLAUDE_DELEGATE_MAX_PER_PARENT)
   return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : DELEGATE_MAX_PER_PARENT_DEFAULT
 }

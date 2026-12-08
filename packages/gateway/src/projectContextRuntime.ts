@@ -34,6 +34,7 @@ import {
 import { request as undiciRequest } from 'undici'
 
 import { createLogger } from './logger.js'
+import { runtimeConfigClient } from './runtimeConfigClient.js'
 
 import { PROJECT_CONTEXT_PATH } from '@openclaude/protocol'
 export { PROJECT_CONTEXT_PATH }
@@ -256,10 +257,18 @@ async function hydrateBound(
   }
 }
 
+export function isProjectContextRuntimeEnabled(env?: NodeJS.ProcessEnv): boolean {
+  if (env === undefined || env === process.env) {
+    const hot = runtimeConfigClient.getRuntimeValue('OC_PROJECT_CONTEXT')
+    if (typeof hot === 'boolean') return hot
+  }
+  return isProjectContextEnabled(env ?? process.env)
+}
+
 export async function resolveTurnProjectContext(
   opts: ResolveTurnProjectContextOpts,
 ): Promise<ResolvedTurnProjectContext | null> {
-  if (!isProjectContextEnabled(opts.env ?? process.env)) return null
+  if (!isProjectContextRuntimeEnabled(opts.env)) return null
   const sessionId = opts.sessionId?.trim()
   const boardParsed = opts.boardProjectId ? parseBoardProjectId(opts.boardProjectId) : { present: false as const }
   const boardId =

@@ -1,5 +1,26 @@
-// 系统设置行 —— 与后端 GET /api/admin/settings 的 rows[] 形状对齐（零新增路由）。
-// 权威语义见 vanilla admin.js renderSettingsTab / _renderSettingRow / saveSetting。
+// 系统设置与配置台账类型 —— 与后端 GET /api/admin/settings、GET /api/admin/config-registry、
+// POST /api/admin/settings/:key/preview、POST /api/admin/settings/:key/rollback 对齐。
+import type {
+  AdminConfigCatalogItem,
+  ConfigAffectedScope,
+  ConfigPreviewResult,
+  ConfigRiskTier,
+  ConfigRollbackMode,
+  ConfigRollbackRequest,
+  ConfigSourceProvenance,
+  ConfigTier,
+} from "@openclaude/protocol/browser";
+
+export type {
+  AdminConfigCatalogItem,
+  ConfigAffectedScope,
+  ConfigPreviewResult,
+  ConfigRiskTier,
+  ConfigRollbackMode,
+  ConfigRollbackRequest,
+  ConfigSourceProvenance,
+  ConfigTier,
+};
 
 /** 后端已知的 editor 类型；未知值回落等宽 JSON Textarea（保存前 JSON.parse 校验）。 */
 export type SettingKind = "boolean" | "enum" | "number" | "string_array" | "model";
@@ -25,3 +46,12 @@ export type SettingRow = {
 };
 
 export type SettingsResponse = { rows: SettingRow[] };
+
+export type ConfigRegistryResponse = {
+  items?: AdminConfigCatalogItem[];
+  rows?: AdminConfigCatalogItem[];
+  epoch?: string | number | null;
+  total?: number;
+};
+
+export type ConfigPreviewEnvelope = ConfigPreviewResult | { preview: ConfigPreviewResult };

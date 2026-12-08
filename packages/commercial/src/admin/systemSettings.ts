@@ -21,14 +21,29 @@
  *   - 不做 etag/版本(单 admin 改后立即生效,冲突几率低)。
  */
 
-import type { PoolClient } from "pg";
-import { PLATFORM_REASONING_EFFORTS } from "@openclaude/protocol";
+import type { PoolClient, QueryResult, QueryResultRow } from "pg";
+import {
+  PLATFORM_REASONING_EFFORTS,
+  type ConfigAffectedScope,
+  type ConfigPreviewResult,
+  type ConfigRollbackRequest,
+  type ConfigSourceProvenance,
+} from "@openclaude/protocol";
 import { z } from "zod";
+import {
+  configRegistry,
+  type ConfigKeySpec,
+  type ConfigWriteGuard,
+} from "../configRegistry/index.js";
 import { query, tx } from "../db/queries.js";
 import { writeAdminAudit } from "./audit.js";
 import { SENSITIVE_KEY_RE } from "./auditRedact.js";
 import { safeEnqueueAlert } from "./alertOutbox.js";
 import { EVENTS } from "./alertEvents.js";
+import {
+  CONFIG_SYNC_NOTIFY_CHANNEL,
+  getConfigSyncBus,
+} from "./configSyncBus.js";
 import { writeCondition } from "../selfheal/conditions.js";
 import { SYSTEM_MAINTENANCE_ON } from "../selfheal/conditionKeys.js";
 import { rootLogger } from "../logging/logger.js";
@@ -354,7 +369,41 @@ export const KEY_META: Record<
 export const ALLOWED_KEYS: SystemSettingKey[] =
   Object.keys(KEY_SCHEMAS) as SystemSettingKey[];
 
-// ─── Errors ──────────────────────────────────────────────────────────
+/** All writable `system_settings.key` values registered across legacy 26 + ConfigRegistry L1/L2. */
+export function isAllowedSettingKey(key: string): boolean {
+  return key in KEY_SCHEMAS || configRegistry.hasSettingKey(key);
+}
+
+/** Return the authoritative ConfigKeySpec for any registered setting key (or undefined if not writable). */
+export function getSettingSpec(key: string): ConfigKeySpec | undefined {
+  return configRegistry.getSpecBySettingKey(key);
+}
+
+export interface SettingMetaDescriptor {
+  kind: "boolean" | "number" | "enum" | "string_array" | "model" | "string" | "json";
+  enumValues?: string[];
+  min?: number;
+  max?: number;
+  description: string;
+}
+
+/** Return UI metadata for any registered setting key (legacy 26 or ConfigRegistry L1/L2). */
+export function getSettingMeta(key: string): SettingMetaDescriptor | undefined {
+  if (key in KEY_META) {
+    return KEY_META[key as SystemSettingKey];
+  }
+  const spec = configRegistry.getSpecBySettingKey(key);
+  if (!spec) return undefined;
+  return {
+    kind: spec.uiMeta?.kind ?? "json",
+    ...(spec.uiMeta?.enumValues ? { enumValues: [...spec.uiMeta.enumValues] } : {}),
+    ...(spec.uiMeta?.min !== undefined ? { min: spec.uiMeta.min } : {}),
+    ...(spec.uiMeta?.max !== undefined ? { max: spec.uiMeta.max } : {}),
+    description: spec.description,
+  };
+}
+
+// ─── Errors & Write Guard ────────────────────────────────────────────
 
 export class SystemSettingNotFoundError extends Error {
   constructor(key: string) {
@@ -372,19 +421,249 @@ export class SystemSettingValidationError extends Error {
   }
 }
 
+export class SystemSettingWriteGuardError extends Error {
+  readonly code: string;
+  constructor(message: string, code = "CONFIG_WRITE_GUARD_BLOCKED") {
+    super(message);
+    this.name = "SystemSettingWriteGuardError";
+    this.code = code;
+  }
+}
+
+export class SystemSettingRollbackNotFoundError extends Error {
+  constructor(key: string, targetVersion?: number) {
+    super(
+      targetVersion !== undefined
+        ? `no history version ${targetVersion} found for setting: ${key}`
+        : `no previous history version found for setting: ${key}`,
+    );
+    this.name = "SystemSettingRollbackNotFoundError";
+  }
+}
+
+/**
+ * Minimal structural DB interface for transactional writes / read-only preview.
+ * Accepts a `pg.Pool`, a mock pool with `connect()`, or `null` (defaults to global pool).
+ */
+export interface SystemSettingsDb {
+  query<Row extends QueryResultRow = QueryResultRow>(
+    sql: string,
+    params?: unknown[],
+  ): Promise<QueryResult<Row>>;
+  connect?(): Promise<PoolClient>;
+}
+
+let activeWriteGuard: ConfigWriteGuard | null = null;
+
+/**
+ * Register a pre-write guard hook (Wave 2 commercial T2 interception point).
+ * Default (`null`) permits selfhost admin writes after auth + audit.
+ */
+export function setConfigWriteGuard(guard: ConfigWriteGuard | null): void {
+  activeWriteGuard = guard;
+}
+
+export function getConfigWriteGuard(): ConfigWriteGuard | null {
+  return activeWriteGuard;
+}
+
+/**
+ * Convenience factory for commercial deployments requiring an explicit change ticket
+ * on `riskTier === 'T2'` high-risk settings.
+ */
+export function createCommercialT2WriteGuard(): ConfigWriteGuard {
+  return (ctx) => {
+    if (ctx.target.riskTier === "T2" && !ctx.changeTicket?.trim()) {
+      throw new SystemSettingWriteGuardError(
+        `high-risk T2 setting "${ctx.target.settingKey}" requires X-Admin-Change-Ticket`,
+        "T2_CHANGE_TICKET_REQUIRED",
+      );
+    }
+  };
+}
+
+// ─── Internal helpers ────────────────────────────────────────────────
+
+function resolveWritableSpec(key: string): {
+  spec: ConfigKeySpec | undefined;
+  schema: z.ZodTypeAny;
+  defaultValue: unknown;
+} {
+  const spec = configRegistry.getSpecBySettingKey(key);
+  if (spec) {
+    return { spec, schema: spec.schema, defaultValue: spec.defaultValue };
+  }
+  if (key in KEY_SCHEMAS) {
+    const k = key as SystemSettingKey;
+    return { spec: undefined, schema: KEY_SCHEMAS[k], defaultValue: DEFAULTS[k] };
+  }
+  throw new SystemSettingNotFoundError(key);
+}
+
+function isUndefinedTableError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: unknown; message?: unknown };
+  if (e.code === "42P01") return true;
+  return typeof e.message === "string" && /relation\s+.+\s+does\s+not\s+exist/i.test(e.message);
+}
+
+function toIsoString(val: unknown): string {
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? new Date(0).toISOString() : val.toISOString();
+  }
+  if (typeof val === "string" && val.length > 0) return val;
+  return new Date().toISOString();
+}
+
+async function runInTx<T>(
+  db: SystemSettingsDb | null | undefined,
+  fn: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  if (!db) {
+    return tx(fn);
+  }
+  if (typeof db.connect === "function") {
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await fn(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+  return fn(db as unknown as PoolClient);
+}
+
+async function bumpConfigSyncEpochTx(client: PoolClient, key: string): Promise<string> {
+  await client.query("SAVEPOINT sp_config_sync_epoch");
+  try {
+    const res = await client.query<{ epoch: string }>(
+      `INSERT INTO config_sync_epoch (id, epoch, updated_at, last_key)
+       VALUES (1, 1, NOW(), $1)
+       ON CONFLICT (id) DO UPDATE
+         SET epoch = config_sync_epoch.epoch + 1,
+             updated_at = NOW(),
+             last_key = EXCLUDED.last_key
+       RETURNING epoch::text AS epoch`,
+      [key],
+    );
+    await client.query("RELEASE SAVEPOINT sp_config_sync_epoch");
+    return res.rows[0]?.epoch ?? "1";
+  } catch (err) {
+    await client.query("ROLLBACK TO SAVEPOINT sp_config_sync_epoch").catch(() => {});
+    if (isUndefinedTableError(err)) {
+      return "0";
+    }
+    throw err;
+  }
+}
+
+async function insertSettingHistoryTx(
+  client: PoolClient,
+  entry: {
+    key: string;
+    version: string;
+    value: unknown;
+    previousValue: unknown;
+    action: "set" | "rollback_previous" | "rollback_default";
+    description: string | null;
+    changedBy: bigint | number | string;
+  },
+): Promise<void> {
+  await client.query("SAVEPOINT sp_system_settings_history");
+  try {
+    await client.query(
+      `INSERT INTO system_settings_history
+         (key, version, value, previous_value, action, description, changed_by, changed_at)
+       VALUES ($1, $2::bigint, $3::jsonb, $4::jsonb, $5, $6, $7::bigint, NOW())`,
+      [
+        entry.key,
+        entry.version,
+        entry.value === undefined ? null : JSON.stringify(entry.value),
+        entry.previousValue === undefined ? null : JSON.stringify(entry.previousValue),
+        entry.action,
+        entry.description,
+        String(entry.changedBy),
+      ],
+    );
+    await client.query("RELEASE SAVEPOINT sp_system_settings_history");
+  } catch (err) {
+    await client.query("ROLLBACK TO SAVEPOINT sp_system_settings_history").catch(() => {});
+    if (isUndefinedTableError(err)) {
+      return;
+    }
+    throw err;
+  }
+}
+
+async function emitConfigChangedNotifyTx(
+  client: PoolClient,
+  epoch: string,
+  key: string,
+): Promise<void> {
+  await client.query("SELECT pg_notify($1, $2)", [
+    CONFIG_SYNC_NOTIFY_CHANNEL,
+    JSON.stringify({ epoch, key }),
+  ]);
+}
+
+async function triggerLocalSyncNow(): Promise<void> {
+  const bus = getConfigSyncBus();
+  if (!bus) return;
+  try {
+    await bus.syncNow();
+  } catch (err) {
+    rootLogger.warn("config_sync_bus_post_write_sync_failed", {
+      subsys: "systemSettings",
+      err: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+function computeAffectedScopes(spec: ConfigKeySpec | undefined): ConfigAffectedScope[] {
+  const scopes: ConfigAffectedScope[] = ["master"];
+  if (!spec) return scopes;
+  const egressOwners = new Set([
+    "provider-ops",
+    "llm-proxy",
+    "accounts",
+    "config-sync",
+    "commercial-logging",
+    "platform-config",
+    "platform-ratelimit",
+    "dispatch",
+    "catalog",
+    "billing",
+  ]);
+  if (spec.tier === "L2") {
+    scopes.push("egress", "container");
+    if (spec.containerProjection?.surface === "features") {
+      scopes.push("browser");
+    }
+  } else if (egressOwners.has(spec.owner)) {
+    scopes.push("egress");
+  }
+  return scopes;
+}
+
 // ─── Public API ──────────────────────────────────────────────────────
 
-export interface SystemSettingRow<K extends SystemSettingKey = SystemSettingKey> {
+export interface SystemSettingRow<K extends string = SystemSettingKey> {
   key: K;
-  value: SystemSettingValue<K>;
+  value: K extends SystemSettingKey ? SystemSettingValue<K> : unknown;
   description: string | null;
   updated_at: string; // ISO-8601
   updated_by: string | null; // bigint as string
-  /** true ⇔ row 不存在,value 来自 DEFAULTS。 */
+  /** true ⇔ row 不存在,value 来自 DEFAULTS / env fallback。 */
   is_default: boolean;
 }
 
-/** 列出全部 allowlist key 的当前值(行不存在 → DEFAULTS,is_default=true)。 */
+/** 列出全部 legacy allowlist key 的当前值(行不存在 → DEFAULTS,is_default=true)。 */
 export async function listSystemSettings(): Promise<SystemSettingRow[]> {
   const r = await query<{
     key: string;
@@ -412,13 +691,12 @@ export async function listSystemSettings(): Promise<SystemSettingRow[]> {
       } as SystemSettingRow);
       continue;
     }
-    // DB 里可能被外部直接 UPDATE 过 → 跑一次 schema 兜底,失败回退 default
     const parsed = KEY_SCHEMAS[k].safeParse(row.value);
     out.push({
       key: k,
       value: (parsed.success ? parsed.data : DEFAULTS[k]) as SystemSettingValue,
       description: row.description,
-      updated_at: row.updated_at.toISOString(),
+      updated_at: toIsoString(row.updated_at),
       updated_by: row.updated_by,
       is_default: false,
     } as SystemSettingRow);
@@ -427,16 +705,16 @@ export async function listSystemSettings(): Promise<SystemSettingRow[]> {
 }
 
 /**
- * 读单个 key。允许 key 但行不存在 → 返默认 +`is_default=true`。
- * 不允许的 key → 抛 `SystemSettingNotFoundError`。
- *
- * 应用代码也走这条;**不要**直接 SELECT system_settings,
- * 否则会绕开 schema 兜底 + DEFAULTS。
+ * 读单个 key（支持既有 26 键 + 全部 ConfigRegistry L1/L2 `settingKey`）。
+ * 允许 key 但行不存在 → 返默认 + `is_default=true`。
+ * 不允许的 key（含全部 L0/secret 键）→ 抛 `SystemSettingNotFoundError`。
  */
 export async function getSystemSetting<K extends SystemSettingKey>(
   key: K,
-): Promise<SystemSettingRow<K>> {
-  if (!(key in KEY_SCHEMAS)) throw new SystemSettingNotFoundError(key);
+): Promise<SystemSettingRow<K>>;
+export async function getSystemSetting(key: string): Promise<SystemSettingRow<string>>;
+export async function getSystemSetting(key: string): Promise<SystemSettingRow<string>> {
+  const { schema, defaultValue } = resolveWritableSpec(key);
   const r = await query<{
     value: unknown;
     description: string | null;
@@ -448,25 +726,28 @@ export async function getSystemSetting<K extends SystemSettingKey>(
     [key],
   );
   if (r.rows.length === 0) {
+    const fallbackValue = configRegistry.hasSettingKey(key)
+      ? configRegistry.getBySettingKey(key)
+      : defaultValue;
     return {
       key,
-      value: DEFAULTS[key],
+      value: fallbackValue,
       description: null,
       updated_at: new Date(0).toISOString(),
       updated_by: null,
       is_default: true,
-    } as SystemSettingRow<K>;
+    };
   }
   const row = r.rows[0];
-  const parsed = KEY_SCHEMAS[key].safeParse(row.value);
+  const parsed = schema.safeParse(row.value);
   return {
     key,
-    value: (parsed.success ? parsed.data : DEFAULTS[key]) as SystemSettingValue<K>,
+    value: parsed.success ? parsed.data : defaultValue,
     description: row.description,
-    updated_at: row.updated_at.toISOString(),
+    updated_at: toIsoString(row.updated_at),
     updated_by: row.updated_by,
     is_default: false,
-  } as SystemSettingRow<K>;
+  };
 }
 
 export interface SetSystemSettingCtx {
@@ -475,28 +756,42 @@ export interface SetSystemSettingCtx {
   userAgent?: string | null;
   /** 可选自由文本,记录改动原因(写入 description 列)。 */
   description?: string | null;
+  /** 商业版 T2 高危键可选审批/变更票据。 */
+  changeTicket?: string | null;
+  /** 可选 DB 连接池注入（单测用；生产默认全局 PG pool）。 */
+  db?: SystemSettingsDb | null;
 }
 
 /**
- * UPSERT 单个 key。同事务写 admin_audit('system_settings.set')。
- *
- * - key 不在 allowlist → 抛 `SystemSettingNotFoundError`(handler 翻译为 400)
- * - value 不通过 zod → 抛 `SystemSettingValidationError`(handler 翻译为 400)
- * - 没变化(value 与现行值 deep-equal)→ 跳过 UPSERT 与审计,直接返当前 row(幂等)
+ * UPSERT 单个 key（支持全部已登记 L1/L2 `settingKey`）。
+ * 原子事务：`SELECT ... FOR UPDATE` → 幂等短路 → `UPSERT system_settings` →
+ * bump `config_sync_epoch`（`42P01` 优雅降级）→ 写 `system_settings_history` →
+ * `writeAdminAudit('system_settings.set')` → `pg_notify('system_config_changed')` →
+ * 提交后立即 `getConfigSyncBus()?.syncNow()`。
  */
 export async function setSystemSetting<K extends SystemSettingKey>(
   key: K,
   rawValue: unknown,
   ctx: SetSystemSettingCtx,
-): Promise<SystemSettingRow<K>> {
-  if (!(key in KEY_SCHEMAS)) throw new SystemSettingNotFoundError(key);
-  const parsed = KEY_SCHEMAS[key].safeParse(rawValue);
+): Promise<SystemSettingRow<K>>;
+export async function setSystemSetting(
+  key: string,
+  rawValue: unknown,
+  ctx: SetSystemSettingCtx,
+): Promise<SystemSettingRow<string>>;
+export async function setSystemSetting(
+  key: string,
+  rawValue: unknown,
+  ctx: SetSystemSettingCtx,
+): Promise<SystemSettingRow<string>> {
+  const { spec, schema } = resolveWritableSpec(key);
+  const parsed = schema.safeParse(rawValue);
   if (!parsed.success) {
     throw new SystemSettingValidationError(
       parsed.error.issues.map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`),
     );
   }
-  const value = parsed.data as SystemSettingValue<K>;
+  const value = parsed.data;
   if (key === "auto_dream_model") {
     try {
       await assertAutoDreamModelSelectable(String(value));
@@ -507,7 +802,8 @@ export async function setSystemSetting<K extends SystemSettingKey>(
     }
   }
 
-  return tx(async (client: PoolClient) => {
+  let mutated = false;
+  const result = await runInTx(ctx.db, async (client: PoolClient) => {
     const before = await client.query<{
       value: unknown;
       description: string | null;
@@ -522,7 +818,7 @@ export async function setSystemSetting<K extends SystemSettingKey>(
     const beforeDesc = before.rows.length === 0 ? null : before.rows[0].description;
     const newDesc = ctx.description === undefined ? beforeDesc : ctx.description;
 
-    // 幂等:value 完全一样 + description 也没改 → 不写 DB / 不审计
+    // 幂等短路:value 与 description 均未变 → 不 bump epoch、不写历史、不审计、不 NOTIFY
     const isSameValue = JSON.stringify(beforeValue) === JSON.stringify(value);
     const isSameDesc = (beforeDesc ?? null) === (newDesc ?? null);
     if (before.rows.length > 0 && isSameValue && isSameDesc) {
@@ -531,10 +827,29 @@ export async function setSystemSetting<K extends SystemSettingKey>(
         key,
         value,
         description: r.description,
-        updated_at: r.updated_at.toISOString(),
+        updated_at: toIsoString(r.updated_at),
         updated_by: r.updated_by,
         is_default: false,
-      } as SystemSettingRow<K>;
+      };
+    }
+
+    if (activeWriteGuard) {
+      await activeWriteGuard({
+        target: {
+          id: spec?.id ?? key,
+          settingKey: key,
+          tier: spec?.tier ?? "L1",
+          riskTier: spec?.riskTier ?? "T1",
+          envKey: spec?.envKey,
+        },
+        adminId: ctx.adminId,
+        beforeValue,
+        afterValue: value,
+        mode: "set",
+        reason: newDesc ?? null,
+        changeTicket: ctx.changeTicket ?? null,
+        ip: ctx.ip ?? null,
+      });
     }
 
     const upsert = await client.query<{
@@ -555,9 +870,17 @@ export async function setSystemSetting<K extends SystemSettingKey>(
     );
     const row = upsert.rows[0];
 
-    // 整改批脱敏:setting key 本身命中敏感模式(如 *_api_key)→ 整值以元信息入审计
-    // (中央钩子只认得对象内的敏感字段名,认不出"这个 setting 的值整个是密钥")。
-    // 嵌套在 value 对象里的敏感字段由 writeAdminAudit 的 redactSensitive 兜底。
+    const newEpoch = await bumpConfigSyncEpochTx(client, key);
+    await insertSettingHistoryTx(client, {
+      key,
+      version: newEpoch,
+      value,
+      previousValue: beforeValue,
+      action: "set",
+      description: newDesc ?? null,
+      changedBy: ctx.adminId,
+    });
+
     const wholeValueSensitive = SENSITIVE_KEY_RE.test(key);
     const auditValue = (v: unknown): unknown =>
       wholeValueSensitive && v !== null && v !== undefined
@@ -568,14 +891,14 @@ export async function setSystemSetting<K extends SystemSettingKey>(
       action: "system_settings.set",
       target: `setting:${key}`,
       before: { value: auditValue(beforeValue), description: beforeDesc },
-      after: { value: auditValue(value), description: newDesc },
+      after: { value: auditValue(value), description: newDesc, epoch: newEpoch },
       ip: ctx.ip ?? null,
       userAgent: ctx.userAgent ?? null,
     });
 
-    // T-63 告警:只在 value 实际变化时发(description 变化不发)。
-    // tx 外发送容易漏审,tx 内发送又容易把 alert 捆进业务事务 — safeEnqueueAlert 是
-    // fire-and-forget 且内部 try/catch,不会把 tx 拖失败。
+    await emitConfigChangedNotifyTx(client, newEpoch, key);
+    mutated = true;
+
     if (!isSameValue) {
       emitSystemSettingChangeAlert(key, beforeValue, value, ctx.adminId);
     }
@@ -584,11 +907,332 @@ export async function setSystemSetting<K extends SystemSettingKey>(
       key,
       value,
       description: row.description,
-      updated_at: row.updated_at.toISOString(),
+      updated_at: toIsoString(row.updated_at),
       updated_by: row.updated_by,
       is_default: false,
-    } as SystemSettingRow<K>;
+    };
   });
+
+  if (mutated) {
+    await triggerLocalSyncNow();
+  }
+  return result;
+}
+
+/**
+ * 一键回滚单个设置键：
+ * - `mode: 'previous'`：从 `system_settings_history` 恢复上一版本（或指定 `targetVersion`）；
+ * - `mode: 'default'`：删除 `system_settings` DB override 行，立即恢复为 env fallback / default。
+ * 同事务写历史、`admin_audit('system_settings.rollback')`、bump epoch、`pg_notify`，提交后 `syncNow()`。
+ */
+export async function rollbackSystemSetting(
+  db: SystemSettingsDb | null | undefined,
+  key: string,
+  req: ConfigRollbackRequest,
+  actor: SetSystemSettingCtx,
+): Promise<SystemSettingRow<string>> {
+  const { spec, schema, defaultValue } = resolveWritableSpec(key);
+  if (req.mode !== "previous" && req.mode !== "default") {
+    throw new SystemSettingValidationError(["mode: must be 'previous' or 'default'"]);
+  }
+  if (
+    req.targetVersion !== undefined &&
+    (!Number.isSafeInteger(req.targetVersion) || req.targetVersion < 0)
+  ) {
+    throw new SystemSettingValidationError(["targetVersion: must be a non-negative integer"]);
+  }
+
+  let mutated = false;
+  const result = await runInTx(db, async (client: PoolClient) => {
+    const before = await client.query<{
+      value: unknown;
+      description: string | null;
+      updated_at: Date;
+      updated_by: string | null;
+    }>(
+      `SELECT value, description, updated_at, updated_by::text AS updated_by
+         FROM system_settings WHERE key = $1 FOR UPDATE`,
+      [key],
+    );
+    const beforeValue = before.rows.length === 0 ? null : before.rows[0].value;
+    const beforeDesc = before.rows.length === 0 ? null : before.rows[0].description;
+    const reason = req.reason ?? null;
+
+    let targetDbValue: unknown = null;
+    let shouldDeleteRow = false;
+    let historyAction: "rollback_previous" | "rollback_default";
+
+    if (req.mode === "default") {
+      shouldDeleteRow = true;
+      targetDbValue = null;
+      historyAction = "rollback_default";
+    } else {
+      historyAction = "rollback_previous";
+      let histRows: Array<{
+        version: string;
+        value: unknown;
+        previous_value: unknown;
+      }>;
+      try {
+        if (req.targetVersion !== undefined) {
+          const hr = await client.query<{
+            version: string;
+            value: unknown;
+            previous_value: unknown;
+          }>(
+            `SELECT version::text AS version, value, previous_value
+               FROM system_settings_history
+              WHERE key = $1 AND version = $2::bigint
+              ORDER BY id DESC
+              LIMIT 1`,
+            [key, String(req.targetVersion)],
+          );
+          histRows = hr.rows;
+        } else {
+          const hr = await client.query<{
+            version: string;
+            value: unknown;
+            previous_value: unknown;
+          }>(
+            `SELECT version::text AS version, value, previous_value
+               FROM system_settings_history
+              WHERE key = $1
+              ORDER BY id DESC
+              LIMIT 1`,
+            [key],
+          );
+          histRows = hr.rows;
+        }
+      } catch (err) {
+        if (isUndefinedTableError(err)) {
+          throw new SystemSettingRollbackNotFoundError(key, req.targetVersion);
+        }
+        throw err;
+      }
+
+      if (histRows.length === 0) {
+        throw new SystemSettingRollbackNotFoundError(key, req.targetVersion);
+      }
+
+      const targetRaw =
+        req.targetVersion !== undefined ? histRows[0]!.value : histRows[0]!.previous_value;
+
+      if (targetRaw === null || targetRaw === undefined) {
+        shouldDeleteRow = true;
+        targetDbValue = null;
+      } else {
+        const checked = schema.safeParse(targetRaw);
+        if (!checked.success) {
+          throw new SystemSettingValidationError(
+            checked.error.issues.map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`),
+          );
+        }
+        if (key === "auto_dream_model") {
+          try {
+            await assertAutoDreamModelSelectable(String(checked.data));
+          } catch (err) {
+            throw new SystemSettingValidationError([
+              err instanceof Error ? err.message : "auto-dream model is unavailable",
+            ]);
+          }
+        }
+        targetDbValue = checked.data;
+      }
+    }
+
+    const effectiveAfterValue = shouldDeleteRow ? defaultValue : targetDbValue;
+
+    if (activeWriteGuard) {
+      await activeWriteGuard({
+        target: {
+          id: spec?.id ?? key,
+          settingKey: key,
+          tier: spec?.tier ?? "L1",
+          riskTier: spec?.riskTier ?? "T1",
+          envKey: spec?.envKey,
+        },
+        adminId: actor.adminId,
+        beforeValue,
+        afterValue: effectiveAfterValue,
+        mode: historyAction,
+        reason,
+        changeTicket: actor.changeTicket ?? null,
+        ip: actor.ip ?? null,
+      });
+    }
+
+    let rowUpdatedAt = new Date().toISOString();
+    let rowUpdatedBy: string | null = String(actor.adminId);
+    let rowDesc: string | null = reason;
+
+    if (shouldDeleteRow) {
+      await client.query(`DELETE FROM system_settings WHERE key = $1`, [key]);
+    } else {
+      const upsert = await client.query<{
+        value: unknown;
+        description: string | null;
+        updated_at: Date;
+        updated_by: string | null;
+      }>(
+        `INSERT INTO system_settings (key, value, description, updated_at, updated_by)
+         VALUES ($1, $2::jsonb, $3, NOW(), $4::bigint)
+         ON CONFLICT (key) DO UPDATE
+           SET value       = EXCLUDED.value,
+               description = EXCLUDED.description,
+               updated_at  = NOW(),
+               updated_by  = EXCLUDED.updated_by
+         RETURNING value, description, updated_at, updated_by::text AS updated_by`,
+        [key, JSON.stringify(targetDbValue), reason, String(actor.adminId)],
+      );
+      if (upsert.rows[0]) {
+        rowUpdatedAt = toIsoString(upsert.rows[0].updated_at);
+        rowUpdatedBy = upsert.rows[0].updated_by;
+        rowDesc = upsert.rows[0].description;
+      }
+    }
+
+    const newEpoch = await bumpConfigSyncEpochTx(client, key);
+    await insertSettingHistoryTx(client, {
+      key,
+      version: newEpoch,
+      value: shouldDeleteRow ? null : targetDbValue,
+      previousValue: beforeValue,
+      action: historyAction,
+      description: reason,
+      changedBy: actor.adminId,
+    });
+
+    await writeAdminAudit(client, {
+      adminId: actor.adminId,
+      action: "system_settings.rollback",
+      target: `setting:${key}`,
+      before: { value: beforeValue, description: beforeDesc },
+      after: {
+        mode: req.mode,
+        targetVersion: req.targetVersion ?? null,
+        value: effectiveAfterValue,
+        restoredDefault: shouldDeleteRow,
+        reason,
+        epoch: newEpoch,
+      },
+      ip: actor.ip ?? null,
+      userAgent: actor.userAgent ?? null,
+    });
+
+    await emitConfigChangedNotifyTx(client, newEpoch, key);
+    mutated = true;
+
+    if (JSON.stringify(beforeValue) !== JSON.stringify(effectiveAfterValue)) {
+      emitSystemSettingChangeAlert(key, beforeValue, effectiveAfterValue, actor.adminId);
+    }
+
+    return {
+      key,
+      value: effectiveAfterValue,
+      description: shouldDeleteRow ? null : rowDesc,
+      updated_at: rowUpdatedAt,
+      updated_by: shouldDeleteRow ? null : rowUpdatedBy,
+      is_default: shouldDeleteRow,
+    };
+  });
+
+  if (mutated) {
+    await triggerLocalSyncNow();
+  }
+  return result;
+}
+
+/**
+ * 纯校验与变更 Diff 预览（绝不写库）。
+ * 返回变更前后有效值、来源溯源、受影响作用域与风险提示。
+ */
+export async function previewSystemSetting(
+  db: SystemSettingsDb | null | undefined,
+  key: string,
+  rawValue: unknown,
+): Promise<ConfigPreviewResult> {
+  const { spec, schema, defaultValue } = resolveWritableSpec(key);
+  const parsed = schema.safeParse(rawValue);
+  if (!parsed.success) {
+    throw new SystemSettingValidationError(
+      parsed.error.issues.map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`),
+    );
+  }
+  const candidateValue = parsed.data;
+  if (key === "auto_dream_model") {
+    try {
+      await assertAutoDreamModelSelectable(String(candidateValue));
+    } catch (err) {
+      throw new SystemSettingValidationError([
+        err instanceof Error ? err.message : "auto-dream model is unavailable",
+      ]);
+    }
+  }
+
+  let before: unknown = defaultValue;
+  let provenanceBefore: ConfigSourceProvenance = "default";
+
+  if (spec) {
+    const resolved = configRegistry.resolveBySettingKey(key);
+    before = resolved.value;
+    provenanceBefore = resolved.provenance;
+  }
+
+  if (db && provenanceBefore !== "l0_gate_blocked") {
+    try {
+      const r = await db.query<{ value: unknown }>(
+        `SELECT value FROM system_settings WHERE key = $1 LIMIT 1`,
+        [key],
+      );
+      if (r.rows.length > 0) {
+        const checked = schema.safeParse(r.rows[0]!.value);
+        if (checked.success) {
+          before = checked.data;
+          provenanceBefore = "db_override";
+        }
+      }
+    } catch {
+      // Preview stays non-destructive and falls back to registry snapshot on read errors
+    }
+  }
+
+  const warnings: string[] = [];
+  let after: unknown = candidateValue;
+  let provenanceAfter: ConfigSourceProvenance = "db_override";
+
+  if (provenanceBefore === "l0_gate_blocked" && spec?.l0GateEnvKey) {
+    after = spec.defaultValue;
+    provenanceAfter = "l0_gate_blocked";
+    warnings.push(
+      `L0 fail-closed gate ${spec.l0GateEnvKey} is not set to "1"; override will be saved but remain inactive.`,
+    );
+  }
+
+  const riskTier = spec?.riskTier ?? "T1";
+  if (riskTier === "T2") {
+    warnings.push(`High-risk T2 setting "${key}" — verify impact before applying.`);
+  }
+  if (key === "maintenance_mode" && candidateValue === true) {
+    warnings.push("Enabling maintenance_mode returns HTTP 503 to all non-admin /api/* requests.");
+  }
+  if (key === "allow_registration" && candidateValue === true) {
+    warnings.push("Enabling allow_registration opens public account signup.");
+  }
+  if (JSON.stringify(before) === JSON.stringify(after)) {
+    warnings.push("No effective value change compared to current active configuration.");
+  }
+
+  return {
+    key,
+    tier: spec?.tier ?? "L1",
+    riskTier,
+    before,
+    after,
+    provenanceBefore,
+    provenanceAfter,
+    affectedScopes: computeAffectedScopes(spec),
+    warnings,
+  };
 }
 
 /**

@@ -18,6 +18,7 @@
  */
 
 import type { Pool } from "pg";
+import { configRegistry } from "../configRegistry/index.js";
 import {
   DEFAULT_RETIRED_PRUNE_OLDER_THAN_DAYS,
   MAX_RETIRED_PRUNE_OLDER_THAN_DAYS,
@@ -102,9 +103,10 @@ const EMPTY_COUNTS: LiveFrameMaintenanceCounts = {
 };
 
 export function resolveLiveFrameMaintenanceDisabled(
-  envValue: string | undefined = process.env.COMMERCIAL_LIVE_FRAME_MAINTENANCE_DISABLED,
+  envValue?: string,
 ): boolean {
-  return envValue === "1";
+  if (envValue !== undefined) return envValue === "1";
+  return configRegistry.get<boolean>("commercial_live_frame_maintenance_disabled");
 }
 
 export function resolveLiveFrameMaintenanceIntervalMs(

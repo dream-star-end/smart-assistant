@@ -10,9 +10,11 @@
  */
 
 import {
+  LOG_LEVELS,
+  type LevelRef,
+  type LogLevel as KernelLogLevel,
   type Logger as KernelLogger,
   createLogger as createKernelLogger,
-  createLevelRef,
   parseLogLevel,
   registerLevelRef,
 } from '@openclaude/kernel'
@@ -28,9 +30,42 @@ export interface LogContext {
   [key: string]: unknown
 }
 
-/** Minimum level: OPENCLAUDE_LOG_LEVEL at start (default info); changeable while running. */
-export const gatewayLogLevel = createLevelRef(parseLogLevel(process.env.OPENCLAUDE_LOG_LEVEL))
+function readGatewayEnvLogLevel(): KernelLogLevel {
+  return parseLogLevel(process.env.OPENCLAUDE_LOG_LEVEL)
+}
+
+let gatewayLogLevelOverride: KernelLogLevel | null = null
+
+/**
+ * Minimum level: lazily reads OPENCLAUDE_LOG_LEVEL (default info) until overridden
+ * via `.set()`, `setLogLevels()`, or hot runtime config (`applyGatewayLogLevel`).
+ */
+export const gatewayLogLevel: LevelRef = {
+  get: () => gatewayLogLevelOverride ?? readGatewayEnvLogLevel(),
+  set: (level) => {
+    if (!(LOG_LEVELS as readonly string[]).includes(level)) {
+      throw new TypeError(`unknown log level ${JSON.stringify(level)}`)
+    }
+    gatewayLogLevelOverride = level
+  },
+}
 registerLevelRef('gateway', gatewayLogLevel)
+
+/**
+ * Apply a hot runtime log-level setting (e.g. from Master runtime config).
+ * Passing `'env'`, empty string, or `undefined`/`null` clears any runtime override
+ * and restores lazy resolution from `process.env.OPENCLAUDE_LOG_LEVEL`.
+ */
+export function applyGatewayLogLevel(raw: string | undefined | null): KernelLogLevel {
+  const trimmed = (raw ?? '').trim().toLowerCase()
+  if (!trimmed || trimmed === 'env') {
+    gatewayLogLevelOverride = null
+    return gatewayLogLevel.get()
+  }
+  const parsed = parseLogLevel(trimmed)
+  gatewayLogLevel.set(parsed)
+  return parsed
+}
 
 const root: KernelLogger = createKernelLogger({
   level: gatewayLogLevel,

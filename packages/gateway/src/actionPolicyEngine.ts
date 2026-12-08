@@ -38,6 +38,7 @@ import {
   type AiReviewOutcome,
 } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
+import { runtimeConfigClient } from './runtimeConfigClient.js'
 
 export const ACTION_POLICY_FILENAME = 'action-policy.yaml'
 export const ACTION_POLICY_PATH_ENV = 'OPENCLAUDE_ACTION_POLICY_PATH'
@@ -99,6 +100,14 @@ export function resolveActionPolicyPath(
 }
 
 export function isActionPolicyEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env === process.env) {
+    const hot = runtimeConfigClient.getRuntimeValue(ACTION_POLICY_ENABLED_ENV)
+    if (typeof hot === 'boolean') return hot
+    if (typeof hot === 'string' && hot.trim() !== '') {
+      const normalized = hot.trim().toLowerCase()
+      return !(normalized === 'off' || normalized === '0' || normalized === 'false')
+    }
+  }
   const raw = (env[ACTION_POLICY_ENABLED_ENV] ?? 'on').trim().toLowerCase()
   return !(raw === 'off' || raw === '0' || raw === 'false')
 }

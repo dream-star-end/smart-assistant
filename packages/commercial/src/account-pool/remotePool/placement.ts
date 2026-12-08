@@ -27,6 +27,7 @@ import {
   REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION,
   REMOTE_NATIVE_BILLING_RECOVERY_VERSION,
 } from '../../billing/remoteNativeBillingIdentity.js'
+import { configRegistry } from '../../configRegistry/index.js'
 import { getPool } from '../../db/index.js'
 import {
   type RemoteBrainEngine,
@@ -273,7 +274,7 @@ export async function placeRemoteDriverLane(
   input: PlaceRemoteDriverLaneInput,
   options: PlaceRemoteDriverLaneOptions = {},
 ): Promise<RemoteDriverPlacementResult> {
-  if (process.env.OC_REMOTE_POOL_EXECUTION_ENABLED === '0') {
+  if (!configRegistry.get<boolean>('remote_pool_execution_enabled')) {
     throw new Error('REMOTE_POOL_EXECUTION_DISABLED')
   }
   options.drainGate?.assertAdmissionOpen()

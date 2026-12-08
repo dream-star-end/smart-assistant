@@ -24,6 +24,7 @@ import {
 import { codexExecutionReady, projectCodexRemoteCapabilities, parseCodexExecutionSnapshot, codexManifestHash } from './codexRemoteProfile.js'
 import { assertLegacyTrackNotRetiredTx } from './remotePool/legacyRetirementRuntime.js'
 import type { CodexLaneSpec, RemoteLaneRuntimePort } from '@openclaude/gateway/cc5-container-runtime'
+import { configRegistry } from '../configRegistry/index.js'
 import { getPool } from '../db/index.js'
 import { query, type QueryRunner } from '../db/queries.js'
 import { formatRemoteModelDisplayName } from '../billing/modelPublicProjection.js'
@@ -904,7 +905,7 @@ export async function placeRemoteLane(
   options: { controllerPath?: string; pool?: ReturnType<typeof getPool>; packet?: typeof buildProvisionPacket } = {},
 ): Promise<RemoteLanePlacementResult> {
   const pool = options.pool ?? getPool()
-  if (process.env.OC_REMOTE_POOL_EXECUTION_ENABLED === '0') throw new Error('REMOTE_POOL_EXECUTION_DISABLED')
+  if (!configRegistry.get<boolean>('remote_pool_execution_enabled')) throw new Error('REMOTE_POOL_EXECUTION_DISABLED')
   const engine = input.engine === 'codex' ? 'codex' : 'cc'
   const client = await pool.connect()
   try {
@@ -1899,7 +1900,7 @@ export async function publishRemoteModelOffers(
     throw new Error('REMOTE_OFFERS_EMPTY')
   }
   const executionEnabled = Boolean(
-    input.allowActivateExecution ?? (process.env.OC_REMOTE_POOL_EXECUTION_ENABLED !== '0'),
+    input.allowActivateExecution ?? configRegistry.get<boolean>('remote_pool_execution_enabled'),
   )
   const client = await pool.connect()
   try {
@@ -2380,7 +2381,7 @@ export async function preheatRemotePoolSession(
   operationId?: string
   generation?: string
 }> {
-  if (process.env.OC_REMOTE_POOL_EXECUTION_ENABLED === '0') {
+  if (!configRegistry.get<boolean>('remote_pool_execution_enabled')) {
     return { preheated: false, reason: 'REMOTE_POOL_EXECUTION_DISABLED' }
   }
   const candRes = await query(

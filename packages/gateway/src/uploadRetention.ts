@@ -22,6 +22,7 @@ import {
 } from '@openclaude/protocol'
 import { paths, scanRecentClientSessionMessages } from '@openclaude/storage'
 import { isV3ContainerRuntime } from './hostStaticProviders.js'
+import { runtimeConfigClient } from './runtimeConfigClient.js'
 
 const PUBLISHED_NAME = /^[a-f0-9]{64}\.[a-z0-9]{1,32}$/
 const MEDIA_REF = /(?:\/api\/media\/|\/uploads\/)([A-Za-z0-9._-]+)/g
@@ -253,7 +254,7 @@ function volumeJsonlRoots(volumeData: string): string[] {
 }
 
 export function isUploadRetentionEnabled(): boolean {
-  return process.env.OC_UPLOAD_RETENTION_ENABLED === '1'
+  return runtimeConfigClient.getRuntimeBoolean('OC_UPLOAD_RETENTION_ENABLED', false)
 }
 
 let retentionRunning = false

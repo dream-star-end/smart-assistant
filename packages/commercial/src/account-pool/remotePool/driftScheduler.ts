@@ -6,6 +6,7 @@ import type { RemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
 import type { RemotePoolProbeOutput, RemotePoolProbeSpec } from '@openclaude/gateway/remote-pool'
 import { type RemoteProbeSnapshot, validateRemoteProbeSnapshot } from '@openclaude/protocol'
 import type { Pool } from 'pg'
+import { configRegistry } from '../../configRegistry/index.js'
 import {
   claimDriverVerificationRun,
   reapExpiredDriverVerificationRuns,
@@ -107,7 +108,7 @@ export interface RemoteDriverDriftSchedulerHandle {
 export function startRemoteDriverDriftScheduler(
   deps: RemoteDriverDriftSchedulerDeps,
 ): RemoteDriverDriftSchedulerHandle {
-  if (process.env.OC_REMOTE_DRIVER_DRIFT_DISABLED === '1') {
+  if (configRegistry.get<boolean>('remote_driver_drift_disabled')) {
     return {
       stop: async () => {},
       runOnce: async () => {},
@@ -135,7 +136,7 @@ export function startRemoteDriverDriftScheduler(
   )
 
   const tick = async (): Promise<void> => {
-    if (stopped) return
+    if (stopped || configRegistry.get<boolean>('remote_driver_drift_disabled')) return
     const suiteDigest = deps.suiteDigest ?? computeProductionConformanceSuiteDigest()
 
     await reapExpiredDriverVerificationRuns(deps.pool)

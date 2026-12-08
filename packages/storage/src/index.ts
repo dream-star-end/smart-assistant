@@ -58,6 +58,7 @@ export type { ParseEvalsResult, SkillEvalCase, SkillEvalsFile } from './skillEva
 export { applyExactNameGuard, cleanSkillQuery, cosineSim, getSkillEmbeddingProvider, isSkillEmbeddingAvailable, marketplaceArtifactHash, rankSkillsByVectors, resetSkillEmbeddingProvider, skillCanonicalInput, skillContentHash, skillEmbedText, skillEmbeddingBackendId, skillEmbeddingConfigFromEnv } from './skillEmbedding.js'
 export type { RankedSkill, SkillEmbedMeta } from './skillEmbedding.js'
 export { _resetMarketplaceSyncStateForTest, syncMarketplaceHub } from './marketplaceSync.js'
+export { DEFAULT_CLAWHUB_REGISTRY, getClawhubRegistry, setClawhubRegistryResolver } from './clawhubClient.js'
 export { SkillDraftStore } from './skillDraftStore.js'
 export type { SkillDraftAuthor, SkillDraftContent, SkillDraftOp, SkillDraftRecord, SkillDraftSummary, WriteSkillDraftInput } from './skillDraftStore.js'
 export { archivalAdd, archivalCount, archivalDelete, archivalSearch } from './archivalStore.js'

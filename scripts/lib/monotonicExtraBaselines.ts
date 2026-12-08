@@ -39,6 +39,14 @@ import {
   parseFileCycleMembers,
 } from './archMapUpgrades.js'
 
+export const CONFIG_REGISTRY_BASELINE_PATH = 'arch/config-registry-baseline.json'
+
+const CONFIG_REGISTRY_RATCHETED_RULES = new Set([
+  'CFG-UNREGISTERED-ENV',
+  'CFG-TOPLEVEL-FROZEN-HOTKEY',
+  'CFG-NEW-HARDCODED-MODEL',
+])
+
 export {
   AI_SMELLS_BASELINE_PATH,
   FILE_CYCLES_BASELINE_PATH,
@@ -285,6 +293,79 @@ export function compareSecuritySastMonotonic(
   }))
 }
 
+export function validateConfigRegistryBaselineSchema(
+  raw: unknown,
+  file = CONFIG_REGISTRY_BASELINE_PATH,
+): MonotonicViolation[] {
+  if (!isPlainObject(raw) || raw.schemaVersion !== 1 || !isPlainObject(raw.entries)) {
+    return [schemaErr(file, '<root>', `${file} must be { schemaVersion: 1, entries: { ... } }`)]
+  }
+  const errs: MonotonicViolation[] = []
+  for (const [k, v] of Object.entries(raw.entries)) {
+    const pipe = k.lastIndexOf('|')
+    const ruleId = pipe >= 0 ? k.slice(pipe + 1) : ''
+    if (pipe <= 0 || !CONFIG_REGISTRY_RATCHETED_RULES.has(ruleId)) {
+      errs.push(
+        schemaErr(
+          file,
+          k,
+          `${file}: invalid entry key "${k}" (must be "<file>|<ratcheted-ruleId>")`,
+          JSON.stringify(v),
+        ),
+      )
+      continue
+    }
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+      errs.push(
+        schemaErr(file, k, `${file}: count for "${k}" must be a non-negative integer`, JSON.stringify(v)),
+      )
+    }
+  }
+  return errs
+}
+
+export function compareConfigRegistryMonotonic(
+  baseRaw: unknown,
+  headRaw: unknown,
+  file = CONFIG_REGISTRY_BASELINE_PATH,
+): MonotonicViolation[] {
+  const schemaErrs = validateConfigRegistryBaselineSchema(headRaw, file)
+  if (schemaErrs.length > 0) return schemaErrs
+  if (!isPlainObject(baseRaw) || !isPlainObject(baseRaw.entries)) return []
+
+  const baseEntries = baseRaw.entries as Record<string, unknown>
+  const headEntries = (headRaw as { entries: Record<string, number> }).entries
+  const out: MonotonicViolation[] = []
+
+  for (const [key, headVal] of Object.entries(headEntries)) {
+    const baseVal = baseEntries[key]
+    if (typeof baseVal !== 'number' || !Number.isInteger(baseVal)) {
+      if (headVal > 0) {
+        out.push({
+          rule: 'MONOTONIC-COUNT-ADDED',
+          file,
+          key,
+          baseValue: '0 (absent)',
+          headValue: String(headVal),
+          detail: `new config-registry baseline entry "${key}" added with count ${headVal}`,
+          howToFix: `Eliminate the newly introduced config governance violations instead of adding entries to ${file}.`,
+        })
+      }
+    } else if (headVal > baseVal) {
+      out.push({
+        rule: 'MONOTONIC-COUNT-RAISED',
+        file,
+        key,
+        baseValue: String(baseVal),
+        headValue: String(headVal),
+        detail: `config-registry baseline count for "${key}" raised (${baseVal} -> ${headVal})`,
+        howToFix: `Keep "${key}" <= ${baseVal} in ${file}; baseline counts may only shrink.`,
+      })
+    }
+  }
+  return out
+}
+
 export function buildExtraMonotonicSpecs(
   compareCountRatchet: (b: unknown, h: unknown, f: string) => MonotonicViolation[],
 ): MonotonicBaselineSpec[] {
@@ -318,6 +399,11 @@ export function buildExtraMonotonicSpecs(
       file: SECURITY_SAST_BASELINE_PATH,
       validate: (h) => validateSecuritySastBaselineSchema(h, SECURITY_SAST_BASELINE_PATH),
       compare: (b, h) => compareSecuritySastMonotonic(b, h, SECURITY_SAST_BASELINE_PATH),
+    },
+    {
+      file: CONFIG_REGISTRY_BASELINE_PATH,
+      validate: (h) => validateConfigRegistryBaselineSchema(h, CONFIG_REGISTRY_BASELINE_PATH),
+      compare: (b, h) => compareConfigRegistryMonotonic(b, h, CONFIG_REGISTRY_BASELINE_PATH),
     },
   ]
 }
