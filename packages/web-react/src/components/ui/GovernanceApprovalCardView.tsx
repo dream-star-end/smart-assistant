@@ -17,10 +17,12 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   ExternalLink,
   FileCode2,
   RefreshCw,
   RotateCw,
+  ShieldAlert,
   XCircle,
 } from "lucide-react";
 import { useState } from "react";
@@ -424,15 +426,47 @@ function ResumeActionRow({
   );
 }
 
+function resolveHeaderVisual(
+  status: GovernanceApprovalStatusView,
+  riskCategory: GovernanceRiskCategoryView,
+): {
+  pillClass: string;
+  Icon: typeof AlertTriangle;
+  spin?: boolean;
+} {
+  switch (status) {
+    case "approved":
+      return { pillClass: "bg-success/12 text-success", Icon: CheckCircle2 };
+    case "rejected":
+      return { pillClass: "bg-danger/12 text-danger", Icon: XCircle };
+    case "expired":
+      return { pillClass: "bg-surface-2 text-muted", Icon: Clock };
+    case "approving":
+      return { pillClass: "bg-info/12 text-info", Icon: RotateCw, spin: true };
+    case "reconcile_required":
+      return { pillClass: "bg-danger/12 text-danger", Icon: AlertTriangle };
+    default:
+      return riskCategory === "ux_degradation"
+        ? { pillClass: "bg-danger/12 text-danger", Icon: ShieldAlert }
+        : { pillClass: "bg-warning/12 text-warning", Icon: AlertTriangle };
+  }
+}
+
+function isTerminalApprovalStatus(status: GovernanceApprovalStatusView): boolean {
+  return status === "approved" || status === "rejected" || status === "expired";
+}
+
 function ResolvedDecisionBanner({
   approval,
   busy,
   readOnly,
+  compactTerminal = false,
   onResume,
 }: {
   approval: GovernanceApprovalViewItem;
   busy: boolean;
   readOnly: boolean;
+  compactTerminal?: boolean;
   onResume?: () => void;
 }) {
   if (approval.status === "expired" || approval.status === "approving" || approval.status === "reconcile_required") {
@@ -446,7 +480,9 @@ function ResolvedDecisionBanner({
   const isApproved = approval.status === "approved";
   const isAgentError = !isApproved && isAgentAuditor && (agentAudit?.verdict === "error" || Boolean(agentAudit?.error && agentAudit.verdict !== "reject"));
   const Icon = isApproved ? CheckCircle2 : isAgentError ? AlertTriangle : XCircle;
-  const toneBox = isApproved ? "oc-callout oc-callout-success border-success/30" : "oc-callout oc-callout-danger border-status-failed/30";
+  const toneBox = isApproved
+    ? "border-success/25 bg-success-soft/35"
+    : "oc-callout oc-callout-danger border-status-failed/30";
   const toneText = isApproved ? "text-success" : "text-danger";
   const headline = isApproved
     ? resolveApprovedHeadline(decision?.resumeStatus, isAgentAuditor)
@@ -462,13 +498,13 @@ function ResolvedDecisionBanner({
   const riskMeta = agentAudit?.riskLevel ? AGENT_AUDIT_RISK_META[agentAudit.riskLevel] : null;
 
   return (
-    <div className={cn("space-y-1.5 rounded-lg border px-3 py-2.5 text-meta", toneBox)}>
+    <div className={cn("space-y-1.5 rounded-lg border px-3 py-2 text-meta", toneBox)}>
       <div className={cn("flex flex-wrap items-center justify-between gap-2 font-medium", toneText)}>
         <span className="inline-flex items-center gap-1.5">
-          <Icon size={15} className="shrink-0" />
+          {!compactTerminal && <Icon size={15} className="shrink-0" />}
           <span>{headline}</span>
         </span>
-        {(decision?.decidedAt || agentAudit?.checkedAt) && (
+        {!compactTerminal && (decision?.decidedAt || agentAudit?.checkedAt) && (
           <TimeAgo value={decision?.decidedAt ?? agentAudit?.checkedAt ?? ""} className="text-caption opacity-80" />
         )}
       </div>
@@ -518,16 +554,16 @@ function PendingActionPanel({
   };
 
   return (
-    <div className="space-y-3 border-t border-border/80 pt-3">
+    <div className="space-y-3 border-t border-border/60 pt-3">
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="governance-effect-comparison">
-        <div className="oc-callout oc-callout-success rounded-lg border border-success/25 px-3 py-2">
+        <div className="rounded-lg border border-success/25 bg-success-soft/30 px-3 py-2">
           <div className="flex items-center gap-1.5 text-caption font-semibold text-success">
             <CheckCircle2 size={13} aria-hidden="true" />
             <span>如果批准</span>
           </div>
           <p className="mt-1 text-caption leading-snug text-fg">{approval.approveEffect}</p>
         </div>
-        <div className="oc-callout oc-callout-danger rounded-lg border border-status-failed/30 px-3 py-2">
+        <div className="rounded-lg border border-danger/25 bg-danger-soft/30 px-3 py-2">
           <div className="flex items-center gap-1.5 text-caption font-semibold text-danger">
             <XCircle size={13} aria-hidden="true" />
             <span>如果驳回</span>
@@ -592,28 +628,67 @@ export function GovernanceApprovalCardView({
   const statusMeta = STATUS_META[approval.status] ?? STATUS_META.reconcile_required;
   const riskCategory = resolveRiskCategory(approval);
   const riskMeta = RISK_META[riskCategory];
+  const isTerminal = isTerminalApprovalStatus(approval.status);
+  const headerVisual = resolveHeaderVisual(approval.status, riskCategory);
+  const HeaderIcon = headerVisual.Icon;
+  const agentAudit = resolveAgentAudit(approval);
+  const headerTimestamp = isTerminal
+    ? (approval.decision?.decidedAt ?? agentAudit?.checkedAt ?? approval.createdAt)
+    : approval.createdAt;
+  const cardBorder =
+    approval.status === "pending"
+      ? riskCategory === "ux_degradation"
+        ? "border-danger/35"
+        : "border-warning/30"
+      : approval.status === "reconcile_required"
+        ? "border-danger/35"
+        : "border-border";
 
   return (
     <article
       className={cn(
-        "oc-surface-card rounded-xl border border-border bg-surface text-fg",
-        compact ? "space-y-3 p-3.5" : "space-y-4 p-4 sm:p-5",
+        "rounded-xl border bg-surface text-fg shadow-xs",
+        cardBorder,
+        isTerminal
+          ? compact
+            ? "space-y-2.5 p-3"
+            : "space-y-2.5 px-3.5 py-3"
+          : compact
+            ? "space-y-3 p-3.5"
+            : "space-y-4 p-4 sm:p-5",
       )}
       data-approval-id={approval.id}
       data-approval-status={approval.status}
     >
-      <header className="flex flex-wrap items-start justify-between gap-2.5">
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone={statusMeta.tone} size="sm">{statusMeta.label}</Badge>
-            <Badge tone={riskMeta.tone} size="sm">{riskMeta.label}</Badge>
-            <span className="text-caption text-faint"><TimeAgo value={approval.createdAt} /></span>
-          </div>
-          <h3 className={cn("font-semibold tracking-tight text-fg", compact ? "text-body" : "text-title")}>
+      <header className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span
+            className={cn(
+              "flex shrink-0 items-center justify-center rounded-full",
+              isTerminal ? "h-5 w-5" : "h-6 w-6",
+              headerVisual.pillClass,
+            )}
+            aria-hidden="true"
+          >
+            <HeaderIcon
+              size={isTerminal ? 13 : 14}
+              strokeWidth={1.75}
+              className={headerVisual.spin ? "animate-spin" : undefined}
+            />
+          </span>
+          <h3
+            className={cn(
+              "min-w-0 font-semibold tracking-tight text-fg",
+              isTerminal ? "truncate text-body sm:text-section" : compact ? "text-body" : "text-title",
+            )}
+          >
             {approval.title}
           </h3>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {!isTerminal && <Badge tone={riskMeta.tone} size="sm">{riskMeta.label}</Badge>}
+          <Badge tone={statusMeta.tone} size="sm">{statusMeta.label}</Badge>
+          <span className="text-caption text-faint"><TimeAgo value={headerTimestamp} /></span>
           {onRefresh && (
             <Button variant="ghost" size="sm" disabled={busy} onClick={onRefresh} aria-label="刷新审批状态" title="刷新审批状态">
               <RefreshCw size={13} className={busy ? "animate-spin" : undefined} />
@@ -631,26 +706,30 @@ export function GovernanceApprovalCardView({
         </div>
       </header>
 
-      <DecisionSummarySection approval={approval} riskCategory={riskCategory} />
+      {!isTerminal && (
+        <>
+          <DecisionSummarySection approval={approval} riskCategory={riskCategory} />
 
-      {approval.safetyLights.length > 0 && (
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {approval.safetyLights.map((light) => {
-            const style = LIGHT_STYLE[light.level] ?? LIGHT_STYLE.unknown;
-            return (
-              <div key={light.key} className={cn("rounded-lg border px-3 py-2", style.box)}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-meta font-medium text-fg">{light.label}</span>
-                  <span className={cn("inline-flex items-center gap-1.5 text-caption font-semibold", style.text)}>
-                    <StatusPill tone={style.dotTone} variant="dot" decorative />
-                    {style.tag}
-                  </span>
-                </div>
-                <p className="mt-1 text-caption leading-snug text-muted">{light.detail}</p>
-              </div>
-            );
-          })}
-        </div>
+          {approval.safetyLights.length > 0 && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {approval.safetyLights.map((light) => {
+                const style = LIGHT_STYLE[light.level] ?? LIGHT_STYLE.unknown;
+                return (
+                  <div key={light.key} className={cn("rounded-lg border px-3 py-2", style.box)}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-meta font-medium text-fg">{light.label}</span>
+                      <span className={cn("inline-flex items-center gap-1.5 text-caption font-semibold", style.text)}>
+                        <StatusPill tone={style.dotTone} variant="dot" decorative />
+                        {style.tag}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-caption leading-snug text-muted">{light.detail}</p>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
 
       {error && (
@@ -662,7 +741,13 @@ export function GovernanceApprovalCardView({
       {approval.status === "pending" && !readOnly ? (
         <PendingActionPanel approval={approval} busy={busy} onDecide={onDecide} onAutoAudit={onAutoAudit} />
       ) : (
-        <ResolvedDecisionBanner approval={approval} busy={busy} readOnly={readOnly} onResume={onResume} />
+        <ResolvedDecisionBanner
+          approval={approval}
+          busy={busy}
+          readOnly={readOnly}
+          compactTerminal={isTerminal}
+          onResume={onResume}
+        />
       )}
 
       <TechnicalDetailsDrawer approval={approval} />
