@@ -572,6 +572,7 @@ process.stdin.on('data', (c) => {
         old_string: 'oldLine()',
         new_string: 'newLine()',
       })
+      await adapter.shutdown()
     } finally {
       if (prevHome === undefined) delete process.env.OPENCLAUDE_HOME
       else process.env.OPENCLAUDE_HOME = prevHome

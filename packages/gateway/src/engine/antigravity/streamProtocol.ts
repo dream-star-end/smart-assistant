@@ -2,48 +2,24 @@
  * Stream-JSON line handling, step adjudication, result settlement, and turn
  * finalization for AntigravityAdapter (OCV5-928).
  */
-import {
-  TOOL_FAILED_EMPTY_SENTINEL,
-  type OutboundContentBlock,
-  type SwarmPhase,
-} from '@openclaude/protocol'
+import { TOOL_FAILED_EMPTY_SENTINEL, type OutboundContentBlock, type SwarmPhase } from '@openclaude/protocol'
 import { createLogger } from '../../logger.js'
 import type { SegmentRecord, TurnToolEntry } from '../engineEvents.js'
 import { BINARY_BLOCK_OMITTED_NOTICE, countBinaryInputBlocks } from '../promptInput.js'
-import {
-  antigravityProductToolInput,
-  antigravityProductToolName,
-  antigravityToolOutput,
-} from '../antigravityToolNormalize.js'
+import { antigravityProductToolInput, antigravityProductToolName, antigravityToolOutput } from '../antigravityToolNormalize.js'
 import { AntigravityToolBackfiller, isBackfillableAntigravityFileTool } from '../antigravityToolBackfill.js'
 import { buildAntigravityTurnBillingPair } from '../antigravityDeadlockGuard.js'
 import { recoverAntigravityNativeTrajectory } from '../antigravityNativeTrajectory.js'
 import { reconcileAndCleanupNativeSwarmOnTurnEndAsync } from '../antigravitySwarmAsyncCleanup.js'
 import { isSwarmActivatingToolCall } from '../antigravitySwarmFormat.js'
+import { THINKING_STEP_TYPES, appendAntigravityThinking, extractDirectThinkingDelta } from './thinkingWatcher.js'
 import {
-  ANTIGRAVITY_ERROR_STEP,
-  BOUNDED_FILE_TOOLS,
-  BUDGET_EXHAUSTED_RE,
-  CLI_STDERR_ERROR_RE,
-  CONVERSATION_ID_RE,
-  EMPTY_RUN_RE,
-  EMPTY_SIGNALS,
-  QUOTA_RE,
-  REQUEST_ID_RE,
-  RESULT_SETTLE_MS,
-  SOFT_DENY_RE,
-  STALE_ERROR_EXIT_WAIT_MS,
-  SWARM_NATIVE_TOOLS,
-  asText,
-  authError,
-  count,
-  normalizeAntigravityErrorDetail,
-  recordOf,
-  usageSnapshotOf,
-  type AgyLine,
-  type AntigravityDeliveryDependencies,
-  type AntigravityTimingTestHooks,
-  type TurnContext,
+  ANTIGRAVITY_ERROR_STEP, BOUNDED_FILE_TOOLS, BUDGET_EXHAUSTED_RE, CLI_STDERR_ERROR_RE,
+  CONVERSATION_ID_RE, EMPTY_RUN_RE, EMPTY_SIGNALS, QUOTA_RE, REQUEST_ID_RE, RESULT_SETTLE_MS,
+  SOFT_DENY_RE, STALE_ERROR_EXIT_WAIT_MS, SWARM_NATIVE_TOOLS,
+  asText, authError, canKeepPersistentProcessOnResult, count, hasAntigravityConversationMismatch,
+  normalizeAntigravityErrorDetail, recordOf, usageSnapshotOf,
+  type AgyLine, type AntigravityDeliveryDependencies, type AntigravityTimingTestHooks, type TurnContext,
 } from './types.js'
 
 const log = createLogger({ module: 'antigravityAdapter' })
@@ -53,6 +29,7 @@ export interface AntigravityStreamHost {
   readonly deliveryDeps: AntigravityDeliveryDependencies
   getTimingHooks(): AntigravityTimingTestHooks | null
   ensureSwarmWatcher(ctx: TurnContext, conversationId: string): void
+  ensureThinkingWatcher?(ctx: TurnContext, conversationId: string): void
   stopKeepalive(ctx: TurnContext): void
   commitTerminalSwarmBoard(ctx: TurnContext, phase: SwarmPhase, opts: { emitEvent: boolean; readDisk: boolean }): void
   reapTurnProcessGroupBounded(ctx: TurnContext, opts?: { naturalExitGraceMs?: number }): Promise<boolean>
@@ -78,6 +55,8 @@ export function emitOmittedBinaryNotice(ctx: TurnContext): void {
   })
 }
 
+export { appendAntigravityThinking }
+
 export function appendAntigravityText(ctx: TurnContext, text: string): void {
   if (text.trim()) {
     ctx.timing.once('first_text')
@@ -85,6 +64,7 @@ export function appendAntigravityText(ctx: TurnContext, text: string): void {
     ctx.trailingErrorDetail = null
   }
   ctx.sawOutput = true
+  ctx.lastWasThinking = false
   if (!ctx.lastWasText) {
     ctx.assistantSegments.push({
       index: ctx.assistantSegments.length,
@@ -287,6 +267,13 @@ function handleAgentResponseStep(
   state: string,
   stepIndex: number | null,
 ): void {
+  const thinkingDelta = extractDirectThinkingDelta(ctx, step, stepIndex, false)
+  if (thinkingDelta) {
+    appendAntigravityThinking(ctx, thinkingDelta)
+  } else {
+    // Flush any pending live SQLite thinking before emitting answer text so ordering stays chronological.
+    ctx.thinkingWatcher?.pollNow()
+  }
   const delta = typeof step.text_delta === 'string' ? step.text_delta : ''
   if (delta) appendAntigravityText(ctx, delta)
   const usage = recordOf(step.usage)
@@ -351,12 +338,25 @@ function handleAntigravityStep(ctx: TurnContext, step: Record<string, unknown>, 
   const state = asText(step.state)
   const stepIndex = stepIndexOf(step)
   if (!isStepPastLaunchBoundary(ctx, type, stepIndex)) return
+  if (stepIndex !== null) {
+    ctx.maxObservedStepIndex = ctx.maxObservedStepIndex === null
+      ? stepIndex
+      : Math.max(ctx.maxObservedStepIndex, stepIndex)
+  }
   if (type === 'agent_response') {
     handleAgentResponseStep(ctx, step, state, stepIndex)
     return
   }
+  if (THINKING_STEP_TYPES.has(type)) {
+    const thinkingDelta = extractDirectThinkingDelta(ctx, step, stepIndex, true)
+    if (thinkingDelta) appendAntigravityThinking(ctx, thinkingDelta)
+    return
+  }
   ctx.lastWasText = false
+  ctx.lastWasThinking = false
   if (type === 'tool') {
+    // Flush any live SQLite planner thinking before registering the tool card so order is thinking -> tool.
+    ctx.thinkingWatcher?.pollNow()
     handleToolStep(ctx, step, state)
     return
   }
@@ -386,6 +386,7 @@ export function handleAntigravityLine(ctx: TurnContext, line: string, host: Anti
         ctx.initConversationId = id
         ctx.conversationId = id
         host.ensureSwarmWatcher(ctx, id)
+        host.ensureThinkingWatcher?.(ctx, id)
       }
     }
     return
@@ -394,6 +395,13 @@ export function handleAntigravityLine(ctx: TurnContext, line: string, host: Anti
     ctx.stepEvents += 1
     const step = recordOf(event.step_update)
     if (step) handleAntigravityStep(ctx, step, host.sessionKey)
+    return
+  }
+  if (event.event === 'thinking_delta' || event.event === 'thought_delta' || event.event === 'agent_thought') {
+    const payload = recordOf(event.thinking_delta) ?? recordOf(event.thought_delta) ?? recordOf(event.agent_thought) ?? event
+    const stepIndex = stepIndexOf(payload)
+    const thinkingDelta = extractDirectThinkingDelta(ctx, payload, stepIndex, true)
+    if (thinkingDelta) appendAntigravityThinking(ctx, thinkingDelta)
     return
   }
   if (event.event === 'result') {
@@ -419,8 +427,19 @@ export function handleAntigravityResult(
   if (ctx.sawResult) return
   ctx.sawResult = true
   ctx.pendingResult = result
+  ctx.thinkingWatcher?.pollNow()
   const id = asText(result.conversation_id)
   ctx.resultConversationId = CONVERSATION_ID_RE.test(id) ? id : null
+  if (ctx.resultConversationId && !ctx.conversationId && !ctx.requestedConversationId) {
+    ctx.conversationId = ctx.resultConversationId
+  }
+  if (canKeepPersistentProcessOnResult(ctx, result)) {
+    queueMicrotask(() => { void settleAntigravityResult(ctx, host) })
+    return
+  }
+  if (ctx.persistentTurn && ctx.persistentRetire) {
+    ctx.persistentRetire('non_reusable_result')
+  }
   try {
     ctx.proc?.stdin.end()
   } catch (err) {
@@ -456,16 +475,6 @@ function shouldDeferResultSettlement(
   return false
 }
 
-function hasConversationMismatch(ctx: TurnContext): boolean {
-  const initMismatch =
-    Boolean(ctx.resultConversationId && ctx.initConversationId) &&
-    ctx.resultConversationId !== ctx.initConversationId
-  const requestedMismatch =
-    Boolean(ctx.requestedConversationId) &&
-    ctx.resultConversationId !== ctx.requestedConversationId
-  return initMismatch || requestedMismatch
-}
-
 function resolveNonSuccessErrorDetail(
   ctx: TurnContext,
   result: Record<string, unknown>,
@@ -492,7 +501,7 @@ function adjudicateResultStatusAndErrors(
     })
     status = 'SUCCESS'
   }
-  if (hasConversationMismatch(ctx)) {
+  if (hasAntigravityConversationMismatch(ctx)) {
     ctx.errorDetail ??= 'ANTIGRAVITY_CONVERSATION_MISMATCH: result does not match this launch'
   }
   if (status === 'CANCELED' || status === 'INTERRUPTED') ctx.interrupted = true
@@ -716,6 +725,9 @@ export function finishAntigravityTurn(ctx: TurnContext, numTurns: number, host: 
     interrupted: ctx.interrupted,
     failed: ctx.errorDetail !== null,
   })
+  ctx.thinkingWatcher?.pollNow()
+  ctx.thinkingWatcher?.stop()
+  ctx.thinkingWatcher = null
   const isError = ctx.errorDetail !== null
   ctx.deliveredSuccess = !isError && !ctx.interrupted && !ctx.abandoned
   const stopReason = ctx.interrupted ? 'interrupted' : isError ? 'error' : 'end_turn'
@@ -729,9 +741,9 @@ export function finishAntigravityTurn(ctx: TurnContext, numTurns: number, host: 
   ctx.resolveSummary({
     usage: { cost: 0, ...usage },
     assistantText: ctx.assistantText,
-    thinkingText: '',
+    thinkingText: ctx.thinkingText,
     assistantSegments: ctx.assistantSegments.map((segment) => ({ ...segment })),
-    thinkingSegments: [],
+    thinkingSegments: ctx.thinkingSegments.map((segment) => ({ ...segment })),
     tools: [...ctx.tools.values()].map((tool) => structuredClone(tool)),
     runtimeEvents: [],
     stopReason,
@@ -743,6 +755,15 @@ export function finishAntigravityTurn(ctx: TurnContext, numTurns: number, host: 
     staleResumeId: false,
     phantomSignals: { ...EMPTY_SIGNALS },
   })
+  if (ctx.persistentTurn && ctx.persistentRelease && ctx.deliveredSuccess) {
+    const release = ctx.persistentRelease
+    ctx.persistentRelease = null
+    release({
+      cleanSuccess: true,
+      conversationId: ctx.conversationId,
+      maxStepIndex: ctx.maxObservedStepIndex,
+    })
+  }
 }
 
 export function finishAntigravityError(ctx: TurnContext, detail: string, host: AntigravityStreamHost): void {

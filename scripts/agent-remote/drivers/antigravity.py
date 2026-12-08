@@ -313,6 +313,7 @@ def _reset_turn_counters(state: Dict[str, Any], turn_seq: int, cmd_id: str) -> N
     state["preludeError"] = None
     state["trailingError"] = None
     state["terminalEmittedForSeq"] = None
+    state["emittedThinkingByStep"] = {}
 
 
 def _normalize_turn_content(raw_content: Any) -> Tuple[List[str], List[Dict[str, Any]]]:
@@ -806,6 +807,17 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
         state["verifiedStagedMediaPaths"] = verified_map
         return {"securityEvents": security_events, "presentation": presentation, "controlReplies": control_replies, "nextNativeState": state}
 
+    if ev == "cli_thinking":
+        delta = frame.get("delta")
+        sidx = frame.get("stepIndex")
+        if isinstance(delta, str) and delta:
+            emitted_map = dict(state.get("emittedThinkingByStep") or {})
+            step_key = str(sidx) if type(sidx) is int else "_sideband"
+            emitted_map[step_key] = int(emitted_map.get(step_key) or 0) + len(delta)
+            state["emittedThinkingByStep"] = emitted_map
+            presentation.append({"kind": "thinking_delta", "text": delta})
+        return {"securityEvents": security_events, "presentation": presentation, "controlReplies": control_replies, "nextNativeState": state}
+
     need(ev == "cli" and isinstance(frame.get("raw"), dict), "AGY_UNKNOWN_HOST_FRAME")
     raw = frame["raw"]
     raw_ev = raw.get("event")
@@ -851,6 +863,33 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
             return {"securityEvents": security_events, "presentation": presentation, "controlReplies": control_replies, "nextNativeState": state}
 
         if stype == "agent_response":
+            emitted_map = dict(state.get("emittedThinkingByStep") or {})
+            step_key = str(sidx) if type(sidx) is int else "_step"
+            prev_think_len = int(emitted_map.get(step_key) or 0)
+            think_delta = ""
+            for tk in ("thinking_delta", "thought_delta", "reasoning_delta"):
+                val = step.get(tk)
+                if isinstance(val, str) and val:
+                    think_delta = val
+                    emitted_map[step_key] = prev_think_len + len(val)
+                    break
+            if not think_delta:
+                planner_obj = step.get("planner_response") if isinstance(step.get("planner_response"), dict) else {}
+                for raw_think in (
+                    step.get("thinking"),
+                    step.get("thought"),
+                    step.get("reasoning"),
+                    step.get("reasoning_text"),
+                    planner_obj.get("thinking"),
+                    planner_obj.get("raw_thinking"),
+                ):
+                    if isinstance(raw_think, str) and len(raw_think) > prev_think_len:
+                        think_delta = raw_think[prev_think_len:]
+                        emitted_map[step_key] = len(raw_think)
+                        break
+            if think_delta:
+                state["emittedThinkingByStep"] = emitted_map
+                presentation.append({"kind": "thinking_delta", "text": think_delta})
             txt_out = step.get("text_delta")
             if isinstance(txt_out, str) and txt_out:
                 state["trailingError"] = None
@@ -889,6 +928,27 @@ def decode(channel: str, raw_frame: bytes, native_state: Dict[str, Any]) -> Dict
                         },
                     }
                 )
+
+        elif stype in ("agent_thought", "thinking", "thought", "reasoning"):
+            emitted_map = dict(state.get("emittedThinkingByStep") or {})
+            step_key = str(sidx) if type(sidx) is int else "_step"
+            prev_think_len = int(emitted_map.get(step_key) or 0)
+            think_delta = ""
+            for tk in ("thinking_delta", "thought_delta", "reasoning_delta", "text_delta"):
+                val = step.get(tk)
+                if isinstance(val, str) and val:
+                    think_delta = val
+                    emitted_map[step_key] = prev_think_len + len(val)
+                    break
+            if not think_delta:
+                for raw_think in (step.get("thinking"), step.get("thought"), step.get("reasoning"), step.get("text"), step.get("content")):
+                    if isinstance(raw_think, str) and len(raw_think) > prev_think_len:
+                        think_delta = raw_think[prev_think_len:]
+                        emitted_map[step_key] = len(raw_think)
+                        break
+            if think_delta:
+                state["emittedThinkingByStep"] = emitted_map
+                presentation.append({"kind": "thinking_delta", "text": think_delta})
 
         elif stype == 23 or stype == "23" or (isinstance(stype, str) and stype.lower() in ("compaction", "context_compaction", "context_compacted")):
             presentation.append({"kind": "compaction", "code": "step_type_23"})

@@ -3,6 +3,7 @@
  * deadlock reclamation, and shutdown lifecycle for AntigravityAdapter (OCV5-928).
  */
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
+import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { mergeSwarmSnapshots, type SwarmPhase, type SwarmSnapshot } from '@openclaude/protocol'
 import { createLogger } from '../../logger.js'
@@ -56,12 +57,14 @@ import {
   type TurnContext,
 } from './types.js'
 import {
+  appendAntigravityThinking,
   finishAntigravityError,
   finishAntigravityTurn,
   handleAntigravityLine,
   settleAntigravityResult,
   type AntigravityStreamHost,
 } from './streamProtocol.js'
+import { AntigravityThinkingWatcher } from './thinkingWatcher.js'
 
 const log = createLogger({ module: 'antigravityAdapter' })
 
@@ -84,6 +87,43 @@ export function stopSwarmWatcher(ctx: TurnContext): void {
   if (!ctx.swarmWatcher) return
   ctx.swarmWatcher.stop()
   ctx.swarmWatcher = null
+}
+
+export function stopThinkingWatcher(ctx: TurnContext): void {
+  if (!ctx.thinkingWatcher) return
+  ctx.thinkingWatcher.stop()
+  ctx.thinkingWatcher = null
+}
+
+export function ensureThinkingWatcher(
+  ctx: TurnContext,
+  conversationId: string,
+  host: AntigravityLifecycleHost,
+): void {
+  if (ctx.thinkingWatcher || ctx.terminal || ctx.abandoned || !ctx.projection) return
+  if (!CONVERSATION_ID_RE.test(conversationId)) return
+  const conversationsDir = join(ctx.projection.root, 'home', '.gemini', 'antigravity-cli', 'conversations')
+  const watcher = new AntigravityThinkingWatcher({
+    conversationsDir,
+    conversationId,
+    pollMs: host.getTimingHooks()?.thinkingPollMs,
+    getMinStepIndex: () => {
+      if (ctx.firstOwnStepIndex !== null) return ctx.firstOwnStepIndex
+      const baseline = ctx.nativeBinding?.baseline
+      return typeof baseline === 'number' && Number.isSafeInteger(baseline) ? baseline + 1 : 0
+    },
+    onThinkingDelta: (_stepIndex, delta) => {
+      if (ctx.terminal || ctx.abandoned) return
+      host.markActivity()
+      appendAntigravityThinking(ctx, delta)
+    },
+  })
+  // Seed any thinking already received directly via stream-json before watcher creation.
+  for (const [stepIdx, text] of ctx.streamThinkingByStep) {
+    if (stepIdx >= 0) watcher.recordDirectThinking(stepIdx, text.length)
+  }
+  ctx.thinkingWatcher = watcher
+  watcher.start()
 }
 
 function swarmBlockIdFor(ctx: TurnContext, swarmId: string): string {
@@ -344,12 +384,18 @@ export function reapAntigravityTurnProcessGroupBounded(
 export function cleanupAntigravityTurnLaunch(
   ctx: TurnContext,
   sessionKey: string,
-  opts?: { persistSummaryCache?: boolean; timingHooks?: AntigravityTimingTestHooks | null },
+  opts?: { persistSummaryCache?: boolean; timingHooks?: AntigravityTimingTestHooks | null; preserveProjection?: boolean },
 ): Promise<void> {
   stopSwarmWatcher(ctx)
+  stopThinkingWatcher(ctx)
   const hooks = opts?.timingHooks ?? null
   let reapDone: Promise<boolean>
-  if (
+  if (opts?.preserveProjection) {
+    const release = ctx.releaseSwarmSlot
+    ctx.releaseSwarmSlot = null
+    release?.()
+    reapDone = Promise.resolve(true)
+  } else if (
     !ctx.releaseSwarmSlot &&
     ctx.reapConfirmed !== undefined &&
     (ctx.reapAttemptedAfterClose || ctx.reapConfirmed === false)
@@ -362,6 +408,10 @@ export function cleanupAntigravityTurnLaunch(
   ctx.toolBackfiller = null
   ctx.releaseRelayTrace?.()
   ctx.releaseRelayTrace = null
+  if (opts?.preserveProjection) {
+    ctx.projection = null
+    return reapDone.then(() => undefined)
+  }
   const projection = ctx.projection
   ctx.projection = null
   projection?.revokeTurnTokens?.()
@@ -399,7 +449,7 @@ export function cleanupAntigravityTurnLaunch(
     })
 }
 
-function maybePersistPromptState(ctx: TurnContext, sessionKey: string, persistPromptState: boolean): void {
+export function maybePersistPromptState(ctx: TurnContext, sessionKey: string, persistPromptState: boolean): void {
   if (
     !persistPromptState || ctx.elidedPlatformContext || ctx.conversationId === null ||
     ctx.promptInputsKey === null || ctx.nativeBinding?.baseline === null ||
@@ -429,6 +479,7 @@ async function closeAntigravityTurn(
   host: AntigravityLifecycleHost,
 ): Promise<void> {
   stopAntigravityKeepalive(ctx)
+  stopThinkingWatcher(ctx)
   ctx.procClosed = true
   ctx.exitCode = code
   try {
@@ -539,6 +590,10 @@ export async function terminateDeadlockedAntigravitySwarm(
     conversationId: ctx.conversationId ?? ctx.requestedConversationId, ...meta,
   })
   stopAntigravityKeepalive(ctx)
+  stopThinkingWatcher(ctx)
+  if (ctx.persistentTurn && ctx.persistentRetire) {
+    ctx.persistentRetire('swarm_deadlock')
+  }
   if (ctx.resultTimer) { clearTimeout(ctx.resultTimer); ctx.resultTimer = null }
   ctx.pendingResult = null
   ctx.deliveredSuccess = false
@@ -560,6 +615,7 @@ export async function terminateDeadlockedAntigravitySwarm(
 
 export function forceEndAntigravityTurn(ctx: TurnContext, host: AntigravityLifecycleHost): void {
   stopAntigravityKeepalive(ctx)
+  stopThinkingWatcher(ctx)
   commitTerminalSwarmBoard(ctx, ctx.interrupted ? 'interrupted' : 'error', { emitEvent: false, readDisk: false })
   const hooks = host.getTimingHooks()
   if (ctx.terminal) {
@@ -567,6 +623,9 @@ export function forceEndAntigravityTurn(ctx: TurnContext, host: AntigravityLifec
       void reapAntigravityTurnProcessGroupBounded(ctx, hooks, { naturalExitGraceMs: 150 })
     }
     return
+  }
+  if (ctx.persistentTurn && ctx.persistentRetire) {
+    ctx.persistentRetire('force_end')
   }
   ctx.deliveredSuccess = false
   ctx.terminal = true
@@ -595,6 +654,9 @@ export function interruptAntigravityTurn(
     return true
   }
   if ((ctx.proc.killed || ctx.interruptSignaled) && !ctx.procClosed) return false
+  if (ctx.persistentTurn && ctx.persistentRetire) {
+    ctx.persistentRetire(`interrupt_${reason}`)
+  }
   ctx.interruptReason ??= reason
   ctx.interrupted = true
   ctx.interruptSignaled = true
@@ -656,6 +718,10 @@ export function abandonAntigravityTurn(
   host: AntigravityLifecycleHost,
 ): void {
   stopAntigravityKeepalive(ctx)
+  stopThinkingWatcher(ctx)
+  if (ctx.persistentTurn && ctx.persistentRetire) {
+    ctx.persistentRetire('abandoned')
+  }
   ctx.deliveredSuccess = false
   ctx.abandoned = true
   commitTerminalSwarmBoard(ctx, ctx.interrupted ? 'interrupted' : 'error', { emitEvent: !ctx.terminal, readDisk: false })

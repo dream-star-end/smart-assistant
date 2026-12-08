@@ -164,6 +164,7 @@ async function harness(opts: Partial<EngineCreateOpts> = {}, deps: AntigravityDe
     else process.env[key] = value
   }
   set('OC_ANTIGRAVITY_CLI_BIN', fake)
+  set('OC_ANTIGRAVITY_PERSISTENT_PROCESS', 'off')
   set('OPENCLAUDE_HOME', path.join(dir, 'openclaude-home'))
   set('FAKE_AGY_CAPTURE', path.join(dir, 'capture.json'))
   set('OPENCLAUDE_V3_CONTAINER_TOKEN', 'must-not-leak')
