@@ -861,7 +861,7 @@ describe("SitesWorkspaceView", () => {
     const rows = within(listView).getAllByTestId("site-list-row");
     expect(rows).toHaveLength(2);
 
-    const expectedTrack = "xl:grid-cols-[minmax(0,1fr)_136px_360px]";
+    const expectedTrack = "xl:grid-cols-[minmax(0,1fr)_136px_268px]";
     expect(header.className).toContain(expectedTrack);
     expect(header.className).not.toContain("sm:grid-cols-");
 
@@ -870,9 +870,9 @@ describe("SitesWorkspaceView", () => {
       expect(row.className).not.toContain("sm:grid-cols-");
     }
 
-    // All 4 action buttons remain accessible with touch target classes on first row
+    // Manual refresh cover button is omitted (thumbnails auto-refresh); core 3 action buttons remain
     const firstRow = rows[0]!;
-    expect(within(firstRow).getByRole("button", { name: "刷新封面：知行实验室" })).toBeInTheDocument();
+    expect(within(firstRow).queryByRole("button", { name: /刷新封面/ })).not.toBeInTheDocument();
     expect(within(firstRow).getByRole("button", { name: "访问网站" })).toBeInTheDocument();
     expect(within(firstRow).getByRole("button", { name: "复制链接" })).toBeInTheDocument();
     expect(within(firstRow).getByRole("button", { name: "管理" })).toBeInTheDocument();

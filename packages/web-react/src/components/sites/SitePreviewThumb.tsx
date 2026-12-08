@@ -4,7 +4,6 @@ import {
   ExternalLink,
   Lock,
   PauseCircle,
-  RefreshCw,
   Settings2,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -19,7 +18,8 @@ export const THUMBNAIL_PENDING_RETRY_DELAYS_MS = [2000, 3000, 5000, 8000] as con
  * 网站封面缩略图（零 iframe 开销）：
  * - 有真实首页封面时，展示纯净满幅 16:10 封面截图；
  * - 无真实封面时，回落至克制的抽象编辑感微缩网页骨架（按网站形态区分微妙结构，不暴露技术标签）；
- * - 桌面端悬停/聚焦时优雅浮现快捷操作条与刷新按钮，触屏移动端保持封面纯净无遮挡。
+ * - 后端发布/更新自动后台截封面，前端遇 pending 或 revalidating 时静默退避轮询并无缝替换；
+ * - 桌面端悬停/聚焦时优雅浮现快捷操作条，触屏移动端保持封面纯净无遮挡。
  */
 function slugPaletteIndex(slug: string): number {
   let h = 0;
@@ -68,8 +68,6 @@ export function SitePreviewThumb({
   onVisit,
   onCopyUrl,
   onManage,
-  onRefresh,
-  refreshing = false,
 }: {
   site: UserSiteItem;
   baseDomain: string;
@@ -81,8 +79,6 @@ export function SitePreviewThumb({
   onVisit?: () => void;
   onCopyUrl?: () => void;
   onManage?: () => void;
-  onRefresh?: () => void;
-  refreshing?: boolean;
 }) {
   void baseDomain;
   const kind = resolveSitePreviewKind(site);
@@ -90,7 +86,6 @@ export function SitePreviewThumb({
   const isDisabled = site.visibility === "disabled";
   const isPassword = site.visibility === "password";
   const hasQuickActions = !compact && Boolean(onVisit || onCopyUrl || onManage);
-  const showRefreshButton = Boolean(onRefresh) && !compact && !isDisabled;
 
   const hasIO = typeof IntersectionObserver !== "undefined";
   const [inView, setInView] = useState<boolean>(() => !hasIO);
@@ -160,35 +155,49 @@ export function SitePreviewThumb({
     let alive = true;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let controller: AbortController | null = null;
+    let lastEtag: string | null = null;
+
+    const scheduleRetry = (attempt: number) => {
+      const nextDelay = THUMBNAIL_PENDING_RETRY_DELAYS_MS[attempt];
+      if (nextDelay !== undefined) {
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          if (alive) {
+            void load(attempt + 1);
+          }
+        }, nextDelay);
+      }
+    };
 
     const load = async (attempt: number) => {
       controller = new AbortController();
+      const requestRev = attempt === 0 ? revKey : `${revKey}-r${attempt}`;
       try {
         const result = await sitesApi.fetchSiteThumbnail(
           auth,
           site.slug,
-          revKey,
+          requestRev,
           controller.signal,
         );
         if (!alive) return;
         if (result.status === "ready") {
-          const nextUrl = URL.createObjectURL(result.blob);
-          revokeOwnedUrl();
-          ownedUrlRef.current = nextUrl;
-          setImgError(false);
-          setThumbUrl(nextUrl);
+          const sameStaleEtag =
+            attempt > 0 && Boolean(result.etag) && result.etag === lastEtag && Boolean(ownedUrlRef.current);
+          if (!sameStaleEtag) {
+            const nextUrl = URL.createObjectURL(result.blob);
+            revokeOwnedUrl();
+            ownedUrlRef.current = nextUrl;
+            lastEtag = result.etag;
+            setImgError(false);
+            setThumbUrl(nextUrl);
+          }
+          if (result.revalidating) {
+            scheduleRetry(attempt);
+          }
           return;
         }
         if (result.status === "pending") {
-          const nextDelay = THUMBNAIL_PENDING_RETRY_DELAYS_MS[attempt];
-          if (nextDelay !== undefined) {
-            retryTimer = setTimeout(() => {
-              retryTimer = null;
-              if (alive) {
-                void load(attempt + 1);
-              }
-            }, nextDelay);
-          }
+          scheduleRetry(attempt);
           return;
         }
         revokeOwnedUrl();
@@ -334,33 +343,6 @@ export function SitePreviewThumb({
             (isPassword || isDisabled) && "opacity-45",
           )}
         />
-      )}
-
-      {/* 右上角封面刷新按钮（仅 refreshing 或桌面 hover/focus-within 时优雅浮现，触屏端不遮挡封面） */}
-      {showRefreshButton && (
-        <button
-          type="button"
-          data-testid="refresh-site-thumbnail-btn"
-          aria-label="刷新封面"
-          title={refreshing ? "正在刷新封面…" : "刷新封面"}
-          disabled={refreshing}
-          onClick={(e) => {
-            e.stopPropagation();
-            onRefresh?.();
-          }}
-          className={cn(
-            "absolute right-2 top-2 z-20 inline-flex size-7 items-center justify-center rounded-full border border-border/80 bg-surface/90 text-fg shadow-soft backdrop-blur-md transition-all duration-150 ease-standard hover:bg-surface focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-70",
-            refreshing
-              ? "opacity-100"
-              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-hover/thumb:opacity-100 group-focus-within/thumb:opacity-100 [@media(hover:none)]:hidden",
-          )}
-        >
-          <RefreshCw
-            size={12}
-            aria-hidden="true"
-            className={refreshing ? "animate-spin" : undefined}
-          />
-        </button>
       )}
 
       {/* 口令保护 / 已暂停居中遮罩 */}

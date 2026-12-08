@@ -258,7 +258,7 @@ describe("Sites Wave 2B (P1-4 / P1-6 / P1-7 / P1-8 / P1-9)", () => {
     await waitFor(() => expect(thumbUrls).toHaveLength(2));
     expect(thumbUrls[1]).toContain(encodeURIComponent("2-2026-12-06T08:00:00.000Z"));
 
-    // 2. SitesWorkspaceView grid card refresh button refreshes backend & busts thumbnail rev
+    // 2. SitesWorkspaceView loads thumbnails automatically in grid and list views without manual refresh buttons
     cleanup();
     thumbUrls.length = 0;
 
@@ -278,17 +278,20 @@ describe("Sites Wave 2B (P1-4 / P1-6 / P1-7 / P1-8 / P1-9)", () => {
     }
 
     render(<WorkspaceHost />);
-    const gridRefreshBtn = await screen.findByTestId("refresh-site-thumbnail-btn");
-    fireEvent.click(gridRefreshBtn);
     await waitFor(() => {
-      expect(thumbUrls.some((u) => u.includes("2026-12-06T08"))).toBe(true);
+      expect(thumbUrls.length).toBeGreaterThanOrEqual(1);
     });
+    expect(screen.queryByTestId("refresh-site-thumbnail-btn")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /刷新封面/ })).not.toBeInTheDocument();
 
-    // 3. List view also exposes refresh cover button without nested buttons
+    // 3. List view omits manual refresh cover button and keeps no nested buttons
     fireEvent.click(screen.getByRole("button", { name: "列表视图" }));
     const listView = screen.getByTestId("sites-list-view");
     expect(listView.querySelector("button button")).toBeNull();
-    expect(within(listView).getByRole("button", { name: "刷新封面：个人作品集" })).toBeInTheDocument();
+    expect(within(listView).queryByRole("button", { name: /刷新封面/ })).not.toBeInTheDocument();
+    expect(within(listView).getByRole("button", { name: "访问网站" })).toBeInTheDocument();
+    expect(within(listView).getByRole("button", { name: "复制链接" })).toBeInTheDocument();
+    expect(within(listView).getByRole("button", { name: "管理" })).toBeInTheDocument();
   });
 
   test("P1-7: LiveEdit shows pending badge & quick-submit bar in interact mode, dual autoSend/prefill actions, and natural-language-first prompt with collapsible details", async () => {

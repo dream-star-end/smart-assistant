@@ -9,7 +9,6 @@ import {
   MoreHorizontal,
   MousePointerClick,
   PauseCircle,
-  RefreshCw,
   Users,
   Wrench,
 } from "lucide-react";
@@ -235,12 +234,8 @@ export function SiteDetailView({
   const [developerDrawerOpen, setDeveloperDrawerOpen] = useState(false);
   const [developerInitialSection, setDeveloperInitialSection] =
     useState<SiteAdvancedSection>("database");
-  const [thumbVersion, setThumbVersion] = useState(0);
-  const [refreshingThumb, setRefreshingThumb] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [hasDbTables, setHasDbTables] = useState(false);
-  const siteRef = useRef<SiteItem | null>(site);
-  siteRef.current = site;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -255,8 +250,6 @@ export function SiteDetailView({
     setTab("overview");
     setDeveloperDrawerOpen(false);
     setDeveloperInitialSection("database");
-    setThumbVersion(0);
-    setRefreshingThumb(false);
     setCopiedUrl(false);
     setHasDbTables(false);
     if (copyTimerRef.current) {
@@ -322,42 +315,6 @@ export function SiteDetailView({
     setTab("settings");
     setDeveloperDrawerOpen(true);
   };
-
-  async function handleRefreshThumbnail() {
-    if (
-      !site ||
-      refreshingThumb ||
-      mutationsDisabled ||
-      !canEdit ||
-      site.visibility === "disabled"
-    ) {
-      return;
-    }
-    const targetSlug = site.slug;
-    const baseSite = site;
-    setRefreshingThumb(true);
-    try {
-      const res = await sitesApi.refreshSiteThumbnail(auth, targetSlug);
-      const nextCapturedAt = res.capturedAt || new Date().toISOString();
-      const latestSite =
-        siteRef.current && siteRef.current.slug === targetSlug ? siteRef.current : baseSite;
-      const updatedSite: SiteItem = {
-        ...latestSite,
-        hasThumbnail: true,
-        thumbnailUpdatedAt: nextCapturedAt,
-      };
-      onSiteUpdated(updatedSite);
-      if (!mountedRef.current) return;
-      setThumbVersion((v) => v + 1);
-      setSite((cur) => (cur && cur.slug === targetSlug ? updatedSite : cur));
-      toast("网站封面已刷新", "success");
-    } catch (e) {
-      if (!mountedRef.current) return;
-      toast(apiErrorMessage(e, "刷新网站封面失败"), "error");
-    } finally {
-      if (mountedRef.current) setRefreshingThumb(false);
-    }
-  }
 
   async function handleCopySiteUrl() {
     try {
@@ -496,19 +453,6 @@ export function SiteDetailView({
                   <Copy size={15} aria-hidden="true" />
                   <span>复制链接</span>
                 </DropdownMenuItem>
-                {canEdit && site.visibility !== "disabled" && (
-                  <DropdownMenuItem
-                    disabled={refreshingThumb || mutationsDisabled}
-                    onSelect={() => void handleRefreshThumbnail()}
-                  >
-                    <RefreshCw
-                      size={15}
-                      aria-hidden="true"
-                      className={cn(refreshingThumb && "animate-spin")}
-                    />
-                    <span>刷新封面</span>
-                  </DropdownMenuItem>
-                )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => openDeveloperDrawer("database")}>
                   <Wrench size={15} aria-hidden="true" />
@@ -545,13 +489,6 @@ export function SiteDetailView({
                 site={site}
                 baseDomain={baseDomain}
                 auth={auth}
-                thumbnailVersion={thumbVersion}
-                onRefresh={
-                  canEdit && site.visibility !== "disabled" && !mutationsDisabled
-                    ? () => void handleRefreshThumbnail()
-                    : undefined
-                }
-                refreshing={refreshingThumb}
               />
             </div>
 
@@ -679,12 +616,7 @@ export function SiteDetailView({
               onSiteUpdated={(updated) => {
                 if (updated.slug !== slug) return;
                 if (mountedRef.current) {
-                  setSite((prev) => {
-                    if (prev && updated.edgeRevision !== prev.edgeRevision) {
-                      setThumbVersion((v) => v + 1);
-                    }
-                    return updated;
-                  });
+                  setSite(updated);
                 }
                 onSiteUpdated(updated);
               }}

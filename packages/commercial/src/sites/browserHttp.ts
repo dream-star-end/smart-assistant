@@ -218,10 +218,13 @@ export async function dispatchSitesBrowserRoute(
         const ifNoneMatch =
           typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : undefined
         res.setHeader('ETag', result.etag)
-        res.setHeader('Cache-Control', 'private, max-age=300')
+        res.setHeader('Cache-Control', result.revalidating ? 'no-store' : 'private, max-age=300')
         res.setHeader('X-Content-Type-Options', 'nosniff')
         res.setHeader('X-Thumbnail-Status', 'ready')
-        if (matchesIfNoneMatch(ifNoneMatch, result.etag)) {
+        if (result.revalidating) {
+          res.setHeader('X-Thumbnail-Revalidating', '1')
+        }
+        if (!result.revalidating && matchesIfNoneMatch(ifNoneMatch, result.etag)) {
           res.statusCode = 304
           res.end()
           return

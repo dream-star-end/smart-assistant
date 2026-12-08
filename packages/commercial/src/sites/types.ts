@@ -798,6 +798,7 @@ export type SiteThumbnailLookupResult =
       contentType: 'image/webp'
       etag: string
       meta: SiteThumbnailMetaDto
+      revalidating?: boolean
     }
   | {
       status: 'pending'
