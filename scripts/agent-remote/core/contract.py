@@ -565,6 +565,16 @@ def load_registry(
         ):
             val = entry.get(num_field)
             need(type(val) is int and val > 0, "REMOTE_REGISTRY_RESOURCE_INVALID")
+        for reserve_field, ceiling_field in (
+            ("appReserveMiB", "appMemoryMiB"),
+            ("socketReserveMiB", "socketMemoryMiB"),
+        ):
+            rval = entry.get(reserve_field)
+            if rval is not None:
+                need(
+                    type(rval) is int and 0 < rval <= entry[ceiling_field],
+                    "REMOTE_REGISTRY_RESOURCE_INVALID",
+                )
         validated[driver_id] = dict(entry)
     return validated
 

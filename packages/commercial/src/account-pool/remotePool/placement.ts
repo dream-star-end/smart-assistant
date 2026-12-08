@@ -60,7 +60,7 @@ const DEFAULT_BINDING_TTL_MS = 24 * 60 * 60_000
 const SHA256_RE = /^[a-f0-9]{64}$/
 const STICKY_HOME_DRIVERS = new Set(['antigravity'])
 export const SLOT_GROUP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
-export const MAX_LANES_PER_SLOT_GROUP = 16
+export const MAX_LANES_PER_SLOT_GROUP = 24
 
 /**
  * Deterministically derives the remote-pool concurrency slot group ID from `(uid, rootSessionKey)`.

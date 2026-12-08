@@ -168,7 +168,7 @@ export async function collectEligibleV4Candidates(params: {
         })),
     ),
   )
-  const configuredGroupCap = params.maxLanesPerSlotGroup ?? 16
+  const configuredGroupCap = params.maxLanesPerSlotGroup ?? 24
   for (let i = 0; i < readyCandidates.length; i += 1) {
     const { row, pid, check } = readyCandidates[i]!
     const cap = effectiveProfileCap(row, params.reg, params.testFaultSandboxMode)

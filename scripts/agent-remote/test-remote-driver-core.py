@@ -3212,6 +3212,104 @@ class RemoteDriverCoreTests(unittest.TestCase):
                 os.environ.clear()
                 os.environ.update(old_env)
 
+    def test_19_decoupled_memory_reserve_and_anti_oom_ceiling(self) -> None:
+        from core import controller as ctrl_mod
+        from core.contract import load_registry
+
+        mib = 1024 * 1024
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-resdecouple-") as tmp:
+            tpath = Path(tmp)
+            res_root = tpath / "resources"
+            fake_sys = tpath / "fake-systemd"
+            old_env = os.environ.copy()
+            os.environ["OC_REMOTE_RESOURCE_ROOT"] = str(res_root)
+            os.environ["OC_REMOTE_TEST_FAKE_SYSTEMD_DIR"] = str(fake_sys)
+            # Simulate a 16 GiB node (cc5-us: 15,985 MiB RAM => node_budget = 15,217 MiB).
+            os.environ["OC_REMOTE_NODE_MEMORY_BUDGET"] = str(15217 * mib)
+            os.environ["OC_REMOTE_TEST_MEM_AVAILABLE_BYTES"] = str(14800 * mib)
+            try:
+                cfg = resources.config("antigravity")
+                self.assertEqual(cfg["app"], 2048 * mib)
+                self.assertEqual(cfg["appReserve"], 512 * mib)
+                self.assertEqual(cfg["socket"], 128 * mib)
+                self.assertEqual(cfg["socketReserve"], 64 * mib)
+                self.assertEqual(cfg["tasks"], 6144)
+                self.assertEqual(cfg["profileMaxLanes"], 20)
+
+                # Preflight must account for reserve (576 MiB), not anti-OOM ceiling (2176 MiB).
+                pre = resources.preflight("antigravity")
+                self.assertTrue(pre["memoryOk"])
+                self.assertEqual(pre["newBudgetBytes"], (512 + 64) * mib)
+
+                # Admit 20 concurrent Antigravity lanes on the 16 GiB node budget via controller.lane_admission.
+                prof_id = "2eba9f14-b00c-4335-b846-20bcc682c6dc"
+                for idx in range(20):
+                    lane_root = tpath / f"lane-{idx:02d}"
+                    lane_root.mkdir(mode=0o700)
+                    manifest = {
+                        "driverId": "antigravity",
+                        "engineId": "antigravity",
+                        "operationId": f"op-{idx:02d}",
+                        "runId": f"run-{idx:02d}",
+                        "generation": f"gen-{idx:02d}",
+                        "profileId": prof_id,
+                        "authEpoch": "epoch-1",
+                        "maxConcurrentLanes": 20,
+                    }
+                    row = ctrl_mod.lane_admission(lane_root, manifest)
+                    self.assertFalse(row["capDrift"])
+                    self.assertEqual(sum(row["scopes"].values()), (512 + 64) * mib)
+
+                # All 20 lanes together commit 11,520 MiB; a 1,024 MiB probe still fits cleanly.
+                probe_row = resources.admit(
+                    "probe:oc-antigravity-probe-fit.scope",
+                    "antigravity",
+                    prof_id,
+                    {"oc-antigravity-probe-fit.scope": cfg["probe"]},
+                    kind="probe",
+                )
+                self.assertEqual(probe_row["kind"], "probe")
+
+                # 21st independent lane is rejected by profileMaxLanes=20.
+                lane_20 = tpath / "lane-20"
+                lane_20.mkdir(mode=0o700)
+                with self.assertRaises(resources.ProfileCapacityExhausted):
+                    ctrl_mod.lane_admission(
+                        lane_20,
+                        {
+                            "driverId": "antigravity",
+                            "engineId": "antigravity",
+                            "operationId": "op-20",
+                            "runId": "run-20",
+                            "generation": "gen-20",
+                            "profileId": prof_id,
+                            "authEpoch": "epoch-1",
+                            "maxConcurrentLanes": 20,
+                        },
+                    )
+
+                # Fake scope registration must still apply full anti-OOM ceiling MemoryMax (2048/128 MiB).
+                scope_app = "oc-antigravity-ceiling-app.scope"
+                resources.register_fake_scope(scope_app, cfg["slice"], cfg["app"], os.getpid(), tpath / "cg-app")
+                self.assertEqual(resources.state(scope_app)["MemoryMax"], str(2048 * mib))
+
+                # Real MemAvailable guard still blocks when physical free RAM drops below reserve + headroom.
+                os.environ["OC_REMOTE_TEST_MEM_AVAILABLE_BYTES"] = str(1000 * mib)
+                pre_low = resources.preflight("antigravity")
+                self.assertFalse(pre_low["memoryOk"])
+                self.assertEqual(pre_low["code"], "REMOTE_NODE_MEMORY_EXHAUSTED")
+
+                # Registry contract must reject reserve > ceiling fail-closed.
+                bad_reg = json.loads((SCRIPT_DIR / "drivers" / "registry.json").read_text(encoding="utf-8"))
+                bad_reg["drivers"]["antigravity"]["appReserveMiB"] = 4096
+                bad_reg_path = tpath / "bad-registry.json"
+                bad_reg_path.write_text(json.dumps(bad_reg), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "REMOTE_REGISTRY_RESOURCE_INVALID"):
+                    load_registry(str(bad_reg_path), allow_sandbox_override=True)
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

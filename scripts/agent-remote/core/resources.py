@@ -34,7 +34,7 @@ MIB = 1024 * 1024
 MEMORY_ERROR = "REMOTE_NODE_MEMORY_EXHAUSTED"
 CAPACITY_ERROR = "REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED"
 SLOT_GROUP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
-DEFAULT_MAX_LANES_PER_SLOT_GROUP = 16
+DEFAULT_MAX_LANES_PER_SLOT_GROUP = 24
 
 
 class MemoryExhausted(RuntimeError):
@@ -103,12 +103,22 @@ def config(
 ) -> Dict[str, Any]:
     meta = engine_meta(engine, registry_path=registry_path, allow_sandbox_override=allow_sandbox_override)
     prefix = engine.upper().replace("-", "_") + "_"
+    app_mem = int(option(prefix + "APP_MEMORY", meta["appMemoryMiB"] * MIB))
+    socket_mem = int(option(prefix + "SOCKET_MEMORY", meta["socketMemoryMiB"] * MIB))
+    app_reserve = int(
+        option(prefix + "APP_RESERVE_MEMORY", meta.get("appReserveMiB", meta["appMemoryMiB"]) * MIB)
+    )
+    socket_reserve = int(
+        option(prefix + "SOCKET_RESERVE_MEMORY", meta.get("socketReserveMiB", meta["socketMemoryMiB"]) * MIB)
+    )
     values = {
         "slice": str(option(prefix + "SLICE", meta["slice"])),
         "max": int(option(prefix + "MEMORY_MAX", meta["sliceMemoryMiB"] * MIB)),
         "tasks": int(option(prefix + "TASKS_MAX", meta["sliceTasksMax"])),
-        "app": int(option(prefix + "APP_MEMORY", meta["appMemoryMiB"] * MIB)),
-        "socket": int(option(prefix + "SOCKET_MEMORY", meta["socketMemoryMiB"] * MIB)),
+        "app": app_mem,
+        "appReserve": app_reserve,
+        "socket": socket_mem,
+        "socketReserve": socket_reserve,
         "probe": int(option(prefix + "PROBE_MEMORY", meta["probeMemoryMiB"] * MIB)),
         "headroom": int(option("HEADROOM", meta["headroomMiB"] * MIB)),
         "profileMaxLanes": int(option(prefix + "PROFILE_MAX_LANES", meta["profileMaxLanes"])),
@@ -116,6 +126,8 @@ def config(
     need(
         re.fullmatch(r"oc-[a-z0-9_-]+\.slice", values["slice"])
         and all(v > 0 for k, v in values.items() if k != "slice")
+        and values["appReserve"] <= values["app"]
+        and values["socketReserve"] <= values["socket"]
     )
     return values
 
@@ -513,7 +525,7 @@ def preflight(
         c = ensure_slice(engine, registry_path=registry_path, allow_sandbox_override=allow_sandbox_override)
         snap = snapshot(
             engine,
-            {"preview-app": c["app"], "preview-socket": c["socket"]},
+            {"preview-app": c["appReserve"], "preview-socket": c["socketReserve"]},
             records(),
             registry_path=registry_path,
             allow_sandbox_override=allow_sandbox_override,

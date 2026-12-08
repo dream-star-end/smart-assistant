@@ -441,8 +441,8 @@ def lane_admission(root: Path, m: Dict[str, Any]) -> Dict[str, Any]:
         bypass_admit = isinstance(fcfg, dict) and fcfg.get("testFaultBypassAdmit") is True
     c = resources.config(m["engineId"], registry_path=m.get("registryPath"), allow_sandbox_override=sandbox)
     scopes = {
-        scope_name(root, m, "app"): c["app"],
-        scope_name(root, m, "socket"): c["socket"],
+        scope_name(root, m, "app"): c["appReserve"],
+        scope_name(root, m, "socket"): c["socketReserve"],
     }
     return resources.admit(
         str(root),
