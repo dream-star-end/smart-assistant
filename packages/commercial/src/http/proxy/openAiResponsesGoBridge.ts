@@ -54,7 +54,22 @@ export function responsesReasoningEffort(outputConfig: unknown): string | undefi
   return typeof effort === 'string' ? effort : undefined
 }
 
-export function anthropicToOpenAIResponses(body: Obj): Obj {
+export interface OpenAIResponsesConvertOptions {
+  /** Stable per-session key for OpenAI `/responses` prefix-cache routing (`prompt_cache_key`). */
+  promptCacheKey?: string
+}
+
+function isPerTurnTokenBudgetSystemTexts(texts: readonly string[]): boolean {
+  return (
+    texts.length > 0 &&
+    texts.every((t) => /^\s*<total_tokens>[\s\S]*<\/total_tokens>\s*$/.test(t))
+  )
+}
+
+export function anthropicToOpenAIResponses(
+  body: Obj,
+  options?: OpenAIResponsesConvertOptions,
+): Obj {
   if (typeof body.model !== 'string' || !body.model) throw new Error('OpenCode Go requires a model')
   if (!Array.isArray(body.messages)) throw new Error('OpenCode Go requires messages')
   const system: string[] = body.system === undefined ? [] : systemTexts(body.system)
@@ -71,14 +86,17 @@ export function anthropicToOpenAIResponses(body: Obj): Obj {
   // into instructions. Later ones — CCB appends `<total_tokens>…` after every turn — stay in
   // place, so each request only appends to the previous one and the upstream prompt cache
   // keeps its prefix (folded, they changed instructions every request: Luna read 0).
+  // Any `<total_tokens>` budget block is never folded into instructions even before the first
+  // assistant message so dynamic token counters can never perturb the cached system prefix.
   let afterAssistant = false
   for (const raw of body.messages) {
     const m = obj(raw)
     if (m.role === 'system') {
-      if (!afterAssistant) system.push(...systemTexts(m.content))
-      else {
-        const texts = systemTexts(m.content)
-        if (texts.length) input.push({ role: 'system', content: texts.join('\n\n') })
+      const texts = systemTexts(m.content)
+      if (!afterAssistant && !isPerTurnTokenBudgetSystemTexts(texts)) {
+        system.push(...texts)
+      } else if (texts.length) {
+        input.push({ role: 'system', content: texts.join('\n\n') })
       }
       continue
     }
@@ -170,6 +188,8 @@ export function anthropicToOpenAIResponses(body: Obj): Obj {
     ),
   }
   if (system.length) out.instructions = system.join('\n\n')
+  const cacheKey = options?.promptCacheKey?.trim()
+  if (cacheKey) out.prompt_cache_key = cacheKey
   if (typeof body.temperature === 'number') out.temperature = body.temperature
   // OCV5-434 GPT Fast: the proxy only leaves "priority" on the OpenCode Go Fast models.
   if (body.service_tier === OPENAI_FAST_SERVICE_TIER) out.service_tier = OPENAI_FAST_SERVICE_TIER
@@ -409,6 +429,8 @@ export function createOpenAIResponsesGoFetch(
   options?: GoBridgeOptions,
 ): typeof fetch {
   return async (_input, init) => {
+    const incomingHeaders = new Headers(init?.headers)
+    const promptCacheKey = incomingHeaders.get('x-opencode-session')?.trim() || undefined
     let body: Obj
     let model: string
     try {
@@ -432,7 +454,7 @@ export function createOpenAIResponsesGoFetch(
             }),
         })
       }
-      body = anthropicToOpenAIResponses(anthropic)
+      body = anthropicToOpenAIResponses(anthropic, { promptCacheKey })
       model = body.model as string
     } catch (error) {
       return new Response(

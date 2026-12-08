@@ -38,6 +38,8 @@ import type { RepoSnapshot } from '../sessionRepoWorkspace.js'
 import {
   _sanitizeThreadId,
   buildCodexEnv,
+  buildCodexLongContextArgs,
+  buildCodexModelCatalogArgs,
   type CodexProviderConfigOverride,
 } from './codexShared.js'
 import { V3_CODEX_RELAY_PREFIX } from '../v3CodexRelay.js'
@@ -293,6 +295,57 @@ export function assertPromptQueueRunnerAdmission(
       `queue turn cannot enter Codex runner backlog (processing=${processing}, queued=${queuedTurns})`,
     )
   }
+}
+
+export interface CodexConfigChangeSet {
+  effortChanged: boolean
+  modelChanged: boolean
+  toolsetsChanged: boolean
+  prevEffort: string | undefined
+  nextEffort: string | undefined
+  prevModel: string | undefined
+  nextModel: string | undefined
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i])
+}
+
+/**
+ * Determines whether a config change on a running `codex app-server` requires
+ * restarting the process, or can be applied cleanly per-turn via `turn/start`.
+ *
+ * Per-turn fields (`turn/start` sends `model`, `collaborationMode.settings.model`,
+ * `collaborationMode.settings.reasoning_effort`, `sandboxPolicy`, `serviceTierForTurn`)
+ * NEVER force a process restart unless spawn-time process flags/prompts change:
+ *   - entering/leaving `effort === 'max'` (toggles the spawn-time `RESEARCH` slot)
+ *   - model changes that alter `-c model_catalog_json` (e.g. `qwen3.8-max`) or
+ *     `-c model_context_window` (non-gpt-6 1M twins)
+ *   - `toolsets` has no CLI flag on Codex app-server and never requires restart.
+ */
+export function codexProcessConfigRequiresRestart(changes: CodexConfigChangeSet): boolean {
+  if (changes.effortChanged && (changes.prevEffort === 'max') !== (changes.nextEffort === 'max')) {
+    return true
+  }
+  if (changes.modelChanged) {
+    if (
+      !sameStringArray(
+        buildCodexModelCatalogArgs(changes.prevModel),
+        buildCodexModelCatalogArgs(changes.nextModel),
+      )
+    ) {
+      return true
+    }
+    if (
+      !sameStringArray(
+        buildCodexLongContextArgs(changes.prevModel),
+        buildCodexLongContextArgs(changes.nextModel),
+      )
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 export class CodexAppServerRunner extends EventEmitter {
@@ -582,6 +635,11 @@ export class CodexAppServerRunner extends EventEmitter {
   setServiceTier(tier: ServiceTier | null, model: string | undefined): 'unchanged' {
     this._serviceTier = normalizeServiceTierForModel(model ?? this.opts.model, tier)
     return 'unchanged'
+  }
+
+  /** Returns true only when config changes alter spawn-time Codex argv or RESEARCH prompt slot. */
+  needsRestartForConfigChange(changes: CodexConfigChangeSet): boolean {
+    return codexProcessConfigRequiresRestart(changes)
   }
 
   setModel(model: string | undefined): void {
@@ -992,8 +1050,17 @@ export class CodexAppServerRunner extends EventEmitter {
   private _preheatedSignature: string | null = null
 
   private preheatSignature(snap: RepoSnapshot | null, cwd: string): string {
-    return JSON.stringify([this.opts.model ?? '', this.effortLevel, this.codexRouteSignature(),
-      snap?.selectionVersion ?? 0, cwd])
+    // Non-`max` effort levels (low/medium/high/xhigh) are applied per-turn via
+    // `turn/start` `collaborationMode.settings.reasoning_effort` and do not invalidate
+    // a preheated app-server process; only `effort === 'max'` (RESEARCH slot), model,
+    // provider route, repo selection version, and cwd require a fresh process.
+    return JSON.stringify([
+      this.opts.model ?? '',
+      this.effortLevel === 'max',
+      this.codexRouteSignature(),
+      snap?.selectionVersion ?? 0,
+      cwd,
+    ])
   }
   private recycleInflight: Promise<void> | null = null
 
