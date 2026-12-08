@@ -939,7 +939,7 @@ function shouldFreezeMessagesInDev(): boolean {
  */
 export function freezeMessagesInDev(messages: ChatMessage[]): ChatMessage[] {
   if (!shouldFreezeMessagesInDev()) return messages;
-  return Object.isFrozen(messages) ? messages : Object.freeze(messages);
+  return Object.isFrozen(messages) ? messages : (Object.freeze(messages) as ChatMessage[]);
 }
 
 /** 不可变切片追加：浅拷贝 `messages` 数组并附加新行，所有既有消息引用恒等。 */

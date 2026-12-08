@@ -194,8 +194,9 @@ export function createSessionTabSync(
       if (opts?.addStorageListener) {
         cleanupStorage = opts.addStorageListener(onStorage);
       } else if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-        window.addEventListener("storage", onStorage as EventListener);
-        cleanupStorage = () => window.removeEventListener("storage", onStorage as EventListener);
+        window.addEventListener("storage", onStorage as unknown as EventListener);
+        cleanupStorage = () =>
+          window.removeEventListener("storage", onStorage as unknown as EventListener);
       }
     }
   }

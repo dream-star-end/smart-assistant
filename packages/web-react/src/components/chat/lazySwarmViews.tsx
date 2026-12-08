@@ -36,7 +36,6 @@ const LazySwarmPlaybookPopover = createRetryableLazy(() =>
 export function SwarmInlineCard(props: SwarmInlineCardProps) {
   return (
     <LazyBoundary
-      label="蜂群看板"
       fallback={<div className="py-1 text-caption text-faint">蜂群看板加载中…</div>}
     >
       <LazySwarmInlineCard {...props} />
@@ -47,7 +46,7 @@ export function SwarmInlineCard(props: SwarmInlineCardProps) {
 export function PinnedSwarmDock(props: PinnedSwarmDockProps) {
   if (!props.snapshot) return null;
   return (
-    <LazyBoundary label="蜂群看板" fallback={null}>
+    <LazyBoundary fallback={null}>
       <LazyPinnedSwarmDock {...props} />
     </LazyBoundary>
   );
@@ -56,7 +55,7 @@ export function PinnedSwarmDock(props: PinnedSwarmDockProps) {
 export function SwarmBoardDrawer(props: SwarmBoardDrawerProps) {
   if (!props.open || !props.snapshot) return null;
   return (
-    <LazyBoundary label="蜂群看板" fallback={null}>
+    <LazyBoundary fallback={null}>
       <LazySwarmBoardDrawer {...props} />
     </LazyBoundary>
   );
@@ -65,7 +64,6 @@ export function SwarmBoardDrawer(props: SwarmBoardDrawerProps) {
 export function SwarmPlaybookPopoverLazy(props: SwarmPlaybookPopoverProps) {
   return (
     <LazyBoundary
-      label="蜂群剧本"
       fallback={
         props.open ? (
           <span
