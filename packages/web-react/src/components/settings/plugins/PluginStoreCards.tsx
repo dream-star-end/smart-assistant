@@ -1,3 +1,4 @@
+import "../../../styles/plugin-store.css";
 import { ChevronRight, Loader2, MoreHorizontal, Plus } from "lucide-react";
 import type { ReactNode } from "react";
 import type { PluginStoreMeta } from "../../../lib/pluginStoreCatalog";

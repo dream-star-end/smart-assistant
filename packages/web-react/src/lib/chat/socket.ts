@@ -6,7 +6,7 @@
  * 子职责已模块化拆解至 `./socket/*.ts`（OCV5-928），本文件作为门面保持全部原有导出签名与运行时不变量。
  */
 import type { LiveUnit } from "@openclaude/protocol";
-import { isClientMessageId } from "@openclaude/protocol/browser";
+import { isClientMessageId } from "@openclaude/protocol/framesTypes";
 import { appUpdate } from "../appUpdate";
 import {
   mergeTimelineHistoryPage,

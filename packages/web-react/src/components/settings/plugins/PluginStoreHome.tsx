@@ -1,3 +1,4 @@
+import "../../../styles/plugin-store.css";
 import { ChevronLeft, ChevronRight, Plug, Puzzle, SearchX, Sparkles } from "lucide-react";
 import { useMemo } from "react";
 import { PLUGIN_STORE_SECTIONS, type PluginStoreSectionId } from "../../../lib/pluginStoreCatalog";

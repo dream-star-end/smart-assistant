@@ -1,4 +1,4 @@
-import { MARKETPLACE_CATEGORIES } from "@openclaude/protocol/browser";
+import { MARKETPLACE_CATEGORIES } from "@openclaude/protocol/marketplaceTaxonomy";
 import {
   AlertTriangle,
   CheckCircle2,

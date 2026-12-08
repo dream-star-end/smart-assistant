@@ -1,4 +1,4 @@
-import { normalizeTurnErrorCode } from "@openclaude/protocol/browser";
+import { normalizeTurnErrorCode } from "@openclaude/protocol/turnErrorTaxonomy";
 import { stoppedNarrationContinuationSource } from "./stoppedNarrationSource";
 import { isServerAuthoredRow, type ChatMessage } from "./model";
 import { INTERRUPTED_CONTINUE_PROMPT, isRecoveryControlUserTurn } from "./pure";

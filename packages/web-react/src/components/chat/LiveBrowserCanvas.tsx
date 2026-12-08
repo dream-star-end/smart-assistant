@@ -13,13 +13,7 @@
  *   releases keyboard capture without conflicting with theater dialog `Esc`).
  * - Webpage JS dialog bar (`alert`/`confirm`/`prompt`), watch-mode hover guide, and reconnect band.
  */
-import {
-  type LiveBrowserDecodedFrame,
-  type LiveBrowserDialogInfo,
-  type LiveBrowserMouseButton,
-  type LiveBrowserViewport,
-  liveBrowserModifiersToBitmask,
-} from "@openclaude/protocol/browser";
+import { type LiveBrowserDecodedFrame, type LiveBrowserDialogInfo, type LiveBrowserMouseButton, type LiveBrowserViewport, liveBrowserModifiersToBitmask } from "@openclaude/protocol/liveBrowser";
 import { Hand, MessageSquareWarning, RotateCw, WifiOff } from "lucide-react";
 import {
   type ClipboardEvent as ReactClipboardEvent,

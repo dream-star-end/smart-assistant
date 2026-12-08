@@ -1,12 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import {
-  isCodexEngineModel,
-  normalizeServiceTierForModel,
-  type CursorContextTier,
-  type MessageReplyQuote,
-  type ModelSwitchCostRequest,
-  type ServiceTier,
-} from "@openclaude/protocol/browser";
+import { isCodexEngineModel, type CursorContextTier } from "@openclaude/protocol/engineModels";
+import { normalizeServiceTierForModel, type ServiceTier } from "@openclaude/protocol/serviceTiers";
+import type { MessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
+import type { ModelSwitchCostRequest } from "@openclaude/protocol/modelSwitchCost";
 import { DEFAULT_AGENT, type Agent } from "../lib/agents";
 import { api } from "../lib/api";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";

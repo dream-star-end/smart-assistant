@@ -1,4 +1,5 @@
-import { AUTOMATIC_TURN_RETRY_MAX, isClientMessageId } from "@openclaude/protocol/browser";
+import { AUTOMATIC_TURN_RETRY_MAX } from "@openclaude/protocol/turnErrorTaxonomy";
+import { isClientMessageId } from "@openclaude/protocol/framesTypes";
 import type { StoredPendingDispatch, StoredSession } from "../../persist";
 import { hydrateStoredControls, stripTransientControlFlags } from "../controlReceipts";
 import { type ChatMessage, type ChatSession, createSession, rebuildIndexes } from "../model";

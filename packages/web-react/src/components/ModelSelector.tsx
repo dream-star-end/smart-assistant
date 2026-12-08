@@ -1,12 +1,5 @@
-import {
-  type CursorContextTier,
-  type ServiceTier,
-  DEFAULT_CODEX_ENGINE_MODEL,
-  DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME,
-  contextFamilyByModelId,
-  normalizeServiceTierForModel,
-  serviceTierBillingMultiplierNumber,
-} from '@openclaude/protocol/browser'
+import { type CursorContextTier, DEFAULT_CODEX_ENGINE_MODEL, DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME, contextFamilyByModelId } from "@openclaude/protocol/engineModels";
+import { type ServiceTier, normalizeServiceTierForModel, serviceTierBillingMultiplierNumber } from "@openclaude/protocol/serviceTiers";
 import { AlertTriangle, ChevronDown, Loader2 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useShortViewport, useViewportClass } from '../hooks/useMdViewport'

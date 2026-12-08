@@ -1,12 +1,7 @@
-import {
-  collabModeToSwarmMode,
-  collabModeToTeamMode,
-  formatMessageReplyPrompt,
-  type CollaborationMode,
-  type ExpertTeamPayload,
-  type MessageReplyQuote,
-  type RoundtableHandoffPayload,
-} from "@openclaude/protocol/browser";
+import { collabModeToSwarmMode, collabModeToTeamMode, type CollaborationMode } from "@openclaude/protocol/collaboration";
+import { formatMessageReplyPrompt, type MessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
+import type { ExpertTeamPayload } from "@openclaude/protocol/expertTeamTypes";
+import type { RoundtableHandoffPayload } from "@openclaude/protocol/roundtableTypes";
 import type { SwitchAuthorization } from "../../../hooks/useModelSwitchCost";
 import { ensureFirstTextPaintVisibilityTracking } from "../firstTextPaintVisibility";
 import type { InboundMessage } from "../frames";

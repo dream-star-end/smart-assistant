@@ -105,6 +105,156 @@
       "types": "./src/selfhostGovernance.ts",
       "openclaude-precompiled": "./dist/selfhostGovernance.js",
       "default": "./src/selfhostGovernance.ts"
+    },
+    "./framesTypes": {
+      "types": "./src/framesTypes.ts",
+      "openclaude-precompiled": "./dist/framesTypes.js",
+      "default": "./src/framesTypes.ts"
+    },
+    "./turnErrorTaxonomy": {
+      "types": "./src/turnErrorTaxonomy.ts",
+      "openclaude-precompiled": "./dist/turnErrorTaxonomy.js",
+      "default": "./src/turnErrorTaxonomy.ts"
+    },
+    "./userErrorCatalog": {
+      "types": "./src/userErrorCatalog.ts",
+      "openclaude-precompiled": "./dist/userErrorCatalog.js",
+      "default": "./src/userErrorCatalog.ts"
+    },
+    "./serverFeatures": {
+      "types": "./src/serverFeatures.ts",
+      "openclaude-precompiled": "./dist/serverFeatures.js",
+      "default": "./src/serverFeatures.ts"
+    },
+    "./engineModels": {
+      "types": "./src/engineModels.ts",
+      "openclaude-precompiled": "./dist/engineModels.js",
+      "default": "./src/engineModels.ts"
+    },
+    "./swarmTypes": {
+      "types": "./src/swarm.ts",
+      "openclaude-precompiled": "./dist/swarm.js",
+      "default": "./src/swarm.ts"
+    },
+    "./serviceTiers": {
+      "types": "./src/serviceTiers.ts",
+      "openclaude-precompiled": "./dist/serviceTiers.js",
+      "default": "./src/serviceTiers.ts"
+    },
+    "./modelHistory": {
+      "types": "./src/modelHistory.ts",
+      "openclaude-precompiled": "./dist/modelHistory.js",
+      "default": "./src/modelHistory.ts"
+    },
+    "./messageReplyTypes": {
+      "types": "./src/messageReplyTypes.ts",
+      "openclaude-precompiled": "./dist/messageReplyTypes.js",
+      "default": "./src/messageReplyTypes.ts"
+    },
+    "./expertTeamTypes": {
+      "types": "./src/expertTeamTypes.ts",
+      "openclaude-precompiled": "./dist/expertTeamTypes.js",
+      "default": "./src/expertTeamTypes.ts"
+    },
+    "./roundtableTypes": {
+      "types": "./src/roundtableTypes.ts",
+      "openclaude-precompiled": "./dist/roundtableTypes.js",
+      "default": "./src/roundtableTypes.ts"
+    },
+    "./contextPressureTypes": {
+      "types": "./src/contextPressureTypes.ts",
+      "openclaude-precompiled": "./dist/contextPressureTypes.js",
+      "default": "./src/contextPressureTypes.ts"
+    },
+    "./liveUnits": {
+      "types": "./src/liveUnits.ts",
+      "openclaude-precompiled": "./dist/liveUnits.js",
+      "default": "./src/liveUnits.ts"
+    },
+    "./timelineLifecycle": {
+      "types": "./src/timelineLifecycle.ts",
+      "openclaude-precompiled": "./dist/timelineLifecycle.js",
+      "default": "./src/timelineLifecycle.ts"
+    },
+    "./systemActions": {
+      "types": "./src/systemActions.ts",
+      "openclaude-precompiled": "./dist/systemActions.js",
+      "default": "./src/systemActions.ts"
+    },
+    "./collaboration": {
+      "types": "./src/collaboration.ts",
+      "openclaude-precompiled": "./dist/collaboration.js",
+      "default": "./src/collaboration.ts"
+    },
+    "./delegation": {
+      "types": "./src/delegation.ts",
+      "openclaude-precompiled": "./dist/delegation.js",
+      "default": "./src/delegation.ts"
+    },
+    "./uploadLimits": {
+      "types": "./src/uploadLimits.ts",
+      "openclaude-precompiled": "./dist/uploadLimits.js",
+      "default": "./src/uploadLimits.ts"
+    },
+    "./uploadChunkSizing": {
+      "types": "./src/uploadChunkSizing.ts",
+      "openclaude-precompiled": "./dist/uploadChunkSizing.js",
+      "default": "./src/uploadChunkSizing.ts"
+    },
+    "./idleRecoveryError": {
+      "types": "./src/idleRecoveryError.ts",
+      "openclaude-precompiled": "./dist/idleRecoveryError.js",
+      "default": "./src/idleRecoveryError.ts"
+    },
+    "./automaticRetryStatus": {
+      "types": "./src/automaticRetryStatus.ts",
+      "openclaude-precompiled": "./dist/automaticRetryStatus.js",
+      "default": "./src/automaticRetryStatus.ts"
+    },
+    "./swarmPlaybookCatalog": {
+      "types": "./src/swarmPlaybookCatalog.ts",
+      "openclaude-precompiled": "./dist/swarmPlaybookCatalog.js",
+      "default": "./src/swarmPlaybookCatalog.ts"
+    },
+    "./modelCostIndex": {
+      "types": "./src/modelCostIndex.ts",
+      "openclaude-precompiled": "./dist/modelCostIndex.js",
+      "default": "./src/modelCostIndex.ts"
+    },
+    "./runCost": {
+      "types": "./src/runCost.ts",
+      "openclaude-precompiled": "./dist/runCost.js",
+      "default": "./src/runCost.ts"
+    },
+    "./promptPrivacy": {
+      "types": "./src/promptPrivacy.ts",
+      "openclaude-precompiled": "./dist/promptPrivacy.js",
+      "default": "./src/promptPrivacy.ts"
+    },
+    "./liveBrowser": {
+      "types": "./src/liveBrowser.ts",
+      "openclaude-precompiled": "./dist/liveBrowser.js",
+      "default": "./src/liveBrowser.ts"
+    },
+    "./marketplaceTaxonomy": {
+      "types": "./src/marketplaceTaxonomy.ts",
+      "openclaude-precompiled": "./dist/marketplaceTaxonomy.js",
+      "default": "./src/marketplaceTaxonomy.ts"
+    },
+    "./marketplaceArtifact": {
+      "types": "./src/marketplaceArtifact.ts",
+      "openclaude-precompiled": "./dist/marketplaceArtifact.js",
+      "default": "./src/marketplaceArtifact.ts"
+    },
+    "./advisorNoWrite": {
+      "types": "./src/advisorNoWrite.ts",
+      "openclaude-precompiled": "./dist/advisorNoWrite.js",
+      "default": "./src/advisorNoWrite.ts"
+    },
+    "./modelSwitchCost": {
+      "types": "./src/modelSwitchCost.ts",
+      "openclaude-precompiled": "./dist/modelSwitchCost.js",
+      "default": "./src/modelSwitchCost.ts"
     }
   },
   "dependencies": {

@@ -1,18 +1,5 @@
-import {
-  COLLAPSED_CONTEXT_FAMILY_GROUP_LABEL,
-  type ContextTierFamily,
-  type CursorContextTier,
-  type CursorEngineFamilyId,
-  DEFAULT_CURSOR_CONTEXT_TIER,
-  type PlatformReasoningEffort,
-  type ServiceTier,
-  contextFamilyByModelId,
-  cursorFamilySupportsContextTier,
-  cursorFamilySupportsFast,
-  normalizeServiceTierForModel,
-  serviceTierBillingMultiplierNumber,
-  supportedServiceTiers,
-} from '@openclaude/protocol/browser'
+import { COLLAPSED_CONTEXT_FAMILY_GROUP_LABEL, type ContextTierFamily, type CursorContextTier, type CursorEngineFamilyId, DEFAULT_CURSOR_CONTEXT_TIER, type PlatformReasoningEffort, contextFamilyByModelId, cursorFamilySupportsContextTier, cursorFamilySupportsFast } from "@openclaude/protocol/engineModels";
+import { type ServiceTier, normalizeServiceTierForModel, serviceTierBillingMultiplierNumber, supportedServiceTiers } from "@openclaude/protocol/serviceTiers";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Lock } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useEffect, useState } from 'react'
 import type { ViewportClass } from '../hooks/useMdViewport'

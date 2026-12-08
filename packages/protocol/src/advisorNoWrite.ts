@@ -1,6 +1,6 @@
 /** Shared whole-turn read-only detector for advisor mode (node-free for gateway, master & web). */
 
-import { unwrapMessageReplyCurrentText } from './messageReply.js'
+import { unwrapMessageReplyCurrentText } from './messageReplyTypes.js'
 import { normalizeServiceTierForModel, type ServiceTier } from './serviceTiers.js'
 
 export const ADVISOR_NO_WRITE_CONSTRAINT =

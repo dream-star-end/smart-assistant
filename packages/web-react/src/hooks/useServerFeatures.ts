@@ -2,7 +2,7 @@ import {
   SERVER_FEATURES_OFF,
   parseServerFeatures,
   type ServerFeatures,
-} from "@openclaude/protocol/browser";
+} from "@openclaude/protocol/serverFeatures";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { fetchAuthenticated } from "../lib/api";
 import {

@@ -8,6 +8,8 @@ import type {
   ChatProject,
   DeletedChatProject,
   HupiCreateResult,
+  MediaSignResult,
+  MySubscription,
   PaymentOrder,
   PaymentPlan,
   CreateProjectAssetInput,
@@ -18,6 +20,7 @@ import type {
 } from "../types";
 import { normalizeOrgPlan } from "../orgBilling";
 import {
+  AuthEpochStaleError,
   callWithRefresh,
   assertAuthResponseCurrent,
   sleep,
@@ -56,6 +59,76 @@ function parseSubscriptionOrder(p: Promise<Response>): Promise<HupiCreateResult>
 }
 
 export const projectsLazyImpl = {
+  listChatProjects: (a: AuthSession): Promise<ChatProject[]> =>
+    jsonOrThrow<{ projects: ChatProject[] }>(
+      callWithRefresh(a, (t) =>
+        fetch("/api/chat-projects", { credentials: "include", headers: bearerHeaders(t) }),
+      ),
+    ).then((b) => b.projects || []),
+
+  async uploadFile(
+    a: AuthSession,
+    file: File,
+    opts?: { maxRetries?: number; signal?: AbortSignal; onProgress?: (sent: number, total: number) => void },
+  ): Promise<{ url: string; digest?: string; size?: number; mimeType?: string }> {
+    const startEpoch = a.snapshot().epoch;
+    const { uploadFile } = await import("./uploadClient");
+    if (a.snapshot().epoch !== startEpoch) throw new AuthEpochStaleError();
+    return uploadFile(a, file, opts);
+  },
+
+  mediaSign: (a: AuthSession, paths: string[]): Promise<MediaSignResult> =>
+    jsonOrThrow<MediaSignResult>(
+      callWithRefresh(a, (t) =>
+        fetch("/api/media-sign", {
+          method: "POST",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify({ paths }),
+        }),
+      ),
+    ),
+
+  getMySubscription: (a: AuthSession): Promise<MySubscription> =>
+    jsonOrThrow<{
+      ok: boolean;
+      data: {
+        subscription: {
+          plan_code: string;
+          plan_name: string;
+          status: string;
+          period_start: string;
+          period_end: string;
+          period_credits: string;
+          monthly_credits: string;
+          price_cents: string;
+          tier: number;
+          paid: boolean;
+        };
+        balance: { wallet: string; period: string; total: string };
+      };
+    }>(
+      callWithRefresh(a, (t) =>
+        fetch("/api/subscription/me", { credentials: "include", headers: bearerHeaders(t) }),
+      ),
+    ).then((b) => ({
+      planCode: b.data.subscription.plan_code,
+      planName: b.data.subscription.plan_name,
+      status: b.data.subscription.status,
+      periodStart: b.data.subscription.period_start,
+      periodEnd: b.data.subscription.period_end,
+      periodCredits: b.data.subscription.period_credits,
+      monthlyCredits: b.data.subscription.monthly_credits,
+      priceCents: b.data.subscription.price_cents,
+      tier: b.data.subscription.tier,
+      paid: b.data.subscription.paid,
+      balance: {
+        wallet: b.data.balance.wallet,
+        period: b.data.balance.period,
+        total: b.data.balance.total,
+      },
+    })),
+
   createChatProject: (
     a: AuthSession,
     input: { name: string; instructions?: string; color?: string },

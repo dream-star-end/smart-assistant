@@ -1,4 +1,4 @@
-import { normalizeTurnErrorCode } from "@openclaude/protocol/browser";
+import { normalizeTurnErrorCode } from "@openclaude/protocol/turnErrorTaxonomy";
 import { hasVisibleAssistantContent } from "../../lib/assistantVisibleContent";
 import type { ChatMessage } from "../../lib/chat/model";
 import { collectRecoveredTurnStatusRecordIds } from "../../lib/chat/manualTaskContinuation";

@@ -4,7 +4,7 @@
  * 目录约 7KB gzip,只给懒加载的错误卡块(components/chat/TurnErrorNotice.tsx)用;
  * 首屏代码不要 import 本文件(first-screen-budget,见 vite.config.ts)。
  */
-import { getUserError } from "@openclaude/protocol/browser";
+import { getUserError } from "@openclaude/protocol/userErrorCatalog";
 import { readUserError, type UserError } from "../userErrorView";
 import { remoteCapacityUserError } from "./remoteCapacityErrors";
 

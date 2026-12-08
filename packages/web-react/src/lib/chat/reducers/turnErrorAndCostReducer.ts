@@ -1,10 +1,7 @@
 /**
  * Terminal turn error, deferred recovery soft-state, `resume_failed`, `cost_charged`, and `cost_waived` reducers.
  */
-import {
-  AUTOMATIC_TURN_RETRY_MAX,
-  supportsAutomaticTurnRecovery,
-} from "@openclaude/protocol/browser";
+import { AUTOMATIC_TURN_RETRY_MAX, supportsAutomaticTurnRecovery } from "@openclaude/protocol/turnErrorTaxonomy";
 import type {
   CostChargedWire,
   CostWaivedWire,

@@ -10,7 +10,7 @@ import {
 import {
   type RoundtableSnapshotMeta, compactRoundtableSnapshotMeta, isRoundtablePostTag,
   isRoundtableSnapshotMeta,
-} from './roundtable.js'
+} from './roundtableTypes.js'
 import {
   SWARM_COMPACT_BRIEF_MAX_CHARS, type SwarmMentionSpan, clampSwarmMarkdownText, clampSwarmText,
   clampTextClosingCodeFence, collectSwarmCodeRanges, extractSwarmMentions, scanSwarmMentionSpans,

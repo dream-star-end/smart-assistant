@@ -1,6 +1,6 @@
 /** File upload transport, loaded when an upload begins. */
 import type { AuthSession } from "../types";
-import { MAX_UPLOAD_SINGLE_BYTES } from "@openclaude/protocol/browser";
+import { MAX_UPLOAD_SINGLE_BYTES } from "@openclaude/protocol/uploadLimits";
 import {
   AuthEpochStaleError,
   assertAuthResponseCurrent,

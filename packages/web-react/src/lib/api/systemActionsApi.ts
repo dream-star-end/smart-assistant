@@ -1,8 +1,4 @@
-import {
-  SYSTEM_ACTION_RISK_TIERS,
-  type SystemActionDetail,
-  type SystemActionSummary,
-} from "@openclaude/protocol/browser";
+import { SYSTEM_ACTION_RISK_TIERS, type SystemActionDetail, type SystemActionSummary } from "@openclaude/protocol/systemActions";
 import type { Theme } from "../../hooks/useTheme";
 import { applyIntelligentUiSnapshot } from "../intelligentUi";
 import { extractPrefs, type PrefsView } from "../modelPreferences";

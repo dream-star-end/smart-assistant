@@ -8,7 +8,7 @@
 import {
   formatMessageReplyPrompt,
   normalizeMessageReplyQuote,
-} from './messageReply.js'
+} from './messageReplyTypes.js'
 
 /** Codex app-server 0.144 reports this executable window for the deployed
  * native runner. A null catalog value means "runner-owned", not infinite. */

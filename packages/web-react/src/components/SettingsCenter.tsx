@@ -1,8 +1,4 @@
-import {
-  DEFAULT_PROMPT_PRIVACY_SUPPORT,
-  parsePromptPrivacySupport,
-  type PromptPrivacySupport,
-} from "@openclaude/protocol/browser";
+import { DEFAULT_PROMPT_PRIVACY_SUPPORT, parsePromptPrivacySupport, type PromptPrivacySupport } from "@openclaude/protocol/promptPrivacy";
 import {
   AlertCircle,
   ArrowUpRight,

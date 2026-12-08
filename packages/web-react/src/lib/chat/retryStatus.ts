@@ -10,10 +10,8 @@
  * 实时帧(决定、ack、recovery_status)由 socket.ts 分发;本模块只提供入口函数,接线见
  * CONTINUE-20261029-rf-fe-errors「对外契约」。
  */
-import {
-  automaticRetryStatus,
-  type AutomaticRetryStatus,
-} from "@openclaude/protocol/browser";
+import { automaticRetryStatus } from "@openclaude/protocol/automaticRetryStatus";
+import type { AutomaticRetryStatus } from "@openclaude/protocol/userErrorCatalog";
 import type { RecoveryStatusWire } from "./frames";
 import { STATUS } from "../ui/statusTone";
 import { isRetryingTurnStatus, type ChatSession, type TurnStatusState } from "./model";

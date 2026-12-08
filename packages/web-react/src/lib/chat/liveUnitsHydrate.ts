@@ -1,11 +1,6 @@
 import type { LiveChildBlock, LiveUnit, LiveUnitsPage, SwarmSnapshot } from "@openclaude/protocol/browser";
-import {
-  EPOCH_BAND,
-  SWARM_BOARD_TOOL_NAME,
-  isSwarmSnapshot,
-  packEpoch,
-  timelineIdentity,
-} from "@openclaude/protocol/browser";
+import { EPOCH_BAND, packEpoch, timelineIdentity } from "@openclaude/protocol/timelineLifecycle";
+import { SWARM_BOARD_TOOL_NAME, isSwarmSnapshot } from "@openclaude/protocol/swarmTypes";
 import type { ChatMessage, ChildBlock } from "./model";
 
 export function isLiveUnitsPage(value: unknown): value is LiveUnitsPage {

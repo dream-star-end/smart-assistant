@@ -1,19 +1,8 @@
-import {
-  AUTOMATIC_TURN_RETRY_MAX,
-  assessTurnRecoveryTape,
-  collabModeToSwarmMode,
-  collabModeToTeamMode,
-  type CollaborationMode,
-  DEFAULT_CODEX_ENGINE_MODEL,
-  isClientMessageId,
-  maxAutomaticTurnRetryAttempt,
-  type MessageReplyQuote,
-  normalizeTurnErrorCode,
-  shouldPauseSilentAutomaticRecovery,
-  supportsAutomaticTurnRecovery,
-  turnRecoveryAttemptIdentity,
-  turnRecoveryIdentity,
-} from "@openclaude/protocol/browser";
+import { AUTOMATIC_TURN_RETRY_MAX, assessTurnRecoveryTape, maxAutomaticTurnRetryAttempt, normalizeTurnErrorCode, shouldPauseSilentAutomaticRecovery, supportsAutomaticTurnRecovery, turnRecoveryAttemptIdentity, turnRecoveryIdentity } from "@openclaude/protocol/turnErrorTaxonomy";
+import { collabModeToSwarmMode, collabModeToTeamMode, type CollaborationMode } from "@openclaude/protocol/collaboration";
+import { DEFAULT_CODEX_ENGINE_MODEL } from "@openclaude/protocol/engineModels";
+import { isClientMessageId } from "@openclaude/protocol/framesTypes";
+import type { MessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
 import {
   ensureFirstTextPaintVisibilityTracking,
   measureHiddenWindow,

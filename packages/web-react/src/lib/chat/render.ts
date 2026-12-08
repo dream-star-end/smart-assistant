@@ -1,4 +1,4 @@
-import { parseIdleRecoveryPending, idleRecoveryPendingMessage } from '@openclaude/protocol/browser';
+import { parseIdleRecoveryPending, idleRecoveryPendingMessage } from "@openclaude/protocol/idleRecoveryError";
 /**
  * P5 渲染层**纯逻辑核心** —— 与 React 无关、可独立单测。
  *
@@ -11,14 +11,8 @@ import { parseIdleRecoveryPending, idleRecoveryPendingMessage } from '@openclaud
  *  3. 折叠态默认值（thinking 完成折叠 / agent-group 运行展开完成折叠），用户显式切换
  *     后由组件本地 state 锁定，不被签名重渲覆盖。
  */
-import {
-  attachmentTotalLimitMessage,
-  isDisplayableServerMessage,
-  normalizeTurnErrorCode,
-  parseAttachmentTotalExceeded,
-  turnErrorSemantics,
-  WAIVED_TURN_ERROR_CODES,
-} from "@openclaude/protocol/browser";
+import { attachmentTotalLimitMessage, parseAttachmentTotalExceeded } from "@openclaude/protocol/uploadLimits";
+import { isDisplayableServerMessage, normalizeTurnErrorCode, turnErrorSemantics, WAIVED_TURN_ERROR_CODES } from "@openclaude/protocol/turnErrorTaxonomy";
 import { REVIEW_VERDICT_NEEDS_FIX, REVIEW_VERDICT_PASS } from "@openclaude/protocol/teamCards";
 import { isServerAuthoredRow } from "./model";
 import type { BashTail, ChatMessage, ChildBlock } from "./model";

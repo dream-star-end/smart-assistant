@@ -11,6 +11,8 @@ import type {
   GithubRepo,
   InboxCategoryFilter,
   InboxMessage,
+  InboxUnreadByCategory,
+  InboxUnreadSnapshot,
   RepoSelection,
   MarketplaceDetail,
   MarketplaceInstalled,
@@ -52,7 +54,32 @@ import {
   fetchWithExecutionGuard,
 } from "./http";
 
+function fetchInboxUnreadSnapshot(a: AuthSession): Promise<InboxUnreadSnapshot> {
+  return jsonOrThrow<{
+    unread_count: number;
+    unread_by_category?: InboxUnreadByCategory;
+  }>(
+    callWithRefresh(a, (t) =>
+      fetch("/api/me/messages/unread_count", {
+        credentials: "include",
+        headers: bearerHeaders(t),
+      }),
+    ),
+  ).then((b) => ({
+    unreadCount: typeof b.unread_count === "number" ? b.unread_count : 0,
+    ...(b.unread_by_category && typeof b.unread_by_category === "object"
+      ? { unreadByCategory: b.unread_by_category }
+      : {}),
+  }));
+}
+
 export const integrationsLazyImpl = {
+  getInboxUnreadCount: (a: AuthSession): Promise<number> =>
+    fetchInboxUnreadSnapshot(a).then((s) => s.unreadCount),
+
+  getInboxUnreadSnapshot: (a: AuthSession): Promise<InboxUnreadSnapshot> =>
+    fetchInboxUnreadSnapshot(a),
+
   getLiteratureSetupCapability: (a: AuthSession): Promise<LiteratureSetupCapability> =>
     jsonOrThrow<LiteratureSetupCapability>(callWithRefresh(a, (t) => fetchWithExecutionGuard('/api/plugins/literature-db/setup', {
       credentials: 'include', headers: bearerHeaders(t),

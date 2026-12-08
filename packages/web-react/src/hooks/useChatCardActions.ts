@@ -20,7 +20,7 @@ import { preciseRetryEligible } from "../lib/chat/socket";
 import { manualTaskContinuationSource } from "../lib/chat/manualTaskContinuation";
 import { CONTINUE_PROMPT } from "../lib/chat/render";
 import { reportClientFriction } from "../lib/clientFriction";
-import { normalizeMessageReplyQuote } from "@openclaude/protocol/browser";
+import { normalizeMessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
 import type { Agent } from "../lib/agents";
 import type { AuthSession } from "../lib/types";
 import type { UseChatSocket } from "./useChatSocket";

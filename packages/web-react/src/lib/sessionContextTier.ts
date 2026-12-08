@@ -13,11 +13,7 @@
  * descriptor.contextWindow(protocol projectContextWindowForCursorTier);非 Opus/Fable
  * 模型忽略该字段。本模块只管前端持久化与继承规则。
  */
-import {
-  type CursorContextTier,
-  DEFAULT_CURSOR_CONTEXT_TIER,
-  isCursorContextTier,
-} from "@openclaude/protocol/browser";
+import { type CursorContextTier, DEFAULT_CURSOR_CONTEXT_TIER, isCursorContextTier } from "@openclaude/protocol/engineModels";
 
 export const CONTEXT_TIER_GLOBAL_KEY = "oc_v5_context_tier";
 

@@ -6,15 +6,7 @@
  * state.js 已单独标注）。它们是 parity 验收的天然测试锚点：现网每个都有对应单测，
  * 漏掉/改坏任一个 = 重现一类历史已修 bug。
  */
-import {
-  EXPECTED_TURN_ERROR_CODES,
-  isDisplayableServerMessage,
-  isKnownTurnErrorCode,
-  normalizeTurnErrorCode,
-  REPORT_EXEMPT_TURN_ERROR_CODES,
-  type TurnErrorCode,
-  turnErrorSemantics,
-} from "@openclaude/protocol/browser";
+import { EXPECTED_TURN_ERROR_CODES, isDisplayableServerMessage, isKnownTurnErrorCode, normalizeTurnErrorCode, REPORT_EXEMPT_TURN_ERROR_CODES, type TurnErrorCode, turnErrorSemantics } from "@openclaude/protocol/turnErrorTaxonomy";
 import { formatLiveActivityAction } from "./liveActivityLabel";
 import type {
   OutboundContentBlock,

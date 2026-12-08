@@ -6,7 +6,7 @@
  *   2. 流式半截 → 先渲染已确定部分,否则显示与最终外形接近的骨架;
  *   3. 组件渲染异常 → 组件级错误边界,显示该组件的 Markdown 版本。
  */
-import { parseSystemActionReference } from "@openclaude/protocol/browser";
+import { parseSystemActionReference } from "@openclaude/protocol/systemActions";
 import { SystemActionBlock } from "./SystemActionBlock";
 import { Component, type ReactNode, useMemo } from "react";
 import "./iui.css";

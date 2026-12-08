@@ -1,8 +1,4 @@
-import {
-  DEFAULT_PROMPT_PRIVACY_SUPPORT,
-  type PromptPrivacySupport,
-  hasPromptPrivacyControlCharacters,
-} from "@openclaude/protocol/browser";
+import { DEFAULT_PROMPT_PRIVACY_SUPPORT, type PromptPrivacySupport, hasPromptPrivacyControlCharacters } from "@openclaude/protocol/promptPrivacy";
 import { Shield } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";

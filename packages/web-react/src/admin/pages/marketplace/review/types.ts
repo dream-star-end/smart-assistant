@@ -1,4 +1,4 @@
-import { isMarketplaceCategoryId } from "@openclaude/protocol/browser";
+import { isMarketplaceCategoryId } from "@openclaude/protocol/marketplaceTaxonomy";
 import { benchmarkSuspect } from "../../../../lib/marketplace";
 import type { MarketplaceKind, MarketplacePending } from "../../../../lib/types";
 import { friendlyRiskFlags } from "../../../../lib/riskFlags";

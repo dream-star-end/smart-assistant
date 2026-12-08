@@ -1,7 +1,5 @@
-import {
-  cursorModelSupportsContextTier,
-  resolveEffectiveTurnServiceTier,
-} from '@openclaude/protocol/browser'
+import { cursorModelSupportsContextTier } from "@openclaude/protocol/engineModels";
+import { resolveEffectiveTurnServiceTier } from "@openclaude/protocol/advisorNoWrite";
 export { resolveEffectiveTurnServiceTier }
 import type { ModelSwitchCostQuote } from '@openclaude/protocol/browser'
 import type { ConfirmChoice } from '../components/ui/ConfirmDialog'

@@ -1,6 +1,6 @@
 import type {AuthorizeSwitch} from './useModelSwitchCost';
 import {mintMsgId} from '../lib/chat/model';
-import {formatMessageReplyPrompt} from '@openclaude/protocol/browser';
+import { formatMessageReplyPrompt } from "@openclaude/protocol/messageReplyTypes";
 /**
  * Composer send pipeline: send, project start, media upload and image edit/comment actions
  *
@@ -9,7 +9,11 @@ import {formatMessageReplyPrompt} from '@openclaude/protocol/browser';
  */
 import { useCallback, useState, useRef, useEffect, useMemo } from "react";
 import type { MediaRef, InboundMessage } from "../lib/chat/frames";
-import { type MessageReplyQuote, type RoundtableHandoffPayload, type ServiceTier, cursorModelSupportsContextTier, normalizeServiceTierForModel, isCodexEngineModel, parseSwarmSlashCommand } from "@openclaude/protocol/browser";
+import type { MessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
+import type { RoundtableHandoffPayload } from "@openclaude/protocol/roundtableTypes";
+import { type ServiceTier, normalizeServiceTierForModel } from "@openclaude/protocol/serviceTiers";
+import { cursorModelSupportsContextTier, isCodexEngineModel } from "@openclaude/protocol/engineModels";
+import { parseSwarmSlashCommand } from "@openclaude/protocol/swarmTypes";
 import { canBypassSameModelSwitchAuthorization } from "../lib/chat/socket/pureHelpers";
 import { isAntigravityModelForUi } from "../lib/chat/swarmDetect";
 import { sessionTitleFromText } from "../lib/sessionTitle";

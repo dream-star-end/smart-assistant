@@ -1,4 +1,4 @@
-import { parsePlatformReasoningEffort } from "@openclaude/protocol/browser";
+import { parsePlatformReasoningEffort } from "@openclaude/protocol/engineModels";
 import type { RefObject } from "react";
 import { isAntigravityModelForUi } from "../lib/chat/swarmDetect";
 import type { ChatMessage } from "../lib/chat/model";

@@ -6,7 +6,8 @@
  * 冻结的旧快照正文)由调用方作为 fixedBody 传入。动作按目录建议,执行入口由调用方给。
  */
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { parseAttachmentTotalExceeded, parseIdleRecoveryPending } from "@openclaude/protocol/browser";
+import { parseAttachmentTotalExceeded } from "@openclaude/protocol/uploadLimits";
+import { parseIdleRecoveryPending } from "@openclaude/protocol/idleRecoveryError";
 import type { ChatMessage } from "../../lib/chat/model";
 import {
   isModelSwitchConfirmationNotice,

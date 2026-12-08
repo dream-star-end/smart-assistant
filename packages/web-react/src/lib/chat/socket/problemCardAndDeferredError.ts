@@ -1,8 +1,5 @@
-import {
-  AUTOMATIC_TURN_RETRY_MAX,
-  isClientMessageId,
-  normalizeTurnErrorCode,
-} from "@openclaude/protocol/browser";
+import { AUTOMATIC_TURN_RETRY_MAX, normalizeTurnErrorCode } from "@openclaude/protocol/turnErrorTaxonomy";
+import { isClientMessageId } from "@openclaude/protocol/framesTypes";
 import type { AckWire, OutboundMessageWire, RecoveryDecisionWire } from "../frames";
 import type { ChatSession } from "../model";
 import {

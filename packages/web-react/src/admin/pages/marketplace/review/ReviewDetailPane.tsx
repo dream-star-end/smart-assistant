@@ -1,4 +1,4 @@
-import { marketplaceCategoryLabel } from "@openclaude/protocol/browser";
+import { marketplaceCategoryLabel } from "@openclaude/protocol/marketplaceTaxonomy";
 import {
   ArrowLeft,
   Check,

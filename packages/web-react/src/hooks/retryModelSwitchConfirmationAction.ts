@@ -1,4 +1,4 @@
-import { parsePlatformReasoningEffort } from "@openclaude/protocol/browser";
+import { parsePlatformReasoningEffort } from "@openclaude/protocol/engineModels";
 import { manualTaskContinuationSource, taskContinuationPrompt } from "../lib/chat/manualTaskContinuation";
 import type { ChatMessage } from "../lib/chat/model";
 import { isRecoveryControlUserTurn } from "../lib/chat/pure";

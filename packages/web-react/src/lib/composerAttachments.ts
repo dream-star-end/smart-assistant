@@ -1,4 +1,4 @@
-import { uploadFailureCanContinue } from "@openclaude/protocol/browser";
+import { uploadFailureCanContinue } from "@openclaude/protocol/uploadLimits";
 import type { MediaRef } from "@openclaude/protocol/frames";
 
 // Captured by one upload, not keyed by the reusable "new" draft name. Promotion

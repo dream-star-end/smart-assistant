@@ -1,3 +1,4 @@
+import "../../styles/workspace-store.css";
 import { ChevronLeft, CircleHelp, Sparkles, Users } from "lucide-react";
 import { useCallback, useState } from "react";
 import type { Agent } from "../../lib/agents";

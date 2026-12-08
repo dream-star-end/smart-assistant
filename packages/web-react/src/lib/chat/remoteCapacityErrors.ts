@@ -1,4 +1,4 @@
-import { normalizeTurnErrorCode } from "@openclaude/protocol/browser";
+import { normalizeTurnErrorCode } from "@openclaude/protocol/turnErrorTaxonomy";
 import type { UserError } from "../userErrorView";
 
 /** 远端执行节点/通道并发槽位已满错误码（与网关/远端池约定，温和提醒色调 + 可重试/换模型）。 */

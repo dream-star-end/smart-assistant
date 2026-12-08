@@ -1,10 +1,7 @@
 /**
  * Intelligent UI 二期新增 6 类组件 schema 与校验（deliverables / citations / runbook / prompt_template / storyboard / flashcards）。
  */
-import {
-  type BrowserHandoffResumeWhen,
-  normalizeBrowserHandoffResumeWhen,
-} from "@openclaude/protocol/browser";
+import { type BrowserHandoffResumeWhen, normalizeBrowserHandoffResumeWhen } from "@openclaude/protocol/liveBrowser";
 import { needsSignedSrc } from "../../lib/chat/media";
 
 type Sub = { subtitle?: string };
