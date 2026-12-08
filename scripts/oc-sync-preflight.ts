@@ -13,6 +13,20 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+function resolveTsxCommand(evalRoot: string, repoRoot: string): { cmd: string; prefixArgs: string[] } {
+  const candidates = [
+    join(evalRoot, "node_modules/.bin/tsx"),
+    join(repoRoot, "node_modules/.bin/tsx"),
+    join(DEFAULT_ROOT, "node_modules/.bin/tsx"),
+  ];
+  for (const bin of candidates) {
+    if (existsSync(bin)) {
+      return { cmd: bin, prefixArgs: [] };
+    }
+  }
+  return { cmd: "npx", prefixArgs: ["--no-install", "tsx"] };
+}
 const TRAILER_SURFACES = [
   "packages/gateway/",
   "packages/commercial/",
@@ -292,7 +306,8 @@ function checkMigrations(repoRoot: string, evalRoot: string, toSha: string, from
     orderFailed = true;
     details.push(`缺失必需迁移号段校验脚本 ${orderScript}，fail-closed 阻断`);
   } else {
-    const res = spawnSync("npx", ["--no-install", "tsx", orderScript], {
+    const tsx = resolveTsxCommand(evalRoot, repoRoot);
+    const res = spawnSync(tsx.cmd, [...tsx.prefixArgs, orderScript], {
       cwd: evalRoot,
       encoding: "utf8",
       timeout: 60_000,
@@ -515,6 +530,7 @@ function checkIncidentLineageAndTrailers(repoRoot: string, evalRoot: string, toS
 }
 
 function runGateProcessAsync(
+  repoRoot: string,
   evalRoot: string,
   id: string,
   scriptRel: string,
@@ -545,7 +561,8 @@ function runGateProcessAsync(
   }
   return new Promise((resolveItem) => {
     const started = Date.now();
-    const child = spawn("npx", ["--no-install", "tsx", full, ...args], {
+    const tsx = resolveTsxCommand(evalRoot, repoRoot);
+    const child = spawn(tsx.cmd, [...tsx.prefixArgs, full, ...args], {
       cwd: evalRoot,
       env: { ...process.env, ...extraEnv },
       stdio: ["ignore", "pipe", "pipe"],
@@ -782,13 +799,13 @@ export async function runSyncPreflight(opts: PreflightOptions): Promise<Prefligh
     if (shouldContinue()) {
       if (opts.keepGoing) {
         const gateResults = await Promise.all(
-          gateSpecs.map((g) => runGateProcessAsync(evalRoot, g.id, g.script, g.args, g.slow, opts.skipSlow, g.env)),
+          gateSpecs.map((g) => runGateProcessAsync(opts.root, evalRoot, g.id, g.script, g.args, g.slow, opts.skipSlow, g.env)),
         );
         checks.push(...gateResults);
       } else {
         for (const g of gateSpecs) {
           if (!shouldContinue()) break;
-          checks.push(await runGateProcessAsync(evalRoot, g.id, g.script, g.args, g.slow, opts.skipSlow, g.env));
+          checks.push(await runGateProcessAsync(opts.root, evalRoot, g.id, g.script, g.args, g.slow, opts.skipSlow, g.env));
         }
       }
     }
