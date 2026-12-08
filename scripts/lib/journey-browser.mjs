@@ -96,8 +96,8 @@ export async function waitJourneyUserRow(page, { marker, modelLabel, timeout = 2
 
 // J3 deliberately starts a goal turn. Clearing the goal does not stop that turn:
 // settle this test-owned turn before J4, without treating queued text as delivery.
-export async function settleJourneyGoalTurn(page, { goalMarker, timeout = 20_000 }) {
-  if (!goalMarker || !Number.isFinite(timeout) || timeout <= 0 || timeout > 20_000) {
+export async function settleJourneyGoalTurn(page, { goalMarker, timeout = 20_000, allowEmptySend = false }) {
+  if (!goalMarker || !Number.isFinite(timeout) || timeout <= 0 || timeout > 60_000) {
     throw new Error("Invalid journey goal boundary");
   }
   const deadline = Date.now() + timeout;
@@ -129,7 +129,7 @@ export async function settleJourneyGoalTurn(page, { goalMarker, timeout = 20_000
     }, goalMarker);
     remaining();
     if (state.error) throw new Error(state.error);
-    if (state.label === "发送" && state.ready) return { stopped };
+    if (state.label === "发送" && (state.ready || allowEmptySend)) return { stopped };
     if (state.label === "停止" && state.ready && !attempted) {
       if (!trialPassed) {
         try {

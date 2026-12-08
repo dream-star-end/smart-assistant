@@ -303,7 +303,8 @@ describe("InboxDialog", () => {
   });
 
   test("智能聚合叠卡 + 整组标已读与时间线展示", async () => {
-    const now = Date.now();
+    // Use a fixed local midday anchor so 5m/65m/125m offsets never cross midnight into two day buckets.
+    const now = new Date(2026, 5, 15, 14, 0, 0).getTime();
     const diskMsgs = [
       mk("d3", {
         level: "warning",

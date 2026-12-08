@@ -73,6 +73,8 @@ const STEP_TIMEOUT = 20_000;
  * 20s,任何真实交互回归照样拦得住。
  */
 const BOOT_TIMEOUT = 60_000;
+/** J3 是冷启后首个触碰用户容器的回合，给 settle 留足 60s（仍受 PRE_J5_TIMEOUT=240s 总预算约束）。 */
+const GOAL_SETTLE_TIMEOUT = 60_000;
 /** J1-J4 的总防挂预算；进入 J5 后改由 TURN_WAIT_TIMEOUT 单独计时。 */
 const PRE_J5_TIMEOUT = 240_000;
 /**
@@ -337,11 +339,39 @@ try {
     journeyModelLabel = await selectJourneyModel(page, JOURNEY_MODEL_ID, { timeout: STEP_TIMEOUT });
   });
 
+  // J3 runs BEFORE J2 because inline session-goal creation (ComposerGoalCard UX)
+  // submits through the main composer: keeping attachments empty during J3 avoids
+  // sending J2's probe attachment with the goal turn and ensures a single composer
+  // Stop/Send control while settling the goal turn.
+  await step("J3 目标全链:菜单→创建→active 可见→清除", async () => {
+    await page.getByRole("button", { name: "更多选项" }).click();
+    // ComposerPlusMenuContent: inline goal trigger is menuitem「会话目标」(data-testid="composer-menu-goal").
+    const goalItem = page.getByRole("menuitem", { name: "会话目标", exact: true });
+    await goalItem.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
+    await goalItem.click();
+    await page.getByTestId("composer-goal-draft-chip").waitFor({ state: "visible", timeout: STEP_TIMEOUT });
+    const goalMarker = `e2e-goal-${Date.now().toString(36)}`;
+    const input = page.locator("textarea").first();
+    await input.fill(goalMarker);
+    await page.getByRole("button", { name: "发送" }).click();
+
+    const goalCardToggle = page.getByTestId("composer-goal-card-toggle");
+    await goalCardToggle.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
+    await page.getByTestId("composer-goal-status-dot").waitFor({ state: "visible", timeout: STEP_TIMEOUT });
+    const toggleLabel = (await goalCardToggle.getAttribute("aria-label")) ?? "";
+    if (!toggleLabel.includes(goalMarker)) {
+      throw new Error(`J3 active goal card label mismatch: expected=${goalMarker} actual=${toggleLabel}`);
+    }
+    await page.getByTestId("composer-goal-delete-btn").click();
+    await page.getByTestId("composer-goal-delete-confirm-btn").click();
+    await goalCardToggle.waitFor({ state: "hidden", timeout: STEP_TIMEOUT });
+    await settleJourneyGoalTurn(page, { goalMarker, timeout: GOAL_SETTLE_TIMEOUT, allowEmptySend: true });
+  });
+
   const probeName = `e2e-journey-${Date.now().toString(36)}.txt`;
   const probeToken = `OC_ATTACH_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
   await step("J2 附件全链:菜单→filechooser→真实上传→chip done", async () => {
     // Composer: attach is a first-class paperclip label(role=button, accessible name 添加附件).
-    // The + menu only has 设定目标. Visible text attach item is gone (063d2c9b3 J2 timeout).
     const attachItem = page.getByRole("button", { name: "添加附件", exact: true });
     await attachItem.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
     const [chooser] = await Promise.all([
@@ -369,34 +399,6 @@ try {
       }
       await new Promise((r) => setTimeout(r, 200));
     }
-  });
-
-  await step("J3 目标全链:菜单→创建→active 可见→清除", async () => {
-    await page.getByRole("button", { name: "更多选项" }).click();
-    // EmptyState button "为这次会话设定目标" also contains 设定目标 (86ad3da3 J3 strict 2).
-    const goalItem = page.getByRole("menuitem", { name: "设定目标", exact: true });
-    await goalItem.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
-    await goalItem.click();
-    const dialog = page.getByRole("dialog");
-    await dialog.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
-    const goalMarker = `e2e-goal-${Date.now().toString(36)}`;
-    await dialog.getByPlaceholder("这次会话要达成什么？").fill(goalMarker);
-    // GoalDialog: first submit is 设置并开始 (2163a324 waited on 开始目标). Saving closes the modal.
-    await dialog.getByRole("button", { name: "设置并开始", exact: true }).click();
-    await dialog.waitFor({ state: "hidden", timeout: STEP_TIMEOUT });
-
-    await page.getByRole("button", { name: "更多选项" }).click();
-    const openGoal = page.getByRole("menuitem", { name: "目标", exact: true });
-    await openGoal.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
-    await openGoal.click();
-    await dialog.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
-    await dialog.getByText("已启用", { exact: true }).waitFor({ state: "visible", timeout: STEP_TIMEOUT });
-    await dialog.getByRole("button", { name: /清除/ }).click();
-    await page.getByRole("button", { name: "清除目标", exact: true }).click();
-    await dialog.getByRole("button", { name: "设置并开始", exact: true }).waitFor({ state: "visible", timeout: STEP_TIMEOUT });
-    await page.keyboard.press("Escape");
-    await dialog.waitFor({ state: "hidden", timeout: STEP_TIMEOUT });
-    await settleJourneyGoalTurn(page, { goalMarker, timeout: STEP_TIMEOUT });
   });
 
   const marker = `e2e journey canary ${Date.now().toString(36)}`;

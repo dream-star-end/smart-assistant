@@ -257,6 +257,16 @@ test('OCV5-763: J3 stops only its anchored goal and reaches a sendable composer'
         assert.equal(await p.getByTestId('user-row').filter({ hasText: MARKER }).count(), 0)
       } finally { await p.close() }
     })
+    await t.test('allowEmptySend permits settled idle empty composer after inline J3 goal stop', async () => {
+      const p = await browser.newPage()
+      try {
+        await p.setContent(fixture('disabled-send'))
+        assert.deepEqual(
+          await settleJourneyGoalTurn(p, { goalMarker, timeout: 600, allowEmptySend: true }),
+          { stopped: false },
+        )
+      } finally { await p.close() }
+    })
   } finally { await browser.close() }
 })
 

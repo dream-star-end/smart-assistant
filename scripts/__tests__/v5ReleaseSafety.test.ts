@@ -9319,11 +9319,12 @@ wait $!
     const j4 = journeySource.indexOf('await step("J4 ')
     const j5 = journeySource.indexOf('await step("J5 ')
     const j3 = journeySource.indexOf('await step("J3 ')
-    const j3Body = journeySource.slice(j3, j4)
-    const clearGoal = j3Body.indexOf('name: "清除目标", exact: true')
-    const closeGoal = j3Body.indexOf('await dialog.waitFor({ state: "hidden", timeout: STEP_TIMEOUT })', clearGoal)
-    const settleGoal = j3Body.indexOf('await settleJourneyGoalTurn(page, { goalMarker, timeout: STEP_TIMEOUT })')
-    assert.ok(clearGoal >= 0 && closeGoal > clearGoal && settleGoal > closeGoal, 'clear then close then settle own goal before J4')
+    const j3Body = journeySource.slice(j3, j2)
+    const clearGoal = j3Body.indexOf('getByTestId("composer-goal-delete-confirm-btn").click()')
+    const closeGoal = j3Body.indexOf('await goalCardToggle.waitFor({ state: "hidden", timeout: STEP_TIMEOUT })', clearGoal)
+    const settleGoal = j3Body.indexOf('await settleJourneyGoalTurn(page, { goalMarker, timeout: GOAL_SETTLE_TIMEOUT, allowEmptySend: true })')
+    assert.ok(j3 > modelApplied && j2 > j3 && j4 > j2 && j5 > j4, 'J3 inline goal must settle before J2 attachment and J4/J5')
+    assert.ok(clearGoal >= 0 && closeGoal > clearGoal && settleGoal > closeGoal, 'clear then close then settle own goal before J2/J4')
     assert.equal(journeySource.split('await settleJourneyGoalTurn(').length, 2, 'stop helper only runs once in J3, never J4/J5')
     const j4Body = journeySource.slice(j4, j5)
     const clicked = j4Body.indexOf('await send.click()')
@@ -9345,8 +9346,8 @@ wait $!
     )
     assert.match(
       journeySource,
-      /getByRole\("menuitem", \{ name: "设定目标", exact: true \}\)/,
-      "J3 must click the plus-menu menuitem, not EmptyState text that also contains 设定目标",
+      /getByRole\("menuitem", \{ name: "会话目标", exact: true \}\)/,
+      "J3 must click the plus-menu menuitem「会话目标」",
     )
     assert.doesNotMatch(journeySource, /getByText\("设定目标"\)/)
     assert.ok(modelPin >= 0, 'journey 必须在默认Grok/显式绑定DeepSeek profile之间固定选择')
@@ -9637,10 +9638,10 @@ wait $!
     assert.match(source, /r\.role = 'assistant' AND position\(:'probe' in r\.semantic_text\) > 0/)
     assert.match(source, /BEGIN READ ONLY;/)
     assert.match(source, /writeFileSync\(probePath, `\$\{probeToken\}\\n`\)/)
-    assert.match(source, /getByRole\("button", \{ name: "设置并开始", exact: true \}\)\.click\(\)/)
-    assert.match(source, /getByRole\("button", \{ name: \/清除\/ \}\)\.click\(\)/)
-    assert.match(source, /getByRole\("button", \{ name: "清除目标", exact: true \}\)\.click\(\)/)
-    assert.match(source, /getByText\("已启用", \{ exact: true \}\)/)
+    assert.match(source, /getByTestId\("composer-goal-draft-chip"\)/)
+    assert.match(source, /getByTestId\("composer-goal-card-toggle"\)/)
+    assert.match(source, /getByTestId\("composer-goal-delete-btn"\)\.click\(\)/)
+    assert.match(source, /getByTestId\("composer-goal-delete-confirm-btn"\)\.click\(\)/)
     assert.doesNotMatch(source, /name: "开始目标"/)
     assert.doesNotMatch(source + j5, /name: "重新生成"/, '不得把可选的重新生成按钮当作回复完成信号')
   })
