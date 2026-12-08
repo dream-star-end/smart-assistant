@@ -171,6 +171,7 @@ export interface RemotePoolRelayOptions {
   readonly onRemoteStart?: () => Promise<void>
   readonly observeFrame?: (channel: 'app' | 'tool', frame: unknown) => void
   readonly toolAckTimeoutMs?: number
+  readonly streamHeartbeatMs?: number
   readonly observationOptions?: {
     readonly testFaultBypassObservation?: boolean
     readonly testFaultAllowDuplicateClaim?: boolean
@@ -211,6 +212,7 @@ export class RemotePoolRelay {
   private readonly onRemoteStart: () => Promise<void>
   private readonly observeFrame?: (channel: 'app' | 'tool', frame: unknown) => void
   private readonly toolAckTimeoutMs?: number
+  private readonly streamHeartbeatMs: number
   private readonly observationOptions?: RemotePoolRelayOptions['observationOptions']
   private readonly sandboxDuplicateFaultMode: boolean
 
@@ -221,11 +223,15 @@ export class RemotePoolRelay {
   private readonly localStops = new EventEmitter()
   private readonly stateEvents = new EventEmitter()
   private readonly acknowledgements = new EventEmitter()
+  private readonly streamEvents = new EventEmitter()
+  private readonly activeStreams = new Set<ServerResponse>()
 
   private launched = false
   private recyclingApp = false
   private appRecycled = false
+  private warmSessionReady = false
   private launchedInstructions?: string
+  private launchedEffort?: string
   private dispatchedTurnsCount = 0
   private memoryRefused?: 'REMOTE_NODE_MEMORY_EXHAUSTED' | 'REMOTE_NODE_TASKS_EXHAUSTED'
   private turnHostAttempted = false
@@ -292,6 +298,12 @@ export class RemotePoolRelay {
     this.onRemoteStart = options.onRemoteStart ?? (async () => {})
     this.observeFrame = options.observeFrame
     this.toolAckTimeoutMs = options.toolAckTimeoutMs
+    this.streamHeartbeatMs =
+      typeof options.streamHeartbeatMs === 'number' &&
+      Number.isFinite(options.streamHeartbeatMs) &&
+      options.streamHeartbeatMs >= 50
+        ? Math.floor(options.streamHeartbeatMs)
+        : 15_000
     this.observationOptions = options.observationOptions
     this.sandboxDuplicateFaultMode =
       options.observationOptions?.testFaultAllowDuplicateClaim === true &&
@@ -315,6 +327,7 @@ export class RemotePoolRelay {
     }
     this.stateEvents.setMaxListeners(64)
     this.acknowledgements.setMaxListeners(64)
+    this.streamEvents.setMaxListeners(64)
     mkdirSync(this.journalDir, { recursive: true, mode: 0o700 })
     this.record('binding', { binding: this.binding, spec: this.spec })
   }
@@ -438,7 +451,26 @@ export class RemotePoolRelay {
     const bytes = Buffer.byteLength(JSON.stringify(frame), 'utf8')
     this.outputBytes += bytes
     remotePoolNeed(this.outputBytes <= MAX_OUTPUT_BYTES, 'REMOTE_OUTPUT_BACKPRESSURE')
-    this.output.push({ seq: ++this.outputSeq, frame })
+    const row = { seq: ++this.outputSeq, frame }
+    this.output.push(row)
+    this.streamEvents.emit('frame', row)
+  }
+
+  private countUndeliveredTools(): number {
+    let count = 0
+    for (const entry of this.tools.values()) {
+      if (!entry.delivered) count += 1
+    }
+    return count
+  }
+
+  private trimStreamedOutputIfNeeded(lastSentSeq: number): void {
+    if (this.outputBytes <= MAX_OUTPUT_BYTES / 2 || this.activeStreams.size !== 1) return
+    const keepAfterSeq = Math.max(0, lastSentSeq - 64)
+    const trimmed = this.output.filter((f) => f.seq > keepAfterSeq)
+    if (trimmed.length === this.output.length) return
+    this.output = trimmed
+    this.outputBytes = Buffer.byteLength(JSON.stringify(this.output), 'utf8')
   }
 
   private checkNodeIdentity(row: Record<string, unknown>): void {
@@ -702,7 +734,9 @@ export class RemotePoolRelay {
       await this.stateQueue.catch(() => {})
       remotePoolNeed(proof.appStopped === true && !this.revoked, 'REMOTE_APP_STOP_UNPROVEN')
       this.appRecycled = true
+      this.warmSessionReady = false
       this.launchedInstructions = undefined
+      this.launchedEffort = undefined
       const initialUuid =
         typeof this.spec.driverContext?.initialSessionUuid === 'string'
           ? this.spec.driverContext.initialSessionUuid
@@ -782,6 +816,12 @@ export class RemotePoolRelay {
         record: (kind, val) => this.record(kind, val), publish: (frame) => this.publish(frame),
         emitStateChange: () => { this.stateEvents.emit('change') },
       })
+      if (!entry.delivered) {
+        this.streamEvents.emit('tool', {
+          callId: entry.request.callId,
+          pending: this.countUndeliveredTools(),
+        })
+      }
     } finally {
       this.pendingToolSocketRequests -= 1
       this.acknowledgements.emit('change')
@@ -1055,6 +1095,8 @@ export class RemotePoolRelay {
     ready: true
     seq: number
     nativeSessionId: string
+    streamSupported: true
+    warmSessionReused: boolean
     countersBaseline?: Readonly<Record<string, number>>
     threadUsageBaseline?: Readonly<Record<string, number>>
   }> {
@@ -1101,6 +1143,8 @@ export class RemotePoolRelay {
     ready: true
     seq: number
     nativeSessionId: string
+    streamSupported: true
+    warmSessionReused: boolean
     countersBaseline?: Readonly<Record<string, number>>
     threadUsageBaseline?: Readonly<Record<string, number>>
   }> {
@@ -1187,6 +1231,7 @@ export class RemotePoolRelay {
     const observation = this.ensureTurnObservation(catalog.tools, aliasSet)
     observation.beginTurn()
     this.armLeaseTimer(v.lease)
+    let warmSessionReused = false
     try {
     if (!this.launched) {
       const preflightAgeMs =
@@ -1267,12 +1312,19 @@ export class RemotePoolRelay {
       }
       await this.onNativeSession(this.nativeSessionId!)
       this.appRecycled = false
+      this.warmSessionReady = true
       this.launchedInstructions = instructions
+      this.launchedEffort = effort
     } else {
       remotePoolNeed(typeof this.nativeSessionId === 'string', 'REMOTE_WARM_LANE_WITHOUT_SESSION')
       this.countersBaseline = await this.bindSessionFinance(this.nativeSessionId, false)
       this.localStopped = false
       const needsAppRelaunch = this.appRecycled || instructions !== this.launchedInstructions
+      const canReuseWarmSession =
+        this.warmSessionReady &&
+        !needsAppRelaunch &&
+        effort === this.launchedEffort &&
+        this.app !== undefined
       if (needsAppRelaunch) {
         if (!this.appRecycled) {
           await this.recycleWarmApp(true)
@@ -1299,23 +1351,28 @@ export class RemotePoolRelay {
         )
         remotePoolNeed(initReply?.ok === true, 'REMOTE_INITIALIZE_FAILED')
       }
-      const resumeReply = await this.dispatchCommand(
-        {
-          kind: 'resume',
-          commandId: `resume-${this.epoch}`,
-          model: this.spec.manifest.model,
-          nativeSessionId: this.nativeSessionId,
-          ...(instructions !== undefined ? { instructions } : {}),
-          ...(effort !== undefined ? { effort } : {}),
-        },
-        { publishReplies: false, waitReply: true },
-      )
-      remotePoolNeed(
-        resumeReply?.ok === true && resumeReply.nativeSessionId === this.nativeSessionId,
-        'REMOTE_WARM_RESUME_FAILED',
-      )
+      if (!canReuseWarmSession) {
+        const resumeReply = await this.dispatchCommand(
+          {
+            kind: 'resume',
+            commandId: `resume-${this.epoch}`,
+            model: this.spec.manifest.model,
+            nativeSessionId: this.nativeSessionId,
+            ...(instructions !== undefined ? { instructions } : {}),
+            ...(effort !== undefined ? { effort } : {}),
+          },
+          { publishReplies: false, waitReply: true },
+        )
+        remotePoolNeed(
+          resumeReply?.ok === true && resumeReply.nativeSessionId === this.nativeSessionId,
+          'REMOTE_WARM_RESUME_FAILED',
+        )
+      }
       this.appRecycled = false
+      this.warmSessionReady = true
       this.launchedInstructions = instructions
+      this.launchedEffort = effort
+      warmSessionReused = canReuseWarmSession
     }
 
     remotePoolNeed(!this.revoked && typeof this.nativeSessionId === 'string', 'REMOTE_ADMIT_REVOKED')
@@ -1326,6 +1383,8 @@ export class RemotePoolRelay {
       ready: true,
       seq: this.outputSeq,
       nativeSessionId: this.nativeSessionId,
+      streamSupported: true,
+      warmSessionReused,
       ...(this.countersBaseline !== null
         ? {
             countersBaseline: this.countersBaseline,
@@ -1527,7 +1586,7 @@ export class RemotePoolRelay {
     }
     if (path === '/baseline') {
       remotePoolNeed(!this.revoked, 'REMOTE_BASELINE_REVOKED')
-      return { ok: true, seq: this.outputSeq }
+      return { ok: true, seq: this.outputSeq, streamSupported: true }
     }
     if (path === '/tool/next') {
       const tool = [...this.tools.values()].find((t) => !t.delivered)
@@ -1625,7 +1684,165 @@ export class RemotePoolRelay {
     throw new Error('REMOTE_CONTROL_PATH_UNKNOWN')
   }
 
+  private async serveEventStream(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const v = await readJsonBody(req)
+    this.assertScope(v, false)
+    remotePoolNeed(
+      typeof v.afterSeq === 'number' &&
+        Number.isSafeInteger(v.afterSeq) &&
+        v.afterSeq >= 0 &&
+        v.afterSeq <= this.outputSeq,
+      'REMOTE_POLL_SEQ_INVALID',
+    )
+    const afterSeq = v.afterSeq
+    const requestedHb =
+      typeof v.heartbeatMs === 'number' && Number.isFinite(v.heartbeatMs) && v.heartbeatMs >= 50
+        ? Math.min(60_000, Math.floor(v.heartbeatMs))
+        : this.streamHeartbeatMs
+
+    // Client confirmed receipt up to `afterSeq`; prune older buffered frames.
+    if (afterSeq > 0) {
+      this.output = this.output.filter((f) => f.seq > afterSeq)
+      this.outputBytes = Buffer.byteLength(JSON.stringify(this.output), 'utf8')
+    }
+
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    })
+    res.flushHeaders?.()
+
+    let closed = false
+    let lastSentSeq = afterSeq
+    this.activeStreams.add(res)
+
+    const safeWrite = (chunk: string): boolean => {
+      if (closed || res.writableEnded || res.destroyed) return false
+      try {
+        res.write(chunk)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    let cleanup = (): void => {}
+    const closeStream = (): void => {
+      if (closed) return
+      closed = true
+      cleanup()
+      if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.end()
+        } catch {
+          // Ignore broken pipe on closing stream.
+        }
+      }
+    }
+
+    const pushFrameRow = (row: { seq: number; frame: RemoteRelayedFrame }): void => {
+      if (closed || row.seq <= lastSentSeq) return
+      const ok = safeWrite(`id: ${row.seq}\nevent: frame\ndata: ${JSON.stringify(row)}\n\n`)
+      if (!ok) {
+        closeStream()
+        return
+      }
+      lastSentSeq = row.seq
+      this.servedSeq = Math.max(this.servedSeq, row.seq)
+      this.trimStreamedOutputIfNeeded(lastSentSeq)
+      if (row.frame.kind === 'turn_settled' || row.frame.kind === 'relay_error') {
+        safeWrite(`event: end\ndata: ${JSON.stringify({ seq: row.seq })}\n\n`)
+        closeStream()
+      }
+    }
+
+    const pushToolReady = (info: { callId?: string; pending: number }): void => {
+      if (closed || info.pending <= 0) return
+      if (!safeWrite(`event: tool_ready\ndata: ${JSON.stringify(info)}\n\n`)) {
+        closeStream()
+      }
+    }
+
+    const onStateChange = (): void => {
+      if (closed) return
+      if (this.revoked) {
+        safeWrite(
+          `event: error\ndata: ${JSON.stringify({ code: this.firstCause ?? 'REMOTE_RELAY_FENCED' })}\n\n`,
+        )
+        closeStream()
+      }
+    }
+
+    const heartbeatTimer = setInterval(() => {
+      if (closed) return
+      if (!safeWrite(`event: heartbeat\ndata: ${JSON.stringify({ seq: this.outputSeq })}\n\n`)) {
+        closeStream()
+      }
+    }, requestedHb)
+    heartbeatTimer.unref()
+
+    cleanup = (): void => {
+      clearInterval(heartbeatTimer)
+      this.activeStreams.delete(res)
+      this.streamEvents.removeListener('frame', pushFrameRow)
+      this.streamEvents.removeListener('tool', pushToolReady)
+      this.stateEvents.removeListener('change', onStateChange)
+      res.removeListener('close', closeStream)
+      res.removeListener('error', closeStream)
+      req.removeListener('close', closeStream)
+    }
+
+    this.streamEvents.on('frame', pushFrameRow)
+    this.streamEvents.on('tool', pushToolReady)
+    this.stateEvents.on('change', onStateChange)
+    res.once('close', closeStream)
+    res.once('error', closeStream)
+    req.once('close', closeStream)
+
+    // Flush backlog frames in strict sequence order.
+    for (const row of [...this.output]) {
+      if (row.seq > lastSentSeq) {
+        pushFrameRow(row)
+        if (closed) return
+      }
+    }
+
+    // Notify immediately if any tool requests are already queued.
+    const pendingTools = this.countUndeliveredTools()
+    if (pendingTools > 0) {
+      pushToolReady({ pending: pendingTools })
+    }
+
+    if (this.revoked) {
+      onStateChange()
+      return
+    }
+
+    await new Promise<void>((resolve) => {
+      if (closed) {
+        resolve()
+        return
+      }
+      const finish = () => {
+        res.removeListener('close', finish)
+        res.removeListener('finish', finish)
+        req.removeListener('close', finish)
+        resolve()
+      }
+      res.once('close', finish)
+      res.once('finish', finish)
+      req.once('close', finish)
+    })
+  }
+
   private async serveHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const urlPath = (req.url ?? '').split('?')[0] ?? ''
+    if (urlPath === '/stream') {
+      await this.serveEventStream(req, res)
+      return
+    }
     const v = await readJsonBody(req)
     const out = await this.handleControl(req.url ?? '', v)
     res.writeHead(200, { 'content-type': 'application/json' })
@@ -1637,6 +1854,16 @@ export class RemotePoolRelay {
     clearTimeout(this.expiry)
     this.stateEvents.emit('change')
     this.acknowledgements.emit('change')
+    for (const streamRes of [...this.activeStreams]) {
+      try {
+        if (!streamRes.writableEnded && !streamRes.destroyed) {
+          streamRes.end()
+        }
+      } catch {
+        // Ignore stream close errors during stop.
+      }
+    }
+    this.activeStreams.clear()
     return (this.stopping ??= (async () => {
       this.observation?.revoke()
       await this.admitting?.catch(() => {})

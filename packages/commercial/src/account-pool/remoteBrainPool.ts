@@ -40,6 +40,7 @@ import { healthWeight, rankWRH } from './policy/select.js'
 import { DEFAULT_MAX_PROBE_AGE_MS, verifyProfileReadyForV4 } from './remotePool/driftCoordinator.js'
 import { syncPoolBindingEnabledForCanonicalModel } from './remotePool/logicalModelBindingsSync.js'
 import { resolveProbedUpstreamModel } from './remotePool/modelResolution.js'
+import { measureNodeTransportRtt } from './remotePool/nodeRttProbe.js'
 import { loadRemoteDriverRegistry } from './remotePool/registry.js'
 
 const execFileAsync = promisify(execFile)
@@ -1258,16 +1259,18 @@ export async function probeRemoteAgentNodeLive(
         candidateKnownHostsFiles: [cc5Kh],
       })
 
-      const started = Date.now()
+      const sshHost = String(nodeRow.ssh_host)
+      const sshPort = Number(nodeRow.ssh_port ?? 22)
+      const transportRttPromise = measureNodeTransportRtt({ sshHost, sshPort }).catch(() => null)
       try {
         const line = await runSshMuxProbeOnce({
-          sshHost: String(nodeRow.ssh_host),
-          sshPort: Number(nodeRow.ssh_port ?? 22),
+          sshHost,
+          sshPort,
           sshUser: String(nodeRow.ssh_user),
           identityFile,
           knownHostsPath: pinnedKh.knownHostsPath,
         })
-        const rtt = Math.max(5, Date.now() - started)
+        const transportRtt = await transportRttPromise
         const parsed = JSON.parse(line) as {
           ok?: boolean
           controller_sha256?: string
@@ -1302,8 +1305,9 @@ export async function probeRemoteAgentNodeLive(
           throw new Error('REMOTE_PROBE_NO_LOGGED_IN_PROFILES')
         }
         probePayload = {
-          rttMsP50: rtt,
-          rttMsP95: Math.round(rtt * 1.4),
+          ...(transportRtt
+            ? { rttMsP50: transportRtt.rttMsP50, rttMsP95: transportRtt.rttMsP95 }
+            : {}),
           controllerSha256: parsed.controller_sha256,
           gateG: parsed.gate_g,
           profiles: loggedInProfiles,
@@ -1311,15 +1315,14 @@ export async function probeRemoteAgentNodeLive(
       } catch (muxErr: any) {
         const muxMsg = String(muxErr?.message ?? '')
         if (muxMsg.includes('CC5_SSH_COMMAND_REJECTED')) {
-          const startedLegacy = Date.now()
           await runCc5LegacyReadonlyProbeOnce({
-            sshHost: String(nodeRow.ssh_host),
-            sshPort: Number(nodeRow.ssh_port ?? 22),
+            sshHost,
+            sshPort,
             sshUser: String(nodeRow.ssh_user),
             identityFile,
             knownHostsPath: pinnedKh.knownHostsPath,
           })
-          const rtt = Math.max(5, Date.now() - startedLegacy)
+          const transportRtt = await transportRttPromise
           const modSha = loadBoxBridgeMod().sha256
           const existingCcRes = await query(
             `SELECT * FROM remote_agent_profiles
@@ -1348,8 +1351,9 @@ export async function probeRemoteAgentNodeLive(
             }),
           )
           probePayload = {
-            rttMsP50: rtt,
-            rttMsP95: Math.round(rtt * 1.35),
+            ...(transportRtt
+              ? { rttMsP50: transportRtt.rttMsP50, rttMsP95: transportRtt.rttMsP95 }
+              : {}),
             controllerSha256: getRemoteHostdSha256(),
             gateG: {
               ok: true,
