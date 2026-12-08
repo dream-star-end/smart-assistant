@@ -20,6 +20,7 @@ import {
 import { isModelSwitchConfirmationReason } from "../recoveryNotices";
 import { isDispatchLostCode, isDispatchTerminalRow } from "../render";
 import {
+  canBypassSameModelSwitchAuthorization,
   exactUserReplayPayload,
   messageAttemptIdempotencyKey,
   normalizeRetiredRouting,
@@ -112,7 +113,7 @@ export function dispatchInboundPayload(
   sess: ChatSession,
   userMsg: ChatMessage,
   payload: InboundMessage,
-  opts?: { localTabOrigin?: boolean },
+  opts?: { localTabOrigin?: boolean; skipSwitchAuth?: boolean },
 ): void {
   tryEnqueueOfflineItem(ctx, {
     sessId: sess.id,
@@ -121,6 +122,7 @@ export function dispatchInboundPayload(
     enqueuedAt: payload.ts,
     state: "queued",
     ...(opts?.localTabOrigin ? { localTabOrigin: true } : {}),
+    ...(opts?.skipSwitchAuth ? { skipSwitchAuth: true } : {}),
   });
   userMsg.status = "queued";
   ctx.scheduleNotify();
@@ -226,7 +228,22 @@ export async function sendUserMessageFlow(
 ): Promise<boolean> {
   const authorizationEpoch = ctx.deps.getAuthEpoch();
   let authorization = p.switchAuthorization;
-  if (!authorization && ctx.deps.authorizeSwitch && p.model && !p.imageEdit) {
+  const existingSess = ctx.sessions.get(p.sessId);
+  const bypassSwitchAuth =
+    !authorization &&
+    Boolean(p.model) &&
+    !p.imageEdit &&
+    canBypassSameModelSwitchAuthorization(existingSess, {
+      model: p.model,
+      agentId: p.agentId,
+      teamMode: p.teamMode,
+      swarmMode: p.swarmMode,
+      collabMode: p.collabMode,
+      advisorModel: p.advisorModel,
+      contextTier: p.contextTier,
+      serviceTier: p.serviceTier,
+    });
+  if (!authorization && !bypassSwitchAuth && ctx.deps.authorizeSwitch && p.model && !p.imageEdit) {
     authorization = (await authorizeSendSwitchIfNeeded(ctx, p)) ?? undefined;
     if (!authorization) return false;
   }
@@ -266,7 +283,10 @@ export async function sendUserMessageFlow(
   payload.clientMessageId = userMsg.id;
   payload.idempotencyKey = messageAttemptIdempotencyKey(userMsg.id, 0);
   ensureGenPlaceholderRow(sess, p.imageEdit, false, userMsg.id);
-  dispatchInboundPayload(ctx, sess, userMsg, payload, { localTabOrigin: true });
+  dispatchInboundPayload(ctx, sess, userMsg, payload, {
+    localTabOrigin: true,
+    ...(bypassSwitchAuth ? { skipSwitchAuth: true } : {}),
+  });
   return true;
 }
 

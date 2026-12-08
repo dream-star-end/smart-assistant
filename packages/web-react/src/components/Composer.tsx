@@ -166,6 +166,8 @@ export type ComposerProps = {
   onSelectExpertTeam?: (team: ExpertTeamPreset, leadAgent?: Agent) => void;
   onOpenExperts?: () => void;
   onOpenPluginAuth?: (agent: Agent) => void;
+  onInputFocus?: () => void;
+  onInputFirstChar?: () => void;
 };
 
 function renderSlashMenu(slash: ComposerSlashMenuState, selectedSkillNames: ReadonlySet<string>) {
@@ -256,7 +258,7 @@ export function Composer(props: ComposerProps) {
     swarmMode = false, onCompactCommand, onOpenContextHealth, recentSessions, auth, websiteMode,
     onToggleWebsiteMode, activeExpert, onClickExpertPill, onClearExpert, activePlugins,
     onOpenPluginsManage, knownAgents, currentAgentId, activeExpertTeamId, onSelectExpert,
-    onSelectExpertTeam, onOpenExperts, onOpenPluginAuth,
+    onSelectExpertTeam, onOpenExperts, onOpenPluginAuth, onInputFocus, onInputFirstChar,
   } = props;
 
   const toast = useToast();
@@ -732,13 +734,17 @@ export function Composer(props: ComposerProps) {
             aria-controls={slashOpen ? slashMenuId : undefined}
             aria-activedescendant={slashOpen ? `${slashMenuId}-opt-${slashActiveIndex}` : undefined}
             aria-describedby={predGhostRest ? predHintId : undefined}
+            onFocus={() => onInputFocus?.()}
             onChange={(e) => {
-              setValue(e.target.value);
+              const wasEmpty = value.trim().length === 0;
+              const nextValue = e.target.value;
+              if (wasEmpty && nextValue.trim().length > 0) onInputFirstChar?.();
+              setValue(nextValue);
               setSlashIndex(0);
               setSlashDismissedFor(null);
-              setPredCaretAtEnd(e.target.selectionEnd === e.target.value.length);
+              setPredCaretAtEnd(e.target.selectionEnd === nextValue.length);
               const inputType = (e.nativeEvent as InputEvent).inputType ?? "";
-              setPredDeletedTo(inputType.startsWith("delete") ? { key: draftKey, value: e.target.value } : null);
+              setPredDeletedTo(inputType.startsWith("delete") ? { key: draftKey, value: nextValue } : null);
             }}
             onScroll={(e) => setPredScrollTop(e.currentTarget.scrollTop)}
             onSelect={(e) => {

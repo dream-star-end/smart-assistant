@@ -154,6 +154,7 @@ export type OfflineItem = {
   enqueuedAt: number;
   state: "queued" | "persisting" | "awaiting_admission";
   localTabOrigin?: boolean;
+  skipSwitchAuth?: boolean;
   _steerPendingKey?: string;
   _dispatchClaimToken?: string;
   _overrideSteerHold?: boolean;
@@ -350,8 +351,9 @@ export interface SocketCtx {
   relayContainerId: number | undefined;
   relayContainerBoundOrder: number;
   snapshotWatchTimer: ReturnType<typeof setTimeout> | null;
+  pendingImmediateNotify: boolean;
 
-  scheduleNotify: () => void;
+  scheduleNotify: (opts?: { immediate?: boolean }) => void;
   clearNotifyTimers: () => void;
   resetNotifyFlags: () => void;
   setStatus: (label: string, cls: ChatStatusClass) => void;

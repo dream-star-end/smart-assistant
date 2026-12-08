@@ -445,6 +445,8 @@ export function AppChatComposerSection(props: AppChatViewportProps & { onOpenTop
         onSelectExpertTeam={demo ? undefined : props.onSelectExpertTeam}
         onOpenExperts={demo ? undefined : props.openExperts}
         onOpenPluginAuth={demo ? undefined : props.onOpenPluginAuth}
+        onInputFocus={demo ? undefined : props.onComposerFocus}
+        onInputFirstChar={demo ? undefined : props.onComposerInputStart}
         recentSessions={recentSessions}
         activeExpert={activeExpertPill}
         onClickExpertPill={props.openExperts}

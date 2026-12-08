@@ -157,6 +157,10 @@ export function createSocketFrameEffects(ctx: SocketCtx): FrameEffects {
       ctx.clearTransientNotice(sess.id);
       if (!ctx.durableHydrationStates.has(sess.id)) ctx.clearLiveJournalDegraded(sess);
     },
+    onFirstStreamContent: (sess) => {
+      if (ctx.durableHydrationStates.has(sess.id)) return;
+      ctx.pendingImmediateNotify = true;
+    },
     scheduleAutoContinue: (sessId, targetMsgId, cls) => {
       setTimeout(() => ctx.autoContinueEmptyTurn(sessId, targetMsgId, cls), 0);
     },

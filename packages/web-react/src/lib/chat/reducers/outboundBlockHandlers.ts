@@ -164,6 +164,13 @@ function handleTextBlock(
   noteAppliedFrameSeq(sess._streamingAssistant, ctx.frame.frameSeq);
   sess._streamingAssistant.text += blockText;
   sess._streamingAssistant.completedAt = Date.now();
+  if (blockText.trim().length > 0) {
+    const turnKey = ctx.frameTurnOwnerId ?? sess._activeClientMessageId ?? "__live__";
+    if (sess._firstTextFlushedTurnKey !== turnKey) {
+      sess._firstTextFlushedTurnKey = turnKey;
+      ctx.effects.onFirstStreamContent?.(sess, "text");
+    }
+  }
 }
 
 function handleThinkingBlock(
@@ -206,6 +213,13 @@ function handleThinkingBlock(
   noteAppliedFrameSeq(sess._streamingThinking, ctx.frame.frameSeq);
   sess._streamingThinking.text += blockText;
   sess._streamingThinking.completedAt = Date.now();
+  if (!ctx.frame.cronJob && blockText.trim().length > 0) {
+    const turnKey = ctx.frameTurnOwnerId ?? sess._activeClientMessageId ?? "__live__";
+    if (sess._firstThinkingFlushedTurnKey !== turnKey) {
+      sess._firstThinkingFlushedTurnKey = turnKey;
+      ctx.effects.onFirstStreamContent?.(sess, "thinking");
+    }
+  }
 }
 
 function resolveAgentOrDelegateCardSpec(

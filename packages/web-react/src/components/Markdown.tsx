@@ -55,6 +55,11 @@ type MarkdownImplModule = typeof import("./MarkdownImpl");
 // chunk 到达后的模块本体。chunk 已在手时，之后挂载的 Markdown 直接渲染实现，不再走一次 Suspense 占位（OCV5-373）。
 let markdownImplModule: MarkdownImplModule | null = null;
 let markdownImplPending: Promise<MarkdownImplModule> | null = null;
+let markdownImplPrefetchPending: Promise<MarkdownImplModule> | null = null;
+let markdownIdlePrefetchScheduled = false;
+
+export const MARKDOWN_IDLE_PREFETCH_TIMEOUT_MS = 1200;
+export const MARKDOWN_IDLE_FALLBACK_MS = 200;
 
 function loadMarkdownImpl(): Promise<MarkdownImplModule> {
   if (markdownImplModule) return Promise.resolve(markdownImplModule);
@@ -77,10 +82,70 @@ const RetryableMarkdownImpl = createRetryableLazy(() => loadMarkdownImpl());
 
 /** Kick the lazy chunk as soon as a session mounts, before the first Suspense. */
 export function prefetchMarkdownImpl(): Promise<MarkdownImplModule> {
-  return loadMarkdownImpl().then(async (mod) => {
-    await RetryableMarkdownImpl.preload();
-    return mod;
-  });
+  if (!markdownImplPrefetchPending) {
+    markdownImplPrefetchPending = loadMarkdownImpl()
+      .then(async (mod) => {
+        await RetryableMarkdownImpl.preload();
+        return mod;
+      })
+      .catch((err: unknown) => {
+        markdownImplPrefetchPending = null;
+        throw err;
+      });
+  }
+  return markdownImplPrefetchPending;
+}
+
+/**
+ * Schedule an idle-time preload of `MarkdownImpl` when entering the chat workspace so the
+ * chunk is already warm before the first streamed token arrives (avoiding Suspense fallback
+ * flicker). Safe in SSR and test environments without `requestIdleCallback`.
+ */
+export function prefetchMarkdownOnIdle(opts?: {
+  timeoutMs?: number;
+  fallbackMs?: number;
+}): () => void {
+  if (markdownImplModule || markdownImplPrefetchPending || markdownIdlePrefetchScheduled) {
+    return () => {};
+  }
+  if (typeof window === "undefined") return () => {};
+  markdownIdlePrefetchScheduled = true;
+  let fired = false;
+  let cancelled = false;
+  const run = () => {
+    if (cancelled || fired) return;
+    fired = true;
+    void prefetchMarkdownImpl().catch(() => {});
+  };
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  if (typeof win.requestIdleCallback === "function") {
+    const id = win.requestIdleCallback(run, {
+      timeout: opts?.timeoutMs ?? MARKDOWN_IDLE_PREFETCH_TIMEOUT_MS,
+    });
+    return () => {
+      cancelled = true;
+      if (!fired) {
+        markdownIdlePrefetchScheduled = false;
+        if (typeof win.cancelIdleCallback === "function") win.cancelIdleCallback(id);
+      }
+    };
+  }
+  const timer = window.setTimeout(run, opts?.fallbackMs ?? MARKDOWN_IDLE_FALLBACK_MS);
+  return () => {
+    cancelled = true;
+    if (!fired) {
+      markdownIdlePrefetchScheduled = false;
+      window.clearTimeout(timer);
+    }
+  };
+}
+
+/** Test helper: reset idle-schedule dedupe guard without unloading the chunk. */
+export function _resetMarkdownIdlePrefetchForTest(): void {
+  markdownIdlePrefetchScheduled = false;
 }
 
 type HtmlFenceFallback = {
