@@ -50,7 +50,7 @@ test('fresh catalogue or account availability errors only skip the optimization'
   assert.equal(await prepare(3n, args), null)
 })
 
-test('new-draft workspace mode uses server new-row policy, existing legacy remains legacy', async () => {
+test('new-draft workspace mode uses server new-row policy, existing legacy remains legacy, and unlocks all engines', async () => {
   const sent: EnginePreheatRequest[] = []
   let mode: 'legacy' | null = null
   const prepare = makeDraftEnginePreparation({
@@ -62,7 +62,7 @@ test('new-draft workspace mode uses server new-row policy, existing legacy remai
   await prepare(3n, hint, current)
   assert.equal(sent[0].workspaceMode, 'isolated_v1')
   assert.equal(sent[0].effortLevel, 'high')
-  assert.equal(sent[0].codexOnly, true)
+  assert.equal(sent[0].codexOnly, undefined)
   assert.equal(sent[0].userId, 'c:3')
   mode = 'legacy'
   await prepare(3n, hint, current)
@@ -74,17 +74,48 @@ test('new-draft workspace mode uses server new-row policy, existing legacy remai
   await delayed(3n, hint, () => live)
   assert.equal(sent.length, 2)
 })
-test('new-draft path refuses non-Codex even when legacy GET preparation allows it', async () => {
+test('explicit codexOnly guard still refuses non-Codex when requested', async () => {
   const prepare = makeEnginePreheatPreparation({ resolveAllowedModel: async () => ({ engine: 'ccb', canonicalModel: 'fixture-ccb' }),
     listGroups: async () => { throw Error('must not read groups') }, hasOfficial: async () => true })
   assert.equal(await prepare(3n, { ...args, codexOnly: true }), null)
 })
 
-test('remote-pool models never trigger container-local engine preheat', async () => {
+test('local Antigravity and remote-pool models are admitted for preheat without Codex OAuth group reads', async () => {
+  const prepareLocalAg = makeEnginePreheatPreparation({
+    resolveAllowedModel: async () => ({ engine: 'antigravity', canonicalModel: 'antigravity-gemini-4-neon' }),
+    listGroups: async () => { throw Error('must not read groups') },
+    hasOfficial: async () => true,
+  })
+  assert.deepEqual(
+    await prepareLocalAg(3n, { ...args, modelId: 'antigravity-gemini-4-neon' }),
+    { modelId: 'antigravity-gemini-4-neon' },
+  )
+
+  const remoteCalls: Array<{ uid: string; sessionKey: string; canonicalModelId: string }> = []
   const prepareRemote = makeEnginePreheatPreparation({
     resolveAllowedModel: async () => ({ engine: 'antigravity', canonicalModel: 'antigravity-gemini-4-neon-remote' }),
     listGroups: async () => { throw Error('must not read groups') },
     hasOfficial: async () => true,
+    preheatRemotePool: async (input) => { remoteCalls.push(input) },
   })
-  assert.equal(await prepareRemote(3n, { ...args, modelId: 'antigravity-gemini-4-neon-remote' }), null)
+  assert.deepEqual(
+    await prepareRemote(3n, { ...args, modelId: 'antigravity-gemini-4-neon-remote' }),
+    { modelId: 'antigravity-gemini-4-neon-remote' },
+  )
+  assert.deepEqual(remoteCalls, [{
+    uid: '3',
+    sessionKey: 'agent:main:webchat:dm:fixture-session',
+    canonicalModelId: 'antigravity-gemini-4-neon-remote',
+  }])
+
+  // Remote codex model also skips local official_oauth group reads.
+  const prepareRemoteCodex = makeEnginePreheatPreparation({
+    resolveAllowedModel: async () => ({ engine: 'codex', canonicalModel: 'gpt-5.4-codex-remote' }),
+    listGroups: async () => { throw Error('must not read local codex groups for remote model') },
+    hasOfficial: async () => true,
+  })
+  assert.deepEqual(
+    await prepareRemoteCodex(3n, { ...args, modelId: 'gpt-5.4-codex-remote' }),
+    { modelId: 'gpt-5.4-codex-remote' },
+  )
 })

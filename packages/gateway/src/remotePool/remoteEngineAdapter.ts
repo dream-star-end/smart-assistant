@@ -20,6 +20,7 @@ import {
   type RemoteSecurityEvent,
 } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
+import { isStandbyCc5ToolHostEnabled, prewarmStandbyCc5ToolHost } from '../cc5ToolHost.js'
 import { CreditBudgetGuard } from '../creditExhaustion.js'
 import type {
   EngineAdapter,
@@ -143,9 +144,38 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
     // Admission occurs lazily on the first authorized turn (`beginTurn`/`executeTurn`).
   }
 
-  // Deliberately omit the optional preheat hook: admission is lazy, and the legacy
-  // preheat privacy refresh calls shutdown(), which permanently stops this lane.
-  // Normal submits refresh consent through restartForConfigChange/recycle instead.
+  /**
+   * Non-destructive container-side preheat for `remote-driver-v4` lanes:
+   * warms ToolHost + compiled tool catalog cache (or standby ToolHost pool)
+   * without admitting a turn or triggering destructive `shutdown()` / `stopLane()`.
+   * Idempotently no-ops when a turn is active or the lane is stopped/fenced.
+   */
+  async preheat(_opts?: { reason?: string; model?: string; effort?: string }): Promise<void> {
+    if (this._shuttingDown || this.lane.stopped || this.lane.fenceError) {
+      return
+    }
+    if (this._activeRun !== undefined) {
+      return
+    }
+    const preheatableLane = this.lane as RemoteContainerLane & {
+      preheatTools?: (opts?: { readonly supportsVision?: boolean }) => Promise<boolean>
+    }
+    if (typeof preheatableLane.preheatTools === 'function') {
+      const warmed = await preheatableLane.preheatTools({
+        supportsVision: this.capabilities.multimodalInput === 'native',
+      })
+      if (warmed) {
+        this.lastActivityAt = Date.now()
+      }
+      return
+    }
+    if (isStandbyCc5ToolHostEnabled(process.env) && process.env.OPENCLAUDE_V3_CONTAINER_TOKEN) {
+      await prewarmStandbyCc5ToolHost('/home/agent/.openclaude/.cc5-native-tools', process.env).catch(
+        () => false,
+      )
+    }
+    this.lastActivityAt = Date.now()
+  }
 
   submitTurn(params: TurnParams): EngineTurnRun {
     remotePoolNeed(

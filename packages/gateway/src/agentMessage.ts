@@ -185,7 +185,12 @@ export function checkBridgeBypass(this: AgentMessageHost, req: IncomingMessage, 
   }
 }
 
-export function _preheatSessionOnOpen(this: AgentMessageHost, sessId: string, userId: string, row: { agentId?: string; modelId?: string }): void {
+export function _preheatSessionOnOpen(
+  this: AgentMessageHost,
+  sessId: string,
+  userId: string,
+  row: { agentId?: string; modelId?: string; effortLevel?: string | null; reason?: string },
+): void {
   if (process.env.OC_ENGINE_PREHEAT !== '1') return
   const aid = row.agentId || 'main'
   if (isHiddenSystemAgentId(aid)) return
@@ -207,7 +212,10 @@ export function _preheatSessionOnOpen(this: AgentMessageHost, sessId: string, us
         'hasContainerCatalogEnv',
       )
     if (hasContainerCatalog()) {
-      await runSessionPreheat(this as unknown as SessionPreheatHost, sessId, userId, row)
+      await runSessionPreheat(this as unknown as SessionPreheatHost, sessId, userId, {
+        ...row,
+        reason: row.reason ?? 'session_open',
+      })
       return
     }
     const hook = this.deps.commercial?.preheatUserContainer
@@ -223,6 +231,7 @@ export function _preheatSessionOnOpen(this: AgentMessageHost, sessId: string, us
       sessionId: sessId,
       agentId: aid,
       ...(row.modelId ? { modelId: row.modelId } : {}),
+      ...(row.effortLevel !== undefined ? { effortLevel: row.effortLevel } : {}),
     })
   })().catch((err) => {
     this.log.warn('session-open engine preheat failed', { sessId }, err)
