@@ -384,6 +384,35 @@ describe('3. Non-Box engines skip synchronous disk idle checks', () => {
       ),
       true,
     )
+
+    // Must not evaluate executionDescriptor.contextOwner before the idle gate when
+    // the session is already known to be Box-owned or targeting a Box API model.
+    let contextOwnerReads = 0
+    const guardedOpts = {
+      modelAuthority: {
+        executionDescriptor: Object.defineProperty({}, 'contextOwner', {
+          get() {
+            contextOwnerReads++
+            throw new Error('contextOwner accessed before idle gate')
+          },
+        }),
+      },
+    } as any
+    assert.equal(
+      mayHaveBoxIdleState(
+        { ...base, providerTag: 'ccb', model: 'deepseek-v4-flash', _boxContextOwner: BOX_NATIVE_CONTEXT_OWNER },
+        guardedOpts,
+      ),
+      true,
+    )
+    assert.equal(
+      mayHaveBoxIdleState(
+        { ...base, providerTag: 'ccb', model: BOX_API_MODELS[0]!.id },
+        guardedOpts,
+      ),
+      true,
+    )
+    assert.equal(contextOwnerReads, 0)
   })
 })
 

@@ -574,6 +574,7 @@ const C_FULL_LEAVES = [
   'classifies every frontend-visible retryable code into automatic recovery or an explicit unsafe transport/admission exclusion',
   'includes transient execution failures but excludes user/action and admission failures',
   'normalizes every deployed unexpected runner label to one recovery policy',
+  'normalizes backend new-session-required codes and keeps automatic recovery disabled',
   'requires a checkpoint for ambiguous process-loss errors',
   'mints one protocol-valid deterministic identity per source turn',
   'derives the monotonic retry counter from raw controls or compacted terminal stamps',

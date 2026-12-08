@@ -346,16 +346,19 @@ export function mayHaveBoxIdleState(
   }
   if (session.providerTag && session.providerTag !== 'ccb') return false
   if (session.runner.executionBackend) return false
-  const execDesc = opts?.modelAuthority?.executionDescriptor as { contextOwner?: unknown } | undefined
-  const nextContextOwner = typeof execDesc?.contextOwner === 'string' ? execDesc.contextOwner : undefined
-  if (
-    session._boxContextOwner === BOX_NATIVE_CONTEXT_OWNER ||
-    nextContextOwner === BOX_NATIVE_CONTEXT_OWNER
-  ) {
+  if (session._boxContextOwner === BOX_NATIVE_CONTEXT_OWNER) {
     return true
   }
   const effectiveModel = model ?? session.model
-  if (effectiveModel) return isBoxApiModel(effectiveModel)
+  if (effectiveModel && isBoxApiModel(effectiveModel)) {
+    return true
+  }
+  const execDesc = opts?.modelAuthority?.executionDescriptor as { contextOwner?: unknown } | undefined
+  const nextContextOwner = typeof execDesc?.contextOwner === 'string' ? execDesc.contextOwner : undefined
+  if (nextContextOwner === BOX_NATIVE_CONTEXT_OWNER) {
+    return true
+  }
+  if (effectiveModel) return false
   // Minimal mock/stub sessions with neither providerTag nor model fall back safely.
   return session.providerTag === undefined
 }
