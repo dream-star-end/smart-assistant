@@ -18,7 +18,7 @@ import {
   type RemoteSecurityEvent,
 } from '@openclaude/protocol'
 import type { Cc5FinanceTerminalOutcome } from '../cc5Finance.js'
-import type { RemoteResourceCode } from '../remoteNodeMemory.js'
+import type { RemoteNodeAdmissionReason, RemoteResourceCode } from '../remoteNodeMemory.js'
 
 const HEX64 = /^[a-f0-9]{64}$/
 const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
@@ -142,6 +142,7 @@ export interface RemotePoolNodeManifest {
   readonly nativeSessionId?: string | null
   readonly maxConcurrentLanes?: number
   readonly maxSliceMemoryBytes?: number
+  readonly slotGroupId?: string
 }
 
 export interface RemotePoolLaneSpec {
@@ -195,7 +196,7 @@ export interface RemotePoolFinanceTurn {
   terminal(receipt: RemoteReceiptV4): Promise<Cc5FinanceTerminalOutcome>
   stop(input: {
     nodeAdmissionRejected?: boolean
-    nodeAdmissionReason?: 'REMOTE_NODE_MEMORY_EXHAUSTED' | 'REMOTE_NODE_TASKS_EXHAUSTED'
+    nodeAdmissionReason?: RemoteNodeAdmissionReason
     readonly hostStartAttempted: boolean
     readonly userSubmitted: boolean
     readonly remoteStopped: boolean

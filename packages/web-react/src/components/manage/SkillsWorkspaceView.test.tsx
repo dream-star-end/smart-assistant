@@ -1024,13 +1024,12 @@ describe("SkillsWorkspaceView 内嵌社区发布与我的发布状态闭环", ()
       expect(mineEntry).toHaveTextContent("1 个待审发布");
     });
 
-    // 进入「我的技能」→ 全部视图即可看到发布状态概览（仅过滤出 skill 类型的 2 条）
+    // 进入「我的技能」→ 全部视图保持统一纯技能列表（不再置顶大块社区发布面板），已提交发布的自建技能直接展示轻量状态徽章
     fireEvent.click(mineEntry);
     await screen.findByTestId("my-skills-list");
-    const allSection = await screen.findByTestId("my-publishes-section-skill");
-    expect(allSection).toHaveTextContent("周报助手");
-    expect(allSection).toHaveTextContent("全能办公套件");
-    expect(allSection).not.toHaveTextContent("其他专家发布");
+    expect(screen.queryByTestId("my-publishes-section-skill")).not.toBeInTheDocument();
+    expect(screen.getByTestId("my-publish-status-badge-weekly-writer")).toHaveTextContent("审核中");
+    expect(screen.getByTestId("my-publish-status-badge-office-suite")).toHaveTextContent("已驳回");
 
     // 切换至「我发布的」筛选（带计数角标 2）
     expect(screen.getByTestId("my-skills-published-count")).toHaveTextContent("2");
@@ -1038,6 +1037,9 @@ describe("SkillsWorkspaceView 内嵌社区发布与我的发布状态闭环", ()
     expect(screen.queryByTestId("my-skills-list")).not.toBeInTheDocument();
 
     const pubSection = await screen.findByTestId("my-publishes-section-skill");
+    expect(pubSection).toHaveTextContent("周报助手");
+    expect(pubSection).toHaveTextContent("全能办公套件");
+    expect(pubSection).not.toHaveTextContent("其他专家发布");
     const pendingRow = within(pubSection).getByTestId("my-publish-row-ver-pub-pending");
     expect(pendingRow).toHaveTextContent("审核中");
 

@@ -23,6 +23,11 @@ import {
 } from "../../lib/chat/sanitizeChatMessages";
 import { readUserError } from "../../lib/userErrorView";
 import {
+  collectSuppressedContextRebuiltIds,
+  deduplicateAdjacentContextRebuiltDividers,
+  reconcileRecoveryGiveUp,
+} from "./recoveryTimelineReconcile";
+import {
   deduplicateUserStopRows,
   projectVisibleAssistantRows,
   splitStoppedNarration,
@@ -53,6 +58,7 @@ function fingerprintFlagsPart(m: ChatMessage): string {
     m.toolUseId ?? "",
     m._completed ? 1 : 0,
     m._errorCode ?? "",
+    m._userError?.code ?? "",
     m._emptyTurn ? 1 : 0,
     m._errorHeldForRecovery ? 1 : 0,
     m._hideUnpublishedFallback ? 1 : 0,
@@ -199,6 +205,8 @@ function isRenderableProjectedRow(
     recoveredSourceIds: ReadonlySet<string>;
     manuallyContinuedSourceIds: ReadonlySet<string>;
     recoveredStatusRecordIds: ReadonlySet<string>;
+    suppressedByGiveUpIds: ReadonlySet<string>;
+    suppressedContextRebuiltIds: ReadonlySet<string>;
     resolvedDispatchTurnIds: Set<string>;
     statusRecordTurnIds: Set<string>;
   },
@@ -212,6 +220,9 @@ function isRenderableProjectedRow(
     return false;
   }
   if (isRecoveryControlUserTurn(m)) return false;
+  if (opts.suppressedByGiveUpIds.has(m.id) || opts.suppressedContextRebuiltIds.has(m.id)) {
+    return false;
+  }
   if (isSuppressedRecoveredErrorRow(m, opts.recoveredSourceIds, opts.manuallyContinuedSourceIds)) {
     return false;
   }
@@ -262,52 +273,65 @@ export function projectTimelineMessages(
       .map((message) => message._recoveryOfClientMessageId)
       .filter(isNonEmptyId),
   );
-  const continuationViewMessages = safeMessages.map((message): ChatMessage =>
-    message.role === "assistant" &&
-    !!message._errorCode &&
-    typeof message._clientMessageId === "string" &&
-    manuallyContinuedSourceIds.has(message._clientMessageId)
-      ? { ...message, _errorHeldForRecovery: true, _errorCardSnapshot: { disposition: "silent" } }
-      : message,
-  );
   const turnLineageParents = turnRecoveryParents(safeMessages);
+  const rootOf = turnLineageRoot(safeMessages, turnLineageParents);
+  const giveUpRec = reconcileRecoveryGiveUp(safeMessages, rootOf);
+  const suppressedContextRebuiltIds = collectSuppressedContextRebuiltIds(safeMessages, rootOf);
+  const continuationViewMessages = safeMessages.map((message): ChatMessage => {
+    const mergedCause = giveUpRec.mergedCauseByGiveUpId.get(message.id);
+    if (mergedCause) {
+      return {
+        ...message,
+        ...(mergedCause.requestId && !message.usage?.traceId
+          ? { usage: { ...message.usage, traceId: mergedCause.requestId } }
+          : {}),
+        _mergedFailureCause: mergedCause,
+      };
+    }
+    if (
+      giveUpRec.heldWithAnswerIds.has(message.id) ||
+      (message.role === "assistant" &&
+        !!message._errorCode &&
+        typeof message._clientMessageId === "string" &&
+        manuallyContinuedSourceIds.has(message._clientMessageId))
+    ) {
+      return { ...message, _errorHeldForRecovery: true, _errorCardSnapshot: { disposition: "silent" } };
+    }
+    return message;
+  });
   const filterOpts = {
     recoveredSourceIds,
     manuallyContinuedSourceIds,
     recoveredStatusRecordIds,
+    suppressedByGiveUpIds: giveUpRec.suppressedRowIds,
+    suppressedContextRebuiltIds,
     resolvedDispatchTurnIds,
     statusRecordTurnIds,
   };
-  const renderableMessages = projectVisibleAssistantRows(
-    deduplicateUserStopRows(
-      splitStoppedNarration(
-        returnStrayRowsToOwnerTurn(
-          suppressRedundantEmptyTurnNotices(
-            continuationViewMessages.filter((m) => isRenderableProjectedRow(m, filterOpts)),
-            turnLineageParents,
+  const renderableMessages = deduplicateAdjacentContextRebuiltDividers(
+    projectVisibleAssistantRows(
+      deduplicateUserStopRows(
+        splitStoppedNarration(
+          returnStrayRowsToOwnerTurn(
+            suppressRedundantEmptyTurnNotices(
+              continuationViewMessages.filter((m) => isRenderableProjectedRow(m, filterOpts)),
+              turnLineageParents,
+            ),
           ),
         ),
       ),
+      turnLineageParents,
     ),
-    turnLineageParents,
   );
   const visibleUserIds = new Set(
     renderableMessages.filter((message) => message.role === "user").map((message) => message.id),
-  );
-  const recoveryParents = new Map(
-    safeMessages
-      .filter(
-        (message) =>
-          isRecoveryControlUserTurn(message) && isNonEmptyId(message._recoveryOfClientMessageId),
-      )
-      .map((message) => [message.id, message._recoveryOfClientMessageId as string]),
   );
   const visibleErrorTurnId = (clientMessageId: string) => {
     let current = clientMessageId;
     const visited = new Set<string>();
     while (!visibleUserIds.has(current) && !visited.has(current)) {
       visited.add(current);
-      const parent = recoveryParents.get(current);
+      const parent = turnLineageParents.get(current);
       if (!parent) break;
       current = parent;
     }
@@ -320,7 +344,9 @@ export function projectTimelineMessages(
           typeof message._clientMessageId === "string" &&
           message._clientMessageId.length > 0 &&
           (message._turnStatusRecord === true ||
-            (message.role === "assistant" && !!message._errorCode && !isErrorCardHeld(message))),
+            (message.role === "assistant" &&
+              ((!!message._errorCode && !isErrorCardHeld(message)) ||
+                readUserError(message._userError) !== undefined))),
       )
       .map((message) => visibleErrorTurnId(message._clientMessageId as string)),
   );

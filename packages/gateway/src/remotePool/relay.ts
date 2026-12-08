@@ -32,7 +32,16 @@ import {
   type RemoteReceiptV4,
 } from '@openclaude/protocol'
 import { REMOTE_V4_TOOL_RESULT_MAX_BYTES, assertCc5ToolResult, type Cc5ToolResult } from './toolCatalog.js'
-import { isRemoteResourceCode, memoryRejection, nodeMemoryError } from '../execEnv/remoteNodeMemory.js'
+import {
+  REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED,
+  capacityRejection,
+  extractRemoteAdmissionErrorCode,
+  isRemoteResourceCode,
+  memoryRejection,
+  nodeMemoryError,
+  nodeProfileCapacityError,
+  type RemoteNodeAdmissionReason,
+} from '../execEnv/remoteNodeMemory.js'
 import {
   REMOTE_DRIVER_CONTRACT,
   isVisionTransportSupportedForDriver,
@@ -64,8 +73,44 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 const MAX_TOOL_BODY_BYTES = 6 * 1024 * 1024
 const INITIAL_PREFLIGHT_REUSE_TTL_MS = 60_000
+const PEER_STRUCTURED_ERROR_GRACE_MS = 400
 const CONTENT_BLOB_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const CONTENT_MIME_RE = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i
+
+function relayErrorCode(err: unknown): string {
+  const admissionCode = extractRemoteAdmissionErrorCode(err)
+  if (admissionCode) return admissionCode
+  return err instanceof Error ? err.message : 'REMOTE_RELAY_FENCED'
+}
+
+function isStructuredRemoteAdmissionError(err: unknown): boolean {
+  return extractRemoteAdmissionErrorCode(err) !== undefined
+}
+
+function pickParallelOpenFailure(
+  socketOutcome: PromiseSettledResult<void>,
+  appOutcome: PromiseSettledResult<void>,
+): unknown {
+  const sockErr = socketOutcome.status === 'rejected' ? socketOutcome.reason : undefined
+  const appErr = appOutcome.status === 'rejected' ? appOutcome.reason : undefined
+  if (sockErr === undefined && appErr === undefined) return undefined
+  if (sockErr === undefined) return appErr
+  if (appErr === undefined) return sockErr
+  if (isStructuredRemoteAdmissionError(appErr) && !isStructuredRemoteAdmissionError(sockErr)) {
+    return appErr
+  }
+  if (isStructuredRemoteAdmissionError(sockErr) && !isStructuredRemoteAdmissionError(appErr)) {
+    return sockErr
+  }
+  if (
+    sockErr instanceof Error &&
+    sockErr.message === 'REMOTE_TOOL_SOCKET_EXIT_UNKNOWN' &&
+    !(appErr instanceof Error && appErr.message === 'REMOTE_TOOL_SOCKET_EXIT_UNKNOWN')
+  ) {
+    return appErr
+  }
+  return sockErr
+}
 
 export function validateRemoteTurnContentBlocks(raw: unknown): RemoteDriverTurnContentBlock[] {
   remotePoolNeed(
@@ -185,14 +230,17 @@ export class RemotePoolRelay {
   readonly binding: Readonly<RemotePoolBinding>
   readonly controlServer = createServer((req, res) => {
     void this.serveHttp(req, res).catch((err) => {
-      const code = err instanceof Error ? err.message : 'REMOTE_CONTROL_REJECTED'
+      const code = relayErrorCode(err)
       this.fence(code)
       if (!res.headersSent) {
         res.writeHead(403, { 'content-type': 'application/json' })
         res.end(
           JSON.stringify({
             ok: false,
-            ...(memoryRejection(err) ?? { error: /^[A-Z][A-Z0-9_]+$/.test(code) ? code : 'REMOTE_CONTROL_REJECTED' }),
+            ...(memoryRejection(err) ??
+              capacityRejection(err) ?? {
+                error: /^[A-Z][A-Z0-9_]+$/.test(code) ? code : 'REMOTE_CONTROL_REJECTED',
+              }),
           }),
         )
       } else {
@@ -233,7 +281,7 @@ export class RemotePoolRelay {
   private launchedInstructions?: string
   private launchedEffort?: string
   private dispatchedTurnsCount = 0
-  private memoryRefused?: 'REMOTE_NODE_MEMORY_EXHAUSTED' | 'REMOTE_NODE_TASKS_EXHAUSTED'
+  private nodeAdmissionRefused?: RemoteNodeAdmissionReason
   private turnHostAttempted = false
   private starting = false
   private admitting?: Promise<void>
@@ -516,7 +564,7 @@ export class RemotePoolRelay {
     return baseline
   }
 
-  private openSocket(): Promise<void> {
+  private openSocket(opts?: { readonly deferFenceOnExitUnknown?: boolean }): Promise<void> {
     const socket = (this.socket = this.host.open('tool-socket'))
     return new Promise((resolve, reject) => {
       let ready = false
@@ -525,7 +573,7 @@ export class RemotePoolRelay {
         clearTimeout(timer)
         this.stateEvents.removeListener('change', onRevoked)
       }
-      const fail = (err: Error) => {
+      const fail = (err: Error, deferFence = false) => {
         cleanup()
         if (!settled) {
           settled = true
@@ -536,7 +584,9 @@ export class RemotePoolRelay {
         } catch (killErr) {
           void killErr
         }
-        this.fence(err.message)
+        if (!deferFence) {
+          this.fence(relayErrorCode(err))
+        }
       }
       const onRevoked = () => {
         if (!ready && this.revoked) {
@@ -556,8 +606,13 @@ export class RemotePoolRelay {
           this.observeFrame?.('tool', row)
           if (!ready && row?.kind === 'error' && isRemoteResourceCode(row.code)) {
             const memErr = nodeMemoryError(row.activeSessions, row.code)
-            this.memoryRefused = row.code
+            this.nodeAdmissionRefused = row.code
             throw memErr
+          }
+          if (!ready && row?.kind === 'error' && row.code === REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED) {
+            const capErr = nodeProfileCapacityError(row.cap, row.capDrift)
+            this.nodeAdmissionRefused = REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED
+            throw capErr
           }
           remotePoolNeed(
             !this.revoked &&
@@ -607,7 +662,12 @@ export class RemotePoolRelay {
         fail,
       )
       socket.once('close', () => {
-        if (!this.revoked) fail(new Error('REMOTE_TOOL_SOCKET_EXIT_UNKNOWN'))
+        if (!this.revoked) {
+          fail(
+            new Error('REMOTE_TOOL_SOCKET_EXIT_UNKNOWN'),
+            !ready && opts?.deferFenceOnExitUnknown === true,
+          )
+        }
       })
     })
   }
@@ -633,7 +693,7 @@ export class RemotePoolRelay {
         } catch (killErr) {
           void killErr
         }
-        this.fence(err.message)
+        this.fence(relayErrorCode(err))
       }
       const onRevoked = () => {
         if (!ready && this.revoked) {
@@ -657,8 +717,13 @@ export class RemotePoolRelay {
           if (!ready) {
             if (row.kind === 'error' && isRemoteResourceCode(row.code)) {
               const memErr = nodeMemoryError(row.activeSessions, row.code)
-              this.memoryRefused = row.code
+              this.nodeAdmissionRefused = row.code
               throw memErr
+            }
+            if (row.kind === 'error' && row.code === REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED) {
+              const capErr = nodeProfileCapacityError(row.cap, row.capDrift)
+              this.nodeAdmissionRefused = REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED
+              throw capErr
             }
             remotePoolNeed(row.kind === 'ready', row.kind === 'error' ? String(row.code) : 'REMOTE_APP_READY_INVALID')
             ready = true
@@ -1246,7 +1311,7 @@ export class RemotePoolRelay {
             pre.code === 'REMOTE_NODE_TASKS_EXHAUSTED'
               ? 'REMOTE_NODE_TASKS_EXHAUSTED'
               : 'REMOTE_NODE_MEMORY_EXHAUSTED'
-          this.memoryRefused = reason
+          this.nodeAdmissionRefused = reason
           throw nodeMemoryError(pre.activeSessions, reason)
         }
       }
@@ -1258,17 +1323,43 @@ export class RemotePoolRelay {
       } catch (err) {
         const mem = memoryRejection(err)
         if (mem && (mem.error === 'REMOTE_NODE_MEMORY_EXHAUSTED' || mem.error === 'REMOTE_NODE_TASKS_EXHAUSTED')) {
-          this.memoryRefused = mem.error
+          this.nodeAdmissionRefused = mem.error
         }
         throw err
       }
       remotePoolNeed(!this.revoked, 'REMOTE_REVOKED_AFTER_PROVISION')
+      let appSettled = false
+      let peerGraceTimer: ReturnType<typeof setTimeout> | undefined
+      const socketPromise = this.openSocket({ deferFenceOnExitUnknown: true }).catch((err) => {
+        if (!appSettled && err instanceof Error && err.message === 'REMOTE_TOOL_SOCKET_EXIT_UNKNOWN') {
+          peerGraceTimer = setTimeout(() => {
+            if (!appSettled && !this.revoked) {
+              this.fence('REMOTE_TOOL_SOCKET_EXIT_UNKNOWN')
+            }
+          }, PEER_STRUCTURED_ERROR_GRACE_MS)
+        }
+        throw err
+      })
+      const appPromise = this.openApp().finally(() => {
+        appSettled = true
+        if (peerGraceTimer) {
+          clearTimeout(peerGraceTimer)
+          peerGraceTimer = undefined
+        }
+      })
       const [socketOutcome, appOutcome] = await Promise.allSettled([
-        this.openSocket(),
-        this.openApp(),
+        socketPromise,
+        appPromise,
       ])
-      if (socketOutcome.status === 'rejected') throw socketOutcome.reason
-      if (appOutcome.status === 'rejected') throw appOutcome.reason
+      if (peerGraceTimer) {
+        clearTimeout(peerGraceTimer)
+        peerGraceTimer = undefined
+      }
+      const openFailure = pickParallelOpenFailure(socketOutcome, appOutcome)
+      if (openFailure !== undefined) {
+        this.fence(relayErrorCode(openFailure))
+        throw openFailure
+      }
       remotePoolNeed(!this.revoked, 'REMOTE_REVOKED_AFTER_APP')
 
       const initReply = await this.dispatchCommand(
@@ -1881,7 +1972,9 @@ export class RemotePoolRelay {
         hostStartAttempted: this.turnHostAttempted,
         userSubmitted: this.dispatching,
         remoteStopped: proof.remoteStopped && this.localStopped,
-        ...(this.memoryRefused ? { nodeAdmissionRejected: true, nodeAdmissionReason: this.memoryRefused } : {}),
+        ...(this.nodeAdmissionRefused
+          ? { nodeAdmissionRejected: true, nodeAdmissionReason: this.nodeAdmissionRefused }
+          : {}),
       })
       remotePoolNeed(proof.remoteStopped && this.localStopped, 'REMOTE_STOP_UNKNOWN')
       if (this.financeTurn && (this.active || this.starting) && !this.dispatching) {

@@ -506,12 +506,13 @@ class MockThreeLayerPgPool implements PgTransactionPool {
       !sql.includes('FROM request_finalize_journal') &&
       sql.startsWith('SELECT')
     ) {
-      if (sql.includes('COUNT(*)::int AS profile_used')) {
+      if (sql.includes('AS profile_used')) {
         const pid = String(params[0])
-        const count = db.remoteBindings.filter(
+        const activeRows = db.remoteBindings.filter(
           (b) => b.profileId === pid && b.state !== 'released',
-        ).length
-        return { rows: [{ profile_used: count }], rowCount: 1 }
+        )
+        const groups = new Set(activeRows.map((b) => b.sessionKey))
+        return { rows: [{ profile_used: groups.size, group_lanes: 0 }], rowCount: 1 }
       }
       const uidStr = String(params[0])
       const sessKey = String(params[1])

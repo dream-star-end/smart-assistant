@@ -10,7 +10,12 @@ import {
 import { useMemo } from "react";
 import type { MarketplaceMyPublish } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { MyPublishesSection, type ScopedPublishesState } from "../publish";
+import {
+  MyPublishesSection,
+  PublishStatusBadge,
+  buildPublishGroupMap,
+  type ScopedPublishesState,
+} from "../publish";
 import { Button, Spinner } from "../ui";
 import { ExpertAvatar } from "../ui/ExpertAvatar";
 import { WorkspaceCatalogGrid } from "../ui/WorkspaceCatalogGrid";
@@ -86,8 +91,10 @@ export function MyExpertsView({
   onEditAndResubmit,
 }: MyExpertsViewProps) {
   const needle = searchQuery.trim();
-  const showCompactPublishes =
-    mineFilter === "all" && !needle && (publishes.items.length > 0 || Boolean(publishes.error));
+  const publishBySlug = useMemo(
+    () => buildPublishGroupMap(publishes.items),
+    [publishes.items],
+  );
 
   const filterPills = useMemo<WorkspaceFilterPill<MyExpertsFilterId>[]>(
     () =>
@@ -173,34 +180,13 @@ export function MyExpertsView({
           />
         </div>
       ) : (
-        <>
-          {showCompactPublishes && (
-            <div data-testid="my-experts-publishes-summary">
-              <MyPublishesSection
-                kind="agent"
-                variant="compact"
-                items={publishes.items}
-                loading={publishes.loading}
-                error={publishes.error}
-                busyVersionId={publishes.busyVersionId}
-                busySlug={publishes.busySlug}
-                onRefresh={() => void publishes.refresh()}
-                onPublishNew={onPublishNew}
-                onViewAll={() => onMineFilterChange("published")}
-                onEditAndResubmit={onEditAndResubmit}
-                onWithdraw={(row) => void publishes.withdraw(row)}
-                onUnlist={(row) => void publishes.unlist(row)}
-              />
-            </div>
-          )}
-
-          <WorkspaceCatalogGrid
-            items={items}
-            getKey={(item) => item.slug}
-            as="section"
-            ariaLabel="我的专家列表"
-            gridTestId="my-experts-grid"
-            columns="two"
+        <WorkspaceCatalogGrid
+          items={items}
+          getKey={(item) => item.slug}
+          as="section"
+          ariaLabel="我的专家列表"
+          gridTestId="my-experts-grid"
+          columns="two"
             empty={{
               icon: needle || mineFilter !== "all" ? SearchX : Users,
               wrapperClassName: "oc-skill-store-card py-10",
@@ -230,6 +216,7 @@ export function MyExpertsView({
               const isSummoningThis = summoning && summoningTargetKey === `expert:${item.slug}`;
               const quickChatLabel = isActive ? "继续对话" : "对话";
               const identityBadge = resolveIdentityBadge(item);
+              const publishGroup = publishBySlug.get(item.slug);
               const needsAuth = item.needsAuthorization.length > 0 || !item.ready;
 
               return (
@@ -276,6 +263,9 @@ export function MyExpertsView({
                       >
                         {identityBadge.label}
                       </span>
+                      {publishGroup && (
+                        <PublishStatusBadge group={publishGroup} slug={item.slug} />
+                      )}
                       {isActive && (
                         <span className="inline-flex shrink-0 items-center rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
                           当前
@@ -361,7 +351,6 @@ export function MyExpertsView({
               );
             }}
           />
-        </>
       )}
     </div>
   );

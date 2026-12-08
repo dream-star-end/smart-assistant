@@ -2334,5 +2334,47 @@ describe("userChatBridgeRemotePoolSeal — Codex & Antigravity local fallback + 
     assert.equal(nonDrainingCalls, 1, "non-draining errors must not trigger draining retry loop");
     assert.deepEqual(nonDrainingSleeps, []);
     assert.equal(nonDrainingRejects[0]?.code, "REMOTE_NATIVE_UNAVAILABLE");
+
+    // 4) OCV5-1132: capacity exhaustion (direct or wrapped as cause of REMOTE_LANE_UNAVAILABLE)
+    //    surfaces structured capacity error code + readable Chinese copy (not REMOTE_NATIVE_UNAVAILABLE)
+    for (const [thrownErr, expectedCode] of [
+      [new Error("REMOTE_LANE_CAPACITY_EXHAUSTED"), "REMOTE_LANE_CAPACITY_EXHAUSTED"],
+      [
+        new Error("REMOTE_LANE_UNAVAILABLE", {
+          cause: new Error("REMOTE_LANE_CAPACITY_EXHAUSTED"),
+        }),
+        "REMOTE_LANE_CAPACITY_EXHAUSTED",
+      ],
+      [
+        Object.assign(new Error("REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED: full"), {
+          code: "REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED",
+        }),
+        "REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED",
+      ],
+    ] as const) {
+      const capRejects: Array<{ code: string; message: string; reason: string }> = [];
+      const resCap: unknown = await resolveRemotePoolBackendAndSeal({
+        uid: 3,
+        containerId: 7453,
+        sessionKey: backend.sessionKey,
+        exec,
+        billingRequestId: "dddddddddddddddddddddddddddddddd",
+        authorityTurnId: `turn-1132-${expectedCode}`,
+        log: null,
+        cc5BackendSelector: async () => {
+          throw thrownErr;
+        },
+        readEpochAtSign: async () => snapshot.securityEpoch,
+        signAuthorityBundle: signExec,
+        reject: async (code: string, message: string, reason: string): Promise<null> => {
+          capRejects.push({ code, message, reason });
+          return null;
+        },
+      });
+      assert.equal(resCap, null);
+      assert.equal(capRejects.length, 1);
+      assert.equal(capRejects[0]?.code, expectedCode);
+      assert.match(capRejects[0]?.message ?? "", /并发槽位已满/);
+    }
   });
 });

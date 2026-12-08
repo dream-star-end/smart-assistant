@@ -1,7 +1,7 @@
 /**
  * Generic `remote-driver-v4` lane placement and binding lifecycle (`AC-4`, `AC-5`, `AC-6`).
  */
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { RemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
@@ -59,6 +59,24 @@ import {
 const DEFAULT_BINDING_TTL_MS = 24 * 60 * 60_000
 const SHA256_RE = /^[a-f0-9]{64}$/
 const STICKY_HOME_DRIVERS = new Set(['antigravity'])
+export const SLOT_GROUP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+export const MAX_LANES_PER_SLOT_GROUP = 16
+
+/**
+ * Deterministically derives the remote-pool concurrency slot group ID from `(uid, rootSessionKey)`.
+ * A coordinator session and its verified swarm/delegate child lanes share one `slotGroupId` so the
+ * entire swarm consumes a single profile concurrency slot while node memory/tasks remain per-lane.
+ */
+export function computeRemoteSlotGroupId(
+  uid: number | string | bigint,
+  rootSessionKey: string,
+): string {
+  const digest = createHash('sha256')
+    .update(`remote-slot-group:v1:${String(uid)}:${rootSessionKey}`)
+    .digest('hex')
+    .slice(0, 16)
+  return `sg-${digest}`
+}
 
 function need(condition: unknown, code = 'REMOTE_DRIVER_PLACEMENT_INVALID'): asserts condition {
   if (!condition) throw new Error(code)
@@ -85,6 +103,7 @@ export interface PlaceRemoteDriverLaneInput {
   readonly containerDbId: string
   readonly dockerId: string
   readonly sessionKey?: string
+  readonly slotGroupSessionKey?: string
   readonly canonicalModel: string
   readonly driverId: string
   readonly preferredProfileId?: string
@@ -311,6 +330,19 @@ export async function placeRemoteDriverLane(
     effectiveSessionKey = input.sessionKey
   }
 
+  let slotGroupRootSessionKey = effectiveSessionKey
+  if (!input.verificationRun && input.slotGroupSessionKey !== undefined) {
+    need(
+      typeof input.slotGroupSessionKey === 'string' &&
+        input.slotGroupSessionKey.length > 0 &&
+        input.slotGroupSessionKey.length <= 512 &&
+        !isReservedVerificationSessionKey(input.slotGroupSessionKey),
+      'REMOTE_PLACEMENT_SLOT_GROUP_INVALID',
+    )
+    slotGroupRootSessionKey = input.slotGroupSessionKey
+  }
+  const slotGroupId = computeRemoteSlotGroupId(uidStr, slotGroupRootSessionKey)
+
   const legacyProfileEngine = legacyProfileEngineForAuthority(reg.authorityEngine)
   const legacyBindEngine = legacyBindingEngineForAuthority(reg.authorityEngine)
 
@@ -384,7 +416,7 @@ export async function placeRemoteDriverLane(
         const used = Number(
           (
             await client.query<{ profile_used: number }>(
-              `SELECT COUNT(*)::int AS profile_used
+              `SELECT COUNT(DISTINCT COALESCE(recovery_spec->'spec'->'manifest'->>'slotGroupId', session_key))::int AS profile_used
                FROM remote_agent_bindings
               WHERE profile_id = $1 AND state <> 'released'`,
               [cand.profile_id],
@@ -496,6 +528,8 @@ export async function placeRemoteDriverLane(
           reg,
           canonicalModel: input.canonicalModel,
           requiredCapabilities: input.requiredCapabilities,
+          slotGroupId,
+          maxLanesPerSlotGroup: MAX_LANES_PER_SLOT_GROUP,
           nowMs,
           maxProbeAgeMs,
           testFaultSandboxMode: options.testFaultSandboxMode,
@@ -593,6 +627,7 @@ export async function placeRemoteDriverLane(
         coreDigest: reg.coreDigest,
         nativeSessionId: sticky?.native_session_id ?? null,
         maxConcurrentLanes: effectiveCap,
+        slotGroupId,
         ...(options.maxSliceMemoryBytes !== undefined
           ? { maxSliceMemoryBytes: options.maxSliceMemoryBytes }
           : {}),

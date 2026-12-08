@@ -610,6 +610,7 @@ test('RemotePoolSshHost acquires and releases mux leases on control() and open()
 
 test('RemotePoolRelay forwards effort on initialize/resume, skips fresh preflight, and opens tool-socket + launch in parallel', async (t) => {
   const fx = makeSignedAdmitFixtures(t)
+  const turn1 = fx.signTurn('cap-socket')
   let preflightCalls = 0
   const openOrder: string[] = []
   let sockFake: ReturnType<typeof createFakeChild> | undefined
@@ -698,6 +699,7 @@ test('RemotePoolRelay forwards effort on initialize/resume, skips fresh prefligh
 
   // Rebuild with fresh authority replay set for valid admit with effort='xhigh'.
   const fx2 = makeSignedAdmitFixtures(t)
+  const turn2 = fx2.signTurn('cap-race')
   const relay2 = new RemotePoolRelay({
     binding: fx2.binding,
     keys: fx2.keys,
@@ -780,6 +782,7 @@ test('RemotePoolRelay forwards effort on initialize/resume, skips fresh prefligh
 
 test('RemotePoolRelay still executes host.preflight() when initialPreflightPassedAt is stale, and fast-fails peer channel on parallel open error', async (t) => {
   const fx = makeSignedAdmitFixtures(t)
+  const turn1 = fx.signTurn('cap-socket')
   let preflightCalls = 0
   let sockFake: ReturnType<typeof createFakeChild> | undefined
   let appFake: ReturnType<typeof createFakeChild> | undefined
@@ -1088,6 +1091,7 @@ test('Bug 1B: RemotePoolSshHost retries transient exit-126 recycle-app/fence-sto
 
 test('Bug 1B e2e: warm RemotePoolRelay project-switch instructions change survives transient recycle-app exit-126 via RemotePoolSshHost retry without fencing', async (t) => {
   const fx = makeSignedAdmitFixtures(t)
+  const turn1 = fx.signTurn('cap-socket')
   const bootId = randomUUID()
   const identityFields = {
     version: REMOTE_DRIVER_PROTOCOL_VERSION,
@@ -1227,4 +1231,174 @@ test('Bug 1B e2e: warm RemotePoolRelay project-switch instructions change surviv
   await relay.handleControl('/stop', fx.scope)
   sockFake?.finish(0)
   appFake?.finish(0)
+})
+
+test('OCV5-1132: RemotePoolRelay parses tool-socket REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED frame and preserves it over REMOTE_TOOL_SOCKET_EXIT_UNKNOWN race', async (t) => {
+  const fx = makeSignedAdmitFixtures(t)
+  const turn1 = fx.signTurn('cap-socket')
+
+  // Case 1: Upgraded remote node emits structured REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED on tool-socket.
+  const stopReasons1: Array<{ nodeAdmissionRejected?: boolean; nodeAdmissionReason?: string }> = []
+  const finance1 = {
+    async admit(input: Parameters<typeof fx.finance.admit>[0]) {
+      const turn = await fx.finance.admit(input)
+      return {
+        ...turn,
+        async stop(stopInput: Parameters<typeof turn.stop>[0]) {
+          stopReasons1.push({
+            nodeAdmissionRejected: stopInput.nodeAdmissionRejected,
+            nodeAdmissionReason: stopInput.nodeAdmissionReason,
+          })
+          await turn.stop(stopInput)
+        },
+      }
+    },
+  }
+  let sock1: ReturnType<typeof createFakeChild> | undefined
+  let app1: ReturnType<typeof createFakeChild> | undefined
+  const host1: RemotePoolHostPort = {
+    async preflight() {
+      return { memoryOk: true, activeSessions: 0 }
+    },
+    async provision() {},
+    open(role) {
+      const fake = createFakeChild()
+      if (role === 'tool-socket') {
+        sock1 = fake
+        setImmediate(() => {
+          fake.emitStdout(
+            JSON.stringify({
+              version: 4,
+              kind: 'error',
+              code: 'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED',
+              cap: 8,
+              capDrift: false,
+            }),
+          )
+          fake.finish(126)
+        })
+      } else {
+        app1 = fake
+      }
+      return fake.child
+    },
+    async stop() {
+      sock1?.finish(0)
+      app1?.finish(0)
+      return { remoteStopped: true }
+    },
+  }
+  const relay1 = new RemotePoolRelay({
+    binding: fx.binding,
+    keys: fx.keys,
+    host: host1,
+    spec: fx.spec,
+    journalDir: join(fx.dir, 'journal-cap-socket'),
+    finance: finance1,
+    worker: fx.worker,
+    initialPreflightPassedAt: Date.now(),
+  })
+  await assert.rejects(
+    relay1.handleControl('/admit', {
+      ...fx.scope,
+      authority: turn1.authority,
+      lease: turn1.lease,
+      turnKey: turn1.turnKey,
+      catalog: fx.catalog,
+    }),
+    (err: unknown) =>
+      err instanceof Error &&
+      (err as { code?: string; cap?: number; capDrift?: boolean }).code ===
+        'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED' &&
+      (err as { cap?: number }).cap === 8 &&
+      (err as { capDrift?: boolean }).capDrift === false &&
+      /并发槽位已满/.test(err.message),
+  )
+  await relay1.handleControl('/tool/stopped', {
+    ...fx.scope,
+    authorityTurnId: turn1.authorityTurnId,
+    turnKey: turn1.turnKey,
+  })
+  assert.equal(relay1.fenceReason, 'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED')
+  assert.equal(stopReasons1[0]?.nodeAdmissionRejected, true)
+  assert.equal(stopReasons1[0]?.nodeAdmissionReason, 'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED')
+
+  // Case 2: Un-upgraded remote node race — tool-socket exits 126 with no stdout BEFORE launch
+  // emits structured REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED. Relay MUST preserve the real capacity error!
+  const fx2 = makeSignedAdmitFixtures(t)
+  const turn2 = fx2.signTurn('cap-race')
+  let sock2: ReturnType<typeof createFakeChild> | undefined
+  let app2: ReturnType<typeof createFakeChild> | undefined
+  const host2: RemotePoolHostPort = {
+    async preflight() {
+      return { memoryOk: true, activeSessions: 0 }
+    },
+    async provision() {},
+    open(role) {
+      const fake = createFakeChild()
+      if (role === 'tool-socket') {
+        sock2 = fake
+        setTimeout(() => fake.finish(126), 10)
+      } else {
+        app2 = fake
+        setTimeout(() => {
+          fake.emitStdout(
+            JSON.stringify({
+              version: 4,
+              driverId: fx2.spec.manifest.driverId,
+              engineId: fx2.spec.manifest.engineId,
+              operationId: fx2.spec.manifest.operationId,
+              runId: fx2.spec.manifest.runId,
+              generation: fx2.spec.manifest.generation,
+              profileId: fx2.spec.manifest.profileId,
+              authEpoch: fx2.spec.manifest.authEpoch,
+              kind: 'error',
+              seq: 1,
+              code: 'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED',
+              cap: 5,
+              capDrift: true,
+            }),
+          )
+          fake.finish(126)
+        }, 40)
+      }
+      return fake.child
+    },
+    async stop() {
+      sock2?.finish(0)
+      app2?.finish(0)
+      return { remoteStopped: true }
+    },
+  }
+  const relay2 = new RemotePoolRelay({
+    binding: fx2.binding,
+    keys: fx2.keys,
+    host: host2,
+    spec: fx2.spec,
+    journalDir: join(fx2.dir, 'journal-cap-race'),
+    finance: fx2.finance,
+    worker: fx2.worker,
+    initialPreflightPassedAt: Date.now(),
+  })
+  await assert.rejects(
+    relay2.handleControl('/admit', {
+      ...fx2.scope,
+      authority: turn2.authority,
+      lease: turn2.lease,
+      turnKey: turn2.turnKey,
+      catalog: fx2.catalog,
+    }),
+    (err: unknown) =>
+      err instanceof Error &&
+      (err as { code?: string; cap?: number; capDrift?: boolean }).code ===
+        'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED' &&
+      (err as { cap?: number }).cap === 5 &&
+      (err as { capDrift?: boolean }).capDrift === true,
+  )
+  await relay2.handleControl('/tool/stopped', {
+    ...fx2.scope,
+    authorityTurnId: turn2.authorityTurnId,
+    turnKey: turn2.turnKey,
+  })
+  assert.equal(relay2.fenceReason, 'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED')
 })

@@ -4,6 +4,7 @@ import type { RemoteMcpServerView } from "../../../lib/remoteMcpApi";
 import type { AuthSession, MarketplaceMyPublish } from "../../../lib/types";
 import { MyPublishesSection, type ScopedPublishesState } from "../../publish";
 import { Button, Sheet } from "../../ui";
+import { PluginBrandIcon } from "./PluginBrandIcon";
 import { RemoteMcpSection } from "./RemoteMcpSection";
 
 export interface PluginDeveloperDrawerProps {
@@ -159,6 +160,9 @@ export function PluginDeveloperDrawer({
               }
               onWithdraw={(row) => void publishes.withdraw(row)}
               onUnlist={(row) => void publishes.unlist(row)}
+              renderItemIcon={(row, size) => (
+                <PluginBrandIcon slug={row.slug} name={row.name} size={size} />
+              )}
             />
           ) : null}
         </div>

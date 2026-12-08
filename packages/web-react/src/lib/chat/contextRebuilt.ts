@@ -1,6 +1,38 @@
 import type { ContextRebuiltWire } from "./frames";
-import type { ChatSession } from "./model";
+import type { ChatMessage, ChatSession } from "./model";
 import { contextRebuiltNotice } from "./pure";
+
+const CONTEXT_REBUILT_TEXT_RE =
+  /^(?:换了模型引擎，已用最近|原会话没能直接续上，已用最近|已重新加载会话上下文)/;
+
+/** Single source of truth for identifying `sys.context_rebuilt` timeline divider rows. */
+export function contextRebuiltDividerLabel(
+  msg: Pick<ChatMessage, "id" | "role" | "text"> | null | undefined,
+): string | null {
+  if (!msg || msg.role !== "system") return null;
+  const text = msg.text ?? "";
+  const isRebuilt =
+    (typeof msg.id === "string" && msg.id.startsWith("sys-ctxrebuild-")) ||
+    CONTEXT_REBUILT_TEXT_RE.test(text);
+  if (!isRebuilt) return null;
+  return text.includes("换了模型引擎") ? "已切换模型，保留近期对话" : "已衔接近期对话，可继续交流";
+}
+
+export function isContextRebuiltMessage(
+  msg: Pick<ChatMessage, "id" | "role" | "text"> | null | undefined,
+): boolean {
+  return contextRebuiltDividerLabel(msg) !== null;
+}
+
+/** Extract the reconstructed message count from a context-rebuilt notice text, if present. */
+export function contextRebuiltMessageCount(
+  msg: Pick<ChatMessage, "text"> | null | undefined,
+): number | undefined {
+  const match = /最近\s*(\d+)\s*条/.exec(msg?.text ?? "");
+  if (!match) return undefined;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
 
 /**
  * `sys.context_rebuilt` → 时间线上的一条系统提示(W3)。

@@ -168,8 +168,8 @@ function createPlacementTxMockPool(opts: {
     if (norm.includes('FROM remote_model_offers')) {
       return { rows: buildOfferRows(norm.includes('FOR UPDATE')), rowCount: 2 }
     }
-    if (norm.includes('SELECT COUNT(*)::int AS profile_used FROM remote_agent_bindings')) {
-      return { rows: [{ profile_used: 0 }], rowCount: 1 }
+    if (norm.includes('AS profile_used') && norm.includes('FROM remote_agent_bindings')) {
+      return { rows: [{ profile_used: 0, group_lanes: 0 }], rowCount: 1 }
     }
     if (norm.includes('FROM request_finalize_journal')) {
       return opts.pendingBillingJournal ? { rows: [{ '?column?': 1 }], rowCount: 1 } : { rows: [], rowCount: 0 }

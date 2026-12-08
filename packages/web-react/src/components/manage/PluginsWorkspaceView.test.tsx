@@ -380,14 +380,20 @@ describe("PluginsWorkspaceView", () => {
 
     renderView();
 
-    // 1. 进入「我的插件」，直接可见社区插件发布记录、驳回理由与撤回操作
+    // 1. 进入「我的插件」→「全部」不再置顶社区发布面板，切到「我发布的」可见完整记录、品牌图标与撤回操作
     fireEvent.click(await screen.findByTestId("my-plugins-entry-card"));
+    expect(await screen.findByTestId("plugins-workspace-grid")).toBeInTheDocument();
+    expect(screen.queryByTestId("my-plugins-publishes-section")).not.toBeInTheDocument();
+    expect(screen.getByTestId("my-plugins-published-count")).toHaveTextContent("2");
+
+    fireEvent.click(screen.getByTestId("my-plugins-published-filter-pill"));
     const myPublishesBox = await screen.findByTestId("my-plugins-publishes-section");
     expect(within(myPublishesBox).getByText("Linear 同步插件")).toBeInTheDocument();
     expect(within(myPublishesBox).getByText("Jira 助手插件")).toBeInTheDocument();
     expect(
       within(myPublishesBox).getByText(/请补充只读探针接口并收紧域名白名单/),
     ).toBeInTheDocument();
+    expect(myPublishesBox.querySelector('[data-brand-icon]')).not.toBeNull();
 
     // 撤回待审版本
     const pendingRow = within(myPublishesBox).getByTestId("my-publish-row-ver-pending-1");

@@ -6,7 +6,12 @@
  */
 import { request as httpRequest } from 'node:http'
 import type { RemotePendingToolRequest } from '@openclaude/protocol'
-import { isRemoteResourceCode, nodeMemoryError } from '../execEnv/remoteNodeMemory.js'
+import {
+  REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED,
+  isRemoteResourceCode,
+  nodeMemoryError,
+  nodeProfileCapacityError,
+} from '../execEnv/remoteNodeMemory.js'
 import {
   readRemotePoolBinding,
   remotePoolLanePaths,
@@ -62,12 +67,20 @@ export function pauseRemoteTransport(ms: number): Promise<void> {
 
 function parseControlErrorBody(text: string): Error | null {
   try {
-    const parsedErr = JSON.parse(text) as { error?: unknown; activeSessions?: unknown }
+    const parsedErr = JSON.parse(text) as {
+      error?: unknown
+      activeSessions?: unknown
+      cap?: unknown
+      capDrift?: unknown
+    }
     if (isRemoteResourceCode(parsedErr.error)) {
       return nodeMemoryError(
         typeof parsedErr.activeSessions === 'number' ? parsedErr.activeSessions : 0,
         parsedErr.error,
       )
+    }
+    if (parsedErr.error === REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED) {
+      return nodeProfileCapacityError(parsedErr.cap, parsedErr.capDrift)
     }
     if (typeof parsedErr.error === 'string' && /^[A-Z][A-Z0-9_]+$/.test(parsedErr.error)) {
       return new Error(parsedErr.error)

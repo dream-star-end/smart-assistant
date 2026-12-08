@@ -353,6 +353,14 @@ export type ChatMessage = {
   _errorDetail?: string;
   /** 服务端给的人话错误(错误帧 / 终态卡上的 userError)。正文只用它,错误码只进技术详情。 */
   _userError?: UserError;
+  /** View-only (projected by timelineProjection): underlying failure diagnostics merged
+   * from a suppressed automatic-recovery attempt into the terminal give-up card. */
+  _mergedFailureCause?: {
+    errorCode?: string;
+    requestId?: string;
+    attemptClientMessageId?: string;
+    detail?: string;
+  };
   /**
    * 错误卡第一次提交时写死的展示。之后错误码、免单、历史同步都不得改颜色、标题或正文。
    * `silent` = 这一轮不出现错误卡（点停 / 计划内重启 / 容器回收）。
