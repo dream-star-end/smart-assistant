@@ -329,4 +329,86 @@ describe("projectTimelineMessages OCV5-1132 recovery give-up & context-rebuilt r
       "a2",
     ]);
   });
+
+  test("reproduces webmxeo7pnfpwg1gf (OCV5-1143): hides context-rebuilt divider on first-turn recovery even when messageCount > 1 and tool steps ran", () => {
+    const messages: ChatMessage[] = [
+      mk("user", {
+        id: "m-mxeo8a0l-d-37zs",
+        text: "商业版用户4是要圆桌模式好像有些问题，去看看有啥问题",
+        ts: 1000,
+      }),
+      mk("tool", {
+        id: "agy-4efc752d-3",
+        toolName: "Bash",
+        _completed: true,
+        _clientMessageId: "m-mxeo8a0l-d-37zs",
+        ts: 1100,
+      }),
+      mk("assistant", {
+        id: "srv-err-1",
+        text: "",
+        _clientMessageId: "m-mxeo8a0l-d-37zs",
+        _errorCode: "UPSTREAM_FAILED",
+        _errorHeldForRecovery: true,
+        ts: 1200,
+      }),
+      mk("user", {
+        id: "m-recover-2l1ibffj6ts8m",
+        text: "↻ 自动从断点继续",
+        _automaticRecovery: true,
+        _recoveryOfClientMessageId: "m-mxeo8a0l-d-37zs",
+        ts: 1300,
+      }),
+      mk("system", {
+        id: "sys-ctxrebuild-webmxeo7pnfpwg1gf-nm-recover-2l1ibffj6ts8m:main",
+        text: "原会话没能直接续上，已用最近 4 条对话重建上下文。更早的细节助手可能记不全，如需引用旧内容可直接粘贴。",
+        _source: "local",
+        _clientMessageId: "m-recover-2l1ibffj6ts8m",
+        ts: 1310,
+      }),
+      mk("tool", {
+        id: "agy-ec3e1680-5",
+        toolName: "Bash",
+        _completed: true,
+        _clientMessageId: "m-recover-2l1ibffj6ts8m",
+        ts: 1400,
+      }),
+      mk("assistant", {
+        id: "a1-final",
+        text: "已排查完毕",
+        _clientMessageId: "m-recover-2l1ibffj6ts8m",
+        ts: 1500,
+      }),
+    ];
+
+    const ids = projectTimelineMessages(messages, "webmxeo7pnfpwg1gf").renderableMessages.map(
+      (m) => m.id,
+    );
+    expect(ids).not.toContain("sys-ctxrebuild-webmxeo7pnfpwg1gf-nm-recover-2l1ibffj6ts8m:main");
+    expect(ids).toEqual(["m-mxeo8a0l-d-37zs", "agy-4efc752d-3", "agy-ec3e1680-5", "a1-final"]);
+  });
+
+  test("OCV5-1143: hides first-turn recovery divider even before the synthetic m-recover user row is present in messages", () => {
+    const messages: ChatMessage[] = [
+      mk("user", { id: "u1", text: "帮我查一下状态", ts: 1000 }),
+      mk("tool", { id: "t1", toolName: "Bash", _completed: true, _clientMessageId: "u1", ts: 1100 }),
+      mk("system", {
+        id: "sys-ctxrebuild-s-live-nm-recover-live1:main",
+        text: "原会话没能直接续上，已用最近 4 条对话重建上下文。",
+        _source: "local",
+        _clientMessageId: "m-recover-live1",
+        ts: 1200,
+      }),
+      mk("tool", {
+        id: "t2",
+        toolName: "Bash",
+        _completed: true,
+        _clientMessageId: "m-recover-live1",
+        ts: 1300,
+      }),
+    ];
+
+    const ids = projectTimelineMessages(messages, "s-live").renderableMessages.map((m) => m.id);
+    expect(ids).toEqual(["u1", "t1", "t2"]);
+  });
 });

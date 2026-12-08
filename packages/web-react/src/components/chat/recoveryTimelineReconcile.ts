@@ -188,8 +188,11 @@ function isSubstantiveNonErrorOutput(m: ChatMessage): boolean {
  *    non-error output;
  * 2. Belonging to a turn lineage that only failed/retried with no visible
  *    non-error output;
- * 3. On the very first turn with no prior visible conversation when the notice
- *    does not represent prior multi-message history.
+ * 3. On the very first turn with no prior visible conversation when:
+ *    - the divider belongs to a recovery attempt or failed/retried first turn
+ *      (rebuilding only from the same first turn's tool/error records, even
+ *      when `messageCount > 1`), OR
+ *    - the notice does not represent prior multi-message history (`count <= 1`).
  */
 export function collectSuppressedContextRebuiltIds(
   safeMessages: readonly ChatMessage[],
@@ -200,6 +203,7 @@ export function collectSuppressedContextRebuiltIds(
 
   const userIds = new Set<string>();
   const automaticRecoveryUserIds = new Set<string>();
+  const recoveryControlUserIds = new Set<string>();
   const productiveAttemptIds = new Set<string>();
   const productiveRootIds = new Set<string>();
   const failedOrRetriedRootIds = new Set<string>();
@@ -208,18 +212,23 @@ export function collectSuppressedContextRebuiltIds(
   for (const m of safeMessages) {
     if (m.role === "user" && isNonEmptyId(m.id)) {
       userIds.add(m.id);
-      if (isRecoveryControlUserTurn(m) && m._automaticRecovery === true) {
-        automaticRecoveryUserIds.add(m.id);
+      if (isRecoveryControlUserTurn(m)) {
+        recoveryControlUserIds.add(m.id);
+        if (m._automaticRecovery === true) {
+          automaticRecoveryUserIds.add(m.id);
+        }
       }
     }
   }
 
   let currentUserId: string | undefined;
+  let lastNonRecoveryRootId: string | undefined;
   let seenVisibleConversation = false;
   const ctxRows: Array<{
     msg: ChatMessage;
     attemptId?: string;
     rootId?: string;
+    fallbackRootId?: string;
     hadPriorAtRow: boolean;
   }> = [];
 
@@ -228,6 +237,7 @@ export function collectSuppressedContextRebuiltIds(
       currentUserId = m.id;
       const root = rootOf(m.id);
       if (!isRecoveryControlUserTurn(m)) {
+        lastNonRecoveryRootId = root;
         if (!rootHasPriorConversation.has(root)) {
           rootHasPriorConversation.set(root, seenVisibleConversation);
         }
@@ -248,6 +258,7 @@ export function collectSuppressedContextRebuiltIds(
         msg: m,
         attemptId,
         rootId,
+        fallbackRootId: lastNonRecoveryRootId,
         hadPriorAtRow: seenVisibleConversation,
       });
       continue;
@@ -275,23 +286,44 @@ export function collectSuppressedContextRebuiltIds(
     }
   }
 
-  for (const { msg, attemptId, rootId, hadPriorAtRow } of ctxRows) {
+  for (const { msg, attemptId, rootId, fallbackRootId, hadPriorAtRow } of ctxRows) {
     const isAutoRecoveryAttempt = Boolean(
       attemptId &&
         (automaticRecoveryUserIds.has(attemptId) || isRecoveryTurnClientMessageId(attemptId)),
+    );
+    const isRecoveryAttempt = Boolean(
+      isAutoRecoveryAttempt || (attemptId && recoveryControlUserIds.has(attemptId)),
     );
     if (isAutoRecoveryAttempt && attemptId && !productiveAttemptIds.has(attemptId)) {
       suppressed.add(msg.id);
       continue;
     }
-    if (rootId && failedOrRetriedRootIds.has(rootId) && !productiveRootIds.has(rootId)) {
+    const effectiveRootId =
+      rootId && rootHasPriorConversation.has(rootId)
+        ? rootId
+        : isRecoveryAttempt && fallbackRootId
+          ? fallbackRootId
+          : rootId;
+    if (
+      (rootId && failedOrRetriedRootIds.has(rootId) && !productiveRootIds.has(rootId)) ||
+      (effectiveRootId &&
+        failedOrRetriedRootIds.has(effectiveRootId) &&
+        !productiveRootIds.has(effectiveRootId))
+    ) {
       suppressed.add(msg.id);
       continue;
     }
-    const hasPrior = rootId
-      ? (rootHasPriorConversation.get(rootId) ?? hadPriorAtRow)
+    const hasPrior = effectiveRootId
+      ? (rootHasPriorConversation.get(effectiveRootId) ?? hadPriorAtRow)
       : hadPriorAtRow;
     if (!hasPrior) {
+      if (
+        isRecoveryAttempt ||
+        (effectiveRootId !== undefined && failedOrRetriedRootIds.has(effectiveRootId))
+      ) {
+        suppressed.add(msg.id);
+        continue;
+      }
       const count = contextRebuiltMessageCount(msg);
       if (count === undefined || count <= 1) {
         suppressed.add(msg.id);
