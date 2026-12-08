@@ -295,7 +295,7 @@ export function MyExpertsEntryCard({
             {!publishes.loading && publishes.pendingCount > 0
               ? ` · ${publishes.pendingCount} 个待审发布`
               : !publishes.loading && publishes.publishedCount > 0
-                ? ` · ${publishes.items.length} 个社区发布`
+                ? ` · ${publishes.publishedCount} 个社区发布`
                 : ""}
           </span>
         </span>
