@@ -52,6 +52,7 @@ import {
 } from '@openclaude/protocol'
 import { summarizePromptSlotBreakdown } from './promptSlots.js'
 import { classifyRunError } from './errorClassify.js'
+import { extractRemoteAdmissionErrorCode } from './execEnv/remoteNodeMemory.js'
 import type { GatewayEngineErrorEvent } from './ccbMessageParser.js'
 import type { TurnModelAuthority } from './subprocessRunner.js'
 import { applyEfficiencyToolObservation } from './agentEfficiencyGuard.js'
@@ -414,10 +415,11 @@ function submitEngineTurnAttempt(args: {
     state.closeHelpAttempt?.()
     const planned = host.shouldClassifyExitAsServiceRestart(session, state.runnerExitInfo)
     const reason = err instanceof Error ? err.message : String(err)
+    const admissionCode = planned ? undefined : extractRemoteAdmissionErrorCode(err)
     const persistence = state.requestTerminalPersistence(
       planned ? 'interrupted' : 'crashed',
       reason,
-      planned ? 'SERVICE_RESTART' : 'RUNNER_CRASHED',
+      planned ? 'SERVICE_RESTART' : (admissionCode ?? 'RUNNER_CRASHED'),
       planned ? 'no_response' : undefined,
     )
     host._trackPersistence(persistence)
@@ -552,7 +554,7 @@ function wireAndRunAttempt(
   runner.on('parse_error', events.handleParseError)
   runner.on('spawn', events.handleSpawn)
   runner.on('model_progress', events.handleModelProgress)
-  if (!runner.isRunning) events.emitStartupPhase('engine_starting')
+  if (!runner.isRunning && !runner.hasWarmProcess) events.emitStartupPhase('engine_starting')
   const capturedAbort = session._externalTurnAbort
   try {
     state.closeHelpAttempt = getSystemHelpRelay(host)?.openAttempt(

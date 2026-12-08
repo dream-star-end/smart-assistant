@@ -13,7 +13,7 @@ import {
 } from "../../../components/ui";
 import { KeyValue, PageHeader } from "../../components";
 import { adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 
 type PlanRow = {
   id: string;

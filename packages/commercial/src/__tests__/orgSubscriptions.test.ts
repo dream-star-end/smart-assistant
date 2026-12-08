@@ -22,6 +22,7 @@ import { Client } from "pg";
 import { createPool, closePool, setPoolOverride, resetPool } from "../db/index.js";
 import { query, tx } from "../db/queries.js";
 import { runMigrations } from "../db/migrate.js";
+import "../billing/orgLedger.js";
 import { spendTwoBucket } from "../billing/spend.js";
 import { createOrg } from "../org/orgs.js";
 import { getOrgSpendableForUser } from "../org/orgBilling.js";

@@ -46,6 +46,7 @@ export interface SessionHydrateResult {
 export interface SessionAuthorityRuntimePort {
   readonly isRemoteEnabled: boolean
   recordKnownEpoch(sessionKey: string, placementEpoch: number): void
+  adoptAuthorizedMigrationEpoch?(sessionKey: string, placementEpoch: number): void
   hydrateSessionIfMissing(sessionKey: string): Promise<SessionHydrateResult>
   syncResumeSnapshots(snapshots: readonly SessionResumeSyncSnapshot[]): void
   syncResumeReset(sessionKey: string, providerTag?: string): void

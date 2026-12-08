@@ -7,6 +7,7 @@ import type { Server as HttpServer } from "node:http";
 import type { Server as HttpsServer } from "node:https";
 import type IORedis from "ioredis";
 import { shutdownDurableMetricRollups } from "../admin/durableMetricRollups.js";
+import { setConfigSyncBus } from "../admin/configSyncBus.js";
 import { markGatewayShutdownEvidence } from "../billing/finalizeJournalReconciler.js";
 import { shutdownModelCatalogRuntime } from "../billing/modelCatalogRuntime.js";
 import { getImagePromoteScheduler } from "../compute-pool/imagePromote.js";
@@ -38,6 +39,7 @@ export interface CommercialShutdownHandles {
   codexRefreshActor?: { stop: () => void };
   subscriptionRolloverSweeper?: { stop: () => void };
   accountSlotReaper?: { stop: () => void };
+  configSyncBus?: { stop: () => Promise<void> };
   logLevelSync: { stop: () => void };
   codexDriftReconciler?: { stop: () => void };
   researchJobScheduler?: { stop: () => void };
@@ -135,6 +137,10 @@ export function createCommercialShutdown(handles: CommercialShutdownHandles): ()
       try { handles.accountSlotReaper.stop(); } catch { /* ignore */ }
     }
     try { handles.logLevelSync.stop(); } catch { /* ignore */ }
+    if (handles.configSyncBus) {
+      try { await handles.configSyncBus.stop(); } catch { /* ignore */ }
+      setConfigSyncBus(null);
+    }
     if (handles.codexDriftReconciler) {
       try { handles.codexDriftReconciler.stop(); } catch { /* ignore */ }
     }

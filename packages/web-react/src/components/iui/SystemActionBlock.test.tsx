@@ -201,20 +201,153 @@ describe("risk tier visual presentation and direct-applied receipt cards", () =>
     await screen.findByText("低风险");
   });
 
-  it("renders direct-applied low-risk receipt cleanly without confirmation controls", async () => {
+  it("renders direct-applied low-risk receipt as a compact card with structured change diff", async () => {
     const a = actions();
     a.getDetail = vi.fn(async (): Promise<SystemActionDetail> => ({
       ...detail(),
-      operationId: "sessions.archive.update",
-      title: "归档会话",
+      operationId: "projects.update",
+      title: "修改项目信息",
       state: "succeeded",
       preview: null,
-      result: { summary: "已归档会话「需求梳理」", completion: "done", effectReference: "session:s1" },
+      result: {
+        summary: "已更新项目「test」：已归档、已取消置顶。",
+        completion: "done",
+        effectReference: "project:p1",
+        changes: [
+          { label: "项目名称", after: "test" },
+          { label: "归档", before: "否", after: "是" },
+          { label: "置顶", before: "是", after: "否" },
+        ],
+      },
     }));
     render(view(a));
-    await screen.findByText("已归档会话「需求梳理」");
-    expect(screen.getByText("已完成")).toBeVisible();
+    await screen.findByText("已更新项目「test」：已归档、已取消置顶。");
+    expect(screen.getByText("修改项目信息")).toBeVisible();
     expect(screen.getByText("已生效")).toBeVisible();
+    expect(screen.getByLabelText("变更明细")).toBeVisible();
+    expect(screen.getByText("test")).toBeVisible();
+    expect(screen.getByText("归档")).toBeVisible();
     expect(screen.queryByRole("button", { name: "查看并确认" })).not.toBeInTheDocument();
+  });
+
+  it("hides opaque UUID/session scope IDs on the outer card while keeping human-readable scopes and modal review", async () => {
+    const a = actions();
+    const uuidScope = "9f7d6e5c-1234-4abc-9def-0123456789ab";
+    const uuidDetail: SystemActionDetail = {
+      ...detail(),
+      preview: {
+        ...detail().preview!,
+        scope: uuidScope,
+      },
+    };
+    a.getDetail = vi.fn(async () => uuidDetail);
+    a.getConfirmation = vi.fn(async () => ({
+      detail: uuidDetail,
+      nonce: "browser-only-confirmation-nonce",
+    }));
+
+    const r = render(view(a));
+    await screen.findByText("更改通知");
+    expect(screen.queryByText(uuidScope)).not.toBeInTheDocument();
+    expect(screen.queryByText("影响范围")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "查看并确认" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("影响范围")).toBeVisible();
+    expect(within(dialog).getByText(uuidScope)).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+
+    const b = actions();
+    b.identityKey = "readable-scope-identity";
+    r.rerender(view(b));
+    await screen.findByText("当前账号");
+    expect(screen.getByText("影响范围")).toBeVisible();
+  });
+
+  it("renders paired single-column compact diff with strikethrough before and bold after", async () => {
+    const a = actions();
+    a.getDetail = vi.fn(async (): Promise<SystemActionDetail> => ({
+      ...detail(),
+      preview: {
+        ...detail().preview!,
+        before: [
+          { label: "项目名称", value: "Demo" },
+          { label: "邮件通知", value: "开启" },
+          { label: "旧字段", value: "仅旧值" },
+        ],
+        after: [
+          { label: "项目名称", value: "Demo" },
+          { label: "邮件通知", value: "关闭" },
+          { label: "新字段", value: "仅新值" },
+        ],
+      },
+    }));
+
+    render(view(a));
+    const diffList = await screen.findByLabelText("变更明细");
+    expect(within(diffList).getByText("项目名称")).toBeVisible();
+    expect(within(diffList).getByText("Demo")).toBeVisible();
+    const beforeVal = within(diffList).getByText("开启");
+    const afterVal = within(diffList).getByText("关闭");
+    expect(beforeVal).toHaveClass("line-through");
+    expect(afterVal).toHaveClass("font-medium");
+    expect(within(diffList).getByText("仅旧值")).toBeVisible();
+    expect(within(diffList).getByText("仅新值")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "当前值" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "将更改为" })).not.toBeInTheDocument();
+  });
+
+  it("renders denied and expired actions as compact terminal status strips instead of full form frames", async () => {
+    const a = actions();
+    a.getDetail = vi.fn(async (): Promise<SystemActionDetail> => ({
+      ...detail(),
+      state: "denied",
+      preview: null,
+    }));
+    const { container, rerender } = render(view(a));
+    await screen.findByText("已忽略");
+    expect(container.querySelector('[data-iui="system-action-denied"]')).not.toBeNull();
+    expect(container.querySelector('[data-iui="form"]')).toBeNull();
+    expect(screen.getByText("已忽略此操作，未作任何更改。")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "刷新状态" })).not.toBeInTheDocument();
+
+    const b = actions();
+    b.identityKey = "expired-strip-identity";
+    b.getDetail = vi.fn(async (): Promise<SystemActionDetail> => ({
+      ...detail(),
+      state: "expired",
+      preview: null,
+    }));
+    rerender(view(b));
+    await screen.findByText("已过期");
+    expect(container.querySelector('[data-iui="system-action-expired"]')).not.toBeNull();
+    expect(container.querySelector('[data-iui="form"]')).toBeNull();
+    expect(screen.getByText("确认窗口已过期，如需执行请重新发起。")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(b.getDetail).toHaveBeenCalledTimes(2));
+  });
+
+  it("deduplicates do-not-resubmit warnings in unknown state even after reconcile failure", async () => {
+    const a = actions();
+    a.getDetail = vi.fn(async (): Promise<SystemActionDetail> => ({
+      ...detail(),
+      state: "unknown",
+      preview: null,
+      result: { summary: "等待外部响应", completion: "accepted" },
+    }));
+    a.reconcile = vi.fn(async () => {
+      throw new Error("network timeout");
+    });
+
+    render(view(a));
+    await screen.findByText("结果待核对");
+    expect(screen.getAllByText(/重复执行/)).toHaveLength(1);
+    expect(screen.getByText("等待外部响应")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "核对结果" }));
+    await waitFor(() => expect(a.reconcile).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole("button", { name: "核对结果" })).toBeEnabled());
+    expect(screen.getAllByText(/重复执行/)).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "刷新状态" })).toBeVisible();
   });
 });

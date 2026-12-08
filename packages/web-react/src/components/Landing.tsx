@@ -308,7 +308,10 @@ function HeroPrompt({ onStart }: { onStart: (prompt?: string) => void }) {
   }
 
   return (
-    <form onSubmit={onSubmit} className="mx-auto mt-10 w-full max-w-3xl text-left animate-in">
+    <form
+      onSubmit={onSubmit}
+      className="mx-auto mt-10 w-full max-w-3xl text-left [@media(max-height:740px)]:mt-6 animate-in"
+    >
       <div className="cj-prompt rounded-2xl">
         <label htmlFor="landing-prompt" className="sr-only">
           描述你想完成的任务
@@ -322,7 +325,7 @@ function HeroPrompt({ onStart }: { onStart: (prompt?: string) => void }) {
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
           placeholder={`例如：${HERO_EXAMPLES[placeholderIdx].prompt}`}
-          className="block max-h-[220px] min-h-[104px] w-full resize-none bg-transparent px-5 pt-5 text-[16px] leading-7 text-fg outline-none placeholder:text-faint sm:px-6"
+          className="block max-h-[220px] min-h-[104px] w-full resize-none bg-transparent px-5 pt-5 text-[16px] leading-7 text-fg outline-none placeholder:text-faint sm:px-6 [@media(max-height:740px)]:min-h-[84px] [@media(max-height:740px)]:pt-4"
         />
         <div className="flex items-center justify-between gap-3 px-3 pb-3 pt-1 sm:px-4">
           <span className="inline-flex min-w-0 items-center gap-1.5 truncate pl-2 text-[12px] text-faint">
@@ -731,15 +734,18 @@ export function Landing(props: {
             className="cj-grid-fade pointer-events-none absolute inset-x-0 top-0 h-[760px]"
           />
 
-          <div className="relative mx-auto max-w-6xl px-5 pb-14 pt-[148px] text-center sm:pt-[176px] md:pb-20">
+          <div
+            data-testid="landing-hero-container"
+            className="relative mx-auto max-w-6xl px-5 pb-14 pt-[148px] text-center sm:pt-[176px] md:pb-20 [@media(max-height:740px)]:pb-10 [@media(max-height:740px)]:pt-24"
+          >
             <span className="congjian-kicker animate-in">
               <span className="size-1.5 rounded-full bg-accent" />
               全能 Agent 工作台 · 多模型协作
             </span>
-            <h1 className="mx-auto mt-7 max-w-5xl text-balance text-[52px] font-semibold leading-[1.08] tracking-[-0.02em] text-fg sm:text-[68px] md:text-[92px] animate-in">
+            <h1 className="mx-auto mt-7 max-w-5xl text-balance text-[52px] font-semibold leading-[1.08] tracking-[-0.02em] text-fg sm:text-[68px] md:text-[92px] [@media(max-height:740px)]:mt-4 [@media(max-height:740px)]:text-4xl sm:[@media(max-height:740px)]:text-5xl md:[@media(max-height:740px)]:text-6xl animate-in">
               让复杂，<span className="congjian-hero-word">从简。</span>
             </h1>
-            <p className="mx-auto mt-6 max-w-2xl text-pretty text-[17px] leading-7 text-muted md:text-[19px] md:leading-8 animate-in">
+            <p className="mx-auto mt-6 max-w-2xl text-pretty text-[17px] leading-7 text-muted md:text-[19px] md:leading-8 [@media(max-height:740px)]:mt-3.5 [@media(max-height:740px)]:text-base [@media(max-height:740px)]:leading-6 animate-in">
               说出你的目标。从简拆解任务、调动模型与专家、用工具持续执行，直到交回能直接用的文档、表格、演示和代码。
             </p>
 

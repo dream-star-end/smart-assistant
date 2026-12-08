@@ -17,7 +17,10 @@ import {
   type PromptQueueClaimRequest,
   type PromptQueueOwner,
 } from '../promptQueue/pgPromptQueueStore.js'
+import { isPromptQueueV1Enabled } from '../agent-sandbox/containerRuntimeEnvHelpers.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from './util.js'
+
+export { isPromptQueueV1Enabled }
 
 import {
   PROMPT_QUEUE_MUTATION_PATH,
@@ -68,10 +71,6 @@ export type PromptQueueHandler = (
   res: ServerResponse,
   ctx: PromptQueueHandlerCtx,
 ) => Promise<void>
-
-export function isPromptQueueV1Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OC_PROMPT_QUEUE_V1 === '1'
-}
 
 export function makePromptQueueHandler(deps: PromptQueueHandlerDeps): PromptQueueHandler {
   const log = (deps.logger ?? rootLogger).child({ subsys: 'internalPromptQueue' })

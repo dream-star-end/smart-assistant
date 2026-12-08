@@ -154,7 +154,7 @@ export function SkillDetailModal({
         size="xl"
         mobile="fullscreen"
         hideClose
-        className="oc-surface-popover sm:bottom-auto sm:left-1/2 sm:right-auto sm:top-1/2 sm:h-[min(88dvh,680px)] sm:max-h-[88dvh] sm:w-[min(94vw,680px)] sm:max-w-[760px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl sm:border sm:border-border sm:p-0 md:h-[min(88dvh,680px)] md:w-[min(94vw,680px)] md:max-w-[760px] md:rounded-2xl"
+        className="oc-surface-popover sm:bottom-auto sm:left-1/2 sm:right-auto sm:top-1/2 sm:h-[min(88dvh,680px,calc(var(--oc-visual-height,100dvh)-24px))] sm:max-h-[min(88dvh,calc(var(--oc-visual-height,100dvh)-24px))] sm:w-[min(94vw,680px)] sm:max-w-[760px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl sm:border sm:border-border sm:p-0 md:h-[min(88dvh,680px,calc(var(--oc-visual-height,100dvh)-24px))] md:max-h-[min(88dvh,calc(var(--oc-visual-height,100dvh)-24px))] md:w-[min(94vw,680px)] md:max-w-[760px] md:rounded-2xl"
         bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
       >
         {s.view === "overview" ? (

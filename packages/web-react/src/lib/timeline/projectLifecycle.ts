@@ -6,13 +6,7 @@
  * P0 callers run this in shadow mode and must not feed the result back into
  * sessions[].messages.
  */
-import {
-  EPOCH_BAND,
-  deriveProcessKeyFromRecord,
-  packEpoch,
-  timelineIdentity,
-  type TimelineLifecycle,
-} from "@openclaude/protocol/browser";
+import { EPOCH_BAND, deriveProcessKeyFromRecord, packEpoch, timelineIdentity, type TimelineLifecycle } from "@openclaude/protocol/timelineLifecycle";
 import type { ChatMessage } from "../chat/model";
 
 export type LifecycleSlots = { content?: ChatMessage; locator?: ChatMessage };

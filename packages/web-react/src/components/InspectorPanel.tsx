@@ -68,7 +68,8 @@ export {
 } from "../lib/chat/inspectorState";
 import { subscribeResizableWidth } from "../hooks/useResizableWidth";
 import { SIDEBAR_WIDTH_STORAGE_KEY } from "../hooks/useSidebarWidth";
-import type { ChatMessage } from "../lib/chat/model";
+import type { ChatMessage, ChatSession } from "../lib/chat/model";
+import { selectTurnActivitySnapshot } from "../lib/chat/turnLifecycle";
 import type { AuthSession } from "../lib/types";
 import { cn } from "../lib/utils";
 import { extractLatestTodos, type TodoItem } from "./chat/todoExtract";
@@ -546,8 +547,9 @@ function targetOutputFromRequest(req: PaneRequest | null | undefined): TargetOut
 /** 面板内容(分区 + 当前视图)。桌面 aside 与窄屏 Sheet 共用。`titleId` 供外层容器 aria-labelledby。 */
 export function InspectorPanelContent({
   messages,
-  version,
-  running = false,
+  session,
+  version: _version,
+  running: runningProp = false,
   request,
   deferredLoader,
   onClose,
@@ -562,7 +564,9 @@ export function InspectorPanelContent({
   titleId,
 }: {
   messages: readonly ChatMessage[];
-  /** 会话消息就地 mutate 的版本号;只用来让改动汇总随流式内容重算。 */
+  /** 可选活跃会话对象（OCV5-1150）：与 TurnActivity 共享 selectTurnActivitySnapshot，终态即刻收敛。 */
+  session?: ChatSession;
+  /** @deprecated 向后兼容保留；messages 已为切片不可变浅拷贝快照，不再依赖 version 强制重算。 */
   version?: number;
   /** 本会话这一轮是否仍在进行(决定「跟随中」)。 */
   running?: boolean;
@@ -627,9 +631,15 @@ export function InspectorPanelContent({
     setFollow(false);
   };
 
+  void _version;
+  const turnSnapshot = useMemo(
+    () => (session ? selectTurnActivitySnapshot(session, { messages }) : null),
+    [session, messages],
+  );
+  const running = turnSnapshot ? turnSnapshot.running : runningProp;
+
   const { steps } = collectPaneSteps(messages);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: version 是就地 mutate 消息的变更信号
-  const workTurns = useMemo(() => collectWorkTurns(messages), [messages, version]);
+  const workTurns = useMemo(() => collectWorkTurns(messages), [messages]);
   const todos = extractLatestTodos(messages, 0);
   const lastTurn = workTurns.length - 1;
   // 产出页看的那一轮:null = 最新一轮(新一轮开始时自动跟过去);翻到旧轮时记它的 key。
@@ -736,10 +746,9 @@ export function InspectorPanelContent({
     [workTurns, clicked, deferredLoader, probeVersion],
   );
   const viewedTurn = browserTurns[outputsIndex];
-  // biome-ignore lint/correctness/useExhaustiveDependencies: version 是就地 mutate 消息的变更信号
   const browserCount = useMemo(
     () => (viewedTurn ? viewedTurn.steps.filter((m) => isBrowserStepMessage(m)).length : 0),
-    [viewedTurn, version],
+    [viewedTurn],
   );
   // 停在「浏览器」页而这一轮的大记录还在补取:先给读取态,不退回产出(取完仍没有浏览器步再退回)。
   const browserPending = tab === "browser" && browserCount === 0 && browserProbing;
@@ -747,7 +756,6 @@ export function InspectorPanelContent({
   const latestTurnSteps = browserTurns[lastTurn]?.steps;
   // 只有当前轮真正存在正在执行中的浏览器工具步时，才把实时浏览器标记为「助手操作中」，
   // 避免普通聊天 / 写代码 / 思考阶段误锁浏览器或误报「助手正在操作浏览器」。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: version 是就地 mutate 消息的变更信号
   const liveBrowserRunning = useMemo(
     () =>
       running &&
@@ -758,7 +766,7 @@ export function InspectorPanelContent({
             resolveToolStatus(normalizeToolForDisplay(m)).kind === "running",
         ),
       ),
-    [latestTurnSteps, running, version],
+    [latestTurnSteps, running],
   );
   const [consumedHandoffNonce, setConsumedHandoffNonce] = useState<number | null>(null);
   const liveBrowserHandoff = useMemo(

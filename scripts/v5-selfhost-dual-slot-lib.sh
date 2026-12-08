@@ -394,7 +394,7 @@ render_selfhost_master_slot_unit() {
 # stop/retirement lifecycle. Cold-boot safety is enforced by persisted remote-relay-state.json
 # + Master anti-split-brain external routing + active slot symlink auto-recovery.
 Description=OpenClaude Gateway (v5 selfhost, slot %i)
-After=network.target postgresql.service redis-server.service docker.service openclaude.service openclaude-v5-selfhost-boot-guard.service
+After=network.target postgresql.service redis-server.service docker.service openclaude-v5-selfhost-boot-guard.service
 Wants=postgresql.service redis-server.service docker.service openclaude-v5-selfhost-boot-guard.service
 
 [Service]

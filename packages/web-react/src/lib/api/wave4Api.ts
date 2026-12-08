@@ -14,12 +14,8 @@
  *   4. Swarm 交互式操控与剧本模板：
  *      POST /api/sessions/:id/swarm/command
  */
-import {
-  SWARM_PLAYBOOK_CATALOG,
-  type SwarmMemberSnapshot,
-  type SwarmPlaybookCategory,
-  type SwarmPlaybookId,
-} from "@openclaude/protocol/browser";
+import { SWARM_PLAYBOOK_CATALOG, type SwarmPlaybookCategory, type SwarmPlaybookId } from "@openclaude/protocol/swarmPlaybookCatalog";
+import type { SwarmMemberSnapshot } from "@openclaude/protocol/swarmTypes";
 import type { AuthSession, ResearchLibraryDoc, ResearchLibraryUploadResult } from "../types";
 import { ApiError, bearerHeaders, callWithRefresh, jsonOrThrow } from "./http";
 

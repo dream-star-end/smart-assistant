@@ -1,19 +1,5 @@
-import {
-  type ContextTierFamily,
-  type ContextTierFamilyId,
-  type CursorEngineFamilyId,
-  type CursorEngineModel,
-  type PlatformReasoningEffort,
-  contextFamilyByModelId,
-  contextFamilyCollapsedByDefault,
-  contextFamilyDefaultLong,
-  cursorFamilyDefaultEffort,
-  cursorFamilyDefaultFast,
-  cursorFamilyEfforts,
-  cursorModelById,
-  formatCostX,
-  isMorePickerModelId,
-} from '@openclaude/protocol/browser'
+import { type ContextTierFamily, type ContextTierFamilyId, type CursorEngineFamilyId, type CursorEngineModel, type PlatformReasoningEffort, contextFamilyByModelId, contextFamilyCollapsedByDefault, contextFamilyDefaultLong, cursorFamilyDefaultEffort, cursorFamilyDefaultFast, cursorFamilyEfforts, cursorModelById, isMorePickerModelId } from "@openclaude/protocol/engineModels";
+import { formatCostX } from "@openclaude/protocol/modelCostIndex";
 import type { LockedPublicModel, PublicModel } from './types'
 
 export type CursorPickerRow = {

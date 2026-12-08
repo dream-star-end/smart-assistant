@@ -2,7 +2,7 @@ import { MessageSquare } from "lucide-react";
 import { useState } from "react";
 import { Tabs } from "../../../components/ui";
 import { PageHeader } from "../../components";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 import { FeedbackQueue } from "./FeedbackQueue";
 import { ResponseRatings } from "./ResponseRatings";
 

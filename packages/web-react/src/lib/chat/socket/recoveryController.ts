@@ -1,9 +1,7 @@
-import {
-  AUTOMATIC_TURN_RETRY_MAX,
-  formatMessageReplyPrompt,
-  isClientMessageId,
-  normalizeServiceTierForModel,
-} from "@openclaude/protocol/browser";
+import { AUTOMATIC_TURN_RETRY_MAX } from "@openclaude/protocol/turnErrorTaxonomy";
+import { formatMessageReplyPrompt } from "@openclaude/protocol/messageReplyTypes";
+import { isClientMessageId } from "@openclaude/protocol/framesTypes";
+import { normalizeServiceTierForModel } from "@openclaude/protocol/serviceTiers";
 import { readSessionServiceTier } from "../../sessionServiceTier";
 import type { AckWire, InboundMessage } from "../frames";
 import {

@@ -6,7 +6,12 @@ export {
   type PublishConnectorPreset,
   type PublishSkillPreset,
 } from "./CommunityPublishModal";
-export { MyPublishesSection, type MyPublishesSectionProps } from "./MyPublishesSection";
+export {
+  MyPublishesSection,
+  PublishStatusBadge,
+  buildPublishGroupMap,
+  type MyPublishesSectionProps,
+} from "./MyPublishesSection";
 export {
   CONNECTOR_SPEC_TEMPLATE,
   bumpPatchVersion,

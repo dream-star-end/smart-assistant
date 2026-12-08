@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { ADMIN_TAB_ALIASES, type AdminVisibilityOptions, SELFHOST_GOVERNANCE_PAGE, adminTabKeys } from "./registry";
+import { ADMIN_TAB_ALIASES, type AdminVisibilityOptions, SELFHOST_GOVERNANCE_META, adminTabKeys } from "./routesMeta";
 
 /**
  * 管理后台 hash 路由（与旧 vanilla admin 深链兼容）。
@@ -22,7 +22,7 @@ const DEFAULT_TAB = "dashboard";
 export function parseAdminHash(hash: string, opts?: AdminVisibilityOptions): { tab: string; params: AdminRouteParams } {
   const m = /#tab=([A-Za-z0-9_]+)(?:&(.+))?$/.exec(hash);
   const raw = m?.[1] ? (ADMIN_TAB_ALIASES[m[1]] ?? m[1]) : undefined;
-  const allowed = Boolean(raw && (adminTabKeys.has(raw) || (opts?.selfhostGovernance && raw === SELFHOST_GOVERNANCE_PAGE.key)));
+  const allowed = Boolean(raw && (adminTabKeys.has(raw) || (opts?.selfhostGovernance && raw === SELFHOST_GOVERNANCE_META.key)));
   const tab = allowed && raw ? raw : DEFAULT_TAB;
   const params: AdminRouteParams = {};
   if (m?.[2]) {

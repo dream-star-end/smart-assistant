@@ -18,10 +18,15 @@
  */
 
 import type { Pool } from "pg";
+import { configRegistry } from "../configRegistry/index.js";
 import {
+  DEFAULT_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS,
   DEFAULT_RETIRED_PRUNE_OLDER_THAN_DAYS,
+  MAX_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS,
   MAX_RETIRED_PRUNE_OLDER_THAN_DAYS,
+  MIN_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS,
   MIN_RETIRED_PRUNE_OLDER_THAN_DAYS,
+  pruneLegacyRetiredLiveFrames,
   pruneProjectedLiveFrames,
   pruneRetiredLiveFrames,
   retireDeadLiveStreams,
@@ -46,6 +51,10 @@ export const MAX_RETIRE_MIN_AGE_MS = 365 * 24 * 60 * 60 * 1000;
 export const DEFAULT_RETIRED_RETENTION_DAYS = DEFAULT_RETIRED_PRUNE_OLDER_THAN_DAYS;
 export const MIN_RETIRED_RETENTION_DAYS = MIN_RETIRED_PRUNE_OLDER_THAN_DAYS;
 export const MAX_RETIRED_RETENTION_DAYS = MAX_RETIRED_PRUNE_OLDER_THAN_DAYS;
+/** 与 pruneLegacyRetiredLiveFrames 默认一致(14d);清理 legacy 无 dispatch 已退役死流与帧。 */
+export const DEFAULT_LEGACY_RETIRED_RETENTION_DAYS = DEFAULT_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS;
+export const MIN_LEGACY_RETIRED_RETENTION_DAYS = MIN_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS;
+export const MAX_LEGACY_RETIRED_RETENTION_DAYS = MAX_LEGACY_RETIRED_PRUNE_OLDER_THAN_DAYS;
 
 export interface LiveFrameMaintenanceCounts {
   deletedFrames: number;
@@ -54,11 +63,14 @@ export interface LiveFrameMaintenanceCounts {
   deletedRetiredFrames: number;
   prunedRetiredStreams: number;
   deletedRetiredStreams: number;
+  deletedLegacyRetiredFrames: number;
+  prunedLegacyRetiredStreams: number;
+  deletedLegacyRetiredStreams: number;
 }
 
 export interface LiveFrameMaintenanceHandle {
   stop(): void;
-  /** 测试/运维:立即跑一轮(prune + retire + pruneRetired)。与 interval tick 共用 running 守卫。 */
+  /** 测试/运维:立即跑一轮(prune + retire + pruneRetired + pruneLegacyRetired)。与 interval tick 共用 running 守卫。 */
   runNow(): Promise<LiveFrameMaintenanceCounts>;
 }
 
@@ -69,6 +81,7 @@ export interface LiveFrameMaintenanceOptions {
   pruneMaxBatches?: number;
   retireMinAgeMs?: number;
   retiredRetentionDays?: number;
+  legacyRetiredRetentionDays?: number;
   disabled?: boolean;
   runOnStart?: boolean;
   onError?: (err: unknown) => void;
@@ -90,6 +103,16 @@ export interface LiveFrameMaintenanceOptions {
     retainedStreams?: number;
     skippedInvalidRetiredAt?: number;
   }>;
+  pruneLegacyRetiredFn?: (
+    pool: Pool,
+    options?: { olderThanDays?: number; batchSize?: number; maxBatches?: number },
+  ) => Promise<{
+    deletedFrames: number;
+    prunedStreams: number;
+    deletedStreams: number;
+    retainedStreams?: number;
+    skippedInvalidRetiredAt?: number;
+  }>;
 }
 
 const EMPTY_COUNTS: LiveFrameMaintenanceCounts = {
@@ -99,12 +122,16 @@ const EMPTY_COUNTS: LiveFrameMaintenanceCounts = {
   deletedRetiredFrames: 0,
   prunedRetiredStreams: 0,
   deletedRetiredStreams: 0,
+  deletedLegacyRetiredFrames: 0,
+  prunedLegacyRetiredStreams: 0,
+  deletedLegacyRetiredStreams: 0,
 };
 
 export function resolveLiveFrameMaintenanceDisabled(
-  envValue: string | undefined = process.env.COMMERCIAL_LIVE_FRAME_MAINTENANCE_DISABLED,
+  envValue?: string,
 ): boolean {
-  return envValue === "1";
+  if (envValue !== undefined) return envValue === "1";
+  return configRegistry.get<boolean>("commercial_live_frame_maintenance_disabled");
 }
 
 export function resolveLiveFrameMaintenanceIntervalMs(
@@ -139,6 +166,16 @@ export function resolveRetiredRetentionDays(
   return Math.min(raw, MAX_RETIRED_RETENTION_DAYS);
 }
 
+export function resolveLegacyRetiredRetentionDays(
+  envValue: string | number | undefined = process.env.COMMERCIAL_LIVE_FRAME_LEGACY_RETENTION_DAYS,
+): number {
+  const raw = Number(envValue);
+  if (!Number.isSafeInteger(raw) || raw < MIN_LEGACY_RETIRED_RETENTION_DAYS) {
+    return DEFAULT_LEGACY_RETIRED_RETENTION_DAYS;
+  }
+  return Math.min(raw, MAX_LEGACY_RETIRED_RETENTION_DAYS);
+}
+
 function defaultOnError(err: unknown): void {
   // eslint-disable-next-line no-console
   console.warn("[liveFrameMaintenance] tick failed:", err);
@@ -163,9 +200,11 @@ export function startLiveFrameMaintenanceScheduler(
   );
   const retireMinAgeMs = resolveRetireMinAgeMs(opts.retireMinAgeMs);
   const retiredRetentionDays = resolveRetiredRetentionDays(opts.retiredRetentionDays);
+  const legacyRetiredRetentionDays = resolveLegacyRetiredRetentionDays(opts.legacyRetiredRetentionDays);
   const pruneFn = opts.pruneFn ?? pruneProjectedLiveFrames;
   const retireFn = opts.retireFn ?? retireDeadLiveStreams;
   const pruneRetiredFn = opts.pruneRetiredFn ?? pruneRetiredLiveFrames;
+  const pruneLegacyRetiredFn = opts.pruneLegacyRetiredFn ?? pruneLegacyRetiredLiveFrames;
   const onError = opts.onError ?? defaultOnError;
   const runOnStart = opts.runOnStart ?? true;
   const pool = opts.pool;
@@ -183,6 +222,9 @@ export function startLiveFrameMaintenanceScheduler(
       let deletedRetiredFrames = 0;
       let prunedRetiredStreams = 0;
       let deletedRetiredStreams = 0;
+      let deletedLegacyRetiredFrames = 0;
+      let prunedLegacyRetiredStreams = 0;
+      let deletedLegacyRetiredStreams = 0;
       try {
         const pruned = await pruneFn(pool, {
           batchSize: pruneBatchSize,
@@ -211,6 +253,18 @@ export function startLiveFrameMaintenanceScheduler(
       } catch (err) {
         onError(err);
       }
+      try {
+        const legacyPruned = await pruneLegacyRetiredFn(pool, {
+          olderThanDays: legacyRetiredRetentionDays,
+          batchSize: pruneBatchSize,
+          maxBatches: pruneMaxBatches,
+        });
+        deletedLegacyRetiredFrames = legacyPruned.deletedFrames;
+        prunedLegacyRetiredStreams = legacyPruned.prunedStreams;
+        deletedLegacyRetiredStreams = legacyPruned.deletedStreams;
+      } catch (err) {
+        onError(err);
+      }
       return {
         deletedFrames,
         prunedStreams,
@@ -218,6 +272,9 @@ export function startLiveFrameMaintenanceScheduler(
         deletedRetiredFrames,
         prunedRetiredStreams,
         deletedRetiredStreams,
+        deletedLegacyRetiredFrames,
+        prunedLegacyRetiredStreams,
+        deletedLegacyRetiredStreams,
       };
     } finally {
       running = false;

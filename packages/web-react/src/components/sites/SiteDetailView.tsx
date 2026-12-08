@@ -9,7 +9,6 @@ import {
   MoreHorizontal,
   MousePointerClick,
   PauseCircle,
-  RefreshCw,
   Users,
   Wrench,
 } from "lucide-react";
@@ -235,12 +234,8 @@ export function SiteDetailView({
   const [developerDrawerOpen, setDeveloperDrawerOpen] = useState(false);
   const [developerInitialSection, setDeveloperInitialSection] =
     useState<SiteAdvancedSection>("database");
-  const [thumbVersion, setThumbVersion] = useState(0);
-  const [refreshingThumb, setRefreshingThumb] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [hasDbTables, setHasDbTables] = useState(false);
-  const siteRef = useRef<SiteItem | null>(site);
-  siteRef.current = site;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -255,8 +250,6 @@ export function SiteDetailView({
     setTab("overview");
     setDeveloperDrawerOpen(false);
     setDeveloperInitialSection("database");
-    setThumbVersion(0);
-    setRefreshingThumb(false);
     setCopiedUrl(false);
     setHasDbTables(false);
     if (copyTimerRef.current) {
@@ -323,42 +316,6 @@ export function SiteDetailView({
     setDeveloperDrawerOpen(true);
   };
 
-  async function handleRefreshThumbnail() {
-    if (
-      !site ||
-      refreshingThumb ||
-      mutationsDisabled ||
-      !canEdit ||
-      site.visibility === "disabled"
-    ) {
-      return;
-    }
-    const targetSlug = site.slug;
-    const baseSite = site;
-    setRefreshingThumb(true);
-    try {
-      const res = await sitesApi.refreshSiteThumbnail(auth, targetSlug);
-      const nextCapturedAt = res.capturedAt || new Date().toISOString();
-      const latestSite =
-        siteRef.current && siteRef.current.slug === targetSlug ? siteRef.current : baseSite;
-      const updatedSite: SiteItem = {
-        ...latestSite,
-        hasThumbnail: true,
-        thumbnailUpdatedAt: nextCapturedAt,
-      };
-      onSiteUpdated(updatedSite);
-      if (!mountedRef.current) return;
-      setThumbVersion((v) => v + 1);
-      setSite((cur) => (cur && cur.slug === targetSlug ? updatedSite : cur));
-      toast("网站封面已刷新", "success");
-    } catch (e) {
-      if (!mountedRef.current) return;
-      toast(apiErrorMessage(e, "刷新网站封面失败"), "error");
-    } finally {
-      if (mountedRef.current) setRefreshingThumb(false);
-    }
-  }
-
   async function handleCopySiteUrl() {
     try {
       await navigator.clipboard.writeText(visitHref);
@@ -420,7 +377,7 @@ export function SiteDetailView({
               >
                 {site.title}
               </span>
-              <span className="hidden shrink-0 items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted sm:inline-flex">
+              <span className="hidden shrink-0 items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-caption font-medium text-muted md:inline-flex">
                 <StatusPill tone={visibilityTone} variant="dot" decorative />
                 <span>{sharingLabel(site.visibility)}</span>
               </span>
@@ -496,19 +453,6 @@ export function SiteDetailView({
                   <Copy size={15} aria-hidden="true" />
                   <span>复制链接</span>
                 </DropdownMenuItem>
-                {canEdit && site.visibility !== "disabled" && (
-                  <DropdownMenuItem
-                    disabled={refreshingThumb || mutationsDisabled}
-                    onSelect={() => void handleRefreshThumbnail()}
-                  >
-                    <RefreshCw
-                      size={15}
-                      aria-hidden="true"
-                      className={cn(refreshingThumb && "animate-spin")}
-                    />
-                    <span>刷新封面</span>
-                  </DropdownMenuItem>
-                )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => openDeveloperDrawer("database")}>
                   <Wrench size={15} aria-hidden="true" />
@@ -545,13 +489,6 @@ export function SiteDetailView({
                 site={site}
                 baseDomain={baseDomain}
                 auth={auth}
-                thumbnailVersion={thumbVersion}
-                onRefresh={
-                  canEdit && site.visibility !== "disabled" && !mutationsDisabled
-                    ? () => void handleRefreshThumbnail()
-                    : undefined
-                }
-                refreshing={refreshingThumb}
               />
             </div>
 
@@ -578,7 +515,7 @@ export function SiteDetailView({
                   href={visitHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex min-w-0 items-center gap-1.5 py-1.5 pl-3 pr-2 font-mono text-meta text-fg transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  className="inline-flex min-w-0 items-center gap-1.5 py-1.5 pl-3 pr-2 font-mono text-meta text-fg transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:min-h-10"
                 >
                   {site.visibility === "public" ? (
                     <Globe size={13} className="shrink-0 text-success" aria-hidden="true" />
@@ -596,7 +533,7 @@ export function SiteDetailView({
                   aria-label={copiedUrl ? "已复制" : "复制链接"}
                   title={copiedUrl ? "已复制网站链接" : "复制网站链接"}
                   className={cn(
-                    "inline-flex shrink-0 items-center gap-1 py-1.5 pl-2 pr-3 text-caption font-medium transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    "inline-flex shrink-0 items-center gap-1 py-1.5 pl-2 pr-3 text-caption font-medium transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [@media(hover:none)]:min-h-10",
                     copiedUrl ? "text-success" : "text-muted hover:text-fg",
                   )}
                 >
@@ -679,12 +616,7 @@ export function SiteDetailView({
               onSiteUpdated={(updated) => {
                 if (updated.slug !== slug) return;
                 if (mountedRef.current) {
-                  setSite((prev) => {
-                    if (prev && updated.edgeRevision !== prev.edgeRevision) {
-                      setThumbVersion((v) => v + 1);
-                    }
-                    return updated;
-                  });
+                  setSite(updated);
                 }
                 onSiteUpdated(updated);
               }}

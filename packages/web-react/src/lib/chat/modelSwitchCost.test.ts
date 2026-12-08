@@ -250,3 +250,128 @@ test("continueInterruptedTurn runs interactive authorizeSwitch and forwards sign
   expect(inbound[0].modelSwitchConsent).toBe("cont-consent-1");
   sock.stop();
 });
+
+test("same-model continuation synchronously bypasses authorizeSwitch (0ms WS push) while cross-model/mode switches still authorize", async () => {
+  vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+  const authorizeSwitch = vi.fn<AuthorizeSwitch>(async (input) => ({
+    requestId: input.requestId,
+    choice: true as const,
+    consent: "cross-model-consent",
+  }));
+  const sock = makeSocket({ authorizeSwitch });
+  sock.setGateReady(true);
+  const ws = FakeWS.instances.at(-1)!;
+  ws.handshake();
+  ws.relayReady();
+
+  // Seed an existing session with a confirmed prior turn on claude-opus-4-6 (solo, main).
+  const sess = sock.ensureSession("s-same-model", "main");
+  sess._selectedModelId = "claude-opus-4-6";
+  sess._lastRouting = {
+    model: "claude-opus-4-6",
+    teamMode: false,
+    collabMode: "solo",
+    effortLevel: null,
+  };
+  sess.messages.push(
+    {
+      id: "u-prev-1",
+      role: "user",
+      text: "turn 1",
+      ts: 1,
+      status: "replied",
+      _source: "server",
+      _routing: {
+        model: "claude-opus-4-6",
+        teamMode: false,
+        collabMode: "solo",
+        effortLevel: null,
+      },
+    },
+    {
+      id: "a-prev-1",
+      role: "assistant",
+      text: "reply 1",
+      ts: 2,
+      _source: "server",
+      _clientMessageId: "u-prev-1",
+    },
+  );
+
+  // 1) Same-model continuation: MUST push inbound.message synchronously before any await!
+  const sendPromise = sock.sendMessage({
+    sessId: "s-same-model",
+    agentId: "main",
+    model: "claude-opus-4-6",
+    collabMode: "solo",
+    teamMode: false,
+    text: "turn 2 same model",
+  });
+  // Assert BEFORE awaiting sendPromise or flushing microtasks (proving 0ms sync path).
+  const sentSync = ws.sent.map((s) => JSON.parse(s)).filter((f) => f.type === "inbound.message");
+  expect(sentSync).toHaveLength(1);
+  expect(sentSync[0].content.text).toBe("turn 2 same model");
+  expect(sentSync[0].model).toBe("claude-opus-4-6");
+  expect(authorizeSwitch).not.toHaveBeenCalled();
+  expect(await sendPromise).toBe(true);
+
+  // Complete turn 2 so session is idle for turn 3.
+  ws.onmessage?.({
+    data: JSON.stringify({
+      type: "outbound.message",
+      peer: { id: "s-same-model", kind: "dm" },
+      sessionKey: "agent:main:webchat:dm:s-same-model",
+      clientMessageId: sentSync[0].clientMessageId,
+      frameSeq: 1,
+      blocks: [{ kind: "text", text: "reply 2" }],
+      isFinal: true,
+      ts: 10,
+    }),
+  });
+
+  // 2) Cross-model switch: MUST still invoke authorizeSwitch and NOT send synchronously.
+  const crossPromise = sock.sendMessage({
+    sessId: "s-same-model",
+    agentId: "main",
+    model: "gpt-6.1-sol",
+    collabMode: "solo",
+    teamMode: false,
+    text: "turn 3 switch model",
+  });
+  expect(
+    ws.sent.map((s) => JSON.parse(s)).filter((f) => f.type === "inbound.message"),
+  ).toHaveLength(1);
+  expect(authorizeSwitch).toHaveBeenCalledTimes(1);
+  expect(await crossPromise).toBe(true);
+  await flush();
+  const sentAfterCross = ws.sent.map((s) => JSON.parse(s)).filter((f) => f.type === "inbound.message");
+  expect(sentAfterCross).toHaveLength(2);
+  expect(sentAfterCross[1].model).toBe("gpt-6.1-sol");
+  expect(sentAfterCross[1].modelSwitchConsent).toBe("cross-model-consent");
+
+  // 3) Same model but switching collaboration mode (solo -> team) or pending prepared switch: MUST authorize.
+  ws.onmessage?.({
+    data: JSON.stringify({
+      type: "outbound.message",
+      peer: { id: "s-same-model", kind: "dm" },
+      sessionKey: "agent:main:webchat:dm:s-same-model",
+      clientMessageId: sentAfterCross[1].clientMessageId,
+      frameSeq: 2,
+      blocks: [{ kind: "text", text: "reply 3" }],
+      isFinal: true,
+      ts: 20,
+    }),
+  });
+  authorizeSwitch.mockClear();
+  const teamPromise = sock.sendMessage({
+    sessId: "s-same-model",
+    agentId: "main",
+    model: "gpt-6.1-sol",
+    collabMode: "team",
+    teamMode: true,
+    text: "turn 4 team mode",
+  });
+  expect(authorizeSwitch).toHaveBeenCalledTimes(1);
+  expect(await teamPromise).toBe(true);
+  sock.stop();
+});

@@ -73,7 +73,7 @@ import type {
   materializeLosslessTurn,
   materializeRootDomainAgentGroupRecord,
   parseLosslessTurnPayload,
-} from "../../http/losslessTurnTape.js";
+} from "./losslessTurnTapeCore.js";
 import type { bumpGoalUsageSnapshotForTape } from "../../goal/goalStateService.js";
 import type { ensurePendingTurnWaiverInTransaction } from "../../billing/refund.js";
 import type {
@@ -225,6 +225,117 @@ export interface PgSessionsDeps {
   headerContinuationExtras: (
     header: { continuationOfTurnKey: string | null },
   ) => { continuationOfTurnKey: string | null };
+}
+
+export type PgSessionsGoalDeps = PgSessionsDeps["goal"];
+export type PgSessionsBillingDeps = PgSessionsDeps["billing"];
+export type PgSessionsDispatchDeps = PgSessionsDeps["dispatch"];
+
+export interface PgSessionsRuntimeDeps {
+  goal: PgSessionsGoalDeps;
+  billing: PgSessionsBillingDeps;
+  dispatch: PgSessionsDispatchDeps;
+}
+
+const runtimeRegistry: {
+  goal: Partial<PgSessionsGoalDeps>;
+  billing: Partial<PgSessionsBillingDeps>;
+  dispatch: Partial<PgSessionsDispatchDeps>;
+} = {
+  goal: {},
+  billing: {},
+  dispatch: {},
+};
+
+/**
+ * Registers L3 runtime dependencies (`goal`, `billing`, `dispatch`) injected by L6
+ * `bootstrap/modules/storageAndBillingModule.ts` (or test setup) so L2 `db/pgSessionsBackend.ts`
+ * has zero upward value imports (OCV5-1152).
+ */
+export function configurePgSessionsRuntimeDeps(deps: {
+  goal?: Partial<PgSessionsGoalDeps>;
+  billing?: Partial<PgSessionsBillingDeps>;
+  dispatch?: Partial<PgSessionsDispatchDeps>;
+}): void {
+  if (deps.goal) Object.assign(runtimeRegistry.goal, deps.goal);
+  if (deps.billing) Object.assign(runtimeRegistry.billing, deps.billing);
+  if (deps.dispatch) Object.assign(runtimeRegistry.dispatch, deps.dispatch);
+}
+
+export function resetPgSessionsRuntimeDepsForTest(): void {
+  runtimeRegistry.goal = {};
+  runtimeRegistry.billing = {};
+  runtimeRegistry.dispatch = {};
+}
+
+function requireDep<T extends (...args: never[]) => unknown>(
+  domain: "goal" | "billing" | "dispatch",
+  name: string,
+  fn: T | undefined,
+): T {
+  if (!fn) {
+    throw new Error(
+      `[pgSessionsBackend] ${domain}.${name} is not configured; call installPgSessionsRuntimeDeps() / configurePgSessionsRuntimeDeps() during bootstrap or test setup`,
+    );
+  }
+  return fn;
+}
+
+export function createRuntimePgSessionsGoalDeps(): PgSessionsGoalDeps {
+  return {
+    bumpGoalUsageSnapshotForTape: (...args) =>
+      requireDep("goal", "bumpGoalUsageSnapshotForTape", runtimeRegistry.goal.bumpGoalUsageSnapshotForTape)(...args),
+  };
+}
+
+export function createRuntimePgSessionsBillingDeps(): PgSessionsBillingDeps {
+  return {
+    ensurePendingTurnWaiverInTransaction: (...args) =>
+      requireDep("billing", "ensurePendingTurnWaiverInTransaction", runtimeRegistry.billing.ensurePendingTurnWaiverInTransaction)(...args),
+    lockTurnBillingKeys: (...args) =>
+      requireDep("billing", "lockTurnBillingKeys", runtimeRegistry.billing.lockTurnBillingKeys)(...args),
+    lockTurnPersistenceKeys: (...args) =>
+      requireDep("billing", "lockTurnPersistenceKeys", runtimeRegistry.billing.lockTurnPersistenceKeys)(...args),
+    numericCommercialUserId: (...args) =>
+      requireDep("billing", "numericCommercialUserId", runtimeRegistry.billing.numericCommercialUserId)(...args),
+  };
+}
+
+export function createRuntimePgSessionsDispatchDeps(): PgSessionsDispatchDeps {
+  return {
+    recoverAdmissionAfterRestart: (...args) =>
+      requireDep("dispatch", "recoverAdmissionAfterRestart", runtimeRegistry.dispatch.recoverAdmissionAfterRestart)(...args),
+    reconcileAdmissionRestarts: (...args) =>
+      requireDep("dispatch", "reconcileAdmissionRestarts", runtimeRegistry.dispatch.reconcileAdmissionRestarts)(...args),
+    admitDispatch: (...args) =>
+      requireDep("dispatch", "admitDispatch", runtimeRegistry.dispatch.admitDispatch)(...args),
+    casToManualReconcile: (...args) =>
+      requireDep("dispatch", "casToManualReconcile", runtimeRegistry.dispatch.casToManualReconcile)(...args),
+    casToTerminal: (...args) =>
+      requireDep("dispatch", "casToTerminal", runtimeRegistry.dispatch.casToTerminal)(...args),
+    getDispatch: (...args) =>
+      requireDep("dispatch", "getDispatch", runtimeRegistry.dispatch.getDispatch)(...args),
+    bindRecoveryJobDispatch: (...args) =>
+      requireDep("dispatch", "bindRecoveryJobDispatch", runtimeRegistry.dispatch.bindRecoveryJobDispatch)(...args),
+    enqueueAutomaticRecoveryJob: (...args) =>
+      requireDep("dispatch", "enqueueAutomaticRecoveryJob", runtimeRegistry.dispatch.enqueueAutomaticRecoveryJob)(...args),
+    lockRecoveryRoot: (...args) =>
+      requireDep("dispatch", "lockRecoveryRoot", runtimeRegistry.dispatch.lockRecoveryRoot)(...args),
+    pauseSilentRecoveryLineage: (...args) =>
+      requireDep("dispatch", "pauseSilentRecoveryLineage", runtimeRegistry.dispatch.pauseSilentRecoveryLineage)(...args),
+    settleRecoveryJobForTape: (...args) =>
+      requireDep("dispatch", "settleRecoveryJobForTape", runtimeRegistry.dispatch.settleRecoveryJobForTape)(...args),
+    cancelPendingPermissionPromptsForTurn: (...args) =>
+      requireDep("dispatch", "cancelPendingPermissionPromptsForTurn", runtimeRegistry.dispatch.cancelPendingPermissionPromptsForTurn)(...args),
+    readPermissionPromptSnapshot: (...args) =>
+      requireDep("dispatch", "readPermissionPromptSnapshot", runtimeRegistry.dispatch.readPermissionPromptSnapshot)(...args),
+    readPermissionPromptsByRequestIds: (...args) =>
+      requireDep("dispatch", "readPermissionPromptsByRequestIds", runtimeRegistry.dispatch.readPermissionPromptsByRequestIds)(...args),
+    serializePermissionPromptEntry: (...args) =>
+      requireDep("dispatch", "serializePermissionPromptEntry", runtimeRegistry.dispatch.serializePermissionPromptEntry)(...args),
+    settleStopControlsForTurn: (...args) =>
+      requireDep("dispatch", "settleStopControlsForTurn", runtimeRegistry.dispatch.settleStopControlsForTurn)(...args),
+  };
 }
 
 export interface PgSessionsCtx {

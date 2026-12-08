@@ -541,3 +541,96 @@ test('empty-usage crashed first turn (SERVICE_RESTART) continues on the same mod
   assert.equal(diffAgent.source, 'unknown')
   assert.equal(diffAgent.sourceModel, null)
 })
+
+test('disabled -remote source transitioning to same logical model stays unchanged for both failed-start and completed turns (OCV5-1137)', async () => {
+  const remoteCrashedTape = {
+    ...crashedFirstTurn,
+    usage: { ...crashedFirstTurn.usage, model: 'antigravity-gemini-4-neon-remote' },
+  }
+  const remoteFailedRow = {
+    ...failedRow,
+    model: 'antigravity-gemini-4-neon-remote',
+  }
+  let capturedParams: unknown[] = []
+  const failedPool = {
+    query: async (sql: string, params: unknown[]) => {
+      if (sql.includes('model-switch-failed-start')) {
+        capturedParams = params
+        return { rows: [remoteFailedRow] }
+      }
+      if (sql.includes('FROM client_sessions cs')) {
+        return {
+          rows: [
+            {
+              history_revision: '3',
+              timeline_generation: '1',
+              has_content: true,
+              deleted_at: null,
+              archived: false,
+            },
+          ],
+        }
+      }
+      if (sql.includes('FROM client_session_turn_tapes')) return { rows: [remoteCrashedTape] }
+      return { rows: [] }
+    },
+  } as unknown as Pool
+
+  const isSourceModelRoutable = (m: string) => m !== 'antigravity-gemini-4-neon-remote'
+
+  // 1) Failed first turn on disabled -remote continuing on logical model -> unchanged.
+  const unchangedFailed = await readSwitchContext(failedPool, '3', 'webmxe6tlori5ajqx', 'req-next', {
+    targetModel: 'antigravity-gemini-4-neon',
+    targetAgent: 'main',
+    isSourceModelRoutable,
+  })
+  assert.equal(unchangedFailed.source, 'unchanged')
+  assert.equal(unchangedFailed.sourceModel, 'antigravity-gemini-4-neon-remote')
+  assert.equal(unchangedFailed.sourceAgent, 'main')
+  assert.equal(capturedParams[5], 'antigravity-gemini-4-neon')
+  assert.equal(capturedParams[6], 'antigravity-gemini-4-neon-remote')
+
+  // 2) If -remote is still routable (manual switch), failed start stays unknown (fail-closed).
+  const routableManual = await readSwitchContext(failedPool, '3', 'webmxe6tlori5ajqx', 'req-next', {
+    targetModel: 'antigravity-gemini-4-neon',
+    targetAgent: 'main',
+    isSourceModelRoutable: () => true,
+  })
+  assert.equal(routableManual.source, 'unknown')
+  assert.equal(routableManual.sourceModel, null)
+
+  // 3) Different logical model or different agent stays unknown even when -remote is disabled.
+  const diffLogical = await readSwitchContext(failedPool, '3', 'webmxe6tlori5ajqx', 'req-next', {
+    targetModel: 'antigravity-gemini-4-carbon',
+    targetAgent: 'main',
+    isSourceModelRoutable,
+  })
+  assert.equal(diffLogical.source, 'unknown')
+  assert.equal(diffLogical.sourceModel, null)
+
+  const diffAgent = await readSwitchContext(failedPool, '3', 'webmxe6tlori5ajqx', 'req-next', {
+    targetModel: 'antigravity-gemini-4-neon',
+    targetAgent: 'other-agent',
+    isSourceModelRoutable,
+  })
+  assert.equal(diffAgent.source, 'unknown')
+  assert.equal(diffAgent.sourceModel, null)
+
+  // 4) Completed turn on disabled -remote continuing on logical model -> unchanged without fallback lookup.
+  let fallbackQueries = 0
+  const base = db([tape('2', 'antigravity-gemini-4-neon-remote')])
+  const completedPool = {
+    query: async (sql: string, params: unknown[]) => {
+      if (sql.includes('model-switch-fallback-dispatch')) fallbackQueries++
+      return base.query(sql, params)
+    },
+  } as unknown as Pool
+  const unchangedCompleted = await readSwitchContext(completedPool, '3', 'own', 'm-2', {
+    targetModel: 'antigravity-gemini-4-neon',
+    targetAgent: 'main',
+    isSourceModelRoutable,
+  })
+  assert.equal(unchangedCompleted.source, 'unchanged')
+  assert.equal(unchangedCompleted.sourceModel, 'antigravity-gemini-4-neon-remote')
+  assert.equal(fallbackQueries, 0)
+})

@@ -5,7 +5,7 @@ import { cn } from "../../../lib/utils";
 import { PageHeader, StatCard, StatCardRow } from "../../components";
 import { adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
 import { useAdminPoll } from "../../lib/useAdminPoll";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 
 type RemoteDiscoveredModel = {
   upstream_model_id: string;

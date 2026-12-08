@@ -11,6 +11,7 @@ import { setClientSessionsBackend, scanRecentClientSessionMessages } from '@open
 import { sweepUploadDir, scanRefsForUploads } from '../../../gateway/src/uploadRetention.js'
 import { getTestDatabaseUrlForTempTables } from './helpers/db.js'
 import { materializeLosslessTurn } from '../http/losslessTurnTape.js'
+import '../bootstrap/pgSessionsRuntimeDeps.js'
 import { createPgSessionsBackend } from '../db/pgSessionsBackend.js'
 
 const fixtureRoots: string[] = []

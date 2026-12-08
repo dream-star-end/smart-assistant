@@ -12,7 +12,10 @@
  * exposed as getters). Equivalence with the original chain: __tests__/httpRouteTables.test.ts.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { TURN_CANCEL_IF_QUEUED_PATH } from '@openclaude/protocol'
+import {
+  RUNTIME_CONFIG_INVALIDATE_PATH,
+  TURN_CANCEL_IF_QUEUED_PATH,
+} from '@openclaude/protocol'
 import { type AgentsConfig, countRuntimeRecycleUnsafeTurnDispatches } from '@openclaude/storage'
 import type { DelegateJobStore, DelegateJobSnapshot } from '../delegateJobs.js'
 import { isDelegateCutoverEffective } from '../delegateSmFlag.js'
@@ -63,6 +66,7 @@ export interface PlatformRoutesIo {
   readonly deps: GatewayDeps
   readonly log: Logger
   readonly sessions: SessionRegistryPort
+  refreshRuntimeConfig?: () => Promise<unknown>
 }
 
 export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
@@ -547,4 +551,23 @@ export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
   ),
   ...OFFICE_PREVIEW_INTERNAL_ROUTES,
   ...SWARM_COMMAND_INTERNAL_ROUTES,
+  // OCV5-1155 Wave 3: Master → container L2 runtime config invalidation push.
+  // Auth reuses checkInboundBypass (OPENCLAUDE_INBOUND_NONCE constant-time verify).
+  predicateRoute(
+    'POST /internal/v3/runtime-config-invalidate',
+    (req, url) => url.pathname === RUNTIME_CONFIG_INVALIDATE_PATH && req.method === 'POST',
+    (io, req, res, url) => {
+      if (!io.checkInboundBypass(req, url)) {
+        io.sendJson(res, 401, { error: 'unauthorized' })
+        return true
+      }
+      if (io.refreshRuntimeConfig) {
+        void io.refreshRuntimeConfig().catch((err) => {
+          io.log.warn('runtime-config-invalidate refresh failed', undefined, err as Error)
+        })
+      }
+      io.sendJson(res, 202, { ok: true, accepted: true })
+      return true
+    },
+  ),
 ]

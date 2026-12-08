@@ -323,6 +323,10 @@ const NEW_CHAT_REQUIRED = new Set([
   'CC5_BACKEND_SCOPE_CHANGED', 'CC5_TEST_REMOTE_RESUME_UNSUPPORTED',
 ])
 
+export function sessionStartFailureErrorCode(code: string): 'new_session_required' | 'engine_error' {
+  return NEW_CHAT_REQUIRED.has(code) ? 'new_session_required' : 'engine_error'
+}
+
 export function sessionStartFailureMessage(code: string): string {
   if (NEW_CHAT_REQUIRED.has(code)) {
     return '这个对话的历史没法接到当前模型上继续。这一轮还没有开始，也不会计费。请新开一个对话再发送，或换回原来的模型。'

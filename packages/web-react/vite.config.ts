@@ -319,6 +319,11 @@ export default defineConfig(() => {
                 priority: 20,
               },
               {
+                name: "tailwind-merge",
+                test: /node_modules[\\/](tailwind-merge|clsx)[\\/]/,
+                priority: 18,
+              },
+              {
                 // useMdViewport 被入口(App/useAppRoute)与懒加载中心(任务面板等)共用。
                 // 入口直引后 rolldown 会把它并进 main chunk,TaskboardView 懒块随即出现
                 // 「异步块 import 入口」的被禁边(见 forbidTaskboardEntryImport)。与

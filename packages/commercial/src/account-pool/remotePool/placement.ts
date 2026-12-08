@@ -1,7 +1,7 @@
 /**
  * Generic `remote-driver-v4` lane placement and binding lifecycle (`AC-4`, `AC-5`, `AC-6`).
  */
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { RemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
@@ -27,6 +27,7 @@ import {
   REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION,
   REMOTE_NATIVE_BILLING_RECOVERY_VERSION,
 } from '../../billing/remoteNativeBillingIdentity.js'
+import { configRegistry } from '../../configRegistry/index.js'
 import { getPool } from '../../db/index.js'
 import {
   type RemoteBrainEngine,
@@ -45,6 +46,7 @@ import {
   verifyProfileReadyForV4,
 } from './driftCoordinator.js'
 import { buildDefaultDriverContextForNode, resolveProbedUpstreamModel } from './modelResolution.js'
+import { reconcileRemoteProfileSlotCounts } from './nodeRttProbe.js'
 import {
   collectEligibleV4Candidates,
   selectEligibleV4ProfileOrThrow,
@@ -58,6 +60,24 @@ import {
 const DEFAULT_BINDING_TTL_MS = 24 * 60 * 60_000
 const SHA256_RE = /^[a-f0-9]{64}$/
 const STICKY_HOME_DRIVERS = new Set(['antigravity'])
+export const SLOT_GROUP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+export const MAX_LANES_PER_SLOT_GROUP = 24
+
+/**
+ * Deterministically derives the remote-pool concurrency slot group ID from `(uid, rootSessionKey)`.
+ * A coordinator session and its verified swarm/delegate child lanes share one `slotGroupId` so the
+ * entire swarm consumes a single profile concurrency slot while node memory/tasks remain per-lane.
+ */
+export function computeRemoteSlotGroupId(
+  uid: number | string | bigint,
+  rootSessionKey: string,
+): string {
+  const digest = createHash('sha256')
+    .update(`remote-slot-group:v1:${String(uid)}:${rootSessionKey}`)
+    .digest('hex')
+    .slice(0, 16)
+  return `sg-${digest}`
+}
 
 function need(condition: unknown, code = 'REMOTE_DRIVER_PLACEMENT_INVALID'): asserts condition {
   if (!condition) throw new Error(code)
@@ -84,6 +104,7 @@ export interface PlaceRemoteDriverLaneInput {
   readonly containerDbId: string
   readonly dockerId: string
   readonly sessionKey?: string
+  readonly slotGroupSessionKey?: string
   readonly canonicalModel: string
   readonly driverId: string
   readonly preferredProfileId?: string
@@ -236,11 +257,24 @@ export async function assertNoPendingRemoteBillingForSession(
   await assertNoPendingBillingJournal(client, uidStr, operationId ?? null, sessionKey)
 }
 
+async function syncRemoteProfileSlotCountsInTx(client: PoolClient, profileId: string): Promise<void> {
+  // Keep denormalized `hot_slots` / `active_slots` on `remote_agent_profiles` in sync
+  // inside a savepoint so strict mock pools remain unaffected while real PG stays exact.
+  await client.query('SAVEPOINT oc_slot_sync')
+  try {
+    await reconcileRemoteProfileSlotCounts(client, profileId)
+    await client.query('RELEASE SAVEPOINT oc_slot_sync')
+  } catch {
+    await client.query('ROLLBACK TO SAVEPOINT oc_slot_sync').catch(() => {})
+    await client.query('RELEASE SAVEPOINT oc_slot_sync').catch(() => {})
+  }
+}
+
 export async function placeRemoteDriverLane(
   input: PlaceRemoteDriverLaneInput,
   options: PlaceRemoteDriverLaneOptions = {},
 ): Promise<RemoteDriverPlacementResult> {
-  if (process.env.OC_REMOTE_POOL_EXECUTION_ENABLED === '0') {
+  if (!configRegistry.get<boolean>('remote_pool_execution_enabled')) {
     throw new Error('REMOTE_POOL_EXECUTION_DISABLED')
   }
   options.drainGate?.assertAdmissionOpen()
@@ -296,6 +330,19 @@ export async function placeRemoteDriverLane(
     need(!isReservedVerificationSessionKey(input.sessionKey), 'REMOTE_SESSION_KEY_RESERVED')
     effectiveSessionKey = input.sessionKey
   }
+
+  let slotGroupRootSessionKey = effectiveSessionKey
+  if (!input.verificationRun && input.slotGroupSessionKey !== undefined) {
+    need(
+      typeof input.slotGroupSessionKey === 'string' &&
+        input.slotGroupSessionKey.length > 0 &&
+        input.slotGroupSessionKey.length <= 512 &&
+        !isReservedVerificationSessionKey(input.slotGroupSessionKey),
+      'REMOTE_PLACEMENT_SLOT_GROUP_INVALID',
+    )
+    slotGroupRootSessionKey = input.slotGroupSessionKey
+  }
+  const slotGroupId = computeRemoteSlotGroupId(uidStr, slotGroupRootSessionKey)
 
   const legacyProfileEngine = legacyProfileEngineForAuthority(reg.authorityEngine)
   const legacyBindEngine = legacyBindingEngineForAuthority(reg.authorityEngine)
@@ -370,7 +417,7 @@ export async function placeRemoteDriverLane(
         const used = Number(
           (
             await client.query<{ profile_used: number }>(
-              `SELECT COUNT(*)::int AS profile_used
+              `SELECT COUNT(DISTINCT COALESCE(recovery_spec->'spec'->'manifest'->>'slotGroupId', session_key))::int AS profile_used
                FROM remote_agent_bindings
               WHERE profile_id = $1 AND state <> 'released'`,
               [cand.profile_id],
@@ -482,6 +529,8 @@ export async function placeRemoteDriverLane(
           reg,
           canonicalModel: input.canonicalModel,
           requiredCapabilities: input.requiredCapabilities,
+          slotGroupId,
+          maxLanesPerSlotGroup: MAX_LANES_PER_SLOT_GROUP,
           nowMs,
           maxProbeAgeMs,
           testFaultSandboxMode: options.testFaultSandboxMode,
@@ -579,6 +628,7 @@ export async function placeRemoteDriverLane(
         coreDigest: reg.coreDigest,
         nativeSessionId: sticky?.native_session_id ?? null,
         maxConcurrentLanes: effectiveCap,
+        slotGroupId,
         ...(options.maxSliceMemoryBytes !== undefined
           ? { maxSliceMemoryBytes: options.maxSliceMemoryBytes }
           : {}),
@@ -755,6 +805,8 @@ export async function placeRemoteDriverLane(
       )
       need(upserted.rowCount === 1, 'REMOTE_BINDING_INSERT_CONFLICT')
 
+      await syncRemoteProfileSlotCountsInTx(client, String(selectedRow.profile_id))
+
       await client.query('COMMIT')
       return {
         binding,
@@ -795,18 +847,23 @@ export async function recordRemoteDriverLaneState(
   state: 'running' | 'released' | 'unknown',
   pool: Pool = getPool(),
 ): Promise<void> {
-  const saved = await pool.query(
+  const saved = await pool.query<{ profile_id: string }>(
     `UPDATE remote_agent_bindings
         SET state = $3,
             updated_at = NOW()
       WHERE operation_id = $1
         AND generation = $2
         AND remote_protocol_version = 4
-        AND ($3 <> 'running' OR state IN ('preparing', 'running'))`,
+        AND ($3 <> 'running' OR state IN ('preparing', 'running'))
+      RETURNING profile_id::text AS profile_id`,
     [operationId, generation, state],
   )
   if (state === 'running' && saved.rowCount !== 1) {
     throw new Error('REMOTE_LANE_GENERATION_FENCED')
+  }
+  const profileId = saved.rows[0]?.profile_id
+  if (profileId) {
+    await reconcileRemoteProfileSlotCounts(pool, profileId).catch(() => {})
   }
 }
 

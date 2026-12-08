@@ -18,9 +18,10 @@ import type { Pool } from 'pg'
 
 import { EVENTS } from '../admin/alertEvents.js'
 import { safeEnqueueAlert } from '../admin/alertOutbox.js'
-import { isPermanentCodexWaiver, permanentCodexWaiverReason } from '../billing/billingContracts.js'
+import { isPermanentCodexWaiver } from '../billing/billingContracts.js'
 import {
   GATEWAY_EXITED_AT_CTX_KEY,
+  abortNeverExecutedJournalForDispatchInTx,
   clearGatewayShutdownEvidenceByDispatchIds,
   markGatewayShutdownEvidence,
 } from '../billing/finalizeJournalReconciler.js'
@@ -36,6 +37,11 @@ import {
   isRemoteCarrierFault,
   markContainerCrashFenced,
 } from './containerStopFence.js'
+import {
+  type DispatchPersistBacklogProbe,
+  hasRegisteredDispatchPersistBacklog,
+  isPersistBacklogProbeEnabled,
+} from './persistBacklogProbe.js'
 import {
   DISPATCH_OPEN_ALERT_AGE_MS,
   DISPATCH_REJECT_MIN_AGE_MS,
@@ -248,17 +254,7 @@ export async function abortNeverExecutedJournalForDispatch(
   client: Queryable,
   dispatchId: string,
 ): Promise<AbortedJournalRef[]> {
-  const reason = permanentCodexWaiverReason('dispatch_never_executed')
-  const res = await client.query<{ user_id: string; request_id: string }>(
-    `UPDATE request_finalize_journal
-        SET state='aborted', error_msg=$2, failure_code='INTERNAL_ERROR',
-            final_credits=0, ctx=ctx - 'settlementClaimId' - 'gatewayExitedAt' - 'gatewayExitReason', updated_at=NOW()
-      WHERE dispatch_id=$1 AND state='inflight'
-        AND NOT EXISTS (SELECT 1 FROM usage_records ur WHERE ur.dispatch_id=$1)
-      RETURNING user_id, request_id`,
-    [dispatchId, reason],
-  )
-  return res.rows.map((r) => ({ userId: r.user_id, requestId: r.request_id }))
+  return abortNeverExecutedJournalForDispatchInTx(client, dispatchId)
 }
 
 export interface TurnDispatchReconcilerDeps {
@@ -308,6 +304,12 @@ export interface TurnDispatchReconcilerDeps {
     sessionId: string
     tapeId: string
   }) => Promise<void>
+  /**
+   * OCV5-1146 (P0-2a): Read-only persist backlog watermark probe keyed by
+   * `dispatchId`. Defaults to querying in-process probes registered by live
+   * `userChatBridge` instances (can be disabled via `OC_V5_PERSIST_BACKLOG_PROBE=0`).
+   */
+  hasPersistBacklogForDispatch?: DispatchPersistBacklogProbe
   /** Optional post-commit visible-fallback friction writer. Failures swallowed. */
   recordFriction?: (event: ProductFrictionEvent) => void | Promise<void>
 }
@@ -1077,6 +1079,11 @@ async function closeVisibleOrphans(
       containerEngineAliveAtMs !== null && scanRemoteV4AliveAtMs !== null
         ? Math.max(containerEngineAliveAtMs, scanRemoteV4AliveAtMs)
         : (containerEngineAliveAtMs ?? scanRemoteV4AliveAtMs)
+    const persistBacklogUndetermined = isPersistBacklogProbeEnabled()
+      ? (deps.hasPersistBacklogForDispatch
+          ? deps.hasPersistBacklogForDispatch(row.dispatch_id)
+          : hasRegisteredDispatchPersistBacklog(row.dispatch_id))
+      : false
     const action = classifyVisibleOrphan({
       lastEngineAliveAtMs,
       tapeVisibleAt: row.tape_visible_at === null ? null : Number(row.tape_visible_at),
@@ -1084,7 +1091,7 @@ async function closeVisibleOrphans(
       tapePartsRows: Number(row.tape_parts_rows ?? '0'),
       lastFrameAtMs: scanLastFrameAtMs,
       firstVisibleAtMs: scanFirstVisibleAtMs,
-      persistBacklogUndetermined: false,
+      persistBacklogUndetermined,
       acceptedOrAdmittedAtMs: (row.accepted_at ?? row.admitted_at).getTime(),
       containerRunning: row.container_running === true,
       nowMs,

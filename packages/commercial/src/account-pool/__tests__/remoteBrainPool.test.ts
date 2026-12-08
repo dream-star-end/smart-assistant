@@ -16,10 +16,12 @@ import {
   boxCcInteractiveLaunchExec,
   loadBoxBridgeMod,
 } from '@openclaude/gateway'
+import { defaultRemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
 import {
   applyRemoteNodeProbeResult,
   buildRemoteNodeInstallCommand,
   computeAggregatedRemoteCatalogState,
+  configureRemoteCcGatewayPort,
   preheatRemotePoolSession,
   rankRemotePoolCandidates,
   REMOTE_SSH_PROBE_TIMEOUT_MS,
@@ -27,6 +29,12 @@ import {
   verifyAndMaterializePinnedKnownHosts,
   type RemoteCandidateMember,
 } from '../remoteBrainPool.js'
+
+configureRemoteCcGatewayPort({
+  assertRemoteCcInteractiveRunner,
+  loadBoxBridgeMod,
+  defaultRemoteCcTarget,
+})
 
 describe('OCV5-721 P1: Remote Brain Pool, CC Interactive Guard & Model Suffix Projection', () => {
   it('probe timeout covers a cold discovery pass but stays bounded', () => {

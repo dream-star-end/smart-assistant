@@ -810,8 +810,8 @@ describe("OCV5-831 Composer 蜂群占位符单行化与视觉重心", () => {
       />,
     );
     const ta = screen.getByLabelText("消息输入框");
-    expect(ta.className).toContain("max-h-[min(140px,28dvh)]");
-    expect(ta.className).toContain("sm:max-h-[240px]");
+    expect(ta.className).toContain("max-h-[min(140px,28dvh,calc(var(--oc-visual-height,100dvh)*0.28))]");
+    expect(ta.className).toContain("sm:max-h-[min(240px,34dvh,calc(var(--oc-visual-height,100dvh)*0.34))]");
     expect(ta).toHaveClass("text-base", "md:text-sm");
 
     const statusStrip = screen.getByTestId("composer-status-strip");

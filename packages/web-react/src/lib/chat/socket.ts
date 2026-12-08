@@ -6,7 +6,7 @@
  * 子职责已模块化拆解至 `./socket/*.ts`（OCV5-928），本文件作为门面保持全部原有导出签名与运行时不变量。
  */
 import type { LiveUnit } from "@openclaude/protocol";
-import { isClientMessageId } from "@openclaude/protocol/browser";
+import { isClientMessageId } from "@openclaude/protocol/framesTypes";
 import { appUpdate } from "../appUpdate";
 import {
   mergeTimelineHistoryPage,
@@ -31,10 +31,15 @@ import {
   type ChatSession,
   clearTurnTiming,
   createSession,
+  freezeMessagesInDev,
   rebuildIndexes,
   resetReplyTracker,
   shouldApplyGoalSnapshot,
 } from "./model";
+import {
+  isTurnPhaseInFlight,
+  syncSessionTurnPhase,
+} from "./turnLifecycle";
 import {
   type ChatStatusClass,
   type EmptyTurnDecision,
@@ -60,6 +65,7 @@ import {
   notifyNetworkOnlineFlow,
   notifyTabVisibleFlow,
   openSocketConnection,
+  probeWsAliveOnSocket,
   retryConnectNowFlow,
   safeWsSendOnSocket,
   setGateReadyOnSocket,
@@ -213,6 +219,8 @@ export type {
 export class ChatSocket implements SocketCtx {
   readonly deps: ChatSocketDeps;
   readonly sessions = new Map<string, ChatSession>();
+  /** 面向 React 订阅者的切片浅拷贝不可变快照缓存：仅克隆有变更的会话，未变会话引用恒等。 */
+  private readonly publishedSessions = new Map<string, ChatSession>();
   readonly serverSessionEnsured = new Set<string>();
   readonly serverSessionInflight = new Map<string, Promise<boolean>>();
   readonly automaticRecoveryPending = new Set<string>();
@@ -224,6 +232,7 @@ export class ChatSocket implements SocketCtx {
   private notifyRaf: number | null = null;
   private notifyFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private notifyThrottled = false;
+  pendingImmediateNotify = false;
   streamRenderCostMs = 0;
   private snapshot: ChatSnapshot;
 
@@ -293,6 +302,8 @@ export class ChatSocket implements SocketCtx {
   controlQueue: PendingControlItem[] = [];
   controlPumpScheduled = false;
   readonly controlPersistRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly dispatchPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly dispatchAdmissionTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly contextCompact: SocketContextCompactManager;
   readonly pendingRepoBind = new Map<string, { agentId: string; version: number }>();
   readonly metaTracker = new SocketMetaTracker();
@@ -320,7 +331,7 @@ export class ChatSocket implements SocketCtx {
       transportPendingSessionIds: new Set<string>(),
       provisioning: this.provisioning,
       browserOnline: this.isBrowserOnline,
-      sessions: this.sessions,
+      sessions: this.publishedSessions,
     };
     appUpdate.registerBusyProbe(
       () =>
@@ -345,6 +356,7 @@ export class ChatSocket implements SocketCtx {
   isSessionBusy(sessId: string): boolean {
     const sess = this.sessions.get(sessId);
     return (
+      isTurnPhaseInFlight(sess?._turnPhase) ||
       Boolean(sess?._sendingInFlight) ||
       Boolean(sess?._stopSettlement) ||
       this.offlineQueue.some((item) => item.sessId === sessId)
@@ -380,7 +392,53 @@ export class ChatSocket implements SocketCtx {
     this.metaTracker.markPersisted(sessId, this.sessions.get(sessId));
   }
 
+  private syncPublishedSessions(): void {
+    for (const id of this.publishedSessions.keys()) {
+      if (!this.sessions.has(id)) this.publishedSessions.delete(id);
+    }
+    for (const [id, sess] of this.sessions) {
+      if (!Object.isFrozen(sess.messages)) {
+        sess.messages = freezeMessagesInDev(sess.messages);
+      }
+      const prev = this.publishedSessions.get(id);
+      if (
+        prev &&
+        prev.messages === sess.messages &&
+        prev.title === sess.title &&
+        prev.agentId === sess.agentId &&
+        prev._sendingInFlight === sess._sendingInFlight &&
+        prev._turnPhase === sess._turnPhase &&
+        prev._selectedModelId === sess._selectedModelId &&
+        prev._turnStatus === sess._turnStatus &&
+        prev._turnStatusSince === sess._turnStatusSince &&
+        prev._turnProgressHint === sess._turnProgressHint &&
+        prev._recoveryStatus === sess._recoveryStatus &&
+        prev._automaticRetryStatus === sess._automaticRetryStatus &&
+        prev._stopSettlement === sess._stopSettlement &&
+        prev._liveTurnUsage === sess._liveTurnUsage &&
+        prev._contextPressure === sess._contextPressure &&
+        prev.goalState === sess.goalState &&
+        prev._turnCredits === sess._turnCredits &&
+        prev._lastFrameAt === sess._lastFrameAt &&
+        prev._turnStartedAt === sess._turnStartedAt &&
+        prev._dispatchPaused === sess._dispatchPaused &&
+        prev._writeEpoch === sess._writeEpoch &&
+        prev.updatedAt === sess.updatedAt &&
+        prev.lastAt === sess.lastAt &&
+        prev._timelineHasMore === sess._timelineHasMore &&
+        prev._archivedCount === sess._archivedCount &&
+        prev._liveUnitsPackApplied === sess._liveUnitsPackApplied &&
+        prev._compactingManual === sess._compactingManual &&
+        prev._turnDetachedAt === sess._turnDetachedAt
+      ) {
+        continue;
+      }
+      this.publishedSessions.set(id, { ...sess });
+    }
+  }
+
   private rebuildSnapshot(): void {
+    this.syncPublishedSessions();
     this.snapshot = {
       version: this.version,
       metaVersion: this.metaTracker.metaVersion,
@@ -389,11 +447,18 @@ export class ChatSocket implements SocketCtx {
       transportPendingSessionIds: collectTransportPendingOfflineSummary(this).sessionIds,
       provisioning: this.provisioning,
       browserOnline: this.isBrowserOnline,
-      sessions: this.sessions,
+      sessions: this.publishedSessions,
     };
   }
 
-  scheduleNotify(): void {
+  scheduleNotify(opts?: { immediate?: boolean }): void {
+    if (opts?.immediate) {
+      this.clearNotifyTimers();
+      this.notifyScheduled = true;
+      this.notifyThrottled = false;
+      this.flushNotify();
+      return;
+    }
     const turnActive = this.anyTurnInFlight();
     if (this.notifyScheduled) {
       if (!turnActive && this.notifyThrottled) {
@@ -550,6 +615,10 @@ export class ChatSocket implements SocketCtx {
     return safeWsSendOnSocket(this, data);
   }
 
+  probeWsAlive(ws: WebSocket, timeoutMs: number, label: string): void {
+    probeWsAliveOnSocket(this, ws, timeoutMs, label);
+  }
+
   setTransientNotice(
     sessId: string,
     text: string,
@@ -593,7 +662,18 @@ export class ChatSocket implements SocketCtx {
   }
 
   setActiveSession(sessId: string | undefined): void {
+    if (this.activeSessionId === sessId) return;
+    const prev = this.activeSessionId ? this.sessions.get(this.activeSessionId) : undefined;
+    if (prev) {
+      prev._firstThinkingFlushedTurnKey = undefined;
+      prev._firstTextFlushedTurnKey = undefined;
+    }
     this.activeSessionId = sessId;
+    const next = sessId ? this.sessions.get(sessId) : undefined;
+    if (next) {
+      next._firstThinkingFlushedTurnKey = undefined;
+      next._firstTextFlushedTurnKey = undefined;
+    }
   }
 
   setGoalState(sessId: string, goal: ChatSession["goalState"]): void {
@@ -739,6 +819,9 @@ export class ChatSocket implements SocketCtx {
     sess._pendingCostCredits = "0";
     sess._lastFinaledAssistantId = null;
     sess._lastFinaledAt = 0;
+    sess._firstThinkingFlushedTurnKey = undefined;
+    sess._firstTextFlushedTurnKey = undefined;
+    syncSessionTurnPhase(sess, { type: "admit", clientMessageId, startedAt });
   }
 
   confirmDispatchAdmission(
@@ -768,9 +851,20 @@ export class ChatSocket implements SocketCtx {
   }
 
   clearSendingState(sess: ChatSession, opts: ClearSendingOptions = {}): void {
+    const prevCmid = sess._activeClientMessageId;
     sess._sendingInFlight = false;
     sess._activeClientMessageId = undefined;
     sess._activeAgentId = undefined;
+    if (prevCmid) {
+      syncSessionTurnPhase(sess, {
+        type: "finish",
+        clientMessageId: prevCmid,
+        outcome: "completed",
+        settledAt: Date.now(),
+      });
+    } else {
+      syncSessionTurnPhase(sess, { type: "reset" });
+    }
     this.clearLiveJournalDegraded(sess);
     if (opts.clearTiming !== false) clearTurnTiming(sess);
     if (opts.resetTracker !== false) resetReplyTracker(sess);
@@ -885,6 +979,12 @@ export class ChatSocket implements SocketCtx {
       timer,
       decided: false,
       masterOwned,
+    });
+    syncSessionTurnPhase(sess, {
+      type: "defer_recovery",
+      clientMessageId,
+      graceDeadlineAt: Date.now() + RECOVERY_DECISION_GRACE_MS,
+      now: Date.now(),
     });
     stashProblemCardSourceCodeInSocket(this, sessId, clientMessageId, paint.normalized);
     if (!masterOwned) {
@@ -1008,6 +1108,7 @@ export class ChatSocket implements SocketCtx {
       createdAt: s.createdAt,
       lastAt: s.lastAt,
       updatedAt: s.updatedAt,
+      ...(typeof s._writeEpoch === "number" ? { _writeEpoch: s._writeEpoch } : {}),
       ...buildStoredSessionPreDecisionFields(s),
       ...(s._automaticRecoveryDecisions
         ? { _automaticRecoveryDecisions: { ...s._automaticRecoveryDecisions } }
@@ -1018,6 +1119,61 @@ export class ChatSocket implements SocketCtx {
 
   loadStored(stored: StoredSession): void {
     loadStoredSessionIntoSocket(this, stored);
+  }
+
+  /**
+   * 跨标签页同步合并入口（OCV5-1150 BroadcastChannel + writeEpoch）：
+   * - 若本地该会话正在流式生成（in-flight），只更新非破坏性元数据与 `_writeEpoch`，待本轮结束后再与服务端对账；
+   * - 若本地处于 `idle`/`terminal`（或尚未加载）且远端 `_writeEpoch` 更新，则直接装载最新 IDB 快照。
+   */
+  applyRemotePersistedSession(stored: StoredSession): boolean {
+    if (!stored?.id) return false;
+    const local = this.sessions.get(stored.id);
+    const incomingEpoch = typeof stored._writeEpoch === "number" ? stored._writeEpoch : 0;
+    const localEpoch = typeof local?._writeEpoch === "number" ? local._writeEpoch : 0;
+    if (local && incomingEpoch > 0 && localEpoch >= incomingEpoch) {
+      return false;
+    }
+    if (local && (isTurnPhaseInFlight(local._turnPhase) || local._sendingInFlight)) {
+      if (stored.title && local.title !== stored.title) local.title = stored.title;
+      if (stored._selectedModelId && local._selectedModelId !== stored._selectedModelId) {
+        local._selectedModelId = stored._selectedModelId;
+      }
+      if (typeof stored.updatedAt === "number" && (local.updatedAt ?? 0) < stored.updatedAt) {
+        local.updatedAt = stored.updatedAt;
+      }
+      if (incomingEpoch > localEpoch) local._writeEpoch = incomingEpoch;
+      this.scheduleNotify();
+      return true;
+    }
+    if (!local) {
+      loadStoredSessionIntoSocket(this, stored);
+      const reloaded = this.sessions.get(stored.id);
+      if (reloaded && incomingEpoch > 0) {
+        reloaded._writeEpoch = incomingEpoch;
+      }
+      this.scheduleNotify();
+      return true;
+    }
+    local.title = stored.title || local.title;
+    if (stored.agentId) local.agentId = stored.agentId;
+    local.lastAt = typeof stored.lastAt === "number" ? stored.lastAt : local.lastAt;
+    if (typeof stored.updatedAt === "number") local.updatedAt = stored.updatedAt;
+    if (typeof stored._selectedModelId === "string" && stored._selectedModelId) {
+      local._selectedModelId = stored._selectedModelId;
+    }
+    if (typeof stored._maxSeq === "number" && stored._maxSeq > (local._maxSeq ?? 0)) {
+      local._maxSeq = stored._maxSeq;
+    }
+    if (Array.isArray(stored.messages)) {
+      local.messages = stored.messages.slice();
+      local._blockIdToMsgId = new Map();
+      local._agentGroups = new Map();
+      rebuildIndexes(local);
+    }
+    if (incomingEpoch > 0) local._writeEpoch = incomingEpoch;
+    this.scheduleNotify();
+    return true;
   }
 
   applyServerMessages(

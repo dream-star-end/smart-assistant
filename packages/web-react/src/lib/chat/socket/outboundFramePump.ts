@@ -42,8 +42,10 @@ import { addMessage, type ChatSession } from "../model";
 import {
   COST_CHARGED_LAST_FINAL_TTL_MS,
   isCutoverFencingBridgeError,
+  isPlatedAssistantMessage,
   RECONNECT_BACKOFF_RESET_MS,
 } from "../pure";
+import { syncSessionTurnPhase } from "../turnLifecycle";
 import {
   applyCallUsage,
   applyCostCharged,
@@ -101,6 +103,22 @@ function handleFinalFrameEffect(
     return;
   }
   reportRecoveredProblemCardInSocket(ctx, sess, frame, clientMessageId);
+  const settledCmid = clientMessageId ?? frame.clientMessageId ?? sess._activeClientMessageId;
+  if (settledCmid && !sess._deferredTerminalErrorClientMessageId) {
+    const isError =
+      (frame as { isError?: boolean }).isError === true ||
+      sess.messages.some(
+        (m) => m.role === "assistant" && m._clientMessageId === settledCmid && Boolean(m._errorCode),
+      );
+    const isInterrupted =
+      typeof frame.meta?.interrupted === "string" && frame.meta.interrupted.length > 0;
+    syncSessionTurnPhase(sess, {
+      type: "finish",
+      clientMessageId: settledCmid,
+      outcome: isInterrupted ? "interrupted" : isError ? "error" : "completed",
+      settledAt: Date.now(),
+    });
+  }
   ctx.clearLiveJournalDegraded(sess);
   settleTurnStopSettlement(sess, frame.clientMessageId ?? clientMessageId, (id, s) =>
     ctx.settleControl(id, s),
@@ -154,8 +172,24 @@ export function createSocketFrameEffects(ctx: SocketCtx): FrameEffects {
       handleFinalFrameEffect(ctx, sess, frame, isCronOrHeartbeat, clientMessageId),
     onLiveFrame: (sess) => {
       if (!sess._sendingInFlight) return;
+      const cmid = sess._activeClientMessageId;
+      if (cmid) {
+        const hasPlated = sess.messages.some(
+          (m) => !m.cronPush && isPlatedAssistantMessage(m) && m._clientMessageId === cmid,
+        );
+        syncSessionTurnPhase(sess, {
+          type: "frame",
+          clientMessageId: cmid,
+          now: Date.now(),
+          hasPlated,
+        });
+      }
       ctx.clearTransientNotice(sess.id);
       if (!ctx.durableHydrationStates.has(sess.id)) ctx.clearLiveJournalDegraded(sess);
+    },
+    onFirstStreamContent: (sess) => {
+      if (ctx.durableHydrationStates.has(sess.id)) return;
+      ctx.pendingImmediateNotify = true;
     },
     scheduleAutoContinue: (sessId, targetMsgId, cls) => {
       setTimeout(() => ctx.autoContinueEmptyTurn(sessId, targetMsgId, cls), 0);
@@ -606,7 +640,15 @@ function dispatchSysContextAndControlFrame(ctx: SocketCtx, f: OutboundWire): voi
       if (!sess) return;
       const row = contextRebuiltRow(sess, frame);
       if (!row) return;
-      addMessage(sess, "system", row.text, { id: row.id, _source: "local" });
+      const clientMessageId =
+        typeof frame.clientMessageId === "string" && frame.clientMessageId.length > 0
+          ? frame.clientMessageId
+          : undefined;
+      addMessage(sess, "system", row.text, {
+        id: row.id,
+        _source: "local",
+        ...(clientMessageId ? { _clientMessageId: clientMessageId } : {}),
+      });
       ctx.deps.persistSession?.(sess.id);
       ctx.scheduleNotify();
       return;

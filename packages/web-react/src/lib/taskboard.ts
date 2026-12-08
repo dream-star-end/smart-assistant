@@ -1,5 +1,5 @@
 import { fetchWithExecutionGuard, type RequestExecutionGuard } from './api/http'
-import { classifyRecordedRunCost, RECORDED_COST_LABELS, formatRecordedCostTotal, type RecordedCostAmounts } from '@openclaude/protocol/browser'
+import { classifyRecordedRunCost, RECORDED_COST_LABELS, formatRecordedCostTotal, type RecordedCostAmounts } from "@openclaude/protocol/runCost";
 /**
  * Taskboard 前端类型 + `/api/board` 客户端。
  *

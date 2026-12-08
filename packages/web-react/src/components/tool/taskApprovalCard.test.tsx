@@ -161,4 +161,42 @@ describe("TaskApprovalCard", () => {
     expect(screen.getByText("无法核验")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "通过" })).not.toBeInTheDocument();
   });
+
+  test("终态紧凑回执:批准后或外部已完结时收拢为单层回执并保留任务面板入口", async () => {
+    const longBody = "第一行说明\n第二行复现步骤，包含足够长的描述用于触发详情折叠按钮";
+    const waiting = sampleTicket({ body: longBody });
+    const passed = sampleTicket({ status: "ready" as TicketStatus, version: 7, body: longBody });
+    const getTicket = vi.fn().mockResolvedValueOnce(waiting);
+    const approve = vi.fn().mockResolvedValueOnce({ ticket: passed });
+    const onOpenTaskboard = vi.fn();
+
+    const r1 = renderCard({
+      actions: { taskApproval: { getTicket, approve, reject: vi.fn() }, onOpenTaskboard },
+      sendUserText: vi.fn(),
+    });
+    expect(await screen.findByTestId("task-approval-body-toggle")).toBeInTheDocument();
+    await clickWhenEnabled("通过");
+
+    const receipt = await screen.findByTestId("task-approval-compact-receipt");
+    expect(receipt).toHaveTextContent("OCV5-42");
+    expect(receipt).toHaveTextContent("登录 500");
+    expect(receipt).toHaveTextContent("已在对话中确认");
+    expect(screen.queryByTestId("task-approval-body-toggle")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "打回" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "在任务面板查看" }));
+    expect(onOpenTaskboard).toHaveBeenCalledWith("OCV5-42");
+    r1.unmount();
+
+    const doneTicket = sampleTicket({ status: "done", version: 10, body: longBody });
+    renderCard({
+      actions: {
+        taskApproval: { getTicket: vi.fn().mockResolvedValueOnce(doneTicket), approve: vi.fn(), reject: vi.fn() },
+        onOpenTaskboard,
+      },
+    });
+    const doneReceipt = await screen.findByTestId("task-approval-compact-receipt");
+    expect(doneReceipt).toHaveTextContent("已完成");
+    expect(doneReceipt).toHaveTextContent("任务单当前已处于「已完成」状态，无需重复操作");
+    expect(screen.queryByTestId("task-approval-body-toggle")).not.toBeInTheDocument();
+  });
 });

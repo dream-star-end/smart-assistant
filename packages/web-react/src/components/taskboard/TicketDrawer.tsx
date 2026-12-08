@@ -164,7 +164,7 @@ function TicketFourStepBar({
     <nav
       aria-label="任务进度"
       data-testid="ticket-progress-steps"
-      className="oc-surface-recessed rounded-xl p-2"
+      className="oc-surface-recessed rounded-xl p-1.5 sm:p-2"
     >
       <ol className="grid grid-cols-4 gap-1">
         {FOUR_COLUMNS.map((step, idx) => {
@@ -187,7 +187,7 @@ function TicketFourStepBar({
                   if (clickable) onMoveColumn?.(ticket, step.id)
                 }}
                 className={cn(
-                  'flex w-full items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11',
+                  'flex w-full items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-1 sm:px-2 [@media(hover:none)]:min-h-11',
                   isCurrent
                     ? 'bg-surface text-fg shadow-xs ring-1 ring-border'
                     : !reachable

@@ -22,7 +22,7 @@ import {
   useChart,
 } from "../../components";
 import { adminGet, adminText, apiErrorMessage } from "../../lib/adminApi";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 import { useAdminRoute } from "../../router";
 
 // ── 权威枚举(与 vanilla admin.js:28 + 后端 LEDGER_REASONS 一致)──

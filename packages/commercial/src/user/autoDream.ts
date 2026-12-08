@@ -5,43 +5,25 @@ import {
   resolveLegacyAutoDreamModel,
 } from '../billing/autoDreamModels.js'
 import { query } from '../db/queries.js'
+import {
+  AUTO_DREAM_LEGACY_MIN_INTERVAL_HOURS,
+  AUTO_DREAM_MINIMUM_PLAN_CODE,
+  AUTO_DREAM_MIN_NEW_SESSIONS,
+  AUTO_DREAM_OPTIMIZER_MIN_INTERVAL_HOURS,
+  type AutoDreamFeature,
+  type AutoDreamMode,
+  normalizeAutoDreamPreferencePatch,
+  registerAutoDreamFeatureResolver,
+} from './autoDreamPreferenceCodec.js'
 
-export const AUTO_DREAM_MINIMUM_PLAN_CODE = 'max'
-export const AUTO_DREAM_LEGACY_MIN_INTERVAL_HOURS = 24
-export const AUTO_DREAM_OPTIMIZER_MIN_INTERVAL_HOURS = 24 * 7
-export const AUTO_DREAM_MIN_NEW_SESSIONS = 5
-
-/** Mutual exclusion is the rollback safety boundary: an old runtime only
- * understands auto_dream_enabled, so V2 consent must persist it as false. */
-export function normalizeAutoDreamPreferencePatch(
-  raw: Record<string, unknown>,
-): Record<string, unknown> {
-  const patch = { ...raw }
-  if (patch.auto_optimizer_enabled === true) {
-    patch.auto_dream_enabled = false
-  } else if (patch.auto_dream_enabled === true) {
-    patch.auto_optimizer_enabled = false
-  } else if (patch.auto_optimizer_enabled === false) {
-    patch.auto_dream_enabled = false
-  }
-  return patch
+export {
+  AUTO_DREAM_LEGACY_MIN_INTERVAL_HOURS,
+  AUTO_DREAM_MINIMUM_PLAN_CODE,
+  AUTO_DREAM_MIN_NEW_SESSIONS,
+  AUTO_DREAM_OPTIMIZER_MIN_INTERVAL_HOURS,
+  normalizeAutoDreamPreferencePatch,
 }
-
-export interface AutoDreamFeature {
-  eligible: boolean
-  available: boolean
-  enabled: boolean
-  optimizer_enabled: boolean
-  legacy_enabled: boolean
-  effective: boolean
-  telemetry_ready: boolean | null
-  telemetry_blockers: string[]
-  minimum_plan_code: typeof AUTO_DREAM_MINIMUM_PLAN_CODE
-  min_interval_hours: number
-  min_new_sessions: number
-}
-
-export type AutoDreamMode = 'legacy_memory_v1' | 'optimizer_v2'
+export type { AutoDreamFeature, AutoDreamMode }
 
 async function resolveConfiguredAutoDreamModel() {
   const setting = await getSystemSetting('auto_dream_model')
@@ -197,3 +179,5 @@ export async function getAutoDreamPolicy(userId: bigint | number | string): Prom
     ...(auditContext ? { auditContext } : {}),
   }
 }
+
+registerAutoDreamFeatureResolver(getAutoDreamFeature)

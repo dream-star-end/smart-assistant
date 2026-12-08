@@ -7,13 +7,8 @@
 import type { AuthSession } from "../types";
 import { ApiError } from "./http";
 import { canReportUploadProgress, sendWithUploadProgress } from "./uploadTransport";
-import {
-  MAX_UPLOAD_FILE_BYTES,
-  UPLOAD_CHUNK_BYTES,
-  uploadChunkCount,
-  uploadChunkLength,
-  uploadFileLimitMessage,
-} from "@openclaude/protocol/browser";
+import { MAX_UPLOAD_FILE_BYTES, UPLOAD_CHUNK_BYTES, uploadFileLimitMessage } from "@openclaude/protocol/uploadLimits";
+import { uploadChunkCount, uploadChunkLength } from "@openclaude/protocol/uploadChunkSizing";
 
 type UploadResult = { url: string; digest?: string; size?: number; mimeType?: string };
 type UploadOpts = { maxRetries?: number; signal?: AbortSignal; onProgress?: (sent: number, total: number) => void };

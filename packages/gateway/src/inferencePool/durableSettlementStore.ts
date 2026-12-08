@@ -424,7 +424,7 @@ export interface DurableSettlementCoordinatorOptions {
   readonly onSettleReceipt?: (
     receipt: TurnReceiptV5,
     settlement: TurnSettlementInfo,
-  ) => Promise<TurnReceiptV5 | void> | TurnReceiptV5 | void
+  ) => Promise<TurnReceiptV5 | undefined> | Promise<void> | TurnReceiptV5 | undefined | void
   readonly lookupAuthoritativeSettlement?: LookupAuthoritativeSettlementFn
   readonly probeAuthoritativeSettlement?: (billingRequestId: string) => Promise<boolean> | boolean
 }

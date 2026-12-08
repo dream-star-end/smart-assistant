@@ -16,6 +16,7 @@
  * module only chooses among the candidates they pass in and owns the binding.
  */
 
+import { configRegistry } from '../../configRegistry/index.js'
 import { query } from '../../db/queries.js'
 import { recordPoolEvent, type PoolMemberKind } from './events.js'
 
@@ -338,16 +339,30 @@ export function antigravityAdmissionLimits(strictCapacity = false): AdmissionLim
   return selfhostDelegateOverflow ? 'rate-only' : 'strict'
 }
 
-/** Cached 60s; a failed read keeps the defaults (selection must never block on settings). */
+/** Synchronous hot read from ConfigRegistry + ConfigSyncBus (zero TTL drift, zero DB query). */
+export function affinitySettingsSync(): AffinitySettings {
+  return {
+    maxUsersPerSubscription: configRegistry.get<number>('pool_affinity_max_users_per_subscription'),
+    ratePerMin: configRegistry.get<number>('pool_affinity_rate_per_min'),
+    antigravityInflight: configRegistry.get<number>('pool_affinity_antigravity_inflight'),
+    antigravityRatePerMin: configRegistry.get<number>('pool_affinity_antigravity_rate_per_min'),
+  }
+}
+
+/**
+ * Production reads synchronously from ConfigRegistry + ConfigSyncBus (<200ms convergence, zero 60s lag).
+ * Test seam (`settingsLoader` override via `configureAffinitySettings`) preserves 60s caching semantics.
+ */
 export async function affinitySettings(now = Date.now()): Promise<AffinitySettings> {
+  if (!settingsLoader) {
+    return affinitySettingsSync()
+  }
   if (settingsCache && now - settingsCache.at < 60_000) return settingsCache.value
   let value = DEFAULT_AFFINITY_SETTINGS
-  if (settingsLoader) {
-    try {
-      value = await settingsLoader()
-    } catch {
-      value = settingsCache?.value ?? DEFAULT_AFFINITY_SETTINGS
-    }
+  try {
+    value = await settingsLoader()
+  } catch {
+    value = settingsCache?.value ?? DEFAULT_AFFINITY_SETTINGS
   }
   settingsCache = { at: now, value }
   return value

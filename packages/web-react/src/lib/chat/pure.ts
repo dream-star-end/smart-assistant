@@ -6,15 +6,7 @@
  * state.js 已单独标注）。它们是 parity 验收的天然测试锚点：现网每个都有对应单测，
  * 漏掉/改坏任一个 = 重现一类历史已修 bug。
  */
-import {
-  EXPECTED_TURN_ERROR_CODES,
-  isDisplayableServerMessage,
-  isKnownTurnErrorCode,
-  normalizeTurnErrorCode,
-  REPORT_EXEMPT_TURN_ERROR_CODES,
-  type TurnErrorCode,
-  turnErrorSemantics,
-} from "@openclaude/protocol/browser";
+import { EXPECTED_TURN_ERROR_CODES, isDisplayableServerMessage, isKnownTurnErrorCode, normalizeTurnErrorCode, REPORT_EXEMPT_TURN_ERROR_CODES, type TurnErrorCode, turnErrorSemantics } from "@openclaude/protocol/turnErrorTaxonomy";
 import { formatLiveActivityAction } from "./liveActivityLabel";
 import type {
   OutboundContentBlock,
@@ -46,6 +38,16 @@ export const PROBE_TIMEOUT_KEEPALIVE_MS = 10000;
 export const SYNC_DEBOUNCE_MS = 5000;
 /** keepalive 心跳间隔（websocket.js:2113）。*/
 export const KEEPALIVE_INTERVAL_MS = 30_000;
+/** OCV5-1157: persisting 阶段（费用预估 / 本地 IDB 独占认领）外层防卡死超时；
+ *  须大于 IDB 事务超时（4s）与费用预估接口超时（5s），仅在底层 Promise 静默永不 settle 时兜底解套。 */
+export const DISPATCH_PERSIST_TIMEOUT_MS = 6_000;
+/** OCV5-1157: awaiting_admission 客户端 ACK 看门狗首轮等待时长；超时先发短 ping 探活，
+ *  死链立刻关断重连，活链则幂等重发并触发快照对账，防止弱网半开或丢帧导致永久停在「正在发送…」。 */
+export const DISPATCH_ADMISSION_ACK_TIMEOUT_MS = 10_000;
+/** OCV5-1157: admission ACK 超时后发起短 ping 探活的等待上限。 */
+export const DISPATCH_ADMISSION_PROBE_TIMEOUT_MS = 2_000;
+/** OCV5-1157: 活链幂等重发 + 快照对账后若仍无 ACK，二轮等待上限后强制断连换桥自愈。 */
+export const DISPATCH_ADMISSION_SECOND_WAIT_MS = 15_000;
 /** reconnect 后延迟启动 drain，让 hello/resume isFinal 先到（websocket.js:2104）。*/
 /** drain 单条 isFinal 安全网（不再当失败判定，只提示，websocket.js:1411）。*/
 export const DRAIN_ISFINAL_SAFETY_MS = 120_000;
@@ -905,6 +907,7 @@ export function isBridgeAuthControlError(code: unknown): boolean {
   return normalizeBridgeErrorCode(code) === "unauthorized";
 }
 
+import { isRemoteCapacityExhaustedCode, REMOTE_CAPACITY_EXHAUSTED_MESSAGE } from "./remoteCapacityErrors";
 const CUTOVER_FENCING_BRIDGE_ERROR_CODES: ReadonlySet<string> = new Set([
   "cutover_fencing_retry_later",
   "cutover_fencing",
@@ -958,6 +961,7 @@ export const BRIDGE_ERROR_MESSAGES: Record<TurnErrorCode, string> = {
   admission_restart_unexecuted: "本轮尚未开始，消息已保留。自动恢复未完成时，可以在当前会话继续。",
   session_persist_unavailable: "消息已保留在本机，但暂时未能安全送达。可以在当前会话继续。",
   session_deleted: "这个会话已被删除。请先从回收站恢复，再在原会话继续。",
+  new_session_required: "这个对话的历史没法接到当前模型上继续。这一轮还没有开始，也不会计费。请新开一个对话再发送，或换回原来的模型。",
   durable_dispatch_unavailable: "本轮派发未能接入执行通道，已中断。请点击继续。",
   // 未开始的任务也通过原会话继续，不重放其它任务。
   project_context_unavailable: "这个会话所在项目的指令和文件暂时没有加载出来，本轮还没有开始，也不会计费。请稍后在原会话继续。",
@@ -1027,6 +1031,7 @@ export function friendlyBridgeErrorMessage(code: unknown, message?: string): str
     }
   }
   if (isKnownTurnErrorCode(n)) return BRIDGE_ERROR_MESSAGES[n];
+  if (isRemoteCapacityExhaustedCode(n)) return REMOTE_CAPACITY_EXHAUSTED_MESSAGE;
   // codex_unavailable 是历史别名(非 taxonomy 码),与 route_unavailable 同义。
   if (n === "codex_unavailable") return BRIDGE_ERROR_MESSAGES.codex_route_unavailable;
   return BRIDGE_ERROR_FALLBACK;
@@ -1068,7 +1073,8 @@ export function problemCardPresentation(code: string, waived: boolean): "red" | 
   if (
     waived ||
     turnErrorSemantics(normalized).expected === true ||
-    CUTOVER_FENCING_BRIDGE_ERROR_CODES.has(normalized)
+    CUTOVER_FENCING_BRIDGE_ERROR_CODES.has(normalized) ||
+    isRemoteCapacityExhaustedCode(normalized)
   ) {
     return "yellow";
   }

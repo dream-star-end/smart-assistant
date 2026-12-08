@@ -41,6 +41,8 @@ export function makeModelSwitchCostTargetResolver(
         snapshot.billingPricingFor(snapshot.aliasToCanonical(model)),
       sourceEngine: (model: string) =>
         snapshot.resolve(snapshot.aliasToCanonical(model))?.engine ?? null,
+      isSourceModelRoutable: (model: string) =>
+        snapshot.canUseModel(scope, snapshot.aliasToCanonical(model)),
     }
   }
 }

@@ -27,6 +27,7 @@ import {
 } from '../antigravitySwarmDirective.js'
 import type { AntigravityToolBackfiller } from '../antigravityToolBackfill.js'
 import type { AntigravitySwarmWatcher } from '../antigravitySwarmWatcher.js'
+import type { AntigravityThinkingWatcher } from './thinkingWatcher.js'
 import type { NativeSwarmWakeHandler } from '../nativeSwarmWake.js'
 import type { SwarmStallMonitorOptions } from '../swarmStallMonitor.js'
 import type {
@@ -69,6 +70,8 @@ export type AntigravityTimingTestHooks = {
   onForcedSwarmSlotRelease?: (info: { pid: number | undefined; attempts: number; elapsedMs: number }) => void
   swarmWatcher?: { pollMs?: number; now?: () => number; stallMonitor?: SwarmStallMonitorOptions }
   nativeSwarmWake?: NativeSwarmWakeHandler
+  thinkingPollMs?: number
+  persistentIdleMs?: number
 }
 
 export interface StepUsage {
@@ -91,6 +94,22 @@ export interface TurnContext {
   answerText: string
   assistantSegments: SegmentRecord[]
   lastWasText: boolean
+  /** Accumulated streaming thinking/reasoning text for this turn (OCV5-1133). */
+  thinkingText: string
+  thinkingSegments: SegmentRecord[]
+  lastWasThinking: boolean
+  /** Per-step thinking length already emitted directly from stream-json stdout (dedup vs SQLite sideband). */
+  streamThinkingByStep: Map<number, string>
+  /** Incremental read-only SQLite thinking sideband watcher. */
+  thinkingWatcher: AntigravityThinkingWatcher | null
+  /** Highest step_index observed during this turn (for baseline cache & persistent turn boundary). */
+  maxObservedStepIndex: number | null
+  /** True when this turn runs on a persistent multi-turn CLI process (stdin stays open across clean turns). */
+  persistentTurn: boolean
+  /** Releases the persistent CLI process back into the warm idle pool after a clean turn. */
+  persistentRelease: ((opts: { cleanSuccess: boolean; conversationId: string | null; maxStepIndex: number | null }) => void) | null
+  /** Retires (closes stdin / tears down) the persistent CLI process on error, interrupt, empty result, or swarm. */
+  persistentRetire: ((reason: string) => void) | null
   tools: Map<string, TurnToolEntry>
   toolStartedAt: Map<string, number>
   boundedFileToolStartedAt: Map<string, number>
@@ -120,7 +139,7 @@ export interface TurnContext {
   interruptSnapDone: Promise<void> | null
   deadlockReapDone: Promise<void> | null
   processTreeSnapshot: ProcessTreeSnapshot | null
-  readonly turnReapTag: string
+  turnReapTag: string
   /** Ends this turn's route-token trace binding for the container relay (OCV5-595). */
   releaseRelayTrace: (() => void) | null
   sawOutput: boolean
@@ -301,16 +320,46 @@ export function validateAntigravityRoute(route: AntigravityRouteOverride | null)
 export function snapshotOf(ctx: TurnContext | null): PartialSnapshot {
   return {
     assistantText: ctx?.assistantText ?? '',
-    thinkingText: '',
+    thinkingText: ctx?.thinkingText ?? '',
     completedTools: ctx ? [...ctx.tools.values()].map((tool) => structuredClone(tool)) : [],
     assistantSegments: ctx ? ctx.assistantSegments.map((segment) => ({ ...segment })) : [],
-    thinkingSegments: [],
+    thinkingSegments: ctx ? ctx.thinkingSegments.map((segment) => ({ ...segment })) : [],
     runtimeEvents: [],
   }
 }
 
 export function authError(detail: string): boolean {
   return AUTH_PROMPT_RE.test(detail) || /ANTIGRAVITY_AUTH_REQUIRED|UNAUTHENTICATED|\b401\b|API key not valid|PERMISSION_DENIED/i.test(detail)
+}
+
+export function hasAntigravityConversationMismatch(ctx: TurnContext): boolean {
+  const initMismatch =
+    Boolean(ctx.resultConversationId && ctx.initConversationId) &&
+    ctx.resultConversationId !== ctx.initConversationId
+  const requestedMismatch =
+    Boolean(ctx.requestedConversationId) &&
+    ctx.resultConversationId !== ctx.requestedConversationId
+  return initMismatch || requestedMismatch
+}
+
+export function canKeepPersistentProcessOnResult(
+  ctx: TurnContext,
+  result: Record<string, unknown>,
+): boolean {
+  if (!ctx.persistentTurn || !ctx.persistentRelease) return false
+  if (!ctx.proc || ctx.procClosed || ctx.proc.killed || ctx.proc.exitCode !== null) return false
+  if (ctx.interrupted || ctx.abandoned || ctx.deadlockTerminating) return false
+  if (ctx.errorDetail !== null || ctx.trailingErrorStep) return false
+  if (asText(result.status) !== 'SUCCESS') return false
+  if (hasAntigravityConversationMismatch(ctx)) return false
+  if (ctx.swarmWatcher?.hasTurnActivity() || ctx.lastEmittedSwarmSnapshot !== null) return false
+  if (CLI_STDERR_ERROR_RE.test(ctx.stderr) || SOFT_DENY_RE.test(ctx.stderr)) return false
+  const denied = Array.isArray(result.denied_actions) ? result.denied_actions : []
+  if (denied.length > 0) return false
+  const emptySuccess =
+    !ctx.answerText.trim() &&
+    (!asText(result.response).trim() || (ctx.resumedLaunch && ctx.firstOwnStepIndex === null))
+  return !emptySuccess
 }
 
 export function usageSnapshotOf(ctx: TurnContext) {

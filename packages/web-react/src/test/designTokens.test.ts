@@ -563,10 +563,12 @@ describe("Wave A1 去 AI 味视觉工艺契约（OCV5-959 / docs/DESIGN.md）", 
     expect(CSS).not.toMatch(/\.oc-home-glow\s*\{[^}]*radial-gradient/);
   });
 
-  it("Markdown 排版已独立拆分至 src/styles/prose.css 且零硬编码裸色", () => {
+  it("Markdown 排版已独立拆分至 src/styles/prose.css 并下沉至 MarkdownImpl 懒块且零硬编码裸色", () => {
     const prosePath = resolve(dirname(STYLESHEET), "styles/prose.css");
+    const markdownImplPath = resolve(dirname(STYLESHEET), "components/MarkdownImpl.tsx");
     expect(existsSync(prosePath)).toBe(true);
-    expect(CSS).toMatch(/@import\s+["']\.\/styles\/prose\.css["'];/);
+    expect(CSS).not.toMatch(/@import\s+["']\.\/styles\/prose\.css["'];/);
+    expect(readFileSync(markdownImplPath, "utf8")).toMatch(/import\s+["']\.\.\/styles\/prose\.css["'];?/);
     const proseCss = stripComments(readFileSync(prosePath, "utf8"));
     expect(proseCss).toMatch(/\.prose\s*\{/);
     expect(DRIFT_METRICS.rawColor(proseCss)).toBe(0);

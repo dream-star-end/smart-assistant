@@ -1,0 +1,329 @@
+import { useEffect, useRef, useState } from "react";
+import type { AuthMode } from "./components/AuthGate";
+import { BootSplash } from "./components/BootSplash";
+import { LazyBoundary } from "./components/ChunkErrorBoundary";
+import { createRetryableLazy } from "./components/ui/retryableLazy";
+import { useAuth, type UseAuth } from "./hooks/useAuth";
+import { useSiteReferralAndSsoAuth } from "./hooks/useSiteReferralAndSsoAuth";
+import { useTheme } from "./hooks/useTheme";
+import { api } from "./lib/api";
+import { isStudioPath } from "./lib/studio/path";
+import type { PublicConfig } from "./lib/types";
+
+export type WorkspaceAuthLifecycleCallbacks = {
+  onClearAuth?: () => void;
+  onLogout?: () => void;
+  onAccountSwitchPending?: () => void;
+  onBootAuthed?: () => void;
+  onLoginSuccess?: () => void;
+};
+
+export type PendingImageCacheClear = "memory" | "persistent" | null;
+
+export interface AuthenticatedWorkspaceProps {
+  authState: UseAuth;
+  themeState: ReturnType<typeof useTheme>;
+  view: "home" | "app";
+  setView: React.Dispatch<React.SetStateAction<"home" | "app">>;
+  authMode: AuthMode;
+  setAuthMode: React.Dispatch<React.SetStateAction<AuthMode>>;
+  publicCfg: PublicConfig | null;
+  setPublicCfg: React.Dispatch<React.SetStateAction<PublicConfig | null>>;
+  publicCfgRetryNonce: number;
+  setPublicCfgRetryNonce: React.Dispatch<React.SetStateAction<number>>;
+  initialOrgOpen: boolean;
+  onConsumedInitialOrgOpen: () => void;
+  siteAuth: ReturnType<typeof useSiteReferralAndSsoAuth>;
+  authCallbacksRef: React.MutableRefObject<WorkspaceAuthLifecycleCallbacks>;
+  pendingImageCacheClearRef: React.MutableRefObject<PendingImageCacheClear>;
+}
+
+const AccountSwitchNotice = createRetryableLazy(() =>
+  import("./components/AccountSwitchNotice").then((m) => ({ default: m.AccountSwitchNotice })),
+);
+const AuthGate = createRetryableLazy(() =>
+  import("./components/AuthGate").then((m) => ({ default: m.AuthGate })),
+);
+const Landing = createRetryableLazy(() =>
+  import("./components/Landing").then((m) => ({ default: m.Landing })),
+);
+const DesktopEnrollPage = createRetryableLazy(() =>
+  import("./components/DesktopEnrollPage").then((m) => ({ default: m.DesktopEnrollPage })),
+);
+const StudioApp = createRetryableLazy(() =>
+  import("./components/studio/StudioApp").then((m) => ({ default: m.StudioApp })),
+);
+const LandingTutorialOverlay = createRetryableLazy(() =>
+  import("./components/LandingTutorialOverlay").then((m) => ({ default: m.LandingTutorialOverlay })),
+);
+const AuthenticatedWorkspace = createRetryableLazy(() =>
+  import("./AuthenticatedWorkspace").then((m) => ({ default: m.AuthenticatedWorkspace })),
+);
+
+function SplashFallback() {
+  return <BootSplash />;
+}
+
+function saveLandingStarterPrompt(prompt: string | undefined) {
+  if (!prompt) return;
+  try {
+    sessionStorage.setItem(
+      "oc_v5_pending_case",
+      JSON.stringify({ source: "landing", starterPrompt: prompt }),
+    );
+  } catch (err) {
+    void err;
+  }
+}
+
+export function AppShellGate() {
+  const params = new URLSearchParams(location.search);
+  const demo = params.get("demo") === "1";
+  const resetToken =
+    !demo && location.pathname === "/reset-password" ? params.get("token") || undefined : undefined;
+  const desktopEnroll = !demo && location.pathname === "/desktop/enroll";
+  const studio = !demo && isStudioPath(location.pathname);
+  const routingEnabled = !demo && !resetToken && !desktopEnroll && !studio;
+  const hasSiteInvite = Boolean(params.get("siteInvite")?.trim());
+
+  const [view, setView] = useState<"home" | "app">(
+    resetToken || desktopEnroll || hasSiteInvite ? "app" : "home",
+  );
+  const [authMode, setAuthMode] = useState<AuthMode>(resetToken ? "reset" : "login");
+  const [initialOrgOpen, setInitialOrgOpen] = useState(false);
+  const [landingTutorialOpen, setLandingTutorialOpen] = useState(
+    () => routingEnabled && params.get("panel") === "help",
+  );
+  const [publicCfg, setPublicCfg] = useState<PublicConfig | null>(null);
+  const [publicCfgRetryNonce, setPublicCfgRetryNonce] = useState(0);
+
+  const themeState = useTheme();
+  const { theme, cycle } = themeState;
+  const siteAuth = useSiteReferralAndSsoAuth({ demo, setAuthMode, setView });
+
+  const authCallbacksRef = useRef<WorkspaceAuthLifecycleCallbacks>({});
+  const pendingImageCacheClearRef = useRef<PendingImageCacheClear>(null);
+
+  const authState = useAuth({
+    demo,
+    resetToken,
+    initialUser: demo ? { id: "demo", displayName: "rqmn", roles: ["user"] } : null,
+    onClearAuth: () => {
+      siteAuth.resetRegistrationFlag();
+      if (authCallbacksRef.current.onClearAuth) {
+        authCallbacksRef.current.onClearAuth();
+      } else {
+        pendingImageCacheClearRef.current = "persistent";
+      }
+      setView(siteAuth.clearAuthDestination());
+    },
+    onLogout: () => {
+      authCallbacksRef.current.onLogout?.();
+    },
+    onSessionExpired: () => {
+      setAuthMode("login");
+      setView("app");
+    },
+    onAccountSwitchPending: () => {
+      authCallbacksRef.current.onAccountSwitchPending?.();
+    },
+    onBootAuthed: () => {
+      if (authCallbacksRef.current.onBootAuthed) {
+        authCallbacksRef.current.onBootAuthed();
+      } else {
+        pendingImageCacheClearRef.current = "memory";
+      }
+      if (!siteAuth.handleBootAuthed()) setView("app");
+    },
+    onLoginSuccess: () => {
+      if (authCallbacksRef.current.onLoginSuccess) {
+        authCallbacksRef.current.onLoginSuccess();
+      } else {
+        pendingImageCacheClearRef.current = "persistent";
+      }
+      siteAuth.handleLoginSuccess(authState.authRef);
+    },
+  });
+
+  const {
+    auth,
+    pendingAccount,
+    accountSwitchReady,
+    acceptAccountSwitch,
+    authed,
+    user,
+    authLoading,
+    authError,
+    authRecoveryAvailable,
+    retryBoot,
+    dismissAuthRecovery,
+    booting,
+    login,
+    register,
+    verifyEmail,
+    resendVerification,
+    requestReset,
+    confirmReset,
+  } = authState;
+
+  // 进入登录页（view=app 且未认证）时拉公开配置：决定 AuthGate 是否渲染真 Turnstile
+  // widget。短暂失败自动重试；停在首页（home）/demo/已登录均不拉。
+  useEffect(() => {
+    if (demo || authed || view !== "app") return;
+    void publicCfgRetryNonce;
+    let cancelled = false;
+    let retryTimer: number | undefined;
+    api
+      .getPublicConfig()
+      .then((c) => {
+        if (!cancelled) {
+          setPublicCfg(c);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          retryTimer = window.setTimeout(() => setPublicCfgRetryNonce((n) => n + 1), 1000);
+        }
+      });
+    return () => {
+      cancelled = true;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+    };
+  }, [demo, authed, view, publicCfgRetryNonce]);
+
+  if (!demo && booting) {
+    return <BootSplash slowHint="正在恢复登录…" />;
+  }
+
+  if (!demo && pendingAccount) {
+    return (
+      <LazyBoundary fallback={<SplashFallback />}>
+        <AccountSwitchNotice
+          name={pendingAccount.displayName}
+          ready={accountSwitchReady}
+          onAccept={acceptAccountSwitch}
+          onRetry={retryBoot}
+        />
+      </LazyBoundary>
+    );
+  }
+
+  if (!demo && view === "home" && !authRecoveryAvailable && !desktopEnroll) {
+    return (
+      <>
+        <LazyBoundary fallback={<SplashFallback />}>
+          <Landing
+            onStart={(prompt) => {
+              saveLandingStarterPrompt(prompt);
+              setAuthMode("register");
+              setView("app");
+            }}
+            onLogin={() => {
+              setAuthMode("login");
+              setView("app");
+            }}
+            onCreateOrg={() => {
+              setAuthMode("login");
+              setInitialOrgOpen(true);
+              setView("app");
+            }}
+            theme={theme}
+            onCycleTheme={cycle}
+          />
+        </LazyBoundary>
+        {landingTutorialOpen && (
+          <LazyBoundary fallback={null}>
+            <LandingTutorialOverlay
+              onClose={() => setLandingTutorialOpen(false)}
+              setAuthMode={setAuthMode}
+              setView={setView}
+            />
+          </LazyBoundary>
+        )}
+      </>
+    );
+  }
+
+  if (!demo && (!auth || !user)) {
+    return (
+      <div className="h-full animate-in">
+        <LazyBoundary fallback={<SplashFallback />}>
+          <AuthGate
+            onLogin={login}
+            onRegister={async (input) => {
+              const res = await register(input);
+              siteAuth.markRegistered();
+              return res;
+            }}
+            onVerifyEmail={async (email, code) => {
+              siteAuth.markRegistered();
+              await verifyEmail(email, code);
+            }}
+            onResendVerification={resendVerification}
+            onRequestReset={requestReset}
+            onConfirmReset={confirmReset}
+            loading={authLoading}
+            error={authError}
+            onRetrySession={authRecoveryAvailable ? retryBoot : undefined}
+            onBack={() => {
+              if (desktopEnroll) {
+                window.location.assign("/");
+                return;
+              }
+              if (authRecoveryAvailable) dismissAuthRecovery();
+              setAuthMode("login");
+              setView("home");
+            }}
+            theme={theme}
+            onCycleTheme={cycle}
+            turnstileBypass={publicCfg?.turnstileBypass}
+            turnstileSiteKey={publicCfg?.turnstileSiteKey}
+            onRetryPublicConfig={() => setPublicCfgRetryNonce((n) => n + 1)}
+            allowRegistration={publicCfg?.allowRegistration ?? true}
+            requireEmailVerified={publicCfg?.requireEmailVerified ?? false}
+            initialMode={authMode}
+            resetToken={resetToken}
+          />
+        </LazyBoundary>
+      </div>
+    );
+  }
+
+  if (desktopEnroll && auth) {
+    return (
+      <LazyBoundary fallback={<SplashFallback />}>
+        <DesktopEnrollPage auth={auth} />
+      </LazyBoundary>
+    );
+  }
+
+  if (studio && auth) {
+    return (
+      <LazyBoundary fallback={<SplashFallback />}>
+        <StudioApp auth={auth} theme={theme} onCycleTheme={cycle} />
+      </LazyBoundary>
+    );
+  }
+
+  return (
+    <LazyBoundary fallback={<BootSplash slowHint="正在加载工作区…" />}>
+      <AuthenticatedWorkspace
+        authState={authState}
+        themeState={themeState}
+        view={view}
+        setView={setView}
+        authMode={authMode}
+        setAuthMode={setAuthMode}
+        publicCfg={publicCfg}
+        setPublicCfg={setPublicCfg}
+        publicCfgRetryNonce={publicCfgRetryNonce}
+        setPublicCfgRetryNonce={setPublicCfgRetryNonce}
+        initialOrgOpen={initialOrgOpen}
+        onConsumedInitialOrgOpen={() => setInitialOrgOpen(false)}
+        siteAuth={siteAuth}
+        authCallbacksRef={authCallbacksRef}
+        pendingImageCacheClearRef={pendingImageCacheClearRef}
+      />
+    </LazyBoundary>
+  );
+}

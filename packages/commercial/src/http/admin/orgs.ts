@@ -25,6 +25,9 @@ import {
 } from "../../admin/orgs.js";
 import { OrgError, type OrgStatus } from "../../org/types.js";
 import type { OrgRow } from "../../org/orgs.js";
+import { installOrgLedgerPort } from "../../billing/orgLedger.js";
+
+installOrgLedgerPort();
 
 const ORG_STATUSES: readonly OrgStatus[] = ["active", "suspended", "deleting", "deleted"];
 

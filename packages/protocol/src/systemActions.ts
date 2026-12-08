@@ -28,12 +28,19 @@ export interface SystemActionPreview {
   destructive: boolean
   riskTier?: SystemActionRiskTier
 }
+export interface SystemActionChange {
+  label: string
+  before?: string
+  after: string
+}
 export interface SystemActionResult {
   summary: string
   /** Creating an order/job/authorization is not the same as paying/completing it. */
   completion: 'done' | 'accepted' | 'awaiting_user'
   effectReference?: string
   code?: string
+  /** Optional redacted before/after receipt diff derived from the server preview. */
+  changes?: SystemActionChange[]
 }
 export interface SystemActionSummary {
   id: string

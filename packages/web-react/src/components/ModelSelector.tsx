@@ -1,14 +1,7 @@
-import {
-  type CursorContextTier,
-  type ServiceTier,
-  DEFAULT_CODEX_ENGINE_MODEL,
-  DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME,
-  contextFamilyByModelId,
-  normalizeServiceTierForModel,
-  serviceTierBillingMultiplierNumber,
-} from '@openclaude/protocol/browser'
+import { type CursorContextTier, DEFAULT_CODEX_ENGINE_MODEL, DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME, contextFamilyByModelId } from "@openclaude/protocol/engineModels";
+import { type ServiceTier, normalizeServiceTierForModel, serviceTierBillingMultiplierNumber } from "@openclaude/protocol/serviceTiers";
 import { AlertTriangle, ChevronDown, Loader2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useShortViewport, useViewportClass } from '../hooks/useMdViewport'
 import type { AdvisorModelOption, CollabMode } from '../lib/collaborationConfig'
 import {
@@ -16,9 +9,9 @@ import {
   cursorPickerDef,
   grokBuildFastSelected,
   isGrokBuildCatalogId,
-  isModelDegraded,
   modelCostLabel,
 } from '../lib/cursorModelPicker'
+import { isDegraded, modelLabel, type LockedSelectInfo } from './modelSelectorMeta'
 import type { PreferenceEffort } from '../lib/modelPreferences'
 import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
@@ -29,25 +22,7 @@ import { Badge, DropdownMenu, DropdownMenuTrigger } from './ui'
 import { AtelierIcon } from './ui/AtelierIcons'
 import { SolarIcon } from './ui/SolarIcons'
 
-export { preloadModelSelectorPanel }
-
-/**
- * 模型是否被后端标注为降级(0108 provider 健康度)。判定权威在 cursorModelPicker
- * (picker 排序与此共用),这里保留导出以稳定既有调用方/测试的 import 路径。
- */
-export function isDegraded(m: PublicModel): boolean {
-  return isModelDegraded(m)
-}
-
-/**
- * 模型展示名。后端 PublicModel.display_name 是权威标签（pricing.ts），但前端类型
- * 宽松透传（`{ id: string; [k]: unknown }`），故运行时做一次 string narrowing，
- * 缺失/非串时退回 model id —— 绝不臆造映射，避免与后端两套权威源漂移。
- */
-export function modelLabel(m: PublicModel): string {
-  const dn = (m as { display_name?: unknown }).display_name
-  return typeof dn === 'string' && dn.trim() ? dn : m.id
-}
+export { isDegraded, modelLabel, preloadModelSelectorPanel, type LockedSelectInfo }
 
 /** 手机紧凑模型胶囊去除末尾括号平台/通道后缀（如 ` (Antigravity)`、`（Codex）`），保留核心型号名。 */
 export function compactMobileModelLabel(label: string): string {
@@ -81,13 +56,6 @@ function promoLabelOf(model: { promo_label?: unknown } | undefined): string | un
 function PromoBadge({ label, className }: { label?: string; className?: string }) {
   if (!label) return null
   return <Badge tone="warning" className={className}>{label}</Badge>
-}
-
-export type LockedSelectInfo = {
-  label: string
-  minPlanCode: string
-  minPlanName?: string
-  modelId: string
 }
 
 function lockedPlainLabel(model: LockedPublicModel): string {
@@ -152,6 +120,34 @@ function triggerLabel(
   }
   if (loading) return '加载模型…'
   return models[0] ? modelLabel(models[0]) : '暂无可用模型'
+}
+
+type ComposerDynamicPlacement = {
+  forceSheet: boolean
+  side: 'top' | 'bottom'
+}
+
+const DEFAULT_COMPOSER_PLACEMENT: ComposerDynamicPlacement = {
+  forceSheet: false,
+  side: 'top',
+}
+
+function measureComposerPlacement(el: HTMLElement | null): ComposerDynamicPlacement {
+  if (!el || typeof window === 'undefined') return DEFAULT_COMPOSER_PLACEMENT
+  const rect = el.getBoundingClientRect()
+  if (rect.height <= 0 || window.innerHeight <= 0) {
+    return DEFAULT_COMPOSER_PLACEMENT
+  }
+  const vh = window.visualViewport?.height ?? window.innerHeight
+  const spaceAbove = rect.top - 56
+  const spaceBelow = vh - rect.bottom - 12
+  if (spaceAbove < 380 && spaceBelow < 380) {
+    return { forceSheet: true, side: 'top' }
+  }
+  if (spaceAbove < 380 && spaceBelow > spaceAbove + 40) {
+    return { forceSheet: false, side: 'bottom' }
+  }
+  return DEFAULT_COMPOSER_PLACEMENT
 }
 
 /**
@@ -285,17 +281,44 @@ export function ModelSelector({
     return parts.length > 0 ? parts.join(' · ') : null
   })()
   const disabled = Boolean(loading || (models.length === 0 && lockedModels.length === 0))
+  const isComposer = placement === 'composer'
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
   const viewportClass = useViewportClass()
   const shortViewport = useShortViewport()
-  const useSheet = viewportClass === 'compact' || shortViewport
+  const baseUseSheet = viewportClass === 'compact' || shortViewport
+  const [composerPlacement, setComposerPlacement] = useState<ComposerDynamicPlacement>(
+    DEFAULT_COMPOSER_PLACEMENT,
+  )
   const [uncontrolledSheetOpen, setUncontrolledSheetOpen] = useState(false)
   const sheetOpen = open ?? uncontrolledSheetOpen
+  const forceSheet = !baseUseSheet && isComposer && composerPlacement.forceSheet
+  const useSheet = baseUseSheet || forceSheet
   const [everOpened, setEverOpened] = useState(Boolean(open))
+  const prevBaseUseSheetRef = useRef(baseUseSheet)
+  useLayoutEffect(() => {
+    if (sheetOpen) {
+      setEverOpened(true)
+      if (isComposer && !baseUseSheet) {
+        setComposerPlacement(measureComposerPlacement(triggerRef.current))
+      }
+    }
+  }, [sheetOpen, isComposer, baseUseSheet])
   useEffect(() => {
-    if (sheetOpen) setEverOpened(true)
-  }, [sheetOpen])
+    if (prevBaseUseSheetRef.current !== baseUseSheet) {
+      prevBaseUseSheetRef.current = baseUseSheet
+      if (sheetOpen) {
+        onOpenChange?.(false)
+        if (open === undefined) setUncontrolledSheetOpen(false)
+      }
+    }
+  }, [baseUseSheet, sheetOpen, open, onOpenChange])
   const setSheetOpen = (next: boolean) => {
-    if (next) setEverOpened(true)
+    if (next) {
+      setEverOpened(true)
+      if (isComposer && !baseUseSheet) {
+        setComposerPlacement(measureComposerPlacement(triggerRef.current))
+      }
+    }
     onOpenChange?.(next)
     if (open === undefined) setUncontrolledSheetOpen(next)
   }
@@ -313,10 +336,10 @@ export function ModelSelector({
         ? 'advisor'
         : null
   const swarmRunningActive = Boolean(swarmRunning && swarmActive)
-  const isComposer = placement === 'composer'
 
   const triggerButton = (
     <button
+      ref={triggerRef}
       type="button"
       data-product-feature={PRODUCT_CAPABILITIES.models.id}
       data-placement={placement}
@@ -330,7 +353,7 @@ export function ModelSelector({
       onFocus={() => {
         void preloadModelSelectorPanel().catch(() => {})
       }}
-      onClick={useSheet && !disabled ? () => setSheetOpen(true) : undefined}
+      onClick={baseUseSheet && !disabled ? () => setSheetOpen(true) : undefined}
       title={
         loading && selected
           ? '正在切换模型，请稍候'
@@ -353,7 +376,7 @@ export function ModelSelector({
       data-collab-mode={activeCollabBadgeMode ?? undefined}
       className={cn(
         isComposer
-          ? 'oc-btn-tactile oc-spring-press flex h-9 min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full border border-border/70 bg-bg/70 px-2 text-caption font-medium text-fg outline-none sm:gap-1.5 sm:px-2.5 sm:text-meta hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface'
+          ? "oc-btn-tactile oc-spring-press relative flex h-9 min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full border border-border/70 bg-bg/70 px-2 text-caption font-medium text-fg outline-none sm:gap-1.5 sm:px-2.5 sm:text-meta hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface [@media(hover:none)]:overflow-visible [@media(hover:none)]:before:absolute [@media(hover:none)]:before:-inset-1 [@media(hover:none)]:before:content-['']"
           : 'oc-btn-tactile oc-spring-press flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-surface/85 px-3 py-1 text-section font-medium text-fg shadow-xs outline-none sm:min-h-10 sm:rounded-lg sm:border-border/60 sm:bg-surface/65 sm:px-2.5 sm:py-1.5 [@media(hover:none)]:min-h-11 hover:border-border-strong hover:bg-surface hover:text-fg hover:shadow-soft focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg',
         'disabled:pointer-events-none disabled:opacity-50',
         sheetOpen && 'border-border-strong bg-surface shadow-soft',
@@ -536,23 +559,31 @@ export function ModelSelector({
     label,
     tierLabel,
     shortViewport,
+    viewportClass,
     effectiveMultiplier: triggerCostMultiplier,
-    side: isComposer ? ('top' as const) : ('bottom' as const),
-    align: isComposer ? ('end' as const) : ('start' as const),
+    side: isComposer ? composerPlacement.side : ('bottom' as const),
+    align: isComposer
+      ? viewportClass === 'medium'
+        ? ('center' as const)
+        : ('end' as const)
+      : ('start' as const),
   }
 
   return (
     <>
-      {useSheet ? (
+      {baseUseSheet ? (
         <>
           {triggerButton}
           {everOpened && <LazyModelSelectorPanel mode="sheet" {...panelProps} />}
         </>
       ) : (
-        <DropdownMenu open={sheetOpen} onOpenChange={setSheetOpen}>
-          <DropdownMenuTrigger asChild>{triggerButton}</DropdownMenuTrigger>
-          {everOpened && <LazyModelSelectorPanel mode="menu" {...panelProps} />}
-        </DropdownMenu>
+        <>
+          <DropdownMenu open={sheetOpen && !forceSheet} onOpenChange={setSheetOpen}>
+            <DropdownMenuTrigger asChild>{triggerButton}</DropdownMenuTrigger>
+            {everOpened && !forceSheet && <LazyModelSelectorPanel mode="menu" {...panelProps} />}
+          </DropdownMenu>
+          {everOpened && forceSheet && <LazyModelSelectorPanel mode="sheet" {...panelProps} />}
+        </>
       )}
       {onCancelSwitch && (
         <button

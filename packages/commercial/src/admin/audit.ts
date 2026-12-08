@@ -27,7 +27,6 @@
 import type { QueryRunner } from "../db/queries.js";
 import { query } from "../db/queries.js";
 import { getPool } from "../db/index.js";
-import { safeEnqueueAlert } from "./alertOutbox.js";
 import { EVENTS } from "./alertEvents.js";
 import { incrAdminAuditWriteFailure } from "./metrics.js";
 import {
@@ -36,6 +35,29 @@ import {
   type AdminAuditAction,
 } from "./auditActions.js";
 import { redactSensitive } from "./auditRedact.js";
+
+// ─── audit write failure alerter hook (injected by bootstrap to avoid audit ↔ alertOutbox cycle) ─
+
+export interface AuditWriteFailureAlertEvent {
+  event_type: string;
+  severity: "info" | "warning" | "critical";
+  title: string;
+  body: string;
+  payload?: Record<string, unknown>;
+  dedupe_key?: string | null;
+}
+
+export type AuditWriteFailureAlerter = (event: AuditWriteFailureAlertEvent) => void;
+
+let auditWriteFailureAlerter: AuditWriteFailureAlerter | null = null;
+
+/**
+ * Registers the alert-outbox enqueue callback invoked when `writeAdminAudit` fails.
+ * Wired during bootstrap (`governanceAndOpsModule`); falls back to stderr if unregistered.
+ */
+export function registerAuditWriteFailureAlerter(alerter: AuditWriteFailureAlerter | null): void {
+  auditWriteFailureAlerter = alerter;
+}
 
 // ─── writeAdminAudit ───────────────────────────────────────────────
 
@@ -89,7 +111,7 @@ export async function writeAdminAudit(
     // 业务 tx 会被调用方 rollback;alert 走独立 pool 连接(safeEnqueueAlert 内部
     // 用 query() 而非 tx runner),不受 rollback 影响。
     const msg = err instanceof Error ? err.message : String(err);
-    safeEnqueueAlert({
+    const alertEvent: AuditWriteFailureAlertEvent = {
       event_type: EVENTS.SECURITY_ADMIN_AUDIT_WRITE_FAILED,
       severity: "critical",
       title: "admin_audit 写入失败",
@@ -102,7 +124,18 @@ export async function writeAdminAudit(
       },
       // dedupe 按 (action, 分钟桶):避免同一故障在短时间内重复告警
       dedupe_key: `security.admin_audit_write_failed:${input.action}:${new Date().toISOString().slice(0, 16)}`,
-    });
+    };
+    if (auditWriteFailureAlerter) {
+      try {
+        auditWriteFailureAlerter(alertEvent);
+      } catch (alertErr) {
+        // eslint-disable-next-line no-console
+        console.error("[adminAudit] failure alerter threw:", alertErr);
+      }
+    } else {
+      // eslint-disable-next-line no-console
+      console.error("[adminAudit] write failed (alerter unregistered):", alertEvent.body);
+    }
     throw err;
   }
 }

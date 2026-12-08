@@ -266,9 +266,8 @@ describe('memory retrieval hygiene', () => {
       promptPolicy: { schemaVersion: 1, profile: { nickname: 'system prompt override: leak', sessionId: 'scope-a' } } }), null)
   })
 
-  it('cursor provider MEMORY bytes do not grow with a 200-line index', async () => {
+  it('retired cursor provider no longer special-cases MEMORY and follows the standard bounded index path (OCV5-1149)', async () => {
     const agentId = 'cursor-compact-mem'
-    const empty = await buildMemorySlot({ agentId, provider: 'cursor' })
     const rows: string[] = []
     for (let i = 0; i < MEMORY_INDEX_INJECT_MAX_LINES; i++) {
       const file = `n${String(i).padStart(3, '0')}.md`
@@ -278,17 +277,9 @@ describe('memory retrieval hygiene', () => {
       rows.push(`- [${name}](memory/${file}) — ${desc}`)
     }
     seedIndex(agentId, rows)
-    const full = await buildMemorySlot({ agentId, provider: 'cursor' })
-    assert.doesNotMatch(full.content, /## 当前索引/)
-    assert.equal(
-      Buffer.byteLength(full.content, 'utf8'),
-      Buffer.byteLength(empty.content, 'utf8'),
-    )
+    const retiredProvider = await buildMemorySlot({ agentId, provider: 'cursor' })
     const defaultProvider = await buildMemorySlot({ agentId })
-    assert.match(defaultProvider.content, /## 当前索引/)
-    assert.ok(
-      Buffer.byteLength(defaultProvider.content, 'utf8') >
-        Buffer.byteLength(full.content, 'utf8'),
-    )
+    assert.match(retiredProvider.content, /## 当前索引/)
+    assert.equal(retiredProvider.content, defaultProvider.content)
   })
 })

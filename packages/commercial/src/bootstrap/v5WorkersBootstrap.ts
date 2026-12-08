@@ -15,7 +15,10 @@ import {
 import { releasePreCheck, type PreCheckRedis } from "../billing/preCheck.js";
 import { applyTurnWaiver } from "../billing/refund.js";
 import * as computeQueries from "../compute-pool/queries.js";
+import { installPgSessionsRuntimeDeps } from "./pgSessionsRuntimeDeps.js";
 import { createPool, getPool } from "../db/index.js";
+
+installPgSessionsRuntimeDeps();
 import {
   _setAfterLosslessStageBatch,
   commitVisibleLosslessTurnPhaseA,

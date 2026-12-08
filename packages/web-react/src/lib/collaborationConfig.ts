@@ -1,19 +1,6 @@
 /** Collaboration config wire types and UI helpers for solo/advisor/team/swarm. */
-import {
-  ADVISOR_AGENT_ID,
-  ALLOWED_ADVISOR_MODEL_IDS,
-  COLLABORATION_MODES,
-  HIDDEN_REVIEWER_AGENT_ID,
-  collabModeToSwarmMode,
-  collabModeToTeamMode,
-  isAllowedAdvisorModelId,
-  isCollaborationMode,
-  normalizeCollabMode,
-  sanitizeExpertTeamPayload,
-  type AllowedAdvisorModelId,
-  type CollaborationMode,
-  type ExpertTeamPayload,
-} from "@openclaude/protocol/browser";
+import { ADVISOR_AGENT_ID, ALLOWED_ADVISOR_MODEL_IDS, COLLABORATION_MODES, HIDDEN_REVIEWER_AGENT_ID, collabModeToSwarmMode, collabModeToTeamMode, isAllowedAdvisorModelId, isCollaborationMode, normalizeCollabMode, type AllowedAdvisorModelId, type CollaborationMode } from "@openclaude/protocol/collaboration";
+import { sanitizeExpertTeamPayload, type ExpertTeamPayload } from "@openclaude/protocol/expertTeamTypes";
 
 export {
   ALLOWED_ADVISOR_MODEL_IDS,

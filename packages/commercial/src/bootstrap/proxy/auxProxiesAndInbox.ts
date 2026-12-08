@@ -60,6 +60,11 @@ import {
   type ModelCatalogHandler,
 } from "../../http/internalModelCatalog.js";
 import {
+  RUNTIME_CONFIG_PATH,
+  makeInternalRuntimeConfigHandler,
+  type InternalRuntimeConfigHandler,
+} from "../../http/internalRuntimeConfig.js";
+import {
   PLATFORM_PROMPT_SLOTS_PATH,
   makePlatformPromptSlotsHandler,
   type PlatformPromptSlotsHandler,
@@ -332,6 +337,10 @@ export function assembleAuxAndInboxHandlers(
         loadAgentCostOverrides: () => listAgentCostOverrides(getPool()),
       })
     : null;
+  const runtimeConfigHandler: InternalRuntimeConfigHandler = makeInternalRuntimeConfigHandler({
+    identityRepo,
+    loadUserModelAuthz: deps.loadUserModelAuthz,
+  });
 
   const dispatchPreGrok: InternalRouteDispatcher = (req, res, ctx, path) => {
     if (
@@ -339,6 +348,9 @@ export function assembleAuxAndInboxHandlers(
       (path === MODEL_CATALOG_PATH || path === MODEL_CATALOG_EPOCH_PATH)
     ) {
       return modelCatalogHandler(req, res, ctx);
+    }
+    if (path === RUNTIME_CONFIG_PATH) {
+      return runtimeConfigHandler(req, res, ctx);
     }
     if (path === SERVER_AUTHORED_PATH) return serverAuthoredHandler(req, res, ctx);
     if (path === CCB_TRANSCRIPT_RESTORE_PATH) return ccbTranscriptRestoreHandler(req, res, ctx);

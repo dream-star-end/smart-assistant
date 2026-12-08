@@ -11,6 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import pg from "pg";
+import "../../packages/commercial/src/bootstrap/pgSessionsRuntimeDeps.ts";
 import { commitVisibleLosslessTurnPhaseA } from "../../packages/commercial/src/db/pgSessionsBackend.ts";
 import { enqueueMaterializationJob, requeueFailedSettlementJob } from "../../packages/commercial/src/db/turnTapeJobs.ts";
 

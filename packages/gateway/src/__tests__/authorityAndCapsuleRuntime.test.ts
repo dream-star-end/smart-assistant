@@ -892,4 +892,221 @@ describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () =
       'restored Codex rollout must be visible at actual CODEX_HOME root',
     )
   })
+
+  it('OCV5-1156: adoptAuthorizedMigrationEpoch advances ownedHeadEpochs, clears stale quarantine/reset, and ignores superseded pre-migration 409 without weakening B1', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ocv5-1156-adopt-'))
+    tempDirs.push(dir)
+    const ckptDir = path.join(dir, 'ckpts')
+    const authority = new InMemorySessionAuthorityStore()
+    const sk = 'agent:main:webchat:dm:ocv5-1156-adopt'
+    const opId = 'b93af97c-1111-4222-8333-444444444444'
+    const remoteHead = `remotev4:${opId}:nat-remote-1`
+
+    // Seed epoch 2 local_container pointer
+    await authority.upsertPointer('c:3', {
+      sessionKey: sk,
+      placementEpoch: 2,
+      poolKind: 'local_container',
+      engine: 'ccb',
+      nativeSessionId: '5cb83340-1111-4222-8333-444444444444',
+      operationId: null,
+      profileId: null,
+      capsuleId: null,
+      history: [],
+      rejectedIds: [],
+      promptCacheMeta: null,
+      usageBaseline: null,
+      historyContextVersion: CCB_RESUME_HISTORY_CONTEXT_VERSION,
+      promotedFromHistory: false,
+      migrationState: 'active',
+      activeMigrationId: null,
+      updatedAt: new Date().toISOString(),
+    })
+
+    // Hold a slow pre-migration epoch-2 write in flight while Master migrates to epoch 3
+    let releaseStaleWrite!: () => void
+    let staleWriteHeld = false
+    const raceStore: typeof authority = Object.assign(Object.create(authority), {
+      async upsertPointer(tenantId: string, pointer: any, expectedEpoch?: number) {
+        if (!staleWriteHeld && expectedEpoch === 2) {
+          staleWriteHeld = true
+          await new Promise<void>((r) => {
+            releaseStaleWrite = r
+          })
+        }
+        return authority.upsertPointer(tenantId, pointer, expectedEpoch)
+      },
+      getPointer: authority.getPointer.bind(authority),
+      getEpoch: authority.getEpoch.bind(authority),
+      getLatestCheckpoint: authority.getLatestCheckpoint.bind(authority),
+      saveCheckpoint: authority.saveCheckpoint.bind(authority),
+      ackCheckpoint: authority.ackCheckpoint.bind(authority),
+    })
+
+    const resumeStore = new ResumeStore(path.join(dir, 'resume-map.json'))
+    resumeStore.ids.set(sk, '5cb83340-1111-4222-8333-444444444444')
+    resumeStore.provider.set(sk, 'ccb')
+    const quarantines: string[] = []
+    const rt = new AuthorityStateRuntime({
+      tenantId: 'c:3',
+      resumeStore,
+      authorityStore: raceStore,
+      checkpointBaseDir: ckptDir,
+      onConflictQuarantine: (k) => quarantines.push(k),
+    })
+    rt.recordOwnedEpoch(sk, 2)
+
+    // Trigger an in-flight epoch-2 write
+    rt.syncResumeSnapshots([
+      {
+        sessionKey: sk,
+        nativeSessionId: '5cb83340-1111-4222-8333-444444444444',
+        providerTag: 'ccb',
+        lastCost: 0.42,
+      },
+    ])
+    await new Promise((r) => setTimeout(r, 15))
+
+    // Master commits cross-pool migration to remote_pool epoch 3 (nativeSessionId cleared to null)
+    await authority.upsertPointer('c:3', {
+      sessionKey: sk,
+      placementEpoch: 3,
+      poolKind: 'remote_pool',
+      engine: 'ccb',
+      nativeSessionId: null,
+      operationId: opId,
+      profileId: 'prof-r1',
+      capsuleId: null,
+      history: [],
+      rejectedIds: [],
+      promptCacheMeta: null,
+      usageBaseline: null,
+      historyContextVersion: null,
+      promotedFromHistory: false,
+      migrationState: 'active',
+      activeMigrationId: null,
+      updatedAt: new Date().toISOString(),
+    })
+
+    // Container clears stale local head locally and adopts authorized epoch 3
+    resumeStore.forget(sk)
+    rt.adoptAuthorizedMigrationEpoch(sk, 3)
+    assert.equal(rt.getOwnedHeadEpoch(sk), 3)
+    assert.equal(rt.getObservedAuthorityEpoch(sk), 3)
+
+    // Stale lower epoch must be ignored (monotonic guard)
+    rt.adoptAuthorizedMigrationEpoch(sk, 2)
+    assert.equal(rt.getOwnedHeadEpoch(sk), 3)
+
+    // New remote runner emits remotev4: head at epoch 3 BEFORE stale epoch-2 write finishes
+    resumeStore.ids.set(sk, remoteHead)
+    resumeStore.provider.set(sk, 'ccb')
+    rt.syncResumeSnapshots([{ sessionKey: sk, nativeSessionId: remoteHead, providerTag: 'ccb' }])
+
+    // Now stale epoch-2 write finishes and hits 409 -> MUST be ignored as superseded, NOT quarantine epoch 3!
+    releaseStaleWrite()
+    await rt.flush()
+
+    assert.deepEqual(quarantines, [], 'superseded pre-migration 409 must NOT quarantine epoch-3 session')
+    assert.equal(resumeStore.ids.get(sk), remoteHead)
+    assert.equal(rt.getOwnedHeadEpoch(sk), 3)
+    const ptrAfter = await authority.getPointer('c:3', sk)
+    assert.equal(ptrAfter?.placementEpoch, 3)
+    assert.equal(ptrAfter?.nativeSessionId, remoteHead)
+    assert.equal(ptrAfter?.poolKind, 'remote_pool')
+    assert.equal(ptrAfter?.operationId, opId)
+  })
+
+  it('OCV5-1156: post-restart hydrate confirms ownedHeadEpochs iff local head+engine match Master verbatim (preserves B1 for mismatched heads)', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ocv5-1156-hydrate-'))
+    tempDirs.push(dir)
+    const ckptDir = path.join(dir, 'ckpts')
+    const authority = new InMemorySessionAuthorityStore()
+    const skMatch = 'agent:main:webchat:dm:ocv5-1156-match'
+    const skMismatch = 'agent:main:webchat:dm:ocv5-1156-mismatch'
+    const skEngineMismatch = 'agent:main:webchat:dm:ocv5-1156-eng-mismatch'
+    const skNullRemote = 'agent:main:webchat:dm:ocv5-1156-null-remote'
+    const opId = 'b93af97c-2222-4333-8444-555555555555'
+    const remoteHead = `remotev4:${opId}:nat-ok-1`
+    const remoteHeadRotated = `remotev4:${opId}:nat-ok-2`
+
+    for (const [sk, engine, nativeSessionId] of [
+      [skMatch, 'ccb', remoteHead],
+      [skMismatch, 'ccb', remoteHead],
+      [skEngineMismatch, 'codex', remoteHead],
+      [skNullRemote, 'ccb', null],
+    ] as const) {
+      await authority.upsertPointer('c:3', {
+        sessionKey: sk,
+        placementEpoch: 3,
+        poolKind: 'remote_pool',
+        engine,
+        nativeSessionId,
+        operationId: opId,
+        profileId: 'prof-1',
+        capsuleId: null,
+        history: [],
+        rejectedIds: [],
+        promptCacheMeta: null,
+        usageBaseline: null,
+        historyContextVersion: engine === 'ccb' ? CCB_RESUME_HISTORY_CONTEXT_VERSION : null,
+        promotedFromHistory: false,
+        migrationState: 'active',
+        activeMigrationId: null,
+        updatedAt: new Date().toISOString(),
+      })
+    }
+
+    // Simulate freshly restarted container with persisted resume-map
+    const resumeStore = new ResumeStore(path.join(dir, 'resume-map.json'))
+    resumeStore.ids.set(skMatch, remoteHead)
+    resumeStore.provider.set(skMatch, 'ccb')
+    resumeStore.ids.set(skMismatch, '5cb83340-stale-local-uuid')
+    resumeStore.provider.set(skMismatch, 'ccb')
+    resumeStore.ids.set(skEngineMismatch, remoteHead)
+    resumeStore.provider.set(skEngineMismatch, 'ccb')
+    resumeStore.ids.set(skNullRemote, '5cb83340-stale-local-uuid')
+    resumeStore.provider.set(skNullRemote, 'ccb')
+
+    // Even when a local checkpoint exists on disk, matching head must still confirm ownedHeadEpochs
+    savePendingCheckpoint(skMatch, 'Existing local checkpoint before restart', { baseDir: ckptDir })
+
+    const quarantines: string[] = []
+    const rt = new AuthorityStateRuntime({
+      tenantId: 'c:3',
+      resumeStore,
+      authorityStore: authority,
+      checkpointBaseDir: ckptDir,
+      onConflictQuarantine: (k) => quarantines.push(k),
+    })
+
+    // 1. Matching head + matching engine -> ownedHeadEpochs confirmed at epoch 3
+    await rt.hydrateSessionIfMissing(skMatch)
+    assert.equal(rt.getOwnedHeadEpoch(skMatch), 3)
+    // Subsequent head rotation/cost update succeeds at epoch 3 without 409 quarantine
+    resumeStore.ids.set(skMatch, remoteHeadRotated)
+    rt.syncResumeSnapshots([
+      { sessionKey: skMatch, nativeSessionId: remoteHeadRotated, providerTag: 'ccb', lastCost: 1.5 },
+    ])
+    await rt.flush()
+    assert.equal((await authority.getPointer('c:3', skMatch))?.nativeSessionId, remoteHeadRotated)
+    assert.equal(resumeStore.ids.get(skMatch), remoteHeadRotated)
+
+    // 2. B1 invariant: mismatched head, mismatched engine, or null remote head NEVER get ownedHeadEpochs
+    await rt.hydrateSessionIfMissing(skMismatch)
+    await rt.hydrateSessionIfMissing(skEngineMismatch)
+    await rt.hydrateSessionIfMissing(skNullRemote)
+    assert.equal(rt.getOwnedHeadEpoch(skMismatch), undefined)
+    assert.equal(rt.getOwnedHeadEpoch(skEngineMismatch), undefined)
+    assert.equal(rt.getOwnedHeadEpoch(skNullRemote), undefined)
+
+    // Legacy mismatched head still hits 409 quarantine and never clobbers Master
+    rt.syncResumeSnapshots([
+      { sessionKey: skMismatch, nativeSessionId: '5cb83340-stale-local-uuid', providerTag: 'ccb' },
+    ])
+    await rt.flush()
+    assert.equal((await authority.getPointer('c:3', skMismatch))?.nativeSessionId, remoteHead)
+    assert.equal(resumeStore.ids.has(skMismatch), false)
+    assert.deepEqual(quarantines, [skMismatch])
+  })
 })

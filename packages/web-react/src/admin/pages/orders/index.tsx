@@ -33,7 +33,7 @@ import {
   useChart,
 } from "../../components";
 import { adminGet, adminText, apiErrorMessage } from "../../lib/adminApi";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 import { useAdminRoute } from "../../router";
 
 const ORDER_STATUSES = ["pending", "paid", "expired", "refunded", "canceled"] as const;

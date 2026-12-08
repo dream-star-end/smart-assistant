@@ -21,7 +21,7 @@ import {
   SelectFilter,
 } from "../../components";
 import { adminGet, adminSend, ApiError, apiErrorMessage } from "../../lib/adminApi";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 
 type BadgeTone = "neutral" | "success" | "warning" | "danger" | "info" | "accent";
 

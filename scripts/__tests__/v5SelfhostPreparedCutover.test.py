@@ -85,6 +85,12 @@ case "$1" in
   --disarm-kept)
     [[ "$(cat "$SURVIVOR_STATE")" == kept-failed ]]
     printf 'disarm-kept\\n' >>"$T/events" ;;
+  --disarm-for-rollback)
+    case "$(cat "$SURVIVOR_STATE")" in verifying|rolling-back|compensate-failed) ;; *) exit 33 ;; esac
+    printf 'disarm-for-rollback\\n' >>"$T/events" ;;
+  --disarm-compensate-failed)
+    [[ "$(cat "$SURVIVOR_STATE")" == compensate-failed ]]
+    printf 'disarm-compensate-failed\\n' >>"$T/events" ;;
   *) exit 99 ;;
 esac
 python3 - "$SURVIVOR_STATE" <<'PY'
@@ -99,6 +105,7 @@ PY
             cutover_expected_source_commit cmd_cutover activate_tuple_joint
             cutover_clog cutover_fail cutover_survivor_script cutover_persist_phase
             cutover_persist_phase_or_compensate cutover_disarm_survivor
+            cutover_disarm_for_rollback cutover_disarm_compensate_failed
             cutover_rollback_inplace cutover_compensate selfhost_policy_get
             gate_fail_policy stay_window_sec gate_fail_drill_armed
             cutover_gate_against_release cutover_keep_failed write_stay_maintenance
@@ -384,7 +391,9 @@ DEPLOY_BUILT_RELEASE="$BUILT_MASTER_RELEASE"; DEPLOY_BUILT_SOURCE_COMMIT="$SHA"
         self.assertEqual((self.t / 'master/.prev-release').read_text(), str(self.old) + '\n')
         self.assertTrue((self.t / 'unit-backup/master.service').exists())
         self.assertTrue(list((self.t / 'cutover-logs').glob('cutover-*.log')))
-        self.assertLess(self.events().index('durable-disarm'), self.events().index('phase:compensate-failed'))
+        self.assertNotIn('durable-disarm', self.events())
+        self.assertLess(self.events().index('phase:compensate-failed'),
+                        self.events().index('disarm-compensate-failed'))
         self.assertFalse(any(event.startswith('gc') for event in self.events()))
 
     def test_stay_keeps_new_tuple_failed_train_and_receipt_without_gc(self):

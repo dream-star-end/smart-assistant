@@ -701,4 +701,47 @@ describe("GovernanceApprovalBlock", () => {
     expect(screen.getByText("独立审计进程返回非法输出，按 fail-closed 拦截")).toBeInTheDocument();
     expect(screen.getByText(/invalid JSON from codex exec/)).toBeInTheDocument();
   });
+
+  it("renders compact terminal receipt for approved and expired states while keeping technical details toggle", async () => {
+    mockGetApproval.mockResolvedValueOnce({
+      approval: makeApproval({
+        status: "approved",
+        riskCategory: "billing_change",
+        whatChanged: "调整了计费账本中的超时重试逻辑。",
+        whyNeedYou: "改动触及核心计费文件。",
+        decision: {
+          action: "approve",
+          decidedBy: "admin-uid3",
+          decidedAt: new Date().toISOString(),
+          issuedArtifactId: "bv-compact-001",
+          resumeStatus: "completed",
+        },
+      }),
+    });
+
+    const r1 = render(<GovernanceApprovalBlock spec={validSpec} />);
+    expect(await screen.findByText("已由你批准生效，本次更新已完成发版")).toBeInTheDocument();
+    expect(screen.getByText("已批准")).toBeInTheDocument();
+    expect(screen.queryByText("计费方式可能变化")).not.toBeInTheDocument();
+    expect(screen.queryByText("改了什么")).not.toBeInTheDocument();
+    expect(screen.queryByText("商业版隔离")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /查看技术详情/ }));
+    expect(screen.getByText(/bv-compact-001/)).toBeInTheDocument();
+    r1.unmount();
+
+    mockGetApproval.mockResolvedValueOnce({
+      approval: makeApproval({
+        status: "expired",
+        riskCategory: "ux_degradation",
+      }),
+    });
+
+    render(<GovernanceApprovalBlock spec={validSpec} />);
+    expect(await screen.findByText("该审批单已过期，下次需要确认时将自动生成新的审批卡。")).toBeInTheDocument();
+    expect(screen.getByText("已过期")).toBeInTheDocument();
+    expect(screen.queryByText("用户体验可能下降")).not.toBeInTheDocument();
+    expect(screen.queryByText("改了什么")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /查看技术详情/ })).toBeInTheDocument();
+  });
 });

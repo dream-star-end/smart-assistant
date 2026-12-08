@@ -22,6 +22,7 @@ import {
   persistGatewayLiveFrame,
   pruneRetiredLiveFrames,
 } from "../db/liveTurnFrames.js";
+import "../bootstrap/pgSessionsRuntimeDeps.js";
 import { createPgSessionsBackend, type PgSessionsBackend } from "../db/pgSessionsBackend.js";
 import {
   readSessionSnapshot,

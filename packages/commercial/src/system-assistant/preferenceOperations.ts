@@ -5,6 +5,7 @@ import { withPgActionReceipt } from './pgReceipts.js'
 /** Real preference operations reuse the manual setting validators and atomic writer. */
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
+import { getAutoDreamFeature } from '../user/autoDream.js'
 import {
   getVersionedPreferences, patchPreferences, PreferencesError, PreferencesPatchSchema,
   PreferencesSchema, resolvePreferencesPatch, type Preferences, type PreferencesPatch,
@@ -71,7 +72,17 @@ async function translate<T>(work: () => Promise<T>): Promise<T> {
 }
 export function preferenceOperations(deps: PreferenceOperationDeps): SystemOperation[] {
   const read = deps.read ?? getVersionedPreferences
-  const resolve = deps.resolve ?? resolvePreferencesPatch
+  const resolve =
+    deps.resolve ??
+    ((uid: string, raw: unknown) =>
+      resolvePreferencesPatch(uid, raw, {
+        feature: (userId, mode) =>
+          getAutoDreamFeature(
+            userId,
+            mode?.legacyEnabled ?? false,
+            mode?.optimizerEnabled ?? false,
+          ),
+      }))
   const write = deps.write ?? patchPreferences
   const effect = deps.effect ?? withPgActionReceipt
   async function validate(actor: SystemActor, raw: unknown): Promise<PreferencesPatch> {
@@ -125,7 +136,25 @@ export function preferenceOperations(deps: PreferenceOperationDeps): SystemOpera
       if (!execution.expectedVersion) throw new SystemOperationRejected('CONFLICT')
       return effect(actor, execution, async runner => {
         await translate(() => write(actor.userId, execution.args, execution.expectedVersion!, actor.role, runner))
-        return { summary: '偏好已保存。', completion: 'done' }
+        const patchObj = (execution.args && typeof execution.args === 'object' ? execution.args : {}) as Record<string, unknown>
+        const keys = Object.keys(patchObj).sort()
+        let summary = '偏好已保存。'
+        if (keys.length === 1) {
+          const k = keys[0]!
+          const label = LABELS[k] ?? k
+          const val = patchObj[k]
+          summary = typeof val === 'boolean'
+            ? `已${val ? '开启' : '关闭'}「${label}」。`
+            : val === null
+              ? `已将「${label}」恢复为系统默认值。`
+              : `已将「${label}」设为 ${display(val)}。`
+        } else if (keys.length > 1) {
+          const names = keys.slice(0, 4).map(k => LABELS[k] ?? k).join('、')
+          summary = keys.length > 4
+            ? `已保存 ${keys.length} 项偏好设置：${names} 等。`
+            : `已保存 ${keys.length} 项偏好设置：${names}。`
+        }
+        return { summary, completion: 'done' }
       })
     },
   }]

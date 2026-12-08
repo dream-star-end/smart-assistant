@@ -406,6 +406,33 @@ function forwardCommittedFrame(
   }
 }
 
+function resolveOutboundDispatchId(
+  ctx: BridgeConnectionCtx,
+  durableStampedFrame: DurableStampedFrame,
+  parsedFrame: unknown,
+): string | null {
+  const cmid = durableStampedFrame.clientMessageId;
+  if (cmid) {
+    const fromAdmitted = ctx.admittedDispatches.get(cmid)?.dispatchId;
+    if (fromAdmitted) return fromAdmitted;
+    const fromEnrichment = ctx.enrichmentDispatches.get(cmid)?.record.dispatchId;
+    if (fromEnrichment) return fromEnrichment;
+  }
+  if (isPlainRecord(parsedFrame)) {
+    if (typeof parsedFrame.dispatchId === "string" && parsedFrame.dispatchId.trim().length > 0) {
+      return parsedFrame.dispatchId.trim();
+    }
+    if (
+      isPlainRecord(parsedFrame.meta) &&
+      typeof parsedFrame.meta.dispatchId === "string" &&
+      parsedFrame.meta.dispatchId.trim().length > 0
+    ) {
+      return parsedFrame.meta.dispatchId.trim();
+    }
+  }
+  return null;
+}
+
 function enqueueDurableOutboundFrame(args: {
   ctx: BridgeConnectionCtx;
   data: RawData;
@@ -414,8 +441,18 @@ function enqueueDurableOutboundFrame(args: {
   durableStampedFrame: DurableStampedFrame;
   durableSessionId: string;
   permissionAuthorityCommit: (() => Promise<void>) | null;
+  parsedMasterFrameCandidate: unknown;
 }): void {
-  const { ctx, data, isBinary, len, durableStampedFrame, durableSessionId, permissionAuthorityCommit } = args;
+  const {
+    ctx,
+    data,
+    isBinary,
+    len,
+    durableStampedFrame,
+    durableSessionId,
+    permissionAuthorityCommit,
+    parsedMasterFrameCandidate,
+  } = args;
   if (
     !shouldForwardLiveFrameToBrowser({
       sessionId: durableSessionId,
@@ -438,6 +475,7 @@ function enqueueDurableOutboundFrame(args: {
     }
     ctx.checkDrainComplete();
   };
+  const dispatchId = resolveOutboundDispatchId(ctx, durableStampedFrame, parsedMasterFrameCandidate);
   ctx.shared.outboundPersistQueues.enqueue(
     durableStampedFrame.storeKey,
     durableStampedFrame.frameSeq,
@@ -492,6 +530,10 @@ function enqueueDurableOutboundFrame(args: {
         },
       );
     },
+    {
+      dispatchId,
+      clientMessageId: durableStampedFrame.clientMessageId,
+    },
   );
 }
 
@@ -543,7 +585,14 @@ export function onContainerMessage(
   const durableSessionId = durableStampedFrame?.sessionId ?? null;
   if (durableStampedFrame !== null && durableSessionId !== null && ctx.shared.deps.persistOutboundFrame) {
     enqueueDurableOutboundFrame({
-      ctx, data, isBinary, len, durableStampedFrame, durableSessionId, permissionAuthorityCommit,
+      ctx,
+      data,
+      isBinary,
+      len,
+      durableStampedFrame,
+      durableSessionId,
+      permissionAuthorityCommit,
+      parsedMasterFrameCandidate,
     });
     return;
   }

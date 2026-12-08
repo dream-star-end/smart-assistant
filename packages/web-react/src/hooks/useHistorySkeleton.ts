@@ -27,6 +27,8 @@ export const HISTORY_SKELETON_GRACE_MS = 800;
 export const HISTORY_SKELETON_SLOW_MS = 5000;
 export const HISTORY_SKELETON_CAP_MS = 8000;
 
+export type HistoryLoadPhase = "cold" | "fetching" | "settled";
+
 export interface HistorySkeletonInput {
   demo: boolean;
   activeId: string | undefined;
@@ -44,6 +46,29 @@ export interface HistorySkeletonInput {
   historySettled?: boolean;
   /** 非 null = 当前会话 canonical history 读取失败。 */
   historyError: unknown;
+  /** 显式会话加载态（OCV5-1150）：命中预取缓存/已落定时跳过 800ms 定时器防闪烁。 */
+  loadPhase?: HistoryLoadPhase;
+  /** 命中预取缓存（例如侧栏 hover/列表预取）：直接跳过冷态骨架计时器。 */
+  prefetched?: boolean;
+}
+
+export function deriveHistoryLoadPhase(input: {
+  demo: boolean;
+  activeId: string | undefined;
+  wsMessageCount: number;
+  historyLoading: boolean;
+  historySettled?: boolean;
+  historyError: unknown;
+  loadPhase?: HistoryLoadPhase;
+  prefetched?: boolean;
+}): HistoryLoadPhase {
+  if (input.loadPhase) return input.loadPhase;
+  if (input.demo || !input.activeId) return "settled";
+  if (input.prefetched || input.wsMessageCount > 0 || input.historySettled === true || input.historyError !== null) {
+    return "settled";
+  }
+  if (input.historyLoading) return "fetching";
+  return "cold";
 }
 
 export function useHistorySkeleton(input: HistorySkeletonInput): {
@@ -52,8 +77,10 @@ export function useHistorySkeleton(input: HistorySkeletonInput): {
   slowHistory: boolean;
 } {
   const { demo, activeId, sessions } = input;
+  const loadPhase = deriveHistoryLoadPhase(input);
+  const skipColdTimers = demo || !activeId || loadPhase === "settled";
   // activeId 变化即同步派生重置截止标记，彻底消除旧会话 >8s 后切冷会话首帧闪现欢迎页；
-  // GRACE 用于 meta 未知（深链）分支，CAP 是安全封顶，SLOW 触发慢网重试条。
+  // 命中预取缓存或已落定时跳过三层定时器，消除 800ms 闪烁窗口。
   const [expiredState, setExpiredState] = useState<{
     sessionId: string | undefined;
     grace: boolean;
@@ -62,7 +89,7 @@ export function useHistorySkeleton(input: HistorySkeletonInput): {
   }>({ sessionId: activeId, grace: false, cap: false, slow: false });
   useEffect(() => {
     setExpiredState({ sessionId: activeId, grace: false, cap: false, slow: false });
-    if (demo || !activeId) return;
+    if (skipColdTimers) return;
     const t1 = setTimeout(
       () => setExpiredState((prev) => (prev.sessionId === activeId ? { ...prev, grace: true } : prev)),
       HISTORY_SKELETON_GRACE_MS,
@@ -80,7 +107,7 @@ export function useHistorySkeleton(input: HistorySkeletonInput): {
       clearTimeout(t2);
       clearTimeout(t3);
     };
-  }, [demo, activeId]);
+  }, [activeId, skipColdTimers]);
   const expiredForActive = expiredState.sessionId === activeId;
   const historyGraceExpired = expiredForActive && expiredState.grace;
   const historyCapExpired = expiredForActive && expiredState.cap;
@@ -101,7 +128,7 @@ export function useHistorySkeleton(input: HistorySkeletonInput): {
       graceExpired: historyGraceExpired,
       capExpired: historyCapExpired,
       historyError: hasHistoryError,
-      settledEmpty: !demo && input.historySettled === true,
+      settledEmpty: !demo && (input.historySettled === true || (loadPhase === "settled" && input.wsMessageCount === 0)),
     });
   const historySurface = sessionHistorySurface({
     gated: input.gated,

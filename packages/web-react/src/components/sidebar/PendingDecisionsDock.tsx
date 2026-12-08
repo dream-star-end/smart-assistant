@@ -8,10 +8,7 @@
  *   - `requiresInteractiveAnswer`（ask_user）与 `browser_handoff` 严禁提供误导性二元批准按钮，
  *     改为展示「直达处理」直接跳至目标会话或云浏览器接管视口。
  */
-import {
-  type BrowserHandoffResumeWhen,
-  normalizeBrowserHandoffResumeWhen,
-} from "@openclaude/protocol/browser";
+import { type BrowserHandoffResumeWhen, normalizeBrowserHandoffResumeWhen } from "@openclaude/protocol/liveBrowser";
 import {
   ArrowUpRight,
   Check,

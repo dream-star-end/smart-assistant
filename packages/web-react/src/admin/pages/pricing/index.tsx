@@ -11,7 +11,7 @@ import {
 import { PageHeader } from "../../components";
 import { adminGet, adminSend, ApiError, apiErrorMessage } from "../../lib/adminApi";
 import { useAdminPoll } from "../../lib/useAdminPoll";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 import { ModelRow, type PriceChange } from "./ModelRow";
 import { ProviderCard } from "./ProviderCard";
 import type { HealthMode, Inflight, ModelOpsResp, ModelRowData, ProviderData, StatsResp } from "./types";

@@ -97,6 +97,7 @@ import { ModelAuthorityConsumer, type ConnectionAuthorityContext } from './model
 import { DispatchAuthorityConsumer, type DispatchTurnContext, type admitTurnDispatch } from './turnDispatchInbox.js'
 import type { RuntimeRecycleDrainCoordinator } from './runtimeRecycleDrain.js'
 import { localExecutionRejectCode, type LocalExecutionRejectCode } from './modelCatalogClient.js'
+import { runtimeConfigClient, type RuntimeConfigClient } from './runtimeConfigClient.js'
 import { AutoDreamService, formatAutoDreamReceipt, type AutoDreamModelRun } from './autoDream.js'
 import { AutoDreamOptimizerService, type AutoDreamAuditDataset, type AutoDreamOptimizerModelRun, type AutoDreamOptimizerProposal } from './autoDreamOptimizer.js'
 import { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
@@ -264,6 +265,7 @@ export class Gateway {
   private _turnDispatchRecoveryInFlight = false
   private _toolFailureReporter: ToolFailureReporter | null = null
   private _skillShadowReporter: SkillShadowReporter | null = null
+  /** @internal */ _runtimeConfigClient: RuntimeConfigClient = runtimeConfigClient
   private _shuttingDown = false
   private _shutdownPromise: Promise<void> | null = null
   /** @internal */ _runtimeRecycleDrainUntil = 0
@@ -674,6 +676,10 @@ export class Gateway {
   /** @internal */ checkHttpAuth(req: IncomingMessage): boolean { return checkHttpAuthImpl.call(this as unknown as GatewayHttpHost, req) }
   /** @internal */ checkBridgeBypass(req: IncomingMessage, url: URL): boolean { return checkBridgeBypassImpl.call(this as unknown as AgentMessageHost, req, url) }
   /** @internal */ checkInboundBypass(req: IncomingMessage, url: URL): boolean { return checkInboundBypassImpl.call(this as unknown as ChannelHandlersHost, req, url) }
+  /** @internal */ getRuntimeServerFeatures() { return this._runtimeConfigClient.getServerFeatures() }
+  /** @internal */ getRuntimeConfigMeta() { return { epoch: this._runtimeConfigClient.getEpoch(), etag: this._runtimeConfigClient.getEtag() } }
+  /** @internal */ refreshRuntimeConfig() { return this._runtimeConfigClient.refreshNow() }
+  /** @internal */ getRuntimeConfigHealthz() { return { version: 1, epoch: this._runtimeConfigClient.getEpoch() } }
   /** @internal */ handleTurnCancelIfQueued(req: IncomingMessage, res: ServerResponse): Promise<void> { return handleTurnCancelIfQueuedImpl.call(this as unknown as ChannelHandlersHost, req, res) }
   /** @internal */ handleTurnRejectIfAbsent(req: IncomingMessage, res: ServerResponse): Promise<void> { return handleTurnRejectIfAbsentImpl.call(this as unknown as ChannelHandlersHost, req, res) }
   /** @internal */ handleTurnDispatchState(url: URL, res: ServerResponse): Promise<void> { return handleTurnDispatchStateImpl.call(this as unknown as ChannelHandlersHost, url, res) }

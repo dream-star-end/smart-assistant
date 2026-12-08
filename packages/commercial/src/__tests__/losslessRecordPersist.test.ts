@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import type { Pool } from "pg";
 import { LOSSLESS_TURN_TAPE_VERSION } from "@openclaude/protocol";
+import "../bootstrap/pgSessionsRuntimeDeps.js";
 import {
   _prepareLosslessTurnTapeOutsideLocks,
   _stagePreparedLosslessTurnRecords,

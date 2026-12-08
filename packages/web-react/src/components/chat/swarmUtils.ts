@@ -1,13 +1,4 @@
-import {
-  collectSwarmCodeRanges,
-  scanSwarmMentionSpans,
-  type SwarmBoardPost,
-  type SwarmMemberRole,
-  type SwarmMemberSnapshot,
-  type SwarmMemberStatus,
-  type SwarmPhase,
-  type SwarmSnapshot,
-} from "@openclaude/protocol/browser";
+import { collectSwarmCodeRanges, scanSwarmMentionSpans, type SwarmBoardPost, type SwarmMemberRole, type SwarmMemberSnapshot, type SwarmMemberStatus, type SwarmPhase, type SwarmSnapshot } from "@openclaude/protocol/swarmTypes";
 import { isSwarmActive } from "../../lib/chat/swarmDetect";
 import {
   type SwarmPostSemantic,

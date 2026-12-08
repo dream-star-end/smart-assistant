@@ -8,6 +8,7 @@ import { insertEvent, insertUsageLog, pruneLocalObservability, pruneMemoryUsage 
 import type { GatewayEvent, TurnCompletedEvent } from '@openclaude/protocol'
 import { eventBus } from './eventBus.js'
 import { createLogger } from './logger.js'
+import { runtimeConfigClient } from './runtimeConfigClient.js'
 import {
   usageLogConflictTotal,
   usageLogDuplicateTotal,
@@ -24,12 +25,15 @@ const DAY_MS = 24 * 60 * 60 * 1000
 let retentionStarted = false
 
 function retentionDays(name: string, fallback: number): number {
-  const value = Number(process.env[name] ?? fallback)
+  const value = runtimeConfigClient.getRuntimeNumber(name, fallback)
   return Number.isInteger(value) && value >= 1 && value <= 3650 ? value : fallback
 }
 
 export function serializeEventForPersistence(ev: GatewayEvent): string {
-  if (ev.type !== 'tool.called' || process.env.OC_REDACT_TOOL_EVENT_PREVIEWS !== '1') {
+  if (
+    ev.type !== 'tool.called' ||
+    !runtimeConfigClient.getRuntimeBoolean('OC_REDACT_TOOL_EVENT_PREVIEWS', false)
+  ) {
     return JSON.stringify(ev)
   }
   const { inputPreview: _input, outputPreview: _output, ...safe } = ev
@@ -37,7 +41,12 @@ export function serializeEventForPersistence(ev: GatewayEvent): string {
 }
 
 function startRetention(): void {
-  if (retentionStarted || process.env.OC_LOCAL_OBSERVABILITY_RETENTION !== '1') return
+  if (
+    retentionStarted ||
+    !runtimeConfigClient.getRuntimeBoolean('OC_LOCAL_OBSERVABILITY_RETENTION', false)
+  ) {
+    return
+  }
   retentionStarted = true
   const sweep = () => {
     const now = Date.now()

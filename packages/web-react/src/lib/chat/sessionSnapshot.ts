@@ -6,7 +6,7 @@
  * 两条传输共用的判定：快照形状、请求游标、合并规则（B3-SPEC §4 R1–R5）、B3 兜底目标。
  * 应用本身在 ChatSocket.applySessionSnapshot，两条传输只有这一个入口。
  */
-import { isClientMessageId, type SessionSnapshot } from "@openclaude/protocol/browser";
+import { isClientMessageId, type SessionSnapshot } from "@openclaude/protocol/framesTypes";
 import type { DurableLiveFrame } from "../types";
 import type { ChatSession } from "./model";
 import { getFrameSeqCursor, safeSessionKeyForAgent } from "./pure";

@@ -1,0 +1,309 @@
+/**
+ * openclaude-memory MCP server factory + request dispatch (OCV5-1153 / P1-5b).
+ * Handlers take the per-connection `McpMemorySession`; they never read `process.env`.
+ */
+import { Server } from '@modelcontextprotocol/sdk/server/index.js'
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { syncMarketplaceHub } from '@openclaude/storage'
+import { resolveDelegateMcpBudgetMs } from './delegateCursorFastPath.js'
+import { describeDelegateTransportError, postJsonToGateway, readGatewayToken } from './gatewayClient.js'
+import { askUserHttpTimeoutMs, askUserToolPostedFallback, askUserToolResultFromGateway, remainingAskUserWaitMs } from './askUserClient.js'
+import { handleProjectSearch, shouldListProjectSearch } from './projectFileSearch.js'
+import { handleOcBash, handleOcGlob, handleOcGrep, isLocalCliToolEnabled, isLocalCliToolName } from './localCliTools.js'
+import { extractMcpToolCallIdentity } from './toolBrokerClient.js'
+import type { McpSessionContext } from './sessionContext.js'
+import { filterSkillEvalTools, isSkillEvalBlockedTool } from './skillEvalToolPolicy.js'
+import { filterAdvisorReadOnlyMcpTools, isAdvisorReadOnlyMcpTool } from './advisorReadOnlyPolicy.js'
+import { handleTaskApprove, handleTaskComment, handleTaskCreate, handleTaskGet, handleTaskList, handleTaskUpdate } from './taskboardMcp.js'
+import { SKILL_PROPOSE_TOOL, filterMemoryMcpTools, normalizeAskUserQuestions, REMOTE_SWARM_TOOLS, TOOLS } from './toolDefs.js'
+import { handleRemoteSwarmTool, isRemoteSwarmEnabled, isRemoteSwarmToolName } from './remoteSwarmMcp.js'
+import { handlePresentOptions, shouldListPresentOptions } from './presentOptions.js'
+import { handlePresentTaskApproval, shouldListPresentTaskApproval } from './presentTaskApproval.js'
+import { createMcpMemorySession, toolError, toolOk, type McpCallToolRequest, type McpMemorySession } from './memoryServerSession.js'
+import { handleSkillDelete, handleSkillList, handleSkillPropose, handleSkillSave, handleSkillSearch, handleSkillView } from './memoryServerSkills.js'
+import { handleConsultAdvisor, handleDelegateTask, handleDelegateTasks, handleDelegateWait, handleRequestReview, handleSendToAgent } from './memoryServerDelegate.js'
+import { handleCreateReminder, handleDeleteReminder, handleListReminders, handleUpdateReminder } from './memoryServerReminders.js'
+
+function localCliDeps(s: McpMemorySession, identity: ReturnType<typeof extractMcpToolCallIdentity>) {
+  return { ...identity, env: s.ctx.env, cwd: s.ctx.cwd, localSession: s.localCli }
+}
+
+
+export interface McpMemoryServerHandle {
+  readonly server: Server
+  readonly session: McpMemorySession
+  /** Reap this connection's oc_bash process groups. Idempotent. */
+  dispose(): void
+}
+
+export function createMcpMemoryServer(ctx: McpSessionContext): McpMemoryServerHandle {
+  const session = createMcpMemorySession(ctx)
+  const server = new Server(
+    { name: 'openclaude-memory', version: '0.1.0' },
+    { capabilities: { tools: {} } },
+  )
+  server.setRequestHandler(ListToolsRequestSchema, () => handleListTools(session))
+  server.setRequestHandler(CallToolRequestSchema, (req, extra) =>
+    handleCallTool(session, req as McpCallToolRequest, extra),
+  )
+  let disposed = false
+  return {
+    server,
+    session,
+    dispose() {
+      if (disposed) return
+      disposed = true
+      session.localCli.shutdown()
+    },
+  }
+}
+
+/**
+ * Reconcile installed marketplace skills into the hub layer (v3 only; no-op
+ * otherwise). Fire-and-forget + fail-soft so it never delays mcp readiness.
+ * Process-global by nature: call once per process (entry / daemon), not per session.
+ */
+export function startMarketplaceHubSync(): void {
+  void syncMarketplaceHub()
+}
+
+// NOTE: session_search / archival_* moved to the oc-memory CLI; the Core `memory`
+// tool is retired (memdir). This server no longer touches memory state.
+
+async function handleListTools(s: McpMemorySession) {
+  // Training session REMOVES authoritative-write tools (only skill_propose drafts).
+  let base: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> = s.ctx.skillTrainRunId
+    ? [
+        ...TOOLS.filter((t) => t.name !== 'skill_save' && t.name !== 'skill_delete'),
+        SKILL_PROPOSE_TOOL,
+      ]
+    : [...TOOLS]
+  // ask_user 默认不暴露(Cursor 已改走正文 ```options 围栏)。仅当
+  // OC_ASK_USER_MCP=1 且本进程是 Cursor 主会话时才恢复暴露。
+  // discovery 过滤不是授权边界,CallTool 侧还有短路兜底。
+  if (s.ctx.delegationDepth > 0 || !(s.ctx.engineId === 'cursor') || !s.ctx.askUserMcpEscape) {
+    base = base.filter((t) => t.name !== 'ask_user')
+  }
+  // present_options 默认对 Cursor 主会话暴露(不看 OC_ASK_USER_MCP)。
+  // 子 agent / 非 Cursor 引擎不列出;CallTool 侧还有短路兜底。
+  if (!shouldListPresentOptions(s.ctx.engineId, s.ctx.delegationDepth)) {
+    base = base.filter((t) => t.name !== 'present_options')
+  }
+  if (!shouldListPresentTaskApproval(s.ctx.delegationDepth)) {
+    base = base.filter((t) => t.name !== 'present_task_approval')
+  }
+  // P5a: project_search only when OC_P5_PROJECT_SEARCH + OC_PROJECT_CONTEXT are on.
+  if (!shouldListProjectSearch(s.ctx.env)) {
+    base = base.filter((t) => t.name !== 'project_search')
+  }
+  // Only Antigravity gets this MCP shell. Restricted advisor parents also
+  // need safe argv-based grep/glob when native execution tools are removed.
+  // CallTool repeats the check; oc_bash never passes the read-only allowlist.
+  if (!isLocalCliToolEnabled(s.ctx.engineId)) {
+    base = base.filter((t) => !isLocalCliToolName(t.name) || (s.ctx.advisorReadOnly && isAdvisorReadOnlyMcpTool(t.name)))
+  }
+  if (isRemoteSwarmEnabled(s.ctx.env) && !s.ctx.advisorReadOnly && !s.ctx.skillEvalMode) {
+    base = [...base, ...REMOTE_SWARM_TOOLS]
+  }
+  // delegate_wait was only ever exposed for the retired Cursor MCP engine.
+  const listed = base.filter((t) => t.name !== 'delegate_wait')
+  const policyFiltered = filterAdvisorReadOnlyMcpTools(
+    filterSkillEvalTools(listed, s.ctx.skillEvalMode),
+    s.ctx.advisorReadOnly,
+  )
+  const tools = filterMemoryMcpTools(policyFiltered, {
+    disabledNames: s.disabledTools,
+    delegationDepth: s.ctx.delegationDepth,
+    advisorReadOnly: s.ctx.advisorReadOnly,
+    skillEvalMode: s.ctx.skillEvalMode,
+  })
+  return {
+    tools: s.ctx.advisorReadOnly
+      ? tools.map((tool) => ({
+          ...tool,
+          annotations: {
+            ...(tool as { annotations?: Record<string, unknown> }).annotations,
+            readOnlyHint: true,
+            destructiveHint: false,
+          },
+        }))
+      : tools,
+  }
+}
+
+// Tool handlers
+async function handleCallTool(
+  s: McpMemorySession,
+  req: McpCallToolRequest,
+  extra?: { readonly requestId?: string | number } | null,
+) {
+  const { name, arguments: args } = req.params
+  const toolCallIdentity = extractMcpToolCallIdentity(req.params, extra, s.ctx.env)
+  const delegateDeadlineAtMs = Date.now() + resolveDelegateMcpBudgetMs(s.ctx.env)
+  try {
+    // Reject unknown names as well as known mutators before handler dispatch,
+    // gateway admission, billing, or local persistence can occur.
+    if (s.ctx.advisorReadOnly && !isAdvisorReadOnlyMcpTool(name)) {
+      return toolError(`advisor_read_only: tool "${name}" is unavailable this turn`)
+    }
+    // Discovery filtering is not an authorization boundary: an MCP client can
+    // still call a hidden tool by name. Reject before any gateway request,
+    // persistent write, or delegation starts.
+    if (s.ctx.skillEvalMode && (isSkillEvalBlockedTool(name) || isRemoteSwarmToolName(name))) {
+      return toolError(`tool "${name}" is disabled in eval sessions`)
+    }
+    if (name === 'delegate_wait') {
+      return toolError('status=disabled tool=delegate_wait\ndelegate_wait 已随 Cursor MCP 退役。请用 Bash: oc-memory delegate-wait <jobId>')
+    }
+    if (isLocalCliToolName(name) && !isLocalCliToolEnabled(s.ctx.engineId) && !(s.ctx.advisorReadOnly && isAdvisorReadOnlyMcpTool(name))) {
+      return {
+        content: [{ type: 'text', text: `${name} 仅在 Antigravity 引擎可用` }],
+        isError: true,
+      }
+    }
+    switch (name) {
+      case 'skill_list':
+        return await handleSkillList(s)
+      case 'skill_search':
+        return await handleSkillSearch(s, args as any)
+      case 'skill_view':
+        return await handleSkillView(s, args as any)
+      case 'skill_save':
+        return await handleSkillSave(s, args as any)
+      case 'skill_delete':
+        return await handleSkillDelete(s, args as any)
+      case 'skill_propose':
+        return await handleSkillPropose(s, args as any)
+      case 'create_reminder':
+        return await handleCreateReminder(s, args as any)
+      case 'list_reminders':
+        return await handleListReminders(s)
+      case 'update_reminder':
+        return await handleUpdateReminder(s, args as any)
+      case 'delete_reminder':
+        return await handleDeleteReminder(s, args as any)
+      case 'send_to_agent':
+        return await handleSendToAgent(s, args as any)
+      case 'delegate_task':
+        return await handleDelegateTask(s, args as any, delegateDeadlineAtMs)
+      case 'delegate_tasks':
+        return await handleDelegateTasks(s, args as any, delegateDeadlineAtMs)
+      case 'delegate_wait':
+        return await handleDelegateWait(s, args as any)
+      case 'request_review':
+        return await handleRequestReview(s, args as any, delegateDeadlineAtMs)
+      case 'consult_advisor':
+        return await handleConsultAdvisor(s, args as any, req)
+      case 'task_create':
+        return await handleTaskCreate(args as any, s.ctx.env)
+      case 'task_update':
+        return await handleTaskUpdate(args as any, s.ctx.env)
+      case 'task_comment':
+        return await handleTaskComment(args as any, s.ctx.env)
+      case 'task_list':
+        return await handleTaskList(args as any, s.ctx.env)
+      case 'task_get':
+        return await handleTaskGet(args as any, s.ctx.env)
+      case 'task_approve':
+        return await handleTaskApprove(args as any, s.ctx.env)
+      case 'project_search':
+        return await handleProjectSearch(args as any, s.ctx.env)
+      case 'oc_bash':
+        return await handleOcBash(args, localCliDeps(s, toolCallIdentity))
+      case 'oc_grep':
+        return await handleOcGrep(args, localCliDeps(s, toolCallIdentity))
+      case 'oc_glob':
+        return await handleOcGlob(args, localCliDeps(s, toolCallIdentity))
+      case 'swarm':
+      case 'post_message':
+      case 'read_board':
+      case 'swarm_wait':
+        return await handleRemoteSwarmTool(name, args as Record<string, unknown> | undefined, s.ctx.env)
+      case 'ask_user':
+        return await handleAskUser(s, args as any)
+      case 'present_options': {
+        if (!s.consumePresentOptionsCall()) {
+          return toolError('present_options 每回合最多调用 4 次')
+        }
+        const result = handlePresentOptions(args, {
+          engineId: s.ctx.engineId,
+          delegationDepth: s.ctx.delegationDepth,
+        })
+        return result.ok ? toolOk(result.message) : toolError(result.message)
+      }
+      case 'present_task_approval': {
+        if (!s.consumePresentTaskApprovalCall()) {
+          return toolError('present_task_approval 每回合最多调用 4 次')
+        }
+        return await handlePresentTaskApproval(
+          args,
+          { delegationDepth: s.ctx.delegationDepth },
+          s.ctx.env,
+        )
+      }
+      default:
+        return { content: [{ type: 'text', text: `unknown tool: ${name}` }], isError: true }
+    }
+  } catch (err: any) {
+    return {
+      content: [{ type: 'text', text: `error: ${err?.message ?? String(err)}` }],
+      isError: true,
+    }
+  }
+}
+
+
+async function handleAskUser(s: McpMemorySession, args: { questions?: unknown } | undefined | null) {
+  if (!s.ctx.askUserMcpEscape) {
+    return toolOk(
+      'Cursor 引擎已改为在正文输出 ```options 围栏选项卡提问，请改用该方式并立刻结束本回合',
+    )
+  }
+  const questions = normalizeAskUserQuestions(args?.questions)
+  if (!questions) {
+    return toolError(
+      'ask_user 参数无效:questions 必须是 1-4 个 {question, options:[{label,(description)}], (header),(multiSelect)}',
+    )
+  }
+  if (s.ctx.delegationDepth > 0) {
+    return toolOk(
+      JSON.stringify({
+        status: 'skipped',
+        reason:
+          'subagent has no interactive user — decide yourself, or list numbered options in your final report',
+      }),
+    )
+  }
+  if (!(s.ctx.engineId === 'cursor')) {
+    return toolError(
+      'ask_user is only available on the Cursor engine; use the engine-native question tool',
+    )
+  }
+  const sessionKey = s.ctx.sessionKey
+  if (!sessionKey) return toolError('ask_user unavailable: no session key in environment')
+  const startedAt = Date.now()
+  const waitMs = remainingAskUserWaitMs(startedAt)
+  const gatewayPort = s.ctx.gatewayPort
+  const gatewayToken = readGatewayToken(s.ctx.env)
+  try {
+    const res = await postJsonToGateway(
+      `http://127.0.0.1:${gatewayPort}/api/agents/${encodeURIComponent(s.ctx.agentId)}/ask-user`,
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${gatewayToken}`,
+          'x-delegation-depth': String(s.ctx.delegationDepth),
+        },
+        body: JSON.stringify({ sessionKey, questions, waitMs }),
+        timeoutMs: askUserHttpTimeoutMs(waitMs),
+      },
+    )
+    return askUserToolResultFromGateway(res)
+  } catch (err: any) {
+    process.stderr.write(
+      `[mcp-memory] ask_user gateway call failed: ${describeDelegateTransportError(err)}\n`,
+    )
+    return askUserToolPostedFallback()
+  }
+}
+

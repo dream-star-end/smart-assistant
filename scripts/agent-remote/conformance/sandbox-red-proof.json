@@ -6,8 +6,8 @@
       "driverId": "codex",
       "engineId": "codex",
       "driverDigest": "f94ebf664c24dff0c7737afb9be867bf3eb6b3752f213ec3001f1608ab73fb6c",
-      "coreDigest": "a98d64e0c6a79482613be8b761d79dabac0d6788d7e2be4456de691d5f2540ad",
-      "controllerSha256": "440a122a9a4f586525f238a488c3304cba21339600c78596ffdbb2784e212fc9",
+      "coreDigest": "0880fe51085e05a1a3897c98cd378ce8f1d37dc47ecd0835ff51919cab48ca55",
+      "controllerSha256": "b81d34ee2afc93964934e65b8bba755ccbf8ee83e33fe61b227770e0e742f49e",
       "policySha256": "c60d5a823a66d0dfc271fa601424dbb644a3bb80d69e6562768e67d33bb85aac",
       "requirements": [
         {
@@ -64,8 +64,8 @@
       "driverId": "cc",
       "engineId": "cc",
       "driverDigest": "a38a2e268d160e2e475ff73c9d9a40037310f65fa473d468b20c61b7c52ecc6e",
-      "coreDigest": "a98d64e0c6a79482613be8b761d79dabac0d6788d7e2be4456de691d5f2540ad",
-      "controllerSha256": "440a122a9a4f586525f238a488c3304cba21339600c78596ffdbb2784e212fc9",
+      "coreDigest": "0880fe51085e05a1a3897c98cd378ce8f1d37dc47ecd0835ff51919cab48ca55",
+      "controllerSha256": "b81d34ee2afc93964934e65b8bba755ccbf8ee83e33fe61b227770e0e742f49e",
       "policySha256": "8a160f9bc7294bee227e650bbab07463650c173b5fd373dae3677f7349f34416",
       "requirements": [
         {
@@ -121,10 +121,10 @@
     "antigravity": {
       "driverId": "antigravity",
       "engineId": "antigravity",
-      "driverDigest": "e147248010612174d5f4883df9f5c2a52c23ea0d10bcd546851552e290c2e6c6",
-      "coreDigest": "a98d64e0c6a79482613be8b761d79dabac0d6788d7e2be4456de691d5f2540ad",
-      "controllerSha256": "440a122a9a4f586525f238a488c3304cba21339600c78596ffdbb2784e212fc9",
-      "policySha256": "9ae691341fa6e97b5c27f29805f6bd06c2e1cc64252248b5727bf907d78d5297",
+      "driverDigest": "812fa085473464a9682ec14c9ff4957ee9f06569b5d01a537f2424d347781126",
+      "coreDigest": "0880fe51085e05a1a3897c98cd378ce8f1d37dc47ecd0835ff51919cab48ca55",
+      "controllerSha256": "b81d34ee2afc93964934e65b8bba755ccbf8ee83e33fe61b227770e0e742f49e",
+      "policySha256": "2345f6869b36da6a5739525468e56387c57953563c4a7759e60f2e37cdc77d16",
       "requirements": [
         {
           "requirementId": "R1",
@@ -177,5 +177,5 @@
       ]
     }
   },
-  "proofSha256": "cc9b1a856926b46c66c13ed7f2e874b6533a9a4eaecb8029898109edeefb5acd"
+  "proofSha256": "96e38d0aa71b4838a4d68b32833e9a045322fe1e3f82b4736a79e5c5708c9018"
 }

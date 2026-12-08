@@ -344,29 +344,45 @@ function makeMigrationGrant(
  *   caller aborts this forward and retains PG `pendingInstall` for a clean retry.
  * - Legacy `tape_rebuilt` row missing `checkpointGeneration`: explicitly downgrades to
  *   `cold_degraded` rather than signing an empty `tape_rebuilt` grant.
+ * - OCV5-1140: If the exact generation is no longer unacked but EXISTS as an acked row, the
+ *   target container already consumed the checkpoint (it acks only after consumption), so the
+ *   install is proven and only the install receipt was lost (e.g. the originating WS connection
+ *   closed). Clear the stale PG `pendingInstall` marker via the CAS-guarded install commit and
+ *   report `alreadyInstalled` so callers continue on the current placement without a grant,
+ *   instead of failing closed forever on every subsequent turn.
  */
-async function resolveRedeliveredPendingInstall(input: {
-  readonly authorityStore: PgSessionAuthorityStateStore
-  readonly uid: number
-  readonly sessionKey: string
-  readonly pendingInstall: NonNullable<ReturnType<typeof extractPendingInstallMigration>>
-}): Promise<
+type RedeliveredPendingInstallResolution =
   | {
       readonly ok: true
+      readonly alreadyInstalled: false
       readonly continuityTier: ResumeLadderTier
       readonly checkpoint?: AuthoritativeRollingCheckpoint
+    }
+  | {
+      readonly ok: true
+      readonly alreadyInstalled: true
     }
   | {
       readonly ok: false
       readonly blockedCode: 'CROSS_POOL_CHECKPOINT_UNAVAILABLE'
     }
-> {
+
+async function resolveRedeliveredPendingInstall(input: {
+  readonly authorityStore: PgSessionAuthorityStateStore
+  readonly uid: number
+  readonly sessionKey: string
+  readonly pendingInstall: NonNullable<ReturnType<typeof extractPendingInstallMigration>>
+}): Promise<RedeliveredPendingInstallResolution> {
   if (input.pendingInstall.continuityTier !== 'tape_rebuilt') {
-    return { ok: true, continuityTier: input.pendingInstall.continuityTier }
+    return {
+      ok: true,
+      alreadyInstalled: false,
+      continuityTier: input.pendingInstall.continuityTier,
+    }
   }
   const gen = input.pendingInstall.checkpointGeneration
   if (!gen) {
-    return { ok: true, continuityTier: 'cold_degraded' }
+    return { ok: true, alreadyInstalled: false, continuityTier: 'cold_degraded' }
   }
   let fetched: AuthoritativeRollingCheckpoint | null
   try {
@@ -378,10 +394,44 @@ async function resolveRedeliveredPendingInstall(input: {
   } catch {
     return { ok: false, blockedCode: 'CROSS_POOL_CHECKPOINT_UNAVAILABLE' }
   }
-  if (fetched === null || typeof fetched.summary !== 'string' || fetched.summary.trim().length === 0) {
+  if (fetched === null) {
+    let consumed: AuthoritativeRollingCheckpoint | null
+    try {
+      consumed = await input.authorityStore.getRollingCheckpointByGeneration(
+        input.uid,
+        input.sessionKey,
+        gen,
+        { includeAcked: true },
+      )
+    } catch {
+      return { ok: false, blockedCode: 'CROSS_POOL_CHECKPOINT_UNAVAILABLE' }
+    }
+    if (consumed !== null && typeof consumed.ackedAt === 'string' && consumed.ackedAt.length > 0) {
+      // Best-effort self-heal; a failed clear only means the next turn retries the same path.
+      await input.authorityStore
+        .markPlacementMigrationInstalled(
+          input.uid,
+          input.sessionKey,
+          input.pendingInstall.targetEpoch,
+          input.pendingInstall.migrationId,
+          {
+            checkpointGeneration: gen,
+            consumedByTurnKey:
+              typeof consumed.ackedByTurnKey === 'string' && consumed.ackedByTurnKey.trim().length > 0
+                ? consumed.ackedByTurnKey.trim()
+                : `migration-install:${input.pendingInstall.migrationId}`,
+            requireWarmCheckpointMatch: true,
+          },
+        )
+        .catch(() => false)
+      return { ok: true, alreadyInstalled: true }
+    }
     return { ok: false, blockedCode: 'CROSS_POOL_CHECKPOINT_UNAVAILABLE' }
   }
-  return { ok: true, continuityTier: 'tape_rebuilt', checkpoint: fetched }
+  if (typeof fetched.summary !== 'string' || fetched.summary.trim().length === 0) {
+    return { ok: false, blockedCode: 'CROSS_POOL_CHECKPOINT_UNAVAILABLE' }
+  }
+  return { ok: true, alreadyInstalled: false, continuityTier: 'tape_rebuilt', checkpoint: fetched }
 }
 
 async function resolveAndVerifyCrossPoolContinuity(input: {
@@ -881,16 +931,19 @@ export function createSelfhostCrossPoolFallbackSelector(
         if (!resolvedPending.ok) {
           return null
         }
-        redeliveredCheckpoint = resolvedPending.checkpoint
-        redeliveredGrant = makeMigrationGrant(
-          {
-            migrationId: pendingInstall.migrationId,
-            placementEpoch: pendingInstall.targetEpoch,
-            allowBackendTransition: true as const,
-            continuityTier: resolvedPending.continuityTier,
-          },
-          redeliveredCheckpoint,
-        )
+        // OCV5-1140: install already proven -> pure local continuation without a grant.
+        if (!resolvedPending.alreadyInstalled) {
+          redeliveredCheckpoint = resolvedPending.checkpoint
+          redeliveredGrant = makeMigrationGrant(
+            {
+              migrationId: pendingInstall.migrationId,
+              placementEpoch: pendingInstall.targetEpoch,
+              allowBackendTransition: true as const,
+              continuityTier: resolvedPending.continuityTier,
+            },
+            redeliveredCheckpoint,
+          )
+        }
       }
       return Object.freeze({
         fallbackPool: 'local_pool' as const,
@@ -1245,6 +1298,10 @@ export function createSelfhostReturnToRemoteGrantResolver(
         input.onBlocked?.(resolvedPending.blockedCode)
         return null
       }
+      // OCV5-1140: install already proven -> plain remote continuation (no grant, not blocked).
+      if (resolvedPending.alreadyInstalled) {
+        return null
+      }
       const redeliveredCheckpoint = resolvedPending.checkpoint
       const redeliveredGrant: CrossPoolFallbackMigrationGrant = makeMigrationGrant(
         {
@@ -1590,6 +1647,10 @@ export function createSelfhostForcedLocalMigrationResolver(
       })
       if (!resolvedPending.ok) {
         input.onBlocked?.(resolvedPending.blockedCode)
+        return null
+      }
+      // OCV5-1140: install already proven -> plain local continuation (no grant, not blocked).
+      if (resolvedPending.alreadyInstalled) {
         return null
       }
       const redeliveredCheckpoint = resolvedPending.checkpoint

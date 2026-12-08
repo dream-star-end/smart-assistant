@@ -10,6 +10,40 @@ import { AUTOMATIC_TURN_RETRY_MAX } from './turnErrorTaxonomy.js'
 import { ExpertTeamPayloadSchema } from './expertTeam.js'
 import { RoundtableHandoffPayloadSchema } from './roundtable.js'
 import { SwarmSnapshotWireSchema } from './swarmSnapshotSchema.js'
+import {
+  CLIENT_MESSAGE_ID_PATTERN,
+  CLIENT_DEVICE_CLASSES,
+  CONTROL_ID_PATTERN,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  PROMPT_QUEUE_VERSION_PATTERN,
+  isClientMessageId,
+} from './framesTypes.js'
+
+export {
+  CLIENT_MESSAGE_ID_PATTERN,
+  CLIENT_MESSAGE_ID_RE,
+  CONTROL_ID_PATTERN,
+  CONTROL_ID_RE,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  PERSISTED_CLIENT_MESSAGE_ID_PATTERN,
+  PERSISTED_CLIENT_MESSAGE_ID_RE,
+  PROMPT_QUEUE_MAX_TOTAL_CONTENT_BYTES,
+  PROMPT_QUEUE_V1_CAPABILITY,
+  PROMPT_QUEUE_V1_ENV,
+  PROMPT_QUEUE_VERSION_PATTERN,
+  PROMPT_STEER_CCB_FORK_ENV,
+  PROMPT_STEER_CODEX_NATIVE_ENV,
+  comparePromptQueueVersions,
+  isClientMessageId,
+  isControlId,
+  isPersistedClientMessageId,
+  isPromptQueueItemId,
+  isPromptQueueVersion,
+  nextPromptQueueVersion,
+  parsePromptQueueVersion,
+  parseSessionWorkspaceMode,
+  promptQueueItemIdFromClientMessageId,
+} from './framesTypes.js'
 
 // ───────────────────────────────────────────────
 // V3 S12e — trace id schema fragment
@@ -21,27 +55,7 @@ import { SwarmSnapshotWireSchema } from './swarmSnapshotSchema.js'
 const TRACE_ID_PATTERN = '^[A-Za-z0-9_-]{16,64}$'
 const TraceIdString = Type.String({ pattern: TRACE_ID_PATTERN })
 
-/** Browser-authored user-message id carried across the active-turn replay
- * protocol. Keep one validator for gateway ingress and lossless-tape parsing
- * so the runtime marker and durable attribution cannot drift. */
-export const CLIENT_MESSAGE_ID_PATTERN = '^[A-Za-z0-9_-]{1,128}$'
-export const CLIENT_MESSAGE_ID_RE = new RegExp(CLIENT_MESSAGE_ID_PATTERN)
-export const isClientMessageId = (value: unknown): value is string =>
-  typeof value === 'string' && CLIENT_MESSAGE_ID_RE.test(value)
-/** Durable session rows predate the browser protocol contract and may contain
- * a legacy colon-delimited id (for example `cm:user:large`). Readers and the
- * legacy REST append route must accept the union without weakening new
- * browser-authored frame validation. */
-export const PERSISTED_CLIENT_MESSAGE_ID_PATTERN =
-  '^(?:[A-Za-z0-9_-]{1,128}|[A-Za-z0-9_:-]{1,80})$'
-export const PERSISTED_CLIENT_MESSAGE_ID_RE = new RegExp(PERSISTED_CLIENT_MESSAGE_ID_PATTERN)
-export const isPersistedClientMessageId = (value: unknown): value is string =>
-  typeof value === 'string' && PERSISTED_CLIENT_MESSAGE_ID_RE.test(value)
 const ClientMessageId = Type.String({ pattern: CLIENT_MESSAGE_ID_PATTERN })
-export const CONTROL_ID_PATTERN = '^[A-Za-z0-9._:-]{1,128}$'
-export const CONTROL_ID_RE = new RegExp(CONTROL_ID_PATTERN)
-export const isControlId = (value: unknown): value is string =>
-  typeof value === 'string' && CONTROL_ID_RE.test(value)
 const ControlId = Type.String({ pattern: CONTROL_ID_PATTERN })
 
 /**
@@ -54,8 +68,6 @@ export const SessionWorkspaceMode = Type.Union([
   Type.Literal('isolated_v1'),
 ])
 export type SessionWorkspaceMode = Static<typeof SessionWorkspaceMode>
-export const parseSessionWorkspaceMode = (value: unknown): SessionWorkspaceMode | null =>
-  value === 'legacy' || value === 'isolated_v1' ? value : null
 
 export const GoalStateSnapshotSchema = Type.Object({
   sessionId: Type.String(),
@@ -113,23 +125,12 @@ export const MediaRef = Type.Object({
 export type MediaRef = Static<typeof MediaRef>
 
 // ───────────────────────────────────────────────
-// Attachment count limit — 前后端单一权威源
-// ───────────────────────────────────────────────
-// 单条消息(inbound frame)最多携带的附件(MediaRef)个数。**前端(web-react
-// Composer)与后端(gateway dispatchInbound 帧准入)共用本常量**,消除历史上
-// 前端 8 / 后端 5 的漂移(用户挂 6-8 个上传成功却被后端拒"附件数量超过 5 个")。
-// 这是纯粹的"件数"护栏,与字节体积无关:单文件体积由 MAX_UPLOAD_SINGLE(100MB)、
-// 总体积由 MAX_UPLOAD_TOTAL(2GiB)独立守护,故 8 件仍在总量预算内、无内存/帧
-// 大小硬约束需要压回 5。取 8 保用户体验(boss 铁律:优化不得降低体验)。
-export const MAX_ATTACHMENTS_PER_MESSAGE = 8
-
-/** Prompt queue durable JSON and HTTP body budget. Referenced attachment
- * bytes use MAX_UPLOAD_TOTAL_BYTES and are not copied into this body. */
-export const PROMPT_QUEUE_MAX_TOTAL_CONTENT_BYTES = 300 * 1024 * 1024
-
-// ───────────────────────────────────────────────
 // Inbound (channel → gateway)
 // ───────────────────────────────────────────────
+export const ClientDeviceClassSchema = Type.Union(
+  CLIENT_DEVICE_CLASSES.map((deviceClass) => Type.Literal(deviceClass)),
+)
+
 export const InboundMessage = Type.Object({
   type: Type.Literal('inbound.message'),
   idempotencyKey: Type.String(),
@@ -317,6 +318,10 @@ export const InboundMessage = Type.Object({
   /** Master-only, database-authoritative default workspace policy. Browser
    * input is always stripped before the master injects this field. */
   _workspaceMode: Type.Optional(SessionWorkspaceMode),
+  /** Device class the browser/desktop client authored this turn on (OCV5-1154). Optional and
+   * strictly enumerated; old clients omit it and the commercial bridge falls back to UA
+   * inference. Wire name MUST stay `clientDeviceClass`. */
+  clientDeviceClass: Type.Optional(ClientDeviceClassSchema),
   ts: Type.Number(),
 })
 export type InboundMessage = Static<typeof InboundMessage>
@@ -375,53 +380,14 @@ export type InboundGoalSync = Static<typeof InboundGoalSync>
 // share one schema across master, runtime and web without inventing local DTOs.
 // These names freeze RFC §11.1 only; P0 does not read flags or advertise a
 // capability. All three flags remain off until their owning rollout slices.
-export const PROMPT_QUEUE_V1_ENV = 'OC_PROMPT_QUEUE_V1'
-export const PROMPT_STEER_CODEX_NATIVE_ENV = 'OC_PROMPT_STEER_CODEX_NATIVE'
-export const PROMPT_STEER_CCB_FORK_ENV = 'OC_PROMPT_STEER_CCB_FORK'
-export const PROMPT_QUEUE_V1_CAPABILITY = 'promptQueueV1'
-
-export const PROMPT_QUEUE_VERSION_PATTERN = '^(0|[1-9][0-9]*)$'
-const PROMPT_QUEUE_VERSION_RE = new RegExp(PROMPT_QUEUE_VERSION_PATTERN)
 export const PromptQueueVersion = Type.String({ pattern: PROMPT_QUEUE_VERSION_PATTERN })
 export type PromptQueueVersion = Static<typeof PromptQueueVersion>
-
-export const isPromptQueueVersion = (value: unknown): value is PromptQueueVersion =>
-  typeof value === 'string' && PROMPT_QUEUE_VERSION_RE.test(value)
-
-/** Parse the canonical decimal wire version without crossing JS's safe-integer boundary. */
-export function parsePromptQueueVersion(value: PromptQueueVersion): bigint {
-  if (!isPromptQueueVersion(value)) throw new TypeError('invalid prompt queue version')
-  return BigInt(value)
-}
-
-/** Return the next canonical wire version. The result is strictly greater than the input. */
-export function nextPromptQueueVersion(value: PromptQueueVersion): PromptQueueVersion {
-  return (parsePromptQueueVersion(value) + 1n).toString()
-}
-
-/** Compare canonical queue versions while preserving the full BIGINT range. */
-export function comparePromptQueueVersions(
-  left: PromptQueueVersion,
-  right: PromptQueueVersion,
-): -1 | 0 | 1 {
-  const leftValue = parsePromptQueueVersion(left)
-  const rightValue = parsePromptQueueVersion(right)
-  return leftValue < rightValue ? -1 : leftValue > rightValue ? 1 : 0
-}
 
 // Queue item ids deliberately use the existing browser-authored message-id
 // contract: one client-precast id remains stable from optimistic row → queue →
 // materialized user message and is also suitable for Codex clientUserMessageId.
 export const PromptQueueItemId = ClientMessageId
 export type PromptQueueItemId = Static<typeof PromptQueueItemId>
-export const isPromptQueueItemId = isClientMessageId
-
-export function promptQueueItemIdFromClientMessageId(clientMessageId: string): PromptQueueItemId {
-  if (!isPromptQueueItemId(clientMessageId)) {
-    throw new TypeError('invalid prompt queue item id')
-  }
-  return clientMessageId
-}
 
 export const PromptQueueSteerDelivery = Type.Union([
   Type.Literal('native'),
@@ -938,6 +904,14 @@ export const OutboundMessage = Type.Object({
       // frontend to pick a precise empty-turn notice instead of the old
       // generic "模型本轮未输出新内容" fallback.
       stopReason: Type.Optional(Type.String()),
+      // Runtime markers stamped by the gateway on synthesized finals (OCV5-1151: moved here from
+      // web-react's hand-written `OutboundMessageMeta`). All optional → rolling-compatible.
+      /** 'service_restart' = out-of-band cleanup final pushed during reconnect. */
+      interrupted: Type.Optional(Type.String()),
+      /** 'turn_completed' = hello reconcile synthesized an empty-blocks final. */
+      reconcile: Type.Optional(Type.String()),
+      /** 'tape_commit' = master-synthesized turn_completed after lossless tape commit. */
+      reconcileSource: Type.Optional(Type.String()),
     }),
   ),
 })
@@ -1125,6 +1099,7 @@ export const OutboundError = Type.Object({
     Type.Literal('box_capacity_held'),
     Type.Literal('session_persist_unavailable'),
     Type.Literal('project_context_unavailable'),
+    Type.Literal('new_session_required'),
   ]),
   /** Explicit server decision for a rejection that never entered a runner
    * and cannot schedule automatic recovery. Manual retry semantics are unchanged. */

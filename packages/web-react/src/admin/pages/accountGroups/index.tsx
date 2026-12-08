@@ -21,7 +21,7 @@ import {
   StatCardRow,
 } from "../../components";
 import { adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 import { GroupFormModal } from "./GroupFormModal";
 import { RelayCredentialsModal } from "./RelayCredentialsModal";
 import { ACCOUNT_GROUP_KIND_LABEL, type AccountGroup } from "./types";

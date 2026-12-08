@@ -7,6 +7,7 @@ import {
   FirstVisiblePersistGate,
   RemoteUpstreamPerformanceTracker,
   TurnResponseMilestoneTracker,
+  type TurnMilestoneRedisClient,
 } from "../turnPerformance.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
 import { failAttestation, onContainerAttest } from "./connectionAuthority.js";
@@ -28,10 +29,11 @@ import type {
 } from "./types.js";
 import { closeWsSafely, terminateWsSafely } from "./wireHelpers.js";
 
-function createConnectionCollections(params: StartBridgeParams) {
+function createConnectionCollections(params: StartBridgeParams, shared: BridgeSharedState) {
+  const milestoneRedis = (shared.deps as { redis?: TurnMilestoneRedisClient }).redis;
   return {
     firstVisiblePersist: new FirstVisiblePersistGate(),
-    responseMilestoneTracker: new TurnResponseMilestoneTracker(512, params.clientTelemetry),
+    responseMilestoneTracker: new TurnResponseMilestoneTracker(2048, params.clientTelemetry, milestoneRedis),
     remoteUpstreamPerformanceTracker: new RemoteUpstreamPerformanceTracker(),
     skippedRecoveryIds: new Set<string>(),
     attestQueue: [],
@@ -81,7 +83,7 @@ function createConnectionCtx(
     authorityCensus: authorityOn ? (authorityDeps.census ?? authorityKeyCensus) : null,
     readEpochAtSign: authorityDeps?.readSecurityEpoch ?? readSecurityEpoch,
     linkHandle: getContainerLinkHandle(containerWs),
-    ...createConnectionCollections(params),
+    ...createConnectionCollections(params, shared),
     unregister: () => {},
     connectTimer: null, heartbeatTimer: null, modelCheckerRefreshTimer: null,
     activityKeepaliveTimer: null, attestTimer: null, drainTimer: null, dispatchHeartbeatTimer: null,

@@ -190,6 +190,7 @@ async function reserveLogicalTurn(args: {
   assistantMessageId: string
   thinkingMessageId: string
   toolMessageIdFactory: (blockId: string) => string
+  memoryTrackingPromise: Promise<void> | null
 } | null> {
   const { session, userTextOrBlocks, requestId, traceId, dispatchContext, queueLifecycle, deps } = args
   const legacyId = deps.getResumeMapId(session.sessionKey)
@@ -197,19 +198,6 @@ async function reserveLogicalTurn(args: {
     minimumLastTurn: session.turns,
     legacySessionIds: legacyId && legacyId !== session.sessionKey ? [legacyId] : [],
   })
-  const memoryObservationText = extractMemoryObservationText(userTextOrBlocks)
-  if (!session._turnInternalCompact) {
-    await deps
-      .beginMemoryTurnTracking({
-        sessionKey: session.sessionKey,
-        turnIndex: projectedTurnIndex,
-        agentId: session.agentId,
-        userText: memoryObservationText,
-      })
-      .catch((err) =>
-        log.warn('memory turn observation start failed', { sessionKey: session.sessionKey, turnIndex: projectedTurnIndex }, err),
-      )
-  }
   session.turns = projectedTurnIndex - 1
   const turnKey = deriveLosslessTurnKey({
     sessionId: session.peerId,
@@ -228,6 +216,34 @@ async function reserveLogicalTurn(args: {
     })
     if (!active) return null
   }
+  // Start memory observation tracking asynchronously in the background so local fs/SQLite
+  // scanning never delays `runOneTurn` dispatch; settled safely in `finally` at turn end.
+  let memoryTrackingPromise: Promise<void> | null = null
+  if (!session._turnInternalCompact) {
+    const memoryObservationText = extractMemoryObservationText(userTextOrBlocks)
+    try {
+      memoryTrackingPromise = Promise.resolve(
+        deps.beginMemoryTurnTracking({
+          sessionKey: session.sessionKey,
+          turnIndex: projectedTurnIndex,
+          agentId: session.agentId,
+          userText: memoryObservationText,
+        }),
+      ).catch((err) => {
+        log.warn(
+          'memory turn observation start failed',
+          { sessionKey: session.sessionKey, turnIndex: projectedTurnIndex },
+          err,
+        )
+      })
+    } catch (err) {
+      log.warn(
+        'memory turn observation start failed',
+        { sessionKey: session.sessionKey, turnIndex: projectedTurnIndex },
+        err,
+      )
+    }
+  }
   if (queueLifecycle) {
     await queueLifecycle.onTurnReserved({
       turnIndex: projectedTurnIndex,
@@ -242,6 +258,7 @@ async function reserveLogicalTurn(args: {
     thinkingMessageId: `srv-${session.peerId}-${session.agentId}-t${projectedTurnIndex}-thinking`,
     toolMessageIdFactory: (blockId: string) =>
       `srv-${session.peerId}-${session.agentId}-t${projectedTurnIndex}-tool-${blockId}`,
+    memoryTrackingPromise,
   }
 }
 
@@ -546,5 +563,7 @@ export async function executeTurnWithRetryLoop(args: {
   } catch (err: unknown) {
     if (err instanceof LogicalTurnCancellationSettledError) return
     throw err
+  } finally {
+    if (reserved.memoryTrackingPromise) await reserved.memoryTrackingPromise
   }
 }

@@ -28,14 +28,23 @@ selfhost_prepared_state() { # <action> <sha> [identity/paths...]
 
 _prepare_git() { git -c safe.directory='*' -C "$REPO_ROOT" "$@"; }
 
+_prepare_target_branch() {
+  local b="${OC_V5_LEASE_BRANCH:-${LEASE_BRANCH:-}}"
+  if [[ -z "$b" ]]; then
+    b="$(_prepare_git symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+  fi
+  printf '%s' "${b:-feat/v5-aurora-rewrite}"
+}
+
 selfhost_prepare_assert_tip() { # <sha> [exact|allow-ancestor]; no local ref/HEAD/live mutation
-  local sha="$1" mode="${2:-exact}" tip tip_sha live_root live_sha
+  local sha="$1" mode="${2:-exact}" branch tip tip_sha live_root live_sha
   [[ "$mode" == exact || "$mode" == allow-ancestor ]] \
     || die "invalid tip assertion mode: $mode"
-  tip="$(_prepare_git ls-remote --exit-code origin refs/heads/feat/v5-selfhost)" \
+  branch="$(_prepare_target_branch)"
+  tip="$(_prepare_git ls-remote --exit-code origin "refs/heads/${branch}")" \
     || die "cannot verify selfhost remote tip; prepared candidate refused"
   tip_sha="${tip%%$'\t'*}"
-  [[ "$tip" == "$tip_sha"$'\t'refs/heads/feat/v5-selfhost && "$tip_sha" =~ ^[0-9a-fA-F]{40}$ ]] \
+  [[ "$tip" == "$tip_sha"$'\t'"refs/heads/${branch}" && "$tip_sha" =~ ^[0-9a-fA-F]{40}$ ]] \
     || die "cannot verify selfhost remote tip; prepared candidate refused"
   _prepare_git cat-file -e "$sha^{commit}" \
     || die "prepared source object missing; fetch the selfhost tip first"
@@ -44,7 +53,7 @@ selfhost_prepare_assert_tip() { # <sha> [exact|allow-ancestor]; no local ref/HEA
       die "selfhost tip changed; discard prepared $sha and prepare the new tip"
     fi
     if ! _prepare_git cat-file -e "$tip_sha^{commit}" 2>/dev/null; then
-      _prepare_git fetch --no-tags --quiet --refmap= origin refs/heads/feat/v5-selfhost \
+      _prepare_git fetch --no-tags --quiet --refmap= origin "refs/heads/${branch}" \
         || die "cannot fetch advanced selfhost tip ($tip_sha); discard prepared $sha"
       _prepare_git cat-file -e "$tip_sha^{commit}" 2>/dev/null \
         || die "advanced selfhost tip object missing after fetch ($tip_sha); discard prepared $sha"
@@ -211,8 +220,9 @@ selfhost_prepared_gc() { # <command...>; subshell owns the GC artifact lock unti
     fi
     if [[ -e "$SELFHOST_PREPARED_ROOT" || -L "$SELFHOST_PREPARED_ROOT" ]]; then
       # A read error also defers GC. No prepared evidence may disappear underneath flip.
-      local rc=0 tip
-      tip="$(_prepare_git ls-remote --exit-code origin refs/heads/feat/v5-selfhost)" \
+      local rc=0 branch tip
+      branch="$(_prepare_target_branch)"
+      tip="$(_prepare_git ls-remote --exit-code origin "refs/heads/${branch}")" \
         || { log "  GC deferred: remote tip unverifiable"; exit 0; }
       tip="${tip%%$'\t'*}"
       selfhost_prepared_state prune "$tip" \

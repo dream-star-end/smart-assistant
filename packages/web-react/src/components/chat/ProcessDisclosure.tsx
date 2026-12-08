@@ -378,7 +378,7 @@ export function isProcessMessage(
     message._turnStatusRecord ||
     message._genPlaceholder ||
     message._turnTapeProcess ||
-    isSyntheticEmptyTurnNotice(message)
+    isSyntheticEmptyTurnNotice(message) || (message.role === "assistant" && !!message._userError)
   ) {
     return false;
   }

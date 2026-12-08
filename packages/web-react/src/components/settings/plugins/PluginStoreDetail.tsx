@@ -1,3 +1,4 @@
+import "../../../styles/plugin-store.css";
 import {
   ArrowDownRight,
   ChevronDown,

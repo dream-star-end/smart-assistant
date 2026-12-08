@@ -203,7 +203,7 @@ export type SitePreviewSession = {
 };
 
 export type SiteThumbnailFetchResult =
-  | { status: "ready"; blob: Blob; etag: string | null }
+  | { status: "ready"; blob: Blob; etag: string | null; revalidating?: boolean }
   | { status: "pending" }
   | { status: "unavailable" };
 
@@ -722,7 +722,13 @@ export const sitesApi = {
     if (blob.size === 0) {
       return { status: "unavailable" };
     }
-    return { status: "ready", blob, etag: res.headers.get("etag") };
+    const revalidating = res.headers.get("x-thumbnail-revalidating") === "1";
+    return {
+      status: "ready",
+      blob,
+      etag: res.headers.get("etag"),
+      ...(revalidating ? { revalidating: true } : {}),
+    };
   },
 
   refreshSiteThumbnail: (

@@ -8,7 +8,7 @@ import type { CommunityTutorialPending } from '../../../lib/types'
 import { deriveTutorialArtifacts, tutorialKindOf } from '../../../lib/tutorialStudio'
 import { PageHeader } from '../../components'
 import { adminSession } from '../../auth'
-import { getAdminPage } from '../../registry'
+import { getAdminPage } from '../../routesMeta'
 import { TutorialEvalsPanel } from './TutorialEvalsPanel'
 
 const CATEGORY_LABEL = { research: '科研', coding: '编码', general: '通用' } as const

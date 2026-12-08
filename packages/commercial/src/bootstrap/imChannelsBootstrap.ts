@@ -17,7 +17,6 @@ import { registerPoolAdapter } from "../account-pool/policy/registry.js";
 import { registerRemoteBrainPoolAdapter } from "../account-pool/remoteBrainPool.js";
 import type { AccountScheduler } from "../account-pool/scheduler.js";
 import { startProviderHealthScheduler, type ProviderHealthSchedulerHandle } from "../admin/providerHealthScheduler.js";
-import { getSystemSetting } from "../admin/systemSettings.js";
 import { getWecomAibotConnectionManager } from "../admin/wecomAibotConnection.js";
 import { startWecomAlertDispatcher } from "../admin/wecomAlertDispatcher.js";
 import { V3_AGENT_GID, V3_AGENT_UID } from "../agent-sandbox/constants.js";
@@ -31,6 +30,7 @@ import {
   type SubscriptionRolloverHandle,
 } from "../billing/subscriptionRolloverSweeper.js";
 import type { CommercialConfig } from "../config.js";
+import { configRegistry } from "../configRegistry/index.js";
 import { getPool } from "../db/index.js";
 import type { LeaderBundle } from "../deploy/leaderBundle.js";
 import type { createSlotRelayClient } from "../deploy/slotRelay.js";
@@ -340,15 +340,8 @@ export function registerAllPoolAdapters(args: {
   );
   registerPoolAdapter(createApiKeyPoolAdapter());
   registerPoolAdapter(createRelayKeyPoolAdapter());
-  configureAffinitySettings(
-    async () => ({
-      maxUsersPerSubscription: (await getSystemSetting("pool_affinity_max_users_per_subscription")).value,
-      ratePerMin: (await getSystemSetting("pool_affinity_rate_per_min")).value,
-      antigravityInflight: (await getSystemSetting("pool_affinity_antigravity_inflight")).value,
-      antigravityRatePerMin: (await getSystemSetting("pool_affinity_antigravity_rate_per_min")).value,
-    }),
-    isSelfhostFlavor(args.flavorIdentity),
-  );
+  // Wave 2: affinity settings read synchronously from ConfigRegistry + ConfigSyncBus (<200ms).
+  configureAffinitySettings(null, isSelfhostFlavor(args.flavorIdentity));
   registerPoolAdapter(
     createGeminiPoolAdapter({
       clientSecret: () => args.env.OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET?.trim() ?? "",
@@ -480,8 +473,15 @@ export function startEagerDomainSchedulers(args: {
   }
 
   let providerHealthScheduler: ProviderHealthSchedulerHandle | undefined;
-  if (runtimeChannel === "v5" && env.OC_PROVIDER_HEALTH_DISABLED !== "1") {
-    const intervalMs = parseInterval(env.OC_PROVIDER_HEALTH_INTERVAL_MS, 10_000, 60_000);
+  const providerHealthDisabled =
+    env !== process.env
+      ? env.OC_PROVIDER_HEALTH_DISABLED === "1"
+      : configRegistry.get<boolean>("provider_health_disabled");
+  if (runtimeChannel === "v5" && !providerHealthDisabled) {
+    const intervalMs =
+      env !== process.env
+        ? parseInterval(env.OC_PROVIDER_HEALTH_INTERVAL_MS, 10_000, 60_000)
+        : Math.max(10_000, configRegistry.get<number>("provider_health_interval_ms"));
     providerHealthScheduler = trackScheduler("providerHealth", "v5-owned", startProviderHealthScheduler({ intervalMs }));
   }
 

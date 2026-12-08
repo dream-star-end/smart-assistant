@@ -18,16 +18,13 @@ describe('v5 selfhost CCB HTTPS proxy deployment contract', () => {
     assert.match(net, /allow proto tcp from "\$SUBNET" to any port "\$CCB_HTTPS_PROXY_PORT"/)
   })
 
-  it('keeps Cursor port 18992 behind a separate v5-only allow-before-drop rule', () => {
+  it('retires default Cursor port 18992 rule unless OC_ENABLE_LEGACY_CURSOR_PROXY=1', () => {
     const net = read('packages/commercial/scripts/setup-host-net.sh')
-    assert.match(net, /v5\)[\s\S]*CURSOR_HTTPS_PROXY_PORT="18992"/)
+    assert.match(net, /v5\)[\s\S]*CURSOR_HTTPS_PROXY_PORT=""/)
+    assert.match(net, /OC_ENABLE_LEGACY_CURSOR_PROXY:-0/)
     assert.match(
       net,
       /--dport "\$CURSOR_HTTPS_PROXY_PORT" -j RETURN[\s\S]*-d "\$GATEWAY" -j DROP/,
-    )
-    assert.match(
-      net,
-      /allow proto tcp from "\$SUBNET" to any port "\$CURSOR_HTTPS_PROXY_PORT"/,
     )
   })
 
@@ -69,21 +66,18 @@ describe('v5 selfhost CCB HTTPS proxy deployment contract', () => {
     assert.match(deployScript, /box-claude-haiku-5-5/)
     assert.doesNotMatch(deployScript, /box-claude-haiku-4-5/)
     assert.match(deploy, /install_unit "\$UNIT_DIR\/\$V5_CCB_PROXY_UNIT"/)
-    assert.match(deploy, /install_unit "\$UNIT_DIR\/\$V5_CURSOR_PROXY_UNIT"/)
-    // OCV5-306: restarting hostnet bounces both proxies (Requires=) mid-turn.
+    assert.doesNotMatch(deploy, /V5_CURSOR_PROXY_UNIT/)
+    // OCV5-306: restarting hostnet bounces proxies (Requires=) mid-turn.
     assert.doesNotMatch(deploy, /systemctl (try-)?restart "\$V5_HOSTNET_UNIT"/)
     assert.match(deploy, /bash "\$BOOT_SCRIPT_DIR\/setup-host-net\.sh" v5/)
     assert.match(deploy, /systemctl start "\$V5_HOSTNET_UNIT"/)
-    assert.doesNotMatch(deploy, /systemctl restart "\$V5_(CCB|CURSOR)_PROXY_UNIT"/)
+    assert.doesNotMatch(deploy, /systemctl restart "\$V5_CCB_PROXY_UNIT"/)
     assert.match(deploy, /systemctl enable --now "\$V5_CCB_PROXY_UNIT"/)
     assert.match(
       deploy,
       /iptables -C V5_EGRESS_IN[\s\S]*--dport 18991[\s\S]*--comment "v5 CCB -> stable HTTPS proxy" -j RETURN/,
     )
-    assert.match(
-      deploy,
-      /iptables -C V5_EGRESS_IN[\s\S]*--dport 18992[\s\S]*--comment "v5 Cursor -> dedicated HTTPS proxy" -j RETURN/,
-    )
+    assert.doesNotMatch(deploy, /--dport 18992/)
     assert.match(deploy, /install_aux_units\n\s+refresh_ccb_proxy_path\n\s+ensure_model_authority/)
   })
 
@@ -118,7 +112,7 @@ describe('v5 selfhost CCB HTTPS proxy deployment contract', () => {
 
   it('keeps the selfhost host wrapper independent from Cursor ephemeral HOME', () => {
     const setup = read('scripts/selfhost-setup-host-access.sh')
-    const wrapperBody = setup.match(/wrapper_body='([\s\S]*?)'\nif \[\[ -f "\$wrapper"/u)?.[1]
+    const wrapperBody = setup.match(/render_host_wrapper\(\) \{\n\s*cat <<'EOF'\n([\s\S]*?)\nEOF/u)?.[1]
 
     assert.ok(wrapperBody, 'host wrapper body must remain statically inspectable')
     assert.match(wrapperBody, /PERSISTENT_HOME=\/home\/agent/)

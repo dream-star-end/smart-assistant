@@ -8,6 +8,23 @@ export interface WorkspaceDraftHint {
   cancel?: boolean;
 }
 
+export type SessionPreheatReason =
+  | "session_open"
+  | "composer_focus"
+  | "composer_input"
+  | "model_select"
+  | "resume";
+
+export interface SessionPreheatRequest {
+  sessionId?: string;
+  sessionKey?: string;
+  agentId?: string;
+  model?: string;
+  modelId?: string;
+  effortLevel?: string | null;
+  reason?: SessionPreheatReason;
+}
+
 import type {
   AuthSession,
   LoginResult,
@@ -920,6 +937,28 @@ export const api = {
         }),
       ),
     ),
+
+  /** Best-effort session engine preheat (POST /api/sessions/preheat). Silent on non-2xx. */
+  preheatSession: (
+    a: AuthSession,
+    body: SessionPreheatRequest,
+    signal?: AbortSignal,
+  ): Promise<{ ok?: boolean; preheated?: boolean }> =>
+    callWithRefresh(a, (t) =>
+      fetch("/api/sessions/preheat", {
+        method: "POST",
+        credentials: "include",
+        headers: bearerHeaders(t, true),
+        signal,
+        body: JSON.stringify(body),
+      }),
+    ).then(async (res) => {
+      if (!res.ok) return { ok: false, preheated: false };
+      return (await res.json().catch(() => ({ ok: true, preheated: false }))) as {
+        ok?: boolean;
+        preheated?: boolean;
+      };
+    }),
 
   // ── 会话历史（权威源 = gateway，camelCase wire；走 Bearer + callWithRefresh） ──
 

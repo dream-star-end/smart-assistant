@@ -18,6 +18,7 @@ import {
   settleFinalizedTurnControls,
 } from "./pgAutoRecoveryPolicy.js";
 import { withTx } from "./sqlHelpers.js";
+import { decodeTapePayloadAsync } from "../tapePayloadCodec.js";
 import type { DispatchAdmissionBackend } from "./types.js";
 
 export {
@@ -73,8 +74,8 @@ async function automaticRecoveryCandidateCheapVerdict(
 ): Promise<"pass" | "terminal" | "transient"> {
   if (!isClientMessageId(candidate.client_message_id)) return "terminal";
   const terminal = (
-    await pool.query<{ payload: Buffer }>(
-      `SELECT payload FROM client_session_turn_tape_records
+    await pool.query<{ payload: Buffer; payload_encoding?: string | null; cold_blob_ref?: string | null }>(
+      `SELECT payload, payload_encoding, cold_blob_ref FROM client_session_turn_tape_records
         WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND role='assistant'
         ORDER BY ordinal DESC
         LIMIT 1`,
@@ -84,7 +85,11 @@ async function automaticRecoveryCandidateCheapVerdict(
   let errorCode = "";
   if (terminal) {
     try {
-      const parsed = JSON.parse(Buffer.from(terminal.payload).toString("utf8"));
+      const decoded = await decodeTapePayloadAsync(terminal.payload, terminal.payload_encoding, {
+        coldBlobRef: terminal.cold_blob_ref,
+        field: "payload",
+      });
+      const parsed = JSON.parse(decoded.toString("utf8"));
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "terminal";
       errorCode = terminalTurnRecordErrorCode([parsed]);
     } catch (err) {
@@ -230,13 +235,27 @@ async function tryScheduleCandidateInTx(
     void err;
     return { inserted: false, awaitContainerRebuild: false };
   }
-  const rows = await client.query<{ payload: Buffer }>(
-    `SELECT payload FROM client_session_turn_tape_records
+  const rows = await client.query<{ payload: Buffer; payload_encoding?: string | null; cold_blob_ref?: string | null }>(
+    `SELECT payload, payload_encoding, cold_blob_ref FROM client_session_turn_tape_records
       WHERE session_id=$1 AND user_id=$2 AND tape_id=$3
       ORDER BY ordinal`,
     [candidate.session_id, sessionUserId, candidate.tape_id],
   );
-  const records = parseTapeRecordRows(rows.rows);
+  const decodedRows: Array<{ payload: Buffer }> = [];
+  try {
+    for (const row of rows.rows) {
+      decodedRows.push({
+        payload: await decodeTapePayloadAsync(row.payload, row.payload_encoding, {
+          coldBlobRef: row.cold_blob_ref,
+          field: "payload",
+        }),
+      });
+    }
+  } catch (err) {
+    void err;
+    return { inserted: false, awaitContainerRebuild: false };
+  }
+  const records = parseTapeRecordRows(decodedRows);
   if (!records) return { inserted: false, awaitContainerRebuild: false };
 
   const recordError = terminalTurnRecordErrorCode(records.map((record) => record.payload));

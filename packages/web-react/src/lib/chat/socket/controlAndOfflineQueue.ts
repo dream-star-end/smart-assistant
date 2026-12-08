@@ -10,15 +10,27 @@ import {
   type ChatSession,
   clearTurnTiming,
   mintMsgId,
+  replaceMessageSlice,
   resetReplyTracker,
 } from "../model";
+import { syncSessionTurnPhase } from "../turnLifecycle";
 import {
   authorizeQueuedModelSwitch,
   commitAuthorizedModelSwitchDispatch,
 } from "../modelSwitchCostDispatch";
 import { parseDispatchAttempt } from "../dispatchClaimPolicy";
+import { DISPATCH_PERSIST_TIMEOUT_MS } from "../pure";
 import { rememberSettledPermissionRequestId } from "../reducer";
-import { stableControlId } from "./pureHelpers";
+import {
+  canBypassSameModelSwitchAuthorization,
+  stableControlId,
+} from "./pureHelpers";
+import {
+  armDispatchAdmissionWatchdog,
+  armDispatchPersistWatchdog,
+  clearDispatchPersistTimer,
+  clearDispatchTimersForItem,
+} from "./dispatchWatchdog";
 import type { OfflineItem, PendingRecoveryErrorEntry, SocketCtx } from "./types";
 
 export function tryEnqueueOfflineItem(ctx: SocketCtx, item: OfflineItem): boolean {
@@ -27,12 +39,17 @@ export function tryEnqueueOfflineItem(ctx: SocketCtx, item: OfflineItem): boolea
   );
   if (existing) {
     if (parseDispatchAttempt(item.payload.idempotencyKey) > parseDispatchAttempt(existing.payload.idempotencyKey)) {
+      clearDispatchTimersForItem(ctx, existing.sessId, existing.msgId);
       existing.payload = item.payload;
       existing.enqueuedAt = item.enqueuedAt;
       existing.state = "queued";
       existing.localTabOrigin = false;
       existing._dispatchClaimToken = undefined;
       existing._steerPendingKey = item._steerPendingKey;
+      existing._persistEpoch = (existing._persistEpoch ?? 0) + 1;
+      existing._persistingSince = undefined;
+      existing._persistAuthorized = undefined;
+      existing._admissionWatchAttempt = 0;
       if (ctx.dispatchSlots.get(item.sessId) === item.msgId) {
         ctx.dispatchSlots.delete(item.sessId);
       }
@@ -42,13 +59,43 @@ export function tryEnqueueOfflineItem(ctx: SocketCtx, item: OfflineItem): boolea
   }
   ctx.offlineQueue.push(item);
   ctx.offlineQueue.sort((a, b) => a.enqueuedAt - b.enqueuedAt);
+  const sess = ctx.sessions.get(item.sessId);
+  if (sess) {
+    syncSessionTurnPhase(sess, {
+      type: "enqueue",
+      clientMessageId: item.msgId,
+      enqueuedAt: item.enqueuedAt,
+    });
+  }
   return true;
 }
 
 export function resetUnadmittedDispatchesForReplayInSocket(ctx: SocketCtx): void {
   const touched = new Set<string>();
+  const now = Date.now();
   for (const item of ctx.offlineQueue) {
+    if (item.state === "persisting") {
+      // Preserve a healthy in-flight journal commit across a brief reconnect so we do not
+      // trigger a racing duplicate write; only force-reset stale/hung commits past the budget.
+      const persistingSince = item._persistingSince;
+      if (
+        typeof persistingSince === "number" &&
+        now - persistingSince < DISPATCH_PERSIST_TIMEOUT_MS
+      ) {
+        continue;
+      }
+      clearDispatchTimersForItem(ctx, item.sessId, item.msgId);
+      item._persistEpoch = (item._persistEpoch ?? 0) + 1;
+      item._persistingSince = undefined;
+      item._persistAuthorized = undefined;
+      item._admissionWatchAttempt = 0;
+      item.state = "queued";
+      touched.add(item.sessId);
+      continue;
+    }
     if (item.state !== "awaiting_admission") continue;
+    clearDispatchTimersForItem(ctx, item.sessId, item.msgId);
+    item._admissionWatchAttempt = 0;
     item.state = "queued";
     touched.add(item.sessId);
     const sess = ctx.sessions.get(item.sessId);
@@ -56,6 +103,11 @@ export function resetUnadmittedDispatchesForReplayInSocket(ctx: SocketCtx): void
       sess._sendingInFlight = false;
       sess._activeClientMessageId = undefined;
       clearTurnTiming(sess);
+      syncSessionTurnPhase(sess, {
+        type: "enqueue",
+        clientMessageId: item.msgId,
+        enqueuedAt: item.enqueuedAt,
+      });
     }
   }
   if (touched.size === 0) return;
@@ -64,16 +116,23 @@ export function resetUnadmittedDispatchesForReplayInSocket(ctx: SocketCtx): void
 }
 
 function setUserRowStatus(ctx: SocketCtx, item: OfflineItem, status: "queued" | "sending"): void {
-  const user = ctx.sessions
-    .get(item.sessId)
-    ?.messages.find((message) => message.role === "user" && message.id === item.msgId);
-  if (!user || user.status === status) return;
-  user.status = status;
+  const sess = ctx.sessions.get(item.sessId);
+  const user = sess?.messages.find((message) => message.role === "user" && message.id === item.msgId);
+  if (!sess || !user || user.status === status) return;
+  replaceMessageSlice(sess, user, (prev) => ({ ...prev, status }));
   ctx.scheduleNotify();
 }
 
-function sendPersistedDispatchItem(ctx: SocketCtx, item: OfflineItem): void {
+function sendPersistedDispatchItem(
+  ctx: SocketCtx,
+  item: OfflineItem,
+  expectedEpoch?: number,
+): void {
   if (!ctx.offlineQueue.includes(item) || item.state !== "persisting") return;
+  if (expectedEpoch !== undefined && item._persistEpoch !== expectedEpoch) return;
+  clearDispatchPersistTimer(ctx, item.sessId, item.msgId);
+  item._persistingSince = undefined;
+  item._persistAuthorized = undefined;
   const transportReady = Boolean(ctx.ws && ctx.ws.readyState === 1 && ctx.relayReady);
   if (
     !transportReady ||
@@ -85,6 +144,8 @@ function sendPersistedDispatchItem(ctx: SocketCtx, item: OfflineItem): void {
     return;
   }
   item.state = "awaiting_admission";
+  item._admissionWatchAttempt = 0;
+  armDispatchAdmissionWatchdog(ctx, item);
   const sess = ctx.sessions.get(item.sessId);
   if (!sess) return;
   sess._activeClientMessageId = item.msgId;
@@ -98,6 +159,11 @@ function sendPersistedDispatchItem(ctx: SocketCtx, item: OfflineItem): void {
     sess._streamingAssistant = null;
     sess._streamingThinking = null;
   }
+  syncSessionTurnPhase(sess, {
+    type: "await_admission",
+    clientMessageId: item.msgId,
+    enqueuedAt: item.enqueuedAt,
+  });
   ctx.clearTransientNotice(sess.id);
   ctx.scheduleNotify();
   ctx.deps.persistSession?.(sess.id);
@@ -108,6 +174,10 @@ function revertCrossTabConflictedDispatch(
   item: OfflineItem,
   outcome: { status: "conflict_settled" } | { status: "conflict_other_channel"; steerPendingKey?: string },
 ): void {
+  clearDispatchTimersForItem(ctx, item.sessId, item.msgId);
+  item._persistEpoch = (item._persistEpoch ?? 0) + 1;
+  item._persistingSince = undefined;
+  item._persistAuthorized = undefined;
   if (ctx.dispatchSlots.get(item.sessId) === item.msgId) {
     ctx.dispatchSlots.delete(item.sessId);
   }
@@ -152,8 +222,14 @@ function applyClaimedDispatchPayload(
   }
 }
 
-function handleClaimDispatchRejection(ctx: SocketCtx, item: OfflineItem): void {
+function handleClaimDispatchRejection(
+  ctx: SocketCtx,
+  item: OfflineItem,
+  expectedEpoch?: number,
+): void {
   if (!ctx.offlineQueue.includes(item) || item.state !== "persisting") return;
+  if (expectedEpoch !== undefined && item._persistEpoch !== expectedEpoch) return;
+  clearDispatchPersistTimer(ctx, item.sessId, item.msgId);
   const sess = ctx.sessions.get(item.sessId);
   if (sess) sess._liveJournalDegraded = true;
   ctx.scheduleDegradedJournalRetry(item.sessId);
@@ -164,21 +240,59 @@ function handleClaimDispatchRejection(ctx: SocketCtx, item: OfflineItem): void {
   if (canDegradeOnline) {
     item.localTabOrigin = false;
     item._overrideSteerHold = undefined;
-    sendPersistedDispatchItem(ctx, item);
+    sendPersistedDispatchItem(ctx, item, expectedEpoch);
     return;
   }
   if (ctx.dispatchSlots.get(item.sessId) === item.msgId) {
     ctx.dispatchSlots.delete(item.sessId);
   }
   item._overrideSteerHold = undefined;
+  item._persistingSince = undefined;
+  item._persistAuthorized = undefined;
   item.state = "queued";
   setUserRowStatus(ctx, item, "queued");
+  ctx.maybePromoteToConnected();
   ctx.scheduleNotify();
 }
 
-function persistAuthorizedDispatchItem(ctx: SocketCtx, item: OfflineItem): void {
+function handlePersistWatchdogTimeout(ctx: SocketCtx, item: OfflineItem, epoch: number): void {
+  if (!ctx.offlineQueue.includes(item) || item.state !== "persisting" || item._persistEpoch !== epoch) {
+    return;
+  }
+  const nextEpoch = epoch + 1;
+  item._persistEpoch = nextEpoch;
+  if (item._persistAuthorized === true) {
+    handleClaimDispatchRejection(ctx, item, nextEpoch);
+    return;
+  }
+  // Timed out while awaiting model-switch cost authorization: fail-closed back to queued
+  // so cost confirmation is never bypassed.
+  item._persistingSince = undefined;
+  item._persistAuthorized = undefined;
+  item.state = "queued";
+  if (ctx.dispatchSlots.get(item.sessId) === item.msgId) {
+    ctx.dispatchSlots.delete(item.sessId);
+  }
+  setUserRowStatus(ctx, item, "queued");
+  ctx.setTransientNotice(item.sessId, "费用信息暂不可用，消息已保留，恢复连接后重试");
+  ctx.maybePromoteToConnected();
+  ctx.scheduleNotify();
+}
+
+function persistAuthorizedDispatchItem(
+  ctx: SocketCtx,
+  item: OfflineItem,
+  persistEpoch: number,
+): void {
+  if (
+    !ctx.offlineQueue.includes(item) ||
+    item.state !== "persisting" ||
+    item._persistEpoch !== persistEpoch
+  ) {
+    return;
+  }
+  item._persistAuthorized = true;
   if (ctx.deps.claimPendingDispatch) {
-    if (!ctx.offlineQueue.includes(item) || item.state !== "persisting") return;
     const claimToken = item._dispatchClaimToken ?? (item._dispatchClaimToken = `chat:${mintMsgId()}`);
     void ctx.deps
       .claimPendingDispatch(
@@ -192,7 +306,13 @@ function persistAuthorizedDispatchItem(ctx: SocketCtx, item: OfflineItem): void 
       )
       .then(
         (outcome) => {
-          if (!ctx.offlineQueue.includes(item) || item.state !== "persisting") return;
+          if (
+            !ctx.offlineQueue.includes(item) ||
+            item.state !== "persisting" ||
+            item._persistEpoch !== persistEpoch
+          ) {
+            return;
+          }
           if (outcome.status !== "acquired") {
             revertCrossTabConflictedDispatch(ctx, item, outcome);
             return;
@@ -200,10 +320,10 @@ function persistAuthorizedDispatchItem(ctx: SocketCtx, item: OfflineItem): void 
           applyClaimedDispatchPayload(ctx, item, outcome);
           item.localTabOrigin = false;
           item._overrideSteerHold = undefined;
-          sendPersistedDispatchItem(ctx, item);
+          sendPersistedDispatchItem(ctx, item, persistEpoch);
         },
         () => {
-          handleClaimDispatchRejection(ctx, item);
+          handleClaimDispatchRejection(ctx, item, persistEpoch);
         },
       );
     return;
@@ -218,13 +338,20 @@ function persistAuthorizedDispatchItem(ctx: SocketCtx, item: OfflineItem): void 
         enqueuedAt: item.enqueuedAt,
       }),
     () => {
+      if (item._persistEpoch !== persistEpoch) return;
       item._overrideSteerHold = undefined;
-      sendPersistedDispatchItem(ctx, item);
+      sendPersistedDispatchItem(ctx, item, persistEpoch);
     },
     () => {
-      if (!ctx.offlineQueue.includes(item) || item.state !== "persisting") return;
+      if (
+        !ctx.offlineQueue.includes(item) ||
+        item.state !== "persisting" ||
+        item._persistEpoch !== persistEpoch
+      ) {
+        return;
+      }
       item._overrideSteerHold = undefined;
-      sendPersistedDispatchItem(ctx, item);
+      sendPersistedDispatchItem(ctx, item, persistEpoch);
     },
   );
 }
@@ -287,9 +414,40 @@ export function pumpPendingDispatchesFlow(ctx: SocketCtx): void {
     if (slot !== undefined && slot !== item.msgId) continue;
     if (sess._sendingInFlight && sess._activeClientMessageId !== item.msgId) continue;
     ctx.dispatchSlots.set(item.sessId, item.msgId);
+    const persistEpoch = (item._persistEpoch ?? 0) + 1;
+    item._persistEpoch = persistEpoch;
+    item._persistingSince = Date.now();
+    item._persistAuthorized = false;
     item.state = "persisting";
     setUserRowStatus(ctx, item, "sending");
-    if (ctx.deps.authorizeSwitch && item.payload.model && !item.payload.content.imageEdit) {
+    armDispatchPersistWatchdog(ctx, item, persistEpoch, (timedOut, ep) =>
+      handlePersistWatchdogTimeout(ctx, timedOut, ep),
+    );
+    const canBypassQueuedAuth =
+      (item.skipSwitchAuth === true &&
+        !sess._dispatchPaused &&
+        !sess._preparedModelSwitch &&
+        !sess._agentSwitchedAt &&
+        (!sess._selectedModelId || sess._selectedModelId === item.payload.model)) ||
+      canBypassSameModelSwitchAuthorization(sess, {
+        model: item.payload.model,
+        agentId: item.payload.agentId,
+        teamMode: item.payload.teamMode,
+        swarmMode: item.payload.swarmMode,
+        collabMode: item.payload.collabMode,
+        advisorModel: item.payload.advisorModel,
+        contextTier: item.payload.contextTier,
+        serviceTier: item.payload.serviceTier,
+        modelSwitchId: item.payload.modelSwitchId,
+        modelSwitchConsent: item.payload.modelSwitchConsent,
+        excludeMsgId: item.msgId,
+      });
+    if (
+      ctx.deps.authorizeSwitch &&
+      item.payload.model &&
+      !item.payload.content.imageEdit &&
+      !canBypassQueuedAuth
+    ) {
       void authorizeQueuedModelSwitch(item, ctx.deps.authorizeSwitch, {
         queue: ctx.offlineQueue,
         slots: ctx.dispatchSlots,
@@ -299,10 +457,16 @@ export function pumpPendingDispatchesFlow(ctx: SocketCtx): void {
         persist: ctx.deps.persistSession,
         notify: () => ctx.scheduleNotify(),
       }).then((ok) => {
-        if (ok) persistAuthorizedDispatchItem(ctx, item);
+        if (item._persistEpoch !== persistEpoch) return;
+        if (!ok) {
+          clearDispatchPersistTimer(ctx, item.sessId, item.msgId);
+          item._persistAuthorized = undefined;
+          return;
+        }
+        persistAuthorizedDispatchItem(ctx, item, persistEpoch);
       });
     } else {
-      persistAuthorizedDispatchItem(ctx, item);
+      persistAuthorizedDispatchItem(ctx, item, persistEpoch);
     }
   }
 }

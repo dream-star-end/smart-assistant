@@ -15,7 +15,7 @@ import {
   useChart,
 } from "../../components";
 import { ApiError, adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 import { EgressProxyFormModal } from "./EgressProxyFormModal";
 import { type EgressProxyRow, EGRESS_STATUSES } from "./types";
 

@@ -114,6 +114,15 @@ export const TURN_ERROR_TAXONOMY = {
   /** Soft-deleted conversation. Same-peer retry cannot revive it; restore from
    * the recycle bin (or start a new session) is the only recovery. */
   session_deleted: { retryable: false, cta: 'new_session', expected: true, reportable: false },
+  /** 对话历史无法接到当前模型/后端上继续(跨池/后端不兼容等);本轮未开始未计费,
+   *  必须新开对话或换回原模型,不可自动恢复或在同会话重试。 */
+  new_session_required: {
+    retryable: false,
+    cta: 'new_session',
+    expected: true,
+    reportable: false,
+    allowPublicServerMessage: true,
+  },
   /** gateway 在派发前读不到会话所属项目(主控超时/出错),本轮挂起未执行未计费;
    *  只给手动重试:主控恢复前自动重试只会再挂一次。 */
   project_context_unavailable: { retryable: true, cta: 'retry', allowPublicServerMessage: true },
@@ -200,6 +209,11 @@ const LEGACY_CODE_ALIASES: Record<string, TurnErrorCode> = {
   INSUFFICIENT_CREDITS: 'insufficient_credits',
   DURABLE_DISPATCH_UNAVAILABLE: 'durable_dispatch_unavailable',
   SESSION_DELETED: 'session_deleted',
+  NEW_SESSION_REQUIRED: 'new_session_required',
+  CC5_BACKEND_REQUIRES_NEW_SESSION: 'new_session_required',
+  CC5_BACKEND_SCOPE_CHANGED_NEW_CHAT_REQUIRED: 'new_session_required',
+  CC5_BACKEND_SCOPE_CHANGED: 'new_session_required',
+  CC5_TEST_REMOTE_RESUME_UNSUPPORTED: 'new_session_required',
   ERR_INSUFFICIENT_CREDITS: 'insufficient_credits',
   UNAUTHORIZED_MODEL: 'unauthorized_model',
   MAINTENANCE: 'maintenance',

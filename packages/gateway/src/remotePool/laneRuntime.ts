@@ -564,6 +564,7 @@ class RemoteLaneRuntime implements RemoteLaneRuntimePort {
         .filter(
           ([key, owner]) =>
             key !== request.sessionKey &&
+            key !== request.slotGroupSessionKey &&
             owner.lane &&
             !owner.lane.stopping &&
             !this.isLaneBusyOrReserved(owner.lane) &&

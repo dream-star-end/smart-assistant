@@ -5,7 +5,7 @@
  *  - **没有**全局继承键：新会话永远从「标准」开始（高倍率消耗，不跨会话带过去）。
  *  - sessionId 为空（空会话态）：只在内存里；首条消息创建会话后由 App 落地。
  */
-import { isServiceTier, type ServiceTier } from '@openclaude/protocol/browser'
+import { isServiceTier, type ServiceTier } from "@openclaude/protocol/serviceTiers";
 
 const SERVICE_TIER_SESSION_PREFIX = 'oc_v5_service_tier:'
 

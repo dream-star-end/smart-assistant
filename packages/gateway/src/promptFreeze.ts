@@ -151,26 +151,49 @@ function sha256(text: string): string {
   return createHash('sha256').update(text).digest('hex')
 }
 
+function canonicalizeForKey(value: unknown): unknown {
+  if (value === undefined || value === null) return null
+  if (Array.isArray(value)) return value.map(canonicalizeForKey)
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const prop = (value as Record<string, unknown>)[key]
+      if (prop !== undefined) out[key] = canonicalizeForKey(prop)
+    }
+    return out
+  }
+  return value
+}
+
 /** Everything a user or the platform changes on purpose. Equal key = same prompt intent. */
 export function promptFreezeInputsKey(inputs: PromptFreezeInputs): string {
+  const normalizedEffort =
+    typeof inputs.effortLevel === 'string' && inputs.effortLevel.trim() !== ''
+      ? inputs.effortLevel.trim()
+      : null
+  const normalizedMcpTools = [...new Set(inputs.availableMcpTools)].sort()
+  // Note: `modelSupportsVision` is intentionally normalized to null (OCV5-547 removed
+  // the text-only `oc-vision` prompt fallback, so vision capability does not alter any
+  // prompt bytes; hashing undefined vs true/false across preheat -> live turn caused
+  // spurious `fresh_inputs` invalidations for vision models like muse-spark-1.3-go).
   return sha256(
     JSON.stringify([
       'ocv5-755-v1',
       inputs.agentId,
       inputs.model ?? null,
-      inputs.effortLevel ?? null,
+      normalizedEffort,
       inputs.provider,
       inputs.cacheLayout,
-      inputs.modelSupportsVision ?? null,
-      [...inputs.availableMcpTools].sort(),
+      null,
+      normalizedMcpTools,
       inputs.projectId ?? null,
       inputs.sessionId ?? null,
       inputs.cwd ?? null,
-      inputs.persona ?? null,
-      inputs.identityProfile ?? null,
-      inputs.repoSnapshot ?? null,
-      inputs.skillEval ?? null,
-      inputs.intelligentUi ?? null,
+      canonicalizeForKey(inputs.persona),
+      canonicalizeForKey(inputs.identityProfile),
+      canonicalizeForKey(inputs.repoSnapshot),
+      canonicalizeForKey(inputs.skillEval),
+      canonicalizeForKey(inputs.intelligentUi),
       inputs.promptPolicyFingerprint ?? null,
     ]),
   )

@@ -58,13 +58,13 @@ export async function handleRemoteSwarmTool(
     }
   }
   const member = (env.OPENCLAUDE_REMOTE_SWARM_MEMBER || 'coordinator').trim() || 'coordinator'
-  const url = `${gatewayBaseUrl()}${REMOTE_SWARM_LOCAL_PREFIX}/${encodeURIComponent(name)}`
+  const url = `${gatewayBaseUrl(env)}${REMOTE_SWARM_LOCAL_PREFIX}/${encodeURIComponent(name)}`
   const timeoutMs = name === 'swarm_wait' ? 315_000 : 30_000
 
   try {
     const res = await postJsonToGateway(url, {
       headers: {
-        ...gatewayAuthHeaders(),
+        ...gatewayAuthHeaders(env),
         [REMOTE_SWARM_SESSION_HEADER]: sessionKey,
         [REMOTE_SWARM_MEMBER_HEADER]: member,
         [REMOTE_SWARM_TOKEN_HEADER]: callerToken,

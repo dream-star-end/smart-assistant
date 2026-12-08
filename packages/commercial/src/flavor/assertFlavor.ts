@@ -14,12 +14,19 @@ export const FLAVOR_MANIFEST_NAME = "flavor.manifest.json";
 export const FLAVOR_RULES_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "flavor-rules.json");
 
 export type Flavor = "commercial" | "selfhost";
+export type DeployEnv = "prod" | "dogfood";
 export type FlavorBuilder = "deploy-v5.sh" | "deploy-v5-selfhost.sh";
 export type FlavorEffect =
   | "selfhost-pricing"
   | "selfhost-cursor-egress"
   | "selfhost-migrate-profile"
-  | "selfhost-unit-install";
+  | "selfhost-unit-install"
+  | "dogfood-pricing"
+  | "dogfood-cursor-egress"
+  | "dogfood-migrate-profile"
+  | "dogfood-unit-install"
+  | "dogfood-host-channel"
+  | "dogfood-system-actions";
 
 export type FlavorRules = {
   schema: number;
@@ -28,6 +35,9 @@ export type FlavorRules = {
   requiredFields: string[];
   sourceCommitPattern: string;
   builders: Record<Flavor, FlavorBuilder>;
+  deployEnvs?: Record<DeployEnv, Flavor>;
+  flavorToDeployEnv?: Record<Flavor, DeployEnv>;
+  dogfoodProfiles?: string[];
   selfhostDbName: string;
   selfhostProfile: string;
   egressFlagExact: string;
@@ -47,6 +57,7 @@ export const SELFHOST_DB_NAME = loadFlavorRules().selfhostDbName;
 export interface FlavorManifest {
   schema: number;
   flavor: Flavor;
+  deployEnv?: DeployEnv;
   sourceCommit: string;
   builder: FlavorBuilder;
   expectedHosts: string[];
@@ -82,12 +93,25 @@ export type FlavorIdentity =
   | {
       status: "ok";
       flavor: Flavor;
+      deployEnv: DeployEnv;
       manifest: FlavorManifest;
       manifestPath: string;
     };
 
 export function isFlavor(value: unknown): value is Flavor {
   return value === "commercial" || value === "selfhost";
+}
+
+export function isDeployEnv(value: unknown): value is DeployEnv {
+  return value === "prod" || value === "dogfood";
+}
+
+export function flavorToDeployEnv(flavor: Flavor): DeployEnv {
+  return flavor === "selfhost" ? "dogfood" : "prod";
+}
+
+export function deployEnvToFlavor(deployEnv: DeployEnv): Flavor {
+  return deployEnv === "dogfood" ? "selfhost" : "commercial";
 }
 
 export function builderForFlavor(flavor: Flavor): FlavorBuilder {
@@ -144,41 +168,57 @@ export function parseFlavorManifest(raw: unknown, source = "flavor.manifest.json
     throw new FlavorIdentityError(`${source} is not a JSON object`);
   }
   const obj = raw as Record<string, unknown>;
-  const missing = rules.requiredFields.filter((key) => obj[key] === undefined);
+  const hasDeployEnv = obj.deployEnv !== undefined;
+  const normalizedObj: Record<string, unknown> = { ...obj };
+  if (normalizedObj.flavor === undefined && isDeployEnv(normalizedObj.deployEnv)) {
+    normalizedObj.flavor = deployEnvToFlavor(normalizedObj.deployEnv);
+  }
+  const missing = rules.requiredFields.filter((key) => normalizedObj[key] === undefined);
   if (missing.length > 0) {
     throw new FlavorIdentityError(`${source} missing fields: ${missing.join(", ")}`);
   }
-  if (!isIntegerSchema(obj.schema, rules.schema)) {
+  if (!isIntegerSchema(normalizedObj.schema, rules.schema)) {
     throw new FlavorIdentityError(
-      `${source} schema must be integer ${rules.schema}, got ${JSON.stringify(obj.schema)}`,
+      `${source} schema must be integer ${rules.schema}, got ${JSON.stringify(normalizedObj.schema)}`,
     );
   }
-  if (!isFlavor(obj.flavor)) {
+  if (!isFlavor(normalizedObj.flavor)) {
     throw new FlavorIdentityError(`${source} flavor must be commercial|selfhost`);
   }
-  if (typeof obj.sourceCommit !== "string" || !new RegExp(rules.sourceCommitPattern).test(obj.sourceCommit)) {
+  if (hasDeployEnv) {
+    if (!isDeployEnv(normalizedObj.deployEnv)) {
+      throw new FlavorIdentityError(`${source} deployEnv must be prod|dogfood`);
+    }
+    const expectedEnv = flavorToDeployEnv(normalizedObj.flavor);
+    if (normalizedObj.deployEnv !== expectedEnv) {
+      throw new FlavorIdentityError(
+        `${source} deployEnv mismatch: flavor=${normalizedObj.flavor} requires deployEnv=${expectedEnv}, got ${String(normalizedObj.deployEnv)}`,
+      );
+    }
+  }
+  if (typeof normalizedObj.sourceCommit !== "string" || !new RegExp(rules.sourceCommitPattern).test(normalizedObj.sourceCommit)) {
     throw new FlavorIdentityError(`${source} sourceCommit must be a full 40-hex SHA`);
   }
-  const expectedBuilder = builderForFlavor(obj.flavor);
-  if (obj.builder !== expectedBuilder) {
+  const expectedBuilder = builderForFlavor(normalizedObj.flavor);
+  if (normalizedObj.builder !== expectedBuilder) {
     throw new FlavorIdentityError(
-      `${source} cross-write refused: flavor=${obj.flavor} requires builder=${expectedBuilder}, got ${String(obj.builder)}`,
+      `${source} cross-write refused: flavor=${normalizedObj.flavor} requires builder=${expectedBuilder}, got ${String(normalizedObj.builder)}`,
     );
   }
-  if (!isIntegerSchema(obj.guardGeneration, rules.guardGeneration) && typeof obj.guardGeneration !== "number") {
+  if (!isIntegerSchema(normalizedObj.guardGeneration, rules.guardGeneration) && typeof normalizedObj.guardGeneration !== "number") {
     throw new FlavorIdentityError(`${source} guardGeneration must be integer ${rules.guardGeneration}`);
   }
-  if (!isIntegerSchema(obj.guardGeneration, rules.guardGeneration)) {
+  if (!isIntegerSchema(normalizedObj.guardGeneration, rules.guardGeneration)) {
     throw new FlavorIdentityError(
-      `${source} guardGeneration must be integer ${rules.guardGeneration}, got ${JSON.stringify(obj.guardGeneration)}`,
+      `${source} guardGeneration must be integer ${rules.guardGeneration}, got ${JSON.stringify(normalizedObj.guardGeneration)}`,
     );
   }
   for (const key of ["expectedHosts", "expectedRoots", "expectedDbNames"] as const) {
-    if (!Array.isArray(obj[key]) || obj[key].length === 0 || obj[key].some((item) => typeof item !== "string" || !item)) {
+    if (!Array.isArray(normalizedObj[key]) || normalizedObj[key].length === 0 || normalizedObj[key].some((item) => typeof item !== "string" || !item)) {
       throw new FlavorIdentityError(`${source} ${key} must be a non-empty string array`);
     }
   }
-  return obj as unknown as FlavorManifest;
+  return normalizedObj as unknown as FlavorManifest;
 }
 
 export function loadFlavorManifestFile(manifestPath: string): FlavorManifest {
@@ -319,7 +359,8 @@ export function resolveFlavorIdentity(signals: FlavorSignals = {}): FlavorIdenti
   if (signals.dbName) {
     assertDbName(manifest, signals.dbName);
   }
-  return { status: "ok", flavor: manifest.flavor, manifest, manifestPath };
+  const deployEnv = manifest.deployEnv ?? flavorToDeployEnv(manifest.flavor);
+  return { status: "ok", flavor: manifest.flavor, deployEnv, manifest, manifestPath };
 }
 
 function assertDbName(manifest: FlavorManifest, dbName: string): void {
@@ -349,14 +390,14 @@ export function assertFlavorIdentity(signals: FlavorSignals = {}): FlavorIdentit
 export function assertAllows(effect: FlavorEffect, signals: FlavorSignals = {}): FlavorIdentity {
   const identity = assertFlavorIdentity(signals);
   if (identity.status === "skipped") return identity;
-  if (identity.flavor !== "selfhost") {
-    throw new FlavorIdentityError(`effect ${effect} is forbidden for flavor=${identity.flavor}`);
+  if (identity.deployEnv !== "dogfood") {
+    throw new FlavorIdentityError(`effect ${effect} is forbidden for flavor=${identity.flavor} (deployEnv=${identity.deployEnv})`);
   }
-  if (effect === "selfhost-cursor-egress") {
+  if (effect === "selfhost-cursor-egress" || effect === "dogfood-cursor-egress") {
     const env = signals.env ?? process.env;
     const want = loadFlavorRules().egressFlagExact;
     if (env.SELFHOST_CURSOR_EGRESS !== want && env.OC_SELFHOST_CURSOR_EGRESS !== want) {
-      throw new FlavorIdentityError(`selfhost-cursor-egress requires SELFHOST_CURSOR_EGRESS=${want}`);
+      throw new FlavorIdentityError(`${effect} requires SELFHOST_CURSOR_EGRESS=${want}`);
     }
   }
   return identity;
@@ -386,16 +427,28 @@ export async function assertFlavorForMigrate(
   if (identity.flavor === "commercial" && profileIsSelfhost(dbProfile)) {
     throw new FlavorIdentityError("commercial migrate refuses session profile v5-selfhost");
   }
-  if (identity.flavor === "selfhost" && !profileIsSelfhost(dbProfile)) {
-    throw new FlavorIdentityError(
-      `selfhost migrate requires session profile v5-selfhost, got ${JSON.stringify(dbProfile)}`,
-    );
+  if (identity.flavor === "selfhost") {
+    const trimmedProfile = dbProfile.trim();
+    const dogfoodDeclared = identity.manifest.deployEnv === "dogfood";
+    const allowedDogfoodProfiles = loadFlavorRules().dogfoodProfiles ?? ["v5-selfhost", "v5-dogfood", ""];
+    if (dogfoodDeclared) {
+      if (!allowedDogfoodProfiles.includes(trimmedProfile)) {
+        throw new FlavorIdentityError(
+          `dogfood migrate rejects session profile ${JSON.stringify(dbProfile)}`,
+        );
+      }
+    } else if (!profileIsSelfhost(dbProfile)) {
+      throw new FlavorIdentityError(
+        `selfhost migrate requires session profile v5-selfhost, got ${JSON.stringify(dbProfile)}`,
+      );
+    }
   }
   return identity;
 }
 
 export function buildFlavorManifest(input: {
   flavor: Flavor;
+  deployEnv?: DeployEnv;
   sourceCommit: string;
   expectedHosts: string[];
   expectedRoots: string[];
@@ -404,6 +457,7 @@ export function buildFlavorManifest(input: {
   return parseFlavorManifest({
     schema: loadFlavorRules().schema,
     flavor: input.flavor,
+    deployEnv: input.deployEnv ?? flavorToDeployEnv(input.flavor),
     sourceCommit: input.sourceCommit,
     builder: builderForFlavor(input.flavor),
     expectedHosts: input.expectedHosts,

@@ -1,4 +1,4 @@
-import { supportsAutomaticTurnRecovery } from "@openclaude/protocol/browser";
+import { supportsAutomaticTurnRecovery } from "@openclaude/protocol/turnErrorTaxonomy";
 import {
   applyServerIncremental,
   detectServerTerminalTurns,

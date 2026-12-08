@@ -1,7 +1,17 @@
 export {
+  REMOTE_LANE_CAPACITY_EXHAUSTED,
   REMOTE_NODE_MEMORY_EXHAUSTED,
+  REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED,
+  capacityRejection,
+  extractRemoteAdmissionErrorCode,
+  isRemoteCapacityCode,
+  isRemoteNodeAdmissionErrorCode,
   isRemoteResourceCode,
   memoryRejection,
   nodeMemoryError,
+  nodeProfileCapacityError,
+  type RemoteCapacityCode,
+  type RemoteNodeAdmissionErrorCode,
+  type RemoteNodeAdmissionReason,
   type RemoteResourceCode,
 } from './execEnv/remoteNodeMemory.js'

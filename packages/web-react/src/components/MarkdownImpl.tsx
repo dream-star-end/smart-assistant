@@ -12,6 +12,7 @@ import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import "katex/dist/katex.min.css";
+import "../styles/prose.css";
 import {
   Children,
   isValidElement,
@@ -34,6 +35,7 @@ import { CodeBlock } from "./CodeBlock";
 import { OptionsBlock, ChartBlock, HtmlPreview, MermaidBlock } from "./RichBlocks";
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import { createRetryableLazy } from "./ui/retryableLazy";
+import { IuiMarkdownRendererContext } from "../lib/iuiMarkdownContext";
 import { uiFencesToMarkdown } from "./iui/toMarkdown";
 import { isNextBlockCode } from "../lib/nextBlock";
 import { normalizeInlineUiFences } from "../lib/uiFence";
@@ -474,9 +476,11 @@ function createCodeComponent({
       if (lang === "ui") {
         if (isNextBlockCode(raw, !!liveNow)) return null;
         return (
-          <LazyBoundary fallback={IUI_LAZY_FALLBACK}>
-            <LazyIuiBlock code={raw} live={liveNow} readOnly={readOnly} />
-          </LazyBoundary>
+          <IuiMarkdownRendererContext.Provider value={MarkdownImpl}>
+            <LazyBoundary fallback={IUI_LAZY_FALLBACK}>
+              <LazyIuiBlock code={raw} live={liveNow} readOnly={readOnly} />
+            </LazyBoundary>
+          </IuiMarkdownRendererContext.Provider>
         );
       }
       if (lang === "options") return <OptionsBlock code={raw} readOnly={readOnly} />;

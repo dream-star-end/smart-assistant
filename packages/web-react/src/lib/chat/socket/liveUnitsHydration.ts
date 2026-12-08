@@ -336,6 +336,7 @@ export function applyDurableLiveFramesToSession(
     }
     if (isOutboundFrame(raw)) ctx.dispatch(raw);
   }
+  ctx.pendingImmediateNotify = false;
   rebuildIndexes(sess);
   normalizeDelegateCards(sess);
   normalizeGoalCards(sess);

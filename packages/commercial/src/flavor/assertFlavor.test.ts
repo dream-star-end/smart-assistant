@@ -292,3 +292,84 @@ describe("adversarial identity", () => {
     assert.equal(pathMatchesExpectedRoot("/opt/openclaude/openclaude-v5-slot-B", ["/opt/openclaude/openclaude-v5-selfhost"]), false);
   });
 });
+
+describe("OCV5-1163 deployEnv dual-compat hard lock (dogfood | prod)", () => {
+  test("accepts dual deployEnv=dogfood manifest and allows clean single-trunk empty migration profile", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "flavor-dogfood-"));
+    const manifestPath = path.join(dir, "flavor.manifest.json");
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schema: 1,
+        flavor: "selfhost",
+        deployEnv: "dogfood",
+        sourceCommit: "a".repeat(40),
+        builder: "deploy-v5-selfhost.sh",
+        expectedHosts: ["v3-dev-sg"],
+        expectedRoots: ["/opt/openclaude/openclaude-v5-selfhost"],
+        expectedDbNames: ["openclaude_v5_selfhost"],
+        guardGeneration: 1,
+      }),
+    );
+    const id = assertFlavorIdentity({
+      manifestPath,
+      hostname: "v3-dev-sg",
+      installRoot: "/opt/openclaude/openclaude-v5-selfhost",
+      dbName: "openclaude_v5_selfhost",
+      dockerenv: false,
+      env: {},
+    });
+    assert.equal(id.status, "ok");
+    if (id.status === "ok") {
+      assert.equal(id.deployEnv, "dogfood");
+      assert.equal(id.flavor, "selfhost");
+    }
+    const allowed = assertAllows("dogfood-host-channel", {
+      manifestPath,
+      hostname: "v3-dev-sg",
+      installRoot: "/opt/openclaude/openclaude-v5-selfhost",
+      dockerenv: false,
+      env: {},
+    });
+    assert.equal(allowed.status, "ok");
+    const mig = await assertFlavorForMigrate({
+      manifestPath,
+      hostname: "v3-dev-sg",
+      installRoot: "/opt/openclaude/openclaude-v5-selfhost",
+      dbName: "openclaude_v5_selfhost",
+      dbProfile: "",
+      dockerenv: false,
+      env: {},
+    });
+    assert.equal(mig.status, "ok");
+  });
+
+  test("rejects flavor/deployEnv mismatch and keeps prod fail-closed on dogfood effects & selfhost DB", () => {
+    assert.throws(
+      () =>
+        parseFlavorManifest({
+          schema: 1,
+          flavor: "commercial",
+          deployEnv: "dogfood",
+          sourceCommit: "b".repeat(40),
+          builder: "deploy-v5.sh",
+          expectedHosts: ["kl-mirror"],
+          expectedRoots: ["/opt/openclaude/openclaude-v5"],
+          expectedDbNames: ["openclaude"],
+          guardGeneration: 1,
+        }),
+      /deployEnv mismatch/,
+    );
+    assert.throws(
+      () =>
+        assertAllows("dogfood-host-channel", {
+          manifestPath: writeFixture("valid-commercial.json"),
+          hostname: "kl-mirror",
+          installRoot: "/opt/openclaude/openclaude-v5",
+          dockerenv: false,
+          env: {},
+        }),
+      /forbidden/,
+    );
+  });
+});

@@ -154,9 +154,18 @@ export type OfflineItem = {
   enqueuedAt: number;
   state: "queued" | "persisting" | "awaiting_admission";
   localTabOrigin?: boolean;
+  skipSwitchAuth?: boolean;
   _steerPendingKey?: string;
   _dispatchClaimToken?: string;
   _overrideSteerHold?: boolean;
+  /** OCV5-1157: monotonic epoch bumped on entering/exiting persisting so stale hung promises are ignored. */
+  _persistEpoch?: number;
+  /** OCV5-1157: timestamp when item entered persisting, so reconnect only resets stale/hung commits. */
+  _persistingSince?: number;
+  /** OCV5-1157: distinguishes pre-auth vs journal-persist subphase so timeout never bypasses cost confirmation. */
+  _persistAuthorized?: boolean;
+  /** OCV5-1157: number of admission-ACK watchdog cycles completed on the current WS connection. */
+  _admissionWatchAttempt?: number;
 };
 
 export type ClaimedQueuedSteer = {
@@ -310,6 +319,8 @@ export interface SocketCtx {
   readonly reportedProblemCards: Set<string>;
   readonly problemCardSourceCodes: Map<string, string>;
   readonly controlPersistRetryTimers: Map<string, ReturnType<typeof setTimeout>>;
+  readonly dispatchPersistTimers: Map<string, ReturnType<typeof setTimeout>>;
+  readonly dispatchAdmissionTimers: Map<string, ReturnType<typeof setTimeout>>;
   readonly pendingRepoBind: Map<string, { agentId: string; version: number }>;
   readonly contextCompact: SocketContextCompactManager;
   readonly metaTracker: SocketMetaTracker;
@@ -350,13 +361,15 @@ export interface SocketCtx {
   relayContainerId: number | undefined;
   relayContainerBoundOrder: number;
   snapshotWatchTimer: ReturnType<typeof setTimeout> | null;
+  pendingImmediateNotify: boolean;
 
-  scheduleNotify: () => void;
+  scheduleNotify: (opts?: { immediate?: boolean }) => void;
   clearNotifyTimers: () => void;
   resetNotifyFlags: () => void;
   setStatus: (label: string, cls: ChatStatusClass) => void;
   setProvisioningBanner: (visible: boolean) => void;
   safeWsSend: (data: string) => boolean;
+  probeWsAlive: (ws: WebSocket, timeoutMs: number, label: string) => void;
   connect: () => void;
   dispatch: (f: OutboundWire) => void;
   effects: () => FrameEffects;

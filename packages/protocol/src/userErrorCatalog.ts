@@ -49,6 +49,7 @@ const TURN_COPY: Record<TurnErrorCode, readonly [UserErrorCategory, string]> = {
   service_restart: ['execution', '服务重启打断了本轮任务，请继续。'],
   session_persist_unavailable: ['storage', '本轮内容暂时未能安全保存，请稍后刷新确认结果。'],
   session_deleted: ['not_found', '这个会话已被删除，请从回收站恢复，或新建会话继续。'],
+  new_session_required: ['state', '这个对话的历史无法接到当前模型上继续。本轮尚未开始，也不会计费。请新开一个对话再发送，或换回原来的模型。'],
   project_context_unavailable: ['storage', '会话所属项目的指令和文件暂时没有加载出来，请稍后重试。'],
   durable_dispatch_unavailable: ['execution', '本条消息暂时未能接入执行通道，请稍后重试。'],
   stopped: ['cancelled', '本轮生成已停止。'],

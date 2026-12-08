@@ -612,6 +612,10 @@ const IMPORTED_TRAILER_HISTORY_TIPS = [
   // only its immutable ancestors are exempt, later commits still go through the gate.
   "57883717626705624dfd39e53f782297a6d3af88",
   "74e7a6beafd922134b3b8402a7d942fb1c96b02f", // 2026-12-07 commercial sync: freeze imported live feat/v5-selfhost history tip
+  // 2026-12-09 OCV5-1163 single-trunk unification: final frozen live feat/v5-selfhost tip
+  // (rel-fde7ff334-20261208-201535, Wave 1+2 P0/P1). Exempt only its immutable ancestors;
+  // all future unified commits on feat/v5-aurora-rewrite remain under the normal trailer gate.
+  "fde7ff334c9d4f66baa768358df677832e24f0e2",
 ] as const;
 
 // OCV5-180: user-approved (2026-09-08) exact immutable format repair, not an

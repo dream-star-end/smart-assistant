@@ -1267,7 +1267,7 @@ describe("ExpertsWorkspaceView", () => {
     });
   });
 
-  test("「我的专家」二级页在「全部」下以紧凑概览条展示发布状态，切入「我发布的」展开完整记录（含驳回理由、撤回与修改重发闭环）", async () => {
+  test("「我的专家」二级页在「全部」下归位为纯净专家卡片流（不再置顶社区发布面板），切入「我发布的」展开完整记录（含驳回理由、撤回与修改重发闭环）", async () => {
     const publishes: MarketplaceMyPublish[] = [
       {
         versionId: "ver-pending-1",
@@ -1308,6 +1308,16 @@ describe("ExpertsWorkspaceView", () => {
     ];
 
     vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue(publishes);
+    vi.spyOn(expertLocalApi, "listLocalAgents").mockResolvedValue([
+      {
+        id: "weekly-writer",
+        displayName: "周报整理专家",
+        description: "把零散记录整理成结构化周报",
+        avatarEmoji: "📝",
+        model: "auto",
+        source: "private",
+      },
+    ]);
     const withdrawSpy = vi
       .spyOn(api, "withdrawMarketplacePublish")
       .mockResolvedValue({ ok: true });
@@ -1346,15 +1356,16 @@ describe("ExpertsWorkspaceView", () => {
     expect(badge).toHaveAttribute("title", "1 个待审核");
     expect(screen.getByTestId("my-experts-entry-card")).toHaveTextContent("1 个待审发布");
 
-    // 进入「我的专家」二级页：「全部」下仅展示紧凑概览条，不把历史明细平铺挤掉专家双列卡片
+    // 进入「我的专家」二级页：「全部」下不再置顶社区发布面板，私用专家卡直接展示轻量发布状态徽章
     fireEvent.click(screen.getByTestId("my-experts-entry-card"));
-    expect(await screen.findByTestId("my-experts-publishes-summary")).toBeInTheDocument();
-    expect(screen.getByTestId("my-experts-grid")).toBeInTheDocument();
+    expect(await screen.findByTestId("my-experts-grid")).toBeInTheDocument();
+    expect(screen.queryByTestId("my-experts-publishes-summary")).not.toBeInTheDocument();
     expect(screen.queryByTestId("my-publish-row-ver-pending-1")).not.toBeInTheDocument();
+    expect(screen.getByTestId("my-publish-status-badge-weekly-writer")).toHaveTextContent("审核中");
     expect(screen.getByTestId("my-experts-published-count")).toHaveTextContent("2");
 
-    // 点击概览条「查看全部」切换到「我发布的」视图并展开完整记录
-    fireEvent.click(screen.getByTestId("my-publishes-view-all-agent"));
+    // 点击「我发布的」筛选胶囊切换到发布管理视图并展开完整记录
+    fireEvent.click(screen.getByTestId("my-experts-published-filter-pill"));
     const section = await screen.findByTestId("my-publishes-section-agent");
     expect(section).toBeInTheDocument();
     expect(screen.queryByText("非专家记录")).not.toBeInTheDocument();

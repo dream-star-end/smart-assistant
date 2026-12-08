@@ -73,9 +73,20 @@ import {
   createModelsCacheTap,
 } from './codexModelsFallbackCache.js'
 import { CODEX_RELAY_PREFIX } from '@openclaude/protocol'
+import {
+  buildCodexRelayLocalBaseUrl,
+  codexRelayBasePathForUpstream,
+  normalizeBasePath,
+  readCodexUpstreamBaseUrl,
+} from '../agent-sandbox/containerRuntimeEnvHelpers.js'
 import { buildUpstreamHeaders, CODEX_UPSTREAM_AUTH_HEADER, HOP_BY_HOP_HEADERS } from './codexUpstreamHeaders.js'
 
 export { buildUpstreamHeaders, CODEX_UPSTREAM_AUTH_HEADER } from './codexUpstreamHeaders.js'
+export {
+  buildCodexRelayLocalBaseUrl,
+  codexRelayBasePathForUpstream,
+  readCodexUpstreamBaseUrl,
+}
 import { egressTraceFields } from './egressTrace.js'
 
 export { CODEX_RELAY_PREFIX }
@@ -151,31 +162,6 @@ function sendJsonError(
   res.statusCode = status
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
   res.end(JSON.stringify({ error: { code, message }, requestId }))
-}
-
-function normalizeBasePath(upstreamBaseUrl: string): string {
-  const u = new URL(upstreamBaseUrl)
-  const p = u.pathname.replace(/\/+$/, '')
-  return p === '/' ? '' : p
-}
-
-export function codexRelayBasePathForUpstream(upstreamBaseUrl: string): string {
-  return `${CODEX_RELAY_PREFIX}${normalizeBasePath(upstreamBaseUrl)}`
-}
-
-export function readCodexUpstreamBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
-  const fromDedicated = env.OC_CODEX_UPSTREAM_BASE_URL?.trim()
-  if (fromDedicated) return fromDedicated
-  const fromLegacy = env.OC_CODEX_BASE_URL?.trim()
-  if (fromLegacy) return fromLegacy
-  return 'https://api.openai.com/v1'
-}
-
-export function buildCodexRelayLocalBaseUrl(
-  localOrigin: string,
-  upstreamBaseUrl: string,
-): string {
-  return `${localOrigin.replace(/\/+$/, '')}${codexRelayBasePathForUpstream(upstreamBaseUrl)}`
 }
 
 const CODEX_OFFICIAL_RELAY_BASE_PATH = codexRelayBasePathForUpstream(CODEX_OFFICIAL_UPSTREAM_BASE_URL)

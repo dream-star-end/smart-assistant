@@ -12,6 +12,7 @@ import { closePool, createPool, getPool, resetPool, setPoolOverride } from '../d
 import { runMigrations } from '../db/migrate.js'
 import { query } from '../db/queries.js'
 import { makeTurnWaiveHandler, resolveLegacyWaiverTurnKey } from '../http/internalTurnWaive.js'
+import '../bootstrap/pgSessionsRuntimeDeps.js'
 import { createPgSessionsBackend } from '../db/pgSessionsBackend.js'
 import type { DurableCodexBilling, TurnWaiveReason } from '@openclaude/protocol'
 

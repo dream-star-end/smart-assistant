@@ -197,8 +197,8 @@ function gitShowFile(commit: string, path: string): string {
 }
 
 describe('OCV5-748 batch 2 prompt deduplication and engine scoping', () => {
-  it('scopes engine rules across ccb, codex-native, cursor, antigravity and cuts >= 5120B vs f5a768db6 on ccb', async () => {
-    const providers = ['ccb', 'codex-native', 'cursor', 'antigravity'] as const
+  it('scopes engine rules across active engines (ccb, codex-native, antigravity, grok, zcode) and cuts >= 5120B vs f5a768db6 on ccb', async () => {
+    const providers = ['ccb', 'codex-native', 'antigravity', 'grok', 'zcode'] as const
     const results = new Map<string, Awaited<ReturnType<typeof buildPromptContext>>>()
 
     for (const provider of providers) {
@@ -243,30 +243,23 @@ describe('OCV5-748 batch 2 prompt deduplication and engine scoping', () => {
     assert.doesNotMatch(codex.content, /说人话|讲影响|给推荐/)
     assert.doesNotMatch(codex.content, /选择 agent 时考虑其模型和能力特长/)
 
-    const cursor = results.get('cursor')!
-    assert.match(cursor.content, /## 联网检索纪律/)
-    assert.match(cursor.content, /## 工具失败自恢复/)
-    assert.match(cursor.content, /## 会话工作区边界/)
-    assert.match(cursor.content, /present_options/)
-    assert.match(cursor.content, /oc-memory delegate --goal/)
-    assert.match(cursor.content, /说人话/)
-    assert.match(cursor.content, /讲影响/)
-    assert.match(cursor.content, /给推荐/)
-    assert.match(cursor.content, /多个互不依赖的读取、搜索或状态检查应在一次工具调用里批量执行/)
-    assert.doesNotMatch(cursor.content, /AskUserQuestion|request_user_input|同步委派走 MCP/)
-    assert.doesNotMatch(cursor.content, /选择 agent 时考虑其模型和能力特长/)
-
-    const agy = results.get('antigravity')!
-    assert.match(agy.content, /## 联网检索纪律/)
-    assert.match(agy.content, /## 工具失败自恢复/)
-    assert.match(agy.content, /## 会话工作区边界/)
-    assert.match(agy.content, /说人话/)
-    assert.match(agy.content, /讲影响/)
-    assert.match(agy.content, /给推荐/)
-    assert.match(agy.content, /delegate_task/)
-    assert.match(agy.content, /多个互不依赖的读取、搜索或状态检查应在一次工具调用里批量执行/)
-    assert.doesNotMatch(agy.content, /AskUserQuestion|request_user_input|present_options|oc-memory delegate/)
-    assert.doesNotMatch(agy.content, /选择 agent 时考虑其模型和能力特长/)
+    for (const activeOther of ['antigravity', 'grok', 'zcode'] as const) {
+      const slot = results.get(activeOther)!
+      assert.match(slot.content, /## 联网检索纪律/, activeOther)
+      assert.match(slot.content, /## 工具失败自恢复/, activeOther)
+      assert.match(slot.content, /## 会话工作区边界/, activeOther)
+      assert.match(slot.content, /说人话/, activeOther)
+      assert.match(slot.content, /讲影响/, activeOther)
+      assert.match(slot.content, /给推荐/, activeOther)
+      assert.match(slot.content, /delegate_task/, activeOther)
+      assert.match(slot.content, /多个互不依赖的读取、搜索或状态检查应在一次工具调用里批量执行/, activeOther)
+      assert.doesNotMatch(
+        slot.content,
+        /AskUserQuestion|request_user_input|present_options|oc-memory delegate/,
+        activeOther,
+      )
+      assert.doesNotMatch(slot.content, /选择 agent 时考虑其模型和能力特长/, activeOther)
+    }
 
     // Byte snapshot comparison against f5a768db6 and 919dd3397 under the exact same fixture.
     // Shallow CI clones (fetch-depth=1) lack historical commits; fall back to exact measured byte counts.

@@ -134,6 +134,7 @@ export interface RemoteLaneRequest {
   readonly allowStickyFailover?: boolean
   readonly requiredCapabilities?: RequiredTurnCapabilities
   readonly systemPromptSha256?: string
+  readonly slotGroupSessionKey?: string
 }
 
 export type RemoteLaneState = 'running' | 'released' | 'unknown'

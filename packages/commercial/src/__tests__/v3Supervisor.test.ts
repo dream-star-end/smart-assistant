@@ -4878,8 +4878,9 @@ describe("cc5 fresh container supervisor boundary", () => {
     assert.equal(f.getterCalls, 1);
     const opts = f.captured.containersCreated[0]!;
     assert.ok(opts.HostConfig!.Binds!.includes("/own-test-only/cc5-view:/run/oc/cc5-remote-t1555u:ro"));
-    assert.ok(opts.Env!.includes("OC_SELFHOST_CC5_T1555U_ENABLED=1"));
-    assert.ok(opts.Env!.includes("OC_SELFHOST_CC5_T1555U_TEST_UID=912"));
+    assert.ok(opts.Env!.includes("OC_SELFHOST_REMOTE_POOL_V4_ENABLED=1"));
+    assert.ok(opts.Env!.includes("OC_SELFHOST_REMOTE_POOL_V4_UID=912"));
+    assert.equal(opts.Env!.some((v) => v.startsWith("OC_SELFHOST_CC5_T1555U_")), false);
     assert.ok(opts.Env!.includes(`OC_MODEL_AUTHORITY_KEYRING=${f.ring}`));
     assert.equal(result.dockerContainerId, f.full);
   });

@@ -65,7 +65,11 @@ import {
   fetchAnthropicAccountUuid,
 } from "../account-pool/anthropicProfile.js";
 import { getDispatcherForAccount } from "../account-pool/egressDispatcher.js";
-import { getEgressProxyUrlPlaintext, getEgressProxyRegion } from "./egressProxies.js";
+import {
+  getEgressProxyRegion,
+  getEgressProxyUrlPlaintext,
+  maskEgressProxy,
+} from "./egressProxies.js";
 import {
   getAccountGroup,
   listAccountGroups,
@@ -97,23 +101,7 @@ export interface AdminAuditCtx {
 // bestEffortAudit 本地实现已收口到 audit.ts writeAdminAuditBestEffort(整改批:
 // 五处复制粘贴的失败行为收敛为单一权威,action 收窄为注册表字面量类型)。
 
-/**
- * 给 audit/UI 使用的代理 URL 脱敏:`http://user:****@host:port`。
- * 完整密码绝不进 audit 表(legal/合规)。
- */
-export function maskEgressProxy(url: string | null): string | null {
-  if (!url) return null;
-  try {
-    const u = new URL(url);
-    const userInfo = u.username
-      ? `${u.username}${u.password ? ":****" : ""}@`
-      : "";
-    const port = u.port ? `:${u.port}` : "";
-    return `${u.protocol}//${userInfo}${u.hostname}${port}`;
-  } catch {
-    return "<invalid>";
-  }
-}
+export { maskEgressProxy };
 
 /** AccountRow 序列化到 audit 安全子集:固定字段,永远不含密文/nonce。 */
 function snapshotForAudit(r: AccountRow): Record<string, unknown> {

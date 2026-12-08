@@ -22,58 +22,31 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  type Stats,
   unlinkSync,
   writeSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { persistSpillAsync, readAndVerifySpillAsync } from './toolBrokerDiskSpillAsync.js'
+import {
+  type DiskSpillReadResult,
+  type PersistedSpillBlobDescriptor,
+  type SpillBlobMetaJson,
+  type VerifiedSpillBlobPayload,
+  SHA256_HEX_RE,
+  extractSha256FromBlobRef,
+  isSafeLegacyBlobId,
+} from './toolBrokerDiskSpillShared.js'
 
-const SHA256_HEX_RE = /^[a-f0-9]{64}$/
-const BLOB_ID_SHA256_RE = /^blob_([a-f0-9]{64})$/
-const SAFE_LEGACY_BLOB_ID_RE = /^[A-Za-z0-9._-]{1,128}$/
-
-function isSafeLegacyBlobId(raw: unknown): raw is string {
-  return (
-    typeof raw === 'string' &&
-    SAFE_LEGACY_BLOB_ID_RE.test(raw) &&
-    raw !== '.' &&
-    raw !== '..' &&
-    !raw.includes('..')
-  )
-}
-
-export interface PersistedSpillBlobDescriptor {
-  readonly blobId: string
-  readonly sha256: string
-  readonly mimeType: string
-  readonly bytes: number
-  readonly byteLength: number
-  readonly path: string
-}
-
-export interface VerifiedSpillBlobPayload {
-  readonly blobId: string
-  readonly sha256: string
-  readonly mimeType: string
-  readonly bytes: Uint8Array
-  readonly byteLength: number
-}
-
-export type DiskSpillReadResult =
-  | ({ readonly ok: true } & VerifiedSpillBlobPayload)
-  | {
-      readonly ok: false
-      readonly errorCode: 'TOOL_SPILLED_BLOB_MISSING' | 'TOOL_SPILLED_BLOB_CORRUPT'
-      readonly message: string
-    }
-
-interface SpillBlobMetaJson {
-  readonly schemaVersion: 1
-  readonly blobId: string
-  readonly sha256: string
-  readonly mimeType: string
-  readonly bytes: number
-  readonly byteLength: number
-}
+// Public surface kept at this path for existing importers.
+export {
+  cooperativeYield,
+  extractSha256FromBlobRef,
+  sha256HexYielding,
+  type DiskSpillReadResult,
+  type PersistedSpillBlobDescriptor,
+  type VerifiedSpillBlobPayload,
+} from './toolBrokerDiskSpillShared.js'
 
 function fsyncDirSync(dirPath: string): void {
   let dirFd: number | undefined
@@ -116,25 +89,6 @@ function writeAtomicFileSync(tmpPath: string, finalPath: string, data: Uint8Arra
     } catch {}
     throw err
   }
-}
-
-export function extractSha256FromBlobRef(query: {
-  readonly blobId?: string
-  readonly sha256?: string
-}): string | null {
-  if (typeof query.sha256 === 'string' && SHA256_HEX_RE.test(query.sha256)) {
-    return query.sha256
-  }
-  if (typeof query.blobId === 'string') {
-    if (SHA256_HEX_RE.test(query.blobId)) {
-      return query.blobId
-    }
-    const match = BLOB_ID_SHA256_RE.exec(query.blobId)
-    if (match?.[1]) {
-      return match[1]
-    }
-  }
-  return null
 }
 
 export class ToolBrokerDiskSpillStore {
@@ -553,5 +507,22 @@ export class ToolBrokerDiskSpillStore {
         } catch {}
       }
     }
+  }
+
+  // ─── OCV5-1153 P1-5a: async (`node:fs/promises`) hot path lives in ./toolBrokerDiskSpillAsync.ts ──
+  // Semantics are byte-for-byte equivalent to the `*Sync` rollback path above (selected by
+  // `OC_TOOL_BROKER_SYNC_WAL=1` in ToolBrokerServer).
+
+  persistAsync(bytes: Uint8Array, mimeType: string): Promise<PersistedSpillBlobDescriptor> {
+    return persistSpillAsync(this, bytes, mimeType)
+  }
+
+  readAndVerifyAsync(query: {
+    readonly blobId?: string
+    readonly sha256?: string
+    readonly expectedBytes?: number
+    readonly fallbackMimeType?: string
+  }): Promise<DiskSpillReadResult> {
+    return readAndVerifySpillAsync(this, query)
   }
 }

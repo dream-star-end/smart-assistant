@@ -26,7 +26,7 @@ import {
   useChart,
 } from '../../components'
 import { adminGet, adminText, apiErrorMessage } from '../../lib/adminApi'
-import { getAdminPage } from '../../registry'
+import { getAdminPage } from '../../routesMeta'
 import { useAdminRoute } from '../../router'
 import { AdjustCreditsModal } from './AdjustCreditsModal'
 import { UserDetailSheet } from './UserDetailSheet'

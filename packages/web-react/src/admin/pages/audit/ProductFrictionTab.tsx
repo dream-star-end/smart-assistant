@@ -28,7 +28,7 @@ import {
   StatCardRow,
 } from "../../components";
 import { adminGet, apiErrorMessage } from "../../lib/adminApi";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 
 type EventRow = {
   surface: string;

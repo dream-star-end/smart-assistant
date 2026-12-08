@@ -1,9 +1,15 @@
+import "../../../styles/plugin-store.css";
 import { ChevronLeft, ChevronRight, Plug, Puzzle, SearchX, Sparkles } from "lucide-react";
 import { useMemo } from "react";
 import { PLUGIN_STORE_SECTIONS, type PluginStoreSectionId } from "../../../lib/pluginStoreCatalog";
 import type { MarketplaceMyPublish } from "../../../lib/types";
 import { cn } from "../../../lib/utils";
-import { MyPublishesSection, type ScopedPublishesState } from "../../publish";
+import {
+  MyPublishesSection,
+  PublishStatusBadge,
+  buildPublishGroupMap,
+  type ScopedPublishesState,
+} from "../../publish";
 import { Button, EmptyState, StatusDot } from "../../ui";
 import { WorkspaceCatalogGrid } from "../../ui/WorkspaceCatalogGrid";
 import {
@@ -44,7 +50,7 @@ export interface PluginStoreHomeProps {
   onOpenAiAssist?: () => void;
   onOpenQuickMcp?: () => void;
   onOpenDeveloperDrawer?: () => void;
-  /** 社区插件发布状态（用于「全部」紧凑概览与「我发布的」筛选视图）。 */
+  /** 社区插件发布状态（用于「我发布的」筛选视图与普通卡片轻量发布状态徽章）。 */
   publishes?: ScopedPublishesState;
   onPublishNew?: () => void;
   onEditAndResubmit?: (row: MarketplaceMyPublish) => void;
@@ -173,16 +179,22 @@ export function PluginStoreHome({
     return pills;
   }, [hasCommunityPlugins, sectionCounts]);
 
+  const publishBySlug = useMemo(
+    () => buildPublishGroupMap(publishes?.items ?? []),
+    [publishes?.items],
+  );
+
   const mineFilterPills = useMemo<WorkspaceFilterPill<MyPluginsFilterId>[]>(
     () =>
       MY_PLUGIN_FILTERS.map((pill) => ({
         id: pill.id,
         label: pill.label,
         count: pill.id === "published" ? (publishes?.publishedCount ?? 0) : undefined,
+        countHighlight: pill.id === "published" && (publishes?.pendingCount ?? 0) > 0,
         countTestId: pill.id === "published" ? "my-plugins-published-count" : undefined,
         testId: pill.id === "published" ? "my-plugins-published-filter-pill" : undefined,
       })),
-    [publishes?.publishedCount],
+    [publishes?.publishedCount, publishes?.pendingCount],
   );
 
   const filteredItems = useMemo(() => {
@@ -243,12 +255,8 @@ export function PluginStoreHome({
     );
   }
 
-  // Secondary View: 「我的插件」（与「我的技能」1:1 对称：单层顶栏 + 5 栏筛选胶囊 + 来源小标 + 发布概览）
+  // Secondary View: 「我的插件」（与「我的技能 / 我的专家」1:1 对称：单层顶栏 + 5 栏筛选胶囊 + 轻量发布状态徽章）
   if (installedOnly) {
-    const showCompactPublishes =
-      mineFilter === "all" &&
-      !needle &&
-      Boolean(publishes && (publishes.items.length > 0 || publishes.error));
     const handleClearMineSearch = () => {
       if (onClearSearch) onClearSearch();
       else onResetFilters();
@@ -360,6 +368,9 @@ export function PluginStoreHome({
                 onEditAndResubmit={onEditAndResubmit}
                 onWithdraw={(row) => void publishes.withdraw(row)}
                 onUnlist={(row) => void publishes.unlist(row)}
+                renderItemIcon={(row, size) => (
+                  <PluginBrandIcon slug={row.slug} name={row.name} size={size} />
+                )}
               />
             </div>
           ) : (
@@ -372,62 +383,50 @@ export function PluginStoreHome({
             </div>
           )
         ) : (
-          <>
-            {showCompactPublishes && publishes && (
-              <div data-testid="my-plugins-publishes-section">
-                <MyPublishesSection
-                  kind="connector"
-                  variant="compact"
-                  items={publishes.items}
-                  loading={publishes.loading}
-                  error={publishes.error}
-                  busyVersionId={publishes.busyVersionId}
-                  busySlug={publishes.busySlug}
-                  onRefresh={() => void publishes.refresh()}
-                  onPublishNew={onPublishNew}
-                  onEditAndResubmit={onEditAndResubmit}
-                  onWithdraw={(row) => void publishes.withdraw(row)}
-                  onUnlist={(row) => void publishes.unlist(row)}
-                />
-              </div>
-            )}
-
-            <WorkspaceCatalogGrid
-              items={visibleMyItems}
-              getKey={(item) => item.key}
-              gridTestId="plugins-workspace-grid"
-              columns="two"
-              empty={{
-                icon: needle || mineFilter !== "all" ? SearchX : Plug,
-                title: needle
-                  ? "没有找到匹配的插件"
-                  : mineFilter === "custom"
-                    ? "还没有自定义插件"
-                    : mineFilter === "store"
-                      ? "还没有从商店安装的插件"
-                      : mineFilter === "disabled"
-                        ? "当前没有已停用的插件"
-                        : "还没有已连接的插件",
-                hint: needle
-                  ? `在我的插件中没有找到包含「${ws.trimmedQuery}」的项目。`
-                  : mineFilter === "custom"
-                    ? "通过 AI 帮我接入、粘贴 MCP 地址或导入 OpenAPI 添加的插件会显示在这里。"
-                    : mineFilter === "store"
-                      ? "去插件商店挑选常用工具，点一下 + 即可一键启用。"
-                      : mineFilter === "disabled"
-                        ? "关闭某个插件的开关后，它会收纳到这里，随时可以重新启用。"
-                        : "返回推荐列表挑选常用插件，点一下 + 即可一键启用，或让 AI 帮你接入自定义工具。",
-                action: mineEmptyAction,
-              }}
-              renderItem={(item) => (
+          <WorkspaceCatalogGrid
+            items={visibleMyItems}
+            getKey={(item) => item.key}
+            gridTestId="plugins-workspace-grid"
+            columns="two"
+            empty={{
+              icon: needle || mineFilter !== "all" ? SearchX : Plug,
+              title: needle
+                ? "没有找到匹配的插件"
+                : mineFilter === "custom"
+                  ? "还没有自定义插件"
+                  : mineFilter === "store"
+                    ? "还没有从商店安装的插件"
+                    : mineFilter === "disabled"
+                      ? "当前没有已停用的插件"
+                      : "还没有已连接的插件",
+              hint: needle
+                ? `在我的插件中没有找到包含「${ws.trimmedQuery}」的项目。`
+                : mineFilter === "custom"
+                  ? "通过 AI 帮我接入、粘贴 MCP 地址或导入 OpenAPI 添加的插件会显示在这里。"
+                  : mineFilter === "store"
+                    ? "去插件商店挑选常用工具，点一下 + 即可一键启用。"
+                    : mineFilter === "disabled"
+                      ? "关闭某个插件的开关后，它会收纳到这里，随时可以重新启用。"
+                      : "返回推荐列表挑选常用插件，点一下 + 即可一键启用，或让 AI 帮你接入自定义工具。",
+              action: mineEmptyAction,
+            }}
+            renderItem={(item) => {
+              const publishSlug = item.publishSlug ?? item.key;
+              const publishGroup = publishBySlug.get(publishSlug);
+              return (
                 <MyPluginCard
                   item={item}
+                  publishBadge={
+                    publishGroup ? (
+                      <PublishStatusBadge group={publishGroup} slug={publishSlug} />
+                    ) : undefined
+                  }
                   onOpenDetail={onOpenDetail}
                   onToggleEnabled={onToggleEnabled}
                 />
-              )}
-            />
-          </>
+              );
+            }}
+          />
         )}
       </div>
     );
@@ -490,7 +489,14 @@ export function PluginStoreHome({
                 )}
                 {hasAnyBroken && <StatusDot tone="warning" />}
               </span>
-              <span className="truncate text-meta text-muted">已连接和启用的插件</span>
+              <span className="truncate text-meta text-muted">
+                已连接和启用的插件
+                {publishes && !publishes.loading && publishes.pendingCount > 0
+                  ? ` · ${publishes.pendingCount} 个待审发布`
+                  : publishes && !publishes.loading && publishes.publishedCount > 0
+                    ? ` · ${publishes.publishedCount} 个社区发布`
+                    : ""}
+              </span>
             </span>
           </span>
 

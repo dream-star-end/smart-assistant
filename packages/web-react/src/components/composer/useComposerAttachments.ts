@@ -1,10 +1,5 @@
-import {
-  MAX_ATTACHMENTS_PER_MESSAGE,
-  MAX_UPLOAD_FILE_BYTES,
-  MAX_UPLOAD_TOTAL_BYTES,
-  attachmentTotalLimitMessage,
-  uploadFileLimitMessage,
-} from "@openclaude/protocol/browser";
+import { MAX_ATTACHMENTS_PER_MESSAGE } from "@openclaude/protocol/framesTypes";
+import { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES, attachmentTotalLimitMessage, uploadFileLimitMessage } from "@openclaude/protocol/uploadLimits";
 import type { MediaRef } from "@openclaude/protocol/frames";
 import {
   useCallback,

@@ -27,7 +27,12 @@ import {
   bigIntNum,
   convergeDispatchOnFinalize,
   errorCodeFromVisibleHead,
+  sha256Bytes,
 } from "./sqlHelpers.js";
+import {
+  decodeTapePayloadAsync,
+  normalizeTapePayloadEncoding,
+} from "../tapePayloadCodec.js";
 import {
   TurnTapeRecoveryLockUpgrade,
   type LosslessTurnTapeFinalizeResult,
@@ -373,9 +378,14 @@ type StagedRecordHashRow = {
   role: string;
   ts: string;
   content_sha256: string;
-  payload_sha256: string;
+  payload_encoding?: string | null;
+  payload_sha256: string | null;
+  encoded_payload?: Buffer | null;
   visible_content_sha256: string | null;
+  visible_payload_encoding?: string | null;
   visible_payload_sha256: string | null;
+  encoded_visible_payload?: Buffer | null;
+  cold_blob_ref?: string | null;
   model_sidecar_complete: boolean;
 };
 
@@ -442,11 +452,20 @@ export async function verifyStagedRecordsAndSidecars(
   const stagedRecords = (
     await client.query<StagedRecordHashRow>(
       `SELECT msg_id,ordinal,role,ts::text,content_sha256,
-              encode(public.digest(payload,'sha256'),'hex') AS payload_sha256,
+              payload_encoding,
+              CASE WHEN payload_encoding='raw'
+                   THEN encode(public.digest(payload,'sha256'),'hex')
+                   ELSE NULL END AS payload_sha256,
+              CASE WHEN payload_encoding='raw' THEN NULL ELSE payload END AS encoded_payload,
               visible_content_sha256,
+              visible_payload_encoding,
               CASE WHEN visible_payload IS NULL THEN NULL
-                   ELSE encode(public.digest(visible_payload,'sha256'),'hex') END
-                AS visible_payload_sha256,
+                   WHEN visible_payload_encoding='raw'
+                   THEN encode(public.digest(visible_payload,'sha256'),'hex')
+                   ELSE NULL END AS visible_payload_sha256,
+              CASE WHEN visible_payload IS NULL OR visible_payload_encoding='raw'
+                   THEN NULL ELSE visible_payload END AS encoded_visible_payload,
+              cold_blob_ref,
               model_sidecar_complete
          FROM client_session_turn_tape_records
         WHERE session_id=$1 AND user_id=$2 AND tape_id=$3
@@ -454,6 +473,24 @@ export async function verifyStagedRecordsAndSidecars(
       [request.sessionId, userId, request.tapeId],
     )
   ).rows;
+  for (const row of stagedRecords) {
+    const payloadEnc = normalizeTapePayloadEncoding(row.payload_encoding);
+    if (payloadEnc !== "raw" && row.payload_sha256 === null) {
+      const decoded = await decodeTapePayloadAsync(row.encoded_payload ?? null, payloadEnc, {
+        coldBlobRef: row.cold_blob_ref,
+        field: "payload",
+      });
+      row.payload_sha256 = sha256Bytes(decoded);
+    }
+    const visibleEnc = normalizeTapePayloadEncoding(row.visible_payload_encoding);
+    if (visibleEnc !== "raw" && row.visible_payload_sha256 === null) {
+      const decodedVis = await decodeTapePayloadAsync(row.encoded_visible_payload ?? null, visibleEnc, {
+        coldBlobRef: row.cold_blob_ref,
+        field: "visible_payload",
+      });
+      row.visible_payload_sha256 = sha256Bytes(decodedVis);
+    }
+  }
   if (stagedRecords.length !== prepared.turn.records.length) {
     throw new Error("lossless turn tape staged record count mismatch");
   }

@@ -54,6 +54,17 @@ export function verifyBudgetMs(): number {
   return intEnv("OC_SELFHEAL_VERIFY_BUDGET_MS", 6 * 60 * 1000, 60_000);
 }
 
+/** 入站自愈 webhook 最大请求体字节数(OC_SELFHEAL_MAX_BODY_BYTES,默认 8 KiB,下限 1 KiB)。 */
+export function selfhealWebhookMaxBodyBytes(): number {
+  return intEnv("OC_SELFHEAL_MAX_BODY_BYTES", 8 * 1024, 1024);
+}
+
+/** 入站自愈 webhook HMAC 共享密钥(OC_SELFHEAL_WEBHOOK_HMAC,为空表示未启用接收端)。 */
+export function selfhealWebhookHmac(): string | undefined {
+  const s = process.env.OC_SELFHEAL_WEBHOOK_HMAC?.trim();
+  return s && s.length > 0 ? s : undefined;
+}
+
 /** 派单总闸:默认视为禁用;仅 OC_SELFHEAL_DISPATCH_DISABLED 显式 '0'/'false' 才启用。 */
 export function isSelfhealDispatchDisabled(): boolean {
   const v = (process.env.OC_SELFHEAL_DISPATCH_DISABLED ?? "1").trim().toLowerCase();
@@ -108,7 +119,7 @@ export function assertSelfhealConfig(): void {
   }
   const problems: string[] = [];
   const master = process.env.OC_SELFHEAL_MASTER_SECRET ?? "";
-  const webhook = process.env.OC_SELFHEAL_WEBHOOK_HMAC ?? "";
+  const webhook = selfhealWebhookHmac() ?? "";
   if (master.length < MIN_SECRET_LENGTH) {
     problems.push(`OC_SELFHEAL_MASTER_SECRET 长度必须 ≥${MIN_SECRET_LENGTH}(capability 签发根)`);
   }

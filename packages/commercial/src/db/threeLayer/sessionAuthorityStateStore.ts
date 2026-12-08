@@ -16,6 +16,11 @@ import type {
   StoragePoolKind,
 } from '@openclaude/protocol'
 import {
+  extractPendingInstallMigration,
+  resolvePendingInstallAckTarget,
+  stripPendingInstallPromptCacheMetaJson,
+} from '../threeLayerPendingInstall.js'
+import {
   queryPlacementMigration,
   runAbortPlacementMigration,
   runBeginPlacementMigration,
@@ -670,5 +675,64 @@ export class PgSessionAuthorityStateStore {
       opts,
     )
     return res.installed
+  }
+
+  /**
+   * OCV5-1146 (P0-2b): Idempotent PG CAS path to clear legacy non-warm
+   * (`cold_degraded` / untiered) `pendingInstallMigration` markers on verified
+   * `running`/`terminal` dispatch receipts without depending on WS connection maps.
+   */
+  async markLegacyColdInstallFromActiveReceiptIfPending(args: {
+    readonly uid: number | bigint
+    readonly sessionKey: string
+    readonly clientMessageId: string
+  }): Promise<boolean> {
+    const uid = normalizeUserId(args.uid)
+    const key = assertNonEmptyString(args.sessionKey, 'STATE_STORE_SESSION_KEY_INVALID')
+    assertNonEmptyString(args.clientMessageId, 'CHECKPOINT_TURN_KEY_INVALID', 256)
+
+    return withTransaction<boolean>(this.pool, async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `session-migrate:${uid}:${key}`,
+      ])
+      const ptrRes = await client.query<PointerRow>(
+        `SELECT user_id, session_key, placement_epoch, pool_kind, engine,
+                native_session_id, operation_id, profile_id, capsule_id,
+                history_json, rejected_ids_json, prompt_cache_meta_json, usage_baseline_json,
+                history_context_version, promoted_from_history, migration_state,
+                active_migration_id, updated_at, created_at
+           FROM session_engine_pointers
+          WHERE user_id = $1 AND session_key = $2
+          FOR UPDATE`,
+        [uid, key],
+      )
+      const row = ptrRes.rows[0]
+      if (!row) return false
+      const pointer = mapPointerRow(row)
+      const pending = extractPendingInstallMigration(pointer.promptCacheMeta)
+      if (!pending || pending.targetEpoch !== pointer.placementEpoch) return false
+      if (
+        pending.continuityTier === 'tape_rebuilt' ||
+        pending.continuityTier === 'warm_capsule' ||
+        pending.checkpointGeneration !== null
+      ) {
+        return false
+      }
+      const ackTarget = resolvePendingInstallAckTarget(pending, {
+        checkpointGeneration: null,
+        requireWarmCheckpointMatch: false,
+      })
+      if (!ackTarget.allowed) return false
+      const nextJson = stripPendingInstallPromptCacheMetaJson(pointer.promptCacheMeta)
+      const upd = await client.query<{ placement_epoch: string | number }>(
+        `UPDATE session_engine_pointers
+            SET prompt_cache_meta_json = $3::jsonb,
+                updated_at = NOW()
+          WHERE user_id = $1 AND session_key = $2 AND placement_epoch = $4
+          RETURNING placement_epoch`,
+        [uid, key, nextJson, pointer.placementEpoch],
+      )
+      return upd.rows.length > 0
+    })
   }
 }

@@ -28,6 +28,7 @@ import { resolveCodexAccountEgressDispatcher } from '../account-pool/codexEgress
 import { pickCodexAccountForBinding } from '../account-pool/scheduler.js'
 import { getCodexTokenSnapshot } from '../account-pool/store.js'
 import { extractChatGptAccountId } from '../codex-auth/extractAccountId.js'
+import { configRegistry } from '../configRegistry/index.js'
 import { zeroBuffer } from '../crypto/keys.js'
 import {
   CODEX_OFFICIAL_UPSTREAM_BASE_URL,
@@ -248,7 +249,7 @@ export function makeImage2Runner(
   deps: Image2RunDeps,
 ): (input: Image2RunInput) => Promise<Image2RunResult> {
   const log = (deps.logger ?? rootLogger).child({ subsys: 'image2Run' })
-  const enabled = deps.enabled ?? process.env.OC_IMAGE2_ENABLED === 'true'
+  const isEnabled = () => deps.enabled ?? configRegistry.get<boolean>('image2_enabled')
   const baseUrl = (deps.upstreamBaseUrl ?? CODEX_OFFICIAL_UPSTREAM_BASE_URL).replace(/\/+$/, '')
   const fetchImpl = deps.fetchImpl ?? fetch
   const waitRetry = deps.waitRetry ?? waitForImageRetry
@@ -279,7 +280,7 @@ export function makeImage2Runner(
 
   return async function runImage2ForUser(input) {
     const { userId } = input
-    if (!enabled) throw new Image2RunError('IMAGE2_DISABLED', 'Image 2 is temporarily unavailable')
+    if (!isEnabled()) throw new Image2RunError('IMAGE2_DISABLED', 'Image 2 is temporarily unavailable')
     // Validate & build the upstream body; the request id is bound to it.
     const { requestId, body, path, model, n } = buildImage2Request(input, deps.policy)
     const runLog = log.child({ uid: String(userId), requestId })

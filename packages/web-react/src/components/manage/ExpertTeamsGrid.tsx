@@ -71,7 +71,7 @@ export function ExpertTeamsGrid({
     <section
       aria-label="专家团列表"
       data-testid="expert-teams-grid"
-      className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3.5 md:grid-cols-3 xl:grid-cols-4"
+      className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3.5 lg:grid-cols-3 xl:grid-cols-4"
     >
       {teams.map((team) => {
         const quickChatReady = canQuickChat(team);

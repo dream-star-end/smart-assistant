@@ -993,4 +993,69 @@ describe("QuickAskWindow 并行问答与隔离行为", () => {
     fireEvent.click(await screen.findByTestId("quick-ask-menu-clear"));
     expect(deleteSpy).toHaveBeenCalledWith(expect.anything(), frame.peer!.id);
   });
+
+  test("OCV5-1135: 折叠屏展开态 640-767px（674×740 / 747×680，isMdViewport=false）仍绑定 right 偏移与视口宽度上限，避免浮窗贴左失位", () => {
+    const originalMatchMedia = window.matchMedia;
+    const stubWidth = (width: number) => {
+      window.matchMedia = ((query: string) => {
+        const minW = /\(min-width:\s*([\d.]+)px\)/.exec(query);
+        const maxW = /\(max-width:\s*([\d.]+)px\)/.exec(query);
+        const matches = minW ? width >= Number(minW[1]) : maxW ? width <= Number(maxW[1]) : false;
+        return {
+          matches,
+          media: query,
+          onchange: null,
+          addListener: () => {},
+          removeListener: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          dispatchEvent: () => false,
+        } as unknown as MediaQueryList;
+      }) as typeof window.matchMedia;
+    };
+
+    try {
+      const { socket } = createConnectedSocket();
+      const auth = createMemoryAuthSession(() => {}, "tok");
+
+      function FoldableProbe({ isMdViewport, rightOffsetPx }: { isMdViewport: boolean; rightOffsetPx: number }) {
+        const bound = useBoundChatSocket(socket);
+        return (
+          <QuickAskWindow
+            open
+            onClose={vi.fn()}
+            seed={null}
+            chat={bound}
+            authRef={{ current: auth }}
+            user={USER}
+            demo={false}
+            agent={MAIN_AGENT}
+            models={MODELS}
+            mainlineSessionId="webmain-foldable-1"
+            mainlineModelId="gpt-6-astra"
+            mainlineMessages={[]}
+            isMdViewport={isMdViewport}
+            rightOffsetPx={rightOffsetPx}
+            onPromoteSession={vi.fn()}
+          />
+        );
+      }
+
+      // 674px 折叠屏展开态：viewportClass=medium，isMdViewport=false -> 仍应绑定 right: 16px
+      stubWidth(674);
+      const { unmount } = render(<FoldableProbe isMdViewport={false} rightOffsetPx={16} />);
+      const sectionMedium = screen.getByTestId("quick-ask-window");
+      expect(sectionMedium.style.right).toBe("16px");
+      expect(sectionMedium).toHaveClass("sm:max-w-[calc(100vw-24px)]");
+      unmount();
+
+      // 344px 折叠外屏：viewportClass=compact -> 走 inset-x-3，不写死 right
+      stubWidth(344);
+      render(<FoldableProbe isMdViewport={false} rightOffsetPx={16} />);
+      const sectionCompact = screen.getByTestId("quick-ask-window");
+      expect(sectionCompact.style.right).toBe("");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });

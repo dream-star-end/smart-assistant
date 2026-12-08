@@ -1,10 +1,13 @@
-import { AlertTriangle, ArrowRight, Save, ShieldAlert } from "lucide-react";
+import { AlertTriangle, ArrowRight, Eye, RotateCcw, Save, ShieldAlert } from "lucide-react";
 import { useState } from "react";
 import { adminSend, apiErrorMessage } from "../../lib/adminApi";
 import { TimeAgo } from "../../components";
-import { Badge, Button, Input, Switch, Textarea, useConfirm, useToast } from "../../../components/ui";
+import { Alert, Badge, Button, Input, Switch, Textarea, useConfirm, useToast } from "../../../components/ui";
 import { Select } from "../../../components/ui/Select";
-import type { SettingRow as Row } from "./types";
+import { ConfigPreviewCard } from "./ConfigDiffPreviewModal";
+import { ConfigRollbackModal } from "./ConfigRollbackModal";
+import { normalizePreviewResponse } from "./configRegistryMeta";
+import type { ConfigPreviewEnvelope, ConfigPreviewResult, SettingRow as Row } from "./types";
 
 /** 类型/范围徽标文案：number→min..max，enum→枚举值，string_array→max=N 项，boolean→true/false。 */
 function rangeHint(r: Row): string {
@@ -124,6 +127,10 @@ export function SettingRow({ row, onSaved }: { row: Row; onSaved: () => Promise<
   // description 预填 r.description || meta.description（对齐 vanilla；保存即持久化该说明）
   const [desc, setDesc] = useState<string>(initialDescription);
   const [saving, setSaving] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [serverPreview, setServerPreview] = useState<ConfigPreviewResult | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [rollbackOpen, setRollbackOpen] = useState(false);
 
   const kind = row.meta.kind;
   const isDefault = row.is_default;
@@ -133,6 +140,29 @@ export function SettingRow({ row, onSaved }: { row: Row; onSaved: () => Promise<
   const edited = desc !== initialDescription || draft !== initial;
   const dirty = isDefault || edited;
   const previewConverted = edited ? convert(row, draft) : null;
+
+  const requestPreview = async () => {
+    const c = convert(row, draft);
+    if (!c.ok) {
+      toast(c.msg, "error");
+      return;
+    }
+    setPreviewing(true);
+    setPreviewError(null);
+    try {
+      const res = await adminSend<ConfigPreviewEnvelope>(
+        "POST",
+        `/settings/${encodeURIComponent(row.key)}/preview`,
+        { value: c.value },
+      );
+      setServerPreview(normalizePreviewResponse(res));
+    } catch (e) {
+      setServerPreview(null);
+      setPreviewError(apiErrorMessage(e, "预览变更失败"));
+    } finally {
+      setPreviewing(false);
+    }
+  };
 
   const save = async () => {
     const c = convert(row, draft);
@@ -319,16 +349,40 @@ export function SettingRow({ row, onSaved }: { row: Row; onSaved: () => Promise<
             </p>
           )}
         </div>
-        <Button
-          variant="primary"
-          size="sm"
-          onClick={save}
-          disabled={saving || !dirty}
-          className="oc-btn-tactile shrink-0 gap-1.5"
-        >
-          <Save size={13.5} />
-          {saving ? "保存中…" : "保存"}
-        </Button>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void requestPreview()}
+            disabled={previewing || saving}
+            className="oc-btn-tactile gap-1"
+          >
+            <Eye size={13.5} />
+            {previewing ? "预览中…" : "Diff 预览"}
+          </Button>
+          {!isDefault && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setRollbackOpen(true)}
+              disabled={saving}
+              className="oc-btn-tactile gap-1"
+            >
+              <RotateCcw size={13.5} />
+              回滚
+            </Button>
+          )}
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={save}
+            disabled={saving || !dirty}
+            className="oc-btn-tactile gap-1.5"
+          >
+            <Save size={13.5} />
+            {saving ? "保存中…" : "保存"}
+          </Button>
+        </div>
       </div>
 
       {/* 编辑行：取值 editor + description */}
@@ -383,6 +437,18 @@ export function SettingRow({ row, onSaved }: { row: Row; onSaved: () => Promise<
           <span className="text-micro text-faint">点击右上角「保存」写入并记录审计</span>
         </div>
       )}
+      {previewError && <Alert tone="danger">{previewError}</Alert>}
+      {serverPreview && <ConfigPreviewCard preview={serverPreview} />}
+      <ConfigRollbackModal
+        open={rollbackOpen}
+        onOpenChange={setRollbackOpen}
+        settingKey={row.key}
+        tier="L1"
+        riskTier={risk === "critical" ? "T2" : risk === "high" ? "T1" : "T0"}
+        currentValue={baseline.ok ? baseline.value : row.value}
+        currentProvenance={isDefault ? "default" : "db_override"}
+        onRolledBack={onSaved}
+      />
       {confirmEl}
     </div>
   );

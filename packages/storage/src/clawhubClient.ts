@@ -10,8 +10,24 @@
  * No authentication required for read-only operations (search/download).
  */
 
-export const CLAWHUB_REGISTRY =
-  process.env.CLAWHUB_REGISTRY || 'https://clawhub.ai'
+export const DEFAULT_CLAWHUB_REGISTRY = 'https://clawhub.ai'
+
+let registryResolver: (() => string) | null = null
+
+/** Optional runtime hook (e.g. Master ConfigRegistry) overriding ClawHub registry URL without process restart. */
+export function setClawhubRegistryResolver(fn: (() => string) | null): void {
+  registryResolver = fn
+}
+
+/** Dynamic ClawHub registry base URL resolver (unfrozen from module top-level env). */
+export function getClawhubRegistry(): string {
+  const resolved = registryResolver ? registryResolver() : process.env.CLAWHUB_REGISTRY
+  const trimmed = resolved?.trim()
+  return trimmed && trimmed.length > 0 ? trimmed : DEFAULT_CLAWHUB_REGISTRY
+}
+
+/** @deprecated Prefer `getClawhubRegistry()` for hot-reloaded registry URLs. */
+export const CLAWHUB_REGISTRY = DEFAULT_CLAWHUB_REGISTRY
 
 export interface HubSearchResult {
   slug: string
@@ -41,7 +57,7 @@ export interface HubResolveResult {
 }
 
 async function hubFetch<T>(path: string, timeout = 15_000): Promise<T> {
-  const url = `${CLAWHUB_REGISTRY}${path}`
+  const url = `${getClawhubRegistry()}${path}`
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeout)
   try {
@@ -107,7 +123,7 @@ export async function hubDownload(
 ): Promise<Buffer> {
   const params = new URLSearchParams({ slug })
   if (version) params.set('version', version)
-  const url = `${CLAWHUB_REGISTRY}/api/v1/download?${params}`
+  const url = `${getClawhubRegistry()}/api/v1/download?${params}`
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 60_000) // 60s for downloads
   try {

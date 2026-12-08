@@ -1,8 +1,4 @@
-import {
-  DEFAULT_PROMPT_PRIVACY_SUPPORT,
-  parsePromptPrivacySupport,
-  type PromptPrivacySupport,
-} from "@openclaude/protocol/browser";
+import { DEFAULT_PROMPT_PRIVACY_SUPPORT, parsePromptPrivacySupport, type PromptPrivacySupport } from "@openclaude/protocol/promptPrivacy";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -934,7 +930,7 @@ export function SettingsCenter({
         fixedHeight
         mobile="fullscreen"
         className={cn(
-          "oc-surface-popover md:rounded-2xl md:h-[min(88dvh,760px)] md:max-w-[min(1040px,calc(100vw-2rem))]",
+          "oc-surface-popover md:rounded-2xl md:h-[min(88dvh,760px)] md:max-h-[min(88dvh,calc(var(--oc-visual-height,100dvh)-24px))] md:max-w-[min(1040px,calc(100vw-2rem))]",
           isMobileHome ? "bg-bg md:bg-surface" : "bg-surface",
         )}
         bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
@@ -951,7 +947,7 @@ export function SettingsCenter({
               extraGroups={extraGroups}
               headerSlot={accountHeaderSlot}
               showGroupHeaders
-              className="w-[228px] bg-sidebar"
+              className="w-[184px] bg-sidebar lg:w-[228px]"
             />
             <div
               role="tabpanel"
@@ -1130,7 +1126,7 @@ function MobileSettingsHome({
         animateBack && "oc-settings-drill-back",
       )}
     >
-      <div className="mx-auto flex max-w-lg flex-col gap-5">
+      <div className="mx-auto flex max-w-lg flex-col gap-5 sm:max-w-2xl">
         <button
           type="button"
           onClick={() => onSelect("account")}

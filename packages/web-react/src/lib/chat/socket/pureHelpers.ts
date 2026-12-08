@@ -1,22 +1,15 @@
-import {
-  AUTOMATIC_TURN_RETRY_MAX,
-  assessTurnRecoveryTape,
-  DEFAULT_CODEX_ENGINE_MODEL,
-  isClientMessageId,
-  maxAutomaticTurnRetryAttempt,
-  type MessageReplyQuote,
-  normalizeTurnErrorCode,
-  shouldPauseSilentAutomaticRecovery,
-  supportsAutomaticTurnRecovery,
-  turnRecoveryAttemptIdentity,
-  turnRecoveryIdentity,
-} from "@openclaude/protocol/browser";
+import { AUTOMATIC_TURN_RETRY_MAX, assessTurnRecoveryTape, maxAutomaticTurnRetryAttempt, normalizeTurnErrorCode, shouldPauseSilentAutomaticRecovery, supportsAutomaticTurnRecovery, turnRecoveryAttemptIdentity, turnRecoveryIdentity } from "@openclaude/protocol/turnErrorTaxonomy";
+import { collabModeToSwarmMode, collabModeToTeamMode, type CollaborationMode } from "@openclaude/protocol/collaboration";
+import { DEFAULT_CODEX_ENGINE_MODEL } from "@openclaude/protocol/engineModels";
+import { isClientMessageId } from "@openclaude/protocol/framesTypes";
+import type { MessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
 import {
   ensureFirstTextPaintVisibilityTracking,
   measureHiddenWindow,
 } from "../firstTextPaintVisibility";
 import type { InboundMessage, OutboundMessageWire } from "../frames";
 import type { ChatMessage, ChatRoutingSnapshot, ChatSession } from "../model";
+import { isModelSwitchConfirmationReason } from "../recoveryNotices";
 import {
   QUIET_REPLAY_BLOCK_KEYS,
   QUIET_REPLAY_FRAME_KEYS,
@@ -349,6 +342,119 @@ export function routingWireFields(
   if (routing.contextTier) out.contextTier = routing.contextTier;
   if (routing.serviceTier) out.serviceTier = routing.serviceTier;
   return out;
+}
+
+export type ModelSwitchAuthCandidate = {
+  model?: string;
+  agentId?: string;
+  teamMode?: boolean;
+  swarmMode?: boolean;
+  collabMode?: CollaborationMode;
+  advisorModel?: string;
+  contextTier?: InboundMessage["contextTier"];
+  serviceTier?: InboundMessage["serviceTier"];
+  modelSwitchId?: string;
+  modelSwitchConsent?: string;
+  excludeMsgId?: string;
+};
+
+function resolveEffectiveCollabMode(
+  collabMode: CollaborationMode | undefined,
+  teamMode: boolean | undefined,
+  swarmMode: boolean | undefined,
+): CollaborationMode {
+  if (collabMode) return collabMode;
+  if (teamMode) return "team";
+  if (swarmMode) return "swarm";
+  return "solo";
+}
+
+/**
+ * Whether a send on `sess` is a verified same-model/same-route continuation that can
+ * synchronously bypass `authorizeSwitch` (0ms WS push) without weakening cross-model,
+ * cross-agent, collaboration-mode, tier, or pending-switch-gate safety checks.
+ */
+export function canBypassSameModelSwitchAuthorization(
+  sess: ChatSession | undefined,
+  candidate: ModelSwitchAuthCandidate,
+): boolean {
+  if (!sess || !candidate.model || !Array.isArray(sess.messages)) return false;
+  if (sess._preparedModelSwitch || candidate.modelSwitchId || candidate.modelSwitchConsent) {
+    return false;
+  }
+  if (sess._dispatchPaused || sess._agentSwitchedAt) return false;
+  if (candidate.agentId && sess.agentId && candidate.agentId !== sess.agentId) return false;
+  if (sess._selectedModelId && sess._selectedModelId !== candidate.model) return false;
+
+  let priorUser: ChatMessage | undefined;
+  for (let i = sess.messages.length - 1; i >= 0; i--) {
+    const m = sess.messages[i];
+    if (m && m.role === "user" && m.id !== candidate.excludeMsgId) {
+      priorUser = m;
+      break;
+    }
+  }
+  if (!priorUser) return false;
+  if (
+    priorUser.status === "error" ||
+    priorUser.status === "queued" ||
+    priorUser._sendCancelled === true
+  ) {
+    return false;
+  }
+  const confirmedPrior =
+    priorUser._source === "server" ||
+    priorUser.status === "sent" ||
+    priorUser.status === "read" ||
+    priorUser.status === "replied" ||
+    priorUser._deliveryState === "accepted" ||
+    priorUser._deliveryState === "admitted";
+  if (!confirmedPrior) return false;
+
+  if (
+    sess.messages.some(
+      (m) =>
+        m &&
+        m.role === "assistant" &&
+        m._clientMessageId === priorUser.id &&
+        isModelSwitchConfirmationReason(m._errorCode),
+    )
+  ) {
+    return false;
+  }
+
+  const priorRouting =
+    priorUser._routing ?? (!candidate.excludeMsgId ? sess._lastRouting : undefined);
+  if (!priorRouting?.model || priorRouting.model !== candidate.model) return false;
+
+  const priorTeam =
+    priorRouting.collabMode !== undefined
+      ? collabModeToTeamMode(priorRouting.collabMode)
+      : Boolean(priorRouting.teamMode);
+  const nextTeam =
+    candidate.collabMode !== undefined
+      ? collabModeToTeamMode(candidate.collabMode)
+      : Boolean(candidate.teamMode);
+  if (priorTeam !== nextTeam) return false;
+
+  const priorSwarm =
+    priorRouting.collabMode !== undefined
+      ? collabModeToSwarmMode(priorRouting.collabMode)
+      : Boolean(priorRouting.swarmMode);
+  const nextSwarm =
+    candidate.collabMode !== undefined
+      ? collabModeToSwarmMode(candidate.collabMode)
+      : Boolean(candidate.swarmMode);
+  if (priorSwarm !== nextSwarm) return false;
+
+  const priorCollab = resolveEffectiveCollabMode(priorRouting.collabMode, priorTeam, priorSwarm);
+  const nextCollab = resolveEffectiveCollabMode(candidate.collabMode, nextTeam, nextSwarm);
+  if (priorCollab !== nextCollab) return false;
+
+  if ((priorRouting.advisorModel ?? "") !== (candidate.advisorModel ?? "")) return false;
+  if ((priorRouting.contextTier ?? "") !== (candidate.contextTier ?? "")) return false;
+  if ((priorRouting.serviceTier ?? "") !== (candidate.serviceTier ?? "")) return false;
+  return true;
 }
 
 function hasVisibleTextBlock(blocks: unknown): boolean {

@@ -59,6 +59,7 @@ export const ADMIN_AUDIT_ACTIONS = {
 
   // ── 系统配置(tx)─────────────────────────────────────────────────
   "system_settings.set": { kind: "write", mode: "tx" },
+  "system_settings.rollback": { kind: "write", mode: "tx" },
   "literature_config.patch": { kind: "write", mode: "tx" },
   "research_config.patch": { kind: "write", mode: "tx" },
   "research_config.secret": { kind: "write", mode: "tx" },

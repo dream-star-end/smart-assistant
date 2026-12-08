@@ -15,6 +15,7 @@ import {
   VISIBILITY_RECONNECT_COOLDOWN_MS,
   WS_CLOSE_CODE_STALLED,
 } from "../pure";
+import { clearAllDispatchWatchdogTimers } from "./dispatchWatchdog";
 import { bufferStampedFrameDuringDurableHydration } from "./outboundFramePump";
 import {
   attachFirstTextPaintProbe,
@@ -278,6 +279,7 @@ function handleSocketMessage(ctx: SocketCtx, ws: WebSocket, ev: MessageEvent): v
     f.type === "outbound.message"
       ? createTextReplayProbe(ctx.sessions, () => ctx.offlineQueue.length, f as OutboundMessageWire)
       : null;
+  ctx.pendingImmediateNotify = false;
   let dispatched = false;
   try {
     ctx.dispatch(f);
@@ -285,11 +287,13 @@ function handleSocketMessage(ctx: SocketCtx, ws: WebSocket, ev: MessageEvent): v
   } catch (err) {
     void err;
   }
+  const immediateNotify = dispatched && ctx.pendingImmediateNotify;
+  ctx.pendingImmediateNotify = false;
   if (dispatched && firstTextPaint) {
     attachFirstTextPaintProbe(ctx.sessions, ctx.firstTextPaintTraceIds, firstTextPaint);
   }
   if (dispatched && replayProbe && replayProbe.unchanged()) return;
-  ctx.scheduleNotify();
+  ctx.scheduleNotify(immediateNotify ? { immediate: true } : undefined);
 }
 
 function scheduleStandardReconnectOnClose(
@@ -475,6 +479,7 @@ export function teardownSocketOnStop(ctx: SocketCtx): void {
   ctx.degradedJournalRetries.clearAll();
   for (const t of ctx.controlPersistRetryTimers.values()) clearTimeout(t);
   ctx.controlPersistRetryTimers.clear();
+  clearAllDispatchWatchdogTimers(ctx);
   ctx.metaTracker.clearAllStopTimers();
   ctx.everOpened = false;
   ctx.lastOpenAtMs = 0;

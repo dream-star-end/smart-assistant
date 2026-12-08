@@ -78,8 +78,8 @@ export function useAppDeepLinks({
   view,
 }: AppDeepLinksInput) {
   const [teamLeaderModelId, setTeamLeaderModelId] = useState<string | undefined>(undefined);
-  // 登录后消费待跑案例：只在 inWorkspace false→true 时读一次；有键先删再预填，禁止自动发送。
-  const wasInWorkspaceRef = useRef(inWorkspace);
+  // 登录后消费待跑案例：只在 inWorkspace false→true（或登录后首次挂载工作区）时读一次；有键先删再预填，禁止自动发送。
+  const wasInWorkspaceRef = useRef(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setComposerPrefill is App useState setter/useRef passed in, stable
   useEffect(() => {
     const entered = inWorkspace && !wasInWorkspaceRef.current;

@@ -554,4 +554,36 @@ describe('classifyRunError', () => {
   it('delegate output: ordinary prose mentioning API Error is not classified', () => {
     assert.equal(classifyDelegateOutputError('请在文档里解释 API Error 这个概念'), null)
   })
+
+  it('OCV5-1132: remote node/lane capacity exhaustion maps to model_capacity with readable Chinese copy and preserves failure code', () => {
+    for (const raw of [
+      'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED',
+      'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED: 当前远端执行节点并发槽位已满（上限 8），请稍后重试或切换其他模型',
+      'REMOTE_LANE_CAPACITY_EXHAUSTED',
+    ]) {
+      const classified = classifyRunError(raw)
+      assert.equal(classified.code, 'model_capacity')
+      assert.match(classified.message, /并发槽位已满/)
+    }
+    const memClassified = classifyRunError('REMOTE_NODE_MEMORY_EXHAUSTED')
+    assert.equal(memClassified.code, 'model_capacity')
+    assert.match(memClassified.message, /资源紧张/)
+
+    assert.equal(
+      extractTurnFailureCode('REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED'),
+      'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED',
+    )
+    assert.equal(
+      extractTurnFailureCode('REMOTE_LANE_CAPACITY_EXHAUSTED'),
+      'REMOTE_LANE_CAPACITY_EXHAUSTED',
+    )
+    assert.equal(
+      extractTurnFailureCode('REMOTE_NODE_MEMORY_EXHAUSTED'),
+      'REMOTE_NODE_MEMORY_EXHAUSTED',
+    )
+    assert.equal(
+      extractTurnFailureCode('REMOTE_NODE_TASKS_EXHAUSTED'),
+      'REMOTE_NODE_TASKS_EXHAUSTED',
+    )
+  })
 })

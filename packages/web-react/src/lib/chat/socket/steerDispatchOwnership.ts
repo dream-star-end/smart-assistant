@@ -12,6 +12,7 @@ import {
 import { type ChatSession, mintMsgId } from "../model";
 import { isSystemCallbackClientMessageId } from "../pure";
 import { hasSessionSteerHold, tryEnqueueOfflineItem } from "./controlAndOfflineQueue";
+import { clearDispatchTimersForItem } from "./dispatchWatchdog";
 import { canSteerQueuedMessageToSwarm } from "./pureHelpers";
 import type {
   ClaimedQueuedSteer,
@@ -169,6 +170,8 @@ function reconcileLostSteerReleaseOwnership(
   const sess = ctx.sessions.get(sessId);
   if (!sess || sess !== expected.session || ctx.deps.getAuthEpoch() !== expected.authEpoch) return;
   if (outcome.status === "conflict_settled") {
+    clearDispatchTimersForItem(ctx, sessId, msgId);
+    offlineItem._persistEpoch = (offlineItem._persistEpoch ?? 0) + 1;
     const qIdx = ctx.offlineQueue.indexOf(offlineItem);
     if (qIdx >= 0) ctx.offlineQueue.splice(qIdx, 1);
     sess.messages = sess.messages.filter((m) => m.id !== msgId);
@@ -286,6 +289,8 @@ export function claimQueuedMessageForSteer(
 
   const [offlineItem] = ctx.offlineQueue.splice(queueIdx, 1);
   if (!offlineItem) return null;
+  clearDispatchTimersForItem(ctx, sessId, msgId);
+  offlineItem._persistEpoch = (offlineItem._persistEpoch ?? 0) + 1;
   offlineItem.localTabOrigin = false;
   const prevPendingKey =
     (typeof user._steerPendingKey === "string" && user._steerPendingKey.trim()) ||
@@ -385,7 +390,13 @@ export function clearPendingDispatchForSocket(
     return false;
   }
   const removed = index >= 0 ? ctx.offlineQueue.splice(index, 1)[0] : undefined;
-  if (removed) ctx.maybePromoteToConnected();
+  if (removed) {
+    clearDispatchTimersForItem(ctx, removed.sessId, removed.msgId);
+    removed._persistEpoch = (removed._persistEpoch ?? 0) + 1;
+    removed._persistAuthorized = undefined;
+    removed._admissionWatchAttempt = 0;
+    ctx.maybePromoteToConnected();
+  }
   const user = ctx.sessions
     .get(sessId)
     ?.messages.find((message) => message.role === "user" && message.id === clientMessageId);

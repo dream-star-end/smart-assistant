@@ -134,6 +134,7 @@ function statusForError(code: string): number {
   if (
     code === 'DELEGATE_REMOTE_LANE_MODEL_FORBIDDEN' ||
     code === 'DELEGATE_REMOTE_LANE_PARENT_TURN_INVALID' ||
+    code === 'DELEGATE_REMOTE_LANE_SLOT_GROUP_INVALID' ||
     code === 'REMOTE_SESSION_KEY_RESERVED'
   ) {
     return 403
@@ -141,6 +142,7 @@ function statusForError(code: string): number {
   if (
     code === 'REMOTE_LANE_UNAVAILABLE' ||
     code === 'REMOTE_LANE_CAPACITY_EXHAUSTED' ||
+    code === 'REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED' ||
     code === 'REMOTE_NODE_MEMORY_EXHAUSTED' ||
     code === 'REMOTE_NODE_TASKS_EXHAUSTED' ||
     code === 'REMOTE_POOL_DRAINING_RETRY_LATER' ||
@@ -315,6 +317,64 @@ async function resolveMasterChildAttribution(
     ...(verifiedParentSessionId ? { parentSessionId: verifiedParentSessionId.slice(0, 256) } : {}),
     delegateAgentId: args.delegateAgentId.slice(0, 128),
   }
+}
+
+/**
+ * Verify that an explicit `slotGroupSessionKey` (e.g. a swarm coordinator's session key)
+ * belongs to the authenticated `(userId, containerId)` before allowing the child lane to
+ * share that session's remote-pool concurrency slot group.
+ */
+async function verifyOwnedSlotGroupSessionKey(
+  pool: Pick<Pool, 'query'>,
+  args: {
+    userId: number
+    containerId: number
+    requestedSlotGroupSessionKey?: string
+    verifiedParentSessionId?: string
+  },
+): Promise<string | undefined> {
+  const raw = args.requestedSlotGroupSessionKey
+  if (!raw) return undefined
+  if (
+    raw.length > 512 ||
+    /[\x00-\x1f\x7f]/.test(raw) ||
+    isReservedVerificationSessionKey(raw)
+  ) {
+    throw new Error('DELEGATE_REMOTE_LANE_SLOT_GROUP_INVALID')
+  }
+  if (
+    args.verifiedParentSessionId &&
+    (raw === args.verifiedParentSessionId || raw.endsWith(`:${args.verifiedParentSessionId}`))
+  ) {
+    return raw
+  }
+  const bindingHit = await pool.query(
+    `/* delegate-remote-lane:verify-slot-group-binding */
+     SELECT 1
+       FROM remote_agent_bindings
+      WHERE uid = $1
+        AND container_db_id = $2
+        AND session_key = $3
+      LIMIT 1`,
+    [String(args.userId), String(args.containerId), raw],
+  )
+  if ((bindingHit.rowCount ?? 0) > 0) {
+    return raw
+  }
+  const dispatchHit = await pool.query(
+    `/* delegate-remote-lane:verify-slot-group-dispatch */
+     SELECT 1
+       FROM turn_dispatches
+      WHERE user_id = $1::bigint
+        AND agent_container_id = $2::bigint
+        AND (session_id = $3 OR $3 LIKE '%:' || session_id)
+      LIMIT 1`,
+    [String(args.userId), String(args.containerId), raw],
+  )
+  if ((dispatchHit.rowCount ?? 0) > 0) {
+    return raw
+  }
+  throw new Error('DELEGATE_REMOTE_LANE_SLOT_GROUP_INVALID')
 }
 
 export function makeDelegateRemoteLaneHandler(
@@ -526,6 +586,13 @@ export function makeDelegateRemoteLaneHandler(
         typeof body.parentSessionId === 'string' && body.parentSessionId.trim().length <= 256
           ? body.parentSessionId.trim()
           : undefined
+      const rawSlotGroupInput =
+        typeof body.slotGroupSessionKey === 'string'
+          ? body.slotGroupSessionKey.trim()
+          : typeof body.coordinatorSessionKey === 'string'
+            ? body.coordinatorSessionKey.trim()
+            : ''
+      const rawSlotGroupSessionKey = rawSlotGroupInput.length > 0 ? rawSlotGroupInput : undefined
       const rawTurnKey = typeof body.turnKey === 'string' ? body.turnKey.trim() : ''
       const turnKey = HEX64_RE.test(rawTurnKey) ? rawTurnKey : randomBytes(32).toString('hex')
 
@@ -557,12 +624,24 @@ export function makeDelegateRemoteLaneHandler(
         delegateAgentId,
       })
 
+      const verifiedSlotGroupSessionKey = await verifyOwnedSlotGroupSessionKey(deps.pool, {
+        userId: identity.userId,
+        containerId: identity.containerId,
+        ...(rawSlotGroupSessionKey ? { requestedSlotGroupSessionKey: rawSlotGroupSessionKey } : {}),
+        ...(billingAttribution.parentSessionId
+          ? { verifiedParentSessionId: billingAttribution.parentSessionId }
+          : {}),
+      })
+
       const executionBackend = await selectMasterCc5Backend(
         cc5Runtime,
         {
           uid: identity.userId,
           containerId: identity.containerId,
           sessionKey,
+          ...(verifiedSlotGroupSessionKey
+            ? { slotGroupSessionKey: verifiedSlotGroupSessionKey }
+            : {}),
           canonicalModel: entry.canonicalModel,
           engine: entry.engine,
           placement: 'remote_pool',

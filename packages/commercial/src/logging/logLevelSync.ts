@@ -5,11 +5,10 @@
  * commercial)。"env" = 回到启动时的 env 值;其它值直接覆盖。
  *
  * 生效路径:
- *   - master 启动:startLogLevelSyncPoller 立即读一次并应用
- *   - admin PUT /api/admin/settings/log_level 成功后:handler 直接 applyLogLevelSetting(本机立即)
- *   - 之后每 5 秒轮询一次(只读一行),让漏掉的改动(另一进程写的、PUT 之外的写入)≤5 秒收敛
+ *   - master/egress 启动:attachLogLevelSyncToRegistry 立即读一次并订阅 ConfigRegistry.onChange('log_level')
+ *   - admin PUT /api/admin/settings/log_level 成功后:handler 直接 applyLogLevelSetting(本机立即) + pg_notify 毫秒级收敛
  *
- * 读失败(PG 抖动)不改当前级别、不抛,下一轮再读;日志级别不是安全开关,fail-open 到"保持现状"。
+ * 读失败(PG 抖动)不改当前级别、不抛,保持现状(日志级别不是安全开关,fail-open)。
  */
 
 import { registeredLogLevels, resetLogLevels, setLogLevels } from '@openclaude/kernel'
@@ -43,32 +42,54 @@ export interface LogLevelSyncPoller {
   tick(): Promise<void>
 }
 
-export function startLogLevelSyncPoller(opts: {
-  read: () => Promise<LogLevelSetting>
-  intervalMs?: number
-  log?: Logger
-}): LogLevelSyncPoller {
+/**
+ * Minimal structural interface matching L2 `ConfigRegistry` without introducing
+ * an upward L1 (`commercial-logging`) -> L2 (`platform-config`) dependency.
+ */
+export interface LogLevelConfigRegistryLike {
+  get<T = unknown>(id: string): T
+  onChange<T = unknown>(
+    id: string,
+    listener: (ev: { readonly after: { readonly value: T } }) => void,
+  ): () => void
+}
+
+/**
+ * Wave 2 — Millisecond hot log-level subscription driven by `ConfigRegistry` + `ConfigSyncBus`.
+ * Replaces the legacy 5s PG polling loop on both Master and Egress processes.
+ */
+export function attachLogLevelSyncToRegistry(
+  registry: LogLevelConfigRegistryLike,
+  opts: { log?: Logger } = {},
+): LogLevelSyncPoller {
   const log = opts.log ?? rootLogger.child({ subsys: 'logLevelSync' })
-  let running = false
-  const tick = async () => {
-    if (running) return
-    running = true
-    try {
-      const value = await opts.read()
-      if (value !== appliedSetting) {
-        const first = appliedSetting === undefined
-        const levels = applyLogLevelSetting(value)
-        if (!first || value !== 'env')
-          log.info('log level setting applied', { setting: value, levels })
+  const applyIfChanged = (value: LogLevelSetting) => {
+    if (value !== appliedSetting) {
+      const first = appliedSetting === undefined
+      const levels = applyLogLevelSetting(value)
+      if (!first || value !== 'env') {
+        log.info('log level setting applied', { setting: value, levels })
       }
+    }
+  }
+  const tick = async () => {
+    try {
+      const value = registry.get<LogLevelSetting>('log_level')
+      applyIfChanged(value)
     } catch (err) {
       log.warn('log level setting read failed; keeping current levels', { err })
-    } finally {
-      running = false
     }
   }
   void tick()
-  const timer = setInterval(() => void tick(), opts.intervalMs ?? 5_000)
-  timer.unref?.()
-  return { stop: () => clearInterval(timer), tick }
+  const unsubscribe = registry.onChange<LogLevelSetting>('log_level', (ev) => {
+    try {
+      applyIfChanged(ev.after.value)
+    } catch (err) {
+      log.warn('log level onChange apply failed; keeping current levels', { err })
+    }
+  })
+  return {
+    stop: () => unsubscribe(),
+    tick,
+  }
 }

@@ -100,6 +100,7 @@ import {
   _earlyRejectErrorFrames,
   _inheritOutboundRouting,
   sessionStartFailureCode,
+  sessionStartFailureErrorCode,
   sessionStartFailureMessage,
   userSentTurnFrames,
 } from './turnFrames.js'
@@ -132,6 +133,7 @@ const SESSION_START_DEPS = {
   localExecutionOverride: (...args: Parameters<typeof localExecutionOverride>) => localExecutionOverride(...args),
   userSentTurnFrames,
   sessionStartFailureCode,
+  sessionStartFailureErrorCode,
   sessionStartFailureMessage,
   getDispatchContext,
   savePendingCheckpointWithGeneration,
@@ -267,6 +269,15 @@ export async function dispatchInbound(
     const turnOpts = precheckStage.extractTurnOptions(
       this, extFrame, agent, sessionKey, safeModelForRouting, turnAuthority, ROUTE_OVERRIDE_BUILDERS,
     )
+    const cronBoardOverride =
+      typeof extFrame._cronBoardProjectId === 'string' ? extFrame._cronBoardProjectId : undefined
+    // Start read-only chat workspace lookup concurrently with local execution resolution.
+    // Attach a noop rejection handler in case `resolveLocalExecutionForTurn` rejects/returns early.
+    const prefetchedChatWorkspace = resolveChatRunWorkspace({
+      sessionId: frame.peer.id,
+      ...(cronBoardOverride ? { boardProjectId: cronBoardOverride } : {}),
+    })
+    prefetchedChatWorkspace.catch(() => {})
     const localExecRes = await resolveLocalExecutionForTurn({
       host: this, sessionKey, turnOpts, turnAuthority, deliverEarlyReject,
       resolveLocalExecutionIfEnforced, readLiveRunnerModel, liveSessionReuseSkipReason,
@@ -277,7 +288,7 @@ export async function dispatchInbound(
     const started = await startInboundSession({
       host: this, frame: extFrame, sessionKey, turnTraceId, turnOpts, turnAuthority,
       localExec: localExecRes.localExec, promptQueueExecutionFence, deliverEarlyReject,
-      deps: SESSION_START_DEPS,
+      deps: { ...SESSION_START_DEPS, resolveChatRunWorkspace: () => prefetchedChatWorkspace },
     })
     if (!started.ok) return
     const { session, chatWorkspace } = started
@@ -389,7 +400,10 @@ export async function dispatchInbound(
       }
       const rejectFrame = (reason: string, ctx?: Record<string, unknown>) =>
         rejectUpload(reason, 'ATTACHMENT_INVALID', ctx)
-      const mediaPrep = await prepareInboundMedia({ host: this, frame: extFrame, media, limits: MEDIA_PREPARE_LIMITS, rejectFrame })
+      const mediaPrep =
+        media.length === 0
+          ? ({ ok: true as const, savedMedia: [] as Array<import('./inbound/types.js').SavedMedia> })
+          : await prepareInboundMedia({ host: this, frame: extFrame, media, limits: MEDIA_PREPARE_LIMITS, rejectFrame })
       if (!mediaPrep.ok) return
 
       if (rawImageEdit !== undefined) {
@@ -411,7 +425,10 @@ export async function dispatchInbound(
         return
       }
 
-      let finalText = await formatSavedMediaPrompt({ text, savedMedia: mediaPrep.savedMedia, sessionKey, peerId: frame.peer.id })
+      let finalText =
+        mediaPrep.savedMedia.length === 0
+          ? text
+          : await formatSavedMediaPrompt({ text, savedMedia: mediaPrep.savedMedia, sessionKey, peerId: frame.peer.id })
       const swarmCtx = preambleStage.resolveSwarmTurnContext({
         host: this, frame: extFrame, agent, session, sessionKey, safeModelForRouting, turnAuthority,
         isAntigravityAuthority: turnAuthority?.engine === 'antigravity',
@@ -444,19 +461,30 @@ export async function dispatchInbound(
         })
         return
       }
-      const advisorRes = await preambleStage.applyAdvisorPreambleIfActive({
-        host: this, frame: extFrame, adapter, agent, sessionKey, safeModelForRouting, turnAuthority,
-        inboundCollabMode: swarmCtx.effectiveCollabMode, isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
-        finalText, advisorPreamble, advisorConsultParentReason: ADVISOR_CONSULT_PARENT_REASON,
-        isAdvisorConsultParentEngine, deliverEarlyReject,
-      })
+      const advisorRes =
+        swarmCtx.effectiveCollabMode === 'advisor'
+          ? await preambleStage.applyAdvisorPreambleIfActive({
+              host: this, frame: extFrame, adapter, agent, sessionKey, safeModelForRouting, turnAuthority,
+              inboundCollabMode: swarmCtx.effectiveCollabMode, isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
+              finalText, advisorPreamble, advisorConsultParentReason: ADVISOR_CONSULT_PARENT_REASON,
+              isAdvisorConsultParentEngine, deliverEarlyReject,
+            })
+          : {
+              ok: true as const,
+              advisorTurnAllowed: false,
+              frozenAdvisorModel: typeof extFrame.advisorModel === 'string' ? extFrame.advisorModel.trim() : '',
+              finalText,
+            }
       if (!advisorRes.ok) return
-      finalText = await preambleStage.applyTeamModePreambleIfActive({
-        host: this, adapter, agent, sessionKey, safeModelForRouting, teamMode: swarmCtx.teamMode,
-        expertTeam: turnOpts.safeExpertTeam, isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
-        finalText: advisorRes.finalText, requireLocalEngines: !isEngineLocalTurnExempt(process.env),
-        listCollaboratorAgents,
-      })
+      finalText =
+        swarmCtx.teamMode || turnOpts.safeExpertTeam
+          ? await preambleStage.applyTeamModePreambleIfActive({
+              host: this, adapter, agent, sessionKey, safeModelForRouting, teamMode: swarmCtx.teamMode,
+              expertTeam: turnOpts.safeExpertTeam, isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
+              finalText: advisorRes.finalText, requireLocalEngines: !isEngineLocalTurnExempt(process.env),
+              listCollaboratorAgents,
+            })
+          : advisorRes.finalText
       finalText = preambleStage.appendRoundtableHandoffTailIfActive({
         finalText,
         roundtableHandoff: turnOpts.safeRoundtableHandoff,

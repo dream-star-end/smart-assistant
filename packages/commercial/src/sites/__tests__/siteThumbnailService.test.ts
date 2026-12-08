@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, test } from 'node:test'
@@ -644,6 +644,28 @@ describe('SitesService + browserHttp thumbnail routes', () => {
       })
       assert.equal(r304.status, 304)
       assert.equal((await r304.arrayBuffer()).byteLength, 0)
+
+      // 3b. Stale revision thumbnail -> 200 + X-Thumbnail-Revalidating=1 + Cache-Control: no-store + auto background recapture
+      const metaPath = join(dir, 'site_demo.meta.json')
+      const staleMeta = JSON.parse(readFileSync(metaPath, 'utf8')) as { revision: number }
+      writeFileSync(metaPath, JSON.stringify({ ...staleMeta, revision: 1 }))
+      const rStale = await fetch(`${baseUrl}/api/sites/demo-app/thumbnail`, {
+        headers: { Authorization: `Bearer ${viewerTok}`, 'If-None-Match': etag },
+      })
+      assert.equal(rStale.status, 200)
+      assert.equal(rStale.headers.get('x-thumbnail-revalidating'), '1')
+      assert.equal(rStale.headers.get('cache-control'), 'no-store')
+      for (let i = 0; i < 100; i += 1) {
+        const cur = JSON.parse(readFileSync(metaPath, 'utf8')) as { revision: number }
+        if (cur.revision >= 2) break
+        await delay(25)
+      }
+      const rFreshAfterAuto = await fetch(`${baseUrl}/api/sites/demo-app/thumbnail`, {
+        headers: { Authorization: `Bearer ${viewerTok}` },
+      })
+      assert.equal(rFreshAfterAuto.status, 200)
+      assert.equal(rFreshAfterAuto.headers.get('x-thumbnail-revalidating'), null)
+      assert.equal(rFreshAfterAuto.headers.get('cache-control'), 'private, max-age=300')
 
       // 4. Stranger (no ACL) gets 404; unauthenticated gets 401
       const rStranger = await fetch(`${baseUrl}/api/sites/demo-app/thumbnail`, {

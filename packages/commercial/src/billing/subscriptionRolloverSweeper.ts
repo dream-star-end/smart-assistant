@@ -22,7 +22,10 @@
  */
 
 import { rolloverExpiredSubscriptions } from "./subscription.js";
+import { installOrgLedgerPort } from "./orgLedger.js";
 import { rolloverExpiredOrgSubscriptions } from "../org/orgSubscriptions.js";
+
+installOrgLedgerPort();
 import { sweepOrgLowBalance } from "../org/orgLowBalance.js";
 import {
   BILLING_RECONCILIATION_INTERVAL_MS,

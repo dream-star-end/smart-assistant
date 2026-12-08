@@ -1,28 +1,44 @@
 /**
  * api: chat projects and project assets, uploads and signed media, plans / orders / subscriptions.
  *
- * Boot/first-screen methods stay inline for zero startup latency; non-first-screen
- * project asset / payment / subscription mutations load on demand via `projectsLazyImpl`.
+ * All methods delegate through `createLazyApiDomain` to `projectsLazyImpl` so endpoint strings,
+ * payload adapters, and `orgBilling` stay out of the entry static closure while preserving
+ * `api.<method>` identity and `AuthEpochStaleError` safety.
  */
 import type {
-  AuthSession,
-  MediaSignResult,
-  ChatProject,
-  MySubscription,
-} from "../types";
-import {
-  callWithRefresh,
-  AuthEpochStaleError,
-  bearerHeaders,
-  jsonOrThrow,
-} from "./http";
+  BillingSubscriptionMeResponseContract,
+  BillingSubscriptionPlansResponseContract,
+  ChatProjectResponseContract,
+  CreateChatProjectRequestContract,
+  ListChatProjectsResponseContract,
+  PatchChatProjectRequestContract,
+  RestoreChatProjectResponseContract,
+} from "@openclaude/protocol/httpContractsTypes";
 import { createLazyApiDomain } from "./lazyDomain";
+
+/**
+ * OCV5-1151: wire contracts consumed by this domain (type-only → erased, 0 B in the bundle).
+ * The implementations in `projectsLazyImpl` parse responses with exactly these shared types, so a
+ * backend contract change surfaces as a compile error here instead of runtime drift.
+ */
+export type ProjectsApiWireContracts = {
+  listChatProjects: ListChatProjectsResponseContract;
+  createChatProject: { request: CreateChatProjectRequestContract; response: ChatProjectResponseContract };
+  patchChatProject: { request: PatchChatProjectRequestContract; response: ChatProjectResponseContract };
+  restoreChatProject: RestoreChatProjectResponseContract;
+  getMySubscription: BillingSubscriptionMeResponseContract;
+  listSubscriptionPlans: BillingSubscriptionPlansResponseContract;
+};
 
 type ProjectsLazyImpl = typeof import("./projectsLazyImpl").projectsLazyImpl;
 
 const projectsLazyProxy = createLazyApiDomain<ProjectsLazyImpl>(
   () => import("./projectsLazyImpl").then((m) => m.projectsLazyImpl),
   [
+    "listChatProjects",
+    "uploadFile",
+    "mediaSign",
+    "getMySubscription",
     "createChatProject",
     "patchChatProject",
     "deleteChatProject",
@@ -48,82 +64,5 @@ const projectsLazyProxy = createLazyApiDomain<ProjectsLazyImpl>(
 );
 
 export const projectsApi = {
-  // ── 聊天项目（侧栏 facade；绑定看板走 boardProjectId）──
-
-  listChatProjects: (a: AuthSession): Promise<ChatProject[]> =>
-    jsonOrThrow<{ projects: ChatProject[] }>(
-      callWithRefresh(a, (t) =>
-        fetch("/api/chat-projects", { credentials: "include", headers: bearerHeaders(t) }),
-      ),
-    ).then((b) => b.projects || []),
-
-  async uploadFile(
-    a: AuthSession,
-    file: File,
-    opts?: { maxRetries?: number; signal?: AbortSignal; onProgress?: (sent: number, total: number) => void },
-  ): Promise<{ url: string; digest?: string; size?: number; mimeType?: string }> {
-    // Loading the transport must not let this file cross an account switch.
-    const startEpoch = a.snapshot().epoch;
-    const { uploadFile } = await import("./uploadClient");
-    if (a.snapshot().epoch !== startEpoch) throw new AuthEpochStaleError();
-    return uploadFile(a, file, opts);
-  },
-
-  /**
-   * 批量签名容器内媒体路径（POST /api/media-sign，Bearer + cookie dual-verify）。
-   */
-  mediaSign: (a: AuthSession, paths: string[]): Promise<MediaSignResult> =>
-    jsonOrThrow<MediaSignResult>(
-      callWithRefresh(a, (t) =>
-        fetch("/api/media-sign", {
-          method: "POST",
-          credentials: "include",
-          headers: bearerHeaders(t, true),
-          body: JSON.stringify({ paths }),
-        }),
-      ),
-    ),
-
-  /** 当前订阅 + 双钱包余额明细（GET /api/subscription/me，Bearer）。 */
-  getMySubscription: (a: AuthSession): Promise<MySubscription> =>
-    jsonOrThrow<{
-      ok: boolean;
-      data: {
-        subscription: {
-          plan_code: string;
-          plan_name: string;
-          status: string;
-          period_start: string;
-          period_end: string;
-          period_credits: string;
-          monthly_credits: string;
-          price_cents: string;
-          tier: number;
-          paid: boolean;
-        };
-        balance: { wallet: string; period: string; total: string };
-      };
-    }>(
-      callWithRefresh(a, (t) =>
-        fetch("/api/subscription/me", { credentials: "include", headers: bearerHeaders(t) }),
-      ),
-    ).then((b) => ({
-      planCode: b.data.subscription.plan_code,
-      planName: b.data.subscription.plan_name,
-      status: b.data.subscription.status,
-      periodStart: b.data.subscription.period_start,
-      periodEnd: b.data.subscription.period_end,
-      periodCredits: b.data.subscription.period_credits,
-      monthlyCredits: b.data.subscription.monthly_credits,
-      priceCents: b.data.subscription.price_cents,
-      tier: b.data.subscription.tier,
-      paid: b.data.subscription.paid,
-      balance: {
-        wallet: b.data.balance.wallet,
-        period: b.data.balance.period,
-        total: b.data.balance.total,
-      },
-    })),
-
   ...projectsLazyProxy,
 };

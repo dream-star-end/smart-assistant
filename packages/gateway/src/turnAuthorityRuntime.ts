@@ -371,6 +371,44 @@ export class AuthorityStateRuntime {
     this.recordObservedEpoch(sessionKey, placementEpoch)
   }
 
+  /**
+   * OCV5-1156: Advance local head provenance to `placementEpoch` ONLY after an
+   * authorized bridge-signed cross-pool migration has cleared any incompatible
+   * pre-migration head (or confirmed no stale local head exists). Clears stale
+   * quarantine, reset tombstones, and pre-migration queued/durable resets while
+   * keeping B1 intact (never called for unowned legacy disk heads).
+   */
+  adoptAuthorizedMigrationEpoch(sessionKey: string, placementEpoch: number): void {
+    if (!Number.isSafeInteger(placementEpoch) || placementEpoch < 1) return
+    const observed = this.observedAuthorityEpochs.get(sessionKey) ?? 0
+    if (placementEpoch < observed) return
+    const slot = this.slotFor(sessionKey)
+    this.recordOwnedEpoch(sessionKey, placementEpoch)
+    slot.localRev += 1
+    slot.resetTombstone = false
+    slot.quarantined = false
+    slot.quarantinedHead = null
+    slot.ackedFp = null
+    if (
+      slot.desired &&
+      (slot.desired.sourceEpoch === undefined || slot.desired.sourceEpoch < placementEpoch)
+    ) {
+      if (slot.desired.kind === 'reset') {
+        removePendingAuthorityOp(slot.desired.pendingOpId, this.checkpointBaseDir)
+      }
+      slot.desired = null
+    }
+    const staleResetOps = listPendingAuthorityOps(this.checkpointBaseDir).filter(
+      (op) =>
+        op.kind === 'reset' &&
+        op.sessionKey === sessionKey &&
+        (op.expectedPlacementEpoch === undefined || op.expectedPlacementEpoch < placementEpoch),
+    )
+    for (const op of staleResetOps) {
+      removePendingAuthorityOp(op.id, this.checkpointBaseDir)
+    }
+  }
+
   /** B1: Isolate local stale resume head (memory + disk + live runner) upon HTTP 409 conflict. */
   private quarantineOnConflict(
     sessionKey: string,
@@ -697,11 +735,17 @@ export class AuthorityStateRuntime {
       !slot.resetTombstone &&
       !hasPendingDurableReset &&
       (!this.resumeStore.ids.has(sessionKey) || slot.quarantined)
+    const needOwnedEpochConfirm =
+      !needPointer &&
+      !slot.resetTombstone &&
+      !hasPendingDurableReset &&
+      this.resumeStore.ids.has(sessionKey) &&
+      !this.ownedHeadEpochs.has(sessionKey)
     const localHasCheckpoint = peekPendingCheckpoint(sessionKey, this.checkpointBaseDir) !== null
 
-    // Always read authoritative pointer when pointer is missing, quarantined, or we need its
-    // current epoch to safely scope checkpoint read-through (B6).
-    if (needPointer || !localHasCheckpoint) {
+    // Always read authoritative pointer when pointer is missing, quarantined, needs owned-epoch
+    // confirmation after restart, or we need its current epoch to scope checkpoint read-through (B6).
+    if (needPointer || !localHasCheckpoint || needOwnedEpochConfirm) {
       try {
         const fetched = await this.authorityStore.getPointer(this.tenantId, sessionKey)
         const minObserved = this.observedAuthorityEpochs.get(sessionKey) ?? 0
@@ -730,6 +774,20 @@ export class AuthorityStateRuntime {
               restoreAntigravityPromptStateSilently(this.antigravityRootDir, promptState)
               promptStateHydrated = true
             }
+          } else if (
+            !needPointer &&
+            remotePointer &&
+            slot.localRev === startRev &&
+            !slot.resetTombstone &&
+            !hasPendingDurableReset &&
+            remotePointer.nativeSessionId !== null &&
+            remotePointer.nativeSessionId !== '' &&
+            this.resumeStore.ids.get(sessionKey) === remotePointer.nativeSessionId &&
+            toAuthorityEngine(this.resumeStore.provider.get(sessionKey)) === remotePointer.engine
+          ) {
+            // OCV5-1156: Local head + engine match Master's authoritative row verbatim -> confirm
+            // ownedHeadEpochs after restart without weakening B1 for mismatched/legacy heads.
+            this.recordOwnedEpoch(sessionKey, remotePointer.placementEpoch)
           }
         }
       } catch (err) {
@@ -973,6 +1031,19 @@ export class AuthorityStateRuntime {
             if (isConflictErr(err)) {
               if (op.kind === 'reset') {
                 removePendingAuthorityOp(op.pendingOpId, this.checkpointBaseDir)
+              }
+              const currentOwned = this.ownedHeadEpochs.get(sessionKey)
+              if (
+                slot.localRev > op.rev &&
+                currentOwned !== undefined &&
+                currentOwned > (effectiveOp.sourceEpoch ?? 0)
+              ) {
+                log.info('ignoring stale authority conflict superseded by higher owned epoch', {
+                  sessionKey,
+                  staleEpoch: effectiveOp.sourceEpoch ?? null,
+                  currentOwnedEpoch: currentOwned,
+                })
+                continue
               }
               this.quarantineOnConflict(
                 sessionKey,

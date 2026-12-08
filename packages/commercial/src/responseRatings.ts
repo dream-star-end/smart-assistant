@@ -8,6 +8,7 @@
  */
 
 import { query, tx, type QueryRunner } from "./db/queries.js";
+import { decodeTapePayloadAsync } from "./db/tapePayloadCodec.js";
 import { incrImplicitRatingOverridden } from "./admin/metrics.js";
 import type { SignalTrafficClass } from "./analytics/signalTraffic.js";
 
@@ -110,6 +111,24 @@ export async function upsertResponseRating(input: UpsertResponseRatingInput): Pr
   }
 }
 
+async function extractTraceIdFromTapeRecordRow(row: {
+  payload: Buffer;
+  payload_encoding?: string | null;
+  cold_blob_ref?: string | null;
+}): Promise<string | null> {
+  try {
+    const decoded = await decodeTapePayloadAsync(row.payload, row.payload_encoding, {
+      coldBlobRef: row.cold_blob_ref,
+      field: "payload",
+    });
+    const parsed = JSON.parse(decoded.toString("utf8")) as { usage?: { traceId?: unknown } } | null;
+    const tid = parsed?.usage?.traceId;
+    return typeof tid === "string" && tid.length > 0 ? tid : null;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveResponseRatingAttribution(
   input: Pick<
     UpsertResponseRatingInput,
@@ -136,6 +155,7 @@ async function resolveResponseRatingAttribution(
           AND r.user_id='c:' || $1::text
           AND r.session_id=$2
           AND r.msg_id=$3
+          AND r.payload_encoding='raw'
      )
      SELECT c.trace_id,t.dispatch_id
        FROM candidates c
@@ -146,9 +166,53 @@ async function resolveResponseRatingAttribution(
     [input.userId, input.sessionId, input.messageId, input.traceId],
     runner,
   );
+  if (result.rows[0]) {
+    return {
+      traceId: result.rows[0].trace_id,
+      dispatchId: result.rows[0].dispatch_id ?? null,
+    };
+  }
+  if (input.sessionId) {
+    const encodedRows = await query<{
+      payload: Buffer;
+      payload_encoding: string;
+      cold_blob_ref: string | null;
+    }>(
+      `SELECT r.payload, r.payload_encoding, r.cold_blob_ref
+         FROM client_session_turn_tape_records r
+        WHERE r.user_id='c:' || $1::text
+          AND r.session_id=$2
+          AND r.msg_id=$3
+          AND r.payload_encoding <> 'raw'
+        LIMIT 5`,
+      [input.userId, input.sessionId, input.messageId],
+      runner,
+    );
+    const traceIds: string[] = [];
+    for (const row of encodedRows.rows) {
+      const tid = await extractTraceIdFromTapeRecordRow(row);
+      if (tid) traceIds.push(tid);
+    }
+    if (traceIds.length > 0) {
+      const matched = await query<{ trace_id: string; dispatch_id: string | null }>(
+        `SELECT t.trace_id, t.dispatch_id
+           FROM turn_traces t
+          WHERE t.user_id=$1::bigint AND t.trace_id = ANY($2::text[])
+          LIMIT 1`,
+        [input.userId, traceIds],
+        runner,
+      );
+      if (matched.rows[0]) {
+        return {
+          traceId: matched.rows[0].trace_id,
+          dispatchId: matched.rows[0].dispatch_id ?? null,
+        };
+      }
+    }
+  }
   return {
-    traceId: result.rows[0]?.trace_id ?? null,
-    dispatchId: result.rows[0]?.dispatch_id ?? null,
+    traceId: null,
+    dispatchId: null,
   };
 }
 
@@ -502,9 +566,12 @@ export async function listDownRatings(
            WHERE tape.user_id='c:' || r.user_id::text
              AND tape.session_id=r.session_id
              AND tape.msg_id=r.message_id
+             AND tape.payload_encoding='raw'
            LIMIT 1
         )
       ) AS trace_id,
+      r.user_id::text   AS user_id,
+      r.message_id      AS message_id,
       r.session_id,
       r.created_at,
       COALESCE(u.display_name, u.email) AS username,
@@ -522,6 +589,8 @@ export async function listDownRatings(
     tags: string[] | null;
     comment: string | null;
     trace_id: string | null;
+    user_id: string;
+    message_id: string;
     session_id: string | null;
     created_at: Date;
     username: string | null;
@@ -530,6 +599,35 @@ export async function listDownRatings(
 
   const hasMore = r.rows.length > limit;
   const rows = hasMore ? r.rows.slice(0, limit) : r.rows;
+  for (const row of rows) {
+    if (row.trace_id !== null || !row.session_id) continue;
+    const encoded = await query<{
+      payload: Buffer;
+      payload_encoding: string;
+      cold_blob_ref: string | null;
+    }>(
+      `SELECT payload, payload_encoding, cold_blob_ref
+         FROM client_session_turn_tape_records
+        WHERE user_id='c:' || $1::text
+          AND session_id=$2
+          AND msg_id=$3
+          AND payload_encoding <> 'raw'
+        LIMIT 3`,
+      [row.user_id, row.session_id, row.message_id],
+    );
+    const candidateIds: string[] = [];
+    for (const tapeRow of encoded.rows) {
+      const tid = await extractTraceIdFromTapeRecordRow(tapeRow);
+      if (tid) candidateIds.push(tid);
+    }
+    if (candidateIds.length > 0) {
+      const verified = await query<{ trace_id: string }>(
+        "SELECT trace_id FROM turn_traces WHERE user_id=$1::bigint AND trace_id = ANY($2::text[]) LIMIT 1",
+        [row.user_id, candidateIds],
+      );
+      row.trace_id = verified.rows[0]?.trace_id ?? null;
+    }
+  }
   const last = rows[rows.length - 1];
   return {
     rows: rows.map((row) => ({

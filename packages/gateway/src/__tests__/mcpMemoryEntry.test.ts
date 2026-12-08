@@ -10,7 +10,11 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 
-import { resolveMcpMemoryEntry, resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
+import {
+  isMcpMemoryDaemonEnabled,
+  resolveMcpMemoryEntry,
+  resolveMcpMemoryLaunch,
+} from '../mcpMemoryEntry.js'
 
 // A node binary path that never exists → bundle fast path is skipped.
 const NO_NODE = '/nonexistent-oc-test-node'
@@ -30,6 +34,8 @@ describe('resolveMcpMemoryLaunch', () => {
         fallback: 'node-tsx',
         // Use a binary guaranteed to exist so the bundle path is taken.
         nodeBin: process.execPath,
+        // Daemon proxy has its own test below; this one pins the legacy bundle shape.
+        env: { OC_MCP_MEMORY_DAEMON: '0' },
       })
       assert.ok(launch)
       assert.equal(launch.bundled, true)
@@ -70,5 +76,78 @@ describe('resolveMcpMemoryLaunch', () => {
     const launch = resolveMcpMemoryLaunch(undefined, { fallback: 'npx-tsx', nodeBin: NO_NODE })
     assert.ok(entry && launch)
     assert.equal(launch.entry, entry)
+  })
+})
+
+describe('resolveMcpMemoryLaunch — daemon proxy (OCV5-1153)', () => {
+  function layout(withProxy: boolean) {
+    const root = mkdtempSync(path.join(tmpdir(), 'oc-mcp-proxy-launch-'))
+    const ccb = path.join(root, 'claude-code-best')
+    const distDir = path.join(root, 'openclaude/packages/mcp-memory/dist')
+    mkdirSync(ccb, { recursive: true })
+    mkdirSync(distDir, { recursive: true })
+    writeFileSync(path.join(distDir, 'oc-memory-mcp.cjs'), '// bundle\n')
+    if (withProxy) writeFileSync(path.join(distDir, 'oc-memory-proxy.cjs'), '// proxy\n')
+    return { root, ccb, distDir }
+  }
+
+  test('isMcpMemoryDaemonEnabled: default on, 0/false/off/no off', () => {
+    assert.equal(isMcpMemoryDaemonEnabled({}), true)
+    assert.equal(isMcpMemoryDaemonEnabled({ OC_MCP_MEMORY_DAEMON: '1' }), true)
+    for (const v of ['0', 'false', 'off', 'no', ' OFF ']) {
+      assert.equal(isMcpMemoryDaemonEnabled({ OC_MCP_MEMORY_DAEMON: v }), false, v)
+    }
+  })
+
+  test('proxy bundle present + daemon enabled → launch resolves to the thin proxy, same node command', () => {
+    const { root, ccb } = layout(true)
+    try {
+      const launch = resolveMcpMemoryLaunch(ccb, {
+        fallback: 'node-tsx',
+        nodeBin: process.execPath,
+        env: {},
+      })
+      assert.ok(launch)
+      assert.equal(launch.daemonProxy, true)
+      assert.equal(launch.bundled, true)
+      assert.equal(launch.command, process.execPath)
+      assert.equal(launch.args.length, 1)
+      assert.ok(launch.args[0]!.endsWith('oc-memory-proxy.cjs'))
+      assert.equal(launch.entry, launch.args[0])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('OC_MCP_MEMORY_DAEMON=0 → instant rollback to the legacy per-runner bundle', () => {
+    const { root, ccb } = layout(true)
+    try {
+      const launch = resolveMcpMemoryLaunch(ccb, {
+        fallback: 'node-tsx',
+        nodeBin: process.execPath,
+        env: { OC_MCP_MEMORY_DAEMON: '0' },
+      })
+      assert.ok(launch)
+      assert.ok(!launch.daemonProxy)
+      assert.ok(launch.args[0]!.endsWith('oc-memory-mcp.cjs'))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('no proxy bundle next to the server bundle → legacy launch (old builds keep working)', () => {
+    const { root, ccb } = layout(false)
+    try {
+      const launch = resolveMcpMemoryLaunch(ccb, {
+        fallback: 'node-tsx',
+        nodeBin: process.execPath,
+        env: {},
+      })
+      assert.ok(launch)
+      assert.ok(!launch.daemonProxy)
+      assert.ok(launch.args[0]!.endsWith('oc-memory-mcp.cjs'))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

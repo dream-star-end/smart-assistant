@@ -108,6 +108,10 @@ export interface RunCapturedResult {
 
 interface BrokerDispatchDeps {
   env?: NodeJS.ProcessEnv
+  /** Per-connection working directory (daemon mode: never the daemon's own cwd). */
+  cwd?: string
+  /** Per-connection oc_bash job manager (daemon mode); omitted → process-wide default manager. */
+  localSession?: { readonly manager: OcBashJobManager }
   callId?: string
   turnId?: string
 }
@@ -249,6 +253,9 @@ function trackProcessGroup(pid: number): void {
 function untrackProcessGroup(pid: number | undefined): void {
   if (pid && pid > 0) activeProcessGroups.delete(pid)
 }
+
+/** Process-group tracking hooks shared with per-connection sessions (see localCliSession.ts). */
+export const localCliProcessGroupTracker = { track: trackProcessGroup, untrack: untrackProcessGroup }
 
 /** `detached` puts the child in its own process group so a timeout can signal `bash -lc` and its child. */
 export function runCaptured(spec: RunCapturedSpec): Promise<RunCapturedResult> {
@@ -532,8 +539,8 @@ export async function handleOcBash(
     const brokered = await dispatchViaBroker('oc_bash', input, deps, parsed.timeoutMs)
     if (brokered) return brokered
   }
-  const manager = deps?.jobManager ?? defaultOcBashManager
-  const cwd = asText(input.cwd).trim() || undefined
+  const manager = deps?.jobManager ?? deps?.localSession?.manager ?? defaultOcBashManager
+  const cwd = asText(input.cwd).trim() || deps?.cwd || undefined
   const outcome = parsed.command
     ? await manager.startAndWait({
         command: parsed.command,
@@ -584,12 +591,14 @@ async function runLocalRgTool(opts: {
     const brokered = await dispatchViaBroker(opts.toolName, opts.input, opts.deps, OC_BASH_DEFAULT_TIMEOUT_MS)
     if (brokered) return brokered
   }
-  const rg = opts.deps && 'rgBin' in opts.deps ? opts.deps.rgBin ?? null : await resolveRgBin()
+  const rg = opts.deps && 'rgBin' in opts.deps ? opts.deps.rgBin ?? null : await resolveRgBin(opts.deps?.env ?? process.env)
   if (!rg) return textResult('找不到 rg', true)
   const argv = opts.buildArgv(rg)
   const outcome = await runCaptured({
     bin: argv[0]!,
     args: argv.slice(1),
+    ...(opts.deps?.env ? { env: opts.deps.env } : {}),
+    ...(opts.deps?.cwd ? { cwd: opts.deps.cwd } : {}),
     timeoutMs: OC_BASH_DEFAULT_TIMEOUT_MS,
     maxBytes: OC_BASH_MAX_OUTPUT_BYTES,
   })

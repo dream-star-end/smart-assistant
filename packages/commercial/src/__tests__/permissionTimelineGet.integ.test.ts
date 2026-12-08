@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { Pool, type PoolClient } from 'pg'
 
+import '../bootstrap/pgSessionsRuntimeDeps.js'
 import {
   queryPermissionRead,
   readPermissionPromptSnapshot,

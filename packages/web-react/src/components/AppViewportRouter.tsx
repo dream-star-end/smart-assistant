@@ -390,6 +390,7 @@ export function AppWorkspaceMainBranch(props: AppWorkspaceMainBranchProps) {
 export type AppDetailInspectorPaneProps = {
   views: AppRouterViews;
   activeId: string | undefined;
+  activeSess?: ChatSession | undefined;
   demo: boolean;
   auth: AuthSession | null;
   agentId: string;

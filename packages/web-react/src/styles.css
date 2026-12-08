@@ -1,8 +1,5 @@
 @import "tailwindcss";
 @import "@fontsource-variable/inter";
-@import "./styles/prose.css";
-@import "./styles/plugin-store.css";
-@import "./styles/workspace-store.css";
 @theme {
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
     "PingFang SC", "Microsoft YaHei", "HarmonyOS Sans SC", "MiSans", "Noto Sans SC",

@@ -506,12 +506,13 @@ class MockThreeLayerPgPool implements PgTransactionPool {
       !sql.includes('FROM request_finalize_journal') &&
       sql.startsWith('SELECT')
     ) {
-      if (sql.includes('COUNT(*)::int AS profile_used')) {
+      if (sql.includes('AS profile_used')) {
         const pid = String(params[0])
-        const count = db.remoteBindings.filter(
+        const activeRows = db.remoteBindings.filter(
           (b) => b.profileId === pid && b.state !== 'released',
-        ).length
-        return { rows: [{ profile_used: count }], rowCount: 1 }
+        )
+        const groups = new Set(activeRows.map((b) => b.sessionKey))
+        return { rows: [{ profile_used: groups.size, group_lanes: 0 }], rowCount: 1 }
       }
       const uidStr = String(params[0])
       const sessKey = String(params[1])
@@ -1160,7 +1161,7 @@ describe('OCV5-890 B01/B05/B14 production wiring end-to-end verification', () =>
     assert.equal(ptrTurn2.placementEpoch, 2)
     assert.equal(ptrTurn2.poolKind, 'local_container')
     assert.equal(ptrTurn2.migrationState, 'active')
-    assert.equal(ptrTurn2.nativeSessionId, 'native-turn-1')
+    assert.equal(ptrTurn2.nativeSessionId, null, 'OCV5-1156: cross-pool cold_degraded must clear incompatible remote nativeSessionId')
     assert.equal(ptrTurn2.capsuleId, 'a'.repeat(64))
     assert.deepEqual(ptrTurn2.usageBaseline, { inputTokens: 800, outputTokens: 200 })
     const migRecord = await authorityStore.getPlacementMigration(
@@ -1479,7 +1480,7 @@ describe('OCV5-890 B01/B05/B14 production wiring end-to-end verification', () =>
     assert.equal(ptrTurn3?.poolKind, 'remote_pool')
     assert.equal(ptrTurn3?.operationId, verifiedTurn3.executionBackend.operationId)
     assert.equal(ptrTurn3?.profileId, 'prof-remote-1')
-    assert.equal(ptrTurn3?.nativeSessionId, 'native-turn-1', 'commitPlacementMigration must preserve nativeSessionId')
+    assert.equal(ptrTurn3?.nativeSessionId, null, 'OCV5-1156: cross-pool tape_rebuilt must clear incompatible local nativeSessionId')
     assert.equal(ptrTurn3?.capsuleId, 'a'.repeat(64), 'commitPlacementMigration must preserve capsuleId')
     assert.deepEqual(ptrTurn3?.usageBaseline, { inputTokens: 800, outputTokens: 200 })
 

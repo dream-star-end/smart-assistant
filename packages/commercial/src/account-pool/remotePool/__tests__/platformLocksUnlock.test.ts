@@ -9,6 +9,7 @@ import {
 import { computeRemoteCapabilityProfileFromProbe } from '../../remoteBrainPool.js'
 import { computeProbeFingerprintTs } from '../driftCoordinator.js'
 import {
+  computeRemoteSlotGroupId,
   placeRemoteDriverLane,
   type PlaceRemoteDriverLaneOptions,
 } from '../placement.js'
@@ -100,10 +101,12 @@ function makeMockPlacementPool(args: {
     native_session_id: string | null
   }
   readonly usedByProfile?: Record<string, number>
+  readonly groupLanesByProfileAndGroup?: Record<string, Record<string, number>>
   readonly pendingJournalOperationIds?: Set<string>
   readonly onInsertBinding?: (params?: unknown[]) => void
 }): Pool {
   const usedMap = args.usedByProfile ?? {}
+  const groupMap = args.groupLanesByProfileAndGroup ?? {}
   const client = {
     async query(sql: string, params?: unknown[]) {
       const normalized = sql.replace(/\s+/g, ' ').trim()
@@ -132,9 +135,11 @@ function makeMockPlacementPool(args: {
           ? { rows: [args.sticky], rowCount: 1 }
           : { rows: [], rowCount: 0 }
       }
-      if (normalized.includes('SELECT COUNT(*)::int AS profile_used')) {
+      if (normalized.includes('AS profile_used')) {
         const pid = String(params?.[0] ?? '')
-        return { rows: [{ profile_used: usedMap[pid] ?? 0 }], rowCount: 1 }
+        const sg = params?.[1] ? String(params[1]) : ''
+        const groupLanes = sg ? (groupMap[pid]?.[sg] ?? 0) : 0
+        return { rows: [{ profile_used: usedMap[pid] ?? 0, group_lanes: groupLanes }], rowCount: 1 }
       }
       if (normalized.includes('FROM request_finalize_journal')) {
         const opId = String(params?.[2] ?? '')
@@ -461,6 +466,103 @@ describe('OCV5-890 Wave 3: platformLocksUnlock', () => {
           { pool, now: () => nowMs, allowStickyFailover: true },
         ),
       /REMOTE_OPERATION_BILLING_PENDING/,
+    )
+  })
+
+  it('OCV5-1132: swarm workers sharing slotGroupSessionKey share 1 profile slot, co-locate onto full coordinator profile, and unrelated sessions remain capped', async () => {
+    const nowMs = Date.parse('2026-11-25T12:00:00.000Z')
+    const coordSessionKey = 'agent:main:webchat:dm:swarm-coord-1132'
+    const workerSessionKey = 'agent:main:swarm:w1:swarm-coord-1132'
+    const unrelatedSessionKey = 'agent:main:webchat:dm:other-session-1132'
+    const expectedSlotGroupId = computeRemoteSlotGroupId('42', coordSessionKey)
+    assert.match(expectedSlotGroupId, /^sg-[a-f0-9]{16}$/)
+
+    const fullCoordProfile = makeHealthyCandidateRow({
+      profileId: 'prof-coord-full',
+      nodeId: 'node-1',
+      driverId: 'cc',
+      engine: 'claude-code',
+      profileName: 'cc-coord-full',
+      canonicalModel: 'claude-opus-4-6-remote',
+      upstreamModel: 'claude-opus-4-6',
+      nowMs,
+    })
+    const idleOtherProfile = makeHealthyCandidateRow({
+      profileId: 'prof-idle',
+      nodeId: 'node-2',
+      driverId: 'cc',
+      engine: 'claude-code',
+      profileName: 'cc-idle',
+      canonicalModel: 'claude-opus-4-6-remote',
+      upstreamModel: 'claude-opus-4-6',
+      nowMs,
+    })
+
+    // 1) Coordinator gets deterministic slotGroupId in manifest.
+    const coordPool = makeMockPlacementPool({
+      candidates: [fullCoordProfile],
+      usedByProfile: { 'prof-coord-full': 0 },
+    })
+    const coordPlaced = await placeRemoteDriverLane(
+      {
+        uid: '42',
+        containerDbId: '99',
+        dockerId: 'a'.repeat(64),
+        sessionKey: coordSessionKey,
+        canonicalModel: 'claude-opus-4-6-remote',
+        driverId: 'cc',
+      },
+      { pool: coordPool, now: () => nowMs },
+    )
+    assert.equal(coordPlaced.spec.manifest.slotGroupId, expectedSlotGroupId)
+
+    // 2) When prof-coord-full is at cap=5/5 AND hosts coordinator's slotGroupId (group_lanes=1),
+    //    a swarm worker with slotGroupSessionKey=coordSessionKey co-locates onto prof-coord-full
+    //    (even when prof-idle is available!) and receives the exact same slotGroupId!
+    const workerPool = makeMockPlacementPool({
+      candidates: [fullCoordProfile, idleOtherProfile],
+      usedByProfile: { 'prof-coord-full': 5, 'prof-idle': 0 },
+      groupLanesByProfileAndGroup: {
+        'prof-coord-full': { [expectedSlotGroupId]: 1 },
+      },
+    })
+    const workerPlaced = await placeRemoteDriverLane(
+      {
+        uid: '42',
+        containerDbId: '99',
+        dockerId: 'a'.repeat(64),
+        sessionKey: workerSessionKey,
+        slotGroupSessionKey: coordSessionKey,
+        canonicalModel: 'claude-opus-4-6-remote',
+        driverId: 'cc',
+      },
+      { pool: workerPool, now: () => nowMs },
+    )
+    assert.equal(workerPlaced.profileUuid, 'prof-coord-full')
+    assert.equal(workerPlaced.spec.manifest.slotGroupId, expectedSlotGroupId)
+
+    // 3) Unrelated session with ONLY prof-coord-full (5/5, group_lanes=0) MUST be rejected with REMOTE_LANE_CAPACITY_EXHAUSTED.
+    const fullOnlyPool = makeMockPlacementPool({
+      candidates: [fullCoordProfile],
+      usedByProfile: { 'prof-coord-full': 5 },
+      groupLanesByProfileAndGroup: {
+        'prof-coord-full': { [expectedSlotGroupId]: 2 },
+      },
+    })
+    await assert.rejects(
+      () =>
+        placeRemoteDriverLane(
+          {
+            uid: '42',
+            containerDbId: '99',
+            dockerId: 'a'.repeat(64),
+            sessionKey: unrelatedSessionKey,
+            canonicalModel: 'claude-opus-4-6-remote',
+            driverId: 'cc',
+          },
+          { pool: fullOnlyPool, now: () => nowMs },
+        ),
+      /REMOTE_LANE_CAPACITY_EXHAUSTED/,
     )
   })
 })

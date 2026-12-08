@@ -15,7 +15,7 @@ import {
 import { PageHeader } from "../../components";
 import { adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
 import { useAdminPoll } from "../../lib/useAdminPoll";
-import { getAdminPage } from "../../registry";
+import { getAdminPage } from "../../routesMeta";
 import { useAdminRoute } from "../../router";
 import {
   ACTIVE_REPAIR_STATUSES,

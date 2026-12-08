@@ -22,6 +22,7 @@ import {
   stampTapeLifecycle,
 } from "./pgTapeUsageAndRecordHydrate.js";
 import { bigIntNum } from "./sqlHelpers.js";
+import { decodeTapeRecordFieldsAsync } from "../tapePayloadCodec.js";
 import type {
   DirectTapePageHead,
   UnifiedTimelineStatusRow,
@@ -212,7 +213,15 @@ export async function readUnifiedTimelineTapeHeads(
 
 // ── Bash-tail auxiliary reader ───────────────────────────────────────────────
 
-type BashTailProbeRow = DirectTapePageHead & { tape_id: string; probe_bytes: Buffer | null };
+type BashTailProbeRow = DirectTapePageHead & {
+  tape_id: string;
+  probe_bytes?: Buffer | null;
+  payload?: Buffer | null;
+  payload_encoding?: string | null;
+  visible_payload?: Buffer | null;
+  visible_payload_encoding?: string | null;
+  cold_blob_ref?: string | null;
+};
 
 type BashTailCandidate = {
   message: MessageLike;
@@ -244,18 +253,40 @@ const READ_BASH_TAIL_PROBE_ROWS_SQL = `WITH requested(tape_id,lower_ordinal,uppe
  )
  SELECT requested.tape_id,r.msg_id,r.ordinal,r.role,r.ts::text,r.content_sha256,
         ${precomputedTapePayloadBytesSql("r")}::text AS payload_bytes,r.visible_content_sha256,
-        COALESCE(r.visible_payload,r.payload) AS probe_bytes
+        r.payload,r.payload_encoding,r.visible_payload,r.visible_payload_encoding,r.cold_blob_ref
    FROM requested
    JOIN client_session_turn_tape_records r ON r.session_id=$1 AND r.user_id=$2 AND r.tape_id=requested.tape_id
     AND r.ordinal >= requested.lower_ordinal AND r.ordinal < requested.upper_ordinal
   WHERE r.role='runtime-event' AND r.model_sidecar_complete=FALSE
-    AND position(convert_to('bash_output_tail','UTF8') IN COALESCE(r.visible_payload,r.payload)) > 0
+    AND (
+      (r.visible_payload IS NOT NULL AND r.visible_payload_encoding='raw'
+        AND position(convert_to('bash_output_tail','UTF8') IN r.visible_payload) > 0)
+      OR (r.visible_payload IS NULL AND r.payload_encoding='raw'
+        AND position(convert_to('bash_output_tail','UTF8') IN r.payload) > 0)
+      OR (r.visible_payload IS NOT NULL AND r.visible_payload_encoding<>'raw')
+      OR (r.visible_payload IS NULL AND r.payload_encoding<>'raw')
+    )
   ORDER BY requested.tape_id,r.ordinal`;
 
-function collectProbeMatchedHeads(
+async function resolveBashTailProbeBytes(row: BashTailProbeRow): Promise<Buffer | null> {
+  if (row.probe_bytes !== undefined) {
+    return row.probe_bytes === null ? null : Buffer.from(row.probe_bytes);
+  }
+  if (row.payload == null && row.visible_payload == null) return null;
+  const decoded = await decodeTapeRecordFieldsAsync({
+    payload: row.payload ?? Buffer.alloc(0),
+    payload_encoding: row.payload_encoding,
+    visible_payload: row.visible_payload ?? null,
+    visible_payload_encoding: row.visible_payload_encoding,
+    cold_blob_ref: row.cold_blob_ref,
+  });
+  return decoded.visiblePayload ?? decoded.payload;
+}
+
+async function collectProbeMatchedHeads(
   sessionId: string,
   probeRows: BashTailProbeRow[],
-): Array<DirectTapePageHead & { tape_id: string }> {
+): Promise<Array<DirectTapePageHead & { tape_id: string }>> {
   const probesByTape = new Map<string, BashTailProbeRow[]>();
   for (const row of probeRows) {
     const list = probesByTape.get(row.tape_id) ?? [];
@@ -266,8 +297,9 @@ function collectProbeMatchedHeads(
   for (const [tapeId, tapeProbeRows] of probesByTape) {
     try {
       for (const row of tapeProbeRows) {
-        if (row.probe_bytes === null) continue;
-        if (!Buffer.from(row.probe_bytes).toString("utf8").includes("bash_output_tail")) continue;
+        const probeBytes = await resolveBashTailProbeBytes(row);
+        if (probeBytes === null) continue;
+        if (!probeBytes.toString("utf8").includes("bash_output_tail")) continue;
         matched.push({
           tape_id: row.tape_id, msg_id: row.msg_id, ordinal: row.ordinal, role: row.role, ts: row.ts,
           content_sha256: row.content_sha256, payload_bytes: row.payload_bytes,
@@ -299,7 +331,7 @@ async function loadBashTailHeadsByTape(
     READ_BASH_TAIL_INDEXED_HEADS_SQL, windowParams,
   )).rows;
   const probeRows = (await client.query<BashTailProbeRow>(READ_BASH_TAIL_PROBE_ROWS_SQL, windowParams)).rows;
-  const matchedHeads = [...indexedHeads, ...collectProbeMatchedHeads(sessionId, probeRows)];
+  const matchedHeads = [...indexedHeads, ...(await collectProbeMatchedHeads(sessionId, probeRows))];
   matchedHeads.sort((a, b) => a.tape_id.localeCompare(b.tape_id) || a.ordinal - b.ordinal);
   const headsByTape = new Map<string, DirectTapePageHead[]>();
   for (const head of matchedHeads) {

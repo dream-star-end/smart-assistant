@@ -62,7 +62,7 @@ interface MuxSlotState {
 }
 
 const DEFAULT_MAX_CHANNELS_PER_MASTER = 6
-const DEFAULT_MAX_SLOTS_PER_KEY = 4
+const DEFAULT_MAX_SLOTS_PER_KEY = 8
 const DEFAULT_CONNECT_TIMEOUT_MS = 12_000
 const DEFAULT_READY_POLL_MS = 25
 
@@ -164,7 +164,7 @@ export class RemotePoolSshMuxPool implements RemotePoolSshMuxPort {
       1,
       Math.min(9, options.maxChannelsPerMaster ?? DEFAULT_MAX_CHANNELS_PER_MASTER),
     )
-    this.maxSlotsPerKey = Math.max(1, Math.min(8, options.maxSlotsPerKey ?? DEFAULT_MAX_SLOTS_PER_KEY))
+    this.maxSlotsPerKey = Math.max(1, Math.min(16, options.maxSlotsPerKey ?? DEFAULT_MAX_SLOTS_PER_KEY))
     this.connectTimeoutMs = Math.max(1_000, options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS)
     this.readyPollIntervalMs = Math.max(5, options.readyPollIntervalMs ?? DEFAULT_READY_POLL_MS)
     this.spawnMaster = options.spawnMaster ?? defaultSpawnMaster

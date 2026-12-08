@@ -23,6 +23,7 @@ after(async () => {
   }
 });
 
+await import("../bootstrap/pgSessionsRuntimeDeps.js");
 const {
   _prepareLosslessTurnTapeOutsideLocks,
   createPgSessionsBackend,

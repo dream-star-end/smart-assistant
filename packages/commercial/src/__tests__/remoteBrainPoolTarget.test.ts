@@ -4,14 +4,23 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import { assertRemoteCcInteractiveRunner, loadBoxBridgeMod } from '@openclaude/gateway'
+import { defaultRemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
 import {
   buildProvisionPacket,
+  configureRemoteCcGatewayPort,
   placeRemoteLane,
   remoteCcTargetFromPool,
   type RemoteAgentNodeView,
   type RemoteAgentProfileView,
   type RemoteModelOfferView,
 } from '../account-pool/remoteBrainPool.js'
+
+configureRemoteCcGatewayPort({
+  assertRemoteCcInteractiveRunner,
+  loadBoxBridgeMod,
+  defaultRemoteCcTarget,
+})
 
 const CONTROLLER = fileURLToPath(
   new URL('../../../../scripts/agent-remote/cc5-host-controller.py', import.meta.url),

@@ -14,6 +14,7 @@ import { type SkillMetadata, buildAgentSkillStore } from '@openclaude/storage'
 
 import { type GatewayEventBus, eventBus } from './eventBus.js'
 import { createLogger } from './logger.js'
+import { runtimeConfigClient } from './runtimeConfigClient.js'
 import {
   type SkillShadowRankings,
   type SkillShadowRoute,
@@ -94,10 +95,23 @@ export function parseSkillShadowSampleRate(raw: string | undefined): number {
   return Number.isFinite(parsed) && parsed > 0 && parsed <= 1 ? parsed : 0
 }
 
+function resolveEffectiveSkillShadowSampleRate(env: NodeJS.ProcessEnv): number {
+  if (env === process.env) {
+    const hot = runtimeConfigClient.getRuntimeValue(SKILL_SHADOW_ENV)
+    if (typeof hot === 'number') {
+      return Number.isFinite(hot) && hot > 0 && hot <= 1 ? hot : 0
+    }
+    if (typeof hot === 'string') {
+      return parseSkillShadowSampleRate(hot)
+    }
+  }
+  return parseSkillShadowSampleRate(env[SKILL_SHADOW_ENV])
+}
+
 export function readSkillShadowConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): SkillShadowConfig | null {
-  const sampleRate = parseSkillShadowSampleRate(env[SKILL_SHADOW_ENV])
+  const sampleRate = resolveEffectiveSkillShadowSampleRate(env)
   if (sampleRate <= 0) return null
   const masterBaseUrl = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
   const containerToken = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()

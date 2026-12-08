@@ -6,12 +6,19 @@ import type { RemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
 import type { RemotePoolProbeOutput, RemotePoolProbeSpec } from '@openclaude/gateway/remote-pool'
 import { type RemoteProbeSnapshot, validateRemoteProbeSnapshot } from '@openclaude/protocol'
 import type { Pool } from 'pg'
+import { configRegistry } from '../../configRegistry/index.js'
 import {
   claimDriverVerificationRun,
   reapExpiredDriverVerificationRuns,
   recordProductionDriverProbeSnapshot,
 } from './driftCoordinator.js'
 import { executeLiveRemoteDriverProbe } from './liveProbe.js'
+import {
+  type NodeRttProbeFn,
+  measureNodeTransportRtt,
+  reconcileRemoteProfileSlotCounts,
+  recordNodeTransportRtt,
+} from './nodeRttProbe.js'
 import { computeProductionConformanceSuiteDigest } from './profileCutover.js'
 import { assertVerificationRunAuthorized, loadVerificationPolicy } from './verificationBudget.js'
 import { syncProfileOffersCatalogState } from './verificationCatalog.js'
@@ -77,6 +84,8 @@ export interface RemoteDriverDriftSchedulerDeps {
     spec: RemotePoolProbeSpec,
   ) => { probe(context: Record<string, unknown>): Promise<RemotePoolProbeOutput> }
   readonly probeExecutor?: typeof executeLiveRemoteDriverProbe
+  readonly nodeRttProbe?: NodeRttProbeFn
+  readonly syncSlotCounts?: boolean
   readonly driftConfirmRetries?: number
   readonly keyDir?: string
   readonly registryPath?: string
@@ -99,7 +108,7 @@ export interface RemoteDriverDriftSchedulerHandle {
 export function startRemoteDriverDriftScheduler(
   deps: RemoteDriverDriftSchedulerDeps,
 ): RemoteDriverDriftSchedulerHandle {
-  if (process.env.OC_REMOTE_DRIVER_DRIFT_DISABLED === '1') {
+  if (configRegistry.get<boolean>('remote_driver_drift_disabled')) {
     return {
       stop: async () => {},
       runOnce: async () => {},
@@ -112,13 +121,22 @@ export function startRemoteDriverDriftScheduler(
   const initialDelayMs = deps.initialDelayMs ?? DEFAULT_INITIAL_DELAY_MS
   const leaseOwner = deps.leaseOwner ?? `drift-scheduler-${process.pid}`
   const runProbe = deps.probeExecutor ?? executeLiveRemoteDriverProbe
+  const shouldRefreshNodeRtt =
+    deps.nodeRttProbe !== undefined ||
+    (deps.probeExecutor === undefined && deps.probeHostFactory === undefined)
+  const measureNodeRtt: NodeRttProbeFn = deps.nodeRttProbe ?? measureNodeTransportRtt
+  const shouldSyncSlotCounts =
+    deps.syncSlotCounts === true ||
+    (deps.syncSlotCounts !== false &&
+      deps.probeExecutor === undefined &&
+      deps.probeHostFactory === undefined)
   const driftConfirmRetries = Math.max(
     0,
     Math.min(3, Math.floor(deps.driftConfirmRetries ?? DEFAULT_DRIFT_CONFIRM_RETRIES)),
   )
 
   const tick = async (): Promise<void> => {
-    if (stopped) return
+    if (stopped || configRegistry.get<boolean>('remote_driver_drift_disabled')) return
     const suiteDigest = deps.suiteDigest ?? computeProductionConformanceSuiteDigest()
 
     await reapExpiredDriverVerificationRuns(deps.pool)
@@ -137,6 +155,7 @@ export function startRemoteDriverDriftScheduler(
       )
     ).rows
 
+    const refreshedNodes = new Set<string>()
     for (const p of profiles) {
       if (stopped) return
       try {
@@ -219,6 +238,23 @@ export function startRemoteDriverDriftScheduler(
           policySha256: probed.policySha256,
           suiteDigest,
         })
+        if (shouldRefreshNodeRtt && probed.nodeId && !refreshedNodes.has(probed.nodeId)) {
+          refreshedNodes.add(probed.nodeId)
+          const sshHost =
+            typeof probed.profileRow?.ssh_host === 'string' ? probed.profileRow.ssh_host : ''
+          const sshPort = Number(probed.profileRow?.ssh_port ?? 22)
+          const rtt = sshHost
+            ? await measureNodeRtt({ sshHost, sshPort }).catch(() => null)
+            : null
+          await recordNodeTransportRtt(deps.pool, {
+            nodeId: probed.nodeId,
+            rttMsP50: rtt?.rttMsP50 ?? null,
+            rttMsP95: rtt?.rttMsP95 ?? null,
+          }).catch(() => {})
+        }
+        if (shouldSyncSlotCounts) {
+          await reconcileRemoteProfileSlotCounts(deps.pool, p.id).catch(() => {})
+        }
         if (!deps.skipCatalogSync && recorded.executionReady !== p.execution_ready) {
           await syncProfileOffersCatalogState(deps.pool, p.id)
         }

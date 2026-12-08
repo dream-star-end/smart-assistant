@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { LOSSLESS_TURN_TAPE_VERSION } from '@openclaude/protocol'
+import '../bootstrap/pgSessionsRuntimeDeps.js'
 import { createPgSessionsBackend } from '../db/pgSessionsBackend.js'
 /**
  * readSwitchContext 真 PG 集成测试 —— 首轮零 token 崩溃后的"同模型继续不误弹费用确认"。
@@ -877,4 +878,190 @@ test('interrupted first turn and same-dispatch crashed usage_records exempt same
     [uid, sidUrOtherModel, dUrOther],
   )
   assert.equal((await context(uid, sidUrOtherModel, 'box-claude-opus-5-5', 'msg-2')).source, 'unknown')
+})
+
+test('disabled -remote failed-start and consecutive transitions to same logical model stay unchanged while vetoing unrelated routes (OCV5-1137)', async (t) => {
+  if (!ready) return t.skip('Postgres test fixture unavailable')
+  const uid = '919'
+  const isSourceModelRoutable = (m: string) => m !== 'antigravity-gemini-4-neon-remote'
+
+  // 1) Exact repro of webmxe6tlori5ajqx: Turn 1 crashed at 0 tokens on -remote, then -remote was disabled.
+  const sidSingle = 's-disabled-remote-single'
+  await makeSession(uid, sidSingle, [
+    { role: 'user', id: 'msg-1' },
+    ANCHOR,
+    { role: 'user', id: 'msg-2' },
+  ])
+  await addTape({
+    uid,
+    sid: sidSingle,
+    tapeId: 'tape-1',
+    status: 'crashed',
+    usage: ZERO_USAGE('antigravity-gemini-4-neon-remote'),
+    createdAt: 1,
+    finalizedAt: 2,
+    clientMessageId: 'msg-1',
+  })
+  const d1 = await addDispatch({
+    uid,
+    sid: sidSingle,
+    clientMessageId: 'msg-1',
+    model: 'antigravity-gemini-4-neon-remote',
+    outcome: 'crashed',
+  })
+  await query(
+    'UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3',
+    [sidSingle, d1, 'tape-1'],
+  )
+
+  const unchangedSingle = await readSwitchContext({ query } as never, uid, sidSingle, 'msg-2', {
+    targetModel: 'antigravity-gemini-4-neon',
+    targetAgent: 'main',
+    isSourceModelRoutable,
+  })
+  assert.equal(unchangedSingle.source, 'unchanged')
+  assert.equal(unchangedSingle.sourceModel, 'antigravity-gemini-4-neon-remote')
+
+  // If -remote is still routable, manual switch stays unknown.
+  const stillRoutable = await readSwitchContext({ query } as never, uid, sidSingle, 'msg-2', {
+    targetModel: 'antigravity-gemini-4-neon',
+    targetAgent: 'main',
+    isSourceModelRoutable: () => true,
+  })
+  assert.equal(stillRoutable.source, 'unknown')
+
+  // Different logical model or different agent stays unknown.
+  const diffModel = await readSwitchContext({ query } as never, uid, sidSingle, 'msg-2', {
+    targetModel: 'antigravity-gemini-4-carbon',
+    targetAgent: 'main',
+    isSourceModelRoutable,
+  })
+  assert.equal(diffModel.source, 'unknown')
+  const diffAgent = await readSwitchContext({ query } as never, uid, sidSingle, 'msg-2', {
+    targetModel: 'antigravity-gemini-4-neon',
+    targetAgent: 'other-agent',
+    isSourceModelRoutable,
+  })
+  assert.equal(diffAgent.source, 'unknown')
+
+  // 2) Consecutive zero-token crashes across -remote disablement: Turn 1 on disabled -remote, Turn 2 on local, Turn 3 retries local.
+  const sidConsec = 's-disabled-remote-consec'
+  await makeSession(uid, sidConsec, [
+    { role: 'user', id: 'msg-1' },
+    { id: 'a-1', role: 'assistant', _source: 'server', _turnTapeId: 'tape-1', _turnTapeSha256: HEX('b'), _turnTapeComplete: true },
+    { role: 'user', id: 'msg-2' },
+    { id: 'a-2', role: 'assistant', _source: 'server', _turnTapeId: 'tape-2', _turnTapeSha256: HEX('b'), _turnTapeComplete: true },
+    { role: 'user', id: 'msg-3' },
+  ])
+  await addTape({
+    uid,
+    sid: sidConsec,
+    tapeId: 'tape-1',
+    status: 'crashed',
+    usage: ZERO_USAGE('antigravity-gemini-4-neon-remote'),
+    createdAt: 1,
+    finalizedAt: 2,
+    clientMessageId: 'msg-1',
+    turnIndex: 0,
+  })
+  const dc1 = await addDispatch({
+    uid,
+    sid: sidConsec,
+    clientMessageId: 'msg-1',
+    model: 'antigravity-gemini-4-neon-remote',
+    outcome: 'crashed',
+  })
+  await query(
+    'UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3',
+    [sidConsec, dc1, 'tape-1'],
+  )
+  await addTape({
+    uid,
+    sid: sidConsec,
+    tapeId: 'tape-2',
+    status: 'crashed',
+    usage: ZERO_USAGE('antigravity-gemini-4-neon'),
+    createdAt: 3,
+    finalizedAt: 4,
+    clientMessageId: 'msg-2',
+    turnIndex: 1,
+  })
+  const dc2 = await addDispatch({
+    uid,
+    sid: sidConsec,
+    clientMessageId: 'msg-2',
+    model: 'antigravity-gemini-4-neon',
+    outcome: 'crashed',
+  })
+  await query(
+    'UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3',
+    [sidConsec, dc2, 'tape-2'],
+  )
+  const unchangedConsec = await readSwitchContext({ query } as never, uid, sidConsec, 'msg-3', {
+    targetModel: 'antigravity-gemini-4-neon',
+    targetAgent: 'main',
+    isSourceModelRoutable,
+  })
+  assert.equal(unchangedConsec.source, 'unchanged')
+  assert.equal(unchangedConsec.sourceModel, 'antigravity-gemini-4-neon')
+
+  // 3) Prior crash on an UNRELATED model ('cheap') followed by crash on logical model MUST still veto.
+  const sidUnrelated = 's-disabled-remote-unrelated-prior'
+  await makeSession(uid, sidUnrelated, [
+    { role: 'user', id: 'msg-1' },
+    { id: 'a-1', role: 'assistant', _source: 'server', _turnTapeId: 'tape-1', _turnTapeSha256: HEX('b'), _turnTapeComplete: true },
+    { role: 'user', id: 'msg-2' },
+    { id: 'a-2', role: 'assistant', _source: 'server', _turnTapeId: 'tape-2', _turnTapeSha256: HEX('b'), _turnTapeComplete: true },
+    { role: 'user', id: 'msg-3' },
+  ])
+  await addTape({
+    uid,
+    sid: sidUnrelated,
+    tapeId: 'tape-1',
+    status: 'crashed',
+    usage: ZERO_USAGE('cheap'),
+    createdAt: 1,
+    finalizedAt: 2,
+    clientMessageId: 'msg-1',
+    turnIndex: 0,
+  })
+  const du1 = await addDispatch({
+    uid,
+    sid: sidUnrelated,
+    clientMessageId: 'msg-1',
+    model: 'cheap',
+    outcome: 'crashed',
+  })
+  await query(
+    'UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3',
+    [sidUnrelated, du1, 'tape-1'],
+  )
+  await addTape({
+    uid,
+    sid: sidUnrelated,
+    tapeId: 'tape-2',
+    status: 'crashed',
+    usage: ZERO_USAGE('antigravity-gemini-4-neon'),
+    createdAt: 3,
+    finalizedAt: 4,
+    clientMessageId: 'msg-2',
+    turnIndex: 1,
+  })
+  const du2 = await addDispatch({
+    uid,
+    sid: sidUnrelated,
+    clientMessageId: 'msg-2',
+    model: 'antigravity-gemini-4-neon',
+    outcome: 'crashed',
+  })
+  await query(
+    'UPDATE client_session_turn_tapes SET dispatch_id=$2::uuid,attempt_no=1 WHERE session_id=$1 AND tape_id=$3',
+    [sidUnrelated, du2, 'tape-2'],
+  )
+  const vetoedUnrelated = await readSwitchContext({ query } as never, uid, sidUnrelated, 'msg-3', {
+    targetModel: 'antigravity-gemini-4-neon',
+    targetAgent: 'main',
+    isSourceModelRoutable,
+  })
+  assert.equal(vetoedUnrelated.source, 'unknown')
 })

@@ -30,7 +30,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { normalizeTurnErrorCode } from "@openclaude/protocol/browser";
+import { normalizeTurnErrorCode } from "@openclaude/protocol/turnErrorTaxonomy";
 import { createContext, memo, useContext, useEffect, useId, useRef, useState } from "react";
 import type { BlankProbeReport as TimelineBlankReport } from "../../lib/chat/timelineBlankProbe";
 import type { ChatMessage } from "../../lib/chat/model";
@@ -61,6 +61,7 @@ import {
   isStaleSoftBoxReplaySnapshot,
   stripMarkdown,
 } from "../../lib/chat/render";
+import { contextRebuiltDividerLabel } from "../../lib/chat/contextRebuilt";
 import { canRenderPrimaryAssistantMarkdown, normalizeLegacyVisibleFallback } from "../../lib/chat/sanitizeChatMessages";
 import { readUserError } from "../../lib/userErrorView";
 // 从 lib 取(不是 settings/SubscriptionDialog):红卡在首屏同步渲染,静态引订阅弹窗会把弹窗 +
@@ -90,6 +91,7 @@ import { Notice } from "../ui/Notice";
 import { formatDate } from "../ui/TimeAgo";
 import type { ErrorNoticeActionsInput } from "./errorNoticeActions";
 import { ErrorNotice } from "./lazyTurnErrorNotice";
+import { mergedFailureCauseNote, mergedFailureTechnicalDetail } from "./recoveryTimelineReconcile";
 import { agentDisplayName } from "./agentNames";
 import { DelegateProcessListLazy } from "./lazyTimelineCards";
 import { Media } from "./media";
@@ -227,10 +229,10 @@ export type CardCallbacks = {
 
 function buildFeedbackCtx(m: ChatMessage): FeedbackContext {
   return {
-    traceId: m.usage?.traceId ?? null,
+    traceId: m.usage?.traceId ?? m._mergedFailureCause?.requestId ?? null,
     messageId: m.id,
     role: m.role,
-    errorCode: m._errorCode ?? null,
+    errorCode: m._errorCode ?? m._mergedFailureCause?.errorCode ?? readUserError(m._userError)?.code ?? null,
     textPreview: (m.text || "").slice(0, 120),
   };
 }
@@ -1244,12 +1246,13 @@ export function AssistantCard({
       contactAdmin: cb.onFeedback ? () => cb.onFeedback?.(buildFeedbackCtx(msg)) : undefined,
     };
   // 错误码、请求 ID、消息 ID 只进「技术详情」,默认收起。
+  const mergedCauseNote = standaloneError ? mergedFailureCauseNote(msg._mergedFailureCause) : undefined;
   const technicalDetails = presentedError || standaloneError
     ? {
         code: standaloneError?.code ?? msg._errorCode,
-        requestId: msg.usage?.traceId,
+        requestId: msg.usage?.traceId ?? msg._mergedFailureCause?.requestId,
         clientMessageId: msg._clientMessageId,
-        detail: shownDetail,
+        detail: mergedFailureTechnicalDetail(msg._mergedFailureCause, standaloneError?.code ?? msg._errorCode, msg._clientMessageId, shownDetail),
       }
     : undefined;
   // Finalized immutable tapes may contain a deferred runtime batch after the
@@ -1419,6 +1422,7 @@ export function AssistantCard({
             tone="attention"
             className="mt-2.5 max-w-full [overflow-wrap:anywhere]"
             userError={standaloneError}
+            note={mergedCauseNote ? <p data-testid="merged-failure-cause" className="mt-1.5 text-muted">{mergedCauseNote}</p> : undefined}
             actions={errorActions}
             details={technicalDetails}
           />
@@ -1841,15 +1845,6 @@ export function DelegateProgressCard({ msg }: { msg: ChatMessage }) {
       )}
     </div>
   );
-}
-
-function contextRebuiltDividerLabel(msg: ChatMessage): string | null {
-  const text = msg.text ?? "";
-  const isRebuilt =
-    (typeof msg.id === "string" && msg.id.startsWith("sys-ctxrebuild-")) ||
-    /^(?:换了模型引擎，已用最近|原会话没能直接续上，已用最近|已重新加载会话上下文)/.test(text);
-  if (!isRebuilt) return null;
-  return text.includes("换了模型引擎") ? "已切换模型，保留近期对话" : "已衔接近期对话，可继续交流";
 }
 
 // ═══════════════ system ═══════════════

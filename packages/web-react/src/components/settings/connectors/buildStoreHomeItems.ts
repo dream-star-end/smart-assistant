@@ -200,6 +200,7 @@ export function buildStoreHomeItems({
         statusLabel: broken ? "连接异常" : srv.enabled ? "已连接" : "已停用",
         statusTone: broken ? "warning" : srv.enabled ? "success" : "neutral",
         sourceKind: "custom",
+        publishSlug: srv.slug,
         canToggle: true,
       };
     }),

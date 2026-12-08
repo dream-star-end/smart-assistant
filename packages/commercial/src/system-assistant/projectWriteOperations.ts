@@ -203,12 +203,16 @@ export function projectWriteOperations(deps: ProjectWriteOperationDeps): SystemO
         const patch: z.infer<typeof updatePatchSchema> = {}
         const before: { label: string; value: string }[] = []
         const after: { label: string; value: string }[] = []
+        const projectName = safeLabel(current.name, current.id)
         if (parsed.patch.name !== undefined) {
           const name = parseChatProjectName(parsed.patch.name)
           if (!name) throw new SystemOperationRejected('INVALID_INPUT')
           patch.name = name
-          before.push({ label: '项目名称', value: safeLabel(current.name, current.id) })
+          before.push({ label: '项目名称', value: projectName })
           after.push({ label: '项目名称', value: safeLabel(name, current.id) })
+        } else {
+          before.push({ label: '项目名称', value: projectName })
+          after.push({ label: '项目名称', value: projectName })
         }
         if (parsed.patch.color !== undefined) {
           const color = parseChatProjectOptionalText(parsed.patch.color, CHAT_PROJECT_COLOR_MAX)
@@ -282,7 +286,26 @@ export function projectWriteOperations(deps: ProjectWriteOperationDeps): SystemO
             const exists = await query('SELECT 1 FROM chat_projects WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL', [args.projectId, own], runner)
             throw new SystemOperationRejected((exists.rowCount ?? 0) > 0 ? 'CONFLICT' : 'NOT_FOUND')
           }
-          return { completion: 'done', summary: '已更新项目信息。', effectReference: `project:${args.projectId}` }
+          const origName = safeLabel(execution.preview.before.find(f => f.label === '项目名称')?.value, args.projectId, 80)
+          const details: string[] = []
+          if (args.patch.name !== undefined) details.push(`更名为「${safeLabel(args.patch.name, args.projectId, 80)}」`)
+          if (args.patch.archived !== undefined) details.push(args.patch.archived ? '已归档' : '已取消归档')
+          if (args.patch.pinned !== undefined) details.push(args.patch.pinned ? '已置顶' : '已取消置顶')
+          if (args.patch.color !== undefined) details.push(args.patch.color ? `颜色设为 ${safeLabel(args.patch.color, '-', 40)}` : '颜色恢复默认')
+          if (args.patch.instructions !== undefined) details.push(args.patch.instructions ? '已更新项目指令' : '已清空项目指令')
+          let summary: string
+          if (details.length === 1 && args.patch.archived !== undefined) {
+            summary = args.patch.archived ? `已归档项目「${origName}」。` : `已取消归档项目「${origName}」。`
+          } else if (details.length === 1 && args.patch.pinned !== undefined) {
+            summary = args.patch.pinned ? `已置顶项目「${origName}」。` : `已取消置顶项目「${origName}」。`
+          } else if (details.length === 1 && args.patch.name !== undefined) {
+            summary = `已将项目「${origName}」更名为「${safeLabel(args.patch.name, args.projectId, 80)}」。`
+          } else if (details.length > 0) {
+            summary = `已更新项目「${origName}」：${details.join('、')}。`
+          } else {
+            summary = `已更新项目「${origName}」。`
+          }
+          return { completion: 'done', summary, effectReference: `project:${args.projectId}` }
         })
       },
     },
@@ -355,9 +378,10 @@ export function projectWriteOperations(deps: ProjectWriteOperationDeps): SystemO
               runner,
             )
           }
+          const restoredName = safeLabel(execution.preview.before.find(f => f.label === '项目名称')?.value, args.projectId, 80)
           return {
             completion: 'done',
-            summary: relinked > 0 ? `已恢复项目并重新关联 ${relinked} 个会话。` : '已恢复项目。',
+            summary: relinked > 0 ? `已恢复项目「${restoredName}」并重新关联 ${relinked} 个会话。` : `已恢复项目「${restoredName}」。`,
             effectReference: `project:${args.projectId}`,
           }
         })
@@ -431,7 +455,8 @@ export function projectWriteOperations(deps: ProjectWriteOperationDeps): SystemO
           )).rows.map(r => r.id)
           const manifest: ChatProjectDeletedManifest = { sessionIds, assetIds, pausedCronJobIds: [], at: now() }
           await query('UPDATE chat_projects SET deleted_manifest = $3 WHERE id = $1 AND user_id = $2', [args.projectId, own, JSON.stringify(manifest)], runner)
-          return { completion: 'done', summary: '已删除该项目（原会话已保留为未分组）。', effectReference: `project:${args.projectId}` }
+          const deletedName = safeLabel(execution.preview.before.find(f => f.label === '项目名称')?.value, args.projectId, 80)
+          return { completion: 'done', summary: `已删除项目「${deletedName}」（原会话已保留为未分组）。`, effectReference: `project:${args.projectId}` }
         })
       },
     },

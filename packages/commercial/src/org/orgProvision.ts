@@ -20,6 +20,7 @@
 
 import type { PoolClient } from "pg";
 import { createOrg } from "./orgs.js";
+import { getOrgLedgerPort } from "../db/orgLedgerPort.js";
 import { grantOrgSubscriptionTx } from "./orgSubscriptions.js";
 import { enqueueAlert } from "../admin/alertOutbox.js";
 import { EVENTS } from "../admin/alertEvents.js";
@@ -62,11 +63,8 @@ export async function fulfillOrgProvisionTx(
   input: FulfillOrgProvisionInput,
 ): Promise<FulfillOrgProvisionResult> {
   // 1) 锁 payer 行:串行化同付款人的并发开通 + 校验 payer 存在。
-  const u = await client.query<{ id: string }>(
-    "SELECT id::text AS id FROM users WHERE id = $1::bigint FOR UPDATE",
-    [input.payerUserId],
-  );
-  if (u.rows.length === 0) {
+  const payerExists = await getOrgLedgerPort().lockPayerUserInTx(client, input.payerUserId);
+  if (!payerExists) {
     throw new TypeError(`org_provision order ${input.orderNo}: payer ${input.payerUserId} not found`);
   }
 
@@ -99,7 +97,10 @@ export async function fulfillOrgProvisionTx(
   });
 
   // 4) 回填 orders.org_id → 开通单归入新 org(与 org 订阅/加席单对称,进 org 订单历史)。
-  await client.query("UPDATE orders SET org_id = $1::bigint WHERE id = $2::bigint", [org.id, input.orderId]);
+  await getOrgLedgerPort().bindProvisionedOrderOrgInTx(client, {
+    orgId: org.id,
+    orderId: input.orderId,
+  });
 
   return { created: true, orgId: org.id };
 }

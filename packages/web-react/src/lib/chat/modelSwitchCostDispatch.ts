@@ -1,4 +1,4 @@
-import { formatMessageReplyPrompt } from '@openclaude/protocol/browser'
+import { formatMessageReplyPrompt } from "@openclaude/protocol/messageReplyTypes";
 import type { AuthorizeSwitch, SwitchAuthorization } from '../../hooks/useModelSwitchCost'
 import type { OfflineItem } from './socket'
 import type { ChatSession } from './model'

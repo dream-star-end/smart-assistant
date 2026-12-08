@@ -84,6 +84,7 @@ export interface StartInboundSessionDeps {
   localExecutionOverride: typeof localExecutionOverride
   userSentTurnFrames: WeakSet<object>
   sessionStartFailureCode: (err: unknown) => string
+  sessionStartFailureErrorCode: (code: string) => OutboundError['code']
   sessionStartFailureMessage: (code: string) => string
   getDispatchContext: typeof getDispatchContext
   savePendingCheckpointWithGeneration: typeof savePendingCheckpointWithGeneration
@@ -190,6 +191,7 @@ export async function startInboundSession(opts: {
   const rejectSessionStart = (err: unknown): undefined => {
     if (!deps.userSentTurnFrames.has(frame)) throw err
     const code = deps.sessionStartFailureCode(err)
+    const message = deps.sessionStartFailureMessage(code)
     host.log.warn(
       'session create failed; turn rejected',
       { sessionKey, code, traceId: turnTraceId },
@@ -198,9 +200,9 @@ export async function startInboundSession(opts: {
     opts.deliverEarlyReject({
       sessionKey,
       userId: turnOpts.activeUserId,
-      code: 'engine_error',
-      message: deps.sessionStartFailureMessage(code),
-      legacyErrorText: `[error] ${deps.sessionStartFailureMessage(code)}`,
+      code: deps.sessionStartFailureErrorCode(code),
+      message,
+      legacyErrorText: `[error] ${message}`,
     })
     return undefined
   }

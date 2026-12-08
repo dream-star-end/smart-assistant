@@ -488,17 +488,124 @@ def resolve_cli_model(base_model, effort_val=""):
         return cand
     return base_model
 
+_db_baseline_cache = {}
+_PLANNER_RESPONSE_STEP_TYPE = 15
+_STEP_STATUS_DONE = 3
+_THINKING_POLL_SEC = 0.12
+
+def _stat_file_stamp(p):
+    try:
+        st = os.lstat(str(p))
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            return None
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+
+def _read_pb_varint(buf, pos, end):
+    val = 0
+    shift = 0
+    while pos < end and shift < 64:
+        b = buf[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, pos
+        shift += 7
+    return None, pos
+
+def _skip_pb_field(buf, pos, end, wire_type):
+    if wire_type == 0:
+        v, pos = _read_pb_varint(buf, pos, end)
+        return None if v is None else pos
+    if wire_type == 1:
+        return pos + 8 if pos + 8 <= end else None
+    if wire_type == 2:
+        ln, pos = _read_pb_varint(buf, pos, end)
+        if ln is None or ln < 0 or pos + ln > end:
+            return None
+        return pos + ln
+    if wire_type == 5:
+        return pos + 4 if pos + 4 <= end else None
+    return None
+
+def _extract_planner_thinking(payload):
+    if not isinstance(payload, (bytes, bytearray, memoryview)) or not payload:
+        return ""
+    buf = bytes(payload)
+    end = len(buf)
+    pos = 0
+    extracted = ""
+    while pos < end:
+        tag, pos = _read_pb_varint(buf, pos, end)
+        if tag is None:
+            break
+        fnum = tag >> 3
+        wtype = tag & 7
+        if fnum == 20 and wtype == 2:
+            ln, pos = _read_pb_varint(buf, pos, end)
+            if ln is None or ln < 0 or pos + ln > end:
+                break
+            sub_end = pos + ln
+            spos = pos
+            thinking = ""
+            raw_thinking = ""
+            while spos < sub_end:
+                stag, spos = _read_pb_varint(buf, spos, sub_end)
+                if stag is None:
+                    break
+                sfnum = stag >> 3
+                swtype = stag & 7
+                if sfnum in (3, 16) and swtype == 2:
+                    sln, spos = _read_pb_varint(buf, spos, sub_end)
+                    if sln is None or sln < 0 or spos + sln > sub_end:
+                        break
+                    text = buf[spos : spos + sln].decode("utf-8", errors="replace")
+                    if sfnum == 3:
+                        thinking = text
+                    else:
+                        raw_thinking = text
+                    spos += sln
+                else:
+                    nxt = _skip_pb_field(buf, spos, sub_end, swtype)
+                    if nxt is None:
+                        break
+                    spos = nxt
+            if thinking or raw_thinking:
+                extracted = thinking or raw_thinking
+            pos = sub_end
+        else:
+            nxt = _skip_pb_field(buf, pos, end, wtype)
+            if nxt is None:
+                break
+            pos = nxt
+    return extracted
+
 def compute_db_baseline(resume_id):
     if not resume_id:
         return -1
     db_file = cli_home_dir / "conversations" / f"{resume_id}.db"
-    if not db_file.is_file():
+    db_stamp = _stat_file_stamp(db_file)
+    if db_stamp is None:
+        _db_baseline_cache.pop(resume_id, None)
         return -1
+    wal_stamp = _stat_file_stamp(pathlib.Path(f"{db_file}-wal"))
+    cached = _db_baseline_cache.get(resume_id)
+    if cached is not None and cached[0] == db_stamp and cached[1] == wal_stamp:
+        return cached[2]
     try:
         conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=1.0)
         try:
-            row = conn.execute("SELECT COALESCE(MAX(idx), -1) FROM steps").fetchone()
-            return int(row[0]) if row and row[0] is not None else -1
+            if cached is not None and cached[0][:2] == db_stamp[:2] and cached[2] >= 0:
+                row = conn.execute("SELECT MAX(idx) FROM steps WHERE idx >= ?", (cached[2],)).fetchone()
+                val = int(row[0]) if row and row[0] is not None else cached[2]
+            else:
+                row = conn.execute("SELECT COALESCE(MAX(idx), -1) FROM steps").fetchone()
+                val = int(row[0]) if row and row[0] is not None else -1
+            if len(_db_baseline_cache) >= 64:
+                _db_baseline_cache.clear()
+            _db_baseline_cache[resume_id] = (db_stamp, wal_stamp, val)
+            return val
         finally:
             conn.close()
     except Exception:
@@ -742,6 +849,57 @@ def spawn_cli(resume_id, effort_val="", wait_init=True):
                 return {"path": target_path, "pretoolObserved": True}
         return {"path": target_path, "pretoolObserved": False}
 
+    thinking_lock = threading.Lock()
+    thinking_state = {"stamp": None, "emitted_by_step": {}, "done_steps": set(), "last_turn_seq": 0}
+
+    def poll_thinking_once(force_tseq=None):
+        with state_lock:
+            cid = conv_id
+            active = turn_in_flight
+            tseq = force_tseq if force_tseq is not None else active_turn_seq
+            min_step = max(0, launch_baseline + 1)
+        if not cid or (not active and force_tseq is None):
+            return
+        db_file = cli_home_dir / "conversations" / f"{cid}.db"
+        db_stamp = _stat_file_stamp(db_file)
+        if db_stamp is None:
+            return
+        wal_stamp = _stat_file_stamp(pathlib.Path(f"{db_file}-wal"))
+        combined = (db_stamp, wal_stamp)
+        with thinking_lock:
+            if thinking_state["last_turn_seq"] != tseq:
+                thinking_state["last_turn_seq"] = tseq
+                thinking_state["stamp"] = None
+            if thinking_state["stamp"] == combined:
+                return
+            try:
+                conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=0.1)
+                try:
+                    rows = conn.execute(
+                        "SELECT idx, status, step_payload FROM steps WHERE idx >= ? AND step_type = ? ORDER BY idx",
+                        (min_step, _PLANNER_RESPONSE_STEP_TYPE),
+                    ).fetchall()
+                finally:
+                    conn.close()
+            except Exception:
+                return
+            thinking_state["stamp"] = combined
+            for sidx, status, payload in rows:
+                if type(sidx) is not int or sidx < min_step or sidx in thinking_state["done_steps"]:
+                    continue
+                thought = _extract_planner_thinking(payload)
+                emitted = thinking_state["emitted_by_step"].get(sidx, 0)
+                if len(thought) > emitted:
+                    delta = thought[emitted:]
+                    thinking_state["emitted_by_step"][sidx] = len(thought)
+                    emit({"ev": "cli_thinking", "turnSeq": tseq, "stepIndex": sidx, "delta": delta})
+                if status == _STEP_STATUS_DONE:
+                    thinking_state["done_steps"].add(sidx)
+
+    def watch_thinking():
+        while not reader_done.wait(timeout=_THINKING_POLL_SEC):
+            poll_thinking_once()
+
     def read_out():
         global conv_id, child, turn_in_flight, interrupted_flag, pending_interrupt_cmd, seen_max_step_idx, pending_prompt_inject
         try:
@@ -763,6 +921,26 @@ def spawn_cli(resume_id, effort_val="", wait_init=True):
                     step = parsed.get("step_update")
                     if isinstance(step, dict) and type(step.get("step_index")) is int:
                         seen_max_step_idx = max(seen_max_step_idx, int(step["step_index"]))
+                    if isinstance(step, dict) and step.get("step_type") in ("agent_response", "tool"):
+                        sidx_pre = step.get("step_index")
+                        has_direct_think = any(
+                            isinstance(step.get(k), str) and len(step.get(k)) > 0
+                            for k in ("thinking_delta", "thought_delta", "reasoning_delta", "thinking", "thought", "reasoning")
+                        )
+                        if has_direct_think and type(sidx_pre) is int:
+                            with thinking_lock:
+                                cur_len = thinking_state["emitted_by_step"].get(sidx_pre, 0)
+                                for k in ("thinking_delta", "thought_delta", "reasoning_delta"):
+                                    if isinstance(step.get(k), str) and step.get(k):
+                                        thinking_state["emitted_by_step"][sidx_pre] = cur_len + len(step[k])
+                                        break
+                                else:
+                                    for k in ("thinking", "thought", "reasoning"):
+                                        if isinstance(step.get(k), str) and len(step[k]) > cur_len:
+                                            thinking_state["emitted_by_step"][sidx_pre] = len(step[k])
+                                            break
+                        else:
+                            poll_thinking_once()
                     if isinstance(step, dict) and step.get("step_type") == "tool":
                         tinfo = step.get("tool_info")
                         if isinstance(tinfo, dict):
@@ -785,6 +963,7 @@ def spawn_cli(resume_id, effort_val="", wait_init=True):
                         finished_prompt_inject = pending_prompt_inject
                         pending_prompt_inject = None
                 if is_result:
+                    poll_thinking_once(force_tseq=tseq)
                     if finished_prompt_inject is not None:
                         res_obj = parsed.get("result") if isinstance(parsed.get("result"), dict) else {}
                         res_status = str(res_obj.get("status") or "").strip().upper()
@@ -824,6 +1003,7 @@ def spawn_cli(resume_id, effort_val="", wait_init=True):
 
     threading.Thread(target=read_err, daemon=True).start()
     threading.Thread(target=read_out, daemon=True).start()
+    threading.Thread(target=watch_thinking, daemon=True).start()
     if wait_init:
         wait_sec = _resolve_resume_init_wait_sec() if resume_id else NEW_SESSION_INIT_WAIT_SEC
         if wait_sec > 0.0:

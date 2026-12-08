@@ -251,6 +251,8 @@ export type HydratedTapeRow = {
   role: string;
   content_sha256: string;
   payload: Buffer;
+  payload_encoding?: string | null;
+  cold_blob_ref?: string | null;
   cost_credits: string;
   delegate_costs: unknown;
 };
@@ -280,8 +282,11 @@ export interface DirectTapeSourceRecord {
   role: string;
   content_sha256: string;
   payload: Buffer;
+  payload_encoding?: string | null;
   visible_payload: Buffer | null;
+  visible_payload_encoding?: string | null;
   visible_content_sha256: string | null;
+  cold_blob_ref?: string | null;
 }
 
 export interface DirectTapeVisibleHead {
@@ -412,8 +417,11 @@ export type StagedRecordRow = {
   ts: string;
   content_sha256: string;
   payload: Buffer;
+  payload_encoding?: string | null;
   visible_payload: Buffer | null;
+  visible_payload_encoding?: string | null;
   visible_content_sha256: string | null;
+  cold_blob_ref?: string | null;
   model_sidecar_complete: boolean;
 };
 

@@ -1,3 +1,4 @@
+import "../../styles/workspace-store.css";
 import {
   ChevronDown,
   ChevronLeft,

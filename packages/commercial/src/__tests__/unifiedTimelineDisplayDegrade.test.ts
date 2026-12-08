@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import type { Pool } from "pg";
+import "../bootstrap/pgSessionsRuntimeDeps.js";
 import { createPgSessionsBackend } from "../db/pgSessionsBackend.js";
 import { resetTapeDisplayDegradeLogForTests } from "../db/visibleFinalize.js";
 
@@ -570,7 +571,7 @@ test("bash-tail probe never decodes bytes in SQL and survives invalid UTF-8 tool
         visible_content_sha256: sha256(semantic),
       }],
     }),
-    ["AS probe_bytes", { rows: [{
+    ["r.model_sidecar_complete=FALSE", { rows: [{
       tape_id: "tape-failed",
       msg_id: "rt-poison",
       ordinal: 7,
@@ -579,7 +580,11 @@ test("bash-tail probe never decodes bytes in SQL and survives invalid UTF-8 tool
       content_sha256: "e".repeat(64),
       payload_bytes: String(tailBytes.length),
       visible_content_sha256: sha256(tailBytes),
-      probe_bytes: tailBytes,
+      payload: tailBytes,
+      payload_encoding: "raw",
+      visible_payload: tailBytes,
+      visible_payload_encoding: "raw",
+      cold_blob_ref: null,
     }] }],
     ["ordinal=ANY($4::int[])", { rows: [{
       msg_id: "rt-poison",
@@ -602,14 +607,15 @@ test("bash-tail probe never decodes bytes in SQL and survives invalid UTF-8 tool
     true,
     "no SQL-side UTF-8 decode may remain on the timeline read path",
   );
-  const probe = sqlCalls.find((call) => call.sql.includes("AS probe_bytes"));
+  const probe = sqlCalls.find((call) => call.sql.includes("r.model_sidecar_complete=FALSE"));
   assert.ok(probe, "sidecar-incomplete bypass must fetch raw bytes for a JS-side probe");
   assert.equal(probe.sql.includes("model_sidecar_complete=FALSE"), true);
   // PG has no strpos(bytea, bytea) — only position(bytea IN bytea). The mock
   // pool cannot catch that; the integ test below runs the statement for real.
   assert.equal(/\bstrpos\(/.test(probe.sql), false, "strpos has no bytea overload");
   assert.equal(
-    /position\(\s*convert_to\('bash_output_tail','UTF8'\)\s*IN\s+COALESCE\(r\.visible_payload,r\.payload\)\s*\)\s*>\s*0/.test(probe.sql),
+    /position\(\s*convert_to\('bash_output_tail','UTF8'\)\s*IN\s+r\.visible_payload\s*\)\s*>\s*0/.test(probe.sql)
+      && /position\(\s*convert_to\('bash_output_tail','UTF8'\)\s*IN\s+r\.payload\s*\)\s*>\s*0/.test(probe.sql),
     true,
     "byte-level probe must be position(bytea IN bytea)",
   );
@@ -753,7 +759,7 @@ test("invalid UTF-8 probe bytes on one tape leave other tapes on the page intact
         visible_content_sha256: sha256(cleanSemantic),
       },
     ] }],
-    ["AS probe_bytes", { rows: [
+    ["r.model_sidecar_complete=FALSE", { rows: [
       {
         tape_id: "tape-poison",
         msg_id: "rt-poison",
@@ -763,7 +769,11 @@ test("invalid UTF-8 probe bytes on one tape leave other tapes on the page intact
         content_sha256: "e".repeat(64),
         payload_bytes: String(poisonTail.length),
         visible_content_sha256: sha256(poisonTail),
-        probe_bytes: poisonTail,
+        payload: poisonTail,
+        payload_encoding: "raw",
+        visible_payload: poisonTail,
+        visible_payload_encoding: "raw",
+        cold_blob_ref: null,
       },
       {
         tape_id: "tape-clean",
@@ -774,7 +784,11 @@ test("invalid UTF-8 probe bytes on one tape leave other tapes on the page intact
         content_sha256: "f".repeat(64),
         payload_bytes: String(cleanTail.length),
         visible_content_sha256: sha256(cleanTail),
-        probe_bytes: cleanTail,
+        payload: cleanTail,
+        payload_encoding: "raw",
+        visible_payload: cleanTail,
+        visible_payload_encoding: "raw",
+        cold_blob_ref: null,
       },
       {
         // Defensive shape: unusable probe bytes must be skipped per tape
@@ -787,7 +801,11 @@ test("invalid UTF-8 probe bytes on one tape leave other tapes on the page intact
         content_sha256: "0".repeat(64),
         payload_bytes: "1",
         visible_content_sha256: null,
-        probe_bytes: null,
+        payload: null,
+        payload_encoding: "raw",
+        visible_payload: null,
+        visible_payload_encoding: "raw",
+        cold_blob_ref: null,
       },
     ] }],
     ["ordinal=ANY($4::int[])", (_sql: string, params: unknown[]) => ({
