@@ -18,7 +18,7 @@ import {
   decodeTapeRecordFieldsAsync,
   encodeTapePayload,
   normalizeTapePayloadEncoding,
-} from "./tapePayloadCodec.js";
+} from "../tapePayloadCodec.js";
 import type {
   DirectTapePageHead,
   TapeRecordPayload,

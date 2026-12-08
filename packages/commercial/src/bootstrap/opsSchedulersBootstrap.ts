@@ -49,7 +49,7 @@ import {
   readLocalCasObjectBySha256,
   registerDefaultTapeColdBlobStore,
   type TapeColdBlobStore,
-} from "../db/sessions/tapePayloadCodec.js";
+} from "../db/tapePayloadCodec.js";
 import { startTapeJobScheduler } from "../db/tapeJobScheduler.js";
 import type { LeaderBundle } from "../deploy/leaderBundle.js";
 import {

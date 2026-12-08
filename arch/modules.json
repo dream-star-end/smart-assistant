@@ -1209,11 +1209,14 @@
    "layer": "F5",
    "match": [
     "packages/web-react/src/App.tsx",
+    "packages/web-react/src/AppShellGate.tsx",
+    "packages/web-react/src/AuthenticatedWorkspace.tsx",
     "packages/web-react/src/appLazyViews.tsx",
     "packages/web-react/src/main.tsx",
     "packages/web-react/src/registerSW.ts",
     "packages/web-react/src/components/AppDialogs.tsx",
     "packages/web-react/src/components/AppViewportRouter.tsx",
+    "packages/web-react/src/components/LandingTutorialOverlay.tsx",
     "packages/web-react/src/admin/main.tsx",
     "packages/web-react/src/admin/AdminApp.tsx",
     "packages/web-react/src/admin/AdminShell.tsx"

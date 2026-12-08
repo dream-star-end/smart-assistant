@@ -18,7 +18,7 @@ import {
   settleFinalizedTurnControls,
 } from "./pgAutoRecoveryPolicy.js";
 import { withTx } from "./sqlHelpers.js";
-import { decodeTapePayloadAsync } from "./tapePayloadCodec.js";
+import { decodeTapePayloadAsync } from "../tapePayloadCodec.js";
 import type { DispatchAdmissionBackend } from "./types.js";
 
 export {

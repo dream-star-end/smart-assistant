@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { TurnWaiveReason } from '@openclaude/protocol'
 import { expandHydratedRuntimeBatch } from '../db/runtimeBatch.js'
-import { decodeTapePayloadAsync } from '../db/sessions/tapePayloadCodec.js'
+import { decodeTapePayloadAsync } from '../db/tapePayloadCodec.js'
 import { PERMANENT_CODEX_WAIVER_PREFIX } from './billingContracts.js'
 
 export type TurnWaiverPolicyDecision =

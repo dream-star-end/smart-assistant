@@ -15,7 +15,7 @@ import { foldSyntheticServiceRestartTape } from "../serviceRestartLiveFold.js";
 import type { PgSessionsDeps } from "./deps.js";
 import { userVisiblePhysicalPayload } from "./pgTapeSanitizeAndEncode.js";
 import { bigIntNum, sha256Bytes, withTx } from "./sqlHelpers.js";
-import { decodeTapePayloadAsync } from "./tapePayloadCodec.js";
+import { decodeTapePayloadAsync } from "../tapePayloadCodec.js";
 import type {
   LateDelegateRootDecision,
   LosslessTurnTapeHeaderRow,

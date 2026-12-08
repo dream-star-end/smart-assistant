@@ -16,7 +16,7 @@ import type { PgSessionsDeps } from "./deps.js";
 import { hydrateTurnTapeMessages } from "./pgTapeHydrateReader.js";
 import { userVisiblePhysicalPayload } from "./pgTapeSanitizeAndEncode.js";
 import { bigIntNum } from "./sqlHelpers.js";
-import { decodeTapePayloadAsync } from "./tapePayloadCodec.js";
+import { decodeTapePayloadAsync } from "../tapePayloadCodec.js";
 import type {
   FiniteModelContextState,
   FiniteModelRecord,

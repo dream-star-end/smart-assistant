@@ -22,7 +22,7 @@ import {
   stampTapeLifecycle,
 } from "./pgTapeUsageAndRecordHydrate.js";
 import { bigIntNum } from "./sqlHelpers.js";
-import { decodeTapeRecordFieldsAsync } from "./tapePayloadCodec.js";
+import { decodeTapeRecordFieldsAsync } from "../tapePayloadCodec.js";
 import type {
   DirectTapePageHead,
   UnifiedTimelineStatusRow,

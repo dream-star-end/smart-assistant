@@ -15,7 +15,7 @@ import {
   parseDelegateCosts,
 } from "./pgTapeUsageAndRecordHydrate.js";
 import { bigIntNum, sha256Bytes } from "./sqlHelpers.js";
-import { decodeTapePayloadAsync, decodeTapeRecordFieldsAsync } from "./tapePayloadCodec.js";
+import { decodeTapePayloadAsync, decodeTapeRecordFieldsAsync } from "../tapePayloadCodec.js";
 import type {
   DirectTapeHeader,
   DirectTapePageHead,

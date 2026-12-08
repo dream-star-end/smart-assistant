@@ -32,7 +32,7 @@ import {
 import {
   decodeTapePayloadAsync,
   normalizeTapePayloadEncoding,
-} from "./tapePayloadCodec.js";
+} from "../tapePayloadCodec.js";
 import {
   TurnTapeRecoveryLockUpgrade,
   type LosslessTurnTapeFinalizeResult,

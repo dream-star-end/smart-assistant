@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
 import { resolveLogicalModelId } from '@openclaude/protocol'
 import { readFailedStartSource } from './modelSwitchCostFailedStart.js'
-import { decodeTapePayloadAsync } from './sessions/tapePayloadCodec.js'
+import { decodeTapePayloadAsync } from './tapePayloadCodec.js'
 
 export interface SwitchContext {
   revision: number

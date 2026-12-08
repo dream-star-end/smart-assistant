@@ -26,7 +26,7 @@ import {
   scheduleLiveUnitCheckpoint,
   upsertLiveUnitCheckpoint,
 } from "./liveUnitCheckpoints.js";
-import { decodeTapePayloadAsync } from "./sessions/tapePayloadCodec.js";
+import { decodeTapePayloadAsync } from "./tapePayloadCodec.js";
 
 export const LIVE_UNITS_READ_MAX_ROWS = 4_000;
 export const LIVE_UNITS_READ_MAX_BYTES = 8 * 1024 * 1024;
@@ -2185,56 +2185,159 @@ export async function pruneRetiredLiveFrames(
   };
 }
 
-function buildLegacyRetiredPruneEligibleSql(
-  deadStreamFallbackDaysParam: string,
-  sessionInactiveDaysParam: string,
-): string {
-  return `(
-    s.source='gateway'
-    AND s.projection_source='live'
-    AND s.dispatch_id IS NULL
-    AND s.provenance ? 'retired_at'
-    AND NOT EXISTS (
-      SELECT 1 FROM turn_dispatches d
-       WHERE d.session_id=s.session_id
-         AND ('c:' || d.user_id::text)=s.user_id
-         AND d.status IN ('accepted','admitted','rejecting')
+interface LegacyRetiredCandidateRow {
+  stream_key: string;
+  user_id: string;
+  session_id: string;
+  retired_at_raw: string | null;
+  legacy_eligible: boolean;
+}
+
+interface LegacyRetiredLockedRow {
+  stream_key: string;
+  retired_at_raw: string | null;
+  legacy_eligible: boolean;
+}
+
+async function scanLegacyRetiredCandidates(
+  pool: Pool,
+  streamScanLimit: number,
+  afterStreamKey: string | null,
+  deadStreamFallbackDays: number,
+  sessionInactiveDays: number,
+): Promise<LegacyRetiredCandidateRow[]> {
+  return (
+    await pool.query<LegacyRetiredCandidateRow>(
+      `SELECT s.stream_key,
+              s.user_id,
+              s.session_id,
+              s.provenance->>'retired_at' AS retired_at_raw,
+              (
+                s.source='gateway'
+                AND s.projection_source='live'
+                AND s.dispatch_id IS NULL
+                AND s.provenance ? 'retired_at'
+                AND NOT EXISTS (
+                  SELECT 1 FROM turn_dispatches d
+                   WHERE d.session_id=s.session_id
+                     AND ('c:' || d.user_id::text)=s.user_id
+                     AND d.status IN ('accepted','admitted','rejecting')
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM turn_recovery_jobs rj
+                   WHERE ('c:' || rj.user_id::text)=s.user_id
+                     AND rj.session_id=s.session_id
+                     AND rj.status IN ('queued','leased','sent','forwarded')
+                )
+                AND (
+                  EXISTS (
+                    SELECT 1 FROM client_session_turn_tapes t
+                     WHERE t.session_id=s.session_id
+                       AND t.user_id=s.user_id
+                       AND t.finalized_at IS NOT NULL
+                       AND EXISTS (
+                         SELECT 1 FROM client_session_turn_tape_records r
+                          WHERE r.session_id=t.session_id
+                            AND r.user_id=t.user_id
+                            AND r.tape_id=t.tape_id
+                            AND COALESCE(r.payload_bytes, octet_length(r.payload)) > 0
+                       )
+                  )
+                  OR (
+                    COALESCE(
+                      (SELECT MAX(fr.created_at) FROM client_session_live_frames fr WHERE fr.stream_key=s.stream_key),
+                      s.updated_at
+                    ) < NOW() - ($3::integer * INTERVAL '1 day')
+                    AND NOT EXISTS (
+                      SELECT 1 FROM client_sessions cs
+                       WHERE cs.id=s.session_id
+                         AND cs.user_id=s.user_id
+                         AND GREATEST(cs.last_at, cs.updated_at) >=
+                             floor(EXTRACT(EPOCH FROM (NOW() - ($4::integer * INTERVAL '1 day'))) * 1000)::bigint
+                    )
+                  )
+                )
+              ) AS legacy_eligible
+         FROM client_session_live_streams s
+        WHERE s.source='gateway'
+          AND s.projection_source='live'
+          AND s.dispatch_id IS NULL
+          AND s.provenance ? 'retired_at'
+          AND ($2::text IS NULL OR s.stream_key > $2)
+        ORDER BY s.stream_key ASC
+        LIMIT $1`,
+      [streamScanLimit, afterStreamKey, deadStreamFallbackDays, sessionInactiveDays],
     )
-    AND NOT EXISTS (
-      SELECT 1 FROM turn_recovery_jobs rj
-       WHERE ('c:' || rj.user_id::text)=s.user_id
-         AND rj.session_id=s.session_id
-         AND rj.status IN ('queued','leased','sent','forwarded')
+  ).rows;
+}
+
+async function lockLegacyRetiredStreamsInTx(
+  client: PoolClient,
+  streamKeys: string[],
+  deadStreamFallbackDays: number,
+  sessionInactiveDays: number,
+): Promise<LegacyRetiredLockedRow[]> {
+  return (
+    await client.query<LegacyRetiredLockedRow>(
+      `SELECT s.stream_key,
+              s.provenance->>'retired_at' AS retired_at_raw,
+              (
+                s.source='gateway'
+                AND s.projection_source='live'
+                AND s.dispatch_id IS NULL
+                AND s.provenance ? 'retired_at'
+                AND NOT EXISTS (
+                  SELECT 1 FROM turn_dispatches d
+                   WHERE d.session_id=s.session_id
+                     AND ('c:' || d.user_id::text)=s.user_id
+                     AND d.status IN ('accepted','admitted','rejecting')
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM turn_recovery_jobs rj
+                   WHERE ('c:' || rj.user_id::text)=s.user_id
+                     AND rj.session_id=s.session_id
+                     AND rj.status IN ('queued','leased','sent','forwarded')
+                )
+                AND (
+                  EXISTS (
+                    SELECT 1 FROM client_session_turn_tapes t
+                     WHERE t.session_id=s.session_id
+                       AND t.user_id=s.user_id
+                       AND t.finalized_at IS NOT NULL
+                       AND EXISTS (
+                         SELECT 1 FROM client_session_turn_tape_records r
+                          WHERE r.session_id=t.session_id
+                            AND r.user_id=t.user_id
+                            AND r.tape_id=t.tape_id
+                            AND COALESCE(r.payload_bytes, octet_length(r.payload)) > 0
+                       )
+                  )
+                  OR (
+                    COALESCE(
+                      (SELECT MAX(fr.created_at) FROM client_session_live_frames fr WHERE fr.stream_key=s.stream_key),
+                      s.updated_at
+                    ) < NOW() - ($2::integer * INTERVAL '1 day')
+                    AND NOT EXISTS (
+                      SELECT 1 FROM client_sessions cs
+                       WHERE cs.id=s.session_id
+                         AND cs.user_id=s.user_id
+                         AND GREATEST(cs.last_at, cs.updated_at) >=
+                             floor(EXTRACT(EPOCH FROM (NOW() - ($3::integer * INTERVAL '1 day'))) * 1000)::bigint
+                    )
+                  )
+                )
+              ) AS legacy_eligible
+         FROM client_session_live_streams s
+        WHERE s.stream_key = ANY($1::text[])
+          AND s.source='gateway'
+          AND s.projection_source='live'
+          AND s.dispatch_id IS NULL
+          AND s.provenance ? 'retired_at'
+        ORDER BY s.stream_key ASC
+        FOR UPDATE`,
+      [streamKeys, deadStreamFallbackDays, sessionInactiveDays],
     )
-    AND (
-      EXISTS (
-        SELECT 1 FROM client_session_turn_tapes t
-         WHERE t.session_id=s.session_id
-           AND t.user_id=s.user_id
-           AND t.finalized_at IS NOT NULL
-           AND EXISTS (
-             SELECT 1 FROM client_session_turn_tape_records r
-              WHERE r.session_id=t.session_id
-                AND r.user_id=t.user_id
-                AND r.tape_id=t.tape_id
-                AND COALESCE(r.payload_bytes, octet_length(r.payload)) > 0
-           )
-      )
-      OR (
-        COALESCE(
-          (SELECT MAX(fr.created_at) FROM client_session_live_frames fr WHERE fr.stream_key=s.stream_key),
-          s.updated_at
-        ) < NOW() - (${deadStreamFallbackDaysParam}::integer * INTERVAL '1 day')
-        AND NOT EXISTS (
-          SELECT 1 FROM client_sessions cs
-           WHERE cs.id=s.session_id
-             AND cs.user_id=s.user_id
-             AND GREATEST(cs.last_at, cs.updated_at) >=
-                 floor(EXTRACT(EPOCH FROM (NOW() - (${sessionInactiveDaysParam}::integer * INTERVAL '1 day'))) * 1000)::bigint
-        )
-      )
-    )
-  )`;
+  ).rows;
 }
 
 /**
@@ -2295,40 +2398,14 @@ export async function pruneLegacyRetiredLiveFrames(
   let afterStreamKey: string | null = null;
   let frameBatchesUsed = 0;
 
-  const scanEligibleSql = buildLegacyRetiredPruneEligibleSql("$3", "$4");
-  const lockEligibleSql = buildLegacyRetiredPruneEligibleSql("$2", "$3");
-
   for (let scanPage = 0; scanPage < maxBatches; scanPage += 1) {
-    const candidates: Array<{
-      stream_key: string;
-      user_id: string;
-      session_id: string;
-      retired_at_raw: string | null;
-      legacy_eligible: boolean;
-    }> = (
-      await pool.query<{
-        stream_key: string;
-        user_id: string;
-        session_id: string;
-        retired_at_raw: string | null;
-        legacy_eligible: boolean;
-      }>(
-        `SELECT s.stream_key,
-                s.user_id,
-                s.session_id,
-                s.provenance->>'retired_at' AS retired_at_raw,
-                ${scanEligibleSql} AS legacy_eligible
-           FROM client_session_live_streams s
-          WHERE s.source='gateway'
-            AND s.projection_source='live'
-            AND s.dispatch_id IS NULL
-            AND s.provenance ? 'retired_at'
-            AND ($2::text IS NULL OR s.stream_key > $2)
-          ORDER BY s.stream_key ASC
-          LIMIT $1`,
-        [streamScanLimit, afterStreamKey, deadStreamFallbackDays, sessionInactiveDays],
-      )
-    ).rows;
+    const candidates = await scanLegacyRetiredCandidates(
+      pool,
+      streamScanLimit,
+      afterStreamKey,
+      deadStreamFallbackDays,
+      sessionInactiveDays,
+    );
     if (candidates.length === 0) break;
     afterStreamKey = candidates[candidates.length - 1]!.stream_key;
 
@@ -2371,26 +2448,12 @@ export async function pruneLegacyRetiredLiveFrames(
             [group.numericUid, group.sessionId],
           );
 
-          const locked = (
-            await client.query<{
-              stream_key: string;
-              retired_at_raw: string | null;
-              legacy_eligible: boolean;
-            }>(
-              `SELECT s.stream_key,
-                      s.provenance->>'retired_at' AS retired_at_raw,
-                      ${lockEligibleSql} AS legacy_eligible
-                 FROM client_session_live_streams s
-                WHERE s.stream_key = ANY($1::text[])
-                  AND s.source='gateway'
-                  AND s.projection_source='live'
-                  AND s.dispatch_id IS NULL
-                  AND s.provenance ? 'retired_at'
-                ORDER BY s.stream_key ASC
-                FOR UPDATE`,
-              [group.streamKeys, deadStreamFallbackDays, sessionInactiveDays],
-            )
-          ).rows;
+          const locked = await lockLegacyRetiredStreamsInTx(
+            client,
+            group.streamKeys,
+            deadStreamFallbackDays,
+            sessionInactiveDays,
+          );
 
           const verifiedKeys: string[] = [];
           for (const row of locked) {

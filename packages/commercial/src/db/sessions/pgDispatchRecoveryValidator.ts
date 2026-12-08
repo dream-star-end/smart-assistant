@@ -18,7 +18,7 @@ import {
   terminalTurnRecordErrorCode,
 } from "../sessionRecoveryEvidence.js";
 import { recoveryWithoutCheckpointIsProven } from "./pgAutoRecoveryPolicy.js";
-import { decodeTapePayloadAsync } from "./tapePayloadCodec.js";
+import { decodeTapePayloadAsync } from "../tapePayloadCodec.js";
 import type { AdmitUserTurnInput, AdmitUserTurnResult } from "./types.js";
 
 export type RecoveryConfig = NonNullable<AdmitUserTurnInput["recovery"]>;

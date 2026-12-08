@@ -24,7 +24,7 @@ import {
   unifiedTimelineTapeFallbackMessages,
 } from "./pgTimelineAuxReader.js";
 import { bigIntNum, sha256Bytes } from "./sqlHelpers.js";
-import { decodeTapeRecordFieldsAsync } from "./tapePayloadCodec.js";
+import { decodeTapeRecordFieldsAsync } from "../tapePayloadCodec.js";
 import type {
   DirectTapeSourceRecord,
   DirectTapeVisibleHead,

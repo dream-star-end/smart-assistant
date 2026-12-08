@@ -5,7 +5,7 @@ import {
   decodeTapePayload,
   encodeColdCasEnvelope,
   type TapeColdBlobStore,
-} from "./tapePayloadCodec.js";
+} from "../tapePayloadCodec.js";
 
 export const DEFAULT_TAPE_COLD_ARCHIVE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const MIN_TAPE_COLD_ARCHIVE_INTERVAL_MS = 60_000;
@@ -185,6 +185,97 @@ async function prepareAndVerifyRecordOffload(
  * into CAS, verify SHA-256 read-back, and then replace large inline bytea columns
  * with empty placeholder + cold_blob_ref + 'cold_cas' encoding inside a short tx.
  */
+async function archiveSingleColdTape(
+  pool: Pool,
+  tape: ColdCandidateTapeRow,
+  options: ArchiveColdTurnTapesOptions,
+): Promise<{ archivedRecords: number; reclaimedPayloadBytes: number; skippedRecords: number }> {
+  const records = (
+    await pool.query<ColdCandidateRecordRow>(
+      `SELECT ordinal, content_sha256, payload, payload_encoding,
+              visible_payload, visible_payload_encoding, visible_content_sha256
+         FROM client_session_turn_tape_records
+        WHERE session_id=$1 AND user_id=$2 AND tape_id=$3
+          AND payload_encoding <> 'cold_cas'
+          AND (octet_length(payload) > 0 OR visible_payload IS NOT NULL)
+        ORDER BY ordinal`,
+      [tape.session_id, tape.user_id, tape.tape_id],
+    )
+  ).rows;
+  if (records.length === 0) {
+    return { archivedRecords: 0, reclaimedPayloadBytes: 0, skippedRecords: 0 };
+  }
+
+  let skippedRecords = 0;
+  const verified: VerifiedColdOffload[] = [];
+  for (const rec of records) {
+    try {
+      verified.push(await prepareAndVerifyRecordOffload(rec, options.store));
+    } catch (err) {
+      skippedRecords += 1;
+      options.onError?.(err);
+    }
+  }
+  if (verified.length === 0) {
+    return { archivedRecords: 0, reclaimedPayloadBytes: 0, skippedRecords };
+  }
+
+  let tapeArchived = 0;
+  let reclaimedPayloadBytes = 0;
+  await withTx(pool, async (client) => {
+    const lockRow = (
+      await client.query<{ finalized_at: string | null }>(
+        `SELECT finalized_at::text
+           FROM client_session_turn_tapes
+          WHERE session_id=$1 AND user_id=$2 AND tape_id=$3
+          FOR UPDATE`,
+        [tape.session_id, tape.user_id, tape.tape_id],
+      )
+    ).rows[0];
+    if (!lockRow || lockRow.finalized_at === null) return;
+
+    const ordinals = verified.map((v) => v.ordinal);
+    const coldBlobRefs = verified.map((v) => v.coldBlobRef);
+    const rawPayloadBytes = verified.map((v) => v.rawPayloadBytes);
+    const rawVisibleBytes = verified.map((v) => v.rawVisibleBytes);
+    const reclaimedByOrdinal = new Map(verified.map((v) => [v.ordinal, v.reclaimedBytes]));
+
+    const res = await client.query<{ ordinal: number }>(
+      `UPDATE client_session_turn_tape_records AS r
+          SET cold_blob_ref = v.cold_blob_ref,
+              payload = ''::bytea,
+              payload_encoding = 'cold_cas',
+              visible_payload = NULL,
+              visible_payload_encoding = 'cold_cas',
+              payload_bytes = COALESCE(r.payload_bytes, v.raw_payload_bytes),
+              visible_payload_bytes = COALESCE(r.visible_payload_bytes, v.raw_visible_bytes)
+         FROM unnest($4::int[], $5::text[], $6::int[], $7::int[])
+              AS v(ordinal, cold_blob_ref, raw_payload_bytes, raw_visible_bytes)
+        WHERE r.session_id = $1
+          AND r.user_id = $2
+          AND r.tape_id = $3
+          AND r.ordinal = v.ordinal
+          AND r.payload_encoding <> 'cold_cas'
+        RETURNING r.ordinal`,
+      [
+        tape.session_id,
+        tape.user_id,
+        tape.tape_id,
+        ordinals,
+        coldBlobRefs,
+        rawPayloadBytes,
+        rawVisibleBytes,
+      ],
+    );
+    tapeArchived = res.rowCount ?? 0;
+    for (const row of res.rows) {
+      reclaimedPayloadBytes += reclaimedByOrdinal.get(row.ordinal) ?? 0;
+    }
+  });
+
+  return { archivedRecords: tapeArchived, reclaimedPayloadBytes, skippedRecords };
+}
+
 export async function archiveColdTurnTapes(
   pool: Pool,
   options: ArchiveColdTurnTapesOptions,
@@ -221,76 +312,12 @@ export async function archiveColdTurnTapes(
   let skippedRecords = 0;
 
   for (const tape of candidateTapes) {
-    const records = (
-      await pool.query<ColdCandidateRecordRow>(
-        `SELECT ordinal, content_sha256, payload, payload_encoding,
-                visible_payload, visible_payload_encoding, visible_content_sha256
-           FROM client_session_turn_tape_records
-          WHERE session_id=$1 AND user_id=$2 AND tape_id=$3
-            AND payload_encoding <> 'cold_cas'
-            AND (octet_length(payload) > 0 OR visible_payload IS NOT NULL)
-          ORDER BY ordinal`,
-        [tape.session_id, tape.user_id, tape.tape_id],
-      )
-    ).rows;
-    if (records.length === 0) continue;
-
-    const verified: VerifiedColdOffload[] = [];
-    for (const rec of records) {
-      try {
-        verified.push(await prepareAndVerifyRecordOffload(rec, options.store));
-      } catch (err) {
-        skippedRecords += 1;
-        options.onError?.(err);
-      }
-    }
-    if (verified.length === 0) continue;
-
-    let tapeArchived = 0;
-    await withTx(pool, async (client) => {
-      const lockRow = (
-        await client.query<{ finalized_at: string | null }>(
-          `SELECT finalized_at::text
-             FROM client_session_turn_tapes
-            WHERE session_id=$1 AND user_id=$2 AND tape_id=$3
-            FOR UPDATE`,
-          [tape.session_id, tape.user_id, tape.tape_id],
-        )
-      ).rows[0];
-      if (!lockRow || lockRow.finalized_at === null) return;
-
-      for (const item of verified) {
-        const res = await client.query(
-          `UPDATE client_session_turn_tape_records
-              SET cold_blob_ref = $5,
-                  payload = ''::bytea,
-                  payload_encoding = 'cold_cas',
-                  visible_payload = NULL,
-                  visible_payload_encoding = 'cold_cas',
-                  payload_bytes = COALESCE(payload_bytes, $6),
-                  visible_payload_bytes = COALESCE(visible_payload_bytes, $7)
-            WHERE session_id=$1 AND user_id=$2 AND tape_id=$3 AND ordinal=$4
-              AND payload_encoding <> 'cold_cas'`,
-          [
-            tape.session_id,
-            tape.user_id,
-            tape.tape_id,
-            item.ordinal,
-            item.coldBlobRef,
-            item.rawPayloadBytes,
-            item.rawVisibleBytes,
-          ],
-        );
-        if ((res.rowCount ?? 0) === 1) {
-          tapeArchived += 1;
-          reclaimedPayloadBytes += item.reclaimedBytes;
-        }
-      }
-    });
-
-    if (tapeArchived > 0) {
+    const res = await archiveSingleColdTape(pool, tape, options);
+    skippedRecords += res.skippedRecords;
+    if (res.archivedRecords > 0) {
       archivedTapes += 1;
-      archivedRecords += tapeArchived;
+      archivedRecords += res.archivedRecords;
+      reclaimedPayloadBytes += res.reclaimedPayloadBytes;
     }
   }
 

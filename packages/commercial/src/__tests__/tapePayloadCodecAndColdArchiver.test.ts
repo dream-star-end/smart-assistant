@@ -24,7 +24,7 @@ import {
   readLocalCasObjectBySha256,
   registerDefaultTapeColdBlobStore,
   type TapeColdBlobStore,
-} from "../db/sessions/tapePayloadCodec.js";
+} from "../db/tapePayloadCodec.js";
 
 function sha256(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -143,7 +143,8 @@ describe("tapeColdArchiver (OCV5-1145 1.2 Phase B)", () => {
         }
         if (sql.includes("UPDATE client_session_turn_tape_records")) {
           updates.push({ sql, params });
-          return { rows: [], rowCount: 1 };
+          const ordinals = Array.isArray(params[3]) ? (params[3] as number[]) : [Number(params[3])];
+          return { rows: ordinals.map((ordinal) => ({ ordinal })), rowCount: ordinals.length };
         }
         throw new Error(`unexpected sql: ${sql}`);
       };
@@ -166,10 +167,13 @@ describe("tapeColdArchiver (OCV5-1145 1.2 Phase B)", () => {
       assert.equal(res.reclaimedPayloadBytes, encodedPayload.bytes.length + encodedVisible.bytes.length);
 
       assert.equal(updates.length, 1);
-      const coldBlobRef = String(updates[0]!.params[4]);
+      const coldBlobRefs = updates[0]!.params[4] as string[];
+      const rawPayloadBytesArr = updates[0]!.params[5] as number[];
+      const rawVisibleBytesArr = updates[0]!.params[6] as Array<number | null>;
+      const coldBlobRef = String(coldBlobRefs[0]);
       assert.match(coldBlobRef, /^cas:\/\/sha256\/[0-9a-f]{64}$/);
-      assert.equal(updates[0]!.params[5], rawPayload.length);
-      assert.equal(updates[0]!.params[6], rawVisible.length);
+      assert.equal(rawPayloadBytesArr[0], rawPayload.length);
+      assert.equal(rawVisibleBytesArr[0], rawVisible.length);
       assert.match(updates[0]!.sql, /payload_encoding = 'cold_cas'/);
       assert.match(updates[0]!.sql, /visible_payload = NULL/);
 
