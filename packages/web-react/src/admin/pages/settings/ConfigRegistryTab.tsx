@@ -180,9 +180,8 @@ export function ConfigRegistryTab({
       {/* 筛选栏：Tier / Domain / 来源 / 关键词 */}
       <FilterBar className="justify-between">
         <div className="flex flex-wrap items-center gap-2">
-          <div
-            className="inline-flex items-center gap-1 rounded-lg bg-surface p-0.5"
-            role="group"
+          <fieldset
+            className="m-0 inline-flex items-center gap-1 rounded-lg border-0 bg-surface p-0.5"
             aria-label="按配置层级筛选"
           >
             {TIER_FILTERS.map((tf) => {
@@ -203,7 +202,7 @@ export function ConfigRegistryTab({
                 </button>
               );
             })}
-          </div>
+          </fieldset>
 
           <SelectFilter
             label="Domain"

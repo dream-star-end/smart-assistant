@@ -176,7 +176,7 @@ describe("GET /internal/v3/runtime-config", () => {
     assert.equal(res1.getHeader(CONFIG_EPOCH_HEADER), "42");
     assert.equal(res1.getHeader("cache-control"), "no-store");
     const etag = res1.getHeader("etag");
-    assert.ok(etag && etag.startsWith('"rc-v1-42-') && etag.endsWith('"'));
+    assert.ok(etag?.startsWith('"rc-v1-42-') && etag.endsWith('"'));
 
     const payload = res1.getJson<{
       schema_version: number;

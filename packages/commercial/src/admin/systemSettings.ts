@@ -1066,7 +1066,7 @@ export async function rollbackSystemSetting(
     let rowDesc: string | null = reason;
 
     if (shouldDeleteRow) {
-      await client.query(`DELETE FROM system_settings WHERE key = $1`, [key]);
+      await client.query("DELETE FROM system_settings WHERE key = $1", [key]);
     } else {
       const upsert = await client.query<{
         value: unknown;
@@ -1181,7 +1181,7 @@ export async function previewSystemSetting(
   if (db && provenanceBefore !== "l0_gate_blocked") {
     try {
       const r = await db.query<{ value: unknown }>(
-        `SELECT value FROM system_settings WHERE key = $1 LIMIT 1`,
+        "SELECT value FROM system_settings WHERE key = $1 LIMIT 1",
         [key],
       );
       if (r.rows.length > 0) {

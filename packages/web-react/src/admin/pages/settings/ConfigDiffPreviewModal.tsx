@@ -134,8 +134,8 @@ export function ConfigPreviewCard({ preview }: { preview: ConfigPreviewResult })
             <span>变更提醒（{preview.warnings.length}）</span>
           </div>
           <ul className="list-disc space-y-1 pl-5 text-caption text-muted">
-            {preview.warnings.map((w, idx) => (
-              <li key={idx}>{w}</li>
+            {preview.warnings.map((w) => (
+              <li key={w}>{w}</li>
             ))}
           </ul>
         </div>

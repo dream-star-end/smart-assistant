@@ -925,7 +925,7 @@ export class ConfigSyncBus {
 
     const exponent = Math.min(this.reconnectAttempt, 16);
     const delayMs = Math.min(
-      this.reconnectBaseMs * Math.pow(2, exponent),
+      this.reconnectBaseMs * 2 ** exponent,
       this.reconnectMaxMs,
     );
     this.reconnectAttempt += 1;

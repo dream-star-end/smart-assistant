@@ -242,7 +242,7 @@ export const BAD_SPECS = [
     put('packages/commercial/src/configRegistry/specs.ts', DEFAULT_SPECS_TS)
     put(
       'packages/commercial/src/admin/systemSettings.ts',
-      `export const KEY_SCHEMAS = { registered_l1: true, upstream_api_token: true } as const\n`,
+      'export const KEY_SCHEMAS = { registered_l1: true, upstream_api_token: true } as const\n',
     )
     red = runInProc(['--root', dir, '--enforce'])
     assert.equal(red.status, 1)
