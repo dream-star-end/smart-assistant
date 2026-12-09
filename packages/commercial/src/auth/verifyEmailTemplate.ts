@@ -26,7 +26,7 @@ export interface VerifyEmailContent {
   html: string;
 }
 
-const BRAND = "OpenClaude";
+const BRAND = "从简";
 const SITE = "claudeai.chat";
 
 function renderText(input: VerifyEmailInput): string {

@@ -4,7 +4,7 @@ description: Generate ordinary videos with durable local MiniMax H3 jobs and min
 priority: 4
 ---
 
-# MiniMax media in OpenClaude commercial
+# MiniMax media in Clarvy (从简)
 
 Video goes to Muse first: try `oc-muse video` (see `oc-muse --help`). If it reports
 `MUSE_NOT_ENABLED` or `MUSE_BRIDGE_OFFLINE`, tell the user Muse is unavailable, then
@@ -29,7 +29,7 @@ mmx image generate --prompt "赛博朋克城市夜景，16:9" --aspect-ratio 16:
 ### Speech / TTS
 
 ```bash
-mmx speech synthesize --text "欢迎使用 OpenClaude MiniMax 媒体能力" --model speech-2.8-turbo --out minimax-output/voiceover.mp3
+mmx speech synthesize --text "欢迎使用从简 MiniMax 媒体能力" --model speech-2.8-turbo --out minimax-output/voiceover.mp3
 ```
 
 ### Music

@@ -137,4 +137,4 @@ python3 scripts/ab_test_eval.py --plan \
 
 - 上游仓库：[nimrodfisher/data-analytics-skills](https://github.com/nimrodfisher/data-analytics-skills)（`03-data-analysis-investigation/ab-test-analysis`）
 - 开源协议：MIT License（详见同目录 [LICENSE](LICENSE)）
-- OpenClaude 平台适配：保留原版 SRM → 主指标 → 护栏指标 → 商业建议方法论，升级重构为基于 `scipy.stats`/`numpy` 的全功能 `scripts/ab_test_eval.py`（支持 CSV 与汇总参数、Z/Welch t/Mann-Whitney U、置信区间、观测功效与样本量规划），并补充中文商业实验结论报告模板。
+- 从简平台适配：保留原版 SRM → 主指标 → 护栏指标 → 商业建议方法论，升级重构为基于 `scipy.stats`/`numpy` 的全功能 `scripts/ab_test_eval.py`（支持 CSV 与汇总参数、Z/Welch t/Mann-Whitney U、置信区间、观测功效与样本量规划），并补充中文商业实验结论报告模板。

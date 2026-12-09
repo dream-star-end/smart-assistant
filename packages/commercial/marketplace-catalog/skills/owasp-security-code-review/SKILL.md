@@ -8,7 +8,7 @@ version: 1.0.0
 
 > **中文定位与适用场景**：本技能面向应用代码库、后端服务、公共库与 Pull Request 的系统性安全代码审计。不同于泛泛的代码风格检查，它坚持**基于证据链的审计方法论**——先建模架构与信任边界，再沿真实执行路径从入口（Source）追踪到敏感落点（Sink）与鉴权决策点，最终输出含精确文件行号、CWE/OWASP 分类、可复现验证思路与最小回归测试的优先级报告。
 >
-> **OpenClaude 工具配合**：优先使用标准 `rg`（ripgrep）与原生文件读取工具高效定位入口路由、鉴权中间件、数据查询/模板/命令/反序列化 Sink 与安全配置；严禁仅凭模式匹配就臆断漏洞，每一条确认发现都必须经完整源码路径核实。
+> **从简工具配合**：优先使用标准 `rg`（ripgrep）与原生文件读取工具高效定位入口路由、鉴权中间件、数据查询/模板/命令/反序列化 Sink 与安全配置；严禁仅凭模式匹配就臆断漏洞，每一条确认发现都必须经完整源码路径核实。
 
 ## Review Principles
 
@@ -147,4 +147,4 @@ If no confirmed findings exist, state so explicitly and still document the revie
 
 - 上游仓库：[SpecterOps/skills](https://github.com/SpecterOps/skills)（`skills/owasp-security-code-review`）
 - 开源协议：Apache License 2.0（完整协议文本见同目录 `LICENSE`）
-- OpenClaude 平台适配：补充中文定位、基于 `rg` 的快速审计侦察命令、CWE/OWASP 分级报告模板与安全无害验证约束，并对参考示例中的高危字面载荷做安全脱敏处理。
+- 从简平台适配：补充中文定位、基于 `rg` 的快速审计侦察命令、CWE/OWASP 分级报告模板与安全无害验证约束，并对参考示例中的高危字面载荷做安全脱敏处理。

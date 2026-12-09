@@ -8,7 +8,7 @@ version: 1.0.0
 
 > **中文定位与适用场景**：当你需要为外部 API、数据库、企业内部系统或本地工具构建高质量 MCP（Model Context Protocol）服务端，让大模型稳定、安全地调用外部能力时，使用本技能。覆盖从协议与工具规划、TypeScript（SDK v2/v1）或 Python（FastMCP）工程实现，到构建自检、MCP Inspector 调试与评测集编写的完整四阶段流程。
 >
-> **OpenClaude 环境适配**：
+> **从简环境适配**：
 > - 获取在线协议或 SDK 最新文档时，使用 `oc-web extract <url>` 提取正文，无需额外抓取脚本。
 > - 安装依赖时默认兼容国内镜像源：
 >   - Node/npm：`npm install --registry=https://registry.npmmirror.com`（或沿用工作区既有 registry 配置）
@@ -187,4 +187,4 @@ After implementing and smoke-testing your MCP server, build a read-only evaluati
 
 - 上游仓库：[anthropics/skills](https://github.com/anthropics/skills)（`skills/mcp-builder`）
 - 开源协议：Apache License 2.0（完整协议文本见同目录 `LICENSE`）
-- OpenClaude 平台适配：补充中文定位、国内 npm/pip 镜像源兼容指引，将文档抓取指令由 `WebFetch` 替换为 `oc-web extract`，将核心参考文档统一整理至 `references/` 目录并做通用模型与安全脱敏适配。
+- 从简平台适配：补充中文定位、国内 npm/pip 镜像源兼容指引，将文档抓取指令由 `WebFetch` 替换为 `oc-web extract`，将核心参考文档统一整理至 `references/` 目录并做通用模型与安全脱敏适配。

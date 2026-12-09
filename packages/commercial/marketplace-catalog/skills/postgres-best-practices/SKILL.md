@@ -8,7 +8,7 @@ version: 1.0.0
 
 > **中文定位与适用场景**：本技能面向所有 PostgreSQL 环境（自建实例、Docker 容器、RDS/CloudSQL/Aurora/Neon/Supabase 等），覆盖表结构与迁移设计、复合/部分/覆盖索引、连接池与长连接治理、行级安全（RLS）与最小权限、锁与死锁防护、N+1 消除与游标分页、以及 `EXPLAIN ANALYZE` / `pg_stat_statements` / `VACUUM` 诊断。
 >
-> **OpenClaude 使用指引**：编写或评审任何 SQL、DDL 迁移、ORM 查询、索引变更与慢查询排障前，先从下表按优先级（CRITICAL → LOW）定位主题，再按需读取 `references/01-*.md` 至 `references/08-*.md` 中的反例/正例 SQL 与执行计划分析。
+> **从简使用指引**：编写或评审任何 SQL、DDL 迁移、ORM 查询、索引变更与慢查询排障前，先从下表按优先级（CRITICAL → LOW）定位主题，再按需读取 `references/01-*.md` 至 `references/08-*.md` 中的反例/正例 SQL 与执行计划分析。
 
 ## When to Apply
 
@@ -100,4 +100,4 @@ Reference these guidelines before writing or changing anything that lives in Pos
 
 - 上游仓库：[supabase/agent-skills](https://github.com/supabase/agent-skills)（`skills/supabase-postgres-best-practices`）
 - 开源协议：MIT License（完整协议文本见同目录 `LICENSE`）
-- OpenClaude 平台适配：补充中文定位与索引导览，将 31 条规则按 8 个优先级主题合并至 `references/01-*.md` ~ `08-*.md`，并将 RLS 示例泛化为标准 PostgreSQL 通用写法（不强绑定特定托管商）。
+- 从简平台适配：补充中文定位与索引导览，将 31 条规则按 8 个优先级主题合并至 `references/01-*.md` ~ `08-*.md`，并将 RLS 示例泛化为标准 PostgreSQL 通用写法（不强绑定特定托管商）。

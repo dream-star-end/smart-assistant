@@ -224,7 +224,7 @@ describe('learnBindingFromCallback + shouldConfirmBinding', () => {
     assert.equal(shouldConfirmBinding('CHAT_A', 'CHAT_B'), true)
     assert.equal(shouldConfirmBinding('CHAT_A', 'CHAT_A'), false)
   })
-  it('confirmation text is the OpenClaude 已绑定 message', () => {
+  it('confirmation text is the 从简 已绑定 message', () => {
     assert.match(BINDING_CONFIRM_TEXT, /已绑定/)
   })
 })

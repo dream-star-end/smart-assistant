@@ -623,7 +623,7 @@ export async function executeSwarmAddAction(
       skipped: true,
       managed_by_gateway: true,
       added: [],
-      note: 'OpenClaude gateway already runs deterministic zero-token stall monitoring for this swarm; do not spawn an LLM monitor worker.',
+      note: 'Clarvy (从简) gateway already runs deterministic zero-token stall monitoring for this swarm; do not spawn an LLM monitor worker.',
     }
   }
   if (!brief) throw new Error('SWARM_BRIEF_REQUIRED')

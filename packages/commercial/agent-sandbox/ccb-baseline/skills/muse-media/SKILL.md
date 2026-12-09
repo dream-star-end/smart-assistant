@@ -4,7 +4,7 @@ description: Generate Meta Muse videos (and images, when the Muse bridge support
 priority: 5
 ---
 
-# Muse media (OpenClaude platform skill)
+# Muse media (从简平台技能)
 
 Use this skill whenever the user wants a **Muse** image or video, a short generated clip, image-to-video, a character-consistent clip from a reference image, or a longer narrated explainer with burned-in subtitles.
 

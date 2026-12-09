@@ -166,7 +166,7 @@ version: 1.0.0
 
 对于**项目级**设计文档，在交给用户最终拍板前，先过一遍“陌生实施者视角”的挑刺评审（提示词模板见 [references/builder-check-prompt.md](references/builder-check-prompt.md)）：
 
-### 路径 A：OpenClaude 原生子任务评审（优先）
+### 路径 A：从简原生子任务评审（优先）
 - 若当前运行环境支持派发独立子任务（Subagent），派发一个**全新上下文**的子任务，向其提供 `references/builder-check-prompt.md` 中的评审指令与设计文档路径。
 - 告知用户：“文档初稿已写好，我正在让一位独立视角评审先通读一遍，若发现关键歧义会汇总一次向你确认。”
 
@@ -210,4 +210,4 @@ version: 1.0.0
 
 - 上游仓库：[obra/superpowers](https://github.com/obra/superpowers)（`skills/brainstorming`）
 - 开源协议：MIT License（详见同目录 [LICENSE](LICENSE)）
-- OpenClaude 平台适配：保留核心澄清、方案比选、阶段回放与设计门禁工作流，完成全中文交互与设计模板本地化，并将子代理评审适配为 OpenClaude 原生子任务与单 Agent 自检双路径。
+- 从简平台适配：保留核心澄清、方案比选、阶段回放与设计门禁工作流，完成全中文交互与设计模板本地化，并将子代理评审适配为从简原生子任务与单 Agent 自检双路径。

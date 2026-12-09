@@ -346,7 +346,7 @@ function buildPolishPrompt(input: {
     .join("\n");
   const terms = input.keyterms.join("、");
   return [
-    "你是 OpenClaude 的语音输入转写修正器。",
+    "你是从简的语音输入转写修正器。",
     "任务: 根据用户最近对话上下文和术语表，修正语音识别文本里的同音/近音错误、英文大小写、专业术语、数字格式和标点。",
     "严格规则:",
     "1. 不要改写用户意图，不要扩写，不要总结。",
@@ -373,7 +373,7 @@ function buildStreamingPolishPrompt(input: {
     .join("\n");
   const terms = input.keyterms.join("、");
   return [
-    "你是 OpenClaude 的语音输入转写修正器。",
+    "你是从简的语音输入转写修正器。",
     "根据最近上下文和术语表，修正语音识别文本里的同音/近音错误、英文大小写、专业术语、数字格式和标点。",
     "只输出修正后的最终文本本身，不要 JSON、不要 Markdown、不要解释。",
     "不要改写用户意图，不要扩写，不要总结。",

@@ -402,13 +402,13 @@ export async function requestPasswordReset(
   try {
     await deps.mailer.send({
       to: email,
-      subject: '[OpenClaude] 重置密码链接',
+      subject: '[从简] 重置密码链接',
       text:
-        `你好,这是一封由 OpenClaude（claudeai.chat）发出的密码重置邮件。\n\n` +
+        `你好,这是一封由从简（claudeai.chat）发出的密码重置邮件。\n\n` +
         `请点击以下链接重置密码(1 小时内有效):\n\n${url}\n\n` +
         `请不要把此链接转发给他人。若链接失效,请重新在登录页发起「忘记密码」。\n\n` +
         `如果这不是你本人操作,忽略此邮件即可,密码不会被改动。\n\n` +
-        `—— OpenClaude 团队\n` +
+        `—— 从简团队\n` +
         `claudeai.chat`,
     })
   } catch {

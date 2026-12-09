@@ -131,4 +131,4 @@ flowchart TD
 
 ## 上游开源致谢
 
-本技能图表目录与核心语法参考改编自开源项目 [WH-2099/mermaid-skill](https://github.com/WH-2099/mermaid-skill)（基于 **MIT** 协议授权），并针对 OpenClaude 平台完成了图型参考收敛、中文场景示例与引号/括号防错规范强化。完整协议见同目录 `LICENSE`。
+本技能图表目录与核心语法参考改编自开源项目 [WH-2099/mermaid-skill](https://github.com/WH-2099/mermaid-skill)（基于 **MIT** 协议授权），并针对从简平台完成了图型参考收敛、中文场景示例与引号/括号防错规范强化。完整协议见同目录 `LICENSE`。

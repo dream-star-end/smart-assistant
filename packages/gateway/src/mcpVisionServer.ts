@@ -186,7 +186,7 @@ function assertInsideVisionRoots(realPath: string): void {
     if (realPath === rootReal || realPath.startsWith(root)) return
   }
   throw new Error(
-    'image_file must point to an image under the OpenClaude uploads, generated, or research directory',
+    'image_file must point to an image under the Clarvy (从简) uploads, generated, or research directory',
   )
 }
 
@@ -243,7 +243,7 @@ export function resolveVisionInput(args: VisionToolArgs): ResolvedVisionInput {
   const model = process.env.OPENCLAUDE_VISION_CODEX_MODEL?.trim() || DEFAULT_MODEL
   const question = asOptionalNonEmptyString(args.question) ?? asOptionalNonEmptyString(args.prompt)
   const prompt = [
-    'You are OpenClaude vision helper. Answer using only the attached image.',
+    'You are Clarvy (从简) vision helper. Answer using only the attached image.',
     'Do not inspect the filesystem or workspace. Do not reveal local file paths.',
     question
       ? `User question: ${question}`

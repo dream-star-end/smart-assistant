@@ -9,7 +9,7 @@ tags: [cursor, cli, coding, review]
 只有用户在当前请求中**明确点名“Cursor”或“Cursor CLI”**时，才可通过 Bash 调用
 `oc-cursor`。普通编码、审查或“再找一个模型看看”都不得自动调用：Cursor 会把本次提示、
 相关代码和工具结果发送给 Cursor 服务，并直接消耗该用户自己的 Cursor 账户额度；这部分
-不计入 OpenClaude credits。
+不计入从简 credits。
 
 ## 调用
 
@@ -42,7 +42,7 @@ stderr（失败流可能没有 terminal result）。
 
 ## 结果核验
 
-- Cursor 的结论只是外部 Agent 输出，不是最终裁决。当前 OpenClaude Agent 必须自己检查
+- Cursor 的结论只是外部 Agent 输出，不是最终裁决。当前从简 Agent 必须自己检查
   `git diff`、相关文件和测试结果。
 - Cursor 改文件后，继续遵守当前仓库的 worktree、测试、审查和发布规则；不得让 Cursor
   直接部署、重启、写生产数据或绕过审批。

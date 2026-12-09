@@ -157,4 +157,4 @@ version: 1.0.0
 
 ## 上游开源致谢
 
-本技能方法论与参考文档改编自开源项目 [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills)（`skills/launch`，基于 **MIT** 协议授权），并针对 OpenClaude 平台与国内即刻/小红书/知乎/公众号/V2EX/GitHub 渠道生态完成了本土化扩展。完整协议见同目录 `LICENSE`。
+本技能方法论与参考文档改编自开源项目 [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills)（`skills/launch`，基于 **MIT** 协议授权），并针对从简平台与国内即刻/小红书/知乎/公众号/V2EX/GitHub 渠道生态完成了本土化扩展。完整协议见同目录 `LICENSE`。

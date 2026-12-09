@@ -6,7 +6,7 @@
 
 ## 1. 零安装秒构建架构（Vite 8 + React 19 + Tailwind CSS v4）
 
-OpenClaude 容器在 `/opt/openclaude/node_modules`（只读挂载）预装了完整的现代前端构建栈：`vite 8`、`@vitejs/plugin-react 6`、`react 19`、`tailwindcss 4`、`@tailwindcss/vite 4`、`lucide-react`、`clsx`、`tailwind-merge`、`class-variance-authority`、`@radix-ui/*`、`typescript 5`。
+从简容器在 `/opt/openclaude/node_modules`（只读挂载）预装了完整的现代前端构建栈：`vite 8`、`@vitejs/plugin-react 6`、`react 19`、`tailwindcss 4`、`@tailwindcss/vite 4`、`lucide-react`、`clsx`、`tailwind-merge`、`class-variance-authority`、`@radix-ui/*`、`typescript 5`。
 
 ### 为什么绝不能把 `./node_modules` 整体软链到共享池？
 - 共享池处于只读挂载，Vite 启动/构建时会向 `./node_modules/.vite-temp` 写入临时模块，若整个 `./node_modules` 指向只读目录会立刻触发 `EROFS` / `ENOENT` 失败。

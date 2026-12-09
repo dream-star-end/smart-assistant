@@ -3,9 +3,9 @@
 - 上游：https://github.com/dream-star-end/ths-plugin ，提交 `ca5b125`（v1.3.0，2026-10-12；首次接入时为 `7ac155a`），MIT（`references/LICENSE.md`）。
 - 逆向方法与接口说明：`references/ANALYSIS.md`（原样）。
 
-## OpenClaude V5 接入时的改动（scripts/ths.py）
+## 从简 V5 接入时的改动（scripts/ths.py）
 
-1. 新增 `--ui`（可放在任意位置）：把与 JSON 输出同源的数据转成 OpenClaude 智能 UI 的 ```ui 块
+1. 新增 `--ui`（可放在任意位置）：把与 JSON 输出同源的数据转成从简智能 UI 的 ```ui 块
    （quote / kline / intraday / stocklist，以及 table / kv / sources / steps / callout）。只做格式转换，不增删数值；
    分时按 2 分钟取样（成交量为两分钟合计），在块的 note 里写明。
 2. 板块注册表：随包的只读副本在 `references/sectors.json`；`ths sector list --refresh` 写到 `~/.cache/ths/sectors.json`，

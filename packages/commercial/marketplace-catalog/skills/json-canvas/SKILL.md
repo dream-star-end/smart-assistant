@@ -290,4 +290,4 @@ print(f"OK: {len(nodes)} nodes, {len(edges)} edges")
 - 上游仓库：[kepano/obsidian-skills](https://github.com/kepano/obsidian-skills)（`plugins/obsidian/skills/json-canvas`）
 - 规范来源：[JSON Canvas Spec 1.0](https://jsoncanvas.org/spec/1.0/)
 - 开源协议：MIT License（详见同目录 [LICENSE](LICENSE)）
-- OpenClaude 平台适配：完整保留 JSON Canvas 1.0 规范、CJK 排版尺寸表与校验清单，补充中文思维导图、项目白板与文献关系图谱范例及一键 Python 完整性校验命令。
+- 从简平台适配：完整保留 JSON Canvas 1.0 规范、CJK 排版尺寸表与校验清单，补充中文思维导图、项目白板与文献关系图谱范例及一键 Python 完整性校验命令。

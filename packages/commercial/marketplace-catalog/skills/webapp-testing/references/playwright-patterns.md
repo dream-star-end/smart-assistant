@@ -1,6 +1,6 @@
 # Playwright Local Webapp Testing Patterns
 
-Ready-to-use Python Playwright patterns adapted for OpenClaude container and local testing environments. Save temporary debug outputs under `/tmp/` and user-facing verification screenshots under `/home/agent/.openclaude/generated/`.
+Ready-to-use Python Playwright patterns adapted for Clarvy (从简) container and local testing environments. Save temporary debug outputs under `/tmp/` and user-facing verification screenshots under `/home/agent/.openclaude/generated/`.
 
 ---
 

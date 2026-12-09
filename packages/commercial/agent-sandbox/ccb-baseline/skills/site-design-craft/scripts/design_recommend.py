@@ -302,7 +302,7 @@ def format_markdown(payload: dict) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="OpenClaude site-design-craft BM25 行业设计推荐器 (<100ms)")
+    parser = argparse.ArgumentParser(description="从简 site-design-craft BM25 行业设计推荐器 (<100ms)")
     parser.add_argument("query", help="普通人的一句话建站需求（支持中文/英文）")
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
     parser.add_argument("--top", type=int, default=1, help="返回前 N 条推荐（默认 1）")

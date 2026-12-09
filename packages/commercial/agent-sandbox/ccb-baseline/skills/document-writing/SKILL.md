@@ -157,7 +157,7 @@ find "$QA" -maxdepth 1 -type f -name 'vision-page-*.jpg' -print | sort -V
 
 ## 6. 隐私清理与最终验证
 
-默认不写 `author: OpenClaude`。只有用户明确指定作者时才保留作者属性：
+默认不写 `author: OpenClaude` / `author: 从简`。只有用户明确指定作者时才保留作者属性：
 
 ```bash
 oc-docx scrub /home/agent/.openclaude/generated/report-draft.docx \

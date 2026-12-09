@@ -48,9 +48,9 @@ import { consumeBindCode, resolveQqBindingByOpenid, touchQqBinding } from './sto
 const QQ_CONTEXT_HINT = [
   '',
   '---',
-  '【OpenClaude QQ 通道系统提示】',
+  '【从简 QQ 通道系统提示】',
   '当前这一轮用户正在 QQ 私聊里与你对话；平台会把最终回复完整发回 QQ。',
-  '完整执行过程也会持久化到同一个 OpenClaude 网页会话中。',
+  '完整执行过程也会持久化到同一个从简网页会话中。',
   '用户通过 QQ 发送的图片、语音和附件会保存到当前容器本地，路径会随消息一起提供。',
   '如果需要发送文件、图片、视频、语音或附件，请先把资源创建或复制到 `/home/agent/.openclaude/generated/<安全文件名.ext>`；也可以复用 `/home/agent/.openclaude/uploads/<安全文件名.ext>`。',
   '最终回复里必须单独写出这个绝对路径；QQ 网关会自动把路径转换成真实媒体或附件发送，不能只让用户去网页查看。',
@@ -491,7 +491,7 @@ async function handleMessage(
         await safeReply(
           bot,
           message.replyTarget,
-          '绑定成功。现在直接发消息即可与 OpenClaude 对话；定时任务和提醒也可以主动发到这里。',
+          '绑定成功。现在直接发消息即可与从简对话；定时任务和提醒也可以主动发到这里。',
           log,
         )
         return
@@ -507,7 +507,7 @@ async function handleMessage(
         await safeReply(
           bot,
           message.replyTarget,
-          '这个 QQ 已绑定其他 OpenClaude 账号，请先在原账号设置中解绑。',
+          '这个 QQ 已绑定其他从简账号，请先在原账号设置中解绑。',
           log,
         )
         return
@@ -515,7 +515,7 @@ async function handleMessage(
         await safeReply(
           bot,
           message.replyTarget,
-          '绑定码无效或已过期。请回 OpenClaude 设置页重新生成。',
+          '绑定码无效或已过期。请回从简设置页重新生成。',
           log,
         )
         return
@@ -527,7 +527,7 @@ async function handleMessage(
     await safeReply(
       bot,
       message.replyTarget,
-      '还没有绑定 OpenClaude。请在 OpenClaude「设置 → 偏好」生成绑定码，然后发送：/bind 绑定码',
+      '还没有绑定从简。请在从简「设置 → 偏好」生成绑定码，然后发送：/bind 绑定码',
       log,
     )
     return
@@ -669,7 +669,7 @@ async function handleMessage(
       await safeReply(bot, message.replyTarget, outcome.reply.replaceAll('微信', 'QQ'), log)
       return
     default:
-      await safeReply(bot, message.replyTarget, '消息暂时未能送达 OpenClaude，请稍后重试。', log)
+      await safeReply(bot, message.replyTarget, '消息暂时未能送达从简，请稍后重试。', log)
   }
 }
 

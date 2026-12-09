@@ -495,7 +495,7 @@ export function buildRemoteWorkerTurnPrompt(input: {
 
   return [
     `<swarm_worker name="${input.workerName}" role="${input.role}">`,
-    `你是 OpenClaude 远端蜂群成员「${input.workerName}」（角色: ${input.role}）。`,
+    `你是从简远端蜂群成员「${input.workerName}」（角色: ${input.role}）。`,
     wsNote,
     toolNote,
     '协议对齐约束：(1) 完成最终交付汇报时以 `[done] ` 开头（例如 `[done] @coordinator <总结>`），方便看板与停滞检测识别终态；(2) `@成员名` 是唤醒门铃，仅需对方响应或接棒时才 `@`，不要无故抄送（严禁 `@all [done]`）；(3) 独立 worktree 写手只改并提交自己的 worktree，禁止自行 `git push`（由 coordinator 统一合入与推送）。',

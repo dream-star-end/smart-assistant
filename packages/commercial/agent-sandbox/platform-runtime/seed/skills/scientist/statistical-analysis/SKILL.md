@@ -11,9 +11,9 @@ source_commit: dab7aa672944a77f20cda3f2a672a6f1582adab6
 
 # Statistical analysis decision guide
 
-## OpenClaude 商业版安全边界
+## 从简安全边界
 
-本 skill 是 OpenClaude 从 K-Dense Scientific Agent Skills 精选并改写成**单文件、无脚本、无密钥要求**的静态指南。使用时必须遵守:
+本 skill 是从简从 K-Dense Scientific Agent Skills 精选并改写成**单文件、无脚本、无密钥要求**的静态指南。使用时必须遵守:
 
 - 只在用户明确做科研、数据分析、建模、绘图或相关代码任务时调用;不要因为关键词偶然出现就接管普通对话。
 - 不读取、打印、转发 `ANTHROPIC_AUTH_TOKEN`、`OPENCLAUDE_*`、API key、cookie、SSH key 或任何环境密钥。

@@ -156,7 +156,7 @@ function sanitizeMessages(messages: unknown[]): PublicWechatLiveMessage[] {
     return {
       id,
       role,
-      text: truncate(redact ? '工具调用细节已隐藏（请回到 OpenClaude 查看完整过程）。' : extractText(message)),
+      text: truncate(redact ? '工具调用细节已隐藏（请回到从简查看完整过程）。' : extractText(message)),
       ...extractTs(obj),
       ...(redact ? extractToolName(obj) : {}),
     }
@@ -208,7 +208,7 @@ function extractText(message: unknown): string {
     if (parts.length > 0) return parts.join('\n')
   }
   if (typeof message.summary === 'string') return message.summary
-  return '消息内容暂无法预览，请回到 OpenClaude 查看完整过程。'
+  return '消息内容暂无法预览，请回到从简查看完整过程。'
 }
 
 function extractTs(obj: Record<string, unknown>): { ts?: number } {
@@ -236,7 +236,7 @@ function renderWechatLivePage(nonce: string): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>OpenClaude 微信实时过程</title>
+  <title>从简微信实时过程</title>
   <style nonce="${nonce}">
     :root{color-scheme:light;background:#f6f7f9;color:#16181d;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
     *{box-sizing:border-box}body{margin:0}.shell{max-width:760px;margin:0 auto;padding:18px 14px 28px}
@@ -252,7 +252,7 @@ function renderWechatLivePage(nonce: string): string {
 <body>
   <main class="shell">
     <header class="top">
-      <h1>OpenClaude 微信实时过程</h1>
+      <h1>从简微信实时过程</h1>
       <div class="sub">只读页面，不需要登录；最终结果仍会发回微信。</div>
       <div id="state" class="state">正在连接…</div>
       <div class="actions"><a id="full" href="#" rel="nofollow">登录打开完整会话</a></div>

@@ -217,7 +217,7 @@ describe('wechat live public page', () => {
       /script-src 'nonce-[A-Za-z0-9_-]+'/,
     )
     assert.match(String(out.headers['content-security-policy']), /connect-src 'self'/)
-    assert.match(out.body, /OpenClaude 微信实时过程/)
+    assert.match(out.body, /从简微信实时过程/)
   })
 
   test('POST /wx/live returns router-managed 405', async () => {

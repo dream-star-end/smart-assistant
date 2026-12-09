@@ -118,4 +118,4 @@ python3 scripts/eda_profile.py data.csv \
 - 上游仓库：[K-Dense-AI/claude-scientific-skills](https://github.com/K-Dense-AI/claude-scientific-skills)（`skills/exploratory-data-analysis`）
 - 学术参考：Kassis, T., Agarwal, V., He, Y., Patel, D., & Brueckner, A. M. (2026). *Scientific Agent Skills: A Library of Procedural Knowledge for Research Agents*. arXiv:2609.00065.
 - 开源协议：MIT License（详见同目录 [LICENSE](LICENSE)）
-- OpenClaude 平台适配：保留核心只读 EDA 严谨原则、缺失与泄漏审计、分布/异常值敏感性及报告框架，重构为基于标准 Python 数据栈（`pandas`/`numpy`/`scipy`/`matplotlib`）的自包含可执行脚本，并将生僻科研格式库设为可选降级路径。
+- 从简平台适配：保留核心只读 EDA 严谨原则、缺失与泄漏审计、分布/异常值敏感性及报告框架，重构为基于标准 Python 数据栈（`pandas`/`numpy`/`scipy`/`matplotlib`）的自包含可执行脚本，并将生僻科研格式库设为可选降级路径。

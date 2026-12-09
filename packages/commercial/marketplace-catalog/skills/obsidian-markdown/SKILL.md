@@ -277,4 +277,4 @@ status: active
 
 - 上游仓库：[kepano/obsidian-skills](https://github.com/kepano/obsidian-skills)（`plugins/obsidian/skills/obsidian-markdown`）
 - 开源协议：MIT License（详见同目录 [LICENSE](LICENSE)）
-- OpenClaude 平台适配：完整保留原版 Obsidian Flavored Markdown 语法规范与三份参考速查表，补充中文定位说明与 MOC 索引、文献卡片、项目周报等中文知识库实操范例。
+- 从简平台适配：完整保留原版 Obsidian Flavored Markdown 语法规范与三份参考速查表，补充中文定位说明与 MOC 索引、文献卡片、项目周报等中文知识库实操范例。

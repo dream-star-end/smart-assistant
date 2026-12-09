@@ -419,7 +419,7 @@ function buildCuratedHumanMd(opts: {
     '',
     `- 上游仓库：[${opts.upstream.repo}](https://github.com/${opts.upstream.repo})`,
     `- 技能路径：\`${opts.upstream.path}\``,
-    `- 开源协议：${opts.upstream.license}（保留原版 LICENSE 并已完成 OpenClaude 中文平台适配）`,
+    `- 开源协议：${opts.upstream.license}（保留原版 LICENSE 并已完成从简中文平台适配）`,
   ].join('\n')
 }
 

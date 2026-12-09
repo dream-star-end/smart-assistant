@@ -308,7 +308,7 @@ describe('WebhookRouter', () => {
         assert.equal(r1.webhook.lastStatus, 'ok')
       }
       assert.equal(events.length, 1)
-      assert.match(events[0].payload.resolvedPrompt, /Event=test Msg=来自 OpenClaude 的测试事件/)
+      assert.match(events[0].payload.resolvedPrompt, /Event=test Msg=来自从简的测试事件/)
 
       // Custom payload
       const r2 = await router.test('disabled-strict', { event: 'deploy', message: 'v1.2.3' })

@@ -1,6 +1,6 @@
 # 通用数据格式边界与 EDA 统计严谨性参考
 
-本文档整理自上游科学探索性数据分析规范，并针对 OpenClaude 标准 Python 数据栈（`pandas` / `numpy` / `scipy` / `matplotlib`）进行了精简与降级适配。
+本文档整理自上游科学探索性数据分析规范，并针对从简标准 Python 数据栈（`pandas` / `numpy` / `scipy` / `matplotlib`）进行了精简与降级适配。
 
 ---
 

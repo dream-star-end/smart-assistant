@@ -36,7 +36,7 @@ export class QqOutboundMediaFormatError extends Error {
 
 export function qqUnsupportedMediaFormat(filename: string): QqOutboundMediaFormatError {
   return new QqOutboundMediaFormatError(
-    `QQ 不支持“${filename}”的当前媒体格式，请在 OpenClaude 网页会话中下载。`,
+    `QQ 不支持“${filename}”的当前媒体格式，请在从简网页会话中下载。`,
   )
 }
 
@@ -125,7 +125,7 @@ function tooLarge(
 ): QqOutboundMediaTooLargeError {
   const maxMb = getMaxUploadSize(qqMediaFileType(kind)) / (1024 * 1024)
   return new QqOutboundMediaTooLargeError(
-    `“${filename}”超过 QQ ${qqMediaLabel(kind)} ${maxMb} MB 上限，请在 OpenClaude 网页会话中下载。`,
+    `“${filename}”超过 QQ ${qqMediaLabel(kind)} ${maxMb} MB 上限，请在从简网页会话中下载。`,
   )
 }
 

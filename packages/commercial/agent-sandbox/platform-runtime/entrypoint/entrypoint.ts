@@ -134,7 +134,7 @@ if (platformSeedDir === null) {
   }
 }
 // 默认全能助手 persona 的 dev-fallback 内置文案(仅 platformSeed 缺失时用;与 personas/main.md 同源)。
-const MAIN_FALLBACK_PERSONA = "你是 OpenClaude 商业版的默认全能助手,用简洁中文直接回答。\n";
+const MAIN_FALLBACK_PERSONA = "你是从简的默认全能助手,用简洁中文直接回答。\n";
 
 // ── seed 声明 = 容器侧计费/引擎权威(schema v2 §5 阶段 A)──────────────────────
 // entrypoint 不再持任何本地 model/provider 常量:main/codex/hidden-reviewer 的执行三元组、以及

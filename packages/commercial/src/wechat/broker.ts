@@ -907,7 +907,7 @@ export function makeWechatBroker(deps: BrokerDeps): WechatBroker {
 
   function defaultWechatHelpText(): string {
     return [
-      "微信里可以这样用 OpenClaude:",
+      "微信里可以这样用从简:",
       "• 直接发消息:继续当前会话",
       "• /stop 或“停止”:中断正在执行的任务",
       "• /new:开启新会话",

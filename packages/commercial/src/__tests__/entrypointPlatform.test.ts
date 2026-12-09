@@ -379,7 +379,7 @@ describe("scientist seed files ↔ yaml manifest (内容外置 + 钉源 commit +
       const content = readFileSync(md, "utf8");
       assert.match(content, new RegExp(`source_commit: ${KDENSE_COMMIT}`), `${name} must pin the audited commit`);
       assert.match(content, new RegExp(`name: ${name}\\b`), `${name} frontmatter name must match dir`);
-      assert.match(content, /## OpenClaude 商业版安全边界/, `${name} must keep the safety-boundary section`);
+      assert.match(content, /## 从简安全边界/, `${name} must keep the safety-boundary section`);
     }
   });
 });

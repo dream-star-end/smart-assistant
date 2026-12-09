@@ -82,4 +82,4 @@ version: 1.0.0
 
 ## 上游开源致谢
 
-本技能结构与 3P / 全员通讯 / FAQ 规范改编自开源项目 [anthropics/skills](https://github.com/anthropics/skills)（`skills/internal-comms`，基于 **Apache-2.0** 协议授权），并针对 OpenClaude 平台与中文职场汇报、项目同步及故障复盘习惯进行了本土化扩展。完整协议见同目录 `LICENSE`。
+本技能结构与 3P / 全员通讯 / FAQ 规范改编自开源项目 [anthropics/skills](https://github.com/anthropics/skills)（`skills/internal-comms`，基于 **Apache-2.0** 协议授权），并针对从简平台与中文职场汇报、项目同步及故障复盘习惯进行了本土化扩展。完整协议见同目录 `LICENSE`。

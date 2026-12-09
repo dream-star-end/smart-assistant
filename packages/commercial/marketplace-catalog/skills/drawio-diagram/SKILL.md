@@ -18,7 +18,7 @@ version: 1.0.0
 
 ---
 
-## OpenClaude 平台工作流
+## 从简平台工作流
 
 1. **需求与外部资料采集**：
    - 根据用户描述确定图表类型、阅读对象、布局方向（`TB` 自上而下或 `LR` 从左到右）与输出路径（默认保存为工作区 `<name>.drawio`）；
@@ -127,4 +127,4 @@ version: 1.0.0
 
 ## 上游开源致谢
 
-本技能 XML 工程规范、图型预设与配色方法论改编自开源项目 [Agents365-ai/drawio-skill](https://github.com/Agents365-ai/drawio-skill)（`skills/drawio-skill`，基于 **MIT** 协议授权），并针对 OpenClaude 平台精简为无外部依赖、优先交付可编辑 `.drawio` XML 的纯净工作流。完整协议见同目录 `LICENSE`。
+本技能 XML 工程规范、图型预设与配色方法论改编自开源项目 [Agents365-ai/drawio-skill](https://github.com/Agents365-ai/drawio-skill)（`skills/drawio-skill`，基于 **MIT** 协议授权），并针对从简平台精简为无外部依赖、优先交付可编辑 `.drawio` XML 的纯净工作流。完整协议见同目录 `LICENSE`。
