@@ -31,6 +31,7 @@ import { boundedSetAdd } from "../outboundFrameDecode.js";
 import { recoveryJobStatus } from "../recoveryPresentation.js";
 import { admittedTraceIdentity, updateTurnTraceDispatch } from "../turnTraces.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
+import { collectChatUploadAssets } from "./chatUploadAssetCollector.js";
 import {
   ensureDispatchHeartbeat,
   isEnriching,
@@ -583,16 +584,43 @@ function handleNonAdmittedDispatchResult(args: {
   );
 }
 
+function scheduleChatUploadAssetCollection(
+  ctx: BridgeConnectionCtx,
+  peerId: string,
+  persistedMedia: readonly unknown[] | undefined,
+  recoveryJob: ClaimedRecoveryJob | undefined,
+  turnLog: Logger | null,
+): void {
+  if (recoveryJob || !persistedMedia || persistedMedia.length === 0) return;
+  const createAsset = ctx.shared.deps.createProjectAsset;
+  if (!createAsset) return;
+  void collectChatUploadAssets({
+    uid: ctx.uid,
+    sessionId: peerId,
+    persistedMedia,
+    createProjectAsset: createAsset,
+    resolveUploadsDir: ctx.shared.deps.resolveUserUploadsDir,
+    logger: turnLog ?? ctx.shared.log,
+  }).catch((err) => {
+    (turnLog ?? ctx.shared.log)?.warn("user-chat-bridge: chat upload asset collect failed", {
+      sessionId: peerId,
+      err,
+    });
+  });
+}
+
 async function persistLegacyUserMessage(
   ctx: BridgeConnectionCtx,
   peerId: string,
   clientMessageId: string,
   message: ReturnType<typeof buildMasterUserMessage>,
+  recoveryJob: ClaimedRecoveryJob | undefined,
   turnLog: Logger | null,
   onReject?: (code: string) => void,
 ): Promise<{ ok: true; workspaceMode: SessionWorkspaceMode | null } | { ok: false }> {
   const persist = ctx.shared.deps.persistMasterUserMessage!;
   let persisted = false;
+  let newlyApplied = false;
   let lastReason: string | undefined;
   let workspaceMode: SessionWorkspaceMode | null = null;
   for (const delayMs of [0, 50, 150]) {
@@ -603,6 +631,7 @@ async function persistLegacyUserMessage(
       if (result.applied || result.reason === "already_exists") {
         workspaceMode = parseSessionWorkspaceMode(result.workspaceMode);
         persisted = true;
+        newlyApplied = result.applied;
         break;
       }
       lastReason = result.reason;
@@ -630,6 +659,9 @@ async function persistLegacyUserMessage(
       );
     }
     return { ok: false };
+  }
+  if (newlyApplied) {
+    scheduleChatUploadAssetCollection(ctx, peerId, message._media, recoveryJob, turnLog);
   }
   return { ok: true, workspaceMode };
 }
@@ -711,6 +743,15 @@ async function admitDurableUserTurn(args: {
       recoveryJob: args.recoveryJob, validatedRecovery: args.validatedRecovery,
       turnLog: args.turnLog, onReject: args.onReject,
     });
+    if (admittedState !== null) {
+      scheduleChatUploadAssetCollection(
+        ctx,
+        peerId,
+        Array.isArray(args.message._media) ? args.message._media : undefined,
+        args.recoveryJob,
+        args.turnLog,
+      );
+    }
     return { ok: admittedState !== null, admittedState, workspaceMode };
   }
   handleNonAdmittedDispatchResult({
@@ -764,6 +805,7 @@ export async function admitOrPersistUserMessage(args: {
       args.peerId,
       args.clientMessageId,
       message,
+      args.recoveryJob,
       args.turnLog,
       args.onReject,
     );
