@@ -23,7 +23,10 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { closePool } from '../packages/commercial/src/db/index.js'
-import { applyCommercialManualMigration } from '../packages/commercial/src/db/migrate.js'
+import {
+  applyCommercialManualMigration,
+  formatMigrationFailureForLog,
+} from '../packages/commercial/src/db/migrate.js'
 
 export interface ManualApplyCliArgs {
   filePath: string
@@ -110,7 +113,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     })
     .catch(async (err) => {
       console.error(
-        `[v5-commercial-apply-migration] FAILED: ${err instanceof Error ? err.message : String(err)}`,
+        `[v5-commercial-apply-migration] FAILED: ${formatMigrationFailureForLog(err)}`,
       )
       try {
         await closePool()

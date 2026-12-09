@@ -15,11 +15,20 @@
 
 import { describe, test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { Client } from "pg";
-import { createPool, closePool, setPoolOverride, resetPool } from "../db/index.js";
+import { createPool, closePool, getPool, setPoolOverride, resetPool } from "../db/index.js";
 import { query, tx } from "../db/queries.js";
-import { runMigrations } from "../db/migrate.js";
+import {
+  applySingleMigration,
+  formatMigrationFailureForLog,
+  runMigrations,
+} from "../db/migrate.js";
 import { signAccess } from "../auth/jwt.js";
 import { createOrg } from "../org/orgs.js";
 import { dispatchOrgRoute } from "../http/org/routes.js";
@@ -1062,5 +1071,538 @@ describe("OCV5-1176: Cross-Family Security Audit Remediations", () => {
       monthly_budget: "99999999999999999999",
     });
     assert.equal(overflowStr.status, 400);
+  });
+
+  test("DB 级跨租户团队外键硬约束、列级 ON DELETE SET NULL (team_id) 与真实迁移预检零邮箱 PII 泄露", async (t) => {
+    if (skipIfNoPg(t)) return;
+    const ownerA = await createUser("owner-a@fk.test", "OwnerA");
+    const memberA = await createUser("member-a@fk.test", "MemberA");
+    const ownerB = await createUser("owner-b@fk.test", "OwnerB");
+
+    const orgA = await makeOrg(ownerA, "OrgA-FK", 10);
+    await addMember(orgA, memberA, "member", "active");
+    await query("SELECT setval('orgs_id_seq', 987653)");
+    const orgB = await makeOrg(ownerB, "OrgB-FK", 10);
+    assert.equal(orgB, "987654");
+
+    const teamARes = await callOrg("POST", "/api/org/teams", await token(ownerA), {
+      name: "TeamA",
+      member_ids: [memberA],
+    });
+    assert.equal(teamARes.status, 201);
+    const teamAId = teamARes.json.team.id as string;
+
+    const teamBRes = await callOrg("POST", "/api/org/teams", await token(ownerB), {
+      name: "TeamB",
+    });
+    assert.equal(teamBRes.status, 201);
+    const teamBId = teamBRes.json.team.id as string;
+
+    // 1) DB 复合外键硬阻断跨组织绑定:A 组织成员 + B 组织团队 → 23503 foreign_key_violation
+    await assert.rejects(
+      () =>
+        query(
+          `INSERT INTO org_team_members (team_id, org_id, user_id, team_role)
+           VALUES ($1::bigint, $2::bigint, $3::bigint, 'member')`,
+          [teamBId, orgA, memberA],
+        ),
+      (err: { code?: string }) => err.code === "23503",
+    );
+
+    // 2) DB 复合外键硬阻断 org_invitations 绑定其他组织的 team_id
+    await assert.rejects(
+      () =>
+        query(
+          `INSERT INTO org_invitations (org_id, email, org_role, team_id, token_hash, invited_by, expires_at)
+           VALUES ($1::bigint, 'cross@fk.test', 'member', $2::bigint, 'hash_cross_inv', $3::bigint, NOW() + INTERVAL '7 days')`,
+          [orgA, teamBId, ownerA],
+        ),
+      (err: { code?: string }) => err.code === "23503",
+    );
+
+    // 3) DB 复合外键硬阻断 org_invite_links 绑定其他组织的 team_id
+    await assert.rejects(
+      () =>
+        query(
+          `INSERT INTO org_invite_links (org_id, token_hash, token_prefix, label, org_role, team_id, expires_at, created_by)
+           VALUES ($1::bigint, 'hash_cross_link', 'pref1234', 'CrossLink', 'member', $2::bigint, NOW() + INTERVAL '7 days', $3::bigint)`,
+          [orgA, teamBId, ownerA],
+        ),
+      (err: { code?: string }) => err.code === "23503",
+    );
+
+    // 4) 同组织合法绑定 + team_id IS NULL 均正常写入;删除团队时仅将 team_id 置空(不碰 NOT NULL org_id)并级联清理 org_team_members
+    const validInv = await query<{ id: string }>(
+      `INSERT INTO org_invitations (org_id, email, org_role, team_id, token_hash, invited_by, expires_at)
+       VALUES ($1::bigint, 'same@fk.test', 'member', $2::bigint, 'hash_same_inv', $3::bigint, NOW() + INTERVAL '7 days')
+       RETURNING id::text AS id`,
+      [orgA, teamAId, ownerA],
+    );
+    const nullTeamInv = await query<{ id: string }>(
+      `INSERT INTO org_invitations (org_id, email, org_role, team_id, token_hash, invited_by, expires_at)
+       VALUES ($1::bigint, 'nullteam@fk.test', 'member', NULL, 'hash_null_inv', $2::bigint, NOW() + INTERVAL '7 days')
+       RETURNING id::text AS id`,
+      [orgA, ownerA],
+    );
+    assert.ok(nullTeamInv.rows[0]!.id);
+
+    const validLink = await query<{ id: string }>(
+      `INSERT INTO org_invite_links (org_id, token_hash, token_prefix, label, org_role, team_id, expires_at, created_by)
+       VALUES ($1::bigint, 'hash_same_link', 'same1234', 'SameLink', 'member', $2::bigint, NOW() + INTERVAL '7 days', $3::bigint)
+       RETURNING id::text AS id`,
+      [orgA, teamAId, ownerA],
+    );
+
+    await query("DELETE FROM org_teams WHERE id = $1::bigint AND org_id = $2::bigint", [
+      teamAId,
+      orgA,
+    ]);
+
+    const tmAfterTeamDel = await query<{ cnt: string }>(
+      "SELECT COUNT(*)::text AS cnt FROM org_team_members WHERE team_id = $1::bigint",
+      [teamAId],
+    );
+    assert.equal(tmAfterTeamDel.rows[0]!.cnt, "0");
+
+    const invAfterTeamDel = await query<{ org_id: string; team_id: string | null }>(
+      "SELECT org_id::text AS org_id, team_id::text AS team_id FROM org_invitations WHERE id = $1::bigint",
+      [validInv.rows[0]!.id],
+    );
+    assert.equal(invAfterTeamDel.rows[0]!.org_id, orgA);
+    assert.equal(invAfterTeamDel.rows[0]!.team_id, null);
+
+    const linkAfterTeamDel = await query<{ org_id: string; team_id: string | null }>(
+      "SELECT org_id::text AS org_id, team_id::text AS team_id FROM org_invite_links WHERE id = $1::bigint",
+      [validLink.rows[0]!.id],
+    );
+    assert.equal(linkAfterTeamDel.rows[0]!.org_id, orgA);
+    assert.equal(linkAfterTeamDel.rows[0]!.team_id, null);
+
+    // 5) 整组织删除 ON DELETE CASCADE 与列级 ON DELETE SET NULL (team_id) 协同无冲突,且不影响其它组织对照行
+    const teamA2 = await callOrg("POST", "/api/org/teams", await token(ownerA), {
+      name: "TeamA2",
+      member_ids: [memberA],
+    });
+    const teamA2Id = teamA2.json.team.id as string;
+    await query(
+      `INSERT INTO org_invitations (org_id, email, org_role, team_id, token_hash, invited_by, expires_at)
+       VALUES ($1::bigint, 'cascade-email@fk.test', 'member', $2::bigint, 'hash_cascade_email', $3::bigint, NOW() + INTERVAL '7 days')`,
+      [orgA, teamA2Id, ownerA],
+    );
+    await query(
+      `INSERT INTO org_invite_links (org_id, token_hash, token_prefix, label, org_role, team_id, expires_at, created_by)
+       VALUES ($1::bigint, 'hash_cascade_org', 'casc1234', 'CascadeLink', 'member', $2::bigint, NOW() + INTERVAL '7 days', $3::bigint)`,
+      [orgA, teamA2Id, ownerA],
+    );
+    await query(
+      `INSERT INTO org_invitations (org_id, email, org_role, team_id, token_hash, invited_by, expires_at)
+       VALUES ($1::bigint, 'control-b@fk.test', 'member', $2::bigint, 'hash_control_b_inv', $3::bigint, NOW() + INTERVAL '7 days')`,
+      [orgB, teamBId, ownerB],
+    );
+
+    await query("DELETE FROM orgs WHERE id = $1::bigint", [orgA]);
+
+    const orgARemaining = await query<{
+      links: string;
+      invs: string;
+      teams: string;
+      team_members: string;
+      memberships: string;
+    }>(
+      `SELECT
+         (SELECT COUNT(*)::text FROM org_invite_links WHERE org_id = $1::bigint) AS links,
+         (SELECT COUNT(*)::text FROM org_invitations WHERE org_id = $1::bigint) AS invs,
+         (SELECT COUNT(*)::text FROM org_teams WHERE org_id = $1::bigint) AS teams,
+         (SELECT COUNT(*)::text FROM org_team_members WHERE org_id = $1::bigint) AS team_members,
+         (SELECT COUNT(*)::text FROM org_memberships WHERE org_id = $1::bigint) AS memberships`,
+      [orgA],
+    );
+    assert.deepEqual(orgARemaining.rows[0], {
+      links: "0",
+      invs: "0",
+      teams: "0",
+      team_members: "0",
+      memberships: "0",
+    });
+
+    const orgBControl = await query<{ teams: string; memberships: string; invs: string }>(
+      `SELECT
+         (SELECT COUNT(*)::text FROM org_teams WHERE org_id = $1::bigint) AS teams,
+         (SELECT COUNT(*)::text FROM org_memberships WHERE org_id = $1::bigint) AS memberships,
+         (SELECT COUNT(*)::text FROM org_invitations WHERE org_id = $1::bigint) AS invs`,
+      [orgB],
+    );
+    assert.deepEqual(orgBControl.rows[0], {
+      teams: "1",
+      memberships: "1",
+      invs: "1",
+    });
+
+    // 6) 直接读取真实迁移文件 20261210002000 的重复邀请预检 DO 块并回放:仅报冲突组数,零邮箱/组织 ID 泄露
+    const migPath = fileURLToPath(
+      new URL(
+        "../db/migrations/20261210002000_org_workspace_teams_governance.sql",
+        import.meta.url,
+      ),
+    );
+    const migSql = readFileSync(migPath, "utf8");
+    const preflightMatch = /DO \$\$[\s\S]*?dup_group_count[\s\S]*?END \$\$;/.exec(migSql);
+    assert.ok(preflightMatch, "expected dup_group_count preflight DO block in migration");
+
+    const piiEmail = "vip.secret.person@private-corp.example";
+    await assert.rejects(
+      () =>
+        tx(async (client) => {
+          await client.query("DROP INDEX IF EXISTS uq_org_invitations_pending_email");
+          await client.query(
+            `INSERT INTO org_invitations (org_id, email, org_role, token_hash, invited_by, expires_at)
+             VALUES ($1::bigint, $2, 'member', 'dup_h1', $3::bigint, NOW() + INTERVAL '7 days'),
+                    ($1::bigint, $4, 'admin', 'dup_h2', $3::bigint, NOW() + INTERVAL '7 days')`,
+            [orgB, piiEmail, ownerB, piiEmail.toUpperCase()],
+          );
+          await client.query(preflightMatch[0]);
+        }),
+      (err: Error) => {
+        assert.match(err.message, /found 1 duplicate pending invitation group\(s\)/);
+        assert.equal(err.message.includes("vip.secret.person"), false);
+        assert.equal(err.message.includes("private-corp.example"), false);
+        assert.equal(err.message.includes(String(orgB)), false);
+        return true;
+      },
+    );
+
+    // 7) 真 PG16 覆盖并发建唯一索引失败路径(绕过预检后在 CREATE UNIQUE INDEX CONCURRENTLY 触发 23505):
+    //    证实 PG16 驱动原始 err.detail 确实含完整邮箱与 org_id,但 formatMigrationFailureForLog 与
+    //    真实 CLI 子进程 migrate.ts 发布日志严格只输出 version/step/sqlstate=23505,零 PII 泄露。
+    const idxClient = await getPool().connect();
+    try {
+      await idxClient.query("DROP INDEX CONCURRENTLY IF EXISTS uq_org_invitations_pending_email");
+      await idxClient.query(
+        `INSERT INTO org_invitations (org_id, email, org_role, token_hash, invited_by, expires_at)
+         VALUES ($1::bigint, $2, 'member', 'race_idx_1', $3::bigint, NOW() + INTERVAL '7 days'),
+                ($1::bigint, $4, 'admin', 'race_idx_2', $3::bigint, NOW() + INTERVAL '7 days')`,
+        [orgB, piiEmail, ownerB, piiEmail.toUpperCase()],
+      );
+
+      let capturedDbErr: unknown;
+      await assert.rejects(
+        () =>
+          applySingleMigration(idxClient, {
+            version: "20990101000001_concurrent_idx_race",
+            sql: [
+              "-- no-transaction",
+              "SELECT 1;",
+              `CREATE UNIQUE INDEX CONCURRENTLY uq_test_pii_idx_race
+                 ON org_invitations(org_id, lower(email))
+                 WHERE accepted_at IS NULL AND revoked_at IS NULL;`,
+            ].join("\n"),
+            commercialGuards: false,
+          }),
+        (err: unknown) => {
+          capturedDbErr = err;
+          return true;
+        },
+      );
+
+      const rawDetail = String((capturedDbErr as { detail?: string })?.detail ?? "");
+      assert.equal(
+        rawDetail.includes(piiEmail),
+        true,
+        "PG16 23505 detail should contain the conflicting email key",
+      );
+      const formattedLog = formatMigrationFailureForLog(capturedDbErr);
+      assert.equal(
+        formattedLog,
+        "version=20990101000001_concurrent_idx_race step=2/2 sqlstate=23505",
+      );
+      assert.equal(formattedLog.includes("vip.secret.person"), false);
+      assert.equal(formattedLog.includes("private-corp.example"), false);
+      assert.equal(formattedLog.includes(String(orgB)), false);
+
+      // 进一步通过零测试后门参数的真实正式 CLI (migrate.ts --allow-unmanaged-test) 跑内置默认迁移目录,
+      // 在真实 20261210002000 迁移的 CREATE UNIQUE INDEX CONCURRENTLY uq_org_invitations_pending_email 上触发 23505,
+      // 断言 CLI stdout/stderr 仅输出 version/step/sqlstate=23505,全文不含完整邮箱与 org_id。
+      await idxClient.query("DROP INDEX CONCURRENTLY IF EXISTS uq_test_pii_idx_race");
+      const cliDb = "openclaude_org_migrate_cli_pii_test";
+      const cliUrl = withDb(BASE_URL, cliDb);
+      try {
+        await adminExec(
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${cliDb}' AND pid <> pg_backend_pid()`,
+        ).catch(() => {});
+        await adminExec(`DROP DATABASE IF EXISTS ${cliDb}`);
+        await adminExec(`CREATE DATABASE ${cliDb} (${"TEMPLATE"} ${MY_DB})`);
+      } catch {
+        // MY_DB 当前有活跃连接不可作 TEMPLATE 时,新建空库并跑一次内置迁移再回退最后一步
+        await adminExec(`CREATE DATABASE ${cliDb} TEMPLATE template0`);
+      }
+      try {
+        const cliSeed = new Client({ connectionString: cliUrl });
+        await cliSeed.connect();
+        let nonSuperRoleCreated = false;
+        const rlsRole = `ocv5_1176_rls_${randomBytes(8).toString("hex")}`;
+        const rlsPassword = randomBytes(16).toString("hex");
+        try {
+          const has2026 = await cliSeed.query(
+            "SELECT to_regclass('public.schema_migrations') AS sm",
+          );
+          if (!has2026.rows[0]?.sm) {
+            await cliSeed.end();
+            const seedEntry = fileURLToPath(new URL("../db/migrate.ts", import.meta.url));
+            const seedRoot = path.resolve(path.dirname(seedEntry), "../../../..");
+            const seedRun = spawnSync(
+              path.join(seedRoot, "node_modules/.bin/tsx"),
+              [seedEntry, "--allow-unmanaged-test"],
+              {
+                cwd: seedRoot,
+                env: {
+                  ...process.env,
+                  NODE_ENV: "test",
+                  DATABASE_URL: cliUrl,
+                  TEST_DATABASE_URL: cliUrl,
+                  REDIS_URL: process.env.REDIS_URL ?? "redis://127.0.0.1:6379",
+                },
+                encoding: "utf8",
+                timeout: 60_000,
+              },
+            );
+            assert.equal(seedRun.status, 0, `seed migrate failed: ${seedRun.stderr}`);
+          }
+        } finally {
+          await cliSeed.end().catch(() => {});
+        }
+
+        const cliPrep = new Client({ connectionString: cliUrl });
+        await cliPrep.connect();
+        try {
+          await cliPrep.query(
+            "DELETE FROM schema_migrations WHERE version = '20261210002000_org_workspace_teams_governance' OR version = '20261210002000'",
+          );
+          await cliPrep.query("DROP INDEX IF EXISTS uq_org_invitations_pending_email");
+          await cliPrep.query("TRUNCATE TABLE org_invitations, orgs, users RESTART IDENTITY CASCADE");
+          await cliPrep.query(
+            `INSERT INTO users(id, email, display_name, password_hash, role, status, email_verified, free_bootstrap_settled)
+             VALUES (1, 'owner-cli@fk.test', 'OwnerCli', 'argon2$stub', 'user', 'active', TRUE, TRUE)`,
+          );
+          await cliPrep.query(
+            `INSERT INTO orgs(id, name, status, credits, max_members, created_by)
+             VALUES ($1::bigint, 'CliOrg', 'active', 0, 10, 1)`,
+            [orgB],
+          );
+          await cliPrep.query(
+            `INSERT INTO org_invitations (org_id, email, org_role, token_hash, invited_by, expires_at)
+             VALUES ($1::bigint, $2, 'member', 'visible_dup', 1, NOW() + INTERVAL '7 days'),
+                    ($1::bigint, $3, 'admin', 'hidden_dup', 1, NOW() + INTERVAL '7 days')`,
+            [orgB, piiEmail, piiEmail.toUpperCase()],
+          );
+          // 使用每次运行独立随机角色名与随机凭据(绝不预删已有集群角色) + NOBYPASSRLS + FORCE RLS 模拟并发窗口:
+          // 预检 SELECT 只见 1 行通过,但物理唯一索引构建扫描全表触发真 PG16 23505 (DETAIL 含邮箱与 org_id)。
+          await cliPrep.query(
+            `CREATE ROLE ${rlsRole} LOGIN PASSWORD '${rlsPassword}' NOBYPASSRLS`,
+          );
+          nonSuperRoleCreated = true;
+          await cliPrep.query(`GRANT ALL ON DATABASE ${cliDb} TO ${rlsRole}`);
+          await cliPrep.query(`GRANT ALL ON SCHEMA public TO ${rlsRole}`);
+          await cliPrep.query(`GRANT ALL ON ALL TABLES IN SCHEMA public TO ${rlsRole}`);
+          await cliPrep.query(`GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO ${rlsRole}`);
+          for (const tbl of [
+            "orgs",
+            "org_memberships",
+            "org_invitations",
+            "org_teams",
+            "org_team_members",
+            "org_invite_links",
+            "org_audit_events",
+            "schema_migrations",
+          ]) {
+            await cliPrep.query(`ALTER TABLE ${tbl} OWNER TO ${rlsRole}`);
+          }
+          await cliPrep.query("ALTER TABLE org_invitations ENABLE ROW LEVEL SECURITY");
+          await cliPrep.query("ALTER TABLE org_invitations FORCE ROW LEVEL SECURITY");
+          await cliPrep.query(
+            "CREATE POLICY hide_concurrent_dup ON org_invitations FOR SELECT USING (token_hash <> 'hidden_dup')",
+          );
+
+          const rlsUrl = new URL(cliUrl);
+          rlsUrl.username = rlsRole;
+          rlsUrl.password = rlsPassword;
+
+          const migrateEntry = fileURLToPath(new URL("../db/migrate.ts", import.meta.url));
+          const repoRoot = path.resolve(path.dirname(migrateEntry), "../../../..");
+          const tsxBin = path.join(repoRoot, "node_modules/.bin/tsx");
+          const cliRun = spawnSync(tsxBin, [migrateEntry, "--allow-unmanaged-test"], {
+            cwd: repoRoot,
+            env: {
+              ...process.env,
+              NODE_ENV: "test",
+              DATABASE_URL: rlsUrl.toString(),
+              TEST_DATABASE_URL: rlsUrl.toString(),
+              REDIS_URL: process.env.REDIS_URL ?? "redis://127.0.0.1:6379",
+            },
+            encoding: "utf8",
+            timeout: 30_000,
+          });
+          assert.equal(cliRun.status, 1);
+          const combinedLogs = `${cliRun.stdout ?? ""}\n${cliRun.stderr ?? ""}`;
+          assert.match(
+            combinedLogs,
+            /\[commercial\/migrate\] failed: version=20261210002000(?:_org_workspace_teams_governance)? step=\d+\/\d+ sqlstate=23505/,
+          );
+          assert.equal(combinedLogs.includes("vip.secret.person"), false);
+          assert.equal(combinedLogs.includes("private-corp.example"), false);
+          assert.equal(combinedLogs.includes(String(orgB)), false);
+        } finally {
+          await cliPrep.end().catch(() => {});
+          await adminExec(
+            `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${cliDb}' AND pid <> pg_backend_pid()`,
+          ).catch(() => {});
+          await adminExec(`DROP DATABASE IF EXISTS ${cliDb}`);
+          if (nonSuperRoleCreated) {
+            await adminExec(`DROP ROLE ${rlsRole}`);
+          }
+        }
+      } finally {
+        await adminExec(`DROP DATABASE IF EXISTS ${cliDb}`).catch(() => {});
+      }
+
+      // 8) 真 PG16 覆盖旧版 v1 半途部分执行后的重跑收敛:
+      //    模拟旧版已创建无 UNIQUE(org_id,id) 的 org_teams 及仅单列 team_id 外键的
+      //    org_team_members / org_invitations / org_invite_links,执行真实 20261210002000 SQL 后,
+      //    验证零 ALTER..DROP 收敛补齐全部 5 条同组织复合约束并阻断跨租户写入。
+      const partialDb = "openclaude_org_v1_partial_converge_test";
+      const partialUrl = withDb(BASE_URL, partialDb);
+      try {
+        await adminExec(
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${partialDb}' AND pid <> pg_backend_pid()`,
+        ).catch(() => {});
+        await adminExec(`DROP DATABASE IF EXISTS ${partialDb}`);
+        await adminExec(`CREATE DATABASE ${partialDb} TEMPLATE template0`);
+
+        const pClient = new Client({ connectionString: partialUrl });
+        await pClient.connect();
+        try {
+          const init0111 = readFileSync(
+            fileURLToPath(new URL("../db/migrations/0111_init_orgs.sql", import.meta.url)),
+            "utf8",
+          );
+          await pClient.query(`
+            CREATE TABLE schema_migrations (version TEXT PRIMARY KEY);
+            CREATE TABLE users (
+              id BIGSERIAL PRIMARY KEY,
+              email TEXT NOT NULL,
+              display_name TEXT NOT NULL DEFAULT '',
+              password_hash TEXT NOT NULL,
+              role TEXT NOT NULL DEFAULT 'user',
+              status TEXT NOT NULL DEFAULT 'active'
+            );
+          `);
+          await pClient.query(init0111);
+          // 模拟旧版 v1 部分执行残留:无 UNIQUE(org_id,id),三表均为单列 team_id 外键
+          await pClient.query(`
+            CREATE TABLE org_teams (
+              id BIGSERIAL PRIMARY KEY,
+              org_id BIGINT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+              name TEXT NOT NULL,
+              slug TEXT NOT NULL,
+              description TEXT NOT NULL DEFAULT '',
+              color TEXT NOT NULL DEFAULT 'terracotta',
+              monthly_budget BIGINT,
+              created_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+              updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+              UNIQUE (org_id, slug)
+            );
+            CREATE TABLE org_team_members (
+              team_id BIGINT NOT NULL REFERENCES org_teams(id) ON DELETE CASCADE,
+              org_id BIGINT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+              user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              team_role TEXT NOT NULL DEFAULT 'member',
+              added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+              PRIMARY KEY (team_id, user_id),
+              FOREIGN KEY (org_id, user_id) REFERENCES org_memberships(org_id, user_id) ON DELETE CASCADE
+            );
+            ALTER TABLE org_invitations ADD COLUMN team_id BIGINT;
+            ALTER TABLE org_invitations
+              ADD CONSTRAINT org_invitations_team_id_fkey
+              FOREIGN KEY (team_id) REFERENCES org_teams(id) ON DELETE SET NULL;
+            CREATE TABLE org_invite_links (
+              id BIGSERIAL PRIMARY KEY,
+              org_id BIGINT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+              token_hash TEXT NOT NULL UNIQUE,
+              token_prefix TEXT NOT NULL,
+              label TEXT NOT NULL DEFAULT '',
+              org_role TEXT NOT NULL DEFAULT 'member',
+              team_id BIGINT REFERENCES org_teams(id) ON DELETE SET NULL,
+              max_uses INTEGER,
+              used_count INTEGER NOT NULL DEFAULT 0,
+              expires_at TIMESTAMPTZ NOT NULL,
+              revoked_at TIMESTAMPTZ,
+              created_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+          `);
+
+          await applySingleMigration(pClient, {
+            version: "20261210002000_org_workspace_teams_governance",
+            sql: migSql,
+            commercialGuards: false,
+          });
+
+          await pClient.query(`
+            INSERT INTO users(id, email, display_name, password_hash, role, status)
+            VALUES (10, 'pa@t.io', 'PA', 'h', 'user', 'active'),
+                   (20, 'pb@t.io', 'PB', 'h', 'user', 'active');
+            INSERT INTO orgs(id, name, status) VALUES (100, 'OA', 'active'), (200, 'OB', 'active');
+            INSERT INTO org_memberships(org_id, user_id, org_role, status)
+            VALUES (100, 10, 'owner', 'active'), (200, 20, 'owner', 'active');
+            INSERT INTO org_teams(id, org_id, name, slug)
+            VALUES (1000, 100, 'TA', 'ta'), (2000, 200, 'TB', 'tb');
+          `);
+
+          await assert.rejects(
+            () =>
+              pClient.query(
+                "INSERT INTO org_team_members(team_id, org_id, user_id) VALUES (2000, 100, 10)",
+              ),
+            (err: { code?: string }) => err.code === "23503",
+          );
+          await assert.rejects(
+            () =>
+              pClient.query(
+                "INSERT INTO org_invitations(org_id, email, org_role, team_id, token_hash, expires_at) VALUES (100, 'x@t.io', 'member', 2000, 'th_x', NOW() + INTERVAL '1 day')",
+              ),
+            (err: { code?: string }) => err.code === "23503",
+          );
+          await assert.rejects(
+            () =>
+              pClient.query(
+                "INSERT INTO org_invite_links(org_id, token_hash, token_prefix, team_id, expires_at) VALUES (100, 'lh_x', 'lh', 2000, NOW() + INTERVAL '1 day')",
+              ),
+            (err: { code?: string }) => err.code === "23503",
+          );
+        } finally {
+          await pClient.end().catch(() => {});
+        }
+      } finally {
+        await adminExec(
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${partialDb}' AND pid <> pg_backend_pid()`,
+        ).catch(() => {});
+        await adminExec(`DROP DATABASE IF EXISTS ${partialDb}`).catch(() => {});
+      }
+    } finally {
+      await idxClient
+        .query("DROP INDEX CONCURRENTLY IF EXISTS uq_test_pii_idx_race")
+        .catch(() => {});
+      await idxClient
+        .query("DELETE FROM org_invitations WHERE token_hash IN ('race_idx_1', 'race_idx_2')")
+        .catch(() => {});
+      await idxClient
+        .query(
+          `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_org_invitations_pending_email
+             ON org_invitations(org_id, lower(email))
+             WHERE accepted_at IS NULL AND revoked_at IS NULL`,
+        )
+        .catch(() => {});
+      idxClient.release();
+    }
   });
 });

@@ -88,10 +88,16 @@ export async function runAutoMigrationsIfEnabled(args: {
   if (autoMigrateEffective) {
     // eslint-disable-next-line no-console
     console.log("[commercial] auto-migrate: running...");
-    const r = await runMigrations({
-      // eslint-disable-next-line no-console
-      onApply: (v) => console.log(`[commercial] auto-migrate applied ${v}`),
-    });
+    let r;
+    try {
+      r = await runMigrations({
+        // eslint-disable-next-line no-console
+        onApply: (v) => console.log(`[commercial] auto-migrate applied ${v}`),
+      });
+    } catch (err) {
+      const { formatMigrationFailureForLog } = await import("../../db/migrationErrorFormat.js");
+      throw new Error(`[commercial] auto-migrate failed: ${formatMigrationFailureForLog(err)}`);
+    }
     // eslint-disable-next-line no-console
     console.log(
       `[commercial] auto-migrate done. applied=${r.applied.length} skipped=${r.skipped.length}`,
