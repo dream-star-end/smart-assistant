@@ -3300,4 +3300,542 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
       rmSync(tmp, { recursive: true, force: true })
     }
   })
+
+  test('OCV5-1174: agent-audit-approval.sh & oc-governor.sh single-trunk dogfood parity, fail-closed matrix, prompt alignment, and auto-audit-breaker E2E', () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'oc-gov-single-trunk-audit-'))
+    try {
+      const govRoot = path.join(tmp, 'harness-gate')
+      const ctrlDir = path.join(govRoot, 'control')
+      const repoDir = path.join(tmp, 'repo')
+      mkdirSync(ctrlDir, { recursive: true })
+      mkdirSync(path.join(repoDir, 'packages/commercial/src/db/migrations'), { recursive: true })
+
+      const gitEnv = {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_AUTHOR_NAME: 'test',
+        GIT_AUTHOR_EMAIL: 'test@example.invalid',
+        GIT_COMMITTER_NAME: 'test',
+        GIT_COMMITTER_EMAIL: 'test@example.invalid',
+      }
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-C', repoDir, ...args], { env: gitEnv, encoding: 'utf8' }).trim()
+      git('init', '-q', '-b', 'feat/v5-aurora-rewrite')
+      writeFileSync(path.join(repoDir, 'README.md'), 'dogfood trunk\n')
+      git('add', '.')
+      git('commit', '-qm', 'chore(v5): init single-trunk dogfood repo')
+      const baseSha = git('rev-parse', 'HEAD')
+
+      const migRel = 'packages/commercial/src/db/migrations/0990_cleanup_temp.sql'
+      writeFileSync(path.join(repoDir, migRel), 'ALTER TABLE obsolete_tmp DROP COLUMN legacy_unused;\n')
+      git('add', migRel)
+      git('commit', '-qm', 'fix(v5): drop obsolete temp column after contract window')
+      const ddlSha = git('rev-parse', 'HEAD')
+
+      const cfgPath = path.join(ctrlDir, 'single-trunk-dogfood.json')
+      const markerFile = path.join(tmp, 'AUDIT_SPY_CALLED.flag')
+      const spyApproveCmd = `touch "${markerFile}"; cat >/dev/null; printf '%s\\n' '{"verdict":"approve","summary":"spy approve","reason":"should never run","riskLevel":"low"}'`
+      const baseEnv = {
+        OC_GOVERNOR_ROOT: govRoot,
+        OC_GOVERNOR_NOW_ISO: '2026-12-09T14:00:00Z',
+        OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+        OC_GOVERNOR_AUDIT_MODEL: 'gpt-6.2-astra',
+      }
+
+      const writeCfg = (obj: unknown, mode = 0o644) => {
+        rmSync(cfgPath, { force: true })
+        writeFileSync(cfgPath, `${JSON.stringify(obj, null, 2)}\n`, { mode })
+        chmodSync(cfgPath, mode)
+      }
+
+      const assertAuditHardLocked = (
+        label: string,
+        branch: string,
+        host: string,
+      ) => {
+        rmSync(markerFile, { force: true })
+        const res = runBash(
+          AUDIT_SH,
+          [
+            '--kind',
+            'blast_voucher',
+            '--code',
+            'DESTRUCTIVE_DDL_LOCKED',
+            '--branch',
+            branch,
+            '--sha',
+            ddlSha,
+            '--base-ref',
+            baseSha,
+            '--repo-root',
+            repoDir,
+            '--files-json',
+            JSON.stringify([migRel]),
+            '--gov-root',
+            govRoot,
+          ],
+          { ...baseEnv, OC_GOVERNOR_TEST_HOSTNAME: host, OC_GOVERNOR_AUDIT_CMD: spyApproveCmd },
+        )
+        assert.equal(res.status, 21, `${label}: expected exit 21, got ${res.status} (stdout=${res.stdout}, stderr=${res.stderr})`)
+        const doc = JSON.parse(res.stdout)
+        assert.equal(doc.code, 'COMMERCIAL_BRANCH_HARD_LOCK', `${label}: expected COMMERCIAL_BRANCH_HARD_LOCK`)
+        assert.equal(doc.verdict, 'reject', `${label}: expected reject verdict`)
+        assert.equal(existsSync(markerFile), false, `${label}: fail-closed hard lock MUST NOT invoke audit command`)
+      }
+
+      // (b) Fail-closed matrix on agent-audit-approval.sh
+      // b1. Missing single-trunk-dogfood.json
+      assertAuditHardLocked('missing config', 'feat/v5-aurora-rewrite', 'v3-dev-sg')
+
+      // b2. Symlink single-trunk-dogfood.json
+      const outsideCfg = path.join(tmp, 'outside-dogfood.json')
+      writeFileSync(
+        outsideCfg,
+        JSON.stringify({
+          schemaVersion: 1,
+          enabled: true,
+          host: 'v3-dev-sg',
+          trunkBranch: 'feat/v5-aurora-rewrite',
+        }),
+        { mode: 0o644 },
+      )
+      chmodSync(outsideCfg, 0o644)
+      symlinkSync(outsideCfg, cfgPath)
+      assertAuditHardLocked('symlink config', 'feat/v5-aurora-rewrite', 'v3-dev-sg')
+
+      // b3. Group-writable (0664) and world-writable (0666) config
+      writeCfg(
+        { schemaVersion: 1, enabled: true, host: 'v3-dev-sg', trunkBranch: 'feat/v5-aurora-rewrite' },
+        0o664,
+      )
+      assertAuditHardLocked('group-writable 0664 config', 'feat/v5-aurora-rewrite', 'v3-dev-sg')
+
+      writeCfg(
+        { schemaVersion: 1, enabled: true, host: 'v3-dev-sg', trunkBranch: 'feat/v5-aurora-rewrite' },
+        0o666,
+      )
+      assertAuditHardLocked('world-writable 0666 config', 'feat/v5-aurora-rewrite', 'v3-dev-sg')
+
+      // b4. schemaVersion boolean true / enabled false
+      writeCfg(
+        { schemaVersion: true, enabled: true, host: 'v3-dev-sg', trunkBranch: 'feat/v5-aurora-rewrite' },
+        0o644,
+      )
+      assertAuditHardLocked('schemaVersion boolean true', 'feat/v5-aurora-rewrite', 'v3-dev-sg')
+
+      writeCfg(
+        { schemaVersion: 1, enabled: false, host: 'v3-dev-sg', trunkBranch: 'feat/v5-aurora-rewrite' },
+        0o644,
+      )
+      assertAuditHardLocked('enabled false', 'feat/v5-aurora-rewrite', 'v3-dev-sg')
+
+      // b5. Hostname mismatch & non-trunk commercial branch
+      writeCfg(
+        { schemaVersion: 1, enabled: true, host: 'v3-dev-sg', trunkBranch: 'feat/v5-aurora-rewrite' },
+        0o644,
+      )
+      assertAuditHardLocked('hostname mismatch', 'feat/v5-aurora-rewrite', 'other-dev-host')
+      assertAuditHardLocked('non-trunk commercial branch', 'feat/v5-aurora-rewrite-hotfix', 'v3-dev-sg')
+
+      // b6. Production hosts kl-mirror & ser135234097086 are ALWAYS hard-locked even if listed in config,
+      //     AND even when auditing a non-aurora branch like feat/v5-selfhost (Blocker 1)!
+      for (const prodHost of ['kl-mirror', 'ser135234097086']) {
+        writeCfg(
+          { schemaVersion: 1, enabled: true, host: prodHost, trunkBranch: 'feat/v5-aurora-rewrite' },
+          0o644,
+        )
+        assertAuditHardLocked(`prod host ${prodHost} aurora`, 'feat/v5-aurora-rewrite', prodHost)
+        assertAuditHardLocked(`prod host ${prodHost} selfhost`, 'feat/v5-selfhost', prodHost)
+
+        // oc-governor check-blast-radius & auto-audit-breaker ALSO unconditionally exit 21 on prod hosts!
+        const prodBlast = runBash(
+          GOVERNOR_SH,
+          ['check-blast-radius', '--branch', 'feat/v5-selfhost', '--files', 'README.md'],
+          { ...baseEnv, OC_GOVERNOR_TEST_HOSTNAME: prodHost },
+        )
+        assert.equal(prodBlast.status, 21, `prod host ${prodHost} check-blast-radius must exit 21`)
+        assert.match(prodBlast.stderr, /COMMERCIAL_BRANCH_HARD_LOCK/)
+
+        rmSync(markerFile, { force: true })
+        const prodBrk = runBash(
+          GOVERNOR_SH,
+          ['auto-audit-breaker', '--reason', 'prod host must never auto-audit'],
+          { ...baseEnv, OC_GOVERNOR_TEST_HOSTNAME: prodHost, OC_GOVERNOR_AUDIT_CMD: spyApproveCmd },
+        )
+        assert.equal(prodBrk.status, 21, `prod host ${prodHost} auto-audit-breaker must exit 21`)
+        assert.match(prodBrk.stderr, /COMMERCIAL_BRANCH_HARD_LOCK/)
+        assert.equal(existsSync(markerFile), false, `prod host ${prodHost} must never invoke audit cmd`)
+      }
+
+      // b7. /opt/openclaude/ root (or symlink pointing into /opt/openclaude/) strictly ignores
+      //     OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER / OC_GOVERNOR_TEST_HOSTNAME (Blocker 1)!
+      const optStatus = runBash(GOVERNOR_SH, ['status'], {
+        OC_GOVERNOR_ROOT: '/opt/openclaude/nonexistent-ocv5-1174-guard-test',
+        OC_GOVERNOR_NOW_ISO: '2026-12-09T14:00:00Z',
+        OC_GOVERNOR_UNSAFE_TEST_SKIP_OWNER: '1',
+        OC_GOVERNOR_TEST_HOSTNAME: 'kl-mirror',
+      })
+      assert.equal(optStatus.status, 0, optStatus.stderr)
+      const optStatusDoc = JSON.parse(optStatus.stdout)
+      assert.equal(
+        optStatusDoc.gate3_blast_radius.singleTrunkDogfood.host,
+        os.hostname(),
+        '/opt/openclaude/ root must ignore OC_GOVERNOR_TEST_HOSTNAME override',
+      )
+      assert.equal(optStatusDoc.gate3_blast_radius.singleTrunkDogfood.enabled, false)
+
+      // b8. Symlink control directory is rejected by O_NOFOLLOW|O_DIRECTORY walk (Major 1)
+      const symGovRoot = path.join(tmp, 'sym-gov-root')
+      const realCtrl = path.join(tmp, 'real-ctrl-target')
+      mkdirSync(symGovRoot, { recursive: true })
+      mkdirSync(realCtrl, { recursive: true })
+      writeFileSync(
+        path.join(realCtrl, 'single-trunk-dogfood.json'),
+        JSON.stringify({ schemaVersion: 1, enabled: true, host: 'v3-dev-sg', trunkBranch: 'feat/v5-aurora-rewrite' }),
+        { mode: 0o644 },
+      )
+      chmodSync(path.join(realCtrl, 'single-trunk-dogfood.json'), 0o644)
+      symlinkSync(realCtrl, path.join(symGovRoot, 'control'))
+      rmSync(markerFile, { force: true })
+      const symCtrlRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--files-json',
+          JSON.stringify([migRel]),
+          '--gov-root',
+          symGovRoot,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_ROOT: symGovRoot,
+          OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+          OC_GOVERNOR_AUDIT_CMD: spyApproveCmd,
+        },
+      )
+      assert.equal(symCtrlRes.status, 21, 'symlink control dir must fail closed with exit 21')
+      assert.equal(existsSync(markerFile), false)
+
+      // b9. Blocker 2: auto-audit-breaker WITHOUT --branch MUST fail closed (exit 21) on invalid_config
+      //     (corrupt JSON, symlink, 0664, disabled, host mismatch) — NEVER silently degrade to feat/v5-selfhost!
+      const invalidBreakerCases: Array<{ label: string; setup: () => void; host?: string }> = [
+        {
+          label: 'corrupt JSON',
+          setup: () => {
+            rmSync(cfgPath, { force: true })
+            writeFileSync(cfgPath, '{ corrupt json', { mode: 0o644 })
+            chmodSync(cfgPath, 0o644)
+          },
+        },
+        {
+          label: 'symlink config',
+          setup: () => {
+            rmSync(cfgPath, { force: true })
+            symlinkSync(outsideCfg, cfgPath)
+          },
+        },
+        {
+          label: '0664 group-writable config',
+          setup: () =>
+            writeCfg(
+              { schemaVersion: 1, enabled: true, host: 'v3-dev-sg', trunkBranch: 'feat/v5-aurora-rewrite' },
+              0o664,
+            ),
+        },
+        {
+          label: 'enabled false',
+          setup: () =>
+            writeCfg(
+              { schemaVersion: 1, enabled: false, host: 'v3-dev-sg', trunkBranch: 'feat/v5-aurora-rewrite' },
+              0o644,
+            ),
+        },
+        {
+          label: 'host mismatch',
+          setup: () =>
+            writeCfg(
+              { schemaVersion: 1, enabled: true, host: 'v3-dev-sg', trunkBranch: 'feat/v5-aurora-rewrite' },
+              0o644,
+            ),
+          host: 'other-dev-host',
+        },
+      ]
+      for (const ic of invalidBreakerCases) {
+        ic.setup()
+        rmSync(markerFile, { force: true })
+        const brkFail = runBash(
+          GOVERNOR_SH,
+          ['auto-audit-breaker', '--reason', `invalid config test: ${ic.label}`, '--repo-root', repoDir],
+          {
+            ...baseEnv,
+            OC_GOVERNOR_TEST_HOSTNAME: ic.host ?? 'v3-dev-sg',
+            OC_GOVERNOR_AUDIT_CMD: spyApproveCmd,
+          },
+        )
+        assert.equal(
+          brkFail.status,
+          21,
+          `auto-audit-breaker without --branch on ${ic.label} MUST fail closed with exit 21 (got ${brkFail.status}, stderr=${brkFail.stderr})`,
+        )
+        assert.match(brkFail.stderr, /COMMERCIAL_BRANCH_HARD_LOCK/)
+        assert.equal(existsSync(markerFile), false, `auto-audit-breaker on ${ic.label} MUST NOT invoke auditor`)
+
+        // Blocker 2 R2: explicit non-commercial --branch MUST ALSO fail closed (exit 21) on invalid_config
+        const brkExplicitFail = runBash(
+          GOVERNOR_SH,
+          [
+            'auto-audit-breaker',
+            '--branch',
+            'feat/v5-selfhost',
+            '--reason',
+            `invalid config explicit branch test: ${ic.label}`,
+            '--repo-root',
+            repoDir,
+          ],
+          {
+            ...baseEnv,
+            OC_GOVERNOR_TEST_HOSTNAME: ic.host ?? 'v3-dev-sg',
+            OC_GOVERNOR_AUDIT_CMD: spyApproveCmd,
+          },
+        )
+        assert.equal(
+          brkExplicitFail.status,
+          21,
+          `auto-audit-breaker with explicit --branch on ${ic.label} MUST fail closed with exit 21`,
+        )
+        assert.match(brkExplicitFail.stderr, /COMMERCIAL_BRANCH_HARD_LOCK/)
+        assert.equal(existsSync(markerFile), false)
+      }
+
+      // Blocker 1 R2: direct unlock-breaker on prod host MUST fail closed with exit 21
+      const prodUnlock = runBash(
+        GOVERNOR_SH,
+        ['unlock-breaker', '--reason', 'attempt unlock on prod host'],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_TEST_HOSTNAME: 'kl-mirror',
+        },
+      )
+      assert.equal(prodUnlock.status, 21, `unlock-breaker on kl-mirror MUST fail closed with exit 21 (got ${prodUnlock.status})`)
+      assert.match(prodUnlock.stderr, /COMMERCIAL_BRANCH_HARD_LOCK/)
+
+      // Major 1 R2: GOV_ROOT containing '..' traversal MUST fail closed with exit 21
+      const dotdotRoot = `${govRoot}/../${path.basename(govRoot)}`
+      const dotdotRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-aurora-rewrite',
+          '--files-json',
+          JSON.stringify([migRel]),
+          '--gov-root',
+          dotdotRoot,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_ROOT: dotdotRoot,
+          OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+          OC_GOVERNOR_AUDIT_CMD: spyApproveCmd,
+        },
+      )
+      assert.equal(dotdotRes.status, 21, 'GOV_ROOT with .. traversal MUST fail closed with exit 21')
+      assert.equal(existsSync(markerFile), false)
+
+      // Blocker 1 R2: OC_GOVERNOR_AUDIT_CMD under /opt/openclaude/ MUST fail closed without executing command
+      const optCmdRes = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'breaker_unlock',
+          '--code',
+          'CIRCUIT_BREAKER_TRIPPED',
+          '--branch',
+          'feat/v5-selfhost',
+          '--repo-root',
+          repoDir,
+          '--gov-root',
+          '/opt/openclaude/harness-gate',
+        ],
+        {
+          OC_GOVERNOR_ROOT: '/opt/openclaude/harness-gate',
+          OC_GOVERNOR_AUDIT_CMD: spyApproveCmd,
+        },
+      )
+      assert.notEqual(optCmdRes.status, 0, 'OC_GOVERNOR_AUDIT_CMD under /opt/openclaude/ MUST be rejected')
+      assert.equal(existsSync(markerFile), false, 'OC_GOVERNOR_AUDIT_CMD under /opt/openclaude/ MUST NEVER execute')
+
+      // (a) Valid single-trunk-dogfood.json on matching non-prod host unlocks agent-audit-approval.sh
+      //     and updates prompt to single-trunk dogfood (no contradictory forced-reject rule).
+      writeCfg(
+        { schemaVersion: 1, enabled: true, host: 'v3-dev-sg', trunkBranch: 'feat/v5-aurora-rewrite' },
+        0o644,
+      )
+      const capturedDogfoodPrompt = path.join(tmp, 'prompt-dogfood.txt')
+      const captureApproveCmd = (dest: string) =>
+        `cat > "${dest}"; printf '%s\\n' '{"verdict":"approve","summary":"本机单主干 Dogfood 变更已核查通过","reason":"仅清理废弃临时列，无生产风险","riskLevel":"low"}'`
+
+      const dogfoodAudit = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'origin/feat/v5-aurora-rewrite',
+          '--sha',
+          ddlSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([migRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+          OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(capturedDogfoodPrompt),
+        },
+      )
+      assert.equal(dogfoodAudit.status, 0, `valid dogfood audit should succeed: ${dogfoodAudit.stdout} ${dogfoodAudit.stderr}`)
+      const dogfoodAuditDoc = JSON.parse(dogfoodAudit.stdout)
+      assert.equal(dogfoodAuditDoc.ok, true)
+      assert.equal(dogfoodAuditDoc.verdict, 'approve')
+      const dogfoodPromptTxt = readFileSync(capturedDogfoodPrompt, 'utf8')
+      assert.match(dogfoodPromptTxt, /OpenClaude V5 Dogfood（单主干 feat\/v5-aurora-rewrite）/)
+      assert.match(dogfoodPromptTxt, /kl-mirror/)
+      assert.doesNotMatch(
+        dogfoodPromptTxt,
+        /商业分支 feat\/v5-aurora-rewrite 永久物理硬锁，任何情况下都必须 reject/,
+      )
+
+      // Legacy non-dogfood prompt remains strict when single-trunk dogfood is inactive
+      const capturedLegacyPrompt = path.join(tmp, 'prompt-legacy.txt')
+      const legacyAudit = runBash(
+        AUDIT_SH,
+        [
+          '--kind',
+          'blast_voucher',
+          '--code',
+          'DESTRUCTIVE_DDL_LOCKED',
+          '--branch',
+          'feat/v5-selfhost',
+          '--sha',
+          ddlSha,
+          '--base-ref',
+          baseSha,
+          '--repo-root',
+          repoDir,
+          '--files-json',
+          JSON.stringify([migRel]),
+          '--gov-root',
+          govRoot,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+          OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(capturedLegacyPrompt),
+        },
+      )
+      assert.equal(legacyAudit.status, 0, legacyAudit.stderr)
+      const legacyPromptTxt = readFileSync(capturedLegacyPrompt, 'utf8')
+      assert.match(legacyPromptTxt, /OpenClaude V5 Selfhost（个人版 feat\/v5-selfhost）/)
+      assert.match(
+        legacyPromptTxt,
+        /商业分支 feat\/v5-aurora-rewrite 永久物理硬锁，任何情况下都必须 reject/,
+      )
+
+      // Status reports singleTrunkDogfood while keeping hardLockedBranches contract intact
+      const statusActive = runBash(GOVERNOR_SH, ['status'], {
+        ...baseEnv,
+        OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+      })
+      assert.equal(statusActive.status, 0, statusActive.stderr)
+      const statusActiveDoc = JSON.parse(statusActive.stdout)
+      assert.deepEqual(statusActiveDoc.gate3_blast_radius.hardLockedBranches, ['feat/v5-aurora-rewrite'])
+      assert.deepEqual(statusActiveDoc.gate3_blast_radius.singleTrunkDogfood, {
+        enabled: true,
+        host: 'v3-dev-sg',
+        trunkBranch: 'feat/v5-aurora-rewrite',
+      })
+
+      const statusProd = runBash(GOVERNOR_SH, ['status'], {
+        ...baseEnv,
+        OC_GOVERNOR_TEST_HOSTNAME: 'kl-mirror',
+      })
+      assert.equal(statusProd.status, 0, statusProd.stderr)
+      const statusProdDoc = JSON.parse(statusProd.stdout)
+      assert.deepEqual(statusProdDoc.gate3_blast_radius.hardLockedBranches, ['feat/v5-aurora-rewrite'])
+      assert.deepEqual(statusProdDoc.gate3_blast_radius.singleTrunkDogfood, {
+        enabled: false,
+        host: 'kl-mirror',
+        trunkBranch: null,
+      })
+
+      // (c) End-to-end oc-governor.sh auto-audit-breaker WITHOUT --branch under valid single-trunk-dogfood.json:
+      //     defaults to trunkBranch=feat/v5-aurora-rewrite, passes agent-audit-approval.sh, populates
+      //     accurate dogfood commercialIsolation safetyLight, and unlocks breaker cleanly.
+      const tripCost = runBash(
+        GOVERNOR_SH,
+        ['check-cost-breaker', '--daily-usd', '350', '--limit-usd', '300'],
+        { ...baseEnv, OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg' },
+      )
+      assert.equal(tripCost.status, 1)
+
+      const capturedBreakerPrompt = path.join(tmp, 'prompt-breaker-dogfood.txt')
+      const breakerOk = runBash(
+        GOVERNOR_SH,
+        [
+          'auto-audit-breaker',
+          '--reason',
+          'dogfood nightly budget spike verified and mitigated',
+          '--repo-root',
+          repoDir,
+        ],
+        {
+          ...baseEnv,
+          OC_GOVERNOR_NOW_ISO: '2026-12-09T14:05:00Z',
+          OC_GOVERNOR_TEST_HOSTNAME: 'v3-dev-sg',
+          OC_GOVERNOR_AUDIT_CMD: captureApproveCmd(capturedBreakerPrompt),
+        },
+      )
+      assert.equal(breakerOk.status, 0, `auto-audit-breaker E2E failed: stdout=${breakerOk.stdout} stderr=${breakerOk.stderr}`)
+      const breakerDoc = JSON.parse(breakerOk.stdout)
+      assert.equal(breakerDoc.status, 'approved')
+      assert.equal(breakerDoc.branch, 'feat/v5-aurora-rewrite')
+      assert.equal(breakerDoc.decision.decidedByKind, 'agent_auditor')
+      const commLight = (breakerDoc.safetyLights as Array<{ key: string; level: string; detail: string }>).find(
+        (l) => l.key === 'commercialIsolation',
+      )
+      assert.ok(commLight, 'commercialIsolation safetyLight must exist')
+      assert.equal(commLight.level, 'green')
+      assert.match(commLight.detail, /单主干 Dogfood.*feat\/v5-aurora-rewrite/)
+      assert.match(commLight.detail, /kl-mirror/)
+      assert.equal(JSON.parse(readFileSync(path.join(ctrlDir, 'cost-breaker.json'), 'utf8')).tripped, false)
+      assert.equal(JSON.parse(readFileSync(path.join(ctrlDir, 'breaker.json'), 'utf8')).tripped, false)
+
+      const breakerPromptTxt = readFileSync(capturedBreakerPrompt, 'utf8')
+      assert.match(breakerPromptTxt, /OpenClaude V5 Dogfood（单主干 feat\/v5-aurora-rewrite）/)
+      assert.match(breakerPromptTxt, /- branch: feat\/v5-aurora-rewrite/)
+      assert.doesNotMatch(
+        breakerPromptTxt,
+        /商业分支 feat\/v5-aurora-rewrite 永久物理硬锁，任何情况下都必须 reject/,
+      )
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
 })

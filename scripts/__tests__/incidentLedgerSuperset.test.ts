@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 
 import {
   checkIncidentLedgerSuperset,
+  loadPreviousBaseline,
+  loadPreviousTombstones,
   parseImportedTrailerTips,
   type LedgerBaseline,
   type LedgerIncident,
@@ -298,6 +300,61 @@ describe("incident ledger superset", () => {
     assert.equal(result.ok, false);
     assert.ok(!result.ok && result.errors.some((err) => err.includes("TRAILER") || err.includes("trailer") || err.includes("missing baseline tips")));
   });
+
+  test("loadPreviousBaseline and loadPreviousTombstones default to origin/feat/v5-aurora-rewrite and skip self-comparison at HEAD", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "oc-ledger-base-ref-"));
+    const prevEnv = process.env.INCIDENT_LEDGER_BASE_REF;
+    try {
+      Reflect.deleteProperty(process.env, "INCIDENT_LEDGER_BASE_REF");
+      const runGit = (...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], {
+          cwd: dir,
+          encoding: "utf8",
+          env: { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+        }).trim();
+      const put = (rel: string, data: unknown) => {
+        const abs = path.join(dir, rel);
+        mkdirSync(path.dirname(abs), { recursive: true });
+        writeFileSync(abs, JSON.stringify(data));
+      };
+      runGit("init", "-q", "-b", "feat/v5-aurora-rewrite");
+      put("e2e/session-display/incident-ledger-baseline.json", { schema: 1, incidentIds: ["INC-20260909-AURORA"], incidents: {}, importedTrailerHistoryTips: [], historicallyPresentIds: [] });
+      put("e2e/session-display/incident-tombstones.json", { schema: 1, tombstones: [{ id: "INC-20260909-STONE" }] });
+      runGit("add", ".");
+      runGit("commit", "-qm", "aurora base");
+      const auroraSha = runGit("rev-parse", "HEAD");
+      runGit("update-ref", "refs/remotes/origin/feat/v5-aurora-rewrite", auroraSha);
+
+      put("e2e/session-display/incident-ledger-baseline.json", { schema: 1, incidentIds: ["INC-20260909-HEAD-PARENT"], incidents: {}, importedTrailerHistoryTips: [], historicallyPresentIds: [] });
+      put("e2e/session-display/incident-tombstones.json", { schema: 1, tombstones: [{ id: "INC-20260909-PARENT-STONE" }] });
+      runGit("add", ".");
+      runGit("commit", "-qm", "parent commit");
+
+      put("e2e/session-display/incident-ledger-baseline.json", { schema: 1, incidentIds: ["INC-20260909-HEAD-SELF"], incidents: {}, importedTrailerHistoryTips: [], historicallyPresentIds: [] });
+      put("e2e/session-display/incident-tombstones.json", { schema: 1, tombstones: [{ id: "INC-20260909-SELF-STONE" }] });
+      runGit("add", ".");
+      runGit("commit", "-qm", "head commit");
+      const headSha = runGit("rev-parse", "HEAD");
+
+      // Branch ahead of origin/feat/v5-aurora-rewrite -> uses origin/feat/v5-aurora-rewrite
+      assert.deepEqual(loadPreviousBaseline(dir)?.incidentIds, ["INC-20260909-AURORA"]);
+      assert.deepEqual(loadPreviousTombstones(dir).map((t) => t.id), ["INC-20260909-STONE"]);
+
+      // Trunk where origin/feat/v5-aurora-rewrite === HEAD -> skips self-comparison and falls back to HEAD~1
+      runGit("update-ref", "refs/remotes/origin/feat/v5-aurora-rewrite", headSha);
+      assert.deepEqual(loadPreviousBaseline(dir)?.incidentIds, ["INC-20260909-HEAD-PARENT"]);
+      assert.deepEqual(loadPreviousTombstones(dir).map((t) => t.id), ["INC-20260909-PARENT-STONE"]);
+
+      // Explicit INCIDENT_LEDGER_BASE_REF is honored directly even when equal to HEAD
+      process.env.INCIDENT_LEDGER_BASE_REF = headSha;
+      assert.deepEqual(loadPreviousBaseline(dir)?.incidentIds, ["INC-20260909-HEAD-SELF"]);
+      assert.deepEqual(loadPreviousTombstones(dir).map((t) => t.id), ["INC-20260909-SELF-STONE"]);
+    } finally {
+      if (prevEnv === undefined) Reflect.deleteProperty(process.env, "INCIDENT_LEDGER_BASE_REF");
+      else process.env.INCIDENT_LEDGER_BASE_REF = prevEnv;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 // OCV5-188: executes the unmodified candidate CLI against metadata fixtures.
@@ -479,6 +536,25 @@ describe("incident selfhost edition", () => {
       debt(f, { "INC-20260909-P2-GATE-SCHEMA": "old debt" });
       const r = runSeverityCli(f, ["--edition=selfhost"], { INCIDENT_LEDGER_BASE_REF: base });
       assert.equal(r.exit, 0, JSON.stringify(r));
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true });
+    }
+  });
+  test("selfhost debt check skips self-comparison when origin/feat/v5-aurora-rewrite === HEAD and checks HEAD~1", () => {
+    const f = makeSeverityFixture();
+    try {
+      f.manifest.incidents[0].regressions.pop();
+      const second = { ...f.manifest.incidents[0], id: "INC-20260909-P2-GATE-SECOND" };
+      f.manifest.incidents.push(second);
+      withBaseList(f, { "INC-20260909-P2-GATE-SCHEMA": "old debt" });
+      const headSha = withBaseList(f, {
+        "INC-20260909-P2-GATE-SCHEMA": "old debt",
+        "INC-20260909-P2-GATE-SECOND": "added in HEAD",
+      });
+      fixtureGit(f, "update-ref", "refs/remotes/origin/feat/v5-aurora-rewrite", headSha);
+      const r = runSeverityCli(f, ["--edition=selfhost"]);
+      assert.ok(typeof r.exit === "number" && r.exit !== 0, JSON.stringify(r));
+      assert.match(r.stderr, /INC-20260909-P2-GATE-SECOND 不在 HEAD~1 的清单里/);
     } finally {
       rmSync(f.dir, { recursive: true, force: true });
     }

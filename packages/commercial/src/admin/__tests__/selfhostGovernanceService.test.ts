@@ -20,6 +20,9 @@ import {
 import { createSelfhostGovernanceService } from "../selfhostGovernanceService.js";
 import {
   GovernanceServiceError,
+  isBlockedGovernanceBranch,
+  isCommercialGovernanceBranch,
+  resolveTrustedSingleTrunkBranch,
   type ExecFileFn,
   type PendingGovernanceApproval,
   type ProbeUnitStatusResult,
@@ -1443,5 +1446,233 @@ describe("selfhostGovernanceService", () => {
     assert.equal(okRes.approval?.status, "approved");
     assert.equal(okRes.approval?.decision?.decidedByKind, "agent_auditor");
     assert.ok(!calls[1]!.args.includes("--reason"));
+  });
+
+  it("OCV5-1174: resolveTrustedSingleTrunkBranch / isBlockedGovernanceBranch and service decide/auto-audit/resume support valid dogfood trunk while fail-closing invalid/prod/absolute_reject", async () => {
+    const curHost = os.hostname();
+    await chmod(govRoot, 0o755);
+    await chmod(ctrlDir, 0o755);
+    const cfgPath = path.join(ctrlDir, "single-trunk-dogfood.json");
+
+    const writeDogfoodCfg = async (obj: unknown, mode = 0o644) => {
+      await rm(cfgPath, { force: true });
+      await writeFile(cfgPath, `${JSON.stringify(obj, null, 2)}\n`, { mode });
+      await chmod(cfgPath, mode);
+    };
+
+    // 1. Without config: isCommercialGovernanceBranch preserved, aurora blocked, selfhost allowed
+    assert.equal(isCommercialGovernanceBranch("feat/v5-aurora-rewrite"), true);
+    assert.equal(isCommercialGovernanceBranch("feat/v5-selfhost"), false);
+    assert.equal(resolveTrustedSingleTrunkBranch(govRoot), null);
+    assert.equal(isBlockedGovernanceBranch("feat/v5-aurora-rewrite", govRoot), true);
+    assert.equal(isBlockedGovernanceBranch("feat/v5-selfhost", govRoot), false);
+
+    // 2. Invalid configs (symlink, 0664, disabled, wrong host, prod hosts) -> fail-closed
+    const outsideCfg = path.join(tmpRoot, "outside-dogfood.json");
+    await writeFile(
+      outsideCfg,
+      JSON.stringify({ schemaVersion: 1, enabled: true, host: curHost, trunkBranch: "feat/v5-aurora-rewrite" }),
+      { mode: 0o644 },
+    );
+    await chmod(outsideCfg, 0o644);
+    await symlink(outsideCfg, cfgPath);
+    assert.equal(resolveTrustedSingleTrunkBranch(govRoot), null);
+    assert.equal(isBlockedGovernanceBranch("feat/v5-aurora-rewrite", govRoot), true);
+
+    await writeDogfoodCfg(
+      { schemaVersion: 1, enabled: true, host: curHost, trunkBranch: "feat/v5-aurora-rewrite" },
+      0o664,
+    );
+    assert.equal(resolveTrustedSingleTrunkBranch(govRoot), null);
+    assert.equal(isBlockedGovernanceBranch("feat/v5-aurora-rewrite", govRoot), true);
+
+    await writeDogfoodCfg(
+      { schemaVersion: 1, enabled: false, host: curHost, trunkBranch: "feat/v5-aurora-rewrite" },
+      0o644,
+    );
+    assert.equal(resolveTrustedSingleTrunkBranch(govRoot), null);
+    assert.equal(isBlockedGovernanceBranch("feat/v5-aurora-rewrite", govRoot), true);
+
+    await writeDogfoodCfg(
+      { schemaVersion: 1, enabled: true, host: "different-host", trunkBranch: "feat/v5-aurora-rewrite" },
+      0o644,
+    );
+    assert.equal(resolveTrustedSingleTrunkBranch(govRoot), null);
+    assert.equal(isBlockedGovernanceBranch("feat/v5-aurora-rewrite", govRoot), true);
+
+    for (const prodHost of ["kl-mirror", "ser135234097086"]) {
+      await writeDogfoodCfg(
+        { schemaVersion: 1, enabled: true, host: prodHost, trunkBranch: "feat/v5-aurora-rewrite" },
+        0o644,
+      );
+      assert.equal(resolveTrustedSingleTrunkBranch(govRoot, { hostname: prodHost }), null);
+      assert.equal(isBlockedGovernanceBranch("feat/v5-aurora-rewrite", govRoot, { hostname: prodHost }), true);
+      assert.equal(isBlockedGovernanceBranch("feat/v5-selfhost", govRoot, { hostname: prodHost }), true);
+    }
+
+    // /opt/openclaude/ path strictly ignores hostname test override
+    assert.equal(
+      isBlockedGovernanceBranch("feat/v5-aurora-rewrite", "/opt/openclaude/nonexistent-guard-test", {
+        hostname: "v3-dev-sg",
+      }),
+      true,
+    );
+
+    // 3. Valid dogfood config for current non-prod host unlocks exact trunkBranch (and origin/ prefix)
+    await writeDogfoodCfg(
+      { schemaVersion: 1, enabled: true, host: curHost, trunkBranch: "feat/v5-aurora-rewrite" },
+      0o644,
+    );
+    assert.equal(resolveTrustedSingleTrunkBranch(govRoot), "feat/v5-aurora-rewrite");
+    assert.equal(isBlockedGovernanceBranch("feat/v5-aurora-rewrite", govRoot), false);
+    assert.equal(isBlockedGovernanceBranch("origin/feat/v5-aurora-rewrite", govRoot), false);
+    assert.equal(isBlockedGovernanceBranch("feat/v5-aurora-rewrite-hotfix", govRoot), true);
+
+    // 4. Service decideApproval, autoAuditApproval, and resumeApproval work end-to-end on valid dogfood trunk
+    const calls: RecordedExec[] = [];
+    const spawns: SpawnDetachedDeployInput[] = [];
+    await writeApproval(makeSignedApprovalDoc({ id: "gov-dogfood-decide-01", branch: "feat/v5-aurora-rewrite" }));
+    await writeApproval(makeSignedApprovalDoc({ id: "gov-dogfood-audit-02", branch: "feat/v5-aurora-rewrite" }));
+    await writeApproval(
+      makeSignedApprovalDoc({
+        id: "gov-dogfood-resume-03",
+        branch: "feat/v5-aurora-rewrite",
+        status: "approved",
+        version: 2,
+        decision: {
+          action: "approve",
+          decidedBy: "admin:3",
+          decidedAt: NOW_ISO,
+          issuedArtifactId: "bv-dogfood00112233",
+          resumeStatus: "not_started",
+        },
+      }),
+    );
+    await writeApproval(
+      makeSignedApprovalDoc({
+        id: "gov-dogfood-abs-04",
+        branch: "feat/v5-aurora-rewrite",
+        classification: "absolute_reject",
+      }),
+    );
+    await writeApproval(
+      makeSignedApprovalDoc({
+        id: "gov-dogfood-other-05",
+        branch: "feat/v5-aurora-rewrite-hotfix",
+      }),
+    );
+
+    const fakeBase = createFakeGovernor(calls);
+    const makeSvc = (hostname?: string) =>
+      createSelfhostGovernanceService({
+        governorRoot: govRoot,
+        governorBin: "/usr/local/bin/oc-governor",
+        cockpitDir: path.join(tmpRoot, "missing-cockpit"),
+        repoRoot: "/opt/openclaude/openclaude-v5-selfhost",
+        deployScriptPath: "/opt/openclaude/openclaude-v5-selfhost/scripts/deploy-v5-selfhost.sh",
+        hostname,
+        now: NOW_DATE,
+        readRepoHeadShaFn: async () => VALID_SHA,
+        checkDeployBusyFn: async () => ({ busy: false }),
+        probeUnitStatusFn: async () => ({ status: "unknown" }),
+        spawnDetachedDeployFn: async (input) => {
+          spawns.push(input);
+          return { started: true, unitName: input.unitName, detail: "dogfood-resumed" };
+        },
+        execFileFn: async (file, args, options) => {
+          if (args[0] === "auto-audit-approval") {
+            calls.push({ file, args, env: options.env, timeout: options.timeout });
+            const id = args[args.indexOf("--id") + 1]!;
+            const p = path.join(pendingDir, `${id}.json`);
+            const raw = JSON.parse(await readFile(p, "utf8")) as Record<string, unknown>;
+            const audit = {
+              verdict: "approve",
+              model: "gpt-6.2-astra",
+              summary: "单主干 Dogfood 独立审计通过。",
+              riskLevel: "low",
+              checkedAt: NOW_ISO,
+              durationMs: 1200,
+            };
+            raw.status = "approved";
+            raw.version = Number(raw.version ?? 1) + 1;
+            raw.agentAudit = audit;
+            raw.decision = {
+              action: "approve",
+              decidedBy: "agent-auditor:gpt-6.2-astra",
+              decidedByKind: "agent_auditor",
+              decidedAt: NOW_ISO,
+              note: audit.summary,
+              issuedArtifactId: "bv-dogfoodauto112233",
+              resumeStatus: "not_started",
+              agentAudit: audit,
+            };
+            raw.sha256 = computeApprovalSha256(raw);
+            await writeFile(p, JSON.stringify(raw, null, 2), "utf8");
+            return { stdout: JSON.stringify(raw), stderr: "" };
+          }
+          return fakeBase(file, args, options);
+        },
+      });
+
+    const svc = makeSvc();
+    const decided = await svc.decideApproval("gov-dogfood-decide-01", { decision: "approve" }, "admin:3");
+    assert.equal(decided.status, "approved");
+    assert.equal(decided.decision?.resumeStatus, "started");
+
+    const audited = await svc.autoAuditApproval("gov-dogfood-audit-02", {}, "admin:3");
+    assert.equal(audited.status, "approved");
+    assert.equal(audited.decision?.resumeStatus, "started");
+
+    const resumed = await svc.resumeApproval("gov-dogfood-resume-03", "admin:3");
+    assert.equal(resumed.decision?.resumeStatus, "started");
+    assert.equal(spawns.length, 3);
+
+    // absolute_reject and non-trunk commercial branch STILL return 403 without invoking governor!
+    const callsBeforeForbidden = calls.length;
+    await assert.rejects(
+      () => svc.decideApproval("gov-dogfood-abs-04", { decision: "approve" }, "admin:3"),
+      (e: unknown) => e instanceof GovernanceServiceError && e.status === 403 && e.code === "COMMERCIAL_BRANCH_FORBIDDEN",
+    );
+    await assert.rejects(
+      () => svc.autoAuditApproval("gov-dogfood-abs-04", {}, "admin:3"),
+      (e: unknown) => e instanceof GovernanceServiceError && e.status === 403 && e.code === "COMMERCIAL_BRANCH_FORBIDDEN",
+    );
+    await assert.rejects(
+      () => svc.decideApproval("gov-dogfood-other-05", { decision: "approve" }, "admin:3"),
+      (e: unknown) => e instanceof GovernanceServiceError && e.status === 403 && e.code === "COMMERCIAL_BRANCH_FORBIDDEN",
+    );
+    assert.equal(calls.length, callsBeforeForbidden);
+
+    // Prod host service ALWAYS rejects with 403 even on valid config!
+    const prodSvc = makeSvc("kl-mirror");
+    await writeApproval(makeSignedApprovalDoc({ id: "gov-dogfood-prod-06", branch: "feat/v5-aurora-rewrite" }));
+    await writeApproval(
+      makeSignedApprovalDoc({
+        id: "gov-dogfood-prod-resume-07",
+        branch: "feat/v5-aurora-rewrite",
+        status: "approved",
+        version: 2,
+        decision: {
+          action: "approve",
+          decidedBy: "admin:3",
+          decidedAt: NOW_ISO,
+          issuedArtifactId: "bv-dogfoodprod001122",
+          resumeStatus: "not_started",
+        },
+      }),
+    );
+    await assert.rejects(
+      () => prodSvc.decideApproval("gov-dogfood-prod-06", { decision: "approve" }, "admin:3"),
+      (e: unknown) => e instanceof GovernanceServiceError && e.status === 403 && e.code === "COMMERCIAL_BRANCH_FORBIDDEN",
+    );
+    await assert.rejects(
+      () => prodSvc.autoAuditApproval("gov-dogfood-prod-06", {}, "admin:3"),
+      (e: unknown) => e instanceof GovernanceServiceError && e.status === 403 && e.code === "COMMERCIAL_BRANCH_FORBIDDEN",
+    );
+    await assert.rejects(
+      () => prodSvc.resumeApproval("gov-dogfood-prod-resume-07", "admin:3"),
+      (e: unknown) => e instanceof GovernanceServiceError && e.status === 403 && e.code === "COMMERCIAL_BRANCH_FORBIDDEN",
+    );
+    assert.equal(calls.length, callsBeforeForbidden);
   });
 });

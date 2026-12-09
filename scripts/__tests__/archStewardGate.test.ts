@@ -34,6 +34,7 @@ import {
   signArchStewardReceipt,
   verifyArchStewardReceipt,
 } from '../lib/archStewardContract.js'
+import { resolveDefaultBaseRef } from '../lib/archStewardGitDiff.js'
 import type { FetchLike } from '../lib/githubTrustedApproval.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -129,7 +130,7 @@ function initTempGitRepo(): {
       },
     }).trim()
 
-  git(['init', '-b', 'feat/v5-selfhost'])
+  git(['init', '-b', 'feat/v5-aurora-rewrite'])
   const write = (rel: string, content: string) => {
     const abs = path.join(dir, rel)
     mkdirSync(path.dirname(abs), { recursive: true })
@@ -1898,5 +1899,21 @@ describe('Host .hmac-key single-source resolution & arch-steward-review.sh parit
       { cwd: ROOT, env: { ...cleanEnv, OC_STEWARD_RECEIPT_DIR: extReceiptDir }, encoding: 'utf8' },
     )
     assert.equal(rExtVerify.status, 0, `external verify failed: ${rExtVerify.stdout}\n${rExtVerify.stderr}`)
+  })
+
+  test('resolveDefaultBaseRef prefers origin/feat/v5-aurora-rewrite over parent commit', (t) => {
+    const repo = initTempGitRepo()
+    t.after(() => rmSync(repo.dir, { recursive: true, force: true }))
+    const baseSha = repo.git(['rev-parse', 'HEAD'])
+    repo.write('packages/web-react/src/components/Step1.tsx', 'export const step1 = 1\n')
+    const midSha = repo.commit('chore: step 1')
+    repo.write('packages/web-react/src/components/Step2.tsx', 'export const step2 = 2\n')
+    const headSha = repo.commit('chore: step 2')
+
+    repo.git(['update-ref', 'refs/remotes/origin/feat/v5-selfhost', baseSha])
+    assert.equal(resolveDefaultBaseRef(repo.dir, headSha, { env: {} }), midSha)
+
+    repo.git(['update-ref', 'refs/remotes/origin/feat/v5-aurora-rewrite', baseSha])
+    assert.equal(resolveDefaultBaseRef(repo.dir, headSha, { env: {} }), baseSha)
   })
 })

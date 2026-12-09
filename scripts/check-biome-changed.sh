@@ -16,8 +16,8 @@
 # Touching a file never makes you fix its old errors; it only stops you adding new ones.
 #
 # Usage: scripts/check-biome-changed.sh [--base <ref>]
-#   default base: origin/$GITHUB_BASE_REF in a PR job, otherwise whichever of
-#   origin/feat/v5-selfhost / origin/feat/v5-aurora-rewrite is closer to HEAD.
+#   default base: origin/$GITHUB_BASE_REF in a PR job, otherwise
+#   origin/feat/v5-aurora-rewrite.
 # Exit: 0 no new errors / 1 new errors (listed) / 2 usage or environment problem.
 set -Eeuo pipefail
 
@@ -53,7 +53,7 @@ cd "$ROOT"
 if [[ -z "$base" && -n "${GITHUB_BASE_REF:-}" ]]; then base="origin/$GITHUB_BASE_REF"; fi
 if [[ -z "$base" ]]; then
   best=""; best_n=""
-  for cand in origin/feat/v5-selfhost origin/feat/v5-aurora-rewrite; do
+  for cand in origin/feat/v5-aurora-rewrite; do
     git rev-parse -q --verify "$cand^{commit}" >/dev/null || continue
     n="$(git rev-list --count "$(git merge-base "$cand" HEAD)..HEAD")"
     if [[ -z "$best_n" || "$n" -lt "$best_n" ]]; then best="$cand"; best_n="$n"; fi

@@ -2,7 +2,7 @@
  * Cross-Baseline Monotonic Anti-Tamper Gate (Governance Blueprint §4.2 ⑤ Defense 2, OCV5-903).
  *
  * Compares working-tree governance baseline/budget/registry files against `<base>:<path>`
- * (default `--base origin/feat/v5-selfhost`). Initial introduction validates schema and PASSES;
+ * (default `--base origin/feat/v5-aurora-rewrite`). Initial introduction validates schema and PASSES;
  * once present at `<base>`, enforces strict monotonicity (shrink/tighten-only):
  *   - `packages/web-react/budgets.json`, `design-tokens-counts.json`, `ui-static-baseline.json`,
  *     `layout-invariants-baseline.json`, `deploy/v5/feature-flags-registry.json`
@@ -54,7 +54,7 @@ export {
   compareSubdomainMonotonic,
 }
 
-export const DEFAULT_BASE_REF = 'origin/feat/v5-selfhost'
+export const DEFAULT_BASE_REF = 'origin/feat/v5-aurora-rewrite'
 
 export const BUDGETS_PATH = 'packages/web-react/budgets.json'
 export const DESIGN_TOKENS_COUNTS_PATH = 'packages/web-react/design-tokens-counts.json'

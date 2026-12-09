@@ -7,7 +7,7 @@
 #      not the main worktree, not the current working directory (or ancestor/descendant),
 #      and not explicitly allowlisted via `--keep <name>`.
 #   3. `merged=YES`: worktree HEAD commit is an ancestor of `--target-branch`
-#      (default: `origin/feat/v5-selfhost`, fallback `feat/v5-selfhost`).
+#      (default: `origin/feat/v5-aurora-rewrite`, fallback `feat/v5-aurora-rewrite`).
 #   4. `dirty=0`: `git status --porcelain` is completely empty (no uncommitted or untracked files).
 #   5. `mtime > 24h`: both the worktree root directory and its git index/HEAD are older than
 #      `--min-age-hours` (default: 24).
@@ -35,7 +35,7 @@ Usage: bash scripts/gc-merged-worktrees.sh [options]
   --dry-run                Preview eligible worktrees without removing anything (default)
   --apply                  Remove eligible worktrees via `git worktree remove` (no --force)
   --repo <dir>             Canonical git repository path (default: /opt/openclaude/openclaude-v5-selfhost or git root)
-  --target-branch <ref>    Merge target ref (default: origin/feat/v5-selfhost, fallback feat/v5-selfhost)
+  --target-branch <ref>    Merge target ref (default: origin/feat/v5-aurora-rewrite, fallback feat/v5-aurora-rewrite)
   --min-age-hours <N>      Minimum age in hours before eligibility (default: 24)
   --keep <name>            Extra worktree basename to exempt (repeatable)
   -h, --help               Show this help
@@ -102,10 +102,10 @@ if ! git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1; then
 fi
 
 if [[ -z "$TARGET_BRANCH" ]]; then
-  if git -C "$REPO_DIR" rev-parse --verify --quiet "origin/feat/v5-selfhost^{commit}" >/dev/null 2>&1; then
-    TARGET_BRANCH="origin/feat/v5-selfhost"
-  elif git -C "$REPO_DIR" rev-parse --verify --quiet "feat/v5-selfhost^{commit}" >/dev/null 2>&1; then
-    TARGET_BRANCH="feat/v5-selfhost"
+  if git -C "$REPO_DIR" rev-parse --verify --quiet "origin/feat/v5-aurora-rewrite^{commit}" >/dev/null 2>&1; then
+    TARGET_BRANCH="origin/feat/v5-aurora-rewrite"
+  elif git -C "$REPO_DIR" rev-parse --verify --quiet "feat/v5-aurora-rewrite^{commit}" >/dev/null 2>&1; then
+    TARGET_BRANCH="feat/v5-aurora-rewrite"
   else
     TARGET_BRANCH="HEAD"
   fi
@@ -252,7 +252,7 @@ for idx in "${!WT_PATHS[@]}"; do
   fi
 
   # Invariant: dirty=0
-  dirty_count="$(git -C "$wt_path" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+  dirty_count="$(git --no-optional-locks -C "$wt_path" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
   if [[ "$dirty_count" != "0" ]]; then
     SKIPPED_DIRTY=$((SKIPPED_DIRTY + 1))
     echo "  [SKIP:dirty]    ${wt_path} (dirty=${dirty_count})"

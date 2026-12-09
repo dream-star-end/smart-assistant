@@ -67,9 +67,9 @@ function makeSandbox() {
   mkdirSync(remote, { recursive: true })
   mkdirSync(base, { recursive: true })
 
-  git(remote, ['init', '--bare', '-b', 'feat/v5-selfhost'])
+  git(remote, ['init', '--bare', '-b', 'feat/v5-aurora-rewrite'])
   mkdirSync(mainRepo, { recursive: true })
-  git(mainRepo, ['init', '-b', 'feat/v5-selfhost'])
+  git(mainRepo, ['init', '-b', 'feat/v5-aurora-rewrite'])
   git(mainRepo, ['config', 'user.name', 'gc-test'])
   git(mainRepo, ['config', 'user.email', 'gc-test@example.invalid'])
   git(mainRepo, ['remote', 'add', 'origin', remote])
@@ -80,7 +80,7 @@ function makeSandbox() {
     GIT_AUTHOR_DATE: `${OLD_EPOCH} +0000`,
     GIT_COMMITTER_DATE: `${OLD_EPOCH} +0000`,
   })
-  git(mainRepo, ['push', '-u', 'origin', 'feat/v5-selfhost'])
+  git(mainRepo, ['push', '-u', 'origin', 'feat/v5-aurora-rewrite'])
 
   const addWorktree = (
     dirName: string,
@@ -96,7 +96,7 @@ function makeSandbox() {
     } = {},
   ) => {
     const wt = path.join(base, dirName)
-    git(mainRepo, ['worktree', 'add', '-b', branch, wt, 'feat/v5-selfhost'])
+    git(mainRepo, ['worktree', 'add', '-b', branch, wt, 'feat/v5-aurora-rewrite'])
     const commitEpoch = opts.epoch ?? OLD_EPOCH
     writeFileSync(path.join(wt, `${dirName}.txt`), 'x'.repeat(4096))
     git(wt, ['add', `${dirName}.txt`])
@@ -322,6 +322,55 @@ test('--gc-stale defaults to dry-run, enforces every safety guard, and --apply d
     // git worktree list no longer references wtStaleOk
     const wtList = git(sb.mainRepo, ['worktree', 'list', '--porcelain'])
     assert.ok(!wtList.includes(wtStaleOk), 'git worktree metadata must be pruned')
+  } finally {
+    sb.cleanup()
+  }
+})
+
+test('gc-merged-worktrees.sh defaults --target-branch to origin/feat/v5-aurora-rewrite with feat/v5-aurora-rewrite fallback', () => {
+  const gcMergedScript = path.join(root, 'scripts/gc-merged-worktrees.sh')
+  const helpRes = spawnSync('bash', [gcMergedScript, '--help'], { cwd: root, encoding: 'utf8' })
+  assert.equal(helpRes.status, 0, helpRes.stderr)
+  assert.match(helpRes.stdout, /origin\/feat\/v5-aurora-rewrite, fallback feat\/v5-aurora-rewrite/)
+
+  const sb = makeSandbox()
+  try {
+    const pastEpoch = Math.floor(Date.now() / 1000) - 48 * 3600
+    // Add an already-merged clean worktree at feat/v5-aurora-rewrite HEAD and an unmerged worktree
+    const mergedWt = path.join(sb.base, 'wt-merged-ok')
+    git(sb.mainRepo, ['worktree', 'add', '-b', 'feat/merged-ok', mergedWt, 'feat/v5-aurora-rewrite'])
+    setOldTimes(mergedWt, pastEpoch)
+    const mergedGitDir = git(mergedWt, ['rev-parse', '--absolute-git-dir'])
+    for (const f of ['HEAD', 'index', 'logs/HEAD']) {
+      const p = path.join(mergedGitDir, f)
+      if (existsSync(p)) utimesSync(p, pastEpoch, pastEpoch)
+    }
+
+    const unmergedWt = sb.addWorktree('wt-unmerged', 'feat/unmerged-work', { epoch: pastEpoch })
+
+    const dryRemote = spawnSync(
+      'bash',
+      [gcMergedScript, '--dry-run', '--repo', sb.mainRepo, '--min-age-hours', '24'],
+      { cwd: root, encoding: 'utf8' },
+    )
+    assert.equal(dryRemote.status, 0, dryRemote.stderr)
+    assert.match(dryRemote.stdout, /target=origin\/feat\/v5-aurora-rewrite/)
+    assert.match(dryRemote.stdout, /\[DRY-RUN\]\s+.*wt-merged-ok/)
+    assert.match(dryRemote.stdout, /\[SKIP:unmerged\]\s+.*wt-unmerged/)
+    assert.ok(existsSync(mergedWt))
+    assert.ok(existsSync(unmergedWt))
+
+    // Remove origin/feat/v5-aurora-rewrite ref to verify fallback to local feat/v5-aurora-rewrite
+    git(sb.mainRepo, ['update-ref', '-d', 'refs/remotes/origin/feat/v5-aurora-rewrite'])
+    const dryLocal = spawnSync(
+      'bash',
+      [gcMergedScript, '--dry-run', '--repo', sb.mainRepo, '--min-age-hours', '24'],
+      { cwd: root, encoding: 'utf8' },
+    )
+    assert.equal(dryLocal.status, 0, dryLocal.stderr)
+    assert.match(dryLocal.stdout, /target=feat\/v5-aurora-rewrite/)
+    assert.match(dryLocal.stdout, /\[DRY-RUN\]\s+.*wt-merged-ok/)
+    assert.match(dryLocal.stdout, /\[SKIP:unmerged\]\s+.*wt-unmerged/)
   } finally {
     sb.cleanup()
   }

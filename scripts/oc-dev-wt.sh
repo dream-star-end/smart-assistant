@@ -5,7 +5,7 @@
 #   1. 唯一持久化裸仓对象池 (.git-bare/smart-assistant.git)，容器与宿主机双视角自动识别；
 #   2. 幂等配置 git safe.directory '*'；宿主机 root 执行时自动 chown -RP 1000:1000 (零权限报错)；
 #   3. <3s 零拷贝创建隔离工作树 + 秒级 node_modules 软链挂接 + 可选 donor .tsbuildinfo 暖态播种；
-#   4. 严格商业分支硬锁 (严禁同步/检出/删除 feat/v5-aurora-rewrite 等商业分支) 与 live/donor 目录保护；
+#   4. 商业专用分支防护 (严禁同步/检出/删除 feat/v5-aurora*、commercial/*、feat/commercial*、release/commercial* 等商业分支；仅精确放行单主干 feat/v5-aurora-rewrite) 与 live/donor 目录保护；
 #   5. 合入即焚 (clean) 与安全僵尸清扫 (prune: 自动保护脏树、未合入提交与近期活跃目录)。
 #
 # 环境变量覆盖 (便于宿主机/容器切换及全隔离单测):
@@ -20,7 +20,8 @@ set -euo pipefail
 readonly CONTAINER_WT_ROOT="/home/agent/.openclaude/workspace"
 readonly HOST_WT_ROOT="/var/lib/docker/volumes/oc-v5-data-u3/_data/workspace"
 readonly PROTECTED_LIVE_DIR="/opt/openclaude/openclaude-v5-selfhost-live"
-readonly DEFAULT_SELFHOST_BRANCH="feat/v5-selfhost"
+# 单主干默认分支（OCV5-1174：收敛至 feat/v5-aurora-rewrite；保留常量名兼容内部引用）
+readonly DEFAULT_SELFHOST_BRANCH="feat/v5-aurora-rewrite"
 readonly TARGET_UID_GID="${OC_DEV_WT_TARGET_UID_GID:-1000:1000}"
 
 GIT_SAFE=(-c "safe.directory=*")
@@ -29,7 +30,7 @@ usage() {
   cat <<'EOF'
 Usage:
   scripts/oc-dev-wt.sh init [--upstream <path-or-url>]
-  scripts/oc-dev-wt.sh sync [--branch feat/v5-selfhost]
+  scripts/oc-dev-wt.sh sync [--branch feat/v5-aurora-rewrite]
   scripts/oc-dev-wt.sh create <name> [--branch <br>] [--base <ref>] [--seed-tsc <donor>] [--link-node-modules <path>]
   scripts/oc-dev-wt.sh list [--json]
   scripts/oc-dev-wt.sh clean <name> [--force] [--delete-branch]
@@ -120,7 +121,8 @@ json_escape() {
   printf '%s' "$s"
 }
 
-# 商业分支硬锁：严禁同步、检出、基于或删除任何商业版分支
+# 商业专用分支防护：严禁同步、检出、基于或删除 feat/v5-aurora*、commercial/*、feat/commercial*、release/commercial* 等商业分支
+# （仅精确放行唯一单主干 feat/v5-aurora-rewrite，允许正常 init/sync/create --base/prune）
 is_commercial_ref() {
   local raw="$1"
   local norm="$raw"
@@ -129,7 +131,7 @@ is_commercial_ref() {
   norm="${norm#refs/remotes/}"
   norm="${norm#origin/}"
   case "$norm" in
-    feat/v5-aurora-rewrite|feat/v5-aurora-rewrite/*|feat/v5-aurora|feat/v5-aurora/*|commercial|commercial/*|feat/commercial*|release/commercial*)
+    feat/v5-aurora|feat/v5-aurora/*|commercial|commercial/*|feat/commercial*|release/commercial*)
       return 0
       ;;
     *)
@@ -504,6 +506,23 @@ cmd_init() {
 
   ensure_bare_excludes "$bare_dir"
 
+  # 若裸仓本地已存在受拦截的商业分支头引用，严禁静默删除，直接 fail-closed 报错停止
+  local local_ref local_br local_heads_out=""
+  local -a blocked_refs=()
+  if ! local_heads_out="$(git "${GIT_SAFE[@]}" -C "$bare_dir" for-each-ref --format='%(refname)' refs/heads/ 2>&1)"; then
+    die_guard "商业分支防护拦截: 无法枚举裸仓本地分支引用 (${local_heads_out})，已按 fail-closed 停止"
+  fi
+  while IFS= read -r local_ref; do
+    [[ -n "$local_ref" ]] || continue
+    local_br="${local_ref#refs/heads/}"
+    if is_commercial_ref "$local_br"; then
+      blocked_refs+=("$local_br")
+    fi
+  done <<<"$local_heads_out"
+  if [[ "${#blocked_refs[@]}" -gt 0 ]]; then
+    die_guard "商业分支防护拦截: 裸仓本地存在受保护商业分支引用 (${blocked_refs[*]})，拒绝静默删除，请人工确认后处理"
+  fi
+
   if [[ -z "$upstream" ]]; then
     upstream="$(detect_default_upstream "$bare_dir" || true)"
   fi
@@ -516,10 +535,8 @@ cmd_init() {
     fi
     git "${GIT_SAFE[@]}" -C "$bare_dir" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
 
-    # 拉取远端引用并同步非商业主干分支
+    # 拉取远端引用并同步单主干分支 (feat/v5-aurora-rewrite)
     git "${GIT_SAFE[@]}" -C "$bare_dir" fetch --prune origin --quiet
-    # 移除裸仓本地可能残留的商业分支头引用，杜绝误检出
-    git "${GIT_SAFE[@]}" -C "$bare_dir" update-ref -d "refs/heads/feat/v5-aurora-rewrite" 2>/dev/null || true
 
     if git "${GIT_SAFE[@]}" -C "$bare_dir" show-ref --verify --quiet "refs/remotes/origin/$DEFAULT_SELFHOST_BRANCH"; then
       if ! is_branch_checked_out_anywhere "$bare_dir" "$DEFAULT_SELFHOST_BRANCH"; then

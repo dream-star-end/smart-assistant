@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# .githooks/pre-push — Lightweight (<15s) pre-push guard for feat/v5-selfhost (OCV5-904 / OCV5-955).
+# .githooks/pre-push — Lightweight (<15s) pre-push guard for feat/v5-aurora-rewrite (OCV5-904 / OCV5-955 / OCV5-1174).
 #
 # Activation: git config core.hooksPath .githooks
 #
-# Default slim protections when pushing to refs/heads/feat/v5-selfhost (OCV5-955 P0 de-armor):
+# Default slim protections when pushing to refs/heads/feat/v5-aurora-rewrite (OCV5-955 P0 de-armor):
 #   1. Block branch deletion and force-push (non-fast-forward history rewrite).
 #   2. Block pushing with uncommitted tracked modifications (prevents pushing untested dirty worktree state).
 #   3. Block destructive PG SQL DDL via scripts/check-pg-migration-safety.ts (if present and base resolvable).
@@ -17,7 +17,7 @@
 set -euo pipefail
 
 ZERO_SHA="0000000000000000000000000000000000000000"
-PROTECTED_REF="${OC_PRE_PUSH_TARGET_REF:-refs/heads/feat/v5-selfhost}"
+PROTECTED_REF="${OC_PRE_PUSH_TARGET_REF:-refs/heads/feat/v5-aurora-rewrite}"
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$REPO_ROOT"
@@ -81,8 +81,8 @@ fi
 base_ref=""
 if [[ "$target_remote_sha" != "$ZERO_SHA" ]] && git cat-file -e "${target_remote_sha}^{commit}" 2>/dev/null; then
   base_ref="$target_remote_sha"
-elif git rev-parse --verify --quiet "origin/feat/v5-selfhost^{commit}" >/dev/null 2>&1; then
-  base_ref="origin/feat/v5-selfhost"
+elif git rev-parse --verify --quiet "origin/feat/v5-aurora-rewrite^{commit}" >/dev/null 2>&1; then
+  base_ref="origin/feat/v5-aurora-rewrite"
 elif git rev-parse --verify --quiet "${target_local_sha}~1^{commit}" >/dev/null 2>&1; then
   base_ref="${target_local_sha}~1"
 fi
