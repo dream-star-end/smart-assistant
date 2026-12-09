@@ -1245,7 +1245,14 @@ describe("OCV5-1176: Cross-Family Security Audit Remediations", () => {
         import.meta.url,
       ),
     );
-    const migSql = readFileSync(migPath, "utf8");
+    const migPart2Path = fileURLToPath(
+      new URL(
+        "../db/migrations/20261210002001_org_invites_audit_governance.sql",
+        import.meta.url,
+      ),
+    );
+    // OCV5-1176 split into part 1/2 + part 2/2 for DDL audit visibility; concat both
+    const migSql = readFileSync(migPath, "utf8") + "\n" + readFileSync(migPart2Path, "utf8");
     const preflightMatch = /DO \$\$[\s\S]*?dup_group_count[\s\S]*?END \$\$;/.exec(migSql);
     assert.ok(preflightMatch, "expected dup_group_count preflight DO block in migration");
 
@@ -1375,7 +1382,7 @@ describe("OCV5-1176: Cross-Family Security Audit Remediations", () => {
         await cliPrep.connect();
         try {
           await cliPrep.query(
-            "DELETE FROM schema_migrations WHERE version = '20261210002000_org_workspace_teams_governance' OR version = '20261210002000'",
+            "DELETE FROM schema_migrations WHERE version IN ('20261210002000_org_workspace_teams_governance','20261210002000','20261210002001_org_invites_audit_governance','20261210002001')",
           );
           await cliPrep.query("DROP INDEX IF EXISTS uq_org_invitations_pending_email");
           await cliPrep.query("TRUNCATE TABLE org_invitations, orgs, users RESTART IDENTITY CASCADE");
@@ -1445,7 +1452,7 @@ describe("OCV5-1176: Cross-Family Security Audit Remediations", () => {
           const combinedLogs = `${cliRun.stdout ?? ""}\n${cliRun.stderr ?? ""}`;
           assert.match(
             combinedLogs,
-            /\[commercial\/migrate\] failed: version=20261210002000(?:_org_workspace_teams_governance)? step=\d+\/\d+ sqlstate=23505/,
+            /\[commercial\/migrate\] failed: version=2026121000200[01](?:_org_workspace_teams_governance|_org_invites_audit_governance)? step=\d+\/\d+ sqlstate=23505/,
           );
           assert.equal(combinedLogs.includes("vip.secret.person"), false);
           assert.equal(combinedLogs.includes("private-corp.example"), false);
