@@ -80,6 +80,14 @@ rpf_reset; OC_V5_ALLOW_BREAKING_MIGRATION=0 rpf_check_migrations "$M" "$LIVE" "$
 expect "migrations red: breaking DDL without approval (seq268)" migrations fail "破坏性 DDL"
 rpf_reset; OC_V5_ALLOW_BREAKING_MIGRATION=1 rpf_check_migrations "$M" "$LIVE" "$BREAKING"
 expect "migrations green: breaking DDL with OC_V5_ALLOW_BREAKING_MIGRATION=1" migrations ok
+# Deleted legacy migration + frozen historical catalog migration pass while non-frozen breaking still fails (OCV5-1164)
+mkdir -p "$M/scripts"
+rm -f "$M/$MD/0002_b.sql"
+echo '{"schema":1,"versions":["0001_a","0003_c"]}' >"$M/scripts/migration-legacy-freeze.json"
+echo '{"requiredMigrations":["0001_a","0003_c"]}' >"$M/deploy/v5/release-metadata.json"
+g "$M" add -A; g "$M" commit -qm unified; UNIFIED="$(g "$M" rev-parse HEAD)"
+rpf_reset; OC_V5_ALLOW_BREAKING_MIGRATION=0 rpf_check_migrations "$M" "$LISTED" "$UNIFIED"
+expect "migrations green: retired deleted file + frozen legacy file pass preflight" migrations ok
 rpf_reset; rpf_check_migrations "$M" "" "$LISTED"; expect "migrations warn: no live sourceCommit" migrations warn
 rpf_reset; rpf_check_migrations "$M" "$(printf 'f%039d' 0)" "$LISTED"; expect "migrations red: live commit unknown" migrations fail "not a commit"
 [[ -z "$(g "$M" status --porcelain)" ]] && ok "migrations check left the repo clean" || bad "migrations check dirtied the repo"

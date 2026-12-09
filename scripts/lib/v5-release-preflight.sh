@@ -125,12 +125,28 @@ rpf_check_migrations() { # <repo> <from-sha|""> <target-sha>
   if ! git -c safe.directory='*' -C "$repo" show "$to:deploy/v5/release-metadata.json" >"$tmp/deploy/v5/release-metadata.json" 2>/dev/null; then
     rm -rf -- "$tmp"; rpf_add fail migrations "target has no deploy/v5/release-metadata.json"; return 0
   fi
+  local freeze_json="$tmp/migration-legacy-freeze.json"
+  git -c safe.directory='*' -C "$repo" show "$to:scripts/migration-legacy-freeze.json" >"$freeze_json" 2>/dev/null || rm -f -- "$freeze_json"
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
+    # Skip migrations deleted/retired in target (e.g. legacy branch files retired during single-trunk unification).
+    if ! git -c safe.directory='*' -C "$repo" cat-file -e "$to:$f" 2>/dev/null; then
+      continue
+    fi
     n=$((n + 1))
-    if git -c safe.directory='*' -C "$repo" cat-file -e "$to:$f" 2>/dev/null; then
-      mkdir -p "$tmp/$(dirname "$f")"
-      git -c safe.directory='*' -C "$repo" show "$to:$f" >"$tmp/$f" || true
+    mkdir -p "$tmp/$(dirname "$f")"
+    git -c safe.directory='*' -C "$repo" show "$to:$f" >"$tmp/$f" || true
+    # Historical frozen 4-digit migrations only appear in a cross-branch diff (never on new commits);
+    # verify they are listed in requiredMigrations, while deferring applied-state proof to cutover's live DB check.
+    if [[ -f "$freeze_json" && "$f" == packages/commercial/src/db/migrations/*.sql ]]; then
+      local base_v
+      base_v="$(basename "$f" .sql)"
+      if jq -e --arg v "$base_v" '(.versions // []) | index($v) != null' "$freeze_json" >/dev/null 2>&1; then
+        if ! jq -e --arg n "$base_v" '.requiredMigrations | index($n) != null' "$tmp/deploy/v5/release-metadata.json" >/dev/null 2>&1; then
+          errs+=("迁移门: $base_v 未列入 $tmp/deploy/v5/release-metadata.json requiredMigrations。拒绝 apply/翻转。")
+        fi
+        continue
+      fi
     fi
     # the gate's die/mlog, captured: a refusal becomes one reason instead of an exit
     out="$( (die() { printf '%s\n' "$*"; exit 1; }; mlog() { :; }
