@@ -93,10 +93,15 @@ export type FlavorIdentity =
   | {
       status: "ok";
       flavor: Flavor;
-      deployEnv: DeployEnv;
+      deployEnv?: DeployEnv;
       manifest: FlavorManifest;
       manifestPath: string;
     };
+
+export function resolveDeployEnv(identity: FlavorIdentity): DeployEnv | null {
+  if (identity.status !== "ok") return null;
+  return identity.deployEnv ?? flavorToDeployEnv(identity.flavor);
+}
 
 export function isFlavor(value: unknown): value is Flavor {
   return value === "commercial" || value === "selfhost";
@@ -390,8 +395,9 @@ export function assertFlavorIdentity(signals: FlavorSignals = {}): FlavorIdentit
 export function assertAllows(effect: FlavorEffect, signals: FlavorSignals = {}): FlavorIdentity {
   const identity = assertFlavorIdentity(signals);
   if (identity.status === "skipped") return identity;
-  if (identity.deployEnv !== "dogfood") {
-    throw new FlavorIdentityError(`effect ${effect} is forbidden for flavor=${identity.flavor} (deployEnv=${identity.deployEnv})`);
+  const effectiveEnv = resolveDeployEnv(identity);
+  if (effectiveEnv !== "dogfood") {
+    throw new FlavorIdentityError(`effect ${effect} is forbidden for flavor=${identity.flavor} (deployEnv=${effectiveEnv})`);
   }
   if (effect === "selfhost-cursor-egress" || effect === "dogfood-cursor-egress") {
     const env = signals.env ?? process.env;

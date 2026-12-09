@@ -1137,15 +1137,13 @@ assert_0151_runtime_privileges() {
     echo "  [dry-run] 校验 0151 runtime 对象 owner 与应用角色逐项权限"
     return 0
   fi
-  if ssh "$KL_HOST" bash -s -- "$V5_ENV" "${V5_DB_OWNER_ROLE:-openclaude}" <<'REMOTE'
+  if ssh "$KL_HOST" bash -s -- "$V5_ENV" <<'REMOTE'
 set -Eeuo pipefail
 env_file="$1"
-owner_role="${2:-openclaude}"
-[[ "$owner_role" =~ ^[a-z_][a-z0-9_]*$ ]] || { echo "FATAL: invalid owner_role:$owner_role" >&2; exit 1; }
 [[ -r "$env_file" ]] || { echo "FATAL: env 不可读:$env_file" >&2; exit 1; }
 dburl="$(grep '^DATABASE_URL=' "$env_file" | tail -n 1 | cut -d= -f2-)"
 [[ -n "$dburl" ]] || { echo "FATAL: DATABASE_URL missing:$env_file" >&2; exit 1; }
-ready="$(psql "$dburl" -X -v ON_ERROR_STOP=1 -v owner_role="$owner_role" -tAc "SELECT (
+ready="$(psql "$dburl" -X -v ON_ERROR_STOP=1 -tAc "SELECT (
   has_table_privilege(current_user,'public.product_friction_events','SELECT')
   AND has_table_privilege(current_user,'public.product_friction_events','INSERT')
   AND has_table_privilege(current_user,'public.product_friction_events','UPDATE')
@@ -1163,25 +1161,25 @@ ready="$(psql "$dburl" -X -v ON_ERROR_STOP=1 -v owner_role="$owner_role" -tAc "S
   AND has_function_privilege(current_user,'public.reject_finalized_lossless_tape_part()','EXECUTE')
   AND has_function_privilege(current_user,'public.capture_legacy_image_attempt_on_terminal()','EXECUTE')
   AND has_function_privilege(current_user,'public.clear_github_workspace_on_session_delete()','EXECUTE')
-  AND (SELECT pg_get_userbyid(c.relowner)=:'owner_role' FROM pg_class c
+  AND (SELECT pg_get_userbyid(c.relowner)='openclaude' FROM pg_class c
         WHERE c.oid='public.product_friction_events'::regclass)
-  AND (SELECT pg_get_userbyid(c.relowner)=:'owner_role' FROM pg_class c
+  AND (SELECT pg_get_userbyid(c.relowner)='openclaude' FROM pg_class c
         WHERE c.oid='public.image_generation_attempts'::regclass)
-  AND (SELECT pg_get_userbyid(c.relowner)=:'owner_role' FROM pg_class c
+  AND (SELECT pg_get_userbyid(c.relowner)='openclaude' FROM pg_class c
         WHERE c.oid='public.image_generation_attempts_id_seq'::regclass)
-  AND (SELECT pg_get_userbyid(p.proowner)=:'owner_role' FROM pg_proc p
+  AND (SELECT pg_get_userbyid(p.proowner)='openclaude' FROM pg_proc p
         WHERE p.oid='public.canonicalize_legacy_codex_terminal_snapshot()'::regprocedure)
-  AND (SELECT pg_get_userbyid(p.proowner)=:'owner_role' FROM pg_proc p
+  AND (SELECT pg_get_userbyid(p.proowner)='openclaude' FROM pg_proc p
         WHERE p.oid='public.oc_0151_canonicalize_billing_array(jsonb)'::regprocedure)
-  AND (SELECT pg_get_userbyid(p.proowner)=:'owner_role' FROM pg_proc p
+  AND (SELECT pg_get_userbyid(p.proowner)='openclaude' FROM pg_proc p
         WHERE p.oid='public.canonicalize_legacy_lossless_tape_header()'::regprocedure)
-  AND (SELECT pg_get_userbyid(p.proowner)=:'owner_role' FROM pg_proc p
+  AND (SELECT pg_get_userbyid(p.proowner)='openclaude' FROM pg_proc p
         WHERE p.oid='public.canonicalize_legacy_lossless_agent_group()'::regprocedure)
-  AND (SELECT pg_get_userbyid(p.proowner)=:'owner_role' FROM pg_proc p
+  AND (SELECT pg_get_userbyid(p.proowner)='openclaude' FROM pg_proc p
         WHERE p.oid='public.reject_finalized_lossless_tape_part()'::regprocedure)
-  AND (SELECT pg_get_userbyid(p.proowner)=:'owner_role' FROM pg_proc p
+  AND (SELECT pg_get_userbyid(p.proowner)='openclaude' FROM pg_proc p
         WHERE p.oid='public.capture_legacy_image_attempt_on_terminal()'::regprocedure)
-  AND (SELECT pg_get_userbyid(p.proowner)=:'owner_role' FROM pg_proc p
+  AND (SELECT pg_get_userbyid(p.proowner)='openclaude' FROM pg_proc p
         WHERE p.oid='public.clear_github_workspace_on_session_delete()'::regprocedure)
 )::text" | tr -d '[:space:]')"
 [[ "$ready" == true ]] || { echo "FATAL: 0151 runtime privileges incomplete for DATABASE_URL role" >&2; exit 1; }

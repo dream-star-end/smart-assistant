@@ -625,6 +625,7 @@ const L0_NON_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] = [
   l0AnchorSpec('OC_SEED_DEFAULT_CRON', 'Container/Sandbox/RemotePool', 'app-container', 'Disable default cron seeding in hosted containers', 'T0'),
   l0AnchorSpec('OC_SELFHOST_REMOTE_POOL_V4_UID', 'Container/Sandbox/RemotePool', 'app-container', 'Container owner UID for remote pool V4 lane', 'T1'),
   l0AnchorSpec('OPENCLAUDE_BASELINE_SKILLS_DIR', 'Container/Sandbox/RemotePool', 'app-container', 'Container read-only baseline skills directory', 'T1'),
+  l0AnchorSpec('OC_V3_CCB_BASELINE_DIR', 'Container/Sandbox/RemotePool', 'app-container', 'Host slot ccb-baseline mount directory injected by systemd unit', 'T2'),
   l0AnchorSpec('OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC', 'Container/Sandbox/RemotePool', 'app-container', 'Enable local semantic core memory in container', 'T0'),
   l0AnchorSpec('OPENCLAUDE_DEFAULT_WORKSPACE', 'Container/Sandbox/RemotePool', 'app-container', 'Container default workspace path', 'T1'),
   l0AnchorSpec('OPENCLAUDE_PLATFORM_PROMPTS_DIR', 'Container/Sandbox/RemotePool', 'app-container', 'Container platform prompts mount directory', 'T1'),
@@ -2422,4 +2423,6 @@ export const KNOWN_ENV_KEYS: ReadonlySet<string> = new Set([
     return keys
   }),
   'VITE_TASKBOARD_ENABLED',
+  'NODE_TEST_CONTEXT',
+  'TEST_DATABASE_URL',
 ])
