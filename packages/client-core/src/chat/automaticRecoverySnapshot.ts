@@ -44,7 +44,12 @@ export function applyAutomaticRecoverySnapshot(
       // snapshot completed after the live adoption.
       const index = sess.messages.findIndex((message) => message.role === "user" && message.id === cmid);
       if (index < 0 || sess.messages.slice(index + 1).some((message) => message.role === "user")) continue;
-      if (sess._sendingInFlight && sess._activeClientMessageId && sess._activeClientMessageId !== cmid) continue;
+      if (sess._sendingInFlight && sess._activeClientMessageId && sess._activeClientMessageId !== cmid) {
+        if (job && sess._activeClientMessageId === job.clientMessageId) {
+          rememberRetryStatus(sess, job, job.retryStatus);
+        }
+        continue;
+      }
       const normalized = normalizeTurnErrorCode(error._errorCode);
       const paint: DeferredTerminalErrorPaint = {
         normalized, text: friendlyBridgeErrorMessage(normalized),

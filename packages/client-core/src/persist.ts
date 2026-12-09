@@ -971,12 +971,14 @@ export function mergeFullServerWins(
       m.role === "agent-group" &&
       exactTimelineAgentGroupRunIds.has(agentGroupRunId(m) ?? "")
     ) return false;
+    const belongsToActiveTurn =
+      typeof opts?.activeClientMessageId === "string" &&
+      (m.id === opts.activeClientMessageId ||
+        m._clientMessageId === opts.activeClientMessageId ||
+        turnOwnerId(m) === opts.activeClientMessageId);
     if (opts?.invalidateHistoryCache === true) {
       if (isArchivedServerRow(m, archivedThroughSeq)) return false;
       const persisted = typeof m._seq === "number" && Number.isSafeInteger(m._seq) && m._seq > 0;
-      const belongsToActiveTurn =
-        typeof opts.activeClientMessageId === "string" &&
-        (m.id === opts.activeClientMessageId || m._clientMessageId === opts.activeClientMessageId);
       if (persisted && m.id && !serverIdsForAuthority.has(m.id) && !belongsToActiveTurn) return false;
     }
     if (
@@ -988,7 +990,9 @@ export function mergeFullServerWins(
       // 惰性过程记录不随会话首读返回，其缺席是预期。
       !isLocallyExpandedTapeRow(m) &&
       // Phase-A unpublished page is not absence proof for this turn's process rows.
-      !isUnpublishedProcessRow(m)
+      !isUnpublishedProcessRow(m) &&
+      // 活跃轮（例如 WS 刚领养但尚未落入旧 full 快照的自动恢复/定时回调 user 行）绝不被缺席判定误删。
+      !belongsToActiveTurn
     ) {
       return false;
     }
