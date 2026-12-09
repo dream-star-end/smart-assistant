@@ -1101,8 +1101,17 @@ master_run_governance_fast_gates() { # <pinned-staging> <full-sha>
     mlog "✗ governance fast gate: git diff ${base_ref}...${full_sha} 迁移清单失败"
     return 1
   fi
+  local freeze_json="$staging/scripts/migration-legacy-freeze.json"
   while IFS= read -r s; do
     [[ -n "$s" && -f "$staging/$s" ]] || continue
+    # Skip historical frozen 4-digit catalog migrations surfaced by cross-branch diffs (already applied in live DB).
+    if [[ -f "$freeze_json" ]]; then
+      local mig_base
+      mig_base="$(basename "$s" .sql)"
+      if jq -e --arg v "$mig_base" '(.versions // []) | index($v) != null' "$freeze_json" >/dev/null 2>&1; then
+        continue
+      fi
+    fi
     pg_file_args+=(--file "$staging/$s")
   done <<<"$changed_mig"
   if (( ${#pg_file_args[@]} > 0 )); then
