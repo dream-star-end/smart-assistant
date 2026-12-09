@@ -109,6 +109,20 @@ CREATE TABLE IF NOT EXISTS org_teams (
   UNIQUE (org_id, id)
 );
 
+-- Idempotent self-heal: ensure the composite FK target exists even if an older
+-- migration version already created org_teams WITHOUT UNIQUE (org_id, id).
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'org_teams_org_id_id_key'
+       AND conrelid = 'org_teams'::regclass
+  ) THEN
+    ALTER TABLE org_teams
+      ADD CONSTRAINT org_teams_org_id_id_key UNIQUE (org_id, id);
+  END IF;
+END $$;
+
 -- compat: new additive table org_team_members with composite FK to org_memberships(org_id, user_id); pre-existing binaries do not read or write this table
 CREATE TABLE IF NOT EXISTS org_team_members (
   team_id BIGINT NOT NULL,
@@ -118,12 +132,28 @@ CREATE TABLE IF NOT EXISTS org_team_members (
   added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (team_id, user_id),
   -- team must belong to the same org as the membership row (prevents cross-org team attachment)
-  FOREIGN KEY (org_id, team_id) REFERENCES org_teams(org_id, id) ON DELETE CASCADE,
+  CONSTRAINT org_team_members_org_scope_fkey FOREIGN KEY (org_id, team_id) REFERENCES org_teams(org_id, id) ON DELETE CASCADE,
   FOREIGN KEY (org_id, user_id) REFERENCES org_memberships(org_id, user_id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_org_team_members_org_user
   ON org_team_members(org_id, user_id);
+
+-- Idempotent self-heal: replace any legacy single-column team FK with the org-scoped
+-- composite FK even if org_team_members was created by an older migration version.
+DO $$
+BEGIN
+  ALTER TABLE org_team_members DROP CONSTRAINT IF EXISTS org_team_members_team_id_fkey;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'org_team_members_org_scope_fkey'
+       AND conrelid = 'org_team_members'::regclass
+  ) THEN
+    ALTER TABLE org_team_members
+      ADD CONSTRAINT org_team_members_org_scope_fkey
+      FOREIGN KEY (org_id, team_id) REFERENCES org_teams(org_id, id) ON DELETE CASCADE;
+  END IF;
+END $$;
 
 -- compat: additive nullable column org_invitations.team_id + two-step NOT VALID foreign key to org_teams
 ALTER TABLE org_invitations
@@ -157,11 +187,27 @@ CREATE TABLE IF NOT EXISTS org_invite_links (
   created_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   -- composite FK proves the link's team belongs to the same org; on team delete only team_id is nulled
-  FOREIGN KEY (org_id, team_id) REFERENCES org_teams(org_id, id) ON DELETE SET NULL (team_id)
+  CONSTRAINT org_invite_links_org_scope_fkey FOREIGN KEY (org_id, team_id) REFERENCES org_teams(org_id, id) ON DELETE SET NULL (team_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_org_invite_links_org
   ON org_invite_links(org_id, created_at DESC);
+
+-- Idempotent self-heal: replace any legacy single-column team FK with the org-scoped
+-- composite FK even if org_invite_links was created by an older migration version.
+DO $$
+BEGIN
+  ALTER TABLE org_invite_links DROP CONSTRAINT IF EXISTS org_invite_links_team_id_fkey;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'org_invite_links_org_scope_fkey'
+       AND conrelid = 'org_invite_links'::regclass
+  ) THEN
+    ALTER TABLE org_invite_links
+      ADD CONSTRAINT org_invite_links_org_scope_fkey
+      FOREIGN KEY (org_id, team_id) REFERENCES org_teams(org_id, id) ON DELETE SET NULL (team_id);
+  END IF;
+END $$;
 
 -- compat: new additive table org_audit_events; pre-existing binaries do not read or write this table
 CREATE TABLE IF NOT EXISTS org_audit_events (
