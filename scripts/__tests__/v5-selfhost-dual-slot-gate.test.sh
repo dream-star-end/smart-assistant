@@ -79,6 +79,9 @@ grep -q 'v5-selfhost-slot-exec.sh %i' "$UNIT_OUT/openclaude-v5-selfhost@.service
   && grep -q 'WorkingDirectory=/opt/openclaude/openclaude-v5-selfhost-slot-%i' "$UNIT_OUT/openclaude-v5-selfhost@.service" \
   && pass "B02: master@.service template invokes v5-selfhost-slot-exec.sh %i" \
   || fail "B02: master@.service template missing slot-exec launcher"
+grep -Fxq 'EnvironmentFile=-/etc/openclaude/selfheal.env' "$UNIT_OUT/openclaude-v5-selfhost@.service" \
+  && pass "OCV5-1148: master@.service template loads optional /etc/openclaude/selfheal.env" \
+  || fail "OCV5-1148: master@.service template missing optional selfheal.env"
 
 # ── 4. N01: secret passed via stdin curl -K -, NEVER in curl argv ────────
 mkdir -p "$TMP/fakebin"

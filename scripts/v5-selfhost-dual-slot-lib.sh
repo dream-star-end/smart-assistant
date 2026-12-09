@@ -402,6 +402,7 @@ Type=simple
 User=root
 WorkingDirectory=${slot_prefix}-%i
 EnvironmentFile=${env_file}
+EnvironmentFile=-/etc/openclaude/selfheal.env
 Environment="PATH=/root/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment="OPENCLAUDE_HOME=${home_dir}"
 Environment="NODE_ENV=production"
