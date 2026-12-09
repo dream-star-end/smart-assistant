@@ -176,19 +176,27 @@ CREATE TABLE IF NOT EXISTS org_audit_events (
 CREATE INDEX IF NOT EXISTS idx_org_audit_events_org_time
   ON org_audit_events(org_id, created_at DESC, id DESC);
 
--- compat: revoke older duplicate unaccepted/unrevoked rows for the same (org_id, lower(email)) if any historical race occurred
-WITH ranked AS (
-  SELECT id,
-         ROW_NUMBER() OVER (
-           PARTITION BY org_id, lower(email)
-           ORDER BY created_at DESC, id DESC
-         ) AS rn
-    FROM org_invitations
-   WHERE accepted_at IS NULL AND revoked_at IS NULL
-)
-UPDATE org_invitations
-   SET revoked_at = NOW()
- WHERE id IN (SELECT id FROM ranked WHERE rn > 1);
+-- compat: read-only preflight — NEVER auto-revoke pending invitations (data-loss guard).
+-- Duplicate pending invites for the same (org_id, lower(email)) must be resolved by an operator
+-- before the unique partial index below can be created; abort loudly instead of silently revoking.
+DO $$
+DECLARE
+  dup_detail TEXT;
+BEGIN
+  SELECT string_agg(format('org_id=%s email=%s count=%s', d.org_id, d.email, d.cnt),
+                    '; ' ORDER BY d.org_id, d.email)
+    INTO dup_detail
+    FROM (
+      SELECT org_id, lower(email) AS email, count(*) AS cnt
+        FROM org_invitations
+       WHERE accepted_at IS NULL AND revoked_at IS NULL
+       GROUP BY org_id, lower(email)
+      HAVING count(*) > 1
+    ) d;
+  IF dup_detail IS NOT NULL THEN
+    RAISE EXCEPTION '20261210002000 fail-loud: duplicate pending invitations require manual resolution before this migration (no auto-revoke). Runbook: revoke all but the intended invite per (org_id, email), then re-run migrate. Duplicates: %', dup_detail;
+  END IF;
+END $$;
 
 -- compat: read-only preflight rejecting any stale invalid CONCURRENTLY index before IF NOT EXISTS can skip it
 DO $$
