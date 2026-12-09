@@ -1,365 +1,310 @@
 import {
-  Briefcase,
+  ChartColumn,
   Gamepad2,
-  GitBranch,
   Globe,
   LayoutDashboard,
   type LucideIcon,
-  Presentation,
-  Users,
-} from "lucide-react";
-import { GAME_DEMO_DISCLOSURE, GAME_DEMO_TURNS } from "./gameDemoTranscript";
+  Network,
+} from 'lucide-react'
+import { GAME_DEMO_DISCLOSURE, GAME_DEMO_TURNS } from './gameDemoTranscript'
 
-/** 演示中助手「执行动作」的瞬时提示（拆计划 / 跑代码 / 联网 / 委派…），逐条揭示以还原 agent 干活过程。 */
-export type DemoStep = { label: string };
+/** 左 35% 精简协同轨的阶段条目：展示关键工程决策与核验动作。 */
+export type DemoTrackStep = {
+  phase: string
+  detail: string
+}
 
-type GalleryImage = {
-  src: string;
-  alt: string;
-  label: string;
-  width: number;
-  height: number;
-  priority?: boolean;
-};
+/** 右 65% 真成品舞台顶栏的独立体验或源码/数据下载入口。 */
+export type StageActionLink = {
+  label: string
+  href: string
+  download?: boolean
+}
 
-/**
- * 成果预览面板的结构化数据 —— 每个场景一种可视化交付物 mock（迷你图表 / PPT 缩略 /
- * 岗位表 / 代码 diff / 实机截图 / 协作账本 / 带来源报告），让「交回能直接用的成果」看得见。
- * 纯展示数据，颜色一律走设计 token（单一强调色 + 中性灰，文字用文本 token）。
- */
+export type GalleryImage = {
+  src: string
+  alt: string
+  label: string
+  shortLabel: string
+  viewport: string
+  width: number
+  height: number
+  priority?: boolean
+}
+
+/** 右 65% 真成品舞台载荷：仓内可交互作品 iframe 或多视口实机截图画廊。 */
 export type Artifact =
   | {
-      kind: "chart";
-      title: string;
-      /** 横向条形行：label + 百分比值；tier 决定条色（hot=强调色 / mid=灰 / dim=浅灰）。 */
-      bars: { label: string; value: number; tier: "hot" | "mid" | "dim" }[];
-      note: string;
+      kind: 'iframe'
+      title: string
+      src: string
+      coverSrc?: string
+      interactionHint: string
+      primaryLink: StageActionLink
+      secondaryLink: StageActionLink
     }
   | {
-      kind: "slides";
-      title: string;
-      /** 幻灯片缩略：首页大标题页 + 内容页（h=页标题，body 决定占位样式）。 */
-      pages: { h: string; body: "cover" | "lines" | "chart" | "table"; sub?: string }[];
-      note: string;
+      kind: 'gallery'
+      title: string
+      images: readonly [GalleryImage, ...GalleryImage[]]
+      note: string
     }
-  | {
-      kind: "table";
-      title: string;
-      head: string[];
-      rows: string[][];
-      note: string;
-    }
-  | {
-      kind: "diff";
-      title: string;
-      file: string;
-      lines: { t: "add" | "del" | "ctx"; code: string }[];
-      note: string;
-    }
-  | {
-      kind: "gallery";
-      title: string;
-      images: [GalleryImage, ...GalleryImage[]];
-      note: string;
-    }
-  | {
-      kind: "board";
-      title: string;
-      /**
-       * 子任务行(对齐真实 TeamPanel 展示):role=成员名 / task=任务 / state=状态标签;
-       * dur=示意性耗时、credit=示意性积分明细(全为虚构示意值);review=true 的行是隐藏
-       * 质量审查员,以「审查通过」裁决徽记呈现(非普通完成徽记)。
-       */
-      tasks: {
-        role: string;
-        task: string;
-        state: string;
-        dur?: string;
-        credit?: string;
-        review?: boolean;
-      }[];
-      note: string;
-    }
-  | {
-      kind: "report";
-      title: string;
-      sources: string;
-      bullets: { text: string; refs: string }[];
-      note: string;
-    };
 
 type DemoScenarioBase = {
-  id: string;
-  /** 能力标签（Tab 文案）。 */
-  tab: string;
-  icon: LucideIcon;
-  /** 长程任务元信息（答案打完后呈现）：自主执行了多少步、跑了多久 —— 体现「交出去就不用管」。 */
-  runMeta?: string;
-  /** 任务产出的可交付文件（成果面板头部呈现，体现「交出真实成果」）。 */
-  deliverable?: string;
-  /** 成果预览面板：交付物长什么样，直接画出来。 */
-  artifact: Artifact;
-  /** 顶栏来源标识；缺省为「动态演示 · 示意数据」。 */
-  sourceLabel?: string;
-};
+  id: string
+  /** 顶部代表作切换栏文案。 */
+  tab: string
+  icon: LucideIcon
+  /** 窗口顶栏真实来源标签。 */
+  sourceLabel: string
+  /** 左栏底部主行动按钮文案。 */
+  ctaLabel: string
+  /** 点击主行动按钮带入工作区的同款任务草稿。 */
+  tryPrompt: string
+  /** 右栏真成品舞台配置。 */
+  artifact: Artifact
+  /** 执行记录摘要。 */
+  runMeta?: string
+  /** 交付物名称。 */
+  deliverable?: string
+}
 
 export type DemoTranscriptBlock =
-  | { kind: "user"; turn: number; text: string }
-  | { kind: "work"; turn: number; label: string; toolCallCount: number; steps: readonly string[] }
-  | { kind: "assistant"; turn: number; text: string };
+  | { kind: 'user'; turn: number; text: string }
+  | { kind: 'work'; turn: number; label: string; toolCallCount: number; steps: readonly string[] }
+  | { kind: 'assistant'; turn: number; text: string }
 
 export type DemoScenario = DemoScenarioBase &
   (
     | {
-        presentation: "animated";
-        /** 用户输入（直接整段显示，不打字）。 */
-        prompt: string;
-        /** 出答案前依次亮起的执行动作（可选）。 */
-        steps?: DemoStep[];
-        /** 助手回答（逐字打字；\n 保留换行）。 */
-        answer: string;
-        /** 回答用等宽字体渲染（代码场景）。 */
-        mono?: boolean;
+        presentation: 'interactive'
+        /** 用户一句话目标。 */
+        request: string
+        /** 4 步精简协同执行轨。 */
+        tracks: readonly DemoTrackStep[]
+        /** 真实计算与适用边界说明。 */
+        boundaryNote: string
       }
     | {
-        presentation: "transcript";
-        /** 已脱敏的两轮对话结构 + 按关键阶段归纳的执行过程。 */
-        transcript: readonly DemoTranscriptBlock[];
-        disclosure: string;
+        presentation: 'transcript'
+        /** 已脱敏的两轮生产对话结构 + 关键执行阶段归纳。 */
+        transcript: readonly DemoTranscriptBlock[]
+        disclosure: string
       }
-  );
+  )
 
 /**
- * 落地页动态演示脚本。除明确标注「真实公开案例」的场景外，其余均为虚构示意数据；
- * 所有场景仅做前端展示，不发任何真实请求。
+ * 落地页第二屏 5 大旗舰真成品场景：
+ * 前 4 项直接嵌入仓内可交互 WebGL / 物理仿真 / 公开数据实算看板，第 5 项呈现两轮 81 次工具调用的真实公开生产记录与双端实机画廊。
  */
 export const DEMO_SCENARIOS: DemoScenario[] = [
   {
-    id: "game",
-    tab: "做游戏",
+    id: 'planet',
+    tab: '3D 交互星球',
+    icon: Globe,
+    presentation: 'interactive',
+    sourceLabel: '实时 WebGL 交互作品',
+    request:
+      '做一个可亲手探索的 3D 外星星球网页：能拖拽旋转、调节太阳角度看昼夜海岸线交替，还能一键生成新大陆。',
+    tracks: [
+      { phase: '架构设计', detail: '零外部依赖单文件 WebGL 方案' },
+      { phase: '着色器实现', detail: '球面射线求交、分形大陆与大气散射' },
+      { phase: '交互调优', detail: '指针拖拽、昼夜光影滑块与触控适配' },
+      { phase: '自检交付', detail: 'WebGL 降级兜底与源码打包' },
+    ],
+    boundaryNote: '浏览器本地实时 GPU 计算，非预录视频；程序化三维视觉作品，需设备支持 WebGL。',
+    runMeta: '零外部依赖 · 单文件 WebGL 实时渲染与完整源码交付',
+    deliverable: 'AURELIA · 程序化三维星球',
+    ctaLabel: '做个同款世界',
+    tryPrompt:
+      '做一个可拖拽旋转的 3D 外星星球网页，支持调节太阳角度看昼夜海岸线交替、切换地貌并一键生成新大陆，交付可独立打开的网页与完整源码。',
+    artifact: {
+      kind: 'iframe',
+      title: '3D 交互星球可交互作品',
+      src: '/tutorials/showcase-works/planet/index.html',
+      coverSrc: '/tutorials/showcase-works/planet/cover.png',
+      interactionHint: '直接拖拽旋转 · 滑块调太阳角度看昼夜交替 · 点新世界生成大陆',
+      primaryLink: {
+        label: '全屏独立体验 ↗',
+        href: '/tutorials/showcase-works/planet/index.html',
+      },
+      secondaryLink: {
+        label: '源码包 .zip',
+        href: '/tutorials/showcase-works/planet/source.zip',
+        download: true,
+      },
+    },
+  },
+  {
+    id: 'gravity',
+    tab: '三体引力实验',
+    icon: Network,
+    presentation: 'interactive',
+    sourceLabel: '实时数值引力仿真',
+    request:
+      '不要只用文字解释三体问题。做一个能直接拖动星体、调整质量与速度的物理实验网页，让我亲手试出混沌。',
+    tracks: [
+      { phase: '物理建模', detail: '二维牛顿软化引力与八字周期初值' },
+      { phase: '数值积分', detail: '速度 Verlet 固定步长实时解算' },
+      { phase: '交互实验室', detail: '星体拖拽干预、参数滑块与能量漂移监测' },
+      { phase: '边界核验', detail: '标注教学近似范围并交付完整源码' },
+    ],
+    boundaryNote:
+      '实时牛顿引力数值积分，非预设轨迹动画；G=1 二维软化引力教学模型，实时监测能量误差。',
+    runMeta: '速度 Verlet 实时解算 · 附物理引擎源码与数值边界说明',
+    deliverable: 'THREE · 三体引力实验室',
+    ctaLabel: '做个交互实验',
+    tryPrompt:
+      '把三体引力问题做成可亲手探索的交互物理实验网页：采用速度 Verlet 实时数值积分，支持拖拽星体、调节质量与速度、暂停重置并监测能量误差，附完整源码与近似边界说明。',
+    artifact: {
+      kind: 'iframe',
+      title: '三体引力实验可交互作品',
+      src: '/tutorials/showcase-works/gravity/index.html',
+      coverSrc: '/tutorials/showcase-works/gravity/cover.png',
+      interactionHint: '拖拽任一星体或改质量/速度，亲眼看八字周期轨道走向混沌',
+      primaryLink: {
+        label: '全屏独立体验 ↗',
+        href: '/tutorials/showcase-works/gravity/index.html',
+      },
+      secondaryLink: {
+        label: '源码包 .zip',
+        href: '/tutorials/showcase-works/gravity/source.zip',
+        download: true,
+      },
+    },
+  },
+  {
+    id: 'bike',
+    tab: '交互数据看板',
+    icon: LayoutDashboard,
+    presentation: 'interactive',
+    sourceLabel: '17,379 条公开数据实算',
+    request:
+      '这份城市单车出行数据里什么时候最忙？工作日与非工作日节奏差在哪？清洗对账后做成可自己筛选核对的交互看板。',
+    tracks: [
+      { phase: '读取原始表', detail: 'UCI 731 天日表与 17,379 行小时表' },
+      { phase: '口径对账', detail: '交叉核验识别 165 个未记录小时、严守缺失不补零' },
+      { phase: '多维看板', detail: '生成 24 小时需求曲线、月度全景 SVG 与可展开分母表' },
+      { phase: '复算包交付', detail: '同步产出看板 HTML、报告与 CSV/JSON' },
+    ],
+    boundaryNote:
+      '基于 2011–2012 公开数据集离线实算；165 个未记录小时按实际观测求均值不补零，日表仅作对账不重复累加。',
+    runMeta: '7 项数据一致性核验全通过 · 看板与可复算附件同源交付',
+    deliverable: '骑行需求探索看板',
+    ctaLabel: '分析我的数据',
+    tryPrompt:
+      '清洗并核对我的业务明细数据：先检查缺失值、单位与统计口径，再生成可按时间与分群筛选的交互式分析看板、中文诊断报告与可复算 CSV。',
+    artifact: {
+      kind: 'iframe',
+      title: '城市骑行需求交互数据看板',
+      src: '/tutorials/cases/research-bike-demand/showcase/dashboard.html',
+      coverSrc: '/tutorials/showcase-covers/research-bike-demand.png',
+      interactionHint: '切换年份 / 工作日 / 用户类型，17,379 条小时记录实时重算峰值与分母表',
+      primaryLink: {
+        label: '独立打开看板 ↗',
+        href: '/tutorials/cases/research-bike-demand/showcase/dashboard.html',
+      },
+      secondaryLink: {
+        label: '下载可复算 CSV',
+        href: '/tutorials/cases/research-bike-demand/showcase/derived.csv',
+        download: true,
+      },
+    },
+  },
+  {
+    id: 'brief',
+    tab: '多源比较研报',
+    icon: ChartColumn,
+    presentation: 'interactive',
+    sourceLabel: 'World Bank 官方数据实算',
+    request:
+      '比较印尼、菲律宾、越南的人口、人均 GDP 与互联网使用率，统一同一年份口径，出一份有官方出处、可切换维度核对的简报。',
+    tracks: [
+      { phase: '官方源采集', detail: '拉取 World Bank 3 项核心发展指标 JSON' },
+      { phase: '同口径对齐', detail: '按 ISO3 与 2022 同一年份严格关联，0 缺失 0 混年' },
+      { phase: '洞察与边界', detail: '测算 3.49 亿联网人口近似值并批注估算边界' },
+      { phase: '简报交付', detail: '输出可切换视角看板、官方引用链接与对齐数据表' },
+    ],
+    boundaryNote:
+      '2022 横截面官方指标实算；联网人数为人口×联网率派生近似值，不做伪精确综合评分或投资建议。',
+    runMeta: '3 国 × 3 项官方指标 0 缺失对齐 · 结论旁直接附原始出处',
+    deliverable: '东南亚三国公开数据比较简报',
+    ctaLabel: '调研我的课题',
+    tryPrompt:
+      '围绕我要比较的目标市场或赛道，采集权威一手公开数据并按同一年份与口径严格对齐，产出一份可切换维度核对的交互比较简报、引用来源清单与明细数据表。',
+    artifact: {
+      kind: 'iframe',
+      title: '东南亚三国多源比较交互简报',
+      src: '/tutorials/cases/general-public-data-brief/showcase/dashboard.html',
+      coverSrc: '/tutorials/showcase-covers/general-public-data-brief.png',
+      interactionHint: '点击人口 / 人均 GDP / 联网率切换维度，看印尼、菲律宾、越南排名如何反转',
+      primaryLink: {
+        label: '独立打开简报 ↗',
+        href: '/tutorials/cases/general-public-data-brief/showcase/dashboard.html',
+      },
+      secondaryLink: {
+        label: '阅读完整报告 ↗',
+        href: '/tutorials/cases/general-public-data-brief/showcase/report.md',
+      },
+    },
+  },
+  {
+    id: 'game',
+    tab: '全栈游戏发布',
     icon: Gamepad2,
-    presentation: "transcript",
+    presentation: 'transcript',
+    sourceLabel: '真实公开案例 · 81 次工具调用',
     disclosure: GAME_DEMO_DISCLOSURE,
     transcript: GAME_DEMO_TURNS.flatMap((turn, index): DemoTranscriptBlock[] => [
-      { kind: "user", turn: index + 1, text: turn.userText },
+      { kind: 'user', turn: index + 1, text: turn.userText },
       {
-        kind: "work",
+        kind: 'work',
         turn: index + 1,
         label: turn.workLabel,
         toolCallCount: turn.toolCallCount,
         steps: turn.steps,
       },
-      { kind: "assistant", turn: index + 1, text: turn.assistantText },
+      { kind: 'assistant', turn: index + 1, text: turn.assistantText },
     ]),
-    runMeta: "生产记录：两轮共 81 次工具调用 · 开发、实测与公网发布端到端完成",
-    deliverable: "《万劫问仙》· 公网游戏",
-    sourceLabel: "真实公开案例",
+    runMeta: '生产记录：两轮共 81 次工具调用 · 开发、实测与公网发布端到端完成',
+    deliverable: '《万劫问仙》· 双端公网交付',
+    ctaLabel: '开发并发布应用',
+    tryPrompt:
+      '从零设计并开发一个画面精致、机制完整的网页游戏或交互应用，完成桌面端与移动端触控适配、生产构建与浏览器全流程实测。',
     artifact: {
-      kind: "gallery",
-      title: "《万劫问仙》实机画面",
+      kind: 'gallery',
+      title: '《万劫问仙》实机画面',
       images: [
         {
-          src: "/demo/wanjie/menu.webp",
-          alt: "《万劫问仙》传承选择界面，展示太虚剑宗、九霄雷府和赤炼丹霞三种本命传承",
-          label: "传承选择",
+          src: '/demo/wanjie/menu.webp',
+          alt: '《万劫问仙》传承选择界面，展示太虚剑宗、九霄雷府和赤炼丹霞三种本命传承',
+          label: '传承选择 · 桌面端',
+          shortLabel: '传承选择',
+          viewport: '桌面端 · 1200×750',
           width: 1200,
           height: 750,
           priority: true,
         },
         {
-          src: "/demo/wanjie/battle.webp",
-          alt: "《万劫问仙》桌面端战斗实机画面，展示自动御剑、妖物、连斩和战斗 HUD",
-          label: "战斗实机",
+          src: '/demo/wanjie/battle.webp',
+          alt: '《万劫问仙》桌面端战斗实机画面，展示自动御剑、妖物、连斩和战斗 HUD',
+          label: '战斗实机 · 桌面端',
+          shortLabel: '战斗实机',
+          viewport: '桌面端 · 1200×750',
           width: 1200,
           height: 750,
         },
         {
-          src: "/demo/wanjie/mobile.webp",
-          alt: "《万劫问仙》移动端战斗实机画面，展示竖屏 HUD 与触控操作",
-          label: "移动端",
+          src: '/demo/wanjie/mobile.webp',
+          alt: '《万劫问仙》移动端战斗实机画面，展示竖屏 HUD 与触控操作',
+          label: '竖屏触控 · 移动端',
+          shortLabel: '竖屏触控',
+          viewport: '移动端 · 390×844',
           width: 390,
           height: 844,
         },
       ],
-      note: "真实游戏截图 · 桌面与移动端适配",
+      note: '真实游戏截图 · 桌面与移动端双视口实测通过',
     },
   },
-  {
-    id: "analysis",
-    tab: "数据分析",
-    icon: LayoutDashboard,
-    presentation: "animated",
-    prompt:
-      "（上传门店经营数据.xlsx）分析 12 家门店上季度的坪效和外卖占比，找出拖后腿的门店和原因，出图给我",
-    steps: [
-      { label: "制定 6 步分析计划" },
-      { label: "跑 Python 清洗 3 万行流水 · 21 轮" },
-      { label: "发现 2 处口径异常，自动修正重跑" },
-      { label: "逐店交叉验证 · 生成对比图" },
-    ],
-    answer:
-      "12 家门店按坪效分了三档：城西、老街两店垫底，主因是外卖占比不足 15%、午市空转严重；中心、湖畔等 4 店健康。图表已生成，附了每家店的原因标注和整改建议。",
-    runMeta: "自主执行 46 步 · 全程 14 分钟，无需盯着",
-    deliverable: "门店坪效诊断.png",
-    artifact: {
-      kind: "chart",
-      title: "门店坪效指数（上季度）",
-      bars: [
-        { label: "中心店", value: 86, tier: "mid" },
-        { label: "湖畔店", value: 79, tier: "mid" },
-        { label: "科技园", value: 74, tier: "mid" },
-        { label: "北广场", value: 66, tier: "dim" },
-        { label: "东门店", value: 58, tier: "dim" },
-        { label: "老街店", value: 41, tier: "hot" },
-        { label: "城西店", value: 33, tier: "hot" },
-      ],
-      note: "拖后腿：城西 / 老街 —— 外卖占比 <15%",
-    },
-  },
-  {
-    id: "ppt",
-    tab: "做 PPT",
-    icon: Presentation,
-    presentation: "animated",
-    prompt: "（上传季度销售数据.xlsx）做一份 10 页的季度经营复盘 PPT，图表齐全，能直接给管理层汇报",
-    steps: [
-      { label: "解析数据 · 定 10 页大纲" },
-      { label: "跑分析产出 8 张图表" },
-      { label: "生成 PPT 初稿" },
-      { label: "逐页自检排版 · 3 轮修正" },
-    ],
-    answer:
-      "10 页复盘 PPT 已完成：营收结构 → 渠道对比 → 毛利变化 → 问题诊断 → 下季度行动计划，8 张图表全部由数据现算。逐页预览自检了 3 轮，排版和数字口径都核过，可直接上会。",
-    runMeta: "自主执行 58 步 · 全程 22 分钟，含 3 轮自检修正",
-    deliverable: "季度经营复盘.pptx",
-    artifact: {
-      kind: "slides",
-      title: "季度经营复盘 · 10 页",
-      pages: [
-        { h: "Q2 经营复盘", body: "cover", sub: "管理层汇报版 · 数据现算" },
-        { h: "营收结构", body: "chart" },
-        { h: "渠道对比", body: "table" },
-        { h: "下季度行动计划", body: "lines" },
-      ],
-      note: "16:9 · 逐页自检 3 轮",
-    },
-  },
-  {
-    id: "job",
-    tab: "找工作",
-    icon: Briefcase,
-    presentation: "animated",
-    prompt: "（上传我的简历.pdf）帮我在目标城市找匹配的岗位，筛掉不双休的，按匹配度排一张表",
-    steps: [
-      { label: "解析简历 · 提炼优势画像" },
-      { label: "联网检索 40+ 在招岗位" },
-      { label: "逐条核对薪资与双休线索" },
-      { label: "匹配打分 · 排序成表" },
-    ],
-    answer:
-      "按你的经历匹配出三类优先方向，联网核对了 40 多个在招岗位，筛掉了大小周和线索存疑的，最终留下 12 个，按匹配度排成一张表，每条都附招聘页链接可以直接投。",
-    runMeta: "自主执行 31 步 · 逐条核对来源，全程 9 分钟",
-    deliverable: "岗位推荐表.xlsx",
-    artifact: {
-      kind: "table",
-      title: "岗位推荐（按匹配度排序）",
-      head: ["优先级", "方向 · 岗位", "月薪", "匹配"],
-      rows: [
-        ["P0", "智能硬件 · 海外渠道销售", "9-13k", "93%"],
-        ["P1", "跨境电商 · 大客户经理", "8-12k", "87%"],
-        ["P2", "企业服务 · 解决方案销售", "7-10k", "82%"],
-      ],
-      note: "共 12 条 · 每条附招聘页链接，双休已核",
-    },
-  },
-  {
-    id: "code",
-    tab: "改代码",
-    icon: GitBranch,
-    presentation: "animated",
-    prompt: "连上我的 GitHub 仓库，把报表导出从同步接口改成异步任务队列，加上进度查询，测试通过后提交推送",
-    steps: [
-      { label: "通读仓库结构 · 120+ 文件" },
-      { label: "制定 5 步改造计划" },
-      { label: "改 6 个文件" },
-      { label: "跑测试 · 4 轮修复直到全绿" },
-      { label: "git 提交推送" },
-    ],
-    answer:
-      "已完成并推送：导出改为异步任务队列，新增进度查询接口，失败自动重试 3 次并保留原同步接口兜底。中途测试挂了 4 次，都自己修好了 —— 最终 42 个测试全绿，没来打扰你一次。",
-    runMeta: "自主执行 73 步 · 全程 26 分钟，含 4 轮测试修复",
-    deliverable: "已推送 main · 测试 42/42",
-    artifact: {
-      kind: "diff",
-      title: "6 个文件改动",
-      file: "src/export/async-export.service.ts",
-      lines: [
-        { t: "ctx", code: "@@ 导出改异步任务队列 @@" },
-        { t: "add", code: "+ enqueueExportJob(params)  // 入队" },
-        { t: "add", code: "+ GET /exports/:id/progress" },
-        { t: "add", code: "+ retry(3) + fallbackSync()" },
-        { t: "del", code: "- return syncExport(params)" },
-      ],
-      note: "✓ 测试 42/42 全绿 · 已推送 main",
-    },
-  },
-  {
-    id: "team",
-    tab: "团队协作",
-    icon: Users,
-    presentation: "animated",
-    prompt:
-      "组个小组：先调研三家主流向量数据库的选型对比，写一个连接与查询性能的测试脚本各跑一轮，最后把结论排成一份带图表的选型报告给我",
-    steps: [
-      { label: "队长拆解任务 · 分派 3 名成员" },
-      { label: "科研助手调研选型维度" },
-      { label: "编程助手写脚本实测性能" },
-      { label: "办公助手排版选型报告" },
-      { label: "质量审查员交叉复核" },
-    ],
-    answer:
-      "小组按「子任务账本」并行协作：科研助手梳理了 3 家向量库的选型维度，编程助手写了连接与查询性能脚本各实测一轮，办公助手把结论排成带图表的选型报告。质量审查员交叉复核数据口径后通过，队长汇总交付，你只需要看最终稿。",
-    runMeta: "3 名成员并行协作 · 全程自主，审查通过后交付",
-    deliverable: "向量数据库选型报告.docx",
-    artifact: {
-      kind: "board",
-      title: "子任务账本",
-      tasks: [
-        { role: "科研助手", task: "调研 3 家选型维度", state: "完成", dur: "6m", credit: "820" },
-        { role: "编程助手", task: "性能脚本 · 实测一轮", state: "完成", dur: "8m", credit: "1,240" },
-        { role: "办公助手", task: "排版带图表报告", state: "完成", dur: "5m", credit: "560" },
-        { role: "质量审查员", task: "交叉复核数据口径", state: "通过", review: true, credit: "180" },
-      ],
-      note: "队长汇总交付 · 过程账本可回看",
-    },
-  },
-  {
-    id: "research",
-    tab: "深度调研",
-    icon: Globe,
-    presentation: "animated",
-    prompt: "调研跨境电商物流赛道：主要玩家、价格模式、近期政策变化，出一份带来源的分析报告",
-    steps: [
-      { label: "联网检索 30+ 来源" },
-      { label: "抓取价格与时效数据" },
-      { label: "交叉核对矛盾信息" },
-      { label: "成文 · 逐条核对引用" },
-    ],
-    answer:
-      "报告已成文：5 家头部服务商的价格模式与时效对比、近半年 3 项政策变化的影响、以及「时效 vs 成本」的机会区间。检索了 34 个来源，矛盾数据做了交叉核对，关键结论都附来源可点开验证。",
-    runMeta: "检索 34 个来源 · 全程 17 分钟",
-    deliverable: "跨境物流赛道分析.pdf",
-    artifact: {
-      kind: "report",
-      title: "跨境电商物流赛道分析",
-      sources: "34 个来源 · 已交叉核对",
-      bullets: [
-        { text: "5 家头部服务商价格模式对比", refs: "[1][4]" },
-        { text: "近半年 3 项政策变化及影响", refs: "[6][9]" },
-        { text: "时效 vs 成本的机会区间", refs: "[11]" },
-        { text: "风险与合规要点 ×4", refs: "[14]" },
-      ],
-      note: "关键结论均附来源链接",
-    },
-  },
-];
+]

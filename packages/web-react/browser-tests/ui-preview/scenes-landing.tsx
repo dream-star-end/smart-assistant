@@ -108,18 +108,11 @@ function Home() {
   )
 }
 
-/** 落地页各分区（顶部导航锚点 + 未进导航的三个分区）。 */
+/** 落地页各核心分区（作品舞台 + 轻量团队条 + 合规页脚）。 */
 const LANDING_SECTIONS: { id: string; label: string; selector: string }[] = [
-  { id: 'demo', label: '产品演示（#demo）', selector: '#demo' },
-  { id: 'tutorials', label: '快速上手 / 开口第一句（#tutorials）', selector: '#tutorials' },
-  { id: 'deliverables', label: '成果跑马灯', selector: 'section[aria-label="从简能交付的成果"]' },
-  { id: 'workflow', label: '工作方式（四步）', selector: '#workflow' },
-  { id: 'capabilities', label: '核心能力（#capabilities）', selector: '#capabilities' },
-  { id: 'scenarios', label: '工作场景（#scenarios）', selector: '#scenarios' },
-  { id: 'agents', label: '智能体与技能（#agents）', selector: '#agents' },
+  { id: 'demo', label: '作品舞台（#demo）', selector: '#demo' },
   { id: 'enterprise', label: '团队与企业（#enterprise）', selector: '#enterprise' },
-  { id: 'faq', label: '常见问题（#faq）', selector: '#faq' },
-  { id: 'footer', label: '末屏 CTA + 页脚', selector: 'footer' },
+  { id: 'footer', label: '合规页脚（footer）', selector: 'footer' },
 ]
 
 /**
@@ -193,26 +186,13 @@ export const landingScenes: Scene[] = [
     viewports: ['desktop', 'mobile'],
     api: landingApi,
     render: () => (
-      <AutoClick steps={[{ text: '数据分析', delay: 500 }]}>
+      <AutoClick steps={[{ text: '数据诊断看板', delay: 500 }]}>
         <Home />
       </AutoClick>
     ),
   },
   {
-    id: 'landing-faq-open',
-    label: '落地页 · FAQ 展开一条',
-    group: '工作区',
-    api: landingApi,
-    render: () => (
-      <ScrollTo selector="#faq">
-        <AutoClick steps={[{ selector: '#faq details:first-of-type summary', delay: 600 }]}>
-          <Home />
-        </AutoClick>
-      </ScrollTo>
-    ),
-  },
-  {
-    // landing-B L-03:窄屏头部导航折叠成菜单,点开后列出五个分区锚点。
+    // landing-B L-03:窄屏头部导航折叠成菜单,点开后列出三个真实入口。
     id: 'landing-mobile-nav-open',
     label: '落地页 · 窄屏折叠菜单展开(L-03)',
     group: '工作区',
