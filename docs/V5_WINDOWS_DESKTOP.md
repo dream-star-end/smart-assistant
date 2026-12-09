@@ -3,11 +3,9 @@
 本文是 Aurora Windows PC 客户端的架构、开发、CI、安全与发布验收说明。桌面端是
 V5 Web 产品的受限原生外壳，不建立第二套聊天、认证、会话或计费实现。
 
-> 分支权威：`feat/v5-windows-app` 是 Windows 应用长期 canonical。app-only 任务从该分支
-> 创建 worktree，分支命名为 `<type>/v5-windows-<slug>`，PR 也回该分支；它只走 installer
-> release lane，不进入 V5 server release queue，也不得运行 `scripts/deploy-v5.sh`。共享
-> server/protocol/web 改动先进入
-> `feat/v5-aurora-rewrite`，再通过显式 upstream-sync PR 同步到 Windows canonical。
+> 分支权威：桌面端（`apps/desktop/**`，Windows + macOS）已合流至 V5 单主干 `feat/v5-aurora-rewrite`，
+> 通过独立发布 Tag `desktop-v*` 与路径过滤工作流 `.github/workflows/v5-desktop.yml` 独立构建发布；
+> app-only 改动不进入 V5 server release queue，也不得运行 `scripts/deploy-v5.sh`。
 
 ## 1. 目标与非目标
 
@@ -136,7 +134,7 @@ Windows 快捷方式、安装目录权限、卸载、代码签名或 SmartScreen
 
 ## 5. Windows CI
 
-Workflow：`.github/workflows/v5-windows-desktop.yml`。
+Workflow：`.github/workflows/v5-desktop.yml`（同时覆盖 Windows NSIS 与 macOS DMG/ZIP，支持 `desktop-v*` Tag 发布轨）。
 
 触发与门禁：
 

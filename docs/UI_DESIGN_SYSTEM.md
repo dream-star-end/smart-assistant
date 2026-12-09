@@ -11,7 +11,7 @@
 - **Clarvy Atelier 视觉人格（Editorial Tactile Craftsmanship）**：
   - 吸收极简降噪的倒 L 形 Chrome 与清晰信息层级，坚持 Clarvy 独有的 **Warm-Neutral 暖纸 / 深炭墨气质**。
   - **组件级设计感铁律（功能可用 ≠ 体验合格）**：按钮、图标、卡片、胶囊、弹窗、提示、表单、空态都必须有工艺与克制的层次感；严禁“仅换暖色调”的浅层换肤、全屏白底灰框扁平化、AI 赛博霓虹紫渐变与廉价厚重模糊阴影。
-  - **全中心视觉一致**：聊天主页、管理中心、市场、组织、管理后台（`packages/web-react/src/admin/`）、设置、任务看板、站点托管、Studio、账户菜单、IUI 卡片，以及独立桌面壳 `apps/windows/src/shell/shell.css`，必须全面同步同一套 Clarvy Atelier 语言，消灭“主聊精致、二级页廉价”的断层。
+  - **全中心视觉一致**：聊天主页、管理中心、市场、组织、管理后台（`packages/web-react/src/admin/`）、设置、任务看板、站点托管、Studio、账户菜单、IUI 卡片，以及独立桌面壳 `apps/desktop/src/shell/shell.css`，必须全面同步同一套 Clarvy Atelier 语言，消灭“主聊精致、二级页廉价”的断层。
 
 ---
 

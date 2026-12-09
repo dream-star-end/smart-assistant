@@ -1,0 +1,82 @@
+name: Aurora v5 Mobile App
+
+on:
+  pull_request:
+    branches: [feat/v5-aurora-rewrite]
+    paths:
+      - 'apps/mobile/**'
+      - '.github/workflows/v5-mobile.yml'
+  push:
+    branches: [feat/v5-aurora-rewrite]
+    paths:
+      - 'apps/mobile/**'
+      - '.github/workflows/v5-mobile.yml'
+    tags:
+      - 'mobile-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v5-mobile-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mobile-check:
+    name: Mobile Capacitor shell & adapters check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.12.0"
+
+      - name: Verify Capacitor shell configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("apps/mobile/package.json", "utf8"));
+            if (pkg.name !== "@openclaude/mobile") {
+              throw new Error(`unexpected package name: ${pkg.name}`);
+            }
+            const cfg = fs.readFileSync("apps/mobile/capacitor.config.ts", "utf8");
+            for (const token of [
+              "chat.claudeai.clarvy",
+              "Clarvy",
+              "../../packages/web-react/dist",
+              "openclaude://auth/callback",
+            ]) {
+              if (!cfg.includes(token)) {
+                throw new Error(`capacitor.config.ts missing required token: ${token}`);
+              }
+            }
+            console.log("mobile config verified:", pkg.name, pkg.version);
+          '
+
+      - name: Run mobile adapter syntax checks and unit tests
+        run: npm --prefix apps/mobile run check
+
+      - name: Publish mobile release tag summary
+        if: startsWith(github.ref, 'refs/tags/mobile-v')
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          pkg_version="$(node -p 'require("./apps/mobile/package.json").version')"
+          {
+            echo "### Clarvy Mobile Release Tag Summary"
+            echo "- **Tag**: \`${TAG_NAME}\`"
+            echo "- **Commit**: \`${COMMIT_SHA}\`"
+            echo "- **Package Version**: \`${pkg_version}\`"
+            echo "- **Adapters & Config Check**: passed"
+            echo "- **Signing / Store Distribution**: gated on separate protected native release lane (not executed here)"
+          } >> "$GITHUB_STEP_SUMMARY"
