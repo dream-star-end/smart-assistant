@@ -6,6 +6,7 @@
 import { normalizeTurnErrorCode } from "@openclaude/protocol";
 import {
   appendServerAuthoredMessage,
+  createProjectAsset,
   getEngineContextMessages,
   hasCompletedClientTurn,
 } from "@openclaude/storage";
@@ -49,6 +50,7 @@ import {
   RUNTIME_BUNDLE_REV_LABEL_KEY,
   RUNTIME_RELEASE_LABEL_KEY,
 } from "../agent-sandbox/platformBundle.js";
+import { buildUserMediaHostDir } from "../agent-sandbox/userMedia.js";
 import {
   DEFAULT_V3_CODEX_CONTAINER_DIR,
   V3_CONTAINER_PORT,
@@ -583,6 +585,11 @@ export function createCommercialUserChatBridge(deps: {
     updateGoalEngineMetrics: (args) => deps.goalStateService.updateEngineMetrics(args),
     persistMasterUserMessage: async (uid, sessionId, message) =>
       appendServerAuthoredMessage(sessionId, MASTER_USER_PREFIX + uid.toString(), message),
+    createProjectAsset,
+    resolveUserUploadsDir: (uid) => {
+      if (uid <= 0n || uid > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+      return buildUserMediaHostDir(Number(uid), "uploads");
+    },
     persistOutboundFrame: (input) => persistGatewayLiveFrame(getPool(), input),
     admitUserTurn: deps.dispatchAdmissionBackend
       ? (input) => deps.dispatchAdmissionBackend!.admitUserTurn(input)

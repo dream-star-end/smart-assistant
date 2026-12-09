@@ -38,6 +38,7 @@ import {
   useAssetThumbnailUrl,
 } from "./LibraryFileVisual";
 import {
+  formatAssetSourceLabel,
   formatTimeHm,
   type LibraryCategory,
   type LibraryProjectOption,
@@ -371,7 +372,7 @@ function ListRowMetaContent({
 }) {
   const sizeLabel = formatBytes(asset.sizeBytes);
   const kindLabel = formatFileKindLabel(asset, category);
-  const sourceLabel = asset.source === "upload" ? "手动上传" : "会话产出";
+  const sourceLabel = formatAssetSourceLabel(asset);
 
   return (
     <div className="min-w-0 flex-1">

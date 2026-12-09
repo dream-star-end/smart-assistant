@@ -35,8 +35,10 @@ import { basename, dirname, join, sep } from 'node:path'
 import { sleep as kernelSleep } from '@openclaude/kernel'
 import {
   createProjectAsset,
+  digestFromProjectAssetUrl,
   parseProjectAssetContainerPath,
   parseProjectAssetExcerpt,
+  parseProjectAssetName,
   paths as storagePaths,
   PROJECT_ASSET_EXCERPT_MAX,
   PROJECT_ASSET_URL_RE,
@@ -864,6 +866,88 @@ export async function collectSessionOutputAssets(opts: CollectSessionOutputAsset
       }
     } catch (err) {
       log.warn('collectSessionOutputAssets skipped', { sessionId: opts.sessionId, containerPath: item.containerPath }, err)
+    }
+  }
+}
+
+export interface CollectSessionInputAssetItem {
+  kind: string
+  path: string
+  name: string
+  mimeType: string
+  url?: string
+  sizeBytes?: number
+}
+
+export interface CollectSessionInputAssetsOpts {
+  userId: string
+  sessionId: string
+  savedMedia: readonly CollectSessionInputAssetItem[]
+  chatProjectId?: string | null
+  env?: NodeJS.ProcessEnv
+}
+
+/**
+ * Standalone / non-master gateway counterpart to master's chatUploadAssetCollector:
+ * registers user-sent `kind === 'file'` attachments into the local sessions store.
+ * When `viaMaster` is true, master registers them directly on turn admission.
+ */
+export async function collectSessionInputAssets(opts: CollectSessionInputAssetsOpts): Promise<void> {
+  const env = opts.env ?? process.env
+  const viaMaster = Boolean(env[ENV_MASTER_URL] && env[ENV_CONTAINER_TOKEN])
+  if (viaMaster) return
+  if (!opts.userId || !opts.sessionId || opts.savedMedia.length === 0) return
+
+  const seenKeys = new Set<string>()
+  const cap = Math.min(opts.savedMedia.length, 20)
+  for (let i = 0; i < cap; i += 1) {
+    const item = opts.savedMedia[i]!
+    if (item.kind !== 'file') continue
+    const url = typeof item.url === 'string' && PROJECT_ASSET_URL_RE.test(item.url.trim())
+      ? item.url.trim()
+      : null
+    const containerPath = !url ? parseProjectAssetContainerPath(item.path) : null
+    if (!url && !containerPath) continue
+    const digest = url ? digestFromProjectAssetUrl(url) : null
+    const dedupKey = digest ?? containerPath ?? url!
+    if (seenKeys.has(dedupKey)) continue
+    seenKeys.add(dedupKey)
+
+    const fallbackName = url ? url.slice('/api/media/'.length) : basename(item.path)
+    const name = parseProjectAssetName(item.name) ?? parseProjectAssetName(fallbackName)
+    if (!name) continue
+
+    try {
+      const excerpt = await tryExtractProjectAssetExcerpt({
+        source: 'upload',
+        mime: item.mimeType || null,
+        url,
+        containerPath,
+        name,
+      })
+      const result = await createProjectAsset(opts.userId, {
+        source: 'upload',
+        sessionId: opts.sessionId,
+        ...(opts.chatProjectId !== undefined ? { projectId: opts.chatProjectId } : {}),
+        name,
+        ...(url ? { url } : {}),
+        ...(containerPath ? { containerPath } : {}),
+        ...(item.mimeType ? { mime: item.mimeType } : {}),
+        ...(typeof item.sizeBytes === 'number' && Number.isSafeInteger(item.sizeBytes) && item.sizeBytes >= 0
+          ? { size: item.sizeBytes }
+          : {}),
+        ...(digest ? { digest } : {}),
+        ...(excerpt ? { excerpt } : {}),
+      })
+      if (!result.ok && result.error !== 'limit_exceeded') {
+        log.warn('collectSessionInputAssets create failed', {
+          sessionId: opts.sessionId,
+          name,
+          error: result.error,
+        })
+      }
+    } catch (err) {
+      log.warn('collectSessionInputAssets skipped', { sessionId: opts.sessionId, name }, err)
     }
   }
 }

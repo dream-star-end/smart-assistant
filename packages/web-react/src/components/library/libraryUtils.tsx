@@ -55,8 +55,13 @@ export const CATEGORY_TABS: ReadonlyArray<{ id: LibraryCategory; label: string }
 export const SOURCE_OPTIONS: ReadonlyArray<{ id: LibrarySourceFilter; label: string }> = [
   { id: "all", label: "全部" },
   { id: "output", label: "会话产出" },
-  { id: "upload", label: "手动上传" },
+  { id: "upload", label: "用户上传" },
 ];
+
+export function formatAssetSourceLabel(asset: Pick<ProjectAsset, "source" | "sessionId">): string {
+  if (asset.source === "output") return "会话产出";
+  return asset.sessionId ? "对话发送" : "手动上传";
+}
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp", "ico", "heic"]);
 const MEDIA_EXTS = new Set(["mp4", "webm", "mov", "mkv", "avi", "m4v", "mp3", "wav", "ogg", "m4a", "flac", "aac"]);

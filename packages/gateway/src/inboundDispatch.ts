@@ -64,6 +64,7 @@ import type {
 import { contextRebuildsTotal } from './metrics.js'
 import { getTurnAuthority, isEngineLocalTurnExempt, stripModelAuthorityField } from './modelAuthority.js'
 import { _isBlockingUserInputTool, _permissionRequestExpiresAt } from './pendingPermissionSnapshot.js'
+import { collectSessionInputAssets } from './projectAssetCollector.js'
 import { resolveChatRunWorkspace } from './projectWorkspace.js'
 import {
   executeRoundtableInboundTurn,
@@ -405,6 +406,16 @@ export async function dispatchInbound(
           ? ({ ok: true as const, savedMedia: [] as Array<import('./inbound/types.js').SavedMedia> })
           : await prepareInboundMedia({ host: this, frame: extFrame, media, limits: MEDIA_PREPARE_LIMITS, rejectFrame })
       if (!mediaPrep.ok) return
+      if (mediaPrep.savedMedia.length > 0 && turnOpts.activeUserId) {
+        void collectSessionInputAssets({
+          userId: turnOpts.activeUserId,
+          sessionId: frame.peer.id,
+          savedMedia: mediaPrep.savedMedia,
+          ...(chatWorkspace.chatProjectId !== undefined ? { chatProjectId: chatWorkspace.chatProjectId } : {}),
+        }).catch((err) => {
+          this.log.warn('collectSessionInputAssets failed', { sessionKey, traceId: turnTraceId }, err)
+        })
+      }
 
       if (rawImageEdit !== undefined) {
         const editOk = await runInboundImageEdit({

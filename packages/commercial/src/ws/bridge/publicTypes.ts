@@ -234,6 +234,10 @@ export interface UserChatBridgeDeps {
     frameSeq: number;
     payload: string;
   }) => Promise<void>;
+  /** Optional hook: register user-sent document/file chat attachments in `project_assets`. */
+  createProjectAsset?: typeof import("@openclaude/storage").createProjectAsset;
+  /** Optional hook: resolve local host uploads dir for a user (used to stat size / plain excerpt). */
+  resolveUserUploadsDir?: (uid: bigint) => string | null;
   admitUserTurn?: (input: AdmitUserTurnInput) => Promise<AdmitUserTurnResult>;
   reconcileAutomaticRecoveryJobs?: (uid: bigint, limit?: number) => Promise<number>;
   loadSessionWorkspaceMode?: (

@@ -144,6 +144,8 @@ async function resolveUrlMediaItem(opts: {
       name: m.filename ?? basename(realPath),
       mimeType,
       sizeHint: `${(st.size / 1024).toFixed(1)}KB`,
+      ...(m.url ? { url: m.url } : {}),
+      sizeBytes: st.size,
     },
   }
 }
@@ -167,8 +169,9 @@ async function saveLegacyBase64Item(
   const fname = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${safeBase}.${ext}`
   const fpath = join(baseReal, fname)
   try {
-    await writeFile(fpath, Buffer.from(base64, 'base64'))
-    const sizeKb = (Buffer.byteLength(base64, 'base64') / 1024).toFixed(1)
+    const rawBuf = Buffer.from(base64, 'base64')
+    await writeFile(fpath, rawBuf)
+    const sizeKb = (rawBuf.length / 1024).toFixed(1)
     return {
       mediaIndex,
       kind: m.kind,
@@ -176,6 +179,7 @@ async function saveLegacyBase64Item(
       name: m.filename ?? fname,
       mimeType,
       sizeHint: `${sizeKb}KB`,
+      sizeBytes: rawBuf.length,
     }
   } catch (err) {
     host.log.warn('dispatchInbound failed to save upload', { kind: m.kind }, err)

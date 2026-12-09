@@ -1515,4 +1515,70 @@ describe("LibraryWorkspaceView", () => {
     expect(gridView.className).not.toContain("md:grid-cols-3");
     expect(gridView.className).toContain("max-[379px]:gap-2");
   });
+
+  test("OCV5-1178: distinguishes chat-sent upload files from manual uploads and filters via 用户上传", async () => {
+    const customAssets: ProjectAsset[] = [
+      {
+        id: "asset-chat-doc",
+        projectId: null,
+        source: "upload",
+        sessionId: "sess-chat-upload",
+        name: "需求说明书.docx",
+        url: `/api/media/${"a".repeat(64)}.docx`,
+        containerPath: null,
+        mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        sizeBytes: 24576,
+        excerpt: null,
+        pinned: false,
+        createdAt: Date.now() - 60_000,
+        updatedAt: Date.now() - 60_000,
+      },
+      {
+        id: "asset-manual-doc",
+        projectId: null,
+        source: "upload",
+        sessionId: null,
+        name: "参考手册.pdf",
+        url: `/api/media/${"b".repeat(64)}.pdf`,
+        containerPath: null,
+        mime: "application/pdf",
+        sizeBytes: 10240,
+        excerpt: null,
+        pinned: false,
+        createdAt: Date.now() - 120_000,
+        updatedAt: Date.now() - 120_000,
+      },
+    ];
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/chat-projects")) return okJson({ projects: [] });
+      if (url.startsWith("/api/project-assets")) return okJson({ assets: customAssets });
+      return okJson({ error: { message: "not found" } }, 404);
+    });
+
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView
+          auth={AUTH}
+          sessions={[{ id: "sess-chat-upload", title: "需求评审对话" }]}
+        />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("需求说明书.docx")).toBeInTheDocument();
+    const rows = screen.getAllByTestId("library-list-row");
+    const chatRow = rows.find((r) => within(r).queryByText("需求说明书.docx"))!;
+    const manualRow = rows.find((r) => within(r).queryByText("参考手册.pdf"))!;
+    expect(within(chatRow).getByText("对话发送")).toBeInTheDocument();
+    expect(within(chatRow).getByText("需求评审对话")).toBeInTheDocument();
+    expect(within(manualRow).getByText("手动上传")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "用户上传" }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("source=upload"),
+        expect.any(Object),
+      );
+    });
+  });
 });

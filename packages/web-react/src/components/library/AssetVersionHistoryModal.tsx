@@ -5,6 +5,7 @@ import { formatBytes } from "../../lib/chat/download";
 import { listAssetVersions, restoreAssetVersion } from "../../lib/libraryAssetsApi";
 import type { AuthSession, ProjectAsset } from "../../lib/types";
 import { Alert, Badge, Button, ListSkeleton, Modal, TimeAgo, useToast } from "../ui";
+import { formatAssetSourceLabel } from "./libraryUtils";
 
 function VersionListRow({
   version,
@@ -25,7 +26,7 @@ function VersionListRow({
   onOpenSession?: (sessionId: string) => void | Promise<void>;
   onRestore: (version: ProjectAsset) => void;
 }) {
-  const sourceLabel = version.source === "output" ? "会话产出" : "手动上传";
+  const sourceLabel = formatAssetSourceLabel(version);
   const sizeLabel = formatBytes(version.sizeBytes) || "大小未知";
 
   return (

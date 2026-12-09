@@ -124,6 +124,8 @@ export interface SavedMedia {
   name: string
   mimeType: string
   sizeHint: string
+  url?: string
+  sizeBytes?: number
 }
 
 export interface ExtractedTurnOptions {

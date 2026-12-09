@@ -28,6 +28,7 @@ import {
 } from "./LibraryFileVisual";
 import {
   classifyAssetCategory,
+  formatAssetSourceLabel,
   isMarkdownAsset,
   isTextPreviewableAsset,
   type LibraryCategory,
@@ -287,7 +288,7 @@ function PreviewFallbackCard({
         <div className="min-w-0 flex-1">
           <p className="truncate text-section font-semibold text-fg">{asset.name}</p>
           <p className="text-caption text-muted">
-            {asset.source === "upload" ? "手动上传" : "会话产出"}
+            {formatAssetSourceLabel(asset)}
             {asset.sizeBytes != null ? ` · ${formatBytes(asset.sizeBytes)}` : ""}
             {asset.mime ? ` · ${asset.mime}` : ""}
           </p>
