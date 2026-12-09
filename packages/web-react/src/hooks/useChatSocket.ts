@@ -10,7 +10,10 @@ import { ChatSocket, type ChatSnapshot, type DispatchStatus, type QueuedSteerCla
 import { DeferredPayloadQueue } from "../lib/chat/deferredPayloadQueue";
 import type { TapePayloadExpectation } from "../lib/chat/tapePayload";
 import type { InboundMessage, MediaJobWire, RepoBindErrorWire, RepoStatusWire } from "../lib/chat/frames";
-import { SessionStore, type StoredSession } from "../lib/persist";
+import { type StoredSession } from "../lib/persist";
+import type { SessionStorageAdapter } from "@openclaude/client-core/adapters";
+import { nextWriteEpoch, shouldApplyRemoteEpoch } from "@openclaude/client-core/chat/sessionPersistencePolicy";
+import { createWebSessionStorage } from "../lib/adapters/webSessionStorage";
 import { createSessionTabSync, type SessionTabSync } from "../lib/chat/tabSync";
 import { EMPTY_SESSION_TITLE } from "../lib/sessionTitle";
 import type { AuthSession, DurableLiveFrame, DurableLiveFramePage } from "../lib/types";
@@ -340,7 +343,7 @@ export function useChatSocket(opts: {
   const permissionLookupInflightRef = useRef(new Map<string, Promise<void>>());
 
   // 持久存储（按 user 命名空间）+ 跨标签页同步总线 + 立即落盘句柄 + 写盘签名（防无谓 IDB 写）。
-  const storeRef = useRef<SessionStore | null>(null);
+  const storeRef = useRef<SessionStorageAdapter | null>(null);
   const tabSyncRef = useRef<SessionTabSync | null>(null);
   const persistRef = useRef<(sessId: string) => unknown>(() => {});
   const sigRef = useRef<Map<string, string>>(new Map());
@@ -627,9 +630,9 @@ export function useChatSocket(opts: {
 
   // 立即落盘句柄（isFinal / resume_failed / syncSession 触发）：推进单调 _writeEpoch、写盘并广播其他标签页。
   const persistSessionSnapshot = useCallback(
-    (store: SessionStore, sessId: string, stored: StoredSession) => {
+    (store: SessionStorageAdapter, sessId: string, stored: StoredSession) => {
       const live = socket.sessions.get(sessId);
-      const nextEpoch = Math.max(live?._writeEpoch ?? 0, stored._writeEpoch ?? 0) + 1;
+      const nextEpoch = nextWriteEpoch(live?._writeEpoch, stored._writeEpoch);
       if (live) live._writeEpoch = nextEpoch;
       const stamped: StoredSession = { ...stored, _writeEpoch: nextEpoch };
       sigRef.current.set(sessId, persistSignature(stamped));
@@ -698,7 +701,7 @@ export function useChatSocket(opts: {
   useEffect(() => {
     if (!enabled || !userId) return;
     let cancelled = false;
-    const store = new SessionStore(userId, undefined, {
+    const store = createWebSessionStorage(userId, {
       onRemoteNewerSession: (newer) => {
         if (cancelled || storeRef.current !== store) return;
         if (socket.applyRemotePersistedSession(newer)) {
@@ -717,7 +720,7 @@ export function useChatSocket(opts: {
         return;
       }
       const localEpoch = socket.sessions.get(msg.sessionId)?._writeEpoch ?? 0;
-      if (localEpoch >= msg.writeEpoch) return;
+      if (!shouldApplyRemoteEpoch(localEpoch, msg.writeEpoch)) return;
       void store.getSession(msg.sessionId).then((remote) => {
         if (cancelled || storeRef.current !== store || !remote) return;
         if (socket.applyRemotePersistedSession(remote)) {

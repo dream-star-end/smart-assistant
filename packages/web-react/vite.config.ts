@@ -247,6 +247,18 @@ function firstScreenBudget(): Plugin {
 
 export default defineConfig(() => {
   return {
+    resolve: {
+      alias: [
+        {
+          find: /^@openclaude\/client-core\/(.+)$/,
+          replacement: fileURLToPath(new URL("../client-core/src/$1.ts", import.meta.url)),
+        },
+        {
+          find: "@openclaude/client-core",
+          replacement: fileURLToPath(new URL("../client-core/src/index.ts", import.meta.url)),
+        },
+      ],
+    },
     plugins: [react(), tailwindcss(), nonBlockingEntryCss(), ocBuildMeta(), forbidTaskboardEntryImport(), firstScreenBudget()],
     server: {
       host: "127.0.0.1",
@@ -329,7 +341,7 @@ export default defineConfig(() => {
                 // 「异步块 import 入口」的被禁边(见 forbidTaskboardEntryImport)。与
                 // lucide-vendor 同理:共享模块单独成块,两边都从它引,不经过入口。
                 name: "viewport-shared",
-                test: /src[\\/](hooks[\\/]useMdViewport|lib[\\/]taskboardFeature)\.ts$/,
+                test: /(?:web-react[\\/]src[\\/](hooks[\\/]useMdViewport|lib[\\/]taskboardFeature)|client-core[\\/]src[\\/]taskboardFeature)\.ts$/,
                 priority: 25,
               },
               {

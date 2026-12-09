@@ -1,5 +1,5 @@
 import { formatMessageReplyPrompt } from "@openclaude/protocol/messageReplyTypes";
-import type { AuthorizeSwitch, SwitchAuthorization } from '../../hooks/useModelSwitchCost'
+import type { AuthorizeSwitchLike, SwitchAuthorizationLike } from './socket/types'
 import type { OfflineItem } from './socket'
 import type { ChatSession } from './model'
 import { syncSessionTurnPhase } from './turnLifecycle'
@@ -57,11 +57,11 @@ function applyQueuedSwitchRefusal(
 /** Reconnection must never open a modal, lose the queued payload, or strand its slot. */
 export async function authorizeQueuedModelSwitch(
   item: OfflineItem,
-  authorize: AuthorizeSwitch,
+  authorize: AuthorizeSwitchLike,
   deps: QueueCostDeps,
 ): Promise<boolean> {
   const p = item.payload
-  let permit: SwitchAuthorization | null = null
+  let permit: SwitchAuthorizationLike | null = null
   let refusalCode = 'MODEL_SWITCH_CONFIRMATION_REQUIRED'
   let refusalMessage = '切换后的首轮费用需要重新确认，请点击重试'
   try {

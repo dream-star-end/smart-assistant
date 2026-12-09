@@ -1,0 +1,88 @@
+/**
+ * @openclaude/client-core 公共入口（零 DOM）。
+ * 注意：架构门禁禁止 index.ts 使用 `export *`，这里只做显式具名导出；
+ * 其余模块通过子路径导入（`@openclaude/client-core/chat/model` 等）。
+ */
+export type {
+  AuthCredentialAdapter,
+  CrossTabSyncAdapter,
+  CrossTabSyncEvent,
+  CrossTabSyncListener,
+  HttpRequestInitLike,
+  HttpResponseLike,
+  KeyValueStorageAdapter,
+  PutSessionResult,
+  RefreshLockAdapter,
+  RuntimeEnvAdapter,
+  SessionStorageAdapter,
+  StoredPendingControl,
+  StoredPendingDispatch,
+  StoredPendingDispatchRecord,
+  StoredSessionRecord,
+  WebSocketLike,
+} from "./adapters";
+export {
+  BUILTIN_PROFILES,
+  DEFAULT_PROFILE_ID,
+  ProfileKeyError,
+  assertValidProfileId,
+  buildProfileApiUrl,
+  buildProfileBroadcastChannelName,
+  buildProfileDispatchStoreName,
+  buildProfileRefreshTokenKey,
+  buildProfileSessionStoreName,
+  buildProfileWsUrl,
+  createCustomProfile,
+  findBuiltinProfile,
+  isValidProfileId,
+  safeUserKey,
+  validateServerProfile,
+} from "./profile";
+export type { DeployEnv, ProfileValidationResult, ServerProfile } from "./profile";
+export { createMemoryAuthSession } from "./auth/authSession";
+export {
+  decideSessionPut,
+  isStaleRemoteSession,
+  nextWriteEpoch,
+  normalizeWriteEpoch,
+  shouldApplyRemoteEpoch,
+} from "./chat/sessionPersistencePolicy";
+export type { SessionPutDecision } from "./chat/sessionPersistencePolicy";
+export {
+  IDLE_TURN_PHASE,
+  canEmitTerminalErrorCard,
+  deriveTurnLifecyclePhase,
+  isTurnPhaseActive,
+  isTurnPhaseInFlight,
+  isTurnPhaseTerminal,
+  selectTurnActivitySnapshot,
+  syncSessionTurnPhase,
+  transitionTurnPhase,
+  turnPhaseClientMessageId,
+} from "./chat/turnLifecycle";
+export type {
+  TurnActivitySnapshot,
+  TurnLifecycleEvent,
+  TurnLifecycleOutcome,
+  TurnLifecyclePhase,
+} from "./chat/turnLifecycle";
+export {
+  createCrossTabSyncCore,
+  createInProcessCrossTabHub,
+  createNoopCrossTabSync,
+  mintTabId,
+  parseCrossTabEvent,
+} from "./chat/crossTabCore";
+export type { CrossTabSyncCoreOptions, CrossTabTransport } from "./chat/crossTabCore";
+export {
+  createCookieAuthCredentialAdapter,
+  createKeyValueAuthCredentialAdapter,
+  createMemoryKeyValueStorage,
+  createMemoryRefreshLock,
+} from "./hosts/memoryHosts";
+export {
+  createMemorySessionBacking,
+  createMemorySessionStorage,
+} from "./hosts/memorySessionStorage";
+export type { MemorySessionBacking, MemorySessionStorageOptions } from "./hosts/memorySessionStorage";
+export { getRuntimeEnv, setRuntimeEnv } from "./runtimeEnvRegistry";

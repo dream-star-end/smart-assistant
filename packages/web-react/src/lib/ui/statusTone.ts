@@ -21,15 +21,9 @@ import {
   Unplug,
 } from "lucide-react";
 
-/** 侧栏行首唯一状态点（F0 共享枚举，避免 statusTone 向上依赖 F1 sessionStatus）。 */
-export type SidebarDotKind =
-  | "needs_you"
-  | "running"
-  | "unread"
-  | "stopped"
-  | "error"
-  | "service_restart"
-  | "none";
+import type { SidebarDotKind } from "@openclaude/client-core/sidebarDot";
+
+export type { SidebarDotKind };
 
 /** 状态色调。running = 进行中;attention = 需要处理;done = 完成 / 完成未读;failed = 失败;idle = 中性。 */
 export type SemanticTone = "running" | "attention" | "done" | "failed" | "idle";

@@ -1495,6 +1495,16 @@
    ],
    "note": "F0 zero-business-coupling UI design system primitives, cn() utilities & pure visual helpers"
   },
+  "client-core": {
+   "layer": "F0",
+   "match": [
+    "packages/client-core/src/**"
+   ],
+   "scope": [
+    "browser"
+   ],
+   "note": "F0 zero-DOM client core shared by Web/Desktop/Mobile hosts (OCV5-1167): host Adapter contracts, ServerProfile, chat model/reducers/turn state machine & persistence policy; imports only @openclaude/protocol (L0). scope stays browser until native hosts land"
+  },
   "platform-http": {
    "layer": "L1",
    "match": [
