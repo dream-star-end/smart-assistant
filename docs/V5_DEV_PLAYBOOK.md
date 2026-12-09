@@ -1,8 +1,11 @@
 # V5 商业版开发与问题定位手册(权威版)
 
-> 本文是 v5(Aurora)商业版**需求开发、问题定位、部署上线**的单一权威手册。
+> 本文是 v5(Aurora)商业版（`prod` 轨道，`kl-mirror`）**需求开发、问题定位、部署上线**的单一权威手册。
+> **单主干声明（2026-12-09 起生效）**：`feat/v5-aurora-rewrite` 已成为**个人版（`dogfood`，`v3-dev-sg`）与商业版（`prod`，`kl-mirror`）共享的唯一代码单主干**（原 `feat/v5-selfhost`、双分支同步脚本及 8 个 `v5-selfhost-*.yml` workflow 已归档/删除），两套运行与发布环境通过 `flavor` / `deployEnv` 硬锁与 `ConfigRegistry` 隔离：
+> - `--env=dogfood`（个人版 `v3-dev-sg`）研发与搭车快发走 `docs/V5_SELFHOST_PLAYBOOK.md`；
+> - `--env=prod` / 缺省（商业版 `kl-mirror`）严守本手册生产门禁、`v5-release-queue.sh`、PR/CI `same-tree-evidence` 绿门、L0/L1 蓝绿切流与 4 条生产红线（`kl-mirror` 仍为个人版自治物理禁区）。
 > Codex 与 Claude Code 在做任何 v5 工作前必须先读本文;与 CLAUDE.md/AGENTS.md 冲突时,守更严格的一条。
-> 最后校准:2026-07-05(canonical `feat/v5-aurora-rewrite` @ 206f6494,线上 v5-0dbfca25)。
+> 最后校准:2026-12-09(单主干 `feat/v5-aurora-rewrite`；原商业版全量基线 2026-07-05 @ 206f6494)。
 
 ---
 
@@ -72,7 +75,9 @@ master: openclaude-v5.service(kl-mirror,127.0.0.1:18790)
 cd /opt/openclaude/openclaude-v3            # canonical(v3 分支 checkout,只做集成不做开发)
 git worktree add ../openclaude-v5-<slug> -b feat/v5-<slug> feat/v5-aurora-rewrite
 ```
-- v5 的基永远是 `feat/v5-aurora-rewrite`(**单一 canonical 分支**;部署树=`/opt/openclaude/openclaude-v5-aurora`)。
+- v5 全系统仅 1 条唯一 canonical 单主干 `feat/v5-aurora-rewrite`（自 2026-12-09 起同时覆盖个人版 `dogfood` 与商业版 `prod`，原 `feat/v5-selfhost` 已归档退役）：
+  - **`prod` 轨道（商业版 `kl-mirror`）**：宿主机部署树 `/opt/openclaude/openclaude-v5-aurora`，统一走 `scripts/deploy-v5.sh`（缺省或 `--env=prod`），严守本手册 `v5-release-queue.sh`、PR/CI `same-tree-evidence` 绿门、L0/L1 蓝绿切流与 4 条生产红线。
+  - **`dogfood` 轨道（个人版 `v3-dev-sg`）**：宿主机物理目录沿用 `/opt/openclaude/openclaude-v5-selfhost`（已切 `feat/v5-aurora-rewrite`），uid=3 容器开发 worktree 建在共享持久卷 `/home/agent/.openclaude/workspace/wt-<ticket>`（基线 `origin/feat/v5-aurora-rewrite`），部署走 `scripts/deploy-v5.sh --env=dogfood` 或 `scripts/oc-lease.sh register --mode ride`，详见 `docs/V5_SELFHOST_PLAYBOOK.md`。
 - **独立客户端发布轨**：桌面端（`apps/desktop/**`，Win+macOS）与移动端（`apps/mobile/**`，Capacitor）均驻留单主干 `feat/v5-aurora-rewrite`，但 app-only 改动不进 V5 server release queue，禁止运行 `deploy-v5.sh`；发布分别通过 `desktop-v*` / `mobile-v*` Tag 触发独立工作流（`.github/workflows/v5-desktop.yml`、`.github/workflows/v5-mobile.yml`）。
 - 新 worktree 无依赖时,从部署树硬链复制(秒级):
   `cp -al /opt/openclaude/openclaude-v5-aurora/node_modules ../openclaude-v5-<slug>/node_modules`

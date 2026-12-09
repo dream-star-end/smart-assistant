@@ -1,9 +1,9 @@
 # OpenClaude V5（从简 AI / Clarvy）视觉工艺与双代反 AI 味宪章（DESIGN.md）
 
-> **定位与协同**：本文是 OpenClaude V5 个人版（`feat/v5-selfhost`）的**视觉工艺北极星与反 AI 味宪章**，聚焦「表面材质、层次对比、圆角几何、中英字重、克制动效与去塑料感红线」。
+> **定位与协同**：本文是 OpenClaude V5 单主干（`feat/v5-aurora-rewrite`，覆盖个人版 `dogfood` 与商业版 `prod` 共享前端）的**视觉工艺北极星与反 AI 味宪章**，聚焦「表面材质、层次对比、圆角几何、中英字重、克制动效与去塑料感红线」。
 > - 信息架构、组件交互行为与 6 层门禁运行命令见 `docs/UI_DESIGN_SYSTEM.md`；
 > - 前端包级日常纪律见 `packages/web-react/AGENTS.md`；
-> - 工程与个人版极速发布流程见 `docs/V5_SELFHOST_PLAYBOOK.md`。
+> - `dogfood`（个人版）快发流程见 `docs/V5_SELFHOST_PLAYBOOK.md`，`prod`（商业版）发布流程见 `docs/V5_DEV_PLAYBOOK.md`。
 
 ---
 

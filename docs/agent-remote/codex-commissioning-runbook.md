@@ -243,18 +243,18 @@ python3 "$SRC/scripts/agent-remote/codex-install.py" --rollback --confirm \
 
 ### 5.1 精确树进入发布主线
 
-源码：`scripts/oc-lease.sh:63-69`拒绝不在`origin/feat/v5-selfhost`上的SHA；`deploy-v5-selfhost.sh:585-587`冻结列车target。先在发布single-writer窗口、获得用户合并/出网授权后执行[H]：
+源码：`scripts/oc-lease.sh:73-77`拒绝不在`origin/$LEASE_BRANCH`（默认`origin/feat/v5-aurora-rewrite`）上的SHA；`deploy-v5-selfhost.sh:585-587`冻结列车target。先在发布single-writer窗口、获得用户合并/出网授权后执行[H]：
 ```bash
 cd "$SRC"
-git -c safe.directory='*' fetch origin feat/v5-selfhost
-git -c safe.directory='*' merge-base --is-ancestor origin/feat/v5-selfhost "$SHA"
+git -c safe.directory='*' fetch origin feat/v5-aurora-rewrite
+git -c safe.directory='*' merge-base --is-ancestor origin/feat/v5-aurora-rewrite "$SHA"
 # 上一条非0：停！上游已分叉，要另造固定集成树并增量审查，不能force-push/硬reset。
-git -c safe.directory='*' push origin "$SHA":refs/heads/feat/v5-selfhost
+git -c safe.directory='*' push origin "$SHA":refs/heads/feat/v5-aurora-rewrite
 cd "$CANON"
 test -z "$(git status --porcelain)"
-test "$(git branch --show-current)" = feat/v5-selfhost
-git fetch origin feat/v5-selfhost
-test "$(git rev-parse origin/feat/v5-selfhost)" = "$SHA"
+test "$(git branch --show-current)" = feat/v5-aurora-rewrite
+git fetch origin feat/v5-aurora-rewrite
+test "$(git rev-parse origin/feat/v5-aurora-rewrite)" = "$SHA"
 git merge --ff-only "$SHA"
 test "$(git rev-parse HEAD)" = "$SHA"
 bash scripts/deploy-v5-selfhost.sh --preflight

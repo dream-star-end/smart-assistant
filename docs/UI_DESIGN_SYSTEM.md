@@ -1,6 +1,6 @@
 # OpenClaude V5（从简 AI / Clarvy）UI/UX 设计系统与 6 层硬门禁宪章
 
-> **权威定位**：本文是 OpenClaude V5 个人版（`feat/v5-selfhost`）唯一权威 UI/UX 交互规范与 6 层硬门禁体系；**视觉工艺北极星、双代反 AI 味硬红线、圆角/灰阶/字重/哑光质感细则见 [docs/DESIGN.md](DESIGN.md)**。前端高频速查见 `packages/web-react/AGENTS.md`，工程与自治流程见 `docs/V5_SELFHOST_PLAYBOOK.md`，全仓导航见 `AGENTS.md`。
+> **权威定位**：本文是 OpenClaude V5 单主干（`feat/v5-aurora-rewrite`，覆盖个人版 `dogfood` 与商业版 `prod` 共享前端）唯一权威 UI/UX 交互规范与 6 层硬门禁体系；**视觉工艺北极星、双代反 AI 味硬红线、圆角/灰阶/字重/哑光质感细则见 [docs/DESIGN.md](DESIGN.md)**。前端高频速查见 `packages/web-react/AGENTS.md`，`dogfood` 研发与快发流程见 `docs/V5_SELFHOST_PLAYBOOK.md`，`prod` 发布流程见 `docs/V5_DEV_PLAYBOOK.md`，全仓导航见 `AGENTS.md`。
 
 ---
 
@@ -132,8 +132,8 @@
 
 | 层级 | 门禁职责与落点文件 | 当前执行状态 | 关键命令 / 防篡改保护 |
 |---|---|---|---|
-| **L1 静态样式 / Token / `--z-*` / 滚动 / 术语 / 动效** | `packages/web-react/src/test/designTokens.test.ts`（3 主题 AA + Token 棘轮 + `--z-*` 单调断言）、`packages/web-react/design-tokens-exempt.json`（A 类豁免）、`packages/web-react/design-tokens-counts.json`（B 类计数）、`packages/web-react/ui-static-baseline.json`（B 类基线）、`scripts/check-ui-hard-gates.ts`（单 writer 滚动 / `--z-*` 竞价 / 零学习成本文案 / `prefers-reduced-motion`） | **已接入 PR CI 硬阻断**（本地 `<5s` + `v5-selfhost-gates.yml` / `v5-selfhost-web-react.yml`） | `npm run check:ui-gates`<br>`npx vitest run packages/web-react/src/test/designTokens.test.ts` |
-| **L2 多视口几何布局不变量** | `packages/web-react/browser-tests/layout-invariants.mjs`（A 类锁）+ `packages/web-react/layout-invariants-baseline.json`（B 类存量基线）：核心 11 场景 × 4 视口（`390×844`/`768×1024`/`1280×800`/`1440×900`）× 双主题检测零横向溢出、零控件重叠、零非省略截断、`<640px` 44px 热区，失败画红框落盘截图 | **已接入 PR CI 硬阻断**（`v5-selfhost-web-react.yml` `web-react-browser` 真 Chromium 实跑 + `check-monotonic-baselines.ts` 守基线单调） | `npm run check:layout-invariants`<br>（单测在 `scripts/__tests__/check-ui-hard-gates.test.ts`） |
+| **L1 静态样式 / Token / `--z-*` / 滚动 / 术语 / 动效** | `packages/web-react/src/test/designTokens.test.ts`（3 主题 AA + Token 棘轮 + `--z-*` 单调断言）、`packages/web-react/design-tokens-exempt.json`（A 类豁免）、`packages/web-react/design-tokens-counts.json`（B 类计数）、`packages/web-react/ui-static-baseline.json`（B 类基线）、`scripts/check-ui-hard-gates.ts`（单 writer 滚动 / `--z-*` 竞价 / 零学习成本文案 / `prefers-reduced-motion`） | **已接入 PR CI 硬阻断**（本地 `<5s` + `.github/workflows/v5-ci.yml`） | `npm run check:ui-gates`<br>`npx vitest run packages/web-react/src/test/designTokens.test.ts` |
+| **L2 多视口几何布局不变量** | `packages/web-react/browser-tests/layout-invariants.mjs`（A 类锁）+ `packages/web-react/layout-invariants-baseline.json`（B 类存量基线）：核心 11 场景 × 4 视口（`390×844`/`768×1024`/`1280×800`/`1440×900`）× 双主题检测零横向溢出、零控件重叠、零非省略截断、`<640px` 44px 热区，失败画红框落盘截图 | **已接入 PR CI 硬阻断**（`.github/workflows/v5-ci.yml` `web-react-browser` 真 Chromium 实跑 + `check-monotonic-baselines.ts` 守基线单调） | `npm run check:layout-invariants`<br>（单测在 `scripts/__tests__/check-ui-hard-gates.test.ts`） |
 | **L3 运行时 DOM 无障碍** | 集成在 `packages/web-react/browser-tests/layout-invariants.mjs`（检测无名按钮/缺 `alt`/缺 `<html lang>`，环境中存在 `@axe-core/playwright` 时自动叠加 `wcag21aa`） | **已接入 PR CI 硬阻断**（随 L2 `--tier core` 同导航执行） | 随 `npm run check:layout-invariants` 零额外启页执行 |
 | **L4 像素视觉回归** | 复用 `packages/web-react/browser-tests/ui-preview/shoot.mjs`：`--tier=core`（核心 36 场景）与全量 257 场景；`bug/refactor/perf(v5):` 禁改基线，`ui(v5):` 在 L2/L3 全绿下受控更新 | **可执行脚本已落盘（本地/按需运行，尚未接入 PR CI 实景视觉快照阻断；全量归 Nightly）** | `node packages/web-react/browser-tests/ui-preview/shoot.mjs --tier=core --list` |
 | **L5 首屏体积与 CSS 体积棘轮** | `packages/web-react/budgets.json`（470 KiB = `481,280 B` 硬预算 + `460,800 B` 软告警 + CSS 总量预算）+ `packages/web-react/vite.config.ts` + `scripts/check-file-size-ratchet.ts`（含 `.css` 与黄区冻结）；LHCI CWV（`LCP≤2.5s`/`CLS≤0.1`/`TBT≤200ms`，P2 计划） | **已接入构建期 + PR CI 硬阻断**（`build:web-react` / `file-size-ratchet` / `monotonic-baselines`；LHCI 为 P2 计划） | `npm run build:web-react`<br>`npx tsx scripts/check-file-size-ratchet.ts` |
@@ -148,7 +148,7 @@ npm run typecheck:preview --workspace packages/web-react
 npx tsx --test scripts/__tests__/check-ui-hard-gates.test.ts scripts/__tests__/check-vlm-aesthetic-judge.test.ts
 npx vitest run packages/web-react/src/test/designTokens.test.ts
 
-# 2. 全量前端单测、既有真浏览器套件与 L2/L3 实景布局不变量（均已接入 v5-selfhost-web-react.yml PR CI）
+# 2. 全量前端单测、既有真浏览器套件与 L2/L3 实景布局不变量（均已接入 .github/workflows/v5-ci.yml PR CI）
 npm run test:web-react
 npm run test:browser
 npm run check:layout-invariants

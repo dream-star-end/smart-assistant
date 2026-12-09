@@ -1,14 +1,17 @@
-# OpenClaude V5 Selfhost (个人版 feat/v5-selfhost) — CODEOWNERS
+# OpenClaude V5 单主干（feat/v5-aurora-rewrite）— CODEOWNERS
 #
-# 2026-12-01 P0 脱重甲（OCV5-955）：
-# 个人版（feat/v5-selfhost）按 2026-12-01 P0 脱重甲方案解除人工 CODEOWNERS 路径审签阻断，
-# 以恢复个人版日常研发与自动化迭代效率。
+# 2026-12-09 单主干统一（OCV5-1164 / OCV5-1165，承接 2026-12-01 OCV5-955 脱重甲）：
+# 全系统已统一至唯一代码主干 feat/v5-aurora-rewrite（原 feat/v5-selfhost 已归档退役），
+# 运行与发布通过 flavor / deployEnv 硬锁与 ConfigRegistry 按 dogfood（个人版 v3-dev-sg）
+# 与 prod（商业版 kl-mirror）双轨隔离。本文件保持空规则（不强制仓库级人工 CODEOWNERS 路径审签），
+# 以保障日常研发与 dogfood 轨自动化迭代效率。
 #
 # 说明：
-# - 商业版（feat/v5-aurora-rewrite）在独立分支完整保留自身 CODEOWNERS 审签规则，不受本文件影响。
-# - 个人版继续守住 3 条核心保命底线：
+# - prod 商业发布轨（kl-mirror）严守 v5-release-queue.sh、PR/CI same-tree-evidence 绿门、
+#   scripts/deploy-v5.sh（--env=prod）L0/L1 蓝绿切流、4 条生产红线及 kl-mirror 物理禁区（见 docs/V5_DEV_PLAYBOOK.md）。
+# - dogfood 个人版快发轨继续守住 3 条核心保命底线（见 docs/V5_SELFHOST_PLAYBOOK.md）：
 #     1. 密钥与安全 SAST 拦截（scripts/check-security-sast.ts）
 #     2. 破坏性 PG DDL 拦截（scripts/check-pg-migration-safety.ts 与迁移预检）
 #     3. Typecheck / 生产构建 / 核心单测 + 切流 /healthz 自动回滚与日成本预算护栏
 #
-# 原 OCV5-904 人工 CODEOWNERS 路径规则已全部清空（不再强制要求人工 PR 审签）。
+# 原 OCV5-904 人工 CODEOWNERS 路径规则已全部清空（保持空规则，不再强制要求仓库级人工 PR 审签）。

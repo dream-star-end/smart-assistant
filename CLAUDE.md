@@ -1,33 +1,35 @@
-# OpenClaude 仓库跨分支路由与隔离规则
+# OpenClaude 仓库单主干路由与双环境隔离规则
 
-> **定位声明**：本文件是代码仓库的**薄路由层与跨分支物理隔离铁律**，不在本文件双写具体门禁清单或运行时助手规则：
-> - **V5 个人版（Selfhost，`feat/v5-selfhost`）唯一权威工程手册**：`docs/V5_SELFHOST_PLAYBOOK.md`
-> - **V5 商业版（Aurora，`feat/v5-aurora-rewrite`）唯一权威工程手册**：`docs/V5_DEV_PLAYBOOK.md`（演进方向见 `docs/V5_ROADMAP_2026H2.md`）
+> **定位声明**：本文件是代码仓库的**薄路由层与单主干双环境物理隔离铁律**，不在本文件双写具体门禁清单或运行时助手规则（自 2026-12-09 起全系统统一为单主干 `feat/v5-aurora-rewrite`，原 `feat/v5-selfhost`、双分支同步脚本及 8 个 `v5-selfhost-*.yml` workflow 已归档/删除）：
+> - **`dogfood` 轨道（个人版 `v3-dev-sg`，单主干 `feat/v5-aurora-rewrite`）权威工程与快发手册**：`docs/V5_SELFHOST_PLAYBOOK.md`
+> - **`prod` 轨道（商业版 `kl-mirror`，单主干 `feat/v5-aurora-rewrite`）权威工程与发布手册**：`docs/V5_DEV_PLAYBOOK.md`（演进方向见 `docs/V5_ROADMAP_2026H2.md`）
 > - **30 秒极速改码路由卡**：`AGENTS.md`（UI/UX 宪章见 `docs/UI_DESIGN_SYSTEM.md`，包级技术不变量见 `packages/{web-react,commercial,gateway}/AGENTS.md`）
 > - **容器运行时助手人格与行为红线**：持久卷 `/home/agent/.openclaude/agents/main/CLAUDE.md` 与执行端 `action-policy.yaml`
 
 ---
 
-## 1. 产品线分支与物理隔离铁律（BLOCKING）
+## 1. 单主干与环境/客户端发布轨隔离铁律（BLOCKING）
 
-| 产品线 | Canonical 分支 | 部署/开发根路径与边界 | 权威手册 |
+全系统仅 **1 条代码主干 `feat/v5-aurora-rewrite`**，运行与发布按环境通过 `flavor` / `deployEnv` 硬锁与 `ConfigRegistry` 实现物理与配置双轨隔离：
+
+| 发布轨道 / 端侧 | Canonical 主干 / 发布轨 | 部署/开发根路径与隔离边界 | 权威手册 |
 |---|---|---|---|
-| **V5 Selfhost（个人版）** | `feat/v5-selfhost` | Worktree **必须**建在 uid=3 共享持久卷 `/home/agent/.openclaude/workspace/wt-<ticket>`（宿主映射见宿主机卷路径），播种暖 `dist-types`/`.tsc-cache`；禁建在宿主私有 `/opt/openclaude/wt-*` 或临时目录 | `docs/V5_SELFHOST_PLAYBOOK.md` |
-| **V5 Aurora（商业版）** | `feat/v5-aurora-rewrite` | 独立商业版仓库 `/opt/openclaude/openclaude-v5-aurora`；与个人版物理隔离，严禁跨线操作或借个人版流程绕过商业版门禁 | `docs/V5_DEV_PLAYBOOK.md` |
+| **`dogfood` 轨道（个人版 `v3-dev-sg`）** | `feat/v5-aurora-rewrite`（`--env=dogfood`） | 宿主机部署目录沿用 `/opt/openclaude/openclaude-v5-selfhost`（已切在 `feat/v5-aurora-rewrite`）；uid=3 容器开发 Worktree **必须**基于 `origin/feat/v5-aurora-rewrite` 建在共享持久卷 `/home/agent/.openclaude/workspace/wt-<ticket>`，播种暖 `dist-types`/`.tsc-cache`；禁建在宿主私有 `/opt/openclaude/wt-*` 或临时目录 | `docs/V5_SELFHOST_PLAYBOOK.md` |
+| **`prod` 轨道（商业版 `kl-mirror`）** | `feat/v5-aurora-rewrite`（`--env=prod` / 缺省） | 独立商业生产部署树 `/opt/openclaude/openclaude-v5-aurora`；`kl-mirror`（`ser135234097086`）仍为个人版自治**永久物理禁区**，严禁借 `dogfood` 流程绕过商业版门禁或自主触碰生产机 | `docs/V5_DEV_PLAYBOOK.md` |
 | **桌面端 / 移动端** | `feat/v5-aurora-rewrite`（单主干 + 独立发布 Tag：`desktop-v*` / `mobile-v*`） | `apps/desktop/**`（Win+macOS Electron 壳）与 `apps/mobile/**`（Capacitor 移动端壳）随单主干演进，但 app-only 改动禁入 V5 server 发布队列或 `scripts/deploy-v5.sh`；发布分别由 `desktop-v*` / `mobile-v*` Tag 触发 `.github/workflows/v5-desktop.yml` 与 `.github/workflows/v5-mobile.yml` | `docs/V5_WINDOWS_DESKTOP.md` |
 
 ---
 
-## 2. 个人版 vs 商业版治理边界（防串套）
+## 2. `dogfood` vs `prod` 双环境治理边界（防串套）
 
-- **个人版（`feat/v5-selfhost`，2026-12-01 OCV5-955 脱重甲）**：
-  - 仅守 **3 条物理保命底线**（不丢数据/禁破坏性 PG DDL、不打死网关/切流自动回滚、不破产/不漏密/禁越界商业版）。
-  - 默认**不强制**外部 Codex/跨家族审计、**不强制** `fix(v5):` + `Incident:` trailer、**不强制**个人版 A 类 `CODEOWNERS` 人工审签。
-  - 本地默认阻断快门统一跑 `npm run check:governance:fast`（默认 6 项 `core` 门，权威清单见 `scripts/run-governance-fast.ts`）；CI 阻断与 advisory 分层以 `.github/workflows/v5-selfhost-gates.yml` 为准；合入后经 `scripts/oc-lease.sh register --resource deploy:selfhost --mode ride --sha <40hex> --ticket OCV5-xxx` 搭车发车。
-- **商业版（`feat/v5-aurora-rewrite`）**：
-  - 完整保留独立企业级治理、Codex 审计、按生效面矩阵经 `scripts/deploy-v5.sh` 部署与受保护 CI/PR 关账流程，开工前**必须先读 `docs/V5_DEV_PLAYBOOK.md`**。
+- **`dogfood` 轨道（个人版 `v3-dev-sg`，单主干 `feat/v5-aurora-rewrite`）**：
+  - 仅守 **3 条物理保命底线**（不丢数据/禁自动迁移破坏性 PG DDL、不打死网关/切流 `/healthz` 失败秒级自动回滚、不破产/不漏密/禁越界生产机 `kl-mirror`）。
+  - 日常 / 非高危变更默认**不强制**外部 Codex/跨家族审计、**不强制** `fix(v5):` + `Incident:` trailer、**不强制**仓库级人工 `CODEOWNERS` 审签；高危 T2 变更（破坏性 DDL、计费/扣费、鉴权/多租户/密钥、核心网关/协议/发布）按单主干分级规则上跨家族审计。
+  - 本地默认阻断快门统一跑 `npm run check:governance:fast`（默认 6 项 `core` 门，权威清单见 `scripts/run-governance-fast.ts`）；主干 CI 阻断与分流以 `.github/workflows/v5-ci.yml`（见 `docs/V5_CI.md`）为准；合入 `feat/v5-aurora-rewrite` 后经 `scripts/oc-lease.sh register --resource deploy:selfhost --mode ride --sha <40hex> --ticket OCV5-xxx` 搭车快发，或通过统一入口 `scripts/deploy-v5.sh --env=dogfood` 部署。
+- **`prod` 轨道（商业版 `kl-mirror`，单主干 `feat/v5-aurora-rewrite`）**：
+  - 严守 `scripts/v5-release-queue.sh` + PR/CI `same-tree-evidence` 绿门 + `scripts/deploy-v5.sh`（`--env=prod` / 缺省）L0 预热 / L1 蓝绿切流、4 条生产红线（破坏性 DDL、计费/扣费/套餐、鉴权/多租户/密钥、回退熔断解锁）与独立审查关账流程，开工前**必须先读 `docs/V5_DEV_PLAYBOOK.md`**。
   - 容器源码走 runtime source release 轴（仅 Dockerfile/镜像工具链改动才重建 runtime image）；前端须 `vite build` + 同步 dist + 重启；egress 改动须 `--egress`；env overrides 须手动同步；迁移须人工 apply 并登记 `schema_migrations`。
-- **`changelog.json`**：面向用户的 `releases[]` 正式发布公告应由人类决定，AI 不得擅自起草或改写；个人版 CI 中 `scripts/check-changelog-guard.ts` 为 advisory，商业版分支保留强门拦截。
+- **`changelog.json`**：面向用户的 `releases[]` 正式发布公告应由人类决定，AI 不得擅自起草或改写；`dogfood` 侧 `scripts/check-changelog-guard.ts` 为 advisory，`prod` 正式发布前仍须人工确认与强门核验。
 
 ---
 
@@ -36,8 +38,8 @@
 当存在并行任务、主工作树有未提交/未推送改动、或任务要求隔离开发时，**必须使用独立 git worktree**，禁止在共享主 checkout 直接改码：
 
 ```bash
-# V5 Selfhost (feat/v5-selfhost)：建在共享持久卷，容器工具与宿主命令共享同一目录树
-git worktree add /home/agent/.openclaude/workspace/wt-<ticket> -b <type>/<slug> origin/feat/v5-selfhost
+# 单主干 feat/v5-aurora-rewrite（容器 / dogfood 开发）：建在共享持久卷，容器工具与宿主命令共享同一目录树
+git worktree add /home/agent/.openclaude/workspace/wt-<ticket> -b <type>/<slug> origin/feat/v5-aurora-rewrite
 ```
 
 规则：
