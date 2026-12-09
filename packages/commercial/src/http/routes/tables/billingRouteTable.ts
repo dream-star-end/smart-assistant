@@ -13,7 +13,13 @@ import {
   handleHeartbeatContainerPreview,
   handleRevokeContainerPreview,
 } from '../../containerPreview.js'
-import { handleCreateHupi, handleGetOrder, handleHupiCallback, handleListPlans } from '../../payment.js'
+import {
+  handleCreateHupi,
+  handleGetOrder,
+  handleHupiCallback,
+  handleListPlans,
+  handleWechatCallback,
+} from '../../payment.js'
 import {
   handleBuyPack,
   handleGetMySubscription,
@@ -36,9 +42,11 @@ export function buildBillingRoutes(core: BillingCoreHandlers): Route[] {
     { method: 'GET', path: '/api/changelog', handler: handleGetPublicChangelog },
     { method: 'GET', path: '/api/public/models', handler: core.handleListPublicModels },
     { method: 'GET', path: '/api/models', handler: core.handleListPublicModels },
-    // Payments & Hupijiao callbacks (v3 + dedicated v5 path)
+    // Payments & callbacks (WeChat Pay V3 primary + Hupijiao fallback, v3 + dedicated v5 path)
     { method: 'GET', path: '/api/payment/plans', handler: handleListPlans },
+    { method: 'POST', path: '/api/payment/create', handler: handleCreateHupi },
     { method: 'POST', path: '/api/payment/hupi/create', handler: handleCreateHupi },
+    { method: 'POST', path: '/api/payment/wechat/callback', handler: handleWechatCallback },
     { method: 'POST', path: '/api/payment/hupi/callback', handler: handleHupiCallback },
     { method: 'POST', path: '/api/payment/hupi/callback-v5', handler: handleHupiCallback },
     { method: 'GET', pathPrefix: '/api/payment/orders/', handler: handleGetOrder },

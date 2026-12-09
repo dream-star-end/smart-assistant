@@ -12,8 +12,9 @@ import {
   Store,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
+import { qrDataUrl } from "../../lib/qr";
 import { type PublicCheckoutDto, sitePayApi } from "../../lib/sitePayApi";
 import { formatCentsYuan } from "../../lib/utils";
 import { Alert, Badge, Button, Card, Skeleton, Spinner, TimeAgo, buttonVariants, useToast } from "../ui";
@@ -47,7 +48,7 @@ const POLL_INTERVAL_MS = 3_000;
 const MAX_POLL_DURATION_MS = 5 * 60 * 1000;
 
 /**
- * 严格校验规范化绝对 HTTPS URL（修 #19）：
+ * 严格校验规范化绝对 HTTPS URL（用于回跳站点 returnUrl，修 #19）：
  * 拒绝相对路径、`http:`、`javascript:`、`//` 与携带内嵌凭据的链接。
  */
 export function safeHttpsAbsoluteUrl(raw: string | null | undefined): string | null {
@@ -64,9 +65,75 @@ export function safeHttpsAbsoluteUrl(raw: string | null | undefined): string | n
   }
 }
 
+const WECHAT_V3_H5_ALLOWED_DOMAINS = ["tenpay.com", "weixin.qq.com"] as const;
+const HUPIJIAO_H5_ALLOWED_DOMAINS = [
+  "xunhupay.com",
+  "dpweixin.com",
+  "tenpay.com",
+  "weixin.qq.com",
+] as const;
+
+function isAllowedH5Hostname(hostname: string, allowedDomains: readonly string[]): boolean {
+  const normalized = hostname.toLowerCase().replace(/\.$/, "");
+  if (!normalized) return false;
+  return allowedDomains.some(
+    (domain) => normalized === domain || normalized.endsWith(`.${domain}`),
+  );
+}
+
+/**
+ * 按支付通道严格校验 H5 支付跳转链接：
+ * - 强制 `https:` 协议；
+ * - 拒绝携带 `username`/`password` 凭据的 URL；
+ * - 按 provider 执行点边界域名白名单校验，未知通道一律拒绝。
+ */
+export function safeProviderH5Url(
+  raw: string | null | undefined,
+  provider: string | null | undefined,
+): string | null {
+  const allowedDomains =
+    provider === "wechat_v3"
+      ? WECHAT_V3_H5_ALLOWED_DOMAINS
+      : provider === "hupijiao"
+        ? HUPIJIAO_H5_ALLOWED_DOMAINS
+        : null;
+  if (!allowedDomains || !raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith("/") || !/^https:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return null;
+    if (!parsed.hostname || parsed.username || parsed.password) return null;
+    if (!isAllowedH5Hostname(parsed.hostname, allowedDomains)) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 function isRenderableImageUrl(raw: string | null | undefined): boolean {
   if (!raw) return false;
   return /^(https?:\/\/|data:image\/)/i.test(raw.trim());
+}
+
+function resolveCheckoutQr(rawUrl: string | null | undefined): {
+  src: string | null;
+  isWeixinNative: boolean;
+  encodeFailed: boolean;
+} {
+  const raw = rawUrl?.trim();
+  if (!raw) return { src: null, isWeixinNative: false, encodeFailed: false };
+  if (isRenderableImageUrl(raw)) {
+    return { src: raw, isWeixinNative: false, encodeFailed: false };
+  }
+  if (/^weixin:\/\//i.test(raw)) {
+    try {
+      return { src: qrDataUrl(raw, 220), isWeixinNative: true, encodeFailed: false };
+    } catch {
+      return { src: null, isWeixinNative: true, encodeFailed: true };
+    }
+  }
+  return { src: null, isWeixinNative: false, encodeFailed: false };
 }
 
 export type SitePayCheckoutPageProps = {
@@ -189,8 +256,10 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
   const isLocallyExpired = Boolean(
     checkout && checkout.status === "pending" && checkout.expiresAt && remainingMs <= 0,
   );
-  const safeH5Url = safeHttpsAbsoluteUrl(checkout?.h5Url);
-  const hasQrImage = Boolean(checkout && isRenderableImageUrl(checkout.qrcodeUrl));
+  const safeH5Url = safeProviderH5Url(checkout?.h5Url, checkout?.provider);
+  const resolvedQr = useMemo(() => resolveCheckoutQr(checkout?.qrcodeUrl), [checkout?.qrcodeUrl]);
+  const qrBroken = qrFailed || resolvedQr.encodeFailed;
+  const hasQrImage = Boolean(resolvedQr.src);
 
   return (
     <div
@@ -404,10 +473,10 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
               ) : (
                 <div className="flex flex-col items-center gap-4">
                   <div className="flex w-full flex-col items-center gap-3">
-                    {hasQrImage && checkout.qrcodeUrl && !qrFailed ? (
+                    {hasQrImage && resolvedQr.src && !qrBroken ? (
                       <div className="oc-surface-card rounded-2xl bg-white p-3.5">
                         <img
-                          src={checkout.qrcodeUrl}
+                          src={resolvedQr.src}
                           alt="微信支付二维码"
                           width={200}
                           height={200}
@@ -415,7 +484,7 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
                           onError={() => setQrFailed(true)}
                         />
                       </div>
-                    ) : qrFailed ? (
+                    ) : qrBroken ? (
                       <Alert tone="warning" density="compact" className="w-full">
                         二维码加载失败，请检查网络后点击下方刷新；若已完成支付，到账后会自动确认。
                       </Alert>
@@ -436,10 +505,12 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
                       </a>
                     )}
 
-                    {checkout.qrcodeUrl && !hasQrImage && (
+                    {checkout.qrcodeUrl && (resolvedQr.isWeixinNative || !hasQrImage) && (
                       <div className="oc-surface-recessed w-full space-y-2 rounded-xl border border-border/75 p-3">
                         <p className="text-caption font-medium text-muted">
-                          微信 Native 支付链接（可复制至微信内或由二维码工具扫码）
+                          {resolvedQr.isWeixinNative
+                            ? "微信 Native 支付链接（可扫码支付，或复制链接备用）"
+                            : "微信 Native 支付链接（可复制至微信内或由二维码工具扫码）"}
                         </p>
                         <div className="flex items-center gap-2">
                           <code className="min-w-0 flex-1 truncate font-mono text-caption text-fg">

@@ -65,6 +65,7 @@ import { startInboxEmailScheduler } from "../inbox/email.js";
 import { startOnboardingScheduler } from "../inbox/onboarding.js";
 import { rootLogger } from "../logging/logger.js";
 import { startPendingOrdersExpirer } from "../payment/pendingOrdersExpirer.js";
+import type { WechatPayV3Client } from "../payment/wechat/client.js";
 import type { SitePayService } from "../site-pay/service.js";
 import { startSitePaySweeper } from "../site-pay/sweeper.js";
 import {
@@ -166,6 +167,7 @@ function registerPoolAndOrdersMembers(args: {
   runtimeChannel: string;
   flavorIdentity: ReturnType<typeof assertFlavorIdentity>;
   paymentEnabled: boolean;
+  wechatPay?: WechatPayV3Client;
   sitePayService?: SitePayService;
   leaderBundle: LeaderBundle;
   trackScheduler: TrackSchedulerFn;
@@ -176,6 +178,7 @@ function registerPoolAndOrdersMembers(args: {
     runtimeChannel,
     flavorIdentity,
     paymentEnabled,
+    wechatPay,
     sitePayService,
     leaderBundle,
     trackScheduler,
@@ -231,7 +234,11 @@ function registerPoolAndOrdersMembers(args: {
       domain: "shared",
       start: () => {
         const intervalMs = parseInterval(env.COMMERCIAL_PENDING_ORDERS_EXPIRER_INTERVAL_MS, 1000, 60_000);
-        const h = trackScheduler("pendingOrdersExpirer", "shared", startPendingOrdersExpirer({ intervalMs }));
+        const h = trackScheduler(
+          "pendingOrdersExpirer",
+          "shared",
+          startPendingOrdersExpirer({ intervalMs, wechatPay }),
+        );
         return { stop: () => h.stop() };
       },
     });
@@ -276,6 +283,7 @@ export interface CoreOpsLeaderMembersDeps {
   runtimeChannel: string;
   flavorIdentity: ReturnType<typeof assertFlavorIdentity>;
   paymentEnabled: boolean;
+  wechatPay?: WechatPayV3Client;
   sitePayService?: SitePayService;
   leaderBundle: LeaderBundle;
   trackScheduler: TrackSchedulerFn;
@@ -635,6 +643,7 @@ export function registerCoreOpsLeaderMembers(deps: CoreOpsLeaderMembersDeps): vo
     runtimeChannel: deps.runtimeChannel,
     flavorIdentity: deps.flavorIdentity,
     paymentEnabled: deps.paymentEnabled,
+    wechatPay: deps.wechatPay,
     sitePayService: deps.sitePayService,
     leaderBundle: deps.leaderBundle,
     trackScheduler: deps.trackScheduler,

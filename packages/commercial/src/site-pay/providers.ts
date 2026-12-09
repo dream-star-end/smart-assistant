@@ -15,17 +15,27 @@
  * - `dev_mock` is strictly gated to explicit `NODE_ENV=development|test` allowlist (#20).
  */
 
-import {
-  createDecipheriv,
-  createSign,
-  createVerify,
-  randomBytes,
-} from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Dispatcher } from 'undici'
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
+import {
+  loadPemMaterial,
+  normalizePemText,
+  validatePaymentCallbackAndEndpointUrls,
+} from '../config.js'
 import type { HupijiaoClient } from '../payment/hupijiao/client.js'
 import { signHupijiao, verifyHupijiao } from '../payment/hupijiao/sign.js'
+import {
+  buildWeChatPayV3Authorization,
+  decryptWeChatPayV3Resource,
+  formatWeChatRfc3339,
+  parseStrictWeChatQueryOrderResponse,
+  verifyWeChatPayV3Signature,
+  verifyWeChatPayV3SignedHeaders,
+  WECHAT_ORDER_NOT_EXIST_CODES,
+  type WeChatPayV3Config,
+} from '../payment/wechat/client.js'
 import {
   formatCentsToYuanDecimal,
   SITE_PAY_MAX_SINGLE_ORDER_CENTS,
@@ -103,10 +113,12 @@ export interface QueryRefundResult {
 }
 
 export interface QueryOrderResult {
-  status: 'pending' | 'paid' | 'closed' | 'unknown'
+  status: 'pending' | 'paid' | 'closed' | 'not_found' | 'unknown'
   providerOrder?: string | null
   amountCents?: bigint | null
   paidAt?: Date | null
+  signatureVerified?: boolean
+  mismatchReason?: string | null
   raw: Record<string, unknown>
 }
 
@@ -146,98 +158,11 @@ export function parseYuanDecimalToCents(raw: string | undefined | null): bigint 
 
 // ─── WeChat Pay V3 helpers & provider ────────────────────────────────────────
 
-export interface WeChatPayV3Config {
-  mchId: string
-  appId: string
-  serialNo: string
-  notifyUrl: string
-  apiV3Key: string
-  privateKeyPem: string
-  publicKeyId?: string | null
-  publicKeyPem: string
-  endpoint?: string
-  nowSec?: () => number
-  maxClockSkewSec?: number
-  fetchImpl?: typeof fetch
-}
-
-export function buildWeChatPayV3Authorization(params: {
-  method: string
-  pathWithQuery: string
-  timestamp: string
-  nonceStr: string
-  body: string
-  mchId: string
-  serialNo: string
-  privateKeyPem: string
-}): string {
-  const message = `${params.method.toUpperCase()}\n${params.pathWithQuery}\n${params.timestamp}\n${params.nonceStr}\n${params.body}\n`
-  const signature = createSign('RSA-SHA256')
-    .update(message, 'utf8')
-    .sign(params.privateKeyPem, 'base64')
-  return (
-    `WECHATPAY2-SHA256-RSA2048 ` +
-    `mchid="${params.mchId}",` +
-    `nonce_str="${params.nonceStr}",` +
-    `signature="${signature}",` +
-    `timestamp="${params.timestamp}",` +
-    `serial_no="${params.serialNo}"`
-  )
-}
-
-export function verifyWeChatPayV3Signature(params: {
-  timestamp: string
-  nonce: string
-  body: string
-  signatureBase64: string
-  publicKeyPem: string
-}): boolean {
-  if (
-    !params.timestamp ||
-    !params.nonce ||
-    !params.signatureBase64 ||
-    !params.publicKeyPem
-  ) {
-    return false
-  }
-  try {
-    const message = `${params.timestamp}\n${params.nonce}\n${params.body}\n`
-    return createVerify('RSA-SHA256')
-      .update(message, 'utf8')
-      .verify(params.publicKeyPem, params.signatureBase64, 'base64')
-  } catch {
-    /* invalid key or signature encoding -> fail closed */
-    return false
-  }
-}
-
-export function decryptWeChatPayV3Resource(params: {
-  apiV3Key: string
-  associatedData: string
-  nonce: string
-  ciphertext: string
-}): string {
-  const key = Buffer.from(params.apiV3Key, 'utf8')
-  if (key.length !== 32) {
-    throw new Error('WeChat APIv3 key must be 32 bytes')
-  }
-  const cipherBuf = Buffer.from(params.ciphertext, 'base64')
-  if (cipherBuf.length <= 16) {
-    throw new Error('WeChat AEAD ciphertext too short')
-  }
-  const authTag = cipherBuf.subarray(cipherBuf.length - 16)
-  const encrypted = cipherBuf.subarray(0, cipherBuf.length - 16)
-  const decipher = createDecipheriv(
-    'aes-256-gcm',
-    key,
-    Buffer.from(params.nonce, 'utf8'),
-  )
-  decipher.setAuthTag(authTag)
-  if (params.associatedData) {
-    decipher.setAAD(Buffer.from(params.associatedData, 'utf8'))
-  }
-  const plain = Buffer.concat([decipher.update(encrypted), decipher.final()])
-  return plain.toString('utf8')
+export {
+  buildWeChatPayV3Authorization,
+  decryptWeChatPayV3Resource,
+  verifyWeChatPayV3Signature,
+  type WeChatPayV3Config,
 }
 
 function readHeaderString(req: IncomingMessage, name: string): string {
@@ -245,10 +170,6 @@ function readHeaderString(req: IncomingMessage, name: string): string {
   if (typeof raw === 'string') return raw.trim()
   if (Array.isArray(raw) && typeof raw[0] === 'string') return raw[0].trim()
   return ''
-}
-
-function formatWeChatRfc3339(date: Date): string {
-  return date.toISOString().replace(/\.\d{3}Z$/, 'Z')
 }
 
 function parseOptionalIsoDate(raw: unknown): Date | null {
@@ -294,20 +215,175 @@ function verifyWeChatRefundReceipt(
   return { ok: true, refundId }
 }
 
+const WECHAT_H5_ALLOWED_DOMAINS: readonly string[] = ['tenpay.com', 'weixin.qq.com']
+const HUPIJIAO_CHECKOUT_ALLOWED_DOMAINS: readonly string[] = [
+  'xunhupay.com',
+  'dpweixin.com',
+  'tenpay.com',
+  'weixin.qq.com',
+]
+
+function normalizeHostname(rawHost: string): string {
+  return rawHost.trim().toLowerCase().replace(/\.$/, '')
+}
+
+function isDotBoundaryDomainMatch(hostname: string, domain: string): boolean {
+  const host = normalizeHostname(hostname)
+  const target = normalizeHostname(domain)
+  return host === target || host.endsWith(`.${target}`)
+}
+
+export function isSafeWeChatH5Url(raw: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(raw.trim())
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'https:') return false
+  if (parsed.username || parsed.password) return false
+  return WECHAT_H5_ALLOWED_DOMAINS.some((d) => isDotBoundaryDomainMatch(parsed.hostname, d))
+}
+
+export function isSafeHupijiaoCheckoutUrl(
+  raw: string,
+  opts: {
+    isProduction: boolean
+    endpoint?: string
+    allowWeixinScheme?: boolean
+  },
+): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  if (opts.allowWeixinScheme && trimmed.startsWith('weixin://')) {
+    return true
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return false
+  }
+  if (parsed.username || parsed.password) return false
+  const host = normalizeHostname(parsed.hostname)
+  if (!host) return false
+
+  let endpointHost: string | null = null
+  let endpointProtocol: string | null = null
+  if (opts.endpoint) {
+    try {
+      const ep = new URL(opts.endpoint)
+      endpointHost = normalizeHostname(ep.hostname)
+      endpointProtocol = ep.protocol
+    } catch {
+      endpointHost = null
+      endpointProtocol = null
+    }
+  }
+
+  const matchesStaticDomain = HUPIJIAO_CHECKOUT_ALLOWED_DOMAINS.some((d) =>
+    isDotBoundaryDomainMatch(host, d),
+  )
+  const matchesEndpointHost = Boolean(endpointHost && host === endpointHost)
+  if (!matchesStaticDomain && !matchesEndpointHost) {
+    return false
+  }
+
+  if (parsed.protocol === 'https:') {
+    return true
+  }
+  if (
+    !opts.isProduction &&
+    parsed.protocol === 'http:' &&
+    matchesEndpointHost &&
+    endpointProtocol === 'http:'
+  ) {
+    return true
+  }
+  return false
+}
+
 export class WeChatPayV3Provider implements SitePaymentProvider {
   readonly name = 'wechat_v3' as const
+  readonly publicConfig: Readonly<{
+    mchId: string
+    appId: string
+    notifyUrl: string
+    publicKeyId: string | null
+    endpoint: string
+  }>
   private readonly cfg: WeChatPayV3Config
+  private readonly privateKeyPem: string
+  private readonly publicKeyPem: string
+  private readonly publicKeyId: string | null
   private readonly endpoint: string
   private readonly fetchImpl: typeof fetch
   private readonly nowSec: () => number
   private readonly maxClockSkewSec: number
 
   constructor(cfg: WeChatPayV3Config) {
-    this.cfg = cfg
-    this.endpoint = (cfg.endpoint ?? 'https://api.mch.weixin.qq.com').replace(/\/+$/, '')
+    const mchId = cfg.mchId.trim()
+    const appId = cfg.appId.trim()
+    const serialNo = cfg.serialNo.trim()
+    const notifyUrl = cfg.notifyUrl.trim()
+    const apiV3Key = cfg.apiV3Key.trim()
+    const publicKeyId = cfg.publicKeyId?.trim() || null
+    const isProd =
+      (cfg.nodeEnv ?? process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+
+    if (!mchId || !appId || !serialNo || !notifyUrl) {
+      throw new Error('Site-Pay WeChat Pay V3 config missing required mchId/appId/serialNo/notifyUrl')
+    }
+    if (isProd && !publicKeyId) {
+      throw new Error(
+        'Site-Pay WeChat Pay V3 publicKeyId (SITE_PAY_WECHAT_PUBLIC_KEY_ID / WECHAT_PAY_PUBLIC_KEY_ID) is required in production',
+      )
+    }
+    if (Buffer.byteLength(apiV3Key, 'utf8') !== 32) {
+      throw new Error('Site-Pay WeChat Pay V3 apiV3Key must be exactly 32 UTF-8 bytes')
+    }
+    const privateKeyPem = normalizePemText(
+      cfg.privateKeyPem,
+      'SITE_PAY_WECHAT_PRIVATE_KEY',
+      'private',
+    )
+    const publicKeyPem = normalizePemText(cfg.publicKeyPem, 'SITE_PAY_WECHAT_PUBLIC_KEY', 'public')
+    const endpoint = (cfg.endpoint ?? 'https://api.mch.weixin.qq.com').replace(/\/+$/, '')
+    if (isProd) {
+      if (!notifyUrl.startsWith('https://')) {
+        throw new Error('Site-Pay WeChat Pay V3 notifyUrl must use https:// in production')
+      }
+      if (!endpoint.startsWith('https://')) {
+        throw new Error('Site-Pay WeChat Pay V3 endpoint must use https:// in production')
+      }
+    }
+
+    this.cfg = {
+      ...cfg,
+      mchId,
+      appId,
+      serialNo,
+      notifyUrl,
+      apiV3Key,
+      privateKeyPem,
+      publicKeyPem,
+      publicKeyId,
+      endpoint,
+    }
+    this.privateKeyPem = privateKeyPem
+    this.publicKeyPem = publicKeyPem
+    this.publicKeyId = publicKeyId
+    this.endpoint = endpoint
     this.fetchImpl = cfg.fetchImpl ?? fetch
     this.nowSec = cfg.nowSec ?? (() => Math.floor(Date.now() / 1000))
     this.maxClockSkewSec = cfg.maxClockSkewSec ?? 300
+    this.publicConfig = Object.freeze({
+      mchId,
+      appId,
+      notifyUrl,
+      publicKeyId,
+      endpoint: this.endpoint,
+    })
   }
 
   private verifySignedHeaders(params: {
@@ -315,42 +391,27 @@ export class WeChatPayV3Provider implements SitePaymentProvider {
     nonce: string
     signature: string
     serial: string
-    bodyText: string
+    body: Buffer | string
   }): { ok: true } | { ok: false; code: string; message: string } {
-    if (!params.timestamp || !params.nonce || !params.signature) {
-      return { ok: false, code: 'MISSING_SIGNATURE_HEADERS', message: '缺少微信支付签名头' }
-    }
-    if (this.cfg.publicKeyId) {
-      if (!params.serial || params.serial !== this.cfg.publicKeyId) {
-        return {
-          ok: false,
-          code: 'SERIAL_MISMATCH',
-          message: '微信支付平台证书/公钥序列号缺失或不匹配',
-        }
-      }
-    }
-    const tsNum = Number(params.timestamp)
-    if (!Number.isInteger(tsNum) || Math.abs(this.nowSec() - tsNum) > this.maxClockSkewSec) {
-      return { ok: false, code: 'TIMESTAMP_EXPIRED', message: '微信支付签名时间戳超出允许窗口' }
-    }
-    const sigOk = verifyWeChatPayV3Signature({
-      timestamp: params.timestamp,
-      nonce: params.nonce,
-      body: params.bodyText,
-      signatureBase64: params.signature,
-      publicKeyPem: this.cfg.publicKeyPem,
+    return verifyWeChatPayV3SignedHeaders({
+      ...params,
+      publicKeyPem: this.publicKeyPem,
+      publicKeyId: this.publicKeyId,
+      nowSec: this.nowSec(),
+      maxClockSkewSec: this.maxClockSkewSec,
     })
-    if (!sigOk) {
-      return { ok: false, code: 'SIGNATURE_INVALID', message: '微信支付 RSA-SHA256 签名校验失败' }
-    }
-    return { ok: true }
   }
 
   private async signedRequest(
     method: 'GET' | 'POST',
     pathWithQuery: string,
     bodyObj?: Record<string, unknown>,
-  ): Promise<{ status: number; bodyText: string; json: Record<string, unknown> }> {
+  ): Promise<{
+    status: number
+    bodyText: string
+    json: Record<string, unknown>
+    signatureVerified: boolean
+  }> {
     const bodyText = bodyObj ? JSON.stringify(bodyObj) : ''
     const timestamp = String(this.nowSec())
     const nonceStr = randomBytes(16).toString('hex')
@@ -362,7 +423,7 @@ export class WeChatPayV3Provider implements SitePaymentProvider {
       body: bodyText,
       mchId: this.cfg.mchId,
       serialNo: this.cfg.serialNo,
-      privateKeyPem: this.cfg.privateKeyPem,
+      privateKeyPem: this.privateKeyPem,
     })
 
     const headers: Record<string, string> = {
@@ -381,25 +442,19 @@ export class WeChatPayV3Provider implements SitePaymentProvider {
       dispatcher: directEgressDispatcher(),
     } as RequestInit & { dispatcher: Dispatcher })
 
-    const respText = await resp.text()
-    let json: Record<string, unknown> = {}
-    if (respText.trim()) {
-      try {
-        json = JSON.parse(respText) as Record<string, unknown>
-      } catch {
-        /* non-JSON body handled by caller */
-      }
-    }
+    const respBuf = Buffer.from(await resp.arrayBuffer())
+    const hasSigHeader = Boolean((resp.headers.get('wechatpay-signature') ?? '').trim())
+    let signatureVerified = false
 
     if (resp.ok) {
-      const shouldVerify = resp.status !== 204 || Boolean(resp.headers.get('wechatpay-signature'))
+      const shouldVerify = resp.status !== 204 || hasSigHeader
       if (shouldVerify) {
         const check = this.verifySignedHeaders({
           timestamp: (resp.headers.get('wechatpay-timestamp') ?? '').trim(),
           nonce: (resp.headers.get('wechatpay-nonce') ?? '').trim(),
           signature: (resp.headers.get('wechatpay-signature') ?? '').trim(),
           serial: (resp.headers.get('wechatpay-serial') ?? '').trim(),
-          bodyText: respText,
+          body: respBuf,
         })
         if (!check.ok) {
           throw new SitePayError(
@@ -409,10 +464,30 @@ export class WeChatPayV3Provider implements SitePaymentProvider {
             false,
           )
         }
+        signatureVerified = true
+      }
+    } else if (hasSigHeader) {
+      const check = this.verifySignedHeaders({
+        timestamp: (resp.headers.get('wechatpay-timestamp') ?? '').trim(),
+        nonce: (resp.headers.get('wechatpay-nonce') ?? '').trim(),
+        signature: (resp.headers.get('wechatpay-signature') ?? '').trim(),
+        serial: (resp.headers.get('wechatpay-serial') ?? '').trim(),
+        body: respBuf,
+      })
+      signatureVerified = check.ok
+    }
+
+    const respText = respBuf.toString('utf8')
+    let json: Record<string, unknown> = {}
+    if (respText.trim()) {
+      try {
+        json = JSON.parse(respText) as Record<string, unknown>
+      } catch {
+        /* non-JSON body handled by caller */
       }
     }
 
-    return { status: resp.status, bodyText: respText, json }
+    return { status: resp.status, bodyText: respText, json, signatureVerified }
   }
 
   async createCheckout(input: CreateCheckoutInput): Promise<CreateCheckoutResult> {
@@ -462,15 +537,20 @@ export class WeChatPayV3Provider implements SitePaymentProvider {
       )
     }
 
-    const codeUrl = typeof json.code_url === 'string' && json.code_url ? json.code_url : null
-    const h5Url = typeof json.h5_url === 'string' && json.h5_url ? json.h5_url : null
+    const codeUrl = typeof json.code_url === 'string' && json.code_url ? json.code_url.trim() : null
+    const h5Url = typeof json.h5_url === 'string' && json.h5_url ? json.h5_url.trim() : null
     if (!isH5) {
       if (!codeUrl || !codeUrl.startsWith('weixin://')) {
         throw new SitePayError(502, 'WECHAT_PAY_INVALID_CODE_URL', '微信支付返回的二维码链接格式不合法', false)
       }
     } else {
-      if (!h5Url || !h5Url.startsWith('https://')) {
-        throw new SitePayError(502, 'WECHAT_PAY_INVALID_H5_URL', '微信支付返回的 H5 链接格式不合法', false)
+      if (!h5Url || !isSafeWeChatH5Url(h5Url)) {
+        throw new SitePayError(
+          502,
+          'WECHAT_PAY_INVALID_H5_URL',
+          '微信支付返回的 H5 链接域名或协议不合法（仅允许无凭据的 HTTPS tenpay.com / weixin.qq.com）',
+          false,
+        )
       }
     }
     return {
@@ -658,61 +738,69 @@ export class WeChatPayV3Provider implements SitePaymentProvider {
     const pathWithQuery = `/v3/pay/transactions/out-trade-no/${encodeURIComponent(orderNo)}?mchid=${encodeURIComponent(this.cfg.mchId)}`
     let status: number
     let json: Record<string, unknown>
+    let signatureVerified: boolean
     try {
       const res = await this.signedRequest('GET', pathWithQuery)
       status = res.status
       json = res.json
+      signatureVerified = res.signatureVerified
     } catch {
       /* transport or signature error -> unknown, do not prematurely expire or release quota */
-      return { status: 'unknown', raw: {} }
+      return {
+        status: 'unknown',
+        signatureVerified: false,
+        mismatchReason: 'transport_or_signature_error',
+        raw: {},
+      }
     }
-    const code = typeof json.code === 'string' ? json.code : ''
-    if (status === 404 || code === 'ORDER_NOT_EXIST') {
-      return { status: 'closed', raw: json }
+    const parsed = parseStrictWeChatQueryOrderResponse({
+      status,
+      json,
+      signatureVerified,
+      expectedOrderNo: orderNo,
+      expectedMchId: this.cfg.mchId,
+      expectedAppId: this.cfg.appId,
+    })
+    return {
+      status: parsed.status,
+      providerOrder: parsed.providerOrder,
+      amountCents: parsed.amountCents,
+      paidAt: parsed.paidAt,
+      signatureVerified: parsed.signatureVerified,
+      mismatchReason: parsed.mismatchReason ?? null,
+      raw: parsed.raw,
     }
-    if (status < 200 || status >= 300) {
-      return { status: 'unknown', raw: json }
-    }
-    const tradeState = typeof json.trade_state === 'string' ? json.trade_state : ''
-    const providerOrder =
-      typeof json.transaction_id === 'string' && json.transaction_id.trim()
-        ? json.transaction_id.trim()
-        : null
-    const amountObj = json.amount as Record<string, unknown> | undefined
-    const totalRaw = amountObj?.total
-    const amountCents =
-      typeof totalRaw === 'number' && Number.isSafeInteger(totalRaw) && totalRaw > 0
-        ? BigInt(totalRaw)
-        : null
-    const paidAt = parseOptionalIsoDate(json.success_time)
-    if (tradeState === 'SUCCESS') {
-      return { status: 'paid', providerOrder, amountCents, paidAt, raw: json }
-    }
-    if (tradeState === 'CLOSED' || tradeState === 'REVOKED') {
-      return { status: 'closed', providerOrder, amountCents, raw: json }
-    }
-    if (tradeState === 'NOTPAY' || tradeState === 'USERPAYING') {
-      return { status: 'pending', providerOrder, amountCents, raw: json }
-    }
-    return { status: 'unknown', providerOrder, amountCents, raw: json }
   }
 
   async closeOrder(orderNo: string): Promise<CloseOrderResult> {
     const pathWithQuery = `/v3/pay/transactions/out-trade-no/${encodeURIComponent(orderNo)}/close`
     try {
-      const { status, json } = await this.signedRequest('POST', pathWithQuery, {
+      const { status, json, signatureVerified } = await this.signedRequest('POST', pathWithQuery, {
         mchid: this.cfg.mchId,
       })
-      const code = typeof json.code === 'string' ? json.code : ''
-      return {
-        closed:
-          status === 204 ||
-          (status >= 200 && status < 300) ||
-          status === 404 ||
-          code === 'ORDER_CLOSED' ||
-          code === 'ORDER_NOT_EXIST',
-        raw: json,
+      // Only a cryptographically verified 2xx/204 response confirms close directly.
+      if (status >= 200 && status < 300 && signatureVerified) {
+        return { closed: true, raw: json }
       }
+      // Unsigned 204, HTTP 404, or ORDER_CLOSED/ORDERNOTEXIST: MUST re-query with signature verification
+      // and order/mchid/appid binding before confirming closed or releasing daily quota!
+      const code = typeof json.code === 'string' ? json.code.trim() : ''
+      const shouldRequery =
+        status === 204 ||
+        status === 404 ||
+        code === 'ORDER_CLOSED' ||
+        WECHAT_ORDER_NOT_EXIST_CODES.has(code)
+      if (shouldRequery) {
+        const verify = await this.queryOrder(orderNo)
+        if (
+          verify.signatureVerified === true &&
+          (verify.status === 'closed' || verify.status === 'not_found')
+        ) {
+          return { closed: true, raw: { closeResponse: json, verifyQuery: verify.raw } }
+        }
+        return { closed: false, raw: { closeResponse: json, verifyQuery: verify.raw } }
+      }
+      return { closed: false, raw: json }
     } catch {
       /* unknown close outcome -> keep exposure */
       return { closed: false, raw: {} }
@@ -731,18 +819,19 @@ export class WeChatPayV3Provider implements SitePaymentProvider {
       errorMessage,
     })
 
-    const bodyText = rawBody.toString('utf8')
+    // Verify RSA-SHA256 signature over raw bytes FIRST before UTF-8 decoding / JSON.parse.
     const sigCheck = this.verifySignedHeaders({
       timestamp: readHeaderString(req, 'wechatpay-timestamp'),
       nonce: readHeaderString(req, 'wechatpay-nonce'),
       signature: readHeaderString(req, 'wechatpay-signature'),
       serial: readHeaderString(req, 'wechatpay-serial'),
-      bodyText,
+      body: rawBody,
     })
     if (!sigCheck.ok) {
       return emptyFail(sigCheck.code, sigCheck.message)
     }
 
+    const bodyText = rawBody.toString('utf8')
     let envelope: Record<string, unknown>
     try {
       envelope = JSON.parse(bodyText) as Record<string, unknown>
@@ -796,8 +885,8 @@ export class WeChatPayV3Provider implements SitePaymentProvider {
     const amountObj = decrypted.amount as Record<string, unknown> | undefined
     const totalRaw = amountObj?.total
     const currencyRaw = amountObj?.currency
-    if (currencyRaw !== undefined && currencyRaw !== 'CNY') {
-      return emptyFail('INVALID_CURRENCY', '回调币种非 CNY')
+    if (currencyRaw !== 'CNY') {
+      return emptyFail('INVALID_CURRENCY', '回调币种缺失或非 CNY')
     }
     if (typeof totalRaw !== 'number' || !Number.isSafeInteger(totalRaw) || totalRaw <= 0) {
       return emptyFail('INVALID_AMOUNT', '回调金额字段不合法')
@@ -839,6 +928,7 @@ export interface HupijiaoSiteProviderConfig {
   notifyUrl: string
   returnUrl?: string
   endpoint?: string
+  nodeEnv?: string
   client?: HupijiaoClient
   fetchImpl?: typeof fetch
 }
@@ -847,12 +937,48 @@ export class HupijiaoSiteProvider implements SitePaymentProvider {
   readonly name = 'hupijiao' as const
   private readonly cfg: HupijiaoSiteProviderConfig
   private readonly endpoint: string
+  private readonly isProduction: boolean
   private readonly fetchImpl: typeof fetch
 
   constructor(cfg: HupijiaoSiteProviderConfig) {
     this.cfg = cfg
     this.endpoint = (cfg.endpoint ?? 'https://api.xunhupay.com').replace(/\/+$/, '')
+    this.isProduction =
+      (cfg.nodeEnv ?? process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
     this.fetchImpl = cfg.fetchImpl ?? fetch
+  }
+
+  private assertSafeCheckoutUrls(qrcodeUrl: string | null, h5Url: string | null): void {
+    if (
+      qrcodeUrl &&
+      !isSafeHupijiaoCheckoutUrl(qrcodeUrl, {
+        isProduction: this.isProduction,
+        endpoint: this.endpoint,
+        allowWeixinScheme: true,
+      })
+    ) {
+      throw new SitePayError(
+        502,
+        'HUPIJIAO_INVALID_QRCODE_URL',
+        '虎皮椒返回的二维码支付链接域名或协议不合法',
+        false,
+      )
+    }
+    if (
+      h5Url &&
+      !isSafeHupijiaoCheckoutUrl(h5Url, {
+        isProduction: this.isProduction,
+        endpoint: this.endpoint,
+        allowWeixinScheme: false,
+      })
+    ) {
+      throw new SitePayError(
+        502,
+        'HUPIJIAO_INVALID_H5_URL',
+        '虎皮椒返回的 H5 支付链接域名或协议不合法',
+        false,
+      )
+    }
   }
 
   async createCheckout(input: CreateCheckoutInput): Promise<CreateCheckoutResult> {
@@ -860,23 +986,27 @@ export class HupijiaoSiteProvider implements SitePaymentProvider {
       throw new SitePayError(400, 'SITE_PAY_INVALID_AMOUNT', '订单金额超出虎皮椒单笔上限', true)
     }
     if (this.cfg.client) {
+      let res: Awaited<ReturnType<HupijiaoClient['createQr']>>
       try {
-        const res = await this.cfg.client.createQr({
+        res = await this.cfg.client.createQr({
           orderNo: input.orderNo,
           amountCents: input.amountCents,
           title: input.title,
           attach: input.attach,
         })
-        return {
-          qrcodeUrl: res.qrcodeUrl || null,
-          h5Url: res.mobileUrl ?? null,
-          prepayRef: res.providerOrder ?? null,
-          providerOrder: null,
-          raw: res.raw,
-        }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
         throw new SitePayError(502, 'HUPIJIAO_CREATE_FAILED', `收银台创建支付单失败：${message}`, false)
+      }
+      const qrcodeUrl = res.qrcodeUrl?.trim() || null
+      const h5Url = res.mobileUrl?.trim() || null
+      this.assertSafeCheckoutUrls(qrcodeUrl, h5Url)
+      return {
+        qrcodeUrl,
+        h5Url,
+        prepayRef: res.providerOrder ?? null,
+        providerOrder: null,
+        raw: res.raw,
       }
     }
 
@@ -924,15 +1054,16 @@ export class HupijiaoSiteProvider implements SitePaymentProvider {
       throw new SitePayError(502, `HUPIJIAO_${codeStr}`, `虎皮椒下单失败：${msg}`, deterministic)
     }
     const qrcodeUrl =
-      typeof json.url_qrcode === 'string' && json.url_qrcode
-        ? json.url_qrcode
-        : typeof json.url === 'string'
-          ? json.url
+      typeof json.url_qrcode === 'string' && json.url_qrcode.trim()
+        ? json.url_qrcode.trim()
+        : typeof json.url === 'string' && json.url.trim()
+          ? json.url.trim()
           : null
     if (!qrcodeUrl) {
       throw new SitePayError(502, 'HUPIJIAO_NO_QRCODE', '虎皮椒响应缺少支付链接', false)
     }
-    const h5Url = typeof json.url === 'string' && json.url ? json.url : null
+    const h5Url = typeof json.url === 'string' && json.url.trim() ? json.url.trim() : null
+    this.assertSafeCheckoutUrls(qrcodeUrl, h5Url)
     // #14: Store checkout-time open_order_id in prepayRef; bind immutable providerOrder on verified settlement
     const prepayRef = typeof json.open_order_id === 'string' && json.open_order_id.trim()
       ? json.open_order_id.trim()
@@ -1106,8 +1237,23 @@ export interface SitePayProviderConfigInput {
   SITE_PAY_WECHAT_NOTIFY_URL?: string
   SITE_PAY_WECHAT_API_V3_KEY?: string
   SITE_PAY_WECHAT_PRIVATE_KEY_PEM?: string
+  SITE_PAY_WECHAT_PRIVATE_KEY_PATH?: string
   SITE_PAY_WECHAT_PUBLIC_KEY_ID?: string
   SITE_PAY_WECHAT_PUBLIC_KEY_PEM?: string
+  SITE_PAY_WECHAT_PUBLIC_KEY_PATH?: string
+  /** Global WeChat Pay V3 merchant credential fallback (NOTIFY_URL is NEVER inherited). */
+  WECHAT_PAY_MCH_ID?: string
+  WECHAT_PAY_APP_ID?: string
+  WECHAT_PAY_SERIAL_NO?: string
+  WECHAT_PAY_API_V3_KEY?: string
+  WECHAT_PAY_PRIVATE_KEY_PEM?: string
+  WECHAT_PAY_PRIVATE_KEY_PATH?: string
+  WECHAT_PAY_PUBLIC_KEY_ID?: string
+  WECHAT_PAY_PUBLIC_KEY_PEM?: string
+  WECHAT_PAY_PUBLIC_KEY_PATH?: string
+  WECHAT_PAY_ENDPOINT?: string
+  /** Explicitly ignored for Site-Pay isolation; present on type only to guard against accidental fallback. */
+  WECHAT_PAY_NOTIFY_URL?: string
   SITE_PAY_HUPIJIAO_CALLBACK_URL?: string
   HUPIJIAO_APP_ID?: string
   HUPIJIAO_APP_SECRET?: string
@@ -1124,7 +1270,17 @@ export function resolveSitePaymentProvidersFromConfig(cfg: SitePayProviderConfig
   const providers: Partial<Record<SitePayProviderName, SitePaymentProvider>> = {}
   const baseUrl = (cfg.PUBLIC_BASE_URL ?? '').replace(/\/+$/, '')
   const nodeEnv = (cfg.NODE_ENV ?? '').trim().toLowerCase()
-  const requested = cfg.SITE_PAY_PROVIDER?.trim() as SitePayProviderName | undefined
+  const requestedRaw = cfg.SITE_PAY_PROVIDER?.trim()
+  const requested = requestedRaw ? (requestedRaw as SitePayProviderName) : undefined
+
+  if (
+    requested !== undefined &&
+    requested !== 'wechat_v3' &&
+    requested !== 'hupijiao' &&
+    requested !== 'dev_mock'
+  ) {
+    throw new Error(`Unsupported SITE_PAY_PROVIDER="${requestedRaw}"`)
+  }
 
   const wantsMock = Boolean(cfg.SITE_PAY_DEV_MOCK_ENABLED) || requested === 'dev_mock'
   if (wantsMock && !ALLOWED_MOCK_NODE_ENVS.has(nodeEnv)) {
@@ -1133,29 +1289,86 @@ export function resolveSitePaymentProvidersFromConfig(cfg: SitePayProviderConfig
     )
   }
 
+  const isProduction = nodeEnv === 'production'
+  const siteUrlIssues = validatePaymentCallbackAndEndpointUrls({
+    isProduction,
+    SITE_PAY_WECHAT_NOTIFY_URL: cfg.SITE_PAY_WECHAT_NOTIFY_URL,
+    WECHAT_PAY_ENDPOINT: cfg.WECHAT_PAY_ENDPOINT,
+    SITE_PAY_HUPIJIAO_CALLBACK_URL: cfg.SITE_PAY_HUPIJIAO_CALLBACK_URL,
+    ...(cfg.SITE_PAY_WECHAT_NOTIFY_URL?.trim() && cfg.WECHAT_PAY_NOTIFY_URL?.trim()
+      ? { WECHAT_PAY_NOTIFY_URL: cfg.WECHAT_PAY_NOTIFY_URL }
+      : {}),
+  })
+  if (siteUrlIssues.length > 0) {
+    throw new Error(
+      `Invalid site-pay URL configuration: ${siteUrlIssues.map((i) => `${i.path}: ${i.message}`).join('; ')}`,
+    )
+  }
+
+  const wechatMchId = cfg.SITE_PAY_WECHAT_MCH_ID ?? cfg.WECHAT_PAY_MCH_ID
+  const wechatAppId = cfg.SITE_PAY_WECHAT_APP_ID ?? cfg.WECHAT_PAY_APP_ID
+  const wechatSerialNo = cfg.SITE_PAY_WECHAT_SERIAL_NO ?? cfg.WECHAT_PAY_SERIAL_NO
+  const wechatApiV3Key = cfg.SITE_PAY_WECHAT_API_V3_KEY ?? cfg.WECHAT_PAY_API_V3_KEY
+  const sitePrivateKeyPem = loadPemMaterial({
+    pem: cfg.SITE_PAY_WECHAT_PRIVATE_KEY_PEM,
+    path: cfg.SITE_PAY_WECHAT_PRIVATE_KEY_PATH,
+    label: 'SITE_PAY_WECHAT_PRIVATE_KEY',
+    kind: 'private',
+  })
+  const wechatPrivateKeyPem =
+    sitePrivateKeyPem ??
+    loadPemMaterial({
+      pem: cfg.WECHAT_PAY_PRIVATE_KEY_PEM,
+      path: cfg.WECHAT_PAY_PRIVATE_KEY_PATH,
+      label: 'WECHAT_PAY_PRIVATE_KEY',
+      kind: 'private',
+    })
+  const hasSitePublicKey = Boolean(
+    cfg.SITE_PAY_WECHAT_PUBLIC_KEY_PEM?.trim() || cfg.SITE_PAY_WECHAT_PUBLIC_KEY_PATH?.trim(),
+  )
+  const sitePublicKeyPem = loadPemMaterial({
+    pem: cfg.SITE_PAY_WECHAT_PUBLIC_KEY_PEM,
+    path: cfg.SITE_PAY_WECHAT_PUBLIC_KEY_PATH,
+    label: 'SITE_PAY_WECHAT_PUBLIC_KEY',
+    kind: 'public',
+  })
+  const wechatPublicKeyPem =
+    sitePublicKeyPem ??
+    loadPemMaterial({
+      pem: cfg.WECHAT_PAY_PUBLIC_KEY_PEM,
+      path: cfg.WECHAT_PAY_PUBLIC_KEY_PATH,
+      label: 'WECHAT_PAY_PUBLIC_KEY',
+      kind: 'public',
+    })
+  const wechatPublicKeyId = hasSitePublicKey
+    ? (cfg.SITE_PAY_WECHAT_PUBLIC_KEY_ID ?? null)
+    : (cfg.SITE_PAY_WECHAT_PUBLIC_KEY_ID ?? cfg.WECHAT_PAY_PUBLIC_KEY_ID ?? null)
+  // HARD ISOLATION: SITE_PAY_WECHAT_NOTIFY_URL MUST NEVER fall back to WECHAT_PAY_NOTIFY_URL!
+  const wechatNotifyUrl =
+    cfg.SITE_PAY_WECHAT_NOTIFY_URL?.trim() ||
+    (baseUrl ? `${baseUrl}/api/site-pay/callbacks/wechat` : '')
+
   if (
-    cfg.SITE_PAY_WECHAT_MCH_ID &&
-    cfg.SITE_PAY_WECHAT_APP_ID &&
-    cfg.SITE_PAY_WECHAT_SERIAL_NO &&
-    cfg.SITE_PAY_WECHAT_API_V3_KEY &&
-    cfg.SITE_PAY_WECHAT_PRIVATE_KEY_PEM &&
-    cfg.SITE_PAY_WECHAT_PUBLIC_KEY_PEM
+    wechatMchId &&
+    wechatAppId &&
+    wechatSerialNo &&
+    wechatApiV3Key &&
+    wechatPrivateKeyPem &&
+    wechatPublicKeyPem &&
+    wechatNotifyUrl
   ) {
-    const notifyUrl =
-      cfg.SITE_PAY_WECHAT_NOTIFY_URL ||
-      (baseUrl ? `${baseUrl}/api/site-pay/callbacks/wechat` : '')
-    if (notifyUrl) {
-      providers.wechat_v3 = new WeChatPayV3Provider({
-        mchId: cfg.SITE_PAY_WECHAT_MCH_ID,
-        appId: cfg.SITE_PAY_WECHAT_APP_ID,
-        serialNo: cfg.SITE_PAY_WECHAT_SERIAL_NO,
-        notifyUrl,
-        apiV3Key: cfg.SITE_PAY_WECHAT_API_V3_KEY,
-        privateKeyPem: cfg.SITE_PAY_WECHAT_PRIVATE_KEY_PEM,
-        publicKeyId: cfg.SITE_PAY_WECHAT_PUBLIC_KEY_ID ?? null,
-        publicKeyPem: cfg.SITE_PAY_WECHAT_PUBLIC_KEY_PEM,
-      })
-    }
+    providers.wechat_v3 = new WeChatPayV3Provider({
+      mchId: wechatMchId,
+      appId: wechatAppId,
+      serialNo: wechatSerialNo,
+      notifyUrl: wechatNotifyUrl,
+      apiV3Key: wechatApiV3Key,
+      privateKeyPem: wechatPrivateKeyPem,
+      publicKeyId: wechatPublicKeyId,
+      publicKeyPem: wechatPublicKeyPem,
+      endpoint: cfg.WECHAT_PAY_ENDPOINT,
+      nodeEnv: cfg.NODE_ENV,
+    })
   }
 
   if (cfg.HUPIJIAO_APP_ID && cfg.HUPIJIAO_APP_SECRET) {
@@ -1168,18 +1381,32 @@ export function resolveSitePaymentProvidersFromConfig(cfg: SitePayProviderConfig
         appSecret: cfg.HUPIJIAO_APP_SECRET,
         notifyUrl,
         endpoint: cfg.HUPIJIAO_ENDPOINT,
+        nodeEnv: cfg.NODE_ENV,
       })
     }
   }
 
-  const devMockEnabled = Boolean(cfg.SITE_PAY_DEV_MOCK_ENABLED && ALLOWED_MOCK_NODE_ENVS.has(nodeEnv))
+  const devMockEnabled = Boolean(
+    (cfg.SITE_PAY_DEV_MOCK_ENABLED || requested === 'dev_mock') &&
+      ALLOWED_MOCK_NODE_ENVS.has(nodeEnv),
+  )
   if (devMockEnabled) {
     providers.dev_mock = new DevMockSiteProvider()
   }
 
   let active: SitePaymentProvider | null = null
-  if (requested && providers[requested]) {
+  if (requested === 'wechat_v3' || requested === 'hupijiao') {
+    if (!providers[requested]) {
+      throw new Error(
+        `SITE_PAY_PROVIDER=${requested} is explicitly configured, but required credentials/notify URL for ${requested} are incomplete`,
+      )
+    }
     active = providers[requested]!
+  } else if (requested === 'dev_mock') {
+    if (!providers.dev_mock) {
+      throw new Error('SITE_PAY_PROVIDER=dev_mock is not available in the current environment')
+    }
+    active = providers.dev_mock
   } else {
     active =
       providers.wechat_v3 ??

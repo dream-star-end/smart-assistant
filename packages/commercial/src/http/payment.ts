@@ -24,6 +24,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   HttpError,
+  readBinaryBody,
   readJsonBody,
   readFormBody,
   sendJson,
@@ -47,7 +48,12 @@ import {
 } from "../payment/orders.js";
 import { verifyHupijiao } from "../payment/hupijiao/sign.js";
 import type { HupijiaoClient, HupijiaoConfig } from "../payment/hupijiao/client.js";
-import { HupijiaoError } from "../payment/hupijiao/client.js";
+import type { WechatPayV3Client } from "../payment/wechat/client.js";
+import {
+  isPaymentUpstreamError,
+  resolvePaymentGatewayFromDeps,
+  type PaymentGateway,
+} from "../payment/gateway.js";
 import { recordQrIssueFailure } from "../payment/qrIssueFailure.js";
 import { recordProductFrictionEvent } from "../productFriction/events.js";
 import { safeEnqueueAlert } from "../admin/alertOutbox.js";
@@ -188,9 +194,11 @@ export async function handleCreateHupi(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   const user = await requireAuth(req, deps.jwtSecret);
-  if (!deps.hupijiao) {
-    throw new HttpError(503, "PAYMENT_NOT_READY", "hupijiao client is not configured");
+  const gateway = resolvePaymentGatewayFromDeps(deps);
+  if (!gateway.ready || !gateway.activeProvider) {
+    throw new HttpError(503, "PAYMENT_NOT_READY", "payment gateway is not configured");
   }
+  const activeProvider = gateway.activeProvider;
   // 04-API §8:同用户 10 次/1h
   const rlCfg = deps.rateLimits?.hupiCreate ?? DEFAULT_RATE_LIMITS.hupiCreate;
   await enforceRateLimit(deps, rlCfg, `user:${user.id}`);
@@ -200,7 +208,11 @@ export async function handleCreateHupi(
 
   let created: { order: OrderRow; plan: { label: string; amount_cents: bigint; credits: bigint } };
   try {
-    created = await createPendingOrder({ userId: user.id, planCode });
+    created = await createPendingOrder({
+      userId: user.id,
+      planCode,
+      provider: activeProvider,
+    });
   } catch (err) {
     if (err instanceof PlanNotFoundError) {
       throw new HttpError(400, "PLAN_NOT_FOUND", err.message);
@@ -221,19 +233,21 @@ export async function handleCreateHupi(
     outcome: "succeeded",
   }).catch(() => {});
 
-  // 调虎皮椒拿 qrcode_url。若二维码未能交付，立即把本地 pending 单终态化为
+  // 调当前激活支付通道拿 qrcode_url。若二维码未能交付，立即把本地 pending 单终态化为
   // canceled；否则会被 15min expirer 误算成“用户看了二维码但放弃支付”。
   let qr: { qrcodeUrl: string; mobileUrl: string | null; providerOrder?: string | null };
   try {
-    qr = await deps.hupijiao.createQr({
+    qr = await gateway.createCheckoutQr({
       orderNo: order.order_no,
       amountCents: order.amount_cents,
       title: plan.label,
       attach: `user:${user.id}`,
+      expiresAt: order.expires_at,
+      provider: order.provider,
     });
   } catch (err) {
     await recordQrIssueFailure(order);
-    if (err instanceof HupijiaoError) {
+    if (isPaymentUpstreamError(err)) {
       throw new HttpError(502, err.code, err.message);
     }
     throw err;
@@ -245,6 +259,7 @@ export async function handleCreateHupi(
       order_no: order.order_no,
       qrcode_url: qr.qrcodeUrl,
       mobile_url: qr.mobileUrl,
+      provider: order.provider,
       amount_cents: order.amount_cents.toString(),
       credits: order.credits.toString(),
       expires_at: order.expires_at.toISOString(),
@@ -288,7 +303,8 @@ export async function handleHupiCallback(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  if (!deps.hupijiaoConfig) {
+  const hupijiaoConfig = deps.hupijiaoConfig ?? deps.paymentGateway?.hupijiaoConfig;
+  if (!hupijiaoConfig) {
     // 未配置:直接 503。虎皮椒会重试,运维看到 log 知道要配 secret
     throw new HttpError(503, "PAYMENT_NOT_READY", "hupijiao secret not configured");
   }
@@ -299,7 +315,7 @@ export async function handleHupiCallback(
   }
 
   // 1) 校验签名 —— 不匹配 → 400,不进入 DB
-  const ok = verifyHupijiao(form, deps.hupijiaoConfig.appSecret);
+  const ok = verifyHupijiao(form, hupijiaoConfig.appSecret);
   if (!ok) {
     // eslint-disable-next-line no-console
     console.warn(`[commercial/payment] signature invalid for order ${orderNo} reqId=${ctx.requestId}`);
@@ -335,10 +351,19 @@ export async function handleHupiCallback(
     //   - outcome=already_*(paid/canceled/expired/refunded)→ 历史订单,不改不告警,success
     //   - outcome=not_found → 对齐 OD 的 ORDER_NOT_FOUND 语义,400 告诉虎皮椒
     //     "这订单不属于本系统,别再重试",避免错环境/错订单 NF 被完全吞掉
-    const r = await markOrderCanceled({
-      orderNo,
-      callbackPayload: { ...form, received_at: new Date().toISOString() },
-    });
+    let r: Awaited<ReturnType<typeof markOrderCanceled>>;
+    try {
+      r = await markOrderCanceled({
+        orderNo,
+        callbackPayload: { ...form, received_at: new Date().toISOString() },
+        expectedProvider: "hupijiao",
+      });
+    } catch (err) {
+      if (err instanceof OrderCallbackTamperedError) {
+        throw new HttpError(400, "PROVIDER_MISMATCH", err.message);
+      }
+      throw err;
+    }
     if (r.outcome === "not_found") {
       throw new HttpError(400, "ORDER_NOT_FOUND", `unknown order: ${orderNo}`);
     }
@@ -373,7 +398,8 @@ export async function handleHupiCallback(
   }
 
   // 3) 推进状态机
-  const providerOrder = pickString(form, "transaction_id");
+  const providerOrder =
+    pickString(form, "transaction_id").trim() || pickString(form, "open_order_id").trim();
   // 回调字段纵深防御校验(M22 fail-closed)
   // ─────────────────────────────────────────────────────────────────
   // 设计前提就是"不信签名那一层":如果走到这里 = 签名已过,但我们仍要
@@ -389,7 +415,7 @@ export async function handleHupiCallback(
   const totalFeeRaw = pickString(form, "total_fee");
   const expectedAmountCents = parseTotalFeeToCents(totalFeeRaw);
   const callbackAppid = pickString(form, "appid");
-  const refAppid = deps.hupijiaoConfig.appId;
+  const refAppid = hupijiaoConfig.appId;
 
   try {
     // handler 层 fail-closed 前置校验:字段缺 / 格式非法 / appid 不等 → 抛 tampered
@@ -408,10 +434,18 @@ export async function handleHupiCallback(
     if (callbackAppid !== refAppid) {
       throw new OrderCallbackTamperedError(orderNo, "appid", refAppid, callbackAppid);
     }
+    if (providerOrder.length === 0) {
+      throw new HttpError(
+        400,
+        "MISSING_PROVIDER_ORDER",
+        "hupijiao paid callback requires non-empty transaction_id or open_order_id",
+      );
+    }
 
     const r = await markOrderPaid({
       orderNo,
-      providerOrder: providerOrder.length > 0 ? providerOrder : null,
+      providerOrder,
+      expectedProvider: "hupijiao",
       callbackPayload: { ...form, received_at: new Date().toISOString() },
       expectedAmountCents,
       expectedAppid: callbackAppid,
@@ -463,7 +497,14 @@ export async function handleHupiCallback(
         },
         dedupe_key: `payment.callback_tampered:${orderNo}:${err.field}`,
       });
-      const code = err.field === "amount_cents" ? "AMOUNT_MISMATCH" : "APPID_MISMATCH";
+      const code =
+        err.field === "amount_cents"
+          ? "AMOUNT_MISMATCH"
+          : err.field === "provider"
+            ? "PROVIDER_MISMATCH"
+            : err.field === "provider_order"
+              ? "PROVIDER_ORDER_CONFLICT"
+              : "APPID_MISMATCH";
       throw new HttpError(400, code, err.message);
     }
     if (err instanceof InvalidOrderStateError) {
@@ -488,6 +529,191 @@ export async function handleHupiCallback(
   }
 
   sendText(res, 200, "success");
+}
+
+// ─── POST /api/payment/wechat/callback ───────────────────────────────
+// 微信支付 V3 异步通知：必须保留原始字节验签，成功返回 200 { code: 'SUCCESS', message: '成功' }，
+// 任何验签/解密/业务异常必须返回 4xx/5xx { code: 'FAIL', message }（绝不返回 200）。
+
+const WECHAT_CALLBACK_MAX_BODY_BYTES = 256 * 1024;
+const WECHAT_SIGNATURE_ERROR_CODES = new Set([
+  "MISSING_SIGNATURE_HEADERS",
+  "SERIAL_MISMATCH",
+  "TIMESTAMP_EXPIRED",
+  "SIGNATURE_INVALID",
+  "DECRYPT_FAILED",
+]);
+const WECHAT_TAMPER_ERROR_CODES = new Set([
+  "MCHID_MISMATCH",
+  "APPID_MISMATCH",
+  "INVALID_CURRENCY",
+  "INVALID_AMOUNT",
+  "MISSING_ORDER_NO",
+  "MISSING_PROVIDER_ORDER",
+]);
+
+function sendWechatCallbackFail(res: ServerResponse, status: number, message: string): void {
+  sendJson(res, status, { code: "FAIL", message });
+}
+
+export async function handleWechatCallback(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RequestContext,
+  deps: CommercialHttpDeps,
+): Promise<void> {
+  const wechatPay = deps.wechatPay ?? deps.paymentGateway?.wechatPay;
+  if (!wechatPay) {
+    sendWechatCallbackFail(res, 503, "wechat pay is not configured");
+    return;
+  }
+
+  let rawBody: Buffer;
+  try {
+    rawBody = await readBinaryBody(req, WECHAT_CALLBACK_MAX_BODY_BYTES);
+  } catch (err) {
+    const status = err instanceof HttpError ? err.status : 400;
+    const message = err instanceof Error ? err.message : "failed to read callback body";
+    sendWechatCallbackFail(res, status, message);
+    return;
+  }
+
+  const verified = wechatPay.verifyCallback(req, rawBody);
+  if (!verified.ok) {
+    if (WECHAT_SIGNATURE_ERROR_CODES.has(verified.errorCode)) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[commercial/payment] wechat callback verify failed: code=${verified.errorCode} reqId=${ctx.requestId}`,
+      );
+      safeEnqueueAlert({
+        event_type: EVENTS.PAYMENT_CALLBACK_SIGNATURE_INVALID,
+        severity: "critical",
+        title: "微信支付回调验签/解密失败",
+        body: `微信支付回调校验失败 (${verified.errorCode}): ${verified.errorMessage}。reqId=${ctx.requestId}`,
+        payload: { error_code: verified.errorCode, req_id: ctx.requestId },
+        dedupe_key: `payment.callback_signature_invalid:wechat:${new Date().toISOString().slice(0, 16)}`,
+      });
+      sendWechatCallbackFail(res, 401, verified.errorMessage);
+      return;
+    }
+    if (WECHAT_TAMPER_ERROR_CODES.has(verified.errorCode)) {
+      // eslint-disable-next-line no-console
+      console.error(
+        `[commercial/payment] wechat callback tampered: code=${verified.errorCode} order=${verified.orderNo ?? "<unknown>"} reqId=${ctx.requestId}`,
+      );
+      safeEnqueueAlert({
+        event_type: EVENTS.PAYMENT_CALLBACK_TAMPERED,
+        severity: "critical",
+        title: "微信支付回调字段校验失败",
+        body: `微信支付回调字段异常 (${verified.errorCode}): ${verified.errorMessage}。order=${verified.orderNo ?? "<unknown>"} reqId=${ctx.requestId}`,
+        payload: {
+          order_no: verified.orderNo ?? null,
+          error_code: verified.errorCode,
+          req_id: ctx.requestId,
+        },
+        dedupe_key: `payment.callback_tampered:wechat:${verified.orderNo ?? "unknown"}:${verified.errorCode}`,
+      });
+      sendWechatCallbackFail(res, 400, verified.errorMessage);
+      return;
+    }
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[commercial/payment] wechat callback rejected: code=${verified.errorCode} order=${verified.orderNo ?? "<unknown>"} reqId=${ctx.requestId}`,
+    );
+    sendWechatCallbackFail(res, 400, verified.errorMessage);
+    return;
+  }
+
+  try {
+    const r = await markOrderPaid({
+      orderNo: verified.orderNo,
+      providerOrder: verified.providerOrder,
+      expectedProvider: "wechat_v3",
+      expectedAmountCents: verified.amountCents,
+      expectedAppid: verified.appId,
+      expectedAppidRef: wechatPay.config.appId,
+      callbackPayload: {
+        event_type: verified.eventType,
+        resource: verified.raw,
+        received_at: new Date().toISOString(),
+      },
+    });
+    if (!r.newlyPaid) {
+      // eslint-disable-next-line no-console
+      console.info(
+        `[commercial/payment] duplicate wechat callback for paid order ${verified.orderNo}, replied SUCCESS`,
+      );
+    } else {
+      await recordProductFrictionEvent({
+        correlation: r.order.order_no,
+        userId: r.order.user_id,
+        surface: "payment",
+        stage: "paid",
+        code: paymentCheckoutCode(r.order),
+        outcome: "succeeded",
+        latencyMs: paymentPaidLatencyMs(r.order),
+      }).catch(() => {});
+      void emitPaymentPaidAlerts(r.order);
+    }
+  } catch (err) {
+    if (err instanceof OrderNotFoundError) {
+      sendWechatCallbackFail(res, 404, `unknown order: ${verified.orderNo}`);
+      return;
+    }
+    if (err instanceof OrderCallbackTamperedError) {
+      // eslint-disable-next-line no-console
+      console.error(
+        `[commercial/payment] wechat callback tampered: order=${verified.orderNo} field=${err.field} expected=${err.expected} got=${err.got} reqId=${ctx.requestId}`,
+      );
+      safeEnqueueAlert({
+        event_type: EVENTS.PAYMENT_CALLBACK_TAMPERED,
+        severity: "critical",
+        title: "微信支付回调字段篡改",
+        body:
+          `订单 \`${verified.orderNo}\` 的微信回调 ${err.field} 字段与本地订单不匹配 ` +
+          `(expected=\`${err.expected}\`, got=\`${err.got}\`)，需人工核对。`,
+        payload: {
+          order_no: verified.orderNo,
+          field: err.field,
+          expected: err.expected,
+          got: err.got,
+          req_id: ctx.requestId,
+        },
+        dedupe_key: `payment.callback_tampered:wechat:${verified.orderNo}:${err.field}`,
+      });
+      sendWechatCallbackFail(res, 400, err.message);
+      return;
+    }
+    if (err instanceof InvalidOrderStateError) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[commercial/payment] wechat callback late or conflict: order=${verified.orderNo} current=${err.currentStatus} reqId=${ctx.requestId}`,
+      );
+      safeEnqueueAlert({
+        event_type: EVENTS.PAYMENT_CALLBACK_CONFLICT,
+        severity: "critical",
+        title: "微信支付回调状态冲突",
+        body: `订单 \`${verified.orderNo}\` 收到微信支付成功回调,但本地状态为 \`${err.currentStatus}\`。需人工核对。`,
+        payload: {
+          order_no: verified.orderNo,
+          current_status: err.currentStatus,
+          req_id: ctx.requestId,
+        },
+        dedupe_key: `payment.callback_conflict:wechat:${verified.orderNo}`,
+      });
+      sendWechatCallbackFail(res, 409, err.message);
+      return;
+    }
+    // eslint-disable-next-line no-console
+    console.error(
+      `[commercial/payment] wechat callback internal error: order=${verified.orderNo} reqId=${ctx.requestId}`,
+      err,
+    );
+    sendWechatCallbackFail(res, 500, "internal server error");
+    return;
+  }
+
+  sendJson(res, 200, { code: "SUCCESS", message: "成功" });
 }
 
 // ─── GET /api/payment/orders/:order_no ───────────────────────────────
@@ -543,6 +769,8 @@ export function extractOrderNoFromUrl(rawUrl: string): string | null {
 // ─── deps 扩展 —— 虎皮椒相关注入由 index.ts / 测试装配 ──────────────
 
 export interface PaymentDeps {
+  paymentGateway?: PaymentGateway;
+  wechatPay?: WechatPayV3Client;
   hupijiao?: HupijiaoClient;
   hupijiaoConfig?: Pick<HupijiaoConfig, "appSecret" | "appId">;
 }

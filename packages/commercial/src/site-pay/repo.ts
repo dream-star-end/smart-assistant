@@ -1547,7 +1547,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
         const updated = mapApplicationRow(upd.rows[0] as Record<string, unknown>)
         await auditFn(client, {
           adminId: input.adminId,
-          action: 'site_pay_ai_review_trigger',
+          action: 'site_pay.ai_review.trigger',
           target: `site_pay_application:${app.id}`,
           before: { status: app.status, reviewVersion: app.reviewVersion },
           after: { status: updated.status, reviewVersion: updated.reviewVersion },
@@ -2428,7 +2428,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
         if (input.isAdmin) {
           await auditFn(client, {
             adminId: input.actorUserId,
-            action: 'site_pay_order_refund',
+            action: 'site_pay.order.refund',
             target: `site_order:${order.orderNo}`,
             before: { status: order.status, earningStatus: order.earningStatus },
             after: {
@@ -2647,7 +2647,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
         if (input.adminId !== null && input.adminId !== undefined) {
           await auditFn(client, {
             adminId: input.adminId,
-            action: 'site_pay_refund_confirm',
+            action: 'site_pay.refund.confirm',
             target: `site_pay_refund:${refund.refundNo}`,
             before: { status: refund.status, provider: refund.provider, orderNo: order.orderNo },
             after: {
@@ -2786,7 +2786,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
         const updated = mapPayoutRow(upd.rows[0] as Record<string, unknown>)
         await auditFn(client, {
           adminId: input.adminId,
-          action: 'site_pay_ai_review_trigger',
+          action: 'site_pay.ai_review.trigger',
           target: `creator_payout:${payout.id}`,
           before: { status: payout.status, reviewVersion: payout.reviewVersion },
           after: { status: updated.status, reviewVersion: updated.reviewVersion },
@@ -2904,7 +2904,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
         const claimed = mapPayoutRow(r.rows[0] as Record<string, unknown>)
         await auditFn(client, {
           adminId: input.adminId,
-          action: 'site_pay_payout_claim',
+          action: 'site_pay.payout.claim',
           target: `creator_payout:${claimed.id}`,
           before: { status: cur.status },
           after: {
@@ -3050,7 +3050,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
 
           await auditFn(client, {
             adminId: input.adminId,
-            action: 'site_pay_payout_reconcile',
+            action: 'site_pay.payout.reconcile',
             target: `creator_payout:${payout.id}`,
             before: { status: payout.status, claimedByAdminId: payout.claimedByAdminId },
             after: {
@@ -3082,7 +3082,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
         const reopened = mapPayoutRow(uP.rows[0] as Record<string, unknown>)
         await auditFn(client, {
           adminId: input.adminId,
-          action: 'site_pay_payout_reconcile',
+          action: 'site_pay.payout.reconcile',
           target: `creator_payout:${payout.id}`,
           before: { status: payout.status, claimedByAdminId: payout.claimedByAdminId },
           after: {
@@ -3220,7 +3220,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
         if (input.adminId !== null && input.adminId !== undefined) {
           await auditFn(client, {
             adminId: input.adminId,
-            action: 'site_pay_manual_patrol',
+            action: 'site_pay.patrol.manual',
             target: `site:${input.siteId}`,
             before: { settlementFrozen: beforeFrozen },
             after: {
@@ -3902,7 +3902,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
 
         await auditFn(client, {
           adminId: input.adminId,
-          action: 'site_pay_application_decide',
+          action: 'site_pay.application.decide',
           target: `site_pay_application:${app.id}`,
           before: { status: app.status, siteId: app.siteId, slug: app.slug },
           after: {
@@ -4046,7 +4046,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
 
         await auditFn(client, {
           adminId: input.adminId,
-          action: 'site_pay_site_status_update',
+          action: 'site_pay.site.status_update',
           target: `site:${input.siteId}`,
           before: {
             paymentStatus: before.paymentStatus,
@@ -4299,7 +4299,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
 
         await auditFn(client, {
           adminId: input.adminId,
-          action: 'site_pay_payout_decide',
+          action: 'site_pay.payout.decide',
           target: `creator_payout:${payout.id}`,
           before: {
             status: payout.status,
@@ -4375,7 +4375,7 @@ export function createPgSitePayRepo(deps: PgSitePayRepoDeps = {}): SitePayRepo {
 
         await auditFn(client, {
           adminId: input.adminId,
-          action: 'site_pay_patrol_alert_resolve',
+          action: 'site_pay.patrol_alert.resolve',
           target: `site_pay_alert:${before.id}`,
           before: { status: before.status, severity: before.severity, siteId: before.siteId },
           after: { status: nextStatus, action: input.action, note: input.note },

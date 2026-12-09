@@ -41,6 +41,7 @@ import {
   resolveDeployEnv,
 } from '../flavor/assertFlavor.js'
 import type { RateLimitConfig } from '../middleware/rateLimit.js'
+import { isAnyMainPaymentConfigured } from '../payment/gateway.js'
 import { contractPayload } from './contractValidator.js'
 import { liveKeyringFp } from './desktopBootstrap.js'
 import { type CommercialHttpDeps, type RequestContext, enforceRateLimit } from './handlers.js'
@@ -315,7 +316,7 @@ export async function handleClientBootstrap(
 
   const oauthProviders = overrides.oauthProviders ?? detectConfiguredOAuthProviders()
   const billingEnabled =
-    overrides.billingEnabled ?? Boolean(deps.hupijiao || deps.hupijiaoConfig || deps.pricing)
+    overrides.billingEnabled ?? Boolean(isAnyMainPaymentConfigured(deps) || deps.pricing)
   const nativePkceEnabled = overrides.nativePkceEnabled ?? true
   const mobilePushEnabled = overrides.mobilePushEnabled ?? false
 

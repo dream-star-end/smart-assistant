@@ -178,16 +178,16 @@ export const ADMIN_AUDIT_ACTIONS = {
   "governance.approval.auto_audit": { kind: "write", mode: "best-effort" },
 
   // ── 站点支付与创作者结算（OCV5-1172，资金与审批面，一律 tx fail-closed）──
-  "site_pay_application_decide": { kind: "write", mode: "tx" },
-  "site_pay_site_status_update": { kind: "write", mode: "tx" },
-  "site_pay_payout_claim": { kind: "write", mode: "tx" },
-  "site_pay_payout_reconcile": { kind: "write", mode: "tx" },
-  "site_pay_payout_decide": { kind: "write", mode: "tx" },
-  "site_pay_patrol_alert_resolve": { kind: "write", mode: "tx" },
-  "site_pay_order_refund": { kind: "write", mode: "tx" },
-  "site_pay_refund_confirm": { kind: "write", mode: "tx" },
-  "site_pay_manual_patrol": { kind: "write", mode: "tx" },
-  "site_pay_ai_review_trigger": { kind: "write", mode: "tx" },
+  "site_pay.application.decide": { kind: "write", mode: "tx" },
+  "site_pay.site.status_update": { kind: "write", mode: "tx" },
+  "site_pay.payout.claim": { kind: "write", mode: "tx" },
+  "site_pay.payout.reconcile": { kind: "write", mode: "tx" },
+  "site_pay.payout.decide": { kind: "write", mode: "tx" },
+  "site_pay.patrol_alert.resolve": { kind: "write", mode: "tx" },
+  "site_pay.order.refund": { kind: "write", mode: "tx" },
+  "site_pay.refund.confirm": { kind: "write", mode: "tx" },
+  "site_pay.patrol.manual": { kind: "write", mode: "tx" },
+  "site_pay.ai_review.trigger": { kind: "write", mode: "tx" },
 
   // ── 敏感读取────────────────────────────────────────────────────────
   // sessions.read 有意 fail-closed(直接 await writeAdminAudit,失败 → 500):

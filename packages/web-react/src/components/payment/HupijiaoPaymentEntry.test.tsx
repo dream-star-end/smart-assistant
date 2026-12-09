@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import * as qrModule from "../../lib/qr";
 import {
   HupijiaoPaymentEntry,
   formatPaymentCountdown,
@@ -236,14 +237,19 @@ describe("HupijiaoPaymentEntry 当前微信支付能力", () => {
   });
 
   test.each([
-    ["缺少链接", null],
-    ["非 http(s) 协议", "javascript:alert(1)"],
-    ["非虎皮椒域名", "https://pay.example.com/wechat/order-1"],
-  ])("普通手机遇到%s时明确提示不可用，不回退截图", (_label, unsafeUrl) => {
+    ["非 http(s) 协议", "javascript:alert(1)", "https://pay.test/qr.png"],
+    ["明文 http 虎皮椒链接", "http://pay.xunhupay.com/wechat/order-1", "https://pay.test/qr.png"],
+    ["明文 http 微信链接", "http://wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb", "https://pay.test/qr.png"],
+    ["含凭据的虎皮椒链接", "https://u:p@pay.xunhupay.com/wechat/order-1", "https://pay.test/qr.png"],
+    ["含凭据的微信链接", "https://u:p@wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb", "https://pay.test/qr.png"],
+    ["伪造后缀域名", "https://evil-tenpay.com/wechat/order-1", "https://pay.test/qr.png"],
+    ["非允许域名", "https://pay.example.com/wechat/order-1", "https://pay.test/qr.png"],
+    ["缺少链接且无有效二维码", null, ""],
+  ])("普通手机遇到%s时明确提示不可用，不回退截图", (_label, unsafeUrl, qrUrl) => {
     setNavigator({ userAgent: "Mozilla/5.0 (iPhone) Mobile Safari/604.1", mobile: true });
     render(
       <HupijiaoPaymentEntry
-        qrcodeUrl="https://pay.test/qr.png"
+        qrcodeUrl={qrUrl}
         mobileUrl={unsafeUrl}
         pendingPayment={pendingPayment}
       />,
@@ -252,6 +258,131 @@ describe("HupijiaoPaymentEntry 当前微信支付能力", () => {
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(screen.queryByTestId("mobile-payment-link")).not.toBeInTheDocument();
     expect(screen.getByTestId("mobile-payment-unavailable")).toHaveTextContent("电脑或另一台设备");
+  });
+
+  test("桌面端将 weixin:// 协议链接编码为 data:image 二维码而非直接透传给 img", () => {
+    setNavigator({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0" });
+    render(
+      <HupijiaoPaymentEntry
+        qrcodeUrl="weixin://wxpay/bizpayurl?pr=v3native123"
+        mobileUrl={null}
+        pendingPayment={pendingPayment}
+        amountCents="3800"
+        expiresAt={futureExpiry}
+      />,
+    );
+
+    const img = screen.getByRole("img", { name: "微信支付二维码" });
+    const src = img.getAttribute("src") ?? "";
+    expect(src.startsWith("data:image/")).toBe(true);
+    expect(src).not.toContain("weixin://");
+    expect(friction.reportClientFrictionOnce).toHaveBeenCalledTimes(1);
+  });
+
+  test("桌面端直接透传 data:image/ 预生成二维码", () => {
+    setNavigator({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0" });
+    const dataImg = "data:image/png;base64,iVBORw0KGgo=";
+    render(
+      <HupijiaoPaymentEntry
+        qrcodeUrl={dataImg}
+        mobileUrl={null}
+        pendingPayment={pendingPayment}
+      />,
+    );
+
+    expect(screen.getByRole("img", { name: "微信支付二维码" })).toHaveAttribute("src", dataImg);
+  });
+
+  test("weixin:// 二维码编码异常时降级错误态，不把 weixin:// 塞给 img", () => {
+    setNavigator({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0" });
+    const spy = vi.spyOn(qrModule, "qrDataUrl").mockImplementationOnce(() => {
+      throw new Error("encode failed");
+    });
+    const onReorder = vi.fn();
+    render(
+      <HupijiaoPaymentEntry
+        qrcodeUrl="weixin://wxpay/bizpayurl?pr=broken"
+        mobileUrl={null}
+        pendingPayment={pendingPayment}
+        onReorder={onReorder}
+      />,
+    );
+
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(screen.getByTestId("payment-qr-failed")).toHaveTextContent("二维码加载失败");
+    fireEvent.click(screen.getByTestId("payment-qr-retry"));
+    expect(onReorder).toHaveBeenCalledOnce();
+    spy.mockRestore();
+  });
+
+  test("普通手机遇到 mobileUrl=null 但有 weixin:// 二维码时展示二维码与截屏扫码提示", () => {
+    setNavigator({ userAgent: "Mozilla/5.0 (iPhone) Mobile Safari/604.1", mobile: true });
+    render(
+      <HupijiaoPaymentEntry
+        qrcodeUrl="weixin://wxpay/bizpayurl?pr=mobilev3"
+        mobileUrl={null}
+        pendingPayment={pendingPayment}
+        amountCents="3800"
+        expiresAt={futureExpiry}
+      />,
+    );
+
+    const img = screen.getByRole("img", { name: "微信支付二维码" });
+    expect((img.getAttribute("src") ?? "").startsWith("data:image/")).toBe(true);
+    expect(screen.queryByTestId("mobile-payment-unavailable")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mobile-qr-hint")).toHaveTextContent(
+      "截屏保存后打开微信扫一扫支付，或使用另一台设备扫码",
+    );
+  });
+
+  test("普通手机遇到合法微信 H5 链接时保持跳转按钮行为", () => {
+    setNavigator({ userAgent: "Mozilla/5.0 (Linux; Android 16) Chrome/140.0 Mobile" });
+    const wxH5 = "https://wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb?prepay_id=wx123";
+    render(
+      <HupijiaoPaymentEntry
+        qrcodeUrl="weixin://wxpay/bizpayurl?pr=h5order"
+        mobileUrl={wxH5}
+        pendingPayment={pendingPayment}
+      />,
+    );
+
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mobile-payment-link")).toHaveAttribute("href", wxH5);
+  });
+
+  test("微信 WebView 遇到 mobileUrl=null 且有 weixin:// 二维码时展示二维码与长按识别提示", () => {
+    setNavigator({ userAgent: "Mozilla/5.0 (iPhone) Mobile MicroMessenger/8.0.60", mobile: true });
+    render(
+      <HupijiaoPaymentEntry
+        qrcodeUrl="weixin://wxpay/bizpayurl?pr=wechatwebview"
+        mobileUrl={null}
+        pendingPayment={pendingPayment}
+        amountCents="3800"
+        expiresAt={futureExpiry}
+      />,
+    );
+
+    const img = screen.getByRole("img", { name: "微信支付二维码" });
+    expect((img.getAttribute("src") ?? "").startsWith("data:image/")).toBe(true);
+    expect(screen.queryByTestId("wechat-payment-browser-hint")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("wechat-copy-payment-link")).not.toBeInTheDocument();
+    expect(screen.getByTestId("wechat-qr-hint")).toHaveTextContent("长按二维码识别或截屏扫码支付");
+  });
+
+  test("微信 WebView 在 mobileUrl=null 且已过期时展示重新下单按钮", () => {
+    setNavigator({ userAgent: "Mozilla/5.0 (iPhone) Mobile MicroMessenger/8.0.60", mobile: true });
+    render(
+      <HupijiaoPaymentEntry
+        qrcodeUrl="weixin://wxpay/bizpayurl?pr=expired"
+        mobileUrl={null}
+        pendingPayment={pendingPayment}
+        expiresAt={new Date(0).toISOString()}
+        onReorder={() => {}}
+      />,
+    );
+
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(screen.getByTestId("payment-reorder")).toHaveTextContent("重新下单");
   });
 });
 

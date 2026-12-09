@@ -11,7 +11,9 @@ import type { UserModelAuthzLoader } from "../../auth/userModelAuthz.js";
 import type { CatalogSource } from "../internalModelCatalog.js";
 import type { PreCheckRedis } from "../../billing/preCheck.js";
 import { rootLogger } from "../../logging/logger.js";
+import type { PaymentGateway } from "../../payment/gateway.js";
 import type { HupijiaoClient, HupijiaoConfig } from "../../payment/hupijiao/client.js";
+import type { WechatPayV3Client } from "../../payment/wechat/client.js";
 import type { V3SupervisorDeps } from "../../agent-sandbox/v3supervisor.js";
 import type { RemoteHostTester } from "../../remoteHosts/service.js";
 import type { AccountHealthTracker } from "../../account-pool/health.js";
@@ -141,6 +143,8 @@ export interface CommercialHttpDeps {
   modelCatalog?: CatalogSource;
   loadUserModelAuthz?: UserModelAuthzLoader;
   preCheckRedis?: PreCheckRedis;
+  paymentGateway?: PaymentGateway;
+  wechatPay?: WechatPayV3Client;
   hupijiao?: HupijiaoClient;
   hupijiaoConfig?: Pick<HupijiaoConfig, "appSecret" | "appId">;
   desktopTunnelRegistry?: { drop(containerId: number, reason?: string): boolean };

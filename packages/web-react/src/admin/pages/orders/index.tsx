@@ -60,6 +60,13 @@ const ORDER_STATUS_DONUT_TOKEN: Record<string, string> = {
   refunded: "info",
   canceled: "danger",
 };
+const ORDER_PROVIDER_LABELS: Record<string, string> = {
+  wechat_v3: "微信支付",
+  hupijiao: "虎皮椒",
+};
+function formatOrderProvider(provider: string): string {
+  return ORDER_PROVIDER_LABELS[provider] ?? provider;
+}
 const PAGE_SIZE = 50;
 
 type OrderRow = {
@@ -204,7 +211,7 @@ function OrderDetailModal({
               label="支付通道"
               value={
                 <span className="flex items-center justify-end gap-2">
-                  <Badge tone="neutral">{order.provider}</Badge>
+                  <Badge tone="neutral">{formatOrderProvider(order.provider)}</Badge>
                   {order.provider_order && <CopyChip value={order.provider_order} />}
                 </span>
               }
@@ -412,7 +419,11 @@ export default function OrdersPage() {
         </span>
       ),
     },
-    { key: "provider", title: "provider", render: (r) => <Badge tone="neutral">{r.provider}</Badge> },
+    {
+      key: "provider",
+      title: "支付通道",
+      render: (r) => <Badge tone="neutral">{formatOrderProvider(r.provider)}</Badge>,
+    },
     {
       key: "amount_cents",
       title: "金额",

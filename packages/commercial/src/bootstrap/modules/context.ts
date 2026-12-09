@@ -47,7 +47,9 @@ import type { ExternalModelsHandler } from "../../http/proxy/externalModels.js";
 import type { ExternalUsageHandler } from "../../http/proxy/externalUsage.js";
 import type { CommercialHandler } from "../../http/router.js";
 import type { wrapIoredis } from "../../middleware/rateLimit.js";
+import type { PaymentGateway } from "../../payment/gateway.js";
 import type { HupijiaoClient, HupijiaoConfig } from "../../payment/hupijiao/client.js";
+import type { WechatPayV3Client } from "../../payment/wechat/client.js";
 import type { makeQqOutboundReceiver, makeQqProactiveReceiver } from "../../qqbot/receiver.js";
 import type { QqBotService } from "../../qqbot/service.js";
 import type { CommercialRuntimeStatus } from "../../runtimeStatus.js";
@@ -192,6 +194,8 @@ export interface CommercialBootstrapContext {
   jwtSecret?: string | Uint8Array;
   redis?: IORedis;
   pricing?: PricingCache;
+  paymentGateway?: PaymentGateway;
+  wechatPay?: WechatPayV3Client;
   hupijiao?: HupijiaoClient;
   hupijiaoConfig?: Pick<HupijiaoConfig, "appId" | "appSecret">;
   preCheckRedis?: PreCheckRedis;

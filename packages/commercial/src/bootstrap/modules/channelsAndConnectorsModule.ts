@@ -100,6 +100,8 @@ export function createChannelsAndConnectorsModule(args: {
         loadUserModelAuthz: ctx.loadUserModelAuthz!,
         preCheckRedis,
         accountHealth: ctx.healthTracker!,
+        paymentGateway: ctx.paymentGateway,
+        wechatPay: ctx.wechatPay,
         hupijiao: ctx.hupijiao,
         hupijiaoConfig: ctx.hupijiaoConfig,
         agentRuntime: ctx.agentRuntime,

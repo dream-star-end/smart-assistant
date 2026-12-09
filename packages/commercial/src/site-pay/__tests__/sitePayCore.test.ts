@@ -396,7 +396,7 @@ class InMemorySitePayRepo implements SitePayRepo {
     app.updatedAt = input.now
     this.adminAudits.push({
       adminId: input.adminId,
-      action: 'site_pay_ai_review_trigger',
+      action: 'site_pay.ai_review.trigger',
       target: `site_pay_application:${app.id}`,
       after: { reviewVersion: app.reviewVersion },
     })
@@ -853,7 +853,7 @@ class InMemorySitePayRepo implements SitePayRepo {
     if (input.isAdmin) {
       this.adminAudits.push({
         adminId: input.actorUserId,
-        action: 'site_pay_order_refund',
+        action: 'site_pay.order.refund',
         target: `site_order:${order.orderNo}`,
         after: { status: 'refund_pending', refundNo: refund.refundNo },
       })
@@ -907,7 +907,7 @@ class InMemorySitePayRepo implements SitePayRepo {
     if (input.adminId !== null && input.adminId !== undefined) {
       this.adminAudits.push({
         adminId: input.adminId,
-        action: 'site_pay_refund_confirm',
+        action: 'site_pay.refund.confirm',
         target: `site_pay_refund:${refund.refundNo}`,
         after: {
           status: refund.status,
@@ -972,7 +972,7 @@ class InMemorySitePayRepo implements SitePayRepo {
     p.updatedAt = input.now
     this.adminAudits.push({
       adminId: input.adminId,
-      action: 'site_pay_ai_review_trigger',
+      action: 'site_pay.ai_review.trigger',
       target: `creator_payout:${p.id}`,
       after: { reviewVersion: p.reviewVersion },
     })
@@ -1030,7 +1030,7 @@ class InMemorySitePayRepo implements SitePayRepo {
     p.updatedAt = input.now
     this.adminAudits.push({
       adminId: input.adminId,
-      action: 'site_pay_payout_claim',
+      action: 'site_pay.payout.claim',
       target: `creator_payout:${p.id}`,
       after: { status: 'paying', claimedByAdminId: input.adminId },
     })
@@ -1090,7 +1090,7 @@ class InMemorySitePayRepo implements SitePayRepo {
     }
     this.adminAudits.push({
       adminId: input.adminId,
-      action: 'site_pay_payout_reconcile',
+      action: 'site_pay.payout.reconcile',
       target: `creator_payout:${p.id}`,
       after: { action: input.action, status: p.status, payoutReference: p.payoutReference },
     })
@@ -1166,7 +1166,7 @@ class InMemorySitePayRepo implements SitePayRepo {
     if (input.adminId !== null && input.adminId !== undefined) {
       this.adminAudits.push({
         adminId: input.adminId,
-        action: 'site_pay_manual_patrol',
+        action: 'site_pay.patrol.manual',
         target: `site:${input.siteId}`,
         after: { riskLevel: input.riskLevel, alertId: alert?.id ?? null },
       })
@@ -1414,7 +1414,7 @@ class InMemorySitePayRepo implements SitePayRepo {
     cfg.updatedAt = input.now
     this.adminAudits.push({
       adminId: input.adminId,
-      action: 'site_pay_application_decide',
+      action: 'site_pay.application.decide',
       target: `site_pay_application:${app.id}`,
       after: { decision: input.decision },
     })
@@ -1460,7 +1460,7 @@ class InMemorySitePayRepo implements SitePayRepo {
     cfg.updatedAt = input.now
     this.adminAudits.push({
       adminId: input.adminId,
-      action: 'site_pay_site_status_update',
+      action: 'site_pay.site.status_update',
       target: `site:${input.siteId}`,
       after: { action: input.action },
     })
@@ -1528,7 +1528,7 @@ class InMemorySitePayRepo implements SitePayRepo {
     p.updatedAt = input.now
     this.adminAudits.push({
       adminId: input.adminId,
-      action: 'site_pay_payout_decide',
+      action: 'site_pay.payout.decide',
       target: `creator_payout:${p.id}`,
       after: { decision: input.decision, status: p.status },
     })
@@ -1554,7 +1554,7 @@ class InMemorySitePayRepo implements SitePayRepo {
     }
     this.adminAudits.push({
       adminId: input.adminId,
-      action: 'site_pay_patrol_alert_resolve',
+      action: 'site_pay.patrol_alert.resolve',
       target: `site_pay_alert:${a.id}`,
       after: { action: input.action },
     })
@@ -1685,16 +1685,16 @@ describe('SitePay Core — Fee precision, ledger (#22), audit actions (#15) & Bi
 
   test('registers all 10 tx admin audit actions & unified 15-item LEDGER_REASONS matching 141001 SQL', () => {
     const expectedActions = [
-      'site_pay_application_decide',
-      'site_pay_site_status_update',
-      'site_pay_payout_claim',
-      'site_pay_payout_decide',
-      'site_pay_payout_reconcile',
-      'site_pay_patrol_alert_resolve',
-      'site_pay_order_refund',
-      'site_pay_refund_confirm',
-      'site_pay_manual_patrol',
-      'site_pay_ai_review_trigger',
+      'site_pay.application.decide',
+      'site_pay.site.status_update',
+      'site_pay.payout.claim',
+      'site_pay.payout.decide',
+      'site_pay.payout.reconcile',
+      'site_pay.patrol_alert.resolve',
+      'site_pay.order.refund',
+      'site_pay.refund.confirm',
+      'site_pay.patrol.manual',
+      'site_pay.ai_review.trigger',
     ] as const
     for (const action of expectedActions) {
       assert.deepEqual(ADMIN_AUDIT_ACTIONS[action], { kind: 'write', mode: 'tx' })
@@ -1834,7 +1834,7 @@ describe('SitePay Core — T2 Audit & Final Review Fixes (#01-#15, #18-#20)', ()
       client: {
         async createQr(input) {
           return {
-            qrcodeUrl: 'https://hupi.test/qr.png',
+            qrcodeUrl: 'https://api.xunhupay.com/qr.png',
             mobileUrl: null,
             providerOrder: `hupi_prepay_${input.orderNo}`,
             raw: {},
@@ -1928,7 +1928,7 @@ describe('SitePay Core — T2 Audit & Final Review Fixes (#01-#15, #18-#20)', ()
     assert.equal(confirmed.order.status, 'refunded')
     assert.equal(confirmed.refund.status, 'refunded')
     assert.equal(confirmed.refund.manualReceiptNo, 'WX-MANUAL-RCPT-001')
-    assert.ok(repo.adminAudits.some((a) => a.action === 'site_pay_refund_confirm'))
+    assert.ok(repo.adminAudits.some((a) => a.action === 'site_pay.refund.confirm'))
   })
 
   test('#01 P0: Auto-provider refund 5xx/ABNORMAL keeps reserve frozen, unsent crash recovery resends on not_found, manual confirm gated by forceReconcile', async () => {
@@ -2300,7 +2300,7 @@ describe('SitePay Core — T2 Audit & Final Review Fixes (#01-#15, #18-#20)', ()
     })
     assert.equal(reopened.status, 'pending_admin')
     assert.equal(reopened.claimedByAdminId, null)
-    assert.ok(repo.adminAudits.some((a) => a.action === 'site_pay_payout_reconcile'))
+    assert.ok(repo.adminAudits.some((a) => a.action === 'site_pay.payout.reconcile'))
 
     // Re-claim, expire again, then reconcile confirm_paid -> settled with unique reference
     await service.adminClaimPayout(2, p1.id)
@@ -2852,5 +2852,225 @@ describe('SitePay Core — WeChat Pay V3 (#23/#01/#02), Sweeper & 4-step Migrati
 
     assert.equal(parseYuanDecimalToCents('12.34'), 1234n)
     assert.equal(parseYuanDecimalToCents('1e2'), null)
+  })
+
+  test('T2 P0-2, P1-2, P1-3 & P1-7: strict queryOrder receipt binding, unsigned 204/404 closeOrder re-query, and H5/checkout HTTPS domain allowlist', async () => {
+    const merchantKeys = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    })
+    const platformKeys = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    })
+    const apiV3Key = '0123456789abcdef0123456789abcdef'
+    const fixedNowSec = 1765280000
+
+    function makeResp(
+      bodyObj: Record<string, unknown> | null,
+      opts?: { status?: number; unsigned?: boolean },
+    ): Response {
+      const status = opts?.status ?? 200
+      const bodyText = bodyObj === null ? '' : JSON.stringify(bodyObj)
+      if (opts?.unsigned) {
+        return new Response(status === 204 && bodyObj === null ? null : bodyText, {
+          status,
+          headers: bodyObj === null ? {} : { 'content-type': 'application/json' },
+        })
+      }
+      const ts = String(fixedNowSec)
+      const nonce = 'sp-nonce-1'
+      const sig = createSign('RSA-SHA256')
+        .update(`${ts}\n${nonce}\n${bodyText}\n`, 'utf8')
+        .sign(platformKeys.privateKey, 'base64')
+      const headers = new Headers({
+        'wechatpay-timestamp': ts,
+        'wechatpay-nonce': nonce,
+        'wechatpay-signature': sig,
+        'wechatpay-serial': 'PUB_SP_01',
+      })
+      if (bodyObj !== null) headers.set('content-type', 'application/json')
+      return new Response(status === 204 && bodyObj === null ? null : bodyText, { status, headers })
+    }
+
+    let h5ResponseUrl = 'https://wx.tenpay.com/cgi-bin/mmpayweb-bin/checkmweb?prepay_id=1'
+    let queryBody: Record<string, unknown> = {}
+    let queryStatus = 200
+    let queryUnsigned = false
+    let closeStatus = 204
+    let closeUnsigned = true
+    let closeBody: Record<string, unknown> | null = null
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      if (url.includes('/v3/pay/transactions/h5')) {
+        return makeResp({ h5_url: h5ResponseUrl })
+      }
+      if (url.endsWith('/close')) {
+        return makeResp(closeBody, { status: closeStatus, unsigned: closeUnsigned })
+      }
+      return makeResp(queryBody, { status: queryStatus, unsigned: queryUnsigned })
+    }
+
+    // Production without publicKeyId fails fast (P1-3)
+    assert.throws(
+      () =>
+        new WeChatPayV3Provider({
+          mchId: '1900000109',
+          appId: 'wx1234567890',
+          serialNo: 'SERIAL_MCH_01',
+          notifyUrl: 'https://openclaude.example/api/site-pay/callbacks/wechat',
+          apiV3Key,
+          privateKeyPem: merchantKeys.privateKey,
+          publicKeyPem: platformKeys.publicKey,
+          nodeEnv: 'production',
+        }),
+      /publicKeyId/,
+    )
+
+    const wx = new WeChatPayV3Provider({
+      mchId: '1900000109',
+      appId: 'wx1234567890',
+      serialNo: 'SERIAL_MCH_01',
+      notifyUrl: 'https://openclaude.example/api/site-pay/callbacks/wechat',
+      apiV3Key,
+      privateKeyPem: merchantKeys.privateKey,
+      publicKeyId: 'PUB_SP_01',
+      publicKeyPem: platformKeys.publicKey,
+      nodeEnv: 'production',
+      nowSec: () => fixedNowSec,
+      fetchImpl: mockFetch,
+    })
+
+    // P1-7: WeChat H5 URL allowlist
+    const okH5 = await wx.createCheckout({
+      orderNo: 'SP-H5-OK',
+      amountCents: 1000n,
+      title: 'H5 商品',
+      scene: 'h5',
+    })
+    assert.equal(okH5.h5Url, h5ResponseUrl)
+
+    for (const badUrl of [
+      'https://evil.example.com/pay',
+      'https://evil-tenpay.com/pay',
+      'http://wx.tenpay.com/pay',
+      'https://user:pass@wx.tenpay.com/pay',
+      'https://weixin.qq.com.evil.com/pay',
+    ]) {
+      h5ResponseUrl = badUrl
+      await expectSitePayError(
+        () => wx.createCheckout({ orderNo: 'SP-H5-BAD', amountCents: 1000n, title: 'H5', scene: 'h5' }),
+        502,
+        'WECHAT_PAY_INVALID_H5_URL',
+      )
+    }
+
+    // P0-2: queryOrder strictly rejects cross-order / wrong-merchant / wrong-currency receipts
+    queryStatus = 200
+    queryUnsigned = false
+    queryBody = {
+      mchid: '1900000109',
+      appid: 'wx1234567890',
+      out_trade_no: 'SP-OTHER-ORDER',
+      transaction_id: '420001',
+      trade_state: 'SUCCESS',
+      amount: { total: 1000, currency: 'CNY' },
+    }
+    assert.equal((await wx.queryOrder('SP-TARGET-1')).status, 'unknown')
+
+    queryBody = {
+      mchid: '1900000109',
+      appid: 'wx1234567890',
+      out_trade_no: 'SP-TARGET-1',
+      transaction_id: '420001',
+      trade_state: 'SUCCESS',
+      amount: { total: 1000, currency: 'USD' },
+    }
+    assert.equal((await wx.queryOrder('SP-TARGET-1')).status, 'unknown')
+
+    // P1-2: unsigned 204 on /close MUST re-query and NOT confirm closed if still NOTPAY or arbitrary 404
+    closeStatus = 204
+    closeUnsigned = true
+    queryStatus = 200
+    queryBody = {
+      mchid: '1900000109',
+      appid: 'wx1234567890',
+      out_trade_no: 'SP-TARGET-1',
+      trade_state: 'NOTPAY',
+    }
+    assert.equal((await wx.closeOrder('SP-TARGET-1')).closed, false)
+
+    queryStatus = 404
+    queryUnsigned = true
+    queryBody = { code: 'ORDERNOTEXIST' }
+    assert.equal((await wx.closeOrder('SP-TARGET-1')).closed, false)
+
+    queryStatus = 404
+    queryUnsigned = false
+    queryBody = { code: 'ORDERNOTEXIST' }
+    assert.equal((await wx.closeOrder('SP-TARGET-1')).closed, true)
+
+    queryStatus = 200
+    queryUnsigned = false
+    queryBody = {
+      mchid: '1900000109',
+      appid: 'wx1234567890',
+      out_trade_no: 'SP-TARGET-1',
+      trade_state: 'CLOSED',
+    }
+    assert.equal((await wx.closeOrder('SP-TARGET-1')).closed, true)
+
+    // P1-7: HupijiaoSiteProvider checkout URL allowlist
+    let hupiQr = 'https://api.xunhupay.com/qr/1'
+    let hupiH5 = 'https://pay.dpweixin.com/pay/1'
+    const hupi = new HupijiaoSiteProvider({
+      appId: '20190001',
+      appSecret: 'secret_hupi',
+      notifyUrl: 'https://openclaude.example/api/site-pay/callbacks/hupijiao',
+      endpoint: 'https://custom-hupi.internal',
+      nodeEnv: 'production',
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            errcode: 0,
+            url_qrcode: hupiQr,
+            url: hupiH5,
+            open_order_id: 'hp_1',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    })
+    const okHupi = await hupi.createCheckout({
+      orderNo: 'SP-HP-1',
+      amountCents: 1000n,
+      title: 'HP',
+      scene: 'native',
+    })
+    assert.equal(okHupi.h5Url, hupiH5)
+
+    // Endpoint host itself is allowed over HTTPS
+    hupiH5 = 'https://custom-hupi.internal/checkout/1'
+    assert.equal(
+      (await hupi.createCheckout({ orderNo: 'SP-HP-2', amountCents: 1000n, title: 'HP', scene: 'h5' }))
+        .h5Url,
+      hupiH5,
+    )
+
+    for (const badH5 of [
+      'http://api.xunhupay.com/pay',
+      'https://evil-xunhupay.com/pay',
+      'https://user:pass@api.xunhupay.com/pay',
+      'https://evil.example.com/pay',
+    ]) {
+      hupiH5 = badH5
+      await expectSitePayError(
+        () => hupi.createCheckout({ orderNo: 'SP-HP-BAD', amountCents: 1000n, title: 'HP', scene: 'h5' }),
+        502,
+        'HUPIJIAO_INVALID_H5_URL',
+      )
+    }
   })
 })

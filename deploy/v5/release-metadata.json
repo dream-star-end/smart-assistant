@@ -220,7 +220,15 @@
     "20261207095951_gemini_oauth_egress_fk_not_valid",
     "20261207095952_gemini_oauth_egress_fk_validate",
     "20261208160000_config_sync_bus",
-    "20261208160001_tape_payload_compression_and_tier"
+    "20261208160001_tape_payload_compression_and_tier",
+    "20261209141000_site_pay_plan_b",
+    "20261209141001_site_pay_credit_ledger_add_check",
+    "20261209141002_site_pay_credit_ledger_validate",
+    "20261209141003_site_pay_credit_ledger_swap",
+    "20261209150001_orders_provider_add_check",
+    "20261209150002_orders_provider_validate",
+    "20261209150003_orders_provider_swap",
+    "20261209150004_orders_provider_order_unique_idx"
   ],
   "capabilities": [
     "sessions-store-pg-v1",

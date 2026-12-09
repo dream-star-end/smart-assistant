@@ -124,7 +124,7 @@ describe("plans", () => {
     // veteran 走完一次完整付款 → 进入"老用户"状态
     const { order } = await createPendingOrder({ userId: veteran, planCode: "plan-100" });
     await markOrderPaid({
-      orderNo: order.order_no, providerOrder: "TX_VET", callbackPayload: { status: "OD" },
+      orderNo: order.order_no, providerOrder: "TX_VET", expectedProvider: order.provider, callbackPayload: { status: "OD" },
     });
 
     const newPlans = await listPlans({ userId: newbie });
@@ -188,7 +188,7 @@ describe("createPendingOrder", () => {
     // 先让用户成为"老用户":付一次 plan-100
     const { order } = await createPendingOrder({ userId: uid, planCode: "plan-100" });
     await markOrderPaid({
-      orderNo: order.order_no, providerOrder: "TX_VET2", callbackPayload: { status: "OD" },
+      orderNo: order.order_no, providerOrder: "TX_VET2", expectedProvider: order.provider, callbackPayload: { status: "OD" },
     });
     // 现在再买 plan-10 应该被拒
     await assert.rejects(
@@ -216,6 +216,7 @@ describe("markOrderPaid", () => {
     const r = await markOrderPaid({
       orderNo: order.order_no,
       providerOrder: "WX_TX_1",
+      expectedProvider: order.provider,
       callbackPayload: { status: "OD", total_fee: "10.00" },
     });
     assert.equal(r.newlyPaid, true);
@@ -258,10 +259,10 @@ describe("markOrderPaid", () => {
     const uid = await makeUser("pay-idempotent@example.com", 0n);
     const { order } = await createPendingOrder({ userId: uid, planCode: "plan-10" });
     const r1 = await markOrderPaid({
-      orderNo: order.order_no, providerOrder: "TX_1", callbackPayload: { status: "OD" },
+      orderNo: order.order_no, providerOrder: "TX_1", expectedProvider: order.provider, callbackPayload: { status: "OD" },
     });
     const r2 = await markOrderPaid({
-      orderNo: order.order_no, providerOrder: "TX_1", callbackPayload: { status: "OD", dup: true },
+      orderNo: order.order_no, providerOrder: "TX_1", expectedProvider: order.provider, callbackPayload: { status: "OD", dup: true },
     });
     assert.equal(r1.newlyPaid, true);
     assert.equal(r2.newlyPaid, false);
@@ -285,7 +286,7 @@ describe("markOrderPaid", () => {
     // 手动把订单推到 expired
     await query("UPDATE orders SET status='expired' WHERE id=$1", [order.id.toString()]);
     await assert.rejects(
-      markOrderPaid({ orderNo: order.order_no, callbackPayload: { status: "OD" } }),
+      markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: { status: "OD" } }),
       (err: unknown) => err instanceof InvalidOrderStateError && (err as InvalidOrderStateError).currentStatus === "expired",
     );
     const u = await query<{ credits: string }>(
@@ -308,6 +309,7 @@ describe("markOrderPaid", () => {
     );
     const r = await markOrderPaid({
       orderNo: order.order_no,
+      expectedProvider: order.provider,
       callbackPayload: { status: "OD" },
     });
     assert.equal(r.newlyPaid, true);
@@ -323,8 +325,8 @@ describe("markOrderPaid", () => {
     const uid = await makeUser("pay-race@example.com", 0n);
     const { order } = await createPendingOrder({ userId: uid, planCode: "plan-10" });
     const results = await Promise.all([
-      markOrderPaid({ orderNo: order.order_no, callbackPayload: { i: 1 } }),
-      markOrderPaid({ orderNo: order.order_no, callbackPayload: { i: 2 } }),
+      markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: { i: 1 } }),
+      markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: { i: 2 } }),
     ]);
     const firsts = results.filter((r) => r.newlyPaid);
     assert.equal(firsts.length, 1, "exactly 1 should be newlyPaid");
@@ -348,7 +350,7 @@ describe("expirePendingOrders", () => {
     const { order: future } = await createPendingOrder({ userId: uid, planCode: "plan-10" });
     // 已 paid 的订单(造一个 pending 然后 markPaid)
     const { order: paid } = await createPendingOrder({ userId: uid, planCode: "plan-10" });
-    await markOrderPaid({ orderNo: paid.order_no, callbackPayload: { ok: 1 } });
+    await markOrderPaid({ orderNo: paid.order_no, expectedProvider: paid.provider, callbackPayload: { ok: 1 } });
 
     const affected = await expirePendingOrders();
     assert.ok(affected >= 1);
@@ -375,7 +377,7 @@ describe("P2b 订单履约原子性", () => {
       await query(`CREATE TRIGGER p2b_fail_paid BEFORE UPDATE ON orders FOR EACH ROW
         WHEN (NEW.status = 'paid') EXECUTE FUNCTION p2b_fail_paid()`);
       await assert.rejects(
-        markOrderPaid({ orderNo: order.order_no, callbackPayload: { status: "OD" } }),
+        markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: { status: "OD" } }),
         /p2b injected failure/,
       );
     } finally {
@@ -388,7 +390,7 @@ describe("P2b 订单履约原子性", () => {
     assert.equal(l.rows[0].cnt, "0", "ledger row rolled back");
     assert.equal((await getOrderByNo(order.order_no))?.status, "pending");
 
-    const r = await markOrderPaid({ orderNo: order.order_no, callbackPayload: { status: "OD" } });
+    const r = await markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: { status: "OD" } });
     assert.equal(r.newlyPaid, true);
     const u2 = await query<{ credits: string }>("SELECT credits::text AS credits FROM users WHERE id=$1", [uid]);
     assert.equal(u2.rows[0].credits, "1000");
@@ -407,7 +409,7 @@ describe("P2b 订单履约原子性", () => {
         nowFn: () => new Date(Date.now() - 30 * 60 * 1000),
       });
       const [paid, expirer] = await Promise.allSettled([
-        markOrderPaid({ orderNo: order.order_no, callbackPayload: { i } }),
+        markOrderPaid({ orderNo: order.order_no, expectedProvider: order.provider, callbackPayload: { i } }),
         expirePendingOrders(),
       ]);
       assert.equal(expirer.status, "fulfilled", String(expirer.status === "rejected" && expirer.reason));

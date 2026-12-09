@@ -334,6 +334,19 @@ export const DURABLE_TABLES: readonly string[] = [
   "config_sync_epoch",
   // OCV5-1155 (20261208160000): low-volume admin system_settings change history for diff/rollback.
   "system_settings_history",
+  // OCV5-1172 (20261209141000): Site Pay Plan B durable financial, ledger, config, and alert tables.
+  // Creator earning ledger is append-only (cel_no_update/cel_no_delete); orders, refunds, payouts,
+  // transfers, and alerts are authoritative billing/compliance records with no age-based sweep.
+  "site_payment_configs",
+  "site_payment_applications",
+  "site_pay_daily_usage",
+  "site_payment_orders",
+  "site_pay_refunds",
+  "site_creator_accounts",
+  "creator_earning_ledger",
+  "site_earnings_transfers",
+  "creator_payout_requests",
+  "site_pay_patrol_alerts",
 ] as const;
 
 /**

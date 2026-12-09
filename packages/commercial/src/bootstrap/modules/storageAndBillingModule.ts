@@ -31,11 +31,7 @@ import { setPlatformFlashFallbackKey } from "../../http/proxy/shared.js";
 import { staticProviderKeysFromConfig } from "../../http/proxy/staticProviderMeta.js";
 import { literatureSkillSlotProvider } from "../../literatureSkill.js";
 import { rootLogger } from "../../logging/logger.js";
-import {
-  createHttpHupijiaoClient,
-  type HupijiaoClient,
-  type HupijiaoConfig,
-} from "../../payment/hupijiao/client.js";
+import { createPaymentGatewayFromConfig } from "../../payment/gateway.js";
 import { createDualMasterLeadership } from "../leaderBundleBootstrap.js";
 import type { CommercialBootstrapModule } from "../moduleRegistry.js";
 import { installPgSessionsRuntimeDeps } from "../pgSessionsRuntimeDeps.js";
@@ -315,21 +311,31 @@ export function createStorageAndBillingModule(): CommercialBootstrapModule<Comme
       setPlatformFlashFallbackKey(cfg.DEEPSEEK_API_KEY);
       ctx.gatewayHooks.setLiteratureSkillProvider(literatureSkillSlotProvider);
 
-      let hupijiao: HupijiaoClient | undefined;
-      let hupijiaoConfig: Pick<HupijiaoConfig, "appId" | "appSecret"> | undefined;
-      if (cfg.HUPIJIAO_APP_ID && cfg.HUPIJIAO_APP_SECRET && cfg.HUPIJIAO_CALLBACK_URL) {
-        const fullCfg: HupijiaoConfig = {
-          appId: cfg.HUPIJIAO_APP_ID,
-          appSecret: cfg.HUPIJIAO_APP_SECRET,
-          notifyUrl: cfg.HUPIJIAO_CALLBACK_URL,
-          returnUrl: cfg.HUPIJIAO_RETURN_URL,
-          endpoint: cfg.HUPIJIAO_ENDPOINT,
-        };
-        hupijiao = createHttpHupijiaoClient(fullCfg);
-        hupijiaoConfig = { appId: fullCfg.appId, appSecret: fullCfg.appSecret };
-      }
-      ctx.hupijiao = hupijiao;
-      ctx.hupijiaoConfig = hupijiaoConfig;
+      const paymentGateway = createPaymentGatewayFromConfig({
+        NODE_ENV: env.NODE_ENV,
+        PAYMENT_PROVIDER: cfg.PAYMENT_PROVIDER,
+        PUBLIC_BASE_URL: env.COMMERCIAL_BASE_URL,
+        WECHAT_PAY_MCH_ID: cfg.WECHAT_PAY_MCH_ID,
+        WECHAT_PAY_APP_ID: cfg.WECHAT_PAY_APP_ID,
+        WECHAT_PAY_SERIAL_NO: cfg.WECHAT_PAY_SERIAL_NO,
+        WECHAT_PAY_API_V3_KEY: cfg.WECHAT_PAY_API_V3_KEY,
+        WECHAT_PAY_PRIVATE_KEY_PEM: cfg.WECHAT_PAY_PRIVATE_KEY_PEM,
+        WECHAT_PAY_PRIVATE_KEY_PATH: cfg.WECHAT_PAY_PRIVATE_KEY_PATH,
+        WECHAT_PAY_PUBLIC_KEY_ID: cfg.WECHAT_PAY_PUBLIC_KEY_ID,
+        WECHAT_PAY_PUBLIC_KEY_PEM: cfg.WECHAT_PAY_PUBLIC_KEY_PEM,
+        WECHAT_PAY_PUBLIC_KEY_PATH: cfg.WECHAT_PAY_PUBLIC_KEY_PATH,
+        WECHAT_PAY_NOTIFY_URL: cfg.WECHAT_PAY_NOTIFY_URL,
+        WECHAT_PAY_ENDPOINT: cfg.WECHAT_PAY_ENDPOINT,
+        HUPIJIAO_APP_ID: cfg.HUPIJIAO_APP_ID,
+        HUPIJIAO_APP_SECRET: cfg.HUPIJIAO_APP_SECRET,
+        HUPIJIAO_CALLBACK_URL: cfg.HUPIJIAO_CALLBACK_URL,
+        HUPIJIAO_RETURN_URL: cfg.HUPIJIAO_RETURN_URL,
+        HUPIJIAO_ENDPOINT: cfg.HUPIJIAO_ENDPOINT,
+      });
+      ctx.paymentGateway = paymentGateway;
+      ctx.wechatPay = paymentGateway.wechatPay;
+      ctx.hupijiao = paymentGateway.hupijiao;
+      ctx.hupijiaoConfig = paymentGateway.hupijiaoConfig;
       ctx.preCheckRedis = wrapIoredisForPreCheck(redis);
     },
     dispose(ctx) {

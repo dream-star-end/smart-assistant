@@ -1668,11 +1668,61 @@ export class SitePayService {
         if (prov?.queryOrder) {
           const q = await prov.queryOrder(ord.orderNo)
           if (q.status === 'paid') {
-            if (q.amountCents === ord.amountCents && q.providerOrder) {
+            const providerOrderTrimmed =
+              typeof q.providerOrder === 'string' && q.providerOrder.trim().length > 0
+                ? q.providerOrder.trim()
+                : null
+            const rawObj = q.raw && typeof q.raw === 'object' ? q.raw : {}
+            const rawOutTradeNo =
+              typeof rawObj.out_trade_no === 'string' ? rawObj.out_trade_no.trim() : null
+            const rawMchId = typeof rawObj.mchid === 'string' ? rawObj.mchid.trim() : null
+            const rawAppId = typeof rawObj.appid === 'string' ? rawObj.appid.trim() : null
+            const rawAmount =
+              rawObj.amount && typeof rawObj.amount === 'object'
+                ? (rawObj.amount as Record<string, unknown>)
+                : null
+            const rawCurrency = rawAmount?.currency
+            const wechatPubCfg =
+              'publicConfig' in prov &&
+              prov.publicConfig &&
+              typeof prov.publicConfig === 'object'
+                ? (prov.publicConfig as { mchId?: string; appId?: string })
+                : null
+
+            let receiptBindingOk =
+              q.amountCents === ord.amountCents && providerOrderTrimmed !== null
+            let bindingFailureReason: string | null = null
+            if (!receiptBindingOk) {
+              bindingFailureReason = 'amount_or_provider_order_invalid'
+            } else if (ord.provider === 'wechat_v3') {
+              if (q.signatureVerified !== true) {
+                receiptBindingOk = false
+                bindingFailureReason = 'signature_not_verified'
+              } else if (rawOutTradeNo !== ord.orderNo) {
+                receiptBindingOk = false
+                bindingFailureReason = `out_trade_no_mismatch:${rawOutTradeNo ?? '<missing>'}`
+              } else if (rawCurrency !== 'CNY') {
+                receiptBindingOk = false
+                bindingFailureReason = `currency_mismatch:${String(rawCurrency ?? '<missing>')}`
+              } else if (wechatPubCfg) {
+                if (rawMchId !== wechatPubCfg.mchId) {
+                  receiptBindingOk = false
+                  bindingFailureReason = `mchid_mismatch:${rawMchId ?? '<missing>'}`
+                } else if (rawAppId !== wechatPubCfg.appId) {
+                  receiptBindingOk = false
+                  bindingFailureReason = `appid_mismatch:${rawAppId ?? '<missing>'}`
+                }
+              } else if (!rawMchId || !rawAppId) {
+                receiptBindingOk = false
+                bindingFailureReason = 'missing_mchid_or_appid'
+              }
+            }
+
+            if (receiptBindingOk && providerOrderTrimmed && q.amountCents !== null && q.amountCents !== undefined) {
               const settled = await this.repo.markOrderPaidAndFreezeTx({
                 orderNo: ord.orderNo,
                 provider: ord.provider,
-                providerOrder: q.providerOrder,
+                providerOrder: providerOrderTrimmed,
                 expectedAmountCents: q.amountCents,
                 providerPaidAt: q.paidAt ?? now,
                 allowLateExpiredOrCanceledCompensation: true,
@@ -1683,20 +1733,24 @@ export class SitePayService {
                 await this.evaluateAndRecordL1Risk(settled.order, now)
               }
             } else {
-              // #02: Paid on provider with amount/trade-id mismatch -> critical alert, DO NOT close or release quota!
+              // #02 / P0-2: Paid on provider with receipt/amount/trade-id mismatch -> critical alert, DO NOT settle or release quota!
               await this.repo.createPatrolAlert({
                 siteId: ord.siteId,
                 slug: ord.slug,
                 ownerUserId: ord.ownerUserId,
                 source: 'l1_realtime',
                 severity: 'critical',
-                title: `超期查单金额/流水异常（订单 ${ord.orderNo}）`,
-                plainSummary: `订单 ${ord.orderNo} 在渠道已支付但金额或交易号异常（预期 ${ord.amountCents.toString()} 分，渠道返回 ${q.amountCents?.toString() ?? '未知'} 分），已挂账待人工对账。`,
+                title: `超期查单交易要素/金额异常（订单 ${ord.orderNo}）`,
+                plainSummary: `订单 ${ord.orderNo} 在渠道已支付但交易要素或金额校验失败（${bindingFailureReason ?? 'unknown'}；预期 ${ord.amountCents.toString()} 分，渠道返回 ${q.amountCents?.toString() ?? '未知'} 分），已挂账待人工对账。`,
                 evidence: {
                   orderNo: ord.orderNo,
+                  reason: bindingFailureReason,
                   expectedAmountCents: ord.amountCents.toString(),
                   providerAmountCents: q.amountCents?.toString() ?? null,
-                  providerOrder: q.providerOrder ?? null,
+                  providerOrder: providerOrderTrimmed,
+                  rawOutTradeNo,
+                  rawMchId,
+                  rawAppId,
                 },
                 autoAction: 'amount_mismatch_held',
                 now,
@@ -1704,10 +1758,10 @@ export class SitePayService {
             }
             continue
           }
-          if (q.status === 'closed') {
+          if ((q.status === 'closed' || q.status === 'not_found') && q.signatureVerified !== false) {
             confirmedClosed = true
-          } else if (q.status === 'unknown') {
-            // Provider state unknown: keep pending & daily quota exposure
+          } else if (q.status === 'unknown' || q.signatureVerified === false) {
+            // Provider state unknown or unverified: keep pending & daily quota exposure
             continue
           }
         }

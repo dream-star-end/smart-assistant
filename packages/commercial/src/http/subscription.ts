@@ -37,7 +37,10 @@ import {
 import { listOrgSubscriptionPlans } from "../org/orgSubscriptions.js";
 import { getBalanceBreakdown } from "../billing/spend.js";
 import { createPackOrder, createSubscriptionOrder } from "../payment/orders.js";
-import { HupijiaoError } from "../payment/hupijiao/client.js";
+import {
+  isPaymentUpstreamError,
+  resolvePaymentGatewayFromDeps,
+} from "../payment/gateway.js";
 import { recordQrIssueFailure } from "../payment/qrIssueFailure.js";
 import { recordProductFrictionEvent } from "../productFriction/events.js";
 
@@ -159,7 +162,7 @@ function parsePlanCode(body: unknown): string {
   return raw;
 }
 
-/** 创建订阅/升档订单 + 调虎皮椒拿二维码，统一回包（与 payment/hupi/create 同形）。 */
+/** 创建订阅/升档订单 + 调当前激活支付通道拿二维码，统一回包（与 payment/create 同形）。 */
 async function createOrderAndQr(
   deps: CommercialHttpDeps,
   args: {
@@ -173,8 +176,9 @@ async function createOrderAndQr(
   },
   res: ServerResponse,
 ): Promise<void> {
-  if (!deps.hupijiao) {
-    throw new HttpError(503, "PAYMENT_NOT_READY", "hupijiao client is not configured");
+  const gateway = resolvePaymentGatewayFromDeps(deps);
+  if (!gateway.ready || !gateway.activeProvider) {
+    throw new HttpError(503, "PAYMENT_NOT_READY", "payment gateway is not configured");
   }
   const order = await createSubscriptionOrder({
     userId: args.userId,
@@ -183,6 +187,7 @@ async function createOrderAndQr(
     fromPlanCode: args.fromPlanCode ?? null,
     amountCents: args.amountCents,
     credits: args.credits,
+    provider: gateway.activeProvider,
   });
   await recordProductFrictionEvent({
     correlation: order.order_no,
@@ -194,15 +199,17 @@ async function createOrderAndQr(
   }).catch(() => {});
   let qr: { qrcodeUrl: string; mobileUrl: string | null };
   try {
-    qr = await deps.hupijiao.createQr({
+    qr = await gateway.createCheckoutQr({
       orderNo: order.order_no,
       amountCents: order.amount_cents,
       title: args.title,
       attach: `user:${args.userId}`,
+      expiresAt: order.expires_at,
+      provider: order.provider,
     });
   } catch (err) {
     await recordQrIssueFailure(order);
-    if (err instanceof HupijiaoError) throw new HttpError(502, err.code, err.message);
+    if (isPaymentUpstreamError(err)) throw new HttpError(502, err.code, err.message);
     throw err;
   }
   sendJson(res, 200, {
@@ -211,6 +218,7 @@ async function createOrderAndQr(
       order_no: order.order_no,
       qrcode_url: qr.qrcodeUrl,
       mobile_url: qr.mobileUrl,
+      provider: order.provider,
       amount_cents: order.amount_cents.toString(),
       credits: order.credits.toString(),
       expires_at: order.expires_at.toISOString(),
@@ -274,15 +282,19 @@ export async function handleBuyPack(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   const user = await requireAuth(req, deps.jwtSecret);
-  if (!deps.hupijiao) {
-    throw new HttpError(503, "PAYMENT_NOT_READY", "hupijiao client is not configured");
+  const gateway = resolvePaymentGatewayFromDeps(deps);
+  if (!gateway.ready || !gateway.activeProvider) {
+    throw new HttpError(503, "PAYMENT_NOT_READY", "payment gateway is not configured");
   }
   const rlCfg = deps.rateLimits?.hupiCreate ?? DEFAULT_RATE_LIMITS.hupiCreate;
   await enforceRateLimit(deps, rlCfg, `user:${user.id}`);
 
   // 有效期内桶承载加量包；先确保有订阅行（履约侧也会就地兜底，但此处提前 bootstrap 更直观）。
   await ensureFreeSubscription(user.id);
-  const { order, plan } = await createPackOrder({ userId: user.id });
+  const { order, plan } = await createPackOrder({
+    userId: user.id,
+    provider: gateway.activeProvider,
+  });
   await recordProductFrictionEvent({
     correlation: order.order_no,
     userId: order.user_id,
@@ -294,15 +306,17 @@ export async function handleBuyPack(
 
   let qr: { qrcodeUrl: string; mobileUrl: string | null };
   try {
-    qr = await deps.hupijiao.createQr({
+    qr = await gateway.createCheckoutQr({
       orderNo: order.order_no,
       amountCents: order.amount_cents,
       title: plan.label,
       attach: `user:${user.id}`,
+      expiresAt: order.expires_at,
+      provider: order.provider,
     });
   } catch (e) {
     await recordQrIssueFailure(order);
-    if (e instanceof HupijiaoError) throw new HttpError(502, e.code, e.message);
+    if (isPaymentUpstreamError(e)) throw new HttpError(502, e.code, e.message);
     throw e;
   }
   sendJson(res, 200, {
@@ -311,6 +325,7 @@ export async function handleBuyPack(
       order_no: order.order_no,
       qrcode_url: qr.qrcodeUrl,
       mobile_url: qr.mobileUrl,
+      provider: order.provider,
       amount_cents: order.amount_cents.toString(),
       credits: order.credits.toString(),
       expires_at: order.expires_at.toISOString(),
