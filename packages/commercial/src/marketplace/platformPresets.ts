@@ -20,15 +20,41 @@ import {
   listApprovedForSearch,
   marketplaceAgentsEnabled,
 } from './marketplaceDb.js'
+import { query } from '../db/queries.js'
 import {
+  PLATFORM_ADMIN_AGENT_SLUGS,
   PLATFORM_GENERAL_AGENT_SLUGS,
   PLATFORM_RESEARCH_AGENT_SLUGS,
 } from './seedPlatformAgents.js'
 
-/** 当前生效的平台预设 agent slug 集(含渠道与科研门控;fail-soft:研究配置读失败按关闭算)。 */
-export async function platformPresetAgentSlugs(): Promise<string[]> {
+/**
+ * 实时核验 userId 是否为 active 管理员(users.role='admin' AND status='active' AND deleted_at IS NULL)。
+ * 管理员专属预设(platform-admin-ops)的可见/下发/执行门控共用此单一权威;
+ * 任何异常/非法 id 一律 fail-closed 为 false(普通租户物理不可见)。
+ */
+export async function isActiveAdminUser(userId: number | bigint | string): Promise<boolean> {
+  const id = String(userId)
+  if (!/^[1-9][0-9]{0,18}$/.test(id)) return false
+  try {
+    const r = await query<{ ok: number }>(
+      "SELECT 1 AS ok FROM users WHERE id = $1::bigint AND role = 'admin' AND status = 'active' AND deleted_at IS NULL",
+      [id],
+    )
+    return r.rows.length === 1
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 当前生效的平台预设 agent slug 集(含渠道与科研门控;fail-soft:研究配置读失败按关闭算)。
+ * `includeAdmin` 默认 false:管理员专属预设(platform-admin-ops)对既有无参调用零暴露;
+ * 只有调用方已实时核验管理员身份(isActiveAdminUser)后才可传 true。
+ */
+export async function platformPresetAgentSlugs(opts?: { includeAdmin?: boolean }): Promise<string[]> {
   if (!marketplaceAgentsEnabled()) return []
   const slugs = [...PLATFORM_GENERAL_AGENT_SLUGS]
+  if (opts?.includeAdmin === true) slugs.push(...PLATFORM_ADMIN_AGENT_SLUGS)
   try {
     const rc = await getResearchConfigPublic()
     if (rc.enabled) slugs.push(...PLATFORM_RESEARCH_AGENT_SLUGS)
@@ -40,7 +66,11 @@ export async function platformPresetAgentSlugs(): Promise<string[]> {
 
 /** 同步版判定(不含科研门控信息时不可用;调用方持有 slugs 集时用 Set 判断)。 */
 export function isPresetCandidateSlug(slug: string): boolean {
-  return PLATFORM_GENERAL_AGENT_SLUGS.includes(slug) || PLATFORM_RESEARCH_AGENT_SLUGS.includes(slug)
+  return (
+    PLATFORM_GENERAL_AGENT_SLUGS.includes(slug) ||
+    PLATFORM_RESEARCH_AGENT_SLUGS.includes(slug) ||
+    PLATFORM_ADMIN_AGENT_SLUGS.includes(slug)
+  )
 }
 
 /**
@@ -68,6 +98,7 @@ export async function listMarketBrowseCatalog(
   if (kind === 'connector')
     return rows.filter((row) => !isDefaultConnectorArtifact(row.slug, row.artifactHash))
   if (kind !== 'agent') return rows
-  const presetSet = new Set(await platformPresetAgentSlugs())
-  return presetSet.size > 0 ? rows.filter((r) => !presetSet.has(r.slug)) : rows
+  // 公共市场目录对所有人(含管理员)都剔除预设与管理员专属预设:后者只经 my-agents 下发,永不进公共浏览/搜索。
+  const presetSet = new Set([...(await platformPresetAgentSlugs()), ...PLATFORM_ADMIN_AGENT_SLUGS])
+  return rows.filter((r) => !presetSet.has(r.slug))
 }

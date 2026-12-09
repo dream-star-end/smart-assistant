@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Badge, Button, Input, Switch, useToast } from "../../../components/ui";
 import { SelectFilter } from "../../components";
-import { fmtCompactNum, fmtDateTime, usageLine } from "./helpers";
+import { fmtCompactNum, fmtDateTime, fmtYuanPerMtok, usageLine } from "./helpers";
 import {
   type Inflight,
   type ModelRowData,
@@ -163,15 +163,20 @@ export function ModelRow({
         {model.usage ? usageLine(model.usage.d1) : "—"}
       </td>
       {PRICE_FIELDS.map(([f]) => (
-        <td key={f} className="px-3 py-2.5">
-          <Input
-            type="number"
-            min={0}
-            step={1}
-            value={prices[f] ?? ""}
-            onChange={(e) => setPrices((p) => ({ ...p, [f]: e.target.value }))}
-            className={cellInput}
-          />
+        <td key={f} className="px-3 py-2.5 align-top">
+          <div className="flex flex-col gap-1">
+            <Input
+              type="number"
+              min={0}
+              step={1}
+              value={prices[f] ?? ""}
+              onChange={(e) => setPrices((p) => ({ ...p, [f]: e.target.value }))}
+              className={cellInput}
+            />
+            <span className="whitespace-nowrap text-caption tabular-nums text-faint">
+              {fmtYuanPerMtok(prices[f]) || "请输入非负整数分"}
+            </span>
+          </div>
         </td>
       ))}
       <td className="px-3 py-2.5">

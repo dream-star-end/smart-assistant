@@ -1,6 +1,7 @@
-import { Boxes, CircleAlert, PlayCircle, RefreshCw, TimerReset, X } from 'lucide-react'
+import { Bot, Boxes, CircleAlert, PlayCircle, RefreshCw, TimerReset, X } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { Badge, Button, Spinner, Tooltip, useConfirm, useToast } from '../../../components/ui'
+import { cn } from '../../../lib/utils'
 import {
   ChartCard,
   type Column,
@@ -19,6 +20,7 @@ import {
   useChart,
 } from '../../components'
 import { adminGet, adminSend, apiErrorMessage } from '../../lib/adminApi'
+import { launchAdminOpsExpert } from '../../lib/adminCopilotLaunch'
 import { useAdminPoll } from '../../lib/useAdminPoll'
 import { getAdminPage } from '../../routesMeta'
 import { useAdminRoute } from '../../router'
@@ -68,6 +70,7 @@ export default function ContainersPage() {
   const hostFilter = params.host_uuid ?? ''
   // 客户端文本过滤：从深链 user/user_email 播种，之后本地态（不写回 URL，避免历史堆栈污染）。
   const [userQuery, setUserQuery] = useState(() => params.user ?? params.user_email ?? '')
+  const [abnormalOnly, setAbnormalOnly] = useState(false)
   const [logsFor, setLogsFor] = useState<{ id: number; label: string } | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
 
@@ -92,13 +95,15 @@ export default function ContainersPage() {
   const q = userQuery.trim().toLowerCase()
   const filtered = useMemo(
     () =>
-      q
-        ? rows.filter(
-            (c) =>
-              (c.user_email || '').toLowerCase().includes(q) || String(c.user_id ?? '').includes(q),
-          )
-        : rows,
-    [rows, q],
+      rows.filter((c) => {
+        if (abnormalOnly && lifecycleOf(c) !== 'error' && !c.last_error) return false
+        if (!abnormalOnly && statusFilter && lifecycleOf(c) !== statusFilter) return false
+        if (!q) return true
+        return (
+          (c.user_email || '').toLowerCase().includes(q) || String(c.user_id ?? '').includes(q)
+        )
+      }),
+    [rows, q, abnormalOnly, statusFilter],
   )
 
   const refreshAll = () => {
@@ -312,15 +317,31 @@ export default function ContainersPage() {
         title={meta.title}
         desc={meta.desc}
         actions={
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={refreshAll}
-            disabled={list.loading || stats.loading}
-          >
-            {list.loading || stats.loading ? <Spinner size={14} /> : <RefreshCw size={14} />}
-            刷新
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              className="oc-btn-tactile gap-1.5"
+              onClick={() =>
+                launchAdminOpsExpert(
+                  '请加载管理员运维技能（oc-system skill admin-ops），排查当前处于异常报错或近期出错状态的智能体容器，用通俗白话汇总受影响用户与报错原因，并给出重启或清理建议。',
+                )
+              }
+            >
+              <Bot size={14} />
+              请运维专家排查异常容器
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={refreshAll}
+              disabled={list.loading || stats.loading}
+              className="oc-btn-tactile gap-1.5"
+            >
+              {list.loading || stats.loading ? <Spinner size={14} /> : <RefreshCw size={14} />}
+              刷新
+            </Button>
+          </div>
         }
       />
 
@@ -381,12 +402,66 @@ export default function ContainersPage() {
         }
         bodyClassName="flex flex-col gap-3.5"
       >
+        <fieldset
+          aria-label="容器状态快捷筛选"
+          className="m-0 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0"
+        >
+          {[
+            {
+              key: 'all',
+              label: '全部容器',
+              active: !abnormalOnly && statusFilter === '',
+              onClick: () => {
+                setAbnormalOnly(false)
+                patchRoute({ status: '' })
+              },
+            },
+            {
+              key: 'running',
+              label: '运行中',
+              active: !abnormalOnly && statusFilter === 'running',
+              onClick: () => {
+                setAbnormalOnly(false)
+                patchRoute({ status: 'running' })
+              },
+            },
+            {
+              key: 'abnormal',
+              label: '异常容器',
+              active: abnormalOnly || statusFilter === 'error',
+              onClick: () => {
+                setAbnormalOnly(true)
+                patchRoute({ status: '' })
+              },
+            },
+          ].map((pill) => (
+            <button
+              key={pill.key}
+              type="button"
+              aria-pressed={pill.active}
+              onClick={pill.onClick}
+              className={cn(
+                'oc-btn-tactile rounded-full px-3.5 py-1.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                '[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-4',
+                pill.active
+                  ? 'oc-surface-card font-semibold text-accent'
+                  : 'oc-surface-recessed font-medium text-muted hover:bg-hover hover:text-fg',
+              )}
+            >
+              {pill.label}
+            </button>
+          ))}
+        </fieldset>
+
         <FilterBar>
           <SelectFilter
             label="生命周期"
             value={statusFilter}
             options={STATUS_OPTIONS}
-            onChange={(v) => patchRoute({ status: v })}
+            onChange={(v) => {
+              setAbnormalOnly(false)
+              patchRoute({ status: v })
+            }}
           />
           <SearchInput
             value={userQuery}

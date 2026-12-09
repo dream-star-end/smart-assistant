@@ -32,6 +32,7 @@ import { AdminShell } from './AdminShell'
 
 beforeEach(() => {
   vi.clearAllMocks()
+  window.localStorage.clear()
   mockUseAdminRoute.mockReturnValue({ tab: 'dashboard', navigate: vi.fn() })
 })
 
@@ -95,4 +96,14 @@ test('B8: 个人版 uid3 仅在挂载时探测一次（切 tab 不重复探测�
   rerender(<AdminShell user={uid3} onLogout={() => {}} />)
   expect(screen.getByText('总览内容')).toBeInTheDocument()
   expect(mockGetGovernanceOverview).toHaveBeenCalledTimes(1)
+})
+
+test('顶栏提供 ⌘K 快捷搜索与 AI 运维专家入口（窄屏触控热区 >= 44px）且侧栏默认开启简洁模式', () => {
+  render(<AdminShell user={null} onLogout={() => {}} />)
+  const searchBtn = screen.getByRole('button', { name: '搜索功能 / 快捷跳转 (⌘K)' })
+  const copilotBtn = screen.getByRole('button', { name: 'AI 运维专家' })
+  expect(searchBtn).toHaveClass('size-11')
+  expect(copilotBtn).toHaveClass('size-11')
+  const nav = screen.getByRole('navigation', { name: '管理导航' })
+  expect(nav).toHaveAttribute('data-nav-mode', 'simple')
 })

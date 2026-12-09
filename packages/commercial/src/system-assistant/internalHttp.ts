@@ -53,7 +53,7 @@ export function makeInternalSystemActionsHandler(deps: {
           case 'read': sendJson(res, 200, await deps.service.registry.read(actor, input.operationId, input.args === undefined ? {} : input.args)); return
           case 'prepare': sendJson(res, 200, await deps.service.prepare(actor, input.operationId, input.args === undefined ? {} : input.args, input.idempotencyKey)); return
           case 'apply': sendJson(res, 200, await deps.service.applyDirect(actor, input.operationId, input.args === undefined ? {} : input.args, input.idempotencyKey)); return
-          case 'result': sendJson(res, 200, deps.service.result(actor.userId, input.proposalId)); return
+          case 'result': sendJson(res, 200, deps.service.result(actor.userId, input.proposalId, actor.role)); return
         }
       })
     } catch (e) {

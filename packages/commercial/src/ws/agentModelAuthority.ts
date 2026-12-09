@@ -46,7 +46,8 @@ import {
   loadMarketplaceRuntimeSnapshot,
   type InstalledAgent,
 } from "../marketplace/marketplaceDb.js";
-import { platformPresetAgentSlugs } from "../marketplace/platformPresets.js";
+import { isActiveAdminUser, platformPresetAgentSlugs } from "../marketplace/platformPresets.js";
+import { PLATFORM_ADMIN_AGENT_SLUGS } from "../marketplace/seedPlatformAgents.js";
 import { PLATFORM_DEFAULT_MODEL, PLATFORM_HIDDEN_REVIEWER_MODEL } from "../platformDefaults.js";
 import type { Flavor, FlavorIdentity } from "../flavor/assertFlavor.js";
 import { projectIdentityCompat, registeredIdentityCompatProfiles } from "../identity/identityCompat.js";
@@ -167,6 +168,8 @@ export interface AgentModelResolverOptions {
   /** Read-only dependency seams for isolated tests. */
   loadRuntimeSnapshot?: typeof loadMarketplaceRuntimeSnapshot;
   loadPresetSlugs?: typeof platformPresetAgentSlugs;
+  /** 实时核验 active admin(默认查 PG users);仅管理员连接允许解析/执行 platform-admin-ops。 */
+  loadIsAdmin?: (uid: bigint) => Promise<boolean>;
   /** 测试注入(默认 process.env)。 */
   env?: NodeJS.ProcessEnv;
 }
@@ -212,7 +215,21 @@ export async function loadAgentModelResolverForUser(
   const profiles = registeredIdentityCompatProfiles(opts?.flavorIdentity, uid);
   const loadRuntimeSnapshot = opts?.loadRuntimeSnapshot ?? loadMarketplaceRuntimeSnapshot;
   const loadPresetSlugs = opts?.loadPresetSlugs ?? platformPresetAgentSlugs;
-  const presetSlugs = await loadPresetSlugs();
+  const loadIsAdmin = opts?.loadIsAdmin ?? isActiveAdminUser;
+  // 管理员专属预设(platform-admin-ops):每次(连接建立 / 注册身份刷新)实时核验;失败按非管理员。
+  const isAdminNow = async (): Promise<boolean> => {
+    try { return (await loadIsAdmin(uid)) === true; } catch { return false; }
+  };
+  const stripAdminOnly = (admin: boolean, list: readonly InstalledAgent[]): InstalledAgent[] =>
+    admin ? [...list] : list.filter((a) => !PLATFORM_ADMIN_AGENT_SLUGS.includes(a.slug));
+  const withAdminOnlyDenied = (admin: boolean, base: Set<string>): Set<string> => {
+    if (!admin) {
+      for (const slug of PLATFORM_ADMIN_AGENT_SLUGS) base.add(slug);
+    }
+    return base;
+  };
+  const isAdmin = await isAdminNow();
+  const presetSlugs = await loadPresetSlugs({ includeAdmin: isAdmin });
   // Preserve the existing non-registered path. Registered targets share the exact
   // read-only snapshot API with authenticated marketplace sync.
   const runtimeSnapshot = profiles.length > 0
@@ -222,8 +239,8 @@ export async function loadAgentModelResolverForUser(
   let identityCompat: IdentityCompatProjection = runtimeSnapshot
     ? projectIdentityCompat(uid, profiles, runtimeSnapshot)
     : { schema: 1, userId: uid.toString(), profiles: [] };
-  let snapshot = buildAgentModelSnapshot(agentSets.installed, agentSets.presets, seedExecutions, identityCompat);
-  let denied = runtimeDeniedAgentIds(agentSets.denied, seedExecutions);
+  let snapshot = buildAgentModelSnapshot(stripAdminOnly(isAdmin, agentSets.installed), agentSets.presets, seedExecutions, identityCompat);
+  let denied = withAdminOnlyDenied(isAdmin, runtimeDeniedAgentIds(agentSets.denied, seedExecutions));
   const resolver = ((agentId: string) => snapshot.get(agentId) ?? null) as AgentModelResolver;
   resolver.isRuntimeDenied = (agentId: string) => {
     const identity = resolveIdentityCompat(agentId, identityCompat);
@@ -233,26 +250,68 @@ export async function loadAgentModelResolverForUser(
       ? denied.has(agentId)
       : identity.status === "registered-unavailable";
   };
-  resolver.isIdentityRegistered = (agentId) => profiles.some(
-    (profile) => profile.legacyAgentId === agentId || profile.canonicalAgentId === agentId,
-  );
+  const isAdminOnlySlug = (agentId: string) => PLATFORM_ADMIN_AGENT_SLUGS.includes(agentId);
+  resolver.isIdentityRegistered = (agentId) =>
+    isAdminOnlySlug(agentId) ||
+    profiles.some(
+      (profile) => profile.legacyAgentId === agentId || profile.canonicalAgentId === agentId,
+    );
   resolver.authorizeExecution = async (agentId) => {
+    if (isAdminOnlySlug(agentId)) {
+      let freshAdmin = false;
+      try {
+        freshAdmin = (await loadIsAdmin(uid)) === true;
+      } catch {
+        throw new IdentityCompatError("COMPAT_AUTHORITY_UNAVAILABLE", "admin authority unavailable");
+      }
+      if (!freshAdmin) {
+        snapshot.delete(agentId);
+        denied.add(agentId);
+        throw new IdentityCompatError("COMPAT_NOT_READY", "admin-only agent requires active admin");
+      }
+      try {
+        const freshPresetSlugs = await loadPresetSlugs({ includeAdmin: true });
+        if (profiles.length > 0) {
+          const fresh = await loadRuntimeSnapshot(Number(uid), freshPresetSlugs);
+          const projection = projectIdentityCompat(uid, profiles, fresh);
+          identityCompat = projection;
+          snapshot = buildAgentModelSnapshot(stripAdminOnly(true, fresh.agentSets.installed), fresh.agentSets.presets, seedExecutions, projection);
+          denied = withAdminOnlyDenied(true, runtimeDeniedAgentIds(fresh.agentSets.denied, seedExecutions));
+        } else {
+          const freshSets = await listRuntimeReadyAgentSets(Number(uid), freshPresetSlugs);
+          snapshot = buildAgentModelSnapshot(stripAdminOnly(true, freshSets.installed), freshSets.presets, seedExecutions, identityCompat);
+          denied = withAdminOnlyDenied(true, runtimeDeniedAgentIds(freshSets.denied, seedExecutions));
+        }
+      } catch {
+        throw new IdentityCompatError("COMPAT_AUTHORITY_UNAVAILABLE", "admin preset authority unavailable");
+      }
+      const model = snapshot.get(agentId) ?? null;
+      if (model === null || denied.has(agentId)) {
+        throw new IdentityCompatError("COMPAT_NOT_READY", "admin-only agent model unavailable");
+      }
+      return {
+        identity: { requestedId: agentId, executionAgentId: agentId, status: "no-registration" },
+        model,
+      };
+    }
     const known = resolveIdentityCompat(agentId, identityCompat);
     if (known.status === "no-registration") return { identity: known, model: resolver(agentId) };
     let fresh: Awaited<ReturnType<typeof loadMarketplaceRuntimeSnapshot>>;
+    let freshAdmin = false;
     try {
-      fresh = await loadRuntimeSnapshot(Number(uid), await loadPresetSlugs());
+      freshAdmin = (await loadIsAdmin(uid)) === true;
+      fresh = await loadRuntimeSnapshot(Number(uid), await loadPresetSlugs({ includeAdmin: freshAdmin }));
     } catch {
       throw new IdentityCompatError("COMPAT_AUTHORITY_UNAVAILABLE", "identity readiness authority unavailable");
     }
     const projection = projectIdentityCompat(uid, profiles, fresh);
     const identity = resolveIdentityCompat(agentId, projection);
-    const models = buildAgentModelSnapshot(fresh.agentSets.installed, fresh.agentSets.presets, seedExecutions, projection);
+    const models = buildAgentModelSnapshot(stripAdminOnly(freshAdmin, fresh.agentSets.installed), fresh.agentSets.presets, seedExecutions, projection);
     // Keep the synchronous lookup/denial projection aligned for the remaining
     // frame checks; an initially unready warm connection can recover safely.
     identityCompat = projection;
     snapshot = models;
-    denied = runtimeDeniedAgentIds(fresh.agentSets.denied, seedExecutions);
+    denied = withAdminOnlyDenied(freshAdmin, runtimeDeniedAgentIds(fresh.agentSets.denied, seedExecutions));
     assertIdentityCompatReady(identity);
     const model = models.get(identity.executionAgentId) ?? null;
     if (model === null) throw new IdentityCompatError("COMPAT_NOT_READY", "registered agent model unavailable");

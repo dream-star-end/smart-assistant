@@ -804,6 +804,10 @@ export async function setSystemSetting(
 
   let mutated = false;
   const result = await runInTx(ctx.db, async (client: PoolClient) => {
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext('system_settings'), hashtext($1))",
+      [key],
+    );
     const before = await client.query<{
       value: unknown;
       description: string | null;
@@ -944,6 +948,10 @@ export async function rollbackSystemSetting(
 
   let mutated = false;
   const result = await runInTx(db, async (client: PoolClient) => {
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext('system_settings'), hashtext($1))",
+      [key],
+    );
     const before = await client.query<{
       value: unknown;
       description: string | null;

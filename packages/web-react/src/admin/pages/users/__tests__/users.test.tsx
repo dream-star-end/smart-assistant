@@ -269,21 +269,60 @@ afterEach(() => {
 })
 
 describe('UsersPage', () => {
-  test('渲染 KPI / 漏斗 / 用户表', async () => {
+  test('首屏白话状态/角色徽标、快捷筛选胶囊与操作双按钮，展开高级分析后可见新用户激活漏斗', async () => {
     renderPage(<UsersPage />)
     expect(await screen.findByText('总用户数')).toBeTruthy()
     expect(screen.getByText('5,000')).toBeTruthy() // total_users
-    expect(screen.getByText('cohort 总数')).toBeTruthy()
-    expect(screen.getByText('发起尝试')).toBeTruthy()
-    expect(screen.getByText('首次成功')).toBeTruthy()
-    expect(screen.getByText('滚动 D1–D7')).toBeTruthy()
-    expect(screen.getByText('激活漏斗')).toBeTruthy()
     expect(await screen.findByText('alice@example.com')).toBeTruthy() // 表格行
+
+    // 白话角色与状态徽标
+    expect(screen.getByText('普通用户')).toBeTruthy()
+    expect(screen.getByText('正常')).toBeTruthy()
+    expect(screen.queryByText('usage_records')).toBeNull()
+
+    // 操作列并排提供「调余额」与「详情」按钮
+    expect(screen.getByRole('button', { name: '调余额' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '详情' })).toBeTruthy()
+
+    // 漏斗区默认收起，避免首屏被 8 张漏斗卡淹没
+    expect(screen.queryByText('新注册人数')).toBeNull()
+
+    // 展开高级分析区后白话漏斗指标与图表完整可见
+    fireEvent.click(screen.getByRole('button', { name: /新用户激活与留存转化分析/ }))
+    expect(await screen.findByText('新注册人数')).toBeTruthy()
+    expect(screen.getByText('首次发起对话')).toBeTruthy()
+    expect(screen.getByText('首次成功对话')).toBeTruthy()
+    expect(screen.getByText('首周活跃留存')).toBeTruthy()
+    expect(screen.getByText('新用户激活转化漏斗')).toBeTruthy()
   })
 
-  test('点击「± 余额」→ 填写并提交 → POST /users/:id/credits（¥→cents）', async () => {
+  test('点击快捷筛选胶囊立即应用对应过滤条件，点击「详情」按钮直接打开用户抽屉', async () => {
     renderPage(<UsersPage />)
-    const adjustBtns = await screen.findAllByRole('button', { name: '± 余额' })
+    await screen.findByText('alice@example.com')
+
+    fireEvent.click(screen.getByRole('button', { name: '已封禁' }))
+    await waitFor(() =>
+      expect(mockGet).toHaveBeenCalledWith(
+        '/users',
+        expect.objectContaining({ status: 'banned', registered_within: '', funnel_state: '' }),
+      ),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '今日新注册' }))
+    await waitFor(() =>
+      expect(mockGet).toHaveBeenCalledWith(
+        '/users',
+        expect.objectContaining({ status: '', registered_within: 'today', funnel_state: '' }),
+      ),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '详情' }))
+    expect(await screen.findByText('基本信息')).toBeTruthy()
+  })
+
+  test('点击「调余额」→ 填写并提交 → POST /users/:id/credits（¥→cents）', async () => {
+    renderPage(<UsersPage />)
+    const adjustBtns = await screen.findAllByRole('button', { name: '调余额' })
     fireEvent.click(adjustBtns[0])
 
     const amount = await screen.findByPlaceholderText('例如 1.00 或 -0.50')

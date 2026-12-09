@@ -62,8 +62,8 @@ import {
   humanMetaScanBody,
   parseHumanMeta,
 } from './marketplaceMeta.js'
-import { platformPresetAgentSlugs } from './platformPresets.js'
-import { isPlatformPresetPaused } from './seedPlatformAgents.js'
+import { isActiveAdminUser, platformPresetAgentSlugs } from './platformPresets.js'
+import { PLATFORM_ADMIN_AGENT_SLUGS, isPlatformPresetPaused } from './seedPlatformAgents.js'
 import { prepareConnectorPublish } from './publishConnectorPipeline.js'
 import { PUBLISH_MAX_REQUEST_BYTES, prepareSkillPublish } from './publishSkillPipeline.js'
 import {
@@ -121,14 +121,27 @@ function asAgentIds(v: unknown, fallback: string[] = ['main']): string[] {
   return out
 }
 
+/**
+ * 实时 DB 查角色(users.role='admin' AND status='active' AND deleted_at IS NULL),不信任 JWT 里的 role 声明。
+ * 管理员专属预设(platform-admin-ops)的 my-agents 露出 / 可分配 / 可安装 / 详情可见,全部以此为唯一门。
+ */
+async function isActiveAdmin(userId: number): Promise<boolean> {
+  return isActiveAdminUser(userId)
+}
+
+function isAdminOnlySlug(slug: string): boolean {
+  return PLATFORM_ADMIN_AGENT_SLUGS.includes(slug)
+}
+
 async function assignableAgentIds(userId: number): Promise<Set<string>> {
-  const presetSlugs = await platformPresetAgentSlugs()
+  const isAdmin = await isActiveAdmin(userId)
+  const presetSlugs = await platformPresetAgentSlugs({ includeAdmin: isAdmin })
   const [presets, installed] = await Promise.all([
     listPlatformPresetAgents(presetSlugs),
     listActiveInstalledAgents(userId),
   ])
   return new Set(['main', ...presets.map((a) => a.slug), ...installed
-    .filter((a) => !isPlatformPresetPaused(a.slug))
+    .filter((a) => !isPlatformPresetPaused(a.slug) && (isAdmin || !isAdminOnlySlug(a.slug)))
     .map((a) => a.slug)])
 }
 
@@ -480,7 +493,8 @@ export async function handleMarketplaceMyAgents(
   deps: MarketplaceAuthDeps,
 ): Promise<void> {
   const user = await authenticateCommercialUser(req, deps.jwtSecret)
-  const presetSlugs = await platformPresetAgentSlugs()
+  const isAdmin = await isActiveAdmin(uid(user))
+  const presetSlugs = await platformPresetAgentSlugs({ includeAdmin: isAdmin })
   const [presets, installed] = await Promise.all([
     listPlatformPresetAgents(presetSlugs),
     listActiveInstalledAgents(uid(user)),
@@ -489,7 +503,12 @@ export async function handleMarketplaceMyAgents(
   const candidates = [
     ...presets.map((agent) => ({ agent, preset: true })),
     ...installed
-      .filter((agent) => !presetSet.has(agent.slug) && !isPlatformPresetPaused(agent.slug))
+      .filter(
+        (agent) =>
+          !presetSet.has(agent.slug) &&
+          !isPlatformPresetPaused(agent.slug) &&
+          (isAdmin || !isAdminOnlySlug(agent.slug)),
+      )
       .map((agent) => ({ agent, preset: false })),
   ]
   const readiness = await getAgentCapabilityReadinessMany(
@@ -544,6 +563,9 @@ export async function handleMarketplaceInstall(
     const target = await getInstallableVersionTarget(versionId, callerOrgId)
     if (!target)
       throw new MarketplaceError('NOT_INSTALLABLE', 'skill 不可安装(未上架/已下架/非当前版本)')
+    // 管理员专属预设:非实时 active admin 一律 403(不进入安装事务)。
+    if (isAdminOnlySlug(target.slug) && !(await isActiveAdmin(userId)))
+      throw new HttpError(403, 'FORBIDDEN', '该智能体仅限平台管理员使用')
     if (body.preserveManualScope !== undefined && typeof body.preserveManualScope !== 'boolean')
       throw new HttpError(400, 'BAD_AGENT_SCOPE', 'preserveManualScope must be boolean')
     if (body.manualAgentScope !== undefined && typeof body.manualAgentScope !== 'boolean')
@@ -623,7 +645,7 @@ export async function handleMarketplaceInstalled(
   const user = await authenticateCommercialUser(req, deps.jwtSecret)
   // 预设 slug 的历史安装行不展示:预设已平台化(恒在、evergreen、不可卸),
   // 在「已安装」里露出只会引导出没有意义的卸载/更新操作。
-  const presetSet = new Set(await platformPresetAgentSlugs())
+  const presetSet = new Set([...(await platformPresetAgentSlugs()), ...PLATFORM_ADMIN_AGENT_SLUGS])
   const rows = (await listInstalled(uid(user))).filter((r) => !presetSet.has(r.slug))
   const agentRows = rows.filter((row) => row.kind === 'agent')
   const readinessRows = await getAgentCapabilityReadinessMany(
@@ -785,6 +807,9 @@ export async function handleMarketplaceDetail(
   const slug = slugFromPrefix(req, '/api/marketplace/')
   if (!SLUG_RE.test(slug)) throw new HttpError(400, 'BAD_SLUG', 'invalid slug')
   // org 可见性收口:org-private listing 对非本 org caller 视同不存在(404,不泄露存在性 oracle)。
+  // 管理员专属预设对非管理员视同不存在(不泄露 persona/存在性)。
+  const isAdmin = await isActiveAdmin(uid(user))
+  if (isAdminOnlySlug(slug) && !isAdmin) throw new HttpError(404, 'NOT_FOUND', 'skill 不存在或未上架')
   const callerOrgId = await resolveCallerOrgId(user.id)
   const detail = await getListingDetail(slug, callerOrgId)
   if (!detail) throw new HttpError(404, 'NOT_FOUND', 'skill 不存在或未上架')
@@ -794,7 +819,9 @@ export async function handleMarketplaceDetail(
   if (detail.kind === 'connector' && !marketplaceConnectorsEnabled())
     throw new HttpError(404, 'NOT_FOUND', 'skill 不存在或未上架')
   // 平台预设标记(加法字段):前端据此显示「开箱即用」而非安装按钮。
-  const preset = detail.kind === 'agent' && (await platformPresetAgentSlugs()).includes(slug)
+  const preset =
+    detail.kind === 'agent' &&
+    (await platformPresetAgentSlugs({ includeAdmin: isAdmin })).includes(slug)
   const precheck = runMarketplaceAutoPrecheck({
     kind: detail.kind,
     name: detail.name,
@@ -835,7 +862,10 @@ export async function handleMarketplaceUninstall(
   const slug = slugFromPrefix(req, '/api/marketplace/installed/')
   if (!SLUG_RE.test(slug)) throw new HttpError(400, 'BAD_SLUG', 'invalid slug')
   // 平台预设与全能助手同级,不可卸载(sync 侧也会恒下发,卸了只会状态漂移)。
-  if ((await platformPresetAgentSlugs()).includes(slug))
+  if (
+    (await platformPresetAgentSlugs({ includeAdmin: true })).includes(slug) ||
+    isAdminOnlySlug(slug)
+  )
     throw new HttpError(400, 'PRESET_AGENT', '平台预设智能体不可卸载')
   const body = (await readJsonBody(req, 4 * 1024)) as { reason?: unknown } | undefined
   const reason = typeof body?.reason === 'string' ? body.reason : 'prefer_not_say'

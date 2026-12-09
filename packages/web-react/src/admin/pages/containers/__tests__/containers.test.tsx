@@ -16,6 +16,7 @@ vi.mock('../../../lib/adminApi', () => {
 })
 
 import { adminGet, adminSend } from '../../../lib/adminApi'
+import * as copilotLaunch from '../../../lib/adminCopilotLaunch'
 import ContainersPage from '../index'
 
 const STATS = {
@@ -107,6 +108,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   vi.clearAllMocks()
 })
 
@@ -180,5 +182,37 @@ describe('ContainersPage', () => {
     )
     // 清除虚机过滤按钮渲染
     expect(screen.getByRole('button', { name: /清除虚机过滤/ })).toBeTruthy()
+  })
+
+  test('支持一键快捷胶囊（全部容器 / 运行中 / 异常容器）与请运维专家排查异常容器', async () => {
+    const launchSpy = vi.spyOn(copilotLaunch, 'launchAdminOpsExpert').mockImplementation(() => {})
+    renderPage()
+    expect(await screen.findByText('alice@example.com')).toBeTruthy()
+    expect(screen.getByText('bob@example.com')).toBeTruthy()
+
+    // 一键过滤异常容器
+    fireEvent.click(screen.getByRole('button', { name: '异常容器' }))
+    expect(screen.queryByText('alice@example.com')).toBeNull()
+    expect(screen.getByText('bob@example.com')).toBeTruthy()
+
+    // 一键过滤运行中容器
+    fireEvent.click(screen.getByRole('button', { name: '运行中' }))
+    await waitFor(() =>
+      expect(adminGet).toHaveBeenCalledWith(
+        '/agent-containers',
+        expect.objectContaining({ status: 'running' }),
+      ),
+    )
+    expect(screen.getByText('alice@example.com')).toBeTruthy()
+    expect(screen.queryByText('bob@example.com')).toBeNull()
+
+    // 切回全部容器（hashchange 异步更新 statusFilter）
+    fireEvent.click(screen.getByRole('button', { name: '全部容器' }))
+    expect(await screen.findByText('bob@example.com')).toBeTruthy()
+    expect(screen.getByText('alice@example.com')).toBeTruthy()
+
+    // 请运维专家排查异常容器
+    fireEvent.click(screen.getByRole('button', { name: '请运维专家排查异常容器' }))
+    expect(launchSpy).toHaveBeenCalledTimes(1)
   })
 })

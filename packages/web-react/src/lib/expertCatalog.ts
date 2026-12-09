@@ -431,6 +431,25 @@ export const EXPERT_CATALOG: readonly ExpertDisplayMeta[] = [
     fallbackGradient: FALLBACK_GRADIENTS.emerald,
     accentTone: "emerald",
   },
+  {
+    slug: "platform-admin-ops",
+    displayName: "平台运维专家",
+    nickname: "运维总管",
+    avatarUrl: "",
+    avatarEmoji: "🛠️",
+    category: "daily-tools",
+    tagline: "管理后台专属 AI 运维拍档，用白话巡检大盘、排障自愈并生成安全确认卡",
+    description:
+      "面向平台管理员的对话式运维专家，可一键汇总今日经营与系统健康、排查冷却账号池、核查模型定价与用户余额，所有变更操作均先生成确认卡经管理员核对后执行。",
+    capabilities: ["经营与健康巡检", "号池冷却自愈", "用户余额调账", "告警白话解读"],
+    samplePrompts: [
+      "帮我做一次今日平台健康与经营体检，列出需要我处理的告警或待办",
+      "排查当前处于冷却或异常状态的模型订阅账号，并为可恢复账号准备解除冷却确认卡",
+      "查询指定用户的余额、最近活跃与容器状态，按需生成安全的积分调整确认卡",
+    ],
+    fallbackGradient: FALLBACK_GRADIENTS.amber,
+    accentTone: "amber",
+  },
 ];
 
 export const EXPERT_TEAMS: readonly ExpertTeamPreset[] = [

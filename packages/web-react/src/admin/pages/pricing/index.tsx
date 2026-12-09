@@ -1,5 +1,5 @@
-import { Cpu, Inbox, RotateCw, Server, Tag, TriangleAlert } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Inbox, RotateCw, Server, Sparkles, Tag, TriangleAlert } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   EmptyState,
@@ -8,13 +8,24 @@ import {
   useConfirm,
   useToast,
 } from "../../../components/ui";
-import { PageHeader } from "../../components";
+import { cn } from "../../../lib/utils";
+import { FilterBar, PageHeader, SearchInput } from "../../components";
 import { adminGet, adminSend, ApiError, apiErrorMessage } from "../../lib/adminApi";
 import { useAdminPoll } from "../../lib/useAdminPoll";
 import { getAdminPage } from "../../routesMeta";
+import { fmtYuanPerMtok } from "./helpers";
 import { ModelRow, type PriceChange } from "./ModelRow";
 import { ProviderCard } from "./ProviderCard";
 import type { HealthMode, Inflight, ModelOpsResp, ModelRowData, ProviderData, StatsResp } from "./types";
+
+type ModelVisibilityFilter = "all" | "public_enabled" | "admin" | "disabled";
+
+const MODEL_VISIBILITY_PILLS: readonly { key: ModelVisibilityFilter; label: string }[] = [
+  { key: "all", label: "全部模型" },
+  { key: "public_enabled", label: "已上架对用户可见" },
+  { key: "admin", label: "仅管理员可见" },
+  { key: "disabled", label: "已停用" },
+];
 
 function PriceChangeTable({ changes }: { changes: PriceChange[] }) {
   return (
@@ -24,23 +35,31 @@ function PriceChangeTable({ changes }: { changes: PriceChange[] }) {
           <thead>
             <tr className="border-b border-border text-left text-caption font-semibold uppercase tracking-wide text-faint">
               <th className="py-1.5 pr-3">项</th>
-              <th className="py-1.5 pr-3 text-right">旧(分/Mtok)</th>
-              <th className="py-1.5 text-right">新(分/Mtok)</th>
+              <th className="py-1.5 pr-3 text-right">修改前（分/Mtok）</th>
+              <th className="py-1.5 text-right">修改后（分/Mtok）</th>
             </tr>
           </thead>
           <tbody>
             {changes.map((c) => (
               <tr key={c.field} className="border-b border-border/60 last:border-0">
-                <td className="py-1.5 pr-3">{c.label}</td>
-                <td className="py-1.5 pr-3 text-right font-mono tabular-nums text-muted">{c.from}</td>
-                <td className="py-1.5 text-right font-mono tabular-nums font-semibold text-fg">{c.to}</td>
+                <td className="py-2 pr-3 font-medium text-fg">{c.label}</td>
+                <td className="py-2 pr-3 text-right">
+                  <div className="font-mono tabular-nums text-muted">{c.from}</div>
+                  <div className="text-caption tabular-nums text-faint">{fmtYuanPerMtok(c.from)}</div>
+                </td>
+                <td className="py-2 text-right">
+                  <div className="font-mono font-semibold tabular-nums text-fg">{c.to}</div>
+                  <div className="text-caption font-medium tabular-nums text-accent">
+                    {fmtYuanPerMtok(c.to)}
+                  </div>
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
       <div className="oc-callout oc-callout-warning rounded-lg px-3 py-2 text-meta text-warning">
-        保存后计费立即生效,请核对每 Mtok 分值。
+        保存后新价格立即生效，请核对上方人民币折算单价（100 分 = ¥1.00 / 百万 Token）。
       </div>
     </div>
   );
@@ -87,18 +106,20 @@ function ExtraPromptModal({
       }
     >
       <div className="flex flex-col gap-3">
-        <label className="text-meta font-medium text-fg">extra_system_prompt(per-model 行为补丁)</label>
+        <label className="text-meta font-medium text-fg">
+          模型专属附加提示词（extra_system_prompt）
+        </label>
         <Textarea
           className="oc-field-control font-mono"
           value={text}
           onChange={(e) => setText(e.target.value)}
           rows={5}
           maxLength={4096}
-          placeholder="留空=不注入。例:完成一个步骤后,不要 yield,继续推进至全部目标完成"
+          placeholder="留空则不附加。例如：遇到多步任务时请持续推进至全部目标完成并给出清晰结论"
         />
         <div className="oc-callout oc-callout-info rounded-xl px-3.5 py-2.5 text-caption leading-relaxed text-muted">
-          作为 system prompt 注入到 extra-prompt.md 末尾。修改仅对<b>新 spawn</b>的会话生效,
-          运行中的会话不换文案。上限 4096 字。
+          将自动附加到该模型的系统提示词末尾。修改仅对<b>新开启的对话</b>生效，
+          正在进行中的对话保持原有设定不变。上限 4096 字。
         </div>
       </div>
     </Modal>
@@ -124,6 +145,29 @@ export default function PricingPage() {
   const [error, setError] = useState<Error | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const [extraModel, setExtraModel] = useState<ModelRowData | null>(null);
+  const [modelQuery, setModelQuery] = useState("");
+  const [visFilter, setVisFilter] = useState<ModelVisibilityFilter>("all");
+
+  const filteredModels = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase();
+    return models.filter((m) => {
+      if (visFilter === "public_enabled" && !(m.enabled && m.visibility === "public")) {
+        return false;
+      }
+      if (visFilter === "admin" && m.visibility !== "admin") {
+        return false;
+      }
+      if (visFilter === "disabled" && m.enabled && m.visibility !== "hidden") {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        m.model_id.toLowerCase().includes(q) ||
+        (m.display_name ?? "").toLowerCase().includes(q) ||
+        (m.provider.id ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [models, modelQuery, visFilter]);
 
   const modelsRef = useRef<ModelRowData[]>(models);
   modelsRef.current = models;
@@ -412,21 +456,85 @@ export default function PricingPage() {
       <section className="flex flex-col gap-3">
         <div className="flex items-center gap-2.5">
           <span className="oc-icon-badge oc-icon-badge-info size-8 rounded-lg">
-            <Cpu size={15} strokeWidth={1.9} />
+            <Sparkles size={15} strokeWidth={1.9} />
           </span>
           <div>
             <div className="flex flex-wrap items-baseline gap-2">
-              <h2 className="text-title font-semibold tracking-tight text-fg">模型</h2>
-              <span className="text-meta text-faint tabular-nums">共 {models.length} 个 · 行内编辑,逐行保存</span>
+              <h2 className="text-title font-semibold tracking-tight text-fg">模型与定价</h2>
+              <span className="text-meta text-faint tabular-nums">
+                共 {models.length} 个 · 行内编辑，逐行保存
+              </span>
             </div>
-            <p className="text-caption text-faint">价格单位:分/百万token;上下线即时生效(NOTIFY 热加载)</p>
+            <p className="text-caption text-faint">
+              输入分/百万 Token 自动折算人民币元（100 分 = ¥1.00）；开关上下线与改价保存后立即生效
+            </p>
           </div>
         </div>
+
+        {!loading && models.length > 0 && (
+          <FilterBar>
+            <SearchInput
+              value={modelQuery}
+              onChange={setModelQuery}
+              debounceMs={0}
+              placeholder="搜索模型名称、ID 或服务商…"
+            />
+            <fieldset
+              aria-label="模型可见性快捷筛选"
+              className="m-0 flex min-w-0 flex-wrap items-center gap-1 border-0 p-0"
+            >
+              {MODEL_VISIBILITY_PILLS.map((pill) => {
+                const active = visFilter === pill.key;
+                return (
+                  <button
+                    key={pill.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setVisFilter(pill.key)}
+                    className={cn(
+                      "oc-btn-tactile rounded-full px-3 py-1 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
+                      active
+                        ? "oc-surface-card font-semibold text-accent"
+                        : "font-medium text-muted hover:bg-hover hover:text-fg",
+                    )}
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })}
+            </fieldset>
+            <span className="ml-auto text-meta text-faint tabular-nums">
+              显示 {filteredModels.length} / {models.length} 个
+            </span>
+          </FilterBar>
+        )}
+
         {loading ? (
           <div className="oc-surface-card h-64 animate-pulse rounded-xl" />
         ) : models.length === 0 ? (
           <div className="oc-surface-card rounded-xl">
             <EmptyState icon={Inbox} title="无模型" />
+          </div>
+        ) : filteredModels.length === 0 ? (
+          <div className="oc-surface-card rounded-xl">
+            <EmptyState
+              icon={Inbox}
+              title="没有符合筛选条件的模型"
+              hint="可尝试清空搜索词或切换上方可见性胶囊"
+              action={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setModelQuery("");
+                    setVisFilter("all");
+                  }}
+                >
+                  清除筛选
+                </Button>
+              }
+            />
           </div>
         ) : (
           <div className="oc-surface-card overflow-hidden rounded-xl">
@@ -445,7 +553,9 @@ export default function PricingPage() {
                     <th className="whitespace-nowrap px-3 py-2.5">输出价</th>
                     <th className="whitespace-nowrap px-3 py-2.5">缓存读</th>
                     <th className="whitespace-nowrap px-3 py-2.5">缓存写</th>
-                    <th className="whitespace-nowrap px-3 py-2.5">multiplier</th>
+                    <th className="whitespace-nowrap px-3 py-2.5" title="积分结算倍率（multiplier）">
+                      计费倍率
+                    </th>
                     <th className="whitespace-nowrap px-3 py-2.5">思考深度</th>
                     <th className="whitespace-nowrap px-3 py-2.5">可见性</th>
                     <th className="whitespace-nowrap px-3 py-2.5">状态</th>
@@ -453,7 +563,7 @@ export default function PricingPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
-                  {models.map((m) => (
+                  {filteredModels.map((m) => (
                     <ModelRow
                       key={`${m.model_id}:${reloadTick}:${rowNonce[m.model_id] ?? 0}`}
                       model={m}

@@ -21,7 +21,8 @@ import { type Logger, rootLogger } from '../logging/logger.js'
 import { loadMarketplaceRuntimeSnapshot } from '../marketplace/marketplaceDb.js'
 import { marketplaceArtifactHash } from '@openclaude/storage'
 import { canonicalBundleJson } from '../marketplace/bundle.js'
-import { platformPresetAgentSlugs } from '../marketplace/platformPresets.js'
+import { isActiveAdminUser, platformPresetAgentSlugs } from '../marketplace/platformPresets.js'
+import { PLATFORM_ADMIN_AGENT_SLUGS } from '../marketplace/seedPlatformAgents.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from './util.js'
 import type { FlavorIdentity } from '../flavor/assertFlavor.js'
 import { projectIdentityCompat, registeredIdentityCompatProfiles } from '../identity/identityCompat.js'
@@ -46,6 +47,8 @@ export interface MarketplaceSyncDeps {
   flavorIdentity?: FlavorIdentity
   loadRuntimeSnapshot?: typeof loadMarketplaceRuntimeSnapshot
   loadPresetSlugs?: typeof platformPresetAgentSlugs
+  /** 实时核验 active admin(默认查 PG users);测试注入。仅管理员容器下发 platform-admin-ops。 */
+  loadIsAdmin?: (userId: number) => Promise<boolean>
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown, requestId: string): void {
@@ -79,7 +82,12 @@ export function makeMarketplaceSyncHandler(deps: MarketplaceSyncDeps): Marketpla
     try {
       // agents = 平台预设(current approved,evergreen)∪ 用户已装;同 slug 预设优先。
       // 与 my-agents 的合并规则一致 —— 预设对所有用户容器恒下发,无需安装。
-      const presetSlugs = await (deps.loadPresetSlugs ?? platformPresetAgentSlugs)()
+      // 管理员专属预设(platform-admin-ops)只下发给**实时核验为 active admin** 的用户容器;
+      // 核验失败/异常一律按非管理员(fail-closed)。
+      const isAdmin = await (deps.loadIsAdmin ?? isActiveAdminUser)(identity.userId)
+      const presetSlugs = await (deps.loadPresetSlugs ?? platformPresetAgentSlugs)({
+        includeAdmin: isAdmin,
+      })
       // Skill feed + Agent readiness 必须来自同一个 PG 快照；否则并发卸载/撤销会
       // 短暂下发“Agent 仍可执行、必需 Skill 已消失”的撕裂组合。
       const snapshot = await (deps.loadRuntimeSnapshot ?? loadMarketplaceRuntimeSnapshot)(
@@ -97,7 +105,11 @@ export function makeMarketplaceSyncHandler(deps: MarketplaceSyncDeps): Marketpla
         if (!sk.bundle) return sk
         return { ...sk, bundleHash: marketplaceArtifactHash(canonicalBundleJson(sk.bundle)) }
       })
-      const agents = [...agentSets.presets, ...agentSets.installed]
+      // 防御:被降权管理员遗留的 admin 专属安装行、或旁路装上的行,非管理员一律不下发。
+      const installedAgents = isAdmin
+        ? agentSets.installed
+        : agentSets.installed.filter((a) => !PLATFORM_ADMIN_AGENT_SLUGS.includes(a.slug))
+      const agents = [...agentSets.presets, ...installedAgents]
       sendJson(res, 200, { skills: skillsOut, agents, identityCompat }, requestId)
     } catch (err) {
       log
