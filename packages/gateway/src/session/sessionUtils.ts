@@ -4,7 +4,11 @@
  * prompt-queue admission assertions, and output asset collection scheduling.
  */
 import { randomUUID } from 'node:crypto'
-import type { GoalStateSnapshot } from '@openclaude/protocol'
+import {
+  type GoalStateSnapshot,
+  isKnownTurnErrorCode,
+  normalizeTurnErrorCode,
+} from '@openclaude/protocol'
 import type { GatewayTerminalErrorCode } from '../ccbMessageParser.js'
 import {
   BOX_ACTIVE_TURN_IDLE_MS,
@@ -27,24 +31,15 @@ export {
 export const SESSION_PERSIST_QUEUED_NOTICE =
   '回复已生成，但会话存储暂时不可用，内容已安全排队待写入。稍后刷新即可看到完整记录。'
 
-/** E4.2 — map uppercase tape terminal control codes onto wire OutboundError codes. */
+/** E4.2 / OCV5-1180 — losslessly normalize any tape/terminal error code onto a known wire TurnErrorCode. */
 export function _wireTerminalCodeForTape(
   code: string | undefined,
 ): GatewayTerminalErrorCode | undefined {
-  switch (code) {
-    case 'USER_CANCELLED':
-      return 'user_cancelled'
-    case 'RUNNER_CRASHED':
-      return 'runner_crashed'
-    case 'SERVICE_RESTART':
-      return 'service_restart'
-    case 'AUTH_ERROR':
-      return 'auth_error'
-    case 'ENGINE_ERROR':
-      return 'engine_error'
-    default:
-      return undefined
-  }
+  if (typeof code !== 'string') return undefined
+  const trimmed = code.trim()
+  if (!trimmed) return undefined
+  const normalized = normalizeTurnErrorCode(trimmed)
+  return isKnownTurnErrorCode(normalized) ? normalized : undefined
 }
 export const RESUME_MAP_INACTIVE_TTL_MS = 90 * 24 * 60 * 60 * 1000
 
@@ -134,17 +129,43 @@ export function scheduleSessionOutputAssetCollection(opts: {
   })
 }
 
+export interface RecentTerminalEntry {
+  clientMessageId: string
+  outcome: 'completed' | 'interrupted' | 'crashed'
+  errorCode?: string
+}
+
 export function recordRecentTerminal(
   session: AgentSession,
   clientMessageId: string,
   outcome: 'completed' | 'interrupted' | 'crashed',
+  errorCode?: string,
 ): void {
   if (!clientMessageId) return
   const ring = session._recentTerminalRing ?? (session._recentTerminalRing = [])
   const existing = ring.findIndex((e) => e.clientMessageId === clientMessageId)
   if (existing >= 0) ring.splice(existing, 1)
-  ring.push({ clientMessageId, outcome })
+  const cleanCode =
+    outcome === 'completed'
+      ? undefined
+      : typeof errorCode === 'string' && errorCode.trim().length > 0
+        ? errorCode.trim()
+        : undefined
+  ring.push({
+    clientMessageId,
+    outcome,
+    ...(cleanCode ? { errorCode: cleanCode } : {}),
+  })
   while (ring.length > RECENT_TERMINAL_RING_CAP) ring.shift()
+}
+
+export function lookupRecentTerminalEntry(
+  session: AgentSession,
+  clientMessageId: string,
+  options: { masterAuthoritative?: boolean } = {},
+): RecentTerminalEntry | undefined {
+  if (options.masterAuthoritative) return undefined
+  return session._recentTerminalRing?.find((e) => e.clientMessageId === clientMessageId)
 }
 
 export function lookupRecentTerminal(
@@ -152,8 +173,7 @@ export function lookupRecentTerminal(
   clientMessageId: string,
   options: { masterAuthoritative?: boolean } = {},
 ): 'completed' | 'interrupted' | 'crashed' | undefined {
-  if (options.masterAuthoritative) return undefined
-  return session._recentTerminalRing?.find((e) => e.clientMessageId === clientMessageId)?.outcome
+  return lookupRecentTerminalEntry(session, clientMessageId, options)?.outcome
 }
 
 export function takeDurableEventOrdinal(session: AgentSession): number {

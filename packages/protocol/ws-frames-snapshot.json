@@ -2955,11 +2955,11 @@
                 "type": "string"
               },
               {
-                "const": "model_config_changed_retry_turn",
+                "const": "remote_node_profile_capacity_exhausted",
                 "type": "string"
               },
               {
-                "const": "model_not_available",
+                "const": "remote_lane_capacity_exhausted",
                 "type": "string"
               },
               {
@@ -2987,19 +2987,15 @@
                 "type": "string"
               },
               {
-                "const": "user_cancelled",
-                "type": "string"
-              },
-              {
-                "const": "runner_crashed",
-                "type": "string"
-              },
-              {
-                "const": "service_restart",
+                "const": "antigravity_start_observation_failed",
                 "type": "string"
               },
               {
                 "const": "engine_error",
+                "type": "string"
+              },
+              {
+                "const": "internal_error",
                 "type": "string"
               },
               {
@@ -3011,11 +3007,11 @@
                 "type": "string"
               },
               {
-                "const": "antigravity_start_observation_failed",
+                "const": "box_capacity_held",
                 "type": "string"
               },
               {
-                "const": "box_capacity_held",
+                "const": "service_restart",
                 "type": "string"
               },
               {
@@ -3023,11 +3019,171 @@
                 "type": "string"
               },
               {
-                "const": "project_context_unavailable",
+                "const": "session_deleted",
                 "type": "string"
               },
               {
                 "const": "new_session_required",
+                "type": "string"
+              },
+              {
+                "const": "project_context_unavailable",
+                "type": "string"
+              },
+              {
+                "const": "durable_dispatch_unavailable",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "type": "string"
+              },
+              {
+                "const": "user_cancelled",
+                "type": "string"
+              },
+              {
+                "const": "runner_crashed",
+                "type": "string"
+              },
+              {
+                "const": "model_authority_expired",
+                "type": "string"
+              },
+              {
+                "const": "liveness_timeout",
+                "type": "string"
+              },
+              {
+                "const": "idle_timeout",
+                "type": "string"
+              },
+              {
+                "const": "no_response",
+                "type": "string"
+              },
+              {
+                "const": "phantom_turn",
+                "type": "string"
+              },
+              {
+                "const": "turn_limit",
+                "type": "string"
+              },
+              {
+                "const": "model_config_changed_retry_turn",
+                "type": "string"
+              },
+              {
+                "const": "model_not_available",
+                "type": "string"
+              },
+              {
+                "const": "unresolved_agent_model",
+                "type": "string"
+              },
+              {
+                "const": "admission_restart_unexecuted",
+                "type": "string"
+              },
+              {
+                "const": "model_authority_unavailable",
+                "type": "string"
+              },
+              {
+                "const": "model_catalog_unavailable",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized_model",
+                "type": "string"
+              },
+              {
+                "const": "unauthorized",
+                "type": "string"
+              },
+              {
+                "const": "maintenance",
+                "type": "string"
+              },
+              {
+                "const": "conn_kicked",
+                "type": "string"
+              },
+              {
+                "const": "container_outdated",
+                "type": "string"
+              },
+              {
+                "const": "err_container",
+                "type": "string"
+              },
+              {
+                "const": "err_container_timeout",
+                "type": "string"
+              },
+              {
+                "const": "err_internal",
+                "type": "string"
+              },
+              {
+                "const": "forbidden",
+                "type": "string"
+              },
+              {
+                "const": "err_frame_too_big",
+                "type": "string"
+              },
+              {
+                "const": "bad_json",
+                "type": "string"
+              },
+              {
+                "const": "bad_sequence",
+                "type": "string"
+              },
+              {
+                "const": "unknown_control",
+                "type": "string"
+              },
+              {
+                "const": "image_upstream_rejected",
+                "type": "string"
+              },
+              {
+                "const": "image_server_busy",
+                "type": "string"
+              },
+              {
+                "const": "voice_upstream_error",
+                "type": "string"
+              },
+              {
+                "const": "voice_timeout",
+                "type": "string"
+              },
+              {
+                "const": "codex_turn_busy",
+                "type": "string"
+              },
+              {
+                "const": "codex_pool_busy",
+                "type": "string"
+              },
+              {
+                "const": "codex_route_unavailable",
+                "type": "string"
+              },
+              {
+                "const": "codex_container_recycled",
+                "type": "string"
+              },
+              {
+                "const": "codex_billing",
+                "type": "string"
+              },
+              {
+                "const": "upstream_error",
                 "type": "string"
               }
             ]
@@ -4500,8 +4656,15 @@
               "cacheReadTokens": {
                 "type": "number"
               },
+              "clientMessageId": {
+                "pattern": "^[A-Za-z0-9_-]{1,128}$",
+                "type": "string"
+              },
               "cost": {
                 "type": "number"
+              },
+              "errorCode": {
+                "type": "string"
               },
               "inputTokens": {
                 "type": "number"
@@ -8433,6 +8596,12 @@
       "source": "framesSchema.ts",
       "schema": {
         "properties": {
+          "clientMessageId": {
+            "type": "string"
+          },
+          "errorCode": {
+            "type": "string"
+          },
           "interrupted": {
             "type": "string"
           },

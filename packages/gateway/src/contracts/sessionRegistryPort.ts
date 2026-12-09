@@ -172,6 +172,7 @@ export interface SessionRegistryPort {
     session: AgentSession,
     outcome: 'completed' | 'errored',
     clientMessageId?: string,
+    errorCode?: string,
   ): void
   setExecutionTarget(
     sessionKey: string,

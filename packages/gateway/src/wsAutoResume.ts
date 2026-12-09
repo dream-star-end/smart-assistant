@@ -5,14 +5,14 @@
  *
  * Extracted from `wsConnection.ts` with strict protocol types.
  */
-import { isClientMessageId } from '@openclaude/protocol'
+import { isClientMessageId, normalizeTurnErrorCode } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
 import { WebSocket } from 'ws'
 import { isHiddenSystemAgentId } from './agentVisibility.js'
 import { localExecutionOverride, resolveLocalExecutionIfEnforced } from './localExecution.js'
 import { outboundRingReplayHitTotal, outboundRingReplayMissTotal } from './metrics.js'
 import { _pendingPermissionCatchupFrames } from './pendingPermissionSnapshot.js'
-import { lookupRecentTerminal } from './session/sessionUtils.js'
+import { lookupRecentTerminalEntry } from './session/sessionUtils.js'
 import {
   _helloTurnStatusResendPhase,
   _matchActiveTurnReplayCandidate,
@@ -39,9 +39,10 @@ export type AutoResumeFromHelloPeers = Array<{
 type ReconcileMeta =
   | { reconcile: 'turn_completed'; clientMessageId?: string }
   | {
-      reconcile: 'turn_interrupted'
-      interrupted: 'service_restart'
-      clientMessageId: string
+      reconcile: 'interrupted'
+      interrupted?: 'service_restart'
+      errorCode?: string
+      clientMessageId?: string
     }
   | { reconcile: 'turn_state_unknown'; clientMessageId: string }
   | { interrupted: 'service_restart' }
@@ -335,9 +336,10 @@ export async function autoResumeFromHello(
       if (session._runningClientMessageId === inFlightCmid) {
         // no-op:该 turn 仍在飞,前端会收到重播的流式帧。
       } else {
-        const outcome = lookupRecentTerminal(session, inFlightCmid, {
+        const terminalEntry = lookupRecentTerminalEntry(session, inFlightCmid, {
           masterAuthoritative: readV3MasterSinkConfig() !== null,
         })
+        const outcome = terminalEntry?.outcome
         const basePeer = { id: peerId, kind: 'dm' as const }
         try {
           if (outcome === 'completed') {
@@ -358,6 +360,13 @@ export async function autoResumeFromHello(
               clientMessageId: inFlightCmid,
             })
           } else if (outcome === 'interrupted' || outcome === 'crashed') {
+            const rawCode = terminalEntry?.errorCode?.trim()
+            const normalized = rawCode ? normalizeTurnErrorCode(rawCode) : undefined
+            const resolvedErrorCode =
+              normalized && normalized !== 'unknown' ? normalized : undefined
+            const isServiceRestart =
+              resolvedErrorCode === 'service_restart' ||
+              (outcome === 'interrupted' && resolvedErrorCode === undefined)
             sendReconcileFrame(ws, {
               type: 'outbound.message',
               sessionKey,
@@ -367,16 +376,19 @@ export async function autoResumeFromHello(
               blocks: [],
               clientMessageId: inFlightCmid,
               meta: {
-                reconcile: 'turn_interrupted',
-                interrupted: 'service_restart',
+                reconcile: 'interrupted',
+                ...(isServiceRestart ? { interrupted: 'service_restart' as const } : {}),
+                ...(resolvedErrorCode && !isServiceRestart ? { errorCode: resolvedErrorCode } : {}),
                 clientMessageId: inFlightCmid,
               },
               isFinal: true,
               ts: Date.now(),
             })
-            this.log.info('auto-resume reconcile turn_interrupted (id-bound)', {
+            this.log.info('auto-resume reconcile interrupted (id-bound)', {
               sessionKey,
               clientMessageId: inFlightCmid,
+              outcome,
+              ...(resolvedErrorCode ? { errorCode: resolvedErrorCode } : {}),
             })
           } else if (
             _shouldInterruptUnknownInFlight({
@@ -396,8 +408,7 @@ export async function autoResumeFromHello(
               blocks: [],
               clientMessageId: inFlightCmid,
               meta: {
-                reconcile: 'turn_interrupted',
-                interrupted: 'service_restart',
+                reconcile: 'interrupted',
                 clientMessageId: inFlightCmid,
               },
               isFinal: true,
@@ -448,7 +459,9 @@ export async function autoResumeFromHello(
           blocks: [],
           meta: completedNormally
             ? { reconcile: 'turn_completed' }
-            : { interrupted: 'service_restart' },
+            : session._lastClientTurnOutcome === 'errored'
+              ? { reconcile: 'interrupted' }
+              : { reconcile: 'interrupted', interrupted: 'service_restart' },
           isFinal: true,
           ts: Date.now(),
         })

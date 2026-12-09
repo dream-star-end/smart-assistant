@@ -92,6 +92,8 @@ import {
 import { markSelfClientTurnForAutoCompact } from './sessionAutoCompact.js'
 import { savePendingCheckpointWithGeneration } from './sessionCheckpointStore.js'
 import { bindAdmittedClientTurnSessionKey } from './turnDispatch.js'
+import { extractTurnFailureCode } from './turnFailureCodeExtractor.js'
+import { lookupRecentTerminalEntry, recordRecentTerminal } from './session/sessionUtils.js'
 import { forwardDispatchReceiptSender, getDispatchContext } from './turnDispatchInbox.js'
 import {
   _buildContextRebuiltFrame,
@@ -560,6 +562,11 @@ export async function dispatchInbound(
               { canonicalModel: turnAuthority.canonicalModel, billingRequestId: turnAuthority.billingRequestId ?? '' },
             )
           : undefined
+      let activeSubmitModel = turnExecutionModel
+      let activeSession = session
+      let runtimeFailoverAttempted = false
+      let failoverReplayCtrl: { flushDeferredFailure: (unhandledError: unknown) => void } | undefined
+
       const leaderSubmitOpts = finalizeStage.buildLeaderSubmitOptions({
         host: this, frame: extFrame, adapter, agent, session, sessionKey, turnOpts, teamMode: swarmCtx.teamMode,
         turnReadOnly:
@@ -575,6 +582,24 @@ export async function dispatchInbound(
         onLeaderEvent: stream.onLeaderEvent, getTurnOutcome: stream.getTurnOutcome,
         markReplayTerminalized: () => { replayTerminalizedUnhandledError = true },
         settleInboundTurnEndPermissions,
+        failoverReplay: {
+          shouldDeferUnhandledError: (unhandledErr) => {
+            const pre = stream.getTurnOutcome()
+            const zeroOut =
+              !pre.turnErrored &&
+              pre.leaderFinalCount === 0 &&
+              !pre.autoDreamAssistantText
+            return (
+              !runtimeFailoverAttempted &&
+              zeroOut &&
+              Boolean(activeSubmitModel) &&
+              isAntigravityFailoverEnabled(process.env) &&
+              isRecoverableFailoverError(unhandledErr).recoverable
+            )
+          },
+          getActiveSession: () => activeSession,
+          onController: (ctrl) => { failoverReplayCtrl = ctrl },
+        },
       })
 
       if (promptQueueLifecycle?.signal.aborted) {
@@ -590,9 +615,6 @@ export async function dispatchInbound(
       const clientTurnStartedAt = Date.now()
       let clientTurnThrew = false
       let clientTurnError: unknown | undefined
-      let activeSubmitModel = turnExecutionModel
-      let activeSession = session
-      let runtimeFailoverAttempted = false
       try {
         this.log.info('turn_pipeline_timing', {
           traceId: turnTraceId, stage: 'gateway_to_submit', elapsedMs: performance.now() - gatewayReceivedAt,
@@ -612,7 +634,10 @@ export async function dispatchInbound(
             break
           } catch (submitErr) {
             const preOutcome = stream.getTurnOutcome()
-            const zeroOutput = preOutcome.leaderFinalCount === 0 && !preOutcome.autoDreamAssistantText
+            const zeroOutput =
+              !preOutcome.turnErrored &&
+              preOutcome.leaderFinalCount === 0 &&
+              !preOutcome.autoDreamAssistantText
             const cls = isRecoverableFailoverError(submitErr)
             if (
               !runtimeFailoverAttempted &&
@@ -669,6 +694,7 @@ export async function dispatchInbound(
                 })
               }
               if (backupModel) {
+                stream.discardPendingApiError()
                 const notice = formatAntigravityFailoverNotice({
                   fromModel: activeSubmitModel,
                   toModel: backupModel,
@@ -693,18 +719,30 @@ export async function dispatchInbound(
                 continue
               }
             }
+            failoverReplayCtrl?.flushDeferredFailure(submitErr)
             throw submitErr
           }
         }
       } catch (err) {
         clientTurnThrew = true
         clientTurnError = err
+        failoverReplayCtrl?.flushDeferredFailure(err)
         if (stream.deliverPendingApiErrorTerminal()) replayTerminalizedUnhandledError = true
         if (!replayTerminalizedUnhandledError) throw err
         this.log.warn('accepted turn failed after replay-safe terminal delivery', { sessionKey, clientMessageId: turnOpts.safeClientMessageId }, err as Error)
       } finally {
+        failoverReplayCtrl?.flushDeferredFailure(undefined)
         const outcome = stream.getTurnOutcome()
-        this.sessions.endClientTurn(session, outcome.turnErrored || clientTurnThrew ? 'errored' : 'completed', turnOpts.safeClientMessageId)
+        const failed = outcome.turnErrored || clientTurnThrew
+        const errCode = failed
+          ? (outcome.terminalErrorCode ??
+            (clientTurnError ? extractTurnFailureCode(clientTurnError, { fallbackForCrash: true }) : undefined))
+          : undefined
+        this.sessions.endClientTurn(session, failed ? 'errored' : 'completed', turnOpts.safeClientMessageId, errCode)
+        if (activeSession !== session && turnOpts.safeClientMessageId) {
+          const entry = lookupRecentTerminalEntry(session, turnOpts.safeClientMessageId)
+          if (entry) recordRecentTerminal(activeSession, entry.clientMessageId, entry.outcome, entry.errorCode)
+        }
         this._adoptOrphanedStdoutWaitDelegates(sessionKey, { userId: turnOpts.activeUserId, turnStartedAt: clientTurnStartedAt })
         if (promptQueueLifecycle) {
           try { await promptQueueLifecycle.onSettled(clientTurnError) } catch (err) {

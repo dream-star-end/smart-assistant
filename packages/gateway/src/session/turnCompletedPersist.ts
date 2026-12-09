@@ -14,6 +14,7 @@ import { getV3MasterSinkOrNull } from '../v3MasterSink.js'
 import {
   activeGoalAttribution,
   parseVerificationVerdict,
+  recordRecentTerminal,
   scheduleSessionOutputAssetCollection,
 } from './sessionUtils.js'
 import {
@@ -173,8 +174,54 @@ interface CompletedArtifacts {
   completedAgentGroups: ReturnType<TurnRunnerDeps['drainPendingAgentGroups']>
   completedRuntimeEvents: DurableRuntimeEvent[]
   completedHasError: boolean
+  persistedErrorCode: string | undefined
+  persistedErrorDetail: string | undefined
   terminalErrorForClient: string | undefined
   terminalErrorCodeForClient: GatewayTerminalErrorCode | undefined
+}
+
+function resolveCompletedTerminalError(
+  state: TurnAttemptState,
+  deps: TurnRunnerDeps,
+  result: TurnSummary,
+  terminalOverride: RequestedTerminalInfo | null,
+  completedHasError: boolean,
+): {
+  persistedErrorCode: string | undefined
+  persistedErrorDetail: string | undefined
+  terminalErrorForClient: string | undefined
+  terminalErrorCodeForClient: GatewayTerminalErrorCode | undefined
+} {
+  if (!completedHasError) {
+    return {
+      persistedErrorCode: undefined,
+      persistedErrorDetail: undefined,
+      terminalErrorForClient: undefined,
+      terminalErrorCodeForClient: undefined,
+    }
+  }
+  const fallbackCode =
+    result.errorKind === 'auth'
+      ? 'AUTH_ERROR'
+      : result.errorClass && result.errorClass !== 'unknown'
+        ? result.errorClass
+        : deps.tapeErrorCodeForGenericFailure(result.errorDetail ?? state.pendingAttemptError?.error)
+  const persistedErrorCode = terminalOverride?.errorCode ?? fallbackCode
+  const persistedErrorDetail =
+    terminalOverride?.reason ??
+    result.errorDetail ??
+    state.pendingAttemptError?.error ??
+    'engine reported an error'
+  const terminalErrorCodeForClient =
+    deps.wireTerminalCodeForTape(persistedErrorCode) ??
+    deps.wireTerminalCodeForTape(fallbackCode) ??
+    (result.errorKind === 'auth' ? 'auth_error' : undefined)
+  return {
+    persistedErrorCode,
+    persistedErrorDetail,
+    terminalErrorForClient: persistedErrorDetail,
+    terminalErrorCodeForClient,
+  }
 }
 
 function collectCompletedArtifacts(
@@ -238,13 +285,13 @@ function collectCompletedArtifacts(
     result.isError ||
     result.errorDetail !== undefined ||
     result.errorKind === 'auth'
-  const terminalErrorForClient = completedHasError
-    ? (terminalOverride?.reason ?? result.errorDetail ?? state.pendingAttemptError?.error ?? 'engine reported an error')
-    : undefined
-  const terminalErrorCodeForClient = completedHasError
-    ? (deps.wireTerminalCodeForTape(terminalOverride?.errorCode) ??
-      (result.errorKind === 'auth' ? 'auth_error' : undefined))
-    : undefined
+  const resolvedError = resolveCompletedTerminalError(
+    state,
+    deps,
+    result,
+    terminalOverride,
+    completedHasError,
+  )
   return {
     persistedResultStatus,
     completedAssistant,
@@ -254,27 +301,17 @@ function collectCompletedArtifacts(
     completedAgentGroups,
     completedRuntimeEvents,
     completedHasError,
-    terminalErrorForClient,
-    terminalErrorCodeForClient,
+    ...resolvedError,
   }
 }
 
 function buildMasterSinkCompletedErrorFields(
-  deps: TurnRunnerDeps,
-  result: TurnSummary,
-  terminalOverride: RequestedTerminalInfo | null,
-  completedHasError: boolean,
+  artifacts: CompletedArtifacts,
 ): Record<string, unknown> {
-  if (!completedHasError) return {}
-  const fallbackCode =
-    result.errorKind === 'auth'
-      ? 'AUTH_ERROR'
-      : result.errorClass && result.errorClass !== 'unknown'
-        ? result.errorClass
-        : deps.tapeErrorCodeForGenericFailure(result.errorDetail)
+  if (!artifacts.completedHasError) return {}
   return {
-    errorCode: terminalOverride?.errorCode ?? fallbackCode,
-    errorDetail: terminalOverride?.reason ?? result.errorDetail ?? 'engine reported an error',
+    errorCode: artifacts.persistedErrorCode,
+    errorDetail: artifacts.persistedErrorDetail,
   }
 }
 
@@ -343,7 +380,7 @@ function buildMasterSinkCompletedPayload(
     },
     ...(result.stopReason === 'max_tokens' ? { truncated: true } : {}),
     ...(truncatedReason ? { truncatedReason } : {}),
-    ...buildMasterSinkCompletedErrorFields(deps, result, terminalOverride, artifacts.completedHasError),
+    ...buildMasterSinkCompletedErrorFields(artifacts),
     ...buildMasterSinkOptionalArtifacts(artifacts, state.terminalEngineBilling),
   }
 }
@@ -413,6 +450,14 @@ export async function persistCompletedTurnResult(args: {
   markAttemptTerminal(params.attemptOutcome)
   flushTerminalBilling(state, params)
   const artifacts = collectCompletedArtifacts(state, params, deps, result, terminalOverride)
+  if (params.clientMessageId) {
+    recordRecentTerminal(
+      session,
+      params.clientMessageId,
+      artifacts.persistedResultStatus,
+      artifacts.persistedErrorCode,
+    )
+  }
   const pricedUsd = await deps.applyPlatformCostIfMissing({
     model: session.model,
     usage: result.usage,

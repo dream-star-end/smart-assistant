@@ -17,6 +17,7 @@ import type {
   TurnToolEntry,
 } from './engine/engineEvents.js'
 import { markCheckpointTurnOutcome } from './sessionCheckpointStore.js'
+import { recordRecentTerminal } from './session/sessionUtils.js'
 import type { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import type { AgentSession } from './sessionTypes.js'
 import { log } from './sessionManagerLog.js'
@@ -314,6 +315,9 @@ export async function persistLogicalTurnCancellation(
 ): Promise<void> {
   const { host, deps, session, resolution, turnIndex, turnKey, onEvent, requestId, traceId, clientMessageId, modelSwitchTransition } = args
   markCheckpointTurnOutcome(session, 'failed')
+  if (clientMessageId) {
+    recordRecentTerminal(session, clientMessageId, resolution.status, resolution.errorCode)
+  }
   if (modelSwitchTransition && session._modelSwitchTransition === modelSwitchTransition) {
     modelSwitchTransition.state = 'prepared'
     modelSwitchTransition.summaryInjected = false

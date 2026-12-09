@@ -137,6 +137,7 @@ export interface LeaderStreamDeps {
 
 interface StreamMutableState {
   turnErrored: boolean
+  terminalErrorCode: OutboundError['code'] | undefined
   leaderFinalCount: number
   autoDreamAssistantText: string
   autoDreamHasCanonicalApiError: boolean
@@ -151,6 +152,7 @@ function discardPendingApiErrorAttempt(state: StreamMutableState): void {
   state.apiErrorText = ''
   state.pendingApiErrorFrame = null
   state.pendingApiErrorFinalized = false
+  state.autoDreamHasCanonicalApiError = false
 }
 
 function settleIdempotencyOnFailure(host: InboundDispatchHost, frame: ExtendedInboundMessage): void {
@@ -181,6 +183,7 @@ function deliverPendingApiErrorTerminal(deps: LeaderStreamDeps, state: StreamMut
     error: state.apiErrorText || 'api_error',
   })
   state.turnErrored = true
+  state.terminalErrorCode = state.pendingApiErrorFrame.code
   deps.session.currentTurnStatus = null
   deps.host._runLog.complete(deps.currentRun, { status: 'failed', error: state.apiErrorText })
   settleIdempotencyOnFailure(deps.host, deps.frame)
@@ -367,6 +370,7 @@ function handleLeaderErrorEvent(
   deps.host._runLog.complete(deps.currentRun, { status: 'failed', error: e.error })
   settleIdempotencyOnFailure(deps.host, deps.frame)
   const errFrame = deps.frameBuilders.buildEngineErrorFrame(e)
+  state.terminalErrorCode = errFrame.code
   if (errFrame.code === 'model_config_changed_retry_turn') {
     triggerLocalCatalogRefreshOnConfigChanged('inbound_engine_error')
   }
@@ -402,7 +406,14 @@ function handleLeaderAuxiliaryEvent(
   } else if (e.kind === 'context_pressure' || e.kind === 'context_compacted') {
     deps.host.deliver(buildContextObservationFrame(deps.out, deps.session.agentId, e), deps.adapter)
   } else if (e.kind === 'turn_status') {
-    if (e.status && typeof e.status === 'object' && e.status.status === 'retrying') {
+    if (
+      e.status &&
+      typeof e.status === 'object' &&
+      (e.status.status === 'retrying' ||
+        (e.status.status === 'working' &&
+          typeof e.status.detail === 'string' &&
+          e.status.detail.includes('已自动无缝切换至')))
+    ) {
       discardPendingApiErrorAttempt(state)
     }
     deps.session.currentTurnStatus = e.status
@@ -417,6 +428,7 @@ function handleLeaderAuxiliaryEvent(
 export function createLeaderStreamController(deps: LeaderStreamDeps) {
   const state: StreamMutableState = {
     turnErrored: false,
+    terminalErrorCode: undefined,
     leaderFinalCount: 0,
     autoDreamAssistantText: '',
     autoDreamHasCanonicalApiError: false,
@@ -435,9 +447,11 @@ export function createLeaderStreamController(deps: LeaderStreamDeps) {
   }
   return {
     onLeaderEvent,
+    discardPendingApiError: () => discardPendingApiErrorAttempt(state),
     deliverPendingApiErrorTerminal: () => deliverPendingApiErrorTerminal(deps, state),
     getTurnOutcome: () => ({
       turnErrored: state.turnErrored,
+      terminalErrorCode: state.terminalErrorCode,
       leaderFinalCount: state.leaderFinalCount,
       autoDreamAssistantText: state.autoDreamAssistantText,
       autoDreamHasCanonicalApiError: state.autoDreamHasCanonicalApiError,

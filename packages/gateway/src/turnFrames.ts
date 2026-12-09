@@ -11,6 +11,10 @@ import {
   type OutboundTurnStatus,
   type SysContextRebuilt,
   type Peer,
+  type TurnErrorCode,
+  TURN_ERROR_TAXONOMY,
+  USER_ERROR_CATALOG,
+  getUserError,
   newTraceId,
   parseTraceIdCandidate,
   isClientMessageId,
@@ -228,12 +232,15 @@ export function _buildEngineErrorFrame(
   // 原文正则分类压成 upstream_failed(E4.2)。
   if (event.errorCode) {
     const detail = _safeErrorFrameDetail(event.errorCode, event.error, routing.traceId)
+    const upstreamError = _extractTrustedUpstreamQuotaError(event.error, event.errorCode)
     return {
       type: 'outbound.error',
       ...routing,
       code: event.errorCode,
-      message: GATEWAY_TERMINAL_CODE_MESSAGES[event.errorCode],
+      message:
+        GATEWAY_TERMINAL_CODE_MESSAGES[event.errorCode] ?? getUserError(event.errorCode).message,
       ...(detail !== undefined ? { detail } : {}),
+      ...(upstreamError !== undefined ? { upstreamError } : {}),
       isFinal: false,
     }
   }
@@ -657,12 +664,8 @@ export function _shouldInterruptUnknownInFlight(input: {
   return true
 }
 
-/** gateway 权威预分类码(非 errorClassify 产物)的受控中文文案。errorClassify 的
- *  PATTERNS 只覆盖 provider 原文可识别的码;这些码由编排层(handleExit / tape
- *  终态 / 持久化降级)直接盖章,文案在此单点维护(全角标点,与前端风格对齐)。 */
-export const GATEWAY_TERMINAL_CODE_MESSAGES: Record<
-  Exclude<GatewayTerminalErrorCode, 'user_cancelled'>,
-  string
+const GATEWAY_TERMINAL_MESSAGE_OVERRIDES: Partial<
+  Record<Exclude<GatewayTerminalErrorCode, 'user_cancelled'>, string>
 > = {
   runner_crashed: '执行环境意外中断，你的消息已保留，请直接重试本条消息',
   service_restart: '服务正在更新，本轮已中断，请直接重试本条消息',
@@ -670,6 +673,19 @@ export const GATEWAY_TERMINAL_CODE_MESSAGES: Record<
   auth_error: '模型服务认证失败，请重新登录或检查凭据后重试',
   session_persist_unavailable: '回复已生成，但会话存储暂时不可用，内容已安全排队待写入',
 }
+
+/** gateway 权威预分类码的受控中文文案(特判覆盖 + errorClassify + USER_ERROR_CATALOG 兜底)。 */
+export const GATEWAY_TERMINAL_CODE_MESSAGES = Object.fromEntries(
+  (Object.keys(TURN_ERROR_TAXONOMY) as TurnErrorCode[])
+    .filter((c): c is Exclude<GatewayTerminalErrorCode, 'user_cancelled'> => c !== 'user_cancelled')
+    .map((c) => [
+      c,
+      GATEWAY_TERMINAL_MESSAGE_OVERRIDES[c] ??
+        (classifiedMessageForCode(c as never) ||
+          USER_ERROR_CATALOG[c]?.message ||
+          getUserError(c).message),
+    ]),
+) as Record<Exclude<GatewayTerminalErrorCode, 'user_cancelled'>, string>
 
 /** E4.3 — detail 收口:默认不下发原始 event.error。仅当该码在 taxonomy 中
  *  allowPublicServerMessage 且文本过 isDisplayableServerMessage 守卫时携带
