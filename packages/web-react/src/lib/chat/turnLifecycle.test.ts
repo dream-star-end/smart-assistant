@@ -272,6 +272,34 @@ describe("ChatSocket slice shallow-copy immutable snapshots & Object.freeze in D
     expect(asstMid.text).toBe("Hello"); // previous snapshot was NOT mutated!
     expect(Object.isFrozen(s1After.messages)).toBe(true);
   });
+
+  it("pre-admission outbound.error settles awaitingAdmission _turnPhase so session is no longer busy", async () => {
+    const sock = new ChatSocket({
+      getToken: () => "tok",
+      getAuthEpoch: () => 1,
+      silentRefresh: async () => ({ kind: "stale", epoch: 1 }),
+      onAuthExpired: () => {},
+    });
+    const s = sock.ensureSession("s-preadmit", "main");
+    await sock.sendMessage({ sessId: "s-preadmit", agentId: "main", text: "retry me" });
+    const cmid = s.messages[0]!.id;
+    s._turnPhase = { kind: "queued", clientMessageId: cmid, enqueuedAt: Date.now(), awaitingAdmission: true };
+    expect(sock.isSessionBusy("s-preadmit")).toBe(true);
+
+    sock.dispatch({
+      type: "outbound.error",
+      peer: { id: "s-preadmit", kind: "dm" },
+      channel: "webchat",
+      sessionKey: "s-preadmit",
+      clientMessageId: cmid,
+      code: "model_config_changed_retry_turn",
+      message: "model configuration changed",
+      isFinal: false,
+      ts: Date.now(),
+    });
+    expect(s._turnPhase?.kind).toBe("terminal");
+    expect(sock.isSessionBusy("s-preadmit")).toBe(false);
+  });
 });
 
 describe("detectClientDeviceClass & chat.send clientDeviceClass wiring (OCV5-1154)", () => {

@@ -6,7 +6,7 @@
       "driverId": "codex",
       "engineId": "codex",
       "driverDigest": "f94ebf664c24dff0c7737afb9be867bf3eb6b3752f213ec3001f1608ab73fb6c",
-      "coreDigest": "0880fe51085e05a1a3897c98cd378ce8f1d37dc47ecd0835ff51919cab48ca55",
+      "coreDigest": "53a558aa8eb089bcdfbe60911c46cbc6ce7908300ad5b459d43868242e3413df",
       "controllerSha256": "b81d34ee2afc93964934e65b8bba755ccbf8ee83e33fe61b227770e0e742f49e",
       "policySha256": "c60d5a823a66d0dfc271fa601424dbb644a3bb80d69e6562768e67d33bb85aac",
       "requirements": [
@@ -64,7 +64,7 @@
       "driverId": "cc",
       "engineId": "cc",
       "driverDigest": "a38a2e268d160e2e475ff73c9d9a40037310f65fa473d468b20c61b7c52ecc6e",
-      "coreDigest": "0880fe51085e05a1a3897c98cd378ce8f1d37dc47ecd0835ff51919cab48ca55",
+      "coreDigest": "53a558aa8eb089bcdfbe60911c46cbc6ce7908300ad5b459d43868242e3413df",
       "controllerSha256": "b81d34ee2afc93964934e65b8bba755ccbf8ee83e33fe61b227770e0e742f49e",
       "policySha256": "8a160f9bc7294bee227e650bbab07463650c173b5fd373dae3677f7349f34416",
       "requirements": [
@@ -122,7 +122,7 @@
       "driverId": "antigravity",
       "engineId": "antigravity",
       "driverDigest": "812fa085473464a9682ec14c9ff4957ee9f06569b5d01a537f2424d347781126",
-      "coreDigest": "0880fe51085e05a1a3897c98cd378ce8f1d37dc47ecd0835ff51919cab48ca55",
+      "coreDigest": "53a558aa8eb089bcdfbe60911c46cbc6ce7908300ad5b459d43868242e3413df",
       "controllerSha256": "b81d34ee2afc93964934e65b8bba755ccbf8ee83e33fe61b227770e0e742f49e",
       "policySha256": "2345f6869b36da6a5739525468e56387c57953563c4a7759e60f2e37cdc77d16",
       "requirements": [
@@ -177,5 +177,5 @@
       ]
     }
   },
-  "proofSha256": "96e38d0aa71b4838a4d68b32833e9a045322fe1e3f82b4736a79e5c5708c9018"
+  "proofSha256": "17ad4a0212b6e6eaeb82292021b77fbe9a45ba1904a1058ec835c5a9bd209d79"
 }

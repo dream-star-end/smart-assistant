@@ -13,7 +13,7 @@ const web = fileURLToPath(new URL('../', import.meta.url))
 const baseline = process.env.OC_TASK_POLISH_RED_BASE
 const bundle = await build({
   entryPoints: [fileURLToPath(new URL('./task-polish-harness.tsx', import.meta.url))], bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
-  alias: { '@openclaude/protocol/containerPreview': fileURLToPath(new URL('../../protocol/src/containerPreview.ts', import.meta.url)), '@openclaude/protocol/browser': fileURLToPath(new URL('../../protocol/src/browser.ts', import.meta.url)), '@openclaude/protocol': fileURLToPath(new URL('../../protocol/src/index.ts', import.meta.url)), 'node:crypto': fileURLToPath(new URL('./stubs/node-crypto.js', import.meta.url)) },
+  alias: { 'node:crypto': fileURLToPath(new URL('./stubs/node-crypto.js', import.meta.url)) },
   define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.MODE': '"production"' },
   plugins: baseline ? [{ name: 'original-task-components', setup(build) {
     build.onLoad({ filter: /\/src\/components\/(sidebar\/VirtualList|taskboard\/(TicketListView|TicketDrawer))\.tsx$/ }, (args) => ({

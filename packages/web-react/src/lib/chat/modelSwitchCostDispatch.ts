@@ -2,6 +2,7 @@ import { formatMessageReplyPrompt } from "@openclaude/protocol/messageReplyTypes
 import type { AuthorizeSwitch, SwitchAuthorization } from '../../hooks/useModelSwitchCost'
 import type { OfflineItem } from './socket'
 import type { ChatSession } from './model'
+import { syncSessionTurnPhase } from './turnLifecycle'
 import { ApiError, apiErrorMessage } from '../api'
 interface QueueCostDeps {
   queue: OfflineItem[];
@@ -29,6 +30,12 @@ function applyQueuedSwitchRefusal(
   if (sess._activeClientMessageId === item.msgId) {
     sess._sendingInFlight = false;
     sess._activeClientMessageId = undefined;
+    syncSessionTurnPhase(sess, {
+      type: "finish",
+      clientMessageId: item.msgId,
+      outcome: "error",
+      settledAt: Date.now(),
+    });
   }
   sess._dispatchPaused = true;
   sess._dispatchPauseEpoch = (sess._dispatchPauseEpoch ?? 0) + 1;

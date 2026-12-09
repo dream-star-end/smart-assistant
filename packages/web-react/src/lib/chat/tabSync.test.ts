@@ -325,5 +325,17 @@ describe("SessionStore _writeEpoch IDB transaction guard & ChatSocket remote mer
     expect(sock.sessions.get("s-stream")?.title).toBe("renamed-in-tab-b");
     expect(sock.sessions.get("s-stream")?._writeEpoch).toBe(4);
     expect(sock.sessions.get("s-stream")?.messages[0]?.text).toBe("local live prompt");
+
+    // Server-hydrated session: loadStored adopts _writeEpoch and remote IDB snapshot never clobbers canonical messages
+    const serverSess = sock.ensureSession("s-srv", "main", "server-title");
+    serverSess.messages = [
+      { id: "u-1", role: "user", text: "server prompt", ts: 1000, _source: "server", _timelineRecord: true },
+      { id: "a-1", role: "assistant", text: "server answer", ts: 1001, _source: "server", _timelineRecord: true },
+    ];
+    sock.loadStored({ ...storedSample("s-srv", "idb-title", 5), messages: [] });
+    expect(sock.sessions.get("s-srv")?._writeEpoch).toBe(5);
+    expect(sock.applyRemotePersistedSession({ ...storedSample("s-srv", "remote-title", 6), messages: [] })).toBe(true);
+    expect(sock.sessions.get("s-srv")?._writeEpoch).toBe(6);
+    expect(sock.sessions.get("s-srv")?.messages.map((m) => m.id)).toEqual(["u-1", "a-1"]);
   });
 });

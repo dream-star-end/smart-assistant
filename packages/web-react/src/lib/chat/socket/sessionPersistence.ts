@@ -223,6 +223,13 @@ function mergeStoredIntoExistingSession(
   existing: ChatSession,
   stored: StoredSession,
 ): void {
+  if (
+    typeof stored._writeEpoch === "number" &&
+    Number.isFinite(stored._writeEpoch) &&
+    stored._writeEpoch > (existing._writeEpoch ?? 0)
+  ) {
+    existing._writeEpoch = stored._writeEpoch;
+  }
   let changed = restoreRejectedNoticeMetadata(existing, stored);
   const referenced = carryLegacySizeRequestReferences(existing.messages, stored.messages ?? []);
   if (referenced !== existing.messages) {

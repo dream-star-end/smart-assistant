@@ -118,6 +118,8 @@ function handleFinalFrameEffect(
       outcome: isInterrupted ? "interrupted" : isError ? "error" : "completed",
       settledAt: Date.now(),
     });
+  } else if (!sess._sendingInFlight && !sess._deferredTerminalErrorClientMessageId) {
+    syncSessionTurnPhase(sess, { type: "reset" });
   }
   ctx.clearLiveJournalDegraded(sess);
   settleTurnStopSettlement(sess, frame.clientMessageId ?? clientMessageId, (id, s) =>

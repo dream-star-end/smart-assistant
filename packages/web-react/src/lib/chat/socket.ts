@@ -1165,7 +1165,20 @@ export class ChatSocket implements SocketCtx {
     if (typeof stored._maxSeq === "number" && stored._maxSeq > (local._maxSeq ?? 0)) {
       local._maxSeq = stored._maxSeq;
     }
-    if (Array.isArray(stored.messages)) {
+    const localHasServerRows =
+      local.messages.some(
+        (m) =>
+          m._source === "server" ||
+          m._timelineRecord === true ||
+          m._turnTapeProcess === true ||
+          m.role === "permission" ||
+          (typeof m._seq === "number" && m._seq > 0),
+      ) ||
+      (local._historyRevision ?? 0) > (stored._historyRevision ?? 0) ||
+      (local._maxSeq ?? 0) > (stored._maxSeq ?? 0);
+    // IndexedDB snapshots strip canonical server timeline rows (`toStored()`), so never
+    // overwrite server-hydrated messages or wipe non-empty local rows with an empty snapshot.
+    if (Array.isArray(stored.messages) && stored.messages.length > 0 && !localHasServerRows) {
       local.messages = stored.messages.slice();
       local._blockIdToMsgId = new Map();
       local._agentGroups = new Map();
