@@ -47,7 +47,15 @@ export interface MigrateProjectContextOpts {
   mode: 'dry-run' | 'apply' | 'down'
   downManifestPath?: string
   copyFile?: typeof copyFile
+  /**
+   * Skill-directory name pattern suggested for project context. Default matches the generic
+   * deployment markers plus the legacy `selfhost` marker (backward compatible).
+   */
+  skillHintPattern?: RegExp
 }
+
+/** `dogfood` is the unified successor of the legacy `selfhost` marker; both are recognised. */
+export const DEFAULT_SKILL_HINT_PATTERN = /(v5|dogfood|selfhost|taskboard)/
 
 function fileHash(content: string): string {
   return createHash('sha256').update(content, 'utf8').digest('hex')
@@ -125,7 +133,7 @@ export async function migrateProjectContext(
     const copied: MigrationCopiedCandidate[] = []
     const skippedE2E: string[] = []
     const now = Date.now()
-    const suggestedSkills = await suggestSkills(opts.home)
+    const suggestedSkills = await suggestSkills(opts.home, opts.skillHintPattern)
 
     if (opts.mode === 'apply') {
       ensureProjectMemoryLedger(db)
@@ -248,13 +256,16 @@ export async function migrateProjectContext(
   }
 }
 
-async function suggestSkills(home: string): Promise<string[]> {
+export async function suggestSkills(
+  home: string,
+  pattern: RegExp = DEFAULT_SKILL_HINT_PATTERN,
+): Promise<string[]> {
   const dir = join(home, 'skills')
   if (!existsSync(dir)) return []
   const names: string[] = []
   for (const name of await readdir(dir)) {
     const lower = name.toLowerCase()
-    if (/(v5|selfhost|taskboard)/.test(lower)) names.push(name)
+    if (new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, '')).test(lower)) names.push(name)
   }
   return names.sort()
 }

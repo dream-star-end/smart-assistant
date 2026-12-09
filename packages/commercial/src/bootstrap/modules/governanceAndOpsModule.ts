@@ -12,7 +12,7 @@ import { secretToKey } from "../../auth/jwt.js";
 import { startImageUsageSweeper } from "../../billing/imageBilling.js";
 import type { RegisterCommercialResult } from "../../commercialRegistrationTypes.js";
 import { getPool } from "../../db/index.js";
-import { shouldStartCommercialScheduler } from "../../flavor/commercialSchedulerPolicy.js";
+import { shouldStartConfiguredScheduler } from "../../configRegistry/schedulerGate.js";
 import { startGithubWorkspaceSweeper } from "../../github/sessionWorkspaces.js";
 import { createProductionBoxAccountResolver } from "../../http/proxy/boxAccountResolver.js";
 import { BoxDurableJournal } from "../../http/proxy/boxDurableJournal.js";
@@ -191,7 +191,7 @@ export function createGovernanceAndOpsModule(args: {
 
       args.registerV5OwnedLeaderSchedulers(ctx);
 
-      if (shouldStartCommercialScheduler("tutorialModeration", { flavorIdentity, runtimeChannel })) {
+      if (shouldStartConfiguredScheduler("tutorialModeration", { flavorIdentity, runtimeChannel })) {
         trackScheduler(
           "tutorialModeration",
           "v5-owned",

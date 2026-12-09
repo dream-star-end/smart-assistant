@@ -293,10 +293,21 @@ export interface SelfhostCrossPoolFallbackResult {
   readonly placementEpoch?: number
 }
 
+function remotePoolV4GateOpen(deps: {
+  readonly selfhost?: boolean
+  readonly remotePoolV4?: boolean | (() => boolean)
+}): boolean {
+  const gate = deps.remotePoolV4
+  return (typeof gate === 'function' ? gate() : (gate ?? deps.selfhost)) === true
+}
+
 export interface SelfhostCrossPoolSelectorDeps {
   readonly pool?: PgTransactionPool
   readonly catalogCache?: Pick<ModelCatalogCache, 'assertFresh'>
-  readonly selfhost: boolean
+  /** @deprecated legacy flavor gate; superseded by `remotePoolV4`. */
+  readonly selfhost?: boolean
+  /** Authoritative remote-pool-v4 gate (ConfigRegistry `remote_pool_v4_enabled`); falls back to `selfhost`. */
+  readonly remotePoolV4?: boolean | (() => boolean)
   readonly authorityStore?: PgSessionAuthorityStateStore
   readonly bindingStore?: LogicalModelBindingReader
   readonly pendingBillingChecker?: (input: {
@@ -645,7 +656,7 @@ export function createSelfhostCrossPoolFallbackSelector(
   return async (
     input: SelfhostCrossPoolFallbackInput,
   ): Promise<SelfhostCrossPoolFallbackResult | null> => {
-    if (deps.selfhost !== true) return null
+    if (!remotePoolV4GateOpen(deps)) return null
     if (input.dispatched === true) return null
     if (!deps.catalogCache || !authorityStore) return null
     // B06: Fail closed if neither an explicit pendingBillingChecker nor an authoritative PG pool is wired.
@@ -1141,6 +1152,7 @@ export function createSelfhostReturnToRemoteGrantResolver(
     SelfhostCrossPoolSelectorDeps,
     | 'pool'
     | 'selfhost'
+    | 'remotePoolV4'
     | 'authorityStore'
     | 'pendingBillingChecker'
     | 'prepareRollingCheckpoint'
@@ -1153,7 +1165,7 @@ export function createSelfhostReturnToRemoteGrantResolver(
   return async (
     input: SelfhostReturnToRemoteInput,
   ): Promise<CrossPoolFallbackMigrationGrant | null> => {
-    if (deps.selfhost !== true || !authorityStore) return null
+    if (!remotePoolV4GateOpen(deps) || !authorityStore) return null
     if (!deps.pendingBillingChecker && !deps.pool) return null
     if (
       !Number.isSafeInteger(input.uid) ||
@@ -1519,6 +1531,7 @@ export function createSelfhostForcedLocalMigrationResolver(
     SelfhostCrossPoolSelectorDeps,
     | 'pool'
     | 'selfhost'
+    | 'remotePoolV4'
     | 'authorityStore'
     | 'pendingBillingChecker'
     | 'prepareRollingCheckpoint'
@@ -1531,7 +1544,7 @@ export function createSelfhostForcedLocalMigrationResolver(
   return async (
     input: SelfhostForcedLocalMigrationInput,
   ): Promise<CrossPoolFallbackMigrationGrant | null> => {
-    if (deps.selfhost !== true || !authorityStore) return null
+    if (!remotePoolV4GateOpen(deps) || !authorityStore) return null
     if (!deps.pendingBillingChecker && !deps.pool) return null
     if (
       !Number.isSafeInteger(input.uid) ||

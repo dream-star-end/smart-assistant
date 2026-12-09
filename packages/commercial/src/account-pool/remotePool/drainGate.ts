@@ -9,6 +9,7 @@
  * 3. If `timeoutMs` elapses before all turns settle, reopens admissions and throws
  *    `REMOTE_RELEASE_DRAIN_TIMEOUT` instead of force-killing active turns.
  */
+import { instanceRunPath } from '../../configRegistry/instancePaths.js'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -16,7 +17,7 @@ import { dirname } from 'node:path'
 import type { Pool } from 'pg'
 import { isRecord, readBoundedJson } from '@openclaude/kernel'
 
-export const DEFAULT_REMOTE_V4_DRAIN_SOCKET = '/run/openclaude-v5-selfhost/remote-v4-drain.sock'
+export const DEFAULT_REMOTE_V4_DRAIN_SOCKET = instanceRunPath('remote-v4-drain.sock')
 
 /** Resolve the per-slot drain socket path from OC_REMOTE_V4_DRAIN_SOCKET, falling back to the legacy default. */
 export function resolveRemoteV4DrainSocketPath(

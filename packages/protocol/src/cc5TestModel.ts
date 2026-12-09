@@ -3,6 +3,8 @@ export const CC5_TEST_MODEL_ID = 'cc5-remote-t1555u' as const
 export const CC5_TEST_ENABLED_ENV = 'OC_SELFHOST_CC5_T1555U_ENABLED' as const
 export const CC5_TEST_UID_ENV = 'OC_SELFHOST_CC5_T1555U_TEST_UID' as const
 export const REMOTE_POOL_V4_ENABLED_ENV = 'OC_SELFHOST_REMOTE_POOL_V4_ENABLED' as const
+/** Flavor-neutral alias (OCV5-1166); when explicitly set it wins over the legacy `OC_SELFHOST_` name. */
+export const REMOTE_POOL_V4_ENABLED_NEUTRAL_ENV = 'OC_REMOTE_POOL_V4_ENABLED' as const
 export const REMOTE_POOL_V4_UID_ENV = 'OC_SELFHOST_REMOTE_POOL_V4_UID' as const
 export type Cc5PolicyEnvironment = Readonly<Record<string, string | undefined>>
 
@@ -44,10 +46,12 @@ export function resolveRemotePoolV4AuthorizedUid(env: Cc5PolicyEnvironment): str
 
 /**
  * Formal `remote-driver-v4` enablement flag, decoupled from retired `cc5-remote-t1555u`.
- * When `OC_SELFHOST_REMOTE_POOL_V4_ENABLED` is explicitly set it is authoritative (`=== '1'`);
+ * `OC_REMOTE_POOL_V4_ENABLED` (neutral) wins when set; else when `OC_SELFHOST_REMOTE_POOL_V4_ENABLED` is explicitly set it is authoritative (`=== '1'`);
  * only when unset does it honor the legacy `OC_SELFHOST_CC5_T1555U_ENABLED === '1'` compat flag.
  */
 export function isRemotePoolV4Enabled(env: Cc5PolicyEnvironment): boolean {
+  const neutral = env[REMOTE_POOL_V4_ENABLED_NEUTRAL_ENV]
+  if (neutral !== undefined) return neutral === '1'
   const explicit = env[REMOTE_POOL_V4_ENABLED_ENV]
   if (explicit !== undefined) return explicit === '1'
   return env[CC5_TEST_ENABLED_ENV] === '1'

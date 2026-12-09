@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 
 import Database from 'better-sqlite3'
@@ -53,14 +54,25 @@ function isSessionsStoreFilePath(sessions: string): boolean {
   return /[\\/]/.test(sessions)
 }
 
-export function contentReviewDbPath(env: NodeJS.ProcessEnv = process.env): string {
+/** Pre-unify dogfood (selfhost) home; still honoured when it already exists on this host. */
+const LEGACY_SELFHOST_HOME = '/root/.openclaude-v5-selfhost'
+
+/** Generic default `~/.openclaude`; falls back to the legacy selfhost home only if that dir exists. */
+function defaultOpenClaudeHome(pathExists: (p: string) => boolean): string {
+  return pathExists(LEGACY_SELFHOST_HOME) ? LEGACY_SELFHOST_HOME : `${homedir()}/.openclaude`
+}
+
+export function contentReviewDbPath(
+  env: NodeJS.ProcessEnv = process.env,
+  pathExists: (p: string) => boolean = existsSync,
+): string {
   const explicit = env.OC_CONTENT_REVIEW_DB?.trim()
   if (explicit) return explicit
   const sessions = env.OC_SESSIONS_STORE?.trim()
   if (sessions && isSessionsStoreFilePath(sessions)) {
     return `${dirname(sessions)}/content-reviews.db`
   }
-  const home = env.OPENCLAUDE_HOME?.trim() || '/root/.openclaude-v5-selfhost'
+  const home = env.OPENCLAUDE_HOME?.trim() || defaultOpenClaudeHome(pathExists)
   return `${home}/content-reviews.db`
 }
 

@@ -845,7 +845,7 @@ export async function startRemoteRelayDaemon(): Promise<void> {
   const baseRoot = process.env[REMOTE_RELAY_BASE_ROOT_ENV]?.trim() || DEFAULT_BASE_ROOT
   const evidenceRoot = process.env[REMOTE_RELAY_EVIDENCE_ROOT_ENV]?.trim() || DEFAULT_EVIDENCE_ROOT
   const ownLaneGenerations = new OwnLaneGenerationTracker()
-  const legacyRetirementGate = await bootstrapLegacyRetirementGateAsync({ queryable: pool, rawFlag: process.env.OC_LEGACY_REMOTE_TRACKS_RETIRED, isSelfhostV5: true, log })
+  const legacyRetirementGate = await bootstrapLegacyRetirementGateAsync({ queryable: pool, rawFlag: process.env.OC_LEGACY_REMOTE_TRACKS_RETIRED, defaultMode: 'auto', log })
   let shuttingDown = false
   const placeLane = createRemoteRelayPlaceHook({
     getPool: () => pool,

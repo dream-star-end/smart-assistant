@@ -6,6 +6,7 @@
  * fields in a bounded JSONL file per session. No cookie, token, URL query or upstream text
  * ever reaches the log.
  */
+import { instanceLogPath } from '../configRegistry/instancePaths.js'
 import { appendFile, mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -54,7 +55,7 @@ export function mapBiliAccountWorkerProtocolFailure(
 }
 
 export const DEFAULT_BILI_ACCOUNT_WORKER_LOG_DIR =
-  '/var/log/openclaude-v5-selfhost/bili-account-workers'
+  instanceLogPath('bili-account-workers')
 const LOG_MAX_FILE_BYTES = 64 * 1024
 const LOG_MAX_FILES = 40
 const LOG_MAX_DIR_BYTES = 4 * 1024 * 1024

@@ -29,7 +29,8 @@ const MANIFEST_PREFIX_BYTES = 4096
 const HOST_BIN_SUFFIX = '/.local/bin/host'
 const OC_HOME_SUFFIX = '/.openclaude'
 const CONTAINER_HOST_BIN = `/home/agent${HOST_BIN_SUFFIX}`
-const TREE_SELFHOST = '/opt/openclaude/openclaude-v5-selfhost'
+/** Physical identity of the dogfood (legacy `selfhost`) host tree; overridable via deps.dogfoodTree. */
+export const DEFAULT_DOGFOOD_TREE = '/opt/openclaude/openclaude-v5-selfhost'
 const TREE_LEGACY = '/opt/openclaude/openclaude'
 const LEGACY_GIT = '/opt/openclaude/openclaude/.git'
 const SELFHOST_FLAG = 'OC_SELFHOST_ENGINE_LOCAL_TURNS'
@@ -80,6 +81,8 @@ export interface EnvProbeDeps {
   initEnvironPath?: string | null
   /** 偏移计算时刻(测试用;DST 时区偏移随季节变)。 */
   now?: Date
+  /** 自用/dogfood 实例的宿主树路径;缺省 {@link DEFAULT_DOGFOOD_TREE}(向后兼容)。 */
+  dogfoodTree?: string
 }
 
 const INSTANCE_LABEL: Record<EnvInstance, string> = {
@@ -280,8 +283,8 @@ function classifyInstance(args: {
   return null
 }
 
-function treeFor(instance: EnvInstance | null): string | null {
-  if (instance === 'v5-selfhost') return TREE_SELFHOST
+function treeFor(instance: EnvInstance | null, dogfoodTree: string): string | null {
+  if (instance === 'v5-selfhost') return dogfoodTree
   if (instance === 'personal-legacy') return TREE_LEGACY
   return null
 }
@@ -316,7 +319,7 @@ export function computeEnvFacts(deps: EnvProbeDeps = {}): EnvFacts {
       hostBin: host?.bin ?? null,
       hostHome: host?.home ?? (runtimeDir ? agentHomeFrom(runtimeDir, OC_HOME_SUFFIX) : null),
       sourceCommit,
-      tree: treeFor(instance),
+      tree: treeFor(instance, sanitizeAbsPath(deps.dogfoodTree ?? '') ?? DEFAULT_DOGFOOD_TREE),
       runtimeDir,
       generatedDir: runtimeDir ? sanitizeAbsPath(join(runtimeDir, 'generated')) : null,
       uploadsDir: runtimeDir ? sanitizeAbsPath(join(runtimeDir, 'uploads')) : null,

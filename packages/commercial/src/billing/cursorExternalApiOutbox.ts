@@ -11,6 +11,7 @@
  * Tests pass an isolated directory. Unconfigured commercial never falls back
  * to the selfhost path.
  */
+import { instanceStatePath } from "../configRegistry/instancePaths.js";
 import { randomBytes } from "node:crypto";
 import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { mkdir, opendir, readFile, stat } from "node:fs/promises";
@@ -30,7 +31,7 @@ import {
 } from "./proxyBilling.js";
 
 export const SELFHOST_CURSOR_EXTERNAL_API_OUTBOX_DIR =
-  "/var/lib/openclaude-v5-selfhost/cursor-external-api-outbox";
+  instanceStatePath("cursor-external-api-outbox");
 
 export const CURSOR_EXTERNAL_OUTBOX_SCHEMA = 1 as const;
 export const MAX_OUTBOX_FILES_PER_BATCH = 32;

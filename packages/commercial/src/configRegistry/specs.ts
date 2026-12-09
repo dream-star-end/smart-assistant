@@ -663,6 +663,10 @@ const L0_NON_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] = [
   l0AnchorSpec('OC_V5_DEPLOY_SCRIPT', 'Infra/Boot', 'platform-config', 'Host V5 deploy script path', 'T2'),
   l0AnchorSpec('OC_V5_DEPLOY_LOCK_PATH', 'Infra/Boot', 'platform-config', 'Host V5 deploy lockfile path', 'T2'),
   l0AnchorSpec('OC_STUDIO_ROOT', 'Media/Studio/Muse', 'media-studio', 'Media Studio work/blob root directory', 'T2'),
+  l0AnchorSpec('HOST_REPO_ROOT', 'Infra/Boot', 'mcp-memory', 'Host repository root path as seen inside containers (default /opt/openclaude/openclaude-v5-selfhost)', 'T2'),
+  l0AnchorSpec('OC_STATE_DIR', 'Infra/Boot', 'platform-config', 'Instance persistent state directory root (default /var/lib/openclaude-v5-selfhost)', 'T2'),
+  l0AnchorSpec('OC_LOG_DIR', 'Infra/Boot', 'platform-config', 'Instance log directory root (default /var/log/openclaude-v5-selfhost)', 'T2'),
+  l0AnchorSpec('OC_RUN_DIR', 'Infra/Boot', 'platform-config', 'Instance runtime socket directory root (default /run/openclaude-v5-selfhost)', 'T2'),
   l0AnchorSpec('OC_MUSE_STATE_ROOT', 'Media/Studio/Muse', 'muse', 'Muse staging state root directory', 'T2'),
   l0AnchorSpec('MEDIA_GENERATION_STATE_ROOT', 'Media/Studio/Muse', 'media', 'Media generation state root directory', 'T2'),
   l0AnchorSpec('OC_ARTIFACT_CAS_ROOT', 'Infra/Boot', 'platform-pg', 'Host Artifact CAS root directory', 'T2'),
@@ -2396,6 +2400,221 @@ const WAVE3_L2_SPECS: readonly ConfigKeySpec<any>[] = [
   } satisfies ConfigKeySpec<PerUidPolicy>,
 ]
 
+// ─── 7. OCV5-1166 U5 — flavor-agnostic instance configuration keys ───────────
+//
+// Replaces hard-coded `flavor === 'selfhost'` forks with ConfigRegistry keys.
+// Every key keeps a legacy fallback in its consumer (see `legacyCompat.ts`):
+// when the key is unset (provenance `default`) the pre-U5 flavor-derived value wins,
+// so existing deployments behave identically until an operator sets the key explicitly.
+
+const ENUM_OVERFLOW_MODES = ['rate-only', 'strict'] as const
+const ENUM_BOX_CAPACITY_PROFILES = ['default', 'high-concurrency'] as const
+
+function parseEnumEnv<T extends string>(
+  values: readonly T[],
+): (raw: string | undefined) => T | undefined {
+  return (raw) => {
+    const v = raw?.trim().toLowerCase()
+    return v !== undefined && (values as readonly string[]).includes(v) ? (v as T) : undefined
+  }
+}
+
+function parseCommaListEnv(raw: string | undefined): string[] | undefined {
+  if (raw === undefined) return undefined
+  const items = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+  return items.length > 0 ? items : undefined
+}
+
+export const identityAgentAliasSchema = z.object({
+  uid: z.string().trim().regex(UID_RE),
+  profileId: z.string().trim().min(1).max(128),
+  legacyAgentId: z.string().trim().min(1).max(128),
+  canonicalAgentId: z.string().trim().min(1).max(128),
+  localPersonaPath: z.string().trim().min(1).max(512),
+  localSkillStorageId: z.string().trim().min(1).max(128),
+})
+export type IdentityAgentAlias = z.infer<typeof identityAgentAliasSchema>
+export const identityAgentAliasesSchema = z.array(identityAgentAliasSchema).max(1_000)
+
+function parseIdentityAliasesEnv(raw: string | undefined): IdentityAgentAlias[] | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined
+  try {
+    const parsed = identityAgentAliasesSchema.safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const UNIFY_U5_SPECS: readonly ConfigKeySpec<any>[] = [
+  // C — scheduler gating (commercialSchedulerPolicy.ts)
+  l1BoolSpec({
+    id: 'scheduler_tutorial_moderation_enabled',
+    envKey: 'OC_SCHEDULER_TUTORIAL_MODERATION_ENABLED',
+    domain: 'Infra/Boot',
+    owner: 'commercial-bootstrap',
+    description: 'Run the tutorial moderation background scheduler (unset = legacy flavor default)',
+    defaultValue: true,
+    riskTier: 'T1',
+  }),
+  l1BoolSpec({
+    id: 'scheduler_marketplace_ai_review_enabled',
+    envKey: 'OC_SCHEDULER_MARKETPLACE_AI_REVIEW_ENABLED',
+    domain: 'Infra/Boot',
+    owner: 'commercial-bootstrap',
+    description: 'Run the marketplace AI review background scheduler (unset = legacy flavor default)',
+    defaultValue: true,
+    riskTier: 'T1',
+  }),
+  l1BoolSpec({
+    id: 'scheduler_pending_orders_expirer_enabled',
+    envKey: 'OC_SCHEDULER_PENDING_ORDERS_EXPIRER_ENABLED',
+    domain: 'Infra/Boot',
+    owner: 'commercial-bootstrap',
+    description: 'Run the pending-orders expirer scheduler (unset = legacy flavor/payment default)',
+    defaultValue: true,
+    riskTier: 'T1',
+  }),
+  // C — developer API gate (auth/developerApiPolicy.ts)
+  l1BoolSpec({
+    id: 'developer_api_public',
+    envKey: 'OC_DEVELOPER_API_PUBLIC',
+    domain: 'Auth/Security/Secrets',
+    owner: 'commercial-auth',
+    description: 'Open Developer API (/api/me/api-keys*, /api/v1*) to non-admin users',
+    defaultValue: false,
+    riskTier: 'T1',
+  }),
+  // C — account pool delegate overflow (account-pool/policy/affinity.ts)
+  {
+    id: 'account_pool_delegate_overflow_mode',
+    settingKey: 'account_pool_delegate_overflow_mode',
+    envKey: 'OC_ACCOUNT_POOL_DELEGATE_OVERFLOW_MODE',
+    tier: 'L1',
+    sensitivity: 'internal',
+    riskTier: 'T1',
+    owner: 'accounts',
+    domain: 'AccountPool/Proxy',
+    description: 'Delegate overflow mode when an affinity account is full (rate-only | strict)',
+    parseEnv: parseEnumEnv(ENUM_OVERFLOW_MODES),
+    schema: z.enum(ENUM_OVERFLOW_MODES),
+    defaultValue: 'strict',
+    uiMeta: { kind: 'enum', enumValues: [...ENUM_OVERFLOW_MODES] },
+  } satisfies ConfigKeySpec<'rate-only' | 'strict'>,
+  // C — remote pool v4 (flavor-neutral name; `selfhost_remote_pool_v4_enabled` stays as compat alias)
+  {
+    id: 'remote_pool_v4_enabled',
+    settingKey: 'remote_pool_v4_enabled',
+    envKey: 'OC_REMOTE_POOL_V4_ENABLED',
+    tier: 'L2',
+    sensitivity: 'internal',
+    riskTier: 'T1',
+    owner: 'accounts',
+    domain: 'Container/Sandbox/RemotePool',
+    description:
+      'Per-UID allowlist governing remote pool V4 lane inside user containers (supersedes selfhost_remote_pool_v4_enabled)',
+    parseEnv: parsePerUidBoolEnv,
+    schema: perUidPolicySchema,
+    defaultValue: { enabled: false, allowedUids: [] as string[] },
+    containerProjection: {
+      wireKey: 'OC_REMOTE_POOL_V4_ENABLED',
+      surface: 'runtime',
+      projectForUser: (val, scope) =>
+        val.enabled && (val.allowedUids.length === 0 || val.allowedUids.includes(scope.uid)),
+    },
+    uiMeta: { kind: 'json' },
+  } satisfies ConfigKeySpec<PerUidPolicy>,
+  // C — Box egress capacity profile (http/proxy/boxCapacityPolicy.ts)
+  {
+    id: 'box_egress_capacity_profile',
+    settingKey: 'box_egress_capacity_profile',
+    envKey: 'OC_BOX_EGRESS_CAPACITY_PROFILE',
+    tier: 'L1',
+    sensitivity: 'internal',
+    riskTier: 'T1',
+    owner: 'adapters-providers',
+    domain: 'AccountPool/Proxy',
+    description: 'Box capacity baseline: default (single run) or high-concurrency (10 runs/account)',
+    parseEnv: parseEnumEnv(ENUM_BOX_CAPACITY_PROFILES),
+    schema: z.enum(ENUM_BOX_CAPACITY_PROFILES),
+    defaultValue: 'default',
+    uiMeta: { kind: 'enum', enumValues: [...ENUM_BOX_CAPACITY_PROFILES] },
+  } satisfies ConfigKeySpec<'default' | 'high-concurrency'>,
+  l1BoolSpec({
+    id: 'changelog_include_preview',
+    envKey: 'OC_CHANGELOG_INCLUDE_PREVIEW',
+    domain: 'Web/Features',
+    owner: 'commercial-http',
+    description: 'Include preview-channel entries in the public changelog response',
+    defaultValue: false,
+    riskTier: 'T0',
+  }),
+  l1BoolSpec({
+    id: 'service_restart_auto_continue',
+    envKey: 'OC_SERVICE_RESTART_AUTO_CONTINUE',
+    domain: 'Infra/Boot',
+    owner: 'commercial-bootstrap',
+    description:
+      'Automatically continue SERVICE_RESTART turns whose owning container was confirmed rebuilt (unset = legacy flavor default)',
+    defaultValue: false,
+    riskTier: 'T1',
+  }),
+  // D — model catalog / availability (billing/modelAvailability.ts)
+  l1BoolSpec({
+    id: 'local_cc_disabled',
+    envKey: 'OC_LOCAL_CC_DISABLED',
+    domain: 'Model/Catalog/Billing',
+    owner: 'commercial-billing',
+    description: 'Disable local Anthropic Claude Code models (claude-* without -remote/-go suffix)',
+    defaultValue: false,
+    riskTier: 'T1',
+  }),
+  l1BoolSpec({
+    id: 'grok_enabled',
+    envKey: 'OC_GROK_ENABLED',
+    domain: 'Model/Catalog/Billing',
+    owner: 'commercial-billing',
+    description: 'Allow grok-build* models to be offered (unset = legacy deploy policy / enabled)',
+    defaultValue: true,
+    riskTier: 'T1',
+  }),
+  // D — plugin catalog allowlist (plugins/catalogPolicy.ts)
+  {
+    id: 'plugin_catalog_allowlist',
+    settingKey: 'plugin_catalog_allowlist',
+    envKey: 'OC_PLUGIN_CATALOG_ALLOWLIST',
+    tier: 'L1',
+    sensitivity: 'internal',
+    riskTier: 'T1',
+    owner: 'commercial-plugins',
+    domain: 'Workspace/Skills/Memory',
+    description: 'Connector plugin slugs available on this instance (empty = full catalog)',
+    parseEnv: parseCommaListEnv,
+    schema: z.array(z.string().trim().min(1).max(128)).max(500),
+    defaultValue: [] as string[],
+    uiMeta: { kind: 'string_array' },
+  } satisfies ConfigKeySpec<string[]>,
+  // D — identity agent aliases (identity/identityCompat.ts)
+  {
+    id: 'identity_agent_aliases_json',
+    settingKey: 'identity_agent_aliases_json',
+    envKey: 'OC_IDENTITY_AGENT_ALIASES_JSON',
+    tier: 'L1',
+    sensitivity: 'internal',
+    riskTier: 'T1',
+    owner: 'commercial-identity',
+    domain: 'Auth/Security/Secrets',
+    description: 'Per-uid legacy agent id → canonical agent id compat registrations',
+    parseEnv: parseIdentityAliasesEnv,
+    schema: identityAgentAliasesSchema,
+    defaultValue: [] as IdentityAgentAlias[],
+    uiMeta: { kind: 'json' },
+  } satisfies ConfigKeySpec<IdentityAgentAlias[]>,
+]
+
 // ─── Unified Exports ──────────────────────────────────────────────────────────
 
 export const SYSTEM_SETTING_SPECS: readonly ConfigKeySpec<any>[] = Object.freeze([
@@ -2409,6 +2628,7 @@ export const ALL_CONFIG_SPECS: readonly ConfigKeySpec<any>[] = Object.freeze([
   ...WAVE1_L1_SPECS,
   ...WAVE2_L1_SPECS,
   ...WAVE3_L2_SPECS,
+  ...UNIFY_U5_SPECS,
 ])
 
 /**

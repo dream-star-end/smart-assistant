@@ -8,6 +8,7 @@ import {
   type ChangelogRelease,
   type ChangelogResponse,
 } from '@openclaude/protocol'
+import { resolveConfigWithLegacy } from '../configRegistry/index.js'
 import type { CommercialHttpDeps, RequestContext } from './routes/shared.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -143,7 +144,11 @@ export async function handleGetPublicChangelog(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const includePreview = deps.isSelfhostV5 === true
+  // OCV5-1166: ConfigRegistry `changelog_include_preview` wins; legacy selfhost flag is the unset default.
+  const includePreview = resolveConfigWithLegacy<boolean>(
+    'changelog_include_preview',
+    () => (deps.isSelfhostV5 === true ? true : undefined),
+  )
   const { body, etag } = await loadChangelogPayload(deps.changelogPath, includePreview)
 
   res.setHeader('Cache-Control', CACHE_CONTROL_VALUE)

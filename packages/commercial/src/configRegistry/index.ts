@@ -18,9 +18,15 @@ export {
   KNOWN_ENV_KEYS,
   L0_SECRET_ENV_KEYS,
   SYSTEM_SETTING_SPECS,
+  identityAgentAliasSchema,
+  identityAgentAliasesSchema,
   legacyRemoteTracksRetirementSchema,
   remoteDriverVerificationPolicySchema,
 } from './specs.js'
+
+export type { IdentityAgentAlias } from './specs.js'
+
+export { readExplicitConfig, resolveConfigWithLegacy } from './legacyCompat.js'
 
 export { ConfigRegistryInvariantError } from './types.js'
 

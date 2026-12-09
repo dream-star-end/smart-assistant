@@ -11,6 +11,7 @@
  * - Zero `process.env`, zero `syncIo`, zero `@openclaude/gateway/*` value imports,
  *   zero `emptyCatch`, zero `typeEscape`, zero `R3-special-case`.
  */
+import { resolveRemotePoolV4Gate } from './remotePoolV4Gate.js'
 import type { Pool } from 'pg'
 import type { RemoteDriverAuthorityEngine, RequiredTurnCapabilities } from '@openclaude/protocol'
 import { placeRemoteLane } from '../remoteBrainPool.js'
@@ -89,7 +90,8 @@ export async function resolveSelfhostDriverV4Selection(
   const selected = await selectSelfhostRemoteDriverViaUnifiedRouter(
     pool,
     {
-      selfhost: true,
+      // Relay slots default to enabled; ConfigRegistry `remote_pool_v4_enabled` may explicitly gate it.
+      remotePoolV4: resolveRemotePoolV4Gate(true, { uid: request.uid }),
       uid: request.uid,
       sessionKey: request.sessionKey,
       ...(request.slotGroupSessionKey ? { slotGroupSessionKey: request.slotGroupSessionKey } : {}),

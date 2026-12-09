@@ -75,7 +75,10 @@ function requireLane(ok: unknown): asserts ok {
 }
 
 export interface CreateRemoteLaneRuntimeInput {
-  selfhost: boolean
+  /** @deprecated legacy flavor gate; superseded by `remotePoolV4`. */
+  selfhost?: boolean
+  /** Authoritative remote-pool-v4 gate (`remote_pool_v4_enabled`); falls back to `selfhost` when omitted. */
+  remotePoolV4?: boolean
   env: Cc5PolicyEnvironment
   configuration: () => RuntimeOptions
   financeFactory: RemoteFinanceFactory
@@ -83,12 +86,12 @@ export interface CreateRemoteLaneRuntimeInput {
   ownership: LaneOwnershipPort
 }
 
-/** OFF/non-selfhost returns before reading configuration or creating any files. */
+/** OFF/disabled returns before reading configuration or creating any files. */
 export function createRemoteLaneRuntimeWithOwnership(
   input: CreateRemoteLaneRuntimeInput,
 ): RemoteLaneRuntimePort | undefined {
   const uid = resolveRemotePoolV4AuthorizedUid(input.env)
-  if (!input.selfhost || !uid || !canUseRemotePoolV4(uid, input.env)) return undefined
+  if ((input.remotePoolV4 ?? input.selfhost) !== true || !uid || !canUseRemotePoolV4(uid, input.env)) return undefined
   return new RemoteLaneRuntime(
     uid,
     input.configuration(),
@@ -105,7 +108,7 @@ export function createNonRootRemoteLaneRuntimeWithOwnership(
   input: CreateRemoteLaneRuntimeInput,
 ): RemoteLaneRuntimePort | undefined {
   const uid = resolveRemotePoolV4AuthorizedUid(input.env)
-  if (!input.selfhost || !uid || !canUseRemotePoolV4(uid, input.env)) return undefined
+  if ((input.remotePoolV4 ?? input.selfhost) !== true || !uid || !canUseRemotePoolV4(uid, input.env)) return undefined
   const config = input.configuration()
   const hasHostFixture =
     typeof config.v4HostFactory === 'function' || typeof config.hostFactory === 'function'
